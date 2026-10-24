@@ -84,6 +84,55 @@ impl GeneratorKind {
     }
 }
 
+/// Which kind of clip a Browser template makes.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum GeneratorTarget {
+    /// A MIDI clip on an Instrument lane.
+    Midi,
+    /// An automation clip on an Automation lane.
+    Automation,
+}
+
+/// A row of the Browser's Generators group: a Schrittmacher kind, or the
+/// LFO-macher. Kept apart from [`GeneratorKind`], which only ever names MIDI
+/// generators, so no MIDI path can be handed the LFO.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum GeneratorTemplate {
+    Midi(GeneratorKind),
+    Lfo,
+}
+
+impl GeneratorTemplate {
+    /// Every template, in the order the Browser lists them.
+    pub(crate) const ALL: [GeneratorTemplate; 2] = [
+        GeneratorTemplate::Midi(GeneratorKind::Schrittmacher),
+        GeneratorTemplate::Lfo,
+    ];
+
+    /// The row's text: the generator and what it makes.
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            GeneratorTemplate::Midi(GeneratorKind::Schrittmacher) => "Schrittmacher (for MIDI)",
+            GeneratorTemplate::Lfo => "LFO-macher (for automation)",
+        }
+    }
+
+    /// The generator's own name, for hover texts and new clips' names.
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            GeneratorTemplate::Midi(kind) => kind.default_name(),
+            GeneratorTemplate::Lfo => "LFO-macher",
+        }
+    }
+
+    pub(crate) fn target(self) -> GeneratorTarget {
+        match self {
+            GeneratorTemplate::Midi(_) => GeneratorTarget::Midi,
+            GeneratorTemplate::Lfo => GeneratorTarget::Automation,
+        }
+    }
+}
+
 /// What a new generator clip is tuned to: the root note (a MIDI note) and scale of the
 /// DAW's computer-keyboard selector, so a drop lands in the key the user is playing in.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -286,5 +335,22 @@ mod tests {
         let r = g.render(TimeSignature::COMMON, &mut id);
         assert_eq!(r.notes.first().map(|n| n.id), Some(100));
         assert_eq!(id, 100 + r.notes.len() as u64);
+    }
+
+    #[test]
+    fn each_template_names_what_it_makes() {
+        let targets: Vec<_> = GeneratorTemplate::ALL.iter().map(|t| t.target()).collect();
+        assert_eq!(
+            targets,
+            [GeneratorTarget::Midi, GeneratorTarget::Automation]
+        );
+        assert_eq!(
+            GeneratorTemplate::ALL[0].label(),
+            "Schrittmacher (for MIDI)"
+        );
+        assert_eq!(
+            GeneratorTemplate::Lfo.label(),
+            "LFO-macher (for automation)"
+        );
     }
 }

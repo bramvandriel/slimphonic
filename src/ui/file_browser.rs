@@ -11,7 +11,7 @@ use super::tracks::{change_color_menu, ColorMenu, ColorPick, RESET_TO_NAME_COLOR
 use super::widgets::{tab_strip, RenameEvent, TAB_STRIP_HEIGHT};
 use crate::app_clips::{ClipColor, ClipLibraries};
 use crate::app_web_catalog::WebCatalog;
-use crate::midi_generator::GeneratorKind;
+use crate::midi_generator::GeneratorTemplate;
 use crate::plugin_category::PluginCategory;
 use crate::plugin_format::{PluginFormat, UnloadablePlugin};
 use crate::plugin_key::PluginKey;
@@ -56,8 +56,8 @@ pub(crate) struct BrowserSelection {
     pub(crate) midi_clip: Option<u64>,
     pub(crate) automation_clip: Option<u64>,
     pub(crate) midi_browse: Option<PathBuf>,
-    /// A `MIDI generators` template row (nothing to open: Enter shows a hint).
-    pub(crate) generator_template: Option<GeneratorKind>,
+    /// A `Generators` template row (nothing to open: Enter shows a hint).
+    pub(crate) generator_template: Option<GeneratorTemplate>,
     /// One-frame flag after Up/Down moved the sample selection: scroll it
     /// into view. Not set on clicks.
     pub(crate) scroll_to_selection: bool,
@@ -85,7 +85,7 @@ fn placed_clip_color(
 #[derive(Clone, PartialEq)]
 enum ClipsNavItem {
     Midi(u64),
-    GeneratorTemplate(GeneratorKind),
+    GeneratorTemplate(GeneratorTemplate),
     Dir(PathBuf),
     File(PathBuf),
     Automation(u64),
@@ -184,10 +184,10 @@ impl SlimphonicApp {
         });
     }
 
-    /// A `MIDI generators` template: no colour dot (its slot is kept so the
-    /// names line up), no rename, clone or delete; dragging it onto an
-    /// Instrument lane makes a new generator clip there.
-    fn draw_generator_template_row(&mut self, ui: &mut egui::Ui, kind: GeneratorKind) {
+    /// A `Generators` template: no colour dot (its slot is kept so the
+    /// names line up), no rename, clone or delete; dragging a Schrittmacher
+    /// onto an Instrument lane makes a new generator clip there.
+    fn draw_generator_template_row(&mut self, ui: &mut egui::Ui, kind: GeneratorTemplate) {
         ui.horizontal(|ui| {
             let (slot, _) = ui.allocate_exact_size(egui::vec2(10.0, 10.0), egui::Sense::hover());
             generated_glyph_in_slot(ui, slot, ui.visuals().weak_text_color());
@@ -196,12 +196,14 @@ impl SlimphonicApp {
                 truncating_label(ui, kind.label(), egui::Sense::click_and_drag()).on_hover_text(
                     format!(
                         "{TEMPLATE_HINT}: a new {} clip is made where you drop it.",
-                        kind.label()
+                        kind.name()
                     ),
                 )
             });
             if response.drag_started() {
-                self.dragging = Some(DragPayload::NewGenerator(kind));
+                if let GeneratorTemplate::Midi(midi_kind) = kind {
+                    self.dragging = Some(DragPayload::NewGenerator(midi_kind));
+                }
             }
             if response.clicked() {
                 self.browser_selection.generator_template = Some(kind);
@@ -2908,7 +2910,8 @@ impl SlimphonicApp {
     /// for more", with one keyboard pass over all of them. The project's
     /// sample clips live on the Samples tab, next to the files they came from.
     fn draw_clips_tab(&mut self, ui: &mut egui::Ui) {
-        // Grouped: MIDI, MIDI generators, Automation, then "Browse for more"
+        // Grouped: MIDI (configured Schrittmacher clips too, marked with the ▦
+        // glyph), Generators (the templates), Automation, then "Browse for more"
         // (MIDI only).
         ui.strong("MIDI");
 
@@ -2918,7 +2921,6 @@ impl SlimphonicApp {
         let mut library_entries: Vec<(u64, String)> = self
             .midi_library
             .iter()
-            .filter(|c| c.generator.is_none())
             .map(|c| (c.id, c.name.clone()))
             .collect();
         library_entries.sort_by_key(|(_, name)| name.to_lowercase());
@@ -2953,31 +2955,11 @@ impl SlimphonicApp {
 
         ui.add_space(8.0);
         ui.separator();
-        ui.strong("MIDI generators");
+        ui.strong("Generators");
         // A template is never filtered out: it is the only way to make a first clip.
-        for kind in GeneratorKind::ALL {
+        for kind in GeneratorTemplate::ALL {
             order.push(ClipsNavItem::GeneratorTemplate(kind));
             self.draw_generator_template_row(ui, kind);
-        }
-        let mut generator_entries: Vec<(u64, String)> = self
-            .midi_library
-            .iter()
-            .filter(|c| c.generator.is_some())
-            .map(|c| (c.id, c.name.clone()))
-            .collect();
-        generator_entries.sort_by_key(|(_, name)| name.to_lowercase());
-        let generators_exist = !generator_entries.is_empty();
-        let generator_ids: Vec<u64> =
-            filter_and_rank(&generator_entries, &filter, |(_, name)| name.as_str())
-                .into_iter()
-                .map(|(id, _)| *id)
-                .collect();
-        if generators_exist && generator_ids.is_empty() {
-            ui.weak("No matches.");
-        }
-        for midi_id in generator_ids {
-            order.push(ClipsNavItem::Midi(midi_id));
-            self.draw_midi_clip_row(ui, midi_id, &mut rows);
         }
 
         if let Some(id) = rows.open {
@@ -3658,6 +3640,7 @@ mod folder_browser_pick_tests {
 mod clip_context_menu_tests {
     use super::*;
     use crate::app_samples::sample_clip_instance_tests::temp_wav;
+    use crate::midi_generator::GeneratorKind;
     use crate::InstrumentKind;
 
     /// Every piece of text drawn this frame, with where it was drawn.
@@ -3763,8 +3746,11 @@ mod clip_context_menu_tests {
         app
     }
 
+    const SCHRITTMACHER_TEMPLATE: &str = "Schrittmacher (for MIDI)";
+    const LFO_TEMPLATE: &str = "LFO-macher (for automation)";
+
     #[test]
-    fn the_clips_tab_draws_midi_then_midi_generators_then_automation() {
+    fn the_clips_tab_draws_midi_then_generators_then_automation() {
         let mut app = app_with_a_generator_clip();
         let ctx = crate::fonts::context();
         let drawn = frame(&mut app, &ctx, Vec::new());
@@ -3776,30 +3762,30 @@ mod clip_context_menu_tests {
                 .1
                 .top()
         };
-        let (midi, generators, automation) =
-            (y_of("MIDI"), y_of("MIDI generators"), y_of("Automation"));
+        let (midi, generators, automation) = (y_of("MIDI"), y_of("Generators"), y_of("Automation"));
         assert!(midi < generators && generators < automation);
-        let template = y_of("Schrittmacher");
+        // Both templates sit under the one heading.
+        let (schritt, lfo) = (y_of(SCHRITTMACHER_TEMPLATE), y_of(LFO_TEMPLATE));
+        assert!(generators < schritt && schritt < lfo && lfo < automation);
+        // A configured Schrittmacher is a MIDI clip: it lists under MIDI, once.
         let clip = y_of("Schrittmacher 1");
-        assert!(generators < template && template < clip && clip < automation);
-        // The generator clip is listed once: under the generators, not among the
-        // plain MIDI clips too.
+        assert!(midi < clip && clip < generators);
         assert_eq!(
             drawn.iter().filter(|(t, _)| t == "Schrittmacher 1").count(),
             1
         );
+        assert!(!drawn.iter().any(|(t, _)| t == "MIDI generators"));
     }
 
     #[test]
-    fn the_filter_finds_a_generator_clip_and_keeps_the_template() {
+    fn the_filter_finds_a_generator_clip_and_keeps_the_templates() {
         let mut app = app_with_a_generator_clip();
         let ctx = crate::fonts::context();
         app.browser_filters.get_mut(LeftTab::Clips).push_str("zzz");
         let drawn = frame(&mut app, &ctx, Vec::new());
-        assert!(
-            drawn.iter().any(|(t, _)| t.ends_with("Schrittmacher")),
-            "{drawn:?}"
-        );
+        for template in [SCHRITTMACHER_TEMPLATE, LFO_TEMPLATE] {
+            assert!(drawn.iter().any(|(t, _)| t == template), "{drawn:?}");
+        }
         assert!(
             !drawn.iter().any(|(t, _)| t.ends_with("Schrittmacher 1")),
             "{drawn:?}"
@@ -3814,7 +3800,7 @@ mod clip_context_menu_tests {
             "{drawn:?}"
         );
         assert!(
-            drawn.iter().any(|(t, _)| t.ends_with("Schrittmacher")),
+            drawn.iter().any(|(t, _)| t == SCHRITTMACHER_TEMPLATE),
             "{drawn:?}"
         );
     }
@@ -3822,7 +3808,7 @@ mod clip_context_menu_tests {
     #[test]
     fn a_template_row_has_no_rename_or_delete_and_a_generator_clip_has_both() {
         let mut app = app_with_a_generator_clip();
-        let shown = right_click_row(&mut app, "Schrittmacher");
+        let shown = right_click_row(&mut app, SCHRITTMACHER_TEMPLATE);
         for entry in ["Rename", "Delete", "Clone"] {
             assert!(!shown.iter().any(|t| t == entry), "{entry}: {shown:?}");
         }
@@ -3837,7 +3823,11 @@ mod clip_context_menu_tests {
         let mut app = app_with_a_generator_clip();
         let ctx = crate::fonts::context();
         let drawn = frame(&mut app, &ctx, Vec::new());
-        let rect = drawn.iter().find(|(t, _)| t == "Schrittmacher").unwrap().1;
+        let rect = drawn
+            .iter()
+            .find(|(t, _)| t == SCHRITTMACHER_TEMPLATE)
+            .unwrap()
+            .1;
         let start = rect.center();
         let press = |pressed| egui::Event::PointerButton {
             pos: start,
