@@ -32,6 +32,7 @@ mod app_web_catalog;
 mod atomic_value;
 mod clap_host;
 mod clip_placement;
+mod clip_time;
 mod clock_drift;
 mod computer_keyboard;
 mod controls;

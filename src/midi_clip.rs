@@ -70,6 +70,15 @@ pub struct MidiClip {
     /// Which track's instrument the editor previews through; `None` means
     /// the first track placing this clip. Not persisted.
     pub preview_track_id: Option<u64>,
+    /// The placement (track id, instance id) the editor maps the clip's
+    /// beats through; `None` when opened without one (`ClipTime::resolve`
+    /// then takes the earliest placement). Runtime only, cleared on close.
+    pub editor_instance: Option<(u64, u64)>,
+    /// The editor ruler's selected play range, clip-local beats, start <
+    /// end. Runtime only, cleared on close.
+    pub play_range: Option<(f32, f32)>,
+    /// The editor's own playhead, clip-local beats. Runtime only.
+    pub editor_playhead: f32,
     /// F1 toggles this; Esc or F1 again closes it. See `SHORTCUTS`.
     pub show_shortcuts_help: bool,
     /// Backing store for the toolbar's name field, separate from `name` so
@@ -197,6 +206,9 @@ impl MidiClip {
             loop_start: 0.0,
             discard_if_closed_empty: false,
             preview_track_id: None,
+            editor_instance: None,
+            play_range: None,
+            editor_playhead: 0.0,
             show_shortcuts_help: false,
             name_needs_focus: false,
             focus_until: None,

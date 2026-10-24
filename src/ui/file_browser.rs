@@ -2981,7 +2981,7 @@ impl SlimphonicApp {
         }
 
         if let Some(id) = rows.open {
-            self.open_midi_clip_piano_roll(id);
+            self.open_midi_clip_piano_roll(id, None);
         }
         if let Some(id) = rows.clone {
             self.clone_midi_clip(id);
@@ -3164,7 +3164,7 @@ impl SlimphonicApp {
                 self.browser_selection.automation_clip = None;
                 self.browser_selection.generator_template = None;
                 if enter_pressed {
-                    self.open_midi_clip_piano_roll(id);
+                    self.open_midi_clip_piano_roll(id, None);
                     // Otherwise the Enter stays pending.
                     self.browser_selection.midi_clip = None;
                 }

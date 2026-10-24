@@ -322,18 +322,36 @@ fn ruler_drag_range(
     view: TimelineView,
     grid: SnapGrid,
     snap: bool,
+    max_beat: Option<f32>,
 ) -> Option<LoopRange> {
     match drag {
-        RulerDrag::Create(create) => create.apply(view.x_to_beat(rect, pointer_x), grid, snap),
+        RulerDrag::Create(create) => {
+            let cap = |beat: f32| max_beat.map_or(beat, |m| beat.min(m));
+            RangeCreate {
+                anchor: cap(create.anchor),
+            }
+            .apply(cap(view.x_to_beat(rect, pointer_x)), grid, snap)
+        }
         RulerDrag::Resize(state) => {
             let mut range = [current?];
             let delta_beats = (pointer_x - press_x) / rect.width().max(1.0) * view.visible_beats();
             apply_resize(&mut range, &state, delta_beats, grid, snap);
-            Some(range[0])
+            match max_beat {
+                // The right edge stops at the cap.
+                Some(m) => LoopRange::new(range[0].start(), range[0].end().min(m)),
+                None => Some(range[0]),
+            }
         }
         RulerDrag::Move { grab_offset_beats } => {
             let raw = view.x_to_beat(rect, pointer_x) - grab_offset_beats;
-            Some(current?.moved_to(raw, grid, snap))
+            let moved = current?.moved_to(raw, grid, snap);
+            match max_beat {
+                // The whole range stops at the cap, length kept.
+                Some(m) if moved.end() > m => {
+                    LoopRange::new((m - moved.length()).max(0.0), m).or(Some(moved))
+                }
+                _ => Some(moved),
+            }
         }
     }
 }
@@ -352,6 +370,14 @@ pub(crate) struct RulerCtx<'a> {
     pub grid: SnapGrid,
     /// Snap on and Alt not held.
     pub snap: bool,
+    /// Beat spans dimmed on the ruler (the piano roll's content the
+    /// placement doesn't play); empty on the Tracks pane.
+    pub greyed: &'a [(f32, f32)],
+    /// Thin ticks on the meter's beats between the bar lines.
+    pub beat_ticks: bool,
+    /// A range gesture may not reach past this beat (the piano roll's
+    /// clip length); `None` on the Tracks pane.
+    pub max_beat: Option<f32>,
 }
 
 /// The range's edge handles' radius: small, sitting on the ruler's floor
@@ -375,6 +401,9 @@ pub(crate) fn draw_ruler(ui: &mut egui::Ui, rect: egui::Rect, ctx: RulerCtx<'_>)
         loop_range,
         grid,
         snap,
+        greyed,
+        beat_ticks,
+        max_beat,
     } = ctx;
     let response = ui.interact(rect, ui.id().with("ruler"), egui::Sense::click_and_drag());
     let drag_id = response.id.with("range_drag");
@@ -409,8 +438,9 @@ pub(crate) fn draw_ruler(ui: &mut egui::Ui, rect: egui::Rect, ctx: RulerCtx<'_>)
             .flatten();
         let pointer = ui.input(|i| i.pointer.interact_pos());
         if let (Some((drag, press_x)), Some(pointer)) = (state, pointer) {
-            let range =
-                ruler_drag_range(drag, loop_range, press_x, pointer.x, rect, view, grid, snap);
+            let range = ruler_drag_range(
+                drag, loop_range, press_x, pointer.x, rect, view, grid, snap, max_beat,
+            );
             let gesture = out.range.get_or_insert(RangeGesture {
                 begin: false,
                 range: None,
@@ -463,9 +493,30 @@ pub(crate) fn draw_ruler(ui: &mut egui::Ui, rect: egui::Rect, ctx: RulerCtx<'_>)
         let band = egui::Rect::from_x_y_ranges(x0..=x1, rect.y_range());
         painter.rect_filled(band, 0.0, colors.band);
     }
+    for &(from, to) in greyed {
+        let band = egui::Rect::from_x_y_ranges(
+            view.beat_to_x(rect, from)..=view.beat_to_x(rect, to),
+            rect.y_range(),
+        );
+        painter.rect_filled(band, 0.0, egui::Color32::from_black_alpha(70));
+    }
     for bar in 0..=total_bars {
         let beat = (bar as f64 * bar_beats) as f32;
         let x = view.beat_to_x(rect, beat);
+        if beat_ticks && bar < total_bars {
+            let unit = meter.beat_unit();
+            for k in 1..meter.units_per_bar() {
+                let tick_x =
+                    view.beat_to_x(rect, (bar as f64 * bar_beats + k as f64 * unit) as f32);
+                painter.line_segment(
+                    [
+                        egui::pos2(tick_x, rect.bottom() - 4.0),
+                        egui::pos2(tick_x, rect.bottom()),
+                    ],
+                    egui::Stroke::new(1.0_f32, visuals.text_color().gamma_multiply(0.5)),
+                );
+            }
+        }
         painter.line_segment(
             [egui::pos2(x, rect.top()), egui::pos2(x, rect.bottom())],
             egui::Stroke::new(1.0_f32, visuals.text_color()),

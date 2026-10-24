@@ -54,10 +54,13 @@ pub(crate) use file_browser::{
     remap_path, BrowserFilters, BrowserSelection, FileBrowser, LeftTab, SampleDirCache,
     SampleLibrary, SampleLibraryManager,
 };
+#[cfg(test)]
+pub(crate) use timeline::RangeGesture;
 pub(crate) use timeline::{
     apply_timeline_pan, apply_timeline_zoom, draw_beat_grid, draw_horizontal_scrollbar,
-    draw_playhead, grid_division_combo, grid_snap_controls, non_primary_button_held,
-    paint_pinned_handle, pinned_handle, preserve_zoom_across_resize, TimelineView, OVERSCROLL_BARS,
+    draw_playhead, draw_ruler, grid_division_combo, grid_snap_controls, non_primary_button_held,
+    paint_pinned_handle, pinned_handle, preserve_zoom_across_resize, RulerCtx, RulerOutput,
+    TimelineView, OVERSCROLL_BARS,
 };
 pub(crate) use top_bar::FolderPicker;
 pub(crate) use web_tab::WebTabState;

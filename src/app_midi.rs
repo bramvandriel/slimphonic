@@ -470,7 +470,9 @@ impl SlimphonicApp {
 
     /// Opens `id`'s piano roll (the Clips browser's "activate"), closing
     /// every other one via `close_piano_roll`.
-    pub(crate) fn open_midi_clip_piano_roll(&mut self, id: u64) {
+    /// `from` is the placement (track id, instance id) the editor was
+    /// opened from; the editor's ruler maps through it.
+    pub(crate) fn open_midi_clip_piano_roll(&mut self, id: u64, from: Option<(u64, u64)>) {
         // Opening an editor leaves the Tracks pane.
         self.loaded_clip = None;
         self.hide_all_instrument_editors();
@@ -485,6 +487,7 @@ impl SlimphonicApp {
         }
         if let Some(c) = self.midi_library.iter_mut().find(|c| c.id == id) {
             c.show_piano_roll = true;
+            c.editor_instance = from;
             c.needs_scroll_reset = true;
             c.name_edit = c.name.clone();
             c.focus_until = Some(self.ui_time + VIEWPORT_FOCUS_RETRY_SECS);
@@ -507,6 +510,9 @@ impl SlimphonicApp {
         }
         let discard = if let Some(clip) = self.midi_library.iter_mut().find(|c| c.id == midi_id) {
             clip.show_piano_roll = false;
+            clip.editor_instance = None;
+            clip.play_range = None;
+            clip.editor_playhead = 0.0;
             std::mem::take(&mut clip.discard_if_closed_empty) && clip.notes.is_empty()
         } else {
             false
@@ -1602,7 +1608,7 @@ mod discarded_new_clip_undo_tests {
         let (mut app, idx, depth) = app();
         let first = app.add_midi_clip_at(idx, 0.0);
         let second = app.add_midi_clip_at(idx, 8.0);
-        app.open_midi_clip_piano_roll(second);
+        app.open_midi_clip_piano_roll(second, None);
         assert!(app.midi_library.iter().all(|c| c.id != first));
         assert_eq!(app.app_undo_stack.len(), depth + 1);
 
@@ -1643,6 +1649,24 @@ mod discarded_new_clip_undo_tests {
         assert_eq!(app.app_undo_stack.len(), depth + 1);
     }
 
+    #[test]
+    fn closing_the_piano_roll_clears_the_editors_runtime_range_state() {
+        let (mut app, idx, _) = app();
+        let id = app.add_midi_clip_at(idx, 0.0);
+        add_note(&mut app, id);
+        let from = (app.tracks[idx].id, app.tracks[idx].midi_instances[0].id);
+        app.open_midi_clip_piano_roll(id, Some(from));
+        let clip = app.midi_library.iter_mut().find(|c| c.id == id).unwrap();
+        assert_eq!(clip.editor_instance, Some(from));
+        clip.play_range = Some((1.0, 2.0));
+        clip.editor_playhead = 1.5;
+        app.close_piano_roll(id);
+        let clip = app.midi_library.iter().find(|c| c.id == id).unwrap();
+        assert_eq!(clip.editor_instance, None);
+        assert_eq!(clip.play_range, None);
+        assert_eq!(clip.editor_playhead, 0.0);
+    }
+
     /// Only the first close can discard it: emptied later, it stays.
     #[test]
     fn a_kept_clip_emptied_later_is_never_discarded() {
@@ -1650,7 +1674,7 @@ mod discarded_new_clip_undo_tests {
         let id = app.add_midi_clip_at(idx, 0.0);
         add_note(&mut app, id);
         app.close_piano_roll(id);
-        app.open_midi_clip_piano_roll(id);
+        app.open_midi_clip_piano_roll(id, None);
         app.midi_library
             .iter_mut()
             .find(|c| c.id == id)

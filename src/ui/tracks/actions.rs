@@ -73,7 +73,9 @@ pub(super) struct TracksPaneActions {
     pub box_select: Option<(Vec<u64>, (f32, f32), bool)>,
     /// A right-click on a track's name button (`Selection::right_click`).
     pub right_click_idx: Option<usize>,
-    pub open_piano_roll_for: Option<u64>,
+    /// The clip to open and the placement (track id, instance id) it was
+    /// opened from, if any.
+    pub open_piano_roll_for: Option<(u64, Option<(u64, u64)>)>,
     pub place_new_midi_at: Option<(usize, f32)>,
     /// A click on empty lane space with a clip loaded into the cursor
     /// stamps another instance there.
@@ -417,7 +419,7 @@ impl SlimphonicApp {
             self.focus_track(idx);
         }
         if let Some((idx, beat)) = place_new_midi_at {
-            open_piano_roll_for = Some(self.add_midi_clip_at(idx, beat));
+            open_piano_roll_for = Some((self.add_midi_clip_at(idx, beat), None));
         }
         // Stamp another instance of the loaded clip, snapped; the clip
         // stays loaded.
@@ -430,8 +432,8 @@ impl SlimphonicApp {
             let bar_start = self.floor_to_bar(beat);
             self.add_automation_clip_at(idx, bar_start);
         }
-        if let Some(midi_id) = open_piano_roll_for {
-            self.open_midi_clip_piano_roll(midi_id);
+        if let Some((midi_id, from)) = open_piano_roll_for {
+            self.open_midi_clip_piano_roll(midi_id, from);
         }
         if let Some((track_idx, kind, instance_id)) = remove_instance {
             self.remove_clip_instance(track_idx, kind, instance_id);
@@ -604,7 +606,13 @@ impl SlimphonicApp {
         }
         match pick {
             Some(ClipMenuPick::Open) => match menu.clip {
-                ClipRef::Midi(id) => self.open_midi_clip_piano_roll(id),
+                ClipRef::Midi(id) => {
+                    let from = self
+                        .tracks
+                        .get(menu.track_idx)
+                        .map(|t| (t.id, menu.instance_id));
+                    self.open_midi_clip_piano_roll(id, from)
+                }
                 ClipRef::Sample(id) => self.set_sample_editor_target(menu.track_idx, id),
                 ClipRef::Automation(id) => {
                     self.loaded_clip = None;

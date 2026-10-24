@@ -2038,6 +2038,31 @@ mod save_as_tests {
     }
 
     #[test]
+    fn a_midi_clips_editor_range_and_playhead_are_not_saved() {
+        crate::settings::with_temp_config_home(|| {
+            let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+            let synth = app.add_track(InstrumentKind::TriadicSynth);
+            let clip = app.create_midi_clip(Some(synth));
+            app.create_midi_instance(synth, clip, 0.0);
+            let track_id = app.tracks[synth].id;
+            let instance_id = app.tracks[synth].midi_instances[0].id;
+            app.open_midi_clip_piano_roll(clip, Some((track_id, instance_id)));
+            app.midi_library[0].play_range = Some((1.0, 3.0));
+            app.midi_library[0].editor_playhead = 2.0;
+
+            let dir = empty_dir("editor_range");
+            app.save_project_as(dir.clone()).expect("save as");
+            let mut reopened = SlimphonicApp::new(egui::Context::default(), None, None);
+            reopened.open_project(dir.clone()).expect("open");
+            let c = &reopened.midi_library[0];
+            assert_eq!(c.editor_instance, None);
+            assert_eq!(c.play_range, None);
+            assert_eq!(c.editor_playhead, 0.0);
+            std::fs::remove_dir_all(&dir).ok();
+        });
+    }
+
+    #[test]
     fn save_as_refuses_a_folder_holding_another_project_but_resaves_its_own() {
         crate::settings::with_temp_config_home(|| {
             let other = empty_dir("other");

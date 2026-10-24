@@ -38,6 +38,7 @@ comment and its public items. "Area" is the document to read before changing it.
 | `automation.rs` | Automation data model and evaluation: library clips, instances, and the placed shapes the audio thread reads. | `docs/session-model.md` |
 | `clap_host.rs` | The hand-rolled CLAP host: `ClapEffect` and `ClapInstrument`, the host callbacks and extensions. | `src/clap_host/CLAUDE.md` |
 | `clip_placement.rs` | `Placement` and the `PlacedClip` trait: the one shape every placed clip shares for move, trim, hit-test, persist. | `docs/session-model.md` |
+| `clip_time.rs` | `ClipTime`: where a MIDI clip's beats sit in the song through one placement (the editor's, else the earliest): the audible first pass and the clip-beat/song-beat maps. | `docs/session-model.md` |
 | `clock_drift.rs` | Clock drift measurement between the output and each capture device (the no-JACK fallback). | `src/audio_input/CLAUDE.md` |
 | `controls.rs` | The control scheme: the five choices (precision, copy and selection modifiers, right-click action, rename gesture) with presets and self-repairing rules; the one query API every gesture decision asks (`snap`, `click_mods`, `copy_drag`, `rmb_on_item`, `eraser`, `rename_click`, `describe`); `controls::current()`. | `docs/session-model.md` |
 | `computer_keyboard.rs` | The scale-locked computer-keyboard-as-MIDI mapping: pure lookup from physical key to note. | `docs/session-model.md` |

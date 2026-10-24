@@ -2192,6 +2192,32 @@ impl SlimphonicApp {
             })
             .collect();
 
+        // What each open editor's ruler needs: the part of the clip its
+        // placement plays, and whether anything is playing.
+        let transport_playing = self.playing || self.clip_preview.is_some();
+        let editor_time_map: std::collections::HashMap<u64, piano_roll::EditorTime> = self
+            .midi_library
+            .iter()
+            .filter(|c| c.show_piano_roll)
+            .map(|c| {
+                let audible = crate::clip_time::ClipTime::resolve(
+                    tracks,
+                    &self.midi_library,
+                    c.id,
+                    c.editor_instance,
+                    meter.bar_beats(),
+                )
+                .audible();
+                (
+                    c.id,
+                    piano_roll::EditorTime {
+                        audible,
+                        transport_playing,
+                    },
+                )
+            })
+            .collect();
+
         // Which clip the standalone preview is playing, for its playhead.
         let preview_beat_for = self
             .clip_preview
@@ -2390,6 +2416,7 @@ impl SlimphonicApp {
                         meter,
                         &ghosts,
                         playhead_beat,
+                        editor_time_map.get(&midi_id).copied().unwrap_or_default(),
                         automation_library,
                         &note_name_overrides,
                         Some((self.keyboard.root, self.keyboard.scale)),
@@ -2855,6 +2882,9 @@ impl SlimphonicApp {
                                     loop_range: self.song_loop.active(),
                                     grid: snap_grid,
                                     snap: effective_snap,
+                                    greyed: &[],
+                                    beat_ticks: false,
+                                    max_beat: None,
                                 },
                             );
                             ruler = ruler_rect;

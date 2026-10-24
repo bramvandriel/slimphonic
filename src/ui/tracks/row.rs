@@ -1368,9 +1368,10 @@ fn lane_clicks(
                     row.actions.focus_track_idx = Some(i);
                 }
                 ClipKind::Midi => match row.libs.hit(track, lane_kind, beat) {
-                    Some((_, clip)) => {
+                    Some((instance_id, clip)) => {
                         if let ClipRef::Midi(midi_id) = clip {
-                            row.actions.open_piano_roll_for = Some(midi_id);
+                            row.actions.open_piano_roll_for =
+                                Some((midi_id, Some((track.id, instance_id))));
                         }
                         row.actions.focus_track_idx = Some(i);
                     }

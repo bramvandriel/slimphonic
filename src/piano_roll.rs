@@ -819,6 +819,10 @@ struct NoteGridCtx<'a> {
     loop_color: egui::Color32,
     ghost_clips: &'a [GhostClip],
     playhead_beat: Option<f32>,
+    /// Drawn when no audition or song playhead applies.
+    editor_playhead: f32,
+    /// Clip beats the editor's placement plays; the rest is dimmed.
+    audible: Option<(f32, f32)>,
     note_name_overrides: &'a [crate::clap_host::ClapNoteNameEntry],
     /// The key the key column spells its names in.
     note_key: Option<crate::midi_clip::NoteKey>,
@@ -854,6 +858,8 @@ fn draw_note_grid(ui: &mut egui::Ui, ctx: NoteGridCtx<'_>) -> Option<u8> {
         loop_color,
         ghost_clips,
         playhead_beat,
+        editor_playhead,
+        audible,
         note_name_overrides,
         note_key,
         is_note_active,
@@ -984,6 +990,27 @@ fn draw_note_grid(ui: &mut egui::Ui, ctx: NoteGridCtx<'_>) -> Option<u8> {
         *grid_division,
         &visuals,
     );
+
+    // The beats this placement doesn't play, lightly dimmed under the notes.
+    if let Some((from, to)) = audible {
+        let right_of_end = view.beat_to_x(grid_rect, to);
+        let left_of_start = view.beat_to_x(grid_rect, from);
+        let dim = egui::Color32::from_black_alpha(50);
+        if left_of_start > grid_rect.left() {
+            grid_painter.rect_filled(
+                egui::Rect::from_x_y_ranges(grid_rect.left()..=left_of_start, grid_rect.y_range()),
+                0.0,
+                dim,
+            );
+        }
+        if right_of_end < grid_rect.right() {
+            grid_painter.rect_filled(
+                egui::Rect::from_x_y_ranges(right_of_end..=grid_rect.right(), grid_rect.y_range()),
+                0.0,
+                dim,
+            );
+        }
+    }
 
     let note_to_y = |note: u8| full_rect.top() + (HIGH_NOTE as i32 - note as i32) as f32 * ROW_H;
     let y_to_note = |y: f32| {
@@ -1126,8 +1153,10 @@ fn draw_note_grid(ui: &mut egui::Ui, ctx: NoteGridCtx<'_>) -> Option<u8> {
 
     // The clip audition's cursor, else the playing song's playhead mapped
     // into this clip (`app_midi::song_to_content_beat`), in content beats.
-    if let Some(beat) = playhead_beat {
-        draw_playhead(&grid_painter, grid_rect, beat, view, true);
+    // With neither, the editor's own playhead.
+    match playhead_beat {
+        Some(beat) => draw_playhead(&grid_painter, grid_rect, beat, view, true),
+        None => draw_playhead(&grid_painter, grid_rect, editor_playhead, view, false),
     }
 
     // Resize cursor near an edge, hovering or mid-resize.
@@ -2161,6 +2190,141 @@ fn draw_lower_lane(ui: &mut egui::Ui, ctx: LowerLaneCtx<'_>) {
     }
 }
 
+/// What the editor's ruler and grid need from the app beyond the clip.
+#[derive(Clone, Copy, Default)]
+pub struct EditorTime {
+    /// The clip beats the editor's placement plays (`ClipTime::audible`);
+    /// the rest is greyed. `None`: nothing is greyed.
+    pub audible: Option<(f32, f32)>,
+    /// The song or the clip audition is playing.
+    pub transport_playing: bool,
+}
+
+/// The shared ruler (`timeline::draw_ruler`) on the clip's own beats: bar
+/// 1 at clip beat 0. Its range and playhead are the clip's runtime fields.
+struct EditorRulerCtx<'a> {
+    content_width: f32,
+    view: TimelineView,
+    total_bars: f32,
+    meter: TimeSignature,
+    grid_division: u32,
+    snap_enabled: bool,
+    natural_length: f32,
+    time: EditorTime,
+    playhead_beat: Option<f32>,
+    play_range: &'a mut Option<(f32, f32)>,
+    editor_playhead: &'a mut f32,
+}
+
+/// What the ruler's gestures do to the clip's runtime fields; no undo.
+/// A click places the playhead (snapped, inside the clip); a range that
+/// moved its start also places it there while nothing plays; a create
+/// drag shrunk under the minimum puts the range back as it was before
+/// the gesture (`before`).
+#[allow(clippy::too_many_arguments)]
+fn apply_editor_ruler(
+    out: crate::ui::RulerOutput,
+    play_range: &mut Option<(f32, f32)>,
+    editor_playhead: &mut f32,
+    before: Option<(f32, f32)>,
+    grid: SnapGrid,
+    snap: bool,
+    natural_length: f32,
+    transport_playing: bool,
+) {
+    if let Some(gesture) = out.range {
+        let new = gesture.range.map(|r| (r.start(), r.end())).or(before);
+        if new != *play_range {
+            let start_changed = new.map(|r| r.0) != play_range.map(|r| r.0);
+            if let (true, Some((start, _)), false) = (start_changed, new, transport_playing) {
+                *editor_playhead = start;
+            }
+            *play_range = new;
+        }
+    }
+    if let Some(beat) = out.click_at {
+        *editor_playhead = crate::span_edit::snap(beat, grid, snap).clamp(0.0, natural_length);
+    }
+    if out.remove_range {
+        *play_range = None;
+    }
+}
+
+/// The new ruler row above the loop-marker strip. Returns the row's rect
+/// past the key column.
+fn draw_editor_ruler(ui: &mut egui::Ui, ctx: EditorRulerCtx<'_>) -> egui::Rect {
+    let EditorRulerCtx {
+        content_width,
+        view,
+        total_bars,
+        meter,
+        grid_division,
+        snap_enabled,
+        natural_length,
+        time,
+        playhead_beat,
+        play_range,
+        editor_playhead,
+    } = ctx;
+    let (row, _) = ui.allocate_exact_size(
+        egui::vec2(content_width, crate::RULER_HEIGHT),
+        egui::Sense::hover(),
+    );
+    let rect = egui::Rect::from_min_max(egui::pos2(row.left() + KEY_COL_WIDTH, row.top()), row.max);
+    ui.painter()
+        .rect_filled(row, 0.0, ui.visuals().faint_bg_color);
+    let snap = ui.input(|i| crate::controls::current().snap(snap_enabled, &i.modifiers));
+    let grid = SnapGrid::new(grid_division, meter);
+    let total_beats = total_bars * meter.bar_beats();
+    let greyed: Vec<(f32, f32)> = match time.audible {
+        Some((a, b)) => [(0.0, a), (b, total_beats)]
+            .into_iter()
+            .filter(|(from, to)| to > from)
+            .collect(),
+        None => Vec::new(),
+    };
+    let visuals = ui.visuals().clone();
+    let out = crate::ui::draw_ruler(
+        ui,
+        rect,
+        crate::ui::RulerCtx {
+            meter,
+            total_bars: total_bars.ceil() as u32,
+            view,
+            playhead_beats: playhead_beat.unwrap_or(*editor_playhead),
+            playing: playhead_beat.is_some(),
+            visuals: &visuals,
+            loop_range: (*play_range)
+                .and_then(|(start, end)| crate::loop_range::LoopRange::new(start, end)),
+            grid,
+            snap,
+            greyed: &greyed,
+            beat_ticks: true,
+            max_beat: Some(natural_length),
+        },
+    );
+    // The range as it was before a gesture, for a create drag that falls
+    // back under the minimum.
+    let before_id = ui.id().with("editor_range_before");
+    if out.range.is_some_and(|g| g.begin) {
+        ui.memory_mut(|m| m.data.insert_temp(before_id, *play_range));
+    }
+    let before = ui
+        .memory(|m| m.data.get_temp::<Option<(f32, f32)>>(before_id))
+        .flatten();
+    apply_editor_ruler(
+        out,
+        play_range,
+        editor_playhead,
+        before,
+        grid,
+        snap,
+        natural_length,
+        time.transport_playing,
+    );
+    rect
+}
+
 /// Draws the piano roll: pitch on rows, time on columns, its own snap
 /// grid, a velocity lane, and ghost notes from parallel clips.
 ///
@@ -2184,6 +2348,7 @@ pub fn draw_panel(
     meter: TimeSignature,
     ghost_clips: &[GhostClip],
     playhead_beat: Option<f32>,
+    editor_time: EditorTime,
     automation_library: &[crate::automation::AutomationLibraryClip],
     note_name_overrides: &[crate::clap_host::ClapNoteNameEntry],
     note_key: Option<crate::midi_clip::NoteKey>,
@@ -2215,6 +2380,7 @@ pub fn draw_panel(
     }
     draw_toolbar(ui, clip, snap_enabled, &mut result);
     let beats_per_bar_f = meter.bar_beats();
+    let natural_length = clip.length_beats(beats_per_bar_f);
     handle_edit_shortcuts(
         ui,
         clip,
@@ -2242,6 +2408,8 @@ pub fn draw_panel(
         loop_end,
         automation_lanes,
         active_automation_target,
+        play_range,
+        editor_playhead,
         ..
     } = clip;
 
@@ -2305,6 +2473,22 @@ pub fn draw_panel(
     let view = TimelineView::new(*visible_bars, *scroll_beats, beats_per_bar_f);
     let grid_bars = total_bars.ceil() as u32;
 
+    let editor_ruler_rect = draw_editor_ruler(
+        ui,
+        EditorRulerCtx {
+            content_width,
+            view,
+            total_bars,
+            meter,
+            grid_division: *grid_division,
+            snap_enabled: *snap_enabled,
+            natural_length,
+            time: editor_time,
+            playhead_beat,
+            play_range,
+            editor_playhead,
+        },
+    );
     let (ruler_grid_rect, loop_drag_started_from) = draw_loop_ruler(
         ui,
         content_width,
@@ -2331,7 +2515,7 @@ pub fn draw_panel(
     // scrolling; from inside it a Ctrl+scroll silently panned instead.
     // The area spans the whole note-grid region.
     let note_area_rect = egui::Rect::from_min_max(
-        ruler_grid_rect.min,
+        egui::pos2(ruler_grid_rect.left(), editor_ruler_rect.top()),
         egui::pos2(ruler_grid_rect.right(), ui.max_rect().bottom()),
     );
     apply_timeline_zoom(
@@ -2405,6 +2589,8 @@ pub fn draw_panel(
                     loop_color,
                     ghost_clips,
                     playhead_beat,
+                    editor_playhead: *editor_playhead,
+                    audible: editor_time.audible,
                     note_name_overrides,
                     note_key,
                     is_note_active: &is_note_active,
@@ -2671,6 +2857,7 @@ mod tests {
                         TimeSignature::COMMON,
                         &[],
                         None,
+                        EditorTime::default(),
                         &[],
                         &[],
                         None,
@@ -2735,6 +2922,7 @@ mod tests {
                             TimeSignature::COMMON,
                             &[],
                             Some(1.5),
+                            EditorTime::default(),
                             &[],
                             &[],
                             None,
@@ -2813,6 +3001,7 @@ mod tests {
                     TimeSignature::COMMON,
                     &[],
                     None,
+                    EditorTime::default(),
                     &[],
                     &[],
                     None,
@@ -2923,6 +3112,7 @@ mod pointer_and_key_tests {
                         TimeSignature::COMMON,
                         &[],
                         None,
+                        EditorTime::default(),
                         &[],
                         &[],
                         None,
@@ -2960,6 +3150,7 @@ mod pointer_and_key_tests {
                         TimeSignature::COMMON,
                         &[],
                         None,
+                        EditorTime::default(),
                         &[],
                         &[],
                         key,
@@ -3022,6 +3213,7 @@ mod pointer_and_key_tests {
                             TimeSignature::COMMON,
                             &[],
                             None,
+                            EditorTime::default(),
                             &[],
                             names,
                             key,
@@ -3086,6 +3278,167 @@ mod pointer_and_key_tests {
             pressed: true,
             repeat: false,
             modifiers: egui::Modifiers::NONE,
+        }
+    }
+
+    /// The clip-local ruler above the loop strip, driven through real
+    /// pointer events.
+    mod editor_ruler {
+        use super::*;
+
+        /// Eight bars long, so a range has room to the right of the click.
+        fn long_clip() -> MidiClip {
+            let mut clip = MidiClip::new(1, "R".to_string());
+            clip.notes.push(note(1, 60, 0.0, 32.0));
+            clip
+        }
+
+        fn drag(h: &mut Harness, clip: &mut MidiClip, from: egui::Pos2, to: egui::Pos2) {
+            h.frame(
+                clip,
+                vec![egui::Event::PointerMoved(from), button(true, from)],
+            );
+            h.frame(
+                clip,
+                vec![egui::Event::PointerMoved(from + egui::vec2(12.0, 0.0))],
+            );
+            h.frame(clip, vec![egui::Event::PointerMoved(to)]);
+            h.frame(clip, vec![button(false, to)]);
+        }
+
+        fn click(h: &mut Harness, clip: &mut MidiClip, at: egui::Pos2, primary: bool) {
+            let ev = |pressed| egui::Event::PointerButton {
+                pos: at,
+                button: if primary {
+                    egui::PointerButton::Primary
+                } else {
+                    egui::PointerButton::Secondary
+                },
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            h.frame(clip, vec![egui::Event::PointerMoved(at), ev(true)]);
+            h.frame(clip, vec![ev(false)]);
+        }
+
+        /// The new ruler's row: the first height where a drag makes a range.
+        fn ruler_y() -> f32 {
+            (0..200)
+                .step_by(2)
+                .map(|y| y as f32)
+                .find(|&y| {
+                    let mut h = Harness::new();
+                    let mut clip = long_clip();
+                    h.frame(&mut clip, Vec::new());
+                    drag(
+                        &mut h,
+                        &mut clip,
+                        egui::pos2(300.0, y),
+                        egui::pos2(500.0, y),
+                    );
+                    clip.play_range.is_some()
+                })
+                .expect("a drag on the ruler creates a range")
+        }
+
+        #[test]
+        fn a_drag_on_the_ruler_creates_a_snapped_range_and_places_the_playhead_at_its_start() {
+            let y = ruler_y();
+            let mut h = Harness::new();
+            let mut clip = long_clip();
+            clip.editor_playhead = 5.0;
+            h.frame(&mut clip, Vec::new());
+            drag(
+                &mut h,
+                &mut clip,
+                egui::pos2(300.0, y),
+                egui::pos2(500.0, y),
+            );
+            let (start, end) = clip.play_range.expect("a range");
+            assert!(end - start >= 1.0, "{start}..{end}");
+            assert_eq!((start * 4.0).fract(), 0.0, "snapped: {start}");
+            assert_eq!(clip.editor_playhead, start, "stopped: the playhead follows");
+        }
+
+        #[test]
+        fn a_click_on_the_ruler_places_the_playhead_snapped() {
+            let y = ruler_y();
+            let mut h = Harness::new();
+            let mut clip = long_clip();
+            h.frame(&mut clip, Vec::new());
+            click(&mut h, &mut clip, egui::pos2(437.0, y), true);
+            assert!(clip.editor_playhead > 0.0);
+            assert_eq!((clip.editor_playhead * 4.0).fract(), 0.0);
+            assert_eq!(clip.play_range, None, "a click makes no range");
+        }
+
+        #[test]
+        fn a_right_click_on_the_band_removes_the_range_and_beside_it_does_not() {
+            let y = ruler_y();
+            let mut h = Harness::new();
+            let mut clip = long_clip();
+            h.frame(&mut clip, Vec::new());
+            drag(
+                &mut h,
+                &mut clip,
+                egui::pos2(300.0, y),
+                egui::pos2(500.0, y),
+            );
+            click(&mut h, &mut clip, egui::pos2(850.0, y), false);
+            assert!(clip.play_range.is_some(), "off the band nothing happens");
+            click(&mut h, &mut clip, egui::pos2(400.0, y), false);
+            assert_eq!(clip.play_range, None);
+        }
+
+        #[test]
+        fn a_range_dragged_past_the_clip_end_stops_there() {
+            let y = ruler_y();
+            let mut h = Harness::new();
+            let mut clip = MidiClip::new(1, "R".to_string());
+            h.frame(&mut clip, Vec::new());
+            let natural = clip.length_beats(TimeSignature::COMMON.bar_beats());
+            drag(
+                &mut h,
+                &mut clip,
+                egui::pos2(100.0, y),
+                egui::pos2(890.0, y),
+            );
+            let (_, end) = clip.play_range.expect("a range");
+            assert!(end <= natural, "{end} > {natural}");
+        }
+
+        #[test]
+        fn the_loop_strip_below_still_sets_the_clip_loop_not_the_play_range() {
+            let strip = ruler_y() + crate::RULER_HEIGHT + 7.0;
+            let mut h = Harness::new();
+            let mut clip = long_clip();
+            h.frame(&mut clip, Vec::new());
+            drag(
+                &mut h,
+                &mut clip,
+                egui::pos2(8.0 + KEY_COL_WIDTH + 6.0, strip),
+                egui::pos2(600.0, strip),
+            );
+            assert!(clip.loop_end > 0.0);
+            assert_eq!(clip.play_range, None);
+        }
+
+        #[test]
+        fn a_new_range_leaves_the_playhead_while_the_transport_plays() {
+            let mut range = None;
+            let mut playhead = 3.0;
+            let out = crate::ui::RulerOutput {
+                range: Some(crate::ui::RangeGesture {
+                    begin: false,
+                    range: crate::loop_range::LoopRange::new(1.0, 2.0),
+                    end: true,
+                }),
+                ..Default::default()
+            };
+            let grid = SnapGrid::new(4, TimeSignature::COMMON);
+            apply_editor_ruler(out, &mut range, &mut playhead, None, grid, true, 8.0, true);
+            assert_eq!(range, Some((1.0, 2.0)));
+            assert_eq!(playhead, 3.0);
         }
     }
 
