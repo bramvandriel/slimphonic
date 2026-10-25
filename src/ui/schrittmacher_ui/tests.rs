@@ -991,7 +991,7 @@ fn undo_and_redo_of_a_schrittmacher_load_and_init_restore_the_preset_bar() {
 }
 
 #[test]
-fn make_midi_clip_bakes_the_rendered_notes_in_one_undo_step_and_undo_restores_the_generator() {
+fn bake_midi_bakes_the_rendered_notes_in_one_undo_step_and_undo_restores_the_generator() {
     let mut w = Window::new();
     let notes_before = w.clip().notes.clone();
     let loop_before = (w.clip().loop_start, w.clip().loop_end);
@@ -1019,7 +1019,7 @@ fn make_midi_clip_bakes_the_rendered_notes_in_one_undo_step_and_undo_restores_th
 }
 
 #[test]
-fn the_make_midi_clip_button_sits_at_the_far_right_of_the_action_row() {
+fn the_bake_midi_button_sits_at_the_far_right_of_the_action_row() {
     let mut w = Window::new();
     w.plain(Vec::new());
     let bake = w.rect("bake");

@@ -177,7 +177,7 @@ pub(crate) struct GeneratorEdit {
     /// The preset bar's state a preset load or Init replaced, if this edit is one:
     /// the history entry keeps it so undo brings the shown name back too.
     pub bar_before: Option<crate::ui::preset_ui::BarSnapshot>,
-    /// "Make MIDI clip": keep the rendered notes, drop the generator
+    /// "Bake MIDI": keep the rendered notes, drop the generator
     /// (`SlimphonicApp::bake_generator`); `generator` is then unused.
     pub bake: bool,
 }

@@ -570,7 +570,7 @@ Letters are chronological. **Done** (`plans/done/`):
   follows the DAW's root and scale (`Schrittmacher::init_for`, bottom row =
   root; `init()` stays the Drum Kit pads), the note is a two-box selector
   limited to C0..B8, and the Accent knob and MIDI-channels switch are gone.
-  "Make MIDI clip" (Bram, 2026-10-24) bakes a generator clip's rendered notes into a plain MIDI clip in one undo step; its note names follow the keyboard key like the piano roll.
+  "Bake MIDI" (Bram, 2026-10-24; named "Make MIDI clip" until 2026-10-25) bakes a generator clip's rendered notes into a plain MIDI clip in one undo step; its note names follow the keyboard key like the piano roll.
   Since 2026-10-25 (Bram) a row has no mute or solo: they made it unclear which MIDI a
   clip ends up with, and the Slim Groovebox leaves them out for the same reason. The row
   menu gained Fill 2/3/4/6 the same day.

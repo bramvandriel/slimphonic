@@ -104,7 +104,7 @@ impl Editor {
         }
     }
 
-    /// "Make MIDI clip": the window bakes the clip after this frame.
+    /// "Bake MIDI": the window bakes the clip after this frame.
     fn bake(&mut self) {
         self.edits.push(GeneratorEdit {
             clip_id: self.clip_id,
@@ -284,7 +284,7 @@ fn top_bars(
 
     let left = ui.cursor().min.x;
     let bar = ui.horizontal(|ui| {
-        let width = pill_width_for(ui, &["Clear all", "Invert all", "Randomize all", "Make MIDI clip"]);
+        let width = pill_width_for(ui, &["Clear all", "Invert all", "Randomize all", "Bake MIDI"]);
         let button = |ui: &mut egui::Ui, text: &str, hover: &str| {
             ui.add_sized([width, TOGGLE_SIZE.y], egui::Button::new(text))
                 .on_hover_text(hover)
@@ -318,7 +318,7 @@ fn top_bars(
         );
         if button(
             ui,
-            "Make MIDI clip",
+            "Bake MIDI",
             "Keep the notes as an ordinary MIDI clip and drop the Schrittmacher; the notes stay editable in the piano roll",
         ) {
             ed.bake();

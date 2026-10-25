@@ -1353,7 +1353,7 @@ library cannot touch `self`.** The generator editor is drawn while
 that same library. Section 16's rule applies to editor windows too: the
 panel returns deferred edits (`GeneratorEdit`, each carrying the whole
 new value so two changes in one frame compose) and
-`apply_generator_edits` applies them after the loop. The Schrittmacher's "Make MIDI clip" (right end of the action row, aligned to the rows pane width of the previous frame) is such an edit (`bake`); its note names go through `note_name_in_key` with `KeyboardLayout::note_key()` (`GeneratorPanelCtx.note_key`), as the piano roll's do: sharps unless the picker's "Note names: By key" is chosen.
+`apply_generator_edits` applies them after the loop. The Schrittmacher's "Bake MIDI" (right end of the action row, aligned to the rows pane width of the previous frame) is such an edit (`bake`); its note names go through `note_name_in_key` with `KeyboardLayout::note_key()` (`GeneratorPanelCtx.note_key`), as the piano roll's do: sharps unless the picker's "Note names: By key" is chosen.
 
 **The LFO editor is the same shape, for an automation clip** (`lfo_macher_ui.rs`):
 `draw_automation_editor_windows` sends a generated clip to `lfo_macher_ui::window_body`

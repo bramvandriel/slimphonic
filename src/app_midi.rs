@@ -706,7 +706,7 @@ impl SlimphonicApp {
         }
     }
 
-    /// "Make MIDI clip": the clip keeps its rendered notes and loop as plain content and
+    /// "Bake MIDI": the clip keeps its rendered notes and loop as plain content and
     /// loses the generator and its history, in one app undo step. Its open editor then
     /// draws the piano roll. The name stays as it is.
     pub(crate) fn bake_generator(&mut self, clip_id: u64) {
