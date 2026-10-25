@@ -256,6 +256,43 @@ fn the_measured_size_grows_by_one_row_per_row() {
     );
 }
 
+#[test]
+fn f1_toggles_the_shortcut_list() {
+    let mut w = Window::new();
+    let open_id = egui::Id::new(("groovebox_shortcuts_open", salt(&w)));
+    let f1 = || egui::Event::Key {
+        key: egui::Key::F1,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    };
+    w.plain(vec![f1()]);
+    assert_eq!(w.ctx.data(|d| d.get_temp::<bool>(open_id)), Some(true));
+    w.plain(vec![f1()]);
+    assert_eq!(w.ctx.data(|d| d.get_temp::<bool>(open_id)), Some(false));
+}
+
+#[test]
+fn note_length_is_inactive_on_a_run_pad() {
+    let mut w = Window::new();
+    let id = format!(
+        "{:?}",
+        egui::Id::new(("groovebox_row_knob", "len", salt(&w), 0))
+    );
+    let knob = w.rect(&id).center();
+    w.drag(knob, knob - egui::vec2(0.0, 40.0), 8);
+    assert_eq!(w.groovebox().pattern().rows[0].note_length, 1, "Run: inert");
+    let handle = w.app.tracks[w.idx].slot.handle().unwrap().clone();
+    crate::parameters::apply_user_edit(&handle.controls[MODE_BASE_ID], 1.0);
+    w.plain(Vec::new());
+    w.drag(knob, knob - egui::vec2(0.0, 40.0), 8);
+    assert!(
+        w.groovebox().pattern().rows[0].note_length > 1,
+        "Gate: it turns"
+    );
+}
+
 fn has_rect(w: &Window, what: &str) -> bool {
     w.ctx
         .data(|d| {

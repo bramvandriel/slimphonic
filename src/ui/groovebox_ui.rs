@@ -22,8 +22,8 @@ use super::preset_ui::{BAR_CELL, BAR_GAP};
 use super::widgets::{
     button_pill, control_choice_pill, db_format, knob_control_ui, pan_knob_control_ui,
     pill_width_for, pill_width_tight, step_cell_left, step_row, step_row_size, step_tools_menu,
-    text_width, IntKnob, KnobFormat, KnobSize, PillLook, StepLanes, StepRowStyle, StepTool,
-    PILL_SPACING,
+    text_width, widget_state_scope, IntKnob, KnobFormat, KnobSize, PillLook, StepLanes,
+    StepRowStyle, StepTool, WidgetState, PILL_SPACING,
 };
 use crate::midi_clip::NoteExpressionKind;
 use crate::midi_generator::groovebox::{
@@ -285,6 +285,7 @@ pub(crate) fn draw_panel(
     test_geometry::clear(ui.ctx());
     let salt = Arc::as_ptr(handle) as usize;
     release_due_auditions(ui.ctx(), track, salt);
+    shortcuts_help(ui.ctx(), salt);
     let drawn = ui.scope(|ui| {
         ui.spacing_mut().item_spacing = egui::vec2(GAP, GAP);
         let length = usize::from(groovebox.length).clamp(1, MAX_STEPS);
@@ -715,7 +716,13 @@ fn draw_row(
             ),
         ];
         for (k, (knob, value)) in timing.iter().enumerate() {
-            let (edit, _rect) = cell(ui, cols.timing_knob, |ui| knob.show(ui, *value));
+            // A pad in Run plays its sample to the end: its note length does nothing there.
+            let active = k != 0 || super::drumkit_ui::pad_mode(handle, i) != 0;
+            let (edit, _rect) = cell(ui, cols.timing_knob, |ui| {
+                widget_state_scope(ui, WidgetState::active_if(active), |ui| {
+                    knob.show(ui, *value)
+                })
+            });
             #[cfg(test)]
             test_geometry::note(ui.ctx(), format!("{:?}", knob.id), _rect);
             if let Some((value, edge)) = edit {
@@ -808,6 +815,70 @@ fn playing_step(
         return None;
     }
     Some((position / step_beats).floor() as usize % length)
+}
+
+// ------------------------------------------------------------------ F1
+
+/// The window's keys and gestures. The step gestures are fixed, whatever the control
+/// scheme: a step has no fine mode, copy or selection for the scheme's modifiers to mean.
+const SHORTCUTS: super::ShortcutGroups = &[
+    (
+        "Steps",
+        &[
+            (
+                "Click",
+                "Light a step (off, the row's velocity, accent, off); sounds it while stopped",
+            ),
+            ("Right-click", "Clear a step"),
+            ("Drag up / down", "A step's velocity"),
+            (
+                "Shift + drag up / down",
+                "A step's pitch, a semitone at a time (fixed)",
+            ),
+            (
+                "Shift + drag left / right",
+                "A step's pan, 5 % at a time (fixed)",
+            ),
+            ("Shift + click", "Reset a step's pitch and pan (fixed)"),
+        ],
+    ),
+    (
+        "Pattern",
+        &[
+            (
+                "Space",
+                "Play the pattern in a loop from the bar under the playhead; stop",
+            ),
+            ("Ctrl + Space", "Play or stop the song"),
+            ("Ctrl + Z", "Undo the last edit, a knob or a step"),
+            ("Ctrl + Shift + Z / Ctrl + Y", "Redo"),
+            ("F2 / Ctrl + R", "Rename the selected pad"),
+        ],
+    ),
+    (
+        "Help",
+        &[
+            ("F1", "Show/hide this shortcut list"),
+            ("Esc", "Close this shortcut list"),
+        ],
+    ),
+];
+
+/// F1 in the window toggles the shortcut list (`widgets::shortcuts_window`).
+fn shortcuts_help(ctx: &egui::Context, salt: usize) {
+    let open_id = egui::Id::new(("groovebox_shortcuts_open", salt));
+    let mut open: bool = ctx.data(|d| d.get_temp(open_id)).unwrap_or(false);
+    if !ctx.wants_keyboard_input() && ctx.input(|i| i.key_pressed(egui::Key::F1)) {
+        open = !open;
+    }
+    super::shortcuts_window(
+        ctx,
+        "groovebox",
+        "Groovebox Shortcuts",
+        &mut open,
+        SHORTCUTS,
+    );
+    ctx.data_mut(|d| d.insert_temp(open_id, open));
 }
 
 // ------------------------------------------------------------------ the Env dialog

@@ -1584,6 +1584,33 @@ Added the same evening: a `manual-link` entry
   Out of scope: curves per note, the other CLAP expression kinds (volume,
   vibrato, expression, brightness), VST3 note expression, SMF export of
   expressions, recording expressions from MPE controllers.
+- **20261025. Slim Groovebox** (`plans/20261025.SlimGroovebox.md`, built as U0 to U8
+  on 2026-10-25) — Bram's ask: a drum step sequencer as one instrument, the Drum Kit's
+  sound with Schrittmacher steps. Built as the "sketch" model: the Drum Kit's engine under
+  a second descriptor (`com.slimphonic.groovebox` in `drumkit.clap`, kits shared under
+  the Drum Kit's preset id) plus a host-side pattern on `Track::groovebox`
+  (`midi_generator/groovebox.rs`), present exactly while the instrument is the Groovebox,
+  in every undo checkpoint and `project.json`. Up to 16 rows (row i = pad note 36 + i),
+  four slots A..D of step settings, one plugin-wide Length in sixteenths from the meter's
+  list; the pattern is exactly Length × 1/16 (D2: a slower row is cut, a faster one
+  repeats, nothing rings past the end). Steps carry velocity, pitch (a Tuning expression)
+  and pan (a Pan expression), which the Drum Kit plays per hit (U2b) and `.mid` files
+  carry as MPE (U2c, its own entry). The panel (`ui/groovebox_ui.rs`): the kit preset bar,
+  Length, Clear all, the slots and Bake MIDI on top; one Schrittmacher-high row per pad
+  (pad two cells wide, Vol/Pan/Tun/Chk, the Mode pills, step, Len/Off/Vel, the steps, the
+  row menu); a Plus row; the window refits per rows and Length. Bram's calls: D1a (the
+  pattern sounds only during Groovebox Play, never in the song), D3a (Space in the window
+  plays it from the bar under the playhead, O1a, through clip play's loop override), D4a
+  (the window's Ctrl+Z undoes its newest edit, knob or step: `UndoLanes` orders the
+  window's parameter undo and app undo), D5a (the pattern belongs to the instance), O4a
+  (removing the last row empties its pad, undo brings the sample back), O6b (Bake MIDI
+  makes an unplaced library clip "Groovebox A 1"), O7a (rows grow to the filled pads;
+  only grows), a slot picked while playing waits for the wrap, step clicks sound while
+  stopped (C1a), the step gestures are fixed (the one exception to the control scheme),
+  "when in doubt, make the pads wider". Measured, not as first drawn: the knobs and pills
+  did not fit under the preset bar beside a pad, so the pad stands under Init and Load and
+  the kit button stretches to the timing block's right edge. Not built: chaining slots, a
+  per-row mute or solo (removed from the Schrittmacher too), the pattern in the song.
 - **20261025. Per-note tuning and pressure in `.mid` files as MPE** (Groovebox U2c,
   `plans/20261025.SlimGroovebox.md`, 4.0c and 8.1 R5) — Bram's ask: store per-note
   pitch the standard way before anything of our own. A channel pitch bend bends every

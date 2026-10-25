@@ -21,7 +21,7 @@ Paths are relative to `src/`.
 | `ui/compressor_ui.rs` | Slim Compressor's dedicated editor panel: graph as wide as the Compress pane, with a live level dot and the "auto +x.x dB" makeup (`DynamicsGraph::show_level_dot`/`show_makeup`, off for Gate and Limiter); a slower overlay drawing input (one filled area, `filled_area_mesh`) and output (a line) as peak level per column, the input aligned through the latency, and the gain in the accent, all on one 0..-48 dB axis, each a 3-point-smoothed polyline; columns are binned on the tap's absolute frame stamps (`amplitude_columns`), so a column's level never changes as it scrolls, only its x (`WaveformOverlay::amplitude`; Gate, Limiter and Saturation keep waveforms); panes Compress, Envelope, Sidechain (inactive without a source, `titled_pane_in_state`; Ignore Bass is the standard `toggle_pill`), Output. |
 | `ui/delay_ui.rs` | The Delay's dedicated editor panel (Time, Feedback, Filter, Character, Output); the Time knob is `widgets::rate_control` through two `EffectControl`s, the Free/Sync pills sized to their labels. |
 | `ui/drumkit_ui.rs` | The Drum Kit's editor panel: a 4x4 pad grid coloured by choke group. |
-| `ui/groovebox_ui.rs` | The Slim Groovebox's panel: the kit preset bar, Length, slots A..D, then one Schrittmacher-high row per pad (pad, Vol/Pan/Tun/Chk knobs, Mode pills; step, Len/Off/Vel; the steps; the row menu); edits a working copy of `Track::groovebox` and hands it back with its gesture; refits the window per rows and Length (`measure_panel_size`). The window's Ctrl+Z undoes its newest edit, a knob (its parameter undo) or a step (app undo), in order (`app_groovebox::UndoLanes`). Also in `src/midi_generator/CLAUDE.md`. |
+| `ui/groovebox_ui.rs` | The Slim Groovebox's panel: the kit preset bar, Length, slots A..D, then one Schrittmacher-high row per pad (pad, Vol/Pan/Tun/Chk knobs, Mode pills; step, Len/Off/Vel; the steps; the row menu); edits a working copy of `Track::groovebox` and hands it back with its gesture; refits the window per rows and Length (`measure_panel_size`, cached per shape, sent only on a change: per instance, not a `OnceLock`). The window's Ctrl+Z undoes its newest edit, a knob (its parameter undo) or a step (app undo), in order (`app_groovebox::UndoLanes`); Space plays the pattern (`app_groovebox_play.rs`); Bake MIDI makes a library clip; the Env pill opens the pad's envelope over its sample; F1 lists the keys. Dispatched as `BundledInstrumentKind::Groovebox`; its pads take drops as the Drum Kit's do. Also in `src/midi_generator/CLAUDE.md`. |
 | `ui/groovebox_ui/tests.rs` | Test-only: the Groovebox panel through real pointer input and app undo. |
 | `ui/effects_ui.rs` | The Filters & Effects pane, the effect-chain widget and the instrument/effect plugin wrapper windows. |
 | `ui/export_ui.rs` | The Export dialog: Render (range, tail, master/stems and the stem checklist), Format, Quality and Output panes, the progress footer and the done report; `ExportSettings` in `settings.rs`. |
@@ -1080,6 +1080,12 @@ extract, don't reimplement":
   holds each to it, as it does the Drum Kit, Luthier and Schrittmacher.
   The bordered `pill_button_sized` and `PillLook::Accent` remain only in
   the Export dialog.
+- **A step row's gestures are fixed, the one exception to the control scheme**
+  (`widgets::step_row`, the Schrittmacher and the Groovebox): Shift + drag is a step's
+  pitch (up/down) or pan (left/right), Shift + click resets both, whatever the scheme's
+  modifiers mean elsewhere, because a step has no fine mode, copy or selection for them to
+  mean. The Controls dialog's `describe` does not cover them; the Groovebox's F1 list
+  names them as fixed.
 - **Every audio-frequency knob uses `KnobFormat::Frequency`**, never
   `Raw { suffix: " Hz" }`: equal rotation per octave (20 Hz..20 kHz is
   ten octaves at a tenth of a turn each), Hz/kHz display, "2.5k" typed
