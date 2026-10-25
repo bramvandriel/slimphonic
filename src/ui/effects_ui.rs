@@ -4495,6 +4495,7 @@ impl SlimphonicApp {
         let mut reload_tracks = Vec::new();
         let mut sleep_picks = Vec::new();
         let mut groovebox_outputs = Vec::new();
+        let mut groovebox_steps = Vec::new();
         let claim_devices = claim_devices(self.midi.devices());
         let frame = InstrumentWindowFrame {
             sample_rate: self.audio.as_ref().map(|a| a.sample_rate).unwrap_or(48_000),
@@ -4544,6 +4545,9 @@ impl SlimphonicApp {
             if let Some(out) = outcome.groovebox {
                 groovebox_outputs.push((track.id, out));
             }
+            if let Some(step) = outcome.groovebox_step {
+                groovebox_steps.push((track.id, step));
+            }
             if let Some(on) = outcome.head_actions.may_sleep {
                 let key = track.slot.handle().and_then(|h| h.source.key());
                 sleep_picks.push((key, on, track.track.instrument_readouts()));
@@ -4554,6 +4558,9 @@ impl SlimphonicApp {
         }
         for id in reload_tracks {
             self.reload_instrument(id);
+        }
+        for (id, step) in groovebox_steps {
+            self.step_groovebox_pattern(id, step);
         }
         for (id, out) in groovebox_outputs {
             self.apply_groovebox_output(id, out);
@@ -4649,6 +4656,8 @@ struct WindowOutcome {
     keys: crate::computer_keyboard::KeyboardFeed,
     /// The Groovebox panel's edits and row commands.
     groovebox: Option<super::groovebox_ui::GrooveboxOutput>,
+    /// The Groovebox window's undo or redo of a pattern edit (app undo).
+    groovebox_step: Option<crate::edit_history::UndoStep>,
 }
 
 /// One track's instrument editor: its OS window (kept alive, invisible,
@@ -4822,6 +4831,11 @@ fn draw_instrument_window(
     };
     track.param_undo.bind(controls);
     let param_undo = &mut track.param_undo;
+    // A Groovebox window's Ctrl+Z undoes its newest edit, a knob (this history) or a
+    // step (app undo, applied after the loop): `UndoLanes` keeps their order.
+    let is_groovebox = track.groovebox.is_some();
+    let groovebox_lanes = &mut track.groovebox_lanes;
+    let mut groovebox_step = None;
     let host_panel_shown =
         !(effective_tab == crate::WrapperTab::Native && gui_supported) && !controls.is_empty();
     let mut undo_step = None;
@@ -5049,16 +5063,26 @@ fn draw_instrument_window(
                     ui.add_space(WRAPPER_BAR_GAP);
                     undo_step = super::widgets::undo_redo_request(
                         ui,
-                        param_undo.can_undo(),
-                        param_undo.can_redo(),
+                        param_undo.can_undo()
+                            || (is_groovebox
+                                && groovebox_lanes.can(crate::edit_history::UndoStep::Undo)),
+                        param_undo.can_redo()
+                            || (is_groovebox
+                                && groovebox_lanes.can(crate::edit_history::UndoStep::Redo)),
                         !ctx.wants_keyboard_input(),
                     );
                 }
             });
         });
         if let Some(step) = undo_step {
-            param_undo.step(step, controls, Some(&preset_host));
+            let lane = is_groovebox.then(|| groovebox_lanes.take(step)).flatten();
+            if lane == Some(crate::app_groovebox::UndoLane::Pattern) {
+                groovebox_step = Some(step);
+            } else {
+                param_undo.step(step, controls, Some(&preset_host));
+            }
         }
+        let pushed_before = param_undo.pushed();
         // A new scale: the GUI is created anew after the cooldown this starts.
         let any_gui_destroyed_at = if gui_scale_picked.is_some() {
             destroy_native_gui_for_rescale(&NativeGuiAccess(&**track_handle), embedded_gui);
@@ -5124,6 +5148,9 @@ fn draw_instrument_window(
             param_undo.record_bar_before(before, ctx.input(|i| i.time));
         }
         observe_param_edits(ctx, param_undo, &values_before, controls);
+        if is_groovebox && param_undo.pushed() > pushed_before {
+            groovebox_lanes.record(crate::app_groovebox::UndoLane::Params);
+        }
         if let Some(status) = preset_host.status.take() {
             outcome.status = Some(status);
         }
@@ -5215,6 +5242,7 @@ fn draw_instrument_window(
     outcome.keys_to_plugin_picked = keys_to_plugin_picked;
     outcome.head_actions = head_actions;
     outcome.groovebox = groovebox_out;
+    outcome.groovebox_step = groovebox_step;
     outcome
 }
 

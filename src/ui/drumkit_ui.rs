@@ -1019,11 +1019,18 @@ fn pad_name(pad: usize, names: &[crate::clap_host::ClapNoteNameEntry]) -> Option
     crate::midi_clip::note_name_override(FIRST_PAD_NOTE + pad as u8, names)
 }
 
-/// The grid tile's label for `pad`: its name truncated hard, else a plain
-/// number. Pure, for a direct test.
-fn pad_grid_label(pad: usize, names: &[crate::clap_host::ClapNoteNameEntry]) -> String {
+/// A square pad's label length: a name is truncated hard to this many characters.
+const PAD_LABEL_CHARS: usize = 6;
+
+/// The tile's label for `pad`: its name truncated hard to `chars` characters (a wider
+/// pad shows more of it), else a plain number. Pure, for a direct test.
+fn pad_grid_label(
+    pad: usize,
+    names: &[crate::clap_host::ClapNoteNameEntry],
+    chars: usize,
+) -> String {
     match pad_name(pad, names) {
-        Some(name) => truncate_label(name, 6),
+        Some(name) => truncate_label(name, chars),
         None => (pad + 1).to_string(),
     }
 }
@@ -1165,7 +1172,9 @@ pub(crate) fn draw_pad(
         UNSELECTED_OUTLINE
     };
 
-    let pad_label = pad_grid_label(pad, names);
+    // As many characters as fit: a square pad's six per pad width.
+    let chars = ((size.x / PAD_SIZE) * PAD_LABEL_CHARS as f32).floor() as usize;
+    let pad_label = pad_grid_label(pad, names, chars.max(PAD_LABEL_CHARS));
     let label_font_size = if pad_label.chars().count() <= 2 {
         15.0
     } else {
@@ -1851,44 +1860,52 @@ mod pad_grid_label_tests {
     fn unconfigured_pad_shows_a_plain_number() {
         // The kit leaves empty, unrenamed pads out of its list.
         let names = [entry(2, "Snare")];
-        assert_eq!(pad_grid_label(0, &names), "1");
-        assert_eq!(pad_grid_label(1, &names), "2");
+        assert_eq!(pad_grid_label(0, &names, PAD_LABEL_CHARS), "1");
+        assert_eq!(pad_grid_label(1, &names, PAD_LABEL_CHARS), "2");
     }
 
     #[test]
     fn names_are_found_by_key_not_list_position() {
         // A sparse list: only pads 3 and 6 are named.
         let names = [entry(2, "Snare"), entry(5, "Hat")];
-        assert_eq!(pad_grid_label(2, &names), "Snare");
-        assert_eq!(pad_grid_label(5, &names), "Hat");
-        assert_eq!(pad_grid_label(0, &names), "1");
+        assert_eq!(pad_grid_label(2, &names, PAD_LABEL_CHARS), "Snare");
+        assert_eq!(pad_grid_label(5, &names, PAD_LABEL_CHARS), "Hat");
+        assert_eq!(pad_grid_label(0, &names, PAD_LABEL_CHARS), "1");
         assert_eq!(pad_name(1, &names), None);
     }
 
     #[test]
     fn a_pad_renamed_to_a_number_shows_that_number_as_given() {
         let names = [entry(1, "2"), entry(4, "Pad 5")];
-        assert_eq!(pad_grid_label(1, &names), "2");
-        assert_eq!(pad_grid_label(4, &names), "Pad 5");
+        assert_eq!(pad_grid_label(1, &names, PAD_LABEL_CHARS), "2");
+        assert_eq!(pad_grid_label(4, &names, PAD_LABEL_CHARS), "Pad 5");
     }
 
     #[test]
     fn missing_entry_also_falls_back_to_a_plain_number() {
         // Fewer entries than pads must degrade gracefully.
         let names: [ClapNoteNameEntry; 0] = [];
-        assert_eq!(pad_grid_label(5, &names), "6");
+        assert_eq!(pad_grid_label(5, &names, PAD_LABEL_CHARS), "6");
     }
 
     #[test]
     fn a_real_pad_name_replaces_the_number() {
         let names = [entry(0, "Kick")];
-        assert_eq!(pad_grid_label(0, &names), "Kick");
+        assert_eq!(pad_grid_label(0, &names, PAD_LABEL_CHARS), "Kick");
+    }
+
+    #[test]
+    fn a_wider_pad_shows_more_of_a_long_name() {
+        let names = [entry(0, "Deep808KickDrum")];
+        let label = pad_grid_label(0, &names, 12);
+        assert_eq!(label.chars().count(), 12, "{label:?}");
+        assert!(label.starts_with("Deep808Kick"), "{label:?}");
     }
 
     #[test]
     fn a_long_pad_name_gets_truncated_to_fit_the_tile() {
         let names = [entry(0, "Deep808KickDrum")];
-        let label = pad_grid_label(0, &names);
+        let label = pad_grid_label(0, &names, PAD_LABEL_CHARS);
         assert!(
             label.chars().count() <= 6,
             "expected a hard-truncated label, got {label:?}"

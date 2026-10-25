@@ -3685,10 +3685,10 @@ mod undo_reuse_tests {
         );
     }
 
-    /// The committed `drumkit.clap` also plays as the Groovebox, under its own id, with the
-    /// Drum Kit's panel for now; the Browser lists it nowhere until its own panel ships.
+    /// The committed `drumkit.clap` also plays as the Groovebox, under its own id, with its
+    /// own panel, and the Browser lists both.
     #[test]
-    fn the_drum_kit_clap_loads_as_the_groovebox_and_is_not_listed_yet() {
+    fn the_drum_kit_clap_loads_as_the_groovebox_and_both_are_listed() {
         let drumkit = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("plugins/slimphonic_drumkit/drumkit.clap");
         let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
@@ -3726,7 +3726,7 @@ mod undo_reuse_tests {
             "{shown:?}"
         );
         assert!(
-            !shown.iter().any(|id| id == crate::BUNDLED_GROOVEBOX_ID),
+            shown.iter().any(|id| id == crate::BUNDLED_GROOVEBOX_ID),
             "{shown:?}"
         );
     }

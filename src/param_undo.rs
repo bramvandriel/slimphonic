@@ -92,6 +92,8 @@ pub(crate) struct ParamUndo {
     owner: Option<Arc<AtomicF32>>,
     history: EditHistory<Entry>,
     pending: Option<Pending>,
+    /// Entries pushed so far, so a window can tell this history gained one.
+    pushed: u64,
 }
 
 /// A gesture still in progress: each changed control's value before it,
@@ -236,7 +238,13 @@ impl ParamUndo {
                 state: pending.state_before.map(Arc::new),
                 bar: pending.bar_before,
             });
+            self.pushed += 1;
         }
+    }
+
+    /// How many entries this history has gained in all.
+    pub(crate) fn pushed(&self) -> u64 {
+        self.pushed
     }
 
     pub(crate) fn can_undo(&self) -> bool {

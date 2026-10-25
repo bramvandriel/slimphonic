@@ -159,9 +159,9 @@ impl Columns {
             .ceil();
         let pill = pill_width_tight(ui, &MODE_NAMES);
         let pills = 3.0 * pill + 2.0 * PILL_SPACING;
-        // The pad stands under Init, as wide; the knobs and pills, measured, do not fit
-        // under the rest of the bar, so the sound block runs past Save.
-        let pad = BAR_CELL;
+        // The pad stands under Init and Load, as wide, room for a long pad name; the
+        // sound block then runs past Save.
+        let pad = 2.0 * BAR_CELL + BAR_GAP;
         let sound = pad + GAP + 4.0 * knob + 3.0 * GAP + GAP + pills;
         let rates: Vec<&str> = Rate::ALL.iter().map(|r| r.label()).collect();
         let combo = |labels: &[&str]| {

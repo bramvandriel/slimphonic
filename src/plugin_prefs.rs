@@ -18,10 +18,6 @@ use crate::AnyPluginInfo;
 
 /// The native-GUI scales the wrapper bar offers, in percent; `None` is Auto (the display
 /// scale, `pixels_per_point`).
-/// Bundled plugins left out of every list while their panel is being built (the
-/// Groovebox until its own panel ships); a project naming one still loads it.
-const NOT_YET_LISTED: &[&str] = &[crate::BUNDLED_GROOVEBOX_ID];
-
 pub(crate) const GUI_SCALE_CHOICES: [Option<u16>; 4] = [None, Some(100), Some(125), Some(150)];
 
 /// The saved scales this build uses; a hand-edited file may hold anything.
@@ -200,9 +196,7 @@ impl PluginPrefs {
     /// `available` as the Browser and the pickers list it: a plugin installed in both
     /// formats shows as its CLAP.
     pub(crate) fn displayed_plugins(&self, available: &[AnyPluginInfo]) -> Vec<AnyPluginInfo> {
-        let mut shown = dedupe_formats(available, &self.aliases);
-        shown.retain(|p| !(p.is_bundled() && NOT_YET_LISTED.contains(&p.key_id().as_ref())));
-        shown
+        dedupe_formats(available, &self.aliases)
     }
 
     /// Who hides this plugin, if anyone: the user's list wins, then the Editor's minus the

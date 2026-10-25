@@ -869,6 +869,8 @@ struct Track {
     /// The Groovebox's pattern, exactly while the instrument is the Groovebox
     /// (`app_groovebox::sync_groovebox`).
     groovebox: Option<midi_generator::groovebox::Groovebox>,
+    /// Which history each of the Groovebox window's undo steps lives in.
+    groovebox_lanes: app_groovebox::UndoLanes,
 }
 
 impl Track {
@@ -978,6 +980,7 @@ impl Track {
             automation_instances: Vec::new(),
             audio_input: None,
             groovebox: None,
+            groovebox_lanes: Default::default(),
         }
     }
 

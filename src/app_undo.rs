@@ -844,6 +844,27 @@ impl SlimphonicApp {
         self.debug_check_hierarchy();
     }
 
+    /// Whether the step `step` would take changes track `track_id`'s Groovebox pattern.
+    pub(crate) fn top_step_changes_groovebox(
+        &self,
+        track_id: u64,
+        step: crate::edit_history::UndoStep,
+    ) -> bool {
+        let stack = match step {
+            crate::edit_history::UndoStep::Undo => &self.app_undo_stack,
+            crate::edit_history::UndoStep::Redo => &self.app_redo_stack,
+        };
+        let Some(top) = stack.last() else {
+            return false;
+        };
+        let current = self.tracks.iter().find(|t| t.id == track_id);
+        let saved = top.tracks.iter().find(|t| t.id == track_id);
+        match (current, saved) {
+            (Some(current), Some(saved)) => current.groovebox != saved.groovebox,
+            _ => false,
+        }
+    }
+
     pub(crate) fn undo(&mut self) {
         if let Some(snapshot) = self.app_undo_stack.pop() {
             let mut current = self.snapshot_tracks();
