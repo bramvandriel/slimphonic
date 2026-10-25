@@ -34,8 +34,8 @@ SLIMPHONIC_SMOKE=1 timeout 30 cargo run --release --quiet > /tmp/smoke.log 2>&1
 Redirect the smoke run to a file rather than piping it: piping through
 `timeout` has silently dropped output before.
 
-CI (`.github/workflows/ci.yml`) runs all but the smoke run on every push
-and pull request (warnings denied through
+CI (`.github/workflows/ci.yml`) runs all but the smoke run once a day (03:17 UTC,
+or by hand from the Actions tab; warnings denied through
 `CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS`, which adds to the
 `x86-64-v2` target-cpu flag in `.cargo/config.toml` where `RUSTFLAGS`
 would replace it), and does

@@ -4,11 +4,12 @@
 # crates and the plugins are separate steps of the second.
 name: CI
 
+# Once a day rather than on every push (Bram, 2026-10-25), as an extra check
+# behind the ritual each change already passes; a manual run stays possible.
 on:
-  push:
-    branches: [master]
-    tags: ["v*"]
-  pull_request:
+  schedule:
+    - cron: '17 3 * * *'
+  workflow_dispatch:
 
 env:
   CARGO_TERM_COLOR: always
