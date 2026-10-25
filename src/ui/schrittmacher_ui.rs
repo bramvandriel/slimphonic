@@ -1,5 +1,5 @@
-//! The Schrittmacher's editor: a preset bar, the global controls, and eight rows (mute/solo,
-//! the note, the rate, three knobs, the step row and a function menu). The panel reads the
+//! The Schrittmacher's editor: a preset bar, the global controls, and eight rows (the note,
+//! the rate, three knobs, the step row and a function menu). The panel reads the
 //! clip and returns `GeneratorEdit`s (`generator_ui`); every control's change becomes one
 //! edit that carries the whole generator, so two changes in one frame compose.
 
@@ -11,8 +11,8 @@ use super::generator_ui::{GeneratorPanelCtx, PanelOutput};
 use super::icons;
 use super::preset_ui::{preset_bar, BarSnapshot, PresetHost, PresetTarget};
 use super::widgets::{
-    button_pill, daw_toggle_button, knob_ui, note_selector_edit, pill_width_for, step_row,
-    step_row_size, text_width, titled_pane, undo_redo_request, KnobFormat, KnobSize, StepRowStyle,
+    button_pill, knob_ui, note_selector_edit, pill_width_for, step_row, step_row_size, text_width,
+    titled_pane, undo_redo_request, KnobFormat, KnobSize, StepRowStyle,
 };
 use crate::load_safety::LoadWarnings;
 use crate::midi_clip::MidiClip;
@@ -362,44 +362,10 @@ fn draw_row(
     marker: Option<u8>,
 ) {
     let row = ed.working.rows[i].clone();
-    let audible = ed.working.row_is_audible(i);
     let gate = ed.working.mode == Mode::Gate;
     let clip_id = ed.clip_id;
     let salt = (clip_id, i);
     ui.horizontal(|ui| {
-        ui.scope(|ui| {
-            // Zero padding so the stacked pair keeps `TOGGLE_SIZE`, as the Tracks pane's does.
-            ui.spacing_mut().button_padding = egui::Vec2::ZERO;
-            ui.spacing_mut().interact_size = egui::Vec2::ZERO;
-            ui.spacing_mut().item_spacing.x = 2.0;
-            if daw_toggle_button(
-                ui,
-                TOGGLE_SIZE,
-                row.mute,
-                "M",
-                None,
-                theme::palette().mute_active,
-            )
-            .on_hover_text("Mute")
-            .clicked()
-            {
-                ed.change_row(i, GestureEdge::Instant, |r| r.mute = !row.mute);
-            }
-            if daw_toggle_button(
-                ui,
-                TOGGLE_SIZE,
-                row.solo,
-                "S",
-                None,
-                theme::palette().active_note,
-            )
-            .on_hover_text("Solo")
-            .clicked()
-            {
-                ed.change_row(i, GestureEdge::Instant, |r| r.solo = !row.solo);
-            }
-        });
-
         let note_size = egui::vec2(metrics.note, TOGGLE_SIZE.y);
         #[cfg(test)]
         test_geometry::note(
@@ -477,14 +443,7 @@ fn draw_row(
         #[cfg(test)]
         test_geometry::note(ui.ctx(), format!("bank{i}"), rect);
         let mut steps = row.steps;
-        let style = StepRowStyle::new(
-            ui,
-            if audible {
-                ctx.accent
-            } else {
-                ctx.accent.gamma_multiply(0.4)
-            },
-        );
+        let style = StepRowStyle::new(ui, ctx.accent);
         let bank = step_row(
             ui,
             rect,
@@ -730,9 +689,6 @@ pub(super) fn playing_steps(
     };
     let ticks = (f64::from(beat) * f64::from(crate::midi_generator::TICKS_PER_BEAT)).floor() as i64;
     for (i, row) in s.rows.iter().enumerate().take(ROWS) {
-        if !s.row_is_audible(i) {
-            continue;
-        }
         let step_ticks = i64::from(row.rate.ticks(meter));
         let length = i64::from(row.length.clamp(1, STEPS as u8));
         let offset = i64::from(row.offset_pct) * step_ticks / 100;

@@ -461,8 +461,6 @@ pub struct SchrittmacherRowData {
     pub velocity: u8,
     /// `i32` so an out-of-range file clamps with a warning.
     pub offset_pct: i32,
-    pub mute: bool,
-    pub solo: bool,
     /// 16 velocities, 0 = off; a `Vec` so a wrong count is repaired with a warning.
     pub steps: Vec<u8>,
 }
@@ -988,8 +986,6 @@ pub(crate) fn generator_to_data(generator: &Generator) -> GeneratorData {
                     length: r.length,
                     velocity: r.velocity,
                     offset_pct: r.offset_pct as i32,
-                    mute: r.mute,
-                    solo: r.solo,
                     steps: r.steps.to_vec(),
                 })
                 .collect(),
@@ -1083,8 +1079,6 @@ fn row_from_data(d: SchrittmacherRowData, number: usize, warnings: &mut LoadWarn
         length: clamp_warn(d.length as i32, 1, STEPS as i32, &what("length"), warnings) as u8,
         velocity: clamp_warn(d.velocity as i32, 1, 127, &what("velocity"), warnings) as u8,
         offset_pct: clamp_warn(d.offset_pct, -100, 100, &what("offset"), warnings) as i8,
-        mute: d.mute,
-        solo: d.solo,
         steps,
     }
 }

@@ -28,6 +28,17 @@ fn edited(app: &SlimphonicApp, id: u64, f: impl FnOnce(&mut Schrittmacher)) -> G
     Generator::Schrittmacher(s)
 }
 
+/// Leaves row 0 the only one that shapes the cycle: every other row takes its rate and
+/// length, with no steps.
+fn only_row_zero(s: &mut Schrittmacher) {
+    let (rate, length) = (s.rows[0].rate, s.rows[0].length);
+    for row in &mut s.rows[1..] {
+        row.rate = rate;
+        row.length = length;
+        row.steps = [0; 16];
+    }
+}
+
 fn edit(clip_id: u64, generator: Generator, gesture: GestureEdge) -> GeneratorEdit {
     GeneratorEdit {
         clip_id,
@@ -193,7 +204,7 @@ fn editor_undo_restores_parameters_and_notes_without_a_new_history_entry() {
 fn a_parameter_edit_that_changes_no_note_is_still_an_unsaved_change() {
     let mut app = app();
     let id = app.create_generator_clip(GeneratorKind::Schrittmacher, app.generator_init());
-    let g = edited(&app, id, |s| s.rows[7].mute = true);
+    let g = edited(&app, id, |s| s.rows[7].steps = [0; 16]);
     app.apply_generator_edits(vec![edit(id, g, GestureEdge::Instant)]);
     let notes = note_tuples(clip_of(&app, id));
     let fingerprint = app.dirty_fingerprint();
@@ -289,14 +300,12 @@ fn a_time_signature_change_moves_a_bar_row() {
     let mut app = app();
     let id = app.create_generator_clip(GeneratorKind::Schrittmacher, app.generator_init());
     let g = edited(&app, id, |s| {
-        for row in &mut s.rows[1..] {
-            row.mute = true;
-        }
         let row = &mut s.rows[0];
         row.rate = schrittmacher::Rate::Bar;
         row.length = 2;
         row.steps = [0; 16];
         row.steps[1] = 100;
+        only_row_zero(s);
     });
     app.apply_generator_edits(vec![edit(id, g, GestureEdge::Instant)]);
     assert_eq!(clip_of(&app, id).notes[0].start_beat, 4.0);
@@ -314,11 +323,9 @@ fn a_7_and_a_half_beat_cycle_gets_a_natural_length_of_15_beats_in_4_4() {
     let mut app = app();
     let id = app.create_generator_clip(GeneratorKind::Schrittmacher, app.generator_init());
     let g = edited(&app, id, |s| {
-        for row in &mut s.rows[1..] {
-            row.mute = true;
-        }
         s.rows[0].rate = schrittmacher::Rate::N8;
         s.rows[0].length = 15;
+        only_row_zero(s);
     });
     app.apply_generator_edits(vec![edit(id, g, GestureEdge::Instant)]);
     let clip = clip_of(&app, id);
@@ -332,11 +339,9 @@ fn a_generator_clips_natural_length_is_whole_cycles_of_at_least_a_bar() {
     let id = app.create_generator_clip(GeneratorKind::Schrittmacher, app.generator_init());
     assert_eq!(clip_of(&app, id).length_beats(4.0), 4.0, "one 4-beat cycle");
     let g = edited(&app, id, |s| {
-        for row in &mut s.rows[1..] {
-            row.mute = true;
-        }
         s.rows[0].rate = schrittmacher::Rate::N4;
         s.rows[0].length = 3;
+        only_row_zero(s);
     });
     app.apply_generator_edits(vec![edit(id, g, GestureEdge::Instant)]);
     // Two 3-beat cycles: the first multiple that fills a bar.
@@ -351,14 +356,12 @@ fn a_bar_step_and_the_natural_length_follow_the_true_bar_in_eighth_meters() {
     (app.time_sig_num, app.time_sig_den) = (6, 8);
     let id = app.create_generator_clip(GeneratorKind::Schrittmacher, app.generator_init());
     let g = edited(&app, id, |s| {
-        for row in &mut s.rows[1..] {
-            row.mute = true;
-        }
         let row = &mut s.rows[0];
         row.rate = schrittmacher::Rate::Bar;
         row.length = 2;
         row.steps = [0; 16];
         row.steps[1] = 100;
+        only_row_zero(s);
     });
     app.apply_generator_edits(vec![edit(id, g, GestureEdge::Instant)]);
     assert_eq!(clip_of(&app, id).notes[0].start_beat, 3.0);
@@ -377,6 +380,7 @@ fn a_bar_step_and_the_natural_length_follow_the_true_bar_in_eighth_meters() {
         let row = &mut s.rows[0];
         row.rate = schrittmacher::Rate::N8;
         row.length = 7;
+        only_row_zero(s);
     });
     app.apply_generator_edits(vec![edit(id, g, GestureEdge::Instant)]);
     assert_eq!(clip_of(&app, id).loop_end, 3.5);
@@ -386,6 +390,7 @@ fn a_bar_step_and_the_natural_length_follow_the_true_bar_in_eighth_meters() {
     let g = edited(&app, id, |s| {
         s.rows[0].rate = schrittmacher::Rate::N16;
         s.rows[0].length = 5;
+        only_row_zero(s);
     });
     (app.time_sig_num, app.time_sig_den) = (6, 8);
     app.apply_generator_edits(vec![edit(id, g, GestureEdge::Instant)]);
@@ -509,8 +514,7 @@ mod save_and_load {
             s.rows[2].length = 5;
             s.rows[2].offset_pct = -30;
             s.rows[2].steps[1] = 127;
-            s.rows[3].mute = true;
-            s.rows[4].solo = true;
+            s.rows[3].velocity = 70;
         });
         app.apply_generator_edits(vec![edit(id, g, GestureEdge::Instant)]);
         let dir = empty_dir(name);
@@ -576,9 +580,7 @@ mod save_and_load {
                 s.rows[0].length = 1;
                 s.clear_all();
                 s.rows[0].steps[0] = 100;
-                for row in &mut s.rows[1..] {
-                    row.mute = true;
-                }
+                only_row_zero(s);
             });
             app.apply_generator_edits(vec![edit(id, g, GestureEdge::Instant)]);
             app.time_sig_num = 3;
@@ -600,8 +602,6 @@ mod save_and_load {
             length: 16,
             velocity: 100,
             offset_pct: 0,
-            mute: false,
-            solo: false,
             // 'x' is a step at velocity 100, anything else is off.
             steps: steps
                 .chars()

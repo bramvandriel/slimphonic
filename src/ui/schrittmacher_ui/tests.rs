@@ -618,7 +618,6 @@ fn drift_pattern() -> Schrittmacher {
     s.rows[1].length = 12;
     s.rows[2].rate = Rate::N8;
     s.rows[3].offset_pct = 50;
-    s.rows[4].mute = true;
     s
 }
 
@@ -632,7 +631,6 @@ fn the_marker_steps_each_row_at_its_own_rate_and_length() {
     assert_eq!(at(3.0)[1], Some(0), "a 12-step row wraps at 3 beats");
     assert_eq!(at(3.25)[1], Some(1));
     assert_eq!(at(4.0)[0], Some(0), "16 steps of 1/16 wrap at 4 beats");
-    assert_eq!(at(0.0)[4], None, "a muted row has no marker");
     // Half a step of offset: the step lands half a step late, so at the very start the
     // row is still on its last step.
     assert_eq!(at(0.0)[3], Some(15));

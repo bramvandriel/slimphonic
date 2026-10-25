@@ -95,8 +95,6 @@ pub(crate) struct Row {
     pub velocity: u8,
     /// -100..=100 percent of one step.
     pub offset_pct: i8,
-    pub mute: bool,
-    pub solo: bool,
     /// Each step's velocity, 0 = off.
     pub steps: [u8; STEPS],
 }
@@ -209,8 +207,6 @@ impl Schrittmacher {
                     length: 16,
                     velocity: DEFAULT_VELOCITY,
                     offset_pct: 0,
-                    mute: false,
-                    solo: false,
                     steps,
                 }
             })
@@ -222,28 +218,12 @@ impl Schrittmacher {
         }
     }
 
-    /// Whether row `i` sounds: the soloed rows that are not muted if any row is
-    /// soloed (mute wins inside a solo set), else the unmuted ones.
-    pub(crate) fn row_is_audible(&self, i: usize) -> bool {
-        let any_solo = self.rows.iter().any(|r| r.solo);
-        self.rows
-            .get(i)
-            .is_some_and(|r| !r.mute && (r.solo || !any_solo))
-    }
-
-    fn audible_rows(&self) -> Vec<&Row> {
-        (0..self.rows.len())
-            .filter(|&i| self.row_is_audible(i))
-            .map(|i| &self.rows[i])
-            .collect()
-    }
-
-    /// The cycle in ticks: the lcm of the audible rows' lengths (a row with no
-    /// on-step still counts), at most `CYCLE_CAP_BARS`; no audible row is one bar.
+    /// The cycle in ticks: the lcm of the rows' lengths (a row with no on-step still
+    /// counts), at most `CYCLE_CAP_BARS`; no rows is one bar.
     pub(crate) fn cycle_ticks(&self, ts: TimeSignature) -> u32 {
         let bar = ts.bar_ticks(TICKS_PER_BEAT);
         let cap = (CYCLE_CAP_BARS * bar) as u64;
-        let rows = self.audible_rows();
+        let rows = &self.rows;
         if rows.is_empty() {
             return bar;
         }
@@ -261,7 +241,7 @@ impl Schrittmacher {
     pub(crate) fn render(&self, ts: TimeSignature, next_note_id: &mut u64) -> Rendered {
         let cycle = self.cycle_ticks(ts);
         let mut all = Vec::new();
-        for row in self.audible_rows() {
+        for row in &self.rows {
             let tile = row.render_tile(self.mode, ts);
             let row_cycle = row.row_cycle(ts);
             let mut base = 0;
@@ -391,8 +371,6 @@ mod tests {
             length,
             velocity: 100,
             offset_pct: 0,
-            mute: false,
-            solo: false,
             steps,
         }
     }
@@ -568,57 +546,13 @@ mod tests {
     }
 
     #[test]
-    fn mute_wins_inside_a_solo_set() {
-        let mut a = row(36, Rate::N16, 16, &[0]);
-        let mut b = row(37, Rate::N16, 16, &[0]);
-        let mut c = row(38, Rate::N16, 16, &[0]);
-        let d = row(39, Rate::N16, 16, &[0]);
-        a.mute = true;
-        a.solo = true;
-        b.solo = true;
-        c.mute = true;
-        let (n, _) = tuples(&sw(vec![a, b, c, d], Mode::Pulse), 4);
-        assert_eq!(n.iter().map(|x| x.0).collect::<Vec<_>>(), [37]);
-    }
-
-    #[test]
-    fn a_solo_set_of_only_muted_rows_is_silent() {
-        let mut a = row(36, Rate::N16, 16, &[0]);
-        a.mute = true;
-        a.solo = true;
-        let b = row(37, Rate::N16, 16, &[0]);
-        assert_eq!(tuples(&sw(vec![a, b], Mode::Pulse), 4), (vec![], 96));
-    }
-
-    #[test]
-    fn muted_rows_are_silent_without_solo() {
-        let a = row(36, Rate::N16, 16, &[0]);
-        let mut b = row(37, Rate::N16, 16, &[0]);
-        b.mute = true;
-        let (n, _) = tuples(&sw(vec![a, b], Mode::Pulse), 4);
-        assert_eq!(n.iter().map(|x| x.0).collect::<Vec<_>>(), [36]);
-    }
-
-    #[test]
-    fn a_muted_row_does_not_lengthen_the_cycle() {
-        let a = row(36, Rate::N16, 16, &[0]);
-        let mut b = row(37, Rate::N16, 12, &[0]);
-        b.mute = true;
-        assert_eq!(tuples(&sw(vec![a, b], Mode::Pulse), 4).1, 4 * 24);
-    }
-
-    #[test]
-    fn all_rows_muted_is_one_silent_bar() {
-        let mut a = row(36, Rate::N16, 16, &[0]);
-        a.mute = true;
-        let s = sw(vec![a], Mode::Pulse);
-        assert_eq!(tuples(&s, 4), (vec![], 96));
-        assert_eq!(tuples(&s, 3), (vec![], 72));
+    fn no_rows_is_one_silent_bar() {
         assert_eq!(tuples(&sw(vec![], Mode::Pulse), 4), (vec![], 96));
+        assert_eq!(tuples(&sw(vec![], Mode::Pulse), 3), (vec![], 72));
     }
 
     #[test]
-    fn an_empty_audible_row_still_counts_toward_the_cycle() {
+    fn an_empty_row_still_counts_toward_the_cycle() {
         let a = row(36, Rate::N16, 16, &[0]);
         let b = row(37, Rate::N16, 12, &[]);
         assert_eq!(tuples(&sw(vec![a, b], Mode::Pulse), 4).1, 12 * 24);
@@ -664,9 +598,7 @@ mod tests {
         assert_eq!(Rate::Bar.ticks(seven_eight), 84);
         // Fixed rates do not move with the meter.
         assert_eq!(Rate::N8.ticks(six_eight), 12);
-        let mut silent = row(36, Rate::N16, 16, &[0]);
-        silent.mute = true;
-        let s = sw(vec![silent], Mode::Pulse);
+        let s = sw(vec![], Mode::Pulse);
         assert_eq!(tuples_in(&s, six_eight), (vec![], 72));
         assert_eq!(tuples_in(&s, seven_eight), (vec![], 84));
         // The cap is sixteen true bars.

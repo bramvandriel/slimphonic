@@ -29,8 +29,8 @@ the generator primitive (`Generator`, `GeneratorKind`, `Phase`,
 `GeneratorEdit`/`GestureEdge`; `render` is a pure function of the
 parameters and the bar length) and its first kind: 8 rows of 16 steps,
 time in ticks at 24 per beat, the cycle the lcm of the rows' lengths
-capped at 16 bars, Pulse and Gate modes, per-row offset, the solo/mute
-law and the row operations (Fill 2/3/4/6, which light every n-th step from the first and clear the rest; nudge, invert, randomize). "Make MIDI clip" (`GeneratorEdit.bake`, `SlimphonicApp::bake_generator`) keeps the rendered notes and loop, drops the generator and its history in one undo step, and the open window turns into the piano roll. The editor is
+capped at 16 bars, Pulse and Gate modes, per-row offset (no mute or solo since
+2026-10-25: every row is in the MIDI it makes) and the row operations (Fill 2/3/4/6, which light every n-th step from the first and clear the rest; nudge, invert, randomize). "Make MIDI clip" (`GeneratorEdit.bake`, `SlimphonicApp::bake_generator`) keeps the rendered notes and loop, drops the generator and its history in one undo step, and the open window turns into the piano roll. The editor is
 `ui/generator_ui.rs` (dispatch by kind, `GeneratorPanelCtx`, the
 window's measured size, the history-driven undo) over
 `ui/schrittmacher_ui.rs` (the panel: three bars and eight rows; the
@@ -48,7 +48,7 @@ and phase as strings, steps as 16-character strings), validated into
 | File | Owns |
 |---|---|
 | `midi_generator.rs` | The generator primitive: `Generator`, kinds, `Phase`, edits; rendering as a pure function of parameters and bar length. |
-| `midi_generator/schrittmacher.rs` | Schrittmacher: 8 rows of up to 16 steps, own rate and length per row, solo/mute law, row operations. |
+| `midi_generator/schrittmacher.rs` | Schrittmacher: 8 rows of up to 16 steps, own rate and length per row, row operations. |
 | `ui/generator_ui.rs` | The generator clip's editor window: dispatch by kind and what every kind's panel shares. Also in `src/ui/CLAUDE.md`. |
 | `ui/schrittmacher_ui.rs` | The Schrittmacher editor panel: preset bar, global controls, eight rows. Also in `src/ui/CLAUDE.md`. |
 | `automation/lfo.rs` | The LFO-macher's model and pure renderer: `LfoGenerator`, `render`, `envelope`, the division table, point budget. |

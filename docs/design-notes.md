@@ -571,6 +571,9 @@ Letters are chronological. **Done** (`plans/done/`):
   root; `init()` stays the Drum Kit pads), the note is a two-box selector
   limited to C0..B8, and the Accent knob and MIDI-channels switch are gone.
   "Make MIDI clip" (Bram, 2026-10-24) bakes a generator clip's rendered notes into a plain MIDI clip in one undo step; its note names follow the keyboard key like the piano roll.
+  Since 2026-10-25 (Bram) a row has no mute or solo: they made it unclear which MIDI a
+  clip ends up with, and the Slim Groovebox leaves them out for the same reason. The row
+  menu gained Fill 2/3/4/6 the same day.
 - **20261011. Slim Transient Shaper** — Bram's ask: FL's simplicity with
   two bands, Couture's level independence, a threshold-free detector,
   enhance and dampen, a Transpire-style non-linearity, a simple way to
