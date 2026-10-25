@@ -337,8 +337,15 @@ S.MainRsRefactor.md`, a pure file move with no behavior change):
   same shape. A note at the neutral default stores no entry
   (`set_expression` to it removes it) and sends no event, so most users
   never meet them; copies and pastes carry them with the `MidiNote` clone.
-  *Persistence.* The SMF has no per-note expression, so `project.json`
-  holds `note_expressions` beside the clip (`project::NoteExpressionData`:
+  *Persistence.* Tuning and Pressure travel in the clip's own `.mid` as MPE
+  (`midi_file.rs`, 2026-10-25: the MPE configuration message, a pitch-bend range of
+  ±12 on each member channel, every note on a member channel of its own with its bend
+  and channel pressure just before its note-on; a clip with neither is written exactly
+  as before; read back from the bend and pressure in force at each note-on, a tuning to
+  the cent; bends inside a note are dropped with one warning), so a clip dragged to
+  another DAW keeps them. MPE has no per-note pan, so `project.json`
+  holds `note_expressions` (Pan only; a Tuning or Pressure entry there is passed over,
+  the `.mid` being their source) beside the clip (`project::NoteExpressionData`:
   `note_id`, `kind` name, points), matched to notes by id on load; a file
   without the field has none. The loader numbers the `.mid`'s notes 1..n in
   `midi_file::order_key` order (start, pitch, end, velocities as they

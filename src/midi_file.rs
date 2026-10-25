@@ -5,6 +5,16 @@
 //! fancier (multiple tracks, SMPTE division, other meta/sysex events) is
 //! skipped rather than misparsed.
 //!
+//! A note's own tuning and pressure travel as MPE (MIDI Polyphonic Expression,
+//! MMA RP-053), the standard other DAWs read and write: when any note carries one,
+//! the file opens with the MPE Configuration Message (a lower zone of 15 member
+//! channels) and each member channel's pitch-bend range (RPN 0, ±12 semitones), every
+//! note sounds on a member channel of its own, and its pitch bend and channel pressure
+//! go just before its note-on. A file with no tuning or pressure is written exactly as
+//! before. On read, a note on a member channel takes the bend and pressure in force at
+//! its note-on (a pressure arriving while it is held counts too); bends later inside a
+//! note are dropped, with one warning per file.
+//!
 //! `read_smf` is lenient by design for *malformed* input too, not just
 //! unsupported features: a truncated or corrupted track stops cleanly
 //! and reports what happened via `LoadWarnings` rather than either
@@ -26,6 +36,54 @@ pub struct SmfNote {
     /// The note-off's velocity; 64 for a note ended by a note-on with
     /// velocity 0, which carries none.
     pub release_velocity: u8,
+    /// The note's own tuning in semitones (MPE pitch bend), within ±`MPE_BEND_RANGE`.
+    pub tuning: f32,
+    /// The note's own pressure, 0..1 (MPE channel pressure).
+    pub pressure: f32,
+}
+
+/// The pitch-bend range written for every member channel, in semitones: the Tuning
+/// expression's own range.
+const MPE_BEND_RANGE: f32 = 12.0;
+/// Member channels of the MPE lower zone: MIDI channels 2..16 (indices 1..=15).
+const MPE_MEMBERS: u8 = 15;
+
+impl SmfNote {
+    /// A clip note as written to a file: its first Tuning and Pressure points.
+    pub fn of(n: &crate::midi_clip::MidiNote) -> Self {
+        use crate::midi_clip::NoteExpressionKind;
+        SmfNote {
+            note: n.note,
+            start_beat: n.start_beat,
+            length_beats: n.length_beats,
+            velocity: n.velocity,
+            release_velocity: n.release_velocity,
+            tuning: n.expression(NoteExpressionKind::Tuning),
+            pressure: n.expression(NoteExpressionKind::Pressure),
+        }
+    }
+
+    /// The clip note this file note becomes, numbered `id`.
+    pub fn into_note(self, id: u64) -> crate::midi_clip::MidiNote {
+        use crate::midi_clip::NoteExpressionKind;
+        let mut note = crate::midi_clip::MidiNote {
+            id,
+            note: self.note,
+            start_beat: self.start_beat,
+            length_beats: self.length_beats,
+            velocity: self.velocity,
+            release_velocity: self.release_velocity,
+            expressions: Vec::new(),
+        };
+        note.set_expression(NoteExpressionKind::Tuning, self.tuning);
+        note.set_expression(NoteExpressionKind::Pressure, self.pressure);
+        note
+    }
+}
+
+/// A note's MPE pitch-bend value for `tuning` semitones, 14 bits, 8192 centre.
+fn bend_value(tuning: f32) -> u16 {
+    (8192.0 + (tuning / MPE_BEND_RANGE * 8192.0).round()).clamp(0.0, 16383.0) as u16
 }
 
 fn beat_to_ticks(beat: f32) -> u32 {
@@ -101,22 +159,95 @@ pub fn write_smf(
     meter: TimeSignature,
     loop_beats: Option<(f32, f32)>,
 ) -> io::Result<()> {
+    // At one tick: the MPE setup, then note-offs, then bends, pressures and markers, then
+    // note-ons, so a channel freed and reused on the same tick (a note clipped at the next
+    // one) ends, retunes and starts in that order.
+    const SETUP: u8 = 0;
+    const OFF: u8 = 1;
+    const CONTROL: u8 = 2;
+    const ON: u8 = 3;
     struct Ev {
         tick: u32,
+        order: u8,
         bytes: Vec<u8>,
     }
-    let mut events: Vec<Ev> = Vec::with_capacity(notes.len() * 2 + 1);
+    let mpe = notes.iter().any(|n| n.tuning != 0.0 || n.pressure != 0.0);
+    let mut events: Vec<Ev> = Vec::with_capacity(notes.len() * 4 + 80);
+    if mpe {
+        let cc = |channel: u8, controller: u8, value: u8| Ev {
+            tick: 0,
+            order: SETUP,
+            bytes: vec![0xB0 | channel, controller, value],
+        };
+        // MPE Configuration Message on the master channel: RPN 6, 15 member channels.
+        for (controller, value) in [(101, 0), (100, 6), (6, MPE_MEMBERS), (101, 127), (100, 127)] {
+            events.push(cc(0, controller, value));
+        }
+        // Each member channel's pitch-bend range, RPN 0.
+        for channel in 1..=MPE_MEMBERS {
+            for (controller, value) in [
+                (101, 0),
+                (100, 0),
+                (6, MPE_BEND_RANGE as u8),
+                (38, 0),
+                (101, 127),
+                (100, 127),
+            ] {
+                events.push(cc(channel, controller, value));
+            }
+        }
+    }
+    // Each note's member channel: the next one free at its start, round robin; with all
+    // fifteen sounding, the one that frees soonest is shared.
+    let mut channel_of = vec![0u8; notes.len()];
+    if mpe {
+        let mut order: Vec<usize> = (0..notes.len()).collect();
+        order.sort_by_key(|&i| (beat_to_ticks(notes[i].start_beat), notes[i].note));
+        let mut busy_until = [0u32; MPE_MEMBERS as usize];
+        let mut next = 0usize;
+        for i in order {
+            let n = &notes[i];
+            let start = beat_to_ticks(n.start_beat);
+            let end = beat_to_ticks(n.start_beat + n.length_beats).max(start + 1);
+            let members = MPE_MEMBERS as usize;
+            let slot = (0..members)
+                .map(|k| (next + k) % members)
+                .find(|&c| busy_until[c] <= start)
+                .unwrap_or_else(|| (0..members).min_by_key(|&c| busy_until[c]).unwrap_or(0));
+            busy_until[slot] = busy_until[slot].max(end);
+            next = (slot + 1) % members;
+            channel_of[i] = slot as u8 + 1;
+        }
+    }
     let mut last_end_beat = 0.0f32;
-    for n in notes {
+    for (n, &channel) in notes.iter().zip(&channel_of) {
         let start = beat_to_ticks(n.start_beat);
         let end = beat_to_ticks(n.start_beat + n.length_beats).max(start + 1);
+        if mpe {
+            let bend = bend_value(n.tuning);
+            events.push(Ev {
+                tick: start,
+                order: CONTROL,
+                bytes: vec![0xE0 | channel, (bend & 0x7F) as u8, (bend >> 7) as u8],
+            });
+            events.push(Ev {
+                tick: start,
+                order: CONTROL,
+                bytes: vec![
+                    0xD0 | channel,
+                    (n.pressure.clamp(0.0, 1.0) * 127.0).round() as u8,
+                ],
+            });
+        }
         events.push(Ev {
             tick: start,
-            bytes: vec![0x90, n.note, n.velocity.max(1)],
+            order: ON,
+            bytes: vec![0x90 | channel, n.note, n.velocity.max(1)],
         });
         events.push(Ev {
             tick: end,
-            bytes: vec![0x80, n.note, n.release_velocity.min(127)],
+            order: OFF,
+            bytes: vec![0x80 | channel, n.note, n.release_velocity.min(127)],
         });
         last_end_beat = last_end_beat.max(n.start_beat + n.length_beats);
     }
@@ -126,6 +257,7 @@ pub fn write_smf(
         bytes.extend_from_slice(text.as_bytes());
         Ev {
             tick: beat_to_ticks(beat),
+            order: CONTROL,
             bytes,
         }
     };
@@ -136,7 +268,7 @@ pub fn write_smf(
         events.push(marker(LOOP_END_MARKER, loop_end));
         last_end_beat = last_end_beat.max(loop_end);
     }
-    events.sort_by_key(|e| e.tick);
+    events.sort_by_key(|e| (e.tick, e.order));
 
     let bar_beats = meter.bar_beats();
     let bars = (last_end_beat / bar_beats).ceil().max(1.0);
@@ -271,7 +403,18 @@ pub fn read_smf(path: &Path) -> io::Result<(SmfContents, LoadWarnings)> {
     let mut time_signature = None;
     let mut loop_end_beat = None;
     let mut loop_start_beat = None;
-    let mut active: std::collections::HashMap<u8, (u32, u8)> = std::collections::HashMap::new();
+    // Sounding notes by (channel, key): start tick, velocity, tuning, pressure.
+    let mut active: std::collections::HashMap<(u8, u8), (u32, u8, f32, f32)> =
+        std::collections::HashMap::new();
+    // MPE: the member channels of the lower zone once its configuration message is read,
+    // each channel's selected RPN, pitch-bend range, bend and pressure.
+    let mut mpe_members = 0u8;
+    let mut rpn = [(127u8, 127u8); 16];
+    let mut bend_range = [2.0f32; 16];
+    let mut bend = [8192u16; 16];
+    let mut pressure = [0.0f32; 16];
+    let mut bends_dropped = false;
+    let mut tunings_clamped = false;
 
     for track_index in 0..ntrks.max(1) {
         if pos + 8 > data.len() || &data[pos..pos + 4] != b"MTrk" {
@@ -395,8 +538,58 @@ pub fn read_smf(path: &Path) -> io::Result<(SmfContents, LoadWarnings)> {
                     }
                 }
 
-                if hi == 0x90 && vel > 0 {
-                    active.insert(note, (tick, vel));
+                let channel = status & 0x0F;
+                let member = mpe_members > 0 && (1..=mpe_members).contains(&channel);
+                if hi == 0xB0 {
+                    let c = usize::from(channel);
+                    match note {
+                        101 => rpn[c].0 = vel,
+                        100 => rpn[c].1 = vel,
+                        6 if rpn[c] == (0, 6) && channel == 0 => {
+                            mpe_members = vel.min(MPE_MEMBERS);
+                            // A member channel's range is 48 semitones until its RPN 0.
+                            for range in bend_range.iter_mut().skip(1) {
+                                *range = 48.0;
+                            }
+                        }
+                        6 if rpn[c] == (0, 0) => bend_range[c] = f32::from(vel),
+                        _ => {}
+                    }
+                } else if hi == 0xE0 {
+                    let value = (u16::from(vel) << 7) | u16::from(note);
+                    if member
+                        && active
+                            .iter()
+                            .any(|(&(ch, _), &(start, ..))| ch == channel && start < tick)
+                    {
+                        bends_dropped = true;
+                    }
+                    bend[usize::from(channel)] = value;
+                } else if hi == 0xD0 {
+                    let value = f32::from(note.min(127)) / 127.0;
+                    pressure[usize::from(channel)] = value;
+                    if member {
+                        for (_, held) in active.iter_mut().filter(|(&(ch, _), _)| ch == channel) {
+                            if held.3 == 0.0 {
+                                held.3 = value;
+                            }
+                        }
+                    }
+                } else if hi == 0x90 && vel > 0 {
+                    let (tuning, start_pressure) = if member {
+                        let c = usize::from(channel);
+                        let semitones = (f32::from(bend[c]) - 8192.0) / 8192.0 * bend_range[c];
+                        if semitones.abs() > MPE_BEND_RANGE {
+                            tunings_clamped = true;
+                        }
+                        (
+                            semitones.clamp(-MPE_BEND_RANGE, MPE_BEND_RANGE),
+                            pressure[c],
+                        )
+                    } else {
+                        (0.0, 0.0)
+                    };
+                    active.insert((channel, note), (tick, vel, tuning, start_pressure));
                 } else if hi == 0x80 || hi == 0x90 {
                     // Note-on velocity 0 is a note-off with no velocity of its own.
                     let release_velocity = if hi == 0x80 {
@@ -404,13 +597,18 @@ pub fn read_smf(path: &Path) -> io::Result<(SmfContents, LoadWarnings)> {
                     } else {
                         crate::midi_clip::DEFAULT_RELEASE_VELOCITY
                     };
-                    if let Some((start_tick, start_vel)) = active.remove(&note) {
+                    if let Some((start_tick, start_vel, tuning, held_pressure)) =
+                        active.remove(&(channel, note))
+                    {
                         notes.push(SmfNote {
                             note,
                             start_beat: start_tick as f32 / division as f32,
                             length_beats: (tick - start_tick).max(1) as f32 / division as f32,
                             velocity: start_vel,
                             release_velocity,
+                            // To the cent: a 14-bit bend gives back what was written.
+                            tuning: (tuning * 100.0).round() / 100.0,
+                            pressure: held_pressure,
                         });
                     }
                 }
@@ -426,6 +624,16 @@ pub fn read_smf(path: &Path) -> io::Result<(SmfContents, LoadWarnings)> {
         pos = track_end;
     }
 
+    if bends_dropped {
+        warnings.push(
+            "pitch bends inside notes were dropped: only the bend at each note's start is kept",
+        );
+    }
+    if tunings_clamped {
+        warnings.push(format!(
+            "pitch bends beyond ±{MPE_BEND_RANGE} semitones were clamped to it"
+        ));
+    }
     Ok((
         SmfContents {
             notes,
@@ -525,6 +733,8 @@ mod tests {
                 length_beats: 1.0,
                 velocity: 100,
                 release_velocity: 64,
+                tuning: 0.0,
+                pressure: 0.0,
             },
             SmfNote {
                 note: 64,
@@ -532,6 +742,8 @@ mod tests {
                 length_beats: 0.5,
                 velocity: 80,
                 release_velocity: 64,
+                tuning: 0.0,
+                pressure: 0.0,
             },
             SmfNote {
                 note: 67,
@@ -539,6 +751,8 @@ mod tests {
                 length_beats: 2.0,
                 velocity: 127,
                 release_velocity: 64,
+                tuning: 0.0,
+                pressure: 0.0,
             },
         ];
         write_smf(&path, &notes_in, 140.0, TimeSignature::COMMON, None).unwrap();
@@ -588,6 +802,8 @@ mod tests {
             length_beats: 1.0,
             velocity: 90,
             release_velocity,
+            tuning: 0.0,
+            pressure: 0.0,
         };
         let notes = vec![note(60, 0.0, 100), note(62, 2.0, 0), note(64, 4.0, 64)];
         write_smf(&path, &notes, 120.0, TimeSignature::COMMON, None).unwrap();
@@ -630,6 +846,8 @@ mod tests {
             length_beats: 1.0,
             velocity: 100,
             release_velocity: 64,
+            tuning: 0.0,
+            pressure: 0.0,
         }];
         write_smf(
             &path,
@@ -721,6 +939,8 @@ mod tests {
             length_beats: 1.0,
             velocity: 100,
             release_velocity: 64,
+            tuning: 0.0,
+            pressure: 0.0,
         }];
         write_smf(&path, &notes, 120.0, TimeSignature::COMMON, None).unwrap();
         assert_eq!(
@@ -737,6 +957,8 @@ mod tests {
             length_beats: 1.0,
             velocity: 100,
             release_velocity: 64,
+            tuning: 0.0,
+            pressure: 0.0,
         }];
         for (meter, quarters) in [((6, 8), 6), ((7, 8), 7), ((3, 2), 6)] {
             let ts = TimeSignature::new(meter.0, meter.1);
@@ -762,6 +984,8 @@ mod tests {
             length_beats: 1.0,
             velocity: 100,
             release_velocity: 64,
+            tuning: 0.0,
+            pressure: 0.0,
         }];
         // FF 58 04 nn dd cc bb: dd is log2 of the denominator, cc the
         // MIDI clocks in one beat unit (12 for an eighth).
@@ -799,6 +1023,8 @@ mod tests {
             length_beats: 1.0,
             velocity: 100,
             release_velocity: 64,
+            tuning: 0.0,
+            pressure: 0.0,
         }];
         write_smf(&path, &notes, 120.0, TimeSignature::COMMON, None).unwrap();
 
@@ -842,5 +1068,181 @@ mod tests {
         assert!(warnings.into_status_message("test").is_some());
 
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    // ------------------------------------------------------------------ MPE
+
+    fn mpe_dir(tag: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("smf_mpe_{tag}_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn tuned(note: u8, start: f32, length: f32, tuning: f32, pressure: f32) -> SmfNote {
+        SmfNote {
+            note,
+            start_beat: start,
+            length_beats: length,
+            velocity: 100,
+            release_velocity: 64,
+            tuning,
+            pressure,
+        }
+    }
+
+    /// Written and read back, sorted by start then pitch.
+    fn round_trip(tag: &str, notes: &[SmfNote]) -> (Vec<SmfNote>, String) {
+        let dir = mpe_dir(tag);
+        let path = dir.join("t.mid");
+        write_smf(&path, notes, 120.0, TimeSignature::COMMON, None).unwrap();
+        let (mut contents, warnings) = read_smf(&path).unwrap();
+        contents.notes.sort_by(|a, b| {
+            (a.start_beat, a.note)
+                .partial_cmp(&(b.start_beat, b.note))
+                .unwrap()
+        });
+        std::fs::remove_dir_all(&dir).ok();
+        (
+            contents.notes,
+            warnings.into_status_message("x").unwrap_or_default(),
+        )
+    }
+
+    #[test]
+    fn a_file_without_tuning_or_pressure_is_plain_midi_on_one_channel() {
+        let dir = mpe_dir("plain");
+        let path = dir.join("t.mid");
+        let notes = [tuned(60, 0.0, 1.0, 0.0, 0.0), tuned(64, 1.0, 1.0, 0.0, 0.0)];
+        write_smf(&path, &notes, 120.0, TimeSignature::COMMON, None).unwrap();
+        let data = std::fs::read(&path).unwrap();
+        for on in [[0x90, 60, 100], [0x90, 64, 100]] {
+            assert_eq!(
+                data.windows(3).filter(|w| *w == on).count(),
+                1,
+                "{on:02x?} on channel 1"
+            );
+        }
+        assert!(
+            !data.windows(3).any(|w| w == [0xB0, 101, 0]),
+            "no MPE configuration in a plain file"
+        );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn tuning_and_pressure_round_trip_as_mpe() {
+        let notes = [
+            tuned(36, 0.0, 0.5, 3.0, 0.0),
+            tuned(38, 0.0, 0.5, -12.0, 0.5),
+            tuned(42, 0.5, 0.25, 0.0, 0.0),
+        ];
+        let (back, warnings) = round_trip("basic", &notes);
+        assert!(warnings.is_empty(), "{warnings}");
+        let got: Vec<(u8, f32, f32)> = back
+            .iter()
+            .map(|n| (n.note, n.tuning, n.pressure))
+            .collect();
+        assert_eq!(
+            got,
+            [(36, 3.0, 0.0), (38, -12.0, 64.0 / 127.0), (42, 0.0, 0.0)]
+        );
+    }
+
+    #[test]
+    fn same_key_notes_back_to_back_keep_their_own_tunings() {
+        // Each clipped at the next, as the Groovebox writes them: off, bend, on at one tick.
+        let notes: Vec<SmfNote> = (0..8)
+            .map(|i| tuned(36, i as f32 * 0.25, 0.25, i as f32 - 4.0, 0.0))
+            .collect();
+        let (back, _) = round_trip("same_key", &notes);
+        assert_eq!(back.len(), 8);
+        for (i, n) in back.iter().enumerate() {
+            assert_eq!(n.tuning, i as f32 - 4.0, "note {i}");
+            assert!(
+                (n.length_beats - 0.25).abs() < 1e-4,
+                "note {i}: {}",
+                n.length_beats
+            );
+        }
+    }
+
+    #[test]
+    fn sixteen_tuned_notes_at_once_share_a_channel_and_still_read_back() {
+        let notes: Vec<SmfNote> = (0..16)
+            .map(|i| tuned(40 + i as u8, i as f32 * 0.01, 4.0, (i % 12) as f32, 0.0))
+            .collect();
+        let (back, _) = round_trip("sixteen", &notes);
+        assert_eq!(back.len(), 16);
+        for (i, n) in back.iter().enumerate() {
+            assert_eq!(n.tuning, (i % 12) as f32, "note {i}");
+        }
+    }
+
+    /// A file from another DAW: the configuration message, a ±48 bend range (the MPE
+    /// default for member channels), a bend that moves inside a held note, pressure that
+    /// arrives after a note-on, and an untuned note on the master channel.
+    #[test]
+    fn a_third_party_mpe_file_reads_its_bends_at_each_note_start() {
+        let mut events = vec![
+            0x00, 0xB0, 101, 0, 0x00, 0xB0, 100, 6, 0x00, 0xB0, 6, 15, // MCM: 15 members
+            // Channel 2: a quarter of +48 up (+12), then the note.
+            0x00, 0xE1, 0x00, 0x50, // 0x50 << 7 = 10240 = 8192 + 2048
+            0x00, 0x91, 60, 100,
+        ];
+        events.extend_from_slice(&[
+            0x60, 0xE1, 0x00, 0x60, // a bend inside the held note: dropped
+            0x00, 0xD2, 90, // pressure on channel 3, before its note
+            0x00, 0x92, 62, 80, // channel 3's note takes it
+            0x10, 0xD1, 127, // channel 2's pressure after its note-on: taken
+            0x00, 0x90, 64, 70, // the master channel: plain
+            0x81, 0x00, 0x81, 60, 64, 0x00, 0x82, 62, 64, 0x00, 0x80, 64, 64, 0x00, 0xFF, 0x2F,
+            0x00,
+        ]);
+        let path = smf(&[0, 0, 0, 1, 0x01, 0xE0], &events);
+        let (mut contents, warnings) = read_smf(&path).unwrap();
+        std::fs::remove_file(&path).ok();
+        contents.notes.sort_by_key(|n| n.note);
+        let got: Vec<(u8, f32, f32)> = contents
+            .notes
+            .iter()
+            .map(|n| (n.note, n.tuning, n.pressure))
+            .collect();
+        assert_eq!(
+            got,
+            [(60, 12.0, 1.0), (62, 0.0, 90.0 / 127.0), (64, 0.0, 0.0)]
+        );
+        let message = warnings.into_status_message("x").unwrap_or_default();
+        assert_eq!(
+            message.matches("inside notes were dropped").count(),
+            1,
+            "{message}"
+        );
+    }
+
+    #[test]
+    fn a_bend_past_twelve_semitones_is_clamped_with_a_warning() {
+        let events = [
+            0x00, 0xB0, 101, 0, 0x00, 0xB0, 100, 6, 0x00, 0xB0, 6, 15, 0x00, 0xE1, 0x7F,
+            0x7F, // +48 (the member default range)
+            0x00, 0x91, 60, 100, 0x60, 0x81, 60, 64, 0x00, 0xFF, 0x2F, 0x00,
+        ];
+        let path = smf(&[0, 0, 0, 1, 0x01, 0xE0], &events);
+        let (contents, warnings) = read_smf(&path).unwrap();
+        std::fs::remove_file(&path).ok();
+        assert_eq!(contents.notes[0].tuning, 12.0);
+        let message = warnings.into_status_message("x").unwrap_or_default();
+        assert!(message.contains("clamped"), "{message}");
+    }
+
+    #[test]
+    fn without_an_mpe_configuration_channel_bends_are_not_note_tunings() {
+        let events = [
+            0x00, 0xE1, 0x00, 0x50, 0x00, 0x91, 60, 100, 0x60, 0x81, 60, 64, 0x00, 0xFF, 0x2F, 0x00,
+        ];
+        let path = smf(&[0, 0, 0, 1, 0x01, 0xE0], &events);
+        let (contents, warnings) = read_smf(&path).unwrap();
+        std::fs::remove_file(&path).ok();
+        assert_eq!(contents.notes[0].tuning, 0.0);
+        assert!(warnings.into_status_message("x").is_none());
     }
 }

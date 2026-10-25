@@ -1113,6 +1113,8 @@ pub(super) mod drop_below_tracks_tests {
             length_beats: 1.0,
             velocity: 100,
             release_velocity: 64,
+            tuning: 0.0,
+            pressure: 0.0,
         };
         crate::midi_file::write_smf(
             &path,

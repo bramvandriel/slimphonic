@@ -1584,6 +1584,18 @@ Added the same evening: a `manual-link` entry
   Out of scope: curves per note, the other CLAP expression kinds (volume,
   vibrato, expression, brightness), VST3 note expression, SMF export of
   expressions, recording expressions from MPE controllers.
+- **20261025. Per-note tuning and pressure in `.mid` files as MPE** (Groovebox U2c,
+  `plans/20261025.SlimGroovebox.md`, 4.0c and 8.1 R5) — Bram's ask: store per-note
+  pitch the standard way before anything of our own. A channel pitch bend bends every
+  note on its channel, so MPE (MMA RP-053) is the standard for it: plain MIDI 1.0, read
+  and written by Bitwig, Live, Logic, Cubase, Reaper and Studio One. Bram's calls: MPE
+  (M1a), the `.mid` as the source for Tuning and Pressure (M2a, S1a), Pan staying in
+  `project.json` (S2a: MPE has no per-note pan). Rules: written only when a note has a
+  tuning or pressure; every note then on a member channel (round robin, the soonest-free
+  shared past fifteen at once); at one tick note-offs, then bends and pressures, then
+  note-ons; read by (channel, key), the bend at the note-on, a tuning to the cent, a
+  bend past ±12 clamped and one inside a note dropped, each with one warning per file;
+  without a configuration message channel bends are not note tunings, as before.
 - **20261024. LFO-macher** (`plans/20261024.LfoMacher.md`, built in one go
   as L-pre-a to L4) — Bram's ask: the Schrittmacher's sibling for
   automation, a clip on an Automation track holding an LFO, longer or

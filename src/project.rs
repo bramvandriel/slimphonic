@@ -341,8 +341,14 @@ pub struct ExpressionPointData {
     pub value: f32,
 }
 
-/// The expressions of `notes` as file entries, `saved_id` giving each note's
-/// id as the loader will number it.
+/// Whether a kind lives in `project.json` rather than the `.mid`: only Pan, which MPE has
+/// no slot for; Tuning and Pressure are the `.mid`'s own (MPE, `midi_file`).
+fn kind_lives_in_project_file(kind: crate::midi_clip::NoteExpressionKind) -> bool {
+    kind == crate::midi_clip::NoteExpressionKind::Pan
+}
+
+/// The expressions of `notes` the `.mid` cannot hold, as file entries, `saved_id` giving
+/// each note's id as the loader will number it.
 pub(crate) fn note_expressions_to_data(
     notes: &[crate::midi_clip::MidiNote],
     saved_id: impl Fn(&crate::midi_clip::MidiNote) -> u64,
@@ -351,25 +357,29 @@ pub(crate) fn note_expressions_to_data(
         .iter()
         .flat_map(|n| {
             let id = saved_id(n);
-            n.expressions.iter().map(move |e| NoteExpressionData {
-                note_id: id,
-                kind: e.kind.name().to_string(),
-                points: e
-                    .points
-                    .iter()
-                    .map(|p| ExpressionPointData {
-                        offset_beats: p.offset_beats,
-                        value: p.value,
-                    })
-                    .collect(),
-            })
+            n.expressions
+                .iter()
+                .filter(|e| kind_lives_in_project_file(e.kind))
+                .map(move |e| NoteExpressionData {
+                    note_id: id,
+                    kind: e.kind.name().to_string(),
+                    points: e
+                        .points
+                        .iter()
+                        .map(|p| ExpressionPointData {
+                            offset_beats: p.offset_beats,
+                            value: p.value,
+                        })
+                        .collect(),
+                })
         })
         .collect()
 }
 
 /// Gives each note its entries from the file. An entry that names no note
 /// or kind, repeats a kind, has no points or holds a value outside the
-/// kind's range is reported once and skipped.
+/// kind's range is reported once and skipped. A Tuning or Pressure entry is
+/// passed over: the `.mid` is the source for those.
 pub(crate) fn apply_note_expressions(
     notes: &mut [crate::midi_clip::MidiNote],
     data: Vec<NoteExpressionData>,
@@ -385,6 +395,9 @@ pub(crate) fn apply_note_expressions(
             ));
             continue;
         };
+        if !kind_lives_in_project_file(kind) {
+            continue;
+        }
         let (lo, hi) = kind.range();
         let usable = d
             .points

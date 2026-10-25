@@ -408,15 +408,7 @@ impl SlimphonicApp {
                     *clip.notes_mut() = smf_notes
                         .into_iter()
                         .enumerate()
-                        .map(|(i, n)| midi_clip::MidiNote {
-                            id: i as u64 + 1,
-                            note: n.note,
-                            start_beat: n.start_beat,
-                            length_beats: n.length_beats,
-                            velocity: n.velocity,
-                            release_velocity: n.release_velocity,
-                            expressions: Vec::new(),
-                        })
+                        .map(|(i, n)| n.into_note(i as u64 + 1))
                         .collect();
                     clip.next_note_id = clip.notes.len() as u64 + 1;
                     let clip_name = clip.name.clone();
@@ -1100,17 +1092,8 @@ impl SlimphonicApp {
         for clip in &self.midi_library {
             let file_name = format!("{}_{}.mid", sanitize_filename(&clip.name), clip.id);
             let path = midi_dir.join(&file_name);
-            let smf_notes: Vec<midi_file::SmfNote> = clip
-                .notes
-                .iter()
-                .map(|n| midi_file::SmfNote {
-                    note: n.note,
-                    start_beat: n.start_beat,
-                    length_beats: n.length_beats,
-                    velocity: n.velocity,
-                    release_velocity: n.release_velocity,
-                })
-                .collect();
+            let smf_notes: Vec<midi_file::SmfNote> =
+                clip.notes.iter().map(midi_file::SmfNote::of).collect();
             // The id each note has after a reload (see `NoteExpressionData`).
             let mut load_order: Vec<usize> = (0..smf_notes.len()).collect();
             load_order.sort_by_key(|&i| midi_file::order_key(&smf_notes[i]));
@@ -2254,8 +2237,8 @@ mod save_as_tests {
             let entries = &file.midi_library[0].note_expressions;
             assert_eq!(
                 entries.len(),
-                4,
-                "three on one note, one on another: {entries:?}"
+                1,
+                "only the pan: tuning and pressure ride in the .mid as MPE: {entries:?}"
             );
             let mut reopened = SlimphonicApp::new(egui::Context::default(), None, None);
             reopened.open_project(dir.clone()).expect("open");
@@ -2266,7 +2249,11 @@ mod save_as_tests {
             let late = by_pitch(67);
             assert_eq!(late.expression(K::Pan), -0.5);
             assert_eq!(late.expression(K::Tuning), 2.0);
-            assert_eq!(late.expression(K::Pressure), 0.3);
+            assert_eq!(
+                late.expression(K::Pressure),
+                38.0 / 127.0,
+                "pressure on the MIDI 1/127 grid"
+            );
             assert_eq!(late.release_velocity, 100);
             assert_eq!(by_pitch(60).expression(K::Tuning), -1.5);
             assert!(!by_pitch(60).has_expression(K::Pan));
@@ -2304,7 +2291,9 @@ mod save_as_tests {
             file.midi_library[0].note_expressions = vec![
                 entry(1, "vibrato", vec![point(0.5)]),
                 entry(1, "pan", vec![point(4.0)]),
-                entry(1, "pressure", vec![]),
+                entry(1, "pan", vec![]),
+                // The .mid is the source for these: passed over without a word.
+                entry(1, "tuning", vec![point(5.0)]),
                 entry(99, "pan", vec![point(0.5)]),
                 entry(1, "pan", vec![point(0.25)]),
             ];
@@ -2327,6 +2316,11 @@ mod save_as_tests {
                 .find(|n| n.note == 60)
                 .unwrap();
             assert_eq!(first.expression(K::Pan), 0.25, "the one good entry applies");
+            assert_eq!(
+                first.expression(K::Tuning),
+                -1.5,
+                "the .mid's own, not the entry's"
+            );
             assert!(!first.has_expression(K::Pressure));
             std::fs::remove_dir_all(&dir).ok();
         });

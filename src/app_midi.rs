@@ -432,19 +432,7 @@ impl SlimphonicApp {
             .file_stem()
             .map(|s| s.to_string_lossy().to_string())
             .unwrap_or_else(|| "MIDI".to_string());
-        let notes = contents
-            .notes
-            .into_iter()
-            .map(|n| midi_clip::MidiNote {
-                id: 0,
-                note: n.note,
-                start_beat: n.start_beat,
-                length_beats: n.length_beats,
-                velocity: n.velocity,
-                release_velocity: n.release_velocity,
-                expressions: Vec::new(),
-            })
-            .collect();
+        let notes = contents.notes.into_iter().map(|n| n.into_note(0)).collect();
         let id = self.push_library_midi_clip(desired, notes, Vec::new());
         if let Some(clip) = self.midi_library.iter_mut().find(|c| c.id == id) {
             clip.set_loop_markers(
