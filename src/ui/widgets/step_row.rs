@@ -1,18 +1,23 @@
-//! A step sequencer row: painter-drawn cells in groups of four, each holding a velocity
-//! (0 = off). The DAW's mouse conventions: a left click cycles a cell off, default, accent,
-//! off; a right click clears it (no menu); a vertical left-drag sets that one cell's
-//! velocity like turning a knob. The row senses the drag itself (`StyleGuideAndTips.md`
-//! section 19), so a drag started on a cell never falls through to a pane behind it.
-//! Nothing here knows the Schrittmacher: the cycle's target velocities come in as
-//! parameters, and the slice may be any length.
+//! A step sequencer row: painter-drawn cells in groups (four, or a beat of the meter), each
+//! holding a velocity (0 = off). The DAW's mouse conventions: a left click cycles a cell off,
+//! default, accent, off; a right click clears it (no menu); a vertical left-drag sets that
+//! one cell's velocity like turning a knob. With pitch and pan lanes (`StepLanes`), Shift
+//! changes a step's pitch (up/down, a semitone per 6 px) or pan (left/right, 5 % per 4 px),
+//! the axis picked from the first 4 px of motion and then kept; Shift + click resets both.
+//! That Shift is fixed, whatever the control scheme: a step has no fine mode, copy or
+//! selection for the scheme's modifiers to mean. The row senses the drag itself
+//! (`StyleGuideAndTips.md` section 19), so a drag started on a cell never falls through to a
+//! pane behind it. Nothing here knows the Schrittmacher or the Groovebox: the cycle's target
+//! velocities come in as parameters, and the slices may be any length.
 
 use super::*;
+use crate::midi_generator::steps::{PAN_STEPS, PITCH_RANGE};
 use crate::midi_generator::GestureEdge;
 
 const CELL_WIDTH: f32 = 14.0;
 /// A hair between cells of one group.
 const CELL_GAP: f32 = 2.0;
-/// Between groups of four.
+/// Between groups.
 const GROUP_GAP: f32 = 7.0;
 /// The row's height, which is the hit area's.
 const ROW_HEIGHT: f32 = 24.0;
@@ -20,6 +25,18 @@ const CELL_HEIGHT: f32 = 16.0;
 /// A cell's drag moves its velocity by this share of the range per pixel: the knob's.
 const DRAG_FRACTION_PER_PIXEL: f32 = 0.6 / 100.0;
 const MAX_VELOCITY: u8 = 127;
+/// A Shift drag picks its axis once the pointer is this far from the press.
+const AXIS_SLOP: f32 = 4.0;
+const PIXELS_PER_SEMITONE: f32 = 6.0;
+const PIXELS_PER_PAN_STEP: f32 = 4.0;
+const CROSS_DOT_RADIUS: f32 = 1.5;
+
+/// A row's per-step pitch (semitones, ±`PITCH_RANGE`) and pan (5 % steps, ±`PAN_STEPS`),
+/// each as long as the velocities.
+pub(crate) struct StepLanes<'a> {
+    pub(crate) pitch: &'a mut [i8],
+    pub(crate) pan: &'a mut [i8],
+}
 
 /// The colours a row draws with.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -50,11 +67,15 @@ pub(crate) struct StepRowResponse {
     pub(crate) gesture: GestureEdge,
     /// The cell under the pointer, if it is within the row's length.
     pub(crate) hovered_cell: Option<usize>,
+    /// A cell worth sounding now: a click that lit it (or raised it to the accent), a
+    /// velocity drag's release, or each pitch or pan step of a Shift drag. A click that turns
+    /// a cell off, a clear and a reset sound nothing.
+    pub(crate) audition: Option<usize>,
 }
 
-/// The rect a caller allocates for a row of `count` cells.
-pub(crate) fn step_row_size(count: usize) -> egui::Vec2 {
-    let groups = count.div_ceil(4);
+/// The rect a caller allocates for a row of `count` cells in groups of `group`.
+pub(crate) fn step_row_size(count: usize, group: usize) -> egui::Vec2 {
+    let groups = count.div_ceil(group.max(1));
     egui::vec2(
         count as f32 * CELL_WIDTH
             + (count - groups) as f32 * CELL_GAP
@@ -65,26 +86,68 @@ pub(crate) fn step_row_size(count: usize) -> egui::Vec2 {
 
 /// Where cell `i` starts, measured from the row's left edge: every boundary inside a group
 /// is a hair gap, every boundary between groups a wider one.
-fn cell_left(i: usize) -> f32 {
-    i as f32 * CELL_WIDTH + (i - i / 4) as f32 * CELL_GAP + (i / 4) as f32 * GROUP_GAP
+fn cell_left(i: usize, group: usize) -> f32 {
+    let group = group.max(1);
+    i as f32 * CELL_WIDTH + (i - i / group) as f32 * CELL_GAP + (i / group) as f32 * GROUP_GAP
 }
 
-fn cell_rect(row: egui::Rect, i: usize) -> egui::Rect {
+fn cell_rect(row: egui::Rect, i: usize, group: usize) -> egui::Rect {
     egui::Rect::from_min_size(
-        egui::pos2(row.left() + cell_left(i), row.top()),
+        egui::pos2(row.left() + cell_left(i, group), row.top()),
         egui::vec2(CELL_WIDTH, ROW_HEIGHT),
     )
 }
 
 /// The cell nearest to `x`; the gaps belong to a neighbour.
-fn cell_at(row: egui::Rect, count: usize, x: f32) -> usize {
+fn cell_at(row: egui::Rect, count: usize, group: usize, x: f32) -> usize {
     (0..count)
         .min_by(|&a, &b| {
-            let da = (cell_rect(row, a).center().x - x).abs();
-            let db = (cell_rect(row, b).center().x - x).abs();
+            let da = (cell_rect(row, a, group).center().x - x).abs();
+            let db = (cell_rect(row, b, group).center().x - x).abs();
             da.total_cmp(&db)
         })
         .unwrap_or(0)
+}
+
+/// The hover and drag readout: "Velocity 100 · +3 st · R 30 %", the neutral parts left out.
+pub(crate) fn step_readout(velocity: u8, pitch: i8, pan: i8) -> String {
+    if velocity == 0 {
+        return "Off".to_string();
+    }
+    let mut text = format!("Velocity {velocity}");
+    if pitch != 0 {
+        text.push_str(&format!(" · {pitch:+} st"));
+    }
+    if pan != 0 {
+        let side = if pan < 0 { "L" } else { "R" };
+        text.push_str(&format!(" · {side} {} %", i32::from(pan).abs() * 5));
+    }
+    text
+}
+
+fn lane_at(lane: &[i8], cell: usize) -> i8 {
+    lane.get(cell).copied().unwrap_or(0)
+}
+
+/// An off step's pitch and pan are neutral.
+fn neutralize(lanes: &mut Option<StepLanes<'_>>, cell: usize) {
+    if let Some(l) = lanes.as_mut() {
+        for lane in [&mut *l.pitch, &mut *l.pan] {
+            if let Some(v) = lane.get_mut(cell) {
+                *v = 0;
+            }
+        }
+    }
+}
+
+/// Where a lit cell's pitch and pan cross: pitch moves the horizontal line from the body's
+/// middle toward its top or bottom edge, pan the vertical line toward its left or right.
+fn cross_point(body: egui::Rect, pitch: i8, pan: i8) -> egui::Pos2 {
+    let reach = |half: f32| (half - 1.5).max(0.0);
+    egui::pos2(
+        body.center().x + f32::from(pan) / f32::from(PAN_STEPS) * reach(body.width() / 2.0),
+        body.center().y - f32::from(pitch) / f32::from(PITCH_RANGE) * reach(body.height() / 2.0),
+    )
 }
 
 /// The velocity a left click gives a cell at `velocity`: off becomes `default`, `default`
@@ -124,25 +187,64 @@ pub(crate) fn cell_fill(velocity: u8, default: u8, style: &StepRowStyle) -> egui
     }
 }
 
-/// A cell being dragged: where its velocity is, unrounded, and whether the gesture has
-/// changed anything yet (its `Begin` was sent).
+/// Which of a Shift drag's two values it moves, once picked.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Axis {
+    Pitch,
+    Pan,
+}
+
+/// What a drag moves: the velocity (unrounded), or with Shift the pitch or pan, measured
+/// from the press so a rounded value never feeds back into the next frame's start (lesson 4).
+#[derive(Clone, Copy)]
+enum DragKind {
+    Velocity {
+        raw: f32,
+    },
+    Shifted {
+        origin: egui::Pos2,
+        axis: Option<Axis>,
+        pitch: i8,
+        pan: i8,
+    },
+}
+
+/// A cell being dragged and whether the gesture has changed anything yet (its `Begin` was
+/// sent).
 #[derive(Clone, Copy)]
 struct CellDrag {
     cell: usize,
-    raw: f32,
+    kind: DragKind,
     begun: bool,
 }
 
-/// Draws the row in `rect` (`step_row_size(steps.len())` big) and handles its pointer.
-/// Cells at or past `length` are hollow, grey and ignore the pointer. A left click
-/// cycles off, `default_velocity`, 127 (the accent). `gate_mode` draws a run of lit
-/// cells as one bar coloured by its first cell; `playing` outlines the cell the song is on.
+impl CellDrag {
+    /// Marks a change: `Begin` on the first, `Continue` after.
+    fn changed(&mut self, out: &mut StepRowResponse) {
+        out.changed = true;
+        out.gesture = if self.begun {
+            GestureEdge::Continue
+        } else {
+            GestureEdge::Begin
+        };
+        self.begun = true;
+    }
+}
+
+/// Draws the row in `rect` (`step_row_size(steps.len(), group)` big) and handles its
+/// pointer. Cells at or past `length` are hollow, grey and ignore the pointer. A left click
+/// cycles off, `default_velocity`, 127 (the accent). `gate_mode` draws a run of lit cells as
+/// one bar coloured by its first cell; `playing` outlines the cell the song is on. `lanes`
+/// adds the Shift gesture and draws a step's pitch and pan as a faint cross with a bright
+/// dot where its lines meet.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn step_row(
     ui: &mut egui::Ui,
     rect: egui::Rect,
     steps: &mut [u8],
+    mut lanes: Option<StepLanes<'_>>,
     length: usize,
+    group: usize,
     default_velocity: u8,
     gate_mode: bool,
     playing: Option<usize>,
@@ -158,8 +260,11 @@ pub(crate) fn step_row(
         changed: false,
         gesture: GestureEdge::Instant,
         hovered_cell: None,
+        audition: None,
     };
-    let cell_under = |pos: egui::Pos2| Some(cell_at(rect, count, pos.x)).filter(|&c| c < length);
+    let cell_under =
+        |pos: egui::Pos2| Some(cell_at(rect, count, group, pos.x)).filter(|&c| c < length);
+    let shift = lanes.is_some() && ui.input(|i| i.modifiers.shift);
 
     let drag_id = id.with("drag");
     if response.drag_started_by(egui::PointerButton::Primary) {
@@ -168,7 +273,17 @@ pub(crate) fn step_row(
             .unwrap_or_else(|| rect.center());
         let drag = cell_under(origin).map(|cell| CellDrag {
             cell,
-            raw: f32::from(steps[cell]),
+            kind: match lanes.as_ref() {
+                Some(l) if shift => DragKind::Shifted {
+                    origin,
+                    axis: None,
+                    pitch: lane_at(l.pitch, cell),
+                    pan: lane_at(l.pan, cell),
+                },
+                _ => DragKind::Velocity {
+                    raw: f32::from(steps[cell]),
+                },
+            },
             begun: false,
         });
         ui.memory_mut(|m| match drag {
@@ -178,31 +293,116 @@ pub(crate) fn step_row(
     }
     if response.dragged_by(egui::PointerButton::Primary) {
         if let Some(mut drag) = ui.memory(|m| m.data.get_temp::<CellDrag>(drag_id)) {
-            let range = f32::from(MAX_VELOCITY);
-            drag.raw = (drag.raw - response.drag_delta().y * DRAG_FRACTION_PER_PIXEL * range)
-                .clamp(0.0, range);
-            let velocity = drag.raw.round() as u8;
-            if velocity != steps[drag.cell] {
-                steps[drag.cell] = velocity;
-                out.changed = true;
-                out.gesture = if drag.begun {
-                    GestureEdge::Continue
-                } else {
-                    GestureEdge::Begin
-                };
-                drag.begun = true;
+            let cell = drag.cell;
+            match drag.kind {
+                DragKind::Velocity { raw } => {
+                    let range = f32::from(MAX_VELOCITY);
+                    let raw = (raw - response.drag_delta().y * DRAG_FRACTION_PER_PIXEL * range)
+                        .clamp(0.0, range);
+                    drag.kind = DragKind::Velocity { raw };
+                    let velocity = raw.round() as u8;
+                    if velocity != steps[cell] {
+                        steps[cell] = velocity;
+                        if velocity == 0 {
+                            neutralize(&mut lanes, cell);
+                        }
+                        drag.changed(&mut out);
+                    }
+                }
+                DragKind::Shifted {
+                    origin,
+                    axis,
+                    pitch,
+                    pan,
+                } => {
+                    let moved = response.interact_pointer_pos().unwrap_or(origin) - origin;
+                    let axis = axis.or_else(|| {
+                        (moved.length() >= AXIS_SLOP).then_some(if moved.x.abs() > moved.y.abs() {
+                            Axis::Pan
+                        } else {
+                            Axis::Pitch
+                        })
+                    });
+                    drag.kind = DragKind::Shifted {
+                        origin,
+                        axis,
+                        pitch,
+                        pan,
+                    };
+                    if let (Some(axis), Some(l)) = (axis, lanes.as_mut()) {
+                        // A Shift drag on an off step lights it first.
+                        if steps[cell] == 0 {
+                            steps[cell] = default_velocity.max(1);
+                            drag.changed(&mut out);
+                        }
+                        let (lane, start, delta, limit) = match axis {
+                            Axis::Pitch => (
+                                &mut *l.pitch,
+                                pitch,
+                                -moved.y / PIXELS_PER_SEMITONE,
+                                PITCH_RANGE,
+                            ),
+                            Axis::Pan => {
+                                (&mut *l.pan, pan, moved.x / PIXELS_PER_PAN_STEP, PAN_STEPS)
+                            }
+                        };
+                        let value = (f32::from(start) + delta.round())
+                            .clamp(-f32::from(limit), f32::from(limit))
+                            as i8;
+                        if let Some(slot) = lane.get_mut(cell) {
+                            if *slot != value {
+                                *slot = value;
+                                out.audition = Some(cell);
+                                drag.changed(&mut out);
+                            }
+                        }
+                    }
+                }
             }
-            out.hovered_cell = Some(drag.cell);
+            out.hovered_cell = Some(cell);
             ui.memory_mut(|m| m.data.insert_temp(drag_id, drag));
         }
     } else {
-        ui.memory_mut(|m| m.data.remove::<CellDrag>(drag_id));
+        let ended = ui.memory_mut(|m| {
+            let ended = m.data.get_temp::<CellDrag>(drag_id);
+            m.data.remove::<CellDrag>(drag_id);
+            ended
+        });
+        // A velocity drag sounds its step once, on release, at the final velocity.
+        if let Some(CellDrag {
+            cell,
+            kind: DragKind::Velocity { .. },
+            begun: true,
+        }) = ended
+        {
+            if steps.get(cell).is_some_and(|&v| v > 0) {
+                out.audition = Some(cell);
+            }
+        }
     }
     if response.clicked_by(egui::PointerButton::Primary) {
         if let Some(cell) = response.interact_pointer_pos().and_then(cell_under) {
-            steps[cell] = next_velocity(steps[cell], default_velocity);
-            out.changed = true;
-            out.gesture = GestureEdge::Instant;
+            if shift {
+                // Shift + click: pitch and pan back to neutral.
+                let was = lanes
+                    .as_ref()
+                    .map_or((0, 0), |l| (lane_at(l.pitch, cell), lane_at(l.pan, cell)));
+                if was != (0, 0) {
+                    neutralize(&mut lanes, cell);
+                    out.changed = true;
+                    out.gesture = GestureEdge::Instant;
+                }
+            } else {
+                let before = steps[cell];
+                steps[cell] = next_velocity(before, default_velocity);
+                if steps[cell] == 0 {
+                    neutralize(&mut lanes, cell);
+                } else if steps[cell] > before {
+                    out.audition = Some(cell);
+                }
+                out.changed = true;
+                out.gesture = GestureEdge::Instant;
+            }
         }
     }
     // `secondary_clicked()` doesn't fire reliably for a `click_and_drag` interact (the
@@ -212,6 +412,7 @@ pub(crate) fn step_row(
         if let Some(cell) = response.hover_pos().and_then(cell_under) {
             if steps[cell] != 0 {
                 steps[cell] = 0;
+                neutralize(&mut lanes, cell);
                 out.changed = true;
                 out.gesture = GestureEdge::Instant;
             }
@@ -221,18 +422,20 @@ pub(crate) fn step_row(
         out.hovered_cell = response.hover_pos().and_then(cell_under);
     }
     if let Some(cell) = out.hovered_cell {
-        let text = match steps[cell] {
-            0 => "Off".to_string(),
-            v => format!("Velocity {v}"),
-        };
-        response.on_hover_text(text);
+        let (pitch, pan) = lanes
+            .as_ref()
+            .map_or((0, 0), |l| (lane_at(l.pitch, cell), lane_at(l.pan, cell)));
+        response.on_hover_text(step_readout(steps[cell], pitch, pan));
     }
 
+    let lanes = lanes.as_ref().map(|l| (&*l.pitch, &*l.pan));
     paint_row(
         ui,
         rect,
         steps,
+        lanes,
         length,
+        group,
         default_velocity,
         gate_mode,
         playing,
@@ -246,12 +449,15 @@ fn paint_row(
     ui: &egui::Ui,
     rect: egui::Rect,
     steps: &[u8],
+    lanes: Option<(&[i8], &[i8])>,
     length: usize,
+    group: usize,
     default: u8,
     gate_mode: bool,
     playing: Option<usize>,
     style: &StepRowStyle,
 ) {
+    let cell_rect = |row: egui::Rect, i: usize| cell_rect(row, i, group);
     let painter = ui.painter_at(rect.expand(2.0));
     let visuals = ui.visuals();
     let text = visuals.widgets.noninteractive.fg_stroke.color;
@@ -298,6 +504,18 @@ fn paint_row(
                 egui::Stroke::new(1.0_f32, visuals.extreme_bg_color.gamma_multiply(0.7)),
             );
         }
+        if let Some((pitch, pan)) = lanes {
+            for c in i..=last {
+                paint_cross(
+                    &painter,
+                    cell_body(cell_rect(rect, c)),
+                    pitch,
+                    pan,
+                    c,
+                    style,
+                );
+            }
+        }
         i = last + 1;
     }
 
@@ -310,6 +528,85 @@ fn paint_row(
             egui::Stroke::new(1.5_f32, egui::Color32::WHITE),
         );
     }
+}
+
+/// A function in a step row's tool menu (the wrench at its right end), shared by every
+/// step sequencer; each panel applies it to its own row with `midi_generator::steps`.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(crate) enum StepTool {
+    /// Light every n-th step from the first.
+    Fill(u8),
+    Nudge(crate::midi_generator::steps::Nudge),
+    Invert,
+    Randomize,
+    Copy,
+    Paste,
+    Clear,
+}
+
+/// The tool menu's entries: the Fills, then the nudges, invert and randomize, then the
+/// clipboard. Returns the one picked and closes the menu.
+pub(crate) fn step_tools_menu(ui: &mut egui::Ui, can_paste: bool) -> Option<StepTool> {
+    use crate::midi_generator::steps::{Nudge, FILL_SPACINGS};
+    let mut picked = None;
+    let mut entry = |ui: &mut egui::Ui, text: &str, tool: StepTool, enabled: bool| {
+        if ui.add_enabled(enabled, egui::Button::new(text)).clicked() {
+            picked = Some(tool);
+            ui.close_menu();
+        }
+    };
+    for every in FILL_SPACINGS {
+        entry(ui, &format!("Fill {every}"), StepTool::Fill(every), true);
+    }
+    ui.separator();
+    entry(ui, "Nudge left", StepTool::Nudge(Nudge::Left), true);
+    entry(ui, "Nudge right", StepTool::Nudge(Nudge::Right), true);
+    entry(ui, "Invert", StepTool::Invert, true);
+    entry(ui, "Randomize", StepTool::Randomize, true);
+    ui.separator();
+    entry(ui, "Copy steps", StepTool::Copy, true);
+    entry(ui, "Paste steps", StepTool::Paste, can_paste);
+    entry(ui, "Clear steps", StepTool::Clear, true);
+    picked
+}
+
+/// A step's pitch and pan: a faint dark cross, which stays visible as a loud step's fill
+/// lightens, with a bright dot where its lines meet, which stays visible on a quiet, dark
+/// step. A line is drawn only for a value off neutral, nothing at all for a neutral step.
+fn paint_cross(
+    painter: &egui::Painter,
+    body: egui::Rect,
+    pitch: &[i8],
+    pan: &[i8],
+    cell: usize,
+    style: &StepRowStyle,
+) {
+    let (p, n) = (lane_at(pitch, cell), lane_at(pan, cell));
+    if (p, n) == (0, 0) {
+        return;
+    }
+    let at = cross_point(body, p, n);
+    let inset = body.shrink(1.5);
+    let line = egui::Stroke::new(1.0_f32, style.off_fill.gamma_multiply(0.75));
+    if p != 0 {
+        painter.line_segment(
+            [
+                egui::pos2(inset.left(), at.y),
+                egui::pos2(inset.right(), at.y),
+            ],
+            line,
+        );
+    }
+    if n != 0 {
+        painter.line_segment(
+            [
+                egui::pos2(at.x, inset.top()),
+                egui::pos2(at.x, inset.bottom()),
+            ],
+            line,
+        );
+    }
+    painter.circle_filled(at, CROSS_DOT_RADIUS, egui::Color32::WHITE);
 }
 
 #[cfg(test)]
@@ -331,8 +628,12 @@ mod tests {
         ctx: egui::Context,
         time: f64,
         steps: Vec<u8>,
+        /// `Some` gives the row its pitch and pan lanes.
+        lanes: Option<(Vec<i8>, Vec<i8>)>,
         length: usize,
+        group: usize,
         gate: bool,
+        shift: bool,
         shapes: Vec<egui::epaint::ClippedShape>,
     }
 
@@ -344,8 +645,11 @@ mod tests {
                 ctx: egui::Context::default(),
                 time: 0.0,
                 steps: vec![0; count],
+                lanes: None,
                 length,
+                group: 4,
                 gate: false,
+                shift: false,
                 shapes: Vec::new(),
             }
         }
@@ -354,27 +658,53 @@ mod tests {
             Self::with_cells(16, length)
         }
 
+        fn with_lanes(length: usize) -> Self {
+            let mut h = Self::new(length);
+            h.lanes = Some((vec![0; 16], vec![0; 16]));
+            h
+        }
+
+        fn pitch(&self, cell: usize) -> i8 {
+            self.lanes.as_ref().expect("lanes").0[cell]
+        }
+
+        fn pan(&self, cell: usize) -> i8 {
+            self.lanes.as_ref().expect("lanes").1[cell]
+        }
+
         fn frame(&mut self, events: Vec<egui::Event>) -> StepRowResponse {
             self.time += 0.05;
+            // A widget reads the top-level modifiers, not an event's own (lesson 8).
+            let modifiers = if self.shift {
+                egui::Modifiers::SHIFT
+            } else {
+                egui::Modifiers::NONE
+            };
             let input = egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::Pos2::ZERO,
                     egui::vec2(400.0, 100.0),
                 )),
                 time: Some(self.time),
+                modifiers,
                 events,
                 ..Default::default()
             };
             let mut response = None;
-            let (steps, length, gate) = (&mut self.steps, self.length, self.gate);
+            let (steps, length, group, gate) =
+                (&mut self.steps, self.length, self.group, self.gate);
+            let lanes = &mut self.lanes;
             let output = self.ctx.run(input, |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
-                    let rect = egui::Rect::from_min_size(ORIGIN, step_row_size(steps.len()));
+                    let rect = egui::Rect::from_min_size(ORIGIN, step_row_size(steps.len(), group));
+                    let lanes = lanes.as_mut().map(|(pitch, pan)| StepLanes { pitch, pan });
                     response = Some(step_row(
                         ui,
                         rect,
                         steps,
+                        lanes,
                         length,
+                        group,
                         DEFAULT,
                         gate,
                         None,
@@ -387,11 +717,11 @@ mod tests {
         }
 
         fn rect(&self) -> egui::Rect {
-            egui::Rect::from_min_size(ORIGIN, step_row_size(self.steps.len()))
+            egui::Rect::from_min_size(ORIGIN, step_row_size(self.steps.len(), self.group))
         }
 
         fn center_of(&self, cell: usize) -> egui::Pos2 {
-            cell_rect(self.rect(), cell).center()
+            cell_rect(self.rect(), cell, self.group).center()
         }
     }
 
@@ -447,22 +777,22 @@ mod tests {
         let h = Harness::new(16);
         let row = h.rect();
         for i in 0..16 {
-            let c = cell_rect(row, i);
+            let c = cell_rect(row, i, 4);
             assert!(row.contains_rect(c), "cell {i}: {c:?} in {row:?}");
             if i > 0 {
-                let gap = c.left() - cell_rect(row, i - 1).right();
+                let gap = c.left() - cell_rect(row, i - 1, 4).right();
                 let want = if i % 4 == 0 { GROUP_GAP } else { CELL_GAP };
                 assert!((gap - want).abs() < 1e-4, "gap before {i} is {gap}");
             }
         }
-        assert!((cell_rect(row, 15).right() - row.right()).abs() < 1e-4);
+        assert!((cell_rect(row, 15, 4).right() - row.right()).abs() < 1e-4);
     }
 
     #[test]
     fn the_row_fits_any_cell_count() {
         for count in [4, 8, 12, 16, 32] {
-            let row = egui::Rect::from_min_size(ORIGIN, step_row_size(count));
-            let last = cell_rect(row, count - 1);
+            let row = egui::Rect::from_min_size(ORIGIN, step_row_size(count, 4));
+            let last = cell_rect(row, count - 1, 4);
             assert!((last.right() - row.right()).abs() < 1e-4, "{count}");
         }
     }
@@ -661,7 +991,230 @@ mod tests {
             })
             .collect();
         assert_eq!(bars.len(), 1, "{bars:?}");
-        assert!((bars[0].left() - cell_rect(row, 2).left()).abs() < 1e-3);
-        assert!((bars[0].right() - cell_rect(row, 4).right()).abs() < 1e-3);
+        assert!((bars[0].left() - cell_rect(row, 2, 4).left()).abs() < 1e-3);
+        assert!((bars[0].right() - cell_rect(row, 4, 4).right()).abs() < 1e-3);
+    }
+
+    /// Presses on `cell`, drags it by `by` over `frames` frames, releases.
+    fn drag_by(
+        h: &mut Harness,
+        cell: usize,
+        by: egui::Vec2,
+        frames: usize,
+    ) -> Vec<StepRowResponse> {
+        let start = h.center_of(cell);
+        let primary = egui::PointerButton::Primary;
+        let mut out = vec![
+            h.frame(vec![moved(start)]),
+            h.frame(vec![button(primary, true, start)]),
+        ];
+        let mut at = start;
+        for k in 1..=frames {
+            at = start + by * (k as f32 / frames as f32);
+            out.push(h.frame(vec![moved(at)]));
+        }
+        out.push(h.frame(vec![button(primary, false, at)]));
+        out
+    }
+
+    #[test]
+    fn groups_follow_the_given_size() {
+        for group in [3, 4, 6] {
+            let row = egui::Rect::from_min_size(ORIGIN, step_row_size(12, group));
+            for i in 1..12 {
+                let gap = cell_rect(row, i, group).left() - cell_rect(row, i - 1, group).right();
+                let want = if i % group == 0 { GROUP_GAP } else { CELL_GAP };
+                assert!(
+                    (gap - want).abs() < 1e-4,
+                    "group {group}, gap before {i} is {gap}"
+                );
+            }
+            assert!((cell_rect(row, 11, group).right() - row.right()).abs() < 1e-4);
+        }
+    }
+
+    #[test]
+    fn shift_and_an_upward_drag_raise_the_pitch_a_semitone_per_six_pixels() {
+        let mut h = Harness::with_lanes(16);
+        h.steps[2] = DEFAULT;
+        h.shift = true;
+        let frames = drag_by(&mut h, 2, egui::vec2(1.0, -18.0), 6);
+        assert_eq!(h.pitch(2), 3);
+        assert_eq!(h.pan(2), 0, "the axis is pitch only");
+        assert_eq!(h.steps[2], DEFAULT, "velocity untouched");
+        let edges: Vec<_> = frames
+            .iter()
+            .filter(|r| r.changed)
+            .map(|r| r.gesture)
+            .collect();
+        assert_eq!(edges.first(), Some(&GestureEdge::Begin), "{edges:?}");
+        assert!(
+            edges[1..].iter().all(|e| *e == GestureEdge::Continue),
+            "{edges:?}"
+        );
+        assert_eq!(
+            frames.iter().filter(|r| r.audition == Some(2)).count(),
+            3,
+            "each semitone sounds"
+        );
+    }
+
+    #[test]
+    fn a_sideways_shift_drag_pans_and_the_axis_stays_once_picked() {
+        let mut h = Harness::with_lanes(16);
+        h.steps[5] = DEFAULT;
+        h.shift = true;
+        // Mostly right first, then a wander upward that must not touch the pitch.
+        let start = h.center_of(5);
+        let primary = egui::PointerButton::Primary;
+        h.frame(vec![moved(start)]);
+        h.frame(vec![button(primary, true, start)]);
+        h.frame(vec![moved(start + egui::vec2(8.0, 0.0))]);
+        h.frame(vec![moved(start + egui::vec2(16.0, -30.0))]);
+        h.frame(vec![button(
+            primary,
+            false,
+            start + egui::vec2(16.0, -30.0),
+        )]);
+        assert_eq!(h.pan(5), 4, "16 px right is four 5 % steps");
+        assert_eq!(h.pitch(5), 0);
+    }
+
+    #[test]
+    fn pitch_and_pan_stop_at_their_ranges() {
+        let mut h = Harness::with_lanes(16);
+        h.steps[0] = DEFAULT;
+        h.shift = true;
+        drag_by(&mut h, 0, egui::vec2(0.0, -300.0), 10);
+        assert_eq!(h.pitch(0), PITCH_RANGE);
+        drag_by(&mut h, 1, egui::vec2(-300.0, 0.0), 10);
+        assert_eq!(h.pan(1), -PAN_STEPS);
+    }
+
+    #[test]
+    fn a_shift_drag_on_an_off_step_lights_it_at_the_default() {
+        let mut h = Harness::with_lanes(16);
+        h.shift = true;
+        drag_by(&mut h, 3, egui::vec2(0.0, -12.0), 4);
+        assert_eq!(h.steps[3], DEFAULT);
+        assert_eq!(h.pitch(3), 2);
+    }
+
+    #[test]
+    fn shift_click_resets_pitch_and_pan_and_keeps_the_velocity() {
+        let mut h = Harness::with_lanes(16);
+        h.steps[4] = 90;
+        if let Some((pitch, pan)) = h.lanes.as_mut() {
+            pitch[4] = 5;
+            pan[4] = -3;
+        }
+        h.shift = true;
+        let frames = click(&mut h, 4);
+        assert_eq!((h.pitch(4), h.pan(4), h.steps[4]), (0, 0, 90));
+        assert!(
+            frames.iter().all(|r| r.audition.is_none()),
+            "a reset is silent"
+        );
+        assert_eq!(frames.iter().filter(|r| r.changed).count(), 1);
+        // A neutral step: nothing to reset, no edit.
+        let frames = click(&mut h, 4);
+        assert!(frames.iter().all(|r| !r.changed));
+    }
+
+    #[test]
+    fn turning_a_step_off_neutralizes_its_pitch_and_pan() {
+        let mut h = Harness::with_lanes(16);
+        h.steps[6] = ACCENT;
+        h.steps[7] = 60;
+        if let Some((pitch, pan)) = h.lanes.as_mut() {
+            pitch[6] = 4;
+            pan[7] = 2;
+        }
+        click(&mut h, 6); // 127 cycles to off
+        click_with(&mut h, egui::PointerButton::Secondary, 7);
+        assert_eq!((h.pitch(6), h.pan(7)), (0, 0));
+    }
+
+    #[test]
+    fn without_lanes_shift_is_an_ordinary_click_and_drag() {
+        let mut h = Harness::new(16);
+        h.shift = true;
+        click(&mut h, 1);
+        assert_eq!(h.steps[1], DEFAULT);
+        drag_up(&mut h, 1, 30.0, 5);
+        assert!(h.steps[1] > DEFAULT);
+    }
+
+    #[test]
+    fn a_lighting_click_sounds_and_a_clearing_click_does_not() {
+        let mut h = Harness::new(16);
+        let sounded = |f: &[StepRowResponse]| f.iter().any(|r| r.audition == Some(2));
+        assert!(sounded(&click(&mut h, 2)), "off to default");
+        assert!(sounded(&click(&mut h, 2)), "default to the accent");
+        assert!(!sounded(&click(&mut h, 2)), "the accent to off");
+        h.steps[2] = 80;
+        assert!(!sounded(&click_with(
+            &mut h,
+            egui::PointerButton::Secondary,
+            2
+        )));
+    }
+
+    #[test]
+    fn a_velocity_drag_sounds_once_on_release() {
+        let mut h = Harness::new(16);
+        h.steps[3] = 50;
+        let frames = drag_up(&mut h, 3, 40.0, 5);
+        let sounded: Vec<usize> = frames
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| r.audition == Some(3))
+            .map(|(i, _)| i)
+            .collect();
+        assert_eq!(sounded, [frames.len() - 1], "only the release frame");
+    }
+
+    #[test]
+    fn the_readout_names_only_what_is_off_neutral() {
+        assert_eq!(step_readout(0, 3, 4), "Off");
+        assert_eq!(step_readout(100, 0, 0), "Velocity 100");
+        assert_eq!(step_readout(100, 3, 0), "Velocity 100 · +3 st");
+        assert_eq!(step_readout(100, -2, 6), "Velocity 100 · -2 st · R 30 %");
+        assert_eq!(step_readout(90, 0, -20), "Velocity 90 · L 100 %");
+    }
+
+    #[test]
+    fn a_pitched_step_draws_a_cross_with_a_dot_and_a_neutral_one_nothing() {
+        let mut h = Harness::with_lanes(16);
+        h.steps[1] = DEFAULT;
+        h.steps[2] = DEFAULT;
+        if let Some((pitch, pan)) = h.lanes.as_mut() {
+            pitch[1] = PITCH_RANGE;
+            pan[1] = PAN_STEPS / 2;
+        }
+        h.frame(Vec::new());
+        let dots: Vec<egui::Pos2> = h
+            .shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                egui::Shape::Circle(c) if c.fill == egui::Color32::WHITE => Some(c.center),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(dots.len(), 1, "only the pitched step: {dots:?}");
+        let cell = cell_rect(h.rect(), 1, 4);
+        let body = egui::Rect::from_center_size(cell.center(), egui::vec2(CELL_WIDTH, CELL_HEIGHT));
+        assert!(
+            dots[0].y < body.center().y - 4.0,
+            "an octave up is near the top"
+        );
+        assert!(dots[0].x > body.center().x, "panned right");
+        assert!(body.contains(dots[0]));
+        let lines = h
+            .shapes
+            .iter()
+            .filter(|s| matches!(&s.shape, egui::Shape::LineSegment { .. }))
+            .count();
+        assert!(lines >= 2, "both lines of the cross");
     }
 }

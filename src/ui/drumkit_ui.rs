@@ -407,7 +407,7 @@ mod import_kit_warning_tests {
 
 /// This frame's drag-and-drop state (OS file drag *or* the app's own
 /// Browser-pane sample drag), captured once and handed to every pad.
-struct DragState {
+pub(crate) struct DragState {
     /// Pointer position while dragging or on the drop frame.
     pos: Option<egui::Pos2>,
     /// A file is currently hovering over the window (dragged, not yet
@@ -443,7 +443,7 @@ struct DragState {
 }
 
 impl DragState {
-    fn capture(ctx: &egui::Context, app_drag: Option<AppDrag<'_>>) -> Self {
+    pub(crate) fn capture(ctx: &egui::Context, app_drag: Option<AppDrag<'_>>) -> Self {
         let (ctx_pos, os_hovering, os_dropped_path) = ctx.input(|i| {
             (
                 i.pointer.hover_pos(),
@@ -569,7 +569,16 @@ pub(crate) fn draw_panel(
                 for row in 0..4 {
                     for col in 0..4 {
                         let pad = (3 - row) * 4 + col;
-                        if draw_pad(ui, handle, track, pad, &drag, &names, selected_pad == pad) {
+                        if draw_pad(
+                            ui,
+                            handle,
+                            track,
+                            pad,
+                            egui::vec2(PAD_SIZE, PAD_SIZE),
+                            &drag,
+                            &names,
+                            selected_pad == pad,
+                        ) {
                             selected_pad = pad;
                         }
                     }
@@ -925,13 +934,13 @@ pub(crate) fn plain_pill_button(ui: &mut egui::Ui, text: &str, min_width: f32) -
 
 /// A browse dialog's state, found from the kit rather than from a `Ui`:
 /// the panel, the preset bar's button and Pad Settings all reach it.
-fn browse_dialog(handle: &Arc<InstrumentHandle>, key: &str) -> BrowseDialog {
+pub(crate) fn browse_dialog(handle: &Arc<InstrumentHandle>, key: &str) -> BrowseDialog {
     BrowseDialog::at(egui::Id::new((key, Arc::as_ptr(handle) as usize)))
 }
 
 /// The drum kit folder browser dialog (`BrowseDialog`), opened by "Browse
 /// for more kits": clicking an `.sfz` or `.idf` imports its kit.
-fn draw_kit_browser_dialog(
+pub(crate) fn draw_kit_browser_dialog(
     ui: &mut egui::Ui,
     track: &Arc<crate::audio::TrackHandle>,
     dialog: &BrowseDialog,
@@ -1042,22 +1051,25 @@ fn start_pad_rename(
     store_pad_rename(ui, handle, rename);
 }
 
-/// Draws pad `pad`'s grid cell (color, press-preview, drag target,
+/// Draws pad `pad` as a `size` cell (color, press-preview, drag target,
 /// selection ring, tooltip, rename field); returns `true` the frame it's
 /// clicked or a sample is dropped on it, the frame it becomes selected.
-fn draw_pad(
+/// The Drum Kit's grid draws it square; the Groovebox draws it as one
+/// compact row's pad.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn draw_pad(
     ui: &mut egui::Ui,
     handle: &Arc<InstrumentHandle>,
     track: &Arc<crate::audio::TrackHandle>,
     pad: usize,
+    size: egui::Vec2,
     drag: &DragState,
     names: &[crate::clap_host::ClapNoteNameEntry],
     is_selected: bool,
 ) -> bool {
     let choke_group = choke_group_of(handle, pad);
     let color = name_color::choke_group_color(choke_group);
-    let (rect, response) =
-        ui.allocate_exact_size(egui::vec2(PAD_SIZE, PAD_SIZE), egui::Sense::click());
+    let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
 
     let note = FIRST_PAD_NOTE + pad as u8;
     // Press-and-hold preview, keyed through `ui.memory()` since this
@@ -1291,7 +1303,16 @@ mod pad_rename_tests {
         let _ = ctx.run(Default::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
                 pad_origin = ui.cursor().min;
-                draw_pad(ui, &handle, &track, 0, &drag, &names, false);
+                draw_pad(
+                    ui,
+                    &handle,
+                    &track,
+                    0,
+                    egui::vec2(PAD_SIZE, PAD_SIZE),
+                    &drag,
+                    &names,
+                    false,
+                );
             });
         });
         let center = egui::Rect::from_min_size(pad_origin, egui::vec2(PAD_SIZE, PAD_SIZE)).center();
@@ -1313,7 +1334,16 @@ mod pad_rename_tests {
             };
             let _ = ctx.run(raw, |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
-                    draw_pad(ui, &handle, &track, 0, &drag, &names, false);
+                    draw_pad(
+                        ui,
+                        &handle,
+                        &track,
+                        0,
+                        egui::vec2(PAD_SIZE, PAD_SIZE),
+                        &drag,
+                        &names,
+                        false,
+                    );
                 });
             });
         }

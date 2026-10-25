@@ -4,6 +4,7 @@
 #![allow(dead_code)]
 
 pub(crate) mod schrittmacher;
+pub(crate) mod steps;
 
 use crate::midi_clip::MidiNote;
 use crate::time_signature::TimeSignature;

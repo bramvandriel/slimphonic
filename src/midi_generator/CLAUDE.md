@@ -48,7 +48,8 @@ and phase as strings, steps as 16-character strings), validated into
 | File | Owns |
 |---|---|
 | `midi_generator.rs` | The generator primitive: `Generator`, kinds, `Phase`, edits; rendering as a pure function of parameters and bar length. |
-| `midi_generator/schrittmacher.rs` | Schrittmacher: 8 rows of up to 16 steps, own rate and length per row, row operations. |
+| `midi_generator/schrittmacher.rs` | Schrittmacher: 8 rows of up to 16 steps, own rate and length per row. |
+| `midi_generator/steps.rs` | The row operations every step sequencer shares (fill, nudge, invert, randomize, clear) over a row of any length, carrying a step's pitch and pan; an off step is always neutral. |
 | `ui/generator_ui.rs` | The generator clip's editor window: dispatch by kind and what every kind's panel shares. Also in `src/ui/CLAUDE.md`. |
 | `ui/schrittmacher_ui.rs` | The Schrittmacher editor panel: preset bar, global controls, eight rows. Also in `src/ui/CLAUDE.md`. |
 | `automation/lfo.rs` | The LFO-macher's model and pure renderer: `LfoGenerator`, `render`, `envelope`, the division table, point budget. |
@@ -58,5 +59,5 @@ and phase as strings, steps as 16-character strings), validated into
 | `ui/widgets/rate_control.rs` | The synced-or-free rate knob, value in and out; shared with the Delay. |
 | `ui/schrittmacher_ui/tests.rs` | Test-only: the Schrittmacher panel through real pointer input and undo. Also in `src/ui/CLAUDE.md`. |
 | `ui/widgets/note_selector.rs` | A MIDI note picker of two boxes, pitch class and octave. Also in `src/ui/CLAUDE.md`. |
-| `ui/widgets/step_row.rs` | A step-sequencer row of velocity cells with click, right-click and drag editing. Also in `src/ui/CLAUDE.md`. |
+| `ui/widgets/step_row.rs` | A step-sequencer row of velocity cells with click, right-click and drag editing, optional pitch and pan lanes (fixed Shift + drag, the cross with its dot), groups of any size, an audition report, and the shared tool menu (`StepTool`). Also in `src/ui/CLAUDE.md`. |
 

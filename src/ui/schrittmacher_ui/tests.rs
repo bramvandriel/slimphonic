@@ -1,6 +1,7 @@
 use super::test_geometry::find;
 use super::*;
 use crate::edit_history::UndoStep;
+use crate::midi_generator::steps::Nudge;
 use crate::midi_generator::GeneratorEntry;
 use crate::time_signature::TimeSignature;
 const OFF: u8 = 0;
@@ -307,7 +308,7 @@ fn a_vertical_drag_on_a_step_sets_its_velocity_as_one_undo_step() {
     let mut w = Window::new();
     let depth = w.app.app_undo_stack.len();
     let bank = w.rect("bank1");
-    let step = crate::ui::widgets::step_row_size(16).x / 16.0;
+    let step = crate::ui::widgets::step_row_size(16, 4).x / 16.0;
     let at = egui::pos2(bank.left() + step * 2.5, bank.center().y);
     w.drag(at, at + egui::vec2(0.0, -60.0), 5);
     let steps = w.generator().rows[1].steps;
@@ -725,21 +726,21 @@ fn the_cycle_label_reads_in_bars_or_beats() {
 fn the_row_menu_functions_edit_one_row() {
     let ctx = egui::Context::default();
     let mut ed = Editor::new(1, &Schrittmacher::init());
-    apply_row_action(&ctx, &mut ed, 7, RowAction::Nudge(Nudge::Right));
+    apply_row_action(&ctx, &mut ed, 7, StepTool::Nudge(Nudge::Right));
     assert_eq!(ed.working.rows[7].steps[1], NORMAL);
     assert_eq!(ed.working.rows[7].steps[0], OFF);
-    apply_row_action(&ctx, &mut ed, 7, RowAction::Nudge(Nudge::Left));
+    apply_row_action(&ctx, &mut ed, 7, StepTool::Nudge(Nudge::Left));
     assert_eq!(ed.working.rows[7].steps[0], NORMAL);
 
-    apply_row_action(&ctx, &mut ed, 7, RowAction::Copy);
+    apply_row_action(&ctx, &mut ed, 7, StepTool::Copy);
     assert_eq!(steps_clipboard(&ctx), Some(ed.working.rows[7].steps));
-    apply_row_action(&ctx, &mut ed, 3, RowAction::Paste);
+    apply_row_action(&ctx, &mut ed, 3, StepTool::Paste);
     assert_eq!(ed.working.rows[3].steps, ed.working.rows[7].steps);
 
-    apply_row_action(&ctx, &mut ed, 3, RowAction::Invert);
+    apply_row_action(&ctx, &mut ed, 3, StepTool::Invert);
     assert_eq!(ed.working.rows[3].steps[0], OFF);
     assert_eq!(ed.working.rows[3].steps[1], NORMAL);
-    apply_row_action(&ctx, &mut ed, 3, RowAction::Clear);
+    apply_row_action(&ctx, &mut ed, 3, StepTool::Clear);
     assert_eq!(ed.working.rows[3].steps, [OFF; 16]);
     assert_eq!(
         ed.working.rows[7].steps[0], NORMAL,
@@ -755,7 +756,7 @@ fn fill_lights_every_nth_step_of_one_row_at_its_velocity() {
     init.rows[2].length = 10;
     init.rows[2].velocity = 80;
     let mut ed = Editor::new(1, &init);
-    apply_row_action(&ctx, &mut ed, 2, RowAction::Fill(4));
+    apply_row_action(&ctx, &mut ed, 2, StepTool::Fill(4));
     let steps = ed.working.rows[2].steps;
     assert_eq!(
         (0..10).filter(|&i| steps[i] > 0).collect::<Vec<_>>(),
@@ -774,7 +775,7 @@ fn fill_lights_every_nth_step_of_one_row_at_its_velocity() {
 fn pasting_with_an_empty_clipboard_does_nothing() {
     let ctx = egui::Context::default();
     let mut ed = Editor::new(1, &Schrittmacher::init());
-    apply_row_action(&ctx, &mut ed, 0, RowAction::Paste);
+    apply_row_action(&ctx, &mut ed, 0, StepTool::Paste);
     assert!(ed.edits.is_empty());
 }
 
@@ -782,9 +783,9 @@ fn pasting_with_an_empty_clipboard_does_nothing() {
 fn each_randomize_differs_and_a_seed_can_be_pinned() {
     let ctx = egui::Context::default();
     let mut ed = Editor::new(7, &Schrittmacher::init());
-    apply_row_action(&ctx, &mut ed, 1, RowAction::Randomize);
+    apply_row_action(&ctx, &mut ed, 1, StepTool::Randomize);
     let first = ed.working.rows[1].steps;
-    apply_row_action(&ctx, &mut ed, 1, RowAction::Randomize);
+    apply_row_action(&ctx, &mut ed, 1, StepTool::Randomize);
     assert_ne!(
         ed.working.rows[1].steps, first,
         "a second click is a new pattern"

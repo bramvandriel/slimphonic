@@ -11,20 +11,24 @@ use super::generator_ui::{GeneratorPanelCtx, PanelOutput};
 use super::icons;
 use super::preset_ui::{preset_bar, BarSnapshot, PresetHost, PresetTarget};
 use super::widgets::{
-    button_pill, knob_ui, note_selector_edit, pill_width_for, step_row, step_row_size, text_width,
-    titled_pane, undo_redo_request, KnobFormat, KnobSize, StepRowStyle,
+    button_pill, knob_ui, note_selector_edit, pill_width_for, step_row, step_row_size,
+    step_tools_menu, text_width, titled_pane, undo_redo_request, KnobFormat, KnobSize,
+    StepRowStyle, StepTool,
 };
 use crate::load_safety::LoadWarnings;
 use crate::midi_clip::MidiClip;
 use crate::midi_generator::schrittmacher::{
-    self, Mode, Nudge, Rate, Schrittmacher, NOTE_RANGE, ROWS, STEPS,
+    self, Mode, Rate, Schrittmacher, NOTE_RANGE, ROWS, STEPS,
 };
+use crate::midi_generator::steps::{self, StepRow};
 use crate::midi_generator::{Generator, GeneratorEdit, GeneratorKind, GestureEdge, Phase};
 use crate::param_undo::StateAccess;
 use crate::project;
 use crate::theme;
 
 const GAP: f32 = 6.0;
+/// Steps sit in groups of four: a row's rate is its own, so no meter beat fits them all.
+const STEP_GROUP: usize = 4;
 const TOGGLE_SIZE: egui::Vec2 = egui::vec2(22.0, 20.0);
 const VELOCITY_HELP: &str = "The row's default velocity: what a click sets a step to. \
 Drag a step to give it its own.";
@@ -439,7 +443,8 @@ fn draw_row(
             ed.change_row(i, edge, |r| r.offset_pct = value as i8);
         }
 
-        let (rect, _) = ui.allocate_exact_size(step_row_size(STEPS), egui::Sense::hover());
+        let (rect, _) =
+            ui.allocate_exact_size(step_row_size(STEPS, STEP_GROUP), egui::Sense::hover());
         #[cfg(test)]
         test_geometry::note(ui.ctx(), format!("bank{i}"), rect);
         let mut steps = row.steps;
@@ -448,7 +453,9 @@ fn draw_row(
             ui,
             rect,
             &mut steps,
+            None,
             usize::from(row.length),
+            STEP_GROUP,
             row.velocity,
             gate,
             marker.map(usize::from),
@@ -459,7 +466,9 @@ fn draw_row(
         }
         let mut action = None;
 
-        let wrench = ui.menu_button(icons::ROW_MENU, row_menu);
+        let wrench = ui.menu_button(icons::ROW_MENU, |ui| {
+            step_tools_menu(ui, steps_clipboard(ui.ctx()).is_some())
+        });
         wrench.response.on_hover_text("Row functions");
         action = action.or(wrench.inner.flatten());
 
@@ -469,70 +478,33 @@ fn draw_row(
     });
 }
 
-/// A function in a row's menu.
-#[derive(Clone, Copy, PartialEq, Debug)]
-enum RowAction {
-    /// Light every n-th step from the first (`schrittmacher::fill`).
-    Fill(u8),
-    Nudge(Nudge),
-    Invert,
-    Randomize,
-    Copy,
-    Paste,
-    Clear,
-}
-
-fn row_menu(ui: &mut egui::Ui) -> Option<RowAction> {
-    let mut picked = None;
-    let can_paste = steps_clipboard(ui.ctx()).is_some();
-    let mut entry = |ui: &mut egui::Ui, text: &str, action: RowAction, enabled: bool| {
-        if ui.add_enabled(enabled, egui::Button::new(text)).clicked() {
-            picked = Some(action);
-            ui.close_menu();
-        }
-    };
-    for every in schrittmacher::FILL_SPACINGS {
-        entry(ui, &format!("Fill {every}"), RowAction::Fill(every), true);
-    }
-    ui.separator();
-    entry(ui, "Nudge left", RowAction::Nudge(Nudge::Left), true);
-    entry(ui, "Nudge right", RowAction::Nudge(Nudge::Right), true);
-    entry(ui, "Invert", RowAction::Invert, true);
-    entry(ui, "Randomize", RowAction::Randomize, true);
-    ui.separator();
-    entry(ui, "Copy steps", RowAction::Copy, true);
-    entry(ui, "Paste steps", RowAction::Paste, can_paste);
-    entry(ui, "Clear steps", RowAction::Clear, true);
-    picked
-}
-
-fn apply_row_action(ctx: &egui::Context, ed: &mut Editor, i: usize, action: RowAction) {
-    let length = ed.working.rows[i].length;
+fn apply_row_action(ctx: &egui::Context, ed: &mut Editor, i: usize, action: StepTool) {
+    let length = usize::from(ed.working.rows[i].length);
     let default = ed.working.rows[i].velocity;
     match action {
-        RowAction::Fill(every) => ed.change_row(i, GestureEdge::Instant, |r| {
-            schrittmacher::fill(&mut r.steps, length, every, default)
+        StepTool::Fill(every) => ed.change_row(i, GestureEdge::Instant, |r| {
+            steps::fill(&mut StepRow::plain(&mut r.steps), length, every, default)
         }),
-        RowAction::Nudge(dir) => ed.change_row(i, GestureEdge::Instant, |r| {
-            schrittmacher::nudge(&mut r.steps, length, dir)
+        StepTool::Nudge(dir) => ed.change_row(i, GestureEdge::Instant, |r| {
+            steps::nudge(&mut StepRow::plain(&mut r.steps), length, dir)
         }),
-        RowAction::Invert => ed.change_row(i, GestureEdge::Instant, |r| {
-            schrittmacher::invert(&mut r.steps, length, default)
+        StepTool::Invert => ed.change_row(i, GestureEdge::Instant, |r| {
+            steps::invert(&mut StepRow::plain(&mut r.steps), length, default)
         }),
-        RowAction::Randomize => {
+        StepTool::Randomize => {
             let mut rng = next_rng(ctx, ed.clip_id);
             ed.change_row(i, GestureEdge::Instant, |r| {
-                schrittmacher::randomize(&mut r.steps, length, default, &mut rng)
+                steps::randomize(&mut StepRow::plain(&mut r.steps), length, default, &mut rng)
             });
         }
-        RowAction::Clear => ed.change_row(i, GestureEdge::Instant, |r| {
-            schrittmacher::clear(&mut r.steps)
+        StepTool::Clear => ed.change_row(i, GestureEdge::Instant, |r| {
+            steps::clear(&mut StepRow::plain(&mut r.steps))
         }),
-        RowAction::Copy => {
+        StepTool::Copy => {
             let steps = ed.working.rows[i].steps;
             ctx.data_mut(|d| d.insert_temp(clipboard_id(), steps));
         }
-        RowAction::Paste => {
+        StepTool::Paste => {
             if let Some(steps) = steps_clipboard(ctx) {
                 ed.change_row(i, GestureEdge::Instant, |r| r.steps = steps);
             }

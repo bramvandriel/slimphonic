@@ -2,6 +2,8 @@
 //! Each row is a bank of up to 16 steps with its own rate and length, so rows
 //! of different lengths drift against each other (polymeter).
 
+use super::steps::Nudge;
+use super::steps::{self, StepRow};
 use super::{
     into_midi_notes, ticks_to_beats, Phase, Rendered, TickNote, CYCLE_CAP_BARS, TICKS_PER_BEAT,
 };
@@ -14,7 +16,7 @@ pub(crate) const ROWS: usize = 8;
 /// The notes a row can play: C0..=B8.
 pub(crate) const NOTE_RANGE: std::ops::RangeInclusive<u8> = 12..=119;
 /// An accented step's velocity: the loudest there is.
-pub(crate) const ACCENT_VELOCITY: u8 = 127;
+pub(crate) const ACCENT_VELOCITY: u8 = steps::ACCENT_VELOCITY;
 /// A row's default velocity in a fresh Init.
 const DEFAULT_VELOCITY: u8 = 100;
 
@@ -267,87 +269,39 @@ impl Schrittmacher {
 
     pub(crate) fn clear_all(&mut self) {
         for row in &mut self.rows {
-            clear(&mut row.steps);
+            steps::clear(&mut StepRow::plain(&mut row.steps));
         }
     }
 
     pub(crate) fn invert_all(&mut self) {
         for row in &mut self.rows {
-            invert(&mut row.steps, row.length, row.velocity);
+            steps::invert(
+                &mut StepRow::plain(&mut row.steps),
+                usize::from(row.length),
+                row.velocity,
+            );
         }
     }
 
     pub(crate) fn randomize_all(&mut self, rng: &mut XorShift64Star) {
         for row in &mut self.rows {
-            randomize(&mut row.steps, row.length, row.velocity, rng);
+            steps::randomize(
+                &mut StepRow::plain(&mut row.steps),
+                usize::from(row.length),
+                row.velocity,
+                rng,
+            );
         }
     }
 
     pub(crate) fn nudge_all(&mut self, dir: Nudge) {
         for row in &mut self.rows {
-            nudge(&mut row.steps, row.length, dir);
+            steps::nudge(
+                &mut StepRow::plain(&mut row.steps),
+                usize::from(row.length),
+                dir,
+            );
         }
-    }
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) enum Nudge {
-    Left,
-    Right,
-}
-
-fn used(length: u8) -> usize {
-    (length as usize).clamp(1, STEPS)
-}
-
-/// Rotate the first `length` steps one place, wrapping.
-pub(crate) fn nudge(steps: &mut [u8; STEPS], length: u8, dir: Nudge) {
-    let part = &mut steps[..used(length)];
-    match dir {
-        Nudge::Left => part.rotate_left(1),
-        Nudge::Right => part.rotate_right(1),
-    }
-}
-
-/// The spacings the row menu's Fill entries offer: Fill n lights steps 1, 1 + n, 1 + 2n, ...
-pub(crate) const FILL_SPACINGS: [u8; 4] = [2, 3, 4, 6];
-
-/// Every `every`-th step from the first becomes `default`, every other one off (FL's "fill
-/// each n steps": the row is replaced); steps past `length` are left.
-pub(crate) fn fill(steps: &mut [u8; STEPS], length: u8, every: u8, default: u8) {
-    let every = every.max(1) as usize;
-    for (i, s) in steps[..used(length)].iter_mut().enumerate() {
-        *s = if i % every == 0 { default } else { 0 };
-    }
-}
-
-/// An off step becomes `default`, any note becomes off; steps past `length` are left.
-pub(crate) fn invert(steps: &mut [u8; STEPS], length: u8, default: u8) {
-    for s in &mut steps[..used(length)] {
-        *s = if *s > 0 { 0 } else { default };
-    }
-}
-
-pub(crate) fn clear(steps: &mut [u8; STEPS]) {
-    *steps = [0; STEPS];
-}
-
-/// Bitwig's mix: 1/2 off, 3/8 `default`, 1/8 accent (127); steps past `length` are left.
-pub(crate) fn randomize(
-    steps: &mut [u8; STEPS],
-    length: u8,
-    default: u8,
-    rng: &mut XorShift64Star,
-) {
-    for s in &mut steps[..used(length)] {
-        let x = rng.next_f32();
-        *s = if x < 0.5 {
-            0
-        } else if x < 0.875 {
-            default
-        } else {
-            ACCENT_VELOCITY
-        };
     }
 }
 
@@ -676,93 +630,6 @@ mod tests {
         assert_eq!(high.rows[0].note, 119);
         let low = Schrittmacher::init_for(3, KeyboardScale::Major);
         assert_eq!(low.rows[ROWS - 1].note, 12);
-    }
-
-    #[test]
-    fn nudge_rotates_within_length_and_wraps() {
-        let mut s = [OFF; STEPS];
-        s[0] = NORMAL;
-        s[1] = ACCENT;
-        s[5] = NORMAL;
-        nudge(&mut s, 4, Nudge::Left);
-        assert_eq!(&s[..4], [ACCENT, OFF, OFF, NORMAL]);
-        assert_eq!(s[5], NORMAL);
-        nudge(&mut s, 4, Nudge::Right);
-        assert_eq!(&s[..4], [NORMAL, ACCENT, OFF, OFF]);
-    }
-
-    #[test]
-    fn fill_lights_every_nth_step_within_length_and_clears_the_rest() {
-        let mut s = [ACCENT; STEPS];
-        fill(&mut s, 12, 3, 90);
-        assert_eq!(&s[..7], [90, OFF, OFF, 90, OFF, OFF, 90]);
-        assert_eq!(s[9], 90);
-        assert_eq!(&s[12..], [ACCENT; 4], "steps past the length are left");
-        for every in FILL_SPACINGS {
-            let mut s = [OFF; STEPS];
-            fill(&mut s, 16, every, NORMAL);
-            let lit: Vec<usize> = (0..STEPS).filter(|&i| s[i] > 0).collect();
-            let expected: Vec<usize> = (0..STEPS).step_by(every as usize).collect();
-            assert_eq!(lit, expected, "Fill {every}");
-        }
-    }
-
-    #[test]
-    fn invert_flips_within_length_only() {
-        let mut s = [OFF; STEPS];
-        s[0] = NORMAL;
-        s[1] = ACCENT;
-        invert(&mut s, 3, 90);
-        assert_eq!(&s[..4], [OFF, OFF, 90, OFF]);
-    }
-
-    #[test]
-    fn clear_empties_every_step() {
-        let mut s = [ACCENT; STEPS];
-        clear(&mut s);
-        assert_eq!(s, [OFF; STEPS]);
-    }
-
-    #[test]
-    fn randomize_is_pinned_by_its_seed() {
-        let draw = |seed| {
-            let mut s = [OFF; STEPS];
-            randomize(&mut s, 16, NORMAL, &mut XorShift64Star::new(seed));
-            s
-        };
-        assert_eq!(draw(5), draw(5));
-        assert_ne!(draw(5), draw(6));
-    }
-
-    #[test]
-    fn randomize_keeps_bitwigs_ratios() {
-        let mut rng = XorShift64Star::new(99);
-        let mut count = [0u32; 3];
-        for _ in 0..625 {
-            let mut s = [OFF; STEPS];
-            randomize(&mut s, 16, NORMAL, &mut rng);
-            for st in s {
-                let bucket = match st {
-                    OFF => 0,
-                    NORMAL => 1,
-                    ACCENT => 2,
-                    other => panic!("a velocity outside the three: {other}"),
-                };
-                count[bucket] += 1;
-            }
-        }
-        let total = 10_000.0;
-        let frac = |i: usize| count[i] as f32 / total;
-        assert!((frac(0) - 0.5).abs() < 0.03, "{count:?}");
-        assert!((frac(1) - 0.375).abs() < 0.03, "{count:?}");
-        assert!((frac(2) - 0.125).abs() < 0.03, "{count:?}");
-    }
-
-    #[test]
-    fn randomize_leaves_steps_past_length() {
-        let mut s = [ACCENT; STEPS];
-        randomize(&mut s, 4, NORMAL, &mut XorShift64Star::new(1));
-        assert!(s[4..].iter().all(|&x| x == ACCENT));
     }
 
     #[test]
