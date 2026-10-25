@@ -73,11 +73,19 @@ pub(super) fn bundled_plugin_files() -> Vec<PathBuf> {
     files
 }
 
-fn golden_path(clap_file: &std::path::Path) -> PathBuf {
+/// The file's first plugin is `<file>.txt`; a further one in the same `.clap` (the Drum
+/// Kit's Groovebox) is `<file>-<last part of its id>.txt`.
+fn golden_path(clap_file: &std::path::Path, index: usize, plugin_id: &str) -> PathBuf {
     let stem = clap_file.file_stem().unwrap().to_string_lossy().to_string();
+    let name = if index == 0 {
+        format!("{stem}.txt")
+    } else {
+        let short = plugin_id.rsplit('.').next().unwrap_or(plugin_id);
+        format!("{stem}-{short}.txt")
+    };
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("testdata/clap_contract")
-        .join(format!("{stem}.txt"))
+        .join(name)
 }
 
 /// Every extension id this host knows, to record which ones answer.
@@ -401,9 +409,13 @@ fn clap_contract_matches_golden_for_every_bundled_plugin() {
     );
     let mut mismatches = Vec::new();
     for file in files {
-        for info in plugins_in_file(&file).unwrap_or_default() {
-            let actual = contract(&info);
-            let golden = golden_path(&file);
+        for (index, info) in plugins_in_file(&file)
+            .unwrap_or_default()
+            .iter()
+            .enumerate()
+        {
+            let actual = contract(info);
+            let golden = golden_path(&file, index, &info.plugin_id);
             if update {
                 std::fs::create_dir_all(golden.parent().unwrap()).unwrap();
                 std::fs::write(&golden, &actual).unwrap();

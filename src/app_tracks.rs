@@ -3682,6 +3682,52 @@ mod undo_reuse_tests {
         );
     }
 
+    /// The committed `drumkit.clap` also plays as the Groovebox, under its own id, with the
+    /// Drum Kit's panel for now; the Browser lists it nowhere until its own panel ships.
+    #[test]
+    fn the_drum_kit_clap_loads_as_the_groovebox_and_is_not_listed_yet() {
+        let drumkit = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("plugins/slimphonic_drumkit/drumkit.clap");
+        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        let idx =
+            app.add_track_with_clap_plugin(&drumkit, crate::BUNDLED_GROOVEBOX_ID, "Groovebox");
+        assert_eq!(
+            clap_handle(&app, idx).plugin_id(),
+            crate::BUNDLED_GROOVEBOX_ID
+        );
+        let view = crate::ui::instrument_editor_view(&app.tracks[idx]);
+        assert_eq!(
+            view.bundled_kind,
+            Some(crate::ui::effects_ui::BundledInstrumentKind::DrumKit)
+        );
+
+        let scanned = crate::clap_host::plugins_in_file(&drumkit).expect("scan");
+        let ids: Vec<&str> = scanned.iter().map(|p| p.plugin_id.as_str()).collect();
+        assert_eq!(
+            ids,
+            [crate::BUNDLED_DRUMKIT_ID, crate::BUNDLED_GROOVEBOX_ID]
+        );
+        let available: Vec<crate::AnyPluginInfo> =
+            scanned.into_iter().map(crate::AnyPluginInfo::new).collect();
+        let mut warnings = crate::load_safety::LoadWarnings::default();
+        let prefs = crate::plugin_prefs::PluginPrefs::from_catalog(
+            &crate::web_catalog::manifest::Catalog::embedded(&mut warnings),
+        );
+        let shown: Vec<String> = prefs
+            .displayed_plugins(&available)
+            .iter()
+            .map(|p| p.key_id().to_string())
+            .collect();
+        assert!(
+            shown.iter().any(|id| id == crate::BUNDLED_DRUMKIT_ID),
+            "{shown:?}"
+        );
+        assert!(
+            !shown.iter().any(|id| id == crate::BUNDLED_GROOVEBOX_ID),
+            "{shown:?}"
+        );
+    }
+
     #[test]
     fn undoing_an_instrument_swap_brings_back_the_old_plugin_with_its_state() {
         let drumkit = PathBuf::from(env!("CARGO_MANIFEST_DIR"))

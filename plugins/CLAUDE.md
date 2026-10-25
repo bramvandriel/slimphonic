@@ -26,7 +26,7 @@ table and whatever extensions are its own.
 |---|---|
 | `plugins/slimphonic_compressor/` | The bundled Compressor, a CLAP effect on `dynamics_core`: a curve whose Amount pivots on the Threshold, with a Knee knob centred on it (it changes only the curvature), program-dependent release, level-matched makeup, a fixed 10 ms lookahead, its transfer curve as a mini curve (`mini_curve.rs`); the only meter that also reports its detector level and makeup (`ClapDynamicsMeter`); a hidden "Sidechain" param the host sets from its sidechain-source dropdown (`effects::SIDECHAIN_FOLLOWS_SOURCE_PARAM`). |
 | `plugins/slimphonic_delay/` | The bundled stereo Delay, a CLAP effect on `biquad`, `delay_line` and `mix_law`. |
-| `plugins/slimphonic_drumkit/` | The bundled Drum Kit, a CLAP instrument: 16 sample pads (notes 36..=51) with envelope, choke groups and Glue. |
+| `plugins/slimphonic_drumkit/` | The bundled Drum Kit, a CLAP instrument: 16 sample pads (notes 36..=51) with envelope, choke groups and Glue. Its `.clap` also offers the same instrument as `com.slimphonic.groovebox` ("Slim Groovebox", `plugin_entry!` with two descriptors), which the host gives the step-sequencer panel; not listed in the Browser until that panel ships (`plugin_prefs::NOT_YET_LISTED`). |
 | `plugins/slimphonic_gate/` | The bundled Gate/Expander, a CLAP effect on `dynamics_core` plus `HysteresisGate`, with a dynamics meter extension. |
 | `plugins/slimphonic_limiter/` | The bundled Limiter, a CLAP effect: fixed fast attack, True Peak, lookahead, delta monitor, optional dither. |
 | `plugins/slimphonic_luthier/` | Slim Luthier, the bundled physical-modelling string instrument, a thin CLAP wrapper over `physmod_core`. |
@@ -144,7 +144,8 @@ The host side of this section is in `src/clap_host/CLAUDE.md`.
   (`Instance::params_ext()`) and, for a params-only state,
   `Instance::f64_state_ext::<MAGIC, VERSION>()`.
   `single_plugin_entry!(info: PLUGIN_INFO, create: new_plugin)` writes
-  the descriptor, factory and `clap_entry`. Every callback it provides
+  the descriptor, factory and `clap_entry` (`plugin_entry!(plugins: [(INFO, create), ..])`
+  for a `.clap` holding several, as the Drum Kit's does). Every callback it provides
   already runs in `ffi_guard`; the plugin's own callbacks do the same
   (`process` in `guarded_process`). Calls into the host go through its
   null-safe helpers: `Instance::request_callback(plugin)` (fine from

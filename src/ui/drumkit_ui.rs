@@ -494,8 +494,10 @@ pub(crate) fn draw_panel(
         .memory(|m| m.data.get_temp::<usize>(selected_id))
         .unwrap_or(0);
 
+    // Kits file under the Drum Kit's id whichever of its two ids plays them, so a kit
+    // saved from the Groovebox loads in the Drum Kit and back.
     let target = super::preset_ui::PresetTarget {
-        plugin_id: handle.plugin_id(),
+        plugin_id: crate::BUNDLED_DRUMKIT_ID,
         controls: &handle.controls,
         host: preset_host,
     };

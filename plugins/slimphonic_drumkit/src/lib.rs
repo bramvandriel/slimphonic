@@ -1612,6 +1612,20 @@ static PLUGIN_INFO: PluginInfo = PluginInfo {
     features: &[c"instrument", c"drum-machine"],
 };
 
+/// The Slim Groovebox: this same instrument, every param and the state identical, offered
+/// under its own id so the host can give it the step-sequencer panel. A kit saved in one
+/// loads in the other.
+const GROOVEBOX_ID: &CStr = c"com.slimphonic.groovebox";
+
+static GROOVEBOX_INFO: PluginInfo = PluginInfo {
+    id: GROOVEBOX_ID,
+    name: c"Slim Groovebox",
+    vendor: c"Slimphonic",
+    version: c"0.1.0",
+    description: c"The Drum Kit's 16 pads with a step sequencer: one row of steps per pad",
+    features: &[c"instrument", c"drum-machine"],
+};
+
 fn new_plugin(host: *const ClapHost, desc: *const ClapPluginDescriptor) -> ClapPlugin {
     ClapPlugin {
         desc,
@@ -1629,7 +1643,48 @@ fn new_plugin(host: *const ClapHost, desc: *const ClapPluginDescriptor) -> ClapP
     }
 }
 
-clap_plugin_support::single_plugin_entry!(info: PLUGIN_INFO, create: new_plugin);
+clap_plugin_support::plugin_entry!(plugins: [
+    (PLUGIN_INFO, new_plugin),
+    (GROOVEBOX_INFO, new_plugin),
+]);
+
+#[cfg(test)]
+mod groovebox_entry_tests {
+    use super::*;
+    use clap_abi::ClapPluginFactory;
+
+    /// The `.clap` lists both instruments, each created with its own descriptor.
+    #[test]
+    fn the_factory_offers_the_drum_kit_and_the_groovebox() {
+        unsafe {
+            let factory = (clap_entry.get_factory)(c"clap.plugin-factory".as_ptr())
+                as *const ClapPluginFactory;
+            let f = &*factory;
+            assert_eq!((f.get_plugin_count)(factory), 2);
+            let id = |i| CStr::from_ptr((*(f.get_plugin_descriptor)(factory, i)).id);
+            assert_eq!(id(0), PLUGIN_ID);
+            assert_eq!(id(1), GROOVEBOX_ID);
+            assert!((f.get_plugin_descriptor)(factory, 2).is_null());
+        }
+    }
+
+    /// Both ids are the same instrument: the same params, and a kit's state saved from one
+    /// loads into the other and saves back byte for byte.
+    #[test]
+    fn the_groovebox_is_the_drum_kit_with_another_id() {
+        let kit = clap_test_host::TestPlugin::new(&clap_entry, PLUGIN_ID);
+        let groovebox = clap_test_host::TestPlugin::new(&clap_entry, GROOVEBOX_ID);
+        assert_eq!(kit.params(), groovebox.params());
+        kit.flush_values(&[(GLUE_PARAM_ID, 0.7), (SLOT_PAN, -0.5)]);
+        let state = kit.save().expect("state");
+        assert!(groovebox.load(&state));
+        assert_eq!(
+            groovebox.get_value(GLUE_PARAM_ID),
+            kit.get_value(GLUE_PARAM_ID)
+        );
+        assert_eq!(groovebox.save().expect("state"), state);
+    }
+}
 
 #[cfg(test)]
 mod alloc_tests {

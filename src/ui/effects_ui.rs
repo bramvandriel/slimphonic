@@ -1956,7 +1956,9 @@ impl BundledInstrumentKind {
             Some(Self::TriadicSynth)
         } else if plugin_id == crate::BUNDLED_SAMPLER_ID {
             Some(Self::Sampler)
-        } else if plugin_id == crate::BUNDLED_DRUMKIT_ID {
+        } else if plugin_id == crate::BUNDLED_DRUMKIT_ID || plugin_id == crate::BUNDLED_GROOVEBOX_ID
+        {
+            // The Groovebox draws the Drum Kit's panel until its own exists.
             Some(Self::DrumKit)
         } else if plugin_id == crate::BUNDLED_LUTHIER_ID {
             Some(Self::Luthier)

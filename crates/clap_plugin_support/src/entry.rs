@@ -1,4 +1,4 @@
-//! The descriptor, factory and `clap_entry` of a single-plugin `.clap`,
+//! The descriptors, factory and `clap_entry` of a `.clap` holding one or more plugins,
 //! plus the trivial plugin callbacks most plugins leave empty.
 
 use clap_abi::{
@@ -101,13 +101,10 @@ pub unsafe extern "C" fn does_nothing(_plugin: *const ClapPlugin) {
     ffi_guard((), || {})
 }
 
-/// Defines `pub static clap_entry` for a `.clap` holding one plugin.
-///
-/// `info` is a path to a `PluginInfo` const or static; `create` is a
-/// `fn(*const ClapHost, *const ClapPluginDescriptor) -> ClapPlugin` that
-/// builds the plugin (its vtable and `plugin_data`). The factory checks
-/// the id, calls `create` and wraps the result with
-/// `clap_abi::into_guarded_plugin`; every callback runs in `ffi_guard`.
+/// Defines `pub static clap_entry` for a `.clap` holding one plugin: `plugin_entry!` with
+/// one pair. `info` is a path to a `PluginInfo` const or static; `create` is a
+/// `fn(*const ClapHost, *const ClapPluginDescriptor) -> ClapPlugin` that builds the plugin
+/// (its vtable and `plugin_data`).
 ///
 /// ```ignore
 /// clap_plugin_support::single_plugin_entry!(info: PLUGIN_INFO, create: new_plugin);
@@ -115,6 +112,22 @@ pub unsafe extern "C" fn does_nothing(_plugin: *const ClapPlugin) {
 #[macro_export]
 macro_rules! single_plugin_entry {
     (info: $info:path, create: $create:path $(,)?) => {
+        $crate::plugin_entry!(plugins: [($info, $create)]);
+    };
+}
+
+/// Defines `pub static clap_entry` for a `.clap` holding one or more plugins, each a
+/// `(info, create)` pair as in `single_plugin_entry!`, listed by the factory in this order.
+/// The factory finds the plugin by its id, calls its `create` with its own descriptor and
+/// wraps the result with `clap_abi::into_guarded_plugin`; every callback runs in
+/// `ffi_guard`. Two descriptors may share one `create` (the Drum Kit and the Groovebox).
+///
+/// ```ignore
+/// clap_plugin_support::plugin_entry!(plugins: [(KIT_INFO, new_plugin), (BOX_INFO, new_plugin)]);
+/// ```
+#[macro_export]
+macro_rules! plugin_entry {
+    (plugins: [$(($info:path, $create:path)),+ $(,)?]) => {
         #[no_mangle]
         #[allow(non_upper_case_globals)]
         pub static clap_entry: $crate::clap_abi::ClapPluginEntry = {
@@ -123,10 +136,22 @@ macro_rules! single_plugin_entry {
                 ClapHost, ClapPlugin, ClapPluginDescriptor, ClapPluginEntry, ClapPluginFactory,
             };
 
+            type Create = fn(*const ClapHost, *const ClapPluginDescriptor) -> ClapPlugin;
+            static INFOS: &[&$crate::PluginInfo] = &[$(&$info),+];
+            static CREATES: &[Create] = &[$($create),+];
+            static DESCRIPTORS: std::sync::OnceLock<Vec<ClapPluginDescriptor>> =
+                std::sync::OnceLock::new();
+
+            fn descriptor_at(index: usize) -> Option<&'static ClapPluginDescriptor> {
+                DESCRIPTORS
+                    .get_or_init(|| INFOS.iter().map(|info| $crate::descriptor(info)).collect())
+                    .get(index)
+            }
+
             unsafe extern "C" fn clap_entry_plugin_count(
                 _factory: *const ClapPluginFactory,
             ) -> u32 {
-                $crate::clap_abi::ffi_guard(0, || 1)
+                $crate::clap_abi::ffi_guard(0, || INFOS.len() as u32)
             }
 
             unsafe extern "C" fn clap_entry_plugin_descriptor(
@@ -134,13 +159,8 @@ macro_rules! single_plugin_entry {
                 index: u32,
             ) -> *const ClapPluginDescriptor {
                 $crate::clap_abi::ffi_guard(std::ptr::null(), || {
-                    if index != 0 {
-                        return std::ptr::null();
-                    }
-                    static DESCRIPTOR: std::sync::OnceLock<ClapPluginDescriptor> =
-                        std::sync::OnceLock::new();
-                    DESCRIPTOR.get_or_init(|| $crate::descriptor(&$info))
-                        as *const ClapPluginDescriptor
+                    descriptor_at(index as usize)
+                        .map_or(std::ptr::null(), |d| d as *const ClapPluginDescriptor)
                 })
             }
 
@@ -150,11 +170,16 @@ macro_rules! single_plugin_entry {
                 plugin_id: *const c_char,
             ) -> *const ClapPlugin {
                 $crate::clap_abi::ffi_guard(std::ptr::null(), || {
-                    if !$crate::plugin_id_matches(&$info, plugin_id) {
+                    let Some(index) = INFOS
+                        .iter()
+                        .position(|info| $crate::plugin_id_matches(info, plugin_id))
+                    else {
                         return std::ptr::null();
-                    }
-                    let desc = clap_entry_plugin_descriptor(std::ptr::null(), 0);
-                    $crate::clap_abi::into_guarded_plugin($create(host, desc))
+                    };
+                    let Some(desc) = descriptor_at(index) else {
+                        return std::ptr::null();
+                    };
+                    $crate::clap_abi::into_guarded_plugin(CREATES[index](host, desc))
                 })
             }
 

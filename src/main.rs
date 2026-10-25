@@ -480,6 +480,9 @@ const BUNDLED_RECORDER_ID: &str = "com.slimphonic.recorder";
 const BUNDLED_DELAY_ID: &str = "com.slimphonic.delay";
 const BUNDLED_REVERB_ID: &str = "com.slimphonic.reverb";
 const BUNDLED_DRUMKIT_ID: &str = "com.slimphonic.drumkit";
+/// The Slim Groovebox: the Drum Kit's own `.clap` and engine under a second id, so the
+/// host can give it the step-sequencer panel; its kits are the Drum Kit's.
+const BUNDLED_GROOVEBOX_ID: &str = "com.slimphonic.groovebox";
 const BUNDLED_GATE_ID: &str = "com.slimphonic.gate";
 const BUNDLED_COMPRESSOR_ID: &str = "com.slimphonic.compressor";
 const BUNDLED_LIMITER_ID: &str = "com.slimphonic.limiter";
