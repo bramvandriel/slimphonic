@@ -751,6 +751,28 @@ fn the_row_menu_functions_edit_one_row() {
 }
 
 #[test]
+fn fill_lights_every_nth_step_of_one_row_at_its_velocity() {
+    let ctx = egui::Context::default();
+    let mut init = Schrittmacher::init();
+    init.rows[2].length = 10;
+    init.rows[2].velocity = 80;
+    let mut ed = Editor::new(1, &init);
+    apply_row_action(&ctx, &mut ed, 2, RowAction::Fill(4));
+    let steps = ed.working.rows[2].steps;
+    assert_eq!(
+        (0..10).filter(|&i| steps[i] > 0).collect::<Vec<_>>(),
+        [0, 4, 8]
+    );
+    assert_eq!(steps[4], 80, "the row's own velocity");
+    assert_eq!(
+        ed.working.rows[1], init.rows[1],
+        "the other rows keep theirs"
+    );
+    assert_eq!(ed.edits.len(), 1);
+    assert_eq!(ed.edits[0].gesture, GestureEdge::Instant);
+}
+
+#[test]
 fn pasting_with_an_empty_clipboard_does_nothing() {
     let ctx = egui::Context::default();
     let mut ed = Editor::new(1, &Schrittmacher::init());

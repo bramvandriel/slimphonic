@@ -329,6 +329,18 @@ pub(crate) fn nudge(steps: &mut [u8; STEPS], length: u8, dir: Nudge) {
     }
 }
 
+/// The spacings the row menu's Fill entries offer: Fill n lights steps 1, 1 + n, 1 + 2n, ...
+pub(crate) const FILL_SPACINGS: [u8; 4] = [2, 3, 4, 6];
+
+/// Every `every`-th step from the first becomes `default`, every other one off (FL's "fill
+/// each n steps": the row is replaced); steps past `length` are left.
+pub(crate) fn fill(steps: &mut [u8; STEPS], length: u8, every: u8, default: u8) {
+    let every = every.max(1) as usize;
+    for (i, s) in steps[..used(length)].iter_mut().enumerate() {
+        *s = if i % every == 0 { default } else { 0 };
+    }
+}
+
 /// An off step becomes `default`, any note becomes off; steps past `length` are left.
 pub(crate) fn invert(steps: &mut [u8; STEPS], length: u8, default: u8) {
     for s in &mut steps[..used(length)] {
@@ -745,6 +757,22 @@ mod tests {
         assert_eq!(s[5], NORMAL);
         nudge(&mut s, 4, Nudge::Right);
         assert_eq!(&s[..4], [NORMAL, ACCENT, OFF, OFF]);
+    }
+
+    #[test]
+    fn fill_lights_every_nth_step_within_length_and_clears_the_rest() {
+        let mut s = [ACCENT; STEPS];
+        fill(&mut s, 12, 3, 90);
+        assert_eq!(&s[..7], [90, OFF, OFF, 90, OFF, OFF, 90]);
+        assert_eq!(s[9], 90);
+        assert_eq!(&s[12..], [ACCENT; 4], "steps past the length are left");
+        for every in FILL_SPACINGS {
+            let mut s = [OFF; STEPS];
+            fill(&mut s, 16, every, NORMAL);
+            let lit: Vec<usize> = (0..STEPS).filter(|&i| s[i] > 0).collect();
+            let expected: Vec<usize> = (0..STEPS).step_by(every as usize).collect();
+            assert_eq!(lit, expected, "Fill {every}");
+        }
     }
 
     #[test]

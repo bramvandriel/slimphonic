@@ -513,6 +513,8 @@ fn draw_row(
 /// A function in a row's menu.
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum RowAction {
+    /// Light every n-th step from the first (`schrittmacher::fill`).
+    Fill(u8),
     Nudge(Nudge),
     Invert,
     Randomize,
@@ -530,6 +532,10 @@ fn row_menu(ui: &mut egui::Ui) -> Option<RowAction> {
             ui.close_menu();
         }
     };
+    for every in schrittmacher::FILL_SPACINGS {
+        entry(ui, &format!("Fill {every}"), RowAction::Fill(every), true);
+    }
+    ui.separator();
     entry(ui, "Nudge left", RowAction::Nudge(Nudge::Left), true);
     entry(ui, "Nudge right", RowAction::Nudge(Nudge::Right), true);
     entry(ui, "Invert", RowAction::Invert, true);
@@ -545,6 +551,9 @@ fn apply_row_action(ctx: &egui::Context, ed: &mut Editor, i: usize, action: RowA
     let length = ed.working.rows[i].length;
     let default = ed.working.rows[i].velocity;
     match action {
+        RowAction::Fill(every) => ed.change_row(i, GestureEdge::Instant, |r| {
+            schrittmacher::fill(&mut r.steps, length, every, default)
+        }),
         RowAction::Nudge(dir) => ed.change_row(i, GestureEdge::Instant, |r| {
             schrittmacher::nudge(&mut r.steps, length, dir)
         }),
