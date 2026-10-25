@@ -11,9 +11,9 @@ use super::generator_ui::{GeneratorPanelCtx, PanelOutput};
 use super::icons;
 use super::preset_ui::{preset_bar, BarSnapshot, PresetHost, PresetTarget};
 use super::widgets::{
-    button_pill, knob_ui, note_selector_edit, pill_width_for, step_row, step_row_size,
-    step_tools_menu, text_width, titled_pane, undo_redo_request, KnobFormat, KnobSize, StepLanes,
-    StepRowStyle, StepTool,
+    button_pill, note_selector_edit, pill_width_for, step_row, step_row_size, step_tools_menu,
+    text_width, titled_pane, undo_redo_request, IntKnob, KnobSize, StepLanes, StepRowStyle,
+    StepTool,
 };
 use crate::load_safety::LoadWarnings;
 use crate::midi_clip::MidiClip;
@@ -413,33 +413,31 @@ fn draw_row(
             signed: suffix == "%",
             hover,
             accent: ctx.accent,
+            size: KnobSize::M,
         };
-        if let Some((value, edge)) = knob(
+        let len = knob(
             "len",
             1,
             STEPS as i32,
             STEPS as i32,
             "",
             "Steps in the row's loop. Rows of different lengths drift against each other.",
-        )
-        .labelled(ui, "Len", &metrics.len, i32::from(row.length))
+        );
+        if let Some((value, edge)) =
+            labelled_knob(ui, &len, "Len", &metrics.len, i32::from(row.length))
         {
             ed.change_row(i, edge, |r| r.length = value as u8);
         }
-        if let Some((value, edge)) = knob("vel", 1, 127, 100, "", VELOCITY_HELP).labelled(
-            ui,
-            "Vel",
-            &metrics.vel,
-            i32::from(row.velocity),
-        ) {
+        let vel = knob("vel", 1, 127, 100, "", VELOCITY_HELP);
+        if let Some((value, edge)) =
+            labelled_knob(ui, &vel, "Vel", &metrics.vel, i32::from(row.velocity))
+        {
             ed.change_row(i, edge, |r| r.velocity = value as u8);
         }
-        if let Some((value, edge)) = knob("off", -100, 100, 0, "%", OFFSET_HELP).labelled(
-            ui,
-            "Off",
-            &metrics.offset,
-            i32::from(row.offset_pct),
-        ) {
+        let off = knob("off", -100, 100, 0, "%", OFFSET_HELP);
+        if let Some((value, edge)) =
+            labelled_knob(ui, &off, "Off", &metrics.offset, i32::from(row.offset_pct))
+        {
             ed.change_row(i, edge, |r| r.offset_pct = value as i8);
         }
 
@@ -563,99 +561,34 @@ pub(super) fn rng_for(clip_id: u64, count: u64) -> xorshift::XorShift64Star {
 
 // -------------------------------------------------------------------- the knobs
 
-/// An integer knob with a label and the number after it. The knob keeps its own
-/// continuous position (StyleGuide section 4): a drag of a few pixels moves a 1..16 knob
-/// far less than one step, so rounding the model's value back into it every frame would
-/// leave it stuck.
-struct IntKnob {
-    id: egui::Id,
-    min: i32,
-    max: i32,
-    default: i32,
-    suffix: &'static str,
-    /// Shown with a plus sign when positive (a timing offset).
-    signed: bool,
-    hover: &'static str,
-    accent: egui::Color32,
-}
-
-impl IntKnob {
-    /// "Len" knob "16", at the metrics' fixed widths.
-    fn labelled(
-        &self,
-        ui: &mut egui::Ui,
-        label: &str,
-        column: &KnobColumn,
-        value: i32,
-    ) -> Option<(i32, GestureEdge)> {
-        ui.add_sized(
-            [column.label, TOGGLE_SIZE.y],
-            egui::Label::new(label).wrap_mode(egui::TextWrapMode::Extend),
-        );
-        let edit = self.show(ui, value);
-        let shown = edit.map_or(value, |(v, _)| v);
-        let text = if self.signed && shown > 0 {
-            format!("+{shown}{}", self.suffix)
-        } else {
-            format!("{shown}{}", self.suffix)
-        };
-        ui.allocate_ui_with_layout(
-            egui::vec2(column.value, TOGGLE_SIZE.y),
-            egui::Layout::right_to_left(egui::Align::Center),
-            |ui| {
-                ui.add(
-                    egui::Label::new(egui::RichText::new(text).weak())
-                        .wrap_mode(egui::TextWrapMode::Extend),
-                );
-            },
-        );
-        edit
-    }
-
-    /// The knob alone: a new value and how it was reached, if it changed.
-    fn show(&self, ui: &mut egui::Ui, value: i32) -> Option<(i32, GestureEdge)> {
-        let raw_id = self.id.with("raw");
-        let open_id = self.id.with("open");
-        let mut raw = ui
-            .memory(|m| m.data.get_temp::<f32>(raw_id))
-            .filter(|r| r.round() as i32 == value)
-            .unwrap_or(value as f32);
-        let response = knob_ui(
-            ui,
-            self.id,
-            &mut raw,
-            self.min as f32,
-            self.max as f32,
-            KnobSize::M,
-            self.default as f32,
-            KnobFormat::Raw {
-                decimals: 0,
-                suffix: self.suffix,
-            },
-            Some(egui::Color32::BLACK),
-            Some(self.accent),
-        )
-        .on_hover_text(self.hover);
-        #[cfg(test)]
-        test_geometry::note(ui.ctx(), format!("{:?}", self.id), response.rect);
-        let new = (raw.round() as i32).clamp(self.min, self.max);
-        let dragging = response.dragged();
-        let was_open: bool = ui.memory(|m| m.data.get_temp(open_id)).unwrap_or(false);
-        let edit = (new != value).then(|| {
-            let edge = match (dragging, was_open) {
-                (false, _) => GestureEdge::Instant,
-                (true, false) => GestureEdge::Begin,
-                (true, true) => GestureEdge::Continue,
-            };
-            (new, edge)
-        });
-        ui.memory_mut(|m| {
-            m.data.insert_temp(raw_id, raw);
-            m.data
-                .insert_temp(open_id, dragging && (was_open || edit.is_some()));
-        });
-        edit
-    }
+/// An integer knob with a label and the number after it, at the metrics' fixed widths:
+/// "Len" knob "16".
+fn labelled_knob(
+    ui: &mut egui::Ui,
+    knob: &IntKnob,
+    label: &str,
+    column: &KnobColumn,
+    value: i32,
+) -> Option<(i32, GestureEdge)> {
+    ui.add_sized(
+        [column.label, TOGGLE_SIZE.y],
+        egui::Label::new(label).wrap_mode(egui::TextWrapMode::Extend),
+    );
+    let (edit, _rect) = knob.show(ui, value);
+    #[cfg(test)]
+    test_geometry::note(ui.ctx(), format!("{:?}", knob.id), _rect);
+    let text = knob.text(edit.map_or(value, |(v, _)| v));
+    ui.allocate_ui_with_layout(
+        egui::vec2(column.value, TOGGLE_SIZE.y),
+        egui::Layout::right_to_left(egui::Align::Center),
+        |ui| {
+            ui.add(
+                egui::Label::new(egui::RichText::new(text).weak())
+                    .wrap_mode(egui::TextWrapMode::Extend),
+            );
+        },
+    );
+    edit
 }
 
 // ------------------------------------------------------------- the step marker

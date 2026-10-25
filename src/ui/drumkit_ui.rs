@@ -44,24 +44,24 @@ const PAD_SPACING: f32 = super::preset_ui::BAR_GAP;
 const PAD_RENAME_MARGIN: f32 = 2.0;
 /// Mirrors the plugin's param-id layout; `handle.controls` is indexed
 /// by param id directly.
-const SLOTS_PER_PAD: usize = 4;
-const SLOT_VOLUME_DB: usize = 0;
-const SLOT_PAN: usize = 1;
-const SLOT_TUNE: usize = 2;
-const SLOT_CHOKE_GROUP: usize = 3;
+pub(crate) const SLOTS_PER_PAD: usize = 4;
+pub(crate) const SLOT_VOLUME_DB: usize = 0;
+pub(crate) const SLOT_PAN: usize = 1;
+pub(crate) const SLOT_TUNE: usize = 2;
+pub(crate) const SLOT_CHOKE_GROUP: usize = 3;
 const GLUE_PARAM_ID: usize = PAD_COUNT * SLOTS_PER_PAD;
 const WARMTH_PARAM_ID: usize = GLUE_PARAM_ID + 1;
 /// Each pad's Mode (stepped, `MODE_NAMES`): what a note-off does.
-const MODE_BASE_ID: usize = WARMTH_PARAM_ID + 1;
+pub(crate) const MODE_BASE_ID: usize = WARMTH_PARAM_ID + 1;
 /// Each pad's eight envelope params, in `widgets::ADSR_PARAM_NAMES`
 /// order, from here on; played only in Envelope mode.
 const ENVELOPE_BASE_ID: usize = MODE_BASE_ID + PAD_COUNT;
 const ENVELOPE_SLOTS_PER_PAD: usize = 8;
 /// The bus's Transients knob, 0..100 % with 50 neutral.
 const TRANSIENTS_PARAM_ID: usize = ENVELOPE_BASE_ID + PAD_COUNT * ENVELOPE_SLOTS_PER_PAD;
-const PARAM_COUNT: usize = TRANSIENTS_PARAM_ID + 1;
+pub(crate) const PARAM_COUNT: usize = TRANSIENTS_PARAM_ID + 1;
 /// The Mode's values, in order (the plugin's `PadMode`).
-const MODE_NAMES: [&str; 3] = ["Run", "Gate", "Env"];
+pub(crate) const MODE_NAMES: [&str; 3] = ["Run", "Gate", "Env"];
 /// The Mode value that plays the pad's own envelope.
 const MODE_ENVELOPE: usize = 2;
 
@@ -465,6 +465,14 @@ impl DragState {
             precise: app_hovering,
         }
     }
+
+    pub(crate) fn pos(&self) -> Option<egui::Pos2> {
+        self.pos
+    }
+
+    pub(crate) fn app_drag_resolved(&self) -> bool {
+        self.app_drag_resolved
+    }
 }
 
 /// Rebuilt from a bare skeleton after an unresolved egui rendering bug
@@ -809,7 +817,7 @@ fn pad_settings_contents(
 }
 
 /// What each Mode pill says on hover, in `MODE_NAMES` order.
-const MODE_HELP: [&str; 3] = [
+pub(crate) const MODE_HELP: [&str; 3] = [
     "Run (default): the pad plays its whole sample, whatever the key does, like a drum \
      machine's one-shot.",
     "Gate: the sample stops when the key is released (a 3 ms fade, no click): a hi-hat or \
@@ -893,7 +901,7 @@ pub(crate) fn pick_sample(
 }
 
 /// A handle around `probe_controls`, for measuring and testing the panel.
-fn probe_handle() -> Arc<InstrumentHandle> {
+pub(crate) fn probe_handle() -> Arc<InstrumentHandle> {
     super::panel_probe::probe_instrument_handle(
         crate::BUNDLED_DRUMKIT_ID,
         "Drum Kit",
@@ -1042,7 +1050,7 @@ fn store_pad_rename(ui: &egui::Ui, handle: &Arc<InstrumentHandle>, rename: Inlin
 /// Opens pad `pad`'s rename, seeded with its real current name, not the
 /// tooltip's "(empty)" for an unloaded pad, which would leave text to
 /// delete first.
-fn start_pad_rename(
+pub(crate) fn start_pad_rename(
     ui: &egui::Ui,
     handle: &Arc<InstrumentHandle>,
     pad: usize,

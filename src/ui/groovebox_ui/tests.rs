@@ -1,0 +1,244 @@
+//! The Groovebox panel through real pointer input, applied to the app as the editor
+//! window applies it.
+
+use super::test_geometry::get;
+use super::*;
+use crate::live_events::LiveEvent;
+use crate::SlimphonicApp;
+
+struct Window {
+    ctx: egui::Context,
+    time: f64,
+    app: SlimphonicApp,
+    idx: usize,
+    playing: bool,
+}
+
+impl Window {
+    fn new() -> Self {
+        let drumkit = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("plugins/slimphonic_drumkit/drumkit.clap");
+        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        let idx = app.add_track_with_clap_plugin(&drumkit, crate::BUNDLED_GROOVEBOX_ID, "Beat");
+        let mut window = Window {
+            ctx: egui::Context::default(),
+            time: 0.0,
+            app,
+            idx,
+            playing: false,
+        };
+        window.plain(Vec::new());
+        window
+    }
+
+    fn frame(&mut self, events: Vec<egui::Event>) {
+        self.time += 0.05;
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1400.0, 900.0),
+            )),
+            time: Some(self.time),
+            events,
+            ..Default::default()
+        };
+        let track = &self.app.tracks[self.idx];
+        let handle = track.slot.handle().unwrap().clone();
+        let engine = track.track.clone();
+        let pattern = track.groovebox.clone().unwrap();
+        let playing = self.playing;
+        let mut out = GrooveboxOutput::default();
+        let _ = self.ctx.run(input, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                let panel = GrooveboxCtx {
+                    meter: TimeSignature::COMMON,
+                    tempo_bpm: 120.0,
+                    transport_playing: playing,
+                    app_drag: None,
+                    preset_host: None,
+                };
+                out = draw_panel(ui, &handle, &engine, &pattern, panel);
+            });
+        });
+        let id = self.app.tracks[self.idx].id;
+        self.app.apply_groovebox_output(id, out);
+    }
+
+    fn plain(&mut self, events: Vec<egui::Event>) {
+        self.frame(events);
+    }
+
+    fn click(&mut self, at: egui::Pos2) {
+        self.plain(vec![egui::Event::PointerMoved(at)]);
+        self.plain(vec![button(true, at)]);
+        self.plain(vec![button(false, at)]);
+        self.plain(Vec::new());
+    }
+
+    fn drag(&mut self, from: egui::Pos2, to: egui::Pos2, steps: usize) {
+        self.plain(vec![egui::Event::PointerMoved(from)]);
+        self.plain(vec![button(true, from)]);
+        for k in 1..=steps {
+            let at = from + (to - from) * (k as f32 / steps as f32);
+            self.plain(vec![egui::Event::PointerMoved(at)]);
+        }
+        self.plain(vec![button(false, to)]);
+        self.plain(Vec::new());
+    }
+
+    fn rect(&self, what: &str) -> egui::Rect {
+        get(&self.ctx, what)
+    }
+
+    fn groovebox(&self) -> Groovebox {
+        self.app.tracks[self.idx].groovebox.clone().unwrap()
+    }
+
+    /// The centre of step `step` of row `row`.
+    fn step(&self, row: usize, step: usize) -> egui::Pos2 {
+        let rect = self.rect(&format!("steps{row}"));
+        let group = step_group(TimeSignature::COMMON);
+        egui::pos2(
+            rect.left() + step_cell_left(step, group) + 7.0,
+            rect.center().y,
+        )
+    }
+
+    fn note_ons(&self) -> Vec<(u8, u8)> {
+        let engine = &self.app.tracks[self.idx].track;
+        std::iter::from_fn(|| engine.pop_live_event())
+            .filter_map(|e| match e {
+                LiveEvent::NoteOn { note, velocity } => Some((note, velocity)),
+                _ => None,
+            })
+            .collect()
+    }
+}
+
+fn button(pressed: bool, pos: egui::Pos2) -> egui::Event {
+    egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    }
+}
+
+#[test]
+fn the_blocks_stand_on_the_bar_grid_and_the_slots_end_at_the_tool_column() {
+    let mut w = Window::new();
+    let id = w.app.tracks[w.idx].id;
+    w.app.add_groovebox_row(id);
+    w.plain(Vec::new());
+    let (row0, row1, bar) = (w.rect("row0"), w.rect("row1"), w.rect("bar"));
+    assert!((row0.height() - ROW_HEIGHT).abs() < 0.5, "{row0:?}");
+    assert!(
+        (row1.top() - row0.bottom() - GAP).abs() < 0.5,
+        "rows {row0:?} {row1:?}"
+    );
+    let bake = w.rect("bake");
+    assert!(
+        (bake.right() - row0.right()).abs() < 1.0,
+        "Bake MIDI {bake:?} ends at the tool column {row0:?}"
+    );
+    let steps = w.rect("steps0");
+    assert!(
+        (steps.width() - step_row_size(16, 4).x).abs() < 0.5,
+        "{steps:?}"
+    );
+    // Length stands over the steps: its label starts where they do.
+    assert!(
+        bar.left() <= row0.left() + 0.5,
+        "the bar starts at the rows {bar:?}"
+    );
+    let plus = w.rect("plus");
+    assert!(
+        plus.top() > row1.bottom(),
+        "the Plus row is under the last row"
+    );
+}
+
+#[test]
+fn a_step_click_lights_it_in_one_undo_step_and_sounds_it_while_stopped() {
+    let mut w = Window::new();
+    let _ = w.note_ons();
+    let at = w.step(0, 4);
+    w.click(at);
+    assert_eq!(w.groovebox().pattern().rows[0].steps[4], 100);
+    assert_eq!(w.note_ons(), vec![(FIRST_PAD_NOTE, 100)], "the hit sounds");
+    w.app.undo();
+    assert_eq!(w.groovebox().pattern().rows[0].steps[4], 0);
+
+    w.playing = true;
+    w.plain(Vec::new());
+    let _ = w.note_ons();
+    w.click(at);
+    assert_eq!(w.groovebox().pattern().rows[0].steps[4], 100);
+    assert!(w.note_ons().is_empty(), "the song plays it, not the click");
+}
+
+#[test]
+fn a_knob_drag_is_one_undo_step() {
+    let mut w = Window::new();
+    let id = format!(
+        "{:?}",
+        egui::Id::new(("groovebox_row_knob", "vel", salt(&w), 0))
+    );
+    let knob = w.rect(&id).center();
+    w.drag(knob, knob - egui::vec2(0.0, 40.0), 8);
+    let velocity = w.groovebox().pattern().rows[0].velocity;
+    assert!(velocity > 100, "dragged up: {velocity}");
+    w.app.undo();
+    assert_eq!(
+        w.groovebox().pattern().rows[0].velocity,
+        100,
+        "the whole drag"
+    );
+}
+
+fn salt(w: &Window) -> usize {
+    Arc::as_ptr(w.app.tracks[w.idx].slot.handle().unwrap()) as usize
+}
+
+#[test]
+fn plus_adds_a_row_and_undo_takes_it_away() {
+    let mut w = Window::new();
+    assert_eq!(w.groovebox().rows, 1);
+    let plus = w.rect("plus").center();
+    w.click(plus);
+    assert_eq!(w.groovebox().rows, 2);
+    w.app.undo();
+    assert_eq!(w.groovebox().rows, 1);
+}
+
+#[test]
+fn a_slot_button_selects_its_slot_and_keeps_the_others() {
+    let mut w = Window::new();
+    let at = w.step(0, 0);
+    w.click(at);
+    let b = w.rect("slot1").center();
+    w.click(b);
+    let g = w.groovebox();
+    assert_eq!(g.selected, 1);
+    assert!(g.pattern().is_empty(), "slot B starts empty");
+    assert_eq!(g.slots[0].rows[0].steps[0], 100, "slot A kept its step");
+}
+
+#[test]
+fn the_measured_size_grows_by_one_row_per_row() {
+    let mut g = Groovebox::new(TimeSignature::COMMON);
+    let one = measure_panel_size(&g, TimeSignature::COMMON);
+    g.rows = 2;
+    let two = measure_panel_size(&g, TimeSignature::COMMON);
+    assert!(
+        (two.y - one.y - (ROW_HEIGHT + GAP)).abs() < 0.5,
+        "{one:?} -> {two:?}"
+    );
+    assert!((two.x - one.x).abs() < 0.5, "rows never change the width");
+    g.length = 32;
+    let long = measure_panel_size(&g, TimeSignature::COMMON);
+    assert!(
+        long.x > two.x,
+        "32 steps are wider than 16: {two:?} {long:?}"
+    );
+}

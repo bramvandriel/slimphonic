@@ -3701,7 +3701,7 @@ mod undo_reuse_tests {
         let view = crate::ui::instrument_editor_view(&app.tracks[idx]);
         assert_eq!(
             view.bundled_kind,
-            Some(crate::ui::effects_ui::BundledInstrumentKind::DrumKit)
+            Some(crate::ui::effects_ui::BundledInstrumentKind::Groovebox)
         );
 
         let scanned = crate::clap_host::plugins_in_file(&drumkit).expect("scan");

@@ -23,8 +23,6 @@ pub(crate) fn sync_groovebox(track: &mut Track, ts: crate::time_signature::TimeS
     }
 }
 
-// The edit and row commands wait for the Groovebox panel (U4) to call them.
-#[cfg_attr(not(test), allow(dead_code))]
 impl SlimphonicApp {
     /// The index of track `track_id` if it holds a Groovebox pattern.
     fn groovebox_track(&self, track_id: u64) -> Option<usize> {
@@ -52,6 +50,23 @@ impl SlimphonicApp {
         } else {
             self.push_app_undo();
             self.tracks[idx].groovebox = Some(groovebox);
+        }
+    }
+
+    /// What the Groovebox panel of track `track_id` did this frame.
+    pub(crate) fn apply_groovebox_output(
+        &mut self,
+        track_id: u64,
+        out: crate::ui::groovebox_ui::GrooveboxOutput,
+    ) {
+        if let Some((groovebox, gesture)) = out.edit {
+            self.apply_groovebox_edit(track_id, groovebox, gesture);
+        }
+        if out.add_row {
+            self.add_groovebox_row(track_id);
+        }
+        if out.remove_row {
+            self.remove_groovebox_row(track_id);
         }
     }
 

@@ -22,6 +22,7 @@ pub(crate) mod export_ui;
 mod file_browser;
 mod gate_ui;
 pub(crate) mod generator_ui;
+pub(crate) mod groovebox_ui;
 pub(crate) mod icons;
 pub(crate) mod lfo_macher_ui;
 mod limiter_ui;

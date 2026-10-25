@@ -1947,6 +1947,8 @@ pub(crate) enum BundledInstrumentKind {
     TriadicSynth,
     Sampler,
     DrumKit,
+    /// The Drum Kit's engine with a host-side pattern (`groovebox_ui`).
+    Groovebox,
     Luthier,
 }
 
@@ -1956,10 +1958,10 @@ impl BundledInstrumentKind {
             Some(Self::TriadicSynth)
         } else if plugin_id == crate::BUNDLED_SAMPLER_ID {
             Some(Self::Sampler)
-        } else if plugin_id == crate::BUNDLED_DRUMKIT_ID || plugin_id == crate::BUNDLED_GROOVEBOX_ID
-        {
-            // The Groovebox draws the Drum Kit's panel until its own exists.
+        } else if plugin_id == crate::BUNDLED_DRUMKIT_ID {
             Some(Self::DrumKit)
+        } else if plugin_id == crate::BUNDLED_GROOVEBOX_ID {
+            Some(Self::Groovebox)
         } else if plugin_id == crate::BUNDLED_LUTHIER_ID {
             Some(Self::Luthier)
         } else {
@@ -2009,7 +2011,7 @@ pub(crate) fn panel_knob_formats(
             (Some(BundledInstrumentKind::Luthier), _) => {
                 super::luthier_ui::knob_format_of(name).map(|f| f(control))
             }
-            (Some(BundledInstrumentKind::DrumKit), _) => {
+            (Some(BundledInstrumentKind::DrumKit | BundledInstrumentKind::Groovebox), _) => {
                 super::drumkit_ui::tapered_knob_format(index)
             }
             (_, Some(effects::BundledEffectKind::Compressor)) => {
@@ -2060,6 +2062,14 @@ pub(crate) fn seed_control_tapers(
     }
 }
 
+/// What the Groovebox arm of `draw_instrument_panel` reads and reports: the track's
+/// pattern in, the panel's edits out (applied after the windows' loop).
+pub(crate) struct GrooveboxPanelIo<'a> {
+    pattern: Option<&'a crate::midi_generator::groovebox::Groovebox>,
+    transport_playing: bool,
+    out: &'a mut Option<super::groovebox_ui::GrooveboxOutput>,
+}
+
 /// Picks the dedicated panel for a bundled instrument by exact plugin
 /// id (never by name), else the generic panel -- unless `force_generic`
 /// (the Generic tab explicitly picked), which always shows the generic
@@ -2086,6 +2096,7 @@ fn draw_instrument_panel(
     force_generic: bool,
     facts: &PluginFacts,
     sampler_browse: &mut Option<PathBuf>,
+    groovebox: GrooveboxPanelIo<'_>,
 ) -> GenericHeadActions {
     let kind = (!force_generic)
         .then(|| BundledInstrumentKind::from_plugin_id(handle.plugin_id()))
@@ -2113,6 +2124,32 @@ fn draw_instrument_panel(
         Some(BundledInstrumentKind::DrumKit) => {
             *drumkit_drag_resolved =
                 super::drumkit_ui::draw_panel(ui, handle, track, drumkit_drag, Some(preset_host));
+        }
+        Some(BundledInstrumentKind::Groovebox) => {
+            let Some(pattern) = groovebox.pattern else {
+                return GenericHeadActions::default();
+            };
+            let panel = super::groovebox_ui::GrooveboxCtx {
+                meter,
+                tempo_bpm,
+                transport_playing: groovebox.transport_playing,
+                app_drag: drumkit_drag,
+                preset_host: Some(preset_host),
+            };
+            let out = super::groovebox_ui::draw_panel(ui, handle, track, pattern, panel);
+            *drumkit_drag_resolved = out.drag_resolved;
+            // Rows and Length change the panel's size: fit the window to it, sent only
+            // on a change (every viewport command asks for a repaint).
+            let wanted = super::groovebox_ui::measure_panel_size(pattern, meter);
+            let sent_id = egui::Id::new(("groovebox_window_size", Arc::as_ptr(handle) as usize));
+            if ui.memory(|m| m.data.get_temp::<egui::Vec2>(sent_id)) != Some(wanted) {
+                ui.memory_mut(|m| m.data.insert_temp(sent_id, wanted));
+                ui.ctx()
+                    .send_viewport_cmd(egui::ViewportCommand::InnerSize(wrapper_window_size(
+                        wanted,
+                    )));
+            }
+            *groovebox.out = Some(out);
         }
         Some(BundledInstrumentKind::Luthier) => {
             let salt = Arc::as_ptr(handle) as usize;
@@ -4457,6 +4494,7 @@ impl SlimphonicApp {
         // The Generic head's picks, applied after the loop.
         let mut reload_tracks = Vec::new();
         let mut sleep_picks = Vec::new();
+        let mut groovebox_outputs = Vec::new();
         let claim_devices = claim_devices(self.midi.devices());
         let frame = InstrumentWindowFrame {
             sample_rate: self.audio.as_ref().map(|a| a.sample_rate).unwrap_or(48_000),
@@ -4477,6 +4515,7 @@ impl SlimphonicApp {
             catalog: &self.web_catalog.catalog,
             prefs: &self.web_catalog.prefs,
             keyboard: self.midi.keyboard(),
+            transport_playing: self.playing,
         };
         let window_placements = &mut self.window_placements;
         for (track_index, track) in self.tracks.iter_mut().enumerate() {
@@ -4502,6 +4541,9 @@ impl SlimphonicApp {
             if outcome.head_actions.reload {
                 reload_tracks.push(track.id);
             }
+            if let Some(out) = outcome.groovebox {
+                groovebox_outputs.push((track.id, out));
+            }
             if let Some(on) = outcome.head_actions.may_sleep {
                 let key = track.slot.handle().and_then(|h| h.source.key());
                 sleep_picks.push((key, on, track.track.instrument_readouts()));
@@ -4512,6 +4554,9 @@ impl SlimphonicApp {
         }
         for id in reload_tracks {
             self.reload_instrument(id);
+        }
+        for (id, out) in groovebox_outputs {
+            self.apply_groovebox_output(id, out);
         }
         for (key, pick) in scale_picks {
             self.apply_gui_scale_pick(ctx, key, pick);
@@ -4576,6 +4621,8 @@ struct InstrumentWindowFrame<'a> {
     prefs: &'a crate::plugin_prefs::PluginPrefs,
     /// Where the computer keyboard's notes are recorded as held (device 1).
     keyboard: &'a crate::midi::KeyboardNotes,
+    /// The song is playing (a Groovebox step click then sounds nothing).
+    transport_playing: bool,
 }
 
 /// What one instrument editor window decided this frame, applied after
@@ -4600,6 +4647,8 @@ struct WindowOutcome {
     /// The key events this editor's own window saw, for the app's one
     /// computer-keyboard driver (`SlimphonicApp::apply_keyboard_events`).
     keys: crate::computer_keyboard::KeyboardFeed,
+    /// The Groovebox panel's edits and row commands.
+    groovebox: Option<super::groovebox_ui::GrooveboxOutput>,
 }
 
 /// One track's instrument editor: its OS window (kept alive, invisible,
@@ -4630,6 +4679,7 @@ fn draw_instrument_window(
         claim_devices: _,
         sample_library,
         sample_rate,
+        transport_playing,
     } = frame;
     let mut outcome = WindowOutcome::default();
     // `with_native_gui_mut`: a blocking lock is fine, the audio
@@ -4678,7 +4728,11 @@ fn draw_instrument_window(
     } = instrument_editor_view(track);
     let first_tab = wrapper_first_tab(gui_supported, bundled_kind.is_some());
 
-    let is_drumkit = bundled_kind == Some(BundledInstrumentKind::DrumKit);
+    // The Groovebox's pads take a sample dropped on them as the Drum Kit's do.
+    let is_drumkit = matches!(
+        bundled_kind,
+        Some(BundledInstrumentKind::DrumKit | BundledInstrumentKind::Groovebox)
+    );
     // `gui_create` takes no window handle, so it can run before
     // the viewport exists purely to learn the preferred size; it's
     // idempotent. Opening at the real size avoids the visible
@@ -4724,6 +4778,13 @@ fn draw_instrument_window(
                 let content = super::drumkit_ui::measure_panel_size();
                 wrapper_window_size(content).into()
             }
+            Some(BundledInstrumentKind::Groovebox) => match &track.groovebox {
+                Some(pattern) => {
+                    wrapper_window_size(super::groovebox_ui::measure_panel_size(pattern, meter))
+                        .into()
+                }
+                None => generic_default,
+            },
             Some(BundledInstrumentKind::Luthier) => {
                 // Measured like TriadicSynth's.
                 let workshop = super::luthier_ui::workshop_on(ctx, Arc::as_ptr(handle) as usize);
@@ -4805,6 +4866,8 @@ fn draw_instrument_window(
     // A file picked through the Sampler's "Browse for Sample": loaded
     // like a drop on the editor (`generic_sample_drops`).
     let mut sampler_browse: Option<PathBuf> = None;
+    let groovebox_pattern = track.groovebox.as_ref();
+    let mut groovebox_out = None;
     // Translated into this viewport's own local space from
     // *inside* its own `show_viewport_immediate` closure below,
     // since only there is its own current outer rect known —
@@ -5039,6 +5102,11 @@ fn draw_instrument_window(
                                     effective_tab == crate::WrapperTab::Generic,
                                     &facts,
                                     &mut sampler_browse,
+                                    GrooveboxPanelIo {
+                                        pattern: groovebox_pattern,
+                                        transport_playing,
+                                        out: &mut groovebox_out,
+                                    },
                                 )
                             },
                         );
@@ -5146,6 +5214,7 @@ fn draw_instrument_window(
     outcome.gui_scale_picked = gui_scale_picked;
     outcome.keys_to_plugin_picked = keys_to_plugin_picked;
     outcome.head_actions = head_actions;
+    outcome.groovebox = groovebox_out;
     outcome
 }
 

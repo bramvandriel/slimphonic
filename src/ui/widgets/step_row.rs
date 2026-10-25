@@ -86,14 +86,14 @@ pub(crate) fn step_row_size(count: usize, group: usize) -> egui::Vec2 {
 
 /// Where cell `i` starts, measured from the row's left edge: every boundary inside a group
 /// is a hair gap, every boundary between groups a wider one.
-fn cell_left(i: usize, group: usize) -> f32 {
+pub(crate) fn step_cell_left(i: usize, group: usize) -> f32 {
     let group = group.max(1);
     i as f32 * CELL_WIDTH + (i - i / group) as f32 * CELL_GAP + (i / group) as f32 * GROUP_GAP
 }
 
 fn cell_rect(row: egui::Rect, i: usize, group: usize) -> egui::Rect {
     egui::Rect::from_min_size(
-        egui::pos2(row.left() + cell_left(i, group), row.top()),
+        egui::pos2(row.left() + step_cell_left(i, group), row.top()),
         egui::vec2(CELL_WIDTH, ROW_HEIGHT),
     )
 }

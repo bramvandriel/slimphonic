@@ -58,6 +58,7 @@ and phase as strings, steps as 16-character strings), validated into
 | `ui/lfo_macher_ui.rs` | The LFO-macher editor panel: thumbnails, example-run view, Shape/Rate/Level/Fade panes, `LfoEdit`. Also in `src/ui/CLAUDE.md`. |
 | `ui/lfo_macher_ui/tests.rs` | Test-only: the LFO panel through real pointer input and undo. |
 | `ui/widgets/rate_control.rs` | The synced-or-free rate knob, value in and out; shared with the Delay. |
+| `ui/groovebox_ui.rs` | The Slim Groovebox's panel over `Track::groovebox`. Also in `src/ui/CLAUDE.md`. |
 | `ui/schrittmacher_ui/tests.rs` | Test-only: the Schrittmacher panel through real pointer input and undo. Also in `src/ui/CLAUDE.md`. |
 | `ui/widgets/note_selector.rs` | A MIDI note picker of two boxes, pitch class and octave. Also in `src/ui/CLAUDE.md`. |
 | `ui/widgets/step_row.rs` | A step-sequencer row of velocity cells with click, right-click and drag editing, optional pitch and pan lanes (fixed Shift + drag, the cross with its dot), groups of any size, an audition report, and the shared tool menu (`StepTool`). Also in `src/ui/CLAUDE.md`. |
