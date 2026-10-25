@@ -13,16 +13,16 @@ use std::sync::Arc;
 use eframe::egui;
 
 use super::drumkit_ui::{
-    browse_dialog, draw_kit_browser_dialog, draw_pad, plain_pill_button, start_pad_rename,
-    DragState, MODE_BASE_ID, MODE_HELP, MODE_NAMES, PARAM_COUNT, SLOTS_PER_PAD, SLOT_CHOKE_GROUP,
-    SLOT_PAN, SLOT_TUNE, SLOT_VOLUME_DB,
+    browse_dialog, draw_kit_browser_dialog, draw_pad, envelope_indices, plain_pill_button,
+    start_pad_rename, DragState, MODE_BASE_ID, MODE_ENVELOPE, MODE_HELP, MODE_NAMES, PARAM_COUNT,
+    SLOTS_PER_PAD, SLOT_CHOKE_GROUP, SLOT_PAN, SLOT_TUNE, SLOT_VOLUME_DB,
 };
 use super::effects_ui::AppDrag;
 use super::preset_ui::{BAR_CELL, BAR_GAP};
 use super::widgets::{
-    button_pill, control_pill_row, db_format, knob_control_ui, pan_knob_control_ui, pill_width_for,
-    pill_width_tight, step_cell_left, step_row, step_row_size, step_tools_menu, text_width,
-    IntKnob, KnobFormat, KnobSize, PillLook, PillSpec, StepLanes, StepRowStyle, StepTool,
+    button_pill, control_choice_pill, db_format, knob_control_ui, pan_knob_control_ui,
+    pill_width_for, pill_width_tight, step_cell_left, step_row, step_row_size, step_tools_menu,
+    text_width, IntKnob, KnobFormat, KnobSize, PillLook, StepLanes, StepRowStyle, StepTool,
     PILL_SPACING,
 };
 use crate::midi_clip::NoteExpressionKind;
@@ -657,24 +657,18 @@ fn draw_row(
         cell(ui, cols.pills, |ui| {
             // A build of the kit from before pads had a Mode has none to show.
             if handle.controls.len() >= PARAM_COUNT {
-                let pills: Vec<PillSpec> = MODE_NAMES
-                    .iter()
-                    .zip(MODE_HELP)
-                    .enumerate()
-                    .map(|(value, (&label, hover))| PillSpec {
-                        value,
-                        label,
-                        hover: Some(hover),
-                    })
-                    .collect();
-                control_pill_row(
-                    ui,
-                    &handle.controls[MODE_BASE_ID + i],
-                    &pills,
-                    cols.pill,
-                    PILL_SPACING,
-                    PillLook::Neutral,
-                );
+                let mode = &handle.controls[MODE_BASE_ID + i];
+                ui.spacing_mut().item_spacing.x = PILL_SPACING;
+                for (value, (&label, hover)) in MODE_NAMES.iter().zip(MODE_HELP).enumerate() {
+                    let response =
+                        control_choice_pill(ui, mode, value, label, cols.pill, PillLook::Neutral)
+                            .on_hover_text(hover);
+                    if value == MODE_ENVELOPE {
+                        #[cfg(test)]
+                        test_geometry::note(ui.ctx(), format!("env{i}"), response.rect);
+                        envelope_dialog(ui, handle, track, i, &response, row.salt);
+                    }
+                }
             }
         });
 
@@ -814,6 +808,146 @@ fn playing_step(
         return None;
     }
     Some((position / step_beats).floor() as usize % length)
+}
+
+// ------------------------------------------------------------------ the Env dialog
+
+/// The waveform view's size in the Env dialog (plan 4.5: about 300 x 80).
+const ENV_VIEW_SIZE: egui::Vec2 = egui::vec2(300.0, 80.0);
+const ENV_PEAK_BUCKETS: usize = 300;
+
+/// The Env pill's dialog (U7): a click on the pill opens it (a second click, Escape or a
+/// click elsewhere closes it), and leaving Env closes it. The pad's sample with its
+/// envelope drawn over it, and the envelope's knobs at the view's width.
+fn envelope_dialog(
+    ui: &mut egui::Ui,
+    handle: &Arc<InstrumentHandle>,
+    track: &Arc<crate::audio::TrackHandle>,
+    pad: usize,
+    pill: &egui::Response,
+    salt: usize,
+) {
+    let open_id = egui::Id::new(("groovebox_env_open", salt, pad));
+    let mut open: bool = ui.memory(|m| m.data.get_temp(open_id)).unwrap_or(false);
+    if pill.clicked() {
+        open = !open;
+    }
+    let in_envelope = super::drumkit_ui::pad_mode(handle, pad) == MODE_ENVELOPE;
+    open &= in_envelope;
+    super::widgets::dialog_popup_with(
+        ui,
+        egui::Id::new(("groovebox_env_dialog", salt, pad)),
+        &mut open,
+        pill,
+        ENV_VIEW_SIZE.x,
+        |ui| {
+            ui.label(format!("Pad {} envelope", pad + 1));
+            let peaks = pad_peaks(ui.ctx(), track, pad);
+            let rect = super::widgets::waveform_frame_ui(ui, ENV_VIEW_SIZE.x, ENV_VIEW_SIZE.y).rect;
+            #[cfg(test)]
+            test_geometry::note(ui.ctx(), format!("env_view{pad}"), rect);
+            let params = pad_adsr(handle, pad);
+            let envelope_secs =
+                params.attack_secs + params.hold_secs + params.decay_secs + params.release_secs;
+            let sample_secs = peaks.as_ref().map_or(0.0, |p| p.secs);
+            let span = sample_secs.max(envelope_secs).max(0.001);
+            if let Some(peaks) = &peaks {
+                let width = rect.width() * (sample_secs / span);
+                let sample_rect =
+                    egui::Rect::from_min_size(rect.min, egui::vec2(width, rect.height()));
+                super::widgets::waveform_peaks_ui(
+                    ui,
+                    sample_rect,
+                    &peaks.peaks,
+                    ui.visuals().weak_text_color(),
+                );
+            }
+            let release_at = params.attack_secs + params.hold_secs + params.decay_secs;
+            let points: Vec<super::widgets::EnvelopePoint> = super::widgets::envelope_curve_points(
+                params,
+                envelope_secs.max(0.001),
+                release_at,
+                ENV_PEAK_BUCKETS,
+            )
+            .into_iter()
+            .map(|p| super::widgets::EnvelopePoint {
+                x: p.x * envelope_secs.max(0.001) / span,
+                level: p.level,
+            })
+            .collect();
+            super::widgets::envelope_curve_overlay_ui(
+                ui,
+                rect,
+                &points,
+                ui.visuals().selection.bg_fill,
+            );
+            ui.allocate_ui(egui::vec2(ENV_VIEW_SIZE.x, 0.0), |ui| {
+                super::widgets::draw_adsr_knob_cluster(
+                    ui,
+                    handle,
+                    &envelope_indices(pad),
+                    salt ^ (pad << 8),
+                    super::widgets::AdsrLabels::Short,
+                    1.0,
+                );
+            });
+        },
+    );
+    ui.memory_mut(|m| m.data.insert_temp(open_id, open));
+}
+
+/// Pad `pad`'s envelope as the plugin plays it: its eight params, times in ms.
+fn pad_adsr(handle: &InstrumentHandle, pad: usize) -> resampling::AdsrParams {
+    let [attack, attack_t, hold, decay, decay_t, sustain, release, release_t] =
+        envelope_indices(pad).map(|i| handle.controls.get(i).map_or(0.0, |c| c.value.get()));
+    resampling::AdsrParams {
+        attack_secs: attack / 1000.0,
+        attack_tension: attack_t,
+        hold_secs: hold / 1000.0,
+        decay_secs: decay / 1000.0,
+        decay_tension: decay_t,
+        sustain_level: sustain.clamp(0.0, 1.0),
+        release_secs: release / 1000.0,
+        release_tension: release_t,
+    }
+}
+
+/// A pad's sample as the Env dialog draws it.
+#[derive(Clone)]
+struct PadPeaks {
+    secs: f32,
+    peaks: Arc<Vec<(f32, f32)>>,
+}
+
+/// The peaks of the sample on `pad`, decoded once per file and kept in egui memory;
+/// `None` for an empty pad or a file that no longer decodes.
+fn pad_peaks(
+    ctx: &egui::Context,
+    track: &crate::audio::TrackHandle,
+    pad: usize,
+) -> Option<PadPeaks> {
+    let path = track
+        .with_clap_main_thread(|main| main.drum_pad_path(pad as u32))
+        .flatten()?;
+    let cache_id = egui::Id::new(("groovebox_pad_peaks", path.as_str()));
+    if let Some(cached) = ctx.data(|d| d.get_temp::<PadPeaks>(cache_id)) {
+        return Some(cached);
+    }
+    let decoded = audio_decode::decode_mono_or_stereo(std::path::Path::new(&path)).ok()?;
+    let channels = usize::from(decoded.channels.max(1));
+    let frames = decoded.samples.len() / channels;
+    let peaks = super::widgets::compute_waveform_peaks_with(
+        frames,
+        decoded.channels,
+        ENV_PEAK_BUCKETS,
+        |ch, frame| decoded.samples[frame as usize * channels + ch],
+    );
+    let found = PadPeaks {
+        secs: frames as f32 / decoded.sample_rate.max(1) as f32,
+        peaks: Arc::new(peaks),
+    };
+    ctx.data_mut(|d| d.insert_temp(cache_id, found.clone()));
+    Some(found)
 }
 
 fn apply_row_tool(

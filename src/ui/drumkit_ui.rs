@@ -63,11 +63,11 @@ pub(crate) const PARAM_COUNT: usize = TRANSIENTS_PARAM_ID + 1;
 /// The Mode's values, in order (the plugin's `PadMode`).
 pub(crate) const MODE_NAMES: [&str; 3] = ["Run", "Gate", "Env"];
 /// The Mode value that plays the pad's own envelope.
-const MODE_ENVELOPE: usize = 2;
+pub(crate) const MODE_ENVELOPE: usize = 2;
 
 /// The ids of `pad`'s envelope params, in `ADSR_PARAM_NAMES` order: what
 /// `draw_adsr_knob_cluster` takes.
-fn envelope_indices(pad: usize) -> [usize; ENVELOPE_SLOTS_PER_PAD] {
+pub(crate) fn envelope_indices(pad: usize) -> [usize; ENVELOPE_SLOTS_PER_PAD] {
     std::array::from_fn(|slot| ENVELOPE_BASE_ID + pad * ENVELOPE_SLOTS_PER_PAD + slot)
 }
 
@@ -845,7 +845,7 @@ fn draw_mode_pills(ui: &mut egui::Ui, mode: &crate::effects::EffectControl) {
 }
 
 /// `pad`'s Mode, as an index into `MODE_NAMES`.
-fn pad_mode(handle: &Arc<InstrumentHandle>, pad: usize) -> usize {
+pub(crate) fn pad_mode(handle: &Arc<InstrumentHandle>, pad: usize) -> usize {
     (handle.controls[MODE_BASE_ID + pad]
         .value
         .get()

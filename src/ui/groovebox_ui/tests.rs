@@ -255,3 +255,53 @@ fn the_measured_size_grows_by_one_row_per_row() {
         "32 steps are wider than 16: {two:?} {long:?}"
     );
 }
+
+fn has_rect(w: &Window, what: &str) -> bool {
+    w.ctx
+        .data(|d| {
+            d.get_temp::<std::collections::HashMap<String, egui::Rect>>(egui::Id::new(
+                "groovebox_test_geometry",
+            ))
+        })
+        .is_some_and(|m| m.contains_key(what))
+}
+
+#[test]
+fn the_env_pill_opens_the_envelope_dialog_with_the_pads_sample() {
+    let mut w = Window::new();
+    let wav = std::env::temp_dir().join(format!("groovebox_env_{}.wav", std::process::id()));
+    let tone: Vec<f32> = (0..4800).map(|i| (i as f32 * 0.05).sin() * 0.5).collect();
+    wav_writer::write_wav_f32(&wav, 1, 48_000, &tone).unwrap();
+    let path = wav.display().to_string();
+    let engine = w.app.tracks[w.idx].track.clone();
+    assert_eq!(
+        engine.with_clap_main_thread(|m| m.load_drum_pad(0, &path)),
+        Some(true)
+    );
+    assert_eq!(
+        engine
+            .with_clap_main_thread(|m| m.drum_pad_path(0))
+            .flatten(),
+        Some(path.clone()),
+        "the host reads the pad's file back"
+    );
+    assert_eq!(
+        engine
+            .with_clap_main_thread(|m| m.drum_pad_path(1))
+            .flatten(),
+        None
+    );
+
+    w.plain(Vec::new());
+    let env = w.rect("env0").center();
+    w.click(env);
+    let handle = w.app.tracks[w.idx].slot.handle().unwrap().clone();
+    assert_eq!(crate::ui::drumkit_ui::pad_mode(&handle, 0), MODE_ENVELOPE);
+    assert!(has_rect(&w, "env_view0"), "the dialog shows");
+
+    // Leaving Env closes it.
+    crate::parameters::apply_user_edit(&handle.controls[MODE_BASE_ID], 1.0);
+    w.plain(Vec::new());
+    assert!(!has_rect(&w, "env_view0"));
+    std::fs::remove_file(&wav).ok();
+}

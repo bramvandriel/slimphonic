@@ -736,6 +736,27 @@ impl ClapMainThread {
             .collect()
     }
 
+    /// The file loaded on pad `pad_index`, via the drum-pad extension; `None` for an
+    /// empty pad or another plugin.
+    pub fn drum_pad_path(&self, pad_index: u32) -> Option<String> {
+        let ext = self.core.drumkit_pad_ext?;
+        let mut buf = vec![0u8; 1024];
+        let get = |buf: &mut Vec<u8>| unsafe {
+            ((*ext).get_pad_path)(
+                self.core.plugin_ptr,
+                pad_index,
+                buf.as_mut_ptr(),
+                buf.len() as u32,
+            ) as usize
+        };
+        let mut len = get(&mut buf);
+        if len > buf.len() {
+            buf.resize(len, 0);
+            len = get(&mut buf).min(buf.len());
+        }
+        (len > 0).then(|| String::from_utf8_lossy(&buf[..len]).into_owned())
+    }
+
     /// Overrides a pad's display name (the SFZ importer uses `.idf` names).
     pub fn set_drum_pad_name(&mut self, pad_index: u32, name: &str) -> bool {
         let Some(ext) = self.core.drumkit_pad_ext else {

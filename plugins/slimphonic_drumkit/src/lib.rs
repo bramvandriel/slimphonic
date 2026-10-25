@@ -1367,6 +1367,28 @@ unsafe extern "C" fn drumkit_pad_get_unloaded_path(
     })
 }
 
+unsafe extern "C" fn drumkit_pad_get_path(
+    plugin: *const ClapPlugin,
+    pad_index: u32,
+    out: *mut u8,
+    capacity: u32,
+) -> u32 {
+    clap_abi::ffi_guard(0, || {
+        let info = Plugin::shared_of(plugin).pad_info();
+        let Some(path) = info
+            .get(pad_index as usize)
+            .and_then(|pad| pad.sample_path.as_deref())
+        else {
+            return 0;
+        };
+        if !out.is_null() {
+            let n = path.len().min(capacity as usize);
+            std::ptr::copy_nonoverlapping(path.as_ptr(), out, n);
+        }
+        path.len() as u32
+    })
+}
+
 unsafe extern "C" fn drumkit_pad_clear(plugin: *const ClapPlugin, pad_index: u32) -> bool {
     clap_abi::ffi_guard(false, || {
         if pad_index as usize >= PAD_COUNT {
@@ -1385,6 +1407,7 @@ static DRUMKIT_PAD_EXT: ClapPluginDrumkitPad = ClapPluginDrumkitPad {
     set_pad_name: drumkit_pad_set_name,
     get_unloaded_path: drumkit_pad_get_unloaded_path,
     clear_pad: drumkit_pad_clear,
+    get_pad_path: drumkit_pad_get_path,
 };
 
 // clap.params
