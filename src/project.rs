@@ -378,8 +378,8 @@ pub(crate) fn note_expressions_to_data(
 
 /// Gives each note its entries from the file. An entry that names no note
 /// or kind, repeats a kind, has no points or holds a value outside the
-/// kind's range is reported once and skipped. A Tuning or Pressure entry is
-/// passed over: the `.mid` is the source for those.
+/// kind's range is reported once and skipped; so is a Tuning or Pressure entry,
+/// which only the `.mid` holds.
 pub(crate) fn apply_note_expressions(
     notes: &mut [crate::midi_clip::MidiNote],
     data: Vec<NoteExpressionData>,
@@ -388,16 +388,15 @@ pub(crate) fn apply_note_expressions(
 ) {
     use crate::midi_clip::{ExpressionPoint, NoteExpression, NoteExpressionKind};
     for d in data {
-        let Some(kind) = NoteExpressionKind::from_name(&d.kind) else {
+        let Some(kind) =
+            NoteExpressionKind::from_name(&d.kind).filter(|&k| kind_lives_in_project_file(k))
+        else {
             warnings.push(format!(
-                "Clip \"{clip_name}\": unknown note expression \"{}\"; skipped.",
+                "Clip \"{clip_name}\": \"{}\" is not a note expression the project file holds; skipped.",
                 d.kind
             ));
             continue;
         };
-        if !kind_lives_in_project_file(kind) {
-            continue;
-        }
         let (lo, hi) = kind.range();
         let usable = d
             .points

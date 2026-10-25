@@ -2292,7 +2292,7 @@ mod save_as_tests {
                 entry(1, "vibrato", vec![point(0.5)]),
                 entry(1, "pan", vec![point(4.0)]),
                 entry(1, "pan", vec![]),
-                // The .mid is the source for these: passed over without a word.
+                // Only the .mid holds a tuning: an entry here is invalid.
                 entry(1, "tuning", vec![point(5.0)]),
                 entry(99, "pan", vec![point(0.5)]),
                 entry(1, "pan", vec![point(0.25)]),
@@ -2303,6 +2303,7 @@ mod save_as_tests {
             reopened.open_project(dir.clone()).expect("open");
             let msg = reopened.status_message.clone().unwrap_or_default();
             for needle in [
+                "\"tuning\" is not",
                 "vibrato",
                 "out of range",
                 "no usable points",
