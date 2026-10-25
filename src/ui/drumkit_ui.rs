@@ -35,11 +35,11 @@ const PAD_COUNT: usize = 16;
 /// Must match `plugins/slimphonic_drumkit/src/lib.rs`'s own
 /// `FIRST_PAD_NOTE` exactly.
 const FIRST_PAD_NOTE: u8 = 36;
-/// A pad tile's side: 10 % over the 56 px it was, which grows the grid and
-/// the two panes beside it (`SIDE_PANE_HEIGHT`) to make room for each
-/// pad's envelope in Pad Settings.
-const PAD_SIZE: f32 = 56.0 * 1.1;
-const PAD_SPACING: f32 = 6.0;
+/// A pad tile's side (56 px + 10 %, room for each pad's envelope in Pad
+/// Settings) and the gap between tiles: the preset bar's own grid, so its
+/// buttons stand exactly over the pads.
+const PAD_SIZE: f32 = super::preset_ui::BAR_CELL;
+const PAD_SPACING: f32 = super::preset_ui::BAR_GAP;
 /// The rename field's inner margin, inside the pad's own rect.
 const PAD_RENAME_MARGIN: f32 = 2.0;
 /// Mirrors the plugin's param-id layout; `handle.controls` is indexed
@@ -1514,6 +1514,57 @@ mod layout_tests {
                 .all(|(.., elided)| !elided),
             "no pill cut short"
         );
+    }
+
+    /// Init, Load, the arrow pair and Save stand exactly over the four pad
+    /// columns, split by the pads' own spacing.
+    #[test]
+    fn the_preset_bar_buttons_stand_over_the_pad_columns() {
+        let handle = probe_handle();
+        let track = crate::audio::TrackHandle::new(1);
+        let ctx = crate::fonts::context();
+        let out = ctx.run(Default::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                draw_panel(ui, &handle, &track, None, None);
+            });
+        });
+        let arrow = (PAD_SIZE - PAD_SPACING) / 2.0;
+        let mut pads: Vec<egui::Rect> = Vec::new();
+        let mut buttons: Vec<egui::Rect> = Vec::new();
+        for clipped in &out.shapes {
+            walk_rects(&clipped.shape, &mut |rect, _| {
+                let wide = |w: f32| (rect.width() - w).abs() < 0.01;
+                if wide(PAD_SIZE) && (rect.height() - PAD_SIZE).abs() < 0.01 {
+                    pads.push(rect);
+                } else if (wide(PAD_SIZE) || wide(arrow)) && rect.height() < PAD_SIZE / 2.0 {
+                    buttons.push(rect);
+                }
+            });
+        }
+        let mut columns: Vec<(f32, f32)> = pads.iter().map(|r| (r.min.x, r.max.x)).collect();
+        columns.sort_by(|a, b| a.0.total_cmp(&b.0));
+        columns.dedup_by(|a, b| (a.0 - b.0).abs() < 0.01);
+        assert_eq!(columns.len(), 4, "{columns:?}");
+        buttons.sort_by(|a, b| a.min.x.total_cmp(&b.min.x));
+        buttons.dedup_by(|a, b| (a.min.x - b.min.x).abs() < 0.01);
+        assert_eq!(
+            buttons.len(),
+            5,
+            "Init, Load, two arrows, Save: {buttons:?}"
+        );
+        let cells = [
+            (buttons[0].min.x, buttons[0].max.x),
+            (buttons[1].min.x, buttons[1].max.x),
+            (buttons[2].min.x, buttons[3].max.x),
+            (buttons[4].min.x, buttons[4].max.x),
+        ];
+        for (cell, column) in cells.iter().zip(&columns) {
+            assert!(
+                (cell.0 - column.0).abs() < 0.01 && (cell.1 - column.1).abs() < 0.01,
+                "{cells:?} over {columns:?}"
+            );
+        }
+        assert!((buttons[3].min.x - buttons[2].max.x - PAD_SPACING).abs() < 0.01);
     }
 
     /// The pad tiles are 10 % larger than the 56 px they were, both panes

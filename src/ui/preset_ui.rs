@@ -230,7 +230,12 @@ pub(crate) fn take_init_done(ui: &egui::Ui, salt: usize) -> bool {
 /// drawn outside the `ScrollArea` whose own `content_size` that
 /// measurement otherwise relies on).
 ///
-/// `extra` draws a panel's own button right after Save, a gap away.
+/// The bar stands on a grid: Init, Load, the arrow pair and Save are
+/// one `BAR_CELL` each, `BAR_GAP` apart, so on every panel the buttons
+/// line up as the Drum Kit's pads below them do.
+///
+/// `extra` draws a panel's own button right after Save, one ordinary
+/// item spacing away (on the Drum Kit, level with the Pad Settings pane).
 pub(crate) fn preset_bar(
     ui: &mut egui::Ui,
     target: &PresetTarget<'_>,
@@ -261,15 +266,17 @@ pub(crate) fn preset_bar(
         widgets.inactive.fg_stroke.color = neutral.inactive.fg_stroke.color;
         widgets.hovered.fg_stroke.color = neutral.hovered.fg_stroke.color;
         widgets.active.fg_stroke.color = neutral.active.fg_stroke.color;
+        let spacing = ui.spacing().item_spacing.x;
+        ui.spacing_mut().item_spacing.x = BAR_GAP;
         if ui
-            .button("Init")
+            .add(cell_button("Init", BAR_CELL))
             .on_hover_text("Reset every parameter to its default")
             .clicked()
         {
             reset_to_init(ui, target, last_id);
         }
 
-        let load_resp = ui.button("Load");
+        let load_resp = ui.add(cell_button("Load", BAR_CELL));
         if load_resp.clicked() {
             // Opens with nothing selected: selecting loads, so a stale
             // selection would make re-clicking that same preset (after
@@ -283,7 +290,7 @@ pub(crate) fn preset_bar(
         draw_load_popup(ui, &load_resp, target, load_open_id, last_id);
         step_buttons(ui, target, load_open_id, last_id);
 
-        let save_resp = ui.button("Save");
+        let save_resp = ui.add(cell_button("Save", BAR_CELL));
         // egui's own platform-abstracted primary modifier: Cmd+S on Mac,
         // Ctrl+S on Windows/Linux, no hand-rolled per-OS branching.
         // Scoped to this viewport automatically -- `ui.input_mut` here
@@ -317,8 +324,8 @@ pub(crate) fn preset_bar(
             });
         }
         draw_save_popup(ui, &save_resp, target, save_open_id, draft_id, last_id);
+        ui.spacing_mut().item_spacing.x = spacing;
         if let Some(extra) = extra {
-            ui.add_space(16.0);
             extra(ui);
         }
         // The loaded (or last saved) preset's name.
@@ -332,6 +339,17 @@ pub(crate) fn preset_bar(
     })
     .response
     .rect
+}
+
+/// A bar button's width: the Drum Kit's pad side, which every panel's bar
+/// shares.
+pub(crate) const BAR_CELL: f32 = 56.0 * 1.1;
+/// The gap between bar buttons, the Drum Kit's pad spacing.
+pub(crate) const BAR_GAP: f32 = 6.0;
+
+/// A bar button exactly `width` wide.
+fn cell_button(label: &str, width: f32) -> egui::Button<'_> {
+    egui::Button::new(label).min_size(egui::vec2(width, 0.0))
 }
 
 /// The folder the arrows step through: the loaded preset's, else the
@@ -390,20 +408,27 @@ fn step_buttons(
     };
     let enabled = !list.is_empty();
     let mut step = None;
+    // The pair fills one cell, split by the bar's own gap; the glyph is
+    // centred in that width, so the padding (wider than half a cell with
+    // the breathing room) is dropped for the arrows alone.
+    let arrow = (BAR_CELL - BAR_GAP) / 2.0;
+    let padding = ui.spacing().button_padding.x;
+    ui.spacing_mut().button_padding.x = 0.0;
     if ui
-        .add_enabled(enabled, egui::Button::new(PREVIOUS_GLYPH))
+        .add_enabled(enabled, cell_button(PREVIOUS_GLYPH, arrow))
         .on_hover_text("Load the previous preset")
         .clicked()
     {
         step = Some(false);
     }
     if ui
-        .add_enabled(enabled, egui::Button::new(NEXT_GLYPH))
+        .add_enabled(enabled, cell_button(NEXT_GLYPH, arrow))
         .on_hover_text("Load the next preset")
         .clicked()
     {
         step = Some(true);
     }
+    ui.spacing_mut().button_padding.x = padding;
     if let Some(forward) = step {
         step_and_load(ui, target, load_open_id, last_id, forward);
     }

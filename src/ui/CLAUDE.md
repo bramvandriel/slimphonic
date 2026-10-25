@@ -37,7 +37,7 @@ Paths are relative to `src/`.
 | `ui/panel_probe.rs` | What bundled panels measure themselves with: synthetic control lists, throwaway effect slots, headless sizing. |
 | `ui/parametric_eq_ui.rs` | The Parametric EQ's panel: response graph with a draggable token per band, readout, Output Gain. |
 | `ui/plugin_facts.rs` | The wrapper window's facts line (format, version, licence), resolved from scan and catalogue. |
-| `ui/preset_ui.rs` | The preset bar (Init/Load/Save) and its dialogs, shared by every instrument panel with presets. |
+| `ui/preset_ui.rs` | The preset bar (Init/Load/Save) and its dialogs, shared by every instrument panel with presets; its buttons stand on the Drum Kit's pad grid (`BAR_CELL` wide, `BAR_GAP` apart, the arrow pair one cell). |
 | `ui/recorder_ui.rs` | The Recorder's editor panel: state controls and a waveform view of the take. |
 | `ui/reverb_ui.rs` | The Reverb's editor panel: Space, Character and Output panes. |
 | `ui/sampler_ui.rs` | The Sampler's editor panel: Browse for Sample, panes Envelope, Pitch, Output over the waveform view (loop markers, envelope overlay), Sample, Loop, Stretch under it; measured size. |
@@ -1440,8 +1440,9 @@ canvas ends level with the Down pill: `level_floor`).
 **Line things up across panes.** Matching pairs of knobs in neighbouring panes sit in
 the same column widths (`knob_pair_columns`: Centre and Depth stand exactly as Rate and
 Phase do). A knob under a pill is centred on that pill; a column of option pills stacks
-under its knobs, centred, not beside them. Test the geometry (`test_geometry` rects),
-not the pixels.
+under its knobs, centred, not beside them. The preset bar does the same over the Drum Kit's pads: Init, Load, the
+arrow pair and Save one pad wide each, a pad's gap apart (`BAR_CELL`, `BAR_GAP`), on
+every panel. Test the geometry (`test_geometry` rects), not the pixels.
 
 **Pills hug their labels.** A choice pill is its widest label plus a few pixels
 (`pill_width_tight`, or label + 4 px a side when a row must fit); equal widths within a
