@@ -352,7 +352,9 @@ S.MainRsRefactor.md`, a pure file move with no behavior change):
   as the note-on carries (pan sent as `(pan + 1) / 2`, tuning in
   semitones, pressure as is), and the note-off carries
   `release_velocity / 127` (64 by default for a placed note; a live key's
-  note-off still sends 0). A
+  note-off still sends 0). The bundled Drum Kit plays Tuning and Pan on the hit
+  the note-on started (so its piano-roll Tune and Pan lanes are heard) and
+  ignores Pressure. A
   MIDI-dialect port drops the expressions; VST3 and LADSPA ignore them
   (`Instrument::note_expression_at` defaults to a no-op). The audio path
   stays allocation-free: `ExpressionValues` (fixed size) sits inside

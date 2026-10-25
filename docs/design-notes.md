@@ -58,7 +58,11 @@ Letters are chronological. **Done** (`plans/done/`):
   "20260920. VST3 GUI" below).
 - **N. Drum Kit** — 16 pads, choke groups, a Glue/Transients/Warmth
   bus, SFZ/IDF
-  import. One sample per pad, no velocity layers. Since 2026-10-01 the
+  import. One sample per pad, no velocity layers. Since 2026-10-25 a note's
+  Tuning and Pan expressions retune and place the hit its note-on started
+  (`resampling::VoicePool::tune_newest`/`pan_newest`; older hits still ringing on
+  the pad keep theirs), for the Groovebox's per-step pitch and pan; the bench shows
+  the kit bit-identical without expressions and its cost within noise. Since 2026-10-01 the
   Warmth is `crates/warmth` (level-matched; the old `saturation::warm`
   got up to +13 dB louder on pink noise). Since 2026-10-11 every pad has
   its own AHDSR (`crates/envelope`, eight params per pad). Since

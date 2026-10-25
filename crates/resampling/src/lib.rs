@@ -401,6 +401,12 @@ pub struct Voice {
     /// velocity, `0.0..=1.0`); `1.0` is unattenuated. Neither bundled
     /// instrument read velocity at all before this existed.
     gain: f32,
+    /// Left and right gains of the note's own pan (a note expression), `(1.0, 1.0)` until
+    /// one arrives; only `render_stereo` reads it.
+    pan_gains: (f32, f32),
+    /// The note's own tuning (a note expression) as a ratio on top of `playback_ratio`,
+    /// 1.0 until one arrives; a later expression replaces it.
+    tune_factor: f32,
 }
 
 impl Voice {
@@ -423,7 +429,14 @@ impl Voice {
             release_started_at: None,
             age,
             gain,
+            pan_gains: (1.0, 1.0),
+            tune_factor: 1.0,
         }
+    }
+
+    /// The ratio the playhead advances by: the trigger's times the note's own tuning.
+    fn ratio(&self) -> f32 {
+        self.playback_ratio * self.tune_factor
     }
 
     pub fn is_finished(&self, source_len: usize) -> bool {
@@ -477,7 +490,7 @@ impl Voice {
                 self.release_started_at,
             );
             *slot += raw * self.envelope.advance() * self.gain;
-            self.playhead += self.playback_ratio as f64;
+            self.playhead += self.ratio() as f64;
         }
     }
 
@@ -528,15 +541,15 @@ impl Voice {
                 )
             };
             let env = self.envelope.advance();
-            out_l[i] += raw_l * env * self.gain;
-            out_r[i] += raw_r * env * self.gain;
-            self.playhead += self.playback_ratio as f64;
+            out_l[i] += raw_l * env * self.gain * self.pan_gains.0;
+            out_r[i] += raw_r * env * self.gain * self.pan_gains.1;
+            self.playhead += self.ratio() as f64;
         }
     }
 
     fn cutoff_scale(&self) -> f32 {
-        if self.playback_ratio > 1.0 {
-            1.0 / self.playback_ratio
+        if self.ratio() > 1.0 {
+            1.0 / self.ratio()
         } else {
             1.0
         }
@@ -615,7 +628,7 @@ impl VoicePool {
     pub fn max_active_playback_ratio(&self) -> Option<f32> {
         self.voices
             .iter()
-            .map(|v| v.playback_ratio)
+            .map(|v| v.ratio())
             .fold(None, |acc, r| Some(acc.map_or(r, |a: f32| a.max(r))))
     }
 
@@ -671,6 +684,30 @@ impl VoicePool {
             start_frame,
             gain,
         ));
+    }
+
+    /// The newest voice of `note` plays at `factor` times its trigger's ratio, replacing any
+    /// earlier factor: a note's tuning expression, which arrives right after its note-on,
+    /// retunes that hit and no older one still ringing. A field write, real-time safe.
+    pub fn tune_newest(&mut self, note: u8, factor: f32) {
+        if let Some(voice) = self.newest_mut(note) {
+            voice.tune_factor = factor.max(0.0);
+        }
+    }
+
+    /// The newest voice of `note` takes `gains` as its own left and right pan (a note's
+    /// pan expression; see [`Self::retune_newest`]). Read by `render_stereo` only.
+    pub fn pan_newest(&mut self, note: u8, gains: (f32, f32)) {
+        if let Some(voice) = self.newest_mut(note) {
+            voice.pan_gains = gains;
+        }
+    }
+
+    fn newest_mut(&mut self, note: u8) -> Option<&mut Voice> {
+        self.voices
+            .iter_mut()
+            .filter(|v| v.note == note)
+            .max_by_key(|v| v.age)
     }
 
     /// Releases every active voice matching `note`; `gate` is forwarded to
@@ -794,6 +831,30 @@ mod tests {
         assert_eq!(pool.voices.as_ptr(), storage, "same allocation throughout");
     }
     use std::f32::consts::PI;
+
+    #[test]
+    fn retune_and_pan_touch_only_the_newest_voice_of_the_note() {
+        let mut pool = VoicePool::new(4, 48_000.0);
+        pool.note_on(0, 0, 1.0, AdsrParams::default(), 1.0);
+        pool.note_on(0, 1, 1.0, AdsrParams::default(), 1.0);
+        pool.note_on(5, 2, 1.0, AdsrParams::default(), 1.0);
+        pool.tune_newest(0, 4.0);
+        pool.tune_newest(0, 2.0);
+        pool.pan_newest(0, (0.25, 1.0));
+        let ratios: Vec<f32> = pool.voices.iter().map(|v| v.ratio()).collect();
+        assert_eq!(ratios, [1.0, 2.0, 1.0], "a later tuning replaces the first");
+        assert_eq!(pool.voices[1].pan_gains, (0.25, 1.0));
+        assert_eq!(
+            pool.voices[0].pan_gains,
+            (1.0, 1.0),
+            "the older hit keeps its own"
+        );
+        assert_eq!(
+            pool.voices[2].pan_gains,
+            (1.0, 1.0),
+            "another note is untouched"
+        );
+    }
 
     // --- playback_ratio -----------------------------------------------
 

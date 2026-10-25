@@ -1175,6 +1175,7 @@ mod tests {
             TimedEvent::Param(_, id, v) => TimedEvent::Param(frame, id, v),
             TimedEvent::Choke(_, k) => TimedEvent::Choke(frame, k),
             TimedEvent::Midi(_, s, d1, d2) => TimedEvent::Midi(frame, s, d1, d2),
+            TimedEvent::Expression(_, k, id, v) => TimedEvent::Expression(frame, k, id, v),
         };
         let run = |split: bool| {
             let plugin = TestPlugin::new(&clap_entry, PLUGIN_ID);

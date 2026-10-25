@@ -160,7 +160,10 @@ plumbing on top of it), no `egui`, each independently `cargo test`-able:
   string engine); the residual FIR is a partitioned FFT convolution
   (`residual.rs`, on `crates/fft`).
 - `resampling` — pitch-ratio/playback-rate core behind the Sampler's
-  own voice architecture.
+  own voice architecture. A voice carries a note's own tuning factor and stereo pan
+  gains (both neutral, so bit for bit as before, until set): `VoicePool::tune_newest`
+  and `pan_newest` set them on the newest voice of a note, which is how the Drum Kit
+  applies a note expression to the hit its note-on just started.
 - `rt_handoff` — wait-free handoff to the audio thread with no
   allocation or deallocation there: `Mailbox<T>` (owned values in, the
   replaced ones handed back to be freed elsewhere), `SpscRing` (the

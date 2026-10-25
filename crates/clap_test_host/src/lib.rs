@@ -381,10 +381,34 @@ impl TestPlugin {
                 Some(&TimedEvent::Param(time, id, value)) => param_event(time, id, value),
                 _ => param_event(0, 0, 0.0),
             });
+        let expressions: [ClapEventNoteExpression; MAX_TIMED_EVENTS] = std::array::from_fn(|i| {
+            let (time, key, expression_id, value) = match events.get(i) {
+                Some(&TimedEvent::Expression(time, key, id, value)) => (time, key, id, value),
+                _ => (0, 0, 0, 0.0),
+            };
+            ClapEventNoteExpression {
+                header: ClapEventHeader {
+                    size: std::mem::size_of::<ClapEventNoteExpression>() as u32,
+                    time,
+                    space_id: CLAP_CORE_EVENT_SPACE_ID,
+                    event_type: CLAP_EVENT_NOTE_EXPRESSION,
+                    flags: 0,
+                },
+                expression_id,
+                note_id: -1,
+                port_index: 0,
+                channel: 0,
+                key,
+                value,
+            }
+        });
         let headers: [*const ClapEventHeader; MAX_TIMED_EVENTS] =
             std::array::from_fn(|i| match events.get(i) {
                 Some(TimedEvent::Param(..)) => &params[i].header as *const ClapEventHeader,
                 Some(TimedEvent::Midi(..)) => &midis[i].header as *const ClapEventHeader,
+                Some(TimedEvent::Expression(..)) => {
+                    &expressions[i].header as *const ClapEventHeader
+                }
                 _ => &notes[i].header as *const ClapEventHeader,
             });
         let list = HeaderList(&headers[..events.len()]);
@@ -558,6 +582,9 @@ pub enum TimedEvent {
     Midi(u32, u8, u8, u8),
     /// `(frame, param id, value)`.
     Param(u32, u32, f64),
+    /// `(frame, key, expression id, value)`: a `CLAP_EVENT_NOTE_EXPRESSION` with note id
+    /// -1, as the app sends one right after its note-on.
+    Expression(u32, i16, i32, f64),
 }
 
 struct HeaderList<'a>(&'a [*const ClapEventHeader]);
@@ -665,7 +692,8 @@ pub fn whole_and_split(
         | TimedEvent::Off(t, _)
         | TimedEvent::Choke(t, _)
         | TimedEvent::Midi(t, ..)
-        | TimedEvent::Param(t, ..) => t as usize,
+        | TimedEvent::Param(t, ..)
+        | TimedEvent::Expression(t, ..) => t as usize,
     };
     let at_zero = |event: &TimedEvent| match *event {
         TimedEvent::On(_, key, velocity) => TimedEvent::On(0, key, velocity),
@@ -673,6 +701,7 @@ pub fn whole_and_split(
         TimedEvent::Choke(_, key) => TimedEvent::Choke(0, key),
         TimedEvent::Midi(_, status, data1, data2) => TimedEvent::Midi(0, status, data1, data2),
         TimedEvent::Param(_, id, value) => TimedEvent::Param(0, id, value),
+        TimedEvent::Expression(_, key, id, value) => TimedEvent::Expression(0, key, id, value),
     };
     let render = |split: bool| {
         let plugin = new();

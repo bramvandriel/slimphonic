@@ -414,6 +414,24 @@ impl PadVoice {
         self.voice_pool.choke(PAD_VOICE_NOTE);
     }
 
+    /// A note's own tuning or pan, on the pad's newest hit: tuning on top of the pad's Tune
+    /// (clamped to ±48 semitones), pan through the pad's pan law on top of its Pan knob.
+    /// Volume, pressure and the rest are ignored.
+    fn express(&mut self, expression_id: i32, value: f64) {
+        match expression_id {
+            CLAP_NOTE_EXPRESSION_TUNING if value.is_finite() => {
+                let semitones = value.clamp(-48.0, 48.0) as f32;
+                self.voice_pool
+                    .tune_newest(PAD_VOICE_NOTE, 2f32.powf(semitones / 12.0));
+            }
+            CLAP_NOTE_EXPRESSION_PAN if value.is_finite() => {
+                let pan = (value.clamp(0.0, 1.0) * 2.0 - 1.0) as f32;
+                self.voice_pool.pan_newest(PAD_VOICE_NOTE, pan_gains(pan));
+            }
+            _ => {}
+        }
+    }
+
     /// A note-off: nothing in Run; in Gate and Envelope the pad's hits
     /// enter their envelope's Release, each with the envelope it started
     /// with (a Release of 0 is the envelope's 1 ms shortest stage, never a
@@ -457,10 +475,25 @@ const SEGMENTS_CAPACITY: usize = 2 * TOTAL_PARAM_COUNT as usize + 512;
 /// drained rather than reallocated every block.
 enum PadEvent {
     // The note's normalized velocity, carried to the voice's gain.
-    NoteOn { pad_index: usize, velocity: f32 },
-    NoteOff { pad_index: usize },
+    NoteOn {
+        pad_index: usize,
+        velocity: f32,
+    },
+    NoteOff {
+        pad_index: usize,
+    },
+    /// A note expression on a pad's key: CLAP's tuning (semitones) or pan (0..1, 0.5
+    /// centre), applied to that pad's newest hit, the one its note-on just started.
+    Expression {
+        pad_index: usize,
+        expression_id: i32,
+        value: f64,
+    },
     ChokeAll,
-    Param { id: u32, value: f64 },
+    Param {
+        id: u32,
+        value: f64,
+    },
 }
 
 /// What both threads touch: atomics, per-pad mailboxes, and a `Mutex`
@@ -929,6 +962,23 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
                             ));
                         }
                     }
+                    CLAP_EVENT_NOTE_EXPRESSION => {
+                        let ev = &*(header as *const ClapEventNoteExpression);
+                        if ev.key >= FIRST_PAD_NOTE as i16
+                            && (ev.key as usize) < FIRST_PAD_NOTE as usize + PAD_COUNT
+                        {
+                            let pad_index = (ev.key - FIRST_PAD_NOTE as i16) as usize;
+                            inst.segments.push((
+                                (*header).time,
+                                i,
+                                PadEvent::Expression {
+                                    pad_index,
+                                    expression_id: ev.expression_id,
+                                    value: ev.value,
+                                },
+                            ));
+                        }
+                    }
                     CLAP_EVENT_NOTE_CHOKE => {
                         inst.segments.push(((*header).time, i, PadEvent::ChokeAll));
                     }
@@ -976,6 +1026,11 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
                 PadEvent::NoteOff { pad_index } => {
                     inst.pads[pad_index].release(&shared.pads[pad_index]);
                 }
+                PadEvent::Expression {
+                    pad_index,
+                    expression_id,
+                    value,
+                } => inst.pads[pad_index].express(expression_id, value),
                 PadEvent::Param { id, value } => {
                     shared.set_value(id, value);
                     if id == TRANSIENTS_PARAM_ID {
@@ -2630,6 +2685,64 @@ mod handoff_tests {
         plugin.on_main_thread();
         let _ = std::fs::remove_dir_all(&dir);
         plugin
+    }
+
+    /// Sign changes of `signal`: twice the cycles in it.
+    fn crossings(signal: &[f32]) -> usize {
+        signal
+            .windows(2)
+            .filter(|w| (w[0] >= 0.0) != (w[1] >= 0.0))
+            .count()
+    }
+
+    /// A note's pan expression places that hit: fully right leaves the left side silent,
+    /// on top of the pad's own centred Pan.
+    #[test]
+    fn a_pan_expression_places_the_hit() {
+        use clap_test_host::TimedEvent::{Expression, On};
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let plugin = kit_with_dc();
+        let pad = FIRST_PAD_NOTE as i16;
+        let (mut l, mut r) = (vec![0.0f32; 1024], vec![0.0f32; 1024]);
+        plugin.process_timed(
+            None,
+            &mut l,
+            &mut r,
+            &[
+                On(0, pad, 1.0),
+                Expression(0, pad, CLAP_NOTE_EXPRESSION_PAN, 1.0),
+            ],
+        );
+        assert!(l.iter().all(|s| s.abs() < 1e-6), "the left side is silent");
+        assert!(r.iter().any(|s| s.abs() > 0.1), "the right side plays");
+    }
+
+    /// A note's tuning expression of +12 plays the pad an octave up: twice the cycles.
+    #[test]
+    fn a_tuning_expression_retunes_the_hit() {
+        use clap_test_host::TimedEvent::{Expression, On};
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        // 480 Hz at 48 kHz: one cycle per 100 frames.
+        let tone: Vec<i16> = (0..48_000)
+            .map(|i| ((i as f32 * std::f32::consts::TAU / 100.0).sin() * 16_000.0) as i16)
+            .collect();
+        let pad = FIRST_PAD_NOTE as i16;
+        let render = |events: &[clap_test_host::TimedEvent]| {
+            let plugin = kit_with_samples("tone", &tone);
+            let (mut l, mut r) = (vec![0.0f32; 4096], vec![0.0f32; 4096]);
+            plugin.process_timed(None, &mut l, &mut r, events);
+            crossings(&l[1024..])
+        };
+        let plain = render(&[On(0, pad, 1.0)]);
+        let up = render(&[
+            On(0, pad, 1.0),
+            Expression(0, pad, CLAP_NOTE_EXPRESSION_TUNING, 12.0),
+        ]);
+        assert!((plain as i64 - 61).abs() <= 2, "{plain} crossings untuned");
+        assert!(
+            (up as f32 / plain as f32 - 2.0).abs() < 0.05,
+            "{up} against {plain}"
+        );
     }
 
     /// A pad hit at frame 100 is silent before it and sounds from it.
