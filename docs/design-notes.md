@@ -573,7 +573,11 @@ Letters are chronological. **Done** (`plans/done/`):
   "Bake MIDI" (Bram, 2026-10-24; named "Make MIDI clip" until 2026-10-25) bakes a generator clip's rendered notes into a plain MIDI clip in one undo step; its note names follow the keyboard key like the piano roll.
   Since 2026-10-25 (Bram) a row has no mute or solo: they made it unclear which MIDI a
   clip ends up with, and the Slim Groovebox leaves them out for the same reason. The row
-  menu gained Fill 2/3/4/6 the same day.
+  menu gained Fill 2/3/4/6 the same day. Also since 2026-10-25 a step carries a pitch
+  (a note offset, ±12, a real note number in the MIDI, so the most standard form) and a
+  pan (the note's Pan expression), set with a fixed Shift + drag shared with the
+  Groovebox (`widgets::step_row`); `GeneratorData` rows store them as optional `pitch` and
+  `pan` lists, absent when all zero.
 - **20261011. Slim Transient Shaper** — Bram's ask: FL's simplicity with
   two bands, Couture's level independence, a threshold-free detector,
   enhance and dampen, a Transpire-style non-linearity, a simple way to

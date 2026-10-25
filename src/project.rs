@@ -13,7 +13,7 @@ use crate::load_safety::LoadWarnings;
 use crate::midi_generator::schrittmacher::{
     Mode, Rate, Row, Schrittmacher, NOTE_RANGE, ROWS, STEPS,
 };
-use crate::midi_generator::{Generator, Phase};
+use crate::midi_generator::{steps, Generator, Phase};
 
 pub const DAW_VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -463,6 +463,16 @@ pub struct SchrittmacherRowData {
     pub offset_pct: i32,
     /// 16 velocities, 0 = off; a `Vec` so a wrong count is repaired with a warning.
     pub steps: Vec<u8>,
+    /// 16 note offsets in semitones; absent when all are 0.
+    #[serde(default, skip_serializing_if = "all_zero")]
+    pub pitch: Vec<i8>,
+    /// 16 pans in 5 % steps; absent when all are 0.
+    #[serde(default, skip_serializing_if = "all_zero")]
+    pub pan: Vec<i8>,
+}
+
+fn all_zero(values: &[i8]) -> bool {
+    values.iter().all(|&v| v == 0)
 }
 
 /// A clip-bound automation lane's target: a MIDI concept only, never a
@@ -987,6 +997,8 @@ pub(crate) fn generator_to_data(generator: &Generator) -> GeneratorData {
                     velocity: r.velocity,
                     offset_pct: r.offset_pct as i32,
                     steps: r.steps.to_vec(),
+                    pitch: r.pitch.to_vec(),
+                    pan: r.pan.to_vec(),
                 })
                 .collect(),
         }),
@@ -1079,8 +1091,43 @@ fn row_from_data(d: SchrittmacherRowData, number: usize, warnings: &mut LoadWarn
         length: clamp_warn(d.length as i32, 1, STEPS as i32, &what("length"), warnings) as u8,
         velocity: clamp_warn(d.velocity as i32, 1, 127, &what("velocity"), warnings) as u8,
         offset_pct: clamp_warn(d.offset_pct, -100, 100, &what("offset"), warnings) as i8,
+        pitch: step_lane(
+            &d.pitch,
+            &steps,
+            steps::PITCH_RANGE,
+            &what("pitch"),
+            warnings,
+        ),
+        pan: step_lane(&d.pan, &steps, steps::PAN_STEPS, &what("pan"), warnings),
         steps,
     }
+}
+
+/// A row's pitch or pan lane: absent is all 0; a wrong count or a value past `limit`
+/// clears the lane with one warning; an off step's value is dropped (it is always 0).
+fn step_lane(
+    given: &[i8],
+    steps: &[u8; STEPS],
+    limit: i8,
+    what: &str,
+    warnings: &mut LoadWarnings,
+) -> [i8; STEPS] {
+    let mut lane = [0; STEPS];
+    if given.is_empty() {
+        return lane;
+    }
+    if given.len() != STEPS || given.iter().any(|v| v.abs() > limit) {
+        warnings.push(format!(
+            "generator: {what} must be {STEPS} values of -{limit}..{limit}; cleared"
+        ));
+        return lane;
+    }
+    for (i, &v) in given.iter().enumerate() {
+        if steps[i] > 0 {
+            lane[i] = v;
+        }
+    }
+    lane
 }
 
 fn clamp_warn(value: i32, min: i32, max: i32, what: &str, warnings: &mut LoadWarnings) -> i32 {

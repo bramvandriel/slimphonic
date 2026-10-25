@@ -247,6 +247,8 @@ pub(crate) struct TickNote {
     pub start: u32,
     pub length: u32,
     pub velocity: u8,
+    /// 5 % steps, ±`steps::PAN_STEPS`; 0 writes no Pan expression.
+    pub pan: i8,
 }
 
 /// Ticks to beats, the one place `render` leaves integer time.
@@ -266,7 +268,7 @@ pub(crate) fn into_midi_notes(
         .map(|n| {
             let id = *next_note_id;
             *next_note_id += 1;
-            MidiNote {
+            let mut note = MidiNote {
                 id,
                 note: n.note,
                 start_beat: ticks_to_beats(n.start),
@@ -274,7 +276,12 @@ pub(crate) fn into_midi_notes(
                 velocity: n.velocity,
                 release_velocity: crate::midi_clip::DEFAULT_RELEASE_VELOCITY,
                 expressions: Vec::new(),
-            }
+            };
+            note.set_expression(
+                crate::midi_clip::NoteExpressionKind::Pan,
+                f32::from(n.pan) / f32::from(steps::PAN_STEPS),
+            );
+            note
         })
         .collect()
 }

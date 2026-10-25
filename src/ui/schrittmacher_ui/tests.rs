@@ -733,7 +733,10 @@ fn the_row_menu_functions_edit_one_row() {
     assert_eq!(ed.working.rows[7].steps[0], NORMAL);
 
     apply_row_action(&ctx, &mut ed, 7, StepTool::Copy);
-    assert_eq!(steps_clipboard(&ctx), Some(ed.working.rows[7].steps));
+    assert_eq!(
+        steps_clipboard(&ctx).map(|c| c.steps),
+        Some(ed.working.rows[7].steps)
+    );
     apply_row_action(&ctx, &mut ed, 3, StepTool::Paste);
     assert_eq!(ed.working.rows[3].steps, ed.working.rows[7].steps);
 
@@ -769,6 +772,28 @@ fn fill_lights_every_nth_step_of_one_row_at_its_velocity() {
     );
     assert_eq!(ed.edits.len(), 1);
     assert_eq!(ed.edits[0].gesture, GestureEdge::Instant);
+}
+
+#[test]
+fn copy_and_paste_carry_a_rows_pitch_and_pan_and_nudge_moves_them() {
+    let ctx = egui::Context::default();
+    let mut init = Schrittmacher::init();
+    init.rows[7].pitch[0] = 5;
+    init.rows[7].pan[0] = -2;
+    let mut ed = Editor::new(1, &init);
+    apply_row_action(&ctx, &mut ed, 7, StepTool::Copy);
+    apply_row_action(&ctx, &mut ed, 2, StepTool::Paste);
+    assert_eq!(
+        (ed.working.rows[2].pitch[0], ed.working.rows[2].pan[0]),
+        (5, -2)
+    );
+    apply_row_action(&ctx, &mut ed, 2, StepTool::Nudge(Nudge::Right));
+    assert_eq!(
+        ed.working.rows[2].pitch[1], 5,
+        "the pitch moves with its step"
+    );
+    apply_row_action(&ctx, &mut ed, 2, StepTool::Clear);
+    assert!(ed.working.rows[2].pitch.iter().all(|&p| p == 0));
 }
 
 #[test]

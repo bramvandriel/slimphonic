@@ -607,7 +607,31 @@ mod save_and_load {
                 .chars()
                 .map(|c| if c == 'x' { 100 } else { 0 })
                 .collect(),
+            pitch: Vec::new(),
+            pan: Vec::new(),
         }
+    }
+
+    #[test]
+    fn a_rows_pitch_and_pan_load_and_bad_or_off_step_values_do_not() {
+        let mut lit = row("xx..............");
+        lit.pitch = vec![0; 16];
+        lit.pitch[1] = 5;
+        lit.pitch[2] = 3; // an off step: dropped
+        lit.pan = vec![0; 16];
+        lit.pan[0] = -4;
+        let mut bad = row("x...............");
+        bad.pitch = vec![30; 16];
+        let mut rows = vec![lit, bad];
+        rows.extend((2..8).map(|_| row("................")));
+        let (s, message) = load(data(rows));
+        assert_eq!(
+            (s.rows[0].pitch[1], s.rows[0].pitch[2], s.rows[0].pan[0]),
+            (5, 0, -4)
+        );
+        assert!(s.rows[1].pitch.iter().all(|&p| p == 0));
+        assert_eq!(message.matches("cleared").count(), 1, "{message}");
+        assert!(message.contains("row 2 pitch"), "{message}");
     }
 
     fn data(rows: Vec<SchrittmacherRowData>) -> SchrittmacherData {

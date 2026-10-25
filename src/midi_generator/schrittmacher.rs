@@ -99,9 +99,30 @@ pub(crate) struct Row {
     pub offset_pct: i8,
     /// Each step's velocity, 0 = off.
     pub steps: [u8; STEPS],
+    /// Each step's note offset in semitones from `note`, ±`steps::PITCH_RANGE`: a real
+    /// note number in the MIDI, clamped to `NOTE_RANGE`.
+    pub pitch: [i8; STEPS],
+    /// Each step's pan in 5 % steps, ±`steps::PAN_STEPS`, written as the note's Pan
+    /// expression.
+    pub pan: [i8; STEPS],
 }
 
 impl Row {
+    /// The row's lanes for a row operation (`midi_generator::steps`).
+    pub(crate) fn lanes(&mut self) -> StepRow<'_> {
+        StepRow {
+            velocity: &mut self.steps,
+            pitch: Some(&mut self.pitch),
+            pan: Some(&mut self.pan),
+        }
+    }
+
+    /// Step `i`'s note: the row's note moved by its pitch, inside `NOTE_RANGE`.
+    fn note_of(&self, i: usize) -> u8 {
+        (i16::from(self.note) + i16::from(self.pitch[i]))
+            .clamp(i16::from(*NOTE_RANGE.start()), i16::from(*NOTE_RANGE.end())) as u8
+    }
+
     fn steps_in_use(&self) -> usize {
         (self.length as usize).clamp(1, STEPS)
     }
@@ -115,40 +136,45 @@ impl Row {
         let rt = self.rate.ticks(ts);
         let cycle = self.row_cycle(ts);
         let offset = self.offset_pct.clamp(-100, 100) as i64 * rt as i64 / 100;
-        // (landing tick, velocity) of each on-step; an offset can reorder them.
-        let mut landings: Vec<(u32, u8)> = (0..self.steps_in_use())
+        // (landing tick, velocity, note, pan) of each on-step; an offset can reorder them.
+        let mut landings: Vec<(u32, u8, u8, i8)> = (0..self.steps_in_use())
             .filter(|&i| self.steps[i] > 0)
             .map(|i| {
                 let at = (i as i64 * rt as i64 + offset).rem_euclid(cycle as i64) as u32;
-                (at, self.steps[i].min(127))
+                (at, self.steps[i].min(127), self.note_of(i), self.pan[i])
             })
             .collect();
         landings.sort_unstable();
 
         // Nothing crosses the tile's end: the loop point is a note boundary.
-        let note_at = |start: u32, wanted: u32, velocity: u8| TickNote {
-            note: self.note,
+        let note_at = |start: u32, wanted: u32, velocity: u8, note: u8, pan: i8| TickNote {
+            note,
             start,
             length: wanted.clamp(1, cycle - start),
             velocity,
+            pan,
         };
         let mut out = Vec::with_capacity(landings.len());
         match mode {
             Mode::Pulse => {
-                for &(start, velocity) in &landings {
-                    out.push(note_at(start, rt / 2, velocity));
+                for &(start, velocity, note, pan) in &landings {
+                    out.push(note_at(start, rt / 2, velocity, note, pan));
                 }
             }
             Mode::Gate => {
+                // A run of lit steps is one note while the pitch and pan stay the same.
                 let mut i = 0;
                 while i < landings.len() {
-                    let (start, velocity) = landings[i];
+                    let (start, velocity, note, pan) = landings[i];
                     let mut end = start + rt;
-                    while i + 1 < landings.len() && landings[i + 1].0 == end {
+                    while i + 1 < landings.len()
+                        && landings[i + 1].0 == end
+                        && (landings[i + 1].2, landings[i + 1].3) == (note, pan)
+                    {
                         i += 1;
                         end += rt;
                     }
-                    out.push(note_at(start, end - start, velocity));
+                    out.push(note_at(start, end - start, velocity, note, pan));
                     i += 1;
                 }
             }
@@ -210,6 +236,8 @@ impl Schrittmacher {
                     velocity: DEFAULT_VELOCITY,
                     offset_pct: 0,
                     steps,
+                    pitch: [0; STEPS],
+                    pan: [0; STEPS],
                 }
             })
             .collect();
@@ -326,7 +354,40 @@ mod tests {
             velocity: 100,
             offset_pct: 0,
             steps,
+            pitch: [0; STEPS],
+            pan: [0; STEPS],
         }
+    }
+
+    #[test]
+    fn a_steps_pitch_moves_its_note_and_its_pan_becomes_an_expression() {
+        let mut r = row(60, Rate::N16, 4, &[0, 1, 2]);
+        r.pitch[1] = 7;
+        r.pitch[2] = -12;
+        r.pan[2] = 10;
+        let s = sw(vec![r], Mode::Pulse);
+        let (n, _) = tuples(&s, 4);
+        assert_eq!(n.iter().map(|x| x.0).collect::<Vec<_>>(), [60, 67, 48]);
+        let notes = s.render(TimeSignature::COMMON, &mut 0).notes;
+        let pan = crate::midi_clip::NoteExpressionKind::Pan;
+        assert_eq!(notes[2].expression(pan), 0.5);
+        assert!(notes[0].expressions.is_empty());
+    }
+
+    #[test]
+    fn a_pitch_stays_inside_the_note_range() {
+        let mut r = row(*NOTE_RANGE.end(), Rate::N16, 4, &[0]);
+        r.pitch[0] = 12;
+        let (n, _) = tuples(&sw(vec![r], Mode::Pulse), 4);
+        assert_eq!(n[0].0, *NOTE_RANGE.end());
+    }
+
+    #[test]
+    fn a_gate_run_breaks_where_the_pitch_changes() {
+        let mut r = row(60, Rate::N16, 4, &[0, 1, 2]);
+        r.pitch[2] = 2;
+        let (n, _) = tuples(&sw(vec![r], Mode::Gate), 4);
+        assert_eq!(n, [(60, 0, 12, NORMAL), (62, 12, 6, NORMAL)]);
     }
 
     fn sw(rows: Vec<Row>, mode: Mode) -> Schrittmacher {

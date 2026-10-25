@@ -12,7 +12,7 @@ use super::icons;
 use super::preset_ui::{preset_bar, BarSnapshot, PresetHost, PresetTarget};
 use super::widgets::{
     button_pill, knob_ui, note_selector_edit, pill_width_for, step_row, step_row_size,
-    step_tools_menu, text_width, titled_pane, undo_redo_request, KnobFormat, KnobSize,
+    step_tools_menu, text_width, titled_pane, undo_redo_request, KnobFormat, KnobSize, StepLanes,
     StepRowStyle, StepTool,
 };
 use crate::load_safety::LoadWarnings;
@@ -20,7 +20,7 @@ use crate::midi_clip::MidiClip;
 use crate::midi_generator::schrittmacher::{
     self, Mode, Rate, Schrittmacher, NOTE_RANGE, ROWS, STEPS,
 };
-use crate::midi_generator::steps::{self, StepRow};
+use crate::midi_generator::steps;
 use crate::midi_generator::{Generator, GeneratorEdit, GeneratorKind, GestureEdge, Phase};
 use crate::param_undo::StateAccess;
 use crate::project;
@@ -447,13 +447,16 @@ fn draw_row(
             ui.allocate_exact_size(step_row_size(STEPS, STEP_GROUP), egui::Sense::hover());
         #[cfg(test)]
         test_geometry::note(ui.ctx(), format!("bank{i}"), rect);
-        let mut steps = row.steps;
+        let (mut steps, mut pitch, mut pan) = (row.steps, row.pitch, row.pan);
         let style = StepRowStyle::new(ui, ctx.accent);
         let bank = step_row(
             ui,
             rect,
             &mut steps,
-            None,
+            Some(StepLanes {
+                pitch: &mut pitch,
+                pan: &mut pan,
+            }),
             usize::from(row.length),
             STEP_GROUP,
             row.velocity,
@@ -462,7 +465,9 @@ fn draw_row(
             &style,
         );
         if bank.changed {
-            ed.change_row(i, bank.gesture, |r| r.steps = steps);
+            ed.change_row(i, bank.gesture, |r| {
+                (r.steps, r.pitch, r.pan) = (steps, pitch, pan);
+            });
         }
         let mut action = None;
 
@@ -483,30 +488,35 @@ fn apply_row_action(ctx: &egui::Context, ed: &mut Editor, i: usize, action: Step
     let default = ed.working.rows[i].velocity;
     match action {
         StepTool::Fill(every) => ed.change_row(i, GestureEdge::Instant, |r| {
-            steps::fill(&mut StepRow::plain(&mut r.steps), length, every, default)
+            steps::fill(&mut r.lanes(), length, every, default)
         }),
         StepTool::Nudge(dir) => ed.change_row(i, GestureEdge::Instant, |r| {
-            steps::nudge(&mut StepRow::plain(&mut r.steps), length, dir)
+            steps::nudge(&mut r.lanes(), length, dir)
         }),
         StepTool::Invert => ed.change_row(i, GestureEdge::Instant, |r| {
-            steps::invert(&mut StepRow::plain(&mut r.steps), length, default)
+            steps::invert(&mut r.lanes(), length, default)
         }),
         StepTool::Randomize => {
             let mut rng = next_rng(ctx, ed.clip_id);
             ed.change_row(i, GestureEdge::Instant, |r| {
-                steps::randomize(&mut StepRow::plain(&mut r.steps), length, default, &mut rng)
+                steps::randomize(&mut r.lanes(), length, default, &mut rng)
             });
         }
-        StepTool::Clear => ed.change_row(i, GestureEdge::Instant, |r| {
-            steps::clear(&mut StepRow::plain(&mut r.steps))
-        }),
+        StepTool::Clear => ed.change_row(i, GestureEdge::Instant, |r| steps::clear(&mut r.lanes())),
         StepTool::Copy => {
-            let steps = ed.working.rows[i].steps;
-            ctx.data_mut(|d| d.insert_temp(clipboard_id(), steps));
+            let r = &ed.working.rows[i];
+            let copied = CopiedSteps {
+                steps: r.steps,
+                pitch: r.pitch,
+                pan: r.pan,
+            };
+            ctx.data_mut(|d| d.insert_temp(clipboard_id(), copied));
         }
         StepTool::Paste => {
-            if let Some(steps) = steps_clipboard(ctx) {
-                ed.change_row(i, GestureEdge::Instant, |r| r.steps = steps);
+            if let Some(c) = steps_clipboard(ctx) {
+                ed.change_row(i, GestureEdge::Instant, |r| {
+                    (r.steps, r.pitch, r.pan) = (c.steps, c.pitch, c.pan);
+                });
             }
         }
     }
@@ -516,8 +526,16 @@ fn clipboard_id() -> egui::Id {
     egui::Id::new("schrittmacher_steps_clipboard")
 }
 
+/// A copied row's steps with their pitch and pan.
+#[derive(Clone, Copy, PartialEq, Debug)]
+struct CopiedSteps {
+    steps: [u8; STEPS],
+    pitch: [i8; STEPS],
+    pan: [i8; STEPS],
+}
+
 /// The copied steps, shared by every Schrittmacher window of the app.
-fn steps_clipboard(ctx: &egui::Context) -> Option<[u8; STEPS]> {
+fn steps_clipboard(ctx: &egui::Context) -> Option<CopiedSteps> {
     ctx.data(|d| d.get_temp(clipboard_id()))
 }
 
