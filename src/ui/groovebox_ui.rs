@@ -3,7 +3,7 @@
 //! Schrittmacher row high, in three blocks on one grid. The sound block (the pad, its
 //! Volume, Pan, Tune and Choke knobs and its Mode pills) is the plugin's parameters and ends
 //! under the bar's Save; the timing block (step, note length, offset, velocity) stands
-//! under "Browse for more kits"; the steps block and the row's tool menu end the row, under
+//! under "Browse"; the steps block and the row's tool menu end the row, under
 //! Length and the slot buttons. The pattern is host-side (`Track::groovebox`): the panel
 //! edits a working copy and hands it back as one edit with its gesture, so a drag is one
 //! undo step (`SlimphonicApp::apply_groovebox_edit`).
@@ -44,10 +44,11 @@ const ITEM_HEIGHT: f32 = 20.0;
 /// The column header's line.
 const HEADER_HEIGHT: f32 = 16.0;
 const HEADER_FONT_SIZE: f32 = 11.0;
-/// The preset bar's Init, Load, the arrows and Save: "Browse for more kits" follows it.
+/// The preset bar's Init, Load, the arrows and Save: "Browse" follows it.
 const PRESET_BAR_WIDTH: f32 = 4.0 * BAR_CELL + 3.0 * BAR_GAP;
-const KNOB_LABELS: [&str; 4] = ["Vol", "Pan", "Tun", "Chk"];
-const TIMING_LABELS: [&str; 3] = ["Len", "Off", "Vel"];
+// Each knob column is as wide as its header label (at least the knob).
+const KNOB_LABELS: [&str; 4] = ["Vol", "Pan", "Tune", "Choke"];
+const TIMING_LABELS: [&str; 3] = ["Len", "Offs", "Vel"];
 /// A Choke knob's positions: none, then the groups' letters.
 const CHOKE_LABELS: [&str; 17] = [
     "none", "A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K", "L", "M", "N", "O", "P",
@@ -133,7 +134,7 @@ struct Columns {
     timing_knob: f32,
     /// The timing block: the three knobs.
     timing: f32,
-    /// "Browse for more kits": from Save to the timing block's right edge.
+    /// "Browse": from Save to the timing block's right edge.
     kit_button: f32,
     group: usize,
     steps: f32,
@@ -162,11 +163,18 @@ impl Columns {
             .map(|l| header(l))
             .fold(KnobSize::M.px(), f32::max)
             .ceil();
+        // A combo box's outer width for its widest entry, as egui lays the button out: the
+        // text in the Button style, the icon and its spacing, the button's padding. Given as
+        // the box's width, every entry draws the box at exactly this width.
         let combo = |labels: &[&str]| {
-            (labels.iter().map(|t| width(t)).fold(0.0, f32::max)
+            let button = egui::TextStyle::Button;
+            (labels
+                .iter()
+                .map(|t| text_width(ui, t, button.clone()))
+                .fold(0.0, f32::max)
+                + ui.spacing().icon_spacing
                 + ui.spacing().icon_width
-                + 2.0 * padding
-                + ui.spacing().item_spacing.x)
+                + 2.0 * padding)
                 .ceil()
         };
         let mode = combo(&MODE_NAMES);
@@ -183,7 +191,7 @@ impl Columns {
         // The kit button ends where the timing block does, so the bar reads as two halves
         // over the blocks; a wider label widens the block under it.
         let mut kit_button = sound + GAP + timing - (PRESET_BAR_WIDTH + GAP);
-        let label = (width("Browse for more kits") + 2.0 * padding).ceil();
+        let label = (width("Browse") + 2.0 * padding).ceil();
         if label > kit_button {
             timing += label - kit_button;
             kit_button = label;
@@ -192,7 +200,7 @@ impl Columns {
         let steps = step_row_size(length, group).x;
         let tool = (width(super::icons::ROW_MENU) + 2.0 * padding).ceil();
         let length_combo = combo(&["32"]);
-        let top_pill = pill_width_for(ui, &["Clear all", "Bake MIDI"]);
+        let top_pill = pill_width_for(ui, &["Clear", "Bake MIDI"]);
         let slot_pill = pill_width_tight(ui, &SLOT_NAMES);
         let top_bar = width("Length").ceil()
             + GAP
@@ -392,8 +400,8 @@ pub(crate) fn draw_panel(
     out
 }
 
-/// The bar: the kit presets with "Browse for more kits" over the sound and timing blocks,
-/// then Length over the steps and, right-aligned to the window, Clear all, the slots and
+/// The bar: the kit presets with "Browse" over the sound and timing blocks,
+/// then Length over the steps and, right-aligned to the window, Clear, the slots and
 /// Bake MIDI. Under it, the kit browser's status line.
 fn top_bar(
     ui: &mut egui::Ui,
@@ -424,7 +432,10 @@ fn top_bar(
             |ui| {
                 ui.set_clip_rect(ui.max_rect().intersect(ui.clip_rect()));
                 let mut kit_button = |ui: &mut egui::Ui| {
-                    if plain_pill_button(ui, "Browse for more kits", cols.kit_button).clicked() {
+                    if plain_pill_button(ui, "Browse", cols.kit_button)
+                        .on_hover_text("Browse for more kits: an .sfz or .idf imports its kit")
+                        .clicked()
+                    {
                         kit_dialog.toggle(ui);
                     }
                 };
@@ -459,7 +470,7 @@ fn top_bar(
         if at > 0.0 {
             ui.add_space(at);
         }
-        if button_pill(ui, "Clear all", false, cols.top_pill)
+        if button_pill(ui, "Clear", false, cols.top_pill)
             .on_hover_text("Empty every row of this slot")
             .clicked()
         {
@@ -886,7 +897,7 @@ fn mode_dropdown(
     let current = super::drumkit_ui::pad_mode(handle, pad);
     let mut env_picked = false;
     let combo = egui::ComboBox::from_id_salt(("groovebox_mode", salt, pad))
-        .width(width - ui.spacing().item_spacing.x)
+        .width(width)
         .selected_text(MODE_NAMES[current])
         .show_ui(ui, |ui| {
             for (value, (&label, hover)) in MODE_NAMES.iter().zip(MODE_HELP).enumerate() {

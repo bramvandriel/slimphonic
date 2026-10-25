@@ -390,3 +390,23 @@ fn the_mode_dropdown_sets_the_pads_mode() {
     let handle = w.app.tracks[w.idx].slot.handle().unwrap().clone();
     assert_eq!(crate::ui::drumkit_ui::pad_mode(&handle, 0), 1, "Gate");
 }
+
+#[test]
+fn every_mode_dropdown_is_one_width_whatever_it_shows() {
+    let mut w = Window::new();
+    let id = w.app.tracks[w.idx].id;
+    w.app.add_groovebox_row(id);
+    w.app.add_groovebox_row(id);
+    let handle = w.app.tracks[w.idx].slot.handle().unwrap().clone();
+    // Run, Gate, Env on the three rows.
+    crate::parameters::apply_user_edit(&handle.controls[MODE_BASE_ID + 1], 1.0);
+    crate::parameters::apply_user_edit(&handle.controls[MODE_BASE_ID + 2], 2.0);
+    w.plain(Vec::new());
+    let widths: Vec<f32> = (0..3)
+        .map(|i| w.rect(&format!("mode{i}")).width())
+        .collect();
+    assert!(
+        widths.iter().all(|x| (x - widths[0]).abs() < 0.5),
+        "{widths:?}"
+    );
+}

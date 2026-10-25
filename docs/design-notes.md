@@ -1597,8 +1597,8 @@ Added the same evening: a `manual-link` entry
   nothing rings past the end). Steps carry velocity, pitch (a Tuning expression)
   and pan (a Pan expression), which the Drum Kit plays per hit (U2b) and `.mid` files
   carry as MPE (U2c, its own entry). The panel (`ui/groovebox_ui.rs`): the kit preset bar,
-  Length, Clear all, the slots and Bake MIDI on top; one Schrittmacher-high row per pad
-  (pad two cells wide, Vol/Pan/Tun/Chk, the Mode dropdown whose Env opens the envelope
+  Length, Clear, the slots and Bake MIDI on top; one Schrittmacher-high row per pad
+  (pad two cells wide, Vol/Pan/Tune/Choke, the Mode dropdown whose Env opens the envelope
   dialog, Len/Off/Vel, the steps, the row menu); a Plus row that also takes a dropped
   sample onto the next pad; the window refits per rows and Length. Bram's calls: D1a (the
   pattern sounds only during Groovebox Play, never in the song), D3a (Space in the window
