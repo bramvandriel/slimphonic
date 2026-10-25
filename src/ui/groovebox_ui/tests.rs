@@ -54,6 +54,7 @@ impl Window {
                     meter: TimeSignature::COMMON,
                     tempo_bpm: 120.0,
                     transport_playing: playing,
+                    play: None,
                     app_drag: None,
                     preset_host: None,
                 };

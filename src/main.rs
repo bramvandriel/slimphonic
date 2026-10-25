@@ -15,6 +15,7 @@ mod app_eraser;
 mod app_export;
 mod app_follow;
 mod app_groovebox;
+mod app_groovebox_play;
 mod app_grouping;
 mod app_inputs;
 mod app_keys;
@@ -1185,6 +1186,8 @@ struct SlimphonicApp {
     /// The clip whose Stop just put its editor playhead at the start of
     /// the play; a second Stop takes it to the range start.
     clip_play_parked: Option<u64>,
+    /// A Groovebox window's pattern playing in a loop (`app_groovebox_play.rs`).
+    groovebox_play: Option<app_groovebox_play::GrooveboxPlay>,
     /// Per open piano roll (by clip id), the key-column key the mouse
     /// holds and the track that got its note-on, so the note-off reaches
     /// the same instrument (see `app_clip_preview::step_held_piano_key`).
@@ -1565,6 +1568,7 @@ impl SlimphonicApp {
             clip_preview: None,
             clip_play: None,
             clip_play_parked: None,
+            groovebox_play: None,
             piano_keys_held: std::collections::HashMap::new(),
             any_gui_destroyed_at: None,
             midi_library: Vec::new(),
@@ -1940,6 +1944,7 @@ impl eframe::App for SlimphonicApp {
             .begin_frame(ui::window_placement::RootFrame::read(ctx));
         self.step_clip_preview(ctx);
         self.step_clip_play(ctx);
+        self.step_groovebox_play();
         self.preview_decoder.set_context(ctx);
         self.poll_preview_decodes();
         self.waveform_overview_worker.set_context(ctx);

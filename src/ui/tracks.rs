@@ -2938,6 +2938,10 @@ impl SlimphonicApp {
                             row_visuals: &row_visuals,
                             effective_snap,
                             loop_range: self.song_loop.active().map(|r| (r.start(), r.end())),
+                            groovebox_play: self
+                                .groovebox_play
+                                .as_ref()
+                                .map(|p| (p.track_id, p.anchor)),
                             grid_division: self.grid_division,
                             meter,
                             total_bars,

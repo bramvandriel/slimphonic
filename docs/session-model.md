@@ -19,6 +19,7 @@ Paths are relative to `src/`.
 | `app_clips.rs` | Placement operations shared by every clip kind, generic over `PlacedClip`: move, remove, finish a Ctrl+drag duplicate; the clip multi-selection, the set edits and the clip clipboard. |
 | `app_eraser.rs` | The right-drag eraser (`controls::current().eraser`): the sweep's stroke per frame, the hits the panes report folded into one undo step, the Status bar count on release. |
 | `app_export.rs` | Export, session side: what blocks it, plugins into and out of offline mode around a render, starting and polling the render and the output pipeline (`export_pipeline.rs`). |
+| `app_groovebox_play.rs` | Groovebox Play: Space in a Groovebox window loops the song over one pattern from the bar under the playhead, the pattern sounding there as temporary MIDI beside the track's clips; a slot picked while playing waits for the wrap. |
 | `app_groovebox.rs` | The Slim Groovebox pattern on its track: kept in step with the instrument, edits as undo steps, rows added and removed (the last one empties its pad, undone with the plugin state), rows grown to filled pads each frame. |
 | `app_grouping.rs` | Group Tracks on the session model: group, ungroup, dissolve, hierarchy-aware drop, Add Automation. |
 | `app_grouping/link_tests.rs` | Test-only: Linked Automation Tracks through the real app (Add Automation, restricted targets, drops, deletes). |
@@ -175,7 +176,17 @@ S.MainRsRefactor.md`, a pure file move with no behavior change):
   `apply_groovebox_edit` folds a drag into one undo step; removing the last row also empties its
   pad, the plugin state stashed on that checkpoint (a kept instrument loads a stashed state back
   on undo, `restore_snapshot`); once a frame the rows grow to the highest pad with a sample or
-  name (`grow_groovebox_rows_to_filled_pads`).
+  name (`grow_groovebox_rows_to_filled_pads`). The window's Ctrl+Z takes the newest of its knob
+  and step edits (`UndoLanes`).
+- `app_groovebox_play.rs` — Groovebox Play (`GrooveboxPlay`, D1a/D3a/O1a): plain Space in the
+  window (`toggle_groovebox_play`) anchors at the bar under the playhead and loops the engine over
+  one pattern (`groovebox_play_span`, ahead of clip play in `push_song_loop`); while it runs,
+  `publish_midi_notes` adds one rendered pass of the sounding slot at the anchor to the track's
+  MIDI destination (`groovebox_play_notes`), so the pattern is heard only then and never becomes a
+  clip. A slot picked while playing takes over when the engine wraps (`step_groovebox_play`, which
+  also ends the play with its window, track or transport); `stop_clip_play` ends it too, so every
+  Stop path does. While the window is shown the lane draws the pattern's span as an outline
+  (`draw_groovebox_ghost`).
 - `app_grouping.rs` — Group Tracks: grouping the selection (Ctrl/
   Cmd+G), ungrouping and dissolving (Ctrl/Cmd+Shift+G, the track
   menu), the track drop (`drop_tracks`, which also links a free

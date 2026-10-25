@@ -78,6 +78,9 @@ pub(crate) struct GrooveboxCtx<'a> {
     pub(crate) tempo_bpm: f32,
     /// The song is playing: a step click then sounds nothing, the song does.
     pub(crate) transport_playing: bool,
+    /// A running Groovebox Play: where it is in the pattern (beats from step 1) and the
+    /// slot sounding.
+    pub(crate) play: Option<(f32, usize)>,
     pub(crate) app_drag: Option<AppDrag<'a>>,
     pub(crate) preset_host: Option<&'a dyn super::preset_ui::PresetHost>,
 }
@@ -236,6 +239,16 @@ impl Columns {
     fn width(&self) -> f32 {
         self.steps_left() + self.steps_block + GAP + self.tool
     }
+}
+
+/// Which rows' pads are in Run (play the sample to the end), for `Groovebox::render`.
+pub(crate) fn run_rows(handle: &InstrumentHandle) -> [bool; MAX_ROWS] {
+    std::array::from_fn(|pad| {
+        handle
+            .controls
+            .get(MODE_BASE_ID + pad)
+            .is_some_and(|mode| mode.value.get().round() == 0.0)
+    })
 }
 
 /// Steps sit in groups of a beat: four sixteenths, or six in a meter of dotted quarters
@@ -440,7 +453,15 @@ fn top_bar(
         ui.scope(|ui| {
             ui.spacing_mut().item_spacing.x = PILL_SPACING;
             for (slot, name) in SLOT_NAMES.into_iter().enumerate() {
-                let selected = ed.working.selected == slot;
+                // A slot picked while another plays blinks until it takes over.
+                let waiting = ctx.play.is_some_and(|(_, playing)| playing != slot)
+                    && ed.working.selected == slot;
+                let blink = (ui.input(|i| i.time) * 3.0).floor() as i64 % 2 == 0;
+                if waiting {
+                    ui.ctx()
+                        .request_repaint_after(std::time::Duration::from_millis(150));
+                }
+                let selected = ed.working.selected == slot && (!waiting || blink);
                 let hover = if ed.working.slots[slot].is_empty() {
                     format!("Slot {}: empty", name)
                 } else {
@@ -721,7 +742,7 @@ fn draw_row(
             cols.group,
             current.velocity,
             false,
-            None,
+            playing_step(ctx, &current, ed.working.selected, length),
             row.style,
         );
         if response.changed {
@@ -765,6 +786,22 @@ fn draw_row(
     test_geometry::note(ui.ctx(), format!("row{i}"), drawn.response.rect);
     let _ = drawn;
     action
+}
+
+/// The step row `row` is on in a running Groovebox Play of the slot shown: each row plays
+/// its own steps from step 1 and repeats them while they fit.
+fn playing_step(
+    ctx: &GrooveboxCtx<'_>,
+    row: &GrooveRow,
+    shown_slot: usize,
+    length: usize,
+) -> Option<usize> {
+    let (position, _) = ctx.play.filter(|&(_, slot)| slot == shown_slot)?;
+    let step_beats = crate::midi_generator::ticks_to_beats(row.rate.ticks(ctx.meter));
+    if step_beats <= 0.0 || length == 0 {
+        return None;
+    }
+    Some((position / step_beats).floor() as usize % length)
 }
 
 fn apply_row_tool(
@@ -928,6 +965,7 @@ pub(crate) fn measure_panel_size(groovebox: &Groovebox, meter: TimeSignature) ->
                     meter,
                     tempo_bpm: 120.0,
                     transport_playing: false,
+                    play: None,
                     app_drag: None,
                     preset_host: None,
                 };

@@ -2067,6 +2067,8 @@ pub(crate) fn seed_control_tapers(
 pub(crate) struct GrooveboxPanelIo<'a> {
     pattern: Option<&'a crate::midi_generator::groovebox::Groovebox>,
     transport_playing: bool,
+    /// A running Groovebox Play of this track: where it is in the pattern, and its slot.
+    play: Option<(f32, usize)>,
     out: &'a mut Option<super::groovebox_ui::GrooveboxOutput>,
 }
 
@@ -2133,6 +2135,7 @@ fn draw_instrument_panel(
                 meter,
                 tempo_bpm,
                 transport_playing: groovebox.transport_playing,
+                play: groovebox.play,
                 app_drag: drumkit_drag,
                 preset_host: Some(preset_host),
             };
@@ -4496,6 +4499,7 @@ impl SlimphonicApp {
         let mut sleep_picks = Vec::new();
         let mut groovebox_outputs = Vec::new();
         let mut groovebox_steps = Vec::new();
+        let mut groovebox_space = None;
         let claim_devices = claim_devices(self.midi.devices());
         let frame = InstrumentWindowFrame {
             sample_rate: self.audio.as_ref().map(|a| a.sample_rate).unwrap_or(48_000),
@@ -4517,6 +4521,10 @@ impl SlimphonicApp {
             prefs: &self.web_catalog.prefs,
             keyboard: self.midi.keyboard(),
             transport_playing: self.playing,
+            groovebox_play: self.groovebox_play.as_ref().and_then(|p| {
+                let (position, slot) = self.groovebox_play_state(p.track_id)?;
+                Some((p.track_id, position, slot))
+            }),
         };
         let window_placements = &mut self.window_placements;
         for (track_index, track) in self.tracks.iter_mut().enumerate() {
@@ -4548,6 +4556,9 @@ impl SlimphonicApp {
             if let Some(step) = outcome.groovebox_step {
                 groovebox_steps.push((track.id, step));
             }
+            if outcome.groovebox_space {
+                groovebox_space = Some(track.id);
+            }
             if let Some(on) = outcome.head_actions.may_sleep {
                 let key = track.slot.handle().and_then(|h| h.source.key());
                 sleep_picks.push((key, on, track.track.instrument_readouts()));
@@ -4558,6 +4569,9 @@ impl SlimphonicApp {
         }
         for id in reload_tracks {
             self.reload_instrument(id);
+        }
+        if let Some(id) = groovebox_space {
+            self.toggle_groovebox_play(id);
         }
         for (id, step) in groovebox_steps {
             self.step_groovebox_pattern(id, step);
@@ -4630,6 +4644,8 @@ struct InstrumentWindowFrame<'a> {
     keyboard: &'a crate::midi::KeyboardNotes,
     /// The song is playing (a Groovebox step click then sounds nothing).
     transport_playing: bool,
+    /// The running Groovebox Play: its track, where it is in the pattern, its slot.
+    groovebox_play: Option<(u64, f32, usize)>,
 }
 
 /// What one instrument editor window decided this frame, applied after
@@ -4656,6 +4672,8 @@ struct WindowOutcome {
     keys: crate::computer_keyboard::KeyboardFeed,
     /// The Groovebox panel's edits and row commands.
     groovebox: Option<super::groovebox_ui::GrooveboxOutput>,
+    /// Space in a Groovebox window: Groovebox Play.
+    groovebox_space: bool,
     /// The Groovebox window's undo or redo of a pattern edit (app undo).
     groovebox_step: Option<crate::edit_history::UndoStep>,
 }
@@ -4689,6 +4707,7 @@ fn draw_instrument_window(
         sample_library,
         sample_rate,
         transport_playing,
+        groovebox_play,
     } = frame;
     let mut outcome = WindowOutcome::default();
     // `with_native_gui_mut`: a blocking lock is fine, the audio
@@ -4834,6 +4853,7 @@ fn draw_instrument_window(
     // A Groovebox window's Ctrl+Z undoes its newest edit, a knob (this history) or a
     // step (app undo, applied after the loop): `UndoLanes` keeps their order.
     let is_groovebox = track.groovebox.is_some();
+    let track_id = track.id;
     let groovebox_lanes = &mut track.groovebox_lanes;
     let mut groovebox_step = None;
     let host_panel_shown =
@@ -5129,6 +5149,9 @@ fn draw_instrument_window(
                                     GrooveboxPanelIo {
                                         pattern: groovebox_pattern,
                                         transport_playing,
+                                        play: groovebox_play
+                                            .filter(|p| p.0 == track_id)
+                                            .map(|p| (p.1, p.2)),
                                         out: &mut groovebox_out,
                                     },
                                 )
@@ -5162,11 +5185,16 @@ fn draw_instrument_window(
         if ctx.input(|i| i.modifiers.ctrl && i.key_pressed(egui::Key::Space)) {
             outcome.space_toggled = true;
         }
-        // Plain Space toggles the main transport, as everywhere.
+        // Plain Space toggles the main transport, as everywhere; in a Groovebox window it
+        // plays the pattern (Groovebox Play).
         if !ctx.wants_keyboard_input()
             && ctx.input(|i| i.key_pressed(egui::Key::Space) && !i.modifiers.ctrl)
         {
-            outcome.space_toggled = true;
+            if is_groovebox {
+                outcome.groovebox_space = true;
+            } else {
+                outcome.space_toggled = true;
+            }
         }
         // Computer-keyboard-as-MIDI wrapper passthrough. An egui wrapper's
         // own key events feed the app's one driver (the `feed` above); the

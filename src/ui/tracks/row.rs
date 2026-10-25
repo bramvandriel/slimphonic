@@ -141,6 +141,8 @@ pub(super) struct RowCtx<'a> {
     pub effective_snap: bool,
     /// The song's loop range `(start, end)`, tinted across the lane.
     pub loop_range: Option<(f32, f32)>,
+    /// A running Groovebox Play: its track and the song beat of its step 1.
+    pub groovebox_play: Option<(u64, f32)>,
     pub grid_division: u32,
     pub meter: TimeSignature,
     pub total_bars: f32,
@@ -2073,6 +2075,19 @@ fn draw_lane_contents(
         &selected_here,
         crate::track_layout::shows_clip_content(lane_rect.height(), &row.layout_config),
     );
+    // A Groovebox whose window is shown has its temporary MIDI where it plays: the bar
+    // under the playhead, or where its Play began.
+    if let Some(groovebox) = track.groovebox.as_ref().filter(|_| track.show_editor) {
+        let anchor = row
+            .groovebox_play
+            .filter(|&(id, _)| id == track.id)
+            .map(|(_, anchor)| anchor)
+            .unwrap_or_else(|| {
+                (row.playhead_beats / row.beats_per_bar).floor() * row.beats_per_bar
+            });
+        let len = crate::app_groovebox_play::pattern_beats(groovebox);
+        draw_groovebox_ghost(ui, row.view, lane_rect, anchor, len, track_color(track));
+    }
     if let Some((_, delta)) = row.set_drag {
         for (kind, id) in &set_members {
             if let Some((start, len)) = row.libs.span(track, *kind, *id) {
@@ -2238,6 +2253,32 @@ impl RowCtx<'_> {
 }
 
 /// The shadow of a clip about to land at `start`, `len` beats long.
+/// The Groovebox's temporary MIDI on its lane: an outline in the track's colour over a
+/// faint fill, so it reads as not a clip.
+fn draw_groovebox_ghost(
+    ui: &egui::Ui,
+    view: TimelineView,
+    lane_rect: egui::Rect,
+    start: f32,
+    len: f32,
+    color: egui::Color32,
+) {
+    let rect = egui::Rect::from_min_max(
+        egui::pos2(view.beat_to_x(lane_rect, start), lane_rect.top() + 2.0),
+        egui::pos2(
+            view.beat_to_x(lane_rect, start + len),
+            lane_rect.bottom() - 1.0,
+        ),
+    );
+    let painter = ui.painter().with_clip_rect(lane_rect);
+    painter.rect_filled(rect, 2.0, color.gamma_multiply(0.15));
+    painter.rect_stroke(
+        rect,
+        2.0,
+        egui::Stroke::new(1.0_f32, color.gamma_multiply(0.8)),
+    );
+}
+
 fn draw_landing_preview(
     ui: &egui::Ui,
     view: TimelineView,

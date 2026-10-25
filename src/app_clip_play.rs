@@ -151,6 +151,8 @@ impl SlimphonicApp {
     /// wrapping, the editor's playhead where Play began. The song
     /// transport is left alone (`stop_all` stops it).
     pub(crate) fn stop_clip_play(&mut self) {
+        // Groovebox Play is clip play's sibling: every path that ends one ends both.
+        self.stop_groovebox_play();
         let Some(mut play) = self.clip_play.take() else {
             return;
         };

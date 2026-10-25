@@ -1,0 +1,287 @@
+//! Groovebox Play (`plans/20261025.SlimGroovebox.md`, section 4.0, D1a/D3a/O1a): Space in
+//! a Groovebox window loops the song over one pattern from the bar under the playhead, and
+//! the pattern sounds there as temporary MIDI, an extra note source beside the track's
+//! placed clips, never a clip in the model. It sounds only while this play runs. The song's
+//! other tracks play that span too, through clip play's loop override (`push_song_loop`).
+//! A slot picked while playing waits for the pattern's end before it sounds.
+
+use crate::midi_generator::groovebox::{Groovebox, MAX_ROWS};
+use crate::midi_generator::ticks_to_beats;
+use crate::SlimphonicApp;
+
+/// A wrap is the playhead going back by more than this, in beats.
+const WRAP_EPS: f32 = 1e-3;
+
+/// One running Groovebox Play (`SlimphonicApp::groovebox_play`).
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct GrooveboxPlay {
+    pub(crate) track_id: u64,
+    /// The song beat of the pattern's step 1: the bar under the playhead at Play.
+    pub(crate) anchor: f32,
+    /// The slot sounding; another one picked waits for the pattern's end.
+    pub(crate) playing_slot: usize,
+    /// The playhead last frame, to see the engine wrap.
+    last_playhead: f32,
+}
+
+impl GrooveboxPlay {
+    /// Where the play is in the pattern, in beats from step 1.
+    pub(crate) fn position(&self, playhead: f32) -> f32 {
+        (playhead - self.anchor).max(0.0)
+    }
+}
+
+/// The pattern's span in beats.
+pub(crate) fn pattern_beats(groovebox: &Groovebox) -> f32 {
+    ticks_to_beats(groovebox.pattern_ticks())
+}
+
+impl SlimphonicApp {
+    /// Space in the Groovebox window of track `track_id`: anything playing stops (the Stop
+    /// button); else the pattern plays in a loop from the bar under the playhead.
+    pub(crate) fn toggle_groovebox_play(&mut self, track_id: u64) {
+        let counting_in = self.audio.as_ref().is_some_and(|a| a.is_counting_in());
+        let busy = self.playing
+            || counting_in
+            || self.clip_preview.is_some()
+            || self.clip_play.is_some()
+            || self.groovebox_play.is_some();
+        if busy {
+            self.stop_all();
+            return;
+        }
+        let Some(groovebox) = self
+            .tracks
+            .iter()
+            .find(|t| t.id == track_id)
+            .and_then(|t| t.groovebox.as_ref())
+        else {
+            return;
+        };
+        let anchor = self.floor_to_bar(self.playhead_beats.max(0.0));
+        self.groovebox_play = Some(GrooveboxPlay {
+            track_id,
+            anchor,
+            playing_slot: groovebox.selected,
+            last_playhead: anchor,
+        });
+        let Some(audio) = &self.audio else {
+            return;
+        };
+        self.push_song_loop(audio);
+        audio.seek(anchor);
+        self.playhead_beats = anchor;
+        self.begin_playing();
+    }
+
+    /// Ends Groovebox Play, if it runs; the transport is left to the caller (`stop_all`).
+    pub(crate) fn stop_groovebox_play(&mut self) {
+        self.groovebox_play = None;
+    }
+
+    /// The song beats the engine loops while Groovebox Play runs.
+    pub(crate) fn groovebox_play_span(&self) -> Option<(f32, f32)> {
+        let play = self.groovebox_play.as_ref()?;
+        let groovebox = self
+            .tracks
+            .iter()
+            .find(|t| t.id == play.track_id)?
+            .groovebox
+            .as_ref()?;
+        Some((play.anchor, play.anchor + pattern_beats(groovebox)))
+    }
+
+    /// Once a frame: the play ends with its window, its track or its Groovebox, or when the
+    /// transport stopped by other means; a pass that wrapped brings in the picked slot.
+    pub(crate) fn step_groovebox_play(&mut self) {
+        let Some(play) = &self.groovebox_play else {
+            return;
+        };
+        let track = self.tracks.iter().find(|t| t.id == play.track_id);
+        let alive = track.is_some_and(|t| t.groovebox.is_some() && t.show_editor);
+        let transport = self
+            .audio
+            .as_ref()
+            .map(|a| (a.is_playing(), a.playhead_beats()));
+        let (playing, playhead) = transport.unwrap_or((self.playing, self.playhead_beats));
+        if !alive {
+            self.stop_all();
+            return;
+        }
+        if !playing {
+            self.stop_groovebox_play();
+            return;
+        }
+        let selected = track.and_then(|t| t.groovebox.as_ref()).map(|g| g.selected);
+        let Some(play) = &mut self.groovebox_play else {
+            return;
+        };
+        if playhead + WRAP_EPS < play.last_playhead {
+            if let Some(selected) = selected {
+                play.playing_slot = selected;
+            }
+        }
+        play.last_playhead = playhead;
+    }
+
+    /// The temporary MIDI of a running Groovebox Play: one pass of the sounding slot at the
+    /// anchor, for `publish_midi_notes`. Empty when nothing plays.
+    pub(crate) fn groovebox_play_notes(&self) -> Option<(u64, Vec<crate::audio::PlacedMidiNote>)> {
+        let play = self.groovebox_play.as_ref()?;
+        let track = self.tracks.iter().find(|t| t.id == play.track_id)?;
+        let mut groovebox = track.groovebox.clone()?;
+        groovebox.selected = play.playing_slot;
+        let run: [bool; MAX_ROWS] = match track.slot.handle() {
+            Some(handle) => crate::ui::groovebox_ui::run_rows(handle),
+            None => [false; MAX_ROWS],
+        };
+        let mut next_id = 0;
+        let rendered = groovebox.render(self.time_sig(), &run, &mut next_id);
+        let notes = rendered
+            .notes
+            .iter()
+            .map(|n| crate::audio::PlacedMidiNote {
+                note: n.note,
+                start_beat: play.anchor + n.start_beat,
+                length_beats: n.length_beats,
+                velocity: n.velocity,
+                release_velocity: n.release_velocity,
+                expressions: crate::midi_clip::ExpressionValues::of(n),
+            })
+            .collect();
+        Some((track.id, notes))
+    }
+
+    /// Where a running Groovebox Play is in track `track_id`'s pattern, and the slot
+    /// sounding, for its window's step markers and slot buttons.
+    pub(crate) fn groovebox_play_state(&self, track_id: u64) -> Option<(f32, usize)> {
+        let play = self
+            .groovebox_play
+            .as_ref()
+            .filter(|p| p.track_id == track_id)?;
+        Some((play.position(self.playhead_beats), play.playing_slot))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::midi_generator::GestureEdge;
+    use std::path::PathBuf;
+
+    fn app_with_groovebox() -> (SlimphonicApp, usize, u64) {
+        let drumkit = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("plugins/slimphonic_drumkit/drumkit.clap");
+        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        let idx = app.add_track_with_clap_plugin(&drumkit, crate::BUNDLED_GROOVEBOX_ID, "Beat");
+        let id = app.tracks[idx].id;
+        app.tracks[idx].show_editor = true;
+        (app, idx, id)
+    }
+
+    fn light(app: &mut SlimphonicApp, idx: usize, slot: usize, step: usize) {
+        let id = app.tracks[idx].id;
+        let mut g = app.tracks[idx].groovebox.clone().unwrap();
+        g.slots[slot].rows[0].steps[step] = 100;
+        app.apply_groovebox_edit(id, g, GestureEdge::Instant);
+    }
+
+    #[test]
+    fn play_anchors_at_the_bar_under_the_playhead_and_its_notes_sound_there() {
+        let (mut app, idx, id) = app_with_groovebox();
+        light(&mut app, idx, 0, 4);
+        app.playhead_beats = 9.5;
+        app.toggle_groovebox_play(id);
+        let play = app.groovebox_play.clone().expect("playing");
+        assert_eq!(play.anchor, 8.0, "bar 3 in 4/4");
+        assert_eq!(app.groovebox_play_span(), Some((8.0, 12.0)));
+        let (track, notes) = app.groovebox_play_notes().unwrap();
+        assert_eq!(track, id);
+        assert_eq!(notes.len(), 1);
+        assert_eq!(
+            notes[0].start_beat, 9.0,
+            "step 5 is beat 1 of the bar later"
+        );
+    }
+
+    #[test]
+    fn nothing_sounds_without_play_and_space_again_stops_it() {
+        let (mut app, idx, id) = app_with_groovebox();
+        light(&mut app, idx, 0, 0);
+        assert!(app.groovebox_play_notes().is_none());
+        app.toggle_groovebox_play(id);
+        assert!(app.groovebox_play.is_some());
+        app.toggle_groovebox_play(id);
+        assert!(app.groovebox_play.is_none(), "Space again is the Stop");
+    }
+
+    #[test]
+    fn closing_the_window_ends_play() {
+        let (mut app, idx, id) = app_with_groovebox();
+        app.toggle_groovebox_play(id);
+        app.playing = true;
+        app.step_groovebox_play();
+        assert!(app.groovebox_play.is_some());
+        app.tracks[idx].show_editor = false;
+        app.step_groovebox_play();
+        assert!(app.groovebox_play.is_none());
+    }
+
+    /// On a running engine: Play loops one pattern from the anchor bar, the song wraps
+    /// there, and Stop hands the Tracks range back.
+    #[test]
+    fn the_engine_loops_the_pattern_span_and_stop_restores_the_song_loop() {
+        let (backend, driver) = crate::audio_backend::fake::FakeBackend::new((48_000, 48_000), 0);
+        let engine = crate::audio::AudioEngine::with_backend(Box::new(backend)).unwrap();
+        let mut app = SlimphonicApp::new(egui::Context::default(), Some(engine), None);
+        let drumkit = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("plugins/slimphonic_drumkit/drumkit.clap");
+        let idx = app.add_track_with_clap_plugin(&drumkit, crate::BUNDLED_GROOVEBOX_ID, "Beat");
+        let id = app.tracks[idx].id;
+        app.tracks[idx].show_editor = true;
+        light(&mut app, idx, 0, 0);
+        app.playhead_beats = 5.0;
+
+        app.toggle_groovebox_play(id);
+        assert!(app.playing);
+        assert_eq!(app.audio.as_ref().unwrap().loop_push(), ((4.0, 8.0), false));
+        // 24000 frames are a beat at 120 BPM: five beats in, the song has wrapped once.
+        for _ in 0..5 {
+            assert!(driver.pump(24_000));
+        }
+        let playhead = app.audio.as_ref().unwrap().playhead_beats();
+        assert!(
+            (4.0..8.0).contains(&playhead),
+            "inside the pattern: {playhead}"
+        );
+        app.step_groovebox_play();
+        assert!(app.groovebox_play.is_some());
+
+        app.stop_all();
+        assert!(app.groovebox_play.is_none());
+        let audio = app.audio.as_ref().unwrap();
+        app.push_song_loop(audio);
+        assert_ne!(audio.loop_push().0, (4.0, 8.0), "the song's own loop again");
+    }
+
+    #[test]
+    fn a_slot_picked_while_playing_waits_for_the_wrap() {
+        let (mut app, idx, id) = app_with_groovebox();
+        light(&mut app, idx, 0, 0);
+        light(&mut app, idx, 1, 8);
+        app.toggle_groovebox_play(id);
+        let mut g = app.tracks[idx].groovebox.clone().unwrap();
+        g.selected = 1;
+        app.apply_groovebox_edit(id, g, GestureEdge::Instant);
+        // No engine in a test: the app's own transport stands in for it.
+        app.playing = true;
+        app.playhead_beats = 3.0;
+        app.step_groovebox_play();
+        let first = app.groovebox_play_notes().unwrap().1;
+        assert_eq!(first[0].start_beat, 0.0, "slot A plays out its pass");
+        app.playhead_beats = 0.1;
+        app.step_groovebox_play();
+        let second = app.groovebox_play_notes().unwrap().1;
+        assert_eq!(second[0].start_beat, 2.0, "slot B from the next pass");
+    }
+}

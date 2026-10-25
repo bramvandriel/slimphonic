@@ -180,10 +180,11 @@ impl SlimphonicApp {
     pub(crate) fn push_song_loop(&self, audio: &audio::AudioEngine) {
         let song_end = self.loop_length_beats();
         audio.set_song_end_beats(song_end);
-        // Clip play loops its own span instead of the Tracks range.
+        // Clip play and Groovebox Play loop their own span instead of the Tracks range.
         let clip_play = self.clip_play.as_ref();
-        let (start, end) = clip_play
-            .and_then(|p| p.engine_span())
+        let (start, end) = self
+            .groovebox_play_span()
+            .or_else(|| clip_play.and_then(|p| p.engine_span()))
             .unwrap_or_else(|| self.song_loop.engine_range(song_end));
         audio.set_loop_range(start, end);
         audio.set_stop_at_loop_end(clip_play.is_some_and(|p| p.stops_at_end()));

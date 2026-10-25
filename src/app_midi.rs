@@ -324,6 +324,15 @@ impl SlimphonicApp {
                     .extend(notes.iter().cloned());
             }
         }
+        // A Groovebox Play's temporary MIDI plays beside the track's clips.
+        if let Some((track_id, notes)) = self.groovebox_play_notes() {
+            for id in crate::track_hierarchy::midi_destination(&self.tracks, track_id) {
+                by_destination
+                    .entry(id)
+                    .or_default()
+                    .extend(notes.iter().cloned());
+            }
+        }
         for track in &self.tracks {
             track
                 .track
