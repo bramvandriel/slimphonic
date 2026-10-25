@@ -5,7 +5,7 @@
 //! other tracks play that span too, through clip play's loop override (`push_song_loop`).
 //! A slot picked while playing waits for the pattern's end before it sounds.
 
-use crate::midi_generator::groovebox::{Groovebox, MAX_ROWS};
+use crate::midi_generator::groovebox::Groovebox;
 use crate::midi_generator::ticks_to_beats;
 use crate::SlimphonicApp;
 
@@ -128,15 +128,10 @@ impl SlimphonicApp {
     /// anchor, for `publish_midi_notes`. Empty when nothing plays.
     pub(crate) fn groovebox_play_notes(&self) -> Option<(u64, Vec<crate::audio::PlacedMidiNote>)> {
         let play = self.groovebox_play.as_ref()?;
-        let track = self.tracks.iter().find(|t| t.id == play.track_id)?;
-        let mut groovebox = track.groovebox.clone()?;
-        groovebox.selected = play.playing_slot;
-        let run: [bool; MAX_ROWS] = match track.slot.handle() {
-            Some(handle) => crate::ui::groovebox_ui::run_rows(handle),
-            None => [false; MAX_ROWS],
-        };
-        let mut next_id = 0;
-        let rendered = groovebox.render(self.time_sig(), &run, &mut next_id);
+        let idx = self.tracks.iter().position(|t| t.id == play.track_id)?;
+        self.tracks[idx].groovebox.as_ref()?;
+        let track = &self.tracks[idx];
+        let rendered = self.render_groovebox(idx, play.playing_slot);
         let notes = rendered
             .notes
             .iter()

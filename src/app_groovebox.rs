@@ -135,6 +135,9 @@ impl SlimphonicApp {
         if out.remove_row {
             self.remove_groovebox_row(track_id);
         }
+        if out.bake {
+            self.bake_groovebox(track_id);
+        }
     }
 
     /// Once a frame: no row is ever hidden while its pad holds a sample, so a kit loaded
@@ -160,6 +163,56 @@ impl SlimphonicApp {
                 }
             }
         }
+    }
+
+    /// "Bake MIDI" (O6b): one pass of the selected slot as an unplaced library clip,
+    /// "Groovebox A 1" (the next free number), looping over the pattern, one undo step.
+    /// The pattern stays as it is.
+    pub(crate) fn bake_groovebox(&mut self, track_id: u64) {
+        let Some(idx) = self.groovebox_track(track_id) else {
+            return;
+        };
+        let Some(groovebox) = self.tracks[idx].groovebox.as_ref() else {
+            return;
+        };
+        let slot = groovebox.selected;
+        let notes = self.render_groovebox(idx, slot).notes;
+        let pattern_beats = crate::app_groovebox_play::pattern_beats(groovebox);
+        let letter = crate::midi_generator::groovebox::SLOT_NAMES[slot];
+        let name = (1..)
+            .map(|n| format!("Groovebox {letter} {n}"))
+            .find(|name| !self.midi_library.iter().any(|c| &c.name == name))
+            .unwrap_or_default();
+        self.as_one_undo_step(|app| {
+            let id = app.push_library_midi_clip(name.clone(), notes, Vec::new());
+            if let Some(clip) = app.midi_library.iter_mut().find(|c| c.id == id) {
+                clip.set_loop_markers(0.0, pattern_beats);
+            }
+        });
+        self.status_message = Some(format!(
+            "Baked {name}: drag it from the Browser's Clips tab onto a track."
+        ));
+    }
+
+    /// One pass of slot `slot` of track `idx`'s pattern, the pads in Run read off its kit.
+    pub(crate) fn render_groovebox(
+        &self,
+        idx: usize,
+        slot: usize,
+    ) -> crate::midi_generator::Rendered {
+        use crate::midi_generator::groovebox::MAX_ROWS;
+        let track = &self.tracks[idx];
+        let mut groovebox = track
+            .groovebox
+            .clone()
+            .unwrap_or_else(|| Groovebox::new(self.time_sig()));
+        groovebox.selected = slot;
+        let run: [bool; MAX_ROWS] = match track.slot.handle() {
+            Some(handle) => crate::ui::groovebox_ui::run_rows(handle),
+            None => [false; MAX_ROWS],
+        };
+        let mut next_id = 0;
+        groovebox.render(self.time_sig(), &run, &mut next_id)
     }
 
     /// Adds a row (the next pad) at the bottom, one undo step; nothing at 16 rows.
@@ -444,5 +497,58 @@ mod tests {
             .status_message
             .as_deref()
             .is_some_and(|m| m.contains("outside the Groovebox")));
+    }
+
+    #[test]
+    fn bake_makes_an_unplaced_looping_clip_per_slot_and_keeps_the_pattern() {
+        let (mut app, idx) = app_with(crate::BUNDLED_GROOVEBOX_ID);
+        let id = app.tracks[idx].id;
+        let mut g = app.tracks[idx].groovebox.clone().unwrap();
+        g.length = 12;
+        g.slots[0].rows[0].steps[0] = 100;
+        g.slots[0].rows[0].steps[4] = 90;
+        g.slots[1].rows[0].steps[8] = 80;
+        app.apply_groovebox_edit(id, g.clone(), GestureEdge::Instant);
+        let clips_before = app.midi_library.len();
+
+        app.bake_groovebox(id);
+        let clip = app.midi_library.last().unwrap();
+        assert_eq!(clip.name, "Groovebox A 1");
+        let starts: Vec<(u8, f32, u8)> = clip
+            .notes
+            .iter()
+            .map(|n| (n.note, n.start_beat, n.velocity))
+            .collect();
+        assert_eq!(starts, vec![(36, 0.0, 100), (36, 1.0, 90)]);
+        assert_eq!(
+            (clip.loop_start, clip.loop_end),
+            (0.0, 3.0),
+            "12 sixteenths"
+        );
+        assert!(
+            app.tracks.iter().all(|t| t.midi_instances.is_empty()),
+            "unplaced"
+        );
+        assert_eq!(
+            app.tracks[idx].groovebox.as_ref(),
+            Some(&g),
+            "the sketch stays"
+        );
+
+        app.bake_groovebox(id);
+        assert_eq!(app.midi_library.last().unwrap().name, "Groovebox A 2");
+        g.selected = 1;
+        app.apply_groovebox_edit(id, g, GestureEdge::Instant);
+        app.bake_groovebox(id);
+        let b = app.midi_library.last().unwrap();
+        assert_eq!(b.name, "Groovebox B 1");
+        assert_eq!(b.notes[0].start_beat, 2.0);
+
+        app.undo();
+        assert_eq!(
+            app.midi_library.len(),
+            clips_before + 2,
+            "one undo step per bake"
+        );
     }
 }

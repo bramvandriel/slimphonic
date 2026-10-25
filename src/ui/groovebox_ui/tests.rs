@@ -213,6 +213,18 @@ fn plus_adds_a_row_and_undo_takes_it_away() {
 }
 
 #[test]
+fn bake_midi_adds_the_slot_as_a_library_clip() {
+    let mut w = Window::new();
+    let at = w.step(0, 0);
+    w.click(at);
+    let before = w.app.midi_library.len();
+    let bake = w.rect("bake").center();
+    w.click(bake);
+    assert_eq!(w.app.midi_library.len(), before + 1);
+    assert_eq!(w.app.midi_library.last().unwrap().name, "Groovebox A 1");
+}
+
+#[test]
 fn a_slot_button_selects_its_slot_and_keeps_the_others() {
     let mut w = Window::new();
     let at = w.step(0, 0);

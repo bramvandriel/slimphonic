@@ -22,8 +22,8 @@ use super::preset_ui::{BAR_CELL, BAR_GAP};
 use super::widgets::{
     button_pill, control_pill_row, db_format, knob_control_ui, pan_knob_control_ui, pill_width_for,
     pill_width_tight, step_cell_left, step_row, step_row_size, step_tools_menu, text_width,
-    widget_state_scope, IntKnob, KnobFormat, KnobSize, PillLook, PillSpec, StepLanes, StepRowStyle,
-    StepTool, WidgetState, PILL_SPACING,
+    IntKnob, KnobFormat, KnobSize, PillLook, PillSpec, StepLanes, StepRowStyle, StepTool,
+    PILL_SPACING,
 };
 use crate::midi_clip::NoteExpressionKind;
 use crate::midi_generator::groovebox::{
@@ -66,6 +66,8 @@ pub(crate) struct GrooveboxOutput {
     pub(crate) edit: Option<(Groovebox, GestureEdge)>,
     pub(crate) add_row: bool,
     pub(crate) remove_row: bool,
+    /// "Bake MIDI": the selected slot becomes a library clip.
+    pub(crate) bake: bool,
     /// The app's own sample drag ended over this window (`drumkit_ui::draw_panel`).
     pub(crate) drag_resolved: bool,
     /// The panel's whole size, for the window to fit.
@@ -89,6 +91,8 @@ pub(crate) struct GrooveboxCtx<'a> {
 struct Editor {
     working: Groovebox,
     gesture: Option<GestureEdge>,
+    /// "Bake MIDI" was clicked.
+    bake: bool,
 }
 
 impl Editor {
@@ -275,6 +279,7 @@ pub(crate) fn draw_panel(
     let mut ed = Editor {
         working: groovebox.clone(),
         gesture: None,
+        bake: false,
     };
     #[cfg(test)]
     test_geometry::clear(ui.ctx());
@@ -367,6 +372,7 @@ pub(crate) fn draw_panel(
         ui.allocate_exact_size(egui::vec2(cols.width(), 0.0), egui::Sense::hover());
     });
     out.size = drawn.response.rect.size();
+    out.bake = ed.bake;
     if let Some(gesture) = ed.gesture {
         out.edit = Some((ed.working, gesture));
     }
@@ -475,12 +481,18 @@ fn top_bar(
                 }
             }
         });
-        // Bake MIDI arrives with its unit (U6).
-        widget_state_scope(ui, WidgetState::Inactive, |ui| {
-            let _bake = button_pill(ui, "Bake MIDI", false, cols.top_pill);
-            #[cfg(test)]
-            test_geometry::note(ui.ctx(), "bake".to_string(), _bake.rect);
-        });
+        let bake = button_pill(ui, "Bake MIDI", false, cols.top_pill);
+        #[cfg(test)]
+        test_geometry::note(ui.ctx(), "bake".to_string(), bake.rect);
+        if bake
+            .on_hover_text(
+                "Keep this slot's pattern as a MIDI clip in the Browser's Clips tab, \
+                 to place on any track; the pattern here stays as it is",
+            )
+            .clicked()
+        {
+            ed.bake = true;
+        }
     });
     #[cfg(test)]
     test_geometry::note(ui.ctx(), "bar".to_string(), bar.response.rect);
