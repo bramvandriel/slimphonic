@@ -49,6 +49,7 @@ and phase as strings, steps as 16-character strings), validated into
 |---|---|
 | `midi_generator.rs` | The generator primitive: `Generator`, kinds, `Phase`, edits; rendering as a pure function of parameters and bar length. |
 | `midi_generator/schrittmacher.rs` | Schrittmacher: 8 rows of up to 16 steps, own rate and length per row. |
+| `midi_generator/groovebox.rs` | The Slim Groovebox's pattern: up to 16 rows (row i = pad note 36 + i), four slots of step settings, the plugin-wide Length (sixteenths, from the meter's list) and row count; `render` gives exactly Length sixteenths of notes, cut at the end, Run rows half a step, a note clipped at its row's next hit, pitch and pan as Tuning and Pan expressions. |
 | `midi_generator/steps.rs` | The row operations every step sequencer shares (fill, nudge, invert, randomize, clear) over a row of any length, carrying a step's pitch and pan; an off step is always neutral. |
 | `ui/generator_ui.rs` | The generator clip's editor window: dispatch by kind and what every kind's panel shares. Also in `src/ui/CLAUDE.md`. |
 | `ui/schrittmacher_ui.rs` | The Schrittmacher editor panel: preset bar, global controls, eight rows. Also in `src/ui/CLAUDE.md`. |

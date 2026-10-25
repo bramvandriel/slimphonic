@@ -3,6 +3,7 @@
 //! parameters and the bar length; the clip keeps the rendered notes as a cache.
 #![allow(dead_code)]
 
+pub(crate) mod groovebox;
 pub(crate) mod schrittmacher;
 pub(crate) mod steps;
 
