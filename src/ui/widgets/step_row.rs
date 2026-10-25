@@ -1,17 +1,20 @@
 //! A step sequencer row: painter-drawn cells in groups (four, or a beat of the meter), each
-//! holding a velocity (0 = off). The DAW's mouse conventions: a left click cycles a cell off,
-//! default, accent, off; a right click clears it (no menu); a vertical left-drag sets that
-//! one cell's velocity like turning a knob. With pitch and pan lanes (`StepLanes`), Shift
+//! holding a level (0 = off, `steps::NORMAL_LEVEL` a normal hit); a step plays at its level
+//! scaled by the row's velocity (`steps::played_velocity`), and its colour follows the level
+//! alone, so the same colour is a proportionally quieter hit in a quieter row. The DAW's
+//! mouse conventions: a left click cycles a cell off, normal, accent, off; a right click
+//! clears it (no menu); a vertical left-drag sets that one cell's level like turning a knob,
+//! the readouts showing the velocity it plays. With pitch and pan lanes (`StepLanes`), Shift
 //! changes a step's pitch (up/down, a semitone per 6 px) or pan (left/right, 5 % per 4 px),
 //! the axis picked from the first 4 px of motion and then kept; Shift + click resets both.
 //! That Shift is fixed, whatever the control scheme: a step has no fine mode, copy or
 //! selection for the scheme's modifiers to mean. The row senses the drag itself
 //! (`StyleGuideAndTips.md` section 19), so a drag started on a cell never falls through to a
-//! pane behind it. Nothing here knows the Schrittmacher or the Groovebox: the cycle's target
-//! velocities come in as parameters, and the slices may be any length.
+//! pane behind it. Nothing here knows the Schrittmacher or the Groovebox: the row's velocity
+//! comes in as a parameter, and the slices may be any length.
 
 use super::*;
-use crate::midi_generator::steps::{PAN_STEPS, PITCH_RANGE};
+use crate::midi_generator::steps::{NORMAL_LEVEL, PAN_STEPS, PITCH_RANGE};
 use crate::midi_generator::GestureEdge;
 
 const CELL_WIDTH: f32 = 14.0;
@@ -264,7 +267,8 @@ impl CellDrag {
 
 /// Draws the row in `rect` (`step_row_size(steps.len(), group)` big) and handles its
 /// pointer. Cells at or past `length` are hollow, grey and ignore the pointer. A left click
-/// cycles off, `default_velocity`, 127 (the accent). `gate_mode` draws a run of lit cells as
+/// cycles off, the normal level, the accent; the readouts show what a step plays at
+/// `row_velocity`. `gate_mode` draws a run of lit cells as
 /// one bar coloured by its first cell; `playing` outlines the cell the song is on. `lanes`
 /// adds the Shift gesture and draws a step's pitch and pan as a faint cross with a bright
 /// dot where its lines meet.
@@ -276,11 +280,12 @@ pub(crate) fn step_row(
     mut lanes: Option<StepLanes<'_>>,
     length: usize,
     group: usize,
-    default_velocity: u8,
+    row_velocity: u8,
     gate_mode: bool,
     playing: Option<usize>,
     style: &StepRowStyle,
 ) -> StepRowResponse {
+    let played = |level: u8| crate::midi_generator::steps::played_velocity(level, row_velocity);
     let count = steps.len();
     let length = length.clamp(1, count.max(1));
     let id = ui
@@ -364,7 +369,7 @@ pub(crate) fn step_row(
                     if let (Some(axis), Some(l)) = (axis, lanes.as_mut()) {
                         // A Shift drag on an off step lights it first.
                         if steps[cell] == 0 {
-                            steps[cell] = default_velocity.max(1);
+                            steps[cell] = NORMAL_LEVEL;
                             drag.changed(&mut out);
                         }
                         let (lane, start, delta, limit) = match axis {
@@ -393,7 +398,7 @@ pub(crate) fn step_row(
             }
             out.hovered_cell = Some(cell);
             out.drag_readout = match drag.kind {
-                DragKind::Velocity { .. } => Some(format!("Velocity {}", steps[cell])),
+                DragKind::Velocity { .. } => Some(format!("Velocity {}", played(steps[cell]))),
                 DragKind::Shifted {
                     axis: Some(axis), ..
                 } => lanes.as_ref().map(|l| match axis {
@@ -441,7 +446,7 @@ pub(crate) fn step_row(
                 }
             } else {
                 let before = steps[cell];
-                steps[cell] = next_velocity(before, default_velocity);
+                steps[cell] = next_velocity(before, NORMAL_LEVEL);
                 if steps[cell] == 0 {
                     neutralize(&mut lanes, cell);
                 } else if steps[cell] > before {
@@ -472,7 +477,7 @@ pub(crate) fn step_row(
         let (pitch, pan) = lanes
             .as_ref()
             .map_or((0, 0), |l| (lane_at(l.pitch, cell), lane_at(l.pan, cell)));
-        response.on_hover_text(step_readout(steps[cell], pitch, pan));
+        response.on_hover_text(step_readout(played(steps[cell]), pitch, pan));
     }
 
     let lanes = lanes.as_ref().map(|l| (&*l.pitch, &*l.pan));
@@ -483,7 +488,7 @@ pub(crate) fn step_row(
         lanes,
         length,
         group,
-        default_velocity,
+        NORMAL_LEVEL,
         gate_mode,
         playing,
         style,

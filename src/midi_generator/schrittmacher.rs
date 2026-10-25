@@ -16,7 +16,7 @@ pub(crate) const ROWS: usize = 8;
 /// The notes a row can play: C0..=B8.
 pub(crate) const NOTE_RANGE: std::ops::RangeInclusive<u8> = 12..=119;
 /// An accented step's velocity: the loudest there is.
-pub(crate) const ACCENT_VELOCITY: u8 = steps::ACCENT_VELOCITY;
+pub(crate) const ACCENT_LEVEL: u8 = steps::ACCENT_LEVEL;
 /// A row's default velocity in a fresh Init.
 const DEFAULT_VELOCITY: u8 = 100;
 
@@ -92,12 +92,12 @@ pub(crate) struct Row {
     pub rate: Rate,
     /// 1..=16; steps past it are kept but silent.
     pub length: u8,
-    /// The default velocity: what a left click on a step sets. An accent is
-    /// always [`ACCENT_VELOCITY`].
+    /// The row's velocity: a step at the normal level plays at it, every other level in
+    /// proportion (`steps::played_velocity`).
     pub velocity: u8,
     /// -100..=100 percent of one step.
     pub offset_pct: i8,
-    /// Each step's velocity, 0 = off.
+    /// Each step's level, 0 = off (`steps::NORMAL_LEVEL`, `steps::ACCENT_LEVEL`).
     pub steps: [u8; STEPS],
     /// Each step's note offset in semitones from `note`, ±`steps::PITCH_RANGE`: a real
     /// note number in the MIDI, clamped to `NOTE_RANGE`.
@@ -141,7 +141,12 @@ impl Row {
             .filter(|&i| self.steps[i] > 0)
             .map(|i| {
                 let at = (i as i64 * rt as i64 + offset).rem_euclid(cycle as i64) as u32;
-                (at, self.steps[i].min(127), self.note_of(i), self.pan[i])
+                (
+                    at,
+                    steps::played_velocity(self.steps[i], self.velocity),
+                    self.note_of(i),
+                    self.pan[i],
+                )
             })
             .collect();
         landings.sort_unstable();
@@ -226,7 +231,7 @@ impl Schrittmacher {
                 let mut steps = [0; STEPS];
                 if k == 0 {
                     for s in [0, 4, 8, 12] {
-                        steps[s] = DEFAULT_VELOCITY;
+                        steps[s] = steps::NORMAL_LEVEL;
                     }
                 }
                 Row {
@@ -303,11 +308,7 @@ impl Schrittmacher {
 
     pub(crate) fn invert_all(&mut self) {
         for row in &mut self.rows {
-            steps::invert(
-                &mut StepRow::plain(&mut row.steps),
-                usize::from(row.length),
-                row.velocity,
-            );
+            steps::invert(&mut StepRow::plain(&mut row.steps), usize::from(row.length));
         }
     }
 
@@ -316,7 +317,6 @@ impl Schrittmacher {
             steps::randomize(
                 &mut StepRow::plain(&mut row.steps),
                 usize::from(row.length),
-                row.velocity,
                 rng,
             );
         }
@@ -338,7 +338,7 @@ mod tests {
     use super::*;
     const OFF: u8 = 0;
     const NORMAL: u8 = 100;
-    const ACCENT: u8 = ACCENT_VELOCITY;
+    const ACCENT: u8 = ACCENT_LEVEL;
 
     type T = (u8, u32, u32, u8); // note, start tick, length ticks, velocity
 
@@ -584,12 +584,14 @@ mod tests {
     }
 
     #[test]
-    fn changing_the_default_velocity_leaves_the_steps_alone() {
+    fn the_rows_velocity_scales_every_step_in_proportion() {
         let mut r = row(36, Rate::N16, 4, &[0]);
         r.steps[1] = 30;
+        r.steps[2] = ACCENT;
         r.velocity = 60;
-        let (n, _) = tuples(&sw(vec![r], Mode::Pulse), 4);
-        assert_eq!(n.iter().map(|x| x.3).collect::<Vec<_>>(), [100, 30]);
+        let (n, _) = tuples(&sw(vec![r.clone()], Mode::Pulse), 4);
+        assert_eq!(n.iter().map(|x| x.3).collect::<Vec<_>>(), [60, 18, 76]);
+        assert_eq!(r.steps[..3], [100, 30, 127], "the steps themselves stay");
     }
 
     #[test]

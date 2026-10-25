@@ -30,8 +30,9 @@ const GAP: f32 = 6.0;
 /// Steps sit in groups of four: a row's rate is its own, so no meter beat fits them all.
 const STEP_GROUP: usize = 4;
 const TOGGLE_SIZE: egui::Vec2 = egui::vec2(22.0, 20.0);
-const VELOCITY_HELP: &str = "The row's default velocity: what a click sets a step to. \
-Drag a step to give it its own.";
+const VELOCITY_HELP: &str =
+    "The row's velocity: a normal step plays at it, louder and softer steps in \
+proportion, so turning it down makes the whole row quieter. Drag a step to set its own level.";
 const OFFSET_HELP: &str = "Timing offset: shifts every step of the row by a share of one step. \
 A negative offset on step 1 lands at the end of the row's cycle.";
 
@@ -483,21 +484,20 @@ fn draw_row(
 
 fn apply_row_action(ctx: &egui::Context, ed: &mut Editor, i: usize, action: StepTool) {
     let length = usize::from(ed.working.rows[i].length);
-    let default = ed.working.rows[i].velocity;
     match action {
         StepTool::Fill(every) => ed.change_row(i, GestureEdge::Instant, |r| {
-            steps::fill(&mut r.lanes(), length, every, default)
+            steps::fill(&mut r.lanes(), length, every)
         }),
         StepTool::Nudge(dir) => ed.change_row(i, GestureEdge::Instant, |r| {
             steps::nudge(&mut r.lanes(), length, dir)
         }),
         StepTool::Invert => ed.change_row(i, GestureEdge::Instant, |r| {
-            steps::invert(&mut r.lanes(), length, default)
+            steps::invert(&mut r.lanes(), length)
         }),
         StepTool::Randomize => {
             let mut rng = next_rng(ctx, ed.clip_id);
             ed.change_row(i, GestureEdge::Instant, |r| {
-                steps::randomize(&mut r.lanes(), length, default, &mut rng)
+                steps::randomize(&mut r.lanes(), length, &mut rng)
             });
         }
         StepTool::Clear => ed.change_row(i, GestureEdge::Instant, |r| steps::clear(&mut r.lanes())),

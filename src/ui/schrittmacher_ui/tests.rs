@@ -753,7 +753,7 @@ fn the_row_menu_functions_edit_one_row() {
 }
 
 #[test]
-fn fill_lights_every_nth_step_of_one_row_at_its_velocity() {
+fn fill_lights_every_nth_step_of_one_row_at_the_normal_level() {
     let ctx = egui::Context::default();
     let mut init = Schrittmacher::init();
     init.rows[2].length = 10;
@@ -765,7 +765,10 @@ fn fill_lights_every_nth_step_of_one_row_at_its_velocity() {
         (0..10).filter(|&i| steps[i] > 0).collect::<Vec<_>>(),
         [0, 4, 8]
     );
-    assert_eq!(steps[4], 80, "the row's own velocity");
+    assert_eq!(
+        steps[4], NORMAL,
+        "a normal hit, which plays at the row's 80"
+    );
     assert_eq!(
         ed.working.rows[1], init.rows[1],
         "the other rows keep theirs"
@@ -1042,6 +1045,42 @@ fn bake_midi_bakes_the_rendered_notes_in_one_undo_step_and_undo_restores_the_gen
         "undo brings the generator back"
     );
     assert_eq!(w.clip().notes, notes_before);
+}
+
+#[test]
+fn bake_midi_stores_each_note_at_its_level_scaled_by_the_rows_velocity() {
+    let mut w = Window::new();
+    let mut s = w.generator();
+    for row in &mut s.rows {
+        row.steps = [OFF; 16];
+    }
+    let row = &mut s.rows[7];
+    row.velocity = 60;
+    row.steps[0] = NORMAL;
+    row.steps[4] = ACCENT;
+    row.steps[8] = 50;
+    let clip_id = w.clip_id;
+    w.app.set_generator(clip_id, Generator::Schrittmacher(s));
+    w.plain(Vec::new());
+    let bake = w.rect("bake").center();
+    w.plain(vec![egui::Event::PointerMoved(bake)]);
+    w.plain(vec![button(true, bake)]);
+    w.plain(vec![button(false, bake)]);
+
+    let clip = w.clip();
+    assert!(clip.generator.is_none(), "baked");
+    let mut played: Vec<(f32, u8)> = clip
+        .notes
+        .iter()
+        .map(|n| (n.start_beat, n.velocity))
+        .collect();
+    played.sort_by(|a, b| a.0.total_cmp(&b.0));
+    played.dedup();
+    assert_eq!(
+        played[..3],
+        [(0.0, 60), (1.0, 76), (2.0, 30)],
+        "normal = the row's 60, accent 1.27 times it, half level half of it"
+    );
 }
 
 #[test]

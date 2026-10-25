@@ -1,6 +1,9 @@
 //! The row operations every step sequencer shares (the Schrittmacher's and the Groovebox's
-//! row menus): a row is a slice of velocities (0 = off), optionally with a pitch and a pan
-//! per step beside it, and an operation touches only the first `length` steps. An off step's
+//! row menus): a row is a slice of levels (0 = off, `NORMAL_LEVEL` the row's own hit,
+//! `ACCENT_LEVEL` an accent), optionally with a pitch and a pan per step beside it, and an
+//! operation touches only the first `length` steps. A step plays at its level scaled by the
+//! row's velocity (`played_velocity`), so turning a row's velocity down makes every step
+//! quieter in proportion while its colour, which follows the level, stays. An off step's
 //! pitch and pan are always neutral, so a step that comes back on starts plain.
 
 use xorshift::XorShift64Star;
@@ -13,8 +16,22 @@ pub(crate) const PITCH_RANGE: i8 = 12;
 /// A step's pan range in steps of 5 % either way (the piano roll's pan snap), so +20 is
 /// fully right.
 pub(crate) const PAN_STEPS: i8 = 20;
-/// The accent velocity, the top of a click's cycle.
-pub(crate) const ACCENT_VELOCITY: u8 = 127;
+/// A step at the row's own velocity: what a click sets.
+pub(crate) const NORMAL_LEVEL: u8 = 100;
+/// An accent, the top of a click's cycle: 1.27 times the row's velocity, capped at 127.
+pub(crate) const ACCENT_LEVEL: u8 = 127;
+
+/// The MIDI velocity a step at `level` plays in a row of velocity `row_velocity`: the row's
+/// velocity at `NORMAL_LEVEL`, every other level in proportion, capped at 127, never below 1
+/// for a lit step; 0 stays off.
+pub(crate) fn played_velocity(level: u8, row_velocity: u8) -> u8 {
+    if level == 0 {
+        return 0;
+    }
+    let scaled = (u32::from(level) * u32::from(row_velocity) + u32::from(NORMAL_LEVEL) / 2)
+        / u32::from(NORMAL_LEVEL);
+    scaled.clamp(1, 127) as u8
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Nudge {
@@ -80,13 +97,14 @@ pub(crate) fn nudge(row: &mut StepRow, length: usize, dir: Nudge) {
     }
 }
 
-/// Every `every`-th step from the first becomes `default`, every other one off (FL's "fill
-/// each n steps": the row is replaced, pitch and pan cleared); steps past `length` are left.
-pub(crate) fn fill(row: &mut StepRow, length: usize, every: u8, default: u8) {
+/// Every `every`-th step from the first becomes a normal hit, every other one off (FL's
+/// "fill each n steps": the row is replaced, pitch and pan cleared); steps past `length` are
+/// left.
+pub(crate) fn fill(row: &mut StepRow, length: usize, every: u8) {
     let used = row.used(length);
     let every = usize::from(every.max(1));
     for (i, s) in row.velocity[..used].iter_mut().enumerate() {
-        *s = if i % every == 0 { default } else { 0 };
+        *s = if i % every == 0 { NORMAL_LEVEL } else { 0 };
     }
     for lane in [row.pitch.as_deref_mut(), row.pan.as_deref_mut()]
         .into_iter()
@@ -97,11 +115,11 @@ pub(crate) fn fill(row: &mut StepRow, length: usize, every: u8, default: u8) {
     }
 }
 
-/// An off step becomes `default`, any note becomes off; steps past `length` are left.
-pub(crate) fn invert(row: &mut StepRow, length: usize, default: u8) {
+/// An off step becomes a normal hit, any note becomes off; steps past `length` are left.
+pub(crate) fn invert(row: &mut StepRow, length: usize) {
     let used = row.used(length);
     for s in &mut row.velocity[..used] {
-        *s = if *s > 0 { 0 } else { default };
+        *s = if *s > 0 { 0 } else { NORMAL_LEVEL };
     }
     row.neutralize_off();
 }
@@ -112,18 +130,18 @@ pub(crate) fn clear(row: &mut StepRow) {
     row.neutralize_off();
 }
 
-/// Bitwig's mix: 1/2 off, 3/8 `default`, 1/8 accent (127); steps past `length` are left. A
-/// step that stays lit keeps its pitch and pan.
-pub(crate) fn randomize(row: &mut StepRow, length: usize, default: u8, rng: &mut XorShift64Star) {
+/// Bitwig's mix: 1/2 off, 3/8 normal, 1/8 accent; steps past `length` are left. A step that
+/// stays lit keeps its pitch and pan.
+pub(crate) fn randomize(row: &mut StepRow, length: usize, rng: &mut XorShift64Star) {
     let used = row.used(length);
     for s in &mut row.velocity[..used] {
         let x = rng.next_f32();
         *s = if x < 0.5 {
             0
         } else if x < 0.875 {
-            default
+            NORMAL_LEVEL
         } else {
-            ACCENT_VELOCITY
+            ACCENT_LEVEL
         };
     }
     row.neutralize_off();
@@ -132,9 +150,28 @@ pub(crate) fn randomize(row: &mut StepRow, length: usize, default: u8, rng: &mut
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_step_plays_its_level_scaled_by_the_rows_velocity() {
+        assert_eq!(played_velocity(0, 100), 0, "off stays off");
+        assert_eq!(played_velocity(NORMAL_LEVEL, 100), 100);
+        assert_eq!(
+            played_velocity(NORMAL_LEVEL, 60),
+            60,
+            "a normal hit is the row's velocity"
+        );
+        assert_eq!(
+            played_velocity(ACCENT_LEVEL, 60),
+            76,
+            "an accent 1.27 times it"
+        );
+        assert_eq!(played_velocity(ACCENT_LEVEL, 127), 127, "capped");
+        assert_eq!(played_velocity(50, 60), 30, "every level in proportion");
+        assert_eq!(played_velocity(1, 1), 1, "a lit step never goes silent");
+    }
     const OFF: u8 = 0;
-    const NORMAL: u8 = 100;
-    const ACCENT: u8 = ACCENT_VELOCITY;
+    const NORMAL: u8 = NORMAL_LEVEL;
+    const ACCENT: u8 = ACCENT_LEVEL;
 
     #[test]
     fn nudge_rotates_within_length_and_wraps_and_carries_pitch_and_pan() {
@@ -170,9 +207,12 @@ mod tests {
             pitch: Some(&mut pitch),
             pan: None,
         };
-        fill(&mut row, 12, 3, 90);
-        assert_eq!(&row.velocity[..7], [90, OFF, OFF, 90, OFF, OFF, 90]);
-        assert_eq!(row.velocity[9], 90);
+        fill(&mut row, 12, 3);
+        assert_eq!(
+            &row.velocity[..7],
+            [NORMAL, OFF, OFF, NORMAL, OFF, OFF, NORMAL]
+        );
+        assert_eq!(row.velocity[9], NORMAL);
         assert_eq!(
             &row.velocity[12..],
             [ACCENT; 4],
@@ -186,7 +226,7 @@ mod tests {
         assert_eq!(row.pitch.as_deref().unwrap()[12], 5);
         for every in FILL_SPACINGS {
             let mut s = [OFF; 16];
-            fill(&mut StepRow::plain(&mut s), 16, every, NORMAL);
+            fill(&mut StepRow::plain(&mut s), 16, every);
             let lit: Vec<usize> = (0..16).filter(|&i| s[i] > 0).collect();
             let expected: Vec<usize> = (0..16).step_by(usize::from(every)).collect();
             assert_eq!(lit, expected, "Fill {every}");
@@ -205,8 +245,8 @@ mod tests {
             pitch: Some(&mut pitch),
             pan: None,
         };
-        invert(&mut row, 3, 90);
-        assert_eq!(&row.velocity[..4], [OFF, OFF, 90, OFF]);
+        invert(&mut row, 3);
+        assert_eq!(&row.velocity[..4], [OFF, OFF, NORMAL, OFF]);
         assert_eq!(row.pitch.as_deref().unwrap()[1], 0);
     }
 
@@ -224,7 +264,6 @@ mod tests {
             randomize(
                 &mut StepRow::plain(&mut s),
                 16,
-                NORMAL,
                 &mut XorShift64Star::new(seed),
             );
             s
@@ -238,7 +277,7 @@ mod tests {
             pitch: Some(&mut pitch),
             pan: None,
         };
-        randomize(&mut row, 16, NORMAL, &mut XorShift64Star::new(3));
+        randomize(&mut row, 16, &mut XorShift64Star::new(3));
         for i in 0..16 {
             let p = row.pitch.as_deref().unwrap()[i];
             assert_eq!(p, if row.velocity[i] > 0 { 2 } else { 0 }, "step {i}");
@@ -248,10 +287,10 @@ mod tests {
     #[test]
     fn a_row_works_at_any_length() {
         let mut s = [OFF; 32];
-        fill(&mut StepRow::plain(&mut s), 32, 4, NORMAL);
+        fill(&mut StepRow::plain(&mut s), 32, 4);
         assert_eq!(s.iter().filter(|&&v| v > 0).count(), 8);
         let mut s = [OFF; 3];
-        fill(&mut StepRow::plain(&mut s), 99, 2, NORMAL);
+        fill(&mut StepRow::plain(&mut s), 99, 2);
         assert_eq!(s, [NORMAL, OFF, NORMAL]);
     }
 
@@ -261,7 +300,7 @@ mod tests {
         let mut count = [0u32; 3];
         for _ in 0..625 {
             let mut s = [OFF; 16];
-            randomize(&mut StepRow::plain(&mut s), 16, NORMAL, &mut rng);
+            randomize(&mut StepRow::plain(&mut s), 16, &mut rng);
             for st in s {
                 let bucket = match st {
                     OFF => 0,
@@ -282,12 +321,7 @@ mod tests {
     #[test]
     fn randomize_leaves_steps_past_length() {
         let mut s = [ACCENT; 16];
-        randomize(
-            &mut StepRow::plain(&mut s),
-            4,
-            NORMAL,
-            &mut XorShift64Star::new(1),
-        );
+        randomize(&mut StepRow::plain(&mut s), 4, &mut XorShift64Star::new(1));
         assert!(s[4..].iter().all(|&x| x == ACCENT));
     }
 }

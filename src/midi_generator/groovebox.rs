@@ -31,9 +31,10 @@ pub(crate) struct GrooveRow {
     /// A share of one step, -100..=100; a negative offset on step 1 lands at the end of the
     /// row's cycle (the Schrittmacher's rule).
     pub(crate) offset_pct: i8,
-    /// What a click sets a step to.
+    /// The row's velocity: a step at the normal level plays at it, every other level in
+    /// proportion (`steps::played_velocity`).
     pub(crate) velocity: u8,
-    /// 0 = off.
+    /// Each step's level, 0 = off (`steps::NORMAL_LEVEL`, `steps::ACCENT_LEVEL`).
     pub(crate) steps: [u8; MAX_STEPS],
     /// Semitones, ±`steps::PITCH_RANGE`.
     pub(crate) pitch: [i8; MAX_STEPS],
@@ -169,7 +170,7 @@ impl Groovebox {
                     note: FIRST_PAD_NOTE + i as u8,
                     start_beat: ticks_to_beats(start),
                     length_beats: ticks_to_beats(len),
-                    velocity: row.steps[k].clamp(1, 127),
+                    velocity: super::steps::played_velocity(row.steps[k], row.velocity),
                     release_velocity: crate::midi_clip::DEFAULT_RELEASE_VELOCITY,
                     expressions: Vec::new(),
                 };

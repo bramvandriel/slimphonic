@@ -1612,7 +1612,12 @@ Added the same evening: a `manual-link` entry
   stopped (C1a), the step gestures are fixed (the one exception to the control scheme),
   "when in doubt, make the pads wider". Measured, not as first drawn: the knobs and pills
   did not fit under the preset bar beside a pad, so the pad stands under Init and Load and
-  the kit button stretches to the timing block's right edge. Not built: chaining slots, a
+  the kit button stretches to the timing block's right edge. A step holds a level, not a
+  velocity (Bram's pick A, proportional, 2026-10-25, the Schrittmacher too): it plays at
+  level × the row's Vel / 100, capped at 127 (`steps::played_velocity`), so a normal step
+  is the row's velocity, an accent 1.27 times it, and turning Vel down makes the whole row
+  quieter while every step keeps its colour; a baked clip holds the played velocities.
+  Not built: chaining slots, a
   per-row mute or solo (removed from the Schrittmacher too), the pattern in the song.
 - **20261025. Per-note tuning and pressure in `.mid` files as MPE** (Groovebox U2c,
   `plans/20261025.SlimGroovebox.md`, 4.0c and 8.1 R5) — Bram's ask: store per-note

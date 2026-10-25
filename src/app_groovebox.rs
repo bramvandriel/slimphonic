@@ -517,6 +517,28 @@ mod tests {
     }
 
     #[test]
+    fn bake_stores_each_note_at_its_level_scaled_by_the_rows_velocity() {
+        use crate::midi_generator::steps::{ACCENT_LEVEL, NORMAL_LEVEL};
+        let (mut app, idx) = app_with(crate::BUNDLED_GROOVEBOX_ID);
+        let id = app.tracks[idx].id;
+        let mut g = app.tracks[idx].groovebox.clone().unwrap();
+        let row = &mut g.slots[0].rows[0];
+        row.velocity = 60;
+        row.steps[0] = NORMAL_LEVEL;
+        row.steps[4] = ACCENT_LEVEL;
+        row.steps[8] = 50;
+        app.apply_groovebox_edit(id, g, GestureEdge::Instant);
+        app.bake_groovebox(id);
+        let clip = app.midi_library.last().unwrap();
+        let played: Vec<(f32, u8)> = clip
+            .notes
+            .iter()
+            .map(|n| (n.start_beat, n.velocity))
+            .collect();
+        assert_eq!(played, [(0.0, 60), (1.0, 76), (2.0, 30)]);
+    }
+
+    #[test]
     fn bake_places_a_looping_clip_per_slot_moves_the_playhead_and_keeps_the_pattern() {
         let (mut app, idx) = app_with(crate::BUNDLED_GROOVEBOX_ID);
         let id = app.tracks[idx].id;

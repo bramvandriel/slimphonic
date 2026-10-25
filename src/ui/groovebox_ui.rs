@@ -56,8 +56,8 @@ const LEN_HELP: &str = "Note length, in steps of the row. A note stops at the ro
 and a pad in Run plays its sample to the end whatever this says.";
 const OFF_HELP: &str = "Timing offset: shifts every step of the row by a share of one step. \
 A negative offset on step 1 lands at the end of the pattern.";
-const VEL_HELP: &str = "The row's default velocity: what a click sets a step to. Drag a step to \
-give it its own.";
+const VEL_HELP: &str = "The row's velocity: a normal step plays at it, louder and softer steps in \
+proportion, so turning it down makes the whole row quieter. Drag a step to set its own level.";
 
 /// What the panel did this frame, applied by the editor window after its loop.
 #[derive(Default)]
@@ -1055,16 +1055,15 @@ fn apply_row_tool(
     tool: StepTool,
     salt: usize,
 ) {
-    let default = ed.working.pattern().rows[i].velocity;
     match tool {
         StepTool::Fill(every) => ed.change_row(i, GestureEdge::Instant, |r| {
-            steps::fill(&mut r.lanes(), length, every, default)
+            steps::fill(&mut r.lanes(), length, every)
         }),
         StepTool::Nudge(dir) => ed.change_row(i, GestureEdge::Instant, |r| {
             steps::nudge(&mut r.lanes(), length, dir)
         }),
         StepTool::Invert => ed.change_row(i, GestureEdge::Instant, |r| {
-            steps::invert(&mut r.lanes(), length, default)
+            steps::invert(&mut r.lanes(), length)
         }),
         StepTool::Randomize => {
             let counter = egui::Id::new(("groovebox_randomize_count", salt));
@@ -1072,7 +1071,7 @@ fn apply_row_tool(
             ctx.data_mut(|d| d.insert_temp(counter, count + 1));
             let mut rng = super::schrittmacher_ui::rng_for(salt as u64 ^ i as u64, count);
             ed.change_row(i, GestureEdge::Instant, |r| {
-                steps::randomize(&mut r.lanes(), length, default, &mut rng)
+                steps::randomize(&mut r.lanes(), length, &mut rng)
             });
         }
         StepTool::Clear => ed.change_row(i, GestureEdge::Instant, |r| steps::clear(&mut r.lanes())),
@@ -1129,7 +1128,7 @@ fn audition(
     step: usize,
     panel: &GrooveboxCtx<'_>,
 ) {
-    let velocity = row.steps[step];
+    let velocity = steps::played_velocity(row.steps[step], row.velocity);
     if velocity == 0 {
         return;
     }
