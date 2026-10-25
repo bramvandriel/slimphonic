@@ -30,6 +30,7 @@ still finds them through this index:
 | 20 | Text, glyphs, scroll ids and drags | `src/ui/CLAUDE.md` |
 | 21 | Editor windows for model objects | `src/ui/CLAUDE.md` |
 | 22 | Dynamics-style panels | `src/ui/CLAUDE.md` |
+| 23 | Bram's taste in editor panels (LFO-macher rounds) | `src/ui/CLAUDE.md` |
 
 A new section takes the next number and goes into the area file it is
 about; add its row here.

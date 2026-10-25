@@ -1176,7 +1176,11 @@ extract, don't reimplement":
    (`measure_panel_size`, `OnceLock`-cached, `+4px` safety margin) —
    not a hand-typed guess — wired into `effects_ui.rs`'s size `if`/
    `else` chain.
-7. Before calling it done: `cargo build --quiet`, `cargo test --quiet`,
+7. Lay it out to Bram's taste from the first draft (section 23): rows edge to
+   edge with the main display, panes in a row one height and none resizing
+   with a mode, matching knobs in matching columns, pills that hug their
+   labels, no control he would rarely touch.
+8. Before calling it done: `cargo build --quiet`, `cargo test --quiet`,
    `cargo clippy --quiet --all-targets`, and a redirected `SLIMPHONIC_SMOKE=1 timeout 30
    cargo run --release --quiet` smoke test, all clean.
 
@@ -1411,6 +1415,69 @@ then advances `head`; the GUI reads `head`, copies the slots, and
 re-reads `head` to drop any slot the audio thread lapped meanwhile
 (`gain_trace`). The value is the plugin's own number, not a second
 detector run on the GUI side that would lag the audio.
+
+## 23. Bram's taste in editor panels: lessons from four LFO-macher rounds
+
+The LFO-macher editor (`lfo_macher_ui.rs`) took four rounds of Bram's corrections
+(2026-10-25). Each rule below is one he asked for; build a new panel to them from the
+first draft. `lfo_macher_ui.rs` has the code for each.
+
+**One grid, edge to edge.** Every row of the panel is exactly as wide as its widest
+element (the main display): a strip of thumbnails stretches its buttons to that width,
+and a row of panes ends on the display's right edge, the last pane taking whatever is
+left (`pane_row`: `row_left + VIEW_SIZE.x - cursor`). Measure it; the first LFO row
+overhung by 94 px and nobody saw it until Bram asked. Win room by tightening pills and
+columns, never by letting a pane spill.
+
+**Panes in a row share one height, and no pane changes height when a mode does.** The
+tallest pane sets the height of all of them (`equal_pane` reports what its content
+needs from the cursor; `pane_row` hands the largest to every pane next frame). Space
+that only some modes use stays reserved: when another shape is picked, the Custom
+curve's canvas is drawn as its bare outline in the grid grey, not hidden. Give spare
+height to the element that can use it, ending on a line another pane already draws (the
+canvas ends level with the Down pill: `level_floor`).
+
+**Line things up across panes.** Matching pairs of knobs in neighbouring panes sit in
+the same column widths (`knob_pair_columns`: Centre and Depth stand exactly as Rate and
+Phase do). A knob under a pill is centred on that pill; a column of option pills stacks
+under its knobs, centred, not beside them. Test the geometry (`test_geometry` rects),
+not the pixels.
+
+**Pills hug their labels.** A choice pill is its widest label plus a few pixels
+(`pill_width_tight`, or label + 4 px a side when a row must fit); equal widths within a
+row, so the rows of a pill grid line up with whatever is drawn under them.
+
+**Fewer controls.** Bram removes what he would rarely touch: no undo/redo buttons in an
+editor window (Ctrl+Z / Ctrl+Y are enough, `undo_redo_key_request`); no button whose
+effect another control already gives (Invert is Phase at 180°); no separate "New seed"
+when the click that picks a random shape can draw one. Hide a dropped knob's call, keep
+its code (`shape_detail_knobs`, `#[allow(dead_code)]` with the reason) in case it comes
+back.
+
+**Time-length knobs are big knobs with their curve on top.** A length that has a shape
+(a fade, an attack) is an L knob with its tension as an S knob nested in its centre
+(`nested_knob_ui`, the AHDSR Attack's look), on a row with its label on the left and
+the knob flush right. Lengths are continuous with fine musical steps (eighths of a bar,
+0 to 8 bars), shown without trailing zeros ("2.375 bars", "1 bar"), the unrounded
+position kept in egui memory (lesson 4).
+
+**Tension feels like an amount of push.** A positive tension makes a fade arrive early
+(swell in fast, hold out late); dragging a curve upward raises it. Bram turned the first
+version around because it read backwards.
+
+**Displays: a quiet grid, the wave in front.** In a curve view the 50 % line is as bright
+as a bar line; a baseline that has moved off its default (the centre off 50 for
+Bipolar, the floor off 0 for Up, the ceiling off 100 for Down) gets a fainter line of its
+own. Every other grid line is the beat grid's grey (`paint_grid_line`), never the
+accent: the accent belongs to what can be grabbed (the fade envelopes), drawn on the
+side of the wave that moves (the bottom for Down). A preset thumbnail shows a few cycles
+of its own rate (`THUMB_BEATS` per preset), not one span for all: a fast LFO over four
+bars is a solid block.
+
+**A "nothing changed" report: check the binary first.** Bram's round-3 screenshot showed
+round 1. Both binaries in the main checkout were older than the merge. Compare
+`ls -l target/{debug,release}/slimphonic` with the commit time before you debug the
+code.
 
 ## Selection visuals
 
