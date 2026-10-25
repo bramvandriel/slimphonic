@@ -989,6 +989,18 @@ impl TrackHandle {
         self.with_native_gui_mut(|gui| gui.save_state()).flatten()
     }
 
+    /// Loads `state` into the live instrument (an undo step that changed its state but kept
+    /// the instance); whether it took. A CLAP state goes to its main-thread half; a VST3
+    /// state only loads when its plugin is built (`PluginSource::instantiate_instrument`).
+    pub fn load_instrument_state(&self, state: &crate::plugin_source::SavedPluginState) -> bool {
+        match state {
+            crate::plugin_source::SavedPluginState::Clap(bytes) => self
+                .with_clap_main_thread(|main| main.load_state(bytes))
+                .unwrap_or(false),
+            crate::plugin_source::SavedPluginState::Vst3(_) => false,
+        }
+    }
+
     /// Runs `f` on the CLAP instrument's main-thread half, if there is one.
     /// Never touches `instrument`.
     pub fn with_clap_main_thread<R>(

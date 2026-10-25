@@ -627,9 +627,21 @@ impl SlimphonicApp {
                     self.report_unloaded_drum_pads(idx, &mut warnings);
                 }
             }
+            let meter = self.time_sig();
             let Some(track) = self.tracks.get_mut(idx) else {
                 continue;
             };
+            if let Some(data) = td.groovebox {
+                if track.groovebox.is_some() {
+                    track.groovebox =
+                        Some(project::groovebox_from_data(data, meter, &mut warnings));
+                } else {
+                    warnings.push(format!(
+                        "track \"{}\": a Groovebox pattern on a track without the Groovebox; dropped",
+                        track.name
+                    ));
+                }
+            }
             track.color_override = color_from_data(td.color, &track.name, &mut warnings);
             let at = idx + 1;
             track.track.set_input_gain(level_from_data(
@@ -1319,6 +1331,7 @@ impl SlimphonicApp {
                 effects: effect_chain_data(&track.track.effects),
                 route_targets: route_targets_data(&track.route_targets),
                 audio_input: audio_input_to_data(track.audio_input.as_ref()),
+                groovebox: track.groovebox.as_ref().map(project::groovebox_to_data),
             });
         }
 

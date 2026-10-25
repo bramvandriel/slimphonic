@@ -1,0 +1,316 @@
+//! The Slim Groovebox's pattern on its track (`plans/20261025.SlimGroovebox.md`): a
+//! `Track::groovebox` exists exactly while the track's instrument is the Groovebox, rides
+//! every undo checkpoint and the project file, and changes through one edit path whose
+//! gestures fold into app undo steps as a generator's do. Removing the last row also
+//! empties its pad, in the same step, with the plugin's state on the checkpoint so undo
+//! brings the sample back.
+
+use crate::midi_generator::groovebox::Groovebox;
+use crate::midi_generator::GestureEdge;
+use crate::{SlimphonicApp, Track};
+
+/// Gives `track` its pattern when its instrument is the Groovebox (keeping one it already
+/// has: an undo or a load sets it first) and drops it otherwise.
+pub(crate) fn sync_groovebox(track: &mut Track, ts: crate::time_signature::TimeSignature) {
+    let is_groovebox = track
+        .slot
+        .handle()
+        .is_some_and(|h| h.plugin_id() == crate::BUNDLED_GROOVEBOX_ID);
+    if is_groovebox {
+        track.groovebox.get_or_insert_with(|| Groovebox::new(ts));
+    } else {
+        track.groovebox = None;
+    }
+}
+
+// The edit and row commands wait for the Groovebox panel (U4) to call them.
+#[cfg_attr(not(test), allow(dead_code))]
+impl SlimphonicApp {
+    /// The index of track `track_id` if it holds a Groovebox pattern.
+    fn groovebox_track(&self, track_id: u64) -> Option<usize> {
+        self.tracks
+            .iter()
+            .position(|t| t.id == track_id && t.groovebox.is_some())
+    }
+
+    /// One frame's edit of a Groovebox's pattern: `Begin` and `Instant` open an undo
+    /// step, `Continue` folds into the one its gesture opened.
+    pub(crate) fn apply_groovebox_edit(
+        &mut self,
+        track_id: u64,
+        groovebox: Groovebox,
+        gesture: GestureEdge,
+    ) {
+        let Some(idx) = self.groovebox_track(track_id) else {
+            return;
+        };
+        if self.tracks[idx].groovebox.as_ref() == Some(&groovebox) {
+            return;
+        }
+        if gesture == GestureEdge::Continue {
+            self.within_last_undo_step(|app| app.tracks[idx].groovebox = Some(groovebox));
+        } else {
+            self.push_app_undo();
+            self.tracks[idx].groovebox = Some(groovebox);
+        }
+    }
+
+    /// Once a frame: no row is ever hidden while its pad holds a sample, so a kit loaded
+    /// by a preset, a kit import or a sample dropped on a pad shows its rows. A pad with a
+    /// sample (or a name of its own) is named in `clap.note-name`, cached on the plugin's
+    /// main-thread half. Only grows: a smaller kit leaves the rows, the last removable.
+    pub(crate) fn grow_groovebox_rows_to_filled_pads(&mut self) {
+        use crate::midi_generator::groovebox::{FIRST_PAD_NOTE, MAX_ROWS};
+        for track in &mut self.tracks {
+            let Some(groovebox) = track.groovebox.as_mut() else {
+                continue;
+            };
+            let highest = track
+                .track
+                .note_names_cached()
+                .iter()
+                .filter_map(|n| usize::try_from(n.key - i16::from(FIRST_PAD_NOTE)).ok())
+                .filter(|&pad| pad < MAX_ROWS)
+                .max();
+            if let Some(pad) = highest {
+                if pad + 1 > groovebox.row_count() {
+                    groovebox.rows = pad as u8 + 1;
+                }
+            }
+        }
+    }
+
+    /// Adds a row (the next pad) at the bottom, one undo step; nothing at 16 rows.
+    pub(crate) fn add_groovebox_row(&mut self, track_id: u64) {
+        let Some(idx) = self.groovebox_track(track_id) else {
+            return;
+        };
+        let mut groovebox = self.tracks[idx]
+            .groovebox
+            .clone()
+            .unwrap_or_else(|| Groovebox::new(self.time_sig()));
+        if groovebox.add_row() {
+            self.apply_groovebox_edit(track_id, groovebox, GestureEdge::Instant);
+        }
+    }
+
+    /// Removes the last row and empties its pad (sample and name), one undo step that
+    /// also brings the pad back; nothing at one row.
+    pub(crate) fn remove_groovebox_row(&mut self, track_id: u64) {
+        let Some(idx) = self.groovebox_track(track_id) else {
+            return;
+        };
+        let Some(mut groovebox) = self.tracks[idx].groovebox.clone() else {
+            return;
+        };
+        let pad = groovebox.row_count() - 1;
+        if !groovebox.remove_last_row() {
+            return;
+        }
+        self.push_app_undo();
+        self.stash_outgoing_instrument_state(idx);
+        self.tracks[idx].groovebox = Some(groovebox);
+        self.tracks[idx]
+            .track
+            .with_clap_main_thread(|main| main.clear_drum_pad(pad as u32));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    fn drumkit() -> PathBuf {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("plugins/slimphonic_drumkit/drumkit.clap")
+    }
+
+    fn app_with(plugin_id: &str) -> (SlimphonicApp, usize) {
+        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        let idx = app.add_track_with_clap_plugin(&drumkit(), plugin_id, "Beat");
+        (app, idx)
+    }
+
+    fn tone_wav(tag: &str) -> PathBuf {
+        let path = std::env::temp_dir().join(format!("groovebox_{tag}_{}.wav", std::process::id()));
+        let tone: Vec<f32> = (0..4800).map(|i| (i as f32 * 0.05).sin() * 0.5).collect();
+        wav_writer::write_wav_f32(&path, 1, 48_000, &tone).unwrap();
+        path
+    }
+
+    #[test]
+    fn only_a_groovebox_track_holds_a_pattern_and_a_swap_drops_it() {
+        let (app, kit) = app_with(crate::BUNDLED_DRUMKIT_ID);
+        assert!(app.tracks[kit].groovebox.is_none());
+        let (mut app, idx) = app_with(crate::BUNDLED_GROOVEBOX_ID);
+        assert_eq!(app.tracks[idx].groovebox.as_ref().map(|g| g.rows), Some(1));
+        app.change_instrument_to_clap_plugin(
+            idx,
+            &drumkit(),
+            crate::BUNDLED_DRUMKIT_ID,
+            "Slim Drum Kit",
+        );
+        assert!(app.tracks[idx].groovebox.is_none());
+        app.undo();
+        assert!(
+            app.tracks[idx].groovebox.is_some(),
+            "undo brings the pattern back"
+        );
+    }
+
+    #[test]
+    fn a_drag_is_one_undo_step_and_a_click_another() {
+        let (mut app, idx) = app_with(crate::BUNDLED_GROOVEBOX_ID);
+        let id = app.tracks[idx].id;
+        let mut g = app.tracks[idx].groovebox.clone().unwrap();
+        for (k, gesture) in [
+            GestureEdge::Begin,
+            GestureEdge::Continue,
+            GestureEdge::Continue,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            g.pattern_mut().rows[0].steps[0] = 40 + k as u8;
+            app.apply_groovebox_edit(id, g.clone(), gesture);
+        }
+        g.pattern_mut().rows[0].steps[4] = 100;
+        app.apply_groovebox_edit(id, g, GestureEdge::Instant);
+        let steps = |app: &SlimphonicApp| {
+            app.tracks[idx].groovebox.as_ref().unwrap().slots[0].rows[0].steps
+        };
+        assert_eq!((steps(&app)[0], steps(&app)[4]), (42, 100));
+        app.undo();
+        assert_eq!(
+            (steps(&app)[0], steps(&app)[4]),
+            (42, 0),
+            "the click undone alone"
+        );
+        app.undo();
+        assert_eq!(steps(&app)[0], 0, "the whole drag in one step");
+    }
+
+    fn project_dir(tag: &str) -> PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("groovebox_project_{tag}_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn a_pattern_survives_save_and_reload() {
+        crate::settings::with_temp_config_home(|| {
+            let (mut app, idx) = app_with(crate::BUNDLED_GROOVEBOX_ID);
+            let id = app.tracks[idx].id;
+            app.add_groovebox_row(id);
+            let mut g = app.tracks[idx].groovebox.clone().unwrap();
+            g.length = 12;
+            g.selected = 2;
+            let row = &mut g.slots[2].rows[1];
+            row.rate = crate::midi_generator::schrittmacher::Rate::N8T;
+            row.note_length = 3;
+            row.offset_pct = -25;
+            row.velocity = 90;
+            row.steps[0] = 127;
+            row.pitch[0] = 5;
+            row.pan[0] = -4;
+            row.steps[31] = 10;
+            app.apply_groovebox_edit(id, g.clone(), GestureEdge::Instant);
+
+            let dir = project_dir("round_trip");
+            app.save_project_as(dir.clone()).expect("save as");
+            let mut reopened = SlimphonicApp::new(egui::Context::default(), None, None);
+            reopened.open_project(dir.clone()).expect("open");
+            let msg = reopened.status_message.clone().unwrap_or_default();
+            assert!(!msg.contains("issues"), "a clean load: {msg:?}");
+            assert_eq!(reopened.tracks[0].groovebox.as_ref(), Some(&g));
+            std::fs::remove_dir_all(&dir).ok();
+        });
+    }
+
+    #[test]
+    fn a_bad_pattern_loads_repaired_with_warnings() {
+        crate::settings::with_temp_config_home(|| {
+            let (mut app, _) = app_with(crate::BUNDLED_GROOVEBOX_ID);
+            let dir = project_dir("bad");
+            app.save_project_as(dir.clone()).expect("save as");
+            let mut file = crate::project::read(&dir).unwrap();
+            let g = file.tracks[0].groovebox.as_mut().unwrap();
+            g.length = 13;
+            g.rows = 40;
+            g.slots[0].rows[0].rate = "1/7".into();
+            g.slots[0].rows[0].steps = vec![1, 2, 3];
+            crate::project::write(&dir, &file).unwrap();
+
+            let mut reopened = SlimphonicApp::new(egui::Context::default(), None, None);
+            reopened.open_project(dir.clone()).expect("open");
+            let msg = reopened.status_message.clone().unwrap_or_default();
+            for needle in [
+                "Length 13",
+                "row count 40 clamped to 16",
+                "unknown step \"1/7\"",
+                "steps must be 32",
+            ] {
+                assert_eq!(msg.matches(needle).count(), 1, "{needle}: {msg:?}");
+            }
+            let g = reopened.tracks[0].groovebox.as_ref().unwrap();
+            assert_eq!((g.length, g.rows), (12, 16));
+            std::fs::remove_dir_all(&dir).ok();
+        });
+    }
+
+    #[test]
+    fn a_sample_on_a_pad_past_the_rows_shows_its_row() {
+        let (mut app, idx) = app_with(crate::BUNDLED_GROOVEBOX_ID);
+        let wav = tone_wav("grow");
+        let loaded = app.tracks[idx]
+            .track
+            .with_clap_main_thread(|main| main.load_drum_pad(5, &wav.display().to_string()));
+        assert_eq!(loaded, Some(true));
+        app.grow_groovebox_rows_to_filled_pads();
+        assert_eq!(app.tracks[idx].groovebox.as_ref().unwrap().rows, 6);
+        app.tracks[idx]
+            .track
+            .with_clap_main_thread(|main| main.clear_drum_pad(5));
+        app.grow_groovebox_rows_to_filled_pads();
+        assert_eq!(
+            app.tracks[idx].groovebox.as_ref().unwrap().rows,
+            6,
+            "never shrinks"
+        );
+        std::fs::remove_file(&wav).ok();
+    }
+
+    #[test]
+    fn removing_the_last_row_empties_its_pad_and_undo_brings_the_sample_back() {
+        let (mut app, idx) = app_with(crate::BUNDLED_GROOVEBOX_ID);
+        let id = app.tracks[idx].id;
+        app.add_groovebox_row(id);
+        let wav = tone_wav("remove_row");
+        let loaded = app.tracks[idx]
+            .track
+            .with_clap_main_thread(|main| main.load_drum_pad(1, &wav.display().to_string()));
+        assert_eq!(loaded, Some(true));
+        let names = |app: &SlimphonicApp| app.tracks[idx].track.note_names_cached();
+        let pad_named =
+            |app: &SlimphonicApp| crate::midi_clip::note_name_override(37, &names(app)).is_some();
+        assert!(pad_named(&app));
+
+        app.remove_groovebox_row(id);
+        assert_eq!(app.tracks[idx].groovebox.as_ref().unwrap().rows, 1);
+        assert!(!pad_named(&app), "the pad is empty");
+        app.undo();
+        assert_eq!(app.tracks[idx].groovebox.as_ref().unwrap().rows, 2);
+        assert!(pad_named(&app), "undo brings the sample back");
+        app.redo();
+        assert!(!pad_named(&app), "redo empties it again");
+        app.remove_groovebox_row(id);
+        assert_eq!(
+            app.tracks[idx].groovebox.as_ref().unwrap().rows,
+            1,
+            "never below one row"
+        );
+        std::fs::remove_file(&wav).ok();
+    }
+}

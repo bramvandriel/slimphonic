@@ -525,6 +525,7 @@ impl SlimphonicApp {
             controls: loaded.controls,
             sample_path: Mutex::new(sample_path),
         });
+        let meter = self.time_sig();
         if let Some(track) = self.tracks.get_mut(idx) {
             if track.reset_editor_for_new_instrument() {
                 self.any_gui_destroyed_at = Some(self.ui_time);
@@ -532,6 +533,7 @@ impl SlimphonicApp {
             track.track.set_instrument(Some(loaded.plugin));
             track.track.instrument_readouts().set_may_sleep(may_sleep);
             track.slot = InstrumentSlot::Plugin(handle);
+            crate::app_groovebox::sync_groovebox(track, meter);
             if force_instrument_kind {
                 track.kind = TrackKind::Instrument;
             }
@@ -1274,6 +1276,7 @@ impl SlimphonicApp {
                 track.show_editor = false;
                 track.track.set_instrument(None);
                 track.slot = InstrumentSlot::Empty;
+                track.groovebox = None;
                 track.kind = TrackKind::Bus;
                 track.name = name;
             }

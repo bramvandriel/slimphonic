@@ -86,6 +86,7 @@ struct TrackSnapshot {
     /// (device id, half) for each MIDI claim.
     midi_claims: Vec<String>,
     instrument: InstrumentSnapshot,
+    groovebox: Option<crate::project::GrooveboxData>,
 }
 
 /// Whether a plugin is loaded and its sample; its identity, params and
@@ -146,12 +147,15 @@ struct TrackSnap {
     automation_instances: Vec<AutomationClipInstance>,
     audio_input: Option<AudioInputBinding>,
     /// The instrument's full plugin state, captured only when that
-    /// instrument is about to be replaced or removed
-    /// (`stash_outgoing_instrument_state`, `restore_snapshot`), never on
-    /// every checkpoint: a synth's state can be large.
+    /// instrument is about to be replaced or removed, or an edit is about to
+    /// change its state in place (`stash_outgoing_instrument_state`,
+    /// `restore_snapshot`), never on every checkpoint: a synth's state can be
+    /// large. A kept instrument loads it back too.
     instrument_state: Option<SavedPluginState>,
     /// Its effect chain, in order.
     effects: Vec<EffectSnap>,
+    /// The Groovebox's pattern (a few KB, cloned every checkpoint).
+    groovebox: Option<crate::midi_generator::groovebox::Groovebox>,
 }
 
 /// One effect slot at a checkpoint: which plugin, and the settings that
@@ -335,6 +339,7 @@ impl SlimphonicApp {
                     audio_input: c.audio_input.clone(),
                     instrument_state: None,
                     effects: snapshot_chain(&c.track.effects),
+                    groovebox: c.groovebox.clone(),
                 })
                 .collect(),
             midi_library: self.midi_library.clone(),
@@ -544,9 +549,10 @@ impl SlimphonicApp {
     }
 
     /// Call right after `push_app_undo` when track `idx`'s instrument is
-    /// about to be replaced or removed: stores its whole plugin state on
-    /// that checkpoint, so undoing brings back the patch, not just the
-    /// parameter values.
+    /// about to be replaced or removed, or to have its state changed by the
+    /// host (the Groovebox emptying a removed row's pad): stores its whole
+    /// plugin state on that checkpoint, so undoing brings back the patch,
+    /// not just the parameter values.
     pub(crate) fn stash_outgoing_instrument_state(&mut self, idx: usize) {
         let Some(track) = self.tracks.get(idx) else {
             return;
@@ -604,6 +610,15 @@ impl SlimphonicApp {
                 Some(mut track) => {
                     if keeps_instrument(&track, &cs.slot, cs.kind) {
                         reload_changed_sample(&track, &cs.slot, cs.kind, sample_rate);
+                        // A checkpoint that carries the state goes back to it, the current
+                        // one kept for the other direction.
+                        if let Some(state) = cs.instrument_state {
+                            stash_outgoing(cs.id, self.capture_instrument_state(&track));
+                            if !track.track.load_instrument_state(&state) {
+                                self.status_message =
+                                    Some(format!("{} refused its earlier state.", cs.name));
+                            }
+                        }
                     } else {
                         stash_outgoing(cs.id, self.capture_instrument_state(&track));
                         // Plugin GUI first, then its companion window
@@ -675,6 +690,7 @@ impl SlimphonicApp {
             track.lost_targets = cs.lost_targets;
             track.automation_instances = cs.automation_instances;
             track.audio_input = cs.audio_input;
+            track.groovebox = cs.groovebox;
             pending_chains.push((idx, cs.effects));
             tracks.push(track);
         }
@@ -928,6 +944,7 @@ impl SlimphonicApp {
                                 .map(|p| p.display().to_string()),
                         },
                     },
+                    groovebox: c.groovebox.as_ref().map(crate::project::groovebox_to_data),
                 })
                 .collect(),
             automation_library: self

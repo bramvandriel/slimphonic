@@ -19,6 +19,7 @@ Paths are relative to `src/`.
 | `app_clips.rs` | Placement operations shared by every clip kind, generic over `PlacedClip`: move, remove, finish a Ctrl+drag duplicate; the clip multi-selection, the set edits and the clip clipboard. |
 | `app_eraser.rs` | The right-drag eraser (`controls::current().eraser`): the sweep's stroke per frame, the hits the panes report folded into one undo step, the Status bar count on release. |
 | `app_export.rs` | Export, session side: what blocks it, plugins into and out of offline mode around a render, starting and polling the render and the output pipeline (`export_pipeline.rs`). |
+| `app_groovebox.rs` | The Slim Groovebox pattern on its track: kept in step with the instrument, edits as undo steps, rows added and removed (the last one empties its pad, undone with the plugin state), rows grown to filled pads each frame. |
 | `app_grouping.rs` | Group Tracks on the session model: group, ungroup, dissolve, hierarchy-aware drop, Add Automation. |
 | `app_grouping/link_tests.rs` | Test-only: Linked Automation Tracks through the real app (Add Automation, restricted targets, drops, deletes). |
 | `app_grouping/tests.rs` | Test-only: Group Track grouping, ungrouping, dissolving, drops, delete dialog, mute/solo, shortcuts. |
@@ -168,6 +169,13 @@ S.MainRsRefactor.md`, a pure file move with no behavior change):
   Reroute / Break / Cancel dialog, `routing_graph::reroute_around`)
   or a Group that holds tracks (Ungroup and reroute tracks / Delete
   group and tracks / Cancel).
+- `app_groovebox.rs` — the Groovebox pattern (`Track::groovebox`, `midi_generator::groovebox`):
+  present exactly while the instrument is the Groovebox (`sync_groovebox`), in every undo
+  checkpoint and the project file (`project::GrooveboxData`, validated into `LoadWarnings`);
+  `apply_groovebox_edit` folds a drag into one undo step; removing the last row also empties its
+  pad, the plugin state stashed on that checkpoint (a kept instrument loads a stashed state back
+  on undo, `restore_snapshot`); once a frame the rows grow to the highest pad with a sample or
+  name (`grow_groovebox_rows_to_filled_pads`).
 - `app_grouping.rs` — Group Tracks: grouping the selection (Ctrl/
   Cmd+G), ungrouping and dissolving (Ctrl/Cmd+Shift+G, the track
   menu), the track drop (`drop_tracks`, which also links a free

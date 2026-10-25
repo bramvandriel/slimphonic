@@ -14,6 +14,7 @@ mod app_clips;
 mod app_eraser;
 mod app_export;
 mod app_follow;
+mod app_groovebox;
 mod app_grouping;
 mod app_inputs;
 mod app_keys;
@@ -865,6 +866,9 @@ struct Track {
     /// This track's bound external input (Recording tracks only) -- see
     /// `AudioInputBinding`.
     audio_input: Option<AudioInputBinding>,
+    /// The Groovebox's pattern, exactly while the instrument is the Groovebox
+    /// (`app_groovebox::sync_groovebox`).
+    groovebox: Option<midi_generator::groovebox::Groovebox>,
 }
 
 impl Track {
@@ -973,6 +977,7 @@ impl Track {
             lost_targets: Vec::new(),
             automation_instances: Vec::new(),
             audio_input: None,
+            groovebox: None,
         }
     }
 
@@ -1954,6 +1959,7 @@ impl eframe::App for SlimphonicApp {
         self.service_plugin_callbacks();
         self.retire_unseen_mini_curves(ctx.cumulative_pass_nr());
         self.poll_plugin_params();
+        self.grow_groovebox_rows_to_filled_pads();
         self.destroy_long_hidden_editors(self.ui_time);
         self.drain_plugin_log();
         self.refresh_inherited_colors();

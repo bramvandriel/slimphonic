@@ -164,6 +164,168 @@ pub struct TrackData {
     /// Only ever `Bound` for a `"recording"`-kind track — see
     /// `AudioInputData`.
     pub audio_input: AudioInputData,
+    /// The Groovebox's pattern, on a track playing the Groovebox only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub groovebox: Option<GrooveboxData>,
+}
+
+/// A Groovebox's pattern (`midi_generator::groovebox::Groovebox`): the plugin-wide Length
+/// and row count, the selected slot, and four slots of the shown rows' step settings.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct GrooveboxData {
+    pub length: u8,
+    pub rows: u8,
+    pub selected: u8,
+    pub slots: Vec<GrooveSlotData>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct GrooveSlotData {
+    pub rows: Vec<GrooveRowData>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct GrooveRowData {
+    /// `Rate::label()`: "1/16", "1/8T", "Bar", ...
+    pub rate: String,
+    pub note_length: u8,
+    /// `i32` so an out-of-range file clamps with a warning.
+    pub offset_pct: i32,
+    pub velocity: u8,
+    /// 32 velocities, 0 = off.
+    pub steps: Vec<u8>,
+    #[serde(default, skip_serializing_if = "all_zero")]
+    pub pitch: Vec<i8>,
+    #[serde(default, skip_serializing_if = "all_zero")]
+    pub pan: Vec<i8>,
+}
+
+pub(crate) fn groovebox_to_data(g: &crate::midi_generator::groovebox::Groovebox) -> GrooveboxData {
+    GrooveboxData {
+        length: g.length,
+        rows: g.rows,
+        selected: g.selected as u8,
+        slots: g
+            .slots
+            .iter()
+            .map(|slot| GrooveSlotData {
+                rows: slot
+                    .rows
+                    .iter()
+                    .take(g.row_count())
+                    .map(|r| GrooveRowData {
+                        rate: r.rate.label().to_string(),
+                        note_length: r.note_length,
+                        offset_pct: i32::from(r.offset_pct),
+                        velocity: r.velocity,
+                        steps: r.steps.to_vec(),
+                        pitch: r.pitch.to_vec(),
+                        pan: r.pan.to_vec(),
+                    })
+                    .collect(),
+            })
+            .collect(),
+    }
+}
+
+/// Validates a file's Groovebox pattern: out-of-range values clamp, unknown names take
+/// the default, a Length the meter doesn't offer moves to its nearest, each with one
+/// warning; a missing slot or row is the default, an extra one dropped with a warning.
+pub(crate) fn groovebox_from_data(
+    d: GrooveboxData,
+    ts: crate::time_signature::TimeSignature,
+    warnings: &mut LoadWarnings,
+) -> crate::midi_generator::groovebox::Groovebox {
+    use crate::midi_generator::groovebox::{self as gb, GrooveRow, Groovebox, MAX_ROWS, SLOTS};
+    let mut g = Groovebox::new(ts);
+    g.rows = clamp_groove(i32::from(d.rows), 1, MAX_ROWS as i32, "row count", warnings) as u8;
+    g.selected =
+        clamp_groove(i32::from(d.selected), 0, SLOTS as i32 - 1, "slot", warnings) as usize;
+    g.length = gb::nearest_length(ts, d.length);
+    if g.length != d.length {
+        warnings.push(format!(
+            "groovebox: Length {} is not offered in {}/{}; using {}",
+            d.length, ts.num, ts.den, g.length
+        ));
+    }
+    if d.slots.len() > SLOTS {
+        warnings.push(format!(
+            "groovebox: {} slots, only {SLOTS} kept",
+            d.slots.len()
+        ));
+    }
+    for (s, slot) in d.slots.into_iter().take(SLOTS).enumerate() {
+        if slot.rows.len() > g.row_count() {
+            warnings.push(format!(
+                "groovebox: slot {} holds {} rows for {}; the rest dropped",
+                gb::SLOT_NAMES[s],
+                slot.rows.len(),
+                g.row_count()
+            ));
+        }
+        for (r, row) in slot.rows.into_iter().take(g.row_count()).enumerate() {
+            let what = format!("slot {} row {}", gb::SLOT_NAMES[s], r + 1);
+            g.slots[s].rows[r] = groove_row_from_data(row, &what, warnings);
+        }
+    }
+    let _ = GrooveRow::default;
+    g
+}
+
+fn groove_row_from_data(
+    d: GrooveRowData,
+    what: &str,
+    warnings: &mut LoadWarnings,
+) -> crate::midi_generator::groovebox::GrooveRow {
+    use crate::midi_generator::groovebox::{GrooveRow, MAX_STEPS};
+    let rate = Rate::ALL
+        .into_iter()
+        .find(|r| r.label() == d.rate)
+        .unwrap_or_else(|| {
+            warnings.push(format!(
+                "groovebox: {what} has unknown step \"{}\", using 1/16",
+                d.rate
+            ));
+            Rate::N16
+        });
+    let mut steps = [0; MAX_STEPS];
+    if d.steps.len() == MAX_STEPS && d.steps.iter().all(|&v| v <= 127) {
+        steps.copy_from_slice(&d.steps);
+    } else {
+        warnings.push(format!(
+            "groovebox: {what} steps must be {MAX_STEPS} velocities of 0-127; cleared"
+        ));
+    }
+    let field = |f: &str| format!("{what} {f}");
+    GrooveRow {
+        rate,
+        note_length: clamp_groove(
+            i32::from(d.note_length),
+            1,
+            MAX_STEPS as i32,
+            &field("note length"),
+            warnings,
+        ) as u8,
+        offset_pct: clamp_groove(d.offset_pct, -100, 100, &field("offset"), warnings) as i8,
+        velocity: clamp_groove(i32::from(d.velocity), 1, 127, &field("velocity"), warnings) as u8,
+        pitch: step_lane(
+            &d.pitch,
+            &steps,
+            steps::PITCH_RANGE,
+            &field("pitch"),
+            warnings,
+        ),
+        pan: step_lane(&d.pan, &steps, steps::PAN_STEPS, &field("pan"), warnings),
+        steps,
+    }
+}
+
+fn clamp_groove(value: i32, min: i32, max: i32, what: &str, warnings: &mut LoadWarnings) -> i32 {
+    let clamped = value.clamp(min, max);
+    if clamped != value {
+        warnings.push(format!("groovebox: {what} {value} clamped to {clamped}"));
+    }
+    clamped
 }
 
 /// Which plugin, as `plugin_source::PluginSource` names it. Library paths
@@ -1107,30 +1269,36 @@ fn row_from_data(d: SchrittmacherRowData, number: usize, warnings: &mut LoadWarn
             &d.pitch,
             &steps,
             steps::PITCH_RANGE,
-            &what("pitch"),
+            &format!("generator: {}", what("pitch")),
             warnings,
         ),
-        pan: step_lane(&d.pan, &steps, steps::PAN_STEPS, &what("pan"), warnings),
+        pan: step_lane(
+            &d.pan,
+            &steps,
+            steps::PAN_STEPS,
+            &format!("generator: {}", what("pan")),
+            warnings,
+        ),
         steps,
     }
 }
 
 /// A row's pitch or pan lane: absent is all 0; a wrong count or a value past `limit`
 /// clears the lane with one warning; an off step's value is dropped (it is always 0).
-fn step_lane(
+fn step_lane<const N: usize>(
     given: &[i8],
-    steps: &[u8; STEPS],
+    steps: &[u8; N],
     limit: i8,
     what: &str,
     warnings: &mut LoadWarnings,
-) -> [i8; STEPS] {
-    let mut lane = [0; STEPS];
+) -> [i8; N] {
+    let mut lane = [0; N];
     if given.is_empty() {
         return lane;
     }
-    if given.len() != STEPS || given.iter().any(|v| v.abs() > limit) {
+    if given.len() != N || given.iter().any(|v| v.abs() > limit) {
         warnings.push(format!(
-            "generator: {what} must be {STEPS} values of -{limit}..{limit}; cleared"
+            "{what} must be {N} values of -{limit}..{limit}; cleared"
         ));
         return lane;
     }
@@ -1304,6 +1472,7 @@ mod tests {
                         channels: AudioInputChannelsData::Stereo { left: 0, right: 1 },
                         display_name: "MOTU M4 (In 1+2)".to_string(),
                     },
+                    groovebox: None,
                 },
                 TrackData {
                     id: 3,
@@ -1351,6 +1520,7 @@ mod tests {
                         gain: 100.0,
                     }],
                     audio_input: AudioInputData::None,
+                    groovebox: None,
                 },
             ],
             links: vec![ControllerLinkData {
