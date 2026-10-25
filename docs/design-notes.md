@@ -1592,19 +1592,22 @@ Added the same evening: a `manual-link` entry
   (`midi_generator/groovebox.rs`), present exactly while the instrument is the Groovebox,
   in every undo checkpoint and `project.json`. Up to 16 rows (row i = pad note 36 + i),
   four slots A..D of step settings, one plugin-wide Length in sixteenths from the meter's
-  list; the pattern is exactly Length × 1/16 (D2: a slower row is cut, a faster one
-  repeats, nothing rings past the end). Steps carry velocity, pitch (a Tuning expression)
+  list, every step a sixteenth (a per-row step duration was built and removed on Bram's
+  first try: "no need for that in this tool"); the pattern is exactly Length × 1/16 (D2:
+  nothing rings past the end). Steps carry velocity, pitch (a Tuning expression)
   and pan (a Pan expression), which the Drum Kit plays per hit (U2b) and `.mid` files
   carry as MPE (U2c, its own entry). The panel (`ui/groovebox_ui.rs`): the kit preset bar,
   Length, Clear all, the slots and Bake MIDI on top; one Schrittmacher-high row per pad
-  (pad two cells wide, Vol/Pan/Tun/Chk, the Mode pills, step, Len/Off/Vel, the steps, the
-  row menu); a Plus row; the window refits per rows and Length. Bram's calls: D1a (the
+  (pad two cells wide, Vol/Pan/Tun/Chk, the Mode dropdown whose Env opens the envelope
+  dialog, Len/Off/Vel, the steps, the row menu); a Plus row that also takes a dropped
+  sample onto the next pad; the window refits per rows and Length. Bram's calls: D1a (the
   pattern sounds only during Groovebox Play, never in the song), D3a (Space in the window
   plays it from the bar under the playhead, O1a, through clip play's loop override), D4a
   (the window's Ctrl+Z undoes its newest edit, knob or step: `UndoLanes` orders the
   window's parameter undo and app undo), D5a (the pattern belongs to the instance), O4a
   (removing the last row empties its pad, undo brings the sample back), O6b (Bake MIDI
-  makes an unplaced library clip "Groovebox A 1"), O7a (rows grow to the filled pads;
+  makes a library clip "Groovebox A 1"; on first try Bram asked for it placed on the track
+  where the pattern sits, the playhead then at its end), O7a (rows grow to the filled pads;
   only grows), a slot picked while playing waits for the wrap, step clicks sound while
   stopped (C1a), the step gestures are fixed (the one exception to the control scheme),
   "when in doubt, make the pads wider". Measured, not as first drawn: the knobs and pills

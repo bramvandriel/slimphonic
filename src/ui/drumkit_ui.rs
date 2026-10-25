@@ -127,7 +127,7 @@ fn choke_group_of(handle: &Arc<InstrumentHandle>, pad: usize) -> u8 {
 
 /// Loads `path` onto `pad`, via the plugin's own `com.slimphonic.
 /// drumkit.pad` extension (`clap_host::ClapMainThread::load_drum_pad`).
-fn load_pad(track: &Arc<crate::audio::TrackHandle>, pad: usize, path: &str) -> bool {
+pub(crate) fn load_pad(track: &Arc<crate::audio::TrackHandle>, pad: usize, path: &str) -> bool {
     track
         .with_clap_main_thread(|main| main.load_drum_pad(pad as u32, path))
         .unwrap_or(false)
@@ -472,6 +472,19 @@ impl DragState {
 
     pub(crate) fn app_drag_resolved(&self) -> bool {
         self.app_drag_resolved
+    }
+
+    /// Whether `pos` is where the pointer really is (the app's own drag), not a guess.
+    pub(crate) fn precise(&self) -> bool {
+        self.precise
+    }
+
+    pub(crate) fn hovering(&self) -> bool {
+        self.hovering
+    }
+
+    pub(crate) fn dropped_path(&self) -> Option<&std::path::Path> {
+        self.dropped_path.as_deref()
     }
 }
 

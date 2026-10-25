@@ -165,9 +165,11 @@ impl SlimphonicApp {
         }
     }
 
-    /// "Bake MIDI" (O6b): one pass of the selected slot as an unplaced library clip,
-    /// "Groovebox A 1" (the next free number), looping over the pattern, one undo step.
-    /// The pattern stays as it is.
+    /// "Bake MIDI" (O6b): one pass of the selected slot as a library clip, "Groovebox A 1"
+    /// (the next free number), looping over the pattern, placed on the Groovebox's own track
+    /// where the pattern sits (the bar under the playhead, or where Groovebox Play began),
+    /// one undo step. Stopped, the playhead then moves to the clip's end, so the next sketch
+    /// sits after it. The pattern stays as it is.
     pub(crate) fn bake_groovebox(&mut self, track_id: u64) {
         let Some(idx) = self.groovebox_track(track_id) else {
             return;
@@ -183,15 +185,33 @@ impl SlimphonicApp {
             .map(|n| format!("Groovebox {letter} {n}"))
             .find(|name| !self.midi_library.iter().any(|c| &c.name == name))
             .unwrap_or_default();
+        let anchor = self
+            .groovebox_play
+            .as_ref()
+            .filter(|p| p.track_id == track_id)
+            .map_or_else(
+                || self.floor_to_bar(self.playhead_beats.max(0.0)),
+                |p| p.anchor,
+            );
         self.as_one_undo_step(|app| {
             let id = app.push_library_midi_clip(name.clone(), notes, Vec::new());
             if let Some(clip) = app.midi_library.iter_mut().find(|c| c.id == id) {
                 clip.set_loop_markers(0.0, pattern_beats);
             }
+            app.create_midi_instance(idx, id, anchor);
+            // Exactly one pass, whatever the clip's bar-rounded length.
+            if let Some(instance) = app.tracks[idx].midi_instances.last_mut() {
+                instance.length = crate::clip_placement::PlacementLength::Pinned(pattern_beats);
+            }
         });
-        self.status_message = Some(format!(
-            "Baked {name}: drag it from the Browser's Clips tab onto a track."
-        ));
+        if !self.playing {
+            let end = anchor + pattern_beats;
+            self.playhead_beats = end;
+            if let Some(audio) = &self.audio {
+                audio.seek(end);
+            }
+        }
+        self.status_message = Some(format!("Baked {name} onto the track."));
     }
 
     /// One pass of slot `slot` of track `idx`'s pattern, the pads in Run read off its kit.
@@ -212,7 +232,7 @@ impl SlimphonicApp {
             None => [false; MAX_ROWS],
         };
         let mut next_id = 0;
-        groovebox.render(self.time_sig(), &run, &mut next_id)
+        groovebox.render(&run, &mut next_id)
     }
 
     /// Adds a row (the next pad) at the bottom, one undo step; nothing at 16 rows.
@@ -344,7 +364,6 @@ mod tests {
             g.length = 12;
             g.selected = 2;
             let row = &mut g.slots[2].rows[1];
-            row.rate = crate::midi_generator::schrittmacher::Rate::N8T;
             row.note_length = 3;
             row.offset_pct = -25;
             row.velocity = 90;
@@ -375,7 +394,6 @@ mod tests {
             let g = file.tracks[0].groovebox.as_mut().unwrap();
             g.length = 13;
             g.rows = 40;
-            g.slots[0].rows[0].rate = "1/7".into();
             g.slots[0].rows[0].steps = vec![1, 2, 3];
             crate::project::write(&dir, &file).unwrap();
 
@@ -385,7 +403,6 @@ mod tests {
             for needle in [
                 "Length 13",
                 "row count 40 clamped to 16",
-                "unknown step \"1/7\"",
                 "steps must be 32",
             ] {
                 assert_eq!(msg.matches(needle).count(), 1, "{needle}: {msg:?}");
@@ -500,7 +517,7 @@ mod tests {
     }
 
     #[test]
-    fn bake_makes_an_unplaced_looping_clip_per_slot_and_keeps_the_pattern() {
+    fn bake_places_a_looping_clip_per_slot_moves_the_playhead_and_keeps_the_pattern() {
         let (mut app, idx) = app_with(crate::BUNDLED_GROOVEBOX_ID);
         let id = app.tracks[idx].id;
         let mut g = app.tracks[idx].groovebox.clone().unwrap();
@@ -510,6 +527,7 @@ mod tests {
         g.slots[1].rows[0].steps[8] = 80;
         app.apply_groovebox_edit(id, g.clone(), GestureEdge::Instant);
         let clips_before = app.midi_library.len();
+        app.playhead_beats = 5.0;
 
         app.bake_groovebox(id);
         let clip = app.midi_library.last().unwrap();
@@ -525,10 +543,17 @@ mod tests {
             (0.0, 3.0),
             "12 sixteenths"
         );
-        assert!(
-            app.tracks.iter().all(|t| t.midi_instances.is_empty()),
-            "unplaced"
+        let clip_id = clip.id;
+        let placed = &app.tracks[idx].midi_instances;
+        assert_eq!(placed.len(), 1, "on the Groovebox's own track");
+        assert_eq!(placed[0].midi_id, clip_id);
+        assert_eq!(placed[0].start_beat, 4.0, "at the bar under the playhead");
+        assert_eq!(
+            placed[0].length,
+            crate::clip_placement::PlacementLength::Pinned(3.0),
+            "one pass"
         );
+        assert_eq!(app.playhead_beats, 7.0, "the playhead at the clip's end");
         assert_eq!(
             app.tracks[idx].groovebox.as_ref(),
             Some(&g),

@@ -12,6 +12,8 @@ struct Window {
     app: SlimphonicApp,
     idx: usize,
     playing: bool,
+    /// The app's own sample drag this frame: its file, where it is, whether it was let go.
+    app_drag: Option<(std::path::PathBuf, egui::Pos2, bool)>,
 }
 
 impl Window {
@@ -26,6 +28,7 @@ impl Window {
             app,
             idx,
             playing: false,
+            app_drag: None,
         };
         window.plain(Vec::new());
         window
@@ -47,6 +50,7 @@ impl Window {
         let engine = track.track.clone();
         let pattern = track.groovebox.clone().unwrap();
         let playing = self.playing;
+        let app_drag = self.app_drag.clone();
         let mut out = GrooveboxOutput::default();
         let _ = self.ctx.run(input, |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
@@ -55,7 +59,11 @@ impl Window {
                     tempo_bpm: 120.0,
                     transport_playing: playing,
                     play: None,
-                    app_drag: None,
+                    app_drag: app_drag.as_ref().map(|(path, at, released)| AppDrag {
+                        path,
+                        local_pos: Some(*at),
+                        released: *released,
+                    }),
                     preset_host: None,
                 };
                 out = draw_panel(ui, &handle, &engine, &pattern, panel);
@@ -304,7 +312,7 @@ fn has_rect(w: &Window, what: &str) -> bool {
 }
 
 #[test]
-fn the_env_pill_opens_the_envelope_dialog_with_the_pads_sample() {
+fn picking_env_opens_the_envelope_dialog_with_the_pads_sample() {
     let mut w = Window::new();
     let wav = std::env::temp_dir().join(format!("groovebox_env_{}.wav", std::process::id()));
     let tone: Vec<f32> = (0..4800).map(|i| (i as f32 * 0.05).sin() * 0.5).collect();
@@ -330,7 +338,9 @@ fn the_env_pill_opens_the_envelope_dialog_with_the_pads_sample() {
     );
 
     w.plain(Vec::new());
-    let env = w.rect("env0").center();
+    let mode = w.rect("mode0").center();
+    w.click(mode);
+    let env = w.rect("mode0_2").center();
     w.click(env);
     let handle = w.app.tracks[w.idx].slot.handle().unwrap().clone();
     assert_eq!(crate::ui::drumkit_ui::pad_mode(&handle, 0), MODE_ENVELOPE);
@@ -341,4 +351,42 @@ fn the_env_pill_opens_the_envelope_dialog_with_the_pads_sample() {
     w.plain(Vec::new());
     assert!(!has_rect(&w, "env_view0"));
     std::fs::remove_file(&wav).ok();
+}
+
+#[test]
+fn a_sample_dropped_under_the_rows_fills_the_next_pad_and_its_row() {
+    let mut w = Window::new();
+    let wav = std::env::temp_dir().join(format!("groovebox_drop_{}.wav", std::process::id()));
+    let tone: Vec<f32> = (0..4800).map(|i| (i as f32 * 0.05).sin() * 0.5).collect();
+    wav_writer::write_wav_f32(&wav, 1, 48_000, &tone).unwrap();
+    // Right of the Plus button, still on its row.
+    let at = w.rect("plus").right_center() + egui::vec2(200.0, 0.0);
+    w.app_drag = Some((wav.clone(), at, false));
+    w.plain(Vec::new());
+    w.app_drag = Some((wav.clone(), at, true));
+    w.plain(Vec::new());
+    w.app_drag = None;
+    w.app.grow_groovebox_rows_to_filled_pads();
+    w.plain(Vec::new());
+    let engine = w.app.tracks[w.idx].track.clone();
+    assert_eq!(
+        engine
+            .with_clap_main_thread(|m| m.drum_pad_path(1))
+            .flatten(),
+        Some(wav.display().to_string()),
+        "pad 2, the one under row 1"
+    );
+    assert_eq!(w.groovebox().rows, 2, "its row shows");
+    std::fs::remove_file(&wav).ok();
+}
+
+#[test]
+fn the_mode_dropdown_sets_the_pads_mode() {
+    let mut w = Window::new();
+    let mode = w.rect("mode0").center();
+    w.click(mode);
+    let gate = w.rect("mode0_1").center();
+    w.click(gate);
+    let handle = w.app.tracks[w.idx].slot.handle().unwrap().clone();
+    assert_eq!(crate::ui::drumkit_ui::pad_mode(&handle, 0), 1, "Gate");
 }

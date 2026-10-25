@@ -186,8 +186,6 @@ pub struct GrooveSlotData {
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct GrooveRowData {
-    /// `Rate::label()`: "1/16", "1/8T", "Bar", ...
-    pub rate: String,
     pub note_length: u8,
     /// `i32` so an out-of-range file clamps with a warning.
     pub offset_pct: i32,
@@ -214,7 +212,6 @@ pub(crate) fn groovebox_to_data(g: &crate::midi_generator::groovebox::Groovebox)
                     .iter()
                     .take(g.row_count())
                     .map(|r| GrooveRowData {
-                        rate: r.rate.label().to_string(),
                         note_length: r.note_length,
                         offset_pct: i32::from(r.offset_pct),
                         velocity: r.velocity,
@@ -278,16 +275,6 @@ fn groove_row_from_data(
     warnings: &mut LoadWarnings,
 ) -> crate::midi_generator::groovebox::GrooveRow {
     use crate::midi_generator::groovebox::{GrooveRow, MAX_STEPS};
-    let rate = Rate::ALL
-        .into_iter()
-        .find(|r| r.label() == d.rate)
-        .unwrap_or_else(|| {
-            warnings.push(format!(
-                "groovebox: {what} has unknown step \"{}\", using 1/16",
-                d.rate
-            ));
-            Rate::N16
-        });
     let mut steps = [0; MAX_STEPS];
     if d.steps.len() == MAX_STEPS && d.steps.iter().all(|&v| v <= 127) {
         steps.copy_from_slice(&d.steps);
@@ -298,7 +285,6 @@ fn groove_row_from_data(
     }
     let field = |f: &str| format!("{what} {f}");
     GrooveRow {
-        rate,
         note_length: clamp_groove(
             i32::from(d.note_length),
             1,

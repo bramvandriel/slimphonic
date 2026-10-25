@@ -20,18 +20,16 @@ use super::drumkit_ui::{
 use super::effects_ui::AppDrag;
 use super::preset_ui::{BAR_CELL, BAR_GAP};
 use super::widgets::{
-    button_pill, control_choice_pill, db_format, knob_control_ui, pan_knob_control_ui,
-    pill_width_for, pill_width_tight, step_cell_left, step_row, step_row_size, step_tools_menu,
-    text_width, widget_state_scope, IntKnob, KnobFormat, KnobSize, PillLook, StepLanes,
-    StepRowStyle, StepTool, WidgetState, PILL_SPACING,
+    button_pill, db_format, knob_control_ui, pan_knob_control_ui, pill_width_for, pill_width_tight,
+    step_cell_left, step_row, step_row_size, step_tools_menu, text_width, widget_state_scope,
+    IntKnob, KnobFormat, KnobSize, StepLanes, StepRowStyle, StepTool, WidgetState, PILL_SPACING,
 };
 use crate::midi_clip::NoteExpressionKind;
 use crate::midi_generator::groovebox::{
     length_choices, GrooveRow, Groovebox, FIRST_PAD_NOTE, MAX_ROWS, MAX_STEPS, SLOT_NAMES,
 };
-use crate::midi_generator::schrittmacher::Rate;
 use crate::midi_generator::steps::{self, PAN_STEPS};
-use crate::midi_generator::{GestureEdge, TICKS_PER_BEAT};
+use crate::midi_generator::GestureEdge;
 use crate::time_signature::TimeSignature;
 use crate::InstrumentHandle;
 
@@ -39,6 +37,8 @@ use crate::InstrumentHandle;
 const GAP: f32 = BAR_GAP;
 /// One row: the Schrittmacher's (`step_row_size`'s height).
 const ROW_HEIGHT: f32 = 24.0;
+/// One step, in beats.
+const SIXTEENTH_BEATS: f32 = 0.25;
 /// The pad and the pills inside a row: the note pill's height.
 const ITEM_HEIGHT: f32 = 20.0;
 /// The column header's line.
@@ -125,15 +125,13 @@ impl Editor {
 /// Every column's width, measured in the window's own fonts (StyleGuide section 2), from
 /// which every row, the header and the top bar take their x positions.
 struct Columns {
-    /// The sound block: the pad, the four knobs and the Mode pills.
+    /// The sound block: the pad, the four knobs and the Mode dropdown.
     sound: f32,
     pad: f32,
     knob: f32,
-    pill: f32,
-    pills: f32,
-    rate: f32,
+    mode: f32,
     timing_knob: f32,
-    /// The timing block: the step box and three knobs.
+    /// The timing block: the three knobs.
     timing: f32,
     /// "Browse for more kits": from Save to the timing block's right edge.
     kit_button: f32,
@@ -164,13 +162,6 @@ impl Columns {
             .map(|l| header(l))
             .fold(KnobSize::M.px(), f32::max)
             .ceil();
-        let pill = pill_width_tight(ui, &MODE_NAMES);
-        let pills = 3.0 * pill + 2.0 * PILL_SPACING;
-        // The pad stands under Init and Load, as wide, room for a long pad name; the
-        // sound block then runs past Save.
-        let pad = 2.0 * BAR_CELL + BAR_GAP;
-        let sound = pad + GAP + 4.0 * knob + 3.0 * GAP + GAP + pills;
-        let rates: Vec<&str> = Rate::ALL.iter().map(|r| r.label()).collect();
         let combo = |labels: &[&str]| {
             (labels.iter().map(|t| width(t)).fold(0.0, f32::max)
                 + ui.spacing().icon_width
@@ -178,19 +169,22 @@ impl Columns {
                 + ui.spacing().item_spacing.x)
                 .ceil()
         };
-        let mut rate = combo(&rates);
+        let mode = combo(&MODE_NAMES);
+        // The pad stands under Init and Load, as wide, room for a long pad name; the
+        // sound block then runs past Save.
+        let pad = 2.0 * BAR_CELL + BAR_GAP;
+        let sound = pad + GAP + 4.0 * knob + 3.0 * GAP + GAP + mode;
         let timing_knob = TIMING_LABELS
             .iter()
             .map(|l| header(l))
             .fold(KnobSize::M.px(), f32::max)
             .ceil();
-        let mut timing = rate + 3.0 * (timing_knob + GAP);
+        let mut timing = 3.0 * timing_knob + 2.0 * GAP;
         // The kit button ends where the timing block does, so the bar reads as two halves
-        // over the blocks; a wider label widens the step box under it.
+        // over the blocks; a wider label widens the block under it.
         let mut kit_button = sound + GAP + timing - (PRESET_BAR_WIDTH + GAP);
         let label = (width("Browse for more kits") + 2.0 * padding).ceil();
         if label > kit_button {
-            rate += label - kit_button;
             timing += label - kit_button;
             kit_button = label;
         }
@@ -215,9 +209,7 @@ impl Columns {
             sound,
             pad,
             knob,
-            pill,
-            pills,
-            rate,
+            mode,
             timing_knob,
             timing,
             kit_button,
@@ -360,11 +352,31 @@ pub(crate) fn draw_panel(
                 egui::Rect::from_center_size(rect.center(), egui::vec2(cols.pad, ITEM_HEIGHT));
             #[cfg(test)]
             test_geometry::note(ui.ctx(), "plus".to_string(), plus);
-            let response = ui
-                .put(plus, egui::Button::new("+"))
-                .on_hover_text(format!("Add a row: pad {}", rows + 1));
+            let response = ui.put(plus, egui::Button::new("+")).on_hover_text(format!(
+                "Add a row: pad {}. Drop a sample here to load it onto that pad.",
+                rows + 1
+            ));
             if response.clicked() {
                 out.add_row = true;
+            }
+            // The whole row under the last one takes a sample: it loads onto the next pad,
+            // whose row then shows (`grow_groovebox_rows_to_filled_pads`).
+            let zone = egui::Rect::from_min_size(
+                egui::pos2(left, rect.top()),
+                egui::vec2(cols.width(), ROW_HEIGHT),
+            );
+            if drag.precise() && drag.pos().is_some_and(|p| zone.contains(p)) {
+                if drag.hovering() {
+                    ui.painter().rect_stroke(
+                        plus,
+                        4.0,
+                        egui::Stroke::new(3.0_f32, egui::Color32::WHITE),
+                    );
+                }
+                if let Some(path) = drag.dropped_path() {
+                    super::drumkit_ui::load_pad(track, rows, &path.display().to_string());
+                    selected = rows;
+                }
             }
         }
         ui.memory_mut(|m| m.data.insert_temp(selected_id, selected));
@@ -487,8 +499,8 @@ fn top_bar(
         test_geometry::note(ui.ctx(), "bake".to_string(), bake.rect);
         if bake
             .on_hover_text(
-                "Keep this slot's pattern as a MIDI clip in the Browser's Clips tab, \
-                 to place on any track; the pattern here stays as it is",
+                "Place this slot's pattern on the track as a MIDI clip where it sits, \
+                 and move the playhead to its end; the pattern here stays as it is",
             )
             .clicked()
         {
@@ -528,10 +540,8 @@ fn header(ui: &mut egui::Ui, cols: &Columns, length: usize, left: f32) {
         at(x, cols.knob, label);
         x += cols.knob + GAP;
     }
-    at(x, cols.pills, "Mode");
+    at(x, cols.mode, "Mode");
     let mut x = cols.timing_left();
-    at(x, cols.rate, "Step");
-    x += cols.rate + GAP;
     for label in TIMING_LABELS {
         at(x, cols.timing_knob, label);
         x += cols.timing_knob + GAP;
@@ -655,40 +665,13 @@ fn draw_row(
             )
             .on_hover_text("Choke group: a hit silences the other pads of its group");
         });
-        cell(ui, cols.pills, |ui| {
+        cell(ui, cols.mode, |ui| {
             // A build of the kit from before pads had a Mode has none to show.
             if handle.controls.len() >= PARAM_COUNT {
-                let mode = &handle.controls[MODE_BASE_ID + i];
-                ui.spacing_mut().item_spacing.x = PILL_SPACING;
-                for (value, (&label, hover)) in MODE_NAMES.iter().zip(MODE_HELP).enumerate() {
-                    let response =
-                        control_choice_pill(ui, mode, value, label, cols.pill, PillLook::Neutral)
-                            .on_hover_text(hover);
-                    if value == MODE_ENVELOPE {
-                        #[cfg(test)]
-                        test_geometry::note(ui.ctx(), format!("env{i}"), response.rect);
-                        envelope_dialog(ui, handle, track, i, &response, row.salt);
-                    }
-                }
+                mode_dropdown(ui, handle, track, i, cols.mode, row.salt);
             }
         });
 
-        cell(ui, cols.rate, |ui| {
-            let mut rate = current.rate;
-            egui::ComboBox::from_id_salt(("groovebox_rate", row.salt, i))
-                .width(cols.rate - ui.spacing().item_spacing.x)
-                .selected_text(rate.label())
-                .show_ui(ui, |ui| {
-                    for candidate in Rate::ALL {
-                        ui.selectable_value(&mut rate, candidate, candidate.label());
-                    }
-                })
-                .response
-                .on_hover_text("One step's duration");
-            if rate != current.rate {
-                ed.change_row(i, GestureEdge::Instant, |r| r.rate = rate);
-            }
-        });
         let accent = ui.visuals().selection.bg_fill;
         let knob = |what: &'static str, min, max, default, suffix, hover| IntKnob {
             id: egui::Id::new(("groovebox_row_knob", what, row.salt, i)),
@@ -733,6 +716,11 @@ fn draw_row(
                 });
             }
         }
+        // A kit button wider than the three knobs widens the timing block past them.
+        let slack = cols.timing - (3.0 * cols.timing_knob + 2.0 * GAP);
+        if slack > 0.0 {
+            ui.add_space(slack);
+        }
 
         let (block, _) = ui.allocate_exact_size(
             egui::vec2(cols.steps_block, ROW_HEIGHT),
@@ -755,7 +743,7 @@ fn draw_row(
             cols.group,
             current.velocity,
             false,
-            playing_step(ctx, &current, ed.working.selected, length),
+            playing_step(ctx, ed.working.selected, length),
             row.style,
         );
         if response.changed {
@@ -801,20 +789,13 @@ fn draw_row(
     action
 }
 
-/// The step row `row` is on in a running Groovebox Play of the slot shown: each row plays
-/// its own steps from step 1 and repeats them while they fit.
-fn playing_step(
-    ctx: &GrooveboxCtx<'_>,
-    row: &GrooveRow,
-    shown_slot: usize,
-    length: usize,
-) -> Option<usize> {
+/// The step a running Groovebox Play of the slot shown is on.
+fn playing_step(ctx: &GrooveboxCtx<'_>, shown_slot: usize, length: usize) -> Option<usize> {
     let (position, _) = ctx.play.filter(|&(_, slot)| slot == shown_slot)?;
-    let step_beats = crate::midi_generator::ticks_to_beats(row.rate.ticks(ctx.meter));
-    if step_beats <= 0.0 || length == 0 {
+    if length == 0 {
         return None;
     }
-    Some((position / step_beats).floor() as usize % length)
+    Some((position / SIXTEENTH_BEATS).floor() as usize % length)
 }
 
 // ------------------------------------------------------------------ F1
@@ -850,6 +831,10 @@ const SHORTCUTS: super::ShortcutGroups = &[
                 "Play the pattern in a loop from the bar under the playhead; stop",
             ),
             ("Ctrl + Space", "Play or stop the song"),
+            (
+                "Drop a sample under the rows",
+                "Load it onto the next pad, which adds its row",
+            ),
             ("Ctrl + Z", "Undo the last edit, a knob or a step"),
             ("Ctrl + Shift + Z / Ctrl + Y", "Redo"),
             ("F2 / Ctrl + R", "Rename the selected pad"),
@@ -887,29 +872,70 @@ fn shortcuts_help(ctx: &egui::Context, salt: usize) {
 const ENV_VIEW_SIZE: egui::Vec2 = egui::vec2(300.0, 80.0);
 const ENV_PEAK_BUCKETS: usize = 300;
 
-/// The Env pill's dialog (U7): a click on the pill opens it (a second click, Escape or a
-/// click elsewhere closes it), and leaving Env closes it. The pad's sample with its
-/// envelope drawn over it, and the envelope's knobs at the view's width.
+/// A pad's Mode as a dropdown (Run, Gate, Env). Picking Env, also when it already is,
+/// opens the envelope dialog under the dropdown.
+fn mode_dropdown(
+    ui: &mut egui::Ui,
+    handle: &Arc<InstrumentHandle>,
+    track: &Arc<crate::audio::TrackHandle>,
+    pad: usize,
+    width: f32,
+    salt: usize,
+) {
+    let mode = &handle.controls[MODE_BASE_ID + pad];
+    let current = super::drumkit_ui::pad_mode(handle, pad);
+    let mut env_picked = false;
+    let combo = egui::ComboBox::from_id_salt(("groovebox_mode", salt, pad))
+        .width(width - ui.spacing().item_spacing.x)
+        .selected_text(MODE_NAMES[current])
+        .show_ui(ui, |ui| {
+            for (value, (&label, hover)) in MODE_NAMES.iter().zip(MODE_HELP).enumerate() {
+                let item = ui
+                    .selectable_label(current == value, label)
+                    .on_hover_text(hover);
+                #[cfg(test)]
+                test_geometry::note(ui.ctx(), format!("mode{pad}_{value}"), item.rect);
+                if item.clicked() {
+                    crate::parameters::apply_user_edit(mode, value as f32);
+                    env_picked |= value == MODE_ENVELOPE;
+                }
+            }
+        });
+    let response = combo
+        .response
+        .on_hover_text("What a note-off does to the pad; Env opens its envelope");
+    #[cfg(test)]
+    test_geometry::note(ui.ctx(), format!("mode{pad}"), response.rect);
+    envelope_dialog(ui, handle, track, pad, &response, env_picked, salt);
+}
+
+/// The Env dialog (U7): opened by picking Env, closed by Escape, a click elsewhere or
+/// leaving Env. The pad's sample with its envelope drawn over it, and the envelope's knobs
+/// at the view's width.
 fn envelope_dialog(
     ui: &mut egui::Ui,
     handle: &Arc<InstrumentHandle>,
     track: &Arc<crate::audio::TrackHandle>,
     pad: usize,
-    pill: &egui::Response,
+    anchor: &egui::Response,
+    picked: bool,
     salt: usize,
 ) {
     let open_id = egui::Id::new(("groovebox_env_open", salt, pad));
-    let mut open: bool = ui.memory(|m| m.data.get_temp(open_id)).unwrap_or(false);
-    if pill.clicked() {
-        open = !open;
+    if picked {
+        // Shown from the next frame: the click that picked Env lands outside the dialog,
+        // which would close it at once.
+        ui.memory_mut(|m| m.data.insert_temp(open_id, true));
+        return;
     }
+    let mut open: bool = ui.memory(|m| m.data.get_temp(open_id)).unwrap_or(false);
     let in_envelope = super::drumkit_ui::pad_mode(handle, pad) == MODE_ENVELOPE;
     open &= in_envelope;
     super::widgets::dialog_popup_with(
         ui,
         egui::Id::new(("groovebox_env_dialog", salt, pad)),
         &mut open,
-        pill,
+        anchor,
         ENV_VIEW_SIZE.x,
         |ui| {
             ui.label(format!("Pad {} envelope", pad + 1));
@@ -1122,8 +1148,7 @@ fn audition(
             f32::from(pan) / f32::from(PAN_STEPS),
         );
     }
-    let ticks = row.rate.ticks(panel.meter) * u32::from(row.note_length.max(1));
-    let beats = f64::from(ticks) / f64::from(TICKS_PER_BEAT);
+    let beats = f64::from(SIXTEENTH_BEATS) * f64::from(row.note_length.max(1));
     let seconds = (beats * 60.0 / f64::from(panel.tempo_bpm.max(1.0))).clamp(0.05, 2.0);
     let due = ctx.input(|inp| inp.time) + seconds;
     let id = auditions_id(salt);

@@ -1,13 +1,12 @@
 //! The Slim Groovebox's pattern: up to 16 rows, row i playing the Drum Kit pad on note
 //! 36 + i, in four slots (A..D) of which one is selected. A slot holds what configures the
-//! steps (per row: step duration, note length, offset, default velocity, and each step's
-//! velocity, pitch and pan); the plugin-wide Length and the row count are shared by every
-//! slot. `render` is a pure function of the pattern, the meter and which rows' pads are in
-//! Run mode, as the Schrittmacher's is: the pattern is exactly Length sixteenths long, each
-//! row plays its own steps from the start and repeats them while they fit, and nothing
-//! sounds past the end. See `plans/20261025.SlimGroovebox.md`, section 8.4.
+//! steps (per row: note length, offset, default velocity, and each step's velocity, pitch
+//! and pan); the plugin-wide Length and the row count are shared by every slot. Every step
+//! is a sixteenth. `render` is a pure function of the pattern, the meter and which rows'
+//! pads are in Run mode, as the Schrittmacher's is: the pattern is exactly Length
+//! sixteenths long and nothing sounds past the end. See `plans/20261025.SlimGroovebox.md`,
+//! section 8.4.
 
-use super::schrittmacher::Rate;
 use super::steps::{StepRow, PAN_STEPS};
 use super::{ticks_to_beats, Rendered, TICKS_PER_BEAT};
 use crate::midi_clip::{MidiNote, NoteExpressionKind};
@@ -27,7 +26,6 @@ const SIXTEENTH_TICKS: u32 = TICKS_PER_BEAT / 4;
 /// One row of one slot.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub(crate) struct GrooveRow {
-    pub(crate) rate: Rate,
     /// In steps of the row's own duration, at least 1. A Run pad writes half a step instead.
     pub(crate) note_length: u8,
     /// A share of one step, -100..=100; a negative offset on step 1 lands at the end of the
@@ -46,7 +44,6 @@ pub(crate) struct GrooveRow {
 impl Default for GrooveRow {
     fn default() -> Self {
         Self {
-            rate: Rate::N16,
             note_length: 1,
             offset_pct: 0,
             velocity: DEFAULT_VELOCITY,
@@ -155,12 +152,7 @@ impl Groovebox {
 
     /// The selected slot's notes for one pass of the pattern. `run[i]` is whether row i's
     /// pad plays its sample to the end (Run), so its notes are written half a step long.
-    pub(crate) fn render(
-        &self,
-        ts: TimeSignature,
-        run: &[bool; MAX_ROWS],
-        next_note_id: &mut u64,
-    ) -> Rendered {
+    pub(crate) fn render(&self, run: &[bool; MAX_ROWS], next_note_id: &mut u64) -> Rendered {
         let span = self.pattern_ticks();
         let length = usize::from(self.length).clamp(MIN_STEPS, MAX_STEPS);
         let mut notes: Vec<(u32, MidiNote)> = Vec::new();
@@ -171,7 +163,7 @@ impl Groovebox {
             .take(self.row_count())
             .enumerate()
         {
-            for (start, len, k) in row_notes(row, length, span, run[i], ts) {
+            for (start, len, k) in row_notes(row, length, span, run[i]) {
                 let mut note = MidiNote {
                     id: 0,
                     note: FIRST_PAD_NOTE + i as u8,
@@ -205,38 +197,20 @@ impl Groovebox {
     }
 }
 
-/// One row's notes as (start, length, step index) in ticks: the steps land at k * step +
-/// offset within the row's own cycle, the cycle repeats from 0 while it starts inside
-/// `span`, and every note ends at the next one of its row or at `span`, whichever is first.
-fn row_notes(
-    row: &GrooveRow,
-    length: usize,
-    span: u32,
-    run: bool,
-    ts: TimeSignature,
-) -> Vec<(u32, u32, usize)> {
-    let step = row.rate.ticks(ts).max(1);
-    let cycle = length as u32 * step;
+/// One row's notes as (start, length, step index) in ticks: step k lands at k sixteenths
+/// plus the offset (a negative offset on step 1 wraps to the pattern's end), and every note
+/// ends at the next one of its row or at `span`, whichever is first.
+fn row_notes(row: &GrooveRow, length: usize, span: u32, run: bool) -> Vec<(u32, u32, usize)> {
+    let step = SIXTEENTH_TICKS;
     let offset = i64::from(row.offset_pct.clamp(-100, 100)) * i64::from(step) / 100;
-    let mut landings: Vec<(u32, usize)> = (0..length)
+    let mut starts: Vec<(u32, usize)> = (0..length)
         .filter(|&k| row.steps[k] > 0)
         .map(|k| {
-            let at = (k as i64 * i64::from(step) + offset).rem_euclid(i64::from(cycle)) as u32;
+            let at = (k as i64 * i64::from(step) + offset).rem_euclid(i64::from(span)) as u32;
             (at, k)
         })
         .collect();
-    landings.sort_unstable();
-    let mut starts: Vec<(u32, usize)> = Vec::new();
-    let mut base = 0;
-    while base < span {
-        starts.extend(
-            landings
-                .iter()
-                .map(|&(at, k)| (base + at, k))
-                .filter(|&(start, _)| start < span),
-        );
-        base += cycle;
-    }
+    starts.sort_unstable();
     let wanted = if run {
         (step / 2).max(1)
     } else {
@@ -308,7 +282,7 @@ mod tests {
     /// (note, start tick, length ticks, velocity) of one render.
     fn ticks(g: &Groovebox, run: &[bool; MAX_ROWS]) -> Vec<(u8, u32, u32, u8)> {
         let to_ticks = |b: f32| (b * TICKS_PER_BEAT as f32).round() as u32;
-        g.render(COMMON, run, &mut 1)
+        g.render(run, &mut 1)
             .notes
             .iter()
             .map(|n| {
@@ -354,7 +328,7 @@ mod tests {
     fn the_pattern_is_exactly_length_sixteenths_long() {
         for length in [3u8, 12, 16, 32] {
             let g = gb(length, 1);
-            let rendered = g.render(COMMON, &WALK, &mut 1);
+            let rendered = g.render(&WALK, &mut 1);
             assert_eq!(rendered.cycle_beats, f32::from(length) / 4.0);
         }
     }
@@ -417,27 +391,6 @@ mod tests {
     }
 
     #[test]
-    fn a_slower_row_is_cut_and_a_faster_row_repeats() {
-        let mut g = gb(16, 2);
-        let slow = &mut g.pattern_mut().rows[0];
-        slow.rate = Rate::N8;
-        slow.steps[0] = 100;
-        slow.steps[8] = 100; // lands at 2 beats past the pattern: cut
-        let fast = &mut g.pattern_mut().rows[1];
-        fast.rate = Rate::N32;
-        fast.steps[0] = 100;
-        let notes = ticks(&g, &WALK);
-        let row0: Vec<u32> = notes.iter().filter(|n| n.0 == 36).map(|n| n.1).collect();
-        let row1: Vec<u32> = notes.iter().filter(|n| n.0 == 37).map(|n| n.1).collect();
-        assert_eq!(row0, [0], "the second hit is past the pattern's end");
-        assert_eq!(
-            row1,
-            [0, 48],
-            "16 thirty-seconds are half the pattern: twice"
-        );
-    }
-
-    #[test]
     fn a_negative_offset_on_step_one_lands_at_the_end_of_the_rows_cycle() {
         let mut g = gb(16, 1);
         let row = &mut g.pattern_mut().rows[0];
@@ -456,7 +409,7 @@ mod tests {
         row.pitch[0] = 3;
         row.pan[0] = -10;
         row.steps[1] = 100;
-        let notes = g.render(COMMON, &WALK, &mut 1).notes;
+        let notes = g.render(&WALK, &mut 1).notes;
         assert_eq!(notes[0].expression(NoteExpressionKind::Tuning), 3.0);
         assert_eq!(notes[0].expression(NoteExpressionKind::Pan), -0.5);
         assert!(
@@ -473,7 +426,7 @@ mod tests {
         assert_eq!(ticks(&g, &WALK)[0].1, 0);
         g.selected = 1;
         assert_eq!(ticks(&g, &WALK)[0].1, 18);
-        assert_eq!(g.render(COMMON, &WALK, &mut 1).cycle_beats, 3.0);
+        assert_eq!(g.render(&WALK, &mut 1).cycle_beats, 3.0);
         assert!(g.slots[2].is_empty());
     }
 
@@ -502,7 +455,7 @@ mod tests {
         g.pattern_mut().rows[0].steps[0] = 100;
         g.pattern_mut().rows[0].steps[8] = 100;
         let mut next = 40;
-        let notes = g.render(COMMON, &WALK, &mut next).notes;
+        let notes = g.render(&WALK, &mut next).notes;
         assert_eq!(notes.iter().map(|n| n.id).collect::<Vec<_>>(), [40, 41]);
         assert_eq!(next, 42);
     }

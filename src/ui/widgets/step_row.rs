@@ -59,7 +59,7 @@ impl StepRowStyle {
 }
 
 /// What the row did this frame.
-#[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(Clone, PartialEq, Debug)]
 pub(crate) struct StepRowResponse {
     pub(crate) changed: bool,
     /// `Instant` for a click or clear, `Begin` on the frame a drag first changes its cell,
@@ -71,6 +71,9 @@ pub(crate) struct StepRowResponse {
     /// velocity drag's release, or each pitch or pan step of a Shift drag. A click that turns
     /// a cell off, a clear and a reset sound nothing.
     pub(crate) audition: Option<usize>,
+    /// What a drag is setting, shown beside the pointer while it lasts: "Velocity 90",
+    /// "+3 st", "R 30 %".
+    pub(crate) drag_readout: Option<String>,
 }
 
 /// The rect a caller allocates for a row of `count` cells in groups of `group`.
@@ -119,10 +122,38 @@ pub(crate) fn step_readout(velocity: u8, pitch: i8, pan: i8) -> String {
         text.push_str(&format!(" · {pitch:+} st"));
     }
     if pan != 0 {
-        let side = if pan < 0 { "L" } else { "R" };
-        text.push_str(&format!(" · {side} {} %", i32::from(pan).abs() * 5));
+        text.push_str(&format!(" · {}", pan_text(pan)));
     }
     text
+}
+
+/// A step's pan as the readouts show it: "L 30 %", "R 30 %", "Centre".
+fn pan_text(pan: i8) -> String {
+    match pan {
+        0 => "Centre".to_string(),
+        p => {
+            let side = if p < 0 { "L" } else { "R" };
+            format!("{side} {} %", i32::from(p).abs() * 5)
+        }
+    }
+}
+
+/// `text` in a small tooltip-like box just right of and above the pointer, on the
+/// tooltip layer so the row's neighbours never cover it.
+fn paint_drag_readout(ui: &egui::Ui, id: egui::Id, pointer: egui::Pos2, text: &str) {
+    let painter = ui
+        .ctx()
+        .layer_painter(egui::LayerId::new(egui::Order::Tooltip, id));
+    let galley = painter.layout_no_wrap(
+        text.to_string(),
+        egui::TextStyle::Body.resolve(ui.style()),
+        ui.visuals().text_color(),
+    );
+    let at = pointer + egui::vec2(14.0, -galley.size().y - 10.0);
+    let frame = egui::Rect::from_min_size(at, galley.size()).expand(4.0);
+    painter.rect_filled(frame, 3.0, ui.visuals().window_fill);
+    painter.rect_stroke(frame, 3.0, ui.visuals().window_stroke);
+    painter.galley(at, galley, ui.visuals().text_color());
 }
 
 fn lane_at(lane: &[i8], cell: usize) -> i8 {
@@ -261,6 +292,7 @@ pub(crate) fn step_row(
         gesture: GestureEdge::Instant,
         hovered_cell: None,
         audition: None,
+        drag_readout: None,
     };
     let cell_under =
         |pos: egui::Pos2| Some(cell_at(rect, count, group, pos.x)).filter(|&c| c < length);
@@ -360,6 +392,21 @@ pub(crate) fn step_row(
                 }
             }
             out.hovered_cell = Some(cell);
+            out.drag_readout = match drag.kind {
+                DragKind::Velocity { .. } => Some(format!("Velocity {}", steps[cell])),
+                DragKind::Shifted {
+                    axis: Some(axis), ..
+                } => lanes.as_ref().map(|l| match axis {
+                    Axis::Pitch => format!("{:+} st", lane_at(l.pitch, cell)),
+                    Axis::Pan => pan_text(lane_at(l.pan, cell)),
+                }),
+                DragKind::Shifted { axis: None, .. } => None,
+            };
+            if let (Some(text), Some(pointer)) =
+                (&out.drag_readout, response.interact_pointer_pos())
+            {
+                paint_drag_readout(ui, id.with("readout"), pointer, text);
+            }
             ui.memory_mut(|m| m.data.insert_temp(drag_id, drag));
         }
     } else {
@@ -1057,6 +1104,28 @@ mod tests {
             3,
             "each semitone sounds"
         );
+    }
+
+    #[test]
+    fn a_drag_shows_what_it_sets_beside_the_pointer() {
+        let mut h = Harness::with_lanes(16);
+        h.steps[2] = DEFAULT;
+        h.shift = true;
+        let frames = drag_by(&mut h, 2, egui::vec2(1.0, -18.0), 6);
+        let shown: Vec<&str> = frames
+            .iter()
+            .filter_map(|r| r.drag_readout.as_deref())
+            .collect();
+        assert_eq!(shown.last(), Some(&"+3 st"), "{shown:?}");
+
+        h.shift = false;
+        let frames = drag_by(&mut h, 2, egui::vec2(0.0, -10.0), 4);
+        assert!(frames
+            .iter()
+            .filter_map(|r| r.drag_readout.as_deref())
+            .all(|t| t.starts_with("Velocity ")));
+        assert_eq!(pan_text(-6), "L 30 %");
+        assert_eq!(pan_text(0), "Centre");
     }
 
     #[test]
