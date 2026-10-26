@@ -2631,6 +2631,14 @@ fn render_tracks(
         if track.muted.load(Ordering::Relaxed) {
             // Not processed, but its plugins still take pending params.
             track.deliver_pending_params();
+            // A muted source keys silence, not its last block repeated;
+            // a missed try retries next block.
+            if !track.tap_silenced.load(Ordering::Relaxed) {
+                if let Ok(mut tap) = track.sidechain_tap.try_lock_ignore_poison() {
+                    tap.fill(0.0);
+                    track.tap_silenced.store(true, Ordering::Relaxed);
+                }
+            }
             // A muted input's monitor is drained and dropped, not left to
             // fill: a full ring would read as lost audio, and unmuting
             // would start on stale input.
@@ -2861,6 +2869,7 @@ fn render_tracks(
                 tap.resize(track_scratch.len(), 0.0);
             }
             tap.copy_from_slice(track_scratch);
+            track.tap_silenced.store(false, Ordering::Relaxed);
         }
 
         // Fader/pan, applied once to the whole strip, ramped (see

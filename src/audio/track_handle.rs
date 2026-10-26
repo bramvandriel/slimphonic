@@ -76,6 +76,9 @@ pub struct TrackHandle {
     /// sidechain feed track is conventionally pulled to zero on its fader.
     /// Audio thread only.
     pub(super) sidechain_tap: Mutex<Vec<f32>>,
+    /// Set once the muted path has zeroed the tap, so it is zeroed once per
+    /// mute, not every block. Audio thread only.
+    pub(super) tap_silenced: AtomicBool,
     /// This block's notes as the track sent them (`note_log::RecordingSink`),
     /// in time order, for the effects that take this track as their MIDI
     /// source: cleared at the start of the track's render, filled during
@@ -273,6 +276,7 @@ impl TrackHandle {
             // them once.
             received_input: Mutex::new(Vec::with_capacity(crate::effects::MAX_BLOCK_FRAMES * 2)),
             sidechain_tap: Mutex::new(Vec::with_capacity(crate::effects::MAX_BLOCK_FRAMES * 2)),
+            tap_silenced: AtomicBool::new(false),
             note_out: Mutex::new(Vec::with_capacity(crate::note_log::NOTE_OUT_CAPACITY)),
             note_listeners: AtomicU32::new(0),
             level_l_dbfs_bits: AtomicU32::new(f32::NEG_INFINITY.to_bits()),

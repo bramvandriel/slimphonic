@@ -3894,3 +3894,40 @@ fn the_metronome_click_lands_with_the_music_whatever_the_master_chain_latency() 
         );
     }
 }
+
+/// A muted source sends silence to the effects keyed on it, from the next
+/// block on, not its last block repeated.
+#[test]
+fn a_muted_sidechain_source_taps_silence_from_the_next_block() {
+    let (track, harness, tap) = input_stage_tap(half, quarter, 100.0, crate::DEFAULT_PAN);
+    assert!(tap.iter().any(|v| *v != 0.0));
+    track.set_muted(true);
+    for _ in 0..2 {
+        harness.render_block();
+        let muted = track.sidechain_tap.lock_ignore_poison().clone();
+        assert_eq!(muted.len(), tap.len());
+        assert!(muted.iter().all(|v| *v == 0.0));
+    }
+}
+
+#[test]
+fn unmuting_a_sidechain_source_restores_its_tap() {
+    let (track, harness, tap) = input_stage_tap(half, quarter, 100.0, crate::DEFAULT_PAN);
+    track.set_muted(true);
+    harness.render_block();
+    track.set_muted(false);
+    harness.render_block();
+    let back = track.sidechain_tap.lock_ignore_poison().clone();
+    assert!(back.iter().any(|v| *v != 0.0));
+    assert_eq!(back, tap);
+}
+
+#[test]
+fn a_muted_source_zeroes_its_tap_only_once() {
+    let (track, harness, _) = input_stage_tap(half, quarter, 100.0, crate::DEFAULT_PAN);
+    track.set_muted(true);
+    harness.render_block();
+    track.sidechain_tap.lock_ignore_poison()[0] = 7.0;
+    harness.render_block();
+    assert_eq!(track.sidechain_tap.lock_ignore_poison()[0], 7.0);
+}
