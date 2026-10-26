@@ -132,6 +132,9 @@ impl SlimphonicApp {
         if out.add_row {
             self.add_groovebox_row(track_id);
         }
+        if out.init {
+            self.init_groovebox(track_id);
+        }
         if out.remove_row {
             self.remove_groovebox_row(track_id);
         }
@@ -247,6 +250,25 @@ impl SlimphonicApp {
         if groovebox.add_row() {
             self.apply_groovebox_edit(track_id, groovebox, GestureEdge::Instant);
         }
+    }
+
+    /// The Init button's pattern half (the kit's parameters are reset by the preset bar):
+    /// one row, empty steps, the default length, and every pad empty, one undo step that
+    /// also brings the pads' samples back as the checkpoint held them.
+    pub(crate) fn init_groovebox(&mut self, track_id: u64) {
+        let Some(idx) = self.groovebox_track(track_id) else {
+            return;
+        };
+        let init = Groovebox::new(self.time_sig());
+        self.push_app_undo();
+        self.stash_outgoing_instrument_state(idx);
+        self.tracks[idx].groovebox = Some(init);
+        self.tracks[idx].groovebox_lanes.record(UndoLane::Pattern);
+        self.tracks[idx].track.with_clap_main_thread(|main| {
+            for pad in 0..crate::midi_generator::groovebox::MAX_ROWS {
+                main.clear_drum_pad(pad as u32);
+            }
+        });
     }
 
     /// Removes the last row and empties its pad (sample and name), one undo step that

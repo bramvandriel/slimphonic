@@ -449,3 +449,146 @@ fn every_mode_dropdown_is_one_width_whatever_it_shows() {
         "{widths:?}"
     );
 }
+
+/// The panel's measured columns, in the test fonts' context.
+fn columns(w: &Window) -> Columns {
+    let mut cols = None;
+    let _ = w.ctx.run(
+        egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1400.0, 900.0),
+            )),
+            ..Default::default()
+        },
+        |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                cols = Some(Columns::new(ui, 16, TimeSignature::COMMON));
+            });
+        },
+    );
+    cols.unwrap()
+}
+
+#[test]
+fn browse_and_clear_are_as_wide_as_init() {
+    let w = Window::new();
+    for what in ["browse", "clear"] {
+        let width = w.rect(what).width();
+        assert!((width - BAR_CELL).abs() < 0.5, "{what} is {width}");
+    }
+}
+
+#[test]
+fn length_label_starts_at_the_first_step_column() {
+    let w = Window::new();
+    let label = w.rect("length_label");
+    let steps = w.rect("steps0");
+    assert!(
+        (label.left() - steps.left()).abs() < 1.0,
+        "{label:?} {steps:?}"
+    );
+}
+
+#[test]
+fn mode_column_is_15_percent_narrower() {
+    let w = Window::new();
+    let cols = columns(&w);
+    let drawn = w.rect("mode0").width();
+    assert!((drawn - cols.mode).abs() < 0.5, "drawn {drawn}");
+    assert!(
+        (drawn - cols.mode_full * 0.85).abs() <= 1.0,
+        "{drawn} against {}",
+        cols.mode_full
+    );
+}
+
+#[test]
+fn row_controls_are_evenly_spaced_with_wider_outer_gaps() {
+    let w = Window::new();
+    let rects: Vec<egui::Rect> = (0..CONTROLS).map(|k| w.rect(&format!("ctl{k}"))).collect();
+    let gaps: Vec<f32> = rects
+        .windows(2)
+        .map(|p| p[1].left() - p[0].right())
+        .collect();
+    assert!(
+        gaps.iter().all(|g| (g - gaps[0]).abs() < 0.5),
+        "uneven {gaps:?}"
+    );
+    let pad_gap = rects[0].left() - w.rect("pad0").right();
+    let steps_gap = w.rect("steps0").left() - rects[CONTROLS - 1].right();
+    for outer in [pad_gap, steps_gap] {
+        assert!(
+            outer >= 1.5 * GAP - 0.5 && outer > gaps[0],
+            "{outer} {gaps:?}"
+        );
+    }
+}
+
+#[test]
+fn every_header_is_centred_over_its_control() {
+    let mut w = Window::new();
+    w.plain(Vec::new());
+    for k in 0..CONTROLS {
+        let (head, rect) = (w.rect(&format!("header{k}")), w.rect(&format!("ctl{k}")));
+        assert!(
+            (head.center().x - rect.center().x).abs() < 0.5,
+            "header {k} at {head:?}, control {rect:?}"
+        );
+    }
+}
+
+#[test]
+fn minus_removes_the_last_row_and_undo_restores_it() {
+    let mut w = Window::new();
+    let id = w.app.tracks[w.idx].id;
+    w.app.add_groovebox_row(id);
+    w.plain(Vec::new());
+    let minus = w.rect("minus").center();
+    w.click(minus);
+    assert_eq!(w.groovebox().rows, 1);
+    w.app.undo();
+    assert_eq!(w.groovebox().rows, 2);
+}
+
+#[test]
+fn minus_is_hidden_at_one_row() {
+    let w = Window::new();
+    assert!(!has_rect(&w, "minus"));
+}
+
+#[test]
+fn init_resets_rows_and_steps_and_undo_restores_them() {
+    let mut w = Window::new();
+    let id = w.app.tracks[w.idx].id;
+    w.app.add_groovebox_row(id);
+    w.app.add_groovebox_row(id);
+    let mut g = w.groovebox();
+    g.pattern_mut().rows[1].steps[0] = 100;
+    w.app.apply_groovebox_edit(id, g, GestureEdge::Instant);
+    let wav = std::env::temp_dir().join(format!("groovebox_init_{}.wav", std::process::id()));
+    wav_writer::write_wav_f32(&wav, 1, 48_000, &[0.25; 4800]).unwrap();
+    let handle = w.app.tracks[w.idx].track.clone();
+    // A pad past the row count holds a sample too.
+    handle.with_clap_main_thread(|m| m.load_drum_pad(5, &wav.display().to_string()));
+    let named = |w: &Window| {
+        crate::midi_clip::note_name_override(
+            FIRST_PAD_NOTE + 5,
+            &w.app.tracks[w.idx].track.note_names_cached(),
+        )
+        .is_some()
+    };
+    assert!(named(&w));
+    w.plain(Vec::new());
+    let before = w.groovebox();
+    let init = w.rect("bar").left_top() + egui::vec2(6.0, 6.0);
+    w.click(init);
+    w.plain(Vec::new());
+    let after = w.groovebox();
+    assert_eq!(after, Groovebox::new(TimeSignature::COMMON));
+    assert!(!named(&w), "every pad is empty");
+    w.app.undo();
+    assert_eq!(w.groovebox(), before, "undo brings back the rows and steps");
+    assert!(named(&w), "undo brings the sample back");
+    std::fs::remove_file(&wav).ok();
+}

@@ -47,8 +47,7 @@ const HEADER_FONT_SIZE: f32 = 11.0;
 /// The preset bar's Init, Load, the arrows and Save: "Browse" follows it.
 const PRESET_BAR_WIDTH: f32 = 4.0 * BAR_CELL + 3.0 * BAR_GAP;
 // Each knob column is as wide as its header label (at least the knob).
-const KNOB_LABELS: [&str; 4] = ["Vol", "Pan", "Tune", "Choke"];
-const TIMING_LABELS: [&str; 3] = ["Len", "Offs", "Vel"];
+const CONTROL_LABELS: [&str; 8] = ["Vol", "Pan", "Tune", "Choke", "Mode", "Len", "Offs", "Vel"];
 /// A Choke knob's positions: none, then the groups' letters.
 const CHOKE_LABELS: [&str; 17] = [
     "none", "A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K", "L", "M", "N", "O", "P",
@@ -67,6 +66,8 @@ pub(crate) struct GrooveboxOutput {
     pub(crate) edit: Option<(Groovebox, GestureEdge)>,
     pub(crate) add_row: bool,
     pub(crate) remove_row: bool,
+    /// Init was pressed: the pattern goes back to one empty row (`init_groovebox`).
+    pub(crate) init: bool,
     /// "Bake MIDI": the selected slot becomes a library clip.
     pub(crate) bake: bool,
     /// The app's own sample drag ended over this window (`drumkit_ui::draw_panel`).
@@ -126,25 +127,34 @@ impl Editor {
 /// Every column's width, measured in the window's own fonts (StyleGuide section 2), from
 /// which every row, the header and the top bar take their x positions.
 struct Columns {
-    /// The sound block: the pad, the four knobs and the Mode dropdown.
-    sound: f32,
     pad: f32,
+    /// One knob's column: the knob itself, so the gaps between elements are even.
     knob: f32,
+    /// The Mode dropdown's width, and what it was before it was narrowed.
     mode: f32,
-    timing_knob: f32,
-    /// The timing block: the three knobs.
-    timing: f32,
-    /// "Browse": from Save to the timing block's right edge.
-    kit_button: f32,
+    #[cfg(test)]
+    mode_full: f32,
+    /// The gap between neighbouring elements of the pad-to-steps run.
+    gap: f32,
+    /// The gap between the pad and the first element, and the last and the steps.
+    outer: f32,
     group: usize,
     steps: f32,
     /// The steps block: the steps, or the top bar's Length and right-hand group if wider.
     steps_block: f32,
     tool: f32,
     length_combo: f32,
+    clear_pill: f32,
     top_pill: f32,
     slot_pill: f32,
 }
+
+/// The eight elements between the pad and the steps: Vol, Pan, Tune, Choke, Mode, Len,
+/// Offs, Vel. Both the row and the header place them from `Columns::controls`.
+const CONTROLS: usize = CONTROL_LABELS.len();
+const MODE_AT: usize = 4;
+/// The Mode column keeps this share of the width its widest entry needs.
+const MODE_SHARE: f32 = 0.85;
 
 impl Columns {
     fn new(ui: &egui::Ui, length: usize, meter: TimeSignature) -> Self {
@@ -158,11 +168,7 @@ impl Columns {
             )
         };
         let padding = ui.spacing().button_padding.x;
-        let knob = KNOB_LABELS
-            .iter()
-            .map(|l| header(l))
-            .fold(KnobSize::M.px(), f32::max)
-            .ceil();
+        let knob = KnobSize::M.px();
         // A combo box's outer width for its widest entry, as egui lays the button out: the
         // text in the Button style, the icon and its spacing, the button's padding. Given as
         // the box's width, every entry draws the box at exactly this width.
@@ -177,36 +183,34 @@ impl Columns {
                 + 2.0 * padding)
                 .ceil()
         };
-        let mode = combo(&MODE_NAMES);
-        // The pad stands under Init and Load, as wide, room for a long pad name; the
-        // sound block then runs past Save.
+        let mode_full = combo(&MODE_NAMES);
+        let mode = (mode_full * MODE_SHARE).round();
+        // The pad stands under Init and Load, as wide, room for a long pad name.
         let pad = 2.0 * BAR_CELL + BAR_GAP;
-        let sound = pad + GAP + 4.0 * knob + 3.0 * GAP + GAP + mode;
-        let timing_knob = TIMING_LABELS
-            .iter()
-            .map(|l| header(l))
-            .fold(KnobSize::M.px(), f32::max)
+        // Neighbours are an even gap apart; a header wider than its element overhangs
+        // into the gap, so the gap grows until two overhangs never meet.
+        let widths: [f32; CONTROLS] =
+            std::array::from_fn(|k| if k == MODE_AT { mode } else { knob });
+        let overhang: [f32; CONTROLS] =
+            std::array::from_fn(|k| ((header(CONTROL_LABELS[k]) - widths[k]) / 2.0).max(0.0));
+        let gap = (1..CONTROLS)
+            .map(|k| overhang[k - 1] + overhang[k] + 2.0)
+            .fold(GAP, f32::max)
             .ceil();
-        let mut timing = 3.0 * timing_knob + 2.0 * GAP;
-        // The kit button ends where the timing block does, so the bar reads as two halves
-        // over the blocks; a wider label widens the block under it.
-        let mut kit_button = sound + GAP + timing - (PRESET_BAR_WIDTH + GAP);
-        let label = (width("Browse") + 2.0 * padding).ceil();
-        if label > kit_button {
-            timing += label - kit_button;
-            kit_button = label;
-        }
+        let outer = 2.0 * GAP;
         let group = step_group(meter);
         let steps = step_row_size(length, group).x;
         let tool = (width(super::icons::ROW_MENU) + 2.0 * padding).ceil();
         let length_combo = combo(&["32"]);
-        let top_pill = pill_width_for(ui, &["Clear", "Bake MIDI"]);
+        // Clear is as wide as Init, Load and Save.
+        let clear_pill = BAR_CELL.max(pill_width_for(ui, &["Clear"]));
+        let top_pill = pill_width_for(ui, &["Bake MIDI"]);
         let slot_pill = pill_width_tight(ui, &SLOT_NAMES);
         let top_bar = width("Length").ceil()
             + GAP
             + length_combo
             + GAP
-            + top_pill
+            + clear_pill
             + GAP
             + 4.0 * slot_pill
             + 3.0 * PILL_SPACING
@@ -214,30 +218,46 @@ impl Columns {
             + top_pill;
         let steps_block = steps.max(top_bar - GAP - tool);
         Columns {
-            sound,
             pad,
             knob,
             mode,
-            timing_knob,
-            timing,
-            kit_button,
+            #[cfg(test)]
+            mode_full,
+            gap,
+            outer,
             group,
             steps,
             steps_block,
             tool,
             length_combo,
+            clear_pill,
             top_pill,
             slot_pill,
         }
     }
 
-    /// Where the timing block starts, from the row's left edge.
-    fn timing_left(&self) -> f32 {
-        self.sound + GAP
+    /// Each element's (x, width) from the row's left edge.
+    fn controls(&self) -> [(f32, f32); CONTROLS] {
+        let mut x = self.pad + self.outer;
+        std::array::from_fn(|k| {
+            let width = if k == MODE_AT { self.mode } else { self.knob };
+            let at = (x, width);
+            x += width + self.gap;
+            at
+        })
     }
 
+    /// Where the steps start: after the elements and the outer gap, and never before the
+    /// bar's own buttons (with Browse) and a gap have ended.
     fn steps_left(&self) -> f32 {
-        self.timing_left() + self.timing + GAP
+        let (x, w) = self.controls()[CONTROLS - 1];
+        let bar = PRESET_BAR_WIDTH + BAR_GAP + BAR_CELL + GAP;
+        (x + w + self.outer).max(bar)
+    }
+
+    /// Clear, the slots and Bake MIDI, the top bar's right-hand group.
+    fn group_width(&self) -> f32 {
+        self.clear_pill + GAP + 4.0 * self.slot_pill + 3.0 * PILL_SPACING + GAP + self.top_pill
     }
 
     fn width(&self) -> f32 {
@@ -291,7 +311,7 @@ pub(crate) fn draw_panel(
         let length = usize::from(groovebox.length).clamp(1, MAX_STEPS);
         let cols = Columns::new(ui, length, ctx.meter);
         let left = ui.cursor().min.x;
-        top_bar(ui, handle, track, &cols, &mut ed, &ctx, salt);
+        top_bar(ui, &mut out, handle, track, &cols, &mut ed, &ctx, salt);
 
         let selected_id = egui::Id::new(("groovebox_selected_pad", salt));
         let mut selected = ui
@@ -345,8 +365,13 @@ pub(crate) fn draw_panel(
             }
         }
         let bottom = ui.cursor().min.y - GAP;
-        for x in [cols.timing_left(), cols.steps_left()] {
-            let x = left + x - GAP / 2.0;
+        let controls = cols.controls();
+        let (mode_x, mode_w) = controls[MODE_AT];
+        for x in [
+            mode_x + mode_w + cols.gap / 2.0,
+            cols.steps_left() - cols.outer / 2.0,
+        ] {
+            let x = left + x;
             ui.painter().vline(
                 x,
                 top..=bottom,
@@ -360,6 +385,25 @@ pub(crate) fn draw_panel(
                 egui::Rect::from_center_size(rect.center(), egui::vec2(cols.pad, ITEM_HEIGHT));
             #[cfg(test)]
             test_geometry::note(ui.ctx(), "plus".to_string(), plus);
+            if rows > 1 {
+                let arrow = (BAR_CELL - BAR_GAP) / 2.0;
+                let at = left + cols.controls()[0].0;
+                let minus = egui::Rect::from_min_size(
+                    egui::pos2(at, rect.center().y - ITEM_HEIGHT / 2.0),
+                    egui::vec2(arrow, ITEM_HEIGHT),
+                );
+                #[cfg(test)]
+                test_geometry::note(ui.ctx(), "minus".to_string(), minus);
+                let padding = ui.spacing().button_padding.x;
+                ui.spacing_mut().button_padding.x = 0.0;
+                let response = ui
+                    .put(minus, egui::Button::new("-"))
+                    .on_hover_text(format!("Remove the last row (pad {rows})"));
+                ui.spacing_mut().button_padding.x = padding;
+                if response.clicked() {
+                    out.remove_row = true;
+                }
+            }
             let response = ui.put(plus, egui::Button::new("+")).on_hover_text(format!(
                 "Add a row: pad {}. Drop a sample here to load it onto that pad.",
                 rows + 1
@@ -403,8 +447,10 @@ pub(crate) fn draw_panel(
 /// The bar: the kit presets with "Browse" over the sound and timing blocks,
 /// then Length over the steps and, right-aligned to the window, Clear, the slots and
 /// Bake MIDI. Under it, the kit browser's status line.
+#[allow(clippy::too_many_arguments)]
 fn top_bar(
     ui: &mut egui::Ui,
+    out: &mut GrooveboxOutput,
     handle: &Arc<InstrumentHandle>,
     track: &Arc<crate::audio::TrackHandle>,
     cols: &Columns,
@@ -421,6 +467,7 @@ fn top_bar(
     let kit_dialog = browse_dialog(handle, "drumkit_kit_browser");
     if super::preset_ui::take_init_done(ui, salt) {
         kit_dialog.clear_status(ui);
+        out.init = true;
     }
     let left = ui.cursor().min.x;
     let bar = ui.horizontal(|ui| {
@@ -432,7 +479,10 @@ fn top_bar(
             |ui| {
                 ui.set_clip_rect(ui.max_rect().intersect(ui.clip_rect()));
                 let mut kit_button = |ui: &mut egui::Ui| {
-                    if plain_pill_button(ui, "Browse", cols.kit_button)
+                    let browse = plain_pill_button(ui, "Browse", BAR_CELL);
+                    #[cfg(test)]
+                    test_geometry::note(ui.ctx(), "browse".to_string(), browse.rect);
+                    if browse
                         .on_hover_text("Browse for more kits: an .sfz or .idf imports its kit")
                         .clicked()
                     {
@@ -446,7 +496,9 @@ fn top_bar(
         if at > 0.0 {
             ui.add_space(at);
         }
-        ui.label("Length");
+        let _label = ui.label("Length");
+        #[cfg(test)]
+        test_geometry::note(ui.ctx(), "length_label".to_string(), _label.rect);
         let choices = length_choices(ctx.meter);
         let mut length = ed.working.length;
         crate::ui::widgets::dropdown(("groovebox_length", salt))
@@ -464,13 +516,15 @@ fn top_bar(
         }
 
         let right = left + cols.width();
-        let group =
-            cols.top_pill + GAP + 4.0 * cols.slot_pill + 3.0 * PILL_SPACING + GAP + cols.top_pill;
+        let group = cols.group_width();
         let at = right - group - ui.cursor().min.x;
         if at > 0.0 {
             ui.add_space(at);
         }
-        if button_pill(ui, "Clear", false, cols.top_pill)
+        let clear = button_pill(ui, "Clear", false, cols.clear_pill);
+        #[cfg(test)]
+        test_geometry::note(ui.ctx(), "clear".to_string(), clear.rect);
+        if clear
             .on_hover_text("Empty every row of this slot")
             .clicked()
         {
@@ -546,16 +600,18 @@ fn header(ui: &mut egui::Ui, cols: &Columns, length: usize, left: f32) {
             color,
         );
     };
-    let mut x = cols.pad + GAP;
-    for label in KNOB_LABELS {
-        at(x, cols.knob, label);
-        x += cols.knob + GAP;
-    }
-    at(x, cols.mode, "Mode");
-    let mut x = cols.timing_left();
-    for label in TIMING_LABELS {
-        at(x, cols.timing_knob, label);
-        x += cols.timing_knob + GAP;
+    for (k, ((x, width), label)) in cols.controls().into_iter().zip(CONTROL_LABELS).enumerate() {
+        at(x, width, label);
+        let _ = k;
+        #[cfg(test)]
+        test_geometry::note(
+            ui.ctx(),
+            format!("header{k}"),
+            egui::Rect::from_center_size(
+                egui::pos2(left + x + width / 2.0, rect.center().y),
+                egui::Vec2::ZERO,
+            ),
+        );
     }
     for step in (0..length).step_by(cols.group) {
         let x = cols.steps_left() + step_cell_left(step, cols.group);
@@ -588,16 +644,23 @@ enum RowAction {
     Remove,
 }
 
-/// A fixed-size cell of the row, its content centred vertically.
-fn cell<R>(ui: &mut egui::Ui, width: f32, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
-    ui.allocate_ui_with_layout(
-        egui::vec2(width, ROW_HEIGHT),
-        egui::Layout::left_to_right(egui::Align::Center),
-        |ui| {
-            ui.set_min_size(egui::vec2(width, ROW_HEIGHT));
-            add(ui)
-        },
-    )
+/// A fixed-size cell of the row at `x` from its left edge, its content centred vertically.
+fn cell<R>(
+    ui: &mut egui::Ui,
+    row: egui::Rect,
+    x: f32,
+    width: f32,
+    add: impl FnOnce(&mut egui::Ui) -> R,
+) -> R {
+    let rect =
+        egui::Rect::from_min_size(row.min + egui::vec2(x, 0.0), egui::vec2(width, ROW_HEIGHT));
+    let builder = egui::UiBuilder::new()
+        .max_rect(rect)
+        .layout(egui::Layout::left_to_right(egui::Align::Center));
+    ui.allocate_new_ui(builder, |ui| {
+        ui.set_min_size(rect.size());
+        add(ui)
+    })
     .inner
 }
 
@@ -621,8 +684,20 @@ fn draw_row(
     let current = ed.working.pattern().rows[i].clone();
     let control = |slot: usize| &handle.controls[i * SLOTS_PER_PAD + slot];
     let mut action = None;
-    let drawn = ui.horizontal(|ui| {
-        cell(ui, cols.pad, |ui| {
+    #[cfg(test)]
+    test_geometry::note(
+        ui.ctx(),
+        format!("pad{i}"),
+        egui::Rect::from_min_size(ui.cursor().min, egui::vec2(cols.pad, ROW_HEIGHT)),
+    );
+    let (row_rect, _) =
+        ui.allocate_exact_size(egui::vec2(cols.width(), ROW_HEIGHT), egui::Sense::hover());
+    let controls = cols.controls();
+    let builder = egui::UiBuilder::new()
+        .max_rect(row_rect)
+        .layout(egui::Layout::left_to_right(egui::Align::Center));
+    ui.allocate_new_ui(builder, |ui| {
+        cell(ui, row_rect, 0.0, cols.pad, |ui| {
             if draw_pad(
                 ui,
                 handle,
@@ -637,8 +712,8 @@ fn draw_row(
             }
         });
         let knob_id = |what: &str| egui::Id::new(("groovebox_pad_knob", what, row.salt, i));
-        cell(ui, cols.knob, |ui| {
-            knob_control_ui(
+        cell(ui, row_rect, controls[0].0, cols.knob, |ui| {
+            let _r = knob_control_ui(
                 ui,
                 knob_id("vol"),
                 control(SLOT_VOLUME_DB),
@@ -646,9 +721,11 @@ fn draw_row(
                 db_format(1),
             )
             .on_hover_text("Volume");
+            #[cfg(test)]
+            test_geometry::note(ui.ctx(), "ctl0".to_string(), _r.rect);
         });
-        cell(ui, cols.knob, |ui| {
-            pan_knob_control_ui(
+        cell(ui, row_rect, controls[1].0, cols.knob, |ui| {
+            let _r = pan_knob_control_ui(
                 ui,
                 knob_id("pan"),
                 control(SLOT_PAN),
@@ -656,18 +733,23 @@ fn draw_row(
                 crate::ui::BIPOLAR_PAN_FORMAT,
             )
             .on_hover_text("Pan");
+            #[cfg(test)]
+            test_geometry::note(ui.ctx(), "ctl1".to_string(), _r.rect);
         });
-        cell(ui, cols.knob, |ui| {
+        cell(ui, row_rect, controls[2].0, cols.knob, |ui| {
             let format = KnobFormat::Raw {
                 decimals: 0,
                 suffix: " st",
             };
-            pan_knob_control_ui(ui, knob_id("tune"), control(SLOT_TUNE), KnobSize::M, format)
-                .on_hover_text("Tune");
+            let _r =
+                pan_knob_control_ui(ui, knob_id("tune"), control(SLOT_TUNE), KnobSize::M, format)
+                    .on_hover_text("Tune");
+            #[cfg(test)]
+            test_geometry::note(ui.ctx(), "ctl2".to_string(), _r.rect);
         });
-        cell(ui, cols.knob, |ui| {
+        cell(ui, row_rect, controls[3].0, cols.knob, |ui| {
             let format = KnobFormat::StepLabels(&CHOKE_LABELS);
-            knob_control_ui(
+            let _r = knob_control_ui(
                 ui,
                 knob_id("choke"),
                 control(SLOT_CHOKE_GROUP),
@@ -675,8 +757,10 @@ fn draw_row(
                 format,
             )
             .on_hover_text("Choke group: a hit silences the other pads of its group");
+            #[cfg(test)]
+            test_geometry::note(ui.ctx(), "ctl3".to_string(), _r.rect);
         });
-        cell(ui, cols.mode, |ui| {
+        cell(ui, row_rect, controls[MODE_AT].0, cols.mode, |ui| {
             // A build of the kit from before pads had a Mode has none to show.
             if handle.controls.len() >= PARAM_COUNT {
                 mode_dropdown(ui, handle, track, i, cols.mode, row.salt);
@@ -712,13 +796,16 @@ fn draw_row(
         for (k, (knob, value)) in timing.iter().enumerate() {
             // A pad in Run plays its sample to the end: its note length does nothing there.
             let active = k != 0 || super::drumkit_ui::pad_mode(handle, i) != 0;
-            let (edit, _rect) = cell(ui, cols.timing_knob, |ui| {
+            let (edit, _rect) = cell(ui, row_rect, controls[MODE_AT + 1 + k].0, cols.knob, |ui| {
                 widget_state_scope(ui, WidgetState::active_if(active), |ui| {
                     knob.show(ui, *value)
                 })
             });
             #[cfg(test)]
-            test_geometry::note(ui.ctx(), format!("{:?}", knob.id), _rect);
+            {
+                test_geometry::note(ui.ctx(), format!("{:?}", knob.id), _rect);
+                test_geometry::note(ui.ctx(), format!("ctl{}", MODE_AT + 1 + k), _rect);
+            }
             if let Some((value, edge)) = edit {
                 ed.change_row(i, edge, |r| match k {
                     0 => r.note_length = value as u8,
@@ -727,15 +814,9 @@ fn draw_row(
                 });
             }
         }
-        // A kit button wider than the three knobs widens the timing block past them.
-        let slack = cols.timing - (3.0 * cols.timing_knob + 2.0 * GAP);
-        if slack > 0.0 {
-            ui.add_space(slack);
-        }
-
-        let (block, _) = ui.allocate_exact_size(
+        let block = egui::Rect::from_min_size(
+            row_rect.min + egui::vec2(cols.steps_left(), 0.0),
             egui::vec2(cols.steps_block, ROW_HEIGHT),
-            egui::Sense::hover(),
         );
         let rect = egui::Rect::from_min_size(block.min, egui::vec2(cols.steps, ROW_HEIGHT));
         #[cfg(test)]
@@ -774,7 +855,8 @@ fn draw_row(
             );
         }
 
-        let menu = cell(ui, cols.tool, |ui| {
+        let tool_x = cols.steps_left() + cols.steps_block + GAP;
+        let menu = cell(ui, row_rect, tool_x, cols.tool, |ui| {
             ui.menu_button(super::icons::ROW_MENU, |ui| {
                 let tool = step_tools_menu(ui, clipboard(ui.ctx()).is_some()).map(RowAction::Tool);
                 if row.last && i > 0 {
@@ -795,8 +877,7 @@ fn draw_row(
         action = menu.inner.flatten();
     });
     #[cfg(test)]
-    test_geometry::note(ui.ctx(), format!("row{i}"), drawn.response.rect);
-    let _ = drawn;
+    test_geometry::note(ui.ctx(), format!("row{i}"), row_rect);
     action
 }
 
@@ -898,6 +979,8 @@ fn mode_dropdown(
     let mut env_picked = false;
     let combo = crate::ui::widgets::dropdown(("groovebox_mode", salt, pad))
         .width(width)
+        // The narrowed column elides a name that no longer fits instead of growing.
+        .wrap_mode(egui::TextWrapMode::Truncate)
         .selected_text(MODE_NAMES[current])
         .show_ui(ui, |ui| {
             for (value, (&label, hover)) in MODE_NAMES.iter().zip(MODE_HELP).enumerate() {
@@ -917,6 +1000,8 @@ fn mode_dropdown(
         .on_hover_text("What a note-off does to the pad; Env opens its envelope");
     #[cfg(test)]
     test_geometry::note(ui.ctx(), format!("mode{pad}"), response.rect);
+    #[cfg(test)]
+    test_geometry::note(ui.ctx(), format!("ctl{MODE_AT}"), response.rect);
     envelope_dialog(ui, handle, track, pad, &response, env_picked, salt);
 }
 
