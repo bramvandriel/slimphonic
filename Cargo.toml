@@ -89,6 +89,15 @@ crossover = { path = "crates/crossover" }
 # Export tests read tags back and decode with gapless on, as audio_decode does.
 symphonia = { version = "0.5", features = ["aiff", "mp3", "aac", "isomp4"] }
 
+# The loom model of the pool's task-graph hand-out (src/thread_pool/loom_model.rs),
+# built only under `--cfg slimphonic_loom`; a plain `--cfg loom` would also
+# switch code paths inside our dependencies.
+[target.'cfg(slimphonic_loom)'.dev-dependencies]
+loom = "0.7"
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(slimphonic_loom)'] }
+
 [profile.release]
 opt-level = 2
 lto = true
