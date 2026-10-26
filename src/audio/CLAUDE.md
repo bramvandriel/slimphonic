@@ -33,7 +33,7 @@ Recording and input capture: `src/audio_input/CLAUDE.md`.
 | `audio_backend/cpal_pulse.rs` | `CpalPulseBackend`: output through cpal (ALSA), inputs through libpulse; the default backend. |
 | `audio_backend/cpal_pulse/pulse_input.rs` | `PulseInputBackend`: one libpulse record stream and capture thread per source, shared by bound tracks. |
 | `audio_backend/fake.rs` | Test-only: `FakeBackend`, `FakeDriver`, `FakeInputBackend`: scripted streams and captures the test pumps block by block. |
-| `audio_backend/mod.rs` | The backend seam: `AudioBackend`, `Process`, `DuplexBlock`, `StreamEvents`; nothing else names a platform audio API. |
+| `audio_backend/mod.rs` | The backend seam: `AudioBackend`, `Process`, `DuplexBlock`, `StreamEvents`; nothing else names a platform audio API. `audio_backend/worker_context.rs`: the `WorkerContext` a stream hands the pool's workers to join (and leave) on their own threads. |
 | `live_events.rs` | `LiveEvent`, `LiveEventQueue`, `LiveTiming`: wait-free ring delivering live note/controller events to the audio thread; `LiveSource` tags each event with its device, channel and recording lane, and `BlockCapture`/`CapturedEvent` date it for the MIDI recorder. |
 | `lock.rs` | `LockIgnorePoison`, `AudioMutex`, `StructuralGuard`: poison-tolerant locks; `try_lock_audio` versus `lock_structural`. |
 | `loop_range.rs` | `LoopRange`, `SongLoop`, `TransportStart`: the song's loop range as a placed clip with no content. |
@@ -41,7 +41,7 @@ Recording and input capture: `src/audio_input/CLAUDE.md`.
 | `oversampling.rs` | `ChannelOversampler`: 2/4/8x oversampled hard clip for the master bus, halfband FIR stages. |
 | `plugin_readouts.rs` | `PluginReadouts`, `EnvelopeReading`, `ATTENTION_*` flags: lock-free per-plugin readouts and attention bits for the GUI. |
 | `published.rs` | `Published<T>`: GUI-built value handed to the audio thread through a mailbox, with publish-if-changed. |
-| `rt_priority.rs` | Real-time status bookkeeping (`RtRole`, `RtStatus`) and the FTZ/DAZ denormal mode for threads that render audio; the OS scheduling calls are in `src/platform/rt`. |
+| `rt_priority.rs` | Real-time status bookkeeping (`RtRole`, `RtStatus`), the audio-thread and PipeWire raises that record into it, and the FTZ/DAZ denormal mode for threads that render audio; the OS scheduling calls are in `src/platform/rt`. |
 | `transport_fields.rs` | `MusicalFields`: bar/beat/meter fields a plugin wants from the transport, shared by CLAP and VST3. |
 
 ## Real-time rules

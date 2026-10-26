@@ -568,6 +568,7 @@ impl AudioEngine {
             callbacks,
         )?;
         stream.start()?;
+        crate::clap_host::publish_worker_context(stream.worker_context());
         let format = stream.format().clone();
         (self.sample_rate_min, self.sample_rate_max) = format.rate_range;
         self.sample_rate = format.sample_rate;

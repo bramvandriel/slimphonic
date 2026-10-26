@@ -23,10 +23,12 @@
 //! `run_dag` runs a small graph of dependent tasks over the caller and up
 //! to `k` workers (see `DagState` for the hand-out protocol).
 
+use crate::audio_backend::worker_context::WorkerContext;
+use crate::lock::LockIgnorePoison;
 use clap_abi::ClapPlugin;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{fence, AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 mod hand_out;
@@ -91,6 +93,32 @@ struct Shared {
     busy: AtomicBool,
     shutdown: AtomicBool,
     dag: DagState,
+    /// The context workers join, set by the engine when a stream opens.
+    /// Only workers read it, after they park and outside any session, so
+    /// the lock never sits on the callback's path; the generation beside
+    /// it is the lock-free "is mine stale" check.
+    context: Mutex<WorkerContext>,
+    context_generation: AtomicU64,
+    /// Per worker (slot - 1): the generation it joined and its state,
+    /// packed by `pack_slot`. One word, so `run_dag` never reads a state
+    /// from one join and a generation from another.
+    slots: [AtomicU64; MAX_WORKERS],
+}
+
+/// A worker's state in its `Shared::slots` word. Only `SLOT_READY` with the
+/// current context generation is invited to a graph run.
+const SLOT_REJOINING: u64 = 0;
+const SLOT_READY: u64 = 1;
+/// Never granted real-time, or demoted since; stays so until the next
+/// context generation.
+const SLOT_NOT_REALTIME: u64 = 2;
+
+fn pack_slot(generation: u64, state: u64) -> u64 {
+    (generation << 2) | state
+}
+
+fn slot_is_ready(word: u64, context_generation: u64) -> bool {
+    word == pack_slot(context_generation, SLOT_READY)
 }
 
 /// A graph of tasks `0..n`: `in_degree[i]` predecessors still to finish
@@ -136,6 +164,11 @@ impl ThreadPool {
     /// `pool_size_for(performance cores)` workers (the calling thread
     /// pitches in as one more).
     pub fn new() -> Self {
+        Self::with_context(WorkerContext::platform_default())
+    }
+
+    /// A pool whose workers start in `context`.
+    fn with_context(context: WorkerContext) -> Self {
         let worker_count = pool_size_for(crate::platform::cpu::performance_cores());
         let shared = Arc::new(Shared {
             generation: AtomicU32::new(0),
@@ -147,6 +180,9 @@ impl ThreadPool {
             busy: AtomicBool::new(false),
             shutdown: AtomicBool::new(false),
             dag: DagState::new(),
+            context_generation: AtomicU64::new(context.generation),
+            context: Mutex::new(context),
+            slots: std::array::from_fn(|_| AtomicU64::new(pack_slot(0, SLOT_REJOINING))),
         });
         let workers = (0..worker_count)
             .map(|i| {
@@ -154,19 +190,55 @@ impl ThreadPool {
                 std::thread::Builder::new()
                     .name(format!("clap-thread-pool-{i}"))
                     .spawn(move || {
-                        // Same real-time class as the audio thread: it waits
-                        // on these workers, so an ordinary-priority worker
-                        // would be a priority-inversion hazard.
-                        let _rt = crate::rt_priority::raise_current_thread_priority(
-                            crate::rt_priority::RtRole::AudioWorker,
-                        );
                         crate::rt_priority::enable_flush_denormals();
                         worker_loop(&shared, i + 1)
                     })
                     .expect("failed to spawn a clap.thread-pool worker thread")
             })
             .collect();
-        Self { shared, workers }
+        let pool = Self { shared, workers };
+        // Tests assume the workers are in from the start; a real pool
+        // never waits for the D-Bus round trips of the first joins.
+        #[cfg(test)]
+        pool.wait_until_joined();
+        pool
+    }
+
+    /// Publishes the context of a newly opened stream and wakes every
+    /// worker to rejoin it. Call it from the GUI or engine thread, outside
+    /// a graph run: a worker woken inside one still claims nothing until
+    /// its rejoin is done, but the join (a D-Bus round trip) is slow.
+    /// Workers not yet through the rejoin are not invited to graphs.
+    pub(crate) fn set_worker_context(&self, context: WorkerContext) {
+        let s = &*self.shared;
+        {
+            let mut current = s.context.lock_ignore_poison();
+            // Streams of two engines can publish out of order.
+            if context.generation <= current.generation {
+                return;
+            }
+            // Inside the lock, so a worker that reads the new context
+            // also finds this generation.
+            s.context_generation
+                .store(context.generation, Ordering::Release);
+            *current = context;
+        }
+        s.generation.fetch_add(1, Ordering::Release);
+        for w in &self.workers {
+            w.thread().unpark();
+        }
+    }
+
+    /// Workers that are real-time in the current context: the ones
+    /// `run_dag` may invite.
+    // Until the mixer uses it (the next unit).
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn real_time_workers(&self) -> usize {
+        let generation = self.shared.context_generation.load(Ordering::Acquire);
+        self.shared.slots[..self.workers.len()]
+            .iter()
+            .filter(|slot| slot_is_ready(slot.load(Ordering::Acquire), generation))
+            .count()
     }
 
     /// Runs `exec(plugin_ptr, i)` for every `i in 0..num_tasks` across
@@ -205,6 +277,8 @@ impl ThreadPool {
         s.remaining.store(num_tasks, Ordering::Relaxed);
         s.next.store(pack(generation, 0), Ordering::Release);
         s.generation.fetch_add(1, Ordering::Release);
+        // Wakes every worker, real-time or not: `clap.thread-pool` work is
+        // not yet gated on the context (only `run_dag` is).
         for w in &self.workers {
             w.thread().unpark();
         }
@@ -253,7 +327,8 @@ impl ThreadPool {
             return Ok(());
         }
         let s = &*self.shared;
-        if k == 0
+        let invited = self.invite(k);
+        if invited == 0
             || n > MAX_DAG_TASKS
             || s.busy
                 .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
@@ -261,7 +336,7 @@ impl ThreadPool {
         {
             return run_serial(dag, task);
         }
-        let (generation, job) = open_run(&s.dag, k, dag, task);
+        let (generation, job) = open_run(&s.dag, invited, dag, task);
         s.generation.fetch_add(1, Ordering::Release);
         let mut guard = JoinGuard {
             shared: s,
@@ -270,16 +345,38 @@ impl ThreadPool {
             job,
             armed: true,
         };
-        for w in self.workers.iter().take(k) {
-            #[cfg(test)]
-            s.dag.probe.wakes.fetch_add(1, Ordering::Relaxed);
-            w.thread().unpark();
+        for (i, w) in self.workers.iter().enumerate() {
+            if invited >> i & 1 == 1 {
+                #[cfg(test)]
+                s.dag.probe.wakes.fetch_add(1, Ordering::Relaxed);
+                w.thread().unpark();
+            }
         }
         if guard.finish() {
             Err(Panicked)
         } else {
             Ok(())
         }
+    }
+}
+
+impl ThreadPool {
+    /// The bitmask (bit = slot - 1) of up to `k` workers that are real-time
+    /// in the current context.
+    fn invite(&self, k: usize) -> u64 {
+        let generation = self.shared.context_generation.load(Ordering::Acquire);
+        let mut mask = 0;
+        let mut chosen = 0;
+        for (i, slot) in self.shared.slots[..self.workers.len()].iter().enumerate() {
+            if chosen == k {
+                break;
+            }
+            if slot_is_ready(slot.load(Ordering::Acquire), generation) {
+                mask |= 1 << i;
+                chosen += 1;
+            }
+        }
+        mask
     }
 }
 
@@ -366,6 +463,26 @@ impl ThreadPool {
     pub(crate) fn worker_count(&self) -> usize {
         self.workers.len()
     }
+
+    #[cfg(test)]
+    pub(crate) fn worker_context_generation(&self) -> u64 {
+        self.shared.context_generation.load(Ordering::Acquire)
+    }
+
+    /// Until no worker is mid-join (a bounded wait, for a stuck worker).
+    #[cfg(test)]
+    fn wait_until_joined(&self) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while Instant::now() < deadline {
+            let settled = self.shared.slots[..self.workers.len()]
+                .iter()
+                .all(|slot| slot.load(Ordering::Acquire) & 3 != SLOT_REJOINING);
+            if settled {
+                return;
+            }
+            std::thread::yield_now();
+        }
+    }
 }
 
 impl Drop for ThreadPool {
@@ -423,6 +540,9 @@ const TRULY_SLEPT: Duration = Duration::from_micros(200);
 const FORCED_SLEEP: Duration = Duration::from_micros(10);
 
 fn worker_loop(shared: &Arc<Shared>, slot: usize) {
+    let mut joined = None;
+    // Joins the current context before the first park.
+    refresh_membership(shared, slot, &mut joined);
     let mut seen = shared.generation.load(Ordering::Acquire);
     let mut last_true_sleep = Instant::now();
     loop {
@@ -446,12 +566,54 @@ fn worker_loop(shared: &Arc<Shared>, slot: usize) {
             shared.dag.probe.parked_now.fetch_sub(1, Ordering::SeqCst);
         }
         if shared.shutdown.load(Ordering::Acquire) {
-            return;
+            break;
         }
         seen = shared.generation.load(Ordering::Acquire);
+        let ready = refresh_membership(shared, slot, &mut joined);
         run_available_tasks(shared);
-        drive_as_worker(&shared.dag, slot);
+        if ready {
+            drive_as_worker(&shared.dag, slot);
+            // A demotion during the run shows before the next one invites us.
+            refresh_membership(shared, slot, &mut joined);
+        }
     }
+    if let Some(context) = joined {
+        context.leave();
+    }
+}
+
+/// Brings this worker's slot word up to date, outside any graph run: joins
+/// the pool's current context if it is newer than the one joined (leaving
+/// the old), else checks the thread is still real-time. True if the worker
+/// may take graph tasks.
+fn refresh_membership(shared: &Shared, slot: usize, joined: &mut Option<WorkerContext>) -> bool {
+    let word = &shared.slots[slot - 1];
+    let wanted = shared.context_generation.load(Ordering::Acquire);
+    if joined.as_ref().is_none_or(|c| c.generation != wanted) {
+        let old = word.load(Ordering::Relaxed) >> 2;
+        word.store(pack_slot(old, SLOT_REJOINING), Ordering::Release);
+        if let Some(old) = joined.take() {
+            old.leave();
+        }
+        let context = shared.context.lock_ignore_poison().clone();
+        // A failed join counts as not real-time.
+        let state = match context.join().is_realtime() {
+            true => SLOT_READY,
+            false => SLOT_NOT_REALTIME,
+        };
+        word.store(pack_slot(context.generation, state), Ordering::Release);
+        *joined = Some(context);
+        return state == SLOT_READY;
+    }
+    let current = word.load(Ordering::Relaxed);
+    if current & 3 == SLOT_READY && !crate::platform::rt::is_current_thread_realtime() {
+        word.store(
+            pack_slot(current >> 2, SLOT_NOT_REALTIME),
+            Ordering::Release,
+        );
+        return false;
+    }
+    current & 3 == SLOT_READY
 }
 
 #[cfg(test)]
@@ -819,6 +981,209 @@ mod tests {
         let k = pool.worker_count().min(2);
         assert_eq!(violations_of_one_run(&pool, k, &dag), 0);
         assert_eq!(pool.shared.dag.probe.wakes.load(Ordering::SeqCst), k as u32);
+    }
+
+    /// Runs `n` independent tasks over up to `k` workers; each spins about
+    /// `spin` first so the workers get a chance to claim some.
+    fn run_wide(
+        pool: &ThreadPool,
+        k: usize,
+        n: usize,
+        spin: Duration,
+        body: &(dyn Fn(usize, usize) + Sync),
+    ) {
+        let in_degree = vec![0u32; n];
+        let successors = vec![Vec::new(); n];
+        let caller_only = vec![false; n];
+        let seed_order: Vec<usize> = (0..n).collect();
+        let dag = Dag {
+            in_degree: &in_degree,
+            successors: &successors,
+            caller_only: &caller_only,
+            seed_order: &seed_order,
+        };
+        let result = pool.run_dag(k, &dag, &|i, slot| {
+            let start = Instant::now();
+            while start.elapsed() < spin {
+                std::hint::spin_loop();
+            }
+            body(i, slot);
+        });
+        assert_eq!(result, Ok(()));
+    }
+
+    fn wait_for(what: &str, condition: impl Fn() -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !condition() {
+            assert!(Instant::now() < deadline, "timed out waiting for {what}");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    #[test]
+    fn demoted_worker_is_never_invited_and_rejoins_on_next_context() {
+        let _guard = TEST_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let pool = ThreadPool::new();
+        let workers = pool.worker_count();
+        assert_eq!(pool.real_time_workers(), workers);
+        let demoted = AtomicUsize::new(0);
+        for _ in 0..500 {
+            run_wide(&pool, workers, 8, Duration::from_micros(200), &|_, slot| {
+                if slot > 0
+                    && demoted
+                        .compare_exchange(0, slot, Ordering::SeqCst, Ordering::SeqCst)
+                        .is_ok()
+                {
+                    crate::platform::rt::force_demote_current_thread();
+                }
+            });
+            if demoted.load(Ordering::SeqCst) != 0 {
+                break;
+            }
+        }
+        let demoted = demoted.load(Ordering::SeqCst);
+        assert_ne!(demoted, 0, "a worker took a task");
+        wait_for("the demotion to show", || {
+            pool.real_time_workers() == workers - 1
+        });
+
+        let ran_on_demoted = AtomicU32::new(0);
+        for _ in 0..100 {
+            run_wide(&pool, workers, 8, Duration::from_micros(50), &|_, slot| {
+                if slot == demoted {
+                    ran_on_demoted.fetch_add(1, Ordering::SeqCst);
+                }
+            });
+        }
+        assert_eq!(ran_on_demoted.load(Ordering::SeqCst), 0);
+        assert_eq!(pool.real_time_workers(), workers - 1);
+
+        let next = pool.worker_context_generation() + 1;
+        pool.set_worker_context(WorkerContext::new(
+            next,
+            crate::audio_backend::worker_context::WorkerContextKind::Test,
+        ));
+        wait_for("every worker to rejoin", || {
+            pool.real_time_workers() == workers
+        });
+        for _ in 0..500 {
+            run_wide(&pool, workers, 8, Duration::from_micros(200), &|_, slot| {
+                if slot == demoted {
+                    ran_on_demoted.fetch_add(1, Ordering::SeqCst);
+                }
+            });
+            if ran_on_demoted.load(Ordering::SeqCst) != 0 {
+                break;
+            }
+        }
+        assert_ne!(
+            ran_on_demoted.load(Ordering::SeqCst),
+            0,
+            "it is invited again"
+        );
+    }
+
+    #[test]
+    fn new_context_makes_every_worker_rejoin_before_its_next_session() {
+        let _guard = TEST_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let pool = ThreadPool::new();
+        let workers = pool.worker_count();
+        let mut generation = pool.worker_context_generation();
+        let ran_on_workers = AtomicU32::new(0);
+        let stale = AtomicU32::new(0);
+        for _ in 0..50 {
+            generation += 1;
+            pool.set_worker_context(WorkerContext::new(
+                generation,
+                crate::audio_backend::worker_context::WorkerContextKind::Test,
+            ));
+            // The very next session, with no wait for the rejoin.
+            run_wide(&pool, workers, 8, Duration::from_micros(100), &|_, slot| {
+                if slot > 0 {
+                    ran_on_workers.fetch_add(1, Ordering::SeqCst);
+                    let joined = crate::audio_backend::worker_context::test_joined_generation();
+                    if joined != Some(generation) {
+                        stale.fetch_add(1, Ordering::SeqCst);
+                    }
+                }
+            });
+        }
+        assert_eq!(
+            stale.load(Ordering::SeqCst),
+            0,
+            "a worker ran on an old context"
+        );
+        assert_ne!(
+            ran_on_workers.load(Ordering::SeqCst),
+            0,
+            "workers took tasks"
+        );
+        wait_for("every worker to rejoin", || {
+            pool.real_time_workers() == workers
+        });
+    }
+
+    #[test]
+    fn worker_pinned_to_callers_cpu_still_finishes_while_caller_waits() {
+        let _guard = TEST_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let pool = Arc::new(ThreadPool::new());
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        let runner = {
+            let pool = pool.clone();
+            std::thread::spawn(move || {
+                let cpu = crate::platform::rt::current_cpu();
+                crate::platform::rt::pin_current_thread_to(cpu);
+                let pinned_worker_ran = AtomicU32::new(0);
+                for _ in 0..300 {
+                    run_wide(
+                        &pool,
+                        pool.worker_count(),
+                        6,
+                        Duration::from_micros(300),
+                        &|_, slot| {
+                            if slot > 0 {
+                                crate::platform::rt::pin_current_thread_to(cpu);
+                                pinned_worker_ran.fetch_add(1, Ordering::SeqCst);
+                            }
+                        },
+                    );
+                    if pinned_worker_ran.load(Ordering::SeqCst) >= 20 {
+                        break;
+                    }
+                }
+                done_tx
+                    .send(pinned_worker_ran.load(Ordering::SeqCst))
+                    .unwrap();
+            })
+        };
+        let ran = done_rx
+            .recv_timeout(Duration::from_secs(20))
+            .expect("the graph finished with a worker sharing the caller's CPU");
+        runner.join().unwrap();
+        assert!(ran > 0, "a pinned worker took tasks");
+    }
+
+    #[test]
+    fn failed_join_counts_as_not_realtime() {
+        let _guard = TEST_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let pool = ThreadPool::with_context(WorkerContext::failing_test(3));
+        assert_eq!(pool.real_time_workers(), 0);
+        let ran_on_worker = AtomicU32::new(0);
+        for _ in 0..20 {
+            run_wide(
+                &pool,
+                pool.worker_count(),
+                8,
+                Duration::from_micros(100),
+                &|_, slot| {
+                    if slot > 0 {
+                        ran_on_worker.fetch_add(1, Ordering::SeqCst);
+                    }
+                },
+            );
+        }
+        assert_eq!(ran_on_worker.load(Ordering::SeqCst), 0);
+        assert_eq!(pool.shared.dag.probe.wakes.load(Ordering::SeqCst), 0);
     }
 
     #[test]

@@ -17,6 +17,8 @@ use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+use super::worker_context::{next_generation, WorkerContext, WorkerContextKind};
+
 use super::{
     frames_to_ns, run_block, AudioStream, FrameClock, Process, StreamCallbacks, StreamFormat,
     StreamRequest,
@@ -50,6 +52,7 @@ pub struct OfflineStream {
     stop: Arc<AtomicBool>,
     finished: Arc<AtomicBool>,
     observed: Arc<AtomicU32>,
+    worker_context: WorkerContext,
     paced: bool,
     thread: Option<JoinHandle<()>>,
 }
@@ -77,6 +80,7 @@ impl OfflineStream {
             stop: Arc::new(AtomicBool::new(false)),
             finished: Arc::new(AtomicBool::new(false)),
             observed: Arc::new(AtomicU32::new(0)),
+            worker_context: WorkerContext::new(next_generation(), WorkerContextKind::Test),
             paced: false,
             thread: None,
         }
@@ -95,6 +99,10 @@ impl OfflineStream {
 }
 
 impl AudioStream for OfflineStream {
+    fn worker_context(&self) -> WorkerContext {
+        self.worker_context.clone()
+    }
+
     fn format(&self) -> &StreamFormat {
         &self.format
     }

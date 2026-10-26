@@ -131,7 +131,7 @@ fn explore(g: Graph, panics: Option<usize>, workers: usize, bound: usize) -> usi
             })
             .collect();
 
-        let (generation, job) = open_run(&d, workers, &dag, &task);
+        let (generation, job) = open_run(&d, (1u64 << workers) - 1, &dag, &task);
         start.store(1, Ordering::Release);
         drive_as_caller(&d, generation, n as u32, job);
         let aborted = d.abort.load(Ordering::Acquire);

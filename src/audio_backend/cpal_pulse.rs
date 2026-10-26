@@ -10,13 +10,14 @@ use std::sync::Arc;
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 
+use super::worker_context::{next_generation, WorkerContext, WorkerContextKind};
 use super::{
     run_block, AudioBackend, AudioStream, DeviceInfo, InputDelivery, StreamCallbacks, StreamFormat,
     StreamRequest,
 };
 use crate::audio_input::AudioInputBackend;
-use crate::platform::rt::{current_thread_id, raise_audio_thread_priority_async};
-use crate::rt_priority::enable_flush_denormals;
+use crate::platform::rt::current_thread_id;
+use crate::rt_priority::{enable_flush_denormals, raise_audio_thread_priority_async};
 
 mod pulse_input;
 pub use pulse_input::PulseInputBackend;
@@ -168,6 +169,7 @@ impl AudioBackend for CpalPulseBackend {
             format,
             observed,
             latency,
+            worker_context: WorkerContext::new(next_generation(), WorkerContextKind::LinuxRt),
         }))
     }
 
@@ -185,9 +187,14 @@ struct CpalStream {
     /// `BufferSize::Default` resolves to); zero until the first callback.
     observed: Arc<AtomicU32>,
     latency: Arc<AtomicU64>,
+    worker_context: WorkerContext,
 }
 
 impl AudioStream for CpalStream {
+    fn worker_context(&self) -> WorkerContext {
+        self.worker_context.clone()
+    }
+
     fn format(&self) -> &StreamFormat {
         &self.format
     }

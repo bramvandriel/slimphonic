@@ -721,6 +721,17 @@ pub(super) fn global_thread_pool() -> &'static crate::thread_pool::ThreadPool {
     POOL.get_or_init(crate::thread_pool::ThreadPool::new)
 }
 
+/// Hands the engine's newly opened stream's context to the pool's workers
+/// (GUI thread, outside a graph run).
+pub(crate) fn publish_worker_context(context: crate::audio_backend::worker_context::WorkerContext) {
+    global_thread_pool().set_worker_context(context);
+}
+
+#[cfg(test)]
+pub(crate) fn global_thread_pool_context_generation() -> u64 {
+    global_thread_pool().worker_context_generation()
+}
+
 /// While the mixer's task graph runs (`ThreadPool::run_dag`), the pool is
 /// busy, so the plugin's tasks run inline on this thread: allowed by CLAP,
 /// only slower.

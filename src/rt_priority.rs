@@ -3,54 +3,12 @@
 //! thread. Also the per-thread FPU denormal mode those same threads set.
 
 use crate::lock::LockIgnorePoison;
-use crate::platform::rt::{current_thread_id, request_and_verify_unguarded, RT_TIME_EXCEEDED};
+use crate::platform::rt::{
+    already_realtime, current_thread_id, pipewire_data_loop_tids_of_process,
+    request_and_verify_unguarded, RtOutcome, RT_TIME_EXCEEDED,
+};
 use std::sync::atomic::Ordering;
 use std::sync::Mutex;
-
-/// What a thread actually ended up with, verified against the kernel
-/// after the request (see `verify_outcome`), never just the reply.
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) enum RtOutcome {
-    /// `SCHED_FIFO` set directly, at this priority.
-    Fifo(i32),
-    /// Real-time via RealtimeKit, at this priority.
-    RtkitRealtime(i32),
-    /// Not real-time; RealtimeKit only granted this nice level.
-    RtkitNice(i32),
-    Normal {
-        reason: String,
-    },
-}
-
-impl RtOutcome {
-    pub(crate) fn is_realtime(&self) -> bool {
-        matches!(self, RtOutcome::Fifo(_) | RtOutcome::RtkitRealtime(_))
-    }
-
-    /// The compact form the Audio popup's "Real-time priority" row shows.
-    pub(crate) fn short_label(&self) -> String {
-        match self {
-            RtOutcome::Fifo(n) => format!("RT {n} (FIFO)"),
-            RtOutcome::RtkitRealtime(n) => format!("RT {n} (RealtimeKit)"),
-            RtOutcome::RtkitNice(n) => format!("nice {n}"),
-            RtOutcome::Normal { .. } => "normal".to_string(),
-        }
-    }
-
-    /// The log-line wording, after "<role>: ".
-    fn describe(&self) -> String {
-        match self {
-            RtOutcome::Fifo(n) => format!("running at SCHED_FIFO real-time priority {n}"),
-            RtOutcome::RtkitRealtime(n) => {
-                format!("running at real-time priority {n} (via RealtimeKit)")
-            }
-            RtOutcome::RtkitNice(n) => {
-                format!("raised to niceness {n} (via RealtimeKit), not real-time")
-            }
-            RtOutcome::Normal { reason } => format!("staying at normal priority ({reason})"),
-        }
-    }
-}
 
 /// Which kind of audio-rendering thread asked, for the status registry.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -216,14 +174,20 @@ pub(crate) fn rt_status() -> RtStatus {
 #[must_use = "dropping it immediately unregisters the thread"]
 pub(crate) struct RtRegistration {
     role: RtRole,
-    was_realtime: bool,
+    outcome: RtOutcome,
+}
+
+impl RtRegistration {
+    pub(crate) fn outcome(&self) -> &RtOutcome {
+        &self.outcome
+    }
 }
 
 impl Drop for RtRegistration {
     fn drop(&mut self) {
         RT_STATUS
             .lock_ignore_poison()
-            .unrecord(self.role, self.was_realtime);
+            .unrecord(self.role, self.outcome.is_realtime());
     }
 }
 
@@ -231,9 +195,52 @@ impl Drop for RtRegistration {
 /// and registers it until the returned guard drops.
 pub(crate) fn raise_current_thread_priority(role: RtRole) -> RtRegistration {
     let outcome = raise_thread_priority_sync(current_thread_id(), role);
-    RtRegistration {
-        role,
-        was_realtime: outcome.is_realtime(),
+    RtRegistration { role, outcome }
+}
+
+/// Raises the audio thread to real-time scheduling, on a helper thread:
+/// cpal owns the callback thread (its id arrives via `tid_rx` on the
+/// first callback) and the RealtimeKit D-Bus round trip has no bounded
+/// latency, so it must not run inside a callback. The tiers are
+/// `platform::rt`'s (`SCHED_FIFO`, RealtimeKit real-time, RealtimeKit
+/// nice); all failing is fine, `SCHED_OTHER` works with less headroom.
+pub(crate) fn raise_audio_thread_priority_async(tid_rx: std::sync::mpsc::Receiver<i32>) {
+    std::thread::spawn(move || {
+        let Ok(tid) = tid_rx.recv() else { return };
+        raise_thread_priority_sync(tid, RtRole::AudioCallback);
+        // The stream is running by now, so the backend's threads exist.
+        raise_pipewire_data_loops();
+    });
+}
+
+/// Raises each of this process's PipeWire data-loop threads that isn't
+/// real-time yet, recording them as `RtRole::BackendThread`. PipeWire's
+/// own `module-rt` is supposed to make them real-time, but on PipeWire
+/// 1.0.5 with xdg-desktop-portal 1.20 the portal rejects its request
+/// ("Could not get pidns") and the thread stays `SCHED_OTHER`, which
+/// alone caused ~100 xruns in 30 s under load. One already real-time is
+/// recorded as found, without another RealtimeKit request.
+fn raise_pipewire_data_loops() {
+    RT_STATUS.lock_ignore_poison().status.backend_thread = None;
+    for tid in pipewire_data_loop_tids_of_process() {
+        match already_realtime(tid) {
+            Some(outcome) => {
+                let priority = match outcome {
+                    RtOutcome::Fifo(n) | RtOutcome::RtkitRealtime(n) => n,
+                    _ => 0,
+                };
+                eprintln!(
+                    "{}: already real-time (priority {priority})",
+                    RtRole::BackendThread.label()
+                );
+                RT_STATUS
+                    .lock_ignore_poison()
+                    .record(RtRole::BackendThread, &outcome);
+            }
+            None => {
+                raise_thread_priority_sync(tid, RtRole::BackendThread);
+            }
+        }
     }
 }
 
@@ -258,7 +265,10 @@ pub(crate) fn raise_thread_priority_sync(tid: i32, role: RtRole) -> RtOutcome {
         Some(reason) => RtOutcome::Normal {
             reason: reason.to_string(),
         },
-        None => request_and_verify_unguarded(tid, role),
+        None => {
+            let (fifo_priority, rtkit_priority) = role.requested_priority();
+            request_and_verify_unguarded(tid, role.label(), fifo_priority, rtkit_priority)
+        }
     };
     eprintln!("{}: {}", role.label(), outcome.describe());
     RT_STATUS.lock_ignore_poison().record(role, &outcome);

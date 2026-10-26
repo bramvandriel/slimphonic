@@ -66,7 +66,7 @@ const NONE: u32 = u32::MAX;
 /// **The hand-out protocol.** `claim` packs `(generation, index)` like
 /// `Shared::next`, with the same CLOSED / fence-pair argument: `run_dag`
 /// stores `(g+1, CLOSED)`, a Release fence, writes the descriptor
-/// (`n`, `k`, the job pointers), resets `pending` and both ready arrays and
+/// (`n`, the invited mask, the job pointers), resets `pending` and both ready arrays and
 /// seeds them, then opens with a Release store of `(g+1, 0)`. A claimer
 /// loads `claim`, the entry `ready[index]` and the descriptor, then an
 /// Acquire fence, then compare-exchanges the index up; success proves the
@@ -83,8 +83,9 @@ const NONE: u32 = u32::MAX;
 pub(super) struct DagState {
     pub(super) claim: AtomicU64,
     n: AtomicU32,
-    /// Workers with slot above this stay out of the run.
-    k: AtomicU32,
+    /// Bit `slot - 1` set: that worker is invited to the run. Others that
+    /// wake anyway claim nothing.
+    invited: AtomicU64,
     dag_ptr: AtomicUsize,
     /// The two words of the `&dyn Fn` fat pointer.
     task_data: AtomicUsize,
@@ -109,7 +110,7 @@ impl DagState {
         Self {
             claim: AtomicU64::new(pack(0, CLOSED)),
             n: AtomicU32::new(0),
-            k: AtomicU32::new(0),
+            invited: AtomicU64::new(0),
             dag_ptr: AtomicUsize::new(0),
             task_data: AtomicUsize::new(0),
             task_vtable: AtomicUsize::new(0),
@@ -166,13 +167,13 @@ enum Claim {
     Over,
 }
 
-/// Opens a run of `dag` on `d` for `k` workers, the way `run_dag` does: close
+/// Opens a run of `dag` on `d` for the workers in the `invited` mask, the way `run_dag` does: close
 /// the claim word, write the descriptor, seed the ready arrays, open the
 /// claim word. The caller keeps `dag` and `task` alive until the run is
 /// drained (`JoinGuard`).
 pub(super) fn open_run(
     d: &DagState,
-    k: usize,
+    invited: u64,
     dag: &Dag,
     task: &(dyn Fn(usize, usize) + Sync),
 ) -> (u32, JobPtrs) {
@@ -193,7 +194,7 @@ pub(super) fn open_run(
     };
     let [data, vtable]: [usize; 2] = unsafe { std::mem::transmute(job.task) };
     d.n.store(n as u32, Ordering::Relaxed);
-    d.k.store(k as u32, Ordering::Relaxed);
+    d.invited.store(invited, Ordering::Relaxed);
     d.dag_ptr.store(job.dag as usize, Ordering::Relaxed);
     d.task_data.store(data, Ordering::Relaxed);
     d.task_vtable.store(vtable, Ordering::Relaxed);
@@ -237,7 +238,7 @@ fn try_claim(d: &DagState, slot: usize, my_generation: u32) -> Claim {
         return Claim::Over;
     }
     let n = d.n.load(Ordering::Relaxed);
-    let k = d.k.load(Ordering::Relaxed);
+    let invited = d.invited.load(Ordering::Relaxed);
     if index >= n {
         return Claim::Empty;
     }
@@ -249,7 +250,7 @@ fn try_claim(d: &DagState, slot: usize, my_generation: u32) -> Claim {
     let data = d.task_data.load(Ordering::Relaxed);
     let vtable = d.task_vtable.load(Ordering::Relaxed);
     fence(Ordering::Acquire);
-    if slot as u32 > k {
+    if slot > 0 && invited >> (slot - 1) & 1 == 0 {
         return Claim::Over;
     }
     if d.claim

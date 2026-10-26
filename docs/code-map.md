@@ -90,13 +90,13 @@ comment and its public items. "Area" is the document to read before changing it.
 | `plugin_run_loop.rs` | The run loop a hosted plugin hooks timers and fds into, shared by CLAP and VST3. | `docs/plugin-hosting.md` |
 | `plugin_sleep.rs` | When a hosted plugin may sleep: the audio half stops calling `process` while the plugin needs nothing; `HeldNotes`, shared with `note_input.rs`. | `docs/plugin-hosting.md` |
 | `plugin_source.rs` | `PluginSource` and `SavedPluginState`: a loaded plugin's identity and saved state, whatever its format. | `docs/plugin-hosting.md` |
-| `platform/` | The one place OS calls live: `platform/rt` holds Linux real-time scheduling (rtkit, `SCHED_FIFO`, `RLIMIT_RTTIME`, the PipeWire loop raise) with a stub for other systems; a test keeps them out of the audio and pool code. | `src/audio/CLAUDE.md` |
+| `platform/` | The one place OS calls live: `platform/rt` holds the Linux real-time primitives (rtkit, `SCHED_FIFO`, `RLIMIT_RTTIME`, `RtOutcome`, the PipeWire loop lookup; it imports nothing from `rt_priority`) with a stub for other systems; a test keeps them out of the audio and pool code. | `src/audio/CLAUDE.md` |
 | `presets.rs` | Preset persistence: one JSON file per preset, name-keyed params, shared by every bundled instrument. | `docs/plugin-hosting.md` |
 | `midi_take.rs` | A MIDI take: what one track's recorder collects between its first note-on and Stop, and the pure rules around it. | `docs/session-model.md` |
 | `project.rs` | The on-disk project format: `project.json`, `samples/`, `midi/`; per-note expressions as `NoteExpressionData`. | `docs/session-model.md` |
 | `published.rs` | `Published<T>`: GUI-built values handed to the audio thread through a mailbox, with no shared lock. | `src/audio/CLAUDE.md` |
 | `routing_graph.rs` | The routing graph's one cycle check and the reroute a deleted Bus leaves behind. | `docs/session-model.md` |
-| `rt_priority.rs` | Real-time status bookkeeping (`RtRole`, `RtOutcome`, `RtStatus`) for audio threads and the per-thread denormal (FTZ/DAZ) mode; the OS calls are in `platform/rt`. | `src/audio/CLAUDE.md` |
+| `rt_priority.rs` | Real-time status bookkeeping (`RtRole`, `RtStatus`), the audio-thread and PipeWire raises that record into it, and the per-thread denormal (FTZ/DAZ) mode; the OS calls are in `platform/rt`. | `src/audio/CLAUDE.md` |
 | `sample_preview.rs` | Off-thread decoding for the Samples tab's preview, so arrow keys never wait on decode. | `docs/session-model.md` |
 | `selection.rs` | The generic `IdSelection<Id>`: ids in click order, an anchor, and the four click rules shared with `track_selection::ClickMods`; used by the clip selection. | `docs/session-model.md` |
 | `settings.rs` | App-level settings persisted across restarts, independent of any project. | `docs/session-model.md` |
@@ -107,7 +107,7 @@ comment and its public items. "Area" is the document to read before changing it.
 | `take_writer.rs` | The take writer: turns a Recording track's input into a WAV in the project's `samples/` while live. | `src/audio_input/CLAUDE.md` |
 | `taper.rs` | How a parameter's knob travel maps onto its value (shared by knobs, automation, new clips). | `docs/plugin-hosting.md` |
 | `theme.rs` | The central color palette from `config/palette.json` and the two `egui::Visuals` builders. | `src/ui/CLAUDE.md` |
-| `thread_pool.rs` | A small fixed-size worker pool: the host side of `clap.thread-pool`. | `docs/plugin-hosting.md` |
+| `thread_pool.rs` | A small fixed-size worker pool: the host side of `clap.thread-pool` and the mixer's task-graph runner; workers join the stream's `WorkerContext` and only real-time ones are invited to graphs. | `docs/plugin-hosting.md` |
 | `time_signature.rs` | The meter, and the one place a time signature becomes a length. | `docs/session-model.md` |
 | `track_hierarchy.rs` | The track hierarchy derived from `parent_id`, and the invariants every edit keeps; pure functions. | `docs/session-model.md` |
 | `track_layout.rs` | Track heights and the one per-frame layout pass shared by the Tracks pane and the Mixer. | `docs/session-model.md` |

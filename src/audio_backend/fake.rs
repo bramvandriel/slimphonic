@@ -13,6 +13,7 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
+use super::worker_context::{next_generation, WorkerContext, WorkerContextKind};
 use super::{
     frames_to_ns, run_block, AudioBackend, AudioStream, DeviceInfo, FrameClock, InputDelivery,
     Process, StreamCallbacks, StreamEvents, StreamFormat, StreamRequest,
@@ -160,6 +161,7 @@ impl AudioBackend for FakeBackend {
         });
         Ok(Box::new(FakeStream {
             device: self.device.clone(),
+            worker_context: WorkerContext::new(next_generation(), WorkerContextKind::Test),
             id,
             format,
             running,
@@ -181,9 +183,14 @@ struct FakeStream {
     format: StreamFormat,
     running: Arc<AtomicBool>,
     observed: Arc<AtomicU32>,
+    worker_context: WorkerContext,
 }
 
 impl AudioStream for FakeStream {
+    fn worker_context(&self) -> WorkerContext {
+        self.worker_context.clone()
+    }
+
     fn format(&self) -> &StreamFormat {
         &self.format
     }

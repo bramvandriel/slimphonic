@@ -473,7 +473,7 @@ fn realtime_status_message(
         );
     }
     let not_realtime =
-        |o: &Option<crate::rt_priority::RtOutcome>| o.as_ref().is_some_and(|o| !o.is_realtime());
+        |o: &Option<crate::platform::rt::RtOutcome>| o.as_ref().is_some_and(|o| !o.is_realtime());
     if !state.audio_warned && not_realtime(&status.audio_callback) {
         state.audio_warned = true;
         return Some(
@@ -494,7 +494,8 @@ fn realtime_status_message(
 #[cfg(test)]
 mod realtime_status_message_tests {
     use super::{realtime_status_message, RtWarningState};
-    use crate::rt_priority::{RtOutcome, RtStatus};
+    use crate::platform::rt::RtOutcome;
+    use crate::rt_priority::RtStatus;
 
     fn normal() -> Option<RtOutcome> {
         Some(RtOutcome::Normal {

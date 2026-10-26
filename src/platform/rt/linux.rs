@@ -1,31 +1,9 @@
 //! Linux real-time scheduling: SCHED_FIFO, RealtimeKit over D-Bus, the
 //! RLIMIT_RTTIME guard and the PipeWire data-loop raise.
 
-use crate::lock::LockIgnorePoison;
-use crate::rt_priority::{raise_thread_priority_sync, RtOutcome, RtRole, RT_STATUS};
+use super::RtOutcome;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
-/// Raises the audio thread to real-time scheduling, on a helper thread:
-/// cpal owns the callback thread (its id arrives via `tid_rx` on the
-/// first callback) and the RealtimeKit D-Bus round trip below has no
-/// bounded latency, so it must not run inside a callback.
-///
-/// Three tiers: `SCHED_FIFO` directly (needs `CAP_SYS_NICE` or an
-/// `RLIMIT_RTPRIO` grant), then RealtimeKit `MakeThreadRealtimeWithPID` (the
-/// standard unprivileged path PipeWire/PulseAudio/JACK use), then
-/// RealtimeKit's nice-level grant. All failing is fine — `SCHED_OTHER`
-/// works, just with less headroom.
-///
-/// `mlockall` was tried and removed: it is process-wide and pinned
-/// Mesa's shader mappings for a plugin's GPU GUI (Vital), crashing it.
-pub(crate) fn raise_audio_thread_priority_async(tid_rx: std::sync::mpsc::Receiver<i32>) {
-    std::thread::spawn(move || {
-        let Ok(tid) = tid_rx.recv() else { return };
-        raise_thread_priority_sync(tid, RtRole::AudioCallback);
-        // The stream is running by now, so the backend's threads exist.
-        raise_pipewire_data_loops();
-    });
-}
 /// The `comm` name of PipeWire's client data loop, the thread inside our
 /// process that drives the output callback when ALSA routes to PipeWire.
 ///
@@ -49,14 +27,10 @@ fn pipewire_data_loop_tids(tasks: &[(i32, String)]) -> Vec<i32> {
         .collect()
 }
 
-/// Finds this process's PipeWire data-loop threads (`/proc/self/task/*/
-/// comm`) and raises each one that isn't real-time yet, recording them as
-/// `RtRole::BackendThread`. One already real-time (module-rt did work) is
-/// recorded as found, without another RealtimeKit request.
-fn raise_pipewire_data_loops() {
-    RT_STATUS.lock_ignore_poison().status.backend_thread = None;
+/// This process's PipeWire data-loop threads (`/proc/self/task/*/comm`).
+pub(crate) fn pipewire_data_loop_tids_of_process() -> Vec<i32> {
     let Ok(dir) = std::fs::read_dir("/proc/self/task") else {
-        return;
+        return Vec::new();
     };
     let tasks: Vec<(i32, String)> = dir
         .flatten()
@@ -66,31 +40,12 @@ fn raise_pipewire_data_loops() {
             Some((tid, comm))
         })
         .collect();
-    for tid in pipewire_data_loop_tids(&tasks) {
-        match already_realtime(tid) {
-            Some(outcome) => {
-                let priority = match outcome {
-                    RtOutcome::Fifo(n) | RtOutcome::RtkitRealtime(n) => n,
-                    _ => 0,
-                };
-                eprintln!(
-                    "{}: already real-time (priority {priority})",
-                    RtRole::BackendThread.label()
-                );
-                RT_STATUS
-                    .lock_ignore_poison()
-                    .record(RtRole::BackendThread, &outcome);
-            }
-            None => {
-                raise_thread_priority_sync(tid, RtRole::BackendThread);
-            }
-        }
-    }
+    pipewire_data_loop_tids(&tasks)
 }
 
 /// `tid`'s current real-time outcome if it already is real-time (`RR` is
 /// what RealtimeKit grants, so it reads as `RtkitRealtime`).
-fn already_realtime(tid: i32) -> Option<RtOutcome> {
+pub(crate) fn already_realtime(tid: i32) -> Option<RtOutcome> {
     let policy = scheduling_policy(tid);
     if !is_realtime_policy(policy) {
         return None;
@@ -103,12 +58,19 @@ fn already_realtime(tid: i32) -> Option<RtOutcome> {
         RtOutcome::RtkitRealtime(param.sched_priority)
     })
 }
-/// Requests priority and verifies what the kernel actually granted, with
-/// no `realtime_disabled` check and without recording it. Only
-/// `raise_thread_priority_sync` and the manual `#[ignore]` rtkit test
-/// (its bypass of the test-build guard) call it.
-pub(crate) fn request_and_verify_unguarded(tid: i32, role: RtRole) -> RtOutcome {
-    let claimed = request_priority(tid, role);
+/// Requests priority (`SCHED_FIFO` at `fifo_priority`, else RealtimeKit at
+/// `rtkit_priority`) and verifies what the kernel actually granted, with
+/// no `realtime_disabled` check and without recording it. `label` names
+/// the thread in the log. Only `raise_thread_priority_sync` and the
+/// manual `#[ignore]` rtkit test (its bypass of the test-build guard)
+/// call it.
+pub(crate) fn request_and_verify_unguarded(
+    tid: i32,
+    label: &str,
+    fifo_priority: i32,
+    rtkit_priority: u32,
+) -> RtOutcome {
+    let claimed = request_priority(tid, label, fifo_priority, rtkit_priority);
     verify_thread_outcome(tid, claimed)
 }
 
@@ -351,13 +313,11 @@ pub(crate) fn clamp_rtkit_nice(requested: i32, limits: &RtkitLimits) -> i32 {
     requested.max(limits.min_nice_level)
 }
 
-/// The three tiers, as the kernel/RealtimeKit replied, at `role`'s
-/// priority. When real-time is refused and only the nice tier succeeds,
+/// The three tiers, as the kernel/RealtimeKit replied, at the given
+/// priorities. When real-time is refused and only the nice tier succeeds,
 /// logs why real-time failed (the returned `RtkitNice` has no room for it).
-fn request_priority(tid: i32, role: RtRole) -> RtOutcome {
+fn request_priority(tid: i32, label: &str, fifo_priority: i32, rtkit_priority: u32) -> RtOutcome {
     reapply_rttime_limit();
-    let label = role.label();
-    let (fifo_priority, rtkit_priority) = role.requested_priority();
     let param = libc::sched_param {
         sched_priority: fifo_priority,
     };
@@ -458,6 +418,36 @@ pub(crate) fn current_thread_id() -> i32 {
     unsafe { libc::syscall(libc::SYS_gettid) as i32 }
 }
 
+/// Whether the calling thread is `SCHED_FIFO` or `SCHED_RR` right now
+/// (a `SIGXCPU` demotion turns it into `SCHED_OTHER`).
+#[cfg_attr(test, allow(dead_code))]
+pub(crate) fn current_thread_is_realtime() -> bool {
+    is_realtime_policy(scheduling_policy(0))
+}
+
+/// Pins the calling thread to one CPU, for tests that need two threads
+/// to share a core.
+#[cfg(test)]
+pub(crate) fn pin_current_thread_to(cpu: usize) {
+    unsafe {
+        let mut set: libc::cpu_set_t = std::mem::zeroed();
+        libc::CPU_SET(cpu, &mut set);
+        let rc = libc::sched_setaffinity(0, std::mem::size_of::<libc::cpu_set_t>(), &set);
+        assert_eq!(
+            rc,
+            0,
+            "sched_setaffinity: {}",
+            std::io::Error::last_os_error()
+        );
+    }
+}
+
+/// The CPU the calling thread runs on right now.
+#[cfg(test)]
+pub(crate) fn current_cpu() -> usize {
+    unsafe { libc::sched_getcpu().max(0) as usize }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -527,7 +517,7 @@ mod tests {
         for round in 0..2 {
             let before = RT_TIME_EXCEEDED.load(Ordering::Relaxed);
             let policy = std::thread::spawn(|| {
-                request_and_verify_unguarded(current_thread_id(), RtRole::AudioWorker);
+                request_and_verify_unguarded(current_thread_id(), "audio worker", 80, 10);
                 assert!(
                     is_realtime_policy(scheduling_policy(0)),
                     "the test thread must get real-time priority for this test to mean anything"

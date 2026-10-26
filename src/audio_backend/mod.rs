@@ -33,6 +33,8 @@ pub mod cpal_pulse;
 pub mod fake;
 #[allow(dead_code)] // reached through `audio::render`, which waits for its dialog.
 pub mod offline;
+pub(crate) mod worker_context;
+use worker_context::WorkerContext;
 
 /// One block, as the backend hands it to [`Process::process`] on its
 /// real-time thread.
@@ -289,6 +291,10 @@ pub trait AudioStream {
     /// Stops calling it until the next `start`.
     #[allow(dead_code)] // the engine closes streams by dropping them.
     fn stop(&mut self) -> Result<(), String>;
+    /// The context the engine's helper threads join to run in this
+    /// stream's real-time class; its generation is newer than the previous
+    /// stream's.
+    fn worker_context(&self) -> WorkerContext;
 }
 
 /// One platform audio API (see the module doc).
