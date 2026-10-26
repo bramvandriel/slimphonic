@@ -93,6 +93,16 @@ pub struct TrackHandle {
     /// the GUI (`SlimphonicApp::sync_midi_inputs`); the note log is written
     /// only while it is above zero.
     note_listeners: AtomicU32,
+    /// How long this track's last rendered block took on whichever thread
+    /// ran it, ns (saturating, at least 1 once measured; 0 = never): the
+    /// parallel graph sizes its workers and orders its tasks by it. Written
+    /// only while the graph is enabled.
+    pub(super) last_cost_ns: AtomicU32,
+    /// The track renders on the callback thread whatever the graph does: a
+    /// plugin on it assumes one audio thread (`app_tracks::KEEP_ON_ONE_CORE`).
+    /// The GUI raises it before swapping such a plugin in and lowers it
+    /// after the plugin is gone.
+    process_on_caller: AtomicBool,
     /// Post-fader peak level in dBFS from the latest block, split by
     /// channel: the mixer paints these behind the Pan (left) and Gain
     /// (right) knobs respectively, so a genuinely stereo signal reads as
@@ -284,6 +294,8 @@ impl TrackHandle {
             tap_silenced: AtomicBool::new(false),
             note_out: RwLock::new(Vec::with_capacity(crate::note_log::NOTE_OUT_CAPACITY)),
             note_listeners: AtomicU32::new(0),
+            last_cost_ns: AtomicU32::new(0),
+            process_on_caller: AtomicBool::new(false),
             level_l_dbfs_bits: AtomicU32::new(f32::NEG_INFINITY.to_bits()),
             level_r_dbfs_bits: AtomicU32::new(f32::NEG_INFINITY.to_bits()),
             compensation_delay_l: Mutex::new(delay_line::DelayLine::new(
@@ -504,6 +516,15 @@ impl TrackHandle {
 
     pub fn set_note_listeners(&self, n: u32) {
         self.note_listeners.store(n, Ordering::Relaxed);
+    }
+
+    /// GUI: keeps this track's render on the callback thread (or releases it).
+    pub fn set_process_on_caller(&self, keep: bool) {
+        self.process_on_caller.store(keep, Ordering::Release);
+    }
+
+    pub fn process_on_caller(&self) -> bool {
+        self.process_on_caller.load(Ordering::Acquire)
     }
 
     /// Stages whether this track also goes straight to Master.

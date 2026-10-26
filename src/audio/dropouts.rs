@@ -50,14 +50,18 @@ pub struct DropoutCounters {
     /// stays 0; a count means a scheduling bug (or a GUI edit mid-block).
     /// Not in `dropout_total`.
     pub graph_buffer_miss: AtomicU64,
+    /// Blocks the mixer rendered on the callback thread alone (the graph is
+    /// off, a light song needs no helper, 9+ output channels, or a render).
+    /// Not a loss, so not in `dropout_total`.
+    pub graph_serial_blocks: AtomicU64,
 }
 
 /// A `DropoutCounters` reading: each counter's name and value, in a fixed
 /// order.
-pub type DropoutSnapshot = [(&'static str, u64); 13];
+pub type DropoutSnapshot = [(&'static str, u64); 14];
 
 impl DropoutCounters {
-    pub(super) fn named(&self) -> [(&'static str, &AtomicU64); 13] {
+    pub(super) fn named(&self) -> [(&'static str, &AtomicU64); 14] {
         [
             ("overrun_blocks", &self.overrun_blocks),
             ("xruns", &self.xruns),
@@ -72,6 +76,7 @@ impl DropoutCounters {
             ("midi_capture_dropped", &self.midi_capture_dropped),
             ("midi_events_dropped", &self.midi_events_dropped),
             ("graph_buffer_miss", &self.graph_buffer_miss),
+            ("graph_serial_blocks", &self.graph_serial_blocks),
         ]
     }
 
@@ -107,15 +112,15 @@ impl DropoutCounters {
 
 /// The number the Top menu's "⚠ N" shows: every counter except
 /// `stream_errors`, which describes the backend rather than a lost block,
-/// `plugin_restarts`, which a plugin asked for, and `graph_buffer_miss`,
-/// a diagnostic of the track graph.
+/// `plugin_restarts`, which a plugin asked for, and `graph_buffer_miss` and
+/// `graph_serial_blocks`, diagnostics of the track graph.
 pub fn dropout_total(snapshot: &DropoutSnapshot) -> u64 {
     snapshot
         .iter()
         .filter(|(name, _)| {
             !matches!(
                 *name,
-                "stream_errors" | "plugin_restarts" | "graph_buffer_miss"
+                "stream_errors" | "plugin_restarts" | "graph_buffer_miss" | "graph_serial_blocks"
             )
         })
         .map(|(_, n)| n)

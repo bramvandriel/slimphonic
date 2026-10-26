@@ -126,8 +126,6 @@ fn slot_is_ready(word: u64, context_generation: u64) -> bool {
 /// `seed_order` lists the tasks with in-degree 0, in the order they are
 /// offered; a `caller_only` task never leaves the calling thread. The graph
 /// must be acyclic, or `run_dag` never returns.
-// Until the mixer uses it (the next unit).
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) struct Dag<'a> {
     pub(crate) in_degree: &'a [u32],
     pub(crate) successors: &'a [Vec<usize>],
@@ -136,7 +134,6 @@ pub(crate) struct Dag<'a> {
 }
 
 /// A task of a `run_dag` panicked; the unclaimed ones were skipped.
-#[cfg_attr(not(test), allow(dead_code))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Panicked;
 
@@ -152,7 +149,7 @@ pub struct ThreadPool {
 /// pool asked for one worker per core: rtkit then denied requests,
 /// PipeWire clients' included, for ~20 s). So the pool stays small; with
 /// the calling audio thread helping, a job runs on at most 7 threads.
-const MAX_WORKERS: usize = 6;
+pub(crate) const MAX_WORKERS: usize = 6;
 
 /// Two performance cores stay free of real-time work (the GUI, plugin
 /// windows, MIDI), at least one worker so a small box still gets a pool.
@@ -169,7 +166,20 @@ impl ThreadPool {
 
     /// A pool whose workers start in `context`.
     fn with_context(context: WorkerContext) -> Self {
-        let worker_count = pool_size_for(crate::platform::cpu::performance_cores());
+        Self::with_context_and_workers(
+            context,
+            pool_size_for(crate::platform::cpu::performance_cores()),
+        )
+    }
+
+    /// A test pool with exactly `workers` (at most `MAX_WORKERS`) workers.
+    #[cfg(test)]
+    pub(crate) fn with_workers(workers: usize) -> Self {
+        Self::with_context_and_workers(WorkerContext::platform_default(), workers)
+    }
+
+    fn with_context_and_workers(context: WorkerContext, worker_count: usize) -> Self {
+        debug_assert!(worker_count <= MAX_WORKERS);
         let shared = Arc::new(Shared {
             generation: AtomicU32::new(0),
             next: AtomicU64::new(pack(0, CLOSED)),
@@ -231,8 +241,6 @@ impl ThreadPool {
 
     /// Workers that are real-time in the current context: the ones
     /// `run_dag` may invite.
-    // Until the mixer uses it (the next unit).
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn real_time_workers(&self) -> usize {
         let generation = self.shared.context_generation.load(Ordering::Acquire);
         self.shared.slots[..self.workers.len()]
@@ -308,8 +316,6 @@ impl ThreadPool {
     /// or another job in flight, everything runs serially on the caller in
     /// a topological order, waking nobody; a plugin's `request_exec`
     /// arriving while a graph runs executes inline for the same reason.
-    // Until the mixer uses it (the next unit).
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn run_dag(
         &self,
         k: usize,
@@ -464,6 +470,34 @@ impl ThreadPool {
         self.workers.len()
     }
 
+    /// Workers unparked by graph runs so far.
+    #[cfg(test)]
+    pub(crate) fn probe_wakes(&self) -> u32 {
+        self.shared.dag.probe.wakes.load(Ordering::SeqCst)
+    }
+
+    /// Allocations and frees each worker made while running graph tasks.
+    #[cfg(test)]
+    pub(crate) fn probe_worker_allocs_and_frees(&self) -> (usize, usize) {
+        let p = &self.shared.dag.probe;
+        (
+            p.worker_allocs
+                .iter()
+                .map(|a| a.load(Ordering::SeqCst))
+                .sum(),
+            p.worker_frees
+                .iter()
+                .map(|a| a.load(Ordering::SeqCst))
+                .sum(),
+        )
+    }
+
+    /// Whether a graph run or a plugin job is in flight.
+    #[cfg(test)]
+    pub(crate) fn probe_busy(&self) -> bool {
+        self.shared.busy.load(Ordering::SeqCst)
+    }
+
     #[cfg(test)]
     pub(crate) fn worker_context_generation(&self) -> u64 {
         self.shared.context_generation.load(Ordering::Acquire)
@@ -616,6 +650,13 @@ fn refresh_membership(shared: &Shared, slot: usize, joined: &mut Option<WorkerCo
     current & 3 == SLOT_READY
 }
 
+/// Tests of other modules: workers yield at random before claiming, which
+/// widens the windows a hand-out race needs.
+#[cfg(test)]
+pub(crate) fn inject_yields_before_claims(on: bool) {
+    tests::YIELD_BEFORE_CLAIM.store(on, Ordering::Relaxed);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -623,7 +664,7 @@ mod tests {
 
     /// Set by the stress test: claimers randomly yield before claiming,
     /// which widens the window the old protocol's race needed.
-    static YIELD_BEFORE_CLAIM: AtomicBool = AtomicBool::new(false);
+    pub(super) static YIELD_BEFORE_CLAIM: AtomicBool = AtomicBool::new(false);
 
     pub(super) fn maybe_yield_before_claim() {
         if !YIELD_BEFORE_CLAIM.load(Ordering::Relaxed) {

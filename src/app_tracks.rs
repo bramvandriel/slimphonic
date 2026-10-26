@@ -138,7 +138,73 @@ fn keeps_hidden_editor_alive(source: Option<&PluginSource>, keep_alive: &[&str])
     keep_alive.contains(&key.as_str())
 }
 
+/// Plugins that must render on the audio callback's own thread, never on a
+/// graph worker, as `PluginKey` strings (`clap:<id>`, `vst3:<class id hex>`):
+/// one that assumes a single audio thread or keeps thread-locals. Add one
+/// only with a note on what breaks.
+pub(crate) const KEEP_ON_ONE_CORE: &[&str] = &[];
+
+/// Whether `source` is on the `kept` list.
+fn is_kept_on_one_core(source: &PluginSource, kept: &[&str]) -> bool {
+    source
+        .key()
+        .is_some_and(|key| kept.contains(&key.to_string().as_str()))
+}
+
+/// Whether the instrument or any insert of `track` is on the `kept` list.
+fn holds_kept_plugin(track: &Track, kept: &[&str]) -> bool {
+    track
+        .slot
+        .handle()
+        .is_some_and(|h| is_kept_on_one_core(&h.source, kept))
+        || track
+            .track
+            .effects
+            .snapshot()
+            .iter()
+            .any(|slot| is_kept_on_one_core(&slot.source, kept))
+}
+
 impl SlimphonicApp {
+    /// Once a frame: how many workers the mixer may use, and which tracks
+    /// stay on the callback thread. The swap sites raise a track's flag
+    /// before a kept plugin goes in (`keep_for_incoming`); this lowers it
+    /// after the plugin is gone.
+    pub(crate) fn push_graph_settings(&self, audio: &audio::AudioEngine) {
+        // U3b: the Audio popup's Threads setting plugs in here. Hard-wired
+        // Off until its measured gate passes.
+        let threads_setting_on = false;
+        let cap = if threads_setting_on {
+            // U3b: live captures and our PipeWire loops, from the inputs.
+            audio::graph_cap(
+                true,
+                crate::thread_pool::pool_size_for(crate::platform::cpu::performance_cores()),
+                crate::platform::cpu::performance_cores(),
+                0,
+                0,
+                crate::clap_host::global_thread_pool_if_built()
+                    .map_or(0, |pool| pool.real_time_workers()),
+            )
+        } else {
+            0
+        };
+        audio.set_graph_cap(cap);
+        for track in &self.tracks {
+            let keep = holds_kept_plugin(track, KEEP_ON_ONE_CORE);
+            if track.track.process_on_caller() != keep {
+                track.track.set_process_on_caller(keep);
+            }
+        }
+    }
+
+    /// Before a swap that brings `incoming` into `track`: a kept plugin
+    /// must never render a block on a worker, so the flag goes up first.
+    fn keep_for_incoming(track: &audio::TrackHandle, incoming: &PluginSource) {
+        if is_kept_on_one_core(incoming, KEEP_ON_ONE_CORE) {
+            track.set_process_on_caller(true);
+        }
+    }
+
     /// Walks the plugin directories again (CLAP and VST3; LADSPA stays as
     /// scanned) and refreshes what the Browser lists, so a plugin copied
     /// in while the app runs shows up without a restart. Tracks already
@@ -530,6 +596,7 @@ impl SlimphonicApp {
             if track.reset_editor_for_new_instrument() {
                 self.any_gui_destroyed_at = Some(self.ui_time);
             }
+            Self::keep_for_incoming(&track.track, source);
             track.track.set_instrument(Some(loaded.plugin));
             track.track.instrument_readouts().set_may_sleep(may_sleep);
             track.slot = InstrumentSlot::Plugin(handle);
@@ -839,6 +906,13 @@ impl SlimphonicApp {
         }
         let (slot, state_refused) =
             self.instantiate_effect_slot(source, display_name, saved_state)?;
+        if let Some(track) = self
+            .tracks
+            .iter()
+            .find(|t| std::ptr::eq(&t.track.effects, chain))
+        {
+            Self::keep_for_incoming(&track.track, source);
+        }
         chain.edit(|slots| {
             let at = at.map_or(slots.len(), |at| at.min(slots.len()));
             slots.insert(at, slot.clone());
@@ -925,6 +999,9 @@ impl SlimphonicApp {
         };
         *new.wrapper_tab.lock_ignore_poison() = tab;
         new.show_editor.store(editor_was_open, Ordering::Relaxed);
+        if let EffectChainRef::Track(track) = &chain {
+            Self::keep_for_incoming(track, &new.source);
+        }
         chain.edit(|slots| {
             if let Some(at) = slots.iter().position(|s| s.id == slot_id) {
                 slots[at] = new.clone();

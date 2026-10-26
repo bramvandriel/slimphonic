@@ -1986,6 +1986,7 @@ impl eframe::App for SlimphonicApp {
             audio.set_time_sig_num(self.time_sig_num);
             audio.set_time_sig_den(self.time_sig_den);
             self.push_song_loop(audio);
+            self.push_graph_settings(audio);
             audio.set_automation_tracks(self.resolve_automation_tracks());
             audio.set_midi_automation(self.resolve_midi_automation());
             audio.set_master_volume(self.master_volume);

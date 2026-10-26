@@ -5,6 +5,15 @@
 pub(crate) mod cpu;
 pub(crate) mod rt;
 
+/// p99 of an ordinary thread's wake from `park` to its first instruction,
+/// ns (`bench_worker_wake_latency`, Ryzen 7 6800HS, balanced profile,
+/// 2026-10-26): what the graph's worker count deducts per thread.
+pub(crate) const WAKE_P99_NS: u64 = 349_801;
+
+/// The share of a block's real-time budget the mixer aims to use; more
+/// workers are woken only while the serial render would exceed it.
+pub(crate) const GRAPH_TARGET_SHARE: f64 = 0.40;
+
 #[cfg(test)]
 mod tests {
     use std::path::{Path, PathBuf};

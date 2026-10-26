@@ -183,6 +183,8 @@ pub(super) fn open_run(
     fence(Ordering::Release);
     // Lifetimes erased: the join guard keeps this frame alive until
     // every claimed task is done.
+    // The cast only widens the lifetime, which clippy does not see.
+    #[allow(clippy::unnecessary_cast)]
     let job = JobPtrs {
         dag: dag as *const Dag as *const Dag<'static>,
         task: unsafe {

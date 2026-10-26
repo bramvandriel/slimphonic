@@ -3234,8 +3234,89 @@ fn report_phases(name: &str, harness: &MixHarness) {
     let budget_ns = (FRAMES as u64 * 1_000_000_000) / 48_000;
     println!(
         "[bench]   decision 16 picks k = {} of 6 (budget {budget_ns} ns, tracks {tracks_ns} ns)",
-        workers_picked(tracks_ns, budget_ns, wake, ready_at_start, 6)
+        parallel::workers_wanted(
+            tracks_ns,
+            critical_path_ns(&costs, &edges),
+            budget_ns,
+            wake,
+            ready_at_start,
+            6
+        )
     );
+}
+
+/// Off against the graph on, block by block in one process (the machine's
+/// clocks swing between runs): the median and p99 wall time of a
+/// `frames`-frame block for each mode, and what the formula chose. The
+/// graph's pool is private with six simulated real-time workers; the
+/// callback thread here is an ordinary thread.
+fn report_graph_ab(name: &str, harness: &MixHarness) {
+    const BLOCKS: usize = 480;
+    harness.scratch.lock_ignore_poison().phases = None;
+    let pool = Arc::new(crate::thread_pool::ThreadPool::with_workers(6));
+    let _ = harness.graph_hooks.pool.set(pool);
+    harness.graph_hooks.set_allow_render(true);
+    // (label, cap, forced worker count)
+    let modes: [(&str, u32, Option<usize>); 5] = [
+        ("off", 0, None),
+        ("k=2", 6, Some(2)),
+        ("k=4", 6, Some(4)),
+        ("k=6", 6, Some(6)),
+        ("formula", 6, None),
+    ];
+    for frames in [64usize, 256] {
+        let mut times: Vec<Vec<u64>> = vec![Vec::new(); modes.len()];
+        let mut formula_k = 0;
+        let mut output = vec![0.0f32; frames * 2];
+        let period = std::time::Duration::from_nanos(frames as u64 * 1_000_000_000 / 48_000);
+        // Ten blocks per mode in a row, the first two thrown away: the block
+        // after a switch pays for the instruments' state moving between cores,
+        // which steady playback never does.
+        for round in 0..(BLOCKS / 8 + 10) {
+            for (m, (_, cap, force)) in modes.iter().enumerate() {
+                harness.graph_cap.store(*cap, Ordering::Relaxed);
+                harness.graph_hooks.force_k(*force);
+                for block in 0..10 {
+                    output.fill(0.0);
+                    let start = std::time::Instant::now();
+                    crate::lock::as_audio_thread(|| {
+                        mix_callback(
+                            &mut output,
+                            2,
+                            48_000,
+                            &harness.shared,
+                            &mut harness.scratch.lock_ignore_poison(),
+                        )
+                    });
+                    let took = start.elapsed();
+                    if round >= 10 && block >= 2 {
+                        times[m].push(took.as_nanos() as u64);
+                    }
+                    // A callback comes once per period: the workers really
+                    // park in between, so the next wake is a real one.
+                    std::thread::sleep(period);
+                }
+            }
+            formula_k = harness.scratch.lock_ignore_poison().graph.workers_now();
+        }
+        let off_median = median_ns(&mut times[0].clone());
+        println!(
+            "[bench] graph on/off, {name}, {frames} frames (budget {} ns):",
+            { frames as u64 * 1_000_000_000 / 48_000 }
+        );
+        for ((label, _, _), samples) in modes.iter().zip(&mut times) {
+            samples.sort_unstable();
+            let median = samples[samples.len() / 2];
+            let p99 = samples[samples.len() * 99 / 100];
+            println!(
+                "[bench]   {label:8} median {median:>9} ns, p99 {p99:>9} ns, \
+                 {:.2}x vs off",
+                off_median as f64 / median as f64
+            );
+        }
+        println!("[bench]   the formula's last k: {formula_k}");
+    }
+    harness.graph_cap.store(0, Ordering::Relaxed);
 }
 
 /// Where the time of a 256-frame block goes, phase by phase and track by
@@ -3251,11 +3332,13 @@ fn bench_mix_callback_phases() {
     synths.song_end_beats.set(8.0f32);
     synths.playing.store(true, Ordering::Relaxed);
     report_phases("8 Triadic synths + 1 Reverb", &synths);
-    report_phases("32 trivial tracks via 8 buses", &overhead_harness());
-    report_phases(
-        "realistic song (16 tracks, 3 buses)",
-        &bench_realistic_song(),
-    );
+    report_graph_ab("8 Triadic synths + 1 Reverb", &synths);
+    let trivial = overhead_harness();
+    report_phases("32 trivial tracks via 8 buses", &trivial);
+    report_graph_ab("32 trivial tracks via 8 buses", &trivial);
+    let realistic = bench_realistic_song();
+    report_phases("realistic song (16 tracks, 3 buses)", &realistic);
+    report_graph_ab("realistic song (16 tracks, 3 buses)", &realistic);
 }
 
 /// One installed third-party CLAP instrument on track `id`, with `preset`
@@ -3397,6 +3480,10 @@ fn bench_heavy_synths() {
     harness.song_end_beats.set(8.0f32);
     harness.playing.store(true, Ordering::Relaxed);
     report_phases(
+        "2 Vital + 2 Surge XT + 2 Six Sines, non-init presets",
+        &harness,
+    );
+    report_graph_ab(
         "2 Vital + 2 Surge XT + 2 Six Sines, non-init presets",
         &harness,
     );
@@ -3786,6 +3873,7 @@ fn a_reroute_and_a_track_removal_reach_the_audio_thread_together() {
 mod engine_backend_tests;
 mod graph_fixture;
 mod graph_model;
+mod graph_parallel_tests;
 mod loop_range_tests;
 mod midi_capture_tests;
 mod note_alignment_tests;

@@ -163,8 +163,8 @@ impl Effect for SidechainMixEffect {
 }
 
 /// A one-sample click on every channel at each note-on it is sent.
-struct NoteClickEffect {
-    pending: Vec<u32>,
+pub(super) struct NoteClickEffect {
+    pub(super) pending: Vec<u32>,
 }
 impl Effect for NoteClickEffect {
     fn process(&mut self, buffer: &mut [f32], channels: usize, _sample_rate: u32) {

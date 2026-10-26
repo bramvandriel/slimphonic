@@ -54,7 +54,11 @@ struct Session {
 }
 
 fn session() -> Session {
-    let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+    session_on(None)
+}
+
+fn session_on(engine: Option<crate::audio::AudioEngine>) -> Session {
+    let mut app = SlimphonicApp::new(egui::Context::default(), engine, None);
     let synth_idx = app.add_track(InstrumentKind::TriadicSynth);
     let synth = app.tracks[synth_idx].track.clone();
     for (dir, file) in [
@@ -325,5 +329,43 @@ fn structural_edits_take_each_lock_once_and_never_around_plugin_code() {
         // Removing the track: no more than one per lock it owns.
         let taken = structural_locks(|| app.finish_remove_track(idx));
         assert!(taken <= 2, "remove_track took {taken}");
+    });
+}
+
+/// With the mixer's track graph rendering the plugins on pool workers, the
+/// GUI paths still take no audio lock and nothing is lost or blocked: the
+/// workers' lock uses all sit inside `as_audio_thread`.
+#[test]
+fn gui_paths_take_no_audio_lock_while_the_graph_renders_plugins_on_workers() {
+    crate::settings::with_temp_config_home(|| {
+        let (backend, driver) = crate::audio_backend::fake::FakeBackend::new((48_000, 48_000), 0);
+        let engine = crate::audio::AudioEngine::with_backend(Box::new(backend)).unwrap();
+        let pool = Arc::new(crate::thread_pool::ThreadPool::with_workers(2));
+        engine.enable_graph_for_test(pool.clone(), 2, Some(2));
+        let Session { mut app, .. } = session_on(Some(engine));
+        let before = test_counters::snapshot();
+        let done = AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                for _ in 0..400 {
+                    driver.pump(256);
+                }
+                done.store(true, Ordering::Release);
+            });
+            while !done.load(Ordering::Acquire) {
+                app.refresh_latency_caches();
+                app.poll_plugin_params();
+                std::thread::yield_now();
+            }
+        });
+        assert_eq!(test_counters::snapshot(), before, "GUI thread lock uses");
+        assert!(pool.probe_wakes() > 0, "the graph really ran on workers");
+        let counters = app.audio.as_ref().unwrap().dropouts().snapshot();
+        for (name, n) in counters {
+            if matches!(name, "graph_serial_blocks" | "plugin_restarts") {
+                continue;
+            }
+            assert_eq!(n, 0, "{name}");
+        }
     });
 }

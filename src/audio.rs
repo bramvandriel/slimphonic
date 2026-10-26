@@ -19,6 +19,8 @@ use crate::note_log::{self, RecordingSink};
 
 mod dropouts;
 mod metronome;
+mod parallel;
+pub(crate) use parallel::graph_cap;
 mod preview;
 mod render;
 mod schedule;
@@ -236,6 +238,11 @@ pub(crate) struct EngineShared {
     /// block's delay compensation worked it out: with the master chain's
     /// latency, what a render trims off its start.
     master_path_latency: AtomicU32,
+    /// The most pool workers the mixer may render tracks on, recomputed by
+    /// the GUI once a frame (`parallel::graph_cap`); 0 renders serially.
+    graph_cap: AtomicU32,
+    #[cfg(test)]
+    graph_hooks: parallel::GraphHooks,
 }
 
 impl EngineShared {
@@ -285,7 +292,23 @@ impl EngineShared {
             midi_clock_out_enabled: AtomicBool::new(false),
             render: RenderMode::new(),
             master_path_latency: AtomicU32::new(0),
+            graph_cap: AtomicU32::new(0),
+            #[cfg(test)]
+            graph_hooks: parallel::GraphHooks::new(),
         }
+    }
+
+    #[cfg(test)]
+    fn enable_graph_for_test(
+        &self,
+        pool: Arc<crate::thread_pool::ThreadPool>,
+        workers: usize,
+        k: Option<usize>,
+    ) {
+        let _ = self.graph_hooks.pool.set(pool);
+        self.graph_hooks.force_k(k);
+        self.graph_hooks.set_allow_render(true);
+        self.graph_cap.store(workers as u32, Ordering::Relaxed);
     }
 
     /// Posts a Stop/seek to `beats` for the next block to apply.
@@ -610,6 +633,14 @@ impl AudioEngine {
         handle
     }
 
+    /// Tests: publishes a track built outside the engine.
+    #[cfg(test)]
+    pub(crate) fn add_existing_track_for_test(&self, track: Arc<TrackHandle>) {
+        let mut tracks = self.shared.published_tracks();
+        tracks.push(track);
+        self.shared.publish_tracks(tracks);
+    }
+
     /// The track's last `Arc` held by the audio thread comes back through
     /// `collect_retired`, so the handle (and its plugins) is never dropped
     /// on the audio thread. Every track's staged routes go out in the same
@@ -776,6 +807,27 @@ impl AudioEngine {
 
     pub fn set_time_sig_den(&self, d: u32) {
         self.shared.time_sig_den.store(d, Ordering::Relaxed);
+    }
+
+    /// Tests: renders tracks on `pool`'s workers, `workers` at most, with
+    /// `k` forced (else the formula decides); renders may run on it too.
+    #[cfg(test)]
+    pub(crate) fn enable_graph_for_test(
+        &self,
+        pool: Arc<crate::thread_pool::ThreadPool>,
+        workers: usize,
+        k: Option<usize>,
+    ) {
+        self.shared.enable_graph_for_test(pool, workers, k);
+    }
+
+    /// GUI, once a frame: the most pool workers the mixer may render tracks
+    /// on (`parallel::graph_cap`); 0 keeps it on the callback thread.
+    pub fn set_graph_cap(&self, workers: usize) {
+        self.shared.graph_cap.store(
+            workers.min(crate::thread_pool::MAX_WORKERS) as u32,
+            Ordering::Relaxed,
+        );
     }
 
     /// The song's end in beats, pushed every frame (at least one beat).
@@ -1264,9 +1316,9 @@ mod latency_compensation_tests {
 /// not even the first busy block grows a buffer on the audio thread.
 /// `EngineProcess` and the test harness both build it here.
 struct CallbackScratch {
-    /// The scratch the serial driver renders every track with (and the
-    /// Master chain's sidechain lookup).
-    task: TaskScratch,
+    /// The per-slot track scratch; slot 0 is the callback thread's, which
+    /// also serves the Master chain's sidechain lookup.
+    graph: parallel::GraphScratch,
     routing: RoutingScratch,
     /// One weighting filter per channel: an IIR has memory, so one filter
     /// over interleaved L/R would mix the channels' histories.
@@ -1324,7 +1376,7 @@ impl Drop for TrackTimer<'_> {
 impl CallbackScratch {
     fn new(out_channels: usize, sample_rate: u32) -> Self {
         Self {
-            task: TaskScratch::new(),
+            graph: parallel::GraphScratch::new(),
             routing: RoutingScratch::new(),
             a_weighting: (0..out_channels)
                 .map(|_| crate::metering::AWeighting::new(sample_rate as f32))
@@ -1657,7 +1709,9 @@ fn mix_callback(
         cpu_load, dropouts, ..
     } = shared;
     // CPU load = wall-clock used against this block's real-time budget,
-    // measured across the whole function.
+    // measured across the whole function. With the track graph on, tracks run
+    // on workers too: per-track and per-plugin loads are measured on whichever
+    // thread ran them, so their sum may exceed this callback's wall time.
     let block_start = std::time::Instant::now();
     let report_load = |frame_count: usize| {
         let budget_secs = frame_count as f64 / sample_rate.max(1) as f64;
@@ -1720,8 +1774,9 @@ fn mix_callback(
         },
         &shared.midi_clock_out,
     );
-    if scratch.task.track.len() != output.len() {
-        scratch.task.track.resize(output.len(), 0.0);
+    let caller = scratch.graph.caller();
+    if caller.track.len() != output.len() {
+        caller.track.resize(output.len(), 0.0);
     }
 
     // Everything the GUI published since the last block, installed before
@@ -2676,7 +2731,7 @@ fn render_tracks(
 ) {
     let dropouts = &shared.dropouts;
     let CallbackScratch {
-        task,
+        graph,
         routing: routing_scratch,
         #[cfg(test)]
             phases: phase_times,
@@ -2727,14 +2782,42 @@ fn render_tracks(
             }),
         },
     };
-    for &i in order.iter() {
-        #[cfg(test)]
-        let _timer = TrackTimer {
-            times: phase_times.as_mut(),
-            index: i,
-            start: std::time::Instant::now(),
-        };
-        render_track(i, &ctx, task);
+    let shape = parallel::BlockShape {
+        frames: clock.frame_count,
+        out_channels,
+        sample_rate,
+        rendering,
+    };
+    match graph.plan(shared, tracks, routing_scratch, &shape) {
+        Some((pool, k)) => {
+            // A panicking task aborts the run; the caller panics like a serial
+            // panic would, inside `render_in_blocks`' `catch_unwind`.
+            if graph.run(pool, k, &ctx, order).is_err() {
+                panic!("a track task panicked");
+            }
+        }
+        None => {
+            // Counted only while the graph is enabled: with it off every block
+            // is serial and the number would say nothing.
+            let measure = shared.graph_cap.load(Ordering::Relaxed) > 0;
+            if measure {
+                DropoutCounters::add(&dropouts.graph_serial_blocks, 1);
+            }
+            let task = graph.caller();
+            for &i in order.iter() {
+                #[cfg(test)]
+                let _timer = TrackTimer {
+                    times: phase_times.as_mut(),
+                    index: i,
+                    start: std::time::Instant::now(),
+                };
+                if measure {
+                    parallel::render_measured(i, &ctx, task);
+                } else {
+                    render_track(i, &ctx, task);
+                }
+            }
+        }
     }
 
     // After every track: the stems and the direct-to-Master sum, in `order`,
@@ -3265,10 +3348,7 @@ fn render_master(
         ..
     } = shared;
     let CallbackScratch {
-        task: TaskScratch {
-            sidechain: sidechain_scratch,
-            ..
-        },
+        graph,
         routing: routing_scratch,
         metronome,
         a_weighting: master_a_weighting,
@@ -3276,6 +3356,7 @@ fn render_master(
         oversamplers,
         ..
     } = scratch;
+    let sidechain_scratch = &mut graph.caller().sidechain;
     let master_a_weighting: &mut [crate::metering::AWeighting] = master_a_weighting;
     let master_k_weighting: &mut [crate::metering::KWeighting] = master_k_weighting;
     let oversamplers: &mut [crate::oversampling::ChannelOversampler] = oversamplers;

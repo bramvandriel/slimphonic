@@ -717,8 +717,16 @@ pub(crate) fn global_thread_pool_worker_count() -> usize {
 /// `instantiate_instrument` call it eagerly on the main thread so the
 /// spawn never lands on the audio thread, where `request_exec` runs.
 pub(super) fn global_thread_pool() -> &'static crate::thread_pool::ThreadPool {
-    static POOL: std::sync::OnceLock<crate::thread_pool::ThreadPool> = std::sync::OnceLock::new();
-    POOL.get_or_init(crate::thread_pool::ThreadPool::new)
+    GLOBAL_POOL.get_or_init(crate::thread_pool::ThreadPool::new)
+}
+
+static GLOBAL_POOL: std::sync::OnceLock<crate::thread_pool::ThreadPool> =
+    std::sync::OnceLock::new();
+
+/// The pool if something already built it. Never builds it: the audio
+/// callback asks, and spawning threads there is not allowed.
+pub(crate) fn global_thread_pool_if_built() -> Option<&'static crate::thread_pool::ThreadPool> {
+    GLOBAL_POOL.get()
 }
 
 /// Hands the engine's newly opened stream's context to the pool's workers

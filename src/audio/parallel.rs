@@ -1,0 +1,408 @@
+//! Rendering the track graph on the pool's workers.
+//!
+//! `plan_routing` already ordered the tracks (Kahn over audio and sidechain
+//! edges); this module turns that order into a `thread_pool::Dag`, decides
+//! how many workers the block needs, and wraps `render_track` as the task
+//! `ThreadPool::run_dag` runs. The output is bit-identical to the serial
+//! loop: execution order changes, summation order never does (a Bus pulls
+//! its sources in `order`, Master sums after the join).
+//!
+//! A task is a track's position in `order`, so a successor always has the
+//! larger number. Tracks left in a routing cycle are not in the Dag: they
+//! run on the caller after the join, in `order`.
+
+use super::*;
+use crate::thread_pool::{Dag, ThreadPool, MAX_DAG_TASKS};
+use std::time::Instant;
+
+/// One scratch per pool slot: the caller (0) and every worker.
+const SLOTS: usize = 1 + crate::thread_pool::MAX_WORKERS;
+
+/// Chunks in a row that want fewer workers before one is given back.
+const CHUNKS_BEFORE_FALLING: u32 = 8;
+
+/// The Dag of one block and the callback's per-slot scratch; owned by the
+/// callback, every buffer sized up front.
+pub(super) struct GraphScratch {
+    /// Slot `s` is only ever locked by the thread that has that slot, so the
+    /// locks are never contended; they just let the task closure be `Sync`.
+    pub(super) slots: Vec<Mutex<TaskScratch>>,
+    /// Indexed by task (position in `order`, the processed prefix only).
+    in_degree: Vec<u32>,
+    successors: Vec<Vec<usize>>,
+    caller_only: Vec<bool>,
+    /// Tasks with no predecessor, the longest remaining path first.
+    seed_order: Vec<usize>,
+    /// Last block's cost per task, ns; a track never measured counts as the
+    /// mean of the measured ones.
+    cost: Vec<u64>,
+    /// The cost of the longest chain that starts at the task.
+    remaining: Vec<u64>,
+    tasks: usize,
+    total_ns: u64,
+    critical_path_ns: u64,
+    workers: Hysteresis,
+}
+
+impl GraphScratch {
+    pub(super) fn new() -> Self {
+        let tracks = ROUTING_TRACKS_RESERVED;
+        Self {
+            slots: (0..SLOTS).map(|_| Mutex::new(TaskScratch::new())).collect(),
+            in_degree: Vec::with_capacity(tracks),
+            successors: (0..tracks)
+                .map(|_| Vec::with_capacity(2 * ROUTING_EDGES_RESERVED))
+                .collect(),
+            caller_only: Vec::with_capacity(tracks),
+            seed_order: Vec::with_capacity(tracks),
+            cost: Vec::with_capacity(tracks),
+            remaining: Vec::with_capacity(tracks),
+            tasks: 0,
+            total_ns: 0,
+            critical_path_ns: 0,
+            workers: Hysteresis::default(),
+        }
+    }
+
+    /// The callback thread's own scratch (slot 0).
+    pub(super) fn caller(&mut self) -> &mut TaskScratch {
+        self.slots[0]
+            .get_mut()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// Builds the Dag over the Kahn-processed prefix of `routing.order`.
+    fn build(&mut self, tracks: &[Arc<TrackHandle>], routing: &RoutingScratch) {
+        let order = &routing.order;
+        let m = order.iter().take_while(|&&i| routing.processed[i]).count();
+        self.tasks = m;
+        self.in_degree.clear();
+        self.in_degree.resize(m, 0);
+        if self.successors.len() < m {
+            self.successors
+                .resize_with(m, || Vec::with_capacity(2 * ROUTING_EDGES_RESERVED));
+        }
+        for list in self.successors.iter_mut() {
+            list.clear();
+        }
+        self.caller_only.clear();
+        self.cost.clear();
+        for (p, &i) in order[..m].iter().enumerate() {
+            for &j in &routing.combined_edges[i] {
+                let q = routing.pos[j];
+                if q < m {
+                    self.successors[p].push(q);
+                    self.in_degree[q] += 1;
+                }
+            }
+            let track = &tracks[i];
+            self.caller_only.push(track.process_on_caller());
+            self.cost
+                .push(u64::from(track.last_cost_ns.load(Ordering::Relaxed)));
+        }
+        let (sum, count) = self
+            .cost
+            .iter()
+            .filter(|&&c| c > 0)
+            .fold((0u64, 0u64), |(s, n), &c| (s + c, n + 1));
+        let mean = sum.checked_div(count).unwrap_or(0);
+        for c in self.cost.iter_mut().filter(|c| **c == 0) {
+            *c = mean;
+        }
+        self.total_ns = self.cost.iter().sum();
+        self.remaining.clear();
+        self.remaining.resize(m, 0);
+        for p in (0..m).rev() {
+            let after = self.successors[p]
+                .iter()
+                .map(|&q| self.remaining[q])
+                .max()
+                .unwrap_or(0);
+            self.remaining[p] = self.cost[p] + after;
+        }
+        self.critical_path_ns = self.remaining.iter().copied().max().unwrap_or(0);
+        self.seed_order.clear();
+        self.seed_order
+            .extend((0..m).filter(|&p| self.in_degree[p] == 0));
+        let remaining = &self.remaining;
+        // Unstable: the stable sort allocates. The tie-break keeps it a pure
+        // function of the costs.
+        self.seed_order
+            .sort_unstable_by(|&a, &b| remaining[b].cmp(&remaining[a]).then(a.cmp(&b)));
+    }
+
+    /// The worker count the hysteresis holds now.
+    #[cfg(test)]
+    pub(super) fn workers_now(&self) -> usize {
+        self.workers.k
+    }
+
+    /// How many workers this chunk's tracks use, or `None` to render them
+    /// serially on the callback thread. Builds the Dag when it says yes.
+    pub(super) fn plan<'a>(
+        &mut self,
+        shared: &'a EngineShared,
+        tracks: &[Arc<TrackHandle>],
+        routing: &RoutingScratch,
+        block: &BlockShape,
+    ) -> Option<(&'a ThreadPool, usize)> {
+        let cap = shared.graph_cap.load(Ordering::Relaxed) as usize;
+        // A render (Export) is always serial: output is bit-identical either
+        // way, so reconsider once live playback has proven itself.
+        #[cfg(test)]
+        let render_serial = block.rendering && !shared.graph_hooks.allow_render();
+        #[cfg(not(test))]
+        let render_serial = block.rendering;
+        if cap == 0 || render_serial || block.out_channels > MAX_GRAPH_CHANNELS {
+            self.workers.reset();
+            return None;
+        }
+        let pool = pool(shared)?;
+        self.build(tracks, routing);
+        if self.tasks > MAX_DAG_TASKS {
+            self.workers.reset();
+            return None;
+        }
+        let budget_ns = block.frames as f64 / block.sample_rate.max(1) as f64 * 1e9;
+        let cap = cap.min(pool.real_time_workers());
+        let wanted = workers_wanted(
+            self.total_ns,
+            self.critical_path_ns,
+            budget_ns as u64,
+            crate::platform::WAKE_P99_NS,
+            self.seed_order.len(),
+            cap,
+        );
+        // Tests force a count past the formula and the hysteresis.
+        #[cfg(test)]
+        if let Some(forced) = shared.graph_hooks.forced_k() {
+            let k = forced.min(cap);
+            return (k > 0).then_some((pool, k));
+        }
+        let k = self.workers.step(wanted).min(cap);
+        (k > 0).then_some((pool, k))
+    }
+
+    /// Runs the Dag over the caller and `k` workers, then the tracks left in
+    /// a routing cycle on the caller. `Err` if a task panicked.
+    pub(super) fn run(
+        &mut self,
+        pool: &ThreadPool,
+        k: usize,
+        ctx: &GraphCtx,
+        order: &[usize],
+    ) -> Result<(), crate::thread_pool::Panicked> {
+        let frames = ctx.clock.frame_count * ctx.out_channels;
+        for slot in &self.slots[..=k] {
+            let mut scratch = slot.lock_ignore_poison();
+            if scratch.track.len() != frames {
+                scratch.track.resize(frames, 0.0);
+            }
+        }
+        let dag = Dag {
+            in_degree: &self.in_degree,
+            successors: &self.successors[..self.tasks],
+            caller_only: &self.caller_only,
+            seed_order: &self.seed_order,
+        };
+        let slots = &self.slots;
+        pool.run_dag(k, &dag, &|task, slot| {
+            run_task(order[task], slot, ctx, slots);
+        })?;
+        for &i in &order[self.tasks..] {
+            render_measured(i, ctx, self.caller());
+        }
+        Ok(())
+    }
+}
+
+/// What `plan` needs of the block.
+pub(super) struct BlockShape {
+    pub(super) frames: usize,
+    pub(super) out_channels: usize,
+    pub(super) sample_rate: u32,
+    pub(super) rendering: bool,
+}
+
+/// One track as a Dag task, on the thread that has `slot`.
+fn run_task(i: usize, slot: usize, ctx: &GraphCtx, slots: &[Mutex<TaskScratch>]) {
+    let track = &ctx.tracks[i];
+    // The GUI raised the flag after the Dag was built: a plugin that wants
+    // one thread must not render here. One lost block, as in a swap.
+    if slot != 0 && track.process_on_caller() {
+        DropoutCounters::add(&ctx.shared.dropouts.lost_instrument_lock, 1);
+        return;
+    }
+    let Ok(mut scratch) = slots[slot].try_lock_ignore_poison() else {
+        panic!("graph slot {slot} ran two tasks at once");
+    };
+    crate::lock::as_audio_thread(|| render_measured(i, ctx, &mut scratch));
+}
+
+/// `render_track`, then its wall time into `last_cost_ns`.
+pub(super) fn render_measured(i: usize, ctx: &GraphCtx, scratch: &mut TaskScratch) {
+    let start = Instant::now();
+    render_track(i, ctx, scratch);
+    ctx.tracks[i].last_cost_ns.store(
+        start.elapsed().as_nanos().clamp(1, u32::MAX as u128) as u32,
+        Ordering::Relaxed,
+    );
+}
+
+/// The pool the mixer's graph runs on: the one the plugins share, which
+/// only exists once something built it (the callback never builds it).
+fn pool(shared: &EngineShared) -> Option<&ThreadPool> {
+    #[cfg(test)]
+    if let Some(pool) = shared.graph_hooks.pool.get() {
+        return Some(pool);
+    }
+    let _ = shared;
+    crate::clap_host::global_thread_pool_if_built()
+}
+
+/// Rises at once, falls one step after `CHUNKS_BEFORE_FALLING` chunks that
+/// wanted fewer: a track that is briefly cheap does not put workers to sleep
+/// only to wake them again.
+#[derive(Default)]
+struct Hysteresis {
+    k: usize,
+    below: u32,
+}
+
+impl Hysteresis {
+    fn step(&mut self, wanted: usize) -> usize {
+        if wanted >= self.k {
+            self.k = wanted;
+            self.below = 0;
+        } else {
+            self.below += 1;
+            if self.below >= CHUNKS_BEFORE_FALLING {
+                self.k -= 1;
+                self.below = 0;
+            }
+        }
+        self.k
+    }
+
+    fn reset(&mut self) {
+        *self = Self::default();
+    }
+}
+
+/// As few workers as the block needs (plan decision 16). `total_ns` is the
+/// last block's summed track cost, `critical_ns` its longest chain,
+/// `ready_at_start` the tasks with no predecessor, `cap` the most workers
+/// allowed. The caller counts as a thread but not as a worker.
+pub(super) fn workers_wanted(
+    total_ns: u64,
+    critical_ns: u64,
+    budget_ns: u64,
+    wake_ns: u64,
+    ready_at_start: usize,
+    cap: usize,
+) -> usize {
+    let target = budget_ns as f64 * crate::platform::GRAPH_TARGET_SHARE;
+    // Every thread, the caller too, is charged one wake: conservative.
+    let usable = target - wake_ns as f64;
+    if usable <= 0.0 || total_ns as f64 <= target || ready_at_start < 2 || critical_ns == 0 {
+        return 0;
+    }
+    let by_budget = (total_ns as f64 / usable).ceil() as usize;
+    // More threads than total / heaviest chain cannot finish sooner than
+    // the heaviest chain.
+    let useful = total_ns.div_ceil(critical_ns) as usize;
+    cap.min(by_budget.saturating_sub(1))
+        .min(useful.saturating_sub(1))
+}
+
+/// The most workers the mixer may use (plan decision 8), recomputed by the
+/// GUI once a frame. `setting_on` is the user's Threads setting.
+pub(crate) fn graph_cap(
+    setting_on: bool,
+    pool_size: usize,
+    performance_cores: usize,
+    live_captures: usize,
+    pipewire_loops: usize,
+    real_time_workers: usize,
+) -> usize {
+    if !setting_on {
+        return 0;
+    }
+    // At least one core stays free of real-time work for the GUI, plugin
+    // windows, the fd waker and MIDI.
+    let free = performance_cores.saturating_sub(2 + live_captures + pipewire_loops);
+    pool_size.min(free).min(real_time_workers)
+}
+
+/// Test switches for the graph: a private pool and a forced worker count.
+#[cfg(test)]
+pub(super) struct GraphHooks {
+    pub(super) pool: std::sync::OnceLock<Arc<ThreadPool>>,
+    /// Negative: let the formula decide.
+    force_k: std::sync::atomic::AtomicI64,
+    /// Lets a render (the fixture's stem taps) run on the graph.
+    allow_render: AtomicBool,
+}
+
+#[cfg(test)]
+impl GraphHooks {
+    pub(super) fn new() -> Self {
+        Self {
+            pool: std::sync::OnceLock::new(),
+            force_k: std::sync::atomic::AtomicI64::new(-1),
+            allow_render: AtomicBool::new(false),
+        }
+    }
+
+    fn allow_render(&self) -> bool {
+        self.allow_render.load(Ordering::Relaxed)
+    }
+
+    pub(super) fn set_allow_render(&self, allow: bool) {
+        self.allow_render.store(allow, Ordering::Relaxed);
+    }
+
+    fn forced_k(&self) -> Option<usize> {
+        usize::try_from(self.force_k.load(Ordering::Relaxed)).ok()
+    }
+
+    pub(super) fn force_k(&self, k: Option<usize>) {
+        self.force_k
+            .store(k.map_or(-1, |k| k as i64), Ordering::Relaxed);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_worker_count_rises_at_once_and_falls_one_step_after_eight_calmer_chunks() {
+        let mut workers = Hysteresis::default();
+        assert_eq!(workers.step(0), 0, "a stream starts with none");
+        assert_eq!(workers.step(3), 3, "up at once");
+        for chunk in 1..CHUNKS_BEFORE_FALLING {
+            assert_eq!(workers.step(1), 3, "calmer chunk {chunk}");
+        }
+        assert_eq!(workers.step(1), 2, "the eighth gives one back");
+        for _ in 1..CHUNKS_BEFORE_FALLING {
+            assert_eq!(workers.step(1), 2);
+        }
+        assert_eq!(workers.step(1), 1);
+        assert_eq!(workers.step(1), 1, "it stops at what is wanted");
+    }
+
+    #[test]
+    fn a_busy_chunk_in_between_restarts_the_count_of_calmer_ones() {
+        let mut workers = Hysteresis::default();
+        workers.step(2);
+        for _ in 0..7 {
+            workers.step(0);
+        }
+        assert_eq!(workers.step(2), 2);
+        for _ in 0..7 {
+            assert_eq!(workers.step(0), 2);
+        }
+        assert_eq!(workers.step(0), 1);
+    }
+}

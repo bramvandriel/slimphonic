@@ -116,25 +116,6 @@ pub(super) fn modelled_makespan(
     serial_ns + makespan
 }
 
-/// How many workers decision 16 would wake for a chunk: `total_ns` the sum
-/// of the track costs, `budget_ns` the chunk's real-time length, `wake_ns`
-/// the measured wake p99, `ready_at_start` the tasks with no predecessor,
-/// `cap` the pool size.
-pub(super) fn workers_picked(
-    total_ns: u64,
-    budget_ns: u64,
-    wake_ns: u64,
-    ready_at_start: usize,
-    cap: usize,
-) -> usize {
-    let target = budget_ns as f64 * 0.40;
-    let usable = target - wake_ns as f64;
-    if usable <= 0.0 || total_ns as f64 <= target || ready_at_start < 2 {
-        return 0;
-    }
-    cap.min((total_ns as f64 / usable).ceil() as usize - 1)
-}
-
 #[test]
 fn modelled_makespan_of_two_independent_equal_tasks_halves_the_time_on_one_worker_with_no_wake() {
     let edges = vec![vec![], vec![]];
@@ -192,27 +173,4 @@ fn forward_edges_drop_the_edge_that_closes_a_cycle() {
         forward_edges(&[0, 1, 2], &edges),
         vec![vec![1], vec![2], vec![]]
     );
-}
-
-#[test]
-fn workers_picked_follows_decision_16() {
-    // 5333 us budget, target 2133 us.
-    let budget = 5_333_000;
-    assert_eq!(
-        workers_picked(2_000_000, budget, 0, 8, 6),
-        0,
-        "fits one thread"
-    );
-    assert_eq!(workers_picked(4_000_000, budget, 0, 8, 6), 1);
-    assert_eq!(
-        workers_picked(4_000_000, budget, 0, 1, 6),
-        0,
-        "one ready task"
-    );
-    assert_eq!(
-        workers_picked(4_000_000, budget, 2_200_000, 8, 6),
-        0,
-        "wake eats the target"
-    );
-    assert_eq!(workers_picked(40_000_000, budget, 0, 8, 3), 3, "capped");
 }
