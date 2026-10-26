@@ -2117,12 +2117,11 @@ mod app_instrument_flow_tests {
         let ctx = egui::Context::default();
         let mut app = SlimphonicApp::new(ctx, None, None);
         app.add_track(InstrumentKind::TriadicSynth);
-        let cores = std::thread::available_parallelism().map_or(2, |n| n.get());
         assert_eq!(
             crate::clap_host::global_thread_pool_worker_count(),
-            crate::thread_pool::worker_count_for(cores)
+            crate::thread_pool::pool_size_for(crate::platform::cpu::performance_cores())
         );
-        assert!(crate::clap_host::global_thread_pool_worker_count() <= 4);
+        assert!(crate::clap_host::global_thread_pool_worker_count() <= 6);
     }
 
     /// Width was reported as doing nothing. Unison voices come in

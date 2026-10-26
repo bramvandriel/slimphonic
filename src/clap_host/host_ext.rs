@@ -721,6 +721,9 @@ pub(super) fn global_thread_pool() -> &'static crate::thread_pool::ThreadPool {
     POOL.get_or_init(crate::thread_pool::ThreadPool::new)
 }
 
+/// While the mixer's task graph runs (`ThreadPool::run_dag`), the pool is
+/// busy, so the plugin's tasks run inline on this thread: allowed by CLAP,
+/// only slower.
 unsafe extern "C" fn host_thread_pool_request_exec(host: *const ClapHost, num_tasks: u32) -> bool {
     let state = &(*((*host).host_data as *const ClapHostData)).thread_check;
     let Some(exec) = state.thread_pool_exec else {

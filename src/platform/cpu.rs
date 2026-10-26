@@ -1,0 +1,159 @@
+//! How many cores are worth running real-time audio workers on: performance
+//! cores only (an efficiency core would make a slow worker the critical
+//! path), and physical cores, not SMT siblings. Linux reads sysfs; elsewhere
+//! half the logical CPUs stands in.
+
+#[cfg(target_os = "linux")]
+use std::collections::BTreeSet;
+use std::path::Path;
+
+/// Half the logical CPUs, at least 1: the guess when nothing better is known.
+fn guess_from_parallelism() -> usize {
+    let logical = std::thread::available_parallelism().map_or(2, |n| n.get());
+    (logical / 2).max(1)
+}
+
+pub(crate) fn performance_cores() -> usize {
+    performance_cores_in(Path::new("/sys"))
+}
+
+/// `sysfs_root` is `/sys`, or a fixture tree in tests.
+#[cfg(target_os = "linux")]
+pub(crate) fn performance_cores_in(sysfs_root: &Path) -> usize {
+    let cpu_dir = sysfs_root.join("devices/system/cpu");
+    let siblings_of = |cpu: usize| {
+        std::fs::read_to_string(cpu_dir.join(format!("cpu{cpu}/topology/core_cpus_list")))
+            .ok()
+            .map(|s| s.trim().to_string())
+    };
+    // Intel hybrid: the P-core PMU lists exactly the performance CPUs.
+    if let Ok(list) = std::fs::read_to_string(sysfs_root.join("devices/cpu_core/cpus")) {
+        let cpus = parse_cpu_list(&list);
+        if !cpus.is_empty() {
+            // A CPU without a topology file counts as a core of its own.
+            let cores: BTreeSet<String> = cpus
+                .iter()
+                .map(|&cpu| siblings_of(cpu).unwrap_or_else(|| format!("cpu{cpu}")))
+                .collect();
+            return cores.len();
+        }
+    }
+    let mut cores = BTreeSet::new();
+    if let Ok(entries) = std::fs::read_dir(&cpu_dir) {
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let Some(cpu) = name
+                .to_str()
+                .and_then(|n| n.strip_prefix("cpu"))
+                .and_then(|n| n.parse::<usize>().ok())
+            else {
+                continue;
+            };
+            if let Some(siblings) = siblings_of(cpu) {
+                cores.insert(siblings);
+            }
+        }
+    }
+    if cores.is_empty() {
+        guess_from_parallelism()
+    } else {
+        cores.len()
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn performance_cores_in(_sysfs_root: &Path) -> usize {
+    guess_from_parallelism()
+}
+
+/// A sysfs cpulist: comma-separated numbers and `a-b` ranges (`0-3,8,10-11`).
+/// Malformed parts are skipped.
+#[cfg(target_os = "linux")]
+fn parse_cpu_list(list: &str) -> Vec<usize> {
+    let mut cpus = Vec::new();
+    for part in list.trim().split(',') {
+        let part = part.trim();
+        match part.split_once('-') {
+            Some((a, b)) => {
+                if let (Ok(a), Ok(b)) = (a.parse::<usize>(), b.parse::<usize>()) {
+                    cpus.extend(a..=b);
+                }
+            }
+            None => cpus.extend(part.parse::<usize>()),
+        }
+    }
+    cpus
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+
+    /// A temp sysfs tree: `cpus[i]` is cpu i's `core_cpus_list`.
+    fn fixture(name: &str, hybrid_list: Option<&str>, cpus: &[&str]) -> std::path::PathBuf {
+        let root = std::env::temp_dir().join(format!("slim-cpu-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        if let Some(list) = hybrid_list {
+            std::fs::create_dir_all(root.join("devices/cpu_core")).unwrap();
+            std::fs::write(root.join("devices/cpu_core/cpus"), list).unwrap();
+        }
+        for (i, siblings) in cpus.iter().enumerate() {
+            let dir = root.join(format!("devices/system/cpu/cpu{i}/topology"));
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("core_cpus_list"), format!("{siblings}\n")).unwrap();
+        }
+        std::fs::create_dir_all(root.join("devices/system/cpu/cpufreq")).unwrap();
+        root
+    }
+
+    #[test]
+    fn a_cpu_list_parses_ranges_and_single_numbers() {
+        assert_eq!(parse_cpu_list("0-3,8,10-11\n"), vec![0, 1, 2, 3, 8, 10, 11]);
+        assert_eq!(parse_cpu_list("5"), vec![5]);
+        assert!(parse_cpu_list("").is_empty());
+        assert!(parse_cpu_list("x-y,,z").is_empty());
+    }
+
+    #[test]
+    fn a_hybrid_intel_tree_counts_only_the_performance_cores() {
+        // 6 P-cores with SMT (cpus 0-11) and 4 E-cores (cpus 12-15).
+        let mut siblings: Vec<String> =
+            (0..6).map(|c| format!("{},{}", 2 * c, 2 * c + 1)).collect();
+        siblings = siblings
+            .iter()
+            .flat_map(|s| [s.clone(), s.clone()])
+            .collect();
+        siblings.extend((12..16).map(|c| c.to_string()));
+        let refs: Vec<&str> = siblings.iter().map(String::as_str).collect();
+        let root = fixture("hybrid", Some("0-11\n"), &refs);
+        assert_eq!(performance_cores_in(&root), 6);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_plain_smt_tree_counts_physical_cores() {
+        let siblings: Vec<String> = (0..16)
+            .map(|i| format!("{},{}", i % 8, i % 8 + 8))
+            .collect();
+        let refs: Vec<&str> = siblings.iter().map(String::as_str).collect();
+        let root = fixture("smt", None, &refs);
+        assert_eq!(performance_cores_in(&root), 8);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_tree_without_files_falls_back_to_half_the_logical_cpus() {
+        let root = fixture("empty", None, &[]);
+        assert_eq!(performance_cores_in(&root), guess_from_parallelism());
+        assert_eq!(
+            performance_cores_in(&root.join("does-not-exist")),
+            guess_from_parallelism()
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn the_real_machine_reports_at_least_one_core() {
+        assert!(performance_cores() >= 1);
+    }
+}

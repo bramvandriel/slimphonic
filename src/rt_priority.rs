@@ -56,7 +56,7 @@ impl RtOutcome {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum RtRole {
     AudioCallback,
-    PoolWorker,
+    AudioWorker,
     InputCapture,
     /// The audio backend's own thread inside our process (PipeWire's
     /// client data loop, see `PIPEWIRE_DATA_LOOP_COMM`).
@@ -67,7 +67,7 @@ impl RtRole {
     pub(crate) fn label(self) -> &'static str {
         match self {
             RtRole::AudioCallback => "Audio thread",
-            RtRole::PoolWorker => "clap.thread-pool worker",
+            RtRole::AudioWorker => "audio worker",
             RtRole::InputCapture => "audio input capture",
             RtRole::BackendThread => "PipeWire data loop",
         }
@@ -144,7 +144,7 @@ impl Registry {
     pub(crate) fn record(&mut self, role: RtRole, outcome: &RtOutcome) {
         match role {
             RtRole::AudioCallback => self.status.audio_callback = Some(outcome.clone()),
-            RtRole::PoolWorker => {
+            RtRole::AudioWorker => {
                 self.status.pool_workers_total += 1;
                 self.status.pool_workers_ok += outcome.is_realtime() as u32;
             }
@@ -171,7 +171,7 @@ impl Registry {
     fn unrecord(&mut self, role: RtRole, was_realtime: bool) {
         match role {
             RtRole::AudioCallback | RtRole::BackendThread => {}
-            RtRole::PoolWorker => {
+            RtRole::AudioWorker => {
                 self.status.pool_workers_total = self.status.pool_workers_total.saturating_sub(1);
                 if was_realtime {
                     self.status.pool_workers_ok = self.status.pool_workers_ok.saturating_sub(1);
@@ -387,8 +387,8 @@ mod tests {
             "a stream rebuild overwrites the callback's outcome"
         );
 
-        registry.record(RtRole::PoolWorker, &RtOutcome::RtkitRealtime(10));
-        registry.record(RtRole::PoolWorker, &normal);
+        registry.record(RtRole::AudioWorker, &RtOutcome::RtkitRealtime(10));
+        registry.record(RtRole::AudioWorker, &normal);
         assert_eq!(
             (
                 registry.status.pool_workers_ok,
@@ -396,7 +396,7 @@ mod tests {
             ),
             (1, 2)
         );
-        registry.unrecord(RtRole::PoolWorker, true);
+        registry.unrecord(RtRole::AudioWorker, true);
         assert_eq!(
             (
                 registry.status.pool_workers_ok,
@@ -419,7 +419,7 @@ mod tests {
     #[test]
     fn a_test_build_never_asks_for_real_time() {
         let outcome = std::thread::spawn(|| {
-            raise_thread_priority_sync(current_thread_id(), RtRole::PoolWorker)
+            raise_thread_priority_sync(current_thread_id(), RtRole::AudioWorker)
         })
         .join()
         .unwrap();

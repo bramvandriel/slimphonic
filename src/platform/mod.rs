@@ -2,6 +2,7 @@
 //! behind `rt`: Linux today, a stub elsewhere, so the audio and pool code
 //! name no OS API.
 
+pub(crate) mod cpu;
 pub(crate) mod rt;
 
 #[cfg(test)]

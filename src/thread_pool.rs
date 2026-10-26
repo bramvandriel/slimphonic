@@ -16,13 +16,18 @@
 //! of blocking on a condvar. Workers run at the audio thread's own
 //! real-time priority so the wait can't be starved by ordinary threads.
 //!
-//! One pool, shared by every hosted plugin instance. Safe as a shared
-//! pool because `audio::mix_callback` runs each plugin's `process()`
-//! strictly in sequence, so only one job is ever live.
+//! One pool, shared by every hosted plugin instance and by the mixer's
+//! task graph. One job at a time, `execute` or `run_dag`, guarded by
+//! `busy`; anything that arrives meanwhile runs inline on its caller.
+//!
+//! `run_dag` runs a small graph of dependent tasks over the caller and up
+//! to `k` workers (see `DagState` for the hand-out protocol).
 
 use clap_abi::ClapPlugin;
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{fence, AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 /// `Shared::next`'s index while no job accepts claims.
 const CLOSED: u32 = u32::MAX;
@@ -79,6 +84,115 @@ struct Shared {
     /// `mix_callback` runs plugins one at a time) runs inline instead.
     busy: AtomicBool,
     shutdown: AtomicBool,
+    dag: DagState,
+    #[cfg(test)]
+    probe: Probe,
+}
+
+/// The longest graph `run_dag` hands out in parallel; a larger one runs
+/// serially on the caller.
+pub(crate) const MAX_DAG_TASKS: usize = 256;
+
+/// An empty slot of a ready array.
+const NONE: u32 = u32::MAX;
+
+/// A graph of tasks `0..n`: `in_degree[i]` predecessors still to finish
+/// before `i` may start, `successors[i]` the tasks that wait on `i`.
+/// `seed_order` lists the tasks with in-degree 0, in the order they are
+/// offered; a `caller_only` task never leaves the calling thread. The graph
+/// must be acyclic, or `run_dag` never returns.
+// Until the mixer uses it (the next unit).
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) struct Dag<'a> {
+    pub(crate) in_degree: &'a [u32],
+    pub(crate) successors: &'a [Vec<usize>],
+    pub(crate) caller_only: &'a [bool],
+    pub(crate) seed_order: &'a [usize],
+}
+
+/// A task of a `run_dag` panicked; the unclaimed ones were skipped.
+#[cfg_attr(not(test), allow(dead_code))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Panicked;
+
+/// Everything a worker reads outside a task lives here, in the heap, never
+/// in `run_dag`'s stack frame.
+///
+/// **The hand-out protocol.** `claim` packs `(generation, index)` like
+/// `Shared::next`, with the same CLOSED / fence-pair argument: `run_dag`
+/// stores `(g+1, CLOSED)`, a Release fence, writes the descriptor
+/// (`n`, `k`, the job pointers), resets `pending` and both ready arrays and
+/// seeds them, then opens with a Release store of `(g+1, 0)`. A claimer
+/// loads `claim`, the entry `ready[index]` and the descriptor, then an
+/// Acquire fence, then compare-exchanges the index up; success proves the
+/// descriptor and entry belong to the run it loaded the generation of.
+///
+/// A finished task decrements each successor's `pending` (AcqRel); the one
+/// that reaches 0 publishes it: a slot reserved with `fetch_add` on a tail
+/// and a Release store into the (caller-only or general) ready array, whose
+/// empty slots hold `NONE`. Only then does the finishing task count itself
+/// in `finished`, so `finished == n` means every task ran. The caller
+/// closes `claim` after that, so a late worker can claim nothing of a
+/// finished run, and the job pointers are never read after `run_dag`
+/// returns.
+struct DagState {
+    claim: AtomicU64,
+    n: AtomicU32,
+    /// Workers with slot above this stay out of the run.
+    k: AtomicU32,
+    dag_ptr: AtomicUsize,
+    /// The two words of the `&dyn Fn` fat pointer.
+    task_data: AtomicUsize,
+    task_vtable: AtomicUsize,
+    pending: [AtomicU32; MAX_DAG_TASKS],
+    ready: [AtomicU32; MAX_DAG_TASKS],
+    ready_tail: AtomicU32,
+    caller_ready: [AtomicU32; MAX_DAG_TASKS],
+    caller_tail: AtomicU32,
+    /// Read only by the caller.
+    caller_head: AtomicU32,
+    /// Tasks taken by anyone; workers park once it reaches `n`.
+    claimed: AtomicU32,
+    finished: AtomicU32,
+    abort: AtomicBool,
+}
+
+impl DagState {
+    fn new() -> Self {
+        Self {
+            claim: AtomicU64::new(pack(0, CLOSED)),
+            n: AtomicU32::new(0),
+            k: AtomicU32::new(0),
+            dag_ptr: AtomicUsize::new(0),
+            task_data: AtomicUsize::new(0),
+            task_vtable: AtomicUsize::new(0),
+            pending: [const { AtomicU32::new(0) }; MAX_DAG_TASKS],
+            ready: [const { AtomicU32::new(NONE) }; MAX_DAG_TASKS],
+            ready_tail: AtomicU32::new(0),
+            caller_ready: [const { AtomicU32::new(NONE) }; MAX_DAG_TASKS],
+            caller_tail: AtomicU32::new(0),
+            caller_head: AtomicU32::new(0),
+            claimed: AtomicU32::new(0),
+            finished: AtomicU32::new(0),
+            abort: AtomicBool::new(false),
+        }
+    }
+}
+
+/// What tests read back from the pool.
+#[cfg(test)]
+#[derive(Default)]
+struct Probe {
+    /// Workers unparked by `run_dag`.
+    wakes: AtomicU32,
+    /// Workers inside `park` right now.
+    parked_now: AtomicU32,
+    /// Spin or yield rounds of a worker waiting for work in a graph run.
+    worker_spins: AtomicU32,
+    /// Allocations and frees on each worker (index = slot - 1) while it ran
+    /// graph tasks.
+    worker_allocs: [AtomicUsize; MAX_WORKERS],
+    worker_frees: [AtomicUsize; MAX_WORKERS],
 }
 
 pub struct ThreadPool {
@@ -91,28 +205,21 @@ pub struct ThreadPool {
 /// by default at most 25 real-time threads per user, and at most 25
 /// requests per 20 s burst (that burst limit was hit in practice when every
 /// pool asked for one worker per core: rtkit then denied requests,
-/// PipeWire clients' included, for ~20 s). A handful of workers is also
-/// all `clap.thread-pool` users (per-voice synthesis) gain from at DAW
-/// scale, so the pool stays small; with the calling audio thread helping,
-/// a job runs on at most 5 threads.
-const MAX_WORKERS: usize = 4;
+/// PipeWire clients' included, for ~20 s). So the pool stays small; with
+/// the calling audio thread helping, a job runs on at most 7 threads.
+const MAX_WORKERS: usize = 6;
 
-pub(crate) fn worker_count_for(available_parallelism: usize) -> usize {
-    available_parallelism
-        .saturating_sub(1)
-        .clamp(1, MAX_WORKERS)
+/// Two performance cores stay free of real-time work (the GUI, plugin
+/// windows, MIDI), at least one worker so a small box still gets a pool.
+pub(crate) fn pool_size_for(performance_cores: usize) -> usize {
+    performance_cores.saturating_sub(2).clamp(1, MAX_WORKERS)
 }
 
 impl ThreadPool {
-    /// `min(available_parallelism() - 1, MAX_WORKERS)` workers (the
-    /// calling thread pitches in as one more), at least 1 so a
-    /// single-core box still gets a working pool.
+    /// `pool_size_for(performance cores)` workers (the calling thread
+    /// pitches in as one more).
     pub fn new() -> Self {
-        let worker_count = worker_count_for(
-            std::thread::available_parallelism()
-                .map(|n| n.get())
-                .unwrap_or(2),
-        );
+        let worker_count = pool_size_for(crate::platform::cpu::performance_cores());
         let shared = Arc::new(Shared {
             generation: AtomicU32::new(0),
             next: AtomicU64::new(pack(0, CLOSED)),
@@ -122,6 +229,9 @@ impl ThreadPool {
             remaining: AtomicU32::new(0),
             busy: AtomicBool::new(false),
             shutdown: AtomicBool::new(false),
+            dag: DagState::new(),
+            #[cfg(test)]
+            probe: Probe::default(),
         });
         let workers = (0..worker_count)
             .map(|i| {
@@ -133,10 +243,10 @@ impl ThreadPool {
                         // on these workers, so an ordinary-priority worker
                         // would be a priority-inversion hazard.
                         let _rt = crate::rt_priority::raise_current_thread_priority(
-                            crate::rt_priority::RtRole::PoolWorker,
+                            crate::rt_priority::RtRole::AudioWorker,
                         );
                         crate::rt_priority::enable_flush_denormals();
-                        worker_loop(&shared)
+                        worker_loop(&shared, i + 1)
                     })
                     .expect("failed to spawn a clap.thread-pool worker thread")
             })
@@ -200,6 +310,358 @@ impl ThreadPool {
     }
 }
 
+/// The job pointers of one graph run, valid while its `run_dag` is on the
+/// stack.
+#[derive(Clone, Copy)]
+struct JobPtrs {
+    dag: *const Dag<'static>,
+    task: *const (dyn Fn(usize, usize) + Sync),
+}
+
+const _: () = assert!(
+    std::mem::size_of::<*const (dyn Fn(usize, usize) + Sync)>() == 2 * std::mem::size_of::<usize>()
+);
+
+/// Spin 2000 times, then yield: caller and workers share one real-time
+/// priority, and an equal-priority spinner is never preempted.
+fn spin_or_yield(spins: &mut u32) {
+    if *spins < 2000 {
+        std::hint::spin_loop();
+        *spins += 1;
+    } else {
+        std::thread::yield_now();
+    }
+}
+
+enum Claim {
+    Task(usize, JobPtrs),
+    /// Lost the exchange; look again.
+    Retry,
+    /// Nothing ready right now.
+    Empty,
+    /// No run is open, or it is not the one this thread joined.
+    Over,
+}
+
+impl ThreadPool {
+    /// Runs every task of `dag` once, each after all its predecessors, on
+    /// the caller (slot 0) and up to `k` workers (slots `1..=k`);
+    /// `task(index, slot)`. Returns after every task is done or skipped:
+    /// `Err` if one panicked (the unclaimed ones are skipped, the pool is
+    /// clean for the next run). With `k == 0`, a graph over `MAX_DAG_TASKS`
+    /// or another job in flight, everything runs serially on the caller in
+    /// a topological order, waking nobody; a plugin's `request_exec`
+    /// arriving while a graph runs executes inline for the same reason.
+    // Until the mixer uses it (the next unit).
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn run_dag(
+        &self,
+        k: usize,
+        dag: &Dag,
+        task: &(dyn Fn(usize, usize) + Sync),
+    ) -> Result<(), Panicked> {
+        let n = dag.in_degree.len();
+        debug_assert!(dag.successors.len() == n && dag.caller_only.len() == n);
+        debug_assert_eq!(
+            dag.seed_order.len(),
+            dag.in_degree.iter().filter(|&&d| d == 0).count()
+        );
+        let k = k.min(self.workers.len());
+        if n == 0 {
+            return Ok(());
+        }
+        let s = &*self.shared;
+        if k == 0
+            || n > MAX_DAG_TASKS
+            || s.busy
+                .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
+                .is_err()
+        {
+            return run_serial(dag, task);
+        }
+        let d = &s.dag;
+        let generation = generation_of(d.claim.load(Ordering::Relaxed)).wrapping_add(1);
+        d.claim.store(pack(generation, CLOSED), Ordering::Relaxed);
+        fence(Ordering::Release);
+        // Lifetimes erased: the join guard keeps this frame alive until
+        // every claimed task is done.
+        let job = JobPtrs {
+            dag: dag as *const Dag as *const Dag<'static>,
+            task: unsafe {
+                std::mem::transmute::<
+                    *const (dyn Fn(usize, usize) + Sync + '_),
+                    *const (dyn Fn(usize, usize) + Sync + 'static),
+                >(task)
+            },
+        };
+        let [data, vtable]: [usize; 2] = unsafe { std::mem::transmute(job.task) };
+        d.n.store(n as u32, Ordering::Relaxed);
+        d.k.store(k as u32, Ordering::Relaxed);
+        d.dag_ptr.store(job.dag as usize, Ordering::Relaxed);
+        d.task_data.store(data, Ordering::Relaxed);
+        d.task_vtable.store(vtable, Ordering::Relaxed);
+        for i in 0..n {
+            d.pending[i].store(dag.in_degree[i], Ordering::Relaxed);
+            d.ready[i].store(NONE, Ordering::Relaxed);
+            d.caller_ready[i].store(NONE, Ordering::Relaxed);
+        }
+        d.ready_tail.store(0, Ordering::Relaxed);
+        d.caller_tail.store(0, Ordering::Relaxed);
+        d.caller_head.store(0, Ordering::Relaxed);
+        d.claimed.store(0, Ordering::Relaxed);
+        d.finished.store(0, Ordering::Relaxed);
+        d.abort.store(false, Ordering::Relaxed);
+        for &t in dag.seed_order {
+            publish(d, dag, t);
+        }
+        d.claim.store(pack(generation, 0), Ordering::Release);
+        s.generation.fetch_add(1, Ordering::Release);
+        let mut guard = JoinGuard {
+            shared: s,
+            generation,
+            n: n as u32,
+            job,
+            armed: true,
+        };
+        for w in self.workers.iter().take(k) {
+            #[cfg(test)]
+            s.probe.wakes.fetch_add(1, Ordering::Relaxed);
+            w.thread().unpark();
+        }
+        if guard.finish() {
+            Err(Panicked)
+        } else {
+            Ok(())
+        }
+    }
+}
+
+/// Waits for a graph run to end, whether `run_dag` returns or unwinds.
+/// Its `Drop` sets `abort` first, so no user code runs while it drains, and
+/// holds nothing that can panic (a panic while unwinding aborts the
+/// process).
+struct JoinGuard<'a> {
+    shared: &'a Shared,
+    generation: u32,
+    n: u32,
+    job: JobPtrs,
+    armed: bool,
+}
+
+impl JoinGuard<'_> {
+    /// The caller's share of the run, then the wait; true if a task panicked.
+    fn finish(&mut self) -> bool {
+        drive_as_caller(self.shared, self.generation, self.n, self.job);
+        let panicked = self.shared.dag.abort.load(Ordering::Acquire);
+        self.close();
+        self.armed = false;
+        panicked
+    }
+
+    fn close(&self) {
+        let s = self.shared;
+        s.dag
+            .claim
+            .store(pack(self.generation, CLOSED), Ordering::Release);
+        s.busy.store(false, Ordering::Release);
+    }
+}
+
+impl Drop for JoinGuard<'_> {
+    fn drop(&mut self) {
+        if self.armed {
+            self.shared.dag.abort.store(true, Ordering::Release);
+            drive_as_caller(self.shared, self.generation, self.n, self.job);
+            self.close();
+        }
+    }
+}
+
+/// Reserves a slot in the right ready array and stores the task there.
+fn publish(d: &DagState, dag: &Dag, t: usize) {
+    if dag.caller_only[t] {
+        let i = d.caller_tail.fetch_add(1, Ordering::Relaxed) as usize;
+        d.caller_ready[i].store(t as u32, Ordering::Release);
+    } else {
+        let i = d.ready_tail.fetch_add(1, Ordering::Relaxed) as usize;
+        d.ready[i].store(t as u32, Ordering::Release);
+    }
+}
+
+/// Claims the next general ready task of the run `my_generation`, for the
+/// thread with `slot`. See `DagState`.
+fn try_claim(d: &DagState, slot: usize, my_generation: u32) -> Claim {
+    #[cfg(test)]
+    tests::maybe_yield_before_claim();
+    let cur = d.claim.load(Ordering::Acquire);
+    let index = index_of(cur);
+    if index == CLOSED || generation_of(cur) != my_generation {
+        return Claim::Over;
+    }
+    let n = d.n.load(Ordering::Relaxed);
+    let k = d.k.load(Ordering::Relaxed);
+    if index >= n {
+        return Claim::Empty;
+    }
+    let entry = d.ready[index as usize].load(Ordering::Acquire);
+    if entry == NONE {
+        return Claim::Empty;
+    }
+    let dag = d.dag_ptr.load(Ordering::Relaxed) as *const Dag<'static>;
+    let data = d.task_data.load(Ordering::Relaxed);
+    let vtable = d.task_vtable.load(Ordering::Relaxed);
+    fence(Ordering::Acquire);
+    if slot as u32 > k {
+        return Claim::Over;
+    }
+    if d.claim
+        .compare_exchange(cur, cur + 1, Ordering::AcqRel, Ordering::Acquire)
+        .is_err()
+    {
+        return Claim::Retry;
+    }
+    d.claimed.fetch_add(1, Ordering::AcqRel);
+    // Reconstructed from the words stored in `run_dag`.
+    let task = unsafe {
+        std::mem::transmute::<[usize; 2], *const (dyn Fn(usize, usize) + Sync)>([data, vtable])
+    };
+    Claim::Task(entry as usize, JobPtrs { dag, task })
+}
+
+/// Runs task `t` (unless the run is aborted), then releases its successors
+/// and counts it finished, last, so `finished == n` means all are done.
+fn run_one(s: &Shared, t: usize, slot: usize, job: JobPtrs) {
+    let d = &s.dag;
+    let (dag, task) = unsafe { (&*job.dag, &*job.task) };
+    #[cfg(test)]
+    let before = (
+        alloc_counter::thread_alloc_count(),
+        alloc_counter::thread_free_count(),
+    );
+    if !d.abort.load(Ordering::Acquire) && catch_unwind(AssertUnwindSafe(|| task(t, slot))).is_err()
+    {
+        d.abort.store(true, Ordering::Release);
+    }
+    for &succ in &dag.successors[t] {
+        if d.pending[succ].fetch_sub(1, Ordering::AcqRel) == 1 {
+            publish(d, dag, succ);
+        }
+    }
+    #[cfg(test)]
+    if slot > 0 {
+        s.probe.worker_allocs[slot - 1].fetch_add(
+            alloc_counter::thread_alloc_count() - before.0,
+            Ordering::Relaxed,
+        );
+        s.probe.worker_frees[slot - 1].fetch_add(
+            alloc_counter::thread_free_count() - before.1,
+            Ordering::Relaxed,
+        );
+    }
+    d.finished.fetch_add(1, Ordering::AcqRel);
+}
+
+/// The caller's loop: caller-only tasks first (nobody else can run them),
+/// then general ones, then waiting for the last to finish.
+fn drive_as_caller(s: &Shared, generation: u32, n: u32, job: JobPtrs) {
+    let d = &s.dag;
+    let mut spins = 0;
+    loop {
+        let head = d.caller_head.load(Ordering::Relaxed) as usize;
+        if head < n as usize {
+            let t = d.caller_ready[head].load(Ordering::Acquire);
+            if t != NONE {
+                d.caller_head.store(head as u32 + 1, Ordering::Relaxed);
+                d.claimed.fetch_add(1, Ordering::AcqRel);
+                run_one(s, t as usize, 0, job);
+                spins = 0;
+                continue;
+            }
+        }
+        match try_claim(d, 0, generation) {
+            Claim::Task(t, _) => {
+                run_one(s, t, 0, job);
+                spins = 0;
+                continue;
+            }
+            Claim::Retry => continue,
+            Claim::Empty | Claim::Over => {}
+        }
+        if d.finished.load(Ordering::Acquire) >= n {
+            return;
+        }
+        spin_or_yield(&mut spins);
+    }
+}
+
+/// A worker's share of the open run: claim and run while unclaimed tasks
+/// remain, spinning with yields in between, and return (to park) once all
+/// are claimed.
+fn drive_as_worker(s: &Shared, slot: usize) {
+    let d = &s.dag;
+    let cur = d.claim.load(Ordering::Acquire);
+    if index_of(cur) == CLOSED {
+        return;
+    }
+    let my_generation = generation_of(cur);
+    let mut spins = 0;
+    loop {
+        match try_claim(d, slot, my_generation) {
+            Claim::Task(t, job) => {
+                run_one(s, t, slot, job);
+                spins = 0;
+            }
+            Claim::Retry => {}
+            Claim::Over => return,
+            Claim::Empty => {
+                if d.claimed.load(Ordering::Acquire) >= d.n.load(Ordering::Relaxed) {
+                    return;
+                }
+                #[cfg(test)]
+                s.probe.worker_spins.fetch_add(1, Ordering::Relaxed);
+                spin_or_yield(&mut spins);
+            }
+        }
+    }
+}
+
+/// The serial path: seed order first, then successors as they become
+/// ready. Allocates only for a graph over `MAX_DAG_TASKS`.
+fn run_serial(dag: &Dag, task: &(dyn Fn(usize, usize) + Sync)) -> Result<(), Panicked> {
+    let n = dag.in_degree.len();
+    let mut stack = [0u32; 2 * MAX_DAG_TASKS];
+    let mut heap;
+    let buf: &mut [u32] = if n <= MAX_DAG_TASKS {
+        &mut stack[..2 * n]
+    } else {
+        heap = vec![0u32; 2 * n];
+        &mut heap
+    };
+    let (pending, queue) = buf.split_at_mut(n);
+    pending.copy_from_slice(dag.in_degree);
+    let mut tail = 0;
+    for &t in dag.seed_order {
+        queue[tail] = t as u32;
+        tail += 1;
+    }
+    let mut head = 0;
+    while head < tail {
+        let t = queue[head] as usize;
+        head += 1;
+        if catch_unwind(AssertUnwindSafe(|| task(t, 0))).is_err() {
+            return Err(Panicked);
+        }
+        for &succ in &dag.successors[t] {
+            pending[succ] -= 1;
+            if pending[succ] == 0 {
+                queue[tail] = succ as u32;
+                tail += 1;
+            }
+        }
+    }
+    Ok(())
+}
+
 impl ThreadPool {
     #[cfg(test)]
     pub(crate) fn worker_count(&self) -> usize {
@@ -253,19 +715,43 @@ fn run_available_tasks(s: &Shared) {
     }
 }
 
-fn worker_loop(shared: &Arc<Shared>) {
+/// A parked real-time thread that never blocks for long eats its
+/// `RLIMIT_RTTIME` budget, so a worker that has not truly slept for this
+/// long sleeps with a timeout instead.
+const MUST_SLEEP_AFTER: Duration = Duration::from_millis(20);
+/// A `park` shorter than this returned at once (a stale unpark token).
+const TRULY_SLEPT: Duration = Duration::from_micros(200);
+const FORCED_SLEEP: Duration = Duration::from_micros(10);
+
+fn worker_loop(shared: &Arc<Shared>, slot: usize) {
     let mut seen = shared.generation.load(Ordering::Acquire);
+    let mut last_true_sleep = Instant::now();
     loop {
         while shared.generation.load(Ordering::Acquire) == seen
             && !shared.shutdown.load(Ordering::Acquire)
         {
-            std::thread::park();
+            #[cfg(test)]
+            shared.probe.parked_now.fetch_add(1, Ordering::SeqCst);
+            let before = Instant::now();
+            if before.duration_since(last_true_sleep) >= MUST_SLEEP_AFTER {
+                std::thread::park_timeout(FORCED_SLEEP);
+                last_true_sleep = Instant::now();
+            } else {
+                std::thread::park();
+                let now = Instant::now();
+                if now.duration_since(before) >= TRULY_SLEPT {
+                    last_true_sleep = now;
+                }
+            }
+            #[cfg(test)]
+            shared.probe.parked_now.fetch_sub(1, Ordering::SeqCst);
         }
         if shared.shutdown.load(Ordering::Acquire) {
             return;
         }
         seen = shared.generation.load(Ordering::Acquire);
         run_available_tasks(shared);
+        drive_as_worker(shared, slot);
     }
 }
 
@@ -390,12 +876,327 @@ mod tests {
     }
 
     #[test]
-    fn worker_count_is_one_less_than_the_cores_capped_at_four() {
-        assert_eq!(worker_count_for(1), 1);
-        assert_eq!(worker_count_for(2), 1);
-        assert_eq!(worker_count_for(4), 3);
-        assert_eq!(worker_count_for(5), 4);
-        assert_eq!(worker_count_for(16), 4);
+    fn pool_size_follows_performance_cores() {
+        assert_eq!(pool_size_for(0), 1);
+        assert_eq!(pool_size_for(1), 1);
+        assert_eq!(pool_size_for(3), 1);
+        assert_eq!(pool_size_for(4), 2);
+        assert_eq!(pool_size_for(8), 6);
+        assert_eq!(pool_size_for(32), 6);
+    }
+
+    /// A random acyclic graph (edges only run from lower to higher index),
+    /// shaped by `shape`: 0 random, 1 a chain, 2 fan-out, 3 fan-in, 4 diamonds.
+    struct TestDag {
+        in_degree: Vec<u32>,
+        successors: Vec<Vec<usize>>,
+        predecessors: Vec<Vec<usize>>,
+        caller_only: Vec<bool>,
+        seed_order: Vec<usize>,
+    }
+
+    fn xorshift(x: &mut u64) -> u64 {
+        *x ^= *x << 13;
+        *x ^= *x >> 7;
+        *x ^= *x << 17;
+        *x
+    }
+
+    fn random_dag(seed: &mut u64, n: usize, shape: u64) -> TestDag {
+        let mut edges = std::collections::BTreeSet::new();
+        for j in 1..n {
+            match shape {
+                1 => {
+                    edges.insert((j - 1, j));
+                }
+                2 => {
+                    edges.insert((0, j));
+                }
+                3 if j == n - 1 => {
+                    for i in 0..j {
+                        edges.insert((i, j));
+                    }
+                }
+                4 if j % 3 == 0 => {
+                    edges.insert((j - 2, j));
+                    edges.insert((j - 3, j));
+                }
+                4 => {
+                    edges.insert((j - j % 3, j));
+                }
+                0 => {
+                    for _ in 0..1 + xorshift(seed) % 3 {
+                        if !xorshift(seed).is_multiple_of(4) {
+                            edges.insert((xorshift(seed) as usize % j, j));
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut dag = TestDag {
+            in_degree: vec![0; n],
+            successors: vec![Vec::new(); n],
+            predecessors: vec![Vec::new(); n],
+            caller_only: (0..n).map(|_| xorshift(seed).is_multiple_of(5)).collect(),
+            seed_order: Vec::new(),
+        };
+        for (a, b) in edges {
+            dag.in_degree[b] += 1;
+            dag.successors[a].push(b);
+            dag.predecessors[b].push(a);
+        }
+        dag.seed_order = (0..n).filter(|&i| dag.in_degree[i] == 0).collect();
+        if xorshift(seed).is_multiple_of(2) {
+            dag.seed_order.reverse();
+        }
+        dag
+    }
+
+    impl TestDag {
+        fn as_dag(&self) -> Dag<'_> {
+            Dag {
+                in_degree: &self.in_degree,
+                successors: &self.successors,
+                caller_only: &self.caller_only,
+                seed_order: &self.seed_order,
+            }
+        }
+    }
+
+    /// Runs `dag` and returns how many tasks broke a rule: ran twice, ran
+    /// before a predecessor was done, a caller-only one off the caller, or a
+    /// slot above `k`. Also checks every task ran.
+    fn violations_of_one_run(pool: &ThreadPool, k: usize, dag: &TestDag) -> u32 {
+        let n = dag.in_degree.len();
+        let done: Vec<AtomicBool> = (0..n).map(|_| AtomicBool::new(false)).collect();
+        let bad = AtomicU32::new(0);
+        let result = pool.run_dag(k, &dag.as_dag(), &|i, slot| {
+            if dag.predecessors[i]
+                .iter()
+                .any(|&p| !done[p].load(Ordering::Acquire))
+                || (dag.caller_only[i] && slot != 0)
+                || slot > k
+                || done[i].swap(true, Ordering::AcqRel)
+            {
+                bad.fetch_add(1, Ordering::Relaxed);
+            }
+        });
+        assert_eq!(result, Ok(()));
+        assert!(
+            done.iter().all(|d| d.load(Ordering::Acquire)),
+            "a task never ran"
+        );
+        bad.load(Ordering::Relaxed)
+    }
+
+    #[test]
+    fn a_dag_runs_every_task_once_after_its_predecessors() {
+        let _guard = TEST_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let pool = ThreadPool::new();
+        let mut seed = 0x1234_5678_9ABC_DEF1u64;
+        for round in 0..300u64 {
+            let n = 1 + xorshift(&mut seed) as usize % 64;
+            let dag = random_dag(&mut seed, n, round % 5);
+            for k in 0..=3 {
+                assert_eq!(
+                    violations_of_one_run(&pool, k, &dag),
+                    0,
+                    "round {round} n {n} k {k}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn twenty_thousand_dag_runs_with_yields_lose_nothing() {
+        let _guard = TEST_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        YIELD_BEFORE_CLAIM.store(true, Ordering::Relaxed);
+        let pool = ThreadPool::new();
+        let mut seed = 0x0DDB_A11C_AFE5_EED1u64;
+        let dags: Vec<TestDag> = (0..40)
+            .map(|i| {
+                let n = 2 + xorshift(&mut seed) as usize % 30;
+                random_dag(&mut seed, n, i % 5)
+            })
+            .collect();
+        for run in 0..20_000usize {
+            let bad = violations_of_one_run(&pool, 1 + run % 3, &dags[run % dags.len()]);
+            if bad != 0 {
+                YIELD_BEFORE_CLAIM.store(false, Ordering::Relaxed);
+                panic!("run {run}: {bad} violations");
+            }
+        }
+        YIELD_BEFORE_CLAIM.store(false, Ordering::Relaxed);
+    }
+
+    #[test]
+    fn a_panicking_task_returns_err_and_the_next_run_is_clean() {
+        let _guard = TEST_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let pool = ThreadPool::new();
+        let mut seed = 0xFEED_FACE_CAFE_BEEFu64;
+        let dag = random_dag(&mut seed, 40, 0);
+        for k in 0..=3 {
+            let result = pool.run_dag(k, &dag.as_dag(), &|i, _| {
+                if i == 7 {
+                    // No panic hook output.
+                    std::panic::resume_unwind(Box::new("boom"));
+                }
+            });
+            assert_eq!(result, Err(Panicked), "k {k}");
+            assert_eq!(violations_of_one_run(&pool, k, &dag), 0, "k {k}");
+        }
+    }
+
+    static EXEC_THREADS: std::sync::Mutex<Vec<std::thread::ThreadId>> =
+        std::sync::Mutex::new(Vec::new());
+
+    unsafe extern "C" fn thread_recording_exec(_plugin: *const ClapPlugin, _index: u32) {
+        EXEC_THREADS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(std::thread::current().id());
+    }
+
+    #[test]
+    fn request_exec_during_a_dag_runs_inline() {
+        let _guard = TEST_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let pool = ThreadPool::new();
+        EXEC_THREADS.lock().unwrap().clear();
+        let ran_on: std::sync::Mutex<Option<std::thread::ThreadId>> = std::sync::Mutex::new(None);
+        let in_degree = [0u32, 1];
+        let successors = [vec![1], vec![]];
+        let dag = Dag {
+            in_degree: &in_degree,
+            successors: &successors,
+            caller_only: &[false, false],
+            seed_order: &[0],
+        };
+        let result = pool.run_dag(2, &dag, &|i, _| {
+            if i == 0 {
+                *ran_on.lock().unwrap() = Some(std::thread::current().id());
+                pool.execute(std::ptr::null(), thread_recording_exec, 6);
+            }
+        });
+        assert_eq!(result, Ok(()));
+        let threads = EXEC_THREADS.lock().unwrap();
+        assert_eq!(threads.len(), 6);
+        let me = ran_on.lock().unwrap().unwrap();
+        assert!(threads.iter().all(|&t| t == me), "all tasks inline");
+        assert!(!pool.shared.busy.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn a_second_run_dag_while_busy_runs_serially_on_its_caller() {
+        let _guard = TEST_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let pool = ThreadPool::new();
+        let mut seed = 99;
+        let dag = random_dag(&mut seed, 30, 0);
+        pool.shared.busy.store(true, Ordering::SeqCst);
+        assert_eq!(violations_of_one_run(&pool, 3, &dag), 0);
+        assert_eq!(pool.shared.probe.wakes.load(Ordering::SeqCst), 0);
+        pool.shared.busy.store(false, Ordering::SeqCst);
+    }
+
+    #[test]
+    fn a_graph_over_the_task_cap_runs_serially() {
+        let _guard = TEST_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let pool = ThreadPool::new();
+        let mut seed = 5;
+        let dag = random_dag(&mut seed, MAX_DAG_TASKS + 20, 0);
+        assert_eq!(violations_of_one_run(&pool, 0, &dag), 0);
+        assert_eq!(violations_of_one_run(&pool, 3, &dag), 0);
+        assert_eq!(pool.shared.probe.wakes.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn k_zero_wakes_no_worker() {
+        let _guard = TEST_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let pool = ThreadPool::new();
+        let mut seed = 77;
+        let dag = random_dag(&mut seed, 20, 0);
+        assert_eq!(violations_of_one_run(&pool, 0, &dag), 0);
+        assert_eq!(pool.shared.probe.wakes.load(Ordering::SeqCst), 0);
+        let k = pool.worker_count().min(2);
+        assert_eq!(violations_of_one_run(&pool, k, &dag), 0);
+        assert_eq!(pool.shared.probe.wakes.load(Ordering::SeqCst), k as u32);
+    }
+
+    #[test]
+    fn workers_park_once_every_task_is_claimed() {
+        let _guard = TEST_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let pool = ThreadPool::new();
+        let k = pool.worker_count().min(3);
+        // A few quick tasks, then a long caller-only one that waits for the test.
+        let n = 6;
+        let in_degree = vec![0u32; n];
+        let successors = vec![Vec::new(); n];
+        let mut caller_only = vec![false; n];
+        caller_only[n - 1] = true;
+        let seed_order: Vec<usize> = (0..n).collect();
+        let dag = Dag {
+            in_degree: &in_degree,
+            successors: &successors,
+            caller_only: &caller_only,
+            seed_order: &seed_order,
+        };
+        let release = AtomicBool::new(false);
+        let long_started = AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            let runner = scope.spawn(|| {
+                pool.run_dag(k, &dag, &|i, _| {
+                    if i == n - 1 {
+                        long_started.store(true, Ordering::SeqCst);
+                        while !release.load(Ordering::SeqCst) {
+                            std::thread::yield_now();
+                        }
+                    }
+                })
+            });
+            let deadline = Instant::now() + Duration::from_secs(5);
+            // Every worker starts parked, so wait for the run to have claimed
+            // everything before taking "all parked" to mean they went back.
+            while !long_started.load(Ordering::SeqCst)
+                || pool.shared.dag.claimed.load(Ordering::SeqCst) < n as u32
+                || pool.shared.probe.parked_now.load(Ordering::SeqCst) != pool.worker_count() as u32
+            {
+                if Instant::now() >= deadline {
+                    release.store(true, Ordering::SeqCst);
+                    panic!(
+                        "workers never parked: {} of {}, claimed {}",
+                        pool.shared.probe.parked_now.load(Ordering::SeqCst),
+                        pool.worker_count(),
+                        pool.shared.dag.claimed.load(Ordering::SeqCst)
+                    );
+                }
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            let spins = pool.shared.probe.worker_spins.load(Ordering::SeqCst);
+            std::thread::sleep(Duration::from_millis(30));
+            let spun = pool.shared.probe.worker_spins.load(Ordering::SeqCst) - spins;
+            let parked = pool.shared.probe.parked_now.load(Ordering::SeqCst);
+            // Released first, so a failure cannot leave the scope waiting.
+            release.store(true, Ordering::SeqCst);
+            assert!(long_started.load(Ordering::SeqCst));
+            assert_eq!(spun, 0, "a worker kept spinning");
+            assert_eq!(parked, pool.worker_count() as u32);
+            assert_eq!(runner.join().unwrap(), Ok(()));
+        });
+    }
+
+    #[test]
+    fn dag_tasks_allocate_and_free_nothing_on_workers() {
+        let _guard = TEST_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let pool = ThreadPool::new();
+        let mut seed = 4242;
+        let dag = random_dag(&mut seed, 48, 0);
+        for _ in 0..500 {
+            assert_eq!(violations_of_one_run(&pool, 3, &dag), 0);
+        }
+        for w in 0..MAX_WORKERS {
+            assert_eq!(pool.shared.probe.worker_allocs[w].load(Ordering::SeqCst), 0);
+            assert_eq!(pool.shared.probe.worker_frees[w].load(Ordering::SeqCst), 0);
+        }
     }
 
     /// A real `exec` needs a `*const ClapPlugin`, but nothing here

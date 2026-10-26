@@ -527,7 +527,7 @@ mod tests {
         for round in 0..2 {
             let before = RT_TIME_EXCEEDED.load(Ordering::Relaxed);
             let policy = std::thread::spawn(|| {
-                request_and_verify_unguarded(current_thread_id(), RtRole::PoolWorker);
+                request_and_verify_unguarded(current_thread_id(), RtRole::AudioWorker);
                 assert!(
                     is_realtime_policy(scheduling_policy(0)),
                     "the test thread must get real-time priority for this test to mean anything"
