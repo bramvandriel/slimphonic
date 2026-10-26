@@ -14,7 +14,7 @@
 //! Every lock site in `src/` goes through this trait instead of
 //! `.lock().unwrap()`/`.try_lock()` directly.
 
-use std::sync::{Mutex, MutexGuard, TryLockError};
+use std::sync::{Mutex, MutexGuard, RwLock, RwLockReadGuard, RwLockWriteGuard, TryLockError};
 
 /// Returned by [`LockIgnorePoison::try_lock_ignore_poison`] when the
 /// lock is held by another thread — the only remaining failure mode.
@@ -44,10 +44,84 @@ impl<T> LockIgnorePoison<T> for Mutex<T> {
     }
 }
 
+/// The same poison tolerance for `RwLock` (the per-track buffers the
+/// graph hands between tracks). `Err(WouldBlock)` only when another
+/// thread holds a conflicting guard.
+pub trait RwLockIgnorePoison<T> {
+    // The blocking pair is for the GUI side and tests; nothing calls it yet.
+    #[allow(dead_code)]
+    fn read_ignore_poison(&self) -> RwLockReadGuard<'_, T>;
+    #[allow(dead_code)]
+    fn write_ignore_poison(&self) -> RwLockWriteGuard<'_, T>;
+    fn try_read_ignore_poison(&self) -> Result<RwLockReadGuard<'_, T>, WouldBlock>;
+    fn try_write_ignore_poison(&self) -> Result<RwLockWriteGuard<'_, T>, WouldBlock>;
+}
+
+impl<T> RwLockIgnorePoison<T> for RwLock<T> {
+    fn read_ignore_poison(&self) -> RwLockReadGuard<'_, T> {
+        self.read().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn write_ignore_poison(&self) -> RwLockWriteGuard<'_, T> {
+        self.write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn try_read_ignore_poison(&self) -> Result<RwLockReadGuard<'_, T>, WouldBlock> {
+        match self.try_read() {
+            Ok(guard) => Ok(guard),
+            Err(TryLockError::Poisoned(poisoned)) => Ok(poisoned.into_inner()),
+            Err(TryLockError::WouldBlock) => Err(WouldBlock),
+        }
+    }
+
+    fn try_write_ignore_poison(&self) -> Result<RwLockWriteGuard<'_, T>, WouldBlock> {
+        match self.try_write() {
+            Ok(guard) => Ok(guard),
+            Err(TryLockError::Poisoned(poisoned)) => Ok(poisoned.into_inner()),
+            Err(TryLockError::WouldBlock) => Err(WouldBlock),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::sync::Arc;
+
+    fn poisoned_rwlock() -> Arc<RwLock<u32>> {
+        let l = Arc::new(RwLock::new(7));
+        let l2 = l.clone();
+        let _ = std::thread::spawn(move || {
+            let _guard = l2.write().unwrap();
+            panic!("poison it");
+        })
+        .join();
+        assert!(l.is_poisoned());
+        l
+    }
+
+    #[test]
+    fn a_poisoned_rwlock_still_reads_and_writes() {
+        let l = poisoned_rwlock();
+        assert_eq!(*l.read_ignore_poison(), 7);
+        *l.write_ignore_poison() = 8;
+        assert_eq!(*l.try_read_ignore_poison().unwrap(), 8);
+        *l.try_write_ignore_poison().unwrap() = 9;
+        assert_eq!(*l.read_ignore_poison(), 9);
+    }
+
+    #[test]
+    fn try_read_and_try_write_report_contention_not_poison() {
+        let l = poisoned_rwlock();
+        let reader = l.read_ignore_poison();
+        assert!(l.try_read_ignore_poison().is_ok());
+        assert_eq!(l.try_write_ignore_poison().err(), Some(WouldBlock));
+        drop(reader);
+        let writer = l.write_ignore_poison();
+        assert_eq!(l.try_read_ignore_poison().err(), Some(WouldBlock));
+        drop(writer);
+    }
 
     fn poisoned_mutex() -> Arc<Mutex<u32>> {
         let m = Arc::new(Mutex::new(7));

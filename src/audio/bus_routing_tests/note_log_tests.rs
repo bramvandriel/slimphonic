@@ -19,7 +19,7 @@ fn placed(pitch: u8, start_frame: u32, length_frames: u32) -> PlacedMidiNote {
 }
 
 fn log_of(track: &TrackHandle) -> Vec<TapEvent> {
-    track.note_out.lock_ignore_poison().clone()
+    track.note_out.read_ignore_poison().clone()
 }
 
 /// `(kind, key, offset)` of the note events in `log`.
@@ -227,7 +227,7 @@ fn an_instrument_track_fed_from_another_tracks_log_plays_its_notes() {
         events: receiver_events.clone(),
     };
     let mut copy = Vec::with_capacity(NOTE_OUT_CAPACITY);
-    assert!(source.copy_note_log(&mut copy));
+    assert!(source.copy_note_log(&mut copy, &AtomicU64::new(0)));
     for event in &copy {
         event.replay(&mut receiver);
     }

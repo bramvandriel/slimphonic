@@ -3854,7 +3854,7 @@ fn input_stage_tap(
     track.set_input_pan(pan);
     let harness = MixHarness::new(vec![track.clone()]);
     harness.render_block();
-    let tap = track.sidechain_tap.lock_ignore_poison().clone();
+    let tap = track.sidechain_tap.read_ignore_poison().clone();
     (track, harness, tap)
 }
 
@@ -3951,7 +3951,7 @@ fn an_input_pan_move_ramps_across_the_block() {
     let (track, harness, _) = input_stage_tap(half, half, 100.0, crate::DEFAULT_PAN);
     track.set_input_pan(0.0);
     harness.render_block();
-    let tap = track.sidechain_tap.lock_ignore_poison().clone();
+    let tap = track.sidechain_tap.read_ignore_poison().clone();
     let right: Vec<f32> = tap.chunks(2).map(|f| f[1]).collect();
     let left: Vec<f32> = tap.chunks(2).map(|f| f[0]).collect();
     let frames = right.len() as f32;
@@ -4409,7 +4409,7 @@ fn a_muted_sidechain_source_taps_silence_from_the_next_block() {
     track.set_muted(true);
     for _ in 0..2 {
         harness.render_block();
-        let muted = track.sidechain_tap.lock_ignore_poison().clone();
+        let muted = track.sidechain_tap.read_ignore_poison().clone();
         assert_eq!(muted.len(), tap.len());
         assert!(muted.iter().all(|v| *v == 0.0));
     }
@@ -4422,7 +4422,7 @@ fn unmuting_a_sidechain_source_restores_its_tap() {
     harness.render_block();
     track.set_muted(false);
     harness.render_block();
-    let back = track.sidechain_tap.lock_ignore_poison().clone();
+    let back = track.sidechain_tap.read_ignore_poison().clone();
     assert!(back.iter().any(|v| *v != 0.0));
     assert_eq!(back, tap);
 }
@@ -4432,7 +4432,76 @@ fn a_muted_source_zeroes_its_tap_only_once() {
     let (track, harness, _) = input_stage_tap(half, quarter, 100.0, crate::DEFAULT_PAN);
     track.set_muted(true);
     harness.render_block();
-    track.sidechain_tap.lock_ignore_poison()[0] = 7.0;
+    track.sidechain_tap.write_ignore_poison()[0] = 7.0;
     harness.render_block();
-    assert_eq!(track.sidechain_tap.lock_ignore_poison()[0], 7.0);
+    assert_eq!(track.sidechain_tap.read_ignore_poison()[0], 7.0);
+}
+
+/// A source feeding `bus` at `gain`, with a fixed level so nothing clips.
+fn level_source(bus: &Arc<TrackHandle>, gain: f32) -> Arc<TrackHandle> {
+    let source = TrackHandle::new(0);
+    source.set_instrument(Some(Box::new(ConstantInstrument)));
+    source.set_input_gain(100.0);
+    source.set_output_gain(20.0);
+    source.set_pan(50.0);
+    source.set_route_targets(vec![(bus.clone(), gain)]);
+    source.set_routes_to_master(false);
+    source
+}
+
+fn plain_bus() -> Arc<TrackHandle> {
+    let bus = TrackHandle::new(0);
+    bus.set_input_gain(100.0);
+    bus.set_output_gain(100.0);
+    bus.set_pan(50.0);
+    bus
+}
+
+#[test]
+fn a_muted_source_feeds_nothing_into_its_bus() {
+    let render = |with_muted_source: bool| {
+        let bus = plain_bus();
+        let mut tracks = vec![level_source(&bus, 100.0)];
+        if with_muted_source {
+            let muted = level_source(&bus, 100.0);
+            muted.set_muted(true);
+            tracks.push(muted);
+        }
+        tracks.push(bus);
+        let harness = MixHarness::new(tracks);
+        let blocks = [harness.render_block(), harness.render_block()];
+        assert_eq!(counter(&harness, "graph_buffer_miss"), 0);
+        blocks
+    };
+    let alone = render(false);
+    assert!(energy(&alone[1]) > 0.0);
+    assert_eq!(render(true), alone);
+}
+
+#[test]
+fn a_cycle_source_placed_later_feeds_nothing_this_block() {
+    // A <-> B: Kahn's order leaves both as leftovers, so A renders first and
+    // B's feed into A has not happened yet; A's feed into B has.
+    let both_ways = {
+        let a = level_source(&plain_bus(), 100.0);
+        let b = level_source(&a, 100.0);
+        b.set_routes_to_master(true);
+        a.set_routes_to_master(true);
+        a.set_route_targets(vec![(b.clone(), 50.0)]);
+        b.set_route_targets(vec![(a.clone(), 100.0)]);
+        let harness = MixHarness::new(vec![a, b]);
+        [harness.render_block(), harness.render_block()]
+    };
+    let one_way = {
+        let b = plain_bus();
+        let a = level_source(&b, 50.0);
+        a.set_routes_to_master(true);
+        let harness = MixHarness::new(vec![a, b.clone()]);
+        b.set_routes_to_master(true);
+        b.set_instrument(Some(Box::new(ConstantInstrument)));
+        b.set_output_gain(20.0);
+        [harness.render_block(), harness.render_block()]
+    };
+    assert!(energy(&one_way[1]) > 0.0);
+    assert_eq!(both_ways, one_way);
 }

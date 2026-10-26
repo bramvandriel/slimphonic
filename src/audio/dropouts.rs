@@ -45,14 +45,19 @@ pub struct DropoutCounters {
     /// A note event for an effect that takes a track's MIDI that did not
     /// fit a full note log or delay queue: the receiving effect missed it.
     pub midi_events_dropped: AtomicU64,
+    /// A per-track buffer (output, sidechain tap, note log) was busy when
+    /// the graph wanted it. The graph guarantees no overlap, so this
+    /// stays 0; a count means a scheduling bug (or a GUI edit mid-block).
+    /// Not in `dropout_total`.
+    pub graph_buffer_miss: AtomicU64,
 }
 
 /// A `DropoutCounters` reading: each counter's name and value, in a fixed
 /// order.
-pub type DropoutSnapshot = [(&'static str, u64); 12];
+pub type DropoutSnapshot = [(&'static str, u64); 13];
 
 impl DropoutCounters {
-    pub(super) fn named(&self) -> [(&'static str, &AtomicU64); 12] {
+    pub(super) fn named(&self) -> [(&'static str, &AtomicU64); 13] {
         [
             ("overrun_blocks", &self.overrun_blocks),
             ("xruns", &self.xruns),
@@ -66,6 +71,7 @@ impl DropoutCounters {
             ("plugin_restarts", &self.plugin_restarts),
             ("midi_capture_dropped", &self.midi_capture_dropped),
             ("midi_events_dropped", &self.midi_events_dropped),
+            ("graph_buffer_miss", &self.graph_buffer_miss),
         ]
     }
 
@@ -101,11 +107,17 @@ impl DropoutCounters {
 
 /// The number the Top menu's "⚠ N" shows: every counter except
 /// `stream_errors`, which describes the backend rather than a lost block,
-/// and `plugin_restarts`, which a plugin asked for.
+/// `plugin_restarts`, which a plugin asked for, and `graph_buffer_miss`,
+/// a diagnostic of the track graph.
 pub fn dropout_total(snapshot: &DropoutSnapshot) -> u64 {
     snapshot
         .iter()
-        .filter(|(name, _)| !matches!(*name, "stream_errors" | "plugin_restarts"))
+        .filter(|(name, _)| {
+            !matches!(
+                *name,
+                "stream_errors" | "plugin_restarts" | "graph_buffer_miss"
+            )
+        })
         .map(|(_, n)| n)
         .sum()
 }

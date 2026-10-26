@@ -67,15 +67,18 @@ pub struct TrackHandle {
     /// audio thread never reads this, it reads the published
     /// `TrackGraph` built from it (`AudioEngine::commit_routes`).
     pub(super) staged_routes: Mutex<StagedRoutes>,
-    /// Sum of everything routed into this track this block, cleared at
-    /// the start of each callback. Audio thread only; a `Mutex` just to
-    /// keep `TrackHandle: Send + Sync`.
-    pub(super) received_input: Mutex<Vec<f32>>,
+    /// This track's final block (post-fader, post-compensation), what the
+    /// tracks it feeds and Master pull from. Written once per rendered block
+    /// by the track's own task; read only by tasks that start after it.
+    pub(super) output: RwLock<Vec<f32>>,
+    /// The `block_serial` of the block that last wrote `output`. A muted
+    /// track leaves it behind, so a consumer skips a stale one.
+    pub(super) output_block: AtomicU64,
     /// This track's latest block, post-effects and *pre-fader*, for other
     /// tracks' sidechain-aware effects to read. Pre-fader on purpose: a
     /// sidechain feed track is conventionally pulled to zero on its fader.
-    /// Audio thread only.
-    pub(super) sidechain_tap: Mutex<Vec<f32>>,
+    /// Written by this track's task, read by tasks that start after it.
+    pub(super) sidechain_tap: RwLock<Vec<f32>>,
     /// Set once the muted path has zeroed the tap, so it is zeroed once per
     /// mute, not every block. Audio thread only.
     pub(super) tap_silenced: AtomicBool,
@@ -83,8 +86,9 @@ pub struct TrackHandle {
     /// in time order, for the effects that take this track as their MIDI
     /// source: cleared at the start of the track's render, filled during
     /// it, read by receivers later in the same callback (the tap's twin).
-    /// Allocated once at `NOTE_OUT_CAPACITY`. Audio thread only.
-    pub(super) note_out: Mutex<Vec<crate::note_log::TapEvent>>,
+    /// Allocated once at `NOTE_OUT_CAPACITY`. Written by this track's task,
+    /// read by tasks that start after it.
+    pub(super) note_out: RwLock<Vec<crate::note_log::TapEvent>>,
     /// How many effect slots take this track as their MIDI source, kept by
     /// the GUI (`SlimphonicApp::sync_midi_inputs`); the note log is written
     /// only while it is above zero.
@@ -274,10 +278,11 @@ impl TrackHandle {
             // Stereo at `MAX_BLOCK_FRAMES`, so neither grows on the audio
             // thread; a device with more than two output channels grows
             // them once.
-            received_input: Mutex::new(Vec::with_capacity(crate::effects::MAX_BLOCK_FRAMES * 2)),
-            sidechain_tap: Mutex::new(Vec::with_capacity(crate::effects::MAX_BLOCK_FRAMES * 2)),
+            output: RwLock::new(Vec::with_capacity(crate::effects::MAX_BLOCK_FRAMES * 2)),
+            output_block: AtomicU64::new(0),
+            sidechain_tap: RwLock::new(Vec::with_capacity(crate::effects::MAX_BLOCK_FRAMES * 2)),
             tap_silenced: AtomicBool::new(false),
-            note_out: Mutex::new(Vec::with_capacity(crate::note_log::NOTE_OUT_CAPACITY)),
+            note_out: RwLock::new(Vec::with_capacity(crate::note_log::NOTE_OUT_CAPACITY)),
             note_listeners: AtomicU32::new(0),
             level_l_dbfs_bits: AtomicU32::new(f32::NEG_INFINITY.to_bits()),
             level_r_dbfs_bits: AtomicU32::new(f32::NEG_INFINITY.to_bits()),
@@ -468,17 +473,23 @@ impl TrackHandle {
     }
 
     /// Starts this block's log empty (a muted track sends nothing).
-    pub(super) fn clear_note_log(&self) {
-        if let Ok(mut log) = self.note_out.try_lock_ignore_poison() {
-            log.clear();
+    pub(super) fn clear_note_log(&self, misses: &AtomicU64) {
+        match self.note_out.try_write_ignore_poison() {
+            Ok(mut log) => log.clear(),
+            Err(_) => DropoutCounters::add(misses, 1),
         }
     }
 
     /// Copies this block's log into `scratch` (cleared first; no
     /// allocation once `scratch` has `NOTE_OUT_CAPACITY`). `false` when the
     /// log was busy: the receiver gets no notes this block.
-    pub(super) fn copy_note_log(&self, scratch: &mut Vec<crate::note_log::TapEvent>) -> bool {
-        let Ok(log) = self.note_out.try_lock_ignore_poison() else {
+    pub(super) fn copy_note_log(
+        &self,
+        scratch: &mut Vec<crate::note_log::TapEvent>,
+        misses: &AtomicU64,
+    ) -> bool {
+        let Ok(log) = self.note_out.try_read_ignore_poison() else {
+            DropoutCounters::add(misses, 1);
             return false;
         };
         scratch.clear();

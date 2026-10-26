@@ -428,3 +428,17 @@ fn the_same_seed_builds_the_same_digest_twice() {
     assert_eq!(digest(7), digest(7));
     assert_ne!(digest(7), digest(8));
 }
+
+#[test]
+fn graph_buffer_miss_stays_zero_over_the_fixture() {
+    let mut digest = Fnv::new();
+    for seed in 0..SEEDS {
+        let fixture = build(seed, 2);
+        fixture.run(256, BLOCKS, &mut digest);
+        assert_eq!(
+            counter(&fixture.harness, "graph_buffer_miss"),
+            0,
+            "seed {seed}"
+        );
+    }
+}

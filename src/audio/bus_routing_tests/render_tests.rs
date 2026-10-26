@@ -984,7 +984,7 @@ fn master_sidechain_rig(
 fn a_master_effect_hears_its_sidechain_source_track_bit_for_bit() {
     let (harness, track, seen) = master_sidechain_rig(|t| t.id());
     harness.render_block();
-    let tap = track.sidechain_tap.lock_ignore_poison().clone();
+    let tap = track.sidechain_tap.read_ignore_poison().clone();
     let heard = seen.lock_ignore_poison().clone().expect("a sidechain");
     assert!(tap.iter().any(|s| *s != 0.0));
     assert_eq!(
