@@ -47,7 +47,7 @@ pub(crate) const DRUM_KIT: &str = "▣";
 pub(crate) const STAR: &str = "★";
 /// A generated MIDI clip (a step-grid): Browser generator rows and the lane's clip name.
 pub(crate) const GENERATED: &str = "▦";
-/// A Schrittmacher row's menu button (nudge, invert, randomize, copy, paste, clear).
+/// A Schrittmacher row's menu button (fill, nudge, randomize, copy, paste, clear).
 pub(crate) const ROW_MENU: &str = "🔧";
 /// A truncated or pending text.
 pub(crate) const ELLIPSIS: &str = "…";

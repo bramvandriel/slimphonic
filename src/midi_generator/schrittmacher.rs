@@ -306,12 +306,6 @@ impl Schrittmacher {
         }
     }
 
-    pub(crate) fn invert_all(&mut self) {
-        for row in &mut self.rows {
-            steps::invert(&mut StepRow::plain(&mut row.steps), usize::from(row.length));
-        }
-    }
-
     pub(crate) fn randomize_all(&mut self, rng: &mut XorShift64Star) {
         for row in &mut self.rows {
             steps::randomize(
@@ -698,9 +692,6 @@ mod tests {
     #[test]
     fn the_all_lanes_actions_map_over_every_row() {
         let mut s = Schrittmacher::init();
-        s.invert_all();
-        assert!(s.rows[7].steps[0] == OFF && s.rows[7].steps[1] == NORMAL);
-        assert!(s.rows[0].steps.iter().all(|&x| x == NORMAL));
         s.clear_all();
         assert!(s.rows.iter().all(|r| r.steps == [OFF; STEPS]));
         s.randomize_all(&mut XorShift64Star::new(3));

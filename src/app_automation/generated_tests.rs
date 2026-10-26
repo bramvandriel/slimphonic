@@ -385,7 +385,6 @@ fn every_shape_survives_a_save_and_open_and_renders_the_same() {
             centre: 40.0,
             depth: 70.0,
             polarity: crate::automation::lfo::Polarity::UnipolarDown,
-            invert: true,
             pulse_width: 30.0,
             smooth: 0.4,
             steps: 5,

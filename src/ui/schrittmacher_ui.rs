@@ -289,7 +289,7 @@ fn top_bars(
 
     let left = ui.cursor().min.x;
     let bar = ui.horizontal(|ui| {
-        let width = pill_width_for(ui, &["Clear all", "Invert all", "Randomize all", "Bake MIDI"]);
+        let width = pill_width_for(ui, &["Clear all", "Randomize all", "Bake MIDI"]);
         let button = |ui: &mut egui::Ui, text: &str, hover: &str| {
             ui.add_sized([width, TOGGLE_SIZE.y], egui::Button::new(text))
                 .on_hover_text(hover)
@@ -297,9 +297,6 @@ fn top_bars(
         };
         if button(ui, "Clear all", "Empty every row") {
             ed.change(GestureEdge::Instant, |w| w.clear_all());
-        }
-        if button(ui, "Invert all", "Swap lit and unlit steps in every row") {
-            ed.change(GestureEdge::Instant, |w| w.invert_all());
         }
         if button(ui, "Randomize all", "A new random pattern in every row") {
             let mut rng = next_rng(ui.ctx(), ed.clip_id);

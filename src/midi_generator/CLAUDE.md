@@ -11,7 +11,7 @@ Generators group lists both templates through `GeneratorTemplate`
 
 **The LFO-macher** has the same layering: `automation/lfo.rs` is pure (`LfoGenerator`,
 `render(lfo, bpm, bar_beats, length)` -> points, shapes Sine, Triangle, Saw up, Saw
-down, Square, Random hold, Perlin, Custom; pipeline wave, steps, smooth, invert, fade
+down, Square, Random hold, Perlin, Custom; pipeline wave, steps, smooth, fade
 envelope, polarity, clamp; simplified in one pass to 0.5 % of the lane, linear in the
 cycles, so a dense render is milliseconds and a resize drag re-renders every frame),
 `AutomationLibraryClip::points_for` renders a length on first use and hands out a shared
@@ -21,8 +21,8 @@ editor is `ui/lfo_macher_ui.rs`: thumbnails (Init and six factory sounds) as wid
 example-run view, then the Shape (the Custom curve only for Custom, its room always kept; a click on Random
 hold or Perlin draws a new seed), Rate, Level and Fade panes, all as tall as the
 tallest, the row ending at the run view's right edge (Fade takes the rest); undo is Ctrl+Z/Ctrl+Y alone. A positive fade tension swells early. Pulse width, Smooth and Steps are off the panel
-(`shape_detail_knobs`, kept) but still in the model; Invert has no control (Phase does
-it). Its edits are `LfoEdit`s applied by `SlimphonicApp::apply_lfo_edits`.
+(`shape_detail_knobs`, kept) but still in the model; there is no Invert (Phase at 180°
+does it). Its edits are `LfoEdit`s applied by `SlimphonicApp::apply_lfo_edits`.
 
 **`src/midi_generator.rs`** and **`midi_generator/schrittmacher.rs`** —
 the generator primitive (`Generator`, `GeneratorKind`, `Phase`,
@@ -30,7 +30,7 @@ the generator primitive (`Generator`, `GeneratorKind`, `Phase`,
 parameters and the bar length) and its first kind: 8 rows of 16 steps,
 time in ticks at 24 per beat, the cycle the lcm of the rows' lengths
 capped at 16 bars, Pulse and Gate modes, per-row offset (no mute or solo since
-2026-10-25: every row is in the MIDI it makes) and the row operations (a Fill label over 2 / 3 / 4 / 6 on one line, which light every n-th step from the first and clear the rest; nudge, randomize; the row menu has no Invert, the top bar's Invert all stays). "Bake MIDI" (`GeneratorEdit.bake`, `SlimphonicApp::bake_generator`) keeps the rendered notes and loop, drops the generator and its history in one undo step, and the open window turns into the piano roll. The editor is
+2026-10-25: every row is in the MIDI it makes) and the row operations (a Fill label over 2 / 3 / 4 / 6 on one line, which light every n-th step from the first and clear the rest; nudge, randomize; there is no Invert). "Bake MIDI" (`GeneratorEdit.bake`, `SlimphonicApp::bake_generator`) keeps the rendered notes and loop, drops the generator and its history in one undo step, and the open window turns into the piano roll. The editor is
 `ui/generator_ui.rs` (dispatch by kind, `GeneratorPanelCtx`, the
 window's measured size, the history-driven undo) over
 `ui/schrittmacher_ui.rs` (the panel: three bars and eight rows; the
@@ -50,7 +50,7 @@ and phase as strings, steps as 16-character strings), validated into
 | `midi_generator.rs` | The generator primitive: `Generator`, kinds, `Phase`, edits; rendering as a pure function of parameters and bar length. |
 | `midi_generator/schrittmacher.rs` | Schrittmacher: 8 rows of up to 16 steps, own rate and length per row; a step's pitch is a real note offset (clamped to `NOTE_RANGE`) and its pan the note's Pan expression; a Gate run breaks where either changes. |
 | `midi_generator/groovebox.rs` | The Slim Groovebox's pattern: up to 16 rows (row i = pad note 36 + i), four slots of step settings, every step a sixteenth, the plugin-wide Length (sixteenths, from the meter's list) and row count; `render` gives exactly Length sixteenths of notes, cut at the end, Run rows half a step, a note clipped at its row's next hit, pitch and pan as Tuning and Pan expressions. |
-| `midi_generator/steps.rs` | The row operations every step sequencer shares (fill, nudge, invert, randomize, clear) over a row of any length, carrying a step's pitch and pan; an off step is always neutral. A step holds a level (`NORMAL_LEVEL` 100, `ACCENT_LEVEL` 127) and plays at `played_velocity(level, row velocity)`: the row's velocity scales every step in proportion, capped at 127, in the render, the audition and a baked clip alike. |
+| `midi_generator/steps.rs` | The row operations every step sequencer shares (fill, nudge, randomize, clear) over a row of any length, carrying a step's pitch and pan; an off step is always neutral. A step holds a level (`NORMAL_LEVEL` 100, `ACCENT_LEVEL` 127) and plays at `played_velocity(level, row velocity)`: the row's velocity scales every step in proportion, capped at 127, in the render, the audition and a baked clip alike. |
 | `ui/generator_ui.rs` | The generator clip's editor window: dispatch by kind and what every kind's panel shares. Also in `src/ui/CLAUDE.md`. |
 | `ui/schrittmacher_ui.rs` | The Schrittmacher editor panel: preset bar, global controls, eight rows. Also in `src/ui/CLAUDE.md`. |
 | `automation/lfo.rs` | The LFO-macher's model and pure renderer: `LfoGenerator`, `render`, `envelope`, the division table, point budget. |

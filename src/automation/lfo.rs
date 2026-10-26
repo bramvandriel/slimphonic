@@ -8,7 +8,7 @@
 //! The pipeline, in order: the shape's wave in -1..1 at the phase (a
 //! Custom wave is one cycle of the drawn curve, Random hold and Perlin come
 //! from a seeded lattice), then steps (quantise to N levels), smooth (a
-//! linear slew at the edges of the held shapes), invert, the fade envelope
+//! linear slew at the edges of the held shapes), the fade envelope
 //! on the depth, the polarity and centre, and a clamp to the lane's 0..100.
 //! Cycles are counted from the clip's own start, so the phase never drifts
 //! from the tempo: a tempo change re-renders.
@@ -189,7 +189,6 @@ pub(crate) struct LfoGenerator {
     pub(crate) centre: f32,
     pub(crate) depth: f32,
     pub(crate) polarity: Polarity,
-    pub(crate) invert: bool,
     /// Percent of the cycle the Square is high, [`PULSE_WIDTH_RANGE`].
     pub(crate) pulse_width: f32,
     /// 0..1 of an edge's room that Square and Random hold slew over.
@@ -227,7 +226,6 @@ impl Default for LfoGenerator {
             centre: 50.0,
             depth: 50.0,
             polarity: Polarity::Bipolar,
-            invert: false,
             pulse_width: 50.0,
             smooth: 0.0,
             steps: 0,
@@ -289,7 +287,6 @@ impl LfoGenerator {
             self.centre.to_bits(),
             self.depth.to_bits(),
             self.polarity as u8,
-            self.invert,
             self.pulse_width.to_bits(),
             self.smooth.to_bits(),
             self.steps,
@@ -475,10 +472,7 @@ pub(crate) fn envelope(lfo: &LfoGenerator, t: f32, length: f32) -> (f32, f32) {
 /// The lane value at `t` beats into a clip `length` long.
 fn value_at(wave: &Wave, t: f64, length: f64) -> f32 {
     let lfo = wave.lfo;
-    let mut w = wave.at(t);
-    if lfo.invert {
-        w = -w;
-    }
+    let w = wave.at(t);
     let depth = lfo.depth.clamp(0.0, 100.0) * fade_gain(t, length, lfo);
     let centre = lfo.centre.clamp(0.0, 100.0);
     let v = match lfo.polarity {
@@ -962,16 +956,6 @@ mod tests {
         let points = render(&down, BPM, BAR, 4.0);
         assert_near(at(&points, 1.0), 40.0, "down: the centre minus the depth");
         assert_near(at(&points, 3.0), 80.0, "down: never above the centre");
-    }
-
-    #[test]
-    fn invert_mirrors_the_wave_around_the_centre() {
-        let inverted = LfoGenerator {
-            invert: true,
-            ..lfo(LfoShape::Sine)
-        };
-        let points = render(&inverted, BPM, BAR, 4.0);
-        assert_near(at(&points, 1.0), 25.0, "the peak is now a trough");
     }
 
     #[test]

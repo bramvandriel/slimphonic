@@ -1639,7 +1639,7 @@ Added the same evening: a `manual-link` entry
   `generator: Option<LfoGenerator>` (its `points` a flat stub, a render
   cache beside it), not a fourth clip kind: lanes, Groups, undo, save and
   the Browser stay the automation clip's own. `automation/lfo.rs` is pure
-  (`render(lfo, bpm, bar_beats, length)`: wave, steps, smooth, invert, fade
+  (`render(lfo, bpm, bar_beats, length)`: wave, steps, smooth, fade
   envelope, polarity, clamp, then thinned by a best-first Douglas-Peucker to
   0.5 % of the lane and at most 4096 points); the layering is `lfo.rs` ->
   `AutomationLibraryClip::points_for` -> the two resolvers ->
@@ -1695,7 +1695,7 @@ Added the same evening: a `manual-link` entry
   `curve_polyline`. The natural length is stored at creation and edits, not
   re-derived each frame, so a meter change moves no placement. Editor (Bram's
   calls): no undo buttons (keys only); thumbnails as wide as the run view; Pulse
-  width, Smooth, Steps, Invert and New seed off the panel (a Random hold/Perlin
+  width, Smooth, Steps and New seed off the panel, Invert gone (2026-10-26) (a Random hold/Perlin
   click draws a new seed; the three knobs' code kept); the Custom curve only for
   Custom; all panes one height; Sync over Rate and Free over Phase; the polarity
   pills stacked beside Centre and Depth (stacked under them, Level became the

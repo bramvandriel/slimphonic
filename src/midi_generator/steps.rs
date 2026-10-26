@@ -115,15 +115,6 @@ pub(crate) fn fill(row: &mut StepRow, length: usize, every: u8) {
     }
 }
 
-/// An off step becomes a normal hit, any note becomes off; steps past `length` are left.
-pub(crate) fn invert(row: &mut StepRow, length: usize) {
-    let used = row.used(length);
-    for s in &mut row.velocity[..used] {
-        *s = if *s > 0 { 0 } else { NORMAL_LEVEL };
-    }
-    row.neutralize_off();
-}
-
 /// Every step off, past the length too.
 pub(crate) fn clear(row: &mut StepRow) {
     row.velocity.fill(0);
@@ -231,23 +222,6 @@ mod tests {
             let expected: Vec<usize> = (0..16).step_by(usize::from(every)).collect();
             assert_eq!(lit, expected, "Fill {every}");
         }
-    }
-
-    #[test]
-    fn invert_flips_within_length_only_and_an_off_step_loses_its_pitch() {
-        let mut s = [OFF; 16];
-        let mut pitch = [0i8; 16];
-        s[0] = NORMAL;
-        s[1] = ACCENT;
-        pitch[1] = 7;
-        let mut row = StepRow {
-            velocity: &mut s,
-            pitch: Some(&mut pitch),
-            pan: None,
-        };
-        invert(&mut row, 3);
-        assert_eq!(&row.velocity[..4], [OFF, OFF, NORMAL, OFF]);
-        assert_eq!(row.pitch.as_deref().unwrap()[1], 0);
     }
 
     #[test]

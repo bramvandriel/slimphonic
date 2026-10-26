@@ -692,7 +692,6 @@ pub struct LfoGeneratorData {
     pub depth: f32,
     /// "bipolar" | "up" | "down"
     pub polarity: String,
-    pub invert: bool,
     pub pulse_width: f32,
     pub smooth: f32,
     pub steps: u32,
@@ -979,7 +978,6 @@ pub(crate) fn lfo_to_data(lfo: &LfoGenerator) -> LfoGeneratorData {
         centre: lfo.centre,
         depth: lfo.depth,
         polarity: polarity.unwrap_or("bipolar").to_string(),
-        invert: lfo.invert,
         pulse_width: lfo.pulse_width,
         smooth: lfo.smooth,
         steps: lfo.steps,
@@ -1056,7 +1054,6 @@ pub(crate) fn lfo_from_data(
         warnings.push(tag(&format!("unknown rate \"{}\", using 1 bar", d.rate)));
         defaults.rate
     };
-    lfo.invert = d.invert;
     lfo.seed = d.seed;
     lfo.steps = if d.steps > lfo::MAX_STEPS {
         warnings.push(tag(&format!(
