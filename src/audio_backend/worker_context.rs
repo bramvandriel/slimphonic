@@ -5,7 +5,7 @@
 //! `generation`, which tells every worker to rejoin.
 
 use crate::platform::rt::RtOutcome;
-use crate::rt_priority::{raise_current_thread_priority, RtRegistration, RtRole};
+use crate::rt_priority::{keep_or_raise_current_thread_priority, RtRegistration, RtRole};
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -84,7 +84,9 @@ impl WorkerContext {
     /// Blocks on D-Bus; never call it inside a graph session.
     pub(crate) fn join(&self) -> RtOutcome {
         let registration = match self.kind {
-            WorkerContextKind::LinuxRt => raise_current_thread_priority(RtRole::AudioWorker),
+            WorkerContextKind::LinuxRt => {
+                keep_or_raise_current_thread_priority(RtRole::AudioWorker)
+            }
             WorkerContextKind::Test => return self.join_test(),
         };
         let outcome = registration.outcome().clone();

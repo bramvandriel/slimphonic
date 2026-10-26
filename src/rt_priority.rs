@@ -198,6 +198,20 @@ pub(crate) fn raise_current_thread_priority(role: RtRole) -> RtRegistration {
     RtRegistration { role, outcome }
 }
 
+/// `raise_current_thread_priority`, except that a thread still real-time
+/// from an earlier raise is only registered again: a stream rebuild makes
+/// every pool worker rejoin, and asking RealtimeKit again each time would
+/// spend its 25-actions-per-20-s allowance on threads that already have it.
+pub(crate) fn keep_or_raise_current_thread_priority(role: RtRole) -> RtRegistration {
+    match already_realtime(current_thread_id()) {
+        Some(outcome) => {
+            RT_STATUS.lock_ignore_poison().record(role, &outcome);
+            RtRegistration { role, outcome }
+        }
+        None => raise_current_thread_priority(role),
+    }
+}
+
 /// Raises the audio thread to real-time scheduling, on a helper thread:
 /// cpal owns the callback thread (its id arrives via `tid_rx` on the
 /// first callback) and the RealtimeKit D-Bus round trip has no bounded
