@@ -1181,7 +1181,7 @@ fn draw_panes(
             None => format!("Project ({})", khz(info.project_rate)),
             Some(r) => khz(r),
         };
-        egui::ComboBox::from_id_salt("export_rate")
+        crate::ui::widgets::dropdown("export_rate")
             .selected_text(selected)
             .width(m.combo_w)
             .show_ui(ui, |ui| {

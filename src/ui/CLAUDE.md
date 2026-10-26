@@ -77,7 +77,7 @@ Paths are relative to `src/`.
 | `ui/widgets/rate_control.rs` | The synced-or-free rate knob (a division from a table, or a free value) as a value-in, value-out widget: the Delay's Time knob and the LFO-macher's Rate. |
 | `ui/widgets/param_curve.rs` | A free-drawn curve stored as plugin params (point count plus time/value/tension per slot). |
 | `ui/widgets/pill_scrollbar.rs` | A scrollbar bound to one plugin param: a pill in a dark gutter, stepped or continuous. |
-| `ui/widgets/popups.rs` | Picker and dialog popups, and the computer-keyboard root/scale picker. |
+| `ui/widgets/popups.rs` | Picker and dialog popups, the computer-keyboard root/scale picker, and `dropdown`, the one `egui::ComboBox` (its triangle always points down; a test keeps `ComboBox::` out of every other file). |
 | `ui/widgets/select_box.rs` | `SelectBox`: the rubber-band selection box (press, drag past 8 px, release as a click or a rect, paint), shared by the Tracks pane and the piano roll. |
 | `ui/widgets/shortcuts.rs` | The F1 shortcuts window the main window and the piano roll share (`shortcuts_window`): grouped rows, brace tokens read the control scheme. |
 | `ui/widgets/int_knob.rs` | `IntKnob`: a knob over a whole number that is not a parameter (a step row's length, velocity, offset), keeping its unrounded position while dragged and reporting a gesture edge. |
@@ -1040,6 +1040,9 @@ extract, don't reimplement":
   Instrument" submenu. `picker_popup` applies egui's own (private) menu
   style inside a `popup_below_widget`, so "+ Add track", the effect
   chain's "+" and an Automation track's connect list all read the same.
+- **A dropdown is `widgets::dropdown(id_salt)`**, never `egui::ComboBox` itself: egui's
+  icon turns upward when the list opens above the button, and Bram wants every dropdown
+  to point down (2026-10-26). `no_combo_box_outside_dropdown` enforces it.
 - **A tab row is `widgets::tab_strip`**, one call per row (never a tab
   button per tab: the baseline is the strip's).
   The Parametric EQ's "Display: Curve / Histogram / Heatmap" row stays

@@ -43,6 +43,33 @@ pub(crate) fn picker_popup_with<R>(
     })
 }
 
+/// Every dropdown in the app: an `egui::ComboBox` whose triangle always
+/// points down. egui's own icon turns upward whenever the list would open
+/// above the button (a short editor window, a row near the screen's foot),
+/// so the same control looked like two different ones.
+pub(crate) fn dropdown(id_salt: impl std::hash::Hash) -> egui::ComboBox {
+    egui::ComboBox::from_id_salt(id_salt).icon(paint_down_triangle)
+}
+
+/// egui's default combo icon in its "below" shape, whichever way the list opens.
+fn paint_down_triangle(
+    ui: &egui::Ui,
+    rect: egui::Rect,
+    visuals: &egui::style::WidgetVisuals,
+    _is_open: bool,
+    _above_or_below: egui::AboveOrBelow,
+) {
+    let rect = egui::Rect::from_center_size(
+        rect.center(),
+        egui::vec2(rect.width() * 0.7, rect.height() * 0.45),
+    );
+    ui.painter().add(egui::Shape::convex_polygon(
+        vec![rect.left_top(), rect.right_top(), rect.center_bottom()],
+        visuals.fg_stroke.color,
+        egui::Stroke::NONE,
+    ));
+}
+
 /// egui's own (private) menu style, so a picker's items read as menu
 /// entries rather than buttons.
 pub(crate) fn apply_menu_style(style: &mut egui::Style) {
@@ -655,5 +682,77 @@ mod scale_keyboard_picker_tests {
         }
         assert_eq!(layout.low_octave, 2);
         assert_eq!(layout.root, 0, "only the octave changed");
+    }
+}
+
+#[cfg(test)]
+mod dropdown_tests {
+    use super::*;
+
+    /// The triangles a frame paints, each as (base y, tip y).
+    fn triangles(combo: fn() -> egui::ComboBox) -> Vec<(f32, f32)> {
+        let ctx = crate::fonts::context();
+        let input = || egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(400.0, 120.0),
+            )),
+            ..Default::default()
+        };
+        let draw = |ctx: &egui::Context| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                // Near the window's foot: egui would open the list above.
+                ui.add_space(80.0);
+                combo().selected_text("Gate").show_ui(ui, |ui| {
+                    ui.label("Gate");
+                });
+            });
+        };
+        let _ = ctx.run(input(), draw);
+        let output = ctx.run(input(), draw);
+        output
+            .shapes
+            .iter()
+            .filter_map(|clipped| match &clipped.shape {
+                egui::Shape::Path(path) if path.closed && path.points.len() == 3 => {
+                    Some((path.points[0].y, path.points[2].y))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_dropdown_points_down_even_where_its_list_opens_above() {
+        let plain = triangles(|| egui::ComboBox::from_id_salt("plain"));
+        assert!(
+            matches!(plain[..], [(base, tip)] if tip < base),
+            "egui's own icon must turn up here, or this test proves nothing: {plain:?}"
+        );
+        let ours = triangles(|| dropdown("ours"));
+        assert!(matches!(ours[..], [(base, tip)] if tip > base), "{ours:?}");
+    }
+
+    /// Every dropdown goes through `dropdown`, so none shows egui's turning icon.
+    #[test]
+    fn no_combo_box_outside_dropdown() {
+        let mut offenders = Vec::new();
+        let mut stack = vec![std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src")];
+        while let Some(dir) = stack.pop() {
+            for entry in std::fs::read_dir(&dir).unwrap().flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    stack.push(path);
+                } else if path.extension().is_some_and(|e| e == "rs")
+                    && !path.ends_with("ui/widgets/popups.rs")
+                    && std::fs::read_to_string(&path)
+                        .unwrap()
+                        .contains("ComboBox::")
+                {
+                    offenders.push(path.display().to_string());
+                }
+            }
+        }
+        assert!(offenders.is_empty(), "use widgets::dropdown: {offenders:?}");
     }
 }

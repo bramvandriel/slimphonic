@@ -268,7 +268,7 @@ impl SlimphonicApp {
 
                     let time_sig_label = format!("{}/{}", self.time_sig_num, self.time_sig_den);
                     let meter_before = self.time_sig();
-                    egui::ComboBox::from_id_salt("time_sig_combo")
+                    crate::ui::widgets::dropdown("time_sig_combo")
                         .width(42.0)
                         .selected_text(time_sig_label)
                         .show_ui(ui, |ui| {
@@ -843,7 +843,7 @@ impl SlimphonicApp {
                 // `pick_target_sample_rate`); this is the one user override.
                 ui.label("Sample Rate").on_hover_text("Output sample rate — changing this rebuilds the audio stream");
                 let sr_label = self.audio.as_ref().map(|a| format!("{}", a.sample_rate)).unwrap_or_else(|| "—".to_string());
-                egui::ComboBox::from_id_salt("settings_sample_rate_combo").width(90.0).selected_text(sr_label).show_ui(ui, |ui| {
+                crate::ui::widgets::dropdown("settings_sample_rate_combo").width(90.0).selected_text(sr_label).show_ui(ui, |ui| {
                     let (current, options): (Option<u32>, Vec<u32>) = match &self.audio {
                         Some(a) => {
                             let (min, max) = a.sample_rate_range();
@@ -875,7 +875,7 @@ impl SlimphonicApp {
                         None => "Default".to_string(),
                     },
                 };
-                egui::ComboBox::from_id_salt("settings_buffer_size_combo").width(90.0).selected_text(buffer_label).show_ui(ui, |ui| {
+                crate::ui::widgets::dropdown("settings_buffer_size_combo").width(90.0).selected_text(buffer_label).show_ui(ui, |ui| {
                     for option in BUFFER_SIZE_OPTIONS {
                         let label = match option {
                             Some(n) => format!("{n}"),

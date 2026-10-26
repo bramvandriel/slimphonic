@@ -391,7 +391,7 @@ fn draw_row(
         }
 
         let mut rate = row.rate;
-        egui::ComboBox::from_id_salt(("schrittmacher_rate", salt))
+        crate::ui::widgets::dropdown(("schrittmacher_rate", salt))
             .width(metrics.rate)
             .selected_text(rate.label())
             .show_ui(ui, |ui| {

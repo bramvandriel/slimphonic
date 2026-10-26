@@ -2387,7 +2387,7 @@ impl SlimphonicApp {
                                 .and_then(|id| placements.iter().find(|(pid, _)| *pid == id))
                                 .map(|(_, name)| name.clone())
                                 .unwrap_or_else(|| "—".to_string());
-                            egui::ComboBox::from_id_salt(("piano_roll_instrument_picker", midi_id))
+                            crate::ui::widgets::dropdown(("piano_roll_instrument_picker", midi_id))
                                 .selected_text(current_label)
                                 .show_ui(ui, |ui| {
                                     if ui

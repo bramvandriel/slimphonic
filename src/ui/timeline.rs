@@ -747,7 +747,7 @@ pub(crate) fn grid_division_combo(
     division: &mut u32,
 ) {
     let mut combo =
-        egui::ComboBox::from_id_salt(id_salt).selected_text(crate::grid_option_label(*division));
+        crate::ui::widgets::dropdown(id_salt).selected_text(crate::grid_option_label(*division));
     if let Some(width) = width {
         combo = combo.width(width);
     }

@@ -449,7 +449,7 @@ fn top_bar(
         ui.label("Length");
         let choices = length_choices(ctx.meter);
         let mut length = ed.working.length;
-        egui::ComboBox::from_id_salt(("groovebox_length", salt))
+        crate::ui::widgets::dropdown(("groovebox_length", salt))
             .width(cols.length_combo)
             .selected_text(length.to_string())
             .show_ui(ui, |ui| {
@@ -896,7 +896,7 @@ fn mode_dropdown(
     let mode = &handle.controls[MODE_BASE_ID + pad];
     let current = super::drumkit_ui::pad_mode(handle, pad);
     let mut env_picked = false;
-    let combo = egui::ComboBox::from_id_salt(("groovebox_mode", salt, pad))
+    let combo = crate::ui::widgets::dropdown(("groovebox_mode", salt, pad))
         .width(width)
         .selected_text(MODE_NAMES[current])
         .show_ui(ui, |ui| {
