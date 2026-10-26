@@ -954,6 +954,11 @@ fn a_light_song_with_auto_skips_the_dag_build() {
     // The formula decides: no forced worker count.
     harness.enable_graph_for_test(pool_of(3), 3, None);
     for _ in 0..20 {
+        // Light by construction: a debug build under the full suite's load can
+        // measure these tracks past the target and rightly build the Dag.
+        for t in &graph.tracks {
+            t.last_cost_ns.store(1_000, Ordering::Relaxed);
+        }
         harness.render_frames(256);
     }
     assert_eq!(harness.scratch.lock_ignore_poison().graph.builds, 0);
