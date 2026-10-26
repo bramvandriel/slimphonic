@@ -116,6 +116,24 @@ enum PickerAction {
 
 /// The Audio Settings popup's area id.
 const AUDIO_SETTINGS_POPUP: &str = "audio_settings_popup";
+
+const THREADS_HOVER: &str = "Auto: tracks that don't depend on each other render on several \
+    cores when one core wouldn't keep up. The output is identical; at least one core stays free.";
+
+/// "using k of N cores", counting the audio thread itself as one.
+fn threads_cores_text(workers_used: usize, cap: usize) -> String {
+    format!("using {} of {} cores", workers_used + 1, cap + 1)
+}
+
+/// The dropout list's name for a counter: the graph's two diagnostics (not in
+/// the total) read as words, the rest keep their counter names.
+fn dropout_label(name: &str) -> &str {
+    match name {
+        "graph_buffer_miss" => "graph buffer misses (not counted)",
+        "graph_serial_blocks" => "blocks the graph ran serially (not counted)",
+        other => other,
+    }
+}
 /// Fixed, so the note readout inside it never shifts the buttons beside it.
 const MIDI_BUTTON_WIDTH: f32 = 150.0;
 
@@ -930,6 +948,59 @@ impl SlimphonicApp {
         self.audio_settings_popup_open = open;
     }
 
+    /// The CPU popup's Threads rows: the Off / Auto choice and, with Auto,
+    /// "using k of N cores" and "n of M workers real-time". Plain selectable
+    /// labels, not a dropdown: a dropdown's own popup counts as a click
+    /// outside this one.
+    pub(crate) fn draw_threads_rows(&mut self, ui: &mut egui::Ui) {
+        let mut threads = self.threads;
+        ui.horizontal(|ui| {
+            ui.strong("Threads").on_hover_text(THREADS_HOVER);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                for option in crate::settings::Threads::ALL.into_iter().rev() {
+                    if ui
+                        .selectable_label(threads == option, option.label())
+                        .on_hover_text(THREADS_HOVER)
+                        .clicked()
+                    {
+                        threads = option;
+                    }
+                }
+            });
+        });
+        if threads != self.threads {
+            self.threads = threads;
+            if let Err(e) = crate::settings::save_threads(threads) {
+                self.status_message = Some(format!("Could not save the Threads setting: {e}"));
+            }
+        }
+        if self.threads == crate::settings::Threads::Auto {
+            let (cores_text, workers_text) = self.threads_readout();
+            ui.label(cores_text).on_hover_text(THREADS_HOVER);
+            ui.label(workers_text);
+        }
+    }
+
+    /// The two Auto lines: "using k of N cores" (the callback
+    /// thread counts as a core) and "n of M workers real-time".
+    pub(crate) fn threads_readout(&mut self) -> (String, String) {
+        let (cap, peak) = self
+            .audio
+            .as_ref()
+            .map_or((0, 0), |a| (a.graph_cap(), a.take_graph_workers_peak()));
+        let (shown, seen) = self.graph_workers_shown;
+        if peak >= shown || seen.elapsed().as_secs_f32() > 1.5 {
+            self.graph_workers_shown = (peak, std::time::Instant::now());
+        }
+        let k = self.graph_workers_shown.0.min(cap);
+        let (real_time, total) = crate::clap_host::global_thread_pool_if_built()
+            .map_or((0, 0), |p| (p.real_time_workers(), p.worker_count()));
+        (
+            threads_cores_text(k, cap),
+            format!("{real_time} of {total} workers real-time"),
+        )
+    }
+
     /// Every loaded plugin's peak CPU load since the last call (instruments,
     /// track chains, Master's chain), unsorted; taking them resets them. A
     /// plugin reads "sleeping" only while the engine would process it: on a
@@ -1004,7 +1075,7 @@ impl SlimphonicApp {
         );
         for (name, n) in snapshot {
             ui.horizontal(|ui| {
-                ui.label(name);
+                ui.label(dropout_label(name));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.label(n.to_string());
                 });
@@ -1087,6 +1158,8 @@ impl SlimphonicApp {
                         );
                     });
                 });
+                ui.separator();
+                self.draw_threads_rows(ui);
                 ui.separator();
                 let readings = self.take_plugin_cpu_peaks();
                 if readings.is_empty() {
@@ -1421,6 +1494,33 @@ mod transport_button_glyph_tests {
 mod audio_settings_popup_tests {
     use crate::SlimphonicApp;
     use eframe::egui;
+
+    /// With Auto the CPU popup grows three rows; they must not stretch it.
+    #[test]
+    fn the_cpu_popup_stays_a_sane_width_with_the_threads_rows() {
+        crate::settings::with_temp_config_home(|| {
+            let ctx = crate::fonts::context();
+            let mut app = SlimphonicApp::new(ctx.clone(), None, None);
+            app.threads = crate::settings::Threads::Auto;
+            let popup_id = egui::Id::new("cpu_test_popup");
+            let mut width = 0.0;
+            for _ in 0..3 {
+                let _ = ctx.run(Default::default(), |ctx| {
+                    egui::Area::new(popup_id).show(ctx, |ui| {
+                        // The popup's own width: its min width, room to grow a little.
+                        ui.set_min_width(280.0);
+                        ui.set_max_width(320.0);
+                        app.draw_threads_rows(ui);
+                        width = ui.min_rect().width();
+                    });
+                });
+            }
+            assert!((280.0..=320.0).contains(&width), "CPU popup width {width}");
+            let (cores, workers) = app.threads_readout();
+            assert!(cores.starts_with("using 1 of "), "{cores}");
+            assert!(workers.ends_with(" workers real-time"), "{workers}");
+        });
+    }
 
     /// The "Real-time priority" row is one long label; it must widen the
     /// popup to fit, not grow it without bound (StyleGuideAndTips.md

@@ -21,6 +21,9 @@ const SLOTS: usize = 1 + crate::thread_pool::MAX_WORKERS;
 /// Chunks in a row that want fewer workers before one is given back.
 const CHUNKS_BEFORE_FALLING: u32 = 8;
 
+/// A serial block with the graph enabled times its tracks every this many blocks.
+const SERIAL_MEASURE_EVERY: u32 = 8;
+
 /// The Dag of one block and the callback's per-slot scratch; owned by the
 /// callback, every buffer sized up front.
 pub(super) struct GraphScratch {
@@ -42,6 +45,10 @@ pub(super) struct GraphScratch {
     total_ns: u64,
     critical_path_ns: u64,
     workers: Hysteresis,
+    /// Dags built so far (tests: a light song must build none).
+    #[cfg(test)]
+    pub(super) builds: u64,
+    serial_tick: u32,
 }
 
 impl GraphScratch {
@@ -61,7 +68,19 @@ impl GraphScratch {
             total_ns: 0,
             critical_path_ns: 0,
             workers: Hysteresis::default(),
+            #[cfg(test)]
+            builds: 0,
+            serial_tick: 0,
         }
+    }
+
+    /// Whether this serial block times its tracks: one in
+    /// `SERIAL_MEASURE_EVERY`, so a light song pays two clock reads per
+    /// track only now and then and a heavier block is still noticed.
+    pub(super) fn measure_this_serial_block(&mut self) -> bool {
+        let measure = self.serial_tick.is_multiple_of(SERIAL_MEASURE_EVERY);
+        self.serial_tick = self.serial_tick.wrapping_add(1);
+        measure
     }
 
     /// The callback thread's own scratch (slot 0).
@@ -73,6 +92,10 @@ impl GraphScratch {
 
     /// Builds the Dag over the Kahn-processed prefix of `routing.order`.
     fn build(&mut self, tracks: &[Arc<TrackHandle>], routing: &RoutingScratch) {
+        #[cfg(test)]
+        {
+            self.builds += 1;
+        }
         let order = &routing.order;
         let m = order.iter().take_while(|&&i| routing.processed[i]).count();
         self.tasks = m;
@@ -158,12 +181,25 @@ impl GraphScratch {
             return None;
         }
         let pool = pool(shared)?;
+        let budget_ns = block.frames as f64 / block.sample_rate.max(1) as f64 * 1e9;
+        #[cfg(test)]
+        let forced = shared.graph_hooks.forced_k();
+        #[cfg(not(test))]
+        let forced: Option<usize> = None;
+        // No worker is wanted while the last block's tracks fit the target:
+        // skip the Dag. The costs are still measured by the serial path, so
+        // a heavier block is noticed one block later.
+        if forced.is_none()
+            && self.workers.k == 0
+            && last_total_ns(tracks) as f64 <= budget_ns * crate::platform::GRAPH_TARGET_SHARE
+        {
+            return None;
+        }
         self.build(tracks, routing);
         if self.tasks > MAX_DAG_TASKS {
             self.workers.reset();
             return None;
         }
-        let budget_ns = block.frames as f64 / block.sample_rate.max(1) as f64 * 1e9;
         let cap = cap.min(pool.real_time_workers());
         let wanted = workers_wanted(
             self.total_ns,
@@ -175,7 +211,7 @@ impl GraphScratch {
         );
         // Tests force a count past the formula and the hysteresis.
         #[cfg(test)]
-        if let Some(forced) = shared.graph_hooks.forced_k() {
+        if let Some(forced) = forced {
             let k = forced.min(cap);
             return (k > 0).then_some((pool, k));
         }
@@ -215,6 +251,15 @@ impl GraphScratch {
         }
         Ok(())
     }
+}
+
+/// The summed cost of every track's last measured block, ns: the cheap
+/// stand-in for `build`'s total when deciding whether to build at all.
+fn last_total_ns(tracks: &[Arc<TrackHandle>]) -> u64 {
+    tracks
+        .iter()
+        .map(|t| u64::from(t.last_cost_ns.load(Ordering::Relaxed)))
+        .sum()
 }
 
 /// What `plan` needs of the block.

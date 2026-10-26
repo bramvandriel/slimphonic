@@ -13,8 +13,11 @@ fn guess_from_parallelism() -> usize {
     (logical / 2).max(1)
 }
 
+/// Read once: the topology does not change while the app runs, and the GUI
+/// asks every frame.
 pub(crate) fn performance_cores() -> usize {
-    performance_cores_in(Path::new("/sys"))
+    static CORES: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *CORES.get_or_init(|| performance_cores_in(Path::new("/sys")))
 }
 
 /// `sysfs_root` is `/sys`, or a fixture tree in tests.

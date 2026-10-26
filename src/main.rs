@@ -1442,6 +1442,11 @@ struct SlimphonicApp {
     audio: Option<audio::AudioEngine>,
     /// Mirror of `audio.buffer_size_frames` for the top bar.
     buffer_size_frames: Option<u32>,
+    /// The Audio popup's Threads choice (`settings::save_threads` on change).
+    threads: settings::Threads,
+    /// The most workers a block used lately and when it was seen, so the
+    /// Audio popup's "using k of N cores" holds a spike for a moment.
+    graph_workers_shown: (usize, std::time::Instant),
     /// Audio Settings popup open state (`dialog_popup_with`), tracked
     /// here rather than through egui's single global popup slot, which
     /// the nested combo boxes evict.
@@ -1673,6 +1678,8 @@ impl SlimphonicApp {
             follow_animation: None,
             count_in: app_follow::CountIn::default(),
             buffer_size_frames: audio.as_ref().and_then(|a| a.buffer_size_frames),
+            threads: settings::load_threads(),
+            graph_workers_shown: (0, std::time::Instant::now()),
             audio_settings_popup_open: false,
             controls_popup_open: false,
             show_shortcuts_help: false,

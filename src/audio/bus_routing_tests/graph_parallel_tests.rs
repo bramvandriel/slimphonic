@@ -915,3 +915,60 @@ fn the_graph_cap_keeps_two_cores_and_the_captures_free() {
     assert_eq!(graph_cap(true, 1, 4, 5, 0, 1), 0, "floored at zero");
     assert_eq!(graph_cap(true, 2, 16, 0, 0, 6), 2, "never above the pool");
 }
+
+#[test]
+fn the_cap_leaves_cores_for_captures_and_pipewire() {
+    assert_eq!(graph_cap(true, 6, 8, 0, 0, 6), 6, "two cores stay free");
+    assert_eq!(graph_cap(true, 6, 8, 2, 0, 6), 4, "two captures");
+    assert_eq!(graph_cap(true, 6, 8, 0, 1, 6), 5, "PipeWire's loop");
+    assert_eq!(graph_cap(true, 6, 8, 2, 1, 6), 3, "both");
+    assert_eq!(
+        graph_cap(true, 6, 4, 2, 1, 6),
+        0,
+        "a small machine keeps all"
+    );
+    assert_eq!(graph_cap(true, 6, 8, 0, 0, 2), 2, "only real-time workers");
+}
+
+#[test]
+fn workers_peak_is_taken_and_reset() {
+    let (backend, driver) = crate::audio_backend::fake::FakeBackend::new((48_000, 48_000), 0);
+    let engine = AudioEngine::with_backend(Box::new(backend)).unwrap();
+    engine.set_oversampling_factor(1);
+    engine.enable_graph_for_test(pool_of(2), 2, Some(2));
+    for id in 1..=4 {
+        let (track, _) = faulty_track(id, Duration::from_micros(20));
+        engine.add_existing_track_for_test(track);
+    }
+    assert_eq!(engine.graph_cap(), 2);
+    assert_eq!(engine.take_graph_workers_peak(), 0, "nothing rendered yet");
+    driver.pump(256);
+    assert_eq!(engine.take_graph_workers_peak(), 2);
+    assert_eq!(engine.take_graph_workers_peak(), 0, "taking resets it");
+}
+
+#[test]
+fn a_light_song_with_auto_skips_the_dag_build() {
+    let graph = probe_graph(3, 12, Duration::ZERO);
+    let harness = MixHarness::new(graph.tracks.clone());
+    // The formula decides: no forced worker count.
+    harness.enable_graph_for_test(pool_of(3), 3, None);
+    for _ in 0..20 {
+        harness.render_frames(256);
+    }
+    assert_eq!(harness.scratch.lock_ignore_poison().graph.builds, 0);
+    assert_eq!(count(&harness.dropouts, "graph_serial_blocks"), 20);
+    assert!(
+        graph
+            .tracks
+            .iter()
+            .all(|t| t.last_cost_ns.load(Ordering::Relaxed) > 0),
+        "the serial path still measures every track"
+    );
+    // A heavier block is noticed: the next block builds the Dag.
+    for t in &graph.tracks {
+        t.last_cost_ns.store(5_000_000, Ordering::Relaxed);
+    }
+    harness.render_frames(256);
+    assert!(harness.scratch.lock_ignore_poison().graph.builds >= 1);
+}

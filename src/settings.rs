@@ -94,9 +94,61 @@ struct SettingsFile {
     /// strings); every other plugin may sleep.
     #[serde(default)]
     plugin_never_sleep: Vec<String>,
+    /// The Audio popup's Threads choice (`Threads::id`); missing means Off.
+    #[serde(default)]
+    threads: Option<String>,
     /// The Export dialog's remembered choices.
     #[serde(default)]
     export: ExportSettings,
+}
+
+/// Whether the mixer may render independent tracks on several cores.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Threads {
+    #[default]
+    Off,
+    Auto,
+}
+
+impl Threads {
+    pub(crate) const ALL: [Threads; 2] = [Threads::Off, Threads::Auto];
+
+    pub(crate) fn id(self) -> &'static str {
+        match self {
+            Threads::Off => "off",
+            Threads::Auto => "auto",
+        }
+    }
+
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Threads::Off => "Off",
+            Threads::Auto => "Auto",
+        }
+    }
+
+    /// An id this version does not know is Off.
+    fn from_id(id: &str) -> Self {
+        Self::ALL
+            .into_iter()
+            .find(|t| t.id() == id)
+            .unwrap_or_default()
+    }
+}
+
+pub(crate) fn load_threads() -> Threads {
+    read_settings_or_default()
+        .threads
+        .as_deref()
+        .map(Threads::from_id)
+        .unwrap_or_default()
+}
+
+/// Saves the Threads choice, leaving other settings untouched.
+pub(crate) fn save_threads(threads: Threads) -> Result<(), String> {
+    let mut file = read_settings_for_update();
+    file.threads = Some(threads.id().to_string());
+    write_settings_file(&file)
 }
 
 /// What the Export dialog remembers between sessions (`plans/20261017.Export.md`
@@ -880,6 +932,20 @@ mod tests {
             enabled,
             last_seen_unix: 1_700_000_000,
         }
+    }
+
+    #[test]
+    fn threads_setting_round_trips_and_defaults_off() {
+        with_temp_config_home(|| {
+            assert_eq!(load_threads(), Threads::Off);
+            save_midi_devices(&[device_setting("Port A", true)]).unwrap();
+            save_threads(Threads::Auto).unwrap();
+            assert_eq!(load_threads(), Threads::Auto);
+            assert_eq!(load_midi_devices(), vec![device_setting("Port A", true)]);
+            save_threads(Threads::Off).unwrap();
+            assert_eq!(load_threads(), Threads::Off);
+            assert_eq!(Threads::from_id("nonsense"), Threads::Off);
+        });
     }
 
     #[test]

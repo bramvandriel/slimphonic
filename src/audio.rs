@@ -241,6 +241,10 @@ pub(crate) struct EngineShared {
     /// The most pool workers the mixer may render tracks on, recomputed by
     /// the GUI once a frame (`parallel::graph_cap`); 0 renders serially.
     graph_cap: AtomicU32,
+    /// The most workers a block used since the GUI last took it
+    /// (`take_graph_workers_peak`), like `cpu_load`: a one-block spike
+    /// between two GUI frames still shows.
+    graph_workers_peak: AtomicU32,
     #[cfg(test)]
     graph_hooks: parallel::GraphHooks,
 }
@@ -293,6 +297,7 @@ impl EngineShared {
             render: RenderMode::new(),
             master_path_latency: AtomicU32::new(0),
             graph_cap: AtomicU32::new(0),
+            graph_workers_peak: AtomicU32::new(0),
             #[cfg(test)]
             graph_hooks: parallel::GraphHooks::new(),
         }
@@ -828,6 +833,16 @@ impl AudioEngine {
             workers.min(crate::thread_pool::MAX_WORKERS) as u32,
             Ordering::Relaxed,
         );
+    }
+
+    /// The most workers the mixer may use, as the GUI last set it.
+    pub fn graph_cap(&self) -> usize {
+        self.shared.graph_cap.load(Ordering::Relaxed) as usize
+    }
+
+    /// The most workers any block used since the last call; resets it.
+    pub fn take_graph_workers_peak(&self) -> usize {
+        self.shared.graph_workers_peak.swap(0, Ordering::Relaxed) as usize
     }
 
     /// The song's end in beats, pushed every frame (at least one beat).
@@ -2790,6 +2805,9 @@ fn render_tracks(
     };
     match graph.plan(shared, tracks, routing_scratch, &shape) {
         Some((pool, k)) => {
+            shared
+                .graph_workers_peak
+                .fetch_max(k as u32, Ordering::Relaxed);
             // A panicking task aborts the run; the caller panics like a serial
             // panic would, inside `render_in_blocks`' `catch_unwind`.
             if graph.run(pool, k, &ctx, order).is_err() {
@@ -2799,10 +2817,11 @@ fn render_tracks(
         None => {
             // Counted only while the graph is enabled: with it off every block
             // is serial and the number would say nothing.
-            let measure = shared.graph_cap.load(Ordering::Relaxed) > 0;
-            if measure {
+            let enabled = shared.graph_cap.load(Ordering::Relaxed) > 0;
+            if enabled {
                 DropoutCounters::add(&dropouts.graph_serial_blocks, 1);
             }
+            let measure = enabled && graph.measure_this_serial_block();
             let task = graph.caller();
             for &i in order.iter() {
                 #[cfg(test)]

@@ -171,30 +171,33 @@ impl SlimphonicApp {
     /// before a kept plugin goes in (`keep_for_incoming`); this lowers it
     /// after the plugin is gone.
     pub(crate) fn push_graph_settings(&self, audio: &audio::AudioEngine) {
-        // U3b: the Audio popup's Threads setting plugs in here. Hard-wired
-        // Off until its measured gate passes.
-        let threads_setting_on = false;
-        let cap = if threads_setting_on {
-            // U3b: live captures and our PipeWire loops, from the inputs.
-            audio::graph_cap(
-                true,
-                crate::thread_pool::pool_size_for(crate::platform::cpu::performance_cores()),
-                crate::platform::cpu::performance_cores(),
-                0,
-                0,
-                crate::clap_host::global_thread_pool_if_built()
-                    .map_or(0, |pool| pool.real_time_workers()),
-            )
-        } else {
-            0
-        };
-        audio.set_graph_cap(cap);
+        audio.set_graph_cap(self.graph_cap_now());
         for track in &self.tracks {
             let keep = holds_kept_plugin(track, KEEP_ON_ONE_CORE);
             if track.track.process_on_caller() != keep {
                 track.track.set_process_on_caller(keep);
             }
         }
+    }
+
+    /// The Threads setting as a worker cap: 0 when Off, else decision 8's
+    /// cap from the cores, the live capture threads and PipeWire's data loop.
+    /// Auto builds the pool here, on the GUI thread, if no plugin did yet.
+    fn graph_cap_now(&self) -> usize {
+        if self.threads != crate::settings::Threads::Auto {
+            return 0;
+        }
+        let cores = crate::platform::cpu::performance_cores();
+        let pool = crate::clap_host::global_thread_pool();
+        let rt = crate::rt_priority::rt_status();
+        audio::graph_cap(
+            true,
+            crate::thread_pool::pool_size_for(cores),
+            cores,
+            rt.input_captures_total as usize,
+            usize::from(rt.backend_thread.is_some()),
+            pool.real_time_workers(),
+        )
     }
 
     /// Before a swap that brings `incoming` into `track`: a kept plugin
@@ -4250,5 +4253,34 @@ pub(crate) mod multi_track_tests {
             crate::track_hierarchy::check_invariants(&app.tracks),
             Ok(())
         );
+    }
+}
+
+#[cfg(test)]
+mod threads_setting_tests {
+    use super::*;
+
+    #[test]
+    fn auto_sets_the_cap_and_off_sets_zero() {
+        crate::settings::with_temp_config_home(|| {
+            let (backend, _driver) =
+                crate::audio_backend::fake::FakeBackend::new((48_000, 48_000), 0);
+            let engine = audio::AudioEngine::with_backend(Box::new(backend)).unwrap();
+            let mut app = SlimphonicApp::new(egui::Context::default(), Some(engine), None);
+            let audio = app.audio.as_ref().unwrap();
+            audio.set_graph_cap(3);
+            app.push_graph_settings(audio);
+            assert_eq!(audio.graph_cap(), 0, "Off");
+            app.threads = crate::settings::Threads::Auto;
+            app.push_graph_settings(audio);
+            assert!(
+                crate::clap_host::global_thread_pool_if_built().is_some(),
+                "Auto builds the pool"
+            );
+            assert_eq!(audio.graph_cap(), app.graph_cap_now());
+            let pool = crate::clap_host::global_thread_pool_if_built().unwrap();
+            let cores = crate::platform::cpu::performance_cores();
+            assert!(audio.graph_cap() <= pool.real_time_workers().min(cores.saturating_sub(2)));
+        });
     }
 }

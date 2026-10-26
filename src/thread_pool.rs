@@ -465,7 +465,6 @@ fn run_serial(dag: &Dag, task: &(dyn Fn(usize, usize) + Sync)) -> Result<(), Pan
 }
 
 impl ThreadPool {
-    #[cfg(test)]
     pub(crate) fn worker_count(&self) -> usize {
         self.workers.len()
     }

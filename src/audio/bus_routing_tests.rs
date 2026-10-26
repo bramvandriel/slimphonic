@@ -4610,3 +4610,49 @@ fn a_stream_rebuild_publishes_its_worker_context_to_the_global_pool() {
         "the rebuild published the new stream's context"
     );
 }
+
+/// What the graph costs a light song: 40 trivial tracks at 64 frames, off
+/// against on with the formula choosing no worker, interleaved in one process:
+/// `cargo test --release bench_graph_overhead -- --ignored --nocapture --test-threads=1`.
+#[test]
+#[ignore = "benchmark: run by hand with --release -- --ignored --nocapture --test-threads=1"]
+fn bench_graph_overhead() {
+    let harness = overhead_harness();
+    let _ = harness
+        .graph_hooks
+        .pool
+        .set(Arc::new(crate::thread_pool::ThreadPool::with_workers(6)));
+    harness.graph_hooks.set_allow_render(true);
+    let mut output = vec![0.0f32; 64 * 2];
+    let mut run = |cap: u32| {
+        harness.graph_cap.store(cap, Ordering::Relaxed);
+        let start = std::time::Instant::now();
+        for _ in 0..200 {
+            output.fill(0.0);
+            crate::lock::as_audio_thread(|| {
+                mix_callback(
+                    &mut output,
+                    2,
+                    48_000,
+                    &harness.shared,
+                    &mut harness.scratch.lock_ignore_poison(),
+                )
+            });
+        }
+        start.elapsed().as_nanos() as u64 / 200
+    };
+    let (mut off, mut on) = (Vec::new(), Vec::new());
+    for round in 0..60 {
+        let a = run(0);
+        let b = run(6);
+        if round >= 10 {
+            off.push(a);
+            on.push(b);
+        }
+    }
+    let (off, on) = (median_ns(&mut off), median_ns(&mut on));
+    println!(
+        "[bench] graph overhead, 40 tracks, 64 frames: off {off} ns, auto(k=0) {on} ns, {:+.1} %",
+        (on as f64 / off as f64 - 1.0) * 100.0
+    );
+}

@@ -716,7 +716,7 @@ pub(crate) fn global_thread_pool_worker_count() -> usize {
 /// Built (workers spawned) the first time this is called. `instantiate`/
 /// `instantiate_instrument` call it eagerly on the main thread so the
 /// spawn never lands on the audio thread, where `request_exec` runs.
-pub(super) fn global_thread_pool() -> &'static crate::thread_pool::ThreadPool {
+pub(crate) fn global_thread_pool() -> &'static crate::thread_pool::ThreadPool {
     GLOBAL_POOL.get_or_init(crate::thread_pool::ThreadPool::new)
 }
 
