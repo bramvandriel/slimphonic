@@ -1919,6 +1919,7 @@ fn knob_at_rect(
     };
 
     if let Some(fill) = face.fill {
+        super::look::knob_shadow(painter, center, radius, rect.width());
         painter.circle_filled(center, radius, fill);
     }
 

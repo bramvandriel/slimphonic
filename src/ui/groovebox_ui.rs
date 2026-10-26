@@ -130,10 +130,8 @@ struct Columns {
     pad: f32,
     /// One knob's column: the knob itself, so the gaps between elements are even.
     knob: f32,
-    /// The Mode dropdown's width, and what it was before it was narrowed.
+    /// The Mode dropdown's width.
     mode: f32,
-    #[cfg(test)]
-    mode_full: f32,
     /// The gap between neighbouring elements of the pad-to-steps run.
     gap: f32,
     /// The gap between the pad and the first element, and the last and the steps.
@@ -153,8 +151,22 @@ struct Columns {
 /// Offs, Vel. Both the row and the header place them from `Columns::controls`.
 const CONTROLS: usize = CONTROL_LABELS.len();
 const MODE_AT: usize = 4;
-/// The Mode column keeps this share of the width its widest entry needs.
-const MODE_SHARE: f32 = 0.85;
+/// The Mode dropdown's inner horizontal padding: narrow, so "Gate" fits the column.
+const MODE_PADDING: f32 = 2.0;
+/// The light grey of a dropdown's selected text and the row tool's icon.
+const LIGHT_TEXT: egui::Color32 = egui::Color32::from_gray(205);
+
+/// Runs `add` with widget text in [`LIGHT_TEXT`]; the dropdown arrow keeps the accent.
+fn light_text<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    ui.scope(|ui| {
+        let w = &mut ui.visuals_mut().widgets;
+        for state in [&mut w.inactive, &mut w.hovered, &mut w.active, &mut w.open] {
+            state.fg_stroke.color = LIGHT_TEXT;
+        }
+        add(ui)
+    })
+    .inner
+}
 
 impl Columns {
     fn new(ui: &egui::Ui, length: usize, meter: TimeSignature) -> Self {
@@ -172,7 +184,7 @@ impl Columns {
         // A combo box's outer width for its widest entry, as egui lays the button out: the
         // text in the Button style, the icon and its spacing, the button's padding. Given as
         // the box's width, every entry draws the box at exactly this width.
-        let combo = |labels: &[&str]| {
+        let combo_padded = |labels: &[&str], padding: f32| {
             let button = egui::TextStyle::Button;
             (labels
                 .iter()
@@ -183,8 +195,8 @@ impl Columns {
                 + 2.0 * padding)
                 .ceil()
         };
-        let mode_full = combo(&MODE_NAMES);
-        let mode = (mode_full * MODE_SHARE).round();
+        let combo = |labels: &[&str]| combo_padded(labels, padding);
+        let mode = combo_padded(&MODE_NAMES, MODE_PADDING);
         // The pad stands under Init and Load, as wide, room for a long pad name.
         let pad = 2.0 * BAR_CELL + BAR_GAP;
         // Neighbours are an even gap apart; a header wider than its element overhangs
@@ -221,8 +233,6 @@ impl Columns {
             pad,
             knob,
             mode,
-            #[cfg(test)]
-            mode_full,
             gap,
             outer,
             group,
@@ -501,16 +511,18 @@ fn top_bar(
         test_geometry::note(ui.ctx(), "length_label".to_string(), _label.rect);
         let choices = length_choices(ctx.meter);
         let mut length = ed.working.length;
-        crate::ui::widgets::dropdown(("groovebox_length", salt))
-            .width(cols.length_combo)
-            .selected_text(length.to_string())
-            .show_ui(ui, |ui| {
-                for choice in choices {
-                    ui.selectable_value(&mut length, choice, choice.to_string());
-                }
-            })
-            .response
-            .on_hover_text("The pattern's length in sixteenths, for every row and slot");
+        light_text(ui, |ui| {
+            crate::ui::widgets::dropdown(("groovebox_length", salt))
+                .width(cols.length_combo)
+                .selected_text(length.to_string())
+                .show_ui(ui, |ui| {
+                    for choice in choices {
+                        ui.selectable_value(&mut length, choice, choice.to_string());
+                    }
+                })
+                .response
+        })
+        .on_hover_text("The pattern's length in sixteenths, for every row and slot");
         if length != ed.working.length {
             ed.change(GestureEdge::Instant, |g| g.length = length);
         }
@@ -857,21 +869,42 @@ fn draw_row(
 
         let tool_x = cols.steps_left() + cols.steps_block + GAP;
         let menu = cell(ui, row_rect, tool_x, cols.tool, |ui| {
-            ui.menu_button(super::icons::ROW_MENU, |ui| {
-                let tool = step_tools_menu(ui, clipboard(ui.ctx()).is_some()).map(RowAction::Tool);
-                if row.last && i > 0 {
-                    ui.separator();
-                    if ui
-                        .button("Remove row")
-                        .on_hover_text(format!("Remove this row and empty pad {}", i + 1))
-                        .clicked()
-                    {
-                        ui.close_menu();
-                        return Some(RowAction::Remove);
-                    }
+            // The pills' look: the neutral fill, a light icon, the sheen over it.
+            ui.scope(|ui| {
+                let accent = ui.visuals().selection.bg_fill;
+                let neutral = ui.visuals().extreme_bg_color;
+                let w = &mut ui.visuals_mut().widgets;
+                for (state, fill) in [
+                    (&mut w.inactive, neutral),
+                    (&mut w.hovered, crate::theme::muted_accent(accent)),
+                    (&mut w.active, crate::theme::muted_accent(accent)),
+                    (&mut w.open, crate::theme::muted_accent(accent)),
+                ] {
+                    state.fg_stroke.color = LIGHT_TEXT;
+                    state.weak_bg_fill = fill;
+                    state.bg_fill = fill;
+                    state.bg_stroke = egui::Stroke::NONE;
                 }
-                tool
+                let menu = ui.menu_button(super::icons::ROW_MENU, |ui| {
+                    let tool =
+                        step_tools_menu(ui, clipboard(ui.ctx()).is_some()).map(RowAction::Tool);
+                    if row.last && i > 0 {
+                        ui.separator();
+                        if ui
+                            .button("Remove row")
+                            .on_hover_text(format!("Remove this row and empty pad {}", i + 1))
+                            .clicked()
+                        {
+                            ui.close_menu();
+                            return Some(RowAction::Remove);
+                        }
+                    }
+                    tool
+                });
+                super::widgets::look::sheen(ui.painter(), menu.response.rect, 2.0);
+                menu
             })
+            .inner
         });
         menu.response.on_hover_text("Row functions");
         action = menu.inner.flatten();
@@ -977,24 +1010,27 @@ fn mode_dropdown(
     let mode = &handle.controls[MODE_BASE_ID + pad];
     let current = super::drumkit_ui::pad_mode(handle, pad);
     let mut env_picked = false;
-    let combo = crate::ui::widgets::dropdown(("groovebox_mode", salt, pad))
-        .width(width)
-        // The narrowed column elides a name that no longer fits instead of growing.
-        .wrap_mode(egui::TextWrapMode::Truncate)
-        .selected_text(MODE_NAMES[current])
-        .show_ui(ui, |ui| {
-            for (value, (&label, hover)) in MODE_NAMES.iter().zip(MODE_HELP).enumerate() {
-                let item = ui
-                    .selectable_label(current == value, label)
-                    .on_hover_text(hover);
-                #[cfg(test)]
-                test_geometry::note(ui.ctx(), format!("mode{pad}_{value}"), item.rect);
-                if item.clicked() {
-                    crate::parameters::apply_user_edit(mode, value as f32);
-                    env_picked |= value == MODE_ENVELOPE;
+    let combo = light_text(ui, |ui| {
+        ui.spacing_mut().button_padding.x = MODE_PADDING;
+        crate::ui::widgets::dropdown(("groovebox_mode", salt, pad))
+            .width(width)
+            // The narrowed column elides a name that no longer fits instead of growing.
+            .wrap_mode(egui::TextWrapMode::Truncate)
+            .selected_text(MODE_NAMES[current])
+            .show_ui(ui, |ui| {
+                for (value, (&label, hover)) in MODE_NAMES.iter().zip(MODE_HELP).enumerate() {
+                    let item = ui
+                        .selectable_label(current == value, label)
+                        .on_hover_text(hover);
+                    #[cfg(test)]
+                    test_geometry::note(ui.ctx(), format!("mode{pad}_{value}"), item.rect);
+                    if item.clicked() {
+                        crate::parameters::apply_user_edit(mode, value as f32);
+                        env_picked |= value == MODE_ENVELOPE;
+                    }
                 }
-            }
-        });
+            })
+    });
     let response = combo
         .response
         .on_hover_text("What a note-off does to the pad; Env opens its envelope");

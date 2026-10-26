@@ -511,16 +511,11 @@ fn length_label_starts_at_the_first_step_column() {
 }
 
 #[test]
-fn mode_column_is_15_percent_narrower() {
+fn mode_column_is_drawn_at_the_width_its_narrow_padding_needs() {
     let w = Window::new();
     let cols = columns(&w);
     let drawn = w.rect("mode0").width();
     assert!((drawn - cols.mode).abs() < 0.5, "drawn {drawn}");
-    assert!(
-        (drawn - cols.mode_full * 0.85).abs() <= 1.0,
-        "{drawn} against {}",
-        cols.mode_full
-    );
 }
 
 #[test]

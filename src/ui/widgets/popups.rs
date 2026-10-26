@@ -59,13 +59,24 @@ fn paint_down_triangle(
     _is_open: bool,
     _above_or_below: egui::AboveOrBelow,
 ) {
+    // The icon is painted last, inside the button's content: its min rect plus the padding
+    // is the button, so the sheen can lie over it like the pills' gradient.
+    let pad = ui.spacing().button_padding;
+    let button = egui::Rect::from_center_size(
+        ui.min_rect().center(),
+        egui::vec2(
+            ui.min_rect().width() + 2.0 * pad.x,
+            (ui.min_rect().height() + 2.0 * pad.y).max(ui.spacing().interact_size.y),
+        ),
+    );
+    super::look::sheen(ui.painter(), button, visuals.rounding.nw);
     let rect = egui::Rect::from_center_size(
         rect.center(),
         egui::vec2(rect.width() * 0.7, rect.height() * 0.45),
     );
     ui.painter().add(egui::Shape::convex_polygon(
         vec![rect.left_top(), rect.right_top(), rect.center_bottom()],
-        visuals.fg_stroke.color,
+        ui.visuals().selection.bg_fill,
         egui::Stroke::NONE,
     ));
 }

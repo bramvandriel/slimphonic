@@ -116,7 +116,12 @@ pub(crate) fn tab_strip_styled(
         .enumerate()
         .map(|(i, label)| {
             let (text_color, color) = if i == selected {
-                (style.selected_label, style.selected_border)
+                let label = if super::look::Look::current(ui.ctx()) == super::look::Look::Rich {
+                    egui::Color32::from_gray(225)
+                } else {
+                    style.selected_label
+                };
+                (label, style.selected_border)
             } else {
                 (style.other, style.other_border)
             };
@@ -203,7 +208,7 @@ pub(crate) fn tab_strip_styled(
             super::look::label_underline(
                 painter,
                 label,
-                baseline_y - 2.0,
+                baseline_y,
                 ui.visuals().selection.bg_fill,
             );
             gap = egui::Rangef::new(rect.left(), rect.right());
@@ -315,7 +320,7 @@ mod tests {
             .shapes
             .iter()
             .filter_map(|s| match &s.shape {
-                egui::Shape::Rect(r) if r.fill == accent && r.rect.height() == 2.0 => Some(r.rect),
+                egui::Shape::Rect(r) if r.fill == accent && r.rect.height() == 1.0 => Some(r.rect),
                 _ => None,
             })
             .collect();

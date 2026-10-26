@@ -258,25 +258,16 @@ pub(crate) fn preset_bar(
     ui.memory_mut(|m| m.data.insert_temp(key, last_id));
 
     ui.horizontal(|ui| {
-        // Plain light-grey labels, not the plugin's accent (which
-        // `theme::plugin_visuals` puts on every widget's text): the bar
-        // is the host's, the same on every synth.
-        let neutral = egui::Visuals::dark().widgets;
-        let widgets = &mut ui.visuals_mut().widgets;
-        widgets.inactive.fg_stroke.color = neutral.inactive.fg_stroke.color;
-        widgets.hovered.fg_stroke.color = neutral.hovered.fg_stroke.color;
-        widgets.active.fg_stroke.color = neutral.active.fg_stroke.color;
         let spacing = ui.spacing().item_spacing.x;
         ui.spacing_mut().item_spacing.x = BAR_GAP;
-        if ui
-            .add(cell_button("Init", BAR_CELL))
+        if cell_button(ui, "Init", BAR_CELL)
             .on_hover_text("Reset every parameter to its default")
             .clicked()
         {
             reset_to_init(ui, target, last_id);
         }
 
-        let load_resp = ui.add(cell_button("Load", BAR_CELL));
+        let load_resp = cell_button(ui, "Load", BAR_CELL);
         if load_resp.clicked() {
             // Opens with nothing selected: selecting loads, so a stale
             // selection would make re-clicking that same preset (after
@@ -290,7 +281,7 @@ pub(crate) fn preset_bar(
         draw_load_popup(ui, &load_resp, target, load_open_id, last_id);
         step_buttons(ui, target, load_open_id, last_id);
 
-        let save_resp = ui.add(cell_button("Save", BAR_CELL));
+        let save_resp = cell_button(ui, "Save", BAR_CELL);
         // egui's own platform-abstracted primary modifier: Cmd+S on Mac,
         // Ctrl+S on Windows/Linux, no hand-rolled per-OS branching.
         // Scoped to this viewport automatically -- `ui.input_mut` here
@@ -348,8 +339,19 @@ pub(crate) const BAR_CELL: f32 = 56.0 * 1.1;
 pub(crate) const BAR_GAP: f32 = 6.0;
 
 /// A bar button exactly `width` wide.
-fn cell_button(label: &str, width: f32) -> egui::Button<'_> {
-    egui::Button::new(label).min_size(egui::vec2(width, 0.0))
+fn cell_button(ui: &mut egui::Ui, label: &str, width: f32) -> egui::Response {
+    super::widgets::button_pill(ui, label, false, width)
+}
+
+/// [`cell_button`] that takes no input and does not light up while `enabled` is false.
+fn cell_button_enabled(
+    ui: &mut egui::Ui,
+    enabled: bool,
+    label: &str,
+    width: f32,
+) -> egui::Response {
+    ui.add_enabled_ui(enabled, |ui| cell_button(ui, label, width))
+        .inner
 }
 
 /// The folder the arrows step through: the loaded preset's, else the
@@ -414,15 +416,13 @@ fn step_buttons(
     let arrow = (BAR_CELL - BAR_GAP) / 2.0;
     let padding = ui.spacing().button_padding.x;
     ui.spacing_mut().button_padding.x = 0.0;
-    if ui
-        .add_enabled(enabled, cell_button(PREVIOUS_GLYPH, arrow))
+    if cell_button_enabled(ui, enabled, PREVIOUS_GLYPH, arrow)
         .on_hover_text("Load the previous preset")
         .clicked()
     {
         step = Some(false);
     }
-    if ui
-        .add_enabled(enabled, cell_button(NEXT_GLYPH, arrow))
+    if cell_button_enabled(ui, enabled, NEXT_GLYPH, arrow)
         .on_hover_text("Load the next preset")
         .clicked()
     {

@@ -1197,14 +1197,8 @@ pub(crate) fn draw_pad(
     // The panes' label colour ("volume", "pan"), not white.
     let label_color = ui.visuals().text_color();
     let painter = ui.painter();
-    use super::widgets::look;
-    look::soft_shadow(painter, rect, 4.0);
-    look::fill_rect(painter, rect, 4.0, fill);
-    look::bevel(painter, rect, 4.0);
+    super::widgets::look::fill_rect(painter, rect, 4.0, fill);
     painter.rect_stroke(rect, 4.0, border);
-    if is_selected && border == SELECTED_OUTLINE {
-        look::selected_pad_marks(painter, rect, 4.0, ui.visuals().selection.bg_fill);
-    }
     painter.text(
         rect.center(),
         egui::Align2::CENTER_CENTER,

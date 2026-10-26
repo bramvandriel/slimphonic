@@ -81,6 +81,49 @@ pub(crate) fn vgradient_rect(
     top: egui::Color32,
     bottom: egui::Color32,
 ) {
+    let points = gradient_mesh(painter, rect, radius, top, bottom);
+    painter.add(egui::Shape::closed_line(
+        points,
+        egui::Stroke::new(1.0_f32, top.lerp_to_gamma(bottom, 0.5)),
+    ));
+}
+
+/// A translucent light-to-dark overlay on a widget egui painted itself (a combo box, a menu
+/// button), so it matches the gradient pills.
+pub(crate) fn sheen(painter: &egui::Painter, rect: egui::Rect, radius: f32) {
+    if rich(painter) {
+        gradient_mesh(
+            painter,
+            rect,
+            radius,
+            egui::Color32::from_white_alpha(26),
+            egui::Color32::from_black_alpha(46),
+        );
+    }
+}
+
+/// A soft drop shadow under a knob's face: stacked translucent circles, offset down.
+pub(crate) fn knob_shadow(painter: &egui::Painter, center: egui::Pos2, radius: f32, diameter: f32) {
+    if !rich(painter) || diameter < KNOB_GLOW_MIN_DIAMETER {
+        return;
+    }
+    for (grow, alpha) in [(2.5_f32, 22_u8), (1.6, 30), (0.8, 42)] {
+        painter.circle_filled(
+            center + egui::vec2(0.0, 1.5),
+            radius + grow,
+            egui::Color32::from_black_alpha(alpha),
+        );
+    }
+}
+
+/// Paints the gradient mesh and returns the outline's points.
+fn gradient_mesh(
+    painter: &egui::Painter,
+    rect: egui::Rect,
+    radius: f32,
+    top: egui::Color32,
+    bottom: egui::Color32,
+) -> Vec<egui::Pos2> {
     let points = rounded_points(rect, radius);
     let mut mesh = egui::epaint::Mesh::default();
     for p in &points {
@@ -91,10 +134,7 @@ pub(crate) fn vgradient_rect(
         mesh.add_triangle(0, i, i + 1);
     }
     painter.add(egui::Shape::Mesh(mesh));
-    painter.add(egui::Shape::closed_line(
-        points,
-        egui::Stroke::new(1.0_f32, top.lerp_to_gamma(bottom, 0.5)),
-    ));
+    points
 }
 
 /// `rect_filled(rect, radius, fill)`, as a gentle gradient around `fill` when rich.
@@ -114,58 +154,6 @@ pub(crate) fn fill_rect(
         );
     } else {
         painter.rect_filled(rect, radius, fill);
-    }
-}
-
-/// A soft drop shadow under `rect`, painted before the widget.
-pub(crate) fn soft_shadow(painter: &egui::Painter, rect: egui::Rect, radius: f32) {
-    if !rich(painter) {
-        return;
-    }
-    let shadow = egui::epaint::Shadow {
-        offset: egui::vec2(0.0, 2.0),
-        blur: 6.0,
-        spread: 0.0,
-        color: egui::Color32::from_black_alpha(150),
-    };
-    painter.add(shadow.as_shape(rect, radius));
-}
-
-/// A light line along the top inside edge and a dark one along the bottom, over a fill.
-pub(crate) fn bevel(painter: &egui::Painter, rect: egui::Rect, radius: f32) {
-    if !rich(painter) {
-        return;
-    }
-    let inset = radius.max(2.0);
-    let x = (rect.left() + inset)..=(rect.right() - inset);
-    painter.hline(
-        x.clone(),
-        rect.top() + 1.5,
-        egui::Stroke::new(1.0_f32, egui::Color32::from_white_alpha(45)),
-    );
-    painter.hline(
-        x,
-        rect.bottom() - 1.5,
-        egui::Stroke::new(1.0_f32, egui::Color32::from_black_alpha(90)),
-    );
-}
-
-/// Stacked translucent outlines around `rect`, widest and faintest first.
-pub(crate) fn glow_rect(
-    painter: &egui::Painter,
-    rect: egui::Rect,
-    radius: f32,
-    color: egui::Color32,
-) {
-    if !rich(painter) {
-        return;
-    }
-    for (width, alpha) in [(8.0_f32, 0.08_f32), (5.0, 0.16), (3.0, 0.3)] {
-        painter.rect_stroke(
-            rect,
-            radius,
-            egui::Stroke::new(width, color.gamma_multiply(alpha)),
-        );
     }
 }
 
@@ -194,42 +182,19 @@ pub(crate) fn arc_glow(
     }
 }
 
-/// A selected pad's glow plus a small dot in each corner.
-pub(crate) fn selected_pad_marks(
-    painter: &egui::Painter,
-    rect: egui::Rect,
-    radius: f32,
-    accent: egui::Color32,
-) {
-    if !rich(painter) {
-        return;
-    }
-    glow_rect(painter, rect, radius, accent);
-    painter.rect_stroke(rect, radius, egui::Stroke::new(1.5_f32, accent));
-    let inset = 5.0;
-    for corner in [
-        rect.left_top() + egui::vec2(inset, inset),
-        rect.right_top() + egui::vec2(-inset, inset),
-        rect.left_bottom() + egui::vec2(inset, -inset),
-        rect.right_bottom() + egui::vec2(-inset, -inset),
-    ] {
-        painter.circle_filled(corner, 1.5, accent);
-    }
-}
-
-/// A 2 px bar exactly `label`'s width, centred under it, its bottom at `bottom`.
+/// A 1 px bar exactly `label`'s width, centred on the line at `y`.
 pub(crate) fn label_underline(
     painter: &egui::Painter,
     label: egui::Rect,
-    bottom: f32,
+    y: f32,
     color: egui::Color32,
 ) {
     if !rich(painter) {
         return;
     }
     let bar = egui::Rect::from_min_max(
-        egui::pos2(label.left(), bottom - 2.0),
-        egui::pos2(label.right(), bottom),
+        egui::pos2(label.left(), y - 0.5),
+        egui::pos2(label.right(), y + 0.5),
     );
     painter.rect_filled(bar, 0.0, color);
 }
@@ -257,11 +222,9 @@ mod tests {
         let fill = egui::Color32::from_rgb(40, 50, 60);
         let drawn = shapes(Look::Flat, |p| {
             fill_rect(p, rect(), 4.0, fill);
-            soft_shadow(p, rect(), 4.0);
-            bevel(p, rect(), 4.0);
-            glow_rect(p, rect(), 4.0, fill);
+            knob_shadow(p, rect().center(), 10.0, 30.0);
+            sheen(p, rect(), 4.0);
             arc_glow(p, 40.0, &[rect().min, rect().max], fill);
-            selected_pad_marks(p, rect(), 4.0, fill);
             label_underline(p, rect(), 70.0, fill);
         });
         assert_eq!(drawn.len(), 1, "{drawn:?}");
@@ -292,19 +255,11 @@ mod tests {
     }
 
     #[test]
-    fn selected_pad_draws_its_glow_and_four_dots() {
-        let accent = egui::Color32::from_rgb(255, 120, 20);
-        let drawn = shapes(Look::Rich, |p| selected_pad_marks(p, rect(), 4.0, accent));
-        let dots = drawn
-            .iter()
-            .filter(|s| matches!(s, egui::Shape::Circle(_)))
-            .count();
-        let glow = drawn
-            .iter()
-            .filter(|s| matches!(s, egui::Shape::Rect(_)))
-            .count();
-        assert_eq!(dots, 4);
-        assert!(glow >= 2, "stacked glow layers: {glow}");
+    fn knob_shadow_is_stacked_circles_and_skipped_on_small_knobs() {
+        let big = shapes(Look::Rich, |p| knob_shadow(p, rect().center(), 12.0, 30.0));
+        let small = shapes(Look::Rich, |p| knob_shadow(p, rect().center(), 8.0, 18.0));
+        assert_eq!(big.len(), 3);
+        assert!(small.is_empty());
     }
 
     #[test]
