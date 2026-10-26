@@ -70,6 +70,8 @@ struct MixHarness {
     /// over from block to block, and building it (weighting filters,
     /// oversamplers) stays out of every block.
     scratch: Mutex<CallbackScratch>,
+    /// Output channels of every `render_frames` block.
+    channels: usize,
 }
 
 impl std::ops::Deref for MixHarness {
@@ -81,12 +83,18 @@ impl std::ops::Deref for MixHarness {
 
 impl MixHarness {
     fn new(tracks: Vec<Arc<TrackHandle>>) -> Self {
+        Self::with_channels(tracks, 2)
+    }
+
+    /// A harness whose `render_frames` blocks have `channels` output channels.
+    fn with_channels(tracks: Vec<Arc<TrackHandle>>, channels: usize) -> Self {
         // 1x: a plain clip, so tests can assert exact sample values.
         let shared = EngineShared::new(1);
         shared.publish_tracks(tracks);
         Self {
             shared,
-            scratch: Mutex::new(CallbackScratch::new(2, 48_000)),
+            scratch: Mutex::new(CallbackScratch::new(channels, 48_000)),
+            channels,
         }
     }
 
@@ -95,12 +103,19 @@ impl MixHarness {
         self.render_frames(256)
     }
 
-    /// Renders one `frames`-frame stereo block and returns it.
+    /// Renders one `frames`-frame block (stereo unless built
+    /// `with_channels`) and returns it.
     fn render_frames(&self, frames: usize) -> Vec<f32> {
-        let mut output = vec![0.0f32; frames * 2];
+        let mut output = vec![0.0f32; frames * self.channels];
         let mut scratch = self.scratch.lock_ignore_poison();
         crate::lock::as_audio_thread(|| {
-            mix_callback(&mut output, 2, 48000, &self.shared, &mut scratch)
+            mix_callback(
+                &mut output,
+                self.channels,
+                48000,
+                &self.shared,
+                &mut scratch,
+            )
         });
         output
     }
@@ -2841,14 +2856,9 @@ fn bench_mix_callback() {
     );
 }
 
-/// Offline CPU benchmark of `mix_callback`'s own work, run by hand like
-/// `bench_mix_callback`: 32 tracks with a trivial instrument (so the
-/// mixer, not a plugin, dominates), 24 routed through 8 buses with a
-/// fan-out to master, 8 of them volume-automated, playing a looping
-/// song. Prints µs per 256-frame block, the median of several batches.
-#[test]
-#[ignore = "benchmark: run by hand with --release -- --ignored --nocapture --test-threads=1"]
-fn bench_mix_callback_overhead() {
+/// `bench_mix_callback_overhead`'s song: 32 trivial tracks, 24 of them via 8
+/// buses, 8 volume-automated, looping.
+fn overhead_harness() -> MixHarness {
     let buses: Vec<Arc<TrackHandle>> = (100..108)
         .map(|id| {
             let bus = TrackHandle::new(id);
@@ -2877,6 +2887,18 @@ fn bench_mix_callback_overhead() {
         .publish((0..8).map(|id| volume_automation(id, 50.0)).collect());
     harness.song_end_beats.set(8.0f32);
     harness.playing.store(true, Ordering::Relaxed);
+    harness
+}
+
+/// Offline CPU benchmark of `mix_callback`'s own work, run by hand like
+/// `bench_mix_callback`: 32 tracks with a trivial instrument (so the
+/// mixer, not a plugin, dominates), 24 routed through 8 buses with a
+/// fan-out to master, 8 of them volume-automated, playing a looping
+/// song. Prints µs per 256-frame block, the median of several batches.
+#[test]
+#[ignore = "benchmark: run by hand with --release -- --ignored --nocapture --test-threads=1"]
+fn bench_mix_callback_overhead() {
+    let harness = overhead_harness();
     let mut scratch = BlockScratch::new(256);
     for _ in 0..500 {
         harness.render_into(&mut scratch);
@@ -2896,6 +2918,343 @@ fn bench_mix_callback_overhead() {
         "[bench] mix_callback overhead, 32 trivial tracks via 8 buses: {:.2} µs per 256-frame \
          block (median of 7 x {BATCH})",
         per_block[3]
+    );
+}
+
+/// The p99 of a parked worker's wake-up at a 256-frame cadence, ns, from
+/// `thread_pool::tests::bench_worker_wake_latency` (release, balanced power
+/// profile, ordinary non-real-time threads, 2026-10-26).
+const BENCH_WAKE_P99_NS: u64 = 349_801;
+
+/// A bundled plugin's first entry, as `bench_song_tracks` loads them.
+fn bundled_plugin(dir: &str, file: &str) -> crate::clap_host::ClapPluginInfo {
+    let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("plugins")
+        .join(dir)
+        .join(file);
+    crate::clap_host::plugins_in_file(&path)
+        .unwrap_or_default()
+        .into_iter()
+        .next()
+        .unwrap_or_else(|| panic!("{file} loads"))
+}
+
+/// A bundled effect in a slot, optionally keyed by `sidechain_source`.
+fn bundled_effect_slot(
+    dir: &str,
+    file: &str,
+    name: &str,
+    sidechain_source: Option<u64>,
+) -> Arc<crate::effects::EffectSlot> {
+    let info = bundled_plugin(dir, file);
+    let (effect, controls) =
+        crate::clap_host::instantiate(&info, 48_000, 256).expect("the effect loads");
+    let source = crate::plugin_source::PluginSource::Clap {
+        path: info.path.clone(),
+        plugin_id: info.plugin_id.clone(),
+    };
+    let slot = crate::effects::EffectSlot::new(name.into(), source, controls, effect, None);
+    slot.set_sidechain_source(sidechain_source);
+    slot
+}
+
+/// Deterministic noise in -0.5..0.5 from `rng`.
+fn bench_noise(rng: &mut graph_fixture::Rng, len: usize) -> Vec<f32> {
+    (0..len)
+        .map(|_| (rng.next() & 0xFFFF) as f32 / 65_536.0 - 0.5)
+        .collect()
+}
+
+/// `bench_realistic_song`: 16 tracks, ids 1-16. Sources: 6 Triadic synths
+/// (1-6), 4 Samplers (7-10), 3 Drum Kits (11-13). Buses: 14 Reverb, fed by
+/// Triadic 1-4; 15 Compressor, keyed by Drum Kit 1 (id 11) and fed by
+/// Triadic 5-6 and the Samplers; 16 parametric EQ, fed by the Drum Kits.
+/// Every bus goes to Master; sources go only to their bus.
+fn bench_realistic_tracks() -> Vec<Arc<TrackHandle>> {
+    use crate::clap_host::{self, ClapInstrument};
+    let mut rng = graph_fixture::Rng::new(2026);
+    let synth = bundled_plugin("slimphonic_triadic_synth", "triadic_synth.clap");
+    let sampler = bundled_plugin("slimphonic_sampler", "sampler.clap");
+    let kit = bundled_plugin("slimphonic_drumkit", "drumkit.clap");
+    let smoke: Vec<PlacedMidiNote> = crate::app_smoke::smoke_clip(1)
+        .notes
+        .iter()
+        .map(|n| PlacedMidiNote {
+            note: n.note,
+            start_beat: n.start_beat,
+            length_beats: n.length_beats,
+            velocity: n.velocity,
+            release_velocity: 64,
+            expressions: Default::default(),
+        })
+        .collect();
+    // The smoke clip, shifted by up to an octave down per track.
+    let melody = |rng: &mut graph_fixture::Rng| -> Vec<PlacedMidiNote> {
+        let shift = rng.below(13) as u8;
+        smoke
+            .iter()
+            .map(|n| PlacedMidiNote {
+                note: n.note.saturating_sub(shift),
+                ..*n
+            })
+            .collect()
+    };
+    // Kick on 1 and 3, snare on 2 and 4, a hat on most sixteenths.
+    let drums = |rng: &mut graph_fixture::Rng| -> Vec<PlacedMidiNote> {
+        let mut notes = Vec::new();
+        for step in 0..32u32 {
+            let mut hit = |note: u8, velocity: u8| {
+                notes.push(PlacedMidiNote {
+                    note,
+                    start_beat: step as f32 * 0.25,
+                    length_beats: 0.1,
+                    velocity,
+                    release_velocity: 64,
+                    expressions: Default::default(),
+                });
+            };
+            if step % 8 == 0 {
+                hit(36, 110);
+            } else if step % 8 == 4 {
+                hit(37, 100);
+            }
+            if rng.chance(7, 8) {
+                hit(38, 70 + rng.below(40) as u8);
+            }
+        }
+        notes
+    };
+    let dir = std::env::temp_dir().join(format!("slim_bench_realistic_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut tracks: Vec<Arc<TrackHandle>> = Vec::new();
+    for id in 1..=13u64 {
+        let track = TrackHandle::new(id);
+        track.set_output_gain(80.0);
+        track.set_routes_to_master(false);
+        let notes = match id {
+            1..=6 => {
+                let (instrument, _) =
+                    clap_host::instantiate_instrument(&synth, 48_000, 256).expect("synth loads");
+                track.set_instrument(Some(instrument));
+                melody(&mut rng)
+            }
+            7..=10 => {
+                let (mut instrument, controls) =
+                    clap_host::instantiate_instrument(&sampler, 48_000, 256)
+                        .expect("sampler loads");
+                controls
+                    .iter()
+                    .find(|c| c.has_name("Envelope"))
+                    .expect("an Envelope switch")
+                    .value
+                    .set(1.0);
+                let frames = 48_000 * 10;
+                let buffer = AudioBuffer {
+                    samples: bench_noise(&mut rng, frames * 2),
+                    frames,
+                };
+                let loaded = instrument
+                    .as_any_mut()
+                    .downcast_mut::<ClapInstrument>()
+                    .and_then(|s| s.main_thread_mut())
+                    .map(|main| main.load_sample(&buffer));
+                assert_eq!(loaded, Some(true), "the sample loads");
+                track.set_instrument(Some(instrument));
+                melody(&mut rng)
+            }
+            _ => {
+                let (mut instrument, _) =
+                    clap_host::instantiate_instrument(&kit, 48_000, 256).expect("kit loads");
+                let main = instrument
+                    .as_any_mut()
+                    .downcast_mut::<ClapInstrument>()
+                    .and_then(|k| k.main_thread_mut())
+                    .expect("the kit's main-thread half");
+                // Kick, snare, hat: a decaying 70 Hz tone and two noise bursts.
+                let burst = bench_noise(&mut rng, 24_000);
+                let pads: [Vec<f32>; 3] = [
+                    (0..24_000)
+                        .map(|i| {
+                            let t = i as f32 / 48_000.0;
+                            (std::f32::consts::TAU * 70.0 * t).sin() * (-t / 0.15).exp()
+                        })
+                        .collect(),
+                    burst
+                        .iter()
+                        .enumerate()
+                        .map(|(i, s)| s * (-(i as f32) / 6_000.0).exp())
+                        .collect(),
+                    burst[..4_800]
+                        .iter()
+                        .enumerate()
+                        .map(|(i, s)| s * 0.5 * (-(i as f32) / 900.0).exp())
+                        .collect(),
+                ];
+                for (pad, mono) in pads.iter().enumerate() {
+                    let wav = dir.join(format!("kit{id}_pad{pad}.wav"));
+                    let stereo: Vec<f32> = mono.iter().flat_map(|&s| [s, s]).collect();
+                    wav_writer::write_wav_f32(&wav, 2, 48_000, &stereo).unwrap();
+                    assert!(
+                        main.load_drum_pad(pad as u32, &wav.to_string_lossy()),
+                        "pad {pad} loads"
+                    );
+                }
+                track.set_instrument(Some(instrument));
+                drums(&mut rng)
+            }
+        };
+        track.set_midi_notes(notes);
+        tracks.push(track);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    let reverb = TrackHandle::new(14);
+    reverb.effects.edit(|chain| {
+        chain.push(bundled_effect_slot(
+            "slimphonic_reverb",
+            "reverb.clap",
+            "Reverb",
+            None,
+        ))
+    });
+    let compressor = TrackHandle::new(15);
+    compressor.effects.edit(|chain| {
+        chain.push(bundled_effect_slot(
+            "slimphonic_compressor",
+            "compressor.clap",
+            "Compressor",
+            Some(11),
+        ))
+    });
+    let eq = TrackHandle::new(16);
+    eq.effects.edit(|chain| {
+        chain.push(bundled_effect_slot(
+            "slimphonic_parametric_eq",
+            "parametric_eq.clap",
+            "EQ",
+            None,
+        ))
+    });
+    for (track, bus) in tracks.iter().zip((0..13).map(|i| match i {
+        0..=3 => &reverb,
+        4..=9 => &compressor,
+        _ => &eq,
+    })) {
+        track.set_route_targets(vec![(bus.clone(), 100.0)]);
+    }
+    for bus in [&reverb, &compressor, &eq] {
+        bus.set_routes_to_master(true);
+        bus.set_output_gain(80.0);
+    }
+    tracks.extend([reverb, compressor, eq]);
+    tracks
+}
+
+/// `bench_realistic_song`'s harness, playing a looping 8 beats.
+fn bench_realistic_song() -> MixHarness {
+    let harness = MixHarness::new(bench_realistic_tracks());
+    harness.song_end_beats.set(8.0f32);
+    harness.playing.store(true, Ordering::Relaxed);
+    harness
+}
+
+fn median_ns(values: &mut [u64]) -> u64 {
+    values.sort_unstable();
+    values[values.len() / 2]
+}
+
+/// Measures `harness`' 256-frame blocks phase by phase and prints what a
+/// parallel track graph could win, by list scheduling over the medians.
+fn report_phases(name: &str, harness: &MixHarness) {
+    use graph_model::*;
+    const FRAMES: usize = 256;
+    const BLOCKS: usize = 1500;
+    let n = harness.tracks.with_published(|graph| graph.tracks.len());
+    harness.scratch.lock_ignore_poison().phases = Some(PhaseTimes {
+        tracks: vec![0; n],
+        ..Default::default()
+    });
+    for _ in 0..200 {
+        harness.render_frames(FRAMES);
+    }
+    let mut serial_parts: [Vec<u64>; 5] = Default::default();
+    let mut per_track: Vec<Vec<u64>> = vec![Vec::new(); n];
+    for _ in 0..BLOCKS {
+        harness.render_frames(FRAMES);
+        let scratch = harness.scratch.lock_ignore_poison();
+        let times = scratch.phases.as_ref().expect("timing is on");
+        for (part, v) in serial_parts.iter_mut().zip([
+            times.begin_block,
+            times.plan_routing,
+            times.track_automation,
+            times.clip_automation,
+            times.render_master,
+        ]) {
+            part.push(v);
+        }
+        for (samples, &v) in per_track.iter_mut().zip(&times.tracks) {
+            samples.push(v);
+        }
+    }
+    let serial: Vec<u64> = serial_parts.iter_mut().map(|v| median_ns(v)).collect();
+    let costs: Vec<u64> = per_track.iter_mut().map(|v| median_ns(v)).collect();
+    let (edges, ready_at_start) = {
+        let scratch = harness.scratch.lock_ignore_poison();
+        let routing = &scratch.routing;
+        let edges = forward_edges(&routing.order, &routing.combined_edges[..n]);
+        let mut has_pred = vec![false; n];
+        edges.iter().flatten().for_each(|&t| has_pred[t] = true);
+        (edges, has_pred.iter().filter(|p| !**p).count())
+    };
+    let serial_ns: u64 = serial.iter().sum();
+    let tracks_ns: u64 = costs.iter().sum();
+    let total_ns = serial_ns + tracks_ns;
+    let wake = BENCH_WAKE_P99_NS;
+    println!(
+        "[bench] phases, {name}: {n} tracks, {FRAMES} frames (median of {BLOCKS} blocks), \
+         wake p99 {wake} ns"
+    );
+    println!(
+        "[bench]   serial parts ns: begin_block {}, plan_routing {}, track automation {}, \
+         clip automation {}, render_master {} = {serial_ns}",
+        serial[0], serial[1], serial[2], serial[3], serial[4]
+    );
+    println!("[bench]   track ns, in track order: {costs:?} = {tracks_ns}");
+    println!(
+        "[bench]   serial total {total_ns} ns; critical path {} ns (serial parts + longest \
+         chain of tracks); {ready_at_start} tracks ready at block start",
+        serial_ns + critical_path_ns(&costs, &edges)
+    );
+    for workers in [2usize, 4, 6] {
+        let modelled = modelled_makespan(&costs, serial_ns, &edges, workers, wake);
+        println!(
+            "[bench]   {workers} workers: modelled {modelled} ns, speedup {:.2}x",
+            total_ns as f64 / modelled as f64
+        );
+    }
+    let budget_ns = (FRAMES as u64 * 1_000_000_000) / 48_000;
+    println!(
+        "[bench]   decision 16 picks k = {} of 6 (budget {budget_ns} ns, tracks {tracks_ns} ns)",
+        workers_picked(tracks_ns, budget_ns, wake, ready_at_start, 6)
+    );
+}
+
+/// Where the time of a 256-frame block goes, phase by phase and track by
+/// track, and what a parallel track graph could win (a list-scheduling
+/// model, `graph_model`), on three songs: `bench_song_tracks`' eight
+/// synths, `bench_mix_callback_overhead`'s 32+8 trivial tracks and
+/// `bench_realistic_song`'s 16 tracks with three buses:
+/// `cargo test --release bench_mix_callback_phases -- --ignored --nocapture --test-threads=1`.
+#[test]
+#[ignore = "benchmark: run by hand with --release -- --ignored --nocapture --test-threads=1"]
+fn bench_mix_callback_phases() {
+    let synths = MixHarness::new(bench_song_tracks(TrackHandle::new));
+    synths.song_end_beats.set(8.0f32);
+    synths.playing.store(true, Ordering::Relaxed);
+    report_phases("8 Triadic synths + 1 Reverb", &synths);
+    report_phases("32 trivial tracks via 8 buses", &overhead_harness());
+    report_phases(
+        "realistic song (16 tracks, 3 buses)",
+        &bench_realistic_song(),
     );
 }
 
@@ -3281,6 +3640,8 @@ fn a_reroute_and_a_track_removal_reach_the_audio_thread_together() {
 }
 
 mod engine_backend_tests;
+mod graph_fixture;
+mod graph_model;
 mod loop_range_tests;
 mod midi_capture_tests;
 mod note_alignment_tests;

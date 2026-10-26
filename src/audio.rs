@@ -1280,6 +1280,45 @@ struct CallbackScratch {
     /// The output frame (`FrameClock`) of the next `mix_callback` block:
     /// set per backend block, advanced per rendered block.
     next_out_frame: u64,
+    /// Test builds only: where `mix_callback` records its per-phase timings
+    /// when a benchmark sets it. `None` by default.
+    #[cfg(test)]
+    phases: Option<PhaseTimes>,
+}
+
+/// Wall-clock ns of each phase of the last `mix_callback`, for the
+/// benchmark that models a parallel track graph.
+#[cfg(test)]
+#[derive(Default, Clone)]
+struct PhaseTimes {
+    begin_block: u64,
+    plan_routing: u64,
+    track_automation: u64,
+    clip_automation: u64,
+    /// Indexed by track; pre-sized by the benchmark, so no allocation here.
+    tracks: Vec<u64>,
+    render_master: u64,
+}
+
+/// Adds the time from its creation to its drop to one track's slot.
+#[cfg(test)]
+struct TrackTimer<'a> {
+    times: Option<&'a mut PhaseTimes>,
+    index: usize,
+    start: std::time::Instant,
+}
+
+#[cfg(test)]
+impl Drop for TrackTimer<'_> {
+    fn drop(&mut self) {
+        if let Some(slot) = self
+            .times
+            .as_mut()
+            .and_then(|times| times.tracks.get_mut(self.index))
+        {
+            *slot = self.start.elapsed().as_nanos() as u64;
+        }
+    }
 }
 
 impl CallbackScratch {
@@ -1303,6 +1342,26 @@ impl CallbackScratch {
             metronome: Metronome::new(),
             clock_out: Default::default(),
             next_out_frame: 0,
+            #[cfg(test)]
+            phases: None,
+        }
+    }
+
+    /// Test builds: the start of a timed phase, `None` unless timing is on.
+    #[cfg(test)]
+    fn phase_start(&self) -> Option<std::time::Instant> {
+        self.phases.as_ref().map(|_| std::time::Instant::now())
+    }
+
+    /// Test builds: stores the time since `start` through `slot`.
+    #[cfg(test)]
+    fn phase_end(
+        &mut self,
+        start: Option<std::time::Instant>,
+        slot: fn(&mut PhaseTimes) -> &mut u64,
+    ) {
+        if let (Some(start), Some(times)) = (start, self.phases.as_mut()) {
+            *slot(times) = start.elapsed().as_nanos() as u64;
         }
     }
 }
@@ -1586,6 +1645,8 @@ fn mix_callback(
     }
 
     let frame_count = output.len() / out_channels;
+    #[cfg(test)]
+    let timer = scratch.phase_start();
     let clock = begin_block(
         shared,
         &mut scratch.routing,
@@ -1593,6 +1654,8 @@ fn mix_callback(
         frame_count,
         scratch.next_out_frame,
     );
+    #[cfg(test)]
+    scratch.phase_end(timer, |p| &mut p.begin_block);
     shared.transport_stamps.publish_block(
         scratch.next_out_frame,
         frame_count as u64,
@@ -1636,11 +1699,17 @@ fn mix_callback(
         }
         // Planned first: automation on a slot is read at the song position
         // its audio carries, which needs the latencies.
+        #[cfg(test)]
+        let timer = scratch.phase_start();
         let master_path_latency =
             plan_routing(tracks, &graph.routes, &mut scratch.routing, output, &clock);
+        #[cfg(test)]
+        scratch.phase_end(timer, |p| &mut p.plan_routing);
         shared
             .master_path_latency
             .store(master_path_latency, Ordering::Relaxed);
+        #[cfg(test)]
+        let timer = scratch.phase_start();
         apply_track_automation(
             shared,
             tracks,
@@ -1648,7 +1717,13 @@ fn mix_callback(
             &clock,
             master_path_latency,
         );
+        #[cfg(test)]
+        scratch.phase_end(timer, |p| &mut p.track_automation);
+        #[cfg(test)]
+        let timer = scratch.phase_start();
         send_clip_automation(shared, tracks, &mut scratch.routing, &clock);
+        #[cfg(test)]
+        scratch.phase_end(timer, |p| &mut p.clip_automation);
         render_tracks(
             shared,
             tracks,
@@ -1665,6 +1740,8 @@ fn mix_callback(
         Some(g) => &g.tracks,
         None => &[],
     };
+    #[cfg(test)]
+    let timer = scratch.phase_start();
     render_master(
         shared,
         tracks,
@@ -1674,6 +1751,8 @@ fn mix_callback(
         sample_rate,
         &clock,
     );
+    #[cfg(test)]
+    scratch.phase_end(timer, |p| &mut p.render_master);
 
     if clock.is_playing {
         // Without a wrap the playhead may land exactly on the loop end;
@@ -2544,6 +2623,8 @@ fn render_tracks(
         // input mixing step below.
         input: input_scratch,
         routing: routing_scratch,
+        #[cfg(test)]
+            phases: phase_times,
         ..
     } = scratch;
     let RoutingScratch {
@@ -2598,6 +2679,12 @@ fn render_tracks(
     };
 
     for &i in order.iter() {
+        #[cfg(test)]
+        let _timer = TrackTimer {
+            times: phase_times.as_mut(),
+            index: i,
+            start: std::time::Instant::now(),
+        };
         let track = &tracks[i];
         // A pending Stop/shutdown reset, acknowledged even by a muted
         // track or one without an instrument, so `reset_all_and_wait`

@@ -89,6 +89,12 @@ impl RenderMode {
         self.enter(1.0e9);
     }
 
+    /// Tests: a through-master stem pass for `track_id`.
+    #[cfg(test)]
+    pub(super) fn set_through_master_for_test(&self, track_id: u64) {
+        self.through_master.store(track_id, Ordering::Relaxed);
+    }
+
     /// Tests: empties every tap, as the sink does after a callback.
     #[cfg(test)]
     pub(super) fn clear_taps_for_test(&self) {

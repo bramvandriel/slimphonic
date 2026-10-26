@@ -521,4 +521,130 @@ mod tests {
             }
         }
     }
+    /// How long a sleeping worker takes to notice a wake-up, for a parked,
+    /// a spinning and a `Condvar`-waiting thread, at the cadence of a
+    /// 64-, 256- and 512-frame block at 48 kHz. These are ordinary test
+    /// threads, not real-time ones: a granted `SCHED_FIFO` priority makes
+    /// the real numbers better, never worse. The power profile is read from
+    /// sysfs (the tree names `Command` in one file only).
+    #[test]
+    #[ignore = "benchmark: run by hand with --release -- --ignored --nocapture"]
+    fn bench_worker_wake_latency() {
+        use std::sync::{Condvar, Mutex};
+        use std::time::{Duration, Instant};
+        const ROUNDS: usize = 2000;
+        #[derive(Clone, Copy)]
+        enum Mode {
+            Park,
+            Spin,
+            Condvar,
+        }
+        struct Chan {
+            /// Stamp in ns since `epoch`, plus one; 0 = nothing pending.
+            stamp: AtomicU64,
+            /// Latency of the last wake, ns; written by the waiter.
+            seen: AtomicU64,
+            done: AtomicBool,
+            lock: Mutex<()>,
+            cv: Condvar,
+        }
+        let profile = std::fs::read_to_string("/sys/firmware/acpi/platform_profile")
+            .unwrap_or_else(|_| "unknown".into());
+        println!(
+            "[bench] wake latency, ns; power profile: {}",
+            profile.trim()
+        );
+        for mode in [Mode::Park, Mode::Spin, Mode::Condvar] {
+            for frames in [64u64, 256, 512] {
+                let epoch = Instant::now();
+                let chan = Arc::new(Chan {
+                    stamp: AtomicU64::new(0),
+                    seen: AtomicU64::new(u64::MAX),
+                    done: AtomicBool::new(false),
+                    lock: Mutex::new(()),
+                    cv: Condvar::new(),
+                });
+                let waiter = {
+                    let chan = Arc::clone(&chan);
+                    std::thread::spawn(move || loop {
+                        let stamp = match mode {
+                            Mode::Park => loop {
+                                let s = chan.stamp.load(Ordering::Acquire);
+                                if s != 0 || chan.done.load(Ordering::Acquire) {
+                                    break s;
+                                }
+                                std::thread::park();
+                            },
+                            Mode::Spin => loop {
+                                let s = chan.stamp.load(Ordering::Acquire);
+                                if s != 0 || chan.done.load(Ordering::Acquire) {
+                                    break s;
+                                }
+                                std::hint::spin_loop();
+                            },
+                            Mode::Condvar => {
+                                let mut guard = chan.lock.lock().unwrap();
+                                loop {
+                                    let s = chan.stamp.load(Ordering::Acquire);
+                                    if s != 0 || chan.done.load(Ordering::Acquire) {
+                                        break s;
+                                    }
+                                    guard = chan.cv.wait(guard).unwrap();
+                                }
+                            }
+                        };
+                        if stamp == 0 {
+                            return;
+                        }
+                        let now = epoch.elapsed().as_nanos() as u64;
+                        chan.seen
+                            .store(now.saturating_sub(stamp - 1), Ordering::Release);
+                        chan.stamp.store(0, Ordering::Release);
+                    })
+                };
+                let period = Duration::from_nanos(frames * 1_000_000_000 / 48_000);
+                let mut lat = Vec::with_capacity(ROUNDS);
+                for _ in 0..ROUNDS {
+                    std::thread::sleep(period);
+                    chan.seen.store(u64::MAX, Ordering::Relaxed);
+                    let stamp = epoch.elapsed().as_nanos() as u64 + 1;
+                    match mode {
+                        Mode::Park => {
+                            chan.stamp.store(stamp, Ordering::Release);
+                            waiter.thread().unpark();
+                        }
+                        Mode::Spin => chan.stamp.store(stamp, Ordering::Release),
+                        Mode::Condvar => {
+                            let _guard = chan.lock.lock().unwrap();
+                            chan.stamp.store(stamp, Ordering::Release);
+                            chan.cv.notify_one();
+                        }
+                    }
+                    while chan.seen.load(Ordering::Acquire) == u64::MAX {
+                        std::hint::spin_loop();
+                    }
+                    lat.push(chan.seen.load(Ordering::Acquire));
+                }
+                {
+                    let _guard = chan.lock.lock().unwrap();
+                    chan.done.store(true, Ordering::Release);
+                    chan.cv.notify_one();
+                }
+                waiter.thread().unpark();
+                waiter.join().unwrap();
+                lat.sort_unstable();
+                let name = match mode {
+                    Mode::Park => "park   ",
+                    Mode::Spin => "spin   ",
+                    Mode::Condvar => "condvar",
+                };
+                println!(
+                    "[bench] {name} {frames:>3} frames: median {:>7} p99 {:>7} worst {:>8}",
+                    lat[lat.len() / 2],
+                    lat[lat.len() * 99 / 100],
+                    lat[lat.len() - 1]
+                );
+            }
+        }
+    }
 }
