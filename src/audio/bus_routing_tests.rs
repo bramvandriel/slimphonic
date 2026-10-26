@@ -3258,6 +3258,150 @@ fn bench_mix_callback_phases() {
     );
 }
 
+/// One installed third-party CLAP instrument on track `id`, with `preset`
+/// loaded through `clap.preset-load` (a file location) and the result
+/// printed, playing `notes`. `None`, with the reason printed, when the
+/// plugin or the preset file is missing or the preset is refused.
+fn heavy_synth_track(
+    id: u64,
+    plugin: &std::path::Path,
+    preset: &std::path::Path,
+    notes: Vec<PlacedMidiNote>,
+) -> Option<Arc<TrackHandle>> {
+    use crate::clap_host::{self, ClapInstrument};
+    let name = plugin.file_stem()?.to_string_lossy().into_owned();
+    if !preset.exists() {
+        println!("[bench]   {name}: no preset at {}", preset.display());
+        return None;
+    }
+    let info = clap_host::plugins_in_file(plugin)
+        .ok()?
+        .into_iter()
+        .next()?;
+    let (mut instrument, _) = clap_host::instantiate_instrument(&info, 48_000, 256).ok()?;
+    let main = instrument
+        .as_any_mut()
+        .downcast_mut::<ClapInstrument>()?
+        .main_thread_mut()?;
+    let before = main.save_state();
+    let accepted = main.load_preset(&preset.to_string_lossy());
+    let mut result = None;
+    for _ in 0..400 {
+        main.run_requested_main_thread_callback();
+        if let Some(r) = main.take_preset_result() {
+            result = Some(r);
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    // Vital offers no `clap.preset-load`, but its state is the preset's
+    // JSON with a trailing NUL, so the file loads as state.
+    let as_state = !accepted
+        && preset.extension().is_some_and(|e| e == "vital")
+        && std::fs::read(preset)
+            .map(|mut bytes| {
+                bytes.push(0);
+                main.load_state(&bytes)
+            })
+            .unwrap_or(false);
+    // Some plugins apply a preset on their next `process` (Surge XT), so
+    // the state is compared after a few rendered blocks, below.
+    println!(
+        "[bench]   track {id}: {name}, preset {:?}: preset-load accepted {accepted}, \
+         result {result:?}, loaded as state {as_state}",
+        preset.file_name().unwrap_or_default()
+    );
+    if !(accepted || as_state) || matches!(result, Some(Err(_))) {
+        return None;
+    }
+    let mut scratch = vec![0.0f32; 512];
+    let transport = crate::instrument::TransportInfo::default();
+    for _ in 0..8 {
+        scratch.fill(0.0);
+        crate::lock::as_audio_thread(|| {
+            instrument.render(&mut scratch, 2, 48_000, 1.0, 1.0, &transport)
+        });
+    }
+    let main = instrument
+        .as_any_mut()
+        .downcast_mut::<ClapInstrument>()?
+        .main_thread_mut()?;
+    println!(
+        "[bench]   track {id}: state differs from the init state: {}",
+        main.save_state() != before
+    );
+    let track = TrackHandle::new(id);
+    track.set_output_gain(50.0);
+    track.set_instrument(Some(instrument));
+    track.set_midi_notes(notes);
+    Some(track)
+}
+
+/// The smoke clip as a three-note chord stack (root, +4, +7), shifted down
+/// by `shift` semitones: pad-like polyphony.
+fn chord_stack(shift: u8) -> Vec<PlacedMidiNote> {
+    crate::app_smoke::smoke_clip(1)
+        .notes
+        .iter()
+        .flat_map(|n| {
+            [0u8, 4, 7].map(|up| PlacedMidiNote {
+                note: (n.note + up).saturating_sub(shift),
+                start_beat: n.start_beat,
+                length_beats: n.length_beats,
+                velocity: n.velocity,
+                release_velocity: 64,
+                expressions: Default::default(),
+            })
+        })
+        .collect()
+}
+
+/// Bram's heavier scenario: 2 Vital, 2 Surge XT and 2 Six Sines, each on a
+/// non-init preset, playing three-note chords straight to Master, phase by
+/// phase and with the parallel model (`report_phases`). Needs the three
+/// plugins installed (`~/.clap/Vital.clap`, `/usr/lib/clap/Surge XT.clap`,
+/// `~/.clap/Six Sines.clap`), Vital's "In The Mix" presets, Surge's factory
+/// patches and two Six Sines factory patches in `~/.cache/slimphonic-bench/`;
+/// a missing one is skipped and named:
+/// `cargo test --release bench_heavy_synths -- --ignored --nocapture --test-threads=1`.
+#[test]
+#[ignore = "benchmark: run by hand with --release -- --ignored --nocapture --test-threads=1"]
+fn bench_heavy_synths() {
+    let home = std::path::PathBuf::from(std::env::var("HOME").unwrap_or_default());
+    let vital = home.join(".clap/Vital.clap");
+    let surge = std::path::PathBuf::from("/usr/lib/clap/Surge XT.clap");
+    let sines = home.join(".clap/Six Sines.clap");
+    let vital_presets = home.join(".local/share/vital/In The Mix/Presets");
+    let surge_patches = std::path::PathBuf::from("/usr/share/surge-xt/patches_factory");
+    let cache = home.join(".cache/slimphonic-bench");
+    let wanted = [
+        (1, &vital, vital_presets.join("Analog Pad.vital")),
+        (2, &vital, vital_presets.join("Strings Section.vital")),
+        (3, &surge, surge_patches.join("Pads/Bell Pad.fxp")),
+        (4, &surge, surge_patches.join("Keys/Church.fxp")),
+        (5, &sines, cache.join("SixSines-Beauty Grit.sxsnp")),
+        (6, &sines, cache.join("SixSines-Afterschool Special.sxsnp")),
+    ];
+    println!("[bench] heavy synths: loading");
+    let tracks: Vec<Arc<TrackHandle>> = wanted
+        .iter()
+        .filter_map(|(id, plugin, preset)| {
+            heavy_synth_track(*id, plugin, preset, chord_stack(*id as u8 * 2))
+        })
+        .collect();
+    if tracks.is_empty() {
+        println!("[bench] heavy synths: none loaded, skipping");
+        return;
+    }
+    let harness = MixHarness::new(tracks);
+    harness.song_end_beats.set(8.0f32);
+    harness.playing.store(true, Ordering::Relaxed);
+    report_phases(
+        "2 Vital + 2 Surge XT + 2 Six Sines, non-init presets",
+        &harness,
+    );
+}
+
 /// `SortedNotes::in_segment` never drops a note the full scan would
 /// act on: over random, unsorted, overlapping notes (long, zero-length,
 /// negative-start) and random segments and tempos, every note that
