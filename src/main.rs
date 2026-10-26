@@ -75,6 +75,7 @@ mod param_mirror;
 mod param_undo;
 mod parameters;
 mod piano_roll;
+mod platform;
 mod plugin_callback_guard;
 mod plugin_category;
 mod plugin_files;

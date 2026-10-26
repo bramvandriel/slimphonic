@@ -90,12 +90,13 @@ comment and its public items. "Area" is the document to read before changing it.
 | `plugin_run_loop.rs` | The run loop a hosted plugin hooks timers and fds into, shared by CLAP and VST3. | `docs/plugin-hosting.md` |
 | `plugin_sleep.rs` | When a hosted plugin may sleep: the audio half stops calling `process` while the plugin needs nothing; `HeldNotes`, shared with `note_input.rs`. | `docs/plugin-hosting.md` |
 | `plugin_source.rs` | `PluginSource` and `SavedPluginState`: a loaded plugin's identity and saved state, whatever its format. | `docs/plugin-hosting.md` |
+| `platform/` | The one place OS calls live: `platform/rt` holds Linux real-time scheduling (rtkit, `SCHED_FIFO`, `RLIMIT_RTTIME`, the PipeWire loop raise) with a stub for other systems; a test keeps them out of the audio and pool code. | `src/audio/CLAUDE.md` |
 | `presets.rs` | Preset persistence: one JSON file per preset, name-keyed params, shared by every bundled instrument. | `docs/plugin-hosting.md` |
 | `midi_take.rs` | A MIDI take: what one track's recorder collects between its first note-on and Stop, and the pure rules around it. | `docs/session-model.md` |
 | `project.rs` | The on-disk project format: `project.json`, `samples/`, `midi/`; per-note expressions as `NoteExpressionData`. | `docs/session-model.md` |
 | `published.rs` | `Published<T>`: GUI-built values handed to the audio thread through a mailbox, with no shared lock. | `src/audio/CLAUDE.md` |
 | `routing_graph.rs` | The routing graph's one cycle check and the reroute a deleted Bus leaves behind. | `docs/session-model.md` |
-| `rt_priority.rs` | Real-time scheduling for audio threads and the per-thread denormal (FTZ/DAZ) mode. | `src/audio/CLAUDE.md` |
+| `rt_priority.rs` | Real-time status bookkeeping (`RtRole`, `RtOutcome`, `RtStatus`) for audio threads and the per-thread denormal (FTZ/DAZ) mode; the OS calls are in `platform/rt`. | `src/audio/CLAUDE.md` |
 | `sample_preview.rs` | Off-thread decoding for the Samples tab's preview, so arrow keys never wait on decode. | `docs/session-model.md` |
 | `selection.rs` | The generic `IdSelection<Id>`: ids in click order, an anchor, and the four click rules shared with `track_selection::ClickMods`; used by the clip selection. | `docs/session-model.md` |
 | `settings.rs` | App-level settings persisted across restarts, independent of any project. | `docs/session-model.md` |

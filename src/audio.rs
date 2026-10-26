@@ -323,7 +323,7 @@ impl EngineShared {
 impl AudioEngine {
     /// The engine on the default backend (`audio_backend::default_backend`).
     pub fn new() -> Result<Self, String> {
-        crate::rt_priority::init_process_limits();
+        crate::platform::rt::init_process_limits();
         Self::with_backend(crate::audio_backend::default_backend())
     }
 

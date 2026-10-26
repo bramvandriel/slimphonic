@@ -41,7 +41,7 @@ Recording and input capture: `src/audio_input/CLAUDE.md`.
 | `oversampling.rs` | `ChannelOversampler`: 2/4/8x oversampled hard clip for the master bus, halfband FIR stages. |
 | `plugin_readouts.rs` | `PluginReadouts`, `EnvelopeReading`, `ATTENTION_*` flags: lock-free per-plugin readouts and attention bits for the GUI. |
 | `published.rs` | `Published<T>`: GUI-built value handed to the audio thread through a mailbox, with publish-if-changed. |
-| `rt_priority.rs` | Real-time thread priority (`RtRole`, `RtStatus`) and the FTZ/DAZ denormal mode for threads that render audio. |
+| `rt_priority.rs` | Real-time status bookkeeping (`RtRole`, `RtStatus`) and the FTZ/DAZ denormal mode for threads that render audio; the OS scheduling calls are in `src/platform/rt`. |
 | `transport_fields.rs` | `MusicalFields`: bar/beat/meter fields a plugin wants from the transport, shared by CLAP and VST3. |
 
 ## Real-time rules
@@ -138,7 +138,7 @@ Rules that actually hold in this codebase, not just aspirations:
 - **Audio I/O:** behind one `audio_backend::AudioBackend` trait (one
   callback per block, a `DuplexBlock` with the inputs and the output to
   fill; platform `#[cfg]`s only in its backend files and
-  `rt_priority.rs`). Today's backend, `audio_backend::cpal_pulse`:
+  `src/platform/`). Today's backend, `audio_backend::cpal_pulse`:
   `cpal` output, ALSA on Linux (via whatever ALSA itself routes to —
   PipeWire's ALSA compatibility layer on a modern desktop; see
   `cpal_pulse::pick_target_sample_rate`'s own doc comment for a real
@@ -315,4 +315,5 @@ and the offline render, above).
 - `metering.rs` (peak/LUFS/dB(A) measurement + VU-meter ballistics)
 - `rt_priority.rs` (real-time scheduling for every thread that renders audio —
   the callback thread, the `clap.thread-pool` workers, the input capture
-  thread — plus the FTZ/DAZ denormal mode they all set)
+  thread — plus the FTZ/DAZ denormal mode they all set; the OS calls
+  themselves live in `src/platform/rt`)

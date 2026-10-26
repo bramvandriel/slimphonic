@@ -15,9 +15,8 @@ use super::{
     StreamRequest,
 };
 use crate::audio_input::AudioInputBackend;
-use crate::rt_priority::{
-    current_thread_id, enable_flush_denormals, raise_audio_thread_priority_async,
-};
+use crate::platform::rt::{current_thread_id, raise_audio_thread_priority_async};
+use crate::rt_priority::enable_flush_denormals;
 
 mod pulse_input;
 pub use pulse_input::PulseInputBackend;

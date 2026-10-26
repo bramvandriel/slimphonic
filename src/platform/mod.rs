@@ -1,0 +1,59 @@
+//! The one place operating-system calls live. Real-time scheduling is
+//! behind `rt`: Linux today, a stub elsewhere, so the audio and pool code
+//! name no OS API.
+
+pub(crate) mod rt;
+
+#[cfg(test)]
+mod tests {
+    use std::path::{Path, PathBuf};
+
+    fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                rust_files(&path, out);
+            } else if path.extension().is_some_and(|e| e == "rs") {
+                out.push(path);
+            }
+        }
+    }
+
+    /// The audio and pool code reaches the OS only through `platform` (test modules excepted).
+    #[test]
+    fn only_platform_names_os_scheduling_calls() {
+        // Built in pieces so this file does not contain the literals itself.
+        let needles = [
+            format!("{}::", "libc"),
+            "zb".to_string() + "us",
+            format!("{}_", "RLIMIT"),
+            format!("/{}/", "proc"),
+            format!("/{}/", "sys"),
+        ];
+        let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut files = vec![
+            src.join("thread_pool.rs"),
+            src.join("audio.rs"),
+            src.join("rt_priority.rs"),
+            src.join("clap_host/host_ext.rs"),
+        ];
+        rust_files(&src.join("audio"), &mut files);
+        assert!(files.len() > 5, "found the audio directory");
+        for file in files {
+            let text = std::fs::read_to_string(&file).unwrap();
+            // Test modules (a bench reading the power profile) may name the OS.
+            let production = text.split("#[cfg(test)]").next().unwrap();
+            for (n, line) in production.lines().enumerate() {
+                let code = line.split("//").next().unwrap();
+                for needle in &needles {
+                    assert!(
+                        !code.contains(needle.as_str()),
+                        "{}:{} names `{needle}`; OS calls belong in src/platform",
+                        file.display(),
+                        n + 1
+                    );
+                }
+            }
+        }
+    }
+}
