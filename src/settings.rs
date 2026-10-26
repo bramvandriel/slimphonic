@@ -137,6 +137,16 @@ impl Threads {
 }
 
 pub(crate) fn load_threads() -> Threads {
+    // A test that did not redirect the settings dir must not pick up the
+    // user's real choice: every `SlimphonicApp` a test builds would render
+    // on the global pool.
+    #[cfg(test)]
+    if TEST_SETTINGS_DIR_OVERRIDE
+        .get()
+        .is_none_or(|dir| dir.lock().unwrap_or_else(|e| e.into_inner()).is_none())
+    {
+        return Threads::default();
+    }
     read_settings_or_default()
         .threads
         .as_deref()
