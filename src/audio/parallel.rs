@@ -193,8 +193,9 @@ impl GraphScratch {
         order: &[usize],
     ) -> Result<(), crate::thread_pool::Panicked> {
         let frames = ctx.clock.frame_count * ctx.out_channels;
-        for slot in &self.slots[..=k] {
-            let mut scratch = slot.lock_ignore_poison();
+        // `&mut self`: no task is running, so no lock is taken here.
+        for slot in &mut self.slots[..=k] {
+            let scratch = slot.get_mut().unwrap_or_else(|p| p.into_inner());
             if scratch.track.len() != frames {
                 scratch.track.resize(frames, 0.0);
             }
