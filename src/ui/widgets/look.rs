@@ -31,7 +31,7 @@ impl Look {
     }
 }
 
-fn rich(painter: &egui::Painter) -> bool {
+pub(crate) fn rich(painter: &egui::Painter) -> bool {
     Look::current(painter.ctx()) == Look::Rich
 }
 
