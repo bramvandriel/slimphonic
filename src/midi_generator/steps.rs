@@ -121,18 +121,25 @@ pub(crate) fn clear(row: &mut StepRow) {
     row.neutralize_off();
 }
 
-/// Bitwig's mix: 1/2 off, 3/8 normal, 1/8 accent; steps past `length` are left. A step that
-/// stays lit keeps its pitch and pan.
+/// How likely `randomize` lights a step, by where it falls in its group of four (a beat of
+/// sixteenths): the beat itself, the eighth between beats, the two sixteenths. About four
+/// hits in sixteen steps, most of them on the beat; an even half (Bitwig's) was too busy.
+const RANDOM_HIT_CHANCE: [f32; 4] = [0.5, 0.125, 0.25, 0.125];
+
+/// Share of the lit steps `randomize` makes an accent.
+const RANDOM_ACCENT_SHARE: f32 = 0.25;
+
+/// A sparse random pattern, weighted to the beat (`RANDOM_HIT_CHANCE`); steps past `length`
+/// are left. A step that stays lit keeps its pitch and pan.
 pub(crate) fn randomize(row: &mut StepRow, length: usize, rng: &mut XorShift64Star) {
     let used = row.used(length);
-    for s in &mut row.velocity[..used] {
-        let x = rng.next_f32();
-        *s = if x < 0.5 {
-            0
-        } else if x < 0.875 {
-            NORMAL_LEVEL
-        } else {
-            ACCENT_LEVEL
+    for (i, s) in row.velocity[..used].iter_mut().enumerate() {
+        let lit = rng.next_f32() < RANDOM_HIT_CHANCE[i % 4];
+        let accent = rng.next_f32() < RANDOM_ACCENT_SHARE;
+        *s = match (lit, accent) {
+            (false, _) => 0,
+            (true, false) => NORMAL_LEVEL,
+            (true, true) => ACCENT_LEVEL,
         };
     }
     row.neutralize_off();
@@ -269,27 +276,37 @@ mod tests {
     }
 
     #[test]
-    fn randomize_keeps_bitwigs_ratios() {
+    fn randomize_lights_about_four_in_sixteen_mostly_on_the_beat() {
+        const ROWS: u32 = 2_000;
         let mut rng = XorShift64Star::new(99);
-        let mut count = [0u32; 3];
-        for _ in 0..625 {
+        let mut level = [0u32; 3];
+        let mut lit_at = [0u32; 4];
+        for _ in 0..ROWS {
             let mut s = [OFF; 16];
             randomize(&mut StepRow::plain(&mut s), 16, &mut rng);
-            for st in s {
+            for (i, st) in s.into_iter().enumerate() {
                 let bucket = match st {
                     OFF => 0,
                     NORMAL => 1,
                     ACCENT => 2,
                     other => panic!("a velocity outside the three: {other}"),
                 };
-                count[bucket] += 1;
+                level[bucket] += 1;
+                if st > 0 {
+                    lit_at[i % 4] += 1;
+                }
             }
         }
-        let total = 10_000.0;
-        let frac = |i: usize| count[i] as f32 / total;
-        assert!((frac(0) - 0.5).abs() < 0.03, "{count:?}");
-        assert!((frac(1) - 0.375).abs() < 0.03, "{count:?}");
-        assert!((frac(2) - 0.125).abs() < 0.03, "{count:?}");
+        let hits_per_row = (level[1] + level[2]) as f32 / ROWS as f32;
+        assert!((hits_per_row - 4.0).abs() < 0.2, "{level:?}");
+        let accents = level[2] as f32 / (level[1] + level[2]) as f32;
+        assert!((accents - 0.25).abs() < 0.03, "{level:?}");
+        // Four positions of each kind per row: the beat lit half the time, the eighth a
+        // quarter, each sixteenth an eighth.
+        let share = |i: usize| lit_at[i] as f32 / (4 * ROWS) as f32;
+        for (i, want) in RANDOM_HIT_CHANCE.into_iter().enumerate() {
+            assert!((share(i) - want).abs() < 0.03, "position {i}: {lit_at:?}");
+        }
     }
 
     #[test]
