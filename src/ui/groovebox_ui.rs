@@ -1073,9 +1073,6 @@ fn apply_row_tool(
         StepTool::Nudge(dir) => ed.change_row(i, GestureEdge::Instant, |r| {
             steps::nudge(&mut r.lanes(), length, dir)
         }),
-        StepTool::Invert => ed.change_row(i, GestureEdge::Instant, |r| {
-            steps::invert(&mut r.lanes(), length)
-        }),
         StepTool::Randomize => {
             let counter = egui::Id::new(("groovebox_randomize_count", salt));
             let count: u64 = ctx.data(|d| d.get_temp(counter)).unwrap_or(0);
@@ -1191,6 +1188,21 @@ fn release_due_auditions(ctx: &egui::Context, track: &crate::audio::TrackHandle,
 }
 
 // ------------------------------------------------------------------ measuring
+
+/// The fewest rows the window is sized for: room for the row menu and the dropdowns to
+/// open below a one-row pattern.
+const MIN_WINDOW_ROWS: u8 = 6;
+
+/// The window's content size: the panel's, never shorter than `MIN_WINDOW_ROWS` rows.
+pub(crate) fn window_content_size(groovebox: &Groovebox, meter: TimeSignature) -> egui::Vec2 {
+    let size = measure_panel_size(groovebox, meter);
+    if groovebox.rows >= MIN_WINDOW_ROWS {
+        return size;
+    }
+    let mut tall = groovebox.clone();
+    tall.rows = MIN_WINDOW_ROWS;
+    egui::vec2(size.x, measure_panel_size(&tall, meter).y)
+}
 
 /// The panel's size for `groovebox`'s rows and Length in `meter`, laid out headless on the
 /// Drum Kit's probe controls (`StyleGuideAndTips.md` section 5), plus the safety margin;

@@ -491,9 +491,6 @@ fn apply_row_action(ctx: &egui::Context, ed: &mut Editor, i: usize, action: Step
         StepTool::Nudge(dir) => ed.change_row(i, GestureEdge::Instant, |r| {
             steps::nudge(&mut r.lanes(), length, dir)
         }),
-        StepTool::Invert => ed.change_row(i, GestureEdge::Instant, |r| {
-            steps::invert(&mut r.lanes(), length)
-        }),
         StepTool::Randomize => {
             let mut rng = next_rng(ctx, ed.clip_id);
             ed.change_row(i, GestureEdge::Instant, |r| {

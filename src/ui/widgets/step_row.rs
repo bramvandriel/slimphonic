@@ -589,14 +589,13 @@ pub(crate) enum StepTool {
     /// Light every n-th step from the first.
     Fill(u8),
     Nudge(crate::midi_generator::steps::Nudge),
-    Invert,
     Randomize,
     Copy,
     Paste,
     Clear,
 }
 
-/// The tool menu's entries: the Fills, then the nudges, invert and randomize, then the
+/// The tool menu's entries: the Fills on one line, then the nudges and randomize, then the
 /// clipboard. Returns the one picked and closes the menu.
 pub(crate) fn step_tools_menu(ui: &mut egui::Ui, can_paste: bool) -> Option<StepTool> {
     use crate::midi_generator::steps::{Nudge, FILL_SPACINGS};
@@ -607,13 +606,19 @@ pub(crate) fn step_tools_menu(ui: &mut egui::Ui, can_paste: bool) -> Option<Step
             ui.close_menu();
         }
     };
-    for every in FILL_SPACINGS {
-        entry(ui, &format!("Fill {every}"), StepTool::Fill(every), true);
-    }
+    // "Fill" over its spacings on one line, so the menu stays short enough for a small
+    // window.
+    ui.label("Fill");
+    ui.horizontal(|ui| {
+        for every in FILL_SPACINGS {
+            entry(ui, &every.to_string(), StepTool::Fill(every), true);
+        }
+    })
+    .response
+    .on_hover_text("Light every n-th step from the first; the rest go off");
     ui.separator();
     entry(ui, "Nudge left", StepTool::Nudge(Nudge::Left), true);
     entry(ui, "Nudge right", StepTool::Nudge(Nudge::Right), true);
-    entry(ui, "Invert", StepTool::Invert, true);
     entry(ui, "Randomize", StepTool::Randomize, true);
     ui.separator();
     entry(ui, "Copy steps", StepTool::Copy, true);

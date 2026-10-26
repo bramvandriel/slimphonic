@@ -392,6 +392,45 @@ fn the_mode_dropdown_sets_the_pads_mode() {
 }
 
 #[test]
+fn the_window_is_never_shorter_than_six_rows() {
+    let mut g = Groovebox::new(TimeSignature::COMMON);
+    let one = window_content_size(&g, TimeSignature::COMMON);
+    g.rows = 6;
+    let six = window_content_size(&g, TimeSignature::COMMON);
+    g.rows = 8;
+    let eight = window_content_size(&g, TimeSignature::COMMON);
+    assert_eq!(one, six, "one row opens as tall as six");
+    assert!(eight.y > six.y, "more rows grow it: {six:?} {eight:?}");
+}
+
+#[test]
+fn the_row_menu_puts_the_fills_on_one_line_and_has_no_invert() {
+    let ctx = crate::fonts::context();
+    let mut texts = Vec::new();
+    let mut fill_rows = Vec::new();
+    let output = ctx.run(Default::default(), |ctx| {
+        egui::CentralPanel::default().show(ctx, |ui| {
+            let _ = step_tools_menu(ui, true);
+        });
+    });
+    for shape in &output.shapes {
+        if let egui::Shape::Text(t) = &shape.shape {
+            texts.push(t.galley.text().to_string());
+            if ["2", "3", "4", "6"].contains(&t.galley.text()) {
+                fill_rows.push(t.pos.y.round() as i32);
+            }
+        }
+    }
+    assert!(texts.iter().any(|t| t == "Fill"), "{texts:?}");
+    assert!(!texts.iter().any(|t| t == "Invert"), "{texts:?}");
+    assert_eq!(fill_rows.len(), 4, "{texts:?}");
+    assert!(
+        fill_rows.iter().all(|&y| y == fill_rows[0]),
+        "2 / 3 / 4 / 6 on one line: {fill_rows:?}"
+    );
+}
+
+#[test]
 fn every_mode_dropdown_is_one_width_whatever_it_shows() {
     let mut w = Window::new();
     let id = w.app.tracks[w.idx].id;

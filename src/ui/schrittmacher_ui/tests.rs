@@ -740,9 +740,6 @@ fn the_row_menu_functions_edit_one_row() {
     apply_row_action(&ctx, &mut ed, 3, StepTool::Paste);
     assert_eq!(ed.working.rows[3].steps, ed.working.rows[7].steps);
 
-    apply_row_action(&ctx, &mut ed, 3, StepTool::Invert);
-    assert_eq!(ed.working.rows[3].steps[0], OFF);
-    assert_eq!(ed.working.rows[3].steps[1], NORMAL);
     apply_row_action(&ctx, &mut ed, 3, StepTool::Clear);
     assert_eq!(ed.working.rows[3].steps, [OFF; 16]);
     assert_eq!(

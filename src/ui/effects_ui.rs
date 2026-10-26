@@ -2143,7 +2143,7 @@ fn draw_instrument_panel(
             *drumkit_drag_resolved = out.drag_resolved;
             // Rows and Length change the panel's size: fit the window to it, sent only
             // on a change (every viewport command asks for a repaint).
-            let wanted = super::groovebox_ui::measure_panel_size(pattern, meter);
+            let wanted = super::groovebox_ui::window_content_size(pattern, meter);
             let sent_id = egui::Id::new(("groovebox_window_size", Arc::as_ptr(handle) as usize));
             if ui.memory(|m| m.data.get_temp::<egui::Vec2>(sent_id)) != Some(wanted) {
                 ui.memory_mut(|m| m.data.insert_temp(sent_id, wanted));
@@ -4808,7 +4808,7 @@ fn draw_instrument_window(
             }
             Some(BundledInstrumentKind::Groovebox) => match &track.groovebox {
                 Some(pattern) => {
-                    wrapper_window_size(super::groovebox_ui::measure_panel_size(pattern, meter))
+                    wrapper_window_size(super::groovebox_ui::window_content_size(pattern, meter))
                         .into()
                 }
                 None => generic_default,
