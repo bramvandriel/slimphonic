@@ -1951,6 +1951,7 @@ fn knob_at_rect(
                     center + egui::vec2(a.cos(), a.sin()) * arc_radius
                 })
                 .collect();
+            super::look::arc_glow(painter, rect.width(), &arc_points, accent);
             painter.add(egui::Shape::line(
                 arc_points,
                 egui::Stroke::new(ARC_WIDTH, accent),

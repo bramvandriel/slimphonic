@@ -199,6 +199,13 @@ pub(crate) fn tab_strip_styled(
         painter.add(egui::Shape::line(outline, stroke));
         painter.galley(rect.center() - galley.size() / 2.0, galley.clone(), *color);
         if open {
+            let label = egui::Rect::from_center_size(rect.center(), galley.size());
+            super::look::label_underline(
+                painter,
+                label,
+                baseline_y - 2.0,
+                ui.visuals().selection.bg_fill,
+            );
             gap = egui::Rangef::new(rect.left(), rect.right());
         }
     }
@@ -281,6 +288,42 @@ mod tests {
             assert_eq!(a, b, "borders differ: {pair:?}");
             assert_eq!(a, a.round(), "border not on a pixel: {a}");
         }
+    }
+
+    #[test]
+    fn tab_underline_is_as_wide_as_its_label() {
+        let ctx = crate::fonts::context();
+        super::super::look::Look::set(&ctx, super::super::look::Look::Rich);
+        let mut label_width = 0.0;
+        let out = ctx.run(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                label_width = ui
+                    .painter()
+                    .layout_no_wrap(
+                        "Tab B".into(),
+                        egui::FontId::proportional(crate::UI_FONT_SIZE),
+                        egui::Color32::WHITE,
+                    )
+                    .size()
+                    .x;
+                ui.horizontal(|ui| tab_strip(ui, &["Tab A", "Tab B"], 1, 26.0, None));
+            });
+        });
+        super::super::look::Look::set(&ctx, super::super::look::Look::Flat);
+        let accent = egui::Visuals::dark().selection.bg_fill;
+        let bars: Vec<egui::Rect> = out
+            .shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                egui::Shape::Rect(r) if r.fill == accent && r.rect.height() == 2.0 => Some(r.rect),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(bars.len(), 1, "{bars:?}");
+        assert!(
+            (bars[0].width() - label_width).abs() < 0.01,
+            "{bars:?} {label_width}"
+        );
     }
 
     #[test]

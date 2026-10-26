@@ -14,6 +14,8 @@ struct Window {
     playing: bool,
     /// The app's own sample drag this frame: its file, where it is, whether it was let go.
     app_drag: Option<(std::path::PathBuf, egui::Pos2, bool)>,
+    /// The last frame's shape count and tessellated vertex count.
+    painted: (usize, usize),
 }
 
 impl Window {
@@ -29,6 +31,7 @@ impl Window {
             idx,
             playing: false,
             app_drag: None,
+            painted: (0, 0),
         };
         window.plain(Vec::new());
         window
@@ -52,7 +55,7 @@ impl Window {
         let playing = self.playing;
         let app_drag = self.app_drag.clone();
         let mut out = GrooveboxOutput::default();
-        let _ = self.ctx.run(input, |ctx| {
+        let full = self.ctx.run(input, |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
                 let panel = GrooveboxCtx {
                     meter: TimeSignature::COMMON,
@@ -69,6 +72,23 @@ impl Window {
                 out = draw_panel(ui, &handle, &engine, &pattern, panel);
             });
         });
+        fn count(shape: &egui::Shape) -> usize {
+            match shape {
+                egui::Shape::Vec(v) => v.iter().map(count).sum(),
+                _ => 1,
+            }
+        }
+        let shapes = full.shapes.iter().map(|s| count(&s.shape)).sum();
+        let vertices = self
+            .ctx
+            .tessellate(full.shapes, 1.0)
+            .iter()
+            .map(|p| match &p.primitive {
+                egui::epaint::Primitive::Mesh(m) => m.vertices.len(),
+                _ => 0,
+            })
+            .sum();
+        self.painted = (shapes, vertices);
         let id = self.app.tracks[self.idx].id;
         self.app.apply_groovebox_output(id, out);
     }
@@ -591,4 +611,20 @@ fn init_resets_rows_and_steps_and_undo_restores_them() {
     assert_eq!(w.groovebox(), before, "undo brings back the rows and steps");
     assert!(named(&w), "undo brings the sample back");
     std::fs::remove_file(&wav).ok();
+}
+
+/// The cost of the rich look on the Groovebox panel: shapes and tessellated vertices per
+/// frame, flat against rich (run with `--nocapture` for the numbers).
+#[test]
+fn the_rich_look_costs_a_bounded_number_of_extra_shapes() {
+    use crate::ui::widgets::look::Look;
+    let mut w = Window::new();
+    Look::set(&w.ctx, Look::Flat);
+    w.plain(Vec::new());
+    let flat = w.painted;
+    Look::set(&w.ctx, Look::Rich);
+    w.plain(Vec::new());
+    let rich = w.painted;
+    println!("groovebox shapes/vertices: flat {flat:?}, rich {rich:?}");
+    assert!(rich.0 < flat.0 * 2, "{flat:?} -> {rich:?}");
 }

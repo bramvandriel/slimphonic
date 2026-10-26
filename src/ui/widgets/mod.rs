@@ -28,6 +28,7 @@ mod buttons;
 mod control_widgets;
 mod dynamics;
 mod knob;
+pub(crate) mod look;
 mod mini_curve;
 mod note_selector;
 mod panes;

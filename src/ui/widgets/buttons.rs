@@ -189,7 +189,8 @@ pub(crate) fn daw_toggle_button_painted(
     };
     if ui.is_rect_visible(rect) {
         let painter = ui.painter().with_clip_rect(rect);
-        painter.rect(rect, visuals.rounding, fill, visuals.bg_stroke);
+        super::look::fill_rect(&painter, rect, visuals.rounding.nw, fill);
+        painter.rect_stroke(rect, visuals.rounding, visuals.bg_stroke);
         paint(&painter, rect, color);
         #[cfg(test)]
         ui.ctx()

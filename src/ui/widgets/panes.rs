@@ -805,7 +805,7 @@ fn pill_button_lit_font(
         (bg, text_color)
     };
     let painter = ui.painter();
-    painter.rect_filled(rect, 2.0, bg);
+    super::look::fill_rect(painter, rect, 2.0, bg);
     if look == PillLook::Accent {
         // Plugin-panel-only (no `mixer.rs`/`tracks.rs` caller), so the
         // accent is always sitting in `selection.bg_fill` here --
