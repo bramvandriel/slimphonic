@@ -344,6 +344,7 @@ impl ExportChoices {
         self.checked_stems()
             .map(|s| StemTrack {
                 track_id: s.track_id,
+                tap: crate::audio::TapPoint::PostFader,
                 number: s.number,
                 name: s.name.clone(),
             })

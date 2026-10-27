@@ -81,11 +81,20 @@ impl RenderMode {
         *self.taps.lock_ignore_poison() = None;
     }
 
-    /// Tests: render mode on (the stop beat far away) with taps for `ids`.
+    /// Tests: render mode on (the stop beat far away) with post-fader taps
+    /// for `ids`.
     #[cfg(test)]
     pub(super) fn enter_with_taps(&self, ids: &[u64], capacity: usize) {
+        let taps = ids.iter().map(|&id| (id, TapPoint::PostFader));
+        *self.taps.lock_ignore_poison() = Some(Arc::new(StemTaps::new(taps, capacity)));
+        self.enter(1.0e9);
+    }
+
+    /// Tests: render mode on with taps at the given points.
+    #[cfg(test)]
+    pub(super) fn enter_with_tap_points(&self, taps: &[(u64, TapPoint)], capacity: usize) {
         *self.taps.lock_ignore_poison() =
-            Some(Arc::new(StemTaps::new(ids.iter().copied(), capacity)));
+            Some(Arc::new(StemTaps::new(taps.iter().copied(), capacity)));
         self.enter(1.0e9);
     }
 
@@ -108,10 +117,18 @@ impl RenderMode {
     /// Tests: what the tap of `track_id` holds.
     #[cfg(test)]
     pub(super) fn tap_samples(&self, track_id: u64) -> Vec<f32> {
+        self.tap_samples_at(track_id, TapPoint::PostFader)
+    }
+
+    /// Tests: what the `point` tap of `track_id` holds.
+    #[cfg(test)]
+    pub(super) fn tap_samples_at(&self, track_id: u64, point: TapPoint) -> Vec<f32> {
         let taps = self.taps.lock_ignore_poison();
-        let tap = taps
-            .as_ref()
-            .and_then(|t| t.taps.iter().find(|t| t.track_id == track_id));
+        let tap = taps.as_ref().and_then(|t| {
+            t.taps
+                .iter()
+                .find(|t| t.track_id == track_id && t.point == point)
+        });
         tap.map(|t| t.samples.lock_ignore_poison().clone())
             .unwrap_or_default()
     }
@@ -126,19 +143,65 @@ impl RenderMode {
         let Some(taps) = taps.as_ref() else {
             return;
         };
-        if let Some(tap) = taps.taps.iter().find(|t| t.track_id == track_id) {
+        if let Some(tap) = taps
+            .taps
+            .iter()
+            .find(|t| t.track_id == track_id && t.point == TapPoint::PostFader)
+        {
             if let Ok(mut samples) = tap.samples.try_lock_ignore_poison() {
                 samples.extend_from_slice(block);
             }
         }
     }
+
+    /// Audio thread: appends `block`, a track's signal at `point` (`Dry` or
+    /// `Wet`) in one chunk, to the tap that asks for it, and notes how many
+    /// frames late that signal is against song time (the sink trims that
+    /// off). A track with no such tap is ignored. Never allocates while the
+    /// tap's capacity holds.
+    pub(super) fn record_tap(&self, track_id: u64, point: TapPoint, block: &[f32], lateness: u32) {
+        let Ok(taps) = self.taps.try_lock_ignore_poison() else {
+            return;
+        };
+        let Some(taps) = taps.as_ref() else {
+            return;
+        };
+        if let Some(tap) = taps
+            .taps
+            .iter()
+            .find(|t| t.track_id == track_id && t.point == point)
+        {
+            if let Ok(mut samples) = tap.samples.try_lock_ignore_poison() {
+                samples.extend_from_slice(block);
+                tap.lateness.store(lateness, Ordering::Relaxed);
+            }
+        }
+    }
+}
+
+/// Where in a track's strip a stem is taken.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TapPoint {
+    /// After the fader and the compensation delay, before the track's
+    /// routes: Export's stems.
+    PostFader,
+    /// After the instrument, live input and input stage (gain, pan),
+    /// before the routed-in audio joins.
+    Dry,
+    /// After the routed-in audio and the insert chain, before the
+    /// compensation delay and the fader.
+    Wet,
 }
 
 /// One stem's tap: the samples its track produced in the callback that just
 /// ran, interleaved. The render sink drains it after every callback.
 struct StemTap {
     track_id: u64,
+    point: TapPoint,
     samples: Mutex<Vec<f32>>,
+    /// How late the tapped signal is against song time, as the latest
+    /// recorded block saw it (a `Dry` or `Wet` tap; unused post-fader).
+    lateness: AtomicU32,
 }
 
 /// The stems' taps, preallocated before the render starts (one stereo
@@ -148,23 +211,27 @@ pub(super) struct StemTaps {
 }
 
 impl StemTaps {
-    fn new(track_ids: impl Iterator<Item = u64>, capacity: usize) -> Self {
+    fn new(taps: impl Iterator<Item = (u64, TapPoint)>, capacity: usize) -> Self {
         Self {
-            taps: track_ids
-                .map(|track_id| StemTap {
+            taps: taps
+                .map(|(track_id, point)| StemTap {
                     track_id,
+                    point,
                     samples: Mutex::new(Vec::with_capacity(capacity)),
+                    lateness: AtomicU32::new(0),
                 })
                 .collect(),
         }
     }
 }
 
-/// A track to render as its own file: its post-fader output (after its own
-/// insert chain, before its routes).
+/// A track to render as its own file: by default its post-fader output
+/// (after its own insert chain, before its routes), or the `Dry` / `Wet`
+/// tap of a track render.
 #[derive(Clone, Debug)]
 pub struct StemTrack {
     pub track_id: u64,
+    pub tap: TapPoint,
     /// The track's place in the track list, counted from 1 (the number in
     /// its file name).
     pub number: usize,
@@ -586,8 +653,9 @@ impl RenderSink {
 
     /// The trims, from the latencies the first playing block measured: the
     /// master's output is late by the path into Master, the master chain and
-    /// the master clip's delay, a stem's (taken after its track's
-    /// compensation) by the path alone.
+    /// the master clip's delay, a post-fader stem's (taken after its
+    /// track's compensation) by the path alone, a dry or wet tap's by its
+    /// own lateness.
     fn set_trims(&mut self) {
         let path = self.shared.master_path_latency.load(Ordering::Relaxed);
         let master = path
@@ -598,7 +666,12 @@ impl RenderSink {
         for output in &mut self.outputs {
             output.trim = match output.stem {
                 None => master,
-                Some(_) => path,
+                Some(i) => match self.taps.taps[i].point {
+                    TapPoint::PostFader => path,
+                    TapPoint::Dry | TapPoint::Wet => {
+                        self.taps.taps[i].lateness.load(Ordering::Relaxed)
+                    }
+                },
             } as u64;
         }
         let shown = if self.outputs.iter().any(|o| o.stem.is_none()) {
@@ -850,7 +923,10 @@ impl AudioEngine {
         let tap_capacity = 2 * block_frames.max(crate::effects::MAX_BLOCK_FRAMES as u32) as usize;
         let tapped = matches!(pass, Pass::Main) && !job.stems_through_master;
         let taps = Arc::new(StemTaps::new(
-            job.stems.iter().filter(|_| tapped).map(|s| s.track_id),
+            job.stems
+                .iter()
+                .filter(|_| tapped)
+                .map(|s| (s.track_id, s.tap)),
             tap_capacity,
         ));
         let range_frames = progress.range_frames;

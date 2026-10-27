@@ -30,6 +30,7 @@ pub(crate) mod stereo_delay;
 pub(crate) mod test_signal;
 mod track_graph;
 mod track_handle;
+mod track_render;
 
 pub use dropouts::*;
 use metronome::*;
@@ -39,6 +40,8 @@ pub use schedule::*;
 use track_graph::StagedRoutes;
 pub use track_graph::{GraphRoutes, TrackGraph};
 pub use track_handle::*;
+#[allow(unused_imports)]
+pub use track_render::*;
 
 /// Default/minimum loop length in bars; a song with nothing placed past
 /// here still loops over a sensible span (see `set_song_end_beats`).
@@ -3294,6 +3297,16 @@ fn render_track(i: usize, ctx: &GraphCtx, task: &mut TaskScratch) {
         store_f32(&track.last_input_gain_l_bits, ended);
     }
 
+    // A track render's dry tap: this track's own signal, before the routes.
+    if rendering {
+        shared.render.record_tap(
+            track.id(),
+            render::TapPoint::Dry,
+            track_scratch,
+            track.instrument_latency(),
+        );
+    }
+
     // Pull what upstream tracks routed here, scaled by each edge's gain, in
     // the order they render: a source muted this block wrote nothing, and
     // one placed after this track (a routing cycle) has not rendered yet.
@@ -3365,6 +3378,17 @@ fn render_track(i: usize, ctx: &GraphCtx, task: &mut TaskScratch) {
         },
     );
     DropoutCounters::add(&dropouts.lost_effect_lock, missed);
+
+    // A track render's wet tap: after the chain, before compensation and
+    // the fader, as late as the chain's input plus the chain itself.
+    if rendering {
+        shared.render.record_tap(
+            track.id(),
+            render::TapPoint::Wet,
+            track_scratch,
+            input_late.saturating_add(track.effects.total_latency_samples()),
+        );
+    }
 
     // Publish the post-effects, pre-fader signal for sidechain
     // consumers.

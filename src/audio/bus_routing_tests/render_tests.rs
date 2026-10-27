@@ -614,6 +614,7 @@ fn wav_samples(path: &std::path::Path) -> Vec<f32> {
 fn stem_of(track: &TrackHandle, number: usize, name: &str) -> StemTrack {
     StemTrack {
         track_id: track.id(),
+        tap: TapPoint::PostFader,
         number,
         name: name.to_string(),
     }
@@ -1014,4 +1015,375 @@ fn a_master_sidechain_block_allocates_nothing_once_warmed_up() {
     let after = alloc_counter::thread_alloc_count();
     assert_eq!(before, after, "a Master sidechain must not allocate");
     assert!(seen.lock_ignore_poison().is_some());
+}
+
+// ---- Track renders (`track_render.rs`): the dry and wet taps and the crop.
+
+/// Delays the wrapped instrument's output by `latency` frames, as a
+/// lookahead synth does (the track's latency is set to match by the test).
+struct LateInstrument {
+    inner: HeldNoteInstrument,
+    line: std::collections::VecDeque<f32>,
+}
+
+impl LateInstrument {
+    fn new(inner: HeldNoteInstrument, latency: usize) -> Self {
+        Self {
+            inner,
+            line: std::iter::repeat_n(0.0, latency * 2).collect(),
+        }
+    }
+}
+
+impl Instrument for LateInstrument {
+    fn note_on(&mut self, note: u8, velocity: u8) {
+        self.inner.note_on(note, velocity);
+    }
+    fn note_off(&mut self, note: u8) {
+        self.inner.note_off(note);
+    }
+    fn note_on_at(&mut self, note: u8, velocity: u8, ch: u8, offset: u32, live: bool) {
+        self.inner.note_on_at(note, velocity, ch, offset, live);
+    }
+    fn note_off_at(&mut self, note: u8, velocity: u8, ch: u8, offset: u32, live: bool) {
+        self.inner.note_off_at(note, velocity, ch, offset, live);
+    }
+    fn render(
+        &mut self,
+        output: &mut [f32],
+        out_channels: usize,
+        sample_rate: u32,
+        gain_l: f32,
+        gain_r: f32,
+        transport: &crate::instrument::TransportInfo,
+    ) {
+        let mut fresh = vec![0.0; output.len()];
+        self.inner.render(
+            &mut fresh,
+            out_channels,
+            sample_rate,
+            gain_l,
+            gain_r,
+            transport,
+        );
+        for (out, s) in output.iter_mut().zip(fresh) {
+            self.line.push_back(s);
+            *out += self.line.pop_front().unwrap();
+        }
+    }
+    fn reset(&mut self) {
+        self.inner.reset();
+        let latency = self.line.len();
+        self.line = std::iter::repeat_n(0.0, latency).collect();
+    }
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+}
+
+/// A track playing one impulse (0.5) at `at_beat`, `latency` frames late,
+/// fader at 80.
+fn late_impulse_track(engine: &AudioEngine, at_beat: f32, latency: usize) -> Arc<TrackHandle> {
+    let (track, _) = add_track(engine, vec![note(60, at_beat, 0.25)], 0.0, true);
+    let log = Arc::new(Mutex::new(Log::default()));
+    track.set_instrument(Some(Box::new(LateInstrument::new(
+        HeldNoteInstrument::new(0.0, true, log),
+        latency,
+    ))));
+    track
+        .instrument_latency
+        .store(latency as u32, Ordering::Relaxed);
+    track
+}
+
+/// Renders the taps of `tracks` and reads every file back.
+fn render_taps(
+    engine: &mut AudioEngine,
+    tracks: &[(&TrackHandle, TapPoint)],
+    end_beats: f64,
+    dir: &TempDir,
+) -> (Vec<Vec<f32>>, RenderedAudio) {
+    let ids = tracks.iter().map(|(t, p)| (t.id(), *p)).collect();
+    engine
+        .begin_track_render(ids, end_beats, dir.0.clone(), None)
+        .expect("the render starts");
+    let end = engine.wait_render().expect("a render ran");
+    assert_eq!(end.lost_blocks(), 0);
+    let audio = end.result.expect("rendered");
+    assert!(audio.master.is_none());
+    let files = audio.stems.iter().map(|s| wav_samples(&s.path)).collect();
+    (files, audio)
+}
+
+/// Every non-silent frame of a stereo file: `(frame, left, right)`.
+fn sounding_frames(samples: &[f32]) -> Vec<(usize, f32, f32)> {
+    samples
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .enumerate()
+        .filter(|(_, f)| f[0] != 0.0 || f[1] != 0.0)
+        .map(|(i, f)| (i, f[0], f[1]))
+        .collect()
+}
+
+#[test]
+fn dry_and_wet_taps_put_the_impulse_on_its_song_frame_without_the_fader() {
+    let (mut engine, _driver) = fake_engine();
+    let track = late_impulse_track(&engine, 1.0, 100);
+    track.set_input_gain(50.0);
+    track.set_input_pan(25.0);
+    add_delay(&track.effects, 200);
+    add_effect(&track.effects, Box::new(GainEffect(0.5)), 0);
+    let (in_l, in_r) = input_stage_gains(50.0, 25.0);
+    let dir = TempDir::new("taps");
+    let (files, audio) = render_taps(
+        &mut engine,
+        &[(&track, TapPoint::Dry), (&track, TapPoint::Wet)],
+        3.0,
+        &dir,
+    );
+    // The fader (80) and the output's compensation are in neither file.
+    let dry = sounding_frames(&files[0]);
+    let wet = sounding_frames(&files[1]);
+    assert_eq!(dry.len(), 1, "{dry:?}");
+    assert_eq!(wet.len(), 1, "{wet:?}");
+    assert_eq!(dry[0].0, BEAT as usize, "the dry impulse's song frame");
+    assert_eq!(wet[0].0, BEAT as usize, "the wet impulse's song frame");
+    assert!((dry[0].1 - 0.5 * in_l).abs() < 1e-6 && (dry[0].2 - 0.5 * in_r).abs() < 1e-6);
+    assert!((wet[0].1 - 0.25 * in_l).abs() < 1e-6 && (wet[0].2 - 0.25 * in_r).abs() < 1e-6);
+    audio.remove_files();
+    assert!(!dir.0.exists());
+}
+
+#[test]
+fn a_wet_tap_waiting_for_a_slower_sidechain_source_is_still_aligned() {
+    let (mut engine, _driver) = fake_engine();
+    let track = late_impulse_track(&engine, 1.0, 0);
+    // A source 150 frames late: the track's whole input waits for it.
+    let source = late_impulse_track(&engine, 2.0, 150);
+    let slot = effect_slot(Box::new(GainEffect(0.5)), 0);
+    slot.set_sidechain_source(Some(source.id()));
+    track.effects.edit(|slots| slots.push(slot));
+    let dir = TempDir::new("taps-wait");
+    let (files, audio) = render_taps(
+        &mut engine,
+        &[(&track, TapPoint::Dry), (&track, TapPoint::Wet)],
+        3.0,
+        &dir,
+    );
+    let dry = sounding_frames(&files[0]);
+    let wet = sounding_frames(&files[1]);
+    assert_eq!(dry.iter().map(|f| f.0).collect::<Vec<_>>(), [BEAT as usize]);
+    assert_eq!(wet.iter().map(|f| f.0).collect::<Vec<_>>(), [BEAT as usize]);
+    assert!((dry[0].1 - 0.5).abs() < 1e-6 && (wet[0].1 - 0.25).abs() < 1e-6);
+    audio.remove_files();
+}
+
+#[test]
+fn a_wet_render_contains_audio_routed_in_and_the_dry_one_does_not() {
+    let (mut engine, _driver) = fake_engine();
+    let track = late_impulse_track(&engine, 1.0, 0);
+    add_delay(&track.effects, 64);
+    let feeder = late_impulse_track(&engine, 2.0, 0);
+    feeder.set_routes_to_master(false);
+    feeder.set_route_targets(vec![(track.clone(), 100.0)]);
+    engine.commit_routes();
+    let dir = TempDir::new("taps-routed");
+    let (files, audio) = render_taps(
+        &mut engine,
+        &[(&track, TapPoint::Dry), (&track, TapPoint::Wet)],
+        4.0,
+        &dir,
+    );
+    let frames = |f: &[f32]| sounding_frames(f).iter().map(|f| f.0).collect::<Vec<_>>();
+    assert_eq!(frames(&files[0]), [BEAT as usize]);
+    assert_eq!(frames(&files[1]), [BEAT as usize, 2 * BEAT as usize]);
+    // The feeder's own fader (80, centred: -3 dB) is part of what it routes in.
+    let routed = sounding_frames(&files[1])[1];
+    assert!(
+        (routed.1 - 0.5 * 0.8 * std::f32::consts::FRAC_1_SQRT_2).abs() < 1e-6,
+        "{routed:?}"
+    );
+    audio.remove_files();
+}
+
+#[test]
+fn cancelling_a_track_render_leaves_no_file_and_the_stream_comes_back() {
+    let (mut engine, driver) = fake_engine();
+    let track = late_impulse_track(&engine, 1.0, 0);
+    let dir = TempDir::new("taps-cancel");
+    let progress = engine
+        .begin_track_render(
+            vec![(track.id(), TapPoint::Wet)],
+            100.0,
+            dir.0.clone(),
+            None,
+        )
+        .expect("the render starts");
+    progress.cancel();
+    let end = engine.wait_render().expect("a render ran");
+    assert_eq!(end.result.err(), Some(RenderError::Cancelled));
+    assert!(!dir.0.exists(), "the temporary folder goes with its file");
+    assert!(driver.has_stream() && !engine.is_rendering());
+}
+
+#[test]
+fn a_track_render_refuses_post_fader_taps_and_no_tracks() {
+    let (mut engine, _driver) = fake_engine();
+    let track = late_impulse_track(&engine, 1.0, 0);
+    let dir = TempDir::new("taps-refused");
+    assert!(engine
+        .begin_track_render(vec![], 2.0, dir.0.clone(), None)
+        .is_err());
+    assert!(engine
+        .begin_track_render(
+            vec![(track.id(), TapPoint::PostFader)],
+            2.0,
+            dir.0.clone(),
+            None
+        )
+        .is_err());
+    assert!(!engine.is_rendering());
+}
+
+#[test]
+fn dry_and_wet_tap_recording_allocates_nothing_on_the_audio_thread() {
+    let source = TrackHandle::new(1);
+    source.set_instrument(Some(Box::new(ConstantInstrument)));
+    source.set_output_gain(100.0);
+    source.set_routes_to_master(true);
+    add_effect(&source.effects, Box::new(GainEffect(0.5)), 0);
+    source.set_midi_notes(vec![note(60, 0.0, 4.0)]);
+    let harness = MixHarness::new(vec![source.clone()]);
+    harness.playing.store(true, Ordering::Relaxed);
+    harness.render.enter_with_tap_points(
+        &[
+            (1, TapPoint::Dry),
+            (1, TapPoint::Wet),
+            (1, TapPoint::PostFader),
+        ],
+        4096,
+    );
+    let mut scratch = BlockScratch::new(256);
+    harness.render_into(&mut scratch); // warm-up
+    harness.render.clear_taps_for_test();
+    let before = alloc_counter::thread_alloc_count();
+    for _ in 0..4 {
+        harness.render_into(&mut scratch);
+        harness.render.clear_taps_for_test();
+    }
+    let after = alloc_counter::thread_alloc_count();
+    assert_eq!(before, after, "a dry or wet tap must not allocate");
+    harness.render_into(&mut scratch);
+    let dry = harness.render.tap_samples_at(1, TapPoint::Dry);
+    let wet = harness.render.tap_samples_at(1, TapPoint::Wet);
+    assert_eq!(dry.len(), scratch.output.len());
+    assert!(dry.iter().any(|&s| s != 0.0));
+    assert!(dry
+        .iter()
+        .zip(&wet)
+        .all(|(d, w)| (d * 0.5 - w).abs() < 1e-6));
+    harness.collect_retired();
+}
+
+/// A stereo float WAV of `frames` frames, silent except for the given
+/// `(frame, value)` samples (both channels).
+fn write_stem(path: &std::path::Path, frames: usize, sounds: &[(usize, f32)]) {
+    let mut samples = vec![0.0f32; frames * 2];
+    for &(frame, value) in sounds {
+        samples[frame * 2] = value;
+        samples[frame * 2 + 1] = value;
+    }
+    let mut file = wav_writer::WavFile::create(path, 2, RATE).unwrap();
+    file.append_samples(&samples, &mut Vec::new()).unwrap();
+    file.finalize();
+}
+
+fn crop(
+    dir: &TempDir,
+    frames: usize,
+    sounds: &[(usize, f32)],
+    denominator: u32,
+) -> Result<Option<TrackRenderOutput>, String> {
+    std::fs::create_dir_all(&dir.0).unwrap();
+    let stem = dir.0.join("stem.wav");
+    write_stem(&stem, frames, sounds);
+    crop_track_render(&stem, &dir.0.join("out.wav"), 120.0, denominator, 0.0)
+}
+
+#[test]
+fn two_bars_of_leading_silence_move_the_start_two_bars() {
+    let dir = TempDir::new("crop-bars");
+    let at = 8 * BEAT as usize + 100;
+    let out = crop(&dir, at + 50, &[(at, 0.5), (at + 49, 0.25)], 4)
+        .unwrap()
+        .expect("something to keep");
+    assert_eq!(out.start_beat, 8.0);
+    // The end rounds up to beat 9; the file ends sooner, so zeros pad it.
+    assert_eq!(out.frames, BEAT);
+    assert_eq!(
+        (out.sample_rate, out.tempo, out.meter_denominator),
+        (RATE, 120.0, 4)
+    );
+    let samples = wav_samples(&out.path);
+    assert_eq!(samples.len() as u64, out.frames * 2);
+    assert_eq!(samples[200], 0.5);
+    assert_eq!(samples[(149) * 2], 0.25);
+    assert!(!dir.0.join("out.wav.tmp").exists());
+}
+
+#[test]
+fn the_crop_lands_on_beats_in_four_four_and_six_eight() {
+    let quiet = TempDir::new("crop-meters");
+    let sounds = [(18_000usize, 0.5f32), (50_000, 0.5)];
+    // /4: a beat is 24000 frames at 120 BPM: 18000 floors to beat 0, 50001
+    // rounds up to beat 3.
+    let four = crop(&quiet, 60_000, &sounds, 4).unwrap().unwrap();
+    assert_eq!((four.start_beat, four.frames), (0.0, 3 * BEAT));
+    // /8: a beat is 12000 frames: 18000 floors to 12000, 50001 up to 60000.
+    let eight = crop(&quiet, 60_000, &sounds, 8).unwrap().unwrap();
+    assert_eq!((eight.start_beat, eight.frames), (0.5, 48_000));
+    // A sound exactly on a beat line stays on it.
+    let on_line = crop(&quiet, 60_000, &[(24_000, 0.5)], 4).unwrap().unwrap();
+    assert_eq!((on_line.start_beat, on_line.frames), (1.0, BEAT));
+}
+
+#[test]
+fn silence_shorter_than_a_beat_survives_at_the_edges() {
+    let dir = TempDir::new("crop-edges");
+    let out = crop(&dir, 60_000, &[(10_000, 0.5), (30_000, 0.25)], 4)
+        .unwrap()
+        .unwrap();
+    assert_eq!((out.start_beat, out.frames), (0.0, 2 * BEAT));
+    let samples = wav_samples(&out.path);
+    assert!(samples[..20_000].iter().all(|&s| s == 0.0));
+    assert_eq!(samples[20_000], 0.5);
+    assert_eq!(samples[60_000], 0.25);
+    assert!(samples[60_002..].iter().all(|&s| s == 0.0));
+}
+
+#[test]
+fn a_track_that_never_rises_above_minus_96_dbfs_gives_nothing_to_render() {
+    let dir = TempDir::new("crop-silent");
+    // -100 dBFS is 1e-5.
+    let out = crop(&dir, 10_000, &[(5_000, 1.0e-5)], 4).unwrap();
+    assert_eq!(out, None);
+    assert!(!dir.0.join("out.wav").exists() && !dir.0.join("out.wav.tmp").exists());
+    let out = crop(&dir, 10_000, &[], 4).unwrap();
+    assert_eq!(out, None);
+}
+
+#[test]
+fn a_failing_crop_writer_leaves_no_file() {
+    let dir = TempDir::new("crop-fail");
+    super::super::track_render::FAIL_AFTER_FRAMES.with(|f| f.set(Some(1)));
+    let result = crop(&dir, 40_000, &[(100, 0.5), (39_000, 0.5)], 4);
+    super::super::track_render::FAIL_AFTER_FRAMES.with(|f| f.set(None));
+    assert!(result.unwrap_err().contains("injected"));
+    assert!(!dir.0.join("out.wav").exists() && !dir.0.join("out.wav.tmp").exists());
+    // A destination that can't be created fails the same way.
+    let stem = dir.0.join("stem.wav");
+    let missing = dir.0.join("no-such-folder").join("out.wav");
+    assert!(crop_track_render(&stem, &missing, 120.0, 4, 0.0).is_err());
 }
