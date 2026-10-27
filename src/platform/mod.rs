@@ -11,8 +11,9 @@ pub(crate) mod rt;
 pub(crate) const WAKE_P99_NS: u64 = 349_801;
 
 /// The share of a block's real-time budget the mixer aims to use; more
-/// workers are woken only while the serial render would exceed it.
-pub(crate) const GRAPH_TARGET_SHARE: f64 = 0.40;
+/// workers are woken only while the serial render would exceed it. Low, so
+/// a cost spike in the next block still fits.
+pub(crate) const GRAPH_TARGET_SHARE: f64 = 0.25;
 
 #[cfg(test)]
 mod tests {

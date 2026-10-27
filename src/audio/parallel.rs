@@ -18,8 +18,9 @@ use std::time::Instant;
 /// One scratch per pool slot: the caller (0) and every worker.
 const SLOTS: usize = 1 + crate::thread_pool::MAX_WORKERS;
 
-/// Chunks in a row that want fewer workers before one is given back.
-const CHUNKS_BEFORE_FALLING: u32 = 8;
+/// Audio time in a row that wants fewer workers before one is given back:
+/// long enough that a cost spike between calmer stretches still finds them awake.
+const FALL_AFTER_NS: f64 = 1e9;
 
 /// A serial block with the graph enabled times its tracks every this many blocks.
 const SERIAL_MEASURE_EVERY: u32 = 8;
@@ -215,7 +216,8 @@ impl GraphScratch {
             let k = forced.min(cap);
             return (k > 0).then_some((pool, k));
         }
-        let k = self.workers.step(wanted).min(cap);
+        let chunks_before_falling = (FALL_AFTER_NS / budget_ns).ceil().max(1.0) as u32;
+        let k = self.workers.step(wanted, chunks_before_falling).min(cap);
         (k > 0).then_some((pool, k))
     }
 
@@ -306,9 +308,9 @@ fn pool(shared: &EngineShared) -> Option<&ThreadPool> {
     crate::clap_host::global_thread_pool_if_built()
 }
 
-/// Rises at once, falls one step after `CHUNKS_BEFORE_FALLING` chunks that
-/// wanted fewer: a track that is briefly cheap does not put workers to sleep
-/// only to wake them again.
+/// Rises at once, falls one step after `chunks_before_falling` chunks in a
+/// row that wanted fewer: a track that is briefly cheap does not put workers
+/// to sleep only to wake them again.
 #[derive(Default)]
 struct Hysteresis {
     k: usize,
@@ -316,13 +318,13 @@ struct Hysteresis {
 }
 
 impl Hysteresis {
-    fn step(&mut self, wanted: usize) -> usize {
+    fn step(&mut self, wanted: usize, chunks_before_falling: u32) -> usize {
         if wanted >= self.k {
             self.k = wanted;
             self.below = 0;
         } else {
             self.below += 1;
-            if self.below >= CHUNKS_BEFORE_FALLING {
+            if self.below >= chunks_before_falling {
                 self.k -= 1;
                 self.below = 0;
             }
@@ -335,10 +337,13 @@ impl Hysteresis {
     }
 }
 
-/// As few workers as the block needs (plan decision 16). `total_ns` is the
-/// last block's summed track cost, `critical_ns` its longest chain,
-/// `ready_at_start` the tasks with no predecessor, `cap` the most workers
-/// allowed. The caller counts as a thread but not as a worker.
+/// The workers the block needs plus one spare thread (plan decision 16).
+/// `total_ns` is the last block's summed track cost, `critical_ns` its
+/// longest chain, `ready_at_start` the tasks with no predecessor, `cap` the
+/// most workers allowed. The caller counts as a thread but not as a worker,
+/// so the spare is the count of threads itself: costs move from block to
+/// block, and a greedy schedule over `p` threads only promises
+/// `total / p + critical`, so a thread past `total / critical` still helps.
 pub(super) fn workers_wanted(
     total_ns: u64,
     critical_ns: u64,
@@ -354,11 +359,12 @@ pub(super) fn workers_wanted(
         return 0;
     }
     let by_budget = (total_ns as f64 / usable).ceil() as usize;
-    // More threads than total / heaviest chain cannot finish sooner than
-    // the heaviest chain.
-    let useful = total_ns.div_ceil(critical_ns) as usize;
-    cap.min(by_budget.saturating_sub(1))
-        .min(useful.saturating_sub(1))
+    // One chain as long as the whole block gains nothing from a second thread.
+    let by_chain = total_ns.div_ceil(critical_ns) as usize;
+    if by_chain < 2 {
+        return 0;
+    }
+    cap.min(by_budget).min(by_chain)
 }
 
 /// The most workers the mixer may use (plan decision 8), recomputed by the
@@ -425,30 +431,30 @@ mod tests {
     #[test]
     fn the_worker_count_rises_at_once_and_falls_one_step_after_eight_calmer_chunks() {
         let mut workers = Hysteresis::default();
-        assert_eq!(workers.step(0), 0, "a stream starts with none");
-        assert_eq!(workers.step(3), 3, "up at once");
-        for chunk in 1..CHUNKS_BEFORE_FALLING {
-            assert_eq!(workers.step(1), 3, "calmer chunk {chunk}");
+        assert_eq!(workers.step(0, 8), 0, "a stream starts with none");
+        assert_eq!(workers.step(3, 8), 3, "up at once");
+        for chunk in 1..8 {
+            assert_eq!(workers.step(1, 8), 3, "calmer chunk {chunk}");
         }
-        assert_eq!(workers.step(1), 2, "the eighth gives one back");
-        for _ in 1..CHUNKS_BEFORE_FALLING {
-            assert_eq!(workers.step(1), 2);
+        assert_eq!(workers.step(1, 8), 2, "the eighth gives one back");
+        for _ in 1..8 {
+            assert_eq!(workers.step(1, 8), 2);
         }
-        assert_eq!(workers.step(1), 1);
-        assert_eq!(workers.step(1), 1, "it stops at what is wanted");
+        assert_eq!(workers.step(1, 8), 1);
+        assert_eq!(workers.step(1, 8), 1, "it stops at what is wanted");
     }
 
     #[test]
     fn a_busy_chunk_in_between_restarts_the_count_of_calmer_ones() {
         let mut workers = Hysteresis::default();
-        workers.step(2);
+        workers.step(2, 8);
         for _ in 0..7 {
-            workers.step(0);
+            workers.step(0, 8);
         }
-        assert_eq!(workers.step(2), 2);
+        assert_eq!(workers.step(2, 8), 2);
         for _ in 0..7 {
-            assert_eq!(workers.step(0), 2);
+            assert_eq!(workers.step(0, 8), 2);
         }
-        assert_eq!(workers.step(0), 1);
+        assert_eq!(workers.step(0, 8), 1);
     }
 }

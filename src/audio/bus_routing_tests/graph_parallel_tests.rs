@@ -866,23 +866,25 @@ fn the_cap_off_renders_serially_without_timing_or_counting() {
 
 #[test]
 fn workers_wanted_follows_the_budget_the_wake_the_cap_and_the_heaviest_chain() {
-    let budget = 5_333_000; // 256 frames at 48 kHz; target 40 % = 2_133_200
+    let budget = 5_333_000; // 256 frames at 48 kHz; target 25 % = 1_333_250, usable 983_449
     let wake = 349_801;
-    // (total, critical path, budget, wake, ready at start, cap) -> workers
-    // ((total, critical, budget, wake, ready, cap), workers)
+    // ((total, critical, budget, wake, ready at start, cap), workers)
     type Case = ((u64, u64, u64, u64, usize, usize), usize);
-    let table: [Case; 12] = [
-        // The heavy song: total 9608 us, heaviest chain 3298 us: 3 threads.
-        ((9_608_000, 3_298_000, budget, wake, 8, 6), 2),
-        // Without the chain cap the budget alone would say 6 threads.
+    let table: [Case; 13] = [
+        // The heavy song: total 9608 us, heaviest chain 3298 us: 3 chains'
+        // worth, so 3 workers beside the caller (one spare thread).
+        ((9_608_000, 3_298_000, budget, wake, 8, 6), 3),
+        // Without the chain bound the budget alone would say 10.
         ((9_608_000, 1_000_000, budget, wake, 8, 5), 5),
         // Fits one core.
-        ((2_000_000, 500_000, budget, wake, 8, 6), 0),
-        ((2_133_200, 500_000, budget, wake, 8, 6), 0),
+        ((1_000_000, 500_000, budget, wake, 8, 6), 0),
+        ((1_333_250, 500_000, budget, wake, 8, 6), 0),
+        // Just past the target: ceil(1800 / 983.4) = 2 threads' worth.
+        ((1_800_000, 300_000, budget, wake, 8, 6), 2),
         // One ready task at block start.
         ((9_608_000, 3_298_000, budget, wake, 1, 6), 0),
         // The wake eats the whole target: a zero denominator.
-        ((9_608_000, 3_298_000, budget, 2_133_200, 8, 6), 0),
+        ((9_608_000, 3_298_000, budget, 1_333_250, 8, 6), 0),
         ((9_608_000, 3_298_000, budget, 3_000_000, 8, 6), 0),
         // The cap wins.
         ((40_000_000, 1_000_000, budget, wake, 8, 3), 3),
@@ -891,8 +893,8 @@ fn workers_wanted_follows_the_budget_the_wake_the_cap_and_the_heaviest_chain() {
         ((9_608_000, 9_608_000, budget, wake, 8, 6), 0),
         // No measurements yet.
         ((0, 0, budget, wake, 8, 6), 0),
-        // Two threads suffice: ceil(4000 / 1783.2) = 3 threads, chain 2000 allows 2.
-        ((4_000_000, 2_000_000, budget, wake, 4, 6), 1),
+        // Two chains' worth: 2 workers.
+        ((4_000_000, 2_000_000, budget, wake, 4, 6), 2),
     ];
     for (inputs, expected) in table {
         let (total, critical, budget, wake, ready, cap) = inputs;
