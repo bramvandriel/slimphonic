@@ -51,6 +51,8 @@ pub(crate) const GENERATED: &str = "▦";
 pub(crate) const ROW_MENU: &str = "🔧";
 /// A truncated or pending text.
 pub(crate) const ELLIPSIS: &str = "…";
+/// A frozen track, in its name and in the chain toggle's place.
+pub(crate) const SNOWFLAKE: &str = "❄";
 /// A plugin's own window, opened from its wrapper bar (a GUI that can't be embedded).
 pub(crate) const EXTERNAL_WINDOW: &str = "❐";
 
@@ -169,7 +171,7 @@ pub(crate) fn paint_keyboard(painter: &egui::Painter, rect: egui::Rect, color: e
 mod tests {
     use super::*;
 
-    const ALL: [&str; 24] = [
+    const ALL: [&str; 25] = [
         SAMPLE,
         INSTRUMENT,
         EFFECT,
@@ -194,6 +196,7 @@ mod tests {
         GENERATED,
         ROW_MENU,
         EXTERNAL_WINDOW,
+        SNOWFLAKE,
     ];
 
     /// The power symbol stays inside the rect it is given, whatever its size.
@@ -252,7 +255,7 @@ mod tests {
     /// lines and everything from a top-level `#[cfg(test)] mod` on are skipped.
     #[test]
     fn no_glyph_literal_outside_icons_rs() {
-        let glyphs: Vec<char> = "🎵🎹🎛🥁🔊🔇🔧↶↷⌨👻♩▶⏸⏹⏺▼▲◀⚠✔⬆⬇⟲⟳★⏱◌◉▣⚙▾▸∿⊞▦"
+        let glyphs: Vec<char> = "🎵🎹🎛🥁🔊🔇🔧↶↷⌨👻♩▶⏸⏹⏺▼▲◀⚠✔⬆⬇⟲⟳★⏱◌◉▣⚙▾▸∿⊞▦❄"
             .chars()
             .collect();
         let mut offenders = Vec::new();

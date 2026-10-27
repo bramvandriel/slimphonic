@@ -237,9 +237,10 @@ impl SlimphonicApp {
         let Some(track) = self.tracks.get(track_idx) else {
             return;
         };
-        if track.kind != TrackKind::Recording {
+        if track.kind != TrackKind::Recording || self.refuse_if_frozen(track_idx) {
             return;
         }
+        let track = &self.tracks[track_idx];
         match audio_input::feedback_risk_message(source) {
             Some(message) => {
                 self.pending_feedback_confirm = Some(PendingFeedbackConfirm {
@@ -484,6 +485,9 @@ impl SlimphonicApp {
     /// Sets `track_idx`'s arm mode (from the name pill's right-click
     /// menu). Not undo-able: arm state is transient, never persisted.
     pub(crate) fn set_track_arm(&mut self, track_idx: usize, arm: ArmState) {
+        if arm != ArmState::Off && self.refuse_if_frozen(track_idx) {
+            return;
+        }
         if let Some(binding) = self
             .tracks
             .get_mut(track_idx)
@@ -504,6 +508,9 @@ impl SlimphonicApp {
     /// very next frame; Stop ends it and disarms the track
     /// (`settle_record_now`).
     pub(crate) fn record_now(&mut self, track_idx: usize) {
+        if self.refuse_if_frozen(track_idx) {
+            return;
+        }
         self.set_track_arm(track_idx, ArmState::RecordNow);
         self.start_transport_for_recording();
     }
@@ -1545,6 +1552,40 @@ pub(crate) mod take_tests {
             arm: ArmState::ArmedForPlay,
         });
         (app, idx)
+    }
+
+    #[test]
+    fn arming_and_record_now_are_refused_for_a_frozen_track() {
+        let (mut app, idx) = app_with_armed_track("frozen");
+        let name = app.tracks[idx].name.clone();
+        app.set_track_arm(idx, ArmState::Off);
+        app.tracks[idx].frozen = Some(crate::Frozen {
+            render: 1,
+            tap: crate::audio::TapPoint::Dry,
+            start_beat: 0.0,
+            frames: 1,
+            sample_rate: 48_000,
+            tempo: 120.0,
+            meter_denominator: 4,
+            song_end_beats: 4.0,
+        });
+        app.set_track_arm(idx, ArmState::ArmedForPlay);
+        app.record_now(idx);
+        assert_eq!(
+            app.tracks[idx].audio_input.as_ref().unwrap().arm,
+            ArmState::Off
+        );
+        assert!(!app.playing, "Record now did not start the transport");
+        assert_eq!(
+            app.status_message,
+            Some(format!("Unfreeze {name} to edit it"))
+        );
+        app.tracks[idx].frozen = None;
+        app.set_track_arm(idx, ArmState::ArmedForPlay);
+        assert_eq!(
+            app.tracks[idx].audio_input.as_ref().unwrap().arm,
+            ArmState::ArmedForPlay
+        );
     }
 
     /// Runs `update_recording` until no take is active (at most 5 s).

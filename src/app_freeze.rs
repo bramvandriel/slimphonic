@@ -18,6 +18,7 @@ use std::sync::Arc;
 use eframe::egui;
 
 use crate::audio::{self, AudioBuffer, FrozenAudio, RenderError, RenderProgress, TapPoint};
+use crate::editor_window::EditorWindow;
 use crate::load_safety::LoadWarnings;
 use crate::{project, Frozen, SlimphonicApp, TrackKind};
 
@@ -38,6 +39,66 @@ pub(crate) fn can_freeze(kind: TrackKind) -> bool {
         kind,
         TrackKind::Instrument | TrackKind::Sample | TrackKind::Recording
     )
+}
+
+/// The Status bar line for an edit a frozen track refuses.
+pub(crate) fn unfreeze_to_edit_message(track_name: &str) -> String {
+    format!("Unfreeze {track_name} to edit it")
+}
+
+impl SlimphonicApp {
+    /// Whether track `idx` is frozen; if so the Status bar says why an edit
+    /// was refused. Every edit that would change a frozen track asks here.
+    pub(crate) fn refuse_if_frozen(&mut self, idx: usize) -> bool {
+        let Some(track) = self.tracks.get(idx).filter(|t| t.is_frozen()) else {
+            return false;
+        };
+        self.status_message = Some(unfreeze_to_edit_message(&track.name));
+        true
+    }
+
+    /// The read-only notice that replaces `which` when its plugin is frozen:
+    /// a frozen track's instrument, and the effects of a track frozen with
+    /// them (a dry freeze leaves its effects live and editable).
+    pub(crate) fn frozen_editor_notice(&self, which: EditorWindow) -> Option<String> {
+        let (track, what) = match which {
+            EditorWindow::Instrument(id) => {
+                (self.tracks.iter().find(|t| t.id == id)?, "instrument")
+            }
+            EditorWindow::Effect(id) => (
+                self.tracks
+                    .iter()
+                    .find(|t| t.track.effects.snapshot().iter().any(|s| s.id == id))?,
+                "effects",
+            ),
+            _ => return None,
+        };
+        let locked = if what == "instrument" {
+            track.is_frozen()
+        } else {
+            track.is_frozen_with_effects()
+        };
+        locked.then(|| {
+            format!(
+                "{} is frozen. Unfreeze it from the track menu to edit its {what}.",
+                track.name
+            )
+        })
+    }
+
+    /// `refuse_if_frozen` for the track with this id.
+    pub(crate) fn refuse_if_track_frozen(&mut self, track_id: u64) -> bool {
+        match self.tracks.iter().position(|t| t.id == track_id) {
+            Some(idx) => self.refuse_if_frozen(idx),
+            None => false,
+        }
+    }
+
+    /// `refuse_if_frozen` for the tracks the clip selection sits on.
+    pub(crate) fn refuse_if_selection_frozen(&mut self) -> bool {
+        let ids: Vec<u64> = self.clip_selection.iter().map(|s| s.track_id).collect();
+        ids.into_iter().any(|id| self.refuse_if_track_frozen(id))
+    }
 }
 
 /// How long the file may run past the song's end when a load checks `frames`:
@@ -73,6 +134,8 @@ struct Published {
 /// The freeze run, the decoded buffers and what the engine was given.
 pub(crate) struct FreezeState {
     run: Option<FreezeRun>,
+    /// The read-only notice shown in place of a frozen track's editor.
+    pub(crate) notice: Option<String>,
     /// Decoded frozen audio by `(track id, render)`, with the device rate it
     /// was resampled to. Kept while a track or an undo step names it.
     cache: HashMap<(u64, u32), (u32, Arc<AudioBuffer>)>,
@@ -90,6 +153,7 @@ impl FreezeState {
         let n = NEXT_SCRATCH.fetch_add(1, Ordering::Relaxed);
         Self {
             run: None,
+            notice: None,
             cache: HashMap::new(),
             decodes: 0,
             published: HashMap::new(),
@@ -614,6 +678,20 @@ impl SlimphonicApp {
     pub(crate) fn draw_freeze_dialog(&mut self, ctx: &egui::Context) {
         self.poll_freeze();
         let escape = ctx.input(|i| i.key_pressed(egui::Key::Escape));
+        if let Some(notice) = &self.freeze.notice {
+            let mut close = escape && !ctx.wants_keyboard_input();
+            egui::Window::new("Frozen")
+                .id(egui::Id::new("frozen_editor_notice"))
+                .collapsible(false)
+                .resizable(false)
+                .show(ctx, |ui| {
+                    ui.label(notice);
+                    close |= ui.button("Close").clicked();
+                });
+            if close {
+                self.freeze.notice = None;
+            }
+        }
         let Some(run) = &mut self.freeze.run else {
             return;
         };
@@ -1155,5 +1233,105 @@ mod tests {
         assert_loads_unfrozen("tap", |dir, _| {
             edit_project(dir, |f| f["tap"] = serde_json::json!("sideways"));
         });
+    }
+
+    fn frozen_at(tap: TapPoint) -> Frozen {
+        Frozen {
+            render: 1,
+            tap,
+            start_beat: 0.0,
+            frames: 1,
+            sample_rate: 48_000,
+            tempo: 120.0,
+            meter_denominator: 4,
+            song_end_beats: 4.0,
+        }
+    }
+
+    /// An app with one Instrument track holding one effect, and that effect's id.
+    fn track_with_an_effect() -> (SlimphonicApp, u64, u64) {
+        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        let idx = app.add_empty_instrument_track();
+        app.tracks[idx].name = "Lead".to_string();
+        let slot = crate::effects::EffectSlot::new(
+            "Halve".to_string(),
+            crate::plugin_source::PluginSource::Ladspa {
+                path: PathBuf::new(),
+                index: 0,
+            },
+            Vec::new(),
+            Box::new(Halve(Arc::new(AtomicUsize::new(0)))),
+            None,
+        );
+        let slot_id = slot.id;
+        app.tracks[idx].track.effects.edit(|slots| slots.push(slot));
+        let track_id = app.tracks[idx].id;
+        (app, track_id, slot_id)
+    }
+
+    #[test]
+    fn opening_a_frozen_tracks_instrument_shows_a_notice_instead_of_the_plugin() {
+        let (mut app, id, _) = track_with_an_effect();
+        app.tracks[0].frozen = Some(frozen_at(TapPoint::Dry));
+        app.open_editor(EditorWindow::Instrument(id));
+        assert!(!app.tracks[0].show_editor);
+        assert_eq!(
+            app.freeze.notice.as_deref(),
+            Some("Lead is frozen. Unfreeze it from the track menu to edit its instrument.")
+        );
+        app.close_editor();
+        assert_eq!(
+            app.freeze.notice, None,
+            "any other editor or Escape clears it"
+        );
+        app.tracks[0].frozen = None;
+        app.open_editor(EditorWindow::Instrument(id));
+        assert!(app.tracks[0].show_editor, "unfreezing lifts the lock");
+        assert_eq!(app.freeze.notice, None);
+    }
+
+    #[test]
+    fn a_wet_freeze_locks_the_effect_editor_and_a_dry_freeze_leaves_it_open() {
+        let (mut app, _, slot_id) = track_with_an_effect();
+        app.tracks[0].frozen = Some(frozen_at(TapPoint::Dry));
+        app.open_editor(EditorWindow::Effect(slot_id));
+        assert_eq!(app.freeze.notice, None, "the effects run live");
+        let slot = app.tracks[0].track.effects.snapshot()[0].clone();
+        assert!(slot.show_editor.load(Ordering::Relaxed));
+
+        app.tracks[0].frozen = Some(frozen_at(TapPoint::Wet));
+        app.open_editor(EditorWindow::Effect(slot_id));
+        assert_eq!(
+            app.freeze.notice.as_deref(),
+            Some("Lead is frozen. Unfreeze it from the track menu to edit its effects.")
+        );
+        assert!(
+            !slot.show_editor.load(Ordering::Relaxed),
+            "the plugin stays shut"
+        );
+    }
+
+    #[test]
+    fn a_device_claim_is_refused_for_a_frozen_track_and_works_again_after_unfreezing() {
+        let (mut app, id, _) = track_with_an_effect();
+        let claim = |on| crate::midi::routing::ClaimAction {
+            track_id: id,
+            device: crate::midi::DeviceId::new("keys"),
+            on,
+        };
+        app.tracks[0].frozen = Some(frozen_at(TapPoint::Dry));
+        app.apply_claim_action(claim(true));
+        assert!(app.tracks[0].midi_claims.is_empty());
+        assert_eq!(
+            app.status_message.as_deref(),
+            Some("Unfreeze Lead to edit it")
+        );
+        assert!(
+            !app.midi_lane_is_target(id),
+            "a frozen lane records no MIDI"
+        );
+        app.tracks[0].frozen = None;
+        app.apply_claim_action(claim(true));
+        assert_eq!(app.tracks[0].midi_claims.len(), 1);
     }
 }

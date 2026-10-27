@@ -988,14 +988,32 @@ fn draw_track_name_button(
     selected: bool,
     highlight: egui::Color32,
     label: &str,
+    // The ❄'s hover text when the track is frozen (`Track::freeze_hover`).
+    frozen: Option<&'static str>,
 ) -> egui::Response {
     ui.scope(|ui| {
         ui.visuals_mut().selection.bg_fill = highlight;
         ui.visuals_mut().selection.stroke.color = theme::palette().clip_text;
-        ui.add_sized(
+        let Some(hover) = frozen else {
+            return ui.add_sized(
+                [NAME_COL_WIDTH, KNOB_SIZE],
+                egui::SelectableLabel::new(selected, label),
+            );
+        };
+        let text = format!("{} {label}", crate::ui::icons::SNOWFLAKE);
+        let response = ui.add_sized(
             [NAME_COL_WIDTH, KNOB_SIZE],
-            egui::SelectableLabel::new(selected, label),
+            egui::SelectableLabel::new(selected, text),
+        );
+        // Hover only, so the press still reaches the name button.
+        let glyph = egui::Rect::from_min_size(response.rect.min, egui::vec2(KNOB_SIZE, KNOB_SIZE));
+        ui.interact(
+            glyph,
+            response.id.with("frozen_glyph"),
+            egui::Sense::hover(),
         )
+        .on_hover_text(hover);
+        response
     })
     .inner
 }
@@ -1851,6 +1869,8 @@ fn draw_lane(
     // automation curves); below that each clip is its coloured bar alone
     // (`track_layout::shows_clip_content`).
     show_content: bool,
+    // A frozen track's clips are locked: drawn in the inactive look.
+    frozen: bool,
 ) {
     let painter = painter.with_clip_rect(rect);
     let bar_beats = meter.bar_beats();
@@ -2023,6 +2043,12 @@ fn draw_lane(
         clip_content_color(),
         show_content,
     );
+
+    if frozen {
+        // The pane's own fill over the clips, the way a bypassed slot greys.
+        let pane = crate::ui::widgets::inactive_look(visuals).pill;
+        painter.rect_filled(rect, 2.0, pane.gamma_multiply(0.6));
+    }
 
     // The selected placements: outlined in the piano roll's "selected"
     // colour, on top of whatever their own kind drew.
@@ -8103,6 +8129,163 @@ mod central_panel_smoke_tests {
         let has = |label: &str| texts.iter().any(|(t, _)| t == label);
         assert!(has("Unfreeze"), "{texts:?}");
         assert!(!has("Freeze") && !has("Freeze with effects"));
+    }
+
+    fn frozen_at(tap: crate::audio::TapPoint) -> crate::Frozen {
+        crate::Frozen {
+            render: 1,
+            tap,
+            start_beat: 0.0,
+            frames: 1,
+            sample_rate: 48_000,
+            tempo: 120.0,
+            meter_denominator: 4,
+            song_end_beats: 4.0,
+        }
+    }
+
+    fn midi_lengths(
+        app: &SlimphonicApp,
+        row: usize,
+    ) -> Vec<crate::clip_placement::PlacementLength> {
+        app.tracks[row]
+            .midi_instances
+            .iter()
+            .map(|i| i.placement.length)
+            .collect()
+    }
+
+    /// A drag, a trim and Delete on a frozen track's clip change nothing and the
+    /// Status bar says to unfreeze; once unfrozen the same gestures work.
+    #[test]
+    fn a_drag_a_trim_and_delete_on_a_frozen_tracks_clip_change_nothing() {
+        crate::settings::with_temp_config_home(|| {
+            let (mut app, ctx, sels) = clips_on_three_tracks(&[(0, 4.0), (1, 4.0)]);
+            let name = app.tracks[0].name.clone();
+            let message = format!("Unfreeze {name} to edit it");
+            app.tracks[0].frozen = Some(frozen_at(crate::audio::TapPoint::Dry));
+            let lengths = midi_lengths(&app, 0);
+
+            drag_clip(&mut app, &ctx, (0, 4.0), (0, 8.0), egui::Modifiers::NONE);
+            assert_eq!(midi_starts(&app, 0), vec![4.0], "no move");
+            assert_eq!(app.status_message.as_deref(), Some(message.as_str()));
+
+            app.status_message = None;
+            let probe = layout_at(&mut app, &ctx, 1200.0);
+            let view = view_of(&app);
+            let edge = lane_point(&view, &probe, 0, 5.99);
+            let beyond = lane_point(&view, &probe, 0, 9.0);
+            drag_with(&mut app, &ctx, edge, beyond, egui::Modifiers::NONE);
+            assert_eq!(midi_lengths(&app, 0), lengths, "no trim");
+            assert_eq!(midi_starts(&app, 0), vec![4.0]);
+            assert_eq!(app.status_message.as_deref(), Some(message.as_str()));
+
+            app.status_message = None;
+            app.clip_selection.extend([sels[0]]);
+            app.delete_selected_clips();
+            assert_eq!(app.tracks[0].midi_instances.len(), 1, "no delete");
+            assert_eq!(app.status_message.as_deref(), Some(message.as_str()));
+
+            // The unfrozen neighbour still edits, by the same gestures.
+            let neighbour = midi_lengths(&app, 1);
+            let probe = layout_at(&mut app, &ctx, 1200.0);
+            let edge = lane_point(&view, &probe, 1, 5.99);
+            let beyond = lane_point(&view, &probe, 1, 9.0);
+            drag_with(&mut app, &ctx, edge, beyond, egui::Modifiers::NONE);
+            assert_ne!(midi_lengths(&app, 1), neighbour, "the trim works elsewhere");
+            drag_clip(&mut app, &ctx, (1, 4.0), (1, 2.0), egui::Modifiers::NONE);
+            assert_eq!(midi_starts(&app, 1), vec![1.0]);
+
+            // Unfreezing lifts the lock.
+            app.tracks[0].frozen = None;
+            drag_clip(&mut app, &ctx, (0, 4.0), (0, 8.0), egui::Modifiers::NONE);
+            assert_eq!(midi_starts(&app, 0), vec![7.0]);
+            app.clip_selection.replace(vec![sels[0]]);
+            app.delete_selected_clips();
+            assert!(app.tracks[0].midi_instances.is_empty());
+        });
+    }
+
+    #[test]
+    fn nothing_dropped_or_pasted_lands_on_a_frozen_lane() {
+        crate::settings::with_temp_config_home(|| {
+            let (mut app, _ctx, sels) = clips_on_three_tracks(&[(1, 4.0)]);
+            let clip = app.midi_library[0].id;
+            app.tracks[0].frozen = Some(frozen_at(crate::audio::TapPoint::Wet));
+            app.drop_on_track(0, DragPayload::MidiFromLibrary(clip), 8.0, true);
+            assert!(
+                app.tracks[0].midi_instances.is_empty(),
+                "the drop was refused"
+            );
+            assert!(app
+                .status_message
+                .as_deref()
+                .is_some_and(|m| m.starts_with("Unfreeze ")));
+
+            app.status_message = None;
+            app.clip_selection.replace(vec![sels[0]]);
+            app.copy_selected_clips();
+            app.selection = crate::Selection::None;
+            app.click_track(0, crate::track_selection::ClickMods::Plain);
+            app.paste_clips_at_playhead();
+            assert!(
+                app.tracks[0].midi_instances.is_empty(),
+                "the paste was refused"
+            );
+            assert!(app
+                .status_message
+                .as_deref()
+                .is_some_and(|m| m.starts_with("Unfreeze ")));
+
+            app.tracks[0].frozen = None;
+            app.drop_on_track(0, DragPayload::MidiFromLibrary(clip), 8.0, true);
+            assert_eq!(app.tracks[0].midi_instances.len(), 1);
+        });
+    }
+
+    #[test]
+    fn a_frozen_tracks_input_knobs_are_inactive_and_a_drag_does_not_move_them() {
+        let (mut app, ctx, _) = empty_instruments(1);
+        app.selection = crate::Selection::None;
+        let gain = |app: &SlimphonicApp| parameters::track_input_gain(&app.tracks[0]).get();
+        let probe = layout_at(&mut app, &ctx, 1200.0);
+        let id = app.tracks[0].id;
+        let (_, gain_rect): (egui::Rect, egui::Rect) = ctx
+            .data(|d| d.get_temp(egui::Id::new(("input_knob_rects", id))))
+            .expect("the knobs are drawn");
+        let _ = probe;
+        let start = gain_rect.center();
+        let end = start - egui::vec2(0.0, 40.0);
+        let before = gain(&app);
+        app.tracks[0].frozen = Some(frozen_at(crate::audio::TapPoint::Dry));
+        // One frame so the cover is in the hit-test of the press.
+        let _ = layout_at(&mut app, &ctx, 1200.0);
+        drag_with(&mut app, &ctx, start, end, egui::Modifiers::NONE);
+        assert_eq!(gain(&app), before, "frozen: the knob stays put");
+        app.tracks[0].frozen = None;
+        let _ = layout_at(&mut app, &ctx, 1200.0);
+        drag_with(&mut app, &ctx, start, end, egui::Modifiers::NONE);
+        assert_ne!(gain(&app), before, "unfrozen: the same drag turns it");
+    }
+
+    #[test]
+    fn a_frozen_track_shows_a_snowflake_before_its_name_and_names_the_tap() {
+        let (mut app, ctx, _) = empty_instruments(1);
+        app.selection = crate::Selection::None;
+        let name = app.tracks[0].name.clone();
+        let has_flake = |texts: &[(String, egui::Pos2)]| {
+            texts
+                .iter()
+                .any(|(t, _)| *t == format!("{} {name}", crate::ui::icons::SNOWFLAKE))
+        };
+        assert!(!has_flake(&painted_texts(&mut app, &ctx, Vec::new())));
+        app.tracks[0].frozen = Some(frozen_at(crate::audio::TapPoint::Dry));
+        assert!(has_flake(&painted_texts(&mut app, &ctx, Vec::new())));
+        assert_eq!(app.tracks[0].freeze_hover(), Some("Frozen (instrument)"));
+        app.tracks[0].frozen = Some(frozen_at(crate::audio::TapPoint::Wet));
+        assert_eq!(app.tracks[0].freeze_hover(), Some("Frozen with effects"));
+        app.tracks[0].frozen = None;
+        assert!(!has_flake(&painted_texts(&mut app, &ctx, Vec::new())));
     }
 
     /// A Linked Automation Track's targets dialog lists only its parent

@@ -33,6 +33,10 @@ impl SlimphonicApp {
     /// Whether `lane` records MIDI when the Record button is on: the focus
     /// track, or one started with "Record now".
     pub(crate) fn midi_lane_is_target(&self, lane: u64) -> bool {
+        // A frozen lane takes no recording: its clips are locked.
+        if self.tracks.iter().any(|t| t.id == lane && t.is_frozen()) {
+            return false;
+        }
         self.selection.focus() == Some(lane)
             || self.midi_record_now.contains(&lane)
             || self.lane_has_active_claim(lane)
@@ -72,6 +76,9 @@ impl SlimphonicApp {
     /// An Instrument or Group track's "Record now": it records whatever
     /// plays into it from here, with the transport started.
     pub(crate) fn record_midi_now(&mut self, track_id: u64) {
+        if self.refuse_if_track_frozen(track_id) {
+            return;
+        }
         self.midi_record_now.insert(track_id);
         self.start_transport_for_recording();
     }

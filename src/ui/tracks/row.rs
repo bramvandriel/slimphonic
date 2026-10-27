@@ -11,7 +11,7 @@ use crate::app_inputs::ActiveTake;
 use crate::audio_input::{InputChannels, InputSource};
 use crate::track_selection::{ClickMods, RowVisual};
 use crate::ui::icons;
-use crate::ui::widgets::round_step_button;
+use crate::ui::widgets::{round_step_button, widget_state_scope, WidgetState};
 use std::collections::HashMap;
 
 /// A selecting click on row `i`, classified by the control scheme (the
@@ -591,14 +591,21 @@ fn draw_input_knobs(
             _ => false,
         };
         let mut knob_area = ui.new_child(egui::UiBuilder::new().max_rect(rect));
-        let response = crate::ui::mixer::strip_param_knob(
+        // A frozen track's input stage is baked into its file.
+        let response = widget_state_scope(
             &mut knob_area,
-            egui::Id::new((salt, track.id)),
-            &param,
-            control,
-            INPUT_KNOB_SIZE,
-            vu,
-            automated,
+            WidgetState::active_if(!track.is_frozen()),
+            |ui| {
+                crate::ui::mixer::strip_param_knob(
+                    ui,
+                    egui::Id::new((salt, track.id)),
+                    &param,
+                    control,
+                    INPUT_KNOB_SIZE,
+                    vu,
+                    automated,
+                )
+            },
         );
         let response = response.on_hover_text(format!(
             "{}: {}",
@@ -709,6 +716,7 @@ fn draw_name_button(ui: &mut egui::Ui, i: usize, track: &mut Track, row: &mut Ro
             row.visual(track.id) == RowVisual::Selected,
             highlight,
             &truncate_label(&track.name, NAME_MAX_CHARS),
+            track.freeze_hover(),
         );
         let name_response = name_drag(i, track.id, name_response, row);
         // Same select-then-open shape as every other
@@ -808,6 +816,7 @@ fn draw_name_button(ui: &mut egui::Ui, i: usize, track: &mut Track, row: &mut Ro
             row.visual(track.id) == RowVisual::Selected,
             highlight,
             &truncate_label(&track.name, NAME_MAX_CHARS),
+            track.freeze_hover(),
         );
         let name_response = name_drag(i, track.id, name_response, row);
         let input_popup_id = egui::Id::new(("input_dialog_popup", track.id));
@@ -910,6 +919,7 @@ fn draw_name_button(ui: &mut egui::Ui, i: usize, track: &mut Track, row: &mut Ro
             row.visual(track.id) == RowVisual::Selected,
             highlight,
             &truncate_label(&track.name, NAME_MAX_CHARS),
+            track.freeze_hover(),
         );
         let name_response = name_drag(i, track.id, name_response, row);
         // An empty Instrument track's name button picks a
@@ -1137,6 +1147,22 @@ pub(super) fn draw_track_lane(
     let lane_size = egui::vec2(ui.available_width(), row.row_height);
     let (lane_rect, lane_response) =
         ui.allocate_exact_size(lane_size, egui::Sense::click_and_drag());
+    if track.is_frozen() {
+        // The one gate for every gesture on a frozen lane: nothing is
+        // grabbed, trimmed, erased or opened; the Status bar says why.
+        if lane_response.clicked() {
+            selection_click(ui, i, row);
+        }
+        if lane_response.clicked()
+            || lane_response.double_clicked()
+            || lane_response.secondary_clicked()
+            || lane_response.drag_started_by(egui::PointerButton::Primary)
+        {
+            row.actions.frozen_refused = Some(i);
+        }
+        draw_lane_contents(ui, i, track, lane_rect, row);
+        return lane_rect;
+    }
     let ids = LaneIds::new(&lane_response);
     lane_hover_cursor(ui, track, lane_rect, &lane_response, &ids, row);
     lane_clicks(ui, i, track, lane_rect, &lane_response, row);
@@ -2080,6 +2106,7 @@ fn draw_lane_contents(
         row.pointer_pos,
         &selected_here,
         crate::track_layout::shows_clip_content(lane_rect.height(), &row.layout_config),
+        track.is_frozen(),
     );
     // A Groovebox whose window is shown has its temporary MIDI where it plays: the bar
     // under the playhead, or where its Play began.

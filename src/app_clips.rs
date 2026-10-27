@@ -566,7 +566,11 @@ impl SlimphonicApp {
     fn clips_in_beats(&self, track_ids: &[u64], lo: f32, hi: f32) -> Vec<SelectedClipInstance> {
         let libs = self.clip_libraries();
         let mut out = Vec::new();
-        for track in self.tracks.iter().filter(|t| track_ids.contains(&t.id)) {
+        for track in self
+            .tracks
+            .iter()
+            .filter(|t| track_ids.contains(&t.id) && !t.is_frozen())
+        {
             let ids = track
                 .midi_instances
                 .iter()
@@ -625,6 +629,9 @@ impl SlimphonicApp {
     /// placement (never its library clip), as one undo step. False if
     /// nothing is selected.
     pub(crate) fn delete_selected_clips(&mut self) -> bool {
+        if self.refuse_if_selection_frozen() {
+            return false;
+        }
         let members = self.clip_selection_resolved();
         if members.is_empty() {
             return false;
@@ -645,6 +652,9 @@ impl SlimphonicApp {
     /// its end"). The copies become the selection, as one undo step. False
     /// if nothing is selected.
     pub(crate) fn duplicate_selected_clip(&mut self) -> bool {
+        if self.refuse_if_selection_frozen() {
+            return false;
+        }
         let members = self.clip_selection_resolved();
         if members.is_empty() {
             return false;
@@ -727,6 +737,9 @@ impl SlimphonicApp {
     /// Ctrl+X: copy, then remove the originals (one undo step). Returns
     /// how many were cut.
     pub(crate) fn cut_selected_clips(&mut self) -> usize {
+        if self.refuse_if_selection_frozen() {
+            return 0;
+        }
         let count = self.copy_selected_clips();
         if count > 0 {
             self.delete_selected_clips();
@@ -764,6 +777,13 @@ impl SlimphonicApp {
                     .then_some(row)
             })
             .collect();
+        if targets
+            .iter()
+            .flatten()
+            .any(|&row| self.refuse_if_frozen(row))
+        {
+            return (0, 0);
+        }
         let skipped = targets.iter().filter(|t| t.is_none()).count();
         if skipped == clips.len() {
             return (0, skipped);
@@ -1013,6 +1033,9 @@ impl SlimphonicApp {
     /// the selection, the others stay; one undo step. False when nothing
     /// was cut.
     pub(crate) fn split_selected_clips_at_playhead(&mut self) -> bool {
+        if self.refuse_if_selection_frozen() {
+            return false;
+        }
         let members = self.clip_selection_resolved();
         if !members
             .iter()
@@ -1053,6 +1076,9 @@ impl SlimphonicApp {
     /// grid (nearest line, never before beat 0); one undo step. False when
     /// nothing is selected or all are on the grid already.
     pub(crate) fn quantize_selected_clips_start(&mut self) -> bool {
+        if self.refuse_if_selection_frozen() {
+            return false;
+        }
         let grid = self.snap_grid();
         let moves: Vec<(usize, SelectedClipInstance, f32)> = self
             .clip_selection_resolved()
@@ -1077,6 +1103,9 @@ impl SlimphonicApp {
     /// snap; all-or-nothing, so none passes beat 0; one undo step. False
     /// when nothing is selected or the move does not fit.
     pub(crate) fn nudge_selected_clips(&mut self, delta: f32) -> bool {
+        if self.refuse_if_selection_frozen() {
+            return false;
+        }
         let members = self.clip_selection_resolved();
         if members.is_empty() || members.iter().any(|(_, _, p)| p.start_beat + delta < -1e-4) {
             return false;

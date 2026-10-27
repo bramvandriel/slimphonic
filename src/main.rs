@@ -905,6 +905,21 @@ impl Track {
         self.frozen.is_some()
     }
 
+    /// The ❄'s hover text in the track's name; `None` when not frozen.
+    pub(crate) fn freeze_hover(&self) -> Option<&'static str> {
+        self.frozen.as_ref().map(|f| match f.tap {
+            audio::TapPoint::Wet => "Frozen with effects",
+            _ => "Frozen (instrument)",
+        })
+    }
+
+    /// Frozen at the wet tap: the effects are in the file too.
+    pub(crate) fn is_frozen_with_effects(&self) -> bool {
+        self.frozen
+            .as_ref()
+            .is_some_and(|f| f.tap == audio::TapPoint::Wet)
+    }
+
     /// Whether the track has an input stage worth trimming, so the Tracks
     /// pane shows its Input gain and Input pan knobs (and automation lists
     /// them): an Instrument track, or a Recording track with a bound

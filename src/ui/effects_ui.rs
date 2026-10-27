@@ -208,13 +208,18 @@ fn apply_undo_events(app: &mut SlimphonicApp, events: Vec<crate::clap_host::Pend
     }
 }
 
+const FROZEN_CHAIN_HINT: &str = "Frozen with effects: Unfreeze from the track menu";
+
 const CHAIN_POWER_HINT: &str = "Effects on/off. Off: the track's audio passes this chain untouched and its latency counts 0, so the other tracks' delay compensation shifts.";
 
 /// The chain's power pill at the right end of the heading row, in a child
 /// `Ui` bounded to the row's remaining width (a bare right-to-left layout
 /// would take the pane's whole width). A click flips the chain at once: not
 /// an undo step, the project's fingerprint marks it dirty.
-fn chain_power_toggle(ui: &mut egui::Ui, chain: &effects::EffectChain) {
+///
+/// A track frozen with effects shows a ❄ in the pill's place instead: the
+/// effects are in its file, and the chain's own on/off is not touched.
+fn chain_power_toggle(ui: &mut egui::Ui, chain: &effects::EffectChain, frozen_wet: bool) {
     let size = egui::vec2(
         ui.available_width().max(ui.spacing().interact_size.y),
         ui.spacing().interact_size.y,
@@ -223,6 +228,20 @@ fn chain_power_toggle(ui: &mut egui::Ui, chain: &effects::EffectChain) {
         size,
         egui::Layout::right_to_left(egui::Align::Center),
         |ui| {
+            if frozen_wet {
+                let size = ui.spacing().interact_size.y;
+                let (rect, response) =
+                    ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::hover());
+                ui.painter().text(
+                    rect.center(),
+                    egui::Align2::CENTER_CENTER,
+                    super::icons::SNOWFLAKE,
+                    egui::FontId::proportional(size * 0.8),
+                    ui.visuals().text_color(),
+                );
+                response.on_hover_text(FROZEN_CHAIN_HINT);
+                return;
+            }
             let on = chain.is_enabled();
             let response = super::widgets::power_toggle(ui, on).on_hover_text(CHAIN_POWER_HINT);
             if response.clicked() {
@@ -4157,7 +4176,7 @@ impl SlimphonicApp {
                         ui.separator();
                         ui.label("Out: Speakers");
                         if let Some(chain) = &master_chain {
-                            chain_power_toggle(ui, chain);
+                            chain_power_toggle(ui, chain, false);
                         }
                     });
                 } else {
@@ -4210,6 +4229,7 @@ impl SlimphonicApp {
                             };
                             let name = track.name.clone();
                             let chain = track.track.clone();
+                            let frozen_wet = track.is_frozen_with_effects();
                             ui.horizontal(|ui| {
                                 ui.strong("Filters & Effects");
                                 ui.separator();
@@ -4218,7 +4238,7 @@ impl SlimphonicApp {
                                 ui.label(format!("In: {inputs}"));
                                 ui.separator();
                                 ui.label(format!("Out: {outputs}"));
-                                chain_power_toggle(ui, &chain.effects);
+                                chain_power_toggle(ui, &chain.effects, frozen_wet);
                             });
                         }
                         None if selected_is_automation => {
@@ -9725,7 +9745,7 @@ mod chain_power_toggle_tests {
             egui::CentralPanel::default().show(ctx, |ui| {
                 ui.horizontal(|ui| {
                     ui.strong("Filters & Effects");
-                    chain_power_toggle(ui, &chain);
+                    chain_power_toggle(ui, &chain, false);
                 });
             });
         };
@@ -9755,5 +9775,67 @@ mod chain_power_toggle_tests {
         assert!(!chain.is_enabled(), "the first click turns it off");
         click(pos);
         assert!(chain.is_enabled(), "the second turns it on");
+    }
+
+    fn toggle_texts(
+        ctx: &egui::Context,
+        chain: &effects::EffectChain,
+        frozen_wet: bool,
+    ) -> Vec<String> {
+        fn collect(shape: &egui::Shape, out: &mut Vec<String>) {
+            match shape {
+                egui::Shape::Text(text) => out.push(text.galley.text().to_string()),
+                egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| collect(s, out)),
+                _ => {}
+            }
+        }
+        let output = ctx.run(Default::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.strong("Filters & Effects");
+                    chain_power_toggle(ui, chain, frozen_wet);
+                });
+            });
+        });
+        let mut out = Vec::new();
+        for clipped in &output.shapes {
+            collect(&clipped.shape, &mut out);
+        }
+        out
+    }
+
+    #[test]
+    fn a_track_frozen_with_effects_shows_a_snowflake_in_the_toggles_place_and_a_dry_freeze_keeps_the_toggle(
+    ) {
+        let ctx = crate::fonts::context();
+        let chain = effects::EffectChain::new();
+        let flake = crate::ui::icons::SNOWFLAKE.to_string();
+        let _ = toggle_texts(&ctx, &chain, true);
+        assert!(toggle_texts(&ctx, &chain, true).contains(&flake));
+        assert!(!toggle_texts(&ctx, &chain, false).contains(&flake));
+
+        // A click where the pill would be does not flip the chain, and the
+        // chain's own on/off is not touched by the freeze.
+        let pos = egui::pos2(ctx.screen_rect().right() - 20.0, 12.0);
+        for pressed in [true, false] {
+            let input = egui::RawInput {
+                events: vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: Default::default(),
+                    },
+                ],
+                ..Default::default()
+            };
+            let _ = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    ui.horizontal(|ui| chain_power_toggle(ui, &chain, true));
+                });
+            });
+        }
+        assert!(chain.is_enabled());
     }
 }

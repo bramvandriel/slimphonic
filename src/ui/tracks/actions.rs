@@ -142,6 +142,8 @@ pub(super) struct TracksPaneActions {
     pub add_automation_for: Option<u64>,
     /// A track menu's Freeze, Freeze with effects or Unfreeze: the track id.
     pub freeze_action: Option<(u64, crate::app_freeze::FreezeAction)>,
+    /// A press on a frozen track's lane: the track index, for the Status bar.
+    pub frozen_refused: Option<usize>,
     /// Exclusive solo needs every other track's state.
     pub solo_clicked_idx: Option<usize>,
     /// A +/- height button pressed on this track id: every selected
@@ -245,6 +247,7 @@ impl SlimphonicApp {
             group_action,
             add_automation_for,
             freeze_action,
+            frozen_refused,
             solo_clicked_idx,
             height_step,
             expand_collapsed,
@@ -397,6 +400,9 @@ impl SlimphonicApp {
         }
         if let Some(parent) = add_automation_for {
             self.add_automation_for(parent, true);
+        }
+        if let Some(idx) = frozen_refused {
+            self.refuse_if_frozen(idx);
         }
         if let Some((id, action)) = freeze_action {
             self.apply_freeze_action(id, action);
@@ -692,6 +698,9 @@ impl SlimphonicApp {
         beat: f32,
         effective_snap: bool,
     ) {
+        if self.refuse_if_frozen(idx) {
+            return;
+        }
         match payload {
             // A Sample track gets a new placed clip at the drop position,
             // or replaces an existing clip's content if dropped on one.

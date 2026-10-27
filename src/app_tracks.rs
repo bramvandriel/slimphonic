@@ -522,6 +522,9 @@ impl SlimphonicApp {
         let Some(idx) = self.tracks.iter().position(|t| t.id == action.track_id) else {
             return;
         };
+        if action.on && self.refuse_if_frozen(idx) {
+            return;
+        }
         let mut claims = self.tracks[idx].midi_claims.clone();
         if !crate::midi::routing::set_claim(&mut claims, &action.device, action.on) {
             return;
@@ -746,6 +749,12 @@ impl SlimphonicApp {
     /// only hidden, so it reopens as it was until `destroy_long_hidden_editors`
     /// frees it. (`WebInspector` is a placement key only: nothing to open.)
     pub(crate) fn open_editor(&mut self, which: EditorWindow) {
+        if let Some(notice) = self.frozen_editor_notice(which) {
+            // A frozen track's plugin is not edited: a notice takes its place.
+            self.close_editors_except(None);
+            self.freeze.notice = Some(notice);
+            return;
+        }
         self.close_editors_except(Some(which));
         match which {
             EditorWindow::Instrument(id) => {
@@ -792,6 +801,7 @@ impl SlimphonicApp {
     }
 
     fn close_editors_except(&mut self, keep: Option<EditorWindow>) {
+        self.freeze.notice = None;
         let now = self.ui_time;
         for track in &mut self.tracks {
             if track.show_editor && keep != Some(EditorWindow::Instrument(track.id)) {
