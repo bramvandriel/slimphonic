@@ -31,6 +31,7 @@ still finds them through this index:
 | 21 | Editor windows for model objects | `src/ui/CLAUDE.md` |
 | 22 | Dynamics-style panels | `src/ui/CLAUDE.md` |
 | 23 | Bram's taste in editor panels (LFO-macher rounds) | `src/ui/CLAUDE.md` |
+| 24 | Parallel summation stays bit-identical only with a fixed add order | `src/audio/CLAUDE.md` |
 
 A new section takes the next number and goes into the area file it is
 about; add its row here.

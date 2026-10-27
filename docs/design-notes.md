@@ -1753,3 +1753,31 @@ Added the same evening: a `manual-link` entry
   does, stamping entries from the transport's wall-clock mapping with a
   latency offset, notes-off on Stop and panic, and MIDI clock out; nothing
   in the log or queue assumes the reader is an effect slot.
+- **20261018. Parallel track graph** (`plans/20261018.ParallelGraph.md`, built as
+  U−1 to U4, 2026-10-26/27; `plans/20261017.MultiCore.md` before it concluded that
+  voice threading inside a synth is not worth it and a host-side track graph is)
+  — the mixer renders tracks that do not depend on each other on the
+  `clap.thread-pool` workers, bit for bit the serial mix at every worker count
+  (the summation order is kept, lesson 24 in `src/audio/CLAUDE.md`). Order of
+  work: a muted sidechain tap made silent (U−1), measurements (U0: wake p99
+  350 µs on an ordinary thread), the `src/platform/` seam (U1a), a serial
+  refactor proven against golden digests (U2), the pool's task-graph runner (U1)
+  with a `loom` model of its hand-out (U1b) and the stream's `WorkerContext`,
+  real-time workers only, `SIGXCPU` demotion (U1c), the executor (U3a), the
+  Threads Off · Auto setting in the CPU popup with its readouts (U3b; gate:
+  `bench_heavy_synths` 2.75x at 64 frames, 2.81x at 256), "Keep on one core" per
+  plugin on the Generic tab (U3c), and the contention back-off (U4: late wakes,
+  PSI `some avg10` above 20 %). Bram's choices: Off · Auto only, no core
+  pinning, at least one core free, Export always serial, the setting in the CPU
+  popup as two buttons. After his live check (2026-10-27: 5 of 6 cores, far
+  fewer overruns, no audible glitches) the default became Auto and the formula
+  less prudent: target 25 % of the block instead of 40 %, one spare thread past
+  the heaviest-chain bound (a greedy schedule over p threads only promises
+  total / p + the longest chain), and a worker given back after a second of
+  calmer audio instead of eight chunks. Deviations from the plan: one
+  `run_dag` per chunk instead of a session opened before the automation (no
+  pre-wake overlap); the cap by chain count rounds up and gets the spare; a
+  user's "Keep on one core" is a list (unchecking removes the row), so a plugin
+  on the built-in list cannot be released. Open: Bram's `stress -c 8` run to
+  confirm `PSI_BACKOFF_AVG10`; a render-ahead plan (U6) for tracks without live
+  input, Reaper-style.

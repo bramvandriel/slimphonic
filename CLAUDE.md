@@ -100,7 +100,9 @@ one area file your files belong to; do not read the rest of `docs/`.
   needs no special group (`rt_priority::raise_audio_thread_priority_async`).
   Test builds never request it (one `cargo test` run would use up the
   user's whole RealtimeKit allowance); `SLIMPHONIC_NO_REALTIME=1` skips it
-  at runtime.
+  at runtime. Every OS call (these, the core count, CPU pressure) sits behind
+  `src/platform/`, a stub elsewhere; a test keeps them out of the audio and
+  pool code.
 - **Serialization:** `serde`/`serde_json` for the project file format
   (`project.rs`): a hand-written, versioned-by-hand schema, not a
   `#[derive]` on the runtime structs, so the two shapes evolve apart.
@@ -127,6 +129,10 @@ Three layers, cleanly separated:
      old one. No shared lock, no allocation or free on the audio thread.
    - The audio thread only ever `try_lock`s, through `lock::LockIgnorePoison`,
      and a failed try skips that block's work, never stalls.
+   - With Threads on Auto, independent tracks render on the parallel graph's
+     workers (`audio/parallel.rs`), bit for bit the serial mix: every rule
+     here holds for those workers too, and the callback may wait for a task a
+     worker claimed (`src/audio/CLAUDE.md`, "The parallel track graph").
    - Every hosted plugin is split in two: an audio half behind a
      `lock::AudioMutex` (taken by the GUI only for a pointer swap), and a
      main-thread half (`native_gui`) that serves every main-thread call.

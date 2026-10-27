@@ -207,7 +207,8 @@ Preset management"). The design, from its record (plan A and later):
   Freedom blend's `ln`/`exp`, Duffing's `sin_cos` and escapes, and the
   synth renders a voice at a time); voices on `clap.thread-pool`
   (`thread_pool.rs`'s `bench_thread_pool_coordination`: 17-19 µs a job
-  to wake the parked workers, 37 worst, paid per rendered sub-block, so
+  for the unpark calls alone, 37 worst; a parked worker's real wake is
+  46-75 µs median, 350 µs p99, `bench_worker_wake_latency`; paid per rendered sub-block, so
   it only pays above about 3 µs a voice, and the heaviest patch would go
   from about 1780 to 450-940 µs, worst cases twice the median; but the
   audio thread then waits on other threads finishing their tasks, and

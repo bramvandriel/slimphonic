@@ -48,7 +48,9 @@ Recording and input capture: `src/audio_input/CLAUDE.md`.
 
 ## Real-time rules
 
-Rules that actually hold in this codebase, not just aspirations:
+Rules that actually hold in this codebase, not just aspirations. "The audio
+thread" means the callback and the graph's workers alike ("The parallel track
+graph" below):
 
 - Every value the audio thread reads live (volume, pan, mute, tempo, ...)
   is a plain atomic (`AtomicU32`/`AtomicBool`, with `f32` values stored via
@@ -281,6 +283,99 @@ rules: those under "Real-time rules" above, plus these engine-only ones:
   `midi_events_dropped` (also on the `[smoke]` line). No allocation, no
   blocking lock; `logging_a_block_allocates_nothing` and
   `delivering_notes_to_a_slot_allocates_nothing` hold it.
+
+## The parallel track graph (`audio/parallel.rs`, `thread_pool.rs`)
+
+The Threads setting (CPU popup: Off · Auto, default Auto, `settings::Threads`)
+lets the mixer render tracks that do not depend on each other on several
+cores. Output is bit for bit the serial mix at every worker count; only the
+order things run in changes (`plans/20261018.ParallelGraph.md`, built as
+U−1 to U4; `docs/design-notes.md` has the record).
+
+- **The cap**, recomputed by the GUI each frame (`push_graph_settings`,
+  `parallel::graph_cap`): 0 when Off, else the least of the pool size, the
+  performance cores less 2, less the live input captures and our PipeWire data
+  loop, and the workers that are real-time now. At least one core stays free of
+  real-time work.
+- **Per chunk, on the callback** (`GraphScratch::plan`, after `plan_routing`):
+  a light song (k 0 and the last block's summed track costs under the target)
+  skips building the Dag at all. Otherwise the Dag is built from `order` (Kahn's
+  processed prefix; tracks left in a routing cycle run on the caller after the
+  join, in `order`), seeded longest remaining path first from each track's
+  `last_cost_ns`. `workers_wanted`: the target is `GRAPH_TARGET_SHARE` (25 %) of
+  the chunk's budget, each thread charged `WAKE_P99_NS`; threads enough for the
+  budget, at most as many as there are heaviest chains in the total, and one spare
+  thread beyond what the last block needed. The hysteresis rises at once and
+  gives one worker back per second of calmer audio. Serial blocks with the
+  graph on time their tracks every 8th block (`SERIAL_MEASURE_EVERY`).
+- **Serial when** (counted in `graph_serial_blocks` while the graph is on): cap
+  0, k 0, more than `MAX_GRAPH_CHANNELS` (8) outputs, a render (Export, always;
+  bit-identical either way, so reconsider once live playback has proven itself),
+  more than `MAX_DAG_TASKS` (256) tasks, or the pool busy with a plugin's job.
+- **A new real-time rule: the callback may wait for a task a worker claimed**,
+  bounded by that plugin's `process`, as a hung plugin hangs the callback today.
+  Everything this file says of "the audio thread" holds for the callback and
+  its workers alike: no allocation, no blocking lock (each worker's allocations
+  and frees are counted in tests and asserted 0). Every wait loop spins, then
+  yields (caller and workers share one `SCHED_FIFO` priority, and an
+  equal-priority spinner is never preempted). The join is a drop guard whose
+  `Drop` sets `abort` first and cannot panic.
+- **Per-track buffers live on `TrackHandle`**: `output` (post-fader,
+  post-compensation), `sidechain_tap` and `note_out` are `RwLock`s taken only
+  with `try_write`/`try_read`; the Dag guarantees no overlap, so a miss counts
+  `graph_buffer_miss` (0 expected; a count is a scheduling bug or a GUI edit
+  mid-block), never a stall. `output_block` names the block that last wrote
+  `output`, so a consumer skips a stale one (a muted source). Sidechain and note
+  reads come only from finished predecessors.
+- **Panics**: each task runs in `catch_unwind`; a panic aborts the run (unclaimed
+  tasks skipped, running ones waited for) and the caller panics inside
+  `render_in_blocks`' `catch_unwind`, as a serial panic would.
+- **Workers** (`thread_pool.rs`): `pool_size_for(performance cores)` workers,
+  spawned once, never despawned. Each joins the open stream's `WorkerContext`
+  (the backend hands it out, `AudioStream::worker_context`) on its own thread,
+  outside any run; only workers that are real-time in the current context are
+  invited (`real_time_workers`). A `SIGXCPU` demotion or a failed join leaves a
+  worker out until the next context. A plugin's `request_exec` arriving during a
+  graph run executes inline on the calling thread.
+- **Keep on one core**: a track holding a plugin on `app_tracks::KEEP_ON_ONE_CORE`
+  (empty so far) or one the user checked on its Generic tab
+  (`PluginPrefs::keeps_on_one_core`) has `TrackHandle::process_on_caller` set;
+  its task runs on the caller only. The GUI raises the flag before a swap
+  brings such a plugin in and lowers it once it is gone.
+- **Contention** (`ContentionCap`): an invited worker that arrives later than
+  `WAKE_P99_NS` + a quarter block (`ThreadPool::set_late_after_ns`,
+  `last_run_was_late`) counts `graph_worker_late`; three such runs in a row, or
+  the GUI's once-a-second `platform::pressure::cpu_some_avg10` above
+  `PSI_BACKOFF_AVG10` (20 %, provisional), give one worker back
+  (`graph_backoffs`); five calm seconds take one again. None of the `graph_*`
+  counters is in `dropout_total`.
+- **CPU readings**: the callback's load stays the whole block's wall time; a
+  track's or plugin's load is measured on whichever thread ran it, so their sum
+  may exceed it.
+- **Proof**: `graph_fixture`'s golden digests (the serial refactor against the
+  pre-graph mix), `graph_on_matches_graph_off_bit_for_bit_over_five_hundred_seeds`,
+  `every_worker_count_from_zero_to_three_matches_the_serial_mix`, and a `loom`
+  model of the hand-out (`thread_pool/loom_model.rs`, about 11 minutes, not in
+  the ritual): `CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS="--cfg
+  slimphonic_loom" cargo test --release loom_ -- --ignored --nocapture`. Speed:
+  `bench_heavy_synths` (2.75x at 64 frames, 2.81x at 256, k 3, balanced profile,
+  2026-10-27) and `bench_worker_wake_latency` (the source of `WAKE_P99_NS`).
+
+### 24. Parallel summation stays bit-identical only if the order of every float add is fixed
+
+Floating-point addition is not associative, so "the same sources summed"
+differs in the last bits with the order. The graph keeps today's order, not
+an equivalent one: a Bus or Group, when its task starts, zeroes its `received`
+scratch, adds each source's `output` × edge gain in `order`, counting only
+sources earlier in `order` (`pos[src] < pos[dst]`, so a cycle source placed
+later adds nothing, as before), then adds that scratch to its own buffer. Every
+track does the fold even with no sources (`t + 0.0` turns `-0.0` into `+0.0`,
+and the serial mix did it). Master sums the direct-to-master tracks in `order`
+after the join, and the stems are taken there too. Two traps found on the way:
+accumulating into the destination as each source finishes (arrival order) and
+skipping the fold for a track without sources; both pass a "sounds the same"
+check and fail a digest. Test any change to the mix against the serial render
+over many seeds and worker counts, with exact equality.
 
 ## The engine's own files and neighbours
 

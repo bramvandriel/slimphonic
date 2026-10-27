@@ -478,7 +478,16 @@ summing in travel), never the raw value.
   on a helper thread while nothing processes that plugin, such as at load, at
   teardown or with no stream)
 - `thread_pool.rs` (the host side of `clap.thread-pool`, see the root `CLAUDE.md`, "Architecture", for why its workers are raised to the same real-time priority the
-  callback thread itself uses)
+  callback thread itself uses; the same workers run the mixer's parallel track
+  graph, `src/audio/CLAUDE.md`, "The parallel track graph". A plugin's
+  `request_exec` outside a graph run wakes the workers for its job as before;
+  during one it runs its tasks inline on the calling thread, which CLAP allows)
+- **Keep on one core**: a plugin that assumes one audio thread or keeps
+  thread-locals renders on the callback thread only, never on a graph worker:
+  the built-in `app_tracks::KEEP_ON_ONE_CORE` (empty so far; add one only with a
+  note on what breaks) or the user's checkbox on the wrapper's Generic tab, saved
+  per plugin (`PluginPrefs::keeps_on_one_core`, settings key
+  `plugin_keep_on_one_core`).
 
 ## 13. Diagnosing a live-reported plugin-hosting segfault
 
