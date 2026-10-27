@@ -212,6 +212,32 @@ fn apply_undo_events(app: &mut SlimphonicApp, events: Vec<crate::clap_host::Pend
 /// calling `on_click(action_id)`. Flattened: submenus become an italic
 /// header plus separator rather than a nested flyout (real nesting fights
 /// `context_menu`'s `FnOnce` closure more than it's worth).
+const CHAIN_POWER_HINT: &str = "Effects on/off. Off: the track's audio passes this chain untouched and its latency counts 0, so the other tracks' delay compensation shifts.";
+
+/// The chain's power pill at the right end of the heading row, in a child
+/// `Ui` bounded to the row's remaining width (a bare right-to-left layout
+/// would take the pane's whole width). A click flips the chain at once: not
+/// an undo step, the project's fingerprint marks it dirty.
+fn chain_power_toggle(ui: &mut egui::Ui, chain: &effects::EffectChain) {
+    const WIDTH: f32 = 28.0;
+    let size = egui::vec2(
+        ui.available_width().max(WIDTH),
+        ui.spacing().interact_size.y,
+    );
+    ui.allocate_ui_with_layout(
+        size,
+        egui::Layout::right_to_left(egui::Align::Center),
+        |ui| {
+            let on = chain.is_enabled();
+            let response = super::widgets::button_pill(ui, icons::POWER, on, WIDTH)
+                .on_hover_text(CHAIN_POWER_HINT);
+            if response.clicked() {
+                chain.set_enabled(!on);
+            }
+        },
+    );
+}
+
 fn draw_clap_menu_items(ui: &mut egui::Ui, items: &[ClapMenuItem], mut on_click: impl FnMut(u32)) {
     for item in items {
         match item {
@@ -4133,6 +4159,9 @@ impl SlimphonicApp {
                         ui.label(format!("In: {inputs}"));
                         ui.separator();
                         ui.label("Out: Speakers");
+                        if let Some(chain) = &master_chain {
+                            chain_power_toggle(ui, chain);
+                        }
                     });
                 } else {
                     match shown_track.and_then(|i| self.tracks.get(i)) {
@@ -4183,6 +4212,7 @@ impl SlimphonicApp {
                                 outputs.join(", ")
                             };
                             let name = track.name.clone();
+                            let chain = track.track.clone();
                             ui.horizontal(|ui| {
                                 ui.strong("Filters & Effects");
                                 ui.separator();
@@ -4191,6 +4221,7 @@ impl SlimphonicApp {
                                 ui.label(format!("In: {inputs}"));
                                 ui.separator();
                                 ui.label(format!("Out: {outputs}"));
+                                chain_power_toggle(ui, &chain.effects);
                             });
                         }
                         None if selected_is_automation => {
@@ -9671,5 +9702,50 @@ mod gui_scale_tests {
         let shown = ctx.memory(|m| m.area_rect(readout)).expect("the readout");
         assert!(bar.contains_rect(shown), "{shown:?} in {bar:?}");
         assert!(shown.right() <= knob.left(), "left of the knob");
+    }
+}
+
+#[cfg(test)]
+mod chain_power_toggle_tests {
+    use super::*;
+
+    #[test]
+    fn a_click_on_the_power_toggle_turns_the_chain_off_and_back_on() {
+        let ctx = crate::fonts::context();
+        let chain = effects::EffectChain::new();
+        let frame = |ctx: &egui::Context| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.strong("Filters & Effects");
+                    chain_power_toggle(ui, &chain);
+                });
+            });
+        };
+        // The pill sits at the row's right end; find it from a first frame.
+        let screen = ctx.screen_rect();
+        let _ = ctx.run(Default::default(), |ctx| frame(ctx));
+        let pos = egui::pos2(screen.right() - 20.0, 12.0);
+        let click = |pos: egui::Pos2| {
+            for pressed in [true, false] {
+                let input = egui::RawInput {
+                    events: vec![
+                        egui::Event::PointerMoved(pos),
+                        egui::Event::PointerButton {
+                            pos,
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: Default::default(),
+                        },
+                    ],
+                    ..Default::default()
+                };
+                let _ = ctx.run(input, |ctx| frame(ctx));
+            }
+        };
+        assert!(chain.is_enabled());
+        click(pos);
+        assert!(!chain.is_enabled(), "the first click turns it off");
+        click(pos);
+        assert!(chain.is_enabled(), "the second turns it on");
     }
 }

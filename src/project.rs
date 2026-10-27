@@ -49,6 +49,9 @@ pub struct ProjectFile {
     /// The Master bus's own Filters & Effects chain — see
     /// `TrackData::effects` for the per-track equivalent.
     pub master_effects: Vec<EffectSlotData>,
+    /// Master's whole chain switched off (absent: on).
+    #[serde(default)]
+    pub master_effects_off: bool,
     pub tracks: Vec<TrackData>,
     /// Hardware CCs bound to parameters (`midi_links.rs`).
     #[serde(default)]
@@ -158,6 +161,9 @@ pub struct TrackData {
     /// This track's own Filters & Effects chain, in processing order —
     /// see `EffectSlotData`.
     pub effects: Vec<EffectSlotData>,
+    /// The whole chain switched off (absent: on).
+    #[serde(default)]
+    pub effects_off: bool,
     /// Every destination this track's output goes to — see
     /// `RouteEdgeData`.
     pub route_targets: Vec<RouteEdgeData>,
@@ -1392,6 +1398,7 @@ mod tests {
                 generator: None,
             }],
             master_effects: Vec::new(),
+            master_effects_off: false,
             tracks: vec![
                 TrackData {
                     id: 7,
@@ -1445,6 +1452,7 @@ mod tests {
                         sample_path: Some("samples/kick.wav".to_string()),
                     },
                     effects: Vec::new(),
+                    effects_off: false,
                     route_targets: vec![RouteEdgeData {
                         target: RouteTargetData::Master,
                         gain: 100.0,
@@ -1498,6 +1506,7 @@ mod tests {
                     }],
                     instrument: InstrumentData::Empty,
                     effects: Vec::new(),
+                    effects_off: false,
                     route_targets: vec![RouteEdgeData {
                         target: RouteTargetData::Master,
                         gain: 100.0,

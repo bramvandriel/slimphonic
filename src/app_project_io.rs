@@ -751,6 +751,7 @@ impl SlimphonicApp {
             pending_route_targets.push((idx, td.route_targets));
 
             if let Some(handle) = self.tracks.get(idx).map(|t| t.track.clone()) {
+                handle.effects.set_enabled(!td.effects_off);
                 for effect_data in &td.effects {
                     if let Some(slot) = self.load_effect_onto_chain(
                         &handle.effects,
@@ -828,6 +829,7 @@ impl SlimphonicApp {
 
         if let Some(audio) = &self.audio {
             let master_effects = audio.master_effects.clone();
+            master_effects.set_enabled(!project_file.master_effects_off);
             for effect_data in &project_file.master_effects {
                 if let Some(slot) =
                     self.load_effect_onto_chain(&master_effects, effect_data, &dir, &mut warnings)
@@ -1329,6 +1331,7 @@ impl SlimphonicApp {
                 automation_instances,
                 instrument,
                 effects: effect_chain_data(&track.track.effects),
+                effects_off: !track.track.effects.is_enabled(),
                 route_targets: route_targets_data(&track.route_targets),
                 audio_input: audio_input_to_data(track.audio_input.as_ref()),
                 groovebox: track.groovebox.as_ref().map(project::groovebox_to_data),
@@ -1359,6 +1362,10 @@ impl SlimphonicApp {
             sample_library: sample_library_data,
             automation_library: automation_library_data,
             master_effects: master_effects_data,
+            master_effects_off: self
+                .audio
+                .as_ref()
+                .is_some_and(|a| !a.master_effects.is_enabled()),
             tracks: track_data,
             // An inactive link lost its target; saving it would aim it at
             // whatever plugin now has that parameter number.
@@ -1941,6 +1948,52 @@ mod save_as_tests {
             }
             std::fs::remove_dir_all(&dir).ok();
             let _ = std::fs::remove_file(wav);
+        });
+    }
+
+    /// A chain switched off, a track's and Master's, is still off after a
+    /// reload; a project without the fields loads with both on.
+    #[test]
+    fn a_chain_switched_off_stays_off_across_save_and_reload() {
+        crate::settings::with_temp_config_home(|| {
+            let on_fake = || {
+                let (backend, _driver) =
+                    crate::audio_backend::fake::FakeBackend::new((48_000, 48_000), 0);
+                let engine = crate::audio::AudioEngine::with_backend(Box::new(backend)).unwrap();
+                SlimphonicApp::new(egui::Context::default(), Some(engine), None)
+            };
+            let mut app = on_fake();
+            let off = app.add_track(InstrumentKind::Bus);
+            let on = app.add_track(InstrumentKind::Bus);
+            app.tracks[off].track.effects.set_enabled(false);
+            app.audio
+                .as_ref()
+                .unwrap()
+                .master_effects
+                .set_enabled(false);
+
+            let dir = empty_dir("chain_off");
+            app.save_project_as(dir.clone()).expect("save as");
+            let mut reopened = on_fake();
+            reopened.open_project(dir.clone()).expect("open");
+            assert!(!reopened.tracks[off].track.effects.is_enabled());
+            assert!(reopened.tracks[on].track.effects.is_enabled());
+            assert!(!reopened.audio.as_ref().unwrap().master_effects.is_enabled());
+
+            let path = dir.join("project.json");
+            let mut json: serde_json::Value =
+                serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+            json.as_object_mut().unwrap().remove("master_effects_off");
+            for track in json["tracks"].as_array_mut().unwrap() {
+                track.as_object_mut().unwrap().remove("effects_off");
+            }
+            std::fs::write(&path, serde_json::to_string(&json).unwrap()).unwrap();
+            let mut old = on_fake();
+            old.open_project(dir.clone())
+                .expect("open without the fields");
+            assert!(old.tracks.iter().all(|t| t.track.effects.is_enabled()));
+            assert!(old.audio.as_ref().unwrap().master_effects.is_enabled());
+            std::fs::remove_dir_all(&dir).ok();
         });
     }
 

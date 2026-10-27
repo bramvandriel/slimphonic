@@ -1701,6 +1701,11 @@ pub struct EffectChain {
     /// The last `AudioEngine::panic` generation `apply_panic` reset the
     /// whole chain for; audio thread.
     panic_applied: AtomicU64,
+    /// The whole chain's power switch: off, every slot is passed dry.
+    enabled: AtomicBool,
+    /// Set when the chain is turned on; the audio thread resets every slot
+    /// before its next `process`, so no stale delay or reverb tail plays.
+    reset_pending: AtomicBool,
     /// Blocks in which a slot's sidechain source was later than the slot's
     /// own audio (or than `MAX_ALIGN_FRAMES` could hold), so the tap could
     /// not be lined up and the slot took it as it was.
@@ -1752,8 +1757,35 @@ impl EffectChain {
             gui_slots: Mutex::new(Vec::new()),
             last_total_latency: AtomicU32::new(0),
             panic_applied: AtomicU64::new(0),
+            enabled: AtomicBool::new(true),
+            reset_pending: AtomicBool::new(false),
             sidechain_misaligned_blocks: AtomicU64::new(0),
         }
+    }
+
+    /// GUI: turns the whole chain on or off; turning it on makes the audio
+    /// thread reset every slot first.
+    pub fn set_enabled(&self, on: bool) {
+        if on && !self.enabled.load(Ordering::Relaxed) {
+            self.reset_pending.store(true, Ordering::Relaxed);
+        }
+        self.enabled.store(on, Ordering::Relaxed);
+    }
+
+    pub fn is_enabled(&self) -> bool {
+        self.enabled.load(Ordering::Relaxed)
+    }
+
+    /// Whether the chain as a whole is skipped this block. A later unit
+    /// (freeze) reuses the same skip path.
+    pub fn skip_block(&self) -> bool {
+        !self.is_enabled()
+    }
+
+    /// Whether the chain passes `slot` dry: the chain is skipped or the
+    /// slot is bypassed.
+    fn skips(&self, slot: &EffectSlot) -> bool {
+        self.skip_block() || slot.passes_dry()
     }
 
     /// Audio thread: how late the audio is at the input of the slot `slot_id`
@@ -1767,7 +1799,7 @@ impl EffectChain {
             if slot.id == slot_id {
                 return Some(late);
             }
-            if !slot.passes_dry() {
+            if !self.skips(slot) {
                 late = late.saturating_add(slot.latency.load(Ordering::Relaxed));
             }
         }
@@ -1788,7 +1820,7 @@ impl EffectChain {
         };
         let mut late = input_frames;
         let mut wait = 0;
-        for slot in slots.iter().filter(|slot| !slot.passes_dry()) {
+        for slot in slots.iter().filter(|slot| !self.skips(slot)) {
             if let Some(source_late) = slot.sidechain_source().and_then(&source_latency) {
                 wait = wait.max(source_late.saturating_sub(late));
             }
@@ -1872,7 +1904,7 @@ impl EffectChain {
         };
         let total = slots
             .iter()
-            .filter(|slot| !slot.passes_dry())
+            .filter(|slot| !self.skips(slot))
             .map(|slot| slot.latency.load(Ordering::Relaxed))
             .fold(0, u32::saturating_add);
         self.last_total_latency.store(total, Ordering::Relaxed);
@@ -1992,6 +2024,18 @@ impl EffectChain {
     ) -> u32 {
         let mut missed = 0;
         if let Ok(slots) = self.slots.try_lock_audio() {
+            if self.is_enabled() && self.reset_pending.load(Ordering::Relaxed) {
+                let mut all = true;
+                for slot in slots.iter() {
+                    match slot.processor.try_lock_audio() {
+                        Ok(mut processor) => processor.reset(),
+                        Err(_) => all = false,
+                    }
+                }
+                if all {
+                    self.reset_pending.store(false, Ordering::Relaxed);
+                }
+            }
             // The block's real-time budget, for each slot's CPU-load reading.
             let budget_secs = buffer
                 .len()
@@ -2000,7 +2044,7 @@ impl EffectChain {
                 .unwrap_or(0.0);
             let mut late = lateness.frames;
             for slot in slots.iter() {
-                if slot.passes_dry() {
+                if self.skips(slot) {
                     slot.deliver_pending_params();
                     // The plugin is not called, so its notes end with the
                     // next call.
@@ -2820,5 +2864,127 @@ mod control_flags_tests {
             0.0,
         );
         assert!(control.flags().automatable());
+    }
+}
+
+#[cfg(test)]
+mod chain_power_tests {
+    use super::*;
+
+    #[derive(Default)]
+    struct Counts {
+        process: AtomicUsize,
+        deliver: AtomicUsize,
+        reset: AtomicUsize,
+    }
+
+    /// Halves the signal and counts every call it gets.
+    struct CountingEffect(Arc<Counts>);
+    impl Effect for CountingEffect {
+        fn process(&mut self, buffer: &mut [f32], _channels: usize, _sample_rate: u32) {
+            self.0.process.fetch_add(1, Ordering::Relaxed);
+            buffer.iter_mut().for_each(|s| *s *= 0.5);
+        }
+        fn deliver_pending_params(&mut self) {
+            self.0.deliver.fetch_add(1, Ordering::Relaxed);
+        }
+        fn reset(&mut self) {
+            self.0.reset.fetch_add(1, Ordering::Relaxed);
+        }
+        fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+            self
+        }
+    }
+
+    fn chain_of(latencies: &[u32]) -> (EffectChain, Vec<Arc<Counts>>) {
+        let chain = EffectChain::new();
+        let mut counts = Vec::new();
+        for latency in latencies {
+            let c = Arc::new(Counts::default());
+            let slot = EffectSlot::new(
+                "Test".to_string(),
+                PluginSource::Ladspa {
+                    path: std::path::PathBuf::new(),
+                    index: 0,
+                },
+                Vec::new(),
+                Box::new(CountingEffect(c.clone())),
+                None,
+            );
+            slot.latency.store(*latency, Ordering::Relaxed);
+            chain.edit(|slots| slots.push(slot));
+            counts.push(c);
+        }
+        (chain, counts)
+    }
+
+    fn run(chain: &EffectChain, buffer: &mut [f32]) {
+        let transport = crate::instrument::TransportInfo::default();
+        let mut scratch = Vec::new();
+        chain.process(
+            buffer,
+            2,
+            48_000,
+            &transport,
+            0,
+            InputLateness::NONE,
+            &mut scratch,
+            &mut |_, _| None,
+        );
+    }
+
+    #[test]
+    fn a_chain_that_is_off_passes_the_buffer_untouched_and_calls_no_process() {
+        let (chain, counts) = chain_of(&[10, 20]);
+        chain.set_enabled(false);
+        let original = [0.25f32, -0.5, 0.75, 1.0];
+        let mut buffer = original;
+        run(&chain, &mut buffer);
+        assert_eq!(buffer, original);
+        for c in &counts {
+            assert_eq!(c.process.load(Ordering::Relaxed), 0);
+            assert_eq!(c.deliver.load(Ordering::Relaxed), 1, "params still arrive");
+        }
+        chain.set_enabled(true);
+        run(&chain, &mut buffer);
+        assert_eq!(buffer[0], 0.0625);
+    }
+
+    #[test]
+    fn a_chain_that_is_off_counts_no_latency_and_ignores_every_slot() {
+        let (chain, _) = chain_of(&[10, 20]);
+        let second = chain.snapshot()[1].id;
+        assert_eq!(chain.total_latency_samples(), 30);
+        assert_eq!(chain.latency_before_slot(second, 5), Some(15));
+        chain.set_enabled(false);
+        assert_eq!(chain.total_latency_samples(), 0);
+        assert_eq!(chain.latency_before_slot(second, 5), Some(5));
+        assert_eq!(chain.sidechain_wait(0, |_| Some(100)), 0);
+    }
+
+    #[test]
+    fn turning_a_chain_on_resets_each_slot_before_its_next_process() {
+        let (chain, counts) = chain_of(&[0, 0]);
+        let mut buffer = [1.0f32; 4];
+        run(&chain, &mut buffer);
+        assert!(counts.iter().all(|c| c.reset.load(Ordering::Relaxed) == 0));
+        chain.set_enabled(false);
+        run(&chain, &mut buffer);
+        assert!(counts.iter().all(|c| c.reset.load(Ordering::Relaxed) == 0));
+        chain.set_enabled(true);
+        run(&chain, &mut buffer);
+        run(&chain, &mut buffer);
+        for c in &counts {
+            assert_eq!(c.reset.load(Ordering::Relaxed), 1, "once, not every block");
+            assert_eq!(c.process.load(Ordering::Relaxed), 3);
+        }
+    }
+
+    #[test]
+    fn apply_panic_resets_every_slot_while_the_chain_is_off() {
+        let (chain, counts) = chain_of(&[0]);
+        chain.set_enabled(false);
+        chain.apply_panic(1);
+        assert_eq!(counts[0].reset.load(Ordering::Relaxed), 1);
     }
 }

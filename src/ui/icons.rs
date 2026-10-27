@@ -54,6 +54,9 @@ pub(crate) const ELLIPSIS: &str = "…";
 /// A plugin's own window, opened from its wrapper bar (a GUI that can't be embedded).
 pub(crate) const EXTERNAL_WINDOW: &str = "❐";
 
+/// The Filters & Effects heading's power toggle for the whole chain.
+pub(crate) const POWER: &str = "⚡";
+
 /// The metronome as line art, fitted and centred in `rect`. Unit geometry, in fractions of the
 /// square that fits `rect` less one stroke: trapezoid body (top x 0.40..0.60 at y 0.11, base
 /// x 0.25..0.75 at y 0.88), base plate x 0.20..0.80, y 0.88..1.0, knob circle (0.5, 0.06) r 0.05,
@@ -142,7 +145,7 @@ pub(crate) fn paint_keyboard(painter: &egui::Painter, rect: egui::Rect, color: e
 mod tests {
     use super::*;
 
-    const ALL: [&str; 24] = [
+    const ALL: [&str; 25] = [
         SAMPLE,
         INSTRUMENT,
         EFFECT,
@@ -167,6 +170,7 @@ mod tests {
         GENERATED,
         ROW_MENU,
         EXTERNAL_WINDOW,
+        POWER,
     ];
 
     /// The flat keyboard stays inside the rect it is given.

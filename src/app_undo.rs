@@ -118,6 +118,8 @@ pub(crate) struct AppSnapshot {
     loop_range: Option<crate::loop_range::LoopRange>,
     /// Master's effect chain, in order; empty with no stream.
     master_effects: Vec<EffectSnap>,
+    /// Master's chain power switch (not an undo step itself, restored by others).
+    master_effects_on: bool,
     links: Vec<crate::midi_links::ControllerLink>,
 }
 
@@ -154,6 +156,8 @@ struct TrackSnap {
     instrument_state: Option<SavedPluginState>,
     /// Its effect chain, in order.
     effects: Vec<EffectSnap>,
+    /// Its chain's power switch.
+    effects_on: bool,
     /// The Groovebox's pattern (a few KB, cloned every checkpoint).
     groovebox: Option<crate::midi_generator::groovebox::Groovebox>,
 }
@@ -339,6 +343,7 @@ impl SlimphonicApp {
                     audio_input: c.audio_input.clone(),
                     instrument_state: None,
                     effects: snapshot_chain(&c.track.effects),
+                    effects_on: c.track.effects.is_enabled(),
                     groovebox: c.groovebox.clone(),
                 })
                 .collect(),
@@ -352,6 +357,10 @@ impl SlimphonicApp {
                 .as_ref()
                 .map(|a| snapshot_chain(&a.master_effects))
                 .unwrap_or_default(),
+            master_effects_on: self
+                .audio
+                .as_ref()
+                .is_none_or(|a| a.master_effects.is_enabled()),
             links: self.links.clone(),
         }
     }
@@ -601,7 +610,7 @@ impl SlimphonicApp {
         // `self.tracks` is back in place.
         let mut pending_loads: Vec<(usize, SlotSnap, Option<SavedPluginState>)> = Vec::new();
         // (track index, its chain), restored once the instruments are.
-        let mut pending_chains: Vec<(usize, Vec<EffectSnap>)> = Vec::new();
+        let mut pending_chains: Vec<(usize, Vec<EffectSnap>, bool)> = Vec::new();
         let mut tracks: Vec<Track> = Vec::with_capacity(snapshot.tracks.len());
         for cs in snapshot.tracks {
             max_id = max_id.max(cs.id + 1);
@@ -691,7 +700,7 @@ impl SlimphonicApp {
             track.automation_instances = cs.automation_instances;
             track.audio_input = cs.audio_input;
             track.groovebox = cs.groovebox;
-            pending_chains.push((idx, cs.effects));
+            pending_chains.push((idx, cs.effects, cs.effects_on));
             tracks.push(track);
         }
         self.tracks = tracks;
@@ -764,12 +773,14 @@ impl SlimphonicApp {
             }
         }
 
-        for (idx, effects) in pending_chains {
+        for (idx, effects, on) in pending_chains {
             let (id, handle) = (self.tracks[idx].id, self.tracks[idx].track.clone());
+            handle.effects.set_enabled(on);
             let outgoing = outgoing.chain_mut(crate::EffectChainId::Track(id));
             self.restore_chain(&handle.effects, effects, outgoing);
         }
         if let Some(master) = self.audio.as_ref().map(|a| a.master_effects.clone()) {
+            master.set_enabled(snapshot.master_effects_on);
             self.restore_chain(
                 &master,
                 snapshot.master_effects,
@@ -1081,6 +1092,7 @@ fn hash_plugin_state(
 /// by its plugin's identity, bypass, sidechain and MIDI sources and plugin state.
 fn chain_fingerprint(hasher: &mut impl std::hash::Hasher, chain: &crate::effects::EffectChain) {
     use std::hash::Hash;
+    hasher.write_u8(chain.is_enabled() as u8);
     chain.with_slots(|slots| {
         hasher.write_usize(slots.len());
         for slot in slots {
@@ -1267,6 +1279,56 @@ mod loop_range_undo_tests {
         assert_eq!(app.dirty_fingerprint(), before);
         app.remove_loop_range();
         assert_ne!(app.dirty_fingerprint(), before);
+    }
+}
+
+#[cfg(test)]
+mod chain_power_undo_tests {
+    use crate::{InstrumentKind, SlimphonicApp};
+
+    fn app_on_fake() -> SlimphonicApp {
+        let (backend, _driver) = crate::audio_backend::fake::FakeBackend::new((48_000, 48_000), 0);
+        let engine = crate::audio::AudioEngine::with_backend(Box::new(backend)).unwrap();
+        SlimphonicApp::new(egui::Context::default(), Some(engine), None)
+    }
+
+    /// The switch is no undo step, but an unrelated step puts it back as it
+    /// was at its checkpoint, for a track's chain and Master's.
+    #[test]
+    fn an_unrelated_undo_restores_each_chains_power_as_it_was_at_the_checkpoint() {
+        let mut app = app_on_fake();
+        let idx = app.add_track(InstrumentKind::Bus);
+        let track = app.tracks[idx].track.clone();
+        let master = app.audio.as_ref().unwrap().master_effects.clone();
+        track.effects.set_enabled(false);
+        master.set_enabled(false);
+        let depth = app.app_undo_stack.len();
+        app.push_app_undo();
+        track.effects.set_enabled(true);
+        master.set_enabled(true);
+        assert_eq!(
+            app.app_undo_stack.len(),
+            depth + 1,
+            "toggling pushed nothing"
+        );
+
+        app.undo();
+        assert!(!track.effects.is_enabled());
+        assert!(!master.is_enabled());
+        app.redo();
+        assert!(track.effects.is_enabled());
+        assert!(master.is_enabled());
+    }
+
+    #[test]
+    fn switching_a_chain_off_is_unsaved_work() {
+        let mut app = app_on_fake();
+        let idx = app.add_track(InstrumentKind::Bus);
+        let before = app.dirty_fingerprint();
+        app.tracks[idx].track.effects.set_enabled(false);
+        assert_ne!(app.dirty_fingerprint(), before);
+        app.tracks[idx].track.effects.set_enabled(true);
+        assert_eq!(app.dirty_fingerprint(), before);
     }
 }
 
