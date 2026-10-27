@@ -36,6 +36,7 @@ mod app_undo;
 mod app_web_catalog;
 mod atomic_value;
 mod clap_host;
+mod clip_mix;
 mod clip_placement;
 mod clip_time;
 mod clock_drift;
@@ -308,12 +309,18 @@ struct SampleLibraryClip {
 /// One placement of a library sample on a Sample or Recording track's
 /// lane, played through the track's hidden Sampler; `trim_start` becomes
 /// its "Start Offset". Untrimmed it follows the sample's natural length
-/// (so the tempo); an edge drag pins it.
+/// (so the tempo); an edge drag pins it. Its place in
+/// `Track::sample_instances` is its stacking order, later on top; the fades
+/// and gain are read through `clip_mix::resolve_clips`.
 #[derive(Clone)]
 struct SampleClipInstance {
     id: u64,
     sample_id: u64,
     placement: Placement,
+    fade_in: clip_mix::ClipFade,
+    fade_out: clip_mix::ClipFade,
+    /// Clip gain in dB, `clip_mix::MIN_GAIN_DB..=MAX_GAIN_DB`.
+    gain_db: f32,
 }
 
 impl SampleLibraryClip {
@@ -1195,6 +1202,8 @@ struct SlimphonicApp {
     /// Snap grid as "1 beat divided into N".
     grid_division: u32,
     snap_enabled: bool,
+    /// The project's "Declick clip edges" (`clip_mix`), saved with it; no undo step.
+    declick_clip_edges: bool,
     /// `plans/20260923.ComputerKeyboardAsMidi.md`: lets the computer
     /// keyboard play the selected track like a scale-locked MIDI
     /// keyboard. Defaults on at every launch (reversed from an earlier,
@@ -1632,6 +1641,7 @@ impl SlimphonicApp {
             time_sig_den: 4,
             grid_division: 2,
             snap_enabled: true,
+            declick_clip_edges: true,
             keyboard_as_midi_enabled: true,
             keyboard: preferred_keyboard_layout.unwrap_or_default(),
             keyboard_held_notes: Default::default(),
@@ -2552,6 +2562,9 @@ mod desired_sample_for_track_tests {
                 trim_start: 0.0,
                 length: PlacementLength::Pinned(length_beats),
             },
+            fade_in: Default::default(),
+            fade_out: Default::default(),
+            gain_db: 0.0,
         }
     }
 

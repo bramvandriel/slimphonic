@@ -133,6 +133,9 @@ impl SlimphonicApp {
                     trim_start: 0.0,
                     length: crate::clip_placement::PlacementLength::FollowsClip,
                 },
+                fade_in: Default::default(),
+                fade_out: Default::default(),
+                gain_db: 0.0,
             });
         }
     }
@@ -493,6 +496,32 @@ impl SlimphonicApp {
             new_start_beat,
             snap,
         );
+        // A moved clip lands on top of what it now overlaps (a cross-track move already
+        // pushed it last); it joins the move's undo step.
+        if let Some(track) = self.tracks.get_mut(target_idx) {
+            raise_to_top(&mut track.sample_instances, instance_id);
+        }
+    }
+
+    /// The clip menu's Bring to front: the clip becomes the top of its lane's stack
+    /// (the end of `sample_instances`), one undo step; nothing to do, nothing pushed,
+    /// when it is on top already.
+    pub(crate) fn bring_sample_instance_to_front(&mut self, track_idx: usize, instance_id: u64) {
+        if self.refuse_if_frozen(track_idx) {
+            return;
+        }
+        let on_top = self
+            .tracks
+            .get(track_idx)
+            .and_then(|t| t.sample_instances.last())
+            .is_none_or(|last| last.id == instance_id);
+        if on_top {
+            return;
+        }
+        self.push_app_undo();
+        if let Some(track) = self.tracks.get_mut(track_idx) {
+            raise_to_top(&mut track.sample_instances, instance_id);
+        }
     }
 
     /// Finishes a Ctrl+drag duplicate of a sample clip.
@@ -643,6 +672,14 @@ impl SlimphonicApp {
 /// The status message for a sample that loaded with `warnings`, if any.
 fn loaded_with_warnings(path: &Path, warnings: LoadWarnings) -> Option<String> {
     warnings.into_status_message(&format!("Loaded {}", sample_display_name(path)))
+}
+
+/// Moves instance `id` to the end of `instances`, the top of the stack.
+pub(crate) fn raise_to_top(instances: &mut Vec<SampleClipInstance>, id: u64) {
+    if let Some(pos) = instances.iter().position(|i| i.id == id) {
+        let inst = instances.remove(pos);
+        instances.push(inst);
+    }
 }
 
 #[cfg(test)]
@@ -991,6 +1028,86 @@ pub(crate) mod sample_clip_instance_tests {
             "the id counter must have moved past the predicted id"
         );
 
+        std::fs::remove_file(&path).ok();
+    }
+
+    fn ids(app: &SlimphonicApp, idx: usize) -> Vec<u64> {
+        app.tracks[idx]
+            .sample_instances
+            .iter()
+            .map(|i| i.id)
+            .collect()
+    }
+
+    fn two_clips(name: &str) -> (SlimphonicApp, usize, std::path::PathBuf, Vec<u64>) {
+        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        let idx = app.add_track(InstrumentKind::Sample);
+        let path = temp_wav(name, 44100, 4410);
+        app.create_sample_instance(idx, &path, 0.0);
+        app.create_sample_instance(idx, &path, 4.0);
+        let order = ids(&app, idx);
+        (app, idx, path, order)
+    }
+
+    #[test]
+    fn a_new_sample_clip_is_placed_on_top_with_default_fades_and_gain() {
+        let (app, idx, path, order) = two_clips("stack_create");
+        assert_eq!(order.len(), 2);
+        assert!(order[0] < order[1], "the later placement is last, on top");
+        let top = &app.tracks[idx].sample_instances[1];
+        assert_eq!(top.fade_in, crate::clip_mix::ClipFade::default());
+        assert_eq!(top.fade_out, crate::clip_mix::ClipFade::default());
+        assert_eq!(top.gain_db, 0.0);
+        std::fs::remove_file(&path).ok();
+    }
+
+    #[test]
+    fn moving_a_sample_clip_brings_it_to_the_top_of_the_stack() {
+        let (mut app, idx, path, order) = two_clips("stack_move");
+        app.move_sample_instance(idx, order[0], idx, 3.0, true);
+        assert_eq!(ids(&app, idx), vec![order[1], order[0]]);
+        // Across tracks it arrives last on the target.
+        let other = app.add_track(InstrumentKind::Sample);
+        app.create_sample_instance(other, &path, 0.0);
+        let resident = app.tracks[other].sample_instances[0].id;
+        app.move_sample_instance(idx, order[1], other, 0.0, true);
+        assert_eq!(ids(&app, other), vec![resident, order[1]]);
+        std::fs::remove_file(&path).ok();
+    }
+
+    #[test]
+    fn duplicating_a_sample_clip_puts_the_copy_on_top() {
+        let (mut app, idx, path, order) = two_clips("stack_duplicate");
+        let copy = app.tracks[idx].sample_instances[0].clone();
+        let new_id = app.next_sample_instance_id;
+        app.finish_duplicate_sample_instance(idx, new_id, copy);
+        assert_eq!(ids(&app, idx), vec![order[0], order[1], new_id]);
+        std::fs::remove_file(&path).ok();
+    }
+
+    #[test]
+    fn trimming_a_sample_clip_does_not_reorder_the_stack() {
+        use crate::clip_placement::{apply_resize, InstanceDragKind, InstanceDragState};
+        let (mut app, idx, path, order) = two_clips("stack_trim");
+        let grid = crate::span_edit::SnapGrid::new(2, crate::time_signature::TimeSignature::COMMON);
+        let list = &mut app.tracks[idx].sample_instances;
+        let state = InstanceDragState::begin(&list[0], InstanceDragKind::ResizeLeft, 1.0, None);
+        apply_resize(list, &state, 0.5, grid, false);
+        assert_eq!(ids(&app, idx), order);
+        std::fs::remove_file(&path).ok();
+    }
+
+    #[test]
+    fn bring_to_front_moves_a_clip_to_the_top_in_one_undo_step() {
+        let (mut app, idx, path, order) = two_clips("stack_front");
+        app.bring_sample_instance_to_front(idx, order[0]);
+        assert_eq!(ids(&app, idx), vec![order[1], order[0]]);
+        app.undo();
+        assert_eq!(ids(&app, idx), order, "one undo restores the order");
+        // Already on top: no step is pushed.
+        let steps = app.app_undo_stack.len();
+        app.bring_sample_instance_to_front(idx, order[1]);
+        assert_eq!(app.app_undo_stack.len(), steps);
         std::fs::remove_file(&path).ok();
     }
 

@@ -32,6 +32,65 @@ fn placement_to_data(p: &crate::clip_placement::Placement) -> project::Placement
     }
 }
 
+fn clip_fade_to_data(f: &crate::clip_mix::ClipFade) -> project::ClipFadeData {
+    project::ClipFadeData {
+        manual_secs: f.manual_secs,
+        shape: match f.shape {
+            curve::FadeShape::SCurve => project::FadeShapeData::SCurve,
+            curve::FadeShape::Single => project::FadeShapeData::Single,
+        },
+        tension: f.tension,
+    }
+}
+
+/// A fade read from a file; `None` when its numbers are not usable (not finite, a
+/// negative length, a tension outside -1..1).
+fn clip_fade_from_data(d: project::ClipFadeData) -> Option<crate::clip_mix::ClipFade> {
+    let length_ok = d
+        .manual_secs
+        .is_none_or(|secs| secs.is_finite() && secs >= 0.0);
+    let tension_ok = d.tension.is_finite() && (-1.0..=1.0).contains(&d.tension);
+    (length_ok && tension_ok).then_some(crate::clip_mix::ClipFade {
+        manual_secs: d.manual_secs,
+        shape: match d.shape {
+            project::FadeShapeData::SCurve => curve::FadeShape::SCurve,
+            project::FadeShapeData::Single => curve::FadeShape::Single,
+        },
+        tension: d.tension,
+    })
+}
+
+/// A clip gain read from a file, clamped into range; `None` when it is not finite.
+fn clip_gain_from_data(db: f32) -> Option<f32> {
+    db.is_finite()
+        .then_some(db.clamp(crate::clip_mix::MIN_GAIN_DB, crate::clip_mix::MAX_GAIN_DB))
+}
+
+/// The fades and gain of a sample clip from its file record, defaults for each part that
+/// is invalid; the flag says whether any part was.
+fn sample_clip_fields_from_data(
+    sd: &project::SampleInstanceData,
+) -> (
+    crate::clip_mix::ClipFade,
+    crate::clip_mix::ClipFade,
+    f32,
+    bool,
+) {
+    let fade_in = clip_fade_from_data(sd.fade_in);
+    let fade_out = clip_fade_from_data(sd.fade_out);
+    let gain = clip_gain_from_data(sd.gain_db);
+    let all_valid = fade_in.is_some()
+        && fade_out.is_some()
+        && gain.is_some()
+        && (crate::clip_mix::MIN_GAIN_DB..=crate::clip_mix::MAX_GAIN_DB).contains(&sd.gain_db);
+    (
+        fade_in.unwrap_or_default(),
+        fade_out.unwrap_or_default(),
+        gain.unwrap_or(0.0),
+        !all_valid,
+    )
+}
+
 fn placement_from_data(d: project::PlacementData) -> crate::clip_placement::Placement {
     crate::clip_placement::Placement {
         start_beat: d.start_beat,
@@ -306,6 +365,7 @@ impl SlimphonicApp {
         self.time_sig_den = 4;
         self.grid_division = 2;
         self.snap_enabled = true;
+        self.declick_clip_edges = true;
         self.count_in = Default::default();
         self.follow = Default::default();
         self.follow_animation = None;
@@ -357,6 +417,7 @@ impl SlimphonicApp {
         self.time_sig_den = meter.den;
         self.grid_division = project_file.grid_division;
         self.snap_enabled = project_file.snap_enabled;
+        self.declick_clip_edges = project_file.declick_clip_edges;
         self.count_in = crate::app_follow::CountIn {
             on_record: project_file.count_in.on_record,
             on_play: project_file.count_in.on_play,
@@ -711,6 +772,7 @@ impl SlimphonicApp {
                     placement: placement_from_data(mid.placement),
                 });
             }
+            let mut invalid_clip_fields = 0;
             for sd in td.sample_instances {
                 if !self.sample_library.iter().any(|c| c.id == sd.sample_id) {
                     warnings.push(format!(
@@ -721,11 +783,23 @@ impl SlimphonicApp {
                 }
                 let id = self.next_sample_instance_id;
                 self.next_sample_instance_id += 1;
+                let (fade_in, fade_out, gain_db, invalid) = sample_clip_fields_from_data(&sd);
+                invalid_clip_fields += usize::from(invalid);
                 track.sample_instances.push(SampleClipInstance {
                     id,
                     sample_id: sd.sample_id,
                     placement: placement_from_data(sd.placement),
+                    fade_in,
+                    fade_out,
+                    gain_db,
                 });
+            }
+            if invalid_clip_fields > 0 {
+                warnings.push(format!(
+                    "track {}: {invalid_clip_fields} sample clip(s) had an invalid fade or gain, \
+                     which was replaced by the default",
+                    idx + 1
+                ));
             }
             for ad in td.automation_instances {
                 if !self.automation_library.iter().any(|c| c.id == ad.clip_id) {
@@ -1278,6 +1352,9 @@ impl SlimphonicApp {
                 .map(|inst| project::SampleInstanceData {
                     sample_id: inst.sample_id,
                     placement: placement_to_data(&inst.placement),
+                    fade_in: clip_fade_to_data(&inst.fade_in),
+                    fade_out: clip_fade_to_data(&inst.fade_out),
+                    gain_db: inst.gain_db,
                 })
                 .collect();
             let automation_instances = track
@@ -1358,6 +1435,7 @@ impl SlimphonicApp {
             time_sig_den: self.time_sig_den,
             grid_division: self.grid_division,
             snap_enabled: self.snap_enabled,
+            declick_clip_edges: self.declick_clip_edges,
             count_in: project::CountInData {
                 on_record: self.count_in.on_record,
                 on_play: self.count_in.on_play,
@@ -3593,5 +3671,130 @@ mod plugin_state_round_trip_tests {
             app.graceful_shutdown_plugins();
             std::fs::remove_dir_all(&dir).ok();
         });
+    }
+}
+
+#[cfg(test)]
+mod sample_clip_fields_tests {
+    use super::*;
+    use crate::app_samples::sample_clip_instance_tests::temp_wav;
+    use crate::clip_mix::ClipFade;
+    use eframe::egui;
+
+    fn fade(manual_secs: Option<f32>, tension: f32) -> project::ClipFadeData {
+        project::ClipFadeData {
+            manual_secs,
+            shape: project::FadeShapeData::SCurve,
+            tension,
+        }
+    }
+
+    fn saved_project(name: &str) -> (PathBuf, PathBuf) {
+        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        let track = app.add_track(crate::InstrumentKind::Sample);
+        let wav = temp_wav(name, 44100, 4410);
+        app.create_sample_instance(track, &wav, 0.0);
+        app.tracks[track].sample_instances[0].fade_in = ClipFade {
+            manual_secs: Some(0.125),
+            shape: curve::FadeShape::Single,
+            tension: -0.5,
+        };
+        app.tracks[track].sample_instances[0].gain_db = -3.5;
+        app.declick_clip_edges = false;
+        let dir = std::env::temp_dir().join(format!(
+            "slimphonic_clip_fields_{name}_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        app.save_project_as(dir.clone()).expect("save");
+        (dir, wav)
+    }
+
+    #[test]
+    fn fades_gain_and_the_declick_flag_round_trip_through_the_project_file() {
+        crate::settings::with_temp_config_home(|| {
+            let (dir, wav) = saved_project("round_trip");
+            let mut reopened = SlimphonicApp::new(egui::Context::default(), None, None);
+            assert!(reopened.declick_clip_edges, "on by default");
+            reopened.open_project(dir.clone()).expect("open");
+            let track = reopened
+                .tracks
+                .iter()
+                .find(|t| !t.sample_instances.is_empty())
+                .unwrap();
+            let inst = &track.sample_instances[0];
+            assert_eq!(
+                inst.fade_in,
+                ClipFade {
+                    manual_secs: Some(0.125),
+                    shape: curve::FadeShape::Single,
+                    tension: -0.5
+                }
+            );
+            assert_eq!(inst.fade_out, ClipFade::default());
+            assert_eq!(inst.gain_db, -3.5);
+            assert!(!reopened.declick_clip_edges);
+            std::fs::remove_dir_all(&dir).ok();
+            let _ = std::fs::remove_file(wav);
+        });
+    }
+
+    #[test]
+    fn a_hand_edited_invalid_fade_loads_as_the_default_with_one_warning() {
+        crate::settings::with_temp_config_home(|| {
+            let (dir, wav) = saved_project("invalid_fields");
+            let path = dir.join("project.json");
+            let mut json: serde_json::Value =
+                serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+            let sample_track = json["tracks"]
+                .as_array_mut()
+                .unwrap()
+                .iter_mut()
+                .find(|t| !t["sample_instances"].as_array().unwrap().is_empty())
+                .unwrap();
+            let inst = &mut sample_track["sample_instances"][0];
+            inst["fade_in"]["tension"] = serde_json::json!(7.0);
+            inst["fade_out"]["manual_secs"] = serde_json::json!(-1.0);
+            inst["gain_db"] = serde_json::json!(500.0);
+            std::fs::write(&path, serde_json::to_string(&json).unwrap()).unwrap();
+
+            let mut reopened = SlimphonicApp::new(egui::Context::default(), None, None);
+            reopened.open_project(dir.clone()).expect("open");
+            let inst = &reopened
+                .tracks
+                .iter()
+                .find(|t| !t.sample_instances.is_empty())
+                .unwrap()
+                .sample_instances[0];
+            assert_eq!(inst.fade_in, ClipFade::default());
+            assert_eq!(inst.fade_out, ClipFade::default());
+            assert_eq!(inst.gain_db, crate::clip_mix::MAX_GAIN_DB, "clamped");
+            let msg = reopened.status_message.clone().unwrap_or_default();
+            assert_eq!(
+                msg.matches("invalid fade or gain").count(),
+                1,
+                "got: {msg:?}"
+            );
+            std::fs::remove_dir_all(&dir).ok();
+            let _ = std::fs::remove_file(wav);
+        });
+    }
+
+    #[test]
+    fn nan_negative_and_out_of_range_fades_and_gains_are_rejected() {
+        assert!(clip_fade_from_data(fade(None, 0.0)).is_some());
+        assert!(clip_fade_from_data(fade(Some(0.0), 1.0)).is_some());
+        assert!(clip_fade_from_data(fade(Some(f32::NAN), 0.0)).is_none());
+        assert!(clip_fade_from_data(fade(Some(f32::INFINITY), 0.0)).is_none());
+        assert!(clip_fade_from_data(fade(Some(-0.1), 0.0)).is_none());
+        assert!(clip_fade_from_data(fade(None, f32::NAN)).is_none());
+        assert!(clip_fade_from_data(fade(None, 1.5)).is_none());
+        assert!(clip_fade_from_data(fade(None, -1.5)).is_none());
+        assert_eq!(clip_gain_from_data(f32::NAN), None);
+        assert_eq!(clip_gain_from_data(f32::NEG_INFINITY), None);
+        assert_eq!(clip_gain_from_data(-500.0), Some(-96.0));
+        assert_eq!(clip_gain_from_data(100.0), Some(24.0));
+        assert_eq!(clip_gain_from_data(-3.0), Some(-3.0));
     }
 }

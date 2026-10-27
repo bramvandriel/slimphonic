@@ -1,0 +1,720 @@
+//! What each clip on a Sample or Recording track plays, decided in one pure place.
+//!
+//! `resolve_clips` takes a track's clips in stacking order (later is on top, `Track::
+//! sample_instances`) and returns, for each clip that has anything to play, its audible
+//! span, its two fades with the automatic lengths filled in, its clip-edge declick and
+//! the clips above it. The Tracks lane draws from the result and the engine will play
+//! from it, so the two cannot disagree. No egui, no audio objects: tests drive it with
+//! plain numbers.
+//!
+//! The rules (plan `20261027.ClipPlayerAndMissingPlugins`, A3 as corrected by R):
+//! - The *audible span* is the placement cut short by the source: a clip padded past its
+//!   sample plays (and covers) only the sample. A clip with no audible length is dropped.
+//! - Where clips overlap, the clip on top plays; a covered clip stays in the list.
+//! - An auto fade is computed against the highest clip below whose audible span contains
+//!   the edge (a clip the top clip covers completely is no such clip): a partial overlap
+//!   crossfades over the whole overlap with equal power; a punch-in (the top clip lies
+//!   inside the one below) gets `PUNCH_CROSSFADE_SECS` at both edges with equal gain.
+//! - A manual fade keeps its length. Both are clamped here, at resolve time, so a tempo
+//!   change never rewrites the stored value: each fade to the clip, the pair to the clip.
+//! - Every edge also gets a `DECLICK_SECS` raised-cosine ramp (a project option), which
+//!   is part of the clip's envelope `g`; the clip's gain is not.
+//! - A clip below plays `complement(g)` of every clip above it that is active, per the law
+//!   the edge was tagged with; its weight is its own `g` times those complements.
+
+use curve::FadeShape;
+
+/// Length of the crossfade at the edges of a punch-in.
+pub(crate) const PUNCH_CROSSFADE_SECS: f64 = 0.010;
+/// The raised-cosine ramp every clip edge gets when "Declick clip edges" is on.
+pub(crate) const DECLICK_SECS: f64 = 0.003;
+/// The rate used when no audio device is open.
+pub(crate) const FALLBACK_RATE: u32 = 44_100;
+pub(crate) const MIN_GAIN_DB: f32 = -96.0;
+pub(crate) const MAX_GAIN_DB: f32 = 24.0;
+/// Two edges closer than this are the same edge (float noise from beats to seconds).
+const EDGE_EPS_SECS: f64 = 1e-9;
+
+/// One edge's fade: `manual_secs` `None` is auto (only `resolve_clips` produces the length).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct ClipFade {
+    pub manual_secs: Option<f32>,
+    pub shape: FadeShape,
+    /// `-1.0..=1.0`, `curve::fade_gain`'s law.
+    pub tension: f32,
+}
+
+impl Default for ClipFade {
+    fn default() -> Self {
+        Self {
+            manual_secs: None,
+            shape: FadeShape::SCurve,
+            tension: 0.0,
+        }
+    }
+}
+
+/// Linear factor of a clip gain; the bottom of the range is exact silence.
+pub(crate) fn gain_linear(db: f32) -> f32 {
+    if db <= MIN_GAIN_DB {
+        0.0
+    } else {
+        10f32.powf(db.min(MAX_GAIN_DB) / 20.0)
+    }
+}
+
+/// How the clip below gives way under a clip's edge.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CrossfadeLaw {
+    /// `sqrt(1 - g^2)`: constant loudness for unrelated material.
+    EqualPower,
+    /// `1 - g`: constant level for takes of one performance (the punch-in).
+    EqualGain,
+}
+
+/// One clip as the resolver reads it, in beats and seconds.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ClipInput {
+    pub id: u64,
+    pub start_beat: f64,
+    /// The placement's length (not yet cut by the source).
+    pub length_beats: f64,
+    pub trim_beats: f64,
+    /// The whole source, from its start (decoded length, or the natural one before the
+    /// decode lands).
+    pub source_secs: f64,
+    pub fade_in: ClipFade,
+    pub fade_out: ClipFade,
+    pub gain_db: f32,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct MixSettings {
+    pub tempo_bpm: f64,
+    pub rate: u32,
+    /// The project's "Declick clip edges".
+    pub declick: bool,
+}
+
+/// Where a clip above covers this one.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Overlap {
+    /// Index into the resolved list.
+    pub index: usize,
+    pub start_beat: f64,
+    pub end_beat: f64,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct ResolvedClip {
+    pub id: u64,
+    /// Position in the input slice (stacking order, dropped clips leave gaps).
+    pub input_index: usize,
+    // Beats, for the UI.
+    pub start_beat: f64,
+    pub end_beat: f64,
+    pub fade_in_beats: f64,
+    pub fade_out_beats: f64,
+    // Frames, for the engine.
+    pub start_frame: i64,
+    pub len_frames: i64,
+    pub source_offset_frames: i64,
+    pub fade_in_frames: i64,
+    pub fade_out_frames: i64,
+    /// Length of each edge's declick ramp; 0 with the option off.
+    pub declick_frames: i64,
+    pub fade_in_secs: f32,
+    pub fade_out_secs: f32,
+    pub fade_in_auto: bool,
+    pub fade_out_auto: bool,
+    pub fade_in_shape: FadeShape,
+    pub fade_out_shape: FadeShape,
+    pub fade_in_tension: f32,
+    pub fade_out_tension: f32,
+    /// The law of the crossfade at each edge; `None` with no clip below that edge.
+    pub fade_in_law: Option<CrossfadeLaw>,
+    pub fade_out_law: Option<CrossfadeLaw>,
+    /// Linear clip gain (kept out of the envelope and of the complements).
+    pub gain: f32,
+    /// The clips above this one that overlap it.
+    pub above: Vec<Overlap>,
+    /// The stretches (beats) where a clip above plays at full level over this one.
+    pub covered_beats: Vec<(f64, f64)>,
+    /// A clip above plays at full level over the whole clip: silent, kept.
+    pub fully_covered: bool,
+}
+
+struct Span {
+    input: usize,
+    s: f64,
+    e: f64,
+}
+
+fn covers(top: &Span, below: &Span) -> bool {
+    top.s <= below.s + EDGE_EPS_SECS && top.e >= below.e - EDGE_EPS_SECS
+}
+
+/// The auto length and law of `top`'s left edge, against the highest clip below that
+/// contains it.
+fn left_edge(spans: &[Span], k: usize) -> Option<(f64, CrossfadeLaw)> {
+    let top = &spans[k];
+    let below = spans[..k]
+        .iter()
+        .rev()
+        .find(|a| !covers(top, a) && a.s <= top.s + EDGE_EPS_SECS && top.s < a.e - EDGE_EPS_SECS)?;
+    Some(if top.e <= below.e + EDGE_EPS_SECS {
+        (PUNCH_CROSSFADE_SECS, CrossfadeLaw::EqualGain)
+    } else {
+        (below.e - top.s, CrossfadeLaw::EqualPower)
+    })
+}
+
+fn right_edge(spans: &[Span], k: usize) -> Option<(f64, CrossfadeLaw)> {
+    let top = &spans[k];
+    let below = spans[..k]
+        .iter()
+        .rev()
+        .find(|a| !covers(top, a) && a.s + EDGE_EPS_SECS < top.e && top.e <= a.e + EDGE_EPS_SECS)?;
+    Some(if top.s >= below.s - EDGE_EPS_SECS {
+        (PUNCH_CROSSFADE_SECS, CrossfadeLaw::EqualGain)
+    } else {
+        (top.e - below.s, CrossfadeLaw::EqualPower)
+    })
+}
+
+/// Clamps a pair of fade lengths (seconds) to a clip `len` long: each to the clip, then the
+/// pair to the clip. An auto fade gives way to a manual one; two of a kind shrink together.
+fn clamp_pair(fin: f64, fout: f64, in_auto: bool, out_auto: bool, len: f64) -> (f64, f64) {
+    let (fin, fout) = (fin.clamp(0.0, len), fout.clamp(0.0, len));
+    if fin + fout <= len {
+        return (fin, fout);
+    }
+    match (in_auto, out_auto) {
+        (true, false) => (len - fout, fout),
+        (false, true) => (fin, len - fin),
+        _ => {
+            let scale = len / (fin + fout);
+            (fin * scale, fout * scale)
+        }
+    }
+}
+
+/// Resolves a track's clips (stacking order, top last). See the module doc.
+pub(crate) fn resolve_clips(inputs: &[ClipInput], mix: &MixSettings) -> Vec<ResolvedClip> {
+    if !mix.tempo_bpm.is_finite() || mix.tempo_bpm <= 0.0 || mix.rate == 0 {
+        return Vec::new();
+    }
+    let spb = 60.0 / mix.tempo_bpm;
+    let rate = f64::from(mix.rate);
+
+    let mut spans = Vec::new();
+    for (i, c) in inputs.iter().enumerate() {
+        let s = c.start_beat * spb;
+        let trim = c.trim_beats * spb;
+        let audible = (c.length_beats * spb).min(c.source_secs - trim);
+        // Not finite, or under one frame: nothing to play.
+        if !s.is_finite() || !trim.is_finite() || !audible.is_finite() {
+            continue;
+        }
+        if (((s + audible) * rate).round() - (s * rate).round()) < 1.0 {
+            continue;
+        }
+        spans.push(Span {
+            input: i,
+            s,
+            e: s + audible,
+        });
+    }
+
+    let mut out: Vec<ResolvedClip> = Vec::with_capacity(spans.len());
+    for k in 0..spans.len() {
+        let c = &inputs[spans[k].input];
+        let (s, e) = (spans[k].s, spans[k].e);
+        let len_secs = e - s;
+        let start_frame = (s * rate).round() as i64;
+        let len_frames = (e * rate).round() as i64 - start_frame;
+
+        let (auto_in, law_in) = left_edge(&spans, k).unzip();
+        let (auto_out, law_out) = right_edge(&spans, k).unzip();
+        let in_auto = c.fade_in.manual_secs.is_none();
+        let out_auto = c.fade_out.manual_secs.is_none();
+        let want_in = c
+            .fade_in
+            .manual_secs
+            .map_or(auto_in.unwrap_or(0.0), f64::from);
+        let want_out = c
+            .fade_out
+            .manual_secs
+            .map_or(auto_out.unwrap_or(0.0), f64::from);
+        let (fin, fout) = clamp_pair(want_in, want_out, in_auto, out_auto, len_secs);
+
+        let fin_frames = ((fin * rate).round() as i64).min(len_frames);
+        let fout_frames = ((fout * rate).round() as i64).min(len_frames - fin_frames);
+        let declick_frames = if mix.declick {
+            ((DECLICK_SECS * rate).round() as i64).min(len_frames / 2)
+        } else {
+            0
+        };
+        out.push(ResolvedClip {
+            id: c.id,
+            input_index: spans[k].input,
+            start_beat: s / spb,
+            end_beat: e / spb,
+            fade_in_beats: fin / spb,
+            fade_out_beats: fout / spb,
+            start_frame,
+            len_frames,
+            source_offset_frames: (c.trim_beats * spb * rate).round().max(0.0) as i64,
+            fade_in_frames: fin_frames,
+            fade_out_frames: fout_frames,
+            declick_frames,
+            fade_in_secs: fin as f32,
+            fade_out_secs: fout as f32,
+            fade_in_auto: in_auto,
+            fade_out_auto: out_auto,
+            fade_in_shape: c.fade_in.shape,
+            fade_out_shape: c.fade_out.shape,
+            fade_in_tension: c.fade_in.tension,
+            fade_out_tension: c.fade_out.tension,
+            fade_in_law: law_in,
+            fade_out_law: law_out,
+            gain: gain_linear(c.gain_db),
+            above: Vec::new(),
+            covered_beats: Vec::new(),
+            fully_covered: false,
+        });
+    }
+
+    // What lies above each clip: every later span that overlaps it, and the part of that
+    // span where the clip above has settled to full level.
+    for i in 0..out.len() {
+        let (si, ei) = (spans[i].s, spans[i].e);
+        let mut covered: Vec<(f64, f64)> = Vec::new();
+        for j in i + 1..out.len() {
+            let (sj, ej) = (spans[j].s, spans[j].e);
+            if sj >= ei - EDGE_EPS_SECS || ej <= si + EDGE_EPS_SECS {
+                continue;
+            }
+            let (lo, hi) = (sj.max(si), ej.min(ei));
+            out[i].above.push(Overlap {
+                index: j,
+                start_beat: lo / spb,
+                end_beat: hi / spb,
+            });
+            let body = (
+                (sj + f64::from(out[j].fade_in_secs)).max(si),
+                (ej - f64::from(out[j].fade_out_secs)).min(ei),
+            );
+            if body.1 > body.0 {
+                covered.push(body);
+            }
+        }
+        covered.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let mut merged: Vec<(f64, f64)> = Vec::new();
+        for (lo, hi) in covered {
+            match merged.last_mut() {
+                Some(last) if lo <= last.1 + EDGE_EPS_SECS => last.1 = last.1.max(hi),
+                _ => merged.push((lo, hi)),
+            }
+        }
+        out[i].fully_covered = merged
+            .first()
+            .is_some_and(|&(lo, hi)| lo <= si + EDGE_EPS_SECS && hi >= ei - EDGE_EPS_SECS);
+        out[i].covered_beats = merged
+            .into_iter()
+            .map(|(a, b)| (a / spb, b / spb))
+            .collect();
+    }
+    out
+}
+
+// `envelope_at`, `complement_at` and `weights_at` are the engine's law; the engine (CP2a)
+// will call them, until then only the tests do.
+#[allow(dead_code)]
+impl ResolvedClip {
+    /// The clip's own envelope `g` (fades times declick, no gain) `frame` frames into it;
+    /// 0 outside the clip.
+    pub(crate) fn envelope_at(&self, frame: i64) -> f32 {
+        if frame < 0 || frame >= self.len_frames {
+            return 0.0;
+        }
+        let from_end = self.len_frames - frame;
+        let mut g = 1.0;
+        if frame < self.fade_in_frames {
+            g *= curve::fade_gain(
+                frame as f32 / self.fade_in_frames as f32,
+                self.fade_in_shape,
+                self.fade_in_tension,
+            );
+        }
+        if from_end < self.fade_out_frames {
+            g *= curve::fade_gain(
+                from_end as f32 / self.fade_out_frames as f32,
+                self.fade_out_shape,
+                self.fade_out_tension,
+            );
+        }
+        let ramp = |n: i64| {
+            0.5 - 0.5 * (std::f32::consts::PI * n as f32 / self.declick_frames as f32).cos()
+        };
+        if frame < self.declick_frames {
+            g *= ramp(frame);
+        }
+        if from_end < self.declick_frames {
+            g *= ramp(from_end);
+        }
+        g
+    }
+
+    /// How much of the clips below this clip's `g` leaves, `frame` frames into it.
+    pub(crate) fn complement_at(&self, frame: i64, g: f32) -> f32 {
+        let law = if frame < self.len_frames / 2 {
+            self.fade_in_law
+        } else {
+            self.fade_out_law
+        };
+        match law.unwrap_or(CrossfadeLaw::EqualPower) {
+            CrossfadeLaw::EqualPower => (1.0 - g * g).max(0.0).sqrt(),
+            CrossfadeLaw::EqualGain => (1.0 - g).max(0.0),
+        }
+    }
+}
+
+/// What each clip contributes (envelope times the complements above, gain excluded) at
+/// song frame `frame`: the O(N) top-down walk the engine uses. Aligned with `clips`.
+#[allow(dead_code)]
+pub(crate) fn weights_at(clips: &[ResolvedClip], frame: i64) -> Vec<f32> {
+    let mut weights = vec![0.0; clips.len()];
+    let mut remaining = 1.0f32;
+    for (i, clip) in clips.iter().enumerate().rev() {
+        if remaining <= 0.0 {
+            break;
+        }
+        let at = frame - clip.start_frame;
+        if at < 0 || at >= clip.len_frames {
+            continue;
+        }
+        let g = clip.envelope_at(at);
+        weights[i] = g * remaining;
+        remaining *= clip.complement_at(at, g);
+    }
+    weights
+}
+
+/// Resolves a Sample or Recording track's instances against the library.
+pub(crate) fn resolve_track(
+    instances: &[crate::SampleClipInstance],
+    library: &[crate::SampleLibraryClip],
+    tempo_bpm: f32,
+    rate: u32,
+    declick: bool,
+) -> Vec<ResolvedClip> {
+    let inputs: Vec<ClipInput> = instances
+        .iter()
+        .map(|inst| ClipInput {
+            id: inst.id,
+            start_beat: f64::from(inst.placement.start_beat),
+            length_beats: f64::from(inst.length_beats(library, tempo_bpm)),
+            trim_beats: f64::from(inst.placement.trim_start),
+            source_secs: library
+                .iter()
+                .find(|c| c.id == inst.sample_id)
+                .map_or(0.0, |c| f64::from(c.natural_length_secs)),
+            fade_in: inst.fade_in,
+            fade_out: inst.fade_out,
+            gain_db: inst.gain_db,
+        })
+        .collect();
+    resolve_clips(
+        &inputs,
+        &MixSettings {
+            tempo_bpm: f64::from(tempo_bpm),
+            rate,
+            declick,
+        },
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const RATE: u32 = 48_000;
+
+    /// 60 bpm: a beat is a second.
+    fn mix(declick: bool) -> MixSettings {
+        MixSettings {
+            tempo_bpm: 60.0,
+            rate: RATE,
+            declick,
+        }
+    }
+
+    fn clip(id: u64, start: f64, len: f64) -> ClipInput {
+        ClipInput {
+            id,
+            start_beat: start,
+            length_beats: len,
+            trim_beats: 0.0,
+            source_secs: 100.0,
+            fade_in: ClipFade::default(),
+            fade_out: ClipFade::default(),
+            gain_db: 0.0,
+        }
+    }
+
+    fn manual(secs: f32) -> ClipFade {
+        ClipFade {
+            manual_secs: Some(secs),
+            ..ClipFade::default()
+        }
+    }
+
+    fn near(a: f32, b: f32) -> bool {
+        (a - b).abs() < 1e-4
+    }
+
+    fn frame(secs: f64) -> i64 {
+        (secs * f64::from(RATE)).round() as i64
+    }
+
+    #[test]
+    fn a_partial_overlap_at_the_start_crossfades_over_the_whole_overlap_with_equal_power() {
+        // B (top) starts inside A and ends after it.
+        let r = resolve_clips(&[clip(1, 0.0, 4.0), clip(2, 3.0, 4.0)], &mix(false));
+        assert!(near(r[1].fade_in_secs, 1.0));
+        assert_eq!(r[1].fade_in_law, Some(CrossfadeLaw::EqualPower));
+        assert!(r[1].fade_in_auto);
+        for secs in [3.0, 3.25, 3.5, 3.9] {
+            let w = weights_at(&r, frame(secs));
+            assert!(near(w[0] * w[0] + w[1] * w[1], 1.0), "power at {secs}");
+        }
+        assert!(near(weights_at(&r, frame(3.0))[0], 1.0));
+        assert!(near(weights_at(&r, frame(3.0))[1], 0.0));
+    }
+
+    #[test]
+    fn a_partial_overlap_at_the_end_crossfades_over_the_whole_overlap_with_equal_power() {
+        // B (top) starts before A and ends inside it.
+        let r = resolve_clips(&[clip(1, 3.0, 4.0), clip(2, 0.0, 4.0)], &mix(false));
+        assert!(near(r[1].fade_out_secs, 1.0));
+        assert_eq!(r[1].fade_out_law, Some(CrossfadeLaw::EqualPower));
+        for secs in [3.0, 3.25, 3.5, 3.9] {
+            let w = weights_at(&r, frame(secs));
+            assert!(near(w[0] * w[0] + w[1] * w[1], 1.0), "power at {secs}");
+        }
+        assert!(near(weights_at(&r, frame(4.5))[0], 1.0));
+    }
+
+    #[test]
+    fn a_punch_in_crossfades_ten_milliseconds_with_equal_gain_and_the_lower_clip_returns() {
+        let r = resolve_clips(&[clip(1, 0.0, 10.0), clip(2, 4.0, 2.0)], &mix(false));
+        assert!(near(r[1].fade_in_secs, 0.010) && near(r[1].fade_out_secs, 0.010));
+        assert_eq!(r[1].fade_in_law, Some(CrossfadeLaw::EqualGain));
+        assert_eq!(r[1].fade_out_law, Some(CrossfadeLaw::EqualGain));
+        for secs in [4.0, 4.003, 4.005, 4.009] {
+            let w = weights_at(&r, frame(secs));
+            assert!(near(w[0] + w[1], 1.0), "gain at {secs}");
+        }
+        assert!(near(weights_at(&r, frame(5.0))[0], 0.0));
+        assert!(near(weights_at(&r, frame(5.0))[1], 1.0));
+        assert!(near(weights_at(&r, frame(6.5))[0], 1.0));
+        assert!(near(weights_at(&r, frame(6.5))[1], 0.0));
+    }
+
+    #[test]
+    fn a_fully_covered_clip_is_silent_and_still_listed() {
+        let r = resolve_clips(&[clip(1, 2.0, 2.0), clip(2, 0.0, 8.0)], &mix(false));
+        assert_eq!(r.len(), 2);
+        assert!(r[0].fully_covered && !r[1].fully_covered);
+        assert_eq!(r[0].above.len(), 1);
+        // The top clip takes nothing from the covered one: no crossfade against it.
+        assert_eq!(r[1].fade_in_law, None);
+        for secs in [2.0, 3.0, 3.99] {
+            assert_eq!(weights_at(&r, frame(secs))[0], 0.0);
+        }
+    }
+
+    #[test]
+    fn identical_placements_put_the_later_clip_on_top() {
+        let r = resolve_clips(&[clip(1, 1.0, 3.0), clip(2, 1.0, 3.0)], &mix(false));
+        assert!(r[0].fully_covered && !r[1].fully_covered);
+        assert_eq!((r[1].fade_in_secs, r[1].fade_out_secs), (0.0, 0.0));
+        let w = weights_at(&r, frame(2.0));
+        assert_eq!((w[0], w[1]), (0.0, 1.0));
+    }
+
+    #[test]
+    fn a_three_deep_stack_multiplies_the_complements() {
+        // C (top) runs past B, so it crossfades with equal power; B lies inside A, so it
+        // punches in with equal gain; the manual lengths only make the numbers easy.
+        let mut c = clip(3, 2.0, 7.0);
+        c.fade_in = manual(1.0);
+        let mut b = clip(2, 1.0, 6.0);
+        b.fade_in = manual(2.0);
+        let r = resolve_clips(&[clip(1, 0.0, 12.0), b, c], &mix(false));
+        assert_eq!(r[2].fade_in_law, Some(CrossfadeLaw::EqualPower));
+        assert_eq!(r[1].fade_in_law, Some(CrossfadeLaw::EqualGain));
+        let w = weights_at(&r, frame(2.5));
+        let gb = r[1].envelope_at(frame(2.5) - r[1].start_frame);
+        let gc = r[2].envelope_at(frame(2.5) - r[2].start_frame);
+        assert!(near(gc, 0.5) && near(gb, 0.75));
+        assert!(near(w[2], gc));
+        assert!(near(w[1], gb * (1.0 - gc * gc).sqrt()));
+        assert!(near(w[0], (1.0 - gb) * (1.0 - gc * gc).sqrt()));
+    }
+
+    #[test]
+    fn a_manual_fade_keeps_its_length_and_auto_recomputes() {
+        let mut top = clip(2, 3.0, 4.0);
+        top.fade_in = manual(0.25);
+        let r = resolve_clips(&[clip(1, 0.0, 4.0), top], &mix(false));
+        assert!(near(r[1].fade_in_secs, 0.25) && !r[1].fade_in_auto);
+        // Reset to auto: the overlap length again; and none once nothing lies below.
+        top.fade_in = ClipFade::default();
+        let r = resolve_clips(&[clip(1, 0.0, 4.0), top], &mix(false));
+        assert!(near(r[1].fade_in_secs, 1.0) && r[1].fade_in_auto);
+        top.start_beat = 9.0;
+        let r = resolve_clips(&[clip(1, 0.0, 4.0), top], &mix(false));
+        assert_eq!(r[1].fade_in_secs, 0.0);
+    }
+
+    #[test]
+    fn fades_are_clamped_to_the_clip_at_resolve_time_even_after_a_tempo_change() {
+        let mut c = clip(1, 0.0, 1.0);
+        c.fade_in = manual(0.4);
+        c.fade_out = manual(0.4);
+        let at = |tempo_bpm: f64| {
+            resolve_clips(
+                &[c],
+                &MixSettings {
+                    tempo_bpm,
+                    ..mix(false)
+                },
+            )
+        };
+        let slow = at(60.0);
+        assert!(near(slow[0].fade_in_secs, 0.4) && near(slow[0].fade_out_secs, 0.4));
+        // 240 bpm: the clip is 0.25 s; the pair shrinks together, the stored fades stay.
+        let fast = at(240.0);
+        assert!(near(fast[0].fade_in_secs, 0.125) && near(fast[0].fade_out_secs, 0.125));
+        assert_eq!(c.fade_in.manual_secs, Some(0.4));
+        // One fade alone is clamped to the clip.
+        let mut d = clip(1, 0.0, 1.0);
+        d.fade_in = manual(5.0);
+        let r = resolve_clips(&[d], &mix(false));
+        assert!(near(r[0].fade_in_secs, 1.0) && near(r[0].fade_out_secs, 0.0));
+        // A manual fade outranks an auto one in the same clip.
+        let mut top = clip(2, 3.0, 4.0);
+        top.fade_out = manual(3.5);
+        let r = resolve_clips(&[clip(1, 0.0, 4.0), top], &mix(false));
+        assert!(near(r[1].fade_out_secs, 3.5) && near(r[1].fade_in_secs, 0.5));
+    }
+
+    #[test]
+    fn a_clip_padded_past_its_sample_does_not_mute_the_clip_below() {
+        let mut top = clip(2, 2.0, 6.0);
+        top.source_secs = 2.0;
+        let r = resolve_clips(&[clip(1, 0.0, 8.0), top], &mix(false));
+        assert!(near(r[1].end_beat as f32, 4.0));
+        assert!(!r[0].fully_covered);
+        assert_eq!(weights_at(&r, frame(5.0))[0], 1.0);
+        assert_eq!(weights_at(&r, frame(3.0))[0], 0.0);
+        // The trim eats into the source: 3 s of source, 1 s trimmed, 2 s audible.
+        let mut trimmed = clip(3, 0.0, 6.0);
+        trimmed.source_secs = 3.0;
+        trimmed.trim_beats = 1.0;
+        let r = resolve_clips(&[trimmed], &mix(false));
+        assert!(near(r[0].end_beat as f32, 2.0));
+        assert_eq!(r[0].source_offset_frames, frame(1.0));
+    }
+
+    #[test]
+    fn a_clip_with_no_audible_length_is_dropped() {
+        let mut empty = clip(2, 0.0, 4.0);
+        empty.source_secs = 0.0;
+        let mut trimmed_out = clip(3, 0.0, 4.0);
+        trimmed_out.trim_beats = 5.0;
+        trimmed_out.source_secs = 5.0;
+        let mut nan = clip(4, 0.0, f64::NAN);
+        nan.start_beat = f64::NAN;
+        let r = resolve_clips(&[empty, trimmed_out, nan, clip(1, 0.0, 1.0)], &mix(true));
+        assert_eq!(r.iter().map(|c| c.id).collect::<Vec<_>>(), vec![1]);
+        assert_eq!(r[0].input_index, 3);
+        assert!(resolve_clips(
+            &[clip(1, 0.0, 1.0)],
+            &MixSettings {
+                tempo_bpm: 0.0,
+                ..mix(true)
+            }
+        )
+        .is_empty());
+    }
+
+    #[test]
+    fn declick_ramps_three_milliseconds_at_each_edge_and_off_means_none() {
+        let on = resolve_clips(&[clip(1, 0.0, 1.0)], &mix(true));
+        let off = resolve_clips(&[clip(1, 0.0, 1.0)], &mix(false));
+        assert_eq!(on[0].declick_frames, 144);
+        assert_eq!(off[0].declick_frames, 0);
+        assert_eq!(on[0].envelope_at(0), 0.0);
+        assert!(on[0].envelope_at(72) > 0.4 && on[0].envelope_at(72) < 0.6);
+        assert_eq!(on[0].envelope_at(144), 1.0);
+        assert!(on[0].envelope_at(on[0].len_frames - 1) < 0.01);
+        assert_eq!(off[0].envelope_at(0), 1.0);
+        assert_eq!(off[0].envelope_at(off[0].len_frames - 1), 1.0);
+        assert_eq!(off[0].envelope_at(off[0].len_frames), 0.0);
+        // A tiny clip: the ramps meet in the middle rather than overlap.
+        let tiny = resolve_clips(&[clip(1, 0.0, 0.004)], &mix(true));
+        assert_eq!(tiny[0].declick_frames, tiny[0].len_frames / 2);
+    }
+
+    #[test]
+    fn the_clip_below_has_no_step_at_a_zero_length_top_edge() {
+        let top = clip(2, 4.0, 2.0);
+        // Nothing to crossfade against below: the edge is a bare declick on the top clip.
+        let both = [clip(1, 0.0, 10.0), top];
+        let r = resolve_clips(&both, &mix(true));
+        // Cover the lower clip's side: a top clip without its punch-in fades (manual 0).
+        let mut sharp = top;
+        sharp.fade_in = manual(0.0);
+        sharp.fade_out = manual(0.0);
+        let r0 = resolve_clips(&[both[0], sharp], &mix(true));
+        assert_eq!(r0[1].fade_in_frames, 0);
+        let start = frame(4.0);
+        let mut worst = 0.0f32;
+        let mut last = weights_at(&r0, start - 5)[0];
+        for f in start - 4..start + 300 {
+            let w = weights_at(&r0, f)[0];
+            worst = worst.max((w - last).abs());
+            last = w;
+        }
+        assert!(worst < 0.05, "step of {worst}");
+        // With the declick off the same edge is a hard cut.
+        let hard = resolve_clips(&[both[0], sharp], &mix(false));
+        assert_eq!(weights_at(&hard, start - 1)[0], 1.0);
+        assert_eq!(weights_at(&hard, start)[0], 0.0);
+        // And the punch-in resolve of the same clips has the equal-gain fades.
+        assert_eq!(r[1].fade_in_frames, 480);
+    }
+
+    #[test]
+    fn the_weight_walk_skips_clips_outside_their_span() {
+        let r = resolve_clips(&[clip(1, 0.0, 2.0), clip(2, 5.0, 2.0)], &mix(false));
+        assert_eq!(weights_at(&r, frame(1.0)), vec![1.0, 0.0]);
+        assert_eq!(weights_at(&r, frame(3.0)), vec![0.0, 0.0]);
+        assert_eq!(weights_at(&r, frame(6.0)), vec![0.0, 1.0]);
+    }
+
+    #[test]
+    fn gain_is_exact_silence_at_the_floor_and_the_curve_is_in_the_envelope_only() {
+        assert_eq!(gain_linear(-96.0), 0.0);
+        assert!(near(gain_linear(0.0), 1.0));
+        assert!(near(gain_linear(20.0 * 2f32.log10()), 2.0));
+        let mut loud = clip(1, 0.0, 1.0);
+        loud.gain_db = 6.0;
+        let r = resolve_clips(&[loud], &mix(false));
+        assert!(near(r[0].gain, gain_linear(6.0)));
+        assert_eq!(weights_at(&r, frame(0.5))[0], 1.0);
+    }
+}

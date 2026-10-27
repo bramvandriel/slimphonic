@@ -866,6 +866,12 @@ impl SlimphonicApp {
                 app.with_placement_mut(*idx, sel.kind, sel.instance_id, |p| {
                     p.start_beat = (p.start_beat + delta).max(0.0)
                 });
+                if sel.kind == ClipKind::Sample {
+                    crate::app_samples::raise_to_top(
+                        &mut app.tracks[*idx].sample_instances,
+                        sel.instance_id,
+                    );
+                }
             }
         });
     }
@@ -1239,6 +1245,29 @@ mod clip_kind_dispatch_tests {
 
     fn app() -> SlimphonicApp {
         SlimphonicApp::new(egui::Context::default(), None, None)
+    }
+
+    #[test]
+    fn a_pasted_sample_clip_lands_on_top_of_the_stack() {
+        let mut app = app();
+        let track = app.add_track(InstrumentKind::Sample);
+        let path = temp_wav("paste_stack", 44100, 4410);
+        app.create_sample_instance(track, &path, 0.0);
+        app.create_sample_instance(track, &path, 8.0);
+        let first = app.tracks[track].sample_instances[0].id;
+        app.clip_selection.replace(vec![SelectedClipInstance {
+            track_id: app.tracks[track].id,
+            kind: ClipKind::Sample,
+            instance_id: first,
+        }]);
+        assert_eq!(app.copy_selected_clips(), 1);
+        app.playhead_beats = 0.0;
+        assert_eq!(app.paste_clips_at_playhead(), (1, 0));
+        let list = &app.tracks[track].sample_instances;
+        assert_eq!(list.len(), 3);
+        assert_eq!(list[2].start_beat, 0.0, "the copy, last");
+        assert_ne!(list[2].id, first);
+        std::fs::remove_file(&path).ok();
     }
 
     /// Each lane kind resolves a click to its own instance list and

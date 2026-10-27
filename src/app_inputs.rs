@@ -1021,6 +1021,9 @@ impl SlimphonicApp {
                     trim_start: 0.0,
                     length: crate::clip_placement::PlacementLength::Pinned(length_beats),
                 },
+                fade_in: Default::default(),
+                fade_out: Default::default(),
+                gain_db: 0.0,
             });
         }
         if error.is_none() {

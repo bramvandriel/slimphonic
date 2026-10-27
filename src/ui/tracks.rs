@@ -1905,6 +1905,9 @@ fn draw_lane(
     sample_instances: &[SampleClipInstance],
     sample_library: &[SampleLibraryClip],
     tempo_bpm: f32,
+    // The track's sample clips as `clip_mix::resolve_clips` decided them this frame
+    // (resolved fades, what a clip above covers); drawn read-only.
+    resolved_clips: &[crate::clip_mix::ResolvedClip],
     automation_instances: &[AutomationClipInstance],
     automation_library: &[automation::AutomationLibraryClip],
     // The track's own color (`track_color`): a placed MIDI clip's fill
@@ -2083,6 +2086,10 @@ fn draw_lane(
             }
         }
 
+        if let Some(resolved) = resolved_clips.iter().find(|r| r.id == inst.id) {
+            draw_resolved_clip(&painter, view, rect, clip_rect, resolved, show_content);
+        }
+
         painter.rect_stroke(clip_rect, 2.0, egui::Stroke::new(1.5_f32, border));
         if clip_rect.width() > 24.0 && clip_rect.height() > 9.0 {
             painter.text(
@@ -2144,6 +2151,65 @@ fn draw_lane(
     }
 
     draw_playhead(&painter, rect, playhead_beats, view, playing);
+}
+
+/// What `clip_mix` resolved for a sample clip, read-only: the part a clip above covers
+/// dimmed, and (with room for content) the fade-in and fade-out curves as lines from
+/// the clip's bottom edge up to full level.
+fn draw_resolved_clip(
+    painter: &egui::Painter,
+    view: TimelineView,
+    lane_rect: egui::Rect,
+    clip_rect: egui::Rect,
+    resolved: &crate::clip_mix::ResolvedClip,
+    show_content: bool,
+) {
+    for &(from, to) in &resolved.covered_beats {
+        let covered = egui::Rect::from_x_y_ranges(
+            view.beat_to_x(lane_rect, from as f32)..=view.beat_to_x(lane_rect, to as f32),
+            clip_rect.y_range(),
+        )
+        .intersect(clip_rect);
+        if covered.is_positive() {
+            painter.rect_filled(covered, 0.0, egui::Color32::from_black_alpha(120));
+        }
+    }
+    if !show_content {
+        return;
+    }
+    let stroke = egui::Stroke::new(1.0_f32, egui::Color32::WHITE.gamma_multiply(0.75));
+    let line = |from_beat: f64, beats: f64, shape, tension: f32, rising: bool| {
+        if beats <= 0.0 {
+            return;
+        }
+        const STEPS: usize = 24;
+        let points: Vec<egui::Pos2> = (0..=STEPS)
+            .map(|i| {
+                let t = i as f32 / STEPS as f32;
+                let gain = curve::fade_gain(if rising { t } else { 1.0 - t }, shape, tension);
+                let beat = from_beat + beats * f64::from(t);
+                egui::pos2(
+                    view.beat_to_x(lane_rect, beat as f32),
+                    clip_rect.bottom() - gain * clip_rect.height(),
+                )
+            })
+            .collect();
+        painter.add(egui::Shape::line(points, stroke));
+    };
+    line(
+        resolved.start_beat,
+        resolved.fade_in_beats,
+        resolved.fade_in_shape,
+        resolved.fade_in_tension,
+        true,
+    );
+    line(
+        resolved.end_beat - resolved.fade_out_beats,
+        resolved.fade_out_beats,
+        resolved.fade_out_shape,
+        resolved.fade_out_tension,
+        false,
+    );
 }
 
 /// Draws a placed sample clip's waveform (a library overview, or a
@@ -3097,6 +3163,11 @@ impl SlimphonicApp {
                                     .unwrap_or(0.0);
                                 (plan, plan.delta(cursor_beat, snap_grid, effective_snap))
                             }),
+                            mix_rate: self
+                                .audio
+                                .as_ref()
+                                .map_or(crate::clip_mix::FALLBACK_RATE, |a| a.sample_rate),
+                            declick_clip_edges: self.declick_clip_edges,
                             next_midi_instance_id: self.next_midi_instance_id,
                             next_sample_instance_id: self.next_sample_instance_id,
                             next_automation_instance_id: self.next_automation_instance_id,

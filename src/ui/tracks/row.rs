@@ -152,6 +152,10 @@ pub(super) struct RowCtx<'a> {
     pub recording: bool,
     pub ui_time: f64,
     pub tempo_bpm: f32,
+    /// What `clip_mix::resolve_clips` needs besides the clips: the engine's rate (or
+    /// `clip_mix::FALLBACK_RATE` without a device) and the project's declick switch.
+    pub mix_rate: u32,
+    pub declick_clip_edges: bool,
     pub pointer_pos: Option<egui::Pos2>,
     pub pointer_released: bool,
     /// The x of the header/lane separator (every lane's left edge), for
@@ -2091,6 +2095,13 @@ fn draw_lane_contents(
         .filter(|sel| sel.track_id == track.id)
         .map(|sel| (sel.kind, sel.instance_id))
         .collect();
+    let resolved_clips = crate::clip_mix::resolve_track(
+        &lane_sample_instances,
+        row.libs.sample,
+        row.libs.tempo_bpm,
+        row.mix_rate,
+        row.declick_clip_edges,
+    );
     draw_lane(
         ui.painter(),
         lane_rect,
@@ -2106,6 +2117,7 @@ fn draw_lane_contents(
         &lane_sample_instances,
         row.libs.sample,
         row.libs.tempo_bpm,
+        &resolved_clips,
         &lane_automation_instances,
         row.libs.automation,
         track_color(track),

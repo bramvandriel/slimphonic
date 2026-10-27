@@ -62,6 +62,31 @@ pub fn eased(t: f32, tension: f32) -> f32 {
     }
 }
 
+/// The shape of a fade ramp from 0 to 1 (see [`fade_gain`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FadeShape {
+    /// One `eased` curve over the whole ramp.
+    SCurve,
+    /// The same curve, a single bow.
+    Single,
+}
+
+/// A fade's gain `t` (0 = start, 1 = end of the ramp) of the way through, 0 to 1.
+///
+/// `Single` is `eased(t, -tension)`: a positive tension arrives early, a negative one
+/// holds back. `SCurve` is two mirrored halves of that curve, so it passes through
+/// (0.5, 0.5) and is point-symmetric there:
+/// `t < 0.5: s(2t) / 2`, otherwise `1 - s(2(1 - t)) / 2`, with `s(x) = eased(x, -tension)`.
+pub fn fade_gain(t: f32, shape: FadeShape, tension: f32) -> f32 {
+    let t = t.clamp(0.0, 1.0);
+    let single = |x: f32| eased(x, -tension);
+    match shape {
+        FadeShape::Single => single(t),
+        FadeShape::SCurve if t < 0.5 => single(2.0 * t) * 0.5,
+        FadeShape::SCurve => 1.0 - single(2.0 * (1.0 - t)) * 0.5,
+    }
+}
+
 /// Interpolates between `a` and `b` at `time` using `a.tension`, unless
 /// either endpoint is a `Corner`, in which case the segment is straight
 /// (pinning both of a corner's segments is what guarantees the kink).
@@ -124,6 +149,45 @@ mod tests {
         }
         assert_eq!(eased(0.5, 0.0), 0.5);
         assert!(eased(0.5, 1.0) < 0.5 && eased(0.5, -1.0) > 0.5);
+    }
+
+    #[test]
+    fn fade_gain_runs_from_zero_to_one_and_never_falls() {
+        for shape in [FadeShape::SCurve, FadeShape::Single] {
+            for tension in [-1.0, -0.5, 0.0, 0.5, 1.0] {
+                assert_eq!(fade_gain(0.0, shape, tension), 0.0);
+                assert_eq!(fade_gain(1.0, shape, tension), 1.0);
+                let mut last = 0.0;
+                for i in 0..=1000 {
+                    let g = fade_gain(i as f32 / 1000.0, shape, tension);
+                    assert!(g >= last, "{shape:?} {tension} fell at {i}");
+                    last = g;
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn single_fade_is_eased_with_the_tension_flipped() {
+        for tension in [-0.7, 0.0, 0.4] {
+            assert_eq!(
+                fade_gain(0.3, FadeShape::Single, tension),
+                eased(0.3, -tension)
+            );
+        }
+        assert!(fade_gain(0.5, FadeShape::Single, 1.0) > 0.5);
+    }
+
+    #[test]
+    fn s_curve_fade_is_symmetric_about_its_middle() {
+        for tension in [-1.0, -0.3, 0.0, 0.6] {
+            assert!((fade_gain(0.5, FadeShape::SCurve, tension) - 0.5).abs() < 1e-6);
+            for t in [0.05, 0.2, 0.4] {
+                let sum = fade_gain(t, FadeShape::SCurve, tension)
+                    + fade_gain(1.0 - t, FadeShape::SCurve, tension);
+                assert!((sum - 1.0).abs() < 1e-5);
+            }
+        }
     }
 
     #[test]

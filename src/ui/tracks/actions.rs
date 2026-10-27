@@ -590,6 +590,7 @@ fn menu_dismissed(ctx: &egui::Context, menu_rect: egui::Rect) -> bool {
 enum ClipMenuPick {
     Open,
     Rename,
+    BringToFront,
     Remove,
 }
 
@@ -624,6 +625,10 @@ impl SlimphonicApp {
                     if ui.button("Rename\u{2026}").clicked() {
                         pick = Some(ClipMenuPick::Rename);
                     }
+                    // Only a sample clip has a stacking order that sounds.
+                    if menu.kind == ClipKind::Sample && ui.button("Bring to front").clicked() {
+                        pick = Some(ClipMenuPick::BringToFront);
+                    }
                     if ui.button("Remove").clicked() {
                         pick = Some(ClipMenuPick::Remove);
                     }
@@ -649,6 +654,9 @@ impl SlimphonicApp {
             Some(ClipMenuPick::Rename) => {
                 let name = self.clip_libraries().name(menu.clip).unwrap_or_default();
                 self.start_clip_rename(menu.clip, name, Some(menu.rect));
+            }
+            Some(ClipMenuPick::BringToFront) => {
+                self.bring_sample_instance_to_front(menu.track_idx, menu.instance_id);
             }
             Some(ClipMenuPick::Remove) => {
                 self.remove_clip_instance(menu.track_idx, menu.kind, menu.instance_id);
