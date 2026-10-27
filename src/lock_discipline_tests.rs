@@ -362,9 +362,15 @@ fn gui_paths_take_no_audio_lock_while_the_graph_renders_plugins_on_workers() {
         assert!(pool.probe_wakes() > 0, "the graph really ran on workers");
         let counters = app.audio.as_ref().unwrap().dropouts().snapshot();
         for (name, n) in counters {
+            // Overruns are wall time: a debug build under a parallel test run
+            // can take longer than 256 frames, which says nothing of locks.
             if matches!(
                 name,
-                "graph_serial_blocks" | "graph_worker_late" | "graph_backoffs" | "plugin_restarts"
+                "overrun_blocks"
+                    | "graph_serial_blocks"
+                    | "graph_worker_late"
+                    | "graph_backoffs"
+                    | "plugin_restarts"
             ) {
                 continue;
             }

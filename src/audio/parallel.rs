@@ -221,7 +221,14 @@ impl GraphScratch {
             self.workers.reset();
             return None;
         }
-        let cap = cap.min(pool.real_time_workers()).min(self.contention.cap());
+        let cap = cap.min(pool.real_time_workers());
+        // Tests force a count past the formula, the contention cap and the hysteresis.
+        #[cfg(test)]
+        if let Some(forced) = forced {
+            let k = forced.min(cap);
+            return (k > 0).then_some((pool, k));
+        }
+        let cap = cap.min(self.contention.cap());
         let wanted = workers_wanted(
             self.total_ns,
             self.critical_path_ns,
@@ -230,12 +237,6 @@ impl GraphScratch {
             self.seed_order.len(),
             cap,
         );
-        // Tests force a count past the formula and the hysteresis.
-        #[cfg(test)]
-        if let Some(forced) = forced {
-            let k = forced.min(cap);
-            return (k > 0).then_some((pool, k));
-        }
         let chunks_before_falling = (FALL_AFTER_NS / budget_ns).ceil().max(1.0) as u32;
         let k = self.workers.step(wanted, chunks_before_falling).min(cap);
         (k > 0).then_some((pool, k))
