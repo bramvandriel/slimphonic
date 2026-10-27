@@ -1769,11 +1769,12 @@ impl EffectChain {
         if on && !self.enabled.load(Ordering::Relaxed) {
             self.reset_pending.store(true, Ordering::Relaxed);
         }
-        self.enabled.store(on, Ordering::Relaxed);
+        // Release: the audio thread that sees the chain on also sees the reset.
+        self.enabled.store(on, Ordering::Release);
     }
 
     pub fn is_enabled(&self) -> bool {
-        self.enabled.load(Ordering::Relaxed)
+        self.enabled.load(Ordering::Acquire)
     }
 
     /// Whether the chain as a whole is skipped this block. A later unit

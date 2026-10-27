@@ -208,10 +208,6 @@ fn apply_undo_events(app: &mut SlimphonicApp, events: Vec<crate::clap_host::Pend
     }
 }
 
-/// Renders a `clap.context-menu` item list into an open egui menu,
-/// calling `on_click(action_id)`. Flattened: submenus become an italic
-/// header plus separator rather than a nested flyout (real nesting fights
-/// `context_menu`'s `FnOnce` closure more than it's worth).
 const CHAIN_POWER_HINT: &str = "Effects on/off. Off: the track's audio passes this chain untouched and its latency counts 0, so the other tracks' delay compensation shifts.";
 
 /// The chain's power pill at the right end of the heading row, in a child
@@ -238,6 +234,10 @@ fn chain_power_toggle(ui: &mut egui::Ui, chain: &effects::EffectChain) {
     );
 }
 
+/// Renders a `clap.context-menu` item list into an open egui menu,
+/// calling `on_click(action_id)`. Flattened: submenus become an italic
+/// header plus separator rather than a nested flyout (real nesting fights
+/// `context_menu`'s `FnOnce` closure more than it's worth).
 fn draw_clap_menu_items(ui: &mut egui::Ui, items: &[ClapMenuItem], mut on_click: impl FnMut(u32)) {
     for item in items {
         match item {
