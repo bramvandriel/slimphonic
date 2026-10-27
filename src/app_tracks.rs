@@ -4267,6 +4267,8 @@ mod threads_setting_tests {
                 crate::audio_backend::fake::FakeBackend::new((48_000, 48_000), 0);
             let engine = audio::AudioEngine::with_backend(Box::new(backend)).unwrap();
             let mut app = SlimphonicApp::new(egui::Context::default(), Some(engine), None);
+            assert_eq!(app.threads, crate::settings::Threads::Auto, "the default");
+            app.threads = crate::settings::Threads::Off;
             let audio = app.audio.as_ref().unwrap();
             audio.set_graph_cap(3);
             app.push_graph_settings(audio);
