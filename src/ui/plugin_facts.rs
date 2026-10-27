@@ -11,9 +11,9 @@ use crate::plugin_source::PluginSource;
 use crate::web_catalog::manifest::{Catalog, Entry};
 use crate::AnyPluginInfo;
 
-/// Every plugin id under this prefix ships with Slimphonic, which is MIT-licensed.
+/// Every plugin id under this prefix ships with Slimphonic, its plugins dual-licensed.
 const BUNDLED_ID_PREFIX: &str = "com.slimphonic.";
-const BUNDLED_LICENCE: &str = "MIT";
+const BUNDLED_LICENCE: &str = "MIT OR Apache-2.0";
 
 #[derive(Debug, Default, Clone, PartialEq)]
 pub(crate) struct PluginFacts {
@@ -219,9 +219,12 @@ mod tests {
         let f = plugin_facts(&source, &plugins, &catalog());
         assert_eq!(f.format, "CLAP");
         assert_eq!(f.version.as_deref(), Some("0.9.2"));
-        assert_eq!(f.licence.as_deref(), Some("MIT"));
+        assert_eq!(f.licence.as_deref(), Some("MIT OR Apache-2.0"));
         assert_eq!(f.vendor.as_deref(), Some("Slimphonic"));
-        assert_eq!(f.line(), "com.slimphonic.delay · CLAP · 0.9.2 · MIT");
+        assert_eq!(
+            f.line(),
+            "com.slimphonic.delay · CLAP · 0.9.2 · MIT OR Apache-2.0"
+        );
     }
 
     #[test]

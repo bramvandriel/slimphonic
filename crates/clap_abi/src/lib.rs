@@ -3,7 +3,8 @@
 //! plugins need, plus the extension-id/event-type constants. Written
 //! down exactly once (every hand-transcribed copy is another chance for
 //! a memory-unsafe layout mismatch), field for field from
-//! the headers at github.com/free-audio/clap, version 1.2.10. A
+//! the headers at github.com/free-audio/clap, version 1.2.10 (MIT, notice
+//! in `LICENSE-CLAP`). A
 //! standalone workspace root referenced by path. The `com.slimphonic.*`
 //! extensions are Slimphonic-specific, not CLAP spec.
 

@@ -1235,8 +1235,9 @@ Letters are chronological. **Done** (`plans/done/`):
   BPM field's right-click menu, `midi_sync/`, `app_midi_sync.rs`; manual
   test recipe in `MidiSyncTesting.md`). Ableton Link: decided 2026-10-01
   to build it as an optional, Link-enabled build (Link is GPLv2+ or a
-  commercial licence; Slimphonic stays MIT, only a Link build becomes
-  GPL), then put on hold by Bram pending that licence question.
+  commercial licence), then put on hold by Bram pending that licence
+  question; since the app became GPL-3.0-or-later (2026-10-27) Link fits
+  the ordinary build.
 - **20261009. Visual tweaks** — Bram's eye checks of 2026-10-09/10 as
   units V1-V10 and W1-W16 (all merged; each unit's eye checks are in
   `TestsBramStillNeedsToDo.md`). Decisions: the face stays DejaVu Sans
@@ -1793,3 +1794,14 @@ Added the same evening: a `manual-link` entry
   optional safety buffer while nothing is live, the performance power profile
   while playing; a cause log of each overrun (the plan's R0) to choose among
   them. The plan file keeps the research, the complaints and the review findings.
+- **20261027. Licensing** (no plan; Bram's decision of 2026-10-27). The app is
+  GPL-3.0-or-later (root `LICENSE`): a full DAW is what a closed fork would take,
+  and Steinberg's ASIO SDK (GPLv3 or proprietary since 2025-10) and Ableton Link
+  (GPLv2+) then fit a Windows or Link build without a separate licence. The
+  building blocks (`crates/*`, `plugins/*`, `tools/clap_gui_probe`) are
+  `MIT OR Apache-2.0` (`LICENSE-MIT`, `LICENSE-APACHE`, symlinked into each),
+  reusable anywhere; they never take code from the app. GPLv2 was ruled out: it
+  cannot combine with the Apache-2.0 dependencies (cpal) or the ASIO SDK. The VST3
+  SDK is MIT since 3.8 (`crates/vst3_abi/LICENSE-STEINBERG-VST3`); the CLAP headers'
+  notice is `crates/clap_abi/LICENSE-CLAP`. The dependency tree is permissive plus
+  symphonia's MPL-2.0, both GPL-compatible.

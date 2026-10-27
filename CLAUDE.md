@@ -206,6 +206,12 @@ descriptions like "the left panel". Each region in full: `src/ui/CLAUDE.md`.
 
 ## Established conventions
 
+- **Licences:** the app is GPL-3.0-or-later; every `crates/*`, `plugins/*`
+  and `tools/clap_gui_probe` project is `MIT OR Apache-2.0` (its Cargo.toml
+  and the two symlinked licence files). A building block never copies or
+  depends on app code; a new crate or plugin gets the same `license` line
+  and symlinks. A new dependency must be GPL-3.0-compatible, and for a
+  building block permissive too.
 - **Pre-1.0, backward compatibility is not a goal.** No released version
   exists, nothing depends on an old project-file shape or API. Rename,
   restructure or remove outright when it makes the code cleaner; no

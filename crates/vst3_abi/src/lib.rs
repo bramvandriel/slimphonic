@@ -1,7 +1,7 @@
 //! Hand-transcribed VST3 COM/vtable ABI: the slice needed to host one
 //! main stereo bus, 32-bit float, with note input and no GUI embedding.
 //! Transcribed field for field from `steinbergmedia/vst3_pluginterfaces`
-//! (MIT); a wrong method order in a vtable is a silent memory-safety
+//! (MIT, notice in `LICENSE-STEINBERG-VST3`); a wrong method order in a vtable is a silent memory-safety
 //! bug, not a logic bug.
 //!
 //! Unlike CLAP's flat structs, VST3 is COM-style: every object exposes

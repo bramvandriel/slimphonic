@@ -2,7 +2,7 @@
 name = "clap_gui_probe"
 version = "0.1.0"
 edition = "2021"
-license = "MIT"
+license = "MIT OR Apache-2.0"
 
 # Standalone, throwaway proof-of-concept for embedding a third-party CLAP
 # plugin's native GUI (via clap.gui, x11 API) into a window we own. Not part

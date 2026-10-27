@@ -1,7 +1,11 @@
 # Contributing
 
-Slimphonic is pre-1.0 and MIT licensed. Contributions are welcome; by
-submitting one you agree it is licensed under the same terms.
+Slimphonic is pre-1.0. Contributions are welcome; by submitting one you
+agree it is licensed under the terms of the part it changes: the app under
+GPL-3.0-or-later, the crates in `crates/`, the plugins in `plugins/` and
+`tools/clap_gui_probe/` under MIT OR Apache-2.0 (see the README's License
+section). A building block must never take code from the app, which would
+put GPL code under the permissive licence.
 
 ## Before you start
 

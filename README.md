@@ -69,4 +69,13 @@ See [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## License
 
-MIT, see [LICENSE](LICENSE).
+The app (everything outside `crates/`, `plugins/` and `tools/clap_gui_probe/`)
+is licensed under the GNU General Public License, version 3 or (at your option)
+any later version: see [LICENSE](LICENSE).
+
+The building blocks (every crate in `crates/`, every bundled plugin in
+`plugins/` and `tools/clap_gui_probe/`) are dual-licensed under
+[MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), at your option, so they can
+be reused in any project. `crates/vst3_abi` and `crates/clap_abi` are
+transcribed from Steinberg's and the CLAP project's MIT-licensed headers; their
+notices are in `LICENSE-STEINBERG-VST3` and `LICENSE-CLAP` beside them.

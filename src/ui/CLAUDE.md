@@ -409,7 +409,7 @@ conversation, not ad hoc descriptions like "the left panel":
   effect wrapper's bar has the promoted Mix knob but no Bypass (that is
   the slot's, in the Filters & Effects pane). Every Generic tab is one
   `draw_generic_panel`: the facts line (`ui/plugin_facts.rs`: format,
-  version, licence; vendor and path on hover; bundled ids are MIT, the
+  version, licence; vendor and path on hover; bundled ids are MIT OR Apache-2.0, the
   rest from the catalogue entry whose ids include the plugin; the loaded
   instance's latency ends the line), then a row with "Reload plugin" (state
   saved, a new instance with it under the same slot id, applied after the
