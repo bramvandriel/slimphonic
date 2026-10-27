@@ -202,8 +202,16 @@ impl SlimphonicApp {
     /// before a kept plugin goes in (`keep_for_incoming`); this lowers it
     /// after the plugin is gone, and follows a "Keep on one core" check.
     pub(crate) fn push_graph_settings(&self, audio: &audio::AudioEngine) {
-        audio.set_graph_cap(self.graph_cap_now());
+        let cap = self.graph_cap_now();
+        audio.set_graph_cap(cap);
         self.push_keep_on_one_core();
+        // Once a second while the graph may run: a file read, so not every frame.
+        if cap > 0 && self.ui_time - self.cpu_pressure_read_at.get() >= 1.0 {
+            self.cpu_pressure_read_at.set(self.ui_time);
+            if let Some(percent) = crate::platform::pressure::cpu_some_avg10() {
+                audio.set_cpu_pressure(percent);
+            }
+        }
     }
 
     /// Each track's callback-thread flag, from the built-in list and the user's checks.

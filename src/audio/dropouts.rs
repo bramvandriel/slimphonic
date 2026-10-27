@@ -54,14 +54,21 @@ pub struct DropoutCounters {
     /// off, a light song needs no helper, 9+ output channels, or a render).
     /// Not a loss, so not in `dropout_total`.
     pub graph_serial_blocks: AtomicU64,
+    /// Graph runs in which an invited worker woke later than the wake p99
+    /// plus a quarter block: another program held its core. Not in
+    /// `dropout_total`.
+    pub graph_worker_late: AtomicU64,
+    /// Times the graph gave a worker back to other programs (late wakes or
+    /// CPU pressure). Not in `dropout_total`.
+    pub graph_backoffs: AtomicU64,
 }
 
 /// A `DropoutCounters` reading: each counter's name and value, in a fixed
 /// order.
-pub type DropoutSnapshot = [(&'static str, u64); 14];
+pub type DropoutSnapshot = [(&'static str, u64); 16];
 
 impl DropoutCounters {
-    pub(super) fn named(&self) -> [(&'static str, &AtomicU64); 14] {
+    pub(super) fn named(&self) -> [(&'static str, &AtomicU64); 16] {
         [
             ("overrun_blocks", &self.overrun_blocks),
             ("xruns", &self.xruns),
@@ -77,6 +84,8 @@ impl DropoutCounters {
             ("midi_events_dropped", &self.midi_events_dropped),
             ("graph_buffer_miss", &self.graph_buffer_miss),
             ("graph_serial_blocks", &self.graph_serial_blocks),
+            ("graph_worker_late", &self.graph_worker_late),
+            ("graph_backoffs", &self.graph_backoffs),
         ]
     }
 
@@ -112,16 +121,13 @@ impl DropoutCounters {
 
 /// The number the Top menu's "⚠ N" shows: every counter except
 /// `stream_errors`, which describes the backend rather than a lost block,
-/// `plugin_restarts`, which a plugin asked for, and `graph_buffer_miss` and
-/// `graph_serial_blocks`, diagnostics of the track graph.
+/// `plugin_restarts`, which a plugin asked for, and the `graph_*` counters,
+/// diagnostics of the track graph.
 pub fn dropout_total(snapshot: &DropoutSnapshot) -> u64 {
     snapshot
         .iter()
         .filter(|(name, _)| {
-            !matches!(
-                *name,
-                "stream_errors" | "plugin_restarts" | "graph_buffer_miss" | "graph_serial_blocks"
-            )
+            !matches!(*name, "stream_errors" | "plugin_restarts") && !name.starts_with("graph_")
         })
         .map(|(_, n)| n)
         .sum()

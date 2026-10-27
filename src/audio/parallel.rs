@@ -22,6 +22,12 @@ const SLOTS: usize = 1 + crate::thread_pool::MAX_WORKERS;
 /// long enough that a cost spike between calmer stretches still finds them awake.
 const FALL_AFTER_NS: f64 = 1e9;
 
+/// Late chunks in a row that give a worker back (plan decision 19).
+const LATE_CHUNKS_TO_BACK_OFF: u32 = 3;
+
+/// Calm audio time before the contention cap takes one worker back.
+const CALM_BEFORE_RISING: std::time::Duration = std::time::Duration::from_secs(5);
+
 /// A serial block with the graph enabled times its tracks every this many blocks.
 const SERIAL_MEASURE_EVERY: u32 = 8;
 
@@ -46,6 +52,9 @@ pub(super) struct GraphScratch {
     total_ns: u64,
     critical_path_ns: u64,
     workers: Hysteresis,
+    contention: ContentionCap,
+    /// The last graph run had a late worker; read by the next chunk's `plan`.
+    last_run_late: bool,
     /// Dags built so far (tests: a light song must build none).
     #[cfg(test)]
     pub(super) builds: u64,
@@ -69,6 +78,8 @@ impl GraphScratch {
             total_ns: 0,
             critical_path_ns: 0,
             workers: Hysteresis::default(),
+            contention: ContentionCap::new(crate::thread_pool::MAX_WORKERS, Instant::now()),
+            last_run_late: false,
             #[cfg(test)]
             builds: 0,
             serial_tick: 0,
@@ -182,6 +193,15 @@ impl GraphScratch {
             return None;
         }
         let pool = pool(shared)?;
+        self.contention.clamp_to(pool.worker_count());
+        let late = std::mem::take(&mut self.last_run_late);
+        let pressure = shared.take_cpu_pressure();
+        let step = self.contention.update(Instant::now(), late, pressure);
+        DropoutCounters::add(&shared.dropouts.graph_worker_late, u32::from(late));
+        DropoutCounters::add(
+            &shared.dropouts.graph_backoffs,
+            u32::from(step == Step::Down),
+        );
         let budget_ns = block.frames as f64 / block.sample_rate.max(1) as f64 * 1e9;
         #[cfg(test)]
         let forced = shared.graph_hooks.forced_k();
@@ -201,7 +221,7 @@ impl GraphScratch {
             self.workers.reset();
             return None;
         }
-        let cap = cap.min(pool.real_time_workers());
+        let cap = cap.min(pool.real_time_workers()).min(self.contention.cap());
         let wanted = workers_wanted(
             self.total_ns,
             self.critical_path_ns,
@@ -245,9 +265,14 @@ impl GraphScratch {
             seed_order: &self.seed_order,
         };
         let slots = &self.slots;
-        pool.run_dag(k, &dag, &|task, slot| {
+        let budget_ns =
+            ctx.clock.frame_count as u64 * 1_000_000_000 / ctx.sample_rate.max(1) as u64;
+        pool.set_late_after_ns(crate::platform::WAKE_P99_NS + budget_ns / 4);
+        let result = pool.run_dag(k, &dag, &|task, slot| {
             run_task(order[task], slot, ctx, slots);
-        })?;
+        });
+        self.last_run_late = pool.last_run_was_late();
+        result?;
         for &i in &order[self.tasks..] {
             render_measured(i, ctx, self.caller());
         }
@@ -334,6 +359,70 @@ impl Hysteresis {
 
     fn reset(&mut self) {
         *self = Self::default();
+    }
+}
+
+/// What one `ContentionCap::update` did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Step {
+    Hold,
+    Down,
+    Up,
+}
+
+/// The most workers other programs leave room for (plan decision 19): down
+/// one at once when workers wake late in `LATE_CHUNKS_TO_BACK_OFF` chunks in a
+/// row or the OS reports CPU pressure above `PSI_BACKOFF_AVG10`, up one per
+/// `CALM_BEFORE_RISING` without either.
+struct ContentionCap {
+    cap: usize,
+    max: usize,
+    late_in_a_row: u32,
+    calm_since: Instant,
+}
+
+impl ContentionCap {
+    fn new(max: usize, now: Instant) -> Self {
+        Self {
+            cap: max,
+            max,
+            late_in_a_row: 0,
+            calm_since: now,
+        }
+    }
+
+    fn cap(&self) -> usize {
+        self.cap
+    }
+
+    /// The pool's size, once known; a smaller one lowers the cap with it.
+    fn clamp_to(&mut self, max: usize) {
+        if max != self.max {
+            self.max = max;
+            self.cap = self.cap.min(max);
+        }
+    }
+
+    /// Once a chunk: `late` if the last graph run had a late worker,
+    /// `pressure` a new OS reading if one came since the last chunk.
+    fn update(&mut self, now: Instant, late: bool, pressure: Option<f32>) -> Step {
+        self.late_in_a_row = if late { self.late_in_a_row + 1 } else { 0 };
+        let pressured = pressure.is_some_and(|p| p > crate::platform::PSI_BACKOFF_AVG10);
+        if pressured || self.late_in_a_row >= LATE_CHUNKS_TO_BACK_OFF {
+            self.late_in_a_row = 0;
+            self.calm_since = now;
+            if self.cap > 0 {
+                self.cap -= 1;
+                return Step::Down;
+            }
+            return Step::Hold;
+        }
+        if self.cap < self.max && now.duration_since(self.calm_since) >= CALM_BEFORE_RISING {
+            self.cap += 1;
+            self.calm_since = now;
+            return Step::Up;
+        }
+        Step::Hold
     }
 }
 
@@ -442,6 +531,68 @@ mod tests {
         }
         assert_eq!(workers.step(1, 8), 1);
         assert_eq!(workers.step(1, 8), 1, "it stops at what is wanted");
+    }
+
+    #[test]
+    fn the_contention_cap_falls_after_three_late_chunks_and_rises_after_five_calm_seconds() {
+        let t0 = Instant::now();
+        let at = |ms: u64| t0 + std::time::Duration::from_millis(ms);
+        let mut cap = ContentionCap::new(6, t0);
+        cap.clamp_to(4);
+        assert_eq!(cap.cap(), 4, "the pool's size");
+        assert_eq!(
+            cap.update(at(1), true, None),
+            Step::Hold,
+            "one late chunk moves nothing"
+        );
+        assert_eq!(cap.update(at(2), true, None), Step::Hold);
+        assert_eq!(
+            cap.update(at(3), false, None),
+            Step::Hold,
+            "an on-time chunk restarts"
+        );
+        assert_eq!(cap.update(at(4), true, None), Step::Hold);
+        assert_eq!(cap.update(at(5), true, None), Step::Hold);
+        assert_eq!(cap.update(at(6), true, None), Step::Down, "three in a row");
+        assert_eq!(cap.cap(), 3);
+        assert_eq!(
+            cap.update(at(4_999), false, None),
+            Step::Hold,
+            "not yet 5 s calm"
+        );
+        assert_eq!(cap.update(at(5_006), false, None), Step::Up);
+        assert_eq!(cap.cap(), 4);
+        assert_eq!(
+            cap.update(at(20_000), false, None),
+            Step::Hold,
+            "never above the pool"
+        );
+    }
+
+    #[test]
+    fn cpu_pressure_above_the_limit_lowers_the_cap_at_once_and_stops_at_zero() {
+        let t0 = Instant::now();
+        let mut cap = ContentionCap::new(2, t0);
+        let limit = crate::platform::PSI_BACKOFF_AVG10;
+        assert_eq!(
+            cap.update(t0, false, Some(limit)),
+            Step::Hold,
+            "at the limit"
+        );
+        assert_eq!(cap.update(t0, false, Some(limit + 1.0)), Step::Down);
+        assert_eq!(cap.update(t0, false, Some(limit + 1.0)), Step::Down);
+        assert_eq!(
+            cap.update(t0, false, Some(90.0)),
+            Step::Hold,
+            "already zero"
+        );
+        assert_eq!(cap.cap(), 0);
+        let later = t0 + CALM_BEFORE_RISING;
+        assert_eq!(
+            cap.update(later, false, Some(1.0)),
+            Step::Up,
+            "calm since the last one"
+        );
     }
 
     #[test]

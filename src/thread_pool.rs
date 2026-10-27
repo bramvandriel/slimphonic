@@ -103,6 +103,44 @@ struct Shared {
     /// packed by `pack_slot`. One word, so `run_dag` never reads a state
     /// from one join and a generation from another.
     slots: [AtomicU64; MAX_WORKERS],
+    /// The late-wake check (plan decision 19): a graph run's invited workers
+    /// should arrive within `late_after_ns` (0: unchecked) of `woken_at_ns`
+    /// (ns since `epoch`); those that did set their bit in `on_time`.
+    epoch: Instant,
+    woken_at_ns: AtomicU64,
+    late_after_ns: AtomicU64,
+    on_time: AtomicU64,
+    /// The last graph run had an invited worker arrive late.
+    last_run_late: AtomicBool,
+    /// Tests: worker 1 sleeps this long (ns) after waking for a graph run.
+    #[cfg(test)]
+    delay_first_worker_ns: AtomicU64,
+}
+
+impl Shared {
+    fn now_ns(&self) -> u64 {
+        self.epoch.elapsed().as_nanos() as u64
+    }
+
+    /// A worker woken for a graph run: on time unless the check is off or it
+    /// came later than `late_after_ns`.
+    fn note_arrival(&self, slot: usize) {
+        #[cfg(test)]
+        if slot == 1 {
+            let delay = self.delay_first_worker_ns.load(Ordering::Relaxed);
+            if delay > 0 {
+                std::thread::sleep(Duration::from_nanos(delay));
+            }
+        }
+        let late_after = self.late_after_ns.load(Ordering::Relaxed);
+        if late_after == 0 {
+            return;
+        }
+        let woken_at = self.woken_at_ns.load(Ordering::Acquire);
+        if self.now_ns().saturating_sub(woken_at) <= late_after {
+            self.on_time.fetch_or(1 << (slot - 1), Ordering::AcqRel);
+        }
+    }
 }
 
 /// A worker's state in its `Shared::slots` word. Only `SLOT_READY` with the
@@ -193,6 +231,13 @@ impl ThreadPool {
             context_generation: AtomicU64::new(context.generation),
             context: Mutex::new(context),
             slots: std::array::from_fn(|_| AtomicU64::new(pack_slot(0, SLOT_REJOINING))),
+            epoch: Instant::now(),
+            woken_at_ns: AtomicU64::new(0),
+            late_after_ns: AtomicU64::new(0),
+            on_time: AtomicU64::new(0),
+            last_run_late: AtomicBool::new(false),
+            #[cfg(test)]
+            delay_first_worker_ns: AtomicU64::new(0),
         });
         let workers = (0..worker_count)
             .map(|i| {
@@ -333,6 +378,7 @@ impl ThreadPool {
             return Ok(());
         }
         let s = &*self.shared;
+        s.last_run_late.store(false, Ordering::Relaxed);
         let invited = self.invite(k);
         if invited == 0
             || n > MAX_DAG_TASKS
@@ -342,6 +388,9 @@ impl ThreadPool {
         {
             return run_serial(dag, task);
         }
+        s.on_time.store(0, Ordering::Relaxed);
+        let woken_at = s.now_ns();
+        s.woken_at_ns.store(woken_at, Ordering::Release);
         let (generation, job) = open_run(&s.dag, invited, dag, task);
         s.generation.fetch_add(1, Ordering::Release);
         let mut guard = JoinGuard {
@@ -358,11 +407,38 @@ impl ThreadPool {
                 w.thread().unpark();
             }
         }
-        if guard.finish() {
+        let panicked = guard.finish();
+        // A worker not here yet is late only once the run outlasted the limit;
+        // a run that ended sooner cannot tell.
+        let late_after = s.late_after_ns.load(Ordering::Relaxed);
+        if late_after > 0 && s.now_ns().saturating_sub(woken_at) > late_after {
+            let missing = invited & !s.on_time.load(Ordering::Acquire);
+            s.last_run_late.store(missing != 0, Ordering::Relaxed);
+        }
+        if panicked {
             Err(Panicked)
         } else {
             Ok(())
         }
+    }
+
+    /// How long after a graph run's wake its workers count as late; 0 turns
+    /// the check off.
+    pub(crate) fn set_late_after_ns(&self, ns: u64) {
+        self.shared.late_after_ns.store(ns, Ordering::Relaxed);
+    }
+
+    /// Whether the last `run_dag` had an invited worker arrive late.
+    pub(crate) fn last_run_was_late(&self) -> bool {
+        self.shared.last_run_late.load(Ordering::Relaxed)
+    }
+
+    /// Tests: worker 1 sleeps `delay` after every wake for a graph run.
+    #[cfg(test)]
+    pub(crate) fn delay_first_worker(&self, delay: Duration) {
+        self.shared
+            .delay_first_worker_ns
+            .store(delay.as_nanos() as u64, Ordering::Relaxed);
     }
 }
 
@@ -605,6 +681,7 @@ fn worker_loop(shared: &Arc<Shared>, slot: usize) {
         let ready = refresh_membership(shared, slot, &mut joined);
         run_available_tasks(shared);
         if ready {
+            shared.note_arrival(slot);
             drive_as_worker(&shared.dag, slot);
             // A demotion during the run shows before the next one invites us.
             refresh_membership(shared, slot, &mut joined);
@@ -1021,6 +1098,41 @@ mod tests {
         let k = pool.worker_count().min(2);
         assert_eq!(violations_of_one_run(&pool, k, &dag), 0);
         assert_eq!(pool.shared.dag.probe.wakes.load(Ordering::SeqCst), k as u32);
+    }
+
+    #[test]
+    fn a_worker_that_wakes_past_the_limit_marks_the_run_late() {
+        let _guard = TEST_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let pool = ThreadPool::with_workers(2);
+        pool.set_late_after_ns(10_000_000);
+        // Eight 4 ms tasks: the run outlasts the 10 ms limit either way.
+        let spin = Duration::from_millis(4);
+        run_wide(&pool, 1, 8, spin, &|_, _| {});
+        assert!(
+            !pool.last_run_was_late(),
+            "a worker that wakes at once is on time"
+        );
+        pool.delay_first_worker(Duration::from_millis(30));
+        run_wide(&pool, 1, 8, spin, &|_, _| {});
+        assert!(pool.last_run_was_late(), "worker 1 slept 30 ms");
+        pool.set_late_after_ns(0);
+        run_wide(&pool, 1, 8, spin, &|_, _| {});
+        assert!(!pool.last_run_was_late(), "the check is off");
+        pool.delay_first_worker(Duration::ZERO);
+    }
+
+    #[test]
+    fn a_run_shorter_than_the_limit_is_never_late() {
+        let _guard = TEST_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let pool = ThreadPool::with_workers(2);
+        pool.set_late_after_ns(50_000_000);
+        pool.delay_first_worker(Duration::from_millis(5));
+        run_wide(&pool, 1, 2, Duration::ZERO, &|_, _| {});
+        assert!(
+            !pool.last_run_was_late(),
+            "ended before the limit: cannot tell"
+        );
+        pool.delay_first_worker(Duration::ZERO);
     }
 
     /// Runs `n` independent tasks over up to `k` workers; each spins about

@@ -1444,6 +1444,9 @@ struct SlimphonicApp {
     buffer_size_frames: Option<u32>,
     /// The Audio popup's Threads choice (`settings::save_threads` on change).
     threads: settings::Threads,
+    /// `ui_time` of the last CPU pressure reading handed to the engine
+    /// (`push_graph_settings`, once a second).
+    cpu_pressure_read_at: std::cell::Cell<f64>,
     /// The most workers a block used lately and when it was seen, so the
     /// Audio popup's "using k of N cores" holds a spike for a moment.
     graph_workers_shown: (usize, std::time::Instant),
@@ -1679,6 +1682,7 @@ impl SlimphonicApp {
             count_in: app_follow::CountIn::default(),
             buffer_size_frames: audio.as_ref().and_then(|a| a.buffer_size_frames),
             threads: settings::load_threads(),
+            cpu_pressure_read_at: std::cell::Cell::new(f64::NEG_INFINITY),
             graph_workers_shown: (0, std::time::Instant::now()),
             audio_settings_popup_open: false,
             controls_popup_open: false,

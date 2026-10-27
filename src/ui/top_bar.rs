@@ -131,6 +131,8 @@ fn dropout_label(name: &str) -> &str {
     match name {
         "graph_buffer_miss" => "graph buffer misses (not counted)",
         "graph_serial_blocks" => "blocks the graph ran serially (not counted)",
+        "graph_worker_late" => "graph runs with a late worker (not counted)",
+        "graph_backoffs" => "workers given back to other programs (not counted)",
         other => other,
     }
 }

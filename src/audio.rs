@@ -245,11 +245,23 @@ pub(crate) struct EngineShared {
     /// (`take_graph_workers_peak`), like `cpu_load`: a one-block spike
     /// between two GUI frames still shows.
     graph_workers_peak: AtomicU32,
+    /// The GUI's latest `platform::pressure` reading as f32 bits, `NO_PRESSURE`
+    /// once the callback took it (`take_cpu_pressure`).
+    cpu_pressure: AtomicU32,
     #[cfg(test)]
     graph_hooks: parallel::GraphHooks,
 }
 
+/// `EngineShared::cpu_pressure` with no reading waiting: a NaN's bits.
+const NO_PRESSURE: u32 = 0x7fc0_0000;
+
 impl EngineShared {
+    /// Callback: the CPU pressure reading the GUI left since the last call.
+    fn take_cpu_pressure(&self) -> Option<f32> {
+        let bits = self.cpu_pressure.swap(NO_PRESSURE, Ordering::Relaxed);
+        (bits != NO_PRESSURE).then(|| f32::from_bits(bits))
+    }
+
     /// A stopped transport at 120 bpm, 4/4, no tracks.
     fn new(oversampling_factor: u32) -> Self {
         Self {
@@ -298,6 +310,7 @@ impl EngineShared {
             master_path_latency: AtomicU32::new(0),
             graph_cap: AtomicU32::new(0),
             graph_workers_peak: AtomicU32::new(0),
+            cpu_pressure: AtomicU32::new(NO_PRESSURE),
             #[cfg(test)]
             graph_hooks: parallel::GraphHooks::new(),
         }
@@ -841,6 +854,14 @@ impl AudioEngine {
     }
 
     /// The most workers any block used since the last call; resets it.
+    /// GUI, once a second: the OS's CPU pressure reading for the graph's
+    /// back-off (`platform::pressure::cpu_some_avg10`).
+    pub fn set_cpu_pressure(&self, percent: f32) {
+        self.shared
+            .cpu_pressure
+            .store(percent.to_bits(), Ordering::Relaxed);
+    }
+
     pub fn take_graph_workers_peak(&self) -> usize {
         self.shared.graph_workers_peak.swap(0, Ordering::Relaxed) as usize
     }

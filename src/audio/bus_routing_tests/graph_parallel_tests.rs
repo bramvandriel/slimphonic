@@ -979,3 +979,45 @@ fn a_light_song_with_auto_skips_the_dag_build() {
     harness.render_frames(256);
     assert!(harness.scratch.lock_ignore_poison().graph.builds >= 1);
 }
+
+#[test]
+fn a_worker_that_wakes_late_leaves_the_mix_identical_and_moves_the_contention_counters() {
+    let make = || {
+        let tracks: Vec<_> = (0..4)
+            .map(|i| {
+                let track = TrackHandle::new(i + 1);
+                let (probe, _, _) =
+                    ProbeInstrument::new(0.05 * (i + 1) as f32, Duration::from_millis(1));
+                track.set_instrument(Some(Box::new(probe)));
+                track.set_routes_to_master(true);
+                track
+            })
+            .collect::<Vec<_>>();
+        MixHarness::new(tracks)
+    };
+    let serial = make();
+    let graph = make();
+    let pool = pool_of(2);
+    // Later than the limit (wake p99 + a quarter of a 256-frame block) and
+    // than the caller's four 1 ms tracks, so the run ends without it.
+    pool.delay_first_worker(Duration::from_millis(6));
+    graph.enable_graph_for_test(pool.clone(), 2, Some(1));
+    for block in 0..LATE_BLOCKS {
+        assert_eq!(graph.render_block(), serial.render_block(), "block {block}");
+    }
+    pool.delay_first_worker(Duration::ZERO);
+    assert!(count(&graph.dropouts, "graph_worker_late") >= LATE_BLOCKS as u64 - 1);
+    assert!(
+        count(&graph.dropouts, "graph_backoffs") >= 1,
+        "three late runs in a row"
+    );
+    assert_eq!(
+        dropout_total(&graph.dropouts.snapshot()),
+        0,
+        "neither is a loss"
+    );
+}
+
+/// Enough blocks for three late runs in a row: the first block's lateness
+/// is read by the second's plan.
+const LATE_BLOCKS: usize = 5;

@@ -3,6 +3,7 @@
 //! name no OS API.
 
 pub(crate) mod cpu;
+pub(crate) mod pressure;
 pub(crate) mod rt;
 
 /// p99 of an ordinary thread's wake from `park` to its first instruction,
@@ -14,6 +15,11 @@ pub(crate) const WAKE_P99_NS: u64 = 349_801;
 /// workers are woken only while the serial render would exceed it. Low, so
 /// a cost spike in the next block still fits.
 pub(crate) const GRAPH_TARGET_SHARE: f64 = 0.25;
+
+/// `pressure::cpu_some_avg10` above this (percent) gives one graph worker
+/// back: other programs are waiting for the cores. Provisional, until a live
+/// run under `stress -c 8` confirms it.
+pub(crate) const PSI_BACKOFF_AVG10: f32 = 20.0;
 
 #[cfg(test)]
 mod tests {
