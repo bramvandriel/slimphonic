@@ -988,19 +988,39 @@ fn draw_track_name_button(
     selected: bool,
     highlight: egui::Color32,
     label: &str,
-    // The ❄'s hover text when the track is frozen (`Track::freeze_hover`).
-    frozen: Option<&'static str>,
+    // The ❄'s hover text when the track is frozen (`Track::freeze_hover`),
+    // and whether it is out of date (the ❄ then wears the warning colour).
+    frozen: Option<(String, bool)>,
 ) -> egui::Response {
     ui.scope(|ui| {
         ui.visuals_mut().selection.bg_fill = highlight;
         ui.visuals_mut().selection.stroke.color = theme::palette().clip_text;
-        let Some(hover) = frozen else {
+        let Some((hover, stale)) = frozen else {
             return ui.add_sized(
                 [NAME_COL_WIDTH, KNOB_SIZE],
                 egui::SelectableLabel::new(selected, label),
             );
         };
-        let text = format!("{} {label}", crate::ui::icons::SNOWFLAKE);
+        let text: egui::WidgetText = if stale {
+            let mut job = egui::text::LayoutJob::default();
+            egui::RichText::new(format!("{} ", crate::ui::icons::SNOWFLAKE))
+                .color(ui.visuals().warn_fg_color)
+                .append_to(
+                    &mut job,
+                    ui.style(),
+                    egui::FontSelection::Default,
+                    egui::Align::Center,
+                );
+            egui::RichText::new(label).append_to(
+                &mut job,
+                ui.style(),
+                egui::FontSelection::Default,
+                egui::Align::Center,
+            );
+            job.into()
+        } else {
+            format!("{} {label}", crate::ui::icons::SNOWFLAKE).into()
+        };
         let response = ui.add_sized(
             [NAME_COL_WIDTH, KNOB_SIZE],
             egui::SelectableLabel::new(selected, text),
@@ -1240,11 +1260,13 @@ fn draw_track_context_menu(
 #[derive(Clone, Copy)]
 struct FreezeMenu {
     frozen: bool,
+    stale: bool,
 }
 
 fn freeze_menu_for(track: &crate::Track) -> Option<FreezeMenu> {
     crate::app_freeze::can_freeze(track.kind).then(|| FreezeMenu {
         frozen: track.is_frozen(),
+        stale: track.is_frozen_stale(),
     })
 }
 
@@ -1253,6 +1275,14 @@ fn freeze_menu_entries(ui: &mut egui::Ui, menu: Option<FreezeMenu>) -> Option<Fr
     let menu = menu?;
     ui.separator();
     if menu.frozen {
+        if menu.stale
+            && ui
+                .button("Refreeze")
+                .on_hover_text("Render again: a source changed since this track was frozen")
+                .clicked()
+        {
+            return Some(FreezeAction::Refreeze);
+        }
         return ui
             .button("Unfreeze")
             .on_hover_text("Play the track's plugins again")
@@ -8123,6 +8153,9 @@ mod central_panel_smoke_tests {
             tempo: 120.0,
             meter_denominator: 4,
             song_end_beats: 4.0,
+            stale: false,
+            stale_why: String::new(),
+            baseline: None,
         });
         let probe = layout_at(&mut app, &ctx, 1200.0);
         let texts = right_click_texts(&mut app, &ctx, name_pos(&probe, 0));
@@ -8141,6 +8174,9 @@ mod central_panel_smoke_tests {
             tempo: 120.0,
             meter_denominator: 4,
             song_end_beats: 4.0,
+            stale: false,
+            stale_why: String::new(),
+            baseline: None,
         }
     }
 
@@ -8281,9 +8317,15 @@ mod central_panel_smoke_tests {
         assert!(!has_flake(&painted_texts(&mut app, &ctx, Vec::new())));
         app.tracks[0].frozen = Some(frozen_at(crate::audio::TapPoint::Dry));
         assert!(has_flake(&painted_texts(&mut app, &ctx, Vec::new())));
-        assert_eq!(app.tracks[0].freeze_hover(), Some("Frozen (instrument)"));
+        assert_eq!(
+            app.tracks[0].freeze_hover().as_deref(),
+            Some("Frozen (instrument)")
+        );
         app.tracks[0].frozen = Some(frozen_at(crate::audio::TapPoint::Wet));
-        assert_eq!(app.tracks[0].freeze_hover(), Some("Frozen with effects"));
+        assert_eq!(
+            app.tracks[0].freeze_hover().as_deref(),
+            Some("Frozen with effects")
+        );
         app.tracks[0].frozen = None;
         assert!(!has_flake(&painted_texts(&mut app, &ctx, Vec::new())));
     }

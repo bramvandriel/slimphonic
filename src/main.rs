@@ -784,6 +784,30 @@ struct Frozen {
     tempo: f64,
     meter_denominator: u32,
     song_end_beats: f64,
+    /// A source changed since the render (sticky until Refreeze or Unfreeze);
+    /// saved with the project.
+    stale: bool,
+    /// What `stale` was first noticed for, for the hover; empty when it was
+    /// already stale on load. In memory only.
+    stale_why: String,
+    /// The inputs as they were when the render finished or the project
+    /// settled after a load (`app_freeze::FreezeDigest`). In memory only.
+    baseline: Option<app_freeze::FreezeDigest>,
+}
+
+impl Frozen {
+    /// The part of this freeze that is project state, as the dirty
+    /// fingerprint sees it: the baseline and the reason are not.
+    fn dirty_key(&self) -> String {
+        format!(
+            "{:?}",
+            Frozen {
+                stale_why: String::new(),
+                baseline: None,
+                ..self.clone()
+            }
+        )
+    }
 }
 
 struct Track {
@@ -906,11 +930,22 @@ impl Track {
     }
 
     /// The ❄'s hover text in the track's name; `None` when not frozen.
-    pub(crate) fn freeze_hover(&self) -> Option<&'static str> {
-        self.frozen.as_ref().map(|f| match f.tap {
-            audio::TapPoint::Wet => "Frozen with effects",
-            _ => "Frozen (instrument)",
+    pub(crate) fn freeze_hover(&self) -> Option<String> {
+        self.frozen.as_ref().map(|f| {
+            if f.stale {
+                return app_freeze::stale_hover(&f.stale_why);
+            }
+            match f.tap {
+                audio::TapPoint::Wet => "Frozen with effects",
+                _ => "Frozen (instrument)",
+            }
+            .to_string()
         })
+    }
+
+    /// Frozen, and a source has changed since: Refreeze would differ.
+    pub(crate) fn is_frozen_stale(&self) -> bool {
+        self.frozen.as_ref().is_some_and(|f| f.stale)
     }
 
     /// Frozen at the wet tap: the effects are in the file too.
@@ -2094,9 +2129,17 @@ impl eframe::App for SlimphonicApp {
         // times a second (it serializes the session model).
         if self.project_dir.is_none() {
             self.dirty = false;
-        } else if self.ui_time - self.last_dirty_check >= DIRTY_CHECK_INTERVAL_SECS {
+        }
+        // A frozen track's sources are checked in the same pass, saved or not.
+        if self.ui_time - self.last_dirty_check >= DIRTY_CHECK_INTERVAL_SECS
+            && (self.project_dir.is_some() || self.tracks.iter().any(|t| t.is_frozen()))
+        {
             self.last_dirty_check = self.ui_time;
-            self.dirty = Some(self.dirty_fingerprint()) != self.last_saved_snapshot;
+            let fingerprint = self.dirty_fingerprint();
+            if self.project_dir.is_some() {
+                self.dirty = Some(fingerprint) != self.last_saved_snapshot;
+            }
+            self.check_frozen_stale(fingerprint);
         }
         let title = match &self.project_dir {
             Some(_) => format!(

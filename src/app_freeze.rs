@@ -13,17 +13,22 @@
 //! names, and points `dir` at the project. Freeze and Unfreeze act on the
 //! menu's whole selection as one render and one undo step.
 
+use std::collections::hash_map::DefaultHasher;
 use std::collections::{HashMap, HashSet};
+use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 use eframe::egui;
 
+use crate::app_undo::{chain_fingerprint, hash_midi_clip, hash_plugin_state, placement_key};
 use crate::audio::{self, AudioBuffer, FrozenAudio, RenderError, RenderProgress, TapPoint};
 use crate::editor_window::EditorWindow;
 use crate::load_safety::LoadWarnings;
-use crate::{project, Frozen, SlimphonicApp, TrackKind};
+use crate::lock::LockIgnorePoison;
+use crate::parameters::{ParameterId, ParameterOwner};
+use crate::{project, Frozen, RouteTarget, SlimphonicApp, TrackKind};
 
 /// What the track menu asks for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -33,6 +38,8 @@ pub(crate) enum FreezeAction {
     /// The instrument and its effects.
     FreezeWithEffects,
     Unfreeze,
+    /// Render again on the same tap: the sources changed since the freeze.
+    Refreeze,
 }
 
 /// Instrument, Sample and Recording tracks can be frozen; Bus, Group and
@@ -112,7 +119,12 @@ const TAIL_ALLOWANCE_SECS: f64 = 30.0;
 pub(crate) struct FreezeRun {
     /// The tracks in the order their stems were asked for.
     tracks: Vec<(u64, String)>,
-    tap: TapPoint,
+    /// Each track's tap, in the same order.
+    taps: Vec<TapPoint>,
+    /// A Refreeze: the frozen tracks that play their plugins for the run.
+    live: Vec<u64>,
+    /// The chain switch of each live wet track before the run turned it on.
+    chains_were: Vec<(u64, bool)>,
     progress: Arc<RenderProgress>,
     /// `dirty_fingerprint` when the render began: an edit made meanwhile
     /// changes it, and the result is then thrown away.
@@ -159,6 +171,8 @@ pub(crate) struct FreezeState {
     /// Where the open project's frozen files are now: `scratch`, or
     /// `<project dir>/frozen`.
     dir: PathBuf,
+    /// The `dirty_fingerprint` the stale pass last ran for.
+    stale_checked: Option<u64>,
 }
 
 static NEXT_SCRATCH: AtomicU64 = AtomicU64::new(0);
@@ -176,6 +190,7 @@ impl FreezeState {
             published: HashMap::new(),
             dir: scratch.clone(),
             scratch,
+            stale_checked: None,
         }
     }
 
@@ -247,6 +262,7 @@ pub(crate) fn frozen_to_data(f: &Frozen) -> project::FrozenData {
         tempo: f.tempo,
         meter_denominator: f.meter_denominator,
         song_end_beats: f.song_end_beats,
+        stale: Some(f.stale),
     }
 }
 
@@ -270,6 +286,9 @@ pub(crate) fn frozen_from_data(d: &project::FrozenData) -> Result<Frozen, String
     if !d.song_end_beats.is_finite() || d.song_end_beats < 0.0 {
         return Err("an unusable song end".to_string());
     }
+    let Some(stale) = d.stale else {
+        return Err("no stale flag".to_string());
+    };
     if d.meter_denominator == 0 || d.frames == 0 {
         return Err("an empty render".to_string());
     }
@@ -285,6 +304,9 @@ pub(crate) fn frozen_from_data(d: &project::FrozenData) -> Result<Frozen, String
         tempo: d.tempo,
         meter_denominator: d.meter_denominator,
         song_end_beats: d.song_end_beats,
+        stale,
+        stale_why: String::new(),
+        baseline: None,
     })
 }
 
@@ -365,6 +387,7 @@ impl SlimphonicApp {
             FreezeAction::Freeze => self.begin_freeze(track_ids, TapPoint::Dry),
             FreezeAction::FreezeWithEffects => self.begin_freeze(track_ids, TapPoint::Wet),
             FreezeAction::Unfreeze => self.unfreeze_tracks(track_ids),
+            FreezeAction::Refreeze => self.begin_refreeze(track_ids),
         }
     }
 
@@ -373,6 +396,28 @@ impl SlimphonicApp {
     /// in one pass behind the modal dialog. A render that cannot start says
     /// why in the Status bar.
     pub(crate) fn begin_freeze(&mut self, track_ids: &[u64], tap: TapPoint) {
+        let tracks = self
+            .tracks
+            .iter()
+            .filter(|t| track_ids.contains(&t.id) && can_freeze(t.kind) && !t.is_frozen())
+            .map(|t| (t.id, t.name.clone(), tap))
+            .collect();
+        self.begin_freeze_run(tracks, false);
+    }
+
+    /// Freeze again, on each one's own tap, for every stale frozen track in
+    /// `track_ids`. The run hears the plugins, not the files.
+    pub(crate) fn begin_refreeze(&mut self, track_ids: &[u64]) {
+        let tracks = self
+            .tracks
+            .iter()
+            .filter(|t| track_ids.contains(&t.id) && t.is_frozen_stale())
+            .filter_map(|t| Some((t.id, t.name.clone(), t.frozen.as_ref()?.tap)))
+            .collect();
+        self.begin_freeze_run(tracks, true);
+    }
+
+    fn begin_freeze_run(&mut self, tracks: Vec<(u64, String, TapPoint)>, refreeze: bool) {
         if self.freeze.run.is_some() {
             return;
         }
@@ -380,12 +425,6 @@ impl SlimphonicApp {
             self.status_message = Some(reason.replace("exporting", "freezing"));
             return;
         }
-        let tracks: Vec<(u64, String)> = self
-            .tracks
-            .iter()
-            .filter(|t| track_ids.contains(&t.id) && can_freeze(t.kind) && !t.is_frozen())
-            .map(|t| (t.id, t.name.clone()))
-            .collect();
         if tracks.is_empty() {
             return;
         }
@@ -400,9 +439,14 @@ impl SlimphonicApp {
         }
         self.stop_all();
         self.close_editor();
+        let (live, chains_were) = if refreeze {
+            self.make_tracks_live(&tracks)
+        } else {
+            (Vec::new(), Vec::new())
+        };
         let prep = self.prepare_render();
         let dir = self.frozen_dir();
-        let taps = tracks.iter().map(|(id, _)| (*id, tap)).collect();
+        let taps: Vec<(u64, TapPoint)> = tracks.iter().map(|(id, _, tap)| (*id, *tap)).collect();
         let started = std::fs::create_dir_all(&dir)
             .map_err(|e| format!("Could not create {}: {e}", dir.display()))
             .and_then(|()| {
@@ -410,7 +454,7 @@ impl SlimphonicApp {
                     .as_mut()
                     .expect("checked above")
                     .begin_track_render(
-                        taps,
+                        taps.clone(),
                         end_beats,
                         audio::render_temp_dir(&dir),
                         prep.paced_by,
@@ -419,8 +463,13 @@ impl SlimphonicApp {
         match started {
             Ok(progress) => {
                 self.freeze.run = Some(FreezeRun {
-                    tracks,
-                    tap,
+                    tracks: tracks
+                        .iter()
+                        .map(|(id, name, _)| (*id, name.clone()))
+                        .collect(),
+                    taps: taps.iter().map(|(_, tap)| *tap).collect(),
+                    live,
+                    chains_were,
                     progress,
                     // After the plugins went offline: that switch is not an edit.
                     generation: self.dirty_fingerprint(),
@@ -433,7 +482,42 @@ impl SlimphonicApp {
             }
             Err(e) => {
                 self.restore_after_render();
+                self.restore_chains(&chains_were);
+                self.refresh_frozen_audio();
                 self.status_message = Some(e);
+            }
+        }
+    }
+
+    /// A Refreeze's start: each track plays its plugins instead of its file,
+    /// and a wet one's chain is switched on. The ids, and the chain switches
+    /// to put back.
+    fn make_tracks_live(
+        &mut self,
+        tracks: &[(u64, String, TapPoint)],
+    ) -> (Vec<u64>, Vec<(u64, bool)>) {
+        let mut live = Vec::new();
+        let mut chains_were = Vec::new();
+        for (id, _, tap) in tracks {
+            let Some(track) = self.tracks.iter().find(|t| t.id == *id) else {
+                continue;
+            };
+            track.track.set_frozen(None);
+            self.freeze.published.remove(id);
+            live.push(*id);
+            if *tap == TapPoint::Wet {
+                chains_were.push((*id, track.track.effects.is_enabled()));
+                track.track.effects.set_enabled(true);
+            }
+        }
+        (live, chains_were)
+    }
+
+    /// A Refreeze's chain switches back to what they were.
+    fn restore_chains(&self, chains_were: &[(u64, bool)]) {
+        for (id, was) in chains_were {
+            if let Some(track) = self.tracks.iter().find(|t| t.id == *id) {
+                track.track.effects.set_enabled(*was);
             }
         }
     }
@@ -449,6 +533,8 @@ impl SlimphonicApp {
         };
         // Judged before the plugins leave their offline mode.
         let edited = self.dirty_fingerprint() != run.generation;
+        // Before the undo step is pushed: it must not record the borrowed switch.
+        self.restore_chains(&run.chains_were);
         if run.offline_plugins {
             if let Some(note) = self.restore_after_render() {
                 self.status_message = Some(note);
@@ -479,6 +565,10 @@ impl SlimphonicApp {
             }
         };
         self.status_message = Some(message);
+        if !run.live.is_empty() {
+            // A Refreeze that made no new file plays the old one again.
+            self.refresh_frozen_audio();
+        }
     }
 
     /// Crops each finished stem into its frozen file and freezes the tracks
@@ -494,7 +584,7 @@ impl SlimphonicApp {
                 failed.push(format!("Freeze of {name} failed: the render made no file."));
                 continue;
             };
-            match self.crop_and_cache(run, *id, &stem.path) {
+            match self.crop_and_cache(run, index, *id, &stem.path) {
                 Ok(Some(frozen)) => ready.push((*id, name.clone(), frozen)),
                 Ok(None) => silent.push(name.clone()),
                 Err(e) => failed.push(format!("Freeze of {name} failed: {e}")),
@@ -507,6 +597,8 @@ impl SlimphonicApp {
                     track.frozen = Some(frozen.clone());
                 }
             }
+            let ids: Vec<u64> = ready.iter().map(|(id, ..)| *id).collect();
+            self.take_baselines(&ids);
             self.refresh_frozen_audio();
             self.prune_frozen_cache(None);
         }
@@ -552,6 +644,7 @@ impl SlimphonicApp {
     fn crop_and_cache(
         &mut self,
         run: &FreezeRun,
+        index: usize,
         id: u64,
         stem: &Path,
     ) -> Result<Option<Frozen>, String> {
@@ -582,13 +675,16 @@ impl SlimphonicApp {
         self.freeze.cache.insert((id, render), (rate, buffer));
         Ok(Some(Frozen {
             render,
-            tap: run.tap,
+            tap: run.taps[index],
             start_beat: out.start_beat,
             frames: out.frames,
             sample_rate: out.sample_rate,
             tempo: out.tempo,
             meter_denominator: out.meter_denominator,
             song_end_beats: run.end_beats,
+            stale: false,
+            stale_why: String::new(),
+            baseline: None,
         }))
     }
 
@@ -651,6 +747,15 @@ impl SlimphonicApp {
         let tempo = self.tempo_bpm;
         for idx in 0..self.tracks.len() {
             let (id, handle) = (self.tracks[idx].id, self.tracks[idx].track.clone());
+            // A Refreeze is rendering this track's plugins; its old file stays out.
+            if self
+                .freeze
+                .run
+                .as_ref()
+                .is_some_and(|run| run.live.contains(&id))
+            {
+                continue;
+            }
             let handle_key = Arc::as_ptr(&handle) as usize;
             let Some(frozen) = self.tracks[idx].frozen.clone() else {
                 if self.freeze.published.remove(&id).is_some() {
@@ -731,6 +836,7 @@ impl SlimphonicApp {
     pub(crate) fn clear_frozen_state(&mut self) {
         self.freeze.cache.clear();
         self.freeze.published.clear();
+        self.freeze.stale_checked = None;
         self.freeze.dir = self.freeze.scratch.clone();
         let _ = std::fs::remove_dir_all(&self.freeze.scratch);
     }
@@ -924,9 +1030,12 @@ impl SlimphonicApp {
             .collapsible(false)
             .resizable(false)
             .show(ctx, |ui| {
-                let what = match run.tap {
-                    TapPoint::Wet => "with effects",
-                    _ => "instrument only",
+                let what = if run.taps.iter().all(|t| *t == TapPoint::Wet) {
+                    "with effects"
+                } else if run.taps.iter().all(|t| *t != TapPoint::Wet) {
+                    "instrument only"
+                } else {
+                    "instrument or with effects"
                 };
                 ui.label(format!("Freezing {} ({what})…", run.names()));
                 let fraction = run.progress.fraction();
@@ -951,6 +1060,390 @@ impl SlimphonicApp {
             run.cancelling = true;
         }
         ctx.request_repaint();
+    }
+}
+
+/// How an upstream track reaches a frozen one.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
+enum UpstreamKind {
+    /// Its audio is routed into the track (inside a wet tap only).
+    Routed,
+    Sidechain,
+    Midi,
+}
+
+impl UpstreamKind {
+    fn label(self) -> &'static str {
+        match self {
+            UpstreamKind::Routed => "routed in",
+            UpstreamKind::Sidechain => "sidechain",
+            UpstreamKind::Midi => "MIDI",
+        }
+    }
+}
+
+/// Everything a frozen track's render heard, one hash per input, so the
+/// hover can name what changed. In memory only: `DefaultHasher` is not
+/// stable across toolchains, so a saved digest would not survive an upgrade.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct FreezeDigest {
+    tempo: u64,
+    meter: u64,
+    song_end: u64,
+    /// The track's own clips, Groovebox pattern and input stage.
+    content: u64,
+    instrument: u64,
+    /// Automation clips aimed at the instrument (and, wet, its effects).
+    automation: u64,
+    /// The effect chain without its switch; wet only.
+    chain: u64,
+    /// `(source track, how it reaches this one, its digest)`, sorted.
+    upstream: Vec<(u64, UpstreamKind, u64)>,
+}
+
+fn hashed(f: impl FnOnce(&mut DefaultHasher)) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    f(&mut hasher);
+    hasher.finish()
+}
+
+impl FreezeDigest {
+    /// All inputs in one hash: what a downstream track hears of this one.
+    fn total(&self) -> u64 {
+        hashed(|h| {
+            [
+                self.tempo,
+                self.meter,
+                self.song_end,
+                self.content,
+                self.instrument,
+                self.automation,
+                self.chain,
+            ]
+            .hash(h);
+            self.upstream.hash(h);
+        })
+    }
+
+    /// What differs in `now`, in words for the hover; `name_of` names a track.
+    fn changes(&self, now: &FreezeDigest, name_of: impl Fn(u64) -> String) -> Vec<String> {
+        let mut out = Vec::new();
+        let mut note = |differs: bool, what: &str| {
+            if differs {
+                out.push(what.to_string());
+            }
+        };
+        note(self.tempo != now.tempo, "the tempo changed");
+        note(self.meter != now.meter, "the meter changed");
+        note(self.song_end != now.song_end, "the song's length changed");
+        note(self.content != now.content, "its clips changed");
+        note(self.instrument != now.instrument, "its instrument changed");
+        note(self.automation != now.automation, "its automation changed");
+        note(self.chain != now.chain, "its effects changed");
+        let hash_of = |digest: &FreezeDigest, id, kind| {
+            digest
+                .upstream
+                .iter()
+                .find(|(i, k, _)| (*i, *k) == (id, kind))
+                .map(|e| e.2)
+        };
+        let mut keys: Vec<(u64, UpstreamKind)> = self
+            .upstream
+            .iter()
+            .chain(&now.upstream)
+            .map(|(id, kind, _)| (*id, *kind))
+            .collect();
+        keys.sort_unstable();
+        keys.dedup();
+        for (id, kind) in keys {
+            if hash_of(self, id, kind) != hash_of(now, id, kind) {
+                out.push(format!("{} ({}) changed", name_of(id), kind.label()));
+            }
+        }
+        out
+    }
+}
+
+/// The ❄'s hover on a stale freeze.
+pub(crate) fn stale_hover(why: &str) -> String {
+    if why.is_empty() {
+        "Out of date: its sources changed before the project was saved".to_string()
+    } else {
+        format!("Out of date: {why}")
+    }
+}
+
+impl SlimphonicApp {
+    /// What track `track_id`'s render at `tap` would hear, as hashes. Pure:
+    /// it reads the session and changes nothing.
+    pub(crate) fn freeze_digest(&self, track_id: u64, tap: TapPoint) -> FreezeDigest {
+        self.digest_walk(track_id, tap, &mut Vec::new())
+    }
+
+    /// `path` holds the tracks being walked, so a routing loop ends.
+    fn digest_walk(&self, id: u64, tap: TapPoint, path: &mut Vec<u64>) -> FreezeDigest {
+        let Some(track) = self.tracks.iter().find(|t| t.id == id) else {
+            return FreezeDigest::default();
+        };
+        let wet = tap == TapPoint::Wet;
+        path.push(id);
+        let mut digest = FreezeDigest {
+            tempo: self.tempo_bpm.to_bits() as u64,
+            meter: ((self.time_sig_num as u64) << 32) | self.time_sig_den as u64,
+            song_end: self.song_length_beats().to_bits() as u64,
+            content: hashed(|h| self.hash_track_content(track, h)),
+            instrument: hashed(|h| Self::hash_instrument(track, h)),
+            automation: hashed(|h| self.hash_aimed_automation(id, wet, h)),
+            chain: if wet {
+                hashed(|h| chain_fingerprint(h, &track.track.effects, false))
+            } else {
+                0
+            },
+            upstream: Vec::new(),
+        };
+        // The dry tap is taken before routed-in audio joins; the wet one is
+        // after it and after the chain, whose slots hear sidechain and MIDI.
+        let mut sources: Vec<(u64, UpstreamKind)> = Vec::new();
+        if wet {
+            for source in &self.tracks {
+                if source
+                    .route_targets
+                    .iter()
+                    .any(|e| e.target == RouteTarget::Track(id))
+                {
+                    sources.push((source.id, UpstreamKind::Routed));
+                }
+            }
+            track.track.effects.with_slots(|slots| {
+                for slot in slots {
+                    if let Some(source) = slot.sidechain.get() {
+                        sources.push((source, UpstreamKind::Sidechain));
+                    }
+                    if let Some(source) = slot.midi.get() {
+                        sources.push((source, UpstreamKind::Midi));
+                    }
+                }
+            });
+        }
+        sources.sort_unstable();
+        sources.dedup();
+        for (source, kind) in sources {
+            let hash = if path.contains(&source) {
+                0
+            } else {
+                self.upstream_hash(source, path)
+            };
+            digest.upstream.push((source, kind, hash));
+        }
+        path.pop();
+        digest
+    }
+
+    /// What a downstream track hears of `source`. A track frozen with its
+    /// effects is its file: its baseline and whether that went stale. Any
+    /// other track (a dry freeze keeps live effects) is walked at its wet tap.
+    fn upstream_hash(&self, source: u64, path: &mut Vec<u64>) -> u64 {
+        match self
+            .tracks
+            .iter()
+            .find(|t| t.id == source)
+            .and_then(|t| t.frozen.as_ref())
+        {
+            Some(f) if f.tap == TapPoint::Wet => {
+                hashed(|h| (f.baseline.as_ref().map(FreezeDigest::total), f.stale).hash(h))
+            }
+            _ => self.digest_walk(source, TapPoint::Wet, path).total(),
+        }
+    }
+
+    fn hash_track_content(&self, track: &crate::Track, h: &mut DefaultHasher) {
+        for inst in &track.midi_instances {
+            format!("{:?}", placement_key(inst.midi_id, inst)).hash(h);
+            let Some(clip) = self.midi_library.iter().find(|c| c.id == inst.midi_id) else {
+                continue;
+            };
+            hash_midi_clip(h, clip);
+            for lane in &clip.automation_lanes {
+                for lane_inst in &lane.instances {
+                    self.hash_automation_instance(lane_inst.clip_id, h);
+                }
+            }
+        }
+        for inst in &track.sample_instances {
+            format!("{:?}", placement_key(inst.sample_id, &inst.placement)).hash(h);
+            if let Some(clip) = self.sample_library.iter().find(|c| c.id == inst.sample_id) {
+                clip.path.hash(h);
+                clip.natural_length_secs.to_bits().hash(h);
+            }
+        }
+        if let Some(groovebox) = &track.groovebox {
+            let data = project::groovebox_to_data(groovebox);
+            serde_json::to_vec(&data).unwrap_or_default().hash(h);
+        }
+        // A dry freeze has the input stage in it.
+        track.track.input_gain().to_bits().hash(h);
+        track.track.input_pan().to_bits().hash(h);
+    }
+
+    /// A Sample or Recording track's hidden Sampler follows the playhead, so
+    /// its sample and state never count.
+    fn hash_instrument(track: &crate::Track, h: &mut DefaultHasher) {
+        if track.kind != TrackKind::Instrument {
+            return;
+        }
+        let Some(handle) = track.slot.handle() else {
+            0u8.hash(h);
+            return;
+        };
+        handle.source.hash(h);
+        handle
+            .sample_path
+            .lock_ignore_poison()
+            .as_ref()
+            .map(|p| p.display().to_string())
+            .hash(h);
+        hash_plugin_state(
+            h,
+            &handle.controls,
+            track.track.instrument_state_dirty_epoch(),
+        );
+    }
+
+    /// The Automation tracks' clips whose targets name `id`'s instrument (and,
+    /// wet, its effects), with the clips' points.
+    fn hash_aimed_automation(&self, id: u64, wet: bool, h: &mut DefaultHasher) {
+        for lane in self
+            .tracks
+            .iter()
+            .filter(|t| t.kind == TrackKind::Automation)
+        {
+            let aimed: Vec<&ParameterId> = lane
+                .automation_targets
+                .iter()
+                .filter(|t| {
+                    let ParameterId::PluginParam(owner, _) = t;
+                    match owner {
+                        ParameterOwner::Instrument(t) => *t == id,
+                        ParameterOwner::TrackEffect(t, _) => wet && *t == id,
+                        _ => false,
+                    }
+                })
+                .collect();
+            if aimed.is_empty() {
+                continue;
+            }
+            lane.id.hash(h);
+            format!("{aimed:?}").hash(h);
+            for inst in &lane.automation_instances {
+                format!("{:?}", placement_key(inst.clip_id, inst)).hash(h);
+                self.hash_automation_instance(inst.clip_id, h);
+            }
+        }
+    }
+
+    fn hash_automation_instance(&self, clip_id: u64, h: &mut DefaultHasher) {
+        let Some(clip) = self.automation_library.iter().find(|c| c.id == clip_id) else {
+            return;
+        };
+        clip.id.hash(h);
+        clip.length_beats.to_bits().hash(h);
+        for p in &clip.points {
+            (
+                p.time_beats.to_bits(),
+                p.value.to_bits(),
+                p.tension.to_bits(),
+            )
+                .hash(h);
+        }
+        clip.generator().map(|g| g.hash_key()).hash(h);
+    }
+
+    /// Takes (or retakes) the baseline of each frozen track in `ids`. A frozen
+    /// upstream track's baseline is part of its downstream's digest, so the
+    /// pass repeats until nothing moves.
+    pub(crate) fn take_baselines(&mut self, ids: &[u64]) {
+        for _ in 0..=ids.len() {
+            let mut changed = false;
+            for id in ids {
+                let Some(tap) = self
+                    .tracks
+                    .iter()
+                    .find(|t| t.id == *id)
+                    .and_then(|t| t.frozen.as_ref())
+                    .map(|f| f.tap)
+                else {
+                    continue;
+                };
+                let digest = self.freeze_digest(*id, tap);
+                if let Some(f) = self
+                    .tracks
+                    .iter_mut()
+                    .find(|t| t.id == *id)
+                    .and_then(|t| t.frozen.as_mut())
+                {
+                    if f.baseline.as_ref() != Some(&digest) {
+                        f.baseline = Some(digest);
+                        changed = true;
+                    }
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+    }
+
+    /// A project load, where `mark_saved` settles the dirty flag: the baseline
+    /// of every frozen track, and the fingerprint the stale pass starts from.
+    pub(crate) fn settle_freezes(&mut self) {
+        let ids: Vec<u64> = self
+            .tracks
+            .iter()
+            .filter(|t| t.is_frozen())
+            .map(|t| t.id)
+            .collect();
+        self.take_baselines(&ids);
+        self.freeze.stale_checked = Some(self.dirty_fingerprint());
+    }
+
+    /// The dirty-check pass, for a changed `fingerprint`: marks every frozen
+    /// track whose inputs differ from its baseline as stale (sticky).
+    pub(crate) fn check_frozen_stale(&mut self, fingerprint: u64) {
+        if self.freeze.run.is_some() || self.freeze.stale_checked == Some(fingerprint) {
+            return;
+        }
+        self.freeze.stale_checked = Some(fingerprint);
+        let mut found: Vec<(u64, String)> = Vec::new();
+        let mut missing: Vec<u64> = Vec::new();
+        for track in &self.tracks {
+            let Some(f) = track.frozen.as_ref().filter(|f| !f.stale) else {
+                continue;
+            };
+            let Some(baseline) = &f.baseline else {
+                missing.push(track.id);
+                continue;
+            };
+            let now = self.freeze_digest(track.id, f.tap);
+            if &now != baseline {
+                let name_of = |id: u64| {
+                    self.tracks
+                        .iter()
+                        .find(|t| t.id == id)
+                        .map_or_else(|| "a deleted track".to_string(), |t| t.name.clone())
+                };
+                found.push((track.id, baseline.changes(&now, name_of).join("; ")));
+            }
+        }
+        self.take_baselines(&missing);
+        for (id, why) in found {
+            if let Some(track) = self.tracks.iter_mut().find(|t| t.id == id) {
+                eprintln!("[freeze] {} is out of date: {why}", track.name);
+                if let Some(f) = track.frozen.as_mut() {
+                    f.stale = true;
+                    f.stale_why = why;
+                }
+            }
+        }
     }
 }
 
@@ -1051,6 +1544,14 @@ mod tests {
         }
     }
 
+    /// A new empty clip is dropped when its editor closes, which a freeze does;
+    /// the tests that freeze twice need the clips to stay.
+    fn keep_new_clips(app: &mut SlimphonicApp) {
+        for clip in &mut app.midi_library {
+            clip.discard_if_closed_empty = false;
+        }
+    }
+
     /// An app on the fake backend with one Instrument track holding a DC
     /// instrument and a halving effect, and a one-bar MIDI clip so the song
     /// has a length.
@@ -1079,6 +1580,7 @@ mod tests {
         handle.effects.edit(|slots| slots.push(slot));
         app.audio.as_ref().unwrap().commit_routes();
         app.add_midi_clip_at(idx, 0.0);
+        keep_new_clips(&mut app);
         assert!(app.song_length_beats() > 0.0);
         app.app_undo_stack.clear();
         Rig {
@@ -1130,6 +1632,7 @@ mod tests {
             tempo: 120.0,
             meter_denominator: 4,
             song_end_beats: 8.0,
+            stale: Some(false),
         };
         assert!(frozen_from_data(&good).is_ok());
         let bad = |edit: fn(&mut project::FrozenData)| {
@@ -1275,6 +1778,9 @@ mod tests {
             tempo: 120.0,
             meter_denominator: 4,
             song_end_beats: 8.0,
+            stale: false,
+            stale_why: String::new(),
+            baseline: None,
         });
         r.app.tempo_bpm = 120.0;
         r.app.refresh_frozen_audio();
@@ -1456,6 +1962,9 @@ mod tests {
             tempo: 120.0,
             meter_denominator: 4,
             song_end_beats: 4.0,
+            stale: false,
+            stale_why: String::new(),
+            baseline: None,
         }
     }
 
@@ -1556,6 +2065,7 @@ mod tests {
         handle.set_routes_to_master(true);
         r.app.audio.as_ref().unwrap().commit_routes();
         r.app.add_midi_clip_at(idx, 0.0);
+        keep_new_clips(&mut r.app);
         r.app.app_undo_stack.clear();
         r.app.tracks[idx].id
     }
@@ -1710,5 +2220,276 @@ mod tests {
         assert!(frozen_memory_warning(1 << 30).is_none());
         assert!(frozen_memory_warning((1 << 30) + 1).is_some());
         assert!(frozen_memory_warning(0).is_none());
+    }
+    /// Runs the stale pass as the dirty-check pass would, and says whether
+    /// track `id` is stale after it.
+    fn goes_stale(app: &mut SlimphonicApp, id: u64) -> bool {
+        app.freeze.stale_checked = None;
+        let fingerprint = app.dirty_fingerprint();
+        app.check_frozen_stale(fingerprint);
+        app.tracks
+            .iter()
+            .find(|t| t.id == id)
+            .unwrap()
+            .is_frozen_stale()
+    }
+
+    fn why(app: &SlimphonicApp, id: u64) -> String {
+        app.tracks
+            .iter()
+            .find(|t| t.id == id)
+            .unwrap()
+            .freeze_hover()
+            .unwrap()
+    }
+
+    /// A frozen rig that is not stale yet.
+    fn frozen_rig(tap: TapPoint) -> Rig {
+        let mut r = rig();
+        r.freeze(tap);
+        let id = r.id;
+        assert!(!goes_stale(&mut r.app, id), "stale right after the freeze");
+        r
+    }
+
+    #[test]
+    fn a_tempo_change_makes_a_frozen_track_stale_and_the_hover_says_so() {
+        let mut r = frozen_rig(TapPoint::Dry);
+        r.app.tempo_bpm = 90.0;
+        assert!(goes_stale(&mut r.app, r.id));
+        assert_eq!(why(&r.app, r.id), "Out of date: the tempo changed");
+    }
+
+    #[test]
+    fn a_meter_change_makes_a_frozen_track_stale() {
+        let mut r = frozen_rig(TapPoint::Dry);
+        r.app.time_sig_num = 3;
+        assert!(goes_stale(&mut r.app, r.id));
+        assert!(why(&r.app, r.id).contains("meter"));
+    }
+
+    #[test]
+    fn a_song_end_change_makes_a_frozen_track_stale() {
+        let mut r = rig();
+        let other = add_second_track(&mut r);
+        r.freeze(TapPoint::Dry);
+        assert!(!goes_stale(&mut r.app, r.id));
+        let other_idx = r.app.tracks.iter().position(|t| t.id == other).unwrap();
+        r.app.add_midi_clip_at(other_idx, 64.0);
+        keep_new_clips(&mut r.app);
+        assert!(goes_stale(&mut r.app, r.id));
+        assert!(why(&r.app, r.id).contains("length"));
+    }
+
+    #[test]
+    fn an_edit_to_a_clip_the_track_plays_makes_it_stale() {
+        let mut r = frozen_rig(TapPoint::Dry);
+        r.app.midi_library[0].loop_end = 2.0;
+        assert!(goes_stale(&mut r.app, r.id));
+        assert!(why(&r.app, r.id).contains("its clips changed"));
+    }
+
+    /// Track 0 (frozen at `tap`) listens to a second track through its
+    /// effect's sidechain or MIDI input; the second track's input gain then
+    /// changes. Whether track 0 went stale.
+    fn source_edit_goes_stale(tap: TapPoint, input: crate::effects::SlotInput) -> (bool, String) {
+        let mut r = rig();
+        let source = add_second_track(&mut r);
+        let slot = r.handle().effects.snapshot()[0].clone();
+        match input {
+            crate::effects::SlotInput::Sidechain => slot.set_sidechain_source(Some(source)),
+            crate::effects::SlotInput::Midi => slot.set_midi_source(Some(source)),
+        }
+        r.freeze(tap);
+        assert!(!goes_stale(&mut r.app, r.id));
+        let idx = r.app.tracks.iter().position(|t| t.id == source).unwrap();
+        r.app.tracks[idx].track.set_input_gain(40.0);
+        let stale = goes_stale(&mut r.app, r.id);
+        (stale, why(&r.app, r.id))
+    }
+
+    #[test]
+    fn an_edit_to_a_sidechain_source_stales_a_wet_freeze_and_not_a_dry_one() {
+        use crate::effects::SlotInput;
+        let (stale, hover) = source_edit_goes_stale(TapPoint::Wet, SlotInput::Sidechain);
+        assert!(stale);
+        assert!(hover.contains("(sidechain) changed"), "{hover}");
+        assert!(!source_edit_goes_stale(TapPoint::Dry, SlotInput::Sidechain).0);
+    }
+
+    #[test]
+    fn an_edit_to_a_midi_route_source_stales_a_wet_freeze() {
+        use crate::effects::SlotInput;
+        let (stale, hover) = source_edit_goes_stale(TapPoint::Wet, SlotInput::Midi);
+        assert!(stale);
+        assert!(hover.contains("(MIDI) changed"), "{hover}");
+    }
+
+    #[test]
+    fn a_mute_or_an_output_gain_change_does_not_make_a_frozen_track_stale() {
+        let mut r = frozen_rig(TapPoint::Wet);
+        r.handle().set_muted(true);
+        r.handle().set_output_gain(30.0);
+        r.handle().set_pan(0.3);
+        r.app.tracks[r.idx].muted = true;
+        r.app.tracks[r.idx].name = "Renamed".to_string();
+        r.handle().effects.set_enabled(false);
+        assert!(!goes_stale(&mut r.app, r.id));
+    }
+
+    #[test]
+    fn a_stale_freeze_stays_stale_after_the_edit_is_undone_by_hand() {
+        let mut r = frozen_rig(TapPoint::Dry);
+        r.app.tempo_bpm = 90.0;
+        assert!(goes_stale(&mut r.app, r.id));
+        r.app.tempo_bpm = 120.0;
+        assert!(goes_stale(&mut r.app, r.id), "sticky until Refreeze");
+    }
+
+    #[test]
+    fn a_stale_freeze_reopens_stale_and_a_clean_one_reopens_clean() {
+        let dir = temp_dir("stale-save");
+        let mut r = frozen_rig(TapPoint::Wet);
+        r.app.project_dir = Some(dir.clone());
+        r.app.save_project_as(dir.clone()).unwrap();
+        let (mut clean, driver) = reopen(&dir);
+        let id = clean.tracks[0].id;
+        assert!(clean.tracks[0].is_frozen());
+        assert!(
+            !goes_stale(&mut clean, id),
+            "the baseline is retaken on load"
+        );
+        drop(driver);
+
+        r.app.tempo_bpm = 90.0;
+        assert!(goes_stale(&mut r.app, r.id));
+        r.app.save_project_as(dir.clone()).unwrap();
+        let (mut stale, driver) = reopen(&dir);
+        let id = stale.tracks[0].id;
+        assert!(stale.tracks[0].is_frozen_stale());
+        assert!(goes_stale(&mut stale, id));
+        assert!(why(&stale, id).starts_with("Out of date"));
+        drop(driver);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_reopened_project_with_a_clap_effect_is_not_stale() {
+        let dir = temp_dir("stale-clap");
+        let mut r = rig();
+        let path =
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("plugins/slimphonic_gate/gate.clap");
+        let info = crate::clap_host::plugins_in_file(&path)
+            .expect("the bundled gate scans")
+            .remove(0);
+        let handle = r.handle();
+        r.app.add_effect_to_chain(
+            &handle.effects,
+            &crate::AnyPluginInfo::from_arc(Arc::new(info)),
+        );
+        r.freeze(TapPoint::Wet);
+        r.app.project_dir = Some(dir.clone());
+        r.app.save_project_as(dir.clone()).unwrap();
+        let (mut app, driver) = reopen(&dir);
+        let id = app.tracks[0].id;
+        assert!(app.tracks[0].is_frozen());
+        assert!(!goes_stale(&mut app, id));
+        // The plugin's state settles over the next frames; none of that counts.
+        for _ in 0..20 {
+            driver.pump_blocks(1, 256);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(!goes_stale(&mut app, id));
+        drop(driver);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_save_file_without_the_stale_flag_loads_the_track_unfrozen() {
+        assert_loads_unfrozen("no-stale-flag", |dir, _| {
+            edit_project(dir, |f| {
+                f.as_object_mut().unwrap().remove("stale");
+            });
+        });
+    }
+
+    #[test]
+    fn refreeze_clears_stale_in_one_undo_step_and_undo_brings_it_back() {
+        let mut r = frozen_rig(TapPoint::Dry);
+        r.app.tempo_bpm = 90.0;
+        assert!(goes_stale(&mut r.app, r.id));
+        let steps = r.app.app_undo_stack.len();
+        r.app.apply_freeze_action(&[r.id], FreezeAction::Refreeze);
+        assert!(r.app.freeze.is_running(), "{:?}", r.app.status_message);
+        finish(&mut r.app);
+        let frozen = r.app.tracks[r.idx].frozen.clone().unwrap();
+        assert!(!frozen.stale);
+        assert_eq!(frozen.render, 2);
+        assert_eq!(frozen.tempo, 90.0);
+        assert!(peak(&r.app.frozen_path(r.id, 2)) > 0.1);
+        assert_eq!(r.app.app_undo_stack.len(), steps + 1);
+        assert!(!goes_stale(&mut r.app, r.id), "a new baseline");
+        r.app.undo();
+        let back = r.app.tracks[r.idx].frozen.clone().unwrap();
+        assert!(back.stale);
+        assert_eq!(back.render, 1);
+    }
+
+    #[test]
+    fn a_cancelled_refreeze_keeps_the_old_file_playing_and_the_chain_as_it_was() {
+        let mut r = frozen_rig(TapPoint::Wet);
+        r.handle().effects.set_enabled(false);
+        r.app.tempo_bpm = 90.0;
+        assert!(goes_stale(&mut r.app, r.id));
+        r.app.apply_freeze_action(&[r.id], FreezeAction::Refreeze);
+        assert!(r.app.freeze.is_running());
+        assert!(
+            r.handle().effects.is_enabled(),
+            "the chain is on for the run"
+        );
+        assert!(!r.app.freeze.published.contains_key(&r.id));
+        r.app.freeze.run.as_ref().unwrap().progress.cancel();
+        finish(&mut r.app);
+        assert!(!r.handle().effects.is_enabled(), "the switch is put back");
+        let frozen = r.app.tracks[r.idx].frozen.clone().unwrap();
+        assert_eq!(frozen.render, 1);
+        assert!(frozen.stale, "still out of date");
+        assert!(
+            r.app.freeze.published.contains_key(&r.id),
+            "the file plays again"
+        );
+        let before = r.processed();
+        r.play(20);
+        assert!(r.played() > 0);
+        assert_eq!(r.processed(), before);
+    }
+
+    #[test]
+    fn a_digest_of_tracks_that_sidechain_each_other_terminates() {
+        let mut r = rig();
+        let other = add_second_track(&mut r);
+        let slot = |name: &str| {
+            crate::effects::EffectSlot::new(
+                name.to_string(),
+                crate::plugin_source::PluginSource::Ladspa {
+                    path: PathBuf::new(),
+                    index: 0,
+                },
+                Vec::new(),
+                Box::new(Halve(Arc::new(AtomicUsize::new(0)))),
+                None,
+            )
+        };
+        let other_idx = r.app.tracks.iter().position(|t| t.id == other).unwrap();
+        let loop_back = slot("Loop");
+        loop_back.set_sidechain_source(Some(r.id));
+        r.app.tracks[other_idx]
+            .track
+            .effects
+            .edit(|slots| slots.push(loop_back));
+        r.handle().effects.snapshot()[0].set_sidechain_source(Some(other));
+        let first = r.app.freeze_digest(r.id, TapPoint::Wet);
+        assert_eq!(first.upstream.len(), 1);
+        assert_eq!(first, r.app.freeze_digest(r.id, TapPoint::Wet));
     }
 }

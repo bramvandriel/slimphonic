@@ -970,6 +970,7 @@ impl SlimphonicApp {
         self.recompute_daw_mutes();
         let _ = crate::settings::remember_recent_project(&dir);
         self.project_dir = Some(dir);
+        self.settle_freezes();
         self.mark_saved();
         let mut message = warnings
             .into_status_message("Project loaded with issues")

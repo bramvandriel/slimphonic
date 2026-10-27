@@ -47,7 +47,10 @@ type AutomationClipFingerprint = (u64, String, f32, Vec<(f32, f32, f32)>, Option
 /// length.
 type PlacementKey = (u64, f32, f32, Option<f32>);
 
-fn placement_key(clip_id: u64, placement: &crate::clip_placement::Placement) -> PlacementKey {
+pub(crate) fn placement_key(
+    clip_id: u64,
+    placement: &crate::clip_placement::Placement,
+) -> PlacementKey {
     let pinned = match placement.length {
         crate::clip_placement::PlacementLength::Pinned(v) => Some(v),
         crate::clip_placement::PlacementLength::FollowsClip => None,
@@ -67,6 +70,50 @@ struct MidiClipSnapshot {
     lanes: Vec<(String, Vec<PlacementKey>)>,
     /// A parameter edit that changes no note (a muted row's Note) is still an edit.
     generator: Option<crate::project::GeneratorData>,
+}
+
+/// One library MIDI clip as the dirty fingerprint sees it.
+fn midi_clip_snapshot(c: &midi_clip::MidiClip) -> MidiClipSnapshot {
+    MidiClipSnapshot {
+        id: c.id,
+        name: c.name.clone(),
+        notes: c
+            .notes
+            .iter()
+            .map(|n| (n.note, n.start_beat, n.length_beats, n.velocity))
+            .collect(),
+        loop_markers: c.loop_markers(),
+        lanes: c
+            .automation_lanes
+            .iter()
+            .map(|lane| {
+                (
+                    lane.target.label(),
+                    lane.instances
+                        .iter()
+                        .map(|i| placement_key(i.clip_id, &i.placement))
+                        .collect(),
+                )
+            })
+            .collect(),
+        generator: c.generator.as_ref().map(crate::project::generator_to_data),
+    }
+}
+
+/// Streams `clip`'s snapshot (notes, loop markers, lanes, generator) into
+/// `hasher`, for a freeze's digest.
+pub(crate) fn hash_midi_clip(hasher: &mut impl std::hash::Hasher, clip: &midi_clip::MidiClip) {
+    struct Sink<'a, H: std::hash::Hasher>(&'a mut H);
+    impl<H: std::hash::Hasher> std::io::Write for Sink<'_, H> {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.write(buf);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let _ = serde_json::to_writer(Sink(hasher), &midi_clip_snapshot(clip));
 }
 
 #[derive(Serialize)]
@@ -927,34 +974,7 @@ impl SlimphonicApp {
             loop_range: self.song_loop.range.map(|r| (r.start(), r.end())),
             master_volume: self.master_volume,
             master_pan: self.master_pan,
-            midi_library: self
-                .midi_library
-                .iter()
-                .map(|c| MidiClipSnapshot {
-                    id: c.id,
-                    name: c.name.clone(),
-                    notes: c
-                        .notes
-                        .iter()
-                        .map(|n| (n.note, n.start_beat, n.length_beats, n.velocity))
-                        .collect(),
-                    loop_markers: c.loop_markers(),
-                    lanes: c
-                        .automation_lanes
-                        .iter()
-                        .map(|lane| {
-                            (
-                                lane.target.label(),
-                                lane.instances
-                                    .iter()
-                                    .map(|i| placement_key(i.clip_id, &i.placement))
-                                    .collect(),
-                            )
-                        })
-                        .collect(),
-                    generator: c.generator.as_ref().map(crate::project::generator_to_data),
-                })
-                .collect(),
+            midi_library: self.midi_library.iter().map(midi_clip_snapshot).collect(),
             tracks: self
                 .tracks
                 .iter()
@@ -994,7 +1014,7 @@ impl SlimphonicApp {
                         },
                     },
                     groovebox: c.groovebox.as_ref().map(crate::project::groovebox_to_data),
-                    frozen: c.frozen.as_ref().map(|f| format!("{f:?}")),
+                    frozen: c.frozen.as_ref().map(|f| f.dirty_key()),
                 })
                 .collect(),
             automation_library: self
@@ -1077,10 +1097,10 @@ impl SlimphonicApp {
                 }
             };
             hash_plugin_state(hasher, controls, track.track.instrument_state_dirty_epoch());
-            chain_fingerprint(hasher, &track.track.effects);
+            chain_fingerprint(hasher, &track.track.effects, true);
         }
         if let Some(audio) = &self.audio {
-            chain_fingerprint(hasher, &audio.master_effects);
+            chain_fingerprint(hasher, &audio.master_effects, true);
         }
         w.0.finish()
     }
@@ -1091,7 +1111,7 @@ impl SlimphonicApp {
 /// read-only param (CLAP `IS_READONLY`, VST3 `kIsReadOnly`) is left out:
 /// it is the plugin's output, often a meter such as gain reduction, which
 /// would otherwise read as unsaved work for as long as it moves.
-fn hash_plugin_state(
+pub(crate) fn hash_plugin_state(
     hasher: &mut impl std::hash::Hasher,
     controls: &[crate::effects::EffectControl],
     dirty_epoch: u64,
@@ -1108,9 +1128,18 @@ fn hash_plugin_state(
 /// An effect chain's share of the dirty fingerprint, the same for a
 /// track's chain and Master's: each slot in order (so a reorder counts),
 /// by its plugin's identity, bypass, sidechain and MIDI sources and plugin state.
-fn chain_fingerprint(hasher: &mut impl std::hash::Hasher, chain: &crate::effects::EffectChain) {
+///
+/// `include_enabled` is off for a freeze's digest: a wet freeze plays its
+/// file whatever the chain's switch says.
+pub(crate) fn chain_fingerprint(
+    hasher: &mut impl std::hash::Hasher,
+    chain: &crate::effects::EffectChain,
+    include_enabled: bool,
+) {
     use std::hash::Hash;
-    hasher.write_u8(chain.is_enabled() as u8);
+    if include_enabled {
+        hasher.write_u8(chain.is_enabled() as u8);
+    }
     chain.with_slots(|slots| {
         hasher.write_usize(slots.len());
         for slot in slots {

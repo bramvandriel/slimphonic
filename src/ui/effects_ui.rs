@@ -219,7 +219,15 @@ const CHAIN_POWER_HINT: &str = "Effects on/off. Off: the track's audio passes th
 ///
 /// A track frozen with effects shows a ❄ in the pill's place instead: the
 /// effects are in its file, and the chain's own on/off is not touched.
-fn chain_power_toggle(ui: &mut egui::Ui, chain: &effects::EffectChain, frozen_wet: bool) {
+///
+/// `frozen_stale` is the hover of an out-of-date freeze (`Track::freeze_hover`):
+/// the ❄ then wears the warning colour.
+fn chain_power_toggle(
+    ui: &mut egui::Ui,
+    chain: &effects::EffectChain,
+    frozen_wet: bool,
+    frozen_stale: Option<&str>,
+) {
     let size = egui::vec2(
         ui.available_width().max(ui.spacing().interact_size.y),
         ui.spacing().interact_size.y,
@@ -237,9 +245,12 @@ fn chain_power_toggle(ui: &mut egui::Ui, chain: &effects::EffectChain, frozen_we
                     egui::Align2::CENTER_CENTER,
                     super::icons::SNOWFLAKE,
                     egui::FontId::proportional(size * 0.8),
-                    ui.visuals().text_color(),
+                    match frozen_stale {
+                        Some(_) => ui.visuals().warn_fg_color,
+                        None => ui.visuals().text_color(),
+                    },
                 );
-                response.on_hover_text(FROZEN_CHAIN_HINT);
+                response.on_hover_text(frozen_stale.unwrap_or(FROZEN_CHAIN_HINT));
                 return;
             }
             let on = chain.is_enabled();
@@ -4176,7 +4187,7 @@ impl SlimphonicApp {
                         ui.separator();
                         ui.label("Out: Speakers");
                         if let Some(chain) = &master_chain {
-                            chain_power_toggle(ui, chain, false);
+                            chain_power_toggle(ui, chain, false, None);
                         }
                     });
                 } else {
@@ -4230,6 +4241,10 @@ impl SlimphonicApp {
                             let name = track.name.clone();
                             let chain = track.track.clone();
                             let frozen_wet = track.is_frozen_with_effects();
+                            let frozen_stale = track
+                                .is_frozen_stale()
+                                .then(|| track.freeze_hover())
+                                .flatten();
                             ui.horizontal(|ui| {
                                 ui.strong("Filters & Effects");
                                 ui.separator();
@@ -4238,7 +4253,12 @@ impl SlimphonicApp {
                                 ui.label(format!("In: {inputs}"));
                                 ui.separator();
                                 ui.label(format!("Out: {outputs}"));
-                                chain_power_toggle(ui, &chain.effects, frozen_wet);
+                                chain_power_toggle(
+                                    ui,
+                                    &chain.effects,
+                                    frozen_wet,
+                                    frozen_stale.as_deref(),
+                                );
                             });
                         }
                         None if selected_is_automation => {
@@ -9745,7 +9765,7 @@ mod chain_power_toggle_tests {
             egui::CentralPanel::default().show(ctx, |ui| {
                 ui.horizontal(|ui| {
                     ui.strong("Filters & Effects");
-                    chain_power_toggle(ui, &chain, false);
+                    chain_power_toggle(ui, &chain, false, None);
                 });
             });
         };
@@ -9793,7 +9813,7 @@ mod chain_power_toggle_tests {
             egui::CentralPanel::default().show(ctx, |ui| {
                 ui.horizontal(|ui| {
                     ui.strong("Filters & Effects");
-                    chain_power_toggle(ui, chain, frozen_wet);
+                    chain_power_toggle(ui, chain, frozen_wet, None);
                 });
             });
         });
@@ -9832,7 +9852,7 @@ mod chain_power_toggle_tests {
             };
             let _ = ctx.run(input, |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
-                    ui.horizontal(|ui| chain_power_toggle(ui, &chain, true));
+                    ui.horizontal(|ui| chain_power_toggle(ui, &chain, true, None));
                 });
             });
         }

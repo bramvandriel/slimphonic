@@ -190,6 +190,11 @@ pub struct FrozenData {
     pub tempo: f64,
     pub meter_denominator: u32,
     pub song_end_beats: f64,
+    /// A source changed since the render. Required: `None` (a file without
+    /// it) is refused in `app_freeze::frozen_from_data`, so one bad block
+    /// loads that track unfrozen rather than failing the whole file.
+    #[serde(default)]
+    pub stale: Option<bool>,
 }
 
 /// A Groovebox's pattern (`midi_generator::groovebox::Groovebox`): the plugin-wide Length

@@ -1568,6 +1568,9 @@ pub(crate) mod take_tests {
             tempo: 120.0,
             meter_denominator: 4,
             song_end_beats: 4.0,
+            stale: false,
+            stale_why: String::new(),
+            baseline: None,
         });
         app.set_track_arm(idx, ArmState::ArmedForPlay);
         app.record_now(idx);

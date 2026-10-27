@@ -716,7 +716,9 @@ fn draw_name_button(ui: &mut egui::Ui, i: usize, track: &mut Track, row: &mut Ro
             row.visual(track.id) == RowVisual::Selected,
             highlight,
             &truncate_label(&track.name, NAME_MAX_CHARS),
-            track.freeze_hover(),
+            track
+                .freeze_hover()
+                .map(|hover| (hover, track.is_frozen_stale())),
         );
         let name_response = name_drag(i, track.id, name_response, row);
         // Same select-then-open shape as every other
@@ -816,7 +818,9 @@ fn draw_name_button(ui: &mut egui::Ui, i: usize, track: &mut Track, row: &mut Ro
             row.visual(track.id) == RowVisual::Selected,
             highlight,
             &truncate_label(&track.name, NAME_MAX_CHARS),
-            track.freeze_hover(),
+            track
+                .freeze_hover()
+                .map(|hover| (hover, track.is_frozen_stale())),
         );
         let name_response = name_drag(i, track.id, name_response, row);
         let input_popup_id = egui::Id::new(("input_dialog_popup", track.id));
@@ -920,7 +924,9 @@ fn draw_name_button(ui: &mut egui::Ui, i: usize, track: &mut Track, row: &mut Ro
             row.visual(track.id) == RowVisual::Selected,
             highlight,
             &truncate_label(&track.name, NAME_MAX_CHARS),
-            track.freeze_hover(),
+            track
+                .freeze_hover()
+                .map(|hover| (hover, track.is_frozen_stale())),
         );
         let name_response = name_drag(i, track.id, name_response, row);
         // An empty Instrument track's name button picks a
