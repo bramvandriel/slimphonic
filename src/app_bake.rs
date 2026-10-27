@@ -546,7 +546,7 @@ impl SlimphonicApp {
         }
         self.clean_up_after_bake(&audio_only, &casualties, &removed_owners);
         self.refresh_frozen_audio();
-        self.prune_frozen_cache(None);
+        self.prune_decoded_caches(None);
         Ok(())
     }
 
@@ -786,6 +786,13 @@ mod tests {
         idx: usize,
         id: u64,
         dir: PathBuf,
+    }
+
+    /// Each rig's project folder holds its baked files (megabytes per test).
+    impl Drop for Rig {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
     }
 
     impl Rig {
@@ -1128,8 +1135,8 @@ mod tests {
         assert!(before.iter().any(|s| *s != 0.0));
         r.app.unfreeze_tracks(&[r.id]);
         r.bake(TapPoint::Wet);
-        // The Sampler loads the clip at the playhead on the next frame.
-        r.app.publish_sample_notes();
+        // The clip player gets the sample from its decode worker.
+        r.app.settle_clip_audio();
         r.app.begin_freeze(&[r.id], TapPoint::Wet);
         assert!(r.app.freeze.is_running(), "{:?}", r.app.status_message);
         finish(&mut r.app);
@@ -1140,17 +1147,21 @@ mod tests {
             "the file is what the track played, bit for bit"
         );
         assert_eq!(after.len(), baked.len());
-        // The Sampler fades a note in over its first 48 frames (a click
-        // guard); after that it plays the file bit for bit at unity gain.
-        const FADE: usize = 64 * 2;
-        assert!(
-            after[..FADE]
-                .iter()
-                .zip(&baked[..FADE])
-                .all(|(a, b)| a.abs() <= b.abs()),
-            "the fade only lowers the start"
-        );
-        assert_eq!(after[FADE..], baked[FADE..]);
+        // The clip player ramps the clip's two edges over 3 ms (the declick), and
+        // the crop starts on a beat, so the start may be loud: exact in between,
+        // only ever quieter inside the edges.
+        const EDGE: usize = 144 * 2;
+        let end = after.len() - EDGE;
+        for edge in [0..EDGE, end..after.len()] {
+            assert!(
+                after[edge.clone()]
+                    .iter()
+                    .zip(&baked[edge])
+                    .all(|(a, b)| a.abs() <= b.abs()),
+                "the declick only lowers the edges"
+            );
+        }
+        assert_eq!(after[EDGE..end], baked[EDGE..end]);
     }
 
     type Scenario = (&'static str, Box<dyn Fn(&mut Rig)>, TapPoint);

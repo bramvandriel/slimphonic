@@ -220,6 +220,13 @@ impl AppSnapshot {
             .iter()
             .filter_map(|t| t.frozen.as_ref().map(|f| (t.id, f.render)))
     }
+
+    /// The library sample of every clip this checkpoint places on a track.
+    pub(crate) fn placed_sample_ids(&self) -> impl Iterator<Item = u64> + '_ {
+        self.tracks
+            .iter()
+            .flat_map(|t| t.sample_instances.iter().map(|i| i.sample_id))
+    }
 }
 
 /// One effect slot at a checkpoint: which plugin, and the settings that
@@ -854,7 +861,7 @@ impl SlimphonicApp {
         // published together with the restored routes.
         self.stage_routes();
         self.refresh_frozen_audio();
-        self.prune_frozen_cache(Some(&*outgoing));
+        self.prune_decoded_caches(Some(&*outgoing));
         if let Some(engine) = &self.audio {
             let handles: Vec<_> = self.tracks.iter().map(|t| t.track.clone()).collect();
             engine.set_track_order(&handles);

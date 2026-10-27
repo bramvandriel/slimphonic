@@ -9,7 +9,7 @@ use crate::audio::test_signal;
 /// Frames per beat at 120 BPM and 48 kHz.
 const FRAMES_PER_BEAT: usize = 24_000;
 /// The test sample's length: 12 beats at 120 BPM.
-const SAMPLE_FRAMES: usize = 12 * FRAMES_PER_BEAT;
+pub(super) const SAMPLE_FRAMES: usize = 12 * FRAMES_PER_BEAT;
 /// Past the Sampler's attack, before reading the output back.
 const SETTLE: usize = 1_024;
 /// Past the release tail of a voice a restart ended (50 ms).
@@ -17,7 +17,7 @@ const RELEASED: usize = 3_000;
 /// How much output each check reads back.
 const WINDOW: usize = 256;
 
-fn sampler_track() -> Arc<TrackHandle> {
+pub(super) fn sampler_track() -> Arc<TrackHandle> {
     let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("plugins/slimphonic_sampler/sampler.clap");
     let info = crate::clap_host::plugins_in_file(&path)
@@ -46,7 +46,12 @@ fn load(track: &TrackHandle, skip: usize) {
 
 /// One clip at `start_beat`, its window `trim_start_beats` into the
 /// sample, the sample 12 beats long at the tempo it was dropped at.
-fn place(track: &TrackHandle, start_beat: f32, length_beats: f32, trim_start_beats: f32) {
+pub(super) fn place(
+    track: &TrackHandle,
+    start_beat: f32,
+    length_beats: f32,
+    trim_start_beats: f32,
+) {
     track.set_sample_notes(vec![PlacedSampleNote {
         start_beat,
         length_beats,

@@ -17,6 +17,7 @@ use crate::effects::EffectChain;
 use crate::instrument::Instrument;
 use crate::note_log::{self, RecordingSink};
 
+mod clip_player;
 pub(crate) mod cost_log;
 mod dropouts;
 mod frozen;
@@ -32,7 +33,10 @@ pub(crate) mod test_signal;
 mod track_graph;
 mod track_handle;
 mod track_render;
+mod wrap_split;
 
+use clip_player::{BlockTiming, PlayerState};
+pub use clip_player::{ClipSchedule, ScheduledClip};
 pub use dropouts::*;
 pub use frozen::FrozenAudio;
 use metronome::*;
@@ -3069,6 +3073,7 @@ fn render_track(i: usize, ctx: &GraphCtx, task: &mut TaskScratch) {
         effective_base,
         transport,
         seeked,
+        tempo_rescale,
         rendering,
         stop_offset,
         ..
@@ -3297,6 +3302,28 @@ fn render_track(i: usize, ctx: &GraphCtx, task: &mut TaskScratch) {
         }
     }
     drop(log);
+
+    // The track's clips, played by the engine: song time from the block's wrap
+    // plan, never from `playhead_samples`. Added under the live input below.
+    match track.clip_schedule.current() {
+        Some(schedule) if is_playing && frozen_mode == FROZEN_NONE => clip_player::play_block(
+            &schedule,
+            sample_rate,
+            &track.clip_player,
+            &BlockTiming {
+                base: effective_base,
+                loop_start,
+                wrap_at,
+                stop_offset,
+                tempo64,
+                sr64,
+                rescaled: tempo_rescale.is_some(),
+            },
+            track_scratch,
+            out_channels,
+        ),
+        _ => track.clip_player.stand_down(),
+    }
 
     // Live external input (a bound Recording track, `plans/
     // 20260919.AudioInput.md`): mixed in on top of

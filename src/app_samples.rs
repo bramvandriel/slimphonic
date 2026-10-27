@@ -142,9 +142,9 @@ impl SlimphonicApp {
 
     /// Once per frame: loads every Sample/Recording track's hidden Sampler
     /// with the sample the playhead needs next (left alone while its
-    /// editor is open, so auto-swapping doesn't fight the user), then
-    /// publishes the track's placed clips. Loads first, so a new clip
-    /// reaches the audio thread with its sample already on the way.
+    /// editor is open, so auto-swapping doesn't fight the user). The clips
+    /// themselves are played by the clip player (`publish_clip_schedules`);
+    /// the Sampler gets no notes.
     pub(crate) fn publish_sample_notes(&mut self) {
         let reloads: Vec<(usize, u64)> = self
             .tracks
@@ -164,29 +164,6 @@ impl SlimphonicApp {
             .collect();
         for (track_idx, sample_id) in reloads {
             self.reload_sample_track_instrument(track_idx, sample_id);
-        }
-        let sample_library = &self.sample_library;
-        let tempo_bpm = self.tempo_bpm;
-        for track in &self.tracks {
-            if !track.kind.supports_sample_clips() {
-                continue;
-            }
-            track.track.set_sample_notes(
-                track
-                    .sample_instances
-                    .iter()
-                    .map(|inst| audio::PlacedSampleNote {
-                        start_beat: inst.start_beat,
-                        length_beats: inst.length_beats(sample_library, tempo_bpm),
-                        trim_start_beats: inst.trim_start,
-                        natural_length_beats: sample_library
-                            .iter()
-                            .find(|c| c.id == inst.sample_id)
-                            .map(|c| c.natural_length_beats(tempo_bpm))
-                            .unwrap_or(0.0),
-                    })
-                    .collect(),
-            );
         }
     }
 

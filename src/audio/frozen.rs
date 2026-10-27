@@ -3,6 +3,7 @@
 //! buffer's tap sits (`render::TapPoint::Dry` or `Wet`).
 
 use super::render::TapPoint;
+use super::wrap_split::for_each_run;
 use super::AudioBuffer;
 use std::sync::Arc;
 
@@ -73,10 +74,15 @@ pub(super) fn copy_block(
         return;
     }
     let frames = out.len() / channels;
-    let split = wrap_at.map_or(frames, |w| (w as usize).min(frames));
-    let (first, second) = out.split_at_mut(split * channels);
-    copy_segment(buffer, start_sample, base, first, channels);
-    copy_segment(buffer, start_sample, loop_start, second, channels);
+    for_each_run(base, loop_start, wrap_at, frames, |from, offset, n| {
+        copy_segment(
+            buffer,
+            start_sample,
+            from,
+            &mut out[offset * channels..(offset + n) * channels],
+            channels,
+        );
+    });
 }
 
 /// One run of consecutive song samples starting at `from`.

@@ -328,17 +328,15 @@ pub(crate) fn resolve_clips(inputs: &[ClipInput], mix: &MixSettings) -> Vec<Reso
     out
 }
 
-// `envelope_at`, `complement_at` and `weights_at` are the engine's law; the engine (CP2a)
-// will call them, until then only the tests do.
-#[allow(dead_code)]
 impl ResolvedClip {
-    /// The clip's own envelope `g` (fades times declick, no gain) `frame` frames into it;
-    /// 0 outside the clip.
-    pub(crate) fn envelope_at(&self, frame: i64) -> f32 {
-        if frame < 0 || frame >= self.len_frames {
+    /// The clip's own envelope `g` (fades times declick, no gain) `frame` frames into a
+    /// clip `len_frames` long; 0 outside it. The engine passes the length at the block's
+    /// tempo, which a tempo change moves away from `self.len_frames` until the republish.
+    pub(crate) fn envelope_in(&self, frame: i64, len_frames: i64) -> f32 {
+        if frame < 0 || frame >= len_frames {
             return 0.0;
         }
-        let from_end = self.len_frames - frame;
+        let from_end = len_frames - frame;
         let mut g = 1.0;
         if frame < self.fade_in_frames {
             g *= curve::fade_gain(
@@ -366,9 +364,10 @@ impl ResolvedClip {
         g
     }
 
-    /// How much of the clips below this clip's `g` leaves, `frame` frames into it.
-    pub(crate) fn complement_at(&self, frame: i64, g: f32) -> f32 {
-        let law = if frame < self.len_frames / 2 {
+    /// How much of the clips below this clip's `g` leaves, `frame` frames into a clip
+    /// `len_frames` long.
+    pub(crate) fn complement_in(&self, frame: i64, len_frames: i64, g: f32) -> f32 {
+        let law = if frame < len_frames / 2 {
             self.fade_in_law
         } else {
             self.fade_out_law
@@ -378,11 +377,22 @@ impl ResolvedClip {
             CrossfadeLaw::EqualGain => (1.0 - g).max(0.0),
         }
     }
+
+    #[cfg(test)]
+    pub(crate) fn envelope_at(&self, frame: i64) -> f32 {
+        self.envelope_in(frame, self.len_frames)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn complement_at(&self, frame: i64, g: f32) -> f32 {
+        self.complement_in(frame, self.len_frames, g)
+    }
 }
 
 /// What each clip contributes (envelope times the complements above, gain excluded) at
-/// song frame `frame`: the O(N) top-down walk the engine uses. Aligned with `clips`.
-#[allow(dead_code)]
+/// song frame `frame`: the reference the engine's run-splitting walk is tested against.
+/// Aligned with `clips`.
+#[cfg(test)]
 pub(crate) fn weights_at(clips: &[ResolvedClip], frame: i64) -> Vec<f32> {
     let mut weights = vec![0.0; clips.len()];
     let mut remaining = 1.0f32;
@@ -401,7 +411,8 @@ pub(crate) fn weights_at(clips: &[ResolvedClip], frame: i64) -> Vec<f32> {
     weights
 }
 
-/// Resolves a Sample or Recording track's instances against the library.
+/// Resolves a Sample or Recording track's instances against the library, every source as
+/// long as the library says (the UI's view).
 pub(crate) fn resolve_track(
     instances: &[crate::SampleClipInstance],
     library: &[crate::SampleLibraryClip],
@@ -409,20 +420,41 @@ pub(crate) fn resolve_track(
     rate: u32,
     declick: bool,
 ) -> Vec<ResolvedClip> {
+    resolve_track_with(instances, library, tempo_bpm, rate, declick, |clip| {
+        Some(f64::from(clip.natural_length_secs))
+    })
+}
+
+/// `resolve_track` with the source lengths from `source_secs`: the decoded length once a
+/// clip's buffer has landed, the natural one before, `None` for a file that cannot be
+/// read, whose clips then play and cover nothing.
+pub(crate) fn resolve_track_with(
+    instances: &[crate::SampleClipInstance],
+    library: &[crate::SampleLibraryClip],
+    tempo_bpm: f32,
+    rate: u32,
+    declick: bool,
+    source_secs: impl Fn(&crate::SampleLibraryClip) -> Option<f64>,
+) -> Vec<ResolvedClip> {
     let inputs: Vec<ClipInput> = instances
         .iter()
-        .map(|inst| ClipInput {
-            id: inst.id,
-            start_beat: f64::from(inst.placement.start_beat),
-            length_beats: f64::from(inst.length_beats(library, tempo_bpm)),
-            trim_beats: f64::from(inst.placement.trim_start),
-            source_secs: library
+        .map(|inst| {
+            let secs = library
                 .iter()
                 .find(|c| c.id == inst.sample_id)
-                .map_or(0.0, |c| f64::from(c.natural_length_secs)),
-            fade_in: inst.fade_in,
-            fade_out: inst.fade_out,
-            gain_db: inst.gain_db,
+                .and_then(&source_secs);
+            // As `SampleLibraryClip::natural_length_beats` does, in `f32`.
+            let natural_beats = secs.map_or(0.0, |s| s as f32 * tempo_bpm / 60.0);
+            ClipInput {
+                id: inst.id,
+                start_beat: f64::from(inst.placement.start_beat),
+                length_beats: f64::from(inst.placement.effective_length(natural_beats)),
+                trim_beats: f64::from(inst.placement.trim_start),
+                source_secs: secs.unwrap_or(0.0),
+                fade_in: inst.fade_in,
+                fade_out: inst.fade_out,
+                gain_db: inst.gain_db,
+            }
         })
         .collect();
     resolve_clips(

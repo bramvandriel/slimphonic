@@ -1,0 +1,334 @@
+//! The clip player: a Sample or Recording track's clips played by the engine itself.
+//! `render_track` calls `play_block` before the track's live input. The GUI builds a
+//! `ClipSchedule` from `clip_mix::resolve_track` and publishes it; this file only plays it.
+//!
+//! - Positions stay in beats in the schedule and become song frames per block at the
+//!   block's tempo, so a tempo change is heard in the very next block. The source offset
+//!   (the trim) and the fade lengths are fixed in frames until the republish.
+//! - Per frame, the active clips are walked top-down: `w = g * R; R *= complement(g)`
+//!   (`ResolvedClip::envelope_in`, `complement_in`). A block is split into runs in which no
+//!   clip is in a fade, declick or the discontinuity ramp; such a run is a copy times a
+//!   constant per clip, and a clip that sits in its body ends the walk (nothing below is
+//!   heard). Only fade runs evaluate the curves.
+//! - After a start, seek, loop wrap or tempo rescale the output ramps in over 3 ms: the
+//!   state is two atomics on the `TrackHandle`, counted in frames, so a render and a
+//!   playback give the same samples whatever the block size.
+//! - Nothing here allocates or locks: the active clips sit in a fixed array (the topmost
+//!   `MAX_ACTIVE` win if a block somehow has more).
+
+use super::wrap_split::for_each_run;
+use super::AudioBuffer;
+use crate::clip_mix::ResolvedClip;
+use std::sync::atomic::{AtomicI64, AtomicU32, Ordering};
+use std::sync::Arc;
+
+/// Length of the ramp after a discontinuity.
+const RAMP_SECS: f64 = 0.003;
+/// Clips that can sound in one block, topmost first.
+const MAX_ACTIVE: usize = 64;
+/// `PlayerState::next_song` when nothing was played just before.
+const NONE: i64 = i64::MIN;
+
+/// One clip of a schedule: what `clip_mix` resolved, and its decoded audio (`None` until
+/// the decode lands, when the clip is silent).
+#[derive(Clone)]
+pub struct ScheduledClip {
+    pub clip: ResolvedClip,
+    pub buffer: Option<Arc<AudioBuffer>>,
+}
+
+impl PartialEq for ScheduledClip {
+    fn eq(&self, other: &Self) -> bool {
+        self.clip == other.clip
+            && match (&self.buffer, &other.buffer) {
+                (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+                (None, None) => true,
+                _ => false,
+            }
+    }
+}
+
+/// A track's clips in stacking order (later is on top), resolved at `tempo_bpm` for a
+/// device at `rate`. A schedule for another rate than the engine's plays silence.
+#[derive(Clone, PartialEq, Default)]
+pub struct ClipSchedule {
+    pub rate: u32,
+    pub tempo_bpm: f64,
+    pub clips: Vec<ScheduledClip>,
+}
+
+/// The player's audio-thread-only memory between blocks.
+pub(super) struct PlayerState {
+    /// The song frame the next run is expected to start at, or `NONE`.
+    next_song: AtomicI64,
+    /// Frames played since the last discontinuity, saturating at the ramp length.
+    ramp_done: AtomicU32,
+}
+
+impl PlayerState {
+    pub(super) fn new() -> Self {
+        Self {
+            next_song: AtomicI64::new(NONE),
+            ramp_done: AtomicU32::new(0),
+        }
+    }
+
+    /// The player did not run this block (stopped, frozen, muted, no schedule): the next
+    /// block it does is a start.
+    pub(super) fn stand_down(&self) {
+        self.next_song.store(NONE, Ordering::Relaxed);
+    }
+}
+
+/// Where and when a block sits (the parts of `BlockClock` the player reads).
+pub(super) struct BlockTiming {
+    pub base: u64,
+    pub loop_start: u64,
+    pub wrap_at: Option<u32>,
+    /// A render's stop falls this many frames into the block: silence from there on.
+    pub stop_offset: Option<u32>,
+    pub tempo64: f64,
+    pub sr64: f64,
+    /// The playhead was rescaled by a tempo change: a discontinuity wherever it lands.
+    pub rescaled: bool,
+}
+
+/// One clip sounding in the current run, at this block's tempo.
+#[derive(Clone, Copy, Default)]
+struct Active {
+    index: usize,
+    start: i64,
+    len: i64,
+}
+
+fn ramp_gain(done: u32, ramp_len: u32) -> f32 {
+    0.5 - 0.5 * (std::f32::consts::PI * done as f32 / ramp_len as f32).cos()
+}
+
+/// Adds the schedule's clips for this block into `out` (`channels` interleaved; a mono
+/// `out` gets the mid, channels past the second stay silent).
+pub(super) fn play_block(
+    schedule: &ClipSchedule,
+    sample_rate: u32,
+    state: &PlayerState,
+    timing: &BlockTiming,
+    out: &mut [f32],
+    channels: usize,
+) {
+    if channels == 0 || schedule.rate != sample_rate || schedule.clips.is_empty() {
+        state.stand_down();
+        return;
+    }
+    let frames = out.len() / channels;
+    let play_frames = timing
+        .stop_offset
+        .map_or(frames, |s| (s as usize).min(frames));
+    let ramp_len = ((RAMP_SECS * timing.sr64).round() as u32).max(1);
+    let mut next_song = state.next_song.load(Ordering::Relaxed);
+    let mut ramp_done = state.ramp_done.load(Ordering::Relaxed);
+    let mut first = true;
+    for_each_run(
+        timing.base,
+        timing.loop_start,
+        timing.wrap_at,
+        play_frames,
+        |from, offset, n| {
+            if next_song != from as i64 || (first && timing.rescaled) {
+                ramp_done = 0;
+            }
+            first = false;
+            play_run(
+                schedule,
+                timing,
+                from as i64,
+                &mut out[offset * channels..(offset + n) * channels],
+                channels,
+                &mut ramp_done,
+                ramp_len,
+            );
+            next_song = from as i64 + n as i64;
+        },
+    );
+    // A render's stop ends the song for this track.
+    if play_frames < frames || play_frames == 0 {
+        next_song = NONE;
+    }
+    state.next_song.store(next_song, Ordering::Relaxed);
+    state.ramp_done.store(ramp_done, Ordering::Relaxed);
+}
+
+/// One run of consecutive song frames from `from`, `out.len() / channels` of them.
+fn play_run(
+    schedule: &ClipSchedule,
+    timing: &BlockTiming,
+    from: i64,
+    out: &mut [f32],
+    channels: usize,
+    ramp_done: &mut u32,
+    ramp_len: u32,
+) {
+    let frames = (out.len() / channels) as i64;
+    let to = from + frames;
+    let seconds_per_beat = 60.0 / timing.tempo64;
+    let at_resolved_tempo = timing.tempo64 == schedule.tempo_bpm;
+
+    // The topmost clips that overlap the run, top-down.
+    let mut active = [Active::default(); MAX_ACTIVE];
+    let mut count = 0;
+    for (index, scheduled) in schedule.clips.iter().enumerate().rev() {
+        if count == MAX_ACTIVE {
+            break;
+        }
+        let clip = &scheduled.clip;
+        let (start, len) = if at_resolved_tempo {
+            (clip.start_frame, clip.len_frames)
+        } else {
+            let start = (clip.start_beat * seconds_per_beat * timing.sr64).round() as i64;
+            let end = (clip.end_beat * seconds_per_beat * timing.sr64).round() as i64;
+            (start, end - start)
+        };
+        // A clip still decoding is silent but covers, as it will once it plays.
+        if start < to && start + len > from && len > 0 {
+            active[count] = Active { index, start, len };
+            count += 1;
+        }
+    }
+    let active = &active[..count];
+
+    let mut pos = from;
+    while pos < to {
+        // The next frame at which something changes, and whether any clip is in a fade
+        // or the discontinuity ramp over [pos, next).
+        let mut next = to;
+        let mut shaped = false;
+        if *ramp_done < ramp_len {
+            shaped = true;
+            next = next.min(pos + i64::from(ramp_len - *ramp_done));
+        }
+        for a in active {
+            let clip = &schedule.clips[a.index].clip;
+            let rel = pos - a.start;
+            if rel < 0 {
+                next = next.min(a.start);
+            } else if rel < a.len {
+                let edge_in = clip.fade_in_frames.max(clip.declick_frames);
+                let edge_out = clip.fade_out_frames.max(clip.declick_frames);
+                let tail = a.len - edge_out + 1;
+                if rel < edge_in {
+                    shaped = true;
+                    next = next.min(a.start + edge_in);
+                } else if rel >= tail {
+                    shaped = true;
+                    next = next.min(a.start + a.len);
+                } else {
+                    next = next.min(a.start + tail.min(a.len));
+                }
+            }
+        }
+        let run = (next - pos) as usize;
+        let dst = ((pos - from) as usize) * channels;
+        let dst_end = dst + run * channels;
+        if shaped {
+            for f in 0..run {
+                let song = pos + f as i64;
+                let ramp = if *ramp_done < ramp_len {
+                    let r = ramp_gain(*ramp_done, ramp_len);
+                    *ramp_done += 1;
+                    r
+                } else {
+                    1.0
+                };
+                let mut remaining = ramp;
+                for a in active {
+                    let scheduled = &schedule.clips[a.index];
+                    let rel = song - a.start;
+                    if rel < 0 || rel >= a.len {
+                        continue;
+                    }
+                    let g = scheduled.clip.envelope_in(rel, a.len);
+                    add_frame(
+                        scheduled,
+                        rel,
+                        g * remaining * scheduled.clip.gain,
+                        &mut out[dst + f * channels..dst + (f + 1) * channels],
+                    );
+                    remaining *= scheduled.clip.complement_in(rel, a.len, g);
+                    if remaining <= 0.0 {
+                        break;
+                    }
+                }
+            }
+        } else {
+            let mut remaining = 1.0f32;
+            for a in active {
+                let scheduled = &schedule.clips[a.index];
+                let rel = pos - a.start;
+                if rel < 0 || rel >= a.len {
+                    continue;
+                }
+                let g = scheduled.clip.envelope_in(rel, a.len);
+                add_run(
+                    scheduled,
+                    rel,
+                    g * remaining * scheduled.clip.gain,
+                    &mut out[dst..dst_end],
+                    channels,
+                );
+                remaining *= scheduled.clip.complement_in(rel, a.len, g);
+                if remaining <= 0.0 {
+                    break;
+                }
+            }
+        }
+        pos = next;
+    }
+}
+
+/// Adds frame `rel` of the clip's source, times `weight`, to one output frame.
+#[inline]
+fn add_frame(scheduled: &ScheduledClip, rel: i64, weight: f32, out: &mut [f32]) {
+    let Some(buffer) = &scheduled.buffer else {
+        return;
+    };
+    let src = scheduled.clip.source_offset_frames + rel;
+    if src < 0 || src as usize >= (buffer.samples.len() / 2).min(buffer.frames) {
+        return;
+    }
+    let (l, r) = (
+        buffer.samples[src as usize * 2],
+        buffer.samples[src as usize * 2 + 1],
+    );
+    if out.len() == 1 {
+        out[0] += (l + r) * 0.5 * weight;
+    } else {
+        out[0] += l * weight;
+        out[1] += r * weight;
+    }
+}
+
+/// Adds the clip's source from frame `rel` on, times a constant `weight`, over `out`.
+fn add_run(scheduled: &ScheduledClip, rel: i64, weight: f32, out: &mut [f32], channels: usize) {
+    if weight == 0.0 {
+        return;
+    }
+    let Some(buffer) = &scheduled.buffer else {
+        return;
+    };
+    let available = (buffer.samples.len() / 2).min(buffer.frames) as i64;
+    let first = scheduled.clip.source_offset_frames + rel;
+    let frames = (out.len() / channels) as i64;
+    // The part of the run the source covers.
+    let lo = (-first).clamp(0, frames);
+    let hi = (available - first).clamp(lo, frames);
+    for f in lo..hi {
+        let src = ((first + f) * 2) as usize;
+        let dst = f as usize * channels;
+        let (l, r) = (buffer.samples[src], buffer.samples[src + 1]);
+        if channels == 1 {
+            out[dst] += (l + r) * 0.5 * weight;
+        } else {
+            out[dst] += l * weight;
+            out[dst + 1] += r * weight;
+        }
+    }
+}

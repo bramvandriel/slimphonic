@@ -24,6 +24,7 @@ use eframe::egui;
 
 use crate::app_undo::{chain_fingerprint, hash_midi_clip, hash_plugin_state, placement_key};
 use crate::audio::{self, AudioBuffer, FrozenAudio, RenderError, RenderProgress, TapPoint};
+use crate::decoded_audio::DecodedAudioCache;
 use crate::editor_window::EditorWindow;
 use crate::load_safety::LoadWarnings;
 use crate::lock::LockIgnorePoison;
@@ -199,7 +200,7 @@ pub(crate) struct FreezeState {
     pub(crate) notice: Option<String>,
     /// Decoded frozen audio by `(track id, render)`, with the device rate it
     /// was resampled to. Kept while a track or an undo step names it.
-    cache: HashMap<(u64, u32), (u32, Arc<AudioBuffer>)>,
+    cache: DecodedAudioCache<(u64, u32)>,
     /// Files decoded so far (tests: undo and redo must not add to it).
     decodes: usize,
     published: HashMap<u64, Published>,
@@ -222,7 +223,7 @@ impl FreezeState {
         Self {
             run: None,
             notice: None,
-            cache: HashMap::new(),
+            cache: DecodedAudioCache::default(),
             decodes: 0,
             published: HashMap::new(),
             dir: scratch.clone(),
@@ -274,14 +275,14 @@ fn move_file(from: &Path, to: &Path) -> std::io::Result<()> {
 }
 
 /// Cached frozen audio past this many bytes earns a Status bar warning.
-const FROZEN_MEMORY_WARNING_BYTES: u64 = 1 << 30;
+const DECODED_MEMORY_WARNING_BYTES: u64 = 1 << 30;
 
-/// The warning for `bytes` of decoded frozen audio held in memory, if it is
+/// The warning for `bytes` of decoded frozen and clip audio held in memory, if it is
 /// past one GiB.
-pub(crate) fn frozen_memory_warning(bytes: u64) -> Option<String> {
-    (bytes > FROZEN_MEMORY_WARNING_BYTES).then(|| {
+pub(crate) fn decoded_memory_warning(bytes: u64) -> Option<String> {
+    (bytes > DECODED_MEMORY_WARNING_BYTES).then(|| {
         format!(
-            "Frozen audio uses {:.1} GB of memory; unfreeze tracks you no longer need.",
+            "Decoded audio uses {:.1} GB of memory; unfreeze tracks or remove clips you no longer need.",
             bytes as f64 / (1u64 << 30) as f64
         )
     })
@@ -651,7 +652,7 @@ impl SlimphonicApp {
             let ids: Vec<u64> = ready.iter().map(|(id, ..)| *id).collect();
             self.take_baselines(&ids);
             self.refresh_frozen_audio();
-            self.prune_frozen_cache(None);
+            self.prune_decoded_caches(None);
         }
         let froze = match ready.as_slice() {
             [] => None,
@@ -683,7 +684,7 @@ impl SlimphonicApp {
             }
             message.push_str(&line);
         }
-        if let Some(warning) = self.frozen_memory_line() {
+        if let Some(warning) = self.decoded_memory_line() {
             message.push(' ');
             message.push_str(&warning);
         }
@@ -723,7 +724,7 @@ impl SlimphonicApp {
             return Err("the track is gone".to_string());
         }
         self.freeze.decodes += 1;
-        self.freeze.cache.insert((id, render), (rate, buffer));
+        self.freeze.cache.insert((id, render), rate, buffer);
         Ok(Some(Frozen {
             render,
             tap: run.taps[index],
@@ -772,10 +773,8 @@ impl SlimphonicApp {
         render: u32,
         rate: u32,
     ) -> Result<Arc<AudioBuffer>, String> {
-        if let Some((cached_rate, buffer)) = self.freeze.cache.get(&(track_id, render)) {
-            if *cached_rate == rate {
-                return Ok(buffer.clone());
-            }
+        if let Some(buffer) = self.freeze.cache.get(&(track_id, render), rate) {
+            return Ok(buffer.clone());
         }
         let path = self.frozen_path(track_id, render);
         let buffer = audio::load_audio_file_resampled(&path, rate)
@@ -783,7 +782,7 @@ impl SlimphonicApp {
         self.freeze.decodes += 1;
         self.freeze
             .cache
-            .insert((track_id, render), (rate, buffer.clone()));
+            .insert((track_id, render), rate, buffer.clone());
         Ok(buffer)
     }
 
@@ -875,11 +874,12 @@ impl SlimphonicApp {
         named
     }
 
-    /// Drops the cached buffers no track and no undo or redo step (nor
-    /// `extra`) names.
-    pub(crate) fn prune_frozen_cache(&mut self, extra: Option<&crate::app_undo::AppSnapshot>) {
+    /// Drops the cached buffers (frozen files and clip samples) no track and no undo or
+    /// redo step (nor `extra`) names.
+    pub(crate) fn prune_decoded_caches(&mut self, extra: Option<&crate::app_undo::AppSnapshot>) {
         let named = self.named_renders(extra);
-        self.freeze.cache.retain(|key, _| named.contains(key));
+        self.freeze.cache.retain(|key| named.contains(key));
+        self.prune_clip_cache(extra);
     }
 
     /// A project load or File > New: forgets the old project's freezes and
@@ -957,17 +957,16 @@ impl SlimphonicApp {
         let _ = std::fs::remove_dir(&self.freeze.scratch);
     }
 
-    /// The Status bar line when the cached frozen audio is past
-    /// `FROZEN_MEMORY_WARNING_BYTES`.
-    pub(crate) fn frozen_memory_line(&self) -> Option<String> {
-        let bytes: usize = self
-            .tracks
-            .iter()
-            .filter_map(|t| t.frozen.as_ref().map(|f| (t.id, f.render)))
-            .filter_map(|key| self.freeze.cache.get(&key))
-            .map(|(_, buffer)| buffer.samples.len() * std::mem::size_of::<f32>())
-            .sum();
-        frozen_memory_warning(bytes as u64)
+    /// The Status bar line when the cached audio the tracks play (frozen files and
+    /// clip samples) is past `DECODED_MEMORY_WARNING_BYTES`.
+    pub(crate) fn decoded_memory_line(&self) -> Option<String> {
+        let frozen = self.freeze.cache.bytes_of(
+            self.tracks
+                .iter()
+                .filter_map(|t| t.frozen.as_ref().map(|f| (t.id, f.render))),
+        );
+        let clips = self.clip_audio.cache.bytes_of(self.placed_sample_ids());
+        decoded_memory_warning((frozen + clips) as u64)
     }
 
     /// Project load, inside `load_guarded`: validates a track's freeze
@@ -1036,7 +1035,7 @@ impl SlimphonicApp {
             self.freeze.decodes += 1;
             self.freeze
                 .cache
-                .insert((id, frozen.render), (device_rate, buffer));
+                .insert((id, frozen.render), device_rate, buffer);
         }
         self.tracks[idx].frozen = Some(frozen);
         Ok(())
@@ -1715,13 +1714,11 @@ mod tests {
         assert_eq!(r.app.next_render_number(&dir, r.id), 4);
         r.app.freeze.cache.insert(
             (r.id, 7),
-            (
-                48_000,
-                Arc::new(AudioBuffer {
-                    samples: Vec::new(),
-                    frames: 0,
-                }),
-            ),
+            48_000,
+            Arc::new(AudioBuffer {
+                samples: Vec::new(),
+                frames: 0,
+            }),
         );
         assert_eq!(r.app.next_render_number(&dir, r.id), 8);
     }
@@ -1823,7 +1820,7 @@ mod tests {
             samples: vec![0.1; 2 * 4800],
             frames: 4800,
         });
-        r.app.freeze.cache.insert((r.id, 1), (48_000, buffer));
+        r.app.freeze.cache.insert((r.id, 1), 48_000, buffer);
         r.app.tracks[r.idx].frozen = Some(Frozen {
             render: 1,
             tap: TapPoint::Dry,
@@ -2271,10 +2268,10 @@ mod tests {
     }
 
     #[test]
-    fn frozen_memory_warning_starts_above_one_gib() {
-        assert!(frozen_memory_warning(1 << 30).is_none());
-        assert!(frozen_memory_warning((1 << 30) + 1).is_some());
-        assert!(frozen_memory_warning(0).is_none());
+    fn decoded_memory_warning_starts_above_one_gib() {
+        assert!(decoded_memory_warning(1 << 30).is_none());
+        assert!(decoded_memory_warning((1 << 30) + 1).is_some());
+        assert!(decoded_memory_warning(0).is_none());
     }
     /// Runs the stale pass as the dirty-check pass would, and says whether
     /// track `id` is stale after it.

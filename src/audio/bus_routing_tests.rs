@@ -3917,6 +3917,7 @@ fn a_reroute_and_a_track_removal_reach_the_audio_thread_together() {
     assert_eq!(graph.routes[0].to_master, Some(100.0));
 }
 
+mod clip_player_tests;
 mod cost_log_tests;
 mod engine_backend_tests;
 mod frozen_tests;

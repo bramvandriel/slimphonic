@@ -37,6 +37,11 @@ pub struct TrackHandle {
     /// Placed sample clips (Sample and Recording tracks only; empty
     /// elsewhere).
     pub sample_notes: Published<SortedNotes<PlacedSampleNote>>,
+    /// The clips the engine plays itself on a Sample or Recording track
+    /// (`clip_player.rs`); empty elsewhere.
+    pub(super) clip_schedule: Published<ClipSchedule>,
+    /// Audio thread only: where the clip player left off.
+    pub(super) clip_player: PlayerState,
     /// Frames of the sample `instrument_load_sample` last loaded, at the
     /// engine's rate: a sample clip entered partway sounds that many
     /// frames' worth of fraction into it (`schedule_segment`). 0 = none.
@@ -296,6 +301,8 @@ impl TrackHandle {
             muted: AtomicBool::new(false),
             midi_notes: Published::new(SortedNotes::new(Vec::new())),
             sample_notes: Published::new(SortedNotes::new(Vec::new())),
+            clip_schedule: Published::new(ClipSchedule::default()),
+            clip_player: PlayerState::new(),
             sample_frames: AtomicU64::new(0),
             sample_reloaded: AtomicBool::new(false),
             instrument: AudioMutex::new(None),
@@ -385,6 +392,7 @@ impl TrackHandle {
     pub(super) fn refresh_published(&self) {
         self.midi_notes.refresh();
         self.sample_notes.refresh();
+        self.clip_schedule.refresh();
         self.input.refresh();
         if self.frozen.refresh() {
             let mode = self.frozen.current().map_or(FROZEN_NONE, |frozen| {
@@ -426,6 +434,7 @@ impl TrackHandle {
     pub fn collect_retired(&self) {
         self.midi_notes.collect_retired();
         self.sample_notes.collect_retired();
+        self.clip_schedule.collect_retired();
         self.input.collect_retired();
         self.frozen.collect_retired();
     }
@@ -610,6 +619,22 @@ impl TrackHandle {
             .publish_if_changed(SortedNotes::new(notes), |a, b| a.notes == b.notes);
     }
 
+    /// Called every GUI frame; publishes only when the schedule changed.
+    pub fn set_clip_schedule(&self, schedule: ClipSchedule) {
+        self.clip_schedule
+            .publish_if_changed(schedule, |a, b| a == b);
+    }
+
+    /// Tests: the schedule last published.
+    #[cfg(test)]
+    pub fn published_clip_schedule(&self) -> ClipSchedule {
+        self.clip_schedule
+            .with_published(|schedule| schedule.clone())
+    }
+
+    // Only the tests that play a Sampler through notes still call it; the removal of the
+    // hidden Sampler takes it away.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn set_sample_notes(&self, notes: Vec<PlacedSampleNote>) {
         self.sample_notes
             .publish_if_changed(SortedNotes::new(notes), |a, b| a.notes == b.notes);

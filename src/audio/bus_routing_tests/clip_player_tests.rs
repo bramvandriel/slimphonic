@@ -1,0 +1,635 @@
+//! The clip player (`clip_player.rs`) inside `render_track`: a Sample or Recording track's
+//! clips played from a published schedule. 120 BPM at 48 kHz: one beat is 24 000 frames.
+//! Wherever a test compares samples it reads the track's sidechain tap (its own signal,
+//! unity gain, no chain) and skips the 3 ms ramp that follows a start, seek or wrap.
+
+use super::graph_fixture::{build, Fnv, Rng};
+use super::*;
+use crate::audio::clip_player::{ClipSchedule, ScheduledClip};
+use crate::audio::FrozenAudio;
+use crate::clip_mix::{self, ClipFade, ClipInput, MixSettings};
+
+const BEAT: u64 = 24_000;
+const BLOCK: usize = 256;
+/// The discontinuity ramp: 3 ms.
+const RAMP: usize = 144;
+
+/// Frame `n` holds `(n + 1) * 5e-6` on both channels: every frame is told apart.
+fn ramp(frames: usize) -> Arc<AudioBuffer> {
+    let samples = (0..frames)
+        .flat_map(|n| {
+            let v = (n + 1) as f32 * 5e-6;
+            [v, v]
+        })
+        .collect();
+    Arc::new(AudioBuffer { samples, frames })
+}
+
+fn constant(frames: usize, level: f32) -> Arc<AudioBuffer> {
+    Arc::new(AudioBuffer {
+        samples: vec![level; frames * 2],
+        frames,
+    })
+}
+
+fn input(id: u64, start_beat: f64, length_beats: f64, buffer: &AudioBuffer) -> ClipInput {
+    ClipInput {
+        id,
+        start_beat,
+        length_beats,
+        trim_beats: 0.0,
+        source_secs: buffer.frames as f64 / 48_000.0,
+        fade_in: ClipFade::default(),
+        fade_out: ClipFade::default(),
+        gain_db: 0.0,
+    }
+}
+
+fn schedule_at(tempo: f64, declick: bool, clips: &[(ClipInput, Arc<AudioBuffer>)]) -> ClipSchedule {
+    let inputs: Vec<ClipInput> = clips.iter().map(|(input, _)| *input).collect();
+    let resolved = clip_mix::resolve_clips(
+        &inputs,
+        &MixSettings {
+            tempo_bpm: tempo,
+            rate: 48_000,
+            declick,
+        },
+    );
+    ClipSchedule {
+        rate: 48_000,
+        tempo_bpm: tempo,
+        clips: resolved
+            .into_iter()
+            .map(|clip| ScheduledClip {
+                buffer: Some(clips[clip.input_index].1.clone()),
+                clip,
+            })
+            .collect(),
+    }
+}
+
+fn schedule(declick: bool, clips: &[(ClipInput, Arc<AudioBuffer>)]) -> ClipSchedule {
+    schedule_at(120.0, declick, clips)
+}
+
+fn track_with(schedule: ClipSchedule) -> Arc<TrackHandle> {
+    let track = TrackHandle::new(1);
+    track.set_input_gain(100.0);
+    track.set_output_gain(100.0);
+    track.set_routes_to_master(true);
+    track.set_clip_schedule(schedule);
+    track
+}
+
+fn playing_at(track: &Arc<TrackHandle>, playhead: u64) -> MixHarness {
+    let harness = MixHarness::new(vec![track.clone()]);
+    harness.song_end_beats.set(32.0);
+    harness.playhead_samples.store(playhead, Ordering::Relaxed);
+    harness.playing.store(true, Ordering::Relaxed);
+    harness
+}
+
+/// The left channel of the track's own signal for the next block of `frames` frames.
+fn block_left(harness: &MixHarness, track: &TrackHandle, frames: usize) -> Vec<f32> {
+    harness.render_frames(frames);
+    track
+        .sidechain_tap
+        .read_ignore_poison()
+        .chunks(2)
+        .map(|f| f[0])
+        .collect()
+}
+
+/// What the clips give at song frame `song`, left channel, by the reference law.
+fn expected_left(schedule: &ClipSchedule, song: i64) -> f32 {
+    let clips: Vec<_> = schedule.clips.iter().map(|c| c.clip.clone()).collect();
+    clip_mix::weights_at(&clips, song)
+        .iter()
+        .zip(&schedule.clips)
+        .map(|(w, c)| {
+            let rel = song - c.clip.start_frame;
+            let src = (c.clip.source_offset_frames + rel) as usize;
+            let buffer = c.buffer.as_ref().unwrap();
+            if rel < 0 || src >= buffer.frames {
+                return 0.0;
+            }
+            w * c.clip.gain * buffer.samples[src * 2]
+        })
+        .sum()
+}
+
+/// Asserts `left[skip..]` (a block starting at song frame `from`) is the reference.
+fn assert_reference(schedule: &ClipSchedule, left: &[f32], from: i64, skip: usize, what: &str) {
+    for (f, &got) in left.iter().enumerate().skip(skip) {
+        let want = expected_left(schedule, from + f as i64);
+        assert!(
+            (got - want).abs() < 2e-6,
+            "{what}: frame {f} (song {}) is {got}, expected {want}",
+            from + f as i64
+        );
+    }
+}
+
+#[test]
+fn a_cropped_clip_stops_exactly_at_its_visible_end() {
+    let buffer = constant(200_000, 0.5);
+    // Half a beat: 12 000 frames, in a source far longer.
+    let track = track_with(schedule(false, &[(input(1, 0.0, 0.5, &buffer), buffer)]));
+    let harness = playing_at(&track, 0);
+    let mut left = Vec::new();
+    while left.len() < 12_800 {
+        left.extend(block_left(&harness, &track, BLOCK));
+    }
+    assert_eq!(left[RAMP], 0.5);
+    assert_eq!(left[11_999], 0.5, "the last visible frame sounds");
+    assert!(
+        left[12_000..].iter().all(|&s| s == 0.0),
+        "and nothing after it"
+    );
+}
+
+#[test]
+fn a_trimmed_start_begins_at_the_trim() {
+    let buffer = ramp(100_000);
+    let mut clip = input(1, 0.0, 2.0, &buffer);
+    clip.trim_beats = 1.0;
+    let track = track_with(schedule(false, &[(clip, buffer.clone())]));
+    let harness = playing_at(&track, 0);
+    let left = block_left(&harness, &track, 1_024);
+    let at = 600;
+    assert!(
+        (left[at] - buffer.samples[(BEAT as usize + at) * 2]).abs() < 1e-7,
+        "frame {at} plays the source from the trim on"
+    );
+}
+
+#[test]
+fn a_start_a_seek_and_a_loop_wrap_inside_a_crossfade_are_exact_after_the_ramp() {
+    let (a, b) = (ramp(300_000), constant(300_000, 0.25));
+    // B enters over A's last two beats: the whole overlap is the crossfade.
+    let set = schedule(
+        true,
+        &[(input(1, 0.0, 8.0, &a), a), (input(2, 6.0, 4.0, &b), b)],
+    );
+    let mid = 7 * BEAT;
+    let track = track_with(set.clone());
+
+    // A start in the middle of the crossfade.
+    let harness = playing_at(&track, mid);
+    for block in 0..2 {
+        let left = block_left(&harness, &track, BLOCK);
+        let from = (mid + block * BLOCK as u64) as i64;
+        assert_reference(
+            &set,
+            &left,
+            from,
+            if block == 0 { RAMP } else { 0 },
+            "start",
+        );
+    }
+    // A seek into it.
+    harness.post_seek(6.5);
+    let left = block_left(&harness, &track, BLOCK);
+    assert_reference(&set, &left, (6 * BEAT + BEAT / 2) as i64, RAMP, "seek");
+    let left = block_left(&harness, &track, BLOCK);
+    assert_reference(
+        &set,
+        &left,
+        (6 * BEAT + BEAT / 2) as i64 + BLOCK as i64,
+        0,
+        "after seek",
+    );
+
+    // A wrap at the end of a loop whose last frames are inside the crossfade.
+    let track = track_with(set.clone());
+    let harness = playing_at(&track, mid - 300);
+    harness.loop_range.store(6.0, 7.0);
+    let left = block_left(&harness, &track, BLOCK);
+    assert_reference(&set, &left, (mid - 300) as i64, RAMP, "before the wrap");
+    let left = block_left(&harness, &track, BLOCK);
+    let wrap = 44;
+    let before = (mid - 300 + BLOCK as u64) as i64;
+    assert_reference(&set, &left[..wrap], before, 0, "up to the wrap");
+    assert_reference(&set, &left[wrap..], 6 * BEAT as i64, RAMP, "after the wrap");
+}
+
+#[test]
+fn two_overlapping_clips_with_different_samples_both_sound_through_the_crossfade() {
+    let (a, b) = (constant(300_000, 0.5), constant(300_000, 0.25));
+    let set = schedule(
+        true,
+        &[(input(1, 0.0, 4.0, &a), a), (input(2, 3.0, 4.0, &b), b)],
+    );
+    let track = track_with(set.clone());
+    // The middle of the overlap beat.
+    let song = 3 * BEAT + BEAT / 2;
+    let harness = playing_at(&track, song - 400);
+    block_left(&harness, &track, BLOCK);
+    let left = block_left(&harness, &track, BLOCK);
+    let from = (song - 400 + BLOCK as u64) as i64;
+    assert_reference(&set, &left, from, 0, "crossfade");
+    let clips: Vec<_> = set.clips.iter().map(|c| c.clip.clone()).collect();
+    let weights = clip_mix::weights_at(&clips, from + 144);
+    assert!(
+        weights[0] > 0.1 && weights[1] > 0.1,
+        "both clips have a share: {weights:?}"
+    );
+    let heard = left[144];
+    assert!(
+        heard > 0.25 && heard < 0.75,
+        "{heard} is neither clip alone"
+    );
+}
+
+#[test]
+fn a_punch_in_ducks_the_clip_below_and_lets_it_return() {
+    let (a, b) = (constant(400_000, 0.5), constant(100_000, 0.25));
+    let set = schedule(
+        true,
+        &[(input(1, 0.0, 8.0, &a), a), (input(2, 3.0, 1.0, &b), b)],
+    );
+    let track = track_with(set.clone());
+    let harness = playing_at(&track, 3 * BEAT - 2_000);
+    let mut left = Vec::new();
+    while left.len() < 4 * BEAT as usize / 2 + 8_000 {
+        left.extend(block_left(&harness, &track, BLOCK));
+    }
+    let at = |song: u64| left[(song - (3 * BEAT - 2_000)) as usize];
+    assert_eq!(at(3 * BEAT - 1_000), 0.5, "A alone before the punch");
+    assert_eq!(at(3 * BEAT + BEAT / 2), 0.25, "B alone inside it");
+    assert!(
+        at(3 * BEAT + 240) < 0.5 && at(3 * BEAT + 240) > 0.25,
+        "A ducks under B's edge"
+    );
+    assert_reference(&set, &left, 3 * BEAT as i64 - 2_000, RAMP, "punch-in");
+    // Past B's end A is back at its own level.
+    assert_eq!(at(4 * BEAT + 1_000), 0.5);
+}
+
+#[test]
+fn a_fully_covered_clip_is_silent_and_the_clip_on_top_plays_alone() {
+    let (a, b) = (constant(100_000, 0.5), constant(300_000, 0.25));
+    let set = schedule(
+        true,
+        &[(input(1, 1.0, 1.0, &a), a), (input(2, 0.0, 4.0, &b), b)],
+    );
+    assert!(set.clips[0].clip.fully_covered);
+    let track = track_with(set);
+    let harness = playing_at(&track, BEAT + 1_000);
+    let left = block_left(&harness, &track, BLOCK);
+    assert!(
+        left[RAMP..].iter().all(|&s| s == 0.25),
+        "only the top clip is heard"
+    );
+}
+
+#[test]
+fn a_three_deep_stack_gets_the_right_weights() {
+    let (a, b, c) = (
+        constant(500_000, 0.5),
+        constant(500_000, 0.25),
+        constant(500_000, 0.125),
+    );
+    let set = schedule(
+        true,
+        &[
+            (input(1, 0.0, 10.0, &a), a),
+            (input(2, 2.0, 6.0, &b), b),
+            (input(3, 4.0, 2.0, &c), c),
+        ],
+    );
+    let track = track_with(set.clone());
+    // Through C's fade-in over B over A, and back out.
+    for edge in [4 * BEAT, 6 * BEAT - 240, 2 * BEAT, 8 * BEAT - 240] {
+        let harness = playing_at(&track, edge - 400);
+        block_left(&harness, &track, BLOCK);
+        let left = block_left(&harness, &track, BLOCK);
+        assert_reference(&set, &left, (edge - 400 + BLOCK as u64) as i64, 0, "stack");
+    }
+    let harness = playing_at(&track, 5 * BEAT);
+    let left = block_left(&harness, &track, BLOCK);
+    assert!(
+        left[RAMP..].iter().all(|&s| s == 0.125),
+        "C's body hides B and A"
+    );
+}
+
+#[test]
+fn minus_96_db_is_exact_silence_and_plus_20_log_2_db_doubles() {
+    let buffer = ramp(100_000);
+    let mut quiet = input(1, 0.0, 2.0, &buffer);
+    quiet.gain_db = -96.0;
+    let track = track_with(schedule(false, &[(quiet, buffer.clone())]));
+    let left = block_left(&playing_at(&track, 0), &track, 1_024);
+    assert!(left.iter().all(|&s| s == 0.0));
+
+    let mut loud = input(1, 0.0, 2.0, &buffer);
+    loud.gain_db = 20.0 * 2f32.log10();
+    let track = track_with(schedule(false, &[(loud, buffer.clone())]));
+    let left = block_left(&playing_at(&track, 0), &track, 1_024);
+    for f in [RAMP, 500, 1_000] {
+        let want = 2.0 * buffer.samples[f * 2];
+        assert!(
+            (left[f] - want).abs() < want * 1e-5,
+            "frame {f}: {} vs {want}",
+            left[f]
+        );
+    }
+}
+
+#[test]
+fn the_edge_declick_follows_the_project_flag() {
+    let buffer = constant(100_000, 0.5);
+    let edge_frames = |declick: bool| {
+        let track = track_with(schedule(
+            declick,
+            &[(input(1, 1.0, 1.0, &buffer), buffer.clone())],
+        ));
+        let harness = playing_at(&track, BEAT - 500);
+        let mut left = Vec::new();
+        while left.len() < 1_024 {
+            left.extend(block_left(&harness, &track, BLOCK));
+        }
+        left[500..500 + 6].to_vec()
+    };
+    let on = edge_frames(true);
+    let off = edge_frames(false);
+    assert_eq!(on[0], 0.0, "the raised cosine starts at zero");
+    assert!(on[1] > 0.0 && on[1] < 0.01, "and rises slowly: {on:?}");
+    assert_eq!(off, [0.5; 6], "without it the clip starts at full level");
+}
+
+#[test]
+fn a_tempo_change_while_playing_plays_the_source_where_playing_through_would() {
+    let buffer = ramp(400_000);
+    let track = track_with(schedule(false, &[(input(1, 2.0, 6.0, &buffer), buffer)]));
+    let harness = playing_at(&track, 3 * BEAT);
+    block_left(&harness, &track, BLOCK);
+    // The playhead keeps its beat across the change: 3 beats and one block, then twice as
+    // fast. The clip starts at beat 2, so output frame 800 of the next block is one beat
+    // and 256 old frames past it, at the new tempo, from the very first block.
+    harness.tempo_bpm.set(240.0);
+    let left = block_left(&harness, &track, 1_024);
+    let heard = (left[800] / 5e-6).round() as i64 - 1;
+    let want = ((3.0 + 256.0 / 24_000.0 - 2.0) * 12_000.0) as i64 + 800;
+    assert!(
+        (heard - want).abs() <= 1,
+        "the source is at frame {heard}, expected {want}"
+    );
+}
+
+#[test]
+fn a_schedule_for_another_rate_plays_silence() {
+    let buffer = constant(100_000, 0.5);
+    let mut set = schedule(false, &[(input(1, 0.0, 2.0, &buffer), buffer)]);
+    set.rate = 44_100;
+    let track = track_with(set);
+    let left = block_left(&playing_at(&track, 0), &track, 1_024);
+    assert!(left.iter().all(|&s| s == 0.0));
+}
+
+#[test]
+fn a_source_shorter_than_its_clip_plays_to_its_end_and_a_short_buffer_does_not_panic() {
+    let buffer = constant(1_000, 0.5);
+    // The resolver cuts the clip to the source.
+    let set = schedule(false, &[(input(1, 0.0, 4.0, &buffer), buffer.clone())]);
+    assert_eq!(set.clips[0].clip.len_frames, 1_000);
+    let track = track_with(set);
+    let left = block_left(&playing_at(&track, 0), &track, 2_048);
+    assert_eq!(left[999], 0.5);
+    assert!(left[1_000..].iter().all(|&s| s == 0.0));
+
+    // A schedule whose buffer is shorter than the length it claims.
+    let long = constant(200_000, 0.5);
+    let mut set = schedule(false, &[(input(1, 0.0, 4.0, &long), long)]);
+    set.clips[0].buffer = Some(constant(1_000, 0.5));
+    let track = track_with(set);
+    let left = block_left(&playing_at(&track, 0), &track, 2_048);
+    assert_eq!(left[999], 0.5);
+    assert!(left[1_000..].iter().all(|&s| s == 0.0));
+}
+
+#[test]
+fn a_clip_without_its_buffer_is_silent_but_still_covers() {
+    let (a, b) = (constant(300_000, 0.5), constant(300_000, 0.25));
+    let mut set = schedule(
+        false,
+        &[(input(1, 0.0, 4.0, &a), a), (input(2, 1.0, 1.0, &b), b)],
+    );
+    set.clips[1].buffer = None;
+    let track = track_with(set);
+    let harness = playing_at(&track, BEAT + BEAT / 2);
+    let left = block_left(&harness, &track, BLOCK);
+    assert!(
+        left[RAMP..].iter().all(|&s| s == 0.0),
+        "A is covered by B, which has not decoded"
+    );
+}
+
+#[test]
+fn the_render_stop_cuts_clips() {
+    let buffer = constant(300_000, 0.5);
+    let track = track_with(schedule(false, &[(input(1, 0.0, 4.0, &buffer), buffer)]));
+    let harness = playing_at(&track, 0);
+    harness
+        .render
+        .enter_with_tap_points(&[(1, TapPoint::Dry)], 100_000);
+    harness.render.set_stop_beats_for_test(0.5);
+    let mut left = Vec::new();
+    while left.len() < 14_000 {
+        harness.render_frames(BLOCK);
+        let tap = harness.render.tap_samples_at(1, TapPoint::Dry);
+        left.extend(tap.chunks(2).map(|f| f[0]));
+        harness.render.clear_taps_for_test();
+    }
+    assert_eq!(left[11_999], 0.5, "sounds to the stop frame");
+    assert!(left[12_000..].iter().all(|&s| s == 0.0), "and not past it");
+}
+
+#[test]
+fn a_frozen_sample_track_is_not_doubled() {
+    let buffer = constant(300_000, 0.5);
+    let track = track_with(schedule(false, &[(input(1, 0.0, 4.0, &buffer), buffer)]));
+    track.set_frozen(Some(FrozenAudio::new(
+        constant(300_000, 0.1),
+        0,
+        TapPoint::Dry,
+    )));
+    let harness = playing_at(&track, 0);
+    harness.render_block();
+    let left = block_left(&harness, &track, BLOCK);
+    assert!(
+        left.iter().all(|&s| (s - 0.1).abs() < 1e-7),
+        "only the frozen file is heard"
+    );
+    assert_eq!(track.frozen_blocks_played.load(Ordering::Relaxed), 2);
+}
+
+#[test]
+fn the_track_is_silent_while_stopped_and_starts_with_a_ramp_again() {
+    let buffer = constant(300_000, 0.5);
+    let track = track_with(schedule(false, &[(input(1, 0.0, 4.0, &buffer), buffer)]));
+    let harness = playing_at(&track, 1_000);
+    let left = block_left(&harness, &track, BLOCK);
+    assert!(left[0] < 0.01 && left[RAMP] == 0.5, "a start ramps in");
+    harness.playing.store(false, Ordering::Relaxed);
+    let left = block_left(&harness, &track, BLOCK);
+    assert!(left.iter().all(|&s| s == 0.0), "stopped is silent");
+    harness.playing.store(true, Ordering::Relaxed);
+    harness
+        .playhead_samples
+        .store(1_000 + BLOCK as u64, Ordering::Relaxed);
+    let left = block_left(&harness, &track, BLOCK);
+    assert!(left[0] < 0.01, "the next start ramps in again");
+}
+
+/// Sample clips on some of the fixture's tracks, from a stream of their own so the seed's
+/// graph is the one the golden digests record.
+fn with_clips(seed: u64) -> super::graph_fixture::Fixture {
+    let fixture = build(seed, 2);
+    let mut rng = Rng::new(seed ^ 0xC11B);
+    let buffers = [ramp(60_000), constant(60_000, 0.2), constant(60_000, -0.3)];
+    fixture.harness.tracks.with_published(|graph| {
+        for track in graph.tracks.iter() {
+            if !rng.chance(1, 2) {
+                continue;
+            }
+            let pick = |rng: &mut Rng| buffers[rng.below(3) as usize].clone();
+            let mut clips = Vec::new();
+            for k in 0..2 + rng.below(3) {
+                let buffer = pick(&mut rng);
+                let start = 0.001 * rng.below(60) as f64;
+                let len = 0.01 + 0.001 * rng.below(60) as f64;
+                clips.push((input(k + 1, start, len, &buffer), buffer));
+            }
+            track.set_clip_schedule(schedule(true, &clips));
+        }
+    });
+    fixture
+}
+
+#[test]
+fn the_parallel_graph_equals_the_serial_mix_with_sample_clips() {
+    let pool = Arc::new(crate::thread_pool::ThreadPool::with_workers(3));
+    let mut heard = false;
+    for seed in 0..60 {
+        let (mut off, mut on) = (Fnv::new(), Fnv::new());
+        let serial = with_clips(seed);
+        serial.run(256, 8, &mut off);
+        let parallel = with_clips(seed);
+        parallel
+            .harness
+            .enable_graph_for_test(pool.clone(), 3, Some(3));
+        parallel.run(256, 8, &mut on);
+        assert_eq!(on.0, off.0, "seed {seed}");
+        let plain = {
+            let mut d = Fnv::new();
+            build(seed, 2).run(256, 8, &mut d);
+            d.0
+        };
+        heard |= plain != off.0;
+    }
+    assert!(heard, "the clips changed the mix");
+}
+
+#[test]
+fn installing_and_retiring_a_schedule_allocates_nothing_on_the_audio_thread() {
+    let buffer = constant(300_000, 0.5);
+    let first = schedule(true, &[(input(1, 0.0, 4.0, &buffer), buffer.clone())]);
+    let second = schedule(
+        true,
+        &[
+            (input(1, 0.0, 4.0, &buffer), buffer.clone()),
+            (input(2, 1.0, 2.0, &buffer), buffer.clone()),
+        ],
+    );
+    let track = track_with(first.clone());
+    let harness = playing_at(&track, 0);
+    let mut scratch = BlockScratch::new(BLOCK);
+    for _ in 0..3 {
+        harness.render_into(&mut scratch);
+    }
+    let mut next = second;
+    let mut spare = first;
+    for _ in 0..4 {
+        // The GUI side publishes (and allocates); only the blocks are counted.
+        track.set_clip_schedule(next.clone());
+        std::mem::swap(&mut next, &mut spare);
+        let before = (
+            alloc_counter::thread_alloc_count(),
+            alloc_counter::thread_free_count(),
+        );
+        harness.render_into(&mut scratch); // installs the schedule and retires the old
+        harness.render_into(&mut scratch);
+        let after = (
+            alloc_counter::thread_alloc_count(),
+            alloc_counter::thread_free_count(),
+        );
+        assert_eq!(before, after, "a block allocated or freed");
+        harness.collect_retired();
+    }
+}
+
+/// Offline CPU benchmark, run by hand:
+/// `cargo test --release bench_mix_callback_clips -- --ignored --nocapture --test-threads=1`.
+/// One track playing a 12-beat clip through the hidden Sampler (the path this player
+/// replaced), through the clip player, and through the clip player with a crossfade-heavy
+/// stack (a clip every half beat, four deep, every edge a crossfade). Batches alternate
+/// within the process; µs per 256-frame block, the median of seven.
+#[test]
+#[ignore = "benchmark: run by hand with --release -- --ignored --nocapture --test-threads=1"]
+fn bench_mix_callback_clips() {
+    use super::sample_clip_tests::{place, sampler_track, SAMPLE_FRAMES};
+    let source = Arc::new(AudioBuffer {
+        samples: crate::audio::test_signal::stereo(SAMPLE_FRAMES),
+        frames: SAMPLE_FRAMES,
+    });
+    let sampler = sampler_track();
+    place(&sampler, 0.0, 12.0, 0.0);
+    let single = track_with(schedule(
+        true,
+        &[(input(1, 0.0, 12.0, &source), source.clone())],
+    ));
+    let stack: Vec<_> = (0..24)
+        .map(|k| (input(k + 1, 0.5 * k as f64, 2.0, &source), source.clone()))
+        .collect();
+    let heavy = track_with(schedule(true, &stack));
+    let variants = [
+        ("hidden Sampler", sampler),
+        ("clip player, one clip", single),
+        ("clip player, crossfade-heavy stack", heavy),
+    ];
+    let harnesses: Vec<_> = variants
+        .iter()
+        .map(|(_, track)| {
+            let harness = MixHarness::new(vec![track.clone()]);
+            harness.song_end_beats.set(12.0);
+            harness.playing.store(true, Ordering::Relaxed);
+            harness
+        })
+        .collect();
+    let mut scratch = BlockScratch::new(256);
+    for harness in &harnesses {
+        for _ in 0..200 {
+            harness.render_into(&mut scratch);
+        }
+    }
+    const BATCH: usize = 1000;
+    let mut times: Vec<Vec<f64>> = vec![Vec::new(); variants.len()];
+    for _ in 0..7 {
+        for (i, harness) in harnesses.iter().enumerate() {
+            let start = std::time::Instant::now();
+            for _ in 0..BATCH {
+                harness.render_into(&mut scratch);
+            }
+            times[i].push(start.elapsed().as_secs_f64() * 1e6 / BATCH as f64);
+        }
+    }
+    for ((name, _), mut t) in variants.iter().zip(times) {
+        t.sort_by(|a, b| a.total_cmp(b));
+        println!(
+            "[bench] {name}: {:.2} µs per 256-frame block (median of 7 x {BATCH})",
+            t[3]
+        );
+    }
+}

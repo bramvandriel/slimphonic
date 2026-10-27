@@ -98,6 +98,12 @@ impl RenderMode {
         self.enter(1.0e9);
     }
 
+    /// Tests: the render stops at `beats`.
+    #[cfg(test)]
+    pub(super) fn set_stop_beats_for_test(&self, beats: f64) {
+        self.stop_beats.store(beats.to_bits(), Ordering::Relaxed);
+    }
+
     /// Tests: a through-master stem pass for `track_id`.
     #[cfg(test)]
     pub(super) fn set_through_master_for_test(&self, track_id: u64) {

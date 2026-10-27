@@ -327,6 +327,7 @@ impl SlimphonicApp {
         self.recent_touches = Default::default();
         self.plugin_file_copies.clear();
         self.clear_frozen_state();
+        self.clip_audio.clear();
     }
 
     /// Empties the Master effect chain: editors closed, the slots dropped
@@ -1049,7 +1050,7 @@ impl SlimphonicApp {
         let mut message = warnings
             .into_status_message("Project loaded with issues")
             .unwrap_or_else(|| "Project ready.".to_string());
-        if let Some(warning) = self.frozen_memory_line() {
+        if let Some(warning) = self.decoded_memory_line() {
             message.push(' ');
             message.push_str(&warning);
         }

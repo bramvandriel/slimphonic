@@ -9,6 +9,7 @@ mod fonts;
 // modules here.
 mod app_automation;
 mod app_bake;
+mod app_clip_audio;
 mod app_clip_play;
 mod app_clip_preview;
 mod app_clips;
@@ -42,6 +43,7 @@ mod clip_time;
 mod clock_drift;
 mod computer_keyboard;
 mod controls;
+mod decoded_audio;
 mod edit_history;
 mod editor_window;
 mod effects;
@@ -1456,6 +1458,7 @@ struct SlimphonicApp {
     export_dialog: Option<ui::export_ui::ExportDialog>,
     /// A running freeze, the decoded frozen buffers and what was published.
     freeze: app_freeze::FreezeState,
+    clip_audio: app_clip_audio::ClipAudio,
     bake: app_bake::BakeState,
     /// The "unsaved changes, quit anyway?" dialog is showing.
     quit_dialog_open: bool,
@@ -1748,6 +1751,7 @@ impl SlimphonicApp {
             folder_picker: None,
             export_dialog: None,
             freeze: app_freeze::FreezeState::new(),
+            clip_audio: Default::default(),
             bake: app_bake::BakeState::default(),
             quit_dialog_open: false,
             new_project_dialog_open: false,
@@ -2057,6 +2061,7 @@ impl eframe::App for SlimphonicApp {
         self.poll_preview_decodes();
         self.waveform_overview_worker.set_context(ctx);
         self.poll_waveform_overviews();
+        self.clip_audio.set_context(ctx);
         self.midi.poll_hotplug(
             self.ui_time,
             self.midi_take_running() || self.take_running(),
@@ -2320,6 +2325,7 @@ impl eframe::App for SlimphonicApp {
             track.track.set_muted(track.effective_muted());
         }
         self.publish_sample_notes();
+        self.publish_clip_schedules();
 
         // A deferred removal needs the next frame promptly.
         if !self.pending_track_removal.is_empty() || !self.retired_tracks.is_empty() {

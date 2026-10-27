@@ -1,5 +1,5 @@
 //! A placed sample clip played by the whole app on the fake backend: the
-//! drop, the hidden Sampler's load and the engine together.
+//! drop, the decode worker and the clip player together.
 
 use super::*;
 use crate::audio::test_signal;
@@ -63,32 +63,35 @@ fn play_from_inside_a_sample_clip_sounds_from_there() {
     let (mut app, driver, _file) = app_with_clip("mid_clip_play", 4.0);
     // 36 beats into the 120-beat clip.
     app.seek_transport(40.0);
-    app.publish_sample_notes();
+    app.settle_clip_audio();
     app.toggle_playback();
     let left = pump(&driver, 2 * SETTLE);
     assert_plays(&left, SETTLE, 36 * FRAMES_PER_BEAT + SETTLE);
 }
 
-/// The clip sounding on another sample when its own loads (here the
-/// Sampler's editor was open, which holds auto-loading off): the load
-/// used to drop that voice, leaving the clip silent until its start came
-/// round again.
+/// The clip is silent while its sample decodes on the worker and then sounds from where
+/// the playhead has got to, not from the clip's start.
 #[test]
-fn a_sample_loaded_under_a_sounding_clip_plays_from_the_playhead() {
-    let (mut app, driver, _file) = app_with_clip("load_while_sounding", 4.0);
-    let idx = app.tracks.len() - 1;
-    app.tracks[idx].show_editor = true;
+fn a_sample_that_lands_under_a_playing_clip_sounds_from_the_playhead() {
+    let (mut app, driver, _file) = app_with_clip("decode_while_playing", 4.0);
     app.seek_transport(40.0);
-    app.publish_sample_notes();
     app.toggle_playback();
-    let before_load = 2_048;
-    let left = pump(&driver, before_load);
+    let mut left = Vec::new();
+    for _ in 0..4_000 {
+        app.publish_clip_schedules();
+        left.extend(pump(&driver, 512));
+        if left.iter().any(|s| s.abs() > 0.01) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
     assert!(
         left.iter().any(|s| s.abs() > 0.01),
-        "the clip sounds on the old sample"
+        "the clip never sounded"
     );
-    app.tracks[idx].show_editor = false;
-    app.publish_sample_notes();
-    let left = pump(&driver, 2 * SETTLE);
-    assert_plays(&left, SETTLE, 36 * FRAMES_PER_BEAT + before_load + SETTLE);
+    // Wait out the 3 ms ramp, then the output frame says where the source must be.
+    let at = left.len();
+    app.publish_clip_schedules();
+    let more = pump(&driver, 2 * SETTLE);
+    assert_plays(&more, SETTLE, 36 * FRAMES_PER_BEAT + at + SETTLE);
 }
