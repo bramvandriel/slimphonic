@@ -196,6 +196,14 @@ impl ProjectFiles {
     }
 }
 
+/// A problem a save met outside the plugin states (a frozen file gone), reported with the
+/// save's other warnings; dropped when no save is running.
+pub(crate) fn warn(message: String) {
+    if let Some(files) = active() {
+        files.warnings.borrow_mut().push(message);
+    }
+}
+
 fn active() -> Option<Rc<ProjectFiles>> {
     ACTIVE.with(|active| active.borrow().clone())
 }

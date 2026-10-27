@@ -874,6 +874,7 @@ fn draw_name_button(ui: &mut egui::Ui, i: usize, track: &mut Track, row: &mut Ro
         let target_count = targets.len();
         let grouping = group_menu_for(track, row);
         let group_targets = targets.clone();
+        let freeze_targets = targets.clone();
         draw_track_context_menu(
             &name_response,
             || selection_line(target_count).into_iter().collect(),
@@ -887,7 +888,7 @@ fn draw_name_button(ui: &mut egui::Ui, i: usize, track: &mut Track, row: &mut Ro
             grouping,
             |action| row.actions.group_action = Some((action, group_targets)),
             freeze_menu_for(track),
-            |action| row.actions.freeze_action = Some((track.id, action)),
+            |action| row.actions.freeze_action = Some((freeze_targets, action)),
             // Arm-mode/Record now moved to the left-click
             // input dialog's own "Arm for recording"
             // column -- no extra options here anymore.
@@ -968,6 +969,7 @@ fn draw_name_button(ui: &mut egui::Ui, i: usize, track: &mut Track, row: &mut Ro
         let target_count = targets.len();
         let grouping = group_menu_for(track, row);
         let group_targets = targets.clone();
+        let freeze_targets = targets.clone();
         draw_track_context_menu(
             &name_response,
             || {
@@ -986,7 +988,7 @@ fn draw_name_button(ui: &mut egui::Ui, i: usize, track: &mut Track, row: &mut Ro
             grouping,
             |action| row.actions.group_action = Some((action, group_targets)),
             freeze_menu_for(track),
-            |action| row.actions.freeze_action = Some((track.id, action)),
+            |action| row.actions.freeze_action = Some((freeze_targets, action)),
             |ui| {
                 if matches!(
                     track.kind,

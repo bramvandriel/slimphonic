@@ -965,16 +965,20 @@ impl SlimphonicApp {
         }
 
         self.pin_generated_instance_trims();
+        self.point_frozen_dir_at(&dir);
         self.refresh_frozen_audio();
         self.recompute_daw_mutes();
         let _ = crate::settings::remember_recent_project(&dir);
         self.project_dir = Some(dir);
         self.mark_saved();
-        self.status_message = Some(
-            warnings
-                .into_status_message("Project loaded with issues")
-                .unwrap_or_else(|| "Project ready.".to_string()),
-        );
+        let mut message = warnings
+            .into_status_message("Project loaded with issues")
+            .unwrap_or_else(|| "Project ready.".to_string());
+        if let Some(warning) = self.frozen_memory_line() {
+            message.push(' ');
+            message.push_str(&warning);
+        }
+        self.status_message = Some(message);
         Ok(())
     }
 
@@ -1100,6 +1104,7 @@ impl SlimphonicApp {
                     project::copy_into_samples(&dir, &clip.path).map_err(|e| e.to_string())?;
             }
         }
+        self.save_frozen_files(&dir);
 
         let midi_dir = dir.join("midi");
         std::fs::create_dir_all(&midi_dir).map_err(|e| e.to_string())?;

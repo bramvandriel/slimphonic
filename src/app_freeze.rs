@@ -5,10 +5,13 @@
 //! its edit generation, the decoded-buffer cache undo reads from, the
 //! republish after a tempo or rate change, and the project file's block.
 //!
-//! The file is `<project dir>/frozen/<track id>-<render>.wav`. An unsaved
-//! project keeps it in a scratch folder; Save does not move it in yet, so a
-//! project saved and reopened in that state loads the track unfrozen, with a
-//! warning that names it (the file lifecycle is a later unit).
+//! The file is `<frozen dir>/<track id>-<render>.wav`, and `FreezeState::dir`
+//! says where that is: a per-process scratch folder for an unsaved project,
+//! `<project dir>/frozen` once one is opened or saved. A save brings every
+//! file a track or an undo step names into the project (moved out of the
+//! scratch folder, copied out of another project's), sweeps the ones nothing
+//! names, and points `dir` at the project. Freeze and Unfreeze act on the
+//! menu's whole selection as one render and one undo step.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -107,8 +110,8 @@ const TAIL_ALLOWANCE_SECS: f64 = 30.0;
 
 /// A freeze render in progress, behind the modal dialog.
 pub(crate) struct FreezeRun {
-    track_id: u64,
-    track_name: String,
+    /// The tracks in the order their stems were asked for.
+    tracks: Vec<(u64, String)>,
     tap: TapPoint,
     progress: Arc<RenderProgress>,
     /// `dirty_fingerprint` when the render began: an edit made meanwhile
@@ -120,6 +123,15 @@ pub(crate) struct FreezeRun {
     /// Whether the plugins were switched to their offline mode.
     offline_plugins: bool,
     cancelling: bool,
+}
+
+impl FreezeRun {
+    fn names(&self) -> String {
+        match self.tracks.as_slice() {
+            [(_, name)] => name.clone(),
+            many => format!("{} tracks", many.len()),
+        }
+    }
 }
 
 /// What was last published for a track, so a changed input is noticed.
@@ -144,6 +156,9 @@ pub(crate) struct FreezeState {
     published: HashMap<u64, Published>,
     /// Where an unsaved project's frozen files go.
     scratch: PathBuf,
+    /// Where the open project's frozen files are now: `scratch`, or
+    /// `<project dir>/frozen`.
+    dir: PathBuf,
 }
 
 static NEXT_SCRATCH: AtomicU64 = AtomicU64::new(0);
@@ -151,14 +166,16 @@ static NEXT_SCRATCH: AtomicU64 = AtomicU64::new(0);
 impl FreezeState {
     pub(crate) fn new() -> Self {
         let n = NEXT_SCRATCH.fetch_add(1, Ordering::Relaxed);
+        let scratch =
+            std::env::temp_dir().join(format!("slimphonic-frozen-{}-{n}", std::process::id()));
         Self {
             run: None,
             notice: None,
             cache: HashMap::new(),
             decodes: 0,
             published: HashMap::new(),
-            scratch: std::env::temp_dir()
-                .join(format!("slimphonic-frozen-{}-{n}", std::process::id())),
+            dir: scratch.clone(),
+            scratch,
         }
     }
 
@@ -175,6 +192,42 @@ impl Drop for FreezeState {
 
 fn file_name(track_id: u64, render: u32) -> String {
     format!("{track_id}-{render}.wav")
+}
+
+/// `<u64>-<u32>.wav` exactly as `file_name` writes it.
+fn parse_file_name(name: &str) -> Option<(u64, u32)> {
+    let (id, render) = name.strip_suffix(".wav")?.split_once('-')?;
+    let key = (id.parse().ok()?, render.parse().ok()?);
+    (file_name(key.0, key.1) == name).then_some(key)
+}
+
+/// Whether two paths are one file (a re-save onto its own folder).
+fn same_file(a: &Path, b: &Path) -> bool {
+    a == b
+        || matches!((std::fs::canonicalize(a), std::fs::canonicalize(b)), (Ok(a), Ok(b)) if a == b)
+}
+
+/// `rename`, falling back to copy then delete across file systems.
+fn move_file(from: &Path, to: &Path) -> std::io::Result<()> {
+    if std::fs::rename(from, to).is_ok() {
+        return Ok(());
+    }
+    std::fs::copy(from, to)?;
+    std::fs::remove_file(from)
+}
+
+/// Cached frozen audio past this many bytes earns a Status bar warning.
+const FROZEN_MEMORY_WARNING_BYTES: u64 = 1 << 30;
+
+/// The warning for `bytes` of decoded frozen audio held in memory, if it is
+/// past one GiB.
+pub(crate) fn frozen_memory_warning(bytes: u64) -> Option<String> {
+    (bytes > FROZEN_MEMORY_WARNING_BYTES).then(|| {
+        format!(
+            "Frozen audio uses {:.1} GB of memory; unfreeze tracks you no longer need.",
+            bytes as f64 / (1u64 << 30) as f64
+        )
+    })
 }
 
 fn tap_to_str(tap: TapPoint) -> &'static str {
@@ -270,10 +323,12 @@ fn read_render_header(path: &Path) -> Result<(u16, u32, u64), String> {
 impl SlimphonicApp {
     /// Where this project's frozen files live.
     fn frozen_dir(&self) -> PathBuf {
-        match &self.project_dir {
-            Some(dir) => dir.join("frozen"),
-            None => self.freeze.scratch.clone(),
-        }
+        self.freeze.dir.clone()
+    }
+
+    /// Frozen files now live in `project_dir`'s `frozen` folder (an open).
+    pub(crate) fn point_frozen_dir_at(&mut self, project_dir: &Path) {
+        self.freeze.dir = project_dir.join("frozen");
     }
 
     fn frozen_path(&self, track_id: u64, render: u32) -> PathBuf {
@@ -304,19 +359,20 @@ impl SlimphonicApp {
         on_disk.chain(cached).max().map_or(1, |n| n + 1)
     }
 
-    /// A track menu entry, applied after the row loop.
-    pub(crate) fn apply_freeze_action(&mut self, track_id: u64, action: FreezeAction) {
+    /// A track menu entry on the menu's targets, applied after the row loop.
+    pub(crate) fn apply_freeze_action(&mut self, track_ids: &[u64], action: FreezeAction) {
         match action {
-            FreezeAction::Freeze => self.begin_freeze(track_id, TapPoint::Dry),
-            FreezeAction::FreezeWithEffects => self.begin_freeze(track_id, TapPoint::Wet),
-            FreezeAction::Unfreeze => self.unfreeze_track(track_id),
+            FreezeAction::Freeze => self.begin_freeze(track_ids, TapPoint::Dry),
+            FreezeAction::FreezeWithEffects => self.begin_freeze(track_ids, TapPoint::Wet),
+            FreezeAction::Unfreeze => self.unfreeze_tracks(track_ids),
         }
     }
 
-    /// Stops playback and starts rendering the track's dry or wet signal
-    /// over the whole song, behind the modal dialog. A render that cannot
-    /// start says why in the Status bar.
-    pub(crate) fn begin_freeze(&mut self, track_id: u64, tap: TapPoint) {
+    /// Stops playback and starts rendering the dry or wet signal of every
+    /// freezable, not yet frozen track in `track_ids` over the whole song,
+    /// in one pass behind the modal dialog. A render that cannot start says
+    /// why in the Status bar.
+    pub(crate) fn begin_freeze(&mut self, track_ids: &[u64], tap: TapPoint) {
         if self.freeze.run.is_some() {
             return;
         }
@@ -324,13 +380,15 @@ impl SlimphonicApp {
             self.status_message = Some(reason.replace("exporting", "freezing"));
             return;
         }
-        let Some(track) = self.tracks.iter().find(|t| t.id == track_id) else {
-            return;
-        };
-        if !can_freeze(track.kind) || track.is_frozen() {
+        let tracks: Vec<(u64, String)> = self
+            .tracks
+            .iter()
+            .filter(|t| track_ids.contains(&t.id) && can_freeze(t.kind) && !t.is_frozen())
+            .map(|t| (t.id, t.name.clone()))
+            .collect();
+        if tracks.is_empty() {
             return;
         }
-        let track_name = track.name.clone();
         let end_beats = self.song_length_beats() as f64;
         if end_beats <= 0.0 {
             self.status_message = Some("Nothing to freeze: the song is empty.".to_string());
@@ -344,6 +402,7 @@ impl SlimphonicApp {
         self.close_editor();
         let prep = self.prepare_render();
         let dir = self.frozen_dir();
+        let taps = tracks.iter().map(|(id, _)| (*id, tap)).collect();
         let started = std::fs::create_dir_all(&dir)
             .map_err(|e| format!("Could not create {}: {e}", dir.display()))
             .and_then(|()| {
@@ -351,7 +410,7 @@ impl SlimphonicApp {
                     .as_mut()
                     .expect("checked above")
                     .begin_track_render(
-                        vec![(track_id, tap)],
+                        taps,
                         end_beats,
                         audio::render_temp_dir(&dir),
                         prep.paced_by,
@@ -360,8 +419,7 @@ impl SlimphonicApp {
         match started {
             Ok(progress) => {
                 self.freeze.run = Some(FreezeRun {
-                    track_id,
-                    track_name,
+                    tracks,
                     tap,
                     progress,
                     // After the plugins went offline: that switch is not an edit.
@@ -407,15 +465,10 @@ impl SlimphonicApp {
                 let message = if edited {
                     format!(
                         "Freeze of {} discarded: the project changed while it rendered.",
-                        run.track_name
+                        run.names()
                     )
                 } else {
-                    match rendered.stems.first() {
-                        Some(stem) => self
-                            .finish_freeze(&run, &stem.path)
-                            .unwrap_or_else(|e| format!("Freeze failed: {e}")),
-                        None => "Freeze failed: the render made no file.".to_string(),
-                    }
+                    self.finish_freeze(&run, &rendered.stems)
                 };
                 rendered.remove_files();
                 if lost > 0 && !edited {
@@ -428,16 +481,87 @@ impl SlimphonicApp {
         self.status_message = Some(message);
     }
 
-    /// Crops the finished stem into the frozen file and freezes the track
-    /// on it, one undo step. The Status-bar line on success.
-    fn finish_freeze(&mut self, run: &FreezeRun, stem: &Path) -> Result<String, String> {
+    /// Crops each finished stem into its frozen file and freezes the tracks
+    /// on them, all in one undo step. The Status-bar line. A stem belongs to
+    /// the track at `number - 1` of the run (`begin_track_render` numbers
+    /// the stems in the order it was given).
+    fn finish_freeze(&mut self, run: &FreezeRun, stems: &[audio::RenderedStem]) -> String {
+        let mut ready: Vec<(u64, String, Frozen)> = Vec::new();
+        let mut silent: Vec<String> = Vec::new();
+        let mut failed: Vec<String> = Vec::new();
+        for (index, (id, name)) in run.tracks.iter().enumerate() {
+            let Some(stem) = stems.iter().find(|s| s.number == index + 1) else {
+                failed.push(format!("Freeze of {name} failed: the render made no file."));
+                continue;
+            };
+            match self.crop_and_cache(run, *id, &stem.path) {
+                Ok(Some(frozen)) => ready.push((*id, name.clone(), frozen)),
+                Ok(None) => silent.push(name.clone()),
+                Err(e) => failed.push(format!("Freeze of {name} failed: {e}")),
+            }
+        }
+        if !ready.is_empty() {
+            self.push_app_undo();
+            for (id, _, frozen) in &ready {
+                if let Some(track) = self.tracks.iter_mut().find(|t| t.id == *id) {
+                    track.frozen = Some(frozen.clone());
+                }
+            }
+            self.refresh_frozen_audio();
+            self.prune_frozen_cache(None);
+        }
+        let froze = match ready.as_slice() {
+            [] => None,
+            [(_, name, _)] => Some(format!("Froze {name}")),
+            many => Some(format!("Froze {} tracks", many.len())),
+        };
+        let silent_line = match (silent.as_slice(), &froze) {
+            ([], _) => None,
+            (names, None) => Some(format!(
+                "Nothing to freeze: {} {} silent",
+                names.join(", "),
+                if names.len() == 1 { "is" } else { "are" }
+            )),
+            (names, Some(_)) => Some(format!(
+                "{} {} silent",
+                names.join(", "),
+                if names.len() == 1 { "is" } else { "are" }
+            )),
+        };
+        let mut message = match (froze, silent_line) {
+            (Some(f), Some(s)) => format!("{f}; {s}."),
+            (Some(f), None) => format!("{f}."),
+            (None, Some(s)) => format!("{s}."),
+            (None, None) => String::new(),
+        };
+        for line in failed {
+            if !message.is_empty() {
+                message.push(' ');
+            }
+            message.push_str(&line);
+        }
+        if let Some(warning) = self.frozen_memory_line() {
+            message.push(' ');
+            message.push_str(&warning);
+        }
+        message
+    }
+
+    /// One stem cropped into the next frozen file of track `id`, decoded
+    /// into the cache. `None` when the track was silent.
+    fn crop_and_cache(
+        &mut self,
+        run: &FreezeRun,
+        id: u64,
+        stem: &Path,
+    ) -> Result<Option<Frozen>, String> {
         let dir = self.frozen_dir();
-        let render = self.next_render_number(&dir, run.track_id);
-        let dest = dir.join(file_name(run.track_id, render));
+        let render = self.next_render_number(&dir, id);
+        let dest = dir.join(file_name(id, render));
         let Some(out) =
             audio::crop_track_render(stem, &dest, run.tempo, run.meter_denominator, 0.0)?
         else {
-            return Ok(format!("Nothing to freeze: {} is silent.", run.track_name));
+            return Ok(None);
         };
         let Some(rate) = self.audio.as_ref().map(|a| a.sample_rate) else {
             let _ = std::fs::remove_file(&dest);
@@ -450,47 +574,46 @@ impl SlimphonicApp {
                 return Err(format!("the file could not be read back: {e}"));
             }
         };
-        if !self.tracks.iter().any(|t| t.id == run.track_id) {
+        if !self.tracks.iter().any(|t| t.id == id) {
             let _ = std::fs::remove_file(&dest);
             return Err("the track is gone".to_string());
         }
         self.freeze.decodes += 1;
-        self.freeze
-            .cache
-            .insert((run.track_id, render), (rate, buffer));
-        self.push_app_undo();
-        if let Some(track) = self.tracks.iter_mut().find(|t| t.id == run.track_id) {
-            track.frozen = Some(Frozen {
-                render,
-                tap: run.tap,
-                start_beat: out.start_beat,
-                frames: out.frames,
-                sample_rate: out.sample_rate,
-                tempo: out.tempo,
-                meter_denominator: out.meter_denominator,
-                song_end_beats: run.end_beats,
-            });
-        }
-        self.refresh_frozen_audio();
-        self.prune_frozen_cache(None);
-        Ok(format!("Froze {}.", run.track_name))
+        self.freeze.cache.insert((id, render), (rate, buffer));
+        Ok(Some(Frozen {
+            render,
+            tap: run.tap,
+            start_beat: out.start_beat,
+            frames: out.frames,
+            sample_rate: out.sample_rate,
+            tempo: out.tempo,
+            meter_denominator: out.meter_denominator,
+            song_end_beats: run.end_beats,
+        }))
     }
 
-    /// Back to the plugins, one undo step. The file stays for undo.
-    pub(crate) fn unfreeze_track(&mut self, track_id: u64) {
-        if self
+    /// Back to the plugins for every frozen track in `track_ids`, one undo
+    /// step. The files stay for undo.
+    pub(crate) fn unfreeze_tracks(&mut self, track_ids: &[u64]) {
+        let names: Vec<String> = self
             .tracks
             .iter()
-            .find(|t| t.id == track_id)
-            .is_none_or(|t| !t.is_frozen())
-        {
+            .filter(|t| track_ids.contains(&t.id) && t.is_frozen())
+            .map(|t| t.name.clone())
+            .collect();
+        if names.is_empty() {
             return;
         }
         self.push_app_undo();
-        if let Some(track) = self.tracks.iter_mut().find(|t| t.id == track_id) {
-            track.frozen = None;
-            self.status_message = Some(format!("Unfroze {}.", track.name));
+        for track in &mut self.tracks {
+            if track_ids.contains(&track.id) {
+                track.frozen = None;
+            }
         }
+        self.status_message = Some(match names.as_slice() {
+            [name] => format!("Unfroze {name}."),
+            many => format!("Unfroze {} tracks.", many.len()),
+        });
         self.refresh_frozen_audio();
     }
 
@@ -577,9 +700,9 @@ impl SlimphonicApp {
         self.freeze.published.retain(|id, _| ids.contains(id));
     }
 
-    /// Drops the cached buffers no track and no undo or redo step (nor
-    /// `extra`, a checkpoint about to join them) names.
-    pub(crate) fn prune_frozen_cache(&mut self, extra: Option<&crate::app_undo::AppSnapshot>) {
+    /// Every `(track id, render)` a track, an undo or redo step, or `extra`
+    /// (a checkpoint about to join them) names.
+    fn named_renders(&self, extra: Option<&crate::app_undo::AppSnapshot>) -> HashSet<(u64, u32)> {
         let mut named: HashSet<(u64, u32)> = self
             .tracks
             .iter()
@@ -593,13 +716,101 @@ impl SlimphonicApp {
         {
             named.extend(snapshot.frozen_renders());
         }
+        named
+    }
+
+    /// Drops the cached buffers no track and no undo or redo step (nor
+    /// `extra`) names.
+    pub(crate) fn prune_frozen_cache(&mut self, extra: Option<&crate::app_undo::AppSnapshot>) {
+        let named = self.named_renders(extra);
         self.freeze.cache.retain(|key, _| named.contains(key));
     }
 
-    /// A project load: forgets the old project's freezes.
+    /// A project load or File > New: forgets the old project's freezes and
+    /// the unsaved project's files.
     pub(crate) fn clear_frozen_state(&mut self) {
         self.freeze.cache.clear();
         self.freeze.published.clear();
+        self.freeze.dir = self.freeze.scratch.clone();
+        let _ = std::fs::remove_dir_all(&self.freeze.scratch);
+    }
+
+    /// A save into `save_dir`, before `project.json`: brings every file a
+    /// track or an undo step names into `<save_dir>/frozen` (moved out of the
+    /// scratch folder, copied out of another project's), deletes the render
+    /// files there nothing names, and points the freezes at the project. A
+    /// file that is gone is a save warning, never a failure.
+    pub(crate) fn save_frozen_files(&mut self, save_dir: &Path) {
+        let target = save_dir.join("frozen");
+        let named = self.named_renders(None);
+        if !named.is_empty() {
+            if let Err(e) = std::fs::create_dir_all(&target) {
+                crate::plugin_files::warn(format!(
+                    "Could not create {}: {e}; frozen audio was not saved",
+                    target.display()
+                ));
+            }
+        }
+        let from_scratch = self.freeze.dir == self.freeze.scratch;
+        let mut sorted: Vec<(u64, u32)> = named.iter().copied().collect();
+        sorted.sort_unstable();
+        for (id, render) in sorted {
+            let name = file_name(id, render);
+            let source = self.freeze.dir.join(&name);
+            let dest = target.join(&name);
+            if same_file(&source, &dest) {
+                continue;
+            }
+            if !source.is_file() {
+                if !dest.is_file() {
+                    let track = self
+                        .tracks
+                        .iter()
+                        .find(|t| t.id == id)
+                        .map_or_else(|| format!("track {id}"), |t| format!("\"{}\"", t.name));
+                    crate::plugin_files::warn(format!(
+                        "{track}: frozen audio {name} not found, so it will load unfrozen"
+                    ));
+                }
+                continue;
+            }
+            let moved = if from_scratch {
+                move_file(&source, &dest)
+            } else {
+                std::fs::copy(&source, &dest).map(|_| ())
+            };
+            if let Err(e) = moved {
+                crate::plugin_files::warn(format!(
+                    "frozen audio {name} could not be saved ({e}); it will load unfrozen"
+                ));
+            }
+        }
+        for entry in std::fs::read_dir(&target).into_iter().flatten().flatten() {
+            let file_name_os = entry.file_name();
+            let Some(name) = file_name_os.to_str() else {
+                continue;
+            };
+            let is_ours = parse_file_name(name).is_some_and(|key| !named.contains(&key));
+            if is_ours && entry.path().is_file() {
+                let _ = std::fs::remove_file(entry.path());
+            }
+        }
+        self.freeze.dir = target;
+        // Empty once its files moved out; a render's temp folder keeps it.
+        let _ = std::fs::remove_dir(&self.freeze.scratch);
+    }
+
+    /// The Status bar line when the cached frozen audio is past
+    /// `FROZEN_MEMORY_WARNING_BYTES`.
+    pub(crate) fn frozen_memory_line(&self) -> Option<String> {
+        let bytes: usize = self
+            .tracks
+            .iter()
+            .filter_map(|t| t.frozen.as_ref().map(|f| (t.id, f.render)))
+            .filter_map(|key| self.freeze.cache.get(&key))
+            .map(|(_, buffer)| buffer.samples.len() * std::mem::size_of::<f32>())
+            .sum();
+        frozen_memory_warning(bytes as u64)
     }
 
     /// Project load, inside `load_guarded`: validates a track's freeze
@@ -717,7 +928,7 @@ impl SlimphonicApp {
                     TapPoint::Wet => "with effects",
                     _ => "instrument only",
                 };
-                ui.label(format!("Freezing {} ({what})…", run.track_name));
+                ui.label(format!("Freezing {} ({what})…", run.names()));
                 let fraction = run.progress.fraction();
                 ui.add(
                     egui::ProgressBar::new(fraction)
@@ -818,7 +1029,7 @@ mod tests {
 
         /// Freezes the track and runs the render to its end.
         fn freeze(&mut self, tap: TapPoint) {
-            self.app.begin_freeze(self.id, tap);
+            self.app.begin_freeze(&[self.id], tap);
             assert!(
                 self.app.freeze.is_running(),
                 "{:?}",
@@ -1016,7 +1227,7 @@ mod tests {
         r.play(10);
         let played = r.played();
         assert!(played > 0);
-        r.app.unfreeze_track(r.id);
+        r.app.unfreeze_tracks(&[r.id]);
         assert!(!r.app.tracks[r.idx].is_frozen());
         let before = r.processed();
         r.play(10);
@@ -1030,7 +1241,7 @@ mod tests {
         r.freeze(TapPoint::Dry);
         assert_eq!(r.app.freeze.decodes, 1);
         assert_eq!(r.app.app_undo_stack.len(), 1, "one undo step");
-        r.app.unfreeze_track(r.id);
+        r.app.unfreeze_tracks(&[r.id]);
         assert_eq!(r.app.app_undo_stack.len(), 2, "one more");
         r.app.undo();
         assert!(r.app.tracks[r.idx].is_frozen(), "undo of Unfreeze");
@@ -1077,7 +1288,7 @@ mod tests {
     #[test]
     fn a_cancelled_freeze_leaves_the_track_unfrozen_and_no_file() {
         let mut r = rig();
-        r.app.begin_freeze(r.id, TapPoint::Dry);
+        r.app.begin_freeze(&[r.id], TapPoint::Dry);
         r.app.freeze.run.as_ref().unwrap().progress.cancel();
         finish(&mut r.app);
         assert!(!r.app.tracks[r.idx].is_frozen());
@@ -1095,7 +1306,7 @@ mod tests {
     fn a_failing_freeze_leaves_the_track_unfrozen_and_no_file() {
         let mut r = rig();
         audio::FAIL_AFTER_FRAMES.with(|f| f.set(Some(1000)));
-        r.app.begin_freeze(r.id, TapPoint::Dry);
+        r.app.begin_freeze(&[r.id], TapPoint::Dry);
         finish(&mut r.app);
         audio::FAIL_AFTER_FRAMES.with(|f| f.set(None));
         assert!(!r.app.tracks[r.idx].is_frozen());
@@ -1107,7 +1318,7 @@ mod tests {
     #[test]
     fn an_edit_during_the_render_discards_the_result() {
         let mut r = rig();
-        r.app.begin_freeze(r.id, TapPoint::Dry);
+        r.app.begin_freeze(&[r.id], TapPoint::Dry);
         r.app.tempo_bpm += 7.0;
         finish(&mut r.app);
         assert!(!r.app.tracks[r.idx].is_frozen());
@@ -1333,5 +1544,171 @@ mod tests {
         app.tracks[0].frozen = None;
         app.apply_claim_action(claim(true));
         assert_eq!(app.tracks[0].midi_claims.len(), 1);
+    }
+
+    /// Adds a second DC track with its own clip, returning its id.
+    fn add_second_track(r: &mut Rig) -> u64 {
+        let idx = r.app.add_empty_instrument_track();
+        let handle = r.app.tracks[idx].track.clone();
+        handle.set_instrument(Some(Box::new(Dc(0.5))));
+        handle.set_input_gain(100.0);
+        handle.set_output_gain(100.0);
+        handle.set_routes_to_master(true);
+        r.app.audio.as_ref().unwrap().commit_routes();
+        r.app.add_midi_clip_at(idx, 0.0);
+        r.app.app_undo_stack.clear();
+        r.app.tracks[idx].id
+    }
+
+    fn frozen_names(dir: &Path) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(dir.join("frozen"))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| e.file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        names
+    }
+
+    #[test]
+    fn saving_an_unsaved_project_moves_its_frozen_files_in() {
+        let dir = temp_dir("moves-in");
+        let mut r = rig();
+        r.freeze(TapPoint::Wet);
+        let scratch_file = r.app.frozen_path(r.id, 1);
+        assert!(scratch_file.starts_with(&r.app.freeze.scratch));
+        assert!(scratch_file.is_file());
+        r.app.save_project_as(dir.clone()).unwrap();
+        assert!(!scratch_file.exists(), "moved out of the scratch folder");
+        assert!(dir.join("frozen").join(file_name(r.id, 1)).is_file());
+        assert_eq!(r.app.frozen_dir(), dir.join("frozen"));
+        let (app, driver) = reopen(&dir);
+        assert!(app.tracks.iter().any(|t| t.is_frozen()));
+        assert_eq!(app.status_message.as_deref(), Some("Project ready."));
+        drop(driver);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn save_as_copies_the_frozen_files_and_leaves_the_old_project_whole() {
+        let (old, id) = saved_frozen("save-as-old");
+        let new = temp_dir("save-as-new");
+        let (mut app, driver) = reopen(&old);
+        assert!(app.tracks.iter().any(|t| t.is_frozen()));
+        app.save_project_as(new.clone()).unwrap();
+        drop(driver);
+        assert!(old.join("frozen").join(file_name(id, 1)).is_file());
+        assert!(new.join("frozen").join(file_name(id, 1)).is_file());
+        for dir in [&old, &new] {
+            let (app, driver) = reopen(dir);
+            assert!(app.tracks.iter().any(|t| t.is_frozen()), "{dir:?}");
+            assert_eq!(app.status_message.as_deref(), Some("Project ready."));
+            drop(driver);
+        }
+        let _ = std::fs::remove_dir_all(&old);
+        let _ = std::fs::remove_dir_all(&new);
+    }
+
+    #[test]
+    fn a_save_sweeps_files_nothing_names_but_keeps_undo_steps_and_strangers() {
+        let dir = temp_dir("sweep");
+        let mut r = rig();
+        r.freeze(TapPoint::Dry);
+        r.app.unfreeze_tracks(&[r.id]);
+        r.app.save_project_as(dir.clone()).unwrap();
+        let render = file_name(r.id, 1);
+        assert!(dir.join("frozen").join(&render).is_file(), "undo names it");
+        std::fs::write(dir.join("frozen").join("notes.txt"), b"keep").unwrap();
+        std::fs::create_dir(dir.join("frozen").join("99-1.wav.d")).unwrap();
+        r.app.app_undo_stack.clear();
+        r.app.app_redo_stack.clear();
+        r.app.save_project().unwrap();
+        assert!(
+            !dir.join("frozen").join(&render).exists(),
+            "nothing names it"
+        );
+        assert!(dir.join("frozen").join("notes.txt").is_file());
+        assert!(dir.join("frozen").join("99-1.wav.d").is_dir());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_missing_frozen_file_warns_at_save_instead_of_failing() {
+        let dir = temp_dir("missing-at-save");
+        let mut r = rig();
+        r.freeze(TapPoint::Dry);
+        std::fs::remove_file(r.app.frozen_path(r.id, 1)).unwrap();
+        let name = r.app.tracks[r.idx].name.clone();
+        let saved = r.app.save_project_as(dir.clone()).unwrap().unwrap();
+        assert!(
+            saved.contains(&name) && saved.contains("not found"),
+            "{saved}"
+        );
+        assert!(dir.join("project.json").is_file());
+        assert!(frozen_names(&dir).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn file_new_points_freezes_back_at_the_scratch_folder() {
+        let dir = temp_dir("file-new");
+        let mut r = rig();
+        r.app.save_project_as(dir.clone()).unwrap();
+        assert_eq!(r.app.frozen_dir(), dir.join("frozen"));
+        r.app.reset_to_blank_project();
+        assert_eq!(r.app.frozen_dir(), r.app.freeze.scratch);
+        let _ = std::fs::remove_dir_all(&dir);
+        // The unsaved project's files go with it.
+        let mut r = rig();
+        r.freeze(TapPoint::Dry);
+        let file = r.app.frozen_path(r.id, 1);
+        assert!(file.is_file());
+        r.app.reset_to_blank_project();
+        assert!(!file.exists());
+        assert_eq!(r.app.frozen_dir(), r.app.freeze.scratch);
+    }
+
+    #[test]
+    fn freeze_on_a_selection_renders_every_track_in_one_undo_step() {
+        let mut r = rig();
+        let other = add_second_track(&mut r);
+        r.app
+            .apply_freeze_action(&[r.id, other], FreezeAction::Freeze);
+        assert!(r.app.freeze.is_running(), "{:?}", r.app.status_message);
+        finish(&mut r.app);
+        assert!(r.app.tracks.iter().all(|t| t.is_frozen()));
+        assert_eq!(r.app.status_message.as_deref(), Some("Froze 2 tracks."));
+        assert_eq!(r.app.app_undo_stack.len(), 1, "one undo step");
+        let first = peak(&r.app.frozen_path(r.id, 1));
+        let second = peak(&r.app.frozen_path(other, 1));
+        assert!(second > first * 1.5, "each stem went to its own track");
+        r.app.undo();
+        assert!(r.app.tracks.iter().all(|t| !t.is_frozen()));
+        r.app.redo();
+        assert!(r.app.tracks.iter().all(|t| t.is_frozen()));
+    }
+
+    #[test]
+    fn unfreeze_on_a_selection_is_one_undo_step() {
+        let mut r = rig();
+        let other = add_second_track(&mut r);
+        r.app
+            .apply_freeze_action(&[r.id, other], FreezeAction::Freeze);
+        finish(&mut r.app);
+        r.app
+            .apply_freeze_action(&[r.id, other], FreezeAction::Unfreeze);
+        assert!(r.app.tracks.iter().all(|t| !t.is_frozen()));
+        assert_eq!(r.app.status_message.as_deref(), Some("Unfroze 2 tracks."));
+        assert_eq!(r.app.app_undo_stack.len(), 2);
+        r.app.undo();
+        assert!(r.app.tracks.iter().all(|t| t.is_frozen()));
+    }
+
+    #[test]
+    fn frozen_memory_warning_starts_above_one_gib() {
+        assert!(frozen_memory_warning(1 << 30).is_none());
+        assert!(frozen_memory_warning((1 << 30) + 1).is_some());
+        assert!(frozen_memory_warning(0).is_none());
     }
 }
