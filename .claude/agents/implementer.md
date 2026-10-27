@@ -16,9 +16,15 @@ turn it into one clean commit, cheaply.
   main checkout, never `git checkout`/`switch`, never merge, never push, never
   create or delete branches. Prefix every git and cargo command with `cd <worktree> &&`
   or `git -C <worktree>`.
-- Every cargo command carries the `CARGO_TARGET_DIR` the brief gives, so your build
-  never shares the user's `target/`. When you are completely done, run `cargo clean`
-  with that same target dir. Disk is tight on this machine.
+- Every cargo command carries the `CARGO_TARGET_DIR` (and `CARGO_INCREMENTAL`) the
+  brief gives, from the first command on. When the brief's target dir is your own,
+  run `cargo clean` with it when you are done; when the brief says it is shared,
+  never clean it. Disk is tight on this machine.
+- Never leave a build behind: no cargo, rustc or test process of yours may still be
+  running when you report (no backgrounded `cargo`, no `&`). Tests you write remove
+  every file and folder they create (a `Drop` on the rig, not a cleanup line a
+  failing assert skips); a test leaving megabytes in `/tmp` per run filled the
+  disk on 2026-10-27.
 
 ## What you read
 
@@ -59,7 +65,8 @@ turn it into one clean commit, cheaply.
 
 - One commit, files staged by name, message in the repo's style: a one-line title
   that says what changed and why, then the attribution lines the brief gives.
-- `cargo clean` with the brief's target dir.
+- `cargo clean` with the brief's target dir, unless the brief says it is shared.
+- Check that none of your builds or test runs is still running.
 - Report, in this order, nothing else: the commit hash; the ritual's summary lines
   (verbatim); the new test names; any deviation from the brief and why; anything that
   looked like a defect but was out of scope; and what you had to read that the brief
