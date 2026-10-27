@@ -1387,3 +1387,81 @@ fn a_failing_crop_writer_leaves_no_file() {
     let missing = dir.0.join("no-such-folder").join("out.wav");
     assert!(crop_track_render(&stem, &missing, 120.0, 4, 0.0).is_err());
 }
+
+// ---- Frozen tracks in an offline render (`frozen.rs`).
+
+/// A song of a track with an effect chain, a feeder routed into it and a
+/// plain track, all into master. A feeder joining a latent instrument is
+/// not aligned with it (the strip adds its latencies, it does not delay
+/// either path), so a dry file, which is song-aligned, can only match it
+/// where the instrument has no latency.
+fn frozen_song(
+    engine: &AudioEngine,
+    instrument_latency: usize,
+    with_feeder: bool,
+) -> Arc<TrackHandle> {
+    let track = late_impulse_track(engine, 1.0, instrument_latency);
+    track.set_midi_notes(vec![note(60, 1.0, 0.25), note(64, 2.5, 0.25)]);
+    track.set_input_gain(70.0);
+    track.set_input_pan(30.0);
+    add_delay(&track.effects, 64);
+    add_effect(&track.effects, Box::new(GainEffect(0.5)), 0);
+    if with_feeder {
+        let feeder = late_impulse_track(engine, 2.0, 30);
+        feeder.set_routes_to_master(false);
+        feeder.set_route_targets(vec![(track.clone(), 100.0)]);
+    }
+    add_track(engine, song(), 0.999, false);
+    engine.commit_routes();
+    track
+}
+
+/// The song's master over four beats.
+fn song_master(engine: &mut AudioEngine, dir: &TempDir) -> Vec<f32> {
+    let (master, audio, end) = render(engine, job(0.0, 4.0, TailMode::Cut, dir));
+    assert_eq!(end.lost_blocks(), 0);
+    audio.remove_files();
+    master
+}
+
+fn frozen_equals_unfrozen(name: &str, tap: TapPoint, instrument_latency: usize, with_feeder: bool) {
+    let (mut engine, _driver) = fake_engine();
+    let track = frozen_song(&engine, instrument_latency, with_feeder);
+    let dir = TempDir::new(name);
+    let unfrozen = song_master(&mut engine, &dir);
+    assert!(unfrozen.iter().any(|&s| s != 0.0));
+
+    let (files, audio) = render_taps(&mut engine, &[(&track, tap)], 4.0, &dir);
+    let buffer = Arc::new(AudioBuffer {
+        frames: files[0].len() / 2,
+        samples: files[0].clone(),
+    });
+    audio.remove_files();
+    track.set_frozen(Some(FrozenAudio::new(buffer, 0, tap)));
+    let frozen = song_master(&mut engine, &dir);
+    assert!(
+        track.frozen_blocks_played.load(Ordering::Relaxed) > 0,
+        "the buffer was played"
+    );
+    let first_diff = unfrozen.iter().zip(&frozen).position(|(a, b)| a != b);
+    assert!(
+        unfrozen == frozen,
+        "the frozen {tap:?} master differs at {first_diff:?} of {}",
+        unfrozen.len()
+    );
+}
+
+#[test]
+fn a_song_with_a_latent_track_frozen_wet_renders_the_same_master_bit_for_bit() {
+    frozen_equals_unfrozen("frozen-wet", TapPoint::Wet, 100, true);
+}
+
+#[test]
+fn a_song_with_a_latent_track_frozen_dry_renders_the_same_master_bit_for_bit() {
+    frozen_equals_unfrozen("frozen-dry-late", TapPoint::Dry, 100, false);
+}
+
+#[test]
+fn a_song_with_a_fed_track_frozen_dry_renders_the_same_master_bit_for_bit() {
+    frozen_equals_unfrozen("frozen-dry-fed", TapPoint::Dry, 0, true);
+}

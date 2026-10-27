@@ -3,6 +3,13 @@
 
 use super::*;
 
+/// `TrackHandle::frozen_mode`: the track plays its plugins.
+pub(super) const FROZEN_NONE: u8 = 0;
+/// The buffer replaces the instrument and the input stage.
+pub(super) const FROZEN_DRY: u8 = 1;
+/// The buffer replaces everything up to the sidechain tap.
+pub(super) const FROZEN_WET: u8 = 2;
+
 /// MIDI channel-mode controllers `apply_panic` sends.
 const ALL_SOUND_OFF: u8 = 120;
 const ALL_NOTES_OFF: u8 = 123;
@@ -164,6 +171,19 @@ pub struct TrackHandle {
     /// 20260919.AudioInput.md`), if connected. Published on
     /// connect/disconnect; `input_capture` reads the GUI's copy.
     pub(super) input: Published<Option<Arc<dyn crate::audio_input::InputCapture>>>,
+    /// The rendered buffer this track plays instead of its plugins
+    /// (`frozen.rs`); the GUI publishes through `set_frozen`.
+    pub(super) frozen: Published<Option<FrozenAudio>>,
+    /// `frozen`'s tap as the audio thread installed it (`FROZEN_NONE`,
+    /// `FROZEN_DRY`, `FROZEN_WET`), so latency planning and rendering
+    /// agree for a whole block without locking `frozen`.
+    frozen_mode: AtomicU8,
+    /// Blocks in which the frozen buffer was played; tests tell a wrongly
+    /// silent frozen track from one that is not frozen.
+    pub frozen_blocks_played: AtomicU64,
+    /// Audio thread: the instrument skipped blocks while frozen, so it is
+    /// reset before its next render.
+    pub(super) instrument_skipped: AtomicBool,
     /// The last clip-bound automation value sent to the instrument per MIDI
     /// controller (`controller_slot`), `CONTROLLER_UNSENT` when the next
     /// evaluation must send. Audio thread only, besides `set_instrument`
@@ -318,6 +338,10 @@ impl TrackHandle {
             last_input_gain_l_bits: AtomicU32::new(f32::NAN.to_bits()),
             last_input_gain_r_bits: AtomicU32::new(f32::NAN.to_bits()),
             input: Published::new(None),
+            frozen: Published::new(None),
+            frozen_mode: AtomicU8::new(FROZEN_NONE),
+            frozen_blocks_played: AtomicU64::new(0),
+            instrument_skipped: AtomicBool::new(false),
             sent_controllers: std::array::from_fn(|_| AtomicU16::new(CONTROLLER_UNSENT)),
             controller_override: std::array::from_fn(|_| {
                 AtomicU64::new(crate::automation_override::NOT_OVERRIDDEN)
@@ -349,12 +373,55 @@ impl TrackHandle {
         self.input.with_published(|input| input.clone())
     }
 
+    /// GUI-side: plays `frozen` instead of the track's plugins (`None`
+    /// returns to them: the instrument is reset and its sounding clip notes
+    /// chased again, the chain's slots reset, before their next block).
+    // The session's freeze calls it (the next unit); tests do today.
+    #[allow(dead_code)]
+    pub fn set_frozen(&self, frozen: Option<FrozenAudio>) {
+        self.frozen.publish(frozen);
+    }
+
     /// Audio thread, at block start: installs whatever the GUI published
-    /// since the last block (notes, input).
+    /// since the last block (notes, input, frozen audio).
     pub(super) fn refresh_published(&self) {
         self.midi_notes.refresh();
         self.sample_notes.refresh();
         self.input.refresh();
+        if self.frozen.refresh() {
+            let mode = self.frozen.current().map_or(FROZEN_NONE, |frozen| {
+                match frozen.as_ref().as_ref().map(FrozenAudio::tap) {
+                    Some(TapPoint::Dry) => FROZEN_DRY,
+                    Some(TapPoint::Wet) => FROZEN_WET,
+                    _ => FROZEN_NONE,
+                }
+            });
+            self.frozen_mode.store(mode, Ordering::Relaxed);
+        }
+    }
+
+    pub(super) fn frozen_mode(&self) -> u8 {
+        self.frozen_mode.load(Ordering::Relaxed)
+    }
+
+    /// The instrument's latency as compensation counts it: a frozen track
+    /// plays a file with none.
+    pub(super) fn instrument_latency_in_use(&self) -> u32 {
+        match self.frozen_mode() {
+            FROZEN_NONE => self.instrument_latency(),
+            _ => 0,
+        }
+    }
+
+    /// What this track adds on its own to the latency of its path: the
+    /// instrument and the chain, less what a frozen file replaces.
+    pub(super) fn own_latency(&self) -> u32 {
+        match self.frozen_mode() {
+            FROZEN_WET => 0,
+            _ => self
+                .instrument_latency_in_use()
+                .saturating_add(self.effects.total_latency_samples()),
+        }
     }
 
     /// GUI, once per frame: drops the values the audio thread replaced.
@@ -362,6 +429,7 @@ impl TrackHandle {
         self.midi_notes.collect_retired();
         self.sample_notes.collect_retired();
         self.input.collect_retired();
+        self.frozen.collect_retired();
     }
 
     pub fn mark_note_on(&self, note: u8) {

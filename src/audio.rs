@@ -19,6 +19,7 @@ use crate::note_log::{self, RecordingSink};
 
 pub(crate) mod cost_log;
 mod dropouts;
+mod frozen;
 mod metronome;
 mod parallel;
 pub(crate) use parallel::graph_cap;
@@ -33,6 +34,7 @@ mod track_handle;
 mod track_render;
 
 pub use dropouts::*;
+pub use frozen::FrozenAudio;
 use metronome::*;
 pub use preview::*;
 pub use render::*;
@@ -1235,6 +1237,7 @@ fn compute_latency_compensation(
         &mut compensation,
         &mut sidechain_wait,
         &mut |_, _, _| 0,
+        &|_| false,
     );
     compensation
 }
@@ -1265,8 +1268,14 @@ fn compute_latency_compensation_into(
     compensation: &mut [u32],
     sidechain_wait: &mut [u32],
     wait_for: &mut dyn FnMut(usize, u32, &[u32]) -> u32,
+    ignores_input: &dyn Fn(usize) -> bool,
 ) -> u32 {
     for &i in order {
+        // A wet-frozen track folds nothing in: what routes to it is not
+        // part of its lateness.
+        if ignores_input(i) {
+            incoming_max_latency[i] = 0;
+        }
         sidechain_wait[i] = wait_for(i, incoming_max_latency[i], effective_latency);
         effective_latency[i] = own_latency[i]
             .saturating_add(incoming_max_latency[i])
@@ -2579,7 +2588,7 @@ fn slot_input_latency(
                 return 0;
             };
             let base = tracks[i]
-                .instrument_latency()
+                .instrument_latency_in_use()
                 .saturating_add(incoming_max_latency.get(i).copied().unwrap_or(0))
                 .saturating_add(sidechain_wait.get(i).copied().unwrap_or(0));
             tracks[i]
@@ -2769,14 +2778,18 @@ fn plan_routing(
     // effective latency propagates along `out_edges` in topological
     // order, and each track is delayed to its destinations' latest input.
     for (i, track) in tracks.iter().enumerate() {
-        own_latency[i] = track
-            .instrument_latency()
-            .saturating_add(track.effects.total_latency_samples());
+        own_latency[i] = track.own_latency();
     }
     // A track whose effect keys on a slower track waits for it: the tap
     // is as late as the source's effective latency.
     let mut wait_for = |i: usize, incoming: u32, effective: &[u32]| -> u32 {
-        let base = tracks[i].instrument_latency().saturating_add(incoming);
+        // A wet file has nothing to wait for: its chain is not running.
+        if tracks[i].frozen_mode() == FROZEN_WET {
+            return 0;
+        }
+        let base = tracks[i]
+            .instrument_latency_in_use()
+            .saturating_add(incoming);
         tracks[i].effects.sidechain_wait(base, |id| {
             let j = tracks.iter().position(|t| t.id() == id)?;
             effective.get(j).copied()
@@ -2792,6 +2805,7 @@ fn plan_routing(
         compensation,
         sidechain_wait,
         &mut wait_for,
+        &|i| tracks[i].frozen_mode() == FROZEN_WET,
     );
 
     // Size every track's output for this block; a rendering track fully
@@ -3134,6 +3148,28 @@ fn render_track(i: usize, ctx: &GraphCtx, task: &mut TaskScratch) {
         return;
     }
     track_scratch.fill(0.0);
+    let frozen_mode = track.frozen_mode();
+    // A frozen buffer takes the place of the strip up to its tap: the dry
+    // one of the instrument and the input stage, the wet one of everything
+    // up to the sidechain tap. Either way it lands in `track_scratch` now.
+    if frozen_mode != FROZEN_NONE {
+        let played = match track.frozen.current() {
+            Some(frozen) => frozen.as_ref().as_ref().is_some_and(|frozen| {
+                frozen.copy_block(
+                    effective_base,
+                    loop_start,
+                    wrap_at,
+                    track_scratch,
+                    out_channels,
+                );
+                true
+            }),
+            None => false,
+        };
+        if played {
+            track.frozen_blocks_played.fetch_add(1, Ordering::Relaxed);
+        }
+    }
 
     // Instruments render regardless of transport so live input can be
     // monitored while stopped. Pan and fader apply further down, once.
@@ -3185,7 +3221,32 @@ fn render_track(i: usize, ctx: &GraphCtx, task: &mut TaskScratch) {
         }
     };
     let missed = match track.instrument.try_lock_audio() {
+        Ok(mut slot) if frozen_mode != FROZEN_NONE => {
+            // Not rendered, but it gets what a muted track's does: pending
+            // parameters, its live events dropped. The clips' notes still
+            // reach the log, so a MIDI route from this track follows the song.
+            track.live_events.discard_all();
+            if let Some(instrument) = slot.as_mut() {
+                instrument.deliver_pending_params();
+            }
+            track.instrument_skipped.store(true, Ordering::Relaxed);
+            if let Some(log) = log.as_deref_mut() {
+                let mut sink = RecordingSink::new(None, log);
+                feed_notes(&mut sink, false);
+                DropoutCounters::add(&dropouts.midi_events_dropped, sink.dropped);
+                note_log::sort_by_offset(log);
+            }
+            false
+        }
         Ok(mut slot) => {
+            // Back from a freeze: the instrument sat out blocks, so it starts
+            // clean and the clips' sounding notes are chased again.
+            if track.instrument_skipped.swap(false, Ordering::Relaxed) {
+                if let Some(instrument) = slot.as_mut() {
+                    track.apply_reset(instrument.as_mut());
+                }
+                track.sample_reloaded.store(true, Ordering::Release);
+            }
             match (slot.as_mut(), log.as_deref_mut()) {
                 (Some(instrument), None) => feed_notes(instrument.as_mut(), true),
                 (instrument, Some(log)) => {
@@ -3241,7 +3302,14 @@ fn render_track(i: usize, ctx: &GraphCtx, task: &mut TaskScratch) {
     // the same input stage below.
     // `try_lock` only, like every other per-block read here: a
     // miss is silence for this block, never a stall.
-    if out_channels >= 2 {
+    if frozen_mode != FROZEN_NONE {
+        // The file has the input baked in: whatever it monitors is dropped.
+        if let Some(input) = track.input.current() {
+            if let Some(capture) = input.as_ref() {
+                capture.discard_monitor();
+            }
+        }
+    } else if out_channels >= 2 {
         if let Some(input) = track.input.current() {
             // A render hears no live input: drained, as on a muted track.
             if let (Some(capture), true) = (input.as_ref(), rendering) {
@@ -3267,7 +3335,9 @@ fn render_track(i: usize, ctx: &GraphCtx, task: &mut TaskScratch) {
         track.input_gain_control.value.get(),
         track.input_pan_control.value.get(),
     );
-    if out_channels >= 2 {
+    if frozen_mode != FROZEN_NONE {
+        // Baked into the file.
+    } else if out_channels >= 2 {
         let ended_l = ramp_gain(
             track_scratch,
             0,
@@ -3298,86 +3368,96 @@ fn render_track(i: usize, ctx: &GraphCtx, task: &mut TaskScratch) {
     }
 
     // A track render's dry tap: this track's own signal, before the routes.
-    if rendering {
+    if rendering && frozen_mode != FROZEN_WET {
         shared.render.record_tap(
             track.id(),
             render::TapPoint::Dry,
             track_scratch,
-            track.instrument_latency(),
+            track.instrument_latency_in_use(),
         );
     }
 
-    // Pull what upstream tracks routed here, scaled by each edge's gain, in
-    // the order they render: a source muted this block wrote nothing, and
-    // one placed after this track (a routing cycle) has not rendered yet.
-    // The fold runs even with no sources: `x + 0.0` turns -0.0 into +0.0.
-    received.clear();
-    received.resize(track_scratch.len(), 0.0);
-    for &(src, g) in ctx.in_edges[i].iter() {
-        let source = &tracks[src];
-        if ctx.pos[src] >= ctx.pos[i]
-            || source.output_block.load(Ordering::Acquire) != ctx.block_serial
-        {
-            continue;
-        }
-        match source.output.try_read_ignore_poison() {
-            Ok(out) => {
-                if out.len() == received.len() {
-                    for (d, s) in received.iter_mut().zip(out.iter()) {
-                        *d += *s * g;
+    let wet_frozen = frozen_mode == FROZEN_WET;
+    let input_late = if wet_frozen {
+        0
+    } else {
+        track
+            .instrument_latency_in_use()
+            .saturating_add(ctx.incoming_max_latency[i])
+            .saturating_add(ctx.sidechain_wait[i])
+    };
+    if wet_frozen {
+        // The file has the routed-in audio and the chain in it.
+        track.effects.skip_frozen_block();
+    } else {
+        // Pull what upstream tracks routed here, scaled by each edge's gain, in
+        // the order they render: a source muted this block wrote nothing, and
+        // one placed after this track (a routing cycle) has not rendered yet.
+        // The fold runs even with no sources: `x + 0.0` turns -0.0 into +0.0.
+        received.clear();
+        received.resize(track_scratch.len(), 0.0);
+        for &(src, g) in ctx.in_edges[i].iter() {
+            let source = &tracks[src];
+            if ctx.pos[src] >= ctx.pos[i]
+                || source.output_block.load(Ordering::Acquire) != ctx.block_serial
+            {
+                continue;
+            }
+            match source.output.try_read_ignore_poison() {
+                Ok(out) => {
+                    if out.len() == received.len() {
+                        for (d, s) in received.iter_mut().zip(out.iter()) {
+                            *d += *s * g;
+                        }
                     }
                 }
+                Err(_) => DropoutCounters::add(&dropouts.graph_buffer_miss, 1),
             }
-            Err(_) => DropoutCounters::add(&dropouts.graph_buffer_miss, 1),
         }
-    }
-    for (d, s) in track_scratch.iter_mut().zip(received.iter()) {
-        *d += *s;
-    }
+        for (d, s) in track_scratch.iter_mut().zip(received.iter()) {
+            *d += *s;
+        }
 
-    // Insert effects run on the combined signal — post-gain,
-    // pre-mix — before it's forwarded onward.
-    // A slower sidechain source: the whole input waits for it.
-    if ctx.sidechain_wait[i] > 0 {
-        if let Ok(mut wait) = track.sidechain_wait.try_lock_ignore_poison() {
-            wait.process(track_scratch, out_channels, ctx.sidechain_wait[i] as usize);
+        // Insert effects run on the combined signal — post-gain,
+        // pre-mix — before it's forwarded onward.
+        // A slower sidechain source: the whole input waits for it.
+        if ctx.sidechain_wait[i] > 0 {
+            if let Ok(mut wait) = track.sidechain_wait.try_lock_ignore_poison() {
+                wait.process(track_scratch, out_channels, ctx.sidechain_wait[i] as usize);
+            }
         }
-    }
-    let input_late = track
-        .instrument_latency()
-        .saturating_add(ctx.incoming_max_latency[i])
-        .saturating_add(ctx.sidechain_wait[i]);
-    // The notes a slot takes from another track: only from a track
-    // that routes to this one (the rope is the route), is not muted
-    // and is listened to.
-    let routed_here = ctx.out_edges;
-    let mut note_lookup = |source_id: u64, scratch: &mut Vec<crate::note_log::TapEvent>| {
-        let Some(src) = tracks.iter().position(|t| t.id() == source_id) else {
-            return false;
+        // The notes a slot takes from another track: only from a track
+        // that routes to this one (the rope is the route), is not muted
+        // and is listened to.
+        let routed_here = ctx.out_edges;
+        let mut note_lookup = |source_id: u64, scratch: &mut Vec<crate::note_log::TapEvent>| {
+            let Some(src) = tracks.iter().position(|t| t.id() == source_id) else {
+                return false;
+            };
+            routed_here[src].contains(&i)
+                && copy_note_log(&tracks[src], scratch, &dropouts.graph_buffer_miss)
         };
-        routed_here[src].contains(&i)
-            && copy_note_log(&tracks[src], scratch, &dropouts.graph_buffer_miss)
-    };
-    let missed = track.effects.process_with_notes(
-        track_scratch,
-        out_channels,
-        sample_rate,
-        &transport,
-        effective_base,
-        crate::effects::InputLateness {
-            frames: input_late,
-            frames_since_wrap: ctx.clock.frames_since_wrap,
-        },
-        sidechain_scratch,
-        &mut sidechain_lookup,
-        &mut crate::effects::NoteTaps {
-            lookup: &mut note_lookup,
-            dropped: &dropouts.midi_events_dropped,
-            epoch: reset_generation.wrapping_add(panic_generation),
-            seeked,
-        },
-    );
-    DropoutCounters::add(&dropouts.lost_effect_lock, missed);
+        let missed = track.effects.process_with_notes(
+            track_scratch,
+            out_channels,
+            sample_rate,
+            &transport,
+            effective_base,
+            crate::effects::InputLateness {
+                frames: input_late,
+                frames_since_wrap: ctx.clock.frames_since_wrap,
+            },
+            sidechain_scratch,
+            &mut sidechain_lookup,
+            &mut crate::effects::NoteTaps {
+                lookup: &mut note_lookup,
+                dropped: &dropouts.midi_events_dropped,
+                epoch: reset_generation.wrapping_add(panic_generation),
+                seeked,
+            },
+        );
+        DropoutCounters::add(&dropouts.lost_effect_lock, missed);
+    }
 
     // A track render's wet tap: after the chain, before compensation and
     // the fader, as late as the chain's input plus the chain itself.
@@ -3386,7 +3466,11 @@ fn render_track(i: usize, ctx: &GraphCtx, task: &mut TaskScratch) {
             track.id(),
             render::TapPoint::Wet,
             track_scratch,
-            input_late.saturating_add(track.effects.total_latency_samples()),
+            if wet_frozen {
+                0
+            } else {
+                input_late.saturating_add(track.effects.total_latency_samples())
+            },
         );
     }
 

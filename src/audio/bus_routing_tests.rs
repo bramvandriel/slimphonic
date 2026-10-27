@@ -3919,6 +3919,7 @@ fn a_reroute_and_a_track_removal_reach_the_audio_thread_together() {
 
 mod cost_log_tests;
 mod engine_backend_tests;
+mod frozen_tests;
 mod graph_fixture;
 mod graph_model;
 mod graph_parallel_tests;

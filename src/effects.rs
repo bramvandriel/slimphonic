@@ -1783,6 +1783,20 @@ impl EffectChain {
         !self.is_enabled()
     }
 
+    /// Audio thread, for a block in which the chain does not run because its
+    /// track plays a frozen wet file: the slots are skipped as when the
+    /// chain is off, and reset before they next process, so no stale tail
+    /// plays after the unfreeze.
+    pub fn skip_frozen_block(&self) {
+        self.reset_pending.store(true, Ordering::Relaxed);
+        if let Ok(slots) = self.slots.try_lock_audio() {
+            for slot in slots.iter() {
+                slot.deliver_pending_params();
+                slot.suspend_notes();
+            }
+        }
+    }
+
     /// Whether the chain passes `slot` dry: the chain is skipped or the
     /// slot is bypassed.
     fn skips(&self, slot: &EffectSlot) -> bool {
