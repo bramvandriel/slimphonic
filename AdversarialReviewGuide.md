@@ -22,10 +22,12 @@ should follow regardless of subject (0); correctness, duplication, and
 reuse (1); comments and documentation (2); real-time audio safety and
 performance (3); reviewing a not-yet-built design doc (4); spec/API-
 surface completeness against an external standard (5); re-verifying old
-findings across repeated passes over time (6); and untrusted input —
+findings across repeated passes over time (6); untrusted input —
 foreign file decoding and third-party plugin loading, this project's
-actual attack surface (7). Read chapter 0 before running any review at
-all — it's the part that makes the rest trustworthy.
+actual attack surface (7); and dead code, stale `allow(dead_code)`
+reasons and irrelevant comments across the whole repo (8). Read chapter
+0 before running any review at all — it's the part that makes the rest
+trustworthy.
 
 ## 0. General discipline: how to run any review, regardless of topic
 
@@ -542,3 +544,51 @@ spec header (never recalled from memory; see `StyleGuideAndTips.md`
 section 11's own opening rule, in `src/clap_host/CLAUDE.md`) and whether it's been checked against a
 real, independently-built plugin binary, not just a synthetic test
 fixture (section 12's own precedent).
+
+## 8. Dead code, stale suppressions and irrelevant comments
+
+A whole-repo pass, run periodically rather than on a commit range: dead
+code accumulates across many small changes, each of which looked fine on
+its own. Chapter 2 checks comments inside one change; this chapter
+sweeps the whole tree for what outlived its reason.
+
+**Find what the compiler is being told to ignore.** Every
+`#[allow(dead_code)]` (and every module-wide `#![allow(dead_code)]`, which
+hides everything in the module) is a claim that the code will be used.
+Test the claim instead of reading it: in a scratch copy outside the repo
+(`git archive HEAD | tar -x -C <scratch>`, its own `CARGO_TARGET_DIR`),
+strip the attributes and run `cargo check` for the app and once with
+`--all-targets`, per project. The difference between the two runs
+separates "dead in the product but used by a test" from "dead
+everywhere"; both are findings, worded differently. The 2026-10-27 pass
+found about 45 dead items behind 81 markers this way.
+
+**Check each surviving reason against what has shipped.** A reason that
+names a planned step ("arrives with C3–C5", "first caller is the
+generator editor (G4)", "JACK will call it") is stale once that step is
+in `docs/design-notes.md` as built while the code is still unused: the
+plan went another way. Look up the step, then report the item as dead
+with the stale reason quoted. "Kept for whenever" and "for a future X"
+reasons are dead code too, under this project's no-back-compat rule,
+unless the user decided to keep it (the 2026-10-18 Browser preset drop
+methods are such a decision; say so and leave them).
+
+**Keep what is not really dead.** A field that exists only to keep a
+value alive for its `Drop` (a tuple field holding buffers a raw pointer
+refers to), a field parsed so `deny_unknown_fields` accepts the input,
+and `cfg_attr(not(target_os = "linux"), ...)` for code only another
+platform's stub leaves unused all have a real reason; the marker should
+state it in one short line.
+
+**Irrelevant comments, repo-wide.** Apply chapter 2's three questions to
+comments around the dead items and to any comment that names a plan
+step, a date or a person: a comment whose subject no longer exists, a
+justification for code nobody calls, a history narration ("used to",
+"now", "the original bug") and a reason longer than the code it guards
+(the 400-character `allow` reason at `app_samples.rs` was one) are
+findings. Each one gets "delete" or a one-line replacement in the report.
+
+**Report** a list grouped as: delete (dead everywhere, stale or no
+reason), delete or move to tests (used only by tests), keep with a
+better reason, and decided by the user (cite the decision). Like every
+review here, it changes nothing until the user says so.
