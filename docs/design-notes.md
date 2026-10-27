@@ -1779,5 +1779,17 @@ Added the same evening: a `manual-link` entry
   pre-wake overlap); the cap by chain count rounds up and gets the spare; a
   user's "Keep on one core" is a list (unchecking removes the row), so a plugin
   on the built-in list cannot be released. Open: Bram's `stress -c 8` run to
-  confirm `PSI_BACKOFF_AVG10`; a render-ahead plan (U6) for tracks without live
-  input, Reaper-style.
+  confirm `PSI_BACKOFF_AVG10`.
+- **20261027. Render-ahead: decided against** (`plans/done/20261027.RenderAhead.md`,
+  U6 of the parallel graph) — rendering tracks without live input ahead of the
+  playhead (Reaper's anticipative FX, Cubase's ASIO-Guard) was planned, answered
+  by Bram, reviewed five times and not built (Bram, 2026-10-27). Live, Bitwig,
+  FL Studio, Pro Tools and Ardour play smoothly without it; it only absorbs
+  in-app work peaks during playback (nothing for xruns from outside the app),
+  its users toggle it off for late knobs, plugins with their own input and
+  displays ahead of the playhead, and building it safely means a second engine
+  clock and two handover protocols on the audio path. Instead, if overruns
+  remain: the worker count from the busiest recent blocks, freezing a track, an
+  optional safety buffer while nothing is live, the performance power profile
+  while playing; a cause log of each overrun (the plan's R0) to choose among
+  them. The plan file keeps the research, the complaints and the review findings.
