@@ -17,7 +17,6 @@ Recording and input capture: `src/audio_input/CLAUDE.md`.
 | `audio/bus_routing_tests.rs` | Test-only: engine mixing and bus routing tests against test instruments; hosts the submodules below. |
 | `audio/bus_routing_tests/engine_backend_tests.rs` | Test-only: `AudioEngine` on the fake backend: stream open, rebuild, events, the frame clock. |
 | `audio/bus_routing_tests/loop_range_tests.rs` | Test-only: where a playing block wraps at the loop range, what plays after, and the range handover. |
-| `audio/bus_routing_tests/sample_clip_tests.rs` | Test-only: sample clips through the bundled Sampler sounding from the right frame at starts, seeks, wraps. |
 | `audio/dropouts.rs` | `DropoutCounters`, `DropoutSnapshot`: every way the audio thread loses a block, counted. |
 | `audio/metronome.rs` | The master bus's metronome click generator and where its clicks fall in a block. |
 | `note_log.rs` | `TapEvent`, `RecordingSink`: the per-block log of the notes a track sends, for effects that take its MIDI. |
@@ -28,7 +27,7 @@ Recording and input capture: `src/audio_input/CLAUDE.md`.
 | `audio/parallel.rs` | The parallel track graph: the Dag built from `plan_routing`'s order, the per-slot scratch, the worker-count decision with hysteresis, the contention cap (late wakes, CPU pressure), the task around `render_track` (runs on `ThreadPool::run_dag`; off unless the GUI sets the cap). |
 | `audio/bus_routing_tests/graph_parallel_tests.rs` | Test-only: graph on against off, bit for bit; panics, kept-on-one-core, restarts, fan-out plugins, serial cases, the worker-count table. |
 | `audio/preview.rs` | `PreviewPlayer` (Browser sample audition) and `PreviewStream` (streamed preview ring). |
-| `audio/schedule.rs` | `PlacedMidiNote`, `PlacedSampleNote`, `SortedNotes`: placed notes as the audio thread sees them; per-block scheduling. |
+| `audio/schedule.rs` | `PlacedMidiNote`, `SortedNotes`: placed notes as the audio thread sees them; per-block scheduling. |
 | `audio/test_signal.rs` | Test signal whose every stretch names its source position, and `locate`, which finds that position in rendered audio. |
 | `audio/stereo_delay.rs` | `StereoDelay`: preallocated whole-sample delay for sidechain alignment. |
 | `audio/track_graph.rs` | `TrackGraph`, `GraphRoutes`: the track list and all connections, published to the audio thread as one value. |

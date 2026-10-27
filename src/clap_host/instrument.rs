@@ -32,8 +32,8 @@ pub struct ClapInstrument {
     /// One `ParamCell` per param so `mix_callback`'s automation pass can
     /// write through `&dyn Instrument`.
     param_cells: Vec<crate::effects::ParamCell>,
-    /// Param names, for `set_param_by_name` (the sample-clip scheduler's
-    /// "Start Offset").
+    /// Param names, for `set_param_by_name`.
+    #[cfg(test)]
     param_names: Vec<String>,
     /// See `ClapEffect::in_flight`.
     in_flight: InFlight,
@@ -630,9 +630,9 @@ impl ClapInstrument {
         }
     }
 
-    /// Sets a param by display name — an atomic store, real-time safe.
-    /// Used by the sample-clip scheduler on the audio thread for "Start
-    /// Offset"; `render` emits params before notes so it applies first.
+    /// Tests only: sets a param by display name; `render` emits params
+    /// before notes so it applies first.
+    #[cfg(test)]
     pub fn set_param_by_name(&mut self, name: &str, value: f32) -> bool {
         if let Some(idx) = self.param_names.iter().position(|n| n == name) {
             self.params.value(idx).set(value);
@@ -686,6 +686,7 @@ pub(super) unsafe fn instrument_from_core(
     let plugin = &*plugin_ptr;
 
     let (params, controls) = enumerate_params(&mut core);
+    #[cfg(test)]
     let param_names: Vec<String> = controls.iter().map(|c| c.name().to_string()).collect();
     let param_cells: Vec<crate::effects::ParamCell> = controls.iter().map(|c| c.cell()).collect();
 
@@ -713,6 +714,7 @@ pub(super) unsafe fn instrument_from_core(
         in_flight: params.in_flight(),
         params,
         param_cells,
+        #[cfg(test)]
         param_names,
         pending_choke: false,
         held: Default::default(),

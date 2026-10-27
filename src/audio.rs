@@ -3196,6 +3196,8 @@ fn render_track(i: usize, ctx: &GraphCtx, task: &mut TaskScratch) {
     } else {
         None
     };
+    // Set when the instrument comes back from a freeze: its sounding notes are chased again.
+    let resumed = std::cell::Cell::new(false);
     let mut feed_notes = |instrument: &mut dyn Instrument, live: bool| {
         // Live input first (a held key, the test-note
         // button, a clip preview), regardless of transport; none
@@ -3205,12 +3207,12 @@ fn render_track(i: usize, ctx: &GraphCtx, task: &mut TaskScratch) {
         } else if live {
             track.drain_live_events(instrument, &live_timing, capture);
         }
-        // Piano-roll/sample-clip playback, sample-accurate:
+        // Piano-roll playback, sample-accurate:
         // every onset and note-off inside this block reaches
         // the instrument with its own frame offset
         // (`Instrument::note_on_at`/`note_off_at`).
         if is_playing {
-            let rechase = seeked || track.sample_reloaded.swap(false, Ordering::Acquire);
+            let rechase = seeked || resumed.take();
             schedule_block(
                 track,
                 instrument,
@@ -3252,7 +3254,7 @@ fn render_track(i: usize, ctx: &GraphCtx, task: &mut TaskScratch) {
                 if let Some(instrument) = slot.as_mut() {
                     track.apply_reset(instrument.as_mut());
                 }
-                track.sample_reloaded.store(true, Ordering::Release);
+                resumed.set(true);
             }
             match (slot.as_mut(), log.as_deref_mut()) {
                 (Some(instrument), None) => feed_notes(instrument.as_mut(), true),
@@ -3327,7 +3329,7 @@ fn render_track(i: usize, ctx: &GraphCtx, task: &mut TaskScratch) {
 
     // Live external input (a bound Recording track, `plans/
     // 20260919.AudioInput.md`): mixed in on top of
-    // whatever the hidden Sampler already rendered above, through
+    // whatever the track already rendered above, through
     // the same input stage below.
     // `try_lock` only, like every other per-block read here: a
     // miss is silence for this block, never a stall.

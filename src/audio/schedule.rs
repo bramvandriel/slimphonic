@@ -17,23 +17,6 @@ pub struct PlacedMidiNote {
     pub expressions: crate::midi_clip::ExpressionValues,
 }
 
-/// One placed sample clip as the audio thread sees it. Triggers the
-/// track's bundled Sampler at a fixed note (`SAMPLE_CLIP_TRIGGER_NOTE`);
-/// the extra fields drive the Sampler's "Start Offset" so playback can
-/// begin partway into the sample (a trimmed clip, or a transport
-/// start/seek inside the clip's span).
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct PlacedSampleNote {
-    pub start_beat: f32,
-    pub length_beats: f32,
-    /// Where inside the sample this instance's window starts
-    /// (`SampleClipInstance::trim_start`).
-    pub trim_start_beats: f32,
-    /// The library sample's full length in beats, to normalize an
-    /// offset into the 0..1 "Start Offset" fraction.
-    pub natural_length_beats: f32,
-}
-
 /// A placed note or clip's span in song beats, for `SortedNotes`.
 pub trait NoteSpan {
     fn start_beat(&self) -> f32;
@@ -45,15 +28,6 @@ pub trait NoteSpan {
 }
 
 impl NoteSpan for PlacedMidiNote {
-    fn start_beat(&self) -> f32 {
-        self.start_beat
-    }
-    fn length_beats(&self) -> f32 {
-        self.length_beats
-    }
-}
-
-impl NoteSpan for PlacedSampleNote {
     fn start_beat(&self) -> f32 {
         self.start_beat
     }
@@ -112,10 +86,6 @@ impl<N: NoteSpan> SortedNotes<N> {
         self.notes.get(lo..hi).unwrap_or(&[])
     }
 }
-
-/// The fixed note every sample clip triggers at: the Sampler's default
-/// root note (C4/60), so its pitch shift is a no-op.
-pub(super) const SAMPLE_CLIP_TRIGGER_NOTE: u8 = 60;
 
 /// Beats to an absolute sample index, in `f64`: `f32` loses sample
 /// precision past 2^24 samples (about six minutes at 48kHz), which
@@ -339,63 +309,6 @@ pub(super) fn schedule_segment(
             }
         }
     }
-    // Sample-clip playback: the same onset scan, triggering a fixed
-    // note/velocity (see `PlacedSampleNote`) on the bundled Sampler — an
-    // always-empty list on any other track kind.
-    if let Some(notes) = track.sample_notes.current() {
-        for note in notes.in_segment(seg_start, seg_end, tempo64, sr64) {
-            let start_sample = beats_to_sample(note.start_beat as f64, tempo64, sr64);
-            let end_sample = beats_to_sample(
-                note.start_beat as f64 + note.length_beats as f64,
-                tempo64,
-                sr64,
-            );
-            let ordinary_onset = start_sample >= seg_start && start_sample < seg_end;
-            let catch_up_onset = allow_catch_up
-                && start_sample < seg_start
-                && end_sample > seg_start
-                && !track.is_note_active(SAMPLE_CLIP_TRIGGER_NOTE);
-            if ordinary_onset || catch_up_onset {
-                let elapsed_frames = if catch_up_onset {
-                    seg_start - start_sample
-                } else {
-                    0
-                };
-                let offset_fraction = sample_start_fraction(
-                    note,
-                    elapsed_frames,
-                    track.sample_frames.load(Ordering::Relaxed),
-                    tempo64,
-                    sr64,
-                );
-                if let Some(clap_instrument) = instrument
-                    .as_any_mut()
-                    .downcast_mut::<crate::clap_host::ClapInstrument>()
-                {
-                    clap_instrument.set_param_by_name("Start Offset", offset_fraction);
-                }
-                let offset = if ordinary_onset {
-                    segment.offset_of(start_sample)
-                } else {
-                    offset_base
-                };
-                queue_onset(
-                    track,
-                    note_offs,
-                    note_ons,
-                    Onset {
-                        pitch: SAMPLE_CLIP_TRIGGER_NOTE,
-                        velocity: 127,
-                        offset,
-                        expressions: Default::default(),
-                    },
-                    0,
-                    end_sample,
-                    &segment,
-                );
-            }
-        }
-    }
     for &(pitch, release, offset) in note_offs.iter() {
         instrument.note_off_at(pitch, release, 0, offset, false);
     }
@@ -407,35 +320,6 @@ pub(super) fn schedule_segment(
             instrument.note_expression_at(on.pitch, 0, -1, kind, value, on.offset)
         });
     }
-}
-
-/// Where in the sample (a fraction of it, the Sampler's "Start Offset") a
-/// clip triggered `elapsed_frames` past its start begins: the clip's trim
-/// (a fraction of the sample's length, as the lane draws it), plus the
-/// time already played, in frames at the engine rate, which is the rate
-/// the loaded sample (`sample_frames` long) was resampled to. So entering
-/// a clip partway sounds exactly what playing it from its start would by
-/// then, at any tempo. With `sample_frames` unknown (0), the elapsed time
-/// is a fraction of the clip's natural length instead.
-fn sample_start_fraction(
-    note: &PlacedSampleNote,
-    elapsed_frames: i64,
-    sample_frames: u64,
-    tempo64: f64,
-    sr64: f64,
-) -> f32 {
-    if note.natural_length_beats <= 0.0 {
-        return 0.0;
-    }
-    let natural = note.natural_length_beats as f64;
-    let trim = note.trim_start_beats as f64 / natural;
-    let elapsed = elapsed_frames.max(0) as f64;
-    let played = if sample_frames > 0 {
-        elapsed / sample_frames as f64
-    } else {
-        elapsed / sr64 / 60.0 * tempo64 / natural
-    };
-    (trim + played).clamp(0.0, 1.0) as f32
 }
 
 /// Note-off sweep over one segment (see `schedule_segment`): every pitch

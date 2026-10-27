@@ -140,86 +140,6 @@ impl SlimphonicApp {
         }
     }
 
-    /// Once per frame: loads every Sample/Recording track's hidden Sampler
-    /// with the sample the playhead needs next (left alone while its
-    /// editor is open, so auto-swapping doesn't fight the user). The clips
-    /// themselves are played by the clip player (`publish_clip_schedules`);
-    /// the Sampler gets no notes.
-    pub(crate) fn publish_sample_notes(&mut self) {
-        let reloads: Vec<(usize, u64)> = self
-            .tracks
-            .iter()
-            .enumerate()
-            .filter(|(_, track)| track.kind.supports_sample_clips() && !track.show_editor)
-            .filter_map(|(track_idx, track)| {
-                crate::desired_sample_for_track(
-                    &track.sample_instances,
-                    &self.sample_library,
-                    self.tempo_bpm,
-                    self.playhead_beats,
-                )
-                .filter(|&desired| track.loaded_sample_id != Some(desired))
-                .map(|desired| (track_idx, desired))
-            })
-            .collect();
-        for (track_idx, sample_id) in reloads {
-            self.reload_sample_track_instrument(track_idx, sample_id);
-        }
-    }
-
-    /// Decodes `sample_id`'s file into `track_idx`'s hidden Sampler and
-    /// records it in `loaded_sample_id`; shared by the playhead-driven
-    /// auto-preload and `set_sample_editor_target`. No-op if already loaded.
-    /// Returns whether it's loaded.
-    pub(crate) fn reload_sample_track_instrument(
-        &mut self,
-        track_idx: usize,
-        sample_id: u64,
-    ) -> bool {
-        if self.tracks.get(track_idx).map(|t| t.loaded_sample_id) == Some(Some(sample_id)) {
-            return true;
-        }
-        let Some(lib_clip) = self.sample_library.iter().find(|c| c.id == sample_id) else {
-            return false;
-        };
-        let path = lib_clip.path.clone();
-        let sample_rate = self.audio.as_ref().map(|a| a.sample_rate).unwrap_or(44100);
-        let mut warnings = LoadWarnings::default();
-        match audio::load_audio_file_resampled_reporting(&path, sample_rate, &mut warnings) {
-            Ok(buffer) => {
-                if let Some(message) = loaded_with_warnings(&path, warnings) {
-                    self.status_message = Some(message);
-                }
-                let Some(track) = self.tracks.get_mut(track_idx) else {
-                    return false;
-                };
-                if track.track.instrument_load_sample(buffer) {
-                    track.loaded_sample_id = Some(sample_id);
-                    // Same bookkeeping as `load_wav_as_sampler`: without it the
-                    // Sampler panel said "No sample loaded".
-                    if let InstrumentSlot::Plugin(handle) = &track.slot {
-                        *handle.sample_path.lock_ignore_poison() = Some(path);
-                    }
-                    true
-                } else {
-                    false
-                }
-            }
-            Err(e) => {
-                self.status_message = Some(format!("Failed to load {}: {e}", path.display()));
-                false
-            }
-        }
-    }
-
-    /// Forces `sample_id` to be loaded in `track_idx`'s hidden Sampler,
-    /// overriding the auto-preload, right before opening the editor from a
-    /// clicked clip; the auto-preload leaves it alone while the editor is
-    /// open.
-    pub(crate) fn set_sample_editor_target(&mut self, track_idx: usize, sample_id: u64) {
-        self.reload_sample_track_instrument(track_idx, sample_id);
-    }
-
     /// Applies one `RecorderPanelAction` gathered this frame.
     pub(crate) fn apply_recorder_panel_action(&mut self, action: RecorderPanelAction) {
         match action {
@@ -613,7 +533,6 @@ impl SlimphonicApp {
                 &[],
                 None,
                 None,
-                true,
             );
         }
 
@@ -803,32 +722,6 @@ pub(crate) mod sample_clip_instance_tests {
         assert_eq!(app.tracks[idx].kind, TrackKind::Recording);
         assert_eq!(app.tracks[idx].sample_instances.len(), 1);
         assert_eq!(app.tracks[idx].sample_instances[0].start_beat, 2.0);
-
-        std::fs::remove_file(&path).ok();
-    }
-
-    #[test]
-    pub(crate) fn opening_a_sample_clips_editor_populates_the_hidden_samplers_sample_path() {
-        // `reload_sample_track_instrument` loaded audio but never set
-        // `sample_path`, so the editor showed "No sample loaded".
-        let ctx = egui::Context::default();
-        let mut app = SlimphonicApp::new(ctx, None, None);
-        let idx = app.add_track(InstrumentKind::Sample);
-        let path = temp_wav("sample_editor_path", 44100, 4410);
-        app.create_sample_instance(idx, &path, 0.0);
-        let sample_id = app.tracks[idx].sample_instances[0].sample_id;
-
-        app.set_sample_editor_target(idx, sample_id);
-
-        let InstrumentSlot::Plugin(handle) = &app.tracks[idx].slot else {
-            panic!("expected a Sample track to have its own hidden Sampler loaded")
-        };
-        let loaded_path = handle.sample_path.lock_ignore_poison().clone();
-        assert_eq!(
-            loaded_path.and_then(|p| p.canonicalize().ok()),
-            path.canonicalize().ok(),
-            "opening a sample clip's editor should populate the hidden Sampler's own sample_path"
-        );
 
         std::fs::remove_file(&path).ok();
     }

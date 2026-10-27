@@ -34,22 +34,11 @@ pub struct TrackHandle {
     pub(super) muted: AtomicBool,
     /// Piano-roll notes, republished by the GUI whenever they change.
     pub midi_notes: Published<SortedNotes<PlacedMidiNote>>,
-    /// Placed sample clips (Sample and Recording tracks only; empty
-    /// elsewhere).
-    pub sample_notes: Published<SortedNotes<PlacedSampleNote>>,
     /// The clips the engine plays itself on a Sample or Recording track
     /// (`clip_player.rs`); empty elsewhere.
     pub(super) clip_schedule: Published<ClipSchedule>,
     /// Audio thread only: where the clip player left off.
     pub(super) clip_player: PlayerState,
-    /// Frames of the sample `instrument_load_sample` last loaded, at the
-    /// engine's rate: a sample clip entered partway sounds that many
-    /// frames' worth of fraction into it (`schedule_segment`). 0 = none.
-    pub(super) sample_frames: AtomicU64,
-    /// Set by `instrument_load_sample`: the Sampler drops its voices with
-    /// its old sample, so the next block ends every scheduled note and
-    /// lets the catch-up onset restart it on the new sample.
-    pub(super) sample_reloaded: AtomicBool,
     /// The instrument in this track's slot. Only the audio thread (and
     /// rare main-thread operations) lock this; live events go through
     /// `live_events`.
@@ -300,11 +289,8 @@ impl TrackHandle {
             ),
             muted: AtomicBool::new(false),
             midi_notes: Published::new(SortedNotes::new(Vec::new())),
-            sample_notes: Published::new(SortedNotes::new(Vec::new())),
             clip_schedule: Published::new(ClipSchedule::default()),
             clip_player: PlayerState::new(),
-            sample_frames: AtomicU64::new(0),
-            sample_reloaded: AtomicBool::new(false),
             instrument: AudioMutex::new(None),
             active_notes: std::array::from_fn(|_| AtomicBool::new(false)),
             scheduled_off_sample: std::array::from_fn(|_| AtomicI64::new(i64::MAX)),
@@ -391,7 +377,6 @@ impl TrackHandle {
     /// since the last block (notes, input, frozen audio).
     pub(super) fn refresh_published(&self) {
         self.midi_notes.refresh();
-        self.sample_notes.refresh();
         self.clip_schedule.refresh();
         self.input.refresh();
         if self.frozen.refresh() {
@@ -433,7 +418,6 @@ impl TrackHandle {
     /// GUI, once per frame: drops the values the audio thread replaced.
     pub fn collect_retired(&self) {
         self.midi_notes.collect_retired();
-        self.sample_notes.collect_retired();
         self.clip_schedule.collect_retired();
         self.input.collect_retired();
         self.frozen.collect_retired();
@@ -630,14 +614,6 @@ impl TrackHandle {
     pub fn published_clip_schedule(&self) -> ClipSchedule {
         self.clip_schedule
             .with_published(|schedule| schedule.clone())
-    }
-
-    // Only the tests that play a Sampler through notes still call it; the removal of the
-    // hidden Sampler takes it away.
-    #[cfg_attr(not(test), allow(dead_code))]
-    pub fn set_sample_notes(&self, notes: Vec<PlacedSampleNote>) {
-        self.sample_notes
-            .publish_if_changed(SortedNotes::new(notes), |a, b| a.notes == b.notes);
     }
 
     /// The only place `instrument`/`native_gui` are replaced. The new
@@ -1078,17 +1054,8 @@ impl TrackHandle {
     /// Sampler), through its main-thread half; `false` if the plugin has no
     /// state extension.
     pub fn instrument_load_sample(&self, buffer: Arc<AudioBuffer>) -> bool {
-        let loaded = self
-            .with_clap_main_thread(|main| main.load_sample(&buffer))
-            .unwrap_or(false);
-        if loaded {
-            self.sample_frames
-                .store(buffer.frames as u64, Ordering::Relaxed);
-            // After the load: the block that sees this flag also installs
-            // the new sample (`Release`/`Acquire`).
-            self.sample_reloaded.store(true, Ordering::Release);
-        }
-        loaded
+        self.with_clap_main_thread(|main| main.load_sample(&buffer))
+            .unwrap_or(false)
     }
 
     /// The instrument's whole saved state for a project save or an undo

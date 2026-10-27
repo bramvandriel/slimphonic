@@ -2429,34 +2429,6 @@ fn a_reactivated_plugin_runs_at_the_new_sample_rate() {
     );
 }
 
-/// Sample clips trigger the Sampler's default root, so they play a sample
-/// at its own pitch; that root is the key the UI labels C4, MIDI 60. The
-/// Envelope switch starts on.
-#[test]
-fn the_samplers_defaults_match_the_host_side_trigger_notes() {
-    let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("plugins/slimphonic_sampler/sampler.clap");
-    let info = crate::clap_host::plugins_in_file(&path)
-        .unwrap_or_default()
-        .into_iter()
-        .next()
-        .expect("the bundled Sampler");
-    let (_, controls) =
-        crate::clap_host::instantiate_instrument(&info, 48_000, 512).expect("loads");
-    let default_of = |name: &str| {
-        controls
-            .iter()
-            .find(|c| c.has_name(name))
-            .unwrap_or_else(|| panic!("a {name} param"))
-            .default()
-    };
-    let root = default_of("Root Key");
-    assert_eq!(root, 60.0);
-    assert_eq!(root, super::schedule::SAMPLE_CLIP_TRIGGER_NOTE as f32);
-    assert_eq!(crate::midi_clip::note_name(root as u8), "C4");
-    assert_eq!(default_of("Envelope"), 1.0);
-}
-
 /// Step 4.2: with every buffer pre-sized, not even the *first* block
 /// (a full `MAX_BLOCK_FRAMES` one, with notes, a route into a bus,
 /// track automation and a live input) allocates or frees, and neither
@@ -3930,7 +3902,6 @@ mod note_alignment_tests;
 mod note_expression_tests;
 mod note_log_tests;
 mod render_tests;
-mod sample_clip_tests;
 mod sync_latency_tests;
 
 /// A stereo signal that changes every frame (`left`/`right` of the frame

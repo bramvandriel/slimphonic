@@ -107,8 +107,6 @@ pub(super) struct TracksPaneActions {
     pub automation_point_edit: Option<AutomationPointEdit>,
     /// A clip edge drag began: one undo checkpoint for the whole trim.
     pub clip_resize_begun: bool,
-    /// A placed sample clip was double-clicked: `(track_idx, sample_id)`.
-    pub open_sampler_for: Option<(usize, u64)>,
     /// Long-press a placed instance: rename its library entry, the popup
     /// placed by the instance's screen rect.
     pub start_rename_clip: Option<(ClipRef, String, egui::Rect)>,
@@ -228,7 +226,6 @@ impl SlimphonicApp {
             open_automation_editor_for,
             automation_point_edit,
             clip_resize_begun,
-            open_sampler_for,
             start_rename_clip,
             selected_clip_rect,
             duplicate_to_create,
@@ -407,9 +404,6 @@ impl SlimphonicApp {
         if let Some((ids, action)) = freeze_action {
             self.apply_freeze_action(&ids, action);
         }
-        if let Some((idx, sample_id)) = open_sampler_for {
-            self.set_sample_editor_target(idx, sample_id);
-        }
         if let Some(idx) = open_and_focus {
             // Opening a synth leaves the Tracks pane: drop the clip cursor.
             self.loaded_clip = None;
@@ -571,6 +565,11 @@ impl SlimphonicApp {
     }
 }
 
+/// A sample clip has no editor, so its menu offers no Open.
+fn clip_menu_has_open(kind: ClipKind) -> bool {
+    kind != ClipKind::Sample
+}
+
 /// Whether a press outside `menu_rect` or Escape closes a menu drawn there.
 fn menu_dismissed(ctx: &egui::Context, menu_rect: egui::Rect) -> bool {
     let (pressed_outside, escape) = ctx.input(|i| {
@@ -619,7 +618,7 @@ impl SlimphonicApp {
                 egui::Frame::menu(ui.style()).show(ui, |ui| {
                     crate::ui::widgets::apply_menu_style(ui.style_mut());
                     ui.set_min_width(110.0);
-                    if ui.button("Open").clicked() {
+                    if clip_menu_has_open(menu.kind) && ui.button("Open").clicked() {
                         pick = Some(ClipMenuPick::Open);
                     }
                     if ui.button("Rename\u{2026}").clicked() {
@@ -646,7 +645,8 @@ impl SlimphonicApp {
                         .map(|t| (t.id, menu.instance_id));
                     self.open_midi_clip_piano_roll(id, from)
                 }
-                ClipRef::Sample(id) => self.set_sample_editor_target(menu.track_idx, id),
+                // The menu never offers Open on a sample clip.
+                ClipRef::Sample(_) => {}
                 ClipRef::Automation(id) => {
                     self.open_editor(crate::editor_window::EditorWindow::Automation(id));
                 }
@@ -1006,6 +1006,18 @@ impl SlimphonicApp {
             self.app_redo_stack.pop();
             self.status_message = status;
         }
+    }
+}
+
+#[cfg(test)]
+mod clip_menu_tests {
+    use super::*;
+
+    #[test]
+    fn the_clip_menu_has_no_open_for_a_sample_clip() {
+        assert!(!clip_menu_has_open(ClipKind::Sample));
+        assert!(clip_menu_has_open(ClipKind::Midi));
+        assert!(clip_menu_has_open(ClipKind::Automation));
     }
 }
 

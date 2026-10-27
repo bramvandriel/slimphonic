@@ -136,7 +136,8 @@ impl ParamMirror {
         self.dirty.store(true, Ordering::Release);
     }
 
-    /// Param `index`'s host value.
+    /// Tests only: param `index`'s host value.
+    #[cfg(test)]
     pub(crate) fn value(&self, index: usize) -> &AtomicF32 {
         &self.values[index]
     }

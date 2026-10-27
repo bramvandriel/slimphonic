@@ -309,8 +309,8 @@ struct SampleLibraryClip {
 }
 
 /// One placement of a library sample on a Sample or Recording track's
-/// lane, played through the track's hidden Sampler; `trim_start` becomes
-/// its "Start Offset". Untrimmed it follows the sample's natural length
+/// lane, played by the clip player; `trim_start` is where in the sample it
+/// starts. Untrimmed it follows the sample's natural length
 /// (so the tempo); an edge drag pins it. Its place in
 /// `Track::sample_instances` is its stacking order, later on top; the fades
 /// and gain are read through `clip_mix::resolve_clips`.
@@ -911,9 +911,6 @@ struct Track {
     midi_instances: Vec<MidiClipInstance>,
     /// Placements of library samples (Sample and Recording tracks only).
     sample_instances: Vec<SampleClipInstance>,
-    /// Which library sample the hidden Sampler currently has loaded, so
-    /// reloads happen only on change.
-    loaded_sample_id: Option<u64>,
     /// The parameters this lane drives, every one of them getting the
     /// same curve (Automation tracks only).
     automation_targets: Vec<parameters::ParameterId>,
@@ -1065,7 +1062,6 @@ impl Track {
             ),
             midi_instances: Vec::new(),
             sample_instances: Vec::new(),
-            loaded_sample_id: None,
             automation_targets: Vec::new(),
             lost_targets: Vec::new(),
             automation_instances: Vec::new(),
@@ -1114,8 +1110,6 @@ impl Track {
         self.test_note_held = false;
         self.sampler_waveform_cache = Default::default();
         self.param_undo = Default::default();
-        // The new instrument has none of the library samples loaded.
-        self.loaded_sample_id = None;
         self.editor_generation += 1;
         destroyed
     }
@@ -2324,7 +2318,6 @@ impl eframe::App for SlimphonicApp {
         for track in &mut self.tracks {
             track.track.set_muted(track.effective_muted());
         }
-        self.publish_sample_notes();
         self.publish_clip_schedules();
 
         // A deferred removal needs the next frame promptly.
@@ -2385,33 +2378,6 @@ fn playing_trim(instance: &MidiClipInstance, clip: &crate::midi_clip::MidiClip) 
         }
         _ => instance.trim_start,
     }
-}
-
-/// The library sample a Sample track's hidden Sampler should have loaded:
-/// the instance under the playhead, else the earliest upcoming one, else
-/// `None` (leave the current one). Two overlapping different-sample clips
-/// can't both be current — one Sampler per track.
-fn desired_sample_for_track(
-    sample_instances: &[SampleClipInstance],
-    sample_library: &[SampleLibraryClip],
-    tempo_bpm: f32,
-    playhead_beats: f32,
-) -> Option<u64> {
-    if let Some(inst) = sample_instances.iter().find(|inst| {
-        playhead_beats >= inst.start_beat
-            && playhead_beats < inst.start_beat + inst.length_beats(sample_library, tempo_bpm)
-    }) {
-        return Some(inst.sample_id);
-    }
-    sample_instances
-        .iter()
-        .filter(|inst| inst.start_beat >= playhead_beats)
-        .min_by(|a, b| {
-            a.start_beat
-                .partial_cmp(&b.start_beat)
-                .unwrap_or(std::cmp::Ordering::Equal)
-        })
-        .map(|inst| inst.sample_id)
 }
 
 #[cfg(test)]
@@ -2551,65 +2517,6 @@ mod instance_notes_tests {
             .map(|n| (n.note, n.start_beat))
             .collect();
         assert_eq!(starts, vec![(61, 16.0), (62, 20.0), (62, 24.0), (62, 28.0)]);
-    }
-}
-
-#[cfg(test)]
-mod desired_sample_for_track_tests {
-    use super::*;
-    use crate::clip_placement::PlacementLength;
-
-    fn inst(id: u64, sample_id: u64, start_beat: f32, length_beats: f32) -> SampleClipInstance {
-        SampleClipInstance {
-            id,
-            sample_id,
-            placement: Placement {
-                start_beat,
-                trim_start: 0.0,
-                length: PlacementLength::Pinned(length_beats),
-            },
-            fade_in: Default::default(),
-            fade_out: Default::default(),
-            gain_db: 0.0,
-        }
-    }
-
-    #[test]
-    fn picks_the_clip_the_playhead_is_currently_inside() {
-        let instances = vec![inst(1, 100, 0.0, 4.0), inst(2, 200, 4.0, 4.0)];
-        assert_eq!(
-            desired_sample_for_track(&instances, &[], 120.0, 5.0),
-            Some(200)
-        );
-    }
-
-    #[test]
-    fn falls_back_to_the_earliest_upcoming_clip_when_playhead_is_in_a_gap() {
-        let instances = vec![
-            inst(1, 100, 0.0, 2.0),
-            inst(2, 200, 10.0, 2.0),
-            inst(3, 300, 6.0, 2.0),
-        ];
-        // In a gap: the nearer upcoming clip (beat 6) wins.
-        assert_eq!(
-            desired_sample_for_track(&instances, &[], 120.0, 3.0),
-            Some(300)
-        );
-    }
-
-    #[test]
-    fn none_when_nothing_is_placed_at_or_after_the_playhead() {
-        let instances = vec![inst(1, 100, 0.0, 2.0)];
-        assert_eq!(
-            desired_sample_for_track(&instances, &[], 120.0, 5.0),
-            None,
-            "nothing upcoming to prepare for — leave whatever's loaded alone"
-        );
-    }
-
-    #[test]
-    fn none_on_an_empty_track() {
-        assert_eq!(desired_sample_for_track(&[], &[], 120.0, 0.0), None);
     }
 }
 

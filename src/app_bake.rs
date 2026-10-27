@@ -12,11 +12,10 @@
 use std::path::PathBuf;
 
 use crate::app_freeze::RunPurpose;
-use crate::app_tracks::hidden_sampler_params;
 use crate::audio::{self, TapPoint};
 use crate::lock::LockIgnorePoison;
 use crate::parameters::{ParameterId, ParameterOwner};
-use crate::{InstrumentKind, SlimphonicApp, TrackKind};
+use crate::{InstrumentSlot, SlimphonicApp, TrackKind};
 use eframe::egui;
 
 /// One connection a bake would cut. Holds ids, not names, so the line reads
@@ -511,19 +510,15 @@ impl SlimphonicApp {
             if self.tracks[idx].kind == TrackKind::Instrument {
                 self.tracks[idx].kind = TrackKind::Sample;
                 self.tracks[idx].midi_instances.clear();
-                self.tracks[idx].loaded_sample_id = None;
-                let source = InstrumentKind::Sampler.bundled_source();
-                // The hidden Sampler every Sample track has; it replaces the
-                // instrument wholesale (its editor closed with it).
-                self.load_instrument_onto_track(
-                    idx,
-                    &source,
-                    InstrumentKind::Sampler.label(),
-                    &hidden_sampler_params(),
-                    None,
-                    None,
-                    false,
-                );
+                // The clip player plays the baked clip; the outgoing
+                // instrument was stashed for undo above.
+                let track = &mut self.tracks[idx];
+                if track.reset_editor_for_new_instrument() {
+                    self.any_gui_destroyed_at = Some(self.ui_time);
+                }
+                track.track.set_instrument(None);
+                track.slot = InstrumentSlot::Empty;
+                track.groovebox = None;
                 self.tracks[idx].show_editor = false;
             } else {
                 // They would play twice beside the baked clip.
@@ -716,7 +711,7 @@ mod tests {
     use crate::audio_backend::fake::{FakeBackend, FakeDriver};
     use crate::instrument::Instrument;
     use crate::midi::DeviceId;
-    use crate::{MidiClipInstance, RouteTarget, Selection};
+    use crate::{InstrumentKind, MidiClipInstance, RouteTarget, Selection};
     use eframe::egui;
     use std::path::Path;
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -917,7 +912,7 @@ mod tests {
             1,
             "the effect stays"
         );
-        assert!(r.track().slot.handle().is_some(), "the hidden Sampler");
+        assert!(matches!(r.track().slot, InstrumentSlot::Empty));
         assert_eq!(r.track().sample_instances.len(), 1);
         let tempo = r.app.tempo_bpm as f64;
         let expected = (0.5 * tempo / 60.0).floor() as f32;
@@ -1053,6 +1048,22 @@ mod tests {
     fn instrument_params(r: &Rig) -> Vec<f32> {
         let handle = r.track().slot.handle().expect("the synth");
         handle.controls.iter().map(|c| c.value.get()).collect()
+    }
+
+    #[test]
+    fn a_baked_track_has_no_instrument() {
+        crate::settings::with_temp_config_home(|| {
+            let (mut r, _) = real_plugin_rig("Lead gone");
+            assert!(r.track().slot.handle().is_some(), "an instrument before");
+            r.bake(TapPoint::Dry);
+            assert!(matches!(r.track().slot, InstrumentSlot::Empty));
+            assert!(!r.track().show_editor);
+            r.app.undo();
+            assert!(
+                r.track().slot.handle().is_some(),
+                "undo brings the instrument back"
+            );
+        });
     }
 
     #[test]

@@ -6,7 +6,7 @@
 /// so an instrument swap (a new wrapper viewport) keeps the track's spot.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum EditorWindow {
-    /// A track's instrument editor (a Sample track's hidden Sampler too).
+    /// A track's instrument editor.
     Instrument(u64),
     /// An effect slot's editor, by slot id (on a track's chain or Master's).
     Effect(u64),

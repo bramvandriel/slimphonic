@@ -1374,15 +1374,8 @@ fn lane_clicks(
         if let Some(pos) = lane_response.interact_pointer_pos() {
             let beat = row.view.x_to_beat(lane_rect, pos.x);
             match lane_kind {
-                ClipKind::Sample => {
-                    if let Some((_, ClipRef::Sample(sample_id))) =
-                        row.libs.hit(track, lane_kind, beat)
-                    {
-                        row.actions.open_sampler_for = Some((i, sample_id));
-                        row.actions.focus_track_idx = Some(i);
-                        row.actions.open_and_focus = Some(i);
-                    }
-                }
+                // A sample clip has no editor to open.
+                ClipKind::Sample => {}
                 // Near the curve and off every point adds a
                 // point; anywhere else on a clip (a point
                 // included) opens the editor.

@@ -628,6 +628,8 @@ impl SlimphonicApp {
         // this (GUI) thread -- queued here, kicked off in one pass once
         // every track exists (`app_inputs::reconnect_track_input`).
         let mut pending_input_reconnects: Vec<usize> = Vec::new();
+        // Sample and Recording tracks saved with a hidden Sampler.
+        let mut ignored_samplers: Vec<usize> = Vec::new();
 
         for td in project_file.tracks {
             let audio_input_data = td.audio_input;
@@ -653,7 +655,12 @@ impl SlimphonicApp {
                     claims.push(crate::midi::routing::MidiClaim { device });
                 }
             }
-            if let project::InstrumentData::Plugin {
+            let plays_clips =
+                TrackKind::from_project_str(&td.kind).is_some_and(TrackKind::supports_sample_clips);
+            if plays_clips && matches!(td.instrument, project::InstrumentData::Plugin { .. }) {
+                // The clip player is their only sound source.
+                ignored_samplers.push(idx + 1);
+            } else if let project::InstrumentData::Plugin {
                 plugin,
                 sample_path,
             } = td.instrument
@@ -671,9 +678,6 @@ impl SlimphonicApp {
                         .as_deref()
                         .map(|p| (p, &mut sample_warnings)),
                     saved_state.as_ref(),
-                    !TrackKind::from_project_str(&td.kind)
-                        .unwrap_or(TrackKind::Instrument)
-                        .supports_sample_clips(),
                 );
                 if let Some(path) = &sample_path_abs {
                     let prefix = format!("track {}: {}", idx + 1, path.display());
@@ -990,6 +994,15 @@ impl SlimphonicApp {
                     slot.display_name
                 )),
             }
+        }
+
+        if !ignored_samplers.is_empty() {
+            let tracks: Vec<String> = ignored_samplers.iter().map(|n| n.to_string()).collect();
+            warnings.push(format!(
+                "tracks {}: the hidden Sampler saved with a Sample or Recording track is ignored; \
+                 the clip player plays its clips",
+                tracks.join(", ")
+            ));
         }
 
         // The hierarchy, now that every track exists; a broken one (a
@@ -3779,6 +3792,42 @@ mod sample_clip_fields_tests {
             );
             std::fs::remove_dir_all(&dir).ok();
             let _ = std::fs::remove_file(wav);
+        });
+    }
+
+    #[test]
+    fn an_old_project_s_hidden_sampler_is_ignored_with_one_warning() {
+        crate::settings::with_temp_config_home(|| {
+            let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+            app.add_track(crate::InstrumentKind::Sampler);
+            app.add_track(crate::InstrumentKind::Sample);
+            app.add_track(crate::InstrumentKind::Recording);
+            let dir =
+                std::env::temp_dir().join(format!("slimphonic_old_sampler_{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            app.save_project_as(dir.clone()).expect("save");
+            // An older file: the Sample and Recording tracks carry a Sampler.
+            let path = dir.join("project.json");
+            let mut json: serde_json::Value =
+                serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+            let tracks = json["tracks"].as_array_mut().unwrap();
+            let sampler = tracks[0]["instrument"].clone();
+            assert_eq!(sampler["kind"], "Plugin");
+            tracks[1]["instrument"] = sampler.clone();
+            tracks[2]["instrument"] = sampler;
+            std::fs::write(&path, serde_json::to_string(&json).unwrap()).unwrap();
+
+            let mut reopened = SlimphonicApp::new(egui::Context::default(), None, None);
+            reopened.open_project(dir.clone()).expect("open");
+            assert!(matches!(reopened.tracks[0].slot, InstrumentSlot::Plugin(_)));
+            for idx in [1, 2] {
+                assert!(matches!(reopened.tracks[idx].slot, InstrumentSlot::Empty));
+                assert!(reopened.tracks[idx].kind.supports_sample_clips());
+            }
+            let msg = reopened.status_message.clone().unwrap_or_default();
+            assert_eq!(msg.matches("hidden Sampler").count(), 1, "got: {msg:?}");
+            std::fs::remove_dir_all(&dir).ok();
         });
     }
 

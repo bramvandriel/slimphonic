@@ -88,13 +88,6 @@ fn apply_saved_params(controls: &[effects::EffectControl], params: &[(String, f3
     }
 }
 
-/// A Sample/Recording track's hidden Sampler plays each clip whole, as
-/// recorded: its Envelope starts off (the instrument Sampler's is on), so
-/// no attack fade or note-off release shapes the clip.
-pub(crate) fn hidden_sampler_params() -> [(String, f32); 1] {
-    [("Envelope".to_string(), 0.0)]
-}
-
 /// An editor window's own report that Escape was pressed in it. The window
 /// is its own viewport with its own input, which the root window's
 /// `update()` never sees, so it leaves the news in egui's shared memory
@@ -597,9 +590,8 @@ impl SlimphonicApp {
     /// `params` when the plugin takes it; `params` are the fallback.
     /// `sample` is a sample to load after it (the project's own copy wins
     /// over any path inside the state) and the warnings its decode reports
-    /// into (non-finite samples played as silence). `force_instrument_kind`
-    /// makes the track an Instrument track; off for a Sample/Recording
-    /// track's hidden Sampler, which must stay that track's own kind.
+    /// into (non-finite samples played as silence). The track becomes an
+    /// Instrument track.
     /// Never opens the editor (project open and undo must not pop one up);
     /// a user pick follows it with `open_editor_after_pick`. `None` if it
     /// failed to load (the status bar says why), else whether a given
@@ -613,7 +605,6 @@ impl SlimphonicApp {
         params: &[(String, f32)],
         sample: Option<(&Path, &mut crate::load_safety::LoadWarnings)>,
         saved_state: Option<&SavedPluginState>,
-        force_instrument_kind: bool,
     ) -> Option<bool> {
         let sample_rate = self.audio.as_ref().map(|a| a.sample_rate).unwrap_or(44100);
         let sample_path = sample.as_ref().map(|(path, _)| path.to_path_buf());
@@ -655,15 +646,13 @@ impl SlimphonicApp {
             track.track.instrument_readouts().set_may_sleep(may_sleep);
             track.slot = InstrumentSlot::Plugin(handle);
             crate::app_groovebox::sync_groovebox(track, meter);
-            if force_instrument_kind {
-                track.kind = TrackKind::Instrument;
-            }
+            track.kind = TrackKind::Instrument;
         }
         Some(loaded.state_refused)
     }
 
     /// Opens the editor of an instrument the user just picked from a menu.
-    /// Not for a Sample/Recording track's hidden Sampler, and not for the
+    /// Not for a Sample/Recording track, and not for the
     /// bundled Sampler at all: dropping a sample is about placing a sound,
     /// not tweaking knobs.
     pub(crate) fn open_editor_after_pick(&mut self, idx: usize) {
@@ -1093,7 +1082,6 @@ impl SlimphonicApp {
         let display_name = handle.display_name.clone();
         let sample_path = handle.sample_path.lock_ignore_poison().clone();
         let (editor_was_open, tab) = (track.show_editor, track.wrapper_tab);
-        let force_instrument_kind = !track.kind.supports_sample_clips();
         // Its first load already reported the sample's warnings.
         let mut ignored = crate::load_safety::LoadWarnings::default();
         let refused = self.load_instrument_onto_track(
@@ -1103,7 +1091,6 @@ impl SlimphonicApp {
             &params,
             sample_path.as_deref().map(|p| (p, &mut ignored)),
             state.as_ref(),
-            force_instrument_kind,
         );
         let Some(refused) = refused else {
             return;
@@ -1283,24 +1270,11 @@ impl SlimphonicApp {
                     TrackKind::Sample
                 };
             }
-            // A Sample or Recording track's hidden Sampler, loaded up front
-            // so the track plays whatever gets placed on it -- the same
-            // load for both, since Recording is a Samples track plus the
-            // recording workflow, never a separate playback path.
-            let source = InstrumentKind::Sampler.bundled_source();
-            self.load_instrument_onto_track(
-                idx,
-                &source,
-                InstrumentKind::Sampler.label(),
-                &hidden_sampler_params(),
-                None,
-                None,
-                false,
-            );
+            // The clip player plays what gets placed; the slot stays empty.
         } else {
             let source = kind.bundled_source();
             if self
-                .load_instrument_onto_track(idx, &source, kind.label(), &[], None, None, true)
+                .load_instrument_onto_track(idx, &source, kind.label(), &[], None, None)
                 .is_some()
             {
                 self.open_editor_after_pick(idx);
@@ -1404,8 +1378,12 @@ impl SlimphonicApp {
         self.push_app_undo();
         self.stash_outgoing_instrument_state(idx);
         let name = self.unique_instrument_name(kind.track_name());
-        if kind == InstrumentKind::Bus {
-            // A bus holds no generator.
+        if matches!(
+            kind,
+            InstrumentKind::Bus | InstrumentKind::Sample | InstrumentKind::Recording
+        ) {
+            // These hold no instrument (a bus holds no generator either);
+            // the clip player plays a Sample or Recording track's clips.
             if let Some(track) = self.tracks.get_mut(idx) {
                 if track.reset_editor_for_new_instrument() {
                     self.any_gui_destroyed_at = Some(self.ui_time);
@@ -1415,33 +1393,11 @@ impl SlimphonicApp {
                 track.track.set_instrument(None);
                 track.slot = InstrumentSlot::Empty;
                 track.groovebox = None;
-                track.kind = TrackKind::Bus;
-                track.name = name;
-            }
-            self.instrument_changed(idx);
-            return;
-        }
-        if kind == InstrumentKind::Sample || kind == InstrumentKind::Recording {
-            if let Some(track) = self.tracks.get_mut(idx) {
-                track.kind = if kind == InstrumentKind::Recording {
-                    TrackKind::Recording
-                } else {
-                    TrackKind::Sample
+                track.kind = match kind {
+                    InstrumentKind::Bus => TrackKind::Bus,
+                    InstrumentKind::Recording => TrackKind::Recording,
+                    _ => TrackKind::Sample,
                 };
-            }
-            // Every Sample/Recording track gets a hidden Sampler; the load
-            // replaces the old slot wholesale.
-            let source = InstrumentKind::Sampler.bundled_source();
-            self.load_instrument_onto_track(
-                idx,
-                &source,
-                InstrumentKind::Sampler.label(),
-                &hidden_sampler_params(),
-                None,
-                None,
-                false,
-            );
-            if let Some(track) = self.tracks.get_mut(idx) {
                 track.name = name;
             }
             self.instrument_changed(idx);
@@ -1449,7 +1405,7 @@ impl SlimphonicApp {
         }
         let source = kind.bundled_source();
         if self
-            .load_instrument_onto_track(idx, &source, kind.label(), &[], None, None, true)
+            .load_instrument_onto_track(idx, &source, kind.label(), &[], None, None)
             .is_some()
         {
             self.open_editor_after_pick(idx);
@@ -1471,7 +1427,7 @@ impl SlimphonicApp {
         let name = self.unique_instrument_name(display_name);
         let idx = self.add_track_with_name(name);
         if self
-            .load_instrument_onto_track(idx, source, display_name, &[], None, None, true)
+            .load_instrument_onto_track(idx, source, display_name, &[], None, None)
             .is_some()
         {
             self.open_editor_after_pick(idx);
@@ -1512,7 +1468,7 @@ impl SlimphonicApp {
         let display_name = Self::strip_slim_prefix(display_name);
         let name = self.unique_instrument_name(display_name);
         if self
-            .load_instrument_onto_track(idx, source, display_name, &[], None, None, true)
+            .load_instrument_onto_track(idx, source, display_name, &[], None, None)
             .is_some()
         {
             self.open_editor_after_pick(idx);
@@ -2594,18 +2550,6 @@ mod app_instrument_flow_tests {
         );
     }
 
-    /// A Sample track's hidden Sampler must not pop its editor open.
-    #[test]
-    pub(crate) fn creating_a_sample_track_does_not_open_its_hidden_samplers_editor() {
-        let ctx = egui::Context::default();
-        let mut app = SlimphonicApp::new(ctx, None, None);
-        let idx = app.add_track(InstrumentKind::Sample);
-        assert!(
-            !app.tracks[idx].show_editor,
-            "the Sample track's own hidden Sampler shouldn't open an editor"
-        );
-    }
-
     /// Opening a synth unloads the clip cursor.
     #[test]
     pub(crate) fn opening_an_instrument_editor_unloads_the_clip_cursor() {
@@ -2934,53 +2878,26 @@ mod track_kind_tests {
     }
 
     #[test]
-    pub(crate) fn adding_a_sample_track_sets_sample_kind_with_a_hidden_sampler() {
+    pub(crate) fn a_sample_track_has_no_instrument() {
         let ctx = egui::Context::default();
         let mut app = SlimphonicApp::new(ctx, None, None);
         let idx = app.add_track(InstrumentKind::Sample);
         assert!(app.tracks[idx].kind == TrackKind::Sample);
-        // Sample playback uses a real hidden Sampler instance.
-        assert!(
-            matches!(app.tracks[idx].slot, InstrumentSlot::Plugin(_)),
-            "expected a Sample track to have its own hidden Sampler loaded"
-        );
-        assert_eq!(app.tracks[idx].name, "Samples", "the track's own name must stay independent of the hidden Sampler's plugin display name");
+        // The clip player is its only sound source.
+        assert!(matches!(app.tracks[idx].slot, InstrumentSlot::Empty));
+        assert!(!app.tracks[idx].show_editor, "nothing to open an editor on");
+        assert_eq!(app.tracks[idx].name, "Samples");
     }
 
     #[test]
-    pub(crate) fn the_instrument_samplers_envelope_starts_on_a_hidden_samplers_off() {
-        let ctx = egui::Context::default();
-        let mut app = SlimphonicApp::new(ctx, None, None);
-        let envelope_of = |app: &SlimphonicApp, idx: usize| match &app.tracks[idx].slot {
-            InstrumentSlot::Plugin(handle) => handle
-                .controls
-                .iter()
-                .find(|c| c.has_name("Envelope"))
-                .expect("an Envelope param")
-                .value
-                .get(),
-            _ => panic!("expected a Clap slot"),
-        };
-        let instrument = app.add_track(InstrumentKind::Sampler);
-        assert_eq!(envelope_of(&app, instrument), 1.0);
-        for kind in [InstrumentKind::Sample, InstrumentKind::Recording] {
-            let idx = app.add_track(kind);
-            assert_eq!(envelope_of(&app, idx), 0.0, "{}", kind.label());
-        }
-    }
-
-    #[test]
-    pub(crate) fn adding_a_recording_track_sets_recording_kind_with_a_hidden_sampler() {
+    pub(crate) fn adding_a_recording_track_sets_recording_kind_with_no_instrument() {
         let ctx = egui::Context::default();
         let mut app = SlimphonicApp::new(ctx, None, None);
         let idx = app.add_track(InstrumentKind::Recording);
         assert!(app.tracks[idx].kind == TrackKind::Recording);
-        // Recording is a Samples track plus the recording workflow: it
-        // gets the identical hidden Sampler a plain Samples track does.
-        assert!(
-            matches!(app.tracks[idx].slot, InstrumentSlot::Plugin(_)),
-            "expected a Recording track to have its own hidden Sampler loaded"
-        );
+        // Recording is a Samples track plus the recording workflow: its
+        // slot is empty like a plain Samples track's.
+        assert!(matches!(app.tracks[idx].slot, InstrumentSlot::Empty));
         assert_eq!(app.tracks[idx].name, "Record");
         assert!(
             app.tracks[idx].audio_input.is_none(),
@@ -3038,7 +2955,7 @@ mod track_kind_tests {
     }
 
     #[test]
-    pub(crate) fn changing_an_instrument_track_to_sample_swaps_in_a_hidden_sampler() {
+    pub(crate) fn changing_an_instrument_track_to_sample_empties_its_slot() {
         let ctx = egui::Context::default();
         let mut app = SlimphonicApp::new(ctx, None, None);
         let idx = app.add_track(InstrumentKind::Sampler);
@@ -3047,7 +2964,8 @@ mod track_kind_tests {
         app.change_instrument(idx, InstrumentKind::Sample);
 
         assert!(app.tracks[idx].kind == TrackKind::Sample);
-        assert!(matches!(app.tracks[idx].slot, InstrumentSlot::Plugin(_)), "expected the old instrument to be replaced by the Sample track's own hidden Sampler, not cleared to Empty");
+        assert!(matches!(app.tracks[idx].slot, InstrumentSlot::Empty));
+        assert!(app.tracks[idx].groovebox.is_none());
     }
 
     #[test]
@@ -3983,7 +3901,6 @@ mod instrument_swap_editor_tests {
         let track = &mut app.tracks[idx];
         track.wrapper_tab = Some(WrapperTab::Generic);
         track.test_note_held = true;
-        track.loaded_sample_id = Some(7);
         track.gui_hidden_since = Some(1.0);
         let old_viewport = track.editor_viewport_id();
 
@@ -3992,7 +3909,6 @@ mod instrument_swap_editor_tests {
         assert_eq!(track.wrapper_tab, None);
         assert_eq!(track.gui_hidden_since, None);
         assert!(!track.test_note_held);
-        assert_eq!(track.loaded_sample_id, None);
         assert!(track.embedded_gui.is_none());
         assert!(!track.param_undo.can_undo());
         assert_ne!(track.editor_viewport_id(), old_viewport, "a fresh window");

@@ -685,8 +685,8 @@ impl SlimphonicApp {
             let idx = tracks.len();
             let mut track = match old_tracks.remove(&cs.id) {
                 Some(mut track) => {
-                    if keeps_instrument(&track, &cs.slot, cs.kind) {
-                        reload_changed_sample(&track, &cs.slot, cs.kind, sample_rate);
+                    if keeps_instrument(&track, &cs.slot) {
+                        reload_changed_sample(&track, &cs.slot, sample_rate);
                         // A checkpoint that carries the state goes back to it, the current
                         // one kept for the other direction.
                         if let Some(state) = cs.instrument_state {
@@ -823,7 +823,6 @@ impl SlimphonicApp {
             else {
                 continue;
             };
-            let force_instrument_kind = !self.tracks[idx].kind.supports_sample_clips();
             // Its first load already reported the sample's warnings.
             let mut ignored = crate::load_safety::LoadWarnings::default();
             let state_refused = self.load_instrument_onto_track(
@@ -833,7 +832,6 @@ impl SlimphonicApp {
                 &params,
                 sample_path.as_deref().map(|p| (p, &mut ignored)),
                 state.as_ref(),
-                force_instrument_kind,
             );
             if state_refused == Some(true) {
                 self.status_message = Some(format!(
@@ -1164,9 +1162,8 @@ pub(crate) fn chain_fingerprint(
 /// instrument track's sample is part of that too, since a snapshot without
 /// one can't be reached by loading a sample in place; it's reloaded in
 /// place when it merely differs (`reload_changed_sample`). A Sample/Recording
-/// track's hidden Sampler follows the playhead instead, so its sample
-/// never counts.
-fn keeps_instrument(track: &Track, slot: &SlotSnap, kind: TrackKind) -> bool {
+/// track has no instrument, so its sample never counts.
+fn keeps_instrument(track: &Track, slot: &SlotSnap) -> bool {
     match (slot, &track.slot) {
         (SlotSnap::Empty, InstrumentSlot::Empty) => true,
         (
@@ -1178,9 +1175,7 @@ fn keeps_instrument(track: &Track, slot: &SlotSnap, kind: TrackKind) -> bool {
             InstrumentSlot::Plugin(handle),
         ) => {
             *source == handle.source
-                && (kind.supports_sample_clips()
-                    || sample_path.is_some()
-                    || handle.sample_path.lock_ignore_poison().is_none())
+                && (sample_path.is_some() || handle.sample_path.lock_ignore_poison().is_none())
         }
         _ => false,
     }
@@ -1191,10 +1186,7 @@ fn keeps_instrument(track: &Track, slot: &SlotSnap, kind: TrackKind) -> bool {
 /// left alone: they belong to its editor window's own undo
 /// (`param_undo`), so an app undo never changes a knob the user can't
 /// see.
-fn reload_changed_sample(track: &Track, slot: &SlotSnap, kind: TrackKind, sample_rate: u32) {
-    if kind.supports_sample_clips() {
-        return;
-    }
+fn reload_changed_sample(track: &Track, slot: &SlotSnap, sample_rate: u32) {
     if let (
         SlotSnap::Plugin {
             sample_path: Some(path),

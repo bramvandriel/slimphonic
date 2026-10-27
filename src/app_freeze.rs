@@ -1339,8 +1339,8 @@ impl SlimphonicApp {
         track.track.input_pan().to_bits().hash(h);
     }
 
-    /// A Sample or Recording track's hidden Sampler follows the playhead, so
-    /// its sample and state never count.
+    /// Only an Instrument track has an instrument; a Sample or Recording
+    /// track's clips are not the instrument's state.
     fn hash_instrument(track: &crate::Track, h: &mut DefaultHasher) {
         if track.kind != TrackKind::Instrument {
             return;

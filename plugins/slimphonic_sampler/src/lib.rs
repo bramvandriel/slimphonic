@@ -398,8 +398,7 @@ struct Params {
     envelope_active: AtomicF32,
 }
 
-/// C4 (MIDI 60), matching `SAMPLE_CLIP_TRIGGER_NOTE`/`TEST_NOTE` on the
-/// host side; Sample-track playback triggers note 60 expecting rate 1.0.
+/// C4 (MIDI 60), matching `TEST_NOTE` on the host side.
 const DEFAULT_ROOT_KEY: f32 = 60.0;
 
 /// Every parameter in id order: name, range, flags and default, the one

@@ -572,20 +572,18 @@ fn installing_and_retiring_a_schedule_allocates_nothing_on_the_audio_thread() {
 
 /// Offline CPU benchmark, run by hand:
 /// `cargo test --release bench_mix_callback_clips -- --ignored --nocapture --test-threads=1`.
-/// One track playing a 12-beat clip through the hidden Sampler (the path this player
-/// replaced), through the clip player, and through the clip player with a crossfade-heavy
-/// stack (a clip every half beat, four deep, every edge a crossfade). Batches alternate
+/// One track playing a 12-beat clip through the clip player, and through the clip player
+/// with a crossfade-heavy stack (a clip every half beat, four deep, every edge a crossfade). Batches alternate
 /// within the process; µs per 256-frame block, the median of seven.
 #[test]
 #[ignore = "benchmark: run by hand with --release -- --ignored --nocapture --test-threads=1"]
 fn bench_mix_callback_clips() {
-    use super::sample_clip_tests::{place, sampler_track, SAMPLE_FRAMES};
+    // 12 beats at 120 BPM and 48 kHz.
+    const SAMPLE_FRAMES: usize = 12 * 24_000;
     let source = Arc::new(AudioBuffer {
         samples: crate::audio::test_signal::stereo(SAMPLE_FRAMES),
         frames: SAMPLE_FRAMES,
     });
-    let sampler = sampler_track();
-    place(&sampler, 0.0, 12.0, 0.0);
     let single = track_with(schedule(
         true,
         &[(input(1, 0.0, 12.0, &source), source.clone())],
@@ -595,7 +593,6 @@ fn bench_mix_callback_clips() {
         .collect();
     let heavy = track_with(schedule(true, &stack));
     let variants = [
-        ("hidden Sampler", sampler),
         ("clip player, one clip", single),
         ("clip player, crossfade-heavy stack", heavy),
     ];
