@@ -107,6 +107,18 @@ impl SlimphonicApp {
                 return None;
             }
         };
+        self.place_sample_instance(track_idx, sample_id, start_beat);
+        Some(sample_id)
+    }
+
+    /// One untrimmed instance of library sample `sample_id` on track
+    /// `track_idx`'s lane at `start_beat`. No undo step of its own.
+    pub(crate) fn place_sample_instance(
+        &mut self,
+        track_idx: usize,
+        sample_id: u64,
+        start_beat: f32,
+    ) {
         let start_beat = start_beat.max(0.0);
         let id = self.next_sample_instance_id;
         self.next_sample_instance_id += 1;
@@ -123,7 +135,6 @@ impl SlimphonicApp {
                 },
             });
         }
-        Some(sample_id)
     }
 
     /// Once per frame: loads every Sample/Recording track's hidden Sampler

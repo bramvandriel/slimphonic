@@ -8,6 +8,7 @@ mod fonts;
 // `biquad`/`fft` are separate crates (shared with the plugins), not
 // modules here.
 mod app_automation;
+mod app_bake;
 mod app_clip_play;
 mod app_clip_preview;
 mod app_clips;

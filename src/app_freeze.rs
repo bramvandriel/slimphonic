@@ -40,6 +40,11 @@ pub(crate) enum FreezeAction {
     Unfreeze,
     /// Render again on the same tap: the sources changed since the freeze.
     Refreeze,
+    /// Bake the instrument's sound into a sample clip; the effects stay
+    /// (`app_bake.rs`).
+    Bake,
+    /// Bake the sound through the effects, which are removed.
+    BakeWithEffects,
 }
 
 /// Instrument, Sample and Recording tracks can be frozen; Bus, Group and
@@ -115,21 +120,55 @@ impl SlimphonicApp {
 /// a wet freeze rings out.
 const TAIL_ALLOWANCE_SECS: f64 = 30.0;
 
+/// What a render run is for; the stems are rendered the same way.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum RunPurpose {
+    Freeze,
+    Refreeze,
+    /// `app_bake.rs`: the result replaces the track's sound for good.
+    Bake,
+}
+
+impl RunPurpose {
+    fn noun(self) -> &'static str {
+        match self {
+            RunPurpose::Bake => "Bake",
+            _ => "Freeze",
+        }
+    }
+
+    fn lower(self) -> &'static str {
+        match self {
+            RunPurpose::Bake => "bake",
+            _ => "freeze",
+        }
+    }
+
+    fn gerund(self) -> &'static str {
+        match self {
+            RunPurpose::Bake => "Baking",
+            _ => "Freezing",
+        }
+    }
+}
+
 /// A freeze render in progress, behind the modal dialog.
 pub(crate) struct FreezeRun {
+    pub(crate) purpose: RunPurpose,
     /// The tracks in the order their stems were asked for.
-    tracks: Vec<(u64, String)>,
+    pub(crate) tracks: Vec<(u64, String)>,
     /// Each track's tap, in the same order.
-    taps: Vec<TapPoint>,
-    /// A Refreeze: the frozen tracks that play their plugins for the run.
+    pub(crate) taps: Vec<TapPoint>,
+    /// A Refreeze or a Bake: the frozen tracks that play their plugins for
+    /// the run.
     live: Vec<u64>,
     progress: Arc<RenderProgress>,
     /// `dirty_fingerprint` when the render began: an edit made meanwhile
     /// changes it, and the result is then thrown away.
     generation: u64,
     end_beats: f64,
-    tempo: f64,
-    meter_denominator: u32,
+    pub(crate) tempo: f64,
+    pub(crate) meter_denominator: u32,
     /// Whether the plugins were switched to their offline mode.
     offline_plugins: bool,
     cancelling: bool,
@@ -194,6 +233,11 @@ impl FreezeState {
 
     pub(crate) fn is_running(&self) -> bool {
         self.run.is_some()
+    }
+
+    /// Track `id` no longer has a freeze the engine was given.
+    pub(crate) fn forget_published(&mut self, id: u64) {
+        self.published.remove(&id);
     }
 }
 
@@ -351,7 +395,7 @@ impl SlimphonicApp {
         self.freeze.dir = project_dir.join("frozen");
     }
 
-    fn frozen_path(&self, track_id: u64, render: u32) -> PathBuf {
+    pub(crate) fn frozen_path(&self, track_id: u64, render: u32) -> PathBuf {
         self.frozen_dir().join(file_name(track_id, render))
     }
 
@@ -386,6 +430,8 @@ impl SlimphonicApp {
             FreezeAction::FreezeWithEffects => self.begin_freeze(track_ids, TapPoint::Wet),
             FreezeAction::Unfreeze => self.unfreeze_tracks(track_ids),
             FreezeAction::Refreeze => self.begin_refreeze(track_ids),
+            FreezeAction::Bake => self.begin_bake(track_ids, TapPoint::Dry),
+            FreezeAction::BakeWithEffects => self.begin_bake(track_ids, TapPoint::Wet),
         }
     }
 
@@ -400,7 +446,7 @@ impl SlimphonicApp {
             .filter(|t| track_ids.contains(&t.id) && can_freeze(t.kind) && !t.is_frozen())
             .map(|t| (t.id, t.name.clone(), tap))
             .collect();
-        self.begin_freeze_run(tracks, false);
+        self.begin_freeze_run(tracks, RunPurpose::Freeze);
     }
 
     /// Freeze again, on each one's own tap, for every stale frozen track in
@@ -412,15 +458,20 @@ impl SlimphonicApp {
             .filter(|t| track_ids.contains(&t.id) && t.is_frozen_stale())
             .filter_map(|t| Some((t.id, t.name.clone(), t.frozen.as_ref()?.tap)))
             .collect();
-        self.begin_freeze_run(tracks, true);
+        self.begin_freeze_run(tracks, RunPurpose::Refreeze);
     }
 
-    fn begin_freeze_run(&mut self, tracks: Vec<(u64, String, TapPoint)>, refreeze: bool) {
+    pub(crate) fn begin_freeze_run(
+        &mut self,
+        tracks: Vec<(u64, String, TapPoint)>,
+        purpose: RunPurpose,
+    ) {
         if self.freeze.run.is_some() {
             return;
         }
         if let Some(reason) = self.export_blocked_reason() {
-            self.status_message = Some(reason.replace("exporting", "freezing"));
+            self.status_message =
+                Some(reason.replace("exporting", purpose.gerund().to_lowercase().as_str()));
             return;
         }
         if tracks.is_empty() {
@@ -428,7 +479,10 @@ impl SlimphonicApp {
         }
         let end_beats = self.song_length_beats() as f64;
         if end_beats <= 0.0 {
-            self.status_message = Some("Nothing to freeze: the song is empty.".to_string());
+            self.status_message = Some(format!(
+                "Nothing to {}: the song is empty.",
+                purpose.lower()
+            ));
             return;
         }
         if self.audio.is_none() {
@@ -437,10 +491,10 @@ impl SlimphonicApp {
         }
         self.stop_all();
         self.close_editor();
-        let live = if refreeze {
-            self.make_tracks_live(&tracks)
-        } else {
+        let live = if purpose == RunPurpose::Freeze {
             Vec::new()
+        } else {
+            self.make_tracks_live(&tracks)
         };
         let prep = self.prepare_render();
         let dir = self.frozen_dir();
@@ -461,6 +515,7 @@ impl SlimphonicApp {
         match started {
             Ok(progress) => {
                 self.freeze.run = Some(FreezeRun {
+                    purpose,
                     tracks: tracks
                         .iter()
                         .map(|(id, name, _)| (*id, name.clone()))
@@ -485,14 +540,18 @@ impl SlimphonicApp {
         }
     }
 
-    /// A Refreeze's start: each track plays its plugins instead of its file,
-    /// its chain switch as it is (a wet freeze never changes it). The ids.
+    /// A Refreeze's or a Bake's start: each frozen track plays its plugins
+    /// instead of its file, its chain switch as it is (a wet freeze never
+    /// changes it). The ids.
     fn make_tracks_live(&mut self, tracks: &[(u64, String, TapPoint)]) -> Vec<u64> {
         let mut live = Vec::new();
         for (id, _, _) in tracks {
             let Some(track) = self.tracks.iter().find(|t| t.id == *id) else {
                 continue;
             };
+            if !track.is_frozen() {
+                continue;
+            }
             track.track.set_frozen(None);
             self.freeze.published.remove(id);
             live.push(*id);
@@ -521,20 +580,26 @@ impl SlimphonicApp {
         }
         let lost = end.lost_blocks();
         let message = match end.result {
-            Err(RenderError::Cancelled) => "Freeze cancelled.".to_string(),
-            Err(RenderError::Failed(why)) => format!("Freeze failed: {why}"),
+            Err(RenderError::Cancelled) => format!("{} cancelled.", run.purpose.noun()),
+            Err(RenderError::Failed(why)) => format!("{} failed: {why}", run.purpose.noun()),
             Ok(rendered) => {
                 let message = if edited {
                     format!(
-                        "Freeze of {} discarded: the project changed while it rendered.",
+                        "{} of {} discarded: the project changed while it rendered.",
+                        run.purpose.noun(),
                         run.names()
                     )
+                } else if run.purpose == RunPurpose::Bake {
+                    self.finish_bake(&run, &rendered.stems)
                 } else {
                     self.finish_freeze(&run, &rendered.stems)
                 };
                 rendered.remove_files();
                 if lost > 0 && !edited {
-                    format!("{message} ({lost} blocks were lost while rendering; freeze again.)")
+                    format!(
+                        "{message} ({lost} blocks were lost while rendering; {} again.)",
+                        run.purpose.lower()
+                    )
                 } else {
                     message
                 }
@@ -542,7 +607,7 @@ impl SlimphonicApp {
         };
         self.status_message = Some(message);
         if !run.live.is_empty() {
-            // A Refreeze that made no new file plays the old one again.
+            // A Refreeze or Bake that made nothing new plays the old file again.
             self.refresh_frozen_audio();
         }
     }
@@ -999,7 +1064,7 @@ impl SlimphonicApp {
                     .rect_filled(rect, 0.0, egui::Color32::from_black_alpha(140));
             });
         let mut cancel = escape;
-        egui::Window::new("Freeze")
+        egui::Window::new(run.purpose.noun())
             .id(egui::Id::new("freeze_dialog"))
             .order(egui::Order::Foreground)
             .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
@@ -1013,7 +1078,11 @@ impl SlimphonicApp {
                 } else {
                     "instrument or with effects"
                 };
-                ui.label(format!("Freezing {} ({what})…", run.names()));
+                ui.label(format!(
+                    "{} {} ({what})…",
+                    run.purpose.gerund(),
+                    run.names()
+                ));
                 let fraction = run.progress.fraction();
                 ui.add(
                     egui::ProgressBar::new(fraction)

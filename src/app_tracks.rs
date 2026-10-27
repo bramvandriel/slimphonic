@@ -91,7 +91,7 @@ fn apply_saved_params(controls: &[effects::EffectControl], params: &[(String, f3
 /// A Sample/Recording track's hidden Sampler plays each clip whole, as
 /// recorded: its Envelope starts off (the instrument Sampler's is on), so
 /// no attack fade or note-off release shapes the clip.
-fn hidden_sampler_params() -> [(String, f32); 1] {
+pub(crate) fn hidden_sampler_params() -> [(String, f32); 1] {
     [("Envelope".to_string(), 0.0)]
 }
 

@@ -1255,25 +1255,35 @@ fn draw_track_context_menu(
     });
 }
 
-/// What a track's menu offers about freezing; `None` where the track
-/// cannot be frozen.
+/// What a track's menu offers about freezing and baking; `None` where the
+/// track cannot be frozen.
 #[derive(Clone, Copy)]
 struct FreezeMenu {
     frozen: bool,
     stale: bool,
+    /// An Instrument track: its bake may keep the effects.
+    instrument: bool,
 }
 
 fn freeze_menu_for(track: &crate::Track) -> Option<FreezeMenu> {
     crate::app_freeze::can_freeze(track.kind).then(|| FreezeMenu {
         frozen: track.is_frozen(),
         stale: track.is_frozen_stale(),
+        instrument: track.kind == crate::TrackKind::Instrument,
     })
 }
 
-/// Freeze and Freeze with effects, or Unfreeze on a frozen track.
+/// Freeze and Freeze with effects, or Unfreeze on a frozen track; then the
+/// bake entries.
 fn freeze_menu_entries(ui: &mut egui::Ui, menu: Option<FreezeMenu>) -> Option<FreezeAction> {
     let menu = menu?;
     ui.separator();
+    let freeze = freeze_entries(ui, menu);
+    let bake = bake_entries(ui, menu);
+    freeze.or(bake)
+}
+
+fn freeze_entries(ui: &mut egui::Ui, menu: FreezeMenu) -> Option<FreezeAction> {
     if menu.frozen {
         if menu.stale
             && ui
@@ -1302,6 +1312,28 @@ fn freeze_menu_entries(ui: &mut egui::Ui, menu: Option<FreezeMenu>) -> Option<Fr
         )
         .clicked()
         .then_some(FreezeAction::FreezeWithEffects)
+}
+
+/// Bake audio (Instrument tracks only: the effects stay) and Bake audio +
+/// effects (the chain is removed).
+fn bake_entries(ui: &mut egui::Ui, menu: FreezeMenu) -> Option<FreezeAction> {
+    ui.separator();
+    if menu.instrument
+        && ui
+            .button("Bake audio")
+            .on_hover_text(
+                "Turns the instrument's sound into a sample clip for good; the track becomes a Sample track and its effects stay.",
+            )
+            .clicked()
+    {
+        return Some(FreezeAction::Bake);
+    }
+    ui.button("Bake audio + effects")
+        .on_hover_text(
+            "Turns the track's sound, effects included, into a sample clip for good; the effects are removed.",
+        )
+        .clicked()
+        .then_some(FreezeAction::BakeWithEffects)
 }
 
 /// A track menu's Group / Ungroup entries (plan 1.6, 1.7): Group when

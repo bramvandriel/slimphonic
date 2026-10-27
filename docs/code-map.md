@@ -9,6 +9,7 @@ comment and its public items. "Area" is the document to read before changing it.
 | File | Owns | Area |
 |---|---|---|
 | `app_automation.rs` | Automation clip/instance lifecycle (track-bound and clip-bound), the LFO-macher's clips (creating one, `refresh_generated_automation` setting the render tempo, `grow_instances_to_minimum`, `apply_lfo_edits`) and resolving both into the audio thread's flattened shapes each frame. | `docs/session-model.md` |
+| `app_bake.rs` | Bake audio, session side: the track menu's Bake entries, the connections a bake would cut (`bake_casualties`, which refuses the bake for now), the swap of a track's sound for a sample clip in one undo step. Renders through `app_freeze.rs`'s run. | `docs/session-model.md` |
 | `app_clip_preview.rs` | The standalone clip-audition transport (Ctrl+Space): previewing a MIDI clip independent of the song transport; its `start_notes`/`release_ended`/`release_all` are shared with clip play. | `docs/session-model.md` |
 | `app_clip_play.rs` | Clip play: Space in a piano roll loops the clip's play range, the song where the placement plays it and the clip's own notes where it does not. | `docs/session-model.md` |
 | `app_clips.rs` | Clip-placement operations shared by every kind, generic over `PlacedClip`: move, remove, finish a Ctrl+drag duplicate; the clip multi-selection (`clip_selection`), the set edits (move, copy-drag, Ctrl+D, delete, split, quantize, the Left/Right nudges) and the clip clipboard. | `docs/session-model.md` |
