@@ -99,7 +99,8 @@ pub struct TrackHandle {
     /// only while the graph is enabled.
     pub(super) last_cost_ns: AtomicU32,
     /// The track renders on the callback thread whatever the graph does: a
-    /// plugin on it assumes one audio thread (`app_tracks::KEEP_ON_ONE_CORE`).
+    /// plugin on it assumes one audio thread (`app_tracks::KEEP_ON_ONE_CORE`, or
+    /// the user's "Keep on one core").
     /// The GUI raises it before swapping such a plugin in and lowers it
     /// after the plugin is gone.
     process_on_caller: AtomicBool,

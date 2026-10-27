@@ -144,36 +144,72 @@ fn keeps_hidden_editor_alive(source: Option<&PluginSource>, keep_alive: &[&str])
 /// only with a note on what breaks.
 pub(crate) const KEEP_ON_ONE_CORE: &[&str] = &[];
 
-/// Whether `source` is on the `kept` list.
-fn is_kept_on_one_core(source: &PluginSource, kept: &[&str]) -> bool {
-    source
-        .key()
-        .is_some_and(|key| kept.contains(&key.to_string().as_str()))
+/// Whether a plugin renders on the callback thread alone, as the Generic tab's
+/// "Keep on one core" shows it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct OneCore {
+    /// The effective value: the built-in list's verdict or the user's check.
+    pub kept: bool,
+    /// On the built-in list, so unchecking cannot release it.
+    pub listed: bool,
 }
 
-/// Whether the instrument or any insert of `track` is on the `kept` list.
-fn holds_kept_plugin(track: &Track, kept: &[&str]) -> bool {
+/// `source`'s "Keep on one core": on the `kept` list, or checked by the user in
+/// `prefs`. `None` for a plugin with no key to save a choice under.
+pub(crate) fn one_core_of(
+    source: &PluginSource,
+    kept: &[&str],
+    prefs: &crate::plugin_prefs::PluginPrefs,
+) -> Option<OneCore> {
+    let key = source.key()?;
+    let listed = kept.contains(&key.to_string().as_str());
+    Some(OneCore {
+        kept: listed || prefs.keeps_on_one_core(&key),
+        listed,
+    })
+}
+
+/// Whether `source` must stay on the callback thread.
+fn is_kept_on_one_core(
+    source: &PluginSource,
+    kept: &[&str],
+    prefs: &crate::plugin_prefs::PluginPrefs,
+) -> bool {
+    one_core_of(source, kept, prefs).is_some_and(|c| c.kept)
+}
+
+/// Whether the instrument or any insert of `track` must stay on the callback thread.
+fn holds_kept_plugin(
+    track: &Track,
+    kept: &[&str],
+    prefs: &crate::plugin_prefs::PluginPrefs,
+) -> bool {
     track
         .slot
         .handle()
-        .is_some_and(|h| is_kept_on_one_core(&h.source, kept))
+        .is_some_and(|h| is_kept_on_one_core(&h.source, kept, prefs))
         || track
             .track
             .effects
             .snapshot()
             .iter()
-            .any(|slot| is_kept_on_one_core(&slot.source, kept))
+            .any(|slot| is_kept_on_one_core(&slot.source, kept, prefs))
 }
 
 impl SlimphonicApp {
     /// Once a frame: how many workers the mixer may use, and which tracks
     /// stay on the callback thread. The swap sites raise a track's flag
     /// before a kept plugin goes in (`keep_for_incoming`); this lowers it
-    /// after the plugin is gone.
+    /// after the plugin is gone, and follows a "Keep on one core" check.
     pub(crate) fn push_graph_settings(&self, audio: &audio::AudioEngine) {
         audio.set_graph_cap(self.graph_cap_now());
+        self.push_keep_on_one_core();
+    }
+
+    /// Each track's callback-thread flag, from the built-in list and the user's checks.
+    fn push_keep_on_one_core(&self) {
         for track in &self.tracks {
-            let keep = holds_kept_plugin(track, KEEP_ON_ONE_CORE);
+            let keep = holds_kept_plugin(track, KEEP_ON_ONE_CORE, &self.web_catalog.prefs);
             if track.track.process_on_caller() != keep {
                 track.track.set_process_on_caller(keep);
             }
@@ -202,8 +238,12 @@ impl SlimphonicApp {
 
     /// Before a swap that brings `incoming` into `track`: a kept plugin
     /// must never render a block on a worker, so the flag goes up first.
-    fn keep_for_incoming(track: &audio::TrackHandle, incoming: &PluginSource) {
-        if is_kept_on_one_core(incoming, KEEP_ON_ONE_CORE) {
+    fn keep_for_incoming(
+        track: &audio::TrackHandle,
+        incoming: &PluginSource,
+        prefs: &crate::plugin_prefs::PluginPrefs,
+    ) {
+        if is_kept_on_one_core(incoming, KEEP_ON_ONE_CORE, prefs) {
             track.set_process_on_caller(true);
         }
     }
@@ -599,7 +639,7 @@ impl SlimphonicApp {
             if track.reset_editor_for_new_instrument() {
                 self.any_gui_destroyed_at = Some(self.ui_time);
             }
-            Self::keep_for_incoming(&track.track, source);
+            Self::keep_for_incoming(&track.track, source, &self.web_catalog.prefs);
             track.track.set_instrument(Some(loaded.plugin));
             track.track.instrument_readouts().set_may_sleep(may_sleep);
             track.slot = InstrumentSlot::Plugin(handle);
@@ -914,7 +954,7 @@ impl SlimphonicApp {
             .iter()
             .find(|t| std::ptr::eq(&t.track.effects, chain))
         {
-            Self::keep_for_incoming(&track.track, source);
+            Self::keep_for_incoming(&track.track, source, &self.web_catalog.prefs);
         }
         chain.edit(|slots| {
             let at = at.map_or(slots.len(), |at| at.min(slots.len()));
@@ -1003,7 +1043,7 @@ impl SlimphonicApp {
         *new.wrapper_tab.lock_ignore_poison() = tab;
         new.show_editor.store(editor_was_open, Ordering::Relaxed);
         if let EffectChainRef::Track(track) = &chain {
-            Self::keep_for_incoming(track, &new.source);
+            Self::keep_for_incoming(track, &new.source, &self.web_catalog.prefs);
         }
         chain.edit(|slots| {
             if let Some(at) = slots.iter().position(|s| s.id == slot_id) {
@@ -4259,6 +4299,71 @@ pub(crate) mod multi_track_tests {
 #[cfg(test)]
 mod threads_setting_tests {
     use super::*;
+
+    #[test]
+    fn a_keep_on_one_core_check_keeps_the_track_on_the_caller_and_unchecking_lets_it_go() {
+        crate::settings::with_temp_config_home(|| {
+            let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+            let idx = app.add_track(InstrumentKind::TriadicSynth);
+            let source = app.tracks[idx].slot.handle().unwrap().source.clone();
+            let key = source.key().unwrap();
+            app.push_keep_on_one_core();
+            assert!(
+                !app.tracks[idx].track.process_on_caller(),
+                "may share cores"
+            );
+            app.apply_keep_on_one_core_pick(Some(key.clone()), true);
+            app.push_keep_on_one_core();
+            assert!(
+                app.tracks[idx].track.process_on_caller(),
+                "the check keeps it"
+            );
+            assert_eq!(
+                one_core_of(&source, KEEP_ON_ONE_CORE, &app.web_catalog.prefs),
+                Some(OneCore {
+                    kept: true,
+                    listed: false
+                })
+            );
+            app.apply_keep_on_one_core_pick(Some(key), false);
+            app.push_keep_on_one_core();
+            assert!(
+                !app.tracks[idx].track.process_on_caller(),
+                "unchecked: back to the list"
+            );
+        });
+    }
+
+    #[test]
+    fn a_listed_plugin_stays_kept_when_the_user_unchecks_it() {
+        crate::settings::with_temp_config_home(|| {
+            let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+            let idx = app.add_track(InstrumentKind::TriadicSynth);
+            let source = app.tracks[idx].slot.handle().unwrap().source.clone();
+            let key = source.key().unwrap();
+            let listed = key.to_string();
+            let kept = [listed.as_str()];
+            app.apply_keep_on_one_core_pick(Some(key), false);
+            let one_core = one_core_of(&source, &kept, &app.web_catalog.prefs);
+            assert_eq!(
+                one_core,
+                Some(OneCore {
+                    kept: true,
+                    listed: true
+                })
+            );
+            assert!(holds_kept_plugin(
+                &app.tracks[idx],
+                &kept,
+                &app.web_catalog.prefs
+            ));
+            assert!(!holds_kept_plugin(
+                &app.tracks[idx],
+                &[],
+                &app.web_catalog.prefs
+            ));
+        });
+    }
 
     #[test]
     fn auto_sets_the_cap_and_off_sets_zero() {

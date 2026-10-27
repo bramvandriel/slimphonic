@@ -413,7 +413,9 @@ conversation, not ad hoc descriptions like "the left panel":
   saved, a new instance with it under the same slot id, applied after the
   frame by `reload_effect`/`reload_instrument`) and, for instruments, Test
   Note, then the "May be put to sleep when silent" checkbox (per plugin type,
-  `docs/plugin-hosting.md`), a separator, then each parameter as
+  `docs/plugin-hosting.md`), the "Keep on one core" checkbox (per plugin type,
+  `PluginPrefs::keeps_on_one_core`; greyed and checked for a plugin on
+  `app_tracks::KEEP_ON_ONE_CORE`) with its "Auto: ..." line, a separator, then each parameter as
   a row (name left, a fixed slider+value column flush right, so the
   rails line up; the value box is one fixed width, sized for the
   Compressor's "82 % ~4.5:1" (`VALUE_BOX_SAMPLE`): numbers keep at most

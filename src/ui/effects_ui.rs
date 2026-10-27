@@ -601,6 +601,8 @@ pub(crate) struct GenericHeadActions {
     pub reload: bool,
     /// The sleep checkbox's new state, if it was toggled.
     pub may_sleep: Option<bool>,
+    /// The "Keep on one core" checkbox's new state, if it was toggled.
+    pub keep_on_one_core: Option<bool>,
 }
 
 /// More visible controls than this start with their module headers closed.
@@ -2248,6 +2250,9 @@ fn draw_generic_panel(
         {
             head.may_sleep = Some(checked);
         }
+        if let Some(one_core) = facts.one_core {
+            head.keep_on_one_core = keep_on_one_core_row(ui, one_core);
+        }
         ui.separator();
         // Not shrunk sideways: the bar stays at the panel's right edge when every module
         // is collapsed.
@@ -2268,6 +2273,97 @@ fn draw_generic_panel(
         drawn
     })
     .inner
+}
+
+/// The Generic tab's "Keep on one core" checkbox and the built-in verdict under it; the
+/// new state if it was toggled. Greyed for a plugin on the built-in list, which
+/// unchecking cannot release.
+fn keep_on_one_core_row(ui: &mut egui::Ui, one_core: crate::app_tracks::OneCore) -> Option<bool> {
+    let mut checked = one_core.kept;
+    let state = super::widgets::WidgetState::active_if(!one_core.listed);
+    let changed = super::widgets::widget_state_scope(ui, state, |ui| {
+        super::widgets::checkbox_ui(ui, &mut checked, "Keep on one core")
+            .on_hover_text(
+                "Render this plugin on the audio thread itself, never on another core beside \
+                 other tracks: for a plugin that misbehaves with Threads on Auto",
+            )
+            .changed()
+    });
+    ui.label(if one_core.listed {
+        "Auto: kept on one core (known issue)"
+    } else {
+        "Auto: may share cores"
+    });
+    changed.then_some(checked)
+}
+
+#[cfg(test)]
+mod keep_on_one_core_tests {
+    use super::*;
+    use crate::app_tracks::OneCore;
+
+    /// Clicks the row's checkbox (press and release on two frames) and returns what the
+    /// row reported on each frame.
+    fn click_row(one_core: OneCore) -> Vec<Option<bool>> {
+        let ctx = crate::fonts::context();
+        let mut at = egui::Pos2::ZERO;
+        let mut picks = Vec::new();
+        let frame =
+            |events: Vec<egui::Event>, picks: &mut Vec<Option<bool>>, at: &mut egui::Pos2| {
+                let input = egui::RawInput {
+                    events,
+                    ..Default::default()
+                };
+                let _ = ctx.run(input, |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        *at = ui.cursor().min + egui::vec2(8.0, 8.0);
+                        picks.push(keep_on_one_core_row(ui, one_core));
+                    });
+                });
+            };
+        frame(Vec::new(), &mut picks, &mut at);
+        let press = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        let pos = at;
+        frame(
+            vec![egui::Event::PointerMoved(pos), press(pos, true)],
+            &mut picks,
+            &mut at,
+        );
+        frame(vec![press(pos, false)], &mut picks, &mut at);
+        picks
+    }
+
+    #[test]
+    fn the_checkbox_shows_the_effective_value_and_a_click_turns_it() {
+        let kept = OneCore {
+            kept: true,
+            listed: false,
+        };
+        assert_eq!(
+            click_row(kept).last(),
+            Some(&Some(false)),
+            "checked, so a click unchecks"
+        );
+        let shared = OneCore {
+            kept: false,
+            listed: false,
+        };
+        assert_eq!(click_row(shared).last(), Some(&Some(true)));
+    }
+
+    #[test]
+    fn a_listed_plugin_s_checkbox_ignores_clicks() {
+        let listed = OneCore {
+            kept: true,
+            listed: true,
+        };
+        assert!(click_row(listed).iter().all(Option::is_none));
+    }
 }
 
 /// A module header's fold triangle in the plain text grey rather than the widget
@@ -4195,11 +4291,15 @@ impl SlimphonicApp {
         // The Generic head's picks, applied after the loops.
         let mut reload_slots = Vec::new();
         let mut sleep_picks = Vec::new();
+        let mut one_core_picks = Vec::new();
         // The letters the effect wrappers grabbed for notes, played after.
         let mut playing_keys = false;
         let mut notes = Vec::new();
         let mut new_slot_sources = Vec::new();
         let prefs = &self.web_catalog.prefs;
+        let one_core = |source: &crate::plugin_source::PluginSource| {
+            crate::app_tracks::one_core_of(source, crate::app_tracks::KEEP_ON_ONE_CORE, prefs)
+        };
         let (keyboard_as_midi, main_window_focused) =
             (self.keyboard_as_midi_enabled, self.main_window_focused);
         let keys_for = |slot: &effects::EffectSlot| EffectWindowKeys {
@@ -4238,7 +4338,8 @@ impl SlimphonicApp {
                         &self.web_catalog.catalog,
                     )
                     .with_latency(slot.latency.load(Ordering::Relaxed), sample_rate)
-                    .with_host_calls(slot.readouts.host_calls.rates()),
+                    .with_host_calls(slot.readouts.host_calls.rates())
+                    .with_one_core(one_core(&slot.source)),
                     slot.source
                         .key()
                         .and_then(|key| self.web_catalog.prefs.gui_scale(&key)),
@@ -4257,6 +4358,9 @@ impl SlimphonicApp {
                 }
                 if let Some(on) = outcome.head_actions.may_sleep {
                     sleep_picks.push((slot.source.key(), on, slot.readouts.clone()));
+                }
+                if let Some(on) = outcome.head_actions.keep_on_one_core {
+                    one_core_picks.push((slot.source.key(), on));
                 }
                 if let Some((kind, source)) = outcome.new_slot_source {
                     new_slot_sources.push((
@@ -4296,7 +4400,8 @@ impl SlimphonicApp {
                         &self.web_catalog.catalog,
                     )
                     .with_latency(slot.latency.load(Ordering::Relaxed), sample_rate)
-                    .with_host_calls(slot.readouts.host_calls.rates()),
+                    .with_host_calls(slot.readouts.host_calls.rates())
+                    .with_one_core(one_core(&slot.source)),
                     slot.source
                         .key()
                         .and_then(|key| self.web_catalog.prefs.gui_scale(&key)),
@@ -4315,6 +4420,9 @@ impl SlimphonicApp {
                 }
                 if let Some(on) = outcome.head_actions.may_sleep {
                     sleep_picks.push((slot.source.key(), on, slot.readouts.clone()));
+                }
+                if let Some(on) = outcome.head_actions.keep_on_one_core {
+                    one_core_picks.push((slot.source.key(), on));
                 }
                 if let Some((kind, source)) = outcome.new_slot_source {
                     new_slot_sources.push((kind, slot.clone(), crate::RouteTarget::Master, source));
@@ -4339,6 +4447,9 @@ impl SlimphonicApp {
         }
         for (key, on, readouts) in sleep_picks {
             self.apply_may_sleep_pick(key, on, &readouts);
+        }
+        for (key, on) in one_core_picks {
+            self.apply_keep_on_one_core_pick(key, on);
         }
         for (chain, slot_id) in reload_slots {
             self.reload_effect(chain, slot_id);
@@ -4430,6 +4541,21 @@ impl SlimphonicApp {
         }
     }
 
+    /// Saves a "Keep on one core" pick; the next frame's `push_graph_settings` moves the
+    /// tracks holding the plugin.
+    pub(crate) fn apply_keep_on_one_core_pick(
+        &mut self,
+        key: Option<crate::plugin_key::PluginKey>,
+        on: bool,
+    ) {
+        let Some(key) = key else {
+            return;
+        };
+        if let Err(e) = self.web_catalog.prefs.set_keep_on_one_core(&key, on) {
+            self.status_message = Some(format!("Could not save the Keep on one core setting: {e}"));
+        }
+    }
+
     /// Every track with `show_editor` gets its own OS window via egui's
     /// multi-viewport support.
     pub(crate) fn draw_instrument_windows(&mut self, ctx: &egui::Context) {
@@ -4497,6 +4623,7 @@ impl SlimphonicApp {
         // The Generic head's picks, applied after the loop.
         let mut reload_tracks = Vec::new();
         let mut sleep_picks = Vec::new();
+        let mut one_core_picks = Vec::new();
         let mut groovebox_outputs = Vec::new();
         let mut groovebox_steps = Vec::new();
         let mut groovebox_space = None;
@@ -4563,9 +4690,16 @@ impl SlimphonicApp {
                 let key = track.slot.handle().and_then(|h| h.source.key());
                 sleep_picks.push((key, on, track.track.instrument_readouts()));
             }
+            if let Some(on) = outcome.head_actions.keep_on_one_core {
+                let key = track.slot.handle().and_then(|h| h.source.key());
+                one_core_picks.push((key, on));
+            }
         }
         for (key, on, readouts) in sleep_picks {
             self.apply_may_sleep_pick(key, on, &readouts);
+        }
+        for (key, on) in one_core_picks {
+            self.apply_keep_on_one_core_pick(key, on);
         }
         for id in reload_tracks {
             self.reload_instrument(id);
@@ -4867,7 +5001,10 @@ fn draw_instrument_window(
         .map(|h| plugin_facts(&h.source, plugins, catalog))
         .unwrap_or_default()
         .with_latency(track.track.instrument_latency(), sample_rate)
-        .with_host_calls(track.track.instrument_readouts().host_calls.rates());
+        .with_host_calls(track.track.instrument_readouts().host_calls.rates())
+        .with_one_core(slot.handle().and_then(|h| {
+            crate::app_tracks::one_core_of(&h.source, crate::app_tracks::KEEP_ON_ONE_CORE, prefs)
+        }));
     let test_note_held = &mut track.test_note_held;
     let sampler_waveform_cache = &mut track.sampler_waveform_cache;
     let wrapper_tab = &mut track.wrapper_tab;

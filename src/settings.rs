@@ -94,6 +94,10 @@ struct SettingsFile {
     /// strings); every other plugin may sleep.
     #[serde(default)]
     plugin_never_sleep: Vec<String>,
+    /// Plugins whose wrapper's "Keep on one core" the user checked (`PluginKey` strings):
+    /// every instance renders on the audio callback's own thread.
+    #[serde(default)]
+    plugin_keep_on_one_core: Vec<String>,
     /// The Audio popup's Threads choice (`Threads::id`); missing means Off.
     #[serde(default)]
     threads: Option<String>,
@@ -230,7 +234,8 @@ pub(crate) fn save_export_settings(export: &ExportSettings) -> Result<(), String
 }
 
 /// The user's per-plugin preferences as the file holds them: the two visibility lists, the
-/// category overrides, the native-GUI scales and the keys-to-plugin list, all keyed by `PluginKey` strings (parsed by the one
+/// category overrides, the native-GUI scales, the keys-to-plugin, never-sleep and
+/// keep-on-one-core lists, all keyed by `PluginKey` strings (parsed by the one
 /// owner, `plugin_prefs::PluginPrefs`).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct PluginPrefsState {
@@ -240,6 +245,7 @@ pub(crate) struct PluginPrefsState {
     pub gui_scales: std::collections::BTreeMap<String, u16>,
     pub keys_to_plugin: Vec<String>,
     pub never_sleep: Vec<String>,
+    pub keep_on_one_core: Vec<String>,
 }
 
 /// One plugin the Web tab installed: the files it placed (a `.clap`/`.vst3` file or bundle
@@ -696,6 +702,7 @@ pub(crate) fn load_plugin_prefs() -> PluginPrefsState {
         gui_scales: file.plugin_gui_scales,
         keys_to_plugin: file.plugin_keys_to_plugin,
         never_sleep: file.plugin_never_sleep,
+        keep_on_one_core: file.plugin_keep_on_one_core,
     }
 }
 
@@ -710,6 +717,7 @@ pub(crate) fn save_plugin_prefs(state: &PluginPrefsState) -> Result<(), String> 
     file.plugin_gui_scales = state.gui_scales.clone();
     file.plugin_keys_to_plugin = state.keys_to_plugin.clone();
     file.plugin_never_sleep = state.never_sleep.clone();
+    file.plugin_keep_on_one_core = state.keep_on_one_core.clone();
     write_settings_file(&file)
 }
 
@@ -1000,6 +1008,7 @@ mod tests {
                 gui_scales: [("vst3:00112233445566778899aabbccddeeff".to_string(), 125)].into(),
                 keys_to_plugin: vec!["clap:com.example.c".into()],
                 never_sleep: vec!["clap:com.example.d".into()],
+                keep_on_one_core: vec!["clap:com.example.e".into()],
             };
             save_plugin_prefs(&state).unwrap();
             assert_eq!(load_plugin_prefs(), state);

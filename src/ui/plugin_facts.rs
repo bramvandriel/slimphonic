@@ -31,6 +31,8 @@ pub(crate) struct PluginFacts {
     /// The plugin's host callbacks per second (flush, callback, rescan, restart, process),
     /// `None` while there are none (`PluginReadouts::host_calls`).
     pub host_calls: Option<[u32; 5]>,
+    /// The Generic tab's "Keep on one core", which the wrapper fills; `None` hides it.
+    pub one_core: Option<crate::app_tracks::OneCore>,
 }
 
 fn non_empty(text: &str) -> Option<String> {
@@ -85,6 +87,7 @@ pub(crate) fn plugin_facts(
         note: spec.facts_note,
         latency_ms: None,
         host_calls: None,
+        one_core: None,
     }
 }
 
@@ -98,6 +101,12 @@ impl PluginFacts {
     /// These facts with the plugin's host-call rates of the last second.
     pub(crate) fn with_host_calls(mut self, rates: Option<[u32; 5]>) -> Self {
         self.host_calls = rates;
+        self
+    }
+
+    /// These facts with the plugin's "Keep on one core" state.
+    pub(crate) fn with_one_core(mut self, one_core: Option<crate::app_tracks::OneCore>) -> Self {
+        self.one_core = one_core;
         self
     }
 
