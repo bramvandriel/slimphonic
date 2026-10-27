@@ -271,6 +271,7 @@ impl FakeDriver {
             callback_ns,
             *output_latency_ns,
             0,
+            0,
         );
         true
     }

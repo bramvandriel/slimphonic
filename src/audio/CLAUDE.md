@@ -24,6 +24,7 @@ Recording and input capture: `src/audio_input/CLAUDE.md`.
 | `note_input.rs` | `NoteInput`: a slot's cross-block delay queue that puts incoming notes on the slot's own clock, and the held notes it must end. |
 | `audio/bus_routing_tests/note_log_tests.rs` | Test-only: the per-track note log: contents, gating, a missed lock, overflow, no allocation. |
 | `audio/bus_routing_tests/note_alignment_tests.rs` | Test-only: a vocoder-shaped fake behind latency gets audio, sidechain and notes in the same frame; stop, mute, route, latency and bypass end held notes. |
+| `audio/cost_log.rs` | The cause log (`SLIMPHONIC_COST_LOG`): the entry types, the two rings, the CSV columns with their writers and parsers, the logger thread. |
 | `audio/parallel.rs` | The parallel track graph: the Dag built from `plan_routing`'s order, the per-slot scratch, the worker-count decision with hysteresis, the contention cap (late wakes, CPU pressure), the task around `render_track` (runs on `ThreadPool::run_dag`; off unless the GUI sets the cap). |
 | `audio/bus_routing_tests/graph_parallel_tests.rs` | Test-only: graph on against off, bit for bit; panics, kept-on-one-core, restarts, fan-out plugins, serial cases, the worker-count table. |
 | `audio/preview.rs` | `PreviewPlayer` (Browser sample audition) and `PreviewStream` (streamed preview ring). |
@@ -376,6 +377,25 @@ it: accumulating into the destination as each source finishes (arrival order)
 and skipping the fold for a track without sources; both would pass a "sounds
 the same" check and fail a digest. Test any change to the mix against the serial render
 over many seeds and worker counts, with exact equality.
+
+### The cause log (`audio/cost_log.rs`)
+
+`SLIMPHONIC_COST_LOG=<file>`, read once when the engine is built, writes the
+file (one row per rendered chunk: the device callback's fields repeated, then
+the chunk's phase times, the graph's `k`, invited and late workers and their
+arrivals) and `<file stem>.tracks.csv` (one row per track per chunk, its
+`last_cost_ns`). Unset, `EngineShared::cost_log` is `None`, `PhaseTimes` stays
+`None` and no extra clock is read. On, the callback only pushes fixed-size
+entries into two preallocated `SpscQueue` rings (no allocation, no lock); a
+normal-priority thread drains them every 50 ms. A full ring drops the entry and
+counts `cost_log_dropped` (outside `dropout_total`). Slack is logged two ways
+(`slack_a_ns` from the reported output latency, `slack_b_ns` from the ring fill)
+and `late_ns` says how late a callback came; both `b` and `late` need the
+device buffer the backend requested (`DuplexBlock::device_buffer_frames`, 0
+for the fake and offline backends). While logging, every serial block times its
+tracks, and nothing is logged during a render. The columns live in
+`CALLBACK_CSV_COLUMNS` / `TRACK_CSV_COLUMNS` beside `callback_row` / `track_row`,
+with `parse_callback_row` / `parse_track_row` for the report.
 
 ## The engine's own files and neighbours
 

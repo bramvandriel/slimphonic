@@ -83,6 +83,10 @@ impl AudioBackend for CpalPulseBackend {
         };
         let out_channels = config.channels as usize;
         let sample_rate = config.sample_rate.0;
+        let device_buffer_frames = match config.buffer_size {
+            cpal::BufferSize::Fixed(n) => n,
+            cpal::BufferSize::Default => 0,
+        };
         eprintln!(
             "Audio output: {out_channels} channel(s) @ {sample_rate}Hz, buffer {:?}",
             config.buffer_size
@@ -158,6 +162,7 @@ impl AudioBackend for CpalPulseBackend {
                         callback_ns,
                         latency_ns,
                         0,
+                        device_buffer_frames,
                     );
                 },
                 move |err| error_events.stream_error(&err.to_string()),

@@ -61,14 +61,18 @@ pub struct DropoutCounters {
     /// Times the graph gave a worker back to other programs (late wakes or
     /// CPU pressure). Not in `dropout_total`.
     pub graph_backoffs: AtomicU64,
+    /// Cause-log entries (`cost_log.rs`) that did not fit a full ring and
+    /// were dropped; only ever nonzero with `SLIMPHONIC_COST_LOG` set. Not in
+    /// `dropout_total`.
+    pub cost_log_dropped: AtomicU64,
 }
 
 /// A `DropoutCounters` reading: each counter's name and value, in a fixed
 /// order.
-pub type DropoutSnapshot = [(&'static str, u64); 16];
+pub type DropoutSnapshot = [(&'static str, u64); 17];
 
 impl DropoutCounters {
-    pub(super) fn named(&self) -> [(&'static str, &AtomicU64); 16] {
+    pub(super) fn named(&self) -> [(&'static str, &AtomicU64); 17] {
         [
             ("overrun_blocks", &self.overrun_blocks),
             ("xruns", &self.xruns),
@@ -86,6 +90,7 @@ impl DropoutCounters {
             ("graph_serial_blocks", &self.graph_serial_blocks),
             ("graph_worker_late", &self.graph_worker_late),
             ("graph_backoffs", &self.graph_backoffs),
+            ("cost_log_dropped", &self.cost_log_dropped),
         ]
     }
 
@@ -121,13 +126,16 @@ impl DropoutCounters {
 
 /// The number the Top menu's "⚠ N" shows: every counter except
 /// `stream_errors`, which describes the backend rather than a lost block,
-/// `plugin_restarts`, which a plugin asked for, and the `graph_*` counters,
-/// diagnostics of the track graph.
+/// `plugin_restarts`, which a plugin asked for, the `graph_*` counters,
+/// diagnostics of the track graph, and `cost_log_dropped`.
 pub fn dropout_total(snapshot: &DropoutSnapshot) -> u64 {
     snapshot
         .iter()
         .filter(|(name, _)| {
-            !matches!(*name, "stream_errors" | "plugin_restarts") && !name.starts_with("graph_")
+            !matches!(
+                *name,
+                "stream_errors" | "plugin_restarts" | "cost_log_dropped"
+            ) && !name.starts_with("graph_")
         })
         .map(|(_, n)| n)
         .sum()

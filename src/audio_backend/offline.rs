@@ -156,6 +156,7 @@ impl AudioStream for OfflineStream {
                             callback_ns,
                             0,
                             0,
+                            0,
                         );
                         observed.store(frames as u32, Ordering::Relaxed);
                         if sink.block(&output, channels) == OfflineFlow::Stop {

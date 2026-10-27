@@ -110,6 +110,11 @@ struct Shared {
     woken_at_ns: AtomicU64,
     late_after_ns: AtomicU64,
     on_time: AtomicU64,
+    /// Per worker (slot - 1): when it arrived for the current graph run, ns
+    /// since `epoch` (0: not yet), for the cause log.
+    arrived_ns: [AtomicU64; MAX_WORKERS],
+    /// The workers the last graph run invited, one bit per worker.
+    last_invited: AtomicU64,
     /// The last graph run had an invited worker arrive late.
     last_run_late: AtomicBool,
     /// Tests: worker 1 sleeps this long (ns) after waking for a graph run.
@@ -132,12 +137,14 @@ impl Shared {
                 std::thread::sleep(Duration::from_nanos(delay));
             }
         }
+        let now = self.now_ns();
+        self.arrived_ns[slot - 1].store(now.max(1), Ordering::Relaxed);
         let late_after = self.late_after_ns.load(Ordering::Relaxed);
         if late_after == 0 {
             return;
         }
         let woken_at = self.woken_at_ns.load(Ordering::Acquire);
-        if self.now_ns().saturating_sub(woken_at) <= late_after {
+        if now.saturating_sub(woken_at) <= late_after {
             self.on_time.fetch_or(1 << (slot - 1), Ordering::AcqRel);
         }
     }
@@ -235,6 +242,8 @@ impl ThreadPool {
             woken_at_ns: AtomicU64::new(0),
             late_after_ns: AtomicU64::new(0),
             on_time: AtomicU64::new(0),
+            arrived_ns: std::array::from_fn(|_| AtomicU64::new(0)),
+            last_invited: AtomicU64::new(0),
             last_run_late: AtomicBool::new(false),
             #[cfg(test)]
             delay_first_worker_ns: AtomicU64::new(0),
@@ -379,6 +388,7 @@ impl ThreadPool {
         }
         let s = &*self.shared;
         s.last_run_late.store(false, Ordering::Relaxed);
+        s.last_invited.store(0, Ordering::Relaxed);
         let invited = self.invite(k);
         if invited == 0
             || n > MAX_DAG_TASKS
@@ -389,6 +399,10 @@ impl ThreadPool {
             return run_serial(dag, task);
         }
         s.on_time.store(0, Ordering::Relaxed);
+        s.last_invited.store(invited, Ordering::Relaxed);
+        for arrived in &s.arrived_ns {
+            arrived.store(0, Ordering::Relaxed);
+        }
         let woken_at = s.now_ns();
         s.woken_at_ns.store(woken_at, Ordering::Release);
         let (generation, job) = open_run(&s.dag, invited, dag, task);
@@ -431,6 +445,26 @@ impl ThreadPool {
     /// Whether the last `run_dag` had an invited worker arrive late.
     pub(crate) fn last_run_was_late(&self) -> bool {
         self.shared.last_run_late.load(Ordering::Relaxed)
+    }
+
+    /// After `run_dag` returns: how many workers the last graph run invited,
+    /// and in `out` each worker's arrival in ns after the run's wake
+    /// (`u32::MAX` if it was not invited or had not arrived). Never allocates.
+    pub(crate) fn last_run_arrivals(&self, out: &mut [u32; MAX_WORKERS]) -> usize {
+        let s = &*self.shared;
+        let invited = s.last_invited.load(Ordering::Relaxed);
+        let woken_at = s.woken_at_ns.load(Ordering::Acquire);
+        for (i, slot) in out.iter_mut().enumerate() {
+            let arrived = s.arrived_ns[i].load(Ordering::Relaxed);
+            *slot = if invited >> i & 1 == 1 && arrived != 0 {
+                arrived
+                    .saturating_sub(woken_at)
+                    .min(u64::from(u32::MAX - 1)) as u32
+            } else {
+                u32::MAX
+            };
+        }
+        invited.count_ones() as usize
     }
 
     /// Tests: worker 1 sleeps `delay` after every wake for a graph run.
@@ -1119,6 +1153,20 @@ mod tests {
         run_wide(&pool, 1, 8, spin, &|_, _| {});
         assert!(!pool.last_run_was_late(), "the check is off");
         pool.delay_first_worker(Duration::ZERO);
+    }
+
+    #[test]
+    fn the_pool_reports_each_invited_workers_arrival_after_a_run() {
+        let _guard = TEST_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let pool = ThreadPool::with_workers(3);
+        let mut arrivals = [0u32; MAX_WORKERS];
+        run_wide(&pool, 2, 8, Duration::from_millis(4), &|_, _| {});
+        assert_eq!(pool.last_run_arrivals(&mut arrivals), 2);
+        let arrived = arrivals.iter().filter(|&&a| a != u32::MAX).count();
+        assert_eq!(arrived, 2, "the two invited workers arrived: {arrivals:?}");
+        run_wide(&pool, 0, 8, Duration::ZERO, &|_, _| {});
+        assert_eq!(pool.last_run_arrivals(&mut arrivals), 0);
+        assert!(arrivals.iter().all(|&a| a == u32::MAX), "none invited");
     }
 
     #[test]

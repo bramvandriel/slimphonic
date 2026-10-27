@@ -5,14 +5,18 @@
 //!   hands the replaced ones back to be freed elsewhere;
 //! - [`SpscRing`] streams `f32` samples one way;
 //! - [`BoundedMpsc`] queues `Copy` items from any number of threads, dropping
-//!   (and counting) on a full queue instead of waiting.
+//!   (and counting) on a full queue instead of waiting;
+//! - [`SpscQueue`] is the same for one producer and one consumer, with the
+//!   capacity chosen at construction and held on the heap.
 
 mod bounded_mpsc;
 mod mailbox;
+mod spsc_queue;
 mod spsc_ring;
 
 pub use bounded_mpsc::BoundedMpsc;
 pub use mailbox::Mailbox;
+pub use spsc_queue::SpscQueue;
 pub use spsc_ring::SpscRing;
 
 #[cfg(test)]

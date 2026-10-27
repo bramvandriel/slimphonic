@@ -2856,6 +2856,53 @@ fn bench_mix_callback() {
     );
 }
 
+/// `bench_mix_callback` with the cause log off and on, in batches that
+/// alternate within one process (the machine's clocks swing between runs):
+/// the log's cost per 256-frame block is the difference of the medians.
+#[test]
+#[ignore = "benchmark: run by hand with --release -- --ignored --nocapture --test-threads=1"]
+fn bench_mix_callback_cost_log() {
+    let tracks = bench_song_tracks(TrackHandle::new);
+    let mut harness = MixHarness::new(tracks);
+    harness.song_end_beats.set(8.0f32);
+    harness.playing.store(true, Ordering::Relaxed);
+    let path =
+        std::env::temp_dir().join(format!("slimphonic-cost-bench-{}.csv", std::process::id()));
+    let log = Arc::new(cost_log::CostLog::open(&path, 64, 1 << 17, false).unwrap());
+    let mut scratch = BlockScratch::new(256);
+    const BATCH: usize = 1000;
+    let mut batch = |harness: &mut MixHarness, on: bool| {
+        harness.shared.cost_log = on.then(|| log.clone());
+        scratch.callback.phases = on.then(PhaseTimes::default);
+        let start = std::time::Instant::now();
+        for _ in 0..BATCH {
+            scratch.callback.cost.begin_callback(0);
+            harness.render_into(&mut scratch);
+        }
+        let per_block = start.elapsed().as_secs_f64() * 1e6 / BATCH as f64;
+        log.drain_now().unwrap();
+        per_block
+    };
+    for _ in 0..2 {
+        batch(&mut harness, false);
+        batch(&mut harness, true);
+    }
+    let (mut off, mut on) = (Vec::new(), Vec::new());
+    for _ in 0..9 {
+        off.push(batch(&mut harness, false));
+        on.push(batch(&mut harness, true));
+    }
+    off.sort_by(|a, b| a.total_cmp(b));
+    on.sort_by(|a, b| a.total_cmp(b));
+    println!(
+        "[bench] mix_callback cost log, 8 TriadicSynth tracks + 1 Reverb: off {:.2} µs, on {:.2} µs \
+         per 256-frame block (median of 9 interleaved x {BATCH}); ring drops: {}",
+        off[4],
+        on[4],
+        harness.dropouts.snapshot().iter().find(|(n, _)| *n == "cost_log_dropped").unwrap().1
+    );
+}
+
 /// `bench_mix_callback_overhead`'s song: 32 trivial tracks, 24 of them via 8
 /// buses, 8 volume-automated, looping.
 fn overhead_harness() -> MixHarness {
@@ -3870,6 +3917,7 @@ fn a_reroute_and_a_track_removal_reach_the_audio_thread_together() {
     assert_eq!(graph.routes[0].to_master, Some(100.0));
 }
 
+mod cost_log_tests;
 mod engine_backend_tests;
 mod graph_fixture;
 mod graph_model;

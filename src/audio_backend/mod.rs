@@ -66,6 +66,9 @@ pub struct DuplexBlock<'a> {
     /// From the inputs' first frame reaching the converter until the
     /// callback started; 0 without in-block inputs.
     pub input_latency_ns: u64,
+    /// The device buffer size the stream asked for, in frames; 0 when the
+    /// backend chose it or has none (the cause log's slack needs it).
+    pub device_buffer_frames: u32,
 }
 
 /// The engine's side of a stream: called once per block on the backend's
@@ -337,6 +340,7 @@ pub(crate) fn run_block(
     callback_ns: u64,
     output_latency_ns: u64,
     input_latency_ns: u64,
+    device_buffer_frames: u32,
 ) {
     let frames = output.len() / out_channels.max(1);
     let (block_index, first_frame) = clock.advance(frames);
@@ -351,6 +355,7 @@ pub(crate) fn run_block(
         callback_ns,
         output_latency_ns,
         input_latency_ns,
+        device_buffer_frames,
     });
 }
 

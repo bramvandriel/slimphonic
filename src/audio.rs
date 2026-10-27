@@ -17,6 +17,7 @@ use crate::effects::EffectChain;
 use crate::instrument::Instrument;
 use crate::note_log::{self, RecordingSink};
 
+pub(crate) mod cost_log;
 mod dropouts;
 mod metronome;
 mod parallel;
@@ -248,6 +249,9 @@ pub(crate) struct EngineShared {
     /// The GUI's latest `platform::pressure` reading as f32 bits, `NO_PRESSURE`
     /// once the callback took it (`take_cpu_pressure`).
     cpu_pressure: AtomicU32,
+    /// The cause log (`cost_log.rs`), present only when `SLIMPHONIC_COST_LOG`
+    /// asked for it at start.
+    cost_log: Option<Arc<cost_log::CostLog>>,
     #[cfg(test)]
     graph_hooks: parallel::GraphHooks,
 }
@@ -311,6 +315,7 @@ impl EngineShared {
             graph_cap: AtomicU32::new(0),
             graph_workers_peak: AtomicU32::new(0),
             cpu_pressure: AtomicU32::new(NO_PRESSURE),
+            cost_log: None,
             #[cfg(test)]
             graph_hooks: parallel::GraphHooks::new(),
         }
@@ -370,6 +375,14 @@ impl AudioEngine {
 
     /// The engine on `backend`'s first device, at its preferred rate.
     pub fn with_backend(backend: Box<dyn AudioBackend>) -> Result<Self, String> {
+        Self::with_backend_and_cost_log(backend, cost_log::CostLog::from_env())
+    }
+
+    /// `with_backend` with the cause log given instead of read from the environment.
+    fn with_backend_and_cost_log(
+        backend: Box<dyn AudioBackend>,
+        cost_log: Option<Arc<cost_log::CostLog>>,
+    ) -> Result<Self, String> {
         let device = backend
             .devices()?
             .into_iter()
@@ -385,7 +398,9 @@ impl AudioEngine {
             backend.name()
         );
 
-        let shared = Arc::new(EngineShared::new(default_oversampling_factor(target_rate)));
+        let mut shared = EngineShared::new(default_oversampling_factor(target_rate));
+        shared.cost_log = cost_log;
+        let shared = Arc::new(shared);
         let mut engine = Self {
             backend,
             stream: None,
@@ -613,6 +628,9 @@ impl AudioEngine {
         let format = stream.format().clone();
         (self.sample_rate_min, self.sample_rate_max) = format.rate_range;
         self.sample_rate = format.sample_rate;
+        if let Some(log) = &self.shared.cost_log {
+            log.set_stream(frames, format.sample_rate);
+        }
         self.stream = Some(stream);
         Ok(())
     }
@@ -842,10 +860,11 @@ impl AudioEngine {
     /// GUI, once a frame: the most pool workers the mixer may render tracks
     /// on (`parallel::graph_cap`); 0 keeps it on the callback thread.
     pub fn set_graph_cap(&self, workers: usize) {
-        self.shared.graph_cap.store(
-            workers.min(crate::thread_pool::MAX_WORKERS) as u32,
-            Ordering::Relaxed,
-        );
+        let workers = workers.min(crate::thread_pool::MAX_WORKERS) as u32;
+        self.shared.graph_cap.store(workers, Ordering::Relaxed);
+        if let Some(log) = &self.shared.cost_log {
+            log.set_threads(workers);
+        }
     }
 
     /// The most workers the mixer may use, as the GUI last set it.
@@ -1024,6 +1043,9 @@ struct EngineProcess {
 impl EngineProcess {
     fn new(shared: Arc<EngineShared>, format: &StreamFormat) -> Self {
         let mut scratch = CallbackScratch::new(format.out_channels, format.sample_rate);
+        if shared.cost_log.is_some() {
+            scratch.phases = Some(PhaseTimes::default());
+        }
         // A rebuilt stream continues the transport; it isn't a fresh Play
         // or a Stop reset, so it keeps every automation override.
         scratch.routing.continue_transport(
@@ -1051,6 +1073,10 @@ impl Process for EngineProcess {
             drift,
         } = self;
         let (out_channels, sample_rate) = (block.out_channels, block.sample_rate);
+        // Read only with the cause log on and no render running.
+        let logging = shared.cost_log.is_some() && !shared.render.is_active();
+        let process_start = logging.then(std::time::Instant::now);
+        scratch.cost.begin_callback(block.first_frame);
         // A render's synthetic times say nothing about when the device
         // plays a frame.
         if !shared.render.is_active() {
@@ -1084,6 +1110,15 @@ impl Process for EngineProcess {
         // Counted, not printed: this is the audio thread (the GUI reports
         // `DropoutCounters`).
         DropoutCounters::add(&shared.dropouts.panicked_blocks, panicked);
+        if let (Some(log), Some(start)) = (&shared.cost_log, process_start) {
+            if scratch.cost.seen > 0 && !shared.render.is_active() {
+                let wall_ns = start.elapsed().as_nanos() as u64;
+                let entry = cost_log::CallbackEntry::assemble(block, wall_ns, &scratch.cost);
+                if !log.push_callback(entry) {
+                    DropoutCounters::add(&shared.dropouts.cost_log_dropped, 1);
+                }
+            }
+        }
         if *consecutive_panics >= REBUILD_AFTER_CONSECUTIVE_PANICS {
             shared.needs_rebuild.store(true, Ordering::Release);
         }
@@ -1368,24 +1403,44 @@ struct CallbackScratch {
     /// The output frame (`FrameClock`) of the next `mix_callback` block:
     /// set per backend block, advanced per rendered block.
     next_out_frame: u64,
-    /// Test builds only: where `mix_callback` records its per-phase timings
-    /// when a benchmark sets it. `None` by default.
-    #[cfg(test)]
+    /// Where `mix_callback` records its per-phase timings: set while the cause
+    /// log is on (or a benchmark sets it), `None` otherwise, so nothing is timed.
     phases: Option<PhaseTimes>,
+    /// The chunks of the callback in progress, for the cause log.
+    cost: cost_log::CostChunks,
 }
 
-/// Wall-clock ns of each phase of the last `mix_callback`, for the
-/// benchmark that models a parallel track graph.
-#[cfg(test)]
+/// Wall-clock ns of each phase of the last `mix_callback`, for the cause log
+/// and the benchmark that models a parallel track graph.
 #[derive(Default, Clone)]
 struct PhaseTimes {
     begin_block: u64,
     plan_routing: u64,
     track_automation: u64,
     clip_automation: u64,
-    /// Indexed by track; pre-sized by the benchmark, so no allocation here.
+    /// The track work: the graph run or the serial loop.
+    track_work: u64,
+    /// Workers the graph used this chunk (0: serial), how many it invited,
+    /// whether one was late, and each one's arrival after the wake.
+    graph_k: u8,
+    graph_invited: u8,
+    graph_late: bool,
+    graph_arrivals: [u32; cost_log::ARRIVALS],
+    /// Test builds: indexed by track; pre-sized by the benchmark, so no
+    /// allocation here.
+    #[cfg(test)]
     tracks: Vec<u64>,
     render_master: u64,
+}
+
+impl PhaseTimes {
+    /// Forgets the last chunk's graph run before this chunk's.
+    fn begin_chunk(&mut self) {
+        self.graph_k = 0;
+        self.graph_invited = 0;
+        self.graph_late = false;
+        self.graph_arrivals = [cost_log::NO_ARRIVAL; cost_log::ARRIVALS];
+    }
 }
 
 /// Adds the time from its creation to its drop to one track's slot.
@@ -1428,19 +1483,17 @@ impl CallbackScratch {
             metronome: Metronome::new(),
             clock_out: Default::default(),
             next_out_frame: 0,
-            #[cfg(test)]
             phases: None,
+            cost: cost_log::CostChunks::new(),
         }
     }
 
-    /// Test builds: the start of a timed phase, `None` unless timing is on.
-    #[cfg(test)]
+    /// The start of a timed phase, `None` unless timing is on.
     fn phase_start(&self) -> Option<std::time::Instant> {
         self.phases.as_ref().map(|_| std::time::Instant::now())
     }
 
-    /// Test builds: stores the time since `start` through `slot`.
-    #[cfg(test)]
+    /// Stores the time since `start` through `slot`.
     fn phase_end(
         &mut self,
         start: Option<std::time::Instant>,
@@ -1769,6 +1822,9 @@ fn mix_callback(
         return;
     }
     let rendering = shared.render.is_active();
+    if let Some(phases) = scratch.phases.as_mut() {
+        phases.begin_chunk();
+    }
     // Mixed in first so it passes through the master chain/pan/clip like
     // everything else.
     if !rendering {
@@ -1776,7 +1832,6 @@ fn mix_callback(
     }
 
     let frame_count = output.len() / out_channels;
-    #[cfg(test)]
     let timer = scratch.phase_start();
     let clock = begin_block(
         shared,
@@ -1785,7 +1840,6 @@ fn mix_callback(
         frame_count,
         scratch.next_out_frame,
     );
-    #[cfg(test)]
     scratch.phase_end(timer, |p| &mut p.begin_block);
     shared.transport_stamps.publish_block(
         scratch.next_out_frame,
@@ -1831,16 +1885,13 @@ fn mix_callback(
         }
         // Planned first: automation on a slot is read at the song position
         // its audio carries, which needs the latencies.
-        #[cfg(test)]
         let timer = scratch.phase_start();
         let master_path_latency =
             plan_routing(tracks, &graph.routes, &mut scratch.routing, output, &clock);
-        #[cfg(test)]
         scratch.phase_end(timer, |p| &mut p.plan_routing);
         shared
             .master_path_latency
             .store(master_path_latency, Ordering::Relaxed);
-        #[cfg(test)]
         let timer = scratch.phase_start();
         apply_track_automation(
             shared,
@@ -1849,12 +1900,9 @@ fn mix_callback(
             &clock,
             master_path_latency,
         );
-        #[cfg(test)]
         scratch.phase_end(timer, |p| &mut p.track_automation);
-        #[cfg(test)]
         let timer = scratch.phase_start();
         send_clip_automation(shared, tracks, &mut scratch.routing, &clock);
-        #[cfg(test)]
         scratch.phase_end(timer, |p| &mut p.clip_automation);
         render_tracks(
             shared,
@@ -1866,6 +1914,9 @@ fn mix_callback(
             &clock,
         );
         scratch.routing.block_serial += 1;
+        if !rendering {
+            push_track_costs(shared, tracks, scratch);
+        }
     }
 
     let graph = shared.tracks.current();
@@ -1873,7 +1924,6 @@ fn mix_callback(
         Some(g) => &g.tracks,
         None => &[],
     };
-    #[cfg(test)]
     let timer = scratch.phase_start();
     render_master(
         shared,
@@ -1884,7 +1934,6 @@ fn mix_callback(
         sample_rate,
         &clock,
     );
-    #[cfg(test)]
     scratch.phase_end(timer, |p| &mut p.render_master);
 
     if clock.is_playing {
@@ -1898,6 +1947,44 @@ fn mix_callback(
     // Off the clock, a render has no real-time budget to overrun.
     if !rendering {
         report_load(frame_count);
+        if let Some(phases) = scratch.phases.as_ref() {
+            let ns = |v: u64| v.min(u64::from(u32::MAX)) as u32;
+            let record = cost_log::ChunkRecord {
+                frames: frame_count as u32,
+                begin_block: ns(phases.begin_block),
+                plan_routing: ns(phases.plan_routing),
+                track_automation: ns(phases.track_automation),
+                clip_automation: ns(phases.clip_automation),
+                tracks: ns(phases.track_work),
+                render_master: ns(phases.render_master),
+                wall: ns(block_start.elapsed().as_nanos() as u64),
+                k: phases.graph_k,
+                invited: phases.graph_invited,
+                late_worker: phases.graph_late,
+                arrivals: phases.graph_arrivals,
+            };
+            scratch.cost.push(record);
+        }
+    }
+}
+
+/// Cause log: one entry per track for the chunk whose track work just ended,
+/// from each track's `last_cost_ns`. The callback is the only producer.
+fn push_track_costs(shared: &EngineShared, tracks: &[Arc<TrackHandle>], scratch: &CallbackScratch) {
+    let (Some(log), true) = (&shared.cost_log, scratch.phases.is_some()) else {
+        return;
+    };
+    let (first_frame, chunk) = (scratch.cost.first_frame, scratch.cost.next_index());
+    for track in tracks {
+        let pushed = log.push_track(cost_log::TrackCostEntry {
+            first_frame,
+            chunk,
+            track_id: track.id(),
+            wall_ns: track.last_cost_ns.load(Ordering::Relaxed),
+        });
+        if !pushed {
+            DropoutCounters::add(&shared.dropouts.cost_log_dropped, 1);
+        }
     }
 }
 
@@ -2769,8 +2856,7 @@ fn render_tracks(
     let CallbackScratch {
         graph,
         routing: routing_scratch,
-        #[cfg(test)]
-            phases: phase_times,
+        phases: phase_times,
         ..
     } = scratch;
     let RoutingScratch {
@@ -2824,6 +2910,7 @@ fn render_tracks(
         sample_rate,
         rendering,
     };
+    let track_work_start = phase_times.as_ref().map(|_| std::time::Instant::now());
     match graph.plan(shared, tracks, routing_scratch, &shape) {
         Some((pool, k)) => {
             shared
@@ -2834,6 +2921,11 @@ fn render_tracks(
             if graph.run(pool, k, &ctx, order).is_err() {
                 panic!("a track task panicked");
             }
+            if let Some(phases) = phase_times.as_mut() {
+                phases.graph_k = k as u8;
+                phases.graph_late = pool.last_run_was_late();
+                phases.graph_invited = pool.last_run_arrivals(&mut phases.graph_arrivals) as u8;
+            }
         }
         None => {
             // Counted only while the graph is enabled: with it off every block
@@ -2842,7 +2934,9 @@ fn render_tracks(
             if enabled {
                 DropoutCounters::add(&dropouts.graph_serial_blocks, 1);
             }
-            let measure = enabled && graph.measure_this_serial_block();
+            // The cause log wants every track's cost, Threads Off included.
+            let measure = (phase_times.is_some() && !rendering)
+                || (enabled && graph.measure_this_serial_block());
             let task = graph.caller();
             for &i in order.iter() {
                 #[cfg(test)]
@@ -2858,6 +2952,10 @@ fn render_tracks(
                 }
             }
         }
+    }
+
+    if let (Some(start), Some(phases)) = (track_work_start, phase_times.as_mut()) {
+        phases.track_work = start.elapsed().as_nanos() as u64;
     }
 
     // After every track: the stems and the direct-to-Master sum, in `order`,

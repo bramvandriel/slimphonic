@@ -133,6 +133,7 @@ fn dropout_label(name: &str) -> &str {
         "graph_serial_blocks" => "blocks the graph ran serially (not counted)",
         "graph_worker_late" => "graph runs with a late worker (not counted)",
         "graph_backoffs" => "workers given back to other programs (not counted)",
+        "cost_log_dropped" => "cause-log entries dropped (not counted)",
         other => other,
     }
 }
