@@ -559,6 +559,16 @@ impl SlimphonicApp {
         live
     }
 
+    /// Tests: counts the edits made so far as part of the render's input,
+    /// standing for a change the dirty fingerprint cannot see.
+    #[cfg(test)]
+    pub(crate) fn accept_edits_in_render(&mut self) {
+        let now = self.dirty_fingerprint();
+        if let Some(run) = &mut self.freeze.run {
+            run.generation = now;
+        }
+    }
+
     /// Once a frame: finishes the render when the engine reports its end.
     pub(crate) fn poll_freeze(&mut self) {
         let Some(run) = self.freeze.run.take() else {

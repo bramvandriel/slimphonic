@@ -1447,6 +1447,7 @@ struct SlimphonicApp {
     export_dialog: Option<ui::export_ui::ExportDialog>,
     /// A running freeze, the decoded frozen buffers and what was published.
     freeze: app_freeze::FreezeState,
+    bake: app_bake::BakeState,
     /// The "unsaved changes, quit anyway?" dialog is showing.
     quit_dialog_open: bool,
     /// File > New is asking about unsaved work (`draw_new_project_question`).
@@ -1737,6 +1738,7 @@ impl SlimphonicApp {
             folder_picker: None,
             export_dialog: None,
             freeze: app_freeze::FreezeState::new(),
+            bake: app_bake::BakeState::default(),
             quit_dialog_open: false,
             new_project_dialog_open: false,
             new_after_save: false,
@@ -2284,6 +2286,7 @@ impl eframe::App for SlimphonicApp {
         self.draw_folder_picker_window(ctx);
         self.draw_export_dialog(ctx);
         self.draw_freeze_dialog(ctx);
+        self.draw_bake_dialog(ctx);
         self.draw_sample_library_manager_window(ctx);
         let (effects_space_toggled, recorder_actions) = self.draw_effect_windows(ctx);
         self.apply_editor_close_policy(ctx, close_editor);

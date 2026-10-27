@@ -5,10 +5,11 @@
 //! would cut, and the swap.
 //!
 //! A bake that would cut a connection (a MIDI route into another track's
-//! effect, a device claim, a controller link, ...) is refused with a
-//! Status-bar line naming it; `bake_casualties` is the one list.
+//! effect, a device claim, a controller link, ...) asks first in a confirm
+//! dialog that lists them, then cleans them up in the bake's undo step;
+//! `bake_casualties_of` is the one list, for the dialog and the clean-up.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use crate::app_freeze::RunPurpose;
 use crate::app_tracks::hidden_sampler_params;
@@ -16,6 +17,7 @@ use crate::audio::{self, TapPoint};
 use crate::lock::LockIgnorePoison;
 use crate::parameters::{ParameterId, ParameterOwner};
 use crate::{InstrumentKind, SlimphonicApp, TrackKind};
+use eframe::egui;
 
 /// One connection a bake would cut. Holds ids, not names, so the line reads
 /// the names as they are when it is shown.
@@ -111,6 +113,44 @@ fn baked_file_name(track_name: &str, n: u32) -> String {
     format!("{safe} baked {n}.wav")
 }
 
+/// A bake's file, cropped and ready to swap in.
+#[derive(Clone, Debug)]
+pub(crate) struct BakedTrack {
+    id: u64,
+    name: String,
+    tap: TapPoint,
+    file: PathBuf,
+    start_beat: f32,
+}
+
+/// A bake waiting for the user's answer in the confirm dialog.
+pub(crate) struct PendingBake {
+    /// The tracks to bake, with their taps, in track order.
+    targets: Vec<(u64, String, TapPoint)>,
+    /// The list the dialog shows.
+    shown: Vec<BakeCasualty>,
+    /// `None`: asked before the render. `Some`: the render is done and its
+    /// files are cropped, waiting here because the list grew meanwhile.
+    ready: Option<Vec<BakedTrack>>,
+    /// What the finished render said about the tracks it did not bake.
+    notes: Vec<String>,
+}
+
+/// The bake state the app carries between frames.
+#[derive(Default)]
+pub(crate) struct BakeState {
+    pending: Option<PendingBake>,
+    /// The list the user has seen (or that was empty) for the bake in flight:
+    /// a longer one at apply time asks again.
+    confirmed: Vec<BakeCasualty>,
+    /// Targets the menu action skipped, named in the finished bake's line.
+    skipped: Vec<String>,
+}
+
+fn joined(names: &[String]) -> String {
+    names.join(", ")
+}
+
 impl SlimphonicApp {
     /// Where a bake's file goes: where takes go (`app_inputs.rs`), the
     /// project's `samples/`, or the temp dir for an unsaved project (a save
@@ -144,17 +184,30 @@ impl SlimphonicApp {
         owners
     }
 
-    /// Every connection baking track `track_id` at `tap` would cut, in the
-    /// order the spec lists them. Pure: nothing is changed.
-    pub(crate) fn bake_casualties(&self, track_id: u64, tap: TapPoint) -> Vec<BakeCasualty> {
-        let Some(track) = self.tracks.iter().find(|t| t.id == track_id) else {
-            return Vec::new();
-        };
-        let mut out = Vec::new();
+    /// Every connection baking `targets` together would cut, in the order
+    /// the spec lists them, each once. A route between two baked tracks
+    /// whose own slot goes too is not listed. Pure: nothing is changed.
+    pub(crate) fn bake_casualties_of(&self, targets: &[(u64, TapPoint)]) -> Vec<BakeCasualty> {
+        let targets: Vec<(u64, TapPoint)> = targets
+            .iter()
+            .copied()
+            .filter(|(id, _)| self.tracks.iter().any(|t| t.id == *id))
+            .collect();
+        let ids: Vec<u64> = targets.iter().map(|(id, _)| *id).collect();
         // Only an Instrument track takes MIDI; the others keep their kind.
-        let becomes_audio_only = track.kind == TrackKind::Instrument;
-        if becomes_audio_only {
-            let own_chain_stays = tap != TapPoint::Wet;
+        let audio_only: Vec<u64> = self
+            .tracks
+            .iter()
+            .filter(|t| t.kind == TrackKind::Instrument && ids.contains(&t.id))
+            .map(|t| t.id)
+            .collect();
+        let wet: Vec<u64> = targets
+            .iter()
+            .filter(|(_, tap)| *tap == TapPoint::Wet)
+            .map(|(id, _)| *id)
+            .collect();
+        let mut out = Vec::new();
+        if !audio_only.is_empty() {
             let master = self
                 .audio
                 .as_ref()
@@ -162,32 +215,46 @@ impl SlimphonicApp {
             let chains = self
                 .tracks
                 .iter()
-                .filter(|t| t.id != track_id || own_chain_stays)
+                .filter(|t| !wet.contains(&t.id))
                 .map(|t| (Some(t.id), t.track.effects.snapshot()))
                 .chain(master);
             for (owner, slots) in chains {
-                for slot in slots.iter().filter(|s| s.midi.get() == Some(track_id)) {
+                for slot in slots
+                    .iter()
+                    .filter(|s| s.midi.get().is_some_and(|src| audio_only.contains(&src)))
+                {
                     out.push(BakeCasualty::MidiRoute {
                         track: owner,
                         slot_name: slot.display_name.clone(),
                     });
                 }
             }
-            if !track.midi_claims.is_empty() {
-                out.push(BakeCasualty::DeviceClaims {
-                    count: track.midi_claims.len(),
-                });
+            let claims: usize = self
+                .tracks
+                .iter()
+                .filter(|t| audio_only.contains(&t.id))
+                .map(|t| t.midi_claims.len())
+                .sum();
+            if claims > 0 {
+                out.push(BakeCasualty::DeviceClaims { count: claims });
             }
-            for group in crate::track_hierarchy::ancestors(&self.tracks, track_id) {
-                let plays_clips = self.tracks.iter().any(|t| {
-                    t.id == group && t.kind == TrackKind::Group && !t.midi_instances.is_empty()
-                });
-                if plays_clips {
-                    out.push(BakeCasualty::GroupFanOut { group });
+            let mut groups: Vec<u64> = Vec::new();
+            for id in &audio_only {
+                for group in crate::track_hierarchy::ancestors(&self.tracks, *id) {
+                    let plays_clips = self.tracks.iter().any(|t| {
+                        t.id == group && t.kind == TrackKind::Group && !t.midi_instances.is_empty()
+                    });
+                    if plays_clips && !groups.contains(&group) {
+                        groups.push(group);
+                        out.push(BakeCasualty::GroupFanOut { group });
+                    }
                 }
             }
         }
-        let owners = self.bake_removed_owners(track_id, tap);
+        let owners: Vec<ParameterOwner> = targets
+            .iter()
+            .flat_map(|(id, tap)| self.bake_removed_owners(*id, *tap))
+            .collect();
         let goes = |id: &ParameterId| {
             let ParameterId::PluginParam(owner, _) = id;
             owners.contains(owner)
@@ -209,7 +276,7 @@ impl SlimphonicApp {
             if lost == 0 {
                 continue;
             }
-            if t.linked_to == Some(track_id) && lost == t.automation_targets.len() {
+            if t.linked_to.is_some_and(|l| ids.contains(&l)) && lost == t.automation_targets.len() {
                 out.push(BakeCasualty::AutomationTrackEmptied {
                     track: t.id,
                     count: lost,
@@ -224,181 +291,422 @@ impl SlimphonicApp {
         out
     }
 
-    /// The Status-bar line that refuses a bake of `track_id`, or `None` when
-    /// nothing would be cut.
-    fn bake_refusal(&self, track_id: u64, tap: TapPoint) -> Option<String> {
-        let casualties = self.bake_casualties(track_id, tap);
-        let first = casualties.first()?;
-        let name = self
-            .tracks
-            .iter()
-            .find(|t| t.id == track_id)
-            .map(|t| t.name.clone())?;
-        let more = match casualties.len() - 1 {
-            0 => String::new(),
-            n => format!(" (and {n} more)"),
-        };
-        Some(format!("Can't bake {name} yet: {}{more}", first.line(self)))
-    }
-
-    /// Starts the render of the one track in `track_ids` (`tap` Dry keeps
-    /// the effects, Wet removes them). A bake that cannot go ahead says why
-    /// in the Status bar.
+    /// Starts the bake of the tracks in `track_ids` that `tap` allows (`tap`
+    /// Dry keeps the effects and takes Instrument tracks, Wet removes them
+    /// and also takes Sample and Recording tracks), as one render and one
+    /// undo step. A track it leaves out is named in the finished line. When
+    /// the bake would cut connections it asks first (`draw_bake_dialog`).
     pub(crate) fn begin_bake(&mut self, track_ids: &[u64], tap: TapPoint) {
-        if track_ids.len() > 1 {
-            self.status_message = Some("Bake one track at a time.".to_string());
+        if self.freeze.is_running() || self.bake.pending.is_some() {
             return;
         }
-        let Some(track) = track_ids
-            .first()
-            .and_then(|id| self.tracks.iter().find(|t| t.id == *id))
-        else {
-            return;
-        };
-        let may_bake = match track.kind {
-            TrackKind::Instrument => true,
-            TrackKind::Sample | TrackKind::Recording => tap == TapPoint::Wet,
-            _ => false,
-        };
-        if !may_bake {
+        let mut targets = Vec::new();
+        let mut skipped = Vec::new();
+        for track in self.tracks.iter().filter(|t| track_ids.contains(&t.id)) {
+            let may_bake = match track.kind {
+                TrackKind::Instrument => true,
+                TrackKind::Sample | TrackKind::Recording => tap == TapPoint::Wet,
+                _ => false,
+            };
+            if may_bake {
+                targets.push((track.id, track.name.clone(), tap));
+            } else {
+                skipped.push(track.name.clone());
+            }
+        }
+        if targets.is_empty() {
+            if !skipped.is_empty() {
+                self.status_message = Some(format!(
+                    "Nothing to bake: {} can't be baked this way.",
+                    joined(&skipped)
+                ));
+            }
             return;
         }
-        let (id, name) = (track.id, track.name.clone());
-        if let Some(line) = self.bake_refusal(id, tap) {
-            self.status_message = Some(line);
-            return;
+        let taps: Vec<(u64, TapPoint)> = targets.iter().map(|(id, _, tap)| (*id, *tap)).collect();
+        let casualties = self.bake_casualties_of(&taps);
+        self.bake.skipped = skipped;
+        self.bake.confirmed = casualties.clone();
+        if casualties.is_empty() {
+            self.begin_freeze_run(targets, RunPurpose::Bake);
+        } else {
+            self.bake.pending = Some(PendingBake {
+                targets,
+                shown: casualties,
+                ready: None,
+                notes: Vec::new(),
+            });
         }
-        self.begin_freeze_run(vec![(id, name, tap)], RunPurpose::Bake);
     }
 
-    /// The finished render of a bake: crops it into the takes folder and
-    /// swaps the track's sound for it, in one undo step. The Status-bar line.
-    /// Stem 1 is the one track (`begin_track_render` numbers them in order).
+    /// The finished render of a bake: crops each stem into the takes folder
+    /// and swaps the tracks' sound for them, in one undo step. The
+    /// Status-bar line. A stem belongs to the track at `number - 1` of the
+    /// run (`begin_track_render` numbers them in order).
     pub(crate) fn finish_bake(
         &mut self,
         run: &crate::app_freeze::FreezeRun,
         stems: &[audio::RenderedStem],
     ) -> String {
-        let (Some((id, name)), Some(tap)) = (run.tracks.first(), run.taps.first().copied()) else {
-            return String::new();
-        };
-        let id = *id;
-        if !self.tracks.iter().any(|t| t.id == id) {
-            return format!("Bake of {name} failed: the track is gone.");
-        }
-        // The list can have grown while the render ran.
-        if let Some(line) = self.bake_refusal(id, tap) {
-            return line;
-        }
-        let Some(stem) = stems.iter().find(|s| s.number == 1) else {
-            return format!("Bake of {name} failed: the render made no file.");
-        };
         let dir = self.bake_dir();
         if let Err(e) = std::fs::create_dir_all(&dir) {
-            return format!(
-                "Bake of {name} failed: could not create {}: {e}",
-                dir.display()
-            );
+            return format!("Bake failed: could not create {}: {e}", dir.display());
         }
-        let dest = (1..)
-            .map(|n| dir.join(baked_file_name(name, n)))
-            .find(|p| !p.exists())
-            .expect("an unbounded range");
-        let out = match audio::crop_track_render(
-            &stem.path,
-            &dest,
-            run.tempo,
-            run.meter_denominator,
-            0.0,
-        ) {
-            Ok(Some(out)) => out,
-            Ok(None) => return format!("Nothing to bake: {name} is silent."),
-            Err(e) => return format!("Bake of {name} failed: {e}"),
-        };
-        match self.apply_bake(id, tap, &dest, out.start_beat as f32) {
-            Ok(()) => format!("Baked {name}."),
-            Err(e) => {
-                let _ = std::fs::remove_file(&dest);
-                format!("Bake of {name} failed: {e}")
+        let mut baked: Vec<BakedTrack> = Vec::new();
+        let mut silent: Vec<String> = Vec::new();
+        let mut notes: Vec<String> = Vec::new();
+        for (index, ((id, name), tap)) in run.tracks.iter().zip(&run.taps).enumerate() {
+            if !self.tracks.iter().any(|t| t.id == *id) {
+                notes.push(format!("Bake of {name} failed: the track is gone."));
+                continue;
+            }
+            let Some(stem) = stems.iter().find(|s| s.number == index + 1) else {
+                notes.push(format!("Bake of {name} failed: the render made no file."));
+                continue;
+            };
+            let dest = (1..)
+                .map(|n| dir.join(baked_file_name(name, n)))
+                .find(|p| !p.exists())
+                .expect("an unbounded range");
+            match audio::crop_track_render(&stem.path, &dest, run.tempo, run.meter_denominator, 0.0)
+            {
+                Ok(Some(out)) => baked.push(BakedTrack {
+                    id: *id,
+                    name: name.clone(),
+                    tap: *tap,
+                    file: dest,
+                    start_beat: out.start_beat as f32,
+                }),
+                Ok(None) => silent.push(name.clone()),
+                Err(e) => notes.push(format!("Bake of {name} failed: {e}")),
             }
         }
+        if !silent.is_empty() {
+            let verb = if silent.len() == 1 { "is" } else { "are" };
+            notes.push(format!(
+                "Nothing to bake: {} {verb} silent.",
+                joined(&silent)
+            ));
+        }
+        let skipped = std::mem::take(&mut self.bake.skipped);
+        if !skipped.is_empty() {
+            notes.push(format!(
+                "Skipped {}: not bakeable this way.",
+                joined(&skipped)
+            ));
+        }
+        if baked.is_empty() {
+            return notes.join(" ");
+        }
+        // The list can have grown while the render ran.
+        let taps: Vec<(u64, TapPoint)> = baked.iter().map(|b| (b.id, b.tap)).collect();
+        let casualties = self.bake_casualties_of(&taps);
+        if casualties.iter().any(|c| !self.bake.confirmed.contains(c)) {
+            self.bake.confirmed = casualties.clone();
+            self.bake.pending = Some(PendingBake {
+                targets: baked
+                    .iter()
+                    .map(|b| (b.id, b.name.clone(), b.tap))
+                    .collect(),
+                shown: casualties,
+                ready: Some(baked),
+                notes,
+            });
+            return "The bake is ready; it needs your answer first.".to_string();
+        }
+        self.finish_bake_with(baked, notes)
     }
 
-    /// Swaps track `id`'s sound for the sample clip `file`, placed at
-    /// `start_beat`: one undo step, taken after the outgoing plugins' states
-    /// are stashed on it.
-    fn apply_bake(
-        &mut self,
-        id: u64,
-        tap: TapPoint,
-        file: &Path,
-        start_beat: f32,
-    ) -> Result<(), String> {
-        let idx = self
+    /// Swaps the sound in and returns the Status-bar line, `notes` after it.
+    fn finish_bake_with(&mut self, baked: Vec<BakedTrack>, notes: Vec<String>) -> String {
+        let head = match self.apply_bake(&baked) {
+            Ok(()) => match baked.as_slice() {
+                [one] => format!("Baked {}.", one.name),
+                many => format!("Baked {} tracks.", many.len()),
+            },
+            Err(e) => {
+                for b in &baked {
+                    let _ = std::fs::remove_file(&b.file);
+                }
+                format!("Bake failed: {e}")
+            }
+        };
+        std::iter::once(head)
+            .chain(notes)
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+
+    /// Swaps each track's sound for its sample clip, placed at its start
+    /// beat, and cleans up the connections that went with it: one undo step,
+    /// taken after the outgoing plugins' states are stashed on it.
+    fn apply_bake(&mut self, baked: &[BakedTrack]) -> Result<(), String> {
+        if let Some(gone) = baked
+            .iter()
+            .find(|b| !self.tracks.iter().any(|t| t.id == b.id))
+        {
+            return Err(format!("{} is gone", gone.name));
+        }
+        let taps: Vec<(u64, TapPoint)> = baked.iter().map(|b| (b.id, b.tap)).collect();
+        let casualties = self.bake_casualties_of(&taps);
+        let removed_owners: Vec<ParameterOwner> = baked
+            .iter()
+            .flat_map(|b| self.bake_removed_owners(b.id, b.tap))
+            .collect();
+        let chains: Vec<Vec<std::sync::Arc<crate::effects::EffectSlot>>> = baked
+            .iter()
+            .map(|b| {
+                let idx = self
+                    .tracks
+                    .iter()
+                    .position(|t| t.id == b.id)
+                    .expect("checked");
+                self.tracks[idx].track.effects.snapshot()
+            })
+            .collect();
+        // Only an Instrument track took MIDI; read before the kinds change.
+        let audio_only: Vec<u64> = self
             .tracks
             .iter()
-            .position(|t| t.id == id)
-            .ok_or("the track is gone")?;
-        let kind = self.tracks[idx].kind;
-        let wet = tap == TapPoint::Wet;
-        let slots = self.tracks[idx].track.effects.snapshot();
+            .filter(|t| t.kind == TrackKind::Instrument && baked.iter().any(|b| b.id == t.id))
+            .map(|t| t.id)
+            .collect();
+        let library_len = self.sample_library.len();
         self.push_app_undo();
-        if kind == TrackKind::Instrument {
-            self.stash_outgoing_instrument_state(idx);
-        }
-        if wet {
-            for slot in &slots {
-                self.stash_outgoing_effect(crate::EffectChainId::Track(id), slot);
+        for (b, slots) in baked.iter().zip(&chains) {
+            let idx = self
+                .tracks
+                .iter()
+                .position(|t| t.id == b.id)
+                .expect("checked");
+            if self.tracks[idx].kind == TrackKind::Instrument {
+                self.stash_outgoing_instrument_state(idx);
+            }
+            if b.tap == TapPoint::Wet {
+                for slot in slots {
+                    self.stash_outgoing_effect(crate::EffectChainId::Track(b.id), slot);
+                }
             }
         }
         // Before any change, so a file that cannot be opened leaves the
         // project as it was.
-        let sample_id = match self.find_or_create_sample_clip(file) {
-            Ok(sample_id) => sample_id,
-            Err(e) => {
-                self.cancel_pending_undo();
-                return Err(e);
-            }
-        };
-
-        if kind == TrackKind::Instrument {
-            self.tracks[idx].kind = TrackKind::Sample;
-            self.tracks[idx].midi_instances.clear();
-            self.tracks[idx].loaded_sample_id = None;
-            let source = InstrumentKind::Sampler.bundled_source();
-            // The hidden Sampler every Sample track has; it replaces the
-            // instrument wholesale (its editor closed with it).
-            self.load_instrument_onto_track(
-                idx,
-                &source,
-                InstrumentKind::Sampler.label(),
-                &hidden_sampler_params(),
-                None,
-                None,
-                false,
-            );
-            self.tracks[idx].show_editor = false;
-        } else {
-            // They would play twice beside the baked clip.
-            self.tracks[idx].sample_instances.clear();
-        }
-        if wet {
-            for slot in &slots {
-                if slot.embedded_gui.lock_ignore_poison().is_some() {
-                    self.any_gui_destroyed_at = Some(self.ui_time);
+        let mut sample_ids = Vec::new();
+        for b in baked {
+            match self.find_or_create_sample_clip(&b.file) {
+                Ok(sample_id) => sample_ids.push(sample_id),
+                Err(e) => {
+                    self.sample_library.truncate(library_len);
+                    self.cancel_pending_undo();
+                    return Err(e);
                 }
-                slot.close_editor();
             }
-            // The old list drops here, outside the chain's locks.
-            drop(self.tracks[idx].track.effects.edit(std::mem::take));
         }
-        self.place_sample_instance(idx, sample_id, start_beat);
-        if self.tracks[idx].frozen.take().is_some() {
-            self.freeze.forget_published(id);
+
+        for ((b, slots), sample_id) in baked.iter().zip(&chains).zip(sample_ids) {
+            let idx = self
+                .tracks
+                .iter()
+                .position(|t| t.id == b.id)
+                .expect("checked");
+            if self.tracks[idx].kind == TrackKind::Instrument {
+                self.tracks[idx].kind = TrackKind::Sample;
+                self.tracks[idx].midi_instances.clear();
+                self.tracks[idx].loaded_sample_id = None;
+                let source = InstrumentKind::Sampler.bundled_source();
+                // The hidden Sampler every Sample track has; it replaces the
+                // instrument wholesale (its editor closed with it).
+                self.load_instrument_onto_track(
+                    idx,
+                    &source,
+                    InstrumentKind::Sampler.label(),
+                    &hidden_sampler_params(),
+                    None,
+                    None,
+                    false,
+                );
+                self.tracks[idx].show_editor = false;
+            } else {
+                // They would play twice beside the baked clip.
+                self.tracks[idx].sample_instances.clear();
+            }
+            if b.tap == TapPoint::Wet {
+                for slot in slots {
+                    if slot.embedded_gui.lock_ignore_poison().is_some() {
+                        self.any_gui_destroyed_at = Some(self.ui_time);
+                    }
+                    slot.close_editor();
+                }
+                // The old list drops here, outside the chain's locks.
+                drop(self.tracks[idx].track.effects.edit(std::mem::take));
+            }
+            self.place_sample_instance(idx, sample_id, b.start_beat);
+            if self.tracks[idx].frozen.take().is_some() {
+                self.freeze.forget_published(b.id);
+            }
         }
+        self.clean_up_after_bake(&audio_only, &casualties, &removed_owners);
         self.refresh_frozen_audio();
         self.prune_frozen_cache(None);
         Ok(())
+    }
+
+    /// Cuts what `casualties` listed, inside the bake's undo step (the
+    /// checkpoint taken first restores all of it: `AppSnapshot` holds the
+    /// claims, links, automation targets, the removed track and the slots'
+    /// MIDI sources).
+    fn clean_up_after_bake(
+        &mut self,
+        audio_only: &[u64],
+        casualties: &[BakeCasualty],
+        removed_owners: &[ParameterOwner],
+    ) {
+        for casualty in casualties {
+            match casualty {
+                // A route is cut at its slot; a slot that went with a wet
+                // bake is no longer in any chain.
+                BakeCasualty::MidiRoute { .. } => {
+                    let master = self.audio.as_ref().map(|a| a.master_effects.snapshot());
+                    let chains = self
+                        .tracks
+                        .iter()
+                        .map(|t| t.track.effects.snapshot())
+                        .chain(master);
+                    for slots in chains {
+                        for slot in &slots {
+                            for id in audio_only {
+                                if slot.midi.disconnect_from(*id) {
+                                    // Flagged as a deleted source so undo links it
+                                    // again (`restore_chain`); `set_midi_source`
+                                    // would forget the flag, so only its epoch
+                                    // bump is repeated.
+                                    slot.midi_epoch
+                                        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                                }
+                            }
+                        }
+                    }
+                }
+                BakeCasualty::DeviceClaims { .. } => {
+                    for track in self.tracks.iter_mut() {
+                        if audio_only.contains(&track.id) {
+                            track.midi_claims.clear();
+                        }
+                    }
+                }
+                // A Group's MIDI reaches Instrument children only
+                // (`midi_destination`), and the baked track is now a Sample
+                // track: nothing to change.
+                BakeCasualty::GroupFanOut { .. } => {}
+                BakeCasualty::ControllerLinks { .. } => {
+                    self.links.retain(|l| {
+                        let ParameterId::PluginParam(owner, _) = l.target;
+                        !(l.active && removed_owners.contains(&owner))
+                    });
+                    self.links_dirty = true;
+                }
+                BakeCasualty::AutomationTargets { .. }
+                | BakeCasualty::AutomationTrackEmptied { .. } => {}
+            }
+        }
+        if casualties.iter().any(|c| {
+            matches!(
+                c,
+                BakeCasualty::AutomationTargets { .. }
+                    | BakeCasualty::AutomationTrackEmptied { .. }
+            )
+        }) {
+            self.drop_targets_matching(|owner, _| removed_owners.contains(&owner));
+        }
+        // A Linked Automation Track left with nothing goes, as a deleted
+        // track's inner part (`remove_track` takes no checkpoint inside the
+        // step).
+        let emptied: Vec<u64> = casualties
+            .iter()
+            .filter_map(|c| match c {
+                BakeCasualty::AutomationTrackEmptied { track, .. } => Some(*track),
+                _ => None,
+            })
+            .collect();
+        self.within_last_undo_step(|app| {
+            for id in emptied {
+                if let Some(idx) = app.tracks.iter().position(|t| t.id == id) {
+                    app.remove_track(idx);
+                }
+            }
+        });
+    }
+}
+
+impl SlimphonicApp {
+    /// Once a frame: the confirm dialog of a bake that would cut connections.
+    /// Continue starts the render (or, when the render is done, swaps the
+    /// sound in); Cancel and Escape change nothing.
+    pub(crate) fn draw_bake_dialog(&mut self, ctx: &egui::Context) {
+        let Some(pending) = &self.bake.pending else {
+            return;
+        };
+        let title = match pending.targets.as_slice() {
+            [(_, name, _)] => format!("Bake {name}?"),
+            many => format!("Bake {} tracks?", many.len()),
+        };
+        let lines: Vec<String> = pending.shown.iter().map(|c| c.line(self)).collect();
+        crate::ui::window_placement::note_modal_dialog(ctx);
+        let escape = ctx.input(|i| i.key_pressed(egui::Key::Escape));
+        let screen = ctx.screen_rect();
+        egui::Area::new(egui::Id::new("bake_dialog_backdrop"))
+            .order(egui::Order::Middle)
+            .fixed_pos(screen.min)
+            .show(ctx, |ui| {
+                let (rect, _) = ui.allocate_exact_size(screen.size(), egui::Sense::click());
+                ui.painter()
+                    .rect_filled(rect, 0.0, egui::Color32::from_black_alpha(140));
+            });
+        let (mut go, mut cancel) = (false, escape);
+        egui::Window::new(title)
+            .id(egui::Id::new("bake_dialog"))
+            .order(egui::Order::Foreground)
+            .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+            .collapsible(false)
+            .resizable(false)
+            .show(ctx, |ui| {
+                ui.label("Baking cuts these connections:");
+                for line in &lines {
+                    ui.label(format!("\u{2022} {line}"));
+                }
+                ui.weak("One undo brings everything back.");
+                ui.horizontal(|ui| {
+                    go = ui.button("Continue").clicked();
+                    cancel |= ui.button("Cancel").clicked();
+                });
+            });
+        if cancel {
+            self.answer_bake(false);
+        } else if go {
+            self.answer_bake(true);
+        }
+    }
+
+    /// The user's answer to the bake dialog.
+    pub(crate) fn answer_bake(&mut self, go: bool) {
+        let Some(pending) = self.bake.pending.take() else {
+            return;
+        };
+        match (go, pending.ready) {
+            (true, None) => self.begin_freeze_run(pending.targets, RunPurpose::Bake),
+            (true, Some(baked)) => {
+                let line = self.finish_bake_with(baked, pending.notes);
+                self.status_message = Some(line);
+            }
+            (false, ready) => {
+                for b in ready.iter().flatten() {
+                    let _ = std::fs::remove_file(&b.file);
+                }
+                self.bake.skipped.clear();
+                if ready.is_some() {
+                    self.status_message = Some("Bake cancelled.".to_string());
+                }
+            }
+        }
     }
 }
 
@@ -410,6 +718,7 @@ mod tests {
     use crate::midi::DeviceId;
     use crate::{MidiClipInstance, RouteTarget, Selection};
     use eframe::egui;
+    use std::path::Path;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Arc;
 
@@ -858,6 +1167,12 @@ mod tests {
                 "midi route",
                 Box::new(move |r: &mut Rig| {
                     let other = on_a_second_track(r);
+                    // The rope is the route for MIDI: without it the pick is
+                    // cleared at the next route commit.
+                    r.app.tracks[r.idx].route_targets = vec![crate::RouteEdge {
+                        target: RouteTarget::Track(r.app.tracks[other].id),
+                        gain: 1.0,
+                    }];
                     let slot = unloadable_slot();
                     slot.set_midi_source(Some(r.id));
                     r.app.tracks[other].track.effects.edit(|s| s.push(slot));
@@ -888,6 +1203,10 @@ mod tests {
                             length: crate::clip_placement::PlacementLength::FollowsClip,
                         },
                     });
+                    // A parent stands above its children.
+                    let group_track = r.app.tracks.remove(group);
+                    r.app.tracks.insert(0, group_track);
+                    r.idx = 1;
                     r.app.tracks[r.idx].parent_id = Some(gid);
                     r.app.selection = Selection::Master;
                 }),
@@ -925,6 +1244,7 @@ mod tests {
                 "linked automation track left empty",
                 Box::new(|r: &mut Rig| {
                     let auto = r.app.add_automation_track();
+                    r.app.tracks[auto].parent_id = Some(r.id);
                     r.app.tracks[auto].linked_to = Some(r.id);
                     r.app.tracks[auto].automation_targets = vec![ParameterId::PluginParam(
                         ParameterOwner::Instrument(r.id),
@@ -950,33 +1270,287 @@ mod tests {
         ]
     }
 
+    /// What the per-frame pass does between a Continue and the end of the
+    /// render.
+    fn run_to_the_end(r: &mut Rig) {
+        r.app.publish_midi_notes(4.0);
+        assert!(r.app.freeze.is_running(), "{:?}", r.app.status_message);
+        finish(&mut r.app);
+    }
+
+    fn casualties_of(r: &Rig, tap: TapPoint) -> Vec<BakeCasualty> {
+        r.app.bake_casualties_of(&[(r.id, tap)])
+    }
+
     #[test]
-    fn a_bake_with_a_casualty_is_refused_and_changes_nothing() {
+    fn each_casualty_is_cleaned_after_continue_and_undo_restores_it() {
         for (what, build, tap) in casualty_scenarios() {
             let mut r = rig(&format!("Casualty {what}"));
             build(&mut r);
             r.app.app_undo_stack.clear();
-            let casualties = r.app.bake_casualties(r.id, tap);
+            let casualties = casualties_of(&r, tap);
             assert!(!casualties.is_empty(), "{what}: no casualty found");
             let lines: Vec<String> = casualties.iter().map(|c| c.line(&r.app)).collect();
             assert!(lines.iter().all(|l| !l.is_empty()), "{what}");
-            let kind = r.track().kind;
-            let effects = r.track().track.effects.snapshot().len();
             r.app.begin_bake(&[r.id], tap);
-            assert!(!r.app.freeze.is_running(), "{what}: it rendered");
-            let message = r.app.status_message.clone().unwrap_or_default();
-            assert!(
-                message.starts_with(&format!("Can't bake Casualty {what} yet: {}", lines[0])),
-                "{what}: {message}"
-            );
-            if lines.len() > 1 {
-                assert!(message.ends_with(&format!("(and {} more)", lines.len() - 1)));
-            }
-            assert_eq!(r.track().kind, kind);
-            assert_eq!(r.track().track.effects.snapshot().len(), effects);
+            assert!(!r.app.freeze.is_running(), "{what}: it rendered unasked");
+            let pending = r.app.bake.pending.as_ref().expect("the dialog is up");
+            assert_eq!(pending.shown, casualties, "{what}");
             assert!(r.app.app_undo_stack.is_empty(), "{what}");
-            assert!(r.samples().is_empty(), "{what}");
+            r.app.answer_bake(true);
+            run_to_the_end(&mut r);
+            assert_eq!(r.track().kind, TrackKind::Sample, "{what}");
+            assert_eq!(r.app.app_undo_stack.len(), 1, "{what}: one undo step");
+            assert!(
+                r.app.bake_casualties_of(&[(r.id, tap)]).is_empty(),
+                "{what}: still a casualty after the clean-up"
+            );
+            let other_midi_source = |r: &Rig| {
+                r.app
+                    .tracks
+                    .iter()
+                    .filter(|t| t.id != r.id)
+                    .flat_map(|t| t.track.effects.snapshot())
+                    .map(|s| s.midi.get())
+                    .collect::<Vec<_>>()
+            };
+            let auto_targets = |r: &Rig| -> Vec<usize> {
+                r.app
+                    .tracks
+                    .iter()
+                    .filter(|t| t.kind == TrackKind::Automation)
+                    .map(|t| t.automation_targets.len())
+                    .collect()
+            };
+            let (links, claims, sources, autos) = (
+                r.app.links.len(),
+                r.track().midi_claims.len(),
+                other_midi_source(&r),
+                auto_targets(&r),
+            );
+            match what {
+                "midi route" => assert_eq!(sources, vec![None], "{what}"),
+                "device claims" => assert_eq!(claims, 0, "{what}"),
+                "controller link" => assert_eq!(links, 0, "{what}"),
+                "automation targets" => assert_eq!(autos, vec![1], "{what}"),
+                "linked automation track left empty" => assert!(autos.is_empty(), "{what}"),
+                "effect target on a wet bake" => assert_eq!(autos, vec![0], "{what}"),
+                _ => {}
+            }
+            r.app.undo();
+            assert_eq!(r.track().kind, TrackKind::Instrument, "{what}");
+            match what {
+                "midi route" => assert_eq!(other_midi_source(&r), vec![Some(r.id)], "{what}"),
+                "device claims" => assert_eq!(r.track().midi_claims.len(), 1, "{what}"),
+                "controller link" => {
+                    assert_eq!(r.app.links.len(), 1, "{what}");
+                    assert!(r.app.links[0].active, "{what}");
+                }
+                "automation targets" => assert_eq!(auto_targets(&r), vec![2], "{what}"),
+                "linked automation track left empty" => {
+                    assert_eq!(auto_targets(&r), vec![1], "{what}")
+                }
+                "effect target on a wet bake" => assert_eq!(auto_targets(&r), vec![1], "{what}"),
+                _ => {}
+            }
+            // The rig's wet chain holds a plugin that cannot load again, so
+            // its slot does not come back; the other lists must.
+            if tap == TapPoint::Dry {
+                assert_eq!(
+                    casualties_of(&r, tap),
+                    casualties,
+                    "{what}: undo brings the same list back"
+                );
+            }
         }
+    }
+
+    #[test]
+    fn cancel_in_the_dialog_changes_nothing_and_renders_nothing() {
+        let mut r = rig("Cancelled");
+        r.app.tracks[r.idx].midi_claims = vec![crate::midi::routing::MidiClaim {
+            device: DeviceId::new("test:device"),
+        }];
+        r.app.app_undo_stack.clear();
+        r.app.begin_bake(&[r.id], TapPoint::Wet);
+        assert!(r.app.bake.pending.is_some());
+        r.app.answer_bake(false);
+        assert!(r.app.bake.pending.is_none());
+        assert!(!r.app.freeze.is_running());
+        assert_eq!(r.track().kind, TrackKind::Instrument);
+        assert_eq!(r.track().midi_claims.len(), 1);
+        assert_eq!(r.track().track.effects.snapshot().len(), 1);
+        assert!(r.app.app_undo_stack.is_empty());
+        assert!(r.samples().is_empty());
+    }
+
+    #[test]
+    fn no_dialog_when_nothing_would_be_lost() {
+        let mut r = rig("Plain");
+        r.app.begin_bake(&[r.id], TapPoint::Wet);
+        assert!(r.app.bake.pending.is_none());
+        assert!(r.app.freeze.is_running());
+        finish(&mut r.app);
+        assert_eq!(r.track().kind, TrackKind::Sample);
+    }
+
+    #[test]
+    fn a_list_that_grew_during_the_render_asks_again() {
+        let mut r = rig("Grew");
+        r.app.begin_bake(&[r.id], TapPoint::Dry);
+        assert!(r.app.freeze.is_running());
+        r.app.tracks[r.idx].midi_claims = vec![crate::midi::routing::MidiClaim {
+            device: DeviceId::new("test:device"),
+        }];
+        r.app.accept_edits_in_render();
+        finish(&mut r.app);
+        assert_eq!(r.track().kind, TrackKind::Instrument, "nothing swapped yet");
+        let pending = r.app.bake.pending.as_ref().expect("asked again");
+        assert_eq!(pending.shown, vec![BakeCasualty::DeviceClaims { count: 1 }]);
+        assert_eq!(
+            r.samples().len(),
+            1,
+            "the rendered file waits for the answer"
+        );
+        assert!(r.app.app_undo_stack.is_empty());
+        r.app.answer_bake(true);
+        assert_eq!(r.track().kind, TrackKind::Sample);
+        assert!(r.track().midi_claims.is_empty());
+        assert_eq!(r.app.status_message.as_deref(), Some("Baked Grew."));
+        assert_eq!(r.app.app_undo_stack.len(), 1);
+    }
+
+    #[test]
+    fn cancelling_the_second_question_removes_the_rendered_file() {
+        let mut r = rig("Grew and cancelled");
+        r.app.begin_bake(&[r.id], TapPoint::Dry);
+        r.app.tracks[r.idx].midi_claims = vec![crate::midi::routing::MidiClaim {
+            device: DeviceId::new("test:device"),
+        }];
+        r.app.accept_edits_in_render();
+        finish(&mut r.app);
+        r.app.answer_bake(false);
+        assert_eq!(r.track().kind, TrackKind::Instrument);
+        assert!(r.samples().is_empty());
+        assert_eq!(r.track().midi_claims.len(), 1);
+    }
+
+    #[test]
+    fn a_group_whose_only_instrument_is_baked_plays_its_clips_nowhere() {
+        let mut r = rig("Under a group");
+        let group = r.app.add_empty_instrument_track();
+        r.app.tracks[group].kind = TrackKind::Group;
+        let gid = r.app.tracks[group].id;
+        r.app.tracks[group].midi_instances.push(MidiClipInstance {
+            id: 99,
+            midi_id: r.app.midi_library[0].id,
+            placement: crate::clip_placement::Placement {
+                start_beat: 0.0,
+                trim_start: 0.0,
+                length: crate::clip_placement::PlacementLength::FollowsClip,
+            },
+        });
+        // A parent stands above its children.
+        let group_track = r.app.tracks.remove(group);
+        r.app.tracks.insert(0, group_track);
+        r.idx = 1;
+        r.app.tracks[r.idx].parent_id = Some(gid);
+        r.app.selection = Selection::Master;
+        assert_eq!(
+            crate::track_hierarchy::midi_destination(&r.app.tracks, gid),
+            vec![r.id]
+        );
+        r.app.begin_bake(&[r.id], TapPoint::Dry);
+        r.app.answer_bake(true);
+        run_to_the_end(&mut r);
+        assert_eq!(r.track().kind, TrackKind::Sample);
+        assert!(
+            crate::track_hierarchy::midi_destination(&r.app.tracks, gid).is_empty(),
+            "no data change was needed: a Sample track is no MIDI destination"
+        );
+        assert_eq!(
+            r.app
+                .tracks
+                .iter()
+                .find(|t| t.id == gid)
+                .unwrap()
+                .midi_instances
+                .len(),
+            1
+        );
+    }
+
+    /// A second Instrument track that plays the same late constant.
+    fn add_late_track(r: &mut Rig, name: &str) -> (usize, u64) {
+        let idx = r.app.add_empty_instrument_track();
+        r.app.tracks[idx].name = name.to_string();
+        let handle = r.app.tracks[idx].track.clone();
+        handle.set_instrument(Some(Box::new(LateDc { level: 0.25 })));
+        handle.set_routes_to_master(true);
+        r.app.audio.as_ref().unwrap().commit_routes();
+        r.app.selection = Selection::Master;
+        (idx, r.app.tracks[idx].id)
+    }
+
+    #[test]
+    fn baking_two_selected_tracks_is_one_render_and_one_undo_step() {
+        let mut r = rig("First");
+        let (idx2, id2) = add_late_track(&mut r, "Second");
+        r.app.app_undo_stack.clear();
+        r.app.apply_freeze_action(
+            &[r.id, id2],
+            crate::app_freeze::FreezeAction::BakeWithEffects,
+        );
+        run_to_the_end(&mut r);
+        assert_eq!(r.track().kind, TrackKind::Sample);
+        assert_eq!(r.app.tracks[idx2].kind, TrackKind::Sample);
+        assert_eq!(r.app.app_undo_stack.len(), 1, "one undo step");
+        assert_eq!(
+            r.samples(),
+            vec![
+                "First baked 1.wav".to_string(),
+                "Second baked 1.wav".to_string()
+            ]
+        );
+        assert_eq!(r.app.status_message.as_deref(), Some("Baked 2 tracks."));
+        r.app.undo();
+        assert_eq!(r.track().kind, TrackKind::Instrument);
+        assert_eq!(r.app.tracks[idx2].kind, TrackKind::Instrument);
+        assert!(r.app.app_undo_stack.is_empty());
+    }
+
+    #[test]
+    fn a_dry_bake_of_a_mixed_selection_skips_sample_tracks_and_says_so() {
+        let mut r = rig("Synth");
+        let (idx2, id2) = add_late_track(&mut r, "Loop");
+        r.app.tracks[idx2].kind = TrackKind::Sample;
+        r.app.begin_bake(&[r.id, id2], TapPoint::Dry);
+        run_to_the_end(&mut r);
+        assert_eq!(r.track().kind, TrackKind::Sample);
+        assert_eq!(r.app.tracks[idx2].kind, TrackKind::Sample);
+        assert_eq!(r.samples(), vec!["Synth baked 1.wav".to_string()]);
+        let message = r.app.status_message.clone().unwrap_or_default();
+        assert!(message.starts_with("Baked Synth."), "{message}");
+        assert!(message.contains("Skipped Loop"), "{message}");
+    }
+
+    #[test]
+    fn a_midi_route_between_two_baked_tracks_is_listed_once() {
+        let mut r = rig("Source");
+        let (idx2, id2) = add_late_track(&mut r, "Host");
+        let slot = unloadable_slot();
+        slot.set_midi_source(Some(r.id));
+        r.app.tracks[idx2].track.effects.edit(|s| s.push(slot));
+        let both = [(r.id, TapPoint::Dry), (id2, TapPoint::Dry)];
+        let routes = |list: Vec<BakeCasualty>| {
+            list.into_iter()
+                .filter(|c| matches!(c, BakeCasualty::MidiRoute { .. }))
+                .count()
+        };
+        assert_eq!(routes(r.app.bake_casualties_of(&both)), 1);
+        // Its own slot goes with a wet bake of the host: nothing is cut.
+        let wet = [(r.id, TapPoint::Dry), (id2, TapPoint::Wet)];
+        assert_eq!(routes(r.app.bake_casualties_of(&wet)), 0);
     }
 
     #[test]
@@ -1000,22 +1574,6 @@ mod tests {
             "Vocoder host loses 3 targets and is removed"
         );
         r.app.selection = Selection::Master;
-    }
-
-    #[test]
-    fn baking_several_tracks_says_one_at_a_time() {
-        let mut r = rig("Many");
-        let other = r.app.add_empty_instrument_track();
-        let other = r.app.tracks[other].id;
-        r.app.apply_freeze_action(
-            &[r.id, other],
-            crate::app_freeze::FreezeAction::BakeWithEffects,
-        );
-        assert!(!r.app.freeze.is_running());
-        assert_eq!(
-            r.app.status_message.as_deref(),
-            Some("Bake one track at a time.")
-        );
     }
 
     #[test]
