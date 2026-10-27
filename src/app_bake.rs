@@ -29,8 +29,6 @@ pub(crate) enum BakeCasualty {
     },
     /// The baked track hears this many MIDI devices.
     DeviceClaims { count: usize },
-    /// The computer keyboard and the device pool play the baked track.
-    KeyboardFocus,
     /// A Group's MIDI clips play through the baked track.
     GroupFanOut { group: u64 },
     /// Active controller links on parameters of the plugins that go.
@@ -70,7 +68,6 @@ impl BakeCasualty {
                     plural(*count, "claimed MIDI device", "claimed MIDI devices")
                 )
             }
-            BakeCasualty::KeyboardFocus => "The keyboard no longer plays it".to_string(),
             BakeCasualty::GroupFanOut { group } => {
                 format!("{} no longer plays its MIDI clips through it", name(*group))
             }
@@ -180,9 +177,6 @@ impl SlimphonicApp {
                 out.push(BakeCasualty::DeviceClaims {
                     count: track.midi_claims.len(),
                 });
-            }
-            if self.selection.focus() == Some(track_id) {
-                out.push(BakeCasualty::KeyboardFocus);
             }
             for group in crate::track_hierarchy::ancestors(&self.tracks, track_id) {
                 let plays_clips = self.tracks.iter().any(|t| {
@@ -880,11 +874,6 @@ mod tests {
                 TapPoint::Dry,
             ),
             (
-                "keyboard focus",
-                Box::new(|r: &mut Rig| r.app.selection = Selection::single(r.id)),
-                TapPoint::Dry,
-            ),
-            (
                 "group fan-out",
                 Box::new(|r: &mut Rig| {
                     let group = r.app.add_empty_instrument_track();
@@ -1066,6 +1055,14 @@ mod tests {
         assert!(r.app.app_undo_stack.is_empty());
         assert!(r.samples().is_empty());
         assert!(r.app.sample_library.is_empty());
+    }
+
+    #[test]
+    fn the_selected_track_bakes_though_the_keyboard_plays_it() {
+        let mut r = rig("Keys");
+        r.app.selection = Selection::single(r.id);
+        r.bake(TapPoint::Dry);
+        assert_eq!(r.track().kind, TrackKind::Sample);
     }
 
     #[test]
