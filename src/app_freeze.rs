@@ -123,8 +123,6 @@ pub(crate) struct FreezeRun {
     taps: Vec<TapPoint>,
     /// A Refreeze: the frozen tracks that play their plugins for the run.
     live: Vec<u64>,
-    /// The chain switch of each live wet track before the run turned it on.
-    chains_were: Vec<(u64, bool)>,
     progress: Arc<RenderProgress>,
     /// `dirty_fingerprint` when the render began: an edit made meanwhile
     /// changes it, and the result is then thrown away.
@@ -439,10 +437,10 @@ impl SlimphonicApp {
         }
         self.stop_all();
         self.close_editor();
-        let (live, chains_were) = if refreeze {
+        let live = if refreeze {
             self.make_tracks_live(&tracks)
         } else {
-            (Vec::new(), Vec::new())
+            Vec::new()
         };
         let prep = self.prepare_render();
         let dir = self.frozen_dir();
@@ -469,7 +467,6 @@ impl SlimphonicApp {
                         .collect(),
                     taps: taps.iter().map(|(_, tap)| *tap).collect(),
                     live,
-                    chains_were,
                     progress,
                     // After the plugins went offline: that switch is not an edit.
                     generation: self.dirty_fingerprint(),
@@ -482,7 +479,6 @@ impl SlimphonicApp {
             }
             Err(e) => {
                 self.restore_after_render();
-                self.restore_chains(&chains_were);
                 self.refresh_frozen_audio();
                 self.status_message = Some(e);
             }
@@ -490,36 +486,18 @@ impl SlimphonicApp {
     }
 
     /// A Refreeze's start: each track plays its plugins instead of its file,
-    /// and a wet one's chain is switched on. The ids, and the chain switches
-    /// to put back.
-    fn make_tracks_live(
-        &mut self,
-        tracks: &[(u64, String, TapPoint)],
-    ) -> (Vec<u64>, Vec<(u64, bool)>) {
+    /// its chain switch as it is (a wet freeze never changes it). The ids.
+    fn make_tracks_live(&mut self, tracks: &[(u64, String, TapPoint)]) -> Vec<u64> {
         let mut live = Vec::new();
-        let mut chains_were = Vec::new();
-        for (id, _, tap) in tracks {
+        for (id, _, _) in tracks {
             let Some(track) = self.tracks.iter().find(|t| t.id == *id) else {
                 continue;
             };
             track.track.set_frozen(None);
             self.freeze.published.remove(id);
             live.push(*id);
-            if *tap == TapPoint::Wet {
-                chains_were.push((*id, track.track.effects.is_enabled()));
-                track.track.effects.set_enabled(true);
-            }
         }
-        (live, chains_were)
-    }
-
-    /// A Refreeze's chain switches back to what they were.
-    fn restore_chains(&self, chains_were: &[(u64, bool)]) {
-        for (id, was) in chains_were {
-            if let Some(track) = self.tracks.iter().find(|t| t.id == *id) {
-                track.track.effects.set_enabled(*was);
-            }
-        }
+        live
     }
 
     /// Once a frame: finishes the render when the engine reports its end.
@@ -533,8 +511,6 @@ impl SlimphonicApp {
         };
         // Judged before the plugins leave their offline mode.
         let edited = self.dirty_fingerprint() != run.generation;
-        // Before the undo step is pushed: it must not record the borrowed switch.
-        self.restore_chains(&run.chains_were);
         if run.offline_plugins {
             if let Some(note) = self.restore_after_render() {
                 self.status_message = Some(note);
@@ -2436,7 +2412,7 @@ mod tests {
     }
 
     #[test]
-    fn a_cancelled_refreeze_keeps_the_old_file_playing_and_the_chain_as_it_was() {
+    fn a_cancelled_refreeze_keeps_the_old_file_playing_and_the_chain_switch_alone() {
         let mut r = frozen_rig(TapPoint::Wet);
         r.handle().effects.set_enabled(false);
         r.app.tempo_bpm = 90.0;
@@ -2444,13 +2420,13 @@ mod tests {
         r.app.apply_freeze_action(&[r.id], FreezeAction::Refreeze);
         assert!(r.app.freeze.is_running());
         assert!(
-            r.handle().effects.is_enabled(),
-            "the chain is on for the run"
+            !r.handle().effects.is_enabled(),
+            "the switch is not touched"
         );
         assert!(!r.app.freeze.published.contains_key(&r.id));
         r.app.freeze.run.as_ref().unwrap().progress.cancel();
         finish(&mut r.app);
-        assert!(!r.handle().effects.is_enabled(), "the switch is put back");
+        assert!(!r.handle().effects.is_enabled(), "still off");
         let frozen = r.app.tracks[r.idx].frozen.clone().unwrap();
         assert_eq!(frozen.render, 1);
         assert!(frozen.stale, "still out of date");
