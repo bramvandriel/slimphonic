@@ -255,6 +255,32 @@ pub(crate) fn round_step_button(
     response
 }
 
+/// An on/off switch drawn as the power symbol (`icons::paint_power`): the accent
+/// (`selection.bg_fill`) while on, the weak text grey while off, a faint disc on hover; a click
+/// is the caller's to apply. One size with egui's radio button, which it replaces.
+pub(crate) fn power_toggle(ui: &mut egui::Ui, on: bool) -> egui::Response {
+    let side = ui.spacing().interact_size.y;
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(side, side), egui::Sense::click());
+    if ui.is_rect_visible(rect) {
+        let visuals = ui.visuals();
+        if response.hovered() {
+            ui.painter().circle_filled(
+                rect.center(),
+                side / 2.0,
+                visuals.widgets.hovered.weak_bg_fill,
+            );
+        }
+        let color = if on {
+            visuals.selection.bg_fill
+        } else {
+            visuals.weak_text_color()
+        };
+        let stroke = egui::Stroke::new((side / 10.0).max(1.2), color);
+        icons::paint_power(ui.painter(), rect.shrink(side * 0.15), stroke);
+    }
+    response
+}
+
 #[cfg(test)]
 mod tests {
     #[test]

@@ -54,8 +54,32 @@ pub(crate) const ELLIPSIS: &str = "…";
 /// A plugin's own window, opened from its wrapper bar (a GUI that can't be embedded).
 pub(crate) const EXTERNAL_WINDOW: &str = "❐";
 
-/// The Filters & Effects heading's power toggle for the whole chain.
-pub(crate) const POWER: &str = "⚡";
+/// The power symbol (IEC 5009) as line art, centred in `rect`: a ring open at the top and a
+/// stroke from the top down to the ring's centre. The app's fonts have no such glyph.
+pub(crate) fn paint_power(painter: &egui::Painter, rect: egui::Rect, stroke: egui::Stroke) {
+    painter.extend(power_shapes(rect, stroke));
+}
+
+fn power_shapes(rect: egui::Rect, stroke: egui::Stroke) -> Vec<egui::Shape> {
+    use std::f32::consts::PI;
+    let side = rect.width().min(rect.height()) - stroke.width;
+    let centre = rect.center() + egui::vec2(0.0, 0.06 * side);
+    let radius = 0.36 * side;
+    // The gap at the top spans 80 degrees, the stroke runs through it.
+    const STEPS: usize = 24;
+    let (from, to) = (-PI / 2.0 + 0.7, -PI / 2.0 - 0.7 + 2.0 * PI);
+    let ring: Vec<egui::Pos2> = (0..=STEPS)
+        .map(|i| {
+            let a = from + (to - from) * i as f32 / STEPS as f32;
+            centre + radius * egui::vec2(a.cos(), a.sin())
+        })
+        .collect();
+    let top = egui::pos2(centre.x, centre.y - radius - 0.1 * side);
+    vec![
+        egui::Shape::line(ring, stroke),
+        egui::Shape::line_segment([top, centre], stroke),
+    ]
+}
 
 /// The metronome as line art, fitted and centred in `rect`. Unit geometry, in fractions of the
 /// square that fits `rect` less one stroke: trapezoid body (top x 0.40..0.60 at y 0.11, base
@@ -145,7 +169,7 @@ pub(crate) fn paint_keyboard(painter: &egui::Painter, rect: egui::Rect, color: e
 mod tests {
     use super::*;
 
-    const ALL: [&str; 25] = [
+    const ALL: [&str; 24] = [
         SAMPLE,
         INSTRUMENT,
         EFFECT,
@@ -170,8 +194,29 @@ mod tests {
         GENERATED,
         ROW_MENU,
         EXTERNAL_WINDOW,
-        POWER,
     ];
+
+    /// The power symbol stays inside the rect it is given, whatever its size.
+    #[test]
+    fn the_power_symbol_stays_in_its_rect() {
+        for size in [12.0_f32, 16.0, 24.0] {
+            let rect = egui::Rect::from_min_size(egui::pos2(5.0, 7.0), egui::vec2(size, size));
+            let stroke = egui::Stroke::new(1.5_f32, egui::Color32::WHITE);
+            let mut points = Vec::new();
+            for shape in power_shapes(rect, stroke) {
+                match shape {
+                    egui::Shape::Path(path) => points.extend(path.points),
+                    egui::Shape::LineSegment { points: p, .. } => points.extend(p),
+                    other => panic!("unexpected shape {other:?}"),
+                }
+            }
+            let inner = rect.shrink(stroke.width / 2.0 - 0.01);
+            assert!(
+                points.iter().all(|p| inner.contains(*p)),
+                "{size}: {points:?}"
+            );
+        }
+    }
 
     /// The flat keyboard stays inside the rect it is given.
     #[test]

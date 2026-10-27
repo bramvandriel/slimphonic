@@ -331,8 +331,10 @@ conversation, not ad hoc descriptions like "the left panel":
   The pane returns its adds, removals and finished
   reorder drags (`ChainEdits`) for the app to apply as undo steps. A
   slot's header promotes a control named "Mix" (else "Output") to a
-  small unlabelled knob at its top right with Bypass (egui's radio
-  button, filled while active) left of it
+  small unlabelled knob at its top right with Bypass (the painted power
+  symbol, `widgets::power_toggle`, lit in the accent while active, grey while
+  bypassed; the chain's on/off at the pane heading's right end is the same
+  switch) left of it
   (`header_knob_index`, `draw_header_controls`; the same `EffectControl`
   as the body's copy, so both move together; the generic list drops
   its copy). A plugin with its own bypass parameter (CLAP `IS_BYPASS`,

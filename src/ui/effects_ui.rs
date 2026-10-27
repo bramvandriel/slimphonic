@@ -215,9 +215,8 @@ const CHAIN_POWER_HINT: &str = "Effects on/off. Off: the track's audio passes th
 /// would take the pane's whole width). A click flips the chain at once: not
 /// an undo step, the project's fingerprint marks it dirty.
 fn chain_power_toggle(ui: &mut egui::Ui, chain: &effects::EffectChain) {
-    const WIDTH: f32 = 28.0;
     let size = egui::vec2(
-        ui.available_width().max(WIDTH),
+        ui.available_width().max(ui.spacing().interact_size.y),
         ui.spacing().interact_size.y,
     );
     ui.allocate_ui_with_layout(
@@ -225,8 +224,7 @@ fn chain_power_toggle(ui: &mut egui::Ui, chain: &effects::EffectChain) {
         egui::Layout::right_to_left(egui::Align::Center),
         |ui| {
             let on = chain.is_enabled();
-            let response = super::widgets::button_pill(ui, icons::POWER, on, WIDTH)
-                .on_hover_text(CHAIN_POWER_HINT);
+            let response = super::widgets::power_toggle(ui, on).on_hover_text(CHAIN_POWER_HINT);
             if response.clicked() {
                 chain.set_enabled(!on);
             }
@@ -579,11 +577,11 @@ fn generic_control_row(
                 }
                 RowKind::Bypass => {
                     let bypassed = control.is_on();
-                    let radio = bypass_radio(ui, bypassed);
-                    if radio.clicked() {
+                    let toggle = bypass_toggle(ui, bypassed);
+                    if toggle.clicked() {
                         parameters::apply_user_edit(control, control.on_value(!bypassed));
                     }
-                    radio
+                    toggle
                 }
             }
         });
@@ -889,14 +887,14 @@ pub(crate) struct HeaderRects {
 
 /// The right end of an effect slot's header in the Filters & Effects pane, for a
 /// right-to-left layout: the promoted knob (`draw_header_knob`) flush right and the Bypass
-/// radio directly left of it.
+/// switch (the power symbol) directly left of it.
 fn draw_header_controls(
     ui: &mut egui::Ui,
     slot: &effects::EffectSlot,
     accent: Option<egui::Color32>,
 ) -> HeaderRects {
     let knob = draw_header_knob(ui, slot, accent, BarLayer::Plain);
-    let bypass = bypass_radio(ui, slot.is_bypassed());
+    let bypass = bypass_toggle(ui, slot.is_bypassed());
     if bypass.clicked() {
         slot.toggle_bypass_by_user();
     }
@@ -906,20 +904,19 @@ fn draw_header_controls(
     }
 }
 
-/// egui's radio button as an on/off indicator: filled while the effect is active, empty
-/// while bypassed; a click toggles. The effect slot's Bypass and a plugin's own bypass
-/// parameter in the Generic list.
-fn bypass_radio(ui: &mut egui::Ui, bypassed: bool) -> egui::Response {
+/// The power symbol as an effect's on/off: lit while the effect is active, grey while
+/// bypassed; a click toggles. The effect slot's Bypass and a plugin's own bypass parameter
+/// in the Generic list, the same switch as the chain's.
+fn bypass_toggle(ui: &mut egui::Ui, bypassed: bool) -> egui::Response {
     #[cfg(test)]
-    BYPASS_RADIOS_DRAWN.with(|n| n.set(n.get() + 1));
-    ui.add(egui::RadioButton::new(!bypassed, ""))
-        .on_hover_text("Bypass")
+    BYPASS_TOGGLES_DRAWN.with(|n| n.set(n.get() + 1));
+    super::widgets::power_toggle(ui, !bypassed).on_hover_text("Bypass")
 }
 
 #[cfg(test)]
 thread_local! {
-    /// How many `bypass_radio`s this thread drew: where a test looks for a Bypass.
-    static BYPASS_RADIOS_DRAWN: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// How many `bypass_toggle`s this thread drew: where a test looks for a Bypass.
+    static BYPASS_TOGGLES_DRAWN: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// An effect's promoted control (`header_knob_index`) as a small knob, no label, name and
@@ -7630,8 +7627,8 @@ mod wrapper_consistency_tests {
             .collect()
     }
 
-    fn radios_drawn() -> usize {
-        BYPASS_RADIOS_DRAWN.with(|n| n.get())
+    fn bypass_toggles_drawn() -> usize {
+        BYPASS_TOGGLES_DRAWN.with(|n| n.get())
     }
 
     #[test]
@@ -7709,7 +7706,7 @@ mod wrapper_consistency_tests {
             version: Some("9.9".into()),
             ..PluginFacts::default()
         };
-        let before = radios_drawn();
+        let before = bypass_toggles_drawn();
         let shown = editor_frame(&slot, &facts);
         assert!(shown.iter().any(|t| t == "Slimphonic"), "{shown:?}");
         assert!(shown.iter().any(|t| t == "Generic"), "{shown:?}");
@@ -7718,7 +7715,11 @@ mod wrapper_consistency_tests {
             !shown.iter().any(|t| t.starts_with("CLAP · 9.9")),
             "our own panel first: {shown:?}"
         );
-        assert_eq!(radios_drawn(), before, "no Bypass in the effect wrapper");
+        assert_eq!(
+            bypass_toggles_drawn(),
+            before,
+            "no Bypass in the effect wrapper"
+        );
 
         // The Generic tab is the plain list, facts line first; still no Bypass of the slot's.
         *slot.wrapper_tab.lock_ignore_poison() = Some(crate::WrapperTab::Generic);
@@ -7727,13 +7728,17 @@ mod wrapper_consistency_tests {
             .iter()
             .filter(|c| row_kind(c.flags()) == RowKind::Bypass && !c.flags().hidden())
             .count();
-        let before = radios_drawn();
+        let before = bypass_toggles_drawn();
         let shown = editor_frame(&slot, &facts);
         assert!(
             shown.iter().any(|t| t.starts_with("CLAP · 9.9")),
             "{shown:?}"
         );
-        assert_eq!(radios_drawn() - before, 2 * bypass_params, "two frames");
+        assert_eq!(
+            bypass_toggles_drawn() - before,
+            2 * bypass_params,
+            "two frames"
+        );
     }
 
     /// One header row of the Filters & Effects pane over a few frames, clicking at `click`
@@ -7779,9 +7784,12 @@ mod wrapper_consistency_tests {
     #[test]
     fn the_slot_headers_radio_toggles_bypass() {
         let slot = probe_effect_slot("Fx", probe_controls_from([("Drive", 0.0, 1.0, 0.5)]));
-        let before = radios_drawn();
+        let before = bypass_toggles_drawn();
         let rect = header_frames(&slot, None);
-        assert!(radios_drawn() > before, "the pane's header draws the radio");
+        assert!(
+            bypass_toggles_drawn() > before,
+            "the pane's header draws the radio"
+        );
         assert!(!slot.is_bypassed());
         header_frames(&slot, Some(rect.center()));
         assert!(slot.is_bypassed(), "a click bypasses");
