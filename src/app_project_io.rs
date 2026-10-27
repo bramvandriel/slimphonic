@@ -267,6 +267,7 @@ impl SlimphonicApp {
         self.last_touched_parameter = None;
         self.recent_touches = Default::default();
         self.plugin_file_copies.clear();
+        self.clear_frozen_state();
     }
 
     /// Empties the Master effect chain: editors closed, the slots dropped
@@ -768,6 +769,9 @@ impl SlimphonicApp {
                     }
                 }
             }
+            if let Some(data) = &td.frozen {
+                self.load_frozen(idx, td.id, data, &dir, &mut warnings);
+            }
         }
 
         for (owner_idx, route_data) in pending_route_targets {
@@ -961,6 +965,7 @@ impl SlimphonicApp {
         }
 
         self.pin_generated_instance_trims();
+        self.refresh_frozen_audio();
         self.recompute_daw_mutes();
         let _ = crate::settings::remember_recent_project(&dir);
         self.project_dir = Some(dir);
@@ -1335,6 +1340,7 @@ impl SlimphonicApp {
                 route_targets: route_targets_data(&track.route_targets),
                 audio_input: audio_input_to_data(track.audio_input.as_ref()),
                 groovebox: track.groovebox.as_ref().map(project::groovebox_to_data),
+                frozen: track.frozen.as_ref().map(crate::app_freeze::frozen_to_data),
             });
         }
 

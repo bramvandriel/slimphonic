@@ -173,6 +173,23 @@ pub struct TrackData {
     /// The Groovebox's pattern, on a track playing the Groovebox only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub groovebox: Option<GrooveboxData>,
+    /// Present while the track plays a rendered file (`Track::frozen`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frozen: Option<FrozenData>,
+}
+
+/// `Track::frozen`; the file is `frozen/<track id>-<render>.wav`.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct FrozenData {
+    pub render: u32,
+    /// `"dry"` or `"wet"`.
+    pub tap: String,
+    pub start_beat: f64,
+    pub frames: u64,
+    pub sample_rate: u32,
+    pub tempo: f64,
+    pub meter_denominator: u32,
+    pub song_end_beats: f64,
 }
 
 /// A Groovebox's pattern (`midi_generator::groovebox::Groovebox`): the plugin-wide Length
@@ -1464,6 +1481,7 @@ mod tests {
                         display_name: "MOTU M4 (In 1+2)".to_string(),
                     },
                     groovebox: None,
+                    frozen: None,
                 },
                 TrackData {
                     id: 3,
@@ -1513,6 +1531,7 @@ mod tests {
                     }],
                     audio_input: AudioInputData::None,
                     groovebox: None,
+                    frozen: None,
                 },
             ],
             links: vec![ControllerLinkData {

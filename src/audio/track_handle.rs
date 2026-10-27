@@ -376,8 +376,6 @@ impl TrackHandle {
     /// GUI-side: plays `frozen` instead of the track's plugins (`None`
     /// returns to them: the instrument is reset and its sounding clip notes
     /// chased again, the chain's slots reset, before their next block).
-    // The session's freeze calls it (the next unit); tests do today.
-    #[allow(dead_code)]
     pub fn set_frozen(&self, frozen: Option<FrozenAudio>) {
         self.frozen.publish(frozen);
     }

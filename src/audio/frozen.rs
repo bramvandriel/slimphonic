@@ -17,8 +17,6 @@ pub struct FrozenAudio {
 
 impl FrozenAudio {
     /// `tap` is where the buffer replaces the strip: `Dry` or `Wet`.
-    // The session's freeze calls it (the next unit); tests do today.
-    #[allow(dead_code)]
     pub fn new(buffer: Arc<AudioBuffer>, start_sample: u64, tap: TapPoint) -> Self {
         assert!(
             tap != TapPoint::PostFader,

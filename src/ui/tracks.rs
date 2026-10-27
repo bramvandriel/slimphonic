@@ -22,6 +22,7 @@ use super::timeline::{
 use super::widgets::{daw_toggle_button, picker_popup, InlineRename, RenameEvent};
 use super::window_placement::EditorWindow;
 use crate::app_clips::{ClipColor, ClipLibraries};
+use crate::app_freeze::FreezeAction;
 use crate::app_midi::tracks_placing;
 use crate::clip_placement::{apply_resize, InstanceDragKind, InstanceDragState, PlacedClip};
 use crate::time_signature::TimeSignature;
@@ -1179,6 +1180,8 @@ fn draw_track_context_menu(
     on_remove: impl FnOnce(),
     grouping: crate::app_grouping::GroupMenu,
     on_group: impl FnOnce(crate::app_grouping::GroupAction),
+    freeze: Option<FreezeMenu>,
+    on_freeze: impl FnOnce(FreezeAction),
     extra: impl FnOnce(&mut egui::Ui),
 ) {
     response.context_menu(|ui| {
@@ -1206,8 +1209,51 @@ fn draw_track_context_menu(
             on_group(action);
             ui.close_menu();
         }
+        if let Some(action) = freeze_menu_entries(ui, freeze) {
+            on_freeze(action);
+            ui.close_menu();
+        }
         extra(ui);
     });
+}
+
+/// What a track's menu offers about freezing; `None` where the track
+/// cannot be frozen.
+#[derive(Clone, Copy)]
+struct FreezeMenu {
+    frozen: bool,
+}
+
+fn freeze_menu_for(track: &crate::Track) -> Option<FreezeMenu> {
+    crate::app_freeze::can_freeze(track.kind).then(|| FreezeMenu {
+        frozen: track.is_frozen(),
+    })
+}
+
+/// Freeze and Freeze with effects, or Unfreeze on a frozen track.
+fn freeze_menu_entries(ui: &mut egui::Ui, menu: Option<FreezeMenu>) -> Option<FreezeAction> {
+    let menu = menu?;
+    ui.separator();
+    if menu.frozen {
+        return ui
+            .button("Unfreeze")
+            .on_hover_text("Play the track's plugins again")
+            .clicked()
+            .then_some(FreezeAction::Unfreeze);
+    }
+    if ui
+        .button("Freeze")
+        .on_hover_text("Renders the instrument to a file; its effects stay live.")
+        .clicked()
+    {
+        return Some(FreezeAction::Freeze);
+    }
+    ui.button("Freeze with effects")
+        .on_hover_text(
+            "Renders the instrument and its effects; a sidechain or MIDI input into the effects is baked in.",
+        )
+        .clicked()
+        .then_some(FreezeAction::FreezeWithEffects)
 }
 
 /// A track menu's Group / Ungroup entries (plan 1.6, 1.7): Group when
@@ -7995,6 +8041,68 @@ mod central_panel_smoke_tests {
         click_text(&mut app, &ctx, &texts, "Delete");
         assert_eq!(app.track_order(), ids);
         assert!(app.tracks.iter().all(|t| t.id != linked_id));
+    }
+
+    /// Freeze and Freeze with effects are in the menu of Instrument, Sample and
+    /// Recording tracks, Unfreeze instead on a frozen one, and none of them on
+    /// a Bus, Group or Automation track.
+    #[test]
+    fn the_freeze_entries_are_offered_on_the_kinds_that_can_be_frozen() {
+        use crate::TrackKind::*;
+        let kinds = [Instrument, Sample, Recording, Bus, Group, Automation];
+        let (mut app, ctx, _) = empty_instruments(kinds.len());
+        for (track, kind) in app.tracks.iter_mut().zip(kinds) {
+            track.kind = kind;
+        }
+        app.selection = crate::Selection::None;
+        for (i, kind) in kinds.into_iter().enumerate() {
+            let probe = layout_at(&mut app, &ctx, 1200.0);
+            let texts = right_click_texts(&mut app, &ctx, name_pos(&probe, i));
+            let has = |label: &str| texts.iter().any(|(t, _)| t == label);
+            assert!(has("Delete"), "{kind:?}: the menu is open: {texts:?}");
+            let freezable = crate::app_freeze::can_freeze(kind);
+            assert_eq!(has("Freeze"), freezable, "{kind:?}");
+            assert_eq!(has("Freeze with effects"), freezable, "{kind:?}");
+            assert!(!has("Unfreeze"), "{kind:?}");
+            // Closed again for the next row.
+            click_with(
+                &mut app,
+                &ctx,
+                egui::pos2(1190.0, 690.0),
+                egui::PointerButton::Primary,
+                egui::Modifiers::NONE,
+            );
+        }
+    }
+
+    /// A frozen track's menu offers Unfreeze in place of the two Freeze
+    /// entries, and Freeze on an empty song says there is nothing to freeze.
+    #[test]
+    fn a_frozen_tracks_menu_offers_unfreeze_and_freeze_checks_the_song() {
+        let (mut app, ctx, _) = empty_instruments(1);
+        app.selection = crate::Selection::None;
+        let probe = layout_at(&mut app, &ctx, 1200.0);
+        let texts = right_click_texts(&mut app, &ctx, name_pos(&probe, 0));
+        click_text(&mut app, &ctx, &texts, "Freeze");
+        assert_eq!(
+            app.status_message.as_deref(),
+            Some("Nothing to freeze: the song is empty.")
+        );
+        app.tracks[0].frozen = Some(crate::Frozen {
+            render: 1,
+            tap: crate::audio::TapPoint::Dry,
+            start_beat: 0.0,
+            frames: 1,
+            sample_rate: 48_000,
+            tempo: 120.0,
+            meter_denominator: 4,
+            song_end_beats: 4.0,
+        });
+        let probe = layout_at(&mut app, &ctx, 1200.0);
+        let texts = right_click_texts(&mut app, &ctx, name_pos(&probe, 0));
+        let has = |label: &str| texts.iter().any(|(t, _)| t == label);
+        assert!(has("Unfreeze"), "{texts:?}");
+        assert!(!has("Freeze") && !has("Freeze with effects"));
     }
 
     /// A Linked Automation Track's targets dialog lists only its parent

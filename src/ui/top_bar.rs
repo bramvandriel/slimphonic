@@ -195,6 +195,7 @@ impl SlimphonicApp {
                     // doesn't control playback".
                     let space_toggled = !ctx.wants_keyboard_input()
                         && self.export_dialog.is_none()
+                        && !self.freeze.is_running()
                         && ctx.input(|i| i.key_pressed(egui::Key::Space));
                     let counting_in = self.audio.as_ref().is_some_and(|a| a.is_counting_in());
                     let (icon, hover) = play_button_face(self.playing || counting_in);

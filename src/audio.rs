@@ -3121,7 +3121,9 @@ fn render_track(i: usize, ctx: &GraphCtx, task: &mut TaskScratch) {
     // A muted or instrument-less track sends no notes; receivers read
     // the log after this point.
     track.clear_note_log(&dropouts.graph_buffer_miss);
-    if track.muted.load(Ordering::Relaxed) {
+    if track.muted.load(Ordering::Relaxed)
+        && !(rendering && shared.render.forces_unmuted(track.id()))
+    {
         // Not processed, but its plugins still take pending params.
         track.deliver_pending_params();
         // A muted source keys silence, not its last block repeated;

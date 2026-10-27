@@ -782,6 +782,8 @@ fn draw_name_button(ui: &mut egui::Ui, i: usize, track: &mut Track, row: &mut Ro
                 || row.actions.remove_track_idx = Some(i),
                 grouping,
                 |action| row.actions.group_action = Some((action, group_targets)),
+                None,
+                |_| {},
                 // No extra options for Automation yet.
                 |_ui| {},
             );
@@ -875,6 +877,8 @@ fn draw_name_button(ui: &mut egui::Ui, i: usize, track: &mut Track, row: &mut Ro
             || row.actions.remove_track_idx = Some(i),
             grouping,
             |action| row.actions.group_action = Some((action, group_targets)),
+            freeze_menu_for(track),
+            |action| row.actions.freeze_action = Some((track.id, action)),
             // Arm-mode/Record now moved to the left-click
             // input dialog's own "Arm for recording"
             // column -- no extra options here anymore.
@@ -971,6 +975,8 @@ fn draw_name_button(ui: &mut egui::Ui, i: usize, track: &mut Track, row: &mut Ro
             || row.actions.remove_track_idx = Some(i),
             grouping,
             |action| row.actions.group_action = Some((action, group_targets)),
+            freeze_menu_for(track),
+            |action| row.actions.freeze_action = Some((track.id, action)),
             |ui| {
                 if matches!(
                     track.kind,

@@ -5,8 +5,6 @@
 //! tap by its own lateness, so frame 0 of a file is song sample 0 of the
 //! range. [`crop_track_render`] then cuts a finished file down to its audible
 //! stretch on beat lines.
-// Nothing in the session calls this yet (the freeze units do).
-#![allow(dead_code)]
 
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -33,7 +31,7 @@ const CROP_CHUNK_FRAMES: usize = 8192;
 #[cfg(test)]
 thread_local! {
     /// Tests: the crop's writer fails once this many frames are written.
-    pub(super) static FAIL_AFTER_FRAMES: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
+    pub(crate) static FAIL_AFTER_FRAMES: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
 }
 
 impl AudioEngine {
@@ -86,7 +84,6 @@ fn io_err(what: &str, path: &Path, e: std::io::Error) -> String {
 struct StemFile {
     reader: std::io::BufReader<std::fs::File>,
     sample_rate: u32,
-    frames: u64,
     /// Interleaved read buffer.
     samples: Vec<f32>,
     bytes: Vec<u8>,
@@ -95,10 +92,6 @@ struct StemFile {
 impl StemFile {
     fn open(path: &Path) -> Result<Self, String> {
         let file = std::fs::File::open(path).map_err(|e| io_err("Could not open", path, e))?;
-        let len = file
-            .metadata()
-            .map_err(|e| io_err("Could not read", path, e))?
-            .len();
         let mut reader = std::io::BufReader::new(file);
         let mut header = [0u8; wav_writer::WAV_HEADER_LEN as usize];
         reader
@@ -113,7 +106,6 @@ impl StemFile {
         Ok(Self {
             reader,
             sample_rate,
-            frames: (len - wav_writer::WAV_HEADER_LEN) / 8,
             samples: Vec::new(),
             bytes: Vec::new(),
         })

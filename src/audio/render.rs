@@ -133,6 +133,20 @@ impl RenderMode {
             .unwrap_or_default()
     }
 
+    /// Audio thread: whether a track render taps `track_id`'s dry or wet
+    /// signal, which then renders even if the track is muted or silenced by
+    /// another track's solo (a freeze must hold the track's real audio).
+    pub(super) fn forces_unmuted(&self, track_id: u64) -> bool {
+        let Ok(taps) = self.taps.try_lock_ignore_poison() else {
+            return false;
+        };
+        taps.as_ref().is_some_and(|taps| {
+            taps.taps
+                .iter()
+                .any(|t| t.track_id == track_id && t.point != TapPoint::PostFader)
+        })
+    }
+
     /// Audio thread: appends `block`, a track's post-fader, delay-compensated
     /// output of one chunk, to its stem tap (a track with no tap is ignored).
     /// Never allocates while the tap's capacity (one callback) holds.

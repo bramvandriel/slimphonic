@@ -1,0 +1,1159 @@
+//! Freeze (`plans/20261027.SmoothPlayback.md` S2c1): a track plays a file
+//! rendered from its own signal instead of its plugins. The engine halves
+//! are `audio::track_render` (the render) and `audio::frozen` (the player);
+//! this file is the session side: the menu actions, the modal render with
+//! its edit generation, the decoded-buffer cache undo reads from, the
+//! republish after a tempo or rate change, and the project file's block.
+//!
+//! The file is `<project dir>/frozen/<track id>-<render>.wav`. An unsaved
+//! project keeps it in a scratch folder; Save does not move it in yet, so a
+//! project saved and reopened in that state loads the track unfrozen, with a
+//! warning that names it (the file lifecycle is a later unit).
+
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
+
+use eframe::egui;
+
+use crate::audio::{self, AudioBuffer, FrozenAudio, RenderError, RenderProgress, TapPoint};
+use crate::load_safety::LoadWarnings;
+use crate::{project, Frozen, SlimphonicApp, TrackKind};
+
+/// What the track menu asks for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum FreezeAction {
+    /// The instrument only; the effects stay live.
+    Freeze,
+    /// The instrument and its effects.
+    FreezeWithEffects,
+    Unfreeze,
+}
+
+/// Instrument, Sample and Recording tracks can be frozen; Bus, Group and
+/// Automation tracks have no signal of their own to render.
+pub(crate) fn can_freeze(kind: TrackKind) -> bool {
+    matches!(
+        kind,
+        TrackKind::Instrument | TrackKind::Sample | TrackKind::Recording
+    )
+}
+
+/// How long the file may run past the song's end when a load checks `frames`:
+/// a wet freeze rings out.
+const TAIL_ALLOWANCE_SECS: f64 = 30.0;
+
+/// A freeze render in progress, behind the modal dialog.
+pub(crate) struct FreezeRun {
+    track_id: u64,
+    track_name: String,
+    tap: TapPoint,
+    progress: Arc<RenderProgress>,
+    /// `dirty_fingerprint` when the render began: an edit made meanwhile
+    /// changes it, and the result is then thrown away.
+    generation: u64,
+    end_beats: f64,
+    tempo: f64,
+    meter_denominator: u32,
+    /// Whether the plugins were switched to their offline mode.
+    offline_plugins: bool,
+    cancelling: bool,
+}
+
+/// What was last published for a track, so a changed input is noticed.
+struct Published {
+    /// The handle's address: a track brought back by undo has a new one.
+    handle: usize,
+    render: u32,
+    rate: u32,
+    start_sample: u64,
+}
+
+/// The freeze run, the decoded buffers and what the engine was given.
+pub(crate) struct FreezeState {
+    run: Option<FreezeRun>,
+    /// Decoded frozen audio by `(track id, render)`, with the device rate it
+    /// was resampled to. Kept while a track or an undo step names it.
+    cache: HashMap<(u64, u32), (u32, Arc<AudioBuffer>)>,
+    /// Files decoded so far (tests: undo and redo must not add to it).
+    decodes: usize,
+    published: HashMap<u64, Published>,
+    /// Where an unsaved project's frozen files go.
+    scratch: PathBuf,
+}
+
+static NEXT_SCRATCH: AtomicU64 = AtomicU64::new(0);
+
+impl FreezeState {
+    pub(crate) fn new() -> Self {
+        let n = NEXT_SCRATCH.fetch_add(1, Ordering::Relaxed);
+        Self {
+            run: None,
+            cache: HashMap::new(),
+            decodes: 0,
+            published: HashMap::new(),
+            scratch: std::env::temp_dir()
+                .join(format!("slimphonic-frozen-{}-{n}", std::process::id())),
+        }
+    }
+
+    pub(crate) fn is_running(&self) -> bool {
+        self.run.is_some()
+    }
+}
+
+impl Drop for FreezeState {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.scratch);
+    }
+}
+
+fn file_name(track_id: u64, render: u32) -> String {
+    format!("{track_id}-{render}.wav")
+}
+
+fn tap_to_str(tap: TapPoint) -> &'static str {
+    match tap {
+        TapPoint::Wet => "wet",
+        _ => "dry",
+    }
+}
+
+pub(crate) fn frozen_to_data(f: &Frozen) -> project::FrozenData {
+    project::FrozenData {
+        render: f.render,
+        tap: tap_to_str(f.tap).to_string(),
+        start_beat: f.start_beat,
+        frames: f.frames,
+        sample_rate: f.sample_rate,
+        tempo: f.tempo,
+        meter_denominator: f.meter_denominator,
+        song_end_beats: f.song_end_beats,
+    }
+}
+
+/// A file's freeze block checked on its own numbers, before any file is
+/// touched. The reason it is refused, if it is.
+pub(crate) fn frozen_from_data(d: &project::FrozenData) -> Result<Frozen, String> {
+    let tap = match d.tap.as_str() {
+        "dry" => TapPoint::Dry,
+        "wet" => TapPoint::Wet,
+        other => return Err(format!("unknown tap '{other}'")),
+    };
+    if d.sample_rate == 0 {
+        return Err("a sample rate of 0".to_string());
+    }
+    if !d.tempo.is_finite() || d.tempo <= 0.0 {
+        return Err("an unusable tempo".to_string());
+    }
+    if !d.start_beat.is_finite() || d.start_beat < 0.0 {
+        return Err("an unusable start".to_string());
+    }
+    if !d.song_end_beats.is_finite() || d.song_end_beats < 0.0 {
+        return Err("an unusable song end".to_string());
+    }
+    if d.meter_denominator == 0 || d.frames == 0 {
+        return Err("an empty render".to_string());
+    }
+    if d.frames > max_frames(d) {
+        return Err(format!("{} frames, more than the song can hold", d.frames));
+    }
+    Ok(Frozen {
+        render: d.render,
+        tap,
+        start_beat: d.start_beat,
+        frames: d.frames,
+        sample_rate: d.sample_rate,
+        tempo: d.tempo,
+        meter_denominator: d.meter_denominator,
+        song_end_beats: d.song_end_beats,
+    })
+}
+
+/// The most frames a render of that song can have: its end plus a ring-out
+/// allowance, at the file's rate.
+fn max_frames(d: &project::FrozenData) -> u64 {
+    let secs = d.song_end_beats / d.tempo * 60.0 + TAIL_ALLOWANCE_SECS;
+    (secs * d.sample_rate as f64).ceil() as u64
+}
+
+/// `(channels, sample rate, frames)` of one of our own float WAV renders,
+/// from its header and the file's length, without reading the audio.
+fn read_render_header(path: &Path) -> Result<(u16, u32, u64), String> {
+    use std::io::Read;
+    let mut file = std::fs::File::open(path).map_err(|e| format!("cannot be opened: {e}"))?;
+    let len = file
+        .metadata()
+        .map_err(|e| format!("cannot be read: {e}"))?
+        .len();
+    let mut header = [0u8; wav_writer::WAV_HEADER_LEN as usize];
+    file.read_exact(&mut header)
+        .map_err(|e| format!("cannot be read: {e}"))?;
+    if &header[0..4] != b"RIFF" || &header[8..12] != b"WAVE" {
+        return Err("is not a WAV file".to_string());
+    }
+    let channels = u16::from_le_bytes([header[22], header[23]]);
+    let rate = u32::from_le_bytes([header[24], header[25], header[26], header[27]]);
+    let frame_bytes = 4 * channels.max(1) as u64;
+    Ok((
+        channels,
+        rate,
+        len.saturating_sub(wav_writer::WAV_HEADER_LEN) / frame_bytes,
+    ))
+}
+
+impl SlimphonicApp {
+    /// Where this project's frozen files live.
+    fn frozen_dir(&self) -> PathBuf {
+        match &self.project_dir {
+            Some(dir) => dir.join("frozen"),
+            None => self.freeze.scratch.clone(),
+        }
+    }
+
+    fn frozen_path(&self, track_id: u64, render: u32) -> PathBuf {
+        self.frozen_dir().join(file_name(track_id, render))
+    }
+
+    /// The next free render number for a track: past every file in the
+    /// folder and every buffer the cache still holds.
+    fn next_render_number(&self, dir: &Path, track_id: u64) -> u32 {
+        let prefix = format!("{track_id}-");
+        let on_disk = std::fs::read_dir(dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|entry| {
+                let name = entry.file_name().into_string().ok()?;
+                name.strip_prefix(&prefix)?
+                    .strip_suffix(".wav")?
+                    .parse::<u32>()
+                    .ok()
+            });
+        let cached = self
+            .freeze
+            .cache
+            .keys()
+            .filter(|(id, _)| *id == track_id)
+            .map(|(_, render)| *render);
+        on_disk.chain(cached).max().map_or(1, |n| n + 1)
+    }
+
+    /// A track menu entry, applied after the row loop.
+    pub(crate) fn apply_freeze_action(&mut self, track_id: u64, action: FreezeAction) {
+        match action {
+            FreezeAction::Freeze => self.begin_freeze(track_id, TapPoint::Dry),
+            FreezeAction::FreezeWithEffects => self.begin_freeze(track_id, TapPoint::Wet),
+            FreezeAction::Unfreeze => self.unfreeze_track(track_id),
+        }
+    }
+
+    /// Stops playback and starts rendering the track's dry or wet signal
+    /// over the whole song, behind the modal dialog. A render that cannot
+    /// start says why in the Status bar.
+    pub(crate) fn begin_freeze(&mut self, track_id: u64, tap: TapPoint) {
+        if self.freeze.run.is_some() {
+            return;
+        }
+        if let Some(reason) = self.export_blocked_reason() {
+            self.status_message = Some(reason.replace("exporting", "freezing"));
+            return;
+        }
+        let Some(track) = self.tracks.iter().find(|t| t.id == track_id) else {
+            return;
+        };
+        if !can_freeze(track.kind) || track.is_frozen() {
+            return;
+        }
+        let track_name = track.name.clone();
+        let end_beats = self.song_length_beats() as f64;
+        if end_beats <= 0.0 {
+            self.status_message = Some("Nothing to freeze: the song is empty.".to_string());
+            return;
+        }
+        if self.audio.is_none() {
+            self.status_message = Some("There is no audio engine to render with.".to_string());
+            return;
+        }
+        self.stop_all();
+        self.close_editor();
+        let prep = self.prepare_render();
+        let dir = self.frozen_dir();
+        let started = std::fs::create_dir_all(&dir)
+            .map_err(|e| format!("Could not create {}: {e}", dir.display()))
+            .and_then(|()| {
+                self.audio
+                    .as_mut()
+                    .expect("checked above")
+                    .begin_track_render(
+                        vec![(track_id, tap)],
+                        end_beats,
+                        audio::render_temp_dir(&dir),
+                        prep.paced_by,
+                    )
+            });
+        match started {
+            Ok(progress) => {
+                self.freeze.run = Some(FreezeRun {
+                    track_id,
+                    track_name,
+                    tap,
+                    progress,
+                    // After the plugins went offline: that switch is not an edit.
+                    generation: self.dirty_fingerprint(),
+                    end_beats,
+                    tempo: self.tempo_bpm as f64,
+                    meter_denominator: self.time_sig_den,
+                    offline_plugins: true,
+                    cancelling: false,
+                });
+            }
+            Err(e) => {
+                self.restore_after_render();
+                self.status_message = Some(e);
+            }
+        }
+    }
+
+    /// Once a frame: finishes the render when the engine reports its end.
+    pub(crate) fn poll_freeze(&mut self) {
+        let Some(run) = self.freeze.run.take() else {
+            return;
+        };
+        let Some(end) = self.audio.as_mut().and_then(|audio| audio.poll_render()) else {
+            self.freeze.run = Some(run);
+            return;
+        };
+        // Judged before the plugins leave their offline mode.
+        let edited = self.dirty_fingerprint() != run.generation;
+        if run.offline_plugins {
+            if let Some(note) = self.restore_after_render() {
+                self.status_message = Some(note);
+            }
+        }
+        if let Some(e) = &end.stream_error {
+            self.status_message = Some(format!("The audio device could not be reopened: {e}"));
+        }
+        let lost = end.lost_blocks();
+        let message = match end.result {
+            Err(RenderError::Cancelled) => "Freeze cancelled.".to_string(),
+            Err(RenderError::Failed(why)) => format!("Freeze failed: {why}"),
+            Ok(rendered) => {
+                let message = if edited {
+                    format!(
+                        "Freeze of {} discarded: the project changed while it rendered.",
+                        run.track_name
+                    )
+                } else {
+                    match rendered.stems.first() {
+                        Some(stem) => self
+                            .finish_freeze(&run, &stem.path)
+                            .unwrap_or_else(|e| format!("Freeze failed: {e}")),
+                        None => "Freeze failed: the render made no file.".to_string(),
+                    }
+                };
+                rendered.remove_files();
+                if lost > 0 && !edited {
+                    format!("{message} ({lost} blocks were lost while rendering; freeze again.)")
+                } else {
+                    message
+                }
+            }
+        };
+        self.status_message = Some(message);
+    }
+
+    /// Crops the finished stem into the frozen file and freezes the track
+    /// on it, one undo step. The Status-bar line on success.
+    fn finish_freeze(&mut self, run: &FreezeRun, stem: &Path) -> Result<String, String> {
+        let dir = self.frozen_dir();
+        let render = self.next_render_number(&dir, run.track_id);
+        let dest = dir.join(file_name(run.track_id, render));
+        let Some(out) =
+            audio::crop_track_render(stem, &dest, run.tempo, run.meter_denominator, 0.0)?
+        else {
+            return Ok(format!("Nothing to freeze: {} is silent.", run.track_name));
+        };
+        let Some(rate) = self.audio.as_ref().map(|a| a.sample_rate) else {
+            let _ = std::fs::remove_file(&dest);
+            return Err("there is no audio engine".to_string());
+        };
+        let buffer = match audio::load_audio_file_resampled(&dest, rate) {
+            Ok(buffer) => buffer,
+            Err(e) => {
+                let _ = std::fs::remove_file(&dest);
+                return Err(format!("the file could not be read back: {e}"));
+            }
+        };
+        if !self.tracks.iter().any(|t| t.id == run.track_id) {
+            let _ = std::fs::remove_file(&dest);
+            return Err("the track is gone".to_string());
+        }
+        self.freeze.decodes += 1;
+        self.freeze
+            .cache
+            .insert((run.track_id, render), (rate, buffer));
+        self.push_app_undo();
+        if let Some(track) = self.tracks.iter_mut().find(|t| t.id == run.track_id) {
+            track.frozen = Some(Frozen {
+                render,
+                tap: run.tap,
+                start_beat: out.start_beat,
+                frames: out.frames,
+                sample_rate: out.sample_rate,
+                tempo: out.tempo,
+                meter_denominator: out.meter_denominator,
+                song_end_beats: run.end_beats,
+            });
+        }
+        self.refresh_frozen_audio();
+        self.prune_frozen_cache(None);
+        Ok(format!("Froze {}.", run.track_name))
+    }
+
+    /// Back to the plugins, one undo step. The file stays for undo.
+    pub(crate) fn unfreeze_track(&mut self, track_id: u64) {
+        if self
+            .tracks
+            .iter()
+            .find(|t| t.id == track_id)
+            .is_none_or(|t| !t.is_frozen())
+        {
+            return;
+        }
+        self.push_app_undo();
+        if let Some(track) = self.tracks.iter_mut().find(|t| t.id == track_id) {
+            track.frozen = None;
+            self.status_message = Some(format!("Unfroze {}.", track.name));
+        }
+        self.refresh_frozen_audio();
+    }
+
+    /// The decoded buffer for a freeze at `rate`: from the cache, else
+    /// decoded from its file (and cached).
+    fn frozen_buffer(
+        &mut self,
+        track_id: u64,
+        render: u32,
+        rate: u32,
+    ) -> Result<Arc<AudioBuffer>, String> {
+        if let Some((cached_rate, buffer)) = self.freeze.cache.get(&(track_id, render)) {
+            if *cached_rate == rate {
+                return Ok(buffer.clone());
+            }
+        }
+        let path = self.frozen_path(track_id, render);
+        let buffer = audio::load_audio_file_resampled(&path, rate)
+            .map_err(|e| format!("{}: {e}", path.display()))?;
+        self.freeze.decodes += 1;
+        self.freeze
+            .cache
+            .insert((track_id, render), (rate, buffer.clone()));
+        Ok(buffer)
+    }
+
+    /// Once a frame and after every restore: makes the engine's frozen
+    /// players match the tracks' `frozen` fields at the device rate and
+    /// tempo, re-resampling after a rate change and recomputing the start
+    /// sample after a tempo change. Nothing happens while nothing changed.
+    pub(crate) fn refresh_frozen_audio(&mut self) {
+        let Some(rate) = self.audio.as_ref().map(|a| a.sample_rate) else {
+            return;
+        };
+        let tempo = self.tempo_bpm;
+        for idx in 0..self.tracks.len() {
+            let (id, handle) = (self.tracks[idx].id, self.tracks[idx].track.clone());
+            let handle_key = Arc::as_ptr(&handle) as usize;
+            let Some(frozen) = self.tracks[idx].frozen.clone() else {
+                if self.freeze.published.remove(&id).is_some() {
+                    handle.set_frozen(None);
+                }
+                continue;
+            };
+            let start_sample =
+                audio::beats_to_sample(frozen.start_beat, (tempo as f64).max(1.0), rate as f64)
+                    .max(0) as u64;
+            let current = self.freeze.published.get(&id).is_some_and(|p| {
+                p.handle == handle_key
+                    && p.render == frozen.render
+                    && p.rate == rate
+                    && p.start_sample == start_sample
+            });
+            if current {
+                continue;
+            }
+            match self.frozen_buffer(id, frozen.render, rate) {
+                Ok(buffer) => {
+                    handle.set_frozen(Some(FrozenAudio::new(buffer, start_sample, frozen.tap)));
+                    self.freeze.published.insert(
+                        id,
+                        Published {
+                            handle: handle_key,
+                            render: frozen.render,
+                            rate,
+                            start_sample,
+                        },
+                    );
+                }
+                Err(e) => {
+                    // The file is gone since the project opened: the plugins
+                    // play again rather than a silent track.
+                    self.tracks[idx].frozen = None;
+                    handle.set_frozen(None);
+                    self.freeze.published.remove(&id);
+                    self.status_message = Some(format!(
+                        "{} is unfrozen: its frozen audio could not be read ({e}).",
+                        self.tracks[idx].name
+                    ));
+                }
+            }
+        }
+        let ids: HashSet<u64> = self.tracks.iter().map(|t| t.id).collect();
+        self.freeze.published.retain(|id, _| ids.contains(id));
+    }
+
+    /// Drops the cached buffers no track and no undo or redo step (nor
+    /// `extra`, a checkpoint about to join them) names.
+    pub(crate) fn prune_frozen_cache(&mut self, extra: Option<&crate::app_undo::AppSnapshot>) {
+        let mut named: HashSet<(u64, u32)> = self
+            .tracks
+            .iter()
+            .filter_map(|t| t.frozen.as_ref().map(|f| (t.id, f.render)))
+            .collect();
+        for snapshot in self
+            .app_undo_stack
+            .iter()
+            .chain(self.app_redo_stack.iter())
+            .chain(extra)
+        {
+            named.extend(snapshot.frozen_renders());
+        }
+        self.freeze.cache.retain(|key, _| named.contains(key));
+    }
+
+    /// A project load: forgets the old project's freezes.
+    pub(crate) fn clear_frozen_state(&mut self) {
+        self.freeze.cache.clear();
+        self.freeze.published.clear();
+    }
+
+    /// Project load, inside `load_guarded`: validates a track's freeze
+    /// block and decodes its file here, synchronously. Any problem loads
+    /// the track unfrozen with one warning naming it.
+    pub(crate) fn load_frozen(
+        &mut self,
+        idx: usize,
+        file_track_id: u64,
+        data: &project::FrozenData,
+        project_dir: &Path,
+        warnings: &mut LoadWarnings,
+    ) {
+        if let Err(why) = self.try_load_frozen(idx, file_track_id, data, project_dir) {
+            warnings.push(format!(
+                "track \"{}\": frozen audio not used ({why}); loaded unfrozen",
+                self.tracks[idx].name
+            ));
+        }
+    }
+
+    fn try_load_frozen(
+        &mut self,
+        idx: usize,
+        file_track_id: u64,
+        data: &project::FrozenData,
+        project_dir: &Path,
+    ) -> Result<(), String> {
+        let (id, kind) = (self.tracks[idx].id, self.tracks[idx].kind);
+        if id != file_track_id {
+            return Err("the track's id changed on load".to_string());
+        }
+        if !can_freeze(kind) {
+            return Err("this kind of track cannot be frozen".to_string());
+        }
+        let frozen = frozen_from_data(data)?;
+        let path = project_dir
+            .join("frozen")
+            .join(file_name(id, frozen.render));
+        let (channels, rate, real_frames) =
+            read_render_header(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        if channels != 2 {
+            return Err(format!("{} has {channels} channels", path.display()));
+        }
+        if rate != frozen.sample_rate {
+            return Err(format!(
+                "{} is at {rate} Hz, not {}",
+                path.display(),
+                frozen.sample_rate
+            ));
+        }
+        if real_frames < frozen.frames {
+            return Err(format!(
+                "{} has {real_frames} frames, {} were recorded",
+                path.display(),
+                frozen.frames
+            ));
+        }
+        // A swapped-in file must not make the decode allocate without limit.
+        if real_frames > max_frames(data) {
+            return Err(format!("{} is far longer than the song", path.display()));
+        }
+        if let Some(device_rate) = self.audio.as_ref().map(|a| a.sample_rate) {
+            let buffer = audio::load_audio_file_resampled(&path, device_rate)
+                .map_err(|e| format!("{}: {e}", path.display()))?;
+            self.freeze.decodes += 1;
+            self.freeze
+                .cache
+                .insert((id, frozen.render), (device_rate, buffer));
+        }
+        self.tracks[idx].frozen = Some(frozen);
+        Ok(())
+    }
+
+    /// Once a frame: the modal progress dialog while a freeze renders.
+    pub(crate) fn draw_freeze_dialog(&mut self, ctx: &egui::Context) {
+        self.poll_freeze();
+        let escape = ctx.input(|i| i.key_pressed(egui::Key::Escape));
+        let Some(run) = &mut self.freeze.run else {
+            return;
+        };
+        crate::ui::window_placement::note_modal_dialog(ctx);
+        let screen = ctx.screen_rect();
+        egui::Area::new(egui::Id::new("freeze_dialog_backdrop"))
+            .order(egui::Order::Middle)
+            .fixed_pos(screen.min)
+            .show(ctx, |ui| {
+                let (rect, _) = ui.allocate_exact_size(screen.size(), egui::Sense::click());
+                ui.painter()
+                    .rect_filled(rect, 0.0, egui::Color32::from_black_alpha(140));
+            });
+        let mut cancel = escape;
+        egui::Window::new("Freeze")
+            .id(egui::Id::new("freeze_dialog"))
+            .order(egui::Order::Foreground)
+            .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+            .collapsible(false)
+            .resizable(false)
+            .show(ctx, |ui| {
+                let what = match run.tap {
+                    TapPoint::Wet => "with effects",
+                    _ => "instrument only",
+                };
+                ui.label(format!("Freezing {} ({what})…", run.track_name));
+                let fraction = run.progress.fraction();
+                ui.add(
+                    egui::ProgressBar::new(fraction)
+                        .desired_width(280.0)
+                        .text(format!("{} %", (fraction * 100.0).round() as u32)),
+                );
+                if let Some(plugin) = run.progress.paced_by() {
+                    ui.weak(format!(
+                        "rendering at 1x: {plugin} can only run in real time"
+                    ));
+                }
+                ui.add_enabled_ui(!run.cancelling, |ui| {
+                    if ui.button("Cancel").clicked() {
+                        cancel = true;
+                    }
+                });
+            });
+        if cancel && !run.cancelling {
+            run.progress.cancel();
+            run.cancelling = true;
+        }
+        ctx.request_repaint();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::audio_backend::fake::{FakeBackend, FakeDriver};
+    use crate::instrument::Instrument;
+    use std::sync::atomic::AtomicUsize;
+
+    /// Adds a constant to every sample, ignoring notes: a deterministic,
+    /// always-sounding instrument.
+    struct Dc(f32);
+
+    impl Instrument for Dc {
+        fn note_on(&mut self, _note: u8, _velocity: u8) {}
+        fn note_off(&mut self, _note: u8) {}
+        fn reset(&mut self) {}
+        fn render(
+            &mut self,
+            output: &mut [f32],
+            _out_channels: usize,
+            _sample_rate: u32,
+            _gain_l: f32,
+            _gain_r: f32,
+            _transport: &crate::instrument::TransportInfo,
+        ) {
+            output.iter_mut().for_each(|s| *s += self.0);
+        }
+        fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+            self
+        }
+    }
+
+    /// Halves its input and counts the blocks it processed.
+    struct Halve(Arc<AtomicUsize>);
+
+    impl crate::effects::Effect for Halve {
+        fn process(&mut self, buffer: &mut [f32], _channels: usize, _sample_rate: u32) {
+            self.0.fetch_add(1, Ordering::Relaxed);
+            buffer.iter_mut().for_each(|s| *s *= 0.5);
+        }
+        fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+            self
+        }
+    }
+
+    struct Rig {
+        app: SlimphonicApp,
+        driver: FakeDriver,
+        idx: usize,
+        id: u64,
+        processed: Arc<AtomicUsize>,
+    }
+
+    impl Rig {
+        fn handle(&self) -> Arc<audio::TrackHandle> {
+            self.app.tracks[self.idx].track.clone()
+        }
+
+        fn processed(&self) -> usize {
+            self.processed.load(Ordering::Relaxed)
+        }
+
+        fn played(&self) -> u64 {
+            self.handle().frozen_blocks_played.load(Ordering::Relaxed)
+        }
+
+        /// Plays `blocks` blocks of 256 frames from the start.
+        fn play(&mut self, blocks: usize) {
+            self.app.toggle_playback();
+            self.driver.pump_blocks(blocks, 256);
+            self.app.stop_all();
+            self.driver.pump_blocks(2, 256);
+        }
+
+        /// Freezes the track and runs the render to its end.
+        fn freeze(&mut self, tap: TapPoint) {
+            self.app.begin_freeze(self.id, tap);
+            assert!(
+                self.app.freeze.is_running(),
+                "{:?}",
+                self.app.status_message
+            );
+            finish(&mut self.app);
+        }
+
+        fn frozen_files(&self) -> Vec<PathBuf> {
+            let mut files: Vec<PathBuf> = std::fs::read_dir(self.app.frozen_dir())
+                .into_iter()
+                .flatten()
+                .flatten()
+                .map(|e| e.path())
+                .filter(|p| p.is_file())
+                .collect();
+            files.sort();
+            files
+        }
+    }
+
+    /// An app on the fake backend with one Instrument track holding a DC
+    /// instrument and a halving effect, and a one-bar MIDI clip so the song
+    /// has a length.
+    fn rig() -> Rig {
+        let (backend, driver) = FakeBackend::new((48_000, 48_000), 0);
+        let engine = audio::AudioEngine::with_backend(Box::new(backend)).unwrap();
+        let mut app = SlimphonicApp::new(egui::Context::default(), Some(engine), None);
+        let idx = app.add_empty_instrument_track();
+        let id = app.tracks[idx].id;
+        let handle = app.tracks[idx].track.clone();
+        handle.set_instrument(Some(Box::new(Dc(0.25))));
+        handle.set_input_gain(100.0);
+        handle.set_output_gain(100.0);
+        handle.set_routes_to_master(true);
+        let processed = Arc::new(AtomicUsize::new(0));
+        let slot = crate::effects::EffectSlot::new(
+            "Halve".to_string(),
+            crate::plugin_source::PluginSource::Ladspa {
+                path: PathBuf::new(),
+                index: 0,
+            },
+            Vec::new(),
+            Box::new(Halve(processed.clone())),
+            None,
+        );
+        handle.effects.edit(|slots| slots.push(slot));
+        app.audio.as_ref().unwrap().commit_routes();
+        app.add_midi_clip_at(idx, 0.0);
+        assert!(app.song_length_beats() > 0.0);
+        app.app_undo_stack.clear();
+        Rig {
+            app,
+            driver,
+            idx,
+            id,
+            processed,
+        }
+    }
+
+    /// Runs the render to its end, as the per-frame pass does.
+    fn finish(app: &mut SlimphonicApp) {
+        let started = std::time::Instant::now();
+        while app.freeze.is_running() {
+            app.poll_freeze();
+            assert!(started.elapsed().as_secs() < 60, "the freeze never ended");
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+    }
+
+    fn temp_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "slimphonic-freeze-{name}-{}-{}",
+            std::process::id(),
+            NEXT_SCRATCH.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn peak(path: &Path) -> f32 {
+        audio::load_audio_file_resampled(path, 48_000)
+            .unwrap()
+            .samples
+            .iter()
+            .fold(0.0, |m, s| m.max(s.abs()))
+    }
+
+    #[test]
+    fn a_freeze_made_of_bad_numbers_is_refused() {
+        let good = project::FrozenData {
+            render: 1,
+            tap: "dry".to_string(),
+            start_beat: 0.0,
+            frames: 48_000,
+            sample_rate: 48_000,
+            tempo: 120.0,
+            meter_denominator: 4,
+            song_end_beats: 8.0,
+        };
+        assert!(frozen_from_data(&good).is_ok());
+        let bad = |edit: fn(&mut project::FrozenData)| {
+            let mut d = good.clone();
+            edit(&mut d);
+            frozen_from_data(&d).is_err()
+        };
+        assert!(bad(|d| d.tempo = f64::NAN));
+        assert!(bad(|d| d.tempo = f64::INFINITY));
+        assert!(bad(|d| d.start_beat = -1.0));
+        assert!(bad(|d| d.start_beat = f64::NAN));
+        assert!(bad(|d| d.sample_rate = 0));
+        assert!(bad(|d| d.frames = u64::MAX));
+        assert!(bad(|d| d.tap = "post".to_string()));
+    }
+
+    #[test]
+    fn render_numbers_count_up_past_the_files_and_the_cache() {
+        let mut r = rig();
+        let dir = r.app.frozen_dir();
+        std::fs::create_dir_all(&dir).unwrap();
+        assert_eq!(r.app.next_render_number(&dir, r.id), 1);
+        std::fs::write(dir.join(file_name(r.id, 3)), b"x").unwrap();
+        std::fs::write(dir.join(file_name(r.id + 1, 9)), b"x").unwrap();
+        assert_eq!(r.app.next_render_number(&dir, r.id), 4);
+        r.app.freeze.cache.insert(
+            (r.id, 7),
+            (
+                48_000,
+                Arc::new(AudioBuffer {
+                    samples: Vec::new(),
+                    frames: 0,
+                }),
+            ),
+        );
+        assert_eq!(r.app.next_render_number(&dir, r.id), 8);
+    }
+
+    #[test]
+    fn a_dry_freeze_plays_its_file_and_the_effects_stay_live() {
+        let mut r = rig();
+        let enabled = r.handle().effects.is_enabled();
+        r.freeze(TapPoint::Dry);
+        assert!(r.app.tracks[r.idx].is_frozen());
+        assert_eq!(
+            r.app.tracks[r.idx].frozen.as_ref().unwrap().tap,
+            TapPoint::Dry
+        );
+        let path = r.app.frozen_path(r.id, 1);
+        assert!(path.is_file(), "{}", path.display());
+        let before = r.processed();
+        r.play(20);
+        assert!(r.played() > 0, "the file played");
+        assert!(r.processed() > before, "the chain still processed");
+        assert_eq!(r.handle().effects.is_enabled(), enabled);
+    }
+
+    #[test]
+    fn a_wet_freeze_plays_its_file_and_skips_the_effects() {
+        let mut r = rig();
+        let enabled = r.handle().effects.is_enabled();
+        r.freeze(TapPoint::Wet);
+        assert_eq!(
+            r.app.tracks[r.idx].frozen.as_ref().unwrap().tap,
+            TapPoint::Wet
+        );
+        let before = r.processed();
+        r.play(20);
+        assert!(r.played() > 0);
+        assert_eq!(r.processed(), before, "the chain was skipped");
+        assert_eq!(
+            r.handle().effects.is_enabled(),
+            enabled,
+            "the chain's switch is not written"
+        );
+    }
+
+    #[test]
+    fn a_muted_track_freezes_to_its_real_audio() {
+        let mut r = rig();
+        r.handle().set_muted(true);
+        r.freeze(TapPoint::Dry);
+        assert!(
+            r.app.tracks[r.idx].is_frozen(),
+            "{:?}",
+            r.app.status_message
+        );
+        assert!(peak(&r.app.frozen_path(r.id, 1)) > 0.05);
+    }
+
+    #[test]
+    fn unfreeze_plays_the_plugins_again() {
+        let mut r = rig();
+        r.freeze(TapPoint::Wet);
+        r.play(10);
+        let played = r.played();
+        assert!(played > 0);
+        r.app.unfreeze_track(r.id);
+        assert!(!r.app.tracks[r.idx].is_frozen());
+        let before = r.processed();
+        r.play(10);
+        assert_eq!(r.played(), played, "no frozen block after Unfreeze");
+        assert!(r.processed() > before, "the chain runs again");
+    }
+
+    #[test]
+    fn undo_and_redo_of_freeze_and_unfreeze_never_decode_again() {
+        let mut r = rig();
+        r.freeze(TapPoint::Dry);
+        assert_eq!(r.app.freeze.decodes, 1);
+        assert_eq!(r.app.app_undo_stack.len(), 1, "one undo step");
+        r.app.unfreeze_track(r.id);
+        assert_eq!(r.app.app_undo_stack.len(), 2, "one more");
+        r.app.undo();
+        assert!(r.app.tracks[r.idx].is_frozen(), "undo of Unfreeze");
+        r.app.undo();
+        assert!(!r.app.tracks[r.idx].is_frozen(), "undo of Freeze");
+        r.app.redo();
+        assert!(r.app.tracks[r.idx].is_frozen(), "redo of Freeze");
+        r.app.redo();
+        assert!(!r.app.tracks[r.idx].is_frozen(), "redo of Unfreeze");
+        r.app.undo();
+        assert!(r.app.tracks[r.idx].is_frozen());
+        assert_eq!(r.app.freeze.decodes, 1, "the cache served every step");
+        r.play(10);
+        assert!(r.played() > 0, "the restored freeze plays");
+    }
+
+    #[test]
+    fn a_tempo_change_recomputes_the_start_sample() {
+        let mut r = rig();
+        let buffer = Arc::new(AudioBuffer {
+            samples: vec![0.1; 2 * 4800],
+            frames: 4800,
+        });
+        r.app.freeze.cache.insert((r.id, 1), (48_000, buffer));
+        r.app.tracks[r.idx].frozen = Some(Frozen {
+            render: 1,
+            tap: TapPoint::Dry,
+            start_beat: 4.0,
+            frames: 4800,
+            sample_rate: 48_000,
+            tempo: 120.0,
+            meter_denominator: 4,
+            song_end_beats: 8.0,
+        });
+        r.app.tempo_bpm = 120.0;
+        r.app.refresh_frozen_audio();
+        assert_eq!(r.app.freeze.published[&r.id].start_sample, 96_000);
+        r.app.tempo_bpm = 60.0;
+        r.app.refresh_frozen_audio();
+        assert_eq!(r.app.freeze.published[&r.id].start_sample, 192_000);
+        assert_eq!(r.app.freeze.decodes, 0, "the cached buffer was reused");
+    }
+
+    #[test]
+    fn a_cancelled_freeze_leaves_the_track_unfrozen_and_no_file() {
+        let mut r = rig();
+        r.app.begin_freeze(r.id, TapPoint::Dry);
+        r.app.freeze.run.as_ref().unwrap().progress.cancel();
+        finish(&mut r.app);
+        assert!(!r.app.tracks[r.idx].is_frozen());
+        assert!(r.frozen_files().is_empty());
+        assert!(r.app.app_undo_stack.is_empty());
+        assert!(r
+            .app
+            .status_message
+            .as_deref()
+            .unwrap()
+            .contains("cancelled"));
+    }
+
+    #[test]
+    fn a_failing_freeze_leaves_the_track_unfrozen_and_no_file() {
+        let mut r = rig();
+        audio::FAIL_AFTER_FRAMES.with(|f| f.set(Some(1000)));
+        r.app.begin_freeze(r.id, TapPoint::Dry);
+        finish(&mut r.app);
+        audio::FAIL_AFTER_FRAMES.with(|f| f.set(None));
+        assert!(!r.app.tracks[r.idx].is_frozen());
+        assert!(r.frozen_files().is_empty(), "{:?}", r.frozen_files());
+        assert!(r.app.status_message.as_deref().unwrap().contains("failed"));
+        assert!(r.app.app_undo_stack.is_empty());
+    }
+
+    #[test]
+    fn an_edit_during_the_render_discards_the_result() {
+        let mut r = rig();
+        r.app.begin_freeze(r.id, TapPoint::Dry);
+        r.app.tempo_bpm += 7.0;
+        finish(&mut r.app);
+        assert!(!r.app.tracks[r.idx].is_frozen());
+        assert!(r.frozen_files().is_empty());
+        assert!(r
+            .app
+            .status_message
+            .as_deref()
+            .unwrap()
+            .contains("discarded"));
+    }
+
+    #[test]
+    fn a_silent_track_says_there_is_nothing_to_freeze() {
+        let mut r = rig();
+        r.handle().set_instrument(None);
+        r.freeze(TapPoint::Dry);
+        assert!(!r.app.tracks[r.idx].is_frozen());
+        assert!(r.frozen_files().is_empty());
+        assert!(r.app.status_message.as_deref().unwrap().contains("silent"));
+    }
+
+    /// A project saved with a frozen track, in a folder the freeze wrote to.
+    fn saved_frozen(name: &str) -> (PathBuf, u64) {
+        let dir = temp_dir(name);
+        let mut r = rig();
+        r.app.project_dir = Some(dir.clone());
+        r.freeze(TapPoint::Wet);
+        assert!(r.app.tracks[r.idx].is_frozen());
+        r.app.save_project_as(dir.clone()).unwrap();
+        (dir, r.id)
+    }
+
+    fn reopen(dir: &Path) -> (SlimphonicApp, FakeDriver) {
+        let (backend, driver) = FakeBackend::new((48_000, 48_000), 0);
+        let engine = audio::AudioEngine::with_backend(Box::new(backend)).unwrap();
+        let mut app = SlimphonicApp::new(egui::Context::default(), Some(engine), None);
+        app.open_project(dir.to_path_buf()).unwrap();
+        (app, driver)
+    }
+
+    #[test]
+    fn save_and_reload_keep_the_freeze() {
+        let (dir, id) = saved_frozen("keeps");
+        let (app, driver) = reopen(&dir);
+        let track = app.tracks.iter().find(|t| t.frozen.is_some());
+        let track = track.unwrap_or_else(|| panic!("{:?}", app.status_message));
+        assert_eq!(track.frozen.as_ref().unwrap().tap, TapPoint::Wet);
+        assert_eq!(app.status_message.as_deref(), Some("Project ready."));
+        assert_eq!(app.freeze.decodes, 1);
+        assert!(dir.join("frozen").join(file_name(id, 1)).is_file());
+        drop(driver);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Reopens `dir` after `damage` and expects the freeze dropped with one
+    /// warning that names the track.
+    fn assert_loads_unfrozen(name: &str, damage: impl FnOnce(&Path, u64)) {
+        let (dir, id) = saved_frozen(name);
+        damage(&dir, id);
+        let (app, driver) = reopen(&dir);
+        assert!(app.tracks.iter().all(|t| !t.is_frozen()), "{name}");
+        let status = app.status_message.clone().unwrap();
+        assert!(
+            status.contains("frozen audio not used") && status.contains(&app.tracks[0].name),
+            "{name}: {status}"
+        );
+        drop(driver);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn edit_project(dir: &Path, edit: impl FnOnce(&mut serde_json::Value)) {
+        let path = dir.join("project.json");
+        let mut json: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        edit(&mut json["tracks"][0]["frozen"]);
+        std::fs::write(&path, serde_json::to_vec(&json).unwrap()).unwrap();
+    }
+
+    #[test]
+    fn a_missing_frozen_file_loads_the_track_unfrozen_with_a_warning() {
+        assert_loads_unfrozen("missing", |dir, id| {
+            std::fs::remove_file(dir.join("frozen").join(file_name(id, 1))).unwrap();
+        });
+    }
+
+    #[test]
+    fn a_short_frozen_file_loads_the_track_unfrozen_with_a_warning() {
+        assert_loads_unfrozen("short", |dir, id| {
+            let path = dir.join("frozen").join(file_name(id, 1));
+            let bytes = std::fs::read(&path).unwrap();
+            std::fs::write(&path, &bytes[..wav_writer::WAV_HEADER_LEN as usize + 800]).unwrap();
+        });
+    }
+
+    #[test]
+    fn a_frozen_file_with_another_channel_count_loads_the_track_unfrozen() {
+        assert_loads_unfrozen("channels", |dir, id| {
+            let path = dir.join("frozen").join(file_name(id, 1));
+            let mut file = wav_writer::WavFile::create(&path, 1, 48_000).unwrap();
+            let mut bytes = Vec::new();
+            file.append_samples(&vec![0.1; 96_000], &mut bytes).unwrap();
+            file.flush_header().unwrap();
+        });
+    }
+
+    #[test]
+    fn a_huge_frame_count_loads_the_track_unfrozen() {
+        assert_loads_unfrozen("huge", |dir, _| {
+            edit_project(dir, |f| f["frames"] = serde_json::json!(4_000_000_000u64));
+        });
+    }
+
+    #[test]
+    fn a_negative_start_beat_loads_the_track_unfrozen() {
+        assert_loads_unfrozen("negative", |dir, _| {
+            edit_project(dir, |f| f["start_beat"] = serde_json::json!(-2.0));
+        });
+    }
+
+    #[test]
+    fn a_hand_edited_tap_loads_the_track_unfrozen() {
+        assert_loads_unfrozen("tap", |dir, _| {
+            edit_project(dir, |f| f["tap"] = serde_json::json!("sideways"));
+        });
+    }
+}

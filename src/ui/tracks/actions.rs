@@ -140,6 +140,8 @@ pub(super) struct TracksPaneActions {
     pub group_action: Option<(crate::app_grouping::GroupAction, Vec<u64>)>,
     /// "Add Automation" on this track id.
     pub add_automation_for: Option<u64>,
+    /// A track menu's Freeze, Freeze with effects or Unfreeze: the track id.
+    pub freeze_action: Option<(u64, crate::app_freeze::FreezeAction)>,
     /// Exclusive solo needs every other track's state.
     pub solo_clicked_idx: Option<usize>,
     /// A +/- height button pressed on this track id: every selected
@@ -242,6 +244,7 @@ impl SlimphonicApp {
             track_drop,
             group_action,
             add_automation_for,
+            freeze_action,
             solo_clicked_idx,
             height_step,
             expand_collapsed,
@@ -394,6 +397,9 @@ impl SlimphonicApp {
         }
         if let Some(parent) = add_automation_for {
             self.add_automation_for(parent, true);
+        }
+        if let Some((id, action)) = freeze_action {
+            self.apply_freeze_action(id, action);
         }
         if let Some((idx, sample_id)) = open_sampler_for {
             self.set_sample_editor_target(idx, sample_id);

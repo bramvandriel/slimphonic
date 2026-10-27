@@ -14,6 +14,7 @@ mod app_clips;
 mod app_eraser;
 mod app_export;
 mod app_follow;
+mod app_freeze;
 mod app_groovebox;
 mod app_groovebox_play;
 mod app_grouping;
@@ -763,6 +764,28 @@ enum ArmState {
     RecordNow,
 }
 
+/// What a frozen track plays instead of its plugins (`app_freeze.rs`): the
+/// render's facts, so a load can validate the file and a tempo change can
+/// place it again. The file is `<project dir>/frozen/<track id>-<render>.wav`,
+/// its path derived, never stored.
+#[derive(Clone, Debug, PartialEq)]
+struct Frozen {
+    /// The file's number for this track id (the next free one when made).
+    render: u32,
+    /// `Dry` (the effects stay live) or `Wet` (instrument and effects).
+    tap: audio::TapPoint,
+    /// The song beat of the file's first frame.
+    start_beat: f64,
+    /// The file's length.
+    frames: u64,
+    /// The file's own rate.
+    sample_rate: u32,
+    /// The song's tempo, meter denominator and end when it was made.
+    tempo: f64,
+    meter_denominator: u32,
+    song_end_beats: f64,
+}
+
 struct Track {
     /// Stable identity independent of list position (editor windows are
     /// keyed on it), saved in the project.
@@ -873,9 +896,15 @@ struct Track {
     groovebox: Option<midi_generator::groovebox::Groovebox>,
     /// Which history each of the Groovebox window's undo steps lives in.
     groovebox_lanes: app_groovebox::UndoLanes,
+    /// Set while the track plays a rendered file instead of its plugins.
+    frozen: Option<Frozen>,
 }
 
 impl Track {
+    pub(crate) fn is_frozen(&self) -> bool {
+        self.frozen.is_some()
+    }
+
     /// Whether the track has an input stage worth trimming, so the Tracks
     /// pane shows its Input gain and Input pan knobs (and automation lists
     /// them): an Instrument track, or a Recording track with a bound
@@ -983,6 +1012,7 @@ impl Track {
             audio_input: None,
             groovebox: None,
             groovebox_lanes: Default::default(),
+            frozen: None,
         }
     }
 
@@ -1364,6 +1394,8 @@ struct SlimphonicApp {
     folder_picker: Option<ui::FolderPicker>,
     /// The Export dialog while it is open (`ui/export_ui.rs`).
     export_dialog: Option<ui::export_ui::ExportDialog>,
+    /// A running freeze, the decoded frozen buffers and what was published.
+    freeze: app_freeze::FreezeState,
     /// The "unsaved changes, quit anyway?" dialog is showing.
     quit_dialog_open: bool,
     /// File > New is asking about unsaved work (`draw_new_project_question`).
@@ -1653,6 +1685,7 @@ impl SlimphonicApp {
             project_dir: None,
             folder_picker: None,
             export_dialog: None,
+            freeze: app_freeze::FreezeState::new(),
             quit_dialog_open: false,
             new_project_dialog_open: false,
             new_after_save: false,
@@ -2191,6 +2224,7 @@ impl eframe::App for SlimphonicApp {
 
         self.draw_folder_picker_window(ctx);
         self.draw_export_dialog(ctx);
+        self.draw_freeze_dialog(ctx);
         self.draw_sample_library_manager_window(ctx);
         let (effects_space_toggled, recorder_actions) = self.draw_effect_windows(ctx);
         self.apply_editor_close_policy(ctx, close_editor);
@@ -2205,6 +2239,7 @@ impl eframe::App for SlimphonicApp {
         // Push per-track state into the audio-shared handles once per frame.
         let beats_per_bar = self.bar_beats();
         self.sync_routes_to_engine();
+        self.refresh_frozen_audio();
         // A Group's Mute or Solo reaches its members the same frame.
         self.recompute_daw_mutes();
         self.refresh_inherited_colors();

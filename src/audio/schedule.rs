@@ -121,7 +121,7 @@ pub(super) const SAMPLE_CLIP_TRIGGER_NOTE: u8 = 60;
 /// precision past 2^24 samples (about six minutes at 48kHz), which
 /// would silently undo sample-accurate scheduling on a long song.
 /// Truncates, matching the block-boundary comparisons around it.
-pub(super) fn beats_to_sample(beats: f64, tempo_bpm: f64, sample_rate: f64) -> i64 {
+pub(crate) fn beats_to_sample(beats: f64, tempo_bpm: f64, sample_rate: f64) -> i64 {
     (beats / tempo_bpm * 60.0 * sample_rate) as i64
 }
 

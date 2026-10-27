@@ -87,6 +87,7 @@ struct TrackSnapshot {
     midi_claims: Vec<String>,
     instrument: InstrumentSnapshot,
     groovebox: Option<crate::project::GrooveboxData>,
+    frozen: Option<String>,
 }
 
 /// Whether a plugin is loaded and its sample; its identity, params and
@@ -160,6 +161,18 @@ struct TrackSnap {
     effects_on: bool,
     /// The Groovebox's pattern (a few KB, cloned every checkpoint).
     groovebox: Option<crate::midi_generator::groovebox::Groovebox>,
+    /// The freeze; its decoded buffer stays in the app's cache while this
+    /// names it (`app_freeze.rs`).
+    frozen: Option<crate::Frozen>,
+}
+
+impl AppSnapshot {
+    /// The `(track id, render)` of every frozen file this checkpoint names.
+    pub(crate) fn frozen_renders(&self) -> impl Iterator<Item = (u64, u32)> + '_ {
+        self.tracks
+            .iter()
+            .filter_map(|t| t.frozen.as_ref().map(|f| (t.id, f.render)))
+    }
 }
 
 /// One effect slot at a checkpoint: which plugin, and the settings that
@@ -345,6 +358,7 @@ impl SlimphonicApp {
                     effects: snapshot_chain(&c.track.effects),
                     effects_on: c.track.effects.is_enabled(),
                     groovebox: c.groovebox.clone(),
+                    frozen: c.frozen.clone(),
                 })
                 .collect(),
             midi_library: self.midi_library.clone(),
@@ -700,6 +714,7 @@ impl SlimphonicApp {
             track.automation_instances = cs.automation_instances;
             track.audio_input = cs.audio_input;
             track.groovebox = cs.groovebox;
+            track.frozen = cs.frozen;
             pending_chains.push((idx, cs.effects, cs.effects_on));
             tracks.push(track);
         }
@@ -791,6 +806,8 @@ impl SlimphonicApp {
         // Same list, same order as building every track afresh would give,
         // published together with the restored routes.
         self.stage_routes();
+        self.refresh_frozen_audio();
+        self.prune_frozen_cache(Some(&*outgoing));
         if let Some(engine) = &self.audio {
             let handles: Vec<_> = self.tracks.iter().map(|t| t.track.clone()).collect();
             engine.set_track_order(&handles);
@@ -977,6 +994,7 @@ impl SlimphonicApp {
                         },
                     },
                     groovebox: c.groovebox.as_ref().map(crate::project::groovebox_to_data),
+                    frozen: c.frozen.as_ref().map(|f| format!("{f:?}")),
                 })
                 .collect(),
             automation_library: self
