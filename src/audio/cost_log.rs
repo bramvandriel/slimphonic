@@ -4,7 +4,10 @@
 //! can tell which overruns and xruns were our own work. The callback only
 //! pushes fixed-size entries into two preallocated rings; a normal-priority
 //! logger thread formats and writes them. Without the variable nothing here
-//! runs (`EngineShared::cost_log` is `None`).
+//! runs (`EngineShared::cost_log` is `None`). `report.rs` reads the two files back.
+
+#[cfg(test)]
+pub(crate) mod report;
 
 use rt_handoff::SpscQueue;
 use std::io::Write;
@@ -144,6 +147,9 @@ pub(crate) struct CallbackEntry {
     /// came late (cpal's `Fixed(n)` runs a period of n/4 and hands over every free
     /// frame); `UNKNOWN_NS` without a device buffer.
     pub(crate) late_ns: i64,
+    /// `DropoutCounters::xruns` when the entry was assembled: a step between two
+    /// entries is an xrun that fell between those callbacks.
+    pub(crate) xruns: u64,
     pub(crate) chunk_count: u8,
     pub(crate) chunks: [ChunkRecord; COST_LOG_MAX_CHUNKS],
 }
@@ -154,6 +160,7 @@ impl CallbackEntry {
         block: &crate::audio_backend::DuplexBlock<'_>,
         wall_ns: u64,
         chunks: &CostChunks,
+        xruns: u64,
     ) -> Self {
         let rate = i64::from(block.sample_rate.max(1));
         let frames = block.frames as i64;
@@ -171,6 +178,7 @@ impl CallbackEntry {
             slack_a_ns: block.output_latency_ns as i64 - wall,
             slack_b_ns: UNKNOWN_NS,
             late_ns: UNKNOWN_NS,
+            xruns,
             chunk_count: chunks.recorded().len() as u8,
             chunks: [ChunkRecord::EMPTY; COST_LOG_MAX_CHUNKS],
         };
@@ -198,7 +206,7 @@ pub(crate) const CALLBACK_CSV_COLUMNS: &str = "first_frame,frames,sample_rate,\
 device_buffer_frames,callback_ns,output_latency_ns,wall_ns,slack_a_ns,slack_b_ns,late_ns,\
 chunk,chunk_frames,begin_block_ns,plan_routing_ns,track_automation_ns,clip_automation_ns,\
 tracks_ns,render_master_ns,chunk_wall_ns,k,invited,late_worker,\
-arrival0_ns,arrival1_ns,arrival2_ns,arrival3_ns,arrival4_ns,arrival5_ns";
+arrival0_ns,arrival1_ns,arrival2_ns,arrival3_ns,arrival4_ns,arrival5_ns,xruns";
 
 /// The columns of the per-track file, in `track_row`'s order.
 pub(crate) const TRACK_CSV_COLUMNS: &str = "first_frame,chunk,track_id,wall_ns";
@@ -233,15 +241,16 @@ pub(crate) fn callback_row(entry: &CallbackEntry, index: usize) -> String {
     for a in c.arrivals {
         row.push_str(&format!(",{a}"));
     }
+    row.push_str(&format!(",{}", entry.xruns));
     row
 }
 
 /// Reads a `callback_row` back: the entry's own fields (no chunk records), the
 /// chunk index and that chunk's record. `None` for a header, comment or malformed line.
-#[allow(dead_code)] // the report unit reads with it
+#[cfg(test)] // only the report command reads a log back
 pub(crate) fn parse_callback_row(line: &str) -> Option<(CallbackEntry, usize, ChunkRecord)> {
     let f: Vec<&str> = line.trim().split(',').collect();
-    if f.len() != 28 {
+    if f.len() != 29 {
         return None;
     }
     let u = |i: usize| f[i].parse::<u64>().ok();
@@ -256,6 +265,7 @@ pub(crate) fn parse_callback_row(line: &str) -> Option<(CallbackEntry, usize, Ch
         slack_a_ns: f[7].parse().ok()?,
         slack_b_ns: f[8].parse().ok()?,
         late_ns: f[9].parse().ok()?,
+        xruns: u(28)?,
         chunk_count: 0,
         chunks: [ChunkRecord::EMPTY; COST_LOG_MAX_CHUNKS],
     };
@@ -286,7 +296,7 @@ pub(crate) fn track_row(entry: &TrackCostEntry) -> String {
     )
 }
 
-#[allow(dead_code)] // the report unit reads with it
+#[cfg(test)]
 pub(crate) fn parse_track_row(line: &str) -> Option<TrackCostEntry> {
     let f: Vec<&str> = line.trim().split(',').collect();
     if f.len() != 4 {

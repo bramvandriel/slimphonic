@@ -115,16 +115,17 @@ fn the_slack_and_lateness_follow_the_device_buffer() {
     chunks.begin_callback(2048);
     chunks.push(sample_chunk(0));
     let wall = 3_000_000;
-    let entry = CallbackEntry::assemble(&block, wall, &chunks);
+    let entry = CallbackEntry::assemble(&block, wall, &chunks, 5);
     assert_eq!(entry.slack_a_ns, 20_000_000 - 3_000_000);
     // (1024 - 512) frames of fill at 48 kHz, minus the callback's time.
     assert_eq!(entry.slack_b_ns, 10_666_666 - 3_000_000);
     // 512 frames handed over against a period of 1024/4: 256 frames late.
     assert_eq!(entry.late_ns, 5_333_333);
     assert_eq!(entry.chunk_count, 1);
+    assert_eq!(entry.xruns, 5);
 
     block.device_buffer_frames = 0;
-    let entry = CallbackEntry::assemble(&block, wall, &chunks);
+    let entry = CallbackEntry::assemble(&block, wall, &chunks, 5);
     assert_eq!((entry.slack_b_ns, entry.late_ns), (UNKNOWN_NS, UNKNOWN_NS));
 }
 
@@ -145,6 +146,7 @@ fn a_callback_row_and_a_track_row_read_back_as_written() {
         slack_a_ns: -5,
         slack_b_ns: UNKNOWN_NS,
         late_ns: UNKNOWN_NS,
+        xruns: 7,
         chunk_count: 2,
         chunks: {
             let mut all = [ChunkRecord::EMPTY; COST_LOG_MAX_CHUNKS];
@@ -310,4 +312,36 @@ fn the_logger_thread_writes_the_header_the_rows_and_the_final_dropped_count() {
     assert_eq!(lines.next(), Some(TRACK_CSV_COLUMNS));
     assert_eq!(lines.next().and_then(parse_track_row), Some(entry));
     assert_eq!(lines.next(), Some("# dropped callbacks=0 tracks=0"));
+}
+
+#[test]
+fn a_fake_backend_log_reads_back_into_a_report() {
+    use crate::audio::cost_log::report;
+    let path = log_path("report");
+    let log = Arc::new(CostLog::open(&path, 64, 256, false).unwrap());
+    let (backend, driver) = FakeBackend::new((48_000, 48_000), 0);
+    let engine = AudioEngine::with_backend_and_cost_log(Box::new(backend), Some(log.clone()))
+        .expect("the fake device opens");
+    engine.set_oversampling_factor(1);
+    for id in 1..=3 {
+        constant_track(&engine, id);
+    }
+    assert!(driver.pump(256));
+    assert!(driver.pump(crate::effects::MAX_BLOCK_FRAMES + 100));
+    log.drain_now().unwrap();
+    let parsed = report::parse(
+        &std::fs::read_to_string(&path).unwrap(),
+        &std::fs::read_to_string(CostLog::tracks_path(&path)).unwrap(),
+    );
+    assert_eq!(parsed.callbacks.len(), 2);
+    assert_eq!(parsed.callbacks[1].chunks.len(), 2);
+    assert_eq!(
+        parsed.tracks.len(),
+        3,
+        "three chunks, keyed by callback and chunk"
+    );
+    assert_eq!(parsed.tracks.values().map(Vec::len).sum::<usize>(), 9);
+    let page = report::analyse(&parsed).render();
+    println!("{page}");
+    assert!(page.contains("2 callbacks, 3 chunks"), "{page}");
 }

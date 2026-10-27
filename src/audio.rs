@@ -1113,7 +1113,12 @@ impl Process for EngineProcess {
         if let (Some(log), Some(start)) = (&shared.cost_log, process_start) {
             if scratch.cost.seen > 0 && !shared.render.is_active() {
                 let wall_ns = start.elapsed().as_nanos() as u64;
-                let entry = cost_log::CallbackEntry::assemble(block, wall_ns, &scratch.cost);
+                let entry = cost_log::CallbackEntry::assemble(
+                    block,
+                    wall_ns,
+                    &scratch.cost,
+                    shared.dropouts.xruns.load(Ordering::Relaxed),
+                );
                 if !log.push_callback(entry) {
                     DropoutCounters::add(&shared.dropouts.cost_log_dropped, 1);
                 }

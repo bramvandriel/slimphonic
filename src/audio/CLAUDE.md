@@ -395,7 +395,11 @@ device buffer the backend requested (`DuplexBlock::device_buffer_frames`, 0
 for the fake and offline backends). While logging, every serial block times its
 tracks, and nothing is logged during a render. The columns live in
 `CALLBACK_CSV_COLUMNS` / `TRACK_CSV_COLUMNS` beside `callback_row` / `track_row`,
-with `parse_callback_row` / `parse_track_row` for the report.
+with `parse_callback_row` / `parse_track_row` for the report. `cost_log/report.rs`
+turns the two files into one page (heard or not under both slack definitions, the
+cause of each overrun and xrun, the track worth freezing, the S1 and S3 what-ifs):
+`SLIMPHONIC_COST_LOG_READ=<file> cargo test --release cost_log_report -- --ignored --nocapture`.
+The `xruns` column is the xrun counter at the callback, so a step marks where one fell.
 
 ## The engine's own files and neighbours
 
