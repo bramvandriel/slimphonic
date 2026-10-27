@@ -371,10 +371,10 @@ sources earlier in `order` (`pos[src] < pos[dst]`, so a cycle source placed
 later adds nothing, as before), then adds that scratch to its own buffer. Every
 track does the fold even with no sources (`t + 0.0` turns `-0.0` into `+0.0`,
 and the serial mix did it). Master sums the direct-to-master tracks in `order`
-after the join, and the stems are taken there too. Two traps found on the way:
-accumulating into the destination as each source finishes (arrival order) and
-skipping the fold for a track without sources; both pass a "sounds the same"
-check and fail a digest. Test any change to the mix against the serial render
+after the join, and the stems are taken there too. Two tempting shortcuts break
+it: accumulating into the destination as each source finishes (arrival order)
+and skipping the fold for a track without sources; both would pass a "sounds
+the same" check and fail a digest. Test any change to the mix against the serial render
 over many seeds and worker counts, with exact equality.
 
 ## The engine's own files and neighbours
