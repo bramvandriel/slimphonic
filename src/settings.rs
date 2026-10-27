@@ -105,8 +105,8 @@ struct SettingsFile {
 /// Whether the mixer may render independent tracks on several cores.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum Threads {
-    #[default]
     Off,
+    #[default]
     Auto,
 }
 
@@ -127,7 +127,7 @@ impl Threads {
         }
     }
 
-    /// An id this version does not know is Off.
+    /// An id this version does not know is the default.
     fn from_id(id: &str) -> Self {
         Self::ALL
             .into_iter()
@@ -138,14 +138,14 @@ impl Threads {
 
 pub(crate) fn load_threads() -> Threads {
     // A test that did not redirect the settings dir must not pick up the
-    // user's real choice: every `SlimphonicApp` a test builds would render
-    // on the global pool.
+    // user's real choice, nor the Auto default: every `SlimphonicApp` a test
+    // builds would render on the global pool.
     #[cfg(test)]
     if TEST_SETTINGS_DIR_OVERRIDE
         .get()
         .is_none_or(|dir| dir.lock().unwrap_or_else(|e| e.into_inner()).is_none())
     {
-        return Threads::default();
+        return Threads::Off;
     }
     read_settings_or_default()
         .threads
@@ -945,16 +945,16 @@ mod tests {
     }
 
     #[test]
-    fn threads_setting_round_trips_and_defaults_off() {
+    fn threads_setting_round_trips_and_defaults_to_auto() {
         with_temp_config_home(|| {
-            assert_eq!(load_threads(), Threads::Off);
+            assert_eq!(load_threads(), Threads::Auto);
             save_midi_devices(&[device_setting("Port A", true)]).unwrap();
             save_threads(Threads::Auto).unwrap();
             assert_eq!(load_threads(), Threads::Auto);
             assert_eq!(load_midi_devices(), vec![device_setting("Port A", true)]);
             save_threads(Threads::Off).unwrap();
             assert_eq!(load_threads(), Threads::Off);
-            assert_eq!(Threads::from_id("nonsense"), Threads::Off);
+            assert_eq!(Threads::from_id("nonsense"), Threads::Auto);
         });
     }
 
