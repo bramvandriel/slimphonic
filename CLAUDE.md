@@ -41,6 +41,8 @@ one area file your files belong to; do not read the rest of `docs/`.
 - `.claude/skills/subagents-manager/SKILL.md` — how a managing session
   delegates work to agents and merges it back; `.claude/agents/implementer.md`
   and `explorer.md` are the agent types it spawns.
+- `.claude/skills/plan-review/SKILL.md` — how a plan in `plans/` is reviewed
+  before it is built: Bram's six questions, the review lenses, folding findings in.
 - `README.md` and `CONTRIBUTING.md` are the short public-facing versions.
 
 ## Where things live
