@@ -62,6 +62,10 @@ pub(crate) struct WaveformCache {
     /// The pitch detection running on its own thread, if any; dropped
     /// when the sample changes.
     detect: Option<std::sync::mpsc::Receiver<Option<pitch_detect::Detected>>>,
+    /// Where the hits are, as fractions of the whole sample, for the
+    /// markers' snap; found on a thread of its own per load or edit.
+    onsets: Vec<f32>,
+    onsets_rx: Option<std::sync::mpsc::Receiver<Vec<f32>>>,
 }
 
 /// Peak buckets per view; enough for a full-width panel.
@@ -74,6 +78,8 @@ const ZERO_CROSSING_SEARCH_RADIUS: usize = 2000;
 const MARKER_GRAB_HALF_WIDTH: f32 = 8.0;
 /// How near (px) an onset must be for a dragged marker to take it.
 const ONSET_SNAP_PX: f32 = 6.0;
+/// The onset ticks drawn at the plot's top edge while a marker is dragged.
+const ONSET_TICK_HEIGHT: f32 = 3.0;
 /// The frame count the markers clamp against with nothing loaded.
 const NO_SAMPLE_FRAMES: usize = 48_000;
 /// A decode target for the waveform only; the exact rate doesn't affect
@@ -182,6 +188,8 @@ fn ensure_waveform_cache(
     if &cache.path != sample_path {
         cache.path = sample_path.clone();
         cache.detect = None;
+        cache.onsets.clear();
+        cache.onsets_rx = None;
         cache.acid = sample_path
             .as_ref()
             .and_then(|path| wav_meta::read(path).ok())
@@ -205,6 +213,10 @@ fn ensure_waveform_cache(
         cache.applied_view = None;
     }
 
+    if let Some(found) = cache.onsets_rx.as_ref().and_then(|rx| rx.try_recv().ok()) {
+        cache.onsets = found;
+        cache.onsets_rx = None;
+    }
     let Some(asset) = cache.asset.as_mut() else {
         return;
     };
@@ -218,6 +230,9 @@ fn ensure_waveform_cache(
     asset.edits.remove_dc_offset = snapshot.remove_dc;
     asset.edits.normalize = normalize_mode_from_index(snapshot.normalize_mode);
     asset.recompute_caches();
+    if cache.applied_edits != Some(snapshot) {
+        cache.onsets_rx = Some(start_onsets(asset));
+    }
 
     // Bucket both traces over the visible range, clamped to the asset's
     // bounds so a stale view can't panic.
@@ -247,6 +262,33 @@ fn ensure_waveform_cache(
     );
     cache.applied_edits = Some(snapshot);
     cache.applied_view = Some(view);
+}
+
+/// Finds the onsets of the asset as the voice plays it (edits applied) on
+/// a thread of its own; the result is fractions of the whole sample.
+fn start_onsets(asset: &sample_asset::SampleAsset) -> std::sync::mpsc::Receiver<Vec<f32>> {
+    let asset = asset.clone();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let frames = asset.frame_count();
+        let channels = usize::from(asset.channels).max(1);
+        let mono: Vec<f32> = (0..frames)
+            .map(|i| {
+                (0..channels)
+                    .map(|c| asset.read_edited(c, i as i64))
+                    .sum::<f32>()
+                    / channels as f32
+            })
+            .collect();
+        let found = onsets::detect(&mono, asset.sample_rate, &onsets::Config::DEFAULT);
+        let _ = tx.send(
+            found
+                .into_iter()
+                .map(|f| f as f32 / frames.max(1) as f32)
+                .collect(),
+        );
+    });
+    rx
 }
 
 /// Picks a sample file inside the open Browse dialog: the Drum Kit's
@@ -1161,8 +1203,25 @@ fn draw_display(
     } else {
         0.0
     };
+    // Only while a marker is held: where it would snap to.
+    if cache.raw_drag.is_some() {
+        let tick = colors.loop_point.gamma_multiply(0.5);
+        for &onset in &cache.onsets {
+            let at = view.visible_frac_of(onset);
+            if (0.0..=1.0).contains(&at) {
+                let x = plot_rect.left() + at * plot_rect.width();
+                ui.painter().line_segment(
+                    [
+                        egui::pos2(x, plot_rect.top()),
+                        egui::pos2(x, plot_rect.top() + ONSET_TICK_HEIGHT),
+                    ],
+                    egui::Stroke::new(1.0_f32, tick),
+                );
+            }
+        }
+    }
     let sources = SnapSources {
-        onsets: &[],
+        onsets: &cache.onsets,
         onset_radius_frac: ONSET_SNAP_PX * secs_per_px_frac,
         grid: cache.snap_to_grid.then_some((total_secs, tempo_bpm)),
         zero: cache.asset.as_ref(),
@@ -2089,6 +2148,41 @@ mod panel_tests {
         );
         assert!(h.get("Loop Start") >= 0.3, "{}", h.get("Loop Start"));
         assert_eq!(h.get("Play Start"), 0.3);
+    }
+
+    #[test]
+    fn marker_snap_lands_on_a_detected_onset() {
+        let mut h = Harness::loaded();
+        // Clicks at 0.3 and 0.7 of the one-second sample.
+        let mut samples = vec![0.0f32; 96_000];
+        for at in [14_400usize, 33_600] {
+            for k in 0..144 {
+                let s = if k % 2 == 0 { 0.9 } else { -0.9 } * (1.0 - k as f32 / 144.0);
+                samples[(at + k) * 2] = s;
+                samples[(at + k) * 2 + 1] = s;
+            }
+        }
+        h.cache.asset = Some(sample_asset::SampleAsset::new(2, 48_000, samples));
+        let mut shapes = h.shapes();
+        for _ in 0..200 {
+            if !h.cache.onsets.is_empty() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            shapes = h.shapes();
+        }
+        assert_eq!(h.cache.onsets.len(), 2, "{:?}", h.cache.onsets);
+        // 4 px short of the second click (the grab point sits 3 px in): inside the onset radius.
+        let plot = waveform_frame(&shapes);
+        let from = marker_at_height(&shapes, 0.0, 0.25);
+        let target = plot.left() + 0.7 * plot.width() - 1.0;
+        h.drag(from, egui::vec2(target - from.x, 0.0));
+        let hop = 256.0 / 48_000.0;
+        assert!(
+            (h.get("Play Start") - 0.7).abs() <= hop,
+            "{}",
+            h.get("Play Start")
+        );
     }
 
     #[test]

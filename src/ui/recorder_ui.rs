@@ -29,7 +29,7 @@ use super::widgets::{
     button_pill, compute_waveform_peaks_with, control_drag_value, control_pill_row, db_format,
     heat_color, knob_ui, pill_width_for, push_to_floor, stretch_last, tab_strip, text_width,
     titled_pane, titled_pane_in_state, toggle_pill, waveform_peaks_ui, waveform_region_ui,
-    waveform_scrollbar, widget_state_scope, KnobSize, PillSpec, WaveView, WidgetState,
+    waveform_scrollbar, widget_state_scope, KnobFormat, KnobSize, PillSpec, WaveView, WidgetState,
     KNOB_SPACING, PANEL_ROW_GAP, PILL_HEIGHT, PILL_SPACING, PUSH_TO_FLOOR_SLACK, TAB_STRIP_HEIGHT,
     WAVEFORM_EDITOR_HEIGHT, WAVEFORM_MIN_VISIBLE_SECS,
 };
@@ -43,10 +43,6 @@ const FULL_RANGE_EPS: f32 = 0.001;
 const ZERO_CROSSING_SEARCH_RADIUS: usize = 2000;
 /// Bounded undo; each entry is a full copy of the take.
 const MAX_UNDO_STATES: usize = 20;
-/// Onset-detector frame size: ~10ms localization, meaningful RMS.
-const HITPOINT_FRAME: usize = 512;
-/// Minimum spacing between hitpoints, in frames, as a debounce.
-const HITPOINT_MIN_SPACING_FRAMES: usize = 4;
 const SPECTROGRAM_FFT_SIZE: usize = 1024;
 /// Fixed spectrogram column count independent of zoom, computed once
 /// per take and cropped for display.
@@ -96,7 +92,7 @@ struct TakeView {
     dirty: bool,
     /// Normalized, sorted; cleared when an edit changes the length.
     hitpoints: Vec<f32>,
-    hitpoint_threshold_db: f32,
+    hitpoint_sensitivity: f32,
     view_mode: ViewMode,
     /// `[column][bin]` in dB, computed on demand.
     spectrogram: Option<Vec<Vec<f32>>>,
@@ -139,7 +135,7 @@ fn ensure_take_view(view: &mut Option<TakeView>, path: &Path) {
             undo_stack: Vec::new(),
             dirty: false,
             hitpoints: Vec::new(),
-            hitpoint_threshold_db: 12.0,
+            hitpoint_sensitivity: SENS_DEFAULT,
             view_mode: ViewMode::Waveform,
             spectrogram: None,
         });
@@ -304,48 +300,21 @@ fn export_selection(
     Ok(out_path)
 }
 
-/// A simple energy-based onset detector: per-frame mono RMS in dB, a
-/// hitpoint wherever it jumps by `threshold_db`, debounced.
-fn detect_hitpoints(asset: &sample_asset::SampleAsset, threshold_db: f32) -> Vec<f32> {
+/// The take's onsets as fractions of its length, found on its mono mix.
+fn detect_hitpoints(asset: &sample_asset::SampleAsset, sensitivity: f32) -> Vec<f32> {
     let total = asset.frame_count();
     if total == 0 {
         return Vec::new();
     }
-    let channels = asset.channels.max(1) as usize;
-    let raw = asset.raw_data();
-    let min_spacing = HITPOINT_FRAME * HITPOINT_MIN_SPACING_FRAMES;
-    let mut prev_db = -120.0f32;
-    let mut hits = Vec::new();
-    let mut last_hit: Option<usize> = None;
-    let mut frame = 0usize;
-    while frame < total {
-        let end = (frame + HITPOINT_FRAME).min(total);
-        let mut sum_sq = 0.0f32;
-        let mut n = 0usize;
-        for f in frame..end {
-            for c in 0..channels {
-                let s = raw[f * channels + c];
-                sum_sq += s * s;
-                n += 1;
-            }
-        }
-        let rms = if n > 0 {
-            (sum_sq / n as f32).sqrt()
-        } else {
-            0.0
-        };
-        let db = 20.0 * rms.max(1e-6).log10();
-        if frame > 0 && db - prev_db > threshold_db && db > -50.0 {
-            let spaced_ok = last_hit.is_none_or(|lh| frame - lh >= min_spacing);
-            if spaced_ok {
-                hits.push(frame as f32 / total as f32);
-                last_hit = Some(frame);
-            }
-        }
-        prev_db = db;
-        frame += HITPOINT_FRAME;
-    }
-    hits
+    let mono = onsets::mono_of(asset.raw_data(), asset.channels.max(1) as usize);
+    let config = onsets::Config {
+        sensitivity,
+        ..onsets::Config::DEFAULT
+    };
+    onsets::detect(&mono, asset.sample_rate, &config)
+        .into_iter()
+        .map(|frame| frame as f32 / total as f32)
+        .collect()
 }
 
 /// Exports every inter-hitpoint span as its own file.
@@ -457,8 +426,8 @@ const FOUND_SAMPLE: &str = "999 found";
 /// The Gain knob's range, in dB.
 const GAIN_DB_RANGE: (f32, f32) = (-24.0, 24.0);
 /// The hitpoint sensitivity knob's range and default, in dB.
-const SENS_DB_RANGE: (f32, f32) = (3.0, 30.0);
-const SENS_DB_DEFAULT: f32 = 12.0;
+const SENS_RANGE: (f32, f32) = (0.0, 1.0);
+const SENS_DEFAULT: f32 = 0.5;
 
 const INPUT_MODE_PILLS: [PillSpec<'static>; 4] = [
     PillSpec::new(0, "Stereo").with_hover(
@@ -1343,8 +1312,8 @@ fn draw_take_pane(
     .0
 }
 
-/// Detect (with the count found) and Slice, and the sensitivity knob (its
-/// dB in egui memory) on the floor.
+/// Detect (with the count found) and Slice, and the sensitivity knob (0..1
+/// in egui memory) on the floor.
 fn draw_slice_pane(
     ui: &mut egui::Ui,
     cx: &PaneCtx,
@@ -1360,7 +1329,7 @@ fn draw_slice_pane(
         let thresh_id = egui::Id::new((cx.salt, "recorder_hitpoint_thresh"));
         let mut threshold = ui
             .data(|d| d.get_temp::<f32>(thresh_id))
-            .unwrap_or(SENS_DB_DEFAULT);
+            .unwrap_or(SENS_DEFAULT);
         let mut found = cx.facts.hitpoints;
         ui.horizontal(|ui| {
             if button_pill(ui, "Detect", false, pill_width)
@@ -1370,7 +1339,7 @@ fn draw_slice_pane(
                 .clicked()
             {
                 if let Some(tv) = take.as_mut() {
-                    tv.hitpoint_threshold_db = threshold;
+                    tv.hitpoint_sensitivity = threshold;
                     tv.hitpoints = detect_hitpoints(&tv.asset, threshold);
                     found = tv.hitpoints.len();
                 }
@@ -1406,15 +1375,17 @@ fn draw_slice_pane(
                     ui,
                     thresh_id.with("knob"),
                     &mut threshold,
-                    SENS_DB_RANGE.0,
-                    SENS_DB_RANGE.1,
+                    SENS_RANGE.0,
+                    SENS_RANGE.1,
                     KnobSize::M,
-                    SENS_DB_DEFAULT,
-                    db_format(1),
+                    SENS_DEFAULT,
+                    KnobFormat::Percent {
+                        hundred_percent_at: 1.0,
+                    },
                     Some(egui::Color32::BLACK),
                     Some(accent),
                 )
-                .on_hover_text("Hitpoint sensitivity: the level jump that counts as an onset");
+                .on_hover_text("Hitpoint sensitivity: how readily a change counts as an onset");
             });
         });
         ui.data_mut(|d| d.insert_temp(thresh_id, threshold));
@@ -1993,5 +1964,35 @@ mod pane_tests {
         });
         assert!(rules >= 7, "{rules}");
         std::fs::remove_file(wav).ok();
+    }
+}
+
+#[cfg(test)]
+mod hitpoint_tests {
+    use super::*;
+
+    #[test]
+    fn the_recorder_still_finds_the_four_hits_of_the_click_take() {
+        let rate = 48_000u32;
+        let mut mono = vec![0.0f32; rate as usize * 3];
+        let clicks = [4800usize, 40_000, 80_000, 120_000];
+        let mut seed = 3u32;
+        for &at in &clicks {
+            for k in 0..144 {
+                seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                let noise = (seed >> 8) as f32 / (1u32 << 23) as f32 - 1.0;
+                mono[at + k] = noise * 0.9 * (1.0 - k as f32 / 144.0);
+            }
+        }
+        let interleaved: Vec<f32> = mono.iter().flat_map(|&s| [s, s]).collect();
+        let asset = sample_asset::SampleAsset::new(2, rate, interleaved);
+        let found = detect_hitpoints(&asset, SENS_DEFAULT);
+        assert_eq!(found.len(), 4, "{found:?}");
+        for (f, at) in found.iter().zip(clicks) {
+            assert!(
+                (f * mono.len() as f32 - at as f32).abs() <= 256.0,
+                "{f} {at}"
+            );
+        }
     }
 }
