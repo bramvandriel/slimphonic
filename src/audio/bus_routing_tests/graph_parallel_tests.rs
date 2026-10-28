@@ -204,6 +204,30 @@ fn graph_on_matches_graph_off_bit_for_bit_over_five_hundred_seeds() {
     assert!(pool.probe_wakes() > 0, "workers really were woken");
 }
 
+/// Live, only some workers are real-time and the invited ones can be the
+/// last of the pool (slots 5 and 6 of 6): their scratch must be sized too,
+/// or every track they render comes out empty (2026-10-28, heard as tracks
+/// taking turns in Auto).
+#[test]
+fn workers_invited_from_the_end_of_the_pool_render_the_serial_mix() {
+    let pool = pool_of(4);
+    pool.leave_out_worker(0);
+    pool.leave_out_worker(1);
+    assert_eq!(pool.real_time_workers(), 2);
+    for seed in 0..40 {
+        let mut serial = Fnv::new();
+        build(seed, 2).run(64, 8, &mut serial);
+        let mut digest = Fnv::new();
+        let fixture = build(seed, 2);
+        fixture
+            .harness
+            .enable_graph_for_test(pool.clone(), 4, Some(2));
+        fixture.run(64, 8, &mut digest);
+        assert_eq!(digest.0, serial.0, "seed {seed}");
+    }
+    assert!(pool.probe_wakes() > 0, "workers really were woken");
+}
+
 #[test]
 fn every_worker_count_from_zero_to_three_matches_the_serial_mix() {
     let pool = pool_of(3);

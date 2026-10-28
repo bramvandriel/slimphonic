@@ -217,6 +217,16 @@ impl ThreadPool {
         )
     }
 
+    /// Tests: worker `i` (0-based) counts as not real-time in the current
+    /// context, as a failed join or a demotion leaves it, so a run invites
+    /// the workers after it.
+    #[cfg(test)]
+    pub(crate) fn leave_out_worker(&self, i: usize) {
+        self.wait_until_joined();
+        let generation = self.shared.context_generation.load(Ordering::Acquire);
+        self.shared.slots[i].store(pack_slot(generation, SLOT_NOT_REALTIME), Ordering::Release);
+    }
+
     /// A test pool with exactly `workers` (at most `MAX_WORKERS`) workers.
     #[cfg(test)]
     pub(crate) fn with_workers(workers: usize) -> Self {

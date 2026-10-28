@@ -252,8 +252,11 @@ impl GraphScratch {
         order: &[usize],
     ) -> Result<(), crate::thread_pool::Panicked> {
         let frames = ctx.clock.frame_count * ctx.out_channels;
-        // `&mut self`: no task is running, so no lock is taken here.
-        for slot in &mut self.slots[..=k] {
+        // `&mut self`: no task is running, so no lock is taken here. Every
+        // slot, not `..=k`: a task runs in its worker's slot, and the invited
+        // workers are whichever are real-time, not the first `k`. Within the
+        // reserved capacity, so nothing is allocated.
+        for slot in &mut self.slots {
             let scratch = slot.get_mut().unwrap_or_else(|p| p.into_inner());
             if scratch.track.len() != frames {
                 scratch.track.resize(frames, 0.0);
