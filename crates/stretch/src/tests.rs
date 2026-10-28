@@ -235,6 +235,241 @@ fn deterministic() {
     assert_eq!(a, b);
 }
 
+fn never() -> bool {
+    false
+}
+
+fn offline(x: &[f32], ratio: f64, onsets: &[usize]) -> Stretched {
+    let input = StretchInput {
+        interleaved: x,
+        channels: 1,
+        sample_rate: SR,
+    };
+    stretch_offline(&input, ratio, onsets, &never).unwrap()
+}
+
+const CLICK_FIRST: usize = 21_600;
+const CLICK_GAP: usize = 24_000;
+
+/// Eight decaying clicks at 120 BPM (24000 frames) in silence, with a lead-in and
+/// the last guard ending at the buffer end, so every period is alike.
+fn click_train() -> (Vec<f32>, Vec<usize>) {
+    let onsets: Vec<usize> = (0..8).map(|i| CLICK_FIRST + i * CLICK_GAP).collect();
+    let mut x = vec![0.0f32; 8 * CLICK_GAP];
+    for &o in &onsets {
+        for i in 0..32 {
+            x[o + i] = 0.8 * (1.0 - i as f32 / 32.0);
+        }
+    }
+    (x, onsets)
+}
+
+fn peak_near(x: &[f32], at: f64, radius: usize) -> (usize, f32) {
+    let lo = (at as usize).saturating_sub(radius);
+    let hi = (at as usize + radius).min(x.len());
+    let i = (lo..hi)
+        .max_by(|&a, &b| x[a].abs().total_cmp(&x[b].abs()))
+        .unwrap();
+    (i, x[i].abs())
+}
+
+#[test]
+fn stretched_length_is_round_n_times_ratio_with_onsets() {
+    let x = noise(50_000);
+    let sets: [&[usize]; 4] = [&[], &[0], &[3000, 20_000, 40_000], &[100, 49_990]];
+    for ratio in [0.5, 0.8, 1.2, 2.5] {
+        for onsets in sets {
+            let r = offline(&x, ratio, onsets);
+            assert_eq!(r.samples.len(), (50_000.0 * ratio).round() as usize);
+            assert_eq!(r.map.knots().last().unwrap().1, r.samples.len() as f64);
+        }
+    }
+}
+
+#[test]
+fn a_click_train_at_120_stretched_to_100_lands_every_click_within_1_ms() {
+    let (x, onsets) = click_train();
+    let r = offline(&x, 1.2, &onsets);
+    let first = peak_near(&r.samples, r.map.map_frame(onsets[0] as f64), 1000).0;
+    for (i, &o) in onsets.iter().enumerate() {
+        let want = r.map.map_frame(o as f64);
+        let at = peak_near(&r.samples, want, 1000).0;
+        assert!(
+            (at as f64 - want).abs() <= 48.0,
+            "click {i}: {at} vs map {want}"
+        );
+        let grid = first + i * 28_800;
+        assert!(
+            (at as i64 - grid as i64).abs() <= 48,
+            "click {i}: {at} vs grid {grid}"
+        );
+    }
+}
+
+#[test]
+fn each_click_keeps_its_peak_within_1_db() {
+    let (x, onsets) = click_train();
+    let r = offline(&x, 1.2, &onsets);
+    for &o in &onsets {
+        let (_, p) = peak_near(&r.samples, r.map.map_frame(o as f64), 1000);
+        assert!(db(p * p / 0.64).abs() < 1.0, "peak {p}");
+    }
+}
+
+#[test]
+fn no_echo_around_a_kept_click() {
+    let (x, onsets) = click_train();
+    for ratio in [0.8, 1.2, 1.5] {
+        let r = offline(&x, ratio, &onsets);
+        for &o in &onsets {
+            let (at, p) = peak_near(&r.samples, r.map.map_frame(o as f64), 1000);
+            let lo = at.saturating_sub(4800);
+            let hi = (at + 4800).min(r.samples.len());
+            for i in (lo..hi).filter(|&i| i.abs_diff(at) > 40) {
+                let v = r.samples[i].abs();
+                assert!(
+                    db(v * v / (p * p)) < -30.0,
+                    "ratio {ratio}: echo {v} at {i} vs click {at}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_sustained_pad_under_hits_keeps_its_level_within_1_5_db() {
+    let (clicks, onsets) = click_train();
+    let pad: Vec<f32> = sine(220.0, 4.0, 0.0)
+        .iter()
+        .zip(sine(330.0, 4.0, 0.0))
+        .map(|(a, b)| 0.25 * (a + b))
+        .collect();
+    let x: Vec<f32> = clicks.iter().zip(&pad).map(|(c, p)| c + p).collect();
+    let r = offline(&x, 1.2, &onsets);
+    let mut levels = Vec::new();
+    for w in onsets.windows(2) {
+        let start = r.map.map_frame((w[0] + 2400) as f64) as usize;
+        let end = r.map.map_frame((w[1] - 480) as f64) as usize;
+        let mut at = start;
+        while at + 2400 <= end {
+            levels.push(db(rms(&r.samples[at..at + 2400]).powi(2)));
+            at += 2400;
+        }
+    }
+    levels.sort_by(f32::total_cmp);
+    let median = levels[levels.len() / 2];
+    assert!(
+        median - levels[0] <= 1.5,
+        "pad dips {} dB",
+        median - levels[0]
+    );
+}
+
+#[test]
+fn the_map_puts_an_onset_on_its_output_click() {
+    let (x, onsets) = click_train();
+    let r = offline(&x, 1.3, &onsets);
+    for &o in &onsets {
+        let want = r.map.map_frame(o as f64);
+        let (at, _) = peak_near(&r.samples, want, 1000);
+        assert!((at as f64 - want).abs() <= 1.0, "{at} vs {want}");
+    }
+}
+
+#[test]
+fn map_and_unmap_round_trip() {
+    let (x, onsets) = click_train();
+    let r = offline(&x, 0.7, &onsets);
+    for f in [0.0, 1.0, 5000.0, 77_777.5, 150_000.0, x.len() as f64] {
+        let back = r.map.unmap_frame(r.map.map_frame(f));
+        assert!((back - f).abs() < 1e-6, "{f} -> {back}");
+    }
+    for p in [0.0, 0.1, 0.5, 0.99, 1.0] {
+        assert!((r.map.unmap_fraction(r.map.map_fraction(p)) - p).abs() < 1e-9);
+    }
+    assert_eq!(r.map.map_frame(-5.0), 0.0);
+}
+
+#[test]
+fn without_onsets_the_map_is_linear() {
+    let r = offline(&noise(20_000), 1.5, &[]);
+    assert_eq!(r.map.knots(), &[(0.0, 0.0), (20_000.0, 30_000.0)]);
+    assert!(r.notes.is_empty());
+    assert_eq!(r.map.map_frame(1000.0), 1500.0);
+}
+
+#[test]
+fn too_many_onsets_fall_back_to_a_plain_stretch() {
+    let x = noise(48_000);
+    let onsets: Vec<usize> = (0..48).map(|i| i * 1000).collect();
+    let r = offline(&x, 1.5, &onsets);
+    assert!(!r.notes.is_empty());
+    assert_eq!(r.map.knots().len(), 2);
+    assert_eq!(r.samples.len(), 72_000);
+}
+
+#[test]
+fn ratio_one_with_onsets_is_bit_for_bit() {
+    let x = noise(10_000);
+    let r = offline(&x, 1.0, &[100, 5000]);
+    assert_eq!(r.samples, x);
+    assert_eq!(r.map.map_frame(1234.0), 1234.0);
+}
+
+#[test]
+fn abort_stops_within_one_interval() {
+    let x = noise(96_000);
+    let input = StretchInput {
+        interleaved: &x,
+        channels: 1,
+        sample_rate: SR,
+    };
+    let calls = std::cell::Cell::new(0usize);
+    let flipped = std::cell::Cell::new(false);
+    let abort = || {
+        calls.set(calls.get() + 1);
+        if calls.get() == 5 {
+            flipped.set(true);
+        }
+        flipped.get()
+    };
+    assert!(stretch_offline(&input, 1.5, &[1000], &abort).is_none());
+    assert_eq!(calls.get(), 5);
+}
+
+#[test]
+fn chunked_process_matches_one_call() {
+    let x = noise(20_000);
+    let mut a = Stretcher::new(1, SR);
+    let mut whole = vec![0.0f32; 24_000];
+    a.process(&[&x], &mut [whole.as_mut_slice()]);
+    let mut b = Stretcher::new(1, SR);
+    let mut pieces = Vec::new();
+    for chunk in x.chunks(1000) {
+        let mut o = vec![0.0f32; 1200];
+        b.process(&[chunk], &mut [o.as_mut_slice()]);
+        pieces.extend(o);
+    }
+    let worst = whole
+        .iter()
+        .zip(&pieces)
+        .map(|(p, q)| (p - q).abs())
+        .fold(0.0f32, f32::max);
+    assert!(worst < 1e-4, "worst difference {worst}");
+}
+
+#[test]
+fn the_first_and_last_tenths_are_not_silent_or_ringing() {
+    let x = sine(1000.0, 2.0, 0.0);
+    let r = offline(&x, 1.5, &[]);
+    let n = r.samples.len();
+    let want = rms(&x);
+    for part in [&r.samples[..n / 10], &r.samples[n * 9 / 10..]] {
+        let d = db(rms(part).powi(2) / want.powi(2));
+        assert!(d.abs() < 3.0, "edge level off by {d} dB");
+    }
+}
+
 #[test]
 #[ignore]
 fn bench_stretch() {
@@ -248,5 +483,18 @@ fn bench_stretch() {
     println!(
         "stretch: {ms:.2} ms per second of stereo 48 kHz audio at ratio 1.2 ({} frames)",
         out.len() / 2
+    );
+    let onsets: Vec<usize> = (0..16).map(|i| 5000 + i * 28_000).collect();
+    let start = std::time::Instant::now();
+    let stereo = StretchInput {
+        interleaved: &input,
+        channels: 2,
+        sample_rate: SR,
+    };
+    let r = stretch_offline(&stereo, 1.2, &onsets, &never).unwrap();
+    let ms = start.elapsed().as_secs_f64() * 1000.0 / secs as f64;
+    println!(
+        "stretch_offline: {ms:.2} ms per second at ratio 1.2 with 16 onsets ({} frames)",
+        r.samples.len() / 2
     );
 }

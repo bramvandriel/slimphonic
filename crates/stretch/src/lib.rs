@@ -538,5 +538,381 @@ pub fn stretch_buffer(
     result
 }
 
+/// Where input frames land in the output: piecewise linear through knots
+/// `(input frame, output frame)`, strictly increasing in both, first
+/// `(0, 0)`, last `(n_in, n_out)`. Clamped outside.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TimeMap {
+    knots: Vec<(f64, f64)>,
+}
+
+impl TimeMap {
+    /// One straight line from `(0, 0)` to `(n_in, n_out)`.
+    pub fn identity(n_in: usize, n_out: usize) -> Self {
+        Self {
+            knots: vec![(0.0, 0.0), (n_in as f64, n_out as f64)],
+        }
+    }
+
+    pub fn knots(&self) -> &[(f64, f64)] {
+        &self.knots
+    }
+
+    fn interpolate(&self, x: f64, from: usize, to: usize) -> f64 {
+        let k = &self.knots;
+        let last = k.len() - 1;
+        let key = |i: usize| if from == 0 { k[i].0 } else { k[i].1 };
+        let val = |i: usize| if to == 0 { k[i].0 } else { k[i].1 };
+        if x <= key(0) {
+            return val(0);
+        }
+        if x >= key(last) {
+            return val(last);
+        }
+        let hi = (1..=last).find(|&i| key(i) > x).unwrap_or(last);
+        let lo = hi - 1;
+        let t = (x - key(lo)) / (key(hi) - key(lo));
+        val(lo) + (val(hi) - val(lo)) * t
+    }
+
+    /// Output frame of an input frame.
+    pub fn map_frame(&self, input: f64) -> f64 {
+        self.interpolate(input, 0, 1)
+    }
+
+    /// Input frame of an output frame.
+    pub fn unmap_frame(&self, output: f64) -> f64 {
+        self.interpolate(output, 1, 0)
+    }
+
+    /// Fraction of the output length where a fraction of the input lands.
+    pub fn map_fraction(&self, p: f64) -> f64 {
+        let (n_in, n_out) = *self.knots.last().unwrap();
+        if n_in <= 0.0 || n_out <= 0.0 {
+            return p;
+        }
+        self.map_frame(p * n_in) / n_out
+    }
+
+    /// Fraction of the input length that a fraction of the output came from.
+    pub fn unmap_fraction(&self, q: f64) -> f64 {
+        let (n_in, n_out) = *self.knots.last().unwrap();
+        if n_in <= 0.0 || n_out <= 0.0 {
+            return q;
+        }
+        self.unmap_frame(q * n_out) / n_in
+    }
+}
+
+/// A buffer to stretch, interleaved.
+pub struct StretchInput<'a> {
+    pub interleaved: &'a [f32],
+    pub channels: usize,
+    pub sample_rate: u32,
+}
+
+/// The result of `stretch_offline`.
+pub struct Stretched {
+    pub samples: Vec<f32>,
+    pub map: TimeMap,
+    /// Why the result differs from what was asked for, if it does.
+    pub notes: Vec<&'static str>,
+}
+
+/// Shortest gap worth stretching between two guards; closer guards merge.
+const MIN_GAP_FRAMES: usize = 16;
+/// Guards covering more of the input than this are dropped.
+const MAX_GUARD_SHARE: f64 = 0.6;
+
+/// Guards `[start, end)` around onsets, clipped and merged, in input frames.
+fn onset_guards(onsets: &[usize], n_in: usize, rate: u32) -> Vec<(usize, usize)> {
+    let before = (rate as usize / 100).max(1);
+    let after = (rate as usize / 20).max(1);
+    let mut guards: Vec<(usize, usize)> = Vec::new();
+    for &o in onsets.iter().filter(|&&o| o < n_in) {
+        let (a, b) = (o.saturating_sub(before), (o + after).min(n_in));
+        match guards.last_mut() {
+            Some(last) if a < last.1 + MIN_GAP_FRAMES => last.1 = last.1.max(b),
+            _ => guards.push((a, b)),
+        }
+    }
+    if let Some(first) = guards.first_mut() {
+        if first.0 < MIN_GAP_FRAMES {
+            first.0 = 0;
+        }
+    }
+    if let Some(last) = guards.last_mut() {
+        if n_in - last.1 < MIN_GAP_FRAMES {
+            last.1 = n_in;
+        }
+    }
+    guards
+}
+
+/// Knots for the guards at ratio 1 and the gaps at a uniform ratio, or a
+/// note saying why not.
+fn guarded_map(
+    guards: &[(usize, usize)],
+    n_in: usize,
+    n_out: usize,
+) -> Result<TimeMap, &'static str> {
+    let total: usize = guards.iter().map(|g| g.1 - g.0).sum();
+    if guards.is_empty() {
+        return Err("no onsets");
+    }
+    if total as f64 > MAX_GUARD_SHARE * n_in as f64 || total >= n_in || total >= n_out {
+        return Err("too many onsets: stretched plainly");
+    }
+    let gap_ratio = (n_out - total) as f64 / (n_in - total) as f64;
+    if !(0.25..=4.0).contains(&gap_ratio) {
+        return Err("onset guards leave the gaps too extreme a ratio: stretched plainly");
+    }
+    let mut knots = vec![(0.0, 0.0)];
+    let (mut cursor, mut guard_sum, mut gap_sum) = (0usize, 0usize, 0usize);
+    for &(a, b) in guards {
+        if a > cursor {
+            gap_sum += a - cursor;
+            let out = guard_sum + (gap_sum as f64 * gap_ratio).round() as usize;
+            knots.push((a as f64, out as f64));
+        }
+        guard_sum += b - a;
+        let out = guard_sum + (gap_sum as f64 * gap_ratio).round() as usize;
+        knots.push((b as f64, out as f64));
+        cursor = b;
+    }
+    if cursor < n_in {
+        knots.push((n_in as f64, n_out as f64));
+    } else if let Some(last) = knots.last_mut() {
+        last.1 = n_out as f64;
+    }
+    Ok(TimeMap { knots })
+}
+
+/// Stretches a whole buffer by `ratio` (clamped to 0.25..=4) to exactly
+/// `round(frames * ratio)` frames, keeping each onset's attack unstretched:
+/// every onset owns a guard from 10 ms before to 50 ms after, played at ratio
+/// 1 from the original samples, and the stretch is spent between the guards.
+/// `onsets` are input frames, ascending; empty stretches plainly. `abort` is
+/// polled once per STFT interval; true returns `None`.
+pub fn stretch_offline(
+    input: &StretchInput<'_>,
+    ratio: f64,
+    onsets: &[usize],
+    abort: &dyn Fn() -> bool,
+) -> Option<Stretched> {
+    let ch = input.channels;
+    let ratio = ratio.clamp(0.25, 4.0);
+    let frames = input.interleaved.len().checked_div(ch).unwrap_or(0);
+    let n_out = (frames as f64 * ratio).round() as usize;
+    if ratio == 1.0 || ch == 0 || frames == 0 || n_out == 0 {
+        return Some(Stretched {
+            samples: if ratio == 1.0 {
+                input.interleaved.to_vec()
+            } else {
+                vec![0.0; n_out * ch]
+            },
+            map: TimeMap::identity(frames, n_out),
+            notes: Vec::new(),
+        });
+    }
+    let mut notes = Vec::new();
+    let mut guards = onset_guards(onsets, frames, input.sample_rate);
+    let map = match guarded_map(&guards, frames, n_out) {
+        Ok(map) => map,
+        Err(note) => {
+            if !guards.is_empty() {
+                notes.push(note);
+            }
+            guards.clear();
+            TimeMap::identity(frames, n_out)
+        }
+    };
+    let mut rendered = render(
+        input,
+        frames,
+        n_out,
+        &map,
+        &guard_gain(&guards, onsets, frames, input.sample_rate),
+        abort,
+    )?;
+    for &(a, b) in &guards {
+        let at = map.map_frame(a as f64).round() as usize;
+        restore_guard(input, &mut rendered, a, b, at, a > 0, b < frames);
+    }
+    Some(Stretched {
+        samples: rendered,
+        map,
+        notes,
+    })
+}
+
+/// Per-frame gain on what the stretcher hears: silent over each onset's
+/// attack (10 ms before to 15 ms after; the original plays there, and a
+/// stretched copy would smear around it), easing back in over 5 ms outside.
+/// The rest of a guard stays audible so a pad or bass under a hit keeps its
+/// level. Empty without guards.
+fn guard_gain(guards: &[(usize, usize)], onsets: &[usize], frames: usize, rate: u32) -> Vec<f32> {
+    if guards.is_empty() {
+        return Vec::new();
+    }
+    let ramp = (rate as usize * 5 / 1000).max(1);
+    let mut gain = vec![1.0f32; frames];
+    for &o in onsets.iter().filter(|&&o| o < frames) {
+        let (a, b) = (
+            o.saturating_sub(rate as usize / 100),
+            (o + rate as usize * 3 / 200).min(frames),
+        );
+        gain[a..b].fill(0.0);
+        for i in 0..ramp {
+            let w = 0.5 - 0.5 * (std::f32::consts::PI * (i as f32 + 0.5) / ramp as f32).cos();
+            if a > i {
+                gain[a - 1 - i] = gain[a - 1 - i].min(w);
+            }
+            if b + i < frames {
+                gain[b + i] = gain[b + i].min(w);
+            }
+        }
+    }
+    gain
+}
+
+/// Sample of the input at a possibly out-of-range frame: mirrored before the
+/// start (so the first blocks analyse real audio), silent after the end.
+fn padded(input: &StretchInput<'_>, frames: usize, gain: &[f32], q: i64, c: usize) -> f32 {
+    let q = if q < 0 {
+        if frames < 2 {
+            0
+        } else {
+            let period = 2 * (frames as i64 - 1);
+            let m = (-q) % period;
+            if m < frames as i64 {
+                m
+            } else {
+                period - m
+            }
+        }
+    } else {
+        q
+    };
+    if q as usize >= frames {
+        0.0
+    } else {
+        input.interleaved[q as usize * input.channels + c] * gain.get(q as usize).unwrap_or(&1.0)
+    }
+}
+
+/// One continuous `Stretcher` run over the input, segment by segment, each
+/// segment's output length set by the map.
+///
+/// The stretcher puts the content of stream position `x` at
+/// `S(x + h) + h` where `S` is its own input-to-output running map and `h`
+/// half a block. Wanting that at the map's `D(x)`, the stretcher's map must
+/// be `S(y) = D(y - pre - h) - D(-pre - h)`: its segment boundaries lag the
+/// map's knots by `h`, and a lead-in of `pre` mirrored frames (output
+/// discarded) gives the first blocks real audio.
+fn render(
+    input: &StretchInput<'_>,
+    frames: usize,
+    n_out: usize,
+    map: &TimeMap,
+    gain: &[f32],
+    abort: &dyn Fn() -> bool,
+) -> Option<Vec<f32>> {
+    let ch = input.channels;
+    let mut s = Stretcher::new(ch, input.sample_rate);
+    let (h, interval) = (s.input_latency(), s.interval);
+    let pre = 5 * h;
+    let knots = map.knots();
+    let slope = |i: usize| (knots[i + 1].1 - knots[i].1) / (knots[i + 1].0 - knots[i].0);
+    let lead_out = ((pre + h) as f64 * slope(0)).round() as usize;
+    let mut segments = vec![(pre + h, lead_out)];
+    for w in knots.windows(2) {
+        segments.push((
+            (w[1].0 - w[0].0) as usize,
+            (w[1].1 - w[0].1).round() as usize,
+        ));
+    }
+    let tail_in = (h as f64 / slope(knots.len() - 2)).round() as usize;
+    segments.push((tail_in, h));
+
+    let skip = lead_out + h;
+    let mut outs: Vec<Vec<f32>> = vec![Vec::with_capacity(skip + n_out); ch];
+    let mut y = 0usize;
+    for &(in_len, out_len) in &segments {
+        let pieces = out_len.div_ceil(interval).max(1);
+        for j in 0..pieces {
+            if abort() {
+                return None;
+            }
+            let cut =
+                |len: usize, k: usize| (len as f64 * k as f64 / pieces as f64).round() as usize;
+            let (ia, ib) = (cut(in_len, j), cut(in_len, j + 1));
+            let (oa, ob) = (cut(out_len, j), cut(out_len, j + 1));
+            let chunk: Vec<Vec<f32>> = (0..ch)
+                .map(|c| {
+                    (y + ia..y + ib)
+                        .map(|t| padded(input, frames, gain, t as i64 - pre as i64, c))
+                        .collect()
+                })
+                .collect();
+            let mut produced = vec![vec![0.0f32; ob - oa]; ch];
+            {
+                let ins: Vec<&[f32]> = chunk.iter().map(|v| v.as_slice()).collect();
+                let mut o: Vec<&mut [f32]> =
+                    produced.iter_mut().map(|v| v.as_mut_slice()).collect();
+                s.process(&ins, &mut o);
+            }
+            for (dst, src) in outs.iter_mut().zip(&produced) {
+                dst.extend_from_slice(src);
+            }
+        }
+        y += in_len;
+    }
+    let mut result = Vec::with_capacity(n_out * ch);
+    for i in 0..n_out {
+        for o in &outs {
+            result.push(o[skip + i]);
+        }
+    }
+    Some(result)
+}
+
+/// Overwrites the guard's output with the original samples, crossfading over
+/// 5 ms at an edge that has stretched audio beyond it.
+fn restore_guard(
+    input: &StretchInput<'_>,
+    rendered: &mut [f32],
+    a: usize,
+    b: usize,
+    at: usize,
+    fade_in: bool,
+    fade_out: bool,
+) {
+    let ch = input.channels;
+    let len = b - a;
+    let out_frames = rendered.len() / ch;
+    let fade = ((input.sample_rate as usize * 5 / 1000).max(1)).min(len / 2);
+    for i in 0..len {
+        let o = at + i;
+        if o >= out_frames {
+            break;
+        }
+        let edge =
+            |d: usize| 0.5 - 0.5 * (std::f32::consts::PI * (d as f32 + 0.5) / fade as f32).cos();
+        let mut w = 1.0f32;
+        if fade_in && i < fade {
+            w = w.min(edge(i));
+        }
+        if fade_out && len - 1 - i < fade {
+            w = w.min(edge(len - 1 - i));
+        }
+        for c in 0..ch {
+            let orig = input.interleaved[(a + i) * ch + c];
+            let slot = &mut rendered[o * ch + c];
+            *slot += (orig - *slot) * w;
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests;
