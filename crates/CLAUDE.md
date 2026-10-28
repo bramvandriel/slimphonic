@@ -32,6 +32,7 @@ look, not one large file.
 | `crates/idf/` | A minimal reader for MusE Instrument Definition Files: note number to drum name. |
 | `crates/mix_law/` | One shared dry/wet mixing law (`dry_wet_gains`) so every effect's Mix knob uses the same curve. |
 | `crates/physmod_core/` | Physical-modelling DSP core for Slim Luthier: FDTD and waveguide strings, exciters, bridge, body. |
+| `crates/pitch_detect/` | Offline YIN pitch estimate of a mono buffer (`detect_root` gives a note, cents and confidence); the Sampler's Detect pill. |
 | `crates/loudness/` | BS.1770-4 loudness: `KWeighting`, and `LoudnessMeter` (gated integrated LUFS, true peak, sample peak). |
 | `crates/resampling/` | Sample-playback resampling and pitch shifting: playback ratio, cubic and sinc interpolation, voices over `PlaybackSource`; `batch` is the offline sample-rate converter (about -120 dB stopband) on the `SincKernel` the take drift correction shares. |
 | `crates/rt_handoff/` | Wait-free GUI-to-audio-thread handoff: `Mailbox`, `SpscRing`, `BoundedMpsc`; no audio-side allocation. |

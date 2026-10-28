@@ -37,6 +37,7 @@ minisign-verify = "=0.3.0"
 # draws the same curve the plugin computes.
 biquad = { path = "crates/biquad" }
 fft = { path = "crates/fft" }
+pitch_detect = { path = "crates/pitch_detect" }
 resampling = { path = "crates/resampling" }
 # K-weighting for the meters; BS.1770 integrated loudness and true peak for Export.
 loudness = { path = "crates/loudness" }

@@ -2905,6 +2905,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "pitch_detect"
+version = "0.1.0"
+dependencies = [
+ "fft",
+]
+
+[[package]]
 name = "pkg-config"
 version = "0.3.34"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3435,6 +3442,7 @@ dependencies = [
  "minisign-verify",
  "palette",
  "physmod_core",
+ "pitch_detect",
  "resampling",
  "rt_handoff",
  "sample_asset",

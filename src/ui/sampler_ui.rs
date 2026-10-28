@@ -57,6 +57,9 @@ pub(crate) struct WaveformCache {
     /// snap that pulls the marker back cannot swallow the small per-frame
     /// drag steps; cleared when the pointer is up.
     raw_drag: Option<(egui::Id, f32)>,
+    /// The pitch detection running on its own thread, if any; dropped
+    /// when the sample changes.
+    detect: Option<std::sync::mpsc::Receiver<Option<pitch_detect::Detected>>>,
 }
 
 /// Peak buckets per view; enough for a full-width panel.
@@ -115,6 +118,7 @@ const SAMPLE_TOGGLES: [(&str, &str, &str); 4] = [
 const GRID_LABEL: &str = "Grid";
 const START_ZERO_LABEL: &str = "Start\u{2192}0";
 const END_ZERO_LABEL: &str = "End\u{2192}0";
+const DETECT_LABEL: &str = "Detect";
 const BROWSE_LABEL: &str = "Browse for Sample";
 
 /// The edit-control values that change the effective trace, so it's only
@@ -175,6 +179,7 @@ fn ensure_waveform_cache(
 ) {
     if &cache.path != sample_path {
         cache.path = sample_path.clone();
+        cache.detect = None;
         cache.asset = sample_path.as_ref().and_then(|path| {
             match crate::audio::load_audio_file_resampled(path, WAVEFORM_DECODE_SAMPLE_RATE) {
                 Ok(buffer) => Some(sample_asset::SampleAsset::new(
@@ -256,6 +261,8 @@ pub(crate) struct SamplerPanelOutput {
     /// The piano strip key the mouse is holding, for the caller to play
     /// through the track (it owns the held-note state).
     pub held_strip_key: Option<u8>,
+    /// What a finished Detect found, for the Status bar.
+    pub status: Option<String>,
 }
 
 /// Draws the panel.
@@ -284,6 +291,10 @@ struct Panes<'a> {
     handle: &'a Arc<InstrumentHandle>,
     salt: usize,
     has_sample: bool,
+    /// A pitch detection is running (the Detect pill reads lit).
+    detecting: bool,
+    /// The Detect pill was clicked this frame.
+    detect_clicked: std::cell::Cell<bool>,
 }
 
 impl Panes<'_> {
@@ -320,6 +331,8 @@ impl RowSizes {
             handle: &handle,
             salt: salt.wrapping_add(PROBE_SALT),
             has_sample: false,
+            detecting: false,
+            detect_clicked: Default::default(),
         };
         let top = [
             envelope_pane(&mut probe, &p, 0.0, None),
@@ -367,6 +380,10 @@ fn draw_panel(
 ) -> (egui::Vec2, SamplerPanelOutput) {
     let sample_path = handle.sample_path.lock_ignore_poison().clone();
     ensure_waveform_cache(cache, handle, &sample_path);
+    let status = poll_detect(cache, handle);
+    if cache.detect.is_some() {
+        ui.ctx().request_repaint();
+    }
     let salt = Arc::as_ptr(handle) as usize;
     let scope = ui.scope(|ui| {
         ui.spacing_mut().item_spacing = egui::vec2(PANEL_ROW_GAP, PANEL_ROW_GAP);
@@ -376,6 +393,8 @@ fn draw_panel(
             handle,
             salt,
             has_sample: cache.asset.is_some(),
+            detecting: cache.detect.is_some(),
+            detect_clicked: Default::default(),
         };
 
         let top = sizes.stretched(sizes.top);
@@ -384,6 +403,9 @@ fn draw_panel(
             pitch_pane(ui, &p, sizes.top_height, Some(top[1]));
             output_pane(ui, &p, sizes.top_height, Some(top[2]));
         });
+        if p.detect_clicked.get() {
+            start_detect(cache, handle);
+        }
 
         draw_display(
             ui,
@@ -418,9 +440,73 @@ fn draw_panel(
         SamplerPanelOutput {
             browse: picked,
             held_strip_key: strip,
+            status,
         }
     });
     (scope.response.rect.size(), scope.inner)
+}
+
+/// Mixes the play region of the cached sample to mono and detects its
+/// pitch on a thread of its own; `poll_detect` picks the result up.
+fn start_detect(cache: &mut WaveformCache, handle: &InstrumentHandle) {
+    let Some(asset) = cache.asset.as_ref() else {
+        return;
+    };
+    let frames = asset.frame_count();
+    let fraction = |name: &str, default: f32| {
+        find_control(&handle.controls, name).map_or(default, |c| c.value.get().clamp(0.0, 1.0))
+    };
+    let start = (fraction("Play Start", 0.0) * frames as f32) as usize;
+    let end = ((fraction("Play End", 1.0) * frames as f32) as usize).min(frames);
+    let channels = usize::from(asset.channels).max(1);
+    let mono: Vec<f32> = (start..end.max(start))
+        .map(|i| {
+            (0..channels)
+                .map(|c| asset.read_edited(c, i as i64))
+                .sum::<f32>()
+                / channels as f32
+        })
+        .collect();
+    let rate = asset.sample_rate;
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(pitch_detect::detect_root(&mono, rate));
+    });
+    cache.detect = Some(rx);
+}
+
+/// A finished detection written to Root Key and Fine Tune (one frame, so
+/// one undo step); the Status bar line it earns.
+fn poll_detect(cache: &mut WaveformCache, handle: &InstrumentHandle) -> Option<String> {
+    use std::sync::mpsc::TryRecvError;
+    let result = match cache.detect.as_ref()?.try_recv() {
+        Ok(result) => result,
+        Err(TryRecvError::Empty) => return None,
+        Err(TryRecvError::Disconnected) => {
+            cache.detect = None;
+            return None;
+        }
+    };
+    cache.detect = None;
+    let Some(found) = result else {
+        return Some("No clear pitch found".to_string());
+    };
+    if let Some(root) = find_control(&handle.controls, "Root Key") {
+        crate::parameters::apply_user_edit(root, f32::from(found.note));
+    }
+    if let Some(fine) = find_control(&handle.controls, "Fine Tune") {
+        let value = (-found.cents).clamp(fine.min(), fine.max());
+        crate::parameters::apply_user_edit(fine, value);
+    }
+    let mut line = format!(
+        "Root: {} {:+.0} ct",
+        crate::midi_clip::note_name_in_key(found.note, None),
+        found.cents
+    );
+    if found.confidence < 0.5 {
+        line.push_str(" (low confidence)");
+    }
+    Some(line)
 }
 
 /// The piano strip under the display: a left-click plays (the key held,
@@ -557,6 +643,20 @@ fn pitch_pane(ui: &mut egui::Ui, p: &Panes, height: f32, width: Option<f32>) -> 
                         p.control("Keyboard Tracking").is_none() || p.is_on("Keyboard Tracking");
                     level_with_knobs(ui, ui.spacing().interact_size.y, |ui| {
                         root_readout(ui, root, tracking);
+                    });
+                    level_with_knobs(ui, PILL_HEIGHT, |ui| {
+                        let state = WidgetState::active_if(p.has_sample);
+                        widget_state_scope(ui, state, |ui| {
+                            let width = pill_width_for(ui, &[DETECT_LABEL]);
+                            let response = button_pill(ui, DETECT_LABEL, p.detecting, width)
+                                .on_hover_text(
+                                    "Detect: estimate the sample's pitch and set Root and Fine \
+                                     so it plays in tune",
+                                );
+                            if response.clicked() && p.has_sample && !p.detecting {
+                                p.detect_clicked.set(true);
+                            }
+                        });
                     });
                 }
                 if let Some(tracking) = p.control("Keyboard Tracking") {
@@ -1323,6 +1423,8 @@ mod panel_tests {
         picker: SamplePicker,
         time: f64,
         modifiers: egui::Modifiers,
+        /// The last Status bar line the panel returned.
+        status: Option<String>,
     }
 
     impl Harness {
@@ -1335,6 +1437,7 @@ mod panel_tests {
                 picker: |_, _| None,
                 time: 0.0,
                 modifiers: egui::Modifiers::NONE,
+                status: None,
             }
         }
 
@@ -1380,6 +1483,7 @@ mod panel_tests {
                 ..Default::default()
             };
             let mut picked = None;
+            let mut status = None;
             let (handle, track, cache, picker) =
                 (&self.handle, &self.track, &mut self.cache, self.picker);
             let out = self.ctx.run(input, |ctx| {
@@ -1387,9 +1491,48 @@ mod panel_tests {
                     let (_, p) =
                         draw_panel(ui, handle, track, cache, 120.0, Default::default(), picker);
                     picked = picked.take().or(p.browse);
+                    status = p.status;
                 });
             });
+            self.status = status.or(self.status.take());
             (out, picked)
+        }
+
+        /// A tone of `hz` as the loaded sample, with `noise` instead if set.
+        fn load_tone(&mut self, hz: f32, noise: bool) {
+            let mut seed = 7u32;
+            let samples = (0..96_000)
+                .map(|i| {
+                    if noise {
+                        seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                        return (seed >> 8) as f32 / (1u32 << 23) as f32 - 1.0;
+                    }
+                    ((i / 2) as f32 / 48_000.0 * hz * std::f32::consts::TAU).sin() * 0.5
+                })
+                .collect();
+            self.cache.asset = Some(sample_asset::SampleAsset::new(2, 48_000, samples));
+        }
+
+        /// Clicks Detect and runs frames until the status line arrives.
+        fn detect(&mut self) -> Option<String> {
+            self.status = None;
+            let at = self.detect_pos();
+            self.click(at);
+            for _ in 0..200 {
+                if self.status.is_some() {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+                self.run(Vec::new());
+            }
+            self.status.clone()
+        }
+
+        fn detect_pos(&mut self) -> egui::Pos2 {
+            let shapes = self.shapes();
+            find_text(&shapes, DETECT_LABEL)
+                .expect("Detect pill")
+                .center()
         }
 
         fn shapes(&mut self) -> Vec<egui::epaint::ClippedShape> {
@@ -2110,6 +2253,74 @@ mod panel_tests {
             "Slim Sampler",
             &probe_controls(),
         );
+    }
+
+    #[test]
+    fn detect_sets_root_and_fine_as_one_undo_step() {
+        use crate::param_undo::{GestureInput, ParamUndo};
+        let mut h = Harness::loaded();
+        // A3 (220 Hz) sharp by 20 cents.
+        h.load_tone(220.0 * 2f32.powf(0.2 / 12.0), false);
+        let controls = h.handle.controls.clone();
+        let mut undo = ParamUndo::default();
+        undo.bind(&controls);
+        let at = h.detect_pos();
+        let mut status = None;
+        let mut frames = vec![
+            vec![egui::Event::PointerMoved(at)],
+            vec![button(at, true)],
+            vec![button(at, false)],
+        ];
+        frames.extend((0..200).map(|_| Vec::new()));
+        for events in frames {
+            let before = ParamUndo::snapshot(&controls);
+            h.run(events);
+            undo.observe(
+                &before,
+                &controls,
+                GestureInput {
+                    now: h.time,
+                    ..Default::default()
+                },
+            );
+            if h.status.is_some() {
+                status = h.status.clone();
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert_eq!(status.as_deref(), Some("Root: A3 +20 ct"));
+        assert_eq!(h.get("Root Key"), 57.0);
+        assert!(
+            (h.get("Fine Tune") + 20.0).abs() < 2.0,
+            "{}",
+            h.get("Fine Tune")
+        );
+        assert_eq!(undo.pushed(), 1);
+        assert!(undo.undo(&controls, None));
+        assert_eq!(h.get("Root Key"), 60.0);
+        assert_eq!(h.get("Fine Tune"), 0.0);
+    }
+
+    #[test]
+    fn detect_on_a_noise_burst_says_no_clear_pitch() {
+        let mut h = Harness::loaded();
+        h.load_tone(0.0, true);
+        assert_eq!(h.detect().as_deref(), Some("No clear pitch found"));
+        assert_eq!(h.get("Root Key"), 60.0);
+    }
+
+    #[test]
+    fn detect_is_inactive_without_a_sample() {
+        let mut h = Harness::new();
+        let at = h.detect_pos();
+        h.click(at);
+        for _ in 0..5 {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            h.run(Vec::new());
+        }
+        assert!(h.status.is_none());
+        assert!(h.cache.detect.is_none());
     }
 }
 

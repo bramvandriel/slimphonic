@@ -5619,6 +5619,9 @@ fn draw_instrument_window(
     outcome.drumkit_drag_resolved = drumkit_drag_resolved;
     outcome.generic_drop = generic_drag_resolved.or(sampler_out.browse);
     outcome.sampler_strip_key = sampler_out.held_strip_key;
+    if let Some(status) = sampler_out.status.take() {
+        outcome.status = Some(status);
+    }
     outcome.gui_scale_picked = gui_scale_picked;
     outcome.keys_to_plugin_picked = keys_to_plugin_picked;
     outcome.head_actions = head_actions;
