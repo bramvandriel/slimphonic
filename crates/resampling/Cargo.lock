@@ -3,6 +3,10 @@
 version = 4
 
 [[package]]
+name = "alloc_counter"
+version = "0.1.0"
+
+[[package]]
 name = "biquad"
 version = "0.1.0"
 
@@ -18,6 +22,7 @@ version = "0.1.0"
 name = "resampling"
 version = "0.1.0"
 dependencies = [
+ "alloc_counter",
  "biquad",
  "envelope",
  "fft",

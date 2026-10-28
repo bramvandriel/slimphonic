@@ -14,6 +14,8 @@ mod sinc_kernel;
 pub use batch::{convert, output_len, SampleRateConverter};
 pub use sinc_kernel::SincKernel;
 
+use std::sync::Arc;
+
 use biquad::{BiquadCascade, BiquadCoeffs, FilterKind, FilterParams};
 
 /// What a [`Voice`] reads samples from: just two methods, so a plain
@@ -228,6 +230,137 @@ impl SincTaps {
             acc += source.read(self.first + k as i64, release_anchor) * w;
         }
         acc
+    }
+}
+
+/// Rows (fractional positions) of a [`SincTable`], not counting the closing row at 1.0.
+const SINC_PHASES: usize = 256;
+
+/// Cutoff steps of a [`SincBank`]: 1.0 down to 1/16 (four octaves of pitch-up) in sixths of an octave.
+const SINC_BANK_STEPS: usize = 25;
+const SINC_BANK_STEPS_PER_OCTAVE: f32 = 6.0;
+
+/// [`SincTaps`] precomputed for one cutoff: `SINC_PHASES + 1` rows of `2 * half_width`
+/// normalised weights over the fractional position, read with linear interpolation between
+/// two rows, so applying it needs no trig and no divide. Built from the exact window, with no
+/// lazily initialised state, so building and using it never touch a `OnceLock`.
+pub struct SincTable {
+    half_width: usize,
+    rows: Vec<f32>,
+}
+
+impl SincTable {
+    fn new(cutoff_scale: f32, half_width: usize) -> Self {
+        let half_width = half_width.clamp(1, MAX_SINC_HALF_WIDTH);
+        let len = 2 * half_width;
+        let c = cutoff_scale.clamp(f32::EPSILON, 1.0) as f64;
+        let lo = -(half_width as i64) + 1;
+        let mut rows = vec![0.0f32; (SINC_PHASES + 1) * len];
+        for (p, row) in rows.chunks_exact_mut(len).enumerate() {
+            let frac = p as f64 / SINC_PHASES as f64;
+            let mut sum = 0.0f64;
+            for (k, weight) in row.iter_mut().enumerate() {
+                let d = (lo + k as i64) as f64 - frac;
+                let x = c * d;
+                let sinc = if x.abs() < 1e-9 {
+                    1.0
+                } else {
+                    (std::f64::consts::PI * x).sin() / (std::f64::consts::PI * x)
+                };
+                let window = if d.abs() > half_width as f64 {
+                    0.0
+                } else {
+                    blackman_exact(d / half_width as f64)
+                };
+                let w = c * sinc * window;
+                *weight = w as f32;
+                sum += w;
+            }
+            if sum.abs() > 1e-9 {
+                for weight in row.iter_mut() {
+                    *weight = (*weight as f64 / sum) as f32;
+                }
+            } else {
+                row.fill(0.0);
+            }
+        }
+        Self { half_width, rows }
+    }
+
+    /// The first source frame of the kernel at `pos`, and the two rows with their blend.
+    #[inline]
+    fn locate(&self, pos: f64) -> (i64, &[f32], &[f32], f32) {
+        let len = 2 * self.half_width;
+        let i0 = pos.floor() as i64;
+        let phase = (pos - i0 as f64) * SINC_PHASES as f64;
+        let row = (phase as usize).min(SINC_PHASES - 1);
+        let t = (phase - row as f64) as f32;
+        let a = &self.rows[row * len..(row + 1) * len];
+        let b = &self.rows[(row + 1) * len..(row + 2) * len];
+        (i0 - self.half_width as i64 + 1, a, b, t)
+    }
+
+    /// The band-limited sample at `pos`; the table's counterpart of [`sinc_interpolate`].
+    #[inline]
+    pub fn interpolate<S: PlaybackSource + ?Sized>(
+        &self,
+        source: &S,
+        pos: f64,
+        release_anchor: Option<i64>,
+    ) -> f32 {
+        let (first, a, b, t) = self.locate(pos);
+        let mut acc = 0.0f32;
+        for (k, (&wa, &wb)) in a.iter().zip(b).enumerate() {
+            acc += source.read(first + k as i64, release_anchor) * (wa + (wb - wa) * t);
+        }
+        acc
+    }
+
+    /// [`Self::interpolate`] for a stereo pair at the same position, one row lookup for both.
+    #[inline]
+    pub fn interpolate_stereo<L: PlaybackSource + ?Sized, R: PlaybackSource + ?Sized>(
+        &self,
+        left: &L,
+        right: &R,
+        pos: f64,
+        release_anchor: Option<i64>,
+    ) -> (f32, f32) {
+        let (first, a, b, t) = self.locate(pos);
+        let (mut acc_l, mut acc_r) = (0.0f32, 0.0f32);
+        for (k, (&wa, &wb)) in a.iter().zip(b).enumerate() {
+            let w = wa + (wb - wa) * t;
+            let i = first + k as i64;
+            acc_l += left.read(i, release_anchor) * w;
+            acc_r += right.read(i, release_anchor) * w;
+        }
+        (acc_l, acc_r)
+    }
+}
+
+/// One [`SincTable`] per cutoff in 1/6-octave steps from `1.0` down to `1/16` (the pitch-up
+/// range of the Sampler's Coarse tune), built once off the audio thread.
+pub struct SincBank {
+    tables: Vec<SincTable>,
+}
+
+impl SincBank {
+    pub fn new(half_width: usize) -> Self {
+        let tables = (0..SINC_BANK_STEPS)
+            .map(|i| {
+                let cutoff = (-(i as f32) / SINC_BANK_STEPS_PER_OCTAVE).exp2();
+                SincTable::new(cutoff, half_width)
+            })
+            .collect();
+        Self { tables }
+    }
+
+    /// The table for the largest step at or below `cutoff_scale`: it never under-filters.
+    /// Cutoffs above 1.0 pick the first table, below the last step the last.
+    pub fn pick(&self, cutoff_scale: f32) -> &SincTable {
+        let steps = -cutoff_scale.max(f32::EPSILON).log2() * SINC_BANK_STEPS_PER_OCTAVE;
+        // The tolerance keeps a cutoff that is exactly a step (up to f32 rounding) on it.
+        let index = ((steps - 1e-4).ceil().max(0.0) as usize).min(self.tables.len() - 1);
+        &self.tables[index]
     }
 }
 
@@ -475,20 +608,27 @@ impl Voice {
         &mut self,
         source: &S,
         quality: InterpolationQuality,
+        bank: Option<&SincBank>,
         out: &mut [f32],
     ) {
         let cutoff_scale = self.cutoff_scale();
+        let table = bank.map(|b| b.pick(cutoff_scale));
         for slot in out.iter_mut() {
             if self.is_finished(source.len()) {
                 break;
             }
-            let raw = Self::read_at(
-                source,
-                self.playhead,
-                quality,
-                cutoff_scale,
-                self.release_started_at,
-            );
+            let raw = match (quality, table) {
+                (InterpolationQuality::Sinc, Some(table)) => {
+                    table.interpolate(source, self.playhead, self.release_started_at)
+                }
+                _ => Self::read_at(
+                    source,
+                    self.playhead,
+                    quality,
+                    cutoff_scale,
+                    self.release_started_at,
+                ),
+            };
             *slot += raw * self.envelope.advance() * self.gain;
             self.playhead += self.ratio() as f64;
         }
@@ -503,16 +643,21 @@ impl Voice {
         left: &L,
         right: &R,
         quality: InterpolationQuality,
+        bank: Option<&SincBank>,
         out_l: &mut [f32],
         out_r: &mut [f32],
     ) {
         let cutoff_scale = self.cutoff_scale();
+        let table = bank.map(|b| b.pick(cutoff_scale));
         let n = out_l.len().min(out_r.len());
         for i in 0..n {
             if self.is_finished(left.len()) {
                 break;
             }
-            let (raw_l, raw_r) = if quality == InterpolationQuality::Sinc {
+            let (raw_l, raw_r) = if let (InterpolationQuality::Sinc, Some(table)) = (quality, table)
+            {
+                table.interpolate_stereo(left, right, self.playhead, self.release_started_at)
+            } else if quality == InterpolationQuality::Sinc {
                 // One kernel for both channels.
                 sinc_interpolate_stereo(
                     left,
@@ -579,6 +724,7 @@ pub struct VoicePool {
     capacity: usize,
     sample_rate: f32,
     next_age: u64,
+    sinc_bank: Option<Arc<SincBank>>,
 }
 
 impl VoicePool {
@@ -588,7 +734,14 @@ impl VoicePool {
             capacity,
             sample_rate,
             next_age: 0,
+            sinc_bank: None,
         }
+    }
+
+    /// The precomputed kernels Sinc voices read; without one they compute the kernel per
+    /// sample. Set while the pool is not rendering (the Arc drops here, so not on the audio thread).
+    pub fn set_sinc_bank(&mut self, bank: Option<Arc<SincBank>>) {
+        self.sinc_bank = bank;
     }
 
     pub fn active_voice_count(&self) -> usize {
@@ -735,7 +888,7 @@ impl VoicePool {
         out: &mut [f32],
     ) {
         for voice in &mut self.voices {
-            voice.render(source, quality, out);
+            voice.render(source, quality, self.sinc_bank.as_deref(), out);
         }
         self.drop_finished(source.len(), None);
     }
@@ -752,7 +905,7 @@ impl VoicePool {
         finished: &mut Vec<(u8, i64)>,
     ) {
         for voice in &mut self.voices {
-            voice.render(source, quality, out);
+            voice.render(source, quality, self.sinc_bank.as_deref(), out);
         }
         self.drop_finished(source.len(), Some(finished));
     }
@@ -767,7 +920,14 @@ impl VoicePool {
         out_r: &mut [f32],
     ) {
         for voice in &mut self.voices {
-            voice.render_stereo(left, right, quality, out_l, out_r);
+            voice.render_stereo(
+                left,
+                right,
+                quality,
+                self.sinc_bank.as_deref(),
+                out_l,
+                out_r,
+            );
         }
         self.drop_finished(left.len(), None);
     }
@@ -786,7 +946,14 @@ impl VoicePool {
         finished: &mut Vec<(u8, i64)>,
     ) {
         for voice in &mut self.voices {
-            voice.render_stereo(left, right, quality, out_l, out_r);
+            voice.render_stereo(
+                left,
+                right,
+                quality,
+                self.sinc_bank.as_deref(),
+                out_l,
+                out_r,
+            );
         }
         self.drop_finished(left.len(), Some(finished));
     }
@@ -1473,5 +1640,122 @@ mod tests {
             sinc_peak < none_peak - 15.0,
             "sinc path should suppress this by at least 15dB relative to unfiltered nearest-neighbor; got sinc={sinc_peak:.1}dB vs none={none_peak:.1}dB"
         );
+    }
+
+    #[global_allocator]
+    static ALLOCATOR: alloc_counter::CountingAllocator = alloc_counter::CountingAllocator;
+
+    fn noise_buffer(seed: u32, len: usize) -> Vec<f32> {
+        let mut seed = seed;
+        (0..len)
+            .map(|_| {
+                seed ^= seed << 13;
+                seed ^= seed >> 17;
+                seed ^= seed << 5;
+                seed as f32 / u32::MAX as f32 * 2.0 - 1.0
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_sinc_table_matches_the_reference_kernel_within_1e_4() {
+        let mut seed = 0x1234_5679u32;
+        let mut rand = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            seed as f32 / u32::MAX as f32
+        };
+        let left = noise_buffer(11, 4096);
+        let right = noise_buffer(12, 4096);
+        let tables: Vec<(f32, SincTable)> = [1.0f32, 0.7, 0.4, 0.2, 0.0625]
+            .iter()
+            .map(|&c| (c, SincTable::new(c, 8)))
+            .collect();
+        let mut max_diff = 0.0f32;
+        for _ in 0..20_000 {
+            let pos = 20.0 + rand() as f64 * 4000.0;
+            let (cutoff, table) = &tables[(rand() * 4.999) as usize];
+            let reference_l = sinc_interpolate_reference(&left[..], pos, *cutoff, 8, None);
+            let reference_r = sinc_interpolate_reference(&right[..], pos, *cutoff, 8, None);
+            let mono = table.interpolate(&left[..], pos, None);
+            let (l, r) = table.interpolate_stereo(&left[..], &right[..], pos, None);
+            for diff in [mono - reference_l, l - reference_l, r - reference_r] {
+                max_diff = max_diff.max(diff.abs());
+            }
+        }
+        assert!(max_diff <= 1e-4, "max difference {max_diff}");
+    }
+
+    #[test]
+    fn the_bank_picks_the_cutoff_rounded_down() {
+        let bank = SincBank::new(8);
+        let index = |t: &SincTable| bank.tables.iter().position(|x| std::ptr::eq(x, t)).unwrap();
+        assert_eq!(index(bank.pick(1.0)), 0);
+        assert_eq!(index(bank.pick(1.5)), 0);
+        // Between steps 1 and 2 (0.891 and 0.794): the lower cutoff, step 2.
+        assert_eq!(index(bank.pick(0.85)), 2);
+        // Exactly a step stays on it.
+        assert_eq!(index(bank.pick(0.5)), 6);
+        assert_eq!(index(bank.pick(0.5001)), 6);
+        assert_eq!(index(bank.pick(0.4999)), 7);
+        assert_eq!(index(bank.pick(0.001)), SINC_BANK_STEPS - 1);
+    }
+
+    #[test]
+    fn rendering_through_the_bank_allocates_nothing() {
+        let source = noise_buffer(5, 48_000);
+        let mut pool = VoicePool::new(16, 48_000.0);
+        pool.set_sinc_bank(Some(Arc::new(SincBank::new(8))));
+        for n in 0..16u8 {
+            pool.note_on(
+                40 + n * 3,
+                n as i64,
+                0.5 + n as f32 * 0.25,
+                AdsrParams::default(),
+                1.0,
+            );
+        }
+        let mut out = vec![0.0f32; 64];
+        let mut out_r = vec![0.0f32; 64];
+        let events = || alloc_counter::thread_alloc_count() + alloc_counter::thread_free_count();
+        let before = events();
+        for _ in 0..16 {
+            pool.render(&source[..], InterpolationQuality::Sinc, &mut out);
+            pool.render_stereo(
+                &source[..],
+                &source[..],
+                InterpolationQuality::Sinc,
+                &mut out,
+                &mut out_r,
+            );
+        }
+        assert_eq!(events(), before);
+        assert!(out.iter().any(|&v| v != 0.0));
+    }
+
+    #[test]
+    fn a_voice_without_a_bank_still_renders_sinc() {
+        let source = noise_buffer(6, 8000);
+        let mut pool = VoicePool::new(2, 48_000.0);
+        pool.note_on(60, 0, 1.7, AdsrParams::default(), 1.0);
+        let mut out = vec![0.0f32; 256];
+        pool.render(&source[..], InterpolationQuality::Sinc, &mut out);
+        let mut voice = Voice::new(
+            60,
+            0,
+            1.7,
+            AdsrEnvelope::new(AdsrParams::default(), 48_000.0),
+            0,
+            0.0,
+            1.0,
+        );
+        let mut expected = vec![0.0f32; 256];
+        for slot in expected.iter_mut() {
+            let raw = sinc_interpolate(&source[..], voice.playhead, 1.0 / 1.7, 8, None);
+            *slot += raw * voice.envelope.advance() * voice.gain;
+            voice.playhead += voice.ratio() as f64;
+        }
+        assert_eq!(out, expected);
     }
 }

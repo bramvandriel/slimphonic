@@ -23,7 +23,7 @@
 //! `Shared::report_voice_info`).
 
 use resampling::{
-    anti_alias_cutoff_hz, band_limited_copy, AdsrParams, InterpolationQuality, VoicePool,
+    anti_alias_cutoff_hz, band_limited_copy, AdsrParams, InterpolationQuality, SincBank, VoicePool,
 };
 use rt_handoff::Mailbox;
 use sample_asset::{
@@ -634,6 +634,8 @@ struct Shared {
     /// `process` doesn't ask again every block until it runs.
     voice_info_callback_pending: AtomicBool,
     derive: Arc<DeriveShared>,
+    /// The Sinc kernels every voice pool reads, built once with the instance (main thread).
+    sinc_bank: Arc<SincBank>,
     /// The worker, for `process` to unpark; set once in `init`.
     worker_thread: OnceLock<std::thread::Thread>,
     /// Main thread only: joined when `Shared` drops (in `destroy`).
@@ -755,8 +757,9 @@ const FINISHED_CAPACITY: usize = MAX_POLYPHONY as usize * 2;
 
 /// A voice pool that never reallocates: storage for `MAX_POLYPHONY`
 /// voices, limited to `polyphony`. Built off the audio thread.
-fn new_voice_pool(sample_rate: f64, polyphony: usize) -> VoicePool {
+fn new_voice_pool(sample_rate: f64, polyphony: usize, bank: &Arc<SincBank>) -> VoicePool {
     let mut pool = VoicePool::new(MAX_POLYPHONY as usize, sample_rate as f32);
+    pool.set_sinc_bank(Some(bank.clone()));
     pool.set_active_limit(polyphony);
     pool
 }
@@ -833,6 +836,7 @@ type Plugin = Instance<Shared, AudioState>;
 fn new_instance(host: *const ClapHost) -> Plugin {
     let sample_rate = DEFAULT_TONE_SAMPLE_RATE as f64;
     let asset = Arc::new(build_default_tone_asset());
+    let sinc_bank = Arc::new(SincBank::new(8));
     Instance::new(
         host,
         Shared {
@@ -845,6 +849,7 @@ fn new_instance(host: *const ClapHost) -> Plugin {
             host_voice_info: AtomicPtr::new(std::ptr::null_mut()),
             reported_voice_count: AtomicU32::new(DEFAULT_POLYPHONY as u32),
             voice_info_callback_pending: AtomicBool::new(false),
+            sinc_bank: sinc_bank.clone(),
             derive: Arc::new(DeriveShared {
                 request: Mutex::new(None),
                 source: Mutex::new(Some((0, asset.clone()))),
@@ -857,7 +862,7 @@ fn new_instance(host: *const ClapHost) -> Plugin {
         AudioState {
             sample_rate,
             asset,
-            voice_pool: new_voice_pool(sample_rate, DEFAULT_POLYPHONY as usize),
+            voice_pool: new_voice_pool(sample_rate, DEFAULT_POLYPHONY as usize, &sinc_bank),
             voice_pool_capacity: DEFAULT_POLYPHONY as usize,
             asset_generation: 0,
             derived: None,
@@ -1043,7 +1048,11 @@ impl Shared {
         LIVE_SWAPS.fetch_add(1, Ordering::Relaxed);
         self.swap.offer(Box::new(SamplerSwap {
             asset,
-            voice_pool: new_voice_pool(self.sample_rate(), self.params.polyphony_limit()),
+            voice_pool: new_voice_pool(
+                self.sample_rate(),
+                self.params.polyphony_limit(),
+                &self.sinc_bank,
+            ),
             generation,
             derived: None,
         }));
@@ -1073,7 +1082,11 @@ unsafe extern "C" fn plugin_activate(
         inst.sample_rate_bits
             .store(audio.sample_rate.to_bits(), Ordering::Relaxed);
         audio.voice_pool_capacity = inst.params.polyphony_limit();
-        audio.voice_pool = new_voice_pool(audio.sample_rate, audio.voice_pool_capacity);
+        audio.voice_pool = new_voice_pool(
+            audio.sample_rate,
+            audio.voice_pool_capacity,
+            &inst.sinc_bank,
+        );
         // A sample loaded before activation; main thread, so collected at once.
         inst.install_pending_swap(audio);
         inst.swap.collect_retired();

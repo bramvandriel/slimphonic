@@ -14,5 +14,6 @@ biquad = { path = "../biquad" }
 envelope = { path = "../envelope" }
 
 [dev-dependencies]
+alloc_counter = { path = "../alloc_counter" }
 # Only the spectrum-inspection test harness.
 fft = { path = "../fft" }

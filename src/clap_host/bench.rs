@@ -359,6 +359,47 @@ fn sampler_subject(path: &Path) -> Subject<'static> {
     })
 }
 
+/// The Sampler holding 64 voices at once (keys 36..=99 struck in block 0, never released,
+/// Envelope off so each plays to the sample's end), at `interpolation` (1 Cubic, 2 Sinc):
+/// the per-voice interpolation cost with every voice sounding.
+fn sampler_chord_subject(path: &Path, interpolation: f32) -> Subject<'static> {
+    let info = plugin_info(path);
+    let (mut sampler, controls) =
+        instantiate_instrument(&info, 48_000, FRAMES).expect("sampler loads");
+    for (name, value) in [
+        ("Polyphony", 64.0),
+        ("Envelope", 0.0),
+        ("Interpolation", interpolation),
+    ] {
+        controls
+            .iter()
+            .find(|c| c.has_name(name))
+            .unwrap_or_else(|| panic!("a {name} control"))
+            .value
+            .set(value);
+    }
+    let frames = 48_000 * 10;
+    let mut samples = vec![0.0f32; frames * 2];
+    noise(7, &mut samples);
+    let buffer = crate::audio::AudioBuffer { samples, frames };
+    let loaded = sampler
+        .as_any_mut()
+        .downcast_mut::<ClapInstrument>()
+        .and_then(|s| s.main_thread_mut())
+        .map(|main| main.load_sample(&buffer));
+    assert_eq!(loaded, Some(true), "the sample loads");
+    let transport = transport();
+    Box::new(move |block, out| {
+        if block == 0 {
+            for key in 36..=99u8 {
+                sampler.note_on_at(key, 100, 0, 0, false);
+            }
+        }
+        out.fill(0.0);
+        sampler.render(out, 2, 48_000, 1.0, 1.0, &transport);
+    })
+}
+
 /// The Drum Kit playing a sixteenth-note pattern over three pads (a
 /// 70 Hz kick, a noise snare, a short hat), its bus stages set by
 /// `preset` (Glue, Transients, Warmth), so the bus cost shows against the voices'.
@@ -625,6 +666,12 @@ fn bench_clap_host() {
     }
     let m = pair("slimphonic_sampler", "sampler.clap", &sampler_subject);
     report("sampler", "arpegg", &m);
+    for (label, interpolation) in [("chord64 cubic", 1.0), ("chord64 sinc", 2.0)] {
+        let m = pair("slimphonic_sampler", "sampler.clap", &|p| {
+            sampler_chord_subject(p, interpolation)
+        });
+        report("sampler", label, &m);
+    }
     for (label, warmth) in [("dry", 0.0), ("warmth", 70.0)] {
         let m = pair("slimphonic_drumkit", "drumkit.clap", &|p| {
             drumkit_subject(p, &[("Warmth", warmth)])
