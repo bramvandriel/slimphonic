@@ -255,6 +255,8 @@ pub struct LoopSettings {
     pub start: usize,
     pub end: usize,
     pub crossfade_len: usize,
+    /// First frame that is not played; `usize::MAX` means the asset end.
+    pub play_end: usize,
 }
 
 impl Default for LoopSettings {
@@ -264,7 +266,69 @@ impl Default for LoopSettings {
             start: 0,
             end: 0,
             crossfade_len: 0,
+            play_end: usize::MAX,
         }
+    }
+}
+
+/// The region a note plays and the loop inside it, as fractions of the
+/// edit-applied signal.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MarkerSet {
+    pub play_start: f32,
+    pub play_end: f32,
+    pub loop_start: f32,
+    pub loop_end: f32,
+}
+
+/// Frame range a note plays.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PlayRegion {
+    pub start: usize,
+    pub end: usize,
+}
+
+impl MarkerSet {
+    fn fraction(v: f32, default: f32) -> f32 {
+        if v.is_nan() {
+            default
+        } else {
+            v.clamp(0.0, 1.0)
+        }
+    }
+
+    /// Holds `play_start <= loop_start < loop_end <= play_end`, each pair a
+    /// frame apart; the loop moves into the play region, never the reverse.
+    pub fn clamped(self, frame_count: usize) -> Self {
+        let n = frame_count.max(1) as f32;
+        let gap = 1.0 / n;
+        let play_start = Self::fraction(self.play_start, 0.0).min(1.0 - gap).max(0.0);
+        let play_end = Self::fraction(self.play_end, 1.0).max((play_start + gap).min(1.0));
+        let loop_start = Self::fraction(self.loop_start, 0.0)
+            .max(play_start)
+            .min((play_end - gap).max(play_start));
+        let loop_end = Self::fraction(self.loop_end, 1.0)
+            .min(play_end)
+            .max((loop_start + gap).min(play_end));
+        Self {
+            play_start,
+            play_end,
+            loop_start,
+            loop_end,
+        }
+    }
+
+    /// The play region and the loop `(start, end)` in frames, on the clamped set.
+    pub fn regions(self, frame_count: usize) -> (PlayRegion, (usize, usize)) {
+        let m = self.clamped(frame_count);
+        let f = |v: f32| ((v as f64 * frame_count as f64).round() as usize).min(frame_count);
+        let play = PlayRegion {
+            start: f(m.play_start),
+            end: f(m.play_end),
+        };
+        let ls = f(m.loop_start).max(play.start);
+        let le = f(m.loop_end).min(play.end).max(ls);
+        (play, (ls, le))
     }
 }
 
@@ -412,22 +476,47 @@ impl PlaybackSource for LoopedSampleSource<'_> {
             // A looping source never finishes on length; the envelope ends
             // the voice. `i64::MAX` is a safe `usize`.
             LoopMode::Forward | LoopMode::PingPong | LoopMode::UntilRelease => i64::MAX as usize,
-            LoopMode::Off => self.asset.frame_count(),
+            LoopMode::Off => self.loop_settings.play_end.min(self.asset.frame_count()),
         }
     }
 
     fn read(&self, i: i64, release_anchor: Option<i64>) -> f32 {
+        let play_end = self.loop_settings.play_end.min(i64::MAX as usize) as i64;
         match self.loop_settings.mode {
-            LoopMode::Off => self.asset.read_edited(self.channel, i),
-            LoopMode::Forward => self.read_forward_looped(i),
-            LoopMode::PingPong => self.read_pingpong_looped(i),
+            LoopMode::Off => {
+                if i >= play_end {
+                    return 0.0;
+                }
+                self.asset.read_edited(self.channel, i)
+            }
+            LoopMode::Forward => {
+                if self.wrap_forward(i) >= play_end {
+                    return 0.0;
+                }
+                self.read_forward_looped(i)
+            }
+            LoopMode::PingPong => {
+                if self.pingpong_index(i) >= play_end {
+                    return 0.0;
+                }
+                self.read_pingpong_looped(i)
+            }
             LoopMode::UntilRelease => match release_anchor {
-                None => self.read_forward_looped(i),
+                None => {
+                    if self.wrap_forward(i) >= play_end {
+                        return 0.0;
+                    }
+                    self.read_forward_looped(i)
+                }
                 // Stop wrapping: continue linearly from the wrapped release
-                // position into the natural tail (or silence past the end).
-                Some(_) => self
-                    .asset
-                    .read_edited(self.channel, self.wrapped_index(i, release_anchor)),
+                // position into the natural tail, up to Play End.
+                Some(_) => {
+                    let at = self.wrapped_index(i, release_anchor);
+                    if at >= play_end {
+                        return 0.0;
+                    }
+                    self.asset.read_edited(self.channel, at)
+                }
             },
         }
     }
@@ -842,6 +931,7 @@ mod tests {
                 start: 2,
                 end: 5,
                 crossfade_len: 0,
+                play_end: usize::MAX,
             },
         };
         let got: Vec<f32> = (0..9).map(|i| source.read(i, None)).collect();
@@ -863,6 +953,7 @@ mod tests {
                 start: 0,
                 end: 1,
                 crossfade_len: 0,
+                play_end: usize::MAX,
             },
         };
         assert_eq!(source.len(), i64::MAX as usize);
@@ -876,6 +967,7 @@ mod tests {
             start: 1,
             end: 7,
             crossfade_len: 2,
+            play_end: usize::MAX,
         };
         let source = LoopedSampleSource {
             asset: &asset,
@@ -911,6 +1003,7 @@ mod tests {
                 start: 0,
                 end: 4,
                 crossfade_len: 0,
+                play_end: usize::MAX,
             },
         };
         let got: Vec<f32> = (0..12).map(|i| source.read(i, None)).collect();
@@ -932,6 +1025,7 @@ mod tests {
             start: 0,
             end: 3,
             crossfade_len: 0,
+            play_end: usize::MAX,
         };
         let source = LoopedSampleSource {
             asset: &asset,
@@ -965,6 +1059,7 @@ mod tests {
                 start: 2,
                 end: 5,
                 crossfade_len: 0,
+                play_end: usize::MAX,
             },
         };
         for i in 0..9 {
@@ -987,6 +1082,7 @@ mod tests {
                 start: 0,
                 end: 4,
                 crossfade_len: 0,
+                play_end: usize::MAX,
             },
         };
         let expected_values = [0.0, 1.0, 2.0, 3.0, 2.0, 1.0, 0.0, 1.0, 2.0, 3.0, 2.0, 1.0];
@@ -1007,6 +1103,7 @@ mod tests {
                 start: 0,
                 end: 3,
                 crossfade_len: 0,
+                play_end: usize::MAX,
             },
         };
         let anchor = 7i64;
@@ -1026,6 +1123,7 @@ mod tests {
             start: 0,
             end: 4,
             crossfade_len: 0,
+            play_end: usize::MAX,
         };
         let source = LoopedSampleSource {
             asset: &asset,
@@ -1054,5 +1152,123 @@ mod tests {
             out.iter().all(|&v| [1.0, 2.0, 3.0, 4.0].contains(&v)),
             "{out:?}"
         );
+    }
+
+    // --- MarkerSet and Play End ------------------------------------------------
+
+    fn markers(ps: f32, pe: f32, ls: f32, le: f32) -> MarkerSet {
+        MarkerSet {
+            play_start: ps,
+            play_end: pe,
+            loop_start: ls,
+            loop_end: le,
+        }
+    }
+
+    #[test]
+    fn marker_set_clamps_the_loop_inside_the_play_region() {
+        let m = markers(0.25, 0.75, 0.0, 1.0).clamped(1000);
+        assert_eq!((m.play_start, m.play_end), (0.25, 0.75));
+        assert_eq!((m.loop_start, m.loop_end), (0.25, 0.75));
+        let (play, (ls, le)) = markers(0.25, 0.75, 0.9, 0.95).regions(1000);
+        assert_eq!((play.start, play.end), (250, 750));
+        assert!(250 <= ls && ls < le && le <= 750);
+    }
+
+    #[test]
+    fn marker_set_keeps_a_frame_between_each_pair() {
+        for m in [
+            markers(0.5, 0.5, 0.5, 0.5),
+            markers(1.0, 0.0, 1.0, 0.0),
+            markers(0.3, 0.9, 0.6, 0.6),
+            markers(-3.0, 7.0, 2.0, -2.0),
+        ] {
+            let (play, (ls, le)) = m.regions(100);
+            assert!(play.start < play.end, "{m:?}");
+            assert!(play.start <= ls && ls < le && le <= play.end, "{m:?}");
+        }
+    }
+
+    #[test]
+    fn a_nan_marker_takes_its_default() {
+        let m = markers(f32::NAN, f32::NAN, f32::NAN, f32::NAN).clamped(100);
+        assert_eq!(m, markers(0.0, 1.0, 0.0, 1.0));
+    }
+
+    #[test]
+    fn loop_off_ends_at_play_end() {
+        let asset = mono_asset(&[1.0, 2.0, 3.0, 4.0, 5.0], 1000);
+        let source = LoopedSampleSource {
+            asset: &asset,
+            channel: 0,
+            loop_settings: LoopSettings {
+                play_end: 3,
+                ..LoopSettings::default()
+            },
+        };
+        assert_eq!(source.len(), 3);
+        let got: Vec<f32> = (0..5).map(|i| source.read(i, None)).collect();
+        assert_eq!(got, vec![1.0, 2.0, 3.0, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn until_release_after_release_stops_at_play_end() {
+        let asset = mono_asset(&[10.0, 20.0, 30.0, 40.0, 50.0], 1000);
+        let source = LoopedSampleSource {
+            asset: &asset,
+            channel: 0,
+            loop_settings: LoopSettings {
+                mode: LoopMode::UntilRelease,
+                start: 0,
+                end: 3,
+                crossfade_len: 0,
+                play_end: 4,
+            },
+        };
+        let after: Vec<f32> = (7..12).map(|i| source.read(i, Some(7))).collect();
+        assert_eq!(after, vec![20.0, 30.0, 40.0, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn with_play_end_at_the_end_every_loop_mode_reads_as_before() {
+        let samples: Vec<f32> = (0..40).map(|i| (i as f32 * 0.37).sin()).collect();
+        let asset = mono_asset(&samples, 1000);
+        for mode in [
+            LoopMode::Off,
+            LoopMode::Forward,
+            LoopMode::PingPong,
+            LoopMode::UntilRelease,
+        ] {
+            let base = LoopSettings {
+                mode,
+                start: 10,
+                end: 30,
+                crossfade_len: 4,
+                play_end: usize::MAX,
+            };
+            let explicit = LoopSettings {
+                play_end: 40,
+                ..base
+            };
+            let a = LoopedSampleSource {
+                asset: &asset,
+                channel: 0,
+                loop_settings: base,
+            };
+            let b = LoopedSampleSource {
+                asset: &asset,
+                channel: 0,
+                loop_settings: explicit,
+            };
+            for i in 0..300 {
+                for anchor in [None, Some(95)] {
+                    assert_eq!(a.read(i, anchor), b.read(i, anchor), "{mode:?} {i}");
+                }
+                if mode == LoopMode::Off {
+                    assert_eq!(a.read(i, None), asset.read_edited(0, i));
+                }
+            }
+            assert_eq!(a.len(), b.len());
+        }
     }
 }

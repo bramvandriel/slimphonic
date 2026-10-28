@@ -319,13 +319,11 @@ impl crate::instrument::Instrument for ClapInstrument {
         );
 
         self.pending_events.clear();
-        // Params (and the choke) go out at `time: 0`, ahead of every
-        // note/MIDI event: a param change queued from the same call site
-        // as a note trigger (the Sampler's "Start Offset", set right
-        // before a sample-clip note-on in `audio.rs`) must already be
-        // applied when that note-on is processed. Notes/MIDI follow,
-        // sorted by their own sample offsets. The flush request is read
-        // before the atomics; see `ClapEffect::process_with_sidechain`.
+        // Params (and the choke) go out at `time: 0`, ahead of every note/MIDI
+        // event, so a param queued with a note is applied before its note-on;
+        // notes/MIDI follow, sorted by their own sample offsets. The flush
+        // request is read before the atomics; see
+        // `ClapEffect::process_with_sidechain`.
         let flush_request = self.core.param_delivery.requested();
         push_param_changes(
             &mut self.pending_events,

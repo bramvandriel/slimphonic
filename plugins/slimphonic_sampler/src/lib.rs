@@ -27,8 +27,8 @@ use resampling::{
 };
 use rt_handoff::Mailbox;
 use sample_asset::{
-    LoopMode, LoopSettings, LoopedSampleSource, NormalizeMode, SampleAsset, SampleAssetChannel,
-    SampleEdits,
+    LoopMode, LoopSettings, LoopedSampleSource, MarkerSet, NormalizeMode, SampleAsset,
+    SampleAssetChannel, SampleEdits,
 };
 use std::ffi::{c_char, c_void, CStr};
 use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, AtomicU64, Ordering};
@@ -77,15 +77,16 @@ const PARAM_SWAP_STEREO: u32 = 19;
 const PARAM_REMOVE_DC: u32 = 20;
 const PARAM_NORMALIZE_MODE: u32 = 21;
 const PARAM_OUTPUT_GAIN: u32 = 22;
-/// Fraction (0..1) of the sample's length the next note-on starts from;
-/// set by the host right before a note-on for a trimmed or caught-up
-/// Sample clip. Read once at note-on into that voice's playhead.
-const PARAM_START_OFFSET: u32 = 23;
+/// Fraction (0..1) of the edit-applied sample a note starts from. Read once
+/// at note-on into that voice's playhead.
+const PARAM_PLAY_START: u32 = 23;
 /// Shows/hides the AHDSR cluster and actually enables envelope shaping;
 /// off gives every voice a fixed minimal-click gate envelope. See
 /// `Params::envelope_params`.
 const PARAM_ENVELOPE_ACTIVE: u32 = 24;
-const PARAM_COUNT: u32 = 25;
+/// Fraction (0..1) of the edit-applied sample where a note stops sounding.
+const PARAM_PLAY_END: u32 = 25;
+const PARAM_COUNT: u32 = 26;
 
 /// A hard ceiling against runaway CPU from pathological input, not a
 /// default anyone reaches; not exposed in the Sampler's panel.
@@ -394,7 +395,8 @@ struct Params {
     remove_dc: AtomicF32,
     normalize_mode: AtomicF32,
     output_gain_db: AtomicF32,
-    start_offset: AtomicF32,
+    play_start: AtomicF32,
+    play_end: AtomicF32,
     envelope_active: AtomicF32,
 }
 
@@ -435,10 +437,9 @@ static PARAM_SPECS: [ParamSpec; PARAM_COUNT as usize] = [
     // 0=Off, 1=Peak (-0.1dBFS), 2=RMS (-18dBFS), fixed targets.
     ParamSpec::new("Normalize", 0.0, 2.0, 0.0).stepped(),
     ParamSpec::new("Output Gain", -12.0, 6.0, 0.0),
-    // Normally driven by `set_param_by_name` right before a note-on;
-    // still an ordinary automatable param.
-    ParamSpec::new("Start Offset", 0.0, 1.0, 0.0),
+    ParamSpec::new("Play Start", 0.0, 1.0, 0.0),
     ParamSpec::new("Envelope", 0.0, 1.0, 1.0).stepped(),
+    ParamSpec::new("Play End", 0.0, 1.0, 1.0),
 ];
 
 impl Params {
@@ -468,7 +469,8 @@ impl Params {
             remove_dc: default(PARAM_REMOVE_DC),
             normalize_mode: default(PARAM_NORMALIZE_MODE),
             output_gain_db: default(PARAM_OUTPUT_GAIN),
-            start_offset: default(PARAM_START_OFFSET),
+            play_start: default(PARAM_PLAY_START),
+            play_end: default(PARAM_PLAY_END),
             envelope_active: default(PARAM_ENVELOPE_ACTIVE),
         }
     }
@@ -546,7 +548,8 @@ impl Params {
             PARAM_REMOVE_DC => self.remove_dc.get() as f64,
             PARAM_NORMALIZE_MODE => self.normalize_mode.get() as f64,
             PARAM_OUTPUT_GAIN => self.output_gain_db.get() as f64,
-            PARAM_START_OFFSET => self.start_offset.get() as f64,
+            PARAM_PLAY_START => self.play_start.get() as f64,
+            PARAM_PLAY_END => self.play_end.get() as f64,
             PARAM_ENVELOPE_ACTIVE => self.envelope_active.get() as f64,
             _ => return None,
         })
@@ -578,7 +581,8 @@ impl Params {
             PARAM_REMOVE_DC => self.remove_dc.set(v),
             PARAM_NORMALIZE_MODE => self.normalize_mode.set(v),
             PARAM_OUTPUT_GAIN => self.output_gain_db.set(v),
-            PARAM_START_OFFSET => self.start_offset.set(v),
+            PARAM_PLAY_START => self.play_start.set(v),
+            PARAM_PLAY_END => self.play_end.set(v),
             PARAM_ENVELOPE_ACTIVE => self.envelope_active.set(v),
             _ => {}
         }
@@ -689,7 +693,8 @@ impl PluginParams for Shared {
                 .copied()
                 .unwrap_or("?")
                 .to_string(),
-            PARAM_LOOP_START | PARAM_LOOP_END | PARAM_LOOP_CROSSFADE | PARAM_START_OFFSET => {
+            PARAM_LOOP_START | PARAM_LOOP_END | PARAM_LOOP_CROSSFADE | PARAM_PLAY_START
+            | PARAM_PLAY_END => {
                 format!("{:.1}%", value * 100.0)
             }
             PARAM_NORMALIZE_MODE => ["Off", "Peak", "RMS"]
@@ -788,19 +793,31 @@ impl AudioState {
         tuning_ratio * sample_rate_ratio
     }
 
-    /// Loop settings in real frames from the normalized `PARAM_LOOP_START`/
-    /// `_END` (fractions of the current asset, since a fixed CLAP range
-    /// can't depend on which sample is loaded).
+    /// The asset that actually plays: the derived copy once installed.
+    fn render_asset(&self) -> &SampleAsset {
+        self.derived.as_ref().map_or(&*self.asset, |d| &d.asset)
+    }
+
+    /// The marker params as fractions, clamped against the playing asset
+    /// (a fixed CLAP range can't depend on which sample is loaded).
+    fn markers(&self, params: &Params) -> MarkerSet {
+        MarkerSet {
+            play_start: params.play_start.get(),
+            play_end: params.play_end.get(),
+            loop_start: params.loop_start.get(),
+            loop_end: params.loop_end.get(),
+        }
+        .clamped(self.render_asset().frame_count())
+    }
+
+    /// Loop settings and play region in real frames of the playing asset.
     fn loop_settings(&self, params: &Params) -> LoopSettings {
-        let frame_count = self.asset.frame_count();
+        let frame_count = self.render_asset().frame_count();
         if frame_count == 0 {
             return LoopSettings::default();
         }
         let mode = loop_mode_from_param(params.loop_mode.get());
-        let start = (params.loop_start.get().clamp(0.0, 1.0) as f64 * frame_count as f64) as usize;
-        let end = ((params.loop_end.get().clamp(0.0, 1.0) as f64 * frame_count as f64) as usize)
-            .max(start + 1)
-            .min(frame_count);
+        let (play, (start, end)) = self.markers(params).regions(frame_count);
         let loop_len = end - start;
         let crossfade = ((params.loop_crossfade.get().clamp(0.0, 1.0) as f64 * loop_len as f64)
             as usize)
@@ -810,6 +827,7 @@ impl AudioState {
             start,
             end,
             crossfade_len: crossfade,
+            play_end: play.end,
         }
     }
 
@@ -1271,8 +1289,11 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
                     let envelope = params.envelope_params();
                     // Read once at note-on; a later change doesn't move a playing
                     // voice.
-                    let start_frame = params.start_offset.get().clamp(0.0, 1.0) as f64
-                        * inst.asset.frame_count() as f64;
+                    let start_frame = inst
+                        .markers(params)
+                        .regions(inst.render_asset().frame_count())
+                        .0
+                        .start as f64;
                     inst.voice_pool.note_on_at(
                         key,
                         note_id,
@@ -1515,13 +1536,13 @@ unsafe extern "C" fn sampler_playhead_get(
         let Some((raw_playhead, release_anchor)) = inst.voice_pool.newest_voice_playhead() else {
             return false;
         };
-        let frame_count = inst.asset.frame_count();
+        let frame_count = inst.render_asset().frame_count();
         if frame_count == 0 {
             return false;
         }
         let loop_settings = inst.loop_settings(params);
         let source = LoopedSampleSource {
-            asset: &inst.asset,
+            asset: inst.render_asset(),
             channel: 0,
             loop_settings,
         };
@@ -1551,7 +1572,7 @@ static PARAMS_EXT: ClapPluginParams = Plugin::params_ext();
 // then the sample path (`u32` length + UTF-8; 0 = default tone).
 
 const STATE_MAGIC: u32 = 0x534d_504c; // "SMPL"
-const STATE_VERSION: u32 = 1;
+const STATE_VERSION: u32 = 2;
 
 unsafe extern "C" fn state_save(plugin: *const ClapPlugin, stream: *const ClapOStream) -> bool {
     clap_abi::ffi_guard(false, || {
@@ -2319,6 +2340,160 @@ mod handoff_tests {
             l[100..].iter().any(|s| s.abs() > 0.001),
             "sounds from frame 100"
         );
+    }
+
+    /// Stereo PCM of `frames` frames, `value_at(i)` on both channels.
+    fn shaped_pcm(frames: u32, value_at: impl Fn(u32) -> f32) -> Vec<u8> {
+        let mut bytes = frames.to_le_bytes().to_vec();
+        for i in 0..frames {
+            for _ in 0..2 {
+                bytes.extend_from_slice(&value_at(i).to_le_bytes());
+            }
+        }
+        bytes
+    }
+
+    /// A Sampler holding `pcm`, installed, with `params` applied by a
+    /// silent block.
+    fn sampler_with_pcm(pcm: &[u8], params: &[(u32, f64)]) -> clap_test_host::TestPlugin {
+        let plugin = clap_test_host::TestPlugin::new(&clap_entry, PLUGIN_ID);
+        assert!(plugin.load(pcm));
+        plugin.flush_values(params);
+        let (mut l, mut r) = (vec![0.0f32; 256], vec![0.0f32; 256]);
+        plugin.process(None, &mut l, &mut r, &[]);
+        plugin.process(None, &mut l, &mut r, &[]);
+        plugin
+    }
+
+    /// Silence for the first half of a 2000-frame sample, sound after: a
+    /// note from Play Start 0.5 sounds in the first block, one from 0 does not.
+    #[test]
+    fn a_note_starts_at_play_start() {
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let pcm = shaped_pcm(2000, |i| if i < 1000 { 0.0 } else { 0.5 });
+        let (mut l, mut r) = (vec![0.0f32; 256], vec![0.0f32; 256]);
+        let plain = sampler_with_pcm(&pcm, &[]);
+        plain.process(None, &mut l, &mut r, &[60]);
+        assert!(l.iter().all(|s| s.abs() < 1e-6), "silent from the start");
+        let moved = sampler_with_pcm(&pcm, &[(PARAM_PLAY_START, 0.5)]);
+        moved.process(None, &mut l, &mut r, &[60]);
+        assert!(l.iter().any(|s| s.abs() > 0.01), "sounds from Play Start");
+    }
+
+    /// A 2000-frame constant sample with Play End 0.5 sounds for about 1000
+    /// frames and then goes silent.
+    #[test]
+    fn a_one_shot_ends_at_play_end() {
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let pcm = shaped_pcm(2000, |_| 0.5);
+        let plugin = sampler_with_pcm(&pcm, &[(PARAM_PLAY_END, 0.5)]);
+        let (mut l, mut r) = (vec![0.0f32; 256], vec![0.0f32; 256]);
+        let mut rendered = Vec::new();
+        plugin.process(None, &mut l, &mut r, &[60]);
+        rendered.extend_from_slice(&l);
+        for _ in 0..7 {
+            plugin.process(None, &mut l, &mut r, &[]);
+            rendered.extend_from_slice(&l);
+        }
+        assert!(rendered[200..900].iter().all(|s| s.abs() > 0.01), "sounds");
+        assert!(
+            rendered[1100..].iter().all(|s| s.abs() < 1e-6),
+            "silent after Play End"
+        );
+    }
+
+    #[test]
+    fn the_loop_is_clamped_into_the_play_region() {
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let plugin = sampler_with_pcm(
+            &raw_pcm(1000, 0.1),
+            &[
+                (PARAM_PLAY_START, 0.2),
+                (PARAM_PLAY_END, 0.6),
+                (PARAM_LOOP_MODE, 1.0),
+                (PARAM_LOOP_START, 0.0),
+                (PARAM_LOOP_END, 1.0),
+            ],
+        );
+        // SAFETY: nothing else processes this instance while it's read here.
+        let (audio, params) = unsafe {
+            (
+                super::Plugin::audio_of(plugin.ptr()),
+                &super::Plugin::shared_of(plugin.ptr()).params,
+            )
+        };
+        let ls = audio.loop_settings(params);
+        assert_eq!((ls.start, ls.end, ls.play_end), (200, 600, 600));
+    }
+
+    #[test]
+    fn a_v1_blob_is_refused_and_leaves_the_instance_untouched() {
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let plugin = clap_test_host::TestPlugin::new(&clap_entry, PLUGIN_ID);
+        plugin.flush_values(&[(PARAM_ATTACK, 0.5)]);
+        let params = Params::new();
+        let mut bytes = STATE_MAGIC.to_le_bytes().to_vec();
+        bytes.extend_from_slice(&1u32.to_le_bytes());
+        for id in 0..PARAM_COUNT - 1 {
+            let v = if id == PARAM_ATTACK {
+                9.0
+            } else {
+                params.value(id).unwrap()
+            };
+            bytes.extend_from_slice(&v.to_le_bytes());
+        }
+        bytes.extend_from_slice(&0u32.to_le_bytes());
+        assert!(!plugin.load(&bytes));
+        assert_eq!(plugin.get_value(PARAM_ATTACK), Some(0.5));
+    }
+
+    #[test]
+    fn state_round_trips_every_param_and_the_path() {
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let dir =
+            std::env::temp_dir().join(format!("slimphonic_sampler_rt_{}", std::process::id()));
+        struct Cleanup(std::path::PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let _cleanup = Cleanup(dir.clone());
+        std::fs::create_dir_all(&dir).unwrap();
+        let wav = dir.join("a.wav");
+        write_wav(&wav, 480, 1000);
+        let path = wav.to_str().unwrap();
+        let first = clap_test_host::TestPlugin::new(&clap_entry, PLUGIN_ID);
+        let values: Vec<(u32, f64)> = PARAM_SPECS
+            .iter()
+            .enumerate()
+            .map(|(id, spec)| {
+                let (min, max) = (spec.min, spec.max);
+                let mut v = min + (max - min) * 0.37;
+                if spec.flags & CLAP_PARAM_IS_STEPPED != 0 {
+                    v = v.round();
+                }
+                (id as u32, v)
+            })
+            .collect();
+        first.flush_values(&values);
+        let blob = state_with_path_and_values(path, &first);
+        let second = clap_test_host::TestPlugin::new(&clap_entry, PLUGIN_ID);
+        assert!(second.load(&blob));
+        for &(id, _) in &values {
+            assert_eq!(second.get_value(id), first.get_value(id), "param {id}");
+        }
+        let saved = second.save().expect("state saves");
+        assert!(saved.ends_with(path.as_bytes()), "the path survives");
+    }
+
+    /// `plugin`'s own saved header and params, with `path` as the sample.
+    fn state_with_path_and_values(path: &str, plugin: &clap_test_host::TestPlugin) -> Vec<u8> {
+        let mut bytes = plugin.save().expect("state saves");
+        bytes.truncate(bytes.len() - 4);
+        bytes.extend_from_slice(&(path.len() as u32).to_le_bytes());
+        bytes.extend_from_slice(path.as_bytes());
+        bytes
     }
 
     /// A release mid-block renders exactly as if the block had been split

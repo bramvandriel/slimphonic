@@ -962,8 +962,8 @@ fn probe_handle() -> Arc<InstrumentHandle> {
     )
 }
 
-/// The params the panel draws, as the plugin declares them (Polyphony and
-/// Start Offset stay on the Generic tab).
+/// The params the panel draws, as the plugin declares them (Polyphony,
+/// Play Start and Play End stay on the Generic tab until the panel draws them).
 fn probe_controls() -> Vec<effects::EffectControl> {
     probe_controls_from([
         ("Root Key", 0.0, 127.0, 60.0),
