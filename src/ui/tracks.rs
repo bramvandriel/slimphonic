@@ -996,11 +996,10 @@ fn track_shows_mute_solo(kind: crate::TrackKind) -> bool {
     kind != crate::TrackKind::Automation
 }
 
-/// The shared track-row name button every `TrackKind` renders through:
-/// a `[NAME_COL_WIDTH, KNOB_SIZE]` `SelectableLabel` (not a `Button`,
-/// which always paints its own chrome and left an early Automation row
-/// in a permanent grey box), filled with `highlight` while `selected`.
-/// What a click does is the caller's concern.
+/// The shared track-row name button every `TrackKind` renders through: a
+/// `[NAME_COL_WIDTH, KNOB_SIZE]` pill in `PillStyle::TRACK` (bare while unselected, so the
+/// row's tint shows; filled with `highlight` while `selected`). What a click does is the
+/// caller's concern.
 fn draw_track_name_button(
     ui: &mut egui::Ui,
     selected: bool,
@@ -1013,76 +1012,69 @@ fn draw_track_name_button(
     // wears a ⚠ in the warning colour.
     missing: Option<String>,
 ) -> egui::Response {
-    ui.scope(|ui| {
-        ui.visuals_mut().selection.bg_fill = highlight;
-        ui.visuals_mut().selection.stroke.color = theme::palette().clip_text;
-        if let Some(reason) = missing {
+    use super::widgets::{pill_core, PillLit, PillStyle};
+    let warn = ui.visuals().warn_fg_color;
+    let font = egui::TextStyle::Button.resolve(ui.style());
+    let pad = ui.spacing().button_padding.x;
+    // Leading glyphs, each with its own colour (`None`: the label's).
+    let mut prefix: Vec<(&str, Option<egui::Color32>)> = Vec::new();
+    if missing.is_some() {
+        prefix.push((crate::ui::icons::WARNING, Some(warn)));
+    }
+    if let Some((_, stale)) = &frozen {
+        prefix.push((crate::ui::icons::SNOWFLAKE, stale.then_some(warn)));
+    }
+    let lit = if selected {
+        PillLit::Selected
+    } else {
+        PillLit::Off
+    };
+    let size = egui::vec2(NAME_COL_WIDTH, KNOB_SIZE);
+    // Where the centred text starts, for the ❄'s hover zone.
+    let text_left = std::cell::Cell::new(None);
+    let response = pill_core(
+        ui,
+        size,
+        PillStyle::TRACK,
+        lit,
+        highlight,
+        true,
+        |painter, rect, color| {
             let mut job = egui::text::LayoutJob::default();
-            egui::RichText::new(format!("{} ", crate::ui::icons::WARNING))
-                .color(ui.visuals().warn_fg_color)
-                .append_to(
-                    &mut job,
-                    ui.style(),
-                    egui::FontSelection::Default,
-                    egui::Align::Center,
+            for (glyph, glyph_color) in &prefix {
+                job.append(
+                    &format!("{glyph} "),
+                    0.0,
+                    egui::TextFormat::simple(font.clone(), glyph_color.unwrap_or(color)),
                 );
-            let name = match &frozen {
-                Some(_) => format!("{} {label}", crate::ui::icons::SNOWFLAKE),
-                None => label.to_string(),
-            };
-            egui::RichText::new(name).append_to(
-                &mut job,
-                ui.style(),
-                egui::FontSelection::Default,
-                egui::Align::Center,
-            );
-            let response = ui.add_sized(
-                [NAME_COL_WIDTH, KNOB_SIZE],
-                egui::SelectableLabel::new(selected, job),
-            );
-            return response.on_hover_text(reason);
-        }
-        let Some((hover, stale)) = frozen else {
-            return ui.add_sized(
-                [NAME_COL_WIDTH, KNOB_SIZE],
-                egui::SelectableLabel::new(selected, label),
-            );
-        };
-        let text: egui::WidgetText = if stale {
-            let mut job = egui::text::LayoutJob::default();
-            egui::RichText::new(format!("{} ", crate::ui::icons::SNOWFLAKE))
-                .color(ui.visuals().warn_fg_color)
-                .append_to(
-                    &mut job,
-                    ui.style(),
-                    egui::FontSelection::Default,
-                    egui::Align::Center,
-                );
-            egui::RichText::new(label).append_to(
-                &mut job,
-                ui.style(),
-                egui::FontSelection::Default,
-                egui::Align::Center,
-            );
-            job.into()
-        } else {
-            format!("{} {label}", crate::ui::icons::SNOWFLAKE).into()
-        };
-        let response = ui.add_sized(
-            [NAME_COL_WIDTH, KNOB_SIZE],
-            egui::SelectableLabel::new(selected, text),
-        );
+            }
+            job.append(label, 0.0, egui::TextFormat::simple(font.clone(), color));
+            job.wrap =
+                egui::text::TextWrapping::truncate_at_width((rect.width() - 2.0 * pad).max(0.0));
+            let galley = painter.layout_job(job);
+            let at = egui::Align2::CENTER_CENTER.anchor_size(rect.center(), galley.size());
+            text_left.set(Some(at.min.x));
+            painter.galley(at.min, galley, color);
+        },
+    );
+    if let Some(reason) = missing {
+        return response.on_hover_text(reason);
+    }
+    if let Some((hover, _)) = frozen {
         // Hover only, so the press still reaches the name button.
-        let glyph = egui::Rect::from_min_size(response.rect.min, egui::vec2(KNOB_SIZE, KNOB_SIZE));
+        let left = text_left.get().unwrap_or(response.rect.min.x);
+        let glyph = egui::Rect::from_min_size(
+            egui::pos2(left, response.rect.min.y),
+            egui::vec2(KNOB_SIZE, KNOB_SIZE),
+        );
         ui.interact(
             glyph,
             response.id.with("frozen_glyph"),
             egui::Sense::hover(),
         )
         .on_hover_text(hover);
-        response
-    })
-    .inner
+    }
+    response
 }
 
 /// The outcome of a "select, or select-then-open, or double-click-to-
@@ -3517,10 +3509,11 @@ impl SlimphonicApp {
                                 egui::Sense::hover(),
                             );
 
-                            let response = super::widgets::pill(
+                            // The name pill's shape and size, in the DAW chrome's colours.
+                            let response = super::widgets::pill_sized(
                                 ui,
                                 "+ Add track",
-                                Some(NAME_COL_WIDTH),
+                                egui::vec2(NAME_COL_WIDTH, KNOB_SIZE),
                                 false,
                                 crate::theme::palette().daw_accent,
                                 true,
@@ -10482,5 +10475,50 @@ mod lane_click_tests {
         assert_eq!(clicks(&[60.0, 61.0]), [Single, Double]);
         // Empty space a cell apart.
         assert_eq!(clicks(&[60.0, 70.0]), [Single, Single]);
+    }
+}
+
+#[cfg(test)]
+mod name_pill_tests {
+    use super::*;
+
+    fn fill_of(ctx: &egui::Context, r: &egui::Response) -> Option<egui::Color32> {
+        ctx.data(|d| d.get_temp(r.id.with("toggle_fill")))
+    }
+
+    /// The name pill is a `PillStyle::TRACK` pill: bare while unselected, the track's
+    /// colour while selected; "+ Add track" has its exact size in the DAW colours.
+    #[test]
+    fn the_name_pill_and_the_add_track_pill_share_one_shape() {
+        let ctx = crate::fonts::context();
+        let highlight = egui::Color32::from_rgb(200, 90, 40);
+        let mut rects = Vec::new();
+        let mut fills = Vec::new();
+        let _ = ctx.run(Default::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                for selected in [false, true] {
+                    let r = draw_track_name_button(ui, selected, highlight, "Bass", None, None);
+                    fills.push(fill_of(ctx, &r));
+                    rects.push(r.rect);
+                }
+                let add = super::super::widgets::pill_sized(
+                    ui,
+                    "+ Add track",
+                    egui::vec2(NAME_COL_WIDTH, KNOB_SIZE),
+                    false,
+                    crate::theme::palette().daw_accent,
+                    true,
+                );
+                fills.push(fill_of(ctx, &add));
+                rects.push(add.rect);
+            });
+        });
+        for r in &rects {
+            assert_eq!(r.size(), egui::vec2(NAME_COL_WIDTH, KNOB_SIZE));
+        }
+        assert_eq!(fills[0], Some(egui::Color32::TRANSPARENT));
+        assert_eq!(fills[1], Some(highlight));
+        let daw_base = ctx.style().visuals.widgets.inactive.bg_fill;
+        assert_eq!(fills[2], Some(daw_base));
     }
 }

@@ -251,7 +251,7 @@ descriptions like "the left panel". Each region in full: `src/ui/CLAUDE.md`.
 - **The DAW look:** every button, toggle, dropdown and field is ours, never a stock egui
   one. Buttons and toggles are built on `widgets::pill_core` in one of two styles,
   `PillStyle::DAW` (chrome: `pill_button`, `pill_toggle`) or `PillStyle::PANEL` (plugin
-  panels: `button_pill`, `toggle_pill`); dropdowns are `widgets::dropdown`, fields go through
+  panels: `button_pill`, `toggle_pill`), plus `PillStyle::TRACK` for the track name pill; dropdowns are `widgets::dropdown`, fields go through
   `widgets::flat_field`. Hover is a square exactly the face's rect behind the rounded face
   (only four corner dots show); no outlines. Enforced by `button_audit.rs`
   (`no_bare_button_in_the_daw_chrome`, `no_second_pill_painter`, exception marker

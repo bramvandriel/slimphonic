@@ -67,7 +67,7 @@ Paths are relative to `src/`.
 
 | File | Owns |
 |---|---|
-| `ui/widgets/buttons.rs` | `pill_core` and its two `PillStyle`s (DAW, PANEL) with the corner-square hover; the DAW helpers `pill`, `pill_button(_enabled)`, `pill_toggle`, `daw_toggle_button`; `flat_field`; the drag ghost, undo/redo buttons. Lesson 25. |
+| `ui/widgets/buttons.rs` | `pill_core` and its `PillStyle`s (DAW, PANEL, and TRACK for the Tracks rows' name pill) with the corner-square hover; the DAW helpers `pill`, `pill_sized`, `pill_button(_enabled)`, `pill_toggle`, `daw_toggle_button`; `flat_field`; the drag ghost, undo/redo buttons. Lesson 25. |
 | `ui/widgets/control_widgets.rs` | Widgets bound to one plugin param: choice pills, on/off pills, note selector, drag value. |
 | `ui/widgets/dynamics.rs` | The transfer-curve graph, gain-reduction meter and waveform overlay of Gate, Compressor, Limiter. |
 | `ui/widgets/envelope_edit.rs` | The fade envelope as a polyline, the one under the pointer and the vertical tension drag; shared by the LFO-macher editor and the Tracks lane's clip fades. |
@@ -1537,7 +1537,10 @@ dropdown and field is ours, built on one primitive, and a test fails on a stray 
 hover, the label lights on hover, white label on the accent when on. `PillStyle::PANEL` is
 the plugin panels: `extreme_bg_color` base, rounding 2, `theme::muted_accent` hover,
 `PillLit::Bright` as a third state, grey and inert inside an inactive `widget_state_scope`.
-Do not unify them; do not add a third.
+`PillStyle::TRACK` is only a Tracks row's name pill (`draw_track_name_button`): the DAW
+shape and hover, bare while off so the row's tint shows, lit in the track's colour with the
+clip-text label; "+ Add track" under it is a DAW `pill_sized` of the same size.
+Do not unify them; do not add a fourth.
 
 **The hover rule.** Hover draws a square in the hovered-stroke colour behind the rounded
 face, so only the four corner dots show. No outlines, ever. The square is exactly the face's

@@ -261,6 +261,12 @@ impl PillStyle {
         rounding: PANEL_PILL_ROUNDING,
         face: panel_face,
     };
+    /// A Tracks row's name: the DAW pill's shape and hover, but bare while off (the row's
+    /// tint shows through) and lit in the track's own colour with the clip-text label.
+    pub(crate) const TRACK: PillStyle = PillStyle {
+        rounding: PILL_ROUNDING,
+        face: track_face,
+    };
 }
 
 /// The corner radius of a plugin-panel pill.
@@ -284,6 +290,16 @@ fn daw_face(visuals: &egui::Visuals, i: PillFaceInput) -> (egui::Color32, egui::
         (base, visuals.text_color())
     } else {
         (base, visuals.weak_text_color())
+    }
+}
+
+fn track_face(visuals: &egui::Visuals, i: PillFaceInput) -> (egui::Color32, egui::Color32) {
+    let label = crate::theme::palette().clip_text;
+    match i.lit {
+        PillLit::Off if i.hovered => daw_face(visuals, i),
+        PillLit::Off => (egui::Color32::TRANSPARENT, visuals.text_color()),
+        _ if i.hovered => (super::look::lighten(i.accent, 0.08), label),
+        _ => (i.accent, label),
     }
 }
 
@@ -363,7 +379,9 @@ pub(crate) fn pill_core(
             // Exactly the face's rect, unrounded: only the corners show around it.
             painter.rect_filled(rect, 0.0, visuals.widgets.hovered.bg_stroke.color);
         }
-        super::look::fill_rect(&painter, rect, style.rounding, fill);
+        if fill.a() > 0 {
+            super::look::fill_rect(&painter, rect, style.rounding, fill);
+        }
         paint(&painter, rect, color);
         #[cfg(test)]
         ui.ctx()
@@ -416,7 +434,7 @@ pub(crate) fn pill_width(ui: &egui::Ui, text: &str) -> f32 {
 }
 
 /// A text pill `width` wide (its label's own width when `None`), cut with an ellipsis if
-/// it doesn't fit: [`pill_painted`] with a label.
+/// it doesn't fit: [`pill_sized`] at the interact height.
 pub(crate) fn pill(
     ui: &mut egui::Ui,
     text: &str,
@@ -427,6 +445,19 @@ pub(crate) fn pill(
 ) -> egui::Response {
     let width = width.unwrap_or_else(|| pill_width(ui, text));
     let size = egui::vec2(width, ui.spacing().interact_size.y);
+    pill_sized(ui, text, size, on, accent, enabled)
+}
+
+/// A text pill of exactly `size`, its label centred and cut with an ellipsis if it doesn't
+/// fit: [`pill_painted`] with a label.
+pub(crate) fn pill_sized(
+    ui: &mut egui::Ui,
+    text: &str,
+    size: egui::Vec2,
+    on: bool,
+    accent: egui::Color32,
+    enabled: bool,
+) -> egui::Response {
     let pad = ui.spacing().button_padding.x;
     pill_painted(ui, size, on, accent, enabled, |painter, rect, color| {
         let font = egui::FontId::proportional(crate::UI_FONT_SIZE);
