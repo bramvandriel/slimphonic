@@ -232,6 +232,7 @@ impl SlimphonicApp {
     /// progress too (see `AudioEngine::stop_at`). Holds no Stop rule of
     /// its own: `stop_all` decides where.
     pub(crate) fn stop_transport_at(&mut self, beat: f32) {
+        let was_playing = self.playing;
         if let Some(audio) = &self.audio {
             audio.stop_at(beat);
         }
@@ -243,6 +244,9 @@ impl SlimphonicApp {
             track.vu_peak_hold_r.reset();
         }
         self.master_meters.reset_vu();
+        if was_playing {
+            self.retry_refused_workers_after_stop();
+        }
     }
 
     /// Stops a playing song for a clip preview: a Stop, so the playhead

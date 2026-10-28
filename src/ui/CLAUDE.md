@@ -134,7 +134,10 @@ conversation, not ad hoc descriptions like "the left panel":
 
 - **Top menu** (`TopBottomPanel::top`, id `"top_bar"`, `ui/top_bar.rs`)
   — full width. Global transport (Play/Pause, Stop, Record), tempo, time
-  signature, project name, the **Audio** settings popup (Sample
+  signature, project name, the **Audio** settings popup (the CPU popup's
+  Threads rows end in an "Increase DAW priority" pill while fewer workers are
+  real-time than the mixer could use, after a Stop retried; it runs `pkexec`
+  once, `app_rt_raise.rs`) (Sample
   Rate / Buffer — moved off the bar itself and into one button's popup
   so they don't crowd it; the master clip's own oversampling factor,
   a third control that used to live here too, is no longer user-

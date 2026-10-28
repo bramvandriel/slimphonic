@@ -300,7 +300,10 @@ U−1 to U4; `docs/design-notes.md` has the record).
   `parallel::graph_cap`): 0 when Off, else the least of the pool size, the
   performance cores less 2, less the live input captures and our PipeWire data
   loop, and the workers that are real-time now. At least one core stays free of
-  real-time work.
+  real-time work. The same sum without the last term (`parallel::graph_need`)
+  is how many workers may ask for real-time (`set_wanted_realtime`, pushed by
+  `push_graph_settings`); RealtimeKit's per-user thread limit (25) is not spent
+  on workers the mixer cannot use.
 - **Per chunk, on the callback** (`GraphScratch::plan`, after `plan_routing`):
   a light song (k 0 and the last block's summed track costs under the target)
   skips building the Dag at all. Otherwise the Dag is built from `order` (Kahn's
@@ -342,7 +345,11 @@ U−1 to U4; `docs/design-notes.md` has the record).
   not the first k, so any slot can run a task and every slot's scratch is sized
   (a test whose workers are all real-time hides this). A `SIGXCPU` demotion or a failed join leaves a
   worker out until the next context. A plugin's `request_exec` arriving during a
-  graph run executes inline on the calling thread.
+  graph run executes inline on the calling thread. A worker beyond the wanted
+  count never asks. A Stop publishes a new context generation once if some
+  wanted worker was refused (`retry_refused_realtime`); if that is not enough,
+  the CPU popup's "Increase DAW priority" button runs `pkexec` once
+  (`app_rt_raise.rs`) to raise rtkit's thread limits, then the workers rejoin.
 - **Keep on one core**: a track holding a plugin on `app_tracks::KEEP_ON_ONE_CORE`
   (empty so far) or one the user checked on its Generic tab
   (`PluginPrefs::keeps_on_one_core`) has `TrackHandle::process_on_caller` set;

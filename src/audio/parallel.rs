@@ -460,8 +460,27 @@ pub(super) fn workers_wanted(
     cap.min(by_budget).min(by_chain)
 }
 
-/// The most workers the mixer may use (plan decision 8), recomputed by the
-/// GUI once a frame. `setting_on` is the user's Threads setting.
+/// The most workers the mixer could use (plan decision 8) if all were
+/// real-time: the number of pool workers worth asking RealtimeKit for.
+pub(crate) fn graph_need(
+    setting_on: bool,
+    pool_size: usize,
+    performance_cores: usize,
+    live_captures: usize,
+    pipewire_loops: usize,
+) -> usize {
+    if !setting_on {
+        return 0;
+    }
+    // At least one core stays free of real-time work for the GUI, plugin
+    // windows, the fd waker and MIDI.
+    let free = performance_cores.saturating_sub(2 + live_captures + pipewire_loops);
+    pool_size.min(free)
+}
+
+/// The most workers the mixer may use, recomputed by the GUI once a frame:
+/// its need, held to the workers that are real-time. `setting_on` is the
+/// user's Threads setting.
 pub(crate) fn graph_cap(
     setting_on: bool,
     pool_size: usize,
@@ -470,13 +489,14 @@ pub(crate) fn graph_cap(
     pipewire_loops: usize,
     real_time_workers: usize,
 ) -> usize {
-    if !setting_on {
-        return 0;
-    }
-    // At least one core stays free of real-time work for the GUI, plugin
-    // windows, the fd waker and MIDI.
-    let free = performance_cores.saturating_sub(2 + live_captures + pipewire_loops);
-    pool_size.min(free).min(real_time_workers)
+    graph_need(
+        setting_on,
+        pool_size,
+        performance_cores,
+        live_captures,
+        pipewire_loops,
+    )
+    .min(real_time_workers)
 }
 
 /// Test switches for the graph: a private pool and a forced worker count.

@@ -99,6 +99,8 @@ struct Shared {
     /// it is the lock-free "is mine stale" check.
     context: Mutex<WorkerContext>,
     context_generation: AtomicU64,
+    /// Slots up to this number may ask for real-time; the rest never do.
+    wanted_realtime: AtomicUsize,
     /// Per worker (slot - 1): the generation it joined and its state,
     /// packed by `pack_slot`. One word, so `run_dag` never reads a state
     /// from one join and a generation from another.
@@ -246,6 +248,8 @@ impl ThreadPool {
             shutdown: AtomicBool::new(false),
             dag: DagState::new(),
             context_generation: AtomicU64::new(context.generation),
+            // A real pool asks for nothing until the mixer says how many it can use.
+            wanted_realtime: AtomicUsize::new(if cfg!(test) { usize::MAX } else { 0 }),
             context: Mutex::new(context),
             slots: std::array::from_fn(|_| AtomicU64::new(pack_slot(0, SLOT_REJOINING))),
             epoch: Instant::now(),
@@ -301,6 +305,43 @@ impl ThreadPool {
         for w in &self.workers {
             w.thread().unpark();
         }
+    }
+
+    /// How many workers (the first `n` slots) may ask for real-time: the
+    /// mixer's need, so the real-time allowance goes to threads it can use.
+    /// A change makes every worker rejoin.
+    pub(crate) fn set_wanted_realtime(&self, n: usize) {
+        if self.shared.wanted_realtime.swap(n, Ordering::AcqRel) != n {
+            self.rejoin_workers();
+        }
+    }
+
+    /// The workers that should be real-time: the wanted count, within the pool.
+    pub(crate) fn wanted_realtime(&self) -> usize {
+        self.shared
+            .wanted_realtime
+            .load(Ordering::Acquire)
+            .min(self.workers.len())
+    }
+
+    /// Publishes the current context again under a new generation, so every
+    /// worker rejoins and a refused one asks again.
+    pub(crate) fn rejoin_workers(&self) {
+        let mut context = self.shared.context.lock_ignore_poison().clone();
+        // Streams draw from the same counter, so this stays below theirs to come.
+        context.generation =
+            crate::audio_backend::worker_context::next_generation().max(context.generation + 1);
+        self.set_worker_context(context);
+    }
+
+    /// After a Stop: asks again for the workers RealtimeKit refused. Never
+    /// while playing (a join is a D-Bus round trip); true if it did.
+    pub(crate) fn retry_refused_realtime(&self, playing: bool) -> bool {
+        if playing || self.real_time_workers() >= self.wanted_realtime() {
+            return false;
+        }
+        self.rejoin_workers();
+        true
     }
 
     /// Workers that are real-time in the current context: the ones
@@ -750,10 +791,13 @@ fn refresh_membership(shared: &Shared, slot: usize, joined: &mut Option<WorkerCo
             old.leave();
         }
         let context = shared.context.lock_ignore_poison().clone();
-        // A failed join counts as not real-time.
-        let state = match context.join().is_realtime() {
-            true => SLOT_READY,
-            false => SLOT_NOT_REALTIME,
+        // A failed join counts as not real-time; a slot the mixer cannot use never asks.
+        let state = if slot > shared.wanted_realtime.load(Ordering::Acquire) {
+            SLOT_NOT_REALTIME
+        } else if context.join().is_realtime() {
+            SLOT_READY
+        } else {
+            SLOT_NOT_REALTIME
         };
         word.store(pack_slot(context.generation, state), Ordering::Release);
         *joined = Some(context);
@@ -1228,6 +1272,40 @@ mod tests {
             assert!(Instant::now() < deadline, "timed out waiting for {what}");
             std::thread::sleep(Duration::from_millis(1));
         }
+    }
+
+    #[test]
+    fn only_the_wanted_workers_ask_for_real_time() {
+        let _guard = TEST_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let pool = ThreadPool::with_workers(4);
+        assert_eq!(pool.real_time_workers(), 4);
+        pool.set_wanted_realtime(2);
+        wait_for("two workers to stay real-time", || {
+            pool.real_time_workers() == 2
+        });
+        assert_eq!(pool.wanted_realtime(), 2);
+        let generation = pool.worker_context_generation();
+        pool.set_wanted_realtime(2);
+        assert_eq!(pool.worker_context_generation(), generation, "unchanged");
+        pool.set_wanted_realtime(100);
+        wait_for("every worker to ask", || pool.real_time_workers() == 4);
+        assert_eq!(pool.wanted_realtime(), 4, "within the pool");
+    }
+
+    #[test]
+    fn a_stop_retries_refused_workers_once_and_never_while_playing() {
+        let _guard = TEST_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let refused = ThreadPool::with_context_and_workers(WorkerContext::failing_test(1), 3);
+        assert_eq!(refused.real_time_workers(), 0);
+        let generation = refused.worker_context_generation();
+        assert!(!refused.retry_refused_realtime(true), "playing");
+        assert_eq!(refused.worker_context_generation(), generation);
+        assert!(refused.retry_refused_realtime(false), "stopped");
+        assert!(refused.worker_context_generation() > generation);
+        let granted = ThreadPool::with_workers(3);
+        let generation = granted.worker_context_generation();
+        assert!(!granted.retry_refused_realtime(false), "nothing refused");
+        assert_eq!(granted.worker_context_generation(), generation);
     }
 
     #[test]

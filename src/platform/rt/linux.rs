@@ -100,13 +100,30 @@ impl RtkitLimits {
     };
 }
 
-/// Reads rtkit's limits once per process. Every thread that asks for
-/// priority (the audio thread's helper plus each pool worker, possibly
-/// at the same time) shares the one result; concurrent first callers
-/// just wait on the `OnceLock` for the single set of D-Bus reads.
+/// Reads rtkit's limits once per process, until `reset_rtkit_limits`.
+/// Every thread that asks for priority (the audio thread's helper plus
+/// each pool worker, possibly at the same time) shares the one result;
+/// the mutex makes concurrent first callers wait for the single set of
+/// D-Bus reads.
 fn rtkit_limits(conn: &zbus::blocking::Connection) -> RtkitLimits {
-    static LIMITS: std::sync::OnceLock<RtkitLimits> = std::sync::OnceLock::new();
-    *LIMITS.get_or_init(|| read_rtkit_limits(conn))
+    *RTKIT_LIMITS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get_or_insert_with(|| read_rtkit_limits(conn))
+}
+
+/// Tests: how often the cache was dropped.
+#[cfg(test)]
+pub(crate) static RTKIT_RESETS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+static RTKIT_LIMITS: std::sync::Mutex<Option<RtkitLimits>> = std::sync::Mutex::new(None);
+
+/// Forgets the cached limits, so the next request reads rtkit's again
+/// (after its daemon was restarted with other limits).
+pub(crate) fn reset_rtkit_limits() {
+    #[cfg(test)]
+    RTKIT_RESETS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    *RTKIT_LIMITS.lock().unwrap_or_else(|e| e.into_inner()) = None;
 }
 
 fn read_rtkit_limits(conn: &zbus::blocking::Connection) -> RtkitLimits {

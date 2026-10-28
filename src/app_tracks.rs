@@ -204,6 +204,7 @@ impl SlimphonicApp {
     pub(crate) fn push_graph_settings(&self, audio: &audio::AudioEngine) {
         let cap = self.graph_cap_now();
         audio.set_graph_cap(cap);
+        self.push_wanted_realtime();
         self.push_keep_on_one_core();
         // Once a second while the graph may run: a file read, so not every frame.
         if cap > 0 && self.ui_time - self.cpu_pressure_read_at.get() >= 1.0 {
@@ -231,17 +232,43 @@ impl SlimphonicApp {
         if self.threads != crate::settings::Threads::Auto {
             return 0;
         }
-        let cores = crate::platform::cpu::performance_cores();
         let pool = crate::clap_host::global_thread_pool();
-        let rt = crate::rt_priority::rt_status();
+        let (cores, captures, loops) = self.graph_inputs();
         audio::graph_cap(
             true,
             crate::thread_pool::pool_size_for(cores),
             cores,
-            rt.input_captures_total as usize,
-            usize::from(rt.backend_thread.is_some()),
+            captures,
+            loops,
             pool.real_time_workers(),
         )
+    }
+
+    /// The cores, the live capture threads and PipeWire's data loops the cap is made of.
+    fn graph_inputs(&self) -> (usize, usize, usize) {
+        let rt = crate::rt_priority::rt_status();
+        (
+            crate::platform::cpu::performance_cores(),
+            rt.input_captures_total as usize,
+            usize::from(rt.backend_thread.is_some()),
+        )
+    }
+
+    /// Tells the pool how many workers may ask for real-time: only the ones
+    /// the mixer can use, so RealtimeKit's per-user allowance is not spent
+    /// on the rest. A pool nobody built yet has nobody to tell.
+    fn push_wanted_realtime(&self) {
+        if let Some(pool) = crate::clap_host::global_thread_pool_if_built() {
+            let (cores, captures, loops) = self.graph_inputs();
+            let need = audio::graph_need(
+                self.threads == crate::settings::Threads::Auto,
+                crate::thread_pool::pool_size_for(cores),
+                cores,
+                captures,
+                loops,
+            );
+            pool.set_wanted_realtime(need);
+        }
     }
 
     /// Before a swap that brings `incoming` into `track`: a kept plugin
@@ -4444,8 +4471,16 @@ mod threads_setting_tests {
                 crate::clap_host::global_thread_pool_if_built().is_some(),
                 "Auto builds the pool"
             );
-            assert_eq!(audio.graph_cap(), app.graph_cap_now());
             let pool = crate::clap_host::global_thread_pool_if_built().unwrap();
+            // The wanted count just changed, so the workers are rejoining.
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            while pool.real_time_workers() < pool.wanted_realtime()
+                && std::time::Instant::now() < deadline
+            {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            app.push_graph_settings(audio);
+            assert_eq!(audio.graph_cap(), app.graph_cap_now());
             let cores = crate::platform::cpu::performance_cores();
             assert!(audio.graph_cap() <= pool.real_time_workers().min(cores.saturating_sub(2)));
         });

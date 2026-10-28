@@ -103,6 +103,7 @@ comment and its public items. "Area" is the document to read before changing it.
 | `project.rs` | The on-disk project format: `project.json`, `samples/`, `midi/`; per-note expressions as `NoteExpressionData`. | `docs/session-model.md` |
 | `published.rs` | `Published<T>`: GUI-built values handed to the audio thread through a mailbox, with no shared lock. | `src/audio/CLAUDE.md` |
 | `routing_graph.rs` | The routing graph's one cycle check and the reroute a deleted Bus leaves behind. | `docs/session-model.md` |
+| `app_rt_raise.rs` | The "Increase DAW priority" button's logic: the Stop retry glue, the fixed `pkexec` script that raises RealtimeKit's per-user thread limits, the background job polled each frame. | `src/audio/CLAUDE.md` |
 | `rt_priority.rs` | Real-time status bookkeeping (`RtRole`, `RtStatus`), the audio-thread and PipeWire raises that record into it, and the per-thread denormal (FTZ/DAZ) mode; the OS calls are in `platform/rt`. | `src/audio/CLAUDE.md` |
 | `sample_preview.rs` | Off-thread decoding for the Samples tab's preview, so arrow keys never wait on decode. | `docs/session-model.md` |
 | `selection.rs` | The generic `IdSelection<Id>`: ids in click order, an anchor, and the four click rules shared with `track_selection::ClickMods`; used by the clip selection. | `docs/session-model.md` |

@@ -23,7 +23,7 @@ mod dropouts;
 mod frozen;
 mod metronome;
 mod parallel;
-pub(crate) use parallel::graph_cap;
+pub(crate) use parallel::{graph_cap, graph_need};
 mod preview;
 mod render;
 mod schedule;

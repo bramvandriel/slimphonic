@@ -1093,6 +1093,11 @@ impl SlimphonicApp {
             let (cores_text, workers_text) = self.threads_readout();
             ui.label(cores_text).on_hover_text(THREADS_HOVER);
             ui.label(workers_text);
+            if self.raise_button_wanted()
+                && crate::ui::widgets::pill_button(ui, "Increase DAW priority").clicked()
+            {
+                self.start_priority_raise();
+            }
         }
     }
 

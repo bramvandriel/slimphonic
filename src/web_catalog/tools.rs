@@ -64,6 +64,8 @@ pub(crate) enum Tool {
     Unzip,
     Ar,
     SevenZ,
+    /// PolicyKit's one-shot root runner, for the DAW priority raise. Not in `ALL`.
+    Pkexec,
     /// This executable, re-run as the plugin probe child. Not in `ALL`: it is always present.
     SelfExe,
 }
@@ -78,6 +80,7 @@ impl Tool {
             Tool::Unzip => "unzip",
             Tool::Ar => "ar",
             Tool::SevenZ => "7z",
+            Tool::Pkexec => "pkexec",
             Tool::SelfExe => "slimphonic",
         }
     }
@@ -177,6 +180,26 @@ impl Invocation {
     {
         let mut inv = Invocation::new(Tool::SelfExe, args);
         inv.program = Some(program);
+        inv
+    }
+
+    /// `pkexec /bin/sh -c <script>`: the script is a fixed string from the caller, never a
+    /// file. The password dialog belongs to the user's session, so the variables that find it
+    /// pass through; the wait is long because a person answers.
+    pub(crate) fn pkexec_sh(script: &str) -> Self {
+        let mut inv = Invocation::new(Tool::Pkexec, ["/bin/sh", "-c", script])
+            .with_timeout(Duration::from_secs(300));
+        for name in [
+            "DISPLAY",
+            "WAYLAND_DISPLAY",
+            "XAUTHORITY",
+            "XDG_RUNTIME_DIR",
+            "DBUS_SESSION_BUS_ADDRESS",
+        ] {
+            if let Some(value) = std::env::var_os(name) {
+                inv = inv.env(name, value);
+            }
+        }
         inv
     }
 
@@ -312,6 +335,12 @@ pub(crate) fn run(invocation: Invocation) -> Result<Output, ToolError> {
             stderr_tail: tail_chars(&out.stderr, STDERR_TAIL_CHARS),
         })
     }
+}
+
+/// Runs `script` as root through `pkexec` and returns its exit code (126 and 127 mean the
+/// password dialog was dismissed or refused; `None` is a signal).
+pub(crate) fn run_pkexec_script(script: &str) -> Result<Option<i32>, ToolError> {
+    run_raw(Invocation::pkexec_sh(script)).map(|out| out.status.code())
 }
 
 fn tail_chars(text: &str, n: usize) -> String {

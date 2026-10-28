@@ -9,6 +9,8 @@ pub(crate) static RT_TIME_EXCEEDED: AtomicU32 = AtomicU32::new(0);
 
 pub(crate) fn init_process_limits() {}
 
+pub(crate) fn reset_rtkit_limits() {}
+
 pub(crate) fn request_and_verify_unguarded(
     _tid: i32,
     _label: &str,

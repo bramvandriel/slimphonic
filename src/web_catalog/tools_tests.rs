@@ -1022,3 +1022,11 @@ fn a_directory_is_named_alone_to_each_extractor() {
     );
     assert!(unzip_extract(a, &[], &members(&["x/B[1].clap"]), d).is_err());
 }
+
+#[test]
+fn pkexec_runs_the_script_through_sh_as_one_argument() {
+    let inv = Invocation::pkexec_sh("echo a; echo b");
+    assert_eq!(argv(&inv), ["/bin/sh", "-c", "echo a; echo b"]);
+    assert_eq!(inv.tool.program(), "pkexec");
+    assert!(!Tool::ALL.contains(&Tool::Pkexec), "not a catalogue tool");
+}

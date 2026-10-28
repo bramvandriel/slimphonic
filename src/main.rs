@@ -58,6 +58,7 @@ mod ladspa;
 mod live_events;
 mod load_safety;
 // The loop range model; the engine, app and ruler wire it up in T3-T6.
+mod app_rt_raise;
 #[cfg(test)]
 mod keyboard_chord_tests;
 mod lock;
@@ -1559,6 +1560,10 @@ struct SlimphonicApp {
     /// The most workers a block used lately and when it was seen, so the
     /// Audio popup's "using k of N cores" holds a spike for a moment.
     graph_workers_shown: (usize, std::time::Instant),
+    /// A Stop already asked the refused workers for real-time again.
+    rt_retry_tried: bool,
+    /// The running "Increase DAW priority" pkexec call.
+    rt_raise: Option<crate::app_rt_raise::RaiseJob>,
     /// Audio Settings popup open state (`dialog_popup_with`), tracked
     /// here rather than through egui's single global popup slot, which
     /// the nested combo boxes evict.
@@ -1798,6 +1803,8 @@ impl SlimphonicApp {
             threads: settings::load_threads(),
             cpu_pressure_read_at: std::cell::Cell::new(f64::NEG_INFINITY),
             graph_workers_shown: (0, std::time::Instant::now()),
+            rt_retry_tried: false,
+            rt_raise: None,
             audio_settings_popup_open: false,
             controls_popup_open: false,
             show_shortcuts_help: false,
@@ -2084,6 +2091,7 @@ impl eframe::App for SlimphonicApp {
         self.poll_input_sources();
         self.poll_pending_input_connects();
         self.poll_web_catalog();
+        self.poll_priority_raise();
         self.update_recording();
         self.update_midi_recording();
         self.update_links();
