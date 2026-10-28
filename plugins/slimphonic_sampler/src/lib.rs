@@ -313,6 +313,10 @@ fn build_derived(
         let stretched = stretch_offline(&input, ratio, &onsets, newer_request_waiting)?;
         asset = SampleAsset::new(asset.channels, asset.sample_rate, stretched.samples);
         map = Some(stretched.map);
+    } else if !asset.edits_are_identity() {
+        // The installed asset reads raw: the audio thread's interpolators then take the
+        // contiguous fast path instead of applying the edits per sample.
+        asset = SampleAsset::new(asset.channels, asset.sample_rate, bake_edits(&asset));
     }
     let band = request.cutoff_hz.map(|cutoff_hz| {
         let right = if asset.channels >= 2 { 1 } else { 0 };
@@ -474,7 +478,7 @@ static PARAM_SPECS: [ParamSpec; PARAM_COUNT as usize] = [
     ParamSpec::new("Coarse Tune", -48.0, 48.0, 0.0).stepped(),
     ParamSpec::new("Fine Tune", -100.0, 100.0, 0.0),
     // 0=None (nearest-neighbor), 1=Cubic, 2=Sinc.
-    ParamSpec::new("Interpolation", 0.0, 2.0, 1.0).stepped(),
+    ParamSpec::new("Interpolation", 0.0, 2.0, 2.0).stepped(),
     ParamSpec::new("Polyphony", 1.0, MAX_POLYPHONY, DEFAULT_POLYPHONY).stepped(),
     // Attack/Hold/Decay/Release in milliseconds (what the shared knob
     // cluster assumes), converted at the DSP boundary. The maxima (32s,
@@ -2354,6 +2358,8 @@ mod handoff_tests {
     fn rising_notes_toggles_choke_and_polyphony_neither_allocate_nor_free() {
         let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
         let plugin = Plugin::new();
+        // The band-limited copies belong to the Cubic path.
+        plugin.set_param(PARAM_INTERP_QUALITY, 1.0);
         assert!(plugin.load(&noise_pcm(48_000 * 4)));
         let (mut l, mut r) = (vec![0.0f32; 256], vec![0.0f32; 256]);
         plugin.process_into(&mut l, &mut r, &[60]); // installs the sample
@@ -2404,6 +2410,8 @@ mod handoff_tests {
     fn the_worker_builds_the_same_band_limited_copy_the_synchronous_path_did() {
         let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
         let plugin = Plugin::new();
+        // The band-limited copies belong to the Cubic path.
+        plugin.set_param(PARAM_INTERP_QUALITY, 1.0);
         assert!(plugin.load(&noise_pcm(24_000)));
         let (mut l, mut r) = (vec![0.0f32; 256], vec![0.0f32; 256]);
         plugin.process_into(&mut l, &mut r, &[]);
@@ -3059,6 +3067,40 @@ mod stretch_tests {
             head < a.render_asset().frame_count() as f64,
             "playhead {head}"
         );
+    }
+
+    #[test]
+    fn the_derived_asset_reads_raw() {
+        let data: Vec<f32> = (0..2000)
+            .map(|i| ((i * 37 % 101) as f32 - 50.0) / 60.0)
+            .collect();
+        let source = SampleAsset::new(2, 48_000, data);
+        let toggles = EditToggles {
+            reverse: true,
+            swap_stereo: false,
+            remove_dc_offset: false,
+            normalize: Some(NormalizeMode::Peak { target_dbfs: -1.0 }),
+        };
+        let request = DeriveRequest {
+            generation: 0,
+            toggles,
+            cutoff_hz: None,
+            ratio_q: RATIO_ONE,
+            keep_onsets: false,
+        };
+        let derived = build_derived(request, &source, &|| false).unwrap();
+        assert!(derived.asset.edits_are_identity());
+        let mut edited = source.clone();
+        toggles.apply(&mut edited);
+        assert!(!edited.edits_are_identity());
+        for frame in 0..1000 {
+            for channel in 0..2 {
+                assert_eq!(
+                    derived.asset.read_edited(channel, frame),
+                    edited.read_edited(channel, frame)
+                );
+            }
+        }
     }
 
     #[test]

@@ -81,6 +81,32 @@ impl SampleAsset {
         &self.data
     }
 
+    /// True when `read_edited` returns the raw data unchanged: nothing to apply at read time.
+    pub fn edits_are_identity(&self) -> bool {
+        let e = &self.edits;
+        let dc = e.remove_dc_offset && e.dc_offset.is_some();
+        !e.reverse && !(e.swap_stereo && self.channels == 2) && !dc && e.normalize_gain.is_none()
+    }
+
+    /// Frames `first..first + len` of `channel` as a strided view of the raw data, when the
+    /// edits are identity and the window lies inside the asset; the same frames
+    /// `read_edited` returns. A mono asset's other channel is its only one.
+    pub fn raw_window(&self, channel: usize, first: i64, len: usize) -> Option<(&[f32], usize)> {
+        let frames = self.frame_count() as i64;
+        let end = first.checked_add(len as i64)?;
+        if first < 0 || end > frames || len == 0 || !self.edits_are_identity() {
+            return None;
+        }
+        let stride = self.channels as usize;
+        let channel = if stride == 1 { 0 } else { channel };
+        if channel >= stride {
+            return None;
+        }
+        let from = first as usize * stride + channel;
+        let to = from + (len - 1) * stride + 1;
+        Some((&self.data[from..to], stride))
+    }
+
     /// Resets every edit to its default ("reset to original").
     pub fn reset_edits(&mut self) {
         self.edits = SampleEdits::default();
@@ -470,6 +496,22 @@ impl LoopedSampleSource<'_> {
     }
 }
 
+impl LoopedSampleSource<'_> {
+    /// The first frame this window must stay below to be read as a plain run of the asset:
+    /// before the loop end less any crossfade, and inside the play region.
+    fn straight_limit(&self) -> i64 {
+        let ls = &self.loop_settings;
+        let play_end = ls.play_end.min(i64::MAX as usize) as i64;
+        match ls.mode {
+            LoopMode::Off => play_end,
+            LoopMode::Forward | LoopMode::UntilRelease => {
+                play_end.min(ls.end as i64 - ls.crossfade_len as i64)
+            }
+            LoopMode::PingPong => play_end.min(ls.end as i64),
+        }
+    }
+}
+
 impl PlaybackSource for LoopedSampleSource<'_> {
     fn len(&self) -> usize {
         match self.loop_settings.mode {
@@ -478,6 +520,26 @@ impl PlaybackSource for LoopedSampleSource<'_> {
             LoopMode::Forward | LoopMode::PingPong | LoopMode::UntilRelease => i64::MAX as usize,
             LoopMode::Off => self.loop_settings.play_end.min(self.asset.frame_count()),
         }
+    }
+
+    fn contiguous(
+        &self,
+        first: i64,
+        len: usize,
+        release_anchor: Option<i64>,
+    ) -> Option<(&[f32], usize)> {
+        let (first, limit) = match (self.loop_settings.mode, release_anchor) {
+            // Released: reads continue linearly from the wrapped release position.
+            (LoopMode::UntilRelease, Some(anchor)) => {
+                let play_end = self.loop_settings.play_end.min(i64::MAX as usize) as i64;
+                (first - (anchor - self.wrap_forward(anchor)), play_end)
+            }
+            _ => (first, self.straight_limit()),
+        };
+        if first.checked_add(len as i64)? > limit {
+            return None;
+        }
+        self.asset.raw_window(self.channel, first, len)
     }
 
     fn read(&self, i: i64, release_anchor: Option<i64>) -> f32 {
@@ -680,6 +742,135 @@ mod tests {
 
     fn mono_asset(samples: &[f32], sample_rate: u32) -> SampleAsset {
         SampleAsset::new(1, sample_rate, samples.to_vec())
+    }
+
+    /// A looped source that hides its contiguous view, to force the per-read path.
+    struct ReadOnly<'a>(LoopedSampleSource<'a>);
+
+    impl PlaybackSource for ReadOnly<'_> {
+        fn len(&self) -> usize {
+            self.0.len()
+        }
+
+        fn read(&self, i: i64, release_anchor: Option<i64>) -> f32 {
+            self.0.read(i, release_anchor)
+        }
+    }
+
+    fn noise_asset(channels: u16, frames: usize, seed: u32) -> SampleAsset {
+        let mut seed = seed;
+        let data = (0..frames * channels as usize)
+            .map(|_| {
+                seed ^= seed << 13;
+                seed ^= seed >> 17;
+                seed ^= seed << 5;
+                seed as f32 / u32::MAX as f32 * 2.0 - 1.0
+            })
+            .collect();
+        SampleAsset::new(channels, 48_000, data)
+    }
+
+    fn looped(asset: &SampleAsset, channel: usize, mode: LoopMode) -> LoopedSampleSource<'_> {
+        LoopedSampleSource {
+            asset,
+            channel,
+            loop_settings: LoopSettings {
+                mode,
+                start: 300,
+                end: 1500,
+                crossfade_len: 100,
+                play_end: 1800,
+            },
+        }
+    }
+
+    #[test]
+    fn the_slice_path_matches_the_read_path() {
+        let bank = resampling::SincBank::new(8);
+        let mut seed = 7u32;
+        let mut rand = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            seed as f32 / u32::MAX as f32
+        };
+        for channels in [1u16, 2] {
+            let asset = noise_asset(channels, 2000, 5 + channels as u32);
+            for mode in [
+                LoopMode::Off,
+                LoopMode::Forward,
+                LoopMode::PingPong,
+                LoopMode::UntilRelease,
+            ] {
+                let (l, r) = (looped(&asset, 0, mode), looped(&asset, 1, mode));
+                let (slow_l, slow_r) = (
+                    ReadOnly(looped(&asset, 0, mode)),
+                    ReadOnly(looped(&asset, 1, mode)),
+                );
+                for _ in 0..3000 {
+                    // Reaches past both ends, the loop seam and the play end.
+                    let pos = -20.0 + rand() as f64 * 2100.0;
+                    let anchor = (rand() < 0.4).then(|| (rand() * 1900.0) as i64);
+                    let table = bank.pick(0.4 + rand() * 0.6);
+                    let fast = table.interpolate_stereo(&l, &r, pos, anchor);
+                    let slow = table.interpolate_stereo(&slow_l, &slow_r, pos, anchor);
+                    assert!((fast.0 - slow.0).abs() <= 1e-6, "{mode:?} left at {pos}");
+                    assert!((fast.1 - slow.1).abs() <= 1e-6, "{mode:?} right at {pos}");
+                    let fast = table.interpolate(&l, pos, anchor);
+                    let slow = table.interpolate(&slow_l, pos, anchor);
+                    assert!((fast - slow).abs() <= 1e-6, "{mode:?} mono at {pos}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_window_across_the_loop_seam_takes_the_read_path() {
+        let asset = noise_asset(2, 2000, 3);
+        let forward = looped(&asset, 0, LoopMode::Forward);
+        // Loop end 1500, crossfade 100: frames from 1400 on are blended or wrapped.
+        assert!(forward.contiguous(1384, 16, None).is_some());
+        assert!(forward.contiguous(1385, 16, None).is_none());
+        assert!(forward.contiguous(1490, 16, None).is_none());
+        assert!(forward.contiguous(-1, 16, None).is_none());
+        // Off ignores the loop but stops at the play end.
+        let off = looped(&asset, 0, LoopMode::Off);
+        assert!(off.contiguous(1784, 16, None).is_some());
+        assert!(off.contiguous(1785, 16, None).is_none());
+        // Edits that need read-time work forbid the view.
+        let mut reversed = asset.clone();
+        reversed.edits.reverse = true;
+        assert!(looped(&reversed, 0, LoopMode::Off)
+            .contiguous(10, 16, None)
+            .is_none());
+    }
+
+    #[test]
+    fn a_baked_asset_reads_the_same_samples_as_the_edited_one() {
+        let mut edited = noise_asset(2, 500, 9);
+        edited.edits.reverse = true;
+        edited.edits.swap_stereo = true;
+        edited.edits.remove_dc_offset = true;
+        edited.edits.normalize = Some(NormalizeMode::Peak { target_dbfs: -3.0 });
+        edited.recompute_caches();
+        assert!(!edited.edits_are_identity());
+        let mut data = Vec::new();
+        for frame in 0..500 {
+            for channel in 0..2 {
+                data.push(edited.read_edited(channel, frame));
+            }
+        }
+        let baked = SampleAsset::new(2, 48_000, data);
+        assert!(baked.edits_are_identity());
+        for channel in 0..2 {
+            let (window, stride) = baked.raw_window(channel, 100, 16).unwrap();
+            for k in 0..16 {
+                assert_eq!(
+                    window[k * stride],
+                    edited.read_edited(channel, 100 + k as i64)
+                );
+            }
+        }
     }
 
     // --- Region-level destructive edits ------------------------------

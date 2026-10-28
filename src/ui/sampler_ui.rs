@@ -1582,7 +1582,7 @@ fn probe_controls() -> Vec<effects::EffectControl> {
         ("Keyboard Tracking", 0.0, 1.0, 1.0),
         ("Coarse Tune", -48.0, 48.0, 0.0),
         ("Fine Tune", -100.0, 100.0, 0.0),
-        ("Interpolation", 0.0, 2.0, 1.0),
+        ("Interpolation", 0.0, 2.0, 2.0),
         ("Attack", 0.0, 32_000.0, 5.0),
         ("Attack Tension", -1.0, 1.0, 0.0),
         ("Hold", 0.0, 4_000.0, 0.0),

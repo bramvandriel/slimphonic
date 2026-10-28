@@ -34,6 +34,18 @@ pub trait PlaybackSource {
     /// can stop wrapping from exactly that position without per-voice
     /// state of its own.
     fn read(&self, i: i64, release_anchor: Option<i64>) -> f32;
+    /// The frames `first..first + len` as a strided view (`slice[k * stride]` is frame
+    /// `first + k`) when every one of them reads straight from memory: in range, no loop
+    /// wrap or crossfade, no read-time edit. `None` sends the caller to [`Self::read`].
+    /// A `Some` must equal what `read` returns for those frames, bit for bit.
+    fn contiguous(
+        &self,
+        _first: i64,
+        _len: usize,
+        _release_anchor: Option<i64>,
+    ) -> Option<(&[f32], usize)> {
+        None
+    }
 }
 
 impl PlaybackSource for [f32] {
@@ -47,6 +59,17 @@ impl PlaybackSource for [f32] {
         } else {
             self[i as usize]
         }
+    }
+
+    fn contiguous(
+        &self,
+        first: i64,
+        len: usize,
+        _release_anchor: Option<i64>,
+    ) -> Option<(&[f32], usize)> {
+        let end = first.checked_add(len as i64)?;
+        (first >= 0 && end as u64 <= <[f32]>::len(self) as u64)
+            .then(|| (&self[first as usize..end as usize], 1))
     }
 }
 
@@ -310,6 +333,12 @@ impl SincTable {
     ) -> f32 {
         let (first, a, b, t) = self.locate(pos);
         let mut acc = 0.0f32;
+        if let Some((samples, stride)) = source.contiguous(first, a.len(), release_anchor) {
+            for (k, (&wa, &wb)) in a.iter().zip(b).enumerate() {
+                acc += samples[k * stride] * (wa + (wb - wa) * t);
+            }
+            return acc;
+        }
         for (k, (&wa, &wb)) in a.iter().zip(b).enumerate() {
             acc += source.read(first + k as i64, release_anchor) * (wa + (wb - wa) * t);
         }
@@ -327,6 +356,17 @@ impl SincTable {
     ) -> (f32, f32) {
         let (first, a, b, t) = self.locate(pos);
         let (mut acc_l, mut acc_r) = (0.0f32, 0.0f32);
+        if let (Some((l, ls)), Some((r, rs))) = (
+            left.contiguous(first, a.len(), release_anchor),
+            right.contiguous(first, a.len(), release_anchor),
+        ) {
+            for (k, (&wa, &wb)) in a.iter().zip(b).enumerate() {
+                let w = wa + (wb - wa) * t;
+                acc_l += l[k * ls] * w;
+                acc_r += r[k * rs] * w;
+            }
+            return (acc_l, acc_r);
+        }
         for (k, (&wa, &wb)) in a.iter().zip(b).enumerate() {
             let w = wa + (wb - wa) * t;
             let i = first + k as i64;
@@ -1825,6 +1865,48 @@ mod tests {
         }
         assert_eq!(events(), before);
         assert!(out.iter().any(|&v| v != 0.0));
+    }
+
+    /// A slice that hides its contiguous view, to force the per-read path.
+    struct ReadOnly<'a>(&'a [f32]);
+
+    impl PlaybackSource for ReadOnly<'_> {
+        fn len(&self) -> usize {
+            self.0.len()
+        }
+
+        fn read(&self, i: i64, release_anchor: Option<i64>) -> f32 {
+            self.0.read(i, release_anchor)
+        }
+    }
+
+    #[test]
+    fn a_slice_source_takes_the_contiguous_path_bit_for_bit() {
+        let left = noise_buffer(21, 600);
+        let right = noise_buffer(22, 600);
+        let bank = SincBank::new(8);
+        let mut seed = 99u32;
+        let mut rand = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            seed as f32 / u32::MAX as f32
+        };
+        assert!(left[..].contiguous(0, 16, None).is_some());
+        assert!(left[..].contiguous(-1, 16, None).is_none());
+        assert!(left[..].contiguous(585, 16, None).is_none());
+        for _ in 0..5000 {
+            // Spans both edges so the fast and the fallback path both run.
+            let pos = -12.0 + rand() as f64 * 624.0;
+            let table = bank.pick(0.3 + rand() * 0.7);
+            let fast = table.interpolate(&left[..], pos, None);
+            let slow = table.interpolate(&ReadOnly(&left), pos, None);
+            assert_eq!(fast.to_bits(), slow.to_bits(), "mono at {pos}");
+            let fast = table.interpolate_stereo(&left[..], &right[..], pos, None);
+            let slow = table.interpolate_stereo(&ReadOnly(&left), &ReadOnly(&right), pos, None);
+            assert_eq!(fast.0.to_bits(), slow.0.to_bits(), "left at {pos}");
+            assert_eq!(fast.1.to_bits(), slow.1.to_bits(), "right at {pos}");
+        }
     }
 
     #[test]
