@@ -901,7 +901,7 @@ fn draw_plot(
                     egui::pos2(x, plot_rect.top()),
                     egui::pos2(x, plot_rect.bottom()),
                 ],
-                egui::Stroke::new(1.0_f32, colors.loop_point.gamma_multiply(0.8)),
+                egui::Stroke::new(1.0_f32, colors.onset_tick),
             );
         }
     }
