@@ -22,6 +22,18 @@ const CIRCLE_GRAB: f32 = 6.5;
 /// A fade narrower than this on screen has no circle (it would sit on the triangle).
 const MIN_CIRCLE_FADE_PX: f32 = 16.0;
 const CURVE_STEPS: usize = 24;
+/// The gain semicircle on a clip's lower edge.
+const GAIN_RADIUS: f32 = 7.0;
+const GAIN_GRAB: f32 = 9.0;
+/// A clip narrower than this on screen has no semicircle (it would sit on the fades).
+const MIN_GAIN_CLIP_PX: f32 = 48.0;
+/// Gain per point of vertical drag, and with the control scheme's fine modifier held.
+const GAIN_DB_PER_PX: f32 = 0.25;
+const GAIN_DB_PER_PX_FINE: f32 = 0.02;
+/// The covered-clip strip along the lane's bottom edge: drawn height, and the grab height
+/// (a little taller, the strip is thin).
+pub(crate) const STRIP_HEIGHT: f32 = 4.0;
+const STRIP_GRAB: f32 = 7.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum FadeSide {
@@ -148,6 +160,84 @@ pub(crate) fn bend_tension(fade: &mut ClipFade, drag_dy: f32) {
     fade.tension = tension_after_drag(fade.tension, drag_dy);
 }
 
+/// A gain gesture, applied to the data after the pass (the app knows the clip selection).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct GainEdit {
+    pub instance_id: u64,
+    pub kind: GainEditKind,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum GainEditKind {
+    /// Right-click on the semicircle: back to 0 dB.
+    Reset,
+    /// A drag frame: shift by this many dB (the undo step was pushed at the press).
+    Shift(f32),
+}
+
+/// The dB a vertical pointer travel of `dy` points shifts a clip's gain by: up raises.
+pub(crate) fn gain_delta_db(dy: f32, fine: bool) -> f32 {
+    -dy * if fine {
+        GAIN_DB_PER_PX_FINE
+    } else {
+        GAIN_DB_PER_PX
+    }
+}
+
+/// `db` shifted by `delta`, kept inside the gain range.
+pub(crate) fn shifted_gain_db(db: f32, delta: f32) -> f32 {
+    (db + delta).clamp(crate::clip_mix::MIN_GAIN_DB, crate::clip_mix::MAX_GAIN_DB)
+}
+
+/// A linear clip gain in dB, the bottom of the range for silence.
+fn linear_to_db(gain: f32) -> f32 {
+    if gain <= 0.0 {
+        crate::clip_mix::MIN_GAIN_DB
+    } else {
+        (20.0 * gain.log10()).clamp(crate::clip_mix::MIN_GAIN_DB, crate::clip_mix::MAX_GAIN_DB)
+    }
+}
+
+/// The gain as shown beside the semicircle and in the Status bar: "Gain −3.5 dB",
+/// "Gain −∞ dB" at the bottom of the range.
+pub(crate) fn gain_text(db: f32) -> String {
+    if db <= crate::clip_mix::MIN_GAIN_DB {
+        return "Gain −∞ dB".to_string();
+    }
+    let db = (db * 10.0).round() / 10.0;
+    let sign = if db < 0.0 {
+        "−"
+    } else if db > 0.0 {
+        "+"
+    } else {
+        ""
+    };
+    format!("Gain {sign}{:.1} dB", db.abs())
+}
+
+/// The covered clip whose strip lies under `pos` (the one drawn on top wins): a fully
+/// covered clip is a thin strip along the lane's bottom edge, the only part a press can
+/// reach, so this looks at y as `hit_test_body` cannot.
+pub(crate) fn covered_strip_at(
+    view: TimelineView,
+    lane_rect: egui::Rect,
+    resolved: &[ResolvedClip],
+    pos: egui::Pos2,
+) -> Option<u64> {
+    if pos.y < lane_rect.bottom() - STRIP_GRAB || pos.y > lane_rect.bottom() {
+        return None;
+    }
+    resolved
+        .iter()
+        .rev()
+        .filter(|r| r.fully_covered)
+        .find_map(|r| {
+            let x0 = view.beat_to_x(lane_rect, r.start_beat as f32);
+            let x1 = view.beat_to_x(lane_rect, r.end_beat as f32);
+            (x0..=x1).contains(&pos.x).then_some(r.id)
+        })
+}
+
 /// The status line of a fade being dragged.
 pub(crate) fn drag_status(
     side: FadeSide,
@@ -249,10 +339,33 @@ impl SideGeometry {
     }
 }
 
+/// The gain semicircle: flat side on the clip's lower edge, bulging up.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct GainGeometry {
+    center: egui::Pos2,
+    pub db: f32,
+}
+
+impl GainGeometry {
+    fn contains(&self, pos: egui::Pos2) -> bool {
+        pos.y <= self.center.y + 1.0 && (pos - self.center).length() <= GAIN_GRAB
+    }
+
+    fn outline(&self) -> Vec<egui::Pos2> {
+        (0..=12)
+            .map(|k| {
+                let a = std::f32::consts::PI * k as f32 / 12.0;
+                self.center + egui::vec2(-a.cos(), -a.sin()) * GAIN_RADIUS
+            })
+            .collect()
+    }
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct ClipHandles {
     pub id: u64,
     pub sides: [SideGeometry; 2],
+    pub gain: Option<GainGeometry>,
 }
 
 /// The handle state of one lane: the clips whose handles show this frame. One struct
@@ -260,6 +373,8 @@ pub(crate) struct ClipHandles {
 #[derive(Clone, Debug, Default)]
 pub(crate) struct FadeHandles {
     pub clips: Vec<ClipHandles>,
+    /// The clip whose gain is being dragged: its readout stays up wherever the pointer is.
+    pub gain_active: Option<u64>,
 }
 
 impl FadeHandles {
@@ -288,8 +403,20 @@ impl FadeHandles {
                         shape,
                         tension,
                     };
+                    let visible_left = clip_rect.left().max(lane_rect.left());
+                    let visible_right = clip_rect.right().min(lane_rect.right());
+                    let gain = (visible_right - visible_left >= MIN_GAIN_CLIP_PX
+                        && clip_rect.width() >= MIN_GAIN_CLIP_PX)
+                        .then(|| GainGeometry {
+                            center: egui::pos2(
+                                (visible_left + visible_right) / 2.0,
+                                clip_rect.bottom(),
+                            ),
+                            db: linear_to_db(r.gain),
+                        });
                     ClipHandles {
                         id: r.id,
+                        gain,
                         sides: [
                             side(
                                 FadeSide::In,
@@ -310,11 +437,14 @@ impl FadeHandles {
                 })
             })
             .collect();
-        Self { clips }
+        Self {
+            clips,
+            gain_active: None,
+        }
     }
 
-    /// The handle under `pos`: triangles first, then circles, then the curves; the clip
-    /// drawn on top wins an overlap.
+    /// The handle under `pos`: triangles first, then the tension circles, then the gain
+    /// semicircle, then the curves; the clip drawn on top wins an overlap.
     pub(crate) fn hit(&self, pos: egui::Pos2) -> Option<InstanceHit> {
         let sides = || {
             self.clips
@@ -338,6 +468,14 @@ impl FadeHandles {
                 .is_some_and(|c| (c - pos).length() <= CIRCLE_GRAB)
         }) {
             return Some(tension(id, s));
+        }
+        if let Some(c) = self
+            .clips
+            .iter()
+            .rev()
+            .find(|c| c.gain.is_some_and(|g| g.contains(pos)))
+        {
+            return Some(InstanceHit::Gain(c.id));
         }
         let lines: Vec<((u64, usize), Vec<egui::Pos2>)> = self
             .clips
@@ -363,7 +501,12 @@ impl FadeHandles {
 }
 
 impl ClipHandles {
-    pub(crate) fn paint(&self, painter: &egui::Painter) {
+    pub(crate) fn paint(
+        &self,
+        painter: &egui::Painter,
+        pointer: Option<egui::Pos2>,
+        gain_active: bool,
+    ) {
         let fill = egui::Color32::WHITE.gamma_multiply(0.8);
         for s in &self.sides {
             painter.add(egui::Shape::convex_polygon(
@@ -380,6 +523,27 @@ impl ClipHandles {
                 );
             }
         }
+        if let Some(g) = self.gain {
+            painter.add(egui::Shape::convex_polygon(
+                g.outline(),
+                fill,
+                egui::Stroke::NONE,
+            ));
+            if gain_active || pointer.is_some_and(|p| g.contains(p)) {
+                let galley = painter.layout_no_wrap(
+                    gain_text(g.db),
+                    egui::FontId::proportional(10.0),
+                    egui::Color32::WHITE,
+                );
+                let at = g.center + egui::vec2(GAIN_RADIUS + 4.0, -galley.size().y - 2.0);
+                painter.rect_filled(
+                    egui::Rect::from_min_size(at, galley.size()).expand(2.0),
+                    2.0,
+                    egui::Color32::from_black_alpha(190),
+                );
+                painter.galley(at, galley, egui::Color32::WHITE);
+            }
+        }
     }
 }
 
@@ -390,6 +554,14 @@ pub(crate) fn hit_fade(hit: &InstanceHit) -> Option<(u64, FadeSide, FadeGrab)> {
         InstanceHit::FadeOut(id) => Some((id, FadeSide::Out, FadeGrab::Length)),
         InstanceHit::FadeInTension(id) => Some((id, FadeSide::In, FadeGrab::Tension)),
         InstanceHit::FadeOutTension(id) => Some((id, FadeSide::Out, FadeGrab::Tension)),
+        _ => None,
+    }
+}
+
+/// The clip whose gain semicircle a hit is.
+pub(crate) fn hit_gain(hit: &InstanceHit) -> Option<u64> {
+    match *hit {
+        InstanceHit::Gain(id) => Some(id),
         _ => None,
     }
 }
@@ -558,6 +730,112 @@ mod tests {
         apply_edit(&mut fade, FadeEditKind::ResetToAuto);
         assert_eq!(fade.manual_secs, None);
         assert_eq!(fade.tension, 0.7, "the curve is left alone");
+    }
+
+    #[test]
+    fn the_gain_semicircle_is_hit_before_the_clip_body() {
+        let resolved = resolved_with_fade_in(0.0);
+        let handles = handles(&resolved, true, true);
+        let gain = handles.clips[0].gain.expect("a semicircle");
+        // Just above the lower edge, at the clip's middle: the clip's body without it.
+        let pos = gain.center + egui::vec2(0.0, -3.0);
+        let hit = handles.hit(pos);
+        assert!(matches!(hit, Some(InstanceHit::Gain(7))), "{hit:?}");
+        assert_eq!(hit_gain(&hit.unwrap()), Some(7));
+        // Beside it and above it, the body is the caller's.
+        assert!(handles.hit(gain.center + egui::vec2(20.0, -3.0)).is_none());
+        assert!(handles.hit(gain.center + egui::vec2(0.0, -25.0)).is_none());
+        // Below the edge it is not the semicircle either.
+        assert!(handles.hit(gain.center + egui::vec2(0.0, 4.0)).is_none());
+        // 0 dB reads as 0 dB.
+        assert!(gain.db.abs() < 1e-4, "{}", gain.db);
+    }
+
+    #[test]
+    fn a_narrow_clip_has_no_semicircle() {
+        let (view, lane) = view_and_lane();
+        let mut resolved = resolved_with_fade_in(0.0);
+        resolved[0].end_beat = 3.0;
+        let handles = FadeHandles::build(
+            view,
+            lane,
+            &resolved,
+            &[],
+            Some(egui::pos2(5.0, 30.0)),
+            true,
+        );
+        assert!(handles.clips[0].gain.is_none());
+    }
+
+    #[test]
+    fn dragging_the_semicircle_sets_gain_in_db_clamped() {
+        // Up raises, down lowers; the fine modifier takes small steps.
+        assert_eq!(gain_delta_db(-4.0, false), 1.0);
+        assert_eq!(gain_delta_db(8.0, false), -2.0);
+        assert!(gain_delta_db(-4.0, true).abs() < gain_delta_db(-4.0, false).abs() / 5.0);
+        let mut db = 0.0;
+        for _ in 0..10 {
+            db = shifted_gain_db(db, gain_delta_db(-4.0, false));
+        }
+        assert_eq!(db, 10.0);
+        assert_eq!(shifted_gain_db(db, 1000.0), crate::clip_mix::MAX_GAIN_DB);
+        assert_eq!(shifted_gain_db(db, -1000.0), crate::clip_mix::MIN_GAIN_DB);
+        // The readout.
+        assert_eq!(gain_text(-3.5), "Gain −3.5 dB");
+        assert_eq!(gain_text(2.0), "Gain +2.0 dB");
+        assert_eq!(gain_text(0.0), "Gain 0.0 dB");
+        assert_eq!(gain_text(crate::clip_mix::MIN_GAIN_DB), "Gain −∞ dB");
+    }
+
+    #[test]
+    fn the_semicircle_shows_the_clips_gain() {
+        let mut resolved = resolved_with_fade_in(0.0);
+        resolved[0].gain = crate::clip_mix::gain_linear(-6.0);
+        let handles = handles(&resolved, true, true);
+        let db = handles.clips[0].gain.unwrap().db;
+        assert!((db + 6.0).abs() < 1e-3, "{db}");
+        resolved[0].gain = 0.0;
+        assert_eq!(
+            super::linear_to_db(resolved[0].gain),
+            crate::clip_mix::MIN_GAIN_DB
+        );
+    }
+
+    /// A clip 8 beats long at beat 0 and a longer one over it, 10 points per beat.
+    fn covered_pair() -> Vec<ResolvedClip> {
+        let input = |id, start_beat, length_beats| ClipInput {
+            id,
+            start_beat,
+            length_beats,
+            trim_beats: 0.0,
+            source_secs: 100.0,
+            fade_in: ClipFade::default(),
+            fade_out: ClipFade::default(),
+            gain_db: 0.0,
+        };
+        resolve_clips(
+            &[input(1, 2.0, 8.0), input(2, 0.0, 16.0)],
+            &MixSettings {
+                tempo_bpm: 120.0,
+                rate: 44_100,
+                declick: true,
+            },
+        )
+    }
+
+    #[test]
+    fn a_fully_covered_clip_gets_a_strip_that_selects_it() {
+        let (view, lane) = view_and_lane();
+        let resolved = covered_pair();
+        assert!(resolved[0].fully_covered && !resolved[1].fully_covered);
+        let on_strip = egui::pos2(50.0, lane.bottom() - 2.0);
+        assert_eq!(covered_strip_at(view, lane, &resolved, on_strip), Some(1));
+        // The same beat higher up is the clip above's body.
+        let above = egui::pos2(50.0, lane.bottom() - 30.0);
+        assert_eq!(covered_strip_at(view, lane, &resolved, above), None);
+        // Along the strip but outside the covered clip's span.
+        let beyond = egui::pos2(150.0, lane.bottom() - 2.0);
+        assert_eq!(covered_strip_at(view, lane, &resolved, beyond), None);
     }
 
     #[test]

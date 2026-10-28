@@ -21,6 +21,10 @@ pub(crate) struct EraserSweep {
     points: usize,
     cables: usize,
     undo_open: bool,
+    /// No stroke frame has been handed out yet but the first.
+    first_frame: bool,
+    /// The press began on a clip handle (a reset, not an erase): the sweep removes nothing.
+    suppressed: bool,
 }
 
 /// How far apart a stroke is sampled for hits, in points: a cable or a clip
@@ -55,6 +59,7 @@ impl SlimphonicApp {
             (Some(sweep), true, Some(pos)) => {
                 self.eraser_stroke = Some((sweep.prev_pos, pos));
                 sweep.prev_pos = pos;
+                sweep.first_frame = false;
             }
             (None, true, Some(pos)) => {
                 self.eraser_sweep = Some(EraserSweep {
@@ -63,6 +68,8 @@ impl SlimphonicApp {
                     points: 0,
                     cables: 0,
                     undo_open: false,
+                    first_frame: true,
+                    suppressed: false,
                 });
                 self.eraser_stroke = Some((pos, pos));
             }
@@ -82,6 +89,23 @@ impl SlimphonicApp {
     pub(crate) fn eraser_stroke_is_click(&self) -> bool {
         self.eraser_stroke.is_some_and(|(a, b)| a.distance(b) < 1.0)
             && self.eraser_sweep.as_ref().is_some_and(|s| !s.undo_open)
+    }
+
+    /// Whether this frame's stroke is the sweep's first (the press itself).
+    pub(crate) fn eraser_stroke_is_first(&self) -> bool {
+        self.eraser_stroke.is_some() && self.eraser_sweep.as_ref().is_some_and(|s| s.first_frame)
+    }
+
+    /// The press began on a clip handle: it resets that handle, and this sweep erases
+    /// nothing, wherever the pointer goes before the button comes up.
+    pub(crate) fn suppress_eraser(&mut self) {
+        if let Some(sweep) = self.eraser_sweep.as_mut() {
+            sweep.suppressed = true;
+        }
+    }
+
+    fn eraser_suppressed(&self) -> bool {
+        self.eraser_sweep.as_ref().is_some_and(|s| s.suppressed)
     }
 
     /// Runs one removal as part of the current sweep: the first opens the
@@ -105,7 +129,7 @@ impl SlimphonicApp {
             ClipKind::Sample => t.sample_instances.iter().any(|i| i.id == instance_id),
             ClipKind::Automation => t.automation_instances.iter().any(|i| i.id == instance_id),
         });
-        if !exists {
+        if !exists || self.eraser_suppressed() {
             return;
         }
         self.erase_in_sweep(|app| app.remove_clip_instance(track_idx, kind, instance_id));
@@ -123,7 +147,7 @@ impl SlimphonicApp {
             .iter()
             .find(|c| c.id == clip_id)
             .is_some_and(|c| c.editable_points().iter().any(|p| p.id == point_id));
-        if !exists {
+        if !exists || self.eraser_suppressed() {
             return;
         }
         self.erase_in_sweep(|app| app.delete_automation_point(clip_id, point_id));
@@ -139,7 +163,7 @@ impl SlimphonicApp {
             .iter()
             .find(|t| t.id == source_id)
             .is_some_and(|t| t.route_targets.iter().any(|e| e.target == target));
-        if !exists {
+        if !exists || self.eraser_suppressed() {
             return;
         }
         self.erase_in_sweep(|app| {

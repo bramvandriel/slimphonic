@@ -112,6 +112,10 @@ pub(super) struct TracksPaneActions {
     pub fade_edit: Option<(u64, super::fade_handles::FadeEdit)>,
     /// The Status bar line of a fade being dragged ("Fade-in 120 ms").
     pub fade_status: Option<String>,
+    /// A gain drag frame or right-click reset on the track with this id.
+    pub gain_edit: Option<(u64, super::fade_handles::GainEdit)>,
+    /// The eraser's press began on a handle: this sweep erases nothing.
+    pub eraser_suppressed: bool,
     /// Long-press a placed instance: rename its library entry, the popup
     /// placed by the instance's screen rect.
     pub start_rename_clip: Option<(ClipRef, String, egui::Rect)>,
@@ -233,6 +237,8 @@ impl SlimphonicApp {
             clip_resize_begun,
             fade_edit,
             fade_status,
+            gain_edit,
+            eraser_suppressed,
             start_rename_clip,
             selected_clip_rect,
             duplicate_to_create,
@@ -463,6 +469,9 @@ impl SlimphonicApp {
         if clear_clip_selection {
             self.clip_selection.clear();
         }
+        if eraser_suppressed {
+            self.suppress_eraser();
+        }
         for hit in eraser_hits {
             match hit {
                 EraserHit::Instance {
@@ -505,6 +514,9 @@ impl SlimphonicApp {
         }
         if let Some((track_id, edit)) = fade_edit {
             self.apply_sample_fade_edit(track_id, edit);
+        }
+        if let Some((track_id, edit)) = gain_edit {
+            self.apply_sample_gain_edit(track_id, edit);
         }
         if fade_status.is_some() {
             self.status_message = fade_status;

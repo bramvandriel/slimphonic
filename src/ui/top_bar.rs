@@ -669,8 +669,8 @@ impl SlimphonicApp {
     /// clock on a port (radio-style; a mode's own radio reuses its last
     /// port, its submenu picks one).
     /// The Play button's right-click menu: how the Tracks pane follows the
-    /// playhead, and the project's count-in. Plain state saved with the
-    /// project, no undo step.
+    /// playhead, the project's count-in and the clip-edge declick. Plain state
+    /// saved with the project, no undo step.
     fn draw_play_menu(&mut self, ui: &mut egui::Ui) {
         use crate::app_follow::FollowMode;
         for (mode, label) in [
@@ -705,6 +705,17 @@ impl SlimphonicApp {
                 ui.close_menu();
             }
         });
+        ui.separator();
+        self.draw_declick_option(ui);
+    }
+
+    /// The project's "Declick clip edges": plain state saved with the project, no undo step.
+    fn draw_declick_option(&mut self, ui: &mut egui::Ui) {
+        ui.checkbox(&mut self.declick_clip_edges, "Declick clip edges")
+            .on_hover_text(
+                "A 3 ms fade at every sample clip's edge, so a cut never clicks. \
+                 Turn off for drum slices that start on a transient.",
+            );
     }
 
     fn draw_sync_menu(&mut self, ui: &mut egui::Ui) {
@@ -2107,6 +2118,63 @@ mod cpu_popup_tests {
                 click(&mut app, "On Play", &open);
                 assert_eq!(app.count_in.on_play, metronome, "metronome {metronome}");
             }
+        });
+    }
+
+    #[test]
+    fn the_declick_switch_writes_the_project_flag_and_saves() {
+        crate::settings::with_temp_config_home(|| {
+            let ctx = crate::fonts::context();
+            let mut app = SlimphonicApp::new(ctx.clone(), None, None);
+            assert!(app.declick_clip_edges, "on by default");
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1600.0, 800.0));
+            let mut time = 0.0;
+            let mut frame = |app: &mut SlimphonicApp, events: Vec<egui::Event>| {
+                time += 0.05;
+                let input = egui::RawInput {
+                    screen_rect: Some(screen),
+                    time: Some(time),
+                    events,
+                    ..Default::default()
+                };
+                ctx.run(input, |ctx| app.draw_top_bar(ctx))
+            };
+            let output = frame(&mut app, Vec::new());
+            let play = transport_rects(&ctx, &output)[0].0.center();
+            let button = |pos, button, pressed| egui::Event::PointerButton {
+                pos,
+                button,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            let secondary = egui::PointerButton::Secondary;
+            frame(&mut app, vec![egui::Event::PointerMoved(play)]);
+            frame(&mut app, vec![button(play, secondary, true)]);
+            frame(&mut app, vec![button(play, secondary, false)]);
+            let mut open = frame(&mut app, Vec::new());
+            for _ in 0..2 {
+                open = frame(&mut app, Vec::new());
+            }
+            let pos = text_rect(&open, "Declick clip edges")
+                .expect("the option is in the Play menu")
+                .center();
+            let primary = egui::PointerButton::Primary;
+            frame(&mut app, vec![egui::Event::PointerMoved(pos)]);
+            frame(&mut app, vec![button(pos, primary, true)]);
+            frame(&mut app, vec![button(pos, primary, false)]);
+            assert!(!app.declick_clip_edges, "the click turned it off");
+
+            // It is saved with the project, and reopened.
+            let dir = std::env::temp_dir()
+                .join(format!("slimphonic_declick_switch_{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            app.save_project_as(dir.clone()).expect("save");
+            let mut reopened = SlimphonicApp::new(egui::Context::default(), None, None);
+            assert!(reopened.declick_clip_edges);
+            reopened.open_project(dir.clone()).expect("open");
+            assert!(!reopened.declick_clip_edges);
+            std::fs::remove_dir_all(&dir).ok();
         });
     }
 

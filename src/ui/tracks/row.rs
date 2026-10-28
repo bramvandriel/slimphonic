@@ -7,8 +7,9 @@
 //! whole app goes through `row.actions`, applied after the loop.
 
 use super::fade_handles::{
-    bend_tension, drag_status, dragged_fade_secs, hit_fade, set_manual_secs, FadeDrag, FadeEdit,
-    FadeEditKind, FadeGrab, FadeHandles, FadeSide,
+    bend_tension, covered_strip_at, drag_status, dragged_fade_secs, gain_delta_db, hit_fade,
+    hit_gain, set_manual_secs, FadeDrag, FadeEdit, FadeEditKind, FadeGrab, FadeHandles, FadeSide,
+    GainEdit, GainEditKind,
 };
 use super::*;
 use crate::app_inputs::ActiveTake;
@@ -206,6 +207,9 @@ pub(super) struct RowCtx<'a> {
     /// sweep only its points (`app_eraser.rs`).
     pub eraser_stroke: Option<(egui::Pos2, egui::Pos2)>,
     pub eraser_click: bool,
+    /// Whether this frame's stroke is the sweep's first: a press that starts on a handle
+    /// resets it instead of erasing.
+    pub eraser_first_frame: bool,
     /// The row being drawn's height, from the layout pass.
     pub row_height: f32,
     pub layout_config: crate::settings::TrackLayoutConfig,
@@ -463,7 +467,7 @@ pub(super) fn draw_collapsed_lane(
     let lane_rect = egui::Rect::from_x_y_ranges(row.header_split_x..=rect.right(), rect.y_range());
     let has_lane = !track.kind.is_bus_like() || row.midi_lanes.contains(&track.id);
     if has_lane {
-        draw_lane_contents(ui, 0, track, lane_rect, row);
+        draw_lane_contents(ui, 0, track, lane_rect, None, row);
     }
     lane_rect
 }
@@ -1176,7 +1180,7 @@ pub(super) fn draw_track_lane(
         {
             row.actions.frozen_refused = Some(i);
         }
-        draw_lane_contents(ui, i, track, lane_rect, row);
+        draw_lane_contents(ui, i, track, lane_rect, None, row);
         return lane_rect;
     }
     let ids = LaneIds::new(&lane_response);
@@ -1185,7 +1189,11 @@ pub(super) fn draw_track_lane(
     lane_eraser(i, track, lane_rect, row);
     lane_drag_start(ui, i, track, lane_rect, &lane_response, &ids, row);
     lane_drag_continue(ui, track, lane_rect, &lane_response, &ids, row);
-    draw_lane_contents(ui, i, track, lane_rect, row);
+    let gain_active = ui
+        .memory(|m| m.data.get_temp::<Option<u64>>(ids.gain_drag))
+        .flatten()
+        .filter(|_| lane_response.dragged_by(egui::PointerButton::Primary));
+    draw_lane_contents(ui, i, track, lane_rect, gain_active, row);
     lane_rect
 }
 
@@ -1200,6 +1208,8 @@ struct LaneIds {
     segment_drag: egui::Id,
     /// A fade handle press: the `FadeDrag` in progress.
     fade_drag: egui::Id,
+    /// A gain semicircle press: the clip whose gain is being dragged.
+    gain_drag: egui::Id,
 }
 
 impl LaneIds {
@@ -1209,6 +1219,7 @@ impl LaneIds {
             point_drag: lane_response.id.with("automation_point_drag"),
             segment_drag: lane_response.id.with("automation_segment_drag"),
             fade_drag: lane_response.id.with("clip_fade_drag"),
+            gain_drag: lane_response.id.with("clip_gain_drag"),
         }
     }
 }
@@ -1274,6 +1285,54 @@ fn fade_click_edit(
             kind,
         },
     ))
+}
+
+/// The covered clip whose strip lies under `pos`, as a hit the click and the press take
+/// before the beat-only body test (the clip above it owns every other pixel).
+fn covered_strip_hit(
+    track: &Track,
+    lane_rect: egui::Rect,
+    row: &RowCtx<'_>,
+    pos: egui::Pos2,
+) -> Option<u64> {
+    if track.lane_clip_kind() != ClipKind::Sample
+        || track.is_frozen()
+        || !crate::track_layout::shows_clip_content(lane_rect.height(), &row.layout_config)
+    {
+        return None;
+    }
+    let (_, resolved) = track_fade_handles(track, lane_rect, row, Some(pos));
+    covered_strip_at(row.view, lane_rect, &resolved, pos)
+}
+
+/// Right-click reset of the handle under `pos`, if any: a fade triangle returns to auto,
+/// its curve or circle to S-curve and no tension, the semicircle to 0 dB. The edit goes
+/// to the actions; `true` when `pos` lies on a handle, whatever the edit would change.
+fn handle_reset(
+    track: &Track,
+    lane_rect: egui::Rect,
+    row: &mut RowCtx<'_>,
+    pos: egui::Pos2,
+) -> bool {
+    if track.lane_clip_kind() != ClipKind::Sample {
+        return false;
+    }
+    let (handles, _) = track_fade_handles(track, lane_rect, row, Some(pos));
+    let Some(hit) = handles.hit(pos) else {
+        return false;
+    };
+    if let Some(id) = hit_gain(&hit) {
+        row.actions.gain_edit = Some((
+            track.id,
+            GainEdit {
+                instance_id: id,
+                kind: GainEditKind::Reset,
+            },
+        ));
+    } else {
+        row.actions.fade_edit = fade_click_edit(track, lane_rect, row, pos, false);
+    }
+    true
 }
 
 /// Hover cursors: resize near an instance's edge (or mid-resize), a
@@ -1347,6 +1406,9 @@ fn lane_hover_cursor(
                     ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal)
                 }
                 Some((_, _, FadeGrab::Tension)) => {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeVertical)
+                }
+                None if handles.hit(pos).as_ref().and_then(hit_gain).is_some() => {
                     ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeVertical)
                 }
                 None => {}
@@ -1520,7 +1582,15 @@ fn lane_clicks(
         let beat = lane_response
             .interact_pointer_pos()
             .map(|pos| row.view.x_to_beat(lane_rect, pos.x));
-        match beat.and_then(|beat| row.libs.hit(track, lane_kind, beat)) {
+        // A covered clip's strip is clickable though a clip above owns its beats.
+        let strip = lane_response
+            .interact_pointer_pos()
+            .and_then(|pos| covered_strip_hit(track, lane_rect, row, pos))
+            .and_then(|id| {
+                let inst = track.sample_instances.iter().find(|c| c.id == id)?;
+                Some((id, ClipRef::Sample(inst.sample_id)))
+            });
+        match strip.or_else(|| beat.and_then(|beat| row.libs.hit(track, lane_kind, beat))) {
             Some((instance_id, clip)) => {
                 *row.loaded_clip = Some(crate::app_clips::LoadedClip {
                     clip,
@@ -1574,8 +1644,16 @@ fn lane_clicks(
         inp.pointer.button_pressed(egui::PointerButton::Secondary)
             && crate::controls::current().eraser(true, &inp.modifiers)
     });
+    // A press on a handle resets it and leaves the selection alone.
     if erasing_press && lane_response.hovered() {
-        row.actions.clear_clip_selection = true;
+        let on_handle = lane_response.hover_pos().is_some_and(|pos| {
+            lane_kind == ClipKind::Sample
+                && track_fade_handles(track, lane_rect, row, Some(pos))
+                    .0
+                    .hit(pos)
+                    .is_some()
+        });
+        row.actions.clear_clip_selection = !on_handle;
     }
     // Right-click a placement where right-click means the menu: its menu
     // (Open, Rename, Remove). Where it means delete, the eraser took the
@@ -1586,8 +1664,8 @@ fn lane_clicks(
                 == crate::controls::RmbAction::Menu
         });
         if let Some(pos) = lane_response.interact_pointer_pos().filter(|_| menu) {
-            if let Some(edit) = fade_click_edit(track, lane_rect, row, pos, false) {
-                row.actions.fade_edit = Some(edit);
+            if handle_reset(track, lane_rect, row, pos) {
+                // The handle took the click.
             } else if let Some((instance_id, clip)) =
                 row.libs
                     .hit(track, lane_kind, row.view.x_to_beat(lane_rect, pos.x))
@@ -1623,6 +1701,11 @@ fn lane_eraser(i: usize, track: &Track, lane_rect: egui::Rect, row: &mut RowCtx<
         return;
     };
     let lane_kind = track.lane_clip_kind();
+    // A press that starts on a handle resets it and erases nothing, this sweep through.
+    if row.eraser_first_frame && lane_rect.contains(b) && handle_reset(track, lane_rect, row, b) {
+        row.actions.eraser_suppressed = true;
+        return;
+    }
     for pos in crate::app_eraser::stroke_samples(a, b) {
         if !lane_rect.contains(pos) {
             continue;
@@ -1713,26 +1796,33 @@ fn lane_drag_start(
             .or_else(|| lane_response.interact_pointer_pos());
         // A fade handle wins over everything under it: remember the gesture, one undo
         // step opened here, and leave the trim and move machinery untouched.
-        let fade_grab = press_pos
+        let handle_hit = press_pos
             .filter(|_| lane_kind == ClipKind::Sample)
             .and_then(|pos| {
                 let (handles, resolved) = track_fade_handles(track, lane_rect, row, Some(pos));
-                let (id, side, grab) = hit_fade(&handles.hit(pos)?)?;
-                let r = resolved.iter().find(|r| r.id == id)?;
-                Some(FadeDrag {
-                    instance_id: id,
-                    side,
-                    grab,
-                    start_len_beats: match side {
-                        FadeSide::In => r.fade_in_beats,
-                        FadeSide::Out => r.fade_out_beats,
-                    },
-                    clip_start_beat: r.start_beat,
-                    clip_end_beat: r.end_beat,
-                })
+                Some((handles.hit(pos)?, resolved))
             });
-        ui.memory_mut(|m| m.data.insert_temp(ids.fade_drag, fade_grab));
-        if fade_grab.is_some() {
+        let gain_grab = handle_hit.as_ref().and_then(|(hit, _)| hit_gain(hit));
+        let fade_grab = handle_hit.as_ref().and_then(|(hit, resolved)| {
+            let (id, side, grab) = hit_fade(hit)?;
+            let r = resolved.iter().find(|r| r.id == id)?;
+            Some(FadeDrag {
+                instance_id: id,
+                side,
+                grab,
+                start_len_beats: match side {
+                    FadeSide::In => r.fade_in_beats,
+                    FadeSide::Out => r.fade_out_beats,
+                },
+                clip_start_beat: r.start_beat,
+                clip_end_beat: r.end_beat,
+            })
+        });
+        ui.memory_mut(|m| {
+            m.data.insert_temp(ids.fade_drag, fade_grab);
+            m.data.insert_temp(ids.gain_drag, gain_grab);
+        });
+        if fade_grab.is_some() || gain_grab.is_some() {
             row.actions.clip_resize_begun = true;
             ui.memory_mut(|m| {
                 m.data.insert_temp(resize_id, None::<InstanceDragState>);
@@ -1822,14 +1912,27 @@ fn lane_drag_start(
                         other => other,
                     }
                 }
-                ClipKind::Sample => classify_press(
-                    &track.sample_instances,
-                    |inst| inst.length_beats(row.libs.sample, row.libs.tempo_bpm),
-                    |_| None,
-                    row.view,
-                    lane_rect,
-                    press_pos,
-                ),
+                ClipKind::Sample => press_pos
+                    .and_then(|pos| {
+                        // A covered clip's strip moves that clip, not the one above.
+                        let id = covered_strip_hit(track, lane_rect, row, pos)?;
+                        let inst = track.sample_instances.iter().find(|c| c.id == id)?;
+                        Some(PressAction::Body {
+                            id,
+                            grab_offset_beats: row.view.x_to_beat(lane_rect, pos.x)
+                                - inst.placement().start_beat,
+                        })
+                    })
+                    .or_else(|| {
+                        classify_press(
+                            &track.sample_instances,
+                            |inst| inst.length_beats(row.libs.sample, row.libs.tempo_bpm),
+                            |_| None,
+                            row.view,
+                            lane_rect,
+                            press_pos,
+                        )
+                    }),
                 ClipKind::Midi => classify_press(
                     &track.midi_instances,
                     |inst| inst.effective_length(row.libs.midi, row.beats_per_bar),
@@ -2012,7 +2115,23 @@ fn lane_drag_continue(
     let is_sample_track = track.kind.supports_sample_clips();
     let is_automation_track = track.kind == crate::TrackKind::Automation;
     if lane_response.dragged_by(egui::PointerButton::Primary) {
-        if let Some(Some(drag)) = ui.memory(|m| m.data.get_temp::<Option<FadeDrag>>(ids.fade_drag))
+        if let Some(Some(instance_id)) =
+            ui.memory(|m| m.data.get_temp::<Option<u64>>(ids.gain_drag))
+        {
+            // The press opened the undo step; each later frame shifts the gain.
+            if !lane_response.drag_started_by(egui::PointerButton::Primary) {
+                let dy = ui.input(|inp| inp.pointer.delta().y);
+                let fine = ui.input(|inp| crate::controls::current().fine(&inp.modifiers));
+                row.actions.gain_edit = Some((
+                    track.id,
+                    GainEdit {
+                        instance_id,
+                        kind: GainEditKind::Shift(gain_delta_db(dy, fine)),
+                    },
+                ));
+            }
+        } else if let Some(Some(drag)) =
+            ui.memory(|m| m.data.get_temp::<Option<FadeDrag>>(ids.fade_drag))
         {
             // The press chose the gesture and opened its undo step; this frame's change.
             if !lane_response.drag_started_by(egui::PointerButton::Primary) {
@@ -2157,6 +2276,7 @@ fn draw_lane_contents(
     i: usize,
     track: &Track,
     lane_rect: egui::Rect,
+    gain_active: Option<u64>,
     row: &mut RowCtx<'_>,
 ) {
     // Hide a dragged instance in its old spot; the landing
@@ -2270,7 +2390,7 @@ fn draw_lane_contents(
         row.mix_rate,
         row.declick_clip_edges,
     );
-    let fade_handles = FadeHandles::build(
+    let mut fade_handles = FadeHandles::build(
         row.view,
         lane_rect,
         &resolved_clips,
@@ -2279,6 +2399,7 @@ fn draw_lane_contents(
         crate::track_layout::shows_clip_content(lane_rect.height(), &row.layout_config)
             && !track.is_frozen(),
     );
+    fade_handles.gain_active = gain_active;
     draw_lane(
         ui.painter(),
         lane_rect,
@@ -2377,6 +2498,7 @@ fn draw_lane_contents(
                             take.writer.buckets_per_second(),
                             channels,
                             egui::Color32::WHITE.gamma_multiply(0.8),
+                            1.0,
                         )
                     });
                 }

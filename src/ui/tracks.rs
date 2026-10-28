@@ -38,7 +38,7 @@ use crate::{
 };
 pub(crate) use actions::{ClipMenu, LaneMenu};
 use actions::{EraserHit, TracksPaneActions};
-pub(crate) use fade_handles::FadeEdit;
+pub(crate) use fade_handles::{FadeEdit, GainEdit};
 use row::RowCtx;
 
 /// Which instance (if any) on this lane `beat` falls within, for any
@@ -717,6 +717,8 @@ pub(crate) enum InstanceHit {
     FadeOut(u64),
     FadeInTension(u64),
     FadeOutTension(u64),
+    /// The gain semicircle on the clip's lower edge (also from `FadeHandles::hit`).
+    Gain(u64),
 }
 
 /// Which part of an item spanning `[left_x, right_x]` on screen a press
@@ -853,7 +855,8 @@ pub(crate) fn classify_press<T: PlacedClip>(
         InstanceHit::FadeIn(_)
         | InstanceHit::FadeOut(_)
         | InstanceHit::FadeInTension(_)
-        | InstanceHit::FadeOutTension(_) => return None,
+        | InstanceHit::FadeOutTension(_)
+        | InstanceHit::Gain(_) => return None,
     };
     let inst = instances.iter().find(|c| c.id() == id)?;
     Some(PressAction::Resize(InstanceDragState::begin(
@@ -2050,6 +2053,7 @@ fn draw_lane(
 
     // Placed sample clips: track-hued background, sample-name border,
     // and that color lightened as the overview waveform.
+    let mut covered_strips: Vec<(f32, f32, egui::Color32)> = Vec::new();
     for inst in sample_instances {
         let x0 = view.beat_to_x(rect, inst.start_beat);
         let x1 = view.beat_to_x(
@@ -2065,6 +2069,14 @@ fn draw_lane(
             .map(|c| c.color())
             .unwrap_or_else(|| name_color::color_for_name(name));
         let clip_rect = clip_box(rect, x0, x1);
+        let resolved = resolved_clips.iter().find(|r| r.id == inst.id);
+        // A clip a clip above plays over entirely is a thin strip at the lane's bottom
+        // edge, drawn after the rest; selected, it draws whole (its handles show).
+        let selected_here = selected_instances.contains(&(ClipKind::Sample, inst.id));
+        if resolved.is_some_and(|r| r.fully_covered) && !selected_here && show_content {
+            covered_strips.push((x0, x1, border));
+            continue;
+        }
         painter.rect_filled(clip_rect, 2.0, track_bg_color.gamma_multiply(0.35));
 
         // The portion of the overview this instance's trim window plays,
@@ -2095,17 +2107,33 @@ fn draw_lane(
                             overview.buckets_per_second,
                             overview.channels,
                             wave_color,
+                            resolved.map_or(1.0, |r| r.gain),
                         );
                     }
                 }
             }
         }
 
-        if let Some(resolved) = resolved_clips.iter().find(|r| r.id == inst.id) {
-            draw_resolved_clip(&painter, view, rect, clip_rect, resolved, show_content);
+        if let Some(resolved) = resolved {
+            draw_resolved_clip(
+                &painter,
+                view,
+                rect,
+                clip_rect,
+                resolved,
+                resolved_clips,
+                show_content,
+            );
         }
-        if let Some(handles) = fade_handles.clips.iter().find(|h| h.id == inst.id) {
-            handles.paint(&painter);
+        // A covered clip's handles are painted after the loop, over its cover.
+        if !resolved.is_some_and(|r| r.fully_covered) {
+            if let Some(handles) = fade_handles.clips.iter().find(|h| h.id == inst.id) {
+                handles.paint(
+                    &painter,
+                    pointer_pos,
+                    fade_handles.gain_active == Some(inst.id),
+                );
+            }
         }
 
         painter.rect_stroke(clip_rect, 2.0, egui::Stroke::new(1.5_f32, border));
@@ -2116,6 +2144,26 @@ fn draw_lane(
                 name,
                 egui::FontId::proportional(9.0),
                 theme::palette().clip_text,
+            );
+        }
+    }
+
+    for (x0, x1, color) in covered_strips {
+        let strip = egui::Rect::from_x_y_ranges(
+            x0..=x1,
+            (rect.bottom() - fade_handles::STRIP_HEIGHT)..=rect.bottom(),
+        );
+        painter.rect_filled(strip, 1.0, color.gamma_multiply(0.8));
+    }
+    for handles in &fade_handles.clips {
+        if resolved_clips
+            .iter()
+            .any(|r| r.id == handles.id && r.fully_covered)
+        {
+            handles.paint(
+                &painter,
+                pointer_pos,
+                fade_handles.gain_active == Some(handles.id),
             );
         }
     }
@@ -2171,6 +2219,63 @@ fn draw_lane(
     draw_playhead(&painter, rect, playhead_beats, view, playing);
 }
 
+/// The lower clip's complement curves in the crossfades of the clips above it, as
+/// `(beat, level)` points: one per fade-in or fade-out of a clip above that lies over
+/// `lower`, only the part inside `lower`'s span.
+fn crossfade_complements(
+    lower: &crate::clip_mix::ResolvedClip,
+    all: &[crate::clip_mix::ResolvedClip],
+) -> Vec<Vec<(f64, f32)>> {
+    const STEPS: usize = 24;
+    let mut curves = Vec::new();
+    for overlap in &lower.above {
+        let Some(top) = all.get(overlap.index) else {
+            continue;
+        };
+        let edges = [
+            (
+                top.start_beat,
+                top.fade_in_beats,
+                top.fade_in_shape,
+                top.fade_in_tension,
+                top.fade_in_law,
+                true,
+            ),
+            (
+                top.end_beat - top.fade_out_beats,
+                top.fade_out_beats,
+                top.fade_out_shape,
+                top.fade_out_tension,
+                top.fade_out_law,
+                false,
+            ),
+        ];
+        for (from, beats, shape, tension, law, rising) in edges {
+            let Some(law) = law.filter(|_| beats > 0.0) else {
+                continue;
+            };
+            let points: Vec<(f64, f32)> = (0..=STEPS)
+                .map(|k| {
+                    let t = k as f32 / STEPS as f32;
+                    let g = curve::fade_gain(if rising { t } else { 1.0 - t }, shape, tension);
+                    (
+                        from + beats * f64::from(t),
+                        crate::clip_mix::complement_gain(law, g),
+                    )
+                })
+                .filter(|&(beat, _)| {
+                    beat >= lower.start_beat.max(overlap.start_beat)
+                        && beat <= lower.end_beat.min(overlap.end_beat)
+                })
+                .collect();
+            if points.len() >= 2 {
+                curves.push(points);
+            }
+        }
+    }
+    curves
+}
+
 /// What `clip_mix` resolved for a sample clip, read-only: the part a clip above covers
 /// dimmed, and (with room for content) the fade-in and fade-out curves as lines from
 /// the clip's bottom edge up to full level.
@@ -2180,6 +2285,7 @@ fn draw_resolved_clip(
     lane_rect: egui::Rect,
     clip_rect: egui::Rect,
     resolved: &crate::clip_mix::ResolvedClip,
+    all: &[crate::clip_mix::ResolvedClip],
     show_content: bool,
 ) {
     for &(from, to) in &resolved.covered_beats {
@@ -2210,6 +2316,21 @@ fn draw_resolved_clip(
         });
         painter.add(egui::Shape::line(points, stroke));
     };
+    // Where a clip above fades in or out over this one, the lower clip gives way by the
+    // complement of that fade, in the crossfade's law.
+    let complement_stroke = egui::Stroke::new(1.0_f32, egui::Color32::WHITE.gamma_multiply(0.45));
+    for points in crossfade_complements(resolved, all) {
+        let points: Vec<egui::Pos2> = points
+            .into_iter()
+            .map(|(beat, gain)| {
+                egui::pos2(
+                    view.beat_to_x(lane_rect, beat as f32),
+                    clip_rect.bottom() - gain * clip_rect.height(),
+                )
+            })
+            .collect();
+        painter.add(egui::Shape::line(points, complement_stroke));
+    }
     line(
         resolved.start_beat,
         resolved.fade_in_beats,
@@ -2254,6 +2375,7 @@ fn draw_clip_waveform(
     buckets_per_second: f32,
     channels: u8,
     color: egui::Color32,
+    gain: f32,
 ) {
     let vis_left = clip_rect.left().max(lane_rect.left());
     let vis_right = clip_rect.right().min(lane_rect.right());
@@ -2282,6 +2404,7 @@ fn draw_clip_waveform(
         first_beat * seconds_per_beat,
         last_beat * seconds_per_beat,
         color,
+        gain,
     );
 }
 
@@ -2303,6 +2426,7 @@ fn draw_waveform_columns(
     first_second: f32,
     last_second: f32,
     color: egui::Color32,
+    gain: f32,
 ) {
     if buckets.is_empty() || rect.width() < 1.0 {
         return;
@@ -2321,8 +2445,8 @@ fn draw_waveform_columns(
         let x0 = rect.left() + i as f32;
         let x1 = (x0 + 1.0).min(rect.right());
         if channels <= 1 {
-            let y_top = mid_y - bucket[1].clamp(-1.0, 1.0) * half_h;
-            let y_bot = mid_y - bucket[0].clamp(-1.0, 1.0) * half_h;
+            let y_top = mid_y - (bucket[1] * gain).clamp(-1.0, 1.0) * half_h;
+            let y_bot = mid_y - (bucket[0] * gain).clamp(-1.0, 1.0) * half_h;
             painter.rect_filled(
                 egui::Rect::from_min_max(
                     egui::pos2(x0, y_top.min(y_bot)),
@@ -2332,8 +2456,8 @@ fn draw_waveform_columns(
                 color,
             );
         } else {
-            let l = bucket[1].max(bucket[0].abs()).clamp(0.0, 1.0);
-            let r = bucket[3].max(bucket[2].abs()).clamp(0.0, 1.0);
+            let l = (bucket[1].max(bucket[0].abs()) * gain).clamp(0.0, 1.0);
+            let r = (bucket[3].max(bucket[2].abs()) * gain).clamp(0.0, 1.0);
             painter.rect_filled(
                 egui::Rect::from_min_max(egui::pos2(x0, mid_y - l * half_h), egui::pos2(x1, mid_y)),
                 0.0,
@@ -2903,6 +3027,7 @@ impl SlimphonicApp {
             // through the `self.tracks.iter_mut()` row loop below.
             let eraser_stroke = self.eraser_stroke;
             let eraser_click = self.eraser_stroke_is_click();
+            let eraser_first_frame = self.eraser_stroke_is_first();
             let libs = ClipLibraries {
                 midi: &self.midi_library,
                 sample: &self.sample_library,
@@ -3202,6 +3327,7 @@ impl SlimphonicApp {
                             fold_members: &fold_members,
                             eraser_stroke,
                             eraser_click,
+                            eraser_first_frame,
                             row_height: config.standard_height,
                             layout_config: config,
                             select_box,
@@ -3760,6 +3886,55 @@ mod row_drop_target_tests {
                 assert_eq!(row_drop_target(kind, true, &wav, on_lane), None, "{kind:?}");
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod crossfade_drawing_tests {
+    use super::*;
+    use crate::clip_mix::{resolve_clips, ClipFade, ClipInput, CrossfadeLaw, MixSettings};
+
+    fn pair(top_start: f64) -> Vec<crate::clip_mix::ResolvedClip> {
+        let input = |id, start_beat, length_beats| ClipInput {
+            id,
+            start_beat,
+            length_beats,
+            trim_beats: 0.0,
+            source_secs: 100.0,
+            fade_in: ClipFade::default(),
+            fade_out: ClipFade::default(),
+            gain_db: 0.0,
+        };
+        resolve_clips(
+            &[input(1, 0.0, 8.0), input(2, top_start, 8.0)],
+            &MixSettings {
+                tempo_bpm: 120.0,
+                rate: 44_100,
+                declick: true,
+            },
+        )
+    }
+
+    #[test]
+    fn a_partial_overlap_draws_the_lower_clips_complement_over_the_top_clips_fade_in() {
+        let r = pair(4.0);
+        let curves = crossfade_complements(&r[0], &r);
+        assert_eq!(curves.len(), 1, "one crossfade: {curves:?}");
+        let curve = &curves[0];
+        assert_eq!(r[1].fade_in_law, Some(CrossfadeLaw::EqualPower));
+        // From full level where the clip above starts to silence where it has settled.
+        assert!((curve[0].0 - 4.0).abs() < 1e-6 && (curve[0].1 - 1.0).abs() < 1e-4);
+        let last = curve.last().unwrap();
+        assert!((last.0 - 8.0).abs() < 1e-6 && last.1 < 1e-3, "{last:?}");
+        assert!(curve.windows(2).all(|w| w[1].1 <= w[0].1 + 1e-6), "falls");
+        // The clip above has nothing below its fade-out edge.
+        assert!(crossfade_complements(&r[1], &r).is_empty());
+    }
+
+    #[test]
+    fn clips_that_do_not_overlap_draw_no_complement() {
+        let r = pair(9.0);
+        assert!(crossfade_complements(&r[0], &r).is_empty());
     }
 }
 
@@ -7614,6 +7789,150 @@ mod central_panel_smoke_tests {
         });
     }
 
+    /// The populated app's Sample track lane and the screen span of its clip at beat 1.
+    fn sample_clip_box(app: &mut SlimphonicApp, ctx: &egui::Context) -> (egui::Rect, f32, f32) {
+        let probe = layout_at(app, ctx, 1200.0);
+        let lane = probe.rows[2].1;
+        let view = view_of(app);
+        let inst = &app.tracks[2].sample_instances[0];
+        let len = inst.length_beats(&app.sample_library, app.tempo_bpm);
+        (
+            lane,
+            view.beat_to_x(lane, inst.start_beat),
+            view.beat_to_x(lane, inst.start_beat + len),
+        )
+    }
+
+    #[test]
+    fn a_right_press_on_a_fade_handle_resets_it_and_erases_nothing() {
+        crate::settings::with_temp_config_home(|| {
+            let (mut app, path) = populated_app();
+            let ctx = crate::fonts::context();
+            assert_eq!(
+                crate::controls::current().rmb_on_item(&egui::Modifiers::NONE),
+                crate::controls::RmbAction::Delete,
+                "an eraser scheme"
+            );
+            app.tracks[2].sample_instances[0].fade_in.manual_secs = Some(0.5);
+            app.tracks[2].sample_instances[0].gain_db = -6.0;
+            let (lane, x0, x1) = sample_clip_box(&mut app, &ctx);
+            assert!(x1 - x0 > 60.0, "wide enough for the semicircle");
+            let foot = view_of(&app).beat_to_x(lane, 1.0 + 0.5 * app.tempo_bpm / 60.0);
+            let triangle = egui::pos2(foot + 2.0, lane.top() + 5.0);
+            let semicircle = egui::pos2((x0 + x1) / 2.0, lane.bottom() - 4.0);
+            let before = placement_count(&app);
+
+            right_click_with(&mut app, &ctx, triangle, egui::Modifiers::NONE);
+            assert_eq!(placement_count(&app), before, "the clip stays");
+            assert_eq!(app.tracks[2].sample_instances[0].fade_in.manual_secs, None);
+
+            right_click_with(&mut app, &ctx, semicircle, egui::Modifiers::NONE);
+            assert_eq!(placement_count(&app), before, "the clip stays");
+            assert_eq!(app.tracks[2].sample_instances[0].gain_db, 0.0);
+
+            // Off the handles the same press still erases.
+            right_click_with(
+                &mut app,
+                &ctx,
+                egui::pos2((x0 + x1) / 2.0, lane.center().y),
+                egui::Modifiers::NONE,
+            );
+            assert_eq!(placement_count(&app), before - 1);
+            let _ = std::fs::remove_file(path);
+        });
+    }
+
+    #[test]
+    fn a_pointer_drag_on_a_fade_triangle_changes_the_fade() {
+        crate::settings::with_temp_config_home(|| {
+            let (mut app, path) = populated_app();
+            let ctx = crate::fonts::context();
+            app.tracks[2].sample_instances[0].fade_in.manual_secs = Some(0.5);
+            let (lane, _, _) = sample_clip_box(&mut app, &ctx);
+            let foot = view_of(&app).beat_to_x(lane, 1.0 + 0.5 * app.tempo_bpm / 60.0);
+            let start = egui::pos2(foot + 2.0, lane.top() + 5.0);
+            drag_with(
+                &mut app,
+                &ctx,
+                start,
+                start + egui::vec2(30.0, 0.0),
+                egui::Modifiers::NONE,
+            );
+            let secs = app.tracks[2].sample_instances[0]
+                .fade_in
+                .manual_secs
+                .expect("manual");
+            assert!(secs > 0.5, "dragged longer: {secs}");
+            assert_eq!(
+                app.tracks[2].sample_instances[0].start_beat, 1.0,
+                "not moved"
+            );
+            let _ = std::fs::remove_file(path);
+        });
+    }
+
+    #[test]
+    fn a_pointer_drag_on_the_semicircle_changes_the_gain_in_one_undo_step() {
+        crate::settings::with_temp_config_home(|| {
+            let (mut app, path) = populated_app();
+            let ctx = crate::fonts::context();
+            let (lane, x0, x1) = sample_clip_box(&mut app, &ctx);
+            let start = egui::pos2((x0 + x1) / 2.0, lane.bottom() - 4.0);
+            let steps = app.app_undo_stack.len();
+            drag_with(
+                &mut app,
+                &ctx,
+                start,
+                start + egui::vec2(0.0, -16.0),
+                egui::Modifiers::NONE,
+            );
+            let gain = app.tracks[2].sample_instances[0].gain_db;
+            assert!(gain > 1.0, "dragged up raises it: {gain}");
+            assert_eq!(
+                app.tracks[2].sample_instances[0].start_beat, 1.0,
+                "not moved"
+            );
+            assert_eq!(app.app_undo_stack.len(), steps + 1, "one step");
+            app.undo();
+            assert_eq!(app.tracks[2].sample_instances[0].gain_db, 0.0);
+            let _ = std::fs::remove_file(path);
+        });
+    }
+
+    #[test]
+    fn clicking_the_strip_of_a_covered_clip_selects_it_and_moving_it_brings_it_to_the_top() {
+        crate::settings::with_temp_config_home(|| {
+            let (mut app, path) = populated_app();
+            let ctx = crate::fonts::context();
+            let lower = app.tracks[2].sample_instances[0].id;
+            app.create_sample_instance(2, &path, 1.0);
+            let upper = app.tracks[2].sample_instances[1].id;
+            let (lane, x0, _) = sample_clip_box(&mut app, &ctx);
+            // Off the middle: once selected, the semicircle sits there.
+            let strip = egui::pos2(x0 + 12.0, lane.bottom() - 2.0);
+            click(&mut app, &ctx, strip);
+            let (_, sel) = app.selected_clip_instance().expect("selected");
+            assert_eq!(
+                sel.instance_id, lower,
+                "the covered clip, not the one above"
+            );
+            // Moving it puts it on top.
+            drag(&mut app, &ctx, strip, strip + egui::vec2(60.0, 0.0), 0.2);
+            let order: Vec<u64> = app.tracks[2]
+                .sample_instances
+                .iter()
+                .map(|c| c.id)
+                .collect();
+            let starts: Vec<f32> = app.tracks[2]
+                .sample_instances
+                .iter()
+                .map(|c| c.start_beat)
+                .collect();
+            assert_eq!(order, vec![upper, lower], "{starts:?}");
+            let _ = std::fs::remove_file(path);
+        });
+    }
+
     #[test]
     fn a_ctrl_click_on_a_second_clip_selects_both() {
         crate::settings::with_temp_config_home(|| {
@@ -8870,6 +9189,7 @@ mod central_panel_smoke_tests {
                     64.0,
                     2,
                     egui::Color32::WHITE,
+                    1.0,
                 );
             });
             let rects: Vec<egui::Rect> = flat_shapes(&output.shapes)

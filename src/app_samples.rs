@@ -452,6 +452,82 @@ impl SlimphonicApp {
         }
     }
 
+    /// A gain drag frame or right-click reset. A reset changes only that clip, in its own
+    /// undo step (none when it is at 0 dB). A shift (the press opened the drag's undo step)
+    /// moves every selected sample clip by the same dB when the dragged one is part of the
+    /// selection, else just the dragged one; the Status bar names the dragged clip's gain.
+    pub(crate) fn apply_sample_gain_edit(
+        &mut self,
+        track_id: u64,
+        edit: crate::ui::tracks::GainEdit,
+    ) {
+        use crate::ui::tracks::fade_handles::{gain_text, shifted_gain_db, GainEditKind};
+        let Some(idx) = self.tracks.iter().position(|t| t.id == track_id) else {
+            return;
+        };
+        let find = |app: &Self| {
+            app.tracks[idx]
+                .sample_instances
+                .iter()
+                .find(|c| c.id == edit.instance_id)
+                .map(|c| c.gain_db)
+        };
+        let Some(before) = find(self) else {
+            return;
+        };
+        match edit.kind {
+            GainEditKind::Reset => {
+                if before == 0.0 || self.refuse_if_frozen(idx) {
+                    return;
+                }
+                self.push_app_undo();
+                if let Some(inst) = self.tracks[idx]
+                    .sample_instances
+                    .iter_mut()
+                    .find(|c| c.id == edit.instance_id)
+                {
+                    inst.gain_db = 0.0;
+                }
+                self.status_message = Some(gain_text(0.0));
+            }
+            GainEditKind::Shift(delta) => {
+                let dragged = crate::app_clips::SelectedClipInstance {
+                    track_id,
+                    kind: crate::ClipKind::Sample,
+                    instance_id: edit.instance_id,
+                };
+                let mut targets: Vec<(u64, u64)> = vec![(track_id, edit.instance_id)];
+                if self.clip_selection.contains(&dragged) {
+                    targets = self
+                        .clip_selection
+                        .iter()
+                        .filter(|s| s.kind == crate::ClipKind::Sample)
+                        .map(|s| (s.track_id, s.instance_id))
+                        .collect();
+                }
+                for (target_track, instance_id) in targets {
+                    let Some(track) = self
+                        .tracks
+                        .iter_mut()
+                        .find(|t| t.id == target_track && !t.is_frozen())
+                    else {
+                        continue;
+                    };
+                    if let Some(inst) = track
+                        .sample_instances
+                        .iter_mut()
+                        .find(|c| c.id == instance_id)
+                    {
+                        inst.gain_db = shifted_gain_db(inst.gain_db, delta);
+                    }
+                }
+                if let Some(db) = find(self) {
+                    self.status_message = Some(gain_text(db));
+                }
+            }
+        }
+    }
+
     /// Finishes a Ctrl+drag duplicate of a sample clip.
     pub(crate) fn finish_duplicate_sample_instance(
         &mut self,
@@ -1052,6 +1128,87 @@ pub(crate) mod sample_clip_instance_tests {
         assert_eq!(app.app_undo_stack.len(), steps, "the frames push nothing");
         app.undo();
         assert_eq!(app.tracks[idx].sample_instances[0].fade_out, fresh);
+        std::fs::remove_file(&path).ok();
+    }
+
+    fn gain_of(app: &SlimphonicApp, idx: usize, n: usize) -> f32 {
+        app.tracks[idx].sample_instances[n].gain_db
+    }
+
+    fn shift(instance_id: u64, delta: f32) -> crate::ui::tracks::GainEdit {
+        crate::ui::tracks::GainEdit {
+            instance_id,
+            kind: crate::ui::tracks::fade_handles::GainEditKind::Shift(delta),
+        }
+    }
+
+    #[test]
+    fn right_click_on_the_semicircle_resets_to_zero_db() {
+        let (mut app, idx, path, order) = two_clips("gain_reset");
+        let track_id = app.tracks[idx].id;
+        app.tracks[idx].sample_instances[0].gain_db = -3.5;
+        let reset = crate::ui::tracks::GainEdit {
+            instance_id: order[0],
+            kind: crate::ui::tracks::fade_handles::GainEditKind::Reset,
+        };
+        app.apply_sample_gain_edit(track_id, reset);
+        assert_eq!(gain_of(&app, idx, 0), 0.0);
+        app.undo();
+        assert_eq!(gain_of(&app, idx, 0), -3.5, "one undo step");
+        // At 0 dB already: nothing to reset, nothing pushed.
+        app.tracks[idx].sample_instances[0].gain_db = 0.0;
+        let steps = app.app_undo_stack.len();
+        app.apply_sample_gain_edit(track_id, reset);
+        assert_eq!(app.app_undo_stack.len(), steps);
+        std::fs::remove_file(&path).ok();
+    }
+
+    #[test]
+    fn a_gain_drag_on_a_selected_clip_shifts_every_selected_sample_clip() {
+        let (mut app, idx, path, order) = two_clips("gain_selection");
+        let track_id = app.tracks[idx].id;
+        app.tracks[idx].sample_instances[1].gain_db = 20.0;
+        let sel = |instance_id| crate::app_clips::SelectedClipInstance {
+            track_id,
+            kind: crate::ClipKind::Sample,
+            instance_id,
+        };
+        app.clip_selection
+            .replace(vec![sel(order[0]), sel(order[1])]);
+        app.apply_sample_gain_edit(track_id, shift(order[0], -6.0));
+        assert_eq!(gain_of(&app, idx, 0), -6.0);
+        assert_eq!(
+            gain_of(&app, idx, 1),
+            14.0,
+            "the same dB, each from its own gain"
+        );
+        assert_eq!(app.status_message.as_deref(), Some("Gain −6.0 dB"));
+        // Each clamps on its own.
+        app.apply_sample_gain_edit(track_id, shift(order[0], 100.0));
+        assert_eq!(gain_of(&app, idx, 0), crate::clip_mix::MAX_GAIN_DB);
+        assert_eq!(gain_of(&app, idx, 1), crate::clip_mix::MAX_GAIN_DB);
+        // A clip outside the selection is dragged alone.
+        app.clip_selection.replace(vec![sel(order[1])]);
+        app.apply_sample_gain_edit(track_id, shift(order[0], -4.0));
+        assert_eq!(gain_of(&app, idx, 0), 20.0);
+        assert_eq!(gain_of(&app, idx, 1), crate::clip_mix::MAX_GAIN_DB);
+        std::fs::remove_file(&path).ok();
+    }
+
+    #[test]
+    fn a_gain_drag_is_one_undo_step() {
+        let (mut app, idx, path, order) = two_clips("gain_undo");
+        let track_id = app.tracks[idx].id;
+        // The press pushes the checkpoint; the frames after it push nothing.
+        app.push_app_undo();
+        let steps = app.app_undo_stack.len();
+        for _ in 0..6 {
+            app.apply_sample_gain_edit(track_id, shift(order[0], -1.5));
+        }
+        assert_eq!(app.app_undo_stack.len(), steps);
+        assert_eq!(gain_of(&app, idx, 0), -9.0);
+        app.undo();
+        assert_eq!(gain_of(&app, idx, 0), 0.0);
         std::fs::remove_file(&path).ok();
     }
 

@@ -72,6 +72,14 @@ pub(crate) enum CrossfadeLaw {
     EqualGain,
 }
 
+/// How much of the clips below a clip's level `g` leaves, by the crossfade `law`.
+pub(crate) fn complement_gain(law: CrossfadeLaw, g: f32) -> f32 {
+    match law {
+        CrossfadeLaw::EqualPower => (1.0 - g * g).max(0.0).sqrt(),
+        CrossfadeLaw::EqualGain => (1.0 - g).max(0.0),
+    }
+}
+
 /// One clip as the resolver reads it, in beats and seconds.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct ClipInput {
@@ -372,10 +380,7 @@ impl ResolvedClip {
         } else {
             self.fade_out_law
         };
-        match law.unwrap_or(CrossfadeLaw::EqualPower) {
-            CrossfadeLaw::EqualPower => (1.0 - g * g).max(0.0).sqrt(),
-            CrossfadeLaw::EqualGain => (1.0 - g).max(0.0),
-        }
+        complement_gain(law.unwrap_or(CrossfadeLaw::EqualPower), g)
     }
 
     #[cfg(test)]
