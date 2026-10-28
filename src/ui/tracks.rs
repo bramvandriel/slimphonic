@@ -1007,10 +1007,39 @@ fn draw_track_name_button(
     // The ❄'s hover text when the track is frozen (`Track::freeze_hover`),
     // and whether it is out of date (the ❄ then wears the warning colour).
     frozen: Option<(String, bool)>,
+    // The reason the track's instrument is missing (the hover); the name then
+    // wears a ⚠ in the warning colour.
+    missing: Option<String>,
 ) -> egui::Response {
     ui.scope(|ui| {
         ui.visuals_mut().selection.bg_fill = highlight;
         ui.visuals_mut().selection.stroke.color = theme::palette().clip_text;
+        if let Some(reason) = missing {
+            let mut job = egui::text::LayoutJob::default();
+            egui::RichText::new(format!("{} ", crate::ui::icons::WARNING))
+                .color(ui.visuals().warn_fg_color)
+                .append_to(
+                    &mut job,
+                    ui.style(),
+                    egui::FontSelection::Default,
+                    egui::Align::Center,
+                );
+            let name = match &frozen {
+                Some(_) => format!("{} {label}", crate::ui::icons::SNOWFLAKE),
+                None => label.to_string(),
+            };
+            egui::RichText::new(name).append_to(
+                &mut job,
+                ui.style(),
+                egui::FontSelection::Default,
+                egui::Align::Center,
+            );
+            let response = ui.add_sized(
+                [NAME_COL_WIDTH, KNOB_SIZE],
+                egui::SelectableLabel::new(selected, job),
+            );
+            return response.on_hover_text(reason);
+        }
         let Some((hover, stale)) = frozen else {
             return ui.add_sized(
                 [NAME_COL_WIDTH, KNOB_SIZE],

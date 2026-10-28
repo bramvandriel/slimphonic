@@ -33,6 +33,8 @@ pub(crate) struct PluginFacts {
     pub host_calls: Option<[u32; 5]>,
     /// The Generic tab's "Keep on one core", which the wrapper fills; `None` hides it.
     pub one_core: Option<crate::app_tracks::OneCore>,
+    /// The Web catalogue entry that lists this plugin, for a missing plugin's Install.
+    pub catalogue_id: Option<String>,
 }
 
 fn non_empty(text: &str) -> Option<String> {
@@ -45,6 +47,12 @@ fn catalogue_entry<'a>(catalog: &'a Catalog, key: &PluginKey) -> Option<&'a Entr
     catalog.plugins.iter().find(|e| {
         in_entry(e).is_some_and(|f| f.ids.iter().any(|id| id.eq_ignore_ascii_case(&key.id)))
     })
+}
+
+/// The `catalog_id` of the catalogue entry that lists `source`'s plugin id, if any.
+pub(crate) fn catalogue_id_of(catalog: &Catalog, source: &PluginSource) -> Option<String> {
+    let key = source.key()?;
+    catalogue_entry(catalog, &key).map(|e| e.catalog_id.clone())
 }
 
 /// The facts of the loaded plugin `source`: what the scan knows of it (a VST3 scan keeps no
@@ -88,6 +96,7 @@ pub(crate) fn plugin_facts(
         latency_ms: None,
         host_calls: None,
         one_core: None,
+        catalogue_id: entry.map(|e| e.catalog_id.clone()),
     }
 }
 

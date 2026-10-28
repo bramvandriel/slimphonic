@@ -35,6 +35,7 @@ Paths are relative to `src/`.
 | `ui/links_ui.rs` | The controller-link UI: the Status bar readout, the Links dialog and Ctrl+L; formats, draws, returns `LinkAction`s. |
 | `ui/list_click.rs` | Per-item double-click detection for list rows (`ClickTracker`, `ListClick`) and the scheme's rename click (`rename_click`, `rename_shift_click`). |
 | `ui/luthier_ui.rs` | Slim Luthier's dedicated panel: walnut and brass variant of the Triadic Synth vocabulary. |
+| `ui/missing_plugin_ui.rs` | A missing plugin's look and dialogs: the ⚠ Missing slot body, the action pills in the wrapper window, the slot menu items, the Locate file picker and the Replace dialog (actions in `app_missing.rs`). |
 | `ui/mixer.rs` | The Mixer: one strip per track plus Master, pan/volume knobs, routing endpoints and rope cables. |
 | `ui/mod.rs` | The `ui` module root: declares each panel's submodule. |
 | `ui/panel_probe.rs` | What bundled panels measure themselves with: synthetic control lists, throwaway effect slots, headless sizing. |

@@ -246,7 +246,7 @@ impl SlimphonicApp {
 
     /// Before a swap that brings `incoming` into `track`: a kept plugin
     /// must never render a block on a worker, so the flag goes up first.
-    fn keep_for_incoming(
+    pub(crate) fn keep_for_incoming(
         track: &audio::TrackHandle,
         incoming: &PluginSource,
         prefs: &crate::plugin_prefs::PluginPrefs,
@@ -268,6 +268,7 @@ impl SlimphonicApp {
         self.available_plugins = scan.plugins;
         self.unloadable_plugins = scan.unloadable;
         self.web_catalog.set_scanned(&self.available_plugins);
+        self.retry_missing_found_by_scan();
     }
 
     /// The library path of every plugin a track or an effect chain (Master's too) has loaded,
@@ -1079,6 +1080,7 @@ impl SlimphonicApp {
             midi_source: old.midi_source(),
             params: saved.params,
             state: saved.state,
+            missing: None,
         };
         let editor_was_open = old.show_editor.load(Ordering::Relaxed);
         let tab = *old.wrapper_tab.lock_ignore_poison();
@@ -1243,32 +1245,45 @@ impl SlimphonicApp {
         &mut self,
         restored: crate::app_undo::RestoredEffect,
     ) -> Arc<effects::EffectSlot> {
+        if let Some(missing) = restored.missing.clone() {
+            let mut slot = Self::missing_effect_slot(missing);
+            Self::carry_over_slot_settings(&mut slot, &restored);
+            return slot;
+        }
         match self.rebuild_effect_slot(&restored) {
             Ok(slot) => slot,
             Err(e) => {
                 self.status_message =
                     Some(format!("Failed to load {}: {e}", restored.display_name));
-                let mut slot = Self::missing_effect_slot(MissingPlugin::failed(
+                let mut slot = Self::missing_effect_slot(Arc::new(MissingPlugin::failed(
                     &restored.source,
                     &restored.display_name,
                     crate::app_undo::RemovedEffect {
-                        params: restored.params,
-                        state: restored.state,
+                        params: restored.params.clone(),
+                        state: restored.state.clone(),
                     },
                     e,
-                ));
-                effects::EffectSlot::reuse_id(&mut slot, restored.id);
-                slot.set_bypassed(restored.bypassed);
-                slot.set_sidechain_source(restored.sidechain_source);
-                slot.set_midi_source(restored.midi_source);
+                )));
+                Self::carry_over_slot_settings(&mut slot, &restored);
                 slot
             }
         }
     }
 
+    /// `restored`'s id, bypass and sidechain and MIDI sources on a new slot.
+    fn carry_over_slot_settings(
+        slot: &mut Arc<effects::EffectSlot>,
+        restored: &crate::app_undo::RestoredEffect,
+    ) {
+        effects::EffectSlot::reuse_id(slot, restored.id);
+        slot.set_bypassed(restored.bypassed);
+        slot.set_sidechain_source(restored.sidechain_source);
+        slot.set_midi_source(restored.midi_source);
+    }
+
     /// A pass-through slot standing in for `plugin`.
-    fn missing_effect_slot(plugin: MissingPlugin) -> Arc<effects::EffectSlot> {
-        effects::EffectSlot::new_missing(Arc::new(plugin))
+    pub(crate) fn missing_effect_slot(plugin: Arc<MissingPlugin>) -> Arc<effects::EffectSlot> {
+        effects::EffectSlot::new_missing(plugin)
     }
 
     /// `add_effect_to_chain` on the current selection (Master or the
@@ -1337,7 +1352,7 @@ impl SlimphonicApp {
                     plugin.display_name,
                     missing.reason.describe()
                 ));
-                let slot = Self::missing_effect_slot(missing);
+                let slot = Self::missing_effect_slot(Arc::new(missing));
                 slot.set_bypassed(data.bypassed);
                 chain.edit(|slots| slots.push(slot.clone()));
                 return Some(slot);

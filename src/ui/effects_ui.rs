@@ -3,9 +3,11 @@
 //! job), the effect-chain widget, and every instrument/effect editor
 //! pop-out window. The knob-cluster helpers live in `ui/widgets/`.
 
+use crate::app_missing::{MissingAction, MissingTarget};
 use crate::effects::SlotInput;
 use crate::lock::LockIgnorePoison;
 use crate::ui::icons;
+use crate::web_catalog::manifest::Catalog;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
@@ -13,6 +15,7 @@ use std::sync::Arc;
 use eframe::egui;
 
 use super::list_click::list_click;
+use super::missing_plugin_ui::{missing_menu_items, missing_panel, missing_slot_body};
 use super::plugin_facts::{draw_facts_line, plugin_facts, PluginFacts};
 use super::tracks::{select_or_open, track_color, SelectOpen};
 use super::widgets::{
@@ -2531,6 +2534,7 @@ fn draw_effect_editor_window(
     let mut gui_scale_picked = None;
     let mut keys_to_plugin_picked = None;
     let mut head_actions = GenericHeadActions::default();
+    let mut missing_action: Option<MissingAction> = None;
     let mut new_slot_source: Option<(SlotInput, u64)> = None;
     let mut playing_keys = false;
     let mut notes = Vec::new();
@@ -2708,11 +2712,8 @@ fn draw_effect_editor_window(
                                 }
                             }
                         } else if let Some(missing) = &slot.missing {
-                            ui.label(format!(
-                                "⚠ {} is missing ({}).",
-                                missing.display_name,
-                                missing.reason.describe()
-                            ));
+                            missing_action =
+                                missing_panel(ui, missing, facts.catalogue_id.is_some());
                         } else if slot.controls.is_empty() {
                             ui.weak("No adjustable parameters.");
                         } else {
@@ -2792,6 +2793,7 @@ fn draw_effect_editor_window(
         gui_scale_picked,
         keys_to_plugin_picked,
         head_actions,
+        missing_action,
         new_slot_source,
         playing_keys,
         notes,
@@ -2837,6 +2839,8 @@ struct EffectWindowOutcome {
     keys_to_plugin_picked: Option<bool>,
     /// The Generic tab's Reload and sleep checkbox.
     head_actions: GenericHeadActions,
+    /// A missing plugin's button pressed in the window.
+    missing_action: Option<MissingAction>,
     /// A track picked under "New sidechain input:" or "New MIDI input:"
     /// (its id), to route in.
     new_slot_source: Option<(SlotInput, u64)>,
@@ -3455,6 +3459,8 @@ struct ChainEdits {
     /// A reorder drag ended with the chain in a new order: the slot ids as
     /// they were when it started. The drag reorders live, frame by frame.
     reordered_from: Option<Vec<u64>>,
+    /// A missing plugin's action from its slot menu: the slot (`EffectSlot::id`) and what.
+    missing: Option<(u64, MissingAction)>,
 }
 
 /// Tests only: every slot box the last frame drew, left to right.
@@ -3511,6 +3517,8 @@ fn draw_effect_chain_ui(
     pointer_pos: Option<egui::Pos2>,
     pointer_released: bool,
     available_effects: &[AnyPluginInfo],
+    // Where a missing plugin's Install looks for its entry; `None` offers none.
+    catalog: Option<&Catalog>,
 ) -> ChainEdits {
     let mut result = None;
     // Each slot box's horizontal span as drawn, for placing a drop.
@@ -3518,6 +3526,7 @@ fn draw_effect_chain_ui(
     // Their common vertical span (every slot box is the same height).
     let mut slot_rows: Option<egui::Rangef> = None;
     let mut removed_slot = None;
+    let mut missing_action: Option<(u64, MissingAction)> = None;
     let mut reordered_from = None;
     // Counted from the snapshot drawn below, so the "+" square always
     // matches what the row shows.
@@ -3670,22 +3679,41 @@ fn draw_effect_chain_ui(
                                 let look = slot_look(bypassed, accent, ui.visuals());
                                 // The knobs' value arcs read `selection.bg_fill`.
                                 ui.visuals_mut().selection.bg_fill = look.knob_accent;
-                                ui.visuals_mut().override_text_color = look.text;
+                                ui.visuals_mut().override_text_color = match &slot.missing {
+                                    // The warning colour all through, so a missing slot reads at a glance.
+                                    Some(_) => Some(ui.visuals().warn_fg_color),
+                                    None => look.text,
+                                };
                                 ui.vertical(|ui| {
                                     ui.horizontal(|ui| {
+                                        let (shown_name, name_hover) = match &slot.missing {
+                                            Some(missing) => (
+                                                format!(
+                                                    "{} {}",
+                                                    icons::WARNING,
+                                                    truncate_label(&slot.display_name, 14)
+                                                ),
+                                                format!(
+                                                    "{} is missing: {}",
+                                                    slot.display_name,
+                                                    missing.reason.describe()
+                                                ),
+                                            ),
+                                            None => (
+                                                truncate_label(&slot.display_name, 16),
+                                                format!(
+                                                    "{} — click to select, click again (or double-click) to edit parameters",
+                                                    slot.display_name
+                                                ),
+                                            ),
+                                        };
                                         let label = ui
                                             .add(
-                                                egui::Label::new(truncate_label(
-                                                    &slot.display_name,
-                                                    16,
-                                                ))
-                                                .sense(egui::Sense::click())
-                                                .selectable(false),
+                                                egui::Label::new(shown_name)
+                                                    .sense(egui::Sense::click())
+                                                    .selectable(false),
                                             )
-                                            .on_hover_text(format!(
-                                                "{} — click to select, click again (or double-click) to edit parameters",
-                                                slot.display_name
-                                            ));
+                                            .on_hover_text(name_hover);
                                         let click = list_click(
                                             ui,
                                             egui::Id::new(("effect_slot", slot.id)),
@@ -3722,6 +3750,10 @@ fn draw_effect_chain_ui(
                                             look.underline;
                                         ui.separator();
                                     });
+                                    if let Some(missing) = &slot.missing {
+                                        missing_slot_body(ui, missing);
+                                        return;
+                                    }
                                     let curve_height =
                                         effect_slot_curve_strip(ui, slot, look.curve);
                                     draw_plugin_error(ui, &slot.readouts);
@@ -3806,6 +3838,16 @@ fn draw_effect_chain_ui(
                             ui.ctx().data_mut(|d| {
                                 d.insert_temp(egui::Id::new(EFFECT_SLOT_MENU_PROBE_ID), slot.id)
                             });
+                            if let Some(missing) = &slot.missing {
+                                let install = catalog
+                                    .and_then(|c| super::plugin_facts::catalogue_id_of(c, &missing.source))
+                                    .is_some();
+                                if let Some(action) = missing_menu_items(ui, missing, install) {
+                                    missing_action = Some((slot.id, action));
+                                    ui.close_menu();
+                                }
+                                ui.separator();
+                            }
                             // Right-click for destructive actions, as elsewhere.
                             if ui.button("Remove").clicked() {
                                 remove_idx = Some(i);
@@ -3963,6 +4005,7 @@ fn draw_effect_chain_ui(
         picked: result,
         removed: removed_slot,
         reordered_from,
+        missing: missing_action,
     }
 }
 
@@ -4274,6 +4317,7 @@ impl SlimphonicApp {
                                 pointer_pos,
                                 pointer_released,
                                 &available_effects,
+                                Some(&self.web_catalog.catalog),
                             );
                         }
                         None => {
@@ -4290,6 +4334,7 @@ impl SlimphonicApp {
                             pointer_pos,
                             pointer_released,
                             &available_effects,
+                            Some(&self.web_catalog.catalog),
                         );
                     }
                     None => {}
@@ -4311,6 +4356,9 @@ impl SlimphonicApp {
         }
         if let Some(slot) = edits.removed {
             self.remove_effect(chain_id, slot);
+        }
+        if let Some((slot, action)) = edits.missing {
+            self.apply_missing_action(MissingTarget::Effect(chain_id, slot), action);
         }
         if let Some((plugin, at)) = edits.picked {
             let added = match &chain_owner {
@@ -4348,6 +4396,7 @@ impl SlimphonicApp {
         let mut keys_picks = Vec::new();
         // The Generic head's picks, applied after the loops.
         let mut reload_slots = Vec::new();
+        let mut missing_actions: Vec<(MissingTarget, MissingAction)> = Vec::new();
         let mut sleep_picks = Vec::new();
         let mut one_core_picks = Vec::new();
         // The letters the effect wrappers grabbed for notes, played after.
@@ -4414,6 +4463,12 @@ impl SlimphonicApp {
                 if outcome.head_actions.reload {
                     reload_slots.push((crate::EffectChainId::Track(track.id), slot.id));
                 }
+                if let Some(action) = outcome.missing_action {
+                    missing_actions.push((
+                        MissingTarget::Effect(crate::EffectChainId::Track(track.id), slot.id),
+                        action,
+                    ));
+                }
                 if let Some(on) = outcome.head_actions.may_sleep {
                     sleep_picks.push((slot.source.key(), on, slot.readouts.clone()));
                 }
@@ -4476,6 +4531,12 @@ impl SlimphonicApp {
                 if outcome.head_actions.reload {
                     reload_slots.push((crate::EffectChainId::Master, slot.id));
                 }
+                if let Some(action) = outcome.missing_action {
+                    missing_actions.push((
+                        MissingTarget::Effect(crate::EffectChainId::Master, slot.id),
+                        action,
+                    ));
+                }
                 if let Some(on) = outcome.head_actions.may_sleep {
                     sleep_picks.push((slot.source.key(), on, slot.readouts.clone()));
                 }
@@ -4511,6 +4572,9 @@ impl SlimphonicApp {
         }
         for (chain, slot_id) in reload_slots {
             self.reload_effect(chain, slot_id);
+        }
+        for (target, action) in missing_actions {
+            self.apply_missing_action(target, action);
         }
 
         self.play_effect_wrapper_keys(ctx, playing_keys, &notes);
@@ -4680,6 +4744,7 @@ impl SlimphonicApp {
         let mut claim_actions = Vec::new();
         // The Generic head's picks, applied after the loop.
         let mut reload_tracks = Vec::new();
+        let mut missing_actions: Vec<(MissingTarget, MissingAction)> = Vec::new();
         let mut sleep_picks = Vec::new();
         let mut one_core_picks = Vec::new();
         let mut groovebox_outputs = Vec::new();
@@ -4734,6 +4799,9 @@ impl SlimphonicApp {
             if outcome.head_actions.reload {
                 reload_tracks.push(track.id);
             }
+            if let Some(action) = outcome.missing_action {
+                missing_actions.push((MissingTarget::Instrument(track.id), action));
+            }
             if let Some(out) = outcome.groovebox {
                 groovebox_outputs.push((track.id, out));
             }
@@ -4760,6 +4828,9 @@ impl SlimphonicApp {
         }
         for id in reload_tracks {
             self.reload_instrument(id);
+        }
+        for (target, action) in missing_actions {
+            self.apply_missing_action(target, action);
         }
         if let Some(id) = groovebox_space {
             self.toggle_groovebox_play(id);
@@ -4857,6 +4928,8 @@ struct WindowOutcome {
     keys_to_plugin_picked: Option<bool>,
     /// The Generic tab's Reload and sleep checkbox.
     head_actions: GenericHeadActions,
+    /// A missing plugin's button pressed in the window.
+    missing_action: Option<MissingAction>,
     /// The key events this editor's own window saw, for the app's one
     /// computer-keyboard driver (`SlimphonicApp::apply_keyboard_events`).
     keys: crate::computer_keyboard::KeyboardFeed,
@@ -5068,6 +5141,7 @@ fn draw_instrument_window(
     let gui_hidden_since = &mut track.gui_hidden_since;
     let mut keys_to_plugin_picked = None;
     let mut head_actions = GenericHeadActions::default();
+    let mut missing_action: Option<MissingAction> = None;
     let wrapper_keyboard_held_notes = &mut track.wrapper_keyboard_held_notes;
     // The engine's handle, named apart from the GUI-side `track`.
     let track_handle = &track.track;
@@ -5355,11 +5429,9 @@ fn draw_instrument_window(
                         ui.weak("No instrument loaded.");
                     }
                     InstrumentSlot::Missing { plugin, .. } => {
-                        ui.label(format!(
-                            "⚠ {} is missing ({}).",
-                            plugin.display_name,
-                            plugin.reason.describe()
-                        ));
+                        let install =
+                            super::plugin_facts::catalogue_id_of(catalog, &plugin.source).is_some();
+                        missing_action = missing_panel(ui, plugin, install);
                     }
                 }
             });
@@ -5469,6 +5541,7 @@ fn draw_instrument_window(
     outcome.gui_scale_picked = gui_scale_picked;
     outcome.keys_to_plugin_picked = keys_to_plugin_picked;
     outcome.head_actions = head_actions;
+    outcome.missing_action = missing_action;
     outcome.groovebox = groovebox_out;
     outcome.groovebox_step = groovebox_step;
     outcome
@@ -6324,6 +6397,7 @@ mod knob_taper_tests {
                     None,
                     false,
                     &[],
+                    None,
                 );
             });
         });
@@ -6388,6 +6462,7 @@ mod knob_taper_tests {
                         None,
                         false,
                         &[],
+                        None,
                     );
                 });
             });
@@ -6442,6 +6517,7 @@ mod knob_taper_tests {
                         None,
                         false,
                         &[],
+                        None,
                     );
                     let id = ui.make_persistent_id(egui::Id::new((
                         "effect_chain_scroll",
@@ -8084,6 +8160,7 @@ mod mini_curve_slot_tests {
                     None,
                     false,
                     &[],
+                    None,
                 );
                 height = ui.min_rect().bottom() - top;
             });
@@ -8161,7 +8238,7 @@ mod mini_curve_slot_tests {
     ) -> Vec<egui::Color32> {
         let out = ctx.run(Default::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
-                draw_effect_chain_ui(ui, chain, &mut None, accent, None, None, false, &[]);
+                draw_effect_chain_ui(ui, chain, &mut None, accent, None, None, false, &[], None);
             });
         });
         let solid = |stroke: &egui::epaint::PathStroke| match stroke.color {
@@ -8223,7 +8300,7 @@ mod mini_curve_slot_tests {
     ) -> Vec<egui::Color32> {
         let out = ctx.run(Default::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
-                draw_effect_chain_ui(ui, chain, &mut None, accent, None, None, false, &[]);
+                draw_effect_chain_ui(ui, chain, &mut None, accent, None, None, false, &[], None);
             });
         });
         out.shapes
@@ -9816,5 +9893,102 @@ mod chain_power_toggle_tests {
             });
         }
         assert!(chain.is_enabled());
+    }
+
+    /// Every text one frame paints, with the colour it was asked to be drawn in.
+    fn texts_with_colors(out: &egui::FullOutput) -> Vec<(String, Vec<egui::Color32>)> {
+        fn collect(shape: &egui::Shape, out: &mut Vec<(String, Vec<egui::Color32>)>) {
+            match shape {
+                egui::Shape::Text(t) => {
+                    let mut colors: Vec<egui::Color32> = t
+                        .galley
+                        .job
+                        .sections
+                        .iter()
+                        .map(|s| s.format.color)
+                        .collect();
+                    colors.extend(t.override_text_color);
+                    out.push((t.galley.text().to_string(), colors));
+                }
+                egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| collect(s, out)),
+                _ => {}
+            }
+        }
+        let mut texts = Vec::new();
+        for clipped in &out.shapes {
+            collect(&clipped.shape, &mut texts);
+        }
+        texts
+    }
+
+    #[test]
+    fn the_missing_slot_and_track_name_show_the_warning_and_reason() {
+        crate::settings::with_temp_config_home(|| {
+            let ctx = crate::fonts::context();
+            let warn = ctx.style().visuals.warn_fg_color;
+            let mut app = crate::SlimphonicApp::new(ctx.clone(), None, None);
+            let idx = app.add_track(crate::InstrumentKind::Sampler);
+            let source = crate::plugin_source::PluginSource::clap(
+                Path::new("/nowhere/Gone.clap"),
+                "gone.plugin",
+            );
+            let plugin = Arc::new(crate::missing_plugin::MissingPlugin::failed(
+                &source,
+                "Gone",
+                crate::app_undo::RemovedEffect {
+                    params: Vec::new(),
+                    state: None,
+                },
+                String::new(),
+            ));
+            assert!(plugin
+                .reason
+                .describe()
+                .contains("not found at /nowhere/Gone.clap"));
+            app.tracks[idx].name = "Lead".to_string();
+            app.tracks[idx].slot = crate::InstrumentSlot::Missing {
+                plugin: plugin.clone(),
+                sample_path: None,
+            };
+            let chain = effects::EffectChain::new();
+            chain.edit(|slots| slots.push(effects::EffectSlot::new_missing(plugin.clone())));
+            let out = ctx.run(Default::default(), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    draw_effect_chain_ui(
+                        ui,
+                        &chain,
+                        &mut None,
+                        egui::Color32::WHITE,
+                        None,
+                        None,
+                        false,
+                        &[],
+                        None,
+                    );
+                });
+            });
+            let texts = texts_with_colors(&out);
+            let slot_text = |wanted: &str| texts.iter().find(|(t, _)| t == wanted);
+            let (_, colors) = slot_text("⚠ Missing").expect("the slot says Missing");
+            assert!(colors.contains(&warn), "in the warning colour: {colors:?}");
+            assert!(slot_text("⚠ Gone").is_some(), "the slot's name wears the ⚠");
+
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 700.0));
+            let out = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    ..Default::default()
+                },
+                |ctx| {
+                    app.draw_central_panel(ctx);
+                },
+            );
+            let texts = texts_with_colors(&out);
+            let name = texts
+                .iter()
+                .find(|(t, _)| t == "⚠ Lead")
+                .expect("the track name wears the ⚠");
+            assert!(name.1.contains(&warn));
+        });
     }
 }

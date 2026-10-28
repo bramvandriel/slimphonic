@@ -731,6 +731,7 @@ fn draw_name_button(ui: &mut egui::Ui, i: usize, track: &mut Track, row: &mut Ro
             track
                 .freeze_hover()
                 .map(|hover| (hover, track.is_frozen_stale())),
+            None,
         );
         let name_response = name_drag(i, track.id, name_response, row);
         // Same select-then-open shape as every other
@@ -833,6 +834,7 @@ fn draw_name_button(ui: &mut egui::Ui, i: usize, track: &mut Track, row: &mut Ro
             track
                 .freeze_hover()
                 .map(|hover| (hover, track.is_frozen_stale())),
+            None,
         );
         let name_response = name_drag(i, track.id, name_response, row);
         let input_popup_id = egui::Id::new(("input_dialog_popup", track.id));
@@ -939,6 +941,10 @@ fn draw_name_button(ui: &mut egui::Ui, i: usize, track: &mut Track, row: &mut Ro
             track
                 .freeze_hover()
                 .map(|hover| (hover, track.is_frozen_stale())),
+            track
+                .slot
+                .missing()
+                .map(|m| format!("{} is missing: {}", m.display_name, m.reason.describe())),
         );
         let name_response = name_drag(i, track.id, name_response, row);
         // An empty Instrument track's name button picks a

@@ -26,6 +26,7 @@ mod app_midi;
 mod app_midi_links;
 mod app_midi_record;
 mod app_midi_sync;
+mod app_missing;
 mod app_plugin_host;
 mod app_project_io;
 mod app_routing;
@@ -1464,6 +1465,8 @@ struct SlimphonicApp {
     /// The open project folder; `None` = scratch.
     project_dir: Option<PathBuf>,
     folder_picker: Option<ui::FolderPicker>,
+    /// The Locate picker and Replace dialog of a missing plugin (`app_missing.rs`).
+    missing_dialogs: app_missing::MissingDialogs,
     /// The Export dialog while it is open (`ui/export_ui.rs`).
     export_dialog: Option<ui::export_ui::ExportDialog>,
     /// A running freeze, the decoded frozen buffers and what was published.
@@ -1759,6 +1762,7 @@ impl SlimphonicApp {
             duplicating_instance: None,
             project_dir: None,
             folder_picker: None,
+            missing_dialogs: Default::default(),
             export_dialog: None,
             freeze: app_freeze::FreezeState::new(),
             clip_audio: Default::default(),
@@ -2309,6 +2313,7 @@ impl eframe::App for SlimphonicApp {
         self.draw_web_inspector(ctx);
 
         self.draw_folder_picker_window(ctx);
+        self.draw_missing_plugin_dialogs(ctx);
         self.draw_export_dialog(ctx);
         self.draw_freeze_dialog(ctx);
         self.draw_bake_dialog(ctx);

@@ -242,6 +242,9 @@ struct EffectSnap {
     bypassed: bool,
     sidechain_source: Option<u64>,
     midi_source: Option<u64>,
+    /// The placeholder this slot was at the checkpoint (kept as it was, so
+    /// undoing a Retry, Locate or Replace brings it back unchanged).
+    missing: Option<Arc<crate::missing_plugin::MissingPlugin>>,
     /// Captured only when the slot leaves its chain (`stash_outgoing_effect`,
     /// `restore_chain`), never on every checkpoint: a plugin's state can be
     /// large.
@@ -267,6 +270,8 @@ pub(crate) struct RestoredEffect {
     pub midi_source: Option<u64>,
     pub params: Vec<(String, f32)>,
     pub state: Option<SavedPluginState>,
+    /// Set for a slot that was a placeholder: it comes back as that one.
+    pub missing: Option<Arc<crate::missing_plugin::MissingPlugin>>,
 }
 
 impl EffectSnap {
@@ -278,6 +283,7 @@ impl EffectSnap {
             bypassed: slot.is_bypassed(),
             sidechain_source: slot.sidechain_source(),
             midi_source: slot.midi_source(),
+            missing: slot.missing.clone(),
             removed: None,
         }
     }
@@ -296,6 +302,7 @@ impl EffectSnap {
             midi_source: self.midi_source,
             params,
             state,
+            missing: self.missing,
         }
     }
 }
@@ -539,7 +546,12 @@ impl SlimphonicApp {
         mut outgoing: Option<&mut Vec<EffectSnap>>,
     ) {
         let live = chain.snapshot();
-        for slot in live.iter().filter(|s| !target.iter().any(|e| e.id == s.id)) {
+        // A slot that is a different plugin than the checkpoint's (a placeholder
+        // that was retried, or the reverse) leaves like one the checkpoint lacks.
+        for slot in live
+            .iter()
+            .filter(|s| !target.iter().any(|e| survives(s, e)))
+        {
             let removed = self.capture_effect(slot);
             if let Some(entry) = outgoing
                 .as_deref_mut()
@@ -554,7 +566,7 @@ impl SlimphonicApp {
         }
         let mut slots = Vec::with_capacity(target.len());
         for entry in target {
-            match live.iter().find(|s| s.id == entry.id) {
+            match live.iter().find(|s| survives(s, &entry)) {
                 Some(slot) => {
                     // A deleted track took this slot's sources with it
                     // (`disconnect_slot_sources_from`); the checkpoint
@@ -635,7 +647,10 @@ impl SlimphonicApp {
     /// replacement or removal is undone. Waits for pending parameter
     /// changes to reach the plugin first, like a project save.
     fn capture_instrument_state(&self, track: &Track) -> Option<SavedPluginState> {
-        if matches!(track.slot, InstrumentSlot::Empty) {
+        if matches!(
+            track.slot,
+            InstrumentSlot::Empty | InstrumentSlot::Missing { .. }
+        ) {
             return None;
         }
         let heartbeat = self.audio.as_ref().map(|a| a.heartbeat_counter());
@@ -1216,11 +1231,22 @@ pub(crate) fn chain_fingerprint(
 /// one can't be reached by loading a sample in place; it's reloaded in
 /// place when it merely differs (`reload_changed_sample`). A Sample/Recording
 /// track has no instrument, so its sample never counts.
+/// Whether live `slot` is still the checkpoint's `entry`: the same id and, for a
+/// placeholder, the same one (a Retry, Locate or Replace made a different slot).
+fn survives(slot: &crate::effects::EffectSlot, entry: &EffectSnap) -> bool {
+    slot.id == entry.id
+        && match (&slot.missing, &entry.missing) {
+            (None, None) => true,
+            (Some(live), Some(then)) => Arc::ptr_eq(live, then),
+            _ => false,
+        }
+}
+
 fn keeps_instrument(track: &Track, slot: &SlotSnap) -> bool {
     match (slot, &track.slot) {
         (SlotSnap::Empty, InstrumentSlot::Empty) => true,
         (SlotSnap::Missing { plugin, .. }, InstrumentSlot::Missing { plugin: live, .. }) => {
-            plugin.source == live.source
+            Arc::ptr_eq(plugin, live)
         }
         (
             SlotSnap::Plugin {

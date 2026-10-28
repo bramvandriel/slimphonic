@@ -1,0 +1,506 @@
+//! What the user can do with a missing plugin (`missing_plugin.rs`): Retry,
+//! Locate, Install, Replace and Remove, on an instrument slot or an effect
+//! slot, each one app undo step. The buttons and dialogs are
+//! `ui/missing_plugin_ui.rs`; this file is the session-model side.
+
+use std::path::{Path, PathBuf};
+use std::sync::atomic::Ordering;
+use std::sync::Arc;
+
+use crate::app_bake::BakeCasualty;
+use crate::app_undo::RestoredEffect;
+use crate::lock::LockIgnorePoison;
+use crate::missing_plugin::{MissingPlugin, MissingReason};
+use crate::parameters::{ParameterId, ParameterOwner};
+use crate::plugin_source::PluginSource;
+use crate::{AnyPluginInfo, EffectChainId, InstrumentSlot, SlimphonicApp, TrackKind};
+
+/// Which placeholder an action is about: an instrument slot (by track id) or an
+/// effect slot (by chain and `EffectSlot::id`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum MissingTarget {
+    Instrument(u64),
+    Effect(EffectChainId, u64),
+}
+
+impl MissingTarget {
+    /// The owner automation targets and controller links name the plugin by.
+    fn owner(self) -> ParameterOwner {
+        match self {
+            MissingTarget::Instrument(track) => ParameterOwner::Instrument(track),
+            MissingTarget::Effect(EffectChainId::Track(track), slot) => {
+                ParameterOwner::TrackEffect(track, slot)
+            }
+            MissingTarget::Effect(EffectChainId::Master, slot) => {
+                ParameterOwner::MasterEffect(slot)
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum MissingAction {
+    Retry,
+    Locate,
+    Install,
+    Replace,
+    Remove,
+}
+
+/// The file picker Locate opens: lists folders and plugin files from `dir`.
+pub(crate) struct LocatePicker {
+    pub target: MissingTarget,
+    pub dir: PathBuf,
+    /// Why the last pick was refused.
+    pub refused: Option<String>,
+}
+
+/// The Replace flow: pick a plugin, then confirm what is cut.
+pub(crate) struct ReplaceDialog {
+    pub target: MissingTarget,
+    pub chosen: Option<AnyPluginInfo>,
+}
+
+/// The dialogs the missing-plugin actions open (at most one of each).
+#[derive(Default)]
+pub(crate) struct MissingDialogs {
+    pub locate: Option<LocatePicker>,
+    pub replace: Option<ReplaceDialog>,
+}
+
+impl SlimphonicApp {
+    /// The placeholder `target` names, if it is still one.
+    pub(crate) fn missing_at(&self, target: MissingTarget) -> Option<Arc<MissingPlugin>> {
+        match target {
+            MissingTarget::Instrument(id) => self
+                .tracks
+                .iter()
+                .find(|t| t.id == id)?
+                .slot
+                .missing()
+                .cloned(),
+            MissingTarget::Effect(chain, slot) => self
+                .effect_chain(chain)?
+                .snapshot()
+                .iter()
+                .find(|s| s.id == slot)?
+                .missing
+                .clone(),
+        }
+    }
+
+    /// Every placeholder in the session: instruments, track chains and Master's.
+    fn missing_targets(&self) -> Vec<MissingTarget> {
+        let mut out = Vec::new();
+        for track in &self.tracks {
+            if track.slot.missing().is_some() {
+                out.push(MissingTarget::Instrument(track.id));
+            }
+            out.extend(
+                track
+                    .track
+                    .effects
+                    .snapshot()
+                    .iter()
+                    .filter(|s| s.missing.is_some())
+                    .map(|s| MissingTarget::Effect(EffectChainId::Track(track.id), s.id)),
+            );
+        }
+        if let Some(audio) = &self.audio {
+            out.extend(
+                audio
+                    .master_effects
+                    .snapshot()
+                    .iter()
+                    .filter(|s| s.missing.is_some())
+                    .map(|s| MissingTarget::Effect(EffectChainId::Master, s.id)),
+            );
+        }
+        out
+    }
+
+    /// The Web catalogue entry that lists `missing`'s plugin id: Install is
+    /// offered only then.
+    pub(crate) fn install_entry_for(&self, missing: &MissingPlugin) -> Option<String> {
+        crate::ui::plugin_facts::catalogue_id_of(&self.web_catalog.catalog, &missing.source)
+    }
+
+    /// Does `action` on `target`; Locate and Replace open their dialogs.
+    pub(crate) fn apply_missing_action(&mut self, target: MissingTarget, action: MissingAction) {
+        let Some(missing) = self.missing_at(target) else {
+            return;
+        };
+        match action {
+            MissingAction::Retry => {
+                self.retry_missing(target);
+            }
+            MissingAction::Locate => {
+                let start = missing
+                    .source
+                    .path()
+                    .ancestors()
+                    .find(|d| d.is_dir())
+                    .map_or_else(|| PathBuf::from("."), Path::to_path_buf);
+                self.missing_dialogs.locate = Some(LocatePicker {
+                    target,
+                    dir: start,
+                    refused: None,
+                });
+            }
+            MissingAction::Install => {
+                if let Some(id) = self.install_entry_for(&missing) {
+                    self.left_tab = crate::ui::LeftTab::Web;
+                    self.web_tab.selected_entry = Some(id.clone());
+                    self.web_tab.inspector = Some(id);
+                }
+            }
+            MissingAction::Replace => {
+                self.missing_dialogs.replace = Some(ReplaceDialog {
+                    target,
+                    chosen: None,
+                });
+            }
+            MissingAction::Remove => self.remove_missing(target),
+        }
+    }
+
+    /// Loads the plugin again from where the placeholder says, with its saved
+    /// state, under the same slot. One undo step; nothing changes (and no step
+    /// is left) when it still does not load.
+    pub(crate) fn retry_missing(&mut self, target: MissingTarget) -> bool {
+        self.reload_missing(target, None)
+    }
+
+    /// Loads the placeholder's plugin from `rebind` when given (the path moved),
+    /// else from its own source. With `rebind` the slot always changes: it
+    /// ends up the live plugin, or a placeholder for the new path.
+    fn reload_missing(&mut self, target: MissingTarget, rebind: Option<PluginSource>) -> bool {
+        let Some(missing) = self.missing_at(target) else {
+            return false;
+        };
+        let source = rebind.clone().unwrap_or_else(|| missing.source.clone());
+        self.push_app_undo();
+        let result = match target {
+            MissingTarget::Instrument(track) => {
+                self.reload_missing_instrument(track, &missing, &source, rebind.is_some())
+            }
+            MissingTarget::Effect(chain, slot) => {
+                self.reload_missing_effect(chain, slot, &missing, &source, rebind.is_some())
+            }
+        };
+        match result {
+            Ok(()) => {
+                if self.missing_at(target).is_none() {
+                    self.status_message = Some(format!("{} is back.", missing.display_name));
+                }
+                true
+            }
+            Err(why) => {
+                self.cancel_pending_undo();
+                self.status_message = Some(format!(
+                    "{} is still missing ({}).",
+                    missing.display_name,
+                    MissingReason::of_failure(&source, why).describe()
+                ));
+                false
+            }
+        }
+    }
+
+    fn reload_missing_instrument(
+        &mut self,
+        track_id: u64,
+        missing: &MissingPlugin,
+        source: &PluginSource,
+        keep_placeholder: bool,
+    ) -> Result<(), String> {
+        let idx = self
+            .tracks
+            .iter()
+            .position(|t| t.id == track_id)
+            .ok_or("the track is gone")?;
+        let InstrumentSlot::Missing { sample_path, .. } = &self.tracks[idx].slot else {
+            return Err("the instrument is not a placeholder".to_string());
+        };
+        let sample_path = sample_path.clone();
+        let (editor_was_open, tab) = (self.tracks[idx].show_editor, self.tracks[idx].wrapper_tab);
+        // Its first load already reported the sample's warnings.
+        let mut ignored = crate::load_safety::LoadWarnings::default();
+        let loaded = self.try_load_instrument_onto_track(
+            idx,
+            source,
+            &missing.display_name,
+            &missing.saved.params,
+            sample_path.as_deref().map(|p| (p, &mut ignored)),
+            missing.saved.state.as_ref(),
+        );
+        match loaded {
+            Ok(refused) => {
+                let track = &mut self.tracks[idx];
+                track.wrapper_tab = tab;
+                track.show_editor = editor_was_open;
+                if refused {
+                    self.status_message = Some(format!(
+                        "{} refused its saved state; loaded its saved parameter values.",
+                        missing.display_name
+                    ));
+                }
+                Ok(())
+            }
+            Err(why) if keep_placeholder => {
+                self.tracks[idx].slot = InstrumentSlot::Missing {
+                    plugin: Arc::new(MissingPlugin::failed(
+                        source,
+                        &missing.display_name,
+                        missing.saved.clone(),
+                        why,
+                    )),
+                    sample_path,
+                };
+                Ok(())
+            }
+            Err(why) => Err(why),
+        }
+    }
+
+    fn reload_missing_effect(
+        &mut self,
+        chain_id: EffectChainId,
+        slot_id: u64,
+        missing: &MissingPlugin,
+        source: &PluginSource,
+        keep_placeholder: bool,
+    ) -> Result<(), String> {
+        let chain = self.effect_chain(chain_id).ok_or("the track is gone")?;
+        let old = chain
+            .snapshot()
+            .into_iter()
+            .find(|s| s.id == slot_id)
+            .ok_or("the effect is gone")?;
+        let restored = RestoredEffect {
+            id: old.id,
+            source: source.clone(),
+            display_name: missing.display_name.clone(),
+            bypassed: old.is_bypassed(),
+            sidechain_source: old.sidechain_source(),
+            midi_source: old.midi_source(),
+            params: missing.saved.params.clone(),
+            state: missing.saved.state.clone(),
+            missing: None,
+        };
+        let new = if keep_placeholder {
+            self.restore_effect_slot(restored)
+        } else {
+            self.rebuild_effect_slot(&restored)?
+        };
+        self.swap_effect_slot(chain_id, &old, new);
+        Ok(())
+    }
+
+    /// Puts `new` where `old` sits in chain `chain_id`, with `old`'s editor
+    /// window state, and drops `old` after the swap.
+    fn swap_effect_slot(
+        &mut self,
+        chain_id: EffectChainId,
+        old: &Arc<crate::effects::EffectSlot>,
+        new: Arc<crate::effects::EffectSlot>,
+    ) {
+        let Some(chain) = self.effect_chain(chain_id) else {
+            return;
+        };
+        let editor_was_open = old.show_editor.load(Ordering::Relaxed);
+        *new.wrapper_tab.lock_ignore_poison() = *old.wrapper_tab.lock_ignore_poison();
+        old.close_editor();
+        new.show_editor.store(editor_was_open, Ordering::Relaxed);
+        if let crate::app_tracks::EffectChainRef::Track(track) = &chain {
+            Self::keep_for_incoming(track, &new.source, &self.web_catalog.prefs);
+        }
+        let old_id = old.id;
+        let displaced = chain.edit(|slots| {
+            let at = slots.iter().position(|s| s.id == old_id)?;
+            Some(std::mem::replace(&mut slots[at], new))
+        });
+        // After `edit` released its locks.
+        drop(displaced);
+    }
+
+    /// Once a rescan: retries every placeholder whose plugin id the scan now
+    /// finds (rebinding to the scanned file when it is not where the project
+    /// says), as one undo step if any came back.
+    pub(crate) fn retry_missing_found_by_scan(&mut self) {
+        let found: Vec<(MissingTarget, PluginSource)> = self
+            .missing_targets()
+            .into_iter()
+            .filter_map(|target| {
+                let missing = self.missing_at(target)?;
+                let key = missing.source.key()?;
+                let scanned = self
+                    .available_plugins
+                    .iter()
+                    .find(|p| p.format() == key.format && p.key_id() == key.id)?;
+                Some((target, scanned.source()))
+            })
+            .collect();
+        if found.is_empty() {
+            return;
+        }
+        self.push_app_undo();
+        let back = self.within_last_undo_step(|app| {
+            found
+                .into_iter()
+                .filter(|(target, source)| {
+                    let same = app.missing_at(*target).is_some_and(|m| m.source == *source);
+                    app.reload_missing(*target, (!same).then(|| source.clone()))
+                })
+                .count()
+        });
+        if back == 0 {
+            self.cancel_pending_undo();
+        }
+    }
+
+    /// Locate: rebinds the placeholder to the plugin with its id inside `file`
+    /// and loads it, keeping the slot id and saved state. Refused, with
+    /// nothing changed, if `file` holds no plugin with that id.
+    pub(crate) fn locate_missing(
+        &mut self,
+        target: MissingTarget,
+        file: &Path,
+    ) -> Result<(), String> {
+        let missing = self
+            .missing_at(target)
+            .ok_or("The plugin is no longer missing.")?;
+        let key = missing
+            .source
+            .key()
+            .ok_or("This plugin has no id to look for in another file.")?;
+        let in_file = (missing.source.format().spec().plugins_in_file)(file)
+            .map_err(|e| format!("{} could not be read: {e}", file.display()))?;
+        let found = in_file
+            .iter()
+            .find(|p| p.key() == key)
+            .ok_or_else(|| format!("{} holds no plugin with the id {}.", file.display(), key.id))?;
+        self.reload_missing(target, Some(found.source()));
+        Ok(())
+    }
+
+    /// What replacing `target` cuts: the automation targets and controller
+    /// links aimed at the missing plugin, in the bake dialog's words.
+    pub(crate) fn replace_casualties(&self, target: MissingTarget) -> Vec<BakeCasualty> {
+        let owner = target.owner();
+        let aimed = |id: &ParameterId| {
+            let ParameterId::PluginParam(o, _) = id;
+            *o == owner
+        };
+        let mut out = Vec::new();
+        for track in self
+            .tracks
+            .iter()
+            .filter(|t| t.kind == TrackKind::Automation)
+        {
+            let count = track
+                .automation_targets
+                .iter()
+                .filter(|id| aimed(id))
+                .count();
+            if count > 0 {
+                out.push(BakeCasualty::AutomationTargets {
+                    track: track.id,
+                    count,
+                });
+            }
+        }
+        let links = self.links.iter().filter(|l| aimed(&l.target)).count();
+        if links > 0 {
+            out.push(BakeCasualty::ControllerLinks { count: links });
+        }
+        out
+    }
+
+    /// Replace, after the confirm: loads `plugin` in the placeholder's place
+    /// (its saved state does not carry over) and removes the automation
+    /// targets and links aimed at the old one. One undo step; nothing changes
+    /// if `plugin` fails to load.
+    pub(crate) fn replace_missing(
+        &mut self,
+        target: MissingTarget,
+        plugin: &AnyPluginInfo,
+    ) -> bool {
+        if self.missing_at(target).is_none() {
+            return false;
+        }
+        let owner = target.owner();
+        let source = plugin.source();
+        let name = Self::strip_slim_prefix(plugin.name()).to_string();
+        self.push_app_undo();
+        let loaded: Result<(), String> = match target {
+            MissingTarget::Instrument(track_id) => {
+                let Some(idx) = self.tracks.iter().position(|t| t.id == track_id) else {
+                    self.cancel_pending_undo();
+                    return false;
+                };
+                self.try_load_instrument_onto_track(idx, &source, &name, &[], None, None)
+                    .map(|_| {
+                        self.open_editor_after_pick(idx);
+                        self.instrument_changed(idx);
+                    })
+            }
+            MissingTarget::Effect(chain_id, slot_id) => {
+                let old = self
+                    .effect_chain(chain_id)
+                    .and_then(|c| c.snapshot().into_iter().find(|s| s.id == slot_id));
+                match old {
+                    None => Err("the effect is gone".to_string()),
+                    Some(old) => {
+                        self.instantiate_effect_slot(&source, &name, None)
+                            .map(|(new, _)| {
+                                new.set_bypassed(old.is_bypassed());
+                                new.set_sidechain_source(old.sidechain_source());
+                                new.set_midi_source(old.midi_source());
+                                self.swap_effect_slot(chain_id, &old, new);
+                                self.plugin_removed(owner);
+                            })
+                    }
+                }
+            }
+        };
+        if let Err(why) = loaded {
+            self.cancel_pending_undo();
+            self.status_message = Some(format!("Failed to load {name}: {why}"));
+            return false;
+        }
+        self.links.retain(|l| {
+            let ParameterId::PluginParam(o, _) = l.target;
+            o != owner
+        });
+        self.links_dirty = true;
+        true
+    }
+
+    /// Remove: the effect slot goes; an instrument slot becomes Empty. One undo
+    /// step, which brings the placeholder back.
+    pub(crate) fn remove_missing(&mut self, target: MissingTarget) {
+        match target {
+            MissingTarget::Effect(chain, slot) => self.remove_effect(chain, slot),
+            MissingTarget::Instrument(track_id) => {
+                let Some(idx) = self.tracks.iter().position(|t| t.id == track_id) else {
+                    return;
+                };
+                if self.tracks[idx].slot.missing().is_none() {
+                    return;
+                }
+                self.push_app_undo();
+                let track = &mut self.tracks[idx];
+                if track.reset_editor_for_new_instrument() {
+                    self.any_gui_destroyed_at = Some(self.ui_time);
+                }
+                track.show_editor = false;
+                track.slot = InstrumentSlot::Empty;
+                self.instrument_changed(idx);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;
