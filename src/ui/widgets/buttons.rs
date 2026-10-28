@@ -75,7 +75,7 @@ pub(crate) fn undo_redo_request(
     undo_redo_buttons(ui, can_undo, can_redo, keys, false)
 }
 
-/// [`undo_redo_request`] with the Top menu's DAW button face ([`daw_faced`]).
+/// [`undo_redo_request`] as two DAW [`pill_painted`] buttons (the Top menu).
 pub(crate) fn undo_redo_request_daw(
     ui: &mut egui::Ui,
     can_undo: bool,
@@ -94,16 +94,23 @@ fn undo_redo_buttons(
     use crate::edit_history::UndoStep;
     let (undo_key, redo_key) = undo_redo_keys(ui, keys);
     let add = |ui: &mut egui::Ui, enabled: bool, glyph: &str| {
-        let button = |ui: &mut egui::Ui| {
+        if faced {
+            let size = egui::vec2(
+                UNDO_REDO_MIN_SIZE.x.max(ui.spacing().interact_size.y),
+                ui.spacing().interact_size.y,
+            );
+            let accent = crate::theme::palette().daw_accent;
+            pill_painted(ui, size, false, accent, enabled, |painter, rect, color| {
+                let font = egui::FontId::proportional(crate::UI_FONT_SIZE);
+                let galley = painter.layout_no_wrap(glyph.to_owned(), font, color);
+                let at = egui::Align2::CENTER_CENTER.anchor_size(rect.center(), galley.size());
+                painter.galley(at.min, galley, color);
+            })
+        } else {
             ui.add_enabled(
                 enabled,
                 egui::Button::new(glyph).min_size(UNDO_REDO_MIN_SIZE),
             )
-        };
-        if faced {
-            daw_faced(ui, button)
-        } else {
-            button(ui)
         }
     };
     let (undo_clicked, redo_clicked) = ui
@@ -189,14 +196,90 @@ pub(crate) fn daw_toggle_button(
     })
 }
 
-/// An ordinary egui button (a text button, a menu button, a sized button) in the DAW face
-/// of [`daw_toggle_button`]: `add` draws it with no outline of its own (so hovering draws
-/// no bright line), then the subtle gradient goes over its flat fill and the hovered
-/// outline is drawn clipped to the button, which leaves only its corners showing.
-pub(crate) fn daw_faced(
+/// `daw_toggle_button` with a caller-painted glyph (`paint(painter, button rect, glyph
+/// colour)`). Always exactly `button_size`: a glyph wider than the button is clipped, never
+/// allowed to widen it, so a row of toggles keeps one size. `on_fill` is also the faint
+/// tint a hovered, unlit button takes.
+pub(crate) fn daw_toggle_button_painted(
+    ui: &mut egui::Ui,
+    button_size: egui::Vec2,
+    on: bool,
+    on_fill: egui::Color32,
+    paint: impl FnOnce(&egui::Painter, egui::Rect, egui::Color32),
+) -> egui::Response {
+    pill_painted(ui, button_size, on, on_fill, true, paint)
+}
+
+/// The pill's corner radius: every DAW button and toggle, one shape.
+pub(crate) const PILL_ROUNDING: f32 = 3.0;
+
+/// How far a hovered, unlit pill leans toward its accent.
+const PILL_HOVER_TINT: f32 = 0.22;
+
+/// The one button primitive of the DAW chrome: a button or a toggle, text or a painted
+/// glyph, `size` exactly. Off: the theme's inactive fill. Hovered: a faint wash of `accent`,
+/// the label in the strong text colour, and a square of the hovered outline colour drawn
+/// exactly behind the rounded face, so only its four corners show. On: `accent`, white
+/// label. Every face has the subtle gradient (`look::fill_rect`). Disabled: no hover, the
+/// label weak, no clicks.
+pub(crate) fn pill_painted(
+    ui: &mut egui::Ui,
+    size: egui::Vec2,
+    on: bool,
+    accent: egui::Color32,
+    enabled: bool,
+    paint: impl FnOnce(&egui::Painter, egui::Rect, egui::Color32),
+) -> egui::Response {
+    let sense = if enabled {
+        egui::Sense::click()
+    } else {
+        egui::Sense::hover()
+    };
+    let (rect, response) = ui.allocate_exact_size(size, sense);
+    let visuals = ui.visuals();
+    let base = visuals.widgets.inactive.bg_fill;
+    let hovered = enabled && response.hovered();
+    let (fill, color) = if on {
+        let fill = if hovered {
+            super::look::lighten(accent, 0.08)
+        } else {
+            accent
+        };
+        (fill, egui::Color32::WHITE)
+    } else if hovered {
+        (
+            base.lerp_to_gamma(accent, PILL_HOVER_TINT),
+            visuals.strong_text_color(),
+        )
+    } else if enabled {
+        (base, visuals.text_color())
+    } else {
+        (base, visuals.weak_text_color())
+    };
+    if ui.is_rect_visible(rect) {
+        let painter = ui.painter().with_clip_rect(rect);
+        if hovered {
+            // Exactly the face's rect, unrounded: only the corners show around it.
+            painter.rect_filled(rect, 0.0, visuals.widgets.hovered.bg_stroke.color);
+        }
+        super::look::fill_rect(&painter, rect, PILL_ROUNDING, fill);
+        paint(&painter, rect, color);
+        #[cfg(test)]
+        ui.ctx()
+            .data_mut(|d| d.insert_temp(response.id.with("toggle_fill"), fill));
+    }
+    response
+}
+
+/// An input field or a flat dropdown in the DAW chrome (the tempo box, Time signature,
+/// Grid): `add` draws it with the pill's corner radius and no outline of its own; hovered,
+/// a square of the hovered outline colour goes exactly behind it, as a pill's does, so only
+/// its four corners show.
+pub(crate) fn flat_field(
     ui: &mut egui::Ui,
     add: impl FnOnce(&mut egui::Ui) -> egui::Response,
 ) -> egui::Response {
+    let slot = ui.painter().add(egui::Shape::Noop);
     let response = ui
         .scope(|ui| {
             let widgets = &mut ui.visuals_mut().widgets;
@@ -208,73 +291,67 @@ pub(crate) fn daw_faced(
             ] {
                 v.bg_stroke = egui::Stroke::NONE;
                 v.expansion = 0.0;
+                v.rounding = egui::Rounding::same(PILL_ROUNDING);
             }
             add(ui)
         })
         .inner;
-    if ui.is_rect_visible(response.rect) {
-        let visuals = ui.style().interact(&response);
-        let painter = ui.painter().with_clip_rect(response.rect);
-        super::look::sheen(&painter, response.rect, visuals.rounding.nw);
-        painter.rect_stroke(response.rect, visuals.rounding, visuals.bg_stroke);
+    if response.hovered() {
+        let color = ui.visuals().widgets.hovered.bg_stroke.color;
+        ui.painter()
+            .set(slot, egui::Shape::rect_filled(response.rect, 0.0, color));
     }
     response
 }
 
-/// A text toggle in the DAW face (Snap): lit with `on_fill` while on, sized to its label.
-pub(crate) fn daw_text_toggle(
-    ui: &mut egui::Ui,
-    text: &str,
-    on: bool,
-    on_fill: egui::Color32,
-) -> egui::Response {
+/// The width a text pill needs for `text`: its measured label plus the button padding.
+pub(crate) fn pill_width(ui: &egui::Ui, text: &str) -> f32 {
     let font = egui::FontId::proportional(crate::UI_FONT_SIZE);
-    let width = ui
-        .painter()
+    ui.painter()
         .layout_no_wrap(text.to_owned(), font, egui::Color32::WHITE)
         .size()
         .x
-        + 2.0 * ui.spacing().button_padding.x;
-    let size = egui::vec2(width, ui.spacing().interact_size.y);
-    daw_toggle_button(ui, size, on, text, None, on_fill)
+        + 2.0 * ui.spacing().button_padding.x
 }
 
-/// `daw_toggle_button` with a caller-painted glyph (`paint(painter, button rect, glyph
-/// colour)`). Always exactly `button_size`: a glyph wider than the button is clipped, never
-/// allowed to widen it, so a row of toggles keeps one size.
-pub(crate) fn daw_toggle_button_painted(
+/// A text pill `width` wide (its label's own width when `None`), cut with an ellipsis if
+/// it doesn't fit: [`pill_painted`] with a label.
+pub(crate) fn pill(
     ui: &mut egui::Ui,
-    button_size: egui::Vec2,
+    text: &str,
+    width: Option<f32>,
     on: bool,
-    on_fill: egui::Color32,
-    paint: impl FnOnce(&egui::Painter, egui::Rect, egui::Color32),
+    accent: egui::Color32,
+    enabled: bool,
 ) -> egui::Response {
-    let (rect, response) = ui.allocate_exact_size(button_size, egui::Sense::click());
-    let visuals = *ui.style().interact(&response);
-    let (fill, color) = if on {
-        (on_fill, egui::Color32::WHITE)
-    } else if response.hovered() {
-        (visuals.bg_fill, ui.visuals().text_color())
-    } else {
-        (
-            ui.visuals().widgets.inactive.bg_fill,
-            ui.visuals().text_color(),
-        )
-    };
-    if ui.is_rect_visible(rect) {
-        let painter = ui.painter().with_clip_rect(rect);
-        if super::look::rich(&painter) {
-            super::look::fill_rect(&painter, rect, visuals.rounding.nw, fill);
-            painter.rect_stroke(rect, visuals.rounding, visuals.bg_stroke);
-        } else {
-            painter.rect(rect, visuals.rounding, fill, visuals.bg_stroke);
-        }
-        paint(&painter, rect, color);
-        #[cfg(test)]
-        ui.ctx()
-            .data_mut(|d| d.insert_temp(response.id.with("toggle_fill"), fill));
-    }
-    response
+    let width = width.unwrap_or_else(|| pill_width(ui, text));
+    let size = egui::vec2(width, ui.spacing().interact_size.y);
+    let pad = ui.spacing().button_padding.x;
+    pill_painted(ui, size, on, accent, enabled, |painter, rect, color| {
+        let font = egui::FontId::proportional(crate::UI_FONT_SIZE);
+        let mut job = egui::text::LayoutJob::simple_singleline(text.to_owned(), font, color);
+        job.wrap = egui::text::TextWrapping::truncate_at_width((rect.width() - 2.0 * pad).max(0.0));
+        let galley = painter.layout_job(job);
+        let at = egui::Align2::CENTER_CENTER.anchor_size(rect.center(), galley.size());
+        painter.galley(at.min, galley, color);
+    })
+}
+
+/// A plain text button in the DAW chrome: a [`pill`] in the DAW accent, never lit.
+pub(crate) fn pill_button(ui: &mut egui::Ui, text: &str) -> egui::Response {
+    pill(
+        ui,
+        text,
+        None,
+        false,
+        crate::theme::palette().daw_accent,
+        true,
+    )
+}
+
+/// A text toggle in the DAW chrome (Snap, Show all): a [`pill`] lit with the DAW accent.
+pub(crate) fn pill_toggle(ui: &mut egui::Ui, text: &str, on: bool) -> egui::Response {
+    pill(ui, text, None, on, crate::theme::palette().daw_accent, true)
 }
 
 /// A small hand-painted round button (a `+`/`-` step) in `rect`, whose

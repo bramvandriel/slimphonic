@@ -418,8 +418,11 @@ pub(super) fn draw_web_tab(ui: &mut egui::Ui, app: &mut SlimphonicApp) {
         .filter(|e| e.score.editors_pick)
         .count();
     ui.horizontal(|ui| {
-        ui.toggle_value(&mut app.web_tab.show_all, "Show all")
-            .on_hover_text("Off: only the editor's picks. On: every plugin in the catalogue.");
+        let show_all = crate::ui::widgets::pill_toggle(ui, "Show all", app.web_tab.show_all);
+        if show_all.clicked() {
+            app.web_tab.show_all = !app.web_tab.show_all;
+        }
+        show_all.on_hover_text("Off: only the editor's picks. On: every plugin in the catalogue.");
         ui.weak(if app.web_tab.show_all {
             format!("{total} plugins")
         } else {

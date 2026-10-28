@@ -180,8 +180,14 @@ fn dropout_summary(snapshot: &audio::DropoutSnapshot) -> [(&'static str, &'stati
     ]
 }
 
-/// Fixed, so the note readout inside it never shifts the buttons beside it.
-const MIDI_BUTTON_WIDTH: f32 = 150.0;
+/// One width for the Top menu's dialog buttons (Audio, Controls, MIDI, Links): the widest of
+/// their labels, so they line up and the MIDI button's note readout never shifts the row.
+pub(crate) fn top_menu_button_width(ui: &egui::Ui) -> f32 {
+    ["Audio", "Controls", "MIDI", "Links"]
+        .iter()
+        .map(|label| crate::ui::widgets::pill_width(ui, label))
+        .fold(0.0, f32::max)
+}
 
 /// The resident-pages field of `/proc/self/statm` (its second).
 fn parse_statm_resident_pages(text: &str) -> Option<u64> {
@@ -247,7 +253,8 @@ impl SlimphonicApp {
                     // they'd resize slightly on every toggle and drift out of
                     // alignment with each other.
                     let transport_button_size = egui::vec2(28.0, ui.spacing().interact_size.y);
-                    let off_fill = ui.visuals().widgets.inactive.bg_fill;
+                    // Never lit: the accent is only the faint hover tint.
+                    let off_fill = theme::palette().daw_accent;
                     let play =
                         daw_toggle_button(ui, transport_button_size, false, icon, None, off_fill)
                             .on_hover_text(hover);
@@ -332,22 +339,25 @@ impl SlimphonicApp {
 
                     let time_sig_label = format!("{}/{}", self.time_sig_num, self.time_sig_den);
                     let meter_before = self.time_sig();
-                    crate::ui::widgets::flat_dropdown("time_sig_combo")
-                        .width(42.0)
-                        .selected_text(time_sig_label)
-                        .show_ui(ui, |ui| {
-                            for (num, den) in TIME_SIG_PRESETS {
-                                let is_selected =
-                                    self.time_sig_num == num && self.time_sig_den == den;
-                                if ui
-                                    .selectable_label(is_selected, format!("{num}/{den}"))
-                                    .clicked()
-                                {
-                                    self.time_sig_num = num;
-                                    self.time_sig_den = den;
+                    crate::ui::widgets::flat_field(ui, |ui| {
+                        crate::ui::widgets::flat_dropdown("time_sig_combo")
+                            .width(42.0)
+                            .selected_text(time_sig_label)
+                            .show_ui(ui, |ui| {
+                                for (num, den) in TIME_SIG_PRESETS {
+                                    let is_selected =
+                                        self.time_sig_num == num && self.time_sig_den == den;
+                                    if ui
+                                        .selectable_label(is_selected, format!("{num}/{den}"))
+                                        .clicked()
+                                    {
+                                        self.time_sig_num = num;
+                                        self.time_sig_den = den;
+                                    }
                                 }
-                            }
-                        });
+                            })
+                            .response
+                    });
                     // A generator bakes the bar length into its notes.
                     if self.time_sig() != meter_before {
                         self.rerender_generators();
@@ -363,12 +373,7 @@ impl SlimphonicApp {
                         true,
                         &mut self.grid_division,
                     );
-                    let snap = crate::ui::widgets::daw_text_toggle(
-                        ui,
-                        "Snap",
-                        self.snap_enabled,
-                        theme::palette().daw_accent,
-                    );
+                    let snap = crate::ui::widgets::pill_toggle(ui, "Snap", self.snap_enabled);
                     if snap.clicked() {
                         self.snap_enabled = !self.snap_enabled;
                     }
@@ -551,13 +556,22 @@ impl SlimphonicApp {
     /// The "File" dropdown: New/Open/Save/Export (a placeholder), then
     /// the "Recent" list. Open and Save As use `FolderPicker`.
     fn draw_file_menu(&mut self, ui: &mut egui::Ui) {
-        let file_button = |ui: &mut egui::Ui| -> egui::Response {
-            egui::menu::menu_custom_button(ui, egui::Button::new("File"), |ui| {
-                self.file_menu_entries(ui)
-            })
-            .response
-        };
-        crate::ui::widgets::daw_faced(ui, file_button);
+        let button = crate::ui::widgets::pill_button(ui, "File");
+        let id = ui.make_persistent_id("file_menu_popup");
+        if button.clicked() {
+            ui.memory_mut(|m| m.toggle_popup(id));
+        }
+        egui::popup::popup_below_widget(
+            ui,
+            id,
+            &button,
+            egui::PopupCloseBehavior::CloseOnClick,
+            |ui| {
+                crate::ui::widgets::apply_menu_style(ui.style_mut());
+                ui.set_min_width(180.0);
+                self.file_menu_entries(ui);
+            },
+        );
     }
 
     /// The File menu's entries.
@@ -650,12 +664,14 @@ impl SlimphonicApp {
             self.midi_clock_receiving(),
         );
         let mut response = if view.editable {
-            ui.add(
-                egui::DragValue::new(&mut self.tempo_bpm)
-                    .speed(0.5)
-                    .range(20.0..=300.0)
-                    .suffix(" BPM"),
-            )
+            crate::ui::widgets::flat_field(ui, |ui| {
+                ui.add(
+                    egui::DragValue::new(&mut self.tempo_bpm)
+                        .speed(0.5)
+                        .range(20.0..=300.0)
+                        .suffix(" BPM"),
+                )
+            })
         } else {
             // A label that still senses clicks, so the menu opens from it.
             ui.add(
@@ -777,14 +793,22 @@ impl SlimphonicApp {
         action: &mut Option<super::links_ui::LinkAction>,
     ) {
         let full = view.pending.is_some();
-        let button =
-            crate::ui::widgets::daw_faced(ui, |ui| ui.button("Links")).on_hover_text(if full {
-                "Link the last tweaked parameter to the hardware knob (Ctrl+L), \
+        let width = top_menu_button_width(ui);
+        let button = crate::ui::widgets::pill(
+            ui,
+            "Links",
+            Some(width),
+            false,
+            theme::palette().daw_accent,
+            true,
+        )
+        .on_hover_text(if full {
+            "Link the last tweaked parameter to the hardware knob (Ctrl+L), \
              and manage every link"
-            } else {
-                "Manage controller links; move a parameter and a hardware knob \
+        } else {
+            "Manage controller links; move a parameter and a hardware knob \
              to link them (Ctrl+L)"
-            });
+        });
         if button.clicked() {
             self.links_popup_open = !self.links_popup_open;
         }
@@ -800,12 +824,15 @@ impl SlimphonicApp {
             Some((_, device, note)) => format!("{device} {note}"),
             None => "MIDI".to_string(),
         };
-        let button = crate::ui::widgets::daw_faced(ui, |ui| {
-            ui.add_sized(
-                [MIDI_BUTTON_WIDTH, ui.spacing().interact_size.y],
-                egui::Button::new(text).truncate(),
-            )
-        })
+        let width = top_menu_button_width(ui);
+        let button = crate::ui::widgets::pill(
+            ui,
+            &text,
+            Some(width),
+            false,
+            theme::palette().daw_accent,
+            true,
+        )
         .on_hover_text(if any_present {
             "MIDI input devices"
         } else {
@@ -914,8 +941,16 @@ impl SlimphonicApp {
     }
 
     fn draw_audio_settings_button(&mut self, ui: &mut egui::Ui) {
-        let button = crate::ui::widgets::daw_faced(ui, |ui| ui.button("Audio"))
-            .on_hover_text("Sample rate and buffer size");
+        let width = top_menu_button_width(ui);
+        let button = crate::ui::widgets::pill(
+            ui,
+            "Audio",
+            Some(width),
+            false,
+            theme::palette().daw_accent,
+            true,
+        )
+        .on_hover_text("Sample rate and buffer size");
         if button.clicked() {
             self.audio_settings_popup_open = !self.audio_settings_popup_open;
         }
@@ -1199,7 +1234,7 @@ impl SlimphonicApp {
 
         // The dropout counters live in the popup only: they are debug
         // detail, not something the button itself should alarm users with.
-        let button = crate::ui::widgets::daw_faced(ui, |ui| ui.button("CPU"))
+        let button = crate::ui::widgets::pill_button(ui, "CPU")
             .on_hover_text("Click to break this down by plugin and see audio dropouts");
         if button.clicked() {
             let was_open = ui.memory(|m| m.is_popup_open(popup_id));

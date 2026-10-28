@@ -756,11 +756,20 @@ pub(crate) fn grid_division_combo(
     if let Some(width) = width {
         combo = combo.width(width);
     }
-    combo.show_ui(ui, |ui| {
-        for option in crate::GRID_OPTIONS {
-            ui.selectable_value(division, option, crate::grid_option_label(option));
-        }
-    });
+    let show = |ui: &mut egui::Ui| {
+        combo
+            .show_ui(ui, |ui| {
+                for option in crate::GRID_OPTIONS {
+                    ui.selectable_value(division, option, crate::grid_option_label(option));
+                }
+            })
+            .response
+    };
+    if flat {
+        crate::ui::widgets::flat_field(ui, show);
+    } else {
+        show(ui);
+    }
 }
 
 #[cfg(test)]

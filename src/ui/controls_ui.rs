@@ -31,8 +31,16 @@ impl SlimphonicApp {
     /// The "Controls" button and its dialog; a change is installed as the
     /// current scheme and saved at once.
     pub(crate) fn draw_controls_button(&mut self, ui: &mut egui::Ui) {
-        let button = crate::ui::widgets::daw_faced(ui, |ui| ui.button("Controls"))
-            .on_hover_text("Mouse gestures: the modifiers, right-click and rename");
+        let width = super::top_bar::top_menu_button_width(ui);
+        let button = crate::ui::widgets::pill(
+            ui,
+            "Controls",
+            Some(width),
+            false,
+            crate::theme::palette().daw_accent,
+            true,
+        )
+        .on_hover_text("Mouse gestures: the modifiers, right-click and rename");
         if button.clicked() {
             self.controls_popup_open = !self.controls_popup_open;
         }

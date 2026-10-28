@@ -158,7 +158,7 @@ conversation, not ad hoc descriptions like "the left panel":
   silences everything (`stop_all`: the clip preview, a MIDI device's held
   notes, and `AudioEngine::panic`, which at the next block resets every
   instrument with CC 120/123 on all 16 channels and resets every effect,
-  Master's too; LADSPA has no reset). The MIDI button (a fixed 150 px, `MIDI_BUTTON_WIDTH`) opens the device list: every device
+  Master's too; LADSPA has no reset). The MIDI button (the Top menu's dialog-button width, `top_menu_button_width`, shared with Audio, Controls and Links) opens the device list: every device
   with its enable switch, presence, connect error and a Reassign for an absent one (rows "to <device>").
 - **Status bar** (`TopBottomPanel::top`, id `"feedback_row"`) — full
   width, 22px, directly below the Top menu. Transient feedback only:

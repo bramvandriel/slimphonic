@@ -2680,7 +2680,7 @@ impl SlimphonicApp {
                 ui.horizontal(|ui| {
                     // So the focus outline isn't clipped.
                     ui.add_space(1.0);
-                    if ui.button(SAMPLE_LIBRARIES_BUTTON).clicked() {
+                    if crate::ui::widgets::pill_button(ui, SAMPLE_LIBRARIES_BUTTON).clicked() {
                         self.open_sample_libraries_adding();
                     }
                 });
