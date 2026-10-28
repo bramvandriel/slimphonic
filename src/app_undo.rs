@@ -143,6 +143,7 @@ struct TrackSnapshot {
 enum InstrumentSnapshot {
     Empty,
     Plugin { sample_path: Option<String> },
+    Missing { sample_path: Option<String> },
 }
 
 // App-level undo/redo, coarser than the piano roll's: the whole track
@@ -248,6 +249,7 @@ struct EffectSnap {
 }
 
 /// What brings a removed slot's plugin back as it was.
+#[derive(Clone)]
 pub(crate) struct RemovedEffect {
     /// Its parameter values, for a plugin without a state (LADSPA) or one
     /// that refuses it.
@@ -308,6 +310,11 @@ enum SlotSnap {
         source: PluginSource,
         display_name: String,
         params: Vec<(String, f32)>,
+        sample_path: Option<PathBuf>,
+    },
+    /// A placeholder comes back as it was: nothing to load, so nothing to fail.
+    Missing {
+        plugin: Arc<crate::missing_plugin::MissingPlugin>,
         sample_path: Option<PathBuf>,
     },
 }
@@ -389,9 +396,9 @@ impl SlimphonicApp {
                     solo: c.solo,
                     kind: c.kind,
                     route_targets: c.route_targets.clone(),
-                    slot: match c.slot.handle() {
-                        None => SlotSnap::Empty,
-                        Some(handle) => SlotSnap::Plugin {
+                    slot: match &c.slot {
+                        InstrumentSlot::Empty => SlotSnap::Empty,
+                        InstrumentSlot::Plugin(handle) => SlotSnap::Plugin {
                             source: handle.source.clone(),
                             display_name: handle.display_name.clone(),
                             params: handle
@@ -400,6 +407,13 @@ impl SlimphonicApp {
                                 .map(|ctl| (ctl.name().to_string(), ctl.value.get()))
                                 .collect(),
                             sample_path: handle.sample_path.lock_ignore_poison().clone(),
+                        },
+                        InstrumentSlot::Missing {
+                            plugin,
+                            sample_path,
+                        } => SlotSnap::Missing {
+                            plugin: plugin.clone(),
+                            sample_path: sample_path.clone(),
                         },
                     },
                     midi_instances: c.midi_instances.clone(),
@@ -472,6 +486,9 @@ impl SlimphonicApp {
     /// state, with pending parameter changes delivered first like a
     /// project save, and its parameter values.
     pub(crate) fn capture_effect(&self, slot: &crate::effects::EffectSlot) -> RemovedEffect {
+        if let Some(missing) = &slot.missing {
+            return missing.saved.clone();
+        }
         let heartbeat = self.audio.as_ref().map(|a| a.heartbeat_counter());
         RemovedEffect {
             params: slot
@@ -551,7 +568,7 @@ impl SlimphonicApp {
                     }
                     slots.push(slot.clone());
                 }
-                None => slots.extend(self.rebuild_effect_slot(entry.into_restored())),
+                None => slots.push(self.restore_effect_slot(entry.into_restored())),
             }
         }
         let unchanged =
@@ -814,18 +831,28 @@ impl SlimphonicApp {
         }
 
         for (idx, slot, state) in pending_loads {
-            let SlotSnap::Plugin {
-                source,
-                display_name,
-                params,
-                sample_path,
-            } = slot
-            else {
-                continue;
+            let (source, display_name, params, sample_path) = match slot {
+                SlotSnap::Empty => continue,
+                SlotSnap::Missing {
+                    plugin,
+                    sample_path,
+                } => {
+                    self.tracks[idx].slot = InstrumentSlot::Missing {
+                        plugin,
+                        sample_path,
+                    };
+                    continue;
+                }
+                SlotSnap::Plugin {
+                    source,
+                    display_name,
+                    params,
+                    sample_path,
+                } => (source, display_name, params, sample_path),
             };
             // Its first load already reported the sample's warnings.
             let mut ignored = crate::load_safety::LoadWarnings::default();
-            let state_refused = self.load_instrument_onto_track(
+            let loaded = self.try_load_instrument_onto_track(
                 idx,
                 &source,
                 &display_name,
@@ -833,10 +860,27 @@ impl SlimphonicApp {
                 sample_path.as_deref().map(|p| (p, &mut ignored)),
                 state.as_ref(),
             );
-            if state_refused == Some(true) {
-                self.status_message = Some(format!(
-                    "{display_name} refused its saved state; loaded its saved parameter values."
-                ));
+            match loaded {
+                Ok(true) => {
+                    self.status_message = Some(format!(
+                        "{display_name} refused its saved state; loaded its saved parameter values."
+                    ));
+                }
+                Ok(false) => {}
+                Err(error) => {
+                    self.status_message = Some(format!("Failed to load {display_name}: {error}"));
+                    let saved = RemovedEffect { params, state };
+                    let plugin = crate::missing_plugin::MissingPlugin::failed(
+                        &source,
+                        &display_name,
+                        saved,
+                        error,
+                    );
+                    self.tracks[idx].slot = InstrumentSlot::Missing {
+                        plugin: Arc::new(plugin),
+                        sample_path,
+                    };
+                }
             }
         }
 
@@ -1008,15 +1052,20 @@ impl SlimphonicApp {
                         .iter()
                         .map(|inst| placement_key(inst.clip_id, inst))
                         .collect(),
-                    instrument: match c.slot.handle() {
-                        None => InstrumentSnapshot::Empty,
-                        Some(handle) => InstrumentSnapshot::Plugin {
+                    instrument: match &c.slot {
+                        InstrumentSlot::Empty => InstrumentSnapshot::Empty,
+                        InstrumentSlot::Plugin(handle) => InstrumentSnapshot::Plugin {
                             sample_path: handle
                                 .sample_path
                                 .lock_ignore_poison()
                                 .as_ref()
                                 .map(|p| p.display().to_string()),
                         },
+                        InstrumentSlot::Missing { sample_path, .. } => {
+                            InstrumentSnapshot::Missing {
+                                sample_path: sample_path.as_ref().map(|p| p.display().to_string()),
+                            }
+                        }
                     },
                     groovebox: c.groovebox.as_ref().map(crate::project::groovebox_to_data),
                     frozen: c.frozen.as_ref().map(|f| f.dirty_key()),
@@ -1094,11 +1143,15 @@ impl SlimphonicApp {
         let _ = serde_json::to_writer(&mut w, &self.build_dirty_snapshot());
         let hasher = &mut w.0;
         for track in &self.tracks {
-            let controls: &[crate::effects::EffectControl] = match track.slot.handle() {
-                None => &[],
-                Some(handle) => {
+            let controls: &[crate::effects::EffectControl] = match &track.slot {
+                InstrumentSlot::Empty => &[],
+                InstrumentSlot::Plugin(handle) => {
                     std::hash::Hash::hash(&handle.source, hasher);
                     &handle.controls
+                }
+                InstrumentSlot::Missing { plugin, .. } => {
+                    std::hash::Hash::hash(&plugin.source, hasher);
+                    &[]
                 }
             };
             hash_plugin_state(hasher, controls, track.track.instrument_state_dirty_epoch());
@@ -1166,6 +1219,9 @@ pub(crate) fn chain_fingerprint(
 fn keeps_instrument(track: &Track, slot: &SlotSnap) -> bool {
     match (slot, &track.slot) {
         (SlotSnap::Empty, InstrumentSlot::Empty) => true,
+        (SlotSnap::Missing { plugin, .. }, InstrumentSlot::Missing { plugin: live, .. }) => {
+            plugin.source == live.source
+        }
         (
             SlotSnap::Plugin {
                 source,

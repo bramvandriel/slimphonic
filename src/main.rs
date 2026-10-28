@@ -72,6 +72,7 @@ mod midi_generator;
 mod midi_links;
 mod midi_sync;
 mod midi_take;
+mod missing_plugin;
 mod name_color;
 mod note_input;
 mod note_log;
@@ -586,13 +587,28 @@ impl InstrumentHandle {
 enum InstrumentSlot {
     Empty,
     Plugin(Arc<InstrumentHandle>),
+    /// A plugin that was not found or failed to start: the track is silent,
+    /// and the slot keeps what saves it back unchanged. `handle()` is `None`
+    /// for it, so every site that means "a running instrument" skips it;
+    /// the sites that mean "a plugin is here" match it explicitly.
+    Missing {
+        plugin: Arc<missing_plugin::MissingPlugin>,
+        sample_path: Option<PathBuf>,
+    },
 }
 
 impl InstrumentSlot {
     fn handle(&self) -> Option<&Arc<InstrumentHandle>> {
         match self {
-            InstrumentSlot::Empty => None,
+            InstrumentSlot::Empty | InstrumentSlot::Missing { .. } => None,
             InstrumentSlot::Plugin(handle) => Some(handle),
+        }
+    }
+
+    fn missing(&self) -> Option<&Arc<missing_plugin::MissingPlugin>> {
+        match self {
+            InstrumentSlot::Missing { plugin, .. } => Some(plugin),
+            _ => None,
         }
     }
 }

@@ -1119,7 +1119,7 @@ impl SlimphonicApp {
         for track in &self.tracks {
             let muted = track.track.is_muted();
             let instrument_label = match &track.slot {
-                InstrumentSlot::Empty => None,
+                InstrumentSlot::Empty | InstrumentSlot::Missing { .. } => None,
                 InstrumentSlot::Plugin(handle) => Some(handle.display_name.clone()),
             };
             if let Some(label) = instrument_label {

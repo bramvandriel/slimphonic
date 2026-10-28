@@ -462,6 +462,36 @@ impl SlimphonicApp {
         self.begin_freeze_run(tracks, RunPurpose::Refreeze);
     }
 
+    /// Says "<plugin> is missing" and returns true if a track in `track_ids`
+    /// has a plugin that is not running (instrument or effect): a render
+    /// would bake the silence or the dry signal into the file. A frozen
+    /// track still plays the file it has.
+    pub(crate) fn refuse_for_missing_plugin(&mut self, track_ids: &[u64]) -> bool {
+        let missing = self
+            .tracks
+            .iter()
+            .filter(|t| track_ids.contains(&t.id))
+            .find_map(|t| {
+                t.slot
+                    .missing()
+                    .map(|m| m.display_name.clone())
+                    .or_else(|| {
+                        t.track
+                            .effects
+                            .snapshot()
+                            .iter()
+                            .find_map(|s| s.missing.as_ref().map(|m| m.display_name.clone()))
+                    })
+            });
+        match missing {
+            Some(name) => {
+                self.status_message = Some(format!("{name} is missing"));
+                true
+            }
+            None => false,
+        }
+    }
+
     pub(crate) fn begin_freeze_run(
         &mut self,
         tracks: Vec<(u64, String, TapPoint)>,
@@ -476,6 +506,10 @@ impl SlimphonicApp {
             return;
         }
         if tracks.is_empty() {
+            return;
+        }
+        let ids: Vec<u64> = tracks.iter().map(|(id, _, _)| *id).collect();
+        if self.refuse_for_missing_plugin(&ids) {
             return;
         }
         let end_beats = self.song_length_beats() as f64;
@@ -1345,6 +1379,11 @@ impl SlimphonicApp {
         if track.kind != TrackKind::Instrument {
             return;
         }
+        if let Some(missing) = track.slot.missing() {
+            2u8.hash(h);
+            missing.source.hash(h);
+            return;
+        }
         let Some(handle) = track.slot.handle() else {
             0u8.hash(h);
             return;
@@ -1918,6 +1957,17 @@ mod tests {
         (app, driver)
     }
 
+    /// The rig's effect is a stand-in no plugin file backs, so a reload keeps it as a
+    /// placeholder; that is the load's only issue.
+    fn assert_loaded_but_for_the_test_effect(app: &SlimphonicApp) {
+        let message = app.status_message.as_deref().unwrap_or_default();
+        assert!(
+            message.starts_with("Project loaded with issues: effect Halve is missing"),
+            "{message}"
+        );
+        assert_eq!(message.matches("; ").count(), 1, "{message}");
+    }
+
     #[test]
     fn save_and_reload_keep_the_freeze() {
         let (dir, id) = saved_frozen("keeps");
@@ -1925,7 +1975,7 @@ mod tests {
         let track = app.tracks.iter().find(|t| t.frozen.is_some());
         let track = track.unwrap_or_else(|| panic!("{:?}", app.status_message));
         assert_eq!(track.frozen.as_ref().unwrap().tap, TapPoint::Wet);
-        assert_eq!(app.status_message.as_deref(), Some("Project ready."));
+        assert_loaded_but_for_the_test_effect(&app);
         assert_eq!(app.freeze.decodes, 1);
         assert!(dir.join("frozen").join(file_name(id, 1)).is_file());
         drop(driver);
@@ -2147,7 +2197,7 @@ mod tests {
         assert_eq!(r.app.frozen_dir(), dir.join("frozen"));
         let (app, driver) = reopen(&dir);
         assert!(app.tracks.iter().any(|t| t.is_frozen()));
-        assert_eq!(app.status_message.as_deref(), Some("Project ready."));
+        assert_loaded_but_for_the_test_effect(&app);
         drop(driver);
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -2165,7 +2215,7 @@ mod tests {
         for dir in [&old, &new] {
             let (app, driver) = reopen(dir);
             assert!(app.tracks.iter().any(|t| t.is_frozen()), "{dir:?}");
-            assert_eq!(app.status_message.as_deref(), Some("Project ready."));
+            assert_loaded_but_for_the_test_effect(&app);
             drop(driver);
         }
         let _ = std::fs::remove_dir_all(&old);
@@ -2543,5 +2593,79 @@ mod tests {
         let first = r.app.freeze_digest(r.id, TapPoint::Wet);
         assert_eq!(first.upstream.len(), 1);
         assert_eq!(first, r.app.freeze_digest(r.id, TapPoint::Wet));
+    }
+
+    /// A placeholder for a plugin that is not installed.
+    fn missing_plugin(name: &str) -> Arc<crate::missing_plugin::MissingPlugin> {
+        let path = PathBuf::from("/nonexistent").join(format!("{name}.clap"));
+        Arc::new(crate::missing_plugin::MissingPlugin {
+            source: crate::plugin_source::PluginSource::clap(&path, name),
+            display_name: name.to_string(),
+            saved: crate::app_undo::RemovedEffect {
+                params: Vec::new(),
+                state: None,
+            },
+            reason: crate::missing_plugin::MissingReason::NotFound { path },
+        })
+    }
+
+    /// The rig's effect is replaced by a placeholder.
+    fn lose_the_effect(r: &Rig) {
+        r.handle().effects.edit(|slots| {
+            slots[0] = crate::effects::EffectSlot::new_missing(missing_plugin("Halver"));
+        });
+    }
+
+    /// The rig's instrument is replaced by a placeholder.
+    fn lose_the_instrument(r: &mut Rig) {
+        r.handle().set_instrument(None);
+        r.app.tracks[r.idx].slot = crate::InstrumentSlot::Missing {
+            plugin: missing_plugin("Dcee"),
+            sample_path: None,
+        };
+    }
+
+    #[test]
+    fn refreeze_and_bake_are_refused_while_a_plugin_is_missing() {
+        for lose_instrument in [false, true] {
+            let mut r = rig();
+            r.freeze(TapPoint::Dry);
+            r.app.tracks[r.idx].frozen.as_mut().unwrap().stale = true;
+            let name = if lose_instrument {
+                lose_the_instrument(&mut r);
+                "Dcee"
+            } else {
+                lose_the_effect(&r);
+                "Halver"
+            };
+
+            r.app.status_message = None;
+            r.app.begin_refreeze(&[r.id]);
+            assert!(!r.app.freeze.is_running());
+            assert_eq!(r.app.status_message, Some(format!("{name} is missing")));
+
+            r.app.status_message = None;
+            r.app.begin_bake(&[r.id], TapPoint::Dry);
+            assert!(!r.app.freeze.is_running());
+            assert_eq!(r.app.status_message, Some(format!("{name} is missing")));
+
+            r.app.unfreeze_tracks(&[r.id]);
+            r.app.status_message = None;
+            r.app.begin_freeze(&[r.id], TapPoint::Wet);
+            assert!(!r.app.freeze.is_running());
+            assert_eq!(r.app.status_message, Some(format!("{name} is missing")));
+            assert!(!r.app.tracks[r.idx].is_frozen());
+        }
+    }
+
+    #[test]
+    fn a_frozen_track_with_a_missing_plugin_keeps_playing_its_file() {
+        let mut r = rig();
+        r.freeze(TapPoint::Wet);
+        lose_the_effect(&r);
+        lose_the_instrument(&mut r);
+        assert!(r.app.tracks[r.idx].is_frozen());
+        r.play(10);
+        assert!(r.played() > 0, "the file plays");
     }
 }

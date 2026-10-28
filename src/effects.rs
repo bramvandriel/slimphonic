@@ -773,6 +773,10 @@ pub struct EffectSlot {
     /// so the audio thread never allocates; audio thread only, a `Mutex`
     /// to keep the slot `Sync`.
     sidechain_delay: Mutex<Option<crate::audio::stereo_delay::StereoDelay>>,
+    /// Set when the plugin was not found or failed to start: the slot is a
+    /// pass-through (`NoopEffect`, no controls, latency 0) that keeps the
+    /// plugin's identity and saved state for the next save and undo.
+    pub missing: Option<Arc<crate::missing_plugin::MissingPlugin>>,
 }
 
 static NEXT_EFFECT_ID: AtomicU64 = AtomicU64::new(0);
@@ -886,7 +890,25 @@ impl EffectSlot {
             native_gui: Mutex::new(native_gui),
             latency: AtomicU32::new(latency),
             sidechain_delay: Mutex::new(None),
+            missing: None,
         })
+    }
+
+    /// A slot for a plugin that is not running: audio passes through it
+    /// unchanged and it has no controls. `plugin` is what the project file
+    /// and the undo stack keep of it.
+    pub fn new_missing(plugin: Arc<crate::missing_plugin::MissingPlugin>) -> Arc<Self> {
+        let mut slot = Self::new(
+            plugin.display_name.clone(),
+            plugin.source.clone(),
+            Vec::new(),
+            Box::new(NoopEffect),
+            None,
+        );
+        Arc::get_mut(&mut slot)
+            .expect("a slot fresh from `EffectSlot::new`, held nowhere else")
+            .missing = Some(plugin);
+        slot
     }
 
     /// Gives a slot fresh from `new` the id of the one it replaces, as

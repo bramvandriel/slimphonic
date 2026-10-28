@@ -8,6 +8,7 @@ use super::*;
 /// always present once a plugin has ever been saved; the controller's is
 /// `None` for a same-object controller sharing the component's own
 /// state, or one that simply has nothing separate to save.
+#[derive(Clone)]
 pub(crate) struct Vst3SavedState {
     pub component: Vec<u8>,
     pub controller: Option<Vec<u8>>,

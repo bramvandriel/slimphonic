@@ -9,6 +9,7 @@ use std::sync::{Arc, Mutex};
 
 use crate::app_midi::make_unique_name;
 use crate::editor_window::EditorWindow;
+use crate::missing_plugin::MissingPlugin;
 use crate::plugin_source::{PluginSource, SavedPluginState};
 use crate::{
     audio, clap_host, effects, parameters, project, vst3_host, AnyPluginInfo, InstrumentHandle,
@@ -187,6 +188,12 @@ fn holds_kept_plugin(
             .snapshot()
             .iter()
             .any(|slot| is_kept_on_one_core(&slot.source, kept, prefs))
+}
+
+/// Why `try_load_effect` gave no slot.
+enum EffectLoadFailure {
+    ChainFull,
+    Failed(String),
 }
 
 impl SlimphonicApp {
@@ -606,23 +613,46 @@ impl SlimphonicApp {
         sample: Option<(&Path, &mut crate::load_safety::LoadWarnings)>,
         saved_state: Option<&SavedPluginState>,
     ) -> Option<bool> {
+        match self.try_load_instrument_onto_track(
+            idx,
+            source,
+            display_name,
+            params,
+            sample,
+            saved_state,
+        ) {
+            Ok(refused) => Some(refused),
+            Err(e) => {
+                self.status_message = Some(format!("Failed to load {display_name}: {e}"));
+                None
+            }
+        }
+    }
+
+    /// `load_instrument_onto_track`, the failure returned instead of said:
+    /// a caller that must keep the slot (a project load, an undo) makes a
+    /// `MissingPlugin` from it.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn try_load_instrument_onto_track(
+        &mut self,
+        idx: usize,
+        source: &PluginSource,
+        display_name: &str,
+        params: &[(String, f32)],
+        sample: Option<(&Path, &mut crate::load_safety::LoadWarnings)>,
+        saved_state: Option<&SavedPluginState>,
+    ) -> Result<bool, String> {
         let sample_rate = self.audio.as_ref().map(|a| a.sample_rate).unwrap_or(44100);
         let sample_path = sample.as_ref().map(|(path, _)| path.to_path_buf());
         let buffer = sample.and_then(|(path, warnings)| {
             audio::load_audio_file_resampled_reporting(path, sample_rate, warnings).ok()
         });
-        let loaded = match source.instantiate_instrument(
+        let loaded = source.instantiate_instrument(
             display_name,
             sample_rate,
             saved_state,
             buffer.as_deref(),
-        ) {
-            Ok(loaded) => loaded,
-            Err(e) => {
-                self.status_message = Some(format!("Failed to load {display_name}: {e}"));
-                return None;
-            }
-        };
+        )?;
         crate::ui::seed_control_tapers(source.plugin_id(), true, &loaded.controls);
         if saved_state.is_none() || loaded.state_refused {
             apply_saved_params(&loaded.controls, params);
@@ -648,7 +678,7 @@ impl SlimphonicApp {
             crate::app_groovebox::sync_groovebox(track, meter);
             track.kind = TrackKind::Instrument;
         }
-        Some(loaded.state_refused)
+        Ok(loaded.state_refused)
     }
 
     /// Opens the editor of an instrument the user just picked from a menu.
@@ -947,15 +977,36 @@ impl SlimphonicApp {
         saved_state: Option<&SavedPluginState>,
         at: Option<usize>,
     ) -> Option<(Arc<effects::EffectSlot>, bool)> {
+        match self.try_load_effect(chain, source, display_name, saved_state, at) {
+            Ok(loaded) => Some(loaded),
+            Err(EffectLoadFailure::ChainFull) => None,
+            Err(EffectLoadFailure::Failed(e)) => {
+                self.status_message = Some(format!("Failed to load {display_name}: {e}"));
+                None
+            }
+        }
+    }
+
+    /// `load_effect`, a plugin that fails to load returned instead of said
+    /// (a full chain is still a status message).
+    fn try_load_effect(
+        &mut self,
+        chain: &effects::EffectChain,
+        source: &PluginSource,
+        display_name: &str,
+        saved_state: Option<&SavedPluginState>,
+        at: Option<usize>,
+    ) -> Result<(Arc<effects::EffectSlot>, bool), EffectLoadFailure> {
         if chain.snapshot().len() >= effects::MAX_CHAIN_LEN {
             self.status_message = Some(format!(
                 "Effect chain is full (max {}).",
                 effects::MAX_CHAIN_LEN
             ));
-            return None;
+            return Err(EffectLoadFailure::ChainFull);
         }
-        let (slot, state_refused) =
-            self.instantiate_effect_slot(source, display_name, saved_state)?;
+        let (slot, state_refused) = self
+            .instantiate_effect_slot(source, display_name, saved_state)
+            .map_err(EffectLoadFailure::Failed)?;
         if let Some(track) = self
             .tracks
             .iter()
@@ -967,26 +1018,20 @@ impl SlimphonicApp {
             let at = at.map_or(slots.len(), |at| at.min(slots.len()));
             slots.insert(at, slot.clone());
         });
-        Some((slot, state_refused))
+        Ok((slot, state_refused))
     }
 
     /// A new slot for `source`, in no chain yet, restoring `saved_state` if
-    /// given: the slot and whether that state was refused, or `None` (a
-    /// status message) if the plugin failed to load.
+    /// given: the slot and whether that state was refused, or why the
+    /// plugin failed to load.
     pub(crate) fn instantiate_effect_slot(
         &mut self,
         source: &PluginSource,
         display_name: &str,
         saved_state: Option<&SavedPluginState>,
-    ) -> Option<(Arc<effects::EffectSlot>, bool)> {
+    ) -> Result<(Arc<effects::EffectSlot>, bool), String> {
         let sample_rate = self.audio.as_ref().map(|a| a.sample_rate).unwrap_or(44100);
-        let loaded = match source.instantiate_effect(display_name, sample_rate, saved_state) {
-            Ok(loaded) => loaded,
-            Err(e) => {
-                self.status_message = Some(format!("Failed to load {display_name}: {e}"));
-                return None;
-            }
-        };
+        let loaded = source.instantiate_effect(display_name, sample_rate, saved_state)?;
         crate::ui::seed_control_tapers(source.plugin_id(), false, &loaded.controls);
         let kind = source.bundled_kind();
         let spectrum_tap = if kind.is_some_and(effects::BundledEffectKind::wants_sidechain_tap) {
@@ -1010,7 +1055,7 @@ impl SlimphonicApp {
             .key()
             .is_none_or(|key| self.web_catalog.prefs.may_sleep(&key));
         slot.readouts.set_may_sleep(may_sleep);
-        Some((slot, loaded.state_refused))
+        Ok((slot, loaded.state_refused))
     }
 
     /// The wrapper's "Reload plugin" for effect slot `slot_id` of chain `chain_id`: its state
@@ -1042,10 +1087,15 @@ impl SlimphonicApp {
             self.any_gui_destroyed_at = Some(self.ui_time);
         }
         old.close_editor();
-        let Some(new) = self.rebuild_effect_slot(restored) else {
-            // The old instance stays; its editor comes back as it was.
-            old.show_editor.store(editor_was_open, Ordering::Relaxed);
-            return;
+        let new = match self.rebuild_effect_slot(&restored) {
+            Ok(new) => new,
+            Err(e) => {
+                // The old instance stays; its editor comes back as it was.
+                self.status_message =
+                    Some(format!("Failed to load {}: {e}", restored.display_name));
+                old.show_editor.store(editor_was_open, Ordering::Relaxed);
+                return;
+            }
         };
         *new.wrapper_tab.lock_ignore_poison() = tab;
         new.show_editor.store(editor_was_open, Ordering::Relaxed);
@@ -1161,11 +1211,11 @@ impl SlimphonicApp {
     /// plugin under the same `EffectSlot::id` (so automation targets,
     /// editor windows and their placements find it), with its whole saved
     /// state (else its saved parameter values), bypass and sidechain
-    /// source. `None` (a status message) if the plugin no longer loads.
+    /// source. Why, if the plugin no longer loads.
     pub(crate) fn rebuild_effect_slot(
         &mut self,
-        restored: crate::app_undo::RestoredEffect,
-    ) -> Option<Arc<effects::EffectSlot>> {
+        restored: &crate::app_undo::RestoredEffect,
+    ) -> Result<Arc<effects::EffectSlot>, String> {
         let state = restored.state.as_ref();
         let (mut slot, state_refused) =
             self.instantiate_effect_slot(&restored.source, &restored.display_name, state)?;
@@ -1184,7 +1234,41 @@ impl SlimphonicApp {
         slot.set_bypassed(restored.bypassed);
         slot.set_sidechain_source(restored.sidechain_source);
         slot.set_midi_source(restored.midi_source);
-        Some(slot)
+        Ok(slot)
+    }
+
+    /// `rebuild_effect_slot` for an undo or redo, which must not lose the
+    /// slot: a plugin that no longer loads comes back as a placeholder.
+    pub(crate) fn restore_effect_slot(
+        &mut self,
+        restored: crate::app_undo::RestoredEffect,
+    ) -> Arc<effects::EffectSlot> {
+        match self.rebuild_effect_slot(&restored) {
+            Ok(slot) => slot,
+            Err(e) => {
+                self.status_message =
+                    Some(format!("Failed to load {}: {e}", restored.display_name));
+                let mut slot = Self::missing_effect_slot(MissingPlugin::failed(
+                    &restored.source,
+                    &restored.display_name,
+                    crate::app_undo::RemovedEffect {
+                        params: restored.params,
+                        state: restored.state,
+                    },
+                    e,
+                ));
+                effects::EffectSlot::reuse_id(&mut slot, restored.id);
+                slot.set_bypassed(restored.bypassed);
+                slot.set_sidechain_source(restored.sidechain_source);
+                slot.set_midi_source(restored.midi_source);
+                slot
+            }
+        }
+    }
+
+    /// A pass-through slot standing in for `plugin`.
+    fn missing_effect_slot(plugin: MissingPlugin) -> Arc<effects::EffectSlot> {
+        effects::EffectSlot::new_missing(Arc::new(plugin))
     }
 
     /// `add_effect_to_chain` on the current selection (Master or the
@@ -1227,13 +1311,38 @@ impl SlimphonicApp {
             &source,
             plugin.state_path.as_deref(),
         );
-        let (slot, state_refused) = self.load_effect(
+        let (slot, state_refused) = match self.try_load_effect(
             chain,
             &source,
             &plugin.display_name,
             saved_state.as_ref(),
             None,
-        )?;
+        ) {
+            Ok(loaded) => loaded,
+            Err(EffectLoadFailure::ChainFull) => return None,
+            Err(EffectLoadFailure::Failed(e)) => {
+                // Kept in its place, so the project saves it back and the
+                // automation and links aimed at it find it.
+                let missing = MissingPlugin::failed(
+                    &source,
+                    Self::strip_slim_prefix(&plugin.display_name),
+                    crate::app_undo::RemovedEffect {
+                        params: plugin.params.clone(),
+                        state: saved_state,
+                    },
+                    e,
+                );
+                warnings.push(format!(
+                    "effect {} is missing ({}); kept in its slot",
+                    plugin.display_name,
+                    missing.reason.describe()
+                ));
+                let slot = Self::missing_effect_slot(missing);
+                slot.set_bypassed(data.bypassed);
+                chain.edit(|slots| slots.push(slot.clone()));
+                return Some(slot);
+            }
+        };
         if saved_state.is_none() || state_refused {
             apply_saved_params(&slot.controls, &plugin.params);
         }
@@ -1815,7 +1924,9 @@ impl SlimphonicApp {
         let controls = match &target.owner {
             ParamPollOwner::Instrument { track_index } => match &self.tracks[*track_index].slot {
                 InstrumentSlot::Plugin(handle) => &handle.controls,
-                InstrumentSlot::Empty => return Default::default(),
+                InstrumentSlot::Empty | InstrumentSlot::Missing { .. } => {
+                    return Default::default()
+                }
             },
             ParamPollOwner::TrackEffect { slot, .. } | ParamPollOwner::MasterEffect { slot } => {
                 &slot.controls
@@ -1884,7 +1995,7 @@ impl SlimphonicApp {
         for (track_index, track) in self.tracks.iter().enumerate() {
             let control_count = match &track.slot {
                 InstrumentSlot::Plugin(handle) => Some(handle.controls.len()),
-                InstrumentSlot::Empty => None,
+                InstrumentSlot::Empty | InstrumentSlot::Missing { .. } => None,
             };
             if let Some(control_count) = control_count {
                 targets.push(ParamPollTarget {
@@ -1984,7 +2095,7 @@ impl SlimphonicApp {
                 let track = &self.tracks[*track_index];
                 let control = match &track.slot {
                     InstrumentSlot::Plugin(handle) => &handle.controls[index],
-                    InstrumentSlot::Empty => return,
+                    InstrumentSlot::Empty | InstrumentSlot::Missing { .. } => return,
                 };
                 let control_name = &control.name();
                 (

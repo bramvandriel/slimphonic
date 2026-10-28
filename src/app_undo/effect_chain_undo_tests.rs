@@ -353,3 +353,108 @@ fn undoing_a_track_deletion_brings_its_effects_back() {
         assert!(!back[0].is_bypassed() && back[1].is_bypassed());
     });
 }
+
+/// The plugin vanished between the removal and the undo (uninstalled, a
+/// project moved): the slot still comes back, under its id, bypass and
+/// connections, as a pass-through that keeps the state it had, and the
+/// state survives another remove and undo.
+#[test]
+fn an_undone_removal_whose_plugin_vanished_comes_back_as_a_missing_slot() {
+    crate::settings::with_temp_config_home(|| {
+        let (mut app, idx) = app_with_bus();
+        let track_id = app.tracks[idx].id;
+        let track = app.tracks[idx].track.clone();
+        let chain = &track.effects;
+        app.add_effect_to_chain(chain, &reverb());
+        app.add_effect_to_chain(chain, &gate());
+        let removed = chain.snapshot()[1].clone();
+        control(&removed, "Threshold").value.set(-20.0);
+        removed.toggle_bypass_by_user();
+        let bytes = state_bytes(&removed);
+
+        app.remove_effect(EffectChainId::Track(track_id), removed.id);
+        // The plugin is gone by the time of the undo.
+        let entry = app
+            .app_undo_stack
+            .last_mut()
+            .unwrap()
+            .chain_mut(EffectChainId::Track(track_id))
+            .unwrap()
+            .iter_mut()
+            .find(|e| e.id == removed.id)
+            .unwrap();
+        entry.source = crate::plugin_source::PluginSource::clap(
+            std::path::Path::new("/nonexistent/Gate.clap"),
+            "gone.gate",
+        );
+
+        for round in 0..2 {
+            app.undo();
+            assert_eq!(names(chain), ["Reverb", "Gate"], "round {round}");
+            let back = chain.snapshot()[1].clone();
+            assert_eq!(back.id, removed.id);
+            let missing = back.missing.as_ref().expect("a missing slot");
+            assert!(back.controls.is_empty() && back.is_bypassed());
+            assert_eq!(
+                missing.saved.state.as_ref().map(|s| s.encode()),
+                Some(bytes.clone()),
+                "the state kept byte for byte"
+            );
+            assert!(missing
+                .saved
+                .params
+                .iter()
+                .any(|(name, value)| name == "Threshold" && *value == -20.0));
+            app.redo();
+            assert_eq!(names(chain), ["Reverb"]);
+        }
+    });
+}
+
+/// The same for an instrument: the checkpoint's plugin cannot load, the
+/// track keeps a silent placeholder with the checkpoint's parameters and
+/// state, and a placeholder that was there at the checkpoint comes back as
+/// is.
+#[test]
+fn an_undone_instrument_change_whose_plugin_vanished_comes_back_as_a_missing_slot() {
+    crate::settings::with_temp_config_home(|| {
+        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        let idx = app.add_track(InstrumentKind::Sampler);
+        let id = app.tracks[idx].id;
+        app.push_app_undo();
+        app.stash_outgoing_instrument_state(idx);
+        app.tracks[idx].track.set_instrument(None);
+        app.tracks[idx].slot = crate::InstrumentSlot::Empty;
+        let snapshot = app.app_undo_stack.last_mut().unwrap();
+        let entry = snapshot.tracks.iter_mut().find(|t| t.id == id).unwrap();
+        let super::SlotSnap::Plugin { source, .. } = &mut entry.slot else {
+            panic!("the checkpoint holds the Sampler");
+        };
+        *source = crate::plugin_source::PluginSource::clap(
+            std::path::Path::new("/nonexistent/Sampler.clap"),
+            "gone.sampler",
+        );
+
+        app.undo();
+        let crate::InstrumentSlot::Missing { plugin, .. } = &app.tracks[idx].slot else {
+            panic!("the placeholder");
+        };
+        assert!(plugin.saved.state.is_some(), "the checkpoint's state kept");
+        assert!(!plugin.saved.params.is_empty());
+        app.redo();
+        assert!(matches!(app.tracks[idx].slot, crate::InstrumentSlot::Empty));
+        app.undo();
+        assert!(matches!(
+            app.tracks[idx].slot,
+            crate::InstrumentSlot::Missing { .. }
+        ));
+        // A placeholder survives a checkpoint taken while it is there.
+        app.push_app_undo();
+        app.tracks[idx].slot = crate::InstrumentSlot::Empty;
+        app.undo();
+        assert!(matches!(
+            app.tracks[idx].slot,
+            crate::InstrumentSlot::Missing { .. }
+        ));
+    });
+}

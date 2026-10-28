@@ -215,7 +215,7 @@ pub(crate) fn list_parameters(
         }
         let instrument: Option<(&str, &[effects::EffectControl])> = match &track.slot {
             InstrumentSlot::Plugin(handle) => Some((&handle.display_name, &handle.controls)),
-            InstrumentSlot::Empty => None,
+            InstrumentSlot::Empty | InstrumentSlot::Missing { .. } => None,
         };
         if let Some((plugin, controls)) = instrument {
             push_plugin_params(
@@ -362,7 +362,7 @@ pub(crate) fn control_of(
             let track = tracks.iter().find(|t| t.id == track_id)?;
             match &track.slot {
                 InstrumentSlot::Plugin(handle) => handle.controls.get(index).cloned(),
-                InstrumentSlot::Empty => None,
+                InstrumentSlot::Empty | InstrumentSlot::Missing { .. } => None,
             }
         }
         ParameterOwner::TrackEffect(track_id, slot_id) => {
@@ -438,7 +438,7 @@ pub(crate) fn resolve_control_touch(
     for track in tracks {
         let instrument_controls: Option<&[effects::EffectControl]> = match &track.slot {
             InstrumentSlot::Plugin(handle) => Some(&handle.controls),
-            InstrumentSlot::Empty => None,
+            InstrumentSlot::Empty | InstrumentSlot::Missing { .. } => None,
         };
         if let Some(controls) = instrument_controls {
             if let Some((index, ctl)) = controls

@@ -39,6 +39,7 @@ pub enum PluginSource {
 /// A plugin's whole saved state, in its format's own shape. Absent (not an
 /// empty variant) for a plugin that has none, such as every LADSPA plugin:
 /// its parameter values are then all there is.
+#[derive(Clone)]
 pub(crate) enum SavedPluginState {
     /// The `clap.state` blob.
     Clap(Vec<u8>),

@@ -2473,7 +2473,11 @@ fn draw_effect_editor_window(
     if !slot.show_editor.load(Ordering::Relaxed) {
         return EffectWindowOutcome::default();
     }
-    let bundled = slot.source.bundled_kind();
+    // A missing plugin has no controls for a bundled panel to read.
+    let bundled = slot
+        .source
+        .bundled_kind()
+        .filter(|_| slot.missing.is_none());
     let viewport_id = effect_viewport_id(slot.id);
     // Checked up front so the default size and the tab strip can be
     // decided before the viewport opens.
@@ -2703,6 +2707,12 @@ fn draw_effect_editor_window(
                                     super::transient_shaper_ui::draw_panel(ui, slot);
                                 }
                             }
+                        } else if let Some(missing) = &slot.missing {
+                            ui.label(format!(
+                                "⚠ {} is missing ({}).",
+                                missing.display_name,
+                                missing.reason.describe()
+                            ));
                         } else if slot.controls.is_empty() {
                             ui.weak("No adjustable parameters.");
                         } else {
@@ -4925,6 +4935,7 @@ fn draw_instrument_window(
     let slot_label = match &track.slot {
         InstrumentSlot::Empty => "Empty".to_string(),
         InstrumentSlot::Plugin(handle) => handle.display_name.clone(),
+        InstrumentSlot::Missing { plugin, .. } => plugin.display_name.clone(),
     };
     // Checked up front (cached) so the default size and tab strip
     // can be decided before the viewport opens.
@@ -5025,7 +5036,7 @@ fn draw_instrument_window(
     // draws (never a plugin's own native GUI: that has its own).
     let controls: &[effects::EffectControl] = match &track.slot {
         InstrumentSlot::Plugin(h) => &h.controls,
-        InstrumentSlot::Empty => &[],
+        InstrumentSlot::Empty | InstrumentSlot::Missing { .. } => &[],
     };
     track.param_undo.bind(controls);
     let param_undo = &mut track.param_undo;
@@ -5342,6 +5353,13 @@ fn draw_instrument_window(
                     }
                     InstrumentSlot::Empty => {
                         ui.weak("No instrument loaded.");
+                    }
+                    InstrumentSlot::Missing { plugin, .. } => {
+                        ui.label(format!(
+                            "⚠ {} is missing ({}).",
+                            plugin.display_name,
+                            plugin.reason.describe()
+                        ));
                     }
                 }
             });

@@ -322,6 +322,10 @@ impl SlimphonicApp {
             }
             return;
         }
+        let ids: Vec<u64> = targets.iter().map(|(id, _, _)| *id).collect();
+        if self.refuse_for_missing_plugin(&ids) {
+            return;
+        }
         let taps: Vec<(u64, TapPoint)> = targets.iter().map(|(id, _, tap)| (*id, *tap)).collect();
         let casualties = self.bake_casualties_of(&taps);
         self.bake.skipped = skipped;
@@ -1107,13 +1111,14 @@ mod tests {
         });
     }
 
-    /// `restore_snapshot` has no missing-plugin slot: a plugin that cannot
-    /// load again is dropped with a Status-bar line, and the rest comes back.
+    /// A plugin that cannot load again on undo comes back as a placeholder, and the
+    /// rest comes back as it was.
     #[test]
-    fn a_plugin_that_fails_to_load_on_undo_leaves_the_rest_restored() {
+    fn a_plugin_that_fails_to_load_on_undo_comes_back_missing_and_the_rest_restored() {
         crate::settings::with_temp_config_home(|| {
             let (mut r, gate_id) = real_plugin_rig("Real lead broken");
             let broken = unloadable_slot();
+            let broken_id = broken.id;
             r.track().track.effects.edit(|slots| slots.push(broken));
             r.bake(TapPoint::Wet);
             assert_eq!(r.track().kind, TrackKind::Sample);
@@ -1121,19 +1126,11 @@ mod tests {
             assert_eq!(r.track().kind, TrackKind::Instrument);
             assert_eq!(r.track().midi_instances.len(), 1);
             assert!(r.track().slot.handle().is_some(), "the synth is back");
-            let ids: Vec<u64> = r
-                .track()
-                .track
-                .effects
-                .snapshot()
-                .iter()
-                .map(|s| s.id)
-                .collect();
-            assert_eq!(
-                ids,
-                vec![gate_id],
-                "the loadable plugin is back, the other is gone"
-            );
+            let slots = r.track().track.effects.snapshot();
+            let ids: Vec<u64> = slots.iter().map(|s| s.id).collect();
+            assert_eq!(ids, vec![gate_id, broken_id], "both are back");
+            assert!(slots[0].missing.is_none());
+            assert!(slots[1].missing.is_some(), "the other as a placeholder");
         });
     }
 

@@ -1,8 +1,10 @@
 //! Project file I/O (new/open/save) plus the sample-folder housekeeping
 //! that runs as part of saving.
 
+use crate::app_undo::RemovedEffect;
 use crate::load_safety::LoadWarnings;
 use crate::lock::LockIgnorePoison;
+use crate::missing_plugin::MissingPlugin;
 use crate::plugin_files::ProjectFiles;
 use crate::plugin_source::{PluginSource, SavedPluginState};
 use crate::time_signature::TimeSignature;
@@ -18,6 +20,8 @@ use crate::{
 
 #[cfg(test)]
 mod bypass_tests;
+#[cfg(test)]
+mod missing_plugin_tests;
 
 /// `clip_placement::Placement` to and from its on-disk record; one pair
 /// for every instance kind.
@@ -194,6 +198,34 @@ fn plugin_to_data(
     state: Option<SavedPluginState>,
     file_stem: &str,
 ) -> project::PluginData {
+    let params = controls
+        .iter()
+        .map(|ctl| (ctl.name().to_string(), ctl.value.get()))
+        .collect();
+    saved_plugin_to_data(dir, source, display_name, params, state.as_ref(), file_stem)
+}
+
+/// `plugin_to_data` for a plugin that is not running: its record is the
+/// `MissingPlugin`'s, state file included, byte for byte.
+fn missing_to_data(dir: &Path, plugin: &MissingPlugin, file_stem: &str) -> project::PluginData {
+    saved_plugin_to_data(
+        dir,
+        &plugin.source,
+        &plugin.display_name,
+        plugin.saved.params.clone(),
+        plugin.saved.state.as_ref(),
+        file_stem,
+    )
+}
+
+fn saved_plugin_to_data(
+    dir: &Path,
+    source: &PluginSource,
+    display_name: &str,
+    params: Vec<(String, f32)>,
+    state: Option<&SavedPluginState>,
+    file_stem: &str,
+) -> project::PluginData {
     let state_path = state.and_then(|state| {
         let file_name = format!("{file_stem}.{}", state.file_extension());
         write_plugin_state_file(dir, &file_name, &state.encode())
@@ -201,10 +233,7 @@ fn plugin_to_data(
     project::PluginData {
         source: source_to_data(source),
         display_name: display_name.to_string(),
-        params: controls
-            .iter()
-            .map(|ctl| (ctl.name().to_string(), ctl.value.get()))
-            .collect(),
+        params,
         state_path,
     }
 }
@@ -676,7 +705,8 @@ impl SlimphonicApp {
                 let sample_path_abs = sample_path.map(|rel| dir.join(rel));
                 let saved_state = read_saved_state(&dir, &source, plugin.state_path.as_deref());
                 let mut sample_warnings = LoadWarnings::default();
-                let state_refused = self.load_instrument_onto_track(
+                let had_state = saved_state.is_some();
+                let loaded = self.try_load_instrument_onto_track(
                     idx,
                     &source,
                     &plugin.display_name,
@@ -690,15 +720,38 @@ impl SlimphonicApp {
                     let prefix = format!("track {}: {}", idx + 1, path.display());
                     warnings.extend_from(sample_warnings, &prefix);
                 }
-                if state_refused == Some(true) {
-                    warnings.push(format!(
+                match loaded {
+                    Ok(true) => warnings.push(format!(
                         "track {}: {} refused its saved state; loaded its saved parameter values",
                         idx + 1,
                         plugin.display_name
-                    ));
-                }
-                if saved_state.is_some() {
-                    self.report_unloaded_drum_pads(idx, &mut warnings);
+                    )),
+                    Ok(false) if had_state => {
+                        self.report_unloaded_drum_pads(idx, &mut warnings);
+                    }
+                    Ok(false) => {}
+                    Err(error) => {
+                        // Kept in the slot, silent, so the project saves it back.
+                        let missing = MissingPlugin::failed(
+                            &source,
+                            &plugin.display_name,
+                            RemovedEffect {
+                                params: plugin.params.clone(),
+                                state: saved_state,
+                            },
+                            error,
+                        );
+                        warnings.push(format!(
+                            "track {}: {} is missing ({}); kept in its slot",
+                            idx + 1,
+                            plugin.display_name,
+                            missing.reason.describe()
+                        ));
+                        self.tracks[idx].slot = InstrumentSlot::Missing {
+                            plugin: Arc::new(missing),
+                            sample_path: sample_path_abs,
+                        };
+                    }
                 }
             }
             let meter = self.time_sig();
@@ -1182,15 +1235,27 @@ impl SlimphonicApp {
     fn write_project(&mut self, dir: &Path) -> Result<(), String> {
         let dir = dir.to_path_buf();
         for track in &mut self.tracks {
-            if let InstrumentSlot::Plugin(handle) = &track.slot {
-                let current = handle.sample_path.lock_ignore_poison().clone();
-                if let Some(path) = current {
-                    if !project::is_in_samples_dir(&dir, &path) {
-                        let new_path =
-                            project::copy_into_samples(&dir, &path).map_err(|e| e.to_string())?;
-                        *handle.sample_path.lock_ignore_poison() = Some(new_path);
+            match &mut track.slot {
+                InstrumentSlot::Plugin(handle) => {
+                    let current = handle.sample_path.lock_ignore_poison().clone();
+                    if let Some(path) = current {
+                        if !project::is_in_samples_dir(&dir, &path) {
+                            let new_path = project::copy_into_samples(&dir, &path)
+                                .map_err(|e| e.to_string())?;
+                            *handle.sample_path.lock_ignore_poison() = Some(new_path);
+                        }
                     }
                 }
+                // A file that is gone keeps its path: nothing running needs it.
+                InstrumentSlot::Missing { sample_path, .. } => {
+                    if let Some(path) = sample_path.as_mut() {
+                        if !project::is_in_samples_dir(&dir, path) && path.is_file() {
+                            *path = project::copy_into_samples(&dir, path)
+                                .map_err(|e| e.to_string())?;
+                        }
+                    }
+                }
+                InstrumentSlot::Empty => {}
             }
         }
         // Library entries live once project-wide, so copy each once.
@@ -1337,14 +1402,19 @@ impl SlimphonicApp {
                 .snapshot()
                 .iter()
                 .map(|slot| project::EffectSlotData {
-                    plugin: plugin_to_data(
-                        &dir,
-                        &slot.source,
-                        &slot.display_name,
-                        &slot.controls,
-                        slot.save_state(heartbeat),
-                        &format!("effect_{}", slot.id),
-                    ),
+                    plugin: match &slot.missing {
+                        Some(missing) => {
+                            missing_to_data(&dir, missing, &format!("effect_{}", slot.id))
+                        }
+                        None => plugin_to_data(
+                            &dir,
+                            &slot.source,
+                            &slot.display_name,
+                            &slot.controls,
+                            slot.save_state(heartbeat),
+                            &format!("effect_{}", slot.id),
+                        ),
+                    },
                     bypassed: slot.is_bypassed(),
                     sidechain_source_track_id: slot.sidechain_source().filter(|&id| has_track(id)),
                     midi_source_track_id: slot.midi_source().filter(|&id| has_track(id)),
@@ -1387,9 +1457,16 @@ impl SlimphonicApp {
                 })
                 .collect();
 
-            let instrument = match track.slot.handle() {
-                None => project::InstrumentData::Empty,
-                Some(handle) => project::InstrumentData::Plugin {
+            let instrument = match &track.slot {
+                InstrumentSlot::Empty => project::InstrumentData::Empty,
+                InstrumentSlot::Missing {
+                    plugin,
+                    sample_path,
+                } => project::InstrumentData::Plugin {
+                    plugin: missing_to_data(&dir, plugin, &format!("track_{}", track.id)),
+                    sample_path: sample_path.as_ref().map(|p| project::relative_to(&dir, p)),
+                },
+                InstrumentSlot::Plugin(handle) => project::InstrumentData::Plugin {
                     plugin: plugin_to_data(
                         &dir,
                         &handle.source,
@@ -1563,12 +1640,13 @@ impl SlimphonicApp {
             }
         }
         for track in &self.tracks {
-            if let InstrumentSlot::Plugin(handle) = &track.slot {
-                if let Some(p) = handle.sample_path.lock_ignore_poison().as_ref() {
-                    if let Ok(c) = p.canonicalize() {
-                        keep.insert(c);
-                    }
-                }
+            let sample_path = match &track.slot {
+                InstrumentSlot::Plugin(handle) => handle.sample_path.lock_ignore_poison().clone(),
+                InstrumentSlot::Missing { sample_path, .. } => sample_path.clone(),
+                InstrumentSlot::Empty => None,
+            };
+            if let Some(Ok(c)) = sample_path.map(|p| p.canonicalize()) {
+                keep.insert(c);
             }
         }
         // Sample tracks reference `sample_library` directly, so those

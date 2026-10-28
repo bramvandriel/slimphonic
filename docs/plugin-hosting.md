@@ -174,6 +174,23 @@ LADSPA: nothing.
   status line. The limiter (`RestartLimiter::admit_or_report`), the
   notice and the counter are the same for both formats.
 
+## Missing plugins
+
+A plugin that is not found or fails to start is kept, not dropped
+(`missing_plugin.rs`). Created on a project load (`load_effect_onto_chain`,
+the instrument branch of `open_project`) and an undo or redo restore
+(`restore_effect_slot`, the pending loads in `restore_snapshot`); a user's own pick
+or a "Reload plugin" that fails still just says so. An instrument is
+`InstrumentSlot::Missing { plugin, sample_path }` (silent; `handle()` is `None`,
+so a site that means "a plugin is here" matches it explicitly); an effect is an
+`EffectSlot` with `missing: Some(..)`, built by `EffectSlot::new_missing`
+(`NoopEffect`, no controls, latency 0: audio passes through). Both save from the
+`MissingPlugin` (`missing_to_data`, the state blob byte for byte) and undo
+captures `missing.saved`. Automation targets and controller links on it stay
+(`target_from_data` does not look at the controls) and write nothing
+(`control_of` finds no control). Freeze, Refreeze and Bake are refused
+(`refuse_for_missing_plugin`); a frozen track keeps playing its file.
+
 ## Render mode (Export's "High-quality render")
 
 `app_export::prepare_render` switches every hosted plugin to offline mode
