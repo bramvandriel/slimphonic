@@ -1319,7 +1319,7 @@ struct SlimphonicApp {
     /// Configured sample-library roots (persisted in settings).
     sample_libraries: Vec<ui::SampleLibrary>,
     /// The "Manage sample libraries" dialog, if open.
-    sample_library_manager: Option<ui::SampleLibraryManager>,
+    sample_library_manager: Option<ui::LibraryDialog>,
     /// In-flight `AudioInputBackend::open` calls, polled from `update()`
     /// (`app_inputs::poll_pending_input_connects`) so the actual Pulse
     /// connect never happens on the GUI thread.

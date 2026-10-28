@@ -26,6 +26,7 @@ Paths are relative to `src/`.
 | `ui/effects_ui.rs` | The Filters & Effects pane, the effect-chain widget and the instrument/effect plugin wrapper windows. |
 | `ui/export_ui.rs` | The Export dialog: Render (range, tail, master/stems and the stem checklist), Format, Quality and Output panes, the progress footer and the done report; `ExportSettings` in `settings.rs`. |
 | `ui/file_browser.rs` | The Browser: Samples, Instruments, Effects, Clips tabs, directory state and plugin-discovery helpers. |
+| `ui/library_dialog.rs` | The shared libraries dialog (tabs "Add library" and "Manage libraries": folder browser, rename, remove) for the Samples tab and every preset Load dialog; it holds no list, the caller passes rows in and applies the `LibraryEdit`s it gets back. |
 | `ui/gate_ui.rs` | The Gate's editor panel: 12 params around the transfer-curve graph and meters. |
 | `ui/generator_ui.rs` | The generator clip's editor window: dispatch by kind, `GeneratorPanelCtx`, edits returned. Also in `src/midi_generator/CLAUDE.md`. |
 | `ui/icons.rs` | The app's icon glyphs, named once, each checked to draw under the app's fonts. |

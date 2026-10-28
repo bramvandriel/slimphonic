@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 
 use eframe::egui;
 
+use super::library_dialog::LibraryDialog;
 use super::list_click::{list_click, rename_click, ListClick};
 use super::tracks::{change_color_menu, ColorMenu, ColorPick, RESET_TO_NAME_COLOR};
 use super::widgets::{tab_strip, RenameEvent, TAB_STRIP_HEIGHT};
@@ -849,33 +850,10 @@ impl SampleDirCache {
     }
 }
 
-/// The "Manage sample libraries" dialog: the configured list (rename in
-/// place, Remove) plus an "Add Library" flow with an embedded folder
-/// browser.
-pub(crate) struct SampleLibraryManager {
-    /// `Some(dir)` while the "add a new library" sub-view is showing,
-    /// currently browsing `dir`; `None` shows the plain list.
-    adding_from: Option<PathBuf>,
-    /// `draw_folder_browser`'s own in-progress "New folder" field.
-    new_folder_name: String,
-}
-
-impl SampleLibraryManager {
-    pub(crate) fn new() -> Self {
-        Self {
-            adding_from: None,
-            new_folder_name: String::new(),
-        }
-    }
-
-    /// Opens straight into the add-a-library sub-view at `start`.
-    pub(crate) fn new_adding(start: PathBuf) -> Self {
-        Self {
-            adding_from: Some(start),
-            new_folder_name: String::new(),
-        }
-    }
-}
+/// The Samples tab's button, opening the libraries dialog on its Add tab.
+pub(crate) const SAMPLE_LIBRARIES_BUTTON: &str = "Manage libraries";
+/// The Samples tab's right-click entry, opening it on the Manage tab.
+pub(crate) const SAMPLE_LIBRARIES_MENU_ENTRY: &str = "Manage libraries…";
 
 /// Whether `path`'s extension is one `symphonia` can decode; this list
 /// and the features in `Cargo.toml` must stay in sync. Also the Drum
@@ -2623,8 +2601,8 @@ impl SlimphonicApp {
                 let selected = tabs.iter().position(|t| *t == self.left_tab).unwrap_or(0);
                 let (_, strip) = browser_heading_and_tabs(ui, selected);
                 strip.responses[0].clone().context_menu(|ui| {
-                    if ui.button("Manage sample libraries…").clicked() {
-                        self.sample_library_manager = Some(SampleLibraryManager::new());
+                    if ui.button(SAMPLE_LIBRARIES_MENU_ENTRY).clicked() {
+                        self.open_sample_libraries_managing();
                         ui.close_menu();
                     }
                 });
@@ -2702,13 +2680,8 @@ impl SlimphonicApp {
                 ui.horizontal(|ui| {
                     // So the focus outline isn't clipped.
                     ui.add_space(1.0);
-                    if ui.button("Add sample libraries").clicked() {
-                        let start = self
-                            .project_dir
-                            .clone()
-                            .or_else(|| std::env::current_dir().ok())
-                            .unwrap_or_else(|| PathBuf::from("/"));
-                        self.sample_library_manager = Some(SampleLibraryManager::new_adding(start));
+                    if ui.button(SAMPLE_LIBRARIES_BUTTON).clicked() {
+                        self.open_sample_libraries_adding();
                     }
                 });
                 ui.add_space(4.0);
@@ -3306,140 +3279,76 @@ impl SlimphonicApp {
         }
     }
 
-    /// The "Manage sample libraries" dialog, if open: the plain list, or
-    /// an embedded folder browser while `adding_from` is `Some`.
+    /// The shared libraries dialog for the sample libraries, if open.
     pub(crate) fn draw_sample_library_manager_window(&mut self, ctx: &egui::Context) {
-        let Some(manager) = &mut self.sample_library_manager else {
+        let Some(dialog) = &mut self.sample_library_manager else {
             return;
         };
-        let adding = manager.adding_from.clone();
-        let builder = egui::ViewportBuilder::default()
-            .with_title("Manage Sample Libraries")
-            .with_inner_size([440.0, 400.0]);
-        let viewport_id = egui::ViewportId::from_hash_of("sample_library_manager");
-
-        let mut renamed = false;
-        let mut removed_idx: Option<usize> = None;
-        let mut close_dialog = false;
-        let mut start_adding: Option<PathBuf> = None;
-        let mut cancel_adding = false;
-        let mut confirm_add: Option<PathBuf> = None;
-        let mut browse_into: Option<PathBuf> = None;
-
-        ctx.show_viewport_immediate(viewport_id, builder, |ctx, _class| {
-            egui::CentralPanel::default().show(ctx, |ui| {
-                match &adding {
-                    None => {
-                        if self.sample_libraries.is_empty() {
-                            ui.weak("No sample libraries configured yet.");
-                        }
-                        egui::ScrollArea::vertical()
-                            .max_height(260.0)
-                            .show(ui, |ui| {
-                                for (i, lib) in self.sample_libraries.iter_mut().enumerate() {
-                                    ui.horizontal(|ui| {
-                                        if ui
-                                            .add(
-                                                egui::TextEdit::singleline(&mut lib.name)
-                                                    .desired_width(140.0),
-                                            )
-                                            .changed()
-                                        {
-                                            renamed = true;
-                                        }
-                                        // Before the path so a long path can't push it out
-                                        // of view.
-                                        if ui.button("Remove").clicked() {
-                                            removed_idx = Some(i);
-                                        }
-                                        ui.add(
-                                            egui::Label::new(lib.root.display().to_string())
-                                                .truncate(),
-                                        )
-                                        .on_hover_text(lib.root.display().to_string());
-                                    });
-                                }
-                            });
-                        ui.separator();
-                        if ui.button("+ Add Library…").clicked() {
-                            let start = self
-                                .project_dir
-                                .clone()
-                                .or_else(|| std::env::current_dir().ok())
-                                .unwrap_or_else(|| PathBuf::from("/"));
-                            start_adding = Some(start);
-                        }
-                        ui.separator();
-                        if ui.button("Close").clicked() {
-                            close_dialog = true;
-                        }
-                    }
-                    Some(dir) => {
-                        ui.label("Choose a folder to add as a sample library:");
-                        ui.separator();
-                        match draw_folder_browser(
-                            ui,
-                            dir,
-                            "sample_library_manager_folder_browser",
-                            &mut manager.new_folder_name,
-                            |_| None,
-                            |_| false,
-                            None,
-                            "Use This Folder",
-                            true,
-                        ) {
-                            FolderPick::None => {}
-                            FolderPick::Select(_) => {}
-                            FolderPick::BrowseInto(d) => browse_into = Some(d),
-                            FolderPick::Confirmed(d) => confirm_add = Some(d),
-                            FolderPick::Cancel => {
-                                cancel_adding = true;
-                            }
-                        }
-                    }
-                }
-            });
-            if ctx.input(|i| i.viewport().close_requested()) {
-                close_dialog = true;
-            }
-        });
-
-        if renamed {
-            self.persist_sample_libraries();
-        }
-        if let Some(i) = removed_idx {
-            self.sample_libraries.remove(i);
-            self.persist_sample_libraries();
-        }
-        if let Some(dir) = start_adding {
-            if let Some(manager) = &mut self.sample_library_manager {
-                manager.adding_from = Some(dir);
-            }
-        }
-        if let Some(dir) = browse_into {
-            if let Some(manager) = &mut self.sample_library_manager {
-                manager.adding_from = Some(dir);
-            }
-        }
-        if cancel_adding {
-            if let Some(manager) = &mut self.sample_library_manager {
-                manager.adding_from = None;
-            }
-        }
-        if let Some(dir) = confirm_add {
-            let name = dir
-                .file_name()
-                .map(|n| n.to_string_lossy().to_string())
-                .unwrap_or_else(|| dir.display().to_string());
-            self.sample_libraries.push(SampleLibrary::new(name, dir));
-            self.persist_sample_libraries();
-            if let Some(manager) = &mut self.sample_library_manager {
-                manager.adding_from = None;
-            }
-        }
-        if close_dialog {
+        let rows: Vec<(String, PathBuf)> = self
+            .sample_libraries
+            .iter()
+            .map(|l| (l.name.clone(), l.root.clone()))
+            .collect();
+        let (edits, close) = super::library_dialog::show_window(
+            ctx,
+            "sample_library_manager",
+            "Sample Libraries",
+            "sample",
+            dialog,
+            &rows,
+        );
+        self.apply_sample_library_edits(edits);
+        if close {
             self.sample_library_manager = None;
         }
+    }
+
+    /// Applies the dialog's edits to `sample_libraries` and persists them.
+    pub(crate) fn apply_sample_library_edits(
+        &mut self,
+        edits: Vec<super::library_dialog::LibraryEdit>,
+    ) {
+        use super::library_dialog::LibraryEdit;
+        if edits.is_empty() {
+            return;
+        }
+        for edit in edits {
+            match edit {
+                LibraryEdit::Add { name, path } => {
+                    self.sample_libraries.push(SampleLibrary::new(name, path));
+                }
+                LibraryEdit::Rename { index, name } => {
+                    if let Some(lib) = self.sample_libraries.get_mut(index) {
+                        lib.name = name;
+                    }
+                }
+                LibraryEdit::Remove(index) => {
+                    if index < self.sample_libraries.len() {
+                        self.sample_libraries.remove(index);
+                    }
+                }
+            }
+        }
+        self.persist_sample_libraries();
+    }
+
+    /// The Samples tab's button: the libraries dialog on its Add tab.
+    fn open_sample_libraries_adding(&mut self) {
+        self.sample_library_manager = Some(LibraryDialog::new_adding(self.library_dialog_start()));
+    }
+
+    /// The Samples tab's right-click entry: the dialog on its Manage tab.
+    fn open_sample_libraries_managing(&mut self) {
+        self.sample_library_manager =
+            Some(LibraryDialog::new_managing(self.library_dialog_start()));
+    }
+
+    /// Where the libraries dialog's Add tab starts browsing.
+    fn library_dialog_start(&self) -> PathBuf {
+        self.project_dir
+            .clone()
+            .or_else(|| std::env::current_dir().ok())
+            .unwrap_or_else(|| PathBuf::from("/"))
     }
 }
 
@@ -5428,5 +5337,68 @@ mod plugin_visibility_tests {
             }
             assert_eq!(app.plugin_browser.current_dir, start);
         });
+    }
+}
+
+#[cfg(test)]
+mod library_dialog_tests {
+    use super::*;
+    use crate::ui::library_dialog::{LibraryEdit, LibraryTab};
+
+    fn app() -> SlimphonicApp {
+        SlimphonicApp::new(egui::Context::default(), None, None)
+    }
+
+    #[test]
+    fn the_samples_tab_button_says_manage_libraries_and_opens_on_the_add_tab() {
+        assert_eq!(SAMPLE_LIBRARIES_BUTTON, "Manage libraries");
+        let mut app = app();
+        app.open_sample_libraries_adding();
+        assert_eq!(
+            app.sample_library_manager.as_ref().map(|d| d.tab()),
+            Some(LibraryTab::Add)
+        );
+    }
+
+    #[test]
+    fn the_right_click_entry_opens_on_the_manage_tab() {
+        let mut app = app();
+        app.open_sample_libraries_managing();
+        assert_eq!(
+            app.sample_library_manager.as_ref().map(|d| d.tab()),
+            Some(LibraryTab::Manage)
+        );
+    }
+
+    #[test]
+    fn removing_a_sample_library_forgets_it_and_keeps_its_files() {
+        crate::settings::with_temp_config_home(|| {
+            let dir = std::env::temp_dir().join(format!("slim_lib_keep_{}", std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("a.wav"), b"x").unwrap();
+            let mut app = app();
+            let before = app.sample_libraries.len();
+            app.apply_sample_library_edits(vec![LibraryEdit::Add {
+                name: "Mine".into(),
+                path: dir.clone(),
+            }]);
+            assert_eq!(app.sample_libraries.len(), before + 1);
+            app.apply_sample_library_edits(vec![LibraryEdit::Rename {
+                index: before,
+                name: "Renamed".into(),
+            }]);
+            assert_eq!(app.sample_libraries[before].name, "Renamed");
+            app.apply_sample_library_edits(vec![LibraryEdit::Remove(before)]);
+            assert_eq!(app.sample_libraries.len(), before);
+            assert!(dir.join("a.wav").exists());
+            let _ = std::fs::remove_dir_all(&dir);
+        });
+    }
+
+    #[test]
+    fn one_dialog_serves_both() {
+        // Both callers open and edit through the one shared type.
+        let _: fn(&mut SlimphonicApp, Vec<LibraryEdit>) = SlimphonicApp::apply_sample_library_edits;
+        let _: fn(&str, Vec<LibraryEdit>) = crate::ui::preset_ui::apply_preset_library_edits;
     }
 }

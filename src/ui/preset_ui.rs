@@ -19,7 +19,8 @@ use std::path::{Path, PathBuf};
 
 use eframe::egui;
 
-use super::file_browser::{draw_file_picker, draw_folder_browser, FolderPick};
+use super::file_browser::draw_file_picker;
+use super::library_dialog::{self, LibraryDialog, LibraryEdit};
 use super::widgets::dialog_popup_with;
 use crate::load_safety::LoadWarnings;
 use crate::param_undo::{load_state_as_user_edit, StateAccess};
@@ -512,6 +513,8 @@ pub(crate) fn draw_load_popup(
     last_id: egui::Id,
 ) {
     let plugin_id = target.plugin_id;
+    let manage_id = open_id.with("manage_libraries");
+    draw_preset_library_dialog(ui, plugin_id, manage_id);
     let mut open: bool = ui.memory(|m| m.data.get_temp(open_id)).unwrap_or(false);
     if !open {
         return;
@@ -519,14 +522,6 @@ pub(crate) fn draw_load_popup(
 
     let dir_id = open_id.with("dir");
     let selected_id = open_id.with("selected");
-    let add_lib_open_id = open_id.with("add_lib_open");
-    // `true` while showing the folder browser itself; `false` once a
-    // folder's been picked and only the name is left to confirm.
-    let add_lib_browsing_id = open_id.with("add_lib_browsing");
-    let add_lib_dir_id = open_id.with("add_lib_dir");
-    let add_lib_name_id = open_id.with("add_lib_name");
-    let add_lib_new_folder_name_id = open_id.with("add_lib_new_folder_name");
-
     let factory = presets::factory_preset_dir(plugin_id);
     // The bundled "Init" template is deliberately not offered here any
     // more -- reset to it via the dedicated Init button left of Load
@@ -545,23 +540,7 @@ pub(crate) fn draw_load_popup(
         .unwrap_or_else(|| presets::default_load_dir(plugin_id));
     let mut selected: Option<PathBuf> = ui.memory(|m| m.data.get_temp(selected_id)).flatten();
     let selected_before = selected.clone();
-    let mut add_lib_open: bool = ui
-        .memory(|m| m.data.get_temp(add_lib_open_id))
-        .unwrap_or(false);
-    let mut add_lib_browsing: bool = ui
-        .memory(|m| m.data.get_temp(add_lib_browsing_id))
-        .unwrap_or(true);
-    let mut add_lib_dir: PathBuf = ui
-        .memory(|m| m.data.get_temp::<PathBuf>(add_lib_dir_id))
-        .unwrap_or_else(|| current_dir.clone());
-    let mut add_lib_name: String = ui
-        .memory(|m| m.data.get_temp(add_lib_name_id))
-        .unwrap_or_default();
-    let mut add_lib_new_folder_name: String = ui
-        .memory(|m| m.data.get_temp(add_lib_new_folder_name_id))
-        .unwrap_or_default();
-    let mut new_library: Option<settings::PresetLibraryEntry> = None;
-
+    let mut open_manage = false;
     let dialog_width = LOAD_LEFT_COLUMN_WIDTH + LOAD_RIGHT_COLUMN_WIDTH + 24.0;
     let result = dialog_popup_with(
         ui,
@@ -602,86 +581,10 @@ pub(crate) fn draw_load_popup(
                             )
                             .inner;
                         ui.separator();
-                        // The exact same folder-browser widget the
-                        // Samples browser's own "Manage sample
-                        // libraries" -> "+ Add Library…" flow uses
-                        // (`draw_folder_browser`, factored out of that
-                        // dialog for this) instead of a bare typed-path
-                        // text field -- requested live ("re-use that
-                        // library browser"). Two steps: browse to a
-                        // folder, then confirm/edit its name (preset
-                        // libraries keep the editable name the old
-                        // flow already had; the Samples browser's own
-                        // version skips this step and just uses the
-                        // folder's own name, since it has no separate
-                        // per-library display name).
-                        if add_lib_open {
-                            ui.group(|ui| {
-                                if add_lib_browsing {
-                                    match draw_folder_browser(
-                                        ui,
-                                        &add_lib_dir,
-                                        open_id.with("add_lib_browse_scroll"),
-                                        &mut add_lib_new_folder_name,
-                                        |_| None,
-                                        |_| false,
-                                        None,
-                                        "Use This Folder",
-                                        true,
-                                    ) {
-                                        FolderPick::None => {}
-                                        FolderPick::Select(_) => {}
-                                        FolderPick::BrowseInto(d) => add_lib_dir = d,
-                                        FolderPick::Confirmed(d) => {
-                                            if add_lib_name.trim().is_empty() {
-                                                add_lib_name = d
-                                                    .file_name()
-                                                    .map(|n| n.to_string_lossy().to_string())
-                                                    .unwrap_or_default();
-                                            }
-                                            add_lib_dir = d;
-                                            add_lib_browsing = false;
-                                        }
-                                        FolderPick::Cancel => {
-                                            add_lib_open = false;
-                                            add_lib_name.clear();
-                                        }
-                                    }
-                                } else {
-                                    ui.label(format!("Adding: {}", add_lib_dir.display()));
-                                    ui.horizontal(|ui| {
-                                        ui.label("Name");
-                                        ui.text_edit_singleline(&mut add_lib_name);
-                                    });
-                                    ui.horizontal(|ui| {
-                                        if ui
-                                            .add_enabled(
-                                                !add_lib_name.trim().is_empty(),
-                                                egui::Button::new("Add"),
-                                            )
-                                            .clicked()
-                                        {
-                                            new_library = Some(settings::PresetLibraryEntry {
-                                                name: add_lib_name.trim().to_string(),
-                                                path: add_lib_dir.clone(),
-                                            });
-                                            add_lib_open = false;
-                                            add_lib_name.clear();
-                                        }
-                                        if ui.button("Change folder…").clicked() {
-                                            add_lib_browsing = true;
-                                        }
-                                        if ui.button("Cancel").clicked() {
-                                            add_lib_open = false;
-                                            add_lib_name.clear();
-                                        }
-                                    });
-                                }
-                            });
-                        } else if ui.button("+ Add library…").clicked() {
-                            add_lib_open = true;
-                            add_lib_browsing = true;
-                            add_lib_dir = current_dir.clone();
+                        // The shared libraries dialog opens in its own window,
+                        // so no sub-view nests inside this popup.
+                        if ui.button("Manage libraries…").clicked() {
+                            open_manage = true;
                         }
                         picked
                     })
@@ -734,19 +637,15 @@ pub(crate) fn draw_load_popup(
 
     ui.memory_mut(|m| {
         m.data.insert_temp(dir_id, current_dir.clone());
-        m.data.insert_temp(add_lib_browsing_id, add_lib_browsing);
-        m.data.insert_temp(add_lib_dir_id, add_lib_dir.clone());
         m.data.insert_temp(selected_id, selected.clone());
-        m.data.insert_temp(add_lib_open_id, add_lib_open);
-        m.data.insert_temp(add_lib_name_id, add_lib_name);
-        m.data
-            .insert_temp(add_lib_new_folder_name_id, add_lib_new_folder_name);
     });
-
-    if let Some(new_lib) = new_library {
-        let mut libs = settings::load_preset_libraries(plugin_id);
-        libs.push(new_lib);
-        let _ = settings::save_preset_libraries(plugin_id, &libs);
+    if open_manage {
+        ui.memory_mut(|m| {
+            m.data.insert_temp(
+                manage_id,
+                Some(LibraryDialog::new_adding(current_dir.clone())),
+            )
+        });
     }
 
     // Selecting a preset (click or Up/Down) loads it, so browsing is
@@ -763,6 +662,55 @@ pub(crate) fn draw_load_popup(
     }
 
     ui.memory_mut(|m| m.data.insert_temp(open_id, open));
+}
+
+/// Applies `edits` to this plugin's preset libraries and saves them.
+pub(crate) fn apply_preset_library_edits(plugin_id: &str, edits: Vec<LibraryEdit>) {
+    if edits.is_empty() {
+        return;
+    }
+    let mut libs = settings::load_preset_libraries(plugin_id);
+    for edit in edits {
+        match edit {
+            LibraryEdit::Add { name, path } => {
+                libs.push(settings::PresetLibraryEntry { name, path })
+            }
+            LibraryEdit::Rename { index, name } => {
+                if let Some(lib) = libs.get_mut(index) {
+                    lib.name = name;
+                }
+            }
+            LibraryEdit::Remove(index) => {
+                if index < libs.len() {
+                    libs.remove(index);
+                }
+            }
+        }
+    }
+    let _ = settings::save_preset_libraries(plugin_id, &libs);
+}
+
+/// The shared libraries dialog for this plugin's preset libraries, if open.
+fn draw_preset_library_dialog(ui: &egui::Ui, plugin_id: &str, manage_id: egui::Id) {
+    let Some(Some(mut dialog)) = ui.memory(|m| m.data.get_temp::<Option<LibraryDialog>>(manage_id))
+    else {
+        return;
+    };
+    let rows: Vec<(String, PathBuf)> = settings::load_preset_libraries(plugin_id)
+        .into_iter()
+        .map(|l| (l.name, l.path))
+        .collect();
+    let (edits, close) = library_dialog::show_window(
+        ui.ctx(),
+        manage_id,
+        "Preset Libraries",
+        "preset",
+        &mut dialog,
+        &rows,
+    );
+    apply_preset_library_edits(plugin_id, edits);
+    let keep = if close { None } else { Some(dialog) };
+    ui.memory_mut(|m| m.data.insert_temp(manage_id, keep));
 }
 
 /// Applies the preset at `path` to the synth (its state through the
@@ -1621,5 +1569,44 @@ mod tests {
         assert_eq!(bar_snapshot(&ctx), BarSnapshot::default());
         assert!(undo.redo(controls, Some(&host)));
         assert_eq!(bar_snapshot(&ctx), after_load, "load redone");
+    }
+
+    #[test]
+    fn the_preset_dialog_manages_libraries_per_plugin() {
+        crate::settings::with_temp_config_home(|| {
+            let add = |plugin: &str, name: &str| {
+                apply_preset_library_edits(
+                    plugin,
+                    vec![LibraryEdit::Add {
+                        name: name.into(),
+                        path: PathBuf::from("/tmp").join(name),
+                    }],
+                )
+            };
+            add("p.one", "A");
+            add("p.one", "B");
+            add("p.two", "Other");
+            apply_preset_library_edits(
+                "p.one",
+                vec![LibraryEdit::Rename {
+                    index: 0,
+                    name: "A2".into(),
+                }],
+            );
+            let names = |plugin: &str| -> Vec<String> {
+                settings::load_preset_libraries(plugin)
+                    .into_iter()
+                    .map(|l| l.name)
+                    .collect()
+            };
+            assert_eq!(names("p.one"), ["A2", "B"]);
+            apply_preset_library_edits("p.one", vec![LibraryEdit::Remove(0)]);
+            assert_eq!(names("p.one"), ["B"]);
+            assert_eq!(
+                names("p.two"),
+                ["Other"],
+                "another plugin's list is untouched"
+            );
+        });
     }
 }

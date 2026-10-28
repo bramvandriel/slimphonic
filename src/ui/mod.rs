@@ -25,6 +25,7 @@ pub(crate) mod generator_ui;
 pub(crate) mod groovebox_ui;
 pub(crate) mod icons;
 pub(crate) mod lfo_macher_ui;
+mod library_dialog;
 mod limiter_ui;
 pub(crate) mod links_ui;
 mod list_click;
@@ -54,8 +55,9 @@ mod wummsgeber_ui;
 
 pub(crate) use file_browser::{
     remap_path, BrowserFilters, BrowserSelection, FileBrowser, LeftTab, SampleDirCache,
-    SampleLibrary, SampleLibraryManager,
+    SampleLibrary,
 };
+pub(crate) use library_dialog::LibraryDialog;
 #[cfg(test)]
 pub(crate) use timeline::RangeGesture;
 pub(crate) use timeline::{
