@@ -25,7 +25,7 @@ use super::panel_probe::{
     invisible_probe, measure_once, probe_controls_from, probe_effect_slot,
     MEASURED_SIZE_SAFETY_MARGIN, PROBE_SALT,
 };
-use super::widgets::{control_pills, indexed_pills, PillLook, PANEL_ROW_GAP};
+use super::widgets::{control_pills, indexed_pills, PANEL_ROW_GAP};
 use super::widgets::{db_format, io_graph_frame, PERCENT_FORMAT};
 use super::widgets::{
     dynamics_waveform_overlay_ui, edit_param_curve, labeled_knob_control_sized, pill_width_for,
@@ -151,7 +151,7 @@ fn draw_character_band(ui: &mut egui::Ui, ctrl: &effects::EffectControl, width: 
     pills[CUSTOM_CHARACTER as usize] =
         pills[CUSTOM_CHARACTER as usize].with_hover("A curve you draw yourself, in the view below");
     ui.spacing_mut().item_spacing.x = PILL_SPACING;
-    control_pills(ui, ctrl, &pills, pill_width, PillLook::Neutral);
+    control_pills(ui, ctrl, &pills, pill_width);
 }
 
 /// The panel's width: the controls row's natural width, or the Character

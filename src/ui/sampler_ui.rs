@@ -25,7 +25,7 @@ use super::widgets::{
     percent_of_control, pill_width_for, push_to_floor, stretch_last, text_width, titled_pane,
     titled_pane_inner_width, toggle_pill, waveform_peaks_ui, waveform_playhead_ui,
     waveform_region_ui, waveform_scrollbar, widget_state_scope, AdsrLabels, BrowseDialog,
-    KnobFormat, KnobSize, PillLook, WaveView, WidgetState, FINE_FORMAT, PANEL_ROW_GAP, PILL_HEIGHT,
+    KnobFormat, KnobSize, WaveView, WidgetState, FINE_FORMAT, PANEL_ROW_GAP, PILL_HEIGHT,
     PILL_SPACING, PUSH_TO_FLOOR_SLACK, STEP_FORMAT,
 };
 use crate::{effects, name_color, theme, InstrumentHandle};
@@ -579,7 +579,7 @@ fn output_pane(ui: &mut egui::Ui, p: &Panes, height: f32, width: Option<f32>) ->
             let w = pill_width_for(ui, &INTERPOLATION_LABELS);
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = PILL_SPACING;
-                control_pills(ui, c, &pills, w, PillLook::Neutral);
+                control_pills(ui, c, &pills, w);
             })
             .response
             .on_hover_text("Interpolation: how the sample is read between its own frames");
@@ -657,7 +657,7 @@ fn loop_pane(
             for pair in pills.chunks(2) {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = PILL_SPACING;
-                    control_pills(ui, mode, pair, w, PillLook::Neutral);
+                    control_pills(ui, mode, pair, w);
                 });
             }
         }

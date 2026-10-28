@@ -21,7 +21,7 @@ use super::widgets::toggle_pill;
 use super::widgets::{
     commit_control_edit, control_pill_row, declare_knob_taper, draw_link_marker, indexed_pills,
     labeled_knob_control_sized, pill_width_for, rate_control, titled_pane, KnobFormat, KnobSize,
-    PillLook, RateSpec, RateState, PANEL_ROW_GAP, PILL_SPACING,
+    RateSpec, RateState, PANEL_ROW_GAP, PILL_SPACING,
 };
 use super::widgets::{ms_format, PERCENT_FORMAT};
 use crate::effects;
@@ -147,7 +147,6 @@ fn draw_time_pane(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize) 
             &indexed_pills(&SYNC_LABELS),
             sync_pill_width(ui),
             PILL_SPACING,
-            PillLook::Neutral,
         );
         let is_synced = sync.value.get() >= 0.5;
 

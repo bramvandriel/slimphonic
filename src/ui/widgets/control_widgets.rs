@@ -5,9 +5,7 @@
 
 use eframe::egui;
 
-use super::{
-    button_pill, commit_control_edit, pill_button_lit, pill_button_look, PillLit, PillLook,
-};
+use super::{button_pill, commit_control_edit, pill_button_lit, pill_button_look, PillLit};
 use crate::effects::EffectControl;
 use crate::parameters;
 
@@ -51,10 +49,9 @@ pub(crate) fn control_choice_pill(
     value: usize,
     label: &str,
     width: f32,
-    look: PillLook,
 ) -> egui::Response {
     let selected = ctrl.value.get().round() as i32 == value as i32;
-    let response = pill_button_look(ui, label, selected, width, look);
+    let response = pill_button_look(ui, label, selected, width);
     if response.clicked() {
         parameters::apply_user_edit(ctrl, value as f32);
     }
@@ -102,10 +99,9 @@ pub(crate) fn control_cycle_pill(
     label: &str,
     values: CycleValues,
     width: f32,
-    look: PillLook,
 ) -> egui::Response {
     let current = ctrl.value.get().round() as i32;
-    let response = pill_button_lit(ui, label, values.lit(current), width, look);
+    let response = pill_button_lit(ui, label, values.lit(current), width);
     if response.clicked() {
         parameters::apply_user_edit(ctrl, values.next(current) as f32);
     }
@@ -119,10 +115,9 @@ pub(crate) fn control_pills(
     ctrl: &EffectControl,
     pills: &[PillSpec],
     width: f32,
-    look: PillLook,
 ) {
     for pill in pills {
-        let response = control_choice_pill(ui, ctrl, pill.value, pill.label, width, look);
+        let response = control_choice_pill(ui, ctrl, pill.value, pill.label, width);
         // An abbreviated label ("LP") names itself in full unless the
         // pill has its own hover.
         if let Some(hover) = pill.hover.or_else(|| super::full_name(pill.label)) {
@@ -138,11 +133,10 @@ pub(crate) fn control_pill_row(
     pills: &[PillSpec],
     width: f32,
     spacing: f32,
-    look: PillLook,
 ) {
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = spacing;
-        control_pills(ui, ctrl, pills, width, look);
+        control_pills(ui, ctrl, pills, width);
     });
 }
 

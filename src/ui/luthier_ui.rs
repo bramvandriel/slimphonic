@@ -68,7 +68,7 @@ use super::widgets::{
     step_fine_width, titled_pane, widget_state_scope, KnobFormat, KnobSize, WidgetState,
     FINE_FORMAT, PILL_HEIGHT, PILL_SPACING, STEP_FORMAT,
 };
-use super::widgets::{control_pill_row, indexed_pills, PillLook};
+use super::widgets::{control_pill_row, indexed_pills};
 use super::widgets::{pane_heading, pill_row, pill_width_padded, styled_pane, text_width};
 use crate::effects;
 use crate::plugin_readouts::LuthierReadout;
@@ -1390,7 +1390,7 @@ fn knob_row(ui: &mut egui::Ui, row: &KnobRow, cx: Ctx<'_>) {
 fn choice_pills(ui: &mut egui::Ui, control: &effects::EffectControl, labels: &[&str]) {
     let width = pill_width(ui, labels);
     let pills = indexed_pills(labels);
-    control_pill_row(ui, control, &pills, width, PILL_SPACING, PillLook::Neutral);
+    control_pill_row(ui, control, &pills, width, PILL_SPACING);
 }
 
 /// One pill for an on/off choice param (label shown either way; lit when

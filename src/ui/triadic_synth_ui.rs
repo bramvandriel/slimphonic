@@ -26,7 +26,7 @@ use super::preset_ui::{preset_bar, PresetHost, PresetTarget};
 use super::widgets::{
     adsr_indices, control_choice_pill, control_cycle_pill, control_pill_scrollbar, control_pills,
     indexed_pills, label_and_right_knobs, paint_phosphor_xy, paint_trace, scope_screen,
-    CycleValues, PillLook, PillSpec, ScrollAxis, ScrollSteps, SCROLLBAR_THICKNESS,
+    CycleValues, PillSpec, ScrollAxis, ScrollSteps, SCROLLBAR_THICKNESS,
 };
 use super::widgets::{
     draw_adsr_knob_cluster, knob_control_ui, labeled_knob, pan_knob_control_ui, pane_heading,
@@ -728,7 +728,6 @@ fn mod_contents(
                             "wheel",
                             on,
                             amount_col,
-                            PillLook::Neutral,
                             MOD_WHEEL_TOGGLE_FONT_SIZE,
                         )
                         .on_hover_text("Connect to mod wheel of midi keyboard")
@@ -767,14 +766,7 @@ fn mod_type_grid(ui: &mut egui::Ui, control: &effects::EffectControl, cell: f32)
         for (row, chunk) in MOD_TYPE_LABELS.chunks(2).enumerate() {
             ui.horizontal(|ui| {
                 for (col, label) in chunk.iter().enumerate() {
-                    let pill = control_choice_pill(
-                        ui,
-                        control,
-                        row * 2 + col,
-                        label,
-                        cell,
-                        PillLook::Neutral,
-                    );
+                    let pill = control_choice_pill(ui, control, row * 2 + col, label, cell);
                     with_full_name(pill, label);
                 }
             });
@@ -954,16 +946,9 @@ fn filter_type_row(ui: &mut egui::Ui, c: &[effects::EffectControl]) {
     };
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = WIDE_PILL_SPACING;
-        control_pills(
-            ui,
-            ty,
-            &indexed_pills(&FILTER_TYPE_LABELS),
-            PILL_WIDTH,
-            PillLook::Neutral,
-        );
+        control_pills(ui, ty, &indexed_pills(&FILTER_TYPE_LABELS), PILL_WIDTH);
         for (label, values, hover) in COMB_PILLS {
-            control_cycle_pill(ui, ty, label, values, PILL_WIDTH, PillLook::Neutral)
-                .on_hover_text(hover);
+            control_cycle_pill(ui, ty, label, values, PILL_WIDTH).on_hover_text(hover);
         }
     });
 }
@@ -1028,7 +1013,7 @@ fn voices_row(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize) {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = WIDE_PILL_SPACING;
             let width = voice_mode_pill_width(ui);
-            control_pills(ui, mode, &VOICE_MODE_PILLS, width, PillLook::Neutral);
+            control_pills(ui, mode, &VOICE_MODE_PILLS, width);
         });
     }
     let one_voice = mode.is_some_and(|m| m.value.get().round() as i32 != 0);

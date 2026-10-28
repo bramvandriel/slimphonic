@@ -20,9 +20,7 @@ use super::panel_probe::{
 };
 use super::timeline::paint_grid_line;
 use super::widgets::db_format;
-use super::widgets::{
-    button_pill, control_pill_row, control_pills, PillLook, PillSpec, PANEL_ROW_GAP,
-};
+use super::widgets::{button_pill, control_pill_row, control_pills, PillSpec, PANEL_ROW_GAP};
 use super::widgets::{
     edit_param_curve, knob_control_ui, pill_width_for, titled_pane, waveform_peaks_ui, KnobFormat,
     KnobSize, ParamCurve, PILL_HEIGHT, PILL_SPACING,
@@ -705,7 +703,7 @@ fn draw_trigger_pane(
                          this track's own input, if none is set)",
                     ),
                 ];
-                control_pills(ui, ctrl, &pills, width, PillLook::Neutral);
+                control_pills(ui, ctrl, &pills, width);
             }
             if let Some(ctrl) = find(c, "Sensitivity") {
                 let knob = KnobSize::M.px();
@@ -738,14 +736,7 @@ fn draw_rate_pane(ui: &mut egui::Ui, c: &[effects::EffectControl], size: PaneSiz
     titled_pane(ui, "Rate", size.min_height, size.width, |ui| {
         if let Some(ctrl) = find(c, "Rate") {
             let pills = RATE_PILLS.map(|(value, label)| PillSpec::new(value, label));
-            control_pill_row(
-                ui,
-                ctrl,
-                &pills,
-                RATE_PILL_WIDTH,
-                PILL_SPACING,
-                PillLook::Neutral,
-            );
+            control_pill_row(ui, ctrl, &pills, RATE_PILL_WIDTH, PILL_SPACING);
         }
     })
     .0

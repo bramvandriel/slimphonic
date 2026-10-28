@@ -677,34 +677,26 @@ pub(crate) fn push_to_floor(
 /// The standard pill for a button or a two-state toggle in a plugin
 /// panel: borderless, the accent fill with white text while `selected`,
 /// the muted accent on hover, `extreme_bg_color` otherwise (the Triadic
-/// Synth's Off/FM/AM/RM look, [`PillLook::Neutral`]). Inside an inactive
+/// Synth's Off/FM/AM/RM look). Inside an inactive
 /// [`super::widget_state_scope`] it loses the accent and takes no input.
-/// New panels use this (or [`super::toggle_pill`] for an on/off param),
-///
+/// New panels use this (or [`super::toggle_pill`] for an on/off param).
 pub(crate) fn button_pill(
     ui: &mut egui::Ui,
     text: &str,
     selected: bool,
     width: f32,
 ) -> egui::Response {
-    pill_button_look(ui, text, selected, width, PillLook::Neutral)
+    pill_button_look(ui, text, selected, width)
 }
 
-/// How a plugin-panel pill looks: borderless, white text on the selected fill.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) enum PillLook {
-    Neutral,
-}
-
-/// A hand-painted pill `width` wide in `look`.
+/// A hand-painted pill `width` wide.
 pub(crate) fn pill_button_look(
     ui: &mut egui::Ui,
     text: &str,
     selected: bool,
     width: f32,
-    look: PillLook,
 ) -> egui::Response {
-    pill_button_look_font(ui, text, selected, width, look, crate::UI_FONT_SIZE)
+    pill_button_look_font(ui, text, selected, width, crate::UI_FONT_SIZE)
 }
 
 /// [`pill_button_look`] with its label at `font_size` (the Triadic
@@ -716,7 +708,6 @@ pub(crate) fn pill_button_look_font(
     text: &str,
     selected: bool,
     width: f32,
-    look: PillLook,
     font_size: f32,
 ) -> egui::Response {
     let lit = if selected {
@@ -724,7 +715,7 @@ pub(crate) fn pill_button_look_font(
     } else {
         PillLit::Off
     };
-    pill_button_lit_font(ui, text, lit, width, look, font_size)
+    pill_button_lit_font(ui, text, lit, width, font_size)
 }
 
 /// [`pill_button_look`] in any [`PillLit`] state.
@@ -733,9 +724,8 @@ pub(crate) fn pill_button_lit(
     text: &str,
     lit: PillLit,
     width: f32,
-    look: PillLook,
 ) -> egui::Response {
-    pill_button_lit_font(ui, text, lit, width, look, crate::UI_FONT_SIZE)
+    pill_button_lit_font(ui, text, lit, width, crate::UI_FONT_SIZE)
 }
 
 fn pill_button_lit_font(
@@ -743,7 +733,6 @@ fn pill_button_lit_font(
     text: &str,
     lit: PillLit,
     width: f32,
-    _look: PillLook,
     font_size: f32,
 ) -> egui::Response {
     let accent = ui.visuals().selection.bg_fill;

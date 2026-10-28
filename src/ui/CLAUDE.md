@@ -67,7 +67,7 @@ Paths are relative to `src/`.
 
 | File | Owns |
 |---|---|
-| `ui/widgets/buttons.rs` | Small shared controls: the drag ghost, undo/redo buttons, DAW toggle button. |
+| `ui/widgets/buttons.rs` | `pill_core` and its two `PillStyle`s (DAW, PANEL) with the corner-square hover; the DAW helpers `pill`, `pill_button(_enabled)`, `pill_toggle`, `daw_toggle_button`; `flat_field`; the drag ghost, undo/redo buttons. Lesson 25. |
 | `ui/widgets/control_widgets.rs` | Widgets bound to one plugin param: choice pills, on/off pills, note selector, drag value. |
 | `ui/widgets/dynamics.rs` | The transfer-curve graph, gain-reduction meter and waveform overlay of Gate, Compressor, Limiter. |
 | `ui/widgets/envelope_edit.rs` | The fade envelope as a polyline, the one under the pointer and the vertical tension drag; shared by the LFO-macher editor and the Tracks lane's clip fades. |
@@ -76,11 +76,11 @@ Paths are relative to `src/`.
 | `ui/widgets/mini_curve.rs` | A plugin's mini curve display as a strip across an effect slot. |
 | `ui/widgets/mod.rs` | The widgets module root: re-exports the cross-panel widgets. |
 | `ui/widgets/note_selector.rs` | A MIDI note picker of two boxes, pitch class and octave. Also in `src/midi_generator/CLAUDE.md`. |
-| `ui/widgets/panes.rs` | Panes, pane headings, pill buttons and rows, label-knob rows, the neutral checkbox. |
+| `ui/widgets/panes.rs` | Panes, pane headings, the plugin-panel pills (`button_pill`, `pill_button_look(_font)`, `pill_button_lit(_font)`, on `PillStyle::PANEL`), label-knob rows, the neutral checkbox. |
 | `ui/widgets/rate_control.rs` | The synced-or-free rate knob (a division from a table, or a free value) as a value-in, value-out widget: the Delay's Time knob and the LFO-macher's Rate. |
 | `ui/widgets/param_curve.rs` | A free-drawn curve stored as plugin params (point count plus time/value/tension per slot). |
 | `ui/widgets/pill_scrollbar.rs` | A scrollbar bound to one plugin param: a pill in a dark gutter, stepped or continuous. |
-| `ui/widgets/popups.rs` | Picker and dialog popups, the computer-keyboard root/scale picker, and `dropdown`, the one flat `egui::ComboBox` (a test keeps `ComboBox::` out of every other file). |
+| `ui/widgets/popups.rs` | Picker and dialog popups, the computer-keyboard root/scale picker, and `dropdown`, the one flat `egui::ComboBox` (a test keeps `ComboBox::` out of every other file); owns `every_dropdown_is_flat` and `every_text_field_goes_through_flat_field`. |
 | `ui/widgets/select_box.rs` | `SelectBox`: the rubber-band selection box (press, drag past 8 px, release as a click or a rect, paint), shared by the Tracks pane and the piano roll. |
 | `ui/widgets/shortcuts.rs` | The F1 shortcuts window the main window and the piano roll share (`shortcuts_window`): grouped rows, brace tokens read the control scheme. |
 | `ui/widgets/int_knob.rs` | `IntKnob`: a knob over a whole number that is not a parameter (a step row's length, velocity, offset), keeping its unrounded position while dragged and reporting a gesture edge. |
@@ -1068,20 +1068,8 @@ extract, don't reimplement":
   Instrument" submenu. `picker_popup` applies egui's own (private) menu
   style inside a `popup_below_widget`, so "+ Add track", the effect
   chain's "+" and an Automation track's connect list all read the same.
-- **A dropdown is `widgets::dropdown(ui, id_salt, DropdownOpts, add_contents)`**, never
-  `egui::ComboBox` itself, and it is always flat (Bram, 2026-10-28): no outline, a square in
-  the hovered-outline colour behind it on hover so only the corner dots show, the pill's
-  rounding, and a darkest-grey arrow that always points down (egui's turns up when the list
-  opens above). `every_dropdown_is_flat` enforces it. Give it no colours of its own.
-- **A DAW button is `widgets::pill_button` / `pill` / `pill_toggle`** (`pill_button_enabled` for
-  a disabled one; `pill_painted` for a glyph or a custom face), never a stock `ui.button` or
-  `egui::Button` (Bram, 2026-10-28). A menu entry (a context menu, `menu_button`,
-  `picker_popup`, an `apply_menu_style` popup) stays a flat egui entry and carries
-  `// not a pill: <why>` on its line or one of the three above. `no_bare_button_in_the_daw_chrome`
-  (`ui/button_audit.rs`) enforces both; it skips the plugin-panel files it lists by name.
-- **An input field is wrapped in `widgets::flat_field`** (`DragValue`, `TextEdit::singleline`,
-  filter and dialog boxes): the same flat face. `every_text_field_goes_through_flat_field`
-  lists the few files with a look of their own (knob value box, note selector, plugin panels).
+- **Buttons, toggles, dropdowns and input fields are the DAW look's widgets**, never
+  stock egui ones: lesson 25 has which widget for which job and the audit tests.
 - **A tab row is `widgets::tab_strip`**, one call per row (never a tab
   button per tab: the baseline is the strip's).
   The Parametric EQ's "Display: Curve / Histogram / Heatmap" row stays
@@ -1113,19 +1101,8 @@ extract, don't reimplement":
   its "-"/"+" at the fewest/most, a greyed pane's per-string rows and
   the Top view's full chips, and the Sampler's envelope cluster (Envelope
   off), Root (Key track off) and loop controls and markers (Loop Off).
-- **Every pill, button or toggle, is painted by one core**, `widgets::pill_core`
-  (`buttons.rs`), in one of two `PillStyle`s. `PillStyle::DAW` is the chrome (`pill`,
-  `pill_button`, `pill_toggle`, `daw_toggle_button`, Mute/Solo): the theme's inactive fill,
-  rounding 3, accent wash on hover. `PillStyle::PANEL` is the plugin panels (`button_pill`,
-  `toggle_pill`, `pill_button_look(_font)`, `pill_button_lit(_font)`, `control_pills`):
-  `extreme_bg_color` base, rounding 2, `theme::muted_accent` hover, `PillLit::Bright` as a
-  third state, greyed and inert inside an inactive `widget_state_scope`. Both are
-  borderless (a panel test `every_pill_is_borderless`,
-  `panel_probe::assert_pills_are_borderless`, holds each panel to it) and both draw the same
-  hover: a square of the hovered outline colour exactly the face's rect behind it, so only
-  the corners show. A new button never fills its own rect: `no_second_pill_painter`
-  (`button_audit.rs`) greps for it. The painted round shapes (`round_step_button`,
-  `power_toggle`) have no corners and keep their own hover.
+- **Every pill, button or toggle is painted by one core**, `widgets::pill_core`, in one
+  of two `PillStyle`s (DAW chrome, plugin PANEL): lesson 25.
 - **A step row's gestures are fixed, the one exception to the control scheme**
   (`widgets::step_row`, the Schrittmacher and the Groovebox): Shift + drag is a step's
   pitch (up/down) or pan (left/right), Shift + click resets both, whatever the scheme's
@@ -1534,6 +1511,53 @@ bars is a solid block.
 round 1. Both binaries in the main checkout were older than the merge. Compare
 `ls -l target/{debug,release}/slimphonic` with the commit time before you debug the
 code.
+
+## 25. The DAW look: one primitive, two families
+
+Bram, 2026-10-28: the app never shows an egui default widget. Every button, toggle,
+dropdown and field is ours, built on one primitive, and a test fails on a stray stock one.
+
+**Which widget.**
+
+| Need | Use |
+|---|---|
+| DAW button | `pill_button` (`pill_button_enabled` when it can be disabled); `pill` for a custom size, `pill_painted` for a glyph |
+| DAW toggle | `pill_toggle`, or `daw_toggle_button` (Mute/Solo style) |
+| Dropdown | `widgets::dropdown(ui, id, DropdownOpts, add)`, never `egui::ComboBox` |
+| Text or number field | wrap it in `widgets::flat_field` |
+| Menu entry (context menu, `menu_button`, `picker_popup`) | stays a flat egui entry, marked `// not a pill: <why>` |
+| Plugin-panel button or toggle | `button_pill` / `toggle_pill` / `pill_button_lit` (`control_pills` for a stepped param) |
+
+**Two families, one primitive.** `widgets::pill_core` (`buttons.rs`) paints every pill.
+`PillStyle::DAW` is the chrome: the theme's inactive fill, rounding 3, an accent wash on
+hover, the label lights on hover, white label on the accent when on. `PillStyle::PANEL` is
+the plugin panels: `extreme_bg_color` base, rounding 2, `theme::muted_accent` hover,
+`PillLit::Bright` as a third state, grey and inert inside an inactive `widget_state_scope`.
+Do not unify them; do not add a third.
+
+**The hover rule.** Hover draws a square in the hovered-stroke colour behind the rounded
+face, so only the four corner dots show. No outlines, ever. The square is exactly the face's
+rect: any bigger and it pops out behind the face as a visible frame; any smaller and the
+corners vanish. Dropdowns and flat fields draw the same hover.
+
+**Accent rules.** The DAW accent means "on" (a lit toggle, a selected pill). Red is only for
+record, arm and mute. Hover is a faint wash of the accent, never a fill of its own colour.
+
+**Dialog buttons in the Top menu** (Audio, Controls, MIDI, Links) share one width,
+`top_menu_button_width` (`top_bar.rs`), measured from the widest label; a new one joins the
+list there rather than sizing itself.
+
+**A new widget kind** is built on `pill_core` (a button-like face) or `flat_field` (an
+input), and added to the audit. Never copy a painter or fill your own rect: that is what
+`no_second_pill_painter` finds.
+
+**What the audit catches.** `ui/button_audit.rs`: `no_bare_button_in_the_daw_chrome` (a stock
+`ui.button` / `egui::Button` outside a menu entry or a listed plugin-panel file) and
+`no_second_pill_painter` (a pill-like rect fill outside `pill_core`). `popups.rs`:
+`every_dropdown_is_flat` and `every_text_field_goes_through_flat_field`. A deliberate
+exception carries `// not a pill: <why>` on its line or one of the three above; the
+panel-only files are listed by name in the audit. `every_pill_is_borderless` holds each
+panel to no outline.
 
 ## Selection visuals
 

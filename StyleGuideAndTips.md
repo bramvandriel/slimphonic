@@ -32,6 +32,7 @@ still finds them through this index:
 | 22 | Dynamics-style panels | `src/ui/CLAUDE.md` |
 | 23 | Bram's taste in editor panels (LFO-macher rounds) | `src/ui/CLAUDE.md` |
 | 24 | Parallel summation stays bit-identical only with a fixed add order | `src/audio/CLAUDE.md` |
+| 25 | The DAW look: one primitive, two families (pills, dropdowns, fields) | `src/ui/CLAUDE.md` |
 
 A new section takes the next number and goes into the area file it is
 about; add its row here.

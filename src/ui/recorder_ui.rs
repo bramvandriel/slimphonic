@@ -29,7 +29,7 @@ use super::widgets::{
     button_pill, compute_waveform_peaks_with, control_drag_value, control_pill_row, db_format,
     heat_color, knob_ui, pill_width_for, push_to_floor, stretch_last, tab_strip, text_width,
     titled_pane, titled_pane_in_state, toggle_pill, waveform_peaks_ui, waveform_region_ui,
-    waveform_scrollbar, widget_state_scope, KnobSize, PillLook, PillSpec, WaveView, WidgetState,
+    waveform_scrollbar, widget_state_scope, KnobSize, PillSpec, WaveView, WidgetState,
     KNOB_SPACING, PANEL_ROW_GAP, PILL_HEIGHT, PILL_SPACING, PUSH_TO_FLOOR_SLACK, TAB_STRIP_HEIGHT,
     WAVEFORM_EDITOR_HEIGHT, WAVEFORM_MIN_VISIBLE_SECS,
 };
@@ -1081,14 +1081,7 @@ fn draw_record_pane(
         if let Some(mode) = find_control(cx.controls, "Input Mode") {
             // The take's channel count is fixed when it starts.
             widget_state_scope(ui, WidgetState::active_if(!cx.recording()), |ui| {
-                control_pill_row(
-                    ui,
-                    mode,
-                    &INPUT_MODE_PILLS,
-                    mode_width,
-                    PILL_SPACING,
-                    PillLook::Neutral,
-                );
+                control_pill_row(ui, mode, &INPUT_MODE_PILLS, mode_width, PILL_SPACING);
             });
         }
         push_to_floor(ui, PILL_HEIGHT, |ui| {
