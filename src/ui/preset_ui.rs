@@ -884,11 +884,11 @@ fn draw_save_popup(
         ui.weak(format!("Saving to: {}", draft.target_dir.display()));
         ui.horizontal(|ui| {
             ui.label("Name");
-            ui.text_edit_singleline(&mut draft.name);
+            crate::ui::widgets::flat_field(ui, |ui| ui.text_edit_singleline(&mut draft.name));
         });
         ui.horizontal(|ui| {
             ui.label("Author");
-            ui.text_edit_singleline(&mut draft.author);
+            crate::ui::widgets::flat_field(ui, |ui| ui.text_edit_singleline(&mut draft.author));
         });
         // Not `egui::ComboBox` (its own dropdown popup hardcodes `egui::
         // Order::Foreground`, with no public override -- confirmed by

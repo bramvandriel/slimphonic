@@ -334,9 +334,16 @@ fn draw_toolbar(
     } = clip;
     ui.horizontal(|ui| {
         ui.label("Name");
-        let output = egui::TextEdit::singleline(name_edit)
-            .desired_width(160.0)
-            .show(ui);
+        let mut output = None;
+        crate::ui::flat_field(ui, |ui| {
+            let shown = egui::TextEdit::singleline(&mut *name_edit)
+                .desired_width(160.0)
+                .show(ui);
+            let response = shown.response.clone();
+            output = Some(shown);
+            response
+        });
+        let output = output.expect("the field was drawn");
         if *name_needs_focus {
             output.response.request_focus();
             let char_count = name_edit.chars().count();
@@ -1976,9 +1983,10 @@ fn draw_lower_lane(ui: &mut egui::Ui, ctx: LowerLaneCtx<'_>) {
             {
                 picked = Some(number);
             }
-            if ui
-                .add(egui::DragValue::new(&mut number).range(0..=127))
-                .changed()
+            if crate::ui::flat_field(ui, |ui| {
+                ui.add(egui::DragValue::new(&mut number).range(0..=127))
+            })
+            .changed()
             {
                 // Skip over the numbers that are hidden or already named.
                 let up = other.is_none_or(|o| number >= o);

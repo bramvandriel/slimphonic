@@ -145,7 +145,8 @@ impl<Id: PartialEq> InlineRename<Id> {
         ui: &mut egui::Ui,
         add: impl FnOnce(&mut egui::Ui, egui::TextEdit<'_>) -> egui::Response,
     ) -> RenameEvent {
-        let response = add(ui, egui::TextEdit::singleline(&mut self.buffer));
+        let buffer = &mut self.buffer;
+        let response = super::flat_field(ui, |ui| add(ui, egui::TextEdit::singleline(buffer)));
         if self.needs_focus {
             response.request_focus();
             if self.select_all {

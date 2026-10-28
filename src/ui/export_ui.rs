@@ -1182,10 +1182,11 @@ fn draw_panes(
             None => format!("Project ({})", khz(info.project_rate)),
             Some(r) => khz(r),
         };
-        crate::ui::widgets::dropdown("export_rate")
-            .selected_text(selected)
-            .width(m.combo_w)
-            .show_ui(ui, |ui| {
+        crate::ui::widgets::dropdown(
+            ui,
+            "export_rate",
+            crate::ui::widgets::DropdownOpts::new(selected).width(m.combo_w),
+            |ui| {
                 ui.selectable_value(
                     &mut c.sample_rate,
                     None,
@@ -1194,7 +1195,8 @@ fn draw_panes(
                 for r in RATE_CHOICES {
                     ui.selectable_value(&mut c.sample_rate, Some(r), khz(r));
                 }
-            });
+            },
+        );
     });
     let mut notes = Vec::new();
     if rate != info.project_rate {
@@ -1303,13 +1305,19 @@ fn draw_panes(
             |ui| ui.weak(c.extensions()),
         );
         let w = m.right_w - m.ext_w - ui.spacing().item_spacing.x;
-        ui.add(egui::TextEdit::singleline(&mut c.name).desired_width(w));
+        crate::ui::widgets::flat_field(ui, |ui| {
+            ui.add(egui::TextEdit::singleline(&mut c.name).desired_width(w))
+        });
     });
     row(ui, m, probe, "title", name_label("Title"), |ui| {
-        ui.add(egui::TextEdit::singleline(&mut c.title).desired_width(m.right_w));
+        crate::ui::widgets::flat_field(ui, |ui| {
+            ui.add(egui::TextEdit::singleline(&mut c.title).desired_width(m.right_w))
+        });
     });
     row(ui, m, probe, "artist", name_label("Artist"), |ui| {
-        ui.add(egui::TextEdit::singleline(&mut c.artist).desired_width(m.right_w));
+        crate::ui::widgets::flat_field(ui, |ui| {
+            ui.add(egui::TextEdit::singleline(&mut c.artist).desired_width(m.right_w))
+        });
     });
     choose_folder
 }

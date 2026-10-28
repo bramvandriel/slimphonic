@@ -43,18 +43,61 @@ pub(crate) fn picker_popup_with<R>(
     })
 }
 
-/// Every dropdown in the app: an `egui::ComboBox` whose triangle always
-/// points down. egui's own icon turns upward whenever the list would open
-/// above the button (a short editor window, a row near the screen's foot),
-/// so the same control looked like two different ones.
-pub(crate) fn dropdown(id_salt: impl std::hash::Hash) -> egui::ComboBox {
-    egui::ComboBox::from_id_salt(id_salt).icon(paint_down_triangle)
+/// What a [`dropdown`] shows and how wide it is.
+pub(crate) struct DropdownOpts {
+    /// The closed box's width; its content's own width when `None`.
+    pub width: Option<f32>,
+    /// Cut a name that no longer fits with an ellipsis instead of growing the box.
+    pub truncate: bool,
+    pub selected_text: String,
 }
 
-/// A dropdown with the flat look of an input field (the Top menu's tempo box): no sheen,
-/// and its arrow in the darkest grey, so the chosen value stands out and the hint is quiet.
-pub(crate) fn flat_dropdown(id_salt: impl std::hash::Hash) -> egui::ComboBox {
-    egui::ComboBox::from_id_salt(id_salt).icon(paint_flat_down_triangle)
+impl DropdownOpts {
+    pub(crate) fn new(selected_text: impl Into<String>) -> Self {
+        Self {
+            width: None,
+            truncate: false,
+            selected_text: selected_text.into(),
+        }
+    }
+
+    pub(crate) fn width(mut self, width: f32) -> Self {
+        self.width = Some(width);
+        self
+    }
+
+    pub(crate) fn truncate(mut self) -> Self {
+        self.truncate = true;
+        self
+    }
+}
+
+/// Every dropdown in the app, drawn as the Top menu's are: a flat [`flat_field`] with no
+/// outline, a corner square on hover, the pill's rounding, and an arrow in the darkest
+/// grey that always points down (egui's own turns up whenever the list would open above
+/// the box), so the chosen value stands out.
+pub(crate) fn dropdown<R>(
+    ui: &mut egui::Ui,
+    id_salt: impl std::hash::Hash,
+    opts: DropdownOpts,
+    add_contents: impl FnOnce(&mut egui::Ui) -> R,
+) -> egui::InnerResponse<Option<R>> {
+    let mut combo = egui::ComboBox::from_id_salt(id_salt)
+        .icon(paint_flat_down_triangle)
+        .selected_text(opts.selected_text);
+    if let Some(width) = opts.width {
+        combo = combo.width(width);
+    }
+    if opts.truncate {
+        combo = combo.wrap_mode(egui::TextWrapMode::Truncate);
+    }
+    let mut inner = None;
+    let response = super::flat_field(ui, |ui| {
+        let shown = combo.show_ui(ui, add_contents);
+        inner = shown.inner;
+        shown.response
+    });
+    egui::InnerResponse::new(inner, response)
 }
 
 fn paint_flat_down_triangle(
@@ -71,36 +114,6 @@ fn paint_flat_down_triangle(
     ui.painter().add(egui::Shape::convex_polygon(
         vec![rect.left_top(), rect.right_top(), rect.center_bottom()],
         crate::theme::palette().daw_window_fill,
-        egui::Stroke::NONE,
-    ));
-}
-
-/// egui's default combo icon in its "below" shape, whichever way the list opens.
-fn paint_down_triangle(
-    ui: &egui::Ui,
-    rect: egui::Rect,
-    visuals: &egui::style::WidgetVisuals,
-    _is_open: bool,
-    _above_or_below: egui::AboveOrBelow,
-) {
-    // The icon is painted last, inside the button's content: its min rect plus the padding
-    // is the button, so the sheen can lie over it like the pills' gradient.
-    let pad = ui.spacing().button_padding;
-    let button = egui::Rect::from_center_size(
-        ui.min_rect().center(),
-        egui::vec2(
-            ui.min_rect().width() + 2.0 * pad.x,
-            (ui.min_rect().height() + 2.0 * pad.y).max(ui.spacing().interact_size.y),
-        ),
-    );
-    super::look::sheen(ui.painter(), button, visuals.rounding.nw);
-    let rect = egui::Rect::from_center_size(
-        rect.center(),
-        egui::vec2(rect.width() * 0.7, rect.height() * 0.45),
-    );
-    ui.painter().add(egui::Shape::convex_polygon(
-        vec![rect.left_top(), rect.right_top(), rect.center_bottom()],
-        ui.visuals().selection.bg_fill,
         egui::Stroke::NONE,
     ));
 }
@@ -724,8 +737,8 @@ mod scale_keyboard_picker_tests {
 mod dropdown_tests {
     use super::*;
 
-    /// The triangles a frame paints, each as (base y, tip y).
-    fn triangles(combo: fn() -> egui::ComboBox) -> Vec<(f32, f32)> {
+    /// The triangles a frame paints, each as (base y, tip y), and the hover square's rect.
+    fn triangles(plain: bool) -> Vec<(f32, f32)> {
         let ctx = crate::fonts::context();
         let input = || egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
@@ -738,9 +751,17 @@ mod dropdown_tests {
             egui::CentralPanel::default().show(ctx, |ui| {
                 // Near the window's foot: egui would open the list above.
                 ui.add_space(80.0);
-                combo().selected_text("Gate").show_ui(ui, |ui| {
-                    ui.label("Gate");
-                });
+                if plain {
+                    egui::ComboBox::from_id_salt("plain")
+                        .selected_text("Gate")
+                        .show_ui(ui, |ui| {
+                            ui.label("Gate");
+                        });
+                } else {
+                    dropdown(ui, "ours", DropdownOpts::new("Gate"), |ui| {
+                        ui.label("Gate");
+                    });
+                }
             });
         };
         let _ = ctx.run(input(), draw);
@@ -759,35 +780,142 @@ mod dropdown_tests {
 
     #[test]
     fn a_dropdown_points_down_even_where_its_list_opens_above() {
-        let plain = triangles(|| egui::ComboBox::from_id_salt("plain"));
+        let plain = triangles(true);
         assert!(
             matches!(plain[..], [(base, tip)] if tip < base),
             "egui's own icon must turn up here, or this test proves nothing: {plain:?}"
         );
-        let ours = triangles(|| dropdown("ours"));
+        let ours = triangles(false);
         assert!(matches!(ours[..], [(base, tip)] if tip > base), "{ours:?}");
     }
 
-    /// Every dropdown goes through `dropdown`, so none shows egui's turning icon.
+    /// Every field's rect when hovered: the square drawn behind it is its exact rect.
     #[test]
-    fn no_combo_box_outside_dropdown() {
-        let mut offenders = Vec::new();
+    fn a_hovered_field_paints_its_corner_square_exactly_behind_it() {
+        let ctx = crate::fonts::context();
+        let mut value = 120.0_f64;
+        let field = std::cell::Cell::new(egui::Rect::NOTHING);
+        let mut frame = |hover: Option<egui::Pos2>| {
+            let mut events = vec![];
+            if let Some(pos) = hover {
+                events.push(egui::Event::PointerMoved(pos));
+            }
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(300.0, 100.0),
+                )),
+                events,
+                ..Default::default()
+            };
+            ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let r =
+                        super::super::flat_field(ui, |ui| ui.add(egui::DragValue::new(&mut value)));
+                    field.set(r.rect);
+                });
+            })
+        };
+        let _ = frame(None);
+        let _ = frame(Some(field.get().center()));
+        let out = frame(Some(field.get().center()));
+        let hover = ctx.style().visuals.widgets.hovered.bg_stroke.color;
+        let squares: Vec<egui::Rect> = out
+            .shapes
+            .iter()
+            .filter_map(|clipped| match &clipped.shape {
+                egui::Shape::Rect(r) if r.fill == hover && r.rounding == egui::Rounding::ZERO => {
+                    Some(r.rect)
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            squares,
+            vec![field.get()],
+            "one square, exactly the field's rect"
+        );
+    }
+
+    fn rust_files() -> Vec<std::path::PathBuf> {
+        let mut files = Vec::new();
         let mut stack = vec![std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src")];
         while let Some(dir) = stack.pop() {
             for entry in std::fs::read_dir(&dir).unwrap().flatten() {
                 let path = entry.path();
                 if path.is_dir() {
                     stack.push(path);
-                } else if path.extension().is_some_and(|e| e == "rs")
-                    && !path.ends_with("ui/widgets/popups.rs")
-                    && std::fs::read_to_string(&path)
-                        .unwrap()
-                        .contains("ComboBox::")
-                {
-                    offenders.push(path.display().to_string());
+                } else if path.extension().is_some_and(|e| e == "rs") {
+                    files.push(path);
                 }
             }
         }
+        files
+    }
+
+    /// `ComboBox::` lives only in `dropdown`, and the old unflat builder is gone.
+    #[test]
+    fn every_dropdown_is_flat() {
+        let needle_flat = ["flat", "_dropdown"].concat();
+        let mut offenders = Vec::new();
+        for path in rust_files() {
+            let text = std::fs::read_to_string(&path).unwrap();
+            let here = path.display().to_string();
+            if (text.contains("ComboBox::") && !path.ends_with("ui/widgets/popups.rs"))
+                || text.contains(&needle_flat)
+            {
+                offenders.push(here);
+            }
+        }
         assert!(offenders.is_empty(), "use widgets::dropdown: {offenders:?}");
+        let popups = std::fs::read_to_string(
+            std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/ui/widgets/popups.rs"),
+        )
+        .unwrap();
+        let production = popups.split("#[cfg(test)]").next().unwrap();
+        assert_eq!(production.matches("ComboBox::").count(), 1);
+    }
+
+    /// Files and the reasons their fields keep a look of their own.
+    const OWN_LOOK: &[(&str, &str)] = &[
+        // The value box inside a knob's popup is part of the knob's own dialog look.
+        ("ui/widgets/knob.rs", "knob popup value box"),
+        // Sits in the note selector's two-box widget, drawn flush with its neighbour.
+        ("ui/widgets/note_selector.rs", "note selector box"),
+        // The widget wraps every DragValue itself, with its own look per knob size.
+        ("ui/widgets/control_widgets.rs", "generic control widget"),
+        // The generic slider's value box inside a plugin panel (plugin-panel look, own unit).
+        ("ui/effects_ui.rs", "plugin panel value box"),
+    ];
+
+    /// Every field in `src/ui` goes through `flat_field` unless its file is listed above.
+    #[test]
+    fn every_text_field_goes_through_flat_field() {
+        let mut offenders = Vec::new();
+        for path in rust_files() {
+            let rel = path.display().to_string();
+            if !rel.contains("/src/ui/") || OWN_LOOK.iter().any(|(f, _)| rel.ends_with(f)) {
+                continue;
+            }
+            let text = std::fs::read_to_string(&path).unwrap();
+            let text = text.split("#[cfg(test)]").next().unwrap();
+            for (n, line) in text.lines().enumerate() {
+                let field = [
+                    "DragValue::new",
+                    "TextEdit::singleline",
+                    "text_edit_singleline",
+                ]
+                .iter()
+                .any(|k| line.contains(k));
+                if !field {
+                    continue;
+                }
+                let before = &text.lines().collect::<Vec<_>>()[n.saturating_sub(12)..=n];
+                if !before.iter().any(|l| l.contains("flat_field")) {
+                    offenders.push(format!("{rel}:{}", n + 1));
+                }
+            }
+        }
+        assert!(offenders.is_empty(), "wrap in flat_field: {offenders:?}");
     }
 }

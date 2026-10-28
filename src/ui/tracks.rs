@@ -2781,9 +2781,11 @@ impl SlimphonicApp {
                                 .and_then(|id| placements.iter().find(|(pid, _)| *pid == id))
                                 .map(|(_, name)| name.clone())
                                 .unwrap_or_else(|| "—".to_string());
-                            crate::ui::widgets::dropdown(("piano_roll_instrument_picker", midi_id))
-                                .selected_text(current_label)
-                                .show_ui(ui, |ui| {
+                            crate::ui::widgets::dropdown(
+                                ui,
+                                ("piano_roll_instrument_picker", midi_id),
+                                crate::ui::widgets::DropdownOpts::new(current_label),
+                                |ui| {
                                     if ui
                                         .selectable_label(
                                             clip.preview_track_id.is_none(),
@@ -2804,7 +2806,8 @@ impl SlimphonicApp {
                                             clip.preview_track_id = Some(*id);
                                         }
                                     }
-                                });
+                                },
+                            );
                         });
                         ui.separator();
                     }

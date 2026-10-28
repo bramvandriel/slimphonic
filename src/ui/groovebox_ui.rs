@@ -153,20 +153,8 @@ const CONTROLS: usize = CONTROL_LABELS.len();
 const MODE_AT: usize = 4;
 /// The Mode dropdown's inner horizontal padding: narrow, so "Gate" fits the column.
 const MODE_PADDING: f32 = 2.0;
-/// The light grey of a dropdown's selected text and the row tool's icon.
+/// The light grey of the row tool's icon.
 const LIGHT_TEXT: egui::Color32 = egui::Color32::from_gray(205);
-
-/// Runs `add` with widget text in [`LIGHT_TEXT`]; the dropdown arrow keeps the accent.
-fn light_text<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
-    ui.scope(|ui| {
-        let w = &mut ui.visuals_mut().widgets;
-        for state in [&mut w.inactive, &mut w.hovered, &mut w.active, &mut w.open] {
-            state.fg_stroke.color = LIGHT_TEXT;
-        }
-        add(ui)
-    })
-    .inner
-}
 
 impl Columns {
     fn new(ui: &egui::Ui, length: usize, meter: TimeSignature) -> Self {
@@ -511,17 +499,17 @@ fn top_bar(
         test_geometry::note(ui.ctx(), "length_label".to_string(), _label.rect);
         let choices = length_choices(ctx.meter);
         let mut length = ed.working.length;
-        light_text(ui, |ui| {
-            crate::ui::widgets::dropdown(("groovebox_length", salt))
-                .width(cols.length_combo)
-                .selected_text(length.to_string())
-                .show_ui(ui, |ui| {
-                    for choice in choices {
-                        ui.selectable_value(&mut length, choice, choice.to_string());
-                    }
-                })
-                .response
-        })
+        crate::ui::widgets::dropdown(
+            ui,
+            ("groovebox_length", salt),
+            crate::ui::widgets::DropdownOpts::new(length.to_string()).width(cols.length_combo),
+            |ui| {
+                for choice in choices {
+                    ui.selectable_value(&mut length, choice, choice.to_string());
+                }
+            },
+        )
+        .response
         .on_hover_text("The pattern's length in sixteenths, for every row and slot");
         if length != ed.working.length {
             ed.change(GestureEdge::Instant, |g| g.length = length);
@@ -1010,14 +998,14 @@ fn mode_dropdown(
     let mode = &handle.controls[MODE_BASE_ID + pad];
     let current = super::drumkit_ui::pad_mode(handle, pad);
     let mut env_picked = false;
-    let combo = light_text(ui, |ui| {
-        ui.spacing_mut().button_padding.x = MODE_PADDING;
-        crate::ui::widgets::dropdown(("groovebox_mode", salt, pad))
-            .width(width)
+    let combo = ui
+        .scope(|ui| {
+            ui.spacing_mut().button_padding.x = MODE_PADDING;
             // The narrowed column elides a name that no longer fits instead of growing.
-            .wrap_mode(egui::TextWrapMode::Truncate)
-            .selected_text(MODE_NAMES[current])
-            .show_ui(ui, |ui| {
+            let opts = crate::ui::widgets::DropdownOpts::new(MODE_NAMES[current])
+                .width(width)
+                .truncate();
+            crate::ui::widgets::dropdown(ui, ("groovebox_mode", salt, pad), opts, |ui| {
                 for (value, (&label, hover)) in MODE_NAMES.iter().zip(MODE_HELP).enumerate() {
                     let item = ui
                         .selectable_label(current == value, label)
@@ -1030,7 +1018,8 @@ fn mode_dropdown(
                     }
                 }
             })
-    });
+        })
+        .inner;
     let response = combo
         .response
         .on_hover_text("What a note-off does to the pad; Env opens its envelope");

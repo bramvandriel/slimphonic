@@ -1246,7 +1246,7 @@ pub(crate) fn draw_folder_browser(
     ui.separator();
     ui.horizontal(|ui| {
         ui.label("New folder:");
-        ui.text_edit_singleline(new_folder_name);
+        crate::ui::widgets::flat_field(ui, |ui| ui.text_edit_singleline(new_folder_name));
         if ui.button("Create").clicked() && !new_folder_name.trim().is_empty() {
             let new_dir = dir.join(new_folder_name.trim());
             if std::fs::create_dir_all(&new_dir).is_ok() {
@@ -1325,11 +1325,13 @@ const FILTER_BOX_PADDING: f32 = 6.0;
 /// up to the separator line that closes it. Returns the box and the separator.
 fn browser_filter_box(ui: &mut egui::Ui, text: &mut String) -> (egui::Response, egui::Response) {
     ui.add_space(FILTER_BOX_PADDING - ui.spacing().item_spacing.y);
-    let filter = ui.add(
-        egui::TextEdit::singleline(text)
-            .hint_text("Filter…")
-            .desired_width(f32::INFINITY),
-    );
+    let filter = crate::ui::widgets::flat_field(ui, |ui| {
+        ui.add(
+            egui::TextEdit::singleline(text)
+                .hint_text("Filter…")
+                .desired_width(f32::INFINITY),
+        )
+    });
     let separator = ui.separator();
     (filter, separator)
 }

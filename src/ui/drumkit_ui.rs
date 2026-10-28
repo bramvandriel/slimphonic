@@ -2357,7 +2357,10 @@ mod pad_grid_tests {
                 egui::Shape::Rect(r)
                     if (r.rect.width() - PAD_SIZE).abs() < 0.01
                         && (r.rect.height() - PAD_SIZE).abs() < 0.01
-                        && !found.contains(&r.rect) =>
+                        // A hovered rename field paints its corner square at the pad's size too.
+                        && !found.iter().any(|f| {
+                            (f.min - r.rect.min).abs().max_elem() < 0.01
+                        }) =>
                 {
                     found.push(r.rect);
                 }

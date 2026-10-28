@@ -206,11 +206,13 @@ fn name_field(ui: &mut egui::Ui, clip_id: u64, name: &str) -> Option<String> {
     let mut buffer = ui
         .data(|d| d.get_temp::<String>(buffer_id))
         .unwrap_or_else(|| name.to_string());
-    let response = ui.add(
-        egui::TextEdit::singleline(&mut buffer)
-            .id(id)
-            .desired_width(160.0),
-    );
+    let response = crate::ui::widgets::flat_field(ui, |ui| {
+        ui.add(
+            egui::TextEdit::singleline(&mut buffer)
+                .id(id)
+                .desired_width(160.0),
+        )
+    });
     if response.lost_focus() {
         ui.data_mut(|d| d.remove::<String>(buffer_id));
         let escaped = ui.input(|i| i.key_pressed(egui::Key::Escape));

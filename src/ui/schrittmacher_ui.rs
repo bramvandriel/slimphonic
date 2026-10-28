@@ -388,16 +388,18 @@ fn draw_row(
         }
 
         let mut rate = row.rate;
-        crate::ui::widgets::dropdown(("schrittmacher_rate", salt))
-            .width(metrics.rate)
-            .selected_text(rate.label())
-            .show_ui(ui, |ui| {
+        crate::ui::widgets::dropdown(
+            ui,
+            ("schrittmacher_rate", salt),
+            crate::ui::widgets::DropdownOpts::new(rate.label()).width(metrics.rate),
+            |ui| {
                 for candidate in Rate::ALL {
                     ui.selectable_value(&mut rate, candidate, candidate.label());
                 }
-            })
-            .response
-            .on_hover_text("One step's duration");
+            },
+        )
+        .response
+        .on_hover_text("One step's duration");
         if rate != row.rate {
             ed.change_row(i, GestureEdge::Instant, |r| r.rate = rate);
         }
