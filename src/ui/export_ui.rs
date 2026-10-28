@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 use eframe::egui;
 
-use super::widgets::{checkbox_ui, confirm_modal, pill_button_sized, pill_width_for, text_width};
+use super::widgets::{checkbox_ui, confirm_modal, pill, pill_width_for, text_width};
 use crate::audio::{RenderPhase, RenderProgress, RenderedAudio, StemTrack, TailMode};
 use crate::export_pipeline::{
     DitherMode, ExportFormat, ExportJob, ExportPhase, ExportRequest, ExportResult, ExportTags,
@@ -820,7 +820,16 @@ fn pill_choices(
         let ok = enabled.get(i).is_none_or(|e| e.is_ok());
         let width = pill_width_for(ui, &[labels[i]]);
         let response = ui
-            .add_enabled_ui(ok, |ui| pill_button_sized(ui, labels[i], lit[i], width))
+            .add_enabled_ui(ok, |ui| {
+                pill(
+                    ui,
+                    labels[i],
+                    Some(width),
+                    lit[i],
+                    crate::theme::palette().daw_accent,
+                    ok,
+                )
+            })
             .inner;
         let response = match enabled.get(i) {
             Some(Err(reason)) => response.on_disabled_hover_text(reason),

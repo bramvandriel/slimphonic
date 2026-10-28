@@ -9,8 +9,8 @@ use std::path::{Path, PathBuf};
 /// (a call split over several lines starts above the `.button(`), and names the reason.
 const MARKER: &str = "// not a pill:";
 
-/// Plugin-panel files: their buttons are plugin pills, moved onto the pill core by a later
-/// unit, so the audit leaves them out for now.
+/// Plugin-panel files: their buttons are plugin pills (`PillStyle::PANEL` on the pill core),
+/// so the stock-button audit leaves them out.
 const PLUGIN_PANEL_FILES: &[&str] = &[
     "src/ui/schrittmacher_ui.rs",
     "src/ui/groovebox_ui.rs",
@@ -110,4 +110,46 @@ fn the_audit_finds_a_bare_button_and_honours_the_marker() {
     assert!(!is_bare_button("    // a ui.button(\"x\") in a comment"));
     let source = "fn a() {}\n#[cfg(test)]\nmod tests {\n    ui.button(\"x\");\n}\n";
     assert_eq!(non_test_lines(source).len(), 1);
+}
+
+/// Every pill face is painted by `widgets::pill_core` (in `buttons.rs`): no other file
+/// fills a gradient rect for a button. A pad or other non-button face marks itself.
+#[test]
+fn no_second_pill_painter() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let mut files = Vec::new();
+    collect(&root.join("src"), &mut files);
+    let mut bad = Vec::new();
+    for path in files {
+        let rel = path
+            .strip_prefix(&root)
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        let name = path.file_name().unwrap().to_string_lossy();
+        if rel == "src/ui/widgets/buttons.rs"
+            || rel == "src/ui/widgets/look.rs"
+            || name == "button_audit.rs"
+            || name.contains("tests")
+        {
+            continue;
+        }
+        let source = std::fs::read_to_string(&path).unwrap();
+        let lines = non_test_lines(&source);
+        for (i, line) in lines.iter().enumerate() {
+            if !line.contains("look::fill_rect(") {
+                continue;
+            }
+            let from = i.saturating_sub(3);
+            if !lines[from..=i].iter().any(|l| l.contains(MARKER)) {
+                bad.push(format!("{rel}:{}: {}", i + 1, line.trim()));
+            }
+        }
+    }
+    assert!(
+        bad.is_empty(),
+        "a second pill painter: paint pill faces through widgets::pill_core, or mark a \
+         non-pill face with `{MARKER} <why>`:\n{}",
+        bad.join("\n")
+    );
 }

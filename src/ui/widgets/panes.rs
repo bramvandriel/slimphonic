@@ -680,7 +680,7 @@ pub(crate) fn push_to_floor(
 /// Synth's Off/FM/AM/RM look, [`PillLook::Neutral`]). Inside an inactive
 /// [`super::widget_state_scope`] it loses the accent and takes no input.
 /// New panels use this (or [`super::toggle_pill`] for an on/off param),
-/// not [`pill_button_sized`].
+///
 pub(crate) fn button_pill(
     ui: &mut egui::Ui,
     text: &str,
@@ -690,26 +690,9 @@ pub(crate) fn button_pill(
     pill_button_look(ui, text, selected, width, PillLook::Neutral)
 }
 
-/// A small hand-painted pill button `width` wide, with an accent border
-/// selected or not, so a row reads as buttons.
-pub(crate) fn pill_button_sized(
-    ui: &mut egui::Ui,
-    text: &str,
-    selected: bool,
-    width: f32,
-) -> egui::Response {
-    pill_button_look(ui, text, selected, width, PillLook::Accent)
-}
-
-/// How a pill draws its border and selected text.
+/// How a plugin-panel pill looks: borderless, white text on the selected fill.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum PillLook {
-    /// An accent border, selected or not, so a row reads as buttons.
-    Accent,
-    /// No border, black text on the selected fill: for a panel with
-    /// several pill rows, where accent borders on every pill read as too
-    /// much colour (the Triadic Synth's Mod and Filter rows; the Drum
-    /// Kit's borderless buttons look the same).
     Neutral,
 }
 
@@ -744,17 +727,6 @@ pub(crate) fn pill_button_look_font(
     pill_button_lit_font(ui, text, lit, width, look, font_size)
 }
 
-/// How lit a pill is: a two-state pill is `Off` or `Selected`; a pill
-/// cycling three states (the Triadic Synth's comb buttons: off, once,
-/// twice) is `Bright` in its third.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) enum PillLit {
-    Off,
-    Selected,
-    /// Almost white, with a dark label: beyond selected.
-    Bright,
-}
-
 /// [`pill_button_look`] in any [`PillLit`] state.
 pub(crate) fn pill_button_lit(
     ui: &mut egui::Ui,
@@ -766,66 +738,32 @@ pub(crate) fn pill_button_lit(
     pill_button_lit_font(ui, text, lit, width, look, crate::UI_FONT_SIZE)
 }
 
-/// How far a `Bright` pill's fill is from the accent toward white.
-const BRIGHT_PILL_WHITENESS: f32 = 0.85;
-
 fn pill_button_lit_font(
     ui: &mut egui::Ui,
     text: &str,
     lit: PillLit,
     width: f32,
-    look: PillLook,
+    _look: PillLook,
     font_size: f32,
 ) -> egui::Response {
-    let (rect, response) =
-        ui.allocate_exact_size(egui::vec2(width, PILL_HEIGHT), egui::Sense::click());
-    let visuals = ui.visuals().clone();
-    let accent = visuals.selection.bg_fill;
-    let selected = lit != PillLit::Off;
-    let (bg, text_color) = if super::WidgetState::current() == super::WidgetState::Inactive {
-        // Close to the pane, so an inert pill doesn't stand out.
-        let inactive = super::inactive_look(&visuals);
-        match lit {
-            PillLit::Off => (inactive.pill, visuals.text_color()),
-            PillLit::Selected | PillLit::Bright => (inactive.edge, inactive.selected_pill_text),
-        }
-    } else {
-        let bg = match lit {
-            PillLit::Bright => accent.lerp_to_gamma(egui::Color32::WHITE, BRIGHT_PILL_WHITENESS),
-            PillLit::Selected => accent,
-            PillLit::Off if response.hovered() => crate::theme::muted_accent(accent),
-            PillLit::Off => visuals.extreme_bg_color,
-        };
-        let text_color = match (lit, look) {
-            (PillLit::Off, _) => visuals.text_color(),
-            (PillLit::Bright, _) => egui::Color32::from_gray(24),
-            (PillLit::Selected, PillLook::Accent) => visuals.selection.stroke.color,
-            (PillLit::Selected, PillLook::Neutral) => egui::Color32::WHITE,
-        };
-        (bg, text_color)
-    };
-    let painter = ui.painter();
-    super::look::fill_rect(painter, rect, 2.0, bg);
-    if look == PillLook::Accent {
-        // Plugin-panel-only (no `mixer.rs`/`tracks.rs` caller), so the
-        // accent is always sitting in `selection.bg_fill` here --
-        // full-strength for both the unselected border and the selected
-        // fill, not dimmed: a dimmed unselected border read as muddy.
-        let stroke_color = if selected {
-            visuals.selection.stroke.color
-        } else {
-            visuals.selection.bg_fill
-        };
-        painter.rect_stroke(rect, 2.0, egui::Stroke::new(1.0_f32, stroke_color));
-    }
-    painter.text(
-        rect.center(),
-        egui::Align2::CENTER_CENTER,
-        text,
-        egui::FontId::proportional(font_size),
-        text_color,
-    );
-    response
+    let accent = ui.visuals().selection.bg_fill;
+    super::pill_core(
+        ui,
+        egui::vec2(width, PILL_HEIGHT),
+        super::PillStyle::PANEL,
+        lit,
+        accent,
+        true,
+        |painter, rect, color| {
+            painter.text(
+                rect.center(),
+                egui::Align2::CENTER_CENTER,
+                text,
+                egui::FontId::proportional(font_size),
+                color,
+            );
+        },
+    )
 }
 
 /// A text's measured width in `font` on one line (StyleGuide 2: measure,

@@ -1113,15 +1113,19 @@ extract, don't reimplement":
   its "-"/"+" at the fewest/most, a greyed pane's per-string rows and
   the Top view's full chips, and the Sampler's envelope cluster (Envelope
   off), Root (Key track off) and loop controls and markers (Loop Off).
-- **The standard pill for a button or toggle is `widgets::button_pill`**
-  (`toggle_pill` for an on/off param): borderless, the Triadic Synth's
-  Off/FM/AM/RM look (`PillLook::Neutral`). Every bundled effect panel
-  uses it, its choice rows (`control_pills`, `control_pill_row`) pass
-  `PillLook::Neutral`, and its fades are inactive scopes; a panel test
-  `every_pill_is_borderless` (`panel_probe::assert_pills_are_borderless`)
-  holds each to it, as it does the Drum Kit, Luthier and Schrittmacher.
-  The bordered `pill_button_sized` and `PillLook::Accent` remain only in
-  the Export dialog.
+- **Every pill, button or toggle, is painted by one core**, `widgets::pill_core`
+  (`buttons.rs`), in one of two `PillStyle`s. `PillStyle::DAW` is the chrome (`pill`,
+  `pill_button`, `pill_toggle`, `daw_toggle_button`, Mute/Solo): the theme's inactive fill,
+  rounding 3, accent wash on hover. `PillStyle::PANEL` is the plugin panels (`button_pill`,
+  `toggle_pill`, `pill_button_look(_font)`, `pill_button_lit(_font)`, `control_pills`):
+  `extreme_bg_color` base, rounding 2, `theme::muted_accent` hover, `PillLit::Bright` as a
+  third state, greyed and inert inside an inactive `widget_state_scope`. Both are
+  borderless (a panel test `every_pill_is_borderless`,
+  `panel_probe::assert_pills_are_borderless`, holds each panel to it) and both draw the same
+  hover: a square of the hovered outline colour exactly the face's rect behind it, so only
+  the corners show. A new button never fills its own rect: `no_second_pill_painter`
+  (`button_audit.rs`) greps for it. The painted round shapes (`round_step_button`,
+  `power_toggle`) have no corners and keep their own hover.
 - **A step row's gestures are fixed, the one exception to the control scheme**
   (`widgets::step_row`, the Schrittmacher and the Groovebox): Shift + drag is a step's
   pitch (up/down) or pan (left/right), Shift + click resets both, whatever the scheme's

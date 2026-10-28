@@ -1197,6 +1197,7 @@ pub(crate) fn draw_pad(
     // The panes' label colour ("volume", "pan"), not white.
     let label_color = ui.visuals().text_color();
     let painter = ui.painter();
+    // not a pill: a sample pad, a square face with its own selection outline
     super::widgets::look::fill_rect(painter, rect, 4.0, fill);
     painter.rect_stroke(rect, 4.0, border);
     painter.text(

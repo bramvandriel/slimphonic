@@ -217,16 +217,123 @@ pub(crate) const PILL_ROUNDING: f32 = 3.0;
 /// How far a hovered, unlit pill leans toward its accent.
 const PILL_HOVER_TINT: f32 = 0.22;
 
+/// How lit a pill is: a two-state pill is `Off` or `Selected`; a pill
+/// cycling three states (the Triadic Synth's comb buttons: off, once,
+/// twice) is `Bright` in its third.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum PillLit {
+    Off,
+    Selected,
+    /// Almost white, with a dark label: beyond selected.
+    Bright,
+}
+
+/// How far a `Bright` pill's fill is from the accent toward white.
+const BRIGHT_PILL_WHITENESS: f32 = 0.85;
+
+/// What a [`PillStyle`] decides a face from.
+#[derive(Clone, Copy)]
+pub(crate) struct PillFaceInput {
+    pub lit: PillLit,
+    pub hovered: bool,
+    pub enabled: bool,
+    pub accent: egui::Color32,
+}
+
+/// The two looks of the one pill core ([`pill_core`]): the corner radius and the face
+/// colours `(fill, label)`. The corner square behind a hovered face, the gradient and the
+/// sizing are the core's and identical for both.
+#[derive(Clone, Copy)]
+pub(crate) struct PillStyle {
+    pub rounding: f32,
+    pub face: fn(&egui::Visuals, PillFaceInput) -> (egui::Color32, egui::Color32),
+}
+
+impl PillStyle {
+    /// The DAW chrome: the theme's inactive fill, hover leaning toward the accent.
+    pub(crate) const DAW: PillStyle = PillStyle {
+        rounding: PILL_ROUNDING,
+        face: daw_face,
+    };
+    /// Plugin panels: the darker `extreme_bg_color` base, the muted accent on hover,
+    /// `Bright` as a third state, greyed inside an inactive widget scope.
+    pub(crate) const PANEL: PillStyle = PillStyle {
+        rounding: PANEL_PILL_ROUNDING,
+        face: panel_face,
+    };
+}
+
+/// The corner radius of a plugin-panel pill.
+pub(crate) const PANEL_PILL_ROUNDING: f32 = 2.0;
+
+fn daw_face(visuals: &egui::Visuals, i: PillFaceInput) -> (egui::Color32, egui::Color32) {
+    let base = visuals.widgets.inactive.bg_fill;
+    if i.lit != PillLit::Off {
+        let fill = if i.hovered {
+            super::look::lighten(i.accent, 0.08)
+        } else {
+            i.accent
+        };
+        (fill, egui::Color32::WHITE)
+    } else if i.hovered {
+        (
+            base.lerp_to_gamma(i.accent, PILL_HOVER_TINT),
+            visuals.strong_text_color(),
+        )
+    } else if i.enabled {
+        (base, visuals.text_color())
+    } else {
+        (base, visuals.weak_text_color())
+    }
+}
+
+fn panel_face(visuals: &egui::Visuals, i: PillFaceInput) -> (egui::Color32, egui::Color32) {
+    if super::WidgetState::current() == super::WidgetState::Inactive {
+        // Close to the pane, so an inert pill doesn't stand out.
+        let inactive = super::inactive_look(visuals);
+        return match i.lit {
+            PillLit::Off => (inactive.pill, visuals.text_color()),
+            PillLit::Selected | PillLit::Bright => (inactive.edge, inactive.selected_pill_text),
+        };
+    }
+    match i.lit {
+        PillLit::Bright => (
+            i.accent
+                .lerp_to_gamma(egui::Color32::WHITE, BRIGHT_PILL_WHITENESS),
+            egui::Color32::from_gray(24),
+        ),
+        PillLit::Selected => (i.accent, egui::Color32::WHITE),
+        PillLit::Off if i.hovered => (crate::theme::muted_accent(i.accent), visuals.text_color()),
+        PillLit::Off => (visuals.extreme_bg_color, visuals.text_color()),
+    }
+}
+
 /// The one button primitive of the DAW chrome: a button or a toggle, text or a painted
-/// glyph, `size` exactly. Off: the theme's inactive fill. Hovered: a faint wash of `accent`,
-/// the label in the strong text colour, and a square of the hovered outline colour drawn
-/// exactly behind the rounded face, so only its four corners show. On: `accent`, white
-/// label. Every face has the subtle gradient (`look::fill_rect`). Disabled: no hover, the
-/// label weak, no clicks.
+/// glyph, `size` exactly, in [`PillStyle::DAW`]. Off: the theme's inactive fill. Hovered: a
+/// faint wash of `accent`, the label in the strong text colour, and a square of the hovered
+/// outline colour drawn exactly behind the rounded face, so only its four corners show. On:
+/// `accent`, white label. Every face has the subtle gradient (`look::fill_rect`). Disabled:
+/// no hover, the label weak, no clicks.
 pub(crate) fn pill_painted(
     ui: &mut egui::Ui,
     size: egui::Vec2,
     on: bool,
+    accent: egui::Color32,
+    enabled: bool,
+    paint: impl FnOnce(&egui::Painter, egui::Rect, egui::Color32),
+) -> egui::Response {
+    let lit = if on { PillLit::Selected } else { PillLit::Off };
+    pill_core(ui, size, PillStyle::DAW, lit, accent, enabled, paint)
+}
+
+/// The single painter of every pill face, DAW and plugin panel alike: allocates `size`,
+/// picks the face from `style`, draws the exact-size corner square behind it when hovered,
+/// then the gradient face, then `paint(painter, rect, label colour)`.
+pub(crate) fn pill_core(
+    ui: &mut egui::Ui,
+    size: egui::Vec2,
+    style: PillStyle,
+    lit: PillLit,
     accent: egui::Color32,
     enabled: bool,
     paint: impl FnOnce(&egui::Painter, egui::Rect, egui::Color32),
@@ -238,32 +345,25 @@ pub(crate) fn pill_painted(
     };
     let (rect, response) = ui.allocate_exact_size(size, sense);
     let visuals = ui.visuals();
-    let base = visuals.widgets.inactive.bg_fill;
-    let hovered = enabled && response.hovered();
-    let (fill, color) = if on {
-        let fill = if hovered {
-            super::look::lighten(accent, 0.08)
-        } else {
-            accent
-        };
-        (fill, egui::Color32::WHITE)
-    } else if hovered {
-        (
-            base.lerp_to_gamma(accent, PILL_HOVER_TINT),
-            visuals.strong_text_color(),
-        )
-    } else if enabled {
-        (base, visuals.text_color())
-    } else {
-        (base, visuals.weak_text_color())
-    };
+    let hovered = enabled
+        && response.hovered()
+        && super::WidgetState::current() == super::WidgetState::Active;
+    let (fill, color) = (style.face)(
+        visuals,
+        PillFaceInput {
+            lit,
+            hovered,
+            enabled,
+            accent,
+        },
+    );
     if ui.is_rect_visible(rect) {
         let painter = ui.painter().with_clip_rect(rect);
         if hovered {
             // Exactly the face's rect, unrounded: only the corners show around it.
             painter.rect_filled(rect, 0.0, visuals.widgets.hovered.bg_stroke.color);
         }
-        super::look::fill_rect(&painter, rect, PILL_ROUNDING, fill);
+        super::look::fill_rect(&painter, rect, style.rounding, fill);
         paint(&painter, rect, color);
         #[cfg(test)]
         ui.ctx()
@@ -484,5 +584,135 @@ mod tests {
                 );
             });
         });
+    }
+
+    /// One frame drawing a panel pill then a DAW pill side by side; the pointer, when
+    /// given, at `hover`. Returns the output and the two pill rects.
+    fn two_pills(
+        ctx: &egui::Context,
+        hover: Option<egui::Pos2>,
+        rects: &std::cell::Cell<[egui::Rect; 2]>,
+    ) -> egui::FullOutput {
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(400.0, 100.0),
+            )),
+            events: hover.map(egui::Event::PointerMoved).into_iter().collect(),
+            ..Default::default()
+        };
+        ctx.run(input, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    let panel = crate::ui::widgets::button_pill(ui, "Init", false, 60.0);
+                    let daw = super::pill(ui, "Mute", Some(60.0), false, egui::Color32::RED, true);
+                    rects.set([panel.rect, daw.rect]);
+                    let fills: Vec<Option<egui::Color32>> = [panel.id, daw.id]
+                        .iter()
+                        .map(|id| ui.ctx().data(|d| d.get_temp(id.with("toggle_fill"))))
+                        .collect();
+                    ui.ctx()
+                        .data_mut(|d| d.insert_temp(egui::Id::new("fills"), fills));
+                });
+            });
+        })
+    }
+
+    fn recorded_fills(ctx: &egui::Context) -> Vec<Option<egui::Color32>> {
+        ctx.data(|d| d.get_temp(egui::Id::new("fills"))).unwrap()
+    }
+
+    #[test]
+    fn a_panel_pill_and_a_daw_pill_share_one_painter() {
+        let ctx = crate::fonts::context();
+        let rects = std::cell::Cell::new([egui::Rect::NOTHING; 2]);
+        let _ = two_pills(&ctx, None, &rects);
+        let _ = two_pills(&ctx, None, &rects);
+        // The core alone records a fill under this key: both pills went through it.
+        let fills = recorded_fills(&ctx);
+        let visuals = ctx.style().visuals.clone();
+        assert_eq!(fills[0], Some(visuals.extreme_bg_color));
+        assert_eq!(fills[1], Some(visuals.widgets.inactive.bg_fill));
+    }
+
+    #[test]
+    fn the_panel_style_keeps_its_base_rounding_and_hover() {
+        let visuals = egui::Visuals::dark();
+        let accent = egui::Color32::from_rgb(200, 80, 40);
+        let input = |lit, hovered| super::PillFaceInput {
+            lit,
+            hovered,
+            enabled: true,
+            accent,
+        };
+        let panel = super::PillStyle::PANEL;
+        assert_eq!(panel.rounding, 2.0);
+        assert_eq!(super::PillStyle::DAW.rounding, super::PILL_ROUNDING);
+        let (off, _) = (panel.face)(&visuals, input(super::PillLit::Off, false));
+        assert_eq!(off, visuals.extreme_bg_color);
+        let (hover, _) = (panel.face)(&visuals, input(super::PillLit::Off, true));
+        assert_eq!(hover, crate::theme::muted_accent(accent));
+        let (selected, label) = (panel.face)(&visuals, input(super::PillLit::Selected, true));
+        assert_eq!((selected, label), (accent, egui::Color32::WHITE));
+        let (bright, label) = (panel.face)(&visuals, input(super::PillLit::Bright, false));
+        assert_eq!(label, egui::Color32::from_gray(24));
+        assert_ne!(bright, accent);
+    }
+
+    #[test]
+    fn a_hovered_panel_pill_paints_its_corner_square_exactly_behind_its_face() {
+        let ctx = crate::fonts::context();
+        let rects = std::cell::Cell::new([egui::Rect::NOTHING; 2]);
+        let _ = two_pills(&ctx, None, &rects);
+        let panel_rect = rects.get()[0];
+        let _ = two_pills(&ctx, Some(panel_rect.center()), &rects);
+        let out = two_pills(&ctx, Some(panel_rect.center()), &rects);
+        let hover = ctx.style().visuals.widgets.hovered.bg_stroke.color;
+        let squares: Vec<egui::Rect> = out
+            .shapes
+            .iter()
+            .filter_map(|clipped| match &clipped.shape {
+                egui::Shape::Rect(r) if r.fill == hover && r.rounding == egui::Rounding::ZERO => {
+                    Some(r.rect)
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            squares,
+            vec![panel_rect],
+            "one square, exactly the face's rect"
+        );
+    }
+
+    #[test]
+    fn mute_solo_and_arm_go_through_the_pill_core() {
+        // Mute/Solo (and the transport, the arm toggles) are daw_toggle_button, which is
+        // pill_painted, which is the core; the source says so and the core records a fill.
+        let source = include_str!("buttons.rs");
+        assert!(source.contains("    pill_painted(ui, button_size, on, on_fill, true, paint)"));
+        assert!(source.contains("pill_core(ui, size, PillStyle::DAW, lit, accent, enabled, paint)"));
+        let row = include_str!("../tracks/row.rs");
+        assert_eq!(
+            row.matches("daw_toggle_button(").count(),
+            2,
+            "Mute and Solo"
+        );
+        let ctx = crate::fonts::context();
+        let mut fill = None;
+        let _ = ctx.run(Default::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                let r = super::daw_toggle_button(
+                    ui,
+                    egui::vec2(20.0, 16.0),
+                    true,
+                    "M",
+                    None,
+                    egui::Color32::RED,
+                );
+                fill = ui.ctx().data(|d| d.get_temp(r.id.with("toggle_fill")));
+            });
+        });
+        assert_eq!(fill, Some(egui::Color32::RED));
     }
 }
