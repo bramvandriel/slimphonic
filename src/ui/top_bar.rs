@@ -125,6 +125,24 @@ fn threads_cores_text(workers_used: usize, cap: usize) -> String {
     format!("using {} of {} cores", workers_used + 1, cap + 1)
 }
 
+/// "n of M workers real-time", counting only the M workers the mixer can use
+/// (`ThreadPool::wanted_realtime`), and whether some of those were refused: the
+/// mixer renders only on real-time workers, so a shortfall means fewer cores
+/// share the work and a heavy song overruns sooner.
+fn workers_text(real_time: usize, wanted: usize) -> (String, bool) {
+    if wanted == 0 {
+        return ("no workers: too few cores".to_string(), false);
+    }
+    let real_time = real_time.min(wanted);
+    (
+        format!("{real_time} of {wanted} workers real-time"),
+        real_time < wanted,
+    )
+}
+
+const WORKERS_SHORT_HOVER: &str = "RealtimeKit refused some workers. The mixer renders only on \
+    real-time workers, so fewer cores share the work and a heavy song overruns sooner.";
+
 /// The dropout list's name for a counter: the graph's two diagnostics (not in
 /// the total) read as words, the rest keep their counter names.
 fn dropout_label(name: &str) -> &str {
@@ -1094,9 +1112,15 @@ impl SlimphonicApp {
             }
         }
         if self.threads == crate::settings::Threads::Auto {
-            let (cores_text, workers_text) = self.threads_readout();
+            let (cores_text, workers_text, short) = self.threads_readout();
             ui.label(cores_text).on_hover_text(THREADS_HOVER);
-            ui.label(workers_text);
+            if short {
+                let warn = ui.visuals().warn_fg_color;
+                ui.colored_label(warn, workers_text)
+                    .on_hover_text(WORKERS_SHORT_HOVER);
+            } else {
+                ui.label(workers_text);
+            }
             if self.raise_button_wanted()
                 && crate::ui::widgets::pill_button(ui, "Increase DAW priority").clicked()
             {
@@ -1106,8 +1130,9 @@ impl SlimphonicApp {
     }
 
     /// The two Auto lines: "using k of N cores" (the callback
-    /// thread counts as a core) and "n of M workers real-time".
-    pub(crate) fn threads_readout(&mut self) -> (String, String) {
+    /// thread counts as a core) and "n of M workers real-time" (`workers_text`),
+    /// with whether that line is short of the workers the mixer can use.
+    pub(crate) fn threads_readout(&mut self) -> (String, String, bool) {
         let (cap, peak) = self
             .audio
             .as_ref()
@@ -1117,12 +1142,10 @@ impl SlimphonicApp {
             self.graph_workers_shown = (peak, std::time::Instant::now());
         }
         let k = self.graph_workers_shown.0.min(cap);
-        let (real_time, total) = crate::clap_host::global_thread_pool_if_built()
-            .map_or((0, 0), |p| (p.real_time_workers(), p.worker_count()));
-        (
-            threads_cores_text(k, cap),
-            format!("{real_time} of {total} workers real-time"),
-        )
+        let (real_time, wanted) = crate::clap_host::global_thread_pool_if_built()
+            .map_or((0, 0), |p| (p.real_time_workers(), p.wanted_realtime()));
+        let (workers, short) = workers_text(real_time, wanted);
+        (threads_cores_text(k, cap), workers, short)
     }
 
     /// Every loaded plugin's peak CPU load since the last call (instruments,
@@ -1652,9 +1675,12 @@ mod audio_settings_popup_tests {
                 });
             }
             assert!((280.0..=320.0).contains(&width), "CPU popup width {width}");
-            let (cores, workers) = app.threads_readout();
+            let (cores, workers, _) = app.threads_readout();
             assert!(cores.starts_with("using 1 of "), "{cores}");
-            assert!(workers.ends_with(" workers real-time"), "{workers}");
+            assert!(
+                workers.ends_with(" workers real-time") || workers.starts_with("no workers"),
+                "{workers}"
+            );
         });
     }
 
@@ -2449,5 +2475,26 @@ mod overdub_label_tests {
             !overdub_label_shown(true, true, true),
             "audio records: no wrap"
         );
+    }
+}
+
+#[cfg(test)]
+mod workers_text_tests {
+    use super::workers_text;
+
+    /// The line counts the workers the mixer can use, never the pool's spare one, and
+    /// flags a shortfall only when RealtimeKit refused one of those.
+    #[test]
+    fn the_workers_line_counts_only_the_usable_workers() {
+        assert_eq!(
+            workers_text(5, 5),
+            ("5 of 5 workers real-time".to_string(), false)
+        );
+        assert_eq!(
+            workers_text(3, 5),
+            ("3 of 5 workers real-time".to_string(), true)
+        );
+        assert!(!workers_text(0, 0).1);
+        assert!(workers_text(0, 0).0.starts_with("no workers"));
     }
 }

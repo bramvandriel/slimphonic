@@ -135,7 +135,9 @@ conversation, not ad hoc descriptions like "the left panel":
 - **Top menu** (`TopBottomPanel::top`, id `"top_bar"`, `ui/top_bar.rs`)
   — full width. Global transport (Play/Pause, Stop, Record), tempo, time
   signature, project name, the **Audio** settings popup (the CPU popup's
-  Threads rows end in an "Increase DAW priority" pill while fewer workers are
+  Threads rows read "using k of N cores" and "n of M workers real-time", M being
+  the workers the mixer can use, in the warning colour while RealtimeKit refused
+  some (`workers_text`), and end in an "Increase DAW priority" pill while fewer workers are
   real-time than the mixer could use, after a Stop retried; it runs `pkexec`
   once, `app_rt_raise.rs`) (Sample
   Rate / Buffer — moved off the bar itself and into one button's popup
