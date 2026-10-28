@@ -619,6 +619,10 @@ enum ClipMenuPick {
     Open,
     Rename,
     BringToFront,
+    ToggleStretch,
+    HalveTempo,
+    DoubleTempo,
+    DetectTempo,
     Remove,
 }
 
@@ -640,6 +644,26 @@ impl SlimphonicApp {
             return;
         }
         let mut pick = None;
+        // A sample clip's stretch: its state and its sample's tempo.
+        let stretch_state = match menu.clip {
+            ClipRef::Sample(sample_id) => self
+                .tracks
+                .get(menu.track_idx)
+                .and_then(|t| t.sample_instances.iter().find(|i| i.id == menu.instance_id))
+                .zip(self.sample_library.iter().find(|c| c.id == sample_id))
+                .map(|(inst, lib)| {
+                    let on = inst.stretch == crate::clip_mix::ClipStretch::ToTempo;
+                    let bars = lib.tempo_bpm.map(|bpm| {
+                        crate::tempo_estimate::bars_at(
+                            f64::from(lib.natural_length_secs),
+                            f64::from(bpm),
+                            f64::from(self.bar_beats()),
+                        )
+                    });
+                    (on, lib.tempo_bpm, bars)
+                }),
+            _ => None,
+        };
         let area = egui::Area::new(egui::Id::new("placed_clip_menu"))
             .order(egui::Order::Foreground)
             .fixed_pos(menu.pos)
@@ -659,6 +683,44 @@ impl SlimphonicApp {
                     // not a pill: menu entry
                     if menu.kind == ClipKind::Sample && ui.button("Bring to front").clicked() {
                         pick = Some(ClipMenuPick::BringToFront);
+                    }
+                    if let Some((on, tempo, bars)) = stretch_state {
+                        ui.separator();
+                        let toggle = ui
+                            .add_enabled(
+                                tempo.is_some() || on,
+                                // not a pill: menu entry
+                                egui::Button::new("Stretch to song tempo").selected(on),
+                            )
+                            .on_disabled_hover_text("No tempo known for this sample");
+                        if toggle.clicked() {
+                            pick = Some(ClipMenuPick::ToggleStretch);
+                        }
+                        ui.label(match (tempo, bars) {
+                            (Some(bpm), Some(bars)) => {
+                                format!("Sample tempo: {bpm:.1} BPM \u{b7} {bars:.3} bars")
+                            }
+                            _ => "Sample tempo: unknown".to_string(),
+                        });
+                        // not a pill: menu entry
+                        if ui
+                            .add_enabled(tempo.is_some(), egui::Button::new("Halve tempo"))
+                            .clicked()
+                        {
+                            pick = Some(ClipMenuPick::HalveTempo);
+                        }
+                        // not a pill: menu entry
+                        if ui
+                            .add_enabled(tempo.is_some(), egui::Button::new("Double tempo"))
+                            .clicked()
+                        {
+                            pick = Some(ClipMenuPick::DoubleTempo);
+                        }
+                        // not a pill: menu entry
+                        if ui.button("Detect tempo").clicked() {
+                            pick = Some(ClipMenuPick::DetectTempo);
+                        }
+                        ui.separator();
                     }
                     // not a pill: menu entry
                     if ui.button("Remove").clicked() {
@@ -690,6 +752,24 @@ impl SlimphonicApp {
             }
             Some(ClipMenuPick::BringToFront) => {
                 self.bring_sample_instance_to_front(menu.track_idx, menu.instance_id);
+            }
+            Some(ClipMenuPick::ToggleStretch) => {
+                self.toggle_stretch_to_tempo(menu.track_idx, menu.instance_id);
+            }
+            Some(pick @ (ClipMenuPick::HalveTempo | ClipMenuPick::DoubleTempo)) => {
+                if let ClipRef::Sample(id) = menu.clip {
+                    let factor = if matches!(pick, ClipMenuPick::HalveTempo) {
+                        0.5
+                    } else {
+                        2.0
+                    };
+                    self.scale_sample_tempo(id, factor);
+                }
+            }
+            Some(ClipMenuPick::DetectTempo) => {
+                if let ClipRef::Sample(id) = menu.clip {
+                    self.detect_sample_tempo(id);
+                }
             }
             Some(ClipMenuPick::Remove) => {
                 self.remove_clip_instance(menu.track_idx, menu.kind, menu.instance_id);

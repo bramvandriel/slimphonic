@@ -136,6 +136,7 @@ impl SlimphonicApp {
                 fade_in: Default::default(),
                 fade_out: Default::default(),
                 gain_db: 0.0,
+                stretch: Default::default(),
             });
         }
     }
@@ -207,7 +208,14 @@ impl SlimphonicApp {
         let decoder = audio::AudioFileDecoder::open(path)
             .map_err(|e| format!("Failed to open {}: {e}", path.display()))?;
         let natural_length_secs = natural_length_secs_from_header(&decoder);
-        let id = self.push_new_sample_library_entry(path, natural_length_secs);
+        // The file's own (ACID) tempo wins over the guess from its length.
+        let tempo_bpm = sample_tempo_of(
+            path,
+            f64::from(natural_length_secs),
+            f64::from(self.tempo_bpm),
+            self.time_sig(),
+        );
+        let id = self.push_new_sample_library_entry(path, natural_length_secs, tempo_bpm);
         self.waveform_overview_worker
             .request(id, path.to_path_buf());
         Ok(id)
@@ -231,7 +239,7 @@ impl SlimphonicApp {
             // second call for the same path still ends up correct rather
             // than silently discarding the fresher overview.
             Some(id) => id,
-            None => self.push_new_sample_library_entry(path, natural_length_secs),
+            None => self.push_new_sample_library_entry(path, natural_length_secs, None),
         };
         if let Some(entry) = self.sample_library.iter_mut().find(|c| c.id == id) {
             entry.natural_length_secs = natural_length_secs;
@@ -253,6 +261,7 @@ impl SlimphonicApp {
         &mut self,
         path: &std::path::Path,
         natural_length_secs: f32,
+        tempo_bpm: Option<f32>,
     ) -> u64 {
         let desired = sample_display_name(path);
         let name = make_unique_name(&desired, |n| {
@@ -266,6 +275,7 @@ impl SlimphonicApp {
             name,
             path: path.to_path_buf(),
             natural_length_secs,
+            tempo_bpm,
             overview: None,
             color_override: None,
         });
@@ -281,6 +291,7 @@ impl SlimphonicApp {
     /// same shape `poll_pending_input_connects` uses. Called once per
     /// frame from `update()`.
     pub(crate) fn poll_waveform_overviews(&mut self) {
+        let (song_bpm, meter) = (f64::from(self.tempo_bpm), self.time_sig());
         for (sample_id, result) in self.waveform_overview_worker.poll() {
             match result {
                 Ok(overview) => {
@@ -288,6 +299,16 @@ impl SlimphonicApp {
                     {
                         entry.natural_length_secs = duration_secs_from_overview(&overview);
                         entry.overview = Some(overview);
+                        // A header without a frame count had only a placeholder length
+                        // to estimate from at import.
+                        if entry.tempo_bpm.is_none() {
+                            entry.tempo_bpm = sample_tempo_of(
+                                &entry.path,
+                                f64::from(entry.natural_length_secs),
+                                song_bpm,
+                                meter,
+                            );
+                        }
                     }
                 }
                 Err(e) => {
@@ -418,6 +439,90 @@ impl SlimphonicApp {
         self.push_app_undo();
         if let Some(track) = self.tracks.get_mut(track_idx) {
             raise_to_top(&mut track.sample_instances, instance_id);
+        }
+    }
+
+    /// The clip menu's "Stretch to song tempo": one undo step. Without a sample tempo
+    /// there is nothing to follow, so nothing happens.
+    pub(crate) fn toggle_stretch_to_tempo(&mut self, track_idx: usize, instance_id: u64) {
+        use crate::clip_mix::ClipStretch;
+        if self.refuse_if_frozen(track_idx) {
+            return;
+        }
+        let Some(inst) = self
+            .tracks
+            .get(track_idx)
+            .and_then(|t| t.sample_instances.iter().find(|i| i.id == instance_id))
+        else {
+            return;
+        };
+        let has_tempo = self
+            .sample_library
+            .iter()
+            .any(|c| c.id == inst.sample_id && c.tempo_bpm.is_some());
+        let next = match inst.stretch {
+            ClipStretch::ToTempo => ClipStretch::Off,
+            _ if has_tempo => ClipStretch::ToTempo,
+            _ => return,
+        };
+        self.push_app_undo();
+        if let Some(inst) = self
+            .tracks
+            .get_mut(track_idx)
+            .and_then(|t| t.sample_instances.iter_mut().find(|i| i.id == instance_id))
+        {
+            inst.stretch = next;
+        }
+    }
+
+    /// The clip menu's Halve / Double tempo: the library tempo times `factor`, so every
+    /// ToTempo placement of the sample moves; one undo step. Refused outside 40..=300.
+    pub(crate) fn scale_sample_tempo(&mut self, sample_id: u64, factor: f32) {
+        let Some(tempo) = self
+            .sample_library
+            .iter()
+            .find(|c| c.id == sample_id)
+            .and_then(|c| c.tempo_bpm)
+        else {
+            return;
+        };
+        let scaled = tempo * factor;
+        if !(40.0..=300.0).contains(&scaled) {
+            self.status_message = Some(format!("{scaled:.1} BPM is outside 40 to 300 BPM."));
+            return;
+        }
+        self.push_app_undo();
+        if let Some(entry) = self.sample_library.iter_mut().find(|c| c.id == sample_id) {
+            entry.tempo_bpm = Some(scaled);
+        }
+    }
+
+    /// The clip menu's Detect tempo: the estimate over the whole sample at the song's
+    /// tempo and meter; no result leaves the tempo as it is. One undo step.
+    pub(crate) fn detect_sample_tempo(&mut self, sample_id: u64) {
+        let Some(entry) = self.sample_library.iter().find(|c| c.id == sample_id) else {
+            return;
+        };
+        let found = sample_tempo_of(
+            &entry.path,
+            f64::from(entry.natural_length_secs),
+            f64::from(self.tempo_bpm),
+            self.time_sig(),
+        );
+        let Some(found) = found else {
+            self.status_message = Some("No tempo found for this sample.".to_string());
+            return;
+        };
+        if self
+            .sample_library
+            .iter()
+            .any(|c| c.id == sample_id && c.tempo_bpm == Some(found))
+        {
+            return;
+        }
+        self.push_app_undo();
+        if let Some(entry) = self.sample_library.iter_mut().find(|c| c.id == sample_id) {
+            entry.tempo_bpm = Some(found);
         }
     }
 
@@ -776,7 +881,6 @@ fn set_sample_tempo(
 ) -> Option<f64> {
     use crate::effects::find_control;
     use crate::parameters::apply_user_edit;
-    use crate::tempo_estimate::{estimate, Estimate, TempoInput};
     let set = |bpm: f64| {
         if let Some(control) = find_control(controls, "Sample Tempo") {
             apply_user_edit(control, bpm as f32);
@@ -784,26 +888,63 @@ fn set_sample_tempo(
     };
     let value =
         |name: &str, default: f32| find_control(controls, name).map_or(default, |c| c.value.get());
+    let play = f64::from((value("Play End", 1.0) - value("Play Start", 0.0)).clamp(0.0, 1.0));
+    let region_secs = frames as f64 / f64::from(rate.max(1)) * play;
+    match sample_tempo_from_meta(meta, region_secs, song_bpm, beats_per_bar) {
+        Some((bpm, from_file)) => {
+            set(f64::from(bpm));
+            from_file.then_some(f64::from(bpm))
+        }
+        None => {
+            set(song_bpm);
+            None
+        }
+    }
+}
+
+/// A sample's tempo: the ACID chunk's when it has one and the file is not a one-shot,
+/// else what `tempo_estimate` makes of `region_secs` at the song's tempo and meter
+/// (`None` for a long recording). The flag is true for the file's own tempo.
+fn sample_tempo_from_meta(
+    meta: Option<&wav_meta::WavMeta>,
+    region_secs: f64,
+    song_bpm: f64,
+    beats_per_bar: f64,
+) -> Option<(f32, bool)> {
+    use crate::tempo_estimate::{estimate, Estimate, TempoInput};
     let acid_bpm = meta
         .and_then(|m| m.acid)
         .filter(|acid| !acid.one_shot)
         .and_then(|acid| acid.tempo_bpm);
     if let Some(bpm) = acid_bpm {
-        set(f64::from(bpm));
-        return Some(f64::from(bpm));
+        return Some((bpm, true));
     }
-    let play = f64::from((value("Play End", 1.0) - value("Play Start", 0.0)).clamp(0.0, 1.0));
-    let region_secs = frames as f64 / f64::from(rate.max(1)) * play;
-    let bpm = match estimate(TempoInput {
+    match estimate(TempoInput {
         region_secs,
         beats_per_bar,
         song_bpm,
     }) {
-        Some(Estimate::Loop { bpm, .. }) => bpm,
-        Some(Estimate::LongRecording) | None => song_bpm,
-    };
-    set(bpm);
-    None
+        Some(Estimate::Loop { bpm, .. }) => Some((bpm as f32, false)),
+        Some(Estimate::LongRecording) | None => None,
+    }
+}
+
+/// The tempo of the sample file at `path` over a region of `region_secs`, as
+/// `sample_tempo_from_meta` (the library entry's tempo and "Detect tempo").
+pub(crate) fn sample_tempo_of(
+    path: &Path,
+    region_secs: f64,
+    song_bpm: f64,
+    meter: crate::time_signature::TimeSignature,
+) -> Option<f32> {
+    let meta = wav_meta::read(path).ok();
+    sample_tempo_from_meta(
+        meta.as_ref(),
+        region_secs,
+        song_bpm,
+        f64::from(meter.bar_beats()),
+    )
+    .map(|(bpm, _)| bpm)
 }
 
 /// The status message for a sample that loaded with `warnings`, if any.
@@ -903,8 +1044,8 @@ pub(crate) mod sample_clip_instance_tests {
         let _ = std::fs::remove_file(&path);
         let clip = app.sample_library[0].clone();
         assert!((clip.natural_length_secs - 2.0).abs() < 0.001);
-        assert!((clip.natural_length_beats(120.0) - 4.0).abs() < 0.001);
-        assert!((clip.natural_length_beats(60.0) - 2.0).abs() < 0.001);
+        assert!((clip.natural_length_beats(1.0, 120.0) - 4.0).abs() < 0.001);
+        assert!((clip.natural_length_beats(1.0, 60.0) - 2.0).abs() < 0.001);
 
         let inst = &mut app.tracks[idx].sample_instances[0];
         assert!((inst.length_beats(&app.sample_library, 120.0) - 4.0).abs() < 0.001);
@@ -1591,6 +1732,87 @@ mod wav_meta_tests {
             );
             std::fs::remove_file(&wav).ok();
         });
+    }
+
+    #[test]
+    fn an_acid_sample_gets_its_tempo_at_import() {
+        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        let idx = app.add_track(crate::InstrumentKind::Sample);
+        // Two seconds would estimate 120 BPM; the chunk says 100.
+        let wav = wav_with_acid("acid_import", 2.0, Some(100.0));
+        app.create_sample_instance(idx, &wav, 0.0);
+        assert_eq!(app.sample_library[0].tempo_bpm, Some(100.0));
+        std::fs::remove_file(&wav).ok();
+    }
+
+    #[test]
+    fn a_long_recording_has_no_tempo() {
+        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        // One beat per bar: no loop of 17 s is 60 BPM or more.
+        app.time_sig_num = 1;
+        let idx = app.add_track(crate::InstrumentKind::Sample);
+        let wav = wav_with_acid("long_import", 17.0, None);
+        app.create_sample_instance(idx, &wav, 0.0);
+        assert_eq!(app.sample_library[0].tempo_bpm, None);
+        std::fs::remove_file(&wav).ok();
+    }
+
+    /// Two ToTempo placements of one 100 BPM sample at song tempo 120.
+    fn app_with_two_stretched_clips(name: &str) -> (SlimphonicApp, std::path::PathBuf) {
+        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        app.tempo_bpm = 120.0;
+        let idx = app.add_track(crate::InstrumentKind::Sample);
+        let wav = wav_with_acid(name, 2.0, Some(100.0));
+        app.create_sample_instance(idx, &wav, 0.0);
+        app.create_sample_instance(idx, &wav, 8.0);
+        (app, wav)
+    }
+
+    fn ratios(app: &SlimphonicApp) -> Vec<f64> {
+        let lib_tempo = app.sample_library[0].tempo_bpm;
+        let track = app.tracks.iter().find(|t| !t.sample_instances.is_empty());
+        let instances = &track.unwrap().sample_instances;
+        instances
+            .iter()
+            .map(|i| i.stretch.ratio(lib_tempo, app.tempo_bpm))
+            .collect()
+    }
+
+    #[test]
+    fn stretch_to_song_tempo_toggles_and_is_one_undo_step() {
+        let (mut app, wav) = app_with_two_stretched_clips("stretch_toggle");
+        let (track, id) = (0, app.tracks[0].sample_instances[0].id);
+        let before = app.app_undo_stack.len();
+        app.toggle_stretch_to_tempo(track, id);
+        assert_eq!(app.app_undo_stack.len(), before + 1);
+        assert!((ratios(&app)[0] - 100.0 / 120.0).abs() < 1e-9);
+        assert_eq!(ratios(&app)[1], 1.0, "only the picked clip");
+        app.toggle_stretch_to_tempo(track, id);
+        assert_eq!(ratios(&app)[0], 1.0, "a second pick turns it off");
+        app.undo();
+        assert!((ratios(&app)[0] - 100.0 / 120.0).abs() < 1e-9);
+        app.undo();
+        assert_eq!(ratios(&app)[0], 1.0);
+        std::fs::remove_file(&wav).ok();
+    }
+
+    #[test]
+    fn halving_the_tempo_moves_every_to_tempo_placement() {
+        let (mut app, wav) = app_with_two_stretched_clips("stretch_halve");
+        for inst in &mut app.tracks[0].sample_instances {
+            inst.stretch = crate::clip_mix::ClipStretch::ToTempo;
+        }
+        let sample_id = app.sample_library[0].id;
+        let before = app.app_undo_stack.len();
+        app.scale_sample_tempo(sample_id, 0.5);
+        assert_eq!(app.app_undo_stack.len(), before + 1, "one undo step");
+        assert_eq!(app.sample_library[0].tempo_bpm, Some(50.0));
+        for ratio in ratios(&app) {
+            assert!((ratio - 50.0 / 120.0).abs() < 1e-9);
+        }
+        app.undo();
+        assert_eq!(app.sample_library[0].tempo_bpm, Some(100.0));
+        std::fs::remove_file(&wav).ok();
     }
 
     #[test]

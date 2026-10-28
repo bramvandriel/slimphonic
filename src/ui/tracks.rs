@@ -2128,7 +2128,10 @@ fn draw_lane(
             if let Some(overview) = &lib_clip.overview {
                 if !overview.buckets.is_empty() && lib_clip.natural_length_secs > 0.0 {
                     let content_end_beats = lib_clip
-                        .natural_length_beats(tempo_bpm)
+                        .natural_length_beats(
+                            inst.stretch.ratio(lib_clip.tempo_bpm, tempo_bpm),
+                            tempo_bpm,
+                        )
                         .min(inst.trim_start + inst.length_beats(sample_library, tempo_bpm));
                     if content_end_beats > inst.trim_start {
                         let wave_color = name_color::lighten_toward_white(border, 0.55);

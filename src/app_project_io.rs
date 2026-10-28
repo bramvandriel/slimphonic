@@ -102,6 +102,30 @@ fn sample_clip_fields_from_data(
     )
 }
 
+/// A stored stretch as the model; the flag is set when it had to be repaired.
+fn stretch_from_data(d: project::StretchData) -> (crate::clip_mix::ClipStretch, bool) {
+    use crate::clip_mix::{ClipStretch, STRETCH_RATIO_RANGE};
+    match d {
+        project::StretchData::Off => (ClipStretch::Off, false),
+        project::StretchData::ToTempo => (ClipStretch::ToTempo, false),
+        project::StretchData::Ratio(r) if !r.is_finite() => (ClipStretch::Off, true),
+        project::StretchData::Ratio(r) => {
+            let clamped =
+                f64::from(r).clamp(*STRETCH_RATIO_RANGE.start(), *STRETCH_RATIO_RANGE.end());
+            (ClipStretch::Ratio(clamped as f32), f64::from(r) != clamped)
+        }
+    }
+}
+
+fn stretch_to_data(s: crate::clip_mix::ClipStretch) -> project::StretchData {
+    use crate::clip_mix::ClipStretch;
+    match s {
+        ClipStretch::Off => project::StretchData::Off,
+        ClipStretch::ToTempo => project::StretchData::ToTempo,
+        ClipStretch::Ratio(r) => project::StretchData::Ratio(r),
+    }
+}
+
 fn placement_from_data(d: project::PlacementData) -> crate::clip_placement::Placement {
     crate::clip_placement::Placement {
         start_beat: d.start_beat,
@@ -563,12 +587,24 @@ impl SlimphonicApp {
             max_sample_clip_id = max_sample_clip_id.max(sld.id + 1);
             let abs_path = dir.join(sld.path);
             let color_override = color_from_data(sld.color, &sld.name, &mut warnings);
+            let tempo_bpm = match sld.tempo_bpm {
+                Some(t) if t.is_finite() && (40.0..=300.0).contains(&t) => Some(t),
+                Some(_) => {
+                    warnings.push(format!(
+                        "sample {:?}: an invalid tempo was dropped (the tempo is now unknown)",
+                        sld.name
+                    ));
+                    None
+                }
+                None => None,
+            };
             self.sample_library.push(SampleLibraryClip {
                 id: sld.id,
                 name: sld.name,
                 color_override,
                 path: abs_path.clone(),
                 natural_length_secs: sld.natural_length_secs,
+                tempo_bpm,
                 // A derived cache, not persisted; recomputed off-thread
                 // (plans/20260919.WaveformLodAndInlineAutomation.md Part
                 // A) rather than decoded synchronously here, so opening a
@@ -838,6 +874,7 @@ impl SlimphonicApp {
                 });
             }
             let mut invalid_clip_fields = 0;
+            let mut invalid_stretches = 0;
             for sd in td.sample_instances {
                 if !self.sample_library.iter().any(|c| c.id == sd.sample_id) {
                     warnings.push(format!(
@@ -850,6 +887,8 @@ impl SlimphonicApp {
                 self.next_sample_instance_id += 1;
                 let (fade_in, fade_out, gain_db, invalid) = sample_clip_fields_from_data(&sd);
                 invalid_clip_fields += usize::from(invalid);
+                let (stretch, repaired) = stretch_from_data(sd.stretch);
+                invalid_stretches += usize::from(repaired);
                 track.sample_instances.push(SampleClipInstance {
                     id,
                     sample_id: sd.sample_id,
@@ -857,7 +896,15 @@ impl SlimphonicApp {
                     fade_in,
                     fade_out,
                     gain_db,
+                    stretch,
                 });
+            }
+            if invalid_stretches > 0 {
+                warnings.push(format!(
+                    "track {}: {invalid_stretches} sample clip(s) had a stretch ratio outside \
+                     0.25..=4, which was clamped or reset",
+                    idx + 1
+                ));
             }
             if invalid_clip_fields > 0 {
                 warnings.push(format!(
@@ -1348,6 +1395,7 @@ impl SlimphonicApp {
                 color: clip.color_override.map(name_color::color_to_hex),
                 path: project::relative_to(&dir, &clip.path),
                 natural_length_secs: clip.natural_length_secs,
+                tempo_bpm: clip.tempo_bpm,
             })
             .collect();
 
@@ -1446,6 +1494,7 @@ impl SlimphonicApp {
                     fade_in: clip_fade_to_data(&inst.fade_in),
                     fade_out: clip_fade_to_data(&inst.fade_out),
                     gain_db: inst.gain_db,
+                    stretch: stretch_to_data(inst.stretch),
                 })
                 .collect();
             let automation_instances = track
@@ -3882,6 +3931,114 @@ mod sample_clip_fields_tests {
             assert_eq!(inst.fade_out, ClipFade::default());
             assert_eq!(inst.gain_db, -3.5);
             assert!(!reopened.declick_clip_edges);
+            std::fs::remove_dir_all(&dir).ok();
+            let _ = std::fs::remove_file(wav);
+        });
+    }
+
+    #[test]
+    fn tempo_and_stretch_round_trip() {
+        crate::settings::with_temp_config_home(|| {
+            let (dir, wav) = saved_project("stretch_round_trip");
+            let path = dir.join("project.json");
+            let mut json: serde_json::Value =
+                serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+            json["sample_library"][0]["tempo_bpm"] = serde_json::json!(100.0);
+            let track = json["tracks"]
+                .as_array_mut()
+                .unwrap()
+                .iter_mut()
+                .find(|t| !t["sample_instances"].as_array().unwrap().is_empty())
+                .unwrap();
+            track["sample_instances"][0]["stretch"] = serde_json::json!({"ratio": 1.5});
+            std::fs::write(&path, serde_json::to_string(&json).unwrap()).unwrap();
+
+            let mut opened = SlimphonicApp::new(egui::Context::default(), None, None);
+            opened.open_project(dir.clone()).expect("open");
+            assert_eq!(opened.sample_library[0].tempo_bpm, Some(100.0));
+            let idx = opened
+                .tracks
+                .iter()
+                .position(|t| !t.sample_instances.is_empty())
+                .unwrap();
+            assert_eq!(
+                opened.tracks[idx].sample_instances[0].stretch,
+                crate::clip_mix::ClipStretch::Ratio(1.5)
+            );
+            opened.tracks[idx].sample_instances[0].stretch = crate::clip_mix::ClipStretch::ToTempo;
+            opened.save_project_as(dir.clone()).expect("save");
+            let mut again = SlimphonicApp::new(egui::Context::default(), None, None);
+            again.open_project(dir.clone()).expect("open");
+            let idx = again
+                .tracks
+                .iter()
+                .position(|t| !t.sample_instances.is_empty())
+                .unwrap();
+            assert_eq!(
+                again.tracks[idx].sample_instances[0].stretch,
+                crate::clip_mix::ClipStretch::ToTempo
+            );
+            assert_eq!(again.sample_library[0].tempo_bpm, Some(100.0));
+            std::fs::remove_dir_all(&dir).ok();
+            let _ = std::fs::remove_file(wav);
+        });
+    }
+
+    #[test]
+    fn a_bad_ratio_or_tempo_loads_with_a_line() {
+        crate::settings::with_temp_config_home(|| {
+            let (dir, wav) = saved_project("bad_stretch");
+            let path = dir.join("project.json");
+            let mut json: serde_json::Value =
+                serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+            json["sample_library"][0]["tempo_bpm"] = serde_json::json!(5.0);
+            let track = json["tracks"]
+                .as_array_mut()
+                .unwrap()
+                .iter_mut()
+                .find(|t| !t["sample_instances"].as_array().unwrap().is_empty())
+                .unwrap();
+            track["sample_instances"][0]["stretch"] = serde_json::json!({"ratio": 9.0});
+            std::fs::write(&path, serde_json::to_string(&json).unwrap()).unwrap();
+
+            let mut opened = SlimphonicApp::new(egui::Context::default(), None, None);
+            opened.open_project(dir.clone()).expect("open");
+            assert_eq!(opened.sample_library[0].tempo_bpm, None, "dropped");
+            let inst = &opened
+                .tracks
+                .iter()
+                .find(|t| !t.sample_instances.is_empty())
+                .unwrap()
+                .sample_instances[0];
+            assert_eq!(inst.stretch, crate::clip_mix::ClipStretch::Ratio(4.0));
+            let msg = opened.status_message.clone().unwrap_or_default();
+            assert_eq!(msg.matches("invalid tempo").count(), 1, "got: {msg:?}");
+            assert_eq!(msg.matches("stretch ratio").count(), 1, "got: {msg:?}");
+            std::fs::remove_dir_all(&dir).ok();
+            let _ = std::fs::remove_file(wav);
+        });
+    }
+
+    #[test]
+    fn a_project_without_the_stretch_fields_loads_unstretched() {
+        crate::settings::with_temp_config_home(|| {
+            let (dir, wav) = saved_project("no_stretch_fields");
+            let path = dir.join("project.json");
+            let text = std::fs::read_to_string(&path).unwrap();
+            assert!(
+                !text.contains("\"stretch\""),
+                "an unstretched clip writes no key"
+            );
+            let mut opened = SlimphonicApp::new(egui::Context::default(), None, None);
+            opened.open_project(dir.clone()).expect("open");
+            let inst = &opened
+                .tracks
+                .iter()
+                .find(|t| !t.sample_instances.is_empty())
+                .unwrap()
+                .sample_instances[0];
+            assert_eq!(inst.stretch, crate::clip_mix::ClipStretch::Off);
+            assert_eq!(opened.status_message.as_deref(), Some("Project ready."));
             std::fs::remove_dir_all(&dir).ok();
             let _ = std::fs::remove_file(wav);
         });

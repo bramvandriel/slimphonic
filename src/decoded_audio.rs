@@ -61,6 +61,8 @@ impl<K: Hash + Eq + Copy> DecodedAudioCache<K> {
 
 struct Request {
     sample_id: u64,
+    /// The stretch to render (`clip_mix::ratio_q`); `RATIO_Q_ONE` is the file as it is.
+    ratio_q: u32,
     rate: u32,
     path: PathBuf,
 }
@@ -68,6 +70,7 @@ struct Request {
 /// A finished decode, applied by `poll`.
 pub(crate) struct Decoded {
     pub sample_id: u64,
+    pub ratio_q: u32,
     pub rate: u32,
     pub path: PathBuf,
     pub result: Result<Arc<AudioBuffer>, String>,
@@ -90,11 +93,12 @@ impl ClipDecodeWorker {
         }
     }
 
-    pub(crate) fn request(&mut self, sample_id: u64, rate: u32, path: PathBuf) {
+    pub(crate) fn request(&mut self, sample_id: u64, ratio_q: u32, rate: u32, path: PathBuf) {
         let ctx = self.ctx.clone();
         let (tx, _) = self.channels.get_or_insert_with(|| spawn(ctx));
         let _ = tx.send(Request {
             sample_id,
+            ratio_q,
             rate,
             path,
         });
@@ -108,6 +112,42 @@ impl ClipDecodeWorker {
     }
 }
 
+/// The file at `rate`, stretched to `ratio_q` from the decoded original (never from an
+/// earlier render), its attacks kept by the onset detector.
+fn render(path: &std::path::Path, rate: u32, ratio_q: u32) -> Result<Arc<AudioBuffer>, String> {
+    let original = audio::load_audio_file_resampled(path, rate)?;
+    if ratio_q == crate::clip_mix::RATIO_Q_ONE {
+        return Ok(original);
+    }
+    let ratio = f64::from(ratio_q) / f64::from(crate::clip_mix::RATIO_Q_ONE);
+    let samples = stretch_from_original(&original, rate, ratio)?;
+    let frames = samples.len() / 2;
+    Ok(Arc::new(AudioBuffer { samples, frames }))
+}
+
+/// `original` stretched by `ratio` with its onsets' attacks kept: always from the
+/// decoded original, never from an earlier render.
+fn stretch_from_original(
+    original: &AudioBuffer,
+    rate: u32,
+    ratio: f64,
+) -> Result<Vec<f32>, String> {
+    let frames = original.frames.min(original.samples.len() / 2);
+    let input = stretch::StretchInput {
+        interleaved: &original.samples[..frames * 2],
+        channels: 2,
+        sample_rate: rate,
+    };
+    let onsets = onsets::detect(
+        &onsets::mono_of(input.interleaved, input.channels),
+        rate,
+        &onsets::Config::DEFAULT,
+    );
+    stretch::stretch_offline(&input, ratio, &onsets, &|| false)
+        .map(|stretched| stretched.samples)
+        .ok_or_else(|| "the stretch was aborted".to_string())
+}
+
 fn spawn(ctx: Option<egui::Context>) -> (Sender<Request>, Receiver<Decoded>) {
     let (req_tx, req_rx) = std::sync::mpsc::channel::<Request>();
     let (reply_tx, reply_rx) = std::sync::mpsc::channel::<Decoded>();
@@ -117,11 +157,12 @@ fn spawn(ctx: Option<egui::Context>) -> (Sender<Request>, Receiver<Decoded>) {
             while let Ok(request) = req_rx.recv() {
                 // A decoder that panics on a corrupt file is that file's failure only.
                 let result = std::panic::catch_unwind(|| {
-                    audio::load_audio_file_resampled(&request.path, request.rate)
+                    render(&request.path, request.rate, request.ratio_q)
                 })
                 .unwrap_or_else(|_| Err("the decoder failed".to_string()));
                 let reply = Decoded {
                     sample_id: request.sample_id,
+                    ratio_q: request.ratio_q,
                     rate: request.rate,
                     path: request.path,
                     result,
@@ -181,5 +222,64 @@ mod tests {
         cache.insert(1u64, 48_000, buffer(100));
         cache.insert(2u64, 48_000, buffer(50));
         assert_eq!(cache.bytes_of([1, 1, 2, 3]), 150 * 2 * 4);
+    }
+
+    /// A temp stereo wav of `frames` at 48 kHz, removed on drop.
+    struct TempWav(PathBuf);
+
+    impl TempWav {
+        fn new(name: &str, frames: usize) -> Self {
+            let path = std::env::temp_dir().join(format!(
+                "slimphonic_decoded_{name}_{}.wav",
+                std::process::id()
+            ));
+            let samples = crate::audio::test_signal::stereo(frames);
+            wav_writer::write_wav_f32(&path, 2, 48_000, &samples).unwrap();
+            Self(path)
+        }
+    }
+
+    impl Drop for TempWav {
+        fn drop(&mut self) {
+            std::fs::remove_file(&self.0).ok();
+        }
+    }
+
+    fn answer(worker: &mut ClipDecodeWorker) -> Decoded {
+        for _ in 0..4_000 {
+            if let Some(decoded) = worker.poll().pop() {
+                return decoded;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        panic!("the worker never answered");
+    }
+
+    #[test]
+    fn the_worker_answers_a_stretched_key_with_round_n_times_ratio_frames() {
+        let wav = TempWav::new("frames", 24_000);
+        let mut worker = ClipDecodeWorker::default();
+        worker.request(1, 1_536, 48_000, wav.0.clone());
+        let decoded = answer(&mut worker);
+        assert_eq!(decoded.ratio_q, 1_536);
+        let buffer = decoded.result.unwrap();
+        assert_eq!(buffer.frames, 36_000);
+        assert_eq!(buffer.samples.len(), 72_000);
+    }
+
+    #[test]
+    fn every_render_starts_from_the_file() {
+        let wav = TempWav::new("fresh", 24_000);
+        let mut worker = ClipDecodeWorker::default();
+        worker.request(1, 1_536, 48_000, wav.0.clone());
+        let _ = answer(&mut worker);
+        worker.request(1, 768, 48_000, wav.0.clone());
+        let second = answer(&mut worker).result.unwrap();
+        let direct = render(&wav.0, 48_000, 768).unwrap();
+        assert_eq!(
+            second.samples, direct.samples,
+            "B is not a render of A's buffer"
+        );
+        assert_eq!(second.frames, 18_000);
     }
 }

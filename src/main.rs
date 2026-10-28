@@ -303,6 +303,9 @@ struct SampleLibraryClip {
     /// pinned instances keep their beats, so this correction never
     /// resizes them.
     natural_length_secs: f32,
+    /// The sample's own tempo, when known (an ACID chunk, or a loop the import's estimate
+    /// recognised). `None` is a real state: "Stretch to song tempo" is then unavailable.
+    tempo_bpm: Option<f32>,
     /// The fixed-density per-channel overview drawn inside each placed
     /// instance (`plans/20260919.WaveformLodAndInlineAutomation.md` Part
     /// A); `None` until the background worker's reply lands -- the clip
@@ -328,12 +331,15 @@ struct SampleClipInstance {
     fade_out: clip_mix::ClipFade,
     /// Clip gain in dB, `clip_mix::MIN_GAIN_DB..=MAX_GAIN_DB`.
     gain_db: f32,
+    /// Played-length / original-length, rendered from the original sample.
+    stretch: clip_mix::ClipStretch,
 }
 
 impl SampleLibraryClip {
-    /// The natural length in beats at `tempo_bpm`.
-    fn natural_length_beats(&self, tempo_bpm: f32) -> f32 {
-        self.natural_length_secs * tempo_bpm / 60.0
+    /// The length in beats at `tempo_bpm` once stretched by `ratio` (1 = the sample as it
+    /// is): the one place a library length becomes beats.
+    fn natural_length_beats(&self, ratio: f64, tempo_bpm: f32) -> f32 {
+        clip_mix::beats_of_secs(f64::from(self.natural_length_secs) * ratio, tempo_bpm)
     }
 }
 
@@ -342,7 +348,10 @@ impl SampleClipInstance {
         let natural = sample_library
             .iter()
             .find(|c| c.id == self.sample_id)
-            .map(|c| c.natural_length_beats(tempo_bpm))
+            .map(|c| {
+                let ratio = self.stretch.ratio(c.tempo_bpm, tempo_bpm);
+                c.natural_length_beats(ratio, tempo_bpm)
+            })
             .unwrap_or(0.0);
         self.placement.effective_length(natural)
     }

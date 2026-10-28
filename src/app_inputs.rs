@@ -1024,6 +1024,7 @@ impl SlimphonicApp {
                 fade_in: Default::default(),
                 fade_out: Default::default(),
                 gain_db: 0.0,
+                stretch: Default::default(),
             });
         }
         if error.is_none() {

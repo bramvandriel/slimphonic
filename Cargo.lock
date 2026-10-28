@@ -3458,6 +3458,7 @@ dependencies = [
  "serde_json",
  "sfz",
  "sha2",
+ "stretch",
  "symphonia",
  "vst3_abi",
  "wav_meta",
@@ -3577,6 +3578,14 @@ name = "static_assertions"
 version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a2eb9349b6444b326872e140eb1cf5e7c522154d69e7a0ffb0fb81c06b37543f"
+
+[[package]]
+name = "stretch"
+version = "0.1.0"
+dependencies = [
+ "fft",
+ "xorshift",
+]
 
 [[package]]
 name = "strict-num"

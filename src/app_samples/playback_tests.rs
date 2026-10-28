@@ -95,3 +95,38 @@ fn a_sample_that_lands_under_a_playing_clip_sounds_from_the_playhead() {
     let more = pump(&driver, 2 * SETTLE);
     assert_plays(&more, SETTLE, 36 * FRAMES_PER_BEAT + at + SETTLE);
 }
+
+/// A 2 s clip of a 100 BPM loop under a 120 BPM song, stretched to the song: it plays
+/// `2 * 100 / 120` s (1.667 s) of audio and then nothing.
+#[test]
+fn a_clip_stretched_to_the_song_tempo_plays_its_stretched_length() {
+    let (backend, driver) = FakeBackend::new((RATE, RATE), 0);
+    let engine = crate::audio::AudioEngine::with_backend(Box::new(backend)).unwrap();
+    engine.set_oversampling_factor(1);
+    let mut app = SlimphonicApp::new(egui::Context::default(), Some(engine), None);
+    let idx = app.add_track(InstrumentKind::Sample);
+    let path = std::env::temp_dir().join(format!(
+        "slimphonic_test_stretch_play_{}.wav",
+        std::process::id()
+    ));
+    let _file = TempFile(path.clone());
+    wav_writer::write_wav_f32(&path, 2, RATE, &test_signal::stereo(2 * RATE as usize)).unwrap();
+    app.create_sample_instance(idx, &path, 0.0);
+    app.sample_library[0].tempo_bpm = Some(100.0);
+    app.tracks[idx].sample_instances[0].stretch = crate::clip_mix::ClipStretch::ToTempo;
+    let loop_beats = app.loop_length_beats();
+    app.audio.as_ref().unwrap().set_song_end_beats(loop_beats);
+    app.settle_clip_audio();
+    app.toggle_playback();
+    let left = pump(&driver, 2 * RATE as usize);
+    let end = (2.0 * 100.0 / 120.0 * f64::from(RATE)).round() as usize;
+    let loud = |from: usize, to: usize| left[from..to].iter().any(|s| s.abs() > 0.01);
+    assert!(
+        loud(end - 4_800, end - 480),
+        "still playing just before the end"
+    );
+    assert!(
+        !loud(end + SETTLE, 2 * RATE as usize),
+        "silent after the stretched end"
+    );
+}

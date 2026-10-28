@@ -964,6 +964,7 @@ mod tests {
             name: "old".to_string(),
             path: old,
             natural_length_secs: 1.0,
+            tempo_bpm: None,
             overview: None,
             color_override: None,
         });

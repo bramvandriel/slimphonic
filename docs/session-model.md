@@ -169,7 +169,11 @@ S.MainRsRefactor.md`, a pure file move with no behavior change):
   3 ms edge declick (the project's "Declick clip edges", in the Play menu). The
   Tracks lane draws from it and `app_clip_audio.rs` publishes it to the engine.
   A saved Sampler on such a track in an old project file is ignored with one
-  warning.
+  warning. A clip can be stretched (`ClipStretch`: Off, ToTempo, or a fixed
+  ratio, always played length / original length) from the library entry's own
+  `tempo_bpm`; `resolve_track_with` takes the stretched length as the source, and
+  `app_clip_audio.rs` renders each (sample, ratio) on the decode worker, always from
+  the file, playing the nearest earlier render until the new one lands.
 - **Freeze and Bake** (`app_freeze.rs`, `app_bake.rs`). Freeze renders a
   track's dry or wet signal (`audio::track_render`) to
   `<project>/frozen/<track id>-<render>.wav` and the track plays that file

@@ -1003,7 +1003,7 @@ impl SlimphonicApp {
                 .iter()
                 .filter_map(|t| t.frozen.as_ref().map(|f| (t.id, f.render))),
         );
-        let clips = self.clip_audio.cache.bytes_of(self.placed_sample_ids());
+        let clips = self.clip_audio.cache.bytes_of(self.wanted_clip_keys());
         decoded_memory_warning((frozen + clips) as u64)
     }
 
@@ -1364,7 +1364,10 @@ impl SlimphonicApp {
             if let Some(clip) = self.sample_library.iter().find(|c| c.id == inst.sample_id) {
                 clip.path.hash(h);
                 clip.natural_length_secs.to_bits().hash(h);
+                clip.tempo_bpm.map(f32::to_bits).hash(h);
             }
+            // The variant, not the ratio: ToTempo follows the song tempo on its own.
+            format!("{:?}", inst.stretch).hash(h);
         }
         if let Some(groovebox) = &track.groovebox {
             let data = project::groovebox_to_data(groovebox);

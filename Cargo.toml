@@ -40,6 +40,7 @@ biquad = { path = "crates/biquad" }
 fft = { path = "crates/fft" }
 pitch_detect = { path = "crates/pitch_detect" }
 onsets = { path = "crates/onsets" }
+stretch = { path = "crates/stretch" }
 resampling = { path = "crates/resampling" }
 # K-weighting for the meters; BS.1770 integrated loudness and true peak for Export.
 loudness = { path = "crates/loudness" }

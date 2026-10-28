@@ -71,6 +71,52 @@ impl Default for ClipFade {
     }
 }
 
+/// How a sample clip's playing length relates to its sample's: the ratio is always
+/// played length / original length (a 100 BPM loop at song 120 is 100/120).
+#[derive(Clone, Copy, Debug, PartialEq, Default)]
+pub(crate) enum ClipStretch {
+    #[default]
+    Off,
+    /// Follows the song tempo from the sample's own.
+    ToTempo,
+    /// A fixed ratio.
+    Ratio(f32),
+}
+
+/// The bounds of any stretch ratio.
+pub(crate) const STRETCH_RATIO_RANGE: std::ops::RangeInclusive<f64> = 0.25..=4.0;
+/// Cache keys quantise a ratio to this many steps per unit; 1024 is the original.
+pub(crate) const RATIO_Q_ONE: u32 = 1024;
+
+impl ClipStretch {
+    /// The ratio this stretch means at `song_bpm` for a sample of `sample_bpm`.
+    pub(crate) fn ratio(&self, sample_bpm: Option<f32>, song_bpm: f32) -> f64 {
+        let raw = match *self {
+            Self::Off => 1.0,
+            Self::ToTempo => match sample_bpm {
+                Some(s) if s > 0.0 && song_bpm > 0.0 => f64::from(s) / f64::from(song_bpm),
+                _ => 1.0,
+            },
+            Self::Ratio(r) => f64::from(r),
+        };
+        if raw.is_finite() {
+            raw.clamp(*STRETCH_RATIO_RANGE.start(), *STRETCH_RATIO_RANGE.end())
+        } else {
+            1.0
+        }
+    }
+}
+
+/// A ratio as the render cache keys it.
+pub(crate) fn ratio_q(ratio: f64) -> u32 {
+    (ratio * f64::from(RATIO_Q_ONE)).round().max(1.0) as u32
+}
+
+/// Seconds as beats at `tempo_bpm`, in `f32` like the library's lengths.
+pub(crate) fn beats_of_secs(secs: f64, tempo_bpm: f32) -> f32 {
+    secs as f32 * tempo_bpm / 60.0
+}
+
 /// Linear factor of a clip gain; the bottom of the range is exact silence.
 pub(crate) fn gain_linear(db: f32) -> f32 {
     if db <= MIN_GAIN_DB {
@@ -442,31 +488,36 @@ pub(crate) fn resolve_track(
     rate: u32,
     declick: bool,
 ) -> Vec<ResolvedClip> {
-    resolve_track_with(instances, library, tempo_bpm, rate, declick, |clip| {
-        Some(f64::from(clip.natural_length_secs))
-    })
+    resolve_track_with(
+        instances,
+        library,
+        tempo_bpm,
+        rate,
+        declick,
+        |clip, ratio| Some(f64::from(clip.natural_length_secs) * ratio),
+    )
 }
 
-/// `resolve_track` with the source lengths from `source_secs`: the decoded length once a
-/// clip's buffer has landed, the natural one before, `None` for a file that cannot be
-/// read, whose clips then play and cover nothing.
+/// `resolve_track` with the source lengths from `source_secs(sample, ratio)`: the length
+/// of the buffer that plays (stretched by `ratio`) once it has landed, the natural one
+/// times `ratio` before, `None` for a file that cannot be read, whose clips then play and
+/// cover nothing. Trim and placement stay in the stretched timeline.
 pub(crate) fn resolve_track_with(
     instances: &[crate::SampleClipInstance],
     library: &[crate::SampleLibraryClip],
     tempo_bpm: f32,
     rate: u32,
     declick: bool,
-    source_secs: impl Fn(&crate::SampleLibraryClip) -> Option<f64>,
+    source_secs: impl Fn(&crate::SampleLibraryClip, f64) -> Option<f64>,
 ) -> Vec<ResolvedClip> {
     let inputs: Vec<ClipInput> = instances
         .iter()
         .map(|inst| {
-            let secs = library
-                .iter()
-                .find(|c| c.id == inst.sample_id)
-                .and_then(&source_secs);
+            let lib = library.iter().find(|c| c.id == inst.sample_id);
+            let ratio = lib.map_or(1.0, |c| inst.stretch.ratio(c.tempo_bpm, tempo_bpm));
+            let secs = lib.and_then(|c| source_secs(c, ratio));
             // As `SampleLibraryClip::natural_length_beats` does, in `f32`.
-            let natural_beats = secs.map_or(0.0, |s| s as f32 * tempo_bpm / 60.0);
+            let natural_beats = secs.map_or(0.0, |s| beats_of_secs(s, tempo_bpm));
             ClipInput {
                 id: inst.id,
                 start_beat: f64::from(inst.placement.start_beat),
@@ -770,5 +821,114 @@ mod tests {
         let r = resolve_clips(&[loud], &mix(false));
         assert!(near(r[0].gain, gain_linear(6.0)));
         assert_eq!(weights_at(&r, frame(0.5))[0], 1.0);
+    }
+
+    fn lib(secs: f32, tempo: Option<f32>) -> crate::SampleLibraryClip {
+        crate::SampleLibraryClip {
+            id: 1,
+            name: "loop".to_string(),
+            path: std::path::PathBuf::new(),
+            natural_length_secs: secs,
+            tempo_bpm: tempo,
+            overview: None,
+            color_override: None,
+        }
+    }
+
+    fn placed(
+        id: u64,
+        start: f32,
+        stretch: ClipStretch,
+        length: crate::clip_placement::PlacementLength,
+    ) -> crate::SampleClipInstance {
+        crate::SampleClipInstance {
+            id,
+            sample_id: 1,
+            placement: crate::clip_placement::Placement {
+                start_beat: start,
+                trim_start: 0.0,
+                length,
+            },
+            fade_in: ClipFade::default(),
+            fade_out: ClipFade::default(),
+            gain_db: 0.0,
+            stretch,
+        }
+    }
+
+    fn follows() -> crate::clip_placement::PlacementLength {
+        crate::clip_placement::PlacementLength::FollowsClip
+    }
+
+    #[test]
+    fn a_stretched_clip_resolves_to_the_stretched_length() {
+        let library = [lib(2.0, Some(100.0))];
+        let clips = [placed(1, 0.0, ClipStretch::ToTempo, follows())];
+        let resolved = resolve_track(&clips, &library, 120.0, RATE, false);
+        assert_eq!(
+            resolved[0].len_frames,
+            (2.0 * 100.0 / 120.0 * 48_000.0) as i64
+        );
+        assert!((resolved[0].end_beat - 2.0 * 100.0 / 120.0 * 2.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn trim_is_in_the_stretched_timeline() {
+        let library = [lib(2.0, None)];
+        let mut clip = placed(1, 0.0, ClipStretch::Ratio(2.0), follows());
+        clip.placement.trim_start = 1.0;
+        // 60 bpm: a beat is a second; the stretched sample is 4 s, one second trimmed.
+        let resolved = resolve_track(&[clip], &library, 60.0, RATE, false);
+        assert_eq!(resolved[0].source_offset_frames, 48_000);
+        assert_eq!(resolved[0].len_frames, 3 * 48_000);
+    }
+
+    #[test]
+    fn to_tempo_keeps_its_length_in_beats_across_tempo_changes() {
+        let library = [lib(2.0, Some(100.0))];
+        let clip = placed(1, 0.0, ClipStretch::ToTempo, follows());
+        let at = |tempo: f32| {
+            let c = [clip.clone()];
+            let r = resolve_track(&c, &library, tempo, RATE, false);
+            (r[0].end_beat, c[0].length_beats(&library, tempo))
+        };
+        let (a, la) = at(120.0);
+        let (b, lb) = at(90.0);
+        assert!((a - b).abs() < 1e-3, "{a} vs {b}");
+        assert!((la - lb).abs() < 1e-3);
+        assert!(
+            (la - 100.0 * 2.0 / 60.0).abs() < 1e-3,
+            "the sample's own beats"
+        );
+    }
+
+    #[test]
+    fn a_clip_covered_by_a_stretched_clip_crossfades_as_before() {
+        let library = [lib(4.0, None)];
+        let under = placed(1, 0.0, ClipStretch::Off, follows());
+        // Half the length, so a punch-in one second from the start.
+        let over = placed(2, 1.0, ClipStretch::Ratio(0.5), follows());
+        let resolved = resolve_track(&[under, over], &library, 60.0, RATE, false);
+        assert_eq!(resolved.len(), 2);
+        assert_eq!(resolved[1].fade_in_law, Some(CrossfadeLaw::EqualGain));
+        assert!((resolved[1].fade_in_secs - PUNCH_CROSSFADE_SECS as f32).abs() < 1e-6);
+        assert_eq!(resolved[1].len_frames, 2 * 48_000);
+    }
+
+    #[test]
+    fn clip_stretch_ratio_rules() {
+        assert_eq!(ClipStretch::Off.ratio(Some(100.0), 120.0), 1.0);
+        assert!((ClipStretch::ToTempo.ratio(Some(100.0), 120.0) - 100.0 / 120.0).abs() < 1e-9);
+        assert_eq!(
+            ClipStretch::ToTempo.ratio(None, 120.0),
+            1.0,
+            "no tempo, no stretch"
+        );
+        assert_eq!(ClipStretch::Ratio(1.25).ratio(None, 120.0), 1.25);
+        assert_eq!(ClipStretch::Ratio(10.0).ratio(None, 120.0), 4.0);
+        assert_eq!(ClipStretch::Ratio(0.01).ratio(None, 120.0), 0.25);
+        assert_eq!(ClipStretch::Ratio(f32::NAN).ratio(None, 120.0), 1.0);
+        assert_eq!(ClipStretch::Ratio(f32::INFINITY).ratio(None, 120.0), 1.0);
+        assert_eq!(ClipStretch::ToTempo.ratio(Some(100.0), 0.0), 1.0);
     }
 }

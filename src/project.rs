@@ -462,6 +462,9 @@ pub struct SampleLibraryData {
     /// same convention as a Sampler instrument's own `sample_path`.
     pub path: String,
     pub natural_length_secs: f32,
+    /// The sample's own tempo; absent means unknown (validated 40..=300 on load).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tempo_bpm: Option<f32>,
 }
 
 /// Where a placed clip of any kind sits: mirrors
@@ -484,6 +487,26 @@ pub struct SampleInstanceData {
     pub fade_out: ClipFadeData,
     /// Clip gain in dB (validated on load, clamped to -96..=24).
     pub gain_db: f32,
+    /// Absent means an unstretched clip.
+    #[serde(default, skip_serializing_if = "StretchData::is_off")]
+    pub stretch: StretchData,
+}
+
+/// Mirrors `clip_mix::ClipStretch`: `"off"`, `"to_tempo"` or `{"ratio": 1.2}`
+/// (played length / original length).
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum StretchData {
+    #[default]
+    Off,
+    ToTempo,
+    Ratio(f32),
+}
+
+impl StretchData {
+    fn is_off(&self) -> bool {
+        *self == Self::Off
+    }
 }
 
 /// One fade of a sample clip: `manual_secs` is `null` while the fade is
@@ -1421,6 +1444,7 @@ mod tests {
                 color: Some("#12abef".to_string()),
                 path: "samples/kick.wav".to_string(),
                 natural_length_secs: 2.0,
+                tempo_bpm: Some(100.0),
             }],
             automation_library: vec![AutomationLibraryData {
                 id: 1,
@@ -1492,6 +1516,7 @@ mod tests {
                             tension: 0.0,
                         },
                         gain_db: -3.5,
+                        stretch: StretchData::Ratio(1.2),
                     }],
                     automation_targets: Vec::new(),
                     lost_targets: Vec::new(),
