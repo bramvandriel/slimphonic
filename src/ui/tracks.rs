@@ -1814,12 +1814,12 @@ pub(crate) fn draw_automation_instances(
                     continue;
                 }
                 let center = egui::pos2(beat_to_x(point.time_beats), value_to_y(point.value));
-                let radius = if hovered_point_id == Some(point.id) {
-                    3.0
-                } else {
-                    1.5
-                };
-                clipped.circle_filled(center, radius, preview_color);
+                crate::ui::widgets::paint_handle_dot(
+                    &clipped,
+                    center,
+                    hovered_point_id == Some(point.id),
+                    preview_color,
+                );
             }
         }
         if clip_rect.width() > 24.0 && clip_rect.height() > 9.0 {
@@ -2054,6 +2054,9 @@ fn draw_lane(
     // Placed sample clips: track-hued background, sample-name border,
     // and that color lightened as the overview waveform.
     let mut covered_strips: Vec<(f32, f32, egui::Color32)> = Vec::new();
+    // The clips drawn whole, whose fade curves are drawn after all of them: a clip drawn
+    // later would otherwise paint its fill over the curves of one below.
+    let mut curve_clips: Vec<(egui::Rect, &crate::clip_mix::ResolvedClip)> = Vec::new();
     for inst in sample_instances {
         let x0 = view.beat_to_x(rect, inst.start_beat);
         let x1 = view.beat_to_x(
@@ -2115,25 +2118,8 @@ fn draw_lane(
         }
 
         if let Some(resolved) = resolved {
-            draw_resolved_clip(
-                &painter,
-                view,
-                rect,
-                clip_rect,
-                resolved,
-                resolved_clips,
-                show_content,
-            );
-        }
-        // A covered clip's handles are painted after the loop, over its cover.
-        if !resolved.is_some_and(|r| r.fully_covered) {
-            if let Some(handles) = fade_handles.clips.iter().find(|h| h.id == inst.id) {
-                handles.paint(
-                    &painter,
-                    pointer_pos,
-                    fade_handles.gain_active == Some(inst.id),
-                );
-            }
+            draw_resolved_clip(&painter, view, rect, clip_rect, resolved);
+            curve_clips.push((clip_rect, resolved));
         }
 
         painter.rect_stroke(clip_rect, 2.0, egui::Stroke::new(1.5_f32, border));
@@ -2146,6 +2132,33 @@ fn draw_lane(
                 theme::palette().clip_text,
             );
         }
+    }
+
+    for (clip_rect, resolved) in curve_clips.iter().copied() {
+        draw_fade_curves(
+            &painter,
+            view,
+            rect,
+            clip_rect,
+            resolved,
+            resolved_clips,
+            show_content,
+        );
+    }
+    // The handles go over the curves, a covered clip's over its cover.
+    let hovered = pointer_pos.and_then(|p| fade_handles.hit(p));
+    for handles in &fade_handles.clips {
+        if resolved_clips
+            .iter()
+            .any(|r| r.id == handles.id && r.fully_covered)
+        {
+            continue;
+        }
+        handles.paint(
+            &painter,
+            hovered.as_ref(),
+            fade_handles.gain_active == Some(handles.id),
+        );
     }
 
     for (x0, x1, color) in covered_strips {
@@ -2162,7 +2175,7 @@ fn draw_lane(
         {
             handles.paint(
                 &painter,
-                pointer_pos,
+                hovered.as_ref(),
                 fade_handles.gain_active == Some(handles.id),
             );
         }
@@ -2276,17 +2289,14 @@ fn crossfade_complements(
     curves
 }
 
-/// What `clip_mix` resolved for a sample clip, read-only: the part a clip above covers
-/// dimmed, and (with room for content) the fade-in and fade-out curves as lines from
-/// the clip's bottom edge up to full level.
+/// What `clip_mix` resolved for a sample clip, read-only: the part a clip above covers,
+/// dimmed.
 fn draw_resolved_clip(
     painter: &egui::Painter,
     view: TimelineView,
     lane_rect: egui::Rect,
     clip_rect: egui::Rect,
     resolved: &crate::clip_mix::ResolvedClip,
-    all: &[crate::clip_mix::ResolvedClip],
-    show_content: bool,
 ) {
     for &(from, to) in &resolved.covered_beats {
         let covered = egui::Rect::from_x_y_ranges(
@@ -2298,10 +2308,30 @@ fn draw_resolved_clip(
             painter.rect_filled(covered, 0.0, egui::Color32::from_black_alpha(120));
         }
     }
+}
+
+/// The stroke of every fade curve on a sample lane, a clip's own and the complement of the
+/// clip below alike: the automation curve's, thin and the same strength.
+pub(crate) fn fade_curve_stroke() -> egui::Stroke {
+    egui::Stroke::new(1.0_f32, clip_content_color())
+}
+
+/// A sample clip's fade-in and fade-out curves as lines from the clip's bottom edge up to
+/// full level, and, where a clip above fades over it, the complement curves of those
+/// fades in the crossfade's law, all in one stroke.
+fn draw_fade_curves(
+    painter: &egui::Painter,
+    view: TimelineView,
+    lane_rect: egui::Rect,
+    clip_rect: egui::Rect,
+    resolved: &crate::clip_mix::ResolvedClip,
+    all: &[crate::clip_mix::ResolvedClip],
+    show_content: bool,
+) {
     if !show_content {
         return;
     }
-    let stroke = egui::Stroke::new(1.0_f32, egui::Color32::WHITE.gamma_multiply(0.75));
+    let stroke = fade_curve_stroke();
     let line = |from_beat: f64, beats: f64, shape, tension: f32, rising: bool| {
         if beats <= 0.0 {
             return;
@@ -2316,9 +2346,6 @@ fn draw_resolved_clip(
         });
         painter.add(egui::Shape::line(points, stroke));
     };
-    // Where a clip above fades in or out over this one, the lower clip gives way by the
-    // complement of that fade, in the crossfade's law.
-    let complement_stroke = egui::Stroke::new(1.0_f32, egui::Color32::WHITE.gamma_multiply(0.45));
     for points in crossfade_complements(resolved, all) {
         let points: Vec<egui::Pos2> = points
             .into_iter()
@@ -2329,7 +2356,7 @@ fn draw_resolved_clip(
                 )
             })
             .collect();
-        painter.add(egui::Shape::line(points, complement_stroke));
+        painter.add(egui::Shape::line(points, stroke));
     }
     line(
         resolved.start_beat,

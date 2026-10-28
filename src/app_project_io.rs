@@ -78,9 +78,16 @@ fn sample_clip_fields_from_data(
 ) {
     let fade_in = clip_fade_from_data(sd.fade_in);
     let fade_out = clip_fade_from_data(sd.fade_out);
+    // An S-curve with a negative tension (a double S) loads clamped, and counts as invalid.
+    let clamped = |f: Option<crate::clip_mix::ClipFade>| f.map(|f| f.with_valid_tension());
+    let (fade_in_valid, fade_out_valid) =
+        (clamped(fade_in) == fade_in, clamped(fade_out) == fade_out);
+    let (fade_in, fade_out) = (clamped(fade_in), clamped(fade_out));
     let gain = clip_gain_from_data(sd.gain_db);
     let all_valid = fade_in.is_some()
         && fade_out.is_some()
+        && fade_in_valid
+        && fade_out_valid
         && gain.is_some()
         && (crate::clip_mix::MIN_GAIN_DB..=crate::clip_mix::MAX_GAIN_DB).contains(&sd.gain_db);
     (
@@ -3784,6 +3791,49 @@ mod sample_clip_fields_tests {
             assert_eq!(inst.fade_in, ClipFade::default());
             assert_eq!(inst.fade_out, ClipFade::default());
             assert_eq!(inst.gain_db, crate::clip_mix::MAX_GAIN_DB, "clamped");
+            let msg = reopened.status_message.clone().unwrap_or_default();
+            assert_eq!(
+                msg.matches("invalid fade or gain").count(),
+                1,
+                "got: {msg:?}"
+            );
+            std::fs::remove_dir_all(&dir).ok();
+            let _ = std::fs::remove_file(wav);
+        });
+    }
+
+    #[test]
+    fn an_s_curve_fade_with_a_negative_tension_loads_clamped_with_one_warning() {
+        crate::settings::with_temp_config_home(|| {
+            let (dir, wav) = saved_project("negative_s");
+            let path = dir.join("project.json");
+            let mut json: serde_json::Value =
+                serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+            let sample_track = json["tracks"]
+                .as_array_mut()
+                .unwrap()
+                .iter_mut()
+                .find(|t| !t["sample_instances"].as_array().unwrap().is_empty())
+                .unwrap();
+            let inst = &mut sample_track["sample_instances"][0];
+            inst["fade_out"]["shape"] = serde_json::json!("s_curve");
+            inst["fade_out"]["tension"] = serde_json::json!(-0.6);
+            std::fs::write(&path, serde_json::to_string(&json).unwrap()).unwrap();
+
+            let mut reopened = SlimphonicApp::new(egui::Context::default(), None, None);
+            reopened.open_project(dir.clone()).expect("open");
+            let inst = &reopened
+                .tracks
+                .iter()
+                .find(|t| !t.sample_instances.is_empty())
+                .unwrap()
+                .sample_instances[0];
+            assert_eq!(inst.fade_out.shape, curve::FadeShape::SCurve);
+            assert_eq!(inst.fade_out.tension, 0.0);
+            assert_eq!(
+                inst.fade_in.tension, -0.5,
+                "a Single fade keeps its negative tension"
+            );
             let msg = reopened.status_message.clone().unwrap_or_default();
             assert_eq!(
                 msg.matches("invalid fade or gain").count(),

@@ -74,16 +74,18 @@ pub enum FadeShape {
 /// A fade's gain `t` (0 = start, 1 = end of the ramp) of the way through, 0 to 1.
 ///
 /// `Single` is `eased(t, -tension)`: a positive tension arrives early, a negative one
-/// holds back. `SCurve` is two mirrored halves of that curve, so it passes through
-/// (0.5, 0.5) and is point-symmetric there:
-/// `t < 0.5: s(2t) / 2`, otherwise `1 - s(2(1 - t)) / 2`, with `s(x) = eased(x, -tension)`.
+/// holds back. `SCurve` is two mirrored halves of `s(x) = eased(x, tension)` with
+/// `tension` in `0..=1`, so it passes through (0.5, 0.5) and is point-symmetric there:
+/// `t < 0.5: s(2t) / 2`, otherwise `1 - s(2(1 - t)) / 2`. 0 is the straight line and 1 the
+/// strongest S; the opposite sign would bow each half outwards into a double S with a
+/// plateau, so a negative tension is taken as 0.
 pub fn fade_gain(t: f32, shape: FadeShape, tension: f32) -> f32 {
     let t = t.clamp(0.0, 1.0);
-    let single = |x: f32| eased(x, -tension);
+    let half = |x: f32| eased(x, tension.clamp(0.0, 1.0));
     match shape {
-        FadeShape::Single => single(t),
-        FadeShape::SCurve if t < 0.5 => single(2.0 * t) * 0.5,
-        FadeShape::SCurve => 1.0 - single(2.0 * (1.0 - t)) * 0.5,
+        FadeShape::Single => eased(t, -tension),
+        FadeShape::SCurve if t < 0.5 => half(2.0 * t) * 0.5,
+        FadeShape::SCurve => 1.0 - half(2.0 * (1.0 - t)) * 0.5,
     }
 }
 
@@ -180,13 +182,35 @@ mod tests {
 
     #[test]
     fn s_curve_fade_is_symmetric_about_its_middle() {
-        for tension in [-1.0, -0.3, 0.0, 0.6] {
+        for tension in [0.0, 0.3, 0.6, 1.0] {
             assert!((fade_gain(0.5, FadeShape::SCurve, tension) - 0.5).abs() < 1e-6);
             for t in [0.05, 0.2, 0.4] {
                 let sum = fade_gain(t, FadeShape::SCurve, tension)
                     + fade_gain(1.0 - t, FadeShape::SCurve, tension);
                 assert!((sum - 1.0).abs() < 1e-5);
             }
+        }
+    }
+
+    #[test]
+    fn s_curve_fade_takes_a_negative_tension_as_the_straight_line() {
+        for t in [0.0, 0.1, 0.5, 0.9, 1.0] {
+            let straight = fade_gain(t, FadeShape::SCurve, 0.0);
+            assert_eq!(fade_gain(t, FadeShape::SCurve, -0.7), straight);
+            assert_eq!(
+                fade_gain(t, FadeShape::SCurve, 3.0),
+                fade_gain(t, FadeShape::SCurve, 1.0)
+            );
+        }
+        // The strongest S is slow at both ends: below the line early, above it late.
+        assert!(fade_gain(0.25, FadeShape::SCurve, 1.0) < 0.25);
+        assert!(fade_gain(0.75, FadeShape::SCurve, 1.0) > 0.75);
+        for t in [0.0, 0.1, 0.5, 0.9, 1.0] {
+            let straight = fade_gain(t, FadeShape::SCurve, 0.0);
+            assert!(
+                (straight - t).abs() < 1e-5,
+                "tension 0 is the straight line"
+            );
         }
     }
 

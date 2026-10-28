@@ -40,8 +40,25 @@ const EDGE_EPS_SECS: f64 = 1e-9;
 pub(crate) struct ClipFade {
     pub manual_secs: Option<f32>,
     pub shape: FadeShape,
-    /// `-1.0..=1.0`, `curve::fade_gain`'s law.
+    /// `-1.0..=1.0` for a `Single` fade, `0.0..=1.0` for an `SCurve` (`curve::fade_gain`'s law).
     pub tension: f32,
+}
+
+impl ClipFade {
+    /// The tension range this fade's shape allows.
+    pub(crate) fn tension_range(shape: FadeShape) -> std::ops::RangeInclusive<f32> {
+        match shape {
+            FadeShape::SCurve => 0.0..=1.0,
+            FadeShape::Single => -1.0..=1.0,
+        }
+    }
+
+    /// The fade with its tension inside its shape's range.
+    pub(crate) fn with_valid_tension(mut self) -> Self {
+        let range = Self::tension_range(self.shape);
+        self.tension = self.tension.clamp(*range.start(), *range.end());
+        self
+    }
 }
 
 impl Default for ClipFade {

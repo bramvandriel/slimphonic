@@ -1395,25 +1395,19 @@ fn lane_hover_cursor(
                 )
             })
             .unwrap_or(false));
-    if near_edge {
-        ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
-    }
-    if is_sample_track {
-        if let Some(pos) = lane_response.hover_pos() {
-            let (handles, _) = track_fade_handles(track, lane_rect, row, Some(pos));
-            match handles.hit(pos).as_ref().and_then(hit_fade) {
-                Some((_, _, FadeGrab::Length)) => {
-                    ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal)
-                }
-                Some((_, _, FadeGrab::Tension)) => {
-                    ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeVertical)
-                }
-                None if handles.hit(pos).as_ref().and_then(hit_gain).is_some() => {
-                    ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeVertical)
-                }
-                None => {}
-            }
-        }
+    // On a sample lane the handles decide: a fade-length handle keeps the normal pointer
+    // even on the clip's edge, so the resize cursor means trim and nothing else.
+    let handle_hit = if is_sample_track {
+        lane_response.hover_pos().and_then(|pos| {
+            track_fade_handles(track, lane_rect, row, Some(pos))
+                .0
+                .hit(pos)
+        })
+    } else {
+        None
+    };
+    if let Some(icon) = super::fade_handles::lane_cursor(near_edge, handle_hit.as_ref()) {
+        ui.ctx().set_cursor_icon(icon);
     }
 
     // Automation-only hover cursor, same priority as the

@@ -11,6 +11,51 @@ pub(crate) const ENVELOPE_GRAB: f32 = 7.0;
 /// Tension per point of vertical drag: a hundred points sweep the whole range.
 pub(crate) const TENSION_PER_POINT: f32 = 0.01;
 
+/// The drawn radius of a handle dot at rest and with the pointer near it: the automation
+/// lane's points and the sample clips' fade and gain handles all use these.
+pub(crate) const HANDLE_RADIUS: f32 = 1.5;
+pub(crate) const HANDLE_RADIUS_NEAR: f32 = 3.0;
+
+pub(crate) fn handle_dot_radius(near: bool) -> f32 {
+    if near {
+        HANDLE_RADIUS_NEAR
+    } else {
+        HANDLE_RADIUS
+    }
+}
+
+/// A small filled handle dot that grows while the pointer is `near` it.
+pub(crate) fn paint_handle_dot(
+    painter: &egui::Painter,
+    center: egui::Pos2,
+    near: bool,
+    color: egui::Color32,
+) {
+    painter.circle_filled(center, handle_dot_radius(near), color);
+}
+
+/// The half-disc form of the handle dot, flat side down on `base`, for a handle that sits
+/// on an edge.
+pub(crate) fn paint_handle_half_dot(
+    painter: &egui::Painter,
+    base: egui::Pos2,
+    near: bool,
+    color: egui::Color32,
+) {
+    let radius = handle_dot_radius(near);
+    let outline = (0..=8)
+        .map(|k| {
+            let a = std::f32::consts::PI * k as f32 / 8.0;
+            base + egui::vec2(-a.cos(), -a.sin()) * radius
+        })
+        .collect();
+    painter.add(egui::Shape::convex_polygon(
+        outline,
+        color,
+        egui::Stroke::NONE,
+    ));
+}
+
 /// A screen polyline of `steps + 1` points; `point_at` maps 0..=1 along the envelope to
 /// its screen position.
 pub(crate) fn envelope_polyline(
@@ -77,5 +122,16 @@ pub(crate) fn track_gesture(
         (false, _) => GestureEdge::Instant,
         (true, false) => GestureEdge::Begin,
         (true, true) => GestureEdge::Continue,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_handle_dot_grows_when_the_pointer_is_near() {
+        assert_eq!(handle_dot_radius(false), HANDLE_RADIUS);
+        assert_eq!(handle_dot_radius(true), HANDLE_RADIUS_NEAR);
     }
 }

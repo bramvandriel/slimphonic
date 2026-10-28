@@ -1,5 +1,5 @@
-//! The fade handles of a sample clip in the Tracks lane: a triangle in each top corner
-//! (the fade's length), the fade curve and a circle at its middle (the tension). Pure
+//! The fade handles of a sample clip in the Tracks lane: a dot where each fade meets the
+//! clip's top edge (its length), the fade curve and a dot at its middle (the tension). Pure
 //! geometry, hit-testing and gesture-to-data functions; `row.rs` wires them to the
 //! pointer and `draw_lane` paints them.
 
@@ -7,26 +7,31 @@ use eframe::egui;
 
 use super::InstanceHit;
 use crate::clip_mix::{ClipFade, ResolvedClip};
-use crate::ui::widgets::{envelope_polyline, nearest_envelope, tension_after_drag, ENVELOPE_GRAB};
+use crate::ui::widgets::{
+    envelope_polyline, nearest_envelope, paint_handle_dot, paint_handle_half_dot,
+    tension_after_drag, ENVELOPE_GRAB, HANDLE_RADIUS_NEAR,
+};
 use crate::ui::TimelineView;
 use crate::SampleClipInstance;
 use curve::FadeShape;
 
-/// The triangle's legs, in points.
-const TRIANGLE: f32 = 9.0;
+/// A lane shorter than this has no handles (they would sit on each other).
+const MIN_HANDLE_CLIP_HEIGHT: f32 = 18.0;
+/// How near the pointer must be to a fade-length dot to grab it. The dots are drawn small
+/// (`HANDLE_RADIUS`), the grab stays generous.
+const LENGTH_GRAB: f32 = 7.0;
 /// How near the pointer must be to the curve to grab it, a little tighter than the LFO
 /// editor's: the curve runs over the clip's body, which a press elsewhere must still move.
 const CURVE_GRAB: f32 = ENVELOPE_GRAB - 3.0;
-const CIRCLE_RADIUS: f32 = 4.0;
-const CIRCLE_GRAB: f32 = 6.5;
-/// A fade narrower than this on screen has no circle (it would sit on the triangle).
-const MIN_CIRCLE_FADE_PX: f32 = 16.0;
+const CIRCLE_GRAB: f32 = 7.0;
+/// A fade narrower than this on screen has no tension dot: two grab diameters, so it can be
+/// grabbed apart from its length dot.
+const MIN_CIRCLE_FADE_PX: f32 = 2.0 * CIRCLE_GRAB;
 const CURVE_STEPS: usize = 24;
-/// The gain semicircle on a clip's lower edge.
-const GAIN_RADIUS: f32 = 7.0;
-const GAIN_GRAB: f32 = 9.0;
-/// A clip narrower than this on screen has no semicircle (it would sit on the fades).
-const MIN_GAIN_CLIP_PX: f32 = 48.0;
+/// The gain half-dot on a clip's lower edge.
+const GAIN_GRAB: f32 = 8.0;
+/// A clip narrower than this on screen has no gain dot: two grab diameters.
+const MIN_GAIN_CLIP_PX: f32 = 2.0 * GAIN_GRAB;
 /// Gain per point of vertical drag, and with the control scheme's fine modifier held.
 const GAIN_DB_PER_PX: f32 = 0.25;
 const GAIN_DB_PER_PX_FINE: f32 = 0.02;
@@ -110,7 +115,8 @@ fn apply_edit(fade: &mut ClipFade, kind: FadeEditKind) {
             fade.shape = match fade.shape {
                 FadeShape::SCurve => FadeShape::Single,
                 FadeShape::Single => FadeShape::SCurve,
-            }
+            };
+            *fade = fade.with_valid_tension();
         }
         FadeEditKind::ResetCurve => {
             fade.shape = FadeShape::SCurve;
@@ -155,9 +161,11 @@ pub(crate) fn set_manual_secs(fade: &mut ClipFade, secs: f32) {
     fade.manual_secs = Some(secs.max(0.0));
 }
 
-/// The fade's tension after a vertical drag, through the LFO editor's drag law.
+/// The fade's tension after a vertical drag, through the LFO editor's drag law, kept in
+/// the shape's range (an S-curve never goes negative).
 pub(crate) fn bend_tension(fade: &mut ClipFade, drag_dy: f32) {
     fade.tension = tension_after_drag(fade.tension, drag_dy);
+    *fade = fade.with_valid_tension();
 }
 
 /// A gain gesture, applied to the data after the pass (the app knows the clip selection).
@@ -265,7 +273,7 @@ pub(crate) fn handles_visible(
     pointer: Option<egui::Pos2>,
 ) -> bool {
     show_content
-        && clip_rect.height() >= 2.0 * TRIANGLE
+        && clip_rect.height() >= MIN_HANDLE_CLIP_HEIGHT
         && (selected || pointer.is_some_and(|p| clip_rect.contains(p)))
 }
 
@@ -280,6 +288,8 @@ pub(crate) struct SideGeometry {
     bottom: f32,
     shape: FadeShape,
     tension: f32,
+    /// False when this dot's grab area would overlap another handle's (`resolve_overlaps`).
+    tension_dot: bool,
 }
 
 impl SideGeometry {
@@ -295,7 +305,7 @@ impl SideGeometry {
         )
     }
 
-    /// The curve from the clip's edge to the triangle's foot (inward for the fade-out).
+    /// The curve from the clip's edge to the fade's foot (inward for the fade-out).
     fn point_at(&self, u: f32) -> egui::Pos2 {
         let (from, to) = if self.rising() {
             (self.edge_x, self.foot_x)
@@ -316,30 +326,21 @@ impl SideGeometry {
     }
 
     fn circle(&self) -> Option<egui::Pos2> {
-        ((self.foot_x - self.edge_x).abs() >= MIN_CIRCLE_FADE_PX).then(|| self.point_at(0.5))
+        (self.tension_dot && (self.foot_x - self.edge_x).abs() >= MIN_CIRCLE_FADE_PX)
+            .then(|| self.point_at(0.5))
     }
 
-    fn triangle(&self) -> [egui::Pos2; 3] {
-        let inward = if self.rising() { TRIANGLE } else { -TRIANGLE };
-        [
-            egui::pos2(self.foot_x, self.top),
-            egui::pos2(self.foot_x + inward, self.top),
-            egui::pos2(self.foot_x, self.top + TRIANGLE),
-        ]
+    /// The fade-length dot, where the fade meets the clip's top edge.
+    fn length_dot(&self) -> egui::Pos2 {
+        egui::pos2(self.foot_x, self.top)
     }
 
-    fn in_triangle(&self, pos: egui::Pos2) -> bool {
-        let dx = if self.rising() {
-            pos.x - self.foot_x
-        } else {
-            self.foot_x - pos.x
-        };
-        let dy = pos.y - self.top;
-        dx >= -1.0 && dy >= -1.0 && dx + dy <= TRIANGLE + 1.0
+    fn near_length_dot(&self, pos: egui::Pos2) -> bool {
+        pos.y >= self.top - 1.0 && (self.length_dot() - pos).length() <= LENGTH_GRAB
     }
 }
 
-/// The gain semicircle: flat side on the clip's lower edge, bulging up.
+/// The gain half-dot: flat side on the clip's lower edge, bulging up.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct GainGeometry {
     center: egui::Pos2,
@@ -349,15 +350,6 @@ pub(crate) struct GainGeometry {
 impl GainGeometry {
     fn contains(&self, pos: egui::Pos2) -> bool {
         pos.y <= self.center.y + 1.0 && (pos - self.center).length() <= GAIN_GRAB
-    }
-
-    fn outline(&self) -> Vec<egui::Pos2> {
-        (0..=12)
-            .map(|k| {
-                let a = std::f32::consts::PI * k as f32 / 12.0;
-                self.center + egui::vec2(-a.cos(), -a.sin()) * GAIN_RADIUS
-            })
-            .collect()
     }
 }
 
@@ -402,6 +394,7 @@ impl FadeHandles {
                         bottom: clip_rect.bottom(),
                         shape,
                         tension,
+                        tension_dot: true,
                     };
                     let visible_left = clip_rect.left().max(lane_rect.left());
                     let visible_right = clip_rect.right().min(lane_rect.right());
@@ -414,7 +407,7 @@ impl FadeHandles {
                             ),
                             db: linear_to_db(r.gain),
                         });
-                    ClipHandles {
+                    let mut handles = ClipHandles {
                         id: r.id,
                         gain,
                         sides: [
@@ -433,7 +426,9 @@ impl FadeHandles {
                                 r.fade_out_tension,
                             ),
                         ],
-                    }
+                    };
+                    handles.resolve_overlaps();
+                    handles
                 })
             })
             .collect();
@@ -460,7 +455,7 @@ impl FadeHandles {
             FadeSide::In => InstanceHit::FadeInTension(id),
             FadeSide::Out => InstanceHit::FadeOutTension(id),
         };
-        if let Some((id, s)) = sides().find(|(_, s)| s.in_triangle(pos)) {
+        if let Some((id, s)) = sides().find(|(_, s)| s.near_length_dot(pos)) {
             return Some(length(id, s));
         }
         if let Some((id, s)) = sides().find(|(_, s)| {
@@ -501,41 +496,59 @@ impl FadeHandles {
 }
 
 impl ClipHandles {
+    /// On a narrow clip the grab areas of the dots would overlap: the tension dots give
+    /// way first (to a length dot, the gain dot or each other), then the gain dot (to a
+    /// length dot). The length dots always stay.
+    fn resolve_overlaps(&mut self) {
+        let clash = |a: egui::Pos2, ga: f32, b: egui::Pos2, gb: f32| (a - b).length() < ga + gb;
+        let lengths = [self.sides[0].length_dot(), self.sides[1].length_dot()];
+        let gain = self.gain.map(|g| g.center);
+        let tensions = [self.sides[0].circle(), self.sides[1].circle()];
+        for k in 0..2 {
+            let Some(t) = tensions[k] else { continue };
+            let clashes = lengths
+                .iter()
+                .any(|&l| clash(t, CIRCLE_GRAB, l, LENGTH_GRAB))
+                || gain.is_some_and(|g| clash(t, CIRCLE_GRAB, g, GAIN_GRAB))
+                || tensions[1 - k].is_some_and(|o| clash(t, CIRCLE_GRAB, o, CIRCLE_GRAB));
+            if clashes {
+                self.sides[k].tension_dot = false;
+            }
+        }
+        if gain.is_some_and(|g| lengths.iter().any(|&l| clash(g, GAIN_GRAB, l, LENGTH_GRAB))) {
+            self.gain = None;
+        }
+    }
+
+    /// Paints the handles; a dot grows when `hovered` (what `FadeHandles::hit` finds under
+    /// the pointer) is its own handle.
     pub(crate) fn paint(
         &self,
         painter: &egui::Painter,
-        pointer: Option<egui::Pos2>,
+        hovered: Option<&InstanceHit>,
         gain_active: bool,
     ) {
-        let fill = egui::Color32::WHITE.gamma_multiply(0.8);
+        let color = super::clip_content_color();
+        let hovered_fade = hovered
+            .and_then(hit_fade)
+            .filter(|(id, _, _)| *id == self.id);
         for s in &self.sides {
-            painter.add(egui::Shape::convex_polygon(
-                s.triangle().to_vec(),
-                fill,
-                egui::Stroke::NONE,
-            ));
+            let near = |grab| hovered_fade.is_some_and(|(_, side, g)| side == s.side && g == grab);
+            paint_handle_dot(painter, s.length_dot(), near(FadeGrab::Length), color);
             if let Some(c) = s.circle() {
-                painter.circle(
-                    c,
-                    CIRCLE_RADIUS,
-                    egui::Color32::from_black_alpha(160),
-                    egui::Stroke::new(1.5_f32, fill),
-                );
+                paint_handle_dot(painter, c, near(FadeGrab::Tension), color);
             }
         }
         if let Some(g) = self.gain {
-            painter.add(egui::Shape::convex_polygon(
-                g.outline(),
-                fill,
-                egui::Stroke::NONE,
-            ));
-            if gain_active || pointer.is_some_and(|p| g.contains(p)) {
+            let near = hovered.and_then(hit_gain) == Some(self.id);
+            paint_handle_half_dot(painter, g.center, near, color);
+            if gain_active || near {
                 let galley = painter.layout_no_wrap(
                     gain_text(g.db),
                     egui::FontId::proportional(10.0),
                     egui::Color32::WHITE,
                 );
-                let at = g.center + egui::vec2(GAIN_RADIUS + 4.0, -galley.size().y - 2.0);
+                let at = g.center + egui::vec2(HANDLE_RADIUS_NEAR + 4.0, -galley.size().y - 2.0);
                 painter.rect_filled(
                     egui::Rect::from_min_size(at, galley.size()).expand(2.0),
                     2.0,
@@ -545,6 +558,24 @@ impl ClipHandles {
             }
         }
     }
+}
+
+/// The cursor over a sample lane: a fade-length handle keeps the normal pointer, even on
+/// the clip's edge; the other handles drag vertically; the resize cursor is the edge's
+/// (trim) alone. `None` leaves the pointer as it is.
+pub(crate) fn lane_cursor(
+    near_edge: bool,
+    handle: Option<&InstanceHit>,
+) -> Option<egui::CursorIcon> {
+    match handle.and_then(hit_fade) {
+        Some((_, _, FadeGrab::Length)) => return None,
+        Some((_, _, FadeGrab::Tension)) => return Some(egui::CursorIcon::ResizeVertical),
+        None => {}
+    }
+    if handle.and_then(hit_gain).is_some() {
+        return Some(egui::CursorIcon::ResizeVertical);
+    }
+    near_edge.then_some(egui::CursorIcon::ResizeHorizontal)
 }
 
 /// The fade a handle hit belongs to.
@@ -695,7 +726,13 @@ mod tests {
         );
         assert!(fade.tension > 0.0, "up raises the curve");
         bend_tension(&mut fade, 500.0);
-        assert_eq!(fade.tension, -1.0, "clamped");
+        assert_eq!(fade.tension, 0.0, "an S-curve stops at the straight line");
+        let mut single = ClipFade {
+            shape: FadeShape::Single,
+            ..ClipFade::default()
+        };
+        bend_tension(&mut single, 500.0);
+        assert_eq!(single.tension, -1.0, "a single bow goes both ways");
     }
 
     #[test]
@@ -755,7 +792,7 @@ mod tests {
     fn a_narrow_clip_has_no_semicircle() {
         let (view, lane) = view_and_lane();
         let mut resolved = resolved_with_fade_in(0.0);
-        resolved[0].end_beat = 3.0;
+        resolved[0].end_beat = 1.0;
         let handles = FadeHandles::build(
             view,
             lane,
@@ -855,5 +892,197 @@ mod tests {
             true,
         );
         assert_eq!(hovered.clips.len(), 1);
+    }
+
+    #[test]
+    fn s_curve_tension_never_goes_negative() {
+        // Drag.
+        let mut fade = ClipFade::default();
+        bend_tension(&mut fade, 300.0);
+        assert_eq!(fade.tension, 0.0);
+        bend_tension(&mut fade, -300.0);
+        assert_eq!(fade.tension, 1.0);
+        // Toggle: a single bow's negative tension becomes 0 on the way to an S-curve.
+        let mut fade = ClipFade {
+            manual_secs: None,
+            shape: FadeShape::Single,
+            tension: -0.6,
+        };
+        apply_edit(&mut fade, FadeEditKind::ToggleShape);
+        assert_eq!(fade.shape, FadeShape::SCurve);
+        assert_eq!(fade.tension, 0.0);
+        apply_edit(&mut fade, FadeEditKind::ToggleShape);
+        assert_eq!(fade.shape, FadeShape::Single);
+        // The law itself, for safety.
+        for t in [0.2, 0.5, 0.8] {
+            assert_eq!(
+                curve::fade_gain(t, FadeShape::SCurve, -0.8),
+                curve::fade_gain(t, FadeShape::SCurve, 0.0)
+            );
+        }
+        // (Project load is covered by `app_project_io`'s sample_clip_fields_tests.)
+    }
+
+    #[test]
+    fn the_lfo_output_is_unchanged() {
+        // The LFO-macher only fades with `Single`, whose law the S-curve rule leaves alone.
+        for tension in [-1.0f32, -0.4, 0.0, 0.5, 1.0] {
+            for t in [0.0f32, 0.1, 0.5, 0.9, 1.0] {
+                assert_eq!(
+                    curve::fade_gain(t, FadeShape::Single, tension),
+                    curve::eased(t, -tension)
+                );
+            }
+        }
+        assert!(!include_str!("../../automation/lfo.rs").contains("SCurve"));
+    }
+
+    #[test]
+    fn the_automation_points_and_the_clip_handles_use_one_painter() {
+        let tracks = include_str!("../tracks.rs");
+        let handles = include_str!("fade_handles.rs");
+        assert!(tracks.contains("paint_handle_dot("), "automation points");
+        assert!(handles.contains("paint_handle_dot("), "fade handles");
+        assert!(handles.contains("paint_handle_half_dot("), "gain handle");
+        assert!(
+            !tracks.contains("circle_filled(center, radius"),
+            "no private dot in the lane"
+        );
+        assert!(
+            !handles.contains(&["painter", ".circle"].concat()),
+            "no private dot in the handles"
+        );
+    }
+
+    #[test]
+    fn the_length_handle_keeps_the_normal_cursor_and_the_edge_keeps_resize() {
+        let resolved = resolved_with_fade_in(0.0);
+        let handles = handles(&resolved, true, true);
+        let on_length = handles.hit(egui::pos2(1.0, 5.0));
+        assert!(matches!(on_length, Some(InstanceHit::FadeIn(7))));
+        // On the edge and the length handle at once: the normal pointer.
+        assert_eq!(lane_cursor(true, on_length.as_ref()), None);
+        // On the edge alone: trim.
+        assert_eq!(
+            lane_cursor(true, None),
+            Some(egui::CursorIcon::ResizeHorizontal)
+        );
+        assert_eq!(lane_cursor(false, None), None);
+        // The other handles drag vertically.
+        assert_eq!(
+            lane_cursor(false, Some(&InstanceHit::FadeInTension(7))),
+            Some(egui::CursorIcon::ResizeVertical)
+        );
+        assert_eq!(
+            lane_cursor(false, Some(&InstanceHit::Gain(7))),
+            Some(egui::CursorIcon::ResizeVertical)
+        );
+    }
+
+    #[test]
+    fn an_overlap_draws_both_curves_at_full_strength() {
+        // Clip 1 under clip 2, which fades in 4 beats over it.
+        let mk = |id, start_beat, length_beats, fade_in: ClipFade| ClipInput {
+            id,
+            start_beat,
+            length_beats,
+            trim_beats: 0.0,
+            source_secs: 100.0,
+            fade_in,
+            fade_out: ClipFade::default(),
+            gain_db: 0.0,
+        };
+        let resolved = resolve_clips(
+            &[
+                mk(1, 0.0, 16.0, ClipFade::default()),
+                mk(
+                    2,
+                    4.0,
+                    16.0,
+                    ClipFade {
+                        manual_secs: Some(2.0),
+                        ..ClipFade::default()
+                    },
+                ),
+            ],
+            &MixSettings {
+                tempo_bpm: 120.0,
+                rate: 44_100,
+                declick: true,
+            },
+        );
+        // The lower clip's complement spans the whole crossfade, 4 to 8 beats.
+        let complements = super::super::crossfade_complements(&resolved[0], &resolved);
+        assert_eq!(complements.len(), 1);
+        let curve = &complements[0];
+        assert!((curve.first().unwrap().0 - 4.0).abs() < 1e-6);
+        assert!((curve.last().unwrap().0 - 8.0).abs() < 1e-6);
+        assert!(curve.first().unwrap().1 > 0.99 && curve.last().unwrap().1 < 0.01);
+        // One stroke draws every fade curve, the complement and the clip's own alike,
+        // thin like the automation curve.
+        let tracks = include_str!("../tracks.rs");
+        assert!(tracks.matches("fade_curve_stroke()").count() >= 2);
+        assert!(!tracks.contains("complement_stroke"));
+        assert_eq!(super::super::fade_curve_stroke().width, 1.0);
+        assert_eq!(
+            super::super::fade_curve_stroke().color,
+            super::super::clip_content_color()
+        );
+    }
+
+    #[test]
+    fn handles_stay_available_on_narrow_clips() {
+        let (view, lane) = view_and_lane();
+        let pointer = Some(egui::pos2(5.0, 30.0));
+        let built = |end_beat: f64, fade_beats: f64| {
+            let mut resolved = resolved_with_fade_in(0.0);
+            resolved[0].end_beat = end_beat;
+            resolved[0].fade_in_beats = fade_beats;
+            resolved[0].fade_out_beats = fade_beats;
+            FadeHandles::build(view, lane, &resolved, &[], pointer, true)
+        };
+        // The thresholds come from the grab radii: two grab diameters.
+        assert_eq!(MIN_GAIN_CLIP_PX, 2.0 * GAIN_GRAB);
+        assert_eq!(MIN_CIRCLE_FADE_PX, 2.0 * CIRCLE_GRAB);
+        // The gain dot shows from 16 points of clip (10 points per beat), not 48.
+        assert!(built(1.6, 0.0).clips[0].gain.is_some());
+        assert!(built(1.5, 0.0).clips[0].gain.is_none());
+        // A tension dot shows once its fade is two grab diameters wide, on a clip wide
+        // enough for it to clear the gain dot (a 60-point clip, 20-point fades).
+        let wide = built(6.0, 2.0);
+        assert!(wide.clips[0].sides[0].circle().is_some());
+        assert!(wide.clips[0].gain.is_some());
+        assert!(
+            built(6.0, 1.3).clips[0].sides[0].circle().is_none(),
+            "13 points of fade"
+        );
+        // Squeezed together, the tension dots go first; the length dots stay always.
+        // On a short lane the dots sit close, so a clip 30 points wide has its tension dots
+        // dropped and keeps the gain dot.
+        let short = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(400.0, 24.0));
+        let mut resolved = resolved_with_fade_in(0.0);
+        resolved[0].end_beat = 3.0;
+        resolved[0].fade_in_beats = 1.5;
+        resolved[0].fade_out_beats = 1.5;
+        let tall = FadeHandles::build(view, lane, &resolved, &[], pointer, true);
+        assert!(tall.clips[0].sides.iter().all(|s| s.circle().is_some()));
+        let tight = FadeHandles::build(
+            view,
+            short,
+            &resolved,
+            &[],
+            Some(egui::pos2(5.0, 12.0)),
+            true,
+        );
+        let c = &tight.clips[0];
+        assert!(c.sides.iter().all(|s| s.circle().is_none()));
+        assert!(c.gain.is_some(), "the gain dot outlasts the tension dots");
+        for width in [1.6, 1.0, 0.5] {
+            let narrow = built(width, 0.0);
+            assert_eq!(narrow.clips.len(), 1);
+            let hit = narrow.hit(egui::pos2(0.5, 3.0));
+            assert!(matches!(hit, Some(InstanceHit::FadeIn(7))), "{hit:?}");
+        }
+        assert!(built(1.0, 0.0).clips[0].gain.is_none());
     }
 }
