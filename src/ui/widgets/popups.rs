@@ -51,6 +51,30 @@ pub(crate) fn dropdown(id_salt: impl std::hash::Hash) -> egui::ComboBox {
     egui::ComboBox::from_id_salt(id_salt).icon(paint_down_triangle)
 }
 
+/// A dropdown with the flat look of an input field (the Top menu's tempo box): no sheen,
+/// and its arrow in the darkest grey, so the chosen value stands out and the hint is quiet.
+pub(crate) fn flat_dropdown(id_salt: impl std::hash::Hash) -> egui::ComboBox {
+    egui::ComboBox::from_id_salt(id_salt).icon(paint_flat_down_triangle)
+}
+
+fn paint_flat_down_triangle(
+    ui: &egui::Ui,
+    rect: egui::Rect,
+    _visuals: &egui::style::WidgetVisuals,
+    _is_open: bool,
+    _above_or_below: egui::AboveOrBelow,
+) {
+    let rect = egui::Rect::from_center_size(
+        rect.center(),
+        egui::vec2(rect.width() * 0.7, rect.height() * 0.45),
+    );
+    ui.painter().add(egui::Shape::convex_polygon(
+        vec![rect.left_top(), rect.right_top(), rect.center_bottom()],
+        crate::theme::palette().daw_window_fill,
+        egui::Stroke::NONE,
+    ));
+}
+
 /// egui's default combo icon in its "below" shape, whichever way the list opens.
 fn paint_down_triangle(
     ui: &egui::Ui,

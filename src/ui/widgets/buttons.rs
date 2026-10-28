@@ -72,24 +72,48 @@ pub(crate) fn undo_redo_request(
     can_redo: bool,
     keys: bool,
 ) -> Option<crate::edit_history::UndoStep> {
+    undo_redo_buttons(ui, can_undo, can_redo, keys, false)
+}
+
+/// [`undo_redo_request`] with the Top menu's DAW button face ([`daw_faced`]).
+pub(crate) fn undo_redo_request_daw(
+    ui: &mut egui::Ui,
+    can_undo: bool,
+    can_redo: bool,
+) -> Option<crate::edit_history::UndoStep> {
+    undo_redo_buttons(ui, can_undo, can_redo, false, true)
+}
+
+fn undo_redo_buttons(
+    ui: &mut egui::Ui,
+    can_undo: bool,
+    can_redo: bool,
+    keys: bool,
+    faced: bool,
+) -> Option<crate::edit_history::UndoStep> {
     use crate::edit_history::UndoStep;
     let (undo_key, redo_key) = undo_redo_keys(ui, keys);
+    let add = |ui: &mut egui::Ui, enabled: bool, glyph: &str| {
+        let button = |ui: &mut egui::Ui| {
+            ui.add_enabled(
+                enabled,
+                egui::Button::new(glyph).min_size(UNDO_REDO_MIN_SIZE),
+            )
+        };
+        if faced {
+            daw_faced(ui, button)
+        } else {
+            button(ui)
+        }
+    };
     let (undo_clicked, redo_clicked) = ui
         .scope(|ui| {
             ui.spacing_mut().button_padding = UNDO_REDO_PADDING;
             ui.spacing_mut().item_spacing.x = UNDO_REDO_GAP;
-            let undo = ui
-                .add_enabled(
-                    can_undo,
-                    egui::Button::new(icons::UNDO).min_size(UNDO_REDO_MIN_SIZE),
-                )
+            let undo = add(ui, can_undo, icons::UNDO)
                 .on_hover_text("Undo (Ctrl+Z)")
                 .clicked();
-            let redo = ui
-                .add_enabled(
-                    can_redo,
-                    egui::Button::new(icons::REDO).min_size(UNDO_REDO_MIN_SIZE),
-                )
+            let redo = add(ui, can_redo, icons::REDO)
                 .on_hover_text("Redo (Ctrl+Y)")
                 .clicked();
             (undo, redo)
@@ -163,6 +187,56 @@ pub(crate) fn daw_toggle_button(
         let at = egui::Align2::CENTER_CENTER.anchor_size(rect.center(), galley.size());
         painter.galley(at.min, galley, color);
     })
+}
+
+/// An ordinary egui button (a text button, a menu button, a sized button) in the DAW face
+/// of [`daw_toggle_button`]: `add` draws it with no outline of its own (so hovering draws
+/// no bright line), then the subtle gradient goes over its flat fill and the hovered
+/// outline is drawn clipped to the button, which leaves only its corners showing.
+pub(crate) fn daw_faced(
+    ui: &mut egui::Ui,
+    add: impl FnOnce(&mut egui::Ui) -> egui::Response,
+) -> egui::Response {
+    let response = ui
+        .scope(|ui| {
+            let widgets = &mut ui.visuals_mut().widgets;
+            for v in [
+                &mut widgets.inactive,
+                &mut widgets.hovered,
+                &mut widgets.active,
+                &mut widgets.open,
+            ] {
+                v.bg_stroke = egui::Stroke::NONE;
+                v.expansion = 0.0;
+            }
+            add(ui)
+        })
+        .inner;
+    if ui.is_rect_visible(response.rect) {
+        let visuals = ui.style().interact(&response);
+        let painter = ui.painter().with_clip_rect(response.rect);
+        super::look::sheen(&painter, response.rect, visuals.rounding.nw);
+        painter.rect_stroke(response.rect, visuals.rounding, visuals.bg_stroke);
+    }
+    response
+}
+
+/// A text toggle in the DAW face (Snap): lit with `on_fill` while on, sized to its label.
+pub(crate) fn daw_text_toggle(
+    ui: &mut egui::Ui,
+    text: &str,
+    on: bool,
+    on_fill: egui::Color32,
+) -> egui::Response {
+    let font = egui::FontId::proportional(crate::UI_FONT_SIZE);
+    let width = ui
+        .painter()
+        .layout_no_wrap(text.to_owned(), font, egui::Color32::WHITE)
+        .size()
+        .x
+        + 2.0 * ui.spacing().button_padding.x;
+    let size = egui::vec2(width, ui.spacing().interact_size.y);
+    daw_toggle_button(ui, size, on, text, None, on_fill)
 }
 
 /// `daw_toggle_button` with a caller-painted glyph (`paint(painter, button rect, glyph

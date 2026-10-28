@@ -12,7 +12,7 @@ use eframe::egui;
 use super::file_browser::{draw_folder_browser, FolderPick};
 use super::widgets::{
     daw_toggle_button, daw_toggle_button_painted, dialog_popup_with, scale_keyboard_picker_button,
-    undo_redo_request, vu_light_ui, widget_state_scope, KnobSize, WidgetState,
+    vu_light_ui, widget_state_scope, KnobSize, WidgetState,
 };
 use crate::midi_sync::{self, SyncChoice, SyncMode};
 use crate::{
@@ -219,11 +219,10 @@ impl SlimphonicApp {
 
                     // App-level undo/redo; each piano roll has its own history. Ctrl+Z/Y
                     // are handled in `main.rs`.
-                    match undo_redo_request(
+                    match crate::ui::widgets::undo_redo_request_daw(
                         ui,
                         !self.app_undo_stack.is_empty(),
                         !self.app_redo_stack.is_empty(),
-                        false,
                     ) {
                         Some(crate::edit_history::UndoStep::Undo) => self.undo(),
                         Some(crate::edit_history::UndoStep::Redo) => self.redo(),
@@ -333,7 +332,7 @@ impl SlimphonicApp {
 
                     let time_sig_label = format!("{}/{}", self.time_sig_num, self.time_sig_den);
                     let meter_before = self.time_sig();
-                    crate::ui::widgets::dropdown("time_sig_combo")
+                    crate::ui::widgets::flat_dropdown("time_sig_combo")
                         .width(42.0)
                         .selected_text(time_sig_label)
                         .show_ui(ui, |ui| {
@@ -361,13 +360,22 @@ impl SlimphonicApp {
                         ui,
                         "grid_division_combo",
                         Some(42.0),
+                        true,
                         &mut self.grid_division,
                     );
-                    ui.toggle_value(&mut self.snap_enabled, "Snap")
-                        .on_hover_text(format!(
-                            "Snap new clips to the grid ({})",
-                            super::timeline::SNAP_SHORTCUT_LABEL
-                        ));
+                    let snap = crate::ui::widgets::daw_text_toggle(
+                        ui,
+                        "Snap",
+                        self.snap_enabled,
+                        theme::palette().daw_accent,
+                    );
+                    if snap.clicked() {
+                        self.snap_enabled = !self.snap_enabled;
+                    }
+                    snap.on_hover_text(format!(
+                        "Snap new clips to the grid ({})",
+                        super::timeline::SNAP_SHORTCUT_LABEL
+                    ));
 
                     ui.separator();
 
@@ -543,26 +551,28 @@ impl SlimphonicApp {
     /// The "File" dropdown: New/Open/Save/Export (a placeholder), then
     /// the "Recent" list. Open and Save As use `FolderPicker`.
     fn draw_file_menu(&mut self, ui: &mut egui::Ui) {
-        ui.menu_button("File", |ui| {
+        let file_button = |ui: &mut egui::Ui| -> egui::Response {
+            egui::menu::menu_custom_button(ui, egui::Button::new("File"), |ui| {
+                self.file_menu_entries(ui)
+            })
+            .response
+        };
+        crate::ui::widgets::daw_faced(ui, file_button);
+    }
+
+    /// The File menu's entries.
+    fn file_menu_entries(&mut self, ui: &mut egui::Ui) {
+        {
             let shortcut = |text: &str| egui::Button::new(text);
-            if ui
-                .add(shortcut("New").shortcut_text("Ctrl+N"))
-                .clicked()
-            {
+            if ui.add(shortcut("New").shortcut_text("Ctrl+N")).clicked() {
                 self.file_new();
                 ui.close_menu();
             }
-            if ui
-                .add(shortcut("Open…").shortcut_text("Ctrl+O"))
-                .clicked()
-            {
+            if ui.add(shortcut("Open…").shortcut_text("Ctrl+O")).clicked() {
                 self.file_open();
                 ui.close_menu();
             }
-            if ui
-                .add(shortcut("Save").shortcut_text("Ctrl+S"))
-                .clicked()
-            {
+            if ui.add(shortcut("Save").shortcut_text("Ctrl+S")).clicked() {
                 self.file_save();
                 ui.close_menu();
             }
@@ -593,7 +603,11 @@ impl SlimphonicApp {
                 ui.weak("No recent projects");
             } else {
                 for entry in recent {
-                    if ui.button(&entry.name).on_hover_text(entry.path.display().to_string()).clicked() {
+                    if ui
+                        .button(&entry.name)
+                        .on_hover_text(entry.path.display().to_string())
+                        .clicked()
+                    {
                         ui.close_menu();
                         // Stat fresh: the file could have been renamed or
                         // deleted since the menu opened.
@@ -614,7 +628,7 @@ impl SlimphonicApp {
                     }
                 }
             }
-        });
+        }
     }
 
     /// The "Audio" button and its Sample Rate / Buffer popup. Not
@@ -763,13 +777,14 @@ impl SlimphonicApp {
         action: &mut Option<super::links_ui::LinkAction>,
     ) {
         let full = view.pending.is_some();
-        let button = ui.button("Links").on_hover_text(if full {
-            "Link the last tweaked parameter to the hardware knob (Ctrl+L), \
+        let button =
+            crate::ui::widgets::daw_faced(ui, |ui| ui.button("Links")).on_hover_text(if full {
+                "Link the last tweaked parameter to the hardware knob (Ctrl+L), \
              and manage every link"
-        } else {
-            "Manage controller links; move a parameter and a hardware knob \
+            } else {
+                "Manage controller links; move a parameter and a hardware knob \
              to link them (Ctrl+L)"
-        });
+            });
         if button.clicked() {
             self.links_popup_open = !self.links_popup_open;
         }
@@ -785,16 +800,17 @@ impl SlimphonicApp {
             Some((_, device, note)) => format!("{device} {note}"),
             None => "MIDI".to_string(),
         };
-        let button = ui
-            .add_sized(
+        let button = crate::ui::widgets::daw_faced(ui, |ui| {
+            ui.add_sized(
                 [MIDI_BUTTON_WIDTH, ui.spacing().interact_size.y],
                 egui::Button::new(text).truncate(),
             )
-            .on_hover_text(if any_present {
-                "MIDI input devices"
-            } else {
-                "MIDI: no devices"
-            });
+        })
+        .on_hover_text(if any_present {
+            "MIDI input devices"
+        } else {
+            "MIDI: no devices"
+        });
         if button.clicked() {
             self.midi_devices_popup_open = !self.midi_devices_popup_open;
         }
@@ -898,8 +914,7 @@ impl SlimphonicApp {
     }
 
     fn draw_audio_settings_button(&mut self, ui: &mut egui::Ui) {
-        let button = ui
-            .button("Audio")
+        let button = crate::ui::widgets::daw_faced(ui, |ui| ui.button("Audio"))
             .on_hover_text("Sample rate and buffer size");
         if button.clicked() {
             self.audio_settings_popup_open = !self.audio_settings_popup_open;
@@ -1184,8 +1199,7 @@ impl SlimphonicApp {
 
         // The dropout counters live in the popup only: they are debug
         // detail, not something the button itself should alarm users with.
-        let button = ui
-            .button("CPU")
+        let button = crate::ui::widgets::daw_faced(ui, |ui| ui.button("CPU"))
             .on_hover_text("Click to break this down by plugin and see audio dropouts");
         if button.clicked() {
             let was_open = ui.memory(|m| m.is_popup_open(popup_id));

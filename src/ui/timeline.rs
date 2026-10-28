@@ -651,7 +651,7 @@ pub(crate) fn grid_snap_controls(
     snap_enabled: &mut bool,
 ) {
     ui.label("Grid");
-    grid_division_combo(ui, id_salt, None, grid_division);
+    grid_division_combo(ui, id_salt, None, false, grid_division);
     // This editor's own window: its keyboard shortcut lands here, not in
     // the main window, while it has focus.
     apply_snap_shortcut(ui.ctx(), snap_enabled);
@@ -744,10 +744,15 @@ pub(crate) fn grid_division_combo(
     ui: &mut egui::Ui,
     id_salt: &str,
     width: Option<f32>,
+    flat: bool,
     division: &mut u32,
 ) {
-    let mut combo =
-        crate::ui::widgets::dropdown(id_salt).selected_text(crate::grid_option_label(*division));
+    let combo = if flat {
+        crate::ui::widgets::flat_dropdown(id_salt)
+    } else {
+        crate::ui::widgets::dropdown(id_salt)
+    };
+    let mut combo = combo.selected_text(crate::grid_option_label(*division));
     if let Some(width) = width {
         combo = combo.width(width);
     }
