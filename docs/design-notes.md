@@ -1899,5 +1899,52 @@ Added the same evening: a `manual-link` entry
     envelope code shared with the LFO editor), CP4 `268bb090` (gain semicircle,
     crossfade complements, covered strip, the declick switch, right-press resets
     and the eraser skipping handles).
-  - **Not built:** Part B (missing plugins: a placeholder that keeps the slot and
-    its state, Retry, Locate, Install, Replace, Remove) is planned, not built.
+  - **Part B shipped separately** as MP2: a missing plugin keeps its slot and state
+    as a placeholder (`missing_plugin.rs`, `app_missing.rs`).
+- **20261028. Sampler: simpler, then stretch** (`plans/20261028.Sampler.md`, reviewed
+  twice; Part A the simpler panel, Part B stretch, G1 stretch for a clip on a Samples
+  track). Bram's calls: the Output Gain knob stays an L knob at the pane's top right;
+  Sinc is the goal interpolation and leaves the panel (Generic tab); root detection
+  runs only on Detect plus the file's own `smpl` root on load, never on every load;
+  right-click on a piano-strip key sets the root, left-click plays it, a drag glides;
+  stretch follows the song tempo from the transport only (no Speed knob); Keep onsets
+  is on by default; the play markers snap to grid, zero crossings and onsets, and the
+  precision modifier frees a drag. No crop rendering for clips (the edge stays a
+  non-destructive trim). Every render reads the decoded original with one ratio, so
+  repeated stretches never stack interpolation error; a cache entry is keyed by
+  (sample, rate, ratio).
+  - **Built, Part A:** A0 `05938b17` (`SincTable`/`SincBank` in `crates/resampling`, one
+    bank per Sampler instance). **The default stays Cubic:** the gate (balanced
+    profile, 256-frame blocks, 64 voices) wanted Sinc's worst block within 2x of
+    Cubic's, and it measured 2050 us against 595 us (median 415 us against 124 us).
+    A1 `91e2a630` (panes; `titled_pane_with_switch` puts the power switch in the heading),
+    A2a `060b7343` (Play Start/End replace Start Offset; `MarkerSet::clamped`, state v2),
+    A2b `05cded51` (markers, the dimmed outside, loop body drag, `marker_snap`),
+    A3 `2d01d186` (the piano strip, `widgets::piano_keys` shared with the piano roll),
+    A4 `f840f6f9` (`crates/pitch_detect`, YIN, the Detect pill on the decode worker),
+    A5 `a11264b8` (`crates/wav_meta`: one RIFF walker, `smpl` and ACID chunks;
+    `tempo_estimate` for the bars and tempo readout).
+  - **Built, Part B:** B1 `56285080` (`crates/onsets`, spectral flux; it replaced the
+    Recorder's RMS detector, whose Sens slider is now 0..1). B2 `ffd5acf8` and
+    `2593ed7d` (`crates/stretch`, a port of the design of Signalsmith Stretch (MIT);
+    `stretch_offline` keeps each onset's attack unstretched, guarded 10 ms before to
+    50 ms after, and returns a `TimeMap` from input to output frames; only the attack
+    is ducked, the rest stretches). B3 `a9e4d1de` (Stretch, Sample Tempo and Keep
+    Onsets params, state v3; the derive worker bakes the edit-applied sample, stretches
+    it from the raw asset and aborts when a newer request waits; loop and markers follow
+    the `TimeMap`; `VoicePool::retime` moves sounding voices with a 5 ms fade-in;
+    `clap_plugin_support::transport_tempo` is shared with the Delay and Wummsgeber).
+    B4 `e407bea1` and `7de53561` (the STRETCH pane, the grid and info strip following the
+    sample's own tempo, the RMS core in waveform traces, the `onset_tick` colour).
+  - **Built, G1:** G1a `6577d848` (`ClipStretch` Off/ToTempo/ratio on a sample clip,
+    the library entry's tempo from ACID or the estimate, "Stretch to song tempo" in the
+    clip menu, each (sample, ratio) rendered on the clip decode worker, the nearest
+    earlier render playing until the new one lands). G1b `1522c52d` (stretch grips in the
+    lower corners: the clip redraws at its new length while dragging, the end snaps to
+    the grid, the readout names ratio, tempo and bars, the drop is one undo step; the
+    edge still crops). Keep onsets is always on for clips; the clip carries no label,
+    its length is the feedback.
+  - **Not built:** A0b (a contiguous-slice read fast path for `LoopedSampleSource`,
+    then the Sinc gate again; Sinc becomes the default only when it passes), G2 (keys
+    keep tempo: a per-voice real-time `Stretcher`, pitch shift only), slicing, and
+    crop rendering (dropped by Bram).

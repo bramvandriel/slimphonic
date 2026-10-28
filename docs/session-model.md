@@ -173,7 +173,10 @@ S.MainRsRefactor.md`, a pure file move with no behavior change):
   ratio, always played length / original length) from the library entry's own
   `tempo_bpm`; `resolve_track_with` takes the stretched length as the source, and
   `app_clip_audio.rs` renders each (sample, ratio) on the decode worker, always from
-  the file, playing the nearest earlier render until the new one lands.
+  the file, playing the nearest earlier render until the new one lands. The clip menu
+  has "Stretch to song tempo", tempo halve/double and "Tempo from song"; a grip in the
+  clip's lower corner stretches by drag (`ui/tracks/stretch_grips.rs`, one undo step).
+  Keep onsets is always on for clips.
 - **Freeze and Bake** (`app_freeze.rs`, `app_bake.rs`). Freeze renders a
   track's dry or wet signal (`audio::track_render`) to
   `<project>/frozen/<track id>-<render>.wav` and the track plays that file
@@ -968,8 +971,9 @@ zoom, Ctrl+0 reset view, Ctrl+1/2/3 grid, Alt+S snap (Ctrl+Shift+S is Save
 As), Ctrl+T new track, Ctrl+G, Ctrl+L, F11, F1 the shortcuts window shared
 with the piano roll, `widgets::shortcuts_window`, whose brace rows read the
 scheme through `controls::shortcut_keys`), middle-drag pan, Ctrl+wheel zoom,
-a right-click on the loop range (removes it), the eraser's exemptions
-(tracks, library clips, the loop range, knobs, connectors), the Sampler's
+a right-click on the loop range (removes it), a drag on a sample clip's lower-corner
+stretch grip (the edge crops), the eraser's exemptions
+(tracks, library clips, the loop range, knobs, connectors, the clip handles), the Sampler's
 piano strip (click plays, right-click sets the root; the editor is its own
 OS window, so its right-press never reaches the main window's eraser).
 

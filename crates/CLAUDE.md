@@ -35,7 +35,7 @@ look, not one large file.
 | `crates/onsets/` | Onset detection of a mono buffer (`detect`: spectral flux, adaptive threshold, attack search; `mono_of`); the Recorder's Slice pane and the Sampler's marker snap. |
 | `crates/pitch_detect/` | Offline YIN pitch estimate of a mono buffer (`detect_root` gives a note, cents and confidence); the Sampler's Detect pill. |
 | `crates/loudness/` | BS.1770-4 loudness: `KWeighting`, and `LoudnessMeter` (gated integrated LUFS, true peak, sample peak). |
-| `crates/resampling/` | Sample-playback resampling and pitch shifting: playback ratio, cubic and sinc interpolation, voices over `PlaybackSource`; `batch` is the offline sample-rate converter (about -120 dB stopband) on the `SincKernel` the take drift correction shares. |
+| `crates/resampling/` | Sample-playback resampling and pitch shifting: playback ratio, cubic and sinc interpolation (`SincBank`, one table per Sampler instance), voices over `PlaybackSource` (`retime` moves sounding voices when a stretch lands); `batch` is the offline sample-rate converter (about -120 dB stopband) on the `SincKernel` the take drift correction shares. |
 | `crates/rt_handoff/` | Wait-free GUI-to-audio-thread handoff: `Mailbox`, `SpscRing`, `BoundedMpsc`; no audio-side allocation. |
 | `crates/sample_asset/` | `SampleAsset`, its non-destructive edit stack, loop points and crossfade looping. |
 | `crates/sfz/` | A minimal SFZ parser (`SfzRegion`, `parse`, `parse_file`) for the drum-kit importer. |
@@ -168,6 +168,12 @@ plumbing on top of it), no `egui`, each independently `cargo test`-able:
   gains (both neutral, so bit for bit as before, until set): `VoicePool::tune_newest`
   and `pan_newest` set them on the newest voice of a note, which is how the Drum Kit
   applies a note expression to the hit its note-on just started.
+- `onsets` — `detect(mono, rate, &Config)` returns onset frames: spectral flux,
+  an adaptive threshold, then a search back to the attack's start. The Recorder's
+  Slice pane and the Sampler's marker snap and onset guard share it.
+- `pitch_detect` — `detect_root` runs YIN on a mono buffer and returns the note,
+  cents and a confidence, or `None`; offline only (the Sampler's Detect pill, on
+  the decode worker).
 - `rt_handoff` — wait-free handoff to the audio thread with no
   allocation or deallocation there: `Mailbox<T>` (owned values in, the
   replaced ones handed back to be freed elsewhere), `SpscRing` (the
@@ -177,6 +183,12 @@ plumbing on top of it), no `egui`, each independently `cargo test`-able:
 - `sample_asset` — `SampleAsset` plus its non-destructive edit list
   (trim/gain/fade/loop-points) — what the Sampler/Recorder/wave editor
   UI all actually edit.
+- `stretch` — a phase-vocoder time stretcher after the design of Signalsmith
+  Stretch (MIT, `LICENSE-SIGNALSMITH`): `Stretcher` streams, `stretch_buffer` does
+  a buffer, `stretch_offline` a whole sample with each onset's attack kept
+  unstretched and a `TimeMap` (input to output frames, both ways) for the markers
+  and loop; it polls an abort hook per STFT interval. Time only: no pitch shift
+  (the keys-keep-tempo G2 would add it). Allocates, so never on the audio thread.
 - `transient_core` — the Transient Shaper's DSP (`TransientShaper`,
   `ShaperParams`, the pieces in `blocks`). The input is split by
   `crossover`; each band's mono level is a one-pole RMS read every `HOP`

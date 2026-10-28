@@ -44,7 +44,7 @@ Paths are relative to `src/`.
 | `ui/preset_ui.rs` | The preset bar (Init/Load/Save) and its dialogs, shared by every instrument panel with presets; its buttons stand on the Drum Kit's pad grid (`BAR_CELL` wide, `BAR_GAP` apart, the arrow pair one cell). |
 | `ui/recorder_ui.rs` | The Recorder's editor panel: state controls and a waveform view of the take. |
 | `ui/reverb_ui.rs` | The Reverb's editor panel: Space, Character and Output panes. |
-| `ui/sampler_ui.rs` | The Sampler's editor panel: Browse for Sample, panes Envelope, Pitch, Output over the waveform view (loop markers, envelope overlay), Sample, Loop, Stretch under it; measured size. |
+| `ui/sampler_ui.rs` | The Sampler's editor panel: Browse for Sample, panes Envelope (switch in the heading), Pitch (one row, Root readout, Detect), Output (Gain) over the waveform view (play and loop markers with `marker_snap`, the dimmed outside, onset ticks, envelope overlay, RMS core), the piano strip, then Sample, Loop and Stretch (switch, Sample Tempo with halve/double, bars, Keep onsets) with the info strip; measured size. |
 | `ui/saturation_ui.rs` | The Saturation's panel: Character pills, curve view, custom curve. |
 | `ui/schrittmacher_ui.rs` | The Schrittmacher editor panel: preset bar, global controls, eight step rows. Also in `src/midi_generator/CLAUDE.md`. |
 | `ui/timeline.rs` | The timeline cluster shared by lanes and piano roll: `TimelineView`, zoom, pan, ruler, playhead. |
@@ -76,9 +76,10 @@ Paths are relative to `src/`.
 | `ui/widgets/mini_curve.rs` | A plugin's mini curve display as a strip across an effect slot. |
 | `ui/widgets/mod.rs` | The widgets module root: re-exports the cross-panel widgets. |
 | `ui/widgets/note_selector.rs` | A MIDI note picker of two boxes, pitch class and octave. Also in `src/midi_generator/CLAUDE.md`. |
-| `ui/widgets/panes.rs` | Panes, pane headings, the plugin-panel pills (`button_pill`, `pill_button_look(_font)`, `pill_button_lit(_font)`, on `PillStyle::PANEL`), label-knob rows, the neutral checkbox. |
+| `ui/widgets/panes.rs` | Panes (`titled_pane_with_switch`: a power switch in the heading), pane headings, the plugin-panel pills (`button_pill`, `pill_button_look(_font)`, `pill_button_lit(_font)`, on `PillStyle::PANEL`), label-knob rows, the neutral checkbox. |
 | `ui/widgets/rate_control.rs` | The synced-or-free rate knob (a division from a table, or a free value) as a value-in, value-out widget: the Delay's Time knob and the LFO-macher's Rate. |
 | `ui/widgets/param_curve.rs` | A free-drawn curve stored as plugin params (point count plus time/value/tension per slot). |
+| `ui/widgets/piano_keys.rs` | Piano key helpers shared by the piano roll's key column and the Sampler's piano strip: black keys, key colours, the strip (primary press plays and a drag glides, right-click sets the root). |
 | `ui/widgets/pill_scrollbar.rs` | A scrollbar bound to one plugin param: a pill in a dark gutter, stepped or continuous. |
 | `ui/widgets/popups.rs` | Picker and dialog popups, the computer-keyboard root/scale picker, and `dropdown`, the one flat `egui::ComboBox` (a test keeps `ComboBox::` out of every other file); owns `every_dropdown_is_flat` and `every_text_field_goes_through_flat_field`. |
 | `ui/widgets/select_box.rs` | `SelectBox`: the rubber-band selection box (press, drag past 8 px, release as a click or a rect, paint), shared by the Tracks pane and the piano roll. |
@@ -105,6 +106,7 @@ Paths are relative to `src/`.
 | `ui/lfo_macher_ui/tests.rs` | Test-only: the LFO panel through real pointer input, the history and the window size. |
 | `ui/schrittmacher_ui/tests.rs` | Test-only: the Schrittmacher panel through real pointer input and undo. Also in `src/midi_generator/CLAUDE.md`. |
 | `ui/tracks/actions.rs` | The Tracks pane's deferred actions (`TracksPaneActions`) applied after the row loop. |
+| `ui/tracks/stretch_grips.rs` | A sample clip's stretch grips in the lower corners: geometry and the drag-to-ratio function (`ClipStretch`), the readout text; hit-tested by `fade_handles.rs`, wired by `row.rs`. |
 | `ui/tracks/fade_handles.rs` | A sample clip's fade triangles, tension circles and gain semicircle in the lane: geometry, hit-testing and gesture-to-data functions, wired by `row.rs`, painted by `draw_lane`. |
 | `ui/tracks/indent.rs` | The track hierarchy's indentation bars: one per level in the header gutter. |
 | `ui/tracks/reorder.rs` | The track reorder drag's target: slot under the pointer, insertion line or drop-into mark. |
@@ -246,7 +248,10 @@ conversation, not ad hoc descriptions like "the left panel":
   lower edge drags the clip's gain in dB (every selected clip moves together;
   a clip under 48 px has none). Where a clip crosses one below, the lane also
   draws the **crossfade complement** line, and a clip another covers completely
-  is a thin **covered strip**. The Play menu's "Declick clip edges" switch is the
+  is a thin **covered strip**. A grip in each lower corner (`ui/tracks/stretch_grips.rs`)
+  stretches the clip to a new length: the clip redraws at once, the end snaps to the grid
+  while Snap is on, a readout names ratio, tempo and bars, and the drop is one
+  undo step; the clip's edge still crops. The Play menu's "Declick clip edges" switch is the
   project option for the 3 ms edge ramp.
   Above the rows, the ruler (`ui/timeline.rs`'s `draw_ruler`, returning a
   `RulerOutput` the pane applies after its row loop): a click sets the
@@ -1216,7 +1221,8 @@ extract, don't reimplement":
    `else` chain.
 7. Lay it out to Bram's taste from the first draft (section 23): rows edge to
    edge with the main display, panes in a row one height and none resizing
-   with a mode, matching knobs in matching columns, pills that hug their
+   with a mode (a pane with its own on/off puts the switch in the heading:
+   `titled_pane_with_switch`), matching knobs in matching columns, pills that hug their
    labels, no control he would rarely touch.
 8. Before calling it done: `cargo build --quiet`, `cargo test --quiet`,
    `cargo clippy --quiet --all-targets`, and a redirected `SLIMPHONIC_SMOKE=1 timeout 30

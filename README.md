@@ -25,6 +25,9 @@ works). The real-time audio engine and the UI are strictly separated.
   its licence and source and points at the project's own download. The
   list is maintained in
   [slimphonic-catalog](https://github.com/bramvandriel/slimphonic-catalog).
+- The Sampler follows the song tempo when Stretch is on (onset attacks kept, pitch
+  unchanged), and a sample clip on a Samples track stretches to the song tempo from
+  its menu or by dragging a grip in its lower corner.
 - MIDI generators: the Schrittmacher, an 8-row step sequencer, is a
   clip you drag onto an instrument lane like any MIDI clip.
 - Track-bound and clip-bound automation, sample-accurate note delivery,

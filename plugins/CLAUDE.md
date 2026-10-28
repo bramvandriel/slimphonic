@@ -34,7 +34,7 @@ table and whatever extensions are its own.
 | `plugins/slimphonic_portable_gain/` | Experimental: a minimal CLAP gain effect carrying its own native GUI, usable in any CLAP host. |
 | `plugins/slimphonic_recorder/` | The bundled Recorder, a CLAP effect passing audio through while capturing it to a WAV when armed and playing. |
 | `plugins/slimphonic_reverb/` | The bundled algorithmic Reverb, a CLAP effect built on an 8-channel feedback delay network. |
-| `plugins/slimphonic_sampler/` | The bundled Sampler, a CLAP instrument on `resampling` and `sample_asset`; sample loaded through `clap.state`. |
+| `plugins/slimphonic_sampler/` | The bundled Sampler, a CLAP instrument on `resampling` and `sample_asset`; sample loaded through `clap.state` (version 3). Params include Play Start/End (markers, `MarkerSet`), Stretch, Sample Tempo and Keep Onsets; Stretch renders on the derive worker with `stretch`, never in `process`, and follows the transport tempo. |
 | `plugins/slimphonic_saturation/` | The bundled Saturation, a CLAP effect: seven character models with ADAA, fixed oversampling (2x, 4x for Export), a free-drawn Custom curve. |
 | `plugins/slimphonic_test_probe/` | Test fixture: a CLAP plugin for the host tests, declaring the awkward parts of the spec and recording what the host does. |
 | `plugins/slimphonic_transient_shaper/` | The bundled Transient Shaper, a CLAP effect wrapping `transient_core`; reports latency and a gain meter. |
