@@ -1,0 +1,113 @@
+//! A source-grep test that keeps the DAW chrome on the one pill primitive
+//! (`widgets::pill_button` / `pill` / `pill_toggle`): a stock egui button is only
+//! allowed as a menu entry or in a plugin panel, never as a standalone button.
+
+use std::path::{Path, PathBuf};
+
+/// Marks an egui button that is deliberately not a pill (a menu entry, the hit area under
+/// a painted widget). It sits on the button's line or on one of the three lines above it
+/// (a call split over several lines starts above the `.button(`), and names the reason.
+const MARKER: &str = "// not a pill:";
+
+/// Plugin-panel files: their buttons are plugin pills, moved onto the pill core by a later
+/// unit, so the audit leaves them out for now.
+const PLUGIN_PANEL_FILES: &[&str] = &[
+    "src/ui/schrittmacher_ui.rs",
+    "src/ui/groovebox_ui.rs",
+    "src/ui/triadic_synth_ui.rs",
+    "src/ui/luthier_ui/top_view.rs",
+    // The step row's cells are the Schrittmacher's and Groovebox's own pills.
+    "src/ui/widgets/step_row.rs",
+    // The preset bar is a plugin-panel element.
+    "src/ui/preset_ui.rs",
+    // Its popup menu entries.
+    "src/ui/widgets/knob.rs",
+];
+
+const OUTSIDE_UI: &[&str] = &["src/piano_roll.rs", "src/app_bake.rs", "src/app_freeze.rs"];
+
+fn collect(dir: &Path, out: &mut Vec<PathBuf>) {
+    for entry in std::fs::read_dir(dir).unwrap().flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            collect(&path, out);
+        } else if path.extension().is_some_and(|e| e == "rs") {
+            out.push(path);
+        }
+    }
+}
+
+/// The lines of `source` before its first `#[cfg(test)]` module.
+fn non_test_lines(source: &str) -> Vec<&str> {
+    let mut lines: Vec<&str> = source.lines().collect();
+    let end = (0..lines.len())
+        .find(|&i| {
+            lines[i].trim() == "#[cfg(test)]"
+                && lines
+                    .get(i + 1)
+                    .is_some_and(|l| l.trim_start().starts_with("mod "))
+        })
+        .unwrap_or(lines.len());
+    lines.truncate(end);
+    lines
+}
+
+fn is_bare_button(line: &str) -> bool {
+    let code = line.split("//").next().unwrap_or("");
+    // `Button::new(` not preceded by a letter, so `RadioButton::new(` is not one.
+    let plain_new = code
+        .match_indices("Button::new(")
+        .any(|(at, _)| !code[..at].ends_with(|c: char| c.is_alphanumeric()));
+    code.contains(".button(") || plain_new || code.contains("add(Button")
+}
+
+#[test]
+fn no_bare_button_in_the_daw_chrome() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let mut files = Vec::new();
+    collect(&root.join("src/ui"), &mut files);
+    files.extend(OUTSIDE_UI.iter().map(|f| root.join(f)));
+    let mut bad = Vec::new();
+    for path in files {
+        let rel = path
+            .strip_prefix(&root)
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        let name = path.file_name().unwrap().to_string_lossy();
+        if PLUGIN_PANEL_FILES.contains(&rel.as_str())
+            || name == "button_audit.rs"
+            || name.contains("tests")
+            || rel.contains("/tests/")
+        {
+            continue;
+        }
+        let source = std::fs::read_to_string(&path).unwrap();
+        let lines = non_test_lines(&source);
+        for (i, line) in lines.iter().enumerate() {
+            if !is_bare_button(line) {
+                continue;
+            }
+            let from = i.saturating_sub(3);
+            if !lines[from..=i].iter().any(|l| l.contains(MARKER)) {
+                bad.push(format!("{rel}:{}: {}", i + 1, line.trim()));
+            }
+        }
+    }
+    assert!(
+        bad.is_empty(),
+        "a stock egui button in the DAW chrome: use widgets::pill_button / pill / pill_toggle, \
+         or mark a menu entry with `{MARKER} <why>`:\n{}",
+        bad.join("\n")
+    );
+}
+
+#[test]
+fn the_audit_finds_a_bare_button_and_honours_the_marker() {
+    assert!(is_bare_button("    if ui.button(\"x\").clicked() {"));
+    assert!(is_bare_button("        .add(egui::Button::new(label))"));
+    assert!(!is_bare_button("    pill_button(ui, \"x\")"));
+    assert!(!is_bare_button("    // a ui.button(\"x\") in a comment"));
+    let source = "fn a() {}\n#[cfg(test)]\nmod tests {\n    ui.button(\"x\");\n}\n";
+    assert_eq!(non_test_lines(source).len(), 1);
+}

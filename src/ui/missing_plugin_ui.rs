@@ -36,15 +36,19 @@ pub(super) fn missing_menu_items(
     install: bool,
 ) -> Option<MissingAction> {
     let mut picked = None;
+    // not a pill: menu entry
     if ui.button("Retry").clicked() {
         picked = Some(MissingAction::Retry);
     }
+    // not a pill: menu entry
     if can_locate(missing) && ui.button("Locate…").clicked() {
         picked = Some(MissingAction::Locate);
     }
+    // not a pill: menu entry
     if install && ui.button("Install").clicked() {
         picked = Some(MissingAction::Install);
     }
+    // not a pill: menu entry
     if ui.button("Replace…").clicked() {
         picked = Some(MissingAction::Replace);
     }

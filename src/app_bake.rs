@@ -674,8 +674,8 @@ impl SlimphonicApp {
                 }
                 ui.weak("One undo brings everything back.");
                 ui.horizontal(|ui| {
-                    go = ui.button("Continue").clicked();
-                    cancel |= ui.button("Cancel").clicked();
+                    go = crate::ui::pill_button(ui, "Continue").clicked();
+                    cancel |= crate::ui::pill_button(ui, "Cancel").clicked();
                 });
             });
         if cancel {

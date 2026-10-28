@@ -896,6 +896,7 @@ fn instrument_picker_ui(
 ) {
     ui.set_min_width(160.0);
     for plugin in available_plugins.iter().filter(|p| p.is_instrument()) {
+        // not a pill: menu entry
         if ui.button(plugin.name()).clicked() {
             on_pick(PickedInstrument::Plugin {
                 source: plugin.source(),
@@ -1178,6 +1179,7 @@ pub(crate) fn change_color_menu(ui: &mut egui::Ui, menu: ColorMenu) -> Option<Co
         }
         ui.add_space(4.0);
         if ui
+            // not a pill: menu entry
             .add_enabled(menu.overridden, egui::Button::new(menu.reset_label))
             .clicked()
         {
@@ -1280,10 +1282,12 @@ fn draw_track_context_menu(
             on_color(pick);
         }
         ui.separator();
+        // not a pill: menu entry
         if ui.button("Rename").clicked() {
             on_rename();
             ui.close_menu();
         }
+        // not a pill: menu entry
         if ui.button("Delete").clicked() {
             on_remove();
             ui.close_menu();
@@ -1332,6 +1336,7 @@ fn freeze_entries(ui: &mut egui::Ui, menu: FreezeMenu) -> Option<FreezeAction> {
     if menu.frozen {
         if menu.stale
             && ui
+                // not a pill: menu entry
                 .button("Refreeze")
                 .on_hover_text("Render again: a source changed since this track was frozen")
                 .clicked()
@@ -1339,18 +1344,21 @@ fn freeze_entries(ui: &mut egui::Ui, menu: FreezeMenu) -> Option<FreezeAction> {
             return Some(FreezeAction::Refreeze);
         }
         return ui
+            // not a pill: menu entry
             .button("Unfreeze")
             .on_hover_text("Play the track's plugins again")
             .clicked()
             .then_some(FreezeAction::Unfreeze);
     }
     if ui
+        // not a pill: menu entry
         .button("Freeze")
         .on_hover_text("Renders the instrument to a file; its effects stay live.")
         .clicked()
     {
         return Some(FreezeAction::Freeze);
     }
+    // not a pill: menu entry
     ui.button("Freeze with effects")
         .on_hover_text(
             "Renders the instrument and its effects; a sidechain or MIDI input into the effects is baked in.",
@@ -1365,6 +1373,7 @@ fn bake_entries(ui: &mut egui::Ui, menu: FreezeMenu) -> Option<FreezeAction> {
     ui.separator();
     if menu.instrument
         && ui
+            // not a pill: menu entry
             .button("Bake audio")
             .on_hover_text(
                 "Turns the instrument's sound into a sample clip for good; the track becomes a Sample track and its effects stay.",
@@ -1373,6 +1382,7 @@ fn bake_entries(ui: &mut egui::Ui, menu: FreezeMenu) -> Option<FreezeAction> {
     {
         return Some(FreezeAction::Bake);
     }
+    // not a pill: menu entry
     ui.button("Bake audio + effects")
         .on_hover_text(
             "Turns the track's sound, effects included, into a sample clip for good; the effects are removed.",
@@ -1403,6 +1413,7 @@ fn group_menu_entries(
     let mut picked = None;
     if menu.can_group
         && ui
+            // not a pill: menu entry
             .add(egui::Button::new("Group").shortcut_text(shortcut("Ctrl+G")))
             .on_hover_text("Put the selected tracks in a new Group")
             .clicked()
@@ -1416,6 +1427,7 @@ fn group_menu_entries(
             "Ungroup (dissolve group)"
         };
         if ui
+            // not a pill: menu entry
             .add(egui::Button::new(label).shortcut_text(shortcut("Ctrl+Shift+G")))
             .on_hover_text(
                 "Out of the group; what went to the group goes to the group's own output",
@@ -3504,9 +3516,13 @@ impl SlimphonicApp {
                                 egui::Sense::hover(),
                             );
 
-                            let response = ui.add_sized(
-                                [NAME_COL_WIDTH, KNOB_SIZE],
-                                egui::Button::new("+ Add track"),
+                            let response = super::widgets::pill(
+                                ui,
+                                "+ Add track",
+                                Some(NAME_COL_WIDTH),
+                                false,
+                                crate::theme::palette().daw_accent,
+                                true,
                             );
                             let popup_id = ui.make_persistent_id("add_track_popup");
                             if response.clicked() {
@@ -3515,23 +3531,29 @@ impl SlimphonicApp {
                             picker_popup(ui, popup_id, &response, 160.0, |ui| {
                                 // A bare "+ Instrument track"; picking a plugin is the
                                 // empty track's name button's job.
+                                // not a pill: menu entry
                                 if ui.button("+ Instrument track").clicked() {
                                     actions.new_track_slot =
                                         Some(PickedInstrument::EmptyInstrument);
                                 }
+                                // not a pill: menu entry
                                 if ui.button("+ Samples track").clicked() {
                                     actions.new_track_slot = Some(PickedInstrument::Sample);
                                 }
+                                // not a pill: menu entry
                                 if ui.button("+ Recording track").clicked() {
                                     actions.new_track_slot = Some(PickedInstrument::Recording);
                                 }
+                                // not a pill: menu entry
                                 if ui.button("+ Automation track").clicked() {
                                     actions.new_track_slot = Some(PickedInstrument::Automation);
                                 }
+                                // not a pill: menu entry
                                 if ui.button("+ Bus").clicked() {
                                     actions.new_track_slot = Some(PickedInstrument::Bus);
                                 }
                                 if ui
+                                    // not a pill: menu entry
                                     .button("+ Group track")
                                     .on_hover_text(
                                         "An empty group; or select tracks and press Ctrl+G",

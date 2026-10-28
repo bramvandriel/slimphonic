@@ -388,10 +388,7 @@ fn refresh_button(ui: &mut egui::Ui, state: RefreshState) -> bool {
         RefreshState::Fetching => Some("Asking GitHub...".to_string()),
         RefreshState::Refreshed(ago) => Some(ago_text(ago)),
     };
-    let response = ui.add_enabled(
-        disabled_hover.is_none(),
-        egui::Button::new("Refresh").small(),
-    );
+    let response = super::widgets::pill_button_enabled(ui, "Refresh", disabled_hover.is_none());
     match disabled_hover {
         None => response
             .on_hover_text("Ask GitHub for the current numbers")
@@ -420,7 +417,7 @@ fn draw_buttons(
                     .unwrap_or_else(|| button.label().to_string()),
                 _ => button.label().to_string(),
             };
-            let mut response = ui.button(label);
+            let mut response = super::widgets::pill_button(ui, &label);
             if let (InspectorButton::Uninstall, Some(note)) = (button, uninstall_note) {
                 response = response.on_hover_text(note);
             }

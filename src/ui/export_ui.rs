@@ -1289,7 +1289,7 @@ fn draw_panes(
 
     section_header(ui, "Output", false);
     row(ui, m, probe, "folder", name_label("Folder"), |ui| {
-        if ui.button("Choose…").clicked() {
+        if super::widgets::pill_button(ui, "Choose…").clicked() {
             choose_folder = true;
         }
     });
@@ -1414,10 +1414,10 @@ fn draw_footer(
             }
             let ready = matches!(stage, Stage::Setup) && reason.is_none();
             buttons(ui, &mut |ui| {
-                if ui.add_enabled(ready, egui::Button::new("Export")).clicked() {
+                if super::widgets::pill_button_enabled(ui, "Export", ready).clicked() {
                     action = Some(Action::Export);
                 }
-                if ui.button("Cancel").clicked() {
+                if super::widgets::pill_button(ui, "Cancel").clicked() {
                     action = Some(Action::CloseDialog);
                 }
             });
@@ -1445,10 +1445,7 @@ fn draw_footer(
                 ui.colored_label(ui.visuals().warn_fg_color, text);
             }
             buttons(ui, &mut |ui| {
-                if ui
-                    .add_enabled(!run.cancelling, egui::Button::new("Cancel"))
-                    .clicked()
-                {
+                if super::widgets::pill_button_enabled(ui, "Cancel", !run.cancelling).clicked() {
                     action = Some(Action::CancelRun);
                 }
             });
@@ -1462,10 +1459,7 @@ fn draw_footer(
             };
             progress_row(ui, m, &phase, progress.fraction, None, None);
             buttons(ui, &mut |ui| {
-                if ui
-                    .add_enabled(!run.cancelling, egui::Button::new("Cancel"))
-                    .clicked()
-                {
+                if super::widgets::pill_button_enabled(ui, "Cancel", !run.cancelling).clicked() {
                     action = Some(Action::CancelRun);
                 }
             });
@@ -1473,7 +1467,7 @@ fn draw_footer(
         Stage::Done(report) => {
             draw_report(ui, report);
             buttons(ui, &mut |ui| {
-                if ui.button("Close").clicked() {
+                if super::widgets::pill_button(ui, "Close").clicked() {
                     action = Some(Action::CloseDialog);
                 }
             });

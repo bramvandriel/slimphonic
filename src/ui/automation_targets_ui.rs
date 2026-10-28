@@ -17,7 +17,7 @@ use std::collections::HashSet;
 use eframe::egui;
 
 use super::list_click::{list_click, ListClick};
-use super::widgets::{picker_popup_with, widget_state_scope, WidgetState};
+use super::widgets::{picker_popup_with, pill, pill_button_enabled, pill_painted};
 use crate::parameters::{Parameter, ParameterId, ParameterOwner};
 use crate::truncate_label;
 
@@ -196,6 +196,18 @@ fn recent_for_picker(
         .collect()
 }
 
+/// A pill `LAST_TWEAKED_BUTTON_HEIGHT` tall with a two-line label, as wide as the column.
+fn tall_pill(ui: &mut egui::Ui, text: &str, enabled: bool) -> egui::Response {
+    let size = egui::vec2(ui.available_width(), LAST_TWEAKED_BUTTON_HEIGHT);
+    let accent = crate::theme::palette().daw_accent;
+    pill_painted(ui, size, false, accent, enabled, |painter, rect, color| {
+        let font = egui::FontId::proportional(crate::UI_FONT_SIZE);
+        let galley = painter.layout(text.to_owned(), font, color, rect.width());
+        let at = egui::Align2::CENTER_CENTER.anchor_size(rect.center(), galley.size());
+        painter.galley(at.min, galley, color);
+    })
+}
+
 fn draw_add_column(
     ui: &mut egui::Ui,
     state: &mut DialogState,
@@ -221,14 +233,14 @@ fn draw_add_column(
             ui.label("Recently tweaked");
             for (id, name) in recent {
                 let taken = targets.contains(id);
-                let state = if taken {
-                    WidgetState::Inactive
-                } else {
-                    WidgetState::Active
-                };
-                let response = widget_state_scope(ui, state, |ui| {
-                    ui.add(egui::Button::new(first_and_last_part(name)))
-                })
+                let response = pill(
+                    ui,
+                    &first_and_last_part(name),
+                    None,
+                    false,
+                    crate::theme::palette().daw_accent,
+                    !taken,
+                )
                 .on_hover_text(if taken { "Already a target" } else { name });
                 if response.clicked() && !taken {
                     action = Some(AutomationTargetsAction::Add(*id));
@@ -241,13 +253,7 @@ fn draw_add_column(
             Some((_, name)) => format!("Add last tweaked:\n{}", first_and_last_part(name)),
             None => "Add last tweaked:\n(nothing tweaked yet)".to_string(),
         };
-        if ui
-            .add_enabled(
-                last.is_some(),
-                egui::Button::new(label).min_size(egui::vec2(0.0, LAST_TWEAKED_BUTTON_HEIGHT)),
-            )
-            .clicked()
-        {
+        if tall_pill(ui, &label, last.is_some()).clicked() {
             if let Some((id, _)) = last {
                 action = Some(AutomationTargetsAction::Add(*id));
             }
@@ -260,10 +266,7 @@ fn draw_add_column(
         }
     });
     let can_add = state.selected_new.is_some_and(|id| !targets.contains(&id));
-    if ui
-        .add_enabled(can_add, egui::Button::new("Add target"))
-        .clicked()
-    {
+    if pill_button_enabled(ui, "Add target", can_add).clicked() {
         if let Some(id) = state.selected_new {
             action = Some(AutomationTargetsAction::Add(id));
         }
@@ -391,13 +394,7 @@ fn draw_targets_column(
         }
     });
     let mut action = None;
-    if ui
-        .add_enabled(
-            state.selected_existing.is_some(),
-            egui::Button::new("Remove"),
-        )
-        .clicked()
-    {
+    if pill_button_enabled(ui, "Remove", state.selected_existing.is_some()).clicked() {
         if let Some(id) = state.selected_existing.take() {
             action = Some(AutomationTargetsAction::Remove(id));
         }

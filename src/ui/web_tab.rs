@@ -347,18 +347,19 @@ fn draw_row(ui: &mut egui::Ui, row: &Row, selected: bool, active: bool) -> (egui
             },
         );
         let right_width = if let Some(text) = &row.link_button {
-            let pad = 2.0 * ui.spacing().button_padding.x;
-            let w = ui
-                .painter()
-                .layout_no_wrap(text.clone(), font.clone(), egui::Color32::WHITE)
-                .size()
-                .x;
-            let button = egui::Rect::from_min_size(
-                egui::pos2(rect.right() - w - pad, rect.top()),
-                egui::vec2(w + pad, height),
+            let size = egui::vec2(
+                super::widgets::pill_width(ui, text),
+                ui.spacing().interact_size.y,
+            );
+            let button = egui::Rect::from_center_size(
+                egui::pos2(rect.right() - size.x / 2.0, rect.center().y),
+                size,
             );
             button_clicked = ui
-                .put(button, egui::Button::new(egui::RichText::new(text).small()))
+                .allocate_new_ui(egui::UiBuilder::new().max_rect(button), |ui| {
+                    super::widgets::pill_button(ui, text)
+                })
+                .inner
                 .clicked();
             button.width()
         } else {
@@ -521,11 +522,13 @@ fn draw_one(
         }
     }
     response.context_menu(|ui| {
+        // not a pill: menu entry
         if ui.button("Details…").clicked() {
             intents.push(Intent::Details(row.id.clone()));
             ui.close_menu();
         }
         for action in &row.actions {
+            // not a pill: menu entry
             let mut button = ui.button(action.label());
             if let (RowAction::Uninstall, Some(note)) = (action, &row.uninstall_note) {
                 button = button.on_hover_text(note);
@@ -544,9 +547,10 @@ fn draw_one(
         // one never reaches the main window's drop handling.
         ui.horizontal_wrapped(|ui| {
             for plugin in &row.plugins {
-                let chip = egui::Button::new(egui::RichText::new(plugin.name()).small())
-                    .sense(egui::Sense::click_and_drag());
-                let response = ui.add(chip).on_hover_text("Drag onto a track");
+                // Dragged out, so the pill also senses drags.
+                let response = super::widgets::pill_button(ui, plugin.name())
+                    .interact(egui::Sense::click_and_drag())
+                    .on_hover_text("Drag onto a track");
                 begin_plugin_drag(&response, plugin, drag);
             }
         });

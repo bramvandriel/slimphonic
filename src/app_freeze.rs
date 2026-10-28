@@ -1087,7 +1087,7 @@ impl SlimphonicApp {
                 .resizable(false)
                 .show(ctx, |ui| {
                     ui.label(notice);
-                    close |= ui.button("Close").clicked();
+                    close |= crate::ui::pill_button(ui, "Close").clicked();
                 });
             if close {
                 self.freeze.notice = None;
@@ -1137,11 +1137,9 @@ impl SlimphonicApp {
                         "rendering at 1x: {plugin} can only run in real time"
                     ));
                 }
-                ui.add_enabled_ui(!run.cancelling, |ui| {
-                    if ui.button("Cancel").clicked() {
-                        cancel = true;
-                    }
-                });
+                if crate::ui::pill_button_enabled(ui, "Cancel", !run.cancelling).clicked() {
+                    cancel = true;
+                }
             });
         if cancel && !run.cancelling {
             run.progress.cancel();

@@ -154,12 +154,15 @@ impl LibraryDialog {
                             }
                         } else {
                             ui.add_sized([140.0, 20.0], egui::Label::new(name).truncate());
-                            if ui.button("Rename").clicked() {
+                            if super::widgets::pill_button(ui, "Rename").clicked() {
                                 self.rename.start_selecting_all(i, name.clone());
                             }
                         }
                         // Before the path so a long path can't push it out of view.
-                        if ui.button("Remove").on_hover_text(REMOVE_HOVER).clicked() {
+                        if super::widgets::pill_button(ui, "Remove")
+                            .on_hover_text(REMOVE_HOVER)
+                            .clicked()
+                        {
                             self.rename.finish_if(&i);
                             edits.push(LibraryEdit::Remove(i));
                         }
@@ -197,7 +200,7 @@ pub(crate) fn show_window(
         egui::CentralPanel::default().show(ctx, |ui| {
             edits = dialog.show(ui, noun, libraries);
             ui.separator();
-            if ui.button("Close").clicked() {
+            if super::widgets::pill_button(ui, "Close").clicked() {
                 close = true;
             }
         });

@@ -575,6 +575,7 @@ impl SlimphonicApp {
     /// The File menu's entries.
     fn file_menu_entries(&mut self, ui: &mut egui::Ui) {
         {
+            // not a pill: menu entry
             let shortcut = |text: &str| egui::Button::new(text);
             if ui.add(shortcut("New").shortcut_text("Ctrl+N")).clicked() {
                 self.file_new();
@@ -596,8 +597,10 @@ impl SlimphonicApp {
                 ui.close_menu();
             }
             let blocked = self.export_blocked_reason();
+            // not a pill: menu entry
+            let export_item = egui::Button::new("Export…");
             let export = ui
-                .add_enabled(blocked.is_none(), egui::Button::new("Export…"))
+                .add_enabled(blocked.is_none(), export_item)
                 .on_hover_text("Render the song to audio files (Ctrl+Shift+E)");
             let export = match blocked {
                 Some(reason) => export.on_disabled_hover_text(reason),
@@ -615,6 +618,7 @@ impl SlimphonicApp {
                 ui.weak("No recent projects");
             } else {
                 for entry in recent {
+                    // not a pill: menu entry
                     if ui
                         .button(&entry.name)
                         .on_hover_text(entry.path.display().to_string())
@@ -915,7 +919,12 @@ impl SlimphonicApp {
                         for to in &present_ids {
                             ui.horizontal(|ui| {
                                 ui.add_space(24.0);
-                                if ui.button(format!("to {}", to.short_label())).clicked() {
+                                if super::widgets::pill_button(
+                                    ui,
+                                    &format!("to {}", to.short_label()),
+                                )
+                                .clicked()
+                                {
                                     reassign = Some((device.clone(), to.clone()));
                                 }
                             });

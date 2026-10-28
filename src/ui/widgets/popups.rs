@@ -258,6 +258,7 @@ fn scale_keyboard_icon(
     // an intermediate black-fill pass).
     let response = ui.add_sized(
         [width, height],
+        // not a pill: the hit area of a painted key picker
         egui::Button::new("").fill(egui::Color32::TRANSPARENT),
     );
     if ui.is_rect_visible(response.rect) {
@@ -570,7 +571,7 @@ pub(crate) fn confirm_modal(
             ui.add_space(8.0);
             ui.horizontal(|ui| {
                 for (i, label) in buttons.iter().enumerate() {
-                    if ui.button(*label).clicked() {
+                    if pill_button(ui, label).clicked() {
                         answer = Some(i);
                     }
                 }

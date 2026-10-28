@@ -1070,6 +1070,12 @@ extract, don't reimplement":
   the hovered-outline colour behind it on hover so only the corner dots show, the pill's
   rounding, and a darkest-grey arrow that always points down (egui's turns up when the list
   opens above). `every_dropdown_is_flat` enforces it. Give it no colours of its own.
+- **A DAW button is `widgets::pill_button` / `pill` / `pill_toggle`** (`pill_button_enabled` for
+  a disabled one; `pill_painted` for a glyph or a custom face), never a stock `ui.button` or
+  `egui::Button` (Bram, 2026-10-28). A menu entry (a context menu, `menu_button`,
+  `picker_popup`, an `apply_menu_style` popup) stays a flat egui entry and carries
+  `// not a pill: <why>` on its line or one of the three above. `no_bare_button_in_the_daw_chrome`
+  (`ui/button_audit.rs`) enforces both; it skips the plugin-panel files it lists by name.
 - **An input field is wrapped in `widgets::flat_field`** (`DragValue`, `TextEdit::singleline`,
   filter and dialog boxes): the same flat face. `every_text_field_goes_through_flat_field`
   lists the few files with a look of their own (knob value box, note selector, plugin panels).

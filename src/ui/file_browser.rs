@@ -168,14 +168,17 @@ impl SlimphonicApp {
                 self.browser_selection.generator_template = None;
             }
             response.context_menu(|ui| {
+                // not a pill: menu entry
                 if ui.button("Clone").clicked() {
                     rows.clone = Some(midi_id);
                     ui.close_menu();
                 }
+                // not a pill: menu entry
                 if ui.button("Rename").clicked() {
                     self.midi_rename.start(midi_id, name.clone());
                     ui.close_menu();
                 }
+                // not a pill: menu entry
                 if ui.button("Delete").clicked() {
                     rows.delete = Some(midi_id);
                     ui.close_menu();
@@ -1247,7 +1250,9 @@ pub(crate) fn draw_folder_browser(
     ui.horizontal(|ui| {
         ui.label("New folder:");
         crate::ui::widgets::flat_field(ui, |ui| ui.text_edit_singleline(new_folder_name));
-        if ui.button("Create").clicked() && !new_folder_name.trim().is_empty() {
+        if crate::ui::widgets::pill_button(ui, "Create").clicked()
+            && !new_folder_name.trim().is_empty()
+        {
             let new_dir = dir.join(new_folder_name.trim());
             if std::fs::create_dir_all(&new_dir).is_ok() {
                 result = FolderPick::BrowseInto(new_dir);
@@ -1257,11 +1262,11 @@ pub(crate) fn draw_folder_browser(
     });
     ui.separator();
     ui.horizontal(|ui| {
-        let confirm = ui.add_enabled(confirm_enabled, egui::Button::new(confirm_label));
+        let confirm = crate::ui::widgets::pill_button_enabled(ui, confirm_label, confirm_enabled);
         if confirm.clicked() {
             result = FolderPick::Confirmed(selected.unwrap_or(dir).to_path_buf());
         }
-        if ui.button("Cancel").clicked() {
+        if crate::ui::widgets::pill_button(ui, "Cancel").clicked() {
             result = FolderPick::Cancel;
         }
     });
@@ -1550,6 +1555,7 @@ fn plugin_row_ui(
     begin_plugin_drag(&response, plugin, dragging);
     response.context_menu(|ui| {
         let hide = hidden_by.is_none();
+        // not a pill: menu entry
         if ui.button(if hide { "Hide" } else { "Unhide" }).clicked() {
             env.actions.hide = Some((plugin.key(), hide));
             ui.close_menu();
@@ -1996,6 +2002,7 @@ impl SlimphonicApp {
                     }
                 }
                 response.context_menu(|ui| {
+                    // not a pill: menu entry
                     if ui.button("Rename").clicked() {
                         self.sample_rename.start(child.clone(), name.clone());
                         ui.close_menu();
@@ -2096,6 +2103,7 @@ impl SlimphonicApp {
                 self.preview_sample(wav);
             }
             response.context_menu(|ui| {
+                // not a pill: menu entry
                 if ui.button("Rename").clicked() {
                     self.sample_rename.start(wav.to_path_buf(), name.clone());
                     ui.close_menu();
@@ -2603,6 +2611,7 @@ impl SlimphonicApp {
                 let selected = tabs.iter().position(|t| *t == self.left_tab).unwrap_or(0);
                 let (_, strip) = browser_heading_and_tabs(ui, selected);
                 strip.responses[0].clone().context_menu(|ui| {
+                    // not a pill: menu entry
                     if ui.button(SAMPLE_LIBRARIES_MENU_ENTRY).clicked() {
                         self.open_sample_libraries_managing();
                         ui.close_menu();
@@ -2793,6 +2802,7 @@ impl SlimphonicApp {
                                     rename_hint()
                                 ));
                                 header.context_menu(|ui| {
+                                    // not a pill: menu entry
                                     if ui.button("Rename").clicked() {
                                         self.sample_library_rename
                                             .start(root.clone(), name.clone());
@@ -3055,10 +3065,12 @@ impl SlimphonicApp {
                         }
                         ui.separator();
                     }
+                    // not a pill: menu entry
                     if ui.button("Rename").clicked() {
                         self.automation_rename.start(clip_id, name.clone());
                         ui.close_menu();
                     }
+                    // not a pill: menu entry
                     if ui.button("Delete").clicked() {
                         delete_automation_id = Some(clip_id);
                         ui.close_menu();
@@ -3267,6 +3279,7 @@ impl SlimphonicApp {
                         }
                         ui.separator();
                     }
+                    // not a pill: menu entry
                     if ui.button("Rename").clicked() {
                         // The same floating dialog as a placement's rename,
                         // above this row.

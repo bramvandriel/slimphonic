@@ -643,16 +643,20 @@ impl SlimphonicApp {
                 egui::Frame::menu(ui.style()).show(ui, |ui| {
                     crate::ui::widgets::apply_menu_style(ui.style_mut());
                     ui.set_min_width(110.0);
+                    // not a pill: menu entry
                     if clip_menu_has_open(menu.kind) && ui.button("Open").clicked() {
                         pick = Some(ClipMenuPick::Open);
                     }
+                    // not a pill: menu entry
                     if ui.button("Rename\u{2026}").clicked() {
                         pick = Some(ClipMenuPick::Rename);
                     }
                     // Only a sample clip has a stacking order that sounds.
+                    // not a pill: menu entry
                     if menu.kind == ClipKind::Sample && ui.button("Bring to front").clicked() {
                         pick = Some(ClipMenuPick::BringToFront);
                     }
+                    // not a pill: menu entry
                     if ui.button("Remove").clicked() {
                         pick = Some(ClipMenuPick::Remove);
                     }
@@ -709,6 +713,7 @@ impl SlimphonicApp {
                 egui::Frame::menu(ui.style()).show(ui, |ui| {
                     crate::ui::widgets::apply_menu_style(ui.style_mut());
                     ui.set_min_width(110.0);
+                    // not a pill: menu entry
                     picked = ui.button("New LFO-macher").clicked();
                 });
             });

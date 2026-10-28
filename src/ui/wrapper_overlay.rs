@@ -222,6 +222,7 @@ fn picker_rows(ui: &mut egui::Ui, popup_id: egui::Id, items: &[PickerItem]) -> O
         } else {
             egui::Sense::hover()
         };
+        // not a pill: menu entry
         let entry = egui::Button::new(item.text.clone())
             .selected(item.selected)
             .sense(sense)

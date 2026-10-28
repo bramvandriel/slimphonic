@@ -106,6 +106,7 @@ fn draw_linked_automation_menu(
                 .on_hover_text(tooltip);
             ui.separator();
         }
+        // not a pill: menu entry
         if ui.button("Delete").clicked() {
             on_remove();
             ui.close_menu();
@@ -1020,6 +1021,7 @@ fn draw_name_button(ui: &mut egui::Ui, i: usize, track: &mut Track, row: &mut Ro
                 ) {
                     ui.separator();
                     if ui
+                        // not a pill: menu entry
                         .button("Record now")
                         .on_hover_text("Start the transport and record MIDI played into this track")
                         .clicked()
@@ -1040,6 +1042,7 @@ fn draw_name_button(ui: &mut egui::Ui, i: usize, track: &mut Track, row: &mut Ro
                     kind if kind.is_bus_like() => {
                         ui.separator();
                         if ui
+                            // not a pill: menu entry
                             .button("Clear incoming connections")
                             .on_hover_text(
                                 "Unbind every other track currently routed into this bus",
@@ -1054,6 +1057,7 @@ fn draw_name_button(ui: &mut egui::Ui, i: usize, track: &mut Track, row: &mut Ro
                 }
                 if let Some(hover) = crate::app_grouping::add_automation_hover(track.kind) {
                     ui.separator();
+                    // not a pill: menu entry
                     if ui.button("Add Automation").on_hover_text(hover).clicked() {
                         row.actions.add_automation_for = Some(track.id);
                         ui.close_menu();

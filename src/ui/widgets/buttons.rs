@@ -107,6 +107,7 @@ fn undo_redo_buttons(
                 painter.galley(at.min, galley, color);
             })
         } else {
+            // not a pill: the plain-faced undo/redo pair (`faced` false)
             ui.add_enabled(
                 enabled,
                 egui::Button::new(glyph).min_size(UNDO_REDO_MIN_SIZE),
@@ -346,6 +347,18 @@ pub(crate) fn pill_button(ui: &mut egui::Ui, text: &str) -> egui::Response {
         false,
         crate::theme::palette().daw_accent,
         true,
+    )
+}
+
+/// [`pill_button`] that can be disabled (greyed, no hover, no clicks).
+pub(crate) fn pill_button_enabled(ui: &mut egui::Ui, text: &str, enabled: bool) -> egui::Response {
+    pill(
+        ui,
+        text,
+        None,
+        false,
+        crate::theme::palette().daw_accent,
+        enabled,
     )
 }
 

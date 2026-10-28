@@ -1154,10 +1154,12 @@ fn connector_route_menu(
     };
     let response = ui.interact(endpoint_rect, id, egui::Sense::click());
     response.context_menu(|ui| {
+        // not a pill: menu entry
         if ui.button(format!("Route to {label}")).clicked() {
             frame.new_connection = Some((source_id, target, 100.0));
             ui.close_menu();
         }
+        // not a pill: menu entry
         if ui.button(format!("Sidechain to {label}")).clicked() {
             frame.new_connection = Some((source_id, target, 0.0));
             ui.close_menu();

@@ -334,7 +334,7 @@ pub(crate) fn draw_links_dialog(
             let second = ui.horizontal(|ui| {
                 ui.add_space(16.0);
                 ui.label(mode_text(row.mode, row.overridden));
-                if ui.button("Remove").clicked() {
+                if super::widgets::pill_button(ui, "Remove").clicked() {
                     action = Some(LinkAction::Remove(i));
                 }
             });
@@ -358,14 +358,14 @@ pub(crate) fn draw_links_dialog(
                     for candidate in LinkMode::ALL {
                         let ticked = candidate == row.mode;
                         let prefix = if ticked { icons::DONE } else { "\u{2003}" };
-                        if ui
-                            .button(format!("{prefix} {}", mode_label(candidate)))
-                            .clicked()
-                        {
+                        // not a pill: menu entry
+                        let entry = ui.button(format!("{prefix} {}", mode_label(candidate)));
+                        if entry.clicked() {
                             action = Some(LinkAction::SetMode(i, candidate));
                             close = true;
                         }
                     }
+                    // not a pill: menu entry
                     if ui.button("Detect again").clicked() {
                         action = Some(LinkAction::Redetect(i));
                         close = true;
@@ -390,7 +390,7 @@ pub(crate) fn draw_links_dialog(
         match &view.pending {
             Some(pending) => {
                 ui.horizontal(|ui| draw_link_readout(ui, &pending.readout, false));
-                if ui.button("Add new link").clicked() {
+                if super::widgets::pill_button(ui, "Add new link").clicked() {
                     action = Some(LinkAction::Add(pending.mode));
                 }
             }

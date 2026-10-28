@@ -360,8 +360,7 @@ fn draw_toolbar(
             result.name_finalized = Some(name_edit.clone());
         }
         ui.separator();
-        if ui
-            .button(icons::KEYBOARD)
+        if crate::ui::pill_button(ui, icons::KEYBOARD)
             .on_hover_text("Keyboard shortcuts (F1)")
             .clicked()
         {
@@ -1569,6 +1568,7 @@ fn draw_note_grid(ui: &mut egui::Ui, ctx: NoteGridCtx<'_>) -> Option<u8> {
             .show(ui.ctx(), |ui| {
                 egui::Frame::menu(ui.style()).show(ui, |ui| {
                     crate::ui::apply_menu_style(ui.style_mut());
+                    // not a pill: menu entry
                     if ui.button("Delete note").clicked() {
                         if let Some(idx) = notes.iter().position(|n| n.id == note_id) {
                             push_undo(notes, selected_notes, history);

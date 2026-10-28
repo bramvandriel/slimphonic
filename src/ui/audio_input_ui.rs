@@ -198,10 +198,7 @@ fn draw_source_column(
         }
     }
     ui.separator();
-    if ui
-        .add_enabled(current.is_some(), egui::Button::new("Disconnect"))
-        .clicked()
-    {
+    if super::widgets::pill_button_enabled(ui, "Disconnect", current.is_some()).clicked() {
         action = Some(InputDialogAction::Disconnect);
     }
     action
@@ -282,10 +279,7 @@ fn draw_arm_column(
         ui.weak("Recording now: disarms on Stop");
     }
     ui.separator();
-    if ui
-        .add_enabled(connected, egui::Button::new("Go wild: record now!"))
-        .clicked()
-    {
+    if super::widgets::pill_button_enabled(ui, "Go wild: record now!", connected).clicked() {
         action = Some(InputDialogAction::RecordNow);
         // Unlike every other action in this dialog (a source/channel
         // pick, an arm-mode radio), this one actually starts the

@@ -60,6 +60,8 @@ pub(crate) use file_browser::{
 };
 pub(crate) use library_dialog::LibraryDialog;
 #[cfg(test)]
+mod button_audit;
+#[cfg(test)]
 pub(crate) use timeline::RangeGesture;
 pub(crate) use timeline::{
     apply_timeline_pan, apply_timeline_zoom, draw_beat_grid, draw_horizontal_scrollbar,
@@ -69,7 +71,9 @@ pub(crate) use timeline::{
 };
 pub(crate) use top_bar::FolderPicker;
 pub(crate) use web_tab::WebTabState;
-pub(crate) use widgets::{apply_menu_style, shortcuts_window, ShortcutGroups};
+pub(crate) use widgets::{
+    apply_menu_style, pill_button, pill_button_enabled, shortcuts_window, ShortcutGroups,
+};
 pub(crate) use widgets::{
     draw_drag_ghost, flat_field, picker_popup, select_all_text, undo_redo_controls, InlineRename,
     SelectBox,

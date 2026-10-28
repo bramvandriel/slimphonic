@@ -258,6 +258,7 @@ fn draw_clap_menu_items(ui: &mut egui::Ui, items: &[ClapMenuItem], mut on_click:
                 enabled,
                 action_id,
             } => {
+                // not a pill: menu entry
                 if ui.add_enabled(*enabled, egui::Button::new(label)).clicked() {
                     on_click(*action_id);
                     ui.close_menu();
@@ -306,7 +307,7 @@ pub(crate) const TEST_NOTE: u8 = 60;
 /// A press-and-hold button that plays `TEST_NOTE` on `track` while held;
 /// `held` remembers across frames whether it's sounding.
 fn test_note_button(ui: &mut egui::Ui, track: &crate::audio::TrackHandle, held: &mut bool) {
-    let button = ui.button("Test Note (hold)");
+    let button = super::widgets::pill_button(ui, "Test Note (hold)");
     if button.is_pointer_button_down_on() {
         if !*held {
             track.note_on(TEST_NOTE, 100);
@@ -1554,14 +1555,12 @@ fn external_window_button(
         open = gui.gui_set_external_window_visible(true, title, ppp);
     }
     ui.add_space(WRAPPER_BAR_GAP);
-    let label = bar_text(format!("{} Plugin window", icons::EXTERNAL_WINDOW));
-    let response = ui
-        .add(egui::Button::new(label).selected(open))
-        .on_hover_text(if open {
-            "Close the plugin's own window"
-        } else {
-            "Open the plugin's own window: it can't be shown inside this one"
-        });
+    let label = format!("{} Plugin window", icons::EXTERNAL_WINDOW);
+    let response = super::widgets::pill_toggle(ui, &label, open).on_hover_text(if open {
+        "Close the plugin's own window"
+    } else {
+        "Open the plugin's own window: it can't be shown inside this one"
+    });
     if response.clicked() {
         open = gui.gui_set_external_window_visible(!open, title, ppp);
     }
@@ -2269,8 +2268,7 @@ fn draw_generic_panel(
         });
         let mut head = GenericHeadActions::default();
         ui.horizontal(|ui| {
-            if ui
-                .button("Reload plugin")
+            if super::widgets::pill_button(ui, "Reload plugin")
                 .on_hover_text("Save the plugin's state, make a new instance with it, same slot")
                 .clicked()
             {
@@ -3849,6 +3847,7 @@ fn draw_effect_chain_ui(
                                 ui.separator();
                             }
                             // Right-click for destructive actions, as elsewhere.
+                            // not a pill: menu entry
                             if ui.button("Remove").clicked() {
                                 remove_idx = Some(i);
                                 ui.close_menu();
@@ -3949,6 +3948,7 @@ fn draw_effect_chain_ui(
                             ui.weak("No effects found.");
                         } else {
                             for plugin in available_effects {
+                                // not a pill: menu entry
                                 if ui.button(plugin.name()).clicked() {
                                     result = Some((plugin.clone(), None));
                                 }
