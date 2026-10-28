@@ -346,6 +346,10 @@ conversation, not ad hoc descriptions like "the left panel":
   40 % of a slot, before it; over the rest of a slot, after it; past the
   last slot, appended (`add_effect_to_chain_at`; the "+" picker appends). A drop
   also opens the new slot's editor (`open_editor`); the "+" picker's add does not.
+  A slot dragged out of the pane (pointer past its rect) snaps the chain back and
+  becomes `DragPayload::EffectSlot`: dropped on another track's Tracks row, Mixer
+  strip or Master's pane it moves there, with the copy modifier held at release it
+  copies (`app_effect_move.rs`); back over the pane the reorder resumes, Escape drops it.
   Every reference to a slot names its `EffectSlot::id`, so an insert or
   reorder retargets nothing; only the project file stores positions,
   taken at save time. A right-click anywhere on a slot (name, header,

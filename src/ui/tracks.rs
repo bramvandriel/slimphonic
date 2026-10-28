@@ -185,6 +185,7 @@ pub(crate) fn row_drop_target(
         DragPayload::Plugin(plugin) => (!automation
             && !(plugin.is_instrument() && track_kind == crate::TrackKind::Bus))
             .then_some(RowDropTarget::WholeRow),
+        DragPayload::EffectSlot { .. } => (!automation).then_some(RowDropTarget::WholeRow),
         // A Browser sample lands only on a Samples or Recording track's
         // lane (Bram 2026-10-10): never on an Instrument, Automation, Bus or
         // Group row, where it used to load into the track's Sampler.

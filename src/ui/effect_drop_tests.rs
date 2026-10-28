@@ -463,3 +463,324 @@ fn a_click_on_the_pane_background_switches_the_browser_to_effects() {
         assert_eq!(app.left_tab, crate::ui::LeftTab::Effects, "no chain shown");
     });
 }
+
+// ---- Carrying a configured effect to another track (`app_effect_move.rs`) ----
+
+/// The panes the drag crosses, drawn in the app's own order, with the
+/// modifiers on the top-level input and the release clearing the drag as
+/// `update` does.
+fn full_frame(
+    app: &mut SlimphonicApp,
+    ctx: &egui::Context,
+    events: Vec<egui::Event>,
+    mods: egui::Modifiers,
+) -> egui::FullOutput {
+    let time = ctx.input(|i| i.time) + 0.01;
+    let input = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, SCREEN)),
+        time: Some(time),
+        modifiers: mods,
+        events,
+        ..Default::default()
+    };
+    ctx.run(input, |ctx| {
+        app.handle_effect_drag(ctx);
+        app.refresh_track_layout();
+        app.draw_mixer(ctx);
+        app.draw_bottom_panel(ctx);
+        app.draw_central_panel(ctx);
+        if ctx.input(|i| i.pointer.any_released()) {
+            app.dragging = None;
+        }
+    })
+}
+
+/// A rig: track 0 with a Gate then a Reverb, selected, plus an empty
+/// Instrument track 1 and an Automation track 2.
+struct Rig {
+    app: SlimphonicApp,
+    ctx: egui::Context,
+    _driver: crate::audio_backend::fake::FakeDriver,
+}
+
+fn rig() -> Rig {
+    let ctx = crate::fonts::context();
+    let (backend, driver) = crate::audio_backend::fake::FakeBackend::new((48_000, 48_000), 0);
+    let engine = crate::audio::AudioEngine::with_backend(Box::new(backend)).unwrap();
+    let mut app = SlimphonicApp::new(ctx.clone(), Some(engine), None);
+    let a = app.add_empty_instrument_track();
+    let chain = app.tracks[a].track.clone();
+    app.add_effect_to_chain(&chain.effects, &bundled("slimphonic_gate", "gate.clap"));
+    app.add_effect_to_chain(&chain.effects, &bundled("slimphonic_reverb", "reverb.clap"));
+    app.add_empty_instrument_track();
+    app.add_automation_track();
+    app.select_track(a);
+    for _ in 0..3 {
+        full_frame(&mut app, &ctx, Vec::new(), egui::Modifiers::NONE);
+    }
+    Rig {
+        app,
+        ctx,
+        _driver: driver,
+    }
+}
+
+impl Rig {
+    fn frame(&mut self, events: Vec<egui::Event>, mods: egui::Modifiers) -> egui::FullOutput {
+        full_frame(&mut self.app, &self.ctx, events, mods)
+    }
+
+    fn tracks_row(&self, idx: usize) -> egui::Pos2 {
+        crate::ui::tracks::TracksLayoutProbe::last(&self.ctx).rows[idx]
+            .0
+            .center()
+    }
+
+    fn mixer_row(&self, idx: usize) -> egui::Pos2 {
+        let id = self.app.tracks[idx].id;
+        self.ctx
+            .data(|d| {
+                d.get_temp::<Vec<(u64, egui::Rect)>>(egui::Id::new(crate::ui::mixer::ROWS_PROBE_ID))
+            })
+            .expect("the Mixer was drawn")
+            .into_iter()
+            .find(|(t, _)| *t == id)
+            .expect("the strip was drawn")
+            .1
+            .center()
+    }
+
+    fn master_pane(&self) -> egui::Pos2 {
+        self.ctx
+            .data(|d| {
+                d.get_temp::<egui::Rect>(egui::Id::new(crate::ui::mixer::MASTER_PANE_PROBE_ID))
+            })
+            .expect("the Mixer was drawn")
+            .center()
+    }
+
+    fn first_slot(&self) -> egui::Pos2 {
+        grab(slot_rects(&self.ctx)[0])
+    }
+
+    /// Presses on the first slot and moves to `to`, a step per frame.
+    fn drag_to(&mut self, to: egui::Pos2, mods: egui::Modifiers) {
+        let from = self.first_slot();
+        self.frame(vec![egui::Event::PointerMoved(from), press(from)], mods);
+        for step in 1..=6 {
+            let pos = from.lerp(to, step as f32 / 6.0);
+            self.frame(vec![egui::Event::PointerMoved(pos)], mods);
+        }
+    }
+
+    fn let_go(&mut self, at: egui::Pos2, mods: egui::Modifiers) {
+        self.frame(vec![release(at)], mods);
+        self.frame(Vec::new(), egui::Modifiers::NONE);
+    }
+
+    fn names(&self, idx: usize) -> Vec<String> {
+        names(&self.app, idx)
+    }
+
+    fn carried(&self) -> bool {
+        matches!(self.app.dragging, Some(DragPayload::EffectSlot { .. }))
+    }
+}
+
+fn highlights(output: &egui::FullOutput) -> usize {
+    let color = theme::palette().drag_drop_highlight;
+    output
+        .shapes
+        .iter()
+        .filter(|clipped| {
+            matches!(&clipped.shape, egui::Shape::Rect(r)
+                if r.stroke.color == color)
+        })
+        .count()
+}
+
+#[test]
+fn a_plain_drag_from_a_slot_onto_another_track_moves_the_effect() {
+    crate::settings::with_temp_config_home(|| {
+        let mut r = rig();
+        let steps = r.app.app_undo_stack.len();
+        let target = r.tracks_row(1);
+        r.drag_to(target, egui::Modifiers::NONE);
+        assert!(
+            r.carried(),
+            "out of the pane the reorder is a carried effect"
+        );
+        assert_eq!(r.names(0), ["Gate", "Reverb"], "the chain is back in order");
+        let hover = r.frame(Vec::new(), egui::Modifiers::NONE);
+        assert!(highlights(&hover) > 0, "the row lights up");
+        r.let_go(target, egui::Modifiers::NONE);
+        assert_eq!(r.names(0), ["Reverb"]);
+        assert_eq!(r.names(1), ["Gate"]);
+        assert_eq!(r.app.app_undo_stack.len(), steps + 1, "one undo step");
+        assert!(r.app.dragging.is_none());
+    });
+}
+
+#[test]
+fn a_ctrl_drag_copies_the_effect() {
+    crate::settings::with_temp_config_home(|| {
+        let mut r = rig();
+        let ctrl = egui::Modifiers::COMMAND;
+        let target = r.mixer_row(1);
+        r.drag_to(target, ctrl);
+        r.let_go(target, ctrl);
+        assert_eq!(r.names(0), ["Gate", "Reverb"], "the original stays");
+        assert_eq!(r.names(1), ["Gate"]);
+    });
+}
+
+#[test]
+fn releasing_ctrl_mid_drag_turns_the_copy_into_a_move() {
+    crate::settings::with_temp_config_home(|| {
+        let mut r = rig();
+        let target = r.tracks_row(1);
+        r.drag_to(target, egui::Modifiers::COMMAND);
+        r.frame(Vec::new(), egui::Modifiers::NONE);
+        r.let_go(target, egui::Modifiers::NONE);
+        assert_eq!(r.names(0), ["Reverb"]);
+        assert_eq!(r.names(1), ["Gate"]);
+    });
+}
+
+#[test]
+fn an_automation_row_does_not_highlight_and_refuses_the_drop() {
+    crate::settings::with_temp_config_home(|| {
+        let mut r = rig();
+        let steps = r.app.app_undo_stack.len();
+        let target = r.tracks_row(2);
+        r.drag_to(target, egui::Modifiers::NONE);
+        let hover = r.frame(Vec::new(), egui::Modifiers::NONE);
+        assert_eq!(highlights(&hover), 0, "no row lights up");
+        r.let_go(target, egui::Modifiers::NONE);
+        assert_eq!(r.names(0), ["Gate", "Reverb"]);
+        assert_eq!(r.app.app_undo_stack.len(), steps);
+        let msg = r.app.status_message.clone().unwrap_or_default();
+        assert!(msg.contains("takes no effects"), "{msg}");
+    });
+}
+
+#[test]
+fn dropping_on_masters_mixer_row_copies_to_master() {
+    crate::settings::with_temp_config_home(|| {
+        let mut r = rig();
+        let master = r
+            .app
+            .audio
+            .as_ref()
+            .expect("an engine")
+            .master_effects
+            .clone();
+        let ctrl = egui::Modifiers::COMMAND;
+        let target = r.master_pane();
+        r.drag_to(target, ctrl);
+        r.let_go(target, ctrl);
+        let on_master: Vec<String> = master
+            .snapshot()
+            .iter()
+            .map(|s| s.display_name.clone())
+            .collect();
+        assert_eq!(on_master, ["Gate"]);
+        assert_eq!(r.names(0), ["Gate", "Reverb"], "a copy leaves the original");
+    });
+}
+
+#[test]
+fn the_cursor_is_grabbing_copy_or_no_drop() {
+    crate::settings::with_temp_config_home(|| {
+        let mut r = rig();
+        let row = r.tracks_row(1);
+        r.drag_to(row, egui::Modifiers::NONE);
+        let icon = |o: egui::FullOutput| o.platform_output.cursor_icon;
+        assert_eq!(
+            icon(r.frame(Vec::new(), egui::Modifiers::NONE)),
+            egui::CursorIcon::Grabbing
+        );
+        assert_eq!(
+            icon(r.frame(Vec::new(), egui::Modifiers::COMMAND)),
+            egui::CursorIcon::Copy,
+            "Ctrl held mid-drag"
+        );
+        assert_eq!(
+            icon(r.frame(Vec::new(), egui::Modifiers::NONE)),
+            egui::CursorIcon::Grabbing,
+            "and released again"
+        );
+        let refused = r.tracks_row(2);
+        r.frame(
+            vec![egui::Event::PointerMoved(refused)],
+            egui::Modifiers::NONE,
+        );
+        assert_eq!(
+            icon(r.frame(Vec::new(), egui::Modifiers::NONE)),
+            egui::CursorIcon::NoDrop
+        );
+    });
+}
+
+#[test]
+fn a_drag_inside_the_pane_still_reorders() {
+    crate::settings::with_temp_config_home(|| {
+        let mut r = rig();
+        let rects = slot_rects(&r.ctx);
+        let to = grab(rects[1]);
+        let from = r.first_slot();
+        r.frame(
+            vec![egui::Event::PointerMoved(from), press(from)],
+            egui::Modifiers::NONE,
+        );
+        for step in 1..=6 {
+            let pos = from.lerp(to, step as f32 / 6.0);
+            r.frame(vec![egui::Event::PointerMoved(pos)], egui::Modifiers::NONE);
+            assert!(!r.carried(), "never leaves the pane");
+        }
+        r.let_go(to, egui::Modifiers::NONE);
+        assert_eq!(r.names(0), ["Reverb", "Gate"]);
+    });
+}
+
+#[test]
+fn a_carried_effect_that_comes_back_over_the_pane_resumes_the_reorder() {
+    crate::settings::with_temp_config_home(|| {
+        let mut r = rig();
+        let rects = slot_rects(&r.ctx);
+        let second = grab(rects[1]);
+        let away = r.tracks_row(1);
+        r.drag_to(away, egui::Modifiers::NONE);
+        assert!(r.carried());
+        for step in 1..=6 {
+            let pos = away.lerp(second, step as f32 / 6.0);
+            r.frame(vec![egui::Event::PointerMoved(pos)], egui::Modifiers::NONE);
+        }
+        assert!(!r.carried(), "back in the pane");
+        r.let_go(second, egui::Modifiers::NONE);
+        assert_eq!(r.names(0), ["Reverb", "Gate"]);
+        assert_eq!(r.names(1), Vec::<String>::new());
+    });
+}
+
+#[test]
+fn escape_cancels_the_drag() {
+    crate::settings::with_temp_config_home(|| {
+        let mut r = rig();
+        let target = r.tracks_row(1);
+        r.drag_to(target, egui::Modifiers::NONE);
+        assert!(r.carried());
+        let escape = |pressed| egui::Event::Key {
+            key: egui::Key::Escape,
+            physical_key: Some(egui::Key::Escape),
+            pressed,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        r.frame(vec![escape(true), escape(false)], egui::Modifiers::NONE);
+        assert!(!r.carried());
+        r.let_go(target, egui::Modifiers::NONE);
+        assert_eq!(r.names(0), ["Gate", "Reverb"]);
+        assert_eq!(r.names(1), Vec::<String>::new());
+    });
+}

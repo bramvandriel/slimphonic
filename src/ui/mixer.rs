@@ -21,6 +21,9 @@ pub(crate) const ENDPOINT_PROBE_ID: &str = "mixer_endpoint_probe";
 pub(crate) const ROWS_PROBE_ID: &str = "mixer_rows_probe";
 /// Where the last frame drew Master's connector, for tests.
 #[cfg(test)]
+pub(crate) const MASTER_PANE_PROBE_ID: &str = "mixer_master_pane_probe";
+/// Where the last frame drew Master's connector, for tests.
+#[cfg(test)]
 pub(crate) const MASTER_ENDPOINT_PROBE_ID: &str = "mixer_master_endpoint_probe";
 use super::widgets::{paint_filled_curve, vu_knob_ui, KnobSize};
 
@@ -377,6 +380,8 @@ struct MixerFrame {
     /// A cable pulled from a strip: that track becomes the focus.
     focus_track_idx: Option<usize>,
     select_master: bool,
+    /// Master's whole pane, where a carried effect lands on Master.
+    master_pane_rect: egui::Rect,
     /// This frame's eraser stroke, checked against the drawn ropes.
     eraser_stroke: Option<(egui::Pos2, egui::Pos2)>,
 }
@@ -453,8 +458,12 @@ impl SlimphonicApp {
             click_track_idx,
             focus_track_idx,
             select_master,
+            master_pane_rect: egui::Rect::NOTHING,
             eraser_stroke,
         };
+        // Each strip's row and the part of the list on screen, for a carried effect.
+        let mut effect_rows: Vec<(u64, crate::TrackKind, egui::Rect)> = Vec::new();
+        let mut rows_viewport = egui::Rect::NOTHING;
 
         let mixer_panel_response = egui::SidePanel::right("mixer")
             .resizable(false)
@@ -509,6 +518,7 @@ impl SlimphonicApp {
                                 // off-screen track still needs its endpoint.
                                 let rows_origin = ui.cursor().min;
                                 let rows_width = ui.available_width();
+                                rows_viewport = ui.clip_rect();
                                 #[cfg(test)]
                                 let mut rows_probe: Vec<(
                                     u64,
@@ -522,6 +532,7 @@ impl SlimphonicApp {
                                         continue;
                                     }
                                     let rect = layout.rect(rows_origin, rows_width);
+                                    effect_rows.push((track.id, track.kind, rect));
                                     let already_selected =
                                         frame.selected_source_id == Some(track.id);
                                     let builder = egui::UiBuilder::new()
@@ -552,6 +563,12 @@ impl SlimphonicApp {
                             });
                     });
             });
+
+        #[cfg(test)]
+        ctx.data_mut(|d| {
+            d.insert_temp(egui::Id::new(MASTER_PANE_PROBE_ID), frame.master_pane_rect)
+        });
+        self.carried_effect_over_mixer(ctx, &effect_rows, rows_viewport, frame.master_pane_rect);
 
         // A click in the Mixer unloads the clip cursor (see `loaded_clip`).
         if mixer_panel_response.response.contains_pointer() && ctx.input(|i| i.pointer.any_click())
@@ -615,10 +632,63 @@ impl SlimphonicApp {
         ctx.request_repaint_after(repaint_after);
     }
 
+    /// A carried effect (`DragPayload::EffectSlot`) over a strip or Master's
+    /// pane: a chain that takes it lights up in the drop colour and takes the
+    /// drop on release; an Automation strip shows NoDrop and says why on release.
+    fn carried_effect_over_mixer(
+        &mut self,
+        ctx: &egui::Context,
+        rows: &[(u64, crate::TrackKind, egui::Rect)],
+        viewport: egui::Rect,
+        master: egui::Rect,
+    ) {
+        let Some(DragPayload::EffectSlot { from, .. }) = &self.dragging else {
+            return;
+        };
+        let from = *from;
+        let Some(pos) = ctx.input(|i| i.pointer.interact_pos()) else {
+            return;
+        };
+        let (chain, takes, rect) = if master.contains(pos) {
+            (crate::EffectChainId::Master, true, master)
+        } else if viewport.contains(pos) {
+            match rows.iter().find(|(_, _, r)| r.contains(pos)) {
+                Some((id, kind, r)) => (
+                    crate::EffectChainId::Track(*id),
+                    *kind != crate::TrackKind::Automation,
+                    *r,
+                ),
+                None => return,
+            }
+        } else {
+            return;
+        };
+        if chain == from {
+            return;
+        }
+        if takes {
+            ctx.layer_painter(egui::LayerId::new(
+                egui::Order::Foreground,
+                egui::Id::new("mixer_effect_drop"),
+            ))
+            .rect_stroke(
+                rect.shrink(1.0),
+                2.0,
+                egui::Stroke::new(2.0_f32, theme::palette().drag_drop_highlight),
+            );
+        } else {
+            ctx.set_cursor_icon(egui::CursorIcon::NoDrop);
+        }
+        if ctx.input(|i| i.pointer.any_released()) {
+            self.drop_effect_slot(ctx, chain);
+        }
+    }
+
     /// The Master pane's content: its Pan/Volume knobs with stereo VU,
     /// its routing endpoint (a destination only), the loudness chart, and
     /// a click anywhere selecting Master.
     fn draw_master_row(&mut self, ui: &mut egui::Ui, frame: &mut MixerFrame) {
+        frame.master_pane_rect = ui.max_rect();
         ui.separator();
         // The whole pane is a click target for selecting
         // Master, registered before its content so the

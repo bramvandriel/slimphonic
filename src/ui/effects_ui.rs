@@ -3459,6 +3459,11 @@ struct ChainEdits {
     reordered_from: Option<Vec<u64>>,
     /// A missing plugin's action from its slot menu: the slot (`EffectSlot::id`) and what.
     missing: Option<(u64, MissingAction)>,
+    /// A reorder drag left the pane: the chain is back in its starting order
+    /// and this slot (id, name) is now carried to another track.
+    hand_off: Option<(u64, String)>,
+    /// A carried slot came back over the pane: the reorder drag resumes.
+    resumed: bool,
 }
 
 /// Tests only: every slot box the last frame drew, left to right.
@@ -3512,6 +3517,11 @@ fn draw_effect_chain_ui(
     selected_slot: &mut Option<u64>,
     accent: egui::Color32,
     dragging_effect: Option<&AnyPluginInfo>,
+    // Past this rect a reorder drag turns into a carried effect (`DragPayload::EffectSlot`);
+    // `in_hand` is such a slot (`EffectSlot::id`) of this chain, resumed when the
+    // pointer is back inside.
+    pane_rect: egui::Rect,
+    in_hand: Option<u64>,
     pointer_pos: Option<egui::Pos2>,
     pointer_released: bool,
     available_effects: &[AnyPluginInfo],
@@ -3537,11 +3547,22 @@ fn draw_effect_chain_ui(
         "effect_reorder_drag",
         chain as *const effects::EffectChain as usize,
     ));
-    let dragging_slot: Option<usize> = ui
+    let mut dragging_slot: Option<usize> = ui
         .memory(|m| m.data.get_temp::<Option<usize>>(reorder_drag_id))
         .flatten();
     // The chain's order when the reorder drag started, for its undo step.
     let reorder_start_id = reorder_drag_id.with("start_order");
+    let mut resumed = false;
+    let mut hand_off: Option<(u64, String)> = None;
+    if let (Some(slot_id), Some(pos)) = (in_hand, pointer_pos) {
+        if pane_rect.contains(pos) {
+            if let Some(idx) = chain.snapshot().iter().position(|s| s.id == slot_id) {
+                ui.memory_mut(|m| m.data.insert_temp(reorder_drag_id, Some(idx)));
+                dragging_slot = Some(idx);
+                resumed = true;
+            }
+        }
+    }
     let mut reorder: Option<(usize, usize)> = None;
 
     // Middle-drag panning, as on the timeline -- but written straight
@@ -3621,7 +3642,8 @@ fn draw_effect_chain_ui(
                         // dragged_by"), so a middle-mouse pan gesture over
                         // this slot picked up and reordered it instead of
                         // panning the row (reported live).
-                        if drag_response.dragged_by(egui::PointerButton::Primary) {
+                        if in_hand.is_none() && drag_response.dragged_by(egui::PointerButton::Primary)
+                        {
                             ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
                         }
                         // Same select-then-open shape as a track's own name
@@ -3867,6 +3889,28 @@ fn draw_effect_chain_ui(
                             }
                         }
                     }
+                    // Out of the pane the reorder becomes a carried effect: the chain goes
+                    // back to its order before the drag.
+                    if let (Some(from), Some(pos)) = (dragging_slot, pointer_pos) {
+                        if !pointer_released && !pane_rect.contains(pos) {
+                            if let Some(carried) = slots.get(from) {
+                                hand_off = Some((carried.id, carried.display_name.clone()));
+                            }
+                            let start = ui.memory_mut(|m| {
+                                m.data.insert_temp(reorder_drag_id, None::<usize>);
+                                m.data.get_temp::<Vec<u64>>(reorder_start_id)
+                            });
+                            if let Some(start) = start {
+                                chain.edit(|slots| {
+                                    slots.sort_by_key(|s| {
+                                        start.iter().position(|id| *id == s.id).unwrap_or(usize::MAX)
+                                    })
+                                });
+                            }
+                            dragging_slot = None;
+                            reorder = None;
+                        }
+                    }
                     // A "holding" ghost label follows the cursor while reordering
                     // (local, since there's no `&mut self` for the app-global ghost).
                     if let Some(from) = dragging_slot {
@@ -4006,6 +4050,8 @@ fn draw_effect_chain_ui(
         removed: removed_slot,
         reordered_from,
         missing: missing_action,
+        hand_off,
+        resumed,
     }
 }
 
@@ -4125,6 +4171,19 @@ impl SlimphonicApp {
                 .map(|c| ChainOwner::Track(c.track.clone()))
         };
         let master_chain = self.audio.as_ref().map(|a| a.master_effects.clone());
+        let shown_chain_id = if shown_master {
+            Some(crate::EffectChainId::Master)
+        } else {
+            shown_track_id.map(crate::EffectChainId::Track)
+        };
+        let in_hand = match &self.dragging {
+            Some(DragPayload::EffectSlot { from, slot_id, .. })
+                if Some(*from) == shown_chain_id =>
+            {
+                Some(*slot_id)
+            }
+            _ => None,
+        };
         let dragging_effect = match &self.dragging {
             Some(DragPayload::Plugin(p)) if !p.is_instrument() => Some(p.clone()),
             _ => None,
@@ -4167,6 +4226,11 @@ impl SlimphonicApp {
             .resizable(false)
             .exact_height(panel_height)
             .show(ctx, |ui| {
+                // The whole pane, margins included: where a reorder drag stays a reorder.
+                let pane_rect = egui::Rect::from_min_max(
+                    ui.max_rect().min - egui::vec2(panel_margin.left, panel_margin.top),
+                    ui.max_rect().max + egui::vec2(panel_margin.right, panel_margin.bottom),
+                );
                 // Registered before the header and the slots, so every widget
                 // drawn later wins its own click and this one only sees the
                 // pane's bare background.
@@ -4314,6 +4378,8 @@ impl SlimphonicApp {
                                 &mut self.selected_effect_slot,
                                 slot_selection_accent,
                                 dragging_effect.as_ref(),
+                                pane_rect,
+                                in_hand,
                                 pointer_pos,
                                 pointer_released,
                                 &available_effects,
@@ -4331,6 +4397,8 @@ impl SlimphonicApp {
                             &mut self.selected_effect_slot,
                             slot_selection_accent,
                             dragging_effect.as_ref(),
+                            pane_rect,
+                            in_hand,
                             pointer_pos,
                             pointer_released,
                             &available_effects,
@@ -4343,14 +4411,18 @@ impl SlimphonicApp {
         if background_clicked {
             self.left_tab = crate::ui::LeftTab::Effects;
         }
-        let chain_id = match &chain_owner {
-            Some(ChainOwner::Master) => Some(crate::EffectChainId::Master),
-            Some(ChainOwner::Track(_)) => shown_track_id.map(crate::EffectChainId::Track),
-            None => None,
-        };
-        let Some(chain_id) = chain_id else {
+        let Some(chain_id) = shown_chain_id.filter(|_| chain_owner.is_some()) else {
             return;
         };
+        if let Some((slot_id, name)) = edits.hand_off {
+            self.dragging = Some(DragPayload::EffectSlot {
+                from: chain_id,
+                slot_id,
+                name,
+            });
+        } else if edits.resumed {
+            self.dragging = None;
+        }
         if let Some(before) = edits.reordered_from {
             self.effect_chain_reordered(chain_id, &before);
         }
@@ -6394,6 +6466,8 @@ mod knob_taper_tests {
                     &mut None,
                     egui::Color32::WHITE,
                     None,
+                    egui::Rect::EVERYTHING,
+                    None,
                     None,
                     false,
                     &[],
@@ -6459,6 +6533,8 @@ mod knob_taper_tests {
                         &mut None,
                         egui::Color32::WHITE,
                         None,
+                        egui::Rect::EVERYTHING,
+                        None,
                         None,
                         false,
                         &[],
@@ -6513,6 +6589,8 @@ mod knob_taper_tests {
                         chain,
                         &mut None,
                         egui::Color32::WHITE,
+                        None,
+                        egui::Rect::EVERYTHING,
                         None,
                         None,
                         false,
@@ -8157,6 +8235,8 @@ mod mini_curve_slot_tests {
                     &mut None,
                     egui::Color32::WHITE,
                     None,
+                    egui::Rect::EVERYTHING,
+                    None,
                     None,
                     false,
                     &[],
@@ -8238,7 +8318,19 @@ mod mini_curve_slot_tests {
     ) -> Vec<egui::Color32> {
         let out = ctx.run(Default::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
-                draw_effect_chain_ui(ui, chain, &mut None, accent, None, None, false, &[], None);
+                draw_effect_chain_ui(
+                    ui,
+                    chain,
+                    &mut None,
+                    accent,
+                    None,
+                    egui::Rect::EVERYTHING,
+                    None,
+                    None,
+                    false,
+                    &[],
+                    None,
+                );
             });
         });
         let solid = |stroke: &egui::epaint::PathStroke| match stroke.color {
@@ -8300,7 +8392,19 @@ mod mini_curve_slot_tests {
     ) -> Vec<egui::Color32> {
         let out = ctx.run(Default::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
-                draw_effect_chain_ui(ui, chain, &mut None, accent, None, None, false, &[], None);
+                draw_effect_chain_ui(
+                    ui,
+                    chain,
+                    &mut None,
+                    accent,
+                    None,
+                    egui::Rect::EVERYTHING,
+                    None,
+                    None,
+                    false,
+                    &[],
+                    None,
+                );
             });
         });
         out.shapes
@@ -9959,6 +10063,8 @@ mod chain_power_toggle_tests {
                         &chain,
                         &mut None,
                         egui::Color32::WHITE,
+                        None,
+                        egui::Rect::EVERYTHING,
                         None,
                         None,
                         false,

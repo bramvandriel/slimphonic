@@ -442,6 +442,14 @@ enum DragPayload {
     /// Automation lane makes a fresh generated clip and places it.
     NewLfoMacher,
     Plugin(AnyPluginInfo),
+    /// A configured effect carried out of the Filters & Effects pane
+    /// (`app_effect_move.rs`): dropping it on another track's row, strip or
+    /// Master's pane moves it there, or copies it while the copy modifier is held.
+    EffectSlot {
+        from: EffectChainId,
+        slot_id: u64,
+        name: String,
+    },
     /// A track dragged by its row background, name or an empty lane spot:
     /// the grabbed track, which moves with the rest of the selection as
     /// one block.
@@ -2230,6 +2238,10 @@ impl eframe::App for SlimphonicApp {
         self.keyboard_feed
             .feed(ctx, self.keyboard_as_midi_enabled, main_focused_now);
 
+        // Escape and the live Move/Copy cursor of a carried effect; the rows
+        // that refuse it set NoDrop later in the frame.
+        self.handle_effect_drag(ctx);
+
         // A ghost label follows the cursor while dragging (`ui::draw_drag_
         // ghost`, shared with any plugin editor's own separate viewport
         // that's a valid cross-window drop target — the Drum Kit's own
@@ -2273,6 +2285,14 @@ impl eframe::App for SlimphonicApp {
                     format!("{} {}", icons::INSTRUMENT, plugin.name())
                 }
                 DragPayload::Plugin(plugin) => format!("{} {}", icons::EFFECT, plugin.name()),
+                DragPayload::EffectSlot { name, .. } => {
+                    let verb = if app_effect_move::copy_held(ctx) {
+                        "Copy"
+                    } else {
+                        "Move"
+                    };
+                    format!("{} {verb} {name}", icons::EFFECT)
+                }
                 DragPayload::RouteConnection { .. } => "🔗 Route".to_string(),
                 DragPayload::TrackReorder { .. } => "↕ Reorder".to_string(),
             };

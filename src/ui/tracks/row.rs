@@ -2696,7 +2696,18 @@ pub(super) fn draw_row_drop_targets(
         TracksDropZone::Lane { beat, .. } => (true, beat),
         _ => (false, 0.0),
     };
+    // A carried effect: its own chain's row is not a target (the reorder in
+    // the pane is that), an Automation row refuses it.
+    let carried_effect = match row.dragging.as_ref() {
+        Some(DragPayload::EffectSlot { from, .. }) => {
+            Some(*from == crate::EffectChainId::Track(track_id))
+        }
+        _ => None,
+    };
     let target = row.dragging.as_ref().and_then(|payload| {
+        if carried_effect == Some(true) {
+            return None;
+        }
         // A set moves in time only, so any lane takes it.
         if row.set_drag.is_some() && on_lane {
             return Some(RowDropTarget::Lane);
@@ -2738,7 +2749,12 @@ pub(super) fn draw_row_drop_targets(
         }
         None => {}
     }
-    if target.is_some() && row.pointer_released {
+    let refused_effect = carried_effect == Some(false) && target.is_none();
+    if refused_effect {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::NoDrop);
+    }
+    // The refused drop still goes through, for the status line that says why.
+    if (target.is_some() || refused_effect) && row.pointer_released {
         row.actions.drop_target = Some((i, lane_rect));
     }
     // A MIDI file let go over a row that takes no MIDI clips says why

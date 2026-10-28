@@ -10,14 +10,53 @@ use crate::app_freeze::unfreeze_to_edit_message;
 use crate::effects::{self, SlotInput};
 use crate::lock::LockIgnorePoison;
 use crate::ui::effects_ui::offers;
-use crate::{EffectChainId, RouteTarget, SlimphonicApp, TrackKind};
+use crate::{DragPayload, EffectChainId, RouteTarget, SlimphonicApp, TrackKind};
+
+/// Whether the copy modifier is held right now.
+pub(crate) fn copy_held(ctx: &egui::Context) -> bool {
+    let mods = ctx.input(|i| i.modifiers);
+    crate::controls::current().copy_drag(&mods)
+}
 
 impl SlimphonicApp {
+    /// Each frame a carried effect is held: Escape lets it go, and the cursor
+    /// says Move (grabbing hand) or Copy. A row that cannot take it sets
+    /// NoDrop later in the frame.
+    pub(crate) fn handle_effect_drag(&mut self, ctx: &egui::Context) {
+        if !matches!(self.dragging, Some(DragPayload::EffectSlot { .. })) {
+            return;
+        }
+        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            self.dragging = None;
+            return;
+        }
+        ctx.set_cursor_icon(if copy_held(ctx) {
+            egui::CursorIcon::Copy
+        } else {
+            egui::CursorIcon::Grabbing
+        });
+    }
+
+    /// The carried effect let go over chain `to`: a copy while the copy
+    /// modifier is held at this moment, else a move. A refusal says why in
+    /// the status bar.
+    pub(crate) fn drop_effect_slot(&mut self, ctx: &egui::Context, to: EffectChainId) {
+        let Some(DragPayload::EffectSlot { from, slot_id, .. }) = self.dragging.take() else {
+            return;
+        };
+        if from == to {
+            return;
+        }
+        if copy_held(ctx) {
+            self.copy_effect_to(from, slot_id, to);
+        } else {
+            self.move_effect_to(from, slot_id, to);
+        }
+    }
+
     /// An exact copy of slot `slot_id` of chain `from`, appended to chain
     /// `to`. Returns whether it was made; a refusal says why in the status
     /// bar.
-    // Called by the drag (ED2).
-    #[allow(dead_code)]
     pub(crate) fn copy_effect_to(
         &mut self,
         from: EffectChainId,
@@ -28,8 +67,6 @@ impl SlimphonicApp {
     }
 
     /// `copy_effect_to`, then the original leaves its chain.
-    // Called by the drag (ED2).
-    #[allow(dead_code)]
     pub(crate) fn move_effect_to(
         &mut self,
         from: EffectChainId,

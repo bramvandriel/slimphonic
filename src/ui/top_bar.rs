@@ -480,12 +480,16 @@ impl SlimphonicApp {
                             | DragPayload::AutomationFromLibrary(_)
                             | DragPayload::NewLfoMacher => self.dragged_automation_name(payload),
                             DragPayload::Plugin(plugin) => plugin.name().to_string(),
+                            DragPayload::EffectSlot { name, .. } => name.clone(),
                             DragPayload::RouteConnection { .. } => "connection".to_string(),
                             DragPayload::TrackReorder { .. } => "track".to_string(),
                         };
                         let hint = match payload {
                             DragPayload::Plugin(p) if !p.is_instrument() => {
                                 "drop on the selected track or Master's effect chain"
+                            }
+                            DragPayload::EffectSlot { .. } => {
+                                "drop on a track to move it, with the copy modifier to copy it"
                             }
                             DragPayload::RouteConnection { .. } => {
                                 "drop on Master's dot or a bus track's dot"

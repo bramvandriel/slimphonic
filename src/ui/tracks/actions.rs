@@ -276,7 +276,11 @@ impl SlimphonicApp {
         }
         self.apply_ruler_output(ruler, effective_snap);
         if let Some((idx, drop_lane_rect)) = drop_target {
-            if let Some(payload) = self.dragging.take() {
+            if matches!(self.dragging, Some(DragPayload::EffectSlot { .. })) {
+                if let Some(id) = self.tracks.get(idx).map(|t| t.id) {
+                    self.drop_effect_slot(ctx, crate::EffectChainId::Track(id));
+                }
+            } else if let Some(payload) = self.dragging.take() {
                 let beat = pointer_pos
                     .map(|p| view.x_to_beat(drop_lane_rect, p.x))
                     .unwrap_or(0.0);
@@ -919,6 +923,8 @@ impl SlimphonicApp {
                     }
                 }
             },
+            // Needs the live modifiers: `apply_tracks_pane_actions` resolves it.
+            DragPayload::EffectSlot { .. } => {}
             // A routing connection only means anything on a mixer dot.
             DragPayload::RouteConnection { .. } => {}
             // Resolved over all rows at once (`track_drop`).
