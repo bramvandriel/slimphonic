@@ -109,23 +109,49 @@ pub(crate) fn waveform_playhead_ui(
     );
 }
 
+/// Which part of the plot height a marker can be grabbed in. Two markers
+/// that coincide take one band each; the line is full height either way.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum MarkerBand {
+    /// The whole height, with a triangle handle at the top.
+    Full,
+    /// The upper half, with a tab at the top.
+    Upper,
+    /// The lower half, with a tab at the bottom.
+    Lower,
+}
+
 /// One draggable vertical marker at normalized `*pos`, with a handle and
-/// `label`. Updates `*pos` and returns whether it changed this frame.
-pub(crate) fn waveform_marker_ui(
+/// `label`, grabbed in `band`. Updates `*pos` and returns whether it
+/// changed this frame.
+pub(crate) fn waveform_marker_in_band(
     ui: &mut egui::Ui,
     id: egui::Id,
     plot_rect: egui::Rect,
     pos: &mut f32,
     color: egui::Color32,
     label: &str,
+    band: MarkerBand,
 ) -> bool {
     const HANDLE_SIZE: f32 = 8.0;
+    const TAB_HEIGHT: f32 = 6.0;
     let x = plot_rect.left() + pos.clamp(0.0, 1.0) * plot_rect.width();
     let handle_center = egui::pos2(x, plot_rect.top() + HANDLE_SIZE * 0.5);
-    let grab_rect = egui::Rect::from_center_size(
-        handle_center,
-        egui::vec2(HANDLE_SIZE * 2.0, plot_rect.height()),
-    );
+    let mid = plot_rect.center().y;
+    let grab_rect = match band {
+        MarkerBand::Full => egui::Rect::from_center_size(
+            handle_center,
+            egui::vec2(HANDLE_SIZE * 2.0, plot_rect.height()),
+        ),
+        MarkerBand::Upper => egui::Rect::from_min_max(
+            egui::pos2(x - HANDLE_SIZE, plot_rect.top()),
+            egui::pos2(x + HANDLE_SIZE, mid),
+        ),
+        MarkerBand::Lower => egui::Rect::from_min_max(
+            egui::pos2(x - HANDLE_SIZE, mid),
+            egui::pos2(x + HANDLE_SIZE, plot_rect.bottom()),
+        ),
+    };
     // Inert inside an inactive scope: its cover can't reach a marker,
     // which interacts outside the scope's own rect.
     let live = super::takes_raw_input(ui);
@@ -164,15 +190,31 @@ pub(crate) fn waveform_marker_ui(
         ],
         egui::Stroke::new(1.5f32, stroke_color),
     );
-    painter.add(egui::Shape::convex_polygon(
-        vec![
-            egui::pos2(x - HANDLE_SIZE * 0.5, plot_rect.top()),
-            egui::pos2(x + HANDLE_SIZE * 0.5, plot_rect.top()),
-            egui::pos2(x, plot_rect.top() + HANDLE_SIZE),
-        ],
-        stroke_color,
-        egui::Stroke::NONE,
-    ));
+    match band {
+        MarkerBand::Full => {
+            painter.add(egui::Shape::convex_polygon(
+                vec![
+                    egui::pos2(x - HANDLE_SIZE * 0.5, plot_rect.top()),
+                    egui::pos2(x + HANDLE_SIZE * 0.5, plot_rect.top()),
+                    egui::pos2(x, plot_rect.top() + HANDLE_SIZE),
+                ],
+                stroke_color,
+                egui::Stroke::NONE,
+            ));
+        }
+        MarkerBand::Upper | MarkerBand::Lower => {
+            let y = if band == MarkerBand::Upper {
+                plot_rect.top()
+            } else {
+                plot_rect.bottom() - TAB_HEIGHT
+            };
+            let tab = egui::Rect::from_min_size(
+                egui::pos2(x - HANDLE_SIZE * 0.5, y),
+                egui::vec2(HANDLE_SIZE, TAB_HEIGHT),
+            );
+            painter.rect_filled(tab, 1.0, stroke_color);
+        }
+    }
     changed
 }
 
@@ -867,9 +909,23 @@ impl WaveView {
         color: egui::Color32,
         hint: &str,
     ) -> Option<f32> {
+        self.marker_in(ui, id, whole_frac, color, hint, MarkerBand::Full)
+    }
+
+    /// [`Self::marker`] grabbed only in `band`.
+    pub(crate) fn marker_in(
+        &self,
+        ui: &mut egui::Ui,
+        id: egui::Id,
+        whole_frac: f32,
+        color: egui::Color32,
+        hint: &str,
+        band: MarkerBand,
+    ) -> Option<f32> {
         let mut visible = self.visible_frac_of(whole_frac);
-        (Self::in_view(visible) && waveform_marker_ui(ui, id, self.rect, &mut visible, color, hint))
-            .then(|| self.whole_frac_of(visible))
+        (Self::in_view(visible)
+            && waveform_marker_in_band(ui, id, self.rect, &mut visible, color, hint, band))
+        .then(|| self.whole_frac_of(visible))
     }
 }
 

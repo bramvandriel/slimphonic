@@ -25,8 +25,8 @@ use super::widgets::{
     percent_of_control, pill_width_for, push_to_floor, stretch_last, text_width, titled_pane,
     titled_pane_inner_width, titled_pane_with_switch, toggle_pill, waveform_peaks_ui,
     waveform_playhead_ui, waveform_region_ui, waveform_scrollbar, widget_state_scope, AdsrLabels,
-    BrowseDialog, KnobFormat, KnobSize, WaveView, WidgetState, FINE_FORMAT, PANEL_ROW_GAP,
-    PILL_HEIGHT, PILL_SPACING, PUSH_TO_FLOOR_SLACK, STEP_FORMAT,
+    BrowseDialog, KnobFormat, KnobSize, MarkerBand, WaveView, WidgetState, FINE_FORMAT,
+    PANEL_ROW_GAP, PILL_HEIGHT, PILL_SPACING, PUSH_TO_FLOOR_SLACK, STEP_FORMAT,
 };
 use crate::{effects, name_color, theme, InstrumentHandle};
 
@@ -53,6 +53,10 @@ pub(crate) struct WaveformCache {
     /// of the transport's `snap_enabled`. Off by default, since most
     /// samples aren't tempo-locked.
     snap_to_grid: bool,
+    /// The unsnapped position of the marker being dragged (its id), so a
+    /// snap that pulls the marker back cannot swallow the small per-frame
+    /// drag steps; cleared when the pointer is up.
+    raw_drag: Option<(egui::Id, f32)>,
 }
 
 /// Peak buckets per view; enough for a full-width panel.
@@ -60,6 +64,13 @@ const WAVEFORM_BUCKET_COUNT: usize = 512;
 /// How far (in frames, both directions) zero-crossing snap searches;
 /// about 40ms at typical rates.
 const ZERO_CROSSING_SEARCH_RADIUS: usize = 2000;
+/// Half the width of a marker's grab zone (`waveform_marker_in_band`'s handle
+/// size); the loop body drag starts outside it.
+const MARKER_GRAB_HALF_WIDTH: f32 = 8.0;
+/// How near (px) an onset must be for a dragged marker to take it.
+const ONSET_SNAP_PX: f32 = 6.0;
+/// The frame count the markers clamp against with nothing loaded.
+const NO_SAMPLE_FRAMES: usize = 48_000;
 /// A decode target for the waveform only; the exact rate doesn't affect
 /// the plot.
 const WAVEFORM_DECODE_SAMPLE_RATE: u32 = 48_000;
@@ -648,11 +659,15 @@ fn loop_pane(
         if let Some(mode) = p.control("Loop Mode") {
             let w = mode_w;
             let pills = indexed_pills(&LOOP_MODE_LABELS);
+            let was_on = p.loop_on();
             for pair in pills.chunks(2) {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = PILL_SPACING;
                     control_pills(ui, mode, pair, w);
                 });
+            }
+            if !was_on && p.loop_on() {
+                loop_takes_play_region(p);
             }
         }
         let w = button_w;
@@ -707,6 +722,24 @@ fn stretch_pane(ui: &mut egui::Ui, height: f32, width: Option<f32>) -> egui::Rec
     .0
 }
 
+/// Switching a loop on while it still spans the whole sample and the play
+/// region does not: the loop becomes the play region (Simpler's default).
+fn loop_takes_play_region(p: &Panes) {
+    let (Some(ps), Some(pe), Some(ls), Some(le)) = (
+        p.control("Play Start"),
+        p.control("Play End"),
+        p.control("Loop Start"),
+        p.control("Loop End"),
+    ) else {
+        return;
+    };
+    let (play_start, play_end) = (ps.value.get(), pe.value.get());
+    if ls.value.get() == 0.0 && le.value.get() == 1.0 && (play_start != 0.0 || play_end != 1.0) {
+        crate::parameters::apply_user_edit(ls, play_start);
+        crate::parameters::apply_user_edit(le, play_end);
+    }
+}
+
 /// Applies the Loop pane's clicks: the Grid snap is the panel's own
 /// (independent of the transport's), Start/End→0 move a loop point to
 /// the nearest zero crossing of the edit-applied sample.
@@ -752,9 +785,52 @@ fn snap_frac_to_grid(whole_frac: f32, total_secs: f32, tempo_bpm: f32) -> f32 {
     (snapped_secs / total_secs).clamp(0.0, 1.0)
 }
 
+/// Where a dragged marker may snap, in the order `marker_snap` tries them.
+struct SnapSources<'a> {
+    /// Onset positions as whole-sample fractions.
+    onsets: &'a [f32],
+    /// How close an onset must be to win: 6 px at the current zoom, as a
+    /// whole-sample fraction.
+    onset_radius_frac: f32,
+    /// `(total_secs, tempo_bpm)` while Grid is on.
+    grid: Option<(f32, f32)>,
+    /// The sample whose zero crossings the marker falls back to.
+    zero: Option<&'a sample_asset::SampleAsset>,
+}
+
+/// The one snap rule of every marker: free (precision modifier) stays put;
+/// else a near onset; else the tempo grid; else the nearest zero crossing.
+fn marker_snap(frac: f32, sources: &SnapSources, mods_free: bool) -> f32 {
+    if mods_free {
+        return frac;
+    }
+    let near_onset = sources
+        .onsets
+        .iter()
+        .copied()
+        .filter(|o| (o - frac).abs() <= sources.onset_radius_frac)
+        .min_by(|a, b| (a - frac).abs().total_cmp(&(b - frac).abs()));
+    if let Some(onset) = near_onset {
+        return onset;
+    }
+    if let Some((total_secs, tempo_bpm)) = sources.grid {
+        return snap_frac_to_grid(frac, total_secs, tempo_bpm);
+    }
+    if let Some(asset) = sources.zero {
+        let frame_count = asset.frame_count();
+        if frame_count > 0 {
+            let from = (frac * frame_count as f32).round() as usize;
+            let at =
+                sample_asset::snap_to_zero_crossing(asset, 0, from, ZERO_CROSSING_SEARCH_RADIUS);
+            return (at as f32 / frame_count as f32).clamp(0.0, 1.0);
+        }
+    }
+    frac
+}
+
 /// The info strip (file name, length), the waveform `width` wide (the
-/// original dimmed, edited on top), the loop markers and crossfade
-/// region, the envelope overlay, a playhead, and the scrollbar. Loop
+/// original dimmed, edited on top, dimmed again outside the play region),
+/// the play and loop markers and crossfade region, the envelope overlay, a playhead, and the scrollbar. Loop
 /// params are `0.0..=1.0` fractions of the sample, the plot's own x-axis.
 #[allow(clippy::too_many_arguments)]
 fn draw_display(
@@ -815,15 +891,27 @@ fn draw_display(
     );
 
     let colors = theme::palette();
-    let (Some(loop_start), Some(loop_end), Some(crossfade)) = (
+    let (Some(loop_start), Some(loop_end), Some(crossfade), Some(play_start), Some(play_end)) = (
         p.control("Loop Start"),
         p.control("Loop End"),
         p.control("Loop Crossfade"),
+        p.control("Play Start"),
+        p.control("Play End"),
     ) else {
         return;
     };
-    let mut start = loop_start.value.get().clamp(0.0, 1.0);
-    let mut end = loop_end.value.get().clamp(0.0, 1.0);
+    let frame_count = cache
+        .asset
+        .as_ref()
+        .map_or(NO_SAMPLE_FRAMES, |a| a.frame_count());
+    let stored = sample_asset::MarkerSet {
+        play_start: play_start.value.get(),
+        play_end: play_end.value.get(),
+        loop_start: loop_start.value.get(),
+        loop_end: loop_end.value.get(),
+    };
+    let set = stored.clamped(frame_count);
+    let (start, end) = (set.loop_start, set.loop_end);
     let loop_len = (end - start).max(0.0);
     let crossfade_frac = crossfade.value.get().clamp(0.0, 1.0) * loop_len;
     let loop_on = p.loop_on();
@@ -837,6 +925,19 @@ fn draw_display(
     } else {
         (grey, grey.gamma_multiply(0.3))
     };
+
+    // What lies outside the play region never sounds: dimmed over the peaks.
+    if !cache.raw_peaks.is_empty() {
+        let dim = ui.visuals().panel_fill.gamma_multiply(0.55);
+        waveform_region_ui(
+            ui,
+            plot_rect,
+            0.0,
+            view.visible_frac_of(set.play_start),
+            dim,
+        );
+        waveform_region_ui(ui, plot_rect, view.visible_frac_of(set.play_end), 1.0, dim);
+    }
 
     if loop_len > 0.0 && crossfade_frac > 0.0 {
         waveform_region_ui(
@@ -872,25 +973,130 @@ fn draw_display(
 
     let start_id = egui::Id::new((Arc::as_ptr(p.handle), "loop_start_marker"));
     let end_id = egui::Id::new((Arc::as_ptr(p.handle), "loop_end_marker"));
+    let body_id = egui::Id::new((Arc::as_ptr(p.handle), "loop_body"));
+    let play_start_id = egui::Id::new((Arc::as_ptr(p.handle), "play_start_marker"));
+    let play_end_id = egui::Id::new((Arc::as_ptr(p.handle), "play_end_marker"));
+    let free = {
+        let mods = ui.input(|i| i.modifiers);
+        crate::controls::current().fine(&mods)
+    };
+    let gap = 1.0 / frame_count.max(1) as f32;
+    let secs_per_px_frac = if total_secs > 0.0 {
+        view.visible_secs / total_secs / plot_rect.width().max(1.0)
+    } else {
+        0.0
+    };
+    let sources = SnapSources {
+        onsets: &[],
+        onset_radius_frac: ONSET_SNAP_PX * secs_per_px_frac,
+        grid: cache.snap_to_grid.then_some((total_secs, tempo_bpm)),
+        zero: cache.asset.as_ref(),
+    };
+    let raw_drag = &mut cache.raw_drag;
+    // The snapped position for a marker reported at `dragged` while it
+    // sits at `current`: the step is added to the unsnapped anchor.
+    let mut drag = |id: egui::Id, current: f32, dragged: f32| {
+        let raw = match *raw_drag {
+            Some((held, raw)) if held == id => raw + (dragged - current),
+            _ => dragged,
+        };
+        *raw_drag = Some((id, raw));
+        marker_snap(raw, &sources, free)
+    };
+    let mut next = set;
+    let mut edited = false;
     // In a child over the plot, never allocated: a scope's allocation
-    // would add a row gap only while Loop is Off.
+    // would add a row gap only while Loop is Off. Play markers grab in the
+    // upper half, loop markers in the lower, so coincident ones both stay
+    // reachable.
     let mut markers = ui.new_child(egui::UiBuilder::new().max_rect(plot_rect));
+    // Live with Loop Off too: the play region is not the loop's.
+    let play_color = colors.play_marker;
+    if let Some(dragged) = view.marker_in(
+        &mut markers,
+        play_start_id,
+        set.play_start,
+        play_color,
+        "Play Start (drag)",
+        MarkerBand::Upper,
+    ) {
+        next.play_start = drag(play_start_id, set.play_start, dragged).min(set.play_end - gap);
+        edited = true;
+    }
+    if let Some(dragged) = view.marker_in(
+        &mut markers,
+        play_end_id,
+        set.play_end,
+        play_color,
+        "Play End (drag)",
+        MarkerBand::Upper,
+    ) {
+        next.play_end = drag(play_end_id, set.play_end, dragged).max(set.play_start + gap);
+        edited = true;
+    }
     widget_state_scope(&mut markers, WidgetState::active_if(loop_on), |ui| {
-        if let Some(dragged) = view.marker(ui, start_id, start, marker_color, "Loop Start (drag)") {
-            start = dragged;
-            if cache.snap_to_grid {
-                start = snap_frac_to_grid(start, total_secs, tempo_bpm);
+        if loop_on && secs_per_px_frac > 0.0 {
+            let x_of = |frac: f32| {
+                plot_rect.left() + view.visible_frac_of(frac).clamp(0.0, 1.0) * plot_rect.width()
+            };
+            let body = egui::Rect::from_min_max(
+                egui::pos2(x_of(start) + MARKER_GRAB_HALF_WIDTH, plot_rect.top()),
+                egui::pos2(x_of(end) - MARKER_GRAB_HALF_WIDTH, plot_rect.bottom()),
+            );
+            if body.width() > 0.0 {
+                let response = ui
+                    .interact(body, body_id, egui::Sense::drag())
+                    .on_hover_cursor(egui::CursorIcon::Grab);
+                if response.dragged_by(egui::PointerButton::Primary) {
+                    let moved = start + response.drag_delta().x * secs_per_px_frac;
+                    let new_start = drag(body_id, start, moved)
+                        .min(set.play_end - loop_len)
+                        .max(set.play_start);
+                    next.loop_start = new_start;
+                    next.loop_end = new_start + loop_len;
+                    edited = true;
+                }
             }
-            crate::parameters::apply_user_edit(loop_start, start.min(end));
         }
-        if let Some(dragged) = view.marker(ui, end_id, end, marker_color, "Loop End (drag)") {
-            end = dragged;
-            if cache.snap_to_grid {
-                end = snap_frac_to_grid(end, total_secs, tempo_bpm);
-            }
-            crate::parameters::apply_user_edit(loop_end, end.max(start));
+        if let Some(dragged) = view.marker_in(
+            ui,
+            start_id,
+            start,
+            marker_color,
+            "Loop Start (drag)",
+            MarkerBand::Lower,
+        ) {
+            next.loop_start = drag(start_id, start, dragged).min(end - gap);
+            edited = true;
+        }
+        if let Some(dragged) = view.marker_in(
+            ui,
+            end_id,
+            end,
+            marker_color,
+            "Loop End (drag)",
+            MarkerBand::Lower,
+        ) {
+            next.loop_end = drag(end_id, end, dragged).max(start + gap);
+            edited = true;
         }
     });
+    if edited {
+        let next = next.clamped(frame_count);
+        for (control, old, new) in [
+            (play_start, stored.play_start, next.play_start),
+            (play_end, stored.play_end, next.play_end),
+            (loop_start, stored.loop_start, next.loop_start),
+            (loop_end, stored.loop_end, next.loop_end),
+        ] {
+            if new != old {
+                crate::parameters::apply_user_edit(control, new);
+            }
+        }
+    }
+    if !ui.input(|i| i.pointer.any_down()) {
+        cache.raw_drag = None;
+    }
 
     // A live playhead from the plugin's playhead extension; repaint
     // continuously while a voice is active.
@@ -962,8 +1168,8 @@ fn probe_handle() -> Arc<InstrumentHandle> {
     )
 }
 
-/// The params the panel draws, as the plugin declares them (Polyphony,
-/// Play Start and Play End stay on the Generic tab until the panel draws them).
+/// The params the panel draws, as the plugin declares them (Polyphony
+/// stays on the Generic tab).
 fn probe_controls() -> Vec<effects::EffectControl> {
     probe_controls_from([
         ("Root Key", 0.0, 127.0, 60.0),
@@ -983,6 +1189,8 @@ fn probe_controls() -> Vec<effects::EffectControl> {
         ("Loop Start", 0.0, 1.0, 0.0),
         ("Loop End", 0.0, 1.0, 1.0),
         ("Loop Crossfade", 0.0, 1.0, 0.0),
+        ("Play Start", 0.0, 1.0, 0.0),
+        ("Play End", 0.0, 1.0, 1.0),
         ("Reverse", 0.0, 1.0, 0.0),
         ("Swap Stereo", 0.0, 1.0, 0.0),
         ("Remove DC Offset", 0.0, 1.0, 0.0),
@@ -1049,6 +1257,7 @@ mod panel_tests {
         cache: WaveformCache,
         picker: SamplePicker,
         time: f64,
+        modifiers: egui::Modifiers,
     }
 
     impl Harness {
@@ -1060,6 +1269,7 @@ mod panel_tests {
                 cache: WaveformCache::default(),
                 picker: |_, _| None,
                 time: 0.0,
+                modifiers: egui::Modifiers::NONE,
             }
         }
 
@@ -1100,6 +1310,7 @@ mod panel_tests {
                     egui::vec2(2000.0, 1500.0),
                 )),
                 time: Some(self.time),
+                modifiers: self.modifiers,
                 events,
                 ..Default::default()
             };
@@ -1193,7 +1404,11 @@ mod panel_tests {
         for s in shapes {
             walk(&s.shape, &mut |shape| {
                 if let egui::Shape::Rect(r) = shape {
-                    if r.rect.height() == WAVEFORM_EDITOR_HEIGHT {
+                    // The widest: the dimmed bands outside the play region
+                    // are as tall as the frame.
+                    if r.rect.height() == WAVEFORM_EDITOR_HEIGHT
+                        && frame.is_none_or(|f: egui::Rect| r.rect.width() > f.width())
+                    {
                         frame = Some(r.rect);
                     }
                 }
@@ -1441,28 +1656,241 @@ mod panel_tests {
         );
     }
 
-    /// The Loop Start marker's grab spot: just right of its line, low in
-    /// the plot.
-    fn start_marker(shapes: &[egui::epaint::ClippedShape]) -> egui::Pos2 {
+    /// Where a marker at whole-sample fraction `frac` is grabbed: just
+    /// right of its line, low in the plot.
+    fn marker_at(shapes: &[egui::epaint::ClippedShape], frac: f32) -> egui::Pos2 {
+        marker_at_height(shapes, frac, 0.25)
+    }
+
+    /// `marker_at` at `height` of the plot: play markers grab in the upper
+    /// half, loop markers in the lower.
+    fn marker_at_height(
+        shapes: &[egui::epaint::ClippedShape],
+        frac: f32,
+        height: f32,
+    ) -> egui::Pos2 {
         let wave = waveform_frame(shapes);
-        egui::pos2(wave.left() + 3.0, wave.top() + 20.0)
+        egui::pos2(
+            wave.left() + frac * wave.width() + 3.0,
+            wave.top() + height * wave.height(),
+        )
     }
 
     /// With Loop Off, Xfade and the loop markers are inert; with a loop
-    /// mode on, both move.
+    /// mode on, both move. The play markers are live either way.
     #[test]
     fn with_loop_off_xfade_and_the_markers_are_inert() {
         for (mode, live) in [(0.0, false), (1.0, true)] {
             let mut h = Harness::loaded();
             h.set("Loop Mode", mode);
+            h.set("Loop Start", 0.5);
             let shapes = h.shapes();
             let xfade = knob_under(&shapes, text(&shapes, "Xfade")).center();
             h.drag(xfade, egui::vec2(0.0, -40.0));
             assert_eq!(h.get("Loop Crossfade") != 0.0, live, "Xfade, mode {mode}");
-            let marker = start_marker(&shapes);
+            let marker = marker_at_height(&shapes, 0.5, 0.75);
             h.drag(marker, egui::vec2(60.0, 0.0));
-            assert_eq!(h.get("Loop Start") != 0.0, live, "marker, mode {mode}");
+            assert_eq!(h.get("Loop Start") != 0.5, live, "marker, mode {mode}");
+            h.drag(marker_at(&shapes, 0.0), egui::vec2(30.0, 0.0));
+            assert!(h.get("Play Start") > 0.0, "play marker, mode {mode}");
         }
+    }
+
+    #[test]
+    fn the_play_markers_draw_and_drag() {
+        let mut h = Harness::loaded();
+        let shapes = h.shapes();
+        let plot = waveform_frame(&shapes);
+        let color = theme::palette().play_marker;
+        let drawn = |shapes: &[egui::epaint::ClippedShape]| {
+            let mut n = 0;
+            for s in shapes {
+                walk(&s.shape, &mut |shape| {
+                    if let egui::Shape::LineSegment { stroke, .. } = shape {
+                        n += (stroke.color == egui::epaint::ColorMode::Solid(color)) as usize;
+                    }
+                });
+            }
+            n
+        };
+        assert_eq!(drawn(&shapes), 2);
+        h.drag(marker_at(&shapes, 0.0), egui::vec2(60.0, 0.0));
+        let start = h.get("Play Start");
+        assert!(start > 0.05 && start < 0.2, "{start} of {}", plot.width());
+        h.drag(
+            marker_at(&shapes, 1.0) - egui::vec2(8.0, 0.0),
+            egui::vec2(-60.0, 0.0),
+        );
+        assert!(h.get("Play End") < 0.95);
+    }
+
+    /// The grid snap lands on beats: 120 bpm is a beat every 0.5 s.
+    fn grid_on(h: &mut Harness) {
+        // The Grid pill is live only with a loop on.
+        h.set("Loop Mode", 1.0);
+        let shapes = h.shapes();
+        h.click(text(&shapes, GRID_LABEL).center());
+        assert!(h.cache.snap_to_grid);
+    }
+
+    #[test]
+    fn dragging_play_start_with_grid_on_lands_on_a_beat() {
+        let mut h = Harness::loaded();
+        grid_on(&mut h);
+        let shapes = h.shapes();
+        let plot = waveform_frame(&shapes);
+        h.drag(marker_at(&shapes, 0.0), egui::vec2(plot.width() * 0.6, 0.0));
+        let start = h.get("Play Start");
+        assert!(start > 0.0, "{start}");
+        assert!(
+            (start / 0.5 - (start / 0.5).round()).abs() < 1e-4,
+            "{start}"
+        );
+    }
+
+    #[test]
+    fn dragging_with_the_precision_modifier_is_free() {
+        let mut h = Harness::loaded();
+        grid_on(&mut h);
+        // Every modifier at once, whichever one the scheme calls precision.
+        h.modifiers = egui::Modifiers {
+            alt: true,
+            ctrl: true,
+            shift: true,
+            mac_cmd: false,
+            command: true,
+        };
+        let shapes = h.shapes();
+        h.drag(marker_at(&shapes, 0.0), egui::vec2(77.0, 0.0));
+        let start = h.get("Play Start");
+        assert!(start > 0.0, "{start}");
+        assert!(
+            (start / 0.5 - (start / 0.5).round()).abs() > 1e-3,
+            "{start}"
+        );
+    }
+
+    #[test]
+    fn dragging_play_end_into_the_loop_pushes_loop_end_along() {
+        let mut h = Harness::loaded();
+        h.set("Loop Mode", 1.0);
+        h.set("Loop Start", 0.2);
+        h.set("Loop End", 0.8);
+        h.set("Play End", 0.9);
+        let shapes = h.shapes();
+        h.drag(
+            marker_at(&shapes, 0.9) - egui::vec2(8.0, 0.0),
+            egui::vec2(-150.0, 0.0),
+        );
+        let (play_end, loop_end) = (h.get("Play End"), h.get("Loop End"));
+        assert!(play_end < 0.8, "{play_end}");
+        assert!(
+            loop_end <= play_end && loop_end < 0.8,
+            "{loop_end} {play_end}"
+        );
+    }
+
+    #[test]
+    fn with_coincident_markers_the_lower_half_grabs_the_loop_marker() {
+        let mut h = Harness::loaded();
+        h.set("Loop Mode", 1.0);
+        let shapes = h.shapes();
+        h.drag(marker_at_height(&shapes, 0.0, 0.75), egui::vec2(60.0, 0.0));
+        assert!(h.get("Loop Start") > 0.0);
+        assert_eq!(h.get("Play Start"), 0.0);
+    }
+
+    #[test]
+    fn with_coincident_markers_the_upper_half_grabs_the_play_marker() {
+        let mut h = Harness::loaded();
+        h.set("Loop Mode", 1.0);
+        let shapes = h.shapes();
+        h.drag(marker_at_height(&shapes, 0.0, 0.25), egui::vec2(60.0, 0.0));
+        assert!(h.get("Play Start") > 0.0);
+        // The play marker pushed the loop start along; it did not grab it.
+        assert_eq!(h.get("Loop Start"), h.get("Play Start"));
+    }
+
+    #[test]
+    fn a_loop_marker_stops_at_play_start() {
+        let mut h = Harness::loaded();
+        h.set("Loop Mode", 1.0);
+        h.set("Play Start", 0.3);
+        h.set("Loop Start", 0.5);
+        let shapes = h.shapes();
+        h.drag(
+            marker_at_height(&shapes, 0.5, 0.75),
+            egui::vec2(-300.0, 0.0),
+        );
+        assert!(h.get("Loop Start") >= 0.3, "{}", h.get("Loop Start"));
+        assert_eq!(h.get("Play Start"), 0.3);
+    }
+
+    #[test]
+    fn dragging_the_loop_body_keeps_its_length() {
+        let mut h = Harness::loaded();
+        h.set("Loop Mode", 1.0);
+        h.set("Loop Start", 0.2);
+        h.set("Loop End", 0.5);
+        let shapes = h.shapes();
+        let plot = waveform_frame(&shapes);
+        let at = egui::pos2(plot.left() + 0.35 * plot.width(), plot.center().y);
+        h.drag(at, egui::vec2(plot.width() * 0.2, 0.0));
+        let (ls, le) = (h.get("Loop Start"), h.get("Loop End"));
+        assert!(ls > 0.3, "{ls}");
+        assert!((le - ls - 0.3).abs() < 1e-3, "{ls} {le}");
+        h.drag(
+            at + egui::vec2(plot.width() * 0.2, 0.0),
+            egui::vec2(plot.width(), 0.0),
+        );
+        assert!(h.get("Loop End") <= 1.0);
+        assert!((h.get("Loop End") - h.get("Loop Start") - 0.3).abs() < 1e-3);
+    }
+
+    #[test]
+    fn switching_loop_on_takes_the_play_region() {
+        let mut h = Harness::loaded();
+        h.set("Play Start", 0.25);
+        h.set("Play End", 0.75);
+        let shapes = h.shapes();
+        h.click(text(&shapes, "Forward").center());
+        assert_eq!(h.get("Loop Mode"), 1.0);
+        assert_eq!((h.get("Loop Start"), h.get("Loop End")), (0.25, 0.75));
+        // A loop the user already shaped is left alone when switching modes.
+        h.set("Loop Mode", 0.0);
+        h.set("Loop Start", 0.4);
+        h.click(text(&shapes, "Forward").center());
+        assert_eq!(h.get("Loop Start"), 0.4);
+    }
+
+    #[test]
+    fn marker_snap_tries_free_then_onset_then_grid_then_zero_crossing() {
+        // A square-ish signal: positive for 100 frames, negative for 100.
+        let samples: Vec<f32> = (0..1000)
+            .map(|i| if (i / 100) % 2 == 0 { 1.0 } else { -1.0 })
+            .collect();
+        let asset = sample_asset::SampleAsset::new(1, 1000, samples);
+        let onsets = [0.3];
+        let all = SnapSources {
+            onsets: &onsets,
+            onset_radius_frac: 0.01,
+            grid: Some((1.0, 120.0)),
+            zero: Some(&asset),
+        };
+        assert_eq!(marker_snap(0.2995, &all, true), 0.2995, "free");
+        assert_eq!(marker_snap(0.305, &all, false), 0.3, "onset wins over grid");
+        assert_eq!(marker_snap(0.46, &all, false), 0.5, "grid wins over zero");
+        let no_grid = SnapSources { grid: None, ..all };
+        let snapped = marker_snap(0.46, &no_grid, false);
+        assert!((snapped - 0.4).abs() < 0.011 || (snapped - 0.5).abs() < 0.011);
+        assert_ne!(snapped, 0.46, "zero crossing");
+        let bare = SnapSources {
+            onsets: &[],
+            onset_radius_frac: 0.0,
+            grid: None,
+            zero: None,
+        };
+        assert_eq!(marker_snap(0.46, &bare, false), 0.46);
     }
 
     /// With Envelope off the cluster (Hold, a plain knob of it) is inert
