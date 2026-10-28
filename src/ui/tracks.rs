@@ -12,6 +12,7 @@ mod reorder;
 mod row;
 #[cfg(test)]
 mod ruler_tests;
+pub(crate) mod stretch_grips;
 
 use super::audio_input_ui::{self, InputDialogAction};
 use super::generator_ui;
@@ -723,6 +724,9 @@ pub(crate) enum InstanceHit {
     FadeOutTension(u64),
     /// The gain semicircle on the clip's lower edge (also from `FadeHandles::hit`).
     Gain(u64),
+    /// A sample clip's stretch grips in the lower corners (also from `FadeHandles::hit`).
+    StretchLeft(u64),
+    StretchRight(u64),
 }
 
 /// Which part of an item spanning `[left_x, right_x]` on screen a press
@@ -860,7 +864,9 @@ pub(crate) fn classify_press<T: PlacedClip>(
         | InstanceHit::FadeOut(_)
         | InstanceHit::FadeInTension(_)
         | InstanceHit::FadeOutTension(_)
-        | InstanceHit::Gain(_) => return None,
+        | InstanceHit::Gain(_)
+        | InstanceHit::StretchLeft(_)
+        | InstanceHit::StretchRight(_) => return None,
     };
     let inst = instances.iter().find(|c| c.id() == id)?;
     Some(PressAction::Resize(InstanceDragState::begin(
@@ -2135,7 +2141,12 @@ fn draw_lane(
                         .min(inst.trim_start + inst.length_beats(sample_library, tempo_bpm));
                     if content_end_beats > inst.trim_start {
                         let wave_color = name_color::lighten_toward_white(border, 0.55);
-                        let secs_per_beat = 60.0 / tempo_bpm.max(1.0);
+                        // The overview is the original audio; a beat of the stretched clip
+                        // shows less (or more) of it, so the drawn length is the resolved one.
+                        let secs_per_beat = stretch_grips::source_secs_per_beat(
+                            tempo_bpm,
+                            inst.stretch.ratio(lib_clip.tempo_bpm, tempo_bpm),
+                        );
                         draw_clip_waveform(
                             &painter,
                             view,
@@ -7977,6 +7988,95 @@ mod central_panel_smoke_tests {
             assert_eq!(app.app_undo_stack.len(), steps + 1, "one step");
             app.undo();
             assert_eq!(app.tracks[2].sample_instances[0].gain_db, 0.0);
+            let _ = std::fs::remove_file(path);
+        });
+    }
+
+    #[test]
+    fn dragging_the_lower_right_grip_stretches_and_is_one_undo_step() {
+        crate::settings::with_temp_config_home(|| {
+            let (mut app, path) = populated_app();
+            let ctx = crate::fonts::context();
+            let (lane, _, x1) = sample_clip_box(&mut app, &ctx);
+            let before = app.tracks[2].sample_instances[0].length_beats(&app.sample_library, 120.0);
+            let start = egui::pos2(x1 - 4.0, lane.bottom() - 4.0);
+            let steps = app.app_undo_stack.len();
+            drag_with(
+                &mut app,
+                &ctx,
+                start,
+                start + egui::vec2(40.0, 0.0),
+                egui::Modifiers::NONE,
+            );
+            let inst = &app.tracks[2].sample_instances[0];
+            let crate::clip_mix::ClipStretch::Ratio(ratio) = inst.stretch else {
+                panic!("stretched: {:?}", inst.stretch);
+            };
+            assert!(ratio > 1.0, "dragged out lengthens: {ratio}");
+            assert_eq!(inst.start_beat, 1.0, "the start stays");
+            let after = inst.length_beats(&app.sample_library, app.tempo_bpm);
+            assert!(after > before, "{after} vs {before}");
+            assert_eq!(app.app_undo_stack.len(), steps + 1, "one step");
+            app.undo();
+            let inst = &app.tracks[2].sample_instances[0];
+            assert_eq!(inst.stretch, crate::clip_mix::ClipStretch::Off);
+            let _ = std::fs::remove_file(path);
+        });
+    }
+
+    #[test]
+    fn dragging_the_edge_still_crops() {
+        crate::settings::with_temp_config_home(|| {
+            let (mut app, path) = populated_app();
+            let ctx = crate::fonts::context();
+            let (lane, _, x1) = sample_clip_box(&mut app, &ctx);
+            let before = app.tracks[2].sample_instances[0].length_beats(&app.sample_library, 120.0);
+            let start = egui::pos2(x1 - 2.0, lane.center().y);
+            drag_with(
+                &mut app,
+                &ctx,
+                start,
+                start - egui::vec2(30.0, 0.0),
+                egui::Modifiers::NONE,
+            );
+            let inst = &app.tracks[2].sample_instances[0];
+            assert_eq!(inst.stretch, crate::clip_mix::ClipStretch::Off);
+            assert!(inst.length_beats(&app.sample_library, 120.0) < before);
+            let _ = std::fs::remove_file(path);
+        });
+    }
+
+    #[test]
+    fn the_grip_needs_a_wide_enough_clip() {
+        let lane = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(400.0, 60.0));
+        let clip = |w: f32| egui::Rect::from_min_size(egui::pos2(50.0, 5.0), egui::vec2(w, 50.0));
+        let min = fade_handles::MIN_GAIN_CLIP_PX;
+        assert_eq!(
+            stretch_grips::grip_rects(clip(min - 1.0), lane, min),
+            [None, None]
+        );
+        let [left, right] = stretch_grips::grip_rects(clip(min), lane, min);
+        assert!(left.is_some() && right.is_some());
+        // A clip running off the lane's edge has no grip there.
+        let off = egui::Rect::from_min_size(egui::pos2(-20.0, 5.0), egui::vec2(60.0, 50.0));
+        let [left, right] = stretch_grips::grip_rects(off, lane, min);
+        assert!(left.is_none() && right.is_some());
+    }
+
+    #[test]
+    fn the_eraser_skips_the_grip() {
+        crate::settings::with_temp_config_home(|| {
+            let (mut app, path) = populated_app();
+            let ctx = crate::fonts::context();
+            let (lane, _, x1) = sample_clip_box(&mut app, &ctx);
+            let before = placement_count(&app);
+            let grip = egui::pos2(x1 - 4.0, lane.bottom() - 4.0);
+            right_click_with(&mut app, &ctx, grip, egui::Modifiers::NONE);
+            assert_eq!(placement_count(&app), before, "the clip stays");
+            assert_eq!(
+                app.tracks[2].sample_instances[0].stretch,
+                crate::clip_mix::ClipStretch::Off
+            );
             let _ = std::fs::remove_file(path);
         });
     }

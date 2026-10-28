@@ -1,0 +1,342 @@
+//! The stretch grips of a sample clip: a slanted pair of lines in each lower corner. A drag
+//! on one stretches the clip (the ratio follows the new length), the plain edge still crops.
+//! Pure geometry and gesture-to-data functions; `fade_handles.rs` hit-tests and paints the
+//! grips with the other handles, `row.rs` wires the drag.
+
+use eframe::egui;
+
+use crate::clip_mix::{ClipStretch, STRETCH_RATIO_RANGE};
+use crate::clip_placement::PlacementLength;
+use crate::span_edit::{resize_left, resize_right, SnapGrid};
+use crate::{SampleClipInstance, SampleLibraryClip};
+
+/// The grip's square, in points, in the clip's lower corner.
+pub(crate) const GRIP: f32 = 8.0;
+
+pub(crate) const HOVER_TEXT: &str = "Drag to stretch (the edge crops)";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum GripSide {
+    Left,
+    Right,
+}
+
+/// The grip squares of a clip on screen: the left one only where the clip's left edge is
+/// on the lane, the right one likewise, and neither on a clip too narrow for two grips and
+/// the gain dot (`min_width`).
+pub(crate) fn grip_rects(
+    clip_rect: egui::Rect,
+    lane_rect: egui::Rect,
+    min_width: f32,
+) -> [Option<egui::Rect>; 2] {
+    if clip_rect.width() < min_width {
+        return [None, None];
+    }
+    let square = |left: f32| {
+        egui::Rect::from_min_size(
+            egui::pos2(left, clip_rect.bottom() - GRIP),
+            egui::vec2(GRIP, GRIP),
+        )
+    };
+    [
+        (clip_rect.left() >= lane_rect.left()).then(|| square(clip_rect.left())),
+        (clip_rect.right() <= lane_rect.right()).then(|| square(clip_rect.right() - GRIP)),
+    ]
+}
+
+/// Paints one grip: two short slanted lines, mirrored for the left corner.
+pub(crate) fn paint_grip(
+    painter: &egui::Painter,
+    rect: egui::Rect,
+    side: GripSide,
+    near: bool,
+    color: egui::Color32,
+) {
+    let stroke = egui::Stroke::new(if near { 2.0_f32 } else { 1.0 }, color);
+    let (x_edge, dir) = match side {
+        GripSide::Right => (rect.right() - 1.0, -1.0),
+        GripSide::Left => (rect.left() + 1.0, 1.0),
+    };
+    let y_edge = rect.bottom() - 1.0;
+    for reach in [3.0, 6.0] {
+        painter.line_segment(
+            [
+                egui::pos2(x_edge + dir * reach, y_edge),
+                egui::pos2(x_edge, y_edge - reach),
+            ],
+            stroke,
+        );
+    }
+}
+
+/// A stretch gesture in progress, remembered from the press to the release: the clip as
+/// it was, so every frame works from the press and not from the last frame.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct StretchDrag {
+    pub instance_id: u64,
+    pub side: GripSide,
+    pub start_beat: f32,
+    /// The clip's length in beats at the press.
+    pub length: f32,
+    pub trim_start: f32,
+    /// Played length / original length at the press.
+    pub ratio: f64,
+    /// Whether the length was pinned (else it follows the clip, and still does).
+    pub pinned: bool,
+    /// The library tempo, for the readout.
+    pub sample_bpm: Option<f32>,
+}
+
+impl StretchDrag {
+    pub(crate) fn begin(
+        inst: &SampleClipInstance,
+        lib: &SampleLibraryClip,
+        song_bpm: f32,
+        side: GripSide,
+    ) -> Self {
+        Self {
+            instance_id: inst.id,
+            side,
+            start_beat: inst.placement.start_beat,
+            length: inst.placement.effective_length(
+                lib.natural_length_beats(inst.stretch.ratio(lib.tempo_bpm, song_bpm), song_bpm),
+            ),
+            trim_start: inst.placement.trim_start,
+            ratio: inst.stretch.ratio(lib.tempo_bpm, song_bpm),
+            pinned: matches!(inst.placement.length, PlacementLength::Pinned(_)),
+            sample_bpm: lib.tempo_bpm,
+        }
+    }
+}
+
+/// What a stretch drag leaves on the clip.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Stretched {
+    pub start_beat: f32,
+    pub trim_start: f32,
+    pub length: f32,
+    pub ratio: f64,
+}
+
+/// The clip after the pointer moved the dragged corner by `delta_beats`: that end snaps to
+/// the grid when `snap` is on, the other end stays, the ratio follows the length and stops
+/// at its range (the end stops with it). Trim and length live in the stretched timeline, so
+/// they scale with the ratio and the same audio stays in the clip.
+pub(crate) fn stretched(
+    d: &StretchDrag,
+    delta_beats: f32,
+    grid: SnapGrid,
+    snap: bool,
+) -> Stretched {
+    if d.length <= 0.0 || d.ratio <= 0.0 {
+        return Stretched {
+            start_beat: d.start_beat,
+            trim_start: d.trim_start,
+            length: d.length,
+            ratio: d.ratio,
+        };
+    }
+    let end = d.start_beat + d.length;
+    let wanted = match d.side {
+        GripSide::Right => resize_right(d.start_beat, d.length, delta_beats, grid, snap, f32::MAX),
+        GripSide::Left => end - resize_left(d.start_beat, d.length, delta_beats, grid, snap).0,
+    };
+    let ratio = (d.ratio * f64::from(wanted) / f64::from(d.length))
+        .clamp(*STRETCH_RATIO_RANGE.start(), *STRETCH_RATIO_RANGE.end());
+    let k = ratio / d.ratio;
+    let length = (f64::from(d.length) * k) as f32;
+    Stretched {
+        start_beat: match d.side {
+            GripSide::Right => d.start_beat,
+            GripSide::Left => end - length,
+        },
+        trim_start: (f64::from(d.trim_start) * k) as f32,
+        length,
+        ratio,
+    }
+}
+
+/// Writes `s` onto the dragged clip: an explicit ratio replaces ToTempo or Off.
+pub(crate) fn apply(inst: &mut SampleClipInstance, drag: &StretchDrag, s: &Stretched) {
+    inst.stretch = ClipStretch::Ratio(s.ratio as f32);
+    inst.placement.start_beat = s.start_beat;
+    inst.placement.trim_start = s.trim_start;
+    if drag.pinned {
+        inst.placement.length = PlacementLength::Pinned(s.length);
+    }
+}
+
+/// The readout beside the pointer: "×1.20 · 100.0 → 83.3 BPM · 2.5 bars", the tempo part
+/// only for a sample with a tempo. Bars are the played length at the song's tempo and meter.
+pub(crate) fn readout(
+    ratio: f64,
+    sample_bpm: Option<f32>,
+    length_beats: f32,
+    song_bpm: f32,
+    beats_per_bar: f32,
+) -> String {
+    let bars = crate::tempo_estimate::bars_at(
+        f64::from(length_beats) * 60.0 / f64::from(song_bpm.max(1.0)),
+        f64::from(song_bpm),
+        f64::from(beats_per_bar.max(1.0)),
+    );
+    match sample_bpm {
+        Some(bpm) => format!(
+            "×{ratio:.2} · {bpm:.1} → {:.1} BPM · {bars:.1} bars",
+            f64::from(bpm) / ratio
+        ),
+        None => format!("×{ratio:.2} · {bars:.1} bars"),
+    }
+}
+
+/// Seconds of the original sample one beat of the stretched clip shows: what
+/// `draw_clip_waveform` maps the overview with, so the drawn length is the resolved one.
+pub(crate) fn source_secs_per_beat(song_bpm: f32, ratio: f64) -> f32 {
+    (60.0 / (f64::from(song_bpm.max(1.0)) * ratio)) as f32
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::time_signature::TimeSignature;
+
+    fn grid() -> SnapGrid {
+        SnapGrid::new(1, TimeSignature::COMMON)
+    }
+
+    fn drag(side: GripSide) -> StretchDrag {
+        StretchDrag {
+            instance_id: 1,
+            side,
+            start_beat: 4.0,
+            length: 8.0,
+            trim_start: 2.0,
+            ratio: 1.0,
+            pinned: true,
+            sample_bpm: Some(100.0),
+        }
+    }
+
+    fn library(secs: f32) -> SampleLibraryClip {
+        SampleLibraryClip {
+            id: 1,
+            name: "loop".to_string(),
+            path: std::path::PathBuf::new(),
+            natural_length_secs: secs,
+            tempo_bpm: Some(100.0),
+            overview: None,
+            color_override: None,
+        }
+    }
+
+    fn instance() -> SampleClipInstance {
+        SampleClipInstance {
+            id: 1,
+            sample_id: 1,
+            placement: crate::clip_placement::Placement::at(0.0),
+            fade_in: Default::default(),
+            fade_out: Default::default(),
+            gain_db: 0.0,
+            stretch: ClipStretch::Off,
+        }
+    }
+
+    #[test]
+    fn the_right_grip_sets_the_ratio_from_the_new_length() {
+        let s = stretched(&drag(GripSide::Right), 4.0, grid(), true);
+        assert_eq!(s.start_beat, 4.0);
+        assert!((s.ratio - 1.5).abs() < 1e-9);
+        assert!((s.length - 12.0).abs() < 1e-5);
+        let mut d = drag(GripSide::Right);
+        d.ratio = 0.8;
+        let s = stretched(&d, -4.0, grid(), true);
+        assert!((s.ratio - 0.4).abs() < 1e-9, "relative to the old ratio");
+    }
+
+    #[test]
+    fn the_left_grip_keeps_the_end() {
+        let s = stretched(&drag(GripSide::Left), -4.0, grid(), true);
+        assert!((s.ratio - 1.5).abs() < 1e-9);
+        assert!((s.start_beat + s.length - 12.0).abs() < 1e-5, "end stays");
+        assert!((s.start_beat - 0.0).abs() < 1e-5);
+    }
+
+    #[test]
+    fn trim_and_pinned_length_scale_with_the_ratio() {
+        let d = drag(GripSide::Right);
+        let s = stretched(&d, 8.0, grid(), true);
+        assert!((s.ratio - 2.0).abs() < 1e-9);
+        assert!((s.trim_start - 4.0).abs() < 1e-5);
+        assert!((s.length - 16.0).abs() < 1e-5);
+        let mut inst_like = instance();
+        apply(&mut inst_like, &d, &s);
+        assert_eq!(inst_like.stretch, ClipStretch::Ratio(2.0));
+        assert_eq!(
+            inst_like.placement.length,
+            PlacementLength::Pinned(s.length)
+        );
+        assert_eq!(inst_like.placement.trim_start, s.trim_start);
+    }
+
+    #[test]
+    fn the_ratio_is_clamped_and_the_end_stops_there() {
+        let s = stretched(&drag(GripSide::Right), 100.0, grid(), true);
+        assert_eq!(s.ratio, 4.0);
+        assert!((s.length - 32.0).abs() < 1e-4, "the end stops at the clamp");
+        let s = stretched(&drag(GripSide::Left), 100.0, grid(), true);
+        assert!(s.ratio >= 0.25);
+        let s = stretched(&drag(GripSide::Right), -7.5, grid(), false);
+        assert_eq!(s.ratio, 0.25);
+        assert!((s.length - 2.0).abs() < 1e-5);
+    }
+
+    #[test]
+    fn the_end_snaps_to_the_grid_and_the_precision_modifier_frees_it() {
+        let d = drag(GripSide::Right);
+        let snapped = stretched(&d, 1.3, grid(), true);
+        assert!((snapped.start_beat + snapped.length - 13.0).abs() < 1e-5);
+        let free = stretched(&d, 1.3, grid(), false);
+        assert!((free.start_beat + free.length - 13.3).abs() < 1e-4);
+    }
+
+    #[test]
+    fn the_readout_names_ratio_tempo_and_bars() {
+        // 10 beats at 120 bpm in 4/4: 2.5 bars.
+        assert_eq!(
+            readout(1.2, Some(100.0), 10.0, 120.0, 4.0),
+            "×1.20 · 100.0 → 83.3 BPM · 2.5 bars"
+        );
+        assert_eq!(readout(1.2, None, 10.0, 120.0, 4.0), "×1.20 · 2.5 bars");
+    }
+
+    #[test]
+    fn the_drawn_length_equals_the_resolved_length() {
+        for ratio in [0.25_f32, 0.5, 0.8333, 1.0, 1.2, 2.0, 4.0] {
+            let lib = library(10.0);
+            let mut inst = instance();
+            inst.stretch = ClipStretch::Ratio(ratio);
+            let resolved = crate::clip_mix::resolve_track_with(
+                &[inst.clone()],
+                std::slice::from_ref(&lib),
+                120.0,
+                48_000,
+                false,
+                |c, r| Some(f64::from(c.natural_length_secs) * r),
+            );
+            let r = f64::from(ratio);
+            let drawn_beats =
+                lib.natural_length_beats(inst.stretch.ratio(lib.tempo_bpm, 120.0), 120.0);
+            let spb = source_secs_per_beat(120.0, r);
+            // The overview's whole source is shown across exactly the resolved clip.
+            assert!(
+                (drawn_beats * spb - lib.natural_length_secs).abs() < 1e-3,
+                "ratio {ratio}"
+            );
+            assert!(
+                (resolved[0].end_beat - resolved[0].start_beat - f64::from(drawn_beats)).abs()
+                    < 1e-4,
+                "ratio {ratio}"
+            );
+        }
+    }
+}

@@ -8,9 +8,10 @@
 
 use super::fade_handles::{
     bend_tension, covered_strip_at, drag_status, dragged_fade_secs, gain_delta_db, hit_fade,
-    hit_gain, set_manual_secs, FadeDrag, FadeEdit, FadeEditKind, FadeGrab, FadeHandles, FadeSide,
-    GainEdit, GainEditKind,
+    hit_gain, hit_stretch, set_manual_secs, FadeDrag, FadeEdit, FadeEditKind, FadeGrab,
+    FadeHandles, FadeSide, GainEdit, GainEditKind,
 };
+use super::stretch_grips::{self, StretchDrag};
 use super::*;
 use crate::app_inputs::ActiveTake;
 use crate::audio_input::{InputChannels, InputSource};
@@ -1220,6 +1221,8 @@ struct LaneIds {
     fade_drag: egui::Id,
     /// A gain semicircle press: the clip whose gain is being dragged.
     gain_drag: egui::Id,
+    /// A stretch grip press: the `StretchDrag` in progress.
+    stretch_drag: egui::Id,
 }
 
 impl LaneIds {
@@ -1230,6 +1233,7 @@ impl LaneIds {
             segment_drag: lane_response.id.with("automation_segment_drag"),
             fade_drag: lane_response.id.with("clip_fade_drag"),
             gain_drag: lane_response.id.with("clip_gain_drag"),
+            stretch_drag: lane_response.id.with("clip_stretch_drag"),
         }
     }
 }
@@ -1418,6 +1422,18 @@ fn lane_hover_cursor(
     };
     if let Some(icon) = super::fade_handles::lane_cursor(near_edge, handle_hit.as_ref()) {
         ui.ctx().set_cursor_icon(icon);
+    }
+    let stretching = ui
+        .memory(|m| m.data.get_temp::<Option<StretchDrag>>(ids.stretch_drag))
+        .flatten()
+        .is_some()
+        && lane_response.dragged_by(egui::PointerButton::Primary);
+    if stretching {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeColumn);
+    } else if handle_hit.as_ref().and_then(hit_stretch).is_some() {
+        lane_response
+            .clone()
+            .on_hover_text(stretch_grips::HOVER_TEXT);
     }
 
     // Automation-only hover cursor, same priority as the
@@ -1822,11 +1838,18 @@ fn lane_drag_start(
                 clip_end_beat: r.end_beat,
             })
         });
+        let stretch_grab = handle_hit.as_ref().and_then(|(hit, _)| {
+            let (id, side) = hit_stretch(hit)?;
+            let inst = track.sample_instances.iter().find(|c| c.id == id)?;
+            let lib = row.libs.sample.iter().find(|c| c.id == inst.sample_id)?;
+            Some(StretchDrag::begin(inst, lib, row.libs.tempo_bpm, side))
+        });
         ui.memory_mut(|m| {
             m.data.insert_temp(ids.fade_drag, fade_grab);
             m.data.insert_temp(ids.gain_drag, gain_grab);
+            m.data.insert_temp(ids.stretch_drag, stretch_grab);
         });
-        if fade_grab.is_some() || gain_grab.is_some() {
+        if fade_grab.is_some() || gain_grab.is_some() || stretch_grab.is_some() {
             row.actions.clip_resize_begun = true;
             ui.memory_mut(|m| {
                 m.data.insert_temp(resize_id, None::<InstanceDragState>);
@@ -2102,6 +2125,55 @@ fn fade_drag_continue(
     }
 }
 
+/// One frame of a stretch drag: the grabbed corner follows the pointer's sideways travel
+/// since the press, the clip is rewritten from the press state, and the readout rides
+/// beside the pointer.
+fn stretch_drag_continue(
+    ui: &egui::Ui,
+    track: &mut Track,
+    lane_rect: egui::Rect,
+    drag: StretchDrag,
+    row: &mut RowCtx<'_>,
+) {
+    let (Some(press), Some(cur)) = (
+        ui.input(|inp| inp.pointer.press_origin()),
+        ui.input(|inp| inp.pointer.interact_pos()),
+    ) else {
+        return;
+    };
+    let Some(inst) = track
+        .sample_instances
+        .iter_mut()
+        .find(|c| c.id == drag.instance_id)
+    else {
+        return;
+    };
+    let delta_beats = (cur.x - press.x) / lane_rect.width() * row.view.visible_beats();
+    let snap = row.effective_snap;
+    let result = stretch_grips::stretched(&drag, delta_beats, row.snap_grid(), snap);
+    stretch_grips::apply(inst, &drag, &result);
+    let text = stretch_grips::readout(
+        result.ratio,
+        drag.sample_bpm,
+        result.length,
+        row.libs.tempo_bpm,
+        row.beats_per_bar,
+    );
+    let painter = ui.ctx().layer_painter(egui::LayerId::new(
+        egui::Order::Tooltip,
+        egui::Id::new("stretch_readout"),
+    ));
+    let galley =
+        painter.layout_no_wrap(text, egui::FontId::proportional(11.0), egui::Color32::WHITE);
+    let at = cur + egui::vec2(14.0, -galley.size().y - 8.0);
+    painter.rect_filled(
+        egui::Rect::from_min_size(at, galley.size()).expand(3.0),
+        2.0,
+        egui::Color32::from_black_alpha(200),
+    );
+    painter.galley(at, galley, egui::Color32::WHITE);
+}
+
 /// A primary-button drag in progress on the lane: move an automation
 /// point, bend a segment, or apply an edge resize, per what the press
 /// grabbed (a body drag is carried by `row.dragging` instead).
@@ -2133,6 +2205,13 @@ fn lane_drag_continue(
                         kind: GainEditKind::Shift(gain_delta_db(dy, fine)),
                     },
                 ));
+            }
+        } else if let Some(Some(drag)) =
+            ui.memory(|m| m.data.get_temp::<Option<StretchDrag>>(ids.stretch_drag))
+        {
+            // The press opened the undo step; each frame restretches from the press.
+            if !lane_response.drag_started_by(egui::PointerButton::Primary) {
+                stretch_drag_continue(ui, track, lane_rect, drag, row);
             }
         } else if let Some(Some(drag)) =
             ui.memory(|m| m.data.get_temp::<Option<FadeDrag>>(ids.fade_drag))

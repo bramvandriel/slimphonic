@@ -5,6 +5,7 @@
 
 use eframe::egui;
 
+use super::stretch_grips::{self, GripSide};
 use super::InstanceHit;
 use crate::clip_mix::{ClipFade, ResolvedClip};
 use crate::ui::widgets::{
@@ -31,7 +32,7 @@ const CURVE_STEPS: usize = 24;
 /// The gain half-dot on a clip's lower edge.
 const GAIN_GRAB: f32 = 8.0;
 /// A clip narrower than this on screen has no gain dot: two grab diameters.
-const MIN_GAIN_CLIP_PX: f32 = 2.0 * GAIN_GRAB;
+pub(super) const MIN_GAIN_CLIP_PX: f32 = 2.0 * GAIN_GRAB;
 /// Gain per point of vertical drag, and with the control scheme's fine modifier held.
 const GAIN_DB_PER_PX: f32 = 0.25;
 const GAIN_DB_PER_PX_FINE: f32 = 0.02;
@@ -358,6 +359,8 @@ pub(crate) struct ClipHandles {
     pub id: u64,
     pub sides: [SideGeometry; 2],
     pub gain: Option<GainGeometry>,
+    /// The stretch grips, left then right (`stretch_grips::grip_rects`).
+    pub grips: [Option<egui::Rect>; 2],
 }
 
 /// The handle state of one lane: the clips whose handles show this frame. One struct
@@ -410,6 +413,7 @@ impl FadeHandles {
                     let mut handles = ClipHandles {
                         id: r.id,
                         gain,
+                        grips: stretch_grips::grip_rects(clip_rect, lane_rect, MIN_GAIN_CLIP_PX),
                         sides: [
                             side(
                                 FadeSide::In,
@@ -463,6 +467,17 @@ impl FadeHandles {
                 .is_some_and(|c| (c - pos).length() <= CIRCLE_GRAB)
         }) {
             return Some(tension(id, s));
+        }
+        for c in self.clips.iter().rev() {
+            for (k, grip) in c.grips.iter().enumerate() {
+                if grip.is_some_and(|g| g.contains(pos)) {
+                    return Some(if k == 0 {
+                        InstanceHit::StretchLeft(c.id)
+                    } else {
+                        InstanceHit::StretchRight(c.id)
+                    });
+                }
+            }
         }
         if let Some(c) = self
             .clips
@@ -518,6 +533,15 @@ impl ClipHandles {
         if gain.is_some_and(|g| lengths.iter().any(|&l| clash(g, GAIN_GRAB, l, LENGTH_GRAB))) {
             self.gain = None;
         }
+        // The gain dot was there first: on a clip too narrow to hold it between the two
+        // grips, the grips go.
+        let gain = self.gain.map(|g| g.center);
+        let grips_clash = self.grips.iter().flatten().any(|g| {
+            gain.is_some_and(|c| clash(c, GAIN_GRAB, g.center(), stretch_grips::GRIP / 2.0))
+        });
+        if grips_clash {
+            self.grips = [None, None];
+        }
     }
 
     /// Paints the handles; a dot grows when `hovered` (what `FadeHandles::hit` finds under
@@ -537,6 +561,18 @@ impl ClipHandles {
             paint_handle_dot(painter, s.length_dot(), near(FadeGrab::Length), color);
             if let Some(c) = s.circle() {
                 paint_handle_dot(painter, c, near(FadeGrab::Tension), color);
+            }
+        }
+        let stretch = hovered.and_then(hit_stretch);
+        for (k, grip) in self.grips.iter().enumerate() {
+            let side = if k == 0 {
+                GripSide::Left
+            } else {
+                GripSide::Right
+            };
+            if let Some(rect) = grip {
+                let near = stretch == Some((self.id, side));
+                stretch_grips::paint_grip(painter, *rect, side, near, color);
             }
         }
         if let Some(g) = self.gain {
@@ -575,6 +611,9 @@ pub(crate) fn lane_cursor(
     if handle.and_then(hit_gain).is_some() {
         return Some(egui::CursorIcon::ResizeVertical);
     }
+    if handle.and_then(hit_stretch).is_some() {
+        return Some(egui::CursorIcon::ResizeColumn);
+    }
     near_edge.then_some(egui::CursorIcon::ResizeHorizontal)
 }
 
@@ -585,6 +624,15 @@ pub(crate) fn hit_fade(hit: &InstanceHit) -> Option<(u64, FadeSide, FadeGrab)> {
         InstanceHit::FadeOut(id) => Some((id, FadeSide::Out, FadeGrab::Length)),
         InstanceHit::FadeInTension(id) => Some((id, FadeSide::In, FadeGrab::Tension)),
         InstanceHit::FadeOutTension(id) => Some((id, FadeSide::Out, FadeGrab::Tension)),
+        _ => None,
+    }
+}
+
+/// The clip and corner a stretch-grip hit belongs to.
+pub(crate) fn hit_stretch(hit: &InstanceHit) -> Option<(u64, GripSide)> {
+    match *hit {
+        InstanceHit::StretchLeft(id) => Some((id, GripSide::Left)),
+        InstanceHit::StretchRight(id) => Some((id, GripSide::Right)),
         _ => None,
     }
 }

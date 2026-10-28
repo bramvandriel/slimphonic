@@ -72,6 +72,10 @@ pub(crate) const FIXED_KEYS: crate::ui::ShortcutGroups = &[
                 "Delete a clip, note or automation point; the eraser",
             ),
             ("{menu}", "A clip's menu (Open, Rename, Remove)"),
+            (
+                "Drag a sample clip's lower corner",
+                "Stretch it (the edge crops)",
+            ),
         ],
     ),
     (
