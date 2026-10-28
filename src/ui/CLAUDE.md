@@ -145,7 +145,10 @@ conversation, not ad hoc descriptions like "the left panel":
   (`cpu_popup_rows`, `metering::WindowedAverage` on the per-frame peaks the
   plugins already publish; the window grows from nothing on open and is
   forgotten on close; a plugin the host let sleep reads "sleeping",
-  `PluginReadouts::is_asleep`), then the dropout counters. Play/Pause pauses
+  `PluginReadouts::is_asleep`), then four dropout readings a user can act on (gaps
+  in the sound, blocks rendered too late, other lost audio, lost MIDI events:
+  `dropout_summary`, each a sum of counters) with every counter under a collapsed
+  "Details". Play/Pause pauses
   in place and plays on from there; Space plays, and while playing (or
   counting in) is the Stop button (`toggle_playback_by_space`); Stop, always enabled, returns the
   playhead to the start position (a second Stop, to the song start) and

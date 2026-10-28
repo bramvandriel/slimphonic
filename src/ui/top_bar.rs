@@ -137,6 +137,49 @@ fn dropout_label(name: &str) -> &str {
         other => other,
     }
 }
+/// The four readings the CPU popup shows by default, each a sum of counters:
+/// what a user can hear or lose. The full list stays under "Details".
+fn dropout_summary(snapshot: &audio::DropoutSnapshot) -> [(&'static str, &'static str, u64); 4] {
+    let sum = |names: &[&str]| -> u64 {
+        snapshot
+            .iter()
+            .filter(|(name, _)| names.contains(name))
+            .map(|(_, n)| n)
+            .sum()
+    };
+    [
+        (
+            "Gaps in the sound",
+            "The audio device ran dry (xruns): you heard a click or a gap.",
+            sum(&["xruns"]),
+        ),
+        (
+            "Blocks rendered too late",
+            "A block took longer than its time to render (overrun_blocks); often heard as a gap.",
+            sum(&["overrun_blocks"]),
+        ),
+        (
+            "Other lost audio",
+            "A block or a plugin's output was lost another way: a crash caught in a block, a \
+             busy plugin, a stream error, or recorded or monitored input that was lost.",
+            sum(&[
+                "stream_errors",
+                "panicked_blocks",
+                "lost_instrument_lock",
+                "lost_effect_lock",
+                "take_audio_lost",
+                "monitor_overflows",
+                "monitor_starved",
+            ]),
+        ),
+        (
+            "Lost MIDI events",
+            "Notes or controller events that were dropped on the way to a plugin or a recording.",
+            sum(&["midi_capture_dropped", "midi_events_dropped"]),
+        ),
+    ]
+}
+
 /// Fixed, so the note readout inside it never shifts the buttons beside it.
 const MIDI_BUTTON_WIDTH: f32 = 150.0;
 
@@ -1077,14 +1120,27 @@ impl SlimphonicApp {
             egui::RichText::new(format!("{total} since the last reset"))
                 .color(ui.visuals().warn_fg_color),
         );
-        for (name, n) in snapshot {
+        for (label, hover, n) in dropout_summary(&snapshot) {
             ui.horizontal(|ui| {
-                ui.label(dropout_label(name));
+                ui.label(label).on_hover_text(hover);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.label(n.to_string());
                 });
             });
         }
+        egui::CollapsingHeader::new("Details")
+            .id_salt("dropout_details")
+            .default_open(false)
+            .show(ui, |ui| {
+                for (name, n) in snapshot {
+                    ui.horizontal(|ui| {
+                        ui.weak(dropout_label(name));
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            ui.weak(n.to_string());
+                        });
+                    });
+                }
+            });
     }
 
     /// The process's resident memory, re-read at most once a second.
@@ -2219,6 +2275,31 @@ mod cpu_popup_tests {
             assert!(app.plugin_cpu_averages.is_empty(), "forgotten on close");
             assert!(app.cpu_total_average.mean().is_none(), "the total too");
         });
+    }
+}
+
+#[cfg(test)]
+mod dropout_summary_tests {
+    use super::*;
+
+    #[test]
+    fn the_four_readings_cover_every_counted_counter_once() {
+        let mut snapshot = crate::audio::DropoutCounters::default().snapshot();
+        for (i, (_, n)) in snapshot.iter_mut().enumerate() {
+            *n = 1 << i;
+        }
+        let shown: u64 = dropout_summary(&snapshot).iter().map(|(_, _, n)| n).sum();
+        // Everything in the dropout total except plugin restarts (not a loss).
+        let counted: u64 = snapshot
+            .iter()
+            .filter(|(name, _)| {
+                !name.starts_with("graph_")
+                    && *name != "cost_log_dropped"
+                    && *name != "plugin_restarts"
+            })
+            .map(|(_, n)| n)
+            .sum();
+        assert_eq!(shown, counted);
     }
 }
 
