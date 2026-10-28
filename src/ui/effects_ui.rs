@@ -3286,7 +3286,7 @@ fn slot_source_options(
 /// Whether a track of `track_kind` can be a source of `kind`: the sidechain
 /// takes any audio-making track, MIDI only Instrument tracks (Groups are
 /// not offered in v1).
-fn offers(kind: SlotInput, track_kind: crate::TrackKind) -> bool {
+pub(crate) fn offers(kind: SlotInput, track_kind: crate::TrackKind) -> bool {
     match kind {
         SlotInput::Sidechain => track_kind != crate::TrackKind::Automation,
         SlotInput::Midi => track_kind == crate::TrackKind::Instrument,

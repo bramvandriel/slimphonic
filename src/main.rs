@@ -13,6 +13,7 @@ mod app_clip_audio;
 mod app_clip_play;
 mod app_clip_preview;
 mod app_clips;
+mod app_effect_move;
 mod app_eraser;
 mod app_export;
 mod app_follow;

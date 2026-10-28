@@ -1,0 +1,526 @@
+//! Copying or moving a configured effect to another chain (the drag in
+//! Filters & Effects, `plans/20261028.EffectDragDrop.md`): the session-model
+//! side. Each call is one app undo step; the copy goes through the same
+//! rebuild undo uses (`rebuild_effect_slot`), so it has the exact plugin
+//! state, a new slot id and the usual load path.
+
+use std::sync::Arc;
+
+use crate::app_freeze::unfreeze_to_edit_message;
+use crate::effects::{self, SlotInput};
+use crate::lock::LockIgnorePoison;
+use crate::ui::effects_ui::offers;
+use crate::{EffectChainId, RouteTarget, SlimphonicApp, TrackKind};
+
+impl SlimphonicApp {
+    /// An exact copy of slot `slot_id` of chain `from`, appended to chain
+    /// `to`. Returns whether it was made; a refusal says why in the status
+    /// bar.
+    // Called by the drag (ED2).
+    #[allow(dead_code)]
+    pub(crate) fn copy_effect_to(
+        &mut self,
+        from: EffectChainId,
+        slot_id: u64,
+        to: EffectChainId,
+    ) -> bool {
+        self.transfer_effect(from, slot_id, to, false)
+    }
+
+    /// `copy_effect_to`, then the original leaves its chain.
+    // Called by the drag (ED2).
+    #[allow(dead_code)]
+    pub(crate) fn move_effect_to(
+        &mut self,
+        from: EffectChainId,
+        slot_id: u64,
+        to: EffectChainId,
+    ) -> bool {
+        self.transfer_effect(from, slot_id, to, true)
+    }
+
+    /// Why chain `id` cannot be edited by a drop, said in the status bar.
+    fn refuse_effect_edit(&mut self, id: EffectChainId) -> bool {
+        let EffectChainId::Track(track) = id else {
+            return false;
+        };
+        let Some(t) = self.tracks.iter().find(|t| t.id == track) else {
+            return true;
+        };
+        if t.kind == TrackKind::Automation {
+            self.status_message = Some(format!("{} takes no effects.", t.name));
+            return true;
+        }
+        if t.is_frozen_with_effects() {
+            self.status_message = Some(unfreeze_to_edit_message(&t.name));
+            return true;
+        }
+        false
+    }
+
+    fn transfer_effect(
+        &mut self,
+        from: EffectChainId,
+        slot_id: u64,
+        to: EffectChainId,
+        remove_original: bool,
+    ) -> bool {
+        if from == to || self.refuse_effect_edit(to) || self.refuse_effect_edit(from) {
+            return false;
+        }
+        let (Some(source_chain), Some(target_chain)) =
+            (self.effect_chain(from), self.effect_chain(to))
+        else {
+            return false;
+        };
+        let Some(original) = source_chain
+            .snapshot()
+            .into_iter()
+            .find(|s| s.id == slot_id)
+        else {
+            return false;
+        };
+        if target_chain.snapshot().len() >= effects::MAX_CHAIN_LEN {
+            self.status_message = Some(format!(
+                "Effect chain is full (max {}).",
+                effects::MAX_CHAIN_LEN
+            ));
+            return false;
+        }
+        let target = match to {
+            EffectChainId::Master => RouteTarget::Master,
+            EffectChainId::Track(id) => RouteTarget::Track(id),
+        };
+        let sidechain = self.connectable_source(SlotInput::Sidechain, &original, target);
+        let midi = self.connectable_source(SlotInput::Midi, &original, target);
+
+        let saved = self.capture_effect(&original);
+        let restored = crate::app_undo::RestoredEffect {
+            id: effects::fresh_effect_id(),
+            source: original.source.clone(),
+            display_name: original.display_name.clone(),
+            bypassed: original.is_bypassed(),
+            sidechain_source: None,
+            midi_source: None,
+            params: saved.params,
+            state: saved.state,
+            missing: original.missing.as_deref().cloned().map(Arc::new),
+        };
+        let copy = match restored.missing.clone() {
+            Some(missing) => {
+                let mut slot = Self::missing_effect_slot(missing);
+                effects::EffectSlot::reuse_id(&mut slot, restored.id);
+                slot.set_bypassed(restored.bypassed);
+                slot
+            }
+            None => match self.rebuild_effect_slot(&restored) {
+                Ok(slot) => slot,
+                Err(e) => {
+                    self.status_message =
+                        Some(format!("Failed to load {}: {e}", restored.display_name));
+                    return false;
+                }
+            },
+        };
+
+        // Only now is it certain to happen.
+        self.push_app_undo();
+        if let Some(crate::app_tracks::EffectChainRef::Track(track)) = self.effect_chain(to) {
+            Self::keep_for_incoming(&track, &original.source, &self.web_catalog.prefs);
+        }
+        for (kind, source) in [(SlotInput::Sidechain, sidechain), (SlotInput::Midi, midi)] {
+            let Some(source) = source else {
+                continue;
+            };
+            let added = self.connect_route(source, target, 0.0);
+            if self.routes_between(source, target) {
+                copy.set_source(kind, Some(source));
+                if added {
+                    self.show_new_rope(source, target);
+                }
+            }
+        }
+        let appended = copy.clone();
+        target_chain.edit(|slots| slots.push(appended));
+
+        if remove_original {
+            self.stash_outgoing_effect(from, &original);
+            if original.embedded_gui.lock_ignore_poison().is_some() {
+                self.any_gui_destroyed_at = Some(self.ui_time);
+            }
+            original.close_editor();
+            let removed = source_chain.edit(|slots| {
+                let at = slots.iter().position(|s| s.id == slot_id)?;
+                Some(slots.remove(at))
+            });
+            drop(removed);
+            let owner = match from {
+                EffectChainId::Master => crate::parameters::ParameterOwner::MasterEffect(slot_id),
+                EffectChainId::Track(track) => {
+                    crate::parameters::ParameterOwner::TrackEffect(track, slot_id)
+                }
+            };
+            // No notice: the drop is the user's own doing (Bram, 2026-10-28).
+            let status = self.status_message.take();
+            self.drop_targets_matching(|o, _| o == owner);
+            self.links.retain(|l| {
+                let crate::parameters::ParameterId::PluginParam(o, _) = l.target;
+                o != owner
+            });
+            self.links_dirty = true;
+            self.status_message = status;
+        }
+        true
+    }
+
+    /// The track `original` takes its input of `kind` from, if the copy on
+    /// `target` can keep it: not the target itself, not downstream of it
+    /// (that would loop), and a kind the input offers.
+    fn connectable_source(
+        &self,
+        kind: SlotInput,
+        original: &effects::EffectSlot,
+        target: RouteTarget,
+    ) -> Option<u64> {
+        let source = match kind {
+            SlotInput::Sidechain => original.sidechain_source(),
+            SlotInput::Midi => original.midi_source(),
+        }?;
+        if !offers(kind, self.kind_of(source)?) {
+            return None;
+        }
+        match target {
+            RouteTarget::Master => Some(source),
+            RouteTarget::Track(to) => {
+                if self.routes_between(source, target) {
+                    return Some(source);
+                }
+                let loops =
+                    crate::routing_graph::would_create_cycle(&self.connection_edges(), source, to);
+                (!loops).then_some(source)
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::audio_backend::fake::{FakeBackend, FakeDriver};
+    use crate::midi::DeviceId;
+    use crate::midi_links::{ControllerLink, LinkMode};
+    use crate::missing_plugin::MissingPlugin;
+    use crate::parameters::{ParameterId, ParameterOwner};
+    use crate::{audio, AnyPluginInfo, InstrumentKind};
+    use eframe::egui;
+    use std::path::PathBuf;
+
+    struct Rig {
+        app: SlimphonicApp,
+        _driver: FakeDriver,
+    }
+
+    fn clap(plugin_dir: &str, file: &str) -> AnyPluginInfo {
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("plugins")
+            .join(plugin_dir)
+            .join(file);
+        let info = crate::clap_host::plugins_in_file(&path)
+            .expect("the bundled plugin scans")
+            .remove(0);
+        AnyPluginInfo::from_arc(Arc::new(info))
+    }
+
+    /// Three Instrument tracks `a`, `b`, `c`; `a` holds a Delay and a Gate
+    /// (turned to recognisable values, the Gate bypassed). Nothing is routed.
+    fn rig() -> (Rig, [u64; 3]) {
+        let (backend, driver) = FakeBackend::new((48_000, 48_000), 0);
+        let engine = audio::AudioEngine::with_backend(Box::new(backend)).unwrap();
+        let mut app = SlimphonicApp::new(egui::Context::default(), Some(engine), None);
+        let mut ids = [0; 3];
+        for id in &mut ids {
+            let idx = app.add_empty_instrument_track();
+            *id = app.tracks[idx].id;
+        }
+        let chain = app.tracks[0].track.clone();
+        app.add_effect_to_chain(&chain.effects, &clap("slimphonic_delay", "delay.clap"));
+        app.add_effect_to_chain(&chain.effects, &clap("slimphonic_gate", "gate.clap"));
+        let slots = chain.effects.snapshot();
+        let last = slots[1].controls.len() - 1;
+        slots[0].controls[0]
+            .value
+            .set(slots[0].controls[0].max() * 0.37);
+        slots[1].controls[last]
+            .value
+            .set(slots[1].controls[last].max() * 0.61);
+        slots[1].set_bypassed(true);
+        // No stream ticks here to deliver the changes to the plugins.
+        slots.iter().for_each(|s| drop(s.save_state(None)));
+        app.app_undo_stack.clear();
+        (
+            Rig {
+                app,
+                _driver: driver,
+            },
+            ids,
+        )
+    }
+
+    impl Rig {
+        fn slots(&self, id: EffectChainId) -> Vec<Arc<effects::EffectSlot>> {
+            self.app.effect_chain(id).unwrap().snapshot()
+        }
+    }
+
+    fn values(slot: &effects::EffectSlot) -> Vec<f32> {
+        slot.controls.iter().map(|c| c.value.get()).collect()
+    }
+
+    fn track(id: u64) -> EffectChainId {
+        EffectChainId::Track(id)
+    }
+
+    fn frozen(tap: audio::TapPoint) -> crate::Frozen {
+        crate::Frozen {
+            render: 1,
+            tap,
+            start_beat: 0.0,
+            frames: 1,
+            sample_rate: 48_000,
+            tempo: 120.0,
+            meter_denominator: 4,
+            song_end_beats: 4.0,
+            stale: false,
+            stale_why: String::new(),
+            baseline: None,
+        }
+    }
+
+    #[test]
+    fn a_copy_has_the_same_params_state_and_bypass_and_a_new_slot_id() {
+        let (mut r, [a, b, _]) = rig();
+        let gate = r.slots(track(a))[1].clone();
+        assert!(r.app.copy_effect_to(track(a), gate.id, track(b)));
+        let copy = r.slots(track(b)).pop().unwrap();
+        assert_ne!(copy.id, gate.id);
+        assert_eq!(copy.display_name, gate.display_name);
+        assert!(copy.is_bypassed());
+        assert_eq!(values(&copy), values(&gate));
+        assert_eq!(r.slots(track(a)).len(), 2, "the original stays");
+        assert_eq!(r.app.app_undo_stack.len(), 1);
+    }
+
+    #[test]
+    fn a_move_removes_the_original_and_appends_to_the_target_in_one_undo_step() {
+        let (mut r, [a, b, _]) = rig();
+        let delay = r.slots(track(a))[0].clone();
+        assert!(r.app.move_effect_to(track(a), delay.id, track(b)));
+        assert_eq!(r.slots(track(a)).len(), 1);
+        assert!(r.slots(track(a)).iter().all(|s| s.id != delay.id));
+        let moved = r.slots(track(b));
+        assert_eq!(moved.len(), 1);
+        assert_eq!(values(&moved[0]), values(&delay));
+        assert_eq!(r.app.app_undo_stack.len(), 1);
+    }
+
+    #[test]
+    fn undo_and_redo_of_a_move_and_of_a_copy() {
+        let (mut r, [a, b, _]) = rig();
+        let delay = r.slots(track(a))[0].clone();
+        let want = values(&delay);
+        assert!(r.app.move_effect_to(track(a), delay.id, track(b)));
+        r.app.undo();
+        let back = r.slots(track(a));
+        assert_eq!(back.len(), 2);
+        assert_eq!(back[0].id, delay.id, "the same slot id, at its place");
+        assert_eq!(values(&back[0]), want);
+        assert!(r.slots(track(b)).is_empty());
+        r.app.redo();
+        assert_eq!(r.slots(track(a)).len(), 1);
+        assert_eq!(values(&r.slots(track(b))[0]), want);
+
+        let gate = r.slots(track(a))[0].clone();
+        assert!(r.app.copy_effect_to(track(a), gate.id, track(b)));
+        assert_eq!(r.slots(track(b)).len(), 2);
+        r.app.undo();
+        assert_eq!(r.slots(track(b)).len(), 1);
+        assert_eq!(r.slots(track(a)).len(), 1, "the copy left the original");
+        r.app.redo();
+        assert_eq!(r.slots(track(b)).len(), 2);
+        assert_eq!(r.slots(track(a)).len(), 1);
+    }
+
+    #[test]
+    fn the_sidechain_is_kept_with_a_new_gain_zero_route_and_the_rope_shown() {
+        let (mut r, [a, b, c]) = rig();
+        let gate = r.slots(track(a))[1].clone();
+        gate.set_sidechain_source(Some(c));
+        assert!(!r.app.routes_between(c, RouteTarget::Track(b)));
+        assert!(r.app.copy_effect_to(track(a), gate.id, track(b)));
+        let copy = r.slots(track(b)).pop().unwrap();
+        assert_eq!(copy.sidechain_source(), Some(c));
+        let edge = r.app.tracks[2]
+            .route_targets
+            .iter()
+            .find(|e| e.target == RouteTarget::Track(b))
+            .expect("the new route");
+        assert_eq!(edge.gain, 0.0);
+        let rope = r.app.new_rope.as_ref().expect("the rope");
+        assert_eq!((rope.source_id, rope.target), (c, RouteTarget::Track(b)));
+        r.app.undo();
+        assert!(
+            !r.app.routes_between(c, RouteTarget::Track(b)),
+            "undone with it"
+        );
+    }
+
+    #[test]
+    fn a_sidechain_from_the_target_itself_or_downstream_is_dropped() {
+        let (mut r, [a, b, c]) = rig();
+        let gate = r.slots(track(a))[1].clone();
+        gate.set_sidechain_source(Some(b));
+        assert!(r.app.copy_effect_to(track(a), gate.id, track(b)));
+        assert_eq!(r.slots(track(b)).pop().unwrap().sidechain_source(), None);
+        // c is fed by b, so c as a source for b would loop.
+        assert!(r.app.connect_route(b, RouteTarget::Track(c), 1.0));
+        gate.set_sidechain_source(Some(c));
+        assert!(r.app.copy_effect_to(track(a), gate.id, track(b)));
+        assert_eq!(r.slots(track(b)).pop().unwrap().sidechain_source(), None);
+        assert!(!r.app.routes_between(c, RouteTarget::Track(b)));
+    }
+
+    #[test]
+    fn the_midi_source_follows_the_same_rule() {
+        let (mut r, [a, b, c]) = rig();
+        let gate = r.slots(track(a))[1].clone();
+        gate.set_midi_source(Some(c));
+        assert!(r.app.copy_effect_to(track(a), gate.id, track(b)));
+        let copy = r.slots(track(b)).pop().unwrap();
+        assert_eq!(copy.midi_source(), Some(c));
+        assert!(r.app.routes_between(c, RouteTarget::Track(b)));
+        // A Bus is not an offered MIDI source.
+        let bus = r.app.add_track(InstrumentKind::Bus);
+        let bus_id = r.app.tracks[bus].id;
+        gate.set_midi_source(Some(bus_id));
+        assert!(r.app.copy_effect_to(track(a), gate.id, track(b)));
+        assert_eq!(r.slots(track(b)).pop().unwrap().midi_source(), None);
+        // Nor the target itself.
+        gate.set_midi_source(Some(b));
+        assert!(r.app.copy_effect_to(track(a), gate.id, track(b)));
+        assert_eq!(r.slots(track(b)).pop().unwrap().midi_source(), None);
+    }
+
+    #[test]
+    fn a_move_drops_automation_and_links_aimed_at_the_effect_and_a_copy_never_gets_them() {
+        let (mut r, [a, b, _]) = rig();
+        let auto = r.app.add_track(InstrumentKind::Bus);
+        r.app.tracks[auto].kind = TrackKind::Automation;
+        let delay = r.slots(track(a))[0].clone();
+        let gate = r.slots(track(a))[1].clone();
+        let aimed = |slot: &effects::EffectSlot| {
+            ParameterId::PluginParam(ParameterOwner::TrackEffect(a, slot.id), 0)
+        };
+        r.app.tracks[auto].automation_targets = vec![aimed(&delay), aimed(&gate)];
+        let link = |target| ControllerLink {
+            device: DeviceId::new("Pad:Pad MIDI 1"),
+            channel: 0,
+            cc: 1,
+            target,
+            mode: LinkMode::Absolute,
+            mode_overridden: false,
+            redetect_after_ns: None,
+            active: true,
+        };
+        r.app.links = vec![link(aimed(&delay)), link(aimed(&gate))];
+
+        assert!(r.app.copy_effect_to(track(a), delay.id, track(b)));
+        assert_eq!(r.app.tracks[auto].automation_targets.len(), 2);
+        assert_eq!(r.app.links.len(), 2);
+        let copy = r.slots(track(b)).pop().unwrap();
+        assert!(r.app.links.iter().all(|l| {
+            let ParameterId::PluginParam(o, _) = l.target;
+            o != ParameterOwner::TrackEffect(b, copy.id)
+        }));
+
+        assert!(r.app.move_effect_to(track(a), delay.id, track(b)));
+        assert_eq!(r.app.tracks[auto].automation_targets, vec![aimed(&gate)]);
+        assert_eq!(r.app.links.len(), 1);
+        assert_eq!(r.app.links[0].target, aimed(&gate));
+        assert_eq!(r.app.status_message, None, "no popup, no warning");
+        r.app.undo();
+        assert_eq!(r.app.tracks[auto].automation_targets.len(), 2);
+        assert_eq!(r.app.links.len(), 2);
+    }
+
+    #[test]
+    fn frozen_tracks_refuse_both_ways() {
+        let (mut r, [a, b, _]) = rig();
+        let delay = r.slots(track(a))[0].clone();
+        r.app.tracks[1].frozen = Some(frozen(audio::TapPoint::Wet));
+        let name = r.app.tracks[1].name.clone();
+        assert!(!r.app.copy_effect_to(track(a), delay.id, track(b)));
+        assert_eq!(r.app.status_message, Some(unfreeze_to_edit_message(&name)));
+        r.app.tracks[1].frozen = None;
+        assert!(r.app.copy_effect_to(track(a), delay.id, track(b)));
+        r.app.tracks[0].frozen = Some(frozen(audio::TapPoint::Wet));
+        let moved = r.slots(track(b))[0].id;
+        assert!(!r.app.move_effect_to(track(b), moved, track(a)));
+        let name = r.app.tracks[0].name.clone();
+        assert!(!r.app.move_effect_to(track(a), delay.id, track(b)));
+        assert_eq!(r.app.status_message, Some(unfreeze_to_edit_message(&name)));
+        assert_eq!(r.slots(track(a)).len(), 2);
+        // A dry freeze leaves the effects editable.
+        r.app.tracks[0].frozen = Some(frozen(audio::TapPoint::Dry));
+        assert!(r.app.move_effect_to(track(a), delay.id, track(b)));
+    }
+
+    #[test]
+    fn master_takes_a_copy_and_an_automation_track_refuses() {
+        let (mut r, [a, _, _]) = rig();
+        let delay = r.slots(track(a))[0].clone();
+        assert!(r
+            .app
+            .copy_effect_to(track(a), delay.id, EffectChainId::Master));
+        assert_eq!(r.slots(EffectChainId::Master).len(), 1);
+        assert!(r
+            .app
+            .move_effect_to(track(a), delay.id, EffectChainId::Master));
+        assert_eq!(r.slots(EffectChainId::Master).len(), 2);
+        let gate = r.slots(track(a))[0].clone();
+        let auto = r.app.add_track(InstrumentKind::Bus);
+        r.app.tracks[auto].kind = TrackKind::Automation;
+        let auto_id = r.app.tracks[auto].id;
+        assert!(!r.app.copy_effect_to(track(a), gate.id, track(auto_id)));
+        assert!(!r.app.move_effect_to(track(a), gate.id, track(auto_id)));
+        assert_eq!(r.slots(track(a)).len(), 1);
+        assert!(
+            !r.app.copy_effect_to(track(a), gate.id, track(a)),
+            "same chain"
+        );
+    }
+
+    #[test]
+    fn a_missing_placeholder_copies_as_a_placeholder() {
+        let (mut r, [a, b, _]) = rig();
+        let gate = r.slots(track(a))[1].clone();
+        let saved = r.app.capture_effect(&gate);
+        let missing = Arc::new(MissingPlugin::failed(
+            &gate.source,
+            &gate.display_name,
+            saved,
+            "gone".to_string(),
+        ));
+        let placeholder = SlimphonicApp::missing_effect_slot(missing);
+        placeholder.set_bypassed(true);
+        r.app.tracks[0]
+            .track
+            .effects
+            .edit(|slots| slots.push(placeholder.clone()));
+        assert!(r.app.copy_effect_to(track(a), placeholder.id, track(b)));
+        let copy = r.slots(track(b)).pop().unwrap();
+        assert!(copy.missing.is_some());
+        assert_ne!(copy.id, placeholder.id);
+        assert!(copy.is_bypassed());
+        assert_eq!(copy.display_name, placeholder.display_name);
+    }
+}

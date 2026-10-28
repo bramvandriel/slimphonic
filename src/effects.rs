@@ -781,6 +781,11 @@ pub struct EffectSlot {
 
 static NEXT_EFFECT_ID: AtomicU64 = AtomicU64::new(0);
 
+/// An id no slot has: for a copy built through `rebuild_effect_slot`.
+pub fn fresh_effect_id() -> u64 {
+    NEXT_EFFECT_ID.fetch_add(1, Ordering::Relaxed)
+}
+
 /// `EffectSlot::own_bypass` when the plugin has none.
 const NO_OWN_BYPASS: usize = usize::MAX;
 
@@ -861,7 +866,7 @@ impl EffectSlot {
         let latency = native_gui.as_mut().map_or(0, |gui| gui.query_latency());
         let latency = crate::audio::clamp_plugin_latency(latency, &display_name);
         Arc::new(Self {
-            id: NEXT_EFFECT_ID.fetch_add(1, Ordering::Relaxed),
+            id: fresh_effect_id(),
             display_name,
             source,
             bypassed: AtomicBool::new(false),
