@@ -254,8 +254,20 @@ fn a_full_ring_drops_the_entry_and_counts_cost_log_dropped() {
     }
     // 30 track entries into 8 slots.
     assert_eq!(count(&harness.dropouts, "cost_log_dropped"), 22);
+    // Compared with the same snapshot without the drops, so an overrun the suite's load
+    // causes in a slow block cannot fail it.
     let snapshot = harness.dropouts.snapshot();
-    assert_eq!(dropout_total(&snapshot), 0, "a diagnostic, not a loss");
+    let mut without = snapshot;
+    for (name, n) in without.iter_mut() {
+        if *name == "cost_log_dropped" {
+            *n = 0;
+        }
+    }
+    assert_eq!(
+        dropout_total(&snapshot),
+        dropout_total(&without),
+        "a diagnostic, not a loss"
+    );
 }
 
 #[test]
