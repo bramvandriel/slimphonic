@@ -207,8 +207,8 @@ Letters are chronological. **Done** (`plans/done/`):
   "+ Sample / Recording track" menu item; every Sample track defaulted
   to the name "Record" whether or not it was ever going to record).
   `TrackKind::supports_sample_clips()` is the one predicate every
-  sample-clip-related call site (lane hit-testing, drag/drop, the
-  hidden Sampler, project-load/undo instrument-kind restore, ...) is
+  sample-clip-related call site (lane hit-testing, drag/drop,
+  project-load/undo instrument-kind restore, ...) is
   written against instead of comparing to `TrackKind::Sample` directly
   — that's what makes Recording a structural superset of Samples rather
   than a second place to remember to update. A plain Samples track has
@@ -1781,6 +1781,12 @@ Added the same evening: a `manual-link` entry
   user's "Keep on one core" is a list (unchecking removes the row), so a plugin
   on the built-in list cannot be released. Open: Bram's `stress -c 8` run to
   confirm `PSI_BACKOFF_AVG10`.
+  Fix 2026-10-28 (`2788f9bb`): only the real-time workers are invited, and live
+  they can be the last slots (5 and 6 of 6), but `GraphScratch::run` sized only
+  slots 0..=k, so a track rendered there came out empty and Master skipped it,
+  heard as tracks taking turns in Auto. Every slot's scratch is now sized. Tests
+  missed it because every test worker was real-time, so the invited ones were
+  always 1..=k; one now leaves the first workers out.
 - **20261027. Render-ahead: decided against** (`plans/done/20261027.RenderAhead.md`,
   U6 of the parallel graph) — rendering tracks without live input ahead of the
   playhead (Reaper's anticipative FX, Cubase's ASIO-Guard) was planned, answered
@@ -1805,3 +1811,93 @@ Added the same evening: a `manual-link` entry
   SDK is MIT since 3.8 (`crates/vst3_abi/LICENSE-STEINBERG-VST3`); the CLAP headers'
   notice is `crates/clap_abi/LICENSE-CLAP`. The dependency tree is permissive plus
   symphonia's MPL-2.0, both GPL-compatible.
+- **20261027. Smooth playback: cause log, freeze and bake**
+  (`plans/20261027.SmoothPlayback.md` v4.1, built 2026-10-27/28). Overruns in
+  Bram's sessions had unknown causes (our own work or the system outside), so the
+  plan measured first and added the cheaper measures after: a chain switch, a way
+  to take a heavy track out of the callback for good, and a log to choose among
+  the rest. Built in Bram's order (C0, S0, S2), one unit per commit:
+  - **C0** (`c221c57a`, `6b1607e1`, power symbol `fe55d475`): a power toggle in
+    the Filters & Effects heading switches the whole chain off and on, saved with
+    the project, kept by undo checkpoints, not an undo step itself (like a slot's
+    Bypass). The gate is per slot (off slots still get parameters and note
+    suspends) and `EffectChain::skip_block()` is shared with the frozen player;
+    turning the chain on publishes its pending reset with Release.
+  - **Cause log, S0a1** (`35151aad`): `SLIMPHONIC_COST_LOG` writes a CSV row per
+    rendered chunk and a per-track cost CSV, through two preallocated rings
+    (a new `rt_handoff::SpscQueue`) drained by a normal-priority thread, allocated
+    only with the switch set. **S0b** (`5fdd47f8`): an `xruns` column and a
+    one-page report (heard or not, cause class, which track is worth freezing,
+    S1/S3 what-ifs) read by the `cost_log_report` test.
+  - **S2a track render** (`8c8cea96`): `render_track` gets `Dry` and `Wet` stem
+    taps, each trimmed by its own lateness, plus a beat-line crop, so one track's
+    signal renders to a song-aligned float WAV. **S2b frozen player**
+    (`901f8040`): a track plays a buffer at its tap instead of its plugins, with
+    latency 0 for what the file replaces and a clean way back. Plugin sleep stays
+    on during a track render (the ring-out ends at -96 dBFS, far above its
+    threshold).
+  - **Freeze, S2c1-S2c4** (`faaa8abc`, `1a9b18bc`, `b7422f99`, `8cc4d585`,
+    `ad72c8b4`): Freeze and Freeze with effects in the track menu, a modal render
+    with Cancel and an edit generation, a decode cache undo reads, a project-file
+    block validated on load (a bad file loads the track unfrozen with a warning;
+    frozen WAVs decode synchronously inside `load_guarded`). Locks (S2c2): clips,
+    editors, arming, claims and input knobs are locked, a snowflake shows in the
+    name and in the chain toggle's place. Out of date (S2c3): a per-input
+    `FreezeDigest` kept in memory only (a saved hash would break on a toolchain
+    change and mark every track stale on reopen), `stale` saved and sticky until
+    Refreeze or Unfreeze; the track keeps playing, is marked with a warning-coloured
+    snowflake and the menu offers Refreeze, which like the first freeze leaves a
+    wet track's chain switch alone. Lifecycle (S2c4): saves bring frozen audio
+    into the project's `frozen/` folder, Freeze and Unfreeze act on the whole
+    selection in one render and one undo step, a Status-bar warning above 1 GB
+    and no cap.
+  - **Bake, S2d1-S2d2** (`50a80d57`, `e7701eaf`, `3f6418e2`): a track's sound
+    becomes a sample clip for good, dry or wet, replacing the track in place in
+    one undo step (MIDI clips leave the lane but stay in the library; no un-bake
+    after a reopen). A bake that would cut a connection (`BakeCasualty`: MIDI
+    routes, device claims, controller links, automation targets on the removed
+    plugins) asks first, lists each in plain words, asks again if the list grew
+    during the render, removes the rendered files on Cancel and, on Continue,
+    cleans up in the same undo step. The keyboard playing a track is no casualty.
+    Bake audio takes Instrument tracks; Bake audio + effects also takes Sample and
+    Recording tracks.
+  - **Not built, and why:** S1 (one worker kept awake through a heavy song), S3
+    (safety periods), S0a2/S0a3 (serial-reason counts, join wait, system context)
+    and S0c (heard events and the latched light in the CPU popup) all wait for
+    Bram's cause logs from heavy sessions; the report decides which are needed.
+    S4 is the docs unit.
+- **20261027. Clip player, fades, clip gain, crossfades**
+  (`plans/20261027.ClipPlayerAndMissingPlugins.md` Part A, with the review
+  findings R and Bram's answers; built 2026-10-28 as CP1-CP4). A Sample or
+  Recording track used to play through a hidden Sampler fed notes, which could not
+  fade, crossfade or gain a clip and let stacked takes play doubled. Decisions:
+  - **D1 top wins, both kept:** where clips overlap the top one plays, the covered
+    one stays on the lane (non-destructive) and is silent except inside a
+    crossfade; layering is two tracks. **D2:** the stacking order is the order of
+    `Track::sample_instances`, later on top; a fade or gain edit does not reorder.
+  - **D3-D5 crossfade:** a clip below plays the complement of the envelope of each
+    clip above, its weight its own envelope times those. Bram's mix (R8): equal
+    power for overlap-length crossfades, equal gain for the 10 ms punch-in ones
+    (usually takes of one performance); `resolve_clips` tags each crossfade with
+    its law. A partial overlap crossfades over the whole overlap (REAPER/FL), a
+    punch-in and a full cover behave as in Cubase/Logic. A fade is auto until the
+    user drags it (right-click returns it to auto) and is clamped at resolve time,
+    so a tempo change never rewrites the stored value.
+  - **D6 declick:** every edge gets a 3 ms raised-cosine ramp, now the project
+    switch "Declick clip edges" (Bram, R8), saved with the project and in the Play
+    menu; the discontinuity ramp after a seek stays regardless. **D7:** fade
+    lengths in seconds (the audio does not stretch), gain in dB, -96 is silence.
+    **D8:** `SCurve` and `Single` with tension through the `curve` crate's law.
+    **D9:** no Sampler on Sample and Recording tracks; tune, reverse, loop and
+    normalize are the Sampler's.
+  - **Built:** CP1 `57c481ec` (data, `curve::fade_gain`, `clip_mix::resolve_clips`,
+    Bring to front, read-only fade lines), CP2a `7f212fd9` (the engine plays the
+    clips: beats converted per block, one wrap split shared with the frozen
+    player, decoding on a worker into one cache shared with freeze), CP2b
+    `2eadfc30` (the hidden Sampler removed; an old project's saved Sampler is
+    ignored with one warning), CP3 `7ec32613` (fade triangles, tension circle,
+    envelope code shared with the LFO editor), CP4 `268bb090` (gain semicircle,
+    crossfade complements, covered strip, the declick switch, right-press resets
+    and the eraser skipping handles).
+  - **Not built:** Part B (missing plugins: a placeholder that keeps the slot and
+    its state, Retry, Locate, Install, Replace, Remove) is planned, not built.

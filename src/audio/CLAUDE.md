@@ -23,6 +23,10 @@ Recording and input capture: `src/audio_input/CLAUDE.md`.
 | `note_input.rs` | `NoteInput`: a slot's cross-block delay queue that puts incoming notes on the slot's own clock, and the held notes it must end. |
 | `audio/bus_routing_tests/note_log_tests.rs` | Test-only: the per-track note log: contents, gating, a missed lock, overflow, no allocation. |
 | `audio/bus_routing_tests/note_alignment_tests.rs` | Test-only: a vocoder-shaped fake behind latency gets audio, sidechain and notes in the same frame; stop, mute, route, latency and bypass end held notes. |
+| `audio/clip_player.rs` | The clip player: `ClipSchedule`, `ScheduledClip`, `play_block`, the per-track `PlayerState`; a Sample or Recording track's clips played by the engine. |
+| `audio/frozen.rs` | `FrozenAudio`: a rendered buffer a frozen track plays at its dry or wet tap, with `copy_block`. |
+| `audio/track_render.rs` | One or more tracks' dry or wet signal rendered to song-aligned files, and `crop_track_render` (the base of Freeze and Bake). |
+| `audio/wrap_split.rs` | `for_each_run`: a block split at the loop wrap into runs of consecutive song frames, shared by the frozen and clip players. |
 | `audio/cost_log.rs` | The cause log (`SLIMPHONIC_COST_LOG`): the entry types, the two rings, the CSV columns with their writers and parsers, the logger thread. |
 | `audio/parallel.rs` | The parallel track graph: the Dag built from `plan_routing`'s order, the per-slot scratch, the worker-count decision with hysteresis, the contention cap (late wakes, CPU pressure), the task around `render_track` (runs on `ThreadPool::run_dag`; off unless the GUI sets the cap). |
 | `audio/bus_routing_tests/graph_parallel_tests.rs` | Test-only: graph on against off, bit for bit; panics, kept-on-one-core, restarts, fan-out plugins, serial cases, the worker-count table. |
@@ -334,7 +338,9 @@ U−1 to U4; `docs/design-notes.md` has the record).
   spawned once, never despawned. Each joins the open stream's `WorkerContext`
   (the backend hands it out, `AudioStream::worker_context`) on its own thread,
   outside any run; only workers that are real-time in the current context are
-  invited (`real_time_workers`). A `SIGXCPU` demotion or a failed join leaves a
+  invited (`real_time_workers`). The invited ones are whichever are real-time,
+  not the first k, so any slot can run a task and every slot's scratch is sized
+  (a test whose workers are all real-time hides this). A `SIGXCPU` demotion or a failed join leaves a
   worker out until the next context. A plugin's `request_exec` arriving during a
   graph run executes inline on the calling thread.
 - **Keep on one core**: a track holding a plugin on `app_tracks::KEEP_ON_ONE_CORE`
@@ -399,6 +405,50 @@ turns the two files into one page (heard or not under both slack definitions, th
 cause of each overrun and xrun, the track worth freezing, the S1 and S3 what-ifs):
 `SLIMPHONIC_COST_LOG_READ=<file> cargo test --release cost_log_report -- --ignored --nocapture`.
 The `xruns` column is the xrun counter at the callback, so a step marks where one fell.
+
+## The clip player (`audio/clip_player.rs`)
+
+A Sample or Recording track has no instrument: the engine plays its clips
+itself. The GUI resolves them with `clip_mix::resolve_track` (the one rule the
+Tracks lane draws from too), pairs each with its decoded buffer and publishes a
+`ClipSchedule` on `TrackHandle::clip_schedule`; the audio thread only plays it.
+
+- **Beats in the schedule, frames per block.** Positions are beats; each block
+  converts them at its own tempo, so a tempo change is heard in the next block.
+  The trim offset and fade lengths are fixed in frames until the GUI republishes.
+- **The wrap split is shared.** `wrap_split::for_each_run` cuts a block at the
+  loop wrap into runs of consecutive song frames; the clip player and the frozen
+  player both play per run, from song time, never from `playhead_samples`.
+- **Top-down weights.** Active clips are walked topmost first: `w = g * R`, then
+  `R *= complement(g)` (`ResolvedClip::envelope_in`, `complement_in`; the law is
+  tagged per crossfade by `resolve_clips`). A block is split into runs where no
+  clip is in a fade, declick or ramp, so a run is a copy times a constant per
+  clip, and a clip in its body ends the walk. Only fade runs evaluate curves.
+- **The discontinuity ramp.** After a start, seek, loop wrap or tempo rescale
+  the output ramps in over 3 ms. Its state is two atomics on the `TrackHandle`,
+  counted in frames, so a render and a playback give the same samples at any
+  block size. The edge declick is a separate project switch; this ramp is not.
+- **Where it runs.** In `render_track`, after the track's instrument slot and
+  before the live external input; it adds into the track's scratch. A frozen
+  track skips it (`stand_down`), as does a stopped transport. No allocation, no
+  lock; at most `MAX_ACTIVE` (64) clips sound in a block, the topmost win.
+- **Decoding** is the GUI's: `app_clip_audio.rs` decodes each placed sample on a
+  worker into `decoded_audio::DecodedAudioCache`, shared with freeze, at the
+  device rate. A clip without its buffer yet is silent.
+
+## The frozen player (`audio/frozen.rs`)
+
+A frozen track plays a rendered buffer (device rate, interleaved stereo, frame 0
+at song sample `start_sample`) instead of its plugins. `render_track` calls
+`FrozenAudio::copy_block` at the buffer's tap: `Dry` replaces the instrument,
+`Wet` replaces the instrument and the effect chain too (what routes into a wet
+track is not folded in). Latency is 0 for what the file replaces
+(`own_latency`, `incoming_max_latency`). The loop wrap is `wrap_split`'s. The
+render that makes the buffer is `track_render.rs`: an ordinary offline render
+with no master and `Dry`/`Wet` stems, each tap trimmed by its own lateness, then
+cropped to its audible stretch on beat lines. Session side (menus, the modal
+render, stale marking, the `frozen/` files): `docs/session-model.md`,
+`app_freeze.rs`.
 
 ## The engine's own files and neighbours
 

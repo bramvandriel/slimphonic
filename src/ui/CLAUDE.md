@@ -68,6 +68,7 @@ Paths are relative to `src/`.
 | `ui/widgets/buttons.rs` | Small shared controls: the drag ghost, undo/redo buttons, DAW toggle button. |
 | `ui/widgets/control_widgets.rs` | Widgets bound to one plugin param: choice pills, on/off pills, note selector, drag value. |
 | `ui/widgets/dynamics.rs` | The transfer-curve graph, gain-reduction meter and waveform overlay of Gate, Compressor, Limiter. |
+| `ui/widgets/envelope_edit.rs` | The fade envelope as a polyline, the one under the pointer and the vertical tension drag; shared by the LFO-macher editor and the Tracks lane's clip fades. |
 | `ui/widgets/inline_rename.rs` | `InlineRename`: the one in-place rename field every renamable thing uses. |
 | `ui/widgets/knob.rs` | The hand-drawn knob: drag, scroll, double-click resets, right-click value box, Shift+right-click menu (type a value, reset, link to the last moved hardware knob; the box alone beside a docked GUI); `KnobSize`, `KnobFormat`, AHDSR cluster. |
 | `ui/widgets/mini_curve.rs` | A plugin's mini curve display as a strip across an effect slot. |
@@ -102,6 +103,7 @@ Paths are relative to `src/`.
 | `ui/lfo_macher_ui/tests.rs` | Test-only: the LFO panel through real pointer input, the history and the window size. |
 | `ui/schrittmacher_ui/tests.rs` | Test-only: the Schrittmacher panel through real pointer input and undo. Also in `src/midi_generator/CLAUDE.md`. |
 | `ui/tracks/actions.rs` | The Tracks pane's deferred actions (`TracksPaneActions`) applied after the row loop. |
+| `ui/tracks/fade_handles.rs` | A sample clip's fade triangles, tension circles and gain semicircle in the lane: geometry, hit-testing and gesture-to-data functions, wired by `row.rs`, painted by `draw_lane`. |
 | `ui/tracks/indent.rs` | The track hierarchy's indentation bars: one per level in the header gutter. |
 | `ui/tracks/reorder.rs` | The track reorder drag's target: slot under the pointer, insertion line or drop-into mark. |
 | `ui/tracks/row.rs` | One Tracks-pane row: background, header, lane, whole-row drop and reorder checks (`RowCtx`, `will_record`), the shared take box. |
@@ -225,6 +227,20 @@ conversation, not ad hoc descriptions like "the left panel":
   clicking opens whatever picker/editor/rename that kind's name button
   means, per `draw_track_name_button`), mute/solo (not on Automation),
   then the timeline lane. Deliberately not called "Sequencer."
+  A **sample clip** on a Sample or Recording lane carries its handles
+  (`ui/tracks/fade_handles.rs`; the data is on the instance, the fades the
+  lane draws come from `clip_mix::resolve_clips`, the same call the engine plays):
+  a triangle in each top corner sets the fade length (snapped; the fine modifier
+  frees it), a circle at the fade's middle bends its tension by a vertical drag,
+  a double-click on a fade toggles S-curve and single, and a right press on a
+  triangle, a circle or the gain semicircle resets it (an auto fade back to
+  automatic) in every control scheme. The eraser's sweep skips the handles, so
+  a right-drag starting there erases nothing. The **gain semicircle** on the
+  lower edge drags the clip's gain in dB (every selected clip moves together;
+  a clip under 48 px has none). Where a clip crosses one below, the lane also
+  draws the **crossfade complement** line, and a clip another covers completely
+  is a thin **covered strip**. The Play menu's "Declick clip edges" switch is the
+  project option for the 3 ms edge ramp.
   Above the rows, the ruler (`ui/timeline.rs`'s `draw_ruler`, returning a
   `RulerOutput` the pane applies after its row loop): a click sets the
   start position and moves the playhead there, snapped while Snap is on (Alt free; no drag-scrub);

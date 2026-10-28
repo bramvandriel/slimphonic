@@ -14,6 +14,8 @@ Paths are relative to `src/`.
 | File | Owns |
 |---|---|
 | `app_automation.rs` | Automation clip/instance lifecycle for track-bound and clip-bound lanes; resolving both into the audio thread's shapes each frame. |
+| `app_bake.rs` | Bake audio (a track's sound becomes a sample clip): the track menu's entries, the connections a bake would cut (`bake_casualties`), the confirm dialog and clean-up, the in-place swap in one undo step; renders through `app_freeze.rs`'s run. |
+| `app_clip_audio.rs` | The clip player's feed: worker decodes into `decoded_audio::DecodedAudioCache`, and each frame one `ClipSchedule` per Sample or Recording track from `clip_mix`, published to the engine. |
 | `app_clip_preview.rs` | The standalone clip-audition transport (`ClipPreview`), independent of the song transport. |
 | `app_clip_play.rs` | Clip play (`ClipPlay`): Space in a piano roll loops the clip's play range. |
 | `app_clips.rs` | Placement operations shared by every clip kind, generic over `PlacedClip`: move, remove, finish a Ctrl+drag duplicate; the clip multi-selection, the set edits and the clip clipboard. |
@@ -63,6 +65,8 @@ Paths are relative to `src/`.
 | `clip_placement.rs` | The one shape every placed clip shares: `Placement`, the `PlacedClip` trait, snapping and length rules. |
 | `computer_keyboard.rs` | The scale-locked computer-keyboard-as-MIDI mapping: pure key lookup (`KeyboardLayout`: root, scale and the octave the Z row starts in, default 4, and `spelling`: Plain sharps by default or ByKey, all set in the picker and saved in settings; `note_key()` is the one place note names read it) and held-key tracking. |
 | `controls.rs` | The control scheme (see "Controls"): five choices, presets, the rules the setters keep, the gesture queries every pane asks through `controls::current()`. |
+| `clip_mix.rs` | `resolve_clips`: the one rule for what each Sample or Recording clip plays (audible span, fades, crossfade law, declick, covered clips); the Tracks lane and the engine both read it. |
+| `decoded_audio.rs` | `DecodedAudioCache` (device-rate buffers shared by freeze and the clip player) and `ClipDecodeWorker`. |
 | `edit_history.rs` | A per-editor undo/redo over whole-state snapshots, shared by the piano roll and the automation editor. |
 | `load_safety.rs` | Loading untrusted content: `LoadWarnings` (primary) and `load_guarded` (`catch_unwind` backstop). |
 | `lock_discipline_tests.rs` | Test-only: proof that the GUI never takes an audio lock and structural edits hold one only for a pointer swap. |
@@ -151,6 +155,37 @@ S.MainRsRefactor.md`, a pure file move with no behavior change):
 - `app_samples.rs` — the same library/instance lifecycle for Sample-
   track clips (`SampleLibraryClip`/`SampleClipInstance`), plus the
   Sampler/Recorder loading paths that create or reload one.
+- **Sample and Recording tracks have no Sampler.** Their instrument slot is
+  `Empty`: the engine plays their clips itself (`audio/clip_player.rs`,
+  `src/audio/CLAUDE.md`), so tune, reverse, loop and normalize live on the
+  Sampler on an Instrument track. A `SampleClipInstance` carries its two fades
+  (seconds, auto until dragged, a shape and a tension each) and a gain in dB
+  next to its `Placement`. The stacking order is the order of
+  `Track::sample_instances`, later on top: creating, moving, trimming, pasting
+  or "Bring to front" moves a clip to the end, a fade or gain edit does not.
+  `clip_mix::resolve_clips` is the one rule for what plays: audible span, auto
+  fades (a partial overlap crossfades over the whole overlap with equal power;
+  a punch-in gets 10 ms at both edges with equal gain), the covered clips, the
+  3 ms edge declick (the project's "Declick clip edges", in the Play menu). The
+  Tracks lane draws from it and `app_clip_audio.rs` publishes it to the engine.
+  A saved Sampler on such a track in an old project file is ignored with one
+  warning.
+- **Freeze and Bake** (`app_freeze.rs`, `app_bake.rs`). Freeze renders a
+  track's dry or wet signal (`audio::track_render`) to
+  `<project>/frozen/<track id>-<render>.wav` and the track plays that file
+  (`audio/frozen.rs`): "Freeze" keeps the effect chain running, "Freeze with
+  effects" makes the buffer the wet tap. The render is modal with Cancel and
+  works on every selected track at once, one undo step; undo and redo read the
+  decoded buffers from a cache keyed `(track id, render)`. A frozen track's
+  clips, editors, arming, claims and input knobs are locked and the name shows a
+  snowflake. A changed source marks it out of date (sticky `stale`, a per-input
+  `FreezeDigest` names what changed on hover) and "Refreeze" redoes it. Save
+  brings the files into the project folder and sweeps unused ones; a bad file
+  loads the track unfrozen with a `LoadWarnings` line; the Status bar warns past
+  1 GB of frozen audio. Bake audio makes the sound a sample clip for good,
+  replacing the track in place in one undo step (no un-bake after a reopen);
+  a bake that would cut a connection lists each cut in a confirm dialog and
+  cleans them up in the same undo step.
 - `app_inputs.rs` — a Sample track's external input (a "Recording
   track"): connect/disconnect through `audio_input.rs`'s backend
   trait (never on the GUI thread — a worker, polled), the auto-
