@@ -15,9 +15,10 @@ use super::timeline::{
     paint_grid_line, TimelineView,
 };
 use super::widgets::{
-    button_pill, knob_column, knob_ui, nested_knob_ui, pill_width_for, pill_width_padded,
-    pill_width_tight, rate_control, text_width, titled_pane, undo_redo_key_request,
-    widget_state_scope, KnobFormat, KnobSize, RateSpec, RateState, WidgetState, PANE_MARGIN,
+    button_pill, envelope_polyline, knob_column, knob_ui, nearest_envelope, nested_knob_ui,
+    pill_width_for, pill_width_padded, pill_width_tight, rate_control, tension_after_drag,
+    text_width, titled_pane, track_gesture, undo_redo_key_request, widget_state_scope, KnobFormat,
+    KnobSize, RateSpec, RateState, WidgetState, ENVELOPE_GRAB, PANE_MARGIN,
 };
 use crate::app_clips::ClipColor;
 use crate::automation::lfo::{
@@ -595,10 +596,6 @@ const VIEW_SIZE: egui::Vec2 = egui::vec2(760.0, 124.0);
 const SCROLLBAR_HEIGHT: f32 = 8.0;
 /// The closest the view zooms in to, in beats.
 const MIN_VISIBLE_BEATS: f32 = 2.0;
-/// How near the pointer must be to a fade's envelope to grab it, in points.
-const ENVELOPE_GRAB: f32 = 7.0;
-/// Tension per point of vertical drag: a hundred points sweep the whole range.
-const TENSION_PER_POINT: f32 = 0.01;
 
 /// The three phases of the example run, in beats: the fade-in at its length rounded up to
 /// bars, a steady stretch of at least two cycles (rounded up to bars, at least one bar),
@@ -741,17 +738,15 @@ fn run_view(ui: &mut egui::Ui, ed: &mut Editor, accent: egui::Color32, panel: &P
         if to - from <= 0.0 {
             return Vec::new();
         }
-        (0..=32)
-            .map(|i| {
-                let t = from + (to - from) * i as f32 / 32.0;
-                egui::pos2(
-                    x_of(t),
-                    y_of(moving_side(crate::automation::lfo::envelope(
-                        &lfo, t, total,
-                    ))),
-                )
-            })
-            .collect()
+        envelope_polyline(32, |u| {
+            let t = from + (to - from) * u;
+            egui::pos2(
+                x_of(t),
+                y_of(moving_side(crate::automation::lfo::envelope(
+                    &lfo, t, total,
+                ))),
+            )
+        })
     };
     let lines = [
         (Fade::In, envelope_line(Fade::In)),
@@ -766,7 +761,7 @@ fn run_view(ui: &mut egui::Ui, ed: &mut Editor, accent: egui::Color32, panel: &P
         let press = ui
             .input(|i| i.pointer.press_origin())
             .or_else(|| response.interact_pointer_pos());
-        grabbed = press.and_then(|pos| nearest_envelope(&lines, pos));
+        grabbed = press.and_then(|pos| nearest_envelope(&lines, pos, ENVELOPE_GRAB));
     }
     let dragging = response.dragged_by(egui::PointerButton::Primary) && grabbed.is_some();
     if !dragging && !response.dragged() {
@@ -776,12 +771,11 @@ fn run_view(ui: &mut egui::Ui, ed: &mut Editor, accent: egui::Color32, panel: &P
     let tension_id = ed.id("view_tension");
     if let (Some(fade), true) = (grabbed, dragging) {
         // Up raises the curve: a positive tension swells early.
-        let delta = -response.drag_delta().y * TENSION_PER_POINT;
         let current = match fade {
             Fade::In => ed.working.fade_in_tension,
             Fade::Out => ed.working.fade_out_tension,
         };
-        let new = (current + delta).clamp(-1.0, 1.0);
+        let new = tension_after_drag(current, response.drag_delta().y);
         let changed = new != current;
         let edge = track_gesture(ui, tension_id, true, changed);
         if changed {
@@ -795,7 +789,7 @@ fn run_view(ui: &mut egui::Ui, ed: &mut Editor, accent: egui::Color32, panel: &P
     }
     let hovered_fade = response
         .hover_pos()
-        .and_then(|pos| nearest_envelope(&lines, pos));
+        .and_then(|pos| nearest_envelope(&lines, pos, ENVELOPE_GRAB));
     if grabbed.is_some() || hovered_fade.is_some() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeVertical);
     }
@@ -931,31 +925,6 @@ fn moved_baseline(lfo: &LfoGenerator) -> Option<f32> {
         Polarity::UnipolarDown => 100.0,
     };
     ((centre - default).abs() > 0.05).then_some(centre)
-}
-
-/// The fade whose envelope line passes within [`ENVELOPE_GRAB`] of `pos`, the nearer one.
-fn nearest_envelope(lines: &[(Fade, Vec<egui::Pos2>)], pos: egui::Pos2) -> Option<Fade> {
-    lines
-        .iter()
-        .filter_map(|(fade, line)| {
-            let distance = line
-                .windows(2)
-                .map(|w| distance_to_segment(pos, w[0], w[1]))
-                .fold(f32::INFINITY, f32::min);
-            (distance <= ENVELOPE_GRAB).then_some((*fade, distance))
-        })
-        .min_by(|a, b| a.1.total_cmp(&b.1))
-        .map(|(fade, _)| fade)
-}
-
-fn distance_to_segment(p: egui::Pos2, a: egui::Pos2, b: egui::Pos2) -> f32 {
-    let ab = b - a;
-    let len2 = ab.length_sq();
-    if len2 <= f32::EPSILON {
-        return (p - a).length();
-    }
-    let t = (((p - a).dot(ab)) / len2).clamp(0.0, 1.0);
-    (p - (a + ab * t)).length()
 }
 
 // -------------------------------------------------------------------------- the Rate pane
@@ -1285,24 +1254,6 @@ fn custom_curve(ui: &mut egui::Ui, ed: &mut Editor, size: egui::Vec2) {
 }
 
 // ------------------------------------------------------------------------------- the knobs
-
-/// The `GestureEdge` a change this frame would carry. Called every frame of a widget, changed
-/// or not, so the remembered "a drag's undo step is open" flag ends with the drag: a change
-/// outside a drag is one `Instant` step, the first changing frame of a drag opens a step
-/// (`Begin`) and the rest fold into it (`Continue`).
-fn track_gesture(ui: &egui::Ui, id: egui::Id, dragging: bool, changed: bool) -> GestureEdge {
-    let open_id = id.with("open");
-    let was_open: bool = ui.memory(|m| m.data.get_temp(open_id)).unwrap_or(false);
-    ui.memory_mut(|m| {
-        m.data
-            .insert_temp(open_id, dragging && (was_open || changed))
-    });
-    match (dragging, was_open) {
-        (false, _) => GestureEdge::Instant,
-        (true, false) => GestureEdge::Begin,
-        (true, true) => GestureEdge::Continue,
-    }
-}
 
 /// The width of a labelled knob's column: the label, or the knob, whichever is wider.
 fn column_width(ui: &egui::Ui, label: &str, size: KnobSize) -> f32 {

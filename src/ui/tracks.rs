@@ -6,6 +6,7 @@
 use eframe::egui;
 
 mod actions;
+pub(crate) mod fade_handles;
 mod indent;
 mod reorder;
 mod row;
@@ -37,6 +38,7 @@ use crate::{
 };
 pub(crate) use actions::{ClipMenu, LaneMenu};
 use actions::{EraserHit, TracksPaneActions};
+pub(crate) use fade_handles::FadeEdit;
 use row::RowCtx;
 
 /// Which instance (if any) on this lane `beat` falls within, for any
@@ -709,6 +711,12 @@ pub(crate) enum InstanceHit {
     Body(u64),
     LeftEdge(u64),
     RightEdge(u64),
+    /// A sample clip's fade handles (`fade_handles::FadeHandles::hit`, tested before any
+    /// of the above): the triangle in a top corner, the curve and its circle.
+    FadeIn(u64),
+    FadeOut(u64),
+    FadeInTension(u64),
+    FadeOutTension(u64),
 }
 
 /// Which part of an item spanning `[left_x, right_x]` on screen a press
@@ -841,6 +849,11 @@ pub(crate) fn classify_press<T: PlacedClip>(
         }
         InstanceHit::LeftEdge(id) => (id, InstanceDragKind::ResizeLeft),
         InstanceHit::RightEdge(id) => (id, InstanceDragKind::ResizeRight),
+        // Never produced by `hit_test_edges`: the lane tests the handles first.
+        InstanceHit::FadeIn(_)
+        | InstanceHit::FadeOut(_)
+        | InstanceHit::FadeInTension(_)
+        | InstanceHit::FadeOutTension(_) => return None,
     };
     let inst = instances.iter().find(|c| c.id() == id)?;
     Some(PressAction::Resize(InstanceDragState::begin(
@@ -1908,6 +1921,8 @@ fn draw_lane(
     // The track's sample clips as `clip_mix::resolve_clips` decided them this frame
     // (resolved fades, what a clip above covers); drawn read-only.
     resolved_clips: &[crate::clip_mix::ResolvedClip],
+    // The fade handles showing this frame (hover or selection, tall enough lane).
+    fade_handles: &fade_handles::FadeHandles,
     automation_instances: &[AutomationClipInstance],
     automation_library: &[automation::AutomationLibraryClip],
     // The track's own color (`track_color`): a placed MIDI clip's fill
@@ -2089,6 +2104,9 @@ fn draw_lane(
         if let Some(resolved) = resolved_clips.iter().find(|r| r.id == inst.id) {
             draw_resolved_clip(&painter, view, rect, clip_rect, resolved, show_content);
         }
+        if let Some(handles) = fade_handles.clips.iter().find(|h| h.id == inst.id) {
+            handles.paint(&painter);
+        }
 
         painter.rect_stroke(clip_rect, 2.0, egui::Stroke::new(1.5_f32, border));
         if clip_rect.width() > 24.0 && clip_rect.height() > 9.0 {
@@ -2182,18 +2200,14 @@ fn draw_resolved_clip(
         if beats <= 0.0 {
             return;
         }
-        const STEPS: usize = 24;
-        let points: Vec<egui::Pos2> = (0..=STEPS)
-            .map(|i| {
-                let t = i as f32 / STEPS as f32;
-                let gain = curve::fade_gain(if rising { t } else { 1.0 - t }, shape, tension);
-                let beat = from_beat + beats * f64::from(t);
-                egui::pos2(
-                    view.beat_to_x(lane_rect, beat as f32),
-                    clip_rect.bottom() - gain * clip_rect.height(),
-                )
-            })
-            .collect();
+        let points = crate::ui::widgets::envelope_polyline(24, |t| {
+            let gain = curve::fade_gain(if rising { t } else { 1.0 - t }, shape, tension);
+            let beat = from_beat + beats * f64::from(t);
+            egui::pos2(
+                view.beat_to_x(lane_rect, beat as f32),
+                clip_rect.bottom() - gain * clip_rect.height(),
+            )
+        });
         painter.add(egui::Shape::line(points, stroke));
     };
     line(

@@ -6,6 +6,10 @@
 //! disjointly (`StyleGuideAndTips.md` section 16). Anything needing the
 //! whole app goes through `row.actions`, applied after the loop.
 
+use super::fade_handles::{
+    bend_tension, drag_status, dragged_fade_secs, hit_fade, set_manual_secs, FadeDrag, FadeEdit,
+    FadeEditKind, FadeGrab, FadeHandles, FadeSide,
+};
 use super::*;
 use crate::app_inputs::ActiveTake;
 use crate::audio_input::{InputChannels, InputSource};
@@ -1194,6 +1198,8 @@ struct LaneIds {
     point_drag: egui::Id,
     /// An automation curve press: `(instance_id, left_point_id)`.
     segment_drag: egui::Id,
+    /// A fade handle press: the `FadeDrag` in progress.
+    fade_drag: egui::Id,
 }
 
 impl LaneIds {
@@ -1202,8 +1208,72 @@ impl LaneIds {
             resize: lane_response.id.with("instance_resize"),
             point_drag: lane_response.id.with("automation_point_drag"),
             segment_drag: lane_response.id.with("automation_segment_drag"),
+            fade_drag: lane_response.id.with("clip_fade_drag"),
         }
     }
+}
+
+/// The fade handles of `track`'s sample clips that show with the pointer at `pointer`.
+/// One builder for the press, the clicks, the cursor and the painting, so they agree.
+fn track_fade_handles(
+    track: &Track,
+    lane_rect: egui::Rect,
+    row: &RowCtx<'_>,
+    pointer: Option<egui::Pos2>,
+) -> (FadeHandles, Vec<crate::clip_mix::ResolvedClip>) {
+    if track.lane_clip_kind() != ClipKind::Sample {
+        return (FadeHandles::default(), Vec::new());
+    }
+    let resolved = crate::clip_mix::resolve_track(
+        &track.sample_instances,
+        row.libs.sample,
+        row.libs.tempo_bpm,
+        row.mix_rate,
+        row.declick_clip_edges,
+    );
+    let selected: Vec<(ClipKind, u64)> = row
+        .selected_instance
+        .iter()
+        .filter(|sel| sel.track_id == track.id)
+        .map(|sel| (sel.kind, sel.instance_id))
+        .collect();
+    let handles = FadeHandles::build(
+        row.view,
+        lane_rect,
+        &resolved,
+        &selected,
+        pointer,
+        crate::track_layout::shows_clip_content(lane_rect.height(), &row.layout_config)
+            && !track.is_frozen(),
+    );
+    (handles, resolved)
+}
+
+/// The fade edit a double-click (`toggle`) or right-click at `pos` makes, if it lands on
+/// a handle: the curve or circle toggles or resets the curve, a triangle returns to auto.
+fn fade_click_edit(
+    track: &Track,
+    lane_rect: egui::Rect,
+    row: &RowCtx<'_>,
+    pos: egui::Pos2,
+    toggle: bool,
+) -> Option<(u64, FadeEdit)> {
+    let (handles, _) = track_fade_handles(track, lane_rect, row, Some(pos));
+    let (instance_id, side, grab) = hit_fade(&handles.hit(pos)?)?;
+    let kind = match (grab, toggle) {
+        (FadeGrab::Tension, true) => FadeEditKind::ToggleShape,
+        (FadeGrab::Tension, false) => FadeEditKind::ResetCurve,
+        (FadeGrab::Length, true) => return None,
+        (FadeGrab::Length, false) => FadeEditKind::ResetToAuto,
+    };
+    Some((
+        track.id,
+        FadeEdit {
+            instance_id,
+            side,
+            kind,
+        },
+    ))
 }
 
 /// Hover cursors: resize near an instance's edge (or mid-resize), a
@@ -1268,6 +1338,20 @@ fn lane_hover_cursor(
             .unwrap_or(false));
     if near_edge {
         ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+    }
+    if is_sample_track {
+        if let Some(pos) = lane_response.hover_pos() {
+            let (handles, _) = track_fade_handles(track, lane_rect, row, Some(pos));
+            match handles.hit(pos).as_ref().and_then(hit_fade) {
+                Some((_, _, FadeGrab::Length)) => {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal)
+                }
+                Some((_, _, FadeGrab::Tension)) => {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeVertical)
+                }
+                None => {}
+            }
+        }
     }
 
     // Automation-only hover cursor, same priority as the
@@ -1374,8 +1458,11 @@ fn lane_clicks(
         if let Some(pos) = lane_response.interact_pointer_pos() {
             let beat = row.view.x_to_beat(lane_rect, pos.x);
             match lane_kind {
-                // A sample clip has no editor to open.
-                ClipKind::Sample => {}
+                // A sample clip has no editor to open; on its fade curve the
+                // double-click toggles S-curve / single.
+                ClipKind::Sample => {
+                    row.actions.fade_edit = fade_click_edit(track, lane_rect, row, pos, true);
+                }
                 // Near the curve and off every point adds a
                 // point; anywhere else on a clip (a point
                 // included) opens the editor.
@@ -1499,7 +1586,9 @@ fn lane_clicks(
                 == crate::controls::RmbAction::Menu
         });
         if let Some(pos) = lane_response.interact_pointer_pos().filter(|_| menu) {
-            if let Some((instance_id, clip)) =
+            if let Some(edit) = fade_click_edit(track, lane_rect, row, pos, false) {
+                row.actions.fade_edit = Some(edit);
+            } else if let Some((instance_id, clip)) =
                 row.libs
                     .hit(track, lane_kind, row.view.x_to_beat(lane_rect, pos.x))
             {
@@ -1622,6 +1711,36 @@ fn lane_drag_start(
         let press_pos = ui
             .input(|inp| inp.pointer.press_origin())
             .or_else(|| lane_response.interact_pointer_pos());
+        // A fade handle wins over everything under it: remember the gesture, one undo
+        // step opened here, and leave the trim and move machinery untouched.
+        let fade_grab = press_pos
+            .filter(|_| lane_kind == ClipKind::Sample)
+            .and_then(|pos| {
+                let (handles, resolved) = track_fade_handles(track, lane_rect, row, Some(pos));
+                let (id, side, grab) = hit_fade(&handles.hit(pos)?)?;
+                let r = resolved.iter().find(|r| r.id == id)?;
+                Some(FadeDrag {
+                    instance_id: id,
+                    side,
+                    grab,
+                    start_len_beats: match side {
+                        FadeSide::In => r.fade_in_beats,
+                        FadeSide::Out => r.fade_out_beats,
+                    },
+                    clip_start_beat: r.start_beat,
+                    clip_end_beat: r.end_beat,
+                })
+            });
+        ui.memory_mut(|m| m.data.insert_temp(ids.fade_drag, fade_grab));
+        if fade_grab.is_some() {
+            row.actions.clip_resize_begun = true;
+            ui.memory_mut(|m| {
+                m.data.insert_temp(resize_id, None::<InstanceDragState>);
+                m.data.insert_temp(point_drag_id, None::<(u64, u64, bool)>);
+                m.data.insert_temp(segment_drag_id, None::<(u64, u64)>);
+            });
+            return;
+        }
         // Resolved once, shared by the point check below and
         // the curve/segment check further down, so both agree
         // on exactly the same instance/clip/mapping a press
@@ -1826,6 +1945,56 @@ fn lane_drag_start(
     }
 }
 
+/// One frame of a fade handle drag: the length follows the pointer's sideways travel
+/// since the press, the tension its vertical travel since the last frame.
+fn fade_drag_continue(
+    ui: &egui::Ui,
+    track: &mut Track,
+    lane_rect: egui::Rect,
+    drag: FadeDrag,
+    row: &mut RowCtx<'_>,
+) {
+    let Some(inst) = track
+        .sample_instances
+        .iter_mut()
+        .find(|c| c.id == drag.instance_id)
+    else {
+        return;
+    };
+    let fade = match drag.side {
+        FadeSide::In => &mut inst.fade_in,
+        FadeSide::Out => &mut inst.fade_out,
+    };
+    match drag.grab {
+        FadeGrab::Length => {
+            let (Some(press), Some(cur)) = (
+                ui.input(|inp| inp.pointer.press_origin()),
+                ui.input(|inp| inp.pointer.interact_pos()),
+            ) else {
+                return;
+            };
+            let delta_beats =
+                f64::from((cur.x - press.x) / lane_rect.width() * row.view.visible_beats());
+            let secs = dragged_fade_secs(
+                drag.side,
+                drag.clip_start_beat,
+                drag.clip_end_beat,
+                drag.start_len_beats,
+                delta_beats,
+                row.libs.tempo_bpm,
+                row.snap_grid(),
+                row.effective_snap,
+            );
+            set_manual_secs(fade, secs);
+            row.actions.fade_status = Some(drag_status(drag.side, drag.grab, fade, secs));
+        }
+        FadeGrab::Tension => {
+            bend_tension(fade, ui.input(|inp| inp.pointer.delta().y));
+            row.actions.fade_status = Some(drag_status(drag.side, drag.grab, fade, 0.0));
+        }
+    }
+}
+
 /// A primary-button drag in progress on the lane: move an automation
 /// point, bend a segment, or apply an edge resize, per what the press
 /// grabbed (a body drag is carried by `row.dragging` instead).
@@ -1843,7 +2012,13 @@ fn lane_drag_continue(
     let is_sample_track = track.kind.supports_sample_clips();
     let is_automation_track = track.kind == crate::TrackKind::Automation;
     if lane_response.dragged_by(egui::PointerButton::Primary) {
-        if let Some(Some((instance_id, point_id, value_only))) =
+        if let Some(Some(drag)) = ui.memory(|m| m.data.get_temp::<Option<FadeDrag>>(ids.fade_drag))
+        {
+            // The press chose the gesture and opened its undo step; this frame's change.
+            if !lane_response.drag_started_by(egui::PointerButton::Primary) {
+                fade_drag_continue(ui, track, lane_rect, drag, row);
+            }
+        } else if let Some(Some((instance_id, point_id, value_only))) =
             ui.memory(|m| m.data.get_temp::<Option<(u64, u64, bool)>>(point_drag_id))
         {
             // Priority 1: an interior or end point drag in
@@ -2095,6 +2270,15 @@ fn draw_lane_contents(
         row.mix_rate,
         row.declick_clip_edges,
     );
+    let fade_handles = FadeHandles::build(
+        row.view,
+        lane_rect,
+        &resolved_clips,
+        &selected_here,
+        row.pointer_pos,
+        crate::track_layout::shows_clip_content(lane_rect.height(), &row.layout_config)
+            && !track.is_frozen(),
+    );
     draw_lane(
         ui.painter(),
         lane_rect,
@@ -2111,6 +2295,7 @@ fn draw_lane_contents(
         row.libs.sample,
         row.libs.tempo_bpm,
         &resolved_clips,
+        &fade_handles,
         &lane_automation_instances,
         row.libs.automation,
         track_color(track),

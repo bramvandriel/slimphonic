@@ -421,6 +421,37 @@ impl SlimphonicApp {
         }
     }
 
+    /// A double-click or right-click on a clip's fade handles: one undo step, pushed only
+    /// when the edit changes the fade.
+    pub(crate) fn apply_sample_fade_edit(
+        &mut self,
+        track_id: u64,
+        edit: crate::ui::tracks::FadeEdit,
+    ) {
+        let Some(idx) = self.tracks.iter().position(|t| t.id == track_id) else {
+            return;
+        };
+        if self.refuse_if_frozen(idx) {
+            return;
+        }
+        let changes = self.tracks[idx]
+            .sample_instances
+            .iter()
+            .find(|c| c.id == edit.instance_id)
+            .is_some_and(|c| edit.changes(edit.fade(c)));
+        if !changes {
+            return;
+        }
+        self.push_app_undo();
+        if let Some(inst) = self.tracks[idx]
+            .sample_instances
+            .iter_mut()
+            .find(|c| c.id == edit.instance_id)
+        {
+            edit.apply(inst);
+        }
+    }
+
     /// Finishes a Ctrl+drag duplicate of a sample clip.
     pub(crate) fn finish_duplicate_sample_instance(
         &mut self,
@@ -978,6 +1009,49 @@ pub(crate) mod sample_clip_instance_tests {
         let steps = app.app_undo_stack.len();
         app.bring_sample_instance_to_front(idx, order[1]);
         assert_eq!(app.app_undo_stack.len(), steps);
+        std::fs::remove_file(&path).ok();
+    }
+
+    #[test]
+    fn each_gesture_is_one_undo_step() {
+        use crate::ui::tracks::{
+            fade_handles::{bend_tension, set_manual_secs, FadeEditKind, FadeSide},
+            FadeEdit,
+        };
+        let (mut app, idx, path, order) = two_clips("fade_undo");
+        let track_id = app.tracks[idx].id;
+        let fresh = crate::clip_mix::ClipFade::default();
+        // A click-type gesture: one step, and one undo restores it.
+        let edit = FadeEdit {
+            instance_id: order[0],
+            side: FadeSide::In,
+            kind: FadeEditKind::ToggleShape,
+        };
+        let steps = app.app_undo_stack.len();
+        app.apply_sample_fade_edit(track_id, edit);
+        assert_eq!(app.app_undo_stack.len(), steps + 1);
+        assert_ne!(app.tracks[idx].sample_instances[0].fade_in, fresh);
+        app.undo();
+        assert_eq!(app.tracks[idx].sample_instances[0].fade_in, fresh);
+        // A reset that changes nothing pushes nothing.
+        let steps = app.app_undo_stack.len();
+        let reset = FadeEdit {
+            kind: FadeEditKind::ResetToAuto,
+            ..edit
+        };
+        app.apply_sample_fade_edit(track_id, reset);
+        assert_eq!(app.app_undo_stack.len(), steps);
+        // A drag: the checkpoint at its start, then any number of frames.
+        app.push_app_undo();
+        let steps = app.app_undo_stack.len();
+        for frame in 0..5 {
+            let fade = &mut app.tracks[idx].sample_instances[0].fade_out;
+            set_manual_secs(fade, 0.1 * frame as f32);
+            bend_tension(fade, -3.0);
+        }
+        assert_eq!(app.app_undo_stack.len(), steps, "the frames push nothing");
+        app.undo();
+        assert_eq!(app.tracks[idx].sample_instances[0].fade_out, fresh);
         std::fs::remove_file(&path).ok();
     }
 

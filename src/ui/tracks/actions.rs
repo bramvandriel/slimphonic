@@ -107,6 +107,11 @@ pub(super) struct TracksPaneActions {
     pub automation_point_edit: Option<AutomationPointEdit>,
     /// A clip edge drag began: one undo checkpoint for the whole trim.
     pub clip_resize_begun: bool,
+    /// A click-type fade gesture (double-click toggle, right-click reset) on the track
+    /// with this id; applying it pushes its own undo step.
+    pub fade_edit: Option<(u64, super::fade_handles::FadeEdit)>,
+    /// The Status bar line of a fade being dragged ("Fade-in 120 ms").
+    pub fade_status: Option<String>,
     /// Long-press a placed instance: rename its library entry, the popup
     /// placed by the instance's screen rect.
     pub start_rename_clip: Option<(ClipRef, String, egui::Rect)>,
@@ -226,6 +231,8 @@ impl SlimphonicApp {
             open_automation_editor_for,
             automation_point_edit,
             clip_resize_begun,
+            fade_edit,
+            fade_status,
             start_rename_clip,
             selected_clip_rect,
             duplicate_to_create,
@@ -495,6 +502,12 @@ impl SlimphonicApp {
         }
         if clip_resize_begun {
             self.push_app_undo();
+        }
+        if let Some((track_id, edit)) = fade_edit {
+            self.apply_sample_fade_edit(track_id, edit);
+        }
+        if fade_status.is_some() {
+            self.status_message = fade_status;
         }
         if let Some(edit) = automation_point_edit {
             match edit {
