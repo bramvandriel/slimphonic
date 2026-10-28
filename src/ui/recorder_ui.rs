@@ -26,12 +26,12 @@ use super::panel_probe::{
     MEASURED_SIZE_SAFETY_MARGIN, PROBE_SALT,
 };
 use super::widgets::{
-    button_pill, compute_waveform_peaks_with, control_drag_value, control_pill_row, db_format,
+    button_pill, compute_waveform_peaks_rms_with, control_drag_value, control_pill_row, db_format,
     heat_color, knob_ui, pill_width_for, push_to_floor, stretch_last, tab_strip, text_width,
     titled_pane, titled_pane_in_state, toggle_pill, waveform_peaks_ui, waveform_region_ui,
-    waveform_scrollbar, widget_state_scope, KnobFormat, KnobSize, PillSpec, WaveView, WidgetState,
-    KNOB_SPACING, PANEL_ROW_GAP, PILL_HEIGHT, PILL_SPACING, PUSH_TO_FLOOR_SLACK, TAB_STRIP_HEIGHT,
-    WAVEFORM_EDITOR_HEIGHT, WAVEFORM_MIN_VISIBLE_SECS,
+    waveform_rms_ui, waveform_scrollbar, widget_state_scope, KnobFormat, KnobSize, PillSpec,
+    WaveView, WidgetState, KNOB_SPACING, PANEL_ROW_GAP, PILL_HEIGHT, PILL_SPACING,
+    PUSH_TO_FLOOR_SLACK, TAB_STRIP_HEIGHT, WAVEFORM_EDITOR_HEIGHT, WAVEFORM_MIN_VISIBLE_SECS,
 };
 use crate::{effects, theme};
 
@@ -76,6 +76,8 @@ struct TakeView {
     asset: sample_asset::SampleAsset,
     total_secs: f32,
     peaks: Vec<(f32, f32)>,
+    /// Each bucket's RMS, drawn as a brighter core inside `peaks`.
+    rms: Vec<f32>,
     /// `(scroll_secs, visible_secs)` the peaks above were last bucketed
     /// for — recomputed whenever either changes.
     applied_view: Option<(f32, f32)>,
@@ -127,6 +129,7 @@ fn ensure_take_view(view: &mut Option<TakeView>, path: &Path) {
             asset,
             total_secs,
             peaks: Vec::new(),
+            rms: Vec::new(),
             applied_view: None,
             visible_secs: total_secs.max(0.001),
             scroll_secs: 0.0,
@@ -154,7 +157,7 @@ fn ensure_take_view(view: &mut Option<TakeView>, path: &Path) {
     let visible_frame_count = (end_frame - start_frame).max(0) as usize;
     let channels = tv.asset.channels;
     let raw = tv.asset.raw_data();
-    tv.peaks = compute_waveform_peaks_with(
+    (tv.peaks, tv.rms) = compute_waveform_peaks_rms_with(
         visible_frame_count,
         channels,
         WAVEFORM_BUCKET_COUNT,
@@ -320,7 +323,7 @@ fn detect_hitpoints(asset: &sample_asset::SampleAsset, sensitivity: f32) -> Vec<
 /// Exports every inter-hitpoint span as its own file.
 fn slice_at_hitpoints(tv: &TakeView, out_dir: &Path) -> Result<Vec<PathBuf>, String> {
     if tv.hitpoints.is_empty() {
-        return Err("No hitpoints detected yet — click \"Detect Hitpoints\" first.".to_string());
+        return Err("No hitpoints detected yet — click \"Detect\" first.".to_string());
     }
     let mut bounds = vec![0.0f32];
     bounds.extend(tv.hitpoints.iter().copied());
@@ -850,6 +853,8 @@ fn draw_plot(
     // (it repurposes `inactive`).
     let grey = ui.visuals().widgets.noninteractive.fg_stroke.color;
     waveform_peaks_ui(ui, plot_rect, &tv.peaks, grey.gamma_multiply(0.45));
+    let core = crate::name_color::lighten_toward_white(grey, 0.35);
+    waveform_rms_ui(ui, plot_rect, &tv.peaks, &tv.rms, core.gamma_multiply(0.6));
 
     let (sel_start, sel_end) = tv.selection;
     let sel_vis_lo = view.visible_frac_of(sel_start.min(sel_end)).clamp(0.0, 1.0);
@@ -876,6 +881,14 @@ fn draw_plot(
         let end_b =
             ((sel_vis_hi * tv.peaks.len() as f32).ceil() as usize).clamp(start_b, tv.peaks.len());
         waveform_peaks_ui(ui, sub_rect, &tv.peaks[start_b..end_b], grey);
+        let rms_end = end_b.min(tv.rms.len());
+        waveform_rms_ui(
+            ui,
+            sub_rect,
+            &tv.peaks[start_b..end_b],
+            &tv.rms[start_b.min(rms_end)..rms_end],
+            core,
+        );
     }
 
     // Hitpoint ticks, read-only, skipped when out of view.

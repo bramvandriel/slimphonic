@@ -28,6 +28,7 @@ struct RawPalette {
     selection_fill: String,
     ghost_note: String,
     loop_point: String,
+    onset_tick: String,
     play_marker: String,
     tracks_separator: String,
 
@@ -60,6 +61,8 @@ pub struct Palette {
     pub selection_fill: Color32,
     pub ghost_note: Color32,
     pub loop_point: Color32,
+    /// The Sampler's detected-onset ticks while a marker is dragged.
+    pub onset_tick: Color32,
     /// The Sampler's Play Start and Play End markers.
     pub play_marker: Color32,
     /// The Tracks pane's header/lane split (`ui::tracks`).
@@ -104,6 +107,7 @@ fn load() -> Palette {
         selection_fill: hex_to_color32(&raw.selection_fill),
         ghost_note: hex_to_color32(&raw.ghost_note),
         loop_point: hex_to_color32(&raw.loop_point),
+        onset_tick: hex_to_color32(&raw.onset_tick),
         play_marker: hex_to_color32(&raw.play_marker),
         tracks_separator: hex_to_color32(&raw.tracks_separator),
 

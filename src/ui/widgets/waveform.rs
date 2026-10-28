@@ -18,9 +18,20 @@ pub(crate) fn compute_waveform_peaks_with(
     bucket_count: usize,
     read: impl Fn(usize, i64) -> f32,
 ) -> Vec<(f32, f32)> {
+    compute_waveform_peaks_rms_with(frame_count, channels, bucket_count, read).0
+}
+
+/// [`compute_waveform_peaks_with`] plus each bucket's RMS (of the channel
+/// average), for the brighter core drawn by [`waveform_rms_ui`].
+pub(crate) fn compute_waveform_peaks_rms_with(
+    frame_count: usize,
+    channels: u16,
+    bucket_count: usize,
+    read: impl Fn(usize, i64) -> f32,
+) -> (Vec<(f32, f32)>, Vec<f32>) {
     let channels = channels.max(1) as usize;
     if bucket_count == 0 || frame_count == 0 {
-        return Vec::new();
+        return (Vec::new(), Vec::new());
     }
     (0..bucket_count)
         .map(|b| {
@@ -30,6 +41,7 @@ pub(crate) fn compute_waveform_peaks_with(
                 .min(frame_count);
             let mut lo = 0.0f32;
             let mut hi = 0.0f32;
+            let mut square_sum = 0.0f64;
             for frame in start..end {
                 let mut v = 0.0f32;
                 for ch in 0..channels {
@@ -38,10 +50,11 @@ pub(crate) fn compute_waveform_peaks_with(
                 v /= channels as f32;
                 lo = lo.min(v);
                 hi = hi.max(v);
+                square_sum += f64::from(v * v);
             }
-            (lo, hi)
+            ((lo, hi), (square_sum / (end - start) as f64).sqrt() as f32)
         })
-        .collect()
+        .unzip()
 }
 
 /// Allocates a waveform plot's rect and draws only its background and
@@ -85,6 +98,37 @@ pub(crate) fn waveform_peaks_ui(
             egui::Rect::from_min_max(
                 egui::pos2(x0, y_top.min(y_bot).min(mid_y)),
                 egui::pos2(x1, y_top.max(y_bot).max(mid_y)),
+            ),
+            0.0,
+            color,
+        );
+    }
+}
+
+/// Draws each bucket's RMS as a bar of `±rms` about the centre line, kept
+/// inside that bucket's `peaks`, over a trace [`waveform_peaks_ui`] drew.
+pub(crate) fn waveform_rms_ui(
+    ui: &mut egui::Ui,
+    rect: egui::Rect,
+    peaks: &[(f32, f32)],
+    rms: &[f32],
+    color: egui::Color32,
+) {
+    let count = peaks.len().min(rms.len());
+    if count == 0 {
+        return;
+    }
+    let mid_y = rect.center().y;
+    let half_h = rect.height() * 0.5 - 1.0;
+    for (i, (&(lo, hi), &level)) in peaks.iter().zip(rms).enumerate() {
+        let x0 = rect.left() + i as f32 * rect.width() / count as f32;
+        let x1 = rect.left() + (i + 1) as f32 * rect.width() / count as f32;
+        let up = level.min(hi).clamp(0.0, 1.0);
+        let down = level.min(-lo).clamp(0.0, 1.0);
+        ui.painter().rect_filled(
+            egui::Rect::from_min_max(
+                egui::pos2(x0, mid_y - up * half_h),
+                egui::pos2(x1, mid_y + down * half_h),
             ),
             0.0,
             color,
@@ -755,6 +799,23 @@ mod waveform_peaks_tests {
         compute_waveform_peaks_with(frame_count, channels, bucket_count, |ch, frame| {
             samples[frame as usize * channels_n + ch]
         })
+    }
+
+    #[test]
+    fn rms_lies_inside_the_peaks_and_is_the_bucket_rms() {
+        // Two buckets of two frames: (0.5, -0.5) and (0.3, 0.3).
+        let samples = [0.5f32, -0.5, 0.3, 0.3];
+        let (peaks, rms) =
+            compute_waveform_peaks_rms_with(4, 1, 2, |_ch, frame| samples[frame as usize]);
+        assert_eq!(peaks, vec![(-0.5, 0.5), (0.0, 0.3)]);
+        assert!((rms[0] - 0.5).abs() < 1e-6, "{rms:?}");
+        assert!((rms[1] - 0.3).abs() < 1e-6, "{rms:?}");
+        for (&(lo, hi), &level) in peaks.iter().zip(&rms) {
+            assert!(level <= hi.max(-lo) + 1e-6);
+        }
+        assert!(compute_waveform_peaks_rms_with(0, 1, 2, |_, _| 0.0)
+            .1
+            .is_empty());
     }
 
     #[test]

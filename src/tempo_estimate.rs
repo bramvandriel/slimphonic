@@ -51,6 +51,11 @@ pub(crate) fn estimate(input: TempoInput) -> Option<Estimate> {
     })
 }
 
+/// The length of `region_secs` in bars at `bpm`.
+pub(crate) fn bars_at(region_secs: f64, bpm: f64, beats_per_bar: f64) -> f64 {
+    region_secs * bpm / 60.0 / beats_per_bar
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
