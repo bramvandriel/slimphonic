@@ -39,6 +39,7 @@ look, not one large file.
 | `crates/rt_handoff/` | Wait-free GUI-to-audio-thread handoff: `Mailbox`, `SpscRing`, `BoundedMpsc`; no audio-side allocation. |
 | `crates/sample_asset/` | `SampleAsset`, its non-destructive edit stack, loop points and crossfade looping. |
 | `crates/sfz/` | A minimal SFZ parser (`SfzRegion`, `parse`, `parse_file`) for the drum-kit importer. |
+| `crates/stretch/` | Phase-vocoder time stretcher (tempo change, pitch kept): `Stretcher` streams, `stretch_buffer` does a whole buffer. A Rust port of the design of Signalsmith Stretch (MIT, `LICENSE-SIGNALSMITH`); time-stretch only, no pitch shift. |
 | `crates/transient_core/` | The Slim Transient Shaper's DSP: a two-band, threshold-free transient shaper, plus `drum_punch`. |
 | `crates/vst3_abi/` | Hand-transcribed VST3 COM/vtable ABI for hosting one main stereo bus with note input. |
 | `crates/warmth/` | A one-knob "warmth" stage: gentle low-order saturation plus soft top-end roll-off, level-matched. |
