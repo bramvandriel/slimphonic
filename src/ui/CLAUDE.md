@@ -1072,7 +1072,7 @@ extract, don't reimplement":
   framed grey buttons ("many grey pills"), while an egui *menu* draws
   flat full-width entries — the look the user liked on the "Change
   Instrument" submenu. `picker_popup` applies egui's own (private) menu
-  style inside a `popup_below_widget`, so "+ Add track", the effect
+  style inside a `popup_below_widget`, so "+ Add", the effect
   chain's "+" and an Automation track's connect list all read the same.
 - **Buttons, toggles, dropdowns and input fields are the DAW look's widgets**, never
   stock egui ones: lesson 25 has which widget for which job and the audit tests.
@@ -1535,14 +1535,18 @@ dropdown and field is ours, built on one primitive, and a test fails on a stray 
 | Plugin-panel button or toggle | `button_pill` / `toggle_pill` / `pill_button_lit` (`control_pills` for a stepped param) |
 
 **Two families, one primitive.** `widgets::pill_core` (`buttons.rs`) paints every pill.
-`PillStyle::DAW` is the chrome: the theme's inactive fill, rounding 3, an accent wash on
+`PillStyle::DAW` is the chrome: the theme's inactive fill, an accent wash on
 hover, the label lights on hover, white label on the accent when on. `PillStyle::PANEL` is
-the plugin panels: `extreme_bg_color` base, rounding 2, `theme::muted_accent` hover,
+the plugin panels: `extreme_bg_color` base, `theme::muted_accent` hover,
 `PillLit::Bright` as a third state, grey and inert inside an inactive `widget_state_scope`.
 `PillStyle::TRACK` is only a Tracks row's name pill (`draw_track_name_button`): the DAW
 shape and hover, bare while off so the row's tint shows, lit in the track's colour with the
-clip-text label; "+ Add track" under it is a DAW `pill_sized` of the same size.
-Do not unify them; do not add a fourth.
+clip-text label; "+ Add" under the last track is a DAW `pill_sized` as tall, as wide as
+its label. Every style has the one corner radius, `PILL_ROUNDING` (3), the same as a
+`flat_field`'s, and a face is egui's own anti-aliased rounded rect with the rich look's
+gradient as a translucent tint on top (`look::fill_rect`), never an outline: a 1 px outline
+once cut the corner dots to a third of a text field's. Do not unify the styles; do not
+add a fourth.
 
 **The hover rule.** Hover draws a square in the hovered-stroke colour behind the rounded
 face, so only the four corner dots show. No outlines, ever. The square is exactly the face's

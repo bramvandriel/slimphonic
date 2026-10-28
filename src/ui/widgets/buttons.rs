@@ -211,7 +211,8 @@ pub(crate) fn daw_toggle_button_painted(
     pill_painted(ui, button_size, on, on_fill, true, paint)
 }
 
-/// The pill's corner radius: every DAW button and toggle, one shape.
+/// The pill's corner radius, every style's: a text field's and a dropdown's too
+/// (`flat_field`), so every hovered face shows the same corner dots.
 pub(crate) const PILL_ROUNDING: f32 = 3.0;
 
 /// How far a hovered, unlit pill leans toward its accent.
@@ -258,7 +259,7 @@ impl PillStyle {
     /// Plugin panels: the darker `extreme_bg_color` base, the muted accent on hover,
     /// `Bright` as a third state, greyed inside an inactive widget scope.
     pub(crate) const PANEL: PillStyle = PillStyle {
-        rounding: PANEL_PILL_ROUNDING,
+        rounding: PILL_ROUNDING,
         face: panel_face,
     };
     /// A Tracks row's name: the DAW pill's shape and hover, but bare while off (the row's
@@ -268,9 +269,6 @@ impl PillStyle {
         face: track_face,
     };
 }
-
-/// The corner radius of a plugin-panel pill.
-pub(crate) const PANEL_PILL_ROUNDING: f32 = 2.0;
 
 fn daw_face(visuals: &egui::Visuals, i: PillFaceInput) -> (egui::Color32, egui::Color32) {
     let base = visuals.widgets.inactive.bg_fill;
@@ -374,15 +372,17 @@ pub(crate) fn pill_core(
         },
     );
     if ui.is_rect_visible(rect) {
-        let painter = ui.painter().with_clip_rect(rect);
+        // The square and the face unclipped, as `flat_field` draws them, so a pill's corner
+        // dots are exactly a text field's; only the label is held inside the face.
+        let painter = ui.painter();
         if hovered {
             // Exactly the face's rect, unrounded: only the corners show around it.
             painter.rect_filled(rect, 0.0, visuals.widgets.hovered.bg_stroke.color);
         }
         if fill.a() > 0 {
-            super::look::fill_rect(&painter, rect, style.rounding, fill);
+            super::look::fill_rect(painter, rect, style.rounding, fill);
         }
-        paint(&painter, rect, color);
+        paint(&painter.with_clip_rect(rect), rect, color);
         #[cfg(test)]
         ui.ctx()
             .data_mut(|d| d.insert_temp(response.id.with("toggle_fill"), fill));
@@ -667,7 +667,7 @@ mod tests {
     }
 
     #[test]
-    fn the_panel_style_keeps_its_base_rounding_and_hover() {
+    fn the_panel_style_keeps_its_base_and_hover_and_the_one_rounding() {
         let visuals = egui::Visuals::dark();
         let accent = egui::Color32::from_rgb(200, 80, 40);
         let input = |lit, hovered| super::PillFaceInput {
@@ -677,8 +677,10 @@ mod tests {
             accent,
         };
         let panel = super::PillStyle::PANEL;
-        assert_eq!(panel.rounding, 2.0);
-        assert_eq!(super::PillStyle::DAW.rounding, super::PILL_ROUNDING);
+        // One corner radius for every style, so every hover shows the same corner dots.
+        for style in [panel, super::PillStyle::DAW, super::PillStyle::TRACK] {
+            assert_eq!(style.rounding, super::PILL_ROUNDING);
+        }
         let (off, _) = (panel.face)(&visuals, input(super::PillLit::Off, false));
         assert_eq!(off, visuals.extreme_bg_color);
         let (hover, _) = (panel.face)(&visuals, input(super::PillLit::Off, true));
@@ -745,5 +747,74 @@ mod tests {
             });
         });
         assert_eq!(fill, Some(egui::Color32::RED));
+    }
+}
+
+#[cfg(test)]
+mod corner_tests {
+    use eframe::egui;
+
+    /// Every filled rounded rect drawn in one frame, and whether any outline was drawn.
+    fn faces(draw: impl Fn(&mut egui::Ui)) -> (Vec<egui::epaint::RectShape>, bool) {
+        fn walk(shape: &egui::Shape, rects: &mut Vec<egui::epaint::RectShape>, lines: &mut bool) {
+            match shape {
+                egui::Shape::Rect(r) if r.rounding != egui::Rounding::ZERO => {
+                    rects.push(*r);
+                    *lines |= r.stroke.width > 0.0;
+                }
+                egui::Shape::Path(p) => *lines |= p.stroke.width > 0.0,
+                egui::Shape::LineSegment { .. } => *lines = true,
+                egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, rects, lines)),
+                _ => {}
+            }
+        }
+        let ctx = crate::fonts::context();
+        super::super::look::Look::set(&ctx, super::super::look::Look::Rich);
+        let out = ctx.run(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| draw(ui));
+        });
+        let (mut rects, mut lines) = (Vec::new(), false);
+        for s in &out.shapes {
+            walk(&s.shape, &mut rects, &mut lines);
+        }
+        (rects, lines)
+    }
+
+    /// The tempo box's corner (a `flat_field` around a `DragValue`) is the reference: a pill
+    /// of either style, the track name pill and a dropdown draw the same rounded rect, with
+    /// no outline that would eat into the hover's corner dots.
+    #[test]
+    fn every_face_has_the_tempo_boxs_corner_and_no_outline() {
+        let (tempo, tempo_lines) = faces(|ui| {
+            let mut bpm = 120.0_f64;
+            super::flat_field(ui, |ui| ui.add(egui::DragValue::new(&mut bpm)));
+        });
+        assert_eq!(tempo.len(), 1, "{tempo:?}");
+        assert!(!tempo_lines);
+        let reference = tempo[0].rounding;
+        assert_eq!(reference, egui::Rounding::same(super::PILL_ROUNDING));
+        let accent = egui::Color32::from_rgb(200, 80, 40);
+        let size = egui::vec2(80.0, 28.0);
+        for style in [
+            super::PillStyle::DAW,
+            super::PillStyle::PANEL,
+            super::PillStyle::TRACK,
+        ] {
+            let (rects, lines) = faces(|ui| {
+                super::pill_core(
+                    ui,
+                    size,
+                    style,
+                    super::PillLit::Selected,
+                    accent,
+                    true,
+                    |_, _, _| {},
+                );
+            });
+            assert_eq!(rects.len(), 1, "{rects:?}");
+            assert_eq!(rects[0].rounding, reference);
+            assert_eq!(rects[0].rect.size(), size);
+            assert!(!lines, "a pill face drew an outline");
+        }
     }
 }

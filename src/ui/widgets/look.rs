@@ -39,10 +39,6 @@ pub(crate) fn lighten(color: egui::Color32, amount: f32) -> egui::Color32 {
     color.lerp_to_gamma(egui::Color32::WHITE, amount)
 }
 
-pub(crate) fn darken(color: egui::Color32, amount: f32) -> egui::Color32 {
-    color.lerp_to_gamma(egui::Color32::BLACK, amount)
-}
-
 /// The corner points of a rounded rect, clockwise from the top-left corner's start.
 fn rounded_points(rect: egui::Rect, radius: f32) -> Vec<egui::Pos2> {
     const STEPS: usize = 4;
@@ -70,22 +66,6 @@ fn rounded_points(rect: egui::Rect, radius: f32) -> Vec<egui::Pos2> {
         }
     }
     points
-}
-
-/// A rect filled with a vertical gradient, `top` to `bottom`, under a 1 px stroke in their
-/// mean (a mesh has no anti-aliased edge of its own).
-pub(crate) fn vgradient_rect(
-    painter: &egui::Painter,
-    rect: egui::Rect,
-    radius: f32,
-    top: egui::Color32,
-    bottom: egui::Color32,
-) {
-    let points = gradient_mesh(painter, rect, radius, top, bottom);
-    painter.add(egui::Shape::closed_line(
-        points,
-        egui::Stroke::new(1.0_f32, top.lerp_to_gamma(bottom, 0.5)),
-    ));
 }
 
 /// A translucent light-to-dark overlay on a widget egui painted itself (a combo box, a menu
@@ -116,14 +96,15 @@ pub(crate) fn knob_shadow(painter: &egui::Painter, center: egui::Pos2, radius: f
     }
 }
 
-/// Paints the gradient mesh and returns the outline's points.
+/// Paints a translucent vertical gradient mesh over `rect`'s rounded shape. A mesh has no
+/// anti-aliased edge, so it only ever tints a face egui already drew.
 fn gradient_mesh(
     painter: &egui::Painter,
     rect: egui::Rect,
     radius: f32,
     top: egui::Color32,
     bottom: egui::Color32,
-) -> Vec<egui::Pos2> {
+) {
     let points = rounded_points(rect, radius);
     let mut mesh = egui::epaint::Mesh::default();
     for p in &points {
@@ -134,26 +115,27 @@ fn gradient_mesh(
         mesh.add_triangle(0, i, i + 1);
     }
     painter.add(egui::Shape::Mesh(mesh));
-    points
 }
 
-/// `rect_filled(rect, radius, fill)`, as a gentle gradient around `fill` when rich.
+/// `rect_filled(rect, radius, fill)`, with a gentle gradient around `fill` when rich: 14 %
+/// toward white at the top, 18 % toward black at the bottom. The face is egui's own rounded
+/// rect, so its corners and anti-aliased edge are exactly a text field's or a dropdown's; the
+/// gradient is a translucent tint over it, never an outline.
 pub(crate) fn fill_rect(
     painter: &egui::Painter,
     rect: egui::Rect,
     radius: f32,
     fill: egui::Color32,
 ) {
+    painter.rect_filled(rect, radius, fill);
     if rich(painter) {
-        vgradient_rect(
+        gradient_mesh(
             painter,
             rect,
             radius,
-            lighten(fill, 0.14),
-            darken(fill, 0.18),
+            egui::Color32::from_white_alpha(36),
+            egui::Color32::from_black_alpha(46),
         );
-    } else {
-        painter.rect_filled(rect, radius, fill);
     }
 }
 

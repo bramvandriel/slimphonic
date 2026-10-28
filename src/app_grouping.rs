@@ -225,7 +225,7 @@ impl SlimphonicApp {
         self.debug_check_hierarchy();
     }
 
-    /// A new, empty Group at the end of the list ("+ Group track").
+    /// A new, empty Group at the end of the list ("+ Group").
     pub(crate) fn add_group_track(&mut self) -> usize {
         self.push_app_undo();
         let name = self.unique_instrument_name("Group");

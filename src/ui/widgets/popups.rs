@@ -6,7 +6,7 @@ use super::*;
 /// flat, full-width items with a hover highlight and no button frames,
 /// exactly as a track's "Change Instrument" submenu. `popup_below_widget`
 /// alone draws its items as ordinary framed grey buttons, which every
-/// Add menu ("+ Add track", the effect chain's "+", an Automation
+/// Add menu ("+ Add" under the tracks, the effect chain's "+", an Automation
 /// track's connect list) used to look like. `add_contents` draws plain
 /// `ui.button`s; the popup closes on any click. `None` while closed.
 pub(crate) fn picker_popup<R>(

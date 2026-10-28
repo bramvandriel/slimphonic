@@ -328,7 +328,7 @@ impl TracksLayoutProbe {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum TracksRow {
     Track(usize),
-    /// The "+ Add track" row right after the last track. Both its sides
+    /// The "+ Add" row right after the last track. Both its sides
     /// reach on down to `lanes_bottom`, the top of the pane's footer, so
     /// the empty space below the tracks is one drop zone on each side.
     BelowTracks {
@@ -347,7 +347,7 @@ pub(crate) enum TracksDropZone {
     Header { track_idx: usize },
     /// Right of it: the track's lane, at `beat` on the song timeline.
     Lane { track_idx: usize, beat: f32 },
-    /// The empty headers below the last track: the "+ Add track" row's
+    /// The empty headers below the last track: the "+ Add" row's
     /// header side and everything under it.
     EmptyHeaders,
     /// The empty lanes below the last track (the add row's lane side and
@@ -480,7 +480,7 @@ pub(crate) fn below_tracks_drop(
 /// Where the two drop zones below the last track sit this frame.
 #[derive(Clone, Copy)]
 struct BelowTracksLayout {
-    /// The "+ Add track" row, in screen space (it may be scrolled out).
+    /// The "+ Add" row, in screen space (it may be scrolled out).
     add_row: egui::Rect,
     /// The scroll area's visible part down to the footer: nothing outside
     /// it is a drop zone.
@@ -494,7 +494,10 @@ struct BelowTracksLayout {
 
 /// The hint drawn in the empty lanes below the last track.
 const EMPTY_LANES_HINT: &str = "Drop instruments, samples or clips here";
-/// The hint drawn in the empty headers below the "+ Add track" button
+/// The label of the add-track pill under the last track.
+const ADD_TRACK_LABEL: &str = "+ Add";
+
+/// The hint drawn in the empty headers below the "+ Add" button
 /// (see [`below_tracks_drop`] for why it lists less).
 const EMPTY_HEADERS_HINT: &str = "Drop instruments or samples here";
 
@@ -510,7 +513,7 @@ fn drop_hint_rect(zone: egui::Rect, text_size: egui::Vec2) -> Option<egui::Rect>
 }
 
 /// The empty headers' hint rect: centred in the part of `zone` below the
-/// add row, so it never covers the "+ Add track" button.
+/// add row, so it never covers the "+ Add" button.
 fn empty_headers_hint_rect(
     zone: egui::Rect,
     add_row: egui::Rect,
@@ -3509,11 +3512,12 @@ impl SlimphonicApp {
                                 egui::Sense::hover(),
                             );
 
-                            // The name pill's shape and size, in the DAW chrome's colours.
+                            // The name pill's height and left edge, as wide as its label, in
+                            // the DAW chrome's colours.
                             let response = super::widgets::pill_sized(
                                 ui,
-                                "+ Add track",
-                                egui::vec2(NAME_COL_WIDTH, KNOB_SIZE),
+                                ADD_TRACK_LABEL,
+                                egui::vec2(super::widgets::pill_width(ui, ADD_TRACK_LABEL), KNOB_SIZE),
                                 false,
                                 crate::theme::palette().daw_accent,
                                 true,
@@ -3548,7 +3552,7 @@ impl SlimphonicApp {
                                 }
                                 if ui
                                     // not a pill: menu entry
-                                    .button("+ Group track")
+                                    .button("+ Group")
                                     .on_hover_text(
                                         "An empty group; or select tracks and press Ctrl+G",
                                     )
@@ -6625,7 +6629,7 @@ mod central_panel_smoke_tests {
     /// Through the real layout: an automation clip released well below the
     /// add row, right of the separator, lands on a new Automation track at
     /// the snapped beat under the pointer; an effect released there, or a
-    /// clip on the "+ Add track" side, creates nothing.
+    /// clip on the "+ Add" side, creates nothing.
     #[test]
     fn a_clip_released_in_the_empty_lanes_lands_on_a_new_track() {
         let mut app = SlimphonicApp::new(crate::fonts::context(), None, None);
@@ -6673,7 +6677,7 @@ mod central_panel_smoke_tests {
     }
 
     /// On the real layout, with room below the last track, the empty
-    /// headers' hint shows, inside its zone, clear of the "+ Add track"
+    /// headers' hint shows, inside its zone, clear of the "+ Add"
     /// row.
     #[test]
     fn the_headers_hint_shows_under_the_add_button_on_the_real_layout() {
@@ -7389,7 +7393,7 @@ mod central_panel_smoke_tests {
             output
                 .shapes
                 .iter()
-                .any(|s| has_text(&s.shape, "+ Add track")),
+                .any(|s| has_text(&s.shape, ADD_TRACK_LABEL)),
             "the probe sees the rows' text"
         );
         assert!(!output.shapes.iter().any(|s| has_text(&s.shape, "\u{2630}")));
@@ -10278,7 +10282,7 @@ mod tracks_drop_zone_tests {
         assert_eq!(drop_hint_rect(short, text), None);
     }
 
-    /// The empty headers' hint sits centred under the "+ Add track"
+    /// The empty headers' hint sits centred under the "+ Add"
     /// button, never on it, and only where it fits.
     #[test]
     fn the_headers_hint_sits_centred_below_the_add_button() {
@@ -10487,9 +10491,9 @@ mod name_pill_tests {
     }
 
     /// The name pill is a `PillStyle::TRACK` pill: bare while unselected, the track's
-    /// colour while selected; "+ Add track" has its exact size in the DAW colours.
+    /// colour while selected; the add-track pill is as tall, in the DAW colours.
     #[test]
-    fn the_name_pill_and_the_add_track_pill_share_one_shape() {
+    fn the_name_pill_and_the_add_pill_share_one_height() {
         let ctx = crate::fonts::context();
         let highlight = egui::Color32::from_rgb(200, 90, 40);
         let mut rects = Vec::new();
@@ -10501,10 +10505,11 @@ mod name_pill_tests {
                     fills.push(fill_of(ctx, &r));
                     rects.push(r.rect);
                 }
+                let add_width = super::super::widgets::pill_width(ui, ADD_TRACK_LABEL);
                 let add = super::super::widgets::pill_sized(
                     ui,
-                    "+ Add track",
-                    egui::vec2(NAME_COL_WIDTH, KNOB_SIZE),
+                    ADD_TRACK_LABEL,
+                    egui::vec2(add_width, KNOB_SIZE),
                     false,
                     crate::theme::palette().daw_accent,
                     true,
@@ -10513,9 +10518,11 @@ mod name_pill_tests {
                 rects.push(add.rect);
             });
         });
-        for r in &rects {
+        for r in &rects[..2] {
             assert_eq!(r.size(), egui::vec2(NAME_COL_WIDTH, KNOB_SIZE));
         }
+        assert_eq!(rects[2].height(), KNOB_SIZE);
+        assert!(rects[2].width() < NAME_COL_WIDTH, "{:?}", rects[2]);
         assert_eq!(fills[0], Some(egui::Color32::TRANSPARENT));
         assert_eq!(fills[1], Some(highlight));
         let daw_base = ctx.style().visuals.widgets.inactive.bg_fill;
