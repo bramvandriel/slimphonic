@@ -965,7 +965,9 @@ As), Ctrl+T new track, Ctrl+G, Ctrl+L, F11, F1 the shortcuts window shared
 with the piano roll, `widgets::shortcuts_window`, whose brace rows read the
 scheme through `controls::shortcut_keys`), middle-drag pan, Ctrl+wheel zoom,
 a right-click on the loop range (removes it), the eraser's exemptions
-(tracks, library clips, the loop range, knobs, connectors).
+(tracks, library clips, the loop range, knobs, connectors), the Sampler's
+piano strip (click plays, right-click sets the root; the editor is its own
+OS window, so its right-press never reaches the main window's eraser).
 
 ## Project file format (`project.rs`)
 

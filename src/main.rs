@@ -897,6 +897,8 @@ struct Track {
     show_editor: bool,
     /// Whether the editor's "Test Note" button is held.
     test_note_held: bool,
+    /// The Sampler editor's piano strip key the mouse is holding, on this track.
+    sampler_strip_key_held: Option<(Arc<audio::TrackHandle>, u8)>,
     /// The Sampler panel's decoded waveform, re-decoded only when the
     /// sample changes.
     sampler_waveform_cache: ui::sampler_ui::WaveformCache,
@@ -1068,6 +1070,7 @@ impl Track {
             }],
             show_editor: false,
             test_note_held: false,
+            sampler_strip_key_held: None,
             sampler_waveform_cache: ui::sampler_ui::WaveformCache::default(),
             wrapper_tab: None,
             embedded_gui: None,

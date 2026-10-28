@@ -78,6 +78,7 @@ pub(crate) use widgets::{
     draw_drag_ghost, flat_field, picker_popup, select_all_text, undo_redo_controls, InlineRename,
     SelectBox,
 };
+pub(crate) use widgets::{is_black_key, BLACK_KEY, WHITE_KEY};
 // Most `widgets` items are reached by sibling `ui` submodules directly
 // (`super::widgets::{...}`) rather than through this re-export —
 // `KnobSize`/`KnobFormat`/`HOST_PERCENT_FORMAT`/`percent_of_control` are

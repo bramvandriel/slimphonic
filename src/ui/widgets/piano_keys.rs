@@ -1,0 +1,294 @@
+//! The piano key helpers shared by the piano roll's key column and the
+//! Sampler's piano strip: which pitches are black, the two key colours,
+//! and the strip itself (white keys tiled across a width, black keys
+//! narrower on top). The strip's gestures are fixed, not the control
+//! scheme's: a primary press plays the key under the pointer and a drag
+//! glides from key to key; a right-click (or Shift+right-click) sets the root.
+
+use std::ops::RangeInclusive;
+
+use eframe::egui;
+
+pub(crate) const WHITE_KEY: egui::Color32 = egui::Color32::from_gray(232);
+pub(crate) const BLACK_KEY: egui::Color32 = egui::Color32::from_gray(28);
+
+/// A black black key's width as a share of a white key's.
+const BLACK_WIDTH_SHARE: f32 = 0.6;
+/// A black key's height as a share of the strip's.
+const BLACK_HEIGHT_SHARE: f32 = 0.62;
+/// Tint of everything on a dimmed strip.
+const DIMMED_SHARE: f32 = 0.45;
+
+pub(crate) fn is_black_key(note: u8) -> bool {
+    matches!(note % 12, 1 | 3 | 6 | 8 | 10)
+}
+
+/// What the strip saw this frame.
+#[derive(Default, Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) struct PianoStripResponse {
+    /// The key the primary button is holding, following the pointer.
+    pub held: Option<u8>,
+    /// The key a right-click chose as the root.
+    pub set_root: Option<u8>,
+}
+
+/// The x extent of `note` on a strip `width` wide over `range`: white keys
+/// fill `width` evenly, a black key straddles the border of its neighbours.
+/// The range's ends are white keys' edges.
+fn key_x_span(note: u8, range: &RangeInclusive<u8>, width: f32) -> (f32, f32) {
+    let whites = |to: u8| (*range.start()..to).filter(|n| !is_black_key(*n)).count();
+    let white_w = width / whites(*range.end() + 1).max(1) as f32;
+    if is_black_key(note) {
+        let centre = whites(note) as f32 * white_w;
+        let half = white_w * BLACK_WIDTH_SHARE / 2.0;
+        (centre - half, centre + half)
+    } else {
+        let left = whites(note) as f32 * white_w;
+        (left, left + white_w)
+    }
+}
+
+/// The key under `x`/`y` (strip-local); a black key wins in its upper part.
+fn key_at(local: egui::Vec2, range: &RangeInclusive<u8>, width: f32, height: f32) -> Option<u8> {
+    let in_range = |n: &u8| range.contains(n);
+    let hit = |black: bool| {
+        range
+            .clone()
+            .filter(in_range)
+            .filter(|n| is_black_key(*n) == black)
+            .find(|n| {
+                let (a, b) = key_x_span(*n, range, width);
+                local.x >= a && local.x < b
+            })
+    };
+    if local.y < height * BLACK_HEIGHT_SHARE {
+        if let Some(n) = hit(true) {
+            return Some(n);
+        }
+    }
+    hit(false)
+}
+
+/// Draws the strip `width` x `height` over `range` with `root` filled in
+/// the accent and named. `dimmed` greys it (it still plays and sets the root).
+pub(crate) fn piano_strip(
+    ui: &mut egui::Ui,
+    id: egui::Id,
+    width: f32,
+    height: f32,
+    range: RangeInclusive<u8>,
+    root: u8,
+    dimmed: bool,
+) -> PianoStripResponse {
+    let rect = ui
+        .allocate_exact_size(egui::vec2(width, height), egui::Sense::hover())
+        .0;
+    let response = ui.interact(rect, id, egui::Sense::click_and_drag());
+    let key_under = |pos: egui::Pos2| key_at(pos - rect.min, &range, width, height);
+    let pointer = response.interact_pointer_pos().or(response.hover_pos());
+    let primary_down = ui.input(|i| i.pointer.primary_down());
+    let out = PianoStripResponse {
+        held: pointer
+            .filter(|_| primary_down && response.is_pointer_button_down_on())
+            .and_then(key_under),
+        set_root: pointer
+            .filter(|_| response.secondary_clicked())
+            .and_then(key_under),
+    };
+    let hover_key = response.hover_pos().and_then(key_under);
+
+    let tint = |c: egui::Color32| {
+        if dimmed {
+            c.gamma_multiply(DIMMED_SHARE)
+        } else {
+            c
+        }
+    };
+    let accent = tint(ui.visuals().selection.bg_fill);
+    let label_color = tint(egui::Color32::from_gray(110));
+    let font = egui::FontId::proportional((height * 0.3).clamp(8.0, 11.0));
+    let painter = ui.painter_at(rect);
+    let draw_key = |note: u8| {
+        let (a, b) = key_x_span(note, &range, width);
+        let black = is_black_key(note);
+        let bottom = if black {
+            rect.top() + height * BLACK_HEIGHT_SHARE
+        } else {
+            rect.bottom()
+        };
+        let key = egui::Rect::from_min_max(
+            egui::pos2(rect.left() + a, rect.top()),
+            egui::pos2(rect.left() + b, bottom),
+        );
+        let base = if black { BLACK_KEY } else { WHITE_KEY };
+        let lit = out.held == Some(note) || hover_key == Some(note);
+        let fill = if note == root {
+            accent
+        } else if lit {
+            tint(base.gamma_multiply(if black { 2.0 } else { 0.85 }))
+        } else {
+            tint(base)
+        };
+        painter.rect_filled(key, 0.0, fill);
+        painter.rect_stroke(key, 0.0, egui::Stroke::new(1.0_f32, tint(BLACK_KEY)));
+        if note == root {
+            painter.text(
+                egui::pos2(key.center().x, key.bottom() - 2.0),
+                egui::Align2::CENTER_BOTTOM,
+                crate::midi_clip::note_name_in_key(note, None),
+                font.clone(),
+                tint(egui::Color32::WHITE),
+            );
+        } else if note.is_multiple_of(12) {
+            painter.text(
+                egui::pos2(key.center().x, key.bottom() - 2.0),
+                egui::Align2::CENTER_BOTTOM,
+                crate::midi_clip::note_name_in_key(note, None),
+                font.clone(),
+                label_color,
+            );
+        }
+    };
+    // Whites first, then blacks over their borders.
+    for black in [false, true] {
+        range
+            .clone()
+            .filter(|n| is_black_key(*n) == black)
+            .for_each(draw_key);
+    }
+    response.on_hover_text("Click: play \u{b7} right-click: set root");
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const RANGE: RangeInclusive<u8> = 24..=96;
+    const W: f32 = 700.0;
+    const H: f32 = 28.0;
+    const ORIGIN: egui::Pos2 = egui::pos2(10.0, 10.0);
+
+    struct Rig {
+        ctx: egui::Context,
+        time: f64,
+        out: PianoStripResponse,
+    }
+
+    impl Rig {
+        fn new() -> Self {
+            Self {
+                ctx: crate::fonts::context(),
+                time: 0.0,
+                out: PianoStripResponse::default(),
+            }
+        }
+
+        fn run(&mut self, events: Vec<egui::Event>) {
+            self.time += 0.05;
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(800.0, 200.0),
+                )),
+                time: Some(self.time),
+                events,
+                ..Default::default()
+            };
+            let mut out = PianoStripResponse::default();
+            let _ = self.ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    ui.add_space(ORIGIN.y - ui.cursor().top());
+                    ui.horizontal(|ui| {
+                        ui.add_space(ORIGIN.x - ui.cursor().left());
+                        out = piano_strip(ui, egui::Id::new("strip"), W, H, RANGE, 60, false);
+                    });
+                });
+            });
+            self.out = out;
+        }
+
+        fn button(at: egui::Pos2, b: egui::PointerButton, pressed: bool) -> egui::Event {
+            egui::Event::PointerButton {
+                pos: at,
+                button: b,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            }
+        }
+    }
+
+    /// The window point of `note`'s lower half (white) or upper half (black).
+    fn centre_of(note: u8) -> egui::Pos2 {
+        let (a, b) = key_x_span(note, &RANGE, W);
+        let y = if is_black_key(note) {
+            H * 0.25
+        } else {
+            H * 0.85
+        };
+        ORIGIN + egui::vec2((a + b) / 2.0, y)
+    }
+
+    #[test]
+    fn white_keys_tile_the_width() {
+        let whites: Vec<u8> = RANGE.filter(|n| !is_black_key(*n)).collect();
+        let mut edge = 0.0;
+        for n in &whites {
+            let (a, b) = key_x_span(*n, &RANGE, W);
+            assert!((a - edge).abs() < 1e-3, "{n} starts where the last ended");
+            edge = b;
+        }
+        assert!((edge - W).abs() < 1e-3, "the last key ends at the width");
+    }
+
+    #[test]
+    fn a_black_key_sits_between_its_white_neighbours() {
+        for n in RANGE.filter(|n| is_black_key(*n)) {
+            let (a, b) = key_x_span(n, &RANGE, W);
+            let (_, below_right) = key_x_span(n - 1, &RANGE, W);
+            let (above_left, _) = key_x_span(n + 1, &RANGE, W);
+            assert!(
+                a < below_right && b > above_left,
+                "{n} straddles the border"
+            );
+            assert!(b - a < below_right - key_x_span(n - 1, &RANGE, W).0);
+        }
+    }
+
+    #[test]
+    fn right_click_reports_set_root_and_left_click_does_not() {
+        let at = centre_of(67);
+        let mut roots = Vec::new();
+        // The click lands on the release frame, not the press.
+        let mut rig2 = Rig::new();
+        rig2.run(vec![egui::Event::PointerMoved(at)]);
+        rig2.run(vec![Rig::button(at, egui::PointerButton::Secondary, true)]);
+        roots.push(rig2.out.set_root);
+        rig2.run(vec![Rig::button(at, egui::PointerButton::Secondary, false)]);
+        roots.push(rig2.out.set_root);
+        assert_eq!(roots, vec![None, Some(67)]);
+
+        let mut left = Rig::new();
+        left.run(vec![egui::Event::PointerMoved(at)]);
+        left.run(vec![Rig::button(at, egui::PointerButton::Primary, true)]);
+        assert_eq!(left.out.set_root, None);
+        left.run(vec![Rig::button(at, egui::PointerButton::Primary, false)]);
+        assert_eq!(left.out.set_root, None);
+    }
+
+    #[test]
+    fn holding_and_gliding_reports_the_key_under_the_pointer() {
+        let mut rig = Rig::new();
+        let (c4, d4, cs4) = (centre_of(60), centre_of(62), centre_of(61));
+        rig.run(vec![egui::Event::PointerMoved(c4)]);
+        assert_eq!(rig.out.held, None, "hovering plays nothing");
+        rig.run(vec![Rig::button(c4, egui::PointerButton::Primary, true)]);
+        assert_eq!(rig.out.held, Some(60));
+        rig.run(vec![egui::Event::PointerMoved(cs4)]);
+        assert_eq!(rig.out.held, Some(61), "the black key above wins");
+        rig.run(vec![egui::Event::PointerMoved(d4)]);
+        assert_eq!(rig.out.held, Some(62));
+        rig.run(vec![Rig::button(d4, egui::PointerButton::Primary, false)]);
+        assert_eq!(rig.out.held, None);
+    }
+}

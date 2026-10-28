@@ -307,6 +307,24 @@ pub(crate) fn step_held_piano_key<T>(
     }
 }
 
+/// Velocity of a Sampler piano strip key.
+pub(crate) const STRIP_KEY_VELOCITY: u8 = 100;
+
+/// Moves a Sampler editor's mouse-held strip key to `wanted` on its own track.
+pub(crate) fn step_strip_key(
+    held: &mut Option<(Arc<TrackHandle>, u8)>,
+    track: &Arc<TrackHandle>,
+    wanted: Option<u8>,
+) {
+    step_held_piano_key(
+        held,
+        wanted.map(|pitch| (track.clone(), pitch)),
+        Arc::ptr_eq,
+        |t, pitch| t.note_on(pitch, STRIP_KEY_VELOCITY),
+        |t, pitch| t.note_off(pitch),
+    );
+}
+
 /// Where the earliest placement of automation clip `clip_id` starts on any
 /// track's lane, if it is placed at all.
 fn first_automation_placement(tracks: &[crate::Track], clip_id: u64) -> Option<f32> {
@@ -638,5 +656,29 @@ mod editor_space_tests {
         assert_eq!(app.clip_preview.as_ref().map(|p| p.clip_id), Some(placed));
         app.toggle_clip_preview(placed);
         assert!(app.clip_preview.is_none());
+    }
+}
+
+#[cfg(test)]
+mod strip_key_tests {
+    use super::step_strip_key;
+    use crate::live_events::LiveEvent::{NoteOff, NoteOn};
+
+    #[test]
+    fn a_strip_key_presses_glides_and_releases_on_its_track() {
+        let track = crate::audio::TrackHandle::new(1);
+        let mut held = None;
+        let mut step = |wanted| {
+            step_strip_key(&mut held, &track, wanted);
+            std::iter::from_fn(|| track.pop_live_event()).collect::<Vec<_>>()
+        };
+        let on = |note| NoteOn {
+            note,
+            velocity: 100,
+        };
+        assert_eq!(step(Some(60)), vec![on(60)]);
+        assert_eq!(step(Some(60)), vec![], "holding is silent");
+        assert_eq!(step(Some(62)), vec![NoteOff { note: 60 }, on(62)]);
+        assert_eq!(step(None), vec![NoteOff { note: 62 }]);
     }
 }

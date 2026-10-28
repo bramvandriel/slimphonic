@@ -19,11 +19,11 @@ use crate::effects::find_control;
 
 use super::panel_probe::{invisible_probe, probe_controls_from, PROBE_SALT};
 use super::widgets::{
-    adsr_indices, button_pill, compute_waveform_peaks_with, control_note_selector, control_pills,
-    db_format, draw_adsr_knob_cluster, envelope_curve_overlay_ui, envelope_curve_points,
-    inactive_look, indexed_pills, knob_column, labeled_knob_control_sized, pan_knob_control_ui,
-    percent_of_control, pill_width_for, push_to_floor, stretch_last, text_width, titled_pane,
-    titled_pane_inner_width, titled_pane_with_switch, toggle_pill, waveform_peaks_ui,
+    adsr_indices, button_pill, compute_waveform_peaks_with, control_pills, db_format,
+    draw_adsr_knob_cluster, envelope_curve_overlay_ui, envelope_curve_points, inactive_look,
+    indexed_pills, knob_column, labeled_knob_control_sized, pan_knob_control_ui,
+    percent_of_control, piano_strip, pill_width_for, push_to_floor, stretch_last, text_width,
+    titled_pane, titled_pane_inner_width, titled_pane_with_switch, toggle_pill, waveform_peaks_ui,
     waveform_playhead_ui, waveform_region_ui, waveform_scrollbar, widget_state_scope, AdsrLabels,
     BrowseDialog, KnobFormat, KnobSize, MarkerBand, WaveView, WidgetState, FINE_FORMAT,
     PANEL_ROW_GAP, PILL_HEIGHT, PILL_SPACING, PUSH_TO_FLOOR_SLACK, STEP_FORMAT,
@@ -80,9 +80,11 @@ const WAVEFORM_DECODE_SAMPLE_RATE: u32 = 48_000;
 const SAMPLER_KNOB_WIDTH_FACTOR: f32 = 1.8;
 /// Room either side of a knob label wider than its column's minimum.
 const KNOB_LABEL_ROOM: f32 = 4.0;
-/// The Root selector's box height: a framed box, not a pill, so a little
-/// shorter than one (and centred against the Key track pill beside it).
-const ROOT_SELECTOR_HEIGHT: f32 = PILL_HEIGHT - 2.0;
+/// Middle C, what a double-click on the Root readout restores.
+const ROOT_DEFAULT: f32 = 60.0;
+/// The piano strip under the waveform: its height and the keys it spans.
+const STRIP_HEIGHT: f32 = 28.0;
+const STRIP_RANGE: std::ops::RangeInclusive<u8> = 24..=96;
 /// Salt offset for the floor rows' own measuring runs (`on_floor`), which
 /// also run inside the row probes (StyleGuide section 3).
 const FLOOR_PROBE_SALT: usize = 0x0f10_0e00;
@@ -244,9 +246,19 @@ fn pick_sample_file(ui: &mut egui::Ui, dir_id: egui::Id) -> Option<PathBuf> {
     super::drumkit_ui::pick_sample(ui, dir_id, "sampler_sample_browser_scroll")
 }
 
-/// Draws the panel; returns a sample file picked through "Browse for
-/// Sample", which the caller loads exactly as a drop on the track
-/// (`SlimphonicApp::load_wav_as_sampler`, deferred: it needs the app).
+/// What the panel hands its caller each frame.
+#[derive(Default)]
+pub(crate) struct SamplerPanelOutput {
+    /// A sample file picked through "Browse for Sample", which the caller
+    /// loads exactly as a drop on the track (`SlimphonicApp::load_wav_as_sampler`,
+    /// deferred: it needs the app).
+    pub browse: Option<PathBuf>,
+    /// The piano strip key the mouse is holding, for the caller to play
+    /// through the track (it owns the held-note state).
+    pub held_strip_key: Option<u8>,
+}
+
+/// Draws the panel.
 pub(crate) fn draw_sampler_panel(
     ui: &mut egui::Ui,
     handle: &Arc<InstrumentHandle>,
@@ -254,7 +266,7 @@ pub(crate) fn draw_sampler_panel(
     waveform_cache: &mut WaveformCache,
     tempo_bpm: f32,
     meter: crate::time_signature::TimeSignature,
-) -> Option<PathBuf> {
+) -> SamplerPanelOutput {
     draw_panel(
         ui,
         handle,
@@ -352,7 +364,7 @@ fn draw_panel(
     tempo_bpm: f32,
     meter: crate::time_signature::TimeSignature,
     picker: SamplePicker,
-) -> (egui::Vec2, Option<PathBuf>) {
+) -> (egui::Vec2, SamplerPanelOutput) {
     let sample_path = handle.sample_path.lock_ignore_poison().clone();
     ensure_waveform_cache(cache, handle, &sample_path);
     let salt = Arc::as_ptr(handle) as usize;
@@ -384,6 +396,8 @@ fn draw_panel(
             meter,
         );
 
+        let strip = draw_strip(ui, &p, sizes.width);
+
         let bottom = sizes.stretched(sizes.bottom);
         let clicks = ui
             .horizontal(|ui| {
@@ -401,9 +415,34 @@ fn draw_panel(
             })
             .inner;
         apply_loop_clicks(&p, cache, clicks);
-        picked
+        SamplerPanelOutput {
+            browse: picked,
+            held_strip_key: strip,
+        }
     });
     (scope.response.rect.size(), scope.inner)
+}
+
+/// The piano strip under the display: a left-click plays (the key held,
+/// returned), a right-click writes Root Key. Dimmed while Key track is off,
+/// but still live: the root is stored either way.
+fn draw_strip(ui: &mut egui::Ui, p: &Panes, width: f32) -> Option<u8> {
+    let root = p.control("Root Key");
+    let current = root.map_or(ROOT_DEFAULT, |c| c.value.get()).round() as u8;
+    let tracking = p.control("Keyboard Tracking").is_none() || p.is_on("Keyboard Tracking");
+    let out = piano_strip(
+        ui,
+        egui::Id::new((p.salt, "piano_strip")),
+        width,
+        STRIP_HEIGHT,
+        STRIP_RANGE,
+        current,
+        !tracking,
+    );
+    if let (Some(root), Some(note)) = (root, out.set_root) {
+        crate::parameters::apply_user_edit(root, f32::from(note));
+    }
+    out.held
 }
 
 /// The "Browse for Sample" pill and its dialog (the Drum Kit's
@@ -510,40 +549,30 @@ fn envelope_pane(ui: &mut egui::Ui, p: &Panes, height: f32, width: Option<f32>) 
 
 fn pitch_pane(ui: &mut egui::Ui, p: &Panes, height: f32, width: Option<f32>) -> egui::Rect {
     titled_pane(ui, "Pitch", height, width, |ui| {
-        ui.horizontal(|ui| {
-            if let Some(root) = p.control("Root Key") {
-                // The plugin ignores Root while Key track is off.
-                let tracking =
-                    p.control("Keyboard Tracking").is_none() || p.is_on("Keyboard Tracking");
-                ui.vertical(|ui| {
-                    ui.add_space((PILL_HEIGHT - ROOT_SELECTOR_HEIGHT) / 2.0);
-                    widget_state_scope(ui, WidgetState::active_if(tracking), |ui| {
-                        control_note_selector(
-                            ui,
-                            egui::Id::new((p.salt, "root_key")),
-                            root,
-                            egui::vec2(root_selector_width(ui), ROOT_SELECTOR_HEIGHT),
-                        );
-                    });
-                })
-                .response
-                .on_hover_text("Root: the note that plays the sample at its own pitch");
-            }
-            if let Some(tracking) = p.control("Keyboard Tracking") {
-                toggle_pill(
-                    ui,
-                    tracking,
-                    "Key track",
-                    pill_width_for(ui, &["Key track"]),
-                )
-                .on_hover_text(
-                    "Keyboard Tracking: each key plays the sample transposed from Root; \
-                         off, every key plays it at its own pitch",
-                );
-            }
-        });
         on_floor(ui, p.salt, |ui, salt| {
             ui.horizontal(|ui| {
+                if let Some(root) = p.control("Root Key") {
+                    // The plugin ignores Root while Key track is off.
+                    let tracking =
+                        p.control("Keyboard Tracking").is_none() || p.is_on("Keyboard Tracking");
+                    level_with_knobs(ui, ui.spacing().interact_size.y, |ui| {
+                        root_readout(ui, root, tracking);
+                    });
+                }
+                if let Some(tracking) = p.control("Keyboard Tracking") {
+                    level_with_knobs(ui, PILL_HEIGHT, |ui| {
+                        toggle_pill(
+                            ui,
+                            tracking,
+                            "Key track",
+                            pill_width_for(ui, &["Key track"]),
+                        )
+                        .on_hover_text(
+                            "Keyboard Tracking: each key plays the sample transposed from Root; \
+                             off, every key plays it at its own pitch",
+                        );
+                    });
+                }
                 if let Some(c) = p.control("Coarse Tune") {
                     knob(
                         ui,
@@ -572,15 +601,51 @@ fn pitch_pane(ui: &mut egui::Ui, p: &Panes, height: f32, width: Option<f32>) -> 
     .0
 }
 
-/// The Root selector's width: its two boxes, a pitch class and an octave
-/// digit, as the Schrittmacher measures them.
-fn root_selector_width(ui: &egui::Ui) -> f32 {
-    let width = |text: &str| text_width(ui, text, egui::TextStyle::Body).ceil();
-    let widest = ["C#", "D#", "G#", "A#"]
-        .map(width)
-        .into_iter()
-        .fold(0.0, f32::max);
-    widest + width("8") + 2.0 * ui.spacing().button_padding.x.min(8.0) + 10.0
+/// `add`, `own_height` tall, centred on the knobs beside it: a knob column
+/// is a label row over the knob, so the knob's centre sits below the row's.
+fn level_with_knobs(ui: &mut egui::Ui, own_height: f32, add: impl FnOnce(&mut egui::Ui)) {
+    let label = ui.text_style_height(&egui::TextStyle::Body);
+    let knob_centre = label + ui.spacing().item_spacing.y + KnobSize::M.px() / 2.0;
+    ui.vertical(|ui| {
+        ui.add_space((knob_centre - own_height / 2.0).max(0.0));
+        add(ui);
+    });
+}
+
+/// The Root Key as a note name ("C4") you drag in semitones; a double-click
+/// resets it to middle C.
+fn root_readout(ui: &mut egui::Ui, root: &effects::EffectControl, active: bool) {
+    let (min, max) = (root.min(), root.max());
+    let response = ui
+        .horizontal(|ui| {
+            ui.label("Root");
+            super::widgets::control_drag_value(ui, root, active, |drag| {
+                drag.speed(0.1)
+                    .range(min..=max)
+                    .custom_formatter(|v, _| {
+                        crate::midi_clip::note_name_in_key(v.round().clamp(0.0, 127.0) as u8, None)
+                    })
+                    .custom_parser(|text| parse_note_name(text).map(f64::from))
+            })
+        })
+        .inner;
+    if response.double_clicked() {
+        response.surrender_focus();
+        crate::parameters::apply_user_edit(root, ROOT_DEFAULT);
+    }
+    response.on_hover_text(
+        "Root: the note that plays the sample at its own pitch (drag to change, \
+         double-click for C4)",
+    );
+}
+
+/// "C4", "f#3" or a bare MIDI number.
+fn parse_note_name(text: &str) -> Option<u8> {
+    let text = text.trim();
+    if let Ok(n) = text.parse::<u8>() {
+        return Some(n);
+    }
+    (0..=127u8).find(|n| crate::midi_clip::note_name_in_key(*n, None).eq_ignore_ascii_case(text))
 }
 
 /// Gain, the big knob, on the floor at the pane's right edge.
@@ -1321,7 +1386,7 @@ mod panel_tests {
                 egui::CentralPanel::default().show(ctx, |ui| {
                     let (_, p) =
                         draw_panel(ui, handle, track, cache, 120.0, Default::default(), picker);
-                    picked = picked.take().or(p);
+                    picked = picked.take().or(p.browse);
                 });
             });
             (out, picked)
@@ -1350,15 +1415,6 @@ mod panel_tests {
                 self.run(vec![egui::Event::PointerMoved(at)]);
             }
             self.run(vec![button(from + delta, false)]);
-        }
-
-        fn scroll(&mut self, at: egui::Pos2) {
-            self.run(vec![egui::Event::PointerMoved(at)]);
-            self.run(vec![egui::Event::MouseWheel {
-                unit: egui::MouseWheelUnit::Line,
-                delta: egui::vec2(0.0, 1.0),
-                modifiers: egui::Modifiers::NONE,
-            }]);
         }
     }
 
@@ -1916,8 +1972,66 @@ mod panel_tests {
             let mut h = Harness::new();
             h.set("Keyboard Tracking", tracking);
             let shapes = h.shapes();
-            h.scroll(text(&shapes, "C").center());
+            h.drag(c4_readout_and_strip(&shapes).0, egui::vec2(40.0, 0.0));
             assert_eq!(h.get("Root Key") != 60.0, live, "tracking {tracking}");
+        }
+    }
+
+    /// The Pitch pane's Root readout and the strip's C4 label (the root,
+    /// drawn lower), in that order.
+    fn c4_readout_and_strip(shapes: &[egui::epaint::ClippedShape]) -> (egui::Pos2, egui::Pos2) {
+        let mut found = Vec::new();
+        for s in shapes {
+            walk(&s.shape, &mut |shape| {
+                if let egui::Shape::Text(t) = shape {
+                    if t.galley.text() == "C4" {
+                        found.push(egui::Rect::from_min_size(t.pos, t.galley.size()).center());
+                    }
+                }
+            });
+        }
+        assert_eq!(found.len(), 2, "the readout and the strip: {found:?}");
+        found.sort_by(|a, b| a.y.total_cmp(&b.y));
+        (found[0], found[1])
+    }
+
+    #[test]
+    fn right_clicking_a_strip_key_sets_root() {
+        let mut h = Harness::new();
+        let shapes = h.shapes();
+        let (_, c4) = c4_readout_and_strip(&shapes);
+        let white_w = waveform_frame(&shapes).width() / 43.0;
+        // Four white keys up from C4 is G4 (MIDI 67).
+        let g4 = c4 + egui::vec2(4.0 * white_w, 0.0);
+        h.run(vec![egui::Event::PointerMoved(g4)]);
+        for pressed in [true, false] {
+            h.run(vec![egui::Event::PointerButton {
+                pos: g4,
+                button: egui::PointerButton::Secondary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            }]);
+        }
+        assert_eq!(h.get("Root Key"), 67.0);
+        // A left click plays, it does not move the root.
+        h.click(c4);
+        assert_eq!(h.get("Root Key"), 67.0);
+    }
+
+    #[test]
+    fn the_pitch_pane_is_one_row() {
+        let shapes = Harness::new().shapes();
+        let centre = |label: &str, size: KnobSize| {
+            knob_rect(knob_under(&shapes, text(&shapes, label)), size)
+                .center()
+                .y
+        };
+        let coarse = centre("Coarse", KnobSize::M);
+        let fine = centre("Fine", KnobSize::M);
+        let root = text(&shapes, "Root").center().y;
+        let key_track = text(&shapes, "Key track").center().y;
+        for (name, y) in [("Fine", fine), ("Root", root), ("Key track", key_track)] {
+            assert!((y - coarse).abs() <= 2.0, "{name} {y} vs Coarse {coarse}");
         }
     }
 

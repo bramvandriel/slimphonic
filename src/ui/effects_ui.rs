@@ -2135,7 +2135,7 @@ fn draw_instrument_panel(
     drumkit_drag_resolved: &mut bool,
     force_generic: bool,
     facts: &PluginFacts,
-    sampler_browse: &mut Option<PathBuf>,
+    sampler_out: &mut super::sampler_ui::SamplerPanelOutput,
     groovebox: GrooveboxPanelIo<'_>,
 ) -> GenericHeadActions {
     let kind = (!force_generic)
@@ -2152,7 +2152,7 @@ fn draw_instrument_panel(
             );
         }
         Some(BundledInstrumentKind::Sampler) => {
-            *sampler_browse = super::sampler_ui::draw_sampler_panel(
+            *sampler_out = super::sampler_ui::draw_sampler_panel(
                 ui,
                 handle,
                 track,
@@ -4850,6 +4850,12 @@ impl SlimphonicApp {
         let window_placements = &mut self.window_placements;
         for (track_index, track) in self.tracks.iter_mut().enumerate() {
             let outcome = draw_instrument_window(ctx, track, &frame, window_placements);
+            // A closed or hidden window reports no key, which releases a held one.
+            crate::app_clip_preview::step_strip_key(
+                &mut track.sampler_strip_key_held,
+                &track.track,
+                outcome.sampler_strip_key,
+            );
             undo_events.extend(outcome.undo_events);
             space_toggled |= outcome.space_toggled;
             self.keyboard_feed.absorb(outcome.keys);
@@ -4992,6 +4998,8 @@ struct WindowOutcome {
     drumkit_drag_resolved: bool,
     /// A sample dropped onto this (non-Drum Kit) editor.
     generic_drop: Option<PathBuf>,
+    /// The Sampler piano strip key the mouse holds this frame.
+    sampler_strip_key: Option<u8>,
     /// A preset bar's message for the status bar.
     status: Option<String>,
     /// The scale pill's pick (`Some(None)`: Auto); the GUI is already destroyed.
@@ -5238,7 +5246,7 @@ fn draw_instrument_window(
     let mut generic_drag_resolved: Option<PathBuf> = None;
     // A file picked through the Sampler's "Browse for Sample": loaded
     // like a drop on the editor (`generic_sample_drops`).
-    let mut sampler_browse: Option<PathBuf> = None;
+    let mut sampler_out = super::sampler_ui::SamplerPanelOutput::default();
     let groovebox_pattern = track.groovebox.as_ref();
     let mut groovebox_out = None;
     // Translated into this viewport's own local space from
@@ -5484,7 +5492,7 @@ fn draw_instrument_window(
                                     &mut drumkit_drag_resolved,
                                     effective_tab == crate::WrapperTab::Generic,
                                     &facts,
-                                    &mut sampler_browse,
+                                    &mut sampler_out,
                                     GrooveboxPanelIo {
                                         pattern: groovebox_pattern,
                                         transport_playing,
@@ -5609,7 +5617,8 @@ fn draw_instrument_window(
         track.hide_editor(ctx.input(|i| i.time));
     }
     outcome.drumkit_drag_resolved = drumkit_drag_resolved;
-    outcome.generic_drop = generic_drag_resolved.or(sampler_browse);
+    outcome.generic_drop = generic_drag_resolved.or(sampler_out.browse);
+    outcome.sampler_strip_key = sampler_out.held_strip_key;
     outcome.gui_scale_picked = gui_scale_picked;
     outcome.keys_to_plugin_picked = keys_to_plugin_picked;
     outcome.head_actions = head_actions;

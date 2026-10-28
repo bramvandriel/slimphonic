@@ -124,9 +124,7 @@ const AUTOMATION_LANE_HEIGHT: f32 = 200.0;
 const LOW_NOTE: u8 = 12; // C0
 const HIGH_NOTE: u8 = 127; // G9, the actual top of standard MIDI
 
-fn is_black_key(note: u8) -> bool {
-    matches!(note % 12, 1 | 3 | 6 | 8 | 10)
-}
+use crate::ui::{is_black_key, BLACK_KEY, WHITE_KEY};
 
 /// `notes` reordered so every selected note is drawn last -- an
 /// overlapping selected note's own fill/outline/velocity bar must never
@@ -892,8 +890,8 @@ fn draw_note_grid(ui: &mut egui::Ui, ctx: NoteGridCtx<'_>) -> Option<u8> {
     let painter = ui.painter();
 
     // Row backgrounds: real piano-key coloring in the keys column.
-    let white_key_color = egui::Color32::from_gray(232);
-    let black_key_color = egui::Color32::from_gray(28);
+    let white_key_color = WHITE_KEY;
+    let black_key_color = BLACK_KEY;
     let active_color = crate::theme::palette().active_note;
     for note in LOW_NOTE..=HIGH_NOTE {
         let row_top = full_rect.top() + (HIGH_NOTE as i32 - note as i32) as f32 * ROW_H;
