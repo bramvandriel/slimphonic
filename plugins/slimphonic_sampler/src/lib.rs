@@ -33,12 +33,13 @@ use sample_asset::{
 use std::ffi::{c_char, c_void, CStr};
 use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, TryLockError};
+use stretch::{stretch_offline, StretchInput, TimeMap};
 // Raw FFI layout lives in `crates/clap_abi`.
 use clap_abi::*;
 use clap_plugin_support::{
     apply_f64_values, does_nothing, host_extension, read_f64_values, request_callback,
-    returns_true, stream_read_exact, stream_write_all, write_c_string, Instance, ParamSpec,
-    PluginInfo, PluginParams,
+    returns_true, stream_read_exact, stream_write_all, transport_tempo, write_c_string, Instance,
+    ParamSpec, PluginInfo, PluginParams,
 };
 
 /// `#[cfg(test)]`-only counting allocator (`crates/alloc_counter`).
@@ -86,7 +87,10 @@ const PARAM_PLAY_START: u32 = 23;
 const PARAM_ENVELOPE_ACTIVE: u32 = 24;
 /// Fraction (0..1) of the edit-applied sample where a note stops sounding.
 const PARAM_PLAY_END: u32 = 25;
-const PARAM_COUNT: u32 = 26;
+const PARAM_STRETCH: u32 = 26;
+const PARAM_SAMPLE_TEMPO: u32 = 27;
+const PARAM_KEEP_ONSETS: u32 = 28;
+const PARAM_COUNT: u32 = 29;
 
 /// A hard ceiling against runaway CPU from pathological input, not a
 /// default anyone reaches; not exposed in the Sampler's panel.
@@ -222,7 +226,19 @@ struct DeriveRequest {
     generation: u64,
     toggles: EditToggles,
     cutoff_hz: Option<f32>,
+    /// The stretch ratio in 1/1024ths (`RATIO_ONE`: not stretched). The one
+    /// hysteresis: a tempo change that rounds to the same value rebuilds
+    /// nothing.
+    ratio_q: u32,
+    /// Keep each onset's attack unstretched; `false` whenever not stretched.
+    keep_onsets: bool,
 }
+
+/// `DeriveRequest::ratio_q` for a ratio of 1, and the range a stretch
+/// ratio is held to (0.25..=4, what `stretch_offline` accepts).
+const RATIO_ONE: u32 = 1024;
+const RATIO_MIN: u32 = 256;
+const RATIO_MAX: u32 = 4096;
 
 /// Filtered finite copies of each channel of the edit-applied signal,
 /// each wrapped in an edit-free mono `SampleAsset` so `LoopedSampleSource`
@@ -239,6 +255,9 @@ struct Derived {
     /// The edit-applied asset, caches computed.
     asset: SampleAsset,
     band: Option<BandLimited>,
+    /// Where the unstretched frames landed in `asset`; `None` when not
+    /// stretched.
+    map: Option<TimeMap>,
 }
 
 fn build_band_limited_asset(
@@ -252,11 +271,49 @@ fn build_band_limited_asset(
     SampleAsset::new(1, asset.sample_rate, filtered)
 }
 
+/// The edit-applied signal of `asset` as plain interleaved samples.
+fn bake_edits(asset: &SampleAsset) -> Vec<f32> {
+    let channels = asset.channels as usize;
+    let mut baked = Vec::with_capacity(asset.frame_count() * channels);
+    for frame in 0..asset.frame_count() as i64 {
+        for channel in 0..channels {
+            baked.push(asset.read_edited(channel, frame));
+        }
+    }
+    baked
+}
+
 /// The worker's whole job for one request: O(sample length), off the
-/// audio thread.
-fn build_derived(request: DeriveRequest, source: &SampleAsset) -> Derived {
+/// audio thread. Always from the raw `source`, never a previous build.
+/// `None`: a newer request arrived while stretching, so this build is
+/// abandoned.
+fn build_derived(
+    request: DeriveRequest,
+    source: &SampleAsset,
+    newer_request_waiting: &dyn Fn() -> bool,
+) -> Option<Derived> {
     let mut asset = source.clone();
     request.toggles.apply(&mut asset);
+    let mut map = None;
+    if request.ratio_q != RATIO_ONE {
+        let baked = bake_edits(&asset);
+        let channels = asset.channels as usize;
+        let onsets = if request.keep_onsets {
+            let mono = onsets::mono_of(&baked, channels);
+            onsets::detect(&mono, asset.sample_rate, &onsets::Config::DEFAULT)
+        } else {
+            Vec::new()
+        };
+        let input = StretchInput {
+            interleaved: &baked,
+            channels,
+            sample_rate: asset.sample_rate,
+        };
+        let ratio = request.ratio_q as f64 / RATIO_ONE as f64;
+        let stretched = stretch_offline(&input, ratio, &onsets, newer_request_waiting)?;
+        asset = SampleAsset::new(asset.channels, asset.sample_rate, stretched.samples);
+        map = Some(stretched.map);
+    }
     let band = request.cutoff_hz.map(|cutoff_hz| {
         let right = if asset.channels >= 2 { 1 } else { 0 };
         let rate = asset.sample_rate as f32;
@@ -266,11 +323,12 @@ fn build_derived(request: DeriveRequest, source: &SampleAsset) -> Derived {
             right: build_band_limited_asset(&asset, right, cutoff_hz, rate),
         }
     });
-    Derived {
+    Some(Derived {
         request,
         asset,
         band,
-    }
+        map,
+    })
 }
 
 /// A mutex lock that shrugs off poisoning, as the host's `LockIgnorePoison`.
@@ -326,8 +384,10 @@ fn derive_worker(shared: Arc<DeriveShared>) {
         let source = lock(&shared.source).clone();
         match source {
             Some((generation, asset)) if generation == request.generation => {
-                let derived = build_derived(request, &asset);
-                shared.results.offer(Box::new(derived));
+                let waiting = || lock(&shared.request).is_some();
+                if let Some(derived) = build_derived(request, &asset, &waiting) {
+                    shared.results.offer(Box::new(derived));
+                }
             }
             // Stale: a newer asset is on its way, and `process` asks again
             // once it has installed it.
@@ -398,6 +458,9 @@ struct Params {
     play_start: AtomicF32,
     play_end: AtomicF32,
     envelope_active: AtomicF32,
+    stretch: AtomicF32,
+    sample_tempo: AtomicF32,
+    keep_onsets: AtomicF32,
 }
 
 /// C4 (MIDI 60), matching `TEST_NOTE` on the host side.
@@ -440,6 +503,10 @@ static PARAM_SPECS: [ParamSpec; PARAM_COUNT as usize] = [
     ParamSpec::new("Play Start", 0.0, 1.0, 0.0),
     ParamSpec::new("Envelope", 0.0, 1.0, 1.0).stepped(),
     ParamSpec::new("Play End", 0.0, 1.0, 1.0),
+    // Play the sample at the song's tempo, given the tempo it was made at.
+    ParamSpec::new("Stretch", 0.0, 1.0, 0.0).stepped(),
+    ParamSpec::new("Sample Tempo", 40.0, 300.0, 120.0),
+    ParamSpec::new("Keep Onsets", 0.0, 1.0, 1.0).stepped(),
 ];
 
 impl Params {
@@ -472,6 +539,9 @@ impl Params {
             play_start: default(PARAM_PLAY_START),
             play_end: default(PARAM_PLAY_END),
             envelope_active: default(PARAM_ENVELOPE_ACTIVE),
+            stretch: default(PARAM_STRETCH),
+            sample_tempo: default(PARAM_SAMPLE_TEMPO),
+            keep_onsets: default(PARAM_KEEP_ONSETS),
         }
     }
     /// How many voices may sound at once, from `PARAM_POLYPHONY`.
@@ -551,6 +621,9 @@ impl Params {
             PARAM_PLAY_START => self.play_start.get() as f64,
             PARAM_PLAY_END => self.play_end.get() as f64,
             PARAM_ENVELOPE_ACTIVE => self.envelope_active.get() as f64,
+            PARAM_STRETCH => self.stretch.get() as f64,
+            PARAM_SAMPLE_TEMPO => self.sample_tempo.get() as f64,
+            PARAM_KEEP_ONSETS => self.keep_onsets.get() as f64,
             _ => return None,
         })
     }
@@ -584,6 +657,9 @@ impl Params {
             PARAM_PLAY_START => self.play_start.set(v),
             PARAM_PLAY_END => self.play_end.set(v),
             PARAM_ENVELOPE_ACTIVE => self.envelope_active.set(v),
+            PARAM_STRETCH => self.stretch.set(v),
+            PARAM_SAMPLE_TEMPO => self.sample_tempo.set(v),
+            PARAM_KEEP_ONSETS => self.keep_onsets.set(v),
             _ => {}
         }
     }
@@ -674,7 +750,9 @@ impl PluginParams for Shared {
             | PARAM_REVERSE
             | PARAM_SWAP_STEREO
             | PARAM_REMOVE_DC
-            | PARAM_ENVELOPE_ACTIVE => if value >= 0.5 { "On" } else { "Off" }.to_string(),
+            | PARAM_ENVELOPE_ACTIVE
+            | PARAM_STRETCH
+            | PARAM_KEEP_ONSETS => if value >= 0.5 { "On" } else { "Off" }.to_string(),
             PARAM_COARSE_TUNE => format!("{:+} st", value.round() as i32),
             PARAM_FINE_TUNE => format!("{value:+.0} ct"),
             PARAM_INTERP_QUALITY => ["None", "Cubic", "Sinc"]
@@ -703,6 +781,7 @@ impl PluginParams for Shared {
                 .unwrap_or("?")
                 .to_string(),
             PARAM_OUTPUT_GAIN => format!("{value:+.1} dB"),
+            PARAM_SAMPLE_TEMPO => format!("{value:.1} BPM"),
             _ => return None,
         })
     }
@@ -745,6 +824,12 @@ struct AudioState {
     /// The request last left for the worker and not yet satisfied; a build
     /// is installed only if it matches.
     requested: Option<DeriveRequest>,
+    /// The last positive song tempo the host's transport gave; `None`
+    /// before any, when nothing stretches.
+    song_tempo: Option<f64>,
+    /// Builds this instance installed, so a test can count them.
+    #[cfg(test)]
+    installed_builds: u64,
     /// Per-block scratch for `plugin_process` -- persisted and fully
     /// drained (never reallocated) each call. `segments` holds
     /// `(time, arrival order, event)`, so an unstable in-place sort keeps
@@ -770,11 +855,39 @@ fn new_voice_pool(sample_rate: f64, polyphony: usize, bank: &Arc<SincBank>) -> V
 }
 
 impl AudioState {
-    /// The edit toggles and band-limit cutoff `process` renders with now.
-    fn current_key(&self) -> (EditToggles, Option<f32>) {
+    /// What `process` renders with now: the edit toggles, the band-limit
+    /// cutoff, the stretch ratio and whether it keeps onsets.
+    fn current_key(&self) -> (EditToggles, Option<f32>, u32, bool) {
         match &self.derived {
-            Some(d) => (d.request.toggles, d.band.as_ref().map(|b| b.cutoff_hz)),
-            None => (EditToggles::of(&self.asset.edits), None),
+            Some(d) => (
+                d.request.toggles,
+                d.band.as_ref().map(|b| b.cutoff_hz),
+                d.request.ratio_q,
+                d.request.keep_onsets,
+            ),
+            None => (EditToggles::of(&self.asset.edits), None, RATIO_ONE, false),
+        }
+    }
+
+    /// The stretch ratio the params and the song tempo call for, in
+    /// 1/1024ths: the sample's tempo over the song's, so a sample made at
+    /// a slower tempo than the song plays shorter.
+    fn wanted_ratio_q(&self, params: &Params) -> u32 {
+        match self.song_tempo {
+            Some(song) if params.stretch.get() >= 0.5 => {
+                let ratio = params.sample_tempo.get() as f64 / song;
+                ((ratio * RATIO_ONE as f64).round() as u32).clamp(RATIO_MIN, RATIO_MAX)
+            }
+            _ => RATIO_ONE,
+        }
+    }
+
+    /// A fraction of the unstretched sample as a fraction of the playing
+    /// asset.
+    fn played_fraction(&self, p: f32) -> f32 {
+        match self.derived.as_ref().and_then(|d| d.map.as_ref()) {
+            Some(map) => map.map_fraction(p as f64) as f32,
+            None => p,
         }
     }
 
@@ -802,10 +915,10 @@ impl AudioState {
     /// (a fixed CLAP range can't depend on which sample is loaded).
     fn markers(&self, params: &Params) -> MarkerSet {
         MarkerSet {
-            play_start: params.play_start.get(),
-            play_end: params.play_end.get(),
-            loop_start: params.loop_start.get(),
-            loop_end: params.loop_end.get(),
+            play_start: self.played_fraction(params.play_start.get()),
+            play_end: self.played_fraction(params.play_end.get()),
+            loop_start: self.played_fraction(params.loop_start.get()),
+            loop_end: self.played_fraction(params.loop_end.get()),
         }
         .clamped(self.render_asset().frame_count())
     }
@@ -885,6 +998,9 @@ fn new_instance(host: *const ClapHost) -> Plugin {
             asset_generation: 0,
             derived: None,
             requested: None,
+            song_tempo: None,
+            #[cfg(test)]
+            installed_builds: 0,
             segments: Vec::with_capacity(SEGMENTS_CAPACITY),
             finished_notes: Vec::with_capacity(FINISHED_CAPACITY),
             finished_voices: Vec::with_capacity(FINISHED_CAPACITY),
@@ -989,7 +1105,30 @@ impl Shared {
         {
             audio.requested = None;
             #[cfg(test)]
-            INSTALLED_BUILDS.fetch_add(1, Ordering::Relaxed);
+            {
+                INSTALLED_BUILDS.fetch_add(1, Ordering::Relaxed);
+                audio.installed_builds += 1;
+            }
+            // A voice already sounding keeps its musical place in the new
+            // length: old frame to unstretched frame to new frame.
+            let old_map = audio.derived.as_ref().and_then(|d| d.map.as_ref());
+            let old_len = audio.render_asset().frame_count();
+            if old_len != new.asset.frame_count() || old_map != new.map.as_ref() {
+                let new_map = new.map.as_ref();
+                let loop_settings = audio.loop_settings(&self.params);
+                let looped = LoopedSampleSource {
+                    asset: audio.derived.as_ref().map_or(&*audio.asset, |d| &d.asset),
+                    channel: 0,
+                    loop_settings,
+                };
+                audio.voice_pool.retime(
+                    |raw, anchor| looped.wrapped_index(raw.round() as i64, anchor) as f64,
+                    |frame| {
+                        let unstretched = old_map.map_or(frame, |m| m.unmap_frame(frame));
+                        new_map.map_or(unstretched, |m| m.map_frame(unstretched))
+                    },
+                );
+            }
             if let Some(old) = audio.derived.replace(new) {
                 results.retire(old);
             }
@@ -1005,7 +1144,7 @@ impl Shared {
     /// stopping don't trigger a rebuild. A busy request slot retries next
     /// block.
     fn request_derive(&self, audio: &mut AudioState, quality: InterpolationQuality) {
-        let (have_toggles, have_cutoff) = audio.current_key();
+        let (have_toggles, have_cutoff, have_ratio, have_onsets) = audio.current_key();
         let needed_cutoff = if quality == InterpolationQuality::Cubic {
             audio
                 .voice_pool
@@ -1017,12 +1156,16 @@ impl Shared {
         } else {
             None
         };
+        let ratio_q = audio.wanted_ratio_q(&self.params);
         let want = DeriveRequest {
             generation: audio.asset_generation,
             toggles: self.params.edit_toggles(),
             cutoff_hz: needed_cutoff.or(have_cutoff),
+            ratio_q,
+            keep_onsets: ratio_q != RATIO_ONE && self.params.keep_onsets.get() >= 0.5,
         };
-        if (want.toggles, want.cutoff_hz) == (have_toggles, have_cutoff) {
+        let have = (have_toggles, have_cutoff, have_ratio, have_onsets);
+        if (want.toggles, want.cutoff_hz, want.ratio_q, want.keep_onsets) == have {
             // Already rendering it; a build still in flight is now stale.
             audio.requested = None;
             return;
@@ -1152,6 +1295,10 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
         let params = &shared.params;
         let proc = &*process;
         let frame_count = proc.frames_count as usize;
+        // A missing or non-positive tempo keeps the last good one.
+        if let Some(tempo) = transport_tempo(process) {
+            inst.song_tempo = Some(tempo);
+        }
 
         // A sample `state_load` decoded on the main thread: installed by
         // swapping, and the replaced one handed back to be freed there.
@@ -1555,7 +1702,12 @@ unsafe extern "C" fn sampler_playhead_get(
         if out_position.is_null() {
             return false;
         }
-        *out_position = wrapped as f32 / frame_count as f32;
+        // The panel draws fractions of the unstretched sample.
+        let fraction = wrapped as f32 / frame_count as f32;
+        *out_position = match inst.derived.as_ref().and_then(|d| d.map.as_ref()) {
+            Some(map) => map.unmap_fraction(fraction as f64) as f32,
+            None => fraction,
+        };
         true
     })
 }
@@ -1572,7 +1724,7 @@ static PARAMS_EXT: ClapPluginParams = Plugin::params_ext();
 // then the sample path (`u32` length + UTF-8; 0 = default tone).
 
 const STATE_MAGIC: u32 = 0x534d_504c; // "SMPL"
-const STATE_VERSION: u32 = 2;
+const STATE_VERSION: u32 = 3;
 
 unsafe extern "C" fn state_save(plugin: *const ClapPlugin, stream: *const ClapOStream) -> bool {
     clap_abi::ffi_guard(false, || {
@@ -1800,7 +1952,12 @@ mod alloc_tests {
     /// and every param moving mid-block.
     #[test]
     fn process_neither_allocates_nor_frees() {
-        clap_test_host::assert_process_never_allocates(&super::clap_entry, super::PLUGIN_ID, true);
+        clap_test_host::assert_process_never_allocates_with_tempo(
+            &super::clap_entry,
+            super::PLUGIN_ID,
+            true,
+            Some(120.0),
+        );
     }
 }
 
@@ -1813,7 +1970,7 @@ mod handoff_tests {
     use std::sync::Arc;
 
     /// Tests that count `LIVE_SWAPS` run one at a time.
-    static SERIAL: Mutex<()> = Mutex::new(());
+    pub(crate) static SERIAL: Mutex<()> = Mutex::new(());
 
     static CALLBACK_REQUESTS: AtomicUsize = AtomicUsize::new(0);
 
@@ -2448,6 +2605,27 @@ mod handoff_tests {
     }
 
     #[test]
+    fn a_v2_blob_is_refused() {
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let plugin = clap_test_host::TestPlugin::new(&clap_entry, PLUGIN_ID);
+        plugin.flush_values(&[(PARAM_ATTACK, 0.5)]);
+        let params = Params::new();
+        let mut bytes = STATE_MAGIC.to_le_bytes().to_vec();
+        bytes.extend_from_slice(&2u32.to_le_bytes());
+        for id in 0..PARAM_STRETCH {
+            let v = if id == PARAM_ATTACK {
+                9.0
+            } else {
+                params.value(id).unwrap()
+            };
+            bytes.extend_from_slice(&v.to_le_bytes());
+        }
+        bytes.extend_from_slice(&0u32.to_le_bytes());
+        assert!(!plugin.load(&bytes));
+        assert_eq!(plugin.get_value(PARAM_ATTACK), Some(0.5));
+    }
+
+    #[test]
     fn state_round_trips_every_param_and_the_path() {
         let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
         let dir =
@@ -2476,6 +2654,7 @@ mod handoff_tests {
                 (id as u32, v)
             })
             .collect();
+        assert_eq!(values.len(), 29, "every param is round-tripped");
         first.flush_values(&values);
         let blob = state_with_path_and_values(path, &first);
         let second = clap_test_host::TestPlugin::new(&clap_entry, PLUGIN_ID);
@@ -2522,6 +2701,400 @@ mod handoff_tests {
     }
 }
 
+/// Stretch to the song tempo, through the real C ABI against
+/// `clap_test_host`'s host (which can send a transport tempo).
+#[cfg(test)]
+mod stretch_tests {
+    use super::*;
+    use clap_test_host::TestPlugin;
+
+    const BLOCK: usize = 256;
+
+    /// Stereo raw PCM of `frames` frames, `value_at(i)` on both channels.
+    fn pcm_of(frames: u32, mut value_at: impl FnMut(u32) -> f32) -> Vec<u8> {
+        let mut bytes = frames.to_le_bytes().to_vec();
+        for i in 0..frames {
+            for _ in 0..2 {
+                bytes.extend_from_slice(&value_at(i).to_le_bytes());
+            }
+        }
+        bytes
+    }
+
+    fn sine_pcm(frames: u32, hz: f32) -> Vec<u8> {
+        pcm_of(frames, |i| {
+            0.5 * (std::f32::consts::TAU * hz * i as f32 / 48_000.0).sin()
+        })
+    }
+
+    fn audio(plugin: &TestPlugin) -> &AudioState {
+        // SAFETY: the test thread is the only one processing this instance.
+        unsafe { Plugin::audio_of(plugin.ptr()) }
+    }
+
+    fn shared(plugin: &TestPlugin) -> &Shared {
+        // SAFETY: as above; `Shared` is made for concurrent reads.
+        unsafe { Plugin::shared_of(plugin.ptr()) }
+    }
+
+    /// One block of `BLOCK` frames (note-ons for `keys` on its first
+    /// frame); the left channel.
+    fn block(plugin: &TestPlugin, keys: &[i16]) -> Vec<f32> {
+        let (mut l, mut r) = (vec![0.0f32; BLOCK], vec![0.0f32; BLOCK]);
+        plugin.process(None, &mut l, &mut r, keys);
+        l
+    }
+
+    /// Blocks (a millisecond apart, so the worker runs) until `done` holds,
+    /// at most 5 s.
+    fn run_until(plugin: &TestPlugin, done: impl Fn(&AudioState) -> bool) -> bool {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while std::time::Instant::now() < deadline {
+            block(plugin, &[]);
+            if done(audio(plugin)) {
+                return true;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        false
+    }
+
+    fn installed_ratio(a: &AudioState) -> u32 {
+        a.current_key().2
+    }
+
+    /// A Sampler holding `pcm` with `params` set and a transport at `tempo`
+    /// BPM, rested until its first block has run.
+    fn sampler(pcm: &[u8], params: &[(u32, f64)], tempo: Option<f64>) -> TestPlugin {
+        let plugin = TestPlugin::new(&clap_entry, PLUGIN_ID);
+        assert!(plugin.load(pcm));
+        plugin.flush_values(params);
+        plugin.set_transport_tempo(tempo);
+        block(&plugin, &[]);
+        block(&plugin, &[]);
+        plugin
+    }
+
+    const STRETCH_100: [(u32, f64); 3] = [
+        (PARAM_STRETCH, 1.0),
+        (PARAM_SAMPLE_TEMPO, 100.0),
+        (PARAM_ENVELOPE_ACTIVE, 0.0),
+    ];
+
+    /// Blocks of the note on `key` until no voice is left (at most 5 s of
+    /// audio); the left channel.
+    fn play_out(plugin: &TestPlugin, key: i16) -> Vec<f32> {
+        let mut out = block(plugin, &[key]);
+        while audio(plugin).voice_pool.active_voice_count() > 0 && out.len() < 240_000 {
+            out.extend(block(plugin, &[]));
+        }
+        out
+    }
+
+    #[test]
+    fn stretch_off_renders_as_before() {
+        let _serial = crate::handoff_tests::SERIAL
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let pcm = {
+            // Noise, the harshest signal for a changed render path.
+            let mut seed = 0x2468_ace1u32;
+            pcm_of(20_000, |_| {
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                (seed >> 9) as f32 / (1u32 << 23) as f32 - 0.5
+            })
+        };
+        let untouched = sampler(&pcm, &[], Some(120.0));
+        let stretch_off = sampler(
+            &pcm,
+            &[
+                (PARAM_STRETCH, 0.0),
+                (PARAM_SAMPLE_TEMPO, 100.0),
+                (PARAM_KEEP_ONSETS, 0.0),
+            ],
+            Some(90.0),
+        );
+        assert_eq!(play_out(&untouched, 60), play_out(&stretch_off, 60));
+        assert_eq!(audio(&stretch_off).installed_builds, 0, "nothing built");
+    }
+
+    #[test]
+    fn a_100_bpm_loop_at_120_plays_shorter_by_100_over_120() {
+        let _serial = crate::handoff_tests::SERIAL
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let plugin = sampler(&sine_pcm(48_000, 440.0), &STRETCH_100, Some(120.0));
+        assert!(run_until(&plugin, |a| installed_ratio(a) == 853));
+        let frames = play_out(&plugin, 60).len();
+        // 853/1024, the quantised 100/120, of one second; the playing
+        // length is only seen to a block.
+        let expected = (48_000.0 * 853.0 / 1024.0) as usize;
+        assert!(
+            frames.abs_diff(expected) <= BLOCK,
+            "{frames} frames, expected about {expected} (100/120 of 48000 is 40000)"
+        );
+        assert!(frames < 41_000);
+    }
+
+    #[test]
+    fn the_pitch_is_unchanged_by_stretch() {
+        let _serial = crate::handoff_tests::SERIAL
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let plugin = sampler(&sine_pcm(48_000, 440.0), &STRETCH_100, Some(120.0));
+        assert!(run_until(&plugin, |a| installed_ratio(a) == 853));
+        let out = play_out(&plugin, 60);
+        // Rising zero crossings between 0.1 s and 0.7 s, interpolated.
+        let mut crossings = Vec::new();
+        for i in 4_800..33_600 {
+            if out[i] <= 0.0 && out[i + 1] > 0.0 {
+                crossings.push(i as f64 + (-out[i] / (out[i + 1] - out[i])) as f64);
+            }
+        }
+        assert!(
+            crossings.len() > 100,
+            "a tone: {} crossings",
+            crossings.len()
+        );
+        let span = crossings.last().unwrap() - crossings[0];
+        let hz = (crossings.len() - 1) as f64 * 48_000.0 / span;
+        assert!((hz - 440.0).abs() < 2.0, "{hz} Hz");
+    }
+
+    #[test]
+    fn a_tempo_change_under_one_1024th_does_not_rebuild() {
+        let _serial = crate::handoff_tests::SERIAL
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let plugin = sampler(&sine_pcm(48_000, 440.0), &STRETCH_100, Some(120.0));
+        assert!(run_until(&plugin, |a| installed_ratio(a) == 853));
+        let builds = audio(&plugin).installed_builds;
+        // 100/120.05 is still 853/1024.
+        plugin.set_transport_tempo(Some(120.05));
+        for _ in 0..100 {
+            block(&plugin, &[]);
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        assert_eq!(audio(&plugin).installed_builds, builds);
+        assert!(audio(&plugin).requested.is_none());
+        assert!(lock(&shared(&plugin).derive.request).is_none());
+    }
+
+    #[test]
+    fn a_tempo_change_over_it_rebuilds_once() {
+        let _serial = crate::handoff_tests::SERIAL
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let plugin = sampler(&sine_pcm(48_000, 440.0), &STRETCH_100, Some(120.0));
+        assert!(run_until(&plugin, |a| installed_ratio(a) == 853));
+        let builds = audio(&plugin).installed_builds;
+        // 100/125 is 819/1024.
+        plugin.set_transport_tempo(Some(125.0));
+        assert!(run_until(&plugin, |a| installed_ratio(a) == 819));
+        for _ in 0..100 {
+            block(&plugin, &[]);
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        assert_eq!(audio(&plugin).installed_builds, builds + 1);
+    }
+
+    #[test]
+    fn a_non_positive_transport_tempo_keeps_the_last_ratio() {
+        let _serial = crate::handoff_tests::SERIAL
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let plugin = sampler(&sine_pcm(48_000, 440.0), &STRETCH_100, Some(120.0));
+        assert!(run_until(&plugin, |a| installed_ratio(a) == 853));
+        let builds = audio(&plugin).installed_builds;
+        for bad in [0.0, -90.0, f64::NAN, f64::INFINITY] {
+            plugin.set_transport_tempo(Some(bad));
+            for _ in 0..50 {
+                block(&plugin, &[]);
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            assert_eq!(audio(&plugin).song_tempo, Some(120.0), "tempo {bad}");
+        }
+        assert_eq!(audio(&plugin).installed_builds, builds);
+        assert_eq!(installed_ratio(audio(&plugin)), 853);
+    }
+
+    #[test]
+    fn no_tempo_from_the_host_means_no_stretch() {
+        let _serial = crate::handoff_tests::SERIAL
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let plugin = sampler(&sine_pcm(48_000, 440.0), &STRETCH_100, None);
+        for _ in 0..100 {
+            block(&plugin, &[]);
+        }
+        assert_eq!(audio(&plugin).song_tempo, None);
+        assert_eq!(audio(&plugin).installed_builds, 0);
+    }
+
+    #[test]
+    fn the_loop_follows_the_stretch() {
+        let _serial = crate::handoff_tests::SERIAL
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let mut params = STRETCH_100.to_vec();
+        params.extend([
+            (PARAM_LOOP_MODE, 1.0),
+            (PARAM_LOOP_START, 0.25),
+            (PARAM_LOOP_END, 0.5),
+        ]);
+        let plugin = sampler(&sine_pcm(48_000, 440.0), &params, Some(120.0));
+        assert!(run_until(&plugin, |a| installed_ratio(a) == 853));
+        let (loop_settings, len, map) = {
+            let a = audio(&plugin);
+            let params = &shared(&plugin).params;
+            let map = a.derived.as_ref().unwrap().map.clone().expect("stretched");
+            (a.loop_settings(params), a.render_asset().frame_count(), map)
+        };
+        let mapped = |p: f64| (map.map_fraction(p) * len as f64).round() as usize;
+        assert_eq!(
+            (loop_settings.start, loop_settings.end),
+            (mapped(0.25), mapped(0.5))
+        );
+        // Two seconds of a note is longer than the stretched sample: it
+        // has wrapped, and the panel's playhead sits inside the loop.
+        let mut out = block(&plugin, &[60]);
+        while out.len() < 96_000 {
+            out.extend(block(&plugin, &[]));
+        }
+        assert_eq!(audio(&plugin).voice_pool.active_voice_count(), 1);
+        let mut at = 0.0f32;
+        let ext =
+            unsafe { plugin.extension::<ClapPluginSamplerPlayhead>(CLAP_EXT_SAMPLER_PLAYHEAD) }
+                .expect("playhead extension");
+        assert!(unsafe { (ext.get)(plugin.ptr(), &mut at) });
+        assert!((0.24..=0.51).contains(&at), "playhead at {at}");
+    }
+
+    #[test]
+    fn a_voice_playing_when_the_stretched_asset_lands_continues_at_the_same_place() {
+        let _serial = crate::handoff_tests::SERIAL
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let mut params = STRETCH_100.to_vec();
+        params.extend([(PARAM_KEEP_ONSETS, 0.0), (PARAM_LOOP_MODE, 1.0)]);
+        // No tempo yet: the note starts on the unstretched sample. It loops
+        // so it outlasts the build, however slow.
+        let plugin = sampler(&sine_pcm(384_000, 440.0), &params, None);
+        let mut out = block(&plugin, &[60]);
+        for _ in 0..10 {
+            out.extend(block(&plugin, &[]));
+        }
+        plugin.set_transport_tempo(Some(120.0));
+        let mut before = (0.0, 384_000usize);
+        let mut after = None;
+        let mut install_at = 0;
+        for _ in 0..2_000 {
+            before = (
+                audio(&plugin).voice_pool.newest_voice_playhead().unwrap().0,
+                audio(&plugin).render_asset().frame_count(),
+            );
+            let builds = audio(&plugin).installed_builds;
+            install_at = out.len();
+            out.extend(block(&plugin, &[]));
+            if audio(&plugin).installed_builds > builds {
+                after = Some((
+                    audio(&plugin).voice_pool.newest_voice_playhead().unwrap().0,
+                    audio(&plugin).render_asset().frame_count(),
+                ));
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(4));
+        }
+        let after = after.expect("the stretched asset landed under a playing note");
+        assert!(after.1 < before.1, "the new asset is shorter");
+        // One block later, in the same place of the sample.
+        let moved = (after.0 - BLOCK as f64) / after.1 as f64;
+        assert!(
+            (moved - before.0 / before.1 as f64).abs() < 0.002,
+            "before {before:?} after {after:?}"
+        );
+        for _ in 0..40 {
+            out.extend(block(&plugin, &[]));
+        }
+        // The one step into the install block is the old signal's level
+        // down to the fade-in's silence (the accepted residual: at most the
+        // tone's peak); every other step is the tone's own, bounded by
+        // 2*pi*440/48000*0.5 = 0.029.
+        let steps: Vec<f32> = out.windows(2).map(|w| (w[1] - w[0]).abs()).collect();
+        let boundary = install_at - 1;
+        assert!(
+            steps[boundary] <= 0.5 + 1e-3,
+            "boundary step {}",
+            steps[boundary]
+        );
+        let worst = (0..steps.len())
+            .filter(|&i| i != boundary)
+            .map(|i| steps[i])
+            .fold(0.0, f32::max);
+        assert!(worst < 0.1, "largest step {worst}");
+    }
+
+    #[test]
+    fn a_looping_voice_far_past_the_sample_end_survives_the_install() {
+        let _serial = crate::handoff_tests::SERIAL
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let mut params = STRETCH_100.to_vec();
+        params.push((PARAM_LOOP_MODE, 1.0));
+        let plugin = sampler(&sine_pcm(48_000, 440.0), &params, None);
+        // Two and a half loops: the raw playhead is far past the end.
+        let mut blocks = 0;
+        while blocks < 470 {
+            block(&plugin, if blocks == 0 { &[60] } else { &[] });
+            blocks += 1;
+        }
+        plugin.set_transport_tempo(Some(120.0));
+        assert!(run_until(&plugin, |a| installed_ratio(a) == 853));
+        let a = audio(&plugin);
+        let (head, _) = a
+            .voice_pool
+            .newest_voice_playhead()
+            .expect("still sounding");
+        assert!(
+            head < a.render_asset().frame_count() as f64,
+            "playhead {head}"
+        );
+    }
+
+    #[test]
+    fn a_stale_build_is_aborted() {
+        let _serial = crate::handoff_tests::SERIAL
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let source = SampleAsset::new(1, 48_000, vec![0.25; 48_000]);
+        let request = DeriveRequest {
+            generation: 0,
+            toggles: EditToggles::of(&source.edits),
+            cutoff_hz: None,
+            ratio_q: 853,
+            keep_onsets: false,
+        };
+        assert!(build_derived(request, &source, &|| true).is_none());
+        assert!(build_derived(request, &source, &|| false).is_some());
+
+        // Two requests in quick succession: only the newer one installs.
+        let noise = {
+            let mut seed = 7u32;
+            pcm_of(480_000, |_| {
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                (seed >> 9) as f32 / (1u32 << 23) as f32 - 0.5
+            })
+        };
+        let plugin = sampler(&noise, &STRETCH_100, Some(120.0));
+        plugin.set_transport_tempo(Some(150.0));
+        assert!(run_until(&plugin, |a| a.installed_builds > 0));
+        let installed = installed_ratio(audio(&plugin));
+        assert!(installed == 683 || installed == 853, "{installed}");
+        assert!(run_until(&plugin, |a| installed_ratio(a) == 683));
+        assert!(audio(&plugin).installed_builds <= 2);
+    }
+}
+
 /// `process`'s install rule for a finished build, without a worker.
 #[cfg(test)]
 mod derive_install_tests {
@@ -2532,6 +3105,7 @@ mod derive_install_tests {
             request,
             asset: build_default_tone_asset(),
             band: None,
+            map: None,
         })
     }
 
@@ -2545,6 +3119,8 @@ mod derive_install_tests {
                 normalize: normalize.then_some(NormalizeMode::Peak { target_dbfs: -0.1 }),
             },
             cutoff_hz: None,
+            ratio_q: RATIO_ONE,
+            keep_onsets: false,
         }
     }
 

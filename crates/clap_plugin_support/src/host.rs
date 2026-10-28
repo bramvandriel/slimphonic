@@ -1,7 +1,10 @@
 //! Calls a plugin makes into its host, null-safe (a unit test's plugin
 //! has no host).
 
-use clap_abi::{ClapHost, ClapHostStatePaths, CLAP_EXT_STATE_PATHS};
+use clap_abi::{
+    ClapEventTransport, ClapHost, ClapHostStatePaths, ClapProcess, CLAP_EXT_STATE_PATHS,
+    CLAP_TRANSPORT_HAS_TEMPO,
+};
 use std::ffi::c_char;
 
 /// Asks the host to call the plugin's `on_main_thread` soon
@@ -15,6 +18,19 @@ pub unsafe fn request_callback(host: *const ClapHost) {
     if !host.is_null() {
         ((*host).request_callback)(host);
     }
+}
+
+/// The song tempo in BPM from the block's transport event: `None` without a
+/// transport, without the tempo flag, or for a tempo that is not finite
+/// and positive.
+///
+/// # Safety
+/// `proc` is null or the `clap_process` the host passed to `process`.
+pub unsafe fn transport_tempo(proc: *const ClapProcess) -> Option<f64> {
+    let proc = proc.as_ref()?;
+    let t = (proc.transport as *const ClapEventTransport).as_ref()?;
+    (t.flags & CLAP_TRANSPORT_HAS_TEMPO != 0 && t.tempo.is_finite() && t.tempo > 0.0)
+        .then_some(t.tempo)
 }
 
 /// The host's extension `id` (a NUL-terminated id, as `clap_abi`'s
@@ -112,6 +128,66 @@ mod tests {
     unsafe extern "C" fn noop(_: *const ClapHost) {}
     unsafe extern "C" fn count_callback(_: *const ClapHost) {
         CALLBACKS.fetch_add(1, Ordering::Relaxed);
+    }
+
+    fn process_with_transport(transport: *const c_void) -> clap_abi::ClapProcess {
+        clap_abi::ClapProcess {
+            steady_time: -1,
+            frames_count: 0,
+            transport,
+            audio_inputs: std::ptr::null(),
+            audio_outputs: std::ptr::null_mut(),
+            audio_inputs_count: 0,
+            audio_outputs_count: 0,
+            in_events: std::ptr::null(),
+            out_events: std::ptr::null(),
+        }
+    }
+
+    /// Only a transport that carries a finite, positive tempo gives one.
+    #[test]
+    fn transport_tempo_needs_the_flag_and_a_positive_finite_tempo() {
+        use clap_abi::{ClapEventHeader, ClapEventTransport, CLAP_EVENT_TRANSPORT};
+        let transport = |flags: u32, tempo: f64| ClapEventTransport {
+            header: ClapEventHeader {
+                size: std::mem::size_of::<ClapEventTransport>() as u32,
+                time: 0,
+                space_id: 0,
+                event_type: CLAP_EVENT_TRANSPORT,
+                flags,
+            },
+            flags,
+            song_pos_beats: 0,
+            song_pos_seconds: 0,
+            tempo,
+            tempo_inc: 0.0,
+            loop_start_beats: 0,
+            loop_end_beats: 0,
+            loop_start_seconds: 0,
+            loop_end_seconds: 0,
+            bar_start: 0,
+            bar_number: 0,
+            tsig_num: 4,
+            tsig_denom: 4,
+        };
+        let tempo_of = |t: &ClapEventTransport| unsafe {
+            transport_tempo(&process_with_transport(t as *const _ as *const c_void))
+        };
+        unsafe {
+            assert_eq!(transport_tempo(std::ptr::null()), None);
+            assert_eq!(
+                transport_tempo(&process_with_transport(std::ptr::null())),
+                None
+            );
+        }
+        assert_eq!(
+            tempo_of(&transport(CLAP_TRANSPORT_HAS_TEMPO, 123.5)),
+            Some(123.5)
+        );
+        assert_eq!(tempo_of(&transport(0, 123.5)), None);
+        for bad in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+            assert_eq!(tempo_of(&transport(CLAP_TRANSPORT_HAS_TEMPO, bad)), None);
+        }
     }
 
     /// Without a host both are no-ops; with one, `request_callback` reaches

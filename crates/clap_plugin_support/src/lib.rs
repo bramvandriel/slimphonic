@@ -46,7 +46,9 @@ pub use entry::{
     descriptor, does_nothing, entry_deinit, entry_init, factory_for_id, plugin_id_matches,
     returns_true, PluginInfo,
 };
-pub use host::{absolute_state_path, abstract_state_path, host_extension, request_callback};
+pub use host::{
+    absolute_state_path, abstract_state_path, host_extension, request_callback, transport_tempo,
+};
 pub use instance::Instance;
 pub use main_thread::MainThreadCell;
 pub use mini_curve::{curve_value, MiniCurveHost};

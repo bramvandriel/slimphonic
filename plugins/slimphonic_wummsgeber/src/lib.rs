@@ -401,11 +401,7 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
             } else {
                 0.0
             };
-            let tempo = if t.flags & CLAP_TRANSPORT_HAS_TEMPO != 0 && t.tempo > 0.0 {
-                t.tempo
-            } else {
-                120.0
-            };
+            let tempo = clap_plugin_support::transport_tempo(process).unwrap_or(120.0);
             (playing, beats, tempo)
         } else {
             (false, 0.0, 120.0)

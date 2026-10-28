@@ -540,6 +540,10 @@ pub struct Voice {
     /// The note's own tuning (a note expression) as a ratio on top of `playback_ratio`,
     /// 1.0 until one arrives; a later expression replaces it.
     tune_factor: f32,
+    /// A linear gain ramp from 0 to 1 over `fade_len` frames, `fade_pos`
+    /// of them done; `fade_pos >= fade_len` is no ramp.
+    fade_len: u32,
+    fade_pos: u32,
 }
 
 impl Voice {
@@ -564,7 +568,27 @@ impl Voice {
             gain,
             pan_gains: (1.0, 1.0),
             tune_factor: 1.0,
+            fade_len: 0,
+            fade_pos: 0,
         }
+    }
+
+    /// Ramps the voice's level from silence up over the next `frames`
+    /// output frames (hides a jump of the playhead).
+    pub fn fade_in(&mut self, frames: usize) {
+        self.fade_len = frames.min(u32::MAX as usize) as u32;
+        self.fade_pos = 0;
+    }
+
+    /// The fade-in gain of this output frame; advances the ramp.
+    #[inline]
+    fn fade_gain(&mut self) -> f32 {
+        if self.fade_pos >= self.fade_len {
+            return 1.0;
+        }
+        let g = self.fade_pos as f32 / self.fade_len as f32;
+        self.fade_pos += 1;
+        g
     }
 
     /// The ratio the playhead advances by: the trigger's times the note's own tuning.
@@ -629,7 +653,7 @@ impl Voice {
                     self.release_started_at,
                 ),
             };
-            *slot += raw * self.envelope.advance() * self.gain;
+            *slot += raw * self.envelope.advance() * self.gain * self.fade_gain();
             self.playhead += self.ratio() as f64;
         }
     }
@@ -685,7 +709,7 @@ impl Voice {
                     ),
                 )
             };
-            let env = self.envelope.advance();
+            let env = self.envelope.advance() * self.fade_gain();
             out_l[i] += raw_l * env * self.gain * self.pan_gains.0;
             out_r[i] += raw_r * env * self.gain * self.pan_gains.1;
             self.playhead += self.ratio() as f64;
@@ -717,6 +741,9 @@ impl Voice {
         }
     }
 }
+
+/// The fade-in a retimed voice gets.
+const RETIME_FADE_SECS: f32 = 0.005;
 
 /// Fixed-capacity polyphony with oldest-voice stealing.
 pub struct VoicePool {
@@ -783,6 +810,23 @@ impl VoicePool {
             .iter()
             .map(|v| v.ratio())
             .fold(None, |acc, r| Some(acc.map_or(r, |a: f32| a.max(r))))
+    }
+
+    /// Moves every voice to the same musical place in a re-timed source.
+    /// `resolve(raw frame, release anchor)` turns a raw playhead or anchor
+    /// (a looping voice's runs past the end) into the frame the source
+    /// really reads; `map` then takes that frame of the old source to the
+    /// new one. A voice's anchor resolves without one. Each voice fades in
+    /// over 5 ms to hide the jump. No allocation.
+    pub fn retime(&mut self, resolve: impl Fn(f64, Option<i64>) -> f64, map: impl Fn(f64) -> f64) {
+        let fade = (RETIME_FADE_SECS * self.sample_rate).round() as usize;
+        for v in &mut self.voices {
+            v.playhead = map(resolve(v.playhead, v.release_started_at));
+            v.release_started_at = v
+                .release_started_at
+                .map(|r| map(resolve(r as f64, None)).round() as i64);
+            v.fade_in(fade);
+        }
     }
 
     /// The newest active voice's `(playhead, release_started_at)`, enough
@@ -1161,6 +1205,55 @@ mod tests {
         let mut out = vec![0.0f32; 4];
         pool.render(&source[..], InterpolationQuality::None, &mut out);
         assert_eq!(out, vec![5.0, 6.0, 7.0, 8.0]);
+    }
+
+    fn sustained_params() -> AdsrParams {
+        AdsrParams {
+            attack_secs: 0.0,
+            decay_secs: 0.0,
+            sustain_level: 1.0,
+            release_secs: 0.0,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn retime_moves_playheads_and_release_anchors() {
+        let mut pool = VoicePool::new(2, 1000.0);
+        pool.note_on_at(60, 0, 1.0, sustained_params(), 100.0, 1.0);
+        pool.note_on_at(62, 1, 1.0, sustained_params(), 40.0, 1.0);
+        pool.note_off(62, false);
+        pool.retime(|f, _| f, |f| f * 0.5);
+        let heads: Vec<(f64, Option<i64>)> = pool
+            .voices
+            .iter()
+            .map(|v| (v.playhead(), v.release_started_at()))
+            .collect();
+        assert_eq!(heads, vec![(50.0, None), (20.0, Some(20))]);
+    }
+
+    #[test]
+    fn retime_resolves_a_runaway_looping_playhead_before_mapping() {
+        let mut pool = VoicePool::new(1, 1000.0);
+        pool.note_on_at(60, 0, 1.0, sustained_params(), 250.0, 1.0);
+        // The source loops over 0..100: raw 250 reads frame 50.
+        pool.retime(|f, _| f.rem_euclid(100.0), |f| f * 2.0);
+        assert_eq!(pool.voices[0].playhead(), 100.0);
+    }
+
+    #[test]
+    fn a_retimed_voice_fades_in_over_5_ms() {
+        let source = [1.0f32; 2000];
+        let mut pool = VoicePool::new(1, 1000.0);
+        pool.note_on_at(60, 0, 1.0, sustained_params(), 0.0, 1.0);
+        pool.retime(|f, _| f, |f| f + 10.0);
+        let mut out = vec![0.0f32; 10];
+        pool.render(&source[..], InterpolationQuality::None, &mut out);
+        // 5 ms at 1 kHz is 5 frames: 0, .2, .4, .6, .8, then full.
+        let expected = [0.0, 0.2, 0.4, 0.6, 0.8, 1.0, 1.0, 1.0, 1.0, 1.0];
+        for (o, e) in out.iter().zip(expected) {
+            assert!((o - e).abs() < 1e-6, "{out:?}");
+        }
     }
 
     #[test]

@@ -771,11 +771,8 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
             }
         }
 
-        if !proc.transport.is_null() {
-            let t = &*(proc.transport as *const ClapEventTransport);
-            if t.flags & CLAP_TRANSPORT_HAS_TEMPO != 0 && t.tempo > 0.0 {
-                inst.tempo_bpm = t.tempo;
-            }
+        if let Some(tempo) = clap_plugin_support::transport_tempo(process) {
+            inst.tempo_bpm = tempo;
         }
 
         if proc.audio_inputs_count == 0 || proc.audio_outputs_count == 0 || frame_count == 0 {

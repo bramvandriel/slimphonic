@@ -148,7 +148,13 @@ pub struct TestPlugin {
     _host: Box<ClapHost>,
     /// `_host.host_data`; dropped after the plugin is destroyed.
     log: Box<HostLog>,
+    /// The tempo field of the transport each block carries, as `f64`
+    /// bits; `TRANSPORT_OFF` sends no transport at all.
+    transport_tempo: AtomicU64,
 }
+
+/// `transport_tempo`'s "no transport" (a NaN pattern no caller sets).
+const TRANSPORT_OFF: u64 = u64::MAX;
 
 // The plugin's own thread-safety rules are what the tests check; the
 // wrapper only carries the pointers.
@@ -194,6 +200,7 @@ impl TestPlugin {
                 ptr,
                 _host: host,
                 log,
+                transport_tempo: AtomicU64::new(TRANSPORT_OFF),
             }
         }
     }
@@ -448,10 +455,37 @@ impl TestPlugin {
             constant_mask: 0,
         };
         let out_events = discard_out_events();
+        let tempo_bits = self.transport_tempo.load(Ordering::Relaxed);
+        let transport = ClapEventTransport {
+            header: ClapEventHeader {
+                size: std::mem::size_of::<ClapEventTransport>() as u32,
+                time: 0,
+                space_id: CLAP_CORE_EVENT_SPACE_ID,
+                event_type: CLAP_EVENT_TRANSPORT,
+                flags: 0,
+            },
+            flags: CLAP_TRANSPORT_HAS_TEMPO | CLAP_TRANSPORT_IS_PLAYING,
+            song_pos_beats: 0,
+            song_pos_seconds: 0,
+            tempo: f64::from_bits(tempo_bits),
+            tempo_inc: 0.0,
+            loop_start_beats: 0,
+            loop_end_beats: 0,
+            loop_start_seconds: 0,
+            loop_end_seconds: 0,
+            bar_start: 0,
+            bar_number: 0,
+            tsig_num: 4,
+            tsig_denom: 4,
+        };
         let process = ClapProcess {
             steady_time: -1,
             frames_count: frames as u32,
-            transport: std::ptr::null(),
+            transport: if tempo_bits == TRANSPORT_OFF {
+                std::ptr::null()
+            } else {
+                &transport as *const ClapEventTransport as *const _
+            },
             audio_inputs: input_buffer
                 .as_ref()
                 .map_or(std::ptr::null(), |b| b as *const ClapAudioBuffer),
@@ -462,6 +496,14 @@ impl TestPlugin {
             out_events: &out_events,
         };
         unsafe { ((*self.ptr).process)(self.ptr, &process) }
+    }
+
+    /// From the next block on, `process` carries a transport event with
+    /// the tempo flag and this tempo (any value, a 0 or a negative one
+    /// included); `None` sends no transport again.
+    pub fn set_transport_tempo(&self, tempo: Option<f64>) {
+        let bits = tempo.map_or(TRANSPORT_OFF, f64::to_bits);
+        self.transport_tempo.store(bits, Ordering::Relaxed);
     }
 
     /// `(id, min, max)` of every parameter.
@@ -736,6 +778,18 @@ pub fn assert_process_never_allocates(
     plugin_id: &CStr,
     is_instrument: bool,
 ) {
+    assert_process_never_allocates_with_tempo(entry, plugin_id, is_instrument, None);
+}
+
+/// [`assert_process_never_allocates`] with every block carrying a transport
+/// at `tempo` BPM (see [`TestPlugin::set_transport_tempo`]) for a plugin
+/// that reads the song tempo.
+pub fn assert_process_never_allocates_with_tempo(
+    entry: &ClapPluginEntry,
+    plugin_id: &CStr,
+    is_instrument: bool,
+    tempo: Option<f64>,
+) {
     const BLOCK: usize = 256;
     let before = alloc_counter::thread_alloc_count();
     drop(std::hint::black_box(Box::new(0u64)));
@@ -745,6 +799,7 @@ pub fn assert_process_never_allocates(
     );
 
     let plugin = TestPlugin::new(entry, plugin_id);
+    plugin.set_transport_tempo(tempo);
     let params = plugin.params();
     let defaults: Vec<f64> = params
         .iter()

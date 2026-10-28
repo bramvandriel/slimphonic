@@ -629,6 +629,7 @@ impl SlimphonicApp {
             warnings.push(line.clone());
         }
         let mut load_warning = loaded_with_warnings(path, warnings);
+        let buffer_frames_and_rate = (buffer.frames, sample_rate);
 
         let Some(track) = self.tracks.get(idx) else {
             return;
@@ -672,6 +673,21 @@ impl SlimphonicApp {
             }
             _ => Vec::new(),
         };
+        let mut applied = applied;
+        if let Some(InstrumentSlot::Plugin(handle)) = self.tracks.get(idx).map(|c| &c.slot) {
+            let beats_per_bar =
+                crate::time_signature::quarters_per_bar(self.time_sig_num, self.time_sig_den);
+            let from_file = set_sample_tempo(
+                &handle.controls,
+                meta.as_ref(),
+                buffer_frames_and_rate,
+                f64::from(self.tempo_bpm),
+                beats_per_bar,
+            );
+            if let Some(bpm) = from_file {
+                applied.push(format!("tempo {bpm:.1} BPM"));
+            }
+        }
         if !applied.is_empty() {
             let applied = applied.join(", ");
             load_warning = Some(match load_warning {
@@ -744,6 +760,50 @@ fn apply_wav_meta(
         }
     }
     applied
+}
+
+/// Sets the Sampler's Sample Tempo for a fresh drop: the ACID chunk's tempo
+/// when it has one and the file is not a one-shot (returned, for the Status
+/// bar), else what `tempo_estimate` makes of the play region at the song's
+/// tempo and meter (a long recording or no estimate: the song's tempo, so
+/// Stretch does nothing until the user says otherwise).
+fn set_sample_tempo(
+    controls: &[crate::effects::EffectControl],
+    meta: Option<&wav_meta::WavMeta>,
+    (frames, rate): (usize, u32),
+    song_bpm: f64,
+    beats_per_bar: f64,
+) -> Option<f64> {
+    use crate::effects::find_control;
+    use crate::parameters::apply_user_edit;
+    use crate::tempo_estimate::{estimate, Estimate, TempoInput};
+    let set = |bpm: f64| {
+        if let Some(control) = find_control(controls, "Sample Tempo") {
+            apply_user_edit(control, bpm as f32);
+        }
+    };
+    let value =
+        |name: &str, default: f32| find_control(controls, name).map_or(default, |c| c.value.get());
+    let acid_bpm = meta
+        .and_then(|m| m.acid)
+        .filter(|acid| !acid.one_shot)
+        .and_then(|acid| acid.tempo_bpm);
+    if let Some(bpm) = acid_bpm {
+        set(f64::from(bpm));
+        return Some(f64::from(bpm));
+    }
+    let play = f64::from((value("Play End", 1.0) - value("Play Start", 0.0)).clamp(0.0, 1.0));
+    let region_secs = frames as f64 / f64::from(rate.max(1)) * play;
+    let bpm = match estimate(TempoInput {
+        region_secs,
+        beats_per_bar,
+        song_bpm,
+    }) {
+        Some(Estimate::Loop { bpm, .. }) => bpm,
+        Some(Estimate::LongRecording) | None => song_bpm,
+    };
+    set(bpm);
+    None
 }
 
 /// The status message for a sample that loaded with `warnings`, if any.
@@ -1466,6 +1526,68 @@ mod wav_meta_tests {
             assert!(
                 msg.contains("root C2") && msg.contains("loop points loaded (Loop off)"),
                 "got: {msg:?}"
+            );
+            std::fs::remove_file(&wav).ok();
+        });
+    }
+
+    /// A mono float WAV of `secs` at 48 kHz, plus an `acid` chunk when
+    /// `acid_tempo` is given.
+    fn wav_with_acid(name: &str, secs: f32, acid_tempo: Option<f32>) -> std::path::PathBuf {
+        let path =
+            std::env::temp_dir().join(format!("slimphonic_test_{name}_{}.wav", std::process::id()));
+        let samples: Vec<f32> = (0..(48_000.0 * secs) as usize)
+            .map(|i| (i as f32 * 0.05).sin() * 0.5)
+            .collect();
+        wav_writer::write_wav_f32(&path, 1, 48_000, &samples).unwrap();
+        if let Some(tempo) = acid_tempo {
+            // Flags 0: a loop, no root note. Beats, meter, tempo.
+            let mut acid = vec![0u8; 24];
+            acid[12..16].copy_from_slice(&8u32.to_le_bytes());
+            acid[16..18].copy_from_slice(&4u16.to_le_bytes());
+            acid[18..20].copy_from_slice(&4u16.to_le_bytes());
+            acid[20..24].copy_from_slice(&tempo.to_le_bytes());
+            let mut bytes = std::fs::read(&path).unwrap();
+            bytes.extend_from_slice(b"acid");
+            bytes.extend_from_slice(&(acid.len() as u32).to_le_bytes());
+            bytes.extend(acid);
+            let riff_len = (bytes.len() - 8) as u32;
+            bytes[4..8].copy_from_slice(&riff_len.to_le_bytes());
+            std::fs::write(&path, bytes).unwrap();
+        }
+        path
+    }
+
+    #[test]
+    fn a_dropped_acid_loop_sets_sample_tempo() {
+        crate::settings::with_temp_config_home(|| {
+            let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+            let idx = app.add_track(crate::InstrumentKind::Sampler);
+            // Two seconds would estimate 120 BPM; the chunk says 100.
+            let wav = wav_with_acid("acid_tempo", 2.0, Some(100.0));
+            app.load_wav_as_sampler(idx, &wav);
+            assert!((param(&app, idx, "Sample Tempo") - 100.0).abs() < 0.01);
+            let msg = app.status_message.clone().unwrap_or_default();
+            assert!(msg.contains("tempo 100.0 BPM"), "got: {msg:?}");
+            std::fs::remove_file(&wav).ok();
+        });
+    }
+
+    #[test]
+    fn a_dropped_plain_loop_gets_the_estimated_tempo() {
+        crate::settings::with_temp_config_home(|| {
+            let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+            let idx = app.add_track(crate::InstrumentKind::Sampler);
+            app.tempo_bpm = 120.0;
+            // Two bars of 4/4 in 2.4 s is 200 BPM, one bar 100: the song's
+            // 120 is nearest to 100.
+            let wav = wav_with_acid("plain_loop", 2.4, None);
+            app.load_wav_as_sampler(idx, &wav);
+            assert!((param(&app, idx, "Sample Tempo") - 100.0).abs() < 0.01);
+            let msg = app.status_message.clone().unwrap_or_default();
+            assert!(
+                !msg.contains("tempo"),
+                "an estimate is not announced: {msg:?}"
             );
             std::fs::remove_file(&wav).ok();
         });

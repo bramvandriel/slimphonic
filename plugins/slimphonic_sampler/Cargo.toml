@@ -17,6 +17,8 @@ audio_decode = { path = "../../crates/audio_decode" }
 clap_abi = { path = "../../crates/clap_abi" }
 clap_plugin_support = { path = "../../crates/clap_plugin_support" }
 rt_handoff = { path = "../../crates/rt_handoff" }
+stretch = { path = "../../crates/stretch" }
+onsets = { path = "../../crates/onsets" }
 
 [dev-dependencies]
 alloc_counter = { path = "../../crates/alloc_counter" }
