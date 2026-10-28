@@ -23,10 +23,10 @@ use super::widgets::{
     db_format, draw_adsr_knob_cluster, envelope_curve_overlay_ui, envelope_curve_points,
     inactive_look, indexed_pills, knob_column, labeled_knob_control_sized, pan_knob_control_ui,
     percent_of_control, pill_width_for, push_to_floor, stretch_last, text_width, titled_pane,
-    titled_pane_inner_width, toggle_pill, waveform_peaks_ui, waveform_playhead_ui,
-    waveform_region_ui, waveform_scrollbar, widget_state_scope, AdsrLabels, BrowseDialog,
-    KnobFormat, KnobSize, WaveView, WidgetState, FINE_FORMAT, PANEL_ROW_GAP, PILL_HEIGHT,
-    PILL_SPACING, PUSH_TO_FLOOR_SLACK, STEP_FORMAT,
+    titled_pane_inner_width, titled_pane_with_switch, toggle_pill, waveform_peaks_ui,
+    waveform_playhead_ui, waveform_region_ui, waveform_scrollbar, widget_state_scope, AdsrLabels,
+    BrowseDialog, KnobFormat, KnobSize, WaveView, WidgetState, FINE_FORMAT, PANEL_ROW_GAP,
+    PILL_HEIGHT, PILL_SPACING, PUSH_TO_FLOOR_SLACK, STEP_FORMAT,
 };
 use crate::{effects, name_color, theme, InstrumentHandle};
 
@@ -80,7 +80,6 @@ const EMPTY_TEXT: &str = "No sample \u{2014} browse or drop one on the track";
 
 /// The loop modes' pill labels, in param value order (0..=3).
 const LOOP_MODE_LABELS: [&str; 4] = ["Off", "Forward", "Ping-Pong", "Until rel."];
-const INTERPOLATION_LABELS: [&str; 3] = ["None", "Cubic", "Sinc"];
 /// The Sample pane's toggles: (param, pill label, hover), two per row.
 const SAMPLE_TOGGLES: [(&str, &str, &str); 4] = [
     ("Reverse", "Reverse", "Play the sample backwards"),
@@ -466,33 +465,36 @@ fn knob(
 /// Each pane below is `height` tall (`0.0`: its content's height) and
 /// `width` wide (`None`: its content's width); each returns its rect.
 fn envelope_pane(ui: &mut egui::Ui, p: &Panes, height: f32, width: Option<f32>) -> egui::Rect {
-    titled_pane(ui, "Envelope", height, width, |ui| {
-        if let Some(on) = p.control("Envelope") {
-            toggle_pill(ui, on, "On", pill_width_for(ui, &["On"])).on_hover_text(
-                "Enables AHDSR envelope shaping; off plays the entire sample at full level \
-                 regardless of the AHDSR knobs, ignoring note-off (a MIDI note stopping never \
-                 chokes it early)",
-            );
-        }
-        // No "Envelope" control: the envelope always applies.
-        let state = WidgetState::active_if(p.control("Envelope").is_none() || p.is_on("Envelope"));
+    // No "Envelope" control: the envelope always applies, with no switch.
+    let on = p.control("Envelope").is_none() || p.is_on("Envelope");
+    let cluster = |ui: &mut egui::Ui| {
         let Some(indices) = adsr_indices(&p.handle.controls) else {
             return;
         };
         on_floor(ui, p.salt, |ui, salt| {
-            widget_state_scope(ui, state, |ui| {
-                draw_adsr_knob_cluster(
-                    ui,
-                    p.handle,
-                    &indices,
-                    salt,
-                    AdsrLabels::Full,
-                    SAMPLER_KNOB_WIDTH_FACTOR,
-                );
-            });
+            draw_adsr_knob_cluster(
+                ui,
+                p.handle,
+                &indices,
+                salt,
+                AdsrLabels::Full,
+                SAMPLER_KNOB_WIDTH_FACTOR,
+            );
         });
-    })
-    .0
+    };
+    let Some(ctrl) = p.control("Envelope") else {
+        return titled_pane(ui, "Envelope", height, width, cluster).0;
+    };
+    let (rect, switch, ()) = titled_pane_with_switch(ui, "Envelope", on, height, width, cluster);
+    if switch.clicked() {
+        crate::parameters::apply_user_edit(ctrl, if on { 0.0 } else { 1.0 });
+    }
+    switch.on_hover_text(
+        "Enables AHDSR envelope shaping; off plays the entire sample at full level \
+         regardless of the AHDSR knobs, ignoring note-off (a MIDI note stopping never \
+         chokes it early)",
+    );
+    rect
 }
 
 fn pitch_pane(ui: &mut egui::Ui, p: &Panes, height: f32, width: Option<f32>) -> egui::Rect {
@@ -570,20 +572,9 @@ fn root_selector_width(ui: &egui::Ui) -> f32 {
     widest + width("8") + 2.0 * ui.spacing().button_padding.x.min(8.0) + 10.0
 }
 
-/// Interpolation on top; Gain, the big knob, on the floor at the pane's
-/// right edge.
+/// Gain, the big knob, on the floor at the pane's right edge.
 fn output_pane(ui: &mut egui::Ui, p: &Panes, height: f32, width: Option<f32>) -> egui::Rect {
     titled_pane(ui, "Output", height, width, |ui| {
-        if let Some(c) = p.control("Interpolation") {
-            let pills = indexed_pills(&INTERPOLATION_LABELS);
-            let w = pill_width_for(ui, &INTERPOLATION_LABELS);
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = PILL_SPACING;
-                control_pills(ui, c, &pills, w);
-            })
-            .response
-            .on_hover_text("Interpolation: how the sample is read between its own frames");
-        }
         // The content's own width so far, before the floor row adds to it.
         let content_width = ui.min_rect().width();
         let inner = width.map(|w| w - super::widgets::pane_horizontal_margins());
@@ -610,20 +601,15 @@ fn output_pane(ui: &mut egui::Ui, p: &Panes, height: f32, width: Option<f32>) ->
     .0
 }
 
-/// Reverse, Swap, Remove DC and Normalize: two toggles a row.
+/// Reverse, Swap, Remove DC and Normalize: one column.
 fn sample_pane(ui: &mut egui::Ui, p: &Panes, height: f32, width: Option<f32>) -> egui::Rect {
     titled_pane(ui, "Sample", height, width, |ui| {
         let labels = SAMPLE_TOGGLES.map(|(_, label, _)| label);
         let w = pill_width_for(ui, &labels);
-        for pair in SAMPLE_TOGGLES.chunks(2) {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = PILL_SPACING;
-                for (name, label, hover) in pair {
-                    if let Some(c) = p.control(name) {
-                        toggle_pill(ui, c, label, w).on_hover_text(*hover);
-                    }
-                }
-            });
+        for (name, label, hover) in SAMPLE_TOGGLES {
+            if let Some(c) = p.control(name) {
+                toggle_pill(ui, c, label, w).on_hover_text(hover);
+            }
         }
     })
     .0
@@ -651,8 +637,16 @@ fn loop_pane(
     let snaps_on = WidgetState::active_if(p.loop_on() && p.has_sample);
     let (rect, clicks) = titled_pane(ui, "Loop", height, width, |ui| {
         let mut clicks = LoopClicks::default();
+        // The button row spans the 2x2 mode grid exactly; the mode pills widen
+        // when the buttons' labels need more than their third of it.
+        let button_labels = [GRID_LABEL, START_ZERO_LABEL, END_ZERO_LABEL];
+        let button_need = pill_width_for(ui, &button_labels);
+        let mode_w = pill_width_for(ui, &LOOP_MODE_LABELS)
+            .max((3.0 * button_need + 2.0 * PILL_SPACING - PILL_SPACING) / 2.0);
+        let grid_w = 2.0 * mode_w + PILL_SPACING;
+        let button_w = (grid_w - 2.0 * PILL_SPACING) / 3.0;
         if let Some(mode) = p.control("Loop Mode") {
-            let w = pill_width_for(ui, &LOOP_MODE_LABELS);
+            let w = mode_w;
             let pills = indexed_pills(&LOOP_MODE_LABELS);
             for pair in pills.chunks(2) {
                 ui.horizontal(|ui| {
@@ -661,7 +655,7 @@ fn loop_pane(
                 });
             }
         }
-        let w = pill_width_for(ui, &[GRID_LABEL, START_ZERO_LABEL, END_ZERO_LABEL]);
+        let w = button_w;
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = PILL_SPACING;
             widget_state_scope(ui, loop_on, |ui| {
@@ -1290,6 +1284,86 @@ mod panel_tests {
         }
     }
 
+    /// A point inside the Envelope heading's power switch: at the pane's
+    /// inner right edge, level with the title.
+    fn envelope_switch_point(shapes: &[egui::epaint::ClippedShape]) -> egui::Pos2 {
+        egui::pos2(
+            plates(shapes)[0].right() - PANE_MARGIN - 2.0,
+            text(shapes, "ENVELOPE").center().y,
+        )
+    }
+
+    #[test]
+    fn the_envelope_switch_sits_at_the_right_of_its_heading() {
+        let mut h = Harness::new();
+        let shapes = h.shapes();
+        let hit = envelope_switch_point(&shapes);
+        // Inside the right edge toggles; well left of the switch does not.
+        h.click(egui::pos2(hit.x - 30.0, hit.y));
+        assert_eq!(
+            h.get("Envelope"),
+            1.0,
+            "left of the switch is not the switch"
+        );
+        h.click(hit);
+        assert_eq!(h.get("Envelope"), 0.0);
+        h.click(egui::pos2(plates(&shapes)[0].right() + 3.0, hit.y));
+        assert_eq!(
+            h.get("Envelope"),
+            0.0,
+            "right of the plate is not the switch"
+        );
+    }
+
+    #[test]
+    fn the_output_pane_holds_only_gain() {
+        let shapes = Harness::new().shapes();
+        for t in ["None", "Cubic", "Sinc", "On"] {
+            assert!(find_text(&shapes, t).is_none(), "{t}");
+        }
+        assert!(find_text(&shapes, "Gain").is_some());
+    }
+
+    #[test]
+    fn the_sample_toggles_stack_in_one_column() {
+        let shapes = Harness::new().shapes();
+        let rects = ["Reverse", "Swap", "Remove DC", "Normalize"].map(|t| text(&shapes, t));
+        for pair in rects.windows(2) {
+            assert!(
+                (pair[0].center().x - pair[1].center().x).abs() < 0.5,
+                "{rects:?}"
+            );
+            assert!(pair[0].bottom() < pair[1].top(), "{rects:?}");
+        }
+    }
+
+    #[test]
+    fn the_loop_buttons_span_the_mode_grid_exactly() {
+        let shapes = Harness::new().shapes();
+        let centre = |t: &str| text(&shapes, t).center().x;
+        // Mode pills: Off and Until rel. are the grid's top-left and
+        // bottom-right corners' columns.
+        let m = centre("Until rel.") - centre("Off") - PILL_SPACING;
+        let left = centre("Off") - m / 2.0;
+        let grid_w = 2.0 * m + PILL_SPACING;
+        let b = (grid_w - 2.0 * PILL_SPACING) / 3.0;
+        assert!((centre(GRID_LABEL) - (left + b / 2.0)).abs() < 0.5);
+        assert!((centre(END_ZERO_LABEL) - (left + grid_w - b / 2.0)).abs() < 0.5);
+    }
+
+    #[test]
+    fn the_top_row_is_lower_than_before() {
+        let shapes = Harness::new().shapes();
+        let plates = plates(&shapes);
+        assert!(
+            find_text(&shapes, "On").is_none(),
+            "no pill row in the top row"
+        );
+        // Pitch (a selector row over a knob row) is no taller than the rest.
+        let env = plates[0];
+        assert!(env.height() < 140.0, "{env:?}");
+    }
+
     /// Gain is Output's rightmost knob, and a big one.
     #[test]
     fn gain_is_the_rightmost_and_biggest_knob_of_output() {
@@ -1323,9 +1397,9 @@ mod panel_tests {
         let handle = probe_handle();
         let track = crate::audio::TrackHandle::new(1);
         let mut cache = WaveformCache::default();
-        // Browse, On, Key track, 3 interpolation, 4 sample, 4 loop
-        // modes, Grid, Start→0, End→0.
-        crate::ui::panel_probe::assert_pills_are_borderless(17, |ui| {
+        // Browse, Key track, 4 sample, 4 loop modes, Grid, Start→0, End→0
+        // (the Envelope power switch is not a pill).
+        crate::ui::panel_probe::assert_pills_are_borderless(13, |ui| {
             draw_panel(
                 ui,
                 &handle,
@@ -1401,8 +1475,8 @@ mod panel_tests {
         let hold = knob_under(&shapes, text(&shapes, "Hold")).center();
         h.drag(hold, egui::vec2(0.0, -40.0));
         assert_eq!(h.get("Hold"), 0.0, "inert");
-        h.click(text(&shapes, "On").center());
-        assert_eq!(h.get("Envelope"), 1.0, "On switched it back on");
+        h.click(envelope_switch_point(&shapes));
+        assert_eq!(h.get("Envelope"), 1.0, "the switch turned it back on");
         h.drag(hold, egui::vec2(0.0, -40.0));
         assert_ne!(h.get("Hold"), 0.0, "live again");
     }

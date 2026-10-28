@@ -311,6 +311,8 @@ pub(crate) struct PaneHeading {
     rule: egui::layers::ShapeIdx,
     left: f32,
     y: f32,
+    /// The title text's rect, for centring a switch beside it.
+    text: egui::Rect,
     state: super::WidgetState,
 }
 
@@ -327,6 +329,12 @@ pub(crate) struct PaneHeading {
 /// ([`super::inactive_look`]); the strong text style ignores the scope's
 /// text override, so the heading copies it.
 pub(crate) fn pane_heading(ui: &mut egui::Ui, text: impl Into<String>) -> PaneHeading {
+    pane_heading_with_room(ui, text, 0.0)
+}
+
+/// [`pane_heading`] whose row is `room` wider than the title, kept free for
+/// a switch placed afterwards, so a content-sized pane is wide enough for it.
+fn pane_heading_with_room(ui: &mut egui::Ui, text: impl Into<String>, room: f32) -> PaneHeading {
     let state = super::WidgetState::current();
     let mut text = pane_heading_text(text);
     if state == super::WidgetState::Inactive {
@@ -334,12 +342,16 @@ pub(crate) fn pane_heading(ui: &mut egui::Ui, text: impl Into<String>) -> PaneHe
         text = text.color(ui.visuals().text_color());
     }
     let resp = ui.label(text);
+    if room > 0.0 {
+        ui.set_min_width(resp.rect.width() + room);
+    }
     let rule = ui.painter().add(egui::Shape::Noop);
     ui.add_space(PANE_HEADING_GAP);
     PaneHeading {
         rule,
         left: resp.rect.left(),
         y: resp.rect.bottom() + PANE_HEADING_RULE_OFFSET,
+        text: resp.rect,
         state,
     }
 }
@@ -404,6 +416,64 @@ pub(crate) fn titled_pane_in_state<R>(
     fixed_width: Option<f32>,
     add_contents: impl FnOnce(&mut egui::Ui) -> R,
 ) -> (egui::Rect, R) {
+    let (rect, _, ret) = titled_pane_impl(
+        ui,
+        title,
+        state,
+        min_height,
+        fixed_width,
+        None,
+        add_contents,
+    );
+    (rect, ret)
+}
+
+/// Gap between a heading's title and its power switch.
+const PANE_SWITCH_GAP: f32 = 8.0;
+
+/// A [`titled_pane`] whose heading ends in a [`power_toggle`] showing `on`,
+/// right-aligned to the pane's inner right edge. The heading and the switch
+/// stay live; the content is inactive while `on` is false. The click is the
+/// caller's to apply (the returned response). Content-sized, the heading row
+/// is title + gap + switch wide.
+pub(crate) fn titled_pane_with_switch<R>(
+    ui: &mut egui::Ui,
+    title: &str,
+    on: bool,
+    min_height: f32,
+    fixed_width: Option<f32>,
+    add_contents: impl FnOnce(&mut egui::Ui) -> R,
+) -> (egui::Rect, egui::Response, R) {
+    let (rect, switch, ret) = titled_pane_impl(
+        ui,
+        title,
+        super::WidgetState::Active,
+        min_height,
+        fixed_width,
+        Some(on),
+        add_contents,
+    );
+    (rect, switch.expect("a switch was asked for"), ret)
+}
+
+fn titled_pane_impl<R>(
+    ui: &mut egui::Ui,
+    title: &str,
+    state: super::WidgetState,
+    min_height: f32,
+    fixed_width: Option<f32>,
+    switch_on: Option<bool>,
+    add_contents: impl FnOnce(&mut egui::Ui) -> R,
+) -> (egui::Rect, Option<egui::Response>, R) {
+    // The switch is at most as tall as the heading text, so it never makes
+    // the heading taller.
+    let side =
+        (ui.text_style_height(&egui::TextStyle::Body) + 2.0).min(ui.spacing().interact_size.y);
+    let room = if switch_on.is_some() && fixed_width.is_none() {
+        PANE_SWITCH_GAP + side
+    } else {
+        0.0
+    };
     let (rect, (heading, ret)) = styled_pane_in_state(ui, state, min_height, fixed_width, |ui| {
         ui.vertical(|ui| {
             super::widget_state_scope(ui, state, |ui| {
@@ -412,15 +482,34 @@ pub(crate) fn titled_pane_in_state<R>(
                 if fixed_width.is_some() {
                     ui.set_min_width(ui.available_width());
                 }
-                let heading = pane_heading(ui, title);
-                let ret = add_contents(ui);
+                let heading = pane_heading_with_room(ui, title, room);
+                let ret = match switch_on {
+                    Some(on) => super::widget_state_scope(
+                        ui,
+                        super::WidgetState::active_if(on),
+                        add_contents,
+                    ),
+                    None => add_contents(ui),
+                };
                 (heading, ret)
             })
         })
         .inner
     });
+    let switch = switch_on.map(|on| {
+        let center = egui::pos2(
+            rect.max.x - PANE_MARGIN - side / 2.0,
+            heading.text.center().y,
+        );
+        let at = egui::Rect::from_center_size(center, egui::vec2(side, side));
+        // A child, not `ui.put`: put advances the parent's cursor to the
+        // switch, pulling the next pane in a row back over this one.
+        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(at));
+        child.spacing_mut().interact_size.y = side;
+        super::power_toggle(&mut child, on)
+    });
     heading.finish_in_pane(ui, rect);
-    (rect, ret)
+    (rect, switch, ret)
 }
 
 /// The inner width a [`titled_pane`] needs to fit both `title` and
@@ -879,5 +968,99 @@ mod pill_room_tests {
                 crate::fonts::BUTTON_BASE_PAD + breathing
             );
         });
+    }
+}
+
+#[cfg(test)]
+mod pane_switch_tests {
+    use super::*;
+
+    fn run_pane(
+        width: f32,
+        fixed: Option<f32>,
+        on: bool,
+        events: Vec<egui::Event>,
+    ) -> (egui::Rect, egui::Response, bool) {
+        let ctx = crate::fonts::context();
+        let mut out = None;
+        let mut input = egui::RawInput {
+            events,
+            ..Default::default()
+        };
+        input.screen_rect = Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(width, 600.0),
+        ));
+        let _ = ctx.run(input, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    let mut live = true;
+                    let (rect, resp, ()) =
+                        titled_pane_with_switch(ui, "Env", on, 0.0, fixed, |ui| {
+                            live = !matches!(
+                                crate::ui::widgets::WidgetState::current(),
+                                crate::ui::widgets::WidgetState::Inactive
+                            );
+                            ui.allocate_exact_size(egui::vec2(120.0, 20.0), egui::Sense::hover());
+                        });
+                    out = Some((rect, resp, live));
+                });
+            });
+        });
+        out.unwrap()
+    }
+
+    #[test]
+    fn the_heading_switch_toggles_and_the_content_follows() {
+        let (rect, resp, live) = run_pane(600.0, Some(200.0), false, vec![]);
+        assert!(!live, "content is inactive while off");
+        assert!((resp.rect.right() - (rect.right() - PANE_MARGIN)).abs() < 1.0);
+        let at = resp.rect.center();
+        let click = |pressed| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let ctx = crate::fonts::context();
+        // Press and release across two frames on the same context.
+        let mut clicked = false;
+        for pressed in [false, true, false] {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(600.0, 600.0),
+                )),
+                events: if pressed {
+                    vec![egui::Event::PointerMoved(at), click(true)]
+                } else {
+                    vec![click(false)]
+                },
+                ..Default::default()
+            };
+            let _ = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    ui.horizontal(|ui| {
+                        let (_, resp, ()) =
+                            titled_pane_with_switch(ui, "Env", false, 0.0, Some(200.0), |_| {});
+                        clicked |= resp.clicked();
+                    });
+                });
+            });
+        }
+        assert!(clicked);
+        let (_, _, live) = run_pane(600.0, Some(200.0), true, vec![]);
+        assert!(live);
+    }
+
+    #[test]
+    fn a_content_sized_pane_with_a_switch_does_not_balloon() {
+        let (rect, resp, _) = run_pane(2000.0, None, true, vec![]);
+        assert!(rect.width() < 400.0, "{rect:?}");
+        assert!(
+            resp.rect.right() <= rect.right(),
+            "{rect:?} {:?}",
+            resp.rect
+        );
     }
 }
