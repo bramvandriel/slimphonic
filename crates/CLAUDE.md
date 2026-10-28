@@ -41,6 +41,7 @@ look, not one large file.
 | `crates/transient_core/` | The Slim Transient Shaper's DSP: a two-band, threshold-free transient shaper, plus `drum_punch`. |
 | `crates/vst3_abi/` | Hand-transcribed VST3 COM/vtable ABI for hosting one main stereo bus with note input. |
 | `crates/warmth/` | A one-knob "warmth" stage: gentle low-order saturation plus soft top-end roll-off, level-matched. |
+| `crates/wav_meta/` | A WAV's own metadata: a RIFF chunk walker (`riff::chunks`), the `smpl` root note, fine tune and loop, the `acid` tempo and beats, read defensively (`read`). |
 | `crates/wav_writer/` | WAV writing: 32-bit float (header, one-shot `write_wav_f32`, the crash-safe streaming `WavFile`) and 16/24-bit PCM with `LIST/INFO` tags (`write_wav_pcm`, `PcmWavFile`). |
 | `crates/waveshaping/` | The Saturation plugin's waveshapers with first-order ADAA antialiasing (`Waveshaper`, `Adaa`). |
 | `crates/wummsgeber_core/` | Shared DSP core of the Wummsgeber ducker/shaper: one repeating free-drawn level curve, tempo-synced or triggered. |
@@ -208,6 +209,9 @@ plumbing on top of it), no `egui`, each independently `cargo test`-able:
 - `xorshift` — the one public seeded RNG (`XorShift64Star`, a zero seed
   replaced), for anything a test must pin or a randomize button needs;
   `physmod_core` and `dither` still carry private ones.
+- `wav_meta` — `riff::chunks` is the one top-level chunk walker (`wav_writer`
+  and the freeze header read use it); `read` returns `WavMeta` with the
+  `smpl`/`acid` data and warning lines, never panics on crafted bytes.
 - `wav_writer` — float WAV output: `write_wav_f32` (one shot),
   `copy_float_wav_with_tags` and `PcmWavFile::create_float` (tags go
   before `data`: symphonia ignores a `LIST` after it), and

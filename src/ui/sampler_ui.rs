@@ -36,6 +36,8 @@ use crate::{effects, name_color, theme, InstrumentHandle};
 #[derive(Default)]
 pub(crate) struct WaveformCache {
     path: Option<PathBuf>,
+    /// The file's own ACID tempo and beats, when it carries them.
+    acid: Option<wav_meta::Acid>,
     asset: Option<sample_asset::SampleAsset>,
     /// The untouched file's peaks, drawn as a dim background trace.
     /// Bucketed over the visible window only, so zooming reveals detail.
@@ -180,6 +182,10 @@ fn ensure_waveform_cache(
     if &cache.path != sample_path {
         cache.path = sample_path.clone();
         cache.detect = None;
+        cache.acid = sample_path
+            .as_ref()
+            .and_then(|path| wav_meta::read(path).ok())
+            .and_then(|meta| meta.acid);
         cache.asset = sample_path.as_ref().and_then(|path| {
             match crate::audio::load_audio_file_resampled(path, WAVEFORM_DECODE_SAMPLE_RATE) {
                 Ok(buffer) => Some(sample_asset::SampleAsset::new(
@@ -1009,9 +1015,13 @@ fn draw_display(
     meter: crate::time_signature::TimeSignature,
 ) {
     let total_secs = cache_total_secs(cache);
+    let fraction = |name: &str, default: f32| p.control(name).map_or(default, |c| c.value.get());
+    let region_secs = total_secs * (fraction("Play End", 1.0) - fraction("Play Start", 0.0));
+    let length_label = bars_and_tempo_label(cache.acid, region_secs, tempo_bpm, meter);
     info_strip(
         ui,
         sample_path.filter(|_| cache.asset.is_some()),
+        length_label.as_deref(),
         total_secs,
         width,
     );
@@ -1275,9 +1285,53 @@ fn draw_display(
     }
 }
 
-/// One text line `width` wide over the waveform: the file name left, its
-/// length right; reserved empty with nothing loaded.
-fn info_strip(ui: &mut egui::Ui, path: Option<&Path>, total_secs: f32, width: f32) {
+/// "2 bars · 100.0 BPM": from the file's ACID tempo and beats when it has
+/// them, else guessed from the play region's length at the song's tempo
+/// and meter. Nothing for a long recording.
+fn bars_and_tempo_label(
+    acid: Option<wav_meta::Acid>,
+    region_secs: f32,
+    song_bpm: f32,
+    meter: crate::time_signature::TimeSignature,
+) -> Option<String> {
+    let beats_per_bar = f64::from(meter.num);
+    let (bars, bpm) = match acid {
+        Some(wav_meta::Acid {
+            tempo_bpm: Some(bpm),
+            beats,
+            meter: (num, _),
+            ..
+        }) if beats > 0 => {
+            let per_bar = if num > 0 {
+                f64::from(num)
+            } else {
+                beats_per_bar
+            };
+            (f64::from(beats) / per_bar, f64::from(bpm))
+        }
+        _ => match crate::tempo_estimate::estimate(crate::tempo_estimate::TempoInput {
+            region_secs: f64::from(region_secs),
+            beats_per_bar,
+            song_bpm: f64::from(song_bpm),
+        })? {
+            crate::tempo_estimate::Estimate::Loop { bars, bpm } => (bars, bpm),
+            crate::tempo_estimate::Estimate::LongRecording => return None,
+        },
+    };
+    let unit = if bars == 1.0 { "bar" } else { "bars" };
+    Some(format!("{bars} {unit} \u{b7} {bpm:.1} BPM"))
+}
+
+/// One text line `width` wide over the waveform: the file name left, then
+/// the bars and tempo (if any) and its length right; reserved empty with
+/// nothing loaded.
+fn info_strip(
+    ui: &mut egui::Ui,
+    path: Option<&Path>,
+    bars_tempo: Option<&str>,
+    total_secs: f32,
+    width: f32,
+) {
     let height = ui.text_style_height(&egui::TextStyle::Body);
     let (rect, _) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::hover());
     let Some(path) = path else {
@@ -1294,10 +1348,22 @@ fn info_strip(ui: &mut egui::Ui, path: Option<&Path>, total_secs: f32, width: f3
         font.clone(),
         color,
     );
-    // The name cut to the room left of the length.
+    let mut taken = length_width;
+    if let Some(label) = bars_tempo {
+        let label_width = text_width(ui, label, egui::TextStyle::Body);
+        ui.painter().text(
+            rect.right_center() - egui::vec2(length_width + 12.0, 0.0),
+            egui::Align2::RIGHT_CENTER,
+            label,
+            font.clone(),
+            color,
+        );
+        taken += label_width + 12.0;
+    }
+    // The name cut to the room left of them.
     let name = path.file_name().unwrap_or_default().to_string_lossy();
     let mut job = egui::text::LayoutJob::simple_singleline(name.into_owned(), font, color);
-    job.wrap = egui::text::TextWrapping::truncate_at_width((width - length_width - 8.0).max(0.0));
+    job.wrap = egui::text::TextWrapping::truncate_at_width((width - taken - 8.0).max(0.0));
     let galley = ui.painter().layout_job(job);
     ui.painter().galley(rect.left_top(), galley, color);
 }
@@ -2321,6 +2387,28 @@ mod panel_tests {
         }
         assert!(h.status.is_none());
         assert!(h.cache.detect.is_none());
+    }
+
+    #[test]
+    fn the_info_strip_shows_bars_and_tempo_from_the_acid_chunk() {
+        let mut h = Harness::loaded();
+        h.cache.acid = Some(wav_meta::Acid {
+            one_shot: false,
+            root_note: None,
+            beats: 8,
+            meter: (4, 4),
+            tempo_bpm: Some(100.0),
+        });
+        let shapes = h.shapes();
+        assert!(find_text(&shapes, "2 bars \u{b7} 100.0 BPM").is_some());
+    }
+
+    #[test]
+    fn the_info_strip_estimates_bars_from_the_length() {
+        // One second at the default 120 BPM, 4/4: half a bar.
+        let mut h = Harness::loaded();
+        let shapes = h.shapes();
+        assert!(find_text(&shapes, "0.5 bars \u{b7} 120.0 BPM").is_some());
     }
 }
 

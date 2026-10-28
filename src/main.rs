@@ -115,6 +115,7 @@ mod take_drift;
 mod take_timing;
 mod take_writer;
 mod taper;
+mod tempo_estimate;
 mod theme;
 mod thread_pool;
 mod time_signature;

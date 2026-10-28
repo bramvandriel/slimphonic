@@ -623,7 +623,12 @@ impl SlimphonicApp {
                     return;
                 }
             };
-        let load_warning = loaded_with_warnings(path, warnings);
+        // Only metadata: a non-WAV or an unreadable header is not a problem.
+        let meta = wav_meta::read(path).ok();
+        for line in meta.iter().flat_map(|m| &m.warnings) {
+            warnings.push(line.clone());
+        }
+        let mut load_warning = loaded_with_warnings(path, warnings);
 
         let Some(track) = self.tracks.get(idx) else {
             return;
@@ -659,6 +664,22 @@ impl SlimphonicApp {
             *handle.sample_path.lock_ignore_poison() = Some(path.to_path_buf());
         }
 
+        // The file's own root and loop, applied once, here: a project open
+        // or an undo reload sends raw PCM and keeps the saved settings.
+        let applied = match (&meta, self.tracks.get(idx).map(|c| &c.slot)) {
+            (Some(meta), Some(InstrumentSlot::Plugin(handle))) => {
+                apply_wav_meta(&handle.controls, meta)
+            }
+            _ => Vec::new(),
+        };
+        if !applied.is_empty() {
+            let applied = applied.join(", ");
+            load_warning = Some(match load_warning {
+                Some(warned) => format!("{warned}; {applied}"),
+                None => format!("Loaded {}: {applied}", sample_display_name(path)),
+            });
+        }
+
         // Renamed after a successful load, so a rejected drop never
         // touches the name.
         let base_name = sample_display_name(path);
@@ -670,6 +691,59 @@ impl SlimphonicApp {
         self.select_track(idx);
         self.status_message = load_warning;
     }
+}
+
+/// Sets the Sampler's Root Key, Fine Tune and loop points from the file's
+/// own metadata; the phrases for what was set, for the Status bar. The loop
+/// mode stays as it is.
+fn apply_wav_meta(
+    controls: &[crate::effects::EffectControl],
+    meta: &wav_meta::WavMeta,
+) -> Vec<String> {
+    use crate::effects::find_control;
+    use crate::parameters::apply_user_edit;
+    let mut applied = Vec::new();
+    let set = |name: &str, value: f32| {
+        find_control(controls, name)
+            .map(|c| apply_user_edit(c, value))
+            .is_some()
+    };
+    let key_name = |note: u8| crate::midi_clip::note_name_in_key(note, None);
+    if let Some(smpl) = meta.smpl {
+        // The recording sits `fine_cents` above the unity note, so the
+        // Sampler tunes down by that much.
+        if set("Root Key", f32::from(smpl.unity_note)) {
+            applied.push(format!("root {}", key_name(smpl.unity_note)));
+            if smpl.fine_cents != 0.0 && set("Fine Tune", -smpl.fine_cents.clamp(0.0, 100.0)) {
+                applied.push(format!("fine tune -{:.0} cents", smpl.fine_cents));
+            }
+        }
+        if let (Some((start, end)), true) = (smpl.loop_frames, meta.frames > 0) {
+            let value = |name: &str| find_control(controls, name).map(|c| c.value.get());
+            let (lo, hi) = (
+                value("Play Start").unwrap_or(0.0),
+                value("Play End").unwrap_or(1.0),
+            );
+            let frames = meta.frames as f64;
+            // The chunk's end is the last frame of the loop, inclusive.
+            let start = ((start as f64 / frames) as f32).clamp(lo, hi);
+            let end = (((end + 1) as f64 / frames).min(1.0) as f32).clamp(lo, hi);
+            if start < end && set("Loop Start", start) && set("Loop End", end) {
+                let off = value("Loop Mode") == Some(0.0);
+                applied.push(format!(
+                    "loop points loaded{}",
+                    if off { " (Loop off)" } else { "" }
+                ));
+            }
+        }
+    } else if let Some(acid) = meta.acid {
+        if let (Some(root), false) = (acid.root_note, acid.one_shot) {
+            if set("Root Key", f32::from(root)) {
+                applied.push(format!("root {}", key_name(root)));
+            }
+        }
+    }
+    applied
 }
 
 /// The status message for a sample that loaded with `warnings`, if any.
@@ -1324,3 +1398,91 @@ pub(crate) mod sample_clip_instance_tests {
 
 #[cfg(test)]
 mod playback_tests;
+
+#[cfg(test)]
+mod wav_meta_tests {
+    use super::*;
+    use eframe::egui;
+
+    /// A mono float WAV of one second at 48 kHz with a `smpl` chunk
+    /// (unity note 36, 25 cents sharp, a loop over frames 12000..=35999)
+    /// appended by hand.
+    fn wav_with_smpl(name: &str) -> std::path::PathBuf {
+        let path =
+            std::env::temp_dir().join(format!("slimphonic_test_{name}_{}.wav", std::process::id()));
+        let samples: Vec<f32> = (0..48_000).map(|i| (i as f32 * 0.05).sin() * 0.5).collect();
+        wav_writer::write_wav_f32(&path, 1, 48_000, &samples).unwrap();
+        let mut smpl = vec![0u8; 36];
+        smpl[12..16].copy_from_slice(&36u32.to_le_bytes());
+        smpl[16..20].copy_from_slice(&((0.25f64 * 4_294_967_296.0) as u32).to_le_bytes());
+        smpl[28..32].copy_from_slice(&1u32.to_le_bytes());
+        let mut lp = vec![0u8; 24];
+        lp[8..12].copy_from_slice(&12_000u32.to_le_bytes());
+        lp[12..16].copy_from_slice(&35_999u32.to_le_bytes());
+        smpl.extend(lp);
+        let mut bytes = std::fs::read(&path).unwrap();
+        bytes.extend_from_slice(b"smpl");
+        bytes.extend_from_slice(&(smpl.len() as u32).to_le_bytes());
+        bytes.extend(smpl);
+        let riff_len = (bytes.len() - 8) as u32;
+        bytes[4..8].copy_from_slice(&riff_len.to_le_bytes());
+        std::fs::write(&path, bytes).unwrap();
+        path
+    }
+
+    fn param(app: &SlimphonicApp, idx: usize, name: &str) -> f32 {
+        let InstrumentSlot::Plugin(handle) = &app.tracks[idx].slot else {
+            panic!("no plugin");
+        };
+        crate::effects::find_control(&handle.controls, name)
+            .unwrap()
+            .value
+            .get()
+    }
+
+    #[test]
+    fn a_dropped_wav_with_smpl_sets_root_fine_and_loop() {
+        crate::settings::with_temp_config_home(|| {
+            let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+            let idx = app.add_track(crate::InstrumentKind::Sampler);
+            let wav = wav_with_smpl("smpl_drop");
+            app.load_wav_as_sampler(idx, &wav);
+            assert_eq!(param(&app, idx, "Root Key"), 36.0);
+            assert!((param(&app, idx, "Fine Tune") + 25.0).abs() < 0.01);
+            assert!((param(&app, idx, "Loop Start") - 0.25).abs() < 1e-4);
+            assert!((param(&app, idx, "Loop End") - 0.75).abs() < 1e-4);
+            std::fs::remove_file(&wav).ok();
+        });
+    }
+
+    #[test]
+    fn the_status_line_names_what_the_file_set() {
+        crate::settings::with_temp_config_home(|| {
+            let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+            let idx = app.add_track(crate::InstrumentKind::Sampler);
+            let wav = wav_with_smpl("smpl_status");
+            app.load_wav_as_sampler(idx, &wav);
+            let msg = app.status_message.clone().unwrap_or_default();
+            assert!(
+                msg.contains("root C2") && msg.contains("loop points loaded (Loop off)"),
+                "got: {msg:?}"
+            );
+            std::fs::remove_file(&wav).ok();
+        });
+    }
+
+    #[test]
+    fn an_undo_restores_the_params_a_drop_set() {
+        crate::settings::with_temp_config_home(|| {
+            let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+            let idx = app.add_track(crate::InstrumentKind::Sampler);
+            let before = param(&app, idx, "Root Key");
+            let wav = wav_with_smpl("smpl_undo");
+            app.load_wav_as_sampler(idx, &wav);
+            assert_eq!(param(&app, idx, "Root Key"), 36.0);
+            app.undo();
+            assert_eq!(param(&app, idx, "Root Key"), before);
+            std::fs::remove_file(&wav).ok();
+        });
+    }
+}

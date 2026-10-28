@@ -2812,6 +2812,54 @@ mod clap_state_project_tests {
         });
     }
 
+    /// The file's own `smpl` root is applied once, at the drop; a reopened
+    /// project sends raw PCM and keeps the root the user chose.
+    #[test]
+    fn a_reopened_project_keeps_the_users_root_over_the_files_smpl_root() {
+        crate::settings::with_temp_config_home(|| {
+            let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+            let idx = app.add_track(crate::InstrumentKind::Sampler);
+            let wav = std::env::temp_dir().join(format!(
+                "slimphonic_test_reopen_smpl_{}.wav",
+                std::process::id()
+            ));
+            wav_writer::write_wav_f32(&wav, 1, 48_000, &[0.1; 4800]).unwrap();
+            let mut smpl = vec![0u8; 36];
+            smpl[12..16].copy_from_slice(&36u32.to_le_bytes());
+            let mut bytes = std::fs::read(&wav).unwrap();
+            bytes.extend_from_slice(b"smpl");
+            bytes.extend_from_slice(&36u32.to_le_bytes());
+            bytes.append(&mut smpl);
+            let riff_len = (bytes.len() - 8) as u32;
+            bytes[4..8].copy_from_slice(&riff_len.to_le_bytes());
+            std::fs::write(&wav, bytes).unwrap();
+
+            app.load_wav_as_sampler(idx, &wav);
+            let root = |app: &SlimphonicApp| match &app.tracks[idx].slot {
+                crate::InstrumentSlot::Plugin(h) => {
+                    crate::effects::find_control(&h.controls, "Root Key")
+                        .unwrap()
+                        .value
+                        .get()
+                }
+                _ => panic!("no plugin"),
+            };
+            assert_eq!(root(&app), 36.0);
+            match &app.tracks[idx].slot {
+                crate::InstrumentSlot::Plugin(h) => {
+                    let c = crate::effects::find_control(&h.controls, "Root Key").unwrap();
+                    crate::parameters::apply_user_edit(c, 50.0);
+                }
+                _ => panic!("no plugin"),
+            }
+            let dir = empty_dir("smpl_root");
+            let reopened = save_and_reopen(&mut app, &dir);
+            assert_eq!(root(&reopened), 50.0);
+            std::fs::remove_dir_all(&dir).ok();
+            std::fs::remove_file(&wav).ok();
+        });
+    }
+
     /// A pad sample that's gone before the save can't be copied in: the save
     /// says so and keeps its path, and the reopened project leaves the pad
     /// empty and reports it, naming the track, the pad and the file.

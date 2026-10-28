@@ -112,6 +112,7 @@ comment and its public items. "Area" is the document to read before changing it.
 | `span_edit.rs` | Time-span editing shared by clips and piano-roll notes: grid snapping, minimum length, moving one edge. | `docs/session-model.md` |
 | `take_drift.rs` | Drift correction for takes on the no-JACK fallback. | `src/audio_input/CLAUDE.md` |
 | `take_timing.rs` | Frame-stamped take timing: exact start and stop frames on the capture device's own clock. | `src/audio_input/CLAUDE.md` |
+| `tempo_estimate.rs` | A sample's likely bar count and tempo from its length, the song tempo and the meter (the Sampler info strip). | `src/ui/CLAUDE.md` |
 | `take_writer.rs` | The take writer: turns a Recording track's input into a WAV in the project's `samples/` while live. | `src/audio_input/CLAUDE.md` |
 | `taper.rs` | How a parameter's knob travel maps onto its value (shared by knobs, automation, new clips). | `docs/plugin-hosting.md` |
 | `theme.rs` | The central color palette from `config/palette.json` and the two `egui::Visuals` builders. | `src/ui/CLAUDE.md` |

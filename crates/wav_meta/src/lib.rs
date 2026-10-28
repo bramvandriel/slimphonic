@@ -1,0 +1,357 @@
+//! A WAV file's own metadata: the `smpl` chunk (root note, fine tune, loop)
+//! and the `acid` chunk (tempo, beats, one-shot flag), read defensively.
+//! Nothing here decodes audio and nothing panics on crafted bytes.
+
+pub mod riff;
+
+use std::io::{Read, Seek, SeekFrom};
+use std::path::Path;
+
+/// The first loop of the `smpl` chunk.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Smpl {
+    /// `dwMIDIUnityNote`, clamped to 0..=127.
+    pub unity_note: u8,
+    /// `dwMIDIPitchFraction` in cents (0..100): how far above the unity
+    /// note the recording sits.
+    pub fine_cents: f32,
+    /// `(start, end)` in frames, as the chunk stores them (`end` is the
+    /// last frame of the loop, inclusive).
+    pub loop_frames: Option<(u64, u64)>,
+}
+
+/// The `acid` chunk. Layout (the one JUCE's `WavAudioFormat` writes):
+/// u32 flags, u16 root note, u16 reserved, f32 reserved, u32 beats,
+/// u16 meter denominator, u16 meter numerator, f32 tempo; 24 bytes.
+/// Flags: bit 0 one-shot, bit 1 root note is set.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Acid {
+    pub one_shot: bool,
+    /// Only when the flags say the root is set.
+    pub root_note: Option<u8>,
+    pub beats: u32,
+    /// `(numerator, denominator)`.
+    pub meter: (u16, u16),
+    /// Kept only when finite and in 40..=300.
+    pub tempo_bpm: Option<f32>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct WavMeta {
+    pub frames: u64,
+    pub sample_rate: u32,
+    pub block_align: u16,
+    pub smpl: Option<Smpl>,
+    pub acid: Option<Acid>,
+    /// Problems found, one line each, for the Status bar.
+    pub warnings: Vec<String>,
+}
+
+const SMPL_HEADER: usize = 36;
+const SMPL_LOOP: usize = 24;
+const ACID_LEN: usize = 24;
+/// Chunks of metadata are tiny; a bigger one is not read.
+const MAX_META_CHUNK: u32 = 1 << 20;
+
+fn u16_at(b: &[u8], i: usize) -> u16 {
+    u16::from_le_bytes([b[i], b[i + 1]])
+}
+fn u32_at(b: &[u8], i: usize) -> u32 {
+    u32::from_le_bytes([b[i], b[i + 1], b[i + 2], b[i + 3]])
+}
+
+/// Reads `path`'s format, length and sampler metadata. An error means not a
+/// readable WAV; odd metadata is a warning, never an error.
+pub fn read(path: &Path) -> Result<WavMeta, String> {
+    let mut file = std::fs::File::open(path).map_err(|e| format!("cannot be opened: {e}"))?;
+    read_from(&mut file).map_err(|e| e.to_string())
+}
+
+pub fn read_from<R: Read + Seek>(r: &mut R) -> Result<WavMeta, riff::RiffError> {
+    let found = riff::chunks(r)?;
+    let mut meta = WavMeta::default();
+    if let Some(fmt) = found.find(b"fmt ").filter(|c| c.size >= 16) {
+        let b = payload(r, fmt)?;
+        meta.sample_rate = u32_at(&b, 4);
+        meta.block_align = u16_at(&b, 12);
+    }
+    if let Some(data) = found.find(b"data") {
+        if meta.block_align > 0 {
+            meta.frames = u64::from(data.size) / u64::from(meta.block_align);
+        }
+    }
+    if found.truncated {
+        meta.warnings
+            .push("the file's chunk list is cut short".to_string());
+    }
+    if let Some(c) = found.find(b"smpl") {
+        let b = payload(r, c)?;
+        meta.smpl = parse_smpl(&b);
+        if meta.smpl.is_none() {
+            meta.warnings
+                .push("its sampler chunk is too short to read".to_string());
+        }
+        if let Some(loop_issue) = loop_issue(&b, &mut meta) {
+            meta.warnings.push(loop_issue);
+        }
+    }
+    if let Some(c) = found.find(b"acid") {
+        let b = payload(r, c)?;
+        if b.len() < ACID_LEN {
+            meta.warnings
+                .push("its ACID chunk is too short to read".to_string());
+        } else {
+            let flags = u32_at(&b, 0);
+            let tempo = f32::from_bits(u32_at(&b, 20));
+            let tempo_ok = tempo.is_finite() && (40.0..=300.0).contains(&tempo);
+            if !tempo_ok {
+                meta.warnings
+                    .push("its ACID tempo is not a usable number".to_string());
+            }
+            meta.acid = Some(Acid {
+                one_shot: flags & 1 != 0,
+                root_note: (flags & 2 != 0 && u16_at(&b, 4) <= 127).then(|| u16_at(&b, 4) as u8),
+                beats: u32_at(&b, 12),
+                meter: (u16_at(&b, 18), u16_at(&b, 16)),
+                tempo_bpm: tempo_ok.then_some(tempo),
+            });
+        }
+    }
+    Ok(meta)
+}
+
+/// The chunk's bytes (an oversized chunk reads as empty).
+fn payload<R: Read + Seek>(r: &mut R, c: &riff::Chunk) -> Result<Vec<u8>, riff::RiffError> {
+    if c.size > MAX_META_CHUNK {
+        return Ok(Vec::new());
+    }
+    let mut b = vec![0u8; c.size as usize];
+    r.seek(SeekFrom::Start(c.offset))?;
+    r.read_exact(&mut b)?;
+    Ok(b)
+}
+
+fn parse_smpl(b: &[u8]) -> Option<Smpl> {
+    if b.len() < SMPL_HEADER {
+        return None;
+    }
+    let unity_note = u32_at(b, 12).min(127) as u8;
+    let fine_cents = (f64::from(u32_at(b, 16)) / 4_294_967_296.0 * 100.0) as f32;
+    Some(Smpl {
+        unity_note,
+        fine_cents,
+        loop_frames: None,
+    })
+}
+
+/// Fills `meta.smpl`'s loop from the first loop record; returns a warning
+/// line when the loop was dropped or reinterpreted.
+fn loop_issue(b: &[u8], meta: &mut WavMeta) -> Option<String> {
+    meta.smpl?;
+    if b.len() < SMPL_HEADER + SMPL_LOOP || u32_at(b, 28) == 0 {
+        return None;
+    }
+    let (mut start, mut end) = (
+        u64::from(u32_at(b, SMPL_HEADER + 8)),
+        u64::from(u32_at(b, SMPL_HEADER + 12)),
+    );
+    let mut line = None;
+    let align = u64::from(meta.block_align);
+    // A known bad-writer class stores byte offsets instead of frames.
+    if end > meta.frames
+        && align > 1
+        && start % align == 0
+        && end % align == 0
+        && end <= meta.frames * align
+    {
+        start /= align;
+        end /= align;
+        line = Some("its loop points were byte offsets, read as frames".to_string());
+    }
+    if start >= end || end > meta.frames {
+        return Some("its loop points are out of range and were ignored".to_string());
+    }
+    if let Some(s) = meta.smpl.as_mut() {
+        s.loop_frames = Some((start, end));
+    }
+    line
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Cursor;
+
+    fn chunk(id: &[u8; 4], body: &[u8]) -> Vec<u8> {
+        let mut v = id.to_vec();
+        v.extend_from_slice(&(body.len() as u32).to_le_bytes());
+        v.extend_from_slice(body);
+        if body.len() % 2 == 1 {
+            v.push(0);
+        }
+        v
+    }
+
+    fn fmt_chunk() -> Vec<u8> {
+        let mut b = Vec::new();
+        b.extend_from_slice(&1u16.to_le_bytes());
+        b.extend_from_slice(&1u16.to_le_bytes());
+        b.extend_from_slice(&48_000u32.to_le_bytes());
+        b.extend_from_slice(&96_000u32.to_le_bytes());
+        b.extend_from_slice(&2u16.to_le_bytes());
+        b.extend_from_slice(&16u16.to_le_bytes());
+        chunk(b"fmt ", &b)
+    }
+
+    /// A mono 16-bit file of `frames` frames with `extra` chunks after data.
+    fn wav(frames: usize, extra: &[Vec<u8>]) -> Vec<u8> {
+        let mut body = b"WAVE".to_vec();
+        body.extend(fmt_chunk());
+        body.extend(chunk(b"data", &vec![0u8; frames * 2]));
+        for e in extra {
+            body.extend_from_slice(e);
+        }
+        let mut v = b"RIFF".to_vec();
+        v.extend_from_slice(&(body.len() as u32).to_le_bytes());
+        v.extend(body);
+        v
+    }
+
+    fn smpl(unity: u32, fraction: u32, lp: Option<(u32, u32)>) -> Vec<u8> {
+        let mut b = vec![0u8; SMPL_HEADER];
+        b[12..16].copy_from_slice(&unity.to_le_bytes());
+        b[16..20].copy_from_slice(&fraction.to_le_bytes());
+        if let Some((s, e)) = lp {
+            b[28..32].copy_from_slice(&1u32.to_le_bytes());
+            let mut l = vec![0u8; SMPL_LOOP];
+            l[8..12].copy_from_slice(&s.to_le_bytes());
+            l[12..16].copy_from_slice(&e.to_le_bytes());
+            b.extend(l);
+        }
+        chunk(b"smpl", &b)
+    }
+
+    fn acid(flags: u32, root: u16, beats: u32, tempo: f32) -> Vec<u8> {
+        let mut b = Vec::new();
+        b.extend_from_slice(&flags.to_le_bytes());
+        b.extend_from_slice(&root.to_le_bytes());
+        b.extend_from_slice(&0u16.to_le_bytes());
+        b.extend_from_slice(&0f32.to_le_bytes());
+        b.extend_from_slice(&beats.to_le_bytes());
+        b.extend_from_slice(&4u16.to_le_bytes());
+        b.extend_from_slice(&4u16.to_le_bytes());
+        b.extend_from_slice(&tempo.to_le_bytes());
+        chunk(b"acid", &b)
+    }
+
+    fn parse(bytes: Vec<u8>) -> Result<WavMeta, riff::RiffError> {
+        read_from(&mut Cursor::new(bytes))
+    }
+
+    #[test]
+    fn reads_a_smpl_unity_note_fine_tune_and_loop() {
+        let m = parse(wav(1000, &[smpl(36, 1 << 31, Some((100, 900)))])).unwrap();
+        let s = m.smpl.unwrap();
+        assert_eq!(s.unity_note, 36);
+        assert!((s.fine_cents - 50.0).abs() < 1e-3);
+        assert_eq!(s.loop_frames, Some((100, 900)));
+        assert_eq!((m.frames, m.sample_rate, m.block_align), (1000, 48_000, 2));
+        assert!(m.warnings.is_empty());
+    }
+
+    #[test]
+    fn reads_an_acid_tempo_beats_and_one_shot_flag() {
+        let m = parse(wav(10, &[acid(0b11, 60, 8, 100.0)])).unwrap();
+        let a = m.acid.unwrap();
+        assert!(a.one_shot);
+        assert_eq!(a.root_note, Some(60));
+        assert_eq!((a.beats, a.meter, a.tempo_bpm), (8, (4, 4), Some(100.0)));
+        let m = parse(wav(10, &[acid(0, 60, 8, 100.0)])).unwrap();
+        let a = m.acid.unwrap();
+        assert!(!a.one_shot);
+        assert_eq!(a.root_note, None);
+    }
+
+    #[test]
+    fn finds_smpl_after_the_data_and_list_chunks() {
+        let list = chunk(b"LIST", b"INFOabc");
+        let m = parse(wav(10, &[list, smpl(60, 0, None)])).unwrap();
+        assert_eq!(m.smpl.unwrap().unity_note, 60);
+    }
+
+    #[test]
+    fn a_truncated_smpl_chunk_is_a_warning_not_a_panic() {
+        let mut bytes = wav(10, &[smpl(60, 0, Some((1, 5)))]);
+        bytes.truncate(bytes.len() - 40);
+        let m = parse(bytes).unwrap();
+        assert!(m.smpl.is_none());
+        assert!(!m.warnings.is_empty());
+    }
+
+    #[test]
+    fn a_byte_offset_loop_past_the_frame_count_is_read_as_bytes_with_a_line() {
+        let m = parse(wav(1000, &[smpl(60, 0, Some((200, 1800)))])).unwrap();
+        assert_eq!(m.smpl.unwrap().loop_frames, Some((100, 900)));
+        assert_eq!(m.warnings.len(), 1);
+    }
+
+    #[test]
+    fn a_loop_with_start_after_end_is_dropped_with_a_line() {
+        let m = parse(wav(1000, &[smpl(60, 0, Some((500, 100)))])).unwrap();
+        assert_eq!(m.smpl.unwrap().loop_frames, None);
+        assert_eq!(m.warnings.len(), 1);
+    }
+
+    #[test]
+    fn a_nan_acid_tempo_is_skipped_with_a_line() {
+        let m = parse(wav(10, &[acid(0, 0, 4, f32::NAN)])).unwrap();
+        assert_eq!(m.acid.unwrap().tempo_bpm, None);
+        assert_eq!(m.warnings.len(), 1);
+        let m = parse(wav(10, &[acid(0, 0, 4, 1000.0)])).unwrap();
+        assert_eq!(m.acid.unwrap().tempo_bpm, None);
+    }
+
+    #[test]
+    fn a_chunk_size_past_eof_keeps_what_was_found() {
+        let mut bytes = wav(10, &[]);
+        bytes.extend_from_slice(b"smpl");
+        bytes.extend_from_slice(&9999u32.to_le_bytes());
+        let found = riff::chunks(&mut Cursor::new(bytes.clone())).unwrap();
+        assert!(found.truncated);
+        assert!(found.find(b"data").is_some());
+        let m = parse(bytes).unwrap();
+        assert_eq!(m.frames, 10);
+        assert!(!m.warnings.is_empty());
+    }
+
+    #[test]
+    fn a_non_wav_is_an_error() {
+        assert!(parse(b"not a wav file at all".to_vec()).is_err());
+        assert!(parse(Vec::new()).is_err());
+    }
+
+    #[test]
+    fn random_bytes_and_mangled_files_never_panic() {
+        let mut rng = xorshift::XorShift64Star::new(7);
+        let good = wav(100, &[smpl(60, 5, Some((1, 50))), acid(3, 60, 4, 120.0)]);
+        for round in 0..2000 {
+            let mut bytes = if round % 2 == 0 {
+                good.clone()
+            } else {
+                let mut v = b"RIFF\0\0\0\0WAVE".to_vec();
+                v.extend((0..rng.next_below(200)).map(|_| rng.next_below(256) as u8));
+                v
+            };
+            for _ in 0..rng.next_below(8) {
+                if bytes.is_empty() {
+                    break;
+                }
+                let i = rng.next_below(bytes.len() as u32) as usize;
+                bytes[i] = rng.next_below(256) as u8;
+            }
+            let cut = rng.next_below(bytes.len() as u32 + 1) as usize;
+            bytes.truncate(cut);
+            let _ = parse(bytes);
+        }
+    }
+}

@@ -363,25 +363,29 @@ fn max_frames(d: &project::FrozenData) -> u64 {
 /// `(channels, sample rate, frames)` of one of our own float WAV renders,
 /// from its header and the file's length, without reading the audio.
 fn read_render_header(path: &Path) -> Result<(u16, u32, u64), String> {
-    use std::io::Read;
+    use std::io::{Read, Seek, SeekFrom};
     let mut file = std::fs::File::open(path).map_err(|e| format!("cannot be opened: {e}"))?;
     let len = file
         .metadata()
         .map_err(|e| format!("cannot be read: {e}"))?
         .len();
-    let mut header = [0u8; wav_writer::WAV_HEADER_LEN as usize];
-    file.read_exact(&mut header)
-        .map_err(|e| format!("cannot be read: {e}"))?;
-    if &header[0..4] != b"RIFF" || &header[8..12] != b"WAVE" {
+    let found = wav_meta::riff::chunks(&mut file).map_err(|e| e.to_string())?;
+    let (Some(fmt), Some(data)) = (found.find(b"fmt "), found.find(b"data")) else {
         return Err("is not a WAV file".to_string());
-    }
-    let channels = u16::from_le_bytes([header[22], header[23]]);
-    let rate = u32::from_le_bytes([header[24], header[25], header[26], header[27]]);
+    };
+    let mut f = [0u8; 8];
+    file.seek(SeekFrom::Start(fmt.offset + 2))
+        .and_then(|_| file.read_exact(&mut f))
+        .map_err(|e| format!("cannot be read: {e}"))?;
+    let channels = u16::from_le_bytes([f[0], f[1]]);
+    let rate = u32::from_le_bytes([f[2], f[3], f[4], f[5]]);
     let frame_bytes = 4 * channels.max(1) as u64;
+    // The file's length, not the header's data size: a render cut short
+    // keeps the frames it has.
     Ok((
         channels,
         rate,
-        len.saturating_sub(wav_writer::WAV_HEADER_LEN) / frame_bytes,
+        len.saturating_sub(data.offset) / frame_bytes,
     ))
 }
 

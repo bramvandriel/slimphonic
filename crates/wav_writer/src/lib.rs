@@ -161,21 +161,15 @@ fn tagged_header_bytes(
 pub fn copy_float_wav_with_tags(src: &Path, dst: &Path, tags: &WavTags) -> std::io::Result<()> {
     let bad = |what: &str| std::io::Error::new(std::io::ErrorKind::InvalidData, what.to_owned());
     let mut input = File::open(src)?;
-    let len = input.metadata()?.len();
-    let mut head = [0u8; 12];
-    input.read_exact(&mut head)?;
-    if &head[..4] != b"RIFF" || &head[8..] != b"WAVE" {
-        return Err(bad("not a RIFF/WAVE file"));
-    }
-    let mut at = 12u64;
+    let found = wav_meta::riff::chunks(&mut input).map_err(|e| match e {
+        wav_meta::riff::RiffError::Io(e) => e,
+        wav_meta::riff::RiffError::NotWave => bad("not a RIFF/WAVE file"),
+    })?;
     let mut format = None;
-    while at + 8 <= len {
-        let mut ch = [0u8; 8];
-        input.seek(SeekFrom::Start(at))?;
-        input.read_exact(&mut ch)?;
-        let size = u32::from_le_bytes([ch[4], ch[5], ch[6], ch[7]]) as u64;
-        if &ch[..4] == b"fmt " && size >= 16 {
+    for chunk in &found.list {
+        if &chunk.id == b"fmt " && chunk.size >= 16 {
             let mut f = [0u8; 16];
+            input.seek(SeekFrom::Start(chunk.offset))?;
             input.read_exact(&mut f)?;
             let word = |i: usize| u16::from_le_bytes([f[i], f[i + 1]]);
             let rate = u32::from_le_bytes([f[4], f[5], f[6], f[7]]);
@@ -183,9 +177,10 @@ pub fn copy_float_wav_with_tags(src: &Path, dst: &Path, tags: &WavTags) -> std::
                 return Err(bad("not a 32-bit float WAV"));
             }
             format = Some((word(2), rate));
-        } else if &ch[..4] == b"data" {
+        } else if &chunk.id == b"data" {
             let (channels, rate) = format.ok_or_else(|| bad("data before fmt"))?;
-            let size = size.min(len - (at + 8));
+            let size = u64::from(chunk.size);
+            input.seek(SeekFrom::Start(chunk.offset))?;
             let mut out = std::io::BufWriter::new(File::create(dst)?);
             let header = tagged_header_bytes(FORMAT_IEEE_FLOAT, channels, rate, 32, size, tags);
             out.write_all(&header)?;
@@ -197,7 +192,6 @@ pub fn copy_float_wav_with_tags(src: &Path, dst: &Path, tags: &WavTags) -> std::
             out.flush()?;
             return out.into_inner().map_err(|e| e.into_error())?.sync_all();
         }
-        at += 8 + size + (size & 1);
     }
     Err(bad("no data chunk"))
 }
