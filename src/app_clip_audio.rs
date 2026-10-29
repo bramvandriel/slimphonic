@@ -417,8 +417,11 @@ impl SlimphonicApp {
 #[cfg(test)]
 impl SlimphonicApp {
     /// Tests: runs the frame step until every decode asked for has landed.
+    /// Bounded by wall time, not by passes: under a loaded full test run the renders can
+    /// take far longer than a quiet run's few hundred milliseconds.
     pub(crate) fn settle_clip_audio(&mut self) {
-        for _ in 0..2_000 {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while std::time::Instant::now() < deadline {
             // A frame's worth of `ui_time`, so a stretched render's settle passes.
             self.ui_time += 0.01;
             self.publish_clip_schedules();
