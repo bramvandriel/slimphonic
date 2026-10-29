@@ -7,8 +7,15 @@ Slimphonic's Samples tab could watch?
 Uses only what a desktop distro already ships (PyGObject, GTK 3,
 WebKit2GTK 4.1); nothing is bundled and the app never links GTK.
 
-    python3 -I web_sounds.py                    # the window: tabs, downloads strip
+    python3 -I web_sounds.py [flags]              # the window
     python3 -I web_sounds.py --probe URL OUT.png  # load, wait, snapshot, exit
+
+Flags: --full (start with the whole site, not the compact view),
+--safari-ua, --no-dmabuf, --no-gpu (the last two to compare smoothness).
+
+In the window: Ctrl+Shift+F toggles compact/full for the open tab,
+Ctrl+Shift+D writes the page's outline to DATA_DIR/outlines/ (what a
+site's stylesheet in sites/ is tuned from).
 
 Each finished download prints one JSON line on stdout
 ({"event": "downloaded", "site": ..., "path": ...}): the whole protocol a
@@ -19,6 +26,7 @@ in the strip at the bottom, so it can be dropped on any XDND target.
 import json
 import os
 import sys
+import time
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -29,17 +37,32 @@ gi.require_version("Gtk", "3.0")
 gi.require_version("WebKit2", "4.1")
 from gi.repository import Gdk, GLib, Gtk, WebKit2  # noqa: E402
 
+HERE = Path(__file__).resolve().parent
+# (tab name, start page, compact stylesheet in sites/ or None)
 SITES = [
-    ("Splice", "https://splice.com/sounds"),
-    ("BandLab", "https://www.bandlab.com/sounds"),
-    ("Freesound", "https://freesound.org/"),
+    ("Splice", "https://splice.com/sounds", "splice.css"),
+    ("BandLab", "https://www.bandlab.com/sounds", None),
+    ("Freesound", "https://freesound.org/", None),
 ]
 # WebKitGTK's own user agent says "Linux"; a site that only tests for a
-# desktop Safari or Chrome gets one. Off by default, the probe reports both.
+# desktop Safari or Chrome gets one.
 SAFARI_UA = (
     "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 "
     "(KHTML, like Gecko) Version/18.0 Safari/605.1.15"
 )
+# Every site in compact mode: animations and transitions finish at once
+# (0.01 ms rather than none, so a page waiting for animationend or
+# transitionend still gets it).
+CALM_CSS = """
+*, *::before, *::after {
+  animation-duration: 0.01ms !important;
+  animation-delay: 0s !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0.01ms !important;
+  transition-delay: 0s !important;
+  scroll-behavior: auto !important;
+}
+"""
 
 DATA_DIR = Path(GLib.get_user_data_dir()) / "slimphonic" / "web_sounds"
 INBOX = Path(os.environ.get("SLIMPHONIC_SOUNDS_INBOX", Path.home() / "Samples" / "Inbox"))
@@ -51,7 +74,7 @@ def emit(event, **fields):
 
 def site_of(uri):
     host = urlparse(uri or "").hostname or ""
-    for name, url in SITES:
+    for name, url, _css in SITES:
         if host.endswith(urlparse(url).hostname.removeprefix("www.")):
             return name
     return "Other"
@@ -72,13 +95,58 @@ def make_context():
     return context
 
 
-def make_view(context, ua_override):
-    view = WebKit2.WebView(web_context=context)
-    settings = view.get_settings()
-    settings.set_enable_developer_extras(True)
-    if ua_override:
-        settings.set_user_agent(SAFARI_UA)
-    return view
+class SiteView:
+    """One tab: a web view whose compact stylesheets can be switched on and
+    off without a reload."""
+
+    def __init__(self, context, flags, name, url, css_file):
+        self.name, self.url = name, url
+        self.content = WebKit2.UserContentManager()
+        self.view = WebKit2.WebView(web_context=context, user_content_manager=self.content)
+        settings = self.view.get_settings()
+        settings.set_enable_developer_extras(True)
+        settings.set_enable_smooth_scrolling(False)
+        if "--no-gpu" in flags:
+            settings.set_hardware_acceleration_policy(WebKit2.HardwareAccelerationPolicy.NEVER)
+        if "--safari-ua" in flags:
+            settings.set_user_agent(SAFARI_UA)
+        self.css = CALM_CSS + ((HERE / "sites" / css_file).read_text() if css_file else "")
+        self.compact = False
+        self.set_compact("--full" not in flags)
+
+    def set_compact(self, on):
+        self.content.remove_all_style_sheets()
+        if on:
+            self.content.add_style_sheet(
+                WebKit2.UserStyleSheet(
+                    self.css,
+                    WebKit2.UserContentInjectedFrames.TOP_FRAME,
+                    WebKit2.UserStyleLevel.USER,
+                    None,
+                    None,
+                )
+            )
+        self.compact = on
+
+    def load_once(self):
+        if self.view.get_uri() is None:
+            self.view.load_uri(self.url)
+
+    def write_outline(self):
+        def done(_view, result):
+            try:
+                text = self.view.evaluate_javascript_finish(result).to_string()
+            except GLib.Error as e:
+                emit("outline_failed", site=self.name, error=e.message)
+                return
+            folder = DATA_DIR / "outlines"
+            folder.mkdir(parents=True, exist_ok=True)
+            path = folder / f"{self.name.lower()}-{time.strftime('%Y%m%d-%H%M%S')}.txt"
+            path.write_text(text)
+            emit("outline", site=self.name, path=str(path))
+
+        script = (HERE / "page_outline.js").read_text()
+        self.view.evaluate_javascript(script, -1, None, None, None, done)
 
 
 class Downloads:
@@ -116,7 +184,7 @@ class Downloads:
 def file_row(path):
     row = Gtk.ListBoxRow()
     box = Gtk.EventBox()
-    box.add(Gtk.Label(label=Path(path).name, xalign=0))
+    box.add(Gtk.Label(label=f"{Path(path).parent.name} / {Path(path).name}", xalign=0))
     row.add(box)
     box.drag_source_set(
         Gdk.ModifierType.BUTTON1_MASK,
@@ -127,52 +195,87 @@ def file_row(path):
     return row
 
 
-def run_window(ua_override):
+def run_window(flags):
+    Gtk.Settings.get_default().set_property("gtk-application-prefer-dark-theme", True)
     context = make_context()
     win = Gtk.Window(title="Slimphonic sounds probe")
     win.set_default_size(1200, 860)
     win.connect("destroy", Gtk.main_quit)
     tabs = Gtk.Notebook()
-    for name, url in SITES:
-        view = make_view(context, ua_override)
-        view.load_uri(url)
-        tabs.append_page(view, Gtk.Label(label=name))
+    sites = [SiteView(context, flags, *site) for site in SITES]
+    for site in sites:
+        tabs.append_page(site.view, Gtk.Label(label=site.name))
+    # A tab loads when first shown: three live sites at once cost more than
+    # the one being looked at.
+    tabs.connect("switch-page", lambda _t, _page, n: sites[n].load_once())
+    sites[0].load_once()
+
+    def title():
+        site = sites[tabs.get_current_page()]
+        mode = "compact" if site.compact else "full site"
+        win.set_title(f"Slimphonic sounds probe: {site.name}, {mode} (Ctrl+Shift+F)")
+
+    tabs.connect_after("switch-page", lambda *_: title())
+
+    def on_key(_w, event):
+        ctrl_shift = Gdk.ModifierType.CONTROL_MASK | Gdk.ModifierType.SHIFT_MASK
+        if event.state & ctrl_shift != ctrl_shift:
+            return False
+        site = sites[tabs.get_current_page()]
+        key = Gdk.keyval_to_lower(event.keyval)
+        if key == Gdk.KEY_f:
+            site.set_compact(not site.compact)
+            title()
+            return True
+        if key == Gdk.KEY_d:
+            site.write_outline()
+            return True
+        return False
+
+    win.connect("key-press-event", on_key)
+
     strip = Gtk.ListBox()
     scroller = Gtk.ScrolledWindow()
     scroller.set_min_content_height(110)
     scroller.add(strip)
+    scroller.set_no_show_all(True)
 
     def add(path):
         strip.prepend(file_row(path))
         strip.show_all()
+        scroller.show()
 
     Downloads(context, add)
-    for existing in sorted(INBOX.glob("*/*"), key=lambda p: p.stat().st_mtime):
-        add(str(existing))
     pane = Gtk.Paned(orientation=Gtk.Orientation.VERTICAL)
     pane.pack1(tabs, True, False)
     pane.pack2(scroller, False, False)
     win.add(pane)
     win.show_all()
+    for existing in sorted(INBOX.glob("*/*"), key=lambda p: p.stat().st_mtime):
+        add(str(existing))
+    title()
     emit("ready", inbox=str(INBOX))
     Gtk.main()
 
 
-def run_probe(url, out_png, ua_override, settle_ms=8000, download_url=None):
+def run_probe(url, out_png, flags, settle_ms=8000, download_url=None):
     """Loads `url` with no window shown on screen (run it on a Broadway or
     nested display), waits for the page's scripts to settle, snapshots it
     and reports what loaded. `download_url` also exercises the download
-    routing with a plain file."""
+    routing with a plain file; SLIMPHONIC_PROBE_JS_FILE swaps the script
+    whose result is reported as "page" (page_outline.js, say)."""
     context = make_context()
     # Under Broadway WebKitGTK hands the page a negative viewport
     # (innerWidth -122880, any window kind): a collapsed snapshot there says
     # nothing about the site. On a real X11 display the size holds.
     win = Gtk.OffscreenWindow()
-    view = make_view(context, ua_override)
+    css = next((c for n, u, c in SITES if site_of(url) == n), None)
+    site = SiteView(context, flags, site_of(url), url, css)
+    view = site.view
     view.set_size_request(1280, 900)
     win.add(view)
     win.show_all()
-    report = {"url": url, "ua_override": ua_override}
+    report = {"url": url, "compact": site.compact}
 
     def done_snapshot(_view, result):
         try:
@@ -219,15 +322,12 @@ def run_probe(url, out_png, ua_override, settle_ms=8000, download_url=None):
         )
 
     def settle():
-        # What the page itself sees: a collapsed snapshot with a full-width
-        # viewport and plenty of text is a snapshot problem, not a site one.
+        js_file = os.environ.get("SLIMPHONIC_PROBE_JS_FILE")
         script = (
-            "JSON.stringify({w: innerWidth, h: innerHeight,"
-            " text: document.body.innerText.length,"
-            " audio: document.querySelectorAll('audio').length,"
-            " downloadish: [...document.querySelectorAll('a,button')]"
-            ".filter(e => /download/i.test(e.textContent + (e.getAttribute('aria-label')"
-            " || ''))).length})"
+            Path(js_file).read_text()
+            if js_file
+            else "JSON.stringify({w: innerWidth, h: innerHeight,"
+            " text: document.body.innerText.length})"
         )
         view.evaluate_javascript(script, -1, None, None, None, measured)
         return False
@@ -237,12 +337,15 @@ def run_probe(url, out_png, ua_override, settle_ms=8000, download_url=None):
 
 
 def main(argv):
-    ua_override = "--safari-ua" in argv
-    argv = [a for a in argv if a != "--safari-ua"]
-    if len(argv) >= 3 and argv[0] == "--probe":
-        run_probe(argv[1], argv[2], ua_override, download_url=argv[3] if len(argv) > 3 else None)
+    flags = {a for a in argv if a.startswith("--") and a != "--probe"}
+    args = [a for a in argv if a not in flags]
+    if "--no-dmabuf" in flags:
+        # Read by the web processes WebKit starts, so set before the first view.
+        os.environ["WEBKIT_DISABLE_DMABUF_RENDERER"] = "1"
+    if len(args) >= 3 and args[0] == "--probe":
+        run_probe(args[1], args[2], flags, download_url=args[3] if len(args) > 3 else None)
     else:
-        run_window(ua_override)
+        run_window(flags)
 
 
 if __name__ == "__main__":

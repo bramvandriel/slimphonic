@@ -13,6 +13,19 @@ It needs only what Ubuntu already ships: `python3-gi`, GTK 3 and
     python3 -I tools/web_sounds_probe/web_sounds.py
     python3 -I tools/web_sounds_probe/web_sounds.py --safari-ua   # if a site sulks
 
+Each tab opens in a compact view: animations and transitions finish at
+once on every site, and a site with a stylesheet in `sites/` (Splice so
+far) also loses its top navigation, promo banner, FAQ and footer.
+
+- `Ctrl+Shift+F` toggles compact and the full site for the open tab
+  (the window title says which); the full site is the way to log in.
+- `Ctrl+Shift+D` writes the open page's outline (landmarks, roles,
+  `data-testid`s) to `~/.local/share/slimphonic/web_sounds/outlines/`,
+  the input for tuning a site's stylesheet.
+- A tab loads only when first opened.
+- `--full` starts in full view; `--no-dmabuf` and `--no-gpu` change how
+  WebKit draws, to compare smoothness.
+
 Logins and cookies live in `~/.local/share/slimphonic/web_sounds/`;
 `SLIMPHONIC_SOUNDS_INBOX` moves the inbox. Each finished download also
 prints one JSON line on stdout, the whole protocol a host would read.
