@@ -132,7 +132,7 @@ fn the_bars_toggle_wins_over_the_state() {
 #[test]
 fn the_watcher_carries_the_recipes_selectors_and_posts_to_the_handler() {
     let script = watch_script(&splice());
-    assert!(script.contains(r#""signed_out":"[data-testid=\"navbar-sign-in\"]""#));
+    assert!(script.contains(r#""signed_out":"[data-qa=\"navbar-sign-in\"]""#));
     assert!(script.contains(r#""signed_in":null"#));
     assert!(script.contains(&format!("messageHandlers.{HANDLER}.postMessage")));
 }
