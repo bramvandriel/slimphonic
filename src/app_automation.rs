@@ -310,6 +310,18 @@ impl SlimphonicApp {
         start_beat: f32,
         length_beats: f32,
     ) {
+        self.push_app_undo();
+        self.add_midi_clip_automation_unrecorded(midi_id, target, start_beat, length_beats);
+    }
+
+    /// `add_midi_clip_automation_at` without an undo step.
+    fn add_midi_clip_automation_unrecorded(
+        &mut self,
+        midi_id: u64,
+        target: midi_clip::MidiAutomationTarget,
+        start_beat: f32,
+        length_beats: f32,
+    ) {
         // No editor opens: it would close the piano roll this lane lives in.
         let clip_id = self.push_library_automation_clip(Vec::new(), length_beats);
         let instance_id = self.next_automation_instance_id;
@@ -344,12 +356,14 @@ impl SlimphonicApp {
             return;
         }
         let length_beats = clip.length_beats(beats_per_bar);
-        self.add_midi_clip_automation_at(midi_id, target, 0.0, length_beats);
+        // Selecting a target is not an edit; the first point drawn is one.
+        self.add_midi_clip_automation_unrecorded(midi_id, target, 0.0, length_beats);
     }
 
     /// Removes one placed instance from `midi_id`'s lanes; the library clip
     /// is untouched.
     pub(crate) fn remove_midi_clip_automation_instance(&mut self, midi_id: u64, instance_id: u64) {
+        self.push_app_undo();
         if let Some(clip) = self.midi_library.iter_mut().find(|c| c.id == midi_id) {
             for lane in &mut clip.automation_lanes {
                 lane.instances.retain(|inst| inst.id != instance_id);

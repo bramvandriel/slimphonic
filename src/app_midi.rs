@@ -570,12 +570,40 @@ impl SlimphonicApp {
         result
     }
 
-    /// Live-commits the piano roll's name field on a keystroke, without
-    /// an undo entry and without touching `name_edit`: the user is still
+    /// Live-commits the piano roll's name field on a keystroke (the first
+    /// one that changes the name makes the session's undo step), without touching `name_edit`: the user is still
     /// typing, and writing the trimmed/deduped name back mid-word
     /// dropped the space they had just typed.
     pub(crate) fn live_rename_midi_clip(&mut self, midi_id: u64, desired: &str) {
+        let Some(old) = self
+            .midi_library
+            .iter()
+            .find(|c| c.id == midi_id)
+            .map(|c| (c.name.clone(), c.rename_step_from.is_some()))
+        else {
+            return;
+        };
+        let (old_name, open) = old;
+        // One undo step per typing session: the first keystroke that
+        // changes the name pushes it, `finalize_midi_clip_rename` closes it.
+        if open {
+            let _ = self.set_midi_clip_name(midi_id, desired);
+            return;
+        }
+        self.push_app_undo();
         let _ = self.set_midi_clip_name(midi_id, desired);
+        let changed = self
+            .midi_library
+            .iter()
+            .find(|c| c.id == midi_id)
+            .is_some_and(|c| c.name != old_name);
+        if changed {
+            if let Some(clip) = self.midi_library.iter_mut().find(|c| c.id == midi_id) {
+                clip.rename_step_from = Some(old_name);
+            }
+        } else {
+            self.cancel_pending_undo();
+        }
     }
 
     /// The name field lost focus: commit for good and show the user what
@@ -583,8 +611,17 @@ impl SlimphonicApp {
     /// name if what they typed was blank).
     pub(crate) fn finalize_midi_clip_rename(&mut self, midi_id: u64, desired: &str) {
         let _ = self.set_midi_clip_name(midi_id, desired);
+        let mut unchanged = false;
         if let Some(clip) = self.midi_library.iter_mut().find(|c| c.id == midi_id) {
             clip.name_edit = clip.name.clone();
+            unchanged = clip
+                .rename_step_from
+                .take()
+                .is_some_and(|from| from == clip.name);
+        }
+        // Typed and then typed back: the session's step changed nothing.
+        if unchanged {
+            self.cancel_pending_undo();
         }
     }
 
@@ -1003,17 +1040,19 @@ mod midi_clip_naming_tests {
     }
 
     #[test]
-    pub(crate) fn live_rename_does_not_push_an_app_undo_entry() {
+    pub(crate) fn live_renames_push_one_app_undo_entry_per_session() {
         let ctx = egui::Context::default();
         let mut app = SlimphonicApp::new(ctx, None, None);
         let id = app.create_midi_clip(None);
         let stack_len_before = app.app_undo_stack.len();
 
-        app.live_rename_midi_clip(id, "Renamed Live");
+        for typed in ["R", "Re", "Ren", "Renamed Live"] {
+            app.live_rename_midi_clip(id, typed);
+        }
 
         assert_eq!(
             app.app_undo_stack.len(),
-            stack_len_before,
+            stack_len_before + 1,
             "per-keystroke live renames must not flood the app-level undo stack"
         );
     }

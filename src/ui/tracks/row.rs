@@ -777,14 +777,8 @@ fn draw_name_button(ui: &mut egui::Ui, i: usize, track: &mut Track, row: &mut Ro
             row.recent_touch_targets,
             track.linked_to,
         );
-        match action {
-            Some(crate::ui::automation_targets_ui::AutomationTargetsAction::Add(id)) => {
-                track.add_automation_target(id);
-            }
-            Some(crate::ui::automation_targets_ui::AutomationTargetsAction::Remove(id)) => {
-                track.automation_targets.retain(|t| *t != id);
-            }
-            None => {}
+        if let Some(action) = action {
+            row.actions.automation_targets_edit = Some((track.id, action));
         }
         if draw_lost_targets_glyph(ui, track, &name_response) {
             row.actions.focus_track_idx = Some(i);

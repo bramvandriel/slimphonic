@@ -233,6 +233,9 @@ pub struct MidiClip {
     /// clearing it can fall back to the last real name. Resynced whenever
     /// the piano roll (re)opens.
     pub name_edit: String,
+    /// While the toolbar name field is being typed in, the name the clip had
+    /// when its one undo step was pushed. Runtime only.
+    pub rename_step_from: Option<String>,
     /// Focus (and select-all) the name field on its first frame for a new
     /// or imported clip.
     pub name_needs_focus: bool,
@@ -407,6 +410,7 @@ impl MidiClip {
         Self {
             id,
             name_edit: name.clone(),
+            rename_step_from: None,
             name,
             notes: Vec::new(),
             show_piano_roll: true,

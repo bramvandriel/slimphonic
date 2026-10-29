@@ -165,9 +165,46 @@ pub(super) struct TracksPaneActions {
     pub toggle_mute: Option<u64>,
     /// Input pan / Input gain knob gestures this frame, one undo step per gesture.
     pub knob_steps: Vec<crate::app_undo::KnobStep>,
+    /// An Automation track's target popup added or removed a target.
+    pub automation_targets_edit: Option<(
+        u64,
+        crate::ui::automation_targets_ui::AutomationTargetsAction,
+    )>,
 }
 
 impl SlimphonicApp {
+    /// One undo step for a target added or removed; an add already present
+    /// (or not allowed) or a remove of an absent target makes none.
+    pub(crate) fn apply_automation_targets_edit(
+        &mut self,
+        track_id: u64,
+        action: crate::ui::automation_targets_ui::AutomationTargetsAction,
+    ) {
+        use crate::ui::automation_targets_ui::AutomationTargetsAction as A;
+        let Some(track) = self.tracks.iter().find(|t| t.id == track_id) else {
+            return;
+        };
+        let changes = match action {
+            A::Add(id) => {
+                !track.automation_targets.contains(&id)
+                    && crate::track_hierarchy::target_allowed(track.linked_to, id)
+            }
+            A::Remove(id) => track.automation_targets.contains(&id),
+        };
+        if !changes {
+            return;
+        }
+        self.push_app_undo();
+        if let Some(track) = self.tracks.iter_mut().find(|t| t.id == track_id) {
+            match action {
+                A::Add(id) => {
+                    track.add_automation_target(id);
+                }
+                A::Remove(id) => track.automation_targets.retain(|t| *t != id),
+            }
+        }
+    }
+
     /// Applies the ruler's frame: a range gesture's checkpoint, range and
     /// end in that order, then a click (also a create drag that ended under
     /// the minimum, its range reverted first) snapped like any gesture
@@ -268,6 +305,7 @@ impl SlimphonicApp {
             toggle_fold,
             toggle_mute,
             knob_steps,
+            automation_targets_edit,
         } = actions;
         let mut focus_viewport = None;
         if let Some((pressed, step)) = height_step {
@@ -287,6 +325,9 @@ impl SlimphonicApp {
                     t.muted = !t.muted;
                 }
             }
+        }
+        if let Some((id, action)) = automation_targets_edit {
+            self.apply_automation_targets_edit(id, action);
         }
         for step in knob_steps {
             self.push_knob_step(step);

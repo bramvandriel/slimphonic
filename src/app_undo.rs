@@ -2116,3 +2116,174 @@ mod song_settings_tests {
         assert_eq!(app.tempo_bpm, 133.0);
     }
 }
+
+#[cfg(test)]
+mod name_lane_target_tests {
+    use crate::midi::DeviceId;
+    use crate::midi_clip::MidiAutomationTarget;
+    use crate::midi_links::{ControllerLink, LinkMode};
+    use crate::parameters::{ParameterId, ParameterOwner};
+    use crate::ui::automation_targets_ui::AutomationTargetsAction;
+    use crate::SlimphonicApp;
+    use eframe::egui;
+
+    fn app() -> SlimphonicApp {
+        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        app.project_dir = Some(std::env::temp_dir());
+        app.mark_saved();
+        app
+    }
+
+    fn name_of(app: &SlimphonicApp, id: u64) -> String {
+        app.midi_library
+            .iter()
+            .find(|c| c.id == id)
+            .unwrap()
+            .name
+            .clone()
+    }
+
+    fn lane_instances(app: &SlimphonicApp, id: u64) -> usize {
+        let clip = app.midi_library.iter().find(|c| c.id == id).unwrap();
+        clip.automation_lanes
+            .iter()
+            .map(|l| l.instances.len())
+            .sum()
+    }
+
+    fn target(n: usize) -> ParameterId {
+        ParameterId::PluginParam(ParameterOwner::TrackStrip(99), n)
+    }
+
+    #[test]
+    fn a_piano_roll_rename_is_one_step() {
+        let mut app = app();
+        let id = app.create_midi_clip(None);
+        let old = name_of(&app, id);
+        app.mark_saved();
+        let steps = app.app_undo_stack.len();
+        for typed in ["M", "My", "My ", "My Clip"] {
+            app.live_rename_midi_clip(id, typed);
+        }
+        app.finalize_midi_clip_rename(id, "My Clip");
+        assert_eq!(app.app_undo_stack.len(), steps + 1);
+        assert!(app.has_unsaved_work());
+        app.undo();
+        assert_eq!(name_of(&app, id), old);
+    }
+
+    #[test]
+    fn a_rename_back_to_the_same_name_makes_no_step() {
+        let mut app = app();
+        let id = app.create_midi_clip(None);
+        let old = name_of(&app, id);
+        app.mark_saved();
+        let steps = app.app_undo_stack.len();
+        app.live_rename_midi_clip(id, "Other");
+        app.live_rename_midi_clip(id, &old);
+        app.finalize_midi_clip_rename(id, &old);
+        assert_eq!(app.app_undo_stack.len(), steps);
+        assert!(!app.has_unsaved_work());
+    }
+
+    #[test]
+    fn adding_a_cc_lane_instance_is_one_step() {
+        let mut app = app();
+        let id = app.create_midi_clip(None);
+        app.mark_saved();
+        let steps = app.app_undo_stack.len();
+        app.add_midi_clip_automation_at(id, MidiAutomationTarget::Cc(74), 0.0, 4.0);
+        assert_eq!(app.app_undo_stack.len(), steps + 1);
+        assert!(app.has_unsaved_work());
+        app.undo();
+        assert_eq!(lane_instances(&app, id), 0);
+    }
+
+    #[test]
+    fn removing_a_cc_lane_instance_is_one_step() {
+        let mut app = app();
+        let id = app.create_midi_clip(None);
+        app.add_midi_clip_automation_at(id, MidiAutomationTarget::Cc(74), 0.0, 4.0);
+        let instance = app
+            .midi_library
+            .iter()
+            .find(|c| c.id == id)
+            .unwrap()
+            .automation_lanes[0]
+            .instances[0]
+            .id;
+        app.mark_saved();
+        let steps = app.app_undo_stack.len();
+        app.remove_midi_clip_automation_instance(id, instance);
+        assert_eq!(app.app_undo_stack.len(), steps + 1);
+        assert!(app.has_unsaved_work());
+        app.undo();
+        assert_eq!(lane_instances(&app, id), 1);
+    }
+
+    #[test]
+    fn selecting_a_lane_target_makes_no_step() {
+        let mut app = app();
+        let id = app.create_midi_clip(None);
+        app.mark_saved();
+        let steps = app.app_undo_stack.len();
+        app.ensure_default_midi_clip_automation(id, MidiAutomationTarget::Cc(74));
+        assert_eq!(lane_instances(&app, id), 1);
+        assert_eq!(app.app_undo_stack.len(), steps);
+        assert!(!app.has_unsaved_work());
+    }
+
+    #[test]
+    fn adding_an_automation_target_is_one_step() {
+        let mut app = app();
+        let idx = app.add_automation_track();
+        let track = app.tracks[idx].id;
+        app.mark_saved();
+        let steps = app.app_undo_stack.len();
+        app.apply_automation_targets_edit(track, AutomationTargetsAction::Add(target(1)));
+        assert_eq!(app.app_undo_stack.len(), steps + 1);
+        assert!(app.has_unsaved_work());
+        // Already present: no second step.
+        app.apply_automation_targets_edit(track, AutomationTargetsAction::Add(target(1)));
+        assert_eq!(app.app_undo_stack.len(), steps + 1);
+        app.undo();
+        assert!(app.tracks[idx].automation_targets.is_empty());
+    }
+
+    #[test]
+    fn removing_an_automation_target_is_one_step() {
+        let mut app = app();
+        let idx = app.add_automation_track();
+        let track = app.tracks[idx].id;
+        app.apply_automation_targets_edit(track, AutomationTargetsAction::Add(target(1)));
+        app.mark_saved();
+        let steps = app.app_undo_stack.len();
+        app.apply_automation_targets_edit(track, AutomationTargetsAction::Remove(target(1)));
+        assert_eq!(app.app_undo_stack.len(), steps + 1);
+        assert!(app.has_unsaved_work());
+        app.undo();
+        assert_eq!(app.tracks[idx].automation_targets, vec![target(1)]);
+    }
+
+    #[test]
+    fn detect_again_is_one_step() {
+        let mut app = app();
+        app.links.push(ControllerLink {
+            device: DeviceId::new("pad"),
+            channel: 0,
+            cc: 1,
+            target: target(0),
+            mode: LinkMode::Absolute,
+            mode_overridden: true,
+            redetect_after_ns: None,
+            active: true,
+        });
+        app.mark_saved();
+        let steps = app.app_undo_stack.len();
+        app.redetect_link_mode(0);
+        assert_eq!(app.app_undo_stack.len(), steps + 1);
+        assert!(app.has_unsaved_work());
+        app.undo();
+        assert!(app.links[0].mode_overridden);
+    }
+}

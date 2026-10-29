@@ -110,6 +110,10 @@ impl SlimphonicApp {
 
     /// "Detect again": the link follows the detection of its knob's next wiggle.
     pub(crate) fn redetect_link_mode(&mut self, index: usize) {
+        if index >= self.links.len() {
+            return;
+        }
+        self.push_app_undo();
         if let Some(link) = self.links.get_mut(index) {
             link.mode_overridden = false;
             link.redetect_after_ns = Some(crate::live_events::now_ns());
