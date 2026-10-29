@@ -673,9 +673,13 @@ impl ThreadPool {
     fn wait_until_joined(&self) {
         let deadline = Instant::now() + Duration::from_secs(10);
         while Instant::now() < deadline {
-            let settled = self.shared.slots[..self.workers.len()]
-                .iter()
-                .all(|slot| slot.load(Ordering::Acquire) & 3 != SLOT_REJOINING);
+            // Every worker has rejoined the current generation: a worker that
+            // has not noticed it yet still shows its old, settled word.
+            let generation = self.shared.context_generation.load(Ordering::Acquire);
+            let settled = self.shared.slots[..self.workers.len()].iter().all(|slot| {
+                let word = slot.load(Ordering::Acquire);
+                word & 3 != SLOT_REJOINING && word >> 2 == generation
+            });
             if settled {
                 return;
             }
@@ -1320,6 +1324,7 @@ mod tests {
             wait_for("the wanted workers to be ready", || {
                 pool.real_time_workers() == wanted
             });
+            pool.wait_until_joined();
         }
         // 4 -> 2 asks nobody; 2 -> 3 and 3 -> 4 one worker each.
         assert_eq!(requests.load(Ordering::SeqCst), 4 + 1 + 1);
@@ -1346,6 +1351,7 @@ mod tests {
         wait_for("three workers to join", || pool.real_time_workers() == 3);
         pool.set_wanted_realtime(1);
         wait_for("two workers to step down", || pool.real_time_workers() == 1);
+        // Real-time count 1 alone can show before the others noticed the change.
         pool.wait_until_joined();
         let before = requests.load(Ordering::SeqCst);
         pool.set_wanted_realtime(3);
