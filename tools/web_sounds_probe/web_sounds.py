@@ -15,7 +15,9 @@ Flags: --full (start with the whole site, not the compact view),
 
 In the window: Ctrl+Shift+F toggles compact/full for the open tab,
 Ctrl+Shift+D writes the page's outline to DATA_DIR/outlines/ (what a
-site's stylesheet in sites/ is tuned from).
+site's stylesheet in sites/ is tuned from), Ctrl+Shift+S makes the open
+page the tab's start page and Ctrl+Shift+H goes back to it. A tab
+reopens where it was left.
 
 Each finished download prints one JSON line on stdout
 ({"event": "downloaded", "site": ..., "path": ...}): the whole protocol a
@@ -95,6 +97,32 @@ def make_context():
     return context
 
 
+class Pages:
+    """Per tab, the page it reopens at ("last") and its home ("start"),
+    in DATA_DIR/pages.json."""
+
+    FILE = DATA_DIR / "pages.json"
+
+    @classmethod
+    def _all(cls):
+        try:
+            return json.loads(cls.FILE.read_text())
+        except (OSError, ValueError):
+            return {}
+
+    @classmethod
+    def get(cls, site):
+        entry = cls._all().get(site)
+        return entry if isinstance(entry, dict) else {}
+
+    @classmethod
+    def set(cls, site, key, uri):
+        pages = cls._all()
+        pages.setdefault(site, {})[key] = uri
+        cls.FILE.parent.mkdir(parents=True, exist_ok=True)
+        cls.FILE.write_text(json.dumps(pages, indent=2))
+
+
 class SiteView:
     """One tab: a web view whose compact stylesheets can be switched on and
     off without a reload."""
@@ -129,8 +157,31 @@ class SiteView:
         self.compact = on
 
     def load_once(self):
+        """Opens where this tab was last left, else at its start page (the
+        library page once you have saved one with Ctrl+Shift+S)."""
         if self.view.get_uri() is None:
-            self.view.load_uri(self.url)
+            pages = Pages.get(self.name)
+            self.view.load_uri(pages.get("last") or self.start_page())
+            self.view.connect("load-changed", self.remember)
+
+    def start_page(self):
+        return Pages.get(self.name).get("start") or self.url
+
+    def remember(self, view, event):
+        uri = view.get_uri() or ""
+        # Only this site's own pages: a login redirect to an identity
+        # provider would otherwise become the page the tab reopens at.
+        if event == WebKit2.LoadEvent.FINISHED and site_of(uri) == self.name:
+            Pages.set(self.name, "last", uri)
+
+    def go_home(self):
+        self.view.load_uri(self.start_page())
+
+    def save_start_page(self):
+        uri = self.view.get_uri()
+        if uri:
+            Pages.set(self.name, "start", uri)
+            emit("start_page", site=self.name, uri=uri)
 
     def write_outline(self):
         def done(_view, result):
@@ -229,6 +280,12 @@ def run_window(flags):
             return True
         if key == Gdk.KEY_d:
             site.write_outline()
+            return True
+        if key == Gdk.KEY_h:
+            site.go_home()
+            return True
+        if key == Gdk.KEY_s:
+            site.save_start_page()
             return True
         return False
 

@@ -22,7 +22,10 @@ far) also loses its top navigation, promo banner, FAQ and footer.
 - `Ctrl+Shift+D` writes the open page's outline (landmarks, roles,
   `data-testid`s) to `~/.local/share/slimphonic/web_sounds/outlines/`,
   the input for tuning a site's stylesheet.
-- A tab loads only when first opened.
+- `Ctrl+Shift+S` makes the open page the tab's start page (say Splice's
+  Your Library or BandLab's Claimed); `Ctrl+Shift+H` goes back to it.
+  Both pages per tab live in `pages.json` there.
+- A tab loads only when first opened, and reopens where it was left.
 - `--full` starts in full view; `--no-dmabuf` and `--no-gpu` change how
   WebKit draws, to compare smoothness.
 
