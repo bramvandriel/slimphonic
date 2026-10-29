@@ -10,6 +10,69 @@ pub(super) const FROZEN_DRY: u8 = 1;
 /// The buffer replaces everything up to the sidechain tap.
 pub(super) const FROZEN_WET: u8 = 2;
 
+/// A per-track buffer another track reads later in the same callback, with
+/// the `block_serial` of the block that last filled it. A reader gets the
+/// data only when the stamp is its own block's, so a track that did not
+/// render this block (muted, skipped, its write busy) never hands over last
+/// block's data. The stamp is stored only after a successful write.
+pub(super) struct Stamped<T> {
+    data: RwLock<Vec<T>>,
+    stamp: AtomicU64,
+}
+
+impl<T> std::ops::Deref for Stamped<T> {
+    type Target = RwLock<Vec<T>>;
+    fn deref(&self) -> &Self::Target {
+        &self.data
+    }
+}
+
+impl<T> Stamped<T> {
+    pub(super) fn new(capacity: usize) -> Self {
+        Self {
+            data: RwLock::new(Vec::with_capacity(capacity)),
+            stamp: AtomicU64::new(0),
+        }
+    }
+
+    /// Runs `f` on the buffer and stamps it with `serial`; `false` (and no
+    /// stamp) when the lock was busy.
+    pub(super) fn write(&self, serial: u64, f: impl FnOnce(&mut Vec<T>)) -> bool {
+        let Ok(mut data) = self.data.try_write_ignore_poison() else {
+            return false;
+        };
+        f(&mut data);
+        drop(data);
+        self.mark(serial);
+        true
+    }
+
+    /// The write lock for a writer that fills the buffer over a longer
+    /// stretch; call `mark` once it is dropped.
+    pub(super) fn try_open(&self) -> Option<std::sync::RwLockWriteGuard<'_, Vec<T>>> {
+        self.data.try_write_ignore_poison().ok()
+    }
+
+    pub(super) fn mark(&self, serial: u64) {
+        self.stamp.store(serial, Ordering::Release);
+    }
+
+    /// Whether the buffer was filled for block `serial`.
+    pub(super) fn is_current(&self, serial: u64) -> bool {
+        self.stamp.load(Ordering::Acquire) == serial
+    }
+
+    /// Runs `f` on the buffer when it was filled for block `serial` and the
+    /// lock is free; `None` otherwise.
+    pub(super) fn read<R>(&self, serial: u64, f: impl FnOnce(&[T]) -> R) -> Option<R> {
+        if !self.is_current(serial) {
+            return None;
+        }
+        let data = self.data.try_read_ignore_poison().ok()?;
+        Some(f(&data))
+    }
+}
+
 /// MIDI channel-mode controllers `apply_panic` sends.
 const ALL_SOUND_OFF: u8 = 120;
 const ALL_NOTES_OFF: u8 = 123;
@@ -71,25 +134,19 @@ pub struct TrackHandle {
     /// This track's final block (post-fader, post-compensation), what the
     /// tracks it feeds and Master pull from. Written once per rendered block
     /// by the track's own task; read only by tasks that start after it.
-    pub(super) output: RwLock<Vec<f32>>,
-    /// The `block_serial` of the block that last wrote `output`. A muted
-    /// track leaves it behind, so a consumer skips a stale one.
-    pub(super) output_block: AtomicU64,
+    pub(super) output: Stamped<f32>,
     /// This track's latest block, post-effects and *pre-fader*, for other
     /// tracks' sidechain-aware effects to read. Pre-fader on purpose: a
     /// sidechain feed track is conventionally pulled to zero on its fader.
     /// Written by this track's task, read by tasks that start after it.
-    pub(super) sidechain_tap: RwLock<Vec<f32>>,
-    /// Set once the muted path has zeroed the tap, so it is zeroed once per
-    /// mute, not every block. Audio thread only.
-    pub(super) tap_silenced: AtomicBool,
+    pub(super) sidechain_tap: Stamped<f32>,
     /// This block's notes as the track sent them (`note_log::RecordingSink`),
     /// in time order, for the effects that take this track as their MIDI
     /// source: cleared at the start of the track's render, filled during
     /// it, read by receivers later in the same callback (the tap's twin).
     /// Allocated once at `NOTE_OUT_CAPACITY`. Written by this track's task,
     /// read by tasks that start after it.
-    pub(super) note_out: RwLock<Vec<crate::note_log::TapEvent>>,
+    pub(super) note_out: Stamped<crate::note_log::TapEvent>,
     /// How many effect slots take this track as their MIDI source, kept by
     /// the GUI (`SlimphonicApp::sync_midi_inputs`); the note log is written
     /// only while it is above zero.
@@ -302,11 +359,9 @@ impl TrackHandle {
             // Stereo at `MAX_BLOCK_FRAMES`, so neither grows on the audio
             // thread; a device with more than two output channels grows
             // them once.
-            output: RwLock::new(Vec::with_capacity(crate::effects::MAX_BLOCK_FRAMES * 2)),
-            output_block: AtomicU64::new(0),
-            sidechain_tap: RwLock::new(Vec::with_capacity(crate::effects::MAX_BLOCK_FRAMES * 2)),
-            tap_silenced: AtomicBool::new(false),
-            note_out: RwLock::new(Vec::with_capacity(crate::note_log::NOTE_OUT_CAPACITY)),
+            output: Stamped::new(crate::effects::MAX_BLOCK_FRAMES * 2),
+            sidechain_tap: Stamped::new(crate::effects::MAX_BLOCK_FRAMES * 2),
+            note_out: Stamped::new(crate::note_log::NOTE_OUT_CAPACITY),
             note_listeners: AtomicU32::new(0),
             last_cost_ns: AtomicU32::new(0),
             process_on_caller: AtomicBool::new(false),
@@ -544,29 +599,27 @@ impl TrackHandle {
             .collect();
     }
 
-    /// Starts this block's log empty (a muted track sends nothing).
-    pub(super) fn clear_note_log(&self, misses: &AtomicU64) {
-        match self.note_out.try_write_ignore_poison() {
-            Ok(mut log) => log.clear(),
-            Err(_) => DropoutCounters::add(misses, 1),
-        }
-    }
-
     /// Copies this block's log into `scratch` (cleared first; no
     /// allocation once `scratch` has `NOTE_OUT_CAPACITY`). `false` when the
-    /// log was busy: the receiver gets no notes this block.
+    /// track did not write its log this block (muted, unlistened, skipped or
+    /// busy): the receiver gets no notes, and a note it began must end.
     pub(super) fn copy_note_log(
         &self,
+        serial: u64,
         scratch: &mut Vec<crate::note_log::TapEvent>,
         misses: &AtomicU64,
     ) -> bool {
-        let Ok(log) = self.note_out.try_read_ignore_poison() else {
-            DropoutCounters::add(misses, 1);
+        if !self.note_out.is_current(serial) {
             return false;
-        };
-        scratch.clear();
-        scratch.extend_from_slice(&log);
-        true
+        }
+        let copied = self.note_out.read(serial, |log| {
+            scratch.clear();
+            scratch.extend_from_slice(log);
+        });
+        if copied.is_none() {
+            DropoutCounters::add(misses, 1);
+        }
+        copied.is_some()
     }
 
     /// How many effect slots take this track's notes (GUI-maintained).

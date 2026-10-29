@@ -98,6 +98,11 @@ impl MixHarness {
         }
     }
 
+    /// The `block_serial` of the block `render_*` last ran.
+    fn last_serial(&self) -> u64 {
+        self.scratch.lock_ignore_poison().routing.block_serial - 1
+    }
+
     /// Renders one 256-frame stereo block and returns it.
     fn render_block(&self) -> Vec<f32> {
         self.render_frames(256)
@@ -4509,6 +4514,23 @@ fn the_metronome_click_lands_with_the_music_whatever_the_master_chain_latency() 
     }
 }
 
+/// What a sidechain effect keyed on `track` would be handed for the block
+/// `harness` last rendered (`copy_sidechain_tap`'s zeros when stale).
+fn tap_as_read(track: &Arc<TrackHandle>, harness: &MixHarness, frames: usize) -> Vec<f32> {
+    let mut scratch = Vec::with_capacity(crate::effects::MAX_BLOCK_FRAMES * 2);
+    let latency = copy_sidechain_tap(
+        std::slice::from_ref(track),
+        &[0],
+        track.id(),
+        harness.last_serial(),
+        frames * 2,
+        &mut scratch,
+        &AtomicU64::new(0),
+    );
+    assert_eq!(latency, Some(0), "a stale tap still aligns");
+    scratch
+}
+
 /// A muted source sends silence to the effects keyed on it, from the next
 /// block on, not its last block repeated.
 #[test]
@@ -4518,7 +4540,7 @@ fn a_muted_sidechain_source_taps_silence_from_the_next_block() {
     track.set_muted(true);
     for _ in 0..2 {
         harness.render_block();
-        let muted = track.sidechain_tap.read_ignore_poison().clone();
+        let muted = tap_as_read(&track, &harness, 256);
         assert_eq!(muted.len(), tap.len());
         assert!(muted.iter().all(|v| *v == 0.0));
     }
@@ -4531,19 +4553,73 @@ fn unmuting_a_sidechain_source_restores_its_tap() {
     harness.render_block();
     track.set_muted(false);
     harness.render_block();
-    let back = track.sidechain_tap.read_ignore_poison().clone();
+    let back = tap_as_read(&track, &harness, 256);
     assert!(back.iter().any(|v| *v != 0.0));
     assert_eq!(back, tap);
 }
 
+/// A track whose tap write was busy for one block hands zeros of the
+/// block's length, not last block's audio, and the next block is current.
 #[test]
-fn a_muted_source_zeroes_its_tap_only_once() {
+fn a_track_skipped_for_one_core_sends_no_stale_sidechain() {
+    let (track, harness, tap) = input_stage_tap(half, quarter, 100.0, crate::DEFAULT_PAN);
+    assert_eq!(tap_as_read(&track, &harness, 256), tap);
+    {
+        let _busy = track.sidechain_tap.write_ignore_poison();
+        harness.render_block();
+    }
+    let skipped = tap_as_read(&track, &harness, 256);
+    assert_eq!(skipped.len(), tap.len());
+    assert!(skipped.iter().all(|v| *v == 0.0));
+    harness.render_block();
+    assert_eq!(tap_as_read(&track, &harness, 256), tap);
+}
+
+/// The three buffers are stamped one by one: a busy tap write leaves the
+/// output current, a busy output write leaves the tap current.
+#[test]
+fn a_failed_tap_write_with_a_good_output_write_reads_stale() {
+    let (track, harness, _) = input_stage_tap(half, quarter, 100.0, crate::DEFAULT_PAN);
+    {
+        let _busy = track.sidechain_tap.write_ignore_poison();
+        harness.render_block();
+    }
+    let serial = harness.last_serial();
+    assert!(track.output.is_current(serial));
+    assert!(!track.sidechain_tap.is_current(serial));
+    {
+        let _busy = track.output.write_ignore_poison();
+        harness.render_block();
+    }
+    let serial = harness.last_serial();
+    assert!(!track.output.is_current(serial));
+    assert!(track.sidechain_tap.is_current(serial));
+}
+
+/// The stale path fills the scratch within its capacity.
+#[test]
+fn a_stale_sidechain_read_allocates_nothing() {
     let (track, harness, _) = input_stage_tap(half, quarter, 100.0, crate::DEFAULT_PAN);
     track.set_muted(true);
     harness.render_block();
-    track.sidechain_tap.write_ignore_poison()[0] = 7.0;
-    harness.render_block();
-    assert_eq!(track.sidechain_tap.read_ignore_poison()[0], 7.0);
+    let mut scratch = Vec::with_capacity(crate::effects::MAX_BLOCK_FRAMES * 2);
+    let tracks = [track.clone()];
+    let serial = harness.last_serial();
+    let misses = AtomicU64::new(0);
+    let mut read = || {
+        copy_sidechain_tap(&tracks, &[0], 1, serial, 512, &mut scratch, &misses);
+    };
+    read();
+    let before = (
+        alloc_counter::thread_alloc_count(),
+        alloc_counter::thread_free_count(),
+    );
+    read();
+    let after = (
+        alloc_counter::thread_alloc_count(),
+        alloc_counter::thread_free_count(),
+    );
+    assert_eq!(after, before, "(allocations, frees) of a stale read");
 }
 
 /// A source feeding `bus` at `gain`, with a fixed level so nothing clips.

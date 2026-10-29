@@ -331,9 +331,11 @@ U−1 to U4; `docs/design-notes.md` has the record).
   post-compensation), `sidechain_tap` and `note_out` are `RwLock`s taken only
   with `try_write`/`try_read`; the Dag guarantees no overlap, so a miss counts
   `graph_buffer_miss` (0 expected; a count is a scheduling bug or a GUI edit
-  mid-block), never a stall. `output_block` names the block that last wrote
-  `output`, so a consumer skips a stale one (a muted source). Sidechain and note
-  reads come only from finished predecessors.
+  mid-block), never a stall. Each is a `Stamped` buffer carrying the
+  `block_serial` that last wrote it, stored only after a successful write; a
+  reader gets the data only for its own block's serial, so a muted or skipped
+  source never hands over last block's data: a stale tap reads as zeros (still
+  aligned), a stale note log as `false` (held notes end once).
 - **Panics**: each task runs in `catch_unwind`; a panic aborts the run (unclaimed
   tasks skipped, running ones waited for) and the caller panics inside
   `render_in_blocks`' `catch_unwind`, as a serial panic would.

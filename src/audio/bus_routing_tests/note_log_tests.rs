@@ -146,10 +146,14 @@ fn a_muted_track_sends_no_notes() {
     track.set_midi_notes(vec![placed(60, 100, 80)]);
     let harness = playing(track.clone());
     harness.render_block();
-    assert!(!log_of(&track).is_empty());
+    assert!(track.note_out.is_current(harness.last_serial()));
     track.set_muted(true);
     harness.render_block();
-    assert!(log_of(&track).is_empty(), "the log is this block's only");
+    let mut copy = Vec::new();
+    assert!(
+        !track.copy_note_log(harness.last_serial(), &mut copy, &AtomicU64::new(0)),
+        "a muted track writes no log this block"
+    );
 }
 
 #[test]
@@ -220,14 +224,16 @@ fn an_instrument_track_fed_from_another_tracks_log_plays_its_notes() {
     let source_events = Arc::new(Mutex::new(Vec::new()));
     let source = listened_track(&source_events);
     source.set_midi_notes(vec![placed(60, 100, 80), placed(67, 200, 30)]);
-    playing(source.clone()).render_block();
+    let harness = playing(source.clone());
+    harness.render_block();
+    let source_serial = harness.last_serial();
 
     let receiver_events = Arc::new(Mutex::new(Vec::new()));
     let mut receiver = OffsetTrackingInstrument {
         events: receiver_events.clone(),
     };
     let mut copy = Vec::with_capacity(NOTE_OUT_CAPACITY);
-    assert!(source.copy_note_log(&mut copy, &AtomicU64::new(0)));
+    assert!(source.copy_note_log(source_serial, &mut copy, &AtomicU64::new(0)));
     for event in &copy {
         event.replay(&mut receiver);
     }
@@ -262,4 +268,94 @@ fn logging_a_block_allocates_nothing() {
     harness.render_into(&mut scratch);
     assert_eq!(counts(), before, "(allocations, frees) with a log written");
     assert!(!log_of(&track).is_empty());
+}
+
+/// Renders one block with the track's log busy, as a failed `try_write`
+/// would leave it.
+fn render_with_busy_log(track: &TrackHandle, harness: &MixHarness) {
+    let _busy = track.note_out.write_ignore_poison();
+    harness.render_block();
+}
+
+#[test]
+fn a_track_skipped_for_one_core_sends_no_stale_notes() {
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let track = listened_track(&events);
+    track.set_midi_notes(vec![placed(60, 100, 10_000)]);
+    let harness = playing(track.clone());
+    let misses = AtomicU64::new(0);
+    let mut copy = Vec::with_capacity(NOTE_OUT_CAPACITY);
+    harness.render_block();
+    assert!(track.copy_note_log(harness.last_serial(), &mut copy, &misses));
+    assert_eq!(notes(&copy), [(true, 60, 100)]);
+    render_with_busy_log(&track, &harness);
+    copy.clear();
+    assert!(!track.copy_note_log(harness.last_serial(), &mut copy, &misses));
+    assert!(copy.is_empty(), "last block's notes are not handed over");
+    harness.render_block();
+    assert!(track.copy_note_log(harness.last_serial(), &mut copy, &misses));
+}
+
+/// A note the receiver began ends once when the source skips a block, not
+/// again on the blocks after.
+#[test]
+fn a_skipped_block_ends_held_notes_once() {
+    use crate::note_input::{NoteBlock, NoteInput};
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let track = listened_track(&events);
+    track.set_midi_notes(vec![placed(60, 100, 10_000)]);
+    let harness = playing(track.clone());
+    let mut input = NoteInput::new();
+    let dropped = AtomicU64::new(0);
+    let misses = AtomicU64::new(0);
+    let run = |input: &mut NoteInput, frame_clock: u64| -> Vec<(bool, u8, u32)> {
+        let block = NoteBlock {
+            source: Some(1),
+            pick_epoch: 0,
+            slot_late: 0,
+            frame_clock,
+            frames: 256,
+            playing: true,
+            epoch: 0,
+            seeked: false,
+            bypassed: false,
+        };
+        let serial = harness.last_serial();
+        let due = input.block(
+            &block,
+            &mut |_, scratch| track.copy_note_log(serial, scratch, &misses),
+            &dropped,
+        );
+        notes(due)
+    };
+    harness.render_block();
+    assert_eq!(run(&mut input, 0), [(true, 60, 100)]);
+    render_with_busy_log(&track, &harness);
+    assert_eq!(run(&mut input, 256), [(false, 60, 0)], "ended once");
+    harness.render_block();
+    assert!(run(&mut input, 512).is_empty(), "and not again");
+}
+
+/// Reading a stale log copies nothing and allocates nothing.
+#[test]
+fn a_stale_note_log_read_allocates_nothing() {
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let track = listened_track(&events);
+    track.set_midi_notes(vec![placed(60, 100, 10_000)]);
+    let harness = playing(track.clone());
+    harness.render_block();
+    render_with_busy_log(&track, &harness);
+    let serial = harness.last_serial();
+    let mut copy = Vec::with_capacity(NOTE_OUT_CAPACITY);
+    let misses = AtomicU64::new(0);
+    let before = (
+        alloc_counter::thread_alloc_count(),
+        alloc_counter::thread_free_count(),
+    );
+    assert!(!track.copy_note_log(serial, &mut copy, &misses));
+    let after = (
+        alloc_counter::thread_alloc_count(),
+        alloc_counter::thread_free_count(),
+    );
+    assert_eq!(after, before, "(allocations, frees) of a stale read");
 }

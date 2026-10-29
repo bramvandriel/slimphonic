@@ -360,18 +360,20 @@ impl Fixture {
 const SEEDS: u64 = 50;
 const BLOCKS: usize = 16;
 /// (block frames, output channels) -> digest of all `SEEDS` seeds, recorded
-/// from the engine before the parallel graph work; a change here means the
-/// mix is no longer bit-identical.
+/// from the engine; a change here means the mix is no longer bit-identical.
+/// Re-recorded when a track that had not rendered this block (a sidechain
+/// cycle the fixture builds, a muted source) began to read as silence
+/// instead of its last block.
 const GOLDEN: [(usize, usize, u64); 9] = [
-    (64, 1, 0x095953156c6316d6),
-    (64, 2, 0x429eb89d69db4241),
-    (64, 4, 0x28032261fa0bfefd),
-    (256, 1, 0x3a836fae339d741d),
-    (256, 2, 0x3be28889a2ab8301),
-    (256, 4, 0xd26e691c7801aa81),
-    (3000, 1, 0x7c5be001fd6d930e),
-    (3000, 2, 0x03fba121da5e2ac5),
-    (3000, 4, 0xce242f5d0631f7e1),
+    (64, 1, 0x8f7c8ed1f7e83443),
+    (64, 2, 0xc04c81e26ecd4073),
+    (64, 4, 0xc88793bd0e12f968),
+    (256, 1, 0x2322502cda473f86),
+    (256, 2, 0x583c1868c956b4c9),
+    (256, 4, 0x7adf63dc98a86919),
+    (3000, 1, 0x223c17ff76733da3),
+    (3000, 2, 0x431490e29b540f0d),
+    (3000, 4, 0x01fd72f1ac2d2a30),
 ];
 
 /// Blocks per seed: 16, but long blocks get fewer so a debug build stays

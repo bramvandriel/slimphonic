@@ -1610,9 +1610,9 @@ struct RoutingScratch {
     in_edges: Vec<Vec<(usize, f32)>>,
     /// Where each track sits in `order`.
     pos: Vec<usize>,
-    /// Names this block's writes to the per-track `output` buffers (a
-    /// track's `output_block` equal to it means "rendered this block").
-    /// Starts at 1; `TrackHandle::output_block` starts at 0.
+    /// Names this block's writes to the per-track buffers (`Stamped`: a
+    /// stamp equal to it means "written this block"). Starts at 1; a stamp
+    /// starts at 0. Advances after Master, which reads the tracks' buffers.
     block_serial: u64,
     /// This block's master-volume curve, one value per frame, ramped
     /// from where the previous block ended (see `ramp_gain`) — applied
@@ -1934,7 +1934,6 @@ fn mix_callback(
             sample_rate,
             &clock,
         );
-        scratch.routing.block_serial += 1;
         if !rendering {
             push_track_costs(shared, tracks, scratch);
         }
@@ -1956,6 +1955,8 @@ fn mix_callback(
         &clock,
     );
     scratch.phase_end(timer, |p| &mut p.render_master);
+    // After Master: its chain reads the tracks' buffers by this block's serial.
+    scratch.routing.block_serial += 1;
 
     if clock.is_playing {
         // Without a wrap the playhead may land exactly on the loop end;
@@ -2837,34 +2838,46 @@ fn copy_sidechain_tap(
     tracks: &[Arc<TrackHandle>],
     effective_latency: &[u32],
     source_id: u64,
+    serial: u64,
+    block_len: usize,
     scratch: &mut Vec<f32>,
     misses: &AtomicU64,
 ) -> Option<u32> {
     let index = tracks.iter().position(|t| t.id() == source_id)?;
-    let Ok(tap) = tracks[index].sidechain_tap.try_read_ignore_poison() else {
+    let tap = &tracks[index].sidechain_tap;
+    let latency = effective_latency.get(index).copied().unwrap_or(0);
+    if !tap.is_current(serial) {
+        // The source did not publish this block (muted, skipped or busy): it
+        // keys silence, not its last block repeated. Within the scratch's
+        // capacity, so no allocation.
+        scratch.clear();
+        scratch.resize(block_len, 0.0);
+        return Some(latency);
+    }
+    let copied = tap.read(serial, |tap| {
+        if scratch.len() != tap.len() {
+            scratch.resize(tap.len(), 0.0);
+        }
+        scratch.copy_from_slice(tap);
+    });
+    if copied.is_none() {
         DropoutCounters::add(misses, 1);
         return None;
-    };
-    if scratch.len() != tap.len() {
-        scratch.resize(tap.len(), 0.0);
     }
-    scratch.copy_from_slice(&tap);
-    Some(effective_latency.get(index).copied().unwrap_or(0))
+    Some(latency)
 }
 
 /// Copies the source track's block of notes into the caller-owned
 /// scratch for a slot that takes them (no allocation once sized). `false`
-/// when the track is muted or unlistened (it wrote nothing, and a note it
-/// began must end) or its log was busy.
+/// when the track wrote no log this block (muted, unlistened, skipped or
+/// busy): a note it began must end.
 fn copy_note_log(
     source: &TrackHandle,
+    serial: u64,
     scratch: &mut Vec<crate::note_log::TapEvent>,
     misses: &AtomicU64,
 ) -> bool {
-    if source.muted.load(Ordering::Relaxed) || source.note_listeners() == 0 {
-        return false;
-    }
-    source.copy_note_log(scratch, misses)
+    source.copy_note_log(serial, scratch, misses)
 }
 
 /// Renders every track in `plan_routing`'s order, then does what needs the
@@ -2992,7 +3005,7 @@ fn render_tracks(
         .flatten();
     for &i in order.iter() {
         let track = &tracks[i];
-        if track.output_block.load(Ordering::Acquire) != *block_serial {
+        if !track.output.is_current(*block_serial) {
             continue;
         }
         let Ok(out) = track.output.try_read_ignore_poison() else {
@@ -3079,15 +3092,6 @@ fn render_track(i: usize, ctx: &GraphCtx, task: &mut TaskScratch) {
         ..
     } = **clock;
     let effective_latency = ctx.effective_latency;
-    let mut sidechain_lookup = |source_id: u64, scratch: &mut Vec<f32>| -> Option<u32> {
-        copy_sidechain_tap(
-            tracks,
-            effective_latency,
-            source_id,
-            scratch,
-            &dropouts.graph_buffer_miss,
-        )
-    };
     let track = &tracks[i];
     let TaskScratch {
         track: track_scratch,
@@ -3097,6 +3101,18 @@ fn render_track(i: usize, ctx: &GraphCtx, task: &mut TaskScratch) {
         note_offs,
         note_ons,
     } = task;
+    let block_len = track_scratch.len();
+    let mut sidechain_lookup = |source_id: u64, scratch: &mut Vec<f32>| -> Option<u32> {
+        copy_sidechain_tap(
+            tracks,
+            effective_latency,
+            source_id,
+            ctx.block_serial,
+            block_len,
+            scratch,
+            &dropouts.graph_buffer_miss,
+        )
+    };
     // A pending Stop/shutdown reset, acknowledged even by a muted
     // track or one without an instrument, so `reset_all_and_wait`
     // never waits on them. A busy instrument retries next block.
@@ -3123,25 +3139,11 @@ fn render_track(i: usize, ctx: &GraphCtx, task: &mut TaskScratch) {
         }
     }
     track.effects.apply_panic(panic_generation);
-    // A muted or instrument-less track sends no notes; receivers read
-    // the log after this point.
-    track.clear_note_log(&dropouts.graph_buffer_miss);
     if track.muted.load(Ordering::Relaxed)
         && !(rendering && shared.render.forces_unmuted(track.id()))
     {
         // Not processed, but its plugins still take pending params.
         track.deliver_pending_params();
-        // A muted source keys silence, not its last block repeated;
-        // a missed try retries next block.
-        if !track.tap_silenced.load(Ordering::Relaxed) {
-            match track.sidechain_tap.try_write_ignore_poison() {
-                Ok(mut tap) => {
-                    tap.fill(0.0);
-                    track.tap_silenced.store(true, Ordering::Relaxed);
-                }
-                Err(_) => DropoutCounters::add(&dropouts.graph_buffer_miss, 1),
-            }
-        }
         // A muted input's monitor is drained and dropped, not left to
         // fill: a full ring would read as lost audio, and unmuting
         // would start on stale input.
@@ -3150,8 +3152,7 @@ fn render_track(i: usize, ctx: &GraphCtx, task: &mut TaskScratch) {
                 capture.discard_monitor();
             }
         }
-        // Whatever it rendered last is not this block's.
-        track.output_block.store(0, Ordering::Release);
+        // Its buffers keep last block's stamp, so no reader takes them.
         return;
     }
     track_scratch.fill(0.0);
@@ -3188,9 +3189,10 @@ fn render_track(i: usize, ctx: &GraphCtx, task: &mut TaskScratch) {
     // an instrument, or with its lock missed, the clips' notes still
     // reach the log, so a receiver follows the song.
     let mut log = if track.note_listeners() > 0 {
-        let log = track.note_out.try_write_ignore_poison().ok();
-        if log.is_none() {
-            DropoutCounters::add(&dropouts.graph_buffer_miss, 1);
+        let mut log = track.note_out.try_open();
+        match log.as_mut() {
+            Some(log) => log.clear(),
+            None => DropoutCounters::add(&dropouts.graph_buffer_miss, 1),
         }
         log
     } else {
@@ -3307,7 +3309,10 @@ fn render_track(i: usize, ctx: &GraphCtx, task: &mut TaskScratch) {
             note_log::sort_by_offset(log);
         }
     }
-    drop(log);
+    if log.is_some() {
+        drop(log);
+        track.note_out.mark(ctx.block_serial);
+    }
 
     // The track's clips, played by the engine: song time from the block's wrap
     // plan, never from `playhead_samples`. Added under the live input below.
@@ -3433,9 +3438,7 @@ fn render_track(i: usize, ctx: &GraphCtx, task: &mut TaskScratch) {
         received.resize(track_scratch.len(), 0.0);
         for &(src, g) in ctx.in_edges[i].iter() {
             let source = &tracks[src];
-            if ctx.pos[src] >= ctx.pos[i]
-                || source.output_block.load(Ordering::Acquire) != ctx.block_serial
-            {
+            if ctx.pos[src] >= ctx.pos[i] || !source.output.is_current(ctx.block_serial) {
                 continue;
             }
             match source.output.try_read_ignore_poison() {
@@ -3470,7 +3473,12 @@ fn render_track(i: usize, ctx: &GraphCtx, task: &mut TaskScratch) {
                 return false;
             };
             routed_here[src].contains(&i)
-                && copy_note_log(&tracks[src], scratch, &dropouts.graph_buffer_miss)
+                && copy_note_log(
+                    &tracks[src],
+                    ctx.block_serial,
+                    scratch,
+                    &dropouts.graph_buffer_miss,
+                )
         };
         let missed = track.effects.process_with_notes(
             track_scratch,
@@ -3511,15 +3519,14 @@ fn render_track(i: usize, ctx: &GraphCtx, task: &mut TaskScratch) {
 
     // Publish the post-effects, pre-fader signal for sidechain
     // consumers.
-    match track.sidechain_tap.try_write_ignore_poison() {
-        Ok(mut tap) => {
-            if tap.len() != track_scratch.len() {
-                tap.resize(track_scratch.len(), 0.0);
-            }
-            tap.copy_from_slice(track_scratch);
-            track.tap_silenced.store(false, Ordering::Relaxed);
+    let published = track.sidechain_tap.write(ctx.block_serial, |tap| {
+        if tap.len() != track_scratch.len() {
+            tap.resize(track_scratch.len(), 0.0);
         }
-        Err(_) => DropoutCounters::add(&dropouts.graph_buffer_miss, 1),
+        tap.copy_from_slice(track_scratch);
+    });
+    if !published {
+        DropoutCounters::add(&dropouts.graph_buffer_miss, 1);
     }
 
     // Fader/pan, applied once to the whole strip, ramped (see
@@ -3577,17 +3584,14 @@ fn render_track(i: usize, ctx: &GraphCtx, task: &mut TaskScratch) {
     }
 
     // This track's final block, for the tracks it feeds and for Master.
-    match track.output.try_write_ignore_poison() {
-        Ok(mut out) => {
-            if out.len() != track_scratch.len() {
-                out.resize(track_scratch.len(), 0.0);
-            }
-            out.copy_from_slice(track_scratch);
-            track
-                .output_block
-                .store(ctx.block_serial, Ordering::Release);
+    let published = track.output.write(ctx.block_serial, |out| {
+        if out.len() != track_scratch.len() {
+            out.resize(track_scratch.len(), 0.0);
         }
-        Err(_) => DropoutCounters::add(&dropouts.graph_buffer_miss, 1),
+        out.copy_from_slice(track_scratch);
+    });
+    if !published {
+        DropoutCounters::add(&dropouts.graph_buffer_miss, 1);
     }
 
     // The mixer's VU meter readings, post-fader, split by channel
@@ -3661,12 +3665,18 @@ fn render_master(
     // alignment more than the mix does); the chain counts it.
     let effective_latency = &routing_scratch.effective_latency;
     let to_master = &routing_scratch.direct_to_master;
+    let block_len = output.len();
     let mut note_lookup = |source_id: u64, scratch: &mut Vec<crate::note_log::TapEvent>| {
         let Some(src) = tracks.iter().position(|t| t.id() == source_id) else {
             return false;
         };
         to_master.get(src).copied().unwrap_or(false)
-            && copy_note_log(&tracks[src], scratch, &dropouts.graph_buffer_miss)
+            && copy_note_log(
+                &tracks[src],
+                routing_scratch.block_serial,
+                scratch,
+                &dropouts.graph_buffer_miss,
+            )
     };
     let missed = master_effects.process_with_notes(
         output,
@@ -3684,6 +3694,8 @@ fn render_master(
                 tracks,
                 effective_latency,
                 source_id,
+                routing_scratch.block_serial,
+                block_len,
                 scratch,
                 &dropouts.graph_buffer_miss,
             )
