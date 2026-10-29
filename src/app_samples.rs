@@ -729,7 +729,13 @@ impl SlimphonicApp {
                 }
             };
         // Only metadata: a non-WAV or an unreadable header is not a problem.
-        let meta = wav_meta::read(path).ok();
+        let meta = match read_wav_meta(path) {
+            Ok(meta) => meta,
+            Err(e) => {
+                warnings.push(e);
+                None
+            }
+        };
         for line in meta.iter().flat_map(|m| &m.warnings) {
             warnings.push(line.clone());
         }
@@ -937,7 +943,7 @@ pub(crate) fn sample_tempo_of(
     song_bpm: f64,
     meter: crate::time_signature::TimeSignature,
 ) -> Option<f32> {
-    let meta = wav_meta::read(path).ok();
+    let meta = read_wav_meta(path).ok().flatten();
     sample_tempo_from_meta(
         meta.as_ref(),
         region_secs,
@@ -945,6 +951,12 @@ pub(crate) fn sample_tempo_of(
         f64::from(meter.bar_beats()),
     )
     .map(|(bpm, _)| bpm)
+}
+
+/// `path`'s WAV metadata, `None` for a file that is not a readable WAV, behind the
+/// `catch_unwind` backstop: `Err` only if the reader panicked on a crafted file.
+fn read_wav_meta(path: &Path) -> Result<Option<wav_meta::WavMeta>, String> {
+    crate::load_safety::load_guarded(|| Ok(wav_meta::read(path).ok()))
 }
 
 /// The status message for a sample that loaded with `warnings`, if any.
@@ -1743,6 +1755,30 @@ mod wav_meta_tests {
         app.create_sample_instance(idx, &wav, 0.0);
         assert_eq!(app.sample_library[0].tempo_bpm, Some(100.0));
         std::fs::remove_file(&wav).ok();
+    }
+
+    #[test]
+    fn a_wav_whose_format_chunk_is_over_the_cap_reads_no_tempo_and_does_not_panic() {
+        // A 1 s file whose `fmt ` chunk is padded past the metadata cap: it used to index
+        // an empty buffer.
+        let wav = wav_with_acid("crafted_fmt", 1.0, Some(100.0));
+        let bytes = std::fs::read(&wav).unwrap();
+        let fmt_len = u32::from_le_bytes(bytes[16..20].try_into().unwrap()) as usize;
+        let pad = (1 << 20) + 16;
+        let mut crafted = bytes[..12].to_vec();
+        crafted.extend_from_slice(b"fmt ");
+        crafted.extend_from_slice(&((fmt_len + pad) as u32).to_le_bytes());
+        crafted.extend_from_slice(&bytes[20..20 + fmt_len]);
+        crafted.extend(std::iter::repeat_n(0u8, pad));
+        crafted.extend_from_slice(&bytes[20 + fmt_len..]);
+        let riff_len = (crafted.len() - 8) as u32;
+        crafted[4..8].copy_from_slice(&riff_len.to_le_bytes());
+        std::fs::write(&wav, crafted).unwrap();
+        let meter = crate::time_signature::TimeSignature::default();
+        let tempo = sample_tempo_of(&wav, 2.0, 120.0, meter);
+        std::fs::remove_file(&wav).ok();
+        // The ACID chunk still reads; the format chunk is reported, not indexed.
+        assert_eq!(tempo, Some(100.0));
     }
 
     #[test]

@@ -71,9 +71,13 @@ pub fn read_from<R: Read + Seek>(r: &mut R) -> Result<WavMeta, riff::RiffError> 
     let found = riff::chunks(r)?;
     let mut meta = WavMeta::default();
     if let Some(fmt) = found.find(b"fmt ").filter(|c| c.size >= 16) {
-        let b = payload(r, fmt)?;
-        meta.sample_rate = u32_at(&b, 4);
-        meta.block_align = u16_at(&b, 12);
+        match payload(r, fmt)? {
+            Some(b) => {
+                meta.sample_rate = u32_at(&b, 4);
+                meta.block_align = u16_at(&b, 12);
+            }
+            None => meta.warnings.push(too_large("format")),
+        }
     }
     if let Some(data) = found.find(b"data") {
         if meta.block_align > 0 {
@@ -85,7 +89,10 @@ pub fn read_from<R: Read + Seek>(r: &mut R) -> Result<WavMeta, riff::RiffError> 
             .push("the file's chunk list is cut short".to_string());
     }
     if let Some(c) = found.find(b"smpl") {
-        let b = payload(r, c)?;
+        let Some(b) = payload(r, c)? else {
+            meta.warnings.push(too_large("sampler"));
+            return acid_then(r, &found, meta);
+        };
         meta.smpl = parse_smpl(&b);
         if meta.smpl.is_none() {
             meta.warnings
@@ -95,8 +102,20 @@ pub fn read_from<R: Read + Seek>(r: &mut R) -> Result<WavMeta, riff::RiffError> 
             meta.warnings.push(loop_issue);
         }
     }
+    acid_then(r, &found, meta)
+}
+
+/// Reads the `acid` chunk into `meta`, the last step of `read_from`.
+fn acid_then<R: Read + Seek>(
+    r: &mut R,
+    found: &riff::Chunks,
+    mut meta: WavMeta,
+) -> Result<WavMeta, riff::RiffError> {
     if let Some(c) = found.find(b"acid") {
-        let b = payload(r, c)?;
+        let Some(b) = payload(r, c)? else {
+            meta.warnings.push(too_large("ACID"));
+            return Ok(meta);
+        };
         if b.len() < ACID_LEN {
             meta.warnings
                 .push("its ACID chunk is too short to read".to_string());
@@ -120,15 +139,20 @@ pub fn read_from<R: Read + Seek>(r: &mut R) -> Result<WavMeta, riff::RiffError> 
     Ok(meta)
 }
 
-/// The chunk's bytes (an oversized chunk reads as empty).
-fn payload<R: Read + Seek>(r: &mut R, c: &riff::Chunk) -> Result<Vec<u8>, riff::RiffError> {
+fn too_large(chunk: &str) -> String {
+    format!("its {chunk} chunk is too large to read")
+}
+
+/// The chunk's bytes, or `None` for a chunk over `MAX_META_CHUNK`, which is
+/// reported rather than read.
+fn payload<R: Read + Seek>(r: &mut R, c: &riff::Chunk) -> Result<Option<Vec<u8>>, riff::RiffError> {
     if c.size > MAX_META_CHUNK {
-        return Ok(Vec::new());
+        return Ok(None);
     }
     let mut b = vec![0u8; c.size as usize];
     r.seek(SeekFrom::Start(c.offset))?;
     r.read_exact(&mut b)?;
-    Ok(b)
+    Ok(Some(b))
 }
 
 fn parse_smpl(b: &[u8]) -> Option<Smpl> {
@@ -322,6 +346,69 @@ mod tests {
         let m = parse(bytes).unwrap();
         assert_eq!(m.frames, 10);
         assert!(!m.warnings.is_empty());
+    }
+
+    /// A file whose `id` chunk is just over `MAX_META_CHUNK` and really that long.
+    fn wav_with_huge(id: &[u8; 4]) -> Vec<u8> {
+        let huge = chunk(id, &vec![0u8; MAX_META_CHUNK as usize + 16]);
+        let mut body = b"WAVE".to_vec();
+        if id == b"fmt " {
+            body.extend(huge);
+            body.extend(chunk(b"data", &[0u8; 20]));
+        } else {
+            body.extend(fmt_chunk());
+            body.extend(chunk(b"data", &[0u8; 20]));
+            body.extend(huge);
+        }
+        let mut v = b"RIFF".to_vec();
+        v.extend_from_slice(&(body.len() as u32).to_le_bytes());
+        v.extend(body);
+        v
+    }
+
+    #[test]
+    fn a_fmt_chunk_over_the_cap_is_missing_not_a_panic() {
+        let m = parse(wav_with_huge(b"fmt ")).unwrap();
+        assert_eq!((m.sample_rate, m.block_align, m.frames), (0, 0, 0));
+        assert!(
+            m.warnings
+                .iter()
+                .any(|w| w.contains("format chunk is too large")),
+            "{:?}",
+            m.warnings
+        );
+    }
+
+    #[test]
+    fn smpl_and_acid_chunks_over_the_cap_are_warnings_not_panics() {
+        for (id, word) in [(b"smpl", "sampler"), (b"acid", "ACID")] {
+            let m = parse(wav_with_huge(id)).unwrap();
+            assert!(m.smpl.is_none() && m.acid.is_none());
+            assert_eq!(m.sample_rate, 48_000, "the format still reads");
+            let expected = format!("{word} chunk is too large");
+            assert!(
+                m.warnings.iter().any(|w| w.contains(&expected)),
+                "{:?}",
+                m.warnings
+            );
+        }
+    }
+
+    #[test]
+    fn mangled_files_with_chunks_over_the_cap_never_panic() {
+        let mut rng = xorshift::XorShift64Star::new(11);
+        for id in [b"fmt ", b"smpl", b"acid"] {
+            let good = wav_with_huge(id);
+            for _ in 0..40 {
+                let mut bytes = good.clone();
+                for _ in 0..rng.next_below(6) {
+                    // Mangle the headers, where the sizes are, not the zero payload.
+                    let i = rng.next_below(64) as usize;
+                    bytes[i] = rng.next_below(256) as u8;
+                }
+                let _ = parse(bytes);
+            }
+        }
     }
 
     #[test]
