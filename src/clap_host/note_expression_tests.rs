@@ -137,3 +137,110 @@ fn an_expression_for_a_midi_dialect_instrument_is_dropped() {
         "MIDI bytes only, no CLAP note events"
     );
 }
+
+fn dropped(synth: &mut Box<dyn Instrument>) -> u64 {
+    synth
+        .as_any_mut()
+        .downcast_mut::<ClapInstrument>()
+        .unwrap()
+        .dropped_events()
+}
+
+/// More than a block's capacity of note-ons, then every note-off: the
+/// ons past the capacity are dropped and counted, every off arrives.
+#[test]
+fn a_full_block_still_delivers_every_note_off() {
+    let (state, mut synth) = instrument();
+    let total = crate::note_input::NOTE_BLOCK_CAPACITY + 76;
+    for i in 0..total {
+        synth.note_on_at((i % 128) as u8, 100, (i / 128 % 16) as u8, 0, false);
+    }
+    for i in 0..total {
+        synth.note_off_at((i % 128) as u8, 0, (i / 128 % 16) as u8, 1, false);
+    }
+    render(&mut synth);
+    let events = seen(&state);
+    let count = |t: u16| events.iter().filter(|e| e.event_type == t).count();
+    assert_eq!(
+        count(CLAP_EVENT_NOTE_ON),
+        crate::note_input::NOTE_BLOCK_CAPACITY
+    );
+    assert_eq!(count(CLAP_EVENT_NOTE_OFF), total);
+    assert_eq!(dropped(&mut synth), 76);
+}
+
+#[test]
+fn a_note_on_past_capacity_is_dropped_and_counted() {
+    let (state, mut synth) = instrument();
+    for i in 0..crate::note_input::NOTE_BLOCK_CAPACITY {
+        synth.note_on_at((i % 128) as u8, 100, 0, 0, false);
+    }
+    assert_eq!(dropped(&mut synth), 0);
+    synth.note_on_at(1, 100, 0, 0, false);
+    assert_eq!(dropped(&mut synth), 1);
+    render(&mut synth);
+    assert_eq!(seen(&state).len(), crate::note_input::NOTE_BLOCK_CAPACITY);
+}
+
+/// Sustain off and all-notes-off are releases and still get in; sustain
+/// on is not and is refused.
+#[test]
+fn sustain_off_gets_through_a_full_queue() {
+    let (_state, mut synth) = instrument();
+    for i in 0..crate::note_input::NOTE_BLOCK_CAPACITY {
+        synth.note_on_at((i % 128) as u8, 100, 0, 0, false);
+    }
+    synth.control_change_at(64, 127, 0, 0, false);
+    assert_eq!(dropped(&mut synth), 1, "sustain on is refused");
+    synth.control_change_at(64, 0, 0, 0, false);
+    synth.control_change_at(123, 0, 0, 0, false);
+    synth.control_change_at(120, 0, 3, 0, false);
+    assert_eq!(
+        dropped(&mut synth),
+        1,
+        "sustain off and all notes off got in"
+    );
+    render(&mut synth);
+}
+
+/// A dense block over three channels: neither the queueing nor the
+/// render allocates.
+#[test]
+fn a_block_of_1024_ons_and_300_offs_on_3_channels() {
+    let (state, mut synth) = instrument();
+    // The fake's recording allocates.
+    state.record_events.store(false, Ordering::Relaxed);
+    render(&mut synth);
+    let mut out = vec![0.0f32; BLOCK * 2];
+    let transport = TransportInfo {
+        tempo_bpm: 120.0,
+        time_sig_num: 4,
+        time_sig_den: 4,
+        ..Default::default()
+    };
+    let (allocs, frees) = crate::audio_role::run_as_audio_role(|| {
+        let a = (
+            alloc_counter::thread_alloc_count(),
+            alloc_counter::thread_free_count(),
+        );
+        for i in 0..1024usize {
+            synth.note_on_at(
+                (i % 128) as u8,
+                100,
+                (i / 128 % 3) as u8,
+                i as u32 % 500,
+                false,
+            );
+        }
+        for i in 0..300usize {
+            synth.note_off_at((i % 128) as u8, 0, (i / 128 % 3) as u8, 500, false);
+        }
+        synth.render(&mut out, 2, 48_000, 1.0, 1.0, &transport);
+        (
+            alloc_counter::thread_alloc_count() - a.0,
+            alloc_counter::thread_free_count() - a.1,
+        )
+    });
+    assert_eq!((allocs, frees), (0, 0));
+    assert_eq!(dropped(&mut synth), 0);
+}

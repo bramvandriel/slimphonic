@@ -158,8 +158,8 @@ wrapper bar offers it now; it waits for a Browser preset drop or picker.
   offset with `note_id` -1 (pan mapped `(pan + 1) / 2` to CLAP's 0..1, tuning in semitones,
   pressure 0..1); a MIDI-dialect port drops it. The note-off velocity is the note's release
   velocity / 127 for a placed note or audition (64 default; it used to be 0, and a live key's note-off still is). A placed note queues up to five
-  events, so the instrument's lists use `INSTRUMENT_EVENT_HEADROOM` (`events.rs`), twice
-  `EVENT_HEADROOM`. Tests: `note_expression_tests.rs` against the fake plugin.
+  events; the instrument's `pending` and event list are sized `NOTE_EVENT_ROOM`
+  (`note_input.rs`: the block capacity plus room for every release, `admit`) plus its params. Tests: `note_expression_tests.rs` against the fake plugin.
 - **An effect with a note port** (`ClapEffect::set_notes`, `has_note_port`,
   `note_dialect`; both re-read through the restart handoff) is handed the
   notes of its MIDI source (`docs/plugin-hosting.md`, "Notes into an

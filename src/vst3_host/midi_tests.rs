@@ -247,3 +247,75 @@ fn table_targets_that_cannot_be_automated_are_hidden() {
     let (_instrument, gui) = fake_instrument(&state);
     assert_eq!(hidden(&gui), [false, false]);
 }
+
+fn notes_seen(seen: &BlockSeen) -> (usize, usize) {
+    let ons = seen.events.iter().filter(|e| e.is_on).count();
+    (ons, seen.events.len() - ons)
+}
+
+/// More than a block's capacity of note-ons, then every note-off: the
+/// ons past the capacity are dropped and counted, every off arrives.
+#[test]
+fn a_full_block_still_delivers_every_note_off() {
+    let (state, mut instrument, _gui) = synth(&[]);
+    let cap = crate::note_input::NOTE_BLOCK_CAPACITY;
+    let total = cap + 76;
+    for i in 0..total {
+        instrument.note_on_at((i % 128) as u8, 100, (i / 128 % 16) as u8, 0, false);
+    }
+    for i in 0..total {
+        instrument.note_off_at((i % 128) as u8, 0, (i / 128 % 16) as u8, 1, false);
+    }
+    let seen = block(&state, &mut instrument);
+    assert_eq!(notes_seen(&seen), (cap, total));
+    assert_eq!(instrument.dropped_events(), 76);
+}
+
+#[test]
+fn a_note_on_past_capacity_is_dropped_and_counted() {
+    let (state, mut instrument, _gui) = synth(&[]);
+    let cap = crate::note_input::NOTE_BLOCK_CAPACITY;
+    for i in 0..cap {
+        instrument.note_on_at((i % 128) as u8, 100, 0, 0, false);
+    }
+    assert_eq!(instrument.dropped_events(), 0);
+    instrument.note_on_at(1, 100, 0, 0, false);
+    assert_eq!(instrument.dropped_events(), 1);
+    assert_eq!(notes_seen(&block(&state, &mut instrument)), (cap, 0));
+}
+
+/// A full MIDI queue still takes sustain off (CC 64 below 64) and refuses
+/// sustain on.
+#[test]
+fn sustain_off_gets_through_a_full_queue() {
+    let (state, mut instrument, _gui) = synth(&[(BEND, PARAM_IDS[0]), ((0, 64), PARAM_IDS[1])]);
+    for i in 0..MIDI_POINT_CAPACITY {
+        instrument.pitch_bend_at(0x2000, 0, (i % 200) as u32, false);
+    }
+    let before = instrument.dropped_events();
+    instrument.control_change_at(64, 127, 0, 250, false);
+    assert_eq!(
+        instrument.dropped_events(),
+        before + 1,
+        "sustain on refused"
+    );
+    instrument.control_change_at(64, 0, 0, 250, false);
+    assert_eq!(instrument.dropped_events(), before + 1, "sustain off taken");
+    let seen = block(&state, &mut instrument);
+    assert_eq!(seen.points(PARAM_IDS[1]), Some(&[(250, 0.0)][..]));
+}
+
+/// 300 notes held across channels, released by `reset`: one note-off each.
+#[test]
+fn vst3_held_notes_are_a_bitset() {
+    let (state, mut instrument, _gui) = synth(&[]);
+    for i in 0..300usize {
+        instrument.note_on_at((i % 128) as u8, 100, (i / 128) as u8, 0, false);
+    }
+    block(&state, &mut instrument);
+    instrument.reset();
+    let seen = block(&state, &mut instrument);
+    assert_eq!(notes_seen(&seen), (0, 300));
+    instrument.reset();
+    assert!(block(&state, &mut instrument).events.is_empty());
+}

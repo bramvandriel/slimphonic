@@ -25,6 +25,10 @@ pub(super) struct RestartHandoff {
     pub(super) ports: PortBuffers,
     pub(super) note_dialect: u32,
     pub(super) has_note_port: bool,
+    /// An effect's event list sized for its (new) note port, built here on
+    /// the main thread so the audio half only swaps it in. An instrument's
+    /// own list is always note-sized and ignores it.
+    pub(super) events: Option<EventList>,
 }
 
 /// The handshake's shared state, in `ClapPluginCore::restart`.
@@ -57,11 +61,14 @@ impl ClapPluginCore {
                     self.warm_up(&mut ports, self.max_block);
                 }
                 let has_sidechain = ports.has_sidechain();
+                let events =
+                    has_note_port.then(|| effect_event_list(self.param_ids.len(), has_note_port));
                 (
                     RestartHandoff {
                         ports,
                         note_dialect,
                         has_note_port,
+                        events,
                     },
                     RestartResult {
                         started,

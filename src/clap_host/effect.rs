@@ -2,7 +2,7 @@
 
 use super::note_events::push_tap_events;
 use super::*;
-use crate::note_input::{NOTE_BLOCK_CAPACITY, RELEASE_ROOM};
+use crate::note_input::NOTE_EVENT_ROOM;
 use crate::note_log::TapEvent;
 use crate::plugin_sleep::HeldNotes;
 
@@ -77,8 +77,8 @@ impl Effect for ClapEffect {
     }
 
     fn set_notes(&mut self, notes: &[TapEvent]) {
-        // Never grows: the slot hands over at most `NOTE_BLOCK_CAPACITY`.
-        let room = self.notes.capacity() - self.notes.len();
+        // Never grows: the slot hands over at most `NOTE_EVENT_ROOM`.
+        let room = NOTE_EVENT_ROOM - self.notes.len();
         self.notes
             .extend_from_slice(&notes[..notes.len().min(room)]);
     }
@@ -368,6 +368,7 @@ impl ClapEffect {
         let ports = &mut self.ports;
         let note_dialect = &mut self.note_dialect;
         let has_note_port = &mut self.has_note_port;
+        let pending_events = &mut self.pending_events;
         let sleep = &mut self.sleep;
         let readouts = &self.readouts;
         let core = &self.core;
@@ -377,6 +378,11 @@ impl ClapEffect {
                 std::mem::swap(ports, &mut handoff.ports);
                 *note_dialect = handoff.note_dialect;
                 *has_note_port = handoff.has_note_port;
+                // Sized on the GUI thread for the port the restart may have
+                // turned on; the old list goes back to be freed there.
+                if let Some(events) = handoff.events.as_mut() {
+                    std::mem::swap(pending_events, events);
+                }
                 // The restart left the plugin awake.
                 sleep.clear(readouts);
             },
@@ -554,16 +560,8 @@ pub(super) unsafe fn effect_from_core(
         main_thread: Some(Box::new(ClapMainThread::new(core.clone(), params.clone()))),
         core,
         ports,
-        pending_events: EventList::with_capacity(
-            params.len() * 3
-                + EVENT_HEADROOM
-                + if has_note_port {
-                    NOTE_BLOCK_CAPACITY
-                } else {
-                    0
-                },
-        ),
-        notes: Vec::with_capacity(NOTE_BLOCK_CAPACITY + RELEASE_ROOM),
+        pending_events: effect_event_list(params.len(), has_note_port),
+        notes: Vec::with_capacity(NOTE_EVENT_ROOM),
         held: HeldNotes::default(),
         in_flight: params.in_flight(),
         params,

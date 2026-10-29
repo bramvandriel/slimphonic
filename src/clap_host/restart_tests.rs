@@ -622,6 +622,7 @@ fn the_audio_side_of_the_handshake_allocates_nothing() {
         ports: core.query_ports(),
         note_dialect: CLAP_NOTE_DIALECT_CLAP,
         has_note_port: false,
+        events: None,
     }));
     hs.phase.store(RESUME, Ordering::Release);
     visit(&mut effect);
@@ -666,5 +667,46 @@ fn a_busy_audio_lock_with_no_answer_defers_the_restart() {
     );
     assert!(slot.service_restart(None).is_some());
     assert_eq!(cycle_counts(&fx), [2, 1, 2, 1]);
+    no_bad_calls(&fx);
+}
+
+/// An effect whose restart turns its note port on has a list sized for
+/// dense notes by then (built on the main thread, swapped in by the gate).
+#[test]
+fn an_effect_given_a_note_port_by_a_restart_takes_dense_notes_without_allocating() {
+    use crate::note_log::{TapEvent, TapKind};
+    let fx = fake(true, 0.0);
+    fx.answers.lock_ignore_poison().push(c"clap.note-ports");
+    fx.note_dialects
+        .store(CLAP_NOTE_DIALECT_CLAP, Ordering::Relaxed);
+    fx.no_note_input.store(true, Ordering::Relaxed);
+    let slot = slot_for(&fx);
+    assert!(!slot.has_note_port());
+    fx.no_note_input.store(false, Ordering::Relaxed);
+    fx.request_restart();
+    assert!(slot.service_restart(None).is_some());
+    assert!(slot.has_note_port());
+
+    let notes: Vec<TapEvent> = (0..crate::note_input::NOTE_EVENT_ROOM)
+        .map(|i| TapEvent {
+            kind: TapKind::NoteOn,
+            key: (i % 128) as u8,
+            channel: (i / 128 % 16) as u8,
+            note_id: -1,
+            a: 100.0,
+            b: 0.0,
+            offset_frames: (i % BLOCK) as u32,
+        })
+        .collect();
+    let mut buffer = vec![0.25f32; 2 * BLOCK];
+    let changes = crate::audio_role::run_as_audio_role(|| {
+        slot.with_clap_effect_mut(|e| {
+            let before = alloc_counter::thread_alloc_count();
+            Effect::set_notes(e, &notes);
+            Effect::process(e, &mut buffer, 2, 48_000);
+            alloc_counter::thread_alloc_count() - before
+        })
+    });
+    assert_eq!(changes, Some(0));
     no_bad_calls(&fx);
 }

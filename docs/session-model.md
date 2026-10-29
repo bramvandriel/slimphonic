@@ -430,7 +430,7 @@ S.MainRsRefactor.md`, a pure file move with no behavior change):
   `PlacedMidiNote`, `Onset` carries it with each scanned note-on, the
   track handle keeps the pending release velocity per pitch
   (`scheduled_release`), and an instrument's event list is sized with
-  `INSTRUMENT_EVENT_HEADROOM` for five events per note. The clip audition
+  `NOTE_EVENT_ROOM` (`note_input.rs`). The clip audition
   and clip play's MIDI-only mode push the same through the live ring
   (`LiveEvent::NoteExpression`, `NoteOffVelocity`); live keys carry none.
   *The lane.* The piano roll's bottom pane is a `LowerLane`: Velocity,

@@ -2,6 +2,7 @@
 //! `instantiate_instrument`.
 
 use super::*;
+use crate::note_input::{admit, HELD_NOTE_SLOTS, NOTE_BLOCK_CAPACITY, NOTE_EVENT_ROOM};
 
 /// Loads `info` as an instrument (`load_vst3` with its event input bus)
 /// and returns a `Box<dyn Instrument>`.
@@ -36,10 +37,6 @@ pub fn instantiate_instrument(
     }
 }
 
-/// Notes a `Vst3Instrument`'s queues hold per block; past it a note is
-/// dropped rather than growing them on the audio thread.
-const NOTE_HEADROOM: usize = 512;
-
 /// A CC or pitch bend waiting for the next block, still raw: the table is
 /// looked up when the block is built, after a new one is installed.
 #[derive(Clone, Copy)]
@@ -50,17 +47,6 @@ struct QueuedMidi {
     controller: u8,
     /// Normalized, as the mapped parameter takes it.
     value: f64,
-}
-
-/// Pushes `item` if `vec` has room, never growing it (audio thread);
-/// `false` when it is full.
-fn push_within_capacity<T>(vec: &mut Vec<T>, item: T) -> bool {
-    if vec.len() < vec.capacity() {
-        vec.push(item);
-        true
-    } else {
-        false
-    }
 }
 
 // Vst3Instrument: the audio-thread side of one instrument; fields, `Drop`
@@ -87,10 +73,10 @@ pub struct Vst3Instrument {
     /// Notes queued since the last `render`; only reached under the outer
     /// instrument mutex.
     pending_notes: Vec<QueuedNote>,
-    /// Currently sounding notes as (channel, pitch), so `reset` can queue a
+    /// Currently sounding notes, so `reset` can queue a
     /// real note-off for each. VST3 has no choke event, so a release tail
     /// can still ring briefly after `reset`.
-    held_notes: Vec<(u8, u8)>,
+    held_notes: crate::plugin_sleep::HeldNotes,
     /// CCs and pitch bends since the last `render`, in arrival order.
     pending_midi: Vec<QueuedMidi>,
     /// Where each (channel, controller) goes (`midi_map.rs`); a newer one
@@ -129,19 +115,20 @@ impl Vst3Instrument {
             buses: BusBuffers::new(&core_plan, max_block),
             // All sized so a block never grows them on the audio thread:
             // every param changed plus the MIDI points; up to
-            // `NOTE_HEADROOM` notes queued, delivered and held per block.
-            lists: ParamLists::new(&param_ids, MIDI_POINT_CAPACITY),
+            // `NOTE_EVENT_ROOM` notes queued and delivered per block, and the
+            // MIDI points with the room for releases (`note_input::admit`).
+            lists: ParamLists::new(&param_ids, MIDI_POINT_CAPACITY + HELD_NOTE_SLOTS),
             param_ids,
             in_flight: params.in_flight(),
             params,
             param_cells,
             event_list: Box::new(EventListObj {
                 vtbl: &EVENT_LIST_VTBL,
-                notes: Vec::with_capacity(NOTE_HEADROOM),
+                notes: Vec::with_capacity(NOTE_EVENT_ROOM),
             }),
-            pending_notes: Vec::with_capacity(NOTE_HEADROOM),
-            held_notes: Vec::with_capacity(NOTE_HEADROOM),
-            pending_midi: Vec::with_capacity(MIDI_POINT_CAPACITY),
+            pending_notes: Vec::with_capacity(NOTE_EVENT_ROOM),
+            held_notes: Default::default(),
+            pending_midi: Vec::with_capacity(MIDI_POINT_CAPACITY + HELD_NOTE_SLOTS),
             midi_map,
             dropped_events: 0,
             sleep: Default::default(),
@@ -224,16 +211,15 @@ impl Vst3Instrument {
             channel: note.channel & 0x0F,
             ..note
         };
-        if !push_within_capacity(&mut self.pending_notes, note) {
+        if !admit(self.pending_notes.len(), NOTE_BLOCK_CAPACITY, !note.is_on) {
             self.dropped_events += 1;
             return;
         }
-        let key = (note.channel, note.note);
-        if !note.is_on {
-            self.held_notes.retain(|&held| held != key);
-        } else if !push_within_capacity(&mut self.held_notes, key) {
-            // `reset` won't release this one; the plugin's own release does.
-            self.dropped_events += 1;
+        self.pending_notes.push(note);
+        if note.is_on {
+            self.held_notes.note_on(note.channel, note.note);
+        } else {
+            self.held_notes.note_off(note.channel, note.note);
         }
     }
 
@@ -245,9 +231,13 @@ impl Vst3Instrument {
             controller,
             value,
         };
-        if !push_within_capacity(&mut self.pending_midi, midi) {
+        // Sustain off and all-notes-off are releases: they still get in.
+        let release = crate::note_input::is_release_cc(controller, (value * 127.0).round() as u8);
+        if !admit(self.pending_midi.len(), MIDI_POINT_CAPACITY, release) {
             self.dropped_events += 1;
+            return;
         }
+        self.pending_midi.push(midi);
     }
 
     /// The parameter (index) the current table sends `controller` on
@@ -449,7 +439,7 @@ impl Instrument for Vst3Instrument {
         let hint = sleep::sleep_hint(
             self.core.tail_samples(),
             false,
-            !self.held_notes.is_empty(),
+            self.held_notes.any(),
             self.buses.plan().event_out > 0,
         );
         let buses = &self.buses;
@@ -502,15 +492,10 @@ impl Instrument for Vst3Instrument {
             self.pending_midi.clear();
             return;
         }
-        // Each one released, in place: a note-off only ever removes from
-        // `held_notes`, so walking it from the end sees each once.
-        while let Some(&(channel, pitch)) = self.held_notes.last() {
-            self.queue_note(note(0, channel, pitch, 0, false, false));
-            if self.held_notes.last() == Some(&(channel, pitch)) {
-                // The note-off didn't fit; this one stays unreleased.
-                self.held_notes.pop();
-            }
-        }
+        // Every held note released; `queue_note` admits a release up to
+        // `NOTE_BLOCK_CAPACITY + HELD_NOTE_SLOTS`, which covers them all.
+        let mut held = std::mem::take(&mut self.held_notes);
+        held.drain(|channel, pitch| self.queue_note(note(0, channel, pitch, 0, false, false)));
     }
 
     fn as_any_mut(&mut self) -> &mut dyn std::any::Any {

@@ -49,6 +49,8 @@ pub struct ClapInstrument {
     /// Set by `reset`: a choke event goes out on the next `render`
     /// (`reset` alone doesn't guarantee silence).
     pending_choke: bool,
+    /// Events refused for want of room, since load.
+    dropped_events: u64,
     /// The notes sent and not yet released: while any is held the plugin
     /// isn't let sleep on `CONTINUE_IF_NOT_QUIET` or `TAIL`
     /// (`plugin_sleep::HeldNotes`).
@@ -95,6 +97,12 @@ impl ClapInstrument {
         &self.ports
     }
 
+    /// Events refused for want of room since load.
+    #[cfg(test)]
+    pub(super) fn dropped_events(&self) -> u64 {
+        self.dropped_events
+    }
+
     /// Whether the plugin sleeps now.
     #[cfg(test)]
     pub(super) fn is_asleep_for_test(&self) -> bool {
@@ -132,7 +140,23 @@ impl ClapInstrument {
         ) && core.is_processing()
     }
 
+    /// Queues `kind` for the next block, never growing `pending`: past
+    /// `NOTE_BLOCK_CAPACITY` only a release is taken (`note_input::admit`),
+    /// the rest is counted as dropped.
     fn queue(&mut self, offset: u32, live: bool, kind: QueuedKind) {
+        let is_release = match &kind {
+            QueuedKind::Note { on, .. } => !on,
+            QueuedKind::Midi(data) => crate::note_input::is_release_midi(*data),
+            QueuedKind::Expression { .. } => false,
+        };
+        if !crate::note_input::admit(
+            self.pending.len(),
+            crate::note_input::NOTE_BLOCK_CAPACITY,
+            is_release,
+        ) {
+            self.dropped_events += 1;
+            return;
+        }
         let seq = self.pending.len() as u32;
         self.pending.push(QueuedEvent {
             offset,
@@ -707,14 +731,19 @@ pub(super) unsafe fn instrument_from_core(
         last_process_status: AtomicI32::new(CLAP_PROCESS_CONTINUE),
         sleep: AudioSleep::default(),
         ports,
-        pending_events: EventList::with_capacity(params.len() * 3 + INSTRUMENT_EVENT_HEADROOM),
-        pending: Vec::with_capacity(INSTRUMENT_EVENT_HEADROOM),
+        // Every param's three events, a block's notes and MIDI with the room
+        // for releases, a choke and the transport event.
+        pending_events: EventList::with_capacity(
+            params.len() * 3 + crate::note_input::NOTE_EVENT_ROOM + 1 + 1,
+        ),
+        pending: Vec::with_capacity(crate::note_input::NOTE_EVENT_ROOM),
         in_flight: params.in_flight(),
         params,
         param_cells,
         #[cfg(test)]
         param_names,
         pending_choke: false,
+        dropped_events: 0,
         held: Default::default(),
         steady_time: 0,
         max_block,

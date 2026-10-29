@@ -108,8 +108,9 @@ its note-ons, only on a CLAP-dialect note port (a MIDI-dialect port drops
 them). `note_off_at`'s velocity is now the note's release velocity
 (`/ 127`; 64 by default) for a placed note or audition, where 0 was sent
 before; a live key's note-off still sends 0.
-An instrument's event list holds `INSTRUMENT_EVENT_HEADROOM` (twice
-`EVENT_HEADROOM`) because a placed note queues up to five events. VST3 and
+An instrument's queues hold `NOTE_BLOCK_CAPACITY` events plus room for every release
+(`note_input::admit`: a note-off, choke or sustain off still gets in when the block is
+full; a refused event is counted). VST3 and
 LADSPA ignore expressions. Model and persistence: `docs/session-model.md`,
 "Per-note expressions".
 

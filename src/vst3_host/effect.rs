@@ -106,9 +106,7 @@ impl Vst3Effect {
             },
             events: Box::new(EventListObj {
                 vtbl: &EVENT_LIST_VTBL,
-                notes: Vec::with_capacity(
-                    crate::note_input::NOTE_BLOCK_CAPACITY + crate::note_input::RELEASE_ROOM,
-                ),
+                notes: Vec::with_capacity(crate::note_input::NOTE_EVENT_ROOM),
             }),
             held: Default::default(),
             transport: None,

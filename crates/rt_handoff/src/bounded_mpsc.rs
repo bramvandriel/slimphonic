@@ -28,8 +28,20 @@ pub struct BoundedMpsc<T: Copy, const N: usize> {
 unsafe impl<T: Copy + Send, const N: usize> Sync for BoundedMpsc<T, N> {}
 
 impl<T: Copy, const N: usize> BoundedMpsc<T, N> {
+    /// Vyukov's queue tells a full slot from a free one by sequence numbers
+    /// that need two slots to differ, so `N` below 2 is refused at compile time.
+    ///
+    /// ```
+    /// use rt_handoff::BoundedMpsc;
+    /// static QUEUE: BoundedMpsc<u32, 2> = BoundedMpsc::new();
+    /// ```
+    ///
+    /// ```compile_fail
+    /// use rt_handoff::BoundedMpsc;
+    /// static QUEUE: BoundedMpsc<u32, 1> = BoundedMpsc::new();
+    /// ```
     pub const fn new() -> Self {
-        assert!(N > 0, "a queue needs at least one slot");
+        const { assert!(N >= 2, "a queue needs at least two slots") };
         let mut slots = [const {
             Slot {
                 sequence: AtomicUsize::new(0),

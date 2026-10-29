@@ -36,9 +36,16 @@ const MAX_QUEUED_EVENT_SIZE: usize = {
 /// (gesture begin, value, end): notes, MIDI and the transport. More only grows the list once.
 pub(super) const EVENT_HEADROOM: usize = 512;
 
-/// An instrument's headroom: a placed note queues up to five events (its
-/// note-on, three expressions, its note-off), so twice the effects' room.
-pub(super) const INSTRUMENT_EVENT_HEADROOM: usize = 2 * EVENT_HEADROOM;
+/// An effect's event list: three events per param and the headroom, plus
+/// the room for a block's notes when it has a note port.
+pub(super) fn effect_event_list(params: usize, has_note_port: bool) -> EventList {
+    let notes = if has_note_port {
+        crate::note_input::NOTE_EVENT_ROOM
+    } else {
+        0
+    };
+    EventList::with_capacity(params * 3 + EVENT_HEADROOM + notes)
+}
 
 impl EventList {
     /// Room for `events` events, so a block's pushes don't grow it on the

@@ -26,9 +26,38 @@ pub const NOTE_DELAY_CAPACITY: usize = 4096;
 /// counted. Matches what a note-port effect's event list is sized for.
 pub const NOTE_BLOCK_CAPACITY: usize = 1024;
 
-/// Room beyond `NOTE_BLOCK_CAPACITY` for the note-offs that end held notes
-/// (the notes come from clips and keys on channel 0: at most 128).
-pub const RELEASE_ROOM: usize = 128;
+/// The notes an instrument can hold at once: 16 channels of 128 keys, the
+/// size `HeldNotes` tracks. Every one of them can need a release in a block.
+pub const HELD_NOTE_SLOTS: usize = 16 * 128;
+
+/// Room for a block's events: the capacity for everything plus the
+/// releases that always get through.
+pub const NOTE_EVENT_ROOM: usize = NOTE_BLOCK_CAPACITY + HELD_NOTE_SLOTS;
+
+/// The one admission rule of every host's event queue: an event is taken
+/// while the queue holds fewer than `cap`; a release (see `is_release_midi`)
+/// also while it holds fewer than `cap + HELD_NOTE_SLOTS`, so a full block
+/// never leaves a note hanging. `cap` is the named capacity the queue was
+/// built for, never `Vec::capacity()`, which may be larger.
+pub fn admit(len: usize, cap: usize, is_release: bool) -> bool {
+    len < cap || (is_release && len < cap + HELD_NOTE_SLOTS)
+}
+
+/// Whether a raw MIDI message ends sound: note-off, note-on with velocity 0,
+/// sustain off (CC 64 below 64), all sound off (CC 120), all notes off (CC 123).
+pub fn is_release_midi(data: [u8; 3]) -> bool {
+    match data[0] & 0xF0 {
+        0x80 => true,
+        0x90 => data[2] == 0,
+        0xB0 => is_release_cc(data[1], data[2]),
+        _ => false,
+    }
+}
+
+/// `is_release_midi` for a control change.
+pub fn is_release_cc(cc: u8, value: u8) -> bool {
+    (cc == 64 && value < 64) || cc == 120 || cc == 123
+}
 
 /// What `NoteInput::block` needs to know about the block and the slot.
 pub struct NoteBlock {
@@ -80,7 +109,7 @@ impl NoteInput {
             queue: VecDeque::with_capacity(NOTE_DELAY_CAPACITY),
             held: HeldNotes::default(),
             scratch: Vec::with_capacity(NOTE_OUT_CAPACITY),
-            due: Vec::with_capacity(NOTE_BLOCK_CAPACITY + RELEASE_ROOM),
+            due: Vec::with_capacity(NOTE_EVENT_ROOM),
             release_pending: false,
             last: None,
         }
@@ -152,9 +181,8 @@ impl NoteInput {
         self.due.clear();
         if self.release_pending {
             self.release_pending = false;
-            let room = NOTE_BLOCK_CAPACITY + RELEASE_ROOM;
             self.held.drain(|channel, key| {
-                if self.due.len() >= room {
+                if !admit(self.due.len(), NOTE_BLOCK_CAPACITY, true) {
                     return;
                 }
                 self.due.push(TapEvent {
@@ -175,7 +203,13 @@ impl NoteInput {
                 break;
             }
             self.queue.pop_front();
-            if self.due.len() >= NOTE_BLOCK_CAPACITY {
+            if !admit(
+                self.due.len(),
+                NOTE_BLOCK_CAPACITY,
+                event.kind == TapKind::NoteOff
+                    || (event.kind == TapKind::ControlChange
+                        && is_release_cc(event.key, event.a as u8)),
+            ) {
                 dropped.fetch_add(1, Ordering::Relaxed);
                 continue;
             }
