@@ -47,11 +47,16 @@ name = "envelope"
 version = "0.1.0"
 
 [[package]]
+name = "fft"
+version = "0.1.0"
+
+[[package]]
 name = "resampling"
 version = "0.1.0"
 dependencies = [
  "biquad",
  "envelope",
+ "stretch",
 ]
 
 [[package]]
@@ -64,3 +69,15 @@ dependencies = [
  "clap_test_host",
  "dynamics_core",
 ]
+
+[[package]]
+name = "stretch"
+version = "0.1.0"
+dependencies = [
+ "fft",
+ "xorshift",
+]
+
+[[package]]
+name = "xorshift"
+version = "0.1.0"

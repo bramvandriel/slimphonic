@@ -58,6 +58,10 @@ name = "envelope"
 version = "0.1.0"
 
 [[package]]
+name = "fft"
+version = "0.1.0"
+
+[[package]]
 name = "mix_law"
 version = "0.1.0"
 
@@ -67,6 +71,7 @@ version = "0.1.0"
 dependencies = [
  "biquad",
  "envelope",
+ "stretch",
 ]
 
 [[package]]
@@ -78,6 +83,14 @@ dependencies = [
  "clap_plugin_support",
  "clap_test_host",
  "transient_core",
+]
+
+[[package]]
+name = "stretch"
+version = "0.1.0"
+dependencies = [
+ "fft",
+ "xorshift",
 ]
 
 [[package]]
@@ -105,3 +118,7 @@ dependencies = [
  "biquad",
  "curve",
 ]
+
+[[package]]
+name = "xorshift"
+version = "0.1.0"

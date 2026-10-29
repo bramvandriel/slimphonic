@@ -90,7 +90,8 @@ const PARAM_PLAY_END: u32 = 25;
 const PARAM_STRETCH: u32 = 26;
 const PARAM_SAMPLE_TEMPO: u32 = 27;
 const PARAM_KEEP_ONSETS: u32 = 28;
-const PARAM_COUNT: u32 = 29;
+const PARAM_KEYS_KEEP_TEMPO: u32 = 29;
+const PARAM_COUNT: u32 = 30;
 
 /// A hard ceiling against runaway CPU from pathological input, not a
 /// default anyone reaches; not exposed in the Sampler's panel.
@@ -465,6 +466,7 @@ struct Params {
     stretch: AtomicF32,
     sample_tempo: AtomicF32,
     keep_onsets: AtomicF32,
+    keys_keep_tempo: AtomicF32,
 }
 
 /// C4 (MIDI 60), matching `TEST_NOTE` on the host side.
@@ -511,6 +513,8 @@ static PARAM_SPECS: [ParamSpec; PARAM_COUNT as usize] = [
     ParamSpec::new("Stretch", 0.0, 1.0, 0.0).stepped(),
     ParamSpec::new("Sample Tempo", 40.0, 300.0, 120.0),
     ParamSpec::new("Keep Onsets", 0.0, 1.0, 1.0).stepped(),
+    // With Stretch on, every key plays at the song tempo at its own pitch (adds latency).
+    ParamSpec::new("Keys Keep Tempo", 0.0, 1.0, 0.0).stepped(),
 ];
 
 impl Params {
@@ -546,8 +550,14 @@ impl Params {
             stretch: default(PARAM_STRETCH),
             sample_tempo: default(PARAM_SAMPLE_TEMPO),
             keep_onsets: default(PARAM_KEEP_ONSETS),
+            keys_keep_tempo: default(PARAM_KEYS_KEEP_TEMPO),
         }
     }
+    /// Keys keep tempo only works on a stretched sample.
+    fn keep_tempo_active(&self) -> bool {
+        self.stretch.get() >= 0.5 && self.keys_keep_tempo.get() >= 0.5
+    }
+
     /// How many voices may sound at once, from `PARAM_POLYPHONY`.
     fn polyphony_limit(&self) -> usize {
         self.polyphony
@@ -628,6 +638,7 @@ impl Params {
             PARAM_STRETCH => self.stretch.get() as f64,
             PARAM_SAMPLE_TEMPO => self.sample_tempo.get() as f64,
             PARAM_KEEP_ONSETS => self.keep_onsets.get() as f64,
+            PARAM_KEYS_KEEP_TEMPO => self.keys_keep_tempo.get() as f64,
             _ => return None,
         })
     }
@@ -664,6 +675,7 @@ impl Params {
             PARAM_STRETCH => self.stretch.set(v),
             PARAM_SAMPLE_TEMPO => self.sample_tempo.set(v),
             PARAM_KEEP_ONSETS => self.keep_onsets.set(v),
+            PARAM_KEYS_KEEP_TEMPO => self.keys_keep_tempo.set(v),
             _ => {}
         }
     }
@@ -709,6 +721,12 @@ struct Shared {
     next_generation: AtomicU64,
     /// The host, for `request_callback` and its `clap.voice-info`.
     host: AtomicPtr<ClapHost>,
+    /// The latency `clap.latency` reports: Keys keep tempo's while it is on with Stretch, else 0.
+    latency: AtomicU32,
+    /// What Keys keep tempo costs at the rate `activate` last got.
+    keep_tempo_latency: AtomicU32,
+    /// `activate` has run: a latency change asks the host to restart only from then on.
+    activated: AtomicBool,
     /// The host's `clap.voice-info`, looked up in `init`; null if it has
     /// none.
     host_voice_info: AtomicPtr<ClapHostVoiceInfo>,
@@ -745,6 +763,7 @@ impl PluginParams for Shared {
     /// reported from `on_main_thread`.
     fn after_flush_or_load(&self) {
         self.request_voice_info_report();
+        self.sync_latency();
     }
 
     fn value_to_text(id: u32, value: f64) -> Option<String> {
@@ -756,7 +775,8 @@ impl PluginParams for Shared {
             | PARAM_REMOVE_DC
             | PARAM_ENVELOPE_ACTIVE
             | PARAM_STRETCH
-            | PARAM_KEEP_ONSETS => if value >= 0.5 { "On" } else { "Off" }.to_string(),
+            | PARAM_KEEP_ONSETS
+            | PARAM_KEYS_KEEP_TEMPO => if value >= 0.5 { "On" } else { "Off" }.to_string(),
             PARAM_COARSE_TUNE => format!("{:+} st", value.round() as i32),
             PARAM_FINE_TUNE => format!("{value:+.0} ct"),
             PARAM_INTERP_QUALITY => ["None", "Cubic", "Sinc"]
@@ -851,10 +871,21 @@ const FINISHED_CAPACITY: usize = MAX_POLYPHONY as usize * 2;
 
 /// A voice pool that never reallocates: storage for `MAX_POLYPHONY`
 /// voices, limited to `polyphony`. Built off the audio thread.
-fn new_voice_pool(sample_rate: f64, polyphony: usize, bank: &Arc<SincBank>) -> VoicePool {
+fn new_voice_pool(
+    sample_rate: f64,
+    polyphony: usize,
+    bank: &Arc<SincBank>,
+    keep_tempo: bool,
+) -> VoicePool {
     let mut pool = VoicePool::new(MAX_POLYPHONY as usize, sample_rate as f32);
     pool.set_sinc_bank(Some(bank.clone()));
     pool.set_active_limit(polyphony);
+    // One stretcher per voice that may sound while Keys keep tempo is on; the scratch and the
+    // common latency are there either way, so a voice started before a restart still lines up.
+    pool.enable_keep_tempo(
+        sample_rate.round() as u32,
+        if keep_tempo { polyphony } else { 0 },
+    );
     pool
 }
 
@@ -981,6 +1012,9 @@ fn new_instance(host: *const ClapHost) -> Plugin {
             swap: Mailbox::new(),
             next_generation: AtomicU64::new(0),
             host: AtomicPtr::new(host as *mut ClapHost),
+            latency: AtomicU32::new(0),
+            keep_tempo_latency: AtomicU32::new(0),
+            activated: AtomicBool::new(false),
             host_voice_info: AtomicPtr::new(std::ptr::null_mut()),
             reported_voice_count: AtomicU32::new(DEFAULT_POLYPHONY as u32),
             voice_info_callback_pending: AtomicBool::new(false),
@@ -997,7 +1031,7 @@ fn new_instance(host: *const ClapHost) -> Plugin {
         AudioState {
             sample_rate,
             asset,
-            voice_pool: new_voice_pool(sample_rate, DEFAULT_POLYPHONY as usize, &sinc_bank),
+            voice_pool: new_voice_pool(sample_rate, DEFAULT_POLYPHONY as usize, &sinc_bank, false),
             voice_pool_capacity: DEFAULT_POLYPHONY as usize,
             asset_generation: 0,
             derived: None,
@@ -1013,6 +1047,31 @@ fn new_instance(host: *const ClapHost) -> Plugin {
 }
 
 impl Shared {
+    /// The latency the params ask for: every voice sounds that far behind its key while Keys
+    /// keep tempo is on with Stretch, so the host can compensate; none otherwise.
+    fn wanted_latency(&self) -> u32 {
+        if self.params.keep_tempo_active() {
+            self.keep_tempo_latency.load(Ordering::Relaxed)
+        } else {
+            0
+        }
+    }
+
+    /// Any thread: publishes a changed latency and asks the host to restart so it reads it
+    /// (and `activate` builds the stretchers).
+    fn sync_latency(&self) {
+        let wanted = self.wanted_latency();
+        if self.latency.swap(wanted, Ordering::Relaxed) != wanted
+            && self.activated.load(Ordering::Relaxed)
+        {
+            let host = self.host.load(Ordering::Relaxed);
+            if !host.is_null() {
+                // SAFETY: the host outlives the plugin; `request_restart` is `[thread-safe]`.
+                unsafe { ((*host).request_restart)(host) };
+            }
+        }
+    }
+
     /// Looks up the host's `clap.voice-info`. Main thread, from `init`.
     fn query_host_voice_info(&self) {
         // SAFETY: the host outlives the plugin; `get_extension` may be
@@ -1217,6 +1276,7 @@ impl Shared {
                 self.sample_rate(),
                 self.params.polyphony_limit(),
                 &self.sinc_bank,
+                self.params.keep_tempo_active(),
             ),
             generation,
             derived: None,
@@ -1246,15 +1306,21 @@ unsafe extern "C" fn plugin_activate(
         audio.sample_rate = sample_rate.max(1.0);
         inst.sample_rate_bits
             .store(audio.sample_rate.to_bits(), Ordering::Relaxed);
+        // A sample loaded before activation; main thread, so collected at once. Its pool was
+        // built for the params of the time, so this one replaces it.
+        inst.install_pending_swap(audio);
+        inst.swap.collect_retired();
         audio.voice_pool_capacity = inst.params.polyphony_limit();
         audio.voice_pool = new_voice_pool(
             audio.sample_rate,
             audio.voice_pool_capacity,
             &inst.sinc_bank,
+            inst.params.keep_tempo_active(),
         );
-        // A sample loaded before activation; main thread, so collected at once.
-        inst.install_pending_swap(audio);
-        inst.swap.collect_retired();
+        inst.keep_tempo_latency
+            .store(audio.voice_pool.keep_tempo_lead() as u32, Ordering::Relaxed);
+        inst.latency.store(inst.wanted_latency(), Ordering::Relaxed);
+        inst.activated.store(true, Ordering::Relaxed);
         true
     })
 }
@@ -1391,6 +1457,8 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
         inst.segments
             .sort_unstable_by_key(|(time, order, _)| (*time, *order));
 
+        shared.sync_latency();
+
         // Every `PARAM_VALUE` event was applied in the scan above, so every
         // segment sees the block's final param state.
         let interp_quality = interp_quality_from_param(params.interp_quality.get());
@@ -1445,14 +1513,28 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
                         .regions(inst.render_asset().frame_count())
                         .0
                         .start as f64;
-                    inst.voice_pool.note_on_at(
-                        key,
-                        note_id,
-                        ratio,
-                        envelope,
-                        start_frame,
-                        velocity,
-                    );
+                    if params.keep_tempo_active() {
+                        // The playhead moves by the sample-rate ratio alone, whatever the key.
+                        let tempo_speed = inst.asset.sample_rate as f32 / inst.sample_rate as f32;
+                        inst.voice_pool.note_on_keep_tempo(
+                            key,
+                            note_id,
+                            ratio,
+                            envelope,
+                            start_frame,
+                            velocity,
+                            tempo_speed,
+                        );
+                    } else {
+                        inst.voice_pool.note_on_at(
+                            key,
+                            note_id,
+                            ratio,
+                            envelope,
+                            start_frame,
+                            velocity,
+                        );
+                    }
                 }
                 // Ungated whenever Envelope is off, so a note-off never chokes the
                 // sample early; the release point is still recorded for
@@ -1720,6 +1802,16 @@ static SAMPLER_PLAYHEAD_EXT: ClapPluginSamplerPlayhead = ClapPluginSamplerPlayhe
     get: sampler_playhead_get,
 };
 
+// clap.latency
+
+unsafe extern "C" fn latency_get(plugin: *const ClapPlugin) -> u32 {
+    clap_abi::ffi_guard(0, || {
+        Plugin::shared_of(plugin).latency.load(Ordering::Relaxed)
+    })
+}
+
+static LATENCY_EXT: ClapPluginLatency = ClapPluginLatency { get: latency_get };
+
 // clap.params
 
 static PARAMS_EXT: ClapPluginParams = Plugin::params_ext();
@@ -1728,7 +1820,7 @@ static PARAMS_EXT: ClapPluginParams = Plugin::params_ext();
 // then the sample path (`u32` length + UTF-8; 0 = default tone).
 
 const STATE_MAGIC: u32 = 0x534d_504c; // "SMPL"
-const STATE_VERSION: u32 = 3;
+const STATE_VERSION: u32 = 4;
 
 unsafe extern "C" fn state_save(plugin: *const ClapPlugin, stream: *const ClapOStream) -> bool {
     clap_abi::ffi_guard(false, || {
@@ -1873,6 +1965,8 @@ unsafe extern "C" fn plugin_get_extension(
             &VOICE_INFO_EXT as *const ClapPluginVoiceInfo as *const c_void
         } else if id == CLAP_EXT_PARAMS {
             &PARAMS_EXT as *const ClapPluginParams as *const c_void
+        } else if id == CLAP_EXT_LATENCY {
+            &LATENCY_EXT as *const ClapPluginLatency as *const c_void
         } else if id == CLAP_EXT_STATE {
             &STATE_EXT as *const ClapPluginState as *const c_void
         } else if id == CLAP_EXT_SAMPLER_PLAYHEAD {
@@ -2634,6 +2728,27 @@ mod handoff_tests {
     }
 
     #[test]
+    fn a_v3_blob_is_refused() {
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let plugin = clap_test_host::TestPlugin::new(&clap_entry, PLUGIN_ID);
+        plugin.flush_values(&[(PARAM_ATTACK, 0.5)]);
+        let params = Params::new();
+        let mut bytes = STATE_MAGIC.to_le_bytes().to_vec();
+        bytes.extend_from_slice(&3u32.to_le_bytes());
+        for id in 0..PARAM_KEYS_KEEP_TEMPO {
+            let v = if id == PARAM_ATTACK {
+                9.0
+            } else {
+                params.value(id).unwrap()
+            };
+            bytes.extend_from_slice(&v.to_le_bytes());
+        }
+        bytes.extend_from_slice(&0u32.to_le_bytes());
+        assert!(!plugin.load(&bytes));
+        assert_eq!(plugin.get_value(PARAM_ATTACK), Some(0.5));
+    }
+
+    #[test]
     fn state_round_trips_every_param_and_the_path() {
         let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
         let dir =
@@ -2662,7 +2777,7 @@ mod handoff_tests {
                 (id as u32, v)
             })
             .collect();
-        assert_eq!(values.len(), 29, "every param is round-tripped");
+        assert_eq!(values.len(), 30, "every param is round-tripped");
         first.flush_values(&values);
         let blob = state_with_path_and_values(path, &first);
         let second = clap_test_host::TestPlugin::new(&clap_entry, PLUGIN_ID);
@@ -3138,6 +3253,295 @@ mod stretch_tests {
 }
 
 /// `process`'s install rule for a finished build, without a worker.
+#[cfg(test)]
+mod keep_tempo_tests {
+    use super::*;
+    use clap_test_host::TestPlugin;
+
+    const BLOCK: usize = 256;
+    const RATE: f32 = 48_000.0;
+
+    fn serial() -> std::sync::MutexGuard<'static, ()> {
+        crate::handoff_tests::SERIAL
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn pcm_of(frames: u32, mut value_at: impl FnMut(u32) -> f32) -> Vec<u8> {
+        let mut bytes = frames.to_le_bytes().to_vec();
+        for i in 0..frames {
+            for _ in 0..2 {
+                bytes.extend_from_slice(&value_at(i).to_le_bytes());
+            }
+        }
+        bytes
+    }
+
+    fn sine_pcm(frames: u32, hz: f32) -> Vec<u8> {
+        pcm_of(frames, |i| {
+            0.5 * (std::f32::consts::TAU * hz * i as f32 / RATE).sin()
+        })
+    }
+
+    /// Silence, then a 440 Hz tone from `onset` on.
+    fn tone_after_silence_pcm(frames: u32, onset: u32) -> Vec<u8> {
+        pcm_of(frames, |i| {
+            if i < onset {
+                0.0
+            } else {
+                0.5 * (std::f32::consts::TAU * 440.0 * i as f32 / RATE).sin()
+            }
+        })
+    }
+
+    fn noise_pcm(frames: u32) -> Vec<u8> {
+        let mut seed = 0x2468_ace1u32;
+        pcm_of(frames, |_| {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (seed >> 9) as f32 / (1u32 << 23) as f32 - 0.5
+        })
+    }
+
+    fn audio(plugin: &TestPlugin) -> &AudioState {
+        // SAFETY: the test thread is the only one processing this instance.
+        unsafe { Plugin::audio_of(plugin.ptr()) }
+    }
+
+    /// Stretch on at the song's own tempo (so the asset is played as is), the envelope off,
+    /// Keys keep tempo as given.
+    fn sampler(pcm: &[u8], keys_keep_tempo: bool, extra: &[(u32, f64)]) -> TestPlugin {
+        let plugin = TestPlugin::new(&clap_entry, PLUGIN_ID);
+        assert!(plugin.load(pcm));
+        let mut params = vec![
+            (PARAM_STRETCH, 1.0),
+            (PARAM_SAMPLE_TEMPO, 120.0),
+            (PARAM_ENVELOPE_ACTIVE, 0.0),
+            (PARAM_KEYS_KEEP_TEMPO, keys_keep_tempo as u8 as f64),
+        ];
+        params.extend_from_slice(extra);
+        plugin.flush_values(&params);
+        restart(&plugin);
+        plugin.set_transport_tempo(Some(120.0));
+        block(&plugin, &[]);
+        block(&plugin, &[]);
+        plugin
+    }
+
+    /// What a host does on `request_restart`: stop, deactivate, activate, start.
+    fn restart(plugin: &TestPlugin) {
+        let ptr = plugin.ptr();
+        // SAFETY: the test thread owns the instance and nothing is processing.
+        unsafe {
+            ((*ptr).stop_processing)(ptr);
+            ((*ptr).deactivate)(ptr);
+            assert!(((*ptr).activate)(ptr, RATE as f64, 1, 8192));
+            assert!(((*ptr).start_processing)(ptr));
+        }
+    }
+
+    fn block(plugin: &TestPlugin, keys: &[i16]) -> Vec<f32> {
+        let (mut l, mut r) = (vec![0.0f32; BLOCK], vec![0.0f32; BLOCK]);
+        plugin.process(None, &mut l, &mut r, keys);
+        l
+    }
+
+    /// The note on `key` until its voice has ended (at most `max` frames), whole blocks.
+    fn play_out(plugin: &TestPlugin, key: i16, max: usize) -> Vec<f32> {
+        let mut out = block(plugin, &[key]);
+        while audio(plugin).voice_pool.active_voice_count() > 0 && out.len() < max {
+            out.extend(block(plugin, &[]));
+        }
+        out
+    }
+
+    /// One stretcher interval at 48 kHz.
+    const INTERVAL: usize = 512;
+
+    /// Where the signal's level (a 128-frame RMS) first rises above, and last falls below,
+    /// half of the steady level of the middle.
+    fn half_level_edges(x: &[f32]) -> (usize, usize) {
+        let win = 128;
+        let rms =
+            |at: usize| (x[at..at + win].iter().map(|v| v * v).sum::<f32>() / win as f32).sqrt();
+        let steady = (0..8)
+            .map(|k| rms(x.len() / 2 - 4 * win + k * win))
+            .fold(0.0f32, f32::max);
+        let mut loud = (0..x.len() - win).filter(|&i| rms(i) > 0.5 * steady);
+        let first = loud.next().expect("sound");
+        (first, loud.next_back().unwrap_or(first))
+    }
+
+    /// The frequency of a tone in `x[from..to]`, from its rising zero crossings.
+    fn frequency(x: &[f32], from: usize, to: usize) -> f32 {
+        let rising: Vec<usize> = (from + 1..to)
+            .filter(|&i| x[i - 1] < 0.0 && x[i] >= 0.0)
+            .collect();
+        let (first, last) = (rising[0], *rising.last().unwrap());
+        (rising.len() - 1) as f32 * RATE / (last - first) as f32
+    }
+
+    #[test]
+    fn with_keys_keep_tempo_a_fifth_up_lasts_as_long_as_the_root() {
+        let _s = serial();
+        let pcm = tone_after_silence_pcm(48_000, 12_000);
+        let on = sampler(&pcm, true, &[]);
+        let root = half_level_edges(&play_out(&on, 60, 200_000));
+        let fifth = half_level_edges(&play_out(&sampler(&pcm, true, &[]), 67, 200_000));
+        assert!(
+            root.1.abs_diff(fifth.1) <= INTERVAL && root.0.abs_diff(fifth.0) <= INTERVAL,
+            "root {root:?}, fifth {fifth:?}"
+        );
+        // Without it the fifth is tape-style: a third shorter.
+        let off = sampler(&pcm, false, &[]);
+        let tape = play_out(&off, 67, 200_000).len();
+        assert!(tape + 10_000 < root.1, "{tape} frames against {}", root.1);
+    }
+
+    #[test]
+    fn the_pitch_of_a_shifted_key_is_its_key() {
+        let _s = serial();
+        let plugin = sampler(&sine_pcm(48_000, 440.0), true, &[(PARAM_ROOT_KEY, 69.0)]);
+        let out = play_out(&plugin, 81, 200_000);
+        let hz = frequency(&out, 12_000, 36_000);
+        assert!((hz - 880.0).abs() < 3.0, "{hz} Hz");
+        let down = play_out(
+            &sampler(&sine_pcm(48_000, 440.0), true, &[(PARAM_ROOT_KEY, 69.0)]),
+            57,
+            200_000,
+        );
+        let hz = frequency(&down, 12_000, 36_000);
+        assert!((hz - 220.0).abs() < 3.0, "{hz} Hz an octave down");
+    }
+
+    #[test]
+    fn all_keys_line_up_after_the_reported_latency() {
+        let _s = serial();
+        let pcm = tone_after_silence_pcm(48_000, 12_000);
+        let mut onsets = Vec::new();
+        for key in [60, 65, 55] {
+            let plugin = sampler(&pcm, true, &[]);
+            let latency = plugin.latency().expect("latency") as usize;
+            let (onset, _) = half_level_edges(&play_out(&plugin, key, 200_000));
+            assert!(
+                onset.abs_diff(12_000 + latency) <= INTERVAL,
+                "key {key}: onset {onset}, expected {}",
+                12_000 + latency
+            );
+            onsets.push(onset);
+        }
+        assert!(onsets[0].abs_diff(onsets[1]) <= INTERVAL, "{onsets:?}");
+    }
+
+    #[test]
+    fn switching_it_requests_a_restart_and_reports_the_latency() {
+        let _s = serial();
+        let plugin = TestPlugin::new(&clap_entry, PLUGIN_ID);
+        assert_eq!(plugin.latency(), Some(0));
+        let (mut l, mut r) = (vec![0.0f32; BLOCK], vec![0.0f32; BLOCK]);
+        let mut set = |values: &[(u32, f64)]| {
+            let events: Vec<_> = values
+                .iter()
+                .map(|&(id, v)| clap_test_host::param_event(0, id, v))
+                .collect();
+            plugin.process_params(None, &mut l, &mut r, &events);
+        };
+        // Keys keep tempo needs Stretch: alone it costs nothing.
+        set(&[(PARAM_KEYS_KEEP_TEMPO, 1.0)]);
+        assert_eq!(plugin.latency(), Some(0));
+        assert_eq!(plugin.restart_requests(), 0);
+        set(&[(PARAM_STRETCH, 1.0)]);
+        let wanted = resampling::keep_tempo_latency(48_000) as u32;
+        assert!(wanted > 0);
+        assert_eq!(plugin.latency(), Some(wanted));
+        assert_eq!(plugin.restart_requests(), 1);
+        set(&[]);
+        assert_eq!(plugin.restart_requests(), 1, "asked once");
+        set(&[(PARAM_KEYS_KEEP_TEMPO, 0.0)]);
+        assert_eq!(plugin.latency(), Some(0));
+        assert_eq!(plugin.restart_requests(), 2);
+        // Through a flush too (the host's parameter write while idle).
+        plugin.flush_values(&[(PARAM_KEYS_KEEP_TEMPO, 1.0)]);
+        assert_eq!(plugin.latency(), Some(wanted));
+        assert_eq!(plugin.restart_requests(), 3);
+    }
+
+    #[test]
+    fn off_by_default_and_bit_for_bit_as_before() {
+        let _s = serial();
+        assert_eq!(PARAM_SPECS[PARAM_KEYS_KEEP_TEMPO as usize].default, 0.0);
+        let pcm = noise_pcm(20_000);
+        let untouched = TestPlugin::new(&clap_entry, PLUGIN_ID);
+        assert!(untouched.load(&pcm));
+        untouched.set_transport_tempo(Some(120.0));
+        block(&untouched, &[]);
+        let stretch_on = sampler(&pcm, false, &[(PARAM_ENVELOPE_ACTIVE, 1.0)]);
+        // Keys keep tempo on without Stretch does nothing either.
+        let switch_only = TestPlugin::new(&clap_entry, PLUGIN_ID);
+        assert!(switch_only.load(&pcm));
+        switch_only.flush_values(&[(PARAM_KEYS_KEEP_TEMPO, 1.0)]);
+        restart(&switch_only);
+        switch_only.set_transport_tempo(Some(120.0));
+        block(&switch_only, &[]);
+        let reference = play_out(&untouched, 67, 100_000);
+        assert_eq!(reference, play_out(&stretch_on, 67, 100_000));
+        assert_eq!(reference, play_out(&switch_only, 67, 100_000));
+        assert_eq!(switch_only.latency(), Some(0));
+    }
+
+    #[test]
+    fn a_crossfaded_loop_stays_finite_and_bounded_with_keys_keep_tempo_on() {
+        let _s = serial();
+        let plugin = sampler(
+            &sine_pcm(24_000, 440.0),
+            true,
+            &[(PARAM_LOOP_MODE, 1.0), (PARAM_LOOP_CROSSFADE, 0.3)],
+        );
+        let mut out = block(&plugin, &[67]);
+        for _ in 0..600 {
+            out.extend(block(&plugin, &[]));
+        }
+        assert!(out.iter().all(|v| v.is_finite() && v.abs() < 1.0));
+        let tail = &out[out.len() - 48_000..];
+        let rms = (tail.iter().map(|v| v * v).sum::<f32>() / tail.len() as f32).sqrt();
+        assert!(rms > 0.15, "still sounding after three loops: rms {rms}");
+    }
+
+    #[test]
+    fn process_allocates_nothing_with_keys_keep_tempo_on() {
+        let _s = serial();
+        // Four voices of four keys at different pitches, retriggered so the oldest is stolen
+        // and a stretcher goes back and forth between voices.
+        let plugin = sampler(
+            &noise_pcm(480_000),
+            true,
+            &[(PARAM_POLYPHONY, 4.0), (PARAM_LOOP_MODE, 1.0)],
+        );
+        let (mut l, mut r) = (vec![0.0f32; BLOCK], vec![0.0f32; BLOCK]);
+        let mut run = |n: usize| {
+            let keys: &[i16] = match n % 8 {
+                0 => &[48, 55, 60, 64],
+                4 => &[67, 72],
+                _ => &[],
+            };
+            plugin.process(None, &mut l, &mut r, keys);
+            assert!(l.iter().chain(&r).all(|v| v.is_finite()));
+        };
+        for n in 0..40 {
+            run(n);
+        }
+        let (allocs, frees) = (
+            alloc_counter::thread_alloc_count(),
+            alloc_counter::thread_free_count(),
+        );
+        for n in 40..200 {
+            run(n);
+        }
+        assert_eq!(alloc_counter::thread_alloc_count(), allocs, "allocations");
+        assert_eq!(alloc_counter::thread_free_count(), frees, "frees");
+        assert!(audio(&plugin).voice_pool.active_voice_count() > 0);
+    }
+}
+
 #[cfg(test)]
 mod derive_install_tests {
     use super::*;

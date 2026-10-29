@@ -400,6 +400,66 @@ fn sampler_chord_subject(path: &Path, interpolation: f32) -> Subject<'static> {
     })
 }
 
+/// Sixteen held keys over two octaves on a 10 s noise sample with Stretch and Keys keep
+/// tempo on (Sinc, the song at the sample's tempo): every key but the root is stretched.
+/// The instrument is restarted after the switch, as the host does for its latency change,
+/// which is when the stretchers are built.
+fn sampler_keys_subject(path: &Path) -> Subject<'static> {
+    let info = plugin_info(path);
+    let (mut sampler, controls) =
+        instantiate_instrument(&info, 48_000, FRAMES).expect("sampler loads");
+    for (name, value) in [
+        ("Polyphony", 64.0),
+        ("Envelope", 0.0),
+        ("Interpolation", 2.0),
+        ("Stretch", 1.0),
+        ("Sample Tempo", 120.0),
+        ("Keys Keep Tempo", 1.0),
+        // The keys stay held for the whole run, longer than the sample.
+        ("Loop Mode", 1.0),
+    ] {
+        set_control(&controls, name, value);
+    }
+    let frames = 48_000 * 10;
+    let mut samples = vec![0.0f32; frames * 2];
+    noise(7, &mut samples);
+    let buffer = crate::audio::AudioBuffer { samples, frames };
+    let main = sampler
+        .as_any_mut()
+        .downcast_mut::<ClapInstrument>()
+        .and_then(|s| s.main_thread_mut())
+        .expect("a main-thread half");
+    assert!(main.load_sample(&buffer), "the sample loads");
+    let transport = transport();
+    // One block so the params reach the plugin, then the restart that builds the stretchers.
+    let mut scratch = vec![0.0f32; FRAMES * 2];
+    sampler.render(&mut scratch, 2, 48_000, 1.0, 1.0, &transport);
+    let main = sampler
+        .as_any_mut()
+        .downcast_mut::<ClapInstrument>()
+        .and_then(|s| s.main_thread_mut())
+        .expect("a main-thread half");
+    let with_audio_lock = |f: &mut dyn FnMut()| {
+        f();
+        true
+    };
+    let ctx = crate::plugin_gui::RestartContext {
+        heartbeat: None,
+        with_audio_lock: &with_audio_lock,
+    };
+    let report = crate::plugin_gui::NativeGui::service_restart(main, &ctx);
+    println!("[bench] sampler keys16 restart: {report:?}");
+    Box::new(move |block, out| {
+        if block == 0 {
+            for i in 0..16u8 {
+                sampler.note_on_at(48 + i * 3 / 2, 100, 0, 0, false);
+            }
+        }
+        out.fill(0.0);
+        sampler.render(out, 2, 48_000, 1.0, 1.0, &transport);
+    })
+}
+
 /// The Drum Kit playing a sixteenth-note pattern over three pads (a
 /// 70 Hz kick, a noise snare, a short hat), its bus stages set by
 /// `preset` (Glue, Transients, Warmth), so the bus cost shows against the voices'.
@@ -672,6 +732,11 @@ fn bench_clap_host() {
         });
         report("sampler", label, &m);
     }
+    // Keys keep tempo; no baseline, an older sampler has no such switch.
+    let sampler_clap =
+        plugin_path("slimphonic_sampler", "sampler.clap", None).expect("the current .clap");
+    let m = measure(sampler_keys_subject(&sampler_clap), None, false);
+    report("sampler", "keys16", &m);
     for (label, warmth) in [("dry", 0.0), ("warmth", 70.0)] {
         let m = pair("slimphonic_drumkit", "drumkit.clap", &|p| {
             drumkit_subject(p, &[("Warmth", warmth)])

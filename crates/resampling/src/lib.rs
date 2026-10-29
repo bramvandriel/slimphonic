@@ -9,9 +9,13 @@
 //! Export, built on the same [`SincKernel`] the take drift correction uses.
 
 pub mod batch;
+mod keep_tempo;
 mod sinc_kernel;
 
 pub use batch::{convert, output_len, SampleRateConverter};
+pub use keep_tempo::{
+    keep_tempo_latency, KeepTempoStretcher, KEEP_TEMPO_BLOCK_SECS, KEEP_TEMPO_MAX_PITCH,
+};
 pub use sinc_kernel::SincKernel;
 
 use std::sync::Arc;
@@ -584,6 +588,8 @@ pub struct Voice {
     /// of them done; `fade_pos >= fade_len` is no ramp.
     fade_len: u32,
     fade_pos: u32,
+    /// Keys-keep-tempo state; `None` for a tape-style voice.
+    kt: Option<keep_tempo::KeepTempoVoice>,
 }
 
 impl Voice {
@@ -610,6 +616,7 @@ impl Voice {
             tune_factor: 1.0,
             fade_len: 0,
             fade_pos: 0,
+            kt: None,
         }
     }
 
@@ -637,7 +644,11 @@ impl Voice {
     }
 
     pub fn is_finished(&self, source_len: usize) -> bool {
-        self.envelope.is_finished() || self.playhead >= source_len as f64
+        match &self.kt {
+            // The source ending is not the end: its tail is still in the stretcher.
+            Some(kt) => self.envelope.is_finished() || kt.drain == Some(0),
+            None => self.envelope.is_finished() || self.playhead >= source_len as f64,
+        }
     }
 
     /// The raw playhead in source frames, for a GUI playhead marker.
@@ -657,10 +668,23 @@ impl Voice {
     /// Sampler's "Envelope" toggle off).
     fn trigger_release(&mut self, gate: bool) {
         if self.release_started_at.is_none() {
-            self.release_started_at = Some(self.playhead.round() as i64);
+            // A keep-tempo voice reads ahead of what is audible, so its anchor is where the
+            // note would be had it started on the key press, not the playhead.
+            self.release_started_at = Some(match &self.kt {
+                Some(kt) => (kt.start + kt.elapsed * kt.speed as f64).round() as i64,
+                None => self.playhead.round() as i64,
+            });
         }
         if gate {
-            self.envelope.note_off();
+            match &mut self.kt {
+                // The envelope runs `lead` frames behind the key, with the audio.
+                Some(kt) => {
+                    if kt.release_in.is_none() {
+                        kt.release_in = Some(kt.lead);
+                    }
+                }
+                None => self.envelope.note_off(),
+            }
         }
     }
 
@@ -718,41 +742,53 @@ impl Voice {
             if self.is_finished(left.len()) {
                 break;
             }
-            let (raw_l, raw_r) = if let (InterpolationQuality::Sinc, Some(table)) = (quality, table)
-            {
-                table.interpolate_stereo(left, right, self.playhead, self.release_started_at)
-            } else if quality == InterpolationQuality::Sinc {
-                // One kernel for both channels.
-                sinc_interpolate_stereo(
-                    left,
-                    right,
-                    self.playhead,
-                    cutoff_scale,
-                    8,
-                    self.release_started_at,
-                )
-            } else {
-                (
-                    Self::read_at(
-                        left,
-                        self.playhead,
-                        quality,
-                        cutoff_scale,
-                        self.release_started_at,
-                    ),
-                    Self::read_at(
-                        right,
-                        self.playhead,
-                        quality,
-                        cutoff_scale,
-                        self.release_started_at,
-                    ),
-                )
-            };
+            let (raw_l, raw_r) = self.read_pair(left, right, quality, table, cutoff_scale);
             let env = self.envelope.advance() * self.fade_gain();
             out_l[i] += raw_l * env * self.gain * self.pan_gains.0;
             out_r[i] += raw_r * env * self.gain * self.pan_gains.1;
             self.playhead += self.ratio() as f64;
+        }
+    }
+
+    /// Both channels at the playhead.
+    #[inline]
+    fn read_pair<L: PlaybackSource + ?Sized, R: PlaybackSource + ?Sized>(
+        &self,
+        left: &L,
+        right: &R,
+        quality: InterpolationQuality,
+        table: Option<&SincTable>,
+        cutoff_scale: f32,
+    ) -> (f32, f32) {
+        if let (InterpolationQuality::Sinc, Some(table)) = (quality, table) {
+            table.interpolate_stereo(left, right, self.playhead, self.release_started_at)
+        } else if quality == InterpolationQuality::Sinc {
+            // One kernel for both channels.
+            sinc_interpolate_stereo(
+                left,
+                right,
+                self.playhead,
+                cutoff_scale,
+                8,
+                self.release_started_at,
+            )
+        } else {
+            (
+                Self::read_at(
+                    left,
+                    self.playhead,
+                    quality,
+                    cutoff_scale,
+                    self.release_started_at,
+                ),
+                Self::read_at(
+                    right,
+                    self.playhead,
+                    quality,
+                    cutoff_scale,
+                    self.release_started_at,
+                ),
+            )
         }
     }
 
@@ -792,6 +828,8 @@ pub struct VoicePool {
     sample_rate: f32,
     next_age: u64,
     sinc_bank: Option<Arc<SincBank>>,
+    /// Stretchers and scratch for keys-keep-tempo voices, once enabled.
+    kt: Option<keep_tempo::KeepTempoPool>,
 }
 
 impl VoicePool {
@@ -802,6 +840,7 @@ impl VoicePool {
             sample_rate,
             next_age: 0,
             sinc_bank: None,
+            kt: None,
         }
     }
 
@@ -817,7 +856,9 @@ impl VoicePool {
 
     /// Kills every voice at once, keeping the allocation: real-time safe.
     pub fn reset(&mut self) {
-        self.voices.clear();
+        while let Some(voice) = self.voices.pop() {
+            Self::recycle(&mut self.kt, voice);
+        }
         self.next_age = 0;
     }
 
@@ -832,9 +873,7 @@ impl VoicePool {
     pub fn set_active_limit(&mut self, limit: usize) {
         self.capacity = limit.clamp(1, self.voices.capacity().max(1));
         while self.voices.len() > self.capacity {
-            if let Some((oldest, _)) = self.voices.iter().enumerate().min_by_key(|(_, v)| v.age) {
-                self.voices.remove(oldest);
-            }
+            self.steal_oldest();
         }
     }
 
@@ -904,10 +943,7 @@ impl VoicePool {
         gain: f32,
     ) {
         if self.voices.len() >= self.capacity {
-            if let Some((steal_idx, _)) = self.voices.iter().enumerate().min_by_key(|(_, v)| v.age)
-            {
-                self.voices.remove(steal_idx);
-            }
+            self.steal_oldest();
         }
         let envelope = AdsrEnvelope::new(envelope_params, self.sample_rate);
         let age = self.next_age;
@@ -960,7 +996,15 @@ impl VoicePool {
     /// Immediately removes every voice matching `note`, no release tail:
     /// what a choke group needs (a closed hi-hat choking an open one).
     pub fn choke(&mut self, note: u8) {
-        self.voices.retain(|v| v.note != note);
+        let mut i = 0;
+        while i < self.voices.len() {
+            if self.voices[i].note == note {
+                let voice = self.voices.remove(i);
+                Self::recycle(&mut self.kt, voice);
+            } else {
+                i += 1;
+            }
+        }
     }
 
     /// Mixes every active voice into `out` (not cleared first) and drops
@@ -1003,16 +1047,7 @@ impl VoicePool {
         out_l: &mut [f32],
         out_r: &mut [f32],
     ) {
-        for voice in &mut self.voices {
-            voice.render_stereo(
-                left,
-                right,
-                quality,
-                self.sinc_bank.as_deref(),
-                out_l,
-                out_r,
-            );
-        }
+        self.render_voices_stereo(left, right, quality, out_l, out_r);
         self.drop_finished(left.len(), None);
     }
 
@@ -1029,16 +1064,7 @@ impl VoicePool {
         out_r: &mut [f32],
         finished: &mut Vec<(u8, i64)>,
     ) {
-        for voice in &mut self.voices {
-            voice.render_stereo(
-                left,
-                right,
-                quality,
-                self.sinc_bank.as_deref(),
-                out_l,
-                out_r,
-            );
-        }
+        self.render_voices_stereo(left, right, quality, out_l, out_r);
         self.drop_finished(left.len(), Some(finished));
     }
 
@@ -1046,15 +1072,19 @@ impl VoicePool {
     /// `(note, note_id)` to `finished` if given. Never allocates for the
     /// pool itself; `finished` grows only past its capacity.
     fn drop_finished(&mut self, source_len: usize, mut finished: Option<&mut Vec<(u8, i64)>>) {
-        self.voices.retain(|v| {
-            let done = v.is_finished(source_len);
-            if done {
+        let mut i = 0;
+        while i < self.voices.len() {
+            let v = &self.voices[i];
+            if v.is_finished(source_len) {
                 if let Some(finished) = finished.as_mut() {
                     finished.push((v.note, v.note_id));
                 }
+                let voice = self.voices.remove(i);
+                Self::recycle(&mut self.kt, voice);
+            } else {
+                i += 1;
             }
-            !done
-        });
+        }
     }
 }
 

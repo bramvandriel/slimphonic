@@ -132,6 +132,10 @@ const HALVE_LABEL: &str = "\u{f7}2";
 const DOUBLE_LABEL: &str = "\u{d7}2";
 /// Said beside the tempo while Stretch and Key track are both on.
 const REPITCH_NOTE: &str = " \u{b7} other keys repitch";
+/// The latency is Keys keep tempo's whole cost: 3072 frames, 64 ms at 48 kHz.
+const KEYS_KEEP_TEMPO_HINT: &str =
+    "Every key plays at the song tempo at its own pitch (adds about \
+     65 ms of latency, made up by the DAW; more CPU per voice)";
 const BROWSE_LABEL: &str = "Browse for Sample";
 
 /// The edit-control values that change the effective trace, so it's only
@@ -1005,6 +1009,18 @@ fn stretch_pane(ui: &mut egui::Ui, p: &Panes, height: f32, width: Option<f32>) -
             )
             .on_hover_text("Keep drum hits sharp: each hit plays unstretched");
         }
+        if let Some(keys) = p.control("Keys Keep Tempo") {
+            // Only a stretched sample has a tempo to keep.
+            widget_state_scope(ui, WidgetState::active_if(on), |ui| {
+                toggle_pill(
+                    ui,
+                    keys,
+                    "Keys keep tempo",
+                    pill_width_for(ui, &["Keys keep tempo"]),
+                )
+                .on_hover_text(KEYS_KEEP_TEMPO_HINT);
+            });
+        }
     };
     let Some(ctrl) = p.control("Stretch") else {
         return titled_pane(ui, "Stretch", height, width, content).0;
@@ -1015,7 +1031,7 @@ fn stretch_pane(ui: &mut egui::Ui, p: &Panes, height: f32, width: Option<f32>) -
     }
     switch.on_hover_text(
         "Stretch fits the sample to the song tempo at the root key; other keys change speed \
-         with pitch, tape style",
+         with pitch, tape style, unless Keys keep tempo is on",
     );
     rect
 }
@@ -1153,7 +1169,7 @@ fn draw_display(
         sample_bpm,
         sample_bars(region_secs, sample_bpm, meter.quarters_per_bar()),
     );
-    let repitch = p.stretching() && p.is_on("Keyboard Tracking");
+    let repitch = p.stretching() && p.is_on("Keyboard Tracking") && !p.is_on("Keys Keep Tempo");
     // Stretched, the unstretched waveform's beats are the sample's own.
     let grid_bpm = grid_tempo(p.stretching(), sample_bpm, tempo_bpm);
     info_strip(
@@ -1606,6 +1622,7 @@ fn probe_controls() -> Vec<effects::EffectControl> {
         ("Stretch", 0.0, 1.0, 0.0),
         ("Sample Tempo", 40.0, 300.0, 120.0),
         ("Keep Onsets", 0.0, 1.0, 1.0),
+        ("Keys Keep Tempo", 0.0, 1.0, 0.0),
     ])
 }
 
@@ -2673,6 +2690,19 @@ mod panel_tests {
     }
 
     #[test]
+    fn keys_keep_tempo_is_inactive_without_stretch() {
+        let mut h = Harness::loaded();
+        assert_eq!(h.get("Keys Keep Tempo"), 0.0);
+        click_text(&mut h, "Keys keep tempo");
+        assert_eq!(h.get("Keys Keep Tempo"), 0.0, "Stretch is off");
+        h.set("Stretch", 1.0);
+        click_text(&mut h, "Keys keep tempo");
+        assert_eq!(h.get("Keys Keep Tempo"), 1.0);
+        click_text(&mut h, "Keys keep tempo");
+        assert_eq!(h.get("Keys Keep Tempo"), 0.0);
+    }
+
+    #[test]
     fn with_stretch_on_the_grid_follows_the_sample_tempo() {
         assert_eq!(grid_tempo(true, 90.0, 120.0), 90.0);
         assert_eq!(grid_tempo(false, 90.0, 120.0), 120.0);
@@ -2704,6 +2734,18 @@ mod panel_tests {
                 "{stretch} {tracking}"
             );
         }
+    }
+
+    #[test]
+    fn the_repitch_note_goes_with_keys_keep_tempo_on() {
+        let mut h = Harness::loaded();
+        h.set("Stretch", 1.0);
+        h.set("Keyboard Tracking", 1.0);
+        assert!(find_text(&h.shapes(), REPITCH_NOTE).is_some());
+        h.set("Keys Keep Tempo", 1.0);
+        assert!(find_text(&h.shapes(), REPITCH_NOTE).is_none());
+        h.set("Keys Keep Tempo", 0.0);
+        assert!(find_text(&h.shapes(), REPITCH_NOTE).is_some());
     }
 
     #[test]

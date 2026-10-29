@@ -149,10 +149,24 @@ pub struct Stretcher {
 impl Stretcher {
     /// Allocates everything; `process` and `flush` never allocate.
     pub fn new(channels: usize, sample_rate: u32) -> Self {
-        let channels = channels.max(1);
         let n = ((sample_rate as f64 * 0.12) as usize)
             .max(64)
             .next_power_of_two();
+        Self::with_block(channels, n)
+    }
+
+    /// A stretcher whose block is about `block_secs` long: the power of two
+    /// nearest (on a log scale) to `sample_rate * block_secs`, so 0.046 s is
+    /// 2048 frames at both 44.1 and 48 kHz. A shorter block trades low-end
+    /// precision for latency (`input_latency + output_latency` is one block).
+    pub fn with_block_secs(channels: usize, sample_rate: u32, block_secs: f64) -> Self {
+        let want = (sample_rate as f64 * block_secs).max(64.0);
+        let n = 2f64.powf(want.log2().round()) as usize;
+        Self::with_block(channels, n.max(64))
+    }
+
+    fn with_block(channels: usize, n: usize) -> Self {
+        let channels = channels.max(1);
         let interval = n / 4;
         let bands = n / 2 + 1;
         let mut window: Vec<f32> = (0..n)

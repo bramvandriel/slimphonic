@@ -498,3 +498,20 @@ fn bench_stretch() {
         r.samples.len() / 2
     );
 }
+
+#[test]
+fn with_block_secs_sizes_the_block_and_the_latency() {
+    for rate in [44_100, 48_000] {
+        let s = Stretcher::with_block_secs(2, rate, 0.046);
+        assert_eq!(s.input_latency(), 1024, "2048-frame block at {rate}");
+        assert_eq!(s.output_latency(), 1024);
+    }
+    let long = Stretcher::new(2, 48_000);
+    assert_eq!(long.input_latency(), 4096, "the default block is untouched");
+    // A mono and a stereo stretcher of the same block still process.
+    let mut s = Stretcher::with_block_secs(1, 48_000, 0.046);
+    let input = vec![0.5f32; 600];
+    let mut out = vec![0.0f32; 700];
+    s.process(&[&input], &mut [&mut out]);
+    assert!(out.iter().all(|v| v.is_finite()));
+}

@@ -1,0 +1,330 @@
+//! Keys keep tempo: a voice at pitch ratio `p` reads its source at `p` times the tempo-kept
+//! speed (repitching it), so a block of `B` output frames takes about `B / p` frames of that
+//! repitched stream; a [`Stretcher`] then stretches them back to `B`, which keeps the pitch.
+//! The playhead therefore moves the same distance per output frame whatever the key.
+//!
+//! The stretcher delays a voice by `output_latency + p * input_latency` output frames, which
+//! depends on `p`. Every voice is held to the same total, [`keep_tempo_latency`], by feeding
+//! it silence first (an unstretched voice waits the whole of it), and its envelope, release and
+//! release anchor run that much behind the key, so all keys line up and the host can
+//! compensate one number. A key above [`KEEP_TEMPO_MAX_PITCH`] has no silence left to feed and
+//! sounds early by the difference.
+
+use super::*;
+use stretch::Stretcher;
+
+/// The stretcher block: shorter than the offline default (0.12 s) for latency, at a little
+/// less low-end precision.
+pub const KEEP_TEMPO_BLOCK_SECS: f64 = 0.046;
+/// The pitch ratio (an octave up) whose natural latency the common latency is set to.
+pub const KEEP_TEMPO_MAX_PITCH: f64 = 2.0;
+/// Outside this the stretch is not clean (or the scratch too short): the voice plays unstretched.
+const KEEP_TEMPO_PITCH_RANGE: std::ops::RangeInclusive<f64> = 0.25..=4.0;
+/// A pitch within a cent of 1 skips the stretcher.
+const ONE_CENT: f64 = 0.000_578;
+/// Output frames rendered per stretcher call.
+const CHUNK: usize = 256;
+const MID_CAP: usize = 4 * CHUNK + 8;
+
+/// A stereo stretcher for one voice.
+pub struct KeepTempoStretcher(Stretcher);
+
+impl KeepTempoStretcher {
+    pub fn new(sample_rate: u32) -> Self {
+        Self(Stretcher::with_block_secs(
+            2,
+            sample_rate,
+            KEEP_TEMPO_BLOCK_SECS,
+        ))
+    }
+}
+
+/// The latency, in output frames, every keep-tempo voice sounds behind its key.
+pub fn keep_tempo_latency(sample_rate: u32) -> usize {
+    let s = KeepTempoStretcher::new(sample_rate).0;
+    s.output_latency() + (KEEP_TEMPO_MAX_PITCH * s.input_latency() as f64).round() as usize
+}
+
+/// What a keep-tempo pool owns: the stretchers voices take, the scratch they share and the
+/// common latency. Built on the main thread by [`VoicePool::enable_keep_tempo`].
+pub(crate) struct KeepTempoPool {
+    lead: usize,
+    /// Half a stretcher block: its input and output latency alike.
+    half_block: usize,
+    // Boxed so a voice holds a pointer, not the stretcher's few hundred bytes of headers.
+    #[allow(clippy::vec_box)]
+    spares: Vec<Box<KeepTempoStretcher>>,
+    mid: [Vec<f32>; 2],
+    wet: [Vec<f32>; 2],
+}
+
+pub(crate) enum Mode {
+    /// Decided at the first block, when the note's tuning expression has arrived.
+    Unresolved,
+    /// Not stretched: the key is the root's pitch, or out of range, or no stretcher was left.
+    Bypass,
+    /// Stretched; the float is the fraction of a repitched frame carried to the next block.
+    Stretch(Box<KeepTempoStretcher>, f64),
+}
+
+pub(crate) struct KeepTempoVoice {
+    /// Source frames per output frame at the root's pitch (the sample-rate ratio).
+    pub(crate) speed: f32,
+    pub(crate) mode: Mode,
+    /// The common latency.
+    pub(crate) lead: usize,
+    pub(crate) start: f64,
+    /// Output frames rendered since the key went down.
+    pub(crate) elapsed: f64,
+    /// Silent frames of the repitched stream (output frames when unstretched) still to feed.
+    pub(crate) pre: usize,
+    /// Output frames before the envelope starts.
+    pub(crate) env_lead: usize,
+    pub(crate) release_in: Option<usize>,
+    pub(crate) source_ended: bool,
+    /// Output frames until the stretcher's tail is out, once the source has ended.
+    pub(crate) drain: Option<usize>,
+}
+
+impl VoicePool {
+    /// Prepares the pool for keep-tempo voices: `stretchers` of them, one per voice that can
+    /// be stretched at once (the others play unstretched but on time), and the shared scratch.
+    /// Allocates: not for the audio thread.
+    pub fn enable_keep_tempo(&mut self, sample_rate: u32, stretchers: usize) {
+        let mut spares = Vec::with_capacity(self.voices.capacity());
+        for _ in 0..stretchers.min(self.voices.capacity()) {
+            spares.push(Box::new(KeepTempoStretcher::new(sample_rate)));
+        }
+        let half_block = spares.first().map_or_else(
+            || KeepTempoStretcher::new(sample_rate).0.input_latency(),
+            |s| s.0.input_latency(),
+        );
+        self.kt = Some(KeepTempoPool {
+            lead: keep_tempo_latency(sample_rate),
+            half_block,
+            spares,
+            mid: [vec![0.0; MID_CAP], vec![0.0; MID_CAP]],
+            wet: [vec![0.0; CHUNK], vec![0.0; CHUNK]],
+        });
+    }
+
+    /// The latency a keep-tempo voice sounds behind its key, in output frames; 0 until
+    /// [`Self::enable_keep_tempo`].
+    pub fn keep_tempo_lead(&self) -> usize {
+        self.kt.as_ref().map_or(0, |k| k.lead)
+    }
+
+    /// [`Self::note_on_at`] for a voice that keeps the song's tempo at any pitch.
+    /// `playback_ratio` is the whole reading speed (pitch times `tempo_speed`);
+    /// `tempo_speed` is what the playhead advances per output frame at the root's pitch.
+    /// Without [`Self::enable_keep_tempo`] this is a plain note-on.
+    #[allow(clippy::too_many_arguments)]
+    pub fn note_on_keep_tempo(
+        &mut self,
+        note: u8,
+        note_id: i64,
+        playback_ratio: f32,
+        envelope_params: AdsrParams,
+        start_frame: f64,
+        gain: f32,
+        tempo_speed: f32,
+    ) {
+        self.note_on_at(
+            note,
+            note_id,
+            playback_ratio,
+            envelope_params,
+            start_frame,
+            gain,
+        );
+        let Some(lead) = self.kt.as_ref().map(|k| k.lead) else {
+            return;
+        };
+        if let Some(voice) = self.voices.last_mut() {
+            voice.kt = Some(KeepTempoVoice {
+                speed: tempo_speed.max(f32::MIN_POSITIVE),
+                mode: Mode::Unresolved,
+                lead,
+                start: start_frame,
+                elapsed: 0.0,
+                pre: 0,
+                env_lead: lead,
+                release_in: None,
+                source_ended: false,
+                drain: None,
+            });
+        }
+    }
+
+    /// Takes a removed voice's stretcher back.
+    pub(crate) fn recycle(kt: &mut Option<KeepTempoPool>, mut voice: Voice) {
+        let Some(state) = voice.kt.take() else {
+            return;
+        };
+        if let (Mode::Stretch(stretcher, _), Some(pool)) = (state.mode, kt.as_mut()) {
+            if pool.spares.len() < pool.spares.capacity() {
+                pool.spares.push(stretcher);
+            }
+        }
+    }
+
+    /// The oldest voice, removed (a hard cut).
+    pub(crate) fn steal_oldest(&mut self) {
+        if let Some((oldest, _)) = self.voices.iter().enumerate().min_by_key(|(_, v)| v.age) {
+            let voice = self.voices.remove(oldest);
+            Self::recycle(&mut self.kt, voice);
+        }
+    }
+
+    /// Renders every voice, a keep-tempo voice through its stretcher.
+    pub(crate) fn render_voices_stereo<L: PlaybackSource + ?Sized, R: PlaybackSource + ?Sized>(
+        &mut self,
+        left: &L,
+        right: &R,
+        quality: InterpolationQuality,
+        out_l: &mut [f32],
+        out_r: &mut [f32],
+    ) {
+        let bank = self.sinc_bank.as_deref();
+        for voice in &mut self.voices {
+            match (&mut self.kt, voice.kt.is_some()) {
+                (Some(kt), true) => {
+                    voice.resolve_keep_tempo(kt);
+                    voice.render_keep_tempo(left, right, quality, bank, out_l, out_r, kt);
+                }
+                _ => voice.render_stereo(left, right, quality, bank, out_l, out_r),
+            }
+        }
+    }
+}
+
+impl Voice {
+    fn resolve_keep_tempo(&mut self, pool: &mut KeepTempoPool) {
+        let pitch = (self.ratio() / self.kt.as_ref().map_or(1.0, |k| k.speed)) as f64;
+        let Some(kt) = self.kt.as_mut() else {
+            return;
+        };
+        if !matches!(kt.mode, Mode::Unresolved) {
+            return;
+        }
+        let stretchable = (pitch - 1.0).abs() > ONE_CENT && KEEP_TEMPO_PITCH_RANGE.contains(&pitch);
+        match stretchable.then(|| pool.spares.pop()).flatten() {
+            Some(mut stretcher) => {
+                stretcher.0.reset();
+                let wait = (KEEP_TEMPO_MAX_PITCH - pitch).max(0.0) * pool.half_block as f64;
+                kt.pre = (wait / pitch).round() as usize;
+                kt.mode = Mode::Stretch(stretcher, 0.0);
+            }
+            None => {
+                kt.pre = kt.lead;
+                kt.mode = Mode::Bypass;
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn render_keep_tempo<L: PlaybackSource + ?Sized, R: PlaybackSource + ?Sized>(
+        &mut self,
+        left: &L,
+        right: &R,
+        quality: InterpolationQuality,
+        bank: Option<&SincBank>,
+        out_l: &mut [f32],
+        out_r: &mut [f32],
+        pool: &mut KeepTempoPool,
+    ) {
+        let n = out_l.len().min(out_r.len());
+        let KeepTempoPool {
+            half_block,
+            mid,
+            wet,
+            ..
+        } = pool;
+        let Some(mut kt) = self.kt.take() else {
+            return;
+        };
+        let mut done = 0;
+        while done < n {
+            if self.envelope.is_finished() || kt.drain == Some(0) {
+                break;
+            }
+            let b = (n - done).min(CHUNK);
+            let ratio = self.ratio();
+            let cutoff_scale = self.cutoff_scale();
+            let table = bank.map(|bank| bank.pick(cutoff_scale));
+            let pitch = (ratio / kt.speed) as f64;
+            let m = match &mut kt.mode {
+                Mode::Stretch(_, carry) => {
+                    *carry += b as f64
+                        / pitch.clamp(
+                            *KEEP_TEMPO_PITCH_RANGE.start(),
+                            *KEEP_TEMPO_PITCH_RANGE.end(),
+                        );
+                    let whole = carry.floor();
+                    *carry -= whole;
+                    (whole as usize).min(MID_CAP)
+                }
+                _ => b,
+            };
+            let [mid_l, mid_r] = mid;
+            for j in 0..m {
+                if kt.pre > 0 {
+                    kt.pre -= 1;
+                    mid_l[j] = 0.0;
+                    mid_r[j] = 0.0;
+                } else if self.playhead >= left.len() as f64 {
+                    kt.source_ended = true;
+                    mid_l[j] = 0.0;
+                    mid_r[j] = 0.0;
+                } else {
+                    (mid_l[j], mid_r[j]) =
+                        self.read_pair(left, right, quality, table, cutoff_scale);
+                    self.playhead += ratio as f64;
+                }
+            }
+            let [wet_l, wet_r] = wet;
+            let (dry_l, dry_r): (&[f32], &[f32]) = match &mut kt.mode {
+                Mode::Stretch(stretcher, _) => {
+                    stretcher.0.process(
+                        &[&mid_l[..m], &mid_r[..m]],
+                        &mut [&mut wet_l[..b], &mut wet_r[..b]],
+                    );
+                    (&wet_l[..b], &wet_r[..b])
+                }
+                _ => (&mid_l[..b], &mid_r[..b]),
+            };
+            for i in 0..b {
+                if let Some(c) = kt.release_in {
+                    if c == 0 {
+                        self.envelope.note_off();
+                        kt.release_in = None;
+                    } else {
+                        kt.release_in = Some(c - 1);
+                    }
+                }
+                if kt.env_lead > 0 {
+                    kt.env_lead -= 1;
+                    continue;
+                }
+                if self.envelope.is_finished() {
+                    break;
+                }
+                let env = self.envelope.advance() * self.fade_gain();
+                out_l[done + i] += dry_l[i] * env * self.gain * self.pan_gains.0;
+                out_r[done + i] += dry_r[i] * env * self.gain * self.pan_gains.1;
+            }
+            kt.elapsed += b as f64;
+            if let Some(left_to_drain) = kt.drain.as_mut() {
+                *left_to_drain = left_to_drain.saturating_sub(b);
+            } else if kt.source_ended {
+                kt.drain = Some(match kt.mode {
+                    // The block, plus what the stretcher still owes at this pitch.
+                    Mode::Stretch(..) => (2.0 * *half_block as f64 * (1.0 + pitch)).ceil() as usize,
+                    _ => 0,
+                });
+            }
+            done += b;
+        }
+        self.kt = Some(kt);
+    }
+}

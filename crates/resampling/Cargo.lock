@@ -26,4 +26,17 @@ dependencies = [
  "biquad",
  "envelope",
  "fft",
+ "stretch",
 ]
+
+[[package]]
+name = "stretch"
+version = "0.1.0"
+dependencies = [
+ "fft",
+ "xorshift",
+]
+
+[[package]]
+name = "xorshift"
+version = "0.1.0"

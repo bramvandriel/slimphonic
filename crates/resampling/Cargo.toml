@@ -12,6 +12,7 @@ publish = false
 [dependencies]
 biquad = { path = "../biquad" }
 envelope = { path = "../envelope" }
+stretch = { path = "../stretch" }
 
 [dev-dependencies]
 alloc_counter = { path = "../alloc_counter" }

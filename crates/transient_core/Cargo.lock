@@ -39,6 +39,10 @@ name = "envelope"
 version = "0.1.0"
 
 [[package]]
+name = "fft"
+version = "0.1.0"
+
+[[package]]
 name = "mix_law"
 version = "0.1.0"
 
@@ -48,6 +52,15 @@ version = "0.1.0"
 dependencies = [
  "biquad",
  "envelope",
+ "stretch",
+]
+
+[[package]]
+name = "stretch"
+version = "0.1.0"
+dependencies = [
+ "fft",
+ "xorshift",
 ]
 
 [[package]]
@@ -72,8 +85,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "wav_meta"
+version = "0.1.0"
+
+[[package]]
 name = "wav_writer"
 version = "0.1.0"
+dependencies = [
+ "wav_meta",
+]
 
 [[package]]
 name = "waveshaping"
