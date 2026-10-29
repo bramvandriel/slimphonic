@@ -252,6 +252,12 @@ impl SlimphonicApp {
         let stale = audio.sent.iter().any(|&(key, r)| {
             audio.pending.contains(&(key, r)) && !wanted.iter().any(|w| ids(w) == key)
         });
+        if !settled && (any_new || stale) {
+            // An idle GUI draws no frame on its own: wake it when the settle has passed, or
+            // a drag that ends without a pointer move would never ask for its render.
+            let left = RENDER_SETTLE_SECS - (now - audio.wanted_since);
+            audio.worker.wake_after(left.max(0.0));
+        }
         let send = if settled { any_new || stale } else { plain_new };
         if !send {
             return;

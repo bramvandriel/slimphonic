@@ -132,6 +132,13 @@ pub(crate) struct ClipDecodeWorker {
 }
 
 impl ClipDecodeWorker {
+    /// Asks the GUI for a frame `secs` from now (nothing before a context is set).
+    pub(crate) fn wake_after(&self, secs: f64) {
+        if let Some(ctx) = &self.ctx {
+            ctx.request_repaint_after(std::time::Duration::from_secs_f64(secs));
+        }
+    }
+
     /// Called once per frame: the worker wakes the GUI when a decode lands.
     pub(crate) fn set_context(&mut self, ctx: &egui::Context) {
         if self.ctx.is_none() {
