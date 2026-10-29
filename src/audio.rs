@@ -3281,6 +3281,10 @@ fn render_track(i: usize, ctx: &GraphCtx, task: &mut TaskScratch) {
                     1.0,
                     &transport,
                 );
+                DropoutCounters::add(
+                    &dropouts.midi_events_dropped,
+                    instrument.take_dropped_events().min(u64::from(u32::MAX)) as u32,
+                );
                 let budget_secs = frame_count as f64 / sample_rate.max(1) as f64;
                 if budget_secs > 0.0 {
                     track.instrument_cpu_load.fetch_max(

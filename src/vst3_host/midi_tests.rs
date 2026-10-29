@@ -284,6 +284,19 @@ fn a_note_on_past_capacity_is_dropped_and_counted() {
     assert_eq!(notes_seen(&block(&state, &mut instrument)), (cap, 0));
 }
 
+/// The engine's dropout counter gets each refused event once.
+#[test]
+fn dropped_events_reach_the_dropout_counter_once() {
+    use crate::instrument::Instrument;
+    let (_state, mut instrument, _gui) = synth(&[]);
+    let cap = crate::note_input::NOTE_BLOCK_CAPACITY;
+    for i in 0..cap + 2 {
+        instrument.note_on_at((i % 128) as u8, 100, 0, 0, false);
+    }
+    assert_eq!(instrument.take_dropped_events(), 2);
+    assert_eq!(instrument.take_dropped_events(), 0, "handed over once");
+}
+
 /// A full MIDI queue still takes sustain off (CC 64 below 64) and refuses
 /// sustain on.
 #[test]

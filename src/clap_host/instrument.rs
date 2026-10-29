@@ -51,6 +51,8 @@ pub struct ClapInstrument {
     pending_choke: bool,
     /// Events refused for want of room, since load.
     dropped_events: u64,
+    /// `dropped_events` as last handed to the dropout counters.
+    reported_dropped: u64,
     /// The notes sent and not yet released: while any is held the plugin
     /// isn't let sleep on `CONTINUE_IF_NOT_QUIET` or `TAIL`
     /// (`plugin_sleep::HeldNotes`).
@@ -98,7 +100,6 @@ impl ClapInstrument {
     }
 
     /// Events refused for want of room since load.
-    #[cfg(test)]
     pub(super) fn dropped_events(&self) -> u64 {
         self.dropped_events
     }
@@ -178,6 +179,13 @@ impl Drop for ClapInstrument {
 }
 
 impl crate::instrument::Instrument for ClapInstrument {
+    fn take_dropped_events(&mut self) -> u64 {
+        let total = self.dropped_events();
+        let new = total - self.reported_dropped;
+        self.reported_dropped = total;
+        new
+    }
+
     fn flush_params_offline(&mut self) {
         ClapInstrument::flush_pending_params_offline(self);
     }
@@ -744,6 +752,7 @@ pub(super) unsafe fn instrument_from_core(
         param_names,
         pending_choke: false,
         dropped_events: 0,
+        reported_dropped: 0,
         held: Default::default(),
         steady_time: 0,
         max_block,

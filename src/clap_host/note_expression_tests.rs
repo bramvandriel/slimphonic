@@ -182,6 +182,18 @@ fn a_note_on_past_capacity_is_dropped_and_counted() {
     assert_eq!(seen(&state).len(), crate::note_input::NOTE_BLOCK_CAPACITY);
 }
 
+/// The engine's dropout counter gets each refused event once: the trait hands
+/// over what was dropped since its last call.
+#[test]
+fn dropped_events_reach_the_dropout_counter_once() {
+    let (_state, mut synth) = instrument();
+    for i in 0..crate::note_input::NOTE_BLOCK_CAPACITY + 3 {
+        synth.note_on_at((i % 128) as u8, 100, 0, 0, false);
+    }
+    assert_eq!(synth.take_dropped_events(), 3);
+    assert_eq!(synth.take_dropped_events(), 0, "handed over once");
+}
+
 /// Sustain off and all-notes-off are releases and still get in; sustain
 /// on is not and is refused.
 #[test]

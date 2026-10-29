@@ -289,7 +289,6 @@ impl ParamChangesObj {
     }
 
     /// Points that didn't fit, since construction.
-    #[cfg(test)]
     pub(super) fn overflowed(&self) -> u64 {
         self.overflowed
     }

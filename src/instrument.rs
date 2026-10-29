@@ -152,6 +152,11 @@ pub trait Instrument: Send {
     fn as_any_mut(&mut self) -> &mut dyn std::any::Any;
     /// See `effects::Effect::deliver_pending_params`.
     fn deliver_pending_params(&mut self) {}
+    /// Note and MIDI events refused for want of room since the last call, for
+    /// `DropoutCounters::midi_events_dropped` (audio thread, after `render`).
+    fn take_dropped_events(&mut self) -> u64 {
+        0
+    }
     /// See `effects::Effect::flush_params_offline`.
     fn flush_params_offline(&mut self) {}
     /// See `effects::Effect::reactivate`; a refused instrument renders

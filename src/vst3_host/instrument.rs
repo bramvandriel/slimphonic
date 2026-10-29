@@ -85,6 +85,8 @@ pub struct Vst3Instrument {
     /// Notes and MIDI points dropped for want of room (the queues' fixed
     /// capacity), since load.
     dropped_events: u64,
+    /// `dropped_events()` as last handed to the dropout counters.
+    reported_dropped: u64,
     /// Whether the plugin sleeps, and what wakes it (`sleep.rs`).
     sleep: sleep::AudioSleep,
 }
@@ -131,6 +133,7 @@ impl Vst3Instrument {
             pending_midi: Vec::with_capacity(MIDI_POINT_CAPACITY + HELD_NOTE_SLOTS),
             midi_map,
             dropped_events: 0,
+            reported_dropped: 0,
             sleep: Default::default(),
         }
     }
@@ -249,7 +252,6 @@ impl Vst3Instrument {
 
     /// Notes and MIDI points dropped for want of room since load (the
     /// queues' own, and points past a parameter queue's or the pool's).
-    #[cfg(test)]
     pub(super) fn dropped_events(&self) -> u64 {
         self.dropped_events + self.lists.input.overflowed()
     }
@@ -268,6 +270,13 @@ fn note(offset: u32, channel: u8, note: u8, velocity: u8, is_on: bool, live: boo
 }
 
 impl Instrument for Vst3Instrument {
+    fn take_dropped_events(&mut self) -> u64 {
+        let total = self.dropped_events();
+        let new = total - self.reported_dropped;
+        self.reported_dropped = total;
+        new
+    }
+
     fn flush_params_offline(&mut self) {
         Vst3Instrument::flush_pending_params_offline(self);
     }
