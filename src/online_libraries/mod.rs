@@ -9,6 +9,7 @@
 // The app side and the web child that call these arrive in later units of the plan.
 #![allow(dead_code)]
 
+pub(crate) mod child;
 pub(crate) mod names;
 pub(crate) mod protocol;
 pub(crate) mod recipe;

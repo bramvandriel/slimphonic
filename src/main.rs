@@ -2779,6 +2779,11 @@ fn main() -> eframe::Result<()> {
     if let Some(code) = web_catalog::probe::child_mode_entry() {
         std::process::exit(code);
     }
+    // The Online libraries' web child: GTK and WebKit, never loaded in the app itself
+    // (`online_libraries/child/`).
+    if let Some(code) = online_libraries::child::child_mode_entry() {
+        std::process::exit(code);
+    }
     let native_options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default().with_inner_size([1100.0, 750.0]),
         ..Default::default()

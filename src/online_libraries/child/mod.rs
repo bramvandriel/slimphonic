@@ -1,0 +1,118 @@
+//! The web child: Slimphonic's own binary started with `SLIMPHONIC_WEB=<json>`, entered
+//! first in `main` like the plugin probe. It loads GTK and WebKitGTK (`ffi`), shows one web
+//! view per recipe in a stack, takes `Command`s on stdin and reports `Event`s on stdout, one
+//! JSON line each. The app process never loads GTK; a crash here costs only this window.
+
+mod ffi;
+#[cfg(test)]
+mod tests;
+mod view;
+
+use std::io::Write;
+
+use serde::{Deserialize, Serialize};
+
+use super::protocol::{to_line, Event};
+
+/// The variable that turns the binary into the web child.
+pub(crate) const CHILD_ENV: &str = "SLIMPHONIC_WEB";
+
+/// What the child is started for.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "mode", rename_all = "kebab-case")]
+pub(crate) enum ChildArgs {
+    /// The normal mode: wait for `Embed`, then live inside the wrapper window.
+    Embed,
+    /// A plain window of its own, for development and the O0 comparison.
+    Standalone {
+        #[serde(default)]
+        site: Option<String>,
+    },
+    /// Load the libraries, report, exit.
+    CheckLibs,
+}
+
+/// What `check-libs` prints: one line, then the child exits 0.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub(crate) struct LibsReport {
+    pub ok: bool,
+    /// The WebKitGTK version when `ok`, the missing library when not.
+    pub detail: String,
+}
+
+/// Runs the child when `SLIMPHONIC_WEB` is set (the process's exit code), else `None`.
+pub(crate) fn child_mode_entry() -> Option<i32> {
+    let raw = std::env::var(CHILD_ENV).ok()?;
+    let args = match serde_json::from_str::<ChildArgs>(&raw) {
+        Ok(args) => args,
+        Err(e) => {
+            eprintln!("[web] bad {CHILD_ENV}: {e}");
+            return Some(2);
+        }
+    };
+    Some(run(args))
+}
+
+fn run(args: ChildArgs) -> i32 {
+    if let ChildArgs::CheckLibs = args {
+        let report = match ffi::web() {
+            Ok(web) => LibsReport {
+                ok: true,
+                detail: web.webkit_version(),
+            },
+            Err(e) => LibsReport {
+                ok: false,
+                detail: e.clone(),
+            },
+        };
+        println!("{}", serde_json::to_string(&report).expect("serializes"));
+        return 0;
+    }
+    die_with_parent();
+    let web = match ffi::web() {
+        Ok(web) => web,
+        Err(e) => {
+            eprintln!("[web] {e}");
+            return 3;
+        }
+    };
+    match view::run(web, args) {
+        Ok(()) => 0,
+        Err(e) => {
+            eprintln!("[web] {e}");
+            4
+        }
+    }
+}
+
+/// The child never outlives the app: the kernel sends it SIGTERM when its parent dies.
+fn die_with_parent() {
+    // SAFETY: prctl with these two integer arguments only sets a flag on this process.
+    unsafe {
+        libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM);
+    }
+}
+
+/// Writes one event line to stdout. A failed write means the app is gone: quit.
+pub(crate) fn emit(event: &Event) {
+    let mut out = std::io::stdout().lock();
+    if out
+        .write_all(to_line(event).as_bytes())
+        .and_then(|()| out.flush())
+        .is_err()
+    {
+        std::process::exit(0);
+    }
+}
+
+/// Runs `f` from a C callback: a panic must not unwind into GTK (undefined behaviour), so it
+/// ends the child with a line on stderr, which the app shows on the Info tab.
+pub(crate) fn guarded<R>(what: &str, f: impl FnOnce() -> R) -> R {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)) {
+        Ok(r) => r,
+        Err(_) => {
+            eprintln!("[web] panic in {what}");
+            std::process::exit(70);
+        }
+    }
+}
