@@ -606,7 +606,7 @@ fn draw_input_knobs(
         };
         let mut knob_area = ui.new_child(egui::UiBuilder::new().max_rect(rect));
         // A frozen track's input stage is baked into its file.
-        let response = widget_state_scope(
+        let knob = widget_state_scope(
             &mut knob_area,
             WidgetState::active_if(!track.is_frozen()),
             |ui| {
@@ -621,7 +621,13 @@ fn draw_input_knobs(
                 )
             },
         );
-        let response = response.on_hover_text(format!(
+        let target = if salt == "track_input_pan" {
+            crate::app_undo::KnobTarget::InputPan(track.id)
+        } else {
+            crate::app_undo::KnobTarget::InputGain(track.id)
+        };
+        row.actions.knob_steps.extend(knob.step(target));
+        let response = knob.response.on_hover_text(format!(
             "{}: {}",
             param.name,
             param.format.display(param.get())

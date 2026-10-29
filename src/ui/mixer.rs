@@ -62,8 +62,9 @@ pub(crate) fn strip_param_knob(
     size: KnobSize,
     vu: Option<(egui::Color32, bool)>,
     automated: bool,
-) -> egui::Response {
-    let mut value = param.get();
+) -> StripKnob {
+    let before = param.get();
+    let mut value = before;
     let response = vu_knob_ui(
         ui,
         id,
@@ -77,6 +78,10 @@ pub(crate) fn strip_param_knob(
         vu.is_some_and(|(_, clipping)| clipping),
         None,
     );
+    let edge = super::widgets::knob_gesture_edge(ui, id, &response);
+    #[cfg(test)]
+    ui.ctx()
+        .data_mut(|d| d.insert_temp(id.with("test_rect"), response.rect));
     if response.changed() {
         control.latch_automation_override();
         param.set(value);
@@ -91,7 +96,33 @@ pub(crate) fn strip_param_knob(
         draw_under_automation_ring(ui, &response, control);
     }
     super::widgets::draw_link_marker(ui, &response, control, Some(theme::palette().daw_accent));
-    response
+    StripKnob {
+        response,
+        before,
+        edge,
+    }
+}
+
+/// What `strip_param_knob` drew and, for the undo step, the value it started from and
+/// this frame's gesture edge.
+pub(crate) struct StripKnob {
+    pub response: egui::Response,
+    pub before: f32,
+    pub edge: Option<crate::edit_history::GestureEdge>,
+}
+
+impl StripKnob {
+    /// The undo step this frame's gesture asks for, if any.
+    pub(crate) fn step(
+        &self,
+        target: crate::app_undo::KnobTarget,
+    ) -> Option<crate::app_undo::KnobStep> {
+        self.edge.map(|edge| crate::app_undo::KnobStep {
+            target,
+            before: self.before,
+            edge,
+        })
+    }
 }
 
 /// The "under automation" ring outside a Volume/Pan knob targeted by an
@@ -154,9 +185,10 @@ fn routing_endpoint_ui(
     const CABLE_PULL_RADIUS: f32 = 16.0;
     let size = KnobSize::S.px();
     let (rect, _) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::hover());
-    let response = ui.interact(rect, id, egui::Sense::click_and_drag());
+    let mut response = ui.interact(rect, id, egui::Sense::click_and_drag());
 
     let mut pulling_cable = allow_cable_pull && already_pulling;
+    let value_before = *value;
     if response.dragged() {
         if allow_cable_pull && !pulling_cable {
             if let (Some(press), Some(cur)) =
@@ -175,6 +207,10 @@ fn routing_endpoint_ui(
         if scroll != 0.0 {
             *value = (*value + scroll * 0.1).clamp(0.0, crate::VOLUME_MAX);
         }
+    }
+
+    if *value != value_before {
+        response.mark_changed();
     }
 
     let painter = ui.painter();
@@ -375,6 +411,8 @@ struct MixerFrame {
     /// The cables the eraser stroke crossed this frame (`app_eraser.rs`).
     removed_connections: Vec<(u64, RouteTarget)>,
     new_edge_gains: Vec<(u64, RouteTarget, f32)>,
+    /// Knob gestures this frame (strips, send gains), each becoming an undo step.
+    knob_steps: Vec<crate::app_undo::KnobStep>,
     /// A selecting click on a strip (Shift/Ctrl/Cmd applied afterwards).
     click_track_idx: Option<usize>,
     /// A cable pulled from a strip: that track becomes the focus.
@@ -437,6 +475,7 @@ impl SlimphonicApp {
         // A `Vec`: a track row and Master can both write in one frame, and
         // one slot let Master clobber the row's write.
         let new_edge_gains: Vec<(u64, RouteTarget, f32)> = Vec::new();
+        let knob_steps: Vec<crate::app_undo::KnobStep> = Vec::new();
         let click_track_idx: Option<usize> = None;
         let focus_track_idx: Option<usize> = None;
         let select_master = false;
@@ -455,6 +494,7 @@ impl SlimphonicApp {
             new_connection,
             removed_connections,
             new_edge_gains,
+            knob_steps,
             click_track_idx,
             focus_track_idx,
             select_master,
@@ -598,6 +638,9 @@ impl SlimphonicApp {
                     edge.gain = gain;
                 }
             }
+        }
+        for step in std::mem::take(&mut frame.knob_steps) {
+            self.push_knob_step(step);
         }
 
         #[cfg(test)]
@@ -752,8 +795,9 @@ impl SlimphonicApp {
         let mut master_pan_rect = egui::Rect::NOTHING;
         let mut master_vol_rect = egui::Rect::NOTHING;
         let mut master_endpoint_rect = egui::Rect::NOTHING;
+        let (pan_before, volume_before) = (self.master_pan, self.master_volume);
         let master_row_rect = row_frame(ui, self.track_layout_config.standard_height, |ui| {
-            master_pan_rect = vu_knob_ui(
+            let pan_response = vu_knob_ui(
                 ui,
                 egui::Id::new("master_pan"),
                 &mut self.master_pan,
@@ -765,9 +809,11 @@ impl SlimphonicApp {
                 Some(master_pan_vu_fill),
                 master_pan_vu_clipping,
                 None,
-            )
-            .rect;
-            master_vol_rect = vu_knob_ui(
+            );
+            master_pan_rect = pan_response.rect;
+            let pan_edge =
+                super::widgets::knob_gesture_edge(ui, egui::Id::new("master_pan"), &pan_response);
+            let vol_response = vu_knob_ui(
                 ui,
                 egui::Id::new("master_vol"),
                 &mut self.master_volume,
@@ -779,8 +825,31 @@ impl SlimphonicApp {
                 Some(master_vol_vu_fill),
                 master_vol_vu_clipping,
                 None,
-            )
-            .rect;
+            );
+            master_vol_rect = vol_response.rect;
+            #[cfg(test)]
+            ui.ctx().data_mut(|d| {
+                d.insert_temp(
+                    egui::Id::new("master_vol").with("test_rect"),
+                    master_vol_rect,
+                )
+            });
+            let vol_edge =
+                super::widgets::knob_gesture_edge(ui, egui::Id::new("master_vol"), &vol_response);
+            frame
+                .knob_steps
+                .extend(pan_edge.map(|edge| crate::app_undo::KnobStep {
+                    target: crate::app_undo::KnobTarget::MasterPan,
+                    before: pan_before,
+                    edge,
+                }));
+            frame
+                .knob_steps
+                .extend(vol_edge.map(|edge| crate::app_undo::KnobStep {
+                    target: crate::app_undo::KnobTarget::MasterVolume,
+                    before: volume_before,
+                    edge,
+                }));
 
             // Master is a destination only: a receiving Knob or empty.
             let edge_idx = frame
@@ -797,6 +866,7 @@ impl SlimphonicApp {
                 .map(|idx| frame.selected_edges[idx].gain)
                 .unwrap_or(100.0);
             // Never `SendDot`, so `send_color` is unused.
+            let gain_before = endpoint_value;
             let (endpoint_response, _) = routing_endpoint_ui(
                 ui,
                 egui::Id::new("master_endpoint"),
@@ -822,12 +892,21 @@ impl SlimphonicApp {
             {
                 frame.select_master = true;
             }
-            if editable {
-                frame.new_edge_gains.push((
-                    frame.selected_source_id.unwrap(),
-                    RouteTarget::Master,
-                    endpoint_value,
-                ));
+            let edge = super::widgets::knob_gesture_edge(
+                ui,
+                egui::Id::new("master_endpoint"),
+                &endpoint_response,
+            );
+            if let (true, Some(edge)) = (editable, edge) {
+                let source = frame.selected_source_id.unwrap();
+                frame
+                    .new_edge_gains
+                    .push((source, RouteTarget::Master, endpoint_value));
+                frame.knob_steps.push(crate::app_undo::KnobStep {
+                    target: crate::app_undo::KnobTarget::EdgeGain(source, RouteTarget::Master),
+                    before: gain_before,
+                    edge,
+                });
             }
         });
         let chart_readings = MasterChartReadings {
@@ -1104,7 +1183,7 @@ fn draw_mixer_row(
     let mut endpoint_rect = egui::Rect::NOTHING;
     let mut endpoint_clicked = false;
     row_frame(ui, strip_height, |ui| {
-        strip_param_knob(
+        let knob = strip_param_knob(
             ui,
             egui::Id::new(("mixer_pan", i)),
             &parameters::track_pan(track),
@@ -1115,7 +1194,10 @@ fn draw_mixer_row(
                 .automated_strip_knobs
                 .contains(&(track.id, parameters::strip::PAN)),
         );
-        strip_param_knob(
+        frame
+            .knob_steps
+            .extend(knob.step(crate::app_undo::KnobTarget::StripPan(track.id)));
+        let knob = strip_param_knob(
             ui,
             egui::Id::new(("mixer_vol", i)),
             &parameters::track_volume(track),
@@ -1126,8 +1208,12 @@ fn draw_mixer_row(
                 .automated_strip_knobs
                 .contains(&(track.id, parameters::strip::VOLUME)),
         );
+        frame
+            .knob_steps
+            .extend(knob.step(crate::app_undo::KnobTarget::StripVolume(track.id)));
 
         let already_pulling = frame.dragging_source_id == Some(track.id);
+        let gain_before = endpoint_value;
         let (endpoint_response, pulling_cable) = routing_endpoint_ui(
             ui,
             egui::Id::new(("mixer_endpoint", i)),
@@ -1140,6 +1226,23 @@ fn draw_mixer_row(
         );
         endpoint_rect = endpoint_response.rect;
         endpoint_clicked = endpoint_response.clicked();
+        if editable {
+            let edge = super::widgets::knob_gesture_edge(
+                ui,
+                egui::Id::new(("mixer_endpoint", i)),
+                &endpoint_response,
+            );
+            if let Some(edge) = edge {
+                let source = frame.selected_source_id.unwrap();
+                let target = RouteTarget::Track(track.id);
+                frame.new_edge_gains.push((source, target, endpoint_value));
+                frame.knob_steps.push(crate::app_undo::KnobStep {
+                    target: crate::app_undo::KnobTarget::EdgeGain(source, target),
+                    before: gain_before,
+                    edge,
+                });
+            }
+        }
         if pulling_cable {
             *dragging = Some(DragPayload::RouteConnection {
                 source_track_id: track.id,
@@ -1154,13 +1257,6 @@ fn draw_mixer_row(
     });
     // The whole row, however tall, is the strip's click and drop target.
     let row_rect = rect;
-    if editable {
-        frame.new_edge_gains.push((
-            frame.selected_source_id.unwrap(),
-            RouteTarget::Track(track.id),
-            endpoint_value,
-        ));
-    }
 
     // The whole row is a drop target and a click
     // selects the track. Registered before the
@@ -1837,5 +1933,229 @@ mod endpoint_click_tests {
         app.refresh_track_layout();
         rope_plugs(&mut app, &ctx);
         assert_eq!(rope_plugs(&mut app, &ctx), 0, "collapsed source");
+    }
+}
+
+#[cfg(test)]
+mod knob_gesture_tests {
+    use super::*;
+    use crate::InstrumentKind;
+
+    fn run(app: &mut SlimphonicApp, ctx: &egui::Context, time: f64, events: Vec<egui::Event>) {
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1400.0, 800.0),
+            )),
+            time: Some(time),
+            events,
+            ..Default::default()
+        };
+        let _ = ctx.run(input, |ctx| app.draw_mixer(ctx));
+    }
+
+    fn button(pos: egui::Pos2, pressed: bool, which: egui::PointerButton) -> egui::Event {
+        egui::Event::PointerButton {
+            pos,
+            button: which,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        }
+    }
+
+    const LEFT: egui::PointerButton = egui::PointerButton::Primary;
+
+    /// Two Bus tracks, the first selected, the project saved: an app that reads "saved".
+    fn rig() -> (egui::Context, SlimphonicApp) {
+        let ctx = crate::fonts::context();
+        let mut app = SlimphonicApp::new(ctx.clone(), None, None);
+        app.add_track(InstrumentKind::Bus);
+        app.add_track(InstrumentKind::Bus);
+        app.select_track(0);
+        app.project_dir = Some(std::env::temp_dir());
+        for k in 0..3 {
+            run(&mut app, &ctx, k as f64 * 0.01, Vec::new());
+        }
+        app.app_undo_stack.clear();
+        (ctx, app)
+    }
+
+    fn rect_of(ctx: &egui::Context, id: egui::Id) -> egui::Rect {
+        ctx.data(|d| d.get_temp::<egui::Rect>(id.with("test_rect")))
+            .expect("the knob was drawn")
+    }
+
+    fn volume(app: &SlimphonicApp, i: usize) -> f32 {
+        parameters::track_volume(&app.tracks[i]).get()
+    }
+
+    /// Press on `start`, drag `steps` frames of 5 px upward, release; ends 0.5 s after `t`.
+    fn drag(app: &mut SlimphonicApp, ctx: &egui::Context, t: f64, start: egui::Pos2, steps: u32) {
+        run(
+            app,
+            ctx,
+            t,
+            vec![egui::Event::PointerMoved(start), button(start, true, LEFT)],
+        );
+        let mut pos = start;
+        for k in 1..=steps {
+            pos.y -= 5.0;
+            run(
+                app,
+                ctx,
+                t + k as f64 * 0.02,
+                vec![egui::Event::PointerMoved(pos)],
+            );
+        }
+        run(app, ctx, t + 0.4, vec![button(pos, false, LEFT)]);
+        run(app, ctx, t + 0.5, Vec::new());
+    }
+
+    fn assert_one_unsaved_step(app: &SlimphonicApp) {
+        assert_eq!(app.app_undo_stack.len(), 1);
+        assert!(app.has_unsaved_work());
+    }
+
+    #[test]
+    fn a_knob_drag_is_one_step() {
+        let (ctx, mut app) = rig();
+        let start = volume(&app, 1);
+        app.mark_saved();
+        let at = rect_of(&ctx, egui::Id::new(("mixer_vol", 1))).center();
+        drag(&mut app, &ctx, 1.0, at, 8);
+        let moved = volume(&app, 1);
+        assert_ne!(moved, start);
+        assert_one_unsaved_step(&app);
+        app.undo();
+        assert_eq!(volume(&app, 1), start);
+        app.redo();
+        assert_eq!(volume(&app, 1), moved);
+    }
+
+    #[test]
+    fn a_wheel_run_is_one_step() {
+        let (ctx, mut app) = rig();
+        let start = volume(&app, 1);
+        app.mark_saved();
+        let at = rect_of(&ctx, egui::Id::new(("mixer_vol", 1))).center();
+        run(&mut app, &ctx, 1.0, vec![egui::Event::PointerMoved(at)]);
+        let notch = |app: &mut SlimphonicApp, t: f64| {
+            let event = egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::vec2(0.0, 30.0),
+                modifiers: egui::Modifiers::NONE,
+            };
+            run(app, &ctx, t, vec![event]);
+        };
+        for k in 0..4 {
+            notch(&mut app, 1.1 + k as f64 * 0.1);
+        }
+        assert_ne!(volume(&app, 1), start);
+        assert_one_unsaved_step(&app);
+        notch(&mut app, 3.0);
+        assert_eq!(app.app_undo_stack.len(), 2, "a notch after the settle time");
+        app.undo();
+        app.undo();
+        assert_eq!(volume(&app, 1), start);
+    }
+
+    #[test]
+    fn a_double_click_reset_is_one_step() {
+        let (ctx, mut app) = rig();
+        app.master_volume = 40.0;
+        app.mark_saved();
+        let at = rect_of(&ctx, egui::Id::new("master_vol")).center();
+        run(
+            &mut app,
+            &ctx,
+            1.0,
+            vec![egui::Event::PointerMoved(at), button(at, true, LEFT)],
+        );
+        run(&mut app, &ctx, 1.05, vec![button(at, false, LEFT)]);
+        run(&mut app, &ctx, 1.1, vec![button(at, true, LEFT)]);
+        run(&mut app, &ctx, 1.15, vec![button(at, false, LEFT)]);
+        run(&mut app, &ctx, 1.6, Vec::new());
+        assert_eq!(app.master_volume, crate::DEFAULT_VOLUME);
+        assert_one_unsaved_step(&app);
+        app.undo();
+        assert_eq!(app.master_volume, 40.0);
+    }
+
+    #[test]
+    fn a_typed_knob_value_is_one_step() {
+        let (ctx, mut app) = rig();
+        let start = app.master_volume;
+        app.mark_saved();
+        let id = egui::Id::new("master_vol");
+        let at = rect_of(&ctx, id).center();
+        let secondary = egui::PointerButton::Secondary;
+        run(
+            &mut app,
+            &ctx,
+            1.0,
+            vec![egui::Event::PointerMoved(at), button(at, true, secondary)],
+        );
+        run(&mut app, &ctx, 1.1, vec![button(at, false, secondary)]);
+        run(&mut app, &ctx, 1.2, Vec::new());
+        ctx.data_mut(|d| d.insert_temp(id.with("buf"), "30".to_string()));
+        let enter = egui::Event::Key {
+            key: egui::Key::Enter,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        run(&mut app, &ctx, 1.3, vec![enter]);
+        run(&mut app, &ctx, 1.4, Vec::new());
+        assert_ne!(app.master_volume, start);
+        assert_one_unsaved_step(&app);
+        app.undo();
+        assert_eq!(app.master_volume, start);
+    }
+
+    #[test]
+    fn an_edge_gain_drag_is_one_step() {
+        let (ctx, mut app) = rig();
+        let b_id = app.tracks[1].id;
+        app.tracks[0].route_targets.clear();
+        app.tracks[0].route_targets.push(RouteEdge {
+            target: RouteTarget::Track(b_id),
+            gain: 50.0,
+        });
+        app.select_track(0);
+        for k in 0..3 {
+            run(&mut app, &ctx, 0.5 + k as f64 * 0.01, Vec::new());
+        }
+        app.mark_saved();
+        let at = ctx
+            .data(|d| {
+                d.get_temp::<std::collections::HashMap<u64, egui::Pos2>>(egui::Id::new(
+                    ENDPOINT_PROBE_ID,
+                ))
+            })
+            .and_then(|m| m.get(&b_id).copied())
+            .expect("the endpoint was drawn");
+        drag(&mut app, &ctx, 1.0, at, 6);
+        let gain = app.tracks[0].route_targets[0].gain;
+        assert!(gain > 50.0, "the drag raised the send gain: {gain}");
+        assert_one_unsaved_step(&app);
+        app.undo();
+        assert_eq!(app.tracks[0].route_targets[0].gain, 50.0);
+    }
+
+    #[test]
+    fn a_master_volume_drag_is_one_step() {
+        let (ctx, mut app) = rig();
+        let start = app.master_volume;
+        app.mark_saved();
+        let at = rect_of(&ctx, egui::Id::new("master_vol")).center();
+        drag(&mut app, &ctx, 1.0, at, 8);
+        let moved = app.master_volume;
+        assert_ne!(moved, start);
+        assert_one_unsaved_step(&app);
+        app.undo();
+        assert_eq!(app.master_volume, start);
+        app.redo();
+        assert_eq!(app.master_volume, moved);
     }
 }

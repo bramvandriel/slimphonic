@@ -1370,6 +1370,53 @@ fn paint_clip_flicker(ui: &mut egui::Ui, rect: egui::Rect, size: f32, id: egui::
         ));
 }
 
+/// The undo edge of this frame's change to a knob, by the one gesture rule
+/// (`param_undo`'s): a drag is `Begin` on its first changed frame and `Continue` after, a
+/// double-click reset or a typed value `Instant`, a run of wheel notches `Begin` then
+/// `Continue` until `SCROLL_SETTLE_SECS` pass without one. `None` when the value did not
+/// change. Call it every frame the knob is drawn: the open-drag flag ends with the drag.
+pub(crate) fn knob_gesture_edge(
+    ui: &egui::Ui,
+    id: egui::Id,
+    response: &egui::Response,
+) -> Option<crate::edit_history::GestureEdge> {
+    use crate::edit_history::GestureEdge;
+    let open_id = id.with("gesture_open");
+    let scroll_id = id.with("gesture_scroll_at");
+    let dragging = response.dragged();
+    let open = ui.data(|d| d.get_temp::<bool>(open_id)).unwrap_or(false);
+    if !response.changed() {
+        if open && !dragging {
+            ui.data_mut(|d| d.insert_temp(open_id, false));
+        }
+        return None;
+    }
+    if dragging {
+        ui.data_mut(|d| d.insert_temp(open_id, true));
+        return Some(if open {
+            GestureEdge::Continue
+        } else {
+            GestureEdge::Begin
+        });
+    }
+    if open {
+        ui.data_mut(|d| d.insert_temp(open_id, false));
+    }
+    let (now, scrolled) = ui.input(|i| (i.time, i.raw_scroll_delta.y != 0.0));
+    if response.double_clicked() || !(scrolled && response.hovered()) {
+        return Some(GestureEdge::Instant);
+    }
+    let last = ui.data(|d| d.get_temp::<f64>(scroll_id));
+    ui.data_mut(|d| d.insert_temp(scroll_id, now));
+    Some(
+        if last.is_some_and(|t| now - t < crate::param_undo::SCROLL_SETTLE_SECS) {
+            GestureEdge::Continue
+        } else {
+            GestureEdge::Begin
+        },
+    )
+}
+
 /// `vu_knob_ui`, but for a bipolar (pan-like) control — see `pan_knob_ui`
 /// for the arc-geometry difference this makes; everything else (VU disc,
 /// clip flicker) is identical. Not wired to any real call site yet: the

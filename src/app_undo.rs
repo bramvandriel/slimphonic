@@ -154,6 +154,27 @@ pub(crate) struct SongSettings {
     pub declick_clip_edges: bool,
 }
 
+/// Which value a knob gesture changed.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum KnobTarget {
+    StripPan(u64),
+    StripVolume(u64),
+    InputPan(u64),
+    InputGain(u64),
+    MasterPan,
+    MasterVolume,
+    /// A cable's send gain: source track id and target.
+    EdgeGain(u64, crate::RouteTarget),
+}
+
+/// One knob's gesture frame: the value read before the widget ran and the gesture edge.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct KnobStep {
+    pub target: KnobTarget,
+    pub before: f32,
+    pub edge: crate::edit_history::GestureEdge,
+}
+
 struct TrackSnap {
     id: u64,
     parent_id: Option<u64>,
@@ -463,6 +484,55 @@ impl SlimphonicApp {
         let mut snapshot = self.snapshot_tracks();
         snapshot.song = before;
         self.push_app_undo_snapshot(snapshot);
+    }
+
+    /// The undo step for a knob gesture whose new value is already written: a checkpoint
+    /// of the current state with that one value put back to `step.before`. `Continue` adds
+    /// nothing, the open step already holds the before-value.
+    pub(crate) fn push_knob_step(&mut self, step: KnobStep) {
+        if step.edge == crate::edit_history::GestureEdge::Continue {
+            return;
+        }
+        let mut snap = self.snapshot_tracks();
+        let before = step.before;
+        let track =
+            |snap: &mut AppSnapshot, id: u64| snap.tracks.iter_mut().position(|t| t.id == id);
+        match step.target {
+            KnobTarget::MasterPan => snap.song.master_pan = before,
+            KnobTarget::MasterVolume => snap.song.master_volume = before,
+            KnobTarget::StripPan(id) => {
+                if let Some(i) = track(&mut snap, id) {
+                    snap.tracks[i].pan = before;
+                }
+            }
+            KnobTarget::StripVolume(id) => {
+                if let Some(i) = track(&mut snap, id) {
+                    snap.tracks[i].output_volume = before;
+                }
+            }
+            KnobTarget::InputPan(id) => {
+                if let Some(i) = track(&mut snap, id) {
+                    snap.tracks[i].input_pan = before;
+                }
+            }
+            KnobTarget::InputGain(id) => {
+                if let Some(i) = track(&mut snap, id) {
+                    snap.tracks[i].input_volume = before;
+                }
+            }
+            KnobTarget::EdgeGain(id, target) => {
+                if let Some(i) = track(&mut snap, id) {
+                    if let Some(edge) = snap.tracks[i]
+                        .route_targets
+                        .iter_mut()
+                        .find(|e| e.target == target)
+                    {
+                        edge.gain = before;
+                    }
+                }
+            }
+        }
+        self.push_app_undo_snapshot(snap);
     }
 
     /// Pushes the current state (capped) and clears the redo stack; call

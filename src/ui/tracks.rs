@@ -8898,6 +8898,38 @@ mod central_panel_smoke_tests {
     }
 
     #[test]
+    fn an_input_gain_drag_on_a_tracks_row_is_one_step() {
+        let (mut app, ctx, _) = empty_instruments(1);
+        app.selection = crate::Selection::None;
+        let id = app.tracks[0].id;
+        let gain = |app: &SlimphonicApp| parameters::track_input_gain(&app.tracks[0]).get();
+        let _ = layout_at(&mut app, &ctx, 1200.0);
+        let (_, gain_rect): (egui::Rect, egui::Rect) = ctx
+            .data(|d| d.get_temp(egui::Id::new(("input_knob_rects", id))))
+            .expect("the knobs are drawn");
+        app.project_dir = Some(std::env::temp_dir());
+        app.app_undo_stack.clear();
+        app.mark_saved();
+        let start = gain(&app);
+        let at = gain_rect.center();
+        drag_with(
+            &mut app,
+            &ctx,
+            at,
+            at - egui::vec2(0.0, 40.0),
+            egui::Modifiers::NONE,
+        );
+        let moved = gain(&app);
+        assert_ne!(moved, start);
+        assert_eq!(app.app_undo_stack.len(), 1);
+        assert!(app.has_unsaved_work());
+        app.undo();
+        assert_eq!(gain(&app), start);
+        app.redo();
+        assert_eq!(gain(&app), moved);
+    }
+
+    #[test]
     fn a_frozen_tracks_input_knobs_are_inactive_and_a_drag_does_not_move_them() {
         let (mut app, ctx, _) = empty_instruments(1);
         app.selection = crate::Selection::None;
