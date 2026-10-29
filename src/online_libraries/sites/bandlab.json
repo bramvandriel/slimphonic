@@ -1,0 +1,17 @@
+{
+  "id": "bandlab",
+  "name": "BandLab",
+  "hosts": ["bandlab.com"],
+  "home": "https://www.bandlab.com/sounds/home",
+  "login": "https://www.bandlab.com/login",
+  "ready": ".sounds-home-pack-div",
+  "signed_out": "a.top-bar-link[href=\"/login\"]",
+  "check_on": ["https://www.bandlab.com/sounds/"],
+  "probe": {
+    "url": "https://www.bandlab.com/sounds/home",
+    "selectors": [
+      ".sounds-home-pack-div",
+      "a.top-bar-link[href=\"/login\"]"
+    ]
+  }
+}

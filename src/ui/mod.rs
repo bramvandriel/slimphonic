@@ -55,8 +55,8 @@ mod wrapper_overlay;
 mod wummsgeber_ui;
 
 pub(crate) use file_browser::{
-    remap_path, BrowserFilters, BrowserSelection, FileBrowser, LeftTab, SampleDirCache,
-    SampleLibrary,
+    is_supported_audio_file, remap_path, BrowserFilters, BrowserSelection, FileBrowser, LeftTab,
+    SampleDirCache, SampleLibrary,
 };
 pub(crate) use library_dialog::LibraryDialog;
 #[cfg(test)]

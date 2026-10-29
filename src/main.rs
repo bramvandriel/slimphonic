@@ -77,6 +77,7 @@ mod missing_plugin;
 mod name_color;
 mod note_input;
 mod note_log;
+mod online_libraries;
 mod oversampling;
 mod param_mirror;
 mod param_undo;

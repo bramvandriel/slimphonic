@@ -1,0 +1,17 @@
+{
+  "id": "freesound",
+  "name": "Freesound",
+  "hosts": ["freesound.org"],
+  "home": "https://freesound.org/search/",
+  "ready": ".bw-search__result",
+  "signed_out": "[data-toggle=\"login-modal\"]",
+  "check_on": ["https://freesound.org/search/", "https://freesound.org/browse/"],
+  "probe": {
+    "url": "https://freesound.org/browse/",
+    "selectors": [
+      ".bw-search__result",
+      ".bw-player",
+      "[data-toggle=\"login-modal\"]"
+    ]
+  }
+}
