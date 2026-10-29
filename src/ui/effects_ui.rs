@@ -4,6 +4,7 @@
 //! pop-out window. The knob-cluster helpers live in `ui/widgets/`.
 
 use crate::app_missing::{MissingAction, MissingTarget};
+use crate::app_undo::EffectStep;
 use crate::effects::SlotInput;
 use crate::lock::LockIgnorePoison;
 use crate::ui::icons;
@@ -198,8 +199,8 @@ const CHAIN_POWER_HINT: &str = "Effects on/off. Off: the track's audio passes th
 
 /// The chain's power pill at the right end of the heading row, in a child
 /// `Ui` bounded to the row's remaining width (a bare right-to-left layout
-/// would take the pane's whole width). A click flips the chain at once: not
-/// an undo step, the project's fingerprint marks it dirty.
+/// would take the pane's whole width). A click flips the chain at once and
+/// returns the state it had, for the caller's undo step (`EffectStep::ChainPower`).
 ///
 /// A track frozen with effects shows a ❄ in the pill's place instead: the
 /// effects are in its file, and the chain's own on/off is not touched.
@@ -211,7 +212,8 @@ fn chain_power_toggle(
     chain: &effects::EffectChain,
     frozen_wet: bool,
     frozen_stale: Option<&str>,
-) {
+) -> Option<bool> {
+    let mut was = None;
     let size = egui::vec2(
         ui.available_width().max(ui.spacing().interact_size.y),
         ui.spacing().interact_size.y,
@@ -239,11 +241,16 @@ fn chain_power_toggle(
             }
             let on = chain.is_enabled();
             let response = super::widgets::power_toggle(ui, on).on_hover_text(CHAIN_POWER_HINT);
+            #[cfg(test)]
+            ui.ctx()
+                .data_mut(|d| d.insert_temp(egui::Id::new(CHAIN_POWER_PROBE_ID), response.rect));
             if response.clicked() {
                 chain.set_enabled(!on);
+                was = Some(on);
             }
         },
     );
+    was
 }
 
 /// Renders a `clap.context-menu` item list into an open egui menu,
@@ -898,6 +905,8 @@ pub(crate) fn header_knob_index(controls: &[effects::EffectControl]) -> Option<u
 pub(crate) struct HeaderRects {
     pub knob: Option<egui::Rect>,
     pub bypass: egui::Rect,
+    /// The slot's Bypass state before a click this frame flipped it.
+    pub bypass_was: Option<bool>,
 }
 
 /// The right end of an effect slot's header in the Filters & Effects pane, for a
@@ -909,13 +918,16 @@ fn draw_header_controls(
     accent: Option<egui::Color32>,
 ) -> HeaderRects {
     let knob = draw_header_knob(ui, slot, accent, BarLayer::Plain);
-    let bypass = bypass_toggle(ui, slot.is_bypassed());
-    if bypass.clicked() {
+    let was = slot.is_bypassed();
+    let bypass = bypass_toggle(ui, was);
+    let clicked = bypass.clicked();
+    if clicked {
         slot.toggle_bypass_by_user();
     }
     HeaderRects {
         knob,
         bypass: bypass.rect,
+        bypass_was: clicked.then_some(was),
     }
 }
 
@@ -2534,6 +2546,7 @@ fn draw_effect_editor_window(
     let mut head_actions = GenericHeadActions::default();
     let mut missing_action: Option<MissingAction> = None;
     let mut new_slot_source: Option<(SlotInput, u64)> = None;
+    let mut effect_steps: Vec<EffectStep> = Vec::new();
     let mut playing_keys = false;
     let mut notes = Vec::new();
     let mut keys_feed = crate::computer_keyboard::KeyboardFeed::default();
@@ -2607,9 +2620,15 @@ fn draw_effect_editor_window(
                 for kind in [SlotInput::Sidechain, SlotInput::Midi] {
                     if slot.has_input(kind) {
                         ui.add_space(WRAPPER_BAR_GAP);
-                        if let Some(source) =
-                            draw_slot_source_picker(ui, slot, owner, track_picker, layer, kind)
-                        {
+                        if let Some(source) = draw_slot_source_picker(
+                            ui,
+                            slot,
+                            owner,
+                            track_picker,
+                            layer,
+                            kind,
+                            &mut effect_steps,
+                        ) {
                             new_slot_source = Some((kind, source));
                         }
                     }
@@ -2793,6 +2812,7 @@ fn draw_effect_editor_window(
         head_actions,
         missing_action,
         new_slot_source,
+        effect_steps,
         playing_keys,
         notes,
         keys: keys_feed,
@@ -2842,6 +2862,8 @@ struct EffectWindowOutcome {
     /// A track picked under "New sidechain input:" or "New MIDI input:"
     /// (its id), to route in.
     new_slot_source: Option<(SlotInput, u64)>,
+    /// Source picks made in the bar, each already applied (one undo step apiece).
+    effect_steps: Vec<EffectStep>,
     /// The window's grab takes the playing letters this frame.
     playing_keys: bool,
     /// The letter and digit (key, pressed) events it grabbed for notes.
@@ -2871,6 +2893,7 @@ fn draw_slot_source_picker(
     picks: &[SidechainPick],
     layer: BarLayer,
     kind: SlotInput,
+    steps: &mut Vec<EffectStep>,
 ) -> Option<u64> {
     let options = slot_source_options(picks, owner, kind);
     let current = slot.input(kind).get();
@@ -2935,8 +2958,14 @@ fn draw_slot_source_picker(
     );
     let mut new_source = None;
     match picked.and_then(|i| rows.get(i)) {
-        Some(SidechainRow::None) => slot.set_source(kind, None),
-        Some(SidechainRow::Routed(t)) => slot.set_source(kind, Some(t.id)),
+        Some(SidechainRow::None) => {
+            steps.push(EffectStep::Source(slot.id, kind, current));
+            slot.set_source(kind, None)
+        }
+        Some(SidechainRow::Routed(t)) => {
+            steps.push(EffectStep::Source(slot.id, kind, current));
+            slot.set_source(kind, Some(t.id))
+        }
         Some(SidechainRow::New(t)) => new_source = Some(t.id),
         _ => {}
     }
@@ -3464,6 +3493,8 @@ struct ChainEdits {
     hand_off: Option<(u64, String)>,
     /// A carried slot came back over the pane: the reorder drag resumes.
     resumed: bool,
+    /// Bypass clicks made this frame, already applied: one undo step each.
+    steps: Vec<EffectStep>,
 }
 
 /// Tests only: every slot box the last frame drew, left to right.
@@ -3473,6 +3504,11 @@ const EFFECT_SLOT_RECTS_PROBE_ID: &str = "effect_slot_rects_probe";
 /// Where the test reads which slot's context menu showed this pass.
 #[cfg(test)]
 pub(crate) const EFFECT_SLOT_MENU_PROBE_ID: &str = "effect_slot_menu_probe";
+/// Tests only: the Bypass switch of the last slot header drawn, and the chain's power switch.
+#[cfg(test)]
+pub(crate) const EFFECT_SLOT_BYPASS_PROBE_ID: &str = "effect_slot_bypass_probe";
+#[cfg(test)]
+pub(crate) const CHAIN_POWER_PROBE_ID: &str = "chain_power_probe";
 /// Where the test reads the last drawn slot's header knob.
 #[cfg(test)]
 pub(crate) const EFFECT_SLOT_HEADER_KNOB_PROBE_ID: &str = "effect_slot_header_knob_probe";
@@ -3533,6 +3569,7 @@ fn draw_effect_chain_ui(
     let mut slot_spans: Vec<egui::Rangef> = Vec::new();
     // Their common vertical span (every slot box is the same height).
     let mut slot_rows: Option<egui::Rangef> = None;
+    let mut steps: Vec<EffectStep> = Vec::new();
     let mut removed_slot = None;
     let mut missing_action: Option<(u64, MissingAction)> = None;
     let mut reordered_from = None;
@@ -3753,6 +3790,16 @@ fn draw_effect_chain_ui(
                                             |ui| {
                                                 let _header =
                                                     draw_header_controls(ui, slot, None);
+                                                if let Some(was) = _header.bypass_was {
+                                                    steps.push(EffectStep::Bypass(slot.id, was));
+                                                }
+                                                #[cfg(test)]
+                                                ui.ctx().data_mut(|d| {
+                                                    d.insert_temp(
+                                                        egui::Id::new(EFFECT_SLOT_BYPASS_PROBE_ID),
+                                                        _header.bypass,
+                                                    )
+                                                });
                                                 #[cfg(test)]
                                                 ui.ctx().data_mut(|d| {
                                                     d.insert_temp(
@@ -4052,6 +4099,7 @@ fn draw_effect_chain_ui(
         missing: missing_action,
         hand_off,
         resumed,
+        steps,
     }
 }
 
@@ -4197,6 +4245,7 @@ impl SlimphonicApp {
             .cloned()
             .collect();
         let mut edits = ChainEdits::default();
+        let mut power_step: Option<EffectStep> = None;
         let mut background_clicked = false;
 
         // Matches the selected track row's highlight; Master gets no tint
@@ -4284,7 +4333,10 @@ impl SlimphonicApp {
                         ui.separator();
                         ui.label("Out: Speakers");
                         if let Some(chain) = &master_chain {
-                            chain_power_toggle(ui, chain, false, None);
+                            if let Some(was) = chain_power_toggle(ui, chain, false, None) {
+                                power_step =
+                                    Some(EffectStep::ChainPower(crate::EffectChainId::Master, was));
+                            }
                         }
                     });
                 } else {
@@ -4337,6 +4389,7 @@ impl SlimphonicApp {
                             };
                             let name = track.name.clone();
                             let chain = track.track.clone();
+                            let track_id = track.id;
                             let frozen_wet = track.is_frozen_with_effects();
                             let frozen_stale = track
                                 .is_frozen_stale()
@@ -4350,12 +4403,17 @@ impl SlimphonicApp {
                                 ui.label(format!("In: {inputs}"));
                                 ui.separator();
                                 ui.label(format!("Out: {outputs}"));
-                                chain_power_toggle(
+                                if let Some(was) = chain_power_toggle(
                                     ui,
                                     &chain.effects,
                                     frozen_wet,
                                     frozen_stale.as_deref(),
-                                );
+                                ) {
+                                    power_step = Some(EffectStep::ChainPower(
+                                        crate::EffectChainId::Track(track_id),
+                                        was,
+                                    ));
+                                }
                             });
                         }
                         None if selected_is_automation => {
@@ -4410,6 +4468,12 @@ impl SlimphonicApp {
             });
         if background_clicked {
             self.left_tab = crate::ui::LeftTab::Effects;
+        }
+        for step in power_step
+            .into_iter()
+            .chain(std::mem::take(&mut edits.steps))
+        {
+            self.push_effect_step(step);
         }
         let Some(chain_id) = shown_chain_id.filter(|_| chain_owner.is_some()) else {
             return;
@@ -4475,6 +4539,7 @@ impl SlimphonicApp {
         let mut playing_keys = false;
         let mut notes = Vec::new();
         let mut new_slot_sources = Vec::new();
+        let mut effect_steps: Vec<EffectStep> = Vec::new();
         let prefs = &self.web_catalog.prefs;
         let one_core = |source: &crate::plugin_source::PluginSource| {
             crate::app_tracks::one_core_of(source, crate::app_tracks::KEEP_ON_ONE_CORE, prefs)
@@ -4547,6 +4612,7 @@ impl SlimphonicApp {
                 if let Some(on) = outcome.head_actions.keep_on_one_core {
                     one_core_picks.push((slot.source.key(), on));
                 }
+                effect_steps.extend(outcome.effect_steps);
                 if let Some((kind, source)) = outcome.new_slot_source {
                     new_slot_sources.push((
                         kind,
@@ -4615,6 +4681,7 @@ impl SlimphonicApp {
                 if let Some(on) = outcome.head_actions.keep_on_one_core {
                     one_core_picks.push((slot.source.key(), on));
                 }
+                effect_steps.extend(outcome.effect_steps);
                 if let Some((kind, source)) = outcome.new_slot_source {
                     new_slot_sources.push((kind, slot.clone(), crate::RouteTarget::Master, source));
                 }
@@ -4627,6 +4694,9 @@ impl SlimphonicApp {
             }
         }
         apply_undo_events(self, undo_events);
+        for step in effect_steps {
+            self.push_effect_step(step);
+        }
         for (kind, slot, owner, source) in new_slot_sources {
             self.add_slot_route(kind, &slot, owner, source);
         }
@@ -9476,7 +9546,15 @@ mod gui_scale_tests {
                         SlotInput::Midi => "midi_source",
                     };
                     popup_id = ui.make_persistent_id((name, slot.id));
-                    draw_slot_source_picker(ui, slot, RouteTarget::Track(1), picks, layer, kind);
+                    draw_slot_source_picker(
+                        ui,
+                        slot,
+                        RouteTarget::Track(1),
+                        picks,
+                        layer,
+                        kind,
+                        &mut Vec::new(),
+                    );
                 });
             },
         );

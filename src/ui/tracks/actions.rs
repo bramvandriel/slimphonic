@@ -161,6 +161,8 @@ pub(super) struct TracksPaneActions {
     /// A header's fold triangle clicked (a Group, or a track with Linked
     /// Automation Tracks): fold or unfold it.
     pub toggle_fold: Option<u64>,
+    /// Mute clicked on this track id: one undo step, then the flip.
+    pub toggle_mute: Option<u64>,
     /// Input pan / Input gain knob gestures this frame, one undo step per gesture.
     pub knob_steps: Vec<crate::app_undo::KnobStep>,
 }
@@ -264,6 +266,7 @@ impl SlimphonicApp {
             height_step,
             expand_collapsed,
             toggle_fold,
+            toggle_mute,
             knob_steps,
         } = actions;
         let mut focus_viewport = None;
@@ -276,6 +279,14 @@ impl SlimphonicApp {
         }
         if let Some(id) = toggle_fold {
             self.toggle_fold(id);
+        }
+        if let Some(id) = toggle_mute {
+            if self.tracks.iter().any(|t| t.id == id) {
+                self.push_app_undo();
+                if let Some(t) = self.tracks.iter_mut().find(|t| t.id == id) {
+                    t.muted = !t.muted;
+                }
+            }
         }
         for step in knob_steps {
             self.push_knob_step(step);

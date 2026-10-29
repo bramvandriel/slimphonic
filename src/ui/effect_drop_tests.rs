@@ -7,8 +7,8 @@ use std::sync::Arc;
 use eframe::egui;
 
 use super::{
-    effect_drop_index, effect_drop_line_x, EFFECT_SLOT_HEADER_KNOB_PROBE_ID,
-    EFFECT_SLOT_MENU_PROBE_ID, EFFECT_SLOT_RECTS_PROBE_ID,
+    effect_drop_index, effect_drop_line_x, CHAIN_POWER_PROBE_ID, EFFECT_SLOT_BYPASS_PROBE_ID,
+    EFFECT_SLOT_HEADER_KNOB_PROBE_ID, EFFECT_SLOT_MENU_PROBE_ID, EFFECT_SLOT_RECTS_PROBE_ID,
 };
 use crate::editor_window::EditorWindow;
 use crate::parameters::{ParameterId, ParameterOwner};
@@ -783,4 +783,92 @@ fn escape_cancels_the_drag() {
         assert_eq!(r.names(0), ["Gate", "Reverb"]);
         assert_eq!(r.names(1), Vec::<String>::new());
     });
+}
+
+/// A track with a Gate and a Reverb, selected, the project saved and the undo stack empty.
+fn saved_rig() -> (egui::Context, SlimphonicApp) {
+    let ctx = crate::fonts::context();
+    let mut app = SlimphonicApp::new(ctx.clone(), None, None);
+    let idx = app.add_empty_instrument_track();
+    let chain = app.tracks[idx].track.clone();
+    app.add_effect_to_chain(&chain.effects, &bundled("slimphonic_gate", "gate.clap"));
+    app.add_effect_to_chain(&chain.effects, &bundled("slimphonic_reverb", "reverb.clap"));
+    app.select_track(idx);
+    app.project_dir = Some(std::env::temp_dir());
+    for _ in 0..3 {
+        frame(&mut app, &ctx, Vec::new());
+    }
+    app.app_undo_stack.clear();
+    app.mark_saved();
+    (ctx, app)
+}
+
+fn probed_rect(ctx: &egui::Context, id: &str) -> egui::Rect {
+    ctx.data(|d| d.get_temp::<egui::Rect>(egui::Id::new(id)))
+        .expect("the switch was drawn")
+}
+
+fn click_frames(app: &mut SlimphonicApp, ctx: &egui::Context, pos: egui::Pos2) {
+    frame(app, ctx, vec![egui::Event::PointerMoved(pos), press(pos)]);
+    frame(app, ctx, vec![release(pos)]);
+    frame(app, ctx, Vec::new());
+}
+
+#[test]
+fn a_chain_power_click_is_one_step() {
+    let (ctx, mut app) = saved_rig();
+    let chain = app.tracks[0].track.clone();
+    let at = probed_rect(&ctx, CHAIN_POWER_PROBE_ID).center();
+    click_frames(&mut app, &ctx, at);
+    assert!(!chain.effects.is_enabled());
+    assert_eq!(app.app_undo_stack.len(), 1);
+    assert!(app.has_unsaved_work());
+    app.undo();
+    assert!(chain.effects.is_enabled());
+    app.redo();
+    assert!(!chain.effects.is_enabled());
+}
+
+#[test]
+fn undo_of_a_bypass_click_restores_it_on_a_kept_slot() {
+    let (ctx, mut app) = saved_rig();
+    let slot = app.tracks[0].track.effects.snapshot()[1].clone();
+    // The last header drawn is the Reverb's, the second slot.
+    let at = probed_rect(&ctx, EFFECT_SLOT_BYPASS_PROBE_ID).center();
+    click_frames(&mut app, &ctx, at);
+    assert!(slot.is_bypassed());
+    assert_eq!(app.app_undo_stack.len(), 1);
+    assert!(app.has_unsaved_work());
+    app.undo();
+    assert!(!slot.is_bypassed());
+    assert!(
+        Arc::ptr_eq(&slot, &app.tracks[0].track.effects.snapshot()[1]),
+        "the slot is the same one"
+    );
+    app.redo();
+    assert!(slot.is_bypassed());
+}
+
+#[test]
+fn undo_of_a_sidechain_pick_restores_it() {
+    let (_ctx, mut app) = saved_rig();
+    let slot = app.tracks[0].track.effects.snapshot()[0].clone();
+    slot.set_sidechain_source(Some(5));
+    app.push_effect_step(crate::app_undo::EffectStep::Source(
+        slot.id,
+        crate::effects::SlotInput::Sidechain,
+        None,
+    ));
+    slot.set_sidechain_source(Some(9));
+    app.push_effect_step(crate::app_undo::EffectStep::Source(
+        slot.id,
+        crate::effects::SlotInput::Sidechain,
+        Some(5),
+    ));
+    app.undo();
+    assert_eq!(slot.sidechain_source(), Some(5));
+    app.undo();
+    assert_eq!(slot.sidechain_source(), None);
+    app.redo();
+    assert_eq!(slot.sidechain_source(), Some(5));
 }

@@ -52,14 +52,6 @@ impl SlotSource {
         true
     }
 
-    /// Undo of a deletion: the source to set again, `saved` only if the
-    /// deletion cleared this source and nothing was picked since. The
-    /// caller sets it through the kind's own setter.
-    pub fn relink_target(&self, saved: Option<u64>) -> Option<u64> {
-        let cleared = self.cleared.load(Ordering::Relaxed);
-        saved.filter(|_| cleared && self.get().is_none())
-    }
-
     /// The raw id, for the dirty fingerprint.
     pub fn fingerprint(&self) -> u64 {
         self.id.load(Ordering::Relaxed)

@@ -175,6 +175,18 @@ pub(crate) struct KnobStep {
     pub edge: crate::edit_history::GestureEdge,
 }
 
+/// An effect-chain switch the user flipped, with the value it had before (already
+/// written when the step is taken, see `push_effect_step`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum EffectStep {
+    /// A chain's on/off.
+    ChainPower(crate::EffectChainId, bool),
+    /// A slot's Bypass: slot id and whether it was bypassed.
+    Bypass(u64, bool),
+    /// A slot's sidechain or MIDI source: slot id, which, and the source it had.
+    Source(u64, crate::effects::SlotInput, Option<u64>),
+}
+
 struct TrackSnap {
     id: u64,
     parent_id: Option<u64>,
@@ -235,9 +247,8 @@ impl AppSnapshot {
 
 /// One effect slot at a checkpoint: which plugin, and the settings that
 /// ride on the slot. A slot whose id survives a restore is kept as it is
-/// (only its position follows the checkpoint, and a sidechain link a track
-/// deletion cleared comes back); these fields only rebuild one that is
-/// gone.
+/// (only its position follows the checkpoint, its Bypass and sources are set
+/// from here); the rest of these fields only rebuild one that is gone.
 struct EffectSnap {
     id: u64,
     source: PluginSource,
@@ -340,6 +351,14 @@ impl AppSnapshot {
                 .find(|t| t.id == track)
                 .map(|t| &mut t.effects),
         }
+    }
+
+    /// The entry for effect slot `id`, in whichever chain holds it.
+    fn effect_entry_mut(&mut self, id: u64) -> Option<&mut EffectSnap> {
+        self.master_effects
+            .iter_mut()
+            .chain(self.tracks.iter_mut().flat_map(|t| t.effects.iter_mut()))
+            .find(|e| e.id == id)
     }
 
     /// Whether the library clip `clip` existed at this checkpoint.
@@ -535,6 +554,36 @@ impl SlimphonicApp {
         self.push_app_undo_snapshot(snap);
     }
 
+    /// The undo step for an effect switch whose new value is already written: a checkpoint
+    /// of the current state with that one value put back to its before-value.
+    pub(crate) fn push_effect_step(&mut self, step: EffectStep) {
+        let mut snap = self.snapshot_tracks();
+        match step {
+            EffectStep::ChainPower(crate::EffectChainId::Master, before) => {
+                snap.master_effects_on = before
+            }
+            EffectStep::ChainPower(crate::EffectChainId::Track(id), before) => {
+                if let Some(t) = snap.tracks.iter_mut().find(|t| t.id == id) {
+                    t.effects_on = before;
+                }
+            }
+            EffectStep::Bypass(slot, before) => {
+                if let Some(entry) = snap.effect_entry_mut(slot) {
+                    entry.bypassed = before;
+                }
+            }
+            EffectStep::Source(slot, kind, before) => {
+                if let Some(entry) = snap.effect_entry_mut(slot) {
+                    match kind {
+                        crate::effects::SlotInput::Sidechain => entry.sidechain_source = before,
+                        crate::effects::SlotInput::Midi => entry.midi_source = before,
+                    }
+                }
+            }
+        }
+        self.push_app_undo_snapshot(snap);
+    }
+
     /// Pushes the current state (capped) and clears the redo stack; call
     /// right before a structural mutation.
     pub(crate) fn push_app_undo(&mut self) {
@@ -652,15 +701,20 @@ impl SlimphonicApp {
         for entry in target {
             match live.iter().find(|s| survives(s, &entry)) {
                 Some(slot) => {
-                    // A deleted track took this slot's sources with it
-                    // (`disconnect_slot_sources_from`); the checkpoint
-                    // brings the track back, so the links come back too.
-                    // Only then: a source picked after the checkpoint stays.
-                    if let Some(source) = slot.sidechain.relink_target(entry.sidechain_source) {
-                        slot.set_sidechain_source(Some(source));
+                    // Bypass and sources are switches the user flips on a slot that
+                    // stays, each its own step, so the checkpoint's value is the one
+                    // to have. A plugin with its own bypass parameter is thereby
+                    // restored by the app undo, the one exception to
+                    // `param_undo.rs`'s rule. A removed track's source cleared by
+                    // `disconnect_slot_sources_from` comes back the same way.
+                    if slot.is_bypassed() != entry.bypassed {
+                        slot.set_bypassed(entry.bypassed);
                     }
-                    if let Some(source) = slot.midi.relink_target(entry.midi_source) {
-                        slot.set_midi_source(Some(source));
+                    if slot.sidechain_source() != entry.sidechain_source {
+                        slot.set_sidechain_source(entry.sidechain_source);
+                    }
+                    if slot.midi_source() != entry.midi_source {
+                        slot.set_midi_source(entry.midi_source);
                     }
                     slots.push(slot.clone());
                 }

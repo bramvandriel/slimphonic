@@ -627,7 +627,10 @@ impl SlimphonicApp {
 
         if let Some((source_id, target, gain)) = frame.new_connection {
             // Through the one cycle check: a loop is refused with a message.
+            // The checkpoint is taken first and pushed only for an accepted cable.
+            let checkpoint = self.snapshot_tracks();
             if self.connect_route(source_id, target, gain) {
+                self.push_app_undo_snapshot(checkpoint);
                 self.show_new_rope(source_id, target);
             }
             ctx.request_repaint();
@@ -1182,6 +1185,14 @@ fn draw_mixer_row(
     // menu.
     let mut endpoint_rect = egui::Rect::NOTHING;
     let mut endpoint_clicked = false;
+    // Registered before the strip's knobs and endpoint: egui gives an overlap to the
+    // widget added last, so they win their clicks (double-click reset, right-click
+    // value box) and this one sees the row's empty part.
+    let row_click = ui.interact(
+        rect,
+        egui::Id::new(("mixer_row_click", i)),
+        egui::Sense::click(),
+    );
     row_frame(ui, strip_height, |ui| {
         let knob = strip_param_knob(
             ui,
@@ -1263,7 +1274,7 @@ fn draw_mixer_row(
     // connector's right-click interact: egui gives an
     // overlap to the widget added last, and ordered
     // second this catcher swallowed the connector's
-    // clicks.
+    // clicks. (It is registered before the strip's knobs too, below.)
     if let Some(DragPayload::RouteConnection { source_track_id }) = &*dragging {
         if frame.pointer_released && *source_track_id != track.id {
             if let Some(pos) = frame.pointer_pos {
@@ -1274,15 +1285,7 @@ fn draw_mixer_row(
             }
         }
     }
-    if ui
-        .interact(
-            row_rect,
-            egui::Id::new(("mixer_row_click", i)),
-            egui::Sense::click(),
-        )
-        .clicked()
-        || endpoint_clicked
-    {
+    if row_click.clicked() || endpoint_clicked {
         frame.click_track_idx = Some(i);
     }
 
@@ -2157,5 +2160,128 @@ mod knob_gesture_tests {
         assert_eq!(app.master_volume, start);
         app.redo();
         assert_eq!(app.master_volume, moved);
+    }
+
+    fn click(app: &mut SlimphonicApp, ctx: &egui::Context, t: f64, at: egui::Pos2) {
+        run(
+            app,
+            ctx,
+            t,
+            vec![egui::Event::PointerMoved(at), button(at, true, LEFT)],
+        );
+        run(app, ctx, t + 0.05, vec![button(at, false, LEFT)]);
+    }
+
+    #[test]
+    fn a_double_click_resets_a_mixer_strip_knob() {
+        let (ctx, mut app) = rig();
+        let default = volume(&app, 1);
+        let at = rect_of(&ctx, egui::Id::new(("mixer_vol", 1))).center();
+        drag(&mut app, &ctx, 1.0, at, 8);
+        assert_ne!(volume(&app, 1), default);
+        app.app_undo_stack.clear();
+        app.mark_saved();
+        click(&mut app, &ctx, 2.0, at);
+        click(&mut app, &ctx, 2.1, at);
+        run(&mut app, &ctx, 2.6, Vec::new());
+        assert_eq!(volume(&app, 1), default);
+        assert_one_unsaved_step(&app);
+    }
+
+    #[test]
+    fn a_right_click_opens_the_value_box_of_a_mixer_strip_knob() {
+        let (ctx, mut app) = rig();
+        let id = egui::Id::new(("mixer_vol", 1));
+        let at = rect_of(&ctx, id).center();
+        let secondary = egui::PointerButton::Secondary;
+        run(
+            &mut app,
+            &ctx,
+            1.0,
+            vec![egui::Event::PointerMoved(at), button(at, true, secondary)],
+        );
+        run(&mut app, &ctx, 1.1, vec![button(at, false, secondary)]);
+        run(&mut app, &ctx, 1.2, Vec::new());
+        let typing = ctx.data(|d| d.get_temp::<String>(id.with("buf"))).is_some();
+        assert!(typing, "the value box is open");
+    }
+
+    fn row_of(ctx: &egui::Context, track_id: u64) -> egui::Rect {
+        ctx.data(|d| d.get_temp::<Vec<(u64, egui::Rect)>>(egui::Id::new(ROWS_PROBE_ID)))
+            .and_then(|rows| rows.iter().find(|(id, _)| *id == track_id).map(|(_, r)| *r))
+            .expect("the row was drawn")
+    }
+
+    #[test]
+    fn a_click_on_an_empty_mixer_row_still_selects_the_track() {
+        let (ctx, mut app) = rig();
+        let id = app.tracks[1].id;
+        let row = row_of(&ctx, id);
+        click(&mut app, &ctx, 1.0, row.left_top() + egui::vec2(2.0, 2.0));
+        run(&mut app, &ctx, 1.2, Vec::new());
+        assert_eq!(app.selection.track_ids(), &[id]);
+    }
+
+    fn endpoint_of(ctx: &egui::Context, id: u64) -> egui::Pos2 {
+        ctx.data(|d| {
+            d.get_temp::<std::collections::HashMap<u64, egui::Pos2>>(egui::Id::new(
+                ENDPOINT_PROBE_ID,
+            ))
+        })
+        .and_then(|m| m.get(&id).copied())
+        .expect("the endpoint was drawn")
+    }
+
+    /// Pulls a cable from track 0's endpoint onto track 1's row.
+    fn pull_cable(app: &mut SlimphonicApp, ctx: &egui::Context) {
+        let from = endpoint_of(ctx, app.tracks[0].id);
+        let to = row_of(ctx, app.tracks[1].id).center();
+        run(
+            app,
+            ctx,
+            1.0,
+            vec![egui::Event::PointerMoved(from), button(from, true, LEFT)],
+        );
+        for k in 1..=4 {
+            let pos = from + (to - from) * (k as f32 / 4.0);
+            run(
+                app,
+                ctx,
+                1.0 + k as f64 * 0.03,
+                vec![egui::Event::PointerMoved(pos)],
+            );
+        }
+        run(app, ctx, 1.3, vec![button(to, false, LEFT)]);
+        run(app, ctx, 1.5, Vec::new());
+    }
+
+    #[test]
+    fn a_drawn_cable_is_one_step() {
+        let (ctx, mut app) = rig();
+        let b = app.tracks[1].id;
+        app.tracks[0].route_targets.clear();
+        app.mark_saved();
+        pull_cable(&mut app, &ctx);
+        assert!(app.routes_between(app.tracks[0].id, RouteTarget::Track(b)));
+        assert_one_unsaved_step(&app);
+        app.undo();
+        assert!(!app.routes_between(app.tracks[0].id, RouteTarget::Track(b)));
+    }
+
+    #[test]
+    fn a_refused_cable_makes_no_step() {
+        let (ctx, mut app) = rig();
+        let (a, b) = (app.tracks[0].id, app.tracks[1].id);
+        app.tracks[0].route_targets.clear();
+        app.tracks[1].route_targets.clear();
+        assert!(app.connect_route(b, RouteTarget::Track(a), 100.0));
+        for k in 0..3 {
+            run(&mut app, &ctx, 0.5 + k as f64 * 0.01, Vec::new());
+        }
+        app.mark_saved();
+        pull_cable(&mut app, &ctx);
+        assert!(!app.routes_between(a, RouteTarget::Track(b)));
+        assert!(app.app_undo_stack.is_empty());
+        assert!(!app.has_unsaved_work());
     }
 }

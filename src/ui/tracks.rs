@@ -7186,6 +7186,28 @@ mod central_panel_smoke_tests {
         assert!(app.dragging.is_none());
     }
 
+    /// Mute is an undo step, taken before the flip, and undo restores it.
+    #[test]
+    fn mute_is_one_step() {
+        let (mut app, ctx, probe) = buses(2);
+        app.project_dir = Some(std::env::temp_dir());
+        app.app_undo_stack.clear();
+        app.mark_saved();
+        let row = probe.rows[1].0;
+        let at = egui::pos2(
+            probe.split_x - MUTE_COL_WIDTH / 2.0 - 4.0,
+            row.center().y - 5.0,
+        );
+        click(&mut app, &ctx, at);
+        assert!(app.tracks[1].muted);
+        assert_eq!(app.app_undo_stack.len(), 1);
+        assert!(app.has_unsaved_work());
+        app.undo();
+        assert!(!app.tracks[1].muted);
+        app.redo();
+        assert!(app.tracks[1].muted);
+    }
+
     /// A plain click on the name still selects, and on a selected
     /// instrument track opens its editor; neither starts a drag.
     #[test]

@@ -1130,7 +1130,7 @@ fn draw_mute_solo(ui: &mut egui::Ui, i: usize, track: &mut Track, row: &mut RowC
                     .on_hover_text("Mute")
                     .clicked()
                     {
-                        track.muted = !track.muted;
+                        row.actions.toggle_mute = Some(track.id);
                         row.actions.focus_track_idx = Some(i);
                     }
                     if daw_toggle_button(
