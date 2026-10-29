@@ -2066,3 +2066,32 @@ Added the same evening: a `manual-link` entry
     a tempo-bound loop played across keys drifting off the grid, Stretch on with a
     melody played from it, or a clip duplicated per pitch as a workaround. U3c only if
     measured. D6, `params.rescan(ALL)`, is its own later plan (a data-model change).
+  - **Not built:** A0b (a contiguous-slice read fast path for `LoopedSampleSource`,
+    then the Sinc gate again; Sinc becomes the default only when it passes), G2 (keys
+    keep tempo: a per-voice real-time `Stretcher`, pitch shift only), slicing, and
+    crop rendering (dropped by Bram).
+- **20261029. Online libraries** (`plans/20261029.OnlineLibraries.md`, reviewed by two fresh
+  reviewers; section 7 binding; built 2026-10-30, branch `online-libraries`). Splice,
+  BandLab and Freesound as their real websites in an editor window, their downloads in
+  `~/Samples/Online/<Service>/`, listed under "Online libraries" in the Samples tab. Came
+  from a Python WebKitGTK prototype Bram tested live (`tools/web_sounds_probe/`).
+  - **Decided:** a web child of our own binary (`SLIMPHONIC_WEB`) with GTK 3 and WebKitGTK
+    4.1 loaded by dlopen, never in the app process (Bram's D1); the window on the plugin
+    wrappers' bar, tab strip and docking (`draw_native_gui_or_fallback` with the child as
+    a `PluginGuiAccess`), one tab per service plus Info, Back and Forward beside the tabs
+    (Bram), 1800 x 1000 by default and freely resizable, the size kept for the session
+    (Bram, 2026-10-30); a row click opens the window and the row (D2); the child stays 15
+    minutes after the window hides, never while downloading (D8); a downloaded pack is
+    unpacked whole after the plugin installer's checks and the archive deleted (D4); site
+    knowledge is data (recipes), checked in the page by a watcher in its own JavaScript
+    world; signed out shows the site's login once, signed in the compact view; a weekly
+    canary checks the public pages and opens an issue on a change.
+  - **Built differently from the plan:** the wrapper shell was not moved into its own file
+    (O3-pre); its pieces were made visible to `ui` in place and the tab strip took any
+    labels (`wrapper_bar_strip`), to keep the diff in `effects_ui.rs` small while another
+    build ran. `Wanted::everything` became `archive::safe_pack_members` and
+    `extract_whole` (a pack names no member on the tools' command line, so `[ ]` in names
+    is fine). The canary opens its issue on the first changed week, not the second.
+  - **Not built:** Sign out from the Info tab, the xvfb fixture tests in CI (the online
+    check covers the pages live), and the XEMBED focus handshake, which waits on Bram's
+    run of the docking spike (`tools/web_sounds_probe/xembed_spike.py`).

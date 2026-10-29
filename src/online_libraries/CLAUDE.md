@@ -1,0 +1,58 @@
+# Online libraries (`src/online_libraries/`)
+
+Loaded when a file under `src/online_libraries/` is read. Sound services (Splice, BandLab,
+Freesound) shown as their real websites in a window of their own, with the files their
+download buttons fetch landing in a folder per service that the Samples tab lists. The plan
+and every decision: `plans/20261029.OnlineLibraries.md` (section 7 binding, 8 and 9 Bram's);
+the record: `docs/design-notes.md`, "Online libraries".
+
+## Map
+
+| File | Owns |
+|---|---|
+| `src/online_libraries/mod.rs` | The module root; the default data folder (`~/.local/share/slimphonic/online`), download root (`~/Samples/Online`) and `.incoming`. |
+| `src/online_libraries/recipe.rs` | A site's recipe as data (`sites/<id>.json` + its CSS and JS), `sign_in_state`, `checks_sign_in_on`, `redirects_to_login_from`; `validate` runs in a test. |
+| `src/online_libraries/sign_in.rs` | `TabSignIn`, one tab's sign-in state machine (login once, home once after signing in, mismatch at the deadline), and the watcher script. Pure. |
+| `src/online_libraries/check.rs` | The online check's verdicts (missing, unexpected, unparsable, blocked) and its page script. Pure. |
+| `src/online_libraries/downloads.rs` | A download's way from `.incoming/<n>` into `<Service>/` under a name reserved when it started. No GTK. |
+| `src/online_libraries/names.rs` | Download names made safe, `unique_name`, the download kinds, archive stems, macOS litter, `path_is_inside`. Pure. |
+| `src/online_libraries/protocol.rs` | The JSON-lines protocol between the app and its web child (`Command`, `Event`), the bounded line reader. |
+| `src/online_libraries/sites/` | The recipes: `<id>.json`, Splice's compact stylesheet, BandLab's `keep_scroll.js`, and `outline.js` (the page outline the checks write). |
+| `src/online_libraries/child/mod.rs` | The web child: our binary under `SLIMPHONIC_WEB=<json>` (modes `embed`, `standalone`, `check-libs`, `online-check`), dies with its parent. |
+| `src/online_libraries/child/ffi.rs` | GLib, GObject, GTK 3, WebKitGTK 4.1 and JavaScriptCore loaded by dlopen in the child only. |
+| `src/online_libraries/child/view.rs` | The window: plug or standalone window, one view per recipe in a stack, the shared context, stdin commands, page, sign-in and download signals. |
+| `src/online_libraries/child/check.rs` | The `online-check` mode: every recipe's page off-screen, one verdict line per site, an exit code. |
+| `src/app_online_libraries.rs` | The app side: the child's process and pipes (`Link`), the lock on the data folder, the window's clock, notices for the Status bar, unpacking packs. |
+| `src/ui/online_libraries_ui.rs` | The window (on the plugin wrappers' bar, tab strip and docking) and the Samples tab's Online libraries section. |
+| `.github/workflows/online-canary.yml` | The weekly check of the public pages; a changed page opens one issue. |
+
+## Rules
+
+- **The app never loads GTK or WebKit.** Everything that touches them is in `child/`, run in
+  a child process; the app talks to it only through `protocol.rs` lines. A crash there costs
+  the window, never the session.
+- **Nothing in code names a site.** Hosts, pages, selectors, stylesheets and fix-up scripts
+  are the recipe's. A site's redesign is a recipe edit plus a passing online check.
+- **What the child reports is untrusted input.** Lines are read with a limit; a reported file
+  is believed only inside its service's folder (`path_is_inside`); a download's name is
+  cleaned (`clean_file_name`); a pack is unpacked only after the plugin installer's archive
+  checks (`archive::safe_pack_members`, `extract_whole`, `verify_extracted`).
+- **Writing never blocks the GUI.** Commands go through a bounded queue on a writer thread;
+  a child that stops reading is marked unresponsive and dropped.
+- **Our scripts run in their own JavaScript world** (`sign_in::WORLD`), so a page can neither
+  see nor forge the watcher's messages.
+- **Only the site's own downloads, the real website.** No private APIs, no scraping, no way
+  around a bot check; Google sign-in does not work in an embedded browser and is not tried.
+
+## Fixing a recipe
+
+1. The weekly canary opens an issue, or a page shows the full site with a Status bar line
+   ("…'s page has changed").
+2. Run the check with outlines, signed out or signed in (the app closed, so the data folder
+   is free):
+   `SLIMPHONIC_WEB='{"mode":"online-check","outline":true}' target/release/slimphonic`
+   (add `"signed_in":true` for the logged-in pages). It prints one verdict per site and
+   writes `~/.local/share/slimphonic/online/outlines/<site>.txt`.
+3. Read the outline for the attributes the site uses now (Splice marks its elements with
+   `data-qa`, not `data-testid`), edit `sites/<id>.json` (and its CSS), run the check again
+   until it exits 0, and `cargo test online_libraries`.

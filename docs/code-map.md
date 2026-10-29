@@ -27,6 +27,7 @@ comment and its public items. "Area" is the document to read before changing it.
 | `app_midi_links.rs` | Controller links on the session: a hardware CC bound to a parameter, drained per frame into knob moves, plus the Latch recorder. | `docs/session-model.md` |
 | `app_midi_record.rs` | MIDI recording, GUI side: captured live events become per-track takes that Stop turns into library clips in one undo step. | `docs/session-model.md` |
 | `app_midi_sync.rs` | Session side of external MIDI clock sync: switching modes and applying a followed clock through the transport paths. | `docs/session-model.md` |
+| `app_online_libraries.rs` | Online libraries, app side: the web child's process and pipes, the data folder's lock, the window's 15-minute clock, Status bar notices, unpacking downloaded packs. | `src/online_libraries/CLAUDE.md` |
 | `app_plugin_host.rs` | Per-frame host services for hosted plugins: main-thread callbacks, ready run-loop fds, the `clap.log` drain, track naming. | `docs/session-model.md` |
 | `app_project_io.rs` | Project new/open/save plus the sample-folder housekeeping that runs on save. | `docs/session-model.md` |
 | `app_routing.rs` | Routing edits on the session: adding a connection through the cycle check, and deleting tracks that Buses/Groups still use. | `docs/session-model.md` |

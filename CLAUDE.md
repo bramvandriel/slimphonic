@@ -58,6 +58,7 @@ one area file your files belong to; do not read the rest of `docs/`.
 | MIDI generators (Schrittmacher) | `src/midi_generator/CLAUDE.md` |
 | GUI: `ui/`, fonts, theme, widgets, every plugin panel, the egui lessons (one line each; full text in `docs/ui-lessons.md`) | `src/ui/CLAUDE.md` |
 | Web plugin catalogue: `web_catalog/`, `app_web_catalog.rs`, `catalog/linux.json` | `src/web_catalog/CLAUDE.md` |
+| Online libraries (Splice, BandLab, Freesound in a web window): `online_libraries/`, `app_online_libraries.rs`, `ui/online_libraries_ui.rs` | `src/online_libraries/CLAUDE.md` |
 | DSP and plumbing crates | `crates/CLAUDE.md` (`crates/chaos_osc/CLAUDE.md`, `crates/physmod_core/CLAUDE.md`) |
 | Bundled CLAP plugins | `plugins/CLAUDE.md` (`plugins/slimphonic_triadic_synth/CLAUDE.md`) |
 | Any file directly in `src/`: its concept and its area document, one row per file | `docs/code-map.md` |
