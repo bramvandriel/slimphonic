@@ -5,7 +5,7 @@
 //! from WebKit's download signals, and the tests call it directly.
 
 use std::collections::{HashMap, HashSet};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use super::names::{clean_file_name, unique_name};
 use super::INCOMING_DIR;
@@ -103,9 +103,5 @@ impl Downloads {
         let planned = self.running.remove(&id)?;
         let _ = std::fs::remove_file(&planned.incoming);
         Some(planned)
-    }
-
-    pub(crate) fn root(&self) -> &Path {
-        &self.root
     }
 }

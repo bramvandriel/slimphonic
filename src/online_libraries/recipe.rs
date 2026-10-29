@@ -25,7 +25,9 @@ const EMBEDDED: [(&str, Option<&str>, Option<&str>); 3] = [
     (include_str!("sites/freesound.json"), None, None),
 ];
 
+#[cfg(test)]
 const MAX_URL: usize = 512;
+#[cfg(test)]
 const MAX_SELECTOR: usize = 300;
 
 /// One website.
@@ -162,12 +164,9 @@ pub(crate) fn all() -> Vec<Recipe> {
         .collect()
 }
 
-/// The recipe whose site `url` belongs to.
-pub(crate) fn site_of<'a>(recipes: &'a [Recipe], url: &str) -> Option<&'a Recipe> {
-    recipes.iter().find(|r| r.owns(url))
-}
-
-/// Every rule a recipe must keep; the first one broken, named.
+/// Every rule a recipe must keep; the first one broken, named. The recipes ship inside the
+/// binary, so this runs in `every_shipped_recipe_is_valid` rather than at start-up.
+#[cfg(test)]
 pub(crate) fn validate(recipes: &[Recipe]) -> Result<(), String> {
     let mut ids = std::collections::HashSet::new();
     for r in recipes {

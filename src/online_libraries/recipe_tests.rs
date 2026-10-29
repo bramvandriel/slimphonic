@@ -1,6 +1,6 @@
 //! Test-only: the recipes and their rules.
 
-use super::recipe::{all, host_of, site_of, validate, Matches, Recipe, SignInState};
+use super::recipe::{all, host_of, validate, Matches, Recipe, SignInState};
 
 fn splice() -> Recipe {
     all().into_iter().find(|r| r.id == "splice").unwrap()
@@ -55,7 +55,7 @@ fn a_recipe_with_an_unknown_field_does_not_parse() {
 #[test]
 fn hosts_and_subdomains_belong_to_their_site() {
     let recipes = all();
-    let id = |url| site_of(&recipes, url).map(|r| r.id.as_str());
+    let id = |url| recipes.iter().find(|r| r.owns(url)).map(|r| r.id.as_str());
     assert_eq!(id("https://splice.com/sounds"), Some("splice"));
     assert_eq!(id("https://auth.splice.com/x"), Some("splice"));
     assert_eq!(id("https://www.bandlab.com/sounds/home"), Some("bandlab"));

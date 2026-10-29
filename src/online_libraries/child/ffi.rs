@@ -84,7 +84,6 @@ macro_rules! web_api {
 web_api! {
     0 => {
         g_idle_add: unsafe extern "C" fn(GSourceFunc, GPointer) -> c_uint,
-        g_timeout_add: unsafe extern "C" fn(c_uint, GSourceFunc, GPointer) -> c_uint,
         g_free: unsafe extern "C" fn(GPointer),
         g_filename_to_uri:
             unsafe extern "C" fn(*const c_char, *const c_char, *mut GPointer) -> *mut c_char,
@@ -94,7 +93,6 @@ web_api! {
             GPointer, *const c_char, GCallback, GPointer, GPointer, c_int,
         ) -> c_ulong,
         g_object_new: unsafe extern "C" fn(usize, *const c_char, ...) -> GPointer,
-        g_object_unref: unsafe extern "C" fn(GPointer),
     }
     2 => {
         gtk_init_check: unsafe extern "C" fn(*mut c_int, *mut *mut *mut c_char) -> c_int,

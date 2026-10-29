@@ -6,9 +6,6 @@
 //! This module holds the pure rules (no egui, no GTK): the per-site recipes, the file-name
 //! rules for downloads and the protocol the app and its web child speak.
 
-// The app side and the web child that call these arrive in later units of the plan.
-#![allow(dead_code)]
-
 pub(crate) mod child;
 pub(crate) mod downloads;
 pub(crate) mod names;
