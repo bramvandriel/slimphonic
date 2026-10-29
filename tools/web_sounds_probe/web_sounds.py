@@ -40,11 +40,12 @@ gi.require_version("WebKit2", "4.1")
 from gi.repository import Gdk, GLib, Gtk, WebKit2  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
-# (tab name, start page, compact stylesheet in sites/ or None)
+# (tab name, start page, compact stylesheet in sites/ or None, fix-up
+# script in sites/ or None: scripts run in compact and full view alike)
 SITES = [
-    ("Splice", "https://splice.com/sounds", "splice.css"),
-    ("BandLab", "https://www.bandlab.com/sounds", None),
-    ("Freesound", "https://freesound.org/", None),
+    ("Splice", "https://splice.com/sounds", "splice.css", None),
+    ("BandLab", "https://www.bandlab.com/sounds", None, "keep_scroll.js"),
+    ("Freesound", "https://freesound.org/", None, None),
 ]
 # WebKitGTK's own user agent says "Linux"; a site that only tests for a
 # desktop Safari or Chrome gets one.
@@ -76,7 +77,7 @@ def emit(event, **fields):
 
 def site_of(uri):
     host = urlparse(uri or "").hostname or ""
-    for name, url, _css in SITES:
+    for name, url, *_files in SITES:
         if host.endswith(urlparse(url).hostname.removeprefix("www.")):
             return name
     return "Other"
@@ -127,9 +128,19 @@ class SiteView:
     """One tab: a web view whose compact stylesheets can be switched on and
     off without a reload."""
 
-    def __init__(self, context, flags, name, url, css_file):
+    def __init__(self, context, flags, name, url, css_file, js_file):
         self.name, self.url = name, url
         self.content = WebKit2.UserContentManager()
+        if js_file:
+            self.content.add_script(
+                WebKit2.UserScript(
+                    (HERE / "sites" / js_file).read_text(),
+                    WebKit2.UserContentInjectedFrames.TOP_FRAME,
+                    WebKit2.UserScriptInjectionTime.START,
+                    None,
+                    None,
+                )
+            )
         self.view = WebKit2.WebView(web_context=context, user_content_manager=self.content)
         settings = self.view.get_settings()
         settings.set_enable_developer_extras(True)
@@ -209,7 +220,12 @@ class Downloads:
         context.connect("download-started", self.started)
 
     def started(self, _context, download):
-        site = site_of(download.get_request().get_uri())
+        # By the page the download started from: the file itself often
+        # comes from a CDN host (BandLab's did, and landed in Other/).
+        view = download.get_web_view()
+        site = site_of(view.get_uri() if view else None)
+        if site == "Other":
+            site = site_of(download.get_request().get_uri())
         download.connect("decide-destination", self.decide, site)
         download.connect("finished", self.finished, site)
         download.connect("failed", lambda _d, err: emit("failed", site=site, error=err.message))
@@ -326,8 +342,8 @@ def run_probe(url, out_png, flags, settle_ms=8000, download_url=None):
     # (innerWidth -122880, any window kind): a collapsed snapshot there says
     # nothing about the site. On a real X11 display the size holds.
     win = Gtk.OffscreenWindow()
-    css = next((c for n, u, c in SITES if site_of(url) == n), None)
-    site = SiteView(context, flags, site_of(url), url, css)
+    files = next((f for n, _u, *f in SITES if site_of(url) == n), [None, None])
+    site = SiteView(context, flags, site_of(url), url, *files)
     view = site.view
     view.set_size_request(1280, 900)
     win.add(view)

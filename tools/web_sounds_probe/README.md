@@ -26,6 +26,11 @@ far) also loses its top navigation, promo banner, FAQ and footer.
   Your Library or BandLab's Claimed); `Ctrl+Shift+H` goes back to it.
   Both pages per tab live in `pages.json` there.
 - A tab loads only when first opened, and reopens where it was left.
+- BandLab gets `sites/keep_scroll.js`: after a click that is not a link,
+  a list that jumps back to the top within 2 s is put back (its Download
+  menu re-renders the list). Scrolling or clicking again ends it.
+- A download lands in the folder of the tab it started from, whatever
+  host serves the file.
 - `--full` starts in full view; `--no-dmabuf` and `--no-gpu` change how
   WebKit draws, to compare smoothness.
 
