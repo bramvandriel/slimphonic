@@ -731,8 +731,9 @@ mod midi_record_tests {
     }
 
     #[test]
-    fn lane_edit_marks_the_project_dirty() {
+    fn a_recorded_take_marks_the_project_unsaved() {
         let (mut app, lane) = recording_app();
+        app.mark_saved();
         let cc = LiveEvent::ControlChange { cc: 74, value: 100 };
         feed(
             &mut app,
@@ -742,23 +743,8 @@ mod midi_record_tests {
                 event(lane, off(60), 5.0),
             ],
         );
+        assert!(!app.differs_from_saved(), "nothing is final while it runs");
         stop(&mut app);
-        let clean = app.dirty_fingerprint();
-        let clip_id = app.midi_library[0].automation_lanes[0].instances[0].clip_id;
-        app.automation_library
-            .iter_mut()
-            .find(|c| c.id == clip_id)
-            .unwrap()
-            .points[0]
-            .value += 5.0;
-        let curve_edited = app.dirty_fingerprint();
-        assert_ne!(clean, curve_edited, "an automation point");
-        app.midi_library[0].automation_lanes[0].instances[0]
-            .placement
-            .start_beat += 1.0;
-        let moved = app.dirty_fingerprint();
-        assert_ne!(curve_edited, moved, "a lane placement");
-        app.midi_library[0].notes[0].velocity -= 1;
-        assert_ne!(moved, app.dirty_fingerprint(), "a note velocity");
+        assert!(app.differs_from_saved());
     }
 }

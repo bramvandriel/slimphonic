@@ -556,17 +556,13 @@ fn a_dirty_check_notices_an_edited_generator() {
     let mut app = app();
     let (_, id) = placed(&mut app, LfoGenerator::default(), 0.0);
     app.mark_saved();
-    let before = app.dirty_fingerprint();
     let deeper = LfoGenerator {
         depth: 20.0,
         ..LfoGenerator::default()
     };
-    app.automation_library
-        .iter_mut()
-        .find(|c| c.id == id)
-        .unwrap()
-        .set_generator(deeper, 4.0);
-    assert_ne!(app.dirty_fingerprint(), before);
+    assert!(!app.differs_from_saved());
+    app.apply_lfo_edits(vec![edit(id, deeper, GestureEdge::Instant)]);
+    assert!(app.differs_from_saved());
 }
 
 // Editing through `apply_lfo_edits`.

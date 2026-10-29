@@ -28,7 +28,7 @@ Paths are relative to `src/`.
 | `app_grouping/tests.rs` | Test-only: Group Track grouping, ungrouping, dissolving, drops, delete dialog, mute/solo, shortcuts. |
 | `app_inputs.rs` | A Recording track's external input: connect/disconnect, async open, and each take's life (armed, timed, written, placed). |
 | `app_follow.rs` | Follow playhead (`FollowMode`, `follow_playhead_view` once per frame in `update()`) and the count-in rows (`CountIn`); saved in the project (`follow`, `count_in`), set from the Play button's right-click menu (`draw_play_menu`). |
-| `app_freeze.rs` | Freeze (`Track::frozen`, files `frozen/<track id>-<render>.wav`): menu actions, the modal render and its edit generation (`dirty_fingerprint` at start vs end), the buffer cache keyed `(track id, render)` that undo and redo read, `refresh_frozen_audio` once a frame, load-time validation (an unusable freeze loads the track unfrozen with a `LoadWarnings` line). |
+| `app_freeze.rs` | Freeze (`Track::frozen`, files `frozen/<track id>-<render>.wav`): menu actions, the modal render and its edit generation (`change_key` at start vs end), the buffer cache keyed `(track id, render)` that undo and redo read, `refresh_frozen_audio` once a frame, load-time validation (an unusable freeze loads the track unfrozen with a `LoadWarnings` line). |
 | `app_keys.rs` | The main window's DAW-wide keys, fixed in every control scheme (`FIXED_KEYS`, also the F1 list): project, transport, selection, clip, view and undo keys; `split_selected_clips_at_playhead` and `quantize_selected_clips_start` live in `app_clips.rs`. |
 | `app_inputs/alignment_tests.rs` | Test-only: frame-stamped takes on per-device captures, whole app on the fake backend and scripted capture devices. |
 | `app_midi.rs` | MIDI clip/instance lifecycle: create, import, rename, clone, delete, place, move, remove. |
@@ -334,13 +334,13 @@ S.MainRsRefactor.md`, a pure file move with no behavior change):
   its panel made; Ctrl+Z in that window only, never while a text
   field has focus). The Filters & Effects pane has none: it sits in
   the main window, where Ctrl+Z is the app's. Also the unsaved-
-  changes check: `dirty_fingerprint` (every 0.25 s while a project is
-  open, and on a close request, `has_unsaved_work`) hashes
-  `build_dirty_snapshot` plus every plugin's param values (not its
-  read-only ones: a meter published as a param is the plugin's output)
-  and dirty epoch and each effect chain (`chain_fingerprint`: order, plugin
-  identity, bypass, sidechain and MIDI source; values and ids hashed directly,
-  no names), compared with the one `mark_saved` took at the last
+  changes check (`has_unsaved_work`, `differs_from_saved`): unsaved when
+  `edit_history::edit_revision()` (bumped by every undo step made, undone or
+  redone, in any history; a cancelled step puts it back) or `plugin_hash`
+  (every 0.25 s while a project is open, and on a close request: each
+  plugin's param values, not its read-only ones, and dirty epoch, and each
+  effect chain via `chain_fingerprint`; controls an Automation track targets
+  are skipped, as automation writes them) differs from what `mark_saved` took at the last
   save/open. A user's preset load, editor undo of a state or Drum Kit
   pad load counts as a change (`ClapPluginCore::host_changed_state`); about 170 µs
   for 32 tracks with 35 000 params.

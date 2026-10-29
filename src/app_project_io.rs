@@ -419,7 +419,7 @@ impl SlimphonicApp {
         self.app_redo_stack.clear();
         self.project_name = "Untitled Project".to_string();
         self.project_dir = None;
-        self.last_saved_snapshot = None;
+        self.saved_state = None;
         self.dirty = false;
         self.tempo_bpm = 120.0;
         self.time_sig_num = 4;

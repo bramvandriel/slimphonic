@@ -17,32 +17,6 @@ use crate::{
     SlimphonicApp, Track, TrackKind,
 };
 
-#[derive(Serialize)]
-pub(crate) struct DirtySnapshot {
-    project_name: String,
-    tempo_bpm: f32,
-    time_sig_num: u32,
-    time_sig_den: u32,
-    grid_division: u32,
-    snap_enabled: bool,
-    /// The loop range's `(start, end)`; `enabled` isn't saved.
-    loop_range: Option<(f32, f32)>,
-    master_volume: f32,
-    master_pan: f32,
-    midi_library: Vec<MidiClipSnapshot>,
-    tracks: Vec<TrackSnapshot>,
-    /// Sample and automation clips' "Change color" picks, by id.
-    clip_colors: Vec<(char, u64, String)>,
-    automation_library: Vec<AutomationClipFingerprint>,
-    /// (device, channel, cc, target, mode, active) of every controller link.
-    links: Vec<(String, u8, u8, String, String, bool)>,
-}
-
-/// An automation clip as the dirty fingerprint sees it: id, name, length
-/// points (time, value, tension) and, for a generated clip, its generator's
-/// hash.
-type AutomationClipFingerprint = (u64, String, f32, Vec<(f32, f32, f32)>, Option<u64>);
-
 /// A placement's saved shape: referenced clip id, start, trim and pinned
 /// length.
 type PlacementKey = (u64, f32, f32, Option<f32>);
@@ -137,36 +111,6 @@ pub(crate) fn hash_midi_clip(hasher: &mut impl std::hash::Hasher, clip: &midi_cl
     let _ = serde_json::to_writer(Sink(hasher), &midi_clip_snapshot(clip));
 }
 
-#[derive(Serialize)]
-struct TrackSnapshot {
-    name: String,
-    color: Option<String>,
-    input_volume: f32,
-    input_pan: f32,
-    output_volume: f32,
-    pan: f32,
-    muted: bool,
-    solo: bool,
-    /// Height, fold state and the height to return to on unfold.
-    height: String,
-    midi_instances: Vec<PlacementKey>,
-    automation_instances: Vec<PlacementKey>,
-    /// (device id, half) for each MIDI claim.
-    midi_claims: Vec<String>,
-    instrument: InstrumentSnapshot,
-    groovebox: Option<crate::project::GrooveboxData>,
-    frozen: Option<String>,
-}
-
-/// Whether a plugin is loaded and its sample; its identity, params and
-/// dirty epoch are hashed straight into the fingerprint (`dirty_fingerprint`).
-#[derive(Serialize)]
-enum InstrumentSnapshot {
-    Empty,
-    Plugin { sample_path: Option<String> },
-    Missing { sample_path: Option<String> },
-}
-
 // App-level undo/redo, coarser than the piano roll's: the whole track
 // list, every effect chain's slots included, is checkpointed before any
 // structural action (add/remove a track, change an instrument, add, remove
@@ -176,6 +120,9 @@ enum InstrumentSnapshot {
 // (`restore_snapshot`); only an added, removed or swapped plugin is built
 // or torn down.
 pub(crate) struct AppSnapshot {
+    /// The edit revision before this checkpoint's own bump, so a cancelled step can put
+    /// it back (`cancel_pending_undo`); set when it is pushed.
+    revision: u64,
     tracks: Vec<TrackSnap>,
     midi_library: Vec<midi_clip::MidiClip>,
     sample_library: Vec<SampleLibraryClip>,
@@ -403,6 +350,7 @@ impl SlimphonicApp {
     /// Every track's structural state, restorable.
     pub(crate) fn snapshot_tracks(&self) -> AppSnapshot {
         AppSnapshot {
+            revision: 0,
             tracks: self
                 .tracks
                 .iter()
@@ -488,6 +436,9 @@ impl SlimphonicApp {
         if self.app_undo_group_depth > 0 {
             return;
         }
+        let mut snapshot = snapshot;
+        snapshot.revision = crate::edit_history::edit_revision();
+        crate::edit_history::note_edit();
         self.app_undo_stack.push(snapshot);
         if self.app_undo_stack.len() > 50 {
             self.app_undo_stack.remove(0);
@@ -620,7 +571,9 @@ impl SlimphonicApp {
         if self.app_undo_group_depth > 0 {
             return;
         }
-        self.app_undo_stack.pop();
+        if let Some(popped) = self.app_undo_stack.pop() {
+            crate::edit_history::retract_edit(popped.revision);
+        }
     }
 
     /// Runs `f` as a single undo step: one checkpoint first, and every
@@ -637,6 +590,7 @@ impl SlimphonicApp {
     /// whose first action already checkpointed (a Ctrl+drag's copy, then
     /// its drop).
     pub(crate) fn within_last_undo_step<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
+        crate::edit_history::note_edit();
         self.app_undo_group_depth += 1;
         let result = f(self);
         self.app_undo_group_depth -= 1;
@@ -653,7 +607,10 @@ impl SlimphonicApp {
         // Clip ids are never reused, so the last checkpoint without it is
         // the one taken right before it was made.
         if let Some(made_at) = self.app_undo_stack.iter().rposition(|s| !s.has_clip(clip)) {
-            self.app_undo_stack.remove(made_at);
+            let removed = self.app_undo_stack.remove(made_at);
+            if made_at == self.app_undo_stack.len() {
+                crate::edit_history::retract_edit(removed.revision);
+            }
         }
         for snapshot in self
             .app_undo_stack
@@ -1029,6 +986,7 @@ impl SlimphonicApp {
         if let Some(snapshot) = self.app_undo_stack.pop() {
             let mut current = self.snapshot_tracks();
             self.restore_snapshot(snapshot, &mut current);
+            crate::edit_history::note_edit();
             self.app_redo_stack.push(current);
             self.pending_track_removal.clear();
             self.status_message = Some("Undo".to_string());
@@ -1039,145 +997,29 @@ impl SlimphonicApp {
         if let Some(snapshot) = self.app_redo_stack.pop() {
             let mut current = self.snapshot_tracks();
             self.restore_snapshot(snapshot, &mut current);
+            crate::edit_history::note_edit();
             self.app_undo_stack.push(current);
             self.pending_track_removal.clear();
             self.status_message = Some("Redo".to_string());
         }
     }
 
-    /// The saveable state as a `DirtySnapshot`, all but the plugins' params,
-    /// effect chains and dirty epochs, which `dirty_fingerprint` hashes
-    /// directly.
-    pub(crate) fn build_dirty_snapshot(&self) -> DirtySnapshot {
-        DirtySnapshot {
-            project_name: self.project_name.clone(),
-            tempo_bpm: self.tempo_bpm,
-            time_sig_num: self.time_sig_num,
-            time_sig_den: self.time_sig_den,
-            grid_division: self.grid_division,
-            snap_enabled: self.snap_enabled,
-            loop_range: self.song_loop.range.map(|r| (r.start(), r.end())),
-            master_volume: self.master_volume,
-            master_pan: self.master_pan,
-            midi_library: self.midi_library.iter().map(midi_clip_snapshot).collect(),
-            tracks: self
-                .tracks
-                .iter()
-                .map(|c| TrackSnapshot {
-                    name: c.name.clone(),
-                    color: c.color_override.map(crate::name_color::color_to_hex),
-                    height: format!("{:?}", (c.height, c.folded, c.height_before_fold)),
-                    input_volume: c.track.input_gain(),
-                    input_pan: c.track.input_pan(),
-                    output_volume: c.track.output_gain(),
-                    pan: c.track.pan(),
-                    muted: c.muted,
-                    solo: c.solo,
-                    midi_claims: c
-                        .midi_claims
-                        .iter()
-                        .map(|m| m.device.as_str().to_string())
-                        .collect(),
-                    midi_instances: c
-                        .midi_instances
-                        .iter()
-                        .map(|inst| placement_key(inst.midi_id, inst))
-                        .collect(),
-                    automation_instances: c
-                        .automation_instances
-                        .iter()
-                        .map(|inst| placement_key(inst.clip_id, inst))
-                        .collect(),
-                    instrument: match &c.slot {
-                        InstrumentSlot::Empty => InstrumentSnapshot::Empty,
-                        InstrumentSlot::Plugin(handle) => InstrumentSnapshot::Plugin {
-                            sample_path: handle
-                                .sample_path
-                                .lock_ignore_poison()
-                                .as_ref()
-                                .map(|p| p.display().to_string()),
-                        },
-                        InstrumentSlot::Missing { sample_path, .. } => {
-                            InstrumentSnapshot::Missing {
-                                sample_path: sample_path.as_ref().map(|p| p.display().to_string()),
-                            }
-                        }
-                    },
-                    groovebox: c.groovebox.as_ref().map(crate::project::groovebox_to_data),
-                    frozen: c.frozen.as_ref().map(|f| f.dirty_key()),
-                })
-                .collect(),
-            automation_library: self
-                .automation_library
-                .iter()
-                .map(|c| {
-                    (
-                        c.id,
-                        c.name.clone(),
-                        c.length_beats,
-                        c.points
-                            .iter()
-                            .map(|p| (p.time_beats, p.value, p.tension))
-                            .collect(),
-                        c.generator().map(|g| g.hash_key()),
-                    )
-                })
-                .collect(),
-            links: self
-                .links
-                .iter()
-                .map(|l| {
-                    (
-                        l.device.as_str().to_string(),
-                        l.channel,
-                        l.cc,
-                        format!("{:?}", l.target),
-                        l.mode.id().to_string(),
-                        l.active,
-                    )
-                })
-                .collect(),
-            clip_colors: self
-                .sample_library
-                .iter()
-                .filter_map(|c| Some(('s', c.id, c.color_override?)))
-                .chain(
-                    self.automation_library
-                        .iter()
-                        .filter_map(|c| Some(('a', c.id, c.color_override?))),
-                )
-                .map(|(kind, id, color)| (kind, id, crate::name_color::color_to_hex(color)))
-                .collect(),
-        }
-    }
-
     /// Marks the current state as the last saved one (after a save, or a
     /// fresh New/Open).
     pub(crate) fn mark_saved(&mut self) {
-        self.last_saved_snapshot = Some(self.dirty_fingerprint());
+        self.saved_state = Some((crate::edit_history::edit_revision(), self.plugin_hash()));
         self.last_dirty_check = f64::NEG_INFINITY;
     }
 
-    /// A 64-bit hash of the saveable state: `build_dirty_snapshot` streamed
-    /// through a hasher, then every plugin's params, dirty epoch and effect
-    /// chain hashed straight in (no names, no copies: a Surge FX alone has
-    /// hundreds of params). Every `DIRTY_CHECK_INTERVAL_SECS` while a
-    /// project is open, and on a close request.
-    pub(crate) fn dirty_fingerprint(&self) -> u64 {
+    /// A 64-bit hash of every plugin's state: params, dirty epoch and effect chain, hashed
+    /// straight in (no names, no copies: a Surge FX alone has hundreds of params). Controls
+    /// an automation lane drives are left out (`automated_cells`). Polled every
+    /// `DIRTY_CHECK_INTERVAL_SECS` while a project is open, and on a close request.
+    pub(crate) fn plugin_hash(&self) -> u64 {
         use std::hash::Hasher;
-        struct HashWriter(std::collections::hash_map::DefaultHasher);
-        impl std::io::Write for HashWriter {
-            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-                self.0.write(buf);
-                Ok(buf.len())
-            }
-            fn flush(&mut self) -> std::io::Result<()> {
-                Ok(())
-            }
-        }
-        let mut w = HashWriter(std::collections::hash_map::DefaultHasher::new());
-        let _ = serde_json::to_writer(&mut w, &self.build_dirty_snapshot());
-        let hasher = &mut w.0;
+        let skip = self.automated_cells();
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        let hasher = &mut hasher;
         for track in &self.tracks {
             let controls: &[crate::effects::EffectControl] = match &track.slot {
                 InstrumentSlot::Empty => &[],
@@ -1190,17 +1032,56 @@ impl SlimphonicApp {
                     &[]
                 }
             };
-            hash_plugin_state(hasher, controls, track.track.instrument_state_dirty_epoch());
-            chain_fingerprint(hasher, &track.track.effects, true);
+            hash_plugin_state(
+                hasher,
+                controls,
+                track.track.instrument_state_dirty_epoch(),
+                &skip,
+            );
+            chain_fingerprint(hasher, &track.track.effects, true, &skip);
         }
         if let Some(audio) = &self.audio {
-            chain_fingerprint(hasher, &audio.master_effects, true);
+            chain_fingerprint(hasher, &audio.master_effects, true, &skip);
         }
-        w.0.finish()
+        hasher.finish()
+    }
+
+    /// The value cells of every control some Automation track targets: automation writes
+    /// them while the song plays, which is not the user's edit.
+    pub(crate) fn automated_cells(&self) -> AutomatedCells {
+        let master = self.audio.as_ref().map(|a| &*a.master_effects);
+        self.tracks
+            .iter()
+            .flat_map(|t| t.automation_targets.iter())
+            .filter_map(|id| parameters::control_of(&self.tracks, master, *id))
+            .map(|c| Arc::as_ptr(&c.value))
+            .collect()
+    }
+
+    /// Whether the session differs from its last save: an undo step made, undone or redone
+    /// since (`edit_history::edit_revision`), or a plugin's own state changed.
+    pub(crate) fn differs_from_saved(&self) -> bool {
+        self.saved_state != Some((crate::edit_history::edit_revision(), self.plugin_hash()))
+    }
+
+    /// One number for "an input of a frozen track may have changed": the edit revision, the
+    /// plugins' state, tempo, meter and sample rate.
+    pub(crate) fn change_key(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        crate::edit_history::edit_revision().hash(&mut h);
+        self.plugin_hash().hash(&mut h);
+        self.tempo_bpm.to_bits().hash(&mut h);
+        (self.time_sig_num, self.time_sig_den).hash(&mut h);
+        self.audio.as_ref().map(|a| a.sample_rate).hash(&mut h);
+        h.finish()
     }
 }
 
-/// One plugin's share of the dirty fingerprint: its param values in index
+/// The value cells of the automated controls, by address.
+pub(crate) type AutomatedCells = std::collections::HashSet<*const crate::atomic_value::AtomicF32>;
+
+/// One plugin's share of the plugin hash: its param values in index
 /// order (the index is a control's identity) and its dirty epoch. A
 /// read-only param (CLAP `IS_READONLY`, VST3 `kIsReadOnly`) is left out:
 /// it is the plugin's output, often a meter such as gain reduction, which
@@ -1209,17 +1090,18 @@ pub(crate) fn hash_plugin_state(
     hasher: &mut impl std::hash::Hasher,
     controls: &[crate::effects::EffectControl],
     dirty_epoch: u64,
+    automated: &AutomatedCells,
 ) {
     hasher.write_usize(controls.len());
     for control in controls {
-        if !control.flags().read_only() {
+        if !control.flags().read_only() && !automated.contains(&Arc::as_ptr(&control.value)) {
             hasher.write_u32(control.value.get().to_bits());
         }
     }
     hasher.write_u64(dirty_epoch);
 }
 
-/// An effect chain's share of the dirty fingerprint, the same for a
+/// An effect chain's share of the plugin hash, the same for a
 /// track's chain and Master's: each slot in order (so a reorder counts),
 /// by its plugin's identity, bypass, sidechain and MIDI sources and plugin state.
 ///
@@ -1229,6 +1111,7 @@ pub(crate) fn chain_fingerprint(
     hasher: &mut impl std::hash::Hasher,
     chain: &crate::effects::EffectChain,
     include_enabled: bool,
+    automated: &AutomatedCells,
 ) {
     use std::hash::Hash;
     if include_enabled {
@@ -1241,7 +1124,12 @@ pub(crate) fn chain_fingerprint(
             hasher.write_u8(slot.is_bypassed() as u8);
             hasher.write_u64(slot.sidechain.fingerprint());
             hasher.write_u64(slot.midi.fingerprint());
-            hash_plugin_state(hasher, &slot.controls, slot.readouts.state_dirty_epoch());
+            hash_plugin_state(
+                hasher,
+                &slot.controls,
+                slot.readouts.state_dirty_epoch(),
+                automated,
+            );
         }
     });
 }
@@ -1329,7 +1217,6 @@ mod height_undo_tests {
         let b = app.add_track(InstrumentKind::Bus);
         let group = app.add_group_track();
         app.mark_saved();
-        let clean = app.dirty_fingerprint();
         let heights = |app: &SlimphonicApp| -> Vec<(TrackHeight, bool, Option<TrackHeight>)> {
             app.tracks
                 .iter()
@@ -1347,11 +1234,11 @@ mod height_undo_tests {
         app.tracks[b].height_before_fold = Some(TrackHeight::STANDARD);
         app.tracks[group].folded = true;
         let after = heights(&app);
-        assert_ne!(app.dirty_fingerprint(), clean, "a height change is unsaved");
+        assert!(app.differs_from_saved(), "a height change is unsaved");
 
         app.undo();
         assert_eq!(heights(&app), before);
-        assert_eq!(app.dirty_fingerprint(), clean);
+        assert!(app.differs_from_saved(), "undo is a step of its own");
         app.redo();
         assert_eq!(heights(&app), after);
     }
@@ -1415,19 +1302,21 @@ mod loop_range_undo_tests {
         assert_eq!(app.app_undo_stack.len(), 1);
     }
 
-    /// The range is saved work: moving it changes the fingerprint, and
-    /// moving it back restores it.
+    /// The range is saved work: each gesture is an undo step, so it marks
+    /// the project unsaved, even one that moves it back.
     #[test]
     fn moving_the_range_is_unsaved_work() {
         let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
         gesture(&mut app, range(4.0, 8.0));
-        let before = app.dirty_fingerprint();
+        app.mark_saved();
+        assert!(!app.differs_from_saved());
         gesture(&mut app, range(5.0, 9.0));
-        assert_ne!(app.dirty_fingerprint(), before);
-        gesture(&mut app, range(4.0, 8.0));
-        assert_eq!(app.dirty_fingerprint(), before);
+        assert!(app.differs_from_saved());
+        app.mark_saved();
+        gesture(&mut app, range(5.0, 9.0));
+        assert!(!app.differs_from_saved(), "a click that changed nothing");
         app.remove_loop_range();
-        assert_ne!(app.dirty_fingerprint(), before);
+        assert!(app.differs_from_saved());
     }
 }
 
@@ -1473,11 +1362,11 @@ mod chain_power_undo_tests {
     fn switching_a_chain_off_is_unsaved_work() {
         let mut app = app_on_fake();
         let idx = app.add_track(InstrumentKind::Bus);
-        let before = app.dirty_fingerprint();
+        let before = app.plugin_hash();
         app.tracks[idx].track.effects.set_enabled(false);
-        assert_ne!(app.dirty_fingerprint(), before);
+        assert_ne!(app.plugin_hash(), before);
         app.tracks[idx].track.effects.set_enabled(true);
-        assert_eq!(app.dirty_fingerprint(), before);
+        assert_eq!(app.plugin_hash(), before);
     }
 }
 
@@ -1700,7 +1589,7 @@ mod unsaved_plugin_state_tests {
 }
 
 #[cfg(test)]
-mod dirty_fingerprint_bench {
+mod plugin_hash_bench {
     use crate::atomic_value::AtomicF32;
     use crate::effects::{EffectControl, EffectSlot, NoopEffect};
     use crate::plugin_source::PluginSource;
@@ -1759,15 +1648,208 @@ mod dirty_fingerprint_bench {
     /// request.
     #[test]
     #[ignore]
-    fn bench_dirty_fingerprint() {
+    fn bench_plugin_hash() {
         let app = heavy_session();
         let runs = 200;
-        let _ = app.dirty_fingerprint();
+        let _ = app.plugin_hash();
         let start = std::time::Instant::now();
         for _ in 0..runs {
-            std::hint::black_box(app.dirty_fingerprint());
+            std::hint::black_box(app.plugin_hash());
         }
         let per = start.elapsed() / runs;
-        println!("bench_dirty_fingerprint: {per:?} per fingerprint");
+        println!("bench_plugin_hash: {per:?} per hash");
+    }
+}
+
+#[cfg(test)]
+mod unsaved_rule_tests {
+    use crate::atomic_value::AtomicF32;
+    use crate::edit_history::EditHistory;
+    use crate::effects::{EffectControl, EffectSlot, NoopEffect};
+    use crate::parameters::{ParameterId, ParameterOwner};
+    use crate::plugin_source::PluginSource;
+    use crate::{InstrumentKind, SlimphonicApp};
+    use eframe::egui;
+    use std::sync::Arc;
+
+    fn app() -> SlimphonicApp {
+        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        app.project_dir = Some(std::env::temp_dir());
+        app.mark_saved();
+        app
+    }
+
+    fn noop_slot() -> Arc<EffectSlot> {
+        let control = EffectControl::new(
+            "Amount".to_string(),
+            Arc::new(AtomicF32::new(0.5)),
+            0.0,
+            1.0,
+            0.5,
+        );
+        EffectSlot::new(
+            "Noop".to_string(),
+            PluginSource::Clap {
+                path: "/nowhere/noop.clap".into(),
+                plugin_id: "com.example.noop".to_string(),
+            },
+            vec![control],
+            Box::new(NoopEffect),
+            None,
+        )
+    }
+
+    /// Saves, runs `f`, and says whether the project then reads as unsaved.
+    fn unsaved_after(app: &mut SlimphonicApp, f: impl FnOnce(&mut SlimphonicApp)) -> bool {
+        app.mark_saved();
+        f(app);
+        app.has_unsaved_work()
+    }
+
+    #[test]
+    fn every_history_push_marks_unsaved() {
+        let mut a = app();
+        assert!(unsaved_after(&mut a, |a| a.push_app_undo()), "app step");
+        assert!(unsaved_after(&mut a, |a| a.undo()), "app undo");
+        assert!(unsaved_after(&mut a, |a| a.redo()), "app redo");
+
+        let mut history: EditHistory<i32> = EditHistory::new();
+        assert!(unsaved_after(&mut a, |_| history.push(1)), "history push");
+        assert!(unsaved_after(&mut a, |_| _ = history.undo(2)), "undo");
+        assert!(unsaved_after(&mut a, |_| _ = history.redo(1)), "redo");
+
+        let mut param = crate::param_undo::ParamUndo::default();
+        let up = crate::param_undo::GestureInput::default();
+        assert!(
+            unsaved_after(&mut a, |_| {
+                param.record_state_before(vec![1], 0.0);
+                param.observe(&[], &[], up);
+            }),
+            "param_undo push"
+        );
+        assert!(unsaved_after(&mut a, |_| _ = param.undo(&[], None)), "undo");
+        assert!(unsaved_after(&mut a, |_| _ = param.redo(&[], None)), "redo");
+    }
+
+    #[test]
+    fn a_step_with_nothing_to_undo_changes_nothing() {
+        let mut a = app();
+        assert!(!unsaved_after(&mut a, |a| a.undo()));
+        assert!(!unsaved_after(&mut a, |a| a.redo()));
+        let mut history: EditHistory<i32> = EditHistory::new();
+        assert!(!unsaved_after(&mut a, |_| _ = history.undo(0)));
+    }
+
+    #[test]
+    fn a_drag_that_changes_nothing_stays_saved() {
+        let mut a = app();
+        assert!(!unsaved_after(&mut a, |a| {
+            a.push_app_undo();
+            a.cancel_pending_undo();
+        }));
+    }
+
+    #[test]
+    fn folding_a_track_marks_unsaved() {
+        let mut a = app();
+        let group = a.add_group_track();
+        let child = a.add_track(InstrumentKind::Bus);
+        a.tracks[child].parent_id = Some(a.tracks[group].id);
+        let id = a.tracks[group].id;
+        assert!(unsaved_after(&mut a, |a| assert!(a.toggle_fold(id))));
+    }
+
+    #[test]
+    fn changing_the_grid_does_not_mark_unsaved() {
+        let mut a = app();
+        assert!(!unsaved_after(&mut a, |a| {
+            a.grid_division = 8;
+            a.snap_enabled = !a.snap_enabled;
+        }));
+    }
+
+    /// A track with one effect slot, and an Automation track aiming at its control.
+    fn automated_effect(a: &mut SlimphonicApp) -> Arc<EffectSlot> {
+        let idx = a.add_track(InstrumentKind::Bus);
+        let slot = noop_slot();
+        a.tracks[idx]
+            .track
+            .effects
+            .edit(|chain| chain.push(slot.clone()));
+        let lane = a.add_automation_track();
+        let target =
+            ParameterId::PluginParam(ParameterOwner::TrackEffect(a.tracks[idx].id, slot.id), 0);
+        a.tracks[lane].automation_targets.push(target);
+        slot
+    }
+
+    #[test]
+    fn playing_with_plugin_automation_does_not_mark_unsaved() {
+        let mut a = app();
+        let slot = automated_effect(&mut a);
+        assert!(!unsaved_after(&mut a, |_| {
+            slot.controls[0].apply_automated_percent(80.0);
+        }));
+        assert_eq!(slot.controls[0].value.get(), 0.8, "automation did write it");
+    }
+
+    #[test]
+    fn a_plugin_window_edit_marks_unsaved() {
+        let mut a = app();
+        let slot = noop_slot();
+        let idx = a.add_track(InstrumentKind::Bus);
+        a.tracks[idx]
+            .track
+            .effects
+            .edit(|chain| chain.push(slot.clone()));
+        assert!(unsaved_after(&mut a, |_| slot.controls[0].value.set(0.9)));
+    }
+
+    #[test]
+    fn a_reopened_project_starts_clean() {
+        struct Dir(std::path::PathBuf);
+        impl Drop for Dir {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        crate::settings::with_temp_config_home(|| {
+            let dir = Dir(std::env::temp_dir()
+                .join(format!("slimphonic_reopen_clean_{}", std::process::id())));
+            let mut a = app();
+            a.add_track(InstrumentKind::Bus);
+            a.push_app_undo();
+            a.project_dir = Some(dir.0.clone());
+            a.save_project().expect("save should succeed");
+            assert!(!a.has_unsaved_work());
+
+            let mut reopened = SlimphonicApp::new(egui::Context::default(), None, None);
+            reopened.open_project(dir.0.clone()).expect("opens");
+            assert!(!reopened.has_unsaved_work());
+        });
+    }
+
+    #[test]
+    fn undoing_to_the_saved_state_stays_unsaved() {
+        let mut a = app();
+        a.push_app_undo();
+        a.mark_saved();
+        a.push_app_undo();
+        a.undo();
+        assert!(a.has_unsaved_work());
+        a.redo();
+        a.undo();
+        a.undo();
+        assert!(a.has_unsaved_work());
+    }
+
+    #[test]
+    fn a_save_mid_drag_then_more_drag_marks_unsaved() {
+        let mut a = app();
+        a.push_app_undo();
+        a.mark_saved();
+        assert!(!a.has_unsaved_work());
+        a.within_last_undo_step(|_| {});
+        assert!(a.has_unsaved_work());
     }
 }

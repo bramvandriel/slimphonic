@@ -146,8 +146,8 @@ pub struct PluginReadouts {
     /// Bumped each time the plugin reports a state change its params don't
     /// show (CLAP `clap_host_state.mark_dirty`, VST3 `IComponentHandler2::
     /// setDirty`) or the host itself changes that state for the user (a
-    /// preset, a Drum Kit pad); part of the unsaved-changes fingerprint
-    /// (`SlimphonicApp::dirty_fingerprint`), so a save "sees" it.
+    /// preset, a Drum Kit pad); part of the unsaved-changes plugin hash
+    /// (`SlimphonicApp::plugin_hash`), so a save "sees" it.
     state_dirty_epoch: AtomicU64,
     /// Set while the host itself loads the plugin's state
     /// (`while_host_loads_state`): a "state changed" signal the plugin

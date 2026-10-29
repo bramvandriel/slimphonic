@@ -207,13 +207,13 @@ fn a_parameter_edit_that_changes_no_note_is_still_an_unsaved_change() {
     let g = edited(&app, id, |s| s.rows[7].steps = [0; 16]);
     app.apply_generator_edits(vec![edit(id, g, GestureEdge::Instant)]);
     let notes = note_tuples(clip_of(&app, id));
-    let fingerprint = app.dirty_fingerprint();
+    app.mark_saved();
 
     let g = edited(&app, id, |s| s.rows[7].note = 90);
     app.apply_generator_edits(vec![edit(id, g, GestureEdge::Instant)]);
 
     assert_eq!(note_tuples(clip_of(&app, id)), notes);
-    assert_ne!(app.dirty_fingerprint(), fingerprint);
+    assert!(app.differs_from_saved());
 }
 
 #[test]

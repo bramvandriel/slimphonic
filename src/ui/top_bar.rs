@@ -724,7 +724,7 @@ impl SlimphonicApp {
     /// port, its submenu picks one).
     /// The Play button's right-click menu: how the Tracks pane follows the
     /// playhead, the project's count-in and the clip-edge declick. Plain state
-    /// saved with the project, no undo step.
+    /// saved with the project; without an undo step it does not mark the project unsaved.
     fn draw_play_menu(&mut self, ui: &mut egui::Ui) {
         use crate::app_follow::FollowMode;
         for (mode, label) in [
@@ -1717,7 +1717,7 @@ impl SlimphonicApp {
     /// since its last save, or a never-saved session holding anything.
     pub(crate) fn has_unsaved_work(&self) -> bool {
         match &self.project_dir {
-            Some(_) => Some(self.dirty_fingerprint()) != self.last_saved_snapshot,
+            Some(_) => self.differs_from_saved(),
             None => !self.tracks.is_empty() || !self.midi_library.is_empty(),
         }
     }

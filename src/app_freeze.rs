@@ -22,7 +22,9 @@ use std::sync::Arc;
 
 use eframe::egui;
 
-use crate::app_undo::{chain_fingerprint, hash_midi_clip, hash_plugin_state, placement_key};
+use crate::app_undo::{
+    chain_fingerprint, hash_midi_clip, hash_plugin_state, placement_key, AutomatedCells,
+};
 use crate::audio::{self, AudioBuffer, FrozenAudio, RenderError, RenderProgress, TapPoint};
 use crate::decoded_audio::DecodedAudioCache;
 use crate::editor_window::EditorWindow;
@@ -164,7 +166,7 @@ pub(crate) struct FreezeRun {
     /// the run.
     live: Vec<u64>,
     progress: Arc<RenderProgress>,
-    /// `dirty_fingerprint` when the render began: an edit made meanwhile
+    /// `change_key` when the render began: an edit made meanwhile
     /// changes it, and the result is then thrown away.
     generation: u64,
     end_beats: f64,
@@ -209,7 +211,7 @@ pub(crate) struct FreezeState {
     /// Where the open project's frozen files are now: `scratch`, or
     /// `<project dir>/frozen`.
     dir: PathBuf,
-    /// The `dirty_fingerprint` the stale pass last ran for.
+    /// The `change_key` the stale pass last ran for.
     stale_checked: Option<u64>,
 }
 
@@ -563,7 +565,7 @@ impl SlimphonicApp {
                     live,
                     progress,
                     // After the plugins went offline: that switch is not an edit.
-                    generation: self.dirty_fingerprint(),
+                    generation: self.change_key(),
                     end_beats,
                     tempo: self.tempo_bpm as f64,
                     meter_denominator: self.time_sig_den,
@@ -599,10 +601,10 @@ impl SlimphonicApp {
     }
 
     /// Tests: counts the edits made so far as part of the render's input,
-    /// standing for a change the dirty fingerprint cannot see.
+    /// standing for a change the change key cannot see.
     #[cfg(test)]
     pub(crate) fn accept_edits_in_render(&mut self) {
-        let now = self.dirty_fingerprint();
+        let now = self.change_key();
         if let Some(run) = &mut self.freeze.run {
             run.generation = now;
         }
@@ -618,7 +620,7 @@ impl SlimphonicApp {
             return;
         };
         // Judged before the plugins leave their offline mode.
-        let edited = self.dirty_fingerprint() != run.generation;
+        let edited = self.change_key() != run.generation;
         if run.offline_plugins {
             if let Some(note) = self.restore_after_render() {
                 self.status_message = Some(note);
@@ -1276,16 +1278,18 @@ impl SlimphonicApp {
             return FreezeDigest::default();
         };
         let wet = tap == TapPoint::Wet;
+        // The digest hashes the automation itself, so the cells it writes stay out.
+        let automated = self.automated_cells();
         path.push(id);
         let mut digest = FreezeDigest {
             tempo: self.tempo_bpm.to_bits() as u64,
             meter: ((self.time_sig_num as u64) << 32) | self.time_sig_den as u64,
             song_end: self.song_length_beats().to_bits() as u64,
             content: hashed(|h| self.hash_track_content(track, h)),
-            instrument: hashed(|h| Self::hash_instrument(track, h)),
+            instrument: hashed(|h| Self::hash_instrument(track, h, &automated)),
             automation: hashed(|h| self.hash_aimed_automation(id, wet, h)),
             chain: if wet {
-                hashed(|h| chain_fingerprint(h, &track.track.effects, false))
+                hashed(|h| chain_fingerprint(h, &track.track.effects, false, &automated))
             } else {
                 0
             },
@@ -1405,7 +1409,7 @@ impl SlimphonicApp {
 
     /// Only an Instrument track has an instrument; a Sample or Recording
     /// track's clips are not the instrument's state.
-    fn hash_instrument(track: &crate::Track, h: &mut DefaultHasher) {
+    fn hash_instrument(track: &crate::Track, h: &mut DefaultHasher, automated: &AutomatedCells) {
         if track.kind != TrackKind::Instrument {
             return;
         }
@@ -1429,6 +1433,7 @@ impl SlimphonicApp {
             h,
             &handle.controls,
             track.track.instrument_state_dirty_epoch(),
+            automated,
         );
     }
 
@@ -1517,7 +1522,7 @@ impl SlimphonicApp {
     }
 
     /// A project load, where `mark_saved` settles the dirty flag: the baseline
-    /// of every frozen track, and the fingerprint the stale pass starts from.
+    /// of every frozen track, and the key the stale pass starts from.
     pub(crate) fn settle_freezes(&mut self) {
         let ids: Vec<u64> = self
             .tracks
@@ -1526,16 +1531,16 @@ impl SlimphonicApp {
             .map(|t| t.id)
             .collect();
         self.take_baselines(&ids);
-        self.freeze.stale_checked = Some(self.dirty_fingerprint());
+        self.freeze.stale_checked = Some(self.change_key());
     }
 
-    /// The dirty-check pass, for a changed `fingerprint`: marks every frozen
+    /// The dirty-check pass, for a changed `key` (`change_key`): marks every frozen
     /// track whose inputs differ from its baseline as stale (sticky).
-    pub(crate) fn check_frozen_stale(&mut self, fingerprint: u64) {
-        if self.freeze.run.is_some() || self.freeze.stale_checked == Some(fingerprint) {
+    pub(crate) fn check_frozen_stale(&mut self, key: u64) {
+        if self.freeze.run.is_some() || self.freeze.stale_checked == Some(key) {
             return;
         }
-        self.freeze.stale_checked = Some(fingerprint);
+        self.freeze.stale_checked = Some(key);
         let mut found: Vec<(u64, String)> = Vec::new();
         let mut missing: Vec<u64> = Vec::new();
         for track in &self.tracks {
@@ -2357,8 +2362,8 @@ mod tests {
     /// track `id` is stale after it.
     fn goes_stale(app: &mut SlimphonicApp, id: u64) -> bool {
         app.freeze.stale_checked = None;
-        let fingerprint = app.dirty_fingerprint();
-        app.check_frozen_stale(fingerprint);
+        let key = app.change_key();
+        app.check_frozen_stale(key);
         app.tracks
             .iter()
             .find(|t| t.id == id)

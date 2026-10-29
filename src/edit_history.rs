@@ -13,6 +13,34 @@ pub(crate) enum UndoStep {
     Redo,
 }
 
+thread_local! {
+    /// Counts every undo step made, undone or redone on the GUI thread, by any history
+    /// (the app's, a piano roll's, a plugin window's). A thread-local so no history needs a
+    /// handle and `EditHistory` stays `Clone + Default`; "unsaved" compares it with its value
+    /// at the last save.
+    static REVISION: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// Records that an undoable edit happened (or was undone or redone).
+pub(crate) fn note_edit() {
+    REVISION.with(|r| r.set(r.get() + 1));
+}
+
+/// The edit counter now.
+pub(crate) fn edit_revision() -> u64 {
+    REVISION.with(|r| r.get())
+}
+
+/// Puts the counter back to `revision`, for a step that was retracted before anything else
+/// moved it: `revision + 1` is the value that step's bump left.
+pub(crate) fn retract_edit(revision: u64) {
+    REVISION.with(|r| {
+        if r.get() == revision + 1 {
+            r.set(revision);
+        }
+    });
+}
+
 /// Snapshots kept per history; older ones fall off the front.
 const MAX_DEPTH: usize = 50;
 
@@ -37,6 +65,7 @@ impl<T: Clone> EditHistory<T> {
             self.undo.remove(0);
         }
         self.redo.clear();
+        note_edit();
     }
 
     pub(crate) fn can_undo(&self) -> bool {
@@ -64,6 +93,7 @@ impl<T: Clone> EditHistory<T> {
     pub(crate) fn undo(&mut self, current: T) -> Option<T> {
         let previous = self.undo.pop()?;
         self.redo.push(current);
+        note_edit();
         Some(previous)
     }
 
@@ -71,6 +101,7 @@ impl<T: Clone> EditHistory<T> {
     pub(crate) fn redo(&mut self, current: T) -> Option<T> {
         let next = self.redo.pop()?;
         self.undo.push(current);
+        note_edit();
         Some(next)
     }
 }

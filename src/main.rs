@@ -842,21 +842,6 @@ struct Frozen {
     baseline: Option<app_freeze::FreezeDigest>,
 }
 
-impl Frozen {
-    /// The part of this freeze that is project state, as the dirty
-    /// fingerprint sees it: the baseline and the reason are not.
-    fn dirty_key(&self) -> String {
-        format!(
-            "{:?}",
-            Frozen {
-                stale_why: String::new(),
-                baseline: None,
-                ..self.clone()
-            }
-        )
-    }
-}
-
 struct Track {
     /// Stable identity independent of list position (editor windows are
     /// keyed on it), saved in the project.
@@ -1507,9 +1492,9 @@ struct SlimphonicApp {
     open_failure: Option<String>,
     /// The user chose to quit: the next close goes through unasked.
     quit_allowed: bool,
-    /// Fingerprint of the state at the last save/new/open (see
-    /// `dirty_fingerprint`).
-    last_saved_snapshot: Option<u64>,
+    /// The edit revision and plugin hash at the last save/new/open (see
+    /// `differs_from_saved`).
+    saved_state: Option<(u64, u64)>,
     /// `ui_time` of the last dirty-flag recomputation — see `update`.
     last_dirty_check: f64,
     dirty: bool,
@@ -1799,7 +1784,7 @@ impl SlimphonicApp {
             new_after_save: false,
             open_failure: None,
             quit_allowed: false,
-            last_saved_snapshot: None,
+            saved_state: None,
             last_dirty_check: f64::NEG_INFINITY,
             sent_window_title: String::new(),
             dirty: false,
@@ -2188,7 +2173,7 @@ impl eframe::App for SlimphonicApp {
         self.midi.set_routes(self.live_routes());
 
         // Unsaved-changes indicator + window title, re-fingerprinted a few
-        // times a second (it serializes the session model).
+        // times a second (it hashes every plugin's state).
         if self.project_dir.is_none() {
             self.dirty = false;
         }
@@ -2197,11 +2182,10 @@ impl eframe::App for SlimphonicApp {
             && (self.project_dir.is_some() || self.tracks.iter().any(|t| t.is_frozen()))
         {
             self.last_dirty_check = self.ui_time;
-            let fingerprint = self.dirty_fingerprint();
             if self.project_dir.is_some() {
-                self.dirty = Some(fingerprint) != self.last_saved_snapshot;
+                self.dirty = self.differs_from_saved();
             }
-            self.check_frozen_stale(fingerprint);
+            self.check_frozen_stale(self.change_key());
         }
         let title = match &self.project_dir {
             Some(_) => format!(
