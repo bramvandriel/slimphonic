@@ -537,6 +537,7 @@ impl SlimphonicApp {
         } else {
             self.make_tracks_live(&tracks)
         };
+        let render_note = self.finish_pending_clip_renders();
         let prep = self.prepare_render();
         let dir = self.frozen_dir();
         let taps: Vec<(u64, TapPoint)> = tracks.iter().map(|(id, _, tap)| (*id, *tap)).collect();
@@ -572,6 +573,9 @@ impl SlimphonicApp {
                     offline_plugins: true,
                     cancelling: false,
                 });
+                if render_note.is_some() {
+                    self.status_message = render_note;
+                }
             }
             Err(e) => {
                 self.restore_after_render();
@@ -1814,6 +1818,35 @@ mod tests {
         assert!(bad(|d| d.sample_rate = 0));
         assert!(bad(|d| d.frames = u64::MAX));
         assert!(bad(|d| d.tap = "post".to_string()));
+    }
+
+    #[test]
+    fn a_freeze_waits_for_pending_renders() {
+        let mut r = rig();
+        let wav = std::env::temp_dir().join(format!(
+            "slimphonic_freeze_waits_{}.wav",
+            std::process::id()
+        ));
+        let samples = crate::audio::test_signal::stereo(2 * 48_000);
+        wav_writer::write_wav_f32(&wav, 2, 48_000, &samples).unwrap();
+        let idx = r.app.add_track(crate::InstrumentKind::Sample);
+        let id = r.app.tracks[idx].id;
+        r.app.create_sample_instance(idx, &wav, 0.0);
+        r.app.settle_clip_audio();
+        r.app.tracks[idx].sample_instances[0].stretch = crate::clip_mix::ClipStretch::Ratio(2.0);
+        r.app.publish_clip_schedules();
+        assert!(
+            !r.app.clip_audio.provisional.is_empty(),
+            "the stretch is still to render"
+        );
+        r.app.begin_freeze(&[id], TapPoint::Wet);
+        assert!(r.app.freeze.is_running(), "{:?}", r.app.status_message);
+        assert!(
+            r.app.clip_audio.provisional.is_empty(),
+            "the render started on the full stretch"
+        );
+        finish(&mut r.app);
+        std::fs::remove_file(wav).ok();
     }
 
     #[test]

@@ -2380,6 +2380,7 @@ impl eframe::App for SlimphonicApp {
         for track in &mut self.tracks {
             track.track.set_muted(track.effective_muted());
         }
+        self.clip_audio.released = ctx.input(|i| i.pointer.any_released());
         self.publish_clip_schedules();
 
         // A deferred removal needs the next frame promptly.

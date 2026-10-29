@@ -153,10 +153,10 @@ impl SlimphonicApp {
         self.stop_all();
         self.close_editor();
         let offline_plugins = dlg.choices.high_quality;
-        let mut restart_note = None;
+        let mut restart_note = self.finish_pending_clip_renders();
         let paced_by = if offline_plugins {
             let prep = self.prepare_render();
-            restart_note = prep.note;
+            restart_note = restart_note.or(prep.note);
             prep.paced_by
         } else {
             None

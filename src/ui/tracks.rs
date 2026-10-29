@@ -1945,6 +1945,9 @@ fn draw_note_silhouette(
     }
 }
 
+/// The waveform of a clip whose full render is still coming, as a share of its colour.
+const PROVISIONAL_WAVE_ALPHA: f32 = 0.45;
+
 /// A track row's timeline lane: beat/bar grid, placed MIDI, sample and
 /// automation instances, and the playhead.
 #[allow(clippy::too_many_arguments)]
@@ -1997,6 +2000,8 @@ fn draw_lane(
     show_content: bool,
     // A frozen track's clips are locked: drawn in the inactive look.
     frozen: bool,
+    // Sample instances whose full render has not landed: their waveform draws dimmed.
+    provisional_clips: &std::collections::HashSet<u64>,
 ) {
     let painter = painter.with_clip_rect(rect);
     let bar_beats = meter.bar_beats();
@@ -2140,7 +2145,10 @@ fn draw_lane(
                         )
                         .min(inst.trim_start + inst.length_beats(sample_library, tempo_bpm));
                     if content_end_beats > inst.trim_start {
-                        let wave_color = name_color::lighten_toward_white(border, 0.55);
+                        let mut wave_color = name_color::lighten_toward_white(border, 0.55);
+                        if provisional_clips.contains(&inst.id) {
+                            wave_color = wave_color.gamma_multiply(PROVISIONAL_WAVE_ALPHA);
+                        }
                         // The overview is the original audio; a beat of the stretched clip
                         // shows less (or more) of it, so the drawn length is the resolved one.
                         let secs_per_beat = stretch_grips::source_secs_per_beat(
@@ -3388,6 +3396,7 @@ impl SlimphonicApp {
                                 .as_ref()
                                 .map_or(crate::clip_mix::FALLBACK_RATE, |a| a.sample_rate),
                             declick_clip_edges: self.declick_clip_edges,
+                            provisional_clips: &self.clip_audio.provisional,
                             next_midi_instance_id: self.next_midi_instance_id,
                             next_sample_instance_id: self.next_sample_instance_id,
                             next_automation_instance_id: self.next_automation_instance_id,

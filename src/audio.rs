@@ -35,8 +35,8 @@ mod track_handle;
 mod track_render;
 mod wrap_split;
 
+pub use clip_player::{same_buffer, ClipSchedule, ScheduledClip, Swap};
 use clip_player::{BlockTiming, PlayerState};
-pub use clip_player::{ClipSchedule, ScheduledClip};
 pub use dropouts::*;
 pub use frozen::FrozenAudio;
 use metronome::*;

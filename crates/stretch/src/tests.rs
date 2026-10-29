@@ -555,6 +555,24 @@ fn stretch_quick_keeps_the_pitch() {
 }
 
 #[test]
+fn stretch_quick_handles_samples_shorter_than_a_grain() {
+    for frames in [100usize, 1, 0] {
+        let x: Vec<f32> = (0..frames * 2).map(|i| (i as f32 * 0.37).sin()).collect();
+        let input = StretchInput {
+            interleaved: &x,
+            channels: 2,
+            sample_rate: SR,
+        };
+        for ratio in [0.25, 1.3, 4.0] {
+            let q = stretch_quick(&input, ratio, &never).unwrap();
+            let want = (frames as f64 * ratio).round() as usize;
+            assert_eq!(q.samples.len(), want * 2, "{frames} frames at {ratio}");
+            assert!(q.samples.iter().all(|v| v.is_finite()));
+        }
+    }
+}
+
+#[test]
 fn stretch_quick_is_finite_on_silence_and_clicks_and_aborts() {
     let mut x = vec![0.0f32; SR as usize * 2];
     for i in (0..x.len()).step_by(SR as usize / 4) {

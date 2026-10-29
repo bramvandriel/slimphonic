@@ -13,13 +13,16 @@
 //! - After a start, seek, loop wrap or tempo rescale the output ramps in over 3 ms: the
 //!   state is two atomics on the `TrackHandle`, counted in frames, so a render and a
 //!   playback give the same samples whatever the block size.
+//! - A clip whose buffer changed (`ScheduledClip::swap`) fades in over the same 3 ms, from
+//!   silence or from the old buffer read at the same clip position, without touching the
+//!   other clips: the progress is one packed atomic per schedule index in `PlayerState`.
 //! - Nothing here allocates or locks: the active clips sit in a fixed array (the topmost
 //!   `MAX_ACTIVE` win if a block somehow has more).
 
 use super::wrap_split::for_each_run;
 use super::AudioBuffer;
 use crate::clip_mix::{ResolvedClip, MAX_CLIP_FRAMES};
-use std::sync::atomic::{AtomicI64, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicI64, AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
 
 /// Length of the ramp after a discontinuity.
@@ -35,16 +38,37 @@ const NONE: i64 = i64::MIN;
 pub struct ScheduledClip {
     pub clip: ResolvedClip,
     pub buffer: Option<Arc<AudioBuffer>>,
+    /// Set while the buffer has just changed under a playing clip.
+    pub swap: Option<Swap>,
+}
+
+/// A buffer change: the clip fades from `from` (`None` is silence) to its buffer when the
+/// player first meets this `serial`. Serials are never 0 and never reused.
+#[derive(Clone)]
+pub struct Swap {
+    pub from: Option<Arc<AudioBuffer>>,
+    pub serial: u32,
+}
+
+pub fn same_buffer(a: &Option<Arc<AudioBuffer>>, b: &Option<Arc<AudioBuffer>>) -> bool {
+    match (a, b) {
+        (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+        (None, None) => true,
+        _ => false,
+    }
+}
+
+impl PartialEq for Swap {
+    fn eq(&self, other: &Self) -> bool {
+        self.serial == other.serial && same_buffer(&self.from, &other.from)
+    }
 }
 
 impl PartialEq for ScheduledClip {
     fn eq(&self, other: &Self) -> bool {
         self.clip == other.clip
-            && match (&self.buffer, &other.buffer) {
-                (Some(a), Some(b)) => Arc::ptr_eq(a, b),
-                (None, None) => true,
-                _ => false,
-            }
+            && same_buffer(&self.buffer, &other.buffer)
+            && self.swap == other.swap
     }
 }
 
@@ -63,6 +87,9 @@ pub(super) struct PlayerState {
     next_song: AtomicI64,
     /// Frames played since the last discontinuity, saturating at the ramp length.
     ramp_done: AtomicU32,
+    /// Per schedule index: the swap serial last met (high half) and the frames faded so far
+    /// (low half). A clip at an index past `MAX_ACTIVE` takes its new buffer without a fade.
+    swaps: [AtomicU64; MAX_ACTIVE],
 }
 
 impl PlayerState {
@@ -70,6 +97,7 @@ impl PlayerState {
         Self {
             next_song: AtomicI64::new(NONE),
             ramp_done: AtomicU32::new(0),
+            swaps: std::array::from_fn(|_| AtomicU64::new(0)),
         }
     }
 
@@ -101,6 +129,8 @@ struct Active {
     len: i64,
     /// The clip's `source_offset_frames`, bounded like `start` and `len`.
     offset: i64,
+    /// Frames of this clip's swap fade already played; `ramp_len` or more when it has none.
+    fade_done: u32,
 }
 
 fn ramp_gain(done: u32, ramp_len: u32) -> f32 {
@@ -147,6 +177,7 @@ pub(super) fn play_block(
                 channels,
                 &mut ramp_done,
                 ramp_len,
+                state,
             );
             next_song = from as i64 + n as i64;
         },
@@ -159,6 +190,7 @@ pub(super) fn play_block(
     state.ramp_done.store(ramp_done, Ordering::Relaxed);
 }
 
+#[allow(clippy::too_many_arguments)]
 /// One run of consecutive song frames from `from`, `out.len() / channels` of them.
 fn play_run(
     schedule: &ClipSchedule,
@@ -168,6 +200,7 @@ fn play_run(
     channels: usize,
     ramp_done: &mut u32,
     ramp_len: u32,
+    state: &PlayerState,
 ) {
     let frames = (out.len() / channels) as i64;
     let to = from + frames;
@@ -199,16 +232,29 @@ fn play_run(
         let offset = clip.source_offset_frames.clamp(0, MAX_CLIP_FRAMES);
         // A clip still decoding is silent but covers, as it will once it plays.
         if start < to && start + len > from && len > 0 {
+            let fade_done = match (&scheduled.swap, state.swaps.get(index)) {
+                (Some(swap), Some(slot)) => {
+                    let stored = slot.load(Ordering::Relaxed);
+                    if (stored >> 32) as u32 == swap.serial {
+                        stored as u32
+                    } else {
+                        slot.store(u64::from(swap.serial) << 32, Ordering::Relaxed);
+                        0
+                    }
+                }
+                _ => ramp_len,
+            };
             active[count] = Active {
                 index,
                 start,
                 len,
                 offset,
+                fade_done,
             };
             count += 1;
         }
     }
-    let active = &active[..count];
+    let active = &mut active[..count];
 
     let mut pos = from;
     while pos < to {
@@ -220,12 +266,16 @@ fn play_run(
             shaped = true;
             next = next.min(pos + i64::from(ramp_len - *ramp_done));
         }
-        for a in active {
+        for a in active.iter() {
             let clip = &schedule.clips[a.index].clip;
             let rel = pos - a.start;
             if rel < 0 {
                 next = next.min(a.start);
             } else if rel < a.len {
+                if a.fade_done < ramp_len {
+                    shaped = true;
+                    next = next.min(pos + i64::from(ramp_len - a.fade_done));
+                }
                 let edge_in = clip.fade_in_frames.max(clip.declick_frames);
                 let edge_out = clip.fade_out_frames.max(clip.declick_frames);
                 let tail = a.len - edge_out + 1;
@@ -254,28 +304,39 @@ fn play_run(
                     1.0
                 };
                 let mut remaining = ramp;
-                for a in active {
+                for a in active.iter() {
                     let scheduled = &schedule.clips[a.index];
                     let rel = song - a.start;
                     if rel < 0 || rel >= a.len {
                         continue;
                     }
                     let g = scheduled.clip.envelope_in(rel, a.len);
-                    add_frame(
-                        scheduled,
-                        a.offset + rel,
-                        g * remaining * scheduled.clip.gain,
-                        &mut out[dst + f * channels..dst + (f + 1) * channels],
-                    );
+                    let weight = g * remaining * scheduled.clip.gain;
+                    let frame_out = &mut out[dst + f * channels..dst + (f + 1) * channels];
+                    match &scheduled.swap {
+                        Some(swap) if a.fade_done < ramp_len => {
+                            let fade = ramp_gain(a.fade_done, ramp_len);
+                            add_frame(&scheduled.buffer, a.offset + rel, weight * fade, frame_out);
+                            add_frame(&swap.from, a.offset + rel, weight * (1.0 - fade), frame_out);
+                        }
+                        _ => add_frame(&scheduled.buffer, a.offset + rel, weight, frame_out),
+                    }
                     remaining *= scheduled.clip.complement_in(rel, a.len, g);
                     if remaining <= 0.0 {
                         break;
                     }
                 }
+                // Every swapping clip in its span advances, heard or buried under another.
+                for a in active.iter_mut() {
+                    let rel = song - a.start;
+                    if rel >= 0 && rel < a.len && a.fade_done < ramp_len {
+                        a.fade_done += 1;
+                    }
+                }
             }
         } else {
             let mut remaining = 1.0f32;
-            for a in active {
+            for a in active.iter() {
                 let scheduled = &schedule.clips[a.index];
                 let rel = pos - a.start;
                 if rel < 0 || rel >= a.len {
@@ -297,12 +358,21 @@ fn play_run(
         }
         pos = next;
     }
+    for a in active.iter() {
+        let scheduled = &schedule.clips[a.index];
+        if let (Some(swap), Some(slot)) = (&scheduled.swap, state.swaps.get(a.index)) {
+            slot.store(
+                u64::from(swap.serial) << 32 | u64::from(a.fade_done),
+                Ordering::Relaxed,
+            );
+        }
+    }
 }
 
 /// Adds frame `src` of the clip's source, times `weight`, to one output frame.
 #[inline]
-fn add_frame(scheduled: &ScheduledClip, src: i64, weight: f32, out: &mut [f32]) {
-    let Some(buffer) = &scheduled.buffer else {
+fn add_frame(buffer: &Option<Arc<AudioBuffer>>, src: i64, weight: f32, out: &mut [f32]) {
+    let Some(buffer) = buffer else {
         return;
     };
     if src < 0 || src as usize >= (buffer.samples.len() / 2).min(buffer.frames) {

@@ -5,7 +5,7 @@
 
 use super::graph_fixture::{build, Fnv, Rng};
 use super::*;
-use crate::audio::clip_player::{ClipSchedule, ScheduledClip};
+use crate::audio::clip_player::{ClipSchedule, ScheduledClip, Swap};
 use crate::audio::FrozenAudio;
 use crate::clip_mix::{self, ClipFade, ClipInput, MixSettings};
 
@@ -62,6 +62,7 @@ fn schedule_at(tempo: f64, declick: bool, clips: &[(ClipInput, Arc<AudioBuffer>)
             .into_iter()
             .map(|clip| ScheduledClip {
                 buffer: Some(clips[clip.input_index].1.clone()),
+                swap: None,
                 clip,
             })
             .collect(),
@@ -628,6 +629,154 @@ fn installing_and_retiring_a_schedule_allocates_nothing_on_the_audio_thread() {
     }
 }
 
+/// `schedule`'s first clip swapped: it now plays `buffer`, fading in from `from`.
+fn swapped(
+    mut schedule: ClipSchedule,
+    buffer: &Arc<AudioBuffer>,
+    from: Option<&Arc<AudioBuffer>>,
+    serial: u32,
+) -> ClipSchedule {
+    schedule.clips[0].buffer = Some(buffer.clone());
+    schedule.clips[0].swap = Some(Swap {
+        from: from.cloned(),
+        serial,
+    });
+    schedule
+}
+
+fn fade_gain(done: usize) -> f32 {
+    0.5 - 0.5 * (std::f32::consts::PI * done as f32 / RAMP as f32).cos()
+}
+
+/// Plays a clip of `old` for a few blocks, then swaps in `new` and returns the next block.
+fn block_after_swap(old: &Arc<AudioBuffer>, new: &Arc<AudioBuffer>, from_old: bool) -> Vec<f32> {
+    let base = schedule(false, &[(input(1, 0.0, 4.0, old), old.clone())]);
+    let track = track_with(base.clone());
+    let harness = playing_at(&track, 0);
+    for _ in 0..3 {
+        block_left(&harness, &track, BLOCK);
+    }
+    track.set_clip_schedule(swapped(base, new, from_old.then_some(old), 1));
+    block_left(&harness, &track, BLOCK)
+}
+
+#[test]
+fn a_buffer_change_fades_in_over_3_ms() {
+    let (old, new) = (constant(300_000, 0.25), constant(300_000, 0.5));
+    for (from_old, from_level) in [(false, 0.0), (true, 0.25)] {
+        let left = block_after_swap(&old, &new, from_old);
+        for (f, &got) in left.iter().enumerate().take(RAMP) {
+            let g = fade_gain(f);
+            let want = g * 0.5 + (1.0 - g) * from_level;
+            assert!(
+                (got - want).abs() < 1e-6,
+                "frame {f}: {got}, expected {want}"
+            );
+        }
+        for (f, &got) in left.iter().enumerate().skip(RAMP) {
+            assert!(
+                (got - 0.5).abs() < 1e-6,
+                "frame {f} plays the new buffer alone"
+            );
+        }
+    }
+}
+
+#[test]
+fn the_fade_touches_only_the_swapped_clip() {
+    let (old, new) = (constant(300_000, 0.25), constant(300_000, 0.5));
+    let other = ramp(300_000);
+    let base = schedule(
+        false,
+        &[
+            (input(1, 0.0, 1.0, &old), old.clone()),
+            (input(2, 1.0, 2.0, &other), other.clone()),
+        ],
+    );
+    let play = |schedule: ClipSchedule| {
+        let track = track_with(schedule);
+        let harness = playing_at(&track, 0);
+        let mut left = Vec::new();
+        while left.len() < 3 * BEAT as usize / 2 {
+            left.extend(block_left(&harness, &track, BLOCK));
+        }
+        left
+    };
+    let plain = play(base.clone());
+    let faded = play(swapped(base, &new, None, 1));
+    let b_start = BEAT as usize + RAMP;
+    assert_eq!(
+        plain[b_start..],
+        faded[b_start..],
+        "the other clip is untouched"
+    );
+    assert!(plain[..RAMP] != faded[..RAMP], "the swapped clip fades");
+}
+
+#[test]
+fn a_clip_without_a_swap_plays_bit_identically() {
+    // The expected samples come from the player before it knew swaps: two crossfading
+    // clips, the reference law, to the bit.
+    let (a, b) = (ramp(100_000), constant(100_000, 0.125));
+    let mut second = input(2, 1.5, 2.0, &b);
+    second.fade_in = ClipFade::default();
+    let schedule = schedule(true, &[(input(1, 1.0, 1.0, &a), a), (second, b)]);
+    assert!(schedule.clips.iter().all(|c| c.swap.is_none()));
+    let track = track_with(schedule.clone());
+    let harness = playing_at(&track, BEAT - 600);
+    let left = block_left(&harness, &track, 4_096);
+    assert_reference(&schedule, &left, BEAT as i64 - 600, RAMP, "no swap");
+    // A swap that has run its course changes nothing either.
+    let done = swapped(
+        schedule.clone(),
+        schedule.clips[0].buffer.as_ref().unwrap(),
+        None,
+        1,
+    );
+    let track = track_with(done.clone());
+    let harness = playing_at(&track, BEAT - 600);
+    let after = block_left(&harness, &track, 4_096);
+    assert!(
+        left[600 + RAMP..] == after[600 + RAMP..],
+        "past the fade the output is the same"
+    );
+}
+
+#[test]
+fn a_fade_in_progress_allocates_and_frees_nothing_on_the_audio_thread() {
+    let (old, new) = (constant(300_000, 0.25), constant(300_000, 0.5));
+    let base = schedule(true, &[(input(1, 0.0, 4.0, &old), old.clone())]);
+    let track = track_with(base.clone());
+    let harness = playing_at(&track, 0);
+    let mut scratch = BlockScratch::new(BLOCK);
+    for _ in 0..3 {
+        harness.render_into(&mut scratch);
+    }
+    for serial in 1..5 {
+        let (from, to) = if serial % 2 == 1 {
+            (&old, &new)
+        } else {
+            (&new, &old)
+        };
+        track.set_clip_schedule(swapped(base.clone(), to, Some(from), serial));
+        harness.render_into(&mut scratch); // installs it; the old schedule is retired
+        harness.collect_retired();
+        track.set_clip_schedule(swapped(base.clone(), to, Some(from), serial + 100));
+        let before = (
+            alloc_counter::thread_alloc_count(),
+            alloc_counter::thread_free_count(),
+        );
+        harness.render_into(&mut scratch); // installs it and starts the fade
+        harness.render_into(&mut scratch);
+        let after = (
+            alloc_counter::thread_alloc_count(),
+            alloc_counter::thread_free_count(),
+        );
+        assert_eq!(before, after, "a block allocated or freed");
+        harness.collect_retired();
+    }
+}
+
 /// Offline CPU benchmark, run by hand:
 /// `cargo test --release bench_mix_callback_clips -- --ignored --nocapture --test-threads=1`.
 /// One track playing a 12-beat clip through the clip player, and through the clip player
@@ -650,8 +799,12 @@ fn bench_mix_callback_clips() {
         .map(|k| (input(k + 1, 0.5 * k as f64, 2.0, &source), source.clone()))
         .collect();
     let heavy = track_with(schedule(true, &stack));
+    let one_clip = schedule(true, &[(input(1, 0.0, 12.0, &source), source.clone())]);
+    // The same clip carrying a swap whose fade is long over.
+    let swap_done = track_with(swapped(one_clip.clone(), &source, None, 1));
     let variants = [
         ("clip player, one clip", single),
+        ("clip player, one clip, swap done", swap_done),
         ("clip player, crossfade-heavy stack", heavy),
     ];
     let harnesses: Vec<_> = variants
@@ -687,4 +840,33 @@ fn bench_mix_callback_clips() {
             t[3]
         );
     }
+    // A fresh swap met every other block, so half the blocks are inside a fade (the publish
+    // itself is outside the clock).
+    let fading = track_with(one_clip.clone());
+    let harness = MixHarness::new(vec![fading.clone()]);
+    harness.song_end_beats.set(12.0);
+    harness.playing.store(true, Ordering::Relaxed);
+    let mut serial = 0;
+    let mut fade_times = Vec::new();
+    for _ in 0..7 {
+        let mut spent = 0.0;
+        for n in 0..BATCH {
+            if n % 2 == 0 {
+                serial += 1;
+                fading.set_clip_schedule(swapped(one_clip.clone(), &source, Some(&source), serial));
+            }
+            let start = std::time::Instant::now();
+            harness.render_into(&mut scratch);
+            spent += start.elapsed().as_secs_f64();
+            if n % 2 == 1 {
+                harness.collect_retired();
+            }
+        }
+        fade_times.push(spent * 1e6 / BATCH as f64);
+    }
+    fade_times.sort_by(|a, b| a.total_cmp(b));
+    println!(
+        "[bench] clip player, one clip, a fade in every other block: {:.2} µs per 256-frame block (median of 7 x {BATCH})",
+        fade_times[3]
+    );
 }

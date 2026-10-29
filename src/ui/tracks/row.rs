@@ -163,6 +163,8 @@ pub(super) struct RowCtx<'a> {
     /// `clip_mix::FALLBACK_RATE` without a device) and the project's declick switch.
     pub mix_rate: u32,
     pub declick_clip_edges: bool,
+    /// The sample instances not yet playing their full render (`ClipAudio::provisional`).
+    pub provisional_clips: &'a std::collections::HashSet<u64>,
     pub pointer_pos: Option<egui::Pos2>,
     pub pointer_released: bool,
     /// The x of the header/lane separator (every lane's left edge), for
@@ -2509,6 +2511,7 @@ fn draw_lane_contents(
         &selected_here,
         crate::track_layout::shows_clip_content(lane_rect.height(), &row.layout_config),
         track.is_frozen(),
+        row.provisional_clips,
     );
     // A Groovebox whose window is shown has its temporary MIDI where it plays: the bar
     // under the playhead, or where its Play began.

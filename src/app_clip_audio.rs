@@ -2,7 +2,7 @@
 //! place (on a worker, at the device rate), and once a frame publishes each track's
 //! `ClipSchedule` (`audio/clip_player.rs`) built from `clip_mix`.
 
-use crate::audio::{AudioBuffer, ClipSchedule, ScheduledClip};
+use crate::audio::{same_buffer, AudioBuffer, ClipSchedule, ScheduledClip, Swap};
 use crate::decoded_audio::{
     ClipDecodeWorker, DecodeResult, Decoded, DecodedAudioCache, Quality, WantedKey,
 };
@@ -14,6 +14,12 @@ use std::sync::Arc;
 /// How long the wanted stretches must stay as they are before they are rendered: a drag
 /// or a tempo knob in motion asks for nothing.
 const RENDER_SETTLE_SECS: f64 = 0.15;
+
+/// How long a clip's swap stays in its schedule: the player's 3 ms fade is long over.
+const SWAP_HOLD_SECS: f64 = 0.05;
+
+/// The longest Export, Freeze and Bake wait for the full renders of stretched clips.
+const RENDER_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// What the cache holds a buffer under: a library sample rendered at one stretch
 /// (`clip_mix::ratio_q`; `RATIO_Q_ONE` is the file as it is).
@@ -30,27 +36,6 @@ impl ClipAudioKey {
             ratio_q: crate::clip_mix::ratio_q(ratio),
         }
     }
-}
-
-/// The buffer for `key`, or the nearest stretch of the same sample the cache already has,
-/// so a ratio change plays the old render until the new one lands.
-fn nearest_buffer(
-    cache: &DecodedAudioCache<ClipAudioKey>,
-    key: ClipAudioKey,
-    rate: u32,
-) -> Option<&Arc<AudioBuffer>> {
-    cache.get(&key, rate).or_else(|| {
-        cache
-            .keys()
-            .filter(|k| k.sample_id == key.sample_id)
-            .filter_map(|k| {
-                cache
-                    .get(k, rate)
-                    .map(|b| (k.ratio_q.abs_diff(key.ratio_q), b))
-            })
-            .min_by_key(|(distance, _)| *distance)
-            .map(|(_, buffer)| buffer)
-    })
 }
 
 /// The decoded clip samples, the decodes under way and the files that failed.
@@ -73,6 +58,15 @@ pub(crate) struct ClipAudio {
     /// Samples whose file did not decode, with the path that failed: asked again only
     /// when the library entry points elsewhere.
     failed: HashMap<u64, PathBuf>,
+    /// The buffer each clip instance published last (`None`: it was silent), to see a change.
+    published: HashMap<u64, Option<Arc<AudioBuffer>>>,
+    /// Instances whose buffer just changed, with the `ui_time` of the change.
+    swaps: HashMap<u64, (Swap, f64)>,
+    swap_serial: u32,
+    /// Instances not playing their full render yet: the lane draws them dimmed.
+    pub(crate) provisional: HashSet<u64>,
+    /// A mouse button went up this frame: a drop asks for its renders at once.
+    pub(crate) released: bool,
     /// Decodes asked of the worker so far (tests: a cached sample is not asked twice).
     pub(crate) requests: usize,
 }
@@ -89,6 +83,9 @@ impl ClipAudio {
         self.pending.clear();
         self.sent.clear();
         self.failed.clear();
+        self.published.clear();
+        self.swaps.clear();
+        self.provisional.clear();
     }
 }
 
@@ -117,18 +114,8 @@ impl SlimphonicApp {
 
     /// Drops the clip buffers no track and no undo or redo step (nor `extra`) places.
     pub(super) fn prune_clip_cache(&mut self, extra: Option<&crate::app_undo::AppSnapshot>) {
-        // What the tracks play (the nearest render stands in for one still coming), and
-        // the file as it is for every sample an undo step places.
-        let mut keep: HashSet<ClipAudioKey> = HashSet::new();
-        let cache = &self.clip_audio.cache;
-        for key in self.wanted_clip_keys() {
-            keep.insert(key);
-            let stand_in = cache
-                .keys()
-                .filter(|k| k.sample_id == key.sample_id)
-                .min_by_key(|k| k.ratio_q.abs_diff(key.ratio_q));
-            keep.extend(stand_in.copied());
-        }
+        // What the tracks play, and the file as it is for every sample an undo step places.
+        let mut keep: HashSet<ClipAudioKey> = self.wanted_clip_keys().into_iter().collect();
         let mut named: HashSet<u64> = HashSet::new();
         for snapshot in self
             .app_undo_stack
@@ -149,8 +136,9 @@ impl SlimphonicApp {
 
     /// Once a frame: takes what the worker decoded, asks for the samples the tracks place
     /// and have not got, and publishes every track's schedule if it changed. A clip is
-    /// silent until its buffer arrives (it plays and covers by the library's length
-    /// meanwhile); one whose file cannot be read stays silent and covers nothing.
+    /// silent until its buffer arrives (it covers by the library's length meanwhile), plays
+    /// the quick render of a stretch until the full one lands, and fades over each change;
+    /// one whose file cannot be read stays silent and covers nothing.
     pub(crate) fn publish_clip_schedules(&mut self) {
         let Some(rate) = self.audio.as_ref().map(|a| a.sample_rate) else {
             return;
@@ -159,9 +147,11 @@ impl SlimphonicApp {
         self.ask_for_clip_renders(rate);
 
         let tempo = self.tempo_bpm;
+        let now = self.ui_time;
         let library = &self.sample_library;
-        let cache = &self.clip_audio.cache;
-        let failed = &self.clip_audio.failed;
+        let audio = &mut self.clip_audio;
+        let mut seen: HashSet<u64> = HashSet::new();
+        audio.provisional.clear();
         for track in &self.tracks {
             if !track.kind.supports_sample_clips() {
                 continue;
@@ -173,7 +163,9 @@ impl SlimphonicApp {
                 rate,
                 self.declick_clip_edges,
                 // The same rule as the lane's; a file that cannot be read covers nothing.
-                |clip, ratio| (!failed.contains_key(&clip.id)).then(|| clip.source_secs(ratio)),
+                |clip, ratio| {
+                    (!audio.failed.contains_key(&clip.id)).then(|| clip.source_secs(ratio))
+                },
             );
             let clips = resolved
                 .into_iter()
@@ -187,11 +179,34 @@ impl SlimphonicApp {
                     // The UI draws from `above`; the engine does not read it.
                     clip.above = Vec::new();
                     clip.covered_beats = Vec::new();
-                    // The length above is the rule's; the buffer is the nearest render for
-                    // now, so a clip whose new render has not landed plays its old buffer
-                    // within its new length. U3b-2 changes what plays meanwhile.
+                    let buffer = audio.cache.get(&key, rate).cloned();
+                    let full = buffer.is_some() && !audio.pending.contains(&(key, rate));
+                    if !full && !audio.failed.contains_key(&key.sample_id) {
+                        audio.provisional.insert(inst.id);
+                    }
+                    seen.insert(inst.id);
+                    let changed = audio
+                        .published
+                        .get(&inst.id)
+                        .filter(|last| !same_buffer(last, &buffer));
+                    if let Some(last) = changed {
+                        audio.swap_serial += 1;
+                        let swap = Swap {
+                            from: last.clone(),
+                            serial: audio.swap_serial,
+                        };
+                        audio.swaps.insert(inst.id, (swap, now));
+                    } else if audio
+                        .swaps
+                        .get(&inst.id)
+                        .is_some_and(|(_, at)| now - at >= SWAP_HOLD_SECS)
+                    {
+                        audio.swaps.remove(&inst.id);
+                    }
+                    audio.published.insert(inst.id, buffer.clone());
                     ScheduledClip {
-                        buffer: nearest_buffer(cache, key, rate).cloned(),
+                        swap: audio.swaps.get(&inst.id).map(|(swap, _)| swap.clone()),
+                        buffer,
                         clip,
                     }
                 })
@@ -201,6 +216,13 @@ impl SlimphonicApp {
                 tempo_bpm: f64::from(tempo),
                 clips,
             });
+        }
+        audio.published.retain(|id, _| seen.contains(id));
+        audio.swaps.retain(|id, _| seen.contains(id));
+        if !audio.swaps.is_empty() {
+            // An idle GUI draws no frame on its own: the swap is dropped from the schedule
+            // (and the old buffer released) a moment after the fade.
+            audio.worker.wake_after(SWAP_HOLD_SECS * 1.2);
         }
     }
 
@@ -238,7 +260,8 @@ impl SlimphonicApp {
             audio.last_wanted = current;
             audio.wanted_since = now;
         }
-        let settled = now - audio.wanted_since >= RENDER_SETTLE_SECS;
+        // A drop (the pointer went up this frame) is the end of a drag: no calm to wait for.
+        let settled = audio.released || now - audio.wanted_since >= RENDER_SETTLE_SECS;
         let is_new = |w: &WantedKey, pending: &HashSet<(ClipAudioKey, u32)>| {
             !pending.contains(&(ids(w), rate))
         };
@@ -298,6 +321,43 @@ impl SlimphonicApp {
         }
         if landed {
             self.prune_clip_cache(None);
+        }
+    }
+
+    /// Export, Freeze and Bake: runs the frame step until no wanted stretch is still
+    /// rendering, so the file holds the full renders. After `RENDER_WAIT` the render goes
+    /// ahead and the note names the clips that were still rendering.
+    pub(crate) fn finish_pending_clip_renders(&mut self) -> Option<String> {
+        let rate = self.audio.as_ref().map(|a| a.sample_rate)?;
+        let started = std::time::Instant::now();
+        loop {
+            // The wait is not a drag: let the settle pass, ask at once.
+            self.clip_audio.released = true;
+            self.publish_clip_schedules();
+            let mut unfinished: Vec<String> = Vec::new();
+            for key in self.wanted_clip_keys() {
+                let audio = &self.clip_audio;
+                if !audio.pending.contains(&(key, rate)) {
+                    continue;
+                }
+                if let Some(lib) = self.sample_library.iter().find(|c| c.id == key.sample_id) {
+                    if !unfinished.contains(&lib.name) {
+                        unfinished.push(lib.name.clone());
+                    }
+                }
+            }
+            if unfinished.is_empty() {
+                self.clip_audio.released = false;
+                return None;
+            }
+            if started.elapsed() >= RENDER_WAIT {
+                self.clip_audio.released = false;
+                return Some(format!(
+                    "{} did not finish rendering for the export.",
+                    unfinished.join(", ")
+                ));
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
         }
     }
 
@@ -507,31 +567,159 @@ mod tests {
         std::fs::remove_file(path).ok();
     }
 
-    #[test]
-    fn a_ratio_change_keeps_the_old_buffer_until_the_new_one_lands() {
-        let (mut app, path) = app_with_clip("ratio_change");
-        app.settle_clip_audio();
-        let idx = app
-            .tracks
+    /// Runs frames (a little `ui_time` each, the worker given time) until `done`.
+    fn frames_until(app: &mut SlimphonicApp, what: &str, done: impl Fn(&SlimphonicApp) -> bool) {
+        for _ in 0..2_000 {
+            app.ui_time += 0.01;
+            app.publish_clip_schedules();
+            if done(app) {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        panic!("never reached: {what}");
+    }
+
+    fn first_instance_id(app: &SlimphonicApp) -> u64 {
+        app.tracks
             .iter()
-            .position(|t| !t.sample_instances.is_empty())
-            .unwrap();
-        app.tracks[idx].sample_instances[0].stretch = crate::clip_mix::ClipStretch::Ratio(2.0);
+            .find(|t| !t.sample_instances.is_empty())
+            .unwrap()
+            .sample_instances[0]
+            .id
+    }
+
+    #[test]
+    fn a_clip_is_silent_until_its_quick_render_lands() {
+        let (mut app, path) = app_with_clip("silent_first");
+        app.settle_clip_audio();
+        let plain = schedule_of(&app).clips[0].buffer.clone().unwrap();
+        let hook = app.clip_audio.worker.hook();
+        hook.before_job.close();
+        stretch_to(&mut app, 2.0);
         app.publish_clip_schedules();
         let clip = &schedule_of(&app).clips[0];
-        assert!(clip.buffer.is_some(), "the old render still plays");
+        assert!(clip.buffer.is_none(), "the old render does not stand in");
         assert_eq!(
             clip.clip.len_frames,
             4 * RATE as i64,
-            "within its new length"
+            "it covers its new length"
         );
+        let swap = clip.swap.as_ref().expect("the old buffer went away");
+        assert!(Arc::ptr_eq(swap.from.as_ref().unwrap(), &plain));
+        app.ui_time += 0.2;
+        app.publish_clip_schedules();
+        assert!(
+            schedule_of(&app).clips[0].swap.is_none(),
+            "dropped after the fade"
+        );
+        hook.in_full.close();
+        hook.before_job.open();
+        frames_until(&mut app, "the quick render", |a| {
+            schedule_of(a).clips[0].buffer.is_some()
+        });
+        hook.in_full.open();
         app.settle_clip_audio();
-        let clip = &schedule_of(&app).clips[0];
-        assert_eq!(
-            clip.clip.len_frames,
-            4 * RATE as i64,
-            "the stretched render landed"
+        std::fs::remove_file(path).ok();
+    }
+
+    #[test]
+    fn the_quick_render_plays_until_the_full_one_lands() {
+        let (mut app, path) = app_with_clip("quick_then_full");
+        app.settle_clip_audio();
+        let hook = app.clip_audio.worker.hook();
+        hook.in_full.close();
+        stretch_to(&mut app, 2.0);
+        app.publish_clip_schedules();
+        frames_until(&mut app, "the quick render", |a| {
+            schedule_of(a).clips[0].buffer.is_some()
+        });
+        let quick = schedule_of(&app).clips[0].clone();
+        assert!(quick.swap.as_ref().unwrap().from.is_none(), "from silence");
+        let serial = quick.swap.as_ref().unwrap().serial;
+        assert!(app
+            .clip_audio
+            .pending
+            .iter()
+            .any(|(k, _)| k.ratio_q != 65_536));
+        hook.in_full.open();
+        app.settle_clip_audio();
+        let full = &schedule_of(&app).clips[0];
+        assert!(!Arc::ptr_eq(
+            full.buffer.as_ref().unwrap(),
+            quick.buffer.as_ref().unwrap()
+        ));
+        let swap = full.swap.as_ref().expect("the full render fades in");
+        assert!(swap.serial > serial);
+        assert!(Arc::ptr_eq(
+            swap.from.as_ref().unwrap(),
+            quick.buffer.as_ref().unwrap()
+        ));
+        // Fifty milliseconds on, the swap leaves the schedule.
+        app.ui_time += 0.1;
+        app.publish_clip_schedules();
+        assert!(schedule_of(&app).clips[0].swap.is_none());
+        std::fs::remove_file(path).ok();
+    }
+
+    #[test]
+    fn a_clip_draws_dimmed_until_its_full_render_lands() {
+        let (mut app, path) = app_with_clip("dimmed");
+        app.settle_clip_audio();
+        let id = first_instance_id(&app);
+        assert!(app.clip_audio.provisional.is_empty(), "the file as it is");
+        let hook = app.clip_audio.worker.hook();
+        hook.in_full.close();
+        stretch_to(&mut app, 2.0);
+        app.publish_clip_schedules();
+        assert!(
+            app.clip_audio.provisional.contains(&id),
+            "nothing rendered yet"
         );
+        frames_until(&mut app, "the quick render", |a| {
+            schedule_of(a).clips[0].buffer.is_some()
+        });
+        assert!(
+            app.clip_audio.provisional.contains(&id),
+            "quick is not full"
+        );
+        hook.in_full.open();
+        app.settle_clip_audio();
+        assert!(app.clip_audio.provisional.is_empty());
+        std::fs::remove_file(path).ok();
+    }
+
+    #[test]
+    fn a_mouse_release_asks_for_the_render_at_once() {
+        let (mut app, path) = app_with_clip("release");
+        app.settle_clip_audio();
+        let before = app.clip_audio.wanted_sends;
+        stretch_to(&mut app, 1.7);
+        app.ui_time += 0.01;
+        app.publish_clip_schedules();
+        assert_eq!(app.clip_audio.wanted_sends, before, "a held drag waits");
+        app.clip_audio.released = true;
+        app.publish_clip_schedules();
+        app.clip_audio.released = false;
+        assert_eq!(app.clip_audio.wanted_sends, before + 1, "the drop asks now");
+        app.settle_clip_audio();
+        std::fs::remove_file(path).ok();
+    }
+
+    #[test]
+    fn an_export_during_a_pending_stretch_writes_the_full_render() {
+        let (mut app, path) = app_with_clip("export_wait");
+        app.settle_clip_audio();
+        stretch_to(&mut app, 2.0);
+        app.publish_clip_schedules();
+        let note = app.finish_pending_clip_renders();
+        assert_eq!(note, None);
+        assert!(app.clip_audio.pending.is_empty());
+        assert!(
+            app.clip_audio.provisional.is_empty(),
+            "the full render is published"
+        );
+        assert!(schedule_of(&app).clips[0].buffer.is_some());
         std::fs::remove_file(path).ok();
     }
 
