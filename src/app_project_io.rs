@@ -24,6 +24,8 @@ mod bypass_tests;
 mod missing_plugin_tests;
 #[cfg(test)]
 mod placement_tests;
+#[cfg(test)]
+mod untrusted_id_tests;
 
 /// `clip_placement::Placement` to and from its on-disk record; one pair
 /// for every instance kind.
@@ -180,6 +182,40 @@ impl PlacementAudit {
 }
 
 /// One beat value of a placement: finite and within `lo..=MAX_PLACEMENT_BEATS`.
+/// The largest id Slimphonic ever writes: ids stay exact in an `f64` and `+ 1` never wraps.
+const MAX_SAVED_ID: u64 = 1 << 53;
+
+/// Refuses a project file holding an id above `MAX_SAVED_ID` (in any key named `id` or
+/// ending in `_id`): Slimphonic never writes one, and remapping ids through every reference
+/// would be a second loader. Nothing of the open project is touched.
+fn refuse_oversized_ids(file: &project::ProjectFile) -> Result<(), String> {
+    fn largest(v: &serde_json::Value, key_is_id: bool) -> u64 {
+        match v {
+            serde_json::Value::Number(n) if key_is_id => n.as_u64().unwrap_or(0),
+            serde_json::Value::Array(items) => items
+                .iter()
+                .map(|i| largest(i, key_is_id))
+                .max()
+                .unwrap_or(0),
+            serde_json::Value::Object(map) => map
+                .iter()
+                .map(|(k, v)| largest(v, k == "id" || k.ends_with("_id") || k.ends_with("_ids")))
+                .max()
+                .unwrap_or(0),
+            _ => 0,
+        }
+    }
+    let value = serde_json::to_value(file).map_err(|e| e.to_string())?;
+    let biggest = largest(&value, false);
+    if biggest > MAX_SAVED_ID {
+        return Err(format!(
+            "This project holds an id of {biggest}, larger than Slimphonic ever writes \
+             (2^53): the file was edited or damaged. It was not opened."
+        ));
+    }
+    Ok(())
+}
+
 fn placement_beats_ok(v: f32, lo: f32) -> Result<(), String> {
     if !v.is_finite() {
         Err("is not a number".to_string())
@@ -553,6 +589,7 @@ impl SlimphonicApp {
 
     fn open_project_impl(&mut self, dir: PathBuf) -> Result<(), String> {
         let project_file = project::read(&dir)?;
+        refuse_oversized_ids(&project_file)?;
         // One instance for the whole load, flushed once at the end into
         // `self.status_message` -- every sub-step below records into
         // this instead of writing `status_message` directly, so several
@@ -879,8 +916,18 @@ impl SlimphonicApp {
             };
             track_ids.entry(td.id).or_insert(self.tracks[idx].id);
             pending_hierarchy.push((idx, td.parent_id, td.linked_to));
-            // A claim on a device that isn't plugged in loads as is, inactive.
-            for claim in td.midi_claims {
+            // A claim on a device that isn't plugged in loads as is, inactive. Only an
+            // instrument track claims a device.
+            let claims_allowed =
+                TrackKind::from_project_str(&td.kind) == Some(TrackKind::Instrument);
+            if !claims_allowed && !td.midi_claims.is_empty() {
+                warnings.push(format!(
+                    "Track \"{}\": its MIDI device claim was dropped (only an instrument track \
+                     claims a device).",
+                    self.tracks[idx].name
+                ));
+            }
+            for claim in td.midi_claims.into_iter().filter(|_| claims_allowed) {
                 let device = crate::midi::DeviceId::new(claim.device);
                 let claims = &mut self.tracks[idx].midi_claims;
                 if !claims.iter().any(|c| c.device == device) {

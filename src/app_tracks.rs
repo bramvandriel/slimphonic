@@ -510,7 +510,12 @@ impl SlimphonicApp {
             }
         }
         let mut claims = Vec::new();
-        for track in &self.tracks {
+        // Only an instrument track claims a device (its wrapper's Claim MIDI picker).
+        for track in self
+            .tracks
+            .iter()
+            .filter(|t| t.kind == TrackKind::Instrument)
+        {
             for claim in &track.midi_claims {
                 if let Some(index) = self.midi.devices().present_index_of(&claim.device) {
                     claims.push((index, Destination::recordable(track.track.clone(), None)));
@@ -1481,7 +1486,7 @@ impl SlimphonicApp {
     /// both at once (`publish_track_list`).
     pub(crate) fn add_track_unpublished(&mut self, name: String, id: u64) -> usize {
         let idx = self.tracks.len();
-        self.next_track_id = self.next_track_id.max(id + 1);
+        self.next_track_id = self.next_track_id.max(id.saturating_add(1));
         let track = match &self.audio {
             Some(engine) => engine.new_track_handle(id),
             None => audio::TrackHandle::new(id),
