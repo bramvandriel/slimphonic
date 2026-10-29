@@ -108,7 +108,6 @@ pub(crate) struct Decoded {
     pub path: PathBuf,
     pub quality: Quality,
     /// Frames of the decoded original the render came from (`Ok` only).
-    #[allow(dead_code)] // the shared resolve for lane and engine reads it (U3b-1)
     pub original_frames: usize,
     pub result: DecodeResult,
 }
@@ -669,11 +668,11 @@ mod tests {
     fn the_worker_answers_a_stretched_key_with_round_n_times_ratio_frames() {
         let wav = TempWav::new("frames", 24_000);
         let mut worker = ClipDecodeWorker::default();
-        worker.want(vec![wanted(1, 1_536, &wav)]);
+        worker.want(vec![wanted(1, crate::clip_mix::ratio_q(1.5), &wav)]);
         let mut both = replies(&mut worker, 2);
         assert_eq!(both[0].quality, Quality::Quick);
         assert_eq!(both[1].quality, Quality::Full);
-        assert_eq!(both[1].ratio_q, 1_536);
+        assert_eq!(both[1].ratio_q, crate::clip_mix::ratio_q(1.5));
         assert_eq!(both[1].original_frames, 24_000);
         for decoded in both.drain(..) {
             let buffer = buffer_of(decoded);
@@ -686,11 +685,11 @@ mod tests {
     fn every_render_starts_from_the_file() {
         let wav = TempWav::new("fresh", 24_000);
         let mut worker = ClipDecodeWorker::default();
-        worker.want(vec![wanted(1, 1_536, &wav)]);
+        worker.want(vec![wanted(1, crate::clip_mix::ratio_q(1.5), &wav)]);
         let _ = replies(&mut worker, 2);
-        worker.want(vec![wanted(1, 768, &wav)]);
+        worker.want(vec![wanted(1, crate::clip_mix::ratio_q(0.75), &wav)]);
         let second = buffer_of(replies(&mut worker, 2).pop().unwrap());
-        let direct = render(&wav.0, 48_000, 768).unwrap();
+        let direct = render(&wav.0, 48_000, crate::clip_mix::ratio_q(0.75)).unwrap();
         assert_eq!(
             second.samples, direct.samples,
             "B is not a render of A's buffer"
@@ -702,9 +701,15 @@ mod tests {
     fn two_ratios_of_one_sample_both_render() {
         let wav = TempWav::new("two", 24_000);
         let mut worker = ClipDecodeWorker::default();
-        worker.want(vec![wanted(1, 1_536, &wav), wanted(1, 768, &wav)]);
+        worker.want(vec![
+            wanted(1, crate::clip_mix::ratio_q(1.5), &wav),
+            wanted(1, crate::clip_mix::ratio_q(0.75), &wav),
+        ]);
         let got = replies(&mut worker, 4);
-        for (ratio_q, frames) in [(1_536, 36_000), (768, 18_000)] {
+        for (ratio_q, frames) in [
+            (crate::clip_mix::ratio_q(1.5), 36_000),
+            (crate::clip_mix::ratio_q(0.75), 18_000),
+        ] {
             for quality in [Quality::Quick, Quality::Full] {
                 let decoded = got
                     .iter()
@@ -723,7 +728,10 @@ mod tests {
         let wav = TempWav::new("once", 24_000);
         let mut worker = ClipDecodeWorker::default();
         let hook = worker.hook();
-        worker.want(vec![wanted(1, 1_536, &wav), wanted(1, 768, &wav)]);
+        worker.want(vec![
+            wanted(1, crate::clip_mix::ratio_q(1.5), &wav),
+            wanted(1, crate::clip_mix::ratio_q(0.75), &wav),
+        ]);
         let _ = replies(&mut worker, 4);
         assert_eq!(hook.decodes.load(Ordering::SeqCst), 1);
     }
@@ -735,8 +743,8 @@ mod tests {
         let hook = worker.hook();
         hook.before_job.close();
         worker.want(vec![
-            wanted(1, 1_536, &wav),
-            wanted(1, 768, &wav),
+            wanted(1, crate::clip_mix::ratio_q(1.5), &wav),
+            wanted(1, crate::clip_mix::ratio_q(0.75), &wav),
             wanted(2, crate::clip_mix::RATIO_Q_ONE, &wav),
         ]);
         hook.before_job.open();
@@ -746,11 +754,11 @@ mod tests {
         assert_eq!(
             order,
             [
-                (1_536, Quality::Quick),
-                (768, Quality::Quick),
+                (crate::clip_mix::ratio_q(1.5), Quality::Quick),
+                (crate::clip_mix::ratio_q(0.75), Quality::Quick),
                 (one, Quality::Full),
-                (1_536, Quality::Full),
-                (768, Quality::Full),
+                (crate::clip_mix::ratio_q(1.5), Quality::Full),
+                (crate::clip_mix::ratio_q(0.75), Quality::Full),
             ]
         );
     }
@@ -761,21 +769,24 @@ mod tests {
         let mut worker = ClipDecodeWorker::default();
         let hook = worker.hook();
         hook.in_full.close();
-        worker.want(vec![wanted(1, 1_536, &wav)]);
+        worker.want(vec![wanted(1, crate::clip_mix::ratio_q(1.5), &wav)]);
         waited_for("the full render starts", || {
             hook.full_renders.load(Ordering::SeqCst) == 1
         });
-        worker.want(vec![wanted(1, 1_536, &wav), wanted(1, 768, &wav)]);
+        worker.want(vec![
+            wanted(1, crate::clip_mix::ratio_q(1.5), &wav),
+            wanted(1, crate::clip_mix::ratio_q(0.75), &wav),
+        ]);
         hook.in_full.open();
         let got = replies(&mut worker, 4);
         let order: Vec<(u32, Quality)> = got.iter().map(|d| (d.ratio_q, d.quality)).collect();
         assert_eq!(
             order,
             [
-                (1_536, Quality::Quick),
-                (768, Quality::Quick),
-                (768, Quality::Full),
-                (1_536, Quality::Full),
+                (crate::clip_mix::ratio_q(1.5), Quality::Quick),
+                (crate::clip_mix::ratio_q(0.75), Quality::Quick),
+                (crate::clip_mix::ratio_q(0.75), Quality::Full),
+                (crate::clip_mix::ratio_q(1.5), Quality::Full),
             ],
             "the stopped render went to the end of the full queue"
         );
@@ -789,11 +800,11 @@ mod tests {
         let mut worker = ClipDecodeWorker::default();
         let hook = worker.hook();
         hook.in_full.close();
-        worker.want(vec![wanted(1, 1_536, &wav)]);
+        worker.want(vec![wanted(1, crate::clip_mix::ratio_q(1.5), &wav)]);
         waited_for("the full render starts", || {
             hook.full_renders.load(Ordering::SeqCst) == 1
         });
-        worker.want(vec![wanted(1, 1_536, &wav)]);
+        worker.want(vec![wanted(1, crate::clip_mix::ratio_q(1.5), &wav)]);
         hook.in_full.open();
         let got = replies(&mut worker, 2);
         assert_eq!(got[1].quality, Quality::Full);

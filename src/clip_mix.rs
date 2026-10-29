@@ -89,8 +89,10 @@ pub(crate) enum ClipStretch {
 
 /// The bounds of any stretch ratio.
 pub(crate) const STRETCH_RATIO_RANGE: std::ops::RangeInclusive<f64> = 0.25..=4.0;
-/// Cache keys quantise a ratio to this many steps per unit; 1024 is the original.
-pub(crate) const RATIO_Q_ONE: u32 = 1024;
+/// A ratio is quantised to this many steps per unit, once, where it is made
+/// (`ClipStretch::ratio`): the cache key, the drawn end and the played end all use the
+/// same value, and a grid-snapped end stays within a frame of its line. 4 x this fits `u32`.
+pub(crate) const RATIO_Q_ONE: u32 = 65_536;
 
 impl ClipStretch {
     /// The ratio this stretch means at `song_bpm` for a sample of `sample_bpm`.
@@ -103,11 +105,30 @@ impl ClipStretch {
             },
             Self::Ratio(r) => f64::from(r),
         };
-        if raw.is_finite() {
+        let ratio = if raw.is_finite() {
             raw.clamp(*STRETCH_RATIO_RANGE.start(), *STRETCH_RATIO_RANGE.end())
         } else {
             1.0
+        };
+        f64::from(ratio_q(ratio)) / f64::from(RATIO_Q_ONE)
+    }
+}
+
+/// The one length rule: the seconds of source a clip of a sample covers once stretched by
+/// `ratio` (a quantised ratio). With the sample's decoded `(rate, original frames)` known
+/// it is `round(frames x ratio_q / RATIO_Q_ONE) / rate`, the frame count the stretch
+/// renders give; until a reply carries it, the header's `natural_secs x ratio`.
+pub(crate) fn stretched_source_secs(
+    natural_secs: f32,
+    original: Option<(u32, usize)>,
+    ratio: f64,
+) -> f64 {
+    match original {
+        Some((rate, frames)) if rate > 0 && frames > 0 => {
+            let q = f64::from(ratio_q(ratio));
+            (frames as f64 * q / f64::from(RATIO_Q_ONE)).round() / f64::from(rate)
         }
+        _ => f64::from(natural_secs) * ratio,
     }
 }
 
@@ -499,14 +520,13 @@ pub(crate) fn resolve_track(
         tempo_bpm,
         rate,
         declick,
-        |clip, ratio| Some(f64::from(clip.natural_length_secs) * ratio),
+        |clip, ratio| Some(clip.source_secs(ratio)),
     )
 }
 
-/// `resolve_track` with the source lengths from `source_secs(sample, ratio)`: the length
-/// of the buffer that plays (stretched by `ratio`) once it has landed, the natural one
-/// times `ratio` before, `None` for a file that cannot be read, whose clips then play and
-/// cover nothing. Trim and placement stay in the stretched timeline.
+/// `resolve_track` with the source lengths from `source_secs(sample, ratio)`: normally
+/// `SampleLibraryClip::source_secs`, `None` for a file that cannot be read, whose clips
+/// then play and cover nothing. Trim and placement stay in the stretched timeline.
 pub(crate) fn resolve_track_with(
     instances: &[crate::SampleClipInstance],
     library: &[crate::SampleLibraryClip],
@@ -837,6 +857,7 @@ mod tests {
             tempo_bpm: tempo,
             overview: None,
             color_override: None,
+            original_frames: None,
         }
     }
 
@@ -923,7 +944,7 @@ mod tests {
     #[test]
     fn clip_stretch_ratio_rules() {
         assert_eq!(ClipStretch::Off.ratio(Some(100.0), 120.0), 1.0);
-        assert!((ClipStretch::ToTempo.ratio(Some(100.0), 120.0) - 100.0 / 120.0).abs() < 1e-9);
+        assert!((ClipStretch::ToTempo.ratio(Some(100.0), 120.0) - 100.0 / 120.0).abs() < 1e-5);
         assert_eq!(
             ClipStretch::ToTempo.ratio(None, 120.0),
             1.0,

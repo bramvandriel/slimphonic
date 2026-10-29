@@ -784,6 +784,7 @@ impl SlimphonicApp {
                 // frame on decoding and sinc-resampling every one of
                 // them.
                 overview: None,
+                original_frames: None,
             });
             self.waveform_overview_worker.request(sld.id, abs_path);
         }

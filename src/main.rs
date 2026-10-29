@@ -314,6 +314,9 @@ struct SampleLibraryClip {
     /// The user's "Change color" pick; `None` = derived from the name.
     /// Every placement follows it.
     color_override: Option<egui::Color32>,
+    /// `(rate, frames)` of the decoded original, set when a render reply carries it (the
+    /// file as the engine reads it); `None` until then. Not saved.
+    original_frames: Option<(u32, usize)>,
 }
 
 /// One placement of a library sample on a Sample or Recording track's
@@ -339,7 +342,13 @@ impl SampleLibraryClip {
     /// The length in beats at `tempo_bpm` once stretched by `ratio` (1 = the sample as it
     /// is): the one place a library length becomes beats.
     fn natural_length_beats(&self, ratio: f64, tempo_bpm: f32) -> f32 {
-        clip_mix::beats_of_secs(f64::from(self.natural_length_secs) * ratio, tempo_bpm)
+        clip_mix::beats_of_secs(self.source_secs(ratio), tempo_bpm)
+    }
+
+    /// The seconds of source at `ratio`: the lane, the engine and every length read it
+    /// here (`clip_mix::stretched_source_secs`).
+    fn source_secs(&self, ratio: f64) -> f64 {
+        clip_mix::stretched_source_secs(self.natural_length_secs, self.original_frames, ratio)
     }
 }
 

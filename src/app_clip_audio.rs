@@ -172,14 +172,8 @@ impl SlimphonicApp {
                 tempo,
                 rate,
                 self.declick_clip_edges,
-                |clip, ratio| match nearest_buffer(cache, ClipAudioKey::of(clip.id, ratio), rate) {
-                    Some(buffer) => {
-                        let frames = buffer.frames.min(buffer.samples.len() / 2);
-                        Some(frames as f64 / f64::from(rate))
-                    }
-                    None if failed.contains_key(&clip.id) => None,
-                    None => Some(f64::from(clip.natural_length_secs) * ratio),
-                },
+                // The same rule as the lane's; a file that cannot be read covers nothing.
+                |clip, ratio| (!failed.contains_key(&clip.id)).then(|| clip.source_secs(ratio)),
             );
             let clips = resolved
                 .into_iter()
@@ -193,6 +187,9 @@ impl SlimphonicApp {
                     // The UI draws from `above`; the engine does not read it.
                     clip.above = Vec::new();
                     clip.covered_beats = Vec::new();
+                    // The length above is the rule's; the buffer is the nearest render for
+                    // now, so a clip whose new render has not landed plays its old buffer
+                    // within its new length. U3b-2 changes what plays meanwhile.
                     ScheduledClip {
                         buffer: nearest_buffer(cache, key, rate).cloned(),
                         clip,
@@ -321,12 +318,15 @@ impl SlimphonicApp {
         if full {
             audio.pending.remove(&(key, decoded.rate));
         }
-        let still_there = self
+        let Some(entry) = self
             .sample_library
-            .iter()
-            .any(|c| c.id == decoded.sample_id && c.path == decoded.path);
-        if !still_there {
+            .iter_mut()
+            .find(|c| c.id == decoded.sample_id && c.path == decoded.path)
+        else {
             return false; // asked before a project load
+        };
+        if decoded.original_frames > 0 && matches!(decoded.result, DecodeResult::Ok(_)) {
+            entry.original_frames = Some((decoded.rate, decoded.original_frames));
         }
         match decoded.result {
             DecodeResult::Ok(buffer) => {
@@ -520,7 +520,11 @@ mod tests {
         app.publish_clip_schedules();
         let clip = &schedule_of(&app).clips[0];
         assert!(clip.buffer.is_some(), "the old render still plays");
-        assert_eq!(clip.clip.len_frames, 2 * RATE as i64, "with its own length");
+        assert_eq!(
+            clip.clip.len_frames,
+            4 * RATE as i64,
+            "within its new length"
+        );
         app.settle_clip_audio();
         let clip = &schedule_of(&app).clips[0];
         assert_eq!(
@@ -539,6 +543,104 @@ mod tests {
             .position(|t| !t.sample_instances.is_empty())
             .unwrap();
         app.tracks[idx].sample_instances[0].stretch = crate::clip_mix::ClipStretch::Ratio(ratio);
+    }
+
+    /// The lane's resolve of `instances` and the engine's published clips agree on every
+    /// placement and length.
+    fn assert_lane_and_engine_agree(app: &SlimphonicApp, instances: &[crate::SampleClipInstance]) {
+        let lane = crate::clip_mix::resolve_track(
+            instances,
+            &app.sample_library,
+            app.tempo_bpm,
+            RATE,
+            app.declick_clip_edges,
+        );
+        let engine = schedule_of(app).clips;
+        for lane_clip in &lane {
+            let played = engine
+                .iter()
+                .find(|c| c.clip.id == lane_clip.id)
+                .expect("the engine plays the clip");
+            assert_eq!(played.clip.start_frame, lane_clip.start_frame);
+            assert_eq!(played.clip.len_frames, lane_clip.len_frames);
+            assert_eq!(played.clip.end_beat, lane_clip.end_beat);
+        }
+    }
+
+    #[test]
+    fn the_lane_and_the_engine_resolve_the_same_clips() {
+        let (mut app, path) = app_with_clip("same_resolve");
+        let idx = app
+            .tracks
+            .iter()
+            .position(|t| !t.sample_instances.is_empty())
+            .unwrap();
+        app.create_sample_instance(idx, &path, 20.0);
+        let all = |app: &SlimphonicApp| app.tracks[idx].sample_instances.clone();
+        // Before any reply carries the frame count.
+        stretch_to(&mut app, 0.7);
+        app.publish_clip_schedules();
+        assert_lane_and_engine_agree(&app, &all(&app));
+        // After the plain decode and the stretched render land.
+        app.settle_clip_audio();
+        assert_lane_and_engine_agree(&app, &all(&app));
+        // A new ratio whose render has not landed: the old buffer plays, the length is new.
+        stretch_to(&mut app, 0.3337);
+        app.publish_clip_schedules();
+        assert_lane_and_engine_agree(&app, &all(&app));
+        app.settle_clip_audio();
+        assert_lane_and_engine_agree(&app, &all(&app));
+        // A drag's filtered list: the dragged clip left out.
+        let rest: Vec<_> = all(&app).into_iter().skip(1).collect();
+        assert_lane_and_engine_agree(&app, &rest);
+        std::fs::remove_file(path).ok();
+    }
+
+    #[test]
+    fn the_rendered_length_is_the_promised_length() {
+        let (mut app, path) = app_with_clip("promised");
+        app.settle_clip_audio();
+        for ratio in [0.25_f32, 0.3337, 1.2345, 2.0, 3.9] {
+            stretch_to(&mut app, ratio);
+            app.settle_clip_audio();
+            let inst = app.tracks.iter().find_map(|t| t.sample_instances.first());
+            let ratio = inst.unwrap().stretch.ratio(None, app.tempo_bpm);
+            let lib = &app.sample_library[0];
+            let promised = (lib.source_secs(ratio) * f64::from(RATE)).round() as usize;
+            let key = ClipAudioKey::of(lib.id, ratio);
+            let buffer = app.clip_audio.cache.get(&key, RATE).expect("rendered");
+            assert_eq!(buffer.frames, promised, "ratio {ratio}");
+            assert_eq!(buffer.samples.len() / 2, promised, "ratio {ratio}");
+        }
+        std::fs::remove_file(path).ok();
+    }
+
+    #[test]
+    fn a_followed_clock_jitter_renders_nothing() {
+        let (mut app, path) = app_with_clip("jitter");
+        app.sample_library[0].tempo_bpm = Some(100.0);
+        let idx = app
+            .tracks
+            .iter()
+            .position(|t| !t.sample_instances.is_empty())
+            .unwrap();
+        app.tracks[idx].sample_instances[0].stretch = crate::clip_mix::ClipStretch::ToTempo;
+        app.settle_clip_audio();
+        let keys = app.wanted_clip_keys();
+        let sends = app.clip_audio.wanted_sends;
+        let mut gate = crate::midi_sync::TempoGate::default();
+        for step in 0..200 {
+            // Under the gate's 0.01 BPM floor either side of the song tempo.
+            let measured = app.tempo_bpm + if step % 2 == 0 { 0.008 } else { -0.008 };
+            if let Some(tempo) = gate.update(app.tempo_bpm, measured, f64::from(step)) {
+                app.tempo_bpm = tempo;
+            }
+            app.ui_time += 0.2;
+            app.publish_clip_schedules();
+        }
+        assert_eq!(app.wanted_clip_keys(), keys);
+        assert_eq!(app.clip_audio.wanted_sends, sends, "nothing was asked");
+        std::fs::remove_file(path).ok();
     }
 
     #[test]
@@ -604,11 +706,11 @@ mod tests {
         let entry = app.sample_library[0].clone();
         let key = ClipAudioKey {
             sample_id: entry.id,
-            ratio_q: 1_536,
+            ratio_q: crate::clip_mix::ratio_q(1.5),
         };
         let answer = |quality, result| Decoded {
             sample_id: entry.id,
-            ratio_q: 1_536,
+            ratio_q: crate::clip_mix::ratio_q(1.5),
             rate: RATE,
             path: entry.path.clone(),
             quality,

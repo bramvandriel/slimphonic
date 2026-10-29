@@ -967,6 +967,7 @@ mod tests {
             tempo_bpm: None,
             overview: None,
             color_override: None,
+            original_frames: None,
         });
         r.app.place_sample_instance(r.idx, sample_id, 0.0);
         sample_id

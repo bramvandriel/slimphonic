@@ -158,7 +158,11 @@ pub(crate) fn stretched(
 
 /// Writes `s` onto the dragged clip: an explicit ratio replaces ToTempo or Off.
 pub(crate) fn apply(inst: &mut SampleClipInstance, drag: &StretchDrag, s: &Stretched) {
-    inst.stretch = ClipStretch::Ratio(s.ratio as f32);
+    // Quantised, so the stored value is the one every reader resolves (exact in `f32`).
+    inst.stretch = ClipStretch::Ratio(
+        (f64::from(crate::clip_mix::ratio_q(s.ratio)) / f64::from(crate::clip_mix::RATIO_Q_ONE))
+            as f32,
+    );
     inst.placement.start_beat = s.start_beat;
     inst.placement.trim_start = s.trim_start;
     if drag.pinned {
@@ -226,6 +230,7 @@ mod tests {
             tempo_bpm: Some(100.0),
             overview: None,
             color_override: None,
+            original_frames: None,
         }
     }
 
@@ -310,6 +315,41 @@ mod tests {
     }
 
     #[test]
+    fn a_snapped_stretch_end_stays_on_its_grid_line() {
+        let song = 120.0_f32;
+        let mut lib = library(10.0);
+        lib.original_frames = Some((48_000, 480_000));
+        let frame_beats = f64::from(song) / 60.0 / 48_000.0;
+        for start in [ClipStretch::Ratio(1.0), ClipStretch::ToTempo] {
+            for delta in [0.3_f32, 1.7, 5.2, -2.4, 9.1] {
+                let mut inst = instance();
+                inst.stretch = start;
+                let d = StretchDrag::begin(&inst, &lib, song, GripSide::Right);
+                let s = stretched(&d, delta, grid(), true);
+                let mut moved = inst.clone();
+                apply(&mut moved, &StretchDrag { pinned: false, ..d }, &s);
+                let ratio = moved.stretch.ratio(lib.tempo_bpm, song);
+                let q = f64::from(crate::clip_mix::ratio_q(ratio));
+                assert_eq!(ratio, q / f64::from(crate::clip_mix::RATIO_Q_ONE));
+                // The played end is the rule's length from the quantised ratio.
+                let end = f64::from(moved.length_beats(std::slice::from_ref(&lib), song));
+                let frames = (480_000.0 * q / f64::from(crate::clip_mix::RATIO_Q_ONE)).round();
+                assert!(
+                    (end - frames * frame_beats).abs() <= frame_beats,
+                    "delta {delta}"
+                );
+                // And that is the grid line the drag snapped to, to the rounding of the
+                // ratio (a 1/65536 step is a few frames on a 10 s loop).
+                let line = f64::from(s.start_beat + s.length);
+                assert!(
+                    (end - line).abs() <= 4.0 * frame_beats,
+                    "delta {delta}: {end} vs {line}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn the_drawn_length_equals_the_resolved_length() {
         for ratio in [0.25_f32, 0.5, 0.8333, 1.0, 1.2, 2.0, 4.0] {
             let lib = library(10.0);
@@ -321,7 +361,7 @@ mod tests {
                 120.0,
                 48_000,
                 false,
-                |c, r| Some(f64::from(c.natural_length_secs) * r),
+                |c, r| Some(c.source_secs(r)),
             );
             let r = f64::from(ratio);
             let drawn_beats =

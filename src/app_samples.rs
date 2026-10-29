@@ -278,6 +278,7 @@ impl SlimphonicApp {
             tempo_bpm,
             overview: None,
             color_override: None,
+            original_frames: None,
         });
         id
     }
@@ -1821,12 +1822,12 @@ mod wav_meta_tests {
         let before = app.app_undo_stack.len();
         app.toggle_stretch_to_tempo(track, id);
         assert_eq!(app.app_undo_stack.len(), before + 1);
-        assert!((ratios(&app)[0] - 100.0 / 120.0).abs() < 1e-9);
+        assert!((ratios(&app)[0] - 100.0 / 120.0).abs() < 1e-5);
         assert_eq!(ratios(&app)[1], 1.0, "only the picked clip");
         app.toggle_stretch_to_tempo(track, id);
         assert_eq!(ratios(&app)[0], 1.0, "a second pick turns it off");
         app.undo();
-        assert!((ratios(&app)[0] - 100.0 / 120.0).abs() < 1e-9);
+        assert!((ratios(&app)[0] - 100.0 / 120.0).abs() < 1e-5);
         app.undo();
         assert_eq!(ratios(&app)[0], 1.0);
         std::fs::remove_file(&wav).ok();
@@ -1844,7 +1845,7 @@ mod wav_meta_tests {
         assert_eq!(app.app_undo_stack.len(), before + 1, "one undo step");
         assert_eq!(app.sample_library[0].tempo_bpm, Some(50.0));
         for ratio in ratios(&app) {
-            assert!((ratio - 50.0 / 120.0).abs() < 1e-9);
+            assert!((ratio - 50.0 / 120.0).abs() < 1e-5);
         }
         app.undo();
         assert_eq!(app.sample_library[0].tempo_bpm, Some(100.0));
