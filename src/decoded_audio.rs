@@ -2,9 +2,12 @@
 //! player share, and the worker that decodes a library sample off the GUI thread.
 
 use crate::audio::{self, AudioBuffer};
-use std::collections::HashMap;
+use std::cell::{Cell, RefCell};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::hash::Hash;
+use std::panic::AssertUnwindSafe;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender};
 use std::sync::Arc;
 
@@ -59,30 +62,73 @@ impl<K: Hash + Eq + Copy> DecodedAudioCache<K> {
     }
 }
 
-struct Request {
-    sample_id: u64,
+/// One stretched (or plain) render the app wants: a library sample at one stretch.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct WantedKey {
+    pub sample_id: u64,
     /// The stretch to render (`clip_mix::ratio_q`); `RATIO_Q_ONE` is the file as it is.
-    ratio_q: u32,
-    rate: u32,
-    path: PathBuf,
+    pub ratio_q: u32,
+    pub rate: u32,
+    pub path: PathBuf,
 }
 
-/// A finished decode, applied by `poll`.
+impl WantedKey {
+    fn is_plain(&self) -> bool {
+        self.ratio_q == crate::clip_mix::RATIO_Q_ONE
+    }
+}
+
+/// What the app tells the worker. A request kind that `Wanted` never supersedes (the
+/// Groovebox pad peaks, U8a) joins this enum when its caller lands.
+enum Request {
+    /// The whole set of renders still wanted: a queued job whose key is missing from it
+    /// is dropped, a key the worker does not know yet gets its jobs.
+    Wanted { keys: Vec<WantedKey> },
+}
+
+/// Which pass of a stretched key a reply is. A plain decode is `Full`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Quality {
+    Quick,
+    Full,
+}
+
+pub(crate) enum DecodeResult {
+    Ok(Arc<AudioBuffer>),
+    /// The key is not wanted any more (or its job was not run): not a failure.
+    Superseded,
+    Err(String),
+}
+
+/// A finished job, applied by `poll`.
 pub(crate) struct Decoded {
     pub sample_id: u64,
     pub ratio_q: u32,
     pub rate: u32,
     pub path: PathBuf,
-    pub result: Result<Arc<AudioBuffer>, String>,
+    pub quality: Quality,
+    /// Frames of the decoded original the render came from (`Ok` only).
+    #[allow(dead_code)] // the shared resolve for lane and engine reads it (U3b-1)
+    pub original_frames: usize,
+    pub result: DecodeResult,
 }
 
-/// Decodes and resamples library samples on one background thread (the waveform overview
-/// worker's shape: one thread, started on the first request, ordinary priority). The
-/// caller keeps track of what it asked for.
+struct Live {
+    tx: Sender<Request>,
+    rx: Receiver<Decoded>,
+    /// Set after every send: a running full render looks at it to see whether to yield.
+    new_request: Arc<AtomicBool>,
+}
+
+/// Decodes and renders library samples on one background thread (the waveform overview
+/// worker's shape: one thread, started on the first request, ordinary priority). Every
+/// stretched key is rendered twice, quick then full, and every quick job runs before any
+/// full one. The caller keeps track of what it asked for.
 #[derive(Default)]
 pub(crate) struct ClipDecodeWorker {
     ctx: Option<egui::Context>,
-    channels: Option<(Sender<Request>, Receiver<Decoded>)>,
+    live: Option<Live>,
+    hook: Arc<hook::Hook>,
 }
 
 impl ClipDecodeWorker {
@@ -93,92 +139,419 @@ impl ClipDecodeWorker {
         }
     }
 
-    pub(crate) fn request(&mut self, sample_id: u64, ratio_q: u32, rate: u32, path: PathBuf) {
+    /// Tells the worker the whole set of renders still wanted.
+    pub(crate) fn want(&mut self, keys: Vec<WantedKey>) {
         let ctx = self.ctx.clone();
-        let (tx, _) = self.channels.get_or_insert_with(|| spawn(ctx));
-        let _ = tx.send(Request {
-            sample_id,
-            ratio_q,
-            rate,
-            path,
-        });
+        let hook = self.hook.clone();
+        let live = self.live.get_or_insert_with(|| spawn(ctx, hook));
+        let _ = live.tx.send(Request::Wanted { keys });
+        live.new_request.store(true, Ordering::Release);
     }
 
-    /// Every decode that finished since the last call.
+    /// Every reply that arrived since the last call.
     pub(crate) fn poll(&mut self) -> Vec<Decoded> {
-        self.channels
+        self.live
             .as_ref()
-            .map_or_else(Vec::new, |(_, rx)| rx.try_iter().collect())
+            .map_or_else(Vec::new, |live| live.rx.try_iter().collect())
     }
 }
 
 /// The file at `rate`, stretched to `ratio_q` from the decoded original (never from an
 /// earlier render), its attacks kept by the onset detector.
+#[cfg(test)]
 fn render(path: &std::path::Path, rate: u32, ratio_q: u32) -> Result<Arc<AudioBuffer>, String> {
     let original = audio::load_audio_file_resampled(path, rate)?;
     if ratio_q == crate::clip_mix::RATIO_Q_ONE {
         return Ok(original);
     }
-    let ratio = f64::from(ratio_q) / f64::from(crate::clip_mix::RATIO_Q_ONE);
-    let samples = stretch_from_original(&original, rate, ratio)?;
-    let frames = samples.len() / 2;
-    Ok(Arc::new(AudioBuffer { samples, frames }))
+    stretch_original(&original, rate, ratio_q, Quality::Full, &|| false)
+        .and_then(|buffer| buffer.ok_or_else(|| "the stretch was aborted".to_string()))
 }
 
-/// `original` stretched by `ratio` with its onsets' attacks kept: always from the
-/// decoded original, never from an earlier render.
-fn stretch_from_original(
+/// `original` stretched to `ratio_q`, always from the decoded original, never from an
+/// earlier render. `Ok(None)` is an abort.
+fn stretch_original(
     original: &AudioBuffer,
     rate: u32,
-    ratio: f64,
-) -> Result<Vec<f32>, String> {
+    ratio_q: u32,
+    quality: Quality,
+    abort: &dyn Fn() -> bool,
+) -> Result<Option<Arc<AudioBuffer>>, String> {
+    let ratio = f64::from(ratio_q) / f64::from(crate::clip_mix::RATIO_Q_ONE);
     let frames = original.frames.min(original.samples.len() / 2);
     let input = stretch::StretchInput {
         interleaved: &original.samples[..frames * 2],
         channels: 2,
         sample_rate: rate,
     };
-    let onsets = onsets::detect(
-        &onsets::mono_of(input.interleaved, input.channels),
-        rate,
-        &onsets::Config::DEFAULT,
-    );
-    stretch::stretch_offline(&input, ratio, &onsets, &|| false)
-        .map(|stretched| stretched.samples)
-        .ok_or_else(|| "the stretch was aborted".to_string())
+    let stretched = match quality {
+        Quality::Quick => stretch::stretch_quick(&input, ratio, abort),
+        Quality::Full => {
+            let onsets = onsets::detect(
+                &onsets::mono_of(input.interleaved, input.channels),
+                rate,
+                &onsets::Config::DEFAULT,
+            );
+            stretch::stretch_offline(&input, ratio, &onsets, abort)
+        }
+    };
+    Ok(stretched.map(|s| {
+        let frames = s.samples.len() / 2;
+        Arc::new(AudioBuffer {
+            samples: s.samples,
+            frames,
+        })
+    }))
 }
 
-fn spawn(ctx: Option<egui::Context>) -> (Sender<Request>, Receiver<Decoded>) {
-    let (req_tx, req_rx) = std::sync::mpsc::channel::<Request>();
-    let (reply_tx, reply_rx) = std::sync::mpsc::channel::<Decoded>();
-    let spawned = std::thread::Builder::new()
-        .name("clip-decode".into())
-        .spawn(move || {
-            while let Ok(request) = req_rx.recv() {
-                // A decoder that panics on a corrupt file is that file's failure only.
-                let result = std::panic::catch_unwind(|| {
-                    render(&request.path, request.rate, request.ratio_q)
-                })
-                .unwrap_or_else(|_| Err("the decoder failed".to_string()));
-                let reply = Decoded {
-                    sample_id: request.sample_id,
-                    ratio_q: request.ratio_q,
-                    rate: request.rate,
-                    path: request.path,
-                    result,
-                };
-                if reply_tx.send(reply).is_err() {
-                    return;
-                }
-                if let Some(ctx) = &ctx {
-                    ctx.request_repaint();
+struct Job {
+    key: WantedKey,
+    quality: Quality,
+}
+
+/// The worker thread's bookkeeping.
+struct State {
+    wanted: HashSet<WantedKey>,
+    /// Plain decodes and quick renders.
+    quick: VecDeque<Job>,
+    full: VecDeque<Job>,
+    running: Option<WantedKey>,
+    /// The decoded original of every sample with a job queued or running, by (path, rate).
+    originals: HashMap<(PathBuf, u32), Arc<AudioBuffer>>,
+    reply_tx: Sender<Decoded>,
+    ctx: Option<egui::Context>,
+}
+
+impl State {
+    fn reply(&self, key: &WantedKey, quality: Quality, frames: usize, result: DecodeResult) {
+        let reply = Decoded {
+            sample_id: key.sample_id,
+            ratio_q: key.ratio_q,
+            rate: key.rate,
+            path: key.path.clone(),
+            quality,
+            original_frames: frames,
+            result,
+        };
+        // A gone receiver means the app is closing; the loop ends at its next recv.
+        let _ = self.reply_tx.send(reply);
+        if let Some(ctx) = &self.ctx {
+            ctx.request_repaint();
+        }
+    }
+
+    /// Takes every request that arrived (and `first`, already received), in order: drops
+    /// the queued jobs no longer wanted (one `Superseded` per key) and queues the jobs of
+    /// new keys. True when that queued a quick job.
+    fn absorb(&mut self, first: Option<Request>, rx: &Receiver<Request>) -> bool {
+        let mut new_quick = false;
+        for Request::Wanted { keys } in first.into_iter().chain(rx.try_iter()) {
+            self.wanted = keys.iter().cloned().collect();
+            let mut dropped: Vec<WantedKey> = Vec::new();
+            for queue in [&mut self.quick, &mut self.full] {
+                queue.retain(|job| {
+                    let keep = self.wanted.contains(&job.key);
+                    if !keep && !dropped.contains(&job.key) {
+                        dropped.push(job.key.clone());
+                    }
+                    keep
+                });
+            }
+            for key in dropped {
+                // The running job answers for its key when it ends.
+                if self.running.as_ref() != Some(&key) {
+                    self.reply(&key, Quality::Full, 0, DecodeResult::Superseded);
                 }
             }
-        });
+            let mut known: HashSet<WantedKey> = self
+                .quick
+                .iter()
+                .chain(self.full.iter())
+                .map(|job| job.key.clone())
+                .collect();
+            known.extend(self.running.clone());
+            for key in keys {
+                if !known.insert(key.clone()) {
+                    continue;
+                }
+                new_quick = true;
+                if key.is_plain() {
+                    self.quick.push_back(Job {
+                        key,
+                        quality: Quality::Full,
+                    });
+                } else {
+                    self.quick.push_back(Job {
+                        key: key.clone(),
+                        quality: Quality::Quick,
+                    });
+                    self.full.push_back(Job {
+                        key,
+                        quality: Quality::Full,
+                    });
+                }
+            }
+        }
+        self.prune_originals();
+        new_quick
+    }
+
+    fn prune_originals(&mut self) {
+        let used: HashSet<(PathBuf, u32)> = self
+            .quick
+            .iter()
+            .chain(self.full.iter())
+            .map(|job| &job.key)
+            .chain(self.running.as_ref())
+            .map(|key| (key.path.clone(), key.rate))
+            .collect();
+        self.originals.retain(|k, _| used.contains(k));
+    }
+}
+
+/// The decoded original of `key`, from the worker's keep or the file.
+fn original_of(
+    state: &RefCell<State>,
+    key: &WantedKey,
+    hook: &hook::Hook,
+) -> Result<Arc<AudioBuffer>, String> {
+    let at = (key.path.clone(), key.rate);
+    if let Some(original) = state.borrow().originals.get(&at) {
+        return Ok(original.clone());
+    }
+    hook.decoded();
+    // A decoder that panics on a corrupt file is that file's failure only.
+    let original =
+        std::panic::catch_unwind(|| audio::load_audio_file_resampled(&key.path, key.rate))
+            .unwrap_or_else(|_| Err("the decoder failed".to_string()))?;
+    state.borrow_mut().originals.insert(at, original.clone());
+    Ok(original)
+}
+
+/// What a job came to.
+enum Outcome {
+    Done(Result<Arc<AudioBuffer>, String>, usize),
+    /// A full render stopped for a new quick job: queue it again.
+    Yielded,
+}
+
+fn run_job(
+    state: &RefCell<State>,
+    new_request: &AtomicBool,
+    req_rx: &Receiver<Request>,
+    hook: &hook::Hook,
+    job: &Job,
+) -> Outcome {
+    let original = match original_of(state, &job.key, hook) {
+        Ok(original) => original,
+        Err(e) => return Outcome::Done(Err(e), 0),
+    };
+    let original_frames = original.frames;
+    if job.key.is_plain() {
+        return Outcome::Done(Ok(original), original_frames);
+    }
+    let stop = Cell::new(false);
+    let in_render = Cell::new(false);
+    // Only a full render yields: it stops for a new quick job, or when nobody wants it.
+    let abort = || {
+        if job.quality == Quality::Quick {
+            return false;
+        }
+        if !in_render.replace(true) {
+            hook.inside_full();
+        }
+        if new_request.swap(false, Ordering::Acquire) {
+            let mut s = state.borrow_mut();
+            if s.absorb(None, req_rx) || !s.wanted.contains(&job.key) {
+                stop.set(true);
+            }
+        }
+        stop.get()
+    };
+    let rendered = std::panic::catch_unwind(AssertUnwindSafe(|| {
+        stretch_original(
+            &original,
+            job.key.rate,
+            job.key.ratio_q,
+            job.quality,
+            &abort,
+        )
+    }))
+    .unwrap_or_else(|_| Err("the decoder failed".to_string()));
+    match rendered {
+        Ok(Some(buffer)) => Outcome::Done(Ok(buffer), original_frames),
+        Ok(None) if stop.get() => Outcome::Yielded,
+        Ok(None) => Outcome::Done(Err("the stretch was aborted".to_string()), original_frames),
+        Err(e) => Outcome::Done(Err(e), original_frames),
+    }
+}
+
+fn worker_loop(
+    req_rx: Receiver<Request>,
+    reply_tx: Sender<Decoded>,
+    ctx: Option<egui::Context>,
+    new_request: Arc<AtomicBool>,
+    hook: Arc<hook::Hook>,
+) {
+    let state = RefCell::new(State {
+        wanted: HashSet::new(),
+        quick: VecDeque::new(),
+        full: VecDeque::new(),
+        running: None,
+        originals: HashMap::new(),
+        reply_tx,
+        ctx,
+    });
+    loop {
+        new_request.swap(false, Ordering::Acquire);
+        let idle = {
+            let s = state.borrow();
+            s.quick.is_empty() && s.full.is_empty()
+        };
+        let first = if idle {
+            match req_rx.recv() {
+                Ok(request) => Some(request),
+                Err(_) => return,
+            }
+        } else {
+            None
+        };
+        hook.before_job();
+        let job = {
+            let mut s = state.borrow_mut();
+            s.absorb(first, &req_rx);
+            let job = s.quick.pop_front().or_else(|| s.full.pop_front());
+            s.running = job.as_ref().map(|j| j.key.clone());
+            job
+        };
+        let Some(job) = job else { continue };
+        let outcome = run_job(&state, &new_request, &req_rx, &hook, &job);
+        let mut s = state.borrow_mut();
+        s.absorb(None, &req_rx);
+        s.running = None;
+        if !s.wanted.contains(&job.key) {
+            s.reply(&job.key, job.quality, 0, DecodeResult::Superseded);
+        } else {
+            match outcome {
+                Outcome::Yielded => s.full.push_back(job),
+                Outcome::Done(result, frames) => {
+                    let result = match result {
+                        Ok(buffer) => DecodeResult::Ok(buffer),
+                        Err(e) => DecodeResult::Err(e),
+                    };
+                    s.reply(&job.key, job.quality, frames, result);
+                }
+            }
+        }
+        s.prune_originals();
+    }
+}
+
+fn spawn(ctx: Option<egui::Context>, hook: Arc<hook::Hook>) -> Live {
+    let (req_tx, req_rx) = std::sync::mpsc::channel::<Request>();
+    let (reply_tx, reply_rx) = std::sync::mpsc::channel::<Decoded>();
+    let new_request = Arc::new(AtomicBool::new(false));
+    let flag = new_request.clone();
+    let spawned = std::thread::Builder::new()
+        .name("clip-decode".into())
+        .spawn(move || worker_loop(req_rx, reply_tx, ctx, flag, hook));
     if spawned.is_err() {
         eprintln!("clip decode: failed to spawn the decode thread");
     }
-    (req_tx, reply_rx)
+    Live {
+        tx: req_tx,
+        rx: reply_rx,
+        new_request,
+    }
+}
+
+/// Test hooks into the worker: a count of file decodes and gates that hold it. Empty in
+/// a release build.
+#[cfg(not(test))]
+mod hook {
+    #[derive(Default)]
+    pub(super) struct Hook;
+
+    impl Hook {
+        pub(super) fn before_job(&self) {}
+        pub(super) fn inside_full(&self) {}
+        pub(super) fn decoded(&self) {}
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod hook {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Condvar, Mutex};
+
+    /// Blocks `wait` while closed.
+    pub(crate) struct Gate {
+        open: Mutex<bool>,
+        changed: Condvar,
+    }
+
+    impl Default for Gate {
+        fn default() -> Self {
+            Self {
+                open: Mutex::new(true),
+                changed: Condvar::new(),
+            }
+        }
+    }
+
+    impl Gate {
+        pub(crate) fn close(&self) {
+            *self.open.lock().unwrap() = false;
+        }
+
+        pub(crate) fn open(&self) {
+            *self.open.lock().unwrap() = true;
+            self.changed.notify_all();
+        }
+
+        fn wait(&self) {
+            let guard = self.open.lock().unwrap();
+            let (_guard, timeout) = self
+                .changed
+                .wait_timeout_while(guard, std::time::Duration::from_secs(30), |open| !*open)
+                .unwrap();
+            assert!(!timeout.timed_out(), "a test left the worker held");
+        }
+    }
+
+    #[derive(Default)]
+    pub(crate) struct Hook {
+        /// Closed: the worker waits after receiving a request, before reading the rest.
+        pub(crate) before_job: Gate,
+        /// Closed: a full render waits at its first abort check.
+        pub(crate) in_full: Gate,
+        /// Files decoded so far.
+        pub(crate) decodes: AtomicUsize,
+        /// Full renders that reached their first abort check.
+        pub(crate) full_renders: AtomicUsize,
+    }
+
+    impl Hook {
+        pub(super) fn before_job(&self) {
+            self.before_job.wait();
+        }
+
+        pub(super) fn inside_full(&self) {
+            self.full_renders.fetch_add(1, Ordering::SeqCst);
+            self.in_full.wait();
+        }
+
+        pub(super) fn decoded(&self) {
+            self.decodes.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+}
+
+#[cfg(test)]
+impl ClipDecodeWorker {
+    pub(crate) fn hook(&self) -> Arc<hook::Hook> {
+        self.hook.clone()
+    }
 }
 
 #[cfg(test)]
@@ -245,41 +618,183 @@ mod tests {
         }
     }
 
-    fn answer(worker: &mut ClipDecodeWorker) -> Decoded {
+    fn wanted(sample_id: u64, ratio_q: u32, wav: &TempWav) -> WantedKey {
+        WantedKey {
+            sample_id,
+            ratio_q,
+            rate: 48_000,
+            path: wav.0.clone(),
+        }
+    }
+
+    /// The next `count` replies, in arrival order.
+    fn replies(worker: &mut ClipDecodeWorker, count: usize) -> Vec<Decoded> {
+        let mut got = Vec::new();
         for _ in 0..4_000 {
-            if let Some(decoded) = worker.poll().pop() {
-                return decoded;
+            got.extend(worker.poll());
+            if got.len() >= count {
+                return got;
             }
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
-        panic!("the worker never answered");
+        panic!("the worker answered {} of {count}", got.len());
+    }
+
+    fn waited_for(what: &str, mut done: impl FnMut() -> bool) {
+        for _ in 0..4_000 {
+            if done() {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        panic!("never happened: {what}");
+    }
+
+    fn buffer_of(decoded: Decoded) -> Arc<AudioBuffer> {
+        match decoded.result {
+            DecodeResult::Ok(buffer) => buffer,
+            DecodeResult::Superseded => panic!("superseded"),
+            DecodeResult::Err(e) => panic!("{e}"),
+        }
     }
 
     #[test]
     fn the_worker_answers_a_stretched_key_with_round_n_times_ratio_frames() {
         let wav = TempWav::new("frames", 24_000);
         let mut worker = ClipDecodeWorker::default();
-        worker.request(1, 1_536, 48_000, wav.0.clone());
-        let decoded = answer(&mut worker);
-        assert_eq!(decoded.ratio_q, 1_536);
-        let buffer = decoded.result.unwrap();
-        assert_eq!(buffer.frames, 36_000);
-        assert_eq!(buffer.samples.len(), 72_000);
+        worker.want(vec![wanted(1, 1_536, &wav)]);
+        let mut both = replies(&mut worker, 2);
+        assert_eq!(both[0].quality, Quality::Quick);
+        assert_eq!(both[1].quality, Quality::Full);
+        assert_eq!(both[1].ratio_q, 1_536);
+        assert_eq!(both[1].original_frames, 24_000);
+        for decoded in both.drain(..) {
+            let buffer = buffer_of(decoded);
+            assert_eq!(buffer.frames, 36_000);
+            assert_eq!(buffer.samples.len(), 72_000);
+        }
     }
 
     #[test]
     fn every_render_starts_from_the_file() {
         let wav = TempWav::new("fresh", 24_000);
         let mut worker = ClipDecodeWorker::default();
-        worker.request(1, 1_536, 48_000, wav.0.clone());
-        let _ = answer(&mut worker);
-        worker.request(1, 768, 48_000, wav.0.clone());
-        let second = answer(&mut worker).result.unwrap();
+        worker.want(vec![wanted(1, 1_536, &wav)]);
+        let _ = replies(&mut worker, 2);
+        worker.want(vec![wanted(1, 768, &wav)]);
+        let second = buffer_of(replies(&mut worker, 2).pop().unwrap());
         let direct = render(&wav.0, 48_000, 768).unwrap();
         assert_eq!(
             second.samples, direct.samples,
             "B is not a render of A's buffer"
         );
         assert_eq!(second.frames, 18_000);
+    }
+
+    #[test]
+    fn two_ratios_of_one_sample_both_render() {
+        let wav = TempWav::new("two", 24_000);
+        let mut worker = ClipDecodeWorker::default();
+        worker.want(vec![wanted(1, 1_536, &wav), wanted(1, 768, &wav)]);
+        let got = replies(&mut worker, 4);
+        for (ratio_q, frames) in [(1_536, 36_000), (768, 18_000)] {
+            for quality in [Quality::Quick, Quality::Full] {
+                let decoded = got
+                    .iter()
+                    .find(|d| d.ratio_q == ratio_q && d.quality == quality)
+                    .expect("both passes of both ratios answer");
+                match &decoded.result {
+                    DecodeResult::Ok(buffer) => assert_eq!(buffer.frames, frames),
+                    _ => panic!("rendered"),
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn both_passes_decode_the_file_once() {
+        let wav = TempWav::new("once", 24_000);
+        let mut worker = ClipDecodeWorker::default();
+        let hook = worker.hook();
+        worker.want(vec![wanted(1, 1_536, &wav), wanted(1, 768, &wav)]);
+        let _ = replies(&mut worker, 4);
+        assert_eq!(hook.decodes.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn every_quick_job_runs_before_any_full_job() {
+        let wav = TempWav::new("order", 24_000);
+        let mut worker = ClipDecodeWorker::default();
+        let hook = worker.hook();
+        hook.before_job.close();
+        worker.want(vec![
+            wanted(1, 1_536, &wav),
+            wanted(1, 768, &wav),
+            wanted(2, crate::clip_mix::RATIO_Q_ONE, &wav),
+        ]);
+        hook.before_job.open();
+        let got = replies(&mut worker, 5);
+        let order: Vec<(u32, Quality)> = got.iter().map(|d| (d.ratio_q, d.quality)).collect();
+        let one = crate::clip_mix::RATIO_Q_ONE;
+        assert_eq!(
+            order,
+            [
+                (1_536, Quality::Quick),
+                (768, Quality::Quick),
+                (one, Quality::Full),
+                (1_536, Quality::Full),
+                (768, Quality::Full),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_new_quick_job_makes_a_running_full_render_yield_and_requeue() {
+        let wav = TempWav::new("yield", 24_000);
+        let mut worker = ClipDecodeWorker::default();
+        let hook = worker.hook();
+        hook.in_full.close();
+        worker.want(vec![wanted(1, 1_536, &wav)]);
+        waited_for("the full render starts", || {
+            hook.full_renders.load(Ordering::SeqCst) == 1
+        });
+        worker.want(vec![wanted(1, 1_536, &wav), wanted(1, 768, &wav)]);
+        hook.in_full.open();
+        let got = replies(&mut worker, 4);
+        let order: Vec<(u32, Quality)> = got.iter().map(|d| (d.ratio_q, d.quality)).collect();
+        assert_eq!(
+            order,
+            [
+                (1_536, Quality::Quick),
+                (768, Quality::Quick),
+                (768, Quality::Full),
+                (1_536, Quality::Full),
+            ],
+            "the stopped render went to the end of the full queue"
+        );
+        assert_eq!(hook.full_renders.load(Ordering::SeqCst), 3);
+        assert!(got.iter().all(|d| matches!(d.result, DecodeResult::Ok(_))));
+    }
+
+    #[test]
+    fn a_request_with_no_new_quick_job_does_not_interrupt_a_full_render() {
+        let wav = TempWav::new("steady", 24_000);
+        let mut worker = ClipDecodeWorker::default();
+        let hook = worker.hook();
+        hook.in_full.close();
+        worker.want(vec![wanted(1, 1_536, &wav)]);
+        waited_for("the full render starts", || {
+            hook.full_renders.load(Ordering::SeqCst) == 1
+        });
+        worker.want(vec![wanted(1, 1_536, &wav)]);
+        hook.in_full.open();
+        let got = replies(&mut worker, 2);
+        assert_eq!(got[1].quality, Quality::Full);
+        assert!(matches!(got[1].result, DecodeResult::Ok(_)));
+        assert_eq!(
+            hook.full_renders.load(Ordering::SeqCst),
+            1,
+            "never restarted"
+        );
     }
 }

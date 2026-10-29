@@ -3,11 +3,17 @@
 //! `ClipSchedule` (`audio/clip_player.rs`) built from `clip_mix`.
 
 use crate::audio::{AudioBuffer, ClipSchedule, ScheduledClip};
-use crate::decoded_audio::{ClipDecodeWorker, DecodedAudioCache};
+use crate::decoded_audio::{
+    ClipDecodeWorker, DecodeResult, Decoded, DecodedAudioCache, Quality, WantedKey,
+};
 use crate::SlimphonicApp;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
+
+/// How long the wanted stretches must stay as they are before they are rendered: a drag
+/// or a tempo knob in motion asks for nothing.
+const RENDER_SETTLE_SECS: f64 = 0.15;
 
 /// What the cache holds a buffer under: a library sample rendered at one stretch
 /// (`clip_mix::ratio_q`; `RATIO_Q_ONE` is the file as it is).
@@ -53,8 +59,17 @@ pub(crate) struct ClipAudio {
     /// Library sample id and stretch to its buffer at the device rate.
     pub(crate) cache: DecodedAudioCache<ClipAudioKey>,
     worker: ClipDecodeWorker,
-    /// `(key, rate)` asked of the worker and not yet answered.
+    /// `(key, rate)` asked of the worker and not yet fully answered: a quick render may
+    /// be cached already, the full one (or a `Superseded`) is still to come.
     pending: HashSet<(ClipAudioKey, u32)>,
+    /// The incomplete keys as of the last frame, and the `ui_time` they last changed:
+    /// stretched renders are asked once they have not changed for `RENDER_SETTLE_SECS`.
+    last_wanted: Vec<ClipAudioKey>,
+    wanted_since: f64,
+    /// What the last request named.
+    sent: HashSet<(ClipAudioKey, u32)>,
+    /// Wanted sets sent to the worker so far (tests: a drag sends none).
+    pub(crate) wanted_sends: usize,
     /// Samples whose file did not decode, with the path that failed: asked again only
     /// when the library entry points elsewhere.
     failed: HashMap<u64, PathBuf>,
@@ -72,6 +87,7 @@ impl ClipAudio {
     pub(crate) fn clear(&mut self) {
         self.cache.clear();
         self.pending.clear();
+        self.sent.clear();
         self.failed.clear();
     }
 }
@@ -140,23 +156,7 @@ impl SlimphonicApp {
             return;
         };
         self.land_clip_decodes();
-        for key in self.wanted_clip_keys() {
-            let Some(entry) = self.sample_library.iter().find(|c| c.id == key.sample_id) else {
-                continue;
-            };
-            let audio = &mut self.clip_audio;
-            let failed_here = audio.failed.get(&key.sample_id) == Some(&entry.path);
-            if failed_here
-                || audio.cache.get(&key, rate).is_some()
-                || !audio.pending.insert((key, rate))
-            {
-                continue;
-            }
-            audio.requests += 1;
-            audio
-                .worker
-                .request(key.sample_id, key.ratio_q, rate, entry.path.clone());
-        }
+        self.ask_for_clip_renders(rate);
 
         let tempo = self.tempo_bpm;
         let library = &self.sample_library;
@@ -207,40 +207,143 @@ impl SlimphonicApp {
         }
     }
 
+    /// Tells the worker which renders are wanted. A plain decode is asked at once; the
+    /// stretched ones once the wanted set has been calm for `RENDER_SETTLE_SECS`, and then
+    /// the worker is also told what is no longer wanted.
+    fn ask_for_clip_renders(&mut self, rate: u32) {
+        let now = self.ui_time;
+        let mut wanted: Vec<WantedKey> = Vec::new();
+        for key in self.wanted_clip_keys() {
+            let Some(entry) = self.sample_library.iter().find(|c| c.id == key.sample_id) else {
+                continue;
+            };
+            let audio = &self.clip_audio;
+            let failed_here = audio.failed.get(&key.sample_id) == Some(&entry.path);
+            let complete =
+                audio.cache.get(&key, rate).is_some() && !audio.pending.contains(&(key, rate));
+            if failed_here || complete {
+                continue;
+            }
+            wanted.push(WantedKey {
+                sample_id: key.sample_id,
+                ratio_q: key.ratio_q,
+                rate,
+                path: entry.path.clone(),
+            });
+        }
+        let audio = &mut self.clip_audio;
+        let ids = |w: &WantedKey| ClipAudioKey {
+            sample_id: w.sample_id,
+            ratio_q: w.ratio_q,
+        };
+        let current: Vec<ClipAudioKey> = wanted.iter().map(ids).collect();
+        if current != audio.last_wanted {
+            audio.last_wanted = current;
+            audio.wanted_since = now;
+        }
+        let settled = now - audio.wanted_since >= RENDER_SETTLE_SECS;
+        let is_new = |w: &WantedKey, pending: &HashSet<(ClipAudioKey, u32)>| {
+            !pending.contains(&(ids(w), rate))
+        };
+        let plain_new = wanted
+            .iter()
+            .any(|w| w.ratio_q == crate::clip_mix::RATIO_Q_ONE && is_new(w, &audio.pending));
+        let any_new = wanted.iter().any(|w| is_new(w, &audio.pending));
+        let stale = audio.sent.iter().any(|&(key, r)| {
+            audio.pending.contains(&(key, r)) && !wanted.iter().any(|w| ids(w) == key)
+        });
+        let send = if settled { any_new || stale } else { plain_new };
+        if !send {
+            return;
+        }
+        let mut keys: Vec<WantedKey> = Vec::new();
+        if !settled {
+            // Still dragging: what is rendering stays wanted, only the plain decodes join.
+            for &(key, r) in &audio.pending {
+                if let Some(entry) = self.sample_library.iter().find(|c| c.id == key.sample_id) {
+                    keys.push(WantedKey {
+                        sample_id: key.sample_id,
+                        ratio_q: key.ratio_q,
+                        rate: r,
+                        path: entry.path.clone(),
+                    });
+                }
+            }
+            wanted.retain(|w| w.ratio_q == crate::clip_mix::RATIO_Q_ONE);
+        }
+        for w in wanted {
+            if !keys.contains(&w) {
+                keys.push(w);
+            }
+        }
+        audio.sent.clear();
+        for w in &keys {
+            audio.sent.insert((ids(w), w.rate));
+            if audio.pending.insert((ids(w), w.rate)) {
+                audio.requests += 1;
+            }
+        }
+        audio.wanted_sends += 1;
+        audio.worker.want(keys);
+    }
+
     /// Files the worker's answers: a buffer into the cache, a failure as one Status line.
     fn land_clip_decodes(&mut self) {
         let mut landed = false;
         for decoded in self.clip_audio.worker.poll() {
-            let audio = &mut self.clip_audio;
-            let key = ClipAudioKey {
-                sample_id: decoded.sample_id,
-                ratio_q: decoded.ratio_q,
-            };
-            if !audio.pending.remove(&(key, decoded.rate)) {
-                continue; // asked before a project load
-            }
-            let still_there = self
-                .sample_library
-                .iter()
-                .any(|c| c.id == decoded.sample_id && c.path == decoded.path);
-            if !still_there {
-                continue;
-            }
-            match decoded.result {
-                Ok(buffer) => {
-                    audio.failed.remove(&decoded.sample_id);
-                    audio.cache.insert(key, decoded.rate, buffer);
-                    landed = true;
+            landed |= self.land_decoded(decoded);
+        }
+        if landed {
+            self.prune_clip_cache(None);
+        }
+    }
+
+    /// One answer. A quick render is cached and its key stays pending until the full one
+    /// (or a `Superseded`) comes; only a full render's or a plain decode's failure marks
+    /// the sample failed. True when a buffer entered the cache.
+    fn land_decoded(&mut self, decoded: Decoded) -> bool {
+        let audio = &mut self.clip_audio;
+        let key = ClipAudioKey {
+            sample_id: decoded.sample_id,
+            ratio_q: decoded.ratio_q,
+        };
+        let full = decoded.quality == Quality::Full;
+        if matches!(decoded.result, DecodeResult::Superseded) {
+            audio.pending.remove(&(key, decoded.rate));
+            return false;
+        }
+        if full {
+            audio.pending.remove(&(key, decoded.rate));
+        }
+        let still_there = self
+            .sample_library
+            .iter()
+            .any(|c| c.id == decoded.sample_id && c.path == decoded.path);
+        if !still_there {
+            return false; // asked before a project load
+        }
+        match decoded.result {
+            DecodeResult::Ok(buffer) => {
+                let complete = audio.cache.get(&key, decoded.rate).is_some()
+                    && !audio.pending.contains(&(key, decoded.rate));
+                if !full && complete {
+                    return false; // a late quick render never replaces a full one
                 }
-                Err(e) => {
+                if full {
+                    audio.failed.remove(&decoded.sample_id);
+                }
+                audio.cache.insert(key, decoded.rate, buffer);
+                true
+            }
+            DecodeResult::Err(e) => {
+                if full {
                     self.status_message =
                         Some(format!("Could not read {}: {e}", decoded.path.display()));
                     audio.failed.insert(decoded.sample_id, decoded.path);
                 }
+                false
             }
-        }
-        if landed {
-            self.prune_clip_cache(None);
+            DecodeResult::Superseded => false,
         }
     }
 }
@@ -250,8 +353,11 @@ impl SlimphonicApp {
     /// Tests: runs the frame step until every decode asked for has landed.
     pub(crate) fn settle_clip_audio(&mut self) {
         for _ in 0..2_000 {
+            // A frame's worth of `ui_time`, so a stretched render's settle passes.
+            self.ui_time += 0.01;
             self.publish_clip_schedules();
-            if self.clip_audio.pending.is_empty() {
+            let audio = &self.clip_audio;
+            if audio.pending.is_empty() && audio.last_wanted.is_empty() {
                 break;
             }
             std::thread::sleep(std::time::Duration::from_millis(5));
@@ -416,6 +522,105 @@ mod tests {
             4 * RATE as i64,
             "the stretched render landed"
         );
+        std::fs::remove_file(path).ok();
+    }
+
+    /// Sets the first clip's stretch ratio.
+    fn stretch_to(app: &mut SlimphonicApp, ratio: f32) {
+        let idx = app
+            .tracks
+            .iter()
+            .position(|t| !t.sample_instances.is_empty())
+            .unwrap();
+        app.tracks[idx].sample_instances[0].stretch = crate::clip_mix::ClipStretch::Ratio(ratio);
+    }
+
+    #[test]
+    fn a_superseded_render_leaves_the_clip_playable() {
+        let (mut app, path) = app_with_clip("superseded");
+        app.settle_clip_audio();
+        let hook = app.clip_audio.worker.hook();
+        let before = app.clip_audio.wanted_sends;
+        hook.before_job.close();
+        for ratio in [2.0, 3.0, 4.0] {
+            stretch_to(&mut app, ratio);
+            app.publish_clip_schedules();
+            app.ui_time += 0.2;
+            app.publish_clip_schedules();
+        }
+        assert_eq!(
+            app.clip_audio.wanted_sends,
+            before + 3,
+            "three wanted sets, all held"
+        );
+        hook.before_job.open();
+        app.settle_clip_audio();
+        assert!(app.clip_audio.pending.is_empty());
+        assert!(app.clip_audio.failed.is_empty());
+        let clip = &schedule_of(&app).clips[0];
+        assert!(clip.buffer.is_some(), "the clip plays");
+        assert_eq!(clip.clip.len_frames, 8 * RATE as i64, "at the last ratio");
+        std::fs::remove_file(path).ok();
+    }
+
+    #[test]
+    fn a_drag_asks_for_one_render_after_it_settles() {
+        let (mut app, path) = app_with_clip("drag");
+        app.settle_clip_audio();
+        let before = app.clip_audio.wanted_sends;
+        for step in 0..30 {
+            stretch_to(&mut app, 1.5 + step as f32 * 0.02);
+            app.ui_time += 0.01;
+            app.publish_clip_schedules();
+        }
+        assert_eq!(
+            app.clip_audio.wanted_sends, before,
+            "a drag in motion asks nothing"
+        );
+        app.ui_time += 0.2;
+        app.publish_clip_schedules();
+        app.ui_time += 0.01;
+        app.publish_clip_schedules();
+        assert_eq!(
+            app.clip_audio.wanted_sends,
+            before + 1,
+            "one set after the settle"
+        );
+        app.settle_clip_audio();
+        assert!(app.clip_audio.pending.is_empty());
+        std::fs::remove_file(path).ok();
+    }
+
+    #[test]
+    fn a_failed_quick_render_does_not_mark_the_sample_failed() {
+        let (mut app, path) = app_with_clip("quick_err");
+        app.settle_clip_audio();
+        let entry = app.sample_library[0].clone();
+        let key = ClipAudioKey {
+            sample_id: entry.id,
+            ratio_q: 1_536,
+        };
+        let answer = |quality, result| Decoded {
+            sample_id: entry.id,
+            ratio_q: 1_536,
+            rate: RATE,
+            path: entry.path.clone(),
+            quality,
+            original_frames: 0,
+            result,
+        };
+        app.clip_audio.pending.insert((key, RATE));
+        app.land_decoded(answer(Quality::Quick, DecodeResult::Err("x".into())));
+        assert!(app.clip_audio.failed.is_empty());
+        assert!(
+            app.clip_audio.pending.contains(&(key, RATE)),
+            "the full one is still due"
+        );
+        app.land_decoded(answer(Quality::Full, DecodeResult::Superseded));
+        assert!(app.clip_audio.failed.is_empty(), "superseded is no failure");
+        app.clip_audio.pending.insert((key, RATE));
+        app.land_decoded(answer(Quality::Full, DecodeResult::Err("x".into())));
+        assert!(app.clip_audio.failed.contains_key(&entry.id));
         std::fs::remove_file(path).ok();
     }
 }
