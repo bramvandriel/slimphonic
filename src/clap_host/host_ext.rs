@@ -22,7 +22,35 @@ pub(super) struct ClapThreadCheckState {
     pub(super) thread_pool_exec: Option<unsafe extern "C" fn(*const ClapPlugin, u32)>,
 }
 
+/// Loaded instances that offer `clap.thread-pool`'s `exec`: while any is
+/// loaded the mixer keeps one pool worker real-time for them.
+static PLUGIN_POOL_USERS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+pub(crate) fn plugin_pool_users() -> usize {
+    PLUGIN_POOL_USERS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+impl Drop for ClapThreadCheckState {
+    fn drop(&mut self) {
+        if self.thread_pool_exec.is_some() {
+            PLUGIN_POOL_USERS.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+}
+
 impl ClapThreadCheckState {
+    /// Records the plugin's `exec` (load time only, once).
+    pub(super) fn offer_exec(
+        &mut self,
+        exec: Option<unsafe extern "C" fn(*const ClapPlugin, u32)>,
+    ) {
+        debug_assert!(self.thread_pool_exec.is_none());
+        if exec.is_some() {
+            PLUGIN_POOL_USERS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+        self.thread_pool_exec = exec;
+    }
+
     fn new() -> Self {
         Self {
             plugin_ptr: std::ptr::null(),

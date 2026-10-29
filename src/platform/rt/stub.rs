@@ -35,6 +35,9 @@ pub(crate) fn current_thread_is_realtime() -> bool {
     false
 }
 
+#[cfg_attr(test, allow(dead_code))]
+pub(crate) fn demote_current_thread_os() {}
+
 pub(crate) fn current_thread_id() -> i32 {
     0
 }

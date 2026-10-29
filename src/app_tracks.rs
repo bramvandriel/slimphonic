@@ -196,6 +196,17 @@ enum EffectLoadFailure {
     Failed(String),
 }
 
+/// The workers that ask for real-time: the mixer's need, and at least one
+/// while a loaded plugin has a pool of its own (Threads Off included), so
+/// its `exec` tasks never wait on a normal-priority thread.
+fn wanted_realtime_for(need: usize, plugin_pool_users: usize) -> usize {
+    if plugin_pool_users > 0 {
+        need.max(1)
+    } else {
+        need
+    }
+}
+
 impl SlimphonicApp {
     /// Once a frame: how many workers the mixer may use, and which tracks
     /// stay on the callback thread. The swap sites raise a track's flag
@@ -256,9 +267,16 @@ impl SlimphonicApp {
 
     /// Tells the pool how many workers may ask for real-time: only the ones
     /// the mixer can use, so RealtimeKit's per-user allowance is not spent
-    /// on the rest. A pool nobody built yet has nobody to tell.
+    /// on the rest, and one while a loaded plugin has a pool of its own. A
+    /// pool nobody built yet has nobody to tell, unless a plugin needs it.
     fn push_wanted_realtime(&self) {
-        if let Some(pool) = crate::clap_host::global_thread_pool_if_built() {
+        let plugin_pool_users = crate::clap_host::plugin_pool_users();
+        let pool = if plugin_pool_users > 0 {
+            Some(crate::clap_host::global_thread_pool())
+        } else {
+            crate::clap_host::global_thread_pool_if_built()
+        };
+        if let Some(pool) = pool {
             let (cores, captures, loops) = self.graph_inputs();
             let need = audio::graph_need(
                 self.threads == crate::settings::Threads::Auto,
@@ -267,7 +285,7 @@ impl SlimphonicApp {
                 captures,
                 loops,
             );
-            pool.set_wanted_realtime(need);
+            pool.set_wanted_realtime(wanted_realtime_for(need, plugin_pool_users));
         }
     }
 
@@ -4455,6 +4473,14 @@ mod threads_setting_tests {
                 &app.web_catalog.prefs
             ));
         });
+    }
+
+    #[test]
+    fn a_plugin_pool_keeps_one_realtime_worker_with_threads_off() {
+        assert_eq!(wanted_realtime_for(0, 0), 0, "no plugin pool, Threads Off");
+        assert_eq!(wanted_realtime_for(0, 1), 1, "a plugin pool, Threads Off");
+        assert_eq!(wanted_realtime_for(3, 2), 3, "the mixer's need is larger");
+        assert_eq!(wanted_realtime_for(3, 0), 3);
     }
 
     #[test]

@@ -24,6 +24,10 @@ pub(crate) struct WorkerContext {
     /// Test knob: `join` reports a refusal.
     #[cfg(test)]
     fail_join: bool,
+    /// Test knob: counts the joins that had to raise the thread, as
+    /// `keep_or_raise_current_thread_priority` would ask RealtimeKit.
+    #[cfg(test)]
+    raise_requests: Option<std::sync::Arc<std::sync::atomic::AtomicU32>>,
 }
 
 /// The generation of the next opened stream; 0 is the pool's initial
@@ -57,6 +61,21 @@ impl WorkerContext {
             kind,
             #[cfg(test)]
             fail_join: false,
+            #[cfg(test)]
+            raise_requests: None,
+        }
+    }
+
+    /// A test context that counts, in `counter`, the joins that raised a
+    /// thread which was not real-time already.
+    #[cfg(test)]
+    pub(crate) fn counting_test(
+        generation: u64,
+        counter: std::sync::Arc<std::sync::atomic::AtomicU32>,
+    ) -> Self {
+        Self {
+            raise_requests: Some(counter),
+            ..Self::new(generation, WorkerContextKind::Test)
         }
     }
 
@@ -103,6 +122,11 @@ impl WorkerContext {
                     reason: "test join refused".to_string(),
                 };
             }
+            if !crate::platform::rt::is_current_thread_realtime() {
+                if let Some(counter) = &self.raise_requests {
+                    counter.fetch_add(1, Ordering::Relaxed);
+                }
+            }
             crate::platform::rt::set_simulated_realtime(true);
             TEST_JOINED.with(|joined| joined.set(Some(self.generation)));
             RtOutcome::Fifo(1)
@@ -118,7 +142,7 @@ impl WorkerContext {
         JOINED.with(|joined| *joined.borrow_mut() = None);
         #[cfg(test)]
         {
-            crate::platform::rt::set_simulated_realtime(false);
+            // Like the real `leave`, the thread keeps its class.
             TEST_JOINED.with(|joined| joined.set(None));
         }
     }

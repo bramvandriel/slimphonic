@@ -135,6 +135,8 @@ impl DagState {
 pub(super) struct Probe {
     /// Workers unparked by `run_dag`.
     pub(super) wakes: std::sync::atomic::AtomicU32,
+    /// Workers unparked by `execute`.
+    pub(super) exec_wakes: std::sync::atomic::AtomicU32,
     /// Workers inside `park` right now.
     pub(super) parked_now: std::sync::atomic::AtomicU32,
     /// Spin or yield rounds of a worker waiting for work in a graph run.

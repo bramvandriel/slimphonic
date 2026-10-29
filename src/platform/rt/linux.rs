@@ -442,6 +442,14 @@ pub(crate) fn current_thread_is_realtime() -> bool {
     is_realtime_policy(scheduling_policy(0))
 }
 
+/// Puts the calling thread back to `SCHED_OTHER`; always allowed, as it
+/// only lowers the priority.
+#[cfg_attr(test, allow(dead_code))]
+pub(crate) fn demote_current_thread_os() {
+    let param = libc::sched_param { sched_priority: 0 };
+    unsafe { libc::sched_setscheduler(0, libc::SCHED_OTHER, &param) };
+}
+
 /// Pins the calling thread to one CPU, for tests that need two threads
 /// to share a core.
 #[cfg(test)]

@@ -235,9 +235,9 @@ pub(crate) fn raise_audio_thread_priority_async(tid_rx: std::sync::mpsc::Receive
 /// alone caused ~100 xruns in 30 s under load. One already real-time is
 /// recorded as found, without another RealtimeKit request.
 fn raise_pipewire_data_loops() {
-    RT_STATUS.lock_ignore_poison().status.backend_thread = None;
-    for tid in pipewire_data_loop_tids_of_process() {
-        match already_realtime(tid) {
+    raise_data_loops_with(
+        &pipewire_data_loop_tids_of_process(),
+        |tid| match already_realtime(tid) {
             Some(outcome) => {
                 let priority = match outcome {
                     RtOutcome::Fifo(n) | RtOutcome::RtkitRealtime(n) => n,
@@ -247,15 +247,25 @@ fn raise_pipewire_data_loops() {
                     "{}: already real-time (priority {priority})",
                     RtRole::BackendThread.label()
                 );
-                RT_STATUS
-                    .lock_ignore_poison()
-                    .record(RtRole::BackendThread, &outcome);
+                outcome
             }
-            None => {
-                raise_thread_priority_sync(tid, RtRole::BackendThread);
-            }
+            None => raise_thread_priority_unrecorded(tid, RtRole::BackendThread),
+        },
+    );
+}
+
+/// Gets each thread's outcome, then stores the worst once: the mixer's
+/// want reads `backend_thread`, and a status written in steps would show it
+/// absent, and flip the wanted count, while a stream builds.
+fn raise_data_loops_with(tids: &[i32], mut outcome_of: impl FnMut(i32) -> RtOutcome) {
+    let mut worst: Option<RtOutcome> = None;
+    for &tid in tids {
+        let outcome = outcome_of(tid);
+        if worst.as_ref().is_none_or(|current| current.is_realtime()) {
+            worst = Some(outcome);
         }
     }
+    RT_STATUS.lock_ignore_poison().status.backend_thread = worst;
 }
 
 /// What PipeWire intends for its data loop: module-rt's default
@@ -275,6 +285,14 @@ const PIPEWIRE_DATA_LOOP_PRIORITY: u32 = 83;
 /// `realtime_disabled`): the thread is then recorded as `Normal` with
 /// the reason, exactly like a refused request.
 pub(crate) fn raise_thread_priority_sync(tid: i32, role: RtRole) -> RtOutcome {
+    let outcome = raise_thread_priority_unrecorded(tid, role);
+    RT_STATUS.lock_ignore_poison().record(role, &outcome);
+    outcome
+}
+
+/// `raise_thread_priority_sync` without the registry entry, for a caller
+/// that records the result itself.
+fn raise_thread_priority_unrecorded(tid: i32, role: RtRole) -> RtOutcome {
     let outcome = match realtime_disabled() {
         Some(reason) => RtOutcome::Normal {
             reason: reason.to_string(),
@@ -285,7 +303,6 @@ pub(crate) fn raise_thread_priority_sync(tid: i32, role: RtRole) -> RtOutcome {
         }
     };
     eprintln!("{}: {}", role.label(), outcome.describe());
-    RT_STATUS.lock_ignore_poison().record(role, &outcome);
     outcome
 }
 
@@ -464,5 +481,34 @@ mod tests {
             product, 0.0,
             "with FTZ/DAZ on, a subnormal result must flush to exactly zero"
         );
+    }
+
+    #[test]
+    fn a_stream_build_does_not_flip_the_wanted_count() {
+        let before = RtOutcome::Fifo(5);
+        RT_STATUS.lock_ignore_poison().status.backend_thread = Some(before.clone());
+        let mut seen = Vec::new();
+        raise_data_loops_with(&[1, 2], |tid| {
+            seen.push(RT_STATUS.lock_ignore_poison().status.backend_thread.clone());
+            if tid == 1 {
+                RtOutcome::RtkitRealtime(7)
+            } else {
+                RtOutcome::Normal {
+                    reason: "refused".to_string(),
+                }
+            }
+        });
+        assert_eq!(
+            seen,
+            vec![Some(before.clone()), Some(before)],
+            "the old status stays visible until the new one is stored"
+        );
+        let stored = RT_STATUS.lock_ignore_poison().status.backend_thread.clone();
+        assert!(
+            matches!(stored, Some(RtOutcome::Normal { .. })),
+            "the worst"
+        );
+        raise_data_loops_with(&[], |_| unreachable!());
+        assert_eq!(RT_STATUS.lock_ignore_poison().status.backend_thread, None);
     }
 }

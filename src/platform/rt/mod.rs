@@ -74,6 +74,16 @@ pub(crate) fn is_current_thread_realtime() -> bool {
 #[cfg(test)]
 pub(crate) use simulated::set as set_simulated_realtime;
 
+/// A worker the mixer no longer wants leaves real time, on its own thread
+/// and outside any run. Test builds never changed the OS class, so there
+/// only the per-thread flag drops.
+pub(crate) fn demote_current_thread() {
+    #[cfg(test)]
+    simulated::set(false);
+    #[cfg(not(test))]
+    demote_current_thread_os();
+}
+
 /// Test hook: what a `SIGXCPU` demotion does to the calling thread.
 #[cfg(test)]
 pub(crate) fn force_demote_current_thread() {

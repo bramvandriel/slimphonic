@@ -783,9 +783,10 @@ pub(super) unsafe fn create_and_activate(
     // time any audio-role thread can read it.
     host_data.lifecycle = crate::plugin_lifecycle::PluginLifecycle::activated();
     host_data.thread_check.plugin_ptr = plugin_ptr;
-    host_data.thread_check.thread_pool_exec =
+    host_data.thread_check.offer_exec(
         query_ext::<ClapPluginThreadPool>(plugin, plugin_ptr, CLAP_EXT_THREAD_POOL)
-            .map(|ext| (*ext).exec);
+            .map(|ext| (*ext).exec),
+    );
     let params_ext = query_ext::<ClapPluginParams>(plugin, plugin_ptr, CLAP_EXT_PARAMS)
         .unwrap_or(std::ptr::null());
     let mut core = ClapPluginCore {

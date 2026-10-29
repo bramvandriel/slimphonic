@@ -390,10 +390,15 @@ impl ThreadPool {
         s.remaining.store(num_tasks, Ordering::Relaxed);
         s.next.store(pack(generation, 0), Ordering::Release);
         s.generation.fetch_add(1, Ordering::Release);
-        // Wakes every worker, real-time or not: `clap.thread-pool` work is
-        // not yet gated on the context (only `run_dag` is).
-        for w in &self.workers {
-            w.thread().unpark();
+        // Only real-time workers run plugin tasks (a priority inversion for
+        // the waiting caller otherwise); with none ready the caller runs all.
+        let context = s.context_generation.load(Ordering::Acquire);
+        for (w, slot) in self.workers.iter().zip(&s.slots) {
+            if slot_is_ready(slot.load(Ordering::Acquire), context) {
+                #[cfg(test)]
+                s.dag.probe.exec_wakes.fetch_add(1, Ordering::Relaxed);
+                w.thread().unpark();
+            }
         }
 
         run_available_tasks(s);
@@ -764,8 +769,8 @@ fn worker_loop(shared: &Arc<Shared>, slot: usize) {
         }
         seen = shared.generation.load(Ordering::Acquire);
         let ready = refresh_membership(shared, slot, &mut joined);
-        run_available_tasks(shared);
         if ready {
+            run_available_tasks(shared);
             shared.note_arrival(slot);
             drive_as_worker(&shared.dag, slot);
             // A demotion during the run shows before the next one invites us.
@@ -775,6 +780,7 @@ fn worker_loop(shared: &Arc<Shared>, slot: usize) {
     if let Some(context) = joined {
         context.leave();
     }
+    crate::platform::rt::demote_current_thread();
 }
 
 /// Brings this worker's slot word up to date, outside any graph run: joins
@@ -785,6 +791,8 @@ fn refresh_membership(shared: &Shared, slot: usize, joined: &mut Option<WorkerCo
     let word = &shared.slots[slot - 1];
     let wanted = shared.context_generation.load(Ordering::Acquire);
     if joined.as_ref().is_none_or(|c| c.generation != wanted) {
+        // Asked before `leave`: a test context's leave clears the flag.
+        let was_realtime = crate::platform::rt::is_current_thread_realtime();
         let old = word.load(Ordering::Relaxed) >> 2;
         word.store(pack_slot(old, SLOT_REJOINING), Ordering::Release);
         if let Some(old) = joined.take() {
@@ -793,6 +801,11 @@ fn refresh_membership(shared: &Shared, slot: usize, joined: &mut Option<WorkerCo
         let context = shared.context.lock_ignore_poison().clone();
         // A failed join counts as not real-time; a slot the mixer cannot use never asks.
         let state = if slot > shared.wanted_realtime.load(Ordering::Acquire) {
+            // Only here and at exit: `leave` runs on every rejoin, and a
+            // demotion there would make each one a RealtimeKit request.
+            if was_realtime {
+                crate::platform::rt::demote_current_thread();
+            }
             SLOT_NOT_REALTIME
         } else if context.join().is_realtime() {
             SLOT_READY
@@ -1293,6 +1306,127 @@ mod tests {
     }
 
     #[test]
+    fn a_wanted_change_does_not_re_request_realtime_for_kept_workers() {
+        let _guard = TEST_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let requests = Arc::new(AtomicU32::new(0));
+        let pool = ThreadPool::with_context_and_workers(
+            WorkerContext::counting_test(1, requests.clone()),
+            4,
+        );
+        wait_for("four workers to join", || pool.real_time_workers() == 4);
+        assert_eq!(requests.load(Ordering::SeqCst), 4);
+        for wanted in [2, 3, 4] {
+            pool.set_wanted_realtime(wanted);
+            wait_for("the wanted workers to be ready", || {
+                pool.real_time_workers() == wanted
+            });
+        }
+        // 4 -> 2 asks nobody; 2 -> 3 and 3 -> 4 one worker each.
+        assert_eq!(requests.load(Ordering::SeqCst), 4 + 1 + 1);
+        let before = requests.load(Ordering::SeqCst);
+        pool.set_wanted_realtime(2);
+        wait_for("two workers to stay ready", || {
+            pool.real_time_workers() == 2
+        });
+        pool.rejoin_workers();
+        pool.rejoin_workers();
+        wait_for("the rejoins to settle", || pool.real_time_workers() == 2);
+        pool.wait_until_joined();
+        assert_eq!(requests.load(Ordering::SeqCst), before, "kept workers");
+    }
+
+    #[test]
+    fn a_worker_no_longer_wanted_leaves_real_time() {
+        let _guard = TEST_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let requests = Arc::new(AtomicU32::new(0));
+        let pool = ThreadPool::with_context_and_workers(
+            WorkerContext::counting_test(1, requests.clone()),
+            3,
+        );
+        wait_for("three workers to join", || pool.real_time_workers() == 3);
+        pool.set_wanted_realtime(1);
+        wait_for("two workers to step down", || pool.real_time_workers() == 1);
+        pool.wait_until_joined();
+        let before = requests.load(Ordering::SeqCst);
+        pool.set_wanted_realtime(3);
+        wait_for("every worker to ask again", || {
+            pool.real_time_workers() == 3
+        });
+        assert_eq!(
+            requests.load(Ordering::SeqCst) - before,
+            2,
+            "the two that left real time raise again, the kept one does not"
+        );
+    }
+
+    static EXEC_RAN_ON: std::sync::Mutex<Vec<std::thread::ThreadId>> =
+        std::sync::Mutex::new(Vec::new());
+
+    unsafe extern "C" fn exec_noting_its_thread(_plugin: *const ClapPlugin, _index: u32) {
+        EXEC_RAN_ON
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(std::thread::current().id());
+        std::thread::sleep(Duration::from_micros(300));
+    }
+
+    #[test]
+    fn exec_tasks_skip_non_realtime_workers() {
+        let _guard = TEST_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        EXEC_RAN_ON.lock().unwrap().clear();
+        let pool = ThreadPool::with_workers(3);
+        for i in 0..3 {
+            pool.leave_out_worker(i);
+        }
+        // Stray wake-ups, as a rejoin or another job would send them.
+        let stop = AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                while !stop.load(Ordering::Relaxed) {
+                    pool.shared.generation.fetch_add(1, Ordering::Release);
+                    for w in &pool.workers {
+                        w.thread().unpark();
+                    }
+                    std::thread::sleep(Duration::from_micros(100));
+                }
+            });
+            for _ in 0..20 {
+                pool.execute(std::ptr::null(), exec_noting_its_thread, 16);
+            }
+            stop.store(true, Ordering::Relaxed);
+        });
+        let threads = EXEC_RAN_ON.lock().unwrap();
+        assert_eq!(threads.len(), 20 * 16);
+        let caller = std::thread::current().id();
+        assert!(
+            threads.iter().all(|&t| t == caller),
+            "only the caller ran tasks"
+        );
+    }
+
+    #[test]
+    fn exec_with_no_ready_worker_runs_inline_and_unparks_nobody() {
+        let _guard = TEST_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        EXEC_RAN_ON.lock().unwrap().clear();
+        let pool = ThreadPool::with_context_and_workers(WorkerContext::failing_test(1), 3);
+        pool.wait_until_joined();
+        assert_eq!(pool.real_time_workers(), 0);
+        pool.execute(std::ptr::null(), exec_noting_its_thread, 8);
+        assert_eq!(pool.shared.dag.probe.exec_wakes.load(Ordering::SeqCst), 0);
+        let threads = EXEC_RAN_ON.lock().unwrap();
+        assert_eq!(threads.len(), 8);
+        assert!(threads.iter().all(|&t| t == std::thread::current().id()));
+        drop(threads);
+        let ready = ThreadPool::with_workers(3);
+        ready.execute(std::ptr::null(), exec_noting_its_thread, 8);
+        assert_eq!(
+            ready.shared.dag.probe.exec_wakes.load(Ordering::SeqCst),
+            3,
+            "ready workers are woken"
+        );
+    }
+
+    #[test]
     fn a_stop_retries_refused_workers_once_and_never_while_playing() {
         let _guard = TEST_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
         let refused = ThreadPool::with_context_and_workers(WorkerContext::failing_test(1), 3);
@@ -1647,9 +1781,24 @@ mod tests {
     #[ignore = "benchmark: run by hand with --release -- --ignored --nocapture"]
     fn bench_thread_pool_coordination() {
         let _guard = TEST_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        coordination_bench(&ThreadPool::new(), "every worker ready");
+    }
+
+    /// The same with `wanted_realtime` 0: no worker is ready, so `execute`
+    /// wakes nobody and runs every task on the caller.
+    #[test]
+    #[ignore = "benchmark: run by hand with --release -- --ignored --nocapture"]
+    fn bench_thread_pool_coordination_no_ready_workers() {
+        let _guard = TEST_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
         let pool = ThreadPool::new();
+        pool.set_wanted_realtime(0);
+        wait_for("the workers to step down", || pool.real_time_workers() == 0);
+        coordination_bench(&pool, "no worker ready");
+    }
+
+    fn coordination_bench(pool: &ThreadPool, label: &str) {
         println!(
-            "[bench] thread pool, {} workers + the caller, µs per block (median / worst of 400)",
+            "[bench] thread pool ({label}), {} workers + the caller, µs per block (median / worst of 400)",
             pool.worker_count()
         );
         for tasks in [8u32, 16] {
