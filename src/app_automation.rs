@@ -142,7 +142,7 @@ impl SlimphonicApp {
     /// editor's own undo restores the generator alone; the app's restores the
     /// grown lengths too).
     pub(crate) fn apply_lfo_edits(&mut self, edits: Vec<crate::ui::lfo_macher_ui::LfoEdit>) {
-        use crate::midi_generator::GestureEdge;
+        use crate::edit_history::GestureEdge;
         for edit in edits {
             let Some(index) = self
                 .automation_library

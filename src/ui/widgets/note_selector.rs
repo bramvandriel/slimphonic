@@ -7,8 +7,8 @@
 use std::ops::RangeInclusive;
 
 use super::*;
+use crate::edit_history::GestureEdge;
 use crate::midi_clip::{note_name_in_key, pitch_class_name_in_key, NoteKey, NOTE_NAMES};
-use crate::midi_generator::GestureEdge;
 
 /// The knob's drag pace: this share of the range per pixel.
 const DRAG_FRACTION_PER_PIXEL: f32 = 0.6 / 100.0;

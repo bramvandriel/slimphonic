@@ -4,7 +4,7 @@
 
 use eframe::egui;
 
-use crate::midi_generator::GestureEdge;
+use crate::edit_history::GestureEdge;
 
 /// How near the pointer must be to a fade's envelope to grab it, in points.
 pub(crate) const ENVELOPE_GRAB: f32 = 7.0;

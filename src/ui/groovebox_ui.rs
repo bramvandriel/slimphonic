@@ -24,12 +24,12 @@ use super::widgets::{
     step_cell_left, step_row, step_row_size, step_tools_menu, text_width, widget_state_scope,
     IntKnob, KnobFormat, KnobSize, StepLanes, StepRowStyle, StepTool, WidgetState, PILL_SPACING,
 };
+use crate::edit_history::GestureEdge;
 use crate::midi_clip::NoteExpressionKind;
 use crate::midi_generator::groovebox::{
     length_choices, GrooveRow, Groovebox, FIRST_PAD_NOTE, MAX_ROWS, MAX_STEPS, SLOT_NAMES,
 };
 use crate::midi_generator::steps::{self, PAN_STEPS};
-use crate::midi_generator::GestureEdge;
 use crate::time_signature::TimeSignature;
 use crate::InstrumentHandle;
 

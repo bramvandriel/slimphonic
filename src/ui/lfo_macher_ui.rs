@@ -25,8 +25,8 @@ use crate::automation::lfo::{
     Division, LfoGenerator, LfoRate, LfoShape, Polarity, DIVISION_LABELS, HZ_RANGE,
 };
 use crate::automation::{AutomationLibraryClip, AutomationPoint};
+use crate::edit_history::GestureEdge;
 use crate::edit_history::UndoStep;
-use crate::midi_generator::GestureEdge;
 use crate::theme;
 use crate::time_signature::GridLine;
 

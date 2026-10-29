@@ -15,13 +15,14 @@ use super::widgets::{
     text_width, titled_pane, undo_redo_request, IntKnob, KnobSize, StepLanes, StepRowStyle,
     StepTool,
 };
+use crate::edit_history::GestureEdge;
 use crate::load_safety::LoadWarnings;
 use crate::midi_clip::MidiClip;
 use crate::midi_generator::schrittmacher::{
     self, Mode, Rate, Schrittmacher, NOTE_RANGE, ROWS, STEPS,
 };
 use crate::midi_generator::steps;
-use crate::midi_generator::{Generator, GeneratorEdit, GeneratorKind, GestureEdge, Phase};
+use crate::midi_generator::{Generator, GeneratorEdit, GeneratorKind, Phase};
 use crate::param_undo::StateAccess;
 use crate::project;
 use crate::theme;

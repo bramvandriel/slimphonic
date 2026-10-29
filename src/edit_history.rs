@@ -13,6 +13,16 @@ pub(crate) enum UndoStep {
     Redo,
 }
 
+/// `Instant`: a click, a menu action, a preset load: one undo entry. `Begin`: the
+/// press edge of a drag (knob, drag-paint): one undo entry opens. `Continue`: a
+/// later frame of that drag: folds into the open entry, pushes nothing.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum GestureEdge {
+    Instant,
+    Begin,
+    Continue,
+}
+
 thread_local! {
     /// Counts every undo step made, undone or redone on the GUI thread, by any history
     /// (the app's, a piano roll's, a plugin window's). A thread-local so no history needs a

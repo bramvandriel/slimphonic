@@ -138,6 +138,20 @@ pub(crate) struct AppSnapshot {
     /// Master's chain power switch (not an undo step itself, restored by others).
     master_effects_on: bool,
     links: Vec<crate::midi_links::ControllerLink>,
+    song: SongSettings,
+}
+
+/// The project-wide values that have no track to live on. Master volume and pan travel
+/// here so a later step can restore them; the tempo is left alone on restore while a MIDI
+/// clock drives it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct SongSettings {
+    pub tempo_bpm: f32,
+    pub time_sig_num: u32,
+    pub time_sig_den: u32,
+    pub master_volume: f32,
+    pub master_pan: f32,
+    pub declick_clip_edges: bool,
 }
 
 struct TrackSnap {
@@ -420,7 +434,35 @@ impl SlimphonicApp {
                 .as_ref()
                 .is_none_or(|a| a.master_effects.is_enabled()),
             links: self.links.clone(),
+            song: self.song_settings(),
         }
+    }
+
+    pub(crate) fn song_settings(&self) -> SongSettings {
+        SongSettings {
+            tempo_bpm: self.tempo_bpm,
+            time_sig_num: self.time_sig_num,
+            time_sig_den: self.time_sig_den,
+            master_volume: self.master_volume,
+            master_pan: self.master_pan,
+            declick_clip_edges: self.declick_clip_edges,
+        }
+    }
+
+    /// The undo step for a song-setting gesture whose value `before` is about to change (or
+    /// just changed, for a widget that writes in place). `Continue` adds nothing: the open
+    /// step already holds the before-state.
+    pub(crate) fn push_song_step(
+        &mut self,
+        edge: crate::edit_history::GestureEdge,
+        before: SongSettings,
+    ) {
+        if edge == crate::edit_history::GestureEdge::Continue {
+            return;
+        }
+        let mut snapshot = self.snapshot_tracks();
+        snapshot.song = before;
+        self.push_app_undo_snapshot(snapshot);
     }
 
     /// Pushes the current state (capped) and clears the redo stack; call
@@ -671,6 +713,26 @@ impl SlimphonicApp {
     /// restores them fully.
     pub(crate) fn restore_snapshot(&mut self, snapshot: AppSnapshot, outgoing: &mut AppSnapshot) {
         self.song_loop.range = snapshot.loop_range;
+        let song = snapshot.song;
+        let meter_changed =
+            (song.time_sig_num, song.time_sig_den) != (self.time_sig_num, self.time_sig_den);
+        let follows_clock = !crate::midi_sync::bpm_field_view(
+            self.midi_sync.settings(),
+            self.midi_sync.is_connected(),
+            self.midi_clock_receiving(),
+        )
+        .editable;
+        if !follows_clock {
+            self.tempo_bpm = song.tempo_bpm;
+        }
+        self.time_sig_num = song.time_sig_num;
+        self.time_sig_den = song.time_sig_den;
+        self.master_volume = song.master_volume;
+        self.master_pan = song.master_pan;
+        self.declick_clip_edges = song.declick_clip_edges;
+        if meter_changed {
+            self.rerender_generators();
+        }
         self.links = snapshot.links;
         self.links_dirty = true;
         let mut old_tracks: HashMap<u64, Track> =
@@ -1851,5 +1913,82 @@ mod unsaved_rule_tests {
         assert!(!a.has_unsaved_work());
         a.within_last_undo_step(|_| {});
         assert!(a.has_unsaved_work());
+    }
+}
+
+#[cfg(test)]
+mod song_settings_tests {
+    use crate::edit_history::GestureEdge;
+    use crate::midi_sync::{MidiSync, MidiSyncSettings, SyncMode};
+    use crate::SlimphonicApp;
+    use eframe::egui;
+
+    fn app() -> SlimphonicApp {
+        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        app.project_dir = Some(std::env::temp_dir());
+        app.mark_saved();
+        app
+    }
+
+    /// One frame of the tempo field: the value changes, then the step is taken as the UI does.
+    fn tempo_frame(app: &mut SlimphonicApp, bpm: f32, edge: GestureEdge) {
+        let before = app.song_settings();
+        app.tempo_bpm = bpm;
+        app.push_song_step(edge, before);
+    }
+
+    #[test]
+    fn a_tempo_drag_is_one_step() {
+        let mut app = app();
+        app.tempo_bpm = 120.0;
+        app.mark_saved();
+        tempo_frame(&mut app, 121.0, GestureEdge::Begin);
+        for bpm in 122..140 {
+            tempo_frame(&mut app, bpm as f32, GestureEdge::Continue);
+        }
+        assert_eq!(app.app_undo_stack.len(), 1);
+        assert!(app.has_unsaved_work());
+        app.undo();
+        assert_eq!(app.tempo_bpm, 120.0);
+        app.redo();
+        assert_eq!(app.tempo_bpm, 139.0);
+    }
+
+    #[test]
+    fn a_typed_tempo_is_one_step() {
+        let mut app = app();
+        app.tempo_bpm = 120.0;
+        app.mark_saved();
+        tempo_frame(&mut app, 97.5, GestureEdge::Instant);
+        assert_eq!(app.app_undo_stack.len(), 1);
+        assert!(app.has_unsaved_work());
+        app.undo();
+        assert_eq!(app.tempo_bpm, 120.0);
+    }
+
+    #[test]
+    fn undo_restores_declick() {
+        let mut app = app();
+        assert!(app.declick_clip_edges);
+        let before = app.song_settings();
+        app.push_song_step(GestureEdge::Instant, before);
+        app.declick_clip_edges = false;
+        assert!(app.has_unsaved_work());
+        app.undo();
+        assert!(app.declick_clip_edges);
+    }
+
+    #[test]
+    fn a_followed_clock_tempo_survives_an_unrelated_undo() {
+        let mut app = app();
+        app.tempo_bpm = 100.0;
+        app.push_app_undo();
+        app.midi_sync = MidiSync::new(MidiSyncSettings {
+            mode: SyncMode::FollowClock,
+            ..Default::default()
+        });
+        app.tempo_bpm = 133.0;
+        app.undo();
+        assert_eq!(app.tempo_bpm, 133.0);
     }
 }

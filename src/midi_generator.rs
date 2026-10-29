@@ -7,6 +7,7 @@ pub(crate) mod groovebox;
 pub(crate) mod schrittmacher;
 pub(crate) mod steps;
 
+use crate::edit_history::GestureEdge;
 use crate::midi_clip::MidiNote;
 use crate::time_signature::TimeSignature;
 
@@ -200,16 +201,6 @@ impl GeneratorEntry {
             bar: None,
         }
     }
-}
-
-/// `Instant`: a click, a menu action, a preset load: one undo entry. `Begin`: the
-/// press edge of a drag (knob, drag-paint): one undo entry opens. `Continue`: a
-/// later frame of that drag: folds into the open entry, pushes nothing.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) enum GestureEdge {
-    Instant,
-    Begin,
-    Continue,
 }
 
 pub(crate) struct Rendered {

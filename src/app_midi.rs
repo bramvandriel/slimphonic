@@ -6,7 +6,8 @@ use std::sync::Arc;
 
 use crate::editor_window::EditorWindow;
 
-use crate::midi_generator::{Generator, GeneratorEdit, GeneratorInit, GeneratorKind, GestureEdge};
+use crate::edit_history::GestureEdge;
+use crate::midi_generator::{Generator, GeneratorEdit, GeneratorInit, GeneratorKind};
 #[cfg(test)]
 use crate::{audio, InstrumentKind};
 use crate::{midi_clip, midi_file, DragPayload, MidiClipInstance, SlimphonicApp, Track};

@@ -5,7 +5,7 @@
 //! edge, so a drag is one undo step. Shared by the Schrittmacher and the Groovebox.
 
 use super::*;
-use crate::midi_generator::GestureEdge;
+use crate::edit_history::GestureEdge;
 
 pub(crate) struct IntKnob {
     pub(crate) id: egui::Id,

@@ -161,7 +161,7 @@ impl SlimphonicApp {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::midi_generator::GestureEdge;
+    use crate::edit_history::GestureEdge;
     use std::path::PathBuf;
 
     fn app_with_groovebox() -> (SlimphonicApp, usize, u64) {

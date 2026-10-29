@@ -5,9 +5,9 @@
 //! empties its pad, in the same step, with the plugin's state on the checkpoint so undo
 //! brings the sample back.
 
+use crate::edit_history::GestureEdge;
 use crate::edit_history::UndoStep;
 use crate::midi_generator::groovebox::Groovebox;
-use crate::midi_generator::GestureEdge;
 use crate::{SlimphonicApp, Track};
 
 /// The two histories a Groovebox window's edits go to: the window's own parameter undo

@@ -1252,6 +1252,8 @@ struct SlimphonicApp {
     effect_wrapper_note_targets: Vec<Arc<audio::TrackHandle>>,
     master_volume: f32,
     master_pan: f32,
+    /// A tempo drag is in progress and its undo step is open (`draw_tempo_field`).
+    tempo_drag_open: bool,
     /// The Master strip's VU meters and loudness chart.
     master_meters: ui::MasterMeterState,
     playing: bool,
@@ -1679,6 +1681,7 @@ impl SlimphonicApp {
             keyboard_target_tracks: Vec::new(),
             master_volume: DEFAULT_VOLUME,
             master_pan: 50.0,
+            tempo_drag_open: false,
             master_meters: ui::MasterMeterState::new(),
             playing: false,
             recording: false,

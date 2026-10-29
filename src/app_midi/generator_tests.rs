@@ -737,3 +737,33 @@ mod save_and_load {
         assert_eq!(warnings.into_status_message("x"), None);
     }
 }
+
+#[test]
+fn undo_restores_the_meter() {
+    let mut app = app();
+    let id = app.create_generator_clip(GeneratorKind::Schrittmacher, app.generator_init());
+    let g = edited(&app, id, |s| {
+        s.rows[0].rate = schrittmacher::Rate::Bar;
+        s.rows[0].length = 2;
+        s.rows[0].steps = [0; 16];
+        s.rows[0].steps[1] = 100;
+        only_row_zero(s);
+    });
+    app.apply_generator_edits(vec![edit(id, g, GestureEdge::Instant)]);
+    app.mark_saved();
+
+    let before = app.song_settings();
+    app.push_song_step(GestureEdge::Instant, before);
+    app.time_sig_num = 3;
+    app.rerender_generators();
+    assert_eq!(clip_of(&app, id).notes[0].start_beat, 3.0);
+    assert!(app.has_unsaved_work());
+
+    app.undo();
+    assert_eq!(app.time_sig_num, 4);
+    assert_eq!(
+        clip_of(&app, id).notes[0].start_beat,
+        4.0,
+        "generators re-render"
+    );
+}

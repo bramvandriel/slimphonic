@@ -14,8 +14,8 @@
 //! comes in as a parameter, and the slices may be any length.
 
 use super::*;
+use crate::edit_history::GestureEdge;
 use crate::midi_generator::steps::{NORMAL_LEVEL, PAN_STEPS, PITCH_RANGE};
-use crate::midi_generator::GestureEdge;
 
 const CELL_WIDTH: f32 = 14.0;
 /// A hair between cells of one group.

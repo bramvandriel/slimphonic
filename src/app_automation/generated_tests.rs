@@ -567,7 +567,7 @@ fn a_dirty_check_notices_an_edited_generator() {
 
 // Editing through `apply_lfo_edits`.
 
-use crate::midi_generator::GestureEdge;
+use crate::edit_history::GestureEdge;
 use crate::ui::lfo_macher_ui::LfoEdit;
 
 fn edit(clip_id: u64, lfo: LfoGenerator, gesture: GestureEdge) -> LfoEdit {

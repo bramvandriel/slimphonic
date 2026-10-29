@@ -4,6 +4,7 @@
 
 use super::links_ui::{draw_link_readout, draw_links_dialog, link_readout};
 use super::widgets::popup_title;
+use crate::edit_history::GestureEdge;
 use crate::ui::icons;
 use std::path::PathBuf;
 
@@ -369,6 +370,10 @@ impl SlimphonicApp {
                                     .selectable_label(is_selected, format!("{num}/{den}"))
                                     .clicked()
                                 {
+                                    if !is_selected {
+                                        let before = self.song_settings();
+                                        self.push_song_step(GestureEdge::Instant, before);
+                                    }
                                     self.time_sig_num = num;
                                     self.time_sig_den = den;
                                 }
@@ -688,14 +693,34 @@ impl SlimphonicApp {
             self.midi_clock_receiving(),
         );
         let mut response = if view.editable {
-            crate::ui::widgets::flat_field(ui, |ui| {
+            let before = self.song_settings();
+            let response = crate::ui::widgets::flat_field(ui, |ui| {
                 ui.add(
                     egui::DragValue::new(&mut self.tempo_bpm)
                         .speed(0.5)
                         .range(20.0..=300.0)
+                        // A typed value commits once, not per keystroke.
+                        .update_while_editing(false)
                         .suffix(" BPM"),
                 )
-            })
+            });
+            if response.changed() {
+                // A drag is one step, opened by its first changed frame.
+                let edge = if response.dragged() || response.drag_started() {
+                    if std::mem::replace(&mut self.tempo_drag_open, true) {
+                        GestureEdge::Continue
+                    } else {
+                        GestureEdge::Begin
+                    }
+                } else {
+                    GestureEdge::Instant
+                };
+                self.push_song_step(edge, before);
+            }
+            if !response.dragged() {
+                self.tempo_drag_open = false;
+            }
+            response
         } else {
             // A label that still senses clicks, so the menu opens from it.
             ui.add(
@@ -763,13 +788,18 @@ impl SlimphonicApp {
         self.draw_declick_option(ui);
     }
 
-    /// The project's "Declick clip edges": plain state saved with the project, no undo step.
+    /// The project's "Declick clip edges": saved with the project, one undo step per click.
     fn draw_declick_option(&mut self, ui: &mut egui::Ui) {
-        ui.checkbox(&mut self.declick_clip_edges, "Declick clip edges")
+        let before = self.song_settings();
+        let response = ui
+            .checkbox(&mut self.declick_clip_edges, "Declick clip edges")
             .on_hover_text(
                 "A 3 ms fade at every sample clip's edge, so a cut never clicks. \
                  Turn off for drum slices that start on a transient.",
             );
+        if response.changed() {
+            self.push_song_step(GestureEdge::Instant, before);
+        }
     }
 
     fn draw_sync_menu(&mut self, ui: &mut egui::Ui) {
