@@ -1,6 +1,6 @@
 /* Splice, compact: the search bar, the filters, the sound list and the
    player stay; the site's top navigation and its marketing go. Selectors
-   are Splice's data-testid attributes and its unsuffixed class names (the
+   are Splice's data-qa attributes and its unsuffixed class names (the
    svelte-xxxx suffixes change with every deploy). Ctrl+Shift+F shows the
    full site again, e.g. to log in or reach account pages. */
 
@@ -9,6 +9,6 @@ header.global-nav,
 section.faq-section,
 section.footer,
 footer,
-[data-testid^="feature-banner"] {
+[data-qa^="feature-banner"] {
   display: none !important;
 }

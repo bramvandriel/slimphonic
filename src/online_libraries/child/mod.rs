@@ -3,6 +3,7 @@
 //! view per recipe in a stack, takes `Command`s on stdin and reports `Event`s on stdout, one
 //! JSON line each. The app process never loads GTK; a crash here costs only this window.
 
+mod check;
 mod ffi;
 #[cfg(test)]
 mod tests;
@@ -33,6 +34,20 @@ pub(crate) enum ChildArgs {
     },
     /// Load the libraries, report, exit.
     CheckLibs,
+    /// Load every recipe's page and report which of its selectors are there (the weekly
+    /// canary; Bram's signed-in check with `signed_in`), then exit (`check.rs`).
+    OnlineCheck {
+        /// Use the real logins (`session.data_dir`) and check the signed-in page; otherwise a
+        /// fresh, empty data folder and the public page.
+        #[serde(default)]
+        signed_in: bool,
+        /// Also write each page's outline (landmarks, roles, test ids) to
+        /// `<data_dir>/outlines/<site>.txt`, the input for fixing a recipe.
+        #[serde(default)]
+        outline: bool,
+        #[serde(flatten)]
+        session: Session,
+    },
 }
 
 /// Where a window's data lives; the app passes both, a development run takes the defaults.
@@ -111,6 +126,14 @@ fn run(args: ChildArgs) -> i32 {
             return 3;
         }
     };
+    if let ChildArgs::OnlineCheck {
+        signed_in,
+        outline,
+        session,
+    } = args
+    {
+        return check::run(web, signed_in, outline, &session);
+    }
     match view::run(web, args) {
         Ok(()) => 0,
         Err(e) => {

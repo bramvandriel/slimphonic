@@ -6,6 +6,7 @@
 //! This module holds the pure rules (no egui, no GTK): the per-site recipes, the file-name
 //! rules for downloads and the protocol the app and its web child speak.
 
+pub(crate) mod check;
 pub(crate) mod child;
 pub(crate) mod downloads;
 pub(crate) mod names;
@@ -13,6 +14,8 @@ pub(crate) mod protocol;
 pub(crate) mod recipe;
 pub(crate) mod sign_in;
 
+#[cfg(test)]
+mod check_tests;
 #[cfg(test)]
 mod downloads_tests;
 #[cfg(test)]

@@ -62,7 +62,7 @@ fn with_state<R>(f: impl FnOnce(&mut State) -> R) -> Option<R> {
     STATE.with(|s| s.borrow_mut().as_mut().map(f))
 }
 
-fn c(text: &str) -> CString {
+pub(super) fn c(text: &str) -> CString {
     CString::new(text.replace('\0', "")).expect("NULs removed")
 }
 
@@ -101,7 +101,9 @@ pub(super) fn run(web: &'static Web, args: ChildArgs) -> Result<(), String> {
     let (session, standalone_site) = match args {
         ChildArgs::Embed(session) => (session, None),
         ChildArgs::Standalone { site, session } => (session, Some(site)),
-        ChildArgs::CheckLibs => unreachable!("handled before GTK starts"),
+        ChildArgs::CheckLibs | ChildArgs::OnlineCheck { .. } => {
+            unreachable!("handled before the window starts")
+        }
     };
     // SAFETY: called once, on this thread, before any other GTK call.
     if unsafe { (web.gtk_init_check)(null_mut(), null_mut()) } == 0 {
@@ -171,7 +173,7 @@ pub(super) fn run(web: &'static Web, args: ChildArgs) -> Result<(), String> {
 
 /// One web context for every tab: one data folder and one cookie file, so a login holds in
 /// every tab and across restarts.
-fn make_context(web: &Web, session: &Session) -> Result<GPointer, String> {
+pub(super) fn make_context(web: &Web, session: &Session) -> Result<GPointer, String> {
     let data = session.data_dir();
     std::fs::create_dir_all(data.join("cache"))
         .map_err(|e| format!("cannot create {}: {e}", data.display()))?;

@@ -85,6 +85,7 @@ web_api! {
     0 => {
         g_idle_add: unsafe extern "C" fn(GSourceFunc, GPointer) -> c_uint,
         g_free: unsafe extern "C" fn(GPointer),
+        g_timeout_add_seconds: unsafe extern "C" fn(c_uint, GSourceFunc, GPointer) -> c_uint,
         g_filename_to_uri:
             unsafe extern "C" fn(*const c_char, *const c_char, *mut GPointer) -> *mut c_char,
     }
@@ -103,6 +104,8 @@ web_api! {
         gtk_window_set_default_size: unsafe extern "C" fn(GPointer, c_int, c_int),
         gtk_window_resize: unsafe extern "C" fn(GPointer, c_int, c_int),
         gtk_plug_new: unsafe extern "C" fn(c_ulong) -> GPointer,
+        gtk_offscreen_window_new: unsafe extern "C" fn() -> GPointer,
+        gtk_widget_set_size_request: unsafe extern "C" fn(GPointer, c_int, c_int),
         gtk_container_add: unsafe extern "C" fn(GPointer, GPointer),
         gtk_widget_show_all: unsafe extern "C" fn(GPointer),
         gtk_widget_show: unsafe extern "C" fn(GPointer),
