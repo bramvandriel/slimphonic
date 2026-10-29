@@ -242,6 +242,34 @@ impl ParamUndo {
         }
     }
 
+    /// A burst of moves from outside the panel (a linked CC) starts one entry
+    /// holding control `index`'s value `was`; `pushed()` afterwards tells
+    /// `extend_burst` the entry is still the newest.
+    pub(crate) fn begin_burst(&mut self, controls: &[EffectControl], index: usize, was: f32) {
+        self.bind(controls);
+        self.commit(controls);
+        self.history.push(Entry {
+            values: vec![(index, was)],
+            ..Entry::default()
+        });
+        self.pushed += 1;
+    }
+
+    /// Adds a second control's value to the burst's entry, if that entry is
+    /// still the newest (`pushed` is what `pushed()` read after `begin_burst`).
+    pub(crate) fn extend_burst(&mut self, pushed: u64, index: usize, was: f32) -> bool {
+        if self.pushed != pushed || self.pending.is_some() {
+            return false;
+        }
+        let Some(entry) = self.history.last_mut() else {
+            return false;
+        };
+        if !entry.values.iter().any(|&(i, _)| i == index) {
+            entry.values.push((index, was));
+        }
+        true
+    }
+
     /// How many entries this history has gained in all.
     pub(crate) fn pushed(&self) -> u64 {
         self.pushed

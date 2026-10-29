@@ -1212,6 +1212,8 @@ struct SlimphonicApp {
     links_dirty: bool,
     /// How many dropped linked-CC messages the status line already told of.
     linked_cc_dropped_reported: u64,
+    /// The undo step a run of linked CC moves shares (`app_midi_links.rs`).
+    link_burst: Option<app_midi_links::LinkBurst>,
     /// Round-robin position of `poll_plugin_params`.
     param_poll_cursor: usize,
     /// `ui_time` of `poll_plugin_params`' last round-robin share.
@@ -1663,6 +1665,7 @@ impl SlimphonicApp {
             links: Vec::new(),
             links_dirty: false,
             linked_cc_dropped_reported: 0,
+            link_burst: None,
             param_poll_cursor: 0,
             param_poll_last_round_robin: f64::NEG_INFINITY,
             project_name: "Untitled Project".to_string(),

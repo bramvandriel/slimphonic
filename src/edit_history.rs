@@ -93,6 +93,11 @@ impl<T: Clone> EditHistory<T> {
         self.undo.last()
     }
 
+    /// The newest undo entry, to fold a late arrival of the same gesture into it.
+    pub(crate) fn last_mut(&mut self) -> Option<&mut T> {
+        self.undo.last_mut()
+    }
+
     /// The entry `redo` would return next; the mirror of `peek_undo`.
     pub(crate) fn peek_redo(&self) -> Option<&T> {
         self.redo.last()

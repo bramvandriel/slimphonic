@@ -29,6 +29,58 @@ pub(crate) struct AutomationTake {
     pub last_beat: f64,
 }
 
+/// A run of linked CC moves that shares one undo step: it goes on while the
+/// next CC comes within `BURST_GAP_NS` and no other step was made since.
+#[derive(Default)]
+pub(crate) struct LinkBurst {
+    last_ns: u64,
+    /// `edit_history::edit_revision()` after the burst's own pushes.
+    revision: u64,
+    /// The app step (strip knobs) is made.
+    app_step: bool,
+    /// Per plugin, its `param_undo`'s `pushed()` after this burst's entry.
+    entries: std::collections::HashMap<ParameterOwner, u64>,
+}
+
+const BURST_GAP_NS: u64 = 500_000_000;
+
+/// Runs `f` on the `param_undo` of the plugin `owner` names with its
+/// controls; `None` for a strip owner or a plugin that is gone.
+fn with_param_undo<R>(
+    tracks: &mut [crate::Track],
+    master: Option<&crate::effects::EffectChain>,
+    owner: ParameterOwner,
+    f: impl FnOnce(&mut crate::param_undo::ParamUndo, &[EffectControl]) -> Option<R>,
+) -> Option<R> {
+    fn in_slot<R>(
+        slots: &[std::sync::Arc<crate::effects::EffectSlot>],
+        id: u64,
+        f: impl FnOnce(&mut crate::param_undo::ParamUndo, &[EffectControl]) -> Option<R>,
+    ) -> Option<R> {
+        let slot = slots.iter().find(|s| s.id == id)?;
+        let mut undo = crate::lock::LockIgnorePoison::lock_ignore_poison(&slot.param_undo);
+        f(&mut undo, &slot.controls)
+    }
+    match owner {
+        ParameterOwner::TrackStrip(_) => None,
+        ParameterOwner::Instrument(id) => {
+            let track = tracks.iter_mut().find(|t| t.id == id)?;
+            match &track.slot {
+                crate::InstrumentSlot::Plugin(handle) => {
+                    track.param_undo.bind(&handle.controls);
+                    f(&mut track.param_undo, &handle.controls)
+                }
+                _ => None,
+            }
+        }
+        ParameterOwner::TrackEffect(id, slot) => {
+            let track = tracks.iter().find(|t| t.id == id)?;
+            in_slot(&track.track.effects.snapshot(), slot, f)
+        }
+        ParameterOwner::MasterEffect(slot) => in_slot(&master?.snapshot(), slot, f),
+    }
+}
+
 fn percent_of(control: &EffectControl) -> f32 {
     100.0
         * control
@@ -229,8 +281,20 @@ impl SlimphonicApp {
                 }
             };
             let before = percent_of(&ctl);
-            parameters::apply_edit(&ctl, ctl.range.value_at_percent(percent), false);
             moved.push((link.target, ctl, before, percent));
+        }
+        let taking = self.recording_is_on() && self.playing;
+        if taking {
+            self.link_burst = None;
+        } else if !moved.is_empty() {
+            let targets: Vec<(ParameterId, f32)> = moved
+                .iter()
+                .map(|(target, ctl, _, _)| (*target, ctl.value.get()))
+                .collect();
+            self.note_linked_burst(event.now_ns, &targets);
+        }
+        for (_, ctl, _, percent) in &moved {
+            parameters::apply_edit(ctl, ctl.range.value_at_percent(*percent), false);
         }
         if self.recording_is_on() && self.playing {
             if let Some(beat) = self.beat_at_arrival(event.now_ns) {
@@ -239,6 +303,47 @@ impl SlimphonicApp {
                 }
             }
         }
+    }
+
+    /// The undo step of a linked CC burst, made before the write: one app
+    /// step for the strip knobs and one entry in each plugin's own
+    /// `param_undo` (an app undo leaves a kept plugin's parameters alone).
+    /// `targets` holds each moved parameter with its value before the move.
+    fn note_linked_burst(&mut self, now_ns: u64, targets: &[(ParameterId, f32)]) {
+        let mut burst = match self.link_burst.take() {
+            Some(b)
+                if now_ns.saturating_sub(b.last_ns) <= BURST_GAP_NS
+                    && b.revision == crate::edit_history::edit_revision() =>
+            {
+                b
+            }
+            _ => LinkBurst::default(),
+        };
+        burst.last_ns = now_ns;
+        for &(target, was) in targets {
+            let ParameterId::PluginParam(owner, index) = target;
+            if matches!(owner, ParameterOwner::TrackStrip(_)) {
+                if !burst.app_step {
+                    self.push_app_undo();
+                    burst.app_step = true;
+                }
+                continue;
+            }
+            let master = self.audio.as_ref().map(|a| &*a.master_effects);
+            let known = burst.entries.get(&owner).copied();
+            let made = with_param_undo(&mut self.tracks, master, owner, |undo, controls| {
+                if known.is_some_and(|pushed| undo.extend_burst(pushed, index, was)) {
+                    return known;
+                }
+                undo.begin_burst(controls, index, was);
+                Some(undo.pushed())
+            });
+            if let Some(pushed) = made {
+                burst.entries.insert(owner, pushed);
+            }
+        }
+        burst.revision = crate::edit_history::edit_revision();
+        self.link_burst = Some(burst);
     }
 
     /// One recorded move. The first one of a parameter keeps its pre-take
@@ -523,6 +628,130 @@ mod tests {
         app.add_link(link(target, CC, mode));
         sync(&app);
         (app, target)
+    }
+
+    const MS: u64 = 1_000_000;
+
+    fn cc_at(app: &mut SlimphonicApp, cc: u8, value: u8, now_ns: u64) {
+        let device = pad(app);
+        app.apply_linked_cc(crate::midi_links::LinkedCcEvent {
+            device,
+            channel: 0,
+            cc,
+            value,
+            now_ns,
+        });
+    }
+
+    fn steps(app: &SlimphonicApp) -> usize {
+        app.app_undo_stack.len()
+    }
+
+    #[test]
+    fn a_linked_cc_burst_is_one_undo_step_and_marks_unsaved() {
+        let (mut app, target) = linked_app(LinkMode::Absolute);
+        set_percent(&app, target, 25.0);
+        let start = percent(&app, target);
+        app.mark_saved();
+        let depth = steps(&app);
+        for i in 0..10u64 {
+            cc_at(&mut app, CC, (20 + i * 10) as u8, i * 20 * MS);
+        }
+        assert_eq!(steps(&app), depth + 1);
+        assert!(app.has_unsaved_work());
+        assert!(percent(&app, target) > 60.0);
+        app.undo();
+        assert!((percent(&app, target) - start).abs() < 0.01);
+        assert_eq!(steps(&app), depth);
+    }
+
+    #[test]
+    fn a_pause_opens_a_new_step() {
+        let (mut app, _) = linked_app(LinkMode::Absolute);
+        let depth = steps(&app);
+        cc_at(&mut app, CC, 10, 0);
+        cc_at(&mut app, CC, 20, 400 * MS);
+        assert_eq!(steps(&app), depth + 1);
+        cc_at(&mut app, CC, 30, 901 * MS);
+        assert_eq!(steps(&app), depth + 2);
+    }
+
+    #[test]
+    fn a_second_knob_joins_the_open_burst() {
+        let mut app = app_with_ports(&[PAD_PORT]);
+        let idx = app.add_empty_instrument_track();
+        let (volume, pan) = (volume_of(&app, idx), pan_of(&app, idx));
+        app.add_link(link(volume, CC, LinkMode::Absolute));
+        app.add_link(link(pan, CC + 1, LinkMode::Absolute));
+        sync(&app);
+        let (v0, p0) = (percent(&app, volume), percent(&app, pan));
+        let depth = steps(&app);
+        cc_at(&mut app, CC, 100, 0);
+        cc_at(&mut app, CC + 1, 100, 100 * MS);
+        cc_at(&mut app, CC, 90, 200 * MS);
+        assert_eq!(steps(&app), depth + 1);
+        app.undo();
+        assert!((percent(&app, volume) - v0).abs() < 0.01);
+        assert!((percent(&app, pan) - p0).abs() < 0.01);
+    }
+
+    #[test]
+    fn another_step_between_cc_moves_opens_a_new_burst() {
+        let (mut app, _) = linked_app(LinkMode::Absolute);
+        let depth = steps(&app);
+        cc_at(&mut app, CC, 10, 0);
+        app.push_app_undo();
+        cc_at(&mut app, CC, 20, 100 * MS);
+        assert_eq!(steps(&app), depth + 3);
+    }
+
+    #[test]
+    fn recording_automation_makes_no_extra_step() {
+        let (mut app, _) = linked_app(LinkMode::Absolute);
+        app.recording = true;
+        app.playing = true;
+        let (depth, revision) = (steps(&app), crate::edit_history::edit_revision());
+        cc_at(&mut app, CC, 10, 0);
+        cc_at(&mut app, CC, 20, 100 * MS);
+        assert_eq!(steps(&app), depth);
+        assert_eq!(crate::edit_history::edit_revision(), revision);
+    }
+
+    #[test]
+    fn undo_of_a_plugin_parameter_burst_restores_it() {
+        let mut app = app_with_ports(&[PAD_PORT]);
+        let idx = app.add_track_with_clap_plugin(
+            std::path::Path::new(crate::BUNDLED_TRIADIC_SYNTH_PATH),
+            crate::BUNDLED_TRIADIC_SYNTH_ID,
+            "Slim Triadic Synth",
+        );
+        let id = app.tracks[idx].id;
+        let target = ParameterId::PluginParam(ParameterOwner::Instrument(id), 0);
+        app.add_link(link(target, CC, LinkMode::Absolute));
+        sync(&app);
+        let ctl = parameters::control_of(&app.tracks, None, target).unwrap();
+        let start = ctl.value.get();
+        let (depth, revision) = (steps(&app), crate::edit_history::edit_revision());
+        for i in 0..5u64 {
+            cc_at(&mut app, CC, (10 + i * 20) as u8, i * 20 * MS);
+        }
+        assert_ne!(ctl.value.get(), start);
+        assert_eq!(steps(&app), depth, "an app undo never reaches a plugin");
+        assert!(crate::edit_history::edit_revision() > revision, "unsaved");
+        let controls = ctl_controls(&app, idx);
+        assert!(app.tracks[idx].param_undo.undo(&controls, None));
+        assert_eq!(ctl.value.get(), start);
+        assert!(
+            !app.tracks[idx].param_undo.undo(&controls, None),
+            "one entry"
+        );
+    }
+
+    fn ctl_controls(app: &SlimphonicApp, idx: usize) -> Vec<EffectControl> {
+        match &app.tracks[idx].slot {
+            crate::InstrumentSlot::Plugin(handle) => handle.controls.clone(),
+            _ => panic!("no plugin"),
+        }
     }
 
     #[test]
