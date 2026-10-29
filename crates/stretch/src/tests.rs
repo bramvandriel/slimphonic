@@ -497,6 +497,79 @@ fn bench_stretch() {
         "stretch_offline: {ms:.2} ms per second at ratio 1.2 with 16 onsets ({} frames)",
         r.samples.len() / 2
     );
+    let start = std::time::Instant::now();
+    let q = stretch_quick(&stereo, 1.2, &never).unwrap();
+    let ms = start.elapsed().as_secs_f64() * 1000.0 / secs as f64;
+    println!(
+        "stretch_quick: {ms:.2} ms per second at ratio 1.2 ({} frames)",
+        q.samples.len() / 2
+    );
+}
+
+/// Zero crossings per second of the middle half of a mono buffer.
+fn crossings_per_sec(x: &[f32]) -> f64 {
+    let mid = &x[x.len() / 4..x.len() * 3 / 4];
+    let n = mid
+        .windows(2)
+        .filter(|w| (w[0] < 0.0) != (w[1] < 0.0))
+        .count();
+    n as f64 / (mid.len() as f64 / SR as f64)
+}
+
+#[test]
+fn stretch_quick_keeps_the_length() {
+    let x = sine(220.0, 1.0, 0.0);
+    let input = StretchInput {
+        interleaved: &x,
+        channels: 1,
+        sample_rate: SR,
+    };
+    for ratio in [0.25, 0.5, 0.8, 1.0, 1.3, 2.0, 4.0] {
+        let q = stretch_quick(&input, ratio, &never).unwrap();
+        let o = stretch_offline(&input, ratio, &[], &never).unwrap();
+        assert_eq!(q.samples.len(), o.samples.len(), "ratio {ratio}");
+    }
+}
+
+#[test]
+fn stretch_quick_keeps_the_pitch() {
+    let x = sine(440.0, 2.0, 0.0);
+    let input = StretchInput {
+        interleaved: &x,
+        channels: 1,
+        sample_rate: SR,
+    };
+    for ratio in [0.6, 1.5, 2.5] {
+        let q = stretch_quick(&input, ratio, &never).unwrap();
+        let rate = crossings_per_sec(&q.samples);
+        assert!(
+            (rate / 880.0 - 1.0).abs() < 0.03,
+            "ratio {ratio}: {rate} crossings/s"
+        );
+        let peak = q.samples.iter().fold(0.0f32, |m, v| m.max(v.abs()));
+        assert!(
+            peak > 0.4 && peak < 0.6,
+            "ratio {ratio}: level {peak} (the sine is at 0.5)"
+        );
+    }
+}
+
+#[test]
+fn stretch_quick_is_finite_on_silence_and_clicks_and_aborts() {
+    let mut x = vec![0.0f32; SR as usize * 2];
+    for i in (0..x.len()).step_by(SR as usize / 4) {
+        x[i] = 1.0;
+        x[i + 1] = -1.0;
+    }
+    let stereo = interleave(&[&x, &vec![0.0; x.len()]]);
+    let input = StretchInput {
+        interleaved: &stereo,
+        channels: 2,
+        sample_rate: SR,
+    };
+    let q = stretch_quick(&input, 1.7, &never).unwrap();
+    assert!(q.samples.iter().all(|v| v.is_finite()));
+    assert!(stretch_quick(&input, 1.7, &|| true).is_none());
 }
 
 #[test]

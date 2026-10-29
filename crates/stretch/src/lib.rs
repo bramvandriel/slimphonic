@@ -702,6 +702,121 @@ fn guarded_map(
     Ok(TimeMap { knots })
 }
 
+/// A quick, rough stretch to the same length `stretch_offline` gives (`round(frames *
+/// ratio)`, ratio clamped to 0.25..=4): WSOLA, 20 ms grains at 50 % overlap, each placed
+/// within ±5 ms of its nominal spot where it best continues the previous one (a dot
+/// product on a decimated mono mix). Tens of times faster than the phase vocoder, clean on
+/// drums and speech, it can warble on held chords: a stand-in until the full render lands.
+/// `abort` is polled once per grain; true returns `None`.
+pub fn stretch_quick(
+    input: &StretchInput<'_>,
+    ratio: f64,
+    abort: &dyn Fn() -> bool,
+) -> Option<Stretched> {
+    let ch = input.channels;
+    let ratio = ratio.clamp(0.25, 4.0);
+    let frames = input.interleaved.len().checked_div(ch).unwrap_or(0);
+    let n_out = (frames as f64 * ratio).round() as usize;
+    if ratio == 1.0 || ch == 0 || frames == 0 || n_out == 0 {
+        return Some(Stretched {
+            samples: if ratio == 1.0 {
+                input.interleaved.to_vec()
+            } else {
+                vec![0.0; n_out * ch]
+            },
+            map: TimeMap::identity(frames, n_out),
+            notes: Vec::new(),
+        });
+    }
+    let rate = input.sample_rate.max(1) as f64;
+    let grain = (((0.02 * rate) as usize) & !1).max(64);
+    const DECIMATE: usize = 4;
+    let grain = grain.next_multiple_of(2 * DECIMATE);
+    let hop = grain / 2;
+    let search = ((0.005 * rate) as isize).max(DECIMATE as isize);
+    // sin² with a half-sample offset: never zero, and two at half a grain apart sum to 1.
+    let window: Vec<f32> = (0..grain)
+        .map(|i| {
+            let s = (std::f64::consts::PI * (i as f64 + 0.5) / grain as f64).sin();
+            (s * s) as f32
+        })
+        .collect();
+    // The mono mix at every DECIMATE-th frame; grains start on those frames, so every
+    // score is a dot product of two contiguous slices.
+    let mono: Vec<f32> = input
+        .interleaved
+        .chunks_exact(ch)
+        .step_by(DECIMATE)
+        .map(|f| f.iter().sum::<f32>())
+        .collect();
+    let span = hop / DECIMATE;
+    let reach = search as usize / DECIMATE;
+    let mut out = vec![0.0f32; n_out * ch];
+    let mut weight = vec![0.0f32; n_out];
+    let mut prev = 0usize; // the previous grain's start, in decimated frames
+    let mut out_pos = 0usize;
+    while out_pos < n_out {
+        if abort() {
+            return None;
+        }
+        let nominal = (out_pos as f64 / ratio) as usize / DECIMATE;
+        let src = if out_pos == 0 {
+            0
+        } else {
+            // The previous grain's natural continuation, matched over half a grain.
+            let target = prev + span;
+            let mut best = nominal.min(mono.len().saturating_sub(1));
+            if target + span <= mono.len() {
+                let want = &mono[target..target + span];
+                let mut best_score = f32::MIN;
+                let lo = nominal.saturating_sub(reach);
+                let hi = (nominal + reach).min(mono.len().saturating_sub(span));
+                for cand in lo..=hi.max(lo) {
+                    if cand + span > mono.len() {
+                        break;
+                    }
+                    let score: f32 = mono[cand..cand + span]
+                        .iter()
+                        .zip(want)
+                        .map(|(a, b)| a * b)
+                        .sum();
+                    if score > best_score {
+                        best_score = score;
+                        best = cand;
+                    }
+                }
+            }
+            best
+        };
+        prev = src;
+        let src = src * DECIMATE;
+        for (i, w) in window.iter().enumerate() {
+            let o = out_pos + i;
+            if o >= n_out {
+                break;
+            }
+            weight[o] += w;
+            let s = src + i;
+            if s < frames {
+                for c in 0..ch {
+                    out[o * ch + c] += input.interleaved[s * ch + c] * w;
+                }
+            }
+        }
+        out_pos += hop;
+    }
+    for (frame, w) in out.chunks_exact_mut(ch).zip(&weight) {
+        if *w > 1e-6 {
+            frame.iter_mut().for_each(|v| *v /= w);
+        }
+    }
+    Some(Stretched {
+        samples: out,
+        map: TimeMap::identity(frames, n_out),
+        notes: Vec::new(),
+    })
+}
+
 /// Stretches a whole buffer by `ratio` (clamped to 0.25..=4) to exactly
 /// `round(frames * ratio)` frames, keeping each onset's attack unstretched:
 /// every onset owns a guard from 10 ms before to 50 ms after, played at ratio
