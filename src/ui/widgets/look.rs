@@ -39,6 +39,37 @@ pub(crate) fn lighten(color: egui::Color32, amount: f32) -> egui::Color32 {
     color.lerp_to_gamma(egui::Color32::WHITE, amount)
 }
 
+/// A translucent white that, drawn over a face, lightens it by `alpha / 255` toward white
+/// in gamma space (what `lighten` does), the way egui blends. Never
+/// `Color32::from_white_alpha`: that takes a *linear* alpha and encodes the rgb in gamma, so
+/// its 36 comes out as (105, 105, 105, 36) and brightens a dark face three times as much.
+fn white_tint(alpha: u8) -> egui::Color32 {
+    egui::Color32::from_rgba_premultiplied(alpha, alpha, alpha, alpha)
+}
+
+/// A translucent black that darkens a face by `alpha / 255` toward black.
+fn black_tint(alpha: u8) -> egui::Color32 {
+    egui::Color32::from_black_alpha(alpha)
+}
+
+pub(crate) fn darken(color: egui::Color32, amount: f32) -> egui::Color32 {
+    color.lerp_to_gamma(egui::Color32::BLACK, amount)
+}
+
+/// egui's edge feathering in points: every `rect_filled` has its opaque body inset by half
+/// of it and a rim fading to transparent half of it outside.
+fn feathering(painter: &egui::Painter) -> f32 {
+    let ctx = painter.ctx();
+    let pixels = ctx.tessellation_options(|o| {
+        if o.feathering {
+            o.feathering_size_in_pixels
+        } else {
+            0.0
+        }
+    });
+    pixels / ctx.pixels_per_point().max(0.1)
+}
+
 /// The corner points of a rounded rect, clockwise from the top-left corner's start.
 fn rounded_points(rect: egui::Rect, radius: f32) -> Vec<egui::Pos2> {
     const STEPS: usize = 4;
@@ -72,13 +103,7 @@ fn rounded_points(rect: egui::Rect, radius: f32) -> Vec<egui::Pos2> {
 /// button), so it matches the gradient pills.
 pub(crate) fn sheen(painter: &egui::Painter, rect: egui::Rect, radius: f32) {
     if rich(painter) {
-        gradient_mesh(
-            painter,
-            rect,
-            radius,
-            egui::Color32::from_white_alpha(26),
-            egui::Color32::from_black_alpha(46),
-        );
+        feathered_gradient(painter, rect, radius, white_tint(26), black_tint(46));
     }
 }
 
@@ -96,46 +121,70 @@ pub(crate) fn knob_shadow(painter: &egui::Painter, center: egui::Pos2, radius: f
     }
 }
 
-/// Paints a translucent vertical gradient mesh over `rect`'s rounded shape. A mesh has no
-/// anti-aliased edge, so it only ever tints a face egui already drew.
-fn gradient_mesh(
+/// `rect`'s rounded shape as a vertical gradient, `top` to `bottom`, with egui's own edge
+/// feathering: the opaque ring sits half a feather inside `rect` and a transparent ring half
+/// a feather outside, exactly where `rect_filled` puts its anti-aliased rim, so the mesh lands
+/// on the pixel grid as the rect would. A hard-edged mesh laid over a face missed that rim: on
+/// a half-pixel row it tinted the top edge and not the bottom one, and a hover square behind
+/// showed along the bottom (2026-10-29). The fan from the first point interpolates slightly
+/// radially; at these amounts it reads as vertical.
+fn feathered_gradient(
     painter: &egui::Painter,
     rect: egui::Rect,
     radius: f32,
     top: egui::Color32,
     bottom: egui::Color32,
 ) {
-    let points = rounded_points(rect, radius);
-    let mut mesh = egui::epaint::Mesh::default();
-    for p in &points {
-        let t = ((p.y - rect.top()) / rect.height().max(1.0)).clamp(0.0, 1.0);
-        mesh.colored_vertex(*p, top.lerp_to_gamma(bottom, t));
+    let f = feathering(painter);
+    if rect.width() <= f || rect.height() <= f {
+        painter.rect_filled(rect, radius, top.lerp_to_gamma(bottom, 0.5));
+        return;
     }
-    for i in 1..points.len() as u32 - 1 {
+    let color_at = |y: f32| {
+        let t = ((y - rect.top()) / rect.height().max(1.0)).clamp(0.0, 1.0);
+        top.lerp_to_gamma(bottom, t)
+    };
+    let inner = rounded_points(rect.shrink(f / 2.0), (radius - f / 2.0).max(0.0));
+    let mut mesh = egui::epaint::Mesh::default();
+    for p in &inner {
+        mesh.colored_vertex(*p, color_at(p.y));
+    }
+    let n = inner.len() as u32;
+    for i in 1..n - 1 {
         mesh.add_triangle(0, i, i + 1);
+    }
+    if f > 0.0 {
+        for p in rounded_points(rect.expand(f / 2.0), radius + f / 2.0) {
+            mesh.colored_vertex(p, egui::Color32::TRANSPARENT);
+        }
+        for i in 0..n {
+            let j = (i + 1) % n;
+            mesh.add_triangle(i, n + i, n + j);
+            mesh.add_triangle(i, n + j, j);
+        }
     }
     painter.add(egui::Shape::Mesh(mesh));
 }
 
-/// `rect_filled(rect, radius, fill)`, with a gentle gradient around `fill` when rich: 14 %
-/// toward white at the top, 18 % toward black at the bottom. The face is egui's own rounded
-/// rect, so its corners and anti-aliased edge are exactly a text field's or a dropdown's; the
-/// gradient is a translucent tint over it, never an outline.
+/// `rect_filled(rect, radius, fill)`, as a gentle gradient when rich: 14 % toward white at
+/// the top, 18 % toward black at the bottom, one feathered mesh with a rect's own corners
+/// and anti-aliased rim and never an outline (a 1 px stroke once cut the hover's corner dots).
 pub(crate) fn fill_rect(
     painter: &egui::Painter,
     rect: egui::Rect,
     radius: f32,
     fill: egui::Color32,
 ) {
-    painter.rect_filled(rect, radius, fill);
     if rich(painter) {
-        gradient_mesh(
+        feathered_gradient(
             painter,
             rect,
             radius,
-            egui::Color32::from_white_alpha(36),
-            egui::Color32::from_black_alpha(46),
+            lighten(fill, 0.14),
+            darken(fill, 0.18),
         );
+    } else {
+        painter.rect_filled(rect, radius, fill);
     }
 }
 
@@ -216,23 +265,55 @@ mod tests {
         }
     }
 
-    #[test]
-    fn rich_fill_is_a_gradient_that_stays_inside_its_rect() {
-        let drawn = shapes(Look::Rich, |p| {
-            fill_rect(p, rect(), 4.0, egui::Color32::from_gray(80))
-        });
-        let mesh = drawn
+    fn the_mesh(drawn: &[egui::Shape]) -> &egui::epaint::Mesh {
+        drawn
             .iter()
             .find_map(|s| match s {
                 egui::Shape::Mesh(m) => Some(m),
                 _ => None,
             })
-            .expect("a gradient mesh");
-        let top = mesh.vertices.iter().map(|v| v.color.r()).max().unwrap();
-        let bottom = mesh.vertices.last().unwrap().color.r();
-        assert!(top > bottom, "lighter at the top");
-        for v in &mesh.vertices {
-            assert!(rect().expand(0.01).contains(v.pos));
+            .expect("a gradient mesh")
+    }
+
+    /// The rich face is one feathered mesh: the opaque ring half a feather inside the rect,
+    /// coloured `lighten(fill, 0.14)` at its top and `darken(fill, 0.18)` at its bottom (the
+    /// gradient the pills had before the face was egui's own rect; a translucent
+    /// `from_white_alpha` tint once made the top three times as bright, 2026-10-29), and a
+    /// transparent ring half a feather outside; no rect and no outline beside it.
+    #[test]
+    fn rich_fill_is_one_feathered_gradient_mesh_with_the_old_colours() {
+        for fill in [egui::Color32::from_gray(60), egui::Color32::from_gray(10)] {
+            let drawn = shapes(Look::Rich, |p| fill_rect(p, rect(), 3.0, fill));
+            assert_eq!(drawn.len(), 1, "{drawn:?}");
+            let mesh = the_mesh(&drawn);
+            let f = 1.0 / crate::fonts::context().pixels_per_point();
+            let opaque: Vec<_> = mesh
+                .vertices
+                .iter()
+                .filter(|v| v.color.a() == 255)
+                .collect();
+            let clear: Vec<_> = mesh.vertices.iter().filter(|v| v.color.a() == 0).collect();
+            assert_eq!(opaque.len() + clear.len(), mesh.vertices.len());
+            assert_eq!(opaque.len(), clear.len());
+            let top = opaque
+                .iter()
+                .min_by(|a, b| a.pos.y.total_cmp(&b.pos.y))
+                .unwrap();
+            let bottom = opaque
+                .iter()
+                .max_by(|a, b| a.pos.y.total_cmp(&b.pos.y))
+                .unwrap();
+            assert!((top.pos.y - (rect().top() + f / 2.0)).abs() < 1e-3);
+            assert!((bottom.pos.y - (rect().bottom() - f / 2.0)).abs() < 1e-3);
+            let near = |a: egui::Color32, b: egui::Color32| {
+                (0..3).all(|i| (i32::from(a[i]) - i32::from(b[i])).abs() <= 1)
+            };
+            assert!(near(top.color, lighten(fill, 0.14)), "{:?}", top.color);
+            assert!(near(bottom.color, darken(fill, 0.18)), "{:?}", bottom.color);
+            let outer = rect().expand(f / 2.0 + 1e-3);
+            for v in &mesh.vertices {
+                assert!(outer.contains(v.pos), "{:?} outside {outer:?}", v.pos);
+            }
         }
     }
 

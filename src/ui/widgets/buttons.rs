@@ -769,7 +769,9 @@ mod corner_tests {
             }
         }
         let ctx = crate::fonts::context();
-        super::super::look::Look::set(&ctx, super::super::look::Look::Rich);
+        // Flat: the face is the rect itself; rich, it is `look::fill_rect`'s feathered mesh
+        // with the same corners (`look.rs`'s tests pin that).
+        super::super::look::Look::set(&ctx, super::super::look::Look::Flat);
         let out = ctx.run(egui::RawInput::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| draw(ui));
         });
