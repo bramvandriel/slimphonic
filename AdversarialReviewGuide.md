@@ -24,8 +24,9 @@ performance (3); reviewing a not-yet-built design doc (4); spec/API-
 surface completeness against an external standard (5); re-verifying old
 findings across repeated passes over time (6); untrusted input —
 foreign file decoding and third-party plugin loading, this project's
-actual attack surface (7); and dead code, stale `allow(dead_code)`
-reasons and irrelevant comments across the whole repo (8). Read chapter
+actual attack surface (7); dead code, stale `allow(dead_code)`
+reasons and irrelevant comments across the whole repo (8); and whether
+each feature and each of the user's decisions still earns its cost (9). Read chapter
 0 before running any review at all — it's the part that makes the rest
 trustworthy.
 
@@ -592,3 +593,86 @@ findings. Each one gets "delete" or a one-line replacement in the report.
 reason), delete or move to tests (used only by tests), keep with a
 better reason, and decided by the user (cite the decision). Like every
 review here, it changes nothing until the user says so.
+
+## 9. Do the features and decisions earn their cost?
+
+The other chapters ask whether code is right. This one asks whether it
+should exist in its current shape. It goes through the feature requests
+and the user's recorded decisions, and asks which of them brought
+unintended costs: code far more complex than the gain, CPU or memory spent
+on an improvement few would hear, or options in the UI that few users
+will understand or use. **It may challenge the user's assumptions and
+decisions, and the recommendations behind them**: that is its job, and
+Bram asked for it (2026-10-29). Run it after a feature series ships and
+before a large review-fix plan is built, so that fixes are not spent on
+code that should go.
+
+**Use a reviewer who did not recommend the decisions.** Chapter 0's rule
+holds twice over here. Many decisions were taken on an agent's
+recommendation, and the agent that proposed a design tends to defend it.
+Give the reviewer the record, not the reasons it was built.
+
+**Inputs.** `docs/design-notes.md` (what each plan decided and what
+shipped), the decision sections of the plans in `plans/` and
+`plans/done/` (each answer is dated there), `git log --stat` for each
+feature's commits, the benchmark numbers in those commit messages, and the
+latest adversarial-review report (which features produced findings).
+
+**For each feature, option or decision, weigh cost against benefit:**
+- **Code cost.** Lines and files it owns, the extra paths it adds (a
+  restart path, a cache, a worker, a second clock, a handover protocol),
+  the special cases other code must now respect, and how many review
+  findings it has produced. A feature that keeps producing majors is
+  telling you its shape is wrong.
+- **Run-time cost.** Its worst block and median from the benches, its
+  latency, its memory (at 48 kHz *and* at 192 kHz), its main-thread time.
+- **UI cost.** Each control, switch or menu entry it adds; whether a user
+  who has never read the plan can tell what it does from its label;
+  whether it defaults off (an option nobody turns on is still code
+  everybody pays for).
+- **Benefit, with evidence.** Can it be heard or seen? Prefer a measure to
+  an opinion: a null test or an alias level in dB for a quality setting,
+  a listening A/B, whether Bram's own songs use it, whether another DAW
+  offers it (cite the manual, as plan-review question 5 does). An
+  improvement under the noise floor of a typical mix, or one that needs a
+  test signal to show, is barely noticeable.
+
+**Questions that find the costly ones:**
+- Would anyone notice if it were removed, or set to its simplest
+  behaviour?
+- Is there a cheaper path that gives most of the gain (a preview before a
+  render, a fixed default instead of a switch, one rule instead of a list
+  of exceptions)?
+- Does the option exist because a decision was handed to the user rather
+  than made? Two settings that nobody can choose between are one setting.
+- Was it kept "just in case" or "for a future X" with no caller queued
+  (chapter 8's rule applies to features too)?
+- Did its cost grow after it was decided (a review found bugs, a memory
+  figure turned out wrong, a second unit was needed)? Then the decision
+  was taken on old numbers: ask again.
+- Does it reverse or contradict an earlier decision, and is the reason
+  stated?
+
+**Verdicts.** One per item: keep; simplify (name the simpler shape);
+shelve (revert it, with a `docs/design-notes.md` entry naming the commit
+to revive from, the known bugs, and the signals that would show it is
+needed after all); remove; or ask Bram. Shelving beats deleting a
+feature that may come back: the git history keeps it, the entry keeps
+the reasons.
+
+**Worked example (2026-10-29).** Asked which choices drove up
+complexity, Bram reversed five in one go: Keys Keep Tempo shelved (three
+review findings, a 64 ms latency and a per-voice stretcher for a niche
+use); the draft `clap.scratch-memory` extension dropped (a slot scheme
+for up to eight buffers per plugin, for an extension few plugins use);
+"view state is not unsaved work" replaced by one rule (everything saved
+counts); the JACK placeholders deleted (code with no caller queued); and
+offline stretch rendering given a cheap live preview, shown by one
+static colour, in place of a Status line plus a partial mark. Recorded
+in `plans/20261029.ReviewFixes.md`, section 6.
+
+**Report** a table ranked by cost over benefit: the item and where it was
+decided (plan and date), its cost (code, run time, UI), the evidence for
+its benefit, the verdict and the cheaper alternative. End with the
+questions for Bram in one go, each with a recommendation. Like every
+review here, it changes nothing until Bram decides.
