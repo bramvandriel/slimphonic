@@ -26,6 +26,10 @@ use curve::FadeShape;
 
 /// Length of the crossfade at the edges of a punch-in.
 pub(crate) const PUNCH_CROSSFADE_SECS: f64 = 0.010;
+/// The most a frame position or count may reach in the engine: 2^53, so every sum of a few
+/// of them stays far inside i64. A project file is bounded to 1e6 beats long before this;
+/// the clip player clamps to it again because it must not trust what it is handed.
+pub(crate) const MAX_CLIP_FRAMES: i64 = 1 << 53;
 /// The raised-cosine ramp every clip edge gets when "Declick clip edges" is on.
 pub(crate) const DECLICK_SECS: f64 = 0.003;
 /// The rate used when no audio device is open.
@@ -302,8 +306,9 @@ pub(crate) fn resolve_clips(inputs: &[ClipInput], mix: &MixSettings) -> Vec<Reso
         let c = &inputs[spans[k].input];
         let (s, e) = (spans[k].s, spans[k].e);
         let len_secs = e - s;
-        let start_frame = (s * rate).round() as i64;
-        let len_frames = (e * rate).round() as i64 - start_frame;
+        let bound = MAX_CLIP_FRAMES as f64;
+        let start_frame = (s * rate).round().clamp(-bound, bound) as i64;
+        let len_frames = (e * rate).round().clamp(-bound, bound) as i64 - start_frame;
 
         let (auto_in, law_in) = left_edge(&spans, k).unzip();
         let (auto_out, law_out) = right_edge(&spans, k).unzip();

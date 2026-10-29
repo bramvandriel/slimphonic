@@ -148,6 +148,64 @@ fn a_cropped_clip_stops_exactly_at_its_visible_end() {
     );
 }
 
+/// A schedule whose one clip was edited after resolving, as a corrupt file could leave it.
+fn corrupted(edit: impl FnOnce(&mut clip_mix::ResolvedClip)) -> ClipSchedule {
+    let buffer = constant(50_000, 0.5);
+    let mut schedule = schedule(false, &[(input(1, 0.0, 1.0, &buffer), buffer)]);
+    edit(&mut schedule.clips[0].clip);
+    schedule
+}
+
+#[test]
+fn a_huge_placement_cannot_overflow_the_clip_player() {
+    // Debug builds panic on i64 overflow; without the guard these overflow.
+    let edits: [fn(&mut clip_mix::ResolvedClip); 4] = [
+        |c| {
+            c.len_frames = i64::MAX;
+            c.start_frame = i64::MIN / 2;
+        },
+        |c| c.start_frame = i64::MAX - 10,
+        |c| {
+            c.len_frames = i64::MAX;
+            c.start_frame = 0;
+            c.source_offset_frames = i64::MAX;
+        },
+        |c| {
+            c.len_frames = i64::MIN;
+            c.start_frame = i64::MIN;
+        },
+    ];
+    for edit in edits {
+        let track = track_with(corrupted(edit));
+        let harness = playing_at(&track, 0);
+        for _ in 0..4 {
+            harness.render_frames(BLOCK);
+        }
+    }
+    // Off the resolved tempo the player rebuilds start and end from beats.
+    let mut off_tempo = corrupted(|c| {
+        c.start_beat = -1e300;
+        c.end_beat = 1e300;
+    });
+    off_tempo.tempo_bpm = 100.0;
+    let track = track_with(off_tempo);
+    let harness = playing_at(&track, 0);
+    harness.render_frames(BLOCK);
+}
+
+#[test]
+fn in_range_clips_play_bit_identically() {
+    // A clip placed and trimmed well inside the bound is played exactly by the reference law.
+    let buffer = ramp(100_000);
+    let mut clip = input(1, 1.0, 2.0, &buffer);
+    clip.trim_beats = 0.5;
+    let schedule = schedule(false, &[(clip, buffer)]);
+    let track = track_with(schedule.clone());
+    let harness = playing_at(&track, BEAT - 600);
+    let left = block_left(&harness, &track, 4_096);
+    assert_reference(&schedule, &left, BEAT as i64 - 600, RAMP, "in range");
+}
+
 #[test]
 fn a_trimmed_start_begins_at_the_trim() {
     let buffer = ramp(100_000);

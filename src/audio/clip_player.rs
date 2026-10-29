@@ -18,7 +18,7 @@
 
 use super::wrap_split::for_each_run;
 use super::AudioBuffer;
-use crate::clip_mix::ResolvedClip;
+use crate::clip_mix::{ResolvedClip, MAX_CLIP_FRAMES};
 use std::sync::atomic::{AtomicI64, AtomicU32, Ordering};
 use std::sync::Arc;
 
@@ -99,6 +99,8 @@ struct Active {
     index: usize,
     start: i64,
     len: i64,
+    /// The clip's `source_offset_frames`, bounded like `start` and `len`.
+    offset: i64,
 }
 
 fn ramp_gain(done: u32, ramp_len: u32) -> f32 {
@@ -180,16 +182,29 @@ fn play_run(
             break;
         }
         let clip = &scheduled.clip;
+        // Bounded once here, so no sum below can reach i64's edge (a hand-edited project
+        // can put any frame count into a schedule); in-range values pass untouched.
         let (start, len) = if at_resolved_tempo {
             (clip.start_frame, clip.len_frames)
         } else {
-            let start = (clip.start_beat * seconds_per_beat * timing.sr64).round() as i64;
-            let end = (clip.end_beat * seconds_per_beat * timing.sr64).round() as i64;
-            (start, end - start)
+            let frame = |beat: f64| {
+                ((beat * seconds_per_beat * timing.sr64).round() as i64)
+                    .clamp(-MAX_CLIP_FRAMES, MAX_CLIP_FRAMES)
+            };
+            let start = frame(clip.start_beat);
+            (start, frame(clip.end_beat) - start)
         };
+        let start = start.clamp(-MAX_CLIP_FRAMES, MAX_CLIP_FRAMES);
+        let len = len.clamp(0, MAX_CLIP_FRAMES);
+        let offset = clip.source_offset_frames.clamp(0, MAX_CLIP_FRAMES);
         // A clip still decoding is silent but covers, as it will once it plays.
         if start < to && start + len > from && len > 0 {
-            active[count] = Active { index, start, len };
+            active[count] = Active {
+                index,
+                start,
+                len,
+                offset,
+            };
             count += 1;
         }
     }
@@ -248,7 +263,7 @@ fn play_run(
                     let g = scheduled.clip.envelope_in(rel, a.len);
                     add_frame(
                         scheduled,
-                        rel,
+                        a.offset + rel,
                         g * remaining * scheduled.clip.gain,
                         &mut out[dst + f * channels..dst + (f + 1) * channels],
                     );
@@ -269,7 +284,7 @@ fn play_run(
                 let g = scheduled.clip.envelope_in(rel, a.len);
                 add_run(
                     scheduled,
-                    rel,
+                    a.offset + rel,
                     g * remaining * scheduled.clip.gain,
                     &mut out[dst..dst_end],
                     channels,
@@ -284,13 +299,12 @@ fn play_run(
     }
 }
 
-/// Adds frame `rel` of the clip's source, times `weight`, to one output frame.
+/// Adds frame `src` of the clip's source, times `weight`, to one output frame.
 #[inline]
-fn add_frame(scheduled: &ScheduledClip, rel: i64, weight: f32, out: &mut [f32]) {
+fn add_frame(scheduled: &ScheduledClip, src: i64, weight: f32, out: &mut [f32]) {
     let Some(buffer) = &scheduled.buffer else {
         return;
     };
-    let src = scheduled.clip.source_offset_frames + rel;
     if src < 0 || src as usize >= (buffer.samples.len() / 2).min(buffer.frames) {
         return;
     }
@@ -306,8 +320,8 @@ fn add_frame(scheduled: &ScheduledClip, rel: i64, weight: f32, out: &mut [f32]) 
     }
 }
 
-/// Adds the clip's source from frame `rel` on, times a constant `weight`, over `out`.
-fn add_run(scheduled: &ScheduledClip, rel: i64, weight: f32, out: &mut [f32], channels: usize) {
+/// Adds the clip's source from frame `first` on, times a constant `weight`, over `out`.
+fn add_run(scheduled: &ScheduledClip, first: i64, weight: f32, out: &mut [f32], channels: usize) {
     if weight == 0.0 {
         return;
     }
@@ -315,7 +329,6 @@ fn add_run(scheduled: &ScheduledClip, rel: i64, weight: f32, out: &mut [f32], ch
         return;
     };
     let available = (buffer.samples.len() / 2).min(buffer.frames) as i64;
-    let first = scheduled.clip.source_offset_frames + rel;
     let frames = (out.len() / channels) as i64;
     // The part of the run the source covers.
     let lo = (-first).clamp(0, frames);

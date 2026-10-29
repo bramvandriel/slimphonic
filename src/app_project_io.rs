@@ -22,6 +22,8 @@ use crate::{
 mod bypass_tests;
 #[cfg(test)]
 mod missing_plugin_tests;
+#[cfg(test)]
+mod placement_tests;
 
 /// `clip_placement::Placement` to and from its on-disk record; one pair
 /// for every instance kind.
@@ -126,15 +128,115 @@ fn stretch_to_data(s: crate::clip_mix::ClipStretch) -> project::StretchData {
     }
 }
 
-fn placement_from_data(d: project::PlacementData) -> crate::clip_placement::Placement {
-    crate::clip_placement::Placement {
+/// The longest start, trim or length a file may name, in beats. Frames stay far below 2^62
+/// at any rate, and an f32 still resolves 1/16 beat there.
+pub(crate) const MAX_PLACEMENT_BEATS: f32 = 1.0e6;
+/// Per-clip lines a load reports before "and N more".
+const PLACEMENT_LINES: usize = 20;
+
+/// What a load did to impossible placements: one capped report, and which freezes it
+/// touches (a freeze renders from the clips, so a dropped clip makes it out of date).
+#[derive(Default)]
+pub(crate) struct PlacementAudit {
+    /// Clips dropped, over the whole load.
+    dropped: usize,
+    /// Drops and clamps, so a caller can tell whether a call changed anything.
+    events: usize,
+    lines: usize,
+    /// Library entries whose placements or content changed, to find the tracks using them.
+    midi_ids: Vec<u64>,
+    sample_ids: Vec<u64>,
+    automation_ids: Vec<u64>,
+    /// Indices of tracks whose own instances changed.
+    tracks: Vec<usize>,
+}
+
+impl PlacementAudit {
+    fn line(&mut self, warnings: &mut LoadWarnings, text: String) {
+        self.events += 1;
+        self.lines += 1;
+        if self.lines <= PLACEMENT_LINES {
+            warnings.push(text);
+        }
+    }
+
+    fn drop_line(&mut self, warnings: &mut LoadWarnings, what: &str, why: &str) {
+        self.dropped += 1;
+        self.line(warnings, format!("{what}: clip dropped, {why}"));
+    }
+
+    /// The tail of the report: the lines past the cap, and the one summary.
+    fn finish(&self, warnings: &mut LoadWarnings) {
+        if self.lines > PLACEMENT_LINES {
+            warnings.push(format!("and {} more", self.lines - PLACEMENT_LINES));
+        }
+        if self.dropped > 0 {
+            warnings.push(format!(
+                "{} clips dropped; saving will remove them",
+                self.dropped
+            ));
+        }
+    }
+}
+
+/// One beat value of a placement: finite and within `lo..=MAX_PLACEMENT_BEATS`.
+fn placement_beats_ok(v: f32, lo: f32) -> Result<(), String> {
+    if !v.is_finite() {
+        Err("is not a number".to_string())
+    } else if v < lo {
+        Err(format!("is {v}"))
+    } else if v > MAX_PLACEMENT_BEATS {
+        Err(format!("is {v}, over {MAX_PLACEMENT_BEATS}"))
+    } else {
+        Ok(())
+    }
+}
+
+/// `clip_placement::Placement` from its on-disk record, or `None` (one report line) for a
+/// placement no editor could have made: a start or pinned length that is not a number, a
+/// negative start, a pinned length of zero or less, or any value over `MAX_PLACEMENT_BEATS`.
+/// A negative trim is clamped to 0, as editing can never make one. `what` names the clip.
+fn placement_from_data(
+    d: project::PlacementData,
+    warnings: &mut LoadWarnings,
+    audit: &mut PlacementAudit,
+    what: &str,
+) -> Option<crate::clip_placement::Placement> {
+    let bad = placement_beats_ok(d.start_beat, 0.0)
+        .map_err(|e| format!("start {e}"))
+        .and_then(|()| {
+            if d.trim_start.is_finite() {
+                placement_beats_ok(d.trim_start, f32::MIN).map_err(|e| format!("trim {e}"))
+            } else {
+                Err("trim is not a number".to_string())
+            }
+        })
+        .and_then(|()| match d.length {
+            Some(v) if v.is_finite() && v <= 0.0 => Err(format!("length is {v}")),
+            Some(v) => placement_beats_ok(v, 0.0).map_err(|e| format!("length {e}")),
+            None => Ok(()),
+        });
+    if let Err(why) = bad {
+        audit.drop_line(warnings, what, &why);
+        return None;
+    }
+    let trim_start = if d.trim_start < 0.0 {
+        audit.line(
+            warnings,
+            format!("{what}: trim {} clamped to 0", d.trim_start),
+        );
+        0.0
+    } else {
+        d.trim_start
+    };
+    Some(crate::clip_placement::Placement {
         start_beat: d.start_beat,
-        trim_start: d.trim_start,
+        trim_start,
         length: match d.length {
             Some(v) => crate::clip_placement::PlacementLength::Pinned(v),
             None => crate::clip_placement::PlacementLength::FollowsClip,
         },
-    }
+    })
 }
 
 /// `AudioInputBinding`/`InputChannels` to and from their on-disk record.
@@ -457,6 +559,7 @@ impl SlimphonicApp {
         // problems in one project don't overwrite each other down to
         // just the last one (see load_safety.rs's own doc comment).
         let mut warnings = LoadWarnings::default();
+        let mut audit = PlacementAudit::default();
 
         self.clear_previous_project();
         self.app_undo_stack.clear();
@@ -548,6 +651,7 @@ impl SlimphonicApp {
                     continue;
                 }
             };
+            let (lane_owner, lane_owner_id) = (clip.name.clone(), clip.id);
             clip.automation_lanes = automation_lanes_data
                 .into_iter()
                 .map(|lane_data| {
@@ -562,19 +666,30 @@ impl SlimphonicApp {
                             midi_clip::MidiAutomationTarget::ModWheel
                         }
                     };
+                    let before = audit.events;
                     let instances = lane_data
                         .instances
                         .into_iter()
-                        .map(|ad| {
+                        .filter_map(|ad| {
+                            let what = format!("MIDI clip {lane_owner:?}, automation lane");
+                            let placement = placement_from_data(
+                                ad.placement,
+                                &mut warnings,
+                                &mut audit,
+                                &what,
+                            )?;
                             let id = self.next_automation_instance_id;
                             self.next_automation_instance_id += 1;
-                            AutomationClipInstance {
+                            Some(AutomationClipInstance {
                                 id,
                                 clip_id: ad.clip_id,
-                                placement: placement_from_data(ad.placement),
-                            }
+                                placement,
+                            })
                         })
                         .collect();
+                    if audit.events > before {
+                        audit.midi_ids.push(lane_owner_id);
+                    }
                     midi_clip::MidiAutomationLane { target, instances }
                 })
                 .collect();
@@ -598,12 +713,32 @@ impl SlimphonicApp {
                 }
                 None => None,
             };
+            let natural_length_secs = if sld.natural_length_secs.is_finite()
+                && (0.0..=MAX_PLACEMENT_BEATS).contains(&sld.natural_length_secs)
+            {
+                sld.natural_length_secs
+            } else {
+                let fixed = if sld.natural_length_secs > MAX_PLACEMENT_BEATS {
+                    MAX_PLACEMENT_BEATS
+                } else {
+                    0.0
+                };
+                audit.line(
+                    &mut warnings,
+                    format!(
+                        "sample {:?}: length {} s clamped to {fixed}",
+                        sld.name, sld.natural_length_secs
+                    ),
+                );
+                audit.sample_ids.push(sld.id);
+                fixed
+            };
             self.sample_library.push(SampleLibraryClip {
                 id: sld.id,
                 name: sld.name,
                 color_override,
                 path: abs_path.clone(),
-                natural_length_secs: sld.natural_length_secs,
+                natural_length_secs,
                 tempo_bpm,
                 // A derived cache, not persisted; recomputed off-thread
                 // (plans/20260919.WaveformLodAndInlineAutomation.md Part
@@ -620,16 +755,41 @@ impl SlimphonicApp {
         let mut max_automation_clip_id = self.next_automation_clip_id;
         for ald in project_file.automation_library {
             max_automation_clip_id = max_automation_clip_id.max(ald.id + 1);
+            let mut points_fixed = 0;
             let points: Vec<automation::AutomationPoint> = ald
                 .points
                 .into_iter()
-                .map(|p| automation::AutomationPoint {
-                    id: p.id,
-                    time_beats: p.time_beats,
-                    value: p.value,
-                    tension: p.tension,
+                .filter_map(|p| {
+                    if !(p.time_beats.is_finite() && p.value.is_finite() && p.tension.is_finite()) {
+                        points_fixed += 1;
+                        return None;
+                    }
+                    let time_beats = p.time_beats.clamp(0.0, MAX_PLACEMENT_BEATS);
+                    points_fixed += usize::from(time_beats != p.time_beats);
+                    Some(automation::AutomationPoint {
+                        id: p.id,
+                        time_beats,
+                        value: p.value,
+                        tension: p.tension,
+                    })
                 })
                 .collect();
+            let length_beats = if ald.length_beats.is_finite() {
+                ald.length_beats.clamp(0.0, MAX_PLACEMENT_BEATS)
+            } else {
+                4.0
+            };
+            if points_fixed > 0 || length_beats != ald.length_beats {
+                audit.line(
+                    &mut warnings,
+                    format!(
+                        "automation clip {:?}: {points_fixed} point(s) dropped or clamped, \
+                         length {} beats clamped to {length_beats}",
+                        ald.name, ald.length_beats
+                    ),
+                );
+                audit.automation_ids.push(ald.id);
+            }
             let next_point_id = points.iter().map(|p| p.id + 1).max().unwrap_or(1);
             let color_override = color_from_data(ald.color, &ald.name, &mut warnings);
             let generator = ald
@@ -644,15 +804,15 @@ impl SlimphonicApp {
                     );
                     // The saved length is the clip's own (a meter change keeps
                     // it); one too short for its fades is lifted.
-                    let length = if ald.length_beats.is_finite() && ald.length_beats > 0.0 {
-                        if ald.length_beats < minimum {
+                    let length = if length_beats.is_finite() && length_beats > 0.0 {
+                        if length_beats < minimum {
                             warnings.push(format!(
                                 "LFO-macher \"{}\": length {} beats is shorter than its fades, \
                                  using {minimum}",
-                                clip.name, ald.length_beats
+                                clip.name, length_beats
                             ));
                         }
-                        ald.length_beats.max(minimum)
+                        length_beats.max(minimum)
                     } else {
                         clip.length_beats
                     };
@@ -662,7 +822,7 @@ impl SlimphonicApp {
                 }
                 None => {
                     let mut clip =
-                        automation::AutomationLibraryClip::new(ald.id, ald.name, ald.length_beats);
+                        automation::AutomationLibraryClip::new(ald.id, ald.name, length_beats);
                     clip.points = points;
                     clip.next_point_id = next_point_id;
                     clip
@@ -857,6 +1017,7 @@ impl SlimphonicApp {
             // finished loading above, before this track loop starts, so a
             // by-id reference to one can be checked inline here; references
             // to tracks wait below until every track exists.
+            let events_before = audit.events;
             for mid in td.midi_instances {
                 if !self.midi_library.iter().any(|c| c.id == mid.midi_id) {
                     warnings.push(format!(
@@ -865,12 +1026,25 @@ impl SlimphonicApp {
                     ));
                     continue;
                 }
+                let what = format!(
+                    "track {}, MIDI clip {:?}",
+                    idx + 1,
+                    self.midi_library
+                        .iter()
+                        .find(|c| c.id == mid.midi_id)
+                        .map_or("", |c| c.name.as_str())
+                );
+                let Some(placement) =
+                    placement_from_data(mid.placement, &mut warnings, &mut audit, &what)
+                else {
+                    continue;
+                };
                 let id = self.next_midi_instance_id;
                 self.next_midi_instance_id += 1;
                 track.midi_instances.push(MidiClipInstance {
                     id,
                     midi_id: mid.midi_id,
-                    placement: placement_from_data(mid.placement),
+                    placement,
                 });
             }
             let mut invalid_clip_fields = 0;
@@ -883,6 +1057,19 @@ impl SlimphonicApp {
                     ));
                     continue;
                 }
+                let what = format!(
+                    "track {}, sample {:?}",
+                    idx + 1,
+                    self.sample_library
+                        .iter()
+                        .find(|c| c.id == sd.sample_id)
+                        .map_or("", |c| c.name.as_str())
+                );
+                let Some(placement) =
+                    placement_from_data(sd.placement, &mut warnings, &mut audit, &what)
+                else {
+                    continue;
+                };
                 let id = self.next_sample_instance_id;
                 self.next_sample_instance_id += 1;
                 let (fade_in, fade_out, gain_db, invalid) = sample_clip_fields_from_data(&sd);
@@ -892,7 +1079,7 @@ impl SlimphonicApp {
                 track.sample_instances.push(SampleClipInstance {
                     id,
                     sample_id: sd.sample_id,
-                    placement: placement_from_data(sd.placement),
+                    placement,
                     fade_in,
                     fade_out,
                     gain_db,
@@ -921,13 +1108,29 @@ impl SlimphonicApp {
                     ));
                     continue;
                 }
+                let what = format!(
+                    "track {}, automation clip {:?}",
+                    idx + 1,
+                    self.automation_library
+                        .iter()
+                        .find(|c| c.id == ad.clip_id)
+                        .map_or("", |c| c.name.as_str())
+                );
+                let Some(placement) =
+                    placement_from_data(ad.placement, &mut warnings, &mut audit, &what)
+                else {
+                    continue;
+                };
                 let id = self.next_automation_instance_id;
                 self.next_automation_instance_id += 1;
                 track.automation_instances.push(AutomationClipInstance {
                     id,
                     clip_id: ad.clip_id,
-                    placement: placement_from_data(ad.placement),
+                    placement,
                 });
+            }
+            if audit.events > events_before {
+                audit.tracks.push(idx);
             }
             if let Some(track) = self.tracks.get_mut(idx) {
                 track.lost_targets = td.lost_targets.clone();
@@ -1159,6 +1362,7 @@ impl SlimphonicApp {
             }
         }
 
+        self.drop_overlong_placements(&mut warnings, &mut audit);
         self.pin_generated_instance_trims();
         self.point_frozen_dir_at(&dir);
         self.refresh_frozen_audio();
@@ -1166,6 +1370,9 @@ impl SlimphonicApp {
         let _ = crate::settings::remember_recent_project(&dir);
         self.project_dir = Some(dir);
         self.settle_freezes();
+        let changed = self.tracks_touched_by(&audit);
+        self.mark_freezes_stale_for(&changed);
+        audit.finish(&mut warnings);
         self.mark_saved();
         let mut message = warnings
             .into_status_message("Project loaded with issues")
@@ -1176,6 +1383,97 @@ impl SlimphonicApp {
         }
         self.status_message = Some(message);
         Ok(())
+    }
+
+    /// Drops every placement whose effective length, once the libraries are in, is over
+    /// `MAX_PLACEMENT_BEATS` (a follow-the-clip placement of a huge library entry).
+    fn drop_overlong_placements(
+        &mut self,
+        warnings: &mut LoadWarnings,
+        audit: &mut PlacementAudit,
+    ) {
+        let ok = |len: f32| len.is_finite() && len <= MAX_PLACEMENT_BEATS;
+        let (tempo, bar) = (self.tempo_bpm, self.bar_beats());
+        for (idx, track) in self.tracks.iter_mut().enumerate() {
+            let mut dropped = Vec::new();
+            let midi = &self.midi_library;
+            track.midi_instances.retain(|i| {
+                let keep = ok(i.effective_length(midi, bar));
+                if !keep {
+                    dropped.push(format!("track {}, MIDI clip", idx + 1));
+                }
+                keep
+            });
+            let samples = &self.sample_library;
+            track.sample_instances.retain(|i| {
+                let keep = ok(i.length_beats(samples, tempo));
+                if !keep {
+                    dropped.push(format!("track {}, sample", idx + 1));
+                }
+                keep
+            });
+            let automation = &self.automation_library;
+            track.automation_instances.retain(|i| {
+                let keep = ok(i.effective_length(automation));
+                if !keep {
+                    dropped.push(format!("track {}, automation clip", idx + 1));
+                }
+                keep
+            });
+            if !dropped.is_empty() {
+                audit.tracks.push(idx);
+            }
+            for what in dropped {
+                audit.drop_line(warnings, &what, "its length is over the limit");
+            }
+        }
+        for clip in &mut self.midi_library {
+            let automation = &self.automation_library;
+            let before = clip
+                .automation_lanes
+                .iter()
+                .map(|l| l.instances.len())
+                .sum::<usize>();
+            for lane in &mut clip.automation_lanes {
+                lane.instances
+                    .retain(|i| ok(i.effective_length(automation)));
+            }
+            let after = clip
+                .automation_lanes
+                .iter()
+                .map(|l| l.instances.len())
+                .sum::<usize>();
+            for _ in after..before {
+                audit.drop_line(
+                    warnings,
+                    &format!("MIDI clip {:?}, automation lane", clip.name),
+                    "its length is over the limit",
+                );
+                audit.midi_ids.push(clip.id);
+            }
+        }
+    }
+
+    /// Ids of the tracks a load's drops and clamps touched: those whose own instances
+    /// changed and those playing a library entry that changed.
+    fn tracks_touched_by(&self, audit: &PlacementAudit) -> Vec<u64> {
+        self.tracks
+            .iter()
+            .enumerate()
+            .filter(|(idx, t)| {
+                audit.tracks.contains(idx)
+                    || t.midi_instances
+                        .iter()
+                        .any(|i| audit.midi_ids.contains(&i.midi_id))
+                    || t.sample_instances
+                        .iter()
+                        .any(|i| audit.sample_ids.contains(&i.sample_id))
+                    || t.automation_instances
+                        .iter()
+                        .any(|i| audit.automation_ids.contains(&i.clip_id))
+            })
+            .map(|(_, t)| t.id)
+            .collect()
     }
 
     /// A parameter as the project file names it (tracks by id, effect slots
