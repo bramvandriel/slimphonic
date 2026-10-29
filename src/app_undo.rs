@@ -62,8 +62,9 @@ pub(crate) fn placement_key(
 struct MidiClipSnapshot {
     id: u64,
     name: String,
-    /// (note, start, length, velocity)
-    notes: Vec<(u8, f32, f32, u8)>,
+    /// (note, start, length, velocity, release velocity, expressions as
+    /// (kind, [(offset, value)]))
+    notes: Vec<NoteSnapshot>,
     loop_markers: (f32, f32),
     /// The clip-bound lanes: label and placements (clip id, start, trim,
     /// pinned length).
@@ -71,6 +72,8 @@ struct MidiClipSnapshot {
     /// A parameter edit that changes no note (a muted row's Note) is still an edit.
     generator: Option<crate::project::GeneratorData>,
 }
+
+type NoteSnapshot = (u8, f32, f32, u8, u8, Vec<(String, Vec<(f32, f32)>)>);
 
 /// One library MIDI clip as the dirty fingerprint sees it.
 fn midi_clip_snapshot(c: &midi_clip::MidiClip) -> MidiClipSnapshot {
@@ -80,7 +83,25 @@ fn midi_clip_snapshot(c: &midi_clip::MidiClip) -> MidiClipSnapshot {
         notes: c
             .notes
             .iter()
-            .map(|n| (n.note, n.start_beat, n.length_beats, n.velocity))
+            .map(|n| {
+                let expressions = n
+                    .expressions
+                    .iter()
+                    .map(|e| {
+                        let points = e.points.iter().map(|p| (p.offset_beats, p.value));
+                        (format!("{:?}", e.kind), points.collect())
+                    })
+                    .collect();
+                let (note, start, length) = (n.note, n.start_beat, n.length_beats);
+                (
+                    note,
+                    start,
+                    length,
+                    n.velocity,
+                    n.release_velocity,
+                    expressions,
+                )
+            })
             .collect(),
         loop_markers: c.loop_markers(),
         lanes: c

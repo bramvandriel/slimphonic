@@ -1323,10 +1323,30 @@ impl SlimphonicApp {
             } else {
                 self.upstream_hash(source, path)
             };
+            // A routed source is heard at its cable's gain.
+            let hash = match kind {
+                UpstreamKind::Routed => {
+                    hashed(|h| (hash, self.route_gain_bits(source, id)).hash(h))
+                }
+                _ => hash,
+            };
             digest.upstream.push((source, kind, hash));
         }
         path.pop();
         digest
+    }
+
+    /// The gain of `source`'s cable into track `target`, as bits.
+    fn route_gain_bits(&self, source: u64, target: u64) -> u32 {
+        self.tracks
+            .iter()
+            .find(|t| t.id == source)
+            .and_then(|t| {
+                t.route_targets
+                    .iter()
+                    .find(|e| e.target == RouteTarget::Track(target))
+            })
+            .map_or(0, |e| e.gain.to_bits())
     }
 
     /// What a downstream track hears of `source`. A track frozen with its
@@ -1368,6 +1388,11 @@ impl SlimphonicApp {
             }
             // The variant, not the ratio: ToTempo follows the song tempo on its own.
             format!("{:?}", inst.stretch).hash(h);
+            format!("{:?} {:?}", inst.fade_in, inst.fade_out).hash(h);
+            inst.gain_db.to_bits().hash(h);
+        }
+        if !track.sample_instances.is_empty() {
+            self.declick_clip_edges.hash(h);
         }
         if let Some(groovebox) = &track.groovebox {
             let data = project::groovebox_to_data(groovebox);
@@ -2430,6 +2455,82 @@ mod tests {
         let (stale, hover) = source_edit_goes_stale(TapPoint::Wet, SlotInput::Midi);
         assert!(stale);
         assert!(hover.contains("(MIDI) changed"), "{hover}");
+    }
+
+    #[test]
+    fn a_release_velocity_or_expression_edit_makes_a_frozen_track_stale() {
+        for edit in 0..2 {
+            let mut r = rig();
+            r.app.midi_library[0]
+                .notes
+                .push(crate::midi_clip::MidiNote {
+                    id: 1,
+                    note: 60,
+                    start_beat: 0.0,
+                    length_beats: 1.0,
+                    velocity: 100,
+                    release_velocity: 64,
+                    expressions: Vec::new(),
+                });
+            r.freeze(TapPoint::Dry);
+            assert!(!goes_stale(&mut r.app, r.id));
+            let note = &mut r.app.midi_library[0].notes[0];
+            if edit == 0 {
+                note.release_velocity = 10;
+            } else {
+                note.set_expression(crate::midi_clip::NoteExpressionKind::Pan, 0.5);
+            }
+            assert!(goes_stale(&mut r.app, r.id), "edit {edit}");
+        }
+    }
+
+    #[test]
+    fn a_fade_or_gain_edit_on_a_sample_clip_makes_a_frozen_track_stale() {
+        for edit in 0..3 {
+            let mut r = rig();
+            r.app.tracks[r.idx]
+                .sample_instances
+                .push(crate::SampleClipInstance {
+                    id: 77,
+                    sample_id: 78,
+                    placement: crate::clip_placement::Placement::at(0.0),
+                    fade_in: crate::clip_mix::ClipFade::default(),
+                    fade_out: crate::clip_mix::ClipFade::default(),
+                    gain_db: 0.0,
+                    stretch: crate::clip_mix::ClipStretch::Off,
+                });
+            r.freeze(TapPoint::Dry);
+            assert!(!goes_stale(&mut r.app, r.id));
+            let inst = &mut r.app.tracks[r.idx].sample_instances[0];
+            match edit {
+                0 => inst.fade_in.manual_secs = Some(0.5),
+                1 => inst.gain_db = -6.0,
+                _ => r.app.declick_clip_edges = !r.app.declick_clip_edges,
+            }
+            assert!(goes_stale(&mut r.app, r.id), "edit {edit}");
+        }
+    }
+
+    #[test]
+    fn a_route_gain_change_makes_a_wet_freeze_stale() {
+        let mut r = rig();
+        let source = add_second_track(&mut r);
+        assert!(r.app.connect_route(source, RouteTarget::Track(r.id), 80.0));
+        r.freeze(TapPoint::Wet);
+        assert!(!goes_stale(&mut r.app, r.id));
+        let idx = r.app.tracks.iter().position(|t| t.id == source).unwrap();
+        let target = RouteTarget::Track(r.id);
+        let edge = r.app.tracks[idx]
+            .route_targets
+            .iter_mut()
+            .find(|e| e.target == target);
+        edge.unwrap().gain = 40.0;
+        assert!(goes_stale(&mut r.app, r.id));
+        assert!(
+            why(&r.app, r.id).contains("(routed in) changed"),
+            "{}",
+            why(&r.app, r.id)
+        );
     }
 
     #[test]
