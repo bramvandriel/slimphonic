@@ -10,13 +10,45 @@
 #![allow(dead_code)]
 
 pub(crate) mod child;
+pub(crate) mod downloads;
 pub(crate) mod names;
 pub(crate) mod protocol;
 pub(crate) mod recipe;
+pub(crate) mod sign_in;
 
+#[cfg(test)]
+mod downloads_tests;
 #[cfg(test)]
 mod names_tests;
 #[cfg(test)]
 mod protocol_tests;
 #[cfg(test)]
 mod recipe_tests;
+#[cfg(test)]
+mod sign_in_tests;
+
+use std::path::PathBuf;
+
+/// Where the web child keeps its logins, site data and cache:
+/// `$XDG_DATA_HOME/slimphonic/online` (`~/.local/share/slimphonic/online`).
+pub(crate) fn default_data_dir() -> PathBuf {
+    std::env::var_os("XDG_DATA_HOME")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")))
+        .unwrap_or_else(std::env::temp_dir)
+        .join("slimphonic/online")
+}
+
+/// Where downloads go by default: `~/Samples/Online`, a folder per service in it.
+pub(crate) fn default_download_root() -> PathBuf {
+    std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir)
+        .join("Samples/Online")
+}
+
+/// The folder a download is written to until it is complete, inside the download root
+/// (same filesystem, so the final rename is atomic) but outside every service's folder,
+/// so a half file never lists as a sample.
+pub(crate) const INCOMING_DIR: &str = ".incoming";

@@ -9,6 +9,7 @@ mod tests;
 mod view;
 
 use std::io::Write;
+use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
@@ -22,14 +23,48 @@ pub(crate) const CHILD_ENV: &str = "SLIMPHONIC_WEB";
 #[serde(tag = "mode", rename_all = "kebab-case")]
 pub(crate) enum ChildArgs {
     /// The normal mode: wait for `Embed`, then live inside the wrapper window.
-    Embed,
-    /// A plain window of its own, for development and the O0 comparison.
+    Embed(Session),
+    /// A plain window of its own, for development and the docking comparison.
     Standalone {
         #[serde(default)]
         site: Option<String>,
+        #[serde(flatten)]
+        session: Session,
     },
     /// Load the libraries, report, exit.
     CheckLibs,
+}
+
+/// Where a window's data lives; the app passes both, a development run takes the defaults.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub(crate) struct Session {
+    /// Logins, site data and cache (`default_data_dir`).
+    #[serde(default)]
+    pub data_dir: Option<PathBuf>,
+    /// The download root, a folder per service in it (`default_download_root`).
+    #[serde(default)]
+    pub downloads: Option<PathBuf>,
+    /// WebKit's bubblewrap sandbox for its web processes (plan D9).
+    #[serde(default = "yes")]
+    pub sandbox: bool,
+}
+
+fn yes() -> bool {
+    true
+}
+
+impl Session {
+    pub(crate) fn data_dir(&self) -> PathBuf {
+        self.data_dir
+            .clone()
+            .unwrap_or_else(super::default_data_dir)
+    }
+
+    pub(crate) fn downloads(&self) -> PathBuf {
+        self.downloads
+            .clone()
+            .unwrap_or_else(super::default_download_root)
+    }
 }
 
 /// What `check-libs` prints: one line, then the child exits 0.

@@ -1,20 +1,42 @@
 //! Test-only: the web child's arguments and its library loading.
 
-use super::{ffi, ChildArgs, LibsReport};
+use std::path::PathBuf;
+
+use super::{ffi, ChildArgs, LibsReport, Session};
 
 #[test]
 fn the_child_reads_its_mode_from_one_json_value() {
     let parse = |s: &str| serde_json::from_str::<ChildArgs>(s);
-    assert_eq!(parse(r#"{"mode":"embed"}"#).unwrap(), ChildArgs::Embed);
+    let defaults = Session {
+        data_dir: None,
+        downloads: None,
+        sandbox: true,
+    };
+    assert_eq!(
+        parse(r#"{"mode":"embed"}"#).unwrap(),
+        ChildArgs::Embed(defaults.clone())
+    );
+    assert_eq!(
+        parse(r#"{"mode":"embed","data_dir":"/d","downloads":"/s","sandbox":false}"#).unwrap(),
+        ChildArgs::Embed(Session {
+            data_dir: Some(PathBuf::from("/d")),
+            downloads: Some(PathBuf::from("/s")),
+            sandbox: false,
+        })
+    );
     assert_eq!(
         parse(r#"{"mode":"standalone","site":"bandlab"}"#).unwrap(),
         ChildArgs::Standalone {
-            site: Some("bandlab".into())
+            site: Some("bandlab".into()),
+            session: defaults.clone(),
         }
     );
     assert_eq!(
         parse(r#"{"mode":"standalone"}"#).unwrap(),
-        ChildArgs::Standalone { site: None }
+        ChildArgs::Standalone {
+            site: None,
+            session: defaults,
+        }
     );
     assert_eq!(
         parse(r#"{"mode":"check-libs"}"#).unwrap(),
