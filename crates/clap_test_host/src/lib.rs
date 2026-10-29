@@ -871,6 +871,52 @@ pub fn assert_process_never_allocates_with_tempo(
     assert_eq!(alloc_counter::thread_free_count(), frees, "frees");
 }
 
+/// `process` with `count` parameter events in one block (far past what our
+/// host sends, spread over the block in time order, every param in turn)
+/// allocates and frees nothing once warmed up: the plugin's event list is
+/// built with its capacity and drops the rest. Needs the counting allocator
+/// as [`assert_process_never_allocates`] does.
+pub fn assert_dense_param_events_never_allocate(
+    entry: &ClapPluginEntry,
+    plugin_id: &CStr,
+    is_instrument: bool,
+    count: usize,
+) {
+    const BLOCK: usize = 256;
+    let plugin = TestPlugin::new(entry, plugin_id);
+    let params = plugin.params();
+    assert!(
+        !params.is_empty(),
+        "a plugin without params has no dense block"
+    );
+    let events: Vec<ClapEventParamValue> = (0..count)
+        .map(|i| {
+            let (id, min, max) = params[i % params.len()];
+            let t = (i % 7) as f64 / 7.0;
+            param_event((i * BLOCK / count) as u32, id, min + (max - min) * t)
+        })
+        .collect();
+    let input: Vec<f32> = (0..BLOCK)
+        .map(|i| ((i % 17) as f32 / 17.0 - 0.5) * 0.8)
+        .collect();
+    let input = (!is_instrument).then_some((input.as_slice(), input.as_slice()));
+    let (mut l, mut r) = (vec![0.0f32; BLOCK], vec![0.0f32; BLOCK]);
+    for _ in 0..4 {
+        plugin.process_params(input, &mut l, &mut r, &events);
+    }
+    let allocs = alloc_counter::thread_alloc_count();
+    let frees = alloc_counter::thread_free_count();
+    for n in 0..8 {
+        plugin.process_params(input, &mut l, &mut r, &events);
+        assert!(
+            l.iter().chain(&r).all(|s| s.is_finite()),
+            "non-finite output in block {n}"
+        );
+    }
+    assert_eq!(alloc_counter::thread_alloc_count(), allocs, "allocations");
+    assert_eq!(alloc_counter::thread_free_count(), frees, "frees");
+}
+
 /// The shared concurrency test. One thread runs `process` (a decaying
 /// noise input for an effect, a note every few blocks for an instrument,
 /// a `reset` now and then) until `TARGET_BLOCKS` blocks and `TARGET_LOADS`

@@ -182,7 +182,7 @@ struct AudioState {
     /// This block's own `(time, param_id, value)` events, bucketed once
     /// up front -- persisted and `clear()`-ed (never reallocated) each
     /// `plugin_process` call.
-    events: Vec<(u32, u32, f64)>,
+    events: clap_plugin_support::ParamEvents,
 }
 
 impl AudioState {
@@ -264,7 +264,7 @@ fn new_instance(host: *const ClapHost) -> Plugin {
             lookahead_r: LookaheadBuffer::new(MAX_LOOKAHEAD_SAMPLES),
             sidechain_hp_applied_hz: PARAM_SPECS[PARAM_SIDECHAIN_HP as usize].default as f32,
             sidechain_lp_applied_hz: PARAM_SPECS[PARAM_SIDECHAIN_LP as usize].default as f32,
-            events: Vec::new(),
+            events: clap_plugin_support::ParamEvents::new(),
         },
     )
 }
@@ -357,7 +357,7 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
                 shared.set_value(ev.param_id, ev.value);
                 inst.events.push(((*header).time, ev.param_id, ev.value));
             }
-            inst.events.sort_by_key(|&(time, _, _)| time);
+            inst.events.sort();
         }
 
         // Re-derived every block: param changes from `state_load`/`flush`
@@ -634,6 +634,18 @@ mod alloc_tests {
     #[test]
     fn process_neither_allocates_nor_frees() {
         clap_test_host::assert_process_never_allocates(&super::clap_entry, super::PLUGIN_ID, false);
+    }
+
+    /// A block of 5000 param events (past `PARAM_EVENT_CAPACITY`) allocates nothing:
+    /// the list was built with its capacity and the rest is dropped.
+    #[test]
+    fn process_with_5000_param_events_allocates_nothing() {
+        clap_test_host::assert_dense_param_events_never_allocate(
+            &super::clap_entry,
+            super::PLUGIN_ID,
+            false,
+            5000,
+        );
     }
 }
 
