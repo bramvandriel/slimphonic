@@ -805,10 +805,12 @@ impl SlimphonicApp {
             .iter()
             .filter(|c| c.show_editor)
             .map(|c| EditorWindow::Automation(c.id));
+        let online = self.online.show.then_some(EditorWindow::OnlineLibraries);
         instruments
             .chain(effects)
             .chain(piano_rolls)
             .chain(automation)
+            .chain(online)
             .collect()
     }
 
@@ -860,6 +862,7 @@ impl SlimphonicApp {
                 }
             }
             EditorWindow::WebInspector(_) => {}
+            EditorWindow::OnlineLibraries => self.online.shown(),
         }
     }
 
@@ -902,6 +905,9 @@ impl SlimphonicApp {
             .collect();
         for id in automation {
             self.close_automation_editor(id);
+        }
+        if self.online.show && keep != Some(EditorWindow::OnlineLibraries) {
+            self.online.hide(now);
         }
     }
 

@@ -299,7 +299,7 @@ pub(super) fn selectable_row(
 const MIN_SEARCH_CHARS: usize = 2;
 
 /// Whether `query` is long enough to filter (see `MIN_SEARCH_CHARS`).
-fn search_active(query: &str) -> bool {
+pub(super) fn search_active(query: &str) -> bool {
     query.chars().count() >= MIN_SEARCH_CHARS
 }
 
@@ -1947,6 +1947,23 @@ impl SlimphonicApp {
         scroll_to_selection: bool,
     ) {
         let root = self.sample_libraries[library_index].root.clone();
+        // Taken out of `self` for the `&mut self` walk.
+        let mut expanded = std::mem::take(&mut self.sample_libraries[library_index].expanded);
+        self.draw_sample_folder_body(ui, &root, &mut expanded, order, scroll_to_selection);
+        self.sample_libraries[library_index].expanded = expanded;
+    }
+
+    /// The body of any library folder, a user's library or an Online libraries service:
+    /// its tree with `expanded` open, or the search results under it.
+    pub(super) fn draw_sample_folder_body(
+        &mut self,
+        ui: &mut egui::Ui,
+        root: &Path,
+        expanded: &mut std::collections::HashSet<PathBuf>,
+        order: &mut Vec<PathBuf>,
+        scroll_to_selection: bool,
+    ) {
+        let root = root.to_path_buf();
         if search_active(self.browser_filters.get(self.left_tab)) {
             let all = self.sample_dir_cache.files_under(&root);
             let wavs: Vec<PathBuf> =
@@ -1970,10 +1987,7 @@ impl SlimphonicApp {
                 );
             }
         } else {
-            // Taken out of `self` for the recursive `&mut self` walk.
-            let mut expanded = std::mem::take(&mut self.sample_libraries[library_index].expanded);
-            self.draw_sample_tree_node(ui, &root, 0, &mut expanded, order, scroll_to_selection);
-            self.sample_libraries[library_index].expanded = expanded;
+            self.draw_sample_tree_node(ui, &root, 0, expanded, order, scroll_to_selection);
         }
     }
 
@@ -2758,7 +2772,7 @@ impl SlimphonicApp {
         egui::CentralPanel::default()
             .frame(egui::Frame::none())
             .show_inside(ui, |ui| {
-                if self.sample_libraries.is_empty() {
+                if self.sample_libraries.is_empty() && self.online.recipes.is_empty() {
                     // An empty Samples tab shows only the button.
                     return;
                 }
@@ -2811,6 +2825,7 @@ impl SlimphonicApp {
                     .animated(false)
                     .auto_shrink([false, true])
                     .show(ui, |ui| {
+                        self.draw_online_libraries_section(ui, &mut order, scroll_to_selection);
                         for i in 0..self.sample_libraries.len() {
                             let name = self.sample_libraries[i].name.clone();
                             let root = self.sample_libraries[i].root.clone();

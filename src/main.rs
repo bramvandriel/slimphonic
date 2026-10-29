@@ -28,6 +28,7 @@ mod app_midi_links;
 mod app_midi_record;
 mod app_midi_sync;
 mod app_missing;
+mod app_online_libraries;
 mod app_plugin_host;
 mod app_project_io;
 mod app_routing;
@@ -1361,6 +1362,8 @@ struct SlimphonicApp {
     pending_input_connects: Vec<app_inputs::PendingInputConnect>,
     /// The Web tab's catalogue, installs and records (`app_web_catalog.rs`).
     pub(crate) web_catalog: app_web_catalog::WebCatalog,
+    /// The Online libraries' window and web child (`app_online_libraries.rs`).
+    pub(crate) online: app_online_libraries::OnlineLibraries,
     /// Where inputs are listed and opened: the audio backend's per-device
     /// capture (libpulse), or a fake in tests.
     input_backend: Arc<dyn audio_input::AudioInputBackend>,
@@ -1666,6 +1669,7 @@ impl SlimphonicApp {
         .collect::<Vec<_>>();
         Self {
             web_catalog,
+            online: app_online_libraries::OnlineLibraries::new(),
             automation_target_names: Vec::new(),
             last_touched_parameter: None,
             recent_touches: parameters::RecentTouches::default(),
@@ -2127,6 +2131,7 @@ impl eframe::App for SlimphonicApp {
         self.poll_plugin_params();
         self.grow_groovebox_rows_to_filled_pads();
         self.destroy_long_hidden_editors(self.ui_time);
+        self.poll_online_libraries();
         self.drain_plugin_log();
         self.refresh_inherited_colors();
         self.sync_plugin_track_info();
@@ -2353,6 +2358,7 @@ impl eframe::App for SlimphonicApp {
         self.draw_piano_roll_windows(ctx);
         self.draw_automation_editor_windows(ctx);
         self.draw_web_inspector(ctx);
+        self.draw_online_libraries_window(ctx);
 
         self.draw_folder_picker_window(ctx);
         self.draw_missing_plugin_dialogs(ctx);

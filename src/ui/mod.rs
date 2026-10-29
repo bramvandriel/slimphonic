@@ -33,6 +33,7 @@ mod luthier_ui;
 mod missing_plugin_ui;
 mod mixer;
 pub(crate) use mixer::MasterMeterState;
+mod online_libraries_ui;
 mod panel_probe;
 mod parametric_eq_ui;
 pub(crate) mod plugin_facts;

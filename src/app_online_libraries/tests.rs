@@ -1,0 +1,341 @@
+//! Test-only: the app side of Online libraries against an in-process child (pipes and
+//! scripted lines), and the editor-window rule with the online window in it.
+
+use std::io::Write;
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
+use super::{Link, Notice, OnlineLibraries, ONLINE_WINDOW_DESTROY_AFTER_HIDDEN_SECS};
+use crate::editor_window::EditorWindow;
+use crate::online_libraries::protocol::{to_line, Command, Event};
+
+fn temp_dir(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("online_app_{name}_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+/// A fake child: the app's side linked to pipes the test writes events into.
+struct Fake {
+    online: OnlineLibraries,
+    events: std::io::PipeWriter,
+    commands: std::io::PipeReader,
+    _stderr: std::io::PipeWriter,
+    dir: PathBuf,
+}
+
+fn fake(name: &str) -> Fake {
+    let dir = temp_dir(name);
+    let mut online = OnlineLibraries::with_folders(dir.join("data"), dir.join("Online"));
+    let (stdout_r, stdout_w) = std::io::pipe().unwrap();
+    let (stdin_r, stdin_w) = std::io::pipe().unwrap();
+    let (stderr_r, stderr_w) = std::io::pipe().unwrap();
+    online.attach(Link::new(stdin_w, stdout_r, stderr_r, || {}), None);
+    Fake {
+        online,
+        events: stdout_w,
+        commands: stdin_r,
+        _stderr: stderr_w,
+        dir,
+    }
+}
+
+impl Fake {
+    fn say(&mut self, event: &Event) {
+        self.events.write_all(to_line(event).as_bytes()).unwrap();
+    }
+
+    fn say_raw(&mut self, line: &str) {
+        writeln!(self.events, "{line}").unwrap();
+    }
+
+    /// Polls until `done` holds of the session (the reader thread is asynchronous).
+    fn poll_until(&mut self, done: impl Fn(&OnlineLibraries) -> bool) -> Vec<Notice> {
+        let mut notices = Vec::new();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !done(&self.online) {
+            notices.extend(self.online.poll());
+            assert!(Instant::now() < deadline, "timed out");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        notices.extend(self.online.poll());
+        notices
+    }
+}
+
+impl Drop for Fake {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+#[test]
+fn events_reach_the_session_and_unreadable_lines_are_skipped() {
+    let mut f = fake("events");
+    f.say_raw("running 1 test");
+    f.say_raw("{garbage");
+    f.say(&Event::Ready {
+        webkit: "2.52.6".into(),
+    });
+    f.say(&Event::DownloadsActive(2));
+    f.poll_until(|o| o.downloads_active == 2);
+    assert_eq!(f.online.webkit.as_deref(), Some("2.52.6"));
+}
+
+#[test]
+fn a_download_inside_its_folder_is_noticed_and_one_outside_is_not() {
+    let mut f = fake("downloaded");
+    let folder = f.online.folder(0);
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("kick.wav"), b"x").unwrap();
+    std::fs::write(f.dir.join("outside.wav"), b"x").unwrap();
+    f.say(&Event::Downloaded {
+        site: "splice".into(),
+        path: folder.join("../../outside.wav").to_string_lossy().into(),
+    });
+    f.say(&Event::Downloaded {
+        site: "splice".into(),
+        path: folder.join("kick.wav").to_string_lossy().into(),
+    });
+    f.say(&Event::DownloadsActive(9));
+    let notices = f.poll_until(|o| o.downloads_active == 9);
+    assert_eq!(
+        notices
+            .iter()
+            .filter(|n| matches!(n, Notice::Downloaded { .. }))
+            .count(),
+        1
+    );
+    assert!(notices.contains(&Notice::Downloaded {
+        site: "splice".into(),
+        path: folder.join("kick.wav"),
+    }));
+    assert!(notices
+        .iter()
+        .any(|n| matches!(n, Notice::Status(s) if s.starts_with("Ignored a download outside"))));
+}
+
+#[test]
+fn a_changed_page_is_reported_once_per_session() {
+    let mut f = fake("mismatch");
+    for _ in 0..2 {
+        f.say(&Event::RecipeMismatch {
+            site: "bandlab".into(),
+            url: "https://www.bandlab.com/sounds/home".into(),
+            missing: vec![],
+        });
+    }
+    f.say(&Event::DownloadsActive(1));
+    let notices = f.poll_until(|o| o.downloads_active == 1);
+    assert_eq!(
+        notices,
+        [Notice::Status(
+            "BandLab's page has changed: showing the full site".into()
+        )]
+    );
+}
+
+#[test]
+fn a_child_that_stops_mid_session_is_noticed_and_reported() {
+    let mut f = fake("eof");
+    let events = std::mem::replace(&mut f.events, std::io::pipe().unwrap().1);
+    drop(events);
+    let notices = f.poll_until(|o| !o.has_child());
+    assert!(f.online.stopped.is_some());
+    assert_eq!(
+        notices,
+        [Notice::Status(
+            "Online libraries: the web view stopped".into()
+        )]
+    );
+}
+
+#[test]
+fn a_child_asked_to_quit_is_not_reported_as_stopped() {
+    let mut f = fake("quit");
+    f.online.quit_child();
+    let events = std::mem::replace(&mut f.events, std::io::pipe().unwrap().1);
+    drop(events);
+    let notices = f.poll_until(|o| !o.has_child());
+    assert!(notices.is_empty() && f.online.stopped.is_none());
+}
+
+#[test]
+fn a_child_that_never_reads_does_not_block_the_gui() {
+    let f = fake("stuck");
+    let started = Instant::now();
+    for i in 0..10_000u32 {
+        f.online.send(Command::Size([i, i]));
+    }
+    for _ in 0..20_000 {
+        f.online.send(Command::Back);
+    }
+    assert!(started.elapsed() < Duration::from_secs(2), "sending waited");
+    assert!(f.online.child.as_ref().unwrap().link.is_unresponsive());
+}
+
+#[test]
+fn sizes_coalesce_into_the_newest() {
+    let mut f = fake("sizes");
+    for i in 1..=500u32 {
+        f.online.send(Command::Size([i, i]));
+    }
+    f.online.send(Command::Quit);
+    let mut text = String::new();
+    std::io::Read::read_to_string(&mut f.commands, &mut text).unwrap();
+    let sizes: Vec<&str> = text.lines().filter(|l| l.contains("size")).collect();
+    assert!(sizes.len() < 10, "{} sizes written", sizes.len());
+    assert_eq!(sizes.last(), Some(&"{\"size\":[500,500]}"));
+    assert_eq!(text.lines().last(), Some("\"quit\""));
+}
+
+#[test]
+fn hidden_online_window_is_not_destroyed_while_downloading() {
+    let mut f = fake("downloading");
+    f.say(&Event::DownloadsActive(1));
+    f.poll_until(|o| o.downloads_active == 1);
+    f.online.shown();
+    f.online.hide(0.0);
+    assert!(!f
+        .online
+        .destroy_if_hidden_long(ONLINE_WINDOW_DESTROY_AFTER_HIDDEN_SECS + 1.0));
+}
+
+#[test]
+fn destroyed_after_last_download_finishes() {
+    let mut f = fake("finished");
+    f.say(&Event::DownloadsActive(1));
+    f.poll_until(|o| o.downloads_active == 1);
+    f.online.hide(0.0);
+    let later = ONLINE_WINDOW_DESTROY_AFTER_HIDDEN_SECS + 1.0;
+    assert!(!f.online.destroy_if_hidden_long(later));
+    f.say(&Event::DownloadsActive(0));
+    f.poll_until(|o| o.downloads_active == 0);
+    assert!(!f.online.destroy_if_hidden_long(later - 2.0), "not yet due");
+    assert!(f.online.destroy_if_hidden_long(later));
+}
+
+#[test]
+fn the_online_window_takes_part_in_the_one_editor_rule() {
+    let ctx = crate::fonts::context();
+    let mut app = crate::SlimphonicApp::new(ctx, None, None);
+    let idx = app.add_track(crate::InstrumentKind::TriadicSynth);
+    let id = app.tracks[idx].id;
+    app.open_editor(EditorWindow::OnlineLibraries);
+    assert_eq!(
+        app.open_editor_window(),
+        Some(EditorWindow::OnlineLibraries)
+    );
+    app.open_editor(EditorWindow::Instrument(id));
+    assert_eq!(app.open_editor_window(), Some(EditorWindow::Instrument(id)));
+    assert!(!app.online.show && app.online.hidden_since.is_some());
+    app.open_editor(EditorWindow::OnlineLibraries);
+    assert_eq!(
+        app.open_editor_window(),
+        Some(EditorWindow::OnlineLibraries)
+    );
+    assert!(app.online.hidden_since.is_none());
+    app.close_editor();
+    assert_eq!(app.open_editor_window(), None);
+}
+
+#[test]
+fn a_second_app_cannot_take_the_same_data_folder() {
+    let dir = temp_dir("lock");
+    let mut first = OnlineLibraries::with_folders(dir.clone(), dir.join("Online"));
+    let mut second = OnlineLibraries::with_folders(dir.clone(), dir.join("Online"));
+    first.take_lock().unwrap();
+    assert_eq!(
+        second.take_lock().unwrap_err(),
+        "Online libraries are open in another Slimphonic window"
+    );
+    drop(first);
+    second.take_lock().unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+fn write_zip(path: &std::path::Path, files: &[(&str, &[u8])]) {
+    let entries: Vec<(&str, &[u8], u32)> = files.iter().map(|(n, d)| (*n, *d, 0o644)).collect();
+    std::fs::write(path, crate::web_catalog::tools_tests::zip_bytes(&entries)).unwrap();
+}
+
+#[test]
+fn a_pack_unpacks_into_its_folder_and_the_archive_goes() {
+    let dir = temp_dir("unpack");
+    let (folder, incoming) = (dir.join("Splice"), dir.join(".incoming"));
+    std::fs::create_dir_all(&incoming).unwrap();
+    let zip = dir.join("Drums [Vol 1].zip");
+    write_zip(
+        &zip,
+        &[
+            ("Drums/Kick [Dry].wav", b"kick"),
+            ("Drums/sub/snare.wav", b"snare"),
+            ("__MACOSX/Drums/._Kick [Dry].wav", b"junk"),
+            ("Drums/.DS_Store", b"junk"),
+        ],
+    );
+    let target = super::unpack_pack(&zip, &folder, &incoming).unwrap();
+    assert_eq!(target, folder.join("Drums [Vol 1]"));
+    assert_eq!(
+        std::fs::read(target.join("Drums/Kick [Dry].wav")).unwrap(),
+        b"kick"
+    );
+    assert!(target.join("Drums/sub/snare.wav").is_file());
+    assert!(!target.join("__MACOSX").exists() && !target.join("Drums/.DS_Store").exists());
+    assert!(
+        !zip.exists(),
+        "the archive is deleted after a verified unpack"
+    );
+    assert_eq!(std::fs::read_dir(&incoming).unwrap().count(), 0);
+    // The same pack again lands beside the first.
+    write_zip(&zip, &[("Drums/Kick [Dry].wav", b"kick")]);
+    assert_eq!(
+        super::unpack_pack(&zip, &folder, &incoming).unwrap(),
+        folder.join("Drums [Vol 1] (2)")
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn an_unsafe_pack_is_refused_and_kept() {
+    let dir = temp_dir("unsafe_pack");
+    let (folder, incoming) = (dir.join("Splice"), dir.join(".incoming"));
+    std::fs::create_dir_all(&incoming).unwrap();
+    let zip = dir.join("evil.zip");
+    write_zip(&zip, &[("ok.wav", b"x"), ("../escape.wav", b"x")]);
+    let why = super::unpack_pack(&zip, &folder, &incoming).unwrap_err();
+    assert!(why.contains("unsafe member name"), "{why}");
+    assert!(zip.exists(), "a refused archive stays");
+    assert!(!dir.join("escape.wav").exists());
+    assert_eq!(std::fs::read_dir(&incoming).unwrap().count(), 0);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_long_lived_childs_environment_is_a_desktops_not_ours() {
+    use std::ffi::{OsStr, OsString};
+    let ours = |name: &str| -> Option<OsString> {
+        match name {
+            "DISPLAY" => Some(":0".into()),
+            "LANG" => Some("nl_NL.UTF-8".into()),
+            "GDK_BACKEND" => Some("wayland".into()),
+            "AWS_SECRET_ACCESS_KEY" => Some("x".into()),
+            _ => None,
+        }
+    };
+    let env = crate::web_catalog::tools::long_lived_env(
+        ours,
+        &[
+            ("GDK_BACKEND", OsStr::new("x11")),
+            ("SLIMPHONIC_WEB", OsStr::new("{}")),
+        ],
+    );
+    let get = |k: &str| env.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone());
+    assert_eq!(get("DISPLAY"), Some(":0".into()));
+    assert_eq!(get("LANG"), Some("nl_NL.UTF-8".into()));
+    assert_eq!(get("GDK_BACKEND"), Some("x11".into()));
+    assert_eq!(get("SLIMPHONIC_WEB"), Some("{}".into()));
+    assert_eq!(get("AWS_SECRET_ACCESS_KEY"), None);
+    assert_eq!(get("LC_ALL"), None);
+}

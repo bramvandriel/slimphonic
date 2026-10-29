@@ -158,31 +158,7 @@ fn is_plugin_name(name: &str) -> bool {
 /// `..` or absolute name anywhere, too many members or an implausible declared size refuses
 /// the whole archive; so does a glob that matches nothing.
 pub(crate) fn safe_members(members: &[Member], wanted: &Wanted) -> Result<Vec<SafeMember>, String> {
-    if members.len() >= MAX_MEMBERS {
-        return Err(format!("the archive has more than {MAX_MEMBERS} entries"));
-    }
-    // A `\` is refused outright: `unzip` turns it into a separator for an archive made on
-    // Windows, so `..\x` would otherwise pass as one harmless name here and land as `../x`.
-    if let Some(m) = members.iter().find(|m| {
-        m.path.starts_with('/') || m.path.contains('\\') || m.path.split('/').any(|c| c == "..")
-    }) {
-        return Err(format!(
-            "the archive has an unsafe member name {:?}",
-            m.path
-        ));
-    }
-    let total = members.iter().fold(0u64, |a, m| a.saturating_add(m.size));
-    let cap = wanted
-        .archive_size
-        .saturating_mul(MAX_EXPANSION_RATIO)
-        .min(MAX_TOTAL_BYTES);
-    if total > cap {
-        return Err(format!(
-            "the archive would expand to {} MB, more than the {} MB its size allows",
-            total / 1_000_000,
-            cap / 1_000_000
-        ));
-    }
+    check_listing(members, wanted.archive_size)?;
 
     let mut kept: Vec<SafeMember> = Vec::new();
     for glob in wanted.plugins {
@@ -292,6 +268,86 @@ pub(crate) fn safe_members(members: &[Member], wanted: &Wanted) -> Result<Vec<Sa
         }
     }
     Ok(kept)
+}
+
+/// What refuses an archive whatever is wanted from it: too many members, a member name that
+/// could land outside the destination, a declared size past the expansion cap.
+fn check_listing(members: &[Member], archive_size: u64) -> Result<(), String> {
+    if members.len() >= MAX_MEMBERS {
+        return Err(format!("the archive has more than {MAX_MEMBERS} entries"));
+    }
+    // A `\` is refused outright: `unzip` turns it into a separator for an archive made on
+    // Windows, so `..\x` would otherwise pass as one harmless name here and land as `../x`.
+    if let Some(m) = members.iter().find(|m| {
+        m.path.starts_with('/') || m.path.contains('\\') || m.path.split('/').any(|c| c == "..")
+    }) {
+        return Err(format!(
+            "the archive has an unsafe member name {:?}",
+            m.path
+        ));
+    }
+    let total = members.iter().fold(0u64, |a, m| a.saturating_add(m.size));
+    let cap = archive_size
+        .saturating_mul(MAX_EXPANSION_RATIO)
+        .min(MAX_TOTAL_BYTES);
+    if total > cap {
+        return Err(format!(
+            "the archive would expand to {} MB, more than the {} MB its size allows",
+            total / 1_000_000,
+            cap / 1_000_000
+        ));
+    }
+    Ok(())
+}
+
+/// Every regular file of a sound pack (Online libraries): `safe_members`' refusals without
+/// its globs, since a pack is wanted whole; any link or device refuses it. Names are not
+/// checked against the tools' wildcard characters: `extract_whole` names no member.
+pub(crate) fn safe_pack_members(
+    members: &[Member],
+    archive_size: u64,
+) -> Result<Vec<SafeMember>, String> {
+    check_listing(members, archive_size)?;
+    let mut kept = Vec::new();
+    for m in members {
+        match m.kind {
+            MemberKind::File => kept.push(SafeMember {
+                path: m.path.clone(),
+                size: m.size,
+                root: m.path.clone(),
+                role: Role::Data,
+            }),
+            MemberKind::Dir => {}
+            MemberKind::Symlink | MemberKind::Other => {
+                return Err(format!("{:?} is a link or device file", m.path));
+            }
+        }
+    }
+    if kept.is_empty() {
+        return Err("the archive holds no files".into());
+    }
+    Ok(kept)
+}
+
+/// Extracts the whole archive into the existing, empty directory `dest`, then checks with
+/// `verify_extracted` that exactly `members` landed (no link, no stray file). For a sound
+/// pack whose every member `safe_pack_members` accepted.
+pub(crate) fn extract_whole(
+    ctx: &ToolCtx,
+    archive: &ArchiveRef,
+    members: &[SafeMember],
+    dest: &Path,
+) -> Result<(), String> {
+    let inv = match archive.kind {
+        Archive::TarGz | Archive::TarXz | Archive::Tgz => {
+            tools::tar_extract_all(archive.path, dest)
+        }
+        Archive::Zip => tools::unzip_extract_all(archive.path, dest),
+        Archive::SevenZ => tools::sevenz_extract_all(archive.path, dest),
+        Archive::Deb | Archive::None => return Err("not a sound pack's archive".into()),
+    };
+    ctx.run(inv).map_err(|e| e.to_string())?;
+    verify_extracted(dest, members)
 }
 
 /// Extracts exactly `members` into the existing, empty directory `dest`, then checks the

@@ -12,6 +12,12 @@
 //!
 //! The listing parsers are pure functions on the captured stdout, so the archive code above
 //! this never sees a tool's raw text.
+//!
+//! A second contract, `spawn_long_lived`, is for a child that lives beside the app (the
+//! Online libraries' web child): stdin, stdout and stderr piped to the caller, no timeout,
+//! killed and reaped when its `LongLivedChild` is dropped, and an environment cleared then
+//! given only what a desktop program needs (`long_lived_env`: the display, the session bus,
+//! the user's language, not `LC_ALL=C`).
 
 use std::ffi::{OsStr, OsString};
 use std::fmt;
@@ -749,6 +755,34 @@ pub(crate) fn sevenz_extract(
     Ok(Invocation::new(Tool::SevenZ, args))
 }
 
+/// Every member of a tarball into `dest` (a sound pack, whose listing was checked whole):
+/// no member names reach the command line, so none can be read as a wildcard or option.
+pub(crate) fn tar_extract_all(archive: &Path, dest: &Path) -> Invocation {
+    let mut args: Vec<OsString> = vec!["-xf".into(), path_arg(archive), "-C".into(), dest.into()];
+    args.extend(["--no-same-owner", "--no-same-permissions"].map(OsString::from));
+    Invocation::new(Tool::Tar, args)
+}
+
+/// `tar_extract_all` for a zip.
+pub(crate) fn unzip_extract_all(archive: &Path, dest: &Path) -> Invocation {
+    let args: Vec<OsString> = vec![
+        "-o".into(),
+        "-qq".into(),
+        path_arg(archive),
+        "-d".into(),
+        dest.into(),
+    ];
+    Invocation::new(Tool::Unzip, args)
+}
+
+/// `tar_extract_all` for a 7z.
+pub(crate) fn sevenz_extract_all(archive: &Path, dest: &Path) -> Invocation {
+    let mut out_dir = OsString::from("-o");
+    out_dir.push(dest);
+    let args: Vec<OsString> = vec!["x".into(), "-y".into(), out_dir, path_arg(archive)];
+    Invocation::new(Tool::SevenZ, args)
+}
+
 // ---- listing parsers ------------------------------------------------------------------
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1006,4 +1040,91 @@ impl ToolCtx {
     pub(crate) fn run(&self, inv: Invocation) -> Result<Output, ToolError> {
         run(self.apply(inv))
     }
+}
+
+// ---- long-lived children ------------------------------------------------------------------
+
+/// What a desktop child (a GTK window) may inherit, besides `extra`: the display, the session
+/// bus and runtime folder, the user's data and cache folders and language (it drives a web
+/// page's Accept-Language and input), and the sound server.
+const LONG_LIVED_ENV: [&str; 14] = [
+    "PATH",
+    "HOME",
+    "DISPLAY",
+    "XAUTHORITY",
+    "WAYLAND_DISPLAY",
+    "XDG_RUNTIME_DIR",
+    "DBUS_SESSION_BUS_ADDRESS",
+    "XDG_DATA_HOME",
+    "XDG_CACHE_HOME",
+    "XDG_CONFIG_HOME",
+    "XDG_DATA_DIRS",
+    "PULSE_SERVER",
+    "LANG",
+    "LANGUAGE",
+];
+
+/// The environment of a long-lived child: the allowed names read through `get`, then `extra`
+/// (which wins).
+pub(crate) fn long_lived_env(
+    get: impl Fn(&str) -> Option<OsString>,
+    extra: &[(&str, &OsStr)],
+) -> Vec<(OsString, OsString)> {
+    let mut env: Vec<(OsString, OsString)> = LONG_LIVED_ENV
+        .iter()
+        .filter(|name| !extra.iter().any(|(k, _)| k == *name))
+        .filter_map(|name| get(name).map(|v| (OsString::from(name), v)))
+        .collect();
+    env.extend(
+        extra
+            .iter()
+            .map(|(k, v)| (OsString::from(k), v.to_os_string())),
+    );
+    env
+}
+
+/// A child spawned by `spawn_long_lived`; dropping it kills and reaps the process.
+pub(crate) struct LongLivedChild {
+    child: Child,
+    pub stdin: Option<std::process::ChildStdin>,
+    pub stdout: Option<std::process::ChildStdout>,
+    pub stderr: Option<std::process::ChildStderr>,
+}
+
+impl LongLivedChild {
+    /// The exit status once it has exited (reaped), else `None`.
+    pub(crate) fn exited(&mut self) -> Option<ExitStatus> {
+        self.child.try_wait().ok().flatten()
+    }
+}
+
+impl Drop for LongLivedChild {
+    fn drop(&mut self) {
+        if self.exited().is_none() {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
+    }
+}
+
+/// Starts `program` with `args` and the environment `long_lived_env` gives for `extra`.
+pub(crate) fn spawn_long_lived(
+    program: &Path,
+    args: &[&str],
+    extra: &[(&str, &OsStr)],
+) -> std::io::Result<LongLivedChild> {
+    let mut cmd = Command::new(program);
+    cmd.args(args)
+        .env_clear()
+        .envs(long_lived_env(|n| std::env::var_os(n), extra))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = cmd.spawn()?;
+    Ok(LongLivedChild {
+        stdin: child.stdin.take(),
+        stdout: child.stdout.take(),
+        stderr: child.stderr.take(),
+        child,
+    })
 }

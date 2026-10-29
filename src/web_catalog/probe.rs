@@ -152,7 +152,7 @@ fn child_args() -> Vec<&'static str> {
 /// The binary to re-execute. `/proc/self/exe` stays runnable after a rebuild has replaced
 /// the file on disk (`current_exe()` then names "<path> (deleted)", and the spawn fails
 /// with ENOENT: seen live while the app ran from a checkout being rebuilt).
-fn own_executable() -> std::io::Result<PathBuf> {
+pub(crate) fn own_executable() -> std::io::Result<PathBuf> {
     let proc_exe = Path::new("/proc/self/exe");
     if proc_exe.exists() {
         return Ok(proc_exe.to_path_buf());

@@ -1,0 +1,685 @@
+//! Online libraries, session side: the web child's process and its pipes, what it reports,
+//! the window's hide-and-destroy clock and the folders downloads land in. The child is our
+//! own binary (`online_libraries::child`); this side never loads GTK. Writing to the child
+//! never blocks the GUI (a writer thread with a bounded queue), reading never trusts it (a
+//! line limit, and a reported file is believed only inside its service's folder).
+//! Plan: `plans/20261029.OnlineLibraries.md`, sections 7.5, 7.6 and 9.
+
+use std::collections::{HashSet, VecDeque};
+use std::ffi::OsStr;
+use std::io::{BufReader, Read, Write};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use crate::lock::LockIgnorePoison;
+use crate::online_libraries::child::{ChildArgs, LibsReport, Session, CHILD_ENV};
+use crate::online_libraries::names::{download_kind, path_is_inside, DownloadKind};
+use crate::online_libraries::protocol::{
+    parse_event, read_line_bounded, to_line, Command, Event, Line, Page,
+};
+use crate::online_libraries::recipe::{self, Recipe};
+use crate::online_libraries::INCOMING_DIR;
+use crate::online_libraries::{default_data_dir, default_download_root};
+use crate::web_catalog::tools;
+
+/// How long the hidden window keeps its web child (Bram, D8: a WebKit restart costs a page
+/// reload, so much longer than a plugin GUI's 60 s).
+pub(crate) const ONLINE_WINDOW_DESTROY_AFTER_HIDDEN_SECS: f64 = 15.0 * 60.0;
+/// How long a child asked to quit gets before it is killed.
+const QUIT_GRACE: Duration = Duration::from_secs(2);
+/// The stderr lines the Info tab shows.
+const STDERR_LINES: usize = 50;
+/// Commands waiting for a child that does not read them; beyond this it is unresponsive.
+const COMMAND_QUEUE: usize = 64;
+
+/// What the app should do about the child's news, collected by `poll`.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum Notice {
+    /// A Status bar line.
+    Status(String),
+    /// A file is ready in its service's folder.
+    Downloaded { site: String, path: PathBuf },
+}
+
+/// The pipes to one child, with their threads. Generic over the streams so tests can talk
+/// to it through in-process pipes.
+pub(crate) struct Link {
+    events: Receiver<Event>,
+    commands: SyncSender<Command>,
+    /// The child's stdout ended: it exited or crashed.
+    closed: Arc<AtomicBool>,
+    /// The command queue overflowed: the child stopped reading.
+    unresponsive: Arc<AtomicBool>,
+    stderr: Arc<Mutex<VecDeque<String>>>,
+    /// The newest size not yet written; sizes coalesce, only the last one matters.
+    size: Arc<Mutex<Option<[u32; 2]>>>,
+}
+
+impl Link {
+    pub(crate) fn new(
+        stdin: impl Write + Send + 'static,
+        stdout: impl Read + Send + 'static,
+        stderr: impl Read + Send + 'static,
+        wake: impl Fn() + Send + Sync + 'static,
+    ) -> Link {
+        let (event_tx, events) = mpsc::channel();
+        let (commands, command_rx) = mpsc::sync_channel::<Command>(COMMAND_QUEUE);
+        let closed = Arc::new(AtomicBool::new(false));
+        let stderr_lines = Arc::new(Mutex::new(VecDeque::new()));
+        let size = Arc::new(Mutex::new(None));
+        let wake = Arc::new(wake);
+
+        let (closed_r, wake_r) = (closed.clone(), wake.clone());
+        spawn_thread("online-read", move || {
+            let mut reader = BufReader::new(stdout);
+            loop {
+                match read_line_bounded(&mut reader) {
+                    Ok(Line::Text(line)) => {
+                        if let Some(event) = parse_event(&line) {
+                            if event_tx.send(event).is_err() {
+                                return;
+                            }
+                            wake_r();
+                        }
+                    }
+                    Ok(Line::TooLong | Line::NotText) => {}
+                    Ok(Line::Eof) | Err(_) => break,
+                }
+            }
+            closed_r.store(true, Ordering::Release);
+            wake_r();
+        });
+
+        let ring = stderr_lines.clone();
+        spawn_thread("online-stderr", move || {
+            let mut reader = BufReader::new(stderr);
+            while let Ok(line) = read_line_bounded(&mut reader) {
+                match line {
+                    Line::Text(text) => {
+                        let mut ring = ring.lock_ignore_poison();
+                        if ring.len() == STDERR_LINES {
+                            ring.pop_front();
+                        }
+                        ring.push_back(crate::online_libraries::protocol::cut(&text, 400));
+                    }
+                    Line::TooLong | Line::NotText => {}
+                    Line::Eof => break,
+                }
+            }
+        });
+
+        let pending_size = size.clone();
+        spawn_thread("online-write", move || {
+            let mut stdin = stdin;
+            for command in command_rx {
+                let command = match command {
+                    // A size wake-up writes whatever size is newest by now.
+                    Command::Size(_) => match pending_size.lock_ignore_poison().take() {
+                        Some(size) => Command::Size(size),
+                        None => continue,
+                    },
+                    other => other,
+                };
+                let quit = command == Command::Quit;
+                if stdin.write_all(to_line(&command).as_bytes()).is_err() || stdin.flush().is_err()
+                {
+                    return;
+                }
+                if quit {
+                    return;
+                }
+            }
+        });
+
+        Link {
+            events,
+            commands,
+            closed,
+            unresponsive: Arc::new(AtomicBool::new(false)),
+            stderr: stderr_lines,
+            size,
+        }
+    }
+
+    /// Queues `command` without waiting; a full queue marks the child unresponsive.
+    pub(crate) fn send(&self, command: Command) {
+        if let Command::Size(size) = command {
+            // Only the first of several queued sizes needs a slot; it writes the newest.
+            if self.size.lock_ignore_poison().replace(size).is_some() {
+                return;
+            }
+        }
+        match self.commands.try_send(command) {
+            Ok(()) => {}
+            Err(TrySendError::Full(_)) => self.unresponsive.store(true, Ordering::Release),
+            Err(TrySendError::Disconnected(_)) => self.closed.store(true, Ordering::Release),
+        }
+    }
+
+    pub(crate) fn try_event(&self) -> Option<Event> {
+        self.events.try_recv().ok()
+    }
+
+    pub(crate) fn is_closed(&self) -> bool {
+        self.closed.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn is_unresponsive(&self) -> bool {
+        self.unresponsive.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn stderr_lines(&self) -> Vec<String> {
+        self.stderr.lock_ignore_poison().iter().cloned().collect()
+    }
+}
+
+fn spawn_thread(name: &str, f: impl FnOnce() + Send + 'static) {
+    std::thread::Builder::new()
+        .name(name.into())
+        .spawn(f)
+        .expect("spawning an online-libraries thread");
+}
+
+/// The running child: its link and, for a real process, the process.
+struct WebChild {
+    link: Link,
+    process: Option<tools::LongLivedChild>,
+    quit_at: Option<Instant>,
+}
+
+/// The Online libraries' whole session state.
+pub(crate) struct OnlineLibraries {
+    pub(crate) recipes: Vec<Recipe>,
+    /// The window is open (`EditorWindow::OnlineLibraries`).
+    pub(crate) show: bool,
+    /// When the window was last hidden; the child goes after
+    /// `ONLINE_WINDOW_DESTROY_AFTER_HIDDEN_SECS` (never while downloading).
+    pub(crate) hidden_since: Option<f64>,
+    /// The tab on show, an index into `recipes`.
+    pub(crate) tab: usize,
+    /// Each tab's last page, as the child reported it.
+    pub(crate) pages: Vec<Option<Page>>,
+    pub(crate) download_root: PathBuf,
+    data_dir: PathBuf,
+    pub(crate) sandbox: bool,
+    child: Option<WebChild>,
+    pub(crate) webkit: Option<String>,
+    pub(crate) downloads_active: u32,
+    /// The check-libs answer, asked once per session: the WebKit version, or why not.
+    libs: Option<Result<String, String>>,
+    /// The data folder's lock while this app's child uses it.
+    lock: Option<std::fs::File>,
+    /// Sites whose changed page was already reported this session.
+    mismatch_told: HashSet<String>,
+    /// The child stopped by itself (crash or exit): shown in the window until a respawn.
+    pub(crate) stopped: Option<String>,
+    /// Stderr of the last child, kept for the Info tab after it stopped.
+    last_stderr: Vec<String>,
+    /// The Info tab is on show instead of a service's page.
+    pub(crate) info_tab: bool,
+    /// The companion X11 window the child's page is docked in, made by the window's first
+    /// draw (`effects_ui::draw_native_gui_or_fallback`) and dropped with the child.
+    pub(crate) embedded: Option<crate::embedded_gui::EmbeddedPluginGui>,
+    /// `draw_native_gui_or_fallback`'s hidden clock for the companion.
+    pub(crate) embedded_hidden_since: Option<f64>,
+    /// The page area's size in physical pixels the user last gave the window this session;
+    /// a new child opens at it, the first one at the default (plan section 9).
+    pub(crate) content_size: Option<(u32, u32)>,
+    /// Each service folder's open subfolders in the Samples tab (unpacked packs).
+    pub(crate) expanded: Vec<HashSet<PathBuf>>,
+    /// A service row the Samples tab opens next frame, to show a file that just arrived.
+    pub(crate) reveal: Option<usize>,
+    /// Packs being unpacked, by service.
+    unpacks: Vec<(String, Receiver<Result<PathBuf, String>>)>,
+}
+
+impl OnlineLibraries {
+    pub(crate) fn new() -> Self {
+        Self::with_folders(default_data_dir(), default_download_root())
+    }
+
+    pub(crate) fn with_folders(data_dir: PathBuf, download_root: PathBuf) -> Self {
+        let recipes = recipe::all();
+        OnlineLibraries {
+            pages: vec![None; recipes.len()],
+            recipes,
+            show: false,
+            hidden_since: None,
+            tab: 0,
+            download_root,
+            data_dir,
+            sandbox: true,
+            child: None,
+            webkit: None,
+            downloads_active: 0,
+            libs: None,
+            lock: None,
+            mismatch_told: HashSet::new(),
+            stopped: None,
+            last_stderr: Vec::new(),
+            info_tab: false,
+            embedded: None,
+            embedded_hidden_since: None,
+            content_size: None,
+            expanded: vec![HashSet::new(); recipe::all().len()],
+            reveal: None,
+            unpacks: Vec::new(),
+        }
+    }
+
+    /// Why the window cannot open, once a click found out (WebKitGTK missing): the Samples
+    /// tab greys the rows with it.
+    pub(crate) fn unavailable(&self) -> Option<&str> {
+        match &self.libs {
+            Some(Err(why)) => Some(why),
+            _ => None,
+        }
+    }
+
+    /// The service folder of recipe `index`.
+    pub(crate) fn folder(&self, index: usize) -> PathBuf {
+        self.download_root.join(&self.recipes[index].name)
+    }
+
+    pub(crate) fn tab_of(&self, site: &str) -> Option<usize> {
+        self.recipes.iter().position(|r| r.id == site)
+    }
+
+    /// Whether WebKitGTK is there, asked once (a short child run); `Err` says what is missing.
+    pub(crate) fn libs(&mut self) -> &Result<String, String> {
+        self.libs.get_or_insert_with(check_libs)
+    }
+
+    pub(crate) fn has_child(&self) -> bool {
+        self.child.is_some()
+    }
+
+    /// Starts the child if none runs: takes the data folder's lock first (a second
+    /// Slimphonic would share WebKit's databases), then spawns our own binary in embed mode.
+    pub(crate) fn ensure_child(
+        &mut self,
+        wake: impl Fn() + Send + Sync + 'static,
+    ) -> Result<(), String> {
+        if self.child.is_some() {
+            return Ok(());
+        }
+        if let Err(e) = self.libs().clone() {
+            return Err(format!("Online libraries need WebKitGTK 4.1: {e}"));
+        }
+        self.take_lock()?;
+        let args = ChildArgs::Embed(Session {
+            data_dir: Some(self.data_dir.clone()),
+            downloads: Some(self.download_root.clone()),
+            sandbox: self.sandbox,
+        });
+        let json = serde_json::to_string(&args).expect("serializes");
+        let exe = crate::web_catalog::probe::own_executable()
+            .map_err(|e| format!("cannot find Slimphonic's own executable: {e}"))?;
+        let mut process = tools::spawn_long_lived(
+            &exe,
+            &[],
+            &[
+                (CHILD_ENV, OsStr::new(&json)),
+                ("GDK_BACKEND", OsStr::new("x11")),
+            ],
+        )
+        .map_err(|e| format!("cannot start the web view: {e}"))?;
+        let (Some(stdin), Some(stdout), Some(stderr)) = (
+            process.stdin.take(),
+            process.stdout.take(),
+            process.stderr.take(),
+        ) else {
+            return Err("the web view's pipes did not open".into());
+        };
+        self.attach(Link::new(stdin, stdout, stderr, wake), Some(process));
+        Ok(())
+    }
+
+    /// Takes over a child already linked (a test's in-process one, or a fresh process).
+    pub(crate) fn attach(&mut self, link: Link, process: Option<tools::LongLivedChild>) {
+        self.stopped = None;
+        self.child = Some(WebChild {
+            link,
+            process,
+            quit_at: None,
+        });
+    }
+
+    fn take_lock(&mut self) -> Result<(), String> {
+        if self.lock.is_some() {
+            return Ok(());
+        }
+        std::fs::create_dir_all(&self.data_dir)
+            .map_err(|e| format!("cannot create {}: {e}", self.data_dir.display()))?;
+        let file = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(self.data_dir.join("lock"))
+            .map_err(|e| format!("cannot open the online libraries' lock: {e}"))?;
+        use std::os::fd::AsRawFd;
+        // SAFETY: flock on a file descriptor we own; released when the file closes.
+        if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+            return Err("Online libraries are open in another Slimphonic window".into());
+        }
+        self.lock = Some(file);
+        Ok(())
+    }
+
+    pub(crate) fn send(&self, command: Command) {
+        if let Some(child) = &self.child {
+            child.link.send(command);
+        }
+    }
+
+    /// Opens the window on `site`'s tab (the child starts at the window's first draw).
+    pub(crate) fn select(&mut self, site: &str) {
+        if let Some(tab) = self.tab_of(site) {
+            self.tab = tab;
+            self.send(Command::Show(site.to_string()));
+        }
+    }
+
+    /// The window was hidden (Escape, another editor): its clock starts.
+    pub(crate) fn hide(&mut self, now: f64) {
+        self.show = false;
+        self.hidden_since.get_or_insert(now);
+    }
+
+    pub(crate) fn shown(&mut self) {
+        self.show = true;
+        self.hidden_since = None;
+    }
+
+    /// Ends the child of a window hidden long enough, never while it downloads. Returns
+    /// whether it was asked to quit now.
+    pub(crate) fn destroy_if_hidden_long(&mut self, now: f64) -> bool {
+        let overdue = self
+            .hidden_since
+            .is_some_and(|at| now - at >= ONLINE_WINDOW_DESTROY_AFTER_HIDDEN_SECS);
+        if self.show || !overdue || self.downloads_active > 0 || self.child.is_none() {
+            return false;
+        }
+        self.quit_child();
+        true
+    }
+
+    /// Asks the child to quit; `poll` kills it after `QUIT_GRACE` if it has not.
+    pub(crate) fn quit_child(&mut self) {
+        if let Some(child) = &mut self.child {
+            child.link.send(Command::Quit);
+            child.quit_at.get_or_insert_with(Instant::now);
+        }
+    }
+
+    /// The Info tab's lines: the child's stderr, or the last child's.
+    pub(crate) fn stderr_lines(&self) -> Vec<String> {
+        self.child
+            .as_ref()
+            .map_or_else(|| self.last_stderr.clone(), |c| c.link.stderr_lines())
+    }
+
+    /// Drains the child's events into the session and returns what the app should act on.
+    pub(crate) fn poll(&mut self) -> Vec<Notice> {
+        let mut notices = Vec::new();
+        self.poll_unpacks(&mut notices);
+        let Some(child) = &self.child else {
+            return notices;
+        };
+        let mut events = Vec::new();
+        while let Some(event) = child.link.try_event() {
+            events.push(event);
+        }
+        for event in events {
+            self.on_event(event, &mut notices);
+        }
+        self.check_child(&mut notices);
+        notices
+    }
+
+    fn on_event(&mut self, event: Event, notices: &mut Vec<Notice>) {
+        match event {
+            Event::Ready { webkit } => self.webkit = Some(webkit),
+            Event::Page(page) => {
+                if let Some(tab) = self.tab_of(&page.site) {
+                    self.pages[tab] = Some(page);
+                }
+            }
+            Event::DownloadStarted { site, name } => notices.push(Notice::Status(format!(
+                "Downloading {name} from {}…",
+                self.name_of(&site)
+            ))),
+            Event::Downloaded { site, path } => {
+                let path = PathBuf::from(path);
+                let inside = self
+                    .tab_of(&site)
+                    .is_some_and(|tab| path_is_inside(&path, &self.folder(tab)));
+                if inside {
+                    let name = path.file_name().unwrap_or_default().to_string_lossy();
+                    match download_kind(&name) {
+                        DownloadKind::Archive(_) => {
+                            notices.push(Notice::Status(format!("Unpacking {name}…")));
+                            self.start_unpack(site, path);
+                        }
+                        DownloadKind::Sound => notices.push(Notice::Downloaded { site, path }),
+                        DownloadKind::Other => {
+                            let service = self.name_of(&site);
+                            notices.push(Notice::Status(format!(
+                                "{name} is not a sound (kept in Online/{service})"
+                            )));
+                        }
+                    }
+                } else {
+                    notices.push(Notice::Status(format!(
+                        "Ignored a download outside the {} folder: {}",
+                        self.name_of(&site),
+                        path.display()
+                    )));
+                }
+            }
+            Event::DownloadFailed { site, name, error } => notices.push(Notice::Status(format!(
+                "Download of {name} from {} failed: {error}",
+                self.name_of(&site)
+            ))),
+            Event::DownloadsActive(n) => self.downloads_active = n,
+            Event::RecipeMismatch { site, .. } => {
+                if self.mismatch_told.insert(site.clone()) {
+                    notices.push(Notice::Status(format!(
+                        "{}'s page has changed: showing the full site",
+                        self.name_of(&site)
+                    )));
+                }
+            }
+            Event::PageCrashed { site, reason } => notices.push(Notice::Status(format!(
+                "{}'s page stopped ({reason}): press Reload",
+                self.name_of(&site)
+            ))),
+        }
+    }
+
+    /// Notices a child that stopped (its stdout closed) or overstayed a quit.
+    fn check_child(&mut self, notices: &mut Vec<Notice>) {
+        let Some(child) = &mut self.child else {
+            return;
+        };
+        let overstayed = child.quit_at.is_some_and(|at| at.elapsed() >= QUIT_GRACE);
+        let exited = child.process.as_mut().is_some_and(|p| p.exited().is_some());
+        if !(child.link.is_closed() || exited || overstayed || child.link.is_unresponsive()) {
+            return;
+        }
+        let asked = child.quit_at.is_some();
+        let unresponsive = child.link.is_unresponsive();
+        self.last_stderr = child.link.stderr_lines();
+        // Dropping the process kills and reaps it; the companion window goes with it, so
+        // the next open docks a fresh child.
+        self.child = None;
+        self.embedded = None;
+        self.downloads_active = 0;
+        self.pages.iter_mut().for_each(|p| *p = None);
+        if !asked {
+            let why = if unresponsive {
+                "stopped answering"
+            } else {
+                "stopped"
+            };
+            self.stopped = Some(format!("The web view {why}; see the Info tab"));
+            notices.push(Notice::Status(format!(
+                "Online libraries: the web view {why}"
+            )));
+        }
+    }
+
+    /// Unpacks a downloaded pack on a thread of its own (the catalogue's worker may be busy
+    /// for hours with a plugin download); `poll` collects the result.
+    fn start_unpack(&mut self, site: String, archive: PathBuf) {
+        let Some(tab) = self.tab_of(&site) else {
+            return;
+        };
+        let folder = self.folder(tab);
+        let incoming = self.download_root.join(INCOMING_DIR);
+        let (tx, rx) = mpsc::channel();
+        spawn_thread("online-unpack", move || {
+            let _ = tx.send(unpack_pack(&archive, &folder, &incoming));
+        });
+        self.unpacks.push((site, rx));
+    }
+
+    /// Finished unpacks, as notices.
+    fn poll_unpacks(&mut self, notices: &mut Vec<Notice>) {
+        let mut running = Vec::new();
+        for (site, rx) in std::mem::take(&mut self.unpacks) {
+            match rx.try_recv() {
+                Ok(Ok(path)) => notices.push(Notice::Downloaded { site, path }),
+                Ok(Err(why)) => notices.push(Notice::Status(why)),
+                Err(mpsc::TryRecvError::Empty) => running.push((site, rx)),
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    notices.push(Notice::Status("Unpacking a download failed".into()))
+                }
+            }
+        }
+        self.unpacks = running;
+    }
+
+    fn name_of(&self, site: &str) -> String {
+        self.tab_of(site)
+            .map_or_else(|| site.to_string(), |t| self.recipes[t].name.clone())
+    }
+}
+
+impl crate::SlimphonicApp {
+    /// Once a frame: the child's news, its hidden-window clock, and the Status bar lines.
+    pub(crate) fn poll_online_libraries(&mut self) {
+        self.online.destroy_if_hidden_long(self.ui_time);
+        for notice in self.online.poll() {
+            match notice {
+                Notice::Status(line) => self.status_message = Some(line),
+                Notice::Downloaded { site, path } => {
+                    let service = self
+                        .online
+                        .tab_of(&site)
+                        .map_or(site.clone(), |t| self.online.recipes[t].name.clone());
+                    let name = path.file_name().unwrap_or_default().to_string_lossy();
+                    self.status_message =
+                        Some(format!("{name} is in Online libraries / {service}"));
+                    // The new file shows, selected, in its service's open row.
+                    self.sample_dir_cache.clear();
+                    self.online.reveal = self.online.tab_of(&site);
+                    self.browser_selection.sample = Some(path.clone());
+                }
+            }
+        }
+    }
+}
+
+/// Unpacks a downloaded sound pack into its service's folder (plan section 7.9): listed and
+/// checked like a plugin archive, extracted whole into `.incoming/<stem>.tmp`, verified,
+/// macOS litter removed, renamed to `<folder>/<stem>` (or `<stem> (2)`), and only then the
+/// archive deleted (Bram's D4). On any failure the temporary folder goes and the archive
+/// stays. Blocking: run on its own thread.
+pub(crate) fn unpack_pack(
+    archive: &Path,
+    folder: &Path,
+    incoming: &Path,
+) -> Result<PathBuf, String> {
+    use crate::online_libraries::names::{archive_kind, archive_stem, is_mac_junk, unique_name};
+    use crate::web_catalog::archive;
+    let name = archive
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let kind = archive_kind(&name).ok_or_else(|| format!("{name} is not an archive"))?;
+    let size = std::fs::metadata(archive)
+        .map_err(|e| format!("cannot read {name}: {e}"))?
+        .len();
+    let ctx = tools::ToolCtx::new(Arc::new(AtomicBool::new(false)));
+    let tmp = incoming.join(format!(
+        "{}.tmp",
+        unique_name(&archive_stem(&name), |n| incoming
+            .join(format!("{n}.tmp"))
+            .exists())
+    ));
+    let source = archive::ArchiveRef {
+        path: archive,
+        kind,
+        scratch: incoming,
+    };
+    let unpacked = (|| {
+        let members = archive::list_members(&ctx, &source)?;
+        let members = archive::safe_pack_members(&members, size)?;
+        std::fs::create_dir_all(&tmp).map_err(|e| e.to_string())?;
+        archive::extract_whole(&ctx, &source, &members, &tmp)?;
+        for m in members.iter().filter(|m| is_mac_junk(&m.path)) {
+            let _ = std::fs::remove_file(tmp.join(&m.path));
+        }
+        let _ = std::fs::remove_dir_all(tmp.join("__MACOSX"));
+        let stem = archive_stem(&name);
+        let target = folder.join(unique_name(&stem, |n| folder.join(n).exists()));
+        std::fs::create_dir_all(folder).map_err(|e| e.to_string())?;
+        std::fs::rename(&tmp, &target).map_err(|e| e.to_string())?;
+        Ok::<_, String>(target)
+    })();
+    match unpacked {
+        Ok(target) => {
+            let _ = std::fs::remove_file(archive);
+            Ok(target)
+        }
+        Err(why) => {
+            let _ = std::fs::remove_dir_all(&tmp);
+            Err(format!("could not unpack {name}: {why}"))
+        }
+    }
+}
+
+/// Runs the child's `check-libs` once: the WebKit version, or what is missing.
+fn check_libs() -> Result<String, String> {
+    let exe = crate::web_catalog::probe::own_executable().map_err(|e| e.to_string())?;
+    let json = serde_json::to_string(&ChildArgs::CheckLibs).expect("serializes");
+    let invocation = tools::Invocation::for_program(exe, Vec::<&str>::new())
+        .env(CHILD_ENV, OsStr::new(&json))
+        .with_timeout(Duration::from_secs(10));
+    let out = tools::run_raw(invocation).map_err(|e| e.to_string())?;
+    out.stdout
+        .lines()
+        .rev()
+        .find_map(|l| serde_json::from_str::<LibsReport>(l).ok())
+        .map_or_else(
+            || Err("the web view's library check printed nothing".into()),
+            |r| if r.ok { Ok(r.detail) } else { Err(r.detail) },
+        )
+}
+
+/// A path for the Info tab, shortened to `~`.
+pub(crate) fn tilde(path: &Path) -> String {
+    match std::env::var_os("HOME").map(PathBuf::from) {
+        Some(home) if path.starts_with(&home) => {
+            format!("~/{}", path.strip_prefix(&home).unwrap_or(path).display())
+        }
+        _ => path.display().to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests;

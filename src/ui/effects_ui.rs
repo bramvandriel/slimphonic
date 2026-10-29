@@ -1012,11 +1012,11 @@ const EFFECT_SLOT_HEADER_HEIGHT: f32 = 34.0;
 const WRAPPER_BAR_HEIGHT: f32 = TAB_STRIP_HEIGHT + 6.0;
 /// The gap between the bar's groups (strip, sidechain, preset, undo): no separator lines,
 /// the touching tabs and their baseline already read as the bar's edge.
-const WRAPPER_BAR_GAP: f32 = 10.0;
+pub(super) const WRAPPER_BAR_GAP: f32 = 10.0;
 
 /// The wrapper bar's panel: the default top panel's frame with 2 pt more room above the
 /// tabs, and no separator line under it (the tab strip's own baseline is the only line).
-fn wrapper_bar_panel(ctx: &egui::Context, id: &'static str) -> egui::TopBottomPanel {
+pub(super) fn wrapper_bar_panel(ctx: &egui::Context, id: &'static str) -> egui::TopBottomPanel {
     let frame = egui::Frame::side_top_panel(&ctx.style()).inner_margin(egui::Margin {
         left: 8.0,
         right: 8.0,
@@ -1079,6 +1079,43 @@ fn wrapper_tab_strip(
     effective: crate::WrapperTab,
     accent: egui::Color32,
 ) -> WrapperStrip {
+    let (labels, selected): (Vec<&str>, usize) = match first_label {
+        Some(label) => (
+            vec![label, "Generic"],
+            usize::from(effective == crate::WrapperTab::Generic),
+        ),
+        None => (vec!["Generic"], 0),
+    };
+    let strip = wrapper_bar_strip(ui, &labels, selected, accent);
+    let clicked = strip.clicked.map(|i| {
+        if first_label.is_some() && i == 0 {
+            crate::WrapperTab::Native
+        } else {
+            crate::WrapperTab::Generic
+        }
+    });
+    WrapperStrip {
+        clicked,
+        fill: strip.fill,
+        baseline: strip.baseline,
+    }
+}
+
+/// What `wrapper_bar_strip` drew: the index of the tab clicked, the bar's fill and baseline.
+pub(super) struct BarStrip {
+    pub clicked: Option<usize>,
+    pub fill: egui::Rect,
+    pub baseline: (egui::Rangef, f32),
+}
+
+/// A wrapper bar's tab strip over any `labels`, the one every editor window and the Online
+/// libraries' window draw (`wrapper_tab_strip` is its plugin form).
+pub(super) fn wrapper_bar_strip(
+    ui: &mut egui::Ui,
+    labels: &[&str],
+    selected: usize,
+    accent: egui::Color32,
+) -> BarStrip {
     // Painted once the baseline is known, but behind the tabs.
     let fill_slot = ui.painter().add(egui::Shape::Noop);
     let bar = ui.clip_rect();
@@ -1095,14 +1132,7 @@ fn wrapper_tab_strip(
         baseline: bar.x_range(),
         fill: Some(ui.visuals().panel_fill),
     };
-    let (labels, selected): (Vec<&str>, usize) = match first_label {
-        Some(label) => (
-            vec![label, "Generic"],
-            usize::from(effective == crate::WrapperTab::Generic),
-        ),
-        None => (vec!["Generic"], 0),
-    };
-    let strip = tab_strip_styled(ui, &labels, selected, TAB_STRIP_HEIGHT, style);
+    let strip = tab_strip_styled(ui, labels, selected, TAB_STRIP_HEIGHT, style);
     let fill = egui::Rect::from_x_y_ranges(
         bar.x_range(),
         bar.top()..=strip.baseline_y - TAB_STROKE_WIDTH / 2.0,
@@ -1111,15 +1141,8 @@ fn wrapper_tab_strip(
         fill_slot,
         egui::Shape::rect_filled(fill, 0.0, theme::wrapper_bar_fill()),
     );
-    let clicked = strip.clicked.map(|i| {
-        if first_label.is_some() && i == 0 {
-            crate::WrapperTab::Native
-        } else {
-            crate::WrapperTab::Generic
-        }
-    });
-    WrapperStrip {
-        clicked,
+    BarStrip {
+        clicked: strip.clicked,
         fill,
         baseline: (bar.x_range(), strip.baseline_y),
     }
@@ -1421,7 +1444,7 @@ fn wrapper_window_size(content: egui::Vec2) -> egui::Vec2 {
 /// track's `Arc<TrackHandle>` or an effect chain's `Arc<EffectSlot>`, so
 /// `draw_native_gui_or_fallback` has one implementation. Each method takes
 /// its own short-lived lock.
-trait PluginGuiAccess {
+pub(super) trait PluginGuiAccess {
     fn gui_supported(&self) -> bool;
     fn gui_create(&self, pixels_per_point: f32, max: Option<(u32, u32)>) -> Option<(u32, u32)>;
     fn gui_embed(&self, x11_window: u64) -> bool;
@@ -1672,7 +1695,7 @@ fn schedule_native_gui_service(
 /// A plugin wrapper viewport's builder: its title plus the app id that lets
 /// `EmbeddedPluginGui::try_dock` find its X11 window
 /// (`embedded_gui::wrapper_app_id`). Both wrappers start from this.
-fn plugin_wrapper_builder(
+pub(super) fn plugin_wrapper_builder(
     viewport_id: egui::ViewportId,
     title: impl Into<String>,
 ) -> egui::ViewportBuilder {
@@ -1702,7 +1725,7 @@ fn plugin_wrapper_builder(
 /// `GUI_RECREATE_COOLDOWN_SECS` of any plugin's destroy. `gui_scale` is
 /// what the GUI is created at (`native_gui_scale`).
 #[allow(clippy::too_many_arguments)]
-fn draw_native_gui_or_fallback(
+pub(super) fn draw_native_gui_or_fallback(
     ctx: &egui::Context,
     ui: &mut egui::Ui,
     active_tab_is_native: bool,
