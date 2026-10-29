@@ -1,0 +1,35 @@
+# Web sounds probe
+
+A throwaway feasibility test, not part of the app: a small WebKitGTK window
+in its own process that shows Splice, BandLab Sounds and Freesound in tabs,
+keeps one login across tabs and restarts, sends every download the site
+itself starts to `~/Samples/Inbox/<Site>/`, and lists the finished files
+in a strip at the bottom, each one draggable (`text/uri-list`) onto
+anything that takes a file drop.
+
+It needs only what Ubuntu already ships: `python3-gi`, GTK 3 and
+`gir1.2-webkit2-4.1`. Slimphonic never links any of it.
+
+    python3 -I tools/web_sounds_probe/web_sounds.py
+    python3 -I tools/web_sounds_probe/web_sounds.py --safari-ua   # if a site sulks
+
+Logins and cookies live in `~/.local/share/slimphonic/web_sounds/`;
+`SLIMPHONIC_SOUNDS_INBOX` moves the inbox. Each finished download also
+prints one JSON line on stdout, the whole protocol a host would read.
+
+`--probe URL OUT.png [DOWNLOAD_URL]` loads a page without showing it,
+snapshots it and reports what the page saw; run it on a Broadway display
+(`broadwayd :7`, then `GDK_BACKEND=broadway BROADWAY_DISPLAY=:7`) to keep it
+off the desktop. Under Broadway WebKitGTK reports a negative viewport, so a
+collapsed layout there is not evidence against the site.
+
+## What to check by hand
+
+1. Splice: log in with email and password (not "Continue with Google").
+   Does a sound's download icon save a WAV into `Inbox/Splice/`?
+2. BandLab: log in the same way, open a pack, download one sound. Does
+   the page render properly, and does the file land in `Inbox/BandLab/`?
+3. Close and reopen: are you still logged in on both?
+4. Previews: do sounds play when clicked?
+5. Drag a row from the strip onto a Drum Kit pad in Slimphonic (the
+   Tracks lanes do not take OS drops yet).
