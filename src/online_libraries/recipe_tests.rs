@@ -19,10 +19,7 @@ fn every_shipped_recipe_is_valid() {
 #[test]
 fn a_recipes_stylesheet_and_script_come_with_it() {
     let recipes = all();
-    assert!(recipes[0]
-        .compact_css
-        .unwrap()
-        .contains("header.global-nav"));
+    assert!(recipes[0].compact_css.unwrap().contains("nav#global_nav"));
     assert!(recipes[1].fixups_js.unwrap().contains("scrollTop"));
     assert!(recipes[2].compact_css.is_none() && recipes[2].fixups_js.is_none());
 }
