@@ -1137,8 +1137,52 @@ struct PadPeaks {
     peaks: Arc<Vec<(f32, f32)>>,
 }
 
-/// The peaks of the sample on `pad`, decoded once per file and kept in egui memory;
-/// `None` for an empty pad or a file that no longer decodes.
+/// Where one file's peaks are: still being computed on a thread of its own, or done
+/// (`None` for a file that does not decode, remembered so it is not decoded every frame).
+#[derive(Clone)]
+enum PeaksSlot {
+    Pending(Arc<std::sync::Mutex<Option<Option<PadPeaks>>>>),
+    Done(Option<PadPeaks>),
+}
+
+#[cfg(test)]
+pub(super) static PEAK_JOBS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+/// Decodes `path` and buckets it, off the GUI thread (the Sampler's onset-thread shape: a
+/// pad's file is not a library clip, and the panel has no handle on the clip decode
+/// worker the app owns).
+fn start_pad_peaks(ctx: &egui::Context, path: String) -> PeaksSlot {
+    #[cfg(test)]
+    PEAK_JOBS.lock().unwrap().push(path.clone());
+    let slot = Arc::new(std::sync::Mutex::new(None));
+    let out = slot.clone();
+    let ctx = ctx.clone();
+    std::thread::spawn(move || {
+        let found = audio_decode::decode_mono_or_stereo(std::path::Path::new(&path))
+            .ok()
+            .map(|decoded| {
+                let channels = usize::from(decoded.channels.max(1));
+                let frames = decoded.samples.len() / channels;
+                let peaks = super::widgets::compute_waveform_peaks_with(
+                    frames,
+                    decoded.channels,
+                    ENV_PEAK_BUCKETS,
+                    |ch, frame| decoded.samples[frame as usize * channels + ch],
+                );
+                PadPeaks {
+                    secs: frames as f32 / decoded.sample_rate.max(1) as f32,
+                    peaks: Arc::new(peaks),
+                }
+            });
+        *out.lock().unwrap_or_else(|e| e.into_inner()) = Some(found);
+        ctx.request_repaint();
+    });
+    PeaksSlot::Pending(slot)
+}
+
+/// The peaks of the sample on `pad`, computed once per file off the GUI thread and kept
+/// in egui memory; `None` while pending, for an empty pad, or for a file that does not
+/// decode (not retried until the pad's path changes).
 fn pad_peaks(
     ctx: &egui::Context,
     track: &crate::audio::TrackHandle,
@@ -1148,24 +1192,24 @@ fn pad_peaks(
         .with_clap_main_thread(|main| main.drum_pad_path(pad as u32))
         .flatten()?;
     let cache_id = egui::Id::new(("groovebox_pad_peaks", path.as_str()));
-    if let Some(cached) = ctx.data(|d| d.get_temp::<PadPeaks>(cache_id)) {
-        return Some(cached);
-    }
-    let decoded = audio_decode::decode_mono_or_stereo(std::path::Path::new(&path)).ok()?;
-    let channels = usize::from(decoded.channels.max(1));
-    let frames = decoded.samples.len() / channels;
-    let peaks = super::widgets::compute_waveform_peaks_with(
-        frames,
-        decoded.channels,
-        ENV_PEAK_BUCKETS,
-        |ch, frame| decoded.samples[frame as usize * channels + ch],
-    );
-    let found = PadPeaks {
-        secs: frames as f32 / decoded.sample_rate.max(1) as f32,
-        peaks: Arc::new(peaks),
+    let slot = ctx
+        .data(|d| d.get_temp::<PeaksSlot>(cache_id))
+        .unwrap_or_else(|| start_pad_peaks(ctx, path));
+    let slot = match slot {
+        PeaksSlot::Pending(shared) => {
+            let landed = shared.lock().unwrap_or_else(|e| e.into_inner()).take();
+            match landed {
+                Some(found) => PeaksSlot::Done(found),
+                None => PeaksSlot::Pending(shared),
+            }
+        }
+        done => done,
     };
-    ctx.data_mut(|d| d.insert_temp(cache_id, found.clone()));
-    Some(found)
+    ctx.data_mut(|d| d.insert_temp(cache_id, slot.clone()));
+    match slot {
+        PeaksSlot::Done(found) => found,
+        PeaksSlot::Pending(_) => None,
+    }
 }
 
 fn apply_row_tool(

@@ -628,18 +628,33 @@ fn browse_for_sample(
     })
 }
 
-/// Draws `add` (handed the salt to use) on the floor of `ui`'s remaining
-/// height, its height measured first by an invisible run of `add`.
-fn on_floor(ui: &mut egui::Ui, salt: usize, add: impl Fn(&mut egui::Ui, usize)) {
+/// Draws `add` (handed the salt and the panes' state to use) on the floor of `ui`'s
+/// remaining height, its height measured first by an invisible run of `add` on a fixture
+/// instrument, never the live one (lesson 14).
+fn on_floor(ui: &mut egui::Ui, p: &Panes, add: impl Fn(&mut egui::Ui, usize, &Panes)) {
+    thread_local! {
+        static FIXTURE: Arc<InstrumentHandle> = probe_handle();
+    }
     let mut probe = ui.new_child(
         egui::UiBuilder::new()
             .max_rect(ui.available_rect_before_wrap())
             .layout(*ui.layout())
             .invisible(),
     );
-    add(&mut probe, salt.wrapping_add(FLOOR_PROBE_SALT));
-    let height = probe.min_rect().height();
-    push_to_floor(ui, height, |ui| add(ui, salt));
+    let height = FIXTURE.with(|fixture| {
+        let fixture_panes = Panes {
+            handle: fixture,
+            salt: p.salt.wrapping_add(FLOOR_PROBE_SALT),
+            has_sample: p.has_sample,
+            total_secs: p.total_secs,
+            quarters_per_bar: p.quarters_per_bar,
+            detecting: p.detecting,
+            detect_clicked: Default::default(),
+        };
+        add(&mut probe, fixture_panes.salt, &fixture_panes);
+        probe.min_rect().height()
+    });
+    push_to_floor(ui, height, |ui| add(ui, p.salt, p));
 }
 
 /// A knob column's width: the knob's at `SAMPLER_KNOB_WIDTH_FACTOR`, or
@@ -678,10 +693,10 @@ fn envelope_pane(ui: &mut egui::Ui, p: &Panes, height: f32, width: Option<f32>) 
     // No "Envelope" control: the envelope always applies, with no switch.
     let on = p.control("Envelope").is_none() || p.is_on("Envelope");
     let cluster = |ui: &mut egui::Ui| {
-        let Some(indices) = adsr_indices(&p.handle.controls) else {
-            return;
-        };
-        on_floor(ui, p.salt, |ui, salt| {
+        on_floor(ui, p, |ui, salt, p| {
+            let Some(indices) = adsr_indices(&p.handle.controls) else {
+                return;
+            };
             draw_adsr_knob_cluster(
                 ui,
                 p.handle,
@@ -709,7 +724,7 @@ fn envelope_pane(ui: &mut egui::Ui, p: &Panes, height: f32, width: Option<f32>) 
 
 fn pitch_pane(ui: &mut egui::Ui, p: &Panes, height: f32, width: Option<f32>) -> egui::Rect {
     titled_pane(ui, "Pitch", height, width, |ui| {
-        on_floor(ui, p.salt, |ui, salt| {
+        on_floor(ui, p, |ui, salt, p| {
             ui.horizontal(|ui| {
                 if let Some(root) = p.control("Root Key") {
                     // The plugin ignores Root while Key track is off.
@@ -828,7 +843,7 @@ fn output_pane(ui: &mut egui::Ui, p: &Panes, height: f32, width: Option<f32>) ->
         // The content's own width so far, before the floor row adds to it.
         let content_width = ui.min_rect().width();
         let inner = width.map(|w| w - super::widgets::pane_horizontal_margins());
-        on_floor(ui, p.salt, |ui, salt| {
+        on_floor(ui, p, |ui, salt, p| {
             ui.horizontal(|ui| {
                 let Some(gain) = p.control("Output Gain") else {
                     return;
@@ -932,8 +947,11 @@ fn loop_pane(
                 });
             });
         });
-        if let Some(xfade) = p.control("Loop Crossfade") {
-            on_floor(ui, p.salt, |ui, salt| {
+        if p.control("Loop Crossfade").is_some() {
+            on_floor(ui, p, |ui, salt, p| {
+                let Some(xfade) = p.control("Loop Crossfade") else {
+                    return;
+                };
                 widget_state_scope(ui, loop_on, |ui| {
                     knob(
                         ui,
@@ -1674,6 +1692,37 @@ mod panel_tests {
     use super::*;
     use crate::ui::panel_probe::{find_text, walk};
     use crate::ui::widgets::{PANE_MARGIN, WAVEFORM_EDITOR_HEIGHT};
+
+    #[test]
+    fn the_sampler_probe_gets_fixture_controls() {
+        let live = probe_handle();
+        let panes = Panes {
+            handle: &live,
+            salt: 7,
+            has_sample: false,
+            total_secs: 0.0,
+            quarters_per_bar: 4.0,
+            detecting: false,
+            detect_clicked: Default::default(),
+        };
+        let seen = std::cell::RefCell::new(Vec::new());
+        let ctx = crate::fonts::context();
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                on_floor(ui, &panes, |_, _, p| {
+                    seen.borrow_mut().push(Arc::as_ptr(p.handle));
+                });
+            });
+        });
+        let seen = seen.into_inner();
+        assert_eq!(seen.len(), 2, "one measuring run, one real");
+        assert_ne!(
+            seen[0],
+            Arc::as_ptr(&live),
+            "the probe is not on the live handle"
+        );
+        assert_eq!(seen[1], Arc::as_ptr(&live), "the drawing is");
+    }
 
     /// A Sampler panel in a big window, driven frame by frame.
     struct Harness {

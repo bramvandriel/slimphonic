@@ -623,3 +623,67 @@ fn the_rich_look_costs_a_bounded_number_of_extra_shapes() {
     println!("groovebox shapes/vertices: flat {flat:?}, rich {rich:?}");
     assert!(rich.0 < flat.0 * 2, "{flat:?} -> {rich:?}");
 }
+
+fn jobs_for(path: &str) -> usize {
+    PEAK_JOBS
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|p| *p == path)
+        .count()
+}
+
+fn pad_with_file(w: &Window, name: &str, bad: bool) -> (std::path::PathBuf, String) {
+    let wav = std::env::temp_dir().join(format!("{name}_{}.wav", std::process::id()));
+    let tone: Vec<f32> = (0..4800).map(|i| (i as f32 * 0.05).sin() * 0.5).collect();
+    wav_writer::write_wav_f32(&wav, 1, 48_000, &tone).unwrap();
+    let path = wav.display().to_string();
+    let engine = w.app.tracks[w.idx].track.clone();
+    assert_eq!(
+        engine.with_clap_main_thread(|m| m.load_drum_pad(0, &path)),
+        Some(true)
+    );
+    if bad {
+        std::fs::write(&wav, b"not audio").unwrap();
+    }
+    (wav, path)
+}
+
+#[test]
+fn the_env_dialog_never_decodes_on_the_gui_thread() {
+    let w = Window::new();
+    let (wav, path) = pad_with_file(&w, "groovebox_peaks_async", false);
+    let engine = w.app.tracks[w.idx].track.clone();
+    assert!(
+        pad_peaks(&w.ctx, &engine, 0).is_none(),
+        "first frame: no peaks yet"
+    );
+    assert_eq!(jobs_for(&path), 1, "one request");
+    let mut landed = None;
+    for _ in 0..500 {
+        landed = pad_peaks(&w.ctx, &engine, 0);
+        if landed.is_some() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert!(
+        landed.is_some_and(|p| !p.peaks.is_empty()),
+        "the peaks land"
+    );
+    assert_eq!(jobs_for(&path), 1, "and were asked for once");
+    std::fs::remove_file(&wav).ok();
+}
+
+#[test]
+fn a_pad_file_that_fails_is_not_decoded_again() {
+    let w = Window::new();
+    let (wav, path) = pad_with_file(&w, "groovebox_peaks_bad", true);
+    let engine = w.app.tracks[w.idx].track.clone();
+    for _ in 0..60 {
+        assert!(pad_peaks(&w.ctx, &engine, 0).is_none());
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert_eq!(jobs_for(&path), 1);
+    std::fs::remove_file(&wav).ok();
+}

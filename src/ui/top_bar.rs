@@ -208,18 +208,6 @@ pub(crate) fn top_menu_button_width(ui: &egui::Ui) -> f32 {
         .fold(0.0, f32::max)
 }
 
-/// The resident-pages field of `/proc/self/statm` (its second).
-fn parse_statm_resident_pages(text: &str) -> Option<u64> {
-    text.split_whitespace().nth(1)?.parse().ok()
-}
-
-fn process_memory_mb() -> Option<f64> {
-    let pages = parse_statm_resident_pages(&std::fs::read_to_string("/proc/self/statm").ok()?)?;
-    // SAFETY: sysconf has no preconditions.
-    let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
-    (page > 0).then(|| pages as f64 * page as f64 / (1024.0 * 1024.0))
-}
-
 impl SlimphonicApp {
     pub(crate) fn draw_top_bar(&mut self, ctx: &egui::Context) {
         let top_bar_frame = egui::Frame::side_top_panel(&ctx.style()).inner_margin(egui::Margin {
@@ -1280,7 +1268,7 @@ impl SlimphonicApp {
             .memory_reading
             .is_none_or(|(_, at)| now.duration_since(at).as_secs_f32() >= 1.0);
         if stale {
-            self.memory_reading = Some((process_memory_mb(), now));
+            self.memory_reading = Some((crate::platform::memory::process_memory_mb(), now));
         }
         self.memory_reading.and_then(|(mb, _)| mb)
     }
@@ -2045,7 +2033,8 @@ mod quit_tests {
 
 #[cfg(test)]
 mod cpu_popup_tests {
-    use super::{cpu_popup_rows, parse_statm_resident_pages, PluginCpuReading};
+    use super::{cpu_popup_rows, PluginCpuReading};
+    use crate::platform::memory::parse_statm_resident_pages;
     use crate::theme;
     use crate::ui::icons;
     use crate::SlimphonicApp;

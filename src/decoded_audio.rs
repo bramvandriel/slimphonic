@@ -78,8 +78,7 @@ impl WantedKey {
     }
 }
 
-/// What the app tells the worker. A request kind that `Wanted` never supersedes (the
-/// Groovebox pad peaks, U8a) joins this enum when its caller lands.
+/// What the app tells the worker.
 enum Request {
     /// The whole set of renders still wanted: a queued job whose key is missing from it
     /// is dropped, a key the worker does not know yet gets its jobs.

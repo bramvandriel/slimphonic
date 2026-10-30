@@ -119,6 +119,26 @@ fn plugin_extension(format: PluginFormat) -> &'static str {
     }
 }
 
+/// The folder browser of the Locate picker: folders and the files of one plugin format.
+fn draw_plugin_file_list(ui: &mut egui::Ui, dir: &mut PathBuf, extension: &str) -> Option<PathBuf> {
+    let mut selected = None;
+    super::file_browser::draw_file_picker(
+        ui,
+        dir,
+        "locate_missing_plugin_list",
+        &[],
+        |p| {
+            p.extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case(extension))
+        },
+        "🔌",
+        "No plugin files here.",
+        false,
+        false,
+        &mut selected,
+    )
+}
+
 enum LocatePick {
     Into(PathBuf),
     File(PathBuf),
@@ -154,48 +174,15 @@ impl SlimphonicApp {
             .show(ctx, |ui| {
                 ui.set_width(420.0);
                 ui.label(format!("Pick the .{extension} file that holds it."));
-                ui.horizontal(|ui| {
-                    if pill_button(ui, icons::UP_DIR)
-                        .on_hover_text("Up one directory")
-                        .clicked()
-                    {
-                        if let Some(parent) = dir.parent() {
-                            pick = Some(LocatePick::Into(parent.to_path_buf()));
-                        }
+                let mut shown = dir.clone();
+                ui.allocate_ui(egui::vec2(420.0, 240.0), |ui| {
+                    if let Some(file) = draw_plugin_file_list(ui, &mut shown, extension) {
+                        pick = Some(LocatePick::File(file));
                     }
-                    ui.add(egui::Label::new(dir.display().to_string()).truncate());
                 });
-                ui.separator();
-                egui::ScrollArea::vertical()
-                    .id_salt("locate_missing_plugin_list")
-                    .max_height(240.0)
-                    .show(ui, |ui| {
-                        let mut entries: Vec<PathBuf> = std::fs::read_dir(&dir)
-                            .into_iter()
-                            .flatten()
-                            .flatten()
-                            .map(|e| e.path())
-                            .collect();
-                        entries.sort();
-                        let is_plugin = |p: &PathBuf| {
-                            p.extension()
-                                .is_some_and(|e| e.eq_ignore_ascii_case(extension))
-                        };
-                        let (plugins, others): (Vec<_>, Vec<_>) =
-                            entries.into_iter().partition(is_plugin);
-                        for path in others.iter().filter(|p| p.is_dir()) {
-                            let name = path.file_name().unwrap_or_default().to_string_lossy();
-                            if ui.selectable_label(false, format!("📁 {name}")).clicked() {
-                                pick = Some(LocatePick::Into(path.clone()));
-                            }
-                        }
-                        for path in &plugins {
-                            let name = path.file_name().unwrap_or_default().to_string_lossy();
-                            if ui.selectable_label(false, format!("🔌 {name}")).clicked() {
-                                pick = Some(LocatePick::File(path.clone()));
-                            }
-                        }
-                    });
+                if shown != dir {
+                    pick = Some(LocatePick::Into(shown));
+                }
                 ui.separator();
                 if let Some(why) = &refused {
                     ui.colored_label(ui.visuals().warn_fg_color, why);
@@ -327,5 +314,49 @@ impl SlimphonicApp {
                 dialog.chosen = Some(plugin);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn texts(shapes: &[egui::epaint::ClippedShape]) -> String {
+        fn walk(shape: &egui::epaint::Shape, out: &mut String) {
+            match shape {
+                egui::epaint::Shape::Text(t) => out.push_str(&format!("{}\n", t.galley.text())),
+                egui::epaint::Shape::Vec(v) => v.iter().for_each(|s| walk(s, out)),
+                _ => {}
+            }
+        }
+        let mut out = String::new();
+        shapes.iter().for_each(|c| walk(&c.shape, &mut out));
+        out
+    }
+
+    struct Dir(PathBuf);
+    impl Drop for Dir {
+        fn drop(&mut self) {
+            std::fs::remove_dir_all(&self.0).ok();
+        }
+    }
+
+    #[test]
+    fn the_locate_picker_lists_only_plugin_files() {
+        let root = Dir(std::env::temp_dir().join(format!("locate_picker_{}", std::process::id())));
+        std::fs::create_dir_all(root.0.join("folder_here")).unwrap();
+        std::fs::write(root.0.join("synth.clap"), b"x").unwrap();
+        std::fs::write(root.0.join("notes.txt"), b"x").unwrap();
+        let ctx = egui::Context::default();
+        let mut dir = root.0.clone();
+        let full = ctx.run(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                draw_plugin_file_list(ui, &mut dir, "clap");
+            });
+        });
+        let shown = texts(&full.shapes);
+        assert!(shown.contains("synth.clap"), "{shown}");
+        assert!(shown.contains("folder_here"), "{shown}");
+        assert!(!shown.contains("notes.txt"), "{shown}");
     }
 }

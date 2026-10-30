@@ -1012,14 +1012,12 @@ pub(crate) fn draw_file_picker(
 
     let mut dirs: Vec<PathBuf> = Vec::new();
     let mut files: Vec<PathBuf> = Vec::new();
-    if let Ok(read_dir) = std::fs::read_dir(&*current_dir) {
-        for entry in read_dir.flatten() {
-            let entry_path = entry.path();
-            if entry_path.is_dir() {
-                dirs.push(entry_path);
-            } else if is_supported(&entry_path) {
-                files.push(entry_path);
-            }
+    // A supported entry is a file even when it is a directory on disk (a .vst3 bundle).
+    for (entry_path, is_dir) in cached_listing(ui, &id_salt, current_dir).iter() {
+        if is_supported(entry_path) {
+            files.push(entry_path.clone());
+        } else if *is_dir {
+            dirs.push(entry_path.clone());
         }
     }
     dirs.sort();
@@ -1084,6 +1082,54 @@ pub(crate) fn draw_file_picker(
             }
         });
     picked
+}
+
+/// How long one folder listing is kept before the folder is read again.
+const LISTING_TTL_SECS: f64 = 2.0;
+
+#[derive(Clone)]
+struct Listing {
+    dir: PathBuf,
+    read_at: f64,
+    entries: std::sync::Arc<Vec<(PathBuf, bool)>>,
+}
+
+/// The entries of `dir` with whether each is a directory, read at most every
+/// `LISTING_TTL_SECS` per picker, not on every frame (a read and a stat per entry).
+fn cached_listing(
+    ui: &egui::Ui,
+    id_salt: &impl std::hash::Hash,
+    dir: &Path,
+) -> std::sync::Arc<Vec<(PathBuf, bool)>> {
+    let id = egui::Id::new(("file_picker_listing", id_salt));
+    let now = ui.input(|i| i.time);
+    if let Some(l) = ui.data(|d| d.get_temp::<Listing>(id)) {
+        if l.dir == dir && now - l.read_at < LISTING_TTL_SECS {
+            return l.entries;
+        }
+    }
+    let entries: Vec<(PathBuf, bool)> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| {
+            let path = e.path();
+            let is_dir = path.is_dir();
+            (path, is_dir)
+        })
+        .collect();
+    let entries = std::sync::Arc::new(entries);
+    ui.data_mut(|d| {
+        d.insert_temp(
+            id,
+            Listing {
+                dir: dir.to_path_buf(),
+                read_at: now,
+                entries: entries.clone(),
+            },
+        )
+    });
+    entries
 }
 
 /// The file one step down (or up) from `selected` in `files`, stopping at

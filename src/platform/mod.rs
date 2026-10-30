@@ -3,6 +3,7 @@
 //! name no OS API.
 
 pub(crate) mod cpu;
+pub(crate) mod memory;
 pub(crate) mod pressure;
 pub(crate) mod rt;
 
@@ -72,5 +73,23 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// The Top menu's memory readout reaches the OS through `platform::memory`.
+    #[test]
+    fn process_memory_mb_lives_in_platform() {
+        let text = std::fs::read_to_string(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("src/ui/top_bar.rs"),
+        )
+        .unwrap();
+        let production = text.split("#[cfg(test)]").next().unwrap();
+        let needles = [format!("{}::", "libc"), format!("/{}/self", "proc")];
+        for needle in &needles {
+            assert!(
+                !production.contains(needle.as_str()),
+                "top_bar.rs names `{needle}`"
+            );
+        }
+        assert!(crate::platform::memory::process_memory_mb().is_some_and(|mb| mb > 0.0));
     }
 }

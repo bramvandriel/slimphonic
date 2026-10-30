@@ -116,8 +116,11 @@ fn draw_panel_filling(
         ui.allocate_exact_size(egui::vec2(1.0, SCOPE_HEIGHT), egui::Sense::hover());
 
     // The tallest pane (Shape, five rows) sets every pane's height.
+    // On fixture controls, never the live ones (lesson 14).
     let mut probe = invisible_probe(ui, "transient_shaper_probe");
-    let (shape_rect, ()) = draw_shape_pane(&mut probe, c, salt.wrapping_add(PROBE_SALT), 0.0);
+    let fixture = probe_controls();
+    let (shape_rect, ()) =
+        draw_shape_pane(&mut probe, &fixture, salt.wrapping_add(PROBE_SALT), 0.0);
     let height = shape_rect.height();
 
     let row = ui
@@ -408,6 +411,41 @@ fn probe_controls() -> Vec<effects::EffectControl> {
         ("Auto level", 0.0, 1.0, 1.0),
         ("Ceiling", 0.0, 1.0, 0.0),
     ])
+}
+
+#[cfg(test)]
+mod probe_tests {
+    use super::*;
+
+    #[test]
+    fn the_transient_shaper_probe_gets_fixture_controls() {
+        let slot = probe_effect_slot("Transient Shaper", probe_controls());
+        let size_at = |gain: f32, slot: &Arc<effects::EffectSlot>| {
+            find(&slot.controls, "Transient gain")
+                .unwrap()
+                .value
+                .set(gain);
+            let ctx = crate::fonts::context();
+            let mut size = egui::Vec2::ZERO;
+            let _ = ctx.run(egui::RawInput::default(), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    size = draw_panel(ui, slot);
+                });
+            });
+            size
+        };
+        let at_rest = size_at(0.0, &slot);
+        assert_eq!(
+            size_at(80.0, &slot),
+            at_rest,
+            "the live values do not size the panel"
+        );
+        assert_eq!(
+            find(&slot.controls, "Transient gain").unwrap().value.get(),
+            80.0,
+            "and drawing leaves them as they are"
+        );
+    }
 }
 
 #[cfg(test)]
