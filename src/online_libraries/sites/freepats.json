@@ -1,0 +1,15 @@
+{
+  "id": "freepats",
+  "name": "FreePats",
+  "hosts": ["freepats.zenvoid.org"],
+  "home": "https://freepats.zenvoid.org/",
+  "ready": "div#header",
+  "probe": {
+    "url": "https://freepats.zenvoid.org/",
+    "selectors": [
+      "div#header",
+      "nav",
+      "div#footer"
+    ]
+  }
+}

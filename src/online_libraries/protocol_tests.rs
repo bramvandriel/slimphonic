@@ -22,7 +22,6 @@ fn commands_and_events_round_trip_through_their_lines() {
         Command::Forward,
         Command::Reload,
         Command::Home,
-        Command::SignOut("splice".into()),
         Command::Quit,
     ];
     for c in commands {

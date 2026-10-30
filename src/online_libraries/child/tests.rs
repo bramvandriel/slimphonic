@@ -11,6 +11,7 @@ fn the_child_reads_its_mode_from_one_json_value() {
         data_dir: None,
         downloads: None,
         sandbox: true,
+        libraries: Default::default(),
     };
     assert_eq!(
         parse(r#"{"mode":"embed"}"#).unwrap(),
@@ -22,6 +23,7 @@ fn the_child_reads_its_mode_from_one_json_value() {
             data_dir: Some(PathBuf::from("/d")),
             downloads: Some(PathBuf::from("/s")),
             sandbox: false,
+            libraries: Default::default(),
         })
     );
     assert_eq!(

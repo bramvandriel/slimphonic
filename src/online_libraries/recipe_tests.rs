@@ -1,6 +1,9 @@
 //! Test-only: the recipes and their rules.
 
-use super::recipe::{all, host_of, validate, Matches, Recipe, SignInState};
+use super::recipe::{
+    active, all, every, host_of, validate, Matches, OnlineLibrarySettings, Recipe, SignInState,
+    UserLibrary,
+};
 
 fn splice() -> Recipe {
     all().into_iter().find(|r| r.id == "splice").unwrap()
@@ -11,7 +14,7 @@ fn every_shipped_recipe_is_valid() {
     let recipes = all();
     assert_eq!(
         recipes.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(),
-        ["splice", "bandlab", "freesound"]
+        ["splice", "bandlab", "freesound", "looperman", "freepats"]
     );
     validate(&recipes).unwrap();
 }
@@ -37,8 +40,9 @@ fn validate_names_each_broken_rule() {
     assert!(broken(|r| r.hosts = vec!["https://splice.com".into()]).contains("hosts"));
     assert!(broken(|r| r.home = "http://splice.com/sounds".into()).contains("https"));
     assert!(broken(|r| r.login = Some("https://evil.example/login".into())).contains("hosts"));
-    assert!(broken(|r| r.signed_out = " ".into()).contains("selector"));
-    assert!(broken(|r| r.probe.selectors.clear()).contains("probe"));
+    assert!(broken(|r| r.signed_out = Some(" ".into())).contains("selector"));
+    assert!(broken(|r| r.probe.as_mut().unwrap().selectors.clear()).contains("probe"));
+    assert!(broken(|r| r.ready = None).contains("ready"));
     let twice = [splice(), splice()];
     assert!(validate(&twice).unwrap_err().contains("twice"));
 }
@@ -128,5 +132,118 @@ fn login_page_matching_signed_out_does_not_reload() {
     assert_eq!(
         r.redirects_to_login_from("https://splice.com/sounds/search/samples"),
         None
+    );
+}
+
+fn user(name: &str, home: &str) -> UserLibrary {
+    UserLibrary {
+        name: name.into(),
+        home: home.into(),
+        login: None,
+    }
+}
+
+#[test]
+fn a_site_without_accounts_is_signed_in_once_its_page_is_there() {
+    let freepats = all().into_iter().find(|r| r.id == "freepats").unwrap();
+    assert!(freepats.signed_out.is_none() && freepats.login.is_none());
+    let m = |ready, signed_out| Matches {
+        ready,
+        signed_in: false,
+        signed_out,
+    };
+    assert_eq!(
+        freepats.sign_in_state(m(true, false)),
+        SignInState::SignedIn
+    );
+    // Without a signed-out selector nothing can say "signed out".
+    assert_eq!(freepats.sign_in_state(m(true, true)), SignInState::SignedIn);
+    assert!(freepats.watches_sign_in());
+}
+
+#[test]
+fn hidden_libraries_are_not_active_and_one_always_is() {
+    let mut settings = OnlineLibrarySettings::default();
+    assert_eq!(active(&settings).len(), all().len());
+    settings.hidden = vec!["splice".into(), "bandlab".into()];
+    let ids: Vec<String> = active(&settings).into_iter().map(|r| r.id).collect();
+    assert_eq!(ids, ["freesound", "looperman", "freepats"]);
+    settings.hidden = all().into_iter().map(|r| r.id).collect();
+    let left = active(&settings);
+    assert_eq!(left.len(), 1, "never none: the window must stay reachable");
+    assert_eq!(left[0].id, "splice");
+}
+
+#[test]
+fn a_library_the_user_added_is_a_recipe_without_selectors() {
+    let mut settings = OnlineLibrarySettings::default();
+    settings.added.push(UserLibrary {
+        name: "My Loops".into(),
+        home: "https://www.example.com/loops".into(),
+        login: Some("https://www.example.com/login".into()),
+    });
+    let added = every(&settings).pop().unwrap();
+    assert_eq!(added.id, "user-my-loops");
+    assert_eq!(added.hosts, ["example.com"]);
+    assert!(added.user_added && !added.watches_sign_in() && added.probe.is_none());
+    assert!(added.owns("https://cdn.example.com/x.wav"));
+    assert_eq!(
+        added.login.as_deref(),
+        Some("https://www.example.com/login")
+    );
+}
+
+#[test]
+fn adding_a_library_checks_name_and_pages() {
+    let existing = all();
+    let ok = user(
+        "Bedroom Producers",
+        "https://bedroomproducersblog.com/free-samples/",
+    );
+    ok.check(&existing).unwrap();
+    assert!(user("", "https://a.com/")
+        .check(&existing)
+        .unwrap_err()
+        .contains("name"));
+    assert!(user("a/b", "https://a.com/")
+        .check(&existing)
+        .unwrap_err()
+        .contains("folder"));
+    assert!(user(".x", "https://a.com/")
+        .check(&existing)
+        .unwrap_err()
+        .contains("folder"));
+    assert!(user("SPLICE", "https://a.com/")
+        .check(&existing)
+        .unwrap_err()
+        .contains("already"));
+    assert!(user("Mine", "http://a.com/")
+        .check(&existing)
+        .unwrap_err()
+        .contains("https"));
+    assert!(user("Mine", "https:///")
+        .check(&existing)
+        .unwrap_err()
+        .contains("https"));
+    let mut bad_login = user("Mine", "https://a.com/");
+    bad_login.login = Some("ftp://a.com".into());
+    assert!(bad_login.check(&existing).unwrap_err().contains("login"));
+    let long = "x".repeat(41);
+    assert!(user(&long, "https://a.com/").check(&existing).is_err());
+}
+
+#[test]
+fn the_settings_round_trip_and_default_when_absent() {
+    let mut settings = OnlineLibrarySettings::default();
+    settings.hidden.push("looperman".into());
+    settings.added.push(user("Mine", "https://a.com/"));
+    let json = serde_json::to_string(&settings).unwrap();
+    assert_eq!(
+        serde_json::from_str::<OnlineLibrarySettings>(&json).unwrap(),
+        settings
+    );
+    assert_eq!(
+        serde_json::from_str::<OnlineLibrarySettings>("{}").unwrap(),
+        OnlineLibrarySettings::default()
     );
 }

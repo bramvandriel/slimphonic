@@ -73,28 +73,30 @@ impl CheckReport {
 
 /// The page a check loads.
 pub(crate) fn page_url(recipe: &Recipe, signed_in: bool) -> &str {
-    if signed_in {
-        &recipe.home
-    } else {
-        &recipe.probe.url
+    match (&recipe.probe, signed_in) {
+        (Some(probe), false) => &probe.url,
+        _ => &recipe.home,
     }
 }
 
 /// The selectors that must be on the page.
 pub(crate) fn expected(recipe: &Recipe, signed_in: bool) -> Vec<String> {
     if signed_in {
-        let mut wanted = vec![recipe.ready.clone()];
+        let mut wanted: Vec<String> = recipe.ready.iter().cloned().collect();
         wanted.extend(recipe.signed_in.clone());
         wanted
     } else {
-        recipe.probe.selectors.clone()
+        recipe
+            .probe
+            .as_ref()
+            .map_or_else(Vec::new, |p| p.selectors.clone())
     }
 }
 
 /// The selectors that must not be on the page.
 fn forbidden(recipe: &Recipe, signed_in: bool) -> Vec<String> {
     if signed_in {
-        vec![recipe.signed_out.clone()]
+        recipe.signed_out.iter().cloned().collect()
     } else {
         Vec::new()
     }

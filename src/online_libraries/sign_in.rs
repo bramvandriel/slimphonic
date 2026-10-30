@@ -83,8 +83,11 @@ impl TabSignIn {
                 }
             }
             SignInState::Unknown if report.timed_out => {
-                let mut missing = vec![recipe.ready.clone(), recipe.signed_out.clone()];
-                missing.extend(recipe.signed_in.clone());
+                let missing = [&recipe.ready, &recipe.signed_out, &recipe.signed_in]
+                    .into_iter()
+                    .flatten()
+                    .cloned()
+                    .collect();
                 steps.push(Step::Mismatch(missing));
             }
             SignInState::Unknown => {}

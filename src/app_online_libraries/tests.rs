@@ -242,6 +242,11 @@ fn the_online_window_takes_part_in_the_one_editor_rule() {
 
 #[test]
 fn a_sound_downloaded_for_the_project_is_saved_under_its_project_name() {
+    // Saving touches the settings file (recent projects): never the user's real one.
+    crate::settings::with_temp_config_home(saved_under_its_project_name);
+}
+
+fn saved_under_its_project_name() {
     let dir = temp_dir("for_project");
     let staging = dir.join("staging");
     std::fs::create_dir_all(&staging).unwrap();
@@ -412,4 +417,77 @@ fn the_long_lived_childs_environment_is_a_desktops_not_ours() {
     assert_eq!(get("SLIMPHONIC_WEB"), Some("{}".into()));
     assert_eq!(get("AWS_SECRET_ACCESS_KEY"), None);
     assert_eq!(get("LC_ALL"), None);
+}
+
+#[test]
+fn hiding_adding_and_removing_libraries_from_the_settings_tab() {
+    use crate::ui::online_libraries_ui::{apply_settings_edit, SettingsEdit};
+    crate::settings::with_temp_config_home(|| {
+        let dir = temp_dir("settings_tab");
+        let mut online = OnlineLibraries::with_folders(dir.join("data"), dir.join("Online"));
+        let n = online.recipes.len();
+        apply_settings_edit(
+            &mut online,
+            &SettingsEdit::Show {
+                id: "looperman".into(),
+                on: false,
+            },
+        );
+        assert_eq!(online.recipes.len(), n - 1);
+        assert!(online.recipes.iter().all(|r| r.id != "looperman"));
+        assert_eq!(
+            crate::settings::load_online_libraries().hidden,
+            ["looperman"]
+        );
+        online.add_form.name = "Mine".into();
+        online.add_form.home = "https://mine.example.com/sounds".into();
+        apply_settings_edit(&mut online, &SettingsEdit::Add);
+        assert_eq!(online.add_error, None);
+        assert_eq!(online.recipes.last().unwrap().name, "Mine");
+        assert!(
+            online.add_form.name.is_empty(),
+            "the form clears after an add"
+        );
+        online.add_form.name = "mine".into();
+        online.add_form.home = "https://x.com/".into();
+        apply_settings_edit(&mut online, &SettingsEdit::Add);
+        assert!(online.add_error.as_deref().unwrap().contains("already"));
+        apply_settings_edit(
+            &mut online,
+            &SettingsEdit::Remove {
+                name: "Mine".into(),
+            },
+        );
+        assert!(online.recipes.iter().all(|r| r.name != "Mine"));
+        assert_eq!(online.pages.len(), online.recipes.len());
+        let _ = std::fs::remove_dir_all(&dir);
+    });
+}
+
+#[test]
+fn the_last_library_on_cannot_be_switched_off() {
+    use crate::ui::online_libraries_ui::{edited_settings, SettingsEdit};
+    let dir = temp_dir("last_on");
+    let mut online = OnlineLibraries::with_folders(dir.join("data"), dir.join("Online"));
+    let mut settings = online.settings.clone();
+    settings.hidden = online
+        .recipes
+        .iter()
+        .skip(1)
+        .map(|r| r.id.clone())
+        .collect();
+    online.settings = settings.clone();
+    online.recipes = crate::online_libraries::recipe::active(&settings);
+    assert_eq!(online.recipes.len(), 1);
+    let only = online.recipes[0].id.clone();
+    let why = edited_settings(
+        &online,
+        &SettingsEdit::Show {
+            id: only,
+            on: false,
+        },
+    )
+    .unwrap_err();
+    assert!(why.contains("always stays on"), "{why}");
+    let _ = std::fs::remove_dir_all(&dir);
 }

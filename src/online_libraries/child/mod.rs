@@ -62,6 +62,10 @@ pub(crate) struct Session {
     /// WebKit's bubblewrap sandbox for its web processes (plan D9).
     #[serde(default = "yes")]
     pub sandbox: bool,
+    /// Which libraries are on and which the user added; the child shows
+    /// `recipe::active` of it, as the app does.
+    #[serde(default)]
+    pub libraries: crate::online_libraries::recipe::OnlineLibrarySettings,
 }
 
 fn yes() -> bool {

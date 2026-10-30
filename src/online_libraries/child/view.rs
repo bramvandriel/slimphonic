@@ -109,7 +109,7 @@ pub(super) fn run(web: &'static Web, args: ChildArgs) -> Result<(), String> {
     if unsafe { (web.gtk_init_check)(null_mut(), null_mut()) } == 0 {
         return Err("GTK could not open the display".into());
     }
-    let recipes = recipe::all();
+    let recipes = recipe::active(&session.libraries);
     let context = make_context(web, &session)?;
     // SAFETY: GTK is initialised; the stack is owned by GTK from here on.
     let stack = unsafe { (web.gtk_stack_new)() };
@@ -333,10 +333,6 @@ fn apply(command: Command) {
         Command::DownloadInto(folder) => {
             with_state(|s| s.downloads.set_target(folder));
         }
-        // Sign-out removes the site's website data; not built yet (plan O3b Info tab).
-        Command::SignOut(site) => {
-            eprintln!("[web] sign-out of {} is not built yet", cut(&site, 50))
-        }
         // SAFETY: inside the running main loop.
         Command::Quit => unsafe { (web.gtk_main_quit)() },
     }
@@ -400,7 +396,12 @@ fn make_tab(index: usize) -> GPointer {
     .expect("state is set");
     let world = c(sign_in::WORLD);
     let handler = c(sign_in::HANDLER);
-    let mut scripts = vec![sign_in::watch_script(&recipe)];
+    // A library the user added has no selectors: nothing to watch.
+    let mut scripts: Vec<String> = recipe
+        .watches_sign_in()
+        .then(|| sign_in::watch_script(&recipe))
+        .into_iter()
+        .collect();
     scripts.extend(recipe.fixups_js.map(str::to_string));
     let (prop_context, prop_content) = (c("web-context"), c("user-content-manager"));
     // SAFETY: GObject calls on objects made here; each script is copied by WebKit.

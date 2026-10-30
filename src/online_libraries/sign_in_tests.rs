@@ -107,7 +107,10 @@ fn a_page_that_shows_nothing_known_by_the_deadline_is_a_mismatch() {
         .is_empty());
     assert_eq!(
         tab.on_report(&r, &report(SEARCH, false, false, true)),
-        [Step::Mismatch(vec![r.ready.clone(), r.signed_out.clone()])]
+        [Step::Mismatch(vec![
+            r.ready.clone().unwrap(),
+            r.signed_out.clone().unwrap()
+        ])]
     );
     assert!(!tab.compact(), "a changed page shows the full site");
 }

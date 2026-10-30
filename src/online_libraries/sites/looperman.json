@@ -1,0 +1,18 @@
+{
+  "id": "looperman",
+  "name": "Looperman",
+  "hosts": ["looperman.com"],
+  "home": "https://www.looperman.com/loops",
+  "login": "https://www.looperman.com/account/login",
+  "ready": ".player-waveform-grid",
+  "signed_out": "nav#nav-main a[href=\"https://www.looperman.com/account/login\"]",
+  "check_on": ["https://www.looperman.com/loops"],
+  "probe": {
+    "url": "https://www.looperman.com/loops",
+    "selectors": [
+      "nav#nav-main",
+      ".player-waveform-grid",
+      "nav#nav-main a[href=\"https://www.looperman.com/account/login\"]"
+    ]
+  }
+}

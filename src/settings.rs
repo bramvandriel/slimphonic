@@ -14,6 +14,9 @@ use serde::{Deserialize, Serialize};
 struct SettingsFile {
     #[serde(default)]
     sample_libraries: Vec<SampleLibraryData>,
+    /// The Online libraries the user switched off or added (Settings tab of their window).
+    #[serde(default)]
+    online_libraries: crate::online_libraries::recipe::OnlineLibrarySettings,
     /// One entry per user-added preset library, across every plugin —
     /// each tagged with which plugin it's for (a preset library is
     /// never shared between plugins, unlike a sample library). The
@@ -755,6 +758,22 @@ pub(crate) fn save_sample_libraries(libraries: &[SampleLibraryEntry]) -> Result<
             path: e.path.display().to_string(),
         })
         .collect();
+    write_settings_file(&file)
+}
+
+/// Which Online libraries are off and which the user added.
+pub(crate) fn load_online_libraries() -> crate::online_libraries::recipe::OnlineLibrarySettings {
+    read_settings_or_default().online_libraries
+}
+
+/// Saves the Online libraries' settings, leaving other settings untouched.
+pub(crate) fn save_online_libraries(
+    libraries: &crate::online_libraries::recipe::OnlineLibrarySettings,
+) -> Result<(), String> {
+    let Some(mut file) = read_settings_for_update(WriteKind::User) else {
+        return Ok(());
+    };
+    file.online_libraries = libraries.clone();
     write_settings_file(&file)
 }
 

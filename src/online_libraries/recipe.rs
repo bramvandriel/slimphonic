@@ -4,14 +4,19 @@
 //!
 //! The recipes ship inside the binary and are checked by `validate` in a test, so a bad one
 //! fails the build's tests, never a user's session. Whether a selector parses is checked by
-//! the web child's fixture test (`document.querySelector` throws on a bad one): there is no
-//! CSS parser on this side.
+//! the online check (`document.querySelector` throws on a bad one): there is no CSS parser
+//! on this side.
+//!
+//! A library the user adds in the Settings tab (`UserLibrary`) is a recipe too, with only a
+//! name, a search page and an optional login page: no selectors, so no sign-in detection,
+//! compact view or weekly check. Which libraries are on is `OnlineLibrarySettings`, and
+//! `active` is the one rule the app and the web child both read.
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 /// The recipes, in the order the Samples tab and the window's tabs show them:
 /// (`sites/<id>.json`, its compact stylesheet, its fix-up script).
-const EMBEDDED: [(&str, Option<&str>, Option<&str>); 3] = [
+const EMBEDDED: [(&str, Option<&str>, Option<&str>); 5] = [
     (
         include_str!("sites/splice.json"),
         Some(include_str!("sites/splice.css")),
@@ -23,7 +28,12 @@ const EMBEDDED: [(&str, Option<&str>, Option<&str>); 3] = [
         Some(include_str!("sites/keep_scroll.js")),
     ),
     (include_str!("sites/freesound.json"), None, None),
+    (include_str!("sites/looperman.json"), None, None),
+    (include_str!("sites/freepats.json"), None, None),
 ];
+
+/// The longest name a user may give a library they add.
+pub(crate) const MAX_USER_NAME: usize = 40;
 
 #[cfg(test)]
 const MAX_URL: usize = 512;
@@ -46,10 +56,14 @@ pub(crate) struct Recipe {
     /// one the signed-out page stays, showing the site's own "Log in".
     #[serde(default)]
     pub login: Option<String>,
-    /// Present once the page has drawn its content (a sound list).
-    pub ready: String,
-    /// Present only when nobody is signed in (the site's "Log in" link).
-    pub signed_out: String,
+    /// Present once the page has drawn its content (a sound list). Every shipped recipe
+    /// has one; a library the user added has none.
+    #[serde(default)]
+    pub ready: Option<String>,
+    /// Present only when nobody is signed in (the site's "Log in" link). None for a site
+    /// without accounts (FreePats) or a library the user added.
+    #[serde(default)]
+    pub signed_out: Option<String>,
     /// Present only when someone is signed in. Without it, signed in is `ready` without
     /// `signed_out` (`sign_in_state`).
     #[serde(default)]
@@ -58,12 +72,38 @@ pub(crate) struct Recipe {
     /// nothing is redirected or reported. Empty means `home` alone.
     #[serde(default)]
     pub check_on: Vec<String>,
-    /// What the weekly check expects on the public page.
-    pub probe: Probe,
+    /// What the weekly check expects on the public page; none for a library the user added.
+    #[serde(default)]
+    pub probe: Option<Probe>,
     #[serde(skip)]
     pub compact_css: Option<&'static str>,
     #[serde(skip)]
     pub fixups_js: Option<&'static str>,
+    /// Added by the user in the Settings tab (removable there), not shipped.
+    #[serde(skip)]
+    pub user_added: bool,
+}
+
+/// A library the user added in the Settings tab.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct UserLibrary {
+    pub name: String,
+    /// The search-and-download page.
+    pub home: String,
+    /// The page to sign in on, if the site has accounts.
+    #[serde(default)]
+    pub login: Option<String>,
+}
+
+/// Which libraries are on, kept in the settings file.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct OnlineLibrarySettings {
+    /// Ids of the libraries the user switched off (no Samples tab row, no tab).
+    #[serde(default)]
+    pub hidden: Vec<String>,
+    /// Libraries the user added, in the order added.
+    #[serde(default)]
+    pub added: Vec<UserLibrary>,
 }
 
 #[derive(Debug, Clone, Deserialize, PartialEq)]
@@ -95,7 +135,7 @@ impl Recipe {
     /// The sign-in state from what matched. `signed_out` wins: a page that shows "Log in"
     /// is signed out whatever else it shows.
     pub(crate) fn sign_in_state(&self, m: Matches) -> SignInState {
-        if m.signed_out {
+        if m.signed_out && self.signed_out.is_some() {
             SignInState::SignedOut
         } else if self.signed_in.is_some() {
             if m.signed_in {
@@ -103,7 +143,7 @@ impl Recipe {
             } else {
                 SignInState::Unknown
             }
-        } else if m.ready {
+        } else if m.ready && self.ready.is_some() {
             SignInState::SignedIn
         } else {
             SignInState::Unknown
@@ -137,6 +177,91 @@ impl Recipe {
     pub(crate) fn redirects_to_login_from(&self, url: &str) -> Option<&str> {
         let login = self.login.as_deref()?;
         (self.checks_sign_in_on(url) && !url.starts_with(login)).then_some(login)
+    }
+
+    /// Whether the page is watched for its sign-in state at all (a library the user added
+    /// has nothing to watch for).
+    pub(crate) fn watches_sign_in(&self) -> bool {
+        self.ready.is_some() || self.signed_out.is_some() || self.signed_in.is_some()
+    }
+
+    /// A library the user added, as a recipe: its id from its name, its site the search
+    /// page's host (without "www.").
+    pub(crate) fn from_user(lib: &UserLibrary) -> Recipe {
+        let host = host_of(&lib.home).unwrap_or_default();
+        let host = host.strip_prefix("www.").unwrap_or(&host).to_string();
+        let slug: String = lib
+            .name
+            .to_lowercase()
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+            .collect();
+        Recipe {
+            id: format!("user-{slug}"),
+            name: lib.name.clone(),
+            hosts: vec![host],
+            home: lib.home.clone(),
+            login: lib.login.clone(),
+            ready: None,
+            signed_out: None,
+            signed_in: None,
+            check_on: Vec::new(),
+            probe: None,
+            compact_css: None,
+            fixups_js: None,
+            user_added: true,
+        }
+    }
+}
+
+impl UserLibrary {
+    /// Why this library cannot be added beside `existing` (every library, shown or not):
+    /// a plain folder name not taken yet, https pages.
+    pub(crate) fn check(&self, existing: &[Recipe]) -> Result<(), String> {
+        let name = self.name.trim();
+        if name.is_empty() || name.chars().count() > MAX_USER_NAME {
+            return Err(format!(
+                "Give it a name of 1 to {MAX_USER_NAME} characters."
+            ));
+        }
+        if name.contains(['/', '\\']) || name.starts_with('.') || name.chars().any(char::is_control)
+        {
+            return Err("The name becomes a folder: no slashes, no leading dot.".into());
+        }
+        if existing.iter().any(|r| r.name.eq_ignore_ascii_case(name)) {
+            return Err(format!("There is a library called {name} already."));
+        }
+        let https = |url: &str| url.starts_with("https://") && host_of(url).is_some();
+        if !https(self.home.trim()) {
+            return Err("The search page must be an https:// address.".into());
+        }
+        if self.login.as_deref().is_some_and(|l| !https(l.trim())) {
+            return Err("The login page must be an https:// address, or empty.".into());
+        }
+        Ok(())
+    }
+}
+
+/// Every library: the shipped ones, then the ones the user added.
+pub(crate) fn every(settings: &OnlineLibrarySettings) -> Vec<Recipe> {
+    let mut recipes = all();
+    recipes.extend(settings.added.iter().map(Recipe::from_user));
+    recipes
+}
+
+/// The libraries that are on: every one not hidden, and never none (the first stays, so
+/// the Settings tab that turns them back on stays reachable from the Samples tab).
+pub(crate) fn active(settings: &OnlineLibrarySettings) -> Vec<Recipe> {
+    let every = every(settings);
+    let on: Vec<Recipe> = every
+        .iter()
+        .filter(|r| !settings.hidden.contains(&r.id))
+        .cloned()
+        .collect();
+    if on.is_empty() {
+        every.into_iter().take(1).collect()
+    } else {
+        on
     }
 }
 
@@ -195,7 +320,10 @@ pub(crate) fn validate(recipes: &[Recipe]) -> Result<(), String> {
         {
             return Err(at("hosts must be bare lowercase host names"));
         }
-        let mut urls: Vec<&str> = vec![&r.home, &r.probe.url];
+        let (Some(ready), Some(probe)) = (&r.ready, &r.probe) else {
+            return Err(at("a shipped recipe needs ready and probe"));
+        };
+        let mut urls: Vec<&str> = vec![&r.home, &probe.url];
         urls.extend(r.login.as_deref());
         urls.extend(r.check_on.iter().map(String::as_str));
         for url in urls {
@@ -206,10 +334,11 @@ pub(crate) fn validate(recipes: &[Recipe]) -> Result<(), String> {
                 return Err(at(&format!("{url:?} is not on the recipe's hosts")));
             }
         }
-        let mut selectors: Vec<&str> = vec![&r.ready, &r.signed_out];
+        let mut selectors: Vec<&str> = vec![ready];
+        selectors.extend(r.signed_out.as_deref());
         selectors.extend(r.signed_in.as_deref());
-        selectors.extend(r.probe.selectors.iter().map(String::as_str));
-        if r.probe.selectors.is_empty() {
+        selectors.extend(probe.selectors.iter().map(String::as_str));
+        if probe.selectors.is_empty() {
             return Err(at("probe needs at least one selector"));
         }
         for s in selectors {

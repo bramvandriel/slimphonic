@@ -1,7 +1,8 @@
 # Online libraries (`src/online_libraries/`)
 
 Loaded when a file under `src/online_libraries/` is read. Sound services (Splice, BandLab,
-Freesound) shown as their real websites in a window of their own, with the files their
+Freesound, Looperman, FreePats, and any the user adds in the window's Settings tab) shown as
+their real websites in a window of their own, with the files their
 download buttons fetch landing in a folder per service that the Samples tab lists. The plan
 and every decision: `plans/20261029.OnlineLibraries.md` (section 7 binding, 8 and 9 Bram's);
 the record: `docs/design-notes.md`, "Online libraries".
@@ -11,7 +12,7 @@ the record: `docs/design-notes.md`, "Online libraries".
 | File | Owns |
 |---|---|
 | `src/online_libraries/mod.rs` | The module root; the default data folder (`~/.local/share/slimphonic/online`), download root (`~/Samples/Online`) and `.incoming`. |
-| `src/online_libraries/recipe.rs` | A site's recipe as data (`sites/<id>.json` + its CSS and JS), `sign_in_state`, `checks_sign_in_on`, `redirects_to_login_from`; `validate` runs in a test. |
+| `src/online_libraries/recipe.rs` | A site's recipe as data (`sites/<id>.json` + its CSS and JS), `sign_in_state`, `checks_sign_in_on`, `redirects_to_login_from`; `UserLibrary` (one the user added: name, search page, login page) and `OnlineLibrarySettings` (hidden ids, added libraries, in the settings file); `active`, the one rule of which libraries show (never none); `validate` runs in a test. |
 | `src/online_libraries/sign_in.rs` | `TabSignIn`, one tab's sign-in state machine (login once, home once after signing in, mismatch at the deadline), and the watcher script. Pure. |
 | `src/online_libraries/check.rs` | The online check's verdicts (missing, unexpected, unparsable, blocked) and its page script. Pure. |
 | `src/online_libraries/downloads.rs` | A download's way from `.incoming/<n>` into `<Service>/` under a name reserved when it started. No GTK. |
@@ -39,6 +40,9 @@ the record: `docs/design-notes.md`, "Online libraries".
 - **The app never loads GTK or WebKit.** Everything that touches them is in `child/`, run in
   a child process; the app talks to it only through `protocol.rs` lines. A crash there costs
   the window, never the session.
+- **The libraries on show are `recipe::active(settings)`** in the app and the web child
+  alike; a Settings-tab change saves the settings and restarts the child. One library
+  always stays on, so the Samples tab keeps a way into the window.
 - **Nothing in code names a site.** Hosts, pages, selectors, stylesheets and fix-up scripts
   are the recipe's. A site's redesign is a recipe edit plus a passing online check.
 - **What the child reports is untrusted input.** Lines are read with a limit; a reported file

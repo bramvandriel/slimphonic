@@ -1,7 +1,7 @@
 //! The Online libraries' window: a wrapper viewport like a plugin editor's (the same bar,
-//! tab strip and docking, `effects_ui`), one tab per service plus Info, Back and Forward
+//! tab strip and docking, `effects_ui`), one tab per service plus Settings, Back and Forward
 //! beside the tabs, then Reload and Compact. The page itself is the web child's GtkPlug,
-//! docked exactly as a native plugin GUI is; this side only draws the bar and the Info tab.
+//! docked exactly as a native plugin GUI is; this side only draws the bar and the Settings tab.
 //! Plan: `plans/20261029.OnlineLibraries.md`, sections 7.2 and 9.
 
 use std::cell::RefCell;
@@ -10,19 +10,23 @@ use super::effects_ui::{
     draw_native_gui_or_fallback, plugin_wrapper_builder, wrapper_bar_panel, wrapper_bar_strip,
     PluginGuiAccess, WRAPPER_BAR_GAP,
 };
-use super::widgets::{back_forward_pair, pill_button_enabled, pill_toggle};
+use super::widgets::{
+    back_forward_pair, checkbox_ui, flat_field, pill_button, pill_button_enabled, pill_toggle,
+    widget_state_scope_why, WidgetState,
+};
 use super::wrapper_overlay::{hover_text, BarLayer};
 use crate::app_online_libraries::{tilde, OnlineLibraries};
 use crate::editor_window::EditorWindow;
 use crate::online_libraries::protocol::Command;
+use crate::online_libraries::recipe::{self, OnlineLibrarySettings, Recipe, UserLibrary};
 
 /// The window's first size in points, page area only: about 4:3 (Bram, 2026-10-30, after
 /// seeing Splice's browser at 1800 x 1000: "more square, less wide"), freely resizable.
 pub(crate) const ONLINE_WINDOW_DEFAULT_WIDTH: f32 = 1600.0;
 pub(crate) const ONLINE_WINDOW_DEFAULT_HEIGHT: f32 = 1250.0;
 
-/// The tab label of the Info view.
-const INFO_TAB: &str = "Info";
+/// The tab label of the Settings view.
+const SETTINGS_TAB: &str = "Settings";
 
 /// The default page area in physical pixels on a monitor `monitor` points wide: the full
 /// default width unless the monitor is narrower (then its width), the height within 90 %.
@@ -137,7 +141,7 @@ pub(crate) struct BarButtons {
 }
 
 pub(crate) fn bar_buttons(online: &OnlineLibraries) -> BarButtons {
-    match (!online.info_tab)
+    match (!online.settings_tab)
         .then(|| online.pages[online.tab].as_ref())
         .flatten()
     {
@@ -151,13 +155,13 @@ pub(crate) fn bar_buttons(online: &OnlineLibraries) -> BarButtons {
     }
 }
 
-/// The bar: the service tabs and Info, Back and Forward beside them, then Reload and
+/// The bar: the service tabs and Settings, Back and Forward beside them, then Reload and
 /// Compact for the page on show.
-pub(crate) fn draw_bar(ui: &mut egui::Ui, online: &OnlineLibraries, layer: BarLayer) -> BarClicks {
+fn draw_bar(ui: &mut egui::Ui, online: &OnlineLibraries, layer: BarLayer) -> BarClicks {
     let mut clicks = BarClicks::default();
     let mut labels: Vec<&str> = online.recipes.iter().map(|r| r.name.as_str()).collect();
-    labels.push(INFO_TAB);
-    let selected = if online.info_tab {
+    labels.push(SETTINGS_TAB);
+    let selected = if online.settings_tab {
         labels.len() - 1
     } else {
         online.tab
@@ -212,9 +216,9 @@ pub(crate) fn draw_bar(ui: &mut egui::Ui, online: &OnlineLibraries, layer: BarLa
 pub(crate) fn apply_bar(online: &mut OnlineLibraries, clicks: &BarClicks) {
     if let Some(tab) = clicks.tab {
         if tab == online.recipes.len() {
-            online.info_tab = true;
+            online.settings_tab = true;
         } else {
-            online.info_tab = false;
+            online.settings_tab = false;
             let site = online.recipes[tab].id.clone();
             online.select(&site);
         }
@@ -237,8 +241,67 @@ pub(crate) fn apply_bar(online: &mut OnlineLibraries, clicks: &BarClicks) {
     }
 }
 
-/// The Info tab: what the window runs on, where files go, and what the child said last.
-fn draw_info(ui: &mut egui::Ui, online: &OnlineLibraries) {
+/// What the Settings tab asked for this frame.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum SettingsEdit {
+    /// A library's checkbox: show it (Samples tab row and tab) or not.
+    Show { id: String, on: bool },
+    /// Remove a library the user added.
+    Remove { name: String },
+    /// Add the library in the "Add a library" fields.
+    Add,
+}
+
+/// The settings `edit` leads to, from `online`'s current ones; `Err` says why not.
+pub(crate) fn edited_settings(
+    online: &OnlineLibraries,
+    edit: &SettingsEdit,
+) -> Result<OnlineLibrarySettings, String> {
+    let mut settings = online.settings.clone();
+    match edit {
+        SettingsEdit::Show { id, on: true } => settings.hidden.retain(|h| h != id),
+        SettingsEdit::Show { id, on: false } => {
+            if online.recipes.len() <= 1 {
+                return Err("One library always stays on, so this window stays reachable.".into());
+            }
+            settings.hidden.push(id.clone());
+        }
+        SettingsEdit::Remove { name } => {
+            if online.recipes.len() <= 1 && online.recipes[0].name == *name {
+                return Err("One library always stays on, so this window stays reachable.".into());
+            }
+            settings.added.retain(|l| l.name != *name);
+            let id = Recipe::from_user(&UserLibrary {
+                name: name.clone(),
+                home: String::new(),
+                login: None,
+            })
+            .id;
+            settings.hidden.retain(|h| *h != id);
+        }
+        SettingsEdit::Add => {
+            let form = &online.add_form;
+            let login = form
+                .login
+                .as_deref()
+                .map(str::trim)
+                .filter(|l| !l.is_empty());
+            let lib = UserLibrary {
+                name: form.name.trim().to_string(),
+                home: form.home.trim().to_string(),
+                login: login.map(str::to_string),
+            };
+            lib.check(&recipe::every(&online.settings))?;
+            settings.added.push(lib);
+        }
+    }
+    Ok(settings)
+}
+
+/// The Settings tab: the libraries (on or off, their login and search pages, Remove for one
+/// the user added), adding one, then what the window runs on and where files go.
+fn draw_settings(ui: &mut egui::Ui, online: &mut OnlineLibraries) -> Option<SettingsEdit> {
+    let mut edit = None;
     egui::ScrollArea::vertical()
         .auto_shrink([false, false])
         .show(ui, |ui| {
@@ -246,6 +309,77 @@ fn draw_info(ui: &mut egui::Ui, online: &OnlineLibraries) {
                 ui.colored_label(crate::theme::palette().status_error, stopped);
                 ui.add_space(6.0);
             }
+            ui.strong("Libraries");
+            ui.weak("A library that is off has no row in the Samples tab and no tab here.");
+            let libraries = online.every_library();
+            let on_count = libraries.iter().filter(|(_, on)| *on).count();
+            egui::Grid::new("online_libraries_settings")
+                .num_columns(4)
+                .spacing([16.0, 6.0])
+                .show(ui, |ui| {
+                    for (recipe, on) in &libraries {
+                        let last = *on && on_count == 1;
+                        let mut checked = *on;
+                        let toggled = widget_state_scope_why(
+                            ui,
+                            WidgetState::active_if(!last),
+                            "One library always stays on, so this window stays reachable",
+                            |ui| checkbox_ui(ui, &mut checked, &recipe.name).changed(),
+                        );
+                        if toggled {
+                            edit = Some(SettingsEdit::Show {
+                                id: recipe.id.clone(),
+                                on: checked,
+                            });
+                        }
+                        ui.label(format!(
+                            "Login page: {}",
+                            recipe
+                                .login
+                                .as_deref()
+                                .unwrap_or("none (no account needed)")
+                        ));
+                        ui.label(format!("Search page: {}", recipe.home));
+                        if recipe.user_added {
+                            if pill_button(ui, "Remove").clicked() {
+                                edit = Some(SettingsEdit::Remove {
+                                    name: recipe.name.clone(),
+                                });
+                            }
+                        } else {
+                            ui.label("");
+                        }
+                        ui.end_row();
+                    }
+                });
+            ui.add_space(10.0);
+            ui.strong("Add a library");
+            ui.weak(
+                "Any site with downloads: its name becomes the folder and the tab. Without \
+                 a recipe it shows the full site, with no compact view.",
+            );
+            egui::Grid::new("online_libraries_add")
+                .num_columns(2)
+                .spacing([12.0, 6.0])
+                .show(ui, |ui| {
+                    ui.label("Name");
+                    flat_field(ui, |ui| ui.text_edit_singleline(&mut online.add_form.name));
+                    ui.end_row();
+                    ui.label("Search page");
+                    flat_field(ui, |ui| ui.text_edit_singleline(&mut online.add_form.home));
+                    ui.end_row();
+                    ui.label("Login page (optional)");
+                    let login = online.add_form.login.get_or_insert_with(String::new);
+                    flat_field(ui, |ui| ui.text_edit_singleline(login));
+                    ui.end_row();
+                });
+            if pill_button(ui, "Add").clicked() {
+                edit = Some(SettingsEdit::Add);
+            }
+            if let Some(why) = &online.add_error {
+                ui.colored_label(crate::theme::palette().status_error, why);
+            }
+            ui.add_space(10.0);
             let webkit = online.webkit.as_deref().unwrap_or("not started");
             ui.label(format!("WebKitGTK {webkit}"));
             ui.label("Sign in with an email address: Google refuses embedded browsers.");
@@ -278,6 +412,25 @@ fn draw_info(ui: &mut egui::Ui, online: &OnlineLibraries) {
                 ui.monospace(line);
             }
         });
+    edit
+}
+
+/// Applies a Settings-tab edit: the new settings saved and taken, or the reason shown under
+/// the Add button.
+pub(crate) fn apply_settings_edit(online: &mut OnlineLibraries, edit: &SettingsEdit) {
+    match edited_settings(online, edit).and_then(|s| online.change_settings(s)) {
+        Ok(()) => {
+            online.add_error = None;
+            if *edit == SettingsEdit::Add {
+                online.add_form = UserLibrary {
+                    name: String::new(),
+                    home: String::new(),
+                    login: None,
+                };
+            }
+        }
+        Err(why) => online.add_error = Some(why),
+    }
 }
 
 impl crate::SlimphonicApp {
@@ -288,7 +441,7 @@ impl crate::SlimphonicApp {
             self.status_message = Some(format!("Online libraries need WebKitGTK 4.1: {why}"));
             return;
         }
-        self.online.info_tab = false;
+        self.online.settings_tab = false;
         self.online.select(site);
         self.open_editor(EditorWindow::OnlineLibraries);
     }
@@ -397,7 +550,7 @@ impl crate::SlimphonicApp {
             placements.observe(key, ctx.input(|i| i.viewport().outer_rect).map(|r| r.min));
             let mut clicks = BarClicks::default();
             // A docked page would cover egui's own tooltips under the bar.
-            let docked = !online.info_tab && online.embedded.is_some();
+            let docked = !online.settings_tab && online.embedded.is_some();
             let layer = BarLayer::for_wrapper(docked, false);
             wrapper_bar_panel(ctx, "online_libraries_bar").show(ctx, |ui| {
                 clicks = draw_bar(ui, online, layer);
@@ -406,7 +559,8 @@ impl crate::SlimphonicApp {
             egui::CentralPanel::default().show(ctx, |ui| {
                 let mut embedded = online.embedded.take();
                 let mut hidden_since = online.embedded_hidden_since;
-                let show_page = !online.info_tab;
+                let show_page = !online.settings_tab;
+                let mut settings_edit = None;
                 {
                     let gui = WebGui {
                         online: RefCell::new(&mut *online),
@@ -423,12 +577,15 @@ impl crate::SlimphonicApp {
                         destroyed_at,
                         "online_libraries",
                         "Online libraries",
-                        |ui| draw_info(ui, &gui.online.borrow()),
+                        |ui| settings_edit = draw_settings(ui, &mut gui.online.borrow_mut()),
                     );
                 }
                 // A child that went away during the draw takes its companion with it.
                 online.embedded = embedded.filter(|_| online.has_child());
                 online.embedded_hidden_since = hidden_since;
+                if let Some(edit) = settings_edit {
+                    apply_settings_edit(online, &edit);
+                }
             });
             crate::app_tracks::EditorEscape::report_if_pressed(ctx);
             close = ctx.input(|i| i.viewport().close_requested());
@@ -482,13 +639,13 @@ mod tests {
             ..Default::default()
         };
         apply_bar(&mut online, &info);
-        assert!(online.info_tab);
+        assert!(online.settings_tab);
         let splice = BarClicks {
             tab: Some(0),
             ..Default::default()
         };
         apply_bar(&mut online, &splice);
-        assert!(!online.info_tab);
+        assert!(!online.settings_tab);
         assert_eq!(online.tab, 0);
     }
 
@@ -515,11 +672,11 @@ mod tests {
                 compact: Some(true),
             }
         );
-        online.info_tab = true;
+        online.settings_tab = true;
         assert_eq!(
             bar_buttons(&online),
             BarButtons::default(),
-            "Info has no page"
+            "Settings has no page"
         );
     }
 

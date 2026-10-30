@@ -20,7 +20,7 @@ use crate::online_libraries::names::{download_kind, path_is_inside, DownloadKind
 use crate::online_libraries::protocol::{
     parse_event, read_line_bounded, to_line, Command, Event, Line, Page,
 };
-use crate::online_libraries::recipe::{self, Recipe};
+use crate::online_libraries::recipe::{self, OnlineLibrarySettings, Recipe, UserLibrary};
 use crate::online_libraries::INCOMING_DIR;
 use crate::online_libraries::{default_data_dir, default_download_root};
 use crate::web_catalog::tools;
@@ -30,7 +30,7 @@ use crate::web_catalog::tools;
 pub(crate) const ONLINE_WINDOW_DESTROY_AFTER_HIDDEN_SECS: f64 = 15.0 * 60.0;
 /// How long a child asked to quit gets before it is killed.
 const QUIT_GRACE: Duration = Duration::from_secs(2);
-/// The stderr lines the Info tab shows.
+/// The stderr lines the Settings tab shows.
 const STDERR_LINES: usize = 50;
 /// Commands waiting for a child that does not read them; beyond this it is unresponsive.
 const COMMAND_QUEUE: usize = 64;
@@ -219,10 +219,10 @@ pub(crate) struct OnlineLibraries {
     mismatch_told: HashSet<String>,
     /// The child stopped by itself (crash or exit): shown in the window until a respawn.
     pub(crate) stopped: Option<String>,
-    /// Stderr of the last child, kept for the Info tab after it stopped.
+    /// Stderr of the last child, kept for the Settings tab after it stopped.
     last_stderr: Vec<String>,
-    /// The Info tab is on show instead of a service's page.
-    pub(crate) info_tab: bool,
+    /// The Settings tab is on show instead of a service's page.
+    pub(crate) settings_tab: bool,
     /// The companion X11 window the child's page is docked in, made by the window's first
     /// draw (`effects_ui::draw_native_gui_or_fallback`) and dropped with the child.
     pub(crate) embedded: Option<crate::embedded_gui::EmbeddedPluginGui>,
@@ -243,11 +243,54 @@ pub(crate) struct OnlineLibraries {
     /// Where a sound downloaded for the project waits until the project is saved: the
     /// save moves it into `samples/` under the name it has in the Project list.
     pub(crate) project_staging: PathBuf,
+    /// Which libraries are off and which the user added (settings file); `recipes` is
+    /// `recipe::active` of it.
+    pub(crate) settings: OnlineLibrarySettings,
+    /// The Settings tab's "Add a library" fields, and why the last try was refused.
+    pub(crate) add_form: UserLibrary,
+    pub(crate) add_error: Option<String>,
 }
 
 impl OnlineLibraries {
     pub(crate) fn new() -> Self {
-        Self::with_folders(default_data_dir(), default_download_root())
+        let mut online = Self::with_folders(default_data_dir(), default_download_root());
+        online.use_settings(crate::settings::load_online_libraries());
+        online
+    }
+
+    /// Takes `settings` as the libraries on show: the recipes, their pages and rows follow.
+    fn use_settings(&mut self, settings: OnlineLibrarySettings) {
+        self.recipes = recipe::active(&settings);
+        self.settings = settings;
+        let n = self.recipes.len();
+        self.pages = vec![None; n];
+        self.expanded = vec![HashSet::new(); n];
+        self.tab = self.tab.min(n - 1);
+    }
+
+    /// A Settings-tab change: saved, applied, and the web child restarted so its tabs are
+    /// the libraries on show (the window's next draw starts a new one).
+    pub(crate) fn change_settings(
+        &mut self,
+        settings: OnlineLibrarySettings,
+    ) -> Result<(), String> {
+        crate::settings::save_online_libraries(&settings)
+            .map_err(|e| format!("Could not save the Online libraries settings: {e}"))?;
+        self.use_settings(settings);
+        self.quit_child();
+        Ok(())
+    }
+
+    /// Every library, on or off, for the Settings tab: (recipe, on).
+    pub(crate) fn every_library(&self) -> Vec<(Recipe, bool)> {
+        let on: HashSet<String> = self.recipes.iter().map(|r| r.id.clone()).collect();
+        recipe::every(&self.settings)
+            .into_iter()
+            .map(|r| {
+                let shown = on.contains(&r.id);
+                (r, shown)
+            })
+            .collect()
     }
 
     pub(crate) fn with_folders(data_dir: PathBuf, download_root: PathBuf) -> Self {
@@ -270,7 +313,7 @@ impl OnlineLibraries {
             mismatch_told: HashSet::new(),
             stopped: None,
             last_stderr: Vec::new(),
-            info_tab: false,
+            settings_tab: false,
             embedded: None,
             embedded_hidden_since: None,
             content_size: None,
@@ -279,6 +322,13 @@ impl OnlineLibraries {
             unpacks: Vec::new(),
             to_project: true,
             project_staging,
+            settings: OnlineLibrarySettings::default(),
+            add_form: UserLibrary {
+                name: String::new(),
+                home: String::new(),
+                login: None,
+            },
+            add_error: None,
         }
     }
 
@@ -326,6 +376,7 @@ impl OnlineLibraries {
             data_dir: Some(self.data_dir.clone()),
             downloads: Some(self.download_root.clone()),
             sandbox: self.sandbox,
+            libraries: self.settings.clone(),
         });
         let json = serde_json::to_string(&args).expect("serializes");
         let exe = crate::web_catalog::probe::own_executable()
@@ -440,7 +491,7 @@ impl OnlineLibraries {
         }
     }
 
-    /// The Info tab's lines: the child's stderr, or the last child's.
+    /// The Settings tab's lines: the child's stderr, or the last child's.
     pub(crate) fn stderr_lines(&self) -> Vec<String> {
         self.child
             .as_ref()
@@ -557,7 +608,7 @@ impl OnlineLibraries {
             } else {
                 "stopped"
             };
-            self.stopped = Some(format!("The web view {why}; see the Info tab"));
+            self.stopped = Some(format!("The web view {why}; see the Settings tab"));
             notices.push(Notice::Status(format!(
                 "Online libraries: the web view {why}"
             )));
