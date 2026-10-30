@@ -279,7 +279,7 @@ fn draw_clap_menu_items(ui: &mut egui::Ui, items: &[ClapMenuItem], mut on_click:
             } => {
                 let mut checked_mut = *checked;
                 if ui
-                    .add_enabled(*enabled, egui::Checkbox::new(&mut checked_mut, label))
+                    .add_enabled(*enabled, egui::Checkbox::new(&mut checked_mut, label)) // not a pill: plugin menu check entry
                     .clicked()
                 {
                     on_click(*action_id);
@@ -547,9 +547,9 @@ fn generic_control_row(
             ui.spacing_mut().slider_width = GENERIC_SLIDER_WIDTH;
             match kind {
                 RowKind::Slider => {
-                    let rail = ui.add(egui::Slider::new(&mut value, min..=max).show_value(false));
-                    // The plugin's own text when it has one ("440 Hz"; a VST3 value is
-                    // otherwise a bare 0..1), else the number.
+                    let rail = ui.add(egui::Slider::new(&mut value, min..=max).show_value(false)); // not a pill: the Generic tab is plain on purpose
+                                                                                                   // The plugin's own text when it has one ("440 Hz"; a VST3 value is
+                                                                                                   // otherwise a bare 0..1), else the number.
                     let has_text = text_of(before).is_some();
                     let format = |v: f64| {
                         has_text
@@ -565,7 +565,7 @@ fn generic_control_row(
                 RowKind::Stepped => {
                     let step = meta.step_size(min, max);
                     let rail = ui.add(
-                        egui::Slider::new(&mut value, min..=max)
+                        egui::Slider::new(&mut value, min..=max) // not a pill: the Generic tab is plain on purpose
                             .step_by(step as f64)
                             .show_value(false),
                     );

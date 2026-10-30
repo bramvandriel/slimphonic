@@ -413,17 +413,27 @@ impl SlimphonicApp {
                     // `SlimphonicApp::update()`, next to the app-level
                     // undo/redo block -- this is only the toggle and
                     // the root/scale picker.
-                    let keys =
-                        ui.toggle_value(&mut self.keyboard_as_midi_enabled, icons::KEYBOARD_SLOT);
-                    let keys_color = ui
-                        .style()
-                        .interact_selectable(&keys, self.keyboard_as_midi_enabled)
-                        .text_color();
-                    icons::paint_keyboard(
-                        ui.painter(),
-                        keys.rect.shrink2(egui::vec2(4.0, 2.0)),
-                        keys_color,
+                    let keys_size = egui::vec2(
+                        crate::ui::widgets::pill_width(ui, icons::KEYBOARD_SLOT),
+                        ui.spacing().interact_size.y,
                     );
+                    let keys = crate::ui::widgets::pill_painted(
+                        ui,
+                        keys_size,
+                        self.keyboard_as_midi_enabled,
+                        theme::palette().daw_accent,
+                        true,
+                        |painter, rect, color| {
+                            icons::paint_keyboard(
+                                painter,
+                                rect.shrink2(egui::vec2(4.0, 2.0)),
+                                color,
+                            );
+                        },
+                    );
+                    if keys.clicked() {
+                        self.keyboard_as_midi_enabled = !self.keyboard_as_midi_enabled;
+                    }
                     keys.on_hover_text(
                         "Play the selected track from the computer keyboard \
                              (QWERTYUIOP / ASDFGHJKL / ZXCVBNM, one octave per row)",
@@ -745,6 +755,7 @@ impl SlimphonicApp {
             (FollowMode::Page, "Follow playhead: Page jump"),
             (FollowMode::Smooth, "Follow playhead: Smooth scroll"),
         ] {
+            // not a pill: Play menu entry
             if ui.radio(self.follow == mode, label).clicked() {
                 self.follow = mode;
                 self.follow_animation = None;
@@ -758,11 +769,12 @@ impl SlimphonicApp {
         widget_state_scope(ui, WidgetState::active_if(metronome_on), |ui| {
             let mut closes = false;
             closes |= ui
-                .checkbox(&mut self.count_in.on_record, "On Record")
+                .checkbox(&mut self.count_in.on_record, "On Record") // not a pill: Play menu entry
                 .changed();
-            closes |= ui.checkbox(&mut self.count_in.on_play, "On Play").changed();
+            closes |= ui.checkbox(&mut self.count_in.on_play, "On Play").changed(); // not a pill: Play menu entry
             for bars in [1, 2] {
                 let label = if bars == 1 { "1 bar" } else { "2 bars" };
+                // not a pill: Play menu entry
                 if ui.radio(self.count_in.bars == bars, label).clicked() {
                     self.count_in.bars = bars;
                     closes = true;
@@ -780,7 +792,7 @@ impl SlimphonicApp {
     fn draw_declick_option(&mut self, ui: &mut egui::Ui) {
         let before = self.song_settings();
         let response = ui
-            .checkbox(&mut self.declick_clip_edges, "Declick clip edges")
+            .checkbox(&mut self.declick_clip_edges, "Declick clip edges") // not a pill: Play menu entry
             .on_hover_text(
                 "A 3 ms fade at every sample clip's edge, so a cut never clicks. \
                  Turn off for drum slices that start on a transient.",
@@ -794,7 +806,7 @@ impl SlimphonicApp {
         let settings = self.midi_sync.settings().clone();
         let mut choice = None;
         if ui
-            .radio(settings.mode == SyncMode::Internal, "Sync: Internal")
+            .radio(settings.mode == SyncMode::Internal, "Sync: Internal") // not a pill: Sync menu entry
             .clicked()
         {
             choice = Some(SyncChoice::Internal);
@@ -906,9 +918,8 @@ impl SlimphonicApp {
             for (index, device, enabled, present) in rows {
                 let id = device.as_str();
                 ui.horizontal(|ui| {
-                    let mut on = enabled;
-                    if ui.checkbox(&mut on, "").changed() {
-                        toggled = Some((index, on));
+                    if super::widgets::pill_toggle(ui, "On", enabled).clicked() {
+                        toggled = Some((index, !enabled));
                     }
                     let label = if present {
                         egui::RichText::new(id)
@@ -1579,6 +1590,7 @@ fn sync_port_row(
             }
             for port in ports {
                 let selected = active && remembered_port == Some(port.as_str());
+                // not a pill: MIDI port submenu entry
                 if ui.radio(selected, &port).clicked() {
                     *choice = Some(make_choice(port));
                 }

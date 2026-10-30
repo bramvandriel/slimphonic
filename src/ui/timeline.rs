@@ -655,7 +655,11 @@ pub(crate) fn grid_snap_controls(
     // This editor's own window: its keyboard shortcut lands here, not in
     // the main window, while it has focus.
     apply_snap_shortcut(ui.ctx(), snap_enabled);
-    ui.toggle_value(snap_enabled, "Snap").on_hover_text(format!(
+    let snap = super::widgets::pill_toggle(ui, "Snap", *snap_enabled);
+    if snap.clicked() {
+        *snap_enabled = !*snap_enabled;
+    }
+    snap.on_hover_text(format!(
         "Snap edits to the grid (same toggle as the main timeline's own Snap button, {SNAP_SHORTCUT_LABEL}) — Alt bypasses it for the duration of a single drag either way"
     ));
 }

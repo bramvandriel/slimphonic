@@ -1695,6 +1695,7 @@ fn category_menu(ui: &mut egui::Ui, plugin: &AnyPluginInfo, env: &mut PluginRowE
     ui.menu_button("Category", |ui| {
         for category in PluginCategory::ALL {
             if ui.radio(category == current, category.label()).clicked() {
+                // not a pill: Category submenu entry
                 env.actions.category = Some((plugin.key(), Some(category)));
                 ui.close_menu();
             }

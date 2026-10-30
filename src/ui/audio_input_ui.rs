@@ -243,6 +243,30 @@ fn draw_source_rows(
     action
 }
 
+/// The arm choices a user picks between, in order.
+const ARM_CHOICES: [(ArmState, &str); 3] = [
+    (ArmState::Off, "Disarm"),
+    (ArmState::WithDaw, "Arm when DAW is armed"),
+    (ArmState::ArmedForPlay, "Go rogue: record on play"),
+];
+
+/// The arm choices as a vertical stack of equal-width pills (the labels are too long for
+/// one row), the current one lit; the width is the widest label's.
+fn arm_choices(ui: &mut egui::Ui, arm: ArmState) -> Option<ArmState> {
+    let width = ARM_CHOICES
+        .iter()
+        .map(|(_, label)| super::widgets::pill_width(ui, label))
+        .fold(0.0_f32, f32::max);
+    let accent = crate::theme::palette().daw_accent;
+    let mut picked = None;
+    for (state, label) in ARM_CHOICES {
+        if super::widgets::pill(ui, label, Some(width), arm == state, accent, true).clicked() {
+            picked = Some(state);
+        }
+    }
+    picked
+}
+
 /// The dialog's right column: the three arm-mode radios and Record now
 /// button, reachable directly from the same dialog the source itself is
 /// picked in -- the track's own right-click menu no longer carries any
@@ -259,20 +283,8 @@ fn draw_arm_column(
     let connected = current.is_some();
     let arm = current.map(|c| c.arm).unwrap_or_default();
     ui.add_enabled_ui(connected, |ui| {
-        if ui.radio(arm == ArmState::Off, "Disarm").clicked() {
-            action = Some(InputDialogAction::SetArm(ArmState::Off));
-        }
-        if ui
-            .radio(arm == ArmState::WithDaw, "Arm when DAW is armed")
-            .clicked()
-        {
-            action = Some(InputDialogAction::SetArm(ArmState::WithDaw));
-        }
-        if ui
-            .radio(arm == ArmState::ArmedForPlay, "Go rogue: record on play")
-            .clicked()
-        {
-            action = Some(InputDialogAction::SetArm(ArmState::ArmedForPlay));
+        if let Some(choice) = arm_choices(ui, arm) {
+            action = Some(InputDialogAction::SetArm(choice));
         }
     });
     if arm == ArmState::RecordNow {
@@ -311,6 +323,41 @@ pub(crate) fn draw_feedback_confirm(ctx: &egui::Context, message: &str) -> Optio
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_arm_choices_are_equal_width_pills_one_lit() {
+        let ctx = crate::fonts::context();
+        // The stack's size, and the painted shapes, for each current arm state.
+        let draw = |arm: ArmState| {
+            let mut size = egui::Vec2::ZERO;
+            let mut widest = 0.0_f32;
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(800.0, 600.0),
+                )),
+                ..Default::default()
+            };
+            let output = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    widest = ARM_CHOICES
+                        .iter()
+                        .map(|(_, l)| crate::ui::widgets::pill_width(ui, l))
+                        .fold(0.0, f32::max);
+                    size = ui.scope(|ui| arm_choices(ui, arm)).response.rect.size();
+                });
+            });
+            (size, widest, format!("{:?}", output.shapes))
+        };
+        let (size, widest, off) = draw(ArmState::Off);
+        // One column as wide as the widest label, three pills tall.
+        assert!((size.x - widest).abs() < 0.5, "{size:?} vs {widest}");
+        assert!(size.y > 3.0 * 18.0, "{size:?}");
+        // The lit pill follows the current choice.
+        assert_eq!(off, draw(ArmState::Off).2);
+        assert_ne!(off, draw(ArmState::WithDaw).2);
+        assert_ne!(draw(ArmState::WithDaw).2, draw(ArmState::ArmedForPlay).2);
+    }
 
     fn source(kind: InputSourceKind) -> InputSource {
         InputSource {

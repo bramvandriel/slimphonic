@@ -382,11 +382,17 @@ fn draw_toolbar(
             }
         }
         ui.separator();
-        ui.toggle_value(
-            show_ghost_notes,
-            format!("{} Ghost notes", icons::GHOST_NOTES),
-        )
-        .on_hover_text("Show other tracks' MIDI clips that play at the same time, for reference");
+        let ghost = crate::ui::pill_toggle(
+            ui,
+            &format!("{} Ghost notes", icons::GHOST_NOTES),
+            *show_ghost_notes,
+        );
+        if ghost.clicked() {
+            *show_ghost_notes = !*show_ghost_notes;
+        }
+        ghost.on_hover_text(
+            "Show other tracks' MIDI clips that play at the same time, for reference",
+        );
     });
     ui.separator();
 

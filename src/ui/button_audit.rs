@@ -61,6 +61,30 @@ fn is_bare_button(line: &str) -> bool {
     code.contains(".button(") || plain_new || code.contains("add(Button")
 }
 
+/// A stock egui toggle, radio, checkbox or slider: the house widgets are `pill_toggle`, a
+/// lit pill stack, `flat_field` and the knobs.
+fn is_stock_control(line: &str) -> bool {
+    let code = line.split("//").next().unwrap_or("");
+    [
+        "toggle_value(",
+        "Slider::",
+        ".radio(",
+        ".radio_value(",
+        ".checkbox(",
+        "egui::Checkbox",
+    ]
+    .iter()
+    .any(|p| code.contains(p))
+}
+
+/// Whether `lines[i]` is a stock widget with no marker on its line or the three above.
+fn unmarked_stock_widget(lines: &[&str], i: usize) -> bool {
+    (is_bare_button(lines[i]) || is_stock_control(lines[i]))
+        && !lines[i.saturating_sub(3)..=i]
+            .iter()
+            .any(|l| l.contains(MARKER))
+}
+
 #[test]
 fn no_bare_button_in_the_daw_chrome() {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
@@ -85,19 +109,15 @@ fn no_bare_button_in_the_daw_chrome() {
         let source = std::fs::read_to_string(&path).unwrap();
         let lines = non_test_lines(&source);
         for (i, line) in lines.iter().enumerate() {
-            if !is_bare_button(line) {
-                continue;
-            }
-            let from = i.saturating_sub(3);
-            if !lines[from..=i].iter().any(|l| l.contains(MARKER)) {
+            if unmarked_stock_widget(&lines, i) {
                 bad.push(format!("{rel}:{}: {}", i + 1, line.trim()));
             }
         }
     }
     assert!(
         bad.is_empty(),
-        "a stock egui button in the DAW chrome: use widgets::pill_button / pill / pill_toggle, \
-         or mark a menu entry with `{MARKER} <why>`:\n{}",
+        "a stock egui button, toggle, radio, checkbox or slider in the DAW chrome: use \
+         widgets::pill_button / pill / pill_toggle / flat_field, or mark a menu entry with `{MARKER} <why>`:\n{}",
         bad.join("\n")
     );
 }
@@ -108,6 +128,21 @@ fn the_audit_finds_a_bare_button_and_honours_the_marker() {
     assert!(is_bare_button("        .add(egui::Button::new(label))"));
     assert!(!is_bare_button("    pill_button(ui, \"x\")"));
     assert!(!is_bare_button("    // a ui.button(\"x\") in a comment"));
+    let planted = ["    ui.checkbox(&mut on, \"x\");"];
+    assert!(unmarked_stock_widget(&planted, 0));
+    let marked = ["    ui.checkbox(&mut on, \"x\"); // not a pill: a menu entry"];
+    assert!(!unmarked_stock_widget(&marked, 0));
+    let above = ["// not a pill: a menu entry", "ui", ".radio(a, \"x\")"];
+    assert!(!unmarked_stock_widget(&above, 2));
+    for line in [
+        "ui.toggle_value(&mut a, \"x\")",
+        "egui::Slider::new(&mut v, 0.0..=1.0)",
+        "ui.radio_value(&mut a, 1, \"x\")",
+        "egui::Checkbox::new(&mut c, l)",
+    ] {
+        assert!(is_stock_control(line), "{line}");
+    }
+    assert!(!is_stock_control("    // a ui.checkbox( in a comment"));
     let source = "fn a() {}\n#[cfg(test)]\nmod tests {\n    ui.button(\"x\");\n}\n";
     assert_eq!(non_test_lines(source).len(), 1);
 }

@@ -640,13 +640,14 @@ struct Metrics {
     right_w: f32,
     row_h: f32,
     combo_w: f32,
-    slider_w: f32,
+    /// The loudness target field.
+    target_w: f32,
     ext_w: f32,
     content_w: f32,
     pane_w: f32,
 }
 
-/// The target slider's range and step, in LUFS.
+/// The loudness target's range and step, in LUFS.
 const LUFS_MIN: f64 = -23.0;
 const LUFS_MAX: f64 = -10.0;
 const LUFS_STEP: f64 = 0.5;
@@ -658,6 +659,27 @@ fn sanitize_lufs(target: f64) -> f64 {
         return LUFS_DEFAULT;
     }
     ((target / LUFS_STEP).round() * LUFS_STEP).clamp(LUFS_MIN, LUFS_MAX)
+}
+
+/// The loudness target as a typed (or dragged) number, kept on the range and step;
+/// a right-click puts it back to -14.
+fn lufs_field(ui: &mut egui::Ui, target: &mut f64, width: f32) -> egui::Response {
+    let response = super::widgets::flat_field(ui, |ui| {
+        ui.add_sized(
+            [width, ui.spacing().interact_size.y],
+            egui::DragValue::new(target)
+                .range(LUFS_MIN..=LUFS_MAX)
+                .speed(LUFS_STEP)
+                .fixed_decimals(1)
+                .suffix(" LUFS"),
+        )
+    });
+    if response.secondary_clicked() {
+        *target = LUFS_DEFAULT;
+    } else if response.changed() {
+        *target = sanitize_lufs(*target);
+    }
+    response
 }
 
 fn lufs_text(target: f64) -> String {
@@ -695,7 +717,7 @@ impl Metrics {
         };
         let arrow = ui.spacing().icon_width + ui.spacing().button_padding.x * 2.0;
         let combo_w = (text(&format!("Project ({})", khz(96_000))) + arrow).ceil();
-        let slider_w = 150.0;
+        let target_w = 150.0;
         let ext_w = text(".wav .flac .mp3 .ogg").ceil();
         let value_w = text(&lufs_text(LUFS_MIN)).ceil();
         let longest_rate_note =
@@ -710,7 +732,7 @@ impl Metrics {
             pills(&["Off", "TPDF", "Shaped"]),
             pills(&["Off", "Peak", "Loudness"]),
             combo_w,
-            slider_w + gap + value_w,
+            target_w + gap + value_w,
             150.0 + gap + ext_w,
             text("Choose…") + 2.0 * ui.spacing().button_padding.x,
         ]
@@ -742,7 +764,7 @@ impl Metrics {
             right_w: content_w - label_w - gap,
             row_h: ui.spacing().interact_size.y,
             combo_w,
-            slider_w,
+            target_w,
             ext_w,
             content_w,
             pane_w: content_w,
@@ -1274,23 +1296,10 @@ fn draw_panes(
             choice => {
                 let on = choice == NormaliseChoice::Loudness;
                 ui.add_enabled_ui(on, |ui| {
-                    // Right to left: the value, then the slider before it.
-                    ui.label(lufs_text(c.target_lufs));
-                    ui.spacing_mut().slider_width = m.slider_w;
-                    let slider = ui
-                        .add(
-                            egui::Slider::new(&mut c.target_lufs, LUFS_MIN..=LUFS_MAX)
-                                .step_by(LUFS_STEP)
-                                .clamping(egui::SliderClamping::Always)
-                                .show_value(false),
-                        )
-                        .on_hover_text(format!(
-                            "Loudest streaming targets sit near -14; -10 is really loud. \
-                             Double-click for -14. Peaks stay {ceiling}."
-                        ));
-                    if slider.double_clicked() {
-                        c.target_lufs = LUFS_DEFAULT;
-                    }
+                    lufs_field(ui, &mut c.target_lufs, m.target_w).on_hover_text(format!(
+                        "Loudest streaming targets sit near -14; -10 is really loud. \
+                             Right-click for -14. Peaks stay {ceiling}."
+                    ));
                 });
             }
         }
@@ -1951,6 +1960,75 @@ mod tests {
                 );
             }
         });
+    }
+
+    /// Runs `lufs_field` over `frames` of input events and returns the target after.
+    fn run_lufs_field(start: f64, script: impl Fn(egui::Pos2) -> Vec<Vec<egui::Event>>) -> f64 {
+        let ctx = crate::fonts::context();
+        let mut target = start;
+        let mut rect = egui::Rect::NOTHING;
+        let frame = |target: &mut f64, events: Vec<egui::Event>, rect: &mut egui::Rect| {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(600.0, 400.0),
+                )),
+                events,
+                ..Default::default()
+            };
+            let _ = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    *rect = lufs_field(ui, target, 150.0).rect;
+                });
+            });
+        };
+        frame(&mut target, Vec::new(), &mut rect);
+        for events in script(rect.center()) {
+            frame(&mut target, events, &mut rect);
+        }
+        target
+    }
+
+    fn click_event(pos: egui::Pos2, button: egui::PointerButton, pressed: bool) -> egui::Event {
+        egui::Event::PointerButton {
+            pos,
+            button,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        }
+    }
+
+    #[test]
+    fn right_click_resets_the_lufs_target() {
+        let secondary = egui::PointerButton::Secondary;
+        let after = run_lufs_field(-19.0, |at| {
+            vec![
+                vec![egui::Event::PointerMoved(at)],
+                vec![click_event(at, secondary, true)],
+                vec![click_event(at, secondary, false)],
+                Vec::new(),
+            ]
+        });
+        assert_eq!(after, LUFS_DEFAULT);
+    }
+
+    #[test]
+    fn a_typed_lufs_target_is_clamped() {
+        let primary = egui::PointerButton::Primary;
+        // Dragging far right and far left pins the number to the range ends.
+        for (dx, expected) in [(5000.0, LUFS_MAX), (-5000.0, LUFS_MIN)] {
+            let after = run_lufs_field(-14.0, |at| {
+                let far = at + egui::vec2(dx, 0.0);
+                vec![
+                    vec![egui::Event::PointerMoved(at)],
+                    vec![click_event(at, primary, true)],
+                    vec![egui::Event::PointerMoved(far)],
+                    vec![click_event(far, primary, false)],
+                    Vec::new(),
+                ]
+            });
+            assert_eq!(after, expected);
+        }
     }
 
     #[test]

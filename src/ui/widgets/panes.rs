@@ -926,7 +926,7 @@ pub(crate) fn pill_row(
 /// panel -- every checkbox in every plugin panel goes through this now.
 pub(crate) fn checkbox_ui(ui: &mut egui::Ui, checked: &mut bool, label: &str) -> egui::Response {
     let neutral = ui.visuals().widgets.noninteractive.fg_stroke.color;
-    ui.checkbox(checked, egui::RichText::new(label).color(neutral))
+    ui.checkbox(checked, egui::RichText::new(label).color(neutral)) // not a pill: the house neutral checkbox itself
 }
 
 /// Space above a main pane's heading (Browser, Tracks, Mixer).
