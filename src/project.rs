@@ -264,7 +264,7 @@ pub(crate) fn groovebox_from_data(
     ts: crate::time_signature::TimeSignature,
     warnings: &mut LoadWarnings,
 ) -> crate::midi_generator::groovebox::Groovebox {
-    use crate::midi_generator::groovebox::{self as gb, GrooveRow, Groovebox, MAX_ROWS, SLOTS};
+    use crate::midi_generator::groovebox::{self as gb, Groovebox, MAX_ROWS, SLOTS};
     let mut g = Groovebox::new(ts);
     g.rows = clamp_groove(i32::from(d.rows), 1, MAX_ROWS as i32, "row count", warnings) as u8;
     g.selected =
@@ -296,7 +296,6 @@ pub(crate) fn groovebox_from_data(
             g.slots[s].rows[r] = groove_row_from_data(row, &what, warnings);
         }
     }
-    let _ = GrooveRow::default;
     g
 }
 

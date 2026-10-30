@@ -14,13 +14,17 @@ Paths are relative to `src/`.
 | File | Owns |
 |---|---|
 | `app_automation.rs` | Automation clip/instance lifecycle for track-bound and clip-bound lanes; resolving both into the audio thread's shapes each frame. |
-| `app_bake.rs` | Bake audio (a track's sound becomes a sample clip): the track menu's entries, the connections a bake would cut (`bake_casualties`), the confirm dialog and clean-up, the in-place swap in one undo step; renders through `app_freeze.rs`'s run. |
+| `app_automation/generated_tests.rs` | Test-only: a generated (LFO-macher) automation clip through the session model: renders, resolvers, guards, growth, save and load. |
+| `app_bake.rs` | Bake audio (a track's sound becomes a sample clip): the track menu's entries, the connections a bake would cut (`bake_casualties_of`), the confirm dialog and clean-up, the in-place swap in one undo step; renders through `app_freeze.rs`'s run. |
 | `app_clip_audio.rs` | The clip player's feed: worker decodes into `decoded_audio::DecodedAudioCache`, and each frame one `ClipSchedule` per Sample or Recording track from `clip_mix`, published to the engine. |
 | `app_clip_preview.rs` | The standalone clip-audition transport (`ClipPreview`), independent of the song transport. |
 | `app_clip_play.rs` | Clip play (`ClipPlay`): Space in a piano roll loops the clip's play range. |
 | `app_clips.rs` | Placement operations shared by every clip kind, generic over `PlacedClip`: move, remove, finish a Ctrl+drag duplicate; the clip multi-selection, the set edits and the clip clipboard. |
 | `app_eraser.rs` | The right-drag eraser (`controls::current().eraser`): the sweep's stroke per frame, the hits the panes report folded into one undo step, the Status bar count on release. |
 | `app_export.rs` | Export, session side: what blocks it, plugins into and out of offline mode around a render, starting and polling the render and the output pipeline (`export_pipeline.rs`). |
+| `export_pipeline/tests.rs` | Test-only: the export post stage, the temporary float master turned into the chosen files. |
+| `docs_map_tests.rs` | Test-only: the Map tables of the area documents name every `.rs` under `src/` and only real files; every `crates/` and `plugins/` directory has a row. |
+| `app_effect_move.rs` | Copying or moving a configured effect to another chain (the Filters & Effects drag), each call one undo step. |
 | `app_groovebox_play.rs` | Groovebox Play: Space in a Groovebox window loops the song over one pattern from the bar under the playhead, the pattern sounding there as temporary MIDI beside the track's clips; a slot picked while playing waits for the wrap. |
 | `app_groovebox.rs` | The Slim Groovebox pattern on its track: kept in step with the instrument, edits as undo steps, rows added and removed (the last one empties its pad, undone with the plugin state), rows grown to filled pads each frame. |
 | `app_grouping.rs` | Group Tracks on the session model: group, ungroup, dissolve, hierarchy-aware drop, Add Automation. |
@@ -41,6 +45,9 @@ Paths are relative to `src/`.
 | `app_plugin_host.rs` | Per-frame host services for hosted plugins: main-thread callbacks, run-loop fds, the `clap.log` drain, track hints. |
 | `app_project_io.rs` | Project new/open/save and the sample-folder housekeeping that runs while saving. |
 | `app_project_io/bypass_tests.rs` | Test-only: an effect slot's bypass through a project file, including Master's chain. |
+| `app_project_io/missing_plugin_tests.rs` | Test-only: a project opened where its plugins are not installed: slots stay, save back unchanged, links kept. |
+| `app_project_io/placement_tests.rs` | Test-only: a corrupt project.json never puts an impossible placement into the session; bad clips are dropped with a report. |
+| `app_project_io/untrusted_id_tests.rs` | Test-only: ids no Slimphonic writes are refused, and a MIDI claim on a track that cannot play MIDI is dropped with a line. |
 | `app_routing.rs` | Routing edits: adding a connection through the one cycle check; the Bus and Group delete dialogs. |
 | `app_samples.rs` | Sample clip/instance lifecycle (`SampleLibraryClip`/`SampleClipInstance`) and the Sampler/Recorder loading paths. |
 | `app_samples/playback_tests.rs` | Test-only: a placed sample clip played by the whole app on the fake backend. |
@@ -64,6 +71,7 @@ Paths are relative to `src/`.
 | `automation_override.rs` | The automation-override epoch: a user-touched parameter is left alone for the rest of a pass; also in `docs/plugin-hosting.md`. |
 | `clip_placement.rs` | The one shape every placed clip shares: `Placement`, the `PlacedClip` trait, snapping and length rules. |
 | `computer_keyboard.rs` | The scale-locked computer-keyboard-as-MIDI mapping: pure key lookup (`KeyboardLayout`: root, scale and the octave the Z row starts in, default 4, and `spelling`: Plain sharps by default or ByKey, all set in the picker and saved in settings; `note_key()` is the one place note names read it) and held-key tracking. |
+| `keyboard_chord_tests.rs` | Test-only: the computer keyboard's chord path end to end, egui key events in, live events on the target track out. |
 | `controls.rs` | The control scheme (see "Controls"): five choices, presets, the rules the setters keep, the gesture queries every pane asks through `controls::current()`. |
 | `clip_mix.rs` | `resolve_clips`: the one rule for what each Sample or Recording clip plays (audible span, fades, crossfade law, declick, covered clips); the Tracks lane and the engine both read it. |
 | `decoded_audio.rs` | `DecodedAudioCache` (device-rate buffers shared by freeze and the clip player) and `ClipDecodeWorker`. |
@@ -100,6 +108,12 @@ Paths are relative to `src/`.
 | `track_hierarchy/edits.rs` | Hierarchy edits worked out before anything changes: drops, grouping and ungrouping as checked `HierarchyEdit`s. |
 | `track_selection.rs` | Tracks-pane and Mixer selection by track id, and the click, range and toggle rules. |
 | `waveform_overview.rs` | A fixed-density per-channel waveform overview computed once per sample, off the GUI thread. |
+| `clip_time.rs` | `ClipTime`: where a MIDI clip's beats sit in the song through one placement, and the clip-beat/song-beat maps. |
+| `name_color.rs` | A stable OKLCH color derived purely from a name. |
+| `sndfile.rs` | The system libsndfile, dlopened, for Export's FLAC, MP3 and Ogg; the only file that names it. |
+| `track_layout.rs` | Track heights and the one per-frame layout pass shared by the Tracks pane and the Mixer. |
+| `automation/blend.rs` | The overlap crossfade between automation clips, a submodule of `automation.rs`. |
+| `automation/lfo.rs` | The LFO-macher's pure model and renderer, a submodule of `automation.rs`. |
 
 **Session model** — tracks, clips, routing, undo/redo, all GUI-
 thread-owned. See "Core data-model patterns" below for the two

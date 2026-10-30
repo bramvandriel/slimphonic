@@ -17,7 +17,17 @@ Recording and input capture: `src/audio_input/CLAUDE.md`.
 | `audio/bus_routing_tests.rs` | Test-only: engine mixing and bus routing tests against test instruments; hosts the submodules below. |
 | `audio/bus_routing_tests/engine_backend_tests.rs` | Test-only: `AudioEngine` on the fake backend: stream open, rebuild, events, the frame clock. |
 | `audio/bus_routing_tests/loop_range_tests.rs` | Test-only: where a playing block wraps at the loop range, what plays after, and the range handover. |
+| `audio/bus_routing_tests/clip_player_tests.rs` | Test-only: the clip player inside `render_track`, a Sample or Recording track's clips played from a published schedule. |
+| `audio/bus_routing_tests/cost_log_tests.rs` | Test-only: the cause log's writes, CSV round trip and full ring, and that a run without the log times nothing. |
+| `audio/bus_routing_tests/frozen_tests.rs` | Test-only: the frozen player inside `render_track`: what a frozen track plays and skips, its latency, its way back. |
+| `audio/bus_routing_tests/graph_fixture.rs` | Test-only: a seeded random track graph (buses, cycles, sidechains, automation, MIDI route) for the golden digests of the mix. |
+| `audio/bus_routing_tests/graph_model.rs` | Test-only: a list-scheduling model of the track graph on several threads, fed with measured per-track costs. |
+| `audio/bus_routing_tests/midi_capture_tests.rs` | Test-only: the audio-thread capture of live MIDI events for the recorder (lane and song beat). |
+| `audio/bus_routing_tests/note_expression_tests.rs` | Test-only: placed notes' expressions and release velocity on their way to the instrument. |
+| `audio/bus_routing_tests/render_tests.rs` | Test-only: offline renders against the same engine on the fake backend: what is written, where it stops, the stream coming back. |
+| `audio/bus_routing_tests/sync_latency_tests.rs` | Test-only: tempo-synced effects and sidechains behind a path with latency. |
 | `audio/dropouts.rs` | `DropoutCounters`, `DropoutSnapshot`: every way the audio thread loses a block, counted. |
+| `audio/render.rs` | Offline rendering, Export's core: the live engine pumped at full speed on an `OfflineStream` into a temporary 32-bit float WAV of the master. |
 | `audio/metronome.rs` | The master bus's metronome click generator and where its clicks fall in a block. |
 | `note_log.rs` | `TapEvent`, `RecordingSink`: the per-block log of the notes a track sends, for effects that take its MIDI. |
 | `note_input.rs` | `NoteInput`: a slot's cross-block delay queue that puts incoming notes on the slot's own clock, and the held notes it must end. |
@@ -28,6 +38,7 @@ Recording and input capture: `src/audio_input/CLAUDE.md`.
 | `audio/track_render.rs` | One or more tracks' dry or wet signal rendered to song-aligned files, and `crop_track_render` (the base of Freeze and Bake). |
 | `audio/wrap_split.rs` | `for_each_run`: a block split at the loop wrap into runs of consecutive song frames, shared by the frozen and clip players. |
 | `audio/cost_log.rs` | The cause log (`SLIMPHONIC_COST_LOG`): the entry types, the two rings, the CSV columns with their writers and parsers, the logger thread. |
+| `audio/cost_log/report.rs` | The cause log's report: reads the two CSVs and says, per overrun and xrun, whether it was heard and what caused it. Pure functions. |
 | `audio/parallel.rs` | The parallel track graph: the Dag built from `plan_routing`'s order, the per-slot scratch, the worker-count decision with hysteresis, the contention cap (late wakes, CPU pressure), the task around `render_track` (runs on `ThreadPool::run_dag`; off unless the GUI sets the cap). |
 | `audio/bus_routing_tests/graph_parallel_tests.rs` | Test-only: graph on against off, bit for bit; panics, kept-on-one-core, restarts, fan-out plugins, serial cases, the worker-count table. |
 | `audio/preview.rs` | `PreviewPlayer` (Browser sample audition) and `PreviewStream` (streamed preview ring). |
@@ -39,6 +50,8 @@ Recording and input capture: `src/audio_input/CLAUDE.md`.
 | `audio_backend/cpal_pulse.rs` | `CpalPulseBackend`: output through cpal (ALSA), inputs through libpulse; the default backend. |
 | `audio_backend/cpal_pulse/pulse_input.rs` | `PulseInputBackend`: one libpulse record stream and capture thread per source, shared by bound tracks. |
 | `audio_backend/fake.rs` | Test-only: `FakeBackend`, `FakeDriver`, `FakeInputBackend`: scripted streams and captures the test pumps block by block. |
+| `audio_backend/offline.rs` | A stream with no device: its own thread pumps blocks through the engine into an `OfflineSink` (what `audio::render` renders on). |
+| `audio_backend/worker_context.rs` | `WorkerContext`: what a backend hands the engine so the thread pool's workers can join and leave the stream's real-time class. |
 | `audio_backend/mod.rs` | The backend seam: `AudioBackend`, `Process`, `DuplexBlock`, `StreamEvents`; nothing else names a platform audio API. `audio_backend/worker_context.rs`: the `WorkerContext` a stream hands the pool's workers to join (and leave) on their own threads. |
 | `live_events.rs` | `LiveEvent`, `LiveEventQueue`, `LiveTiming`: wait-free ring delivering live note/controller events to the audio thread; `LiveSource` tags each event with its device, channel and recording lane, and `BlockCapture`/`CapturedEvent` date it for the MIDI recorder. |
 | `lock.rs` | `LockIgnorePoison`, `AudioMutex`, `StructuralGuard`: poison-tolerant locks; `try_lock_audio` versus `lock_structural`. |
@@ -48,6 +61,13 @@ Recording and input capture: `src/audio_input/CLAUDE.md`.
 | `plugin_readouts.rs` | `PluginReadouts`, `EnvelopeReading`, `ATTENTION_*` flags: lock-free per-plugin readouts and attention bits for the GUI. |
 | `published.rs` | `Published<T>`: GUI-built value handed to the audio thread through a mailbox, with publish-if-changed. |
 | `rt_priority.rs` | Real-time status bookkeeping (`RtRole`, `RtStatus`), the audio-thread and PipeWire raises that record into it, and the FTZ/DAZ denormal mode for threads that render audio; the OS scheduling calls are in `src/platform/rt`. |
+| `platform/mod.rs` | The one place OS calls live, and the per-platform graph constants; Linux implementations, stubs elsewhere. |
+| `platform/cpu.rs` | The count of performance cores (not SMT siblings) worth running audio workers on; sysfs on Linux. |
+| `platform/memory.rs` | The app's resident memory for the Top menu's readout; `/proc/self/statm` on Linux. |
+| `platform/pressure.rs` | Linux pressure stall information: the share of the last ten seconds in which a runnable task waited for a CPU. |
+| `platform/rt/mod.rs` | Real-time scheduling primitives: what the OS offers, nothing about who asks (that is `rt_priority`). |
+| `platform/rt/linux.rs` | `SCHED_FIFO`, RealtimeKit over D-Bus, the `RLIMIT_RTTIME` guard and the PipeWire data-loop raise. |
+| `platform/rt/stub.rs` | Real-time scheduling where nothing is implemented: threads stay at normal priority and say why. |
 | `transport_fields.rs` | `MusicalFields`: bar/beat/meter fields a plugin wants from the transport, shared by CLAP and VST3. |
 
 ## Real-time rules
@@ -479,7 +499,7 @@ and the offline render, above).
 - `audio_backend/` (the `AudioBackend`/`AudioStream`/`Process` seam,
   `DuplexBlock`, `FrameClock`; `cpal_pulse.rs` with its libpulse input capture
   in `cpal_pulse/pulse_input.rs`, the test-only `fake.rs` and `offline.rs`,
-  the render's device-less stream; a backend
+  the render's device-less stream (Export plays through it, not test-only); a backend
   hands out per-device captures, `AudioBackend::inputs`; `FrameTiming` places a stream's frames on the wall clock)
 - `lock.rs` (`LockIgnorePoison`, and `AudioMutex`, the audio half's lock; see
   "Real-time rules" above)

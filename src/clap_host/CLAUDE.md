@@ -20,6 +20,8 @@ parameter sync, the shared modules, diagnosing a segfault) is in
 | `clap_host/effect.rs` | `ClapEffect`, the audio half of a hosted CLAP effect, and `instantiate`. |
 | `clap_host/events.rs` | `EventList`: the input event arena a block hands the plugin, and the output event list for `process` and `flush`. |
 | `clap_host/ext_id_tests.rs` | Test-only: draft extension ids answered as aliases of stable ones, and looked up under (`query_ext_any`). |
+| `clap_host/gui_scale_fallback_tests.rs` | Test-only: a native GUI that declines the host's scale but can resize gets its natural size times the scale; one that cannot is never sent a size. |
+| `clap_host/note_expression_tests.rs` | Test-only: note expressions and release velocity from the instrument to a CLAP plugin: which events arrive, in which order, on which frame. |
 | `clap_host/external_window_tests.rs` | Test-only: a floating-only `clap.gui` gets its own window through `NativeGui`, proven with `fake_plugin`. |
 | `clap_host/fake_plugin.rs` | Test-only: a CLAP plugin written in the test (refusals, call counts, fds, dirty state, curves, restarts), made via a fake factory. |
 | `clap_host/gui.rs` | `ClapGui`: the `clap.gui` and `clap.timer-support` embedding state shared by effects and instruments. |
@@ -46,6 +48,7 @@ parameter sync, the shared modules, diagnosing a segfault) is in
 | `clap_host/sleep.rs` | `AudioSleep`: maps the process status onto the sleep rules (`stop_processing`, `start_processing`) for the audio halves. |
 | `clap_host/sleep_tests.rs` | Test-only: when a plugin sleeps, what wakes it, stop/start pairing, nothing lost, against the fake plugin. |
 | `clap_host/state_dirty_tests.rs` | Test-only: `clap.state`'s `mark_dirty` host side: counted in the dirty epoch, not during host loads or off the main thread. |
+| `clap_host/thread_check_tests.rs` | Test-only: `clap.thread-check` host side (which threads count as the audio thread) and that the draft `clap.scratch-memory` is not offered. |
 | `clap_host/test_probe_tests.rs` | Test-only: the `slimphonic_test_probe` plugin hosted through the real path (port counts, param metadata, gestures). |
 | `clap_host/vital_tests.rs` | Test-only, live (needs `~/.clap/Vital.clap`, else skips): headless Vital lifecycle and state tests. |
 | `embedded_gui.rs` | Embeds a plugin's native GUI (CLAP or VST3) in a borderless X11 companion window; `wrapper_app_id`, `wm_class_is`. |

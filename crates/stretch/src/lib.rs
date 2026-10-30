@@ -12,8 +12,8 @@
 //!
 //! Not built: pitch shift (so no peak finding or frequency map: with the map
 //! the identity they have no effect), formant handling, the split-computation
-//! mode. Block and interval are rounded up to powers of two for the radix-2
-//! `fft` crate. The window is Kaiser, normalised numerically so the squared
+//! mode. The block is rounded to the nearest power of two (on a log scale) and
+//! the interval is a quarter of it, for the radix-2 `fft` crate. The window is Kaiser, normalised numerically so the squared
 //! windows sum to one at the interval.
 
 use fft::{fft_in_place_with_twiddles, precompute_twiddles};

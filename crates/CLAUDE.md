@@ -3,7 +3,7 @@
 The `app_*.rs` split above and the five UI regions below cover the
 session-model/GUI core, but a lot of this codebase's own weight lives
 in two directories neither section names: `crates/` (shared DSP and
-plugin plumbing, 30 of them) and `plugins/` (the bundled CLAP plugins
+plugin plumbing, 34 of them) and `plugins/` (the bundled CLAP plugins
 themselves, 16 of them). Both follow the same convention — small, focused, one concern
 per crate/plugin, not one big shared DSP or plugin-template blob — so
 "where's the compressor's gain-reduction math" and "where's the
@@ -19,7 +19,7 @@ look, not one large file.
 | `crates/biquad/` | Biquad filter DSP (RBJ cookbook): coefficients, single section, cascades; no CLAP or GUI. |
 | `crates/chaos_osc/` | Chaos oscillators as stereo oscillators, plus the Triadic Synth's basic waveforms and Freedom control. |
 | `crates/clap_abi/` | The raw CLAP C ABI: `#[repr(C)]` structs, vtables, extension ids and event constants, written once. |
-| `crates/clap_plugin_support/` | Plugin-side plumbing shared by bundled Rust CLAP plugins: C-string and stream helpers on top of `clap_abi`. |
+| `crates/clap_plugin_support/` | Plugin-side plumbing shared by bundled Rust CLAP plugins: C-string and stream helpers on top of `clap_abi`; `param_events.rs`, a block's parameter events in a fixed-capacity list that never grows on the audio thread. |
 | `crates/clap_test_host/` | Test-only: a minimal in-process CLAP host driving a plugin through its real C ABI; a dev-dependency. |
 | `crates/compressor/` | A small stereo-linked VCA-style bus compressor with a mix knob; the Drum Kit's "glue". |
 | `crates/crossover/` | Linkwitz-Riley 4th-order crossover splitting into in-phase low and high bands (`Lr4Crossover`, `StereoLr4`). |
@@ -184,8 +184,11 @@ plumbing on top of it), no `egui`, each independently `cargo test`-able:
   Stretch (MIT, `LICENSE-SIGNALSMITH`): `Stretcher` streams, `stretch_buffer` does
   a buffer, `stretch_offline` a whole sample with each onset's attack kept
   unstretched and a `TimeMap` (input to output frames, both ways) for the markers
-  and loop; it polls an abort hook per STFT interval. Time only: no pitch shift
-  (the keys-keep-tempo G2 would add it). Allocates, so never on the audio thread.
+  and loop; it polls an abort hook per STFT interval; `stretch_quick` renders a
+  clip's first, rougher version from decimated mono slices. Time only: no pitch
+  shift. `Stretcher::new` allocates; `process` and `flush` allocate nothing, so a
+  `Stretcher` built off the audio thread may stream on it. `stretch_buffer`,
+  `stretch_offline` and `stretch_quick` allocate: never on the audio thread.
 - `transient_core` — the Transient Shaper's DSP (`TransientShaper`,
   `ShaperParams`, the pieces in `blocks`). The input is split by
   `crossover`; each band's mono level is a one-pole RMS read every `HOP`

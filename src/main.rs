@@ -47,6 +47,8 @@ mod clock_drift;
 mod computer_keyboard;
 mod controls;
 mod decoded_audio;
+#[cfg(test)]
+mod docs_map_tests;
 mod edit_history;
 mod editor_window;
 mod effects;

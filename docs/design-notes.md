@@ -1205,11 +1205,12 @@ Letters are chronological. **Done** (`plans/done/`):
   sample-aligned across tracks, lost input shortening takes, losses and
   writer failures unreported, and one full interface stream per track.
   Decision (Bram, revised 2026-10-02): JACK (served by `pipewire-jack`)
-  becomes the primary backend for playback and recording, one duplex
-  callback behind an `AudioBackend` trait, the engine (`mix_callback`
-  and below) unchanged; the cpal output + libpulse capture stays as a
-  permanent fallback when no JACK server answers, so its fixes are
-  permanent too. Built (step 1, the fallback's quick wins): writer
+  was to become the primary backend, one duplex callback behind an
+  `AudioBackend` trait, with the cpal output + libpulse capture as the
+  fallback. JACK was never built: Bram deleted its placeholders on
+  2026-10-29 (in-block inputs, shutdown, `InputDelivery`), and a JACK
+  backend would re-add what it needs; cpal + libpulse is the only
+  backend, and its fixes below are what shipped. Built (step 1, the fallback's quick wins): writer
   health (a failed write stops the take at once, keeps and places what
   was written, says why; a track then waits for Stop or disarm before
   retrying; takes finish and `fsync` off the GUI thread; a new take
@@ -1245,8 +1246,7 @@ Letters are chronological. **Done** (`plans/done/`):
   about 0.3 ms once a device has been connected two minutes, 1-2 ms in
   its second half minute, no better than before in its first 30 s;
   `clock_drift/live_tests.rs`'s ignored
-  `live_capture_offset`). Next: the JACK backend, JACK inputs.
-  Windows/macOS later behind the same trait.
+  `live_capture_offset`). Windows/macOS later behind the same trait.
 - **20260927. External sync** — MIDI clock follow and send shipped (the
   BPM field's right-click menu, `midi_sync/`, `app_midi_sync.rs`; manual
   test recipe in `MidiSyncTesting.md`). Ableton Link: decided 2026-10-01
@@ -1959,7 +1959,54 @@ Added the same evening: a `manual-link` entry
     the grid, the readout names ratio, tempo and bars, the drop is one undo step; the
     edge still crops). Keep onsets is always on for clips; the clip carries no label,
     its length is the feedback.
-  - **Not built:** A0b (a contiguous-slice read fast path for `LoopedSampleSource`,
-    then the Sinc gate again; Sinc becomes the default only when it passes), G2 (keys
-    keep tempo: a per-voice real-time `Stretcher`, pitch shift only), slicing, and
-    crop rendering (dropped by Bram).
+  - **Built since:** A0b `bfd4dffd` (the contiguous fast path; Sinc is the default),
+    G2 `54a41503` (Keys Keep Tempo, opt-in; shelved in the 20261029 review fixes,
+    see that entry).
+  - **Not built:** slicing, and crop rendering (dropped by Bram).
+- **20261029. Review fixes** (`plans/20261029.ReviewFixes.md` v6, from the adversarial
+  review `plans/20261029.AdversarialReview.md` of `54a41503`; units U1-U11 built in
+  order, one commit each, ritual-clean). Bram's decisions:
+  - **D2, unsaved work** (U1a-U1c): a project is unsaved when an undo step was made,
+    undone or redone since the save, or a plugin's state changed; no fingerprint of the
+    saved data. The audit's missing steps became undo steps: tempo, meter, declick,
+    every Mixer knob (one step per gesture, `GestureEdge`/`knob_gesture_edge`), mute,
+    chain power, bypass, source picks, drawn cables, a clip rename, CC-lane and
+    Automation-target edits, a linked-CC burst; plugin parameters go to the slot's own
+    `param_undo`. A freeze goes stale on the edits it missed (`e8b7e354`, `72f4cb44`,
+    `f8d1d7c9`, `0c18fa49`, `281b6393`, `64411c7c`, `e4ff8451`).
+  - **D3, bad clips** (U2): `project.json` loads the rest and drops the bad clips with a
+    report, no backup file; one `placement_from_data` with a `PlacementAudit`. Deviation:
+    an id above 2^53 refuses the whole project (`c94c75b5`, `9eed9e1e`).
+  - **D13, stretched clips** (U3): silence, then a quick render (`stretch_quick`, about
+    10x faster than `stretch_offline`), then the full one, a 3 ms fade at every buffer
+    change, the waveform dimmed meanwhile; renders are asked at mouse-up and after a
+    150 ms calm otherwise; Export, Freeze and Bake wait up to 30 s; one length rule
+    (`clip_mix::stretched_source_secs`) for the lane and the engine (`051f5661`,
+    `255b9808`).
+  - **D5, scratch memory** (U7a): the host no longer offers the draft
+    `clap.scratch-memory`; `is_audio_thread` is true only inside `lock::as_audio_thread`
+    (`d87283d0`). Live check of Six Sines, Zebralette 3 and FireflySynth 2 is Bram's;
+    the simple single-buffer version returns only if one misbehaves.
+  - **D11, thread pool** (U6b): a worker the mixer no longer wants leaves real time,
+    plugin pool tasks run only on real-time workers, and a loaded plugin pool keeps one
+    real-time worker, Threads Off included (`a4043bbd`).
+  - **D12, editor crash marker** (U7c): the plugin loads and plays, its editor opens only
+    on Retry (`b33a3de8`).
+  - **D7, JACK:** its placeholders are deleted (`a0d98ea4`, U10a); **D8:** the Map-table
+    test (`docs_map_tests.rs`) fails for a source file with no Map row or a row naming a
+    missing file (U10b).
+  - **U11:** the Compressor's makeup is calculated from Threshold, Amount and Knee, with
+    an Output knob after Mix (`06f7d9e9`).
+  - Also shipped: one admission rule for host event queues (`fc2e2be6`), dropped
+    instrument events counted (`81f31bf2`), `ParamEvents` shared by four effects
+    (`3c17cf98`), `Stamped` per-track buffers (`a311f1c6`), the Delay's LFO phases
+    restored on reset and a shared `MiniCurve` trait (`e74b2298`), a damaged
+    `settings.json` kept and never overwritten (`312cea6d`), house widgets in place of
+    stock ones (`3dfb8a5f`, `e6d45fec`), the Env dialog's peaks off the GUI thread
+    (`0c90a4fb`).
+  - **Decided against or left open:** Keys Keep Tempo (U0, D15) stays on master
+    (`54a41503`) with its shape undecided; shelving or a lighter shape waits for Bram, and
+    PC6 (the Sampler's raw PCM cap) waits with it. The signals that would show a need:
+    a tempo-bound loop played across keys drifting off the grid, Stretch on with a
+    melody played from it, or a clip duplicated per pitch as a workaround. U3c only if
+    measured. D6, `params.rescan(ALL)`, is its own later plan (a data-model change).

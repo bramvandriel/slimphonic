@@ -80,8 +80,8 @@ pub trait Instrument: Send {
     /// controller, on-screen keys), false for one the scheduler read from
     /// a clip; a format that can tell the plugin (CLAP's `IS_LIVE`) does,
     /// the others ignore it. `channel` is the MIDI channel 0..16 and a
-    /// note-off's `velocity` its release velocity; the session model
-    /// carries neither yet, so every caller passes 0. The defaults forward
+    /// note-off's `velocity` its release velocity; callers pass the note's
+    /// own channel and release velocity. The defaults forward
     /// to the plain versions, so a test mock or an instrument without
     /// sub-block timing needs nothing extra.
     fn note_on_at(&mut self, note: u8, velocity: u8, channel: u8, offset_frames: u32, live: bool) {

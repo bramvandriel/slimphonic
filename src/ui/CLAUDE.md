@@ -15,6 +15,7 @@ Paths are relative to `src/`.
 |---|---|
 | `ui/audio_input_ui.rs` | The Recording track's input dialog: source and channel picking, arm mode. |
 | `ui/audio_load.rs` | Engine busy/calm state from the CPU light's load, published per frame so scopes can ease off. |
+| `ui/button_audit.rs` | Test-only: a source grep keeping the DAW chrome on the one pill primitive; a stock egui button is allowed only as a menu entry or in a plugin panel. |
 | `ui/automation_targets_ui.rs` | The Automation track's targets dialog: an Element > Plugin > Parameter tree and the current targets. |
 | `ui/automation_ui.rs` | The automation clip editor window: ruler, fixed 0..100% grid, point and line editing. |
 | `ui/controls_ui.rs` | The Controls dialog (Top menu, beside Audio): the preset row and the five control-scheme choices, every pick through `controls.rs`'s setters, installed and saved at once; `capitalized` for `describe` phrases in sentences. |
@@ -49,6 +50,7 @@ Paths are relative to `src/`.
 | `ui/schrittmacher_ui.rs` | The Schrittmacher editor panel: preset bar, global controls, eight step rows. Also in `src/midi_generator/CLAUDE.md`. |
 | `ui/timeline.rs` | The timeline cluster shared by lanes and piano roll: `TimelineView`, zoom, pan, ruler, playhead. |
 | `ui/top_bar.rs` | The Top menu (transport, tempo, signature, grid, buffer, MIDI device list), the Status bar (link readout and Link button) and the Open/Save As folder picker (File > New needs none: it resets to a blank, unsaved project, asking first about unsaved work). |
+| `tempo_estimate.rs` | A sample's likely bar count and tempo from its length, the song tempo and the meter. |
 | `ui/tracks.rs` | The Tracks pane: track list, ruler, shared timeline, placed-clip drag and resize. |
 | `ui/transient_shaper_ui.rs` | Slim Transient Shaper's panel: scrolling scope, then Detect, Shape and Out panes. |
 | `ui/triadic_synth_ui.rs` | TriadicSynth's editor panel: an oscillator row per voice with display blocks and knobs. A double-click on Cutoff alternates 20 kHz and C4 (261.63 Hz). |
@@ -689,7 +691,7 @@ surrounding pane balloons to fill the row.
   like `right_to_left`/`Align::Center` above. During `draw_triadic_
   synth_panel`'s own invisible width-measuring probe pass
   (`fixed_width: None`), the row's own width is unbounded, so centering
-  a small vertical letter-strip (`osc_name_strip`'s O/S/C/N column)
+  a small vertical letter-strip (the Triadic Synth's oscillator-name column)
   inflated it to egui's own ~10,000pt headless-pass fallback,
   ballooning the whole row — caught immediately by this bug class's own
   regression tests (`measured_size_is_finite_and_sane`, `osc_row_does_
@@ -765,8 +767,8 @@ seems like something for debug to me, remove."* It's not a stray debug
 flag to strip out — it's a real signal that two widgets in the frame
 share an id, and the actual fix is giving the probe pass its own salt.
 
-**`triadic_synth_ui.rs` already had the right convention** —
-`HEIGHT_PROBE_SALT`/`WIDTH_PROBE_SALT` constants added to the panel's
+**`compressor_ui.rs` and `transient_shaper_ui.rs` have the right convention** —
+a `PROBE_SALT` constant added to the panel's
 own `salt` before every probe call — but `delay_ui.rs`'s own Character-
 height probe was written without it, reusing the bare `salt`, which is
 exactly what produced this bug. Fixed by adding one `PROBE_SALT`
@@ -913,8 +915,8 @@ the panel's own knobs were tuned narrower). Instead:
   ordinary top-down child, which only ever reports space actually used.
 - **`bottom_up` flips add order.** If you do need it, the *last* thing
   added ends up visually lowest — write child rows in reverse of how
-  you want them to read top-to-bottom (`triadic_synth_ui::draw_osc_card`'s
-  own comment on this).
+  you want them to read top-to-bottom (`triadic_synth_ui.rs`'s
+  `bottom_up` block carries a comment on this).
 - **Child `Ui`s inherit the parent's `Style` (including
   `spacing_mut().item_spacing`)** at the point `new_child`/`allocate_ui_
   with_layout` is called — set spacing on the parent *before* creating
@@ -1282,22 +1284,21 @@ actual bug.
   is the correctness proof; don't invent a fragile timing-based test
   to "cover" it.
 
-## 16. A method call inside `ui/tracks.rs`'s per-row loop always needs the whole `&mut self`, even when a field write right next to it doesn't
+## 16. A method call inside the Tracks pane's row loop (`ui/tracks.rs`, `ui/tracks/row.rs`) always needs the whole `&mut self`, even when a field write right next to it doesn't
 
-`ui/tracks.rs`'s row loop (`for (i, track) in self.tracks.iter_mut().
+The Tracks pane's row loop (`for (i, track) in self.tracks.iter_mut().
 enumerate() { ... }`) holds a live mutable borrow of `self.tracks` for
 the whole loop body. Rust 2021's disjoint closure capture lets a
-closure *literal* inside that body — `|| { self.renaming_track =
+closure *literal* inside that body — `|| { self.some_field =
 Some(i); ... }`, passed straight to `draw_track_context_menu` — borrow
-only the specific `self` fields it writes (`renaming_track`, `rename_
-buffer`, ...), which don't overlap `self.tracks` and so compile fine
+only the specific `self` fields it writes, which don't overlap `self.tracks` and so compile fine
 right next to `track: &mut Track` from the same loop. A *method* call
 written the same way — `self.refresh_input_sources()` — does not get
 this treatment: a method always needs `&mut self` as a whole, which
 conflicts with the loop's own borrow of `self.tracks` regardless of
 what the method's body actually touches. The fix used throughout this
-file already (`select_track_idx`, `change_instrument_action`,
-`remove_track_idx`, ...): never call a `&mut self` method from inside
+pane already (the deferred `TracksPaneActions` in
+`ui/tracks/actions.rs`): never call a `&mut self` method from inside
 the row loop; set a plain local flag/`Option` instead and apply it in
 one pass after the loop ends. Recognize the error by its shape, not
 just its text: `cannot borrow *self as mutable more than once at a
