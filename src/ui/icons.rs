@@ -109,51 +109,40 @@ fn power_shapes(rect: egui::Rect, stroke: egui::Stroke) -> Vec<egui::Shape> {
 }
 
 /// A broom as line art, fitted and centred in `rect`, leaning right. Unit geometry, upright
-/// before the 35 degree lean: the handle from (0.5, 0) to (0.5, 0.56), the head a trapezoid
-/// (top x 0.40..0.60 at y 0.56, base x 0.20..0.80 at y 1.0) split by two bristle lines.
+/// before the 35 degree lean: the handle from (0.5, 0) to (0.5, 0.6), a crossbar x 0.35..0.65
+/// at y 0.6, and four hairs fanning from x 0.38..0.62 on it to x 0.26..0.74 at y 1.0.
 pub(crate) fn paint_broom(painter: &egui::Painter, rect: egui::Rect, stroke: egui::Stroke) {
     painter.extend(broom_shapes(rect, stroke));
 }
 
 fn broom_shapes(rect: egui::Rect, stroke: egui::Stroke) -> Vec<egui::Shape> {
     use egui::{pos2, vec2, Shape};
-    let handle = [pos2(0.5, 0.0), pos2(0.5, 0.56)];
-    let head = [
-        pos2(0.40, 0.56),
-        pos2(0.60, 0.56),
-        pos2(0.80, 1.0),
-        pos2(0.20, 1.0),
+    let mut lines = vec![
+        [pos2(0.5, 0.0), pos2(0.5, 0.6)],
+        [pos2(0.35, 0.6), pos2(0.65, 0.6)],
     ];
-    let bristles = [
-        [pos2(0.45, 0.74), pos2(0.40, 1.0)],
-        [pos2(0.55, 0.74), pos2(0.60, 1.0)],
-    ];
+    for (top, bottom) in [(0.38, 0.26), (0.46, 0.42), (0.54, 0.58), (0.62, 0.74)] {
+        lines.push([pos2(top, 0.6), pos2(bottom, 1.0)]);
+    }
     let (sin, cos) = 35f32.to_radians().sin_cos();
     let lean = |p: egui::Pos2| {
         let (x, y) = (p.x - 0.5, p.y - 0.5);
         vec2(x * cos - y * sin, x * sin + y * cos)
     };
-    let bounds = handle
-        .iter()
-        .chain(&head)
-        .fold(egui::Rect::NOTHING, |r, p| {
-            r.union(egui::Rect::from_min_size(
-                lean(*p).to_pos2(),
-                egui::Vec2::ZERO,
-            ))
-        });
-    // Inset by the stroke so the outline stays inside `rect`.
+    let bounds = lines.iter().flatten().fold(egui::Rect::NOTHING, |r, p| {
+        r.union(egui::Rect::from_min_size(
+            lean(*p).to_pos2(),
+            egui::Vec2::ZERO,
+        ))
+    });
+    // Inset by the stroke so the lines stay inside `rect`.
     let side = (rect.width().min(rect.height()) - stroke.width).max(0.0);
     let scale = side / bounds.width().max(bounds.height());
     let place = |p: egui::Pos2| rect.center() + (lean(p) - bounds.center().to_vec2()) * scale;
-    let mut shapes = vec![
-        Shape::line_segment(handle.map(place), stroke),
-        Shape::closed_line(head.iter().map(|p| place(*p)).collect(), stroke),
-    ];
-    for line in bristles {
-        shapes.push(Shape::line_segment(line.map(place), stroke));
-    }
-    shapes
+    lines
+        .into_iter()
+        .map(|line| Shape::line_segment(line.map(place), stroke))
+        .collect()
 }
 
 /// The metronome as line art, fitted and centred in `rect`. Unit geometry, in fractions of the
