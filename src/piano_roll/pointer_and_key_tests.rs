@@ -1,0 +1,788 @@
+use super::edit_ops::tests::note;
+use super::*;
+use std::cell::RefCell;
+
+/// Drives `draw_panel` through real `ctx.run` frames, recording every
+/// preview note-on it sends.
+struct Harness {
+    ctx: egui::Context,
+    time: f64,
+    snap_enabled: bool,
+    modifiers: egui::Modifiers,
+    ons: RefCell<Vec<u8>>,
+}
+
+impl Harness {
+    fn new() -> Self {
+        Self {
+            ctx: egui::Context::default(),
+            time: 0.0,
+            snap_enabled: true,
+            modifiers: egui::Modifiers::NONE,
+            ons: RefCell::new(Vec::new()),
+        }
+    }
+
+    fn frame(&mut self, clip: &mut MidiClip, events: Vec<egui::Event>) -> PanelResult {
+        self.time += 0.05;
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(900.0, 700.0),
+            )),
+            time: Some(self.time),
+            events,
+            modifiers: self.modifiers,
+            ..Default::default()
+        };
+        let mut result = PanelResult::default();
+        let ons = &self.ons;
+        let snap_enabled = &mut self.snap_enabled;
+        let _ = self.ctx.run(input, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                result = draw_panel(
+                    ui,
+                    clip,
+                    TimeSignature::COMMON,
+                    &[],
+                    None,
+                    EditorTime::default(),
+                    &[],
+                    &[],
+                    4,
+                    None,
+                    snap_enabled,
+                    |_note: u8| false,
+                    |pitch: u8, _vel: u8| ons.borrow_mut().push(pitch),
+                    |_pitch: u8| {},
+                );
+            });
+        });
+        result
+    }
+}
+
+#[test]
+fn an_empty_clip_opens_on_the_c_of_the_named_notes_lowest_octave() {
+    assert_eq!(
+        initial_bottom_note(true, &(36..=51).collect::<Vec<u8>>(), 4),
+        Some(36)
+    );
+    assert_eq!(initial_bottom_note(true, &[38, 40, 45], 4), Some(36));
+}
+
+#[test]
+fn an_empty_clip_without_named_notes_opens_on_the_keyboards_root_octave() {
+    assert_eq!(initial_bottom_note(true, &[], 4), Some(60));
+    assert_eq!(initial_bottom_note(true, &[], 2), Some(36));
+}
+
+#[test]
+fn a_clip_with_notes_keeps_the_centred_view() {
+    assert_eq!(initial_bottom_note(false, &[36, 37], 4), None);
+}
+
+#[test]
+fn the_bottom_row_offset_puts_the_c_on_the_viewport_floor() {
+    let viewport_h = 10.0 * ROW_H;
+    let offset = bottom_row_offset(36, viewport_h);
+    let row_bottom = (HIGH_NOTE - 36 + 1) as f32 * ROW_H;
+    assert_eq!(row_bottom - offset, viewport_h);
+    assert_eq!(bottom_row_offset(HIGH_NOTE, 1000.0), 0.0, "never negative");
+}
+
+#[test]
+fn the_key_column_labels_its_c_rows_by_the_key() {
+    use crate::computer_keyboard::KeyboardScale;
+    let ctx = crate::fonts::context();
+    let mut clip = MidiClip::new(1, "Keys".to_string());
+    let mut label_in = |key: Option<crate::midi_clip::NoteKey>| -> (bool, bool) {
+        let mut snap_enabled = true;
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(900.0, 700.0),
+            )),
+            ..Default::default()
+        };
+        // The first pass lays out; the labels are the last pass's.
+        let out = ctx.run(input, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                draw_panel(
+                    ui,
+                    &mut clip,
+                    TimeSignature::COMMON,
+                    &[],
+                    None,
+                    EditorTime::default(),
+                    &[],
+                    &[],
+                    4,
+                    key,
+                    &mut snap_enabled,
+                    |_note: u8| false,
+                    |_pitch: u8, _vel: u8| {},
+                    |_pitch: u8| {},
+                );
+            });
+        });
+        fn painted(shape: &egui::Shape, text: &str) -> bool {
+            match shape {
+                egui::Shape::Vec(v) => v.iter().any(|s| painted(s, text)),
+                egui::Shape::Text(t) => t.galley.text() == text,
+                _ => false,
+            }
+        }
+        let has = |text| out.shapes.iter().any(|c| painted(&c.shape, text));
+        (has("B#3"), has("C4"))
+    };
+    // The column labels only the C rows (and `clap.note-name` rows): in C#
+    // harmonic minor MIDI 60 is B#, in no key it is C.
+    assert_eq!(
+        label_in(Some((1, KeyboardScale::HarmonicMinor))),
+        (true, false)
+    );
+    assert_eq!(label_in(None), (false, true));
+}
+
+#[test]
+fn a_note_shows_its_name_inside_its_rect_and_a_pad_its_pad_name() {
+    use crate::computer_keyboard::KeyboardScale;
+    fn texts(shape: &egui::Shape, out: &mut Vec<(egui::Pos2, String)>) {
+        match shape {
+            egui::Shape::Vec(v) => v.iter().for_each(|s| texts(s, out)),
+            egui::Shape::Text(t) => out.push((t.pos, t.galley.text().to_string())),
+            _ => {}
+        }
+    }
+    let ctx = crate::fonts::context();
+    let grid_labels = |key: Option<crate::midi_clip::NoteKey>,
+                       names: &[crate::clap_host::ClapNoteNameEntry]| {
+        let mut clip = MidiClip::new(1, "Keys".to_string());
+        clip.notes.push(note(1, 61, 0.0, 2.0));
+        clip.selected_notes.clear();
+        let mut snap_enabled = true;
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(900.0, 700.0),
+            )),
+            ..Default::default()
+        };
+        let out = ctx.run(input, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                draw_panel(
+                    ui,
+                    &mut clip,
+                    TimeSignature::COMMON,
+                    &[],
+                    None,
+                    EditorTime::default(),
+                    &[],
+                    names,
+                    4,
+                    key,
+                    &mut snap_enabled,
+                    |_note: u8| false,
+                    |_pitch: u8, _vel: u8| {},
+                    |_pitch: u8| {},
+                );
+            });
+        });
+        let mut all = Vec::new();
+        out.shapes.iter().for_each(|c| texts(&c.shape, &mut all));
+        // Right of the key column: the note area, not the key labels.
+        all.into_iter()
+            .filter(|(p, _)| p.x > 8.0 + KEY_COL_WIDTH)
+            .map(|(_, t)| t)
+            .collect::<Vec<_>>()
+    };
+    assert!(grid_labels(None, &[]).contains(&"C#".to_string()));
+    assert!(grid_labels(Some((1, KeyboardScale::Major)), &[]).contains(&"Db".to_string()));
+    let kick = [crate::clap_host::ClapNoteNameEntry {
+        name: "Kick".to_string(),
+        key: 61,
+    }];
+    assert!(grid_labels(None, &kick).contains(&"Kick".to_string()));
+}
+
+#[test]
+fn a_note_name_needs_room_in_its_rect() {
+    let text = egui::vec2(10.0, 11.0);
+    assert!(note_label_fits(egui::vec2(40.0, 14.0), text));
+    assert!(!note_label_fits(egui::vec2(40.0, 6.0), text));
+    assert!(!note_label_fits(egui::vec2(12.0, 14.0), text));
+}
+
+fn button(pressed: bool, pos: egui::Pos2) -> egui::Event {
+    egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    }
+}
+
+fn holding(m: crate::controls::Modifier) -> egui::Modifiers {
+    use crate::controls::Modifier;
+    egui::Modifiers {
+        shift: m == Modifier::Shift,
+        alt: m == Modifier::Alt,
+        ctrl: m == Modifier::Ctrl,
+        command: m == Modifier::Ctrl,
+        ..Default::default()
+    }
+}
+
+fn key(key: egui::Key) -> egui::Event {
+    egui::Event::Key {
+        key,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    }
+}
+
+/// The clip-local ruler above the loop strip, driven through real
+/// pointer events.
+mod editor_ruler {
+    use super::*;
+
+    /// Eight bars long, so a range has room to the right of the click.
+    fn long_clip() -> MidiClip {
+        let mut clip = MidiClip::new(1, "R".to_string());
+        clip.notes.push(note(1, 60, 0.0, 32.0));
+        clip
+    }
+
+    fn drag(h: &mut Harness, clip: &mut MidiClip, from: egui::Pos2, to: egui::Pos2) {
+        h.frame(
+            clip,
+            vec![egui::Event::PointerMoved(from), button(true, from)],
+        );
+        h.frame(
+            clip,
+            vec![egui::Event::PointerMoved(from + egui::vec2(12.0, 0.0))],
+        );
+        h.frame(clip, vec![egui::Event::PointerMoved(to)]);
+        h.frame(clip, vec![button(false, to)]);
+    }
+
+    fn click(h: &mut Harness, clip: &mut MidiClip, at: egui::Pos2, primary: bool) {
+        let ev = |pressed| egui::Event::PointerButton {
+            pos: at,
+            button: if primary {
+                egui::PointerButton::Primary
+            } else {
+                egui::PointerButton::Secondary
+            },
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        h.frame(clip, vec![egui::Event::PointerMoved(at), ev(true)]);
+        h.frame(clip, vec![ev(false)]);
+    }
+
+    /// The new ruler's row: the first height where a drag makes a range.
+    fn ruler_y() -> f32 {
+        (0..200)
+            .step_by(2)
+            .map(|y| y as f32)
+            .find(|&y| {
+                let mut h = Harness::new();
+                let mut clip = long_clip();
+                h.frame(&mut clip, Vec::new());
+                drag(
+                    &mut h,
+                    &mut clip,
+                    egui::pos2(300.0, y),
+                    egui::pos2(500.0, y),
+                );
+                clip.play_range.is_some()
+            })
+            .expect("a drag on the ruler creates a range")
+    }
+
+    #[test]
+    fn a_drag_on_the_ruler_creates_a_snapped_range_and_places_the_playhead_at_its_start() {
+        let y = ruler_y();
+        let mut h = Harness::new();
+        let mut clip = long_clip();
+        clip.editor_playhead = 5.0;
+        h.frame(&mut clip, Vec::new());
+        drag(
+            &mut h,
+            &mut clip,
+            egui::pos2(300.0, y),
+            egui::pos2(500.0, y),
+        );
+        let (start, end) = clip.play_range.expect("a range");
+        assert!(end - start >= 1.0, "{start}..{end}");
+        assert_eq!((start * 4.0).fract(), 0.0, "snapped: {start}");
+        assert_eq!(clip.editor_playhead, start, "stopped: the playhead follows");
+    }
+
+    #[test]
+    fn a_click_on_the_ruler_places_the_playhead_snapped() {
+        let y = ruler_y();
+        let mut h = Harness::new();
+        let mut clip = long_clip();
+        h.frame(&mut clip, Vec::new());
+        click(&mut h, &mut clip, egui::pos2(437.0, y), true);
+        assert!(clip.editor_playhead > 0.0);
+        assert_eq!((clip.editor_playhead * 4.0).fract(), 0.0);
+        assert_eq!(clip.play_range, None, "a click makes no range");
+    }
+
+    #[test]
+    fn a_right_click_on_the_band_removes_the_range_and_beside_it_does_not() {
+        let y = ruler_y();
+        let mut h = Harness::new();
+        let mut clip = long_clip();
+        h.frame(&mut clip, Vec::new());
+        drag(
+            &mut h,
+            &mut clip,
+            egui::pos2(300.0, y),
+            egui::pos2(500.0, y),
+        );
+        click(&mut h, &mut clip, egui::pos2(850.0, y), false);
+        assert!(clip.play_range.is_some(), "off the band nothing happens");
+        click(&mut h, &mut clip, egui::pos2(400.0, y), false);
+        assert_eq!(clip.play_range, None);
+    }
+
+    #[test]
+    fn a_range_dragged_past_the_clip_end_stops_there() {
+        let y = ruler_y();
+        let mut h = Harness::new();
+        let mut clip = MidiClip::new(1, "R".to_string());
+        h.frame(&mut clip, Vec::new());
+        let natural = clip.length_beats(TimeSignature::COMMON.bar_beats());
+        drag(
+            &mut h,
+            &mut clip,
+            egui::pos2(100.0, y),
+            egui::pos2(890.0, y),
+        );
+        let (_, end) = clip.play_range.expect("a range");
+        assert!(end <= natural, "{end} > {natural}");
+    }
+
+    #[test]
+    fn the_loop_strip_below_still_sets_the_clip_loop_not_the_play_range() {
+        let strip = ruler_y() + crate::RULER_HEIGHT + 7.0;
+        let mut h = Harness::new();
+        let mut clip = long_clip();
+        h.frame(&mut clip, Vec::new());
+        drag(
+            &mut h,
+            &mut clip,
+            egui::pos2(8.0 + KEY_COL_WIDTH + 6.0, strip),
+            egui::pos2(600.0, strip),
+        );
+        assert!(clip.loop_end > 0.0);
+        assert_eq!(clip.play_range, None);
+    }
+
+    #[test]
+    fn a_new_range_leaves_the_playhead_while_the_transport_plays() {
+        let mut range = None;
+        let mut playhead = 3.0;
+        let out = crate::ui::RulerOutput {
+            range: Some(crate::ui::RangeGesture {
+                begin: false,
+                range: crate::loop_range::LoopRange::new(1.0, 2.0),
+                end: true,
+            }),
+            ..Default::default()
+        };
+        let grid = SnapGrid::new(4, TimeSignature::COMMON);
+        apply_editor_ruler(out, &mut range, &mut playhead, None, grid, true, 8.0, true);
+        assert_eq!(range, Some((1.0, 2.0)));
+        assert_eq!(playhead, 3.0);
+    }
+}
+
+/// The loop ruler's two handles, driven through real pointer drags.
+mod loop_ruler {
+    use super::*;
+
+    /// The left margin, where an unset marker's handle waits: the
+    /// panel margin, the key column, then the handle's radius.
+    const MARGIN_X: f32 = 8.0 + KEY_COL_WIDTH + 6.0;
+
+    fn drag(h: &mut Harness, clip: &mut MidiClip, from: egui::Pos2, to: egui::Pos2) {
+        h.frame(
+            clip,
+            vec![egui::Event::PointerMoved(from), button(true, from)],
+        );
+        h.frame(
+            clip,
+            vec![egui::Event::PointerMoved(from + egui::vec2(12.0, 0.0))],
+        );
+        h.frame(clip, vec![egui::Event::PointerMoved(to)]);
+        h.frame(clip, vec![button(false, to)]);
+    }
+
+    /// The ruler's row, found by dragging from the left margin at
+    /// each height until one sets a loop end.
+    fn ruler_y() -> f32 {
+        (0..200)
+            .step_by(2)
+            .map(|y| y as f32)
+            .find(|&y| {
+                let mut h = Harness::new();
+                let mut clip = MidiClip::new(1, "Loop".to_string());
+                h.frame(&mut clip, Vec::new());
+                drag(
+                    &mut h,
+                    &mut clip,
+                    egui::pos2(MARGIN_X, y),
+                    egui::pos2(600.0, y),
+                );
+                clip.loop_end > 0.0
+            })
+            .expect("a drag from the left margin of the ruler sets a loop end")
+    }
+
+    /// What the toolbar's undo does (`draw_toolbar`); the harness
+    /// can't hold Ctrl.
+    fn undo(clip: &mut MidiClip) {
+        let current = UndoSnapshot {
+            notes: clip.notes.clone(),
+            selected: clip.selected_notes.clone(),
+            loop_markers: Some(clip.loop_markers()),
+        };
+        let prev = clip.history.undo(current).expect("an undo step");
+        clip.notes = prev.notes;
+        if let Some((start, end)) = prev.loop_markers {
+            clip.loop_start = start;
+            clip.loop_end = end;
+        }
+    }
+
+    #[test]
+    fn loop_end_then_loop_start_from_the_left_margin_snapped_and_undoable() {
+        let y = ruler_y();
+        let mut h = Harness::new();
+        let mut clip = MidiClip::new(1, "Loop".to_string());
+        h.frame(&mut clip, Vec::new());
+        drag(
+            &mut h,
+            &mut clip,
+            egui::pos2(MARGIN_X, y),
+            egui::pos2(600.0, y),
+        );
+        let end = clip.loop_end;
+        assert!(end >= 1.0, "at least one beat: {end}");
+        let step = 1.0 / clip.grid_division as f32;
+        assert_eq!((end / step).fract(), 0.0, "snapped to the grid: {end}");
+        assert_eq!(clip.loop_start, 0.0);
+
+        // The darker start handle now waits on the same margin; drag
+        // it far past the end: it stops a beat before it.
+        drag(
+            &mut h,
+            &mut clip,
+            egui::pos2(MARGIN_X, y),
+            egui::pos2(880.0, y),
+        );
+        assert_eq!(clip.loop_end, end, "the end handle stays put");
+        assert_eq!(clip.loop_start, end - 1.0, "one beat before the loop end");
+
+        // One undo per marker drag, newest first.
+        undo(&mut clip);
+        assert_eq!(clip.loop_markers(), (0.0, end));
+        undo(&mut clip);
+        assert_eq!(clip.loop_markers(), (0.0, 0.0));
+        assert!(!clip.history.can_undo(), "exactly one entry per drag");
+    }
+}
+
+/// A clip with two notes placed by real clicks, one above the other
+/// at x = 500 (rows at y = 200 and y = 260).
+fn two_clicked_notes(h: &mut Harness) -> MidiClip {
+    let mut clip = MidiClip::new(1, "Drag".to_string());
+    h.frame(&mut clip, Vec::new());
+    for y in [200.0, 260.0] {
+        let pos = egui::pos2(500.0, y);
+        h.frame(
+            &mut clip,
+            vec![egui::Event::PointerMoved(pos), button(true, pos)],
+        );
+        h.frame(&mut clip, vec![button(false, pos)]);
+    }
+    assert_eq!(clip.notes.len(), 2, "both clicks must place a note");
+    h.ons.borrow_mut().clear();
+    clip
+}
+
+/// Grabs the note at (540, 200) and drags it three rows down.
+fn drag_down_from_upper_note(h: &mut Harness, clip: &mut MidiClip) {
+    let from = egui::pos2(540.0, 200.0);
+    h.frame(
+        clip,
+        vec![egui::Event::PointerMoved(from), button(true, from)],
+    );
+    let mut to = from;
+    for _ in 0..6 {
+        to += egui::vec2(0.0, 7.0);
+        h.frame(clip, vec![egui::Event::PointerMoved(to)]);
+    }
+    h.frame(clip, vec![button(false, to)]);
+}
+
+fn pitches(clip: &MidiClip) -> Vec<u8> {
+    clip.notes.iter().map(|n| n.note).collect()
+}
+
+/// Presses at `from`, moves to `to` over a few frames, releases.
+fn press_move_release(h: &mut Harness, clip: &mut MidiClip, from: egui::Pos2, to: egui::Pos2) {
+    h.frame(
+        clip,
+        vec![egui::Event::PointerMoved(from), button(true, from)],
+    );
+    for t in [0.5, 1.0] {
+        h.frame(
+            clip,
+            vec![egui::Event::PointerMoved(from + (to - from) * t)],
+        );
+    }
+    h.frame(clip, vec![button(false, to)]);
+}
+
+#[test]
+fn a_short_drag_on_empty_space_is_still_a_click() {
+    let mut h = Harness::new();
+    let mut clip = two_clicked_notes(&mut h);
+    clip.selected_notes = clip.notes.iter().map(|n| n.id).collect();
+    // Past egui's own 6 px click distance, short of the box threshold.
+    let from = egui::pos2(300.0, 320.0);
+    press_move_release(&mut h, &mut clip, from, from + egui::vec2(7.0, 0.0));
+    assert_eq!(clip.notes.len(), 3, "the sloppy click places a note");
+    assert_eq!(clip.selected_notes.len(), 0, "and clears the selection");
+}
+
+#[test]
+fn a_long_drag_on_empty_space_box_selects() {
+    let mut h = Harness::new();
+    let mut clip = two_clicked_notes(&mut h);
+    press_move_release(
+        &mut h,
+        &mut clip,
+        egui::pos2(450.0, 180.0),
+        egui::pos2(600.0, 280.0),
+    );
+    assert_eq!(clip.notes.len(), 2, "a box-select places nothing");
+    assert_eq!(clip.selected_notes.len(), 2, "both notes caught");
+}
+
+#[test]
+fn dragging_one_note_auditions_it() {
+    let mut h = Harness::new();
+    let mut clip = two_clicked_notes(&mut h);
+    let before = pitches(&clip);
+    drag_down_from_upper_note(&mut h, &mut clip);
+    let after = pitches(&clip);
+    assert_ne!(before[0], after[0], "the grabbed note must move");
+    assert_eq!(before[1], after[1], "the other note stays put");
+    assert!(!h.ons.borrow().is_empty(), "a lone moved note rings");
+}
+
+#[test]
+fn arrow_up_rings_a_lone_selected_note_but_not_a_group() {
+    let mut h = Harness::new();
+    let mut clip = two_clicked_notes(&mut h);
+    clip.selected_notes = clip.notes.iter().map(|n| n.id).collect();
+    let before = pitches(&clip);
+    h.frame(&mut clip, vec![key(egui::Key::ArrowUp)]);
+    assert_eq!(pitches(&clip)[0], before[0] + 1, "the group moved");
+    assert!(h.ons.borrow().is_empty(), "a transposed group stays silent");
+
+    clip.selected_notes = [clip.notes[0].id].into_iter().collect();
+    h.frame(&mut clip, vec![key(egui::Key::ArrowUp)]);
+    assert_eq!(h.ons.borrow().len(), 1, "a lone transposed note rings");
+}
+
+#[test]
+fn the_precision_modifier_nudges_notes_by_a_fine_step_and_plain_by_the_grid() {
+    let mut h = Harness::new();
+    let mut clip = two_clicked_notes(&mut h);
+    clip.selected_notes = [clip.notes[0].id].into_iter().collect();
+    let start = clip.notes[0].start_beat;
+    h.frame(&mut clip, vec![key(egui::Key::ArrowRight)]);
+    let grid = 1.0 / clip.grid_division as f32;
+    assert!((clip.notes[0].start_beat - (start + grid)).abs() < 1e-5);
+
+    let start = clip.notes[0].start_beat;
+    h.modifiers = holding(crate::controls::current().precision());
+    h.frame(&mut clip, vec![key(egui::Key::ArrowRight)]);
+    let fine = crate::span_edit::FINE_NUDGE_BEATS as f32;
+    assert!((clip.notes[0].start_beat - (start + fine)).abs() < 1e-5);
+}
+
+#[test]
+fn dragging_a_selection_of_several_notes_stays_silent() {
+    let mut h = Harness::new();
+    let mut clip = two_clicked_notes(&mut h);
+    clip.selected_notes = clip.notes.iter().map(|n| n.id).collect();
+    let before = pitches(&clip);
+    drag_down_from_upper_note(&mut h, &mut clip);
+    let after = pitches(&clip);
+    assert!(
+        before.iter().zip(&after).all(|(b, a)| b != a),
+        "both selected notes must move"
+    );
+    assert!(h.ons.borrow().is_empty(), "a moved group must not ring");
+}
+
+#[test]
+fn held_key_pitch_follows_the_pointer_only_on_the_visible_keys() {
+    let keys = egui::Rect::from_min_max(egui::pos2(0.0, 100.0), egui::pos2(44.0, 300.0));
+    // The column's own top (scrolled away above) is at y = 0.
+    let at = |x: f32, y: f32| held_key_pitch(true, Some(egui::pos2(x, y)), keys, 0.0);
+    assert_eq!(at(10.0, 100.0), Some(HIGH_NOTE - 7));
+    assert_eq!(at(10.0, 100.0 + ROW_H), Some(HIGH_NOTE - 8));
+    assert_eq!(at(60.0, 150.0), None, "right of the keys: released");
+    assert_eq!(at(10.0, 50.0), None, "scrolled out of view");
+    assert_eq!(
+        held_key_pitch(false, Some(egui::pos2(10.0, 150.0)), keys, 0.0),
+        None,
+        "not pressed on the keys"
+    );
+    assert_eq!(held_key_pitch(true, None, keys, 0.0), None);
+}
+
+/// Press, glide down two keys, slide off, release: each frame reports
+/// the key under the pointer, and no note is added or moved -- even
+/// right after a note drag, whose state must not replay here.
+#[test]
+fn clicking_and_gliding_on_the_key_column_holds_the_key_under_the_pointer() {
+    let mut h = Harness::new();
+    let mut clip = two_clicked_notes(&mut h);
+    drag_down_from_upper_note(&mut h, &mut clip);
+    let notes_before = clip.notes.clone();
+
+    let press = egui::pos2(20.0, 200.0);
+    let first = h
+        .frame(
+            &mut clip,
+            vec![egui::Event::PointerMoved(press), button(true, press)],
+        )
+        .held_piano_key
+        .expect("a pressed key is held");
+    let lower = press + egui::vec2(0.0, ROW_H);
+    let r = h.frame(&mut clip, vec![egui::Event::PointerMoved(lower)]);
+    assert_eq!(r.held_piano_key, Some(first - 1), "gliding down a row");
+    let lower2 = lower + egui::vec2(0.0, ROW_H);
+    let r = h.frame(&mut clip, vec![egui::Event::PointerMoved(lower2)]);
+    assert_eq!(r.held_piano_key, Some(first - 2));
+    let off = egui::pos2(600.0, lower2.y);
+    let r = h.frame(&mut clip, vec![egui::Event::PointerMoved(off)]);
+    assert_eq!(r.held_piano_key, None, "sliding off the keys releases");
+    let r = h.frame(&mut clip, vec![button(false, off)]);
+    assert_eq!(r.held_piano_key, None);
+
+    let back = egui::pos2(20.0, 300.0);
+    let r = h.frame(
+        &mut clip,
+        vec![egui::Event::PointerMoved(back), button(true, back)],
+    );
+    assert!(r.held_piano_key.is_some());
+    let r = h.frame(&mut clip, vec![button(false, back)]);
+    assert_eq!(r.held_piano_key, None, "releasing on the key releases it");
+
+    assert_eq!(clip.notes.len(), notes_before.len(), "keys add no notes");
+    for (a, b) in clip.notes.iter().zip(&notes_before) {
+        assert_eq!(
+            (a.note, a.start_beat),
+            (b.note, b.start_beat),
+            "nor move them"
+        );
+    }
+}
+
+#[test]
+fn delete_and_backspace_each_remove_the_selection_in_one_undo_step() {
+    for k in [egui::Key::Delete, egui::Key::Backspace] {
+        let mut h = Harness::new();
+        let mut clip = MidiClip::new(1, "Del".to_string());
+        clip.notes = vec![
+            note(1, 60, 0.0, 1.0),
+            note(2, 64, 0.0, 1.0),
+            note(3, 67, 1.0, 1.0),
+        ];
+        clip.selected_notes = [1u64, 2].into_iter().collect();
+        h.frame(&mut clip, Vec::new());
+        h.frame(&mut clip, vec![key(k)]);
+        let left: Vec<u64> = clip.notes.iter().map(|n| n.id).collect();
+        assert_eq!(left, vec![3], "{k:?} deletes the selected notes");
+        let current = UndoSnapshot {
+            notes: clip.notes.clone(),
+            selected: clip.selected_notes.clone(),
+            loop_markers: Some(clip.loop_markers()),
+        };
+        let restored = clip.history.undo(current).expect("one undo step");
+        assert_eq!(restored.notes.len(), 3, "{k:?}: one undo restores both");
+        assert!(!clip.history.can_undo());
+    }
+}
+
+#[test]
+fn alt_s_toggles_snap_but_not_ctrl_shift_s_nor_while_typing() {
+    let mut h = Harness::new();
+    let mut clip = MidiClip::new(1, "Snap".to_string());
+    // A press then its release: egui reads a second press of a key
+    // it still thinks is held as a repeat.
+    let chord = |modifiers: egui::Modifiers| {
+        let press = |pressed| egui::Event::Key {
+            key: egui::Key::S,
+            physical_key: Some(egui::Key::S),
+            pressed,
+            repeat: false,
+            modifiers,
+        };
+        vec![press(true), press(false)]
+    };
+    h.frame(&mut clip, Vec::new());
+    assert!(h.snap_enabled);
+    h.frame(
+        &mut clip,
+        chord(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT),
+    );
+    assert!(h.snap_enabled, "Ctrl+Shift+S is Save As, not snap");
+    h.frame(&mut clip, chord(egui::Modifiers::ALT));
+    assert!(!h.snap_enabled, "Alt+S turns snap off");
+    h.frame(&mut clip, chord(egui::Modifiers::ALT));
+    assert!(h.snap_enabled, "and back on");
+    clip.name_needs_focus = true;
+    h.frame(&mut clip, Vec::new());
+    h.frame(&mut clip, chord(egui::Modifiers::ALT));
+    assert!(h.snap_enabled, "not while the name field has the keyboard");
+}
+
+#[test]
+fn backspace_while_typing_the_name_leaves_the_notes_alone() {
+    let mut h = Harness::new();
+    let mut clip = MidiClip::new(1, "Typing".to_string());
+    clip.notes = vec![note(1, 60, 0.0, 1.0)];
+    clip.selected_notes = [1u64].into_iter().collect();
+    clip.name_needs_focus = true;
+    h.frame(&mut clip, Vec::new());
+    h.frame(&mut clip, vec![key(egui::Key::Backspace)]);
+    h.frame(&mut clip, vec![key(egui::Key::Delete)]);
+    assert_eq!(clip.notes.len(), 1, "the keys edit the name, not the notes");
+}
+
+/// A generator clip's notes are its renderer's: handing one to the piano
+/// roll is a bug the debug build refuses.
+#[test]
+#[cfg(debug_assertions)]
+#[should_panic(expected = "the piano roll got a generator clip")]
+fn the_piano_roll_refuses_a_generator_clip() {
+    let mut clip = MidiClip::new(1, "Gen".to_string());
+    clip.generator = Some(crate::midi_generator::GeneratorKind::Schrittmacher.init());
+    Harness::new().frame(&mut clip, Vec::new());
+}

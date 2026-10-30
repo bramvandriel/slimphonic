@@ -99,6 +99,10 @@ Paths are relative to `src/`.
 | File | Owns |
 |---|---|
 | `piano_roll/edit_ops.rs` | The piano roll's pure note operations (quantize, glue, legato, chop, paste, duplicate, shift, resize). |
+| `piano_roll/tests.rs` | Test-only: the piano roll's core helpers and editing behaviour. |
+| `piano_roll/pointer_and_key_tests.rs` | Test-only: piano roll pointer and key handling through a real frame, including the editor and loop rulers. |
+| `piano_roll/vertical_middle_drag_scroll_id_tests.rs` | Test-only: the middle-drag vertical scroll area id stays stable. |
+| `piano_roll/note_value_lane_tests.rs` | Test-only: the note-value lane (pressure and other readouts) and the `WINDOW_SIZE` source scan. |
 | `ui/effect_drop_tests.rs` | Test-only: where an effect dropped on the Filters & Effects pane lands, rule and real pane. |
 | `ui/file_browser/instrument_grouping_tests.rs` | Test-only: the Instruments tab's category grouping through the real Browser and catalogue. |
 | `ui/luthier_ui/canvas.rs` | The Luthier top view's canvas: cabinet, holes, bridge, strings, rattles and mics drawn from the plugin's params. |
