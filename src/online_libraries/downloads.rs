@@ -1,20 +1,21 @@
 //! Where a download goes, from the moment the site starts it to the file in its service's
 //! folder (plan section 7.8). It is written to `<root>/.incoming/<n>` and renamed into
-//! `<root>/<Service>/` under a name reserved when it started, so a half file never lists as
-//! a sample and two downloads of one name get two names. No GTK here: the web child calls it
-//! from WebKit's download signals, and the tests call it directly.
+//! `<root>/<Service>/` under its cleaned name, so a half file never lists as a sample. A file
+//! of the same name is replaced, never kept beside as "name (2)" (Bram, 2026-10-30: the same
+//! sample downloaded twice must not show twice). No GTK here: the web child calls it from
+//! WebKit's download signals, and the tests call it directly.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::PathBuf;
 
-use super::names::{clean_file_name, unique_name};
+use super::names::clean_file_name;
 use super::INCOMING_DIR;
 
 /// One running download.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Planned {
     pub site: String,
-    /// The name it will have, already reserved.
+    /// The name it will have.
     pub name: String,
     pub incoming: PathBuf,
     pub folder: PathBuf,
@@ -57,8 +58,7 @@ impl Downloads {
     }
 
     /// Plans a download into the target folder, else `folder_name` (the service's name)
-    /// under the root: creates the folders, reserves the final name, returns the id and
-    /// where WebKit should write.
+    /// under the root: creates the folders, returns the id and where WebKit should write.
     pub(crate) fn start(
         &mut self,
         site: &str,
@@ -72,15 +72,7 @@ impl Downloads {
         let incoming_dir = self.root.join(INCOMING_DIR);
         std::fs::create_dir_all(&folder)?;
         std::fs::create_dir_all(&incoming_dir)?;
-        let reserved: HashSet<&str> = self
-            .running
-            .values()
-            .filter(|p| p.folder == folder)
-            .map(|p| p.name.as_str())
-            .collect();
-        let name = unique_name(&clean_file_name(suggested), |n| {
-            reserved.contains(n) || folder.join(n).exists()
-        });
+        let name = clean_file_name(suggested);
         let id = self.next;
         self.next += 1;
         let planned = Planned {
@@ -93,19 +85,17 @@ impl Downloads {
         Ok((id, planned))
     }
 
-    /// The download finished: moves it into place and returns its final path. A file that
-    /// appeared under the reserved name meanwhile (another program) keeps its place: this one
-    /// takes the next free name.
+    /// The download finished: moves it into place, replacing a file of the same name, and
+    /// returns its final path.
     pub(crate) fn finish(&mut self, id: u64) -> Result<(String, PathBuf), String> {
         let planned = self
             .running
             .remove(&id)
             .ok_or_else(|| format!("no download {id}"))?;
-        let name = unique_name(&planned.name, |n| planned.folder.join(n).exists());
-        let target = planned.folder.join(&name);
+        let target = planned.folder.join(&planned.name);
         std::fs::rename(&planned.incoming, &target).map_err(|e| {
             let _ = std::fs::remove_file(&planned.incoming);
-            format!("could not move {name} into place: {e}")
+            format!("could not move {} into place: {e}", planned.name)
         })?;
         Ok((planned.site, target))
     }

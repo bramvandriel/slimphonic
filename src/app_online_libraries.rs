@@ -649,7 +649,8 @@ pub(crate) fn project_file_name(clip_name: &str, source: &Path, samples: &Path) 
 
 /// Unpacks a downloaded sound pack into its service's folder (plan section 7.9): listed and
 /// checked like a plugin archive, extracted whole into `.incoming/<stem>.tmp`, verified,
-/// macOS litter removed, renamed to `<folder>/<stem>` (or `<stem> (2)`), and only then the
+/// macOS litter removed, renamed to `<folder>/<stem>` (replacing an earlier download of the
+/// same pack), and only then the
 /// archive deleted (Bram's D4). On any failure the temporary folder goes and the archive
 /// stays. Blocking: run on its own thread.
 pub(crate) fn unpack_pack(
@@ -689,8 +690,12 @@ pub(crate) fn unpack_pack(
         }
         let _ = std::fs::remove_dir_all(tmp.join("__MACOSX"));
         let stem = archive_stem(&name);
-        let target = folder.join(unique_name(&stem, |n| folder.join(n).exists()));
+        let target = folder.join(&stem);
         std::fs::create_dir_all(folder).map_err(|e| e.to_string())?;
+        // The same pack downloaded again replaces the first (as a file does).
+        if target.is_dir() {
+            std::fs::remove_dir_all(&target).map_err(|e| e.to_string())?;
+        }
         std::fs::rename(&tmp, &target).map_err(|e| e.to_string())?;
         Ok::<_, String>(target)
     })();

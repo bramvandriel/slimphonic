@@ -32,37 +32,43 @@ fn a_finished_download_moves_from_incoming_into_its_folder() {
 }
 
 #[test]
-fn two_downloads_of_one_name_at_once_get_two_names() {
+fn two_downloads_of_one_name_at_once_end_as_one_file() {
     let root = temp_root("same_name");
     let mut d = Downloads::new(root.clone());
     let (a, pa) = d.start("bandlab", "BandLab", "loop.wav").unwrap();
     let (b, pb) = d.start("bandlab", "BandLab", "loop.wav").unwrap();
     assert_eq!(
         (pa.name.as_str(), pb.name.as_str()),
-        ("loop.wav", "loop (2).wav")
+        ("loop.wav", "loop.wav")
+    );
+    assert_ne!(
+        pa.incoming, pb.incoming,
+        "each writes its own incoming file"
     );
     std::fs::write(&pb.incoming, b"b").unwrap();
     std::fs::write(&pa.incoming, b"a").unwrap();
-    assert_eq!(d.finish(b).unwrap().1, root.join("BandLab/loop (2).wav"));
+    assert_eq!(d.finish(b).unwrap().1, root.join("BandLab/loop.wav"));
     assert_eq!(d.finish(a).unwrap().1, root.join("BandLab/loop.wav"));
     assert_eq!(std::fs::read(root.join("BandLab/loop.wav")).unwrap(), b"a");
+    assert_eq!(std::fs::read_dir(root.join("BandLab")).unwrap().count(), 1);
     std::fs::remove_dir_all(&root).unwrap();
 }
 
 #[test]
-fn a_name_already_in_the_folder_is_never_overwritten() {
+fn downloading_a_name_again_replaces_the_file() {
     let root = temp_root("existing");
     std::fs::create_dir_all(root.join("Splice")).unwrap();
     std::fs::write(root.join("Splice/snare.wav"), b"old").unwrap();
     let mut d = Downloads::new(root.clone());
     let (id, planned) = d.start("splice", "Splice", "snare.wav").unwrap();
-    assert_eq!(planned.name, "snare (2).wav");
+    assert_eq!(planned.name, "snare.wav");
     std::fs::write(&planned.incoming, b"new").unwrap();
     d.finish(id).unwrap();
     assert_eq!(
         std::fs::read(root.join("Splice/snare.wav")).unwrap(),
-        b"old"
+        b"new"
     );
+    assert_eq!(std::fs::read_dir(root.join("Splice")).unwrap().count(), 1);
     std::fs::remove_dir_all(&root).unwrap();
 }
 

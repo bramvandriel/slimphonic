@@ -347,12 +347,21 @@ fn a_pack_unpacks_into_its_folder_and_the_archive_goes() {
         "the archive is deleted after a verified unpack"
     );
     assert_eq!(std::fs::read_dir(&incoming).unwrap().count(), 0);
-    // The same pack again lands beside the first.
-    write_zip(&zip, &[("Drums/Kick [Dry].wav", b"kick")]);
+    // The same pack again replaces the first.
+    write_zip(&zip, &[("Drums/Kick [Dry].wav", b"kick 2")]);
     assert_eq!(
         super::unpack_pack(&zip, &folder, &incoming).unwrap(),
-        folder.join("Drums [Vol 1] (2)")
+        folder.join("Drums [Vol 1]")
     );
+    assert_eq!(
+        std::fs::read(target.join("Drums/Kick [Dry].wav")).unwrap(),
+        b"kick 2"
+    );
+    assert!(
+        !target.join("Drums/sub").exists(),
+        "the old pack's files went with it"
+    );
+    assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 1);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
