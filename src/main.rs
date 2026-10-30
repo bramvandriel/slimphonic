@@ -1266,6 +1266,11 @@ struct SlimphonicApp {
     master_pan: f32,
     /// A tempo drag is in progress and its undo step is open (`draw_tempo_field`).
     tempo_drag_open: bool,
+    /// The tempo before the BPM field's current edit, until the edit ends.
+    tempo_edit_from: Option<f32>,
+    /// A finished tempo edit `(old, new)` whose sample clips the user is asked to
+    /// restretch (`draw_tempo_restretch_dialog`).
+    pending_tempo_restretch: Option<(f32, f32)>,
     /// The Master strip's VU meters and loudness chart.
     master_meters: ui::MasterMeterState,
     playing: bool,
@@ -1699,6 +1704,8 @@ impl SlimphonicApp {
             master_volume: DEFAULT_VOLUME,
             master_pan: 50.0,
             tempo_drag_open: false,
+            tempo_edit_from: None,
+            pending_tempo_restretch: None,
             master_meters: ui::MasterMeterState::new(),
             playing: false,
             recording: false,
@@ -2087,6 +2094,7 @@ impl eframe::App for SlimphonicApp {
         fonts::set_probe_pixels_per_point(ctx.pixels_per_point());
         self.drive_smoke_run(ctx);
         self.handle_quit_request(ctx);
+        self.draw_tempo_restretch_dialog(ctx);
         self.draw_new_project_question(ctx);
         self.draw_open_failure(ctx);
         if let Some(notice) = settings::take_write_notice() {

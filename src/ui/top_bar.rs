@@ -713,10 +713,21 @@ impl SlimphonicApp {
                 } else {
                     GestureEdge::Instant
                 };
+                if edge != GestureEdge::Continue {
+                    self.tempo_edit_from.get_or_insert(before.tempo_bpm);
+                }
                 self.push_song_step(edge, before);
             }
             if !response.dragged() {
                 self.tempo_drag_open = false;
+                // The edit is over: offer to restretch the clips it moved.
+                if !response.has_focus() {
+                    if let Some(from) = self.tempo_edit_from.take() {
+                        if from != self.tempo_bpm && self.clips_a_tempo_change_moves() > 0 {
+                            self.pending_tempo_restretch = Some((from, self.tempo_bpm));
+                        }
+                    }
+                }
             }
             response
         } else {
@@ -1777,6 +1788,38 @@ impl SlimphonicApp {
     /// quit), Quit without saving, or Cancel back to the app. A
     /// never-saved project's Save opens Save As, after which the user
     /// quits again. Once per frame from `update()`.
+    /// After a tempo edit moved sample clips (their length in seconds kept, so in beats
+    /// changed): "Restretch" gives each the ratio that keeps its length in beats, within
+    /// the tempo edit's undo step; "Leave" keeps them as they are.
+    pub(crate) fn draw_tempo_restretch_dialog(&mut self, ctx: &egui::Context) {
+        let Some((old, new)) = self.pending_tempo_restretch else {
+            return;
+        };
+        let count = self.clips_a_tempo_change_moves();
+        if count == 0 {
+            self.pending_tempo_restretch = None;
+            return;
+        }
+        let message = format!(
+            "The tempo changed from {old:.2} to {new:.2} BPM. Restretch {count} sample \
+             clip(s) so they keep their length in beats, or leave them as they are (longer \
+             or shorter on the grid)?"
+        );
+        let Some(answer) =
+            crate::ui::confirm_modal(ctx, "Tempo changed", &message, &["Restretch", "Leave"], 1)
+        else {
+            return;
+        };
+        self.pending_tempo_restretch = None;
+        if answer == 0 {
+            // Part of the tempo edit's step: one undo takes both back.
+            let moved = self.within_last_undo_step(|app| app.restretch_sample_clips(old, new));
+            self.status_message = Some(format!(
+                "Restretched {moved} sample clip(s) to the new tempo"
+            ));
+        }
+    }
+
     pub(crate) fn handle_quit_request(&mut self, ctx: &egui::Context) {
         if self.smoke.is_some() {
             return;

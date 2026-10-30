@@ -64,6 +64,29 @@ pub(crate) fn sample_display_name(path: &Path) -> String {
 }
 
 impl SlimphonicApp {
+    /// The sample clips whose length in beats a tempo change moves: every placed one not
+    /// following the song tempo (`clip_mix::restretched_for_tempo`).
+    pub(crate) fn clips_a_tempo_change_moves(&self) -> usize {
+        self.tracks
+            .iter()
+            .flat_map(|t| &t.sample_instances)
+            .filter(|i| !matches!(i.stretch, crate::clip_mix::ClipStretch::ToTempo))
+            .count()
+    }
+
+    /// Restretches every sample clip for a tempo change from `old` to `new` BPM so each
+    /// keeps its length in beats; returns how many changed. No undo step of its own.
+    pub(crate) fn restretch_sample_clips(&mut self, old: f32, new: f32) -> usize {
+        let mut changed = 0;
+        for inst in self.tracks.iter_mut().flat_map(|t| &mut t.sample_instances) {
+            if let Some(stretch) = crate::clip_mix::restretched_for_tempo(inst.stretch, old, new) {
+                inst.stretch = stretch;
+                changed += 1;
+            }
+        }
+        changed
+    }
+
     /// Same idea as `dragged_midi_name`, for a `DragPayload::
     /// SampleInstance` — "sample clip" if it's somehow already gone.
     pub(crate) fn dragged_sample_name(&self, source_track_idx: usize, instance_id: u64) -> String {
@@ -1823,6 +1846,82 @@ mod wav_meta_tests {
         assert!((ratios(&app)[0] - 100.0 / 120.0).abs() < 1e-5);
         app.undo();
         assert_eq!(ratios(&app)[0], 1.0);
+        std::fs::remove_file(&wav).ok();
+    }
+
+    /// Restretching after a tempo change keeps each clip's length in beats: an unstretched
+    /// clip and a stretched one get the ratio times old over new; one following the song
+    /// tempo already is left alone and not counted.
+    #[test]
+    fn restretching_after_a_tempo_change_keeps_every_clips_beats() {
+        let (mut app, wav) = app_with_two_stretched_clips("restretch_tempo");
+        app.create_sample_instance(0, &wav, 16.0);
+        app.tracks[0].sample_instances[1].stretch = crate::clip_mix::ClipStretch::Ratio(1.5);
+        app.tracks[0].sample_instances[2].stretch = crate::clip_mix::ClipStretch::ToTempo;
+        let beats = |app: &SlimphonicApp| -> Vec<f32> {
+            app.tracks[0]
+                .sample_instances
+                .iter()
+                .map(|i| i.length_beats(&app.sample_library, app.tempo_bpm))
+                .collect()
+        };
+        let before = beats(&app);
+        assert_eq!(app.clips_a_tempo_change_moves(), 2);
+        app.tempo_bpm = 90.0;
+        assert_eq!(app.restretch_sample_clips(120.0, 90.0), 2);
+        for (was, now) in before.iter().zip(beats(&app)) {
+            assert!((was - now).abs() < 1e-3, "{was} -> {now}");
+        }
+        assert!((ratios(&app)[0] - 120.0 / 90.0).abs() < 1e-4);
+        assert!((ratios(&app)[1] - 1.5 * 120.0 / 90.0).abs() < 1e-4);
+        std::fs::remove_file(&wav).ok();
+    }
+
+    /// The dialog after a tempo edit: Restretch restretches, inside the tempo's undo step.
+    #[test]
+    fn the_tempo_dialogs_restretch_answer_restretches_in_the_tempo_step() {
+        let (mut app, wav) = app_with_two_stretched_clips("restretch_dialog");
+        let ctx = crate::fonts::context();
+        let before = app.song_settings();
+        app.tempo_bpm = 90.0;
+        app.push_song_step(crate::edit_history::GestureEdge::Instant, before);
+        let depth = app.app_undo_stack.len();
+        app.pending_tempo_restretch = Some((120.0, 90.0));
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 700.0));
+        let frame = |app: &mut SlimphonicApp, events: Vec<egui::Event>| {
+            ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| app.draw_tempo_restretch_dialog(ctx),
+            )
+        };
+        // A new window sizes itself on its first frame and shows on the second.
+        frame(&mut app, Vec::new());
+        let shapes = frame(&mut app, Vec::new()).shapes;
+        let button = crate::ui::panel_probe::find_text(&shapes, "Restretch")
+            .unwrap()
+            .center();
+        frame(&mut app, vec![egui::Event::PointerMoved(button)]);
+        let press = |pressed| egui::Event::PointerButton {
+            pos: button,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(&mut app, vec![press(true)]);
+        frame(&mut app, vec![press(false)]);
+        assert_eq!(app.pending_tempo_restretch, None);
+        assert!((ratios(&app)[0] - 120.0 / 90.0).abs() < 1e-4);
+        assert_eq!(app.app_undo_stack.len(), depth, "no step of its own");
+        app.undo();
+        assert_eq!(
+            (app.tempo_bpm, ratios(&app)[0]),
+            (120.0, 1.0),
+            "one undo, both back"
+        );
         std::fs::remove_file(&wav).ok();
     }
 

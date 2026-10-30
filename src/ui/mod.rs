@@ -34,7 +34,7 @@ mod missing_plugin_ui;
 mod mixer;
 pub(crate) use mixer::MasterMeterState;
 pub(crate) mod online_libraries_ui;
-mod panel_probe;
+pub(crate) mod panel_probe;
 mod parametric_eq_ui;
 pub(crate) mod plugin_facts;
 pub(crate) mod preset_ui;

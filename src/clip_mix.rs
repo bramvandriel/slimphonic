@@ -114,6 +114,25 @@ impl ClipStretch {
     }
 }
 
+/// `stretch` restretched for a song tempo change from `old_bpm` to `new_bpm` so the clip
+/// keeps its length in beats (Bram, 2026-10-30): its ratio times `old / new`, quantised and
+/// within `STRETCH_RATIO_RANGE`. `None` for a clip that follows the song tempo already
+/// (`ToTempo`), whose beats a tempo change never moves.
+pub(crate) fn restretched_for_tempo(
+    stretch: ClipStretch,
+    old_bpm: f32,
+    new_bpm: f32,
+) -> Option<ClipStretch> {
+    if matches!(stretch, ClipStretch::ToTempo) || old_bpm <= 0.0 || new_bpm <= 0.0 {
+        return None;
+    }
+    let ratio = stretch.ratio(None, old_bpm) * f64::from(old_bpm) / f64::from(new_bpm);
+    let ratio = ratio.clamp(*STRETCH_RATIO_RANGE.start(), *STRETCH_RATIO_RANGE.end());
+    Some(ClipStretch::Ratio(
+        (f64::from(ratio_q(ratio)) / f64::from(RATIO_Q_ONE)) as f32,
+    ))
+}
+
 /// The one length rule: the seconds of source a clip of a sample covers once stretched by
 /// `ratio` (a quantised ratio). With the sample's decoded `(rate, original frames)` known
 /// it is `round(frames x ratio_q / RATIO_Q_ONE) / rate`, the frame count the stretch
