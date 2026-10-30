@@ -16,10 +16,10 @@ use crate::app_online_libraries::{tilde, OnlineLibraries};
 use crate::editor_window::EditorWindow;
 use crate::online_libraries::protocol::Command;
 
-/// The window's first size in points, page area only (Bram, 2026-10-30: wide by default,
-/// freely resizable, narrower too).
-pub(crate) const ONLINE_WINDOW_DEFAULT_WIDTH: f32 = 1800.0;
-pub(crate) const ONLINE_WINDOW_DEFAULT_HEIGHT: f32 = 1000.0;
+/// The window's first size in points, page area only: about 4:3 (Bram, 2026-10-30, after
+/// seeing Splice's browser at 1800 x 1000: "more square, less wide"), freely resizable.
+pub(crate) const ONLINE_WINDOW_DEFAULT_WIDTH: f32 = 1600.0;
+pub(crate) const ONLINE_WINDOW_DEFAULT_HEIGHT: f32 = 1250.0;
 
 /// The tab label of the Info view.
 const INFO_TAB: &str = "Info";
@@ -251,6 +251,20 @@ fn draw_info(ui: &mut egui::Ui, online: &OnlineLibraries) {
             ui.label("Sign in with an email address: Google refuses embedded browsers.");
             ui.add_space(6.0);
             ui.strong("Downloads go to");
+            if online.to_project {
+                ui.label(
+                    "This project's samples (\"To: Project\"): rename them in the Samples \
+                     tab's Project list; saving files them in the project's samples folder \
+                     under that name.",
+                );
+                ui.label(format!(
+                    "Until then they wait in {}.",
+                    tilde(&online.project_staging)
+                ));
+                ui.label("Packs (zip, 7z, tar) unpack into the library folders below.");
+            } else {
+                ui.label("The library folders (\"To: Library\"), shown under Online libraries:");
+            }
             for (i, recipe) in online.recipes.iter().enumerate() {
                 ui.label(format!("{}: {}", recipe.name, tilde(&online.folder(i))));
             }
@@ -430,12 +444,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_default_size_is_1800_wide_unless_the_monitor_is_narrower() {
+    fn the_default_size_is_about_four_by_three_within_the_monitor() {
         let at = |w: f32, h: f32| default_content_size(Some(egui::vec2(w, h)), 1.0);
-        assert_eq!(at(2560.0, 1440.0), (1800, 1000));
-        assert_eq!(at(1920.0, 1080.0), (1800, 972));
+        assert_eq!(at(2560.0, 1600.0), (1600, 1250));
+        assert_eq!(at(1920.0, 1080.0), (1600, 972));
         assert_eq!(at(1366.0, 768.0), (1366, 691));
-        assert_eq!(default_content_size(None, 2.0), (3600, 2000));
+        assert_eq!(default_content_size(None, 2.0), (3200, 2500));
     }
 
     #[test]

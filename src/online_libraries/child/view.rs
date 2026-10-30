@@ -24,7 +24,7 @@ use crate::online_libraries::recipe::{self, Recipe};
 use crate::online_libraries::sign_in::{self, Report, Step, TabSignIn};
 
 /// The standalone window's first size, the online window's default (plan section 9).
-const DEFAULT_SIZE: (c_int, c_int) = (1800, 1000);
+const DEFAULT_SIZE: (c_int, c_int) = (1600, 1250);
 /// Where a download with no tab (none expected) goes.
 const OTHER_FOLDER: &str = "Other";
 
