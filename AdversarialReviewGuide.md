@@ -39,10 +39,11 @@ that the agent that wrote a change is measurably a weak checker of its
 own work, prone to confidently affirming plausible-looking bugs as
 correct because they match patterns it just produced. In this codebase,
 that means: don't ask yourself, mid-implementation, "does this look
-right?" and call it a review. Fork a subagent (`subagent_type: "fork"`
-if it needs your conversation's context to know *what* changed and
-*why*, or a fresh general-purpose agent if it doesn't) whose only job is
-to try to prove the work wrong, with no stake in having written it.
+right?" and call it a review. Start a fresh agent, never a fork (a fork
+carries the author's reasoning and is the author), whose only job is to
+try to prove the work wrong, with no stake in having written it. Tell it
+what changed (a commit range, a file list) instead of handing it your
+context.
 
 **Verify every finding against real, current code before trusting it —
 this is not optional.** LLM reviewers are optimized for plausibility,
@@ -54,7 +55,7 @@ reports where only a small fraction turned out real. Every review this
 project has run that held up did so because findings were checked
 against the actual file, at the actual current line, not against the
 diff alone or the reviewer's own paraphrase of it. Concretely: when a
-fork reports "X allocates on the hot path," read `X` yourself before
+reviewer reports "X allocates on the hot path," read `X` yourself before
 repeating the claim to the user or committing a fix for it. Three real
 examples from this session where that check mattered: confirming
 `vec![Vec::new(); BAND_COUNT]` really does allocate unconditionally (not
@@ -73,22 +74,22 @@ it) — asymmetric effort spent specifically hunting for the refutation
 catches plausible-but-wrong findings that a single confirming pass
 tends to wave through.
 
-**A fresh reviewer beats more reviewers, past a point.** Forking a
+**A fresh reviewer beats more reviewers, past a point.** Starting a
 second, independently-scoped check is genuinely useful when the
 review's dimensions are separable (this session's own correctness,
-docs, and performance passes were three independent forks for exactly
+docs, and performance passes were three independent reviewers for exactly
 this reason). But running a large committee of reviewers on the same
 question has diminishing, then negative, returns — more reviewers
 mostly means more noise to triage, not more real findings. Default to
-one well-scoped fork per genuinely separable question, not several
-forks re-asking the same one.
+one well-scoped reviewer per genuinely separable question, not several
+reviewers re-asking the same one.
 
 **Give the reviewer a narrow, concrete brief, not a vague mandate.**
 "Review this for bugs" produces shallow, generic output. State exactly
 what changed (a commit range, a file list), what to check it against
 (a specific hazard class, a specific existing convention, a specific
 external spec), and what NOT to do (no fixing, no scope creep into
-unrelated files). Every review this session ran gave its fork an exact
+unrelated files). Every review this session ran gave its reviewer an exact
 commit range (`git log --oneline 2c63e82..HEAD`) and an exact list of
 dimensions to check, not "look this over."
 
