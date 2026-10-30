@@ -352,6 +352,8 @@ fn a_layered_kit_neither_allocates_nor_frees_while_it_plays() {
             group: 1,
             off_by: 1,
             trigger_release: (i == 1) as u8,
+            polyphony: 1,
+            region_polyphony: 1,
             offset_random: 10,
             width: 0.5,
             off_fade_secs: 0.003,
@@ -529,4 +531,101 @@ fn a_start_delay_and_an_envelope_delay_hold_the_hit_back() {
     plugin.process_timed(None, &mut l, &mut r, &[On(0, 36, 1.0), On(0, 37, 1.0)]);
     assert!(l[..99].iter().all(|v| *v == 0.0), "both still waiting");
     assert!(close(l[200], 0.6), "both playing: {}", l[200]);
+}
+
+/// A full-velocity hit on `key`, then one more block: the level 200
+/// frames into that second block, past a steal's 6 ms fade.
+fn level_a_block_later(plugin: &TestPlugin, key: i16) -> f32 {
+    level_after(plugin, &[On(0, key, 1.0)]);
+    level_after(plugin, &[])
+}
+
+#[test]
+fn note_polyphony_fades_the_oldest_hits_of_the_pad() {
+    let dir = temp_dir("note_polyphony");
+    let (a, b) = (dc_wav(&dir, 0.1), dc_wav(&dir, 0.3));
+    let round_robin = |polyphony: u32| {
+        [(&a, 1u32), (&b, 2)].map(|(path, position)| ClapDrumkitLayer {
+            seq_length: 2,
+            seq_position: position,
+            polyphony,
+            ..layer(path)
+        })
+    };
+    let free = kit();
+    load(&free, 0, &round_robin(0));
+    level_a_block_later(&free, 36);
+    assert!(
+        close(level_a_block_later(&free, 36), 0.4),
+        "both ring without a limit"
+    );
+
+    let limited = kit();
+    load(&limited, 0, &round_robin(1));
+    level_a_block_later(&limited, 36);
+    assert!(
+        close(level_a_block_later(&limited, 36), 0.3),
+        "the first hit faded"
+    );
+    let limited2 = kit();
+    load(&limited2, 0, &round_robin(2));
+    level_a_block_later(&limited2, 36);
+    level_a_block_later(&limited2, 36);
+    // A third hit (A again) over a limit of 2: the first faded, the second rings.
+    assert!(close(level_a_block_later(&limited2, 36), 0.4));
+}
+
+#[test]
+fn the_layers_of_one_hit_start_together_under_a_limit_of_one() {
+    let dir = temp_dir("mics");
+    let (close_mic, room) = (dc_wav(&dir, 0.1), dc_wav(&dir, 0.2));
+    let plugin = kit();
+    let mics = [&close_mic, &room].map(|path| ClapDrumkitLayer {
+        polyphony: 1,
+        ..layer(path)
+    });
+    load(&plugin, 0, &mics);
+    assert!(
+        close(level_a_block_later(&plugin, 36), 0.3),
+        "both mics of the hit"
+    );
+    assert!(
+        close(level_a_block_later(&plugin, 36), 0.3),
+        "the old hit's two gone, not more"
+    );
+}
+
+#[test]
+fn region_polyphony_counts_its_group_only() {
+    let dir = temp_dir("region_polyphony");
+    let (a, b, c) = (dc_wav(&dir, 0.1), dc_wav(&dir, 0.2), dc_wav(&dir, 0.4));
+    let plugin = kit();
+    // A and B alternate in group 5 limited to one hit; C rings on every hit.
+    let layers = [
+        ClapDrumkitLayer {
+            seq_length: 2,
+            seq_position: 1,
+            group: 5,
+            region_polyphony: 1,
+            ..layer(&a)
+        },
+        ClapDrumkitLayer {
+            seq_length: 2,
+            seq_position: 2,
+            group: 5,
+            region_polyphony: 1,
+            ..layer(&b)
+        },
+        ClapDrumkitLayer {
+            seq_length: 4,
+            seq_position: 1,
+            ..layer(&c)
+        },
+    ];
+    load(&plugin, 0, &layers);
+    assert!(close(level_a_block_later(&plugin, 36), 0.5), "A and C");
+    assert!(
+        close(level_a_block_later(&plugin, 36), 0.6),
+        "A faded for B, C rings on"
+    );
 }

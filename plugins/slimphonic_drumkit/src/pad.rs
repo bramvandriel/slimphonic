@@ -65,6 +65,7 @@ impl LayerRules {
         ] {
             out.extend_from_slice(&v.to_le_bytes());
         }
+        out.extend_from_slice(&l.region_polyphony.to_le_bytes());
         out
     }
 
@@ -129,6 +130,7 @@ impl LayerRules {
         ] {
             *v = f32::from_le_bytes(word());
         }
+        l.region_polyphony = u32::from_le_bytes(word());
         Some(Self::new(l))
     }
 
@@ -177,8 +179,17 @@ impl LayerRules {
 }
 
 /// `LayerRules::to_bytes`' length.
-pub(crate) const RULES_BYTES: usize =
-    4 + 4 * CLAP_DRUMKIT_LAYER_CC_RANGES + 2 * 4 + 6 * 4 + 128 * 4 + 5 * 4 + 4 + 5 * 4 + 4 + 3 * 4;
+pub(crate) const RULES_BYTES: usize = 4
+    + 4 * CLAP_DRUMKIT_LAYER_CC_RANGES
+    + 2 * 4
+    + 6 * 4
+    + 128 * 4
+    + 5 * 4
+    + 4
+    + 5 * 4
+    + 4
+    + 3 * 4
+    + 4;
 
 /// A note's velocity (`0..=1`) as MIDI's `0..=127`.
 fn velocity_index(velocity: f32) -> u8 {
@@ -222,6 +233,71 @@ pub(crate) struct PadVoice {
     last_velocity: f32,
     /// Whether any layer has an `off_by` (most kits have none).
     has_off_by: bool,
+    /// Counts the hits, so a voice's id (`hit_id`) says which hit and
+    /// layer started it and a voice limit can fade the oldest hits.
+    hits: u64,
+}
+
+/// A voice's id in its pool: the hit that started it and its layer.
+fn hit_id(hit: u64, layer: usize) -> i64 {
+    ((hit << 16) | layer as u64) as i64
+}
+
+/// `hit_id`'s parts.
+fn hit_of(id: i64) -> (u64, usize) {
+    ((id as u64) >> 16, (id as u64 & 0xFFFF) as usize)
+}
+
+/// How fast a voice limit's steal fades: SFZ's fast release.
+const STEAL_FADE_SECS: f64 = 0.006;
+
+/// Fades the oldest hits out of `pools` until fewer than `limit` earlier
+/// hits sound, counting only voices whose layer `counts` accepts and never
+/// the `current` hit's (its layers start together). No allocation: each
+/// pass finds the next oldest hit.
+fn limit_hits(
+    pools: &mut [VoicePool],
+    limit: u32,
+    current: u64,
+    counts: impl Fn(usize) -> bool,
+    frames: usize,
+) {
+    let counted = |id: i64| {
+        let (hit, layer) = hit_of(id);
+        hit != current && counts(layer)
+    };
+    loop {
+        // The oldest counted hit, and how many counted hits there are.
+        let mut oldest: Option<u64> = None;
+        let mut distinct = 0u32;
+        let mut after: Option<u64> = None;
+        loop {
+            let next = pools
+                .iter()
+                .flat_map(|pool| pool.sounding_ids(PAD_VOICE_NOTE))
+                .filter(|&id| counted(id))
+                .map(|id| hit_of(id).0)
+                .filter(|&h| after.is_none_or(|a| h > a))
+                .min();
+            let Some(next) = next else { break };
+            oldest.get_or_insert(next);
+            distinct += 1;
+            if distinct >= limit {
+                break;
+            }
+            after = Some(next);
+        }
+        let Some(oldest) = oldest.filter(|_| distinct >= limit) else {
+            return;
+        };
+        for pool in pools.iter_mut() {
+            pool.fade_out_ids(
+                PAD_VOICE_NOTE,
+                |id| counted(id) && hit_of(id).0 == oldest,
+                frames,
+            );
+        }
+    }
 }
 
 /// What `PadVoice::build` could not load: the first path that failed.
@@ -240,6 +316,7 @@ impl PadVoice {
             last_hit: Vec::new(),
             last_velocity: 0.0,
             has_off_by: false,
+            hits: 0,
         }
     }
 
@@ -281,12 +358,6 @@ impl PadVoice {
                     },
                 }
             };
-            if let Some(index) = sample {
-                let limit = spec.rules.0.polyphony as usize;
-                if limit > 0 && limit < pad.pools[index].active_limit() {
-                    pad.pools[index].set_active_limit(limit);
-                }
-            }
             pad.has_off_by |= spec.rules.0.off_by != 0;
             pad.layers.push(Layer {
                 rules: spec.rules,
@@ -328,6 +399,7 @@ impl PadVoice {
     /// Back to the start: no voice, every round robin at its first hit.
     pub(crate) fn reset(&mut self) {
         self.choke();
+        self.hits = 0;
         for layer in &mut self.layers {
             layer.hits = 0;
         }
@@ -419,7 +491,30 @@ impl PadVoice {
         }
         let tune = params.tune_semitones.get().round();
         let mode = params.mode();
-        for layer in &self.layers {
+        self.hits = self.hits.wrapping_add(1);
+        let hit = self.hits;
+        let steal_frames = (STEAL_FADE_SECS * sample_rate).round() as usize;
+        for index in 0..self.layers.len() {
+            let layer = &self.layers[index];
+            if !layer.picked {
+                continue;
+            }
+            let (key_limit, region_limit) =
+                (layer.rules.0.polyphony, layer.rules.0.region_polyphony);
+            let group = layer.rules.0.group;
+            if key_limit > 0 {
+                limit_hits(&mut self.pools, key_limit, hit, |_| true, steal_frames);
+            }
+            if region_limit > 0 {
+                let layers = &self.layers;
+                let counts = |other: usize| {
+                    other == index
+                        || group != 0 && layers.get(other).is_some_and(|l| l.rules.0.group == group)
+                };
+                limit_hits(&mut self.pools, region_limit, hit, counts, steal_frames);
+            }
+        }
+        for (index, layer) in self.layers.iter().enumerate() {
             let (true, Some(sample)) = (layer.picked, layer.sample) else {
                 continue;
             };
@@ -440,7 +535,7 @@ impl PadVoice {
             let pool = &mut self.pools[sample];
             pool.note_on_at(
                 PAD_VOICE_NOTE,
-                0,
+                hit_id(hit, index),
                 tuning_ratio * sample_rate_ratio,
                 envelope,
                 start,

@@ -55,6 +55,9 @@ pub struct SfzRegion {
     /// How many hits of this region's key may sound at once
     /// (`note_polyphony`).
     pub note_polyphony: Option<u32>,
+    /// How many hits of this region (of its `group`, set on one) may sound
+    /// at once (`polyphony`).
+    pub polyphony: Option<u32>,
     /// `tune` in cents and `transpose` in semitones.
     pub tune: f32,
     pub transpose: f32,
@@ -184,6 +187,7 @@ impl Default for SfzRegion {
             sw_last: None,
             sw_default: None,
             note_polyphony: None,
+            polyphony: None,
             tune: 0.0,
             transpose: 0.0,
             pitch_keytrack: 100.0,
@@ -719,6 +723,7 @@ fn apply_opcode(r: &mut SfzRegion, k: &str, v: &str) -> bool {
         "off_time" => r.off_time = f().unwrap_or(0.006).max(0.0),
         "sw_last" => r.sw_last = parse_key(v),
         "note_polyphony" => r.note_polyphony = v.parse().ok(),
+        "polyphony" => r.polyphony = v.parse().ok(),
         "sw_default" => r.sw_default = parse_key(v),
         // A keyswitch's range and name only matter while one is pressed;
         // a pad has no pitch bend.

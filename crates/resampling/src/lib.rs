@@ -675,6 +675,11 @@ impl Voice {
         g
     }
 
+    /// Whether a fade-out is ending the voice.
+    pub fn is_fading_out(&self) -> bool {
+        self.fade_out_len > 0
+    }
+
     fn faded_out(&self) -> bool {
         self.fade_out_len > 0 && self.fade_out_pos >= self.fade_out_len
     }
@@ -1055,6 +1060,25 @@ impl VoicePool {
     pub fn fade_out(&mut self, note: u8, frames: usize) {
         for voice in &mut self.voices {
             if voice.note == note {
+                voice.fade_out(frames);
+            }
+        }
+    }
+
+    /// The caller's ids (`note_on`'s `note_id`) of `note`'s voices that are
+    /// not fading out, in no particular order: what a voice limit counts.
+    pub fn sounding_ids(&self, note: u8) -> impl Iterator<Item = i64> + '_ {
+        self.voices
+            .iter()
+            .filter(move |v| v.note == note && !v.is_fading_out())
+            .map(|v| v.note_id)
+    }
+
+    /// Fades the voices of `note` whose id `pick` accepts out over `frames`
+    /// output frames, then ends them (a voice limit's steal). No allocation.
+    pub fn fade_out_ids(&mut self, note: u8, pick: impl Fn(i64) -> bool, frames: usize) {
+        for voice in &mut self.voices {
+            if voice.note == note && pick(voice.note_id) {
                 voice.fade_out(frames);
             }
         }

@@ -790,7 +790,9 @@ pub struct ClapDrumkitLayer {
     /// Its own envelope, seconds (sustain `0..=1`): attack, hold, decay,
     /// sustain, release; `envelope[0] < 0` keeps the pad's.
     pub envelope: [f32; 5],
-    /// How many of its hits may sound at once (0: the pad's limit).
+    /// How many hits of its pad may sound at once once it plays (SFZ
+    /// `note_polyphony`; 0: no limit): the oldest fade out, all the layers
+    /// one hit started together.
     pub polyphony: u32,
     /// Seconds before a hit starts at all (SFZ `delay`), plus up to
     /// `start_delay_random_secs` more.
@@ -799,6 +801,9 @@ pub struct ClapDrumkitLayer {
     /// Seconds of silence its own envelope waits before the Attack (SFZ
     /// `ampeg_delay`), the sample already running; with `envelope`.
     pub envelope_delay_secs: f32,
+    /// The same limit counting only hits of this layer, or of every layer
+    /// of its `group` on the pad when it has one (SFZ `polyphony`).
+    pub region_polyphony: u32,
 }
 
 impl Default for ClapDrumkitLayer {
@@ -833,6 +838,7 @@ impl Default for ClapDrumkitLayer {
             start_delay_secs: 0.0,
             start_delay_random_secs: 0.0,
             envelope_delay_secs: 0.0,
+            region_polyphony: 0,
         }
     }
 }

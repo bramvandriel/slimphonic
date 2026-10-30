@@ -81,7 +81,12 @@ Letters are chronological. **Done** (`plans/done/`):
   Lin | Exp pills), the Drum Kit and Groovebox pads' own envelopes and every
   SFZ layer; Run and Gate keep their linear ramps, the Triadic Synth stays
   linear. The Sampler's Delay knob (Hold's knob over 0..1 s) is the start
-  delay, not the envelope delay. Its state is version 5 (version 4 loads,
+  delay, not the envelope delay. Voice limits (Bram, same day): a layer's
+  `note_polyphony` caps the hits of its pad and `polyphony` the hits of
+  its layer (of its `group` on the pad, when it has one); past the cap the
+  oldest hits fade out over 6 ms, all the layers one hit started together
+  and never the hit that is starting (`pad.rs`'s `limit_hits`, on voice
+  ids that name the hit and layer). Its state is version 5 (version 4 loads,
   the two new params at their defaults). Controller modulations are
   evaluated once, at the starting values. A kit keeps its own keys: every key
   is a pad (up to 128, `CLAP_DRUMKIT_MAX_PADS`), named for the piano roll;

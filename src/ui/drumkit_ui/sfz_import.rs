@@ -140,6 +140,7 @@ fn layer_rules(instrument: &SfzInstrument, region: &SfzRegion, key: u8) -> ClapD
         },
         envelope,
         polyphony: region.note_polyphony.unwrap_or(0),
+        region_polyphony: region.polyphony.unwrap_or(0),
         start_delay_secs: (region.delay + mods.delay).max(0.0),
         start_delay_random_secs: region.delay_random,
         envelope_delay_secs: instrument.envelope(region).map_or(0.0, |e| e.delay),
@@ -214,7 +215,7 @@ mod tests {
             "<control> set_cc30=0
              <region> sample=a.wav key=42 locc4=0 hicc4=20 trigger=release lorand=0.5
                volume=-6 amplitude_cc30=100 pan=50 width=0 tune=10 offset=10 offset_random=5
-               end=1000 group=2 off_by=3 off_mode=normal ampeg_release=0.2 note_polyphony=1
+               end=1000 group=2 off_by=3 off_mode=normal ampeg_release=0.2 note_polyphony=1 polyphony=3
                amp_veltrack=0 delay=0.01 delay_random=0.002 ampeg_delay=0.003",
         );
         let rules = &kit.pads[0].layers[0].1;
@@ -236,7 +237,7 @@ mod tests {
             (2, 3, -1.0)
         );
         assert_eq!((rules.envelope[0], rules.envelope[4]), (0.0, 0.2));
-        assert_eq!(rules.polyphony, 1);
+        assert_eq!((rules.polyphony, rules.region_polyphony), (1, 3));
         assert_eq!(
             (
                 rules.start_delay_secs,
