@@ -229,6 +229,53 @@ fn a_waveform_fills_its_untrimmed_clip_at_any_tempo() {
     }
 }
 
+/// A clip cropped longer than its sample (the box past the audio's end)
+/// draws its waveform only as long as it plays: 2 s of audio at 120 bpm is
+/// 4 beats of waveform in an 8-beat box, the rest bare.
+#[test]
+fn a_waveform_stops_where_a_cropped_longer_clip_stops_playing() {
+    let mut app = SlimphonicApp::new(crate::fonts::context(), None, None);
+    let track = app.add_track(InstrumentKind::Sample);
+    let path = temp_wav("waveform_cropped_longer", 44100, 88200);
+    app.create_sample_instance(track, &path, 0.0);
+    let _ = std::fs::remove_file(&path);
+    app.sample_library[0].natural_length_secs = 2.0;
+    app.sample_library[0].overview = Some(crate::waveform_overview::WaveformOverview {
+        channels: 2,
+        buckets_per_second: 100.0,
+        buckets: vec![[-1.0, 1.0, -1.0, 1.0]; 200],
+    });
+    app.tempo_bpm = 120.0;
+    app.tracks[track].sample_instances[0].placement.length =
+        crate::clip_placement::PlacementLength::Pinned(8.0);
+    let border = crate::app_clips::ClipColor::color(&app.sample_library[0]);
+    let wave = crate::name_color::lighten_toward_white(border, 0.55);
+    let ctx = crate::fonts::context();
+    let (left, right, _) = placement_spans(&mut app, &ctx)[0];
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 700.0));
+    let output = ctx.run(
+        egui::RawInput {
+            screen_rect: Some(screen),
+            ..Default::default()
+        },
+        |ctx| {
+            app.draw_central_panel(ctx);
+        },
+    );
+    let last = flat_shapes(&output.shapes)
+        .iter()
+        .filter_map(|s| match s {
+            egui::Shape::Rect(r) if r.fill == wave => Some(r.rect.right()),
+            _ => None,
+        })
+        .fold(f32::NEG_INFINITY, f32::max);
+    let half = left + (right - left) / 2.0;
+    assert!(
+        (last - half).abs() < 3.0,
+        "waveform ends at {last}, the audio at {half}, the box at {right}"
+    );
+}
+
 /// The fold control the last frame drew on track `id`: its area, the
 /// member count and whether the Group was folded.
 fn fold_control(ctx: &egui::Context, id: u64) -> Option<(egui::Rect, usize, bool)> {

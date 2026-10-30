@@ -2477,10 +2477,19 @@ fn draw_clip_waveform(
     if last_beat <= first_beat {
         return;
     }
+    // Only where the content plays: a box cropped past the sample's end stays bare
+    // there, the waveform at its true playtime instead of spread over the box.
+    let content_x = |beat: f32| view.beat_to_x(lane_rect, start_beat + beat - trim_start);
     let wave_rect = egui::Rect::from_min_max(
-        egui::pos2(vis_left, clip_rect.top() + 2.0),
-        egui::pos2(vis_right, clip_rect.bottom() - 2.0),
+        egui::pos2(content_x(first_beat).max(vis_left), clip_rect.top() + 2.0),
+        egui::pos2(
+            content_x(last_beat).min(vis_right),
+            clip_rect.bottom() - 2.0,
+        ),
     );
+    if wave_rect.width() <= 0.0 {
+        return;
+    }
     draw_waveform_columns(
         painter,
         wave_rect,
