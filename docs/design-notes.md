@@ -1998,7 +1998,10 @@ Added the same evening: a `manual-link` entry
   twice; Part A the simpler panel, Part B stretch, G1 stretch for a clip on a Samples
   track). Bram's calls: the Output Gain knob stays an L knob at the pane's top right;
   Sinc is the goal interpolation and leaves the panel (Generic tab); root detection
-  runs only on Detect plus the file's own `smpl` root on load, never on every load;
+  runs only on Detect plus the file's own `smpl` root on load, never on every load
+  (changed 2026-10-31, Bram: a load with no root in the file runs the detector and sets
+  the root when it is sure, `Detected::is_certain`: 80 % of frames voiced, 90 % of
+  those within 50 cents of the median; else the root stays);
   right-click on a piano-strip key sets the root, left-click plays it, a drag glides;
   stretch follows the song tempo from the transport only (no Speed knob); Keep onsets
   is on by default; the play markers snap to grid, zero crossings and onsets, and the

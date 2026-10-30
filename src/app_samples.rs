@@ -778,6 +778,15 @@ impl SlimphonicApp {
             );
         }
 
+        // A file without a root of its own: a pitch the detector is sure of
+        // sets it (Bram, 2026-10-31); an unsure one leaves the root alone.
+        let detected = if meta.as_ref().is_some_and(file_sets_root) {
+            None
+        } else {
+            pitch_detect::detect_root(&onsets::mono_of(&buffer.samples, 2), sample_rate)
+                .filter(pitch_detect::Detected::is_certain)
+        };
+
         let Some(track) = self.tracks.get(idx) else {
             return;
         };
@@ -803,6 +812,12 @@ impl SlimphonicApp {
             _ => Vec::new(),
         };
         let mut applied = applied;
+        if let (Some(found), Some(InstrumentSlot::Plugin(handle))) =
+            (detected, self.tracks.get(idx).map(|c| &c.slot))
+        {
+            let root = crate::ui::sampler_ui::apply_detected_root(&handle.controls, found);
+            applied.push(format!("root {root} (detected)"));
+        }
         if let Some(InstrumentSlot::Plugin(handle)) = self.tracks.get(idx).map(|c| &c.slot) {
             let beats_per_bar =
                 crate::time_signature::quarters_per_bar(self.time_sig_num, self.time_sig_den);
@@ -836,6 +851,15 @@ impl SlimphonicApp {
         self.select_track(idx);
         self.status_message = load_warning;
     }
+}
+
+/// Whether `apply_wav_meta` takes a root from the file: an `smpl` chunk, or
+/// an ACID root on a file that is no one-shot.
+fn file_sets_root(meta: &wav_meta::WavMeta) -> bool {
+    meta.smpl.is_some()
+        || meta
+            .acid
+            .is_some_and(|acid| acid.root_note.is_some() && !acid.one_shot)
 }
 
 /// Sets the Sampler's Root Key, Fine Tune and loop points from the file's
@@ -1699,6 +1723,51 @@ mod wav_meta_tests {
                 "got: {msg:?}"
             );
             std::fs::remove_file(&wav).ok();
+        });
+    }
+
+    /// A file with no root of its own gets the detected one when the detector
+    /// is sure (a steady A3), and keeps the default when it is not (noise).
+    #[test]
+    fn a_sure_pitch_sets_the_root_on_load_and_an_unsure_one_does_not() {
+        crate::settings::with_temp_config_home(|| {
+            let write = |name: &str, samples: Vec<f32>| {
+                let path = std::env::temp_dir()
+                    .join(format!("slimphonic_test_{name}_{}.wav", std::process::id()));
+                wav_writer::write_wav_f32(&path, 1, 48_000, &samples).unwrap();
+                path
+            };
+            let a3 = write(
+                "detect_a3",
+                (0..48_000)
+                    .map(|i| (std::f32::consts::TAU * 220.0 * i as f32 / 48_000.0).sin() * 0.5)
+                    .collect(),
+            );
+            let mut seed = 7u32;
+            let noise = write(
+                "detect_noise",
+                (0..48_000)
+                    .map(|_| {
+                        seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                        (seed >> 8) as f32 / (1u32 << 23) as f32 - 1.0
+                    })
+                    .collect(),
+            );
+            let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+            let idx = app.add_track(crate::InstrumentKind::Sampler);
+            let before = param(&app, idx, "Root Key");
+            app.load_wav_as_sampler(idx, &noise);
+            assert_eq!(
+                param(&app, idx, "Root Key"),
+                before,
+                "noise leaves the root"
+            );
+            app.load_wav_as_sampler(idx, &a3);
+            assert_eq!(param(&app, idx, "Root Key"), 57.0);
+            let msg = app.status_message.clone().unwrap_or_default();
+            assert!(msg.contains("(detected)"), "got: {msg:?}");
+            std::fs::remove_file(&a3).ok();
+            std::fs::remove_file(&noise).ok();
         });
     }
 

@@ -3350,13 +3350,19 @@ impl SlimphonicApp {
                 let (dot_rect, _) =
                     ui.allocate_exact_size(egui::vec2(10.0, 10.0), egui::Sense::hover());
                 ui.painter().rect_filled(dot_rect, 2.0, dot_color);
-                let response = truncating_label(ui, &name, egui::Sense::click_and_drag())
-                    .on_hover_text(format!(
-                    "Drag onto a track: place it. Right-click: change color, rename. {}: rename.",
-                    rename_hint()
-                ));
+                // Selected and previewed on a click, as a library file is.
+                let is_selected = self.browser_selection.sample.as_deref() == Some(path.as_path());
+                let response = selectable_row(ui, is_selected, self.browser_active, |ui| {
+                    truncating_label(ui, &name, egui::Sense::click_and_drag()).on_hover_text(
+                        format!(
+                            "Click: select and preview. Drag onto a track: place it. \
+                             Right-click: change color, rename. {}: rename.",
+                            rename_hint()
+                        ),
+                    )
+                });
                 if response.drag_started() {
-                    self.dragging = Some(DragPayload::Wav(path));
+                    self.dragging = Some(DragPayload::Wav(path.clone()));
                 }
                 response.context_menu(|ui| {
                     if let Some(menu) = color_menu {
@@ -3373,8 +3379,16 @@ impl SlimphonicApp {
                         ui.close_menu();
                     }
                 });
-                if rename_click(ui, ListClick::of(&response), &response) {
+                let click = list_click(
+                    ui,
+                    egui::Id::new(("project_sample_row", sample_id)),
+                    &response,
+                );
+                if rename_click(ui, click, &response) {
                     self.start_clip_rename(clip_ref, name.clone(), Some(response.rect));
+                } else if click.is_single() {
+                    self.browser_selection.sample = Some(path.clone());
+                    self.preview_sample(&path);
                 }
             });
         }
@@ -3753,6 +3767,43 @@ mod clip_context_menu_tests {
         assert!(!shown.iter().any(|t| t == "Change color"), "{shown:?}");
         assert!(shown.iter().any(|t| t == "Clone"), "{shown:?}");
         assert!(app.midi_library.iter().any(|c| c.id == midi_id));
+        let _ = std::fs::remove_file(path);
+    }
+
+    /// A click on a Project sample selects it, as a click on a library file
+    /// does (and previews it, which needs an audio device).
+    #[test]
+    fn a_click_on_a_project_sample_selects_it() {
+        let mut app = SlimphonicApp::new(crate::fonts::context(), None, None);
+        app.left_tab = LeftTab::Samples;
+        let samples = app.add_track(InstrumentKind::Sample);
+        let path = temp_wav("browser_project_click", 44100, 4410);
+        app.create_sample_instance(samples, &path, 0.0);
+        app.sample_library[0].name = "Kick".into();
+        let ctx = crate::fonts::context();
+        let drawn = frame(&mut app, &ctx, Vec::new());
+        let pos = drawn
+            .iter()
+            .find(|(t, _)| t == "Kick")
+            .expect("listed")
+            .1
+            .center();
+        let press = |pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(
+            &mut app,
+            &ctx,
+            vec![egui::Event::PointerMoved(pos), press(true)],
+        );
+        frame(&mut app, &ctx, vec![press(false)]);
+        assert_eq!(
+            app.browser_selection.sample.as_deref(),
+            Some(path.as_path())
+        );
         let _ = std::fs::remove_file(path);
     }
 

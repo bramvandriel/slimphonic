@@ -94,7 +94,7 @@ const SAMPLER_KNOB_WIDTH_FACTOR: f32 = 1.8;
 const KNOB_LABEL_ROOM: f32 = 4.0;
 /// Middle C, what a double-click on the Root readout restores.
 const ROOT_DEFAULT: f32 = 60.0;
-/// The piano strip under the waveform: its height and the keys it spans.
+/// The piano strip at the panel's foot: its height and the keys it spans.
 const STRIP_HEIGHT: f32 = 28.0;
 const STRIP_RANGE: std::ops::RangeInclusive<u8> = 24..=96;
 /// Salt offset for the floor rows' own measuring runs (`on_floor`), which
@@ -351,6 +351,8 @@ struct Panes<'a> {
     /// pane's bar count.
     total_secs: f32,
     quarters_per_bar: f64,
+    /// The song's tempo, which Stretch fits the sample to.
+    song_bpm: f32,
     /// A pitch detection is running (the Detect pill reads lit).
     detecting: bool,
     /// The Detect pill was clicked this frame.
@@ -405,6 +407,7 @@ impl RowSizes {
             has_sample: false,
             total_secs: 0.0,
             quarters_per_bar: 4.0,
+            song_bpm: 120.0,
             detecting: false,
             detect_clicked: Default::default(),
         };
@@ -469,6 +472,7 @@ fn draw_panel(
             has_sample: cache.asset.is_some(),
             total_secs: cache_total_secs(cache),
             quarters_per_bar: meter.quarters_per_bar(),
+            song_bpm: tempo_bpm,
             detecting: cache.detect.is_some(),
             detect_clicked: Default::default(),
         };
@@ -494,8 +498,6 @@ fn draw_panel(
             meter,
         );
 
-        let strip = draw_strip(ui, &p, sizes.width);
-
         let bottom = sizes.stretched(sizes.bottom);
         let clicks = ui
             .horizontal(|ui| {
@@ -513,6 +515,8 @@ fn draw_panel(
             })
             .inner;
         apply_loop_clicks(&p, cache, clicks);
+        // The keys at the panel's foot (Bram, 2026-10-31), under the panes.
+        let strip = draw_strip(ui, &p, sizes.width);
         SamplerPanelOutput {
             browse: picked,
             held_strip_key: strip,
@@ -567,25 +571,36 @@ fn poll_detect(cache: &mut WaveformCache, handle: &InstrumentHandle) -> Option<S
     let Some(found) = result else {
         return Some("No clear pitch found".to_string());
     };
-    if let Some(root) = find_control(&handle.controls, "Root Key") {
-        crate::parameters::apply_user_edit(root, f32::from(found.note));
-    }
-    if let Some(fine) = find_control(&handle.controls, "Fine Tune") {
-        let value = (-found.cents).clamp(fine.min(), fine.max());
-        crate::parameters::apply_user_edit(fine, value);
-    }
-    let mut line = format!(
-        "Root: {} {:+.0} ct",
-        crate::midi_clip::note_name_in_key(found.note, None),
-        found.cents
-    );
-    if found.confidence < 0.5 {
+    let mut line = format!("Root: {}", apply_detected_root(&handle.controls, found));
+    if !found.is_certain() {
         line.push_str(" (low confidence)");
     }
     Some(line)
 }
 
-/// The piano strip under the display: a left-click plays (the key held,
+/// Writes a detected pitch to Root Key and Fine Tune (the sample sits
+/// `cents` above the note, so it tunes down by that much); returns the
+/// note and cents as the Status bar names them. Detect and a sample load
+/// both set the root through here.
+pub(crate) fn apply_detected_root(
+    controls: &[effects::EffectControl],
+    found: pitch_detect::Detected,
+) -> String {
+    if let Some(root) = find_control(controls, "Root Key") {
+        crate::parameters::apply_user_edit(root, f32::from(found.note));
+    }
+    if let Some(fine) = find_control(controls, "Fine Tune") {
+        let value = (-found.cents).clamp(fine.min(), fine.max());
+        crate::parameters::apply_user_edit(fine, value);
+    }
+    format!(
+        "{} {:+.0} ct",
+        crate::midi_clip::note_name_in_key(found.note, None),
+        found.cents
+    )
+}
+
+/// The piano strip at the panel's foot: a left-click plays (the key held,
 /// returned), a right-click writes Root Key. Dimmed while Key track is off,
 /// but still live: the root is stored either way.
 fn draw_strip(ui: &mut egui::Ui, p: &Panes, width: f32) -> Option<u8> {
@@ -650,6 +665,7 @@ fn on_floor(ui: &mut egui::Ui, p: &Panes, add: impl Fn(&mut egui::Ui, usize, &Pa
             has_sample: p.has_sample,
             total_secs: p.total_secs,
             quarters_per_bar: p.quarters_per_bar,
+            song_bpm: p.song_bpm,
             detecting: p.detecting,
             detect_clicked: Default::default(),
         };
@@ -1047,6 +1063,12 @@ fn stretch_pane(ui: &mut egui::Ui, p: &Panes, height: f32, width: Option<f32>) -
                         }
                     },
                 );
+                // What Stretch does now: the sample's length times this. The
+                // render starts on its own when Stretch or a tempo changes.
+                if on {
+                    let (text, hover) = stretch_note(tempo.value.get(), p.song_bpm);
+                    ui.weak(text).on_hover_text(hover);
+                }
             });
         }
         if let Some(keep) = p.control("Keep Onsets") {
@@ -1511,6 +1533,30 @@ fn draw_display(
 
 /// The tempo the display's beats follow: the sample's own while stretched
 /// (the waveform is drawn unstretched), else the song's.
+/// The Stretch pane's note on what Stretch does at these tempos, and its
+/// hover: the factor the sample's length is multiplied by, or that the two
+/// tempos match (nothing to stretch: set the sample's own tempo).
+fn stretch_note(sample_bpm: f32, song_bpm: f32) -> (String, String) {
+    let ratio = sample_bpm / song_bpm.max(1.0);
+    if (ratio - 1.0).abs() < 0.0005 {
+        (
+            "= song".to_string(),
+            format!(
+                "The sample's tempo is the song's ({song_bpm:.1} BPM): nothing to stretch. \
+                 Set the sample's own tempo to fit it to the song"
+            ),
+        )
+    } else {
+        (
+            format!("x{ratio:.2}"),
+            format!(
+                "Plays {ratio:.2} times as long, at the song's {song_bpm:.1} BPM. The render \
+                 starts by itself and plays from the next note"
+            ),
+        )
+    }
+}
+
 fn grid_tempo(stretching: bool, sample_bpm: f32, song_bpm: f32) -> f32 {
     if stretching {
         sample_bpm
@@ -1731,6 +1777,15 @@ mod panel_tests {
     use crate::ui::panel_probe::{find_text, walk};
     use crate::ui::widgets::{PANE_MARGIN, WAVEFORM_EDITOR_HEIGHT};
 
+    /// The Stretch pane says what Stretch does: the length factor, or that a
+    /// sample at the song's tempo has nothing to stretch.
+    #[test]
+    fn the_stretch_note_names_the_factor_or_says_nothing_changes() {
+        assert_eq!(stretch_note(144.0, 120.0).0, "x1.20");
+        assert_eq!(stretch_note(100.0, 125.0).0, "x0.80");
+        assert_eq!(stretch_note(120.0, 120.0).0, "= song");
+    }
+
     #[test]
     fn the_sampler_probe_gets_fixture_controls() {
         let live = probe_handle();
@@ -1740,6 +1795,7 @@ mod panel_tests {
             has_sample: false,
             total_secs: 0.0,
             quarters_per_bar: 4.0,
+            song_bpm: 120.0,
             detecting: false,
             detect_clicked: Default::default(),
         };

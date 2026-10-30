@@ -24,6 +24,22 @@ pub struct Detected {
     pub cents: f32,
     /// Share of the analysed frames that were voiced, 0..1.
     pub confidence: f32,
+    /// Share of the voiced frames within 50 cents of the median pitch, 0..1:
+    /// low for a melody, a chord or an unstable sound.
+    pub agreement: f32,
+}
+
+/// [`Detected::is_certain`]'s bars: nearly every frame voiced, and nearly
+/// every voiced frame on the one pitch.
+pub const CERTAIN_CONFIDENCE: f32 = 0.8;
+pub const CERTAIN_AGREEMENT: f32 = 0.9;
+
+impl Detected {
+    /// Sure enough to set a root without asking: one steady pitch through
+    /// the analysed part.
+    pub fn is_certain(&self) -> bool {
+        self.confidence >= CERTAIN_CONFIDENCE && self.agreement >= CERTAIN_AGREEMENT
+    }
 }
 
 /// Estimate the pitch of `mono`; `None` when no clear pitch was found.
@@ -74,6 +90,11 @@ pub fn detect_root(mono: &[f32], sample_rate: u32) -> Option<Detected> {
     freqs.sort_by(|a, b| a.total_cmp(b));
     let hz = freqs[freqs.len() / 2];
     let midi = 69.0 + 12.0 * (hz / 440.0).log2();
+    let near = freqs
+        .iter()
+        .filter(|&&f| (1200.0 * (f / hz).log2()).abs() <= 50.0)
+        .count();
+    let agreement = near as f32 / freqs.len() as f32;
     let note = midi.round();
     if !(0.0..=127.0).contains(&note) {
         return None;
@@ -82,6 +103,7 @@ pub fn detect_root(mono: &[f32], sample_rate: u32) -> Option<Detected> {
         note: note as u8,
         cents: (midi - note) * 100.0,
         confidence,
+        agreement,
     })
 }
 
@@ -220,6 +242,21 @@ mod tests {
         let d = detect_root(&tone(hz, &[1.0], 1.0), SR).unwrap();
         assert_eq!(d.note, 57);
         assert!((d.cents - 44.0).abs() < 5.0, "{}", d.cents);
+    }
+
+    /// A steady tone is certain; a melody (two notes, half the time each)
+    /// is found but not certain.
+    #[test]
+    fn a_steady_tone_is_certain_and_a_melody_is_not() {
+        assert!(detect_root(&tone(220.0, &[1.0, 0.4], 1.0), SR)
+            .unwrap()
+            .is_certain());
+        let mut melody = tone(220.0, &[1.0], 0.5);
+        melody.extend(tone(330.0, &[1.0], 0.5));
+        melody.extend(tone(220.0, &[1.0], 0.5));
+        melody.extend(tone(330.0, &[1.0], 0.5));
+        let found = detect_root(&melody, SR).unwrap();
+        assert!(!found.is_certain(), "{found:?}");
     }
 
     #[test]
