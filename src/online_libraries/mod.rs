@@ -32,6 +32,9 @@ use std::path::PathBuf;
 /// Where the web child keeps its logins, site data and cache:
 /// `$XDG_DATA_HOME/slimphonic/online` (`~/.local/share/slimphonic/online`).
 pub(crate) fn default_data_dir() -> PathBuf {
+    if cfg!(test) {
+        return test_root().join("data");
+    }
     std::env::var_os("XDG_DATA_HOME")
         .map(PathBuf::from)
         .filter(|p| p.is_absolute())
@@ -42,10 +45,18 @@ pub(crate) fn default_data_dir() -> PathBuf {
 
 /// Where downloads go by default: `~/Samples/Online`, a folder per service in it.
 pub(crate) fn default_download_root() -> PathBuf {
+    if cfg!(test) {
+        return test_root().join("Online");
+    }
     std::env::var_os("HOME")
         .map(PathBuf::from)
         .unwrap_or_else(std::env::temp_dir)
         .join("Samples/Online")
+}
+
+/// Where a test app keeps its online folders: never the user's own downloads or logins.
+fn test_root() -> PathBuf {
+    std::env::temp_dir().join(format!("slimphonic-online-test-{}", std::process::id()))
 }
 
 /// The folder a download is written to until it is complete, inside the download root

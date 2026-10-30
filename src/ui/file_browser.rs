@@ -4260,9 +4260,11 @@ mod rename_tests {
         events: Vec<egui::Event>,
     ) -> Vec<(String, egui::Rect)> {
         let input = egui::RawInput {
+            // Tall enough that the fixture's library rows sit in the Samples list's visible
+            // part below the Project and Online libraries sections.
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::Pos2::ZERO,
-                egui::vec2(1200.0, 700.0),
+                egui::vec2(1200.0, 1000.0),
             )),
             time: Some(ctx.input(|i| i.time) + dt),
             modifiers,
