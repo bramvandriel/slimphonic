@@ -1181,6 +1181,7 @@ impl SlimphonicApp {
     /// Repositions a placed clip (snapped unless `snap` is false, by either edge,
     /// `snapped_move`), moving it to another track if dropped there. `list` picks the
     /// kind's own instance list on a track, `kind` names it.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn move_placed_clip<T: PlacedClip>(
         &mut self,
         list: fn(&mut Track) -> &mut Vec<T>,

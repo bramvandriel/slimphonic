@@ -2456,20 +2456,6 @@ fn draw_fade_curves(
     );
 }
 
-/// Draws a placed sample clip's waveform (a library overview, or a
-/// growing take's own live buckets -- both share this) into `clip_rect`,
-/// clipped to `lane_rect`'s own visible columns
-/// (`plans/20260919.WaveformLodAndInlineAutomation.md` Part A). `start_
-/// beat`/`trim_start` place the clip on the timeline the same way an
-/// instance's own placement does; `content_start_beat`/`content_end_
-/// beat` bound the clip-relative window actually being played (already
-/// cropped at the sample's natural length, or the take's own length);
-/// `seconds_per_beat` is the caller's own beat-to-content-seconds ratio
-/// -- a stored overview derives it from its own measured duration versus
-/// the library clip's beats (tempo-independent once both are captured),
-/// a live take derives it directly from the current tempo instead (see
-/// each call site).
-#[allow(clippy::too_many_arguments)]
 /// The audio a sample clip plays, for drawing it closer than its overview resolves: the
 /// clip's render at the engine's rate (stretched as it plays, before the clip gain).
 #[derive(Clone, Copy)]
@@ -2484,6 +2470,21 @@ pub(crate) struct ClipFrames<'a> {
 /// a clip with its render in hand is drawn from its frames.
 const OVERVIEW_BUCKETS_PER_COLUMN: f32 = 0.5;
 
+/// Draws a placed sample clip's waveform (a library overview, or a
+/// growing take's own live buckets -- both share this) into `clip_rect`,
+/// clipped to `lane_rect`'s own visible columns
+/// (`plans/20260919.WaveformLodAndInlineAutomation.md` Part A). `start_
+/// beat`/`trim_start` place the clip on the timeline the same way an
+/// instance's own placement does; `content_start_beat`/`content_end_
+/// beat` bound the clip-relative window actually being played (already
+/// cropped at the sample's natural length, or the take's own length);
+/// `seconds_per_beat` is the caller's own beat-to-content-seconds ratio
+/// -- a stored overview derives it from its own measured duration versus
+/// the library clip's beats (tempo-independent once both are captured),
+/// a live take derives it directly from the current tempo instead (see
+/// each call site).
+/// `frames`, when given, is drawn from instead once the overview is too coarse.
+#[allow(clippy::too_many_arguments)]
 fn draw_clip_waveform(
     painter: &egui::Painter,
     view: TimelineView,
