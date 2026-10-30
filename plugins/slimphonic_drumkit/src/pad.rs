@@ -66,6 +66,10 @@ impl LayerRules {
             out.extend_from_slice(&v.to_le_bytes());
         }
         out.extend_from_slice(&l.region_polyphony.to_le_bytes());
+        out.extend_from_slice(&l.envelope_shaped.to_le_bytes());
+        for v in l.envelope_tensions {
+            out.extend_from_slice(&v.to_le_bytes());
+        }
         out
     }
 
@@ -131,6 +135,10 @@ impl LayerRules {
             *v = f32::from_le_bytes(word());
         }
         l.region_polyphony = u32::from_le_bytes(word());
+        l.envelope_shaped = u32::from_le_bytes(word());
+        for v in &mut l.envelope_tensions {
+            *v = f32::from_le_bytes(word());
+        }
         Some(Self::new(l))
     }
 
@@ -162,18 +170,24 @@ impl LayerRules {
     /// The layer's own envelope, if it has one.
     fn envelope(&self) -> Option<AdsrParams> {
         let e = &self.0.envelope;
+        // SFZ 1's curves (sfizz, ARIA): an exponential fall; with shapes
+        // every stage is a bent line.
+        let (fall, tension) = if self.0.envelope_shaped != 0 {
+            (resampling::Fall::Linear, self.0.envelope_tensions)
+        } else {
+            (resampling::Fall::Exponential, [0.0; 3])
+        };
         (e[0] >= 0.0).then(|| AdsrParams {
             delay_secs: self.0.envelope_delay_secs.max(0.0),
-            // SFZ's default (sfizz, ARIA).
-            fall: resampling::Fall::Exponential,
+            fall,
             attack_secs: e[0],
-            attack_tension: 0.0,
+            attack_tension: tension[0],
             hold_secs: e[1].max(0.0),
             decay_secs: e[2].max(0.0),
-            decay_tension: 0.0,
+            decay_tension: tension[1],
             sustain_level: e[3].clamp(0.0, 1.0),
             release_secs: e[4].max(0.0),
-            release_tension: 0.0,
+            release_tension: tension[2],
         })
     }
 }
@@ -189,7 +203,9 @@ pub(crate) const RULES_BYTES: usize = 4
     + 5 * 4
     + 4
     + 3 * 4
-    + 4;
+    + 4
+    + 4
+    + 3 * 4;
 
 /// A note's velocity (`0..=1`) as MIDI's `0..=127`.
 fn velocity_index(velocity: f32) -> u8 {

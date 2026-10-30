@@ -252,6 +252,18 @@ fn keyswitches_and_off_modes() {
 }
 
 #[test]
+fn envelope_shapes_fill_in_arias_defaults() {
+    let i = parse(
+        "<region> sample=a.wav key=36 ampeg_decay=0.5 ampeg_decay_shape=4
+         <region> sample=b.wav key=36 ampeg_decay=0.5",
+    );
+    let shaped = i.envelope(&i.regions[0]).unwrap();
+    assert_eq!(shaped.shapes, Some([0.0, 4.0, DEFAULT_FALL_SHAPE]));
+    assert_eq!(i.envelope(&i.regions[1]).unwrap().shapes, None);
+    assert!(!i.unsupported.contains_key("ampeg_decay_shape"));
+}
+
+#[test]
 fn builtin_curves() {
     let i = SfzInstrument::default();
     assert_eq!(i.curve(0, 127), 1.0);

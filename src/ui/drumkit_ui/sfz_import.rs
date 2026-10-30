@@ -93,6 +93,16 @@ fn pad_label(region: &SfzRegion) -> Option<String> {
         .cloned()
 }
 
+/// An SFZ envelope shape as the envelope crate's tension. Both bend a stage
+/// by a power: ARIA and sfizz use `x^(1 + s)` for a positive shape `s` and
+/// `1 - (1 - x)^(1 - s)` for a negative one, the crate `t^k` and
+/// `1 - (1 - t)^k` with `k = 2^(3 |tension|)`, so `k = 1 + |s|`. Shapes
+/// past about ±21 bend no further (`envelope::MAX_TENSION`).
+fn tension_for_shape(shape: f32) -> f32 {
+    let tension = (1.0 + shape.abs()).log2() / 3.0;
+    (tension * shape.signum()).clamp(-resampling::MAX_TENSION, resampling::MAX_TENSION)
+}
+
 /// SFZ's `off_mode=fast`: sfizz fades over about 6 ms.
 const FAST_OFF_SECS: f32 = 0.006;
 
@@ -108,10 +118,12 @@ fn layer_rules(instrument: &SfzInstrument, region: &SfzRegion, key: u8) -> ClapD
             _reserved: 0,
         };
     }
-    let envelope = match instrument.envelope(region) {
+    let ampeg = instrument.envelope(region);
+    let envelope = match ampeg {
         Some(e) => [e.attack, e.hold, e.decay, e.sustain / 100.0, e.release],
         None => ClapDrumkitLayer::default().envelope,
     };
+    let shapes = ampeg.and_then(|e| e.shapes);
     let to_frames = |v: f64| v.round().clamp(0.0, (u32::MAX - 1) as f64) as u32;
     ClapDrumkitLayer {
         lovel: region.lovel,
@@ -141,6 +153,8 @@ fn layer_rules(instrument: &SfzInstrument, region: &SfzRegion, key: u8) -> ClapD
         envelope,
         polyphony: region.note_polyphony.unwrap_or(0),
         region_polyphony: region.polyphony.unwrap_or(0),
+        envelope_shaped: shapes.is_some() as u32,
+        envelope_tensions: shapes.map_or([0.0; 3], |s| s.map(tension_for_shape)),
         start_delay_secs: (region.delay + mods.delay).max(0.0),
         start_delay_random_secs: region.delay_random,
         envelope_delay_secs: instrument.envelope(region).map_or(0.0, |e| e.delay),
@@ -247,6 +261,28 @@ mod tests {
             (0.01, 0.002, 0.003)
         );
         assert_eq!(rules.velocity_gain[1], 1.0, "amp_veltrack=0");
+    }
+
+    #[test]
+    fn sfz_shapes_map_onto_the_same_power_curve() {
+        for shape in [-10.3616f32, -3.0, 0.0, 2.5, 7.0] {
+            let tension = tension_for_shape(shape);
+            for i in 1..10 {
+                let x = i as f32 / 10.0;
+                let aria = if shape >= 0.0 {
+                    x.powf(1.0 + shape)
+                } else {
+                    1.0 - (1.0 - x).powf(1.0 - shape)
+                };
+                let ours = resampling::envelope_curve(x, tension);
+                assert!((aria - ours).abs() < 1e-4, "{shape} {x}: {aria} {ours}");
+            }
+        }
+        let kit = import("<region> sample=a.wav key=36 ampeg_decay=0.3 ampeg_release_shape=2");
+        let rules = &kit.pads[0].layers[0].1;
+        assert_eq!(rules.envelope_shaped, 1);
+        assert_eq!(rules.envelope_tensions[0], 0.0);
+        assert!((rules.envelope_tensions[2] - 3f32.log2() / 3.0).abs() < 1e-6);
     }
 
     #[test]

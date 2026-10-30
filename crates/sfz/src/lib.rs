@@ -96,6 +96,8 @@ pub struct SfzRegion {
     /// The amplitude envelope's `ampeg_*` opcodes in SFZ units (seconds;
     /// sustain in percent), `None` where the file gives none.
     pub ampeg: [Option<f32>; 6],
+    /// `ampeg_attack_shape`, `ampeg_decay_shape`, `ampeg_release_shape`.
+    pub ampeg_shape: [Option<f32>; 3],
     /// Controller modulations of a fixed target (`amplitude_onccN`,
     /// `volume_onccN`, `pan_onccN`, `tune_onccN`, `offset_onccN` and their
     /// `_ccN` spellings), each with the curve its `*_curveccN` names.
@@ -139,7 +141,18 @@ pub struct Ampeg {
     pub decay: f32,
     pub sustain: f32,
     pub release: f32,
+    /// The attack, decay and release shapes when the region sets any:
+    /// 0 linear, positive slow at first, negative fast at first (ARIA:
+    /// `x^(1 + s)`, mirrored for a negative `s`), the unset ones at ARIA's
+    /// defaults (attack 0, decay and release [`DEFAULT_FALL_SHAPE`]);
+    /// `None` keeps SFZ 1's curves, a linear attack and decay and release
+    /// falling linearly in dB.
+    pub shapes: Option<[f32; 3]>,
 }
+
+/// ARIA's decay and release shape: the curve closest to SFZ 1's fall,
+/// linear in dB.
+pub const DEFAULT_FALL_SHAPE: f32 = -10.3616;
 
 /// `amount` of controller `cc` through curve `curve` onto `target`;
 /// `None` while only the curve is given, which moves nothing.
@@ -208,6 +221,7 @@ impl Default for SfzRegion {
             header_volume_db: [0.0; 3],
             header_amplitude: [100.0; 3],
             ampeg: [None; 6],
+            ampeg_shape: [None; 3],
             cc_mods: Vec::new(),
         }
     }
@@ -415,9 +429,16 @@ impl SfzInstrument {
             let base = stages[stage].unwrap_or(AMPEG_DEFAULTS[stage]);
             stages[stage] = Some(base + moved);
         }
-        if stages.iter().all(Option::is_none) {
+        if stages.iter().all(Option::is_none) && region.ampeg_shape.iter().all(Option::is_none) {
             return None;
         }
+        let shapes = region.ampeg_shape.iter().any(Option::is_some).then(|| {
+            [
+                region.ampeg_shape[0].unwrap_or(0.0),
+                region.ampeg_shape[1].unwrap_or(DEFAULT_FALL_SHAPE),
+                region.ampeg_shape[2].unwrap_or(DEFAULT_FALL_SHAPE),
+            ]
+        });
         let stage = |i: usize| stages[i].unwrap_or(AMPEG_DEFAULTS[i]).max(0.0);
         Some(Ampeg {
             delay: stage(0),
@@ -426,6 +447,7 @@ impl SfzInstrument {
             decay: stage(3),
             sustain: stage(4).min(100.0),
             release: stage(5),
+            shapes,
         })
     }
 }
@@ -752,6 +774,9 @@ fn apply_opcode(r: &mut SfzRegion, k: &str, v: &str) -> bool {
             Err(_) => {}
         },
         "region_label" => r.region_label = Some(v.to_string()),
+        "ampeg_attack_shape" => r.ampeg_shape[0] = f(),
+        "ampeg_decay_shape" => r.ampeg_shape[1] = f(),
+        "ampeg_release_shape" => r.ampeg_shape[2] = f(),
         _ if k.starts_with("ampeg_") && AMPEG_STAGES.contains(&&k[6..]) => {
             let stage = AMPEG_STAGES.iter().position(|s| *s == &k[6..]).unwrap();
             r.ampeg[stage] = f();

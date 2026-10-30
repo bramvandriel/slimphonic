@@ -804,6 +804,12 @@ pub struct ClapDrumkitLayer {
     /// The same limit counting only hits of this layer, or of every layer
     /// of its `group` on the pad when it has one (SFZ `polyphony`).
     pub region_polyphony: u32,
+    /// How its own envelope (`envelope`) curves: 0 SFZ 1's (a linear attack,
+    /// decay and release falling linearly in dB); 1 every stage linear,
+    /// bent by `envelope_tensions` (attack, decay, release, the envelope
+    /// crate's tension, an SFZ shape mapped onto it).
+    pub envelope_shaped: u32,
+    pub envelope_tensions: [f32; 3],
 }
 
 impl Default for ClapDrumkitLayer {
@@ -839,6 +845,8 @@ impl Default for ClapDrumkitLayer {
             start_delay_random_secs: 0.0,
             envelope_delay_secs: 0.0,
             region_polyphony: 0,
+            envelope_shaped: 0,
+            envelope_tensions: [0.0; 3],
         }
     }
 }

@@ -54,7 +54,7 @@ pub const EXP_FLOOR_DB: f32 = -78.2;
 #[inline]
 pub fn envelope_curve_inverse(y: f32, tension: f32) -> f32 {
     let y = y.clamp(0.0, 1.0);
-    let tension = tension.clamp(-1.0, 1.0);
+    let tension = tension.clamp(-MAX_TENSION, MAX_TENSION);
     let exponent = 2f32.powf(tension.abs() * 3.0);
     if tension >= 0.0 {
         y.powf(1.0 / exponent)
@@ -118,8 +118,12 @@ impl Default for AdsrParams {
     }
 }
 
+/// The widest tension [`envelope_curve`] takes: the widgets offer
+/// -1..=1, an imported envelope (an SFZ shape up to about ±21) more.
+pub const MAX_TENSION: f32 = 1.5;
+
 /// Bends a linear ramp `t` into a power curve via `tension` (clamped to
-/// -1..=1): 0 is linear, positive starts slow and finishes fast,
+/// ±[`MAX_TENSION`]; the widgets' range is -1..=1): 0 is linear, positive starts slow and finishes fast,
 /// negative the reverse. An ease-in/ease-out split, `t^k` or
 /// `1-(1-t)^k` with `k = 2^(3|tension|)` never below 1, rather than one
 /// `t^k` with `k` allowed below 1, whose derivative is infinite at
@@ -127,7 +131,7 @@ impl Default for AdsrParams {
 #[inline]
 pub fn envelope_curve(t: f32, tension: f32) -> f32 {
     let t = t.clamp(0.0, 1.0);
-    let tension = tension.clamp(-1.0, 1.0);
+    let tension = tension.clamp(-MAX_TENSION, MAX_TENSION);
     let exponent = 2f32.powf(tension.abs() * 3.0);
     if tension >= 0.0 {
         t.powf(exponent)

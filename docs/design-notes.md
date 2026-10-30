@@ -81,18 +81,23 @@ Letters are chronological. **Done** (`plans/done/`):
   Lin | Exp pills), the Drum Kit and Groovebox pads' own envelopes and every
   SFZ layer; Run and Gate keep their linear ramps, the Triadic Synth stays
   linear. The Sampler's Delay knob (Hold's knob over 0..1 s) is the start
-  delay, not the envelope delay. Voice limits (Bram, same day): a layer's
+  delay, not the envelope delay. The Sampler's state is version 5 (version 4
+  loads, the two new params at their defaults). Voice limits (Bram, same day): a layer's
   `note_polyphony` caps the hits of its pad and `polyphony` the hits of
   its layer (of its `group` on the pad, when it has one); past the cap the
   oldest hits fade out over 6 ms, all the layers one hit started together
   and never the hit that is starting (`pad.rs`'s `limit_hits`, on voice
-  ids that name the hit and layer). Its state is version 5 (version 4 loads,
-  the two new params at their defaults). Controller modulations are
+  ids that name the hit and layer). Envelope shapes (`ampeg_attack_shape`,
+  `_decay_shape`, `_release_shape`): ARIA's and sfizz's `x^(1 + s)` (mirrored
+  for a negative `s`) is the envelope crate's own power curve with
+  `k = 1 + |s|`, so a shaped region plays every stage linearly with the shape
+  as its tension (`tension_for_shape`), the unset ones at ARIA's defaults
+  (attack 0, decay and release -10.36, SFZ 1's fall); `envelope_curve`
+  takes tensions to ±1.5 for it (shapes to about ±21; the widgets stay at ±1). Controller modulations are
   evaluated once, at the starting values. A kit keeps its own keys: every key
   is a pad (up to 128, `CLAP_DRUMKIT_MAX_PADS`), named for the piano roll;
   the panel shows the first 16. Not played: filters, EQ, LFOs, pitch
-  envelopes, envelope shapes (SFZ's default exponential decay and release
-  included), keyswitch changes; the import lists
+  envelopes, keyswitch changes, the off fade's shape; the import lists
   what a kit uses of those. `crates/sfz`'s ignored `corpus_report` over the
   sfzinstruments drum kits (`tools/sfz_corpus/fetch.py`): 1,808 files parse.
   State version 8 (version 7 still loads). Before that: one sample per pad, no velocity layers. Since 2026-10-25 a note's
