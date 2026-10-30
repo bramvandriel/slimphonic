@@ -17,9 +17,11 @@
 //! - [`MainThreadCell`]: main-thread-only state (a GUI) inside the shared
 //!   state;
 //! - [`single_plugin_entry!`]: the descriptor, factory and `clap_entry`;
-//! - [`MiniCurveHost`] and [`curve_value`]: the shared plugin side of
+//! - [`MiniCurveHost`], [`curve_value`], [`MiniCurve`] and
+//!   [`mini_curve_ext`]: the shared plugin side of
 //!   `clap.mini-curve-display/3` (the host's extension, `observed`, a
-//!   change told as `changed` from `on_main_thread`);
+//!   change told as `changed` from `on_main_thread`, and the extension's
+//!   functions around a plugin's `impl MiniCurve`);
 //! - the sleep side of `process` ([`is_quiet`], [`TailCell`] and
 //!   [`Instance::tail_ext`] for `clap.tail`, [`SleepGap`] for what slept,
 //!   [`request_process`] to be woken): see the `sleep` module;
@@ -54,7 +56,7 @@ pub use host::{
 };
 pub use instance::Instance;
 pub use main_thread::MainThreadCell;
-pub use mini_curve::{curve_value, MiniCurveHost};
+pub use mini_curve::{curve_value, mini_curve_ext, MiniCurve, MiniCurveHost};
 pub use param_events::{ParamEvent, ParamEvents, PARAM_EVENT_CAPACITY};
 pub use params::{parse_leading_number, ParamSpec, PluginParams};
 pub use render::{PluginRender, RenderMode};

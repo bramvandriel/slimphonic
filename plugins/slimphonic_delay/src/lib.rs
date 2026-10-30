@@ -162,6 +162,9 @@ struct Channel {
     /// Export runs the clip 2x oversampled; built at activation.
     clip_oversampler: Option<OfflineOversampler2x>,
     lfo: Lfo,
+    /// Where `reset` puts the LFO back, so every Play starts the
+    /// modulation in the same place.
+    lfo_initial_phase: f32,
     time_smoother: OnePoleSmoother,
     feedback_smoother: OnePoleSmoother,
 }
@@ -178,6 +181,7 @@ impl Channel {
             clip: FeedbackClip::default(),
             clip_oversampler: None,
             lfo: Lfo::new(lfo_initial_phase),
+            lfo_initial_phase,
             time_smoother: OnePoleSmoother::new(0.0, TIME_SMOOTH_MS, sample_rate),
             feedback_smoother: OnePoleSmoother::new(0.0, FEEDBACK_SMOOTH_MS, sample_rate),
         }
@@ -192,6 +196,7 @@ impl Channel {
         if let Some(os) = &mut self.clip_oversampler {
             os.reset();
         }
+        self.lfo = Lfo::new(self.lfo_initial_phase);
     }
 
     /// The clip through the oversampler when there is one, else straight.
@@ -931,6 +936,38 @@ mod tests {
         }
         inst.activate(sample_rate);
         inst
+    }
+
+    /// With Mod Depth up, the modulation starts at the same phase after
+    /// every reset: two renders of the same input, each after a reset,
+    /// are identical sample for sample.
+    #[test]
+    fn the_delay_reset_restores_its_lfo_phase() {
+        let mut inst = instance_with_params(
+            48_000.0,
+            &[
+                (PARAM_SYNC, 0.0),
+                (PARAM_MIX, 100.0),
+                (PARAM_TIME_L_MS, 10.0),
+                (PARAM_TIME_R_MS, 13.0),
+                (PARAM_MOD_RATE_HZ, 3.0),
+                (PARAM_MOD_DEPTH, 100.0),
+            ],
+        );
+        let input: Vec<f32> = (0..2048).map(|i| (i as f32 * 0.05).sin()).collect();
+        let render = |inst: &mut PluginInstance| {
+            inst.audio_mut().deactivate();
+            let (mut l, mut r) = (vec![0.0f32; 2048], vec![0.0f32; 2048]);
+            inst.process_block(&input, &input, &mut l, &mut r);
+            (l, r)
+        };
+        let (mut l, mut r) = (vec![0.0f32; 700], vec![0.0f32; 700]);
+        inst.process_block(&input[..700], &input[..700], &mut l, &mut r);
+        let first = render(&mut inst);
+        inst.process_block(&input[..700], &input[..700], &mut l, &mut r);
+        let second = render(&mut inst);
+        assert!(first.0.iter().any(|v| v.abs() > 1e-3), "something sounds");
+        assert_eq!(first, second);
     }
 
     #[test]

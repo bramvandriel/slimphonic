@@ -14,7 +14,7 @@
 //! MiniCurveHost`, as the Parametric EQ and the Wummsgeber do.
 
 use super::*;
-use clap_plugin_support::curve_value;
+use clap_plugin_support::{curve_value, MiniCurve, MiniCurveHost};
 
 /// The axis ranges used when the host doesn't answer `get_hints`: the
 /// panel graph's -60..0 dB on both axes.
@@ -81,70 +81,37 @@ pub(crate) fn output_db(shared: &Shared, input_db: f32) -> f32 {
     input_db + curve.gain_db(input_db)
 }
 
-unsafe extern "C" fn get_curve_count(_plugin: *const ClapPlugin) -> u32 {
-    clap_abi::ffi_guard(0, || 1)
-}
+/// The plugin's one curve, for `clap_plugin_support::mini_curve_ext`.
+pub(crate) struct Curve;
 
-unsafe extern "C" fn render(
-    plugin: *const ClapPlugin,
-    curves: *mut ClapMiniCurveDisplayCurveData,
-    curves_size: u32,
-) -> u32 {
-    clap_abi::ffi_guard(0, || {
-        if curves.is_null() || curves_size == 0 {
-            return 0;
-        }
-        let curve = &mut *curves;
-        if curve.values.is_null() || curve.values_count == 0 {
-            return 0;
-        }
-        let shared = Plugin::shared_of(plugin);
-        let hints = shared.curve.hints(
-            Plugin::host_of(plugin),
-            CLAP_MINI_CURVE_DISPLAY_CURVE_KIND_TRANSFER_CURVE,
-            DEFAULT_HINTS,
-            |asked| asked.x_max > asked.x_min && asked.y_max > asked.y_min,
-        );
-        let n = curve.values_count as usize;
-        let values = std::slice::from_raw_parts_mut(curve.values, n);
+impl MiniCurve for Curve {
+    const KIND: i32 = CLAP_MINI_CURVE_DISPLAY_CURVE_KIND_TRANSFER_CURVE;
+    const DEFAULT_HINTS: ClapMiniCurveDisplayCurveHints = DEFAULT_HINTS;
+    const X_NAME: &'static str = "In dB";
+    const Y_NAME: &'static str = "Out dB";
+
+    fn usable(asked: &ClapMiniCurveDisplayCurveHints) -> bool {
+        asked.x_max > asked.x_min && asked.y_max > asked.y_min
+    }
+
+    unsafe fn host_of(plugin: *const ClapPlugin) -> (&'static MiniCurveHost, *const ClapHost) {
+        (&Plugin::shared_of(plugin).curve, Plugin::host_of(plugin))
+    }
+
+    unsafe fn fill(
+        plugin: *const ClapPlugin,
+        hints: &ClapMiniCurveDisplayCurveHints,
+        values: &mut [u16],
+    ) {
+        let n = values.len();
         for (i, value) in values.iter_mut().enumerate() {
-            *value = curve_value(&hints, output_db(shared, curve_input_db(&hints, i, n)));
+            *value = curve_value(
+                hints,
+                output_db(Plugin::shared_of(plugin), curve_input_db(hints, i, n)),
+            );
         }
-        curve.curve_kind = CLAP_MINI_CURVE_DISPLAY_CURVE_KIND_TRANSFER_CURVE;
-        1
-    })
+    }
 }
-
-unsafe extern "C" fn set_observed(plugin: *const ClapPlugin, observed: bool) {
-    clap_abi::ffi_guard((), || {
-        Plugin::shared_of(plugin).curve.set_observed(observed)
-    })
-}
-
-unsafe extern "C" fn get_axis_name(
-    _plugin: *const ClapPlugin,
-    curve_index: u32,
-    x_name: *mut c_char,
-    y_name: *mut c_char,
-    name_capacity: u32,
-) -> bool {
-    clap_abi::ffi_guard(false, || {
-        if curve_index != 0 || x_name.is_null() || y_name.is_null() || name_capacity < 7 {
-            return false;
-        }
-        let capacity = name_capacity as usize;
-        write_c_string(std::slice::from_raw_parts_mut(x_name, capacity), "In dB");
-        write_c_string(std::slice::from_raw_parts_mut(y_name, capacity), "Out dB");
-        true
-    })
-}
-
-pub(crate) static MINI_CURVE_EXT: ClapPluginMiniCurveDisplay = ClapPluginMiniCurveDisplay {
-    get_curve_count,
-    render,
-    set_observed,
-    get_axis_name,
-};
 
 #[cfg(test)]
 mod tests {

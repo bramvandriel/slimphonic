@@ -15,7 +15,7 @@
 //! drawing one as a dynamic curve would re-render it at 30 Hz for a line.
 
 use super::*;
-use clap_plugin_support::curve_value;
+use clap_plugin_support::{curve_value, MiniCurve, MiniCurveHost};
 
 /// The axis ranges used when the host doesn't answer `get_hints`: one
 /// cycle across, linear gain 0..1 up.
@@ -82,70 +82,34 @@ pub(crate) fn cycle_gains(shared: &Shared, n: usize) -> Vec<f32> {
         .collect()
 }
 
-unsafe extern "C" fn get_curve_count(_plugin: *const ClapPlugin) -> u32 {
-    clap_abi::ffi_guard(0, || 1)
-}
+/// The plugin's one curve, for `clap_plugin_support::mini_curve_ext`.
+pub(crate) struct Curve;
 
-unsafe extern "C" fn render(
-    plugin: *const ClapPlugin,
-    curves: *mut ClapMiniCurveDisplayCurveData,
-    curves_size: u32,
-) -> u32 {
-    clap_abi::ffi_guard(0, || {
-        if curves.is_null() || curves_size == 0 {
-            return 0;
-        }
-        let curve = &mut *curves;
-        if curve.values.is_null() || curve.values_count == 0 {
-            return 0;
-        }
-        let shared = Plugin::shared_of(plugin);
-        let hints = shared.curve.hints(
-            Plugin::host_of(plugin),
-            CLAP_MINI_CURVE_DISPLAY_CURVE_KIND_TIME_SERIES,
-            DEFAULT_HINTS,
-            |asked| asked.y_max > asked.y_min,
-        );
-        let n = curve.values_count as usize;
-        let values = std::slice::from_raw_parts_mut(curve.values, n);
-        for (value, gain) in values.iter_mut().zip(cycle_gains(shared, n)) {
-            *value = curve_value(&hints, gain);
-        }
-        curve.curve_kind = CLAP_MINI_CURVE_DISPLAY_CURVE_KIND_TIME_SERIES;
-        1
-    })
-}
+impl MiniCurve for Curve {
+    const KIND: i32 = CLAP_MINI_CURVE_DISPLAY_CURVE_KIND_TIME_SERIES;
+    const DEFAULT_HINTS: ClapMiniCurveDisplayCurveHints = DEFAULT_HINTS;
+    const X_NAME: &'static str = "Cycle";
+    const Y_NAME: &'static str = "Gain";
 
-unsafe extern "C" fn set_observed(plugin: *const ClapPlugin, observed: bool) {
-    clap_abi::ffi_guard((), || {
-        Plugin::shared_of(plugin).curve.set_observed(observed)
-    })
-}
+    fn usable(asked: &ClapMiniCurveDisplayCurveHints) -> bool {
+        asked.y_max > asked.y_min
+    }
 
-unsafe extern "C" fn get_axis_name(
-    _plugin: *const ClapPlugin,
-    curve_index: u32,
-    x_name: *mut c_char,
-    y_name: *mut c_char,
-    name_capacity: u32,
-) -> bool {
-    clap_abi::ffi_guard(false, || {
-        if curve_index != 0 || x_name.is_null() || y_name.is_null() || name_capacity < 6 {
-            return false;
+    unsafe fn host_of(plugin: *const ClapPlugin) -> (&'static MiniCurveHost, *const ClapHost) {
+        (&Plugin::shared_of(plugin).curve, Plugin::host_of(plugin))
+    }
+
+    unsafe fn fill(
+        plugin: *const ClapPlugin,
+        hints: &ClapMiniCurveDisplayCurveHints,
+        values: &mut [u16],
+    ) {
+        let gains = cycle_gains(Plugin::shared_of(plugin), values.len());
+        for (value, gain) in values.iter_mut().zip(gains) {
+            *value = curve_value(hints, gain);
         }
-        let capacity = name_capacity as usize;
-        write_c_string(std::slice::from_raw_parts_mut(x_name, capacity), "Cycle");
-        write_c_string(std::slice::from_raw_parts_mut(y_name, capacity), "Gain");
-        true
-    })
+    }
 }
-
-pub(crate) static MINI_CURVE_EXT: ClapPluginMiniCurveDisplay = ClapPluginMiniCurveDisplay {
-    get_curve_count,
-    render,
-    set_observed,
-    get_axis_name,
-};
 
 #[cfg(test)]
 mod tests {

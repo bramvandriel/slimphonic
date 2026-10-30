@@ -893,7 +893,8 @@ unsafe extern "C" fn plugin_get_extension(
         } else if id == CLAP_EXT_LATENCY {
             &LATENCY_EXT as *const ClapPluginLatency as *const c_void
         } else if id == CLAP_EXT_MINI_CURVE_DISPLAY {
-            &mini_curve::MINI_CURVE_EXT as *const ClapPluginMiniCurveDisplay as *const c_void
+            clap_plugin_support::mini_curve_ext::<mini_curve::Curve>()
+                as *const ClapPluginMiniCurveDisplay as *const c_void
         } else {
             std::ptr::null()
         }

@@ -591,7 +591,8 @@ unsafe extern "C" fn plugin_get_extension(
         } else if id == CLAP_EXT_STATE {
             &STATE_EXT as *const ClapPluginState as *const c_void
         } else if id == CLAP_EXT_MINI_CURVE_DISPLAY {
-            &mini_curve::MINI_CURVE_EXT as *const ClapPluginMiniCurveDisplay as *const c_void
+            clap_plugin_support::mini_curve_ext::<mini_curve::Curve>()
+                as *const ClapPluginMiniCurveDisplay as *const c_void
         } else {
             std::ptr::null()
         }
