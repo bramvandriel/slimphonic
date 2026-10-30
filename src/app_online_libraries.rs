@@ -186,6 +186,15 @@ fn spawn_thread(name: &str, f: impl FnOnce() + Send + 'static) {
         .expect("spawning an online-libraries thread");
 }
 
+/// A download the child is running, for the window's status line.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Transfer {
+    pub(crate) site: String,
+    pub(crate) name: String,
+    /// Whole percent, from the child's progress lines; 0 until the first.
+    pub(crate) percent: u8,
+}
+
 /// The running child: its link and, for a real process, the process.
 struct WebChild {
     link: Link,
@@ -211,6 +220,11 @@ pub(crate) struct OnlineLibraries {
     child: Option<WebChild>,
     pub(crate) webkit: Option<String>,
     pub(crate) downloads_active: u32,
+    /// The downloads running, oldest first, for the window's status line.
+    pub(crate) transfers: Vec<Transfer>,
+    /// The last line about a download (arrived, unpacking, failed), kept for the window's
+    /// status line while nothing runs.
+    pub(crate) last_line: Option<String>,
     /// The check-libs answer, asked once per session: the WebKit version, or why not.
     libs: Option<Result<String, String>>,
     /// The data folder's lock while this app's child uses it.
@@ -308,6 +322,8 @@ impl OnlineLibraries {
             child: None,
             webkit: None,
             downloads_active: 0,
+            transfers: Vec::new(),
+            last_line: None,
             libs: None,
             lock: None,
             mismatch_told: HashSet::new(),
@@ -524,12 +540,34 @@ impl OnlineLibraries {
                     self.pages[tab] = Some(page);
                 }
             }
-            Event::DownloadStarted { site, name } => notices.push(Notice::Status(format!(
-                "Downloading {name} from {}…",
-                self.name_of(&site)
-            ))),
+            Event::DownloadStarted { site, name } => {
+                notices.push(Notice::Status(format!(
+                    "Downloading {name} from {}…",
+                    self.name_of(&site)
+                )));
+                self.transfers.push(Transfer {
+                    site,
+                    name,
+                    percent: 0,
+                });
+            }
+            Event::DownloadProgress {
+                site,
+                name,
+                percent,
+            } => {
+                if let Some(t) = self
+                    .transfers
+                    .iter_mut()
+                    .find(|t| t.site == site && t.name == name)
+                {
+                    t.percent = percent.min(100);
+                }
+            }
             Event::Downloaded { site, path } => {
                 let path = PathBuf::from(path);
+                let file = path.file_name().unwrap_or_default().to_string_lossy();
+                self.transfers.retain(|t| t.site != site || t.name != file);
                 let for_project = path_is_inside(&path, &self.project_staging);
                 let inside = for_project
                     || self
@@ -563,11 +601,20 @@ impl OnlineLibraries {
                     )));
                 }
             }
-            Event::DownloadFailed { site, name, error } => notices.push(Notice::Status(format!(
-                "Download of {name} from {} failed: {error}",
-                self.name_of(&site)
-            ))),
-            Event::DownloadsActive(n) => self.downloads_active = n,
+            Event::DownloadFailed { site, name, error } => {
+                notices.push(Notice::Status(format!(
+                    "Download of {name} from {} failed: {error}",
+                    self.name_of(&site)
+                )));
+                self.transfers.retain(|t| t.site != site || t.name != name);
+            }
+            Event::DownloadsActive(n) => {
+                self.downloads_active = n;
+                // A failure the child could not name leaves no line to match.
+                if n == 0 {
+                    self.transfers.clear();
+                }
+            }
             Event::RecipeMismatch { site, .. } => {
                 if self.mismatch_told.insert(site.clone()) {
                     notices.push(Notice::Status(format!(
@@ -621,11 +668,18 @@ impl OnlineLibraries {
         let Some(tab) = self.tab_of(&site) else {
             return;
         };
-        // Unpacked beside the archive: its day folder (`downloads.rs`).
+        // Unpacked beside the archive, in its day folder (`downloads.rs`); a pack downloaded
+        // for the project is a library all the same, so it goes to today's folder of its
+        // service.
+        let for_project = path_is_inside(&archive, &self.project_staging);
         let folder = archive
             .parent()
+            .filter(|_| !for_project)
             .map(Path::to_path_buf)
-            .unwrap_or_else(|| self.folder(tab));
+            .unwrap_or_else(|| {
+                self.folder(tab)
+                    .join(crate::online_libraries::downloads::today())
+            });
         let incoming = self.download_root.join(INCOMING_DIR);
         let (tx, rx) = mpsc::channel();
         spawn_thread("online-unpack", move || {
@@ -660,7 +714,9 @@ impl crate::SlimphonicApp {
     /// Once a frame: the child's news, its hidden-window clock, and the Status bar lines.
     pub(crate) fn poll_online_libraries(&mut self) {
         self.online.destroy_if_hidden_long(self.ui_time);
-        for notice in self.online.poll() {
+        let notices = self.online.poll();
+        let told = !notices.is_empty();
+        for notice in notices {
             match notice {
                 Notice::Status(line) => self.status_message = Some(line),
                 Notice::Downloaded { site, path } => {
@@ -694,6 +750,10 @@ impl crate::SlimphonicApp {
                     });
                 }
             }
+        }
+        // The window's status line repeats the newest of them.
+        if told {
+            self.online.last_line = self.status_message.clone();
         }
     }
 }

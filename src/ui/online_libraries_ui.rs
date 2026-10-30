@@ -1,7 +1,8 @@
 //! The Online libraries' window: a wrapper viewport like a plugin editor's (the same bar,
 //! tab strip and docking, `effects_ui`), one tab per service plus Settings, Back and Forward
 //! beside the tabs, then Reload and "Download to:". The page itself is the web child's GtkPlug,
-//! docked exactly as a native plugin GUI is; this side only draws the bar and the Settings tab.
+//! docked exactly as a native plugin GUI is; this side only draws the bar, the status line
+//! under the page (where downloads go, the running download's progress) and the Settings tab.
 //! Plan: `plans/20261029.OnlineLibraries.md`, sections 7.2 and 9.
 
 use std::cell::RefCell;
@@ -27,6 +28,76 @@ pub(crate) const ONLINE_WINDOW_DEFAULT_HEIGHT: f32 = 1250.0;
 
 /// The tab label of the Settings view.
 const SETTINGS_TAB: &str = "Settings";
+
+/// The status line under the page: the main window's Status bar height.
+const STATUS_LINE_HEIGHT: f32 = 22.0;
+/// The status line's progress bar.
+const STATUS_PROGRESS_WIDTH: f32 = 160.0;
+const STATUS_PROGRESS_HEIGHT: f32 = 8.0;
+
+/// What the window's status line shows (Bram, 2026-10-30: the feedback on a download belongs
+/// in the window it starts from).
+#[derive(Debug, PartialEq)]
+pub(crate) struct StatusLine {
+    /// Where the next download goes.
+    pub destination: String,
+    /// The running download: its name (with "+n more" when several run) and its fraction.
+    pub progress: Option<(String, f32)>,
+    /// Shown while nothing runs: the last line about a download.
+    pub last: Option<String>,
+}
+
+pub(crate) fn status_line(online: &OnlineLibraries) -> StatusLine {
+    let destination = if online.to_project {
+        "Download to: Project (joins this project's samples)".to_string()
+    } else {
+        let today = crate::online_libraries::downloads::today();
+        format!(
+            "Download to: Library, {}",
+            tilde(&online.folder(online.tab).join(today))
+        )
+    };
+    let progress = online.transfers.first().map(|t| {
+        let name = match online.transfers.len() - 1 {
+            0 => t.name.clone(),
+            more => format!("{} (+{more} more)", t.name),
+        };
+        (name, f32::from(t.percent) / 100.0)
+    });
+    StatusLine {
+        destination,
+        progress,
+        last: online.last_line.clone(),
+    }
+}
+
+/// The status line: the destination at the left, the download at the right.
+fn draw_status_line(ui: &mut egui::Ui, line: &StatusLine) {
+    let text = |s: &str| egui::RichText::new(s).color(crate::theme::plain_text_color());
+    ui.horizontal_centered(|ui| {
+        ui.label(text(&line.destination));
+        ui.with_layout(
+            egui::Layout::right_to_left(egui::Align::Center),
+            |ui| match &line.progress {
+                Some((name, fraction)) => {
+                    ui.add(
+                        egui::ProgressBar::new(*fraction)
+                            .desired_width(STATUS_PROGRESS_WIDTH)
+                            .desired_height(STATUS_PROGRESS_HEIGHT)
+                            .fill(crate::theme::palette().daw_accent),
+                    );
+                    ui.label(text(&format!("{:.0} %", fraction * 100.0)));
+                    ui.add(egui::Label::new(text(&format!("Downloading {name}"))).truncate());
+                }
+                None => {
+                    if let Some(last) = &line.last {
+                        ui.add(egui::Label::new(text(last)).truncate());
+                    }
+                }
+            },
+        );
+    });
+}
 
 /// The default page area in physical pixels on a monitor `monitor` points wide: the full
 /// default width unless the monitor is narrower (then its width), the height within 90 %.
@@ -537,6 +608,11 @@ impl crate::SlimphonicApp {
                 clicks = draw_bar(ui, online, layer);
             });
             apply_bar(online, &clicks);
+            // Before the page, so the page's area (and the docked view) ends above it.
+            let status = status_line(online);
+            egui::TopBottomPanel::bottom("online_libraries_status")
+                .exact_height(STATUS_LINE_HEIGHT)
+                .show(ctx, |ui| draw_status_line(ui, &status));
             egui::CentralPanel::default().show(ctx, |ui| {
                 let mut embedded = online.embedded.take();
                 let mut hidden_since = online.embedded_hidden_since;
@@ -668,5 +744,38 @@ mod tests {
                 assert_eq!(draw_bar(ui, &online, BarLayer::Plain), BarClicks::default());
             });
         });
+    }
+
+    /// The status line names where downloads go and, while one runs, its name and progress;
+    /// with nothing running it keeps the last download line.
+    #[test]
+    fn the_status_line_shows_the_destination_and_the_running_download() {
+        let dir = std::env::temp_dir().join(format!("online_status_{}", std::process::id()));
+        let mut online = OnlineLibraries::with_folders(dir.join("data"), dir.join("Online"));
+        online.to_project = true;
+        let line = status_line(&online);
+        assert!(line.destination.contains("Project"));
+        assert_eq!((line.progress, line.last), (None, None));
+        online.to_project = false;
+        let service = online.recipes[online.tab].name.clone();
+        assert!(status_line(&online)
+            .destination
+            .contains(&format!("Online/{service}/")));
+        for name in ["kick.wav", "snare.wav"] {
+            online
+                .transfers
+                .push(crate::app_online_libraries::Transfer {
+                    site: online.recipes[0].id.clone(),
+                    name: name.into(),
+                    percent: 40,
+                });
+        }
+        assert_eq!(
+            status_line(&online).progress,
+            Some(("kick.wav (+1 more)".into(), 0.4))
+        );
+        online.transfers.clear();
+        online.last_line = Some("kick.wav is in Online libraries / X".into());
+        assert_eq!(status_line(&online).last, online.last_line);
     }
 }

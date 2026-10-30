@@ -497,3 +497,60 @@ fn the_last_library_on_cannot_be_switched_off() {
     assert!(why.contains("always stays on"), "{why}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// The window's status line follows a download: started at 0 %, its progress, gone once it
+/// arrived; and a failure the child could not name clears with the last one running.
+#[test]
+fn a_running_download_is_tracked_from_start_to_arrival() {
+    let mut f = fake("transfers");
+    let folder = f.online.folder(0).join("2026-10-30");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("kick.wav"), b"x").unwrap();
+    let site = f.online.recipes[0].id.clone();
+    f.say(&Event::DownloadStarted {
+        site: site.clone(),
+        name: "kick.wav".into(),
+    });
+    f.say(&Event::DownloadProgress {
+        site: site.clone(),
+        name: "kick.wav".into(),
+        percent: 40,
+    });
+    f.poll_until(|o| o.transfers.first().is_some_and(|t| t.percent == 40));
+    f.say(&Event::Downloaded {
+        site: site.clone(),
+        path: folder.join("kick.wav").to_string_lossy().into(),
+    });
+    f.poll_until(|o| o.transfers.is_empty());
+    f.say(&Event::DownloadStarted {
+        site,
+        name: "snare.wav".into(),
+    });
+    f.poll_until(|o| o.transfers.len() == 1);
+    f.say(&Event::DownloadsActive(0));
+    f.poll_until(|o| o.transfers.is_empty());
+}
+
+/// A pack downloaded "for the project" is a library all the same: it unpacks into its
+/// service's day folder, not into the project's staging folder.
+#[test]
+fn a_pack_downloaded_for_the_project_unpacks_into_the_library() {
+    let mut f = fake("project_pack");
+    assert!(f.online.to_project);
+    std::fs::create_dir_all(&f.online.project_staging).unwrap();
+    let zip = f.online.project_staging.join("Loops.zip");
+    write_zip(&zip, &[("Loops/a.wav", b"a")]);
+    let site = f.online.recipes[0].id.clone();
+    f.say(&Event::Downloaded {
+        site: site.clone(),
+        path: zip.to_string_lossy().into(),
+    });
+    let unpacked = f
+        .online
+        .folder(0)
+        .join(crate::online_libraries::downloads::today())
+        .join("Loops");
+    let notices = f.poll_until(|_| unpacked.join("Loops/a.wav").is_file());
+    assert!(!notices.is_empty());
+    assert!(!f.online.project_staging.join("Loops").exists());
+}

@@ -48,8 +48,18 @@ struct State {
     /// The index of the tab on show.
     visible: Option<usize>,
     downloads: Downloads,
-    /// WebKit's download object for each running download id.
-    download_ids: Vec<(GPointer, u64)>,
+    /// The running downloads, by WebKit's download object.
+    running: Vec<Running>,
+}
+
+/// A running download: WebKit's object, our id, and what its progress lines name.
+struct Running {
+    download: GPointer,
+    id: u64,
+    site: String,
+    name: String,
+    /// The last percent reported.
+    percent: u8,
 }
 
 thread_local! {
@@ -133,7 +143,7 @@ pub(super) fn run(web: &'static Web, args: ChildArgs) -> Result<(), String> {
             tabs,
             visible: None,
             downloads: Downloads::new(session.downloads()),
-            download_ids: Vec::new(),
+            running: Vec::new(),
         })
     });
     // SAFETY: `on_download_started` has the "download-started" signature.
@@ -632,6 +642,16 @@ unsafe extern "C" fn on_download_started(_context: GPointer, download: GPointer,
             connect(
                 web,
                 download,
+                "received-data",
+                callback!(
+                    on_received_data,
+                    unsafe extern "C" fn(GPointer, u64, GPointer)
+                ),
+                0,
+            );
+            connect(
+                web,
+                download,
                 "failed",
                 callback!(
                     on_download_failed,
@@ -707,7 +727,13 @@ unsafe extern "C" fn on_decide_destination(
             (web.g_free)(uri as GPointer);
         }
         let active = with_state(|s| {
-            s.download_ids.push((download, id));
+            s.running.push(Running {
+                download,
+                id,
+                site: planned.site.clone(),
+                name: planned.name.clone(),
+                percent: 0,
+            });
             s.downloads.active()
         })
         .unwrap_or(0);
@@ -723,10 +749,37 @@ unsafe extern "C" fn on_decide_destination(
 /// The id of `download`, removed from the running list.
 fn take_download_id(download: GPointer) -> Option<u64> {
     with_state(|s| {
-        let at = s.download_ids.iter().position(|(d, _)| *d == download)?;
-        Some(s.download_ids.remove(at).1)
+        let at = s.running.iter().position(|r| r.download == download)?;
+        Some(s.running.remove(at).id)
     })
     .flatten()
+}
+
+unsafe extern "C" fn on_received_data(download: GPointer, _length: u64, _data: GPointer) {
+    guarded("received-data", || {
+        let Some(web) = with_state(|s| s.web) else {
+            return;
+        };
+        // SAFETY: a live download, during its own signal.
+        let progress = unsafe { (web.webkit_download_get_estimated_progress)(download) };
+        let percent = (progress.clamp(0.0, 1.0) * 100.0) as u8;
+        // One line per whole percent at most: a download's data arrives in many small reads.
+        let grown = with_state(|s| {
+            let running = s.running.iter_mut().find(|r| r.download == download)?;
+            (percent > running.percent).then(|| {
+                running.percent = percent;
+                (running.site.clone(), running.name.clone())
+            })
+        })
+        .flatten();
+        if let Some((site, name)) = grown {
+            emit(&Event::DownloadProgress {
+                site,
+                name,
+                percent,
+            });
+        }
+    });
 }
 
 unsafe extern "C" fn on_download_failed(download: GPointer, error: *const GError, _data: GPointer) {

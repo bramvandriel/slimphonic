@@ -37,7 +37,7 @@ pub(crate) struct Downloads {
 }
 
 /// Today's date, `yyyy-mm-dd` (UTC, as a take's file name has it).
-fn today() -> String {
+pub(crate) fn today() -> String {
     let secs = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()

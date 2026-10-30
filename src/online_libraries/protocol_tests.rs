@@ -42,6 +42,11 @@ fn commands_and_events_round_trip_through_their_lines() {
             site: "splice".into(),
             path: "/home/x/Samples/Online/Splice/kick.wav".into(),
         },
+        Event::DownloadProgress {
+            site: "splice".into(),
+            name: "kick.wav".into(),
+            percent: 42,
+        },
         Event::DownloadsActive(2),
         Event::RecipeMismatch {
             site: "bandlab".into(),
