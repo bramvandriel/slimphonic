@@ -1238,6 +1238,8 @@ pub(crate) enum FolderPick {
 /// double-click confirms it. The confirm button acts on `selected` if
 /// set, else on `dir`, and is enabled per `confirm_enabled`. Callers
 /// that only pick plain folders pass `|_| false`, `None`, `true`.
+/// `dismiss_label` names the button beside it that answers `Cancel`
+/// ("Cancel" for a picker, "Close" where it closes a whole dialog).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn draw_folder_browser(
     ui: &mut egui::Ui,
@@ -1249,6 +1251,7 @@ pub(crate) fn draw_folder_browser(
     selected: Option<&Path>,
     confirm_label: &str,
     confirm_enabled: bool,
+    dismiss_label: &str,
 ) -> FolderPick {
     let mut result = FolderPick::None;
     ui.horizontal(|ui| {
@@ -1318,7 +1321,7 @@ pub(crate) fn draw_folder_browser(
         if confirm.clicked() {
             result = FolderPick::Confirmed(selected.unwrap_or(dir).to_path_buf());
         }
-        if crate::ui::widgets::pill_button(ui, "Cancel").clicked() {
+        if crate::ui::widgets::pill_button(ui, dismiss_label).clicked() {
             result = FolderPick::Cancel;
         }
     });
@@ -3601,6 +3604,7 @@ mod folder_browser_pick_tests {
                         None,
                         "Open",
                         true,
+                        "Cancel",
                     );
                 });
             });

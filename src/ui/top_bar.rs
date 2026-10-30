@@ -1470,6 +1470,7 @@ impl SlimphonicApp {
                     picker.selected.as_deref(),
                     &confirm_label,
                     confirm_enabled,
+                    "Cancel",
                 ) {
                     FolderPick::None => {}
                     FolderPick::BrowseInto(d) => {

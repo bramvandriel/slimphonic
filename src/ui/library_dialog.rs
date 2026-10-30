@@ -39,6 +39,8 @@ pub(crate) struct LibraryDialog {
     /// `draw_folder_browser`'s own in-progress "New folder" field.
     new_folder_name: String,
     rename: InlineRename<usize>,
+    /// The Add tab's Close was clicked; `show_window` closes on it.
+    close_requested: bool,
 }
 
 impl LibraryDialog {
@@ -49,6 +51,7 @@ impl LibraryDialog {
             browsing: start,
             new_folder_name: String::new(),
             rename: InlineRename::default(),
+            close_requested: false,
         }
     }
 
@@ -107,6 +110,7 @@ impl LibraryDialog {
             None,
             "Use This Folder",
             true,
+            "Close",
         ) {
             FolderPick::None | FolderPick::Select(_) => {}
             FolderPick::BrowseInto(d) => self.browsing = d,
@@ -119,7 +123,7 @@ impl LibraryDialog {
                 self.browsing = d;
                 self.tab = LibraryTab::Manage;
             }
-            FolderPick::Cancel => self.tab = LibraryTab::Manage,
+            FolderPick::Cancel => self.close_requested = true,
         }
     }
 
@@ -199,10 +203,15 @@ pub(crate) fn show_window(
     ctx.show_viewport_immediate(viewport_id, builder, |ctx, _class| {
         egui::CentralPanel::default().show(ctx, |ui| {
             edits = dialog.show(ui, noun, libraries);
-            ui.separator();
-            if super::widgets::pill_button(ui, "Close").clicked() {
-                close = true;
+            // The Add tab's Close sits beside Use This Folder; the Manage
+            // tab has its own under the list.
+            if dialog.tab == LibraryTab::Manage {
+                ui.separator();
+                if super::widgets::pill_button(ui, "Close").clicked() {
+                    close = true;
+                }
             }
+            close |= std::mem::take(&mut dialog.close_requested);
         });
         if ctx.input(|i| i.viewport().close_requested()) {
             close = true;
@@ -265,6 +274,34 @@ mod tests {
         frame(&ctx, &mut dialog, pointer(target, Some(true)));
         frame(&ctx, &mut dialog, pointer(target, Some(false)));
         assert_eq!(dialog.tab(), LibraryTab::Manage);
+    }
+
+    /// The Add tab ends in Use This Folder and Close, no Cancel; Close asks
+    /// the window to close and leaves the tab alone.
+    #[test]
+    fn the_add_tabs_close_closes_the_dialog() {
+        let ctx = crate::fonts::context();
+        let mut dialog = LibraryDialog::new_adding(PathBuf::from("/tmp"));
+        let shapes = ctx
+            .run(pointer(egui::pos2(1.0, 1.0), None), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    dialog.show(ui, "sample", &rows());
+                });
+            })
+            .shapes;
+        use crate::ui::panel_probe::find_text;
+        assert!(find_text(&shapes, "Cancel").is_none());
+        let close = find_text(&shapes, "Close").expect("Close beside Use This Folder");
+        let folder = find_text(&shapes, "Use This Folder").unwrap();
+        assert!(
+            (close.center().y - folder.center().y).abs() < 1.0,
+            "one row"
+        );
+        frame(&ctx, &mut dialog, pointer(close.center(), None));
+        frame(&ctx, &mut dialog, pointer(close.center(), Some(true)));
+        frame(&ctx, &mut dialog, pointer(close.center(), Some(false)));
+        assert!(dialog.close_requested);
+        assert_eq!(dialog.tab(), LibraryTab::Add);
     }
 
     #[test]
