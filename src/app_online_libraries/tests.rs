@@ -310,7 +310,13 @@ fn a_second_app_cannot_take_the_same_data_folder() {
         "Online libraries are open in another Slimphonic window"
     );
     drop(first);
-    second.take_lock().unwrap();
+    // Another test forking a child meanwhile holds a copy of the lock until that child
+    // execs (the descriptor is close-on-exec), so the release can lag a moment.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while second.take_lock().is_err() {
+        assert!(Instant::now() < deadline, "the lock was never released");
+        std::thread::sleep(Duration::from_millis(10));
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }
 
