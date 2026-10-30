@@ -2761,7 +2761,10 @@ impl SlimphonicApp {
                     format!("{} — {}", g.kind().label(), clip.name),
                     generator_ui::measured_window_size(g.kind()),
                 ),
-                None => (format!("MIDI — {}", clip.name), egui::vec2(700.0, 560.0)),
+                None => (
+                    format!("MIDI — {}", clip.name),
+                    crate::piano_roll::WINDOW_SIZE,
+                ),
             };
             let builder = egui::ViewportBuilder::default()
                 .with_title(title)
@@ -2962,7 +2965,7 @@ impl SlimphonicApp {
             if output.edits.iter().any(|e| e.bake) {
                 ctx.send_viewport_cmd_to(
                     piano_roll_viewport_id(clip_id),
-                    egui::ViewportCommand::InnerSize(egui::vec2(700.0, 560.0)),
+                    egui::ViewportCommand::InnerSize(crate::piano_roll::WINDOW_SIZE),
                 );
             }
             self.apply_generator_window_output(clip_id, output);

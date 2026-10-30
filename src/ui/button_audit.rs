@@ -188,3 +188,45 @@ fn no_second_pill_painter() {
         bad.join("\n")
     );
 }
+
+/// A widget that is off is inactive (`widget_state_scope`), never egui's faded
+/// `add_enabled_ui`. A justified use marks itself `// not inactive: <why>` within three lines
+/// above.
+#[test]
+fn no_add_enabled_ui_in_the_ui() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let mut files = Vec::new();
+    collect(&root.join("src"), &mut files);
+    let mut bad = Vec::new();
+    for path in files {
+        let rel = path
+            .strip_prefix(&root)
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        let name = path.file_name().unwrap().to_string_lossy();
+        if name == "button_audit.rs" || name.contains("tests") {
+            continue;
+        }
+        let source = std::fs::read_to_string(&path).unwrap();
+        let lines = non_test_lines(&source);
+        for (i, line) in lines.iter().enumerate() {
+            if !line.contains("add_enabled_ui") || line.trim_start().starts_with("//") {
+                continue;
+            }
+            let from = i.saturating_sub(3);
+            if !lines[from..=i]
+                .iter()
+                .any(|l| l.contains("// not inactive:"))
+            {
+                bad.push(format!("{rel}:{}: {}", i + 1, line.trim()));
+            }
+        }
+    }
+    assert!(
+        bad.is_empty(),
+        "use widgets::widget_state_scope, or mark a justified use with \
+         `// not inactive: <why>`:\n{}",
+        bad.join("\n")
+    );
+}

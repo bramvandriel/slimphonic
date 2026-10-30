@@ -73,6 +73,7 @@ Paths are relative to `src/`.
 | `ui/widgets/envelope_edit.rs` | The fade envelope as a polyline, the one under the pointer and the vertical tension drag; shared by the LFO-macher editor and the Tracks lane's clip fades. |
 | `ui/widgets/inline_rename.rs` | `InlineRename`: the one in-place rename field every renamable thing uses. |
 | `ui/widgets/knob.rs` | The hand-drawn knob: drag, scroll, double-click resets, right-click value box, Shift+right-click menu (type a value, reset, link to the last moved hardware knob; the box alone beside a docked GUI); `KnobSize`, `KnobFormat`, AHDSR cluster. |
+| `ui/widgets/look.rs` | The richer plugin-panel look (`Look::Rich`/`Flat`): gradient pills, pad shadow and bevel, knob arc glow, the active tab's underline; Flat in tests so geometry assertions see the plain shapes. |
 | `ui/widgets/mini_curve.rs` | A plugin's mini curve display as a strip across an effect slot. |
 | `ui/widgets/mod.rs` | The widgets module root: re-exports the cross-panel widgets. |
 | `ui/widgets/note_selector.rs` | A MIDI note picker of two boxes, pitch class and octave. Also in `src/midi_generator/CLAUDE.md`. |
@@ -1089,7 +1090,7 @@ extract, don't reimplement":
   under it for a tab to join.
 - **A widget that is off is inactive, not disabled** (Bram, 2026-10-18):
   `widgets::widget_state_scope(ui, WidgetState::active_if(..), ..)`, or
-  `titled_pane_in_state` for a whole pane, never `add_enabled_ui`, whose
+  `titled_pane_in_state` for a whole pane, never `add_enabled_ui` (a test forbids it; escape `// not inactive: <why>`; `widget_state_scope_why` puts a reason on the cover), whose
   fade dims every colour toward the background. Inactive is exactly a
   bypassed effect slot's look (`inactive_look`, which `effects_ui::slot_look`
   also reads): the accent in `selection.bg_fill` becomes the text colour

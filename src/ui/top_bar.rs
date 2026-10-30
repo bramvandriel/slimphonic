@@ -938,7 +938,7 @@ impl SlimphonicApp {
                 for text in claim_texts(&self.tracks, &device) {
                     ui.horizontal(|ui| {
                         ui.add_space(24.0);
-                        let text = egui::RichText::new(format!("→ {text}"));
+                        let text = egui::RichText::new(format!("{} {text}", icons::LEADS_TO));
                         ui.label(if present { text } else { text.weak() });
                     });
                 }

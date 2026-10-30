@@ -116,6 +116,26 @@ pub(crate) fn widget_state_scope<R>(
     state: WidgetState,
     add_contents: impl FnOnce(&mut egui::Ui) -> R,
 ) -> R {
+    scope_with_why(ui, state, None, add_contents)
+}
+
+/// [`widget_state_scope`] whose inactive cover says `why` on hover (the
+/// cover swallows the content's own hover text).
+pub(crate) fn widget_state_scope_why<R>(
+    ui: &mut egui::Ui,
+    state: WidgetState,
+    why: &str,
+    add_contents: impl FnOnce(&mut egui::Ui) -> R,
+) -> R {
+    scope_with_why(ui, state, Some(why), add_contents)
+}
+
+fn scope_with_why<R>(
+    ui: &mut egui::Ui,
+    state: WidgetState,
+    why: Option<&str>,
+    add_contents: impl FnOnce(&mut egui::Ui) -> R,
+) -> R {
     match state {
         WidgetState::Active => add_contents(ui),
         WidgetState::Inactive => {
@@ -131,7 +151,10 @@ pub(crate) fn widget_state_scope<R>(
                 // `ui.id()` is the same for every scope in one parent; two
                 // covers sharing it would clash and let clicks through.
                 let id = ui.unique_id().with("inactive_cover");
-                ui.interact(ui.min_rect(), id, egui::Sense::click_and_drag());
+                let cover = ui.interact(ui.min_rect(), id, egui::Sense::click_and_drag());
+                if let Some(why) = why {
+                    cover.on_hover_text(why);
+                }
                 ret
             })
             .inner

@@ -282,11 +282,16 @@ fn draw_arm_column(
     popup_title(ui, "Arm for recording");
     let connected = current.is_some();
     let arm = current.map(|c| c.arm).unwrap_or_default();
-    ui.add_enabled_ui(connected, |ui| {
-        if let Some(choice) = arm_choices(ui, arm) {
-            action = Some(InputDialogAction::SetArm(choice));
-        }
-    });
+    super::widgets::widget_state_scope_why(
+        ui,
+        super::widgets::WidgetState::active_if(connected),
+        "Connect an input first",
+        |ui| {
+            if let Some(choice) = arm_choices(ui, arm) {
+                action = Some(InputDialogAction::SetArm(choice));
+            }
+        },
+    );
     if arm == ArmState::RecordNow {
         ui.weak("Recording now: disarms on Stop");
     }

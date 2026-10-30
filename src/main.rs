@@ -2292,7 +2292,7 @@ impl eframe::App for SlimphonicApp {
                 }
                 | DragPayload::AutomationFromLibrary(_)
                 | DragPayload::NewLfoMacher => {
-                    format!("🔗 {}", self.dragged_automation_name(payload))
+                    format!("{} {}", icons::LINK, self.dragged_automation_name(payload))
                 }
                 DragPayload::Plugin(plugin) if plugin.is_instrument() => {
                     format!("{} {}", icons::INSTRUMENT, plugin.name())
@@ -2306,8 +2306,8 @@ impl eframe::App for SlimphonicApp {
                     };
                     format!("{} {verb} {name}", icons::EFFECT)
                 }
-                DragPayload::RouteConnection { .. } => "🔗 Route".to_string(),
-                DragPayload::TrackReorder { .. } => "↕ Reorder".to_string(),
+                DragPayload::RouteConnection { .. } => format!("{} Route", icons::LINK),
+                DragPayload::TrackReorder { .. } => format!("{} Reorder", icons::REORDER),
             };
             ui::draw_drag_ghost(ctx, pointer_pos, text);
         }

@@ -186,7 +186,8 @@ pub(crate) fn readout(
     );
     match sample_bpm {
         Some(bpm) => format!(
-            "×{ratio:.2} · {bpm:.1} → {:.1} BPM · {bars:.1} bars",
+            "×{ratio:.2} · {bpm:.1} {} {:.1} BPM · {bars:.1} bars",
+            crate::ui::icons::LEADS_TO,
             f64::from(bpm) / ratio
         ),
         None => format!("×{ratio:.2} · {bars:.1} bars"),

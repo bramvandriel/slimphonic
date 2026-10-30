@@ -11,7 +11,10 @@ use std::sync::Arc;
 
 use eframe::egui;
 
-use super::widgets::{checkbox_ui, confirm_modal, pill, pill_width_for, text_width};
+use super::widgets::{
+    checkbox_ui, confirm_modal, pill, pill_width_for, text_width, widget_state_scope,
+    widget_state_scope_why, WidgetState,
+};
 use crate::audio::{RenderPhase, RenderProgress, RenderedAudio, StemTrack, TailMode};
 use crate::export_pipeline::{
     DitherMode, ExportFormat, ExportJob, ExportPhase, ExportRequest, ExportResult, ExportTags,
@@ -841,21 +844,19 @@ fn pill_choices(
     for i in order {
         let ok = enabled.get(i).is_none_or(|e| e.is_ok());
         let width = pill_width_for(ui, &[labels[i]]);
-        let response = ui
-            .add_enabled_ui(ok, |ui| {
-                pill(
-                    ui,
-                    labels[i],
-                    Some(width),
-                    lit[i],
-                    crate::theme::palette().daw_accent,
-                    ok,
-                )
-            })
-            .inner;
+        let draw = |ui: &mut egui::Ui| {
+            pill(
+                ui,
+                labels[i],
+                Some(width),
+                lit[i],
+                crate::theme::palette().daw_accent,
+                ok,
+            )
+        };
         let response = match enabled.get(i) {
-            Some(Err(reason)) => response.on_disabled_hover_text(reason),
-            _ => response,
+            Some(Err(reason)) => widget_state_scope_why(ui, WidgetState::Inactive, reason, draw),
+            _ => draw(ui),
         };
         if response.clicked() {
             clicked = Some(i);
@@ -1096,7 +1097,7 @@ impl SlimphonicApp {
             .show(ctx, |ui| {
                 let m = Metrics::new(ui, choices, info);
                 ui.set_width(m.pane_w);
-                ui.add_enabled_ui(editable, |ui| {
+                widget_state_scope(ui, WidgetState::active_if(editable), |ui| {
                     choose_folder = draw_panes(ui, &m, choices, info, probe);
                 });
                 ui.add_space(4.0);
@@ -1185,17 +1186,19 @@ fn draw_panes(
             family.id(),
             |ui| {
                 // A lit family can always be switched off, whatever the rate.
-                let response = ui
-                    .add_enabled_ui(on || family_ok.is_ok(), |ui| {
-                        checkbox_ui(ui, lit, family.label())
-                    })
-                    .inner;
-                if let (false, Err(reason)) = (on, &family_ok) {
-                    response.on_disabled_hover_text(reason);
+                match (on, &family_ok) {
+                    (false, Err(reason)) => {
+                        widget_state_scope_why(ui, WidgetState::Inactive, reason, |ui| {
+                            checkbox_ui(ui, lit, family.label());
+                        });
+                    }
+                    _ => {
+                        checkbox_ui(ui, lit, family.label());
+                    }
                 }
             },
             |ui| {
-                ui.add_enabled_ui(on, |ui| {
+                widget_state_scope(ui, WidgetState::active_if(on), |ui| {
                     if let Some(k) = pill_choices(
                         ui,
                         &labels,
@@ -1261,7 +1264,7 @@ fn draw_panes(
     );
     let integer = c.has_integer_format();
     row(ui, m, probe, "dither", name_label("Dither"), |ui| {
-        ui.add_enabled_ui(integer, |ui| {
+        widget_state_scope(ui, WidgetState::active_if(integer), |ui| {
             let lit = single_lit(
                 3,
                 match c.dither {
@@ -1295,7 +1298,7 @@ fn draw_panes(
             }
             choice => {
                 let on = choice == NormaliseChoice::Loudness;
-                ui.add_enabled_ui(on, |ui| {
+                widget_state_scope(ui, WidgetState::active_if(on), |ui| {
                     lufs_field(ui, &mut c.target_lufs, m.target_w).on_hover_text(format!(
                         "Loudest streaming targets sit near -14; -10 is really loud. \
                              Right-click for -14. Peaks stay {ceiling}."
@@ -1622,6 +1625,54 @@ mod tests {
 
     fn defaults() -> ExportChoices {
         ExportChoices::from_settings(&ExportSettings::default(), &info())
+    }
+
+    /// The text the frame painted, tooltips included.
+    fn painted_text(out: &egui::FullOutput) -> String {
+        let mut text = String::new();
+        for clipped in &out.shapes {
+            crate::ui::panel_probe::walk(&clipped.shape, &mut |shape| {
+                if let egui::Shape::Text(t) = shape {
+                    text.push_str(t.galley.text());
+                    text.push('\n');
+                }
+            });
+        }
+        text
+    }
+
+    #[test]
+    fn an_inactive_export_format_still_says_why() {
+        let ctx = crate::fonts::context();
+        let reason = "Not at this sample rate";
+        let enabled = [Err(reason.to_string()), Ok(())];
+        let draw = |ctx: &egui::Context, time: f64, pointer: Option<egui::Pos2>| {
+            let input = egui::RawInput {
+                time: Some(time),
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(400.0, 200.0),
+                )),
+                events: pointer.map(egui::Event::PointerMoved).into_iter().collect(),
+                ..Default::default()
+            };
+            ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    ui.horizontal(|ui| {
+                        pill_choices(ui, &["One", "Two"], &[false, false], &enabled);
+                    });
+                });
+            })
+        };
+        let first = painted_text(&draw(&ctx, 0.0, None));
+        assert!(!first.contains(reason));
+        // The first pill sits at the panel's top-left corner.
+        let over = Some(egui::pos2(14.0, 14.0));
+        let mut shown = String::new();
+        for i in 1..6 {
+            shown = painted_text(&draw(&ctx, f64::from(i), over));
+        }
+        assert!(shown.contains(reason), "{shown}");
     }
 
     #[test]

@@ -101,6 +101,9 @@ fn draw_shortcuts_help(ctx: &egui::Context, open: &mut bool) {
     crate::ui::shortcuts_window(ctx, "piano_roll", "Piano Roll Shortcuts", open, SHORTCUTS);
 }
 
+/// The piano roll window's inner size, when it opens and when a generator bakes into it.
+pub(crate) const WINDOW_SIZE: egui::Vec2 = egui::vec2(700.0, 560.0);
+
 const ROW_H: f32 = 14.0;
 const KEY_COL_WIDTH: f32 = 44.0;
 const VELOCITY_LANE_HEIGHT: f32 = 64.0;
@@ -1621,6 +1624,16 @@ struct LowerLaneCtx<'a> {
     meter: TimeSignature,
 }
 
+/// The last press on a value bar, to tell the second press of a double-click from a new gesture.
+#[derive(Clone)]
+struct NoteLaneLastPress {
+    id: u64,
+    time: f64,
+}
+
+/// egui's default `max_double_click_delay`.
+const DOUBLE_CLICK_WINDOW_SECS: f64 = 0.3;
+
 /// What one drag on a note-value lane started from: the note under the pointer
 /// and the start value of every note that moves with it.
 #[derive(Clone)]
@@ -1807,8 +1820,8 @@ fn draw_note_value_lane(
 
     if let Some(pos) = pos.filter(|p| p.x >= grid_rect.left()) {
         if lane_response.double_clicked() {
+            // The press before this click's release opened the undo step.
             if let Some(id) = note_under(notes, pos.x) {
-                push_undo(notes, selected_notes, history);
                 for (gid, _) in group(notes, id) {
                     if let Some(n) = notes.iter_mut().find(|n| n.id == gid) {
                         set_lane_value(lane, n, default);
@@ -1820,8 +1833,18 @@ fn draw_note_value_lane(
         }
         if pressed && lane_response.is_pointer_button_down_on() {
             if let Some(id) = note_under(notes, pos.x) {
-                push_undo(notes, selected_notes, history);
                 let starts = group(notes, id);
+                // The second press of a double-click joins the step the first
+                // opened (the first press already set the value under the pointer).
+                let now = ui.input(|i| i.time);
+                let last = ui.memory(|m| m.data.get_temp::<NoteLaneLastPress>(drag_id));
+                let folds =
+                    last.is_some_and(|l| l.id == id && now - l.time < DOUBLE_CLICK_WINDOW_SECS);
+                if !folds {
+                    push_undo(notes, selected_notes, history);
+                }
+                let press = NoteLaneLastPress { id, time: now };
+                ui.memory_mut(|m| m.data.insert_temp(drag_id, press));
                 let dragged_start = starts
                     .iter()
                     .find(|(gid, _)| *gid == id)
@@ -4492,6 +4515,28 @@ mod note_value_lane_tests {
             l.frame(vec![l.button(pos, false)]);
         }
         assert!(!l.notes[0].has_expression(NoteExpressionKind::Pan));
+    }
+
+    #[test]
+    fn the_piano_roll_opens_at_one_size() {
+        let tracks = include_str!("ui/tracks.rs");
+        assert!(!tracks.contains("vec2(700.0, 560.0)"));
+        assert_eq!(tracks.matches("piano_roll::WINDOW_SIZE").count(), 2);
+    }
+
+    #[test]
+    fn a_double_click_on_a_value_bar_is_one_undo_step() {
+        let mut l = Lane::new(PAN);
+        l.notes[0].set_expression(NoteExpressionKind::Pan, 0.5);
+        let pos = egui::pos2(150.0, 120.0);
+        l.frame(Vec::new());
+        l.frame(vec![egui::Event::PointerMoved(pos)]);
+        for _ in 0..2 {
+            l.frame(vec![l.button(pos, true)]);
+            l.frame(vec![l.button(pos, false)]);
+        }
+        assert!(!l.notes[0].has_expression(NoteExpressionKind::Pan));
+        assert_eq!(l.undo_steps(), 1);
     }
 
     #[test]

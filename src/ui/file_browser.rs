@@ -1048,7 +1048,13 @@ pub(crate) fn draw_file_picker(
                     .unwrap_or_default()
                     .to_string_lossy()
                     .to_string();
-                if truncating_label(ui, format!("📁 {name}"), egui::Sense::click()).clicked() {
+                if truncating_label(
+                    ui,
+                    format!("{} {name}", icons::FOLDER),
+                    egui::Sense::click(),
+                )
+                .clicked()
+                {
                     *current_dir = dir.clone();
                 }
             }
@@ -1276,8 +1282,8 @@ pub(crate) fn draw_folder_browser(
                         .to_string_lossy()
                         .to_string();
                     let label = match entry_suffix(&d) {
-                        Some(suffix) => format!("📁 {name}  {suffix}"),
-                        None => format!("📁 {name}"),
+                        Some(suffix) => format!("{} {name}  {suffix}", icons::FOLDER),
+                        None => format!("{} {name}", icons::FOLDER),
                     };
                     if pickable(&d) {
                         let row = ui.selectable_label(selected == Some(d.as_path()), label);
@@ -1803,14 +1809,18 @@ impl HiddenRows<'_> {
 /// keyboard (there is nothing to load), why it failed on hover.
 fn draw_unloadable_rows(ui: &mut egui::Ui, unloadable: &[&UnloadablePlugin]) {
     for plugin in unloadable {
-        ui.add_enabled_ui(false, |ui| {
-            truncating_label(
-                ui,
-                format!("{} {}", icons::WARNING, plugin.name),
-                egui::Sense::hover(),
-            )
-            .on_disabled_hover_text(plugin.hover_text());
-        });
+        super::widgets::widget_state_scope_why(
+            ui,
+            super::widgets::WidgetState::Inactive,
+            &plugin.hover_text(),
+            |ui| {
+                truncating_label(
+                    ui,
+                    format!("{} {}", icons::WARNING, plugin.name),
+                    egui::Sense::hover(),
+                );
+            },
+        );
     }
 }
 
@@ -2031,7 +2041,7 @@ impl SlimphonicApp {
                 } else {
                     icons::FOLD_CLOSED
                 };
-                let label = format!("{arrow} 📁 {name}");
+                let label = format!("{arrow} {} {name}", icons::FOLDER);
                 let response = selectable_row(ui, is_selected, active, |ui| {
                     truncating_label(ui, label, egui::Sense::click()).on_hover_text(format!(
                         "{name}\n\nClick: open or close. {hint} or right-click: rename.",
@@ -2526,7 +2536,7 @@ impl SlimphonicApp {
                         .unwrap_or_default()
                         .to_string_lossy()
                         .to_string();
-                    let label = format!("📁 {name}");
+                    let label = format!("{} {name}", icons::FOLDER);
                     let is_selected = selected_dir == Some(dir.as_path());
                     let response = selectable_row(ui, is_selected, self.browser_active, |ui| {
                         truncating_label(ui, label, egui::Sense::click()).on_hover_text(name)
@@ -2596,7 +2606,7 @@ impl SlimphonicApp {
                         .unwrap_or_default()
                         .to_string_lossy()
                         .to_string();
-                    let label = format!("📁 {name}");
+                    let label = format!("{} {name}", icons::FOLDER);
                     let is_selected = selected == Some(dir.as_path());
                     let response = selectable_row(ui, is_selected, self.browser_active, |ui| {
                         truncating_label(ui, label, egui::Sense::click()).on_hover_text(name)
@@ -2616,7 +2626,7 @@ impl SlimphonicApp {
                         .unwrap_or_default()
                         .to_string_lossy()
                         .to_string();
-                    let label = format!("🎼 {name}");
+                    let label = format!("{} {name}", icons::MIDI_FILE);
                     let is_selected = selected == Some(file.as_path());
                     let response = selectable_row(ui, is_selected, self.browser_active, |ui| {
                         truncating_label(ui, label, egui::Sense::click_and_drag()).on_hover_text(
@@ -2757,7 +2767,7 @@ impl SlimphonicApp {
                     ui.add(egui::Label::new(dir.display().to_string()).truncate())
                         .on_hover_text(dir.display().to_string());
                     if ui
-                        .button("🧹 Clean Up Unused WAVs")
+                        .button(format!("{} Clean Up Unused WAVs", icons::CLEAN_UP))
                         .on_hover_text("Deletes samples/ files no track references anymore")
                         .clicked()
                     {

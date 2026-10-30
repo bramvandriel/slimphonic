@@ -430,7 +430,14 @@ impl MidiManager {
                 let label = crate::midi_clip::note_name_override(note, &overrides)
                     .map(str::to_string)
                     .unwrap_or_else(|| crate::midi_clip::note_name_in_key(note, key));
-                let text = format!("{label} {}", if is_on { "↓" } else { "↑" });
+                let text = format!(
+                    "{label} {}",
+                    if is_on {
+                        crate::ui::icons::KEY_DOWN
+                    } else {
+                        crate::ui::icons::KEY_UP
+                    }
+                );
                 let device = self
                     .devices
                     .entry(index)

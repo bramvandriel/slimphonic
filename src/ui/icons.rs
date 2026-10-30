@@ -53,6 +53,24 @@ pub(crate) const ROW_MENU: &str = "🔧";
 pub(crate) const ELLIPSIS: &str = "…";
 /// A frozen track, in its name and in the chain toggle's place.
 pub(crate) const SNOWFLAKE: &str = "❄";
+/// A folder: every Browser folder row.
+pub(crate) const FOLDER: &str = "📁";
+/// A MIDI file: Browser file rows.
+pub(crate) const MIDI_FILE: &str = "🎼";
+/// The Browser's "Clean Up Unused WAVs" button.
+pub(crate) const CLEAN_UP: &str = "🗑";
+/// A plugin file: the missing-plugin Locate picker and the effect-slot drag ghost.
+pub(crate) const PLUGIN_FILE: &str = "🔌";
+/// A route being dragged, and its drag ghost.
+pub(crate) const LINK: &str = "🔗";
+/// A track being reordered: its drag ghost.
+pub(crate) const REORDER: &str = "↕";
+/// "Leads to": a MIDI device's claims in the Controls dialog, the stretch readout's tempo change.
+pub(crate) const LEADS_TO: &str = "→";
+/// The last-MIDI-event readout for a note on.
+pub(crate) const KEY_DOWN: &str = "↓";
+/// The last-MIDI-event readout for a note off.
+pub(crate) const KEY_UP: &str = "↑";
 /// A plugin's own window, opened from its wrapper bar (a GUI that can't be embedded).
 pub(crate) const EXTERNAL_WINDOW: &str = "❐";
 
@@ -171,7 +189,7 @@ pub(crate) fn paint_keyboard(painter: &egui::Painter, rect: egui::Rect, color: e
 mod tests {
     use super::*;
 
-    const ALL: [&str; 25] = [
+    const ALL: [&str; 34] = [
         SAMPLE,
         INSTRUMENT,
         EFFECT,
@@ -195,6 +213,15 @@ mod tests {
         ELLIPSIS,
         GENERATED,
         ROW_MENU,
+        FOLDER,
+        MIDI_FILE,
+        CLEAN_UP,
+        PLUGIN_FILE,
+        LINK,
+        REORDER,
+        LEADS_TO,
+        KEY_DOWN,
+        KEY_UP,
         EXTERNAL_WINDOW,
         SNOWFLAKE,
     ];
@@ -251,13 +278,56 @@ mod tests {
         assert!(missing.is_empty(), "{missing:?} would draw as boxes");
     }
 
-    /// Characters that live in `icons.rs` only. A scan of string literals, not a parse: comment
-    /// lines and everything from a top-level `#[cfg(test)] mod` on are skipped.
+    /// A symbol, not prose: arrows, technical and geometric symbols, dingbats, braille, musical
+    /// symbols and the emoji planes. Typographic punctuation (U+2000-206F), letters and the
+    /// mathematical operators (`≤`, `−`) are text.
+    fn is_symbol(c: char) -> bool {
+        matches!(c as u32,
+            0x2190..=0x21FF | 0x2300..=0x2BFF | 0x1D100..=0x1D1FF | 0x1F000..=0x1FAFF)
+    }
+
+    /// The lines of `text` that put a symbol in code: comment lines and inline `#[cfg(test)]`
+    /// modules (up to the `}` in column 0) are skipped.
+    fn symbol_lines(text: &str) -> Vec<String> {
+        let mut found = Vec::new();
+        let mut lines = text.lines().peekable();
+        while let Some(line) = lines.next() {
+            // `mod x;` is a test file of its own, skipped by name.
+            if line.starts_with("#[cfg(test)]")
+                && lines
+                    .peek()
+                    .is_some_and(|n| n.starts_with("mod ") && n.ends_with('{'))
+            {
+                for inner in lines.by_ref() {
+                    if inner == "}" {
+                        break;
+                    }
+                }
+                continue;
+            }
+            let code = line.trim_start();
+            if !code.starts_with("//") && code.chars().any(is_symbol) {
+                found.push(code.to_string());
+            }
+        }
+        found
+    }
+
+    #[test]
+    fn the_glyph_audit_flags_a_planted_symbol_and_not_prose() {
+        assert_eq!(symbol_lines("let a = \"\u{1F4C1} x\";").len(), 1);
+        assert_eq!(symbol_lines("let a = \"\u{2192}\";").len(), 1);
+        assert!(symbol_lines("let a = \"a \u{2014} b\u{2026} \u{2264} \u{00B0}\";").is_empty());
+        assert!(symbol_lines("// \u{1F4C1}\n#[cfg(test)]\nmod t {\n\"\u{1F4C1}\"\n}\n").is_empty());
+        assert_eq!(
+            symbol_lines("#[cfg(test)]\nmod t {\n}\n\"\u{1F4C1}\"").len(),
+            1
+        );
+    }
+
+    /// Symbols live in `icons.rs` only. A scan of lines, not a parse.
     #[test]
     fn no_glyph_literal_outside_icons_rs() {
-        let glyphs: Vec<char> = "🎵🎹🎛🥁🔊🔇🔧↶↷⌨👻♩▶⏸⏹⏺▼▲◀⚠✔⬆⬇⟲⟳★⏱◌◉▣⚙▾▸∿⊞▦❄"
-            .chars()
-            .collect();
         let mut offenders = Vec::new();
         let mut stack = vec![std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src")];
         while let Some(dir) = stack.pop() {
@@ -268,24 +338,16 @@ mod tests {
                     continue;
                 }
                 let name = path.file_name().unwrap().to_string_lossy().to_string();
-                if !name.ends_with(".rs") || name.ends_with("_tests.rs") || name == "icons.rs" {
+                if !name.ends_with(".rs")
+                    || name.ends_with("_tests.rs")
+                    || name == "tests.rs"
+                    || name == "icons.rs"
+                {
                     continue;
                 }
                 let text = std::fs::read_to_string(&path).unwrap();
-                let mut lines = text.lines().peekable();
-                while let Some(line) = lines.next() {
-                    if line.starts_with("#[cfg(test)]")
-                        && lines.peek().is_some_and(|n| n.starts_with("mod "))
-                    {
-                        break;
-                    }
-                    let code = line.trim_start();
-                    if code.starts_with("//") {
-                        continue;
-                    }
-                    if code.chars().any(|c| glyphs.contains(&c)) {
-                        offenders.push(format!("{}: {code}", path.display()));
-                    }
+                for code in symbol_lines(&text) {
+                    offenders.push(format!("{}: {code}", path.display()));
                 }
             }
         }

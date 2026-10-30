@@ -351,8 +351,9 @@ fn cell_button_enabled(
     label: &str,
     width: f32,
 ) -> egui::Response {
-    ui.add_enabled_ui(enabled, |ui| cell_button(ui, label, width))
-        .inner
+    super::widgets::widget_state_scope(ui, super::widgets::WidgetState::active_if(enabled), |ui| {
+        cell_button(ui, label, width)
+    })
 }
 
 /// The folder the arrows step through: the loaded preset's, else the
