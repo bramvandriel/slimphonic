@@ -5781,7 +5781,7 @@ mod effect_owner_accent_tests {
 
     /// An app on the fake backend, so Master has a chain.
     fn app_on_fake() -> SlimphonicApp {
-        let (backend, _driver) = crate::audio_backend::fake::FakeBackend::new((48_000, 48_000), 0);
+        let (backend, _driver) = crate::audio_backend::fake::FakeBackend::new((48_000, 48_000));
         let engine = crate::audio::AudioEngine::with_backend(Box::new(backend)).unwrap();
         SlimphonicApp::new(crate::fonts::context(), Some(engine), None)
     }

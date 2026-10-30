@@ -3,9 +3,8 @@
 //! connect/disconnect model glue and `take_writer.rs` for turning
 //! captured audio into a project sample.
 //!
-//! This is the backend-agnostic half of a backend whose inputs arrive
-//! through per-device captures (`audio_backend::InputDelivery::
-//! PerDeviceCapture`): the [`AudioInputBackend`]/[`InputCapture`] traits,
+//! This is the backend-agnostic half of a backend's per-device captures
+//! (`audio_backend::AudioBackend::inputs`): the [`AudioInputBackend`]/[`InputCapture`] traits,
 //! `DeviceRegistry`/`CaptureDevice` (one capture per device, fanned out
 //! to a tap per bound track) and `CaptureCore`, each tap's rings,
 //! counters and take window. The backends live with their output,
@@ -34,8 +33,6 @@ pub enum InputSourceKind {
     Interface,
     /// A sink's `.monitor`: whatever the computer plays on that output.
     DesktopMonitor,
-    #[allow(dead_code)] // not populated by `PulseInputBackend` yet.
-    Application,
 }
 
 /// One selectable row before a mono/stereo pick is made.
@@ -276,8 +273,8 @@ pub trait InputCapture: Send + Sync {
     fn is_alive(&self) -> bool;
 }
 
-/// Discovers sources and opens a capture: what a backend with per-device
-/// captures hands out (`audio_backend::InputDelivery::PerDeviceCapture`).
+/// Discovers sources and opens a capture: what a backend hands out
+/// through `audio_backend::AudioBackend::inputs`.
 pub trait AudioInputBackend: Send + Sync {
     fn list_sources(&self) -> Vec<InputSource>;
     fn open(&self, pick: &InputPick, output_rate: u32) -> Result<Arc<dyn InputCapture>, String>;

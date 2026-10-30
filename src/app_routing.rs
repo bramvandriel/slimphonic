@@ -845,8 +845,7 @@ mod tests {
     #[test]
     fn deleting_a_sidechain_source_clears_it_everywhere_and_undo_relinks_it() {
         crate::settings::with_temp_config_home(|| {
-            let (backend, _driver) =
-                crate::audio_backend::fake::FakeBackend::new((48_000, 48_000), 0);
+            let (backend, _driver) = crate::audio_backend::fake::FakeBackend::new((48_000, 48_000));
             let engine = crate::audio::AudioEngine::with_backend(Box::new(backend)).unwrap();
             let mut app = SlimphonicApp::new(egui::Context::default(), Some(engine), None);
             let user = app.add_track(InstrumentKind::Bus);
@@ -1007,8 +1006,7 @@ mod tests {
     #[test]
     fn a_master_effects_midi_pick_lives_and_dies_with_the_route_to_master() {
         crate::settings::with_temp_config_home(|| {
-            let (backend, _driver) =
-                crate::audio_backend::fake::FakeBackend::new((48_000, 48_000), 0);
+            let (backend, _driver) = crate::audio_backend::fake::FakeBackend::new((48_000, 48_000));
             let engine = crate::audio::AudioEngine::with_backend(Box::new(backend)).unwrap();
             let mut app = SlimphonicApp::new(egui::Context::default(), Some(engine), None);
             let source = app.add_track(InstrumentKind::Bus);
@@ -1039,8 +1037,7 @@ mod tests {
     #[test]
     fn deleting_a_midi_source_clears_it_and_undo_relinks_it() {
         crate::settings::with_temp_config_home(|| {
-            let (backend, _driver) =
-                crate::audio_backend::fake::FakeBackend::new((48_000, 48_000), 0);
+            let (backend, _driver) = crate::audio_backend::fake::FakeBackend::new((48_000, 48_000));
             let engine = crate::audio::AudioEngine::with_backend(Box::new(backend)).unwrap();
             let mut app = SlimphonicApp::new(egui::Context::default(), Some(engine), None);
             let user = app.add_track(InstrumentKind::Bus);

@@ -58,7 +58,7 @@ fn sample_chunk(seed: u32) -> ChunkRecord {
 fn a_fake_backend_run_logs_one_row_per_chunk_and_one_track_row_per_track_per_chunk() {
     let path = log_path("fake-run");
     let log = Arc::new(CostLog::open(&path, 64, 256, false).unwrap());
-    let (backend, driver) = FakeBackend::new((48_000, 48_000), 0);
+    let (backend, driver) = FakeBackend::new((48_000, 48_000));
     let engine = AudioEngine::with_backend_and_cost_log(Box::new(backend), Some(log.clone()))
         .expect("the fake device opens");
     engine.set_oversampling_factor(1);
@@ -99,16 +99,13 @@ fn a_fake_backend_run_logs_one_row_per_chunk_and_one_track_row_per_track_per_chu
 fn the_slack_and_lateness_follow_the_device_buffer() {
     let mut output = vec![0.0f32; 512 * 2];
     let mut block = DuplexBlock {
-        inputs: &[],
         output: &mut output,
         out_channels: 2,
         frames: 512,
         sample_rate: 48_000,
-        block_index: 4,
         first_frame: 2048,
         callback_ns: 1_000,
         output_latency_ns: 20_000_000,
-        input_latency_ns: 0,
         device_buffer_frames: 1024,
     };
     let mut chunks = CostChunks::new();
@@ -331,7 +328,7 @@ fn a_fake_backend_log_reads_back_into_a_report() {
     use crate::audio::cost_log::report;
     let path = log_path("report");
     let log = Arc::new(CostLog::open(&path, 64, 256, false).unwrap());
-    let (backend, driver) = FakeBackend::new((48_000, 48_000), 0);
+    let (backend, driver) = FakeBackend::new((48_000, 48_000));
     let engine = AudioEngine::with_backend_and_cost_log(Box::new(backend), Some(log.clone()))
         .expect("the fake device opens");
     engine.set_oversampling_factor(1);

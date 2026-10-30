@@ -512,7 +512,7 @@ fn group_mute_and_solo_follow_membership() {
 /// its members routed in, or the members routed to a missing Group.
 #[test]
 fn grouping_reaches_the_audio_thread_in_one_publish() {
-    let (backend, _driver) = crate::audio_backend::fake::FakeBackend::new((48_000, 48_000), 0);
+    let (backend, _driver) = crate::audio_backend::fake::FakeBackend::new((48_000, 48_000));
     let engine = crate::audio::AudioEngine::with_backend(Box::new(backend)).unwrap();
     let mut app = SlimphonicApp::new(egui::Context::default(), Some(engine), None);
     for _ in 0..3 {

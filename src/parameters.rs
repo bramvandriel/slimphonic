@@ -257,14 +257,13 @@ pub(crate) fn list_parameters(
 }
 
 /// The last parameter the user touched; `id` is `None` if resolution
-/// failed. `id`/`at` have no consumer yet (the tracking half of
-/// "automate what I just touched").
-#[allow(dead_code)]
+/// failed.
 #[derive(Clone)]
 pub(crate) struct LastTouchedParameter {
     pub id: Option<ParameterId>,
     pub display_name: String,
-    /// `ui_time` of the touch.
+    /// `ui_time` of the touch; only tests read it.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub at: f64,
 }
 

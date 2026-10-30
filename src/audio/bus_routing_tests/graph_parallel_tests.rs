@@ -338,7 +338,7 @@ fn the_graph_allocates_and_frees_nothing_on_the_caller_or_the_workers() {
 #[test]
 fn a_task_panicking_on_a_worker_silences_that_block_and_the_next_one_renders() {
     let pool = pool_of(2);
-    let (backend, driver) = crate::audio_backend::fake::FakeBackend::new((48_000, 48_000), 0);
+    let (backend, driver) = crate::audio_backend::fake::FakeBackend::new((48_000, 48_000));
     let engine = AudioEngine::with_backend(Box::new(backend)).unwrap();
     engine.set_oversampling_factor(1);
     engine.enable_graph_for_test(pool, 2, Some(2));
@@ -376,7 +376,7 @@ fn a_task_panicking_on_a_worker_silences_that_block_and_the_next_one_renders() {
 
 #[test]
 fn eight_panicking_blocks_in_a_row_ask_for_a_rebuild() {
-    let (backend, driver) = crate::audio_backend::fake::FakeBackend::new((48_000, 48_000), 0);
+    let (backend, driver) = crate::audio_backend::fake::FakeBackend::new((48_000, 48_000));
     let engine = AudioEngine::with_backend(Box::new(backend)).unwrap();
     engine.enable_graph_for_test(pool_of(2), 2, Some(2));
     let mut faults = Vec::new();
@@ -397,7 +397,7 @@ fn eight_panicking_blocks_in_a_row_ask_for_a_rebuild() {
 
 #[test]
 fn a_panic_under_a_write_guard_leaves_a_track_that_renders_the_next_block() {
-    let (backend, driver) = crate::audio_backend::fake::FakeBackend::new((48_000, 48_000), 0);
+    let (backend, driver) = crate::audio_backend::fake::FakeBackend::new((48_000, 48_000));
     let engine = AudioEngine::with_backend(Box::new(backend)).unwrap();
     engine.set_oversampling_factor(1);
     engine.enable_graph_for_test(pool_of(2), 2, Some(2));
@@ -958,7 +958,7 @@ fn the_cap_leaves_cores_for_captures_and_pipewire() {
 
 #[test]
 fn workers_peak_is_taken_and_reset() {
-    let (backend, driver) = crate::audio_backend::fake::FakeBackend::new((48_000, 48_000), 0);
+    let (backend, driver) = crate::audio_backend::fake::FakeBackend::new((48_000, 48_000));
     let engine = AudioEngine::with_backend(Box::new(backend)).unwrap();
     engine.set_oversampling_factor(1);
     engine.enable_graph_for_test(pool_of(2), 2, Some(2));

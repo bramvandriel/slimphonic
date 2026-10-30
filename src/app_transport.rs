@@ -640,7 +640,7 @@ mod stop_tests {
     /// too) and Master's are reset. Once: the next block sends nothing.
     #[test]
     fn stop_while_stopped_resets_and_ends_every_note() {
-        let (backend, driver) = FakeBackend::new((48_000, 48_000), 0);
+        let (backend, driver) = FakeBackend::new((48_000, 48_000));
         let engine = crate::audio::AudioEngine::with_backend(Box::new(backend)).unwrap();
         let master = engine.master_effects.clone();
         let mut app = SlimphonicApp::new(egui::Context::default(), Some(engine), None);
@@ -686,7 +686,7 @@ mod stop_tests {
     /// reset). Space while stopped plays, and is not a second Stop.
     #[test]
     fn space_stops_while_playing_and_plays_while_stopped() {
-        let (backend, driver) = FakeBackend::new((48_000, 48_000), 0);
+        let (backend, driver) = FakeBackend::new((48_000, 48_000));
         let engine = crate::audio::AudioEngine::with_backend(Box::new(backend)).unwrap();
         let mut app = SlimphonicApp::new(egui::Context::default(), Some(engine), None);
         let idx = app.add_track(InstrumentKind::Bus);
@@ -724,7 +724,7 @@ mod stop_tests {
     /// Pause keeps the playhead (Play resumes from it); Stop rewinds.
     #[test]
     fn pause_keeps_the_playhead_and_stop_rewinds() {
-        let (backend, driver) = FakeBackend::new((48_000, 48_000), 0);
+        let (backend, driver) = FakeBackend::new((48_000, 48_000));
         let engine = crate::audio::AudioEngine::with_backend(Box::new(backend)).unwrap();
         let mut app = SlimphonicApp::new(egui::Context::default(), Some(engine), None);
         app.toggle_playback();
@@ -748,7 +748,7 @@ mod stop_tests {
     }
 
     fn app_on_fake() -> (SlimphonicApp, crate::audio_backend::fake::FakeDriver) {
-        let (backend, driver) = FakeBackend::new((48_000, 48_000), 0);
+        let (backend, driver) = FakeBackend::new((48_000, 48_000));
         let engine = crate::audio::AudioEngine::with_backend(Box::new(backend)).unwrap();
         (
             SlimphonicApp::new(egui::Context::default(), Some(engine), None),

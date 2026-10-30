@@ -1303,7 +1303,7 @@ fn native_gui_idle_cost_live() {
         worst_ns: std::sync::atomic::AtomicU64,
     }
     const BLOCK: usize = 256;
-    let (backend, driver) = crate::audio_backend::fake::FakeBackend::new((48_000, 48_000), 0);
+    let (backend, driver) = crate::audio_backend::fake::FakeBackend::new((48_000, 48_000));
     let engine = crate::audio::AudioEngine::with_backend(Box::new(backend)).expect("fake device");
     let audio_stats = std::sync::Arc::new(AudioStats::default());
     let audio_stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -1799,7 +1799,7 @@ fn destroyed_editor_live_recreates() {
         armed: AtomicBool,
     }
     const BLOCK: usize = 256;
-    let (backend, driver) = crate::audio_backend::fake::FakeBackend::new((48_000, 48_000), 0);
+    let (backend, driver) = crate::audio_backend::fake::FakeBackend::new((48_000, 48_000));
     let engine = crate::audio::AudioEngine::with_backend(Box::new(backend)).expect("fake device");
     let watch = std::sync::Arc::new(AudioWatch::default());
     let audio_stop = std::sync::Arc::new(AtomicBool::new(false));

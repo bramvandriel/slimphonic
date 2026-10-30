@@ -41,9 +41,6 @@ pub struct ClapEffect {
     /// forwarded as the CLAP transport event (the Recorder arms itself
     /// on play).
     transport: Option<(crate::instrument::TransportInfo, u64)>,
-    /// The last `process()` return status, for the tests; the sleep rules
-    /// act on it as it comes back (`sleep`).
-    last_process_status: AtomicI32,
     /// Whether the plugin sleeps, and what wakes it (`sleep.rs`).
     sleep: AudioSleep,
     /// Meter/recorder values polled after every `process()` for the GUI
@@ -295,7 +292,6 @@ impl Effect for ClapEffect {
             let plugin_ptr = self.core.plugin_ptr;
             ((*plugin_ptr).process)(plugin_ptr, &process)
         };
-        self.last_process_status.store(status, Ordering::Relaxed);
         self.readouts
             .set_process_failed(status == CLAP_PROCESS_ERROR);
         // A failed block may not have applied its param events, so they are
@@ -387,11 +383,6 @@ impl ClapEffect {
                 sleep.clear(readouts);
             },
         ) && core.is_processing()
-    }
-
-    #[allow(dead_code)]
-    pub fn last_process_status(&self) -> i32 {
-        self.last_process_status.load(Ordering::Relaxed)
     }
 
     /// Never lets the plugin sleep: a reference render for the tests.
@@ -570,7 +561,6 @@ pub(super) unsafe fn effect_from_core(
         note_dialect,
         has_note_port,
         transport: None,
-        last_process_status: AtomicI32::new(CLAP_PROCESS_CONTINUE),
         sleep: AudioSleep::default(),
         readouts,
     };

@@ -1031,7 +1031,7 @@ mod automation_record_tests {
     }
 
     fn rig() -> Rig {
-        let (backend, driver) = FakeBackend::new((48_000, 48_000), 0);
+        let (backend, driver) = FakeBackend::new((48_000, 48_000));
         let engine = AudioEngine::with_backend(Box::new(backend)).unwrap();
         let mut app = SlimphonicApp::new(egui::Context::default(), Some(engine), None);
         app.midi.plug_for_test(&[PAD_PORT]);

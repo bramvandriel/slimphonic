@@ -68,7 +68,6 @@ pub(crate) enum RmbAction {
 }
 
 impl RmbAction {
-    #[allow(dead_code)] // the right-click sites (C3)
     pub(crate) fn other(self) -> RmbAction {
         match self {
             RmbAction::Delete => RmbAction::Menu,
@@ -138,7 +137,6 @@ impl Preset {
         Preset::Cubase,
     ];
 
-    #[allow(dead_code)] // the Controls dialog (C5) draws the preset row
     pub(crate) fn label(self) -> &'static str {
         match self {
             Preset::Slimphonic => "Default",
@@ -160,26 +158,15 @@ impl Preset {
             Preset::Custom => "custom",
         }
     }
-
-    #[allow(dead_code)] // C5 reads the saved preset id back
-    pub(crate) fn from_id(id: &str) -> Option<Preset> {
-        Preset::NAMED
-            .into_iter()
-            .chain([Preset::Custom])
-            .find(|p| p.id() == id)
-    }
 }
 
 /// What a gesture means; `describe` names its binding for help texts.
-#[allow(dead_code)] // the hover texts and the shortcuts help (C5) name every one
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Intention {
     SnapBypass,
-    FineAdjust,
     CopyDrag,
     ToggleSelect,
     RangeSelect,
-    AddBox,
     Rename,
     DeleteItem,
     ItemMenu,
@@ -210,10 +197,8 @@ impl Default for Controls {
     }
 }
 
-#[allow(dead_code)] // the setters and the right-click, rename and help queries arrive with C3-C5
 impl Controls {
     /// The named column; `Custom` is the Slimphonic default.
-    #[allow(dead_code)] // the dialog (C5) picks presets
     pub(crate) fn preset(preset: Preset) -> Controls {
         let mut c = Controls::preset_unrepaired(preset);
         c.repair();
@@ -504,7 +489,6 @@ impl Controls {
         };
         match intention {
             Intention::SnapBypass => format!("hold {} while dragging", self.precision.label()),
-            Intention::FineAdjust => format!("{}-drag", self.precision.label()),
             Intention::CopyDrag => format!("{}-drag", self.copy.label()),
             Intention::ToggleSelect => format!("{}+click", self.select.label()),
             Intention::RangeSelect => {
@@ -514,7 +498,6 @@ impl Controls {
                     "Shift+click".to_string()
                 }
             }
-            Intention::AddBox => format!("{}-drag from empty space", self.select.label()),
             Intention::Rename => match self.rename {
                 RenameGesture::ShiftClick => "Shift+click, F2 or Ctrl+R".to_string(),
                 RenameGesture::DoubleClick => "double-click, F2 or Ctrl+R".to_string(),

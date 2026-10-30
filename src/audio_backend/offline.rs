@@ -80,6 +80,7 @@ impl OfflineStream {
             stop: Arc::new(AtomicBool::new(false)),
             finished: Arc::new(AtomicBool::new(false)),
             observed: Arc::new(AtomicU32::new(0)),
+            // An export is not real time: the Test kind never asks the OS for it.
             worker_context: WorkerContext::new(next_generation(), WorkerContextKind::Test),
             paced: false,
             thread: None,
@@ -114,10 +115,6 @@ impl AudioStream for OfflineStream {
         }
     }
 
-    fn output_latency_ns(&self) -> u64 {
-        0
-    }
-
     fn start(&mut self) -> Result<(), String> {
         let Some((mut process, mut sink)) = self.pending.take() else {
             return Err("an offline stream runs once".to_string());
@@ -149,12 +146,10 @@ impl AudioStream for OfflineStream {
                         run_block(
                             &mut *process,
                             &clock,
-                            &[],
                             &mut output,
                             channels,
                             rate,
                             callback_ns,
-                            0,
                             0,
                             0,
                         );

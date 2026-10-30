@@ -1,7 +1,7 @@
 use crate::atomic_value::AtomicF32;
 use crate::audio_backend::{
-    AudioBackend, AudioStream, DuplexBlock, FrameClock, FrameTiming, InputDelivery, Process,
-    StreamCallbacks, StreamEvents, StreamFormat, StreamRequest,
+    AudioBackend, AudioStream, DuplexBlock, FrameClock, FrameTiming, Process, StreamCallbacks,
+    StreamEvents, StreamFormat, StreamRequest,
 };
 use crate::lock::{AudioMutex, LockIgnorePoison, RwLockIgnorePoison};
 use crate::published::Published;
@@ -427,14 +427,10 @@ impl AudioEngine {
         Ok(engine)
     }
 
-    /// Where live inputs are listed and opened, for a backend whose inputs
-    /// come through per-device captures; `None` when they arrive in the
-    /// audio block itself.
+    /// Where live inputs are listed and opened; `None` for a backend with
+    /// no inputs.
     pub fn input_backend(&self) -> Option<Arc<dyn crate::audio_input::AudioInputBackend>> {
-        match self.backend.inputs() {
-            InputDelivery::PerDeviceCapture(inputs) => Some(inputs),
-            InputDelivery::InBlock => None,
-        }
+        self.backend.inputs()
     }
 
     /// The engine's block/frame clock (see `EngineShared::frame_clock`).
@@ -1147,13 +1143,6 @@ impl StreamEvents for EngineShared {
     fn stream_error(&self, message: &str) {
         self.dropouts.stream_errors.fetch_add(1, Ordering::Relaxed);
         eprintln!("audio stream error: {message}");
-    }
-
-    /// Rebuilt by the GUI watchdog, as for a callback that keeps panicking.
-    fn shutdown(&self, reason: &str) {
-        self.dropouts.stream_errors.fetch_add(1, Ordering::Relaxed);
-        eprintln!("audio stream ended: {reason}");
-        self.needs_rebuild.store(true, Ordering::Release);
     }
 }
 

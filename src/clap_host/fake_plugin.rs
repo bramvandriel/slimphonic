@@ -17,7 +17,7 @@
 //! default) and answers `clap.tail` with `tail`, for the sleep rules.
 
 use super::*;
-use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::{AtomicI32, AtomicUsize};
 
 /// One note event the fake plugin's `process` was handed (`FakeState::events_seen`).
 #[derive(Clone, Copy, Debug, PartialEq)]

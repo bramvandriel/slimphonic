@@ -4486,8 +4486,7 @@ mod threads_setting_tests {
     #[test]
     fn auto_sets_the_cap_and_off_sets_zero() {
         crate::settings::with_temp_config_home(|| {
-            let (backend, _driver) =
-                crate::audio_backend::fake::FakeBackend::new((48_000, 48_000), 0);
+            let (backend, _driver) = crate::audio_backend::fake::FakeBackend::new((48_000, 48_000));
             let engine = audio::AudioEngine::with_backend(Box::new(backend)).unwrap();
             let mut app = SlimphonicApp::new(egui::Context::default(), Some(engine), None);
             assert_eq!(app.threads, crate::settings::Threads::Auto, "the default");

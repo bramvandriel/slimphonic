@@ -1250,8 +1250,7 @@ fn knob_ui_with_popups(
 /// of the usual sweep-from-one-end used for every other knob. A new,
 /// dedicated primitive (not a flag on `knob_ui`) so every existing
 /// caller stays completely untouched. `fill`: same convention as
-/// `knob_ui`'s own; see `vu_pan_knob_ui` for one with a VU-meter disc
-/// behind it instead.
+/// `knob_ui`'s own.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn pan_knob_ui(
     ui: &mut egui::Ui,
@@ -1354,7 +1353,7 @@ pub(crate) fn vu_knob_ui(
     response
 }
 
-/// The clip-warning flicker `vu_knob_ui`/`vu_pan_knob_ui` paint on top of
+/// The clip-warning flicker `vu_knob_ui` paints on top of
 /// the knob when clipping: a white disc that flashes irregularly (see
 /// `vu_clip_flicker_on`), the loudest thing on screen for a moment.
 /// Shared so the two don't each carry their own copy of the same logic.
@@ -1415,50 +1414,6 @@ pub(crate) fn knob_gesture_edge(
             GestureEdge::Begin
         },
     )
-}
-
-/// `vu_knob_ui`, but for a bipolar (pan-like) control — see `pan_knob_ui`
-/// for the arc-geometry difference this makes; everything else (VU disc,
-/// clip flicker) is identical. Not wired to any real call site yet: the
-/// Mixer/Master Pan knob is still the plain disc-and-pointer style (a
-/// separate, not-yet-done pass) — groundwork ready for it.
-#[allow(dead_code)]
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn vu_pan_knob_ui(
-    ui: &mut egui::Ui,
-    id: egui::Id,
-    value: &mut f32,
-    min: f32,
-    max: f32,
-    size: KnobSize,
-    default: f32,
-    format: KnobFormat,
-    vu_fill: Option<egui::Color32>,
-    clipping: bool,
-    ring_accent: egui::Color32,
-) -> egui::Response {
-    let size_px = size.px();
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(size_px, size_px), egui::Sense::hover());
-    let response = knob_at_rect(
-        ui,
-        rect,
-        id,
-        value,
-        min,
-        max,
-        default,
-        format,
-        KnobFace {
-            fill: vu_fill,
-            ring_accent: Some(ring_accent),
-            centered: true,
-        },
-        KnobPopups::Below,
-    );
-    if clipping {
-        paint_clip_flicker(ui, rect, size_px, id);
-    }
-    response
 }
 
 /// A bare round light (the disc `vu_knob_ui` paints behind a knob) for a

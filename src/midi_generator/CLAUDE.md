@@ -6,7 +6,7 @@ LFO-macher. See `docs/session-model.md`, "Core data-model patterns" and
 "Automation", and the design records, `docs/design-notes.md`, "20261010. MIDI
 generators / Schrittmacher" and "20261024. LFO-macher". The Browser's
 Generators group lists both templates through `GeneratorTemplate`
-(`Midi(GeneratorKind)` | `Lfo`, each with its `GeneratorTarget`), kept apart from
+(`Midi(GeneratorKind)` | `Lfo`), kept apart from
 `GeneratorKind` so no MIDI path can be handed the LFO.
 
 **The LFO-macher** has the same layering: `automation/lfo.rs` is pure (`LfoGenerator`,
@@ -38,7 +38,7 @@ preset shim files presets under the pseudo plugin id `com.slimphonic.
 generator.schrittmacher`, `.schrittmacher` files in `assets/presets/
 schrittmacher/`) and `ui/widgets/step_row.rs`, the reusable step-sequencer row (velocity per
 cell, any length) with `ui/widgets/note_selector.rs`'s two-box note picker
-(`widgets::note_selector`, over a note range).
+(`widgets::note_selector_edit`, over a note range).
 `project.rs`'s `GeneratorData` is the hand-mapped schema (rates, modes
 and phase as strings, steps as 16-character strings), validated into
 `LoadWarnings`.

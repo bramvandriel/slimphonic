@@ -732,7 +732,7 @@ fn a_reactivation_while_asleep_stops_it_once() {
 fn live_events_wake_a_sleeping_instrument_through_the_engine() {
     use crate::audio_backend::fake::FakeBackend;
     const ENGINE_BLOCK: usize = 256;
-    let (backend, driver) = FakeBackend::new((48_000, 48_000), 0);
+    let (backend, driver) = FakeBackend::new((48_000, 48_000));
     let engine =
         crate::audio::AudioEngine::with_backend(Box::new(backend)).expect("the fake device opens");
     engine.set_oversampling_factor(1);

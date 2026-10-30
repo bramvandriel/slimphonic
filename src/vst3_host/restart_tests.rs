@@ -584,7 +584,7 @@ struct Rig {
 }
 
 fn rig() -> Rig {
-    let (backend, driver) = FakeBackend::new((48_000, 48_000), 0);
+    let (backend, driver) = FakeBackend::new((48_000, 48_000));
     let engine = AudioEngine::with_backend(Box::new(backend)).expect("the fake device opens");
     engine.set_oversampling_factor(1);
     let mut app = crate::SlimphonicApp::new(egui::Context::default(), Some(engine), None);
@@ -649,7 +649,7 @@ fn a_restart_while_the_engine_renders_passes_dry_only_during_the_cycle() {
 /// The same for an instrument: silent only during its cycle.
 #[test]
 fn an_instrument_restart_is_silent_only_during_the_cycle() {
-    let (backend, driver) = FakeBackend::new((48_000, 48_000), 0);
+    let (backend, driver) = FakeBackend::new((48_000, 48_000));
     let engine = AudioEngine::with_backend(Box::new(backend)).expect("the fake device opens");
     engine.set_oversampling_factor(1);
     let mut app = crate::SlimphonicApp::new(egui::Context::default(), Some(engine), None);

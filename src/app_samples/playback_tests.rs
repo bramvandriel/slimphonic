@@ -15,7 +15,7 @@ const SETTLE: usize = 4_096;
 /// the test signal, placed at `start_beat`, with the loop over the song
 /// as `update()` sets it. The file stays until `TempFile` drops.
 fn app_with_clip(name: &str, start_beat: f32) -> (SlimphonicApp, FakeDriver, TempFile) {
-    let (backend, driver) = FakeBackend::new((RATE, RATE), 0);
+    let (backend, driver) = FakeBackend::new((RATE, RATE));
     let engine = crate::audio::AudioEngine::with_backend(Box::new(backend)).unwrap();
     engine.set_oversampling_factor(1);
     let mut app = SlimphonicApp::new(egui::Context::default(), Some(engine), None);
@@ -100,7 +100,7 @@ fn a_sample_that_lands_under_a_playing_clip_sounds_from_the_playhead() {
 /// `2 * 100 / 120` s (1.667 s) of audio and then nothing.
 #[test]
 fn a_clip_stretched_to_the_song_tempo_plays_its_stretched_length() {
-    let (backend, driver) = FakeBackend::new((RATE, RATE), 0);
+    let (backend, driver) = FakeBackend::new((RATE, RATE));
     let engine = crate::audio::AudioEngine::with_backend(Box::new(backend)).unwrap();
     engine.set_oversampling_factor(1);
     let mut app = SlimphonicApp::new(egui::Context::default(), Some(engine), None);

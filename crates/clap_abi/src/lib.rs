@@ -1011,7 +1011,6 @@ pub struct ClapHostPresetLoad {
 
 pub const CLAP_EXT_STATE_CONTEXT: &[u8] = b"clap.state-context/2\0";
 pub const CLAP_STATE_CONTEXT_FOR_PRESET: u32 = 1;
-#[allow(dead_code)] // named for completeness with the spec; this host never actually requests a FOR_DUPLICATE save
 pub const CLAP_STATE_CONTEXT_FOR_DUPLICATE: u32 = 2;
 pub const CLAP_STATE_CONTEXT_FOR_PROJECT: u32 = 3;
 

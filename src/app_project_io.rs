@@ -2542,7 +2542,7 @@ mod save_as_tests {
         crate::settings::with_temp_config_home(|| {
             let on_fake = || {
                 let (backend, _driver) =
-                    crate::audio_backend::fake::FakeBackend::new((48_000, 48_000), 0);
+                    crate::audio_backend::fake::FakeBackend::new((48_000, 48_000));
                 let engine = crate::audio::AudioEngine::with_backend(Box::new(backend)).unwrap();
                 SlimphonicApp::new(egui::Context::default(), Some(engine), None)
             };
@@ -2588,7 +2588,7 @@ mod save_as_tests {
         crate::settings::with_temp_config_home(|| {
             let on_fake = || {
                 let (backend, _driver) =
-                    crate::audio_backend::fake::FakeBackend::new((48_000, 48_000), 0);
+                    crate::audio_backend::fake::FakeBackend::new((48_000, 48_000));
                 let engine = crate::audio::AudioEngine::with_backend(Box::new(backend)).unwrap();
                 SlimphonicApp::new(egui::Context::default(), Some(engine), None)
             };
@@ -2620,7 +2620,7 @@ mod save_as_tests {
         crate::settings::with_temp_config_home(|| {
             let on_fake = || {
                 let (backend, _driver) =
-                    crate::audio_backend::fake::FakeBackend::new((48_000, 48_000), 0);
+                    crate::audio_backend::fake::FakeBackend::new((48_000, 48_000));
                 let engine = crate::audio::AudioEngine::with_backend(Box::new(backend)).unwrap();
                 SlimphonicApp::new(egui::Context::default(), Some(engine), None)
             };
@@ -2654,7 +2654,7 @@ mod save_as_tests {
         crate::settings::with_temp_config_home(|| {
             let on_fake = || {
                 let (backend, _driver) =
-                    crate::audio_backend::fake::FakeBackend::new((48_000, 48_000), 0);
+                    crate::audio_backend::fake::FakeBackend::new((48_000, 48_000));
                 let engine = crate::audio::AudioEngine::with_backend(Box::new(backend)).unwrap();
                 SlimphonicApp::new(egui::Context::default(), Some(engine), None)
             };
@@ -2707,7 +2707,7 @@ mod save_as_tests {
         crate::settings::with_temp_config_home(|| {
             let on_fake = || {
                 let (backend, _driver) =
-                    crate::audio_backend::fake::FakeBackend::new((48_000, 48_000), 0);
+                    crate::audio_backend::fake::FakeBackend::new((48_000, 48_000));
                 let engine = crate::audio::AudioEngine::with_backend(Box::new(backend)).unwrap();
                 SlimphonicApp::new(egui::Context::default(), Some(engine), None)
             };

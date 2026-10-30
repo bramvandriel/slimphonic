@@ -1727,7 +1727,7 @@ mod tests {
     /// instrument and a halving effect, and a one-bar MIDI clip so the song
     /// has a length.
     fn rig() -> Rig {
-        let (backend, driver) = FakeBackend::new((48_000, 48_000), 0);
+        let (backend, driver) = FakeBackend::new((48_000, 48_000));
         let engine = audio::AudioEngine::with_backend(Box::new(backend)).unwrap();
         let mut app = SlimphonicApp::new(egui::Context::default(), Some(engine), None);
         let idx = app.add_empty_instrument_track();
@@ -2057,7 +2057,7 @@ mod tests {
     }
 
     fn reopen(dir: &Path) -> (SlimphonicApp, FakeDriver) {
-        let (backend, driver) = FakeBackend::new((48_000, 48_000), 0);
+        let (backend, driver) = FakeBackend::new((48_000, 48_000));
         let engine = audio::AudioEngine::with_backend(Box::new(backend)).unwrap();
         let mut app = SlimphonicApp::new(egui::Context::default(), Some(engine), None);
         app.open_project(dir.to_path_buf()).unwrap();

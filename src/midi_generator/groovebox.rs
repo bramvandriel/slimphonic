@@ -147,6 +147,7 @@ impl Groovebox {
     }
 
     /// Keeps Length on the meter's list, moving it to the nearest allowed value.
+    #[cfg(test)]
     pub(crate) fn fit_length_to(&mut self, ts: TimeSignature) {
         self.length = nearest_length(ts, self.length);
     }

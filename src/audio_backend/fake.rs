@@ -1,5 +1,5 @@
 //! A test backend with no sound server: the test itself pumps each block
-//! (`FakeDriver::pump`), with scripted input channels, and reads back
+//! (`FakeDriver::pump`) and reads back
 //! what the engine rendered. Streams open, start, stop and reopen through
 //! the real [`AudioBackend`] trait, so the engine's stream handling is
 //! exercised exactly as on a real device.
@@ -15,17 +15,14 @@ use std::sync::{Arc, Mutex};
 
 use super::worker_context::{next_generation, WorkerContext, WorkerContextKind};
 use super::{
-    frames_to_ns, run_block, AudioBackend, AudioStream, DeviceInfo, FrameClock, InputDelivery,
-    Process, StreamCallbacks, StreamEvents, StreamFormat, StreamRequest,
+    frames_to_ns, run_block, AudioBackend, AudioStream, DeviceInfo, FrameClock, Process,
+    StreamCallbacks, StreamEvents, StreamFormat, StreamRequest,
 };
 use crate::audio_input::{
     AudioInputBackend, DeviceProducer, DeviceRegistry, InputCapture, InputPick, InputSource,
     InputSourceKind,
 };
 use crate::lock::LockIgnorePoison;
-
-/// The most input channels a fake device can script.
-pub const MAX_INPUTS: usize = 8;
 
 /// See the module doc. Clone-free: pair it with the [`FakeDriver`] from
 /// [`FakeBackend::new`].
@@ -47,12 +44,10 @@ struct FakeDevice {
     requests: Vec<StreamRequest>,
     stream: Option<OpenStream>,
     next_stream_id: u64,
-    /// One `Vec` per scripted input channel, each at least one block long.
-    inputs: Vec<Vec<f32>>,
     output: Vec<f32>,
     /// The reported output latency of every block.
     output_latency_ns: u64,
-    /// Per-device captures instead of in-block inputs, when set.
+    /// The per-device captures this device hands out, when set.
     capture_inputs: Option<Arc<FakeInputBackend>>,
 }
 
@@ -68,17 +63,14 @@ struct OpenStream {
 }
 
 impl FakeBackend {
-    /// A stereo device offering `rate_range`, with `input_channels`
-    /// scripted (silent) input channels delivered in every block.
-    pub fn new(rate_range: (u32, u32), input_channels: usize) -> (Self, FakeDriver) {
-        assert!(input_channels <= MAX_INPUTS);
+    /// A stereo device offering `rate_range`.
+    pub fn new(rate_range: (u32, u32)) -> (Self, FakeDriver) {
         let device = Arc::new(Mutex::new(FakeDevice {
             rate_range,
             out_channels: 2,
             requests: Vec::new(),
             stream: None,
             next_stream_id: 0,
-            inputs: vec![Vec::new(); input_channels],
             output: Vec::new(),
             output_latency_ns: 0,
             capture_inputs: None,
@@ -99,7 +91,7 @@ impl FakeBackend {
         rate_range: (u32, u32),
         inputs: Arc<FakeInputBackend>,
     ) -> (Self, FakeDriver) {
-        let (backend, driver) = Self::new(rate_range, 0);
+        let (backend, driver) = Self::new(rate_range);
         backend.device.lock_ignore_poison().capture_inputs = Some(inputs);
         (backend, driver)
     }
@@ -114,12 +106,6 @@ impl AudioBackend for FakeBackend {
         let device = self.device.lock_ignore_poison();
         Ok(vec![DeviceInfo {
             name: "Fake device".to_string(),
-            input_channels: (1..=device.inputs.len())
-                .map(|n| format!("In {n}"))
-                .collect(),
-            output_channels: (1..=device.out_channels)
-                .map(|n| format!("Out {n}"))
-                .collect(),
             rate_range: device.rate_range,
             preferred_rate: 48_000.clamp(device.rate_range.0, device.rate_range.1),
         }])
@@ -169,11 +155,9 @@ impl AudioBackend for FakeBackend {
         }))
     }
 
-    fn inputs(&self) -> InputDelivery {
-        match &self.device.lock_ignore_poison().capture_inputs {
-            Some(inputs) => InputDelivery::PerDeviceCapture(inputs.clone()),
-            None => InputDelivery::InBlock,
-        }
+    fn inputs(&self) -> Option<Arc<dyn AudioInputBackend>> {
+        let inputs = self.device.lock_ignore_poison().capture_inputs.clone()?;
+        Some(inputs)
     }
 }
 
@@ -200,10 +184,6 @@ impl AudioStream for FakeStream {
             0 => None,
             n => Some(n),
         }
-    }
-
-    fn output_latency_ns(&self) -> u64 {
-        self.device.lock_ignore_poison().output_latency_ns
     }
 
     fn start(&mut self) -> Result<(), String> {
@@ -241,7 +221,6 @@ impl FakeDriver {
         let mut device = self.device.lock_ignore_poison();
         let FakeDevice {
             stream,
-            inputs,
             output,
             output_latency_ns,
             ..
@@ -252,25 +231,15 @@ impl FakeDriver {
         }
         output.resize(frames * stream.out_channels, 0.0);
         stream.observed.store(frames as u32, Ordering::Relaxed);
-        let input_count = inputs.len();
-        for channel in inputs.iter_mut().filter(|c| c.len() < frames) {
-            channel.resize(frames, 0.0);
-        }
-        let mut input_refs: [&[f32]; MAX_INPUTS] = [&[]; MAX_INPUTS];
-        for (r, channel) in input_refs.iter_mut().zip(inputs.iter()) {
-            *r = &channel[..frames];
-        }
         let callback_ns = frames_to_ns(stream.clock.frames(), stream.sample_rate) as u64;
         run_block(
             &mut *stream.process,
             &stream.clock,
-            &input_refs[..input_count],
             output,
             stream.out_channels,
             stream.sample_rate,
             callback_ns,
             *output_latency_ns,
-            0,
             0,
         );
         true
@@ -286,12 +255,6 @@ impl FakeDriver {
     /// The last pumped block's interleaved output.
     pub fn output(&self) -> Vec<f32> {
         self.device.lock_ignore_poison().output.clone()
-    }
-
-    /// Scripts input channel `channel`: each pump hands the block its
-    /// first `frames` samples.
-    pub fn set_input(&self, channel: usize, samples: Vec<f32>) {
-        self.device.lock_ignore_poison().inputs[channel] = samples;
     }
 
     /// Every later block reports `ns` of output latency.
@@ -312,11 +275,6 @@ impl FakeDriver {
     /// Reports an xrun, as the backend's audio thread would.
     pub fn xrun(&self) {
         self.events().xrun();
-    }
-
-    /// Ends the stream from the backend's side.
-    pub fn shutdown(&self, reason: &str) {
-        self.events().shutdown(reason);
     }
 
     /// Reports a stream error.
@@ -414,14 +372,12 @@ impl AudioInputBackend for FakeInputBackend {
     }
 }
 
-/// Counts processed blocks and keeps the last block's stamps and first
-/// input channel, for testing the backend plumbing without the engine.
+/// Counts processed blocks and keeps the last block's first frame, for
+/// testing the backend plumbing without the engine.
 #[derive(Default)]
 pub struct Recorder {
     pub blocks: AtomicU64,
-    pub last_block_index: AtomicU64,
     pub last_first_frame: AtomicU64,
-    pub last_input: Mutex<Vec<f32>>,
 }
 
 /// A [`Process`] that records into a shared [`Recorder`].
@@ -431,13 +387,8 @@ impl Process for RecordingProcess {
     fn process(&mut self, block: &mut super::DuplexBlock<'_>) {
         let r = &self.0;
         r.blocks.fetch_add(1, Ordering::Relaxed);
-        r.last_block_index
-            .store(block.block_index, Ordering::Relaxed);
         r.last_first_frame
             .store(block.first_frame, Ordering::Relaxed);
-        if let Some(first) = block.inputs.first() {
-            *r.last_input.lock_ignore_poison() = first.to_vec();
-        }
         block.output.fill(0.25);
     }
 }
@@ -447,7 +398,6 @@ impl Process for RecordingProcess {
 pub struct CountingEvents {
     pub xruns: AtomicU64,
     pub errors: AtomicU64,
-    pub shutdowns: AtomicU64,
 }
 
 impl StreamEvents for CountingEvents {
@@ -456,9 +406,6 @@ impl StreamEvents for CountingEvents {
     }
     fn stream_error(&self, _message: &str) {
         self.errors.fetch_add(1, Ordering::Relaxed);
-    }
-    fn shutdown(&self, _reason: &str) {
-        self.shutdowns.fetch_add(1, Ordering::Relaxed);
     }
 }
 
@@ -491,7 +438,7 @@ mod tests {
 
     #[test]
     fn a_stream_processes_only_while_started() {
-        let (mut backend, driver) = FakeBackend::new((44_100, 96_000), 0);
+        let (mut backend, driver) = FakeBackend::new((44_100, 96_000));
         let (mut stream, recorder, _clock) = open_recording(&mut backend, 48_000);
         assert!(!driver.pump(64), "opened, not started");
         stream.start().unwrap();
@@ -508,24 +455,18 @@ mod tests {
     }
 
     #[test]
-    fn scripted_inputs_arrive_in_the_block_with_its_stamps() {
-        let (mut backend, driver) = FakeBackend::new((48_000, 48_000), 2);
+    fn each_block_is_stamped_where_the_last_one_ended() {
+        let (mut backend, driver) = FakeBackend::new((48_000, 48_000));
         let (mut stream, recorder, clock) = open_recording(&mut backend, 48_000);
         stream.start().unwrap();
-        driver.set_input(0, (0..100).map(|i| i as f32).collect());
         driver.pump_blocks(3, 32);
-        assert_eq!(
-            *recorder.last_input.lock_ignore_poison(),
-            (0..32).map(|i| i as f32).collect::<Vec<_>>()
-        );
-        assert_eq!(recorder.last_block_index.load(Ordering::Relaxed), 2);
         assert_eq!(recorder.last_first_frame.load(Ordering::Relaxed), 64);
         assert_eq!((clock.blocks(), clock.frames()), (3, 96));
     }
 
     #[test]
     fn a_rate_outside_the_device_range_is_refused() {
-        let (mut backend, _driver) = FakeBackend::new((44_100, 48_000), 0);
+        let (mut backend, _driver) = FakeBackend::new((44_100, 48_000));
         let result = backend.open(
             StreamRequest {
                 sample_rate: 96_000,

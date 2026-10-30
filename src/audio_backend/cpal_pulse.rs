@@ -1,19 +1,16 @@
 //! The cpal + libpulse backend: output through cpal's default device
 //! (ALSA on Linux, which PipeWire's ALSA layer usually serves), inputs
 //! through one libpulse capture per bound track (`pulse_input.rs`). The
-//! default backend today and, once a JACK backend exists, the fallback
-//! for machines without one (`plans/20260927.JackAndRecordingRobustness.
-//! md` 9h).
+//! default backend.
 
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 
 use super::worker_context::{next_generation, WorkerContext, WorkerContextKind};
 use super::{
-    run_block, AudioBackend, AudioStream, DeviceInfo, InputDelivery, StreamCallbacks, StreamFormat,
-    StreamRequest,
+    run_block, AudioBackend, AudioStream, DeviceInfo, StreamCallbacks, StreamFormat, StreamRequest,
 };
 use crate::audio_input::AudioInputBackend;
 use crate::platform::rt::current_thread_id;
@@ -54,8 +51,6 @@ impl AudioBackend for CpalPulseBackend {
         let (min_rate, max_rate) = (range.min_sample_rate().0, range.max_sample_rate().0);
         Ok(vec![DeviceInfo {
             name: device.name().unwrap_or_else(|_| "<unknown>".to_string()),
-            input_channels: Vec::new(),
-            output_channels: (1..=range.channels()).map(|n| format!("Out {n}")).collect(),
             rate_range: (min_rate, max_rate),
             preferred_rate: pick_target_sample_rate(min_rate, max_rate),
         }])
@@ -104,8 +99,7 @@ impl AudioBackend for CpalPulseBackend {
         } = callbacks;
         let mut process = make_process(&format);
         let observed = Arc::new(AtomicU32::new(0));
-        let latency = Arc::new(AtomicU64::new(0));
-        let (callback_observed, callback_latency) = (observed.clone(), latency.clone());
+        let callback_observed = observed.clone();
         let error_events = events.clone();
         let mut priority_tid_sent = false;
         // Priority escalation happens on the helper thread; here it's one
@@ -150,18 +144,15 @@ impl AudioBackend for CpalPulseBackend {
                         frames as u64 * 1_000_000_000 / sample_rate.max(1) as u64,
                         |d| d.as_nanos() as u64,
                     );
-                    callback_latency.store(latency_ns, Ordering::Relaxed);
                     // Inputs come through the per-device captures, not here.
                     run_block(
                         &mut *process,
                         &clock,
-                        &[],
                         output,
                         out_channels,
                         sample_rate,
                         callback_ns,
                         latency_ns,
-                        0,
                         device_buffer_frames,
                     );
                 },
@@ -173,13 +164,12 @@ impl AudioBackend for CpalPulseBackend {
             stream,
             format,
             observed,
-            latency,
             worker_context: WorkerContext::new(next_generation(), WorkerContextKind::LinuxRt),
         }))
     }
 
-    fn inputs(&self) -> InputDelivery {
-        InputDelivery::PerDeviceCapture(self.input.clone())
+    fn inputs(&self) -> Option<Arc<dyn AudioInputBackend>> {
+        Some(self.input.clone())
     }
 }
 
@@ -191,7 +181,6 @@ struct CpalStream {
     /// Frames per callback as actually observed (cpal doesn't report what
     /// `BufferSize::Default` resolves to); zero until the first callback.
     observed: Arc<AtomicU32>,
-    latency: Arc<AtomicU64>,
     worker_context: WorkerContext,
 }
 
@@ -209,10 +198,6 @@ impl AudioStream for CpalStream {
             0 => None,
             n => Some(n),
         }
-    }
-
-    fn output_latency_ns(&self) -> u64 {
-        self.latency.load(Ordering::Relaxed)
     }
 
     fn start(&mut self) -> Result<(), String> {

@@ -505,7 +505,7 @@ struct Rig {
 
 fn rig() -> Rig {
     let ctx = crate::fonts::context();
-    let (backend, driver) = crate::audio_backend::fake::FakeBackend::new((48_000, 48_000), 0);
+    let (backend, driver) = crate::audio_backend::fake::FakeBackend::new((48_000, 48_000));
     let engine = crate::audio::AudioEngine::with_backend(Box::new(backend)).unwrap();
     let mut app = SlimphonicApp::new(ctx.clone(), Some(engine), None);
     let a = app.add_empty_instrument_track();

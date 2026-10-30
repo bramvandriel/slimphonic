@@ -2,9 +2,7 @@
 //! simplified momentary LUFS (BS.1770 K-weighting + mean-square, no
 //! gating or integration), plus VU ballistics. Peak dBFS uses the
 //! amplitude convention (20·log10, -6 dB = half amplitude) so the
-//! numbers match other DAWs. `dba_rms`/`lufs_momentary` have no meter
-//! consumer yet, hence the blanket allow.
-#![allow(dead_code)]
+//! numbers match other DAWs.
 
 use loudness::IirFilter;
 pub use loudness::KWeighting;
@@ -96,13 +94,10 @@ impl AWeighting {
     pub fn process(&mut self, sample: f32) -> f32 {
         self.filter.process_sample(sample as f64) as f32
     }
-
-    pub fn reset(&mut self) {
-        self.filter.reset();
-    }
 }
 
 /// A-weighted RMS in dB relative to full scale; not capped at 0.
+#[cfg(test)]
 pub fn dba_rms(samples: &[f32], weighting: &mut AWeighting) -> f32 {
     if samples.is_empty() {
         return f32::NEG_INFINITY;
@@ -160,6 +155,7 @@ pub fn dbfs_peak_channel(samples: &[f32], channel: usize, num_channels: usize) -
 }
 
 /// RMS dBFS of the block.
+#[cfg(test)]
 pub fn dbfs_rms(samples: &[f32]) -> f32 {
     if samples.is_empty() {
         return f32::NEG_INFINITY;

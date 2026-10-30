@@ -437,6 +437,7 @@ pub(crate) fn current_thread_id() -> i32 {
 
 /// Whether the calling thread is `SCHED_FIFO` or `SCHED_RR` right now
 /// (a `SIGXCPU` demotion turns it into `SCHED_OTHER`).
+// Tests never request real time, so only the product calls these two.
 #[cfg_attr(test, allow(dead_code))]
 pub(crate) fn current_thread_is_realtime() -> bool {
     is_realtime_policy(scheduling_policy(0))

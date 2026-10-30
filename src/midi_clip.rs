@@ -877,7 +877,7 @@ pub(crate) fn pitch_class_name_in_key(note: u8, key: Option<NoteKey>) -> String 
 /// The inverse of `note_name`: "D#3", "C-1", "G9". Case-insensitive, flats
 /// ("Bb2") accepted as an input convenience; `None` for anything else or a
 /// result outside 0..=127.
-#[allow(dead_code)] // first caller is the generator editor (G4)
+#[cfg(test)]
 pub(crate) fn parse_note_name(text: &str) -> Option<u8> {
     let text = text.trim();
     let mut chars = text.chars();
@@ -1051,9 +1051,7 @@ mod tests {
     fn entry(name: &str, key: i16) -> crate::clap_host::ClapNoteNameEntry {
         crate::clap_host::ClapNoteNameEntry {
             name: name.to_string(),
-            port: -1,
             key,
-            channel: -1,
         }
     }
 

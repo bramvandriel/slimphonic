@@ -152,16 +152,6 @@ impl BandType {
             BandType::Filter(FilterKind::HighShelf) => "High Shelf",
         }
     }
-
-    /// Not read yet: groundwork for a GUI deciding whether to show a
-    /// band's Slope control.
-    #[allow(dead_code)]
-    fn shows_slope(self) -> bool {
-        matches!(
-            self,
-            BandType::Filter(FilterKind::LowPass) | BandType::Filter(FilterKind::HighPass)
-        )
-    }
 }
 
 /// Which of a band's parameters: the low digit of its ids.

@@ -310,6 +310,8 @@ impl Vst3Core {
             vtbl: &EVENT_LIST_VTBL,
             notes: Vec::new(),
         };
+        // The `BusBuffers` are never read: they stay alive because `ProcessData`
+        // holds raw pointers into them.
         struct Data(ProcessData, #[allow(dead_code)] BusBuffers, ParamChangesObj);
         // Only the helper thread touches it, while this thread waits.
         unsafe impl Send for Data {}

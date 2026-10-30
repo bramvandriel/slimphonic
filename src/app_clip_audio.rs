@@ -447,7 +447,7 @@ mod tests {
     /// An app on the fake backend with one Samples track holding a clip of a two-second
     /// wav at beat 4. The wav is the caller's to delete.
     fn app_with_clip(name: &str) -> (SlimphonicApp, PathBuf) {
-        let (backend, _driver) = FakeBackend::new((RATE, RATE), 0);
+        let (backend, _driver) = FakeBackend::new((RATE, RATE));
         let engine = crate::audio::AudioEngine::with_backend(Box::new(backend)).unwrap();
         let mut app = SlimphonicApp::new(egui::Context::default(), Some(engine), None);
         let idx = app.add_track(InstrumentKind::Sample);

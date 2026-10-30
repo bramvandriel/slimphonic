@@ -31,6 +31,7 @@ mod app_missing;
 mod app_plugin_host;
 mod app_project_io;
 mod app_routing;
+mod app_rt_raise;
 mod app_samples;
 mod app_smoke;
 mod app_tracks;
@@ -50,22 +51,17 @@ mod edit_history;
 mod editor_window;
 mod effects;
 mod embedded_gui;
-// The Export dialog (plan unit E5) is the first caller.
-#[allow(dead_code)]
 mod export_pipeline;
 mod fd_waker;
 mod instrument;
+#[cfg(test)]
+mod keyboard_chord_tests;
 mod ladspa;
 mod live_events;
 mod load_safety;
-// The loop range model; the engine, app and ruler wire it up in T3-T6.
-mod app_rt_raise;
-#[cfg(test)]
-mod keyboard_chord_tests;
 mod lock;
 #[cfg(test)]
 mod lock_discipline_tests;
-#[allow(dead_code)]
 mod loop_range;
 mod metering;
 mod midi;
@@ -108,7 +104,6 @@ mod rt_priority;
 mod sample_preview;
 mod selection;
 mod settings;
-#[allow(dead_code)]
 mod sndfile;
 mod span_edit;
 mod take_drift;
@@ -541,9 +536,6 @@ const BUNDLED_TRANSIENT_SHAPER_ID: &str = "com.slimphonic.transient_shaper";
 #[derive(Clone, Copy, PartialEq)]
 enum InstrumentKind {
     Sampler,
-    // Reached through the generic discovered-plugin path now; kept for the
-    // match arms and tests.
-    #[allow(dead_code)]
     TriadicSynth,
     Bus,
     /// The basic Samples track: sample-clip playback, no input.

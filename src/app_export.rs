@@ -312,7 +312,7 @@ pub(crate) mod live_support {
     pub(crate) fn render_note_offline(
         instrument: Box<dyn crate::instrument::Instrument>,
     ) -> Vec<f32> {
-        let (backend, _driver) = FakeBackend::new((48_000, 48_000), 0);
+        let (backend, _driver) = FakeBackend::new((48_000, 48_000));
         let engine = crate::audio::AudioEngine::with_backend(Box::new(backend)).unwrap();
         let mut app = SlimphonicApp::new(egui::Context::default(), Some(engine), None);
         let idx = app.add_track(crate::InstrumentKind::Bus);
@@ -366,7 +366,7 @@ mod tests {
 
     #[test]
     fn recording_blocks_export() {
-        let (backend, _driver) = FakeBackend::new((48_000, 48_000), 0);
+        let (backend, _driver) = FakeBackend::new((48_000, 48_000));
         let engine = crate::audio::AudioEngine::with_backend(Box::new(backend)).unwrap();
         let mut app = SlimphonicApp::new(egui::Context::default(), Some(engine), None);
         assert_eq!(app.export_blocked_reason(), None);

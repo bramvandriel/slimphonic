@@ -53,7 +53,7 @@ fn app_with_bus() -> (SlimphonicApp, usize) {
 }
 
 fn app_on_fake() -> (SlimphonicApp, crate::audio_backend::fake::FakeDriver) {
-    let (backend, driver) = FakeBackend::new((48_000, 48_000), 0);
+    let (backend, driver) = FakeBackend::new((48_000, 48_000));
     let engine = crate::audio::AudioEngine::with_backend(Box::new(backend)).unwrap();
     (
         SlimphonicApp::new(egui::Context::default(), Some(engine), None),

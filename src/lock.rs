@@ -48,10 +48,10 @@ impl<T> LockIgnorePoison<T> for Mutex<T> {
 /// graph hands between tracks). `Err(WouldBlock)` only when another
 /// thread holds a conflicting guard.
 pub trait RwLockIgnorePoison<T> {
-    // The blocking pair is for the GUI side and tests; nothing calls it yet.
-    #[allow(dead_code)]
+    // The blocking pair is for tests; the product only try-locks.
+    #[cfg_attr(not(test), allow(dead_code))]
     fn read_ignore_poison(&self) -> RwLockReadGuard<'_, T>;
-    #[allow(dead_code)]
+    #[cfg_attr(not(test), allow(dead_code))]
     fn write_ignore_poison(&self) -> RwLockWriteGuard<'_, T>;
     fn try_read_ignore_poison(&self) -> Result<RwLockReadGuard<'_, T>, WouldBlock>;
     fn try_write_ignore_poison(&self) -> Result<RwLockWriteGuard<'_, T>, WouldBlock>;

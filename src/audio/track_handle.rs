@@ -989,7 +989,7 @@ impl TrackHandle {
 
     /// A live pitch wheel from `midi::handle_midi_message`. Takes pitch
     /// bend over from clip-bound automation for the rest of the pass.
-    #[allow(dead_code)] // the untagged family: only tests call it since the router tags
+    #[cfg(test)] // the untagged family: only tests call it since the router tags
     pub fn pitch_bend(&self, value_14bit: u16) {
         self.pitch_bend_from(crate::live_events::LiveSource::NONE, value_14bit);
     }
@@ -1006,7 +1006,7 @@ impl TrackHandle {
     /// A live MIDI CC from a hardware controller (`midi::handle_midi_message`).
     /// Takes CC `cc` over from clip-bound automation for the rest of the
     /// pass.
-    #[allow(dead_code)] // the untagged family: only tests call it since the router tags
+    #[cfg(test)] // the untagged family: only tests call it since the router tags
     pub fn control_change(&self, cc: u8, value: u8) {
         self.control_change_from(crate::live_events::LiveSource::NONE, cc, value);
     }

@@ -82,7 +82,7 @@ struct Rig {
 }
 
 fn rig() -> Rig {
-    let (backend, driver) = FakeBackend::new((48_000, 48_000), 0);
+    let (backend, driver) = FakeBackend::new((48_000, 48_000));
     let engine = AudioEngine::with_backend(Box::new(backend)).expect("the fake device opens");
     engine.set_oversampling_factor(1);
     let mut app = crate::SlimphonicApp::new(egui::Context::default(), Some(engine), None);

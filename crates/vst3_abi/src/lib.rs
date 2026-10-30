@@ -44,11 +44,8 @@ pub const K_RESULT_TRUE: TResult = 0;
 pub const K_RESULT_FALSE: TResult = 1;
 pub const K_INVALID_ARGUMENT: TResult = 2;
 pub const K_NOT_IMPLEMENTED: TResult = 3;
-#[allow(dead_code)]
 pub const K_INTERNAL_ERROR: TResult = 4;
-#[allow(dead_code)]
 pub const K_NOT_INITIALIZED: TResult = 5;
-#[allow(dead_code)]
 pub const K_OUT_OF_MEMORY: TResult = 6;
 
 /// A 16-byte `TUID` from 4 big-endian longs, as `INLINE_UID` does on
@@ -245,7 +242,6 @@ pub struct IComponent {
 // IAudioProcessor (`ivstaudioprocessor.h`): inherits `FUnknown` directly.
 
 pub const SAMPLE_SIZE_32: i32 = 0;
-#[allow(dead_code)]
 pub const SAMPLE_SIZE_64: i32 = 1;
 
 /// `ProcessModes`: `kRealtime`, `kOffline` (`kPrefetch` is 1).

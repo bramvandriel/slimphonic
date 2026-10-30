@@ -30,6 +30,7 @@ pub(crate) fn already_realtime(_tid: i32) -> Option<RtOutcome> {
     None
 }
 
+// Tests never request real time, so only the product calls these two.
 #[cfg_attr(test, allow(dead_code))]
 pub(crate) fn current_thread_is_realtime() -> bool {
     false

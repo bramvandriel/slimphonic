@@ -2,6 +2,7 @@
 //! Each row is a bank of up to 16 steps with its own rate and length, so rows
 //! of different lengths drift against each other (polymeter).
 
+#[cfg(test)]
 use super::steps::Nudge;
 use super::steps::{self, StepRow};
 use super::{
@@ -16,6 +17,7 @@ pub(crate) const ROWS: usize = 8;
 /// The notes a row can play: C0..=B8.
 pub(crate) const NOTE_RANGE: std::ops::RangeInclusive<u8> = 12..=119;
 /// An accented step's velocity: the loudest there is.
+#[cfg(test)]
 pub(crate) const ACCENT_LEVEL: u8 = steps::ACCENT_LEVEL;
 /// A row's default velocity in a fresh Init.
 const DEFAULT_VELOCITY: u8 = 100;
@@ -316,6 +318,7 @@ impl Schrittmacher {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn nudge_all(&mut self, dir: Nudge) {
         for row in &mut self.rows {
             steps::nudge(

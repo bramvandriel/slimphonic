@@ -271,7 +271,7 @@ mod tests {
     /// Three Instrument tracks `a`, `b`, `c`; `a` holds a Delay and a Gate
     /// (turned to recognisable values, the Gate bypassed). Nothing is routed.
     fn rig() -> (Rig, [u64; 3]) {
-        let (backend, driver) = FakeBackend::new((48_000, 48_000), 0);
+        let (backend, driver) = FakeBackend::new((48_000, 48_000));
         let engine = audio::AudioEngine::with_backend(Box::new(backend)).unwrap();
         let mut app = SlimphonicApp::new(egui::Context::default(), Some(engine), None);
         let mut ids = [0; 3];

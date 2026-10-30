@@ -7,7 +7,7 @@ use crate::audio_backend::fake::{FakeBackend, FakeDriver};
 use crate::audio_backend::StreamRequest;
 
 fn fake_engine(rate_range: (u32, u32)) -> (AudioEngine, FakeDriver) {
-    let (backend, driver) = FakeBackend::new(rate_range, 0);
+    let (backend, driver) = FakeBackend::new(rate_range);
     let engine = AudioEngine::with_backend(Box::new(backend)).expect("the fake device opens");
     (engine, driver)
 }
@@ -90,7 +90,7 @@ fn the_engine_renders_through_the_backend_exactly_as_mix_callback_does() {
 }
 
 #[test]
-fn stream_events_reach_the_dropout_counters_and_a_shutdown_asks_for_a_rebuild() {
+fn stream_events_reach_the_dropout_counters() {
     let (engine, driver) = fake_engine((48_000, 48_000));
     let count = |name: &str| {
         engine
@@ -105,9 +105,6 @@ fn stream_events_reach_the_dropout_counters_and_a_shutdown_asks_for_a_rebuild() 
     driver.stream_error("test error");
     assert_eq!((count("xruns"), count("stream_errors")), (1, 1));
     assert!(!engine.take_needs_rebuild());
-    driver.shutdown("server gone");
-    assert_eq!(count("stream_errors"), 2);
-    assert!(engine.take_needs_rebuild());
 }
 
 #[test]

@@ -338,7 +338,7 @@ fn structural_edits_take_each_lock_once_and_never_around_plugin_code() {
 #[test]
 fn gui_paths_take_no_audio_lock_while_the_graph_renders_plugins_on_workers() {
     crate::settings::with_temp_config_home(|| {
-        let (backend, driver) = crate::audio_backend::fake::FakeBackend::new((48_000, 48_000), 0);
+        let (backend, driver) = crate::audio_backend::fake::FakeBackend::new((48_000, 48_000));
         let engine = crate::audio::AudioEngine::with_backend(Box::new(backend)).unwrap();
         let pool = Arc::new(crate::thread_pool::ThreadPool::with_workers(2));
         engine.enable_graph_for_test(pool.clone(), 2, Some(2));

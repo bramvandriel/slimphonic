@@ -381,7 +381,7 @@ impl ControlFlags {
         self.0 & Self::BYPASS != 0
     }
     /// Declared but nothing draws it differently yet.
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub fn periodic(self) -> bool {
         self.0 & Self::PERIODIC != 0
     }

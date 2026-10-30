@@ -3658,9 +3658,7 @@ mod pointer_and_key_tests {
         assert!(grid_labels(Some((1, KeyboardScale::Major)), &[]).contains(&"Db".to_string()));
         let kick = [crate::clap_host::ClapNoteNameEntry {
             name: "Kick".to_string(),
-            port: -1,
             key: 61,
-            channel: -1,
         }];
         assert!(grid_labels(None, &kick).contains(&"Kick".to_string()));
     }

@@ -624,7 +624,7 @@ fn a_busy_instrument_acknowledges_the_reset_on_a_later_block() {
 
 #[test]
 fn waiting_for_acks_returns_nothing_while_the_callback_runs() {
-    let (backend, driver) = crate::audio_backend::fake::FakeBackend::new((48_000, 48_000), 0);
+    let (backend, driver) = crate::audio_backend::fake::FakeBackend::new((48_000, 48_000));
     let engine = AudioEngine::with_backend(Box::new(backend)).unwrap();
     let track = engine.add_track(1);
     let stop = Arc::new(AtomicBool::new(false));
@@ -4693,7 +4693,7 @@ fn a_cycle_source_placed_later_feeds_nothing_this_block() {
 
 #[test]
 fn a_stream_rebuild_publishes_its_worker_context_to_the_global_pool() {
-    let (backend, _driver) = crate::audio_backend::fake::FakeBackend::new((48_000, 48_000), 0);
+    let (backend, _driver) = crate::audio_backend::fake::FakeBackend::new((48_000, 48_000));
     let mut engine = AudioEngine::with_backend(Box::new(backend)).unwrap();
     let first = engine.stream.as_ref().unwrap().worker_context().generation;
     engine.set_buffer_size(Some(256)).unwrap();

@@ -101,7 +101,7 @@ mod tests {
     /// position stays.
     #[test]
     fn a_follow_start_with_a_range_plays_from_0_then_loops_the_range() {
-        let (backend, driver) = FakeBackend::new((48_000, 48_000), 0);
+        let (backend, driver) = FakeBackend::new((48_000, 48_000));
         let engine = crate::audio::AudioEngine::with_backend(Box::new(backend)).unwrap();
         let mut app = SlimphonicApp::new(egui::Context::default(), Some(engine), None);
         app.begin_loop_range_edit();

@@ -226,7 +226,7 @@ mod tests {
     /// there, and Stop hands the Tracks range back.
     #[test]
     fn the_engine_loops_the_pattern_span_and_stop_restores_the_song_loop() {
-        let (backend, driver) = crate::audio_backend::fake::FakeBackend::new((48_000, 48_000), 0);
+        let (backend, driver) = crate::audio_backend::fake::FakeBackend::new((48_000, 48_000));
         let engine = crate::audio::AudioEngine::with_backend(Box::new(backend)).unwrap();
         let mut app = SlimphonicApp::new(egui::Context::default(), Some(engine), None);
         let drumkit = PathBuf::from(env!("CARGO_MANIFEST_DIR"))

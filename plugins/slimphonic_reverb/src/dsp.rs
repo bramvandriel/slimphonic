@@ -527,7 +527,7 @@ impl Ducker {
 /// additionally loses the shelf cut at `freq_hz`; adding the rates and
 /// solving gives the frequency-dependent RT60. `ui/reverb_ui.rs` keeps a
 /// verbatim copy (a cdylib can't be imported); change both together.
-#[allow(dead_code)] // only this module's own tests call it directly; the real "second consumer" is ui/reverb_ui.rs's own mirrored copy, which can't literally import a cdylib
+#[cfg_attr(not(test), allow(dead_code))] // only this module's tests call it; the UI keeps its own copy
 pub fn decay_time_at_freq(
     freq_hz: f32,
     rt60_seconds: f32,

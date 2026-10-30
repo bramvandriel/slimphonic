@@ -53,8 +53,8 @@ pub struct Vst3PluginInfo {
     /// `plugin_category::from_metadata`.
     pub sub_categories: String,
     /// The class ids this class replaces (a moduleinfo's Compatibility), kept for a later
-    /// remap of projects saved with an older id; nothing reads it yet.
-    #[allow(dead_code)]
+    /// remap of projects saved with an older id; only tests read it.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub replaces: Vec<TUid>,
 }
 

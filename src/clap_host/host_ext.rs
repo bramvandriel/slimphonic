@@ -79,7 +79,6 @@ pub(super) struct ClapGuiHostState {
     pub(super) pending_undo_events: Vec<PendingUndoEvent>,
     /// Stored so the call succeeds; nothing pushes can-undo/redo updates
     /// back into the plugin yet (see `host_undo_set_wants_context_updates`).
-    #[allow(dead_code)]
     wants_undo_context_updates: bool,
     /// Result of the last `load_preset`, polled by the UI.
     pub(super) pending_preset_result: Option<Result<(), String>>,

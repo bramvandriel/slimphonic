@@ -110,21 +110,8 @@ enum BoxEvent {
 }
 
 /// The two boxes in `size` together; a new note within `range` if one was chosen this
-/// frame. `id` must be unique per selector.
-#[allow(dead_code)] // for callers that need no undo gesture; the Schrittmacher folds drags
-pub(crate) fn note_selector(
-    ui: &mut egui::Ui,
-    id: egui::Id,
-    note: u8,
-    range: RangeInclusive<u8>,
-    size: egui::Vec2,
-    key: Option<NoteKey>,
-) -> Option<u8> {
-    note_selector_edit(ui, id, note, range, size, key).map(|(note, _)| note)
-}
-
-/// [`note_selector`] with how the change was reached: a drag is one `Begin` then
-/// `Continue`s, so a caller can fold it into one undo step.
+/// frame, with how the change was reached: a drag is one `Begin` then `Continue`s, so a
+/// caller can fold it into one undo step. `id` must be unique per selector.
 pub(crate) fn note_selector_edit(
     ui: &mut egui::Ui,
     id: egui::Id,

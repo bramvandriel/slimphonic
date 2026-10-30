@@ -28,16 +28,12 @@ pub(crate) enum ClapMenuItem {
     },
 }
 
-/// A `clap.note-name` entry; `port`/`key`/`channel` of `-1` mean "any".
+/// A `clap.note-name` entry; a `key` of `-1` means "any". The entry's port
+/// and channel are dropped: the piano roll is single-port.
 #[derive(Clone, Debug)]
 pub struct ClapNoteNameEntry {
     pub name: String,
-    #[allow(dead_code)]
-    // kept from the raw entry; the single-port piano roll doesn't use it
-    pub port: i16,
     pub key: i16,
-    #[allow(dead_code)]
-    pub channel: i16,
 }
 
 /// Every item kind this host knows how to decode — used both to answer
@@ -322,6 +318,7 @@ impl ClapPluginCore {
     }
 
     /// The audio ports' names, inputs then outputs. `[main-thread]`.
+    #[cfg(test)]
     pub(super) fn audio_port_names(&self) -> Vec<String> {
         // SAFETY: main thread; the plugin pointer lives as long as `self`.
         unsafe {

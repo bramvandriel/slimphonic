@@ -209,7 +209,7 @@ impl GraphScratch {
         let forced: Option<usize> = None;
         // No worker is wanted while the last block's tracks fit the target:
         // skip the Dag. The costs are still measured by the serial path, so
-        // a heavier block is noticed one block later.
+        // a heavier block is noticed within `SERIAL_MEASURE_EVERY` blocks.
         if forced.is_none()
             && self.workers.k == 0
             && last_total_ns(tracks) as f64 <= budget_ns * crate::platform::GRAPH_TARGET_SHARE

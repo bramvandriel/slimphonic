@@ -193,8 +193,8 @@ wrapper bar offers it now; it waits for a Browser preset drop or picker.
   one) are the proofs; `bench.rs`'s `bench_idle_sleep` prices it.
 - **A real-time audio callback must never log unconditionally, even
   for a genuine error.** `process()`'s own `CLAP_PROCESS_ERROR` return
-  is tracked (`last_process_status`, a plain `AtomicI32` written every
-  block) rather than `eprintln!`'d from inside the callback — stdio can
+  is recorded (`readouts.set_process_failed`, a plain atomic flag the GUI
+  reads) rather than `eprintln!`'d from inside the callback — stdio can
   block/syscall with unpredictable latency, and a plugin returning
   `_ERROR` every block would turn that into a real, audible glitch
   source, not just a log spam annoyance. Track state for a *later*,

@@ -73,7 +73,7 @@ shared run loop and fd waker are described with CLAP in
   bundle with a `moduleinfo.json` is listed from it without loading anything
   (`module_info.rs`: JSON5 trailing commas and comments stripped outside strings,
   1 MB cap, sub-categories as an array, Compatibility kept in `Vst3PluginInfo::
-  replaces` for a later remap; an unusable file is a `LoadWarnings` line on stderr and
+  replaces` for a later remap (only tests read it); an unusable file is a `LoadWarnings` line on stderr and
   the module is loaded instead), any other is loaded, names and sub-categories from
   `PClassInfoW` (`IPluginFactory3`) else `PClassInfo2`. Only "Audio Module Class"
   classes are listed (a controller class may also say "Instrument"), and a class is an

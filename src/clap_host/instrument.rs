@@ -19,8 +19,6 @@ pub struct ClapInstrument {
     /// without the extension. Notes go to that port, by its *index* (0),
     /// never its id.
     note_dialect: u32,
-    /// See `ClapEffect`.
-    last_process_status: AtomicI32,
     /// Whether the plugin sleeps, and what wakes it (`sleep.rs`).
     sleep: AudioSleep,
     /// Every audio port's buffers, built once; see `PortBuffers`.
@@ -503,7 +501,6 @@ impl crate::instrument::Instrument for ClapInstrument {
             let plugin_ptr = self.core.plugin_ptr;
             ((*plugin_ptr).process)(plugin_ptr, &process)
         };
-        self.last_process_status.store(status, Ordering::Relaxed);
         self.readouts
             .set_process_failed(status == CLAP_PROCESS_ERROR);
         // A failed block may not have applied its param events, so they are
@@ -613,10 +610,6 @@ impl crate::instrument::Instrument for ClapInstrument {
 }
 
 impl ClapInstrument {
-    #[allow(dead_code)]
-    pub fn last_process_status(&self) -> i32 {
-        self.last_process_status.load(Ordering::Relaxed)
-    }
     pub fn preset_load_supported(&self) -> bool {
         self.core.preset_load_ext.is_some()
     }
@@ -736,7 +729,6 @@ pub(super) unsafe fn instrument_from_core(
         main_thread: Some(Box::new(ClapMainThread::new(core.clone(), params.clone()))),
         core,
         note_dialect,
-        last_process_status: AtomicI32::new(CLAP_PROCESS_CONTINUE),
         sleep: AudioSleep::default(),
         ports,
         // Every param's three events, a block's notes and MIDI with the room

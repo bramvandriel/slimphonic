@@ -252,7 +252,6 @@ pub(crate) struct Content {
     pub url: String,
     pub sha256: String,
     pub size_bytes: u64,
-    #[allow(dead_code)] // the extra-content install (SurgeData), not built yet
     pub install_to: InstallTo,
 }
 

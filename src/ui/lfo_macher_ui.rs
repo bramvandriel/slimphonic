@@ -297,6 +297,8 @@ fn shape_pane(
 
 /// Pulse width, Smooth and Steps: off the Shape pane for now (Bram, 2026-10-25),
 /// kept so they can come back; the model and the renderer still honour them.
+/// Its marker also keeps `int_knob` and `LfoShape::has_smooth` (`automation/lfo.rs`)
+/// from warning: they are only reachable through it. Bram decided to leave all three.
 #[allow(dead_code)]
 fn shape_detail_knobs(ui: &mut egui::Ui, ed: &mut Editor, accent: egui::Color32) {
     let shape = ed.working.shape;

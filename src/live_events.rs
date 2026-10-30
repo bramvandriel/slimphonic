@@ -169,7 +169,8 @@ pub struct CapturedEvent {
     /// The engine's output frame: what places an event captured while the
     /// transport was stopped (retrospective capture, plan C1); the recorder
     /// itself reads `song_beat`.
-    #[allow(dead_code)]
+    #[cfg_attr(not(test), allow(dead_code))]
+    // retrospective capture is not built; tests read it
     pub frame_clock: u64,
     /// False while the transport was stopped.
     pub playing: bool,

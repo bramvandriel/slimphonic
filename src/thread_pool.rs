@@ -75,10 +75,10 @@ fn generation_of(next: u64) -> u32 {
 /// CLOSED before touching the descriptor, and the fence pair guarantees
 /// that a claimer that read any of the newer descriptor values also sees
 /// that CLOSED store, so its exchange from the stale `cur` fails. The
-/// generation in the high bits makes ABA impossible. (The old protocol,
-/// a separate `fetch_add` index reset per job, let a worker preempted
-/// between loading job N's descriptor and its `fetch_add` claim index 0
-/// of job N+1 and run it with plugin N's `exec`.)
+/// generation in the high bits makes ABA impossible. (A separate `fetch_add`
+/// index reset per job would let a worker preempted between loading job
+/// N's descriptor and its `fetch_add` claim index 0 of job N+1 and run it
+/// with plugin N's `exec`.)
 struct Shared {
     /// Bumped once per job; a worker parks until it changes.
     generation: AtomicU32,
@@ -88,8 +88,8 @@ struct Shared {
     plugin_ptr: AtomicUsize,
     num_tasks: AtomicU32,
     remaining: AtomicU32,
-    /// A job is in flight. A second concurrent `execute` (never expected:
-    /// `mix_callback` runs plugins one at a time) runs inline instead.
+    /// A job is in flight. A second concurrent `execute` (two plugins'
+    /// `request_exec` on different graph workers) runs inline instead.
     busy: AtomicBool,
     shutdown: AtomicBool,
     dag: DagState,

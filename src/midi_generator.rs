@@ -1,8 +1,6 @@
 //! MIDI generators: a clip's content when it is computed from a small
 //! parameter set instead of drawn. A generator is a pure function of its
 //! parameters and the bar length; the clip keeps the rendered notes as a cache.
-#![allow(dead_code)]
-
 pub(crate) mod groovebox;
 pub(crate) mod schrittmacher;
 pub(crate) mod steps;
@@ -88,6 +86,7 @@ impl GeneratorKind {
 }
 
 /// Which kind of clip a Browser template makes.
+#[cfg(test)]
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum GeneratorTarget {
     /// A MIDI clip on an Instrument lane.
@@ -128,6 +127,7 @@ impl GeneratorTemplate {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn target(self) -> GeneratorTarget {
         match self {
             GeneratorTemplate::Midi(_) => GeneratorTarget::Midi,
@@ -195,6 +195,7 @@ pub(crate) struct GeneratorEntry {
 
 impl GeneratorEntry {
     /// An entry that leaves the preset bar alone.
+    #[cfg(test)]
     pub(crate) fn plain(generator: Generator) -> Self {
         Self {
             generator,

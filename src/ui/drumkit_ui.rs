@@ -1315,9 +1315,7 @@ mod pad_rename_tests {
     fn kick() -> Vec<crate::clap_host::ClapNoteNameEntry> {
         vec![crate::clap_host::ClapNoteNameEntry {
             name: "Kick".to_string(),
-            port: -1,
             key: FIRST_PAD_NOTE as i16,
-            channel: -1,
         }]
     }
 
@@ -1862,9 +1860,7 @@ mod pad_grid_label_tests {
     fn entry(pad: usize, name: &str) -> ClapNoteNameEntry {
         ClapNoteNameEntry {
             name: name.to_string(),
-            port: -1,
             key: FIRST_PAD_NOTE as i16 + pad as i16,
-            channel: -1,
         }
     }
 

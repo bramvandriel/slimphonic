@@ -1511,7 +1511,7 @@ mod chain_power_undo_tests {
     use crate::{InstrumentKind, SlimphonicApp};
 
     fn app_on_fake() -> SlimphonicApp {
-        let (backend, _driver) = crate::audio_backend::fake::FakeBackend::new((48_000, 48_000), 0);
+        let (backend, _driver) = crate::audio_backend::fake::FakeBackend::new((48_000, 48_000));
         let engine = crate::audio::AudioEngine::with_backend(Box::new(backend)).unwrap();
         SlimphonicApp::new(egui::Context::default(), Some(engine), None)
     }

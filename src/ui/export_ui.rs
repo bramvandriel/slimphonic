@@ -1849,7 +1849,7 @@ mod tests {
     }
 
     fn test_app() -> SlimphonicApp {
-        let (backend, _driver) = FakeBackend::new((48_000, 48_000), 0);
+        let (backend, _driver) = FakeBackend::new((48_000, 48_000));
         let engine = crate::audio::AudioEngine::with_backend(Box::new(backend)).unwrap();
         SlimphonicApp::new(crate::fonts::context(), Some(engine), None)
     }

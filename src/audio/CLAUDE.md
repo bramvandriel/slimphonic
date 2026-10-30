@@ -144,7 +144,7 @@ graph" below):
 ## Audio I/O
 
 - **Audio I/O:** behind one `audio_backend::AudioBackend` trait (one
-  callback per block, a `DuplexBlock` with the inputs and the output to
+  callback per block, a `DuplexBlock` with the output to
   fill; platform `#[cfg]`s only in its backend files and
   `src/platform/`). Today's backend, `audio_backend::cpal_pulse`:
   `cpal` output, ALSA on Linux (via whatever ALSA itself routes to —
@@ -166,7 +166,7 @@ graph" below):
 thread: `EngineProcess` is the `audio_backend::Process` every stream
 calls once per block, `mix_callback` per sub-block of at most
 `MAX_BLOCK_FRAMES`. The engine never names a platform API; a stream
-reports xruns, errors and shutdown through `StreamEvents` (the
+reports xruns and errors through `StreamEvents` (the
 dropout counters), and stamps every block on the engine's monotonic
 `FrameClock` (blocks and frames, kept across stream rebuilds; its
 block count is the watchdog's heartbeat). Each block also records
@@ -480,8 +480,7 @@ and the offline render, above).
   `DuplexBlock`, `FrameClock`; `cpal_pulse.rs` with its libpulse input capture
   in `cpal_pulse/pulse_input.rs`, the test-only `fake.rs` and `offline.rs`,
   the render's device-less stream; a backend
-  delivers inputs either in the block or through per-device captures,
-  `InputDelivery`; `FrameTiming` places a stream's frames on the wall clock)
+  hands out per-device captures, `AudioBackend::inputs`; `FrameTiming` places a stream's frames on the wall clock)
 - `lock.rs` (`LockIgnorePoison`, and `AudioMutex`, the audio half's lock; see
   "Real-time rules" above)
 - `published.rs` (`Published<T>`, the GUI-to-audio handoff described under

@@ -531,7 +531,7 @@ mod editor_space_tests {
     use crate::loop_range::LoopRange;
 
     fn app_on_fake() -> (SlimphonicApp, FakeDriver) {
-        let (backend, driver) = FakeBackend::new((48_000, 48_000), 0);
+        let (backend, driver) = FakeBackend::new((48_000, 48_000));
         let engine = crate::audio::AudioEngine::with_backend(Box::new(backend)).unwrap();
         (
             SlimphonicApp::new(egui::Context::default(), Some(engine), None),

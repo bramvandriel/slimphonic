@@ -5,21 +5,19 @@
 //!
 //! The shape is the one every pro-audio API shares: one callback per
 //! block, on the API's own real-time thread, handed a [`DuplexBlock`]
-//! with the block's input channels and its output to fill. The engine
+//! with its output to fill. The engine
 //! supplies that callback as a [`Process`].
 //!
-//! Inputs reach the engine one of two ways ([`InputDelivery`]): in the
-//! block itself, on the output's clock (a duplex API such as JACK), or
-//! through per-device captures with their own threads and rings
-//! (`audio_input::InputCapture`, today's libpulse fallback). The engine
-//! handles both; a backend says which it does.
+//! Inputs do not travel in the block: a backend hands out per-device
+//! captures with their own threads and rings (`audio_input::InputCapture`,
+//! today's libpulse capture) through [`AudioBackend::inputs`].
 //!
 //! Backends: [`cpal_pulse::CpalPulseBackend`] (cpal output, libpulse
-//! input capture; the default, and later the no-JACK fallback) and, in
+//! input capture; the default) and, in
 //! tests, [`fake::FakeBackend`] (blocks pumped by the test itself, no
 //! sound server). [`offline::OfflineStream`] is no backend but a stream of
 //! its own: an export renders on it, as fast as it can, with no device.
-//! Platform `#[cfg]`s belong in the backend files and `rt_priority.rs`,
+//! Platform `#[cfg]`s belong in the backend files and `src/platform/`,
 //! nowhere else.
 
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -31,30 +29,19 @@ use crate::clock_drift::{DriftCell, DriftFit};
 pub mod cpal_pulse;
 #[cfg(test)]
 pub mod fake;
-#[allow(dead_code)] // reached through `audio::render`, which waits for its dialog.
 pub mod offline;
 pub(crate) mod worker_context;
 use worker_context::WorkerContext;
 
 /// One block, as the backend hands it to [`Process::process`] on its
 /// real-time thread.
-// The inputs, block index and input latency are for in-block recording
-// (the JACK backend); today only the tests read them.
-#[allow(dead_code)]
 pub struct DuplexBlock<'a> {
-    /// One slice per opened input channel, each `frames` long, captured
-    /// on the output's clock. Empty for a backend whose inputs arrive
-    /// through per-device captures ([`InputDelivery::PerDeviceCapture`]).
-    pub inputs: &'a [&'a [f32]],
     /// The output, interleaved, `frames * out_channels` samples, to be
-    /// fully written. Interleaved because the whole engine is; a backend
-    /// whose API is per-channel (JACK) interleaves at its edge.
+    /// fully written. Interleaved because the whole engine is.
     pub output: &'a mut [f32],
     pub out_channels: usize,
     pub frames: usize,
     pub sample_rate: u32,
-    /// This block's index on the engine's [`FrameClock`].
-    pub block_index: u64,
     /// The frame clock's index of this block's first output frame.
     pub first_frame: u64,
     /// When the callback started, on `live_events::now_ns`'s clock: with
@@ -63,9 +50,6 @@ pub struct DuplexBlock<'a> {
     /// From the callback's start until this block's first frame is
     /// heard, as the API reports it.
     pub output_latency_ns: u64,
-    /// From the inputs' first frame reaching the converter until the
-    /// callback started; 0 without in-block inputs.
-    pub input_latency_ns: u64,
     /// The device buffer size the stream asked for, in frames; 0 when the
     /// backend chose it or has none (the cause log's slack needs it).
     pub device_buffer_frames: u32,
@@ -91,10 +75,6 @@ pub trait StreamEvents: Send + Sync + 'static {
     fn xrun(&self);
     /// An error the API reported; the stream may or may not continue.
     fn stream_error(&self, message: &str);
-    /// The API ended the stream for good (the server went away, the
-    /// device vanished): no more blocks will come.
-    #[allow(dead_code)] // cpal reports every failure as an error; JACK will call it.
-    fn shutdown(&self, reason: &str);
 }
 
 /// The engine's monotonic block/frame clock: advanced once per block by
@@ -133,7 +113,6 @@ impl FrameClock {
     }
 
     /// Output frames processed so far: the index the next block starts at.
-    #[allow(dead_code)] // the tests and the fake backend read it.
     pub fn frames(&self) -> u64 {
         self.frames.load(Ordering::Acquire)
     }
@@ -257,27 +236,11 @@ pub struct StreamCallbacks {
 
 /// One output device, as a backend lists it.
 #[derive(Clone, Debug)]
-#[allow(dead_code)] // the channel names are for the input dialog once inputs come in-block.
 pub struct DeviceInfo {
     pub name: String,
-    /// Input channel names, when inputs arrive in the block; empty when
-    /// they come through per-device captures (listed by
-    /// `AudioInputBackend::list_sources` instead).
-    pub input_channels: Vec<String>,
-    pub output_channels: Vec<String>,
     pub rate_range: (u32, u32),
     /// The rate this backend would pick for this device by default.
     pub preferred_rate: u32,
-}
-
-/// How a backend delivers live input to the engine.
-pub enum InputDelivery {
-    /// In every [`DuplexBlock`], on the output's clock.
-    #[allow(dead_code)] // the JACK backend's; only the fake reports it yet.
-    InBlock,
-    /// Through per-device captures opened via this input backend, each
-    /// with its own thread and rings (`audio_input::InputCapture`).
-    PerDeviceCapture(Arc<dyn AudioInputBackend>),
 }
 
 /// A running (or stopped) stream; dropping it closes it, joining its
@@ -286,13 +249,9 @@ pub trait AudioStream {
     fn format(&self) -> &StreamFormat;
     /// Frames per block as actually observed; `None` before the first.
     fn observed_block_frames(&self) -> Option<u32>;
-    /// The most recent block's reported output latency, in ns.
-    #[allow(dead_code)] // a diagnostic: takes read it per block, from `DuplexBlock`.
-    fn output_latency_ns(&self) -> u64;
     /// (Re)starts calling the process callback.
     fn start(&mut self) -> Result<(), String>;
     /// Stops calling it until the next `start`.
-    #[allow(dead_code)] // the engine closes streams by dropping them.
     fn stop(&mut self) -> Result<(), String>;
     /// The context the engine's helper threads join to run in this
     /// stream's real-time class; its generation is newer than the previous
@@ -313,7 +272,10 @@ pub trait AudioBackend {
         request: StreamRequest,
         callbacks: StreamCallbacks,
     ) -> Result<Box<dyn AudioStream>, String>;
-    fn inputs(&self) -> InputDelivery;
+    /// Where this backend's live inputs are listed and opened (per-device
+    /// captures, each with its own thread and rings); `None` for a backend
+    /// with no inputs.
+    fn inputs(&self) -> Option<Arc<dyn AudioInputBackend>>;
 }
 
 /// The backend the app runs on.
@@ -333,28 +295,23 @@ pub fn default_input_backend() -> Arc<dyn AudioInputBackend> {
 pub(crate) fn run_block(
     process: &mut dyn Process,
     clock: &FrameClock,
-    inputs: &[&[f32]],
     output: &mut [f32],
     out_channels: usize,
     sample_rate: u32,
     callback_ns: u64,
     output_latency_ns: u64,
-    input_latency_ns: u64,
     device_buffer_frames: u32,
 ) {
     let frames = output.len() / out_channels.max(1);
-    let (block_index, first_frame) = clock.advance(frames);
+    let (_, first_frame) = clock.advance(frames);
     process.process(&mut DuplexBlock {
-        inputs,
         output,
         out_channels,
         frames,
         sample_rate,
-        block_index,
         first_frame,
         callback_ns,
         output_latency_ns,
-        input_latency_ns,
         device_buffer_frames,
     });
 }

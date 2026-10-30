@@ -247,7 +247,7 @@ impl crate::effects::Effect for DuckEffect {
 }
 
 fn fake_engine() -> (AudioEngine, FakeDriver) {
-    let (backend, driver) = FakeBackend::new((RATE, RATE), 0);
+    let (backend, driver) = FakeBackend::new((RATE, RATE));
     let engine = AudioEngine::with_backend(Box::new(backend)).expect("the fake device opens");
     (engine, driver)
 }

@@ -87,8 +87,8 @@ impl<Id: Copy + Eq> IdSelection<Id> {
         self.ids.last().copied()
     }
 
-    // Only the tests read it so far; a range click uses the field directly.
-    #[allow(dead_code)]
+    // Only the tests read it; a range click uses the field directly.
+    #[cfg(test)]
     pub(crate) fn anchor(&self) -> Option<Id> {
         self.anchor
     }

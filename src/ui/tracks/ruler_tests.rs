@@ -15,7 +15,7 @@ const SCREEN: egui::Vec2 = egui::vec2(1200.0, 700.0);
 /// An app on the fake backend (so a seek moves the playhead), one empty
 /// Instrument track, a quarter grid with Snap on, 4 bars on screen.
 fn app() -> (SlimphonicApp, FakeDriver, egui::Context) {
-    let (backend, driver) = FakeBackend::new((48_000, 48_000), 0);
+    let (backend, driver) = FakeBackend::new((48_000, 48_000));
     let engine = crate::audio::AudioEngine::with_backend(Box::new(backend)).unwrap();
     let ctx = crate::fonts::context();
     let mut app = SlimphonicApp::new(ctx.clone(), Some(engine), None);

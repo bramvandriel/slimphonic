@@ -174,7 +174,7 @@ impl ClapMainThread {
 
     /// The audio ports' names (inputs, then outputs), read again only after
     /// the plugin's `NAMES` rescan or a restart. No panel shows them yet.
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub fn audio_port_names(&mut self) -> Vec<String> {
         // SAFETY: main thread; no reference lives across the plugin call.
         if let Some(names) = &unsafe { self.core.gui_host() }.audio_port_names {
@@ -662,9 +662,7 @@ impl ClapMainThread {
                 if ((*ext).get)(plugin_ptr, i, &mut raw) {
                     names.push(ClapNoteNameEntry {
                         name: c_char_array_to_string(&raw.name),
-                        port: raw.port,
                         key: raw.key,
-                        channel: raw.channel,
                     });
                 }
             }

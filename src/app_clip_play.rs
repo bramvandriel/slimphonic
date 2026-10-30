@@ -336,7 +336,7 @@ mod tests {
     const BEAT: usize = 24_000;
 
     fn app_on_fake() -> (SlimphonicApp, FakeDriver, egui::Context) {
-        let (backend, driver) = FakeBackend::new((48_000, 48_000), 0);
+        let (backend, driver) = FakeBackend::new((48_000, 48_000));
         let engine = crate::audio::AudioEngine::with_backend(Box::new(backend)).unwrap();
         let ctx = egui::Context::default();
         let app = SlimphonicApp::new(ctx.clone(), Some(engine), None);

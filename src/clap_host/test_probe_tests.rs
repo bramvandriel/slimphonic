@@ -723,7 +723,7 @@ fn the_probe_restarts_through_the_host_while_the_engine_renders() {
     use crate::audio_backend::fake::FakeBackend;
     use crate::plugin_restart::test_support::Pump;
 
-    let (backend, driver) = FakeBackend::new((48_000, 48_000), 0);
+    let (backend, driver) = FakeBackend::new((48_000, 48_000));
     let engine = AudioEngine::with_backend(Box::new(backend)).expect("the fake device opens");
     engine.set_oversampling_factor(1);
     let mut app = crate::SlimphonicApp::new(egui::Context::default(), Some(engine), None);
@@ -808,7 +808,7 @@ fn probe_rig() -> ProbeRig {
     use crate::audio::AudioEngine;
     use crate::audio_backend::fake::FakeBackend;
 
-    let (backend, _driver) = FakeBackend::new((48_000, 48_000), 0);
+    let (backend, _driver) = FakeBackend::new((48_000, 48_000));
     let engine = AudioEngine::with_backend(Box::new(backend)).expect("the fake device opens");
     let mut app = crate::SlimphonicApp::new(egui::Context::default(), Some(engine), None);
     let idx = app.add_track(crate::InstrumentKind::Bus);

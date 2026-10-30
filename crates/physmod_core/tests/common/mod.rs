@@ -132,7 +132,6 @@ pub fn loudness(x: &[f32]) -> f64 {
 }
 
 /// IEC 61672 A-weighting gain (linear power) at `f` Hz, 0 dB at 1 kHz.
-#[allow(dead_code)]
 pub fn a_weight_power(f: f64) -> f64 {
     let f2 = f * f;
     let ra = 12194.0f64.powi(2) * f2 * f2
@@ -145,7 +144,6 @@ pub fn a_weight_power(f: f64) -> f64 {
 
 /// A-weighted energy of `x` per 2048-sample frame (43 ms at 48 kHz, Hann,
 /// hop 1024): the frames a "dBA" comparison is made of.
-#[allow(dead_code)]
 pub fn a_weighted_frames(x: &[f32]) -> Vec<f64> {
     const N: usize = 2048;
     let window = fft::hann_window(N);
@@ -174,7 +172,6 @@ pub fn a_weighted_frames(x: &[f32]) -> Vec<f64> {
 /// How loud `variant - reference` is, A-weighted, in dB re the
 /// reference: over the whole render (total energy ratio), and in its
 /// worst frame (that frame's difference re the reference's mean frame).
-#[allow(dead_code)]
 pub fn difference_dba(reference: &[f32], variant: &[f32]) -> (f64, f64) {
     let diff: Vec<f32> = reference.iter().zip(variant).map(|(a, b)| b - a).collect();
     let (d, r) = (a_weighted_frames(&diff), a_weighted_frames(reference));
@@ -186,7 +183,6 @@ pub fn difference_dba(reference: &[f32], variant: &[f32]) -> (f64, f64) {
 
 /// When (s, the frame's start) `variant - reference` is loudest,
 /// A-weighted (see [`difference_dba`]).
-#[allow(dead_code)]
 pub fn worst_difference_s(reference: &[f32], variant: &[f32]) -> f64 {
     let diff: Vec<f32> = reference.iter().zip(variant).map(|(a, b)| b - a).collect();
     let d = a_weighted_frames(&diff);

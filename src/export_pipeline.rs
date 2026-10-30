@@ -139,7 +139,6 @@ pub enum Normalise {
 
 impl Normalise {
     pub const DEFAULT_CEILING_DBTP: f64 = -1.0;
-    pub const DEFAULT_TARGET_LUFS: f64 = -14.0;
 }
 
 #[derive(Clone, Debug, Default)]
@@ -353,6 +352,7 @@ pub struct ExportResult {
 }
 
 impl ExportResult {
+    #[cfg(test)]
     pub fn all_written(&self) -> bool {
         !self.cancelled && self.error.is_none() && self.files.iter().all(|f| f.result.is_ok())
     }
@@ -458,6 +458,7 @@ impl ExportJob {
 }
 
 /// The export on the calling thread, uncancellable.
+#[cfg(test)]
 pub fn run_export(request: &ExportRequest, inputs: &ExportInputs) -> ExportResult {
     run_with(request, inputs, &Control::new(), sndfile::library())
 }
