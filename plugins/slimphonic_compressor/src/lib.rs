@@ -147,12 +147,19 @@ const MAKEUP_MAX_DB: f32 = 18.0;
 /// enough to feel immediate, long enough not to zipper.
 const GAIN_RAMP_SECS: f32 = 0.010;
 
-/// The makeup (dB) the Threshold, Amount and Knee give: minus the static
-/// curve's gain at [`MAKEUP_REFERENCE_DB`], within `0..=MAKEUP_MAX_DB`. A
-/// pure function of the three, so the same settings always lift the same.
+/// The makeup (dB) the Threshold, Amount and Knee give: the larger of the
+/// static curve's reduction at [`MAKEUP_REFERENCE_DB`] and half its
+/// reduction at full scale, within `0..=MAKEUP_MAX_DB`. The first keeps a
+/// typical program's level; the second follows the loud parts, which a
+/// high Amount caps hardest: with the Threshold at or above the reference
+/// level the first is 0 whatever the Amount, and the program still lost
+/// its peaks (Bram, 2026-10-30). A pure function of the three, so the
+/// same settings always lift the same.
 fn makeup_db(threshold_db: f32, amount_percent: f32, knee_db: f32) -> f32 {
-    (-transfer_curve(threshold_db, amount_percent, knee_db).gain_db(MAKEUP_REFERENCE_DB))
-        .clamp(0.0, MAKEUP_MAX_DB)
+    let curve = transfer_curve(threshold_db, amount_percent, knee_db);
+    let at_reference = -curve.gain_db(MAKEUP_REFERENCE_DB);
+    let at_full_scale = -curve.gain_db(0.0) / 2.0;
+    at_reference.max(at_full_scale).clamp(0.0, MAKEUP_MAX_DB)
 }
 
 /// A linear gain that walks to its target in `GAIN_RAMP_SECS`, one equal

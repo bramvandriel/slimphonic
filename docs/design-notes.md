@@ -1033,6 +1033,16 @@ Letters are chronological. **Done** (`plans/done/`):
   3 ms (was 5 ms and 10 ms). The panel's "auto" readout shows the
   calculated value; the Compress knobs sit closer to make room for
   Output beside Mix.
+  2026-10-30 (Bram: a high Amount, "effectively a cap", lost loudness
+  the makeup missed): the makeup is now the larger of that reduction at
+  -12 dBFS and half the curve's reduction at full scale, so it grows with
+  Amount at any Threshold under 0 dB, also one at or above the reference
+  level, where the reference alone gave 0 (default -20/50/12: 3.8 ->
+  4.75 dB; a reference-level sine then comes out up to a few dB louder
+  where the second term wins). The panel lost its gain-reduction meter
+  (the overlay, widened into its place, draws the gain), the overlay
+  scrolls 2.5 times slower (15 Gate windows, the tap's ring doubled to
+  2^17), and the Output pane reads Gain (the Output param) then Mix.
 - **20261017. Export** (`plans/20261017.Export.md`) — Bram's ask: File >
   Export. Decided (Bram, all recommended answers): one renderer, the live
   engine on an offline stream, at the project rate; several formats from

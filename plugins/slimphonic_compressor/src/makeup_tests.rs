@@ -51,9 +51,10 @@ fn the_makeup_depends_only_on_the_parameters() {
     }
 }
 
-/// The makeup cancels the static curve's gain at the reference level
-/// (unless the cap or the floor of its range holds it): a steady sine
-/// at that level comes out as loud as it went in.
+/// The makeup is the larger of the static curve's reduction at the
+/// reference level and half its reduction at full scale (within its
+/// range); where the first wins, a steady sine at the reference level
+/// comes out as loud as it went in.
 #[test]
 fn the_makeup_matches_the_static_curve_at_the_reference_level() {
     let amp = 10f32.powf(MAKEUP_REFERENCE_DB / 20.0) * std::f32::consts::SQRT_2;
@@ -61,9 +62,14 @@ fn the_makeup_matches_the_static_curve_at_the_reference_level() {
     for setting in SETTINGS {
         let curve = transfer_curve(setting.0 as f32, setting.1 as f32, setting.2 as f32);
         let want = -curve.gain_db(MAKEUP_REFERENCE_DB);
+        let full_scale = -curve.gain_db(0.0) / 2.0;
         let got = makeup_db(setting.0 as f32, setting.1 as f32, setting.2 as f32);
-        assert_eq!(got, want.clamp(0.0, MAKEUP_MAX_DB), "{setting:?}");
-        if want > MAKEUP_MAX_DB {
+        assert_eq!(
+            got,
+            want.max(full_scale).clamp(0.0, MAKEUP_MAX_DB),
+            "{setting:?}"
+        );
+        if want > MAKEUP_MAX_DB || full_scale > want {
             continue;
         }
         let p = plugin(&params(setting));
@@ -77,10 +83,31 @@ fn the_makeup_matches_the_static_curve_at_the_reference_level() {
 
 #[test]
 fn the_default_makeup_and_the_ends_of_its_range() {
-    assert!((makeup_db(-20.0, 50.0, 12.0) - 3.8).abs() < 0.01);
+    // Half the 9.5 dB the curve takes off at full scale.
+    assert!((makeup_db(-20.0, 50.0, 12.0) - 4.75).abs() < 0.01);
     assert_eq!(makeup_db(-20.0, 0.0, 12.0), 0.0);
     assert_eq!(makeup_db(0.0, 100.0, 0.0), 0.0);
     assert_eq!(makeup_db(-60.0, 100.0, 0.0), MAKEUP_MAX_DB);
+}
+
+/// A higher Amount always lifts more, at any Threshold under full scale,
+/// including one at or above the reference level, where the reference
+/// alone gave nothing.
+#[test]
+fn a_higher_amount_always_lifts_more() {
+    for threshold in [-40.0, -20.0, -12.0, -6.0, -3.0] {
+        let mut last = 0.0;
+        for amount in [25.0, 50.0, 75.0, 100.0] {
+            let makeup = makeup_db(threshold, amount, 12.0);
+            assert!(
+                makeup > last || makeup == MAKEUP_MAX_DB,
+                "{threshold} dB: {amount} % lifts {makeup}, not more than {last}"
+            );
+            last = makeup;
+        }
+    }
+    // Threshold -6, Amount 100: the peaks lose 0.95 * 6 dB; half of it back.
+    assert!((makeup_db(-6.0, 100.0, 0.0) - 2.85).abs() < 0.01);
 }
 
 /// A move of a reduction knob moves the makeup within 10 ms, never seconds, and in small steps: no zipper.

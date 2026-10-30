@@ -6,14 +6,15 @@
 //! constants) looked up by name.
 //!
 //! Top row: the transfer curve (as wide as the Compress pane under it),
-//! the waveform overlay (input and output aligned through the plugin's
-//! latency, its gain in the accent over them, six times the Gate's
-//! window), then the gain-reduction meter at the far right. Panes, all
+//! then the waveform overlay to the right edge (input and output aligned
+//! through the plugin's latency, its gain in the accent over them, fifteen
+//! times the Gate's window); no gain-reduction meter, the overlay's gain
+//! line shows the reduction. Panes, all
 //! as tall as the Envelope pane with their knobs on its floor: Compress,
 //! Envelope, Sidechain (inactive until the wrapper's dropdown
 //! names a sidechain source; the plugin follows that choice through its
 //! hidden "Sidechain" param, `effects::SIDECHAIN_FOLLOWS_SOURCE_PARAM`),
-//! Output (Mix and the Output gain).
+//! Output (the Output gain, labelled Gain, then Mix).
 
 use std::sync::Arc;
 
@@ -25,8 +26,8 @@ use super::widgets::{
     dynamics_knob as knob, dynamics_top_row_with, label_knob_row, label_knob_row_width,
     measure_dynamics_panel, push_to_floor, titled_pane, titled_pane_in_state,
     titled_pane_inner_width, toggle_pill, DynamicsGraph, KnobFormat, KnobSize, TopRowOrder,
-    WaveformOverlay, WidgetState, DYNAMICS_METER_SIZE, DYNAMICS_TOP_ROW_HEIGHT,
-    DYNAMICS_WAVEFORM_WINDOW_SAMPLES, PANEL_ROW_GAP, PUSH_TO_FLOOR_SLACK,
+    WaveformOverlay, WidgetState, DYNAMICS_TOP_ROW_HEIGHT, DYNAMICS_WAVEFORM_WINDOW_SAMPLES,
+    PANEL_ROW_GAP, PUSH_TO_FLOOR_SLACK,
 };
 use crate::effects;
 use crate::effects::find_control as find;
@@ -35,21 +36,20 @@ use dynamics_core::{amount_to_ratio, GainMode};
 /// The Compressor's own reasonable dB span for the transfer-curve
 /// graph's x/y axes — Threshold's own range is -60..0.
 const GRAPH_DB_RANGE: std::ops::RangeInclusive<f32> = -60.0..=0.0;
-/// How much reduction reads as "full" on the gain-reduction meter — a
-/// compressor has no hard cap on how much it can pull down (unlike the
-/// Gate's own Range param), so this is a reasonable ceiling for the
-/// meter's own display range, not a real limit on the DSP.
+/// The reduction the graph's meter range spans; the panel draws no meter, but
+/// `DynamicsGraph` takes one (a compressor has no Range param to read).
 const METER_MAX_DB: f32 = 30.0;
 /// The Knee the graph draws when the plugin lacks the param.
 const DEFAULT_KNEE_DB: f32 = 12.0;
 
-/// The overlay: six times the Gate's window (it scrolls a sixth as
-/// fast), input and output as peak levels, the input delayed by the
+/// The overlay: fifteen times the Gate's window (it scrolls a fifteenth as
+/// fast; Bram, 2026-10-30: 2.5 times slower than the six it was, to read
+/// what happens), input and output as peak levels, the input delayed by the
 /// plugin's 10 ms lookahead so the two sit on top of each other at 1:1,
 /// and the gain on the same axis: 0 dB(FS) at the top to -48 dB at the
 /// bottom, so a 12 dB reduction sits as far down as a 12 dB lower level.
 const OVERLAY: WaveformOverlay = WaveformOverlay {
-    window_samples: 6 * DYNAMICS_WAVEFORM_WINDOW_SAMPLES,
+    window_samples: 15 * DYNAMICS_WAVEFORM_WINDOW_SAMPLES,
     align_to_latency: true,
     gain_floor_db: Some(-48.0),
     amplitude: true,
@@ -159,15 +159,7 @@ pub(crate) fn draw_panel(ui: &mut egui::Ui, slot: &Arc<effects::EffectSlot>) -> 
         }),
         _ => None,
     };
-    dynamics_top_row_with(
-        ui,
-        slot,
-        salt,
-        graph,
-        OVERLAY,
-        TopRowOrder::MeterLast,
-        |_| {},
-    );
+    dynamics_top_row_with(ui, slot, salt, graph, OVERLAY, TopRowOrder::NoMeter, |_| {});
     let has_source = slot.sidechain_source().is_some();
     ui.horizontal(|ui| draw_lower_panes(ui, c, salt, has_source))
         .response
@@ -306,8 +298,8 @@ fn draw_output_pane(
     titled_pane(ui, "Output", height, None, |ui| {
         on_floor(ui, salt, |ui, salt| {
             ui.horizontal(|ui| {
+                knob(ui, c, salt, "Output", "Gain", db_format(1), 2.0);
                 knob(ui, c, salt, "Mix", "Mix", PERCENT_FORMAT, 2.0);
-                knob(ui, c, salt, "Output", "Output", db_format(1), 2.0);
             });
         });
     })
@@ -329,7 +321,7 @@ pub(crate) fn tapered_knob_format(name: &str) -> Option<KnobFormat> {
 pub(crate) fn measure_panel_size() -> egui::Vec2 {
     static MEASURED: std::sync::OnceLock<egui::Vec2> = std::sync::OnceLock::new();
     measure_dynamics_panel(&MEASURED, 0.0, |ui| {
-        let top_row = graph_size(ui, 0).x + DYNAMICS_METER_SIZE.x;
+        let top_row = graph_size(ui, 0).x;
         let lower = draw_panel(ui, &probe_effect_slot("Compressor", probe_controls()));
         egui::vec2(lower.x.max(top_row), lower.y)
     })
@@ -749,12 +741,12 @@ mod layout_tests {
 
     /// `measure_panel_size` is the drawn panel's size (plus the safety
     /// margin): the top row over the panes, as wide as the panes or the
-    /// graph and meter, whichever is wider.
+    /// graph, whichever is wider.
     #[test]
     fn the_measured_size_is_the_drawn_panels() {
         use crate::ui::panel_probe::{probe_frame, MEASURED_SIZE_SAFETY_MARGIN};
         let (drawn, lower, top_row) = probe_frame(|ui| {
-            let top_row = graph_size(ui, 0).x + DYNAMICS_METER_SIZE.x;
+            let top_row = graph_size(ui, 0).x;
             let mut lower = egui::Vec2::ZERO;
             let rect = ui.scope(|ui| lower = draw_panel(ui, &slot())).response.rect;
             (rect.size(), lower, top_row)
@@ -771,13 +763,13 @@ mod layout_tests {
         assert!(measured.x >= top_row);
     }
 
-    /// The overlay scrolls six times slower than the Gate's, lines its
+    /// The overlay scrolls fifteen times slower than the Gate's, lines its
     /// input up with the output and draws levels and gain on one 0..-48 dB
     /// axis.
     #[test]
-    fn the_overlay_scrolls_six_times_slower_than_the_gates() {
+    fn the_overlay_scrolls_fifteen_times_slower_than_the_gates() {
         let slower = WaveformOverlay {
-            window_samples: 6 * WaveformOverlay::PLAIN.window_samples,
+            window_samples: 15 * WaveformOverlay::PLAIN.window_samples,
             align_to_latency: true,
             gain_floor_db: Some(-48.0),
             amplitude: true,
@@ -816,7 +808,7 @@ mod layout_tests {
         }
         let meter = *rects
             .iter()
-            .find(|r| (r.width() - DYNAMICS_METER_SIZE.x).abs() < 0.01)
+            .find(|r| (r.width() - super::super::widgets::DYNAMICS_METER_SIZE.x).abs() < 0.01)
             .expect("the meter");
         let overlay = *rects
             .iter()
@@ -830,19 +822,48 @@ mod layout_tests {
         (graph, overlay, meter)
     }
 
-    /// The Compressor's top row reads graph, overlay, meter; the Gate's
-    /// and the Limiter's keep the meter beside the graph.
+    /// The Compressor's top row is the graph and the overlay to the panel's
+    /// right edge, no meter; the Gate's and the Limiter's keep the meter
+    /// beside the graph.
     #[test]
-    fn the_top_row_reads_graph_overlay_meter_and_the_gate_and_limiter_keep_theirs() {
+    fn the_compressors_overlay_fills_the_meters_place_and_the_gate_and_limiter_keep_it() {
         let ctx = crate::fonts::context();
-        let (out, _) = run_panel(
+        let (out, size) = run_panel(
             &ctx,
             &tapped_slot("Compressor", probe_controls()),
             Vec::new(),
         );
-        let (graph, overlay, meter) = top_row(&out);
+        let mut rects: Vec<egui::Rect> = Vec::new();
+        for s in &out.shapes {
+            walk(&s.shape, &mut |shape| {
+                if let egui::Shape::Rect(r) = shape {
+                    if (r.rect.height() - DYNAMICS_TOP_ROW_HEIGHT).abs() < 0.01 {
+                        rects.push(r.rect);
+                    }
+                }
+            });
+        }
+        let meter_width = super::super::widgets::DYNAMICS_METER_SIZE.x;
+        assert!(
+            rects
+                .iter()
+                .all(|r| (r.width() - meter_width).abs() >= 0.01),
+            "no meter: {rects:?}"
+        );
+        let overlay = rects
+            .iter()
+            .max_by(|a, b| a.right().total_cmp(&b.right()))
+            .unwrap();
+        let graph = rects
+            .iter()
+            .min_by(|a, b| a.left().total_cmp(&b.left()))
+            .unwrap();
         assert!(graph.right() < overlay.left(), "{graph:?} {overlay:?}");
-        assert!(overlay.right() < meter.left(), "{overlay:?} {meter:?}");
+        // Unbounded here, the overlay takes the rest of the row: nothing after it.
+        assert!(
+            overlay.right() > graph.left() + size.x - 1.0,
+            "{overlay:?} {size:?}"
+        );
 
         type Draw = fn(&mut egui::Ui, &Arc<effects::EffectSlot>);
         let gate: Draw = |ui, slot| {
@@ -938,7 +959,7 @@ mod layout_tests {
         }
     }
 
-    /// Thres, Amount, Knee, Mix, Output and (with Ignore Bass on) Bass freq sit on
+    /// Thres, Amount, Knee, Gain, Mix and (with Ignore Bass on) Bass freq sit on
     /// the floor the Release knob sits on; the labels stay above the
     /// column knobs and Ignore Bass stays at the top of its pane.
     #[test]
@@ -954,7 +975,7 @@ mod layout_tests {
             knob_beside(&out.shapes, find_text(&out.shapes, "Release").unwrap()).unwrap(),
             ENVELOPE_KNOB,
         );
-        for label in ["Thres", "Amount", "Knee", "Mix", "Output"] {
+        for label in ["Thres", "Amount", "Knee", "Mix", "Gain"] {
             let text = find_text(&out.shapes, label).unwrap();
             let knob = knob_rect(knob_under(&out, text), KnobSize::M);
             assert!(

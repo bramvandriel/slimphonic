@@ -26,7 +26,11 @@ fn a_sine_at_the_reference_level_stays_put_across_amount_and_threshold() {
     let x = sine(amp, 1000.0, 6.0);
     for threshold in [-40.0, -25.0, -10.0] {
         for amount in [0.0, 25.0, 50.0, 75.0, 100.0] {
-            if makeup_db(threshold as f32, amount as f32, 12.0) >= MAKEUP_MAX_DB {
+            // Where the makeup follows the loud parts instead (or is capped), a
+            // steady reference-level sine comes out louder (or quieter) on purpose.
+            let curve = transfer_curve(threshold as f32, amount as f32, 12.0);
+            let at_reference = -curve.gain_db(MAKEUP_REFERENCE_DB);
+            if makeup_db(threshold as f32, amount as f32, 12.0) != at_reference.max(0.0) {
                 continue;
             }
             let change =
@@ -54,16 +58,18 @@ fn with_the_sidechain_the_makeup_is_0_and_ducking_lowers_the_level() {
 
 /// The same, through the plugin: Sidechain on with no sidechain port
 /// connected falls back to the main input, still with no makeup, so it
-/// gets quieter where the makeup would have matched it. The signal sits
-/// at the reference level, where the makeup is exactly the reduction.
+/// gets quieter by the curve's reduction where the makeup would have lifted
+/// it. The signal sits at the reference level.
 #[test]
 fn sidechain_on_never_adds_makeup() {
     let amp = 10f32.powf(MAKEUP_REFERENCE_DB / 20.0) * std::f32::consts::SQRT_2;
     let x = sine(amp, 440.0, 4.0);
     let on = settled_level_change(&x, &[(PARAM_SIDECHAIN, 1.0)]);
     let off = settled_level_change(&x, &[]);
-    assert!(on < -2.0, "{on}");
-    assert!(off.abs() < 0.5, "{off}");
+    let reduction = transfer_curve(-20.0, 50.0, 12.0).gain_db(MAKEUP_REFERENCE_DB);
+    let makeup = makeup_db(-20.0, 50.0, 12.0);
+    assert!((on - reduction).abs() < 0.5, "{on} vs {reduction}");
+    assert!((off - (reduction + makeup)).abs() < 0.5, "{off}");
 }
 
 /// Knee sets the curve's knee width, and the channels are always fully
