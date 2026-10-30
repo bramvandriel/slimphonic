@@ -20,7 +20,7 @@ pub use sinc_kernel::SincKernel;
 
 use std::sync::Arc;
 
-use biquad::{BiquadCascade, BiquadCoeffs, FilterKind, FilterParams};
+use biquad::{Biquad, BiquadCascade, BiquadCoeffs, FilterKind, FilterParams};
 
 /// What a [`Voice`] reads samples from: just two methods, so a plain
 /// `&[f32]` and a loop/edit-aware `SampleAsset` wrapper are both
@@ -486,6 +486,7 @@ fn sinc_interpolate_reference<S: PlaybackSource + ?Sized>(
 
 /// The shared AHDSR envelope (`crates/envelope`), re-exported so voice
 /// users need only this crate.
+pub use biquad::BiquadCoeffs as FilterSection;
 pub use envelope::{
     decay_level, decay_stage_secs, envelope_curve, falling_stage_secs, release_factor, AdsrParams,
     Fall, MAX_TENSION,
@@ -598,6 +599,9 @@ pub struct Voice {
     /// Output frames still to wait before the voice starts (SFZ's
     /// `delay`): silent, playhead and envelope standing still.
     wait_frames: u32,
+    /// Its own filters (an SFZ region's), applied to what it reads before
+    /// the envelope; `None` is no filter, bit for bit as before.
+    filter: Option<VoiceFilter>,
     /// Keys-keep-tempo state; `None` for a tape-style voice.
     kt: Option<keep_tempo::KeepTempoVoice>,
 }
@@ -629,6 +633,7 @@ impl Voice {
             fade_out_len: 0,
             fade_out_pos: 0,
             wait_frames: 0,
+            filter: None,
             kt: None,
         }
     }
@@ -768,6 +773,10 @@ impl Voice {
                     self.release_started_at,
                 ),
             };
+            let raw = match &mut self.filter {
+                Some(filter) => filter.process(raw, 0.0).0,
+                None => raw,
+            };
             *slot += raw * self.envelope.advance() * self.gain * self.fade_gain();
             self.playhead += self.ratio() as f64;
         }
@@ -795,6 +804,10 @@ impl Voice {
                 break;
             }
             let (raw_l, raw_r) = self.read_pair(left, right, quality, table, cutoff_scale);
+            let (raw_l, raw_r) = match &mut self.filter {
+                Some(filter) => filter.process(raw_l, raw_r),
+                None => (raw_l, raw_r),
+            };
             let env = self.envelope.advance() * self.fade_gain();
             out_l[i] += raw_l * env * self.gain * self.pan_gains.0;
             out_r[i] += raw_r * env * self.gain * self.pan_gains.1;
@@ -867,6 +880,44 @@ impl Voice {
                 sinc_interpolate(source, pos, cutoff_scale, 8, release_anchor)
             }
         }
+    }
+}
+
+/// The most filter sections a voice runs through: two six-pole filters and
+/// three EQ bands (an SFZ region's `fil`, `fil2` and `eq1`..`eq3`).
+pub const VOICE_FILTER_SECTIONS: usize = 9;
+
+/// A voice's own filters: up to [`VOICE_FILTER_SECTIONS`] biquad sections
+/// in series, the same coefficients on both channels, each with its own
+/// state. Built off the audio thread or at a note-on; no allocation.
+#[derive(Clone, Copy, Default)]
+pub struct VoiceFilter {
+    count: usize,
+    left: [Biquad; VOICE_FILTER_SECTIONS],
+    right: [Biquad; VOICE_FILTER_SECTIONS],
+}
+
+impl VoiceFilter {
+    /// The sections in order; any past [`VOICE_FILTER_SECTIONS`] are left
+    /// out.
+    pub fn new(sections: &[BiquadCoeffs]) -> Self {
+        let mut filter = Self::default();
+        for (i, coeffs) in sections.iter().take(VOICE_FILTER_SECTIONS).enumerate() {
+            filter.left[i] = Biquad::new(*coeffs);
+            filter.right[i] = Biquad::new(*coeffs);
+        }
+        filter.count = sections.len().min(VOICE_FILTER_SECTIONS);
+        filter
+    }
+
+    #[inline]
+    fn process(&mut self, l: f32, r: f32) -> (f32, f32) {
+        let (mut l, mut r) = (l, r);
+        for i in 0..self.count {
+            l = self.left[i].process(l);
+            r = self.right[i].process(r);
+        }
+        (l, r)
     }
 }
 
@@ -1028,6 +1079,15 @@ impl VoicePool {
         }
     }
 
+    /// The newest voice of `note` runs through `filter` from now on (an SFZ
+    /// region's filters and EQ, set right after its note-on). A copy into
+    /// the voice, real-time safe; a keys-keep-tempo voice ignores it.
+    pub fn filter_newest(&mut self, note: u8, filter: VoiceFilter) {
+        if let Some(voice) = self.newest_mut(note) {
+            voice.filter = Some(filter);
+        }
+    }
+
     /// The newest voice of `note` waits `frames` output frames before it
     /// starts (SFZ's `delay`): silent, its playhead and envelope still. A
     /// field write, real-time safe; a keys-keep-tempo voice ignores it.
@@ -1182,6 +1242,46 @@ impl VoicePool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_voice_filter_filters_only_its_own_voice() {
+        // A constant through a high-pass dies away; the plain voice holds.
+        let source = vec![0.5f32; 4_800];
+        let flat = AdsrParams {
+            attack_secs: 0.0,
+            decay_secs: 0.0,
+            ..AdsrParams::default()
+        };
+        let high_pass = BiquadCoeffs::from_params(
+            &FilterParams {
+                kind: FilterKind::HighPass,
+                freq_hz: 1_000.0,
+                gain_db: 0.0,
+                q: biquad::BUTTERWORTH_Q,
+            },
+            48_000.0,
+        );
+        let render = |filtered: bool| {
+            let mut pool = VoicePool::new(2, 48_000.0);
+            pool.note_on(0, 0, 1.0, flat, 1.0);
+            if filtered {
+                pool.filter_newest(0, VoiceFilter::new(&[high_pass]));
+            }
+            let (mut l, mut r) = (vec![0.0f32; 2_000], vec![0.0f32; 2_000]);
+            pool.render_stereo(
+                &source[..],
+                &source[..],
+                InterpolationQuality::Cubic,
+                &mut l,
+                &mut r,
+            );
+            l
+        };
+        let plain = render(false);
+        let filtered = render(true);
+        assert!(plain[1_999] > 0.49);
+        assert!(filtered[1_999].abs() < 1e-3, "{}", filtered[1_999]);
+    }
 
     #[test]
     fn a_delayed_voice_starts_later_and_plays_the_same() {

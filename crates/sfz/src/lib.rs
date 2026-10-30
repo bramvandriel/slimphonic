@@ -96,6 +96,10 @@ pub struct SfzRegion {
     /// The amplitude envelope's `ampeg_*` opcodes in SFZ units (seconds;
     /// sustain in percent), `None` where the file gives none.
     pub ampeg: [Option<f32>; 6],
+    /// The two filters (`fil_*`, `cutoff`, `resonance`; `fil2_*`,
+    /// `cutoff2`, `resonance2`) and the three EQ bands (`eq1_*`..`eq3_*`).
+    pub filters: [SfzFilter; 2],
+    pub eq: [SfzEq; 3],
     /// `ampeg_attack_shape`, `ampeg_decay_shape`, `ampeg_release_shape`.
     pub ampeg_shape: [Option<f32>; 3],
     /// Controller modulations of a fixed target (`amplitude_onccN`,
@@ -124,6 +128,13 @@ pub enum ModTarget {
     Width,
     /// Seconds, added to `delay`.
     Delay,
+    /// A filter's cutoff in cents, its resonance in dB.
+    Cutoff(usize),
+    Resonance(usize),
+    /// An EQ band's gain (dB), frequency (Hz) and bandwidth (octaves).
+    EqGain(usize),
+    EqFreq(usize),
+    EqBw(usize),
     /// An `ampeg` stage (seconds, sustain percent), added; the index into
     /// [`AMPEG_STAGES`].
     Ampeg(usize),
@@ -176,6 +187,11 @@ pub struct StaticMods {
     pub offset: f32,
     pub width: f32,
     pub delay: f32,
+    pub cutoff_cents: [f32; 2],
+    pub resonance_db: [f32; 2],
+    pub eq_gain_db: [f32; 3],
+    pub eq_freq_hz: [f32; 3],
+    pub eq_bw: [f32; 3],
 }
 
 impl Default for SfzRegion {
@@ -222,6 +238,8 @@ impl Default for SfzRegion {
             header_amplitude: [100.0; 3],
             ampeg: [None; 6],
             ampeg_shape: [None; 3],
+            filters: [SfzFilter::default(); 2],
+            eq: [SfzEq::new(50.0), SfzEq::new(500.0), SfzEq::new(5_000.0)],
             cc_mods: Vec::new(),
         }
     }
@@ -315,6 +333,101 @@ fn curve_at(points: &[(u8, f32)], v: u8) -> f32 {
     lo.1 + (hi.1 - lo.1) * t
 }
 
+/// One of a region's filters: off while `kind` and `cutoff` are both
+/// unset (SFZ plays no filter without a cutoff).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SfzFilter {
+    pub kind: FilterType,
+    pub cutoff: Option<f32>,
+    /// dB of peak at the cutoff.
+    pub resonance: f32,
+    /// Cents per key from `keycenter`, and cents at full velocity.
+    pub keytrack: f32,
+    pub keycenter: i32,
+    pub veltrack: f32,
+    /// dB, for the peaking and shelving types.
+    pub gain: f32,
+}
+
+impl Default for SfzFilter {
+    fn default() -> Self {
+        Self {
+            kind: FilterType::LowPass2,
+            cutoff: None,
+            resonance: 0.0,
+            keytrack: 0.0,
+            keycenter: 60,
+            veltrack: 0.0,
+            gain: 0.0,
+        }
+    }
+}
+
+/// `fil_type`'s values a player can build from biquads; the `_sv`
+/// spellings are the same responses.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FilterType {
+    LowPass1,
+    HighPass1,
+    LowPass2,
+    HighPass2,
+    BandPass2,
+    BandReject2,
+    LowPass4,
+    HighPass4,
+    LowPass6,
+    HighPass6,
+    Peaking,
+    LowShelf,
+    HighShelf,
+    /// A type this crate can't build (`apf_1p`, `comb`, `pink`).
+    Unsupported,
+}
+
+impl FilterType {
+    fn parse(v: &str) -> Self {
+        match v.trim_end_matches("_sv") {
+            "lpf_1p" => Self::LowPass1,
+            "hpf_1p" => Self::HighPass1,
+            "lpf_2p" => Self::LowPass2,
+            "hpf_2p" => Self::HighPass2,
+            "bpf_1p" | "bpf_2p" | "bpf_4p" | "bpf_6p" => Self::BandPass2,
+            "brf_1p" | "brf_2p" => Self::BandReject2,
+            "lpf_4p" => Self::LowPass4,
+            "hpf_4p" => Self::HighPass4,
+            "lpf_6p" => Self::LowPass6,
+            "hpf_6p" => Self::HighPass6,
+            "pkf_2p" | "peq" => Self::Peaking,
+            "lsh" => Self::LowShelf,
+            "hsh" => Self::HighShelf,
+            _ => Self::Unsupported,
+        }
+    }
+}
+
+/// One EQ band: a peaking filter at `freq` Hz, `bw` octaves wide, `gain`
+/// dB (0: off), plus `vel2gain` dB and `vel2freq` Hz at full velocity.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SfzEq {
+    pub freq: f32,
+    pub bw: f32,
+    pub gain: f32,
+    pub vel2gain: f32,
+    pub vel2freq: f32,
+}
+
+impl SfzEq {
+    fn new(freq: f32) -> Self {
+        Self {
+            freq,
+            bw: 1.0,
+            gain: 0.0,
+            vel2gain: 0.0,
+            vel2freq: 0.0,
+        }
+    }
+}
+
 /// See [`SfzRegion::off_mode`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OffMode {
@@ -396,6 +509,11 @@ impl SfzInstrument {
             offset: 0.0,
             width: 0.0,
             delay: 0.0,
+            cutoff_cents: [0.0; 2],
+            resonance_db: [0.0; 2],
+            eq_gain_db: [0.0; 3],
+            eq_freq_hz: [0.0; 3],
+            eq_bw: [0.0; 3],
         };
         for m in &region.cc_mods {
             let Some(amount) = m.amount else { continue };
@@ -409,6 +527,11 @@ impl SfzInstrument {
                 ModTarget::Offset => mods.offset += amount * value as f32 / 127.0,
                 ModTarget::Width => mods.width += amount * curved,
                 ModTarget::Delay => mods.delay += amount * curved,
+                ModTarget::Cutoff(f) => mods.cutoff_cents[f] += amount * curved,
+                ModTarget::Resonance(f) => mods.resonance_db[f] += amount * curved,
+                ModTarget::EqGain(b) => mods.eq_gain_db[b] += amount * curved,
+                ModTarget::EqFreq(b) => mods.eq_freq_hz[b] += amount * curved,
+                ModTarget::EqBw(b) => mods.eq_bw[b] += amount * curved,
                 ModTarget::Ampeg(_) => {}
             }
         }
@@ -774,6 +897,7 @@ fn apply_opcode(r: &mut SfzRegion, k: &str, v: &str) -> bool {
             Err(_) => {}
         },
         "region_label" => r.region_label = Some(v.to_string()),
+        _ if apply_filter_opcode(r, k, v) => {}
         "ampeg_attack_shape" => r.ampeg_shape[0] = f(),
         "ampeg_decay_shape" => r.ampeg_shape[1] = f(),
         "ampeg_release_shape" => r.ampeg_shape[2] = f(),
@@ -787,6 +911,61 @@ fn apply_opcode(r: &mut SfzRegion, k: &str, v: &str) -> bool {
         // body of a hit sounds the same as the one-shot.
         "loop_mode" | "loopmode" => {}
         _ => return apply_numbered(r, k, v),
+    }
+    true
+}
+
+/// The filter and EQ opcodes; `false` for any other.
+fn apply_filter_opcode(r: &mut SfzRegion, k: &str, v: &str) -> bool {
+    let f = || v.parse::<f32>().ok();
+    // `fil_` and `fil1_` are the first filter, `fil2_` the second; the
+    // cutoff and resonance spell the index after the name.
+    let (index, rest) = if let Some(rest) = k.strip_prefix("fil2_") {
+        (1, rest)
+    } else if let Some(rest) = k.strip_prefix("fil1_").or_else(|| k.strip_prefix("fil_")) {
+        (0, rest)
+    } else {
+        match k {
+            "filtype" => (0, "type"),
+            "cutoff" | "cutoff1" => (0, "cutoff"),
+            "cutoff2" => (1, "cutoff"),
+            "resonance" | "resonance1" => (0, "resonance"),
+            "resonance2" => (1, "resonance"),
+            _ => return apply_eq_opcode(r, k, v),
+        }
+    };
+    let filter = &mut r.filters[index];
+    match rest {
+        "type" => filter.kind = FilterType::parse(v),
+        "cutoff" => filter.cutoff = f(),
+        "resonance" => filter.resonance = f().unwrap_or(0.0),
+        "keytrack" => filter.keytrack = f().unwrap_or(0.0),
+        "keycenter" => filter.keycenter = parse_key(v).unwrap_or(60),
+        "veltrack" => filter.veltrack = f().unwrap_or(0.0),
+        "gain" => filter.gain = f().unwrap_or(0.0),
+        _ => return false,
+    }
+    true
+}
+
+fn apply_eq_opcode(r: &mut SfzRegion, k: &str, v: &str) -> bool {
+    let Some(rest) = k.strip_prefix("eq") else {
+        return false;
+    };
+    let (Some(band @ b'1'..=b'3'), Some(b'_')) =
+        (rest.bytes().next(), rest.as_bytes().get(1).copied())
+    else {
+        return false;
+    };
+    let eq = &mut r.eq[(band - b'1') as usize];
+    let value = v.parse::<f32>().unwrap_or(0.0);
+    match &rest[2..] {
+        "freq" => eq.freq = value,
+        "bw" => eq.bw = value.max(0.001),
+        "gain" => eq.gain = value,
+        "vel2gain" => eq.vel2gain = value,
+        "vel2freq" => eq.vel2freq = value,
+        _ => return false,
     }
     true
 }
@@ -828,7 +1007,20 @@ fn apply_numbered(r: &mut SfzRegion, k: &str, v: &str) -> bool {
 /// `<target>_curveccN` its curve; the `_smoothccN`/`_stepccN` shaping of a
 /// live change does nothing at a fixed value.
 fn apply_cc_mod(r: &mut SfzRegion, k: &str, v: &str) -> bool {
-    const TARGETS: [(&str, ModTarget); 14] = [
+    const TARGETS: [(&str, ModTarget); 27] = [
+        ("cutoff2", ModTarget::Cutoff(1)),
+        ("cutoff", ModTarget::Cutoff(0)),
+        ("resonance2", ModTarget::Resonance(1)),
+        ("resonance", ModTarget::Resonance(0)),
+        ("eq1_gain", ModTarget::EqGain(0)),
+        ("eq2_gain", ModTarget::EqGain(1)),
+        ("eq3_gain", ModTarget::EqGain(2)),
+        ("eq1_freq", ModTarget::EqFreq(0)),
+        ("eq2_freq", ModTarget::EqFreq(1)),
+        ("eq3_freq", ModTarget::EqFreq(2)),
+        ("eq1_bw", ModTarget::EqBw(0)),
+        ("eq2_bw", ModTarget::EqBw(1)),
+        ("eq3_bw", ModTarget::EqBw(2)),
         ("width", ModTarget::Width),
         ("delay", ModTarget::Delay),
         ("ampeg_delay", ModTarget::Ampeg(0)),

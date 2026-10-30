@@ -93,11 +93,25 @@ Letters are chronological. **Done** (`plans/done/`):
   `k = 1 + |s|`, so a shaped region plays every stage linearly with the shape
   as its tension (`tension_for_shape`), the unset ones at ARIA's defaults
   (attack 0, decay and release -10.36, SFZ 1's fall); `envelope_curve`
-  takes tensions to ±1.5 for it (shapes to about ±21; the widgets stay at ±1). Controller modulations are
-  evaluated once, at the starting values. A kit keeps its own keys: every key
+  takes tensions to ±1.5 for it (shapes to about ±21; the widgets stay at ±1).
+  Filters and EQ (Bram, same day): a region's two filters (`fil_*`, `fil2_*`:
+  1-, 2-, 4- and 6-pole low and high pass, band pass and reject, peak, shelves;
+  the cutoff moved by key tracking and the controllers' starting values,
+  velocity tracking per hit, resonance as the peak's dB = the cookbook Q) and
+  three EQ bands (`eqN_*`, with `vel2gain`/`vel2freq`) become up to nine
+  biquad sections of `crates/biquad` (`first_order` added for the 1-pole
+  types) in a voice's own `resampling::VoiceFilter`, built at the hit's note-on
+  only for a layer that has one (`Layer::filtered`). What a kit doesn't use
+  costs nothing: no filter is `None` per voice, width 1, pan 0, no delay, no
+  limit and no `off_by` each skip their step, and a pad no hit has woken is one
+  flag a segment (`PadVoice::sounding`). The corpus's unplayed opcodes fell from
+  3.3 million region uses to 26,000 (`off_shape`, live keyswitch ranges,
+  `on_loccN` triggers, `rt_decay`, crossfades). Controller modulations are
+  evaluated once, at the starting values (cutoffs and EQ included). A kit keeps its own keys: every key
   is a pad (up to 128, `CLAP_DRUMKIT_MAX_PADS`), named for the piano roll;
   the panel shows the first 16. Not played: filters, EQ, LFOs, pitch
-  envelopes, keyswitch changes, the off fade's shape; the import lists
+  envelopes, keyswitch changes, the off fade's shape, crossfades
+  (`xfin`/`xfout`), `rt_decay`, CC-triggered regions; the import lists
   what a kit uses of those. `crates/sfz`'s ignored `corpus_report` over the
   sfzinstruments drum kits (`tools/sfz_corpus/fetch.py`): 1,808 files parse.
   State version 8 (version 7 still loads). Before that: one sample per pad, no velocity layers. Since 2026-10-25 a note's

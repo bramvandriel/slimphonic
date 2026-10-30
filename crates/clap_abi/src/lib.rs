@@ -731,6 +731,51 @@ pub const CLAP_DRUMKIT_MAX_LAYERS: u32 = 256;
 /// Controller ranges a layer can need at once.
 pub const CLAP_DRUMKIT_LAYER_CC_RANGES: usize = 4;
 
+/// `ClapDrumkitFilter::kind`: none, then the biquad responses a layer's
+/// filter can take (the 4- and 6-pole ones are two and three sections).
+pub const CLAP_DRUMKIT_FILTER_NONE: u32 = 0;
+pub const CLAP_DRUMKIT_FILTER_LP1: u32 = 1;
+pub const CLAP_DRUMKIT_FILTER_HP1: u32 = 2;
+pub const CLAP_DRUMKIT_FILTER_LP2: u32 = 3;
+pub const CLAP_DRUMKIT_FILTER_HP2: u32 = 4;
+pub const CLAP_DRUMKIT_FILTER_BP2: u32 = 5;
+pub const CLAP_DRUMKIT_FILTER_BR2: u32 = 6;
+pub const CLAP_DRUMKIT_FILTER_LP4: u32 = 7;
+pub const CLAP_DRUMKIT_FILTER_HP4: u32 = 8;
+pub const CLAP_DRUMKIT_FILTER_LP6: u32 = 9;
+pub const CLAP_DRUMKIT_FILTER_HP6: u32 = 10;
+pub const CLAP_DRUMKIT_FILTER_PEAK: u32 = 11;
+pub const CLAP_DRUMKIT_FILTER_LOW_SHELF: u32 = 12;
+pub const CLAP_DRUMKIT_FILTER_HIGH_SHELF: u32 = 13;
+
+/// One of a layer's two filters (SFZ `fil_*`/`fil2_*`).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ClapDrumkitFilter {
+    /// `CLAP_DRUMKIT_FILTER_*`.
+    pub kind: u32,
+    /// The cutoff for this layer's key, before velocity tracking.
+    pub cutoff_hz: f32,
+    /// dB of peak at the cutoff; the peaking and shelving types' gain.
+    pub resonance_db: f32,
+    pub gain_db: f32,
+    /// Cents the cutoff moves at full velocity.
+    pub veltrack_cents: f32,
+}
+
+/// One of a layer's three EQ bands (SFZ `eqN_*`): a peak at `freq_hz`,
+/// `bw_octaves` wide; off while the gain at every velocity is 0.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ClapDrumkitEq {
+    pub freq_hz: f32,
+    pub bw_octaves: f32,
+    pub gain_db: f32,
+    /// What full velocity adds to the gain and the frequency.
+    pub vel2gain_db: f32,
+    pub vel2freq_hz: f32,
+}
+
 /// A controller range a layer needs: CC `cc` in `lo..=hi`.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -810,6 +855,10 @@ pub struct ClapDrumkitLayer {
     /// crate's tension, an SFZ shape mapped onto it).
     pub envelope_shaped: u32,
     pub envelope_tensions: [f32; 3],
+    /// Its filters and EQ bands, in that order on its sound; none of either
+    /// runs no filter code at all.
+    pub filters: [ClapDrumkitFilter; 2],
+    pub eq: [ClapDrumkitEq; 3],
 }
 
 impl Default for ClapDrumkitLayer {
@@ -847,6 +896,8 @@ impl Default for ClapDrumkitLayer {
             region_polyphony: 0,
             envelope_shaped: 0,
             envelope_tensions: [0.0; 3],
+            filters: [ClapDrumkitFilter::default(); 2],
+            eq: [ClapDrumkitEq::default(); 3],
         }
     }
 }

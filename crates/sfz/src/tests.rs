@@ -94,11 +94,11 @@ fn line_and_block_comments_are_stripped() {
 #[test]
 fn unsupported_opcodes_are_counted_by_their_numbered_name() {
     let i = parse(
-        "<region> sample=a.wav key=36 fil_type=lpf_2p eq1_gain_oncc1=10\n         <region> sample=b.wav key=37 eq2_gain_oncc7=10",
+        "<region> sample=a.wav key=36 pitcheg_attack=0.1 lfo1_freq=3\n         <region> sample=b.wav key=37 lfo2_freq=4",
     );
     assert_eq!(i.regions.len(), 2);
-    assert_eq!(i.unsupported.get("fil_type"), Some(&1));
-    assert_eq!(i.unsupported.get("eqN_gain_onccN"), Some(&2));
+    assert_eq!(i.unsupported.get("pitcheg_attack"), Some(&1));
+    assert_eq!(i.unsupported.get("lfoN_freq"), Some(&2));
 }
 
 #[test]
@@ -261,6 +261,38 @@ fn envelope_shapes_fill_in_arias_defaults() {
     assert_eq!(shaped.shapes, Some([0.0, 4.0, DEFAULT_FALL_SHAPE]));
     assert_eq!(i.envelope(&i.regions[1]).unwrap().shapes, None);
     assert!(!i.unsupported.contains_key("ampeg_decay_shape"));
+}
+
+#[test]
+fn filters_and_eq_bands_with_their_controller_modulations() {
+    let i = parse(
+        "<control> set_cc20=127
+         <region> sample=a.wav key=36 fil_type=hpf_2p cutoff=200 resonance=3 fil_veltrack=1200
+           cutoff_cc20=1200 fil2_type=lpf_1p_sv cutoff2=8000 eq1_freq=100 eq1_bw=2 eq1_gain=-6
+           eq2_gain_oncc20=4 fil_keytrack=100 fil_keycenter=c3",
+    );
+    let r = &i.regions[0];
+    assert_eq!(r.filters[0].kind, FilterType::HighPass2);
+    assert_eq!(
+        (r.filters[0].cutoff, r.filters[0].resonance),
+        (Some(200.0), 3.0)
+    );
+    assert_eq!(
+        (
+            r.filters[0].veltrack,
+            r.filters[0].keytrack,
+            r.filters[0].keycenter
+        ),
+        (1200.0, 100.0, 48)
+    );
+    assert_eq!(r.filters[1].kind, FilterType::LowPass1);
+    assert_eq!(r.filters[1].cutoff, Some(8000.0));
+    assert_eq!((r.eq[0].freq, r.eq[0].bw, r.eq[0].gain), (100.0, 2.0, -6.0));
+    assert_eq!(r.eq[2].freq, 5000.0, "SFZ's default band frequencies");
+    let mods = i.static_mods(r);
+    assert_eq!(mods.cutoff_cents[0], 1200.0);
+    assert_eq!(mods.eq_gain_db[1], 4.0);
+    assert!(i.unsupported.is_empty(), "{:?}", i.unsupported);
 }
 
 #[test]

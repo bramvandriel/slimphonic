@@ -317,6 +317,11 @@ fn import_kit_from_dir_impl(track: &Arc<crate::audio::TrackHandle>, picked: &Pat
             "a key had more than {CLAP_DRUMKIT_MAX_LAYERS} regions; the rest were left out"
         ));
     }
+    if kit.unbuilt_filters > 0 {
+        warnings.push(
+            "one or more regions use a filter type the Drum Kit can't build; played unfiltered",
+        );
+    }
     if kit.cc_ranges_over_limit > 0 {
         warnings.push(format!(
             "a region needed more than {CLAP_DRUMKIT_LAYER_CC_RANGES} controller ranges; \
@@ -472,7 +477,7 @@ mod import_kit_warning_tests {
                 wav_writer::write_wav_f32(&dir.join(&file), 1, 48_000, &tone).unwrap();
                 sfz.push_str(&format!(
                     "<region> group_label=Drum{key} sample={file} key={key} \
-                     seq_length=2 seq_position={} fil_type=lpf_2p\n",
+                     seq_length=2 seq_position={} pitcheg_attack=0.1\n",
                     layer + 1
                 ));
             }
@@ -493,7 +498,7 @@ mod import_kit_warning_tests {
 
         assert!(msg.starts_with("Loaded 20 pad(s), 40 layer(s)"), "{msg}");
         assert!(msg.contains("4 beyond the panel's 16"), "{msg}");
-        assert!(msg.contains("fil_type"), "{msg}");
+        assert!(msg.contains("pitcheg_attack"), "{msg}");
         let names = track.note_names_cached();
         let keys: Vec<i16> = names.iter().map(|e| e.key).collect();
         assert_eq!(keys, (30..50).collect::<Vec<i16>>());

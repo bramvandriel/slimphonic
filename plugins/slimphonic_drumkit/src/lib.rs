@@ -1206,7 +1206,7 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
         // No pad sounding: the bus (Glue, the Transients lookahead, Warmth)
         // rings out to quiet, after which the host may stop calling until
         // the next hit.
-        if inst.pads.iter().all(|pad| pad.active_voice_count() == 0) {
+        if inst.pads.iter().all(|pad| !pad.sounding()) {
             CLAP_PROCESS_CONTINUE_IF_NOT_QUIET
         } else {
             CLAP_PROCESS_CONTINUE
@@ -1323,7 +1323,7 @@ fn render_pads_segment(
         return;
     }
     for (index, pad) in inst.pads.iter_mut().enumerate() {
-        if pad.active_voice_count() == 0 {
+        if !pad.sounding() {
             continue;
         }
         let params = shared.params_of(index);

@@ -228,6 +228,7 @@ version = "0.1.0"
 dependencies = [
  "alloc_counter",
  "audio_decode",
+ "biquad",
  "clap_abi",
  "clap_plugin_support",
  "clap_test_host",

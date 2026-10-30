@@ -21,6 +21,7 @@ clap_plugin_support = { path = "../../crates/clap_plugin_support" }
 rt_handoff = { path = "../../crates/rt_handoff" }
 audio_decode = { path = "../../crates/audio_decode" }
 xorshift = { path = "../../crates/xorshift" }
+biquad = { path = "../../crates/biquad" }
 
 [dev-dependencies]
 alloc_counter = { path = "../../crates/alloc_counter" }

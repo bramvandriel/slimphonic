@@ -143,6 +143,27 @@ impl BiquadCoeffs {
         }
     }
 
+    /// A first-order (6 dB per octave) low- or high-pass at `freq_hz` as a
+    /// section with `b2 = a2 = 0`, by the bilinear transform with the
+    /// cutoff prewarped; `high` picks the high-pass. `sample_rate` must be
+    /// positive.
+    pub fn first_order(high: bool, freq_hz: f32, sample_rate: f32) -> Self {
+        let k = (PI * freq_hz / sample_rate).tan();
+        let a1 = (k - 1.0) / (k + 1.0);
+        let (b0, b1) = if high {
+            (1.0 / (1.0 + k), -1.0 / (1.0 + k))
+        } else {
+            (k / (1.0 + k), k / (1.0 + k))
+        };
+        Self {
+            b0,
+            b1,
+            b2: 0.0,
+            a1,
+            a2: 0.0,
+        }
+    }
+
     fn normalize(b0: f32, b1: f32, b2: f32, a0: f32, a1: f32, a2: f32) -> Self {
         Self {
             b0: b0 / a0,
@@ -1434,5 +1455,20 @@ mod tests {
              {once_per_band:.1} µs with eq_curve_db ({:.2}x)",
             per_point / once_per_band
         );
+    }
+
+    #[test]
+    fn first_order_sections_are_3_db_down_at_their_cutoff() {
+        for high in [false, true] {
+            let c = BiquadCoeffs::first_order(high, 1_000.0, 48_000.0);
+            assert!((c.magnitude_response_db(1_000.0, 48_000.0) + 3.01).abs() < 0.05);
+            let (pass, stop) = if high {
+                (20_000.0, 50.0)
+            } else {
+                (50.0, 20_000.0)
+            };
+            assert!(c.magnitude_response_db(pass, 48_000.0).abs() < 0.1);
+            assert!(c.magnitude_response_db(stop, 48_000.0) < -20.0);
+        }
     }
 }

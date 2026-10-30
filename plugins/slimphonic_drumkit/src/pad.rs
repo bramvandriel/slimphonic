@@ -5,8 +5,12 @@
 //! the audio thread and neither allocates nor frees.
 
 use crate::{db_to_linear, pan_gains, PadMode, PadParams, PAD_VOICE_CAPACITY, PAD_VOICE_NOTE};
-use clap_abi::{ClapDrumkitLayer, CLAP_DRUMKIT_LAYER_CC_RANGES};
-use resampling::{playback_ratio, AdsrParams, InterpolationQuality, VoicePool};
+use biquad::{FilterKind, FilterParams};
+use clap_abi::*;
+use resampling::{
+    playback_ratio, AdsrParams, FilterSection, InterpolationQuality, VoiceFilter, VoicePool,
+    VOICE_FILTER_SECTIONS,
+};
 use sample_asset::SampleAsset;
 use xorshift::XorShift64Star;
 
@@ -69,6 +73,23 @@ impl LayerRules {
         out.extend_from_slice(&l.envelope_shaped.to_le_bytes());
         for v in l.envelope_tensions {
             out.extend_from_slice(&v.to_le_bytes());
+        }
+        for f in &l.filters {
+            out.extend_from_slice(&f.kind.to_le_bytes());
+            for v in [f.cutoff_hz, f.resonance_db, f.gain_db, f.veltrack_cents] {
+                out.extend_from_slice(&v.to_le_bytes());
+            }
+        }
+        for e in &l.eq {
+            for v in [
+                e.freq_hz,
+                e.bw_octaves,
+                e.gain_db,
+                e.vel2gain_db,
+                e.vel2freq_hz,
+            ] {
+                out.extend_from_slice(&v.to_le_bytes());
+            }
         }
         out
     }
@@ -139,6 +160,28 @@ impl LayerRules {
         for v in &mut l.envelope_tensions {
             *v = f32::from_le_bytes(word());
         }
+        for f in &mut l.filters {
+            f.kind = u32::from_le_bytes(word());
+            for v in [
+                &mut f.cutoff_hz,
+                &mut f.resonance_db,
+                &mut f.gain_db,
+                &mut f.veltrack_cents,
+            ] {
+                *v = f32::from_le_bytes(word());
+            }
+        }
+        for e in &mut l.eq {
+            for v in [
+                &mut e.freq_hz,
+                &mut e.bw_octaves,
+                &mut e.gain_db,
+                &mut e.vel2gain_db,
+                &mut e.vel2freq_hz,
+            ] {
+                *v = f32::from_le_bytes(word());
+            }
+        }
         Some(Self::new(l))
     }
 
@@ -165,6 +208,105 @@ impl LayerRules {
         } else {
             table[velocity_index(velocity) as usize]
         }
+    }
+
+    /// Whether the layer has a filter or an EQ band that can do anything,
+    /// so a layer without one never builds a `VoiceFilter`.
+    fn has_filter(&self) -> bool {
+        self.0
+            .filters
+            .iter()
+            .any(|f| f.kind != CLAP_DRUMKIT_FILTER_NONE)
+            || self
+                .0
+                .eq
+                .iter()
+                .any(|e| e.gain_db != 0.0 || e.vel2gain_db != 0.0)
+    }
+
+    /// The layer's filters and EQ for a hit at `velocity` (`0..=1`):
+    /// the cutoffs and EQ moved by velocity, every section's coefficients
+    /// worked out here (the hit's note-on, no allocation).
+    fn voice_filter(&self, velocity: f32, sample_rate: f64) -> VoiceFilter {
+        let rate = sample_rate.max(1.0) as f32;
+        let nyquist_ish = 0.45 * rate;
+        let mut sections = [FilterSection::default(); VOICE_FILTER_SECTIONS];
+        let mut count = 0;
+        let mut push = |section: FilterSection| {
+            if count < sections.len() {
+                sections[count] = section;
+                count += 1;
+            }
+        };
+        for f in &self.0.filters {
+            if f.kind == CLAP_DRUMKIT_FILTER_NONE {
+                continue;
+            }
+            let hz = (f.cutoff_hz * 2f32.powf(f.veltrack_cents * velocity / 1200.0))
+                .clamp(10.0, nyquist_ish);
+            // SFZ's resonance is the peak's dB at the cutoff, which is the
+            // cookbook Q of a two-pole low- or high-pass.
+            let q = 10f32.powf(f.resonance_db / 20.0).max(0.1);
+            let section = |kind, q| {
+                FilterSection::from_params(
+                    &FilterParams {
+                        kind,
+                        freq_hz: hz,
+                        gain_db: f.gain_db,
+                        q,
+                    },
+                    rate,
+                )
+            };
+            let butterworth = biquad::BUTTERWORTH_Q;
+            match f.kind {
+                CLAP_DRUMKIT_FILTER_LP1 => push(FilterSection::first_order(false, hz, rate)),
+                CLAP_DRUMKIT_FILTER_HP1 => push(FilterSection::first_order(true, hz, rate)),
+                CLAP_DRUMKIT_FILTER_LP2 => push(section(FilterKind::LowPass, q)),
+                CLAP_DRUMKIT_FILTER_HP2 => push(section(FilterKind::HighPass, q)),
+                CLAP_DRUMKIT_FILTER_BP2 => push(section(FilterKind::BandPass, q)),
+                CLAP_DRUMKIT_FILTER_BR2 => push(section(FilterKind::Notch, q)),
+                // The resonance on the first section, the rest flat.
+                CLAP_DRUMKIT_FILTER_LP4 | CLAP_DRUMKIT_FILTER_LP6 => {
+                    push(section(FilterKind::LowPass, q));
+                    push(section(FilterKind::LowPass, butterworth));
+                    if f.kind == CLAP_DRUMKIT_FILTER_LP6 {
+                        push(section(FilterKind::LowPass, butterworth));
+                    }
+                }
+                CLAP_DRUMKIT_FILTER_HP4 | CLAP_DRUMKIT_FILTER_HP6 => {
+                    push(section(FilterKind::HighPass, q));
+                    push(section(FilterKind::HighPass, butterworth));
+                    if f.kind == CLAP_DRUMKIT_FILTER_HP6 {
+                        push(section(FilterKind::HighPass, butterworth));
+                    }
+                }
+                CLAP_DRUMKIT_FILTER_PEAK => push(section(FilterKind::Peaking, q)),
+                CLAP_DRUMKIT_FILTER_LOW_SHELF => push(section(FilterKind::LowShelf, butterworth)),
+                CLAP_DRUMKIT_FILTER_HIGH_SHELF => push(section(FilterKind::HighShelf, butterworth)),
+                _ => {}
+            }
+        }
+        for e in &self.0.eq {
+            let gain = e.gain_db + e.vel2gain_db * velocity;
+            if gain == 0.0 {
+                continue;
+            }
+            let freq = (e.freq_hz + e.vel2freq_hz * velocity).clamp(10.0, nyquist_ish);
+            // The cookbook's Q for a bandwidth in octaves.
+            let half = std::f32::consts::LN_2 / 2.0 * e.bw_octaves.max(0.01);
+            let q = 1.0 / (2.0 * half.sinh());
+            push(FilterSection::from_params(
+                &FilterParams {
+                    kind: FilterKind::Peaking,
+                    freq_hz: freq,
+                    gain_db: gain,
+                    q,
+                },
+                rate,
+            ));
+        }
+        VoiceFilter::new(&sections[..count])
     }
 
     /// The layer's own envelope, if it has one.
@@ -205,7 +347,9 @@ pub(crate) const RULES_BYTES: usize = 4
     + 3 * 4
     + 4
     + 4
-    + 3 * 4;
+    + 3 * 4
+    + 2 * 5 * 4
+    + 3 * 5 * 4;
 
 /// A note's velocity (`0..=1`) as MIDI's `0..=127`.
 fn velocity_index(velocity: f32) -> u8 {
@@ -230,6 +374,8 @@ struct Layer {
     hits: u32,
     /// Picked by the current hit (`PadVoice::pick`).
     picked: bool,
+    /// `LayerRules::has_filter`, once at build.
+    filtered: bool,
 }
 
 /// A pad's playing state; audio thread only once built.
@@ -252,6 +398,10 @@ pub(crate) struct PadVoice {
     /// Counts the hits, so a voice's id (`hit_id`) says which hit and
     /// layer started it and a voice limit can fade the oldest hits.
     hits: u64,
+    /// Whether a voice may still sound: set by a hit, cleared once a
+    /// render finds every pool empty, so a quiet pad costs one check a
+    /// segment however many samples it holds.
+    sounding: bool,
 }
 
 /// A voice's id in its pool: the hit that started it and its layer.
@@ -333,6 +483,7 @@ impl PadVoice {
             last_velocity: 0.0,
             has_off_by: false,
             hits: 0,
+            sounding: false,
         }
     }
 
@@ -376,6 +527,7 @@ impl PadVoice {
             };
             pad.has_off_by |= spec.rules.0.off_by != 0;
             pad.layers.push(Layer {
+                filtered: spec.rules.has_filter(),
                 rules: spec.rules,
                 sample,
                 hits: 0,
@@ -406,6 +558,11 @@ impl PadVoice {
             *pool = VoicePool::new(PAD_VOICE_CAPACITY, sample_rate);
             pool.set_active_limit(limit);
         }
+    }
+
+    /// See `sounding`.
+    pub(crate) fn sounding(&self) -> bool {
+        self.sounding
     }
 
     pub(crate) fn active_voice_count(&self) -> usize {
@@ -560,6 +717,10 @@ impl PadVoice {
             if rules.pan != 0.0 {
                 pool.pan_newest(PAD_VOICE_NOTE, pan_gains(rules.pan));
             }
+            if layer.filtered {
+                let filter = layer.rules.voice_filter(velocity, sample_rate);
+                pool.filter_newest(PAD_VOICE_NOTE, filter);
+            }
             let mut delay = rules.start_delay_secs.max(0.0);
             if rules.start_delay_random_secs > 0.0 {
                 delay += rng.next_f32() * rules.start_delay_random_secs;
@@ -568,6 +729,7 @@ impl PadVoice {
                 let frames = (delay as f64 * sample_rate).round() as usize;
                 pool.delay_newest(PAD_VOICE_NOTE, frames);
             }
+            self.sounding = true;
             if !release && self.last_hit.len() < self.last_hit.capacity() {
                 self.last_hit.push(sample);
             }
@@ -578,6 +740,7 @@ impl PadVoice {
         for pool in &mut self.pools {
             pool.choke(PAD_VOICE_NOTE);
         }
+        self.sounding = false;
     }
 
     /// A note's own tuning factor or pan gains, on the hits its note-on
@@ -610,6 +773,10 @@ impl PadVoice {
         temp_l: &mut [f32],
         temp_r: &mut [f32],
     ) {
+        if !self.sounding {
+            return;
+        }
+        let mut any = false;
         let pools = self.pools.iter_mut().zip(&self.samples).zip(&self.widths);
         for ((pool, sample), &width) in pools {
             if pool.active_voice_count() == 0 {
@@ -626,6 +793,7 @@ impl PadVoice {
             };
             if width == 1.0 {
                 pool.render_stereo(&left, &right, InterpolationQuality::Cubic, out_l, out_r);
+                any |= pool.active_voice_count() > 0;
                 continue;
             }
             temp_l.fill(0.0);
@@ -638,6 +806,8 @@ impl PadVoice {
                 out_l[i] += mid + side;
                 out_r[i] += mid - side;
             }
+            any |= pool.active_voice_count() > 0;
         }
+        self.sounding = any;
     }
 }

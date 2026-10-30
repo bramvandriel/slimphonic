@@ -356,6 +356,27 @@ fn a_layered_kit_neither_allocates_nor_frees_while_it_plays() {
             region_polyphony: 1,
             offset_random: 10,
             width: 0.5,
+            filters: [
+                ClapDrumkitFilter {
+                    kind: CLAP_DRUMKIT_FILTER_LP4,
+                    cutoff_hz: 2_000.0,
+                    resonance_db: 3.0,
+                    gain_db: 0.0,
+                    veltrack_cents: 1_200.0,
+                },
+                ClapDrumkitFilter::default(),
+            ],
+            eq: [
+                ClapDrumkitEq {
+                    freq_hz: 500.0,
+                    bw_octaves: 1.0,
+                    gain_db: 3.0,
+                    vel2gain_db: 0.0,
+                    vel2freq_hz: 0.0,
+                },
+                ClapDrumkitEq::default(),
+                ClapDrumkitEq::default(),
+            ],
             off_fade_secs: 0.003,
             ..layer(p)
         })
@@ -628,4 +649,105 @@ fn region_polyphony_counts_its_group_only() {
         close(level_a_block_later(&plugin, 36), 0.6),
         "A faded for B, C rings on"
     );
+}
+
+/// A 48 kHz 16-bit mono WAV of a sine at `hz`, amplitude `level`.
+fn sine_wav(dir: &std::path::Path, hz: f32, level: f32) -> String {
+    let path = dir.join(format!("sine_{hz}.wav"));
+    let frames = 48_000u32;
+    let mut bytes = Vec::new();
+    bytes.extend_from_slice(b"RIFF");
+    bytes.extend_from_slice(&(36 + frames * 2).to_le_bytes());
+    bytes.extend_from_slice(b"WAVEfmt ");
+    bytes.extend_from_slice(&16u32.to_le_bytes());
+    bytes.extend_from_slice(&1u16.to_le_bytes());
+    bytes.extend_from_slice(&1u16.to_le_bytes());
+    bytes.extend_from_slice(&48_000u32.to_le_bytes());
+    bytes.extend_from_slice(&96_000u32.to_le_bytes());
+    bytes.extend_from_slice(&2u16.to_le_bytes());
+    bytes.extend_from_slice(&16u16.to_le_bytes());
+    bytes.extend_from_slice(b"data");
+    bytes.extend_from_slice(&(frames * 2).to_le_bytes());
+    for i in 0..frames {
+        let v = level * (std::f32::consts::TAU * hz * i as f32 / 48_000.0).sin();
+        bytes.extend_from_slice(&((v * i16::MAX as f32).round() as i16).to_le_bytes());
+    }
+    std::fs::write(&path, bytes).unwrap();
+    path.to_str().unwrap().to_string()
+}
+
+/// The peak of the left channel over blocks 2..6 of a hit on pad 0 at
+/// `velocity`, past the filters' settling.
+fn settled_peak(plugin: &TestPlugin, velocity: f64) -> f32 {
+    let (mut l, mut r) = (vec![0.0f32; 256], vec![0.0f32; 256]);
+    plugin.process_timed(None, &mut l, &mut r, &[On(0, 36, velocity)]);
+    let mut peak = 0.0f32;
+    for block in 1..6 {
+        plugin.process_timed(None, &mut l, &mut r, &[]);
+        if block > 1 {
+            peak = l.iter().fold(peak, |p, v| p.max(v.abs()));
+        }
+    }
+    level_after(plugin, &[clap_test_host::TimedEvent::Choke(0, 36)]);
+    peak
+}
+
+#[test]
+fn a_layer_filter_shapes_its_hit_and_velocity_moves_the_cutoff() {
+    let dir = temp_dir("filter");
+    let tone = sine_wav(&dir, 4_000.0, 0.5);
+    let plugin = kit();
+    load(
+        &plugin,
+        0,
+        &[ClapDrumkitLayer {
+            filters: [
+                ClapDrumkitFilter {
+                    kind: CLAP_DRUMKIT_FILTER_LP2,
+                    cutoff_hz: 500.0,
+                    resonance_db: 0.0,
+                    gain_db: 0.0,
+                    veltrack_cents: 2_400.0,
+                },
+                ClapDrumkitFilter::default(),
+            ],
+            ..layer(&tone)
+        }],
+    );
+    // 500 Hz lets 4 kHz through about -36 dB; at full velocity two
+    // octaves up, 2 kHz, about -12 dB.
+    let soft = settled_peak(&plugin, 0.0);
+    let loud = settled_peak(&plugin, 1.0);
+    assert!(soft < 0.5 * 0.03, "soft {soft}");
+    assert!(loud > 0.5 * 0.15 && loud < 0.5 * 0.4, "loud {loud}");
+    let plain = kit();
+    load(&plain, 0, &[layer(&tone)]);
+    assert!((settled_peak(&plain, 1.0) - 0.5).abs() < 0.01, "unfiltered");
+}
+
+#[test]
+fn an_eq_band_lifts_its_frequency_and_vel2gain_adds_with_velocity() {
+    let dir = temp_dir("eq");
+    let tone = sine_wav(&dir, 1_000.0, 0.25);
+    let plugin = kit();
+    let band = ClapDrumkitEq {
+        freq_hz: 1_000.0,
+        bw_octaves: 1.0,
+        gain_db: 6.0,
+        vel2gain_db: 6.0,
+        vel2freq_hz: 0.0,
+    };
+    load(
+        &plugin,
+        0,
+        &[ClapDrumkitLayer {
+            eq: [band, ClapDrumkitEq::default(), ClapDrumkitEq::default()],
+            ..layer(&tone)
+        }],
+    );
+    let db = |peak: f32| 20.0 * (peak / 0.25).log10();
+    let soft = db(settled_peak(&plugin, 0.0));
+    let loud = db(settled_peak(&plugin, 1.0));
+    assert!((soft - 6.0).abs() < 0.3, "soft {soft}");
+    assert!((loud - 12.0).abs() < 0.3, "loud {loud}");
 }

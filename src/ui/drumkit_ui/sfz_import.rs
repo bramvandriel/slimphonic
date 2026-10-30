@@ -3,10 +3,8 @@
 //! the controller modulations evaluated at their starting values. Pure: no
 //! file is read, so the rules are tested without a plugin.
 
-use clap_abi::{
-    ClapDrumkitCcRange, ClapDrumkitLayer, CLAP_DRUMKIT_LAYER_CC_RANGES, CLAP_DRUMKIT_MAX_LAYERS,
-};
-use sfz::{OffMode, SfzInstrument, SfzRegion, Trigger};
+use clap_abi::*;
+use sfz::{FilterType, OffMode, SfzInstrument, SfzRegion, StaticMods, Trigger};
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -33,6 +31,9 @@ pub(crate) struct KitImport {
     pub(crate) generator_regions: usize,
     pub(crate) layers_over_limit: usize,
     pub(crate) cc_ranges_over_limit: usize,
+    /// Regions whose filter type no biquad builds (`apf_1p`, `comb`, ...),
+    /// played without that filter.
+    pub(crate) unbuilt_filters: usize,
 }
 
 /// `instrument`'s pads, its sample paths joined to `dir` (the `.sfz`
@@ -73,6 +74,13 @@ pub(crate) fn kit_pads(instrument: &SfzInstrument, dir: &Path) -> KitImport {
                 import.cc_ranges_over_limit += 1;
             }
             pad.label = pad.label.take().or_else(|| pad_label(region));
+            if region
+                .filters
+                .iter()
+                .any(|f| f.cutoff.is_some() && f.kind == FilterType::Unsupported)
+            {
+                import.unbuilt_filters += 1;
+            }
             pad.layers
                 .push((path.clone(), layer_rules(instrument, region, key)));
         }
@@ -101,6 +109,51 @@ fn pad_label(region: &SfzRegion) -> Option<String> {
 fn tension_for_shape(shape: f32) -> f32 {
     let tension = (1.0 + shape.abs()).log2() / 3.0;
     (tension * shape.signum()).clamp(-resampling::MAX_TENSION, resampling::MAX_TENSION)
+}
+
+/// `region`'s filter `index` played on `key`: its cutoff moved by the key
+/// tracking and the controllers' starting values, none without a cutoff.
+fn filter_of(region: &SfzRegion, mods: &StaticMods, index: usize, key: u8) -> ClapDrumkitFilter {
+    let f = &region.filters[index];
+    let Some(cutoff) = f.cutoff else {
+        return ClapDrumkitFilter::default();
+    };
+    let kind = match f.kind {
+        FilterType::LowPass1 => CLAP_DRUMKIT_FILTER_LP1,
+        FilterType::HighPass1 => CLAP_DRUMKIT_FILTER_HP1,
+        FilterType::LowPass2 => CLAP_DRUMKIT_FILTER_LP2,
+        FilterType::HighPass2 => CLAP_DRUMKIT_FILTER_HP2,
+        FilterType::BandPass2 => CLAP_DRUMKIT_FILTER_BP2,
+        FilterType::BandReject2 => CLAP_DRUMKIT_FILTER_BR2,
+        FilterType::LowPass4 => CLAP_DRUMKIT_FILTER_LP4,
+        FilterType::HighPass4 => CLAP_DRUMKIT_FILTER_HP4,
+        FilterType::LowPass6 => CLAP_DRUMKIT_FILTER_LP6,
+        FilterType::HighPass6 => CLAP_DRUMKIT_FILTER_HP6,
+        FilterType::Peaking => CLAP_DRUMKIT_FILTER_PEAK,
+        FilterType::LowShelf => CLAP_DRUMKIT_FILTER_LOW_SHELF,
+        FilterType::HighShelf => CLAP_DRUMKIT_FILTER_HIGH_SHELF,
+        FilterType::Unsupported => CLAP_DRUMKIT_FILTER_NONE,
+    };
+    let cents = f.keytrack * (key as i32 - f.keycenter) as f32 + mods.cutoff_cents[index];
+    ClapDrumkitFilter {
+        kind,
+        cutoff_hz: cutoff * 2f32.powf(cents / 1200.0),
+        resonance_db: f.resonance + mods.resonance_db[index],
+        gain_db: f.gain,
+        veltrack_cents: f.veltrack,
+    }
+}
+
+/// `region`'s EQ band `index`, its controllers at their starting values.
+fn eq_of(region: &SfzRegion, mods: &StaticMods, index: usize) -> ClapDrumkitEq {
+    let e = &region.eq[index];
+    ClapDrumkitEq {
+        freq_hz: e.freq + mods.eq_freq_hz[index],
+        bw_octaves: (e.bw + mods.eq_bw[index]).max(0.01),
+        gain_db: e.gain + mods.eq_gain_db[index],
+        vel2gain_db: e.vel2gain,
+        vel2freq_hz: e.vel2freq,
+    }
 }
 
 /// SFZ's `off_mode=fast`: sfizz fades over about 6 ms.
@@ -153,6 +206,8 @@ fn layer_rules(instrument: &SfzInstrument, region: &SfzRegion, key: u8) -> ClapD
         envelope,
         polyphony: region.note_polyphony.unwrap_or(0),
         region_polyphony: region.polyphony.unwrap_or(0),
+        filters: [0, 1].map(|i| filter_of(region, &mods, i, key)),
+        eq: [0, 1, 2].map(|i| eq_of(region, &mods, i)),
         envelope_shaped: shapes.is_some() as u32,
         envelope_tensions: shapes.map_or([0.0; 3], |s| s.map(tension_for_shape)),
         start_delay_secs: (region.delay + mods.delay).max(0.0),
@@ -283,6 +338,36 @@ mod tests {
         assert_eq!(rules.envelope_shaped, 1);
         assert_eq!(rules.envelope_tensions[0], 0.0);
         assert!((rules.envelope_tensions[2] - 3f32.log2() / 3.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn filters_follow_the_key_and_the_controllers_and_eq_bands_carry_over() {
+        let kit = import(
+            "<control> set_cc20=127
+             <region> sample=a.wav lokey=48 hikey=60 fil_type=lpf_4p cutoff=1000 fil_keytrack=100
+               fil_keycenter=48 cutoff_cc20=1200 resonance=6 eq2_gain=-3 eq2_freq=800
+             <region> sample=b.wav key=40 fil_type=comb cutoff=300",
+        );
+        let at = |key: u8| {
+            let pad = kit.pads.iter().find(|p| p.key == key).unwrap();
+            pad.layers[0].1
+        };
+        let low = at(48);
+        assert_eq!(low.filters[0].kind, CLAP_DRUMKIT_FILTER_LP4);
+        assert!(
+            (low.filters[0].cutoff_hz - 2_000.0).abs() < 0.5,
+            "an octave up by CC"
+        );
+        assert!(
+            (at(60).filters[0].cutoff_hz - 4_000.0).abs() < 1.0,
+            "and one by the key"
+        );
+        assert_eq!(low.filters[0].resonance_db, 6.0);
+        assert_eq!(low.filters[1].kind, CLAP_DRUMKIT_FILTER_NONE);
+        assert_eq!((low.eq[1].freq_hz, low.eq[1].gain_db), (800.0, -3.0));
+        assert_eq!(low.eq[0].gain_db, 0.0, "an untouched band stays off");
+        assert_eq!(at(40).filters[0].kind, CLAP_DRUMKIT_FILTER_NONE);
+        assert_eq!(kit.unbuilt_filters, 1);
     }
 
     #[test]

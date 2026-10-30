@@ -60,7 +60,7 @@ plumbing on top of it), no `egui`, each independently `cargo test`-able:
   `decode_mono_or_stereo` (keeps mono mono; the Sampler's and Drum Kit's
   sample loads), with the foreign-input rules written once: a truncated
   tail keeps what decoded, a bad packet is skipped, no audio is an error.
-- `biquad` — RBJ-cookbook filters (the Parametric EQ's own core, plus
+- `biquad` — RBJ-cookbook filters (and `BiquadCoeffs::first_order`, a 6 dB/oct section; the Parametric EQ's own core, plus
   every other plugin's Tone/DC-block stage), and BS.1770's K-weighting
   (`k_weighting_coeffs`, the one design the app's LUFS meter and the
   Compressor's makeup share; `KWeighting` runs it per sample in f32). `eq_curve_db` is the one
@@ -167,7 +167,9 @@ plumbing on top of it), no `egui`, each independently `cargo test`-able:
   own voice architecture. A voice carries a note's own tuning factor and stereo pan
   gains (both neutral, so bit for bit as before, until set): `VoicePool::tune_newest`
   and `pan_newest` set them on the newest voice of a note, which is how the Drum Kit
-  applies a note expression to the hit its note-on just started. `delay_newest` holds
+  applies a note expression to the hit its note-on just started. A voice may also carry its own
+  filters (`VoiceFilter`, up to nine `biquad` sections, `filter_newest`; without one no
+  filter code runs). `delay_newest` holds
   a voice back a number of frames before it starts at all (SFZ's `delay`: playhead
   and envelope still), `fade_out` ramps voices out and ends them (an `off_mode`
   fade).
