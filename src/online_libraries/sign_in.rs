@@ -43,8 +43,6 @@ pub(crate) enum Step {
 pub(crate) struct TabSignIn {
     /// The state on the tab's last judged page; `None` where it is not judged.
     pub state: Option<SignInState>,
-    /// A toggle from the bar, which wins over the state for the rest of the session.
-    pub manual_compact: Option<bool>,
     redirected_to_login: bool,
     seen_signed_out: bool,
     sent_home_after_sign_in: bool,
@@ -95,10 +93,9 @@ impl TabSignIn {
         steps
     }
 
-    /// Whether the compact view is on: the bar's toggle if used, else signed in.
+    /// Whether the compact view is on: while signed in.
     pub(crate) fn compact(&self) -> bool {
-        self.manual_compact
-            .unwrap_or(self.state == Some(SignInState::SignedIn))
+        self.state == Some(SignInState::SignedIn)
     }
 }
 

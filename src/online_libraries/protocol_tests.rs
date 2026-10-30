@@ -14,10 +14,6 @@ fn commands_and_events_round_trip_through_their_lines() {
         Command::Embed(0x4a0_0007),
         Command::Show("splice".into()),
         Command::Size([1800, 1000]),
-        Command::Compact {
-            site: "bandlab".into(),
-            on: false,
-        },
         Command::Back,
         Command::Forward,
         Command::Reload,

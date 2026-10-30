@@ -1,6 +1,6 @@
 //! The Online libraries' window: a wrapper viewport like a plugin editor's (the same bar,
 //! tab strip and docking, `effects_ui`), one tab per service plus Settings, Back and Forward
-//! beside the tabs, then Reload and Compact. The page itself is the web child's GtkPlug,
+//! beside the tabs, then Reload and "Download to:". The page itself is the web child's GtkPlug,
 //! docked exactly as a native plugin GUI is; this side only draws the bar and the Settings tab.
 //! Plan: `plans/20261029.OnlineLibraries.md`, sections 7.2 and 9.
 
@@ -125,8 +125,7 @@ pub(crate) struct BarClicks {
     pub back: bool,
     pub forward: bool,
     pub reload: bool,
-    pub compact: Option<bool>,
-    /// The "To:" toggle: downloads for the project (`true`) or the library.
+    /// The "Download to:" toggle: downloads for the project (`true`) or the library.
     pub to_project: Option<bool>,
 }
 
@@ -136,8 +135,6 @@ pub(crate) struct BarButtons {
     pub back: bool,
     pub forward: bool,
     pub reload: bool,
-    /// The Compact toggle's state; `None` hides it (no page).
-    pub compact: Option<bool>,
 }
 
 pub(crate) fn bar_buttons(online: &OnlineLibraries) -> BarButtons {
@@ -149,14 +146,13 @@ pub(crate) fn bar_buttons(online: &OnlineLibraries) -> BarButtons {
             back: page.can_back,
             forward: page.can_forward,
             reload: true,
-            compact: Some(page.compact),
         },
         None => BarButtons::default(),
     }
 }
 
-/// The bar: the service tabs and Settings, Back and Forward beside them, then Reload and
-/// Compact for the page on show.
+/// The bar: the service tabs and Settings, Back and Forward beside them, then Reload for
+/// the page on show and where downloads go. A signed-in page shows compact by itself.
 fn draw_bar(ui: &mut egui::Ui, online: &OnlineLibraries, layer: BarLayer) -> BarClicks {
     let mut clicks = BarClicks::default();
     let mut labels: Vec<&str> = online.recipes.iter().map(|r| r.name.as_str()).collect();
@@ -177,19 +173,8 @@ fn draw_bar(ui: &mut egui::Ui, online: &OnlineLibraries, layer: BarLayer) -> Bar
         clicks.forward = hover_text(forward, layer, "Forward").clicked() && buttons.forward;
         ui.add_space(WRAPPER_BAR_GAP);
         clicks.reload = pill_button_enabled(ui, "Reload", buttons.reload).clicked();
-        if let Some(on) = buttons.compact {
-            let compact = pill_toggle(ui, "Compact", on);
-            let compact = hover_text(
-                compact,
-                layer,
-                "Only the sound browser: no site menus, banners or animations",
-            );
-            if compact.clicked() {
-                clicks.compact = Some(!on);
-            }
-        }
         ui.add_space(WRAPPER_BAR_GAP);
-        ui.label(egui::RichText::new("To:").color(crate::theme::plain_text_color()));
+        ui.label(egui::RichText::new("Download to:").color(crate::theme::plain_text_color()));
         let service = &online.recipes[online.tab].name;
         let project = hover_text(
             pill_toggle(ui, "Project", online.to_project),
@@ -223,7 +208,6 @@ pub(crate) fn apply_bar(online: &mut OnlineLibraries, clicks: &BarClicks) {
             online.select(&site);
         }
     }
-    let site = online.recipes[online.tab].id.clone();
     if clicks.back {
         online.send(Command::Back);
     }
@@ -232,9 +216,6 @@ pub(crate) fn apply_bar(online: &mut OnlineLibraries, clicks: &BarClicks) {
     }
     if clicks.reload {
         online.send(Command::Reload);
-    }
-    if let Some(on) = clicks.compact {
-        online.send(Command::Compact { site, on });
     }
     if let Some(on) = clicks.to_project {
         online.set_to_project(on);
@@ -624,12 +605,11 @@ mod tests {
     }
 
     #[test]
-    fn the_bar_sends_back_forward_reload_and_compact_for_the_tab_on_show() {
+    fn the_bar_sends_back_forward_and_reload_for_the_tab_on_show() {
         let mut online = OnlineLibraries::with_folders("/tmp/x".into(), "/tmp/y".into());
         online.tab = 1;
         let clicks = BarClicks {
             back: true,
-            compact: Some(true),
             ..Default::default()
         };
         // No child: nothing is sent, and nothing panics.
@@ -669,7 +649,6 @@ mod tests {
                 back: true,
                 forward: false,
                 reload: true,
-                compact: Some(true),
             }
         );
         online.settings_tab = true;

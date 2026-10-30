@@ -323,13 +323,6 @@ fn apply(command: Command) {
                 }
             }
         }
-        Command::Compact { site, on } => {
-            if let Some(index) = tab_index(&site) {
-                with_state(|s| s.tabs[index].sign_in.manual_compact = Some(on));
-                apply_compact(index);
-                report_page(index);
-            }
-        }
         Command::DownloadInto(folder) => {
             with_state(|s| s.downloads.set_target(folder));
         }

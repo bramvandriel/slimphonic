@@ -116,23 +116,6 @@ fn a_page_that_shows_nothing_known_by_the_deadline_is_a_mismatch() {
 }
 
 #[test]
-fn the_bars_toggle_wins_over_the_state() {
-    let r = splice();
-    let mut tab = TabSignIn::default();
-    tab.on_report(
-        &r,
-        &report("https://splice.com/sounds/packs", true, false, false),
-    );
-    tab.manual_compact = Some(false);
-    assert!(!tab.compact());
-    tab.on_report(
-        &r,
-        &report("https://splice.com/sounds/packs", true, false, false),
-    );
-    assert!(!tab.compact());
-}
-
-#[test]
 fn the_watcher_carries_the_recipes_selectors_and_posts_to_the_handler() {
     let script = watch_script(&splice());
     assert!(script.contains(r#""signed_out":"[data-qa=\"navbar-sign-in\"]""#));

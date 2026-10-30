@@ -3,7 +3,7 @@
    Plugins, Community, Pricing and their flyouts) and the marketing go. Hiding the whole
    header left its top bar as an empty band (Bram, 2026-10-30). Selectors are Splice's
    data-qa attributes and its unsuffixed class names (the svelte-xxxx suffixes change
-   with every deploy). The bar's Compact toggle shows the full site again. */
+   with every deploy). Applied while signed in; signed out the full site shows. */
 
 nav#global_nav,
 #burgerLabel,

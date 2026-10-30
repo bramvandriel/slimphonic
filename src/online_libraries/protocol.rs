@@ -24,11 +24,6 @@ pub(crate) enum Command {
     Show(String),
     /// The content area's size in physical pixels.
     Size([u32; 2]),
-    /// Compact view on or off in one site's tab; a manual toggle wins for the session.
-    Compact {
-        site: String,
-        on: bool,
-    },
     Back,
     Forward,
     Reload,
