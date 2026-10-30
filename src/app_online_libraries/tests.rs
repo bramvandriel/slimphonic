@@ -241,6 +241,65 @@ fn the_online_window_takes_part_in_the_one_editor_rule() {
 }
 
 #[test]
+fn a_sound_downloaded_for_the_project_is_saved_under_its_project_name() {
+    let dir = temp_dir("for_project");
+    let staging = dir.join("staging");
+    std::fs::create_dir_all(&staging).unwrap();
+    let staged = staging.join("Splice_KICK_123 [one shot].wav");
+    crate::app_samples::sample_clip_instance_tests::write_test_wav(&staged, 44100, 441);
+    let ctx = crate::fonts::context();
+    let mut app = crate::SlimphonicApp::new(ctx, None, None);
+    app.online.project_staging = staging.clone();
+    let id = app.find_or_create_sample_clip(&staged).unwrap();
+    app.set_sample_clip_name(id, "Big kick").unwrap();
+    let project = dir.join("project");
+    app.save_project_as(project.clone()).unwrap();
+    let clip = app.sample_library.iter().find(|c| c.id == id).unwrap();
+    assert_eq!(clip.path, project.join("samples/Big kick.wav"));
+    assert!(clip.path.is_file());
+    assert!(
+        staged.is_file(),
+        "the staged file stays for undo steps from before the save"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_toggle_sends_where_downloads_go() {
+    let mut f = fake("toggle");
+    f.online.set_to_project(false);
+    f.online.set_to_project(true);
+    f.online.send(Command::Quit);
+    let mut text = String::new();
+    std::io::Read::read_to_string(&mut f.commands, &mut text).unwrap();
+    let staging = serde_json::to_string(&f.online.project_staging).unwrap();
+    assert_eq!(
+        text.lines().collect::<Vec<_>>(),
+        [
+            format!("{{\"download_into\":{staging}}}").as_str(),
+            "{\"download_into\":null}",
+            format!("{{\"download_into\":{staging}}}").as_str(),
+            "\"quit\"",
+        ]
+    );
+}
+
+#[test]
+fn a_project_download_becomes_a_project_sample_notice() {
+    let mut f = fake("project_notice");
+    std::fs::create_dir_all(&f.online.project_staging).unwrap();
+    let path = f.online.project_staging.join("loop.wav");
+    std::fs::write(&path, b"x").unwrap();
+    f.say(&Event::Downloaded {
+        site: "bandlab".into(),
+        path: path.to_string_lossy().into(),
+    });
+    f.say(&Event::DownloadsActive(3));
+    let notices = f.poll_until(|o| o.downloads_active == 3);
+    assert_eq!(notices, [Notice::ForProject { path }]);
+}
+
+#[test]
 fn a_second_app_cannot_take_the_same_data_folder() {
     let dir = temp_dir("lock");
     let mut first = OnlineLibraries::with_folders(dir.clone(), dir.join("Online"));

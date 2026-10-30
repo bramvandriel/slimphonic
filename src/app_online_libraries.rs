@@ -42,6 +42,9 @@ pub(crate) enum Notice {
     Status(String),
     /// A file is ready in its service's folder.
     Downloaded { site: String, path: PathBuf },
+    /// A sound downloaded for the project: it joins the project's samples, and the next
+    /// save moves it into `samples/` under the name it has there.
+    ForProject { path: PathBuf },
 }
 
 /// The pipes to one child, with their threads. Generic over the streams so tests can talk
@@ -234,6 +237,12 @@ pub(crate) struct OnlineLibraries {
     pub(crate) reveal: Option<usize>,
     /// Packs being unpacked, by service.
     unpacks: Vec<(String, Receiver<Result<PathBuf, String>>)>,
+    /// Single sounds go to the project (Bram, 2026-10-30: the default) rather than the
+    /// service's folder; the bar's "To: Project | Library" toggle.
+    pub(crate) to_project: bool,
+    /// Where a sound downloaded for the project waits until the project is saved: the
+    /// save moves it into `samples/` under the name it has in the Project list.
+    pub(crate) project_staging: PathBuf,
 }
 
 impl OnlineLibraries {
@@ -243,6 +252,7 @@ impl OnlineLibraries {
 
     pub(crate) fn with_folders(data_dir: PathBuf, download_root: PathBuf) -> Self {
         let recipes = recipe::all();
+        let project_staging = data_dir.join("project-downloads");
         OnlineLibraries {
             pages: vec![None; recipes.len()],
             recipes,
@@ -267,6 +277,8 @@ impl OnlineLibraries {
             expanded: vec![HashSet::new(); recipe::all().len()],
             reveal: None,
             unpacks: Vec::new(),
+            to_project: true,
+            project_staging,
         }
     }
 
@@ -346,6 +358,19 @@ impl OnlineLibraries {
             process,
             quit_at: None,
         });
+        self.send(Command::DownloadInto(self.download_target()));
+    }
+
+    /// The folder downloads go to: the project's staging folder, or `None` for each
+    /// service's own folder.
+    fn download_target(&self) -> Option<PathBuf> {
+        self.to_project.then(|| self.project_staging.clone())
+    }
+
+    /// The bar's toggle: downloads for the project (the default) or for the library.
+    pub(crate) fn set_to_project(&mut self, on: bool) {
+        self.to_project = on;
+        self.send(Command::DownloadInto(self.download_target()));
     }
 
     fn take_lock(&mut self) -> Result<(), String> {
@@ -454,15 +479,22 @@ impl OnlineLibraries {
             ))),
             Event::Downloaded { site, path } => {
                 let path = PathBuf::from(path);
-                let inside = self
-                    .tab_of(&site)
-                    .is_some_and(|tab| path_is_inside(&path, &self.folder(tab)));
+                let for_project = path_is_inside(&path, &self.project_staging);
+                let inside = for_project
+                    || self
+                        .tab_of(&site)
+                        .is_some_and(|tab| path_is_inside(&path, &self.folder(tab)));
                 if inside {
                     let name = path.file_name().unwrap_or_default().to_string_lossy();
                     match download_kind(&name) {
+                        // A pack is a library: it unpacks into the service's folder even
+                        // when single sounds go to the project.
                         DownloadKind::Archive(_) => {
                             notices.push(Notice::Status(format!("Unpacking {name}…")));
                             self.start_unpack(site, path);
+                        }
+                        DownloadKind::Sound if for_project => {
+                            notices.push(Notice::ForProject { path })
                         }
                         DownloadKind::Sound => notices.push(Notice::Downloaded { site, path }),
                         DownloadKind::Other => {
@@ -589,9 +621,30 @@ impl crate::SlimphonicApp {
                     self.online.reveal = self.online.tab_of(&site);
                     self.browser_selection.sample = Some(path.clone());
                 }
+                Notice::ForProject { path } => {
+                    let name = path.file_name().unwrap_or_default().to_string_lossy();
+                    self.status_message = Some(match self.find_or_create_sample_clip(&path) {
+                        Ok(_) => format!(
+                            "{name} is in the project's samples: rename it there, and saving \
+                             files it in samples/ under that name"
+                        ),
+                        Err(e) => e,
+                    });
+                }
             }
         }
     }
+}
+
+/// Where a sound downloaded for the project is filed when the project is saved:
+/// `<samples>/<its name in the Project list>.<its extension>`, made safe and unique.
+pub(crate) fn project_file_name(clip_name: &str, source: &Path, samples: &Path) -> PathBuf {
+    use crate::online_libraries::names::{clean_file_name, unique_name};
+    let ext = source.extension().and_then(|e| e.to_str()).unwrap_or("wav");
+    let name = unique_name(&clean_file_name(&format!("{clip_name}.{ext}")), |n| {
+        samples.join(n).exists()
+    });
+    samples.join(name)
 }
 
 /// Unpacks a downloaded sound pack into its service's folder (plan section 7.9): listed and

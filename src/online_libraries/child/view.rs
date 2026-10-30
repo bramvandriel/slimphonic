@@ -330,6 +330,9 @@ fn apply(command: Command) {
                 report_page(index);
             }
         }
+        Command::DownloadInto(folder) => {
+            with_state(|s| s.downloads.set_target(folder));
+        }
         // Sign-out removes the site's website data; not built yet (plan O3b Info tab).
         Command::SignOut(site) => {
             eprintln!("[web] sign-out of {} is not built yet", cut(&site, 50))

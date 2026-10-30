@@ -93,6 +93,21 @@ fn stale_incoming_files_are_cleaned_at_start() {
 }
 
 #[test]
+fn a_target_folder_takes_downloads_instead_of_the_services() {
+    let root = temp_root("target");
+    let project = root.join("for-project");
+    let mut d = Downloads::new(root.clone());
+    d.set_target(Some(project.clone()));
+    let (id, planned) = d.start("bandlab", "BandLab", "loop.wav").unwrap();
+    std::fs::write(&planned.incoming, b"x").unwrap();
+    assert_eq!(d.finish(id).unwrap().1, project.join("loop.wav"));
+    d.set_target(None);
+    let (_, planned) = d.start("bandlab", "BandLab", "loop.wav").unwrap();
+    assert_eq!(planned.folder, root.join("BandLab"));
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
 fn a_hostile_suggestion_stays_in_its_folder() {
     let root = temp_root("hostile");
     let mut d = Downloads::new(root.clone());

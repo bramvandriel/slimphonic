@@ -95,17 +95,7 @@ fn undo_redo_buttons(
     let (undo_key, redo_key) = undo_redo_keys(ui, keys);
     let add = |ui: &mut egui::Ui, enabled: bool, glyph: &str| {
         if faced {
-            let size = egui::vec2(
-                UNDO_REDO_MIN_SIZE.x.max(ui.spacing().interact_size.y),
-                ui.spacing().interact_size.y,
-            );
-            let accent = crate::theme::palette().daw_accent;
-            pill_painted(ui, size, false, accent, enabled, |painter, rect, color| {
-                let font = egui::FontId::proportional(crate::UI_FONT_SIZE);
-                let galley = painter.layout_no_wrap(glyph.to_owned(), font, color);
-                let at = egui::Align2::CENTER_CENTER.anchor_size(rect.center(), galley.size());
-                painter.galley(at.min, galley, color);
-            })
+            glyph_pill(ui, glyph, enabled)
         } else {
             // not a pill: the plain-faced undo/redo pair (`faced` false)
             ui.add_enabled(
@@ -134,6 +124,40 @@ fn undo_redo_buttons(
     } else {
         None
     }
+}
+
+/// One small DAW pill showing `glyph`, the face of the Top menu's undo/redo pair.
+fn glyph_pill(ui: &mut egui::Ui, glyph: &str, enabled: bool) -> egui::Response {
+    let size = egui::vec2(
+        UNDO_REDO_MIN_SIZE.x.max(ui.spacing().interact_size.y),
+        ui.spacing().interact_size.y,
+    );
+    let accent = crate::theme::palette().daw_accent;
+    pill_painted(ui, size, false, accent, enabled, |painter, rect, color| {
+        let font = egui::FontId::proportional(crate::UI_FONT_SIZE);
+        let galley = painter.layout_no_wrap(glyph.to_owned(), font, color);
+        let at = egui::Align2::CENTER_CENTER.anchor_size(rect.center(), galley.size());
+        painter.galley(at.min, galley, color);
+    })
+}
+
+/// A Back and a Forward arrow side by side, spaced like the undo/redo pair (the Online
+/// libraries' bar). The caller adds the hover texts: beside a docked web page they need
+/// the wrapper's overlay.
+pub(crate) fn back_forward_pair(
+    ui: &mut egui::Ui,
+    can_back: bool,
+    can_forward: bool,
+) -> (egui::Response, egui::Response) {
+    ui.scope(|ui| {
+        ui.spacing_mut().button_padding = UNDO_REDO_PADDING;
+        ui.spacing_mut().item_spacing.x = UNDO_REDO_GAP;
+        (
+            glyph_pill(ui, icons::BACK, can_back),
+            glyph_pill(ui, icons::FORWARD, can_forward),
+        )
+    })
+    .inner
 }
 
 /// [`undo_redo_request`] without the buttons, for an editor that leaves undo

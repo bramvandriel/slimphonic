@@ -10,7 +10,8 @@ use super::effects_ui::{
     draw_native_gui_or_fallback, plugin_wrapper_builder, wrapper_bar_panel, wrapper_bar_strip,
     PluginGuiAccess, WRAPPER_BAR_GAP,
 };
-use super::widgets::{pill_button_enabled, pill_toggle};
+use super::widgets::{back_forward_pair, pill_button_enabled, pill_toggle};
+use super::wrapper_overlay::{hover_text, BarLayer};
 use crate::app_online_libraries::{tilde, OnlineLibraries};
 use crate::editor_window::EditorWindow;
 use crate::online_libraries::protocol::Command;
@@ -121,6 +122,8 @@ pub(crate) struct BarClicks {
     pub forward: bool,
     pub reload: bool,
     pub compact: Option<bool>,
+    /// The "To:" toggle: downloads for the project (`true`) or the library.
+    pub to_project: Option<bool>,
 }
 
 /// Which of the bar's buttons can act, from the page on show.
@@ -150,7 +153,7 @@ pub(crate) fn bar_buttons(online: &OnlineLibraries) -> BarButtons {
 
 /// The bar: the service tabs and Info, Back and Forward beside them, then Reload and
 /// Compact for the page on show.
-pub(crate) fn draw_bar(ui: &mut egui::Ui, online: &OnlineLibraries) -> BarClicks {
+pub(crate) fn draw_bar(ui: &mut egui::Ui, online: &OnlineLibraries, layer: BarLayer) -> BarClicks {
     let mut clicks = BarClicks::default();
     let mut labels: Vec<&str> = online.recipes.iter().map(|r| r.name.as_str()).collect();
     labels.push(INFO_TAB);
@@ -165,14 +168,41 @@ pub(crate) fn draw_bar(ui: &mut egui::Ui, online: &OnlineLibraries) -> BarClicks
         ui.add_space(4.0);
         clicks.tab = wrapper_bar_strip(ui, &labels, selected, accent).clicked;
         ui.add_space(WRAPPER_BAR_GAP);
-        clicks.back = pill_button_enabled(ui, "Back", buttons.back).clicked();
-        clicks.forward = pill_button_enabled(ui, "Forward", buttons.forward).clicked();
+        let (back, forward) = back_forward_pair(ui, buttons.back, buttons.forward);
+        clicks.back = hover_text(back, layer, "Back").clicked() && buttons.back;
+        clicks.forward = hover_text(forward, layer, "Forward").clicked() && buttons.forward;
         ui.add_space(WRAPPER_BAR_GAP);
         clicks.reload = pill_button_enabled(ui, "Reload", buttons.reload).clicked();
         if let Some(on) = buttons.compact {
-            if pill_toggle(ui, "Compact", on).clicked() {
+            let compact = pill_toggle(ui, "Compact", on);
+            let compact = hover_text(
+                compact,
+                layer,
+                "Only the sound browser: no site menus, banners or animations",
+            );
+            if compact.clicked() {
                 clicks.compact = Some(!on);
             }
+        }
+        ui.add_space(WRAPPER_BAR_GAP);
+        ui.label(egui::RichText::new("To:").color(crate::theme::plain_text_color()));
+        let service = &online.recipes[online.tab].name;
+        let project = hover_text(
+            pill_toggle(ui, "Project", online.to_project),
+            layer,
+            "Downloads join this project's samples: rename them there, and saving files \
+             them in the project's samples folder under that name",
+        );
+        let library = hover_text(
+            pill_toggle(ui, "Library", !online.to_project),
+            layer,
+            format!("Downloads go to Online libraries / {service}, for any project"),
+        );
+        if project.clicked() && !online.to_project {
+            clicks.to_project = Some(true);
+        }
+        if library.clicked() && online.to_project {
+            clicks.to_project = Some(false);
         }
     });
     clicks
@@ -201,6 +231,9 @@ pub(crate) fn apply_bar(online: &mut OnlineLibraries, clicks: &BarClicks) {
     }
     if let Some(on) = clicks.compact {
         online.send(Command::Compact { site, on });
+    }
+    if let Some(on) = clicks.to_project {
+        online.set_to_project(on);
     }
 }
 
@@ -349,8 +382,11 @@ impl crate::SlimphonicApp {
         ctx.show_viewport_immediate(viewport, builder, |ctx, _class| {
             placements.observe(key, ctx.input(|i| i.viewport().outer_rect).map(|r| r.min));
             let mut clicks = BarClicks::default();
+            // A docked page would cover egui's own tooltips under the bar.
+            let docked = !online.info_tab && online.embedded.is_some();
+            let layer = BarLayer::for_wrapper(docked, false);
             wrapper_bar_panel(ctx, "online_libraries_bar").show(ctx, |ui| {
-                clicks = draw_bar(ui, online);
+                clicks = draw_bar(ui, online, layer);
             });
             apply_bar(online, &clicks);
             egui::CentralPanel::default().show(ctx, |ui| {
@@ -479,7 +515,7 @@ mod tests {
         let ctx = crate::fonts::context();
         let _ = ctx.run(Default::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
-                assert_eq!(draw_bar(ui, &online), BarClicks::default());
+                assert_eq!(draw_bar(ui, &online, BarLayer::Plain), BarClicks::default());
             });
         });
     }

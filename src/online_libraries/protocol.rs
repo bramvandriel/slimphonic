@@ -35,6 +35,9 @@ pub(crate) enum Command {
     Home,
     /// Remove every kind of website data (cookies, storage) the site's hosts hold.
     SignOut(String),
+    /// Where the next downloads go: this folder ("for the project"), or `None` for each
+    /// service's own folder under the download root.
+    DownloadInto(Option<std::path::PathBuf>),
     Quit,
 }
 

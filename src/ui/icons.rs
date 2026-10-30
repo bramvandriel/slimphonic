@@ -41,6 +41,10 @@ pub(crate) const UPDATE: &str = "⬆";
 pub(crate) const DOWNLOAD: &str = "⬇";
 /// The Browser pickers' "up one directory" button.
 pub(crate) const UP_DIR: &str = "⬆";
+/// The Online libraries window's Back button (beside Forward, like undo/redo).
+pub(crate) const BACK: &str = "⬅";
+/// The Online libraries window's Forward button.
+pub(crate) const FORWARD: &str = "➡";
 /// A drum kit: the Drum Kit's kit picker.
 pub(crate) const DRUM_KIT: &str = "▣";
 /// The Web tab's editor's pick.

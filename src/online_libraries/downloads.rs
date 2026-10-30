@@ -24,6 +24,8 @@ pub(crate) struct Planned {
 #[derive(Debug)]
 pub(crate) struct Downloads {
     root: PathBuf,
+    /// Downloads go here instead of the service's folder ("for the project").
+    target: Option<PathBuf>,
     next: u64,
     running: HashMap<u64, Planned>,
 }
@@ -39,6 +41,7 @@ impl Downloads {
         }
         Downloads {
             root,
+            target: None,
             next: 0,
             running: HashMap::new(),
         }
@@ -48,15 +51,24 @@ impl Downloads {
         self.running.len()
     }
 
-    /// Plans a download into `folder_name` (the service's name): creates the folders,
-    /// reserves the final name, returns the id and where WebKit should write.
+    /// Where downloads that start from now on go: `folder`, or each service's own.
+    pub(crate) fn set_target(&mut self, folder: Option<PathBuf>) {
+        self.target = folder;
+    }
+
+    /// Plans a download into the target folder, else `folder_name` (the service's name)
+    /// under the root: creates the folders, reserves the final name, returns the id and
+    /// where WebKit should write.
     pub(crate) fn start(
         &mut self,
         site: &str,
         folder_name: &str,
         suggested: &str,
     ) -> std::io::Result<(u64, Planned)> {
-        let folder = self.root.join(folder_name);
+        let folder = self
+            .target
+            .clone()
+            .unwrap_or_else(|| self.root.join(folder_name));
         let incoming_dir = self.root.join(INCOMING_DIR);
         std::fs::create_dir_all(&folder)?;
         std::fs::create_dir_all(&incoming_dir)?;
