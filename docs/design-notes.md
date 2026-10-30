@@ -1311,8 +1311,7 @@ Letters are chronological. **Done** (`plans/done/`):
   question; since the app became GPL-3.0-or-later (2026-10-27) Link fits
   the ordinary build.
 - **20261009. Visual tweaks** — Bram's eye checks of 2026-10-09/10 as
-  units V1-V10 and W1-W16 (all merged; each unit's eye checks are in
-  `TestsBramStillNeedsToDo.md`). Decisions: the face stays DejaVu Sans
+  units V1-V10 and W1-W16 (all merged). Decisions: the face stays DejaVu Sans
   Condensed (he first asked for more glyphs, which made DejaVu a
   fallback; then he liked the tight look and asked for room around it
   instead, the two-space rule); icon picks are `ui/icons.rs` (∿ sample,
