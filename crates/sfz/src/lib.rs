@@ -72,6 +72,10 @@ pub struct SfzRegion {
     pub amp_veltrack: f32,
     /// `amp_velcurve_N` points, `(velocity, gain 0..1)`, sorted.
     pub amp_velcurve: Vec<(u8, f32)>,
+    /// Seconds before the region starts at all (`delay`), plus up to
+    /// `delay_random` more.
+    pub delay: f32,
+    pub delay_random: f32,
     /// Start and end in sample frames; `end` is the last frame played.
     pub offset: u64,
     pub offset_random: u64,
@@ -113,6 +117,8 @@ pub enum ModTarget {
     Offset,
     /// Percent, added.
     Width,
+    /// Seconds, added to `delay`.
+    Delay,
     /// An `ampeg` stage (seconds, sustain percent), added; the index into
     /// [`AMPEG_STAGES`].
     Ampeg(usize),
@@ -153,6 +159,7 @@ pub struct StaticMods {
     pub tune_cents: f32,
     pub offset: f32,
     pub width: f32,
+    pub delay: f32,
 }
 
 impl Default for SfzRegion {
@@ -186,6 +193,8 @@ impl Default for SfzRegion {
             width: 100.0,
             amp_veltrack: 100.0,
             amp_velcurve: Vec::new(),
+            delay: 0.0,
+            delay_random: 0.0,
             offset: 0,
             offset_random: 0,
             end: None,
@@ -368,6 +377,7 @@ impl SfzInstrument {
             tune_cents: 0.0,
             offset: 0.0,
             width: 0.0,
+            delay: 0.0,
         };
         for m in &region.cc_mods {
             let Some(amount) = m.amount else { continue };
@@ -380,6 +390,7 @@ impl SfzInstrument {
                 ModTarget::Tune => mods.tune_cents += amount * curved,
                 ModTarget::Offset => mods.offset += amount * value as f32 / 127.0,
                 ModTarget::Width => mods.width += amount * curved,
+                ModTarget::Delay => mods.delay += amount * curved,
                 ModTarget::Ampeg(_) => {}
             }
         }
@@ -727,6 +738,8 @@ fn apply_opcode(r: &mut SfzRegion, k: &str, v: &str) -> bool {
         "width" => r.width = f().unwrap_or(100.0).clamp(-100.0, 100.0),
         "amp_veltrack" => r.amp_veltrack = f().unwrap_or(100.0),
         "offset" => r.offset = v.parse().unwrap_or(0),
+        "delay" => r.delay = f().unwrap_or(0.0).max(0.0),
+        "delay_random" => r.delay_random = f().unwrap_or(0.0).max(0.0),
         "offset_random" => r.offset_random = v.parse().unwrap_or(0),
         "end" => match v.parse::<i64>() {
             Ok(end) if end < 0 => r.disabled = true,
@@ -785,8 +798,9 @@ fn apply_numbered(r: &mut SfzRegion, k: &str, v: &str) -> bool {
 /// `<target>_curveccN` its curve; the `_smoothccN`/`_stepccN` shaping of a
 /// live change does nothing at a fixed value.
 fn apply_cc_mod(r: &mut SfzRegion, k: &str, v: &str) -> bool {
-    const TARGETS: [(&str, ModTarget); 13] = [
+    const TARGETS: [(&str, ModTarget); 14] = [
         ("width", ModTarget::Width),
+        ("delay", ModTarget::Delay),
         ("ampeg_delay", ModTarget::Ampeg(0)),
         ("ampeg_attack", ModTarget::Ampeg(1)),
         ("ampeg_hold", ModTarget::Ampeg(2)),

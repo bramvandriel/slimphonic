@@ -27,7 +27,7 @@ look, not one large file.
 | `crates/delay_line/` | Delay primitives: `DelayLine`, `FirstOrderAllpass` and `Lfo`, shared by the Delay and Reverb. |
 | `crates/dither/` | Triangular-PDF dither noise (`TpdfDither`) for the Limiter's Dither toggle, and `NoiseShapedQuantiser` (TPDF plus Wannamaker's 9-tap F-weighted error feedback) for 16-bit export. |
 | `crates/dynamics_core/` | Shared DSP core for Gate, Compressor and Limiter: gain computer, level detector, envelope follower. |
-| `crates/envelope/` | The one AHDSR amplitude envelope every bundled instrument plays, and `envelope_curve` for the widgets. |
+| `crates/envelope/` | The one amplitude envelope every bundled instrument plays: an optional start delay (`AdsrParams::delay_secs`, `Stage::Delay`), then AHDSR; `envelope_curve` for the widgets. |
 | `crates/fft/` | A minimal radix-2 Cooley-Tukey FFT for the EQ's spectrum analyzer and Linear Phase convolution. |
 | `crates/idf/` | A minimal reader for MusE Instrument Definition Files: note number to drum name. |
 | `crates/mix_law/` | One shared dry/wet mixing law (`dry_wet_gains`) so every effect's Mix knob uses the same curve. |
@@ -141,7 +141,10 @@ plumbing on top of it), no `egui`, each independently `cargo test`-able:
   and the curve the held note would have followed, so a tap never rings
   longer or louder than holding the key. `retrigger` (a mono synth's next
   note) starts the Attack from the level it is at, never from 0; a plain
-  `trigger` is bit for bit as before. A new instrument uses this.
+  `trigger` is bit for bit as before. `delay_secs` (SFZ's `ampeg_delay`,
+  no widget shows it yet) waits before the Attack at the level the Attack
+  starts from (silence, or a retrigger's level); at 0 the Delay stage is
+  never entered, bit for bit as before. A new instrument uses this.
 - `fft` — hand-rolled radix-2 FFT (the Parametric EQ's spectrum analyzer,
   the Recorder's spectrogram view).
 - `idf` / `sfz` — importers for two third-party drum-kit/instrument
@@ -164,7 +167,10 @@ plumbing on top of it), no `egui`, each independently `cargo test`-able:
   own voice architecture. A voice carries a note's own tuning factor and stereo pan
   gains (both neutral, so bit for bit as before, until set): `VoicePool::tune_newest`
   and `pan_newest` set them on the newest voice of a note, which is how the Drum Kit
-  applies a note expression to the hit its note-on just started.
+  applies a note expression to the hit its note-on just started. `delay_newest` holds
+  a voice back a number of frames before it starts at all (SFZ's `delay`: playhead
+  and envelope still), `fade_out` ramps voices out and ends them (an `off_mode`
+  fade).
 - `onsets` — `detect(mono, rate, &Config)` returns onset frames: spectral flux,
   an adaptive threshold, then a search back to the attack's start. The Recorder's
   Slice pane and the Sampler's marker snap and onset guard share it.

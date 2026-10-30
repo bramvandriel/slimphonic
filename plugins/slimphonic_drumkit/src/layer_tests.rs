@@ -500,3 +500,33 @@ fn an_off_fade_ramps_the_silenced_layer_out() {
     assert!(l[48] > 0.2 && l[48] < 0.3, "{}", l[48]);
     assert!(close(l[150], 0.1), "{}", l[150]);
 }
+
+#[test]
+fn a_start_delay_and_an_envelope_delay_hold_the_hit_back() {
+    let dir = temp_dir("delays");
+    let (room, late) = (dc_wav(&dir, 0.2), dc_wav(&dir, 0.4));
+    let plugin = kit();
+    load(
+        &plugin,
+        0,
+        &[ClapDrumkitLayer {
+            // 100 frames at 48 kHz.
+            start_delay_secs: 100.0 / 48_000.0,
+            ..layer(&room)
+        }],
+    );
+    let flat = [0.0, 0.0, 0.0, 1.0, 0.0];
+    load(
+        &plugin,
+        1,
+        &[ClapDrumkitLayer {
+            envelope: flat,
+            envelope_delay_secs: 100.0 / 48_000.0,
+            ..layer(&late)
+        }],
+    );
+    let (mut l, mut r) = (vec![0.0f32; 256], vec![0.0f32; 256]);
+    plugin.process_timed(None, &mut l, &mut r, &[On(0, 36, 1.0), On(0, 37, 1.0)]);
+    assert!(l[..99].iter().all(|v| *v == 0.0), "both still waiting");
+    assert!(close(l[200], 0.6), "both playing: {}", l[200]);
+}

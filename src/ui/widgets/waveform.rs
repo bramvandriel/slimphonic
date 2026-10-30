@@ -480,13 +480,25 @@ pub(crate) fn envelope_curve_points(
     sample_count: usize,
 ) -> Vec<EnvelopePoint> {
     use resampling::envelope_curve;
+    use resampling::{decay_level, decay_stage_secs, falling_stage_secs, release_factor, Fall};
     if total_secs <= 0.0 || sample_count < 2 {
         return Vec::new();
     }
     let attack = params.attack_secs.max(0.0);
     let hold = params.hold_secs.max(0.0);
-    let decay = params.decay_secs.max(0.0);
-    let release = params.release_secs.max(0.0);
+    // The time the Decay takes to reach the sustain (less than its knob
+    // when it falls exponentially to a sustain above the floor).
+    let decay_knob = params.decay_secs.max(0.0);
+    let decay = if decay_knob > 0.0 {
+        decay_stage_secs(&params)
+    } else {
+        0.0
+    };
+    // An exponential fall lasts at least `MIN_EXP_STAGE_SECS`, as played.
+    let release = match params.fall {
+        Fall::Linear => params.release_secs.max(0.0),
+        Fall::Exponential => falling_stage_secs(params.release_secs, params.fall),
+    };
     let sustain = params.sustain_level.clamp(0.0, 1.0);
     let release_at = release_at_secs.clamp(0.0, total_secs);
 
@@ -495,7 +507,8 @@ pub(crate) fn envelope_curve_points(
     type Shape<'a> = &'a dyn Fn(f32) -> f32;
     let attack_shape = |u: f32| envelope_curve(u, params.attack_tension);
     let hold_shape = |_: f32| 1.0;
-    let decay_shape = |u: f32| 1.0 - envelope_curve(u, params.decay_tension) * (1.0 - sustain);
+    let decay_time = falling_stage_secs(decay_knob, params.fall);
+    let decay_shape = |u: f32| decay_level(u * decay / decay_time, &params);
     let sustain_shape = |_: f32| sustain;
     let held: [(f32, f32, Shape); 4] = [
         (0.0, attack, &attack_shape),
@@ -518,7 +531,7 @@ pub(crate) fn envelope_curve_points(
     // never rises above the held curve.
     let release_from = held_at(release_at);
     let release_shape = |u: f32| {
-        let released = release_from * (1.0 - envelope_curve(u, params.release_tension));
+        let released = release_from * release_factor(u, &params);
         released.min(held_at(release_at + u * release))
     };
     let silence = |_: f32| 0.0;
@@ -605,6 +618,8 @@ mod envelope_curve_points_tests {
     #[test]
     fn reaches_full_level_after_attack_and_holds_until_release() {
         let params = AdsrParams {
+            delay_secs: 0.0,
+            fall: resampling::Fall::Linear,
             attack_secs: 0.1,
             hold_secs: 0.0,
             decay_secs: 0.0,
@@ -629,6 +644,8 @@ mod envelope_curve_points_tests {
     #[test]
     fn drops_toward_zero_after_release_point() {
         let params = AdsrParams {
+            delay_secs: 0.0,
+            fall: resampling::Fall::Linear,
             attack_secs: 0.01,
             hold_secs: 0.0,
             decay_secs: 0.0,
@@ -648,6 +665,8 @@ mod envelope_curve_points_tests {
     #[test]
     fn starts_near_zero_with_a_slow_attack() {
         let params = AdsrParams {
+            delay_secs: 0.0,
+            fall: resampling::Fall::Linear,
             attack_secs: 0.5,
             hold_secs: 0.0,
             decay_secs: 0.0,
@@ -684,6 +703,8 @@ mod envelope_curve_points_tests {
     #[test]
     fn a_zero_attack_draws_a_full_vertical_edge_at_the_start() {
         let params = AdsrParams {
+            delay_secs: 0.0,
+            fall: resampling::Fall::Linear,
             attack_secs: 0.0,
             hold_secs: 0.0,
             decay_secs: 0.2,
@@ -699,6 +720,8 @@ mod envelope_curve_points_tests {
     #[test]
     fn a_zero_release_draws_a_full_vertical_edge_to_silence() {
         let params = AdsrParams {
+            delay_secs: 0.0,
+            fall: resampling::Fall::Linear,
             attack_secs: 0.1,
             hold_secs: 0.0,
             decay_secs: 0.1,
@@ -715,6 +738,8 @@ mod envelope_curve_points_tests {
     #[test]
     fn a_zero_decay_draws_a_vertical_edge_down_to_sustain() {
         let params = AdsrParams {
+            delay_secs: 0.0,
+            fall: resampling::Fall::Linear,
             attack_secs: 0.1,
             hold_secs: 0.1,
             decay_secs: 0.0,
@@ -729,6 +754,8 @@ mod envelope_curve_points_tests {
     #[test]
     fn every_stage_zero_draws_a_rectangle() {
         let params = AdsrParams {
+            delay_secs: 0.0,
+            fall: resampling::Fall::Linear,
             attack_secs: 0.0,
             hold_secs: 0.0,
             decay_secs: 0.0,
@@ -746,6 +773,8 @@ mod envelope_curve_points_tests {
     #[test]
     fn matches_the_real_envelope() {
         let params = AdsrParams {
+            delay_secs: 0.0,
+            fall: resampling::Fall::Linear,
             attack_secs: 0.1,
             attack_tension: 0.6,
             hold_secs: 0.05,

@@ -486,7 +486,10 @@ fn sinc_interpolate_reference<S: PlaybackSource + ?Sized>(
 
 /// The shared AHDSR envelope (`crates/envelope`), re-exported so voice
 /// users need only this crate.
-pub use envelope::{envelope_curve, AdsrParams};
+pub use envelope::{
+    decay_level, decay_stage_secs, envelope_curve, falling_stage_secs, release_factor, AdsrParams,
+    Fall,
+};
 
 /// An [`envelope::Envelope`] with its settings fixed at note-on and
 /// advanced one sample at a time.
@@ -592,6 +595,9 @@ pub struct Voice {
     /// which the voice is finished; `fade_out_len == 0` is none.
     fade_out_len: u32,
     fade_out_pos: u32,
+    /// Output frames still to wait before the voice starts (SFZ's
+    /// `delay`): silent, playhead and envelope standing still.
+    wait_frames: u32,
     /// Keys-keep-tempo state; `None` for a tape-style voice.
     kt: Option<keep_tempo::KeepTempoVoice>,
 }
@@ -622,6 +628,7 @@ impl Voice {
             fade_pos: 0,
             fade_out_len: 0,
             fade_out_pos: 0,
+            wait_frames: 0,
             kt: None,
         }
     }
@@ -642,6 +649,15 @@ impl Voice {
             self.fade_out_len = frames;
             self.fade_out_pos = 0;
         }
+    }
+
+    /// How many of the next `frames` output frames the voice still waits
+    /// out; counts them off.
+    #[inline]
+    fn take_wait(&mut self, frames: usize) -> usize {
+        let wait = (self.wait_frames as usize).min(frames);
+        self.wait_frames -= wait as u32;
+        wait
     }
 
     /// The fade gain of this output frame; advances the ramps.
@@ -730,7 +746,8 @@ impl Voice {
     ) {
         let cutoff_scale = self.cutoff_scale();
         let table = bank.map(|b| b.pick(cutoff_scale));
-        for slot in out.iter_mut() {
+        let wait = self.take_wait(out.len());
+        for slot in out[wait..].iter_mut() {
             if self.is_finished(source.len()) {
                 break;
             }
@@ -767,7 +784,8 @@ impl Voice {
         let cutoff_scale = self.cutoff_scale();
         let table = bank.map(|b| b.pick(cutoff_scale));
         let n = out_l.len().min(out_r.len());
-        for i in 0..n {
+        let wait = self.take_wait(n);
+        for i in wait..n {
             if self.is_finished(left.len()) {
                 break;
             }
@@ -1005,6 +1023,15 @@ impl VoicePool {
         }
     }
 
+    /// The newest voice of `note` waits `frames` output frames before it
+    /// starts (SFZ's `delay`): silent, its playhead and envelope still. A
+    /// field write, real-time safe; a keys-keep-tempo voice ignores it.
+    pub fn delay_newest(&mut self, note: u8, frames: usize) {
+        if let Some(voice) = self.newest_mut(note) {
+            voice.wait_frames = frames.min(u32::MAX as usize) as u32;
+        }
+    }
+
     fn newest_mut(&mut self, note: u8) -> Option<&mut Voice> {
         self.voices
             .iter_mut()
@@ -1133,10 +1160,48 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_delayed_voice_starts_later_and_plays_the_same() {
+        let source: Vec<f32> = (0..500).map(|i| (i as f32 * 0.1).sin()).collect();
+        let flat = AdsrParams {
+            attack_secs: 0.0,
+            decay_secs: 0.0,
+            ..AdsrParams::default()
+        };
+        let render = |delay: usize| {
+            let mut pool = VoicePool::new(2, 48_000.0);
+            pool.note_on(0, 0, 1.0, flat, 1.0);
+            pool.delay_newest(0, delay);
+            let (mut l, mut r) = (vec![0.0f32; 700], vec![0.0f32; 700]);
+            // Two blocks, so the wait spans a block boundary.
+            pool.render_stereo(
+                &source[..],
+                &source[..],
+                InterpolationQuality::Cubic,
+                &mut l[..64],
+                &mut r[..64],
+            );
+            pool.render_stereo(
+                &source[..],
+                &source[..],
+                InterpolationQuality::Cubic,
+                &mut l[64..],
+                &mut r[64..],
+            );
+            l
+        };
+        let plain = render(0);
+        let delayed = render(100);
+        assert!(delayed[..100].iter().all(|v| *v == 0.0));
+        assert_eq!(&delayed[100..600], &plain[..500]);
+    }
+
+    #[test]
     fn a_fade_out_ramps_to_silence_and_ends_the_voice() {
         let source = vec![1.0f32; 1000];
         let mut pool = VoicePool::new(2, 48_000.0);
         let flat = AdsrParams {
+            delay_secs: 0.0,
+            fall: Fall::Linear,
             attack_secs: 0.0,
             hold_secs: 0.0,
             decay_secs: 0.0,
@@ -1331,6 +1396,8 @@ mod tests {
         let source: Vec<f32> = (0..20).map(|i| i as f32).collect();
         let mut pool = VoicePool::new(1, 1000.0);
         let sustained = AdsrParams {
+            delay_secs: 0.0,
+            fall: Fall::Linear,
             attack_secs: 0.0,
             decay_secs: 0.0,
             sustain_level: 1.0,
@@ -1345,6 +1412,8 @@ mod tests {
 
     fn sustained_params() -> AdsrParams {
         AdsrParams {
+            delay_secs: 0.0,
+            fall: Fall::Linear,
             attack_secs: 0.0,
             decay_secs: 0.0,
             sustain_level: 1.0,
@@ -1399,6 +1468,8 @@ mod tests {
         let source = [1.0f32; 20];
         let mut pool = VoicePool::new(4, 1000.0);
         let sustained = AdsrParams {
+            delay_secs: 0.0,
+            fall: Fall::Linear,
             attack_secs: 0.0,
             decay_secs: 0.0,
             sustain_level: 1.0,
@@ -1430,6 +1501,8 @@ mod tests {
     fn choke_only_removes_the_matching_note() {
         let mut pool = VoicePool::new(4, 1000.0);
         let sustained = AdsrParams {
+            delay_secs: 0.0,
+            fall: Fall::Linear,
             attack_secs: 0.0,
             decay_secs: 0.0,
             sustain_level: 1.0,
@@ -1465,6 +1538,8 @@ mod tests {
     fn voice_pool_render_removes_finished_voices() {
         let mut pool = VoicePool::new(4, 1000.0);
         let params = AdsrParams {
+            delay_secs: 0.0,
+            fall: Fall::Linear,
             attack_secs: 0.0,
             decay_secs: 0.0,
             sustain_level: 1.0,
@@ -1491,6 +1566,8 @@ mod tests {
         // playing at full level past note-off.
         let mut pool = VoicePool::new(4, 1000.0);
         let params = AdsrParams {
+            delay_secs: 0.0,
+            fall: Fall::Linear,
             attack_secs: 0.0,
             decay_secs: 0.0,
             sustain_level: 1.0,
@@ -1518,6 +1595,8 @@ mod tests {
         // still needs the release point.
         let mut pool = VoicePool::new(4, 1000.0);
         let params = AdsrParams {
+            delay_secs: 0.0,
+            fall: Fall::Linear,
             attack_secs: 0.0,
             decay_secs: 0.0,
             sustain_level: 1.0,
@@ -1541,6 +1620,8 @@ mod tests {
         let source: Vec<f32> = (0..20).map(|i| i as f32).collect();
         let mut pool = VoicePool::new(1, 1000.0);
         let sustained = AdsrParams {
+            delay_secs: 0.0,
+            fall: Fall::Linear,
             attack_secs: 0.0,
             decay_secs: 0.0,
             sustain_level: 1.0,
@@ -1578,6 +1659,8 @@ mod tests {
         let mut pool = VoicePool::new(4, 1000.0);
         assert_eq!(pool.newest_voice_playhead(), None);
         let params = AdsrParams {
+            delay_secs: 0.0,
+            fall: Fall::Linear,
             attack_secs: 0.0,
             decay_secs: 0.0,
             sustain_level: 1.0,
@@ -1609,6 +1692,8 @@ mod tests {
     fn render_and_collect_finished_reports_note_and_note_id() {
         let mut pool = VoicePool::new(4, 1000.0);
         let params = AdsrParams {
+            delay_secs: 0.0,
+            fall: Fall::Linear,
             attack_secs: 0.0,
             decay_secs: 0.0,
             sustain_level: 1.0,
@@ -1692,6 +1777,8 @@ mod tests {
 
         let mut pool = VoicePool::new(1, sample_rate);
         let sustained = AdsrParams {
+            delay_secs: 0.0,
+            fall: Fall::Linear,
             attack_secs: 0.0,
             decay_secs: 0.0,
             sustain_level: 1.0,
@@ -1800,6 +1887,8 @@ mod tests {
         let source = FakeForeverLoopingSource { loop_len: 8 };
         let mut pool = VoicePool::new(1, 1000.0);
         let sustained = AdsrParams {
+            delay_secs: 0.0,
+            fall: Fall::Linear,
             attack_secs: 0.0,
             decay_secs: 0.0,
             sustain_level: 1.0,
@@ -1823,6 +1912,8 @@ mod tests {
         // A release long enough that the envelope's decay over these few
         // samples is negligible.
         let params = AdsrParams {
+            delay_secs: 0.0,
+            fall: Fall::Linear,
             attack_secs: 0.0,
             decay_secs: 0.0,
             sustain_level: 1.0,

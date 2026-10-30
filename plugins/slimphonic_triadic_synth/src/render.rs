@@ -303,6 +303,8 @@ impl AudioState {
         // heard at once.
         let secs = |ms: f64| (ms / 1000.0) as f32;
         let adsr = AdsrParams {
+            delay_secs: 0.0,
+            fall: envelope::Fall::Linear,
             attack_secs: secs(p[PARAM_ATTACK]),
             attack_tension: p[PARAM_ATTACK_TENSION] as f32,
             hold_secs: secs(p[PARAM_HOLD]),

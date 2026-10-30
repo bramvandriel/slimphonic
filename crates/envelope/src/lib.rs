@@ -1,13 +1,17 @@
-//! The one AHDSR amplitude envelope every bundled instrument plays
-//! (Sampler and Drum Kit through `resampling`'s voices, the Triadic
-//! Synth directly), and [`envelope_curve`], the per-stage tension shape
-//! the host's envelope widgets draw too.
+//! The one amplitude envelope every bundled instrument plays (Sampler and
+//! Drum Kit through `resampling`'s voices, the Triadic Synth directly): an
+//! optional start delay, then AHDSR, and [`envelope_curve`], the per-stage
+//! tension shape the host's envelope widgets draw too.
 
-/// AHDSR settings with per-stage tension. Taken on every
-/// [`Envelope::advance`], so an instrument may pass fixed-at-note-on
+/// AHDSR settings with per-stage tension, and a start delay. Taken on
+/// every [`Envelope::advance`], so an instrument may pass fixed-at-note-on
 /// values (the Sampler) or live ones (the Triadic Synth).
 #[derive(Clone, Copy, Debug)]
 pub struct AdsrParams {
+    /// Silence (or the level a retrigger starts from) for this long before
+    /// the Attack: SFZ's `ampeg_delay`. `0.0`, the default, skips the
+    /// stage entirely, bit for bit as an envelope without one.
+    pub delay_secs: f32,
     pub attack_secs: f32,
     /// `-1.0..=1.0`: `0` linear, positive starts slow and finishes fast
     /// (concave), negative the reverse. See [`envelope_curve`].
@@ -21,11 +25,87 @@ pub struct AdsrParams {
     pub sustain_level: f32,
     pub release_secs: f32,
     pub release_tension: f32,
+    /// How Decay and Release fall: in a straight line or exponentially
+    /// (the Attack is linear either way).
+    pub fall: Fall,
+}
+
+/// How an envelope's Decay and Release fall.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Fall {
+    /// A straight line from start to end level, bent by the stage's
+    /// tension.
+    #[default]
+    Linear,
+    /// SFZ's (sfizz's and ARIA's) default: the level falls by the same
+    /// number of dB every moment, to [`EXP_FLOOR_DB`] at the stage time, so
+    /// a Decay reaches a sustain above that sooner; the tension bends time
+    /// the same way as in `Linear`. How acoustic sounds die away.
+    Exponential,
+}
+
+/// The depth an exponential stage reaches at its stage time:
+/// `exp(-EXP_DEPTH)`, about -78 dB, sfizz's `secondsToExpRate`.
+const EXP_DEPTH: f32 = 9.0;
+/// [`EXP_DEPTH`] in dB.
+pub const EXP_FLOOR_DB: f32 = -78.2;
+
+/// [`envelope_curve`]'s inverse: the `t` at which it reaches `y`.
+#[inline]
+pub fn envelope_curve_inverse(y: f32, tension: f32) -> f32 {
+    let y = y.clamp(0.0, 1.0);
+    let tension = tension.clamp(-1.0, 1.0);
+    let exponent = 2f32.powf(tension.abs() * 3.0);
+    if tension >= 0.0 {
+        y.powf(1.0 / exponent)
+    } else {
+        1.0 - (1.0 - y).powf(1.0 / exponent)
+    }
+}
+
+/// How long the Decay takes to reach the sustain, in seconds: its time
+/// when it falls linearly, less when it falls exponentially to a sustain
+/// above the floor.
+pub fn decay_stage_secs(p: &AdsrParams) -> f32 {
+    let decay_s = falling_stage_secs(p.decay_secs, p.fall);
+    let sustain = p.sustain_level.clamp(0.0, 1.0);
+    match p.fall {
+        Fall::Linear => decay_s,
+        Fall::Exponential if sustain <= 0.0 => decay_s,
+        Fall::Exponential => {
+            let depth = (-sustain.ln() / EXP_DEPTH).min(1.0);
+            decay_s * envelope_curve_inverse(depth, p.decay_tension)
+        }
+    }
+}
+
+/// The Decay's level `u` of its time (`p.decay_secs`) in, `u` in `0..=1`.
+#[inline]
+pub fn decay_level(u: f32, p: &AdsrParams) -> f32 {
+    let sustain = p.sustain_level.clamp(0.0, 1.0);
+    let shaped = envelope_curve(u, p.decay_tension);
+    match p.fall {
+        Fall::Linear => 1.0 - shaped * (1.0 - sustain),
+        Fall::Exponential => (-EXP_DEPTH * shaped).exp().max(sustain),
+    }
+}
+
+/// What the Release has left of its starting level `u` of its time in,
+/// `u` in `0..=1`; it ends at `u == 1` either way.
+#[inline]
+pub fn release_factor(u: f32, p: &AdsrParams) -> f32 {
+    let shaped = envelope_curve(u, p.release_tension);
+    match p.fall {
+        Fall::Linear => 1.0 - shaped,
+        Fall::Exponential => (-EXP_DEPTH * shaped).exp(),
+    }
 }
 
 impl Default for AdsrParams {
     fn default() -> Self {
         Self {
+            delay_secs: 0.0,
+            fall: Fall::Linear,
             attack_secs: 0.005,
             attack_tension: 0.0,
             hold_secs: 0.0,
@@ -62,6 +142,9 @@ pub enum Stage {
     /// that owns it is done.
     #[default]
     Idle,
+    /// Waiting out `AdsrParams::delay_secs`; entered only when it is above
+    /// 0, at the first advance after a trigger.
+    Delay,
     Attack,
     Hold,
     Decay,
@@ -91,6 +174,9 @@ pub struct Envelope {
     /// Where the Attack starts: 0 after [`Envelope::trigger`], the level
     /// it was at after [`Envelope::retrigger`].
     attack_from: f32,
+    /// A trigger not yet advanced: the first advance enters the Delay
+    /// when the params have one.
+    delay_pending: bool,
 }
 
 impl Envelope {
@@ -119,6 +205,7 @@ impl Envelope {
         self.elapsed = 0.0;
         self.held_stage = Stage::Idle;
         self.attack_from = 0.0;
+        self.delay_pending = true;
     }
 
     /// Starts the Attack again from the level it is at now (a mono
@@ -155,14 +242,19 @@ impl Envelope {
     /// Advances by `dt` seconds and returns the new level (0..1).
     #[inline]
     pub fn advance(&mut self, dt: f32, p: &AdsrParams) -> f32 {
+        if self.delay_pending {
+            self.delay_pending = false;
+            if p.delay_secs > 0.0 && self.stage == Stage::Attack {
+                self.stage = Stage::Delay;
+            }
+        }
         match self.stage {
             Stage::Idle => self.level = 0.0,
             Stage::Release => {
-                let release_s = min_stage_secs(p.release_secs);
+                let release_s = falling_stage_secs(p.release_secs, p.fall);
                 self.elapsed += dt;
                 let t = (self.elapsed / release_s).min(1.0);
-                let shaped = envelope_curve(t, p.release_tension);
-                self.level = self.release_start_level * (1.0 - shaped);
+                self.level = self.release_start_level * release_factor(t, p);
                 let mut held_silent = false;
                 if self.held_stage != Stage::Idle {
                     let held = advance_held(
@@ -204,6 +296,16 @@ fn advance_held(
     p: &AdsrParams,
 ) -> f32 {
     match *stage {
+        // Holds where the Attack will start from, so a retrigger's delay
+        // does not drop to silence and click.
+        Stage::Delay => {
+            *elapsed += dt;
+            if *elapsed >= p.delay_secs {
+                *stage = Stage::Attack;
+                *elapsed = 0.0;
+            }
+            attack_from
+        }
         Stage::Attack => {
             let attack_s = min_stage_secs(p.attack_secs);
             *elapsed += dt;
@@ -230,13 +332,11 @@ fn advance_held(
             1.0
         }
         Stage::Decay => {
-            let decay_s = min_stage_secs(p.decay_secs);
-            let sustain = p.sustain_level.clamp(0.0, 1.0);
+            let decay_s = falling_stage_secs(p.decay_secs, p.fall);
             *elapsed += dt;
             let t = (*elapsed / decay_s).min(1.0);
-            let shaped = envelope_curve(t, p.decay_tension);
-            let level = 1.0 - shaped * (1.0 - sustain);
-            if *elapsed >= decay_s {
+            let level = decay_level(t, p);
+            if *elapsed >= decay_stage_secs(p) {
                 *stage = Stage::Sustain;
                 *elapsed = 0.0;
             }
@@ -252,6 +352,20 @@ fn advance_held(
 #[inline]
 fn min_stage_secs(s: f32) -> f32 {
     s.max(0.001)
+}
+
+/// The shortest exponential Decay or Release: falling 78 dB in less drops
+/// by more than a fortieth of full scale in one sample at 48 kHz, a click.
+pub const MIN_EXP_STAGE_SECS: f32 = 0.01;
+
+/// How long a Decay or Release set to `secs` really lasts: at least 1 ms,
+/// and at least [`MIN_EXP_STAGE_SECS`] when it falls exponentially.
+#[inline]
+pub fn falling_stage_secs(secs: f32, fall: Fall) -> f32 {
+    match fall {
+        Fall::Linear => min_stage_secs(secs),
+        Fall::Exponential => secs.max(MIN_EXP_STAGE_SECS),
+    }
 }
 
 #[cfg(test)]
@@ -291,6 +405,8 @@ mod tests {
     #[test]
     fn runs_attack_to_sustain_then_releases_to_idle() {
         let p = AdsrParams {
+            delay_secs: 0.0,
+            fall: Fall::Linear,
             attack_secs: 0.001,
             decay_secs: 0.001,
             sustain_level: 0.5,
@@ -313,6 +429,8 @@ mod tests {
     #[test]
     fn the_hold_stage_keeps_full_level_before_decay_starts() {
         let p = AdsrParams {
+            delay_secs: 0.0,
+            fall: Fall::Linear,
             attack_secs: 0.001,
             hold_secs: 0.01,
             decay_secs: 0.001,
@@ -337,6 +455,8 @@ mod tests {
     /// the settings where a tap used to ring past a held note.
     fn plucky() -> AdsrParams {
         AdsrParams {
+            delay_secs: 0.0,
+            fall: Fall::Linear,
             attack_secs: 0.002,
             attack_tension: 0.3,
             hold_secs: 0.02,
@@ -418,6 +538,8 @@ mod tests {
     #[test]
     fn a_release_during_a_slow_attack_is_continuous_and_falling() {
         let p = AdsrParams {
+            delay_secs: 0.0,
+            fall: Fall::Linear,
             attack_secs: 2.0,
             attack_tension: 0.0,
             sustain_level: 0.8,
@@ -441,6 +563,8 @@ mod tests {
         // High sustain, long release: the release curve is the lower one
         // once the decay has passed, so a tap sounds as it did.
         let p = AdsrParams {
+            delay_secs: 0.0,
+            fall: Fall::Linear,
             attack_secs: 0.005,
             attack_tension: 0.0,
             hold_secs: 0.0,
@@ -487,6 +611,8 @@ mod tests {
 
     fn padlike() -> AdsrParams {
         AdsrParams {
+            delay_secs: 0.0,
+            fall: Fall::Linear,
             attack_secs: 0.05,
             attack_tension: 0.3,
             hold_secs: 0.0,
@@ -536,6 +662,146 @@ mod tests {
         env.release();
         let next = env.advance(DT, &p);
         assert!(at - next < 0.001, "{at} -> {next}");
+    }
+
+    #[test]
+    fn a_delay_waits_in_silence_then_runs_the_envelope_unchanged() {
+        let plain = plucky();
+        let delayed = AdsrParams {
+            delay_secs: 100.0 * DT,
+            fall: Fall::Linear,
+            ..plain
+        };
+        let without = held_curve(&plain, 2_000);
+        let mut env = Envelope::triggered();
+        let with: Vec<f32> = (0..2_100).map(|_| env.advance(DT, &delayed)).collect();
+        // The delay's last step lands on frame 100 or 101 as the float
+        // sum of steps falls.
+        let start = with.iter().position(|l| *l > 0.0).unwrap();
+        assert!(
+            (100..=101).contains(&start),
+            "silent while delayed: {start}"
+        );
+        assert_eq!(
+            &with[start..],
+            &without[..2_100 - start],
+            "the same envelope, a delay later"
+        );
+    }
+
+    #[test]
+    fn a_zero_delay_never_enters_the_delay_stage() {
+        let mut env = Envelope::triggered();
+        env.advance(DT, &plucky());
+        assert_ne!(env.stage(), Stage::Delay);
+        assert_eq!(Envelope::triggered().stage(), Stage::Attack);
+    }
+
+    #[test]
+    fn a_note_released_during_its_delay_stays_silent() {
+        let p = AdsrParams {
+            delay_secs: 0.01,
+            fall: Fall::Linear,
+            ..plucky()
+        };
+        let mut env = Envelope::triggered();
+        for _ in 0..100 {
+            env.advance(DT, &p);
+        }
+        assert_eq!(env.stage(), Stage::Delay);
+        env.release();
+        let levels: Vec<f32> = (0..48_000).map(|_| env.advance(DT, &p)).collect();
+        assert!(levels.iter().all(|l| *l == 0.0));
+        assert!(env.is_idle());
+    }
+
+    #[test]
+    fn a_retrigger_holds_its_level_through_the_delay() {
+        let p = AdsrParams {
+            delay_secs: 0.001,
+            fall: Fall::Linear,
+            ..padlike()
+        };
+        let mut env = Envelope::triggered();
+        for _ in 0..4_800 {
+            env.advance(DT, &p);
+        }
+        let level = env.level();
+        assert!(level > 0.1);
+        env.retrigger();
+        assert_eq!(env.advance(DT, &p), level);
+    }
+
+    fn exponential(p: AdsrParams) -> AdsrParams {
+        AdsrParams {
+            fall: Fall::Exponential,
+            ..p
+        }
+    }
+
+    #[test]
+    fn an_exponential_release_falls_by_the_same_db_every_moment() {
+        let p = exponential(AdsrParams {
+            release_secs: 0.1,
+            release_tension: 0.0,
+            ..padlike()
+        });
+        let mut env = Envelope::triggered();
+        for _ in 0..48_000 {
+            env.advance(DT, &p);
+        }
+        let start = env.level();
+        env.release();
+        let levels: Vec<f32> = (0..4_800).map(|_| env.advance(DT, &p)).collect();
+        let db = |l: f32| 20.0 * (l / start).log10();
+        // A tenth of the time in, a tenth of the depth down; halfway, half.
+        assert!(
+            (db(levels[479]) - EXP_FLOOR_DB / 10.0).abs() < 0.3,
+            "{}",
+            db(levels[479])
+        );
+        assert!((db(levels[2_399]) - EXP_FLOOR_DB / 2.0).abs() < 0.3);
+        env.advance(DT, &p);
+        assert!(env.is_idle(), "ends at the release time");
+    }
+
+    #[test]
+    fn an_exponential_decay_reaches_a_high_sustain_sooner() {
+        let p = exponential(AdsrParams {
+            attack_secs: 0.0,
+            hold_secs: 0.0,
+            decay_secs: 1.0,
+            sustain_level: 0.5,
+            ..AdsrParams::default()
+        });
+        // ln(2) / 9 of the decay time: about 77 ms.
+        let expected = 2f32.ln() / EXP_DEPTH;
+        assert!((decay_stage_secs(&p) - expected).abs() < 1e-6);
+        let mut env = Envelope::triggered();
+        let levels: Vec<f32> = (0..9_600).map(|_| env.advance(DT, &p)).collect();
+        // Past the 1 ms Attack every step falls, to the sustain.
+        assert!(
+            levels[60..].windows(2).all(|w| w[1] <= w[0] + 1e-6),
+            "falls to the sustain"
+        );
+        assert_eq!(env.stage(), Stage::Sustain);
+        assert_eq!(*levels.last().unwrap(), 0.5);
+        let at = (expected * 48_000.0) as usize;
+        assert!(levels[at - 100] > 0.5 && levels[at + 100] == 0.5);
+    }
+
+    #[test]
+    fn the_inverse_curve_undoes_the_curve() {
+        for tension in [-1.0, -0.4, 0.0, 0.3, 1.0] {
+            for i in 0..=10 {
+                let t = i as f32 / 10.0;
+                // Compared on the curve: near its flat end f32 can't tell
+                // two times apart.
+                let y = envelope_curve(t, tension);
+                let again = envelope_curve(envelope_curve_inverse(y, tension), tension);
+                assert!((again - y).abs() < 1e-4, "{tension} {t} {y} {again}");
+            }
+        }
     }
 
     #[test]

@@ -91,7 +91,13 @@ const PARAM_STRETCH: u32 = 26;
 const PARAM_SAMPLE_TEMPO: u32 = 27;
 const PARAM_KEEP_ONSETS: u32 = 28;
 const PARAM_KEYS_KEEP_TEMPO: u32 = 29;
-const PARAM_COUNT: u32 = 30;
+/// How the envelope's Decay and Release fall: 0 linear, 1 exponential
+/// (`resampling::Fall`).
+const PARAM_ENVELOPE_CURVE: u32 = 30;
+/// Milliseconds a note waits before it starts at all, sample and envelope
+/// together (SFZ's `delay`, `VoicePool::delay_newest`).
+const PARAM_START_DELAY: u32 = 31;
+const PARAM_COUNT: u32 = 32;
 
 /// A hard ceiling against runaway CPU from pathological input, not a
 /// default anyone reaches; not exposed in the Sampler's panel.
@@ -467,6 +473,8 @@ struct Params {
     sample_tempo: AtomicF32,
     keep_onsets: AtomicF32,
     keys_keep_tempo: AtomicF32,
+    envelope_curve: AtomicF32,
+    start_delay: AtomicF32,
 }
 
 /// C4 (MIDI 60), matching `TEST_NOTE` on the host side.
@@ -515,6 +523,10 @@ static PARAM_SPECS: [ParamSpec; PARAM_COUNT as usize] = [
     ParamSpec::new("Keep Onsets", 0.0, 1.0, 1.0).stepped(),
     // With Stretch on, every key plays at the song tempo at its own pitch (adds latency).
     ParamSpec::new("Keys Keep Tempo", 0.0, 1.0, 0.0).stepped(),
+    // Exponential by default: how sampled sounds die away.
+    ParamSpec::new("Envelope Curve", 0.0, 1.0, 1.0).stepped(),
+    // Hold's knob curve over a 1 s ceiling.
+    ParamSpec::new("Start Delay", 0.0, 1_000.0, 0.0),
 ];
 
 impl Params {
@@ -551,7 +563,14 @@ impl Params {
             sample_tempo: default(PARAM_SAMPLE_TEMPO),
             keep_onsets: default(PARAM_KEEP_ONSETS),
             keys_keep_tempo: default(PARAM_KEYS_KEEP_TEMPO),
+            envelope_curve: default(PARAM_ENVELOPE_CURVE),
+            start_delay: default(PARAM_START_DELAY),
         }
+    }
+
+    /// The frames a note waits before it starts, at `sample_rate`.
+    fn start_delay_frames(&self, sample_rate: f64) -> usize {
+        (self.start_delay.get().max(0.0) as f64 / 1000.0 * sample_rate).round() as usize
     }
     /// Keys keep tempo only works on a stretched sample.
     fn keep_tempo_active(&self) -> bool {
@@ -574,6 +593,8 @@ impl Params {
             // reached (note-off is sent ungated), so a note-off can't choke the
             // sample early; it plays to its end.
             return AdsrParams {
+                delay_secs: 0.0,
+                fall: resampling::Fall::Linear,
                 attack_secs: 0.001,
                 attack_tension: 0.0,
                 hold_secs: 0.0,
@@ -585,6 +606,12 @@ impl Params {
             };
         }
         AdsrParams {
+            delay_secs: 0.0,
+            fall: if self.envelope_curve.get() >= 0.5 {
+                resampling::Fall::Exponential
+            } else {
+                resampling::Fall::Linear
+            },
             attack_secs: self.attack.get().max(0.0) / 1000.0,
             attack_tension: self.attack_tension.get(),
             hold_secs: self.hold.get().max(0.0) / 1000.0,
@@ -639,6 +666,8 @@ impl Params {
             PARAM_SAMPLE_TEMPO => self.sample_tempo.get() as f64,
             PARAM_KEEP_ONSETS => self.keep_onsets.get() as f64,
             PARAM_KEYS_KEEP_TEMPO => self.keys_keep_tempo.get() as f64,
+            PARAM_ENVELOPE_CURVE => self.envelope_curve.get() as f64,
+            PARAM_START_DELAY => self.start_delay.get() as f64,
             _ => return None,
         })
     }
@@ -676,6 +705,8 @@ impl Params {
             PARAM_SAMPLE_TEMPO => self.sample_tempo.set(v),
             PARAM_KEEP_ONSETS => self.keep_onsets.set(v),
             PARAM_KEYS_KEEP_TEMPO => self.keys_keep_tempo.set(v),
+            PARAM_ENVELOPE_CURVE => self.envelope_curve.set(v.round().clamp(0.0, 1.0)),
+            PARAM_START_DELAY => self.start_delay.set(v.max(0.0)),
             _ => {}
         }
     }
@@ -785,7 +816,10 @@ impl PluginParams for Shared {
                 .unwrap_or("?")
                 .to_string(),
             PARAM_POLYPHONY => format!("{}", value.round() as i32),
-            PARAM_ATTACK | PARAM_HOLD | PARAM_DECAY | PARAM_RELEASE => format!("{value:.1} ms"),
+            PARAM_ATTACK | PARAM_HOLD | PARAM_DECAY | PARAM_RELEASE | PARAM_START_DELAY => {
+                format!("{value:.1} ms")
+            }
+            PARAM_ENVELOPE_CURVE => if value >= 0.5 { "Exp" } else { "Lin" }.to_string(),
             PARAM_ATTACK_TENSION | PARAM_DECAY_TENSION | PARAM_RELEASE_TENSION => {
                 format!("{value:+.2}")
             }
@@ -1535,6 +1569,10 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
                             velocity,
                         );
                     }
+                    let delay = params.start_delay_frames(inst.sample_rate);
+                    if delay > 0 {
+                        inst.voice_pool.delay_newest(key, delay);
+                    }
                 }
                 // Ungated whenever Envelope is off, so a note-off never chokes the
                 // sample early; the release point is still recorded for
@@ -1820,7 +1858,11 @@ static PARAMS_EXT: ClapPluginParams = Plugin::params_ext();
 // then the sample path (`u32` length + UTF-8; 0 = default tone).
 
 const STATE_MAGIC: u32 = 0x534d_504c; // "SMPL"
-const STATE_VERSION: u32 = 4;
+const STATE_VERSION: u32 = 5;
+/// Version 4 had the params before Envelope Curve and Start Delay, which
+/// a load of one leaves at their defaults.
+const STATE_VERSION_BEFORE_DELAY: u32 = 4;
+const PARAM_COUNT_BEFORE_DELAY: u32 = PARAM_ENVELOPE_CURVE;
 
 unsafe extern "C" fn state_save(plugin: *const ClapPlugin, stream: *const ClapOStream) -> bool {
     clap_abi::ffi_guard(false, || {
@@ -1903,14 +1945,22 @@ unsafe fn state_load_inner(plugin: *const ClapPlugin, stream: *const ClapIStream
             return false;
         }
         let version = u32::from_le_bytes(version_buf);
-        if version != STATE_VERSION {
-            return false;
-        }
         // Everything is read before anything is applied, so a blob cut
         // short leaves the instance as it was.
-        let Some(values) = read_f64_values::<Shared>(stream) else {
+        let values = match version {
+            STATE_VERSION => read_f64_values::<Shared>(stream),
+            STATE_VERSION_BEFORE_DELAY => (0..PARAM_COUNT_BEFORE_DELAY)
+                .map(|_| {
+                    let mut buf = [0u8; 8];
+                    stream_read_exact(stream, &mut buf).then(|| f64::from_le_bytes(buf))
+                })
+                .collect(),
+            _ => return false,
+        };
+        let Some(mut values) = values else {
             return false;
         };
+        values.resize(PARAM_COUNT as usize, f64::NAN);
         let mut len_buf = [0u8; 4];
         if !stream_read_exact(stream, &mut len_buf) {
             return false;
@@ -2624,6 +2674,58 @@ mod handoff_tests {
         plugin
     }
 
+    /// Start Delay holds the whole note back, its attack included: the
+    /// delayed render is the plain one a delay later, frame for frame.
+    #[test]
+    fn start_delay_plays_the_same_note_later() {
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let pcm = shaped_pcm(2000, |i| ((i as f32) * 0.05).sin() * 0.5);
+        let render = |delay_ms: f64| {
+            let plugin = sampler_with_pcm(&pcm, &[(PARAM_START_DELAY, delay_ms)]);
+            let (mut l, mut r) = (vec![0.0f32; 512], vec![0.0f32; 512]);
+            plugin.process(None, &mut l, &mut r, &[60]);
+            l
+        };
+        let plain = render(0.0);
+        // 2 ms at the test host's 48 kHz.
+        let delayed = render(2.0);
+        assert!(delayed[..96].iter().all(|s| *s == 0.0));
+        assert_eq!(&delayed[96..], &plain[..512 - 96]);
+    }
+
+    #[test]
+    fn the_envelope_falls_exponentially_by_default() {
+        let params = Params::new();
+        assert_eq!(params.envelope_params().fall, resampling::Fall::Exponential);
+        params.set_value(PARAM_ENVELOPE_CURVE, 0.0);
+        assert_eq!(params.envelope_params().fall, resampling::Fall::Linear);
+    }
+
+    /// A version 4 state (no Envelope Curve or Start Delay) still loads,
+    /// the two at their defaults.
+    #[test]
+    fn a_version_4_state_loads_with_the_new_params_at_their_defaults() {
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let plugin = clap_test_host::TestPlugin::new(&clap_entry, PLUGIN_ID);
+        plugin.flush_values(&[(PARAM_START_DELAY, 300.0), (PARAM_ENVELOPE_CURVE, 0.0)]);
+        let params = Params::new();
+        let mut bytes = STATE_MAGIC.to_le_bytes().to_vec();
+        bytes.extend_from_slice(&STATE_VERSION_BEFORE_DELAY.to_le_bytes());
+        for id in 0..PARAM_COUNT_BEFORE_DELAY {
+            let v = if id == PARAM_ATTACK {
+                9.0
+            } else {
+                params.value(id).unwrap()
+            };
+            bytes.extend_from_slice(&v.to_le_bytes());
+        }
+        bytes.extend_from_slice(&0u32.to_le_bytes());
+        assert!(plugin.load(&bytes));
+        assert_eq!(plugin.get_value(PARAM_ATTACK), Some(9.0));
+        assert_eq!(plugin.get_value(PARAM_START_DELAY), Some(0.0));
+        assert_eq!(plugin.get_value(PARAM_ENVELOPE_CURVE), Some(1.0));
+    }
+
     /// Silence for the first half of a 2000-frame sample, sound after: a
     /// note from Play Start 0.5 sounds in the first block, one from 0 does not.
     #[test]
@@ -2777,7 +2879,7 @@ mod handoff_tests {
                 (id as u32, v)
             })
             .collect();
-        assert_eq!(values.len(), 30, "every param is round-tripped");
+        assert_eq!(values.len(), 32, "every param is round-tripped");
         first.flush_values(&values);
         let blob = state_with_path_and_values(path, &first);
         let second = clap_test_host::TestPlugin::new(&clap_entry, PLUGIN_ID);

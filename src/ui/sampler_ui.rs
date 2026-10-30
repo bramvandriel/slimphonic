@@ -26,8 +26,8 @@ use super::widgets::{
     pill_width_for, pill_width_tight, push_to_floor, stretch_last, text_width, titled_pane,
     titled_pane_with_switch, toggle_pill, waveform_peaks_ui, waveform_playhead_ui,
     waveform_region_ui, waveform_rms_ui, waveform_scrollbar, widget_state_scope, AdsrLabels,
-    BrowseDialog, KnobFormat, KnobSize, MarkerBand, WaveView, WidgetState, FINE_FORMAT,
-    PANEL_ROW_GAP, PILL_HEIGHT, PILL_SPACING, PUSH_TO_FLOOR_SLACK, STEP_FORMAT,
+    BrowseDialog, KnobFormat, KnobSize, MarkerBand, WaveView, WidgetState, ADSR_KNOB_SPACING,
+    FINE_FORMAT, PANEL_ROW_GAP, PILL_HEIGHT, PILL_SPACING, PUSH_TO_FLOOR_SLACK, STEP_FORMAT,
 };
 use crate::{effects, name_color, theme, InstrumentHandle};
 
@@ -105,6 +105,8 @@ const EMPTY_TEXT: &str = "No sample \u{2014} browse or drop one on the track";
 
 /// The loop modes' pill labels, in param value order (0..=3).
 const LOOP_MODE_LABELS: [&str; 4] = ["Off", "Forward", "Ping-Pong", "Until rel."];
+/// The Envelope Curve param's values, in order.
+const CURVE_LABELS: [&str; 2] = ["Lin", "Exp"];
 /// The Sample pane's toggles: (param, pill label, hover), two per row.
 const SAMPLE_TOGGLES: [(&str, &str, &str); 4] = [
     ("Reverse", "Reverse", "Play the sample backwards"),
@@ -697,14 +699,43 @@ fn envelope_pane(ui: &mut egui::Ui, p: &Panes, height: f32, width: Option<f32>) 
             let Some(indices) = adsr_indices(&p.handle.controls) else {
                 return;
             };
-            draw_adsr_knob_cluster(
-                ui,
-                p.handle,
-                &indices,
-                salt,
-                AdsrLabels::Full,
-                SAMPLER_KNOB_WIDTH_FACTOR,
-            );
+            ui.vertical(|ui| {
+                if let Some(curve) = p.control("Envelope Curve") {
+                    let row = ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = PILL_SPACING;
+                        let w = pill_width_tight(ui, &CURVE_LABELS);
+                        control_pills(ui, curve, &indexed_pills(&CURVE_LABELS), w);
+                    });
+                    row.response.on_hover_text(
+                        "How Decay and Release fall: Lin in a straight line, Exp by the same \
+                         number of dB every moment, as acoustic sounds die away. The Attack \
+                         rises linearly either way.",
+                    );
+                }
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = ADSR_KNOB_SPACING;
+                    // Hold's knob and curve over a 1 s range.
+                    if let Some(delay) = p.control("Start Delay") {
+                        labeled_knob_control_sized(
+                            ui,
+                            "Delay",
+                            (salt, "delay"),
+                            delay,
+                            KnobSize::L,
+                            KnobFormat::SecondsFromMs,
+                            SAMPLER_KNOB_WIDTH_FACTOR,
+                        );
+                    }
+                    draw_adsr_knob_cluster(
+                        ui,
+                        p.handle,
+                        &indices,
+                        salt,
+                        AdsrLabels::Full,
+                        SAMPLER_KNOB_WIDTH_FACTOR,
+                    );
+                });
+            });
         });
     };
     let Some(ctrl) = p.control("Envelope") else {
@@ -1641,6 +1672,8 @@ fn probe_controls() -> Vec<effects::EffectControl> {
         ("Sample Tempo", 40.0, 300.0, 120.0),
         ("Keep Onsets", 0.0, 1.0, 1.0),
         ("Keys Keep Tempo", 0.0, 1.0, 0.0),
+        ("Envelope Curve", 0.0, 1.0, 1.0),
+        ("Start Delay", 0.0, 1_000.0, 0.0),
     ])
 }
 
@@ -1676,6 +1709,11 @@ fn envelope_visible_points(
 fn read_adsr_params(handle: &InstrumentHandle) -> Option<resampling::AdsrParams> {
     let get = |name: &str| find_control(&handle.controls, name).map(|c| c.value.get());
     Some(resampling::AdsrParams {
+        delay_secs: 0.0,
+        fall: match get("Envelope Curve") {
+            Some(v) if v < 0.5 => resampling::Fall::Linear,
+            _ => resampling::Fall::Exponential,
+        },
         attack_secs: get("Attack")? / 1000.0,
         attack_tension: get("Attack Tension")?,
         hold_secs: get("Hold")? / 1000.0,
@@ -2453,6 +2491,28 @@ mod panel_tests {
         assert_ne!(h.get("Hold"), 0.0, "live again");
     }
 
+    /// The Envelope pane has the Lin | Exp pills (Exp lit by default) and a
+    /// Delay knob before Attack that drags like Hold.
+    #[test]
+    fn the_envelope_has_curve_pills_and_a_delay_knob() {
+        let mut h = Harness::new();
+        let shapes = h.shapes();
+        let (lin, exp) = (text(&shapes, "Lin"), text(&shapes, "Exp"));
+        let delay = text(&shapes, "Delay");
+        assert!(
+            delay.center().x < text(&shapes, "Attack").center().x,
+            "Delay comes first"
+        );
+        assert!(lin.center().x < exp.center().x);
+        assert_eq!(h.get("Envelope Curve"), 1.0, "Exp by default");
+        h.click(lin.center());
+        assert_eq!(h.get("Envelope Curve"), 0.0);
+        let knob = knob_under(&shapes, delay).center();
+        h.drag(knob, egui::vec2(0.0, -40.0));
+        let moved = h.get("Start Delay");
+        assert!(moved > 0.0 && moved < 1_000.0, "{moved}");
+    }
+
     /// With Key track off Root is inert (the plugin ignores it then).
     #[test]
     fn with_key_track_off_root_is_inert() {
@@ -2818,6 +2878,8 @@ mod envelope_visible_points_tests {
         release_secs: f32,
     ) -> resampling::AdsrParams {
         resampling::AdsrParams {
+            delay_secs: 0.0,
+            fall: resampling::Fall::Linear,
             attack_secs,
             attack_tension: 0.0,
             hold_secs,

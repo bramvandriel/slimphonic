@@ -1119,6 +1119,9 @@ fn pad_adsr(handle: &InstrumentHandle, pad: usize) -> resampling::AdsrParams {
     let [attack, attack_t, hold, decay, decay_t, sustain, release, release_t] =
         envelope_indices(pad).map(|i| handle.controls.get(i).map_or(0.0, |c| c.value.get()));
     resampling::AdsrParams {
+        delay_secs: 0.0,
+        // The kit plays a pad's own envelope falling exponentially.
+        fall: resampling::Fall::Exponential,
         attack_secs: attack / 1000.0,
         attack_tension: attack_t,
         hold_secs: hold / 1000.0,

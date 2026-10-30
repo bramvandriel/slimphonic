@@ -1324,6 +1324,8 @@ mod tests {
 
         let mut pool = VoicePool::new(1, 1000.0);
         let sustained = AdsrParams {
+            delay_secs: 0.0,
+            fall: resampling::Fall::Linear,
             attack_secs: 0.0,
             decay_secs: 0.0,
             sustain_level: 1.0,

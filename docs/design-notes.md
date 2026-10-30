@@ -66,12 +66,28 @@ Letters are chronological. **Done** (`plans/done/`):
   release triggers, exclusive groups across pads (`off_mode` fast as a 6 ms
   fade, normal through the layer's release, time over `off_time`; silent
   `*silence` layers), gain, pan, width, tune, offset (+random), end, the
-  velocity curve, the amplitude envelope (played in Run mode; Gate and
-  Envelope keep the pad's), polyphony per sample. Controller modulations are
+  velocity curve, the amplitude envelope with its `ampeg_delay` (played in
+  Run mode; Gate and Envelope keep the pad's), the region start delay
+  (`delay`, `delay_random`, `delay_ccN`), polyphony per sample. The
+  start delay lives in two shared places, so every instrument has it:
+  `envelope::AdsrParams::delay_secs` (a Delay stage before the Attack) and
+  `resampling::VoicePool::delay_newest` (the whole voice waits); no
+  widget shows either yet. Since the same day (Bram) the envelope's Decay
+  and Release can fall exponentially (`envelope::Fall::Exponential`: the
+  same dB every moment, to -78 dB at the stage time, sfizz's curve; a Decay
+  reaches a sustain above that sooner, `decay_stage_secs`; at least 10 ms,
+  `MIN_EXP_STAGE_SECS`, so a zero Release doesn't click); the Attack stays
+  linear. Exponential is the default of the Sampler (its Envelope pane's
+  Lin | Exp pills), the Drum Kit and Groovebox pads' own envelopes and every
+  SFZ layer; Run and Gate keep their linear ramps, the Triadic Synth stays
+  linear. The Sampler's Delay knob (Hold's knob over 0..1 s) is the start
+  delay, not the envelope delay. Its state is version 5 (version 4 loads,
+  the two new params at their defaults). Controller modulations are
   evaluated once, at the starting values. A kit keeps its own keys: every key
   is a pad (up to 128, `CLAP_DRUMKIT_MAX_PADS`), named for the piano roll;
   the panel shows the first 16. Not played: filters, EQ, LFOs, pitch
-  envelopes, envelope shapes, keyswitch changes, `delay`; the import lists
+  envelopes, envelope shapes (SFZ's default exponential decay and release
+  included), keyswitch changes; the import lists
   what a kit uses of those. `crates/sfz`'s ignored `corpus_report` over the
   sfzinstruments drum kits (`tools/sfz_corpus/fetch.py`): 1,808 files parse.
   State version 8 (version 7 still loads). Before that: one sample per pad, no velocity layers. Since 2026-10-25 a note's

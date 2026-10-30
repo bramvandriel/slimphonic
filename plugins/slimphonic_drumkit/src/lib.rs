@@ -126,6 +126,8 @@ const GATE_RELEASE_MS: f64 = 3.0;
 /// had an envelope, kept fixed so Run stays bit for bit as it was (a
 /// 1 ms attack, then full level until the sample ends).
 const RUN_ADSR: AdsrParams = AdsrParams {
+    delay_secs: 0.0,
+    fall: resampling::Fall::Linear,
     attack_secs: 0.0,
     attack_tension: 0.0,
     hold_secs: 0.0,
@@ -139,6 +141,8 @@ const RUN_ADSR: AdsrParams = AdsrParams {
 /// The envelope a Gate hit plays: full level while the key is held, a
 /// 3 ms fade once it is released.
 const GATE_ADSR: AdsrParams = AdsrParams {
+    delay_secs: 0.0,
+    fall: resampling::Fall::Linear,
     attack_secs: 0.0,
     attack_tension: 0.0,
     hold_secs: 0.0,
@@ -367,6 +371,9 @@ impl PadParams {
 fn adsr_params(value: impl Fn(u32) -> f32) -> AdsrParams {
     let secs = |slot| value(slot).max(0.0) / 1000.0;
     AdsrParams {
+        delay_secs: 0.0,
+        // Drums die away exponentially; Run and Gate keep their linear ramps.
+        fall: resampling::Fall::Exponential,
         attack_secs: secs(ENV_ATTACK),
         attack_tension: value(ENV_ATTACK_TENSION),
         hold_secs: secs(ENV_HOLD),
@@ -3223,6 +3230,8 @@ mod handoff_tests {
 
     /// What every hit played with before pads had an envelope.
     const PRE_ENVELOPE_ADSR: AdsrParams = AdsrParams {
+        delay_secs: 0.0,
+        fall: resampling::Fall::Linear,
         attack_secs: 0.001,
         attack_tension: 0.0,
         hold_secs: 0.0,
@@ -3488,10 +3497,10 @@ mod handoff_tests {
         assert!(step < 1.0 / 120.0, "largest step {step}");
     }
 
-    /// Envelope follows its own Release: 0 stops within the envelope's
-    /// 1 ms shortest stage without a hard cut (no step over 1/40 of full
-    /// scale), a long one keeps the hit sounding well into it and ends it
-    /// on time.
+    /// Envelope follows its own Release, falling exponentially: 0 stops
+    /// within the shortest exponential stage (`MIN_EXP_STAGE_SECS`, 10 ms)
+    /// without a hard cut (no step over 1/40 of full scale), a long one
+    /// falls by the same dB every moment and ends it on time.
     #[test]
     fn envelope_release_0_stops_cleanly_and_a_long_one_rings() {
         let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
@@ -3501,30 +3510,34 @@ mod handoff_tests {
         let run = render_pad_of(kit_with_noise(), PadMode::Run, &[], true, 40);
         assert_eq!(stopped[..off], run[..off], "untouched before the note-off");
         assert!(
-            stopped[off + 49..].iter().all(|&s| s == 0.0),
-            "silent 1 ms on"
+            stopped[off + 481..].iter().all(|&s| s == 0.0),
+            "silent 10 ms on"
         );
         let dc = render_pad_of(kit_with_dc(), PadMode::Envelope, &instant, true, 40);
-        let step = largest_step(&dc, off - 1..off + 50);
+        let step = largest_step(&dc, off - 1..off + 482);
         assert!(step < 1.0 / 40.0, "largest step {step}");
 
-        // A 500 ms (24 000 frame) linear release: half way down at 250 ms.
+        // A 500 ms (24 000 frame) exponential release: half the 78 dB at
+        // 250 ms, a tenth at 50 ms.
         let long = [(envelope_id(0, ENV_RELEASE), 500.0)];
         let dc = render_pad_of(kit_with_dc(), PadMode::Envelope, &long, true, 120);
-        let half = dc[off + 12_000];
-        assert!((half - 0.5).abs() < 0.01, "half way down: {half}");
+        let db = |l: f32| 20.0 * l.log10();
+        let (tenth, half) = (db(dc[off + 2_400]), db(dc[off + 12_000]));
+        assert!((tenth + 7.82).abs() < 0.3, "a tenth of the way: {tenth}");
+        assert!((half + 39.1).abs() < 0.5, "half way down: {half}");
         assert!(dc[off + 23_000] > 0.0, "still sounding near the end");
         assert!(dc[off + 24_001..].iter().all(|&s| s == 0.0), "silent after");
     }
 
-    /// The default envelope is Gate's: Envelope at its defaults plays
-    /// exactly what Gate does.
+    /// Envelope at its defaults holds as Gate does; only its release, an
+    /// exponential one, differs.
     #[test]
-    fn the_default_envelope_is_gates() {
+    fn the_default_envelope_holds_as_gate_does() {
         let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let off = RENDER_PAD_OFF;
         let gate = render_pad_of(kit_with_noise(), PadMode::Gate, &[], true, 20);
         let envelope = render_pad_of(kit_with_noise(), PadMode::Envelope, &[], true, 20);
-        assert_eq!(gate, envelope);
+        assert_eq!(gate[..off], envelope[..off]);
     }
 
     /// A choke group still cuts a Gate or Envelope pad at once.

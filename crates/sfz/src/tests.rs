@@ -227,6 +227,19 @@ fn the_amplitude_envelope_with_its_controller_modulations() {
 }
 
 #[test]
+fn a_start_delay_with_its_controller() {
+    let i = parse(
+        "<control> set_cc20=127
+         <region> sample=room.wav key=36 delay=0.01 delay_random=0.002 delay_cc20=0.02
+           ampeg_delay=0.005",
+    );
+    let r = &i.regions[0];
+    assert_eq!((r.delay, r.delay_random), (0.01, 0.002));
+    assert!((i.static_mods(r).delay - 0.02).abs() < 1e-6);
+    assert_eq!(i.envelope(r).unwrap().delay, 0.005);
+}
+
+#[test]
 fn keyswitches_and_off_modes() {
     let r = regions(
         "<group> sw_default=24 sw_lokey=24 sw_hikey=25
