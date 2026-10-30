@@ -13,7 +13,7 @@
 //! Envelope, Sidechain (inactive until the wrapper's dropdown
 //! names a sidechain source; the plugin follows that choice through its
 //! hidden "Sidechain" param, `effects::SIDECHAIN_FOLLOWS_SOURCE_PARAM`),
-//! Output.
+//! Output (Mix and the Output gain).
 
 use std::sync::Arc;
 
@@ -203,9 +203,9 @@ fn draw_compress_pane(
     titled_pane(ui, "Compress", height, None, |ui| {
         on_floor(ui, salt, |ui, salt| {
             ui.horizontal(|ui| {
-                knob(ui, c, salt, "Threshold", "Thres", db_format(1), 2.4);
-                knob(ui, c, salt, "Amount", "Amount", AMOUNT_FORMAT, 2.8);
-                knob(ui, c, salt, "Knee", "Knee", db_format(1), 2.4);
+                knob(ui, c, salt, "Threshold", "Thres", db_format(1), 2.0);
+                knob(ui, c, salt, "Amount", "Amount", AMOUNT_FORMAT, 2.4);
+                knob(ui, c, salt, "Knee", "Knee", db_format(1), 2.0);
             });
         });
     })
@@ -305,7 +305,10 @@ fn draw_output_pane(
 ) -> egui::Rect {
     titled_pane(ui, "Output", height, None, |ui| {
         on_floor(ui, salt, |ui, salt| {
-            knob(ui, c, salt, "Mix", "Mix", PERCENT_FORMAT, 2.0);
+            ui.horizontal(|ui| {
+                knob(ui, c, salt, "Mix", "Mix", PERCENT_FORMAT, 2.0);
+                knob(ui, c, salt, "Output", "Output", db_format(1), 2.0);
+            });
         });
     })
     .0
@@ -343,6 +346,7 @@ fn probe_controls() -> Vec<effects::EffectControl> {
         (IGNORE_BASS_LABEL, 0.0, 1.0, 0.0),
         (BASS_FREQ_PARAM, 40.0, 400.0, 120.0),
         (effects::SIDECHAIN_FOLLOWS_SOURCE_PARAM, 0.0, 1.0, 0.0),
+        ("Output", -24.0, 24.0, 0.0),
     ])
 }
 
@@ -934,7 +938,7 @@ mod layout_tests {
         }
     }
 
-    /// Thres, Amount, Knee, Mix and (with Ignore Bass on) Bass freq sit on
+    /// Thres, Amount, Knee, Mix, Output and (with Ignore Bass on) Bass freq sit on
     /// the floor the Release knob sits on; the labels stay above the
     /// column knobs and Ignore Bass stays at the top of its pane.
     #[test]
@@ -950,7 +954,7 @@ mod layout_tests {
             knob_beside(&out.shapes, find_text(&out.shapes, "Release").unwrap()).unwrap(),
             ENVELOPE_KNOB,
         );
-        for label in ["Thres", "Amount", "Knee", "Mix"] {
+        for label in ["Thres", "Amount", "Knee", "Mix", "Output"] {
             let text = find_text(&out.shapes, label).unwrap();
             let knob = knob_rect(knob_under(&out, text), KnobSize::M);
             assert!(

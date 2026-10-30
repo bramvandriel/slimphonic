@@ -67,12 +67,11 @@ pub(crate) fn run_direct(
     detector: Option<&[f32]>,
 ) -> (Vec<f32>, Vec<f32>) {
     let mix = shared.params[PARAM_MIX as usize].get() / 100.0;
-    let external = detector.is_some();
     main.iter()
         .enumerate()
         .map(|(i, &x)| {
             let d = detector.map_or(x, |d| d[i]);
-            let f = state.frame((x, x), (d, d), mix, external);
+            let f = state.frame((x, x), (d, d), mix);
             (f.out.0, dynamics_core::linear_to_db(f.makeup))
         })
         .unzip()

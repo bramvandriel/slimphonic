@@ -8,7 +8,7 @@ audio_ports in 2
 audio_ports out 1
   id=0 name="Output" flags=1 channels=2 type="stereo" in_place=0
 latency 480
-params 9
+params 10
   #0 id=0 name="Threshold" module="" min=-60.0 max=0.0 default=-20.0 flags=0x20 value=-20.0
      text min/default/max: "-60.0 dB" / "-20.0 dB" / "+0.0 dB"
      text_to_value(text(default)) = -20.0
@@ -36,13 +36,16 @@ params 9
   #8 id=8 name="Sidechain" module="" min=0.0 max=1.0 default=0.0 flags=0x5 value=0.0
      text min/default/max: "Off" / "Off" / "On"
      text_to_value(text(default)) = 0.0
-state_default 80 bytes
-    52504d430400000000000000000034c000000000000049400000000000002840
+  #9 id=9 name="Output" module="" min=-24.0 max=24.0 default=0.0 flags=0x20 value=0.0
+     text min/default/max: "-24.0 dB" / "+0.0 dB" / "+24.0 dB"
+     text_to_value(text(default)) = 0.0
+state_default 88 bytes
+    52504d430500000000000000000034c000000000000049400000000000002840
     00000000000024400000000000c0624000000000000059400000000000000000
-    0000000000005e400000000000000000
-state_after_first_min_last_max 80 bytes
-    52504d43040000000000000000004ec000000000000049400000000000002840
+    0000000000005e4000000000000000000000000000000000
+state_after_first_min_last_max 88 bytes
+    52504d43050000000000000000004ec000000000000049400000000000002840
     00000000000024400000000000c0624000000000000059400000000000000000
-    0000000000005e40000000000000f03f
+    0000000000005e4000000000000000000000000000003840
 process(silence) 2
 process(silence) after reset 2

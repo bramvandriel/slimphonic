@@ -102,7 +102,7 @@ Letters are chronological. **Done** (`plans/done/`):
   neutral `DrumPunch`. Cost: about 5.5 µs per 256-frame block.
 - **O. Dynamics** — `crates/dynamics_core` shared by Gate (with a
   hysteresis/hold state machine), Compressor (since 20261018 nine params:
-  a Knee knob centred on the Threshold, program-dependent release, level-matched makeup, a fixed
+  a Knee knob centred on the Threshold, program-dependent release, calculated makeup, an Output knob, a fixed
   lookahead and a bias-corrected start; see "20261017. Simple
   Compressor") and Limiter
   (true peak, lookahead, dither); shared transfer-curve graph and
@@ -961,6 +961,22 @@ Letters are chronological. **Done** (`plans/done/`):
   one axis from 0 dB(FS) at the top to -48 dB at the bottom (the gain's
   floor moved from -24), so input minus output reads as the gain line's
   depth; silence draws at the bottom edge.
+  U11 (Bram, 2026-10-29, "with high compression it sounds clearly
+  quieter; it must be predictable"): the measured makeup
+  (`LevelMatchedMakeup`, deleted from `dynamics_core` with its tests)
+  gave different loudness for different material and over time. Now the
+  makeup is `makeup_db(threshold, amount, knee)`: minus the static
+  curve's gain at `MAKEUP_REFERENCE_DB` = -12 dBFS, clamped 0..18 dB
+  (the one tunable: a typical program level, where input and output
+  then stand equally loud), a constant that follows a parameter change
+  in a 10 ms linear ramp (`GainRamp`; the first sample after a reset
+  takes its targets at once), 0 dB with the Sidechain on. A new Output
+  knob (-24..+24 dB, state version 5) trims the whole output after Mix.
+  The constant makeup no longer softens the first moments, so the fast
+  start's law was re-swept: for the first 10 ms the attack is at most
+  3 ms (was 5 ms and 10 ms). The panel's "auto" readout shows the
+  calculated value; the Compress knobs sit closer to make room for
+  Output beside Mix.
 - **20261017. Export** (`plans/20261017.Export.md`) — Bram's ask: File >
   Export. Decided (Bram, all recommended answers): one renderer, the live
   engine on an offline stream, at the project rate; several formats from

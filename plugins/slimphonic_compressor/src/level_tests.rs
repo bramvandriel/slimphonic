@@ -1,4 +1,5 @@
-//! What the knobs do to the level: the makeup keeps it put, the
+//! What the knobs do to the level: the makeup keeps a reference-level
+//! signal put, the
 //! sidechain ducks, Knee shapes the curve, Bass Freq the detector's
 //! high-pass.
 
@@ -16,54 +17,23 @@ fn settled_level_change(x: &[f32], params: &[(u32, f64)]) -> f32 {
     k_weighted_db(&out, delayed) - k_weighted_db(x, tail)
 }
 
-/// Sweeping Amount and Threshold, the settled loudness stays where the
-/// input's is: within 0.5 dB on noise and a sine, 1 dB on drums. Levels
-/// keep the reduction under the makeup's 18 dB cap: pink noise and the
-/// sine at about -26 dBFS RMS, the drums 12 dB down.
+/// A sine at the makeup's reference level keeps its loudness whatever
+/// Amount and Threshold are (`makeup_tests` checks it per setting; this
+/// sweeps the knobs), within 0.5 dB where the makeup is not capped.
 #[test]
-fn the_level_stays_put_across_amount_and_threshold() {
-    for (name, x, tolerance) in &level_signals() {
-        for threshold in [-40.0, -25.0, -10.0] {
-            for amount in [0.0, 25.0, 50.0, 75.0, 100.0] {
-                let change = settled_level_change(
-                    x,
-                    &[(PARAM_THRESHOLD, threshold), (PARAM_AMOUNT, amount)],
-                );
-                assert!(
-                    change.abs() <= *tolerance,
-                    "{name} at {threshold} dB, {amount} %: {change:+.2} dB"
-                );
+fn a_sine_at_the_reference_level_stays_put_across_amount_and_threshold() {
+    let amp = 10f32.powf(MAKEUP_REFERENCE_DB / 20.0) * std::f32::consts::SQRT_2;
+    let x = sine(amp, 1000.0, 6.0);
+    for threshold in [-40.0, -25.0, -10.0] {
+        for amount in [0.0, 25.0, 50.0, 75.0, 100.0] {
+            if makeup_db(threshold as f32, amount as f32, 12.0) >= MAKEUP_MAX_DB {
+                continue;
             }
-        }
-    }
-}
-
-/// [`the_level_stays_put_across_amount_and_threshold`]'s signals and
-/// tolerances.
-fn level_signals() -> [(&'static str, Vec<f32>, f32); 3] {
-    let secs = 8.0;
-    let drums: Vec<f32> = drum_loop(4).iter().map(|s| 0.25 * s).collect();
-    [
-        ("pink", pink_noise(0.05, secs), 0.5),
-        ("sine", sine(0.07, 1000.0, secs), 0.5),
-        ("drums", drums, 1.0),
-    ]
-}
-
-/// Prints the settled level change per signal, Threshold and Amount:
-/// `cargo test --release level_numbers -- --ignored --nocapture`.
-#[test]
-#[ignore]
-fn level_numbers() {
-    for (name, x, _) in &level_signals() {
-        for threshold in [-40.0, -25.0, -10.0] {
-            let changes: Vec<f32> = [0.0, 25.0, 50.0, 75.0, 100.0]
-                .map(|amount| {
-                    settled_level_change(x, &[(PARAM_THRESHOLD, threshold), (PARAM_AMOUNT, amount)])
-                })
-                .to_vec();
-            println!(
-                "[level] {name} at {threshold} dB, Amount 0/25/50/75/100 %: {changes:+.2?} dB"
+            let change =
+                settled_level_change(&x, &[(PARAM_THRESHOLD, threshold), (PARAM_AMOUNT, amount)]);
+            assert!(
+                change.abs() <= 0.5,
+                "at {threshold} dB, {amount} %: {change:+.2} dB"
             );
         }
     }
@@ -84,10 +54,12 @@ fn with_the_sidechain_the_makeup_is_0_and_ducking_lowers_the_level() {
 
 /// The same, through the plugin: Sidechain on with no sidechain port
 /// connected falls back to the main input, still with no makeup, so it
-/// gets quieter where the makeup would have matched it.
+/// gets quieter where the makeup would have matched it. The signal sits
+/// at the reference level, where the makeup is exactly the reduction.
 #[test]
 fn sidechain_on_never_adds_makeup() {
-    let x = sine(0.5, 440.0, 4.0);
+    let amp = 10f32.powf(MAKEUP_REFERENCE_DB / 20.0) * std::f32::consts::SQRT_2;
+    let x = sine(amp, 440.0, 4.0);
     let on = settled_level_change(&x, &[(PARAM_SIDECHAIN, 1.0)]);
     let off = settled_level_change(&x, &[]);
     assert!(on < -2.0, "{on}");

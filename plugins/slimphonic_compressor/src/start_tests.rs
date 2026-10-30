@@ -74,26 +74,6 @@ fn drums_out_of_silence_are_never_more_than_1_db_over_steady_at_any_attack() {
     }
 }
 
-/// The makeup starts on its reading: from 50 ms after a reset on, it is
-/// within 1 dB of where it settles.
-#[test]
-fn the_makeup_is_within_1_db_of_settled_from_50_ms_on() {
-    for (name, x) in [
-        ("sine", sine(1.0, 1000.0, 6.0)),
-        ("drums", drum_loop(3)),
-        ("dense", drums_and_bass(3)),
-    ] {
-        let (shared, mut state) = direct(&[]);
-        let (_, makeup) = run_direct(&shared, &mut state, &x, None);
-        let settled = makeup[makeup.len() - 1];
-        let worst = makeup[50 * MS..]
-            .iter()
-            .map(|m| (m - settled).abs())
-            .fold(0.0f32, f32::max);
-        assert!(worst <= 1.0, "{name}: settled {settled} dB, off by {worst}");
-    }
-}
-
 #[test]
 fn a_reset_sounds_like_a_fresh_activate() {
     let x = drums_and_bass(1);
@@ -104,25 +84,20 @@ fn a_reset_sounds_like_a_fresh_activate() {
     assert!(render(&used, &x) == fresh);
 }
 
-/// A silence restarts the gain path and carries the makeup: a run that
-/// played something else, then paused, then `x`, plays `x` bit for bit
-/// like a run reset into it and handed the first run's makeup as it stood
-/// at the end of the pause.
+/// A silence restarts the gain path: a run that played something else,
+/// then paused, then `x`, plays `x` bit for bit like a reset run.
 #[test]
-fn after_a_silence_a_run_matches_a_reset_one_bit_for_bit_but_for_the_carried_makeup() {
+fn after_a_silence_a_run_matches_a_reset_one_bit_for_bit() {
     let x = drums_and_bass(3);
     let (shared, mut continuous) = direct(&[]);
     let mut lead_in = sine(0.9, 220.0, 0.5);
     lead_in.extend(std::iter::repeat_n(0.0, SR / 2));
     run_direct(&shared, &mut continuous, &lead_in, None);
-    let carried = continuous.makeup;
-    assert!(carried.makeup_db() > 1.0, "{}", carried.makeup_db());
     let (b, _) = run_direct(&shared, &mut continuous, &x, None);
 
     let (shared, mut reset_run) = direct(&[]);
     run_direct(&shared, &mut reset_run, &sine(0.5, 110.0, 0.5), None);
     reset_run.reset();
-    reset_run.makeup = carried;
     let (a, _) = run_direct(&shared, &mut reset_run, &x, None);
     let bad = a.iter().zip(&b).position(|(p, q)| p != q);
     assert!(bad.is_none(), "first difference at {bad:?}");

@@ -2,8 +2,7 @@
 //! (output dB over input dB) as one curve for the host to draw small
 //! (Slimphonic's effect slot). Rendered on the main thread from the
 //! Threshold, Amount and Knee atomics with `transfer_curve`, the curve
-//! `process` compresses with. No makeup: the level-matched makeup moves
-//! with the program, and the curve's job is to show the shape.
+//! `process` compresses with. No makeup: the curve's job is to show the shape.
 //!
 //! x is the input level in dB, y the output level in dB, both on the
 //! host's ranges for a transfer curve (Slimphonic's: -60..0 dB each, so

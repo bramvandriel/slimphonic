@@ -1,6 +1,6 @@
 //! The bundled Compressor, a CLAP effect built directly on
 //! `dynamics_core::DynamicsProcessor::process_stereo`: detect, curve,
-//! smooth, level-matched makeup, mix. Implements `clap.state`,
+//! smooth, calculated makeup, mix, output gain. Implements `clap.state`,
 //! `clap.latency`, `com.slimphonic.dynamics.meter` and
 //! `clap.mini-curve-display/3` (its transfer curve, `mini_curve.rs`). The
 //! external-sidechain port is declared and handled honestly.
@@ -10,9 +10,11 @@
 //! wide and centred on it, so the line above the knee (and the output at
 //! 0 dB in) depends only on Threshold and Amount. Release is
 //! program-dependent (a slow follower beside the knob's one,
-//! `ProgramDependentEnvelope`). The makeup is always on and level-matched
-//! (`LevelMatchedMakeup`, off with the Sidechain, so ducking gets
-//! quieter). Stereo is fully linked and the RMS detector's window fixed.
+//! `ProgramDependentEnvelope`). The makeup is always on and calculated from
+//! the Threshold, Amount and Knee alone (`makeup_db`: the curve's
+//! reduction at `MAKEUP_REFERENCE_DB`, off with the Sidechain, so ducking
+//! gets quieter), so the same settings give the same loudness whatever
+//! the material; the Output knob trims the whole result. Stereo is fully linked and the RMS detector's window fixed.
 //!
 //! The hidden "Sidechain" param is not the user's: the host sets it to
 //! follow its sidechain-source dropdown (Slimphonic's
@@ -30,10 +32,9 @@
 //! detector's own delay grows, one sample every `DETECTOR_DELAY_STEP`
 //! samples, until it reads only `SETTLED_DETECTOR_LOOKAHEAD_SECS` ahead,
 //! so a slow attack lets a transient through again. A silence (the RMS
-//! detector's) restarts the gain and the detector's lookahead; the makeup
-//! carries over it, so drums with silence between the hits keep one
-//! makeup. A reset (Stop, a fresh Play) restarts all three, so every Play
-//! sounds the same.
+//! detector's) restarts the gain and the detector's lookahead. A reset
+//! (Stop, a fresh Play) restarts those too, so every Play sounds the
+//! same.
 //!
 //! Rebuild after editing: `scripts/ritual.sh rebuild-clap compressor`.
 //!
@@ -46,8 +47,8 @@ use clap_plugin_support::{
     PluginInfo, PluginParams,
 };
 use dynamics_core::{
-    amount_to_ratio, linear_to_db, ChannelGain, DetectorMode, DynamicsProcessor, GainComputer,
-    GainMode, LevelMatchedMakeup, LookaheadBuffer,
+    amount_to_ratio, db_to_linear, linear_to_db, ChannelGain, DetectorMode, DynamicsProcessor,
+    GainComputer, GainMode, LookaheadBuffer,
 };
 use std::ffi::{c_char, c_void, CStr};
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -70,7 +71,8 @@ const PARAM_MIX: u32 = 5;
 const PARAM_IGNORE_BASS: u32 = 6;
 const PARAM_BASS_FREQ: u32 = 7;
 const PARAM_SIDECHAIN: u32 = 8;
-const PARAM_COUNT: u32 = 9;
+const PARAM_OUTPUT: u32 = 9;
+const PARAM_COUNT: u32 = 10;
 
 /// The external-sidechain switch's name; hidden and not automatable, the
 /// host sets it from its sidechain-source choice (see the module doc).
@@ -89,6 +91,7 @@ static PARAM_SPECS: [ParamSpec; PARAM_COUNT as usize] = [
     ParamSpec::new("Bass Freq", 40.0, 400.0, 120.0),
     ParamSpec::new(SIDECHAIN_NAME, 0.0, 1.0, 0.0)
         .with_flags(CLAP_PARAM_IS_STEPPED | CLAP_PARAM_IS_HIDDEN),
+    ParamSpec::new("Output", -24.0, 24.0, 0.0),
 ];
 
 const MAX_BLOCK_FRAMES: usize = 8192;
@@ -109,9 +112,9 @@ const RMS_WINDOW_MS: f32 = 5.0;
 
 /// How long the fast start runs (seconds of signal after a reset or a
 /// silence): the detector reads the full lookahead ahead meanwhile.
-const FAST_START_SECS: f32 = 0.005;
+const FAST_START_SECS: f32 = 0.010;
 /// The slowest attack the fast start runs at.
-const FAST_START_MAX_ATTACK_SECS: f32 = 0.010;
+const FAST_START_MAX_ATTACK_SECS: f32 = 0.003;
 
 /// The fast start for `attack_secs`, as (seconds, attack divisor): for
 /// the first `FAST_START_SECS` the attack is at most
@@ -119,9 +122,8 @@ const FAST_START_MAX_ATTACK_SECS: f32 = 0.010;
 /// gentlest law that keeps a 0 dBFS 1 kHz sine and the drum loops at most
 /// +1 dB over settled in every 10 ms of their first 50 ms, across the
 /// Attack range at Amount 50 and 100 % (`start_tests::fast_start_sweep`).
-/// The level-matched makeup does most of that work: it starts on its
-/// reading, so it lifts the start only as far as the reduction already
-/// built; a harder fast start only makes the first hits softer.
+/// The makeup is constant, so nothing softens the start: the reduction must
+/// already be in place, which takes this harder law.
 fn fast_start_for(attack_secs: f32) -> (f32, f32) {
     #[cfg(test)]
     if let Some(forced) = test_util::FAST_START_OVERRIDE.with(|c| c.get()) {
@@ -133,17 +135,86 @@ fn fast_start_for(attack_secs: f32) -> (f32, f32) {
     )
 }
 
-/// The params that change how much the reduction is: a move of one is a
-/// move the makeup follows fast (`LevelMatchedMakeup::follow_change`).
-const REDUCTION_KNOBS: [u32; 7] = [
-    PARAM_THRESHOLD,
-    PARAM_AMOUNT,
-    PARAM_KNEE,
-    PARAM_ATTACK,
-    PARAM_RELEASE,
-    PARAM_IGNORE_BASS,
-    PARAM_BASS_FREQ,
-];
+/// The one tunable of the makeup: the input level (dBFS, RMS) at which
+/// the makeup cancels the curve's reduction, i.e. where the output stands
+/// as loud as the input. A typical mixed program sits around here, so
+/// the settings keep a typical program's loudness; a quieter signal comes
+/// out a little louder than it went in, a louder one quieter.
+const MAKEUP_REFERENCE_DB: f32 = -12.0;
+/// The most the makeup may lift the output.
+const MAKEUP_MAX_DB: f32 = 18.0;
+/// How long a changed makeup or Output gain takes to arrive: short
+/// enough to feel immediate, long enough not to zipper.
+const GAIN_RAMP_SECS: f32 = 0.010;
+
+/// The makeup (dB) the Threshold, Amount and Knee give: minus the static
+/// curve's gain at [`MAKEUP_REFERENCE_DB`], within `0..=MAKEUP_MAX_DB`. A
+/// pure function of the three, so the same settings always lift the same.
+fn makeup_db(threshold_db: f32, amount_percent: f32, knee_db: f32) -> f32 {
+    (-transfer_curve(threshold_db, amount_percent, knee_db).gain_db(MAKEUP_REFERENCE_DB))
+        .clamp(0.0, MAKEUP_MAX_DB)
+}
+
+/// A linear gain that walks to its target in `GAIN_RAMP_SECS`, one equal
+/// step a sample, and sits exactly on it after (a gain of 1 is a
+/// bit-exact pass). Before the first sample after a reset a new target is
+/// taken at once: a state loaded into a fresh instance starts at its
+/// settings instead of ramping up to them.
+#[derive(Clone, Copy)]
+struct GainRamp {
+    current: f32,
+    target: f32,
+    step: f32,
+    steps_left: u32,
+    ramp_samples: u32,
+    started: bool,
+}
+
+impl GainRamp {
+    fn new(sample_rate: f32) -> Self {
+        Self {
+            current: 1.0,
+            target: 1.0,
+            step: 0.0,
+            steps_left: 0,
+            ramp_samples: ((GAIN_RAMP_SECS * sample_rate).round() as u32).max(1),
+            started: false,
+        }
+    }
+
+    fn set_target(&mut self, target: f32) {
+        if target == self.target {
+            return;
+        }
+        self.target = target;
+        if self.started {
+            self.steps_left = self.ramp_samples;
+            self.step = (target - self.current) / self.ramp_samples as f32;
+        } else {
+            self.current = target;
+        }
+    }
+
+    /// Back to before the first sample: sits on the target.
+    fn reset(&mut self) {
+        self.current = self.target;
+        self.steps_left = 0;
+        self.started = false;
+    }
+
+    fn next(&mut self) -> f32 {
+        self.started = true;
+        if self.steps_left > 0 {
+            self.steps_left -= 1;
+            self.current = if self.steps_left == 0 {
+                self.target
+            } else {
+                self.current + self.step
+            };
+        }
+        self.current
+    }
+}
 
 /// What both threads touch: atomics only.
 struct Shared {
@@ -204,6 +275,7 @@ impl PluginParams for Shared {
             PARAM_KNEE => format!("{value:.1} dB"),
             PARAM_ATTACK | PARAM_RELEASE => format!("{value:.1} ms"),
             PARAM_MIX => format!("{value:.0}%"),
+            PARAM_OUTPUT => format!("{value:+.1} dB"),
             PARAM_BASS_FREQ => format!("{value:.0} Hz"),
             PARAM_SIDECHAIN | PARAM_IGNORE_BASS => {
                 if is_on(value) { "On" } else { "Off" }.to_string()
@@ -245,7 +317,8 @@ struct Frame {
 struct AudioState {
     sample_rate: f32,
     processor: DynamicsProcessor,
-    makeup: LevelMatchedMakeup,
+    makeup: GainRamp,
+    output: GainRamp,
     /// The audio's fixed delay, dry and wet alike.
     audio_l: LookaheadBuffer,
     audio_r: LookaheadBuffer,
@@ -261,8 +334,6 @@ struct AudioState {
     /// The detector high-pass's frequency (`None`: Ignore Bass off), so
     /// a change sets it only once.
     applied_high_pass: Option<Option<f32>>,
-    /// [`REDUCTION_KNOBS`] as last applied (`None` before the first).
-    applied_reduction_knobs: Option<[f32; REDUCTION_KNOBS.len()]>,
     /// This block's own `(time, param_id, value)` events, bucketed once
     /// up front -- persisted and `clear()`-ed (never reallocated) each
     /// `plugin_process` call.
@@ -290,7 +361,8 @@ impl AudioState {
         Self {
             sample_rate,
             processor,
-            makeup: LevelMatchedMakeup::new(sample_rate),
+            makeup: GainRamp::new(sample_rate),
+            output: GainRamp::new(sample_rate),
             audio_l,
             audio_r,
             detector_l: LookaheadBuffer::new(MAX_LOOKAHEAD_SAMPLES),
@@ -300,7 +372,6 @@ impl AudioState {
             detector_step_phase: 0,
             fast_start_samples: 0,
             applied_high_pass: Some(None),
-            applied_reduction_knobs: None,
             events: clap_plugin_support::ParamEvents::new(),
         }
     }
@@ -310,16 +381,23 @@ impl AudioState {
     fn apply_derived_state(&mut self, shared: &Shared) {
         let param = |id: u32| shared.params[id as usize].get();
         let sr = self.sample_rate;
-        let knobs = REDUCTION_KNOBS.map(param);
-        if self.applied_reduction_knobs.is_some_and(|k| k != knobs) {
-            self.makeup.follow_change();
-        }
-        self.applied_reduction_knobs = Some(knobs);
         self.processor.computer = transfer_curve(
             param(PARAM_THRESHOLD),
             param(PARAM_AMOUNT),
             param(PARAM_KNEE),
         );
+        // No makeup with the external sidechain: ducking must get quieter.
+        let makeup = if is_on(param(PARAM_SIDECHAIN) as f64) {
+            0.0
+        } else {
+            makeup_db(
+                param(PARAM_THRESHOLD),
+                param(PARAM_AMOUNT),
+                param(PARAM_KNEE),
+            )
+        };
+        self.makeup.set_target(db_to_linear(makeup));
+        self.output.set_target(db_to_linear(param(PARAM_OUTPUT)));
 
         let attack_secs = param(PARAM_ATTACK) / 1000.0;
         self.processor
@@ -353,16 +431,13 @@ impl AudioState {
 
     /// One frame: the gains for this frame's detector input, then the
     /// detector's lookahead moved on. A silence (the detector starting
-    /// over) is a reset for the gain and the lookahead, not the makeup.
+    /// over) is a reset for the gain and the lookahead.
     fn detect(&mut self, detector_l: f32, detector_r: f32) -> (ChannelGain, ChannelGain) {
         let in_l = self.detector_l.process(detector_l);
         let in_r = self.detector_r.process(detector_r);
         let (gain_l, gain_r) = self.processor.process_stereo(in_l, in_r);
         let signal_samples = self.processor.signal_samples();
         if signal_samples <= 1 {
-            // The makeup carries over a silence (it is frozen there
-            // anyway): restarting it here made it swing with every hit of
-            // drums with silence between them. A reset still restarts it.
             self.processor.reset_envelopes();
             self.detector_step_phase = 0;
             if self.detector_delay != 0 {
@@ -381,10 +456,8 @@ impl AudioState {
     }
 
     /// One frame of audio: `main` in (delayed for the output), `detector`
-    /// (the main input or the sidechain) into the detector. With
-    /// `external` the makeup is 0 dB: ducking from a sidechain must get
-    /// quieter.
-    fn frame(&mut self, main: (f32, f32), detector: (f32, f32), mix: f32, external: bool) -> Frame {
+    /// (the main input or the sidechain) into the detector.
+    fn frame(&mut self, main: (f32, f32), detector: (f32, f32), mix: f32) -> Frame {
         let (gain_l, gain_r) = self.detect(detector.0, detector.1);
         // Dry and wet both delayed, so Mix blends them in phase.
         let dry_l = self.audio_l.process(main.0);
@@ -392,15 +465,12 @@ impl AudioState {
         let wet_l = dry_l * gain_l.gain_linear;
         let wet_r = dry_r * gain_r.gain_linear;
         let gain_reduction_db = (gain_l.gain_db + gain_r.gain_db) * 0.5;
-        let makeup = if external {
-            1.0
-        } else {
-            self.makeup.process(dry_l, dry_r, gain_reduction_db)
-        };
+        let makeup = self.makeup.next();
+        let output = self.output.next();
         Frame {
             out: (
-                dry_l * (1.0 - mix) + wet_l * makeup * mix,
-                dry_r * (1.0 - mix) + wet_r * makeup * mix,
+                (dry_l * (1.0 - mix) + wet_l * makeup * mix) * output,
+                (dry_r * (1.0 - mix) + wet_r * makeup * mix) * output,
             ),
             gain_reduction_db,
             makeup,
@@ -410,7 +480,8 @@ impl AudioState {
 
     fn reset(&mut self) {
         self.processor.reset();
-        self.makeup.restart();
+        self.makeup.reset();
+        self.output.reset();
         self.audio_l.reset();
         self.audio_r.reset();
         self.detector_l.reset();
@@ -574,14 +645,8 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
                 .map(|&(t, _, _)| (t as usize).min(frame_count))
                 .unwrap_or(frame_count);
             let mix = shared.params[PARAM_MIX as usize].get() / 100.0;
-            let external = is_on(shared.params[PARAM_SIDECHAIN as usize].get() as f64);
             for i in segment_start..segment_end {
-                let frame = inst.frame(
-                    (main_l[i], main_r[i]),
-                    (detector_l[i], detector_r[i]),
-                    mix,
-                    external,
-                );
+                let frame = inst.frame((main_l[i], main_r[i]), (detector_l[i], detector_r[i]), mix);
                 (out_l[i], out_r[i]) = frame.out;
                 gain_reduction_db = frame.gain_reduction_db;
                 input_level_db = input_level_db.max(frame.input_level_db);
@@ -610,7 +675,7 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
 // clap.state
 
 const STATE_MAGIC: u32 = 0x434d_5052; // "CMPR"
-const STATE_VERSION: u32 = 4;
+const STATE_VERSION: u32 = 5;
 
 /// The generic f64 state, with `load` also marking the curve (a state
 /// loaded into a bypassed slot).
@@ -787,7 +852,7 @@ static PLUGIN_INFO: PluginInfo = PluginInfo {
     vendor: c"Slimphonic",
     version: c"0.1.0",
     description:
-        c"A feedforward compressor with a soft knee, program-dependent release, level-matched makeup and parallel mix",
+        c"A feedforward compressor with a soft knee, program-dependent release, calculated makeup, parallel mix and an output gain",
     features: &[c"audio-effect", c"compressor"],
 };
 
