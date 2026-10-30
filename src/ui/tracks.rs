@@ -8932,6 +8932,55 @@ mod central_panel_smoke_tests {
     }
 
     #[test]
+    fn a_set_move_with_a_frozen_member_is_refused() {
+        crate::settings::with_temp_config_home(|| {
+            let (mut app, _ctx, sels) = clips_on_three_tracks(&[(1, 4.0), (2, 4.0)]);
+            app.tracks[2].frozen = Some(frozen_at(crate::audio::TapPoint::Wet));
+            app.clip_selection.replace(sels.clone());
+            let source = sels[0];
+            app.drop_on_track(
+                1,
+                DragPayload::Instance {
+                    kind: source.kind,
+                    source_track_idx: 1,
+                    instance_id: source.instance_id,
+                    grab_offset_beats: 0.0,
+                },
+                8.0,
+                true,
+            );
+            assert_eq!(midi_starts(&app, 1), vec![4.0]);
+            assert_eq!(midi_starts(&app, 2), vec![4.0]);
+            assert!(app
+                .status_message
+                .as_deref()
+                .is_some_and(|m| m.starts_with("Unfreeze ")));
+        });
+    }
+
+    #[test]
+    fn a_time_only_set_move_over_a_frozen_row_goes_through() {
+        crate::settings::with_temp_config_home(|| {
+            let (mut app, _ctx, sels) = clips_on_three_tracks(&[(1, 4.0), (2, 4.0)]);
+            app.tracks[0].frozen = Some(frozen_at(crate::audio::TapPoint::Wet));
+            app.clip_selection.replace(sels.clone());
+            app.drop_on_track(
+                0,
+                DragPayload::Instance {
+                    kind: sels[0].kind,
+                    source_track_idx: 1,
+                    instance_id: sels[0].instance_id,
+                    grab_offset_beats: 0.0,
+                },
+                8.0,
+                true,
+            );
+            assert_eq!(midi_starts(&app, 1), vec![8.0]);
+            assert_eq!(midi_starts(&app, 2), vec![8.0]);
+        });
+    }
+
+    #[test]
     fn an_input_gain_drag_on_a_tracks_row_is_one_step() {
         let (mut app, ctx, _) = empty_instruments(1);
         app.selection = crate::Selection::None;

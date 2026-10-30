@@ -859,8 +859,15 @@ impl SlimphonicApp {
     }
 
     /// Moves every member of `plan` by `delta` beats on its own track, as
-    /// one undo step.
+    /// one undo step. Refused when any member sits on a frozen track.
     pub(crate) fn move_clip_set(&mut self, plan: &SetDragPlan, delta: f32) {
+        if plan
+            .members
+            .iter()
+            .any(|(idx, _, _)| self.refuse_if_frozen(*idx))
+        {
+            return;
+        }
         self.as_one_undo_step(|app| {
             for (idx, sel, _) in &plan.members {
                 app.with_placement_mut(*idx, sel.kind, sel.instance_id, |p| {

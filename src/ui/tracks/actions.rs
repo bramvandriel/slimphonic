@@ -878,7 +878,19 @@ impl SlimphonicApp {
         beat: f32,
         effective_snap: bool,
     ) {
-        if self.refuse_if_frozen(idx) {
+        // A set move is judged by its own members (`move_clip_set`), not the drop row.
+        let is_set_move = match &payload {
+            DragPayload::Instance {
+                kind,
+                source_track_idx,
+                instance_id,
+                grab_offset_beats,
+            } => self
+                .dragged_clip_set(*kind, *source_track_idx, *instance_id, *grab_offset_beats)
+                .is_some(),
+            _ => false,
+        };
+        if !is_set_move && self.refuse_if_frozen(idx) {
             return;
         }
         match payload {

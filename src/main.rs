@@ -2085,6 +2085,9 @@ impl eframe::App for SlimphonicApp {
         self.handle_quit_request(ctx);
         self.draw_new_project_question(ctx);
         self.draw_open_failure(ctx);
+        if let Some(notice) = settings::take_write_notice() {
+            self.status_message = Some(notice);
+        }
         // Finish a track removal deferred last frame (its editor viewport
         // needed a frame to close).
         for id in std::mem::take(&mut self.pending_track_removal) {

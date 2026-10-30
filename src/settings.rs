@@ -160,7 +160,9 @@ pub(crate) fn load_threads() -> Threads {
 
 /// Saves the Threads choice, leaving other settings untouched.
 pub(crate) fn save_threads(threads: Threads) -> Result<(), String> {
-    let mut file = read_settings_for_update();
+    let Some(mut file) = read_settings_for_update(WriteKind::User) else {
+        return Ok(());
+    };
     file.threads = Some(threads.id().to_string());
     write_settings_file(&file)
 }
@@ -228,7 +230,9 @@ pub(crate) fn load_export_settings() -> ExportSettings {
 
 /// Replaces the Export choices, leaving other settings untouched.
 pub(crate) fn save_export_settings(export: &ExportSettings) -> Result<(), String> {
-    let mut file = read_settings_for_update();
+    let Some(mut file) = read_settings_for_update(WriteKind::User) else {
+        return Ok(());
+    };
     file.export = export.clone();
     write_settings_file(&file)
 }
@@ -508,42 +512,151 @@ fn settings_path() -> Option<PathBuf> {
     settings_dir().map(|dir| dir.join("settings.json"))
 }
 
-/// The settings file as on disk. A missing file is the defaults; an
-/// unparsable one is an error, so no caller mistakes it for "empty" and
-/// writes defaults over the user's real settings.
+/// What the user should hear about the settings file: bad keys at start-up, and the
+/// first write after a damaged file. Static because `MidiManager::persist` and the
+/// other savers have no app handle.
+#[derive(Default)]
+struct SettingsNotices {
+    /// Bad keys already reported, so every load after the first stays quiet.
+    reported: std::collections::BTreeSet<String>,
+    startup: Vec<String>,
+    after_write: Option<String>,
+}
+
+static NOTICES: std::sync::Mutex<Option<SettingsNotices>> = std::sync::Mutex::new(None);
+
+fn with_notices<T>(f: impl FnOnce(&mut SettingsNotices) -> T) -> T {
+    let mut guard = NOTICES.lock().unwrap_or_else(|e| e.into_inner());
+    f(guard.get_or_insert_with(SettingsNotices::default))
+}
+
+/// The complaints a load collected (bad keys), for `LoadWarnings` at start-up.
+fn take_startup_notices() -> Vec<String> {
+    with_notices(|n| std::mem::take(&mut n.startup))
+}
+
+/// The Status line for the first user write after a damaged file, once.
+pub(crate) fn take_write_notice() -> Option<String> {
+    with_notices(|n| n.after_write.take())
+}
+
+/// Parses `text` key by key: a key that does not deserialize alone is dropped (its field
+/// takes the default) and named in the second result. `Err` only for text that is not a
+/// JSON object.
+fn parse_settings_keys(text: &str) -> Result<(SettingsFile, Vec<String>), String> {
+    let value: serde_json::Value =
+        serde_json::from_str(text).map_err(|e| format!("settings.json couldn't be parsed: {e}"))?;
+    let serde_json::Value::Object(map) = value else {
+        return Err("settings.json couldn't be parsed: it is not a JSON object".to_string());
+    };
+    let mut good = serde_json::Map::new();
+    let mut bad = Vec::new();
+    for (key, value) in map {
+        let mut one = serde_json::Map::new();
+        one.insert(key.clone(), value.clone());
+        match serde_json::from_value::<SettingsFile>(serde_json::Value::Object(one)) {
+            Ok(_) => {
+                good.insert(key, value);
+            }
+            Err(e) => bad.push(format!("{key} ({e})")),
+        }
+    }
+    let file = serde_json::from_value(serde_json::Value::Object(good))
+        .map_err(|e| format!("settings.json couldn't be parsed: {e}"))?;
+    Ok((file, bad))
+}
+
+/// Copies a damaged file next to itself as `settings.json.bad-<unix seconds>`, unless a
+/// `.bad-*` copy with the same bytes is already there. Returns the copy's path.
+fn copy_damaged_file_aside(path: &Path) -> Option<PathBuf> {
+    let bytes = std::fs::read(path).ok()?;
+    let dir = path.parent()?;
+    for entry in std::fs::read_dir(dir).ok()?.flatten() {
+        let name = entry.file_name();
+        if name.to_string_lossy().starts_with("settings.json.bad-")
+            && std::fs::read(entry.path()).is_ok_and(|b| b == bytes)
+        {
+            return Some(entry.path());
+        }
+    }
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let mut copy = dir.join(format!("settings.json.bad-{secs}"));
+    let mut n = 1;
+    while copy.exists() {
+        copy = dir.join(format!("settings.json.bad-{secs}-{n}"));
+        n += 1;
+    }
+    std::fs::write(&copy, bytes).ok()?;
+    Some(copy)
+}
+
+/// The settings file as on disk. A missing file is the defaults; good keys of a file
+/// with bad ones are kept and the bad ones reported once. A file that is not JSON (or not
+/// readable) is an error, so no caller mistakes it for "empty": the file is copied aside
+/// once and the error says where.
 fn read_settings_file() -> Result<SettingsFile, String> {
     let Some(path) = settings_path() else {
         return Ok(SettingsFile::default());
     };
-    let Ok(text) = std::fs::read_to_string(&path) else {
-        return Ok(SettingsFile::default());
+    let text = match std::fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(SettingsFile::default()),
+        Err(e) => return Err(format!("settings.json couldn't be read: {e}")),
     };
-    serde_json::from_str(&text).map_err(|e| format!("settings.json couldn't be parsed: {e}"))
+    match parse_settings_keys(&text) {
+        Ok((file, bad)) => {
+            for key in bad {
+                let line = format!("settings.json: {key} is invalid and was reset to its default");
+                with_notices(|n| {
+                    if n.reported.insert(key) {
+                        eprintln!("[settings] {line}");
+                        n.startup.push(line);
+                    }
+                });
+            }
+            Ok(file)
+        }
+        Err(e) => {
+            let copy = copy_damaged_file_aside(&path)
+                .map(|c| format!(" A copy is at {}.", c.display()))
+                .unwrap_or_default();
+            Err(format!(
+                "{e}.{copy} Fix or delete it; Slimphonic runs on defaults until you change a setting"
+            ))
+        }
+    }
 }
 
-/// For loads: an unparsable file reads as defaults, and nothing is written.
+/// For loads: a damaged file reads as defaults, and nothing is written.
 fn read_settings_or_default() -> SettingsFile {
     read_settings_file().unwrap_or_default()
 }
 
-/// For a read-modify-write save the user asked for: an unparsable file is
-/// copied aside first (`settings.json.bad-<unix seconds>`), so the write
-/// that replaces it loses nothing.
-fn read_settings_for_update() -> SettingsFile {
+/// Whether a save answers something the user did or happens by itself (a device poll, a
+/// recent project): only the first may replace a damaged file.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum WriteKind {
+    User,
+    Automatic,
+}
+
+/// For a read-modify-write save. `None`: the file is damaged and this write is
+/// automatic, so it is skipped and the user's file stays as it is. A user write over a
+/// damaged file starts from the defaults (the copy aside keeps the original).
+fn read_settings_for_update(kind: WriteKind) -> Option<SettingsFile> {
     match read_settings_file() {
-        Ok(file) => file,
-        Err(_) => {
-            if let Some(path) = settings_path() {
-                let secs = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map(|d| d.as_secs())
-                    .unwrap_or(0);
-                let backup = path.with_file_name(format!("settings.json.bad-{secs}"));
-                if !backup.exists() {
-                    let _ = std::fs::copy(&path, backup);
-                }
-            }
-            SettingsFile::default()
+        Ok(file) => Some(file),
+        Err(_) if kind == WriteKind::Automatic => None,
+        Err(e) => {
+            let line = "The damaged settings.json was replaced by defaults plus your change; \
+                        the copy beside it keeps the original."
+                .to_string();
+            eprintln!("[settings] {e}");
+            with_notices(|n| n.after_write = Some(line));
+            Some(SettingsFile::default())
         }
     }
 }
@@ -577,10 +690,13 @@ pub(crate) fn load_track_layout(
     let file = match read_settings_file() {
         Ok(file) => file,
         Err(e) => {
-            warnings.push(format!("{e}; settings left untouched"));
+            warnings.push(e);
             return TrackLayoutConfig::DEFAULT;
         }
     };
+    for line in take_startup_notices() {
+        warnings.push(line);
+    }
     match file.track_layout {
         Some(config) => config.sanitized(warnings),
         None => {
@@ -594,7 +710,9 @@ pub(crate) fn load_track_layout(
 
 /// Saves the track layout's sizes, leaving other settings untouched.
 pub(crate) fn save_track_layout(config: &TrackLayoutConfig) -> Result<(), String> {
-    let mut file = read_settings_for_update();
+    let Some(mut file) = read_settings_for_update(WriteKind::Automatic) else {
+        return Ok(());
+    };
     file.track_layout = Some(*config);
     write_settings_file(&file)
 }
@@ -613,7 +731,9 @@ pub(crate) fn load_sample_libraries() -> Vec<SampleLibraryEntry> {
 /// Saves the sample libraries, leaving other settings untouched.
 /// Best-effort.
 pub(crate) fn save_sample_libraries(libraries: &[SampleLibraryEntry]) -> Result<(), String> {
-    let mut file = read_settings_for_update();
+    let Some(mut file) = read_settings_for_update(WriteKind::User) else {
+        return Ok(());
+    };
     file.sample_libraries = libraries
         .iter()
         .map(|e| SampleLibraryData {
@@ -645,7 +765,9 @@ pub(crate) fn save_preset_libraries(
     plugin_id: &str,
     libraries: &[PresetLibraryEntry],
 ) -> Result<(), String> {
-    let mut file = read_settings_for_update();
+    let Some(mut file) = read_settings_for_update(WriteKind::User) else {
+        return Ok(());
+    };
     file.preset_libraries.retain(|d| d.plugin_id != plugin_id);
     file.preset_libraries
         .extend(libraries.iter().map(|e| PresetLibraryData {
@@ -666,7 +788,9 @@ pub(crate) fn load_default_preset_author() -> Option<String> {
 /// whitespace-only string clears it back to `None` instead of storing
 /// an empty string.
 pub(crate) fn save_default_preset_author(author: &str) -> Result<(), String> {
-    let mut file = read_settings_for_update();
+    let Some(mut file) = read_settings_for_update(WriteKind::User) else {
+        return Ok(());
+    };
     let trimmed = author.trim();
     file.default_preset_author = (!trimmed.is_empty()).then(|| trimmed.to_string());
     write_settings_file(&file)
@@ -688,7 +812,9 @@ pub(crate) fn load_web_installed() -> Vec<Record> {
 
 /// Replaces the install records, leaving other settings untouched.
 pub(crate) fn save_web_installed(records: &[Record]) -> Result<(), String> {
-    let mut file = read_settings_for_update();
+    let Some(mut file) = read_settings_for_update(WriteKind::Automatic) else {
+        return Ok(());
+    };
     file.web_installed = records.to_vec();
     write_settings_file(&file)
 }
@@ -710,7 +836,9 @@ pub(crate) fn load_plugin_prefs() -> PluginPrefsState {
 /// keys-to-plugin list together,
 /// leaving other settings untouched.
 pub(crate) fn save_plugin_prefs(state: &PluginPrefsState) -> Result<(), String> {
-    let mut file = read_settings_for_update();
+    let Some(mut file) = read_settings_for_update(WriteKind::Automatic) else {
+        return Ok(());
+    };
     file.hidden_plugins = state.hidden.clone();
     file.unhidden_plugins = state.unhidden.clone();
     file.plugin_categories = state.categories.clone();
@@ -733,7 +861,9 @@ pub(crate) fn load_controls() -> crate::controls::Controls {
 
 /// Replaces the control scheme, leaving other settings untouched.
 pub(crate) fn save_controls(controls: &crate::controls::Controls) -> Result<(), String> {
-    let mut file = read_settings_for_update();
+    let Some(mut file) = read_settings_for_update(WriteKind::User) else {
+        return Ok(());
+    };
     file.controls = Some(controls.to_setting());
     write_settings_file(&file)
 }
@@ -754,7 +884,9 @@ pub(crate) fn load_midi_devices() -> Vec<MidiDeviceSetting> {
 
 /// Replaces the remembered MIDI input devices, leaving other settings untouched.
 pub(crate) fn save_midi_devices(devices: &[MidiDeviceSetting]) -> Result<(), String> {
-    let mut file = read_settings_for_update();
+    let Some(mut file) = read_settings_for_update(WriteKind::Automatic) else {
+        return Ok(());
+    };
     file.midi_devices = devices.to_vec();
     write_settings_file(&file)
 }
@@ -775,7 +907,9 @@ pub(crate) fn load_midi_sync() -> crate::midi_sync::MidiSyncSettings {
 
 /// Saves the external-sync choice, leaving other settings untouched.
 pub(crate) fn save_midi_sync(sync: &crate::midi_sync::MidiSyncSettings) -> Result<(), String> {
-    let mut file = read_settings_for_update();
+    let Some(mut file) = read_settings_for_update(WriteKind::User) else {
+        return Ok(());
+    };
     file.midi_sync_mode = Some(sync.mode.id().to_string());
     file.midi_clock_follow_port = sync.follow_port.clone();
     file.midi_clock_send_port = sync.send_port.clone();
@@ -811,7 +945,9 @@ pub(crate) fn load_keyboard_layout() -> Option<crate::computer_keyboard::Keyboar
 pub(crate) fn save_keyboard_layout(
     layout: crate::computer_keyboard::KeyboardLayout,
 ) -> Result<(), String> {
-    let mut file = read_settings_for_update();
+    let Some(mut file) = read_settings_for_update(WriteKind::User) else {
+        return Ok(());
+    };
     file.keyboard_root = Some(layout.root);
     file.keyboard_scale = Some(keyboard_scale_id(layout.scale).to_string());
     file.keyboard_low_octave = Some(layout.low_octave);
@@ -898,7 +1034,9 @@ pub(crate) fn load_recent_projects() -> Vec<RecentProject> {
 /// deduped, capped).
 pub(crate) fn remember_recent_project(dir: &Path) -> Result<(), String> {
     let canonical = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
-    let mut file = read_settings_for_update();
+    let Some(mut file) = read_settings_for_update(WriteKind::Automatic) else {
+        return Ok(());
+    };
     file.recent_projects.retain(|p| {
         std::fs::canonicalize(PathBuf::from(p)).unwrap_or_else(|_| PathBuf::from(p)) != canonical
     });
@@ -929,6 +1067,7 @@ pub(crate) fn with_temp_config_home<T>(f: impl FnOnce() -> T) -> T {
     let dir = std::env::temp_dir().join(format!("slimphonic_settings_test_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
+    *NOTICES.lock().unwrap_or_else(|e| e.into_inner()) = None;
     let slot = TEST_SETTINGS_DIR_OVERRIDE.get_or_init(|| Mutex::new(None));
     let prev = slot
         .lock()
@@ -1107,34 +1246,98 @@ mod tests {
             );
             let message = warnings.into_status_message("Settings").unwrap();
             assert!(message.contains("couldn't be parsed"), "{message}");
-            assert!(message.contains("untouched"), "{message}");
+            assert!(message.contains("Fix or delete it"), "{message}");
+        });
+    }
+
+    fn bad_copies(dir: &Path) -> Vec<PathBuf> {
+        std::fs::read_dir(dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| {
+                e.file_name()
+                    .to_string_lossy()
+                    .starts_with("settings.json.bad-")
+            })
+            .map(|e| e.path())
+            .collect()
+    }
+
+    #[test]
+    fn a_settings_file_with_one_bad_key_keeps_the_rest() {
+        with_temp_config_home(|| {
+            let dir = settings_dir().unwrap();
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(
+                dir.join("settings.json"),
+                r#"{"threads": "off", "midi_devices": "nonsense", "default_preset_author": "Ann"}"#,
+            )
+            .unwrap();
+            assert_eq!(load_threads(), Threads::Off);
+            assert_eq!(load_default_preset_author().as_deref(), Some("Ann"));
+            assert!(load_midi_devices().is_empty());
+            let mut warnings = crate::load_safety::LoadWarnings::default();
+            load_track_layout(&mut warnings);
+            let message = warnings.into_status_message("Settings").unwrap();
+            assert!(message.contains("midi_devices"), "{message}");
+            assert!(bad_copies(&dir).is_empty(), "a bad key is no damaged file");
+            save_midi_devices(&[device_setting("Port", true)]).unwrap();
+            assert_eq!(load_default_preset_author().as_deref(), Some("Ann"));
+            assert_eq!(load_midi_devices(), vec![device_setting("Port", true)]);
         });
     }
 
     #[test]
-    fn a_later_save_backs_up_an_unparsable_file_first() {
+    fn a_corrupt_settings_file_is_not_overwritten_by_a_device_poll() {
+        with_temp_config_home(|| {
+            let dir = settings_dir().unwrap();
+            std::fs::create_dir_all(&dir).unwrap();
+            let path = dir.join("settings.json");
+            std::fs::write(&path, "{ broken").unwrap();
+            save_midi_devices(&[device_setting("Port", true)]).unwrap();
+            remember_recent_project(&dir).unwrap();
+            save_plugin_prefs(&PluginPrefsState::default()).unwrap();
+            save_web_installed(&[]).unwrap();
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), "{ broken");
+        });
+    }
+
+    #[test]
+    fn a_corrupt_settings_file_is_copied_aside_once() {
         with_temp_config_home(|| {
             let dir = settings_dir().unwrap();
             std::fs::create_dir_all(&dir).unwrap();
             std::fs::write(dir.join("settings.json"), "{ broken").unwrap();
+            let first = read_settings_file().err().unwrap();
+            let _ = read_settings_file();
+            let copies = bad_copies(&dir);
+            assert_eq!(copies.len(), 1);
+            assert_eq!(std::fs::read_to_string(&copies[0]).unwrap(), "{ broken");
+            assert!(first.contains(&copies[0].display().to_string()), "{first}");
+            assert!(first.contains("Fix or delete it"), "{first}");
+        });
+    }
+
+    #[test]
+    fn the_first_user_write_after_a_corrupt_load_saves_defaults_plus_the_change() {
+        with_temp_config_home(|| {
+            let dir = settings_dir().unwrap();
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("settings.json"), "{ broken").unwrap();
+            assert_eq!(load_threads(), Threads::Auto);
+            save_threads(Threads::Off).unwrap();
+            assert_eq!(load_threads(), Threads::Off);
+            assert!(load_midi_devices().is_empty());
+            assert!(take_write_notice().is_some_and(|m| m.contains("replaced")));
+            assert!(take_write_notice().is_none(), "said once");
+            let copies = bad_copies(&dir);
+            assert_eq!(copies.len(), 1);
+            assert_eq!(std::fs::read_to_string(&copies[0]).unwrap(), "{ broken");
             save_midi_devices(&[device_setting("Port", true)]).unwrap();
-            let backups: Vec<_> = std::fs::read_dir(&dir)
-                .unwrap()
-                .filter_map(|e| e.ok())
-                .filter(|e| {
-                    e.file_name()
-                        .to_string_lossy()
-                        .starts_with("settings.json.bad-")
-                })
-                .collect();
-            assert_eq!(backups.len(), 1);
-            assert_eq!(
-                std::fs::read_to_string(backups[0].path()).unwrap(),
-                "{ broken"
-            );
             assert_eq!(load_midi_devices(), vec![device_setting("Port", true)]);
         });
     }
+
     #[test]
     fn the_track_layout_round_trips_and_defaults_are_written_when_missing() {
         with_temp_config_home(|| {
