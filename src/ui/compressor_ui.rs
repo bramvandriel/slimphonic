@@ -25,9 +25,9 @@ use super::widgets::{db_format, PERCENT_FORMAT};
 use super::widgets::{
     dynamics_knob as knob, dynamics_top_row_with, label_knob_row, label_knob_row_width,
     measure_dynamics_panel, push_to_floor, titled_pane, titled_pane_in_state,
-    titled_pane_inner_width, toggle_pill, DynamicsGraph, KnobFormat, KnobSize, TopRowOrder,
-    WaveformOverlay, WidgetState, DYNAMICS_TOP_ROW_HEIGHT, DYNAMICS_WAVEFORM_WINDOW_SAMPLES,
-    PANEL_ROW_GAP, PUSH_TO_FLOOR_SLACK,
+    titled_pane_inner_width, toggle_pill, DynamicsGraph, KnobFormat, KnobSize, LevelDot,
+    TopRowOrder, WaveformOverlay, WidgetState, DYNAMICS_TOP_ROW_HEIGHT, PANEL_ROW_GAP,
+    PUSH_TO_FLOOR_SLACK,
 };
 use crate::effects;
 use crate::effects::find_control as find;
@@ -42,24 +42,8 @@ const METER_MAX_DB: f32 = 30.0;
 /// The Knee the graph draws when the plugin lacks the param.
 const DEFAULT_KNEE_DB: f32 = 12.0;
 
-/// The overlay: fifteen times the Gate's window (it scrolls a fifteenth as
-/// fast; Bram, 2026-10-30: 2.5 times slower than the six it was, to read
-/// what happens), input and output as peak levels, the input delayed by the
-/// plugin's 10 ms lookahead so the two sit on top of each other at 1:1,
-/// and the gain on the same axis: 0 dB(FS) at the top to -48 dB at the
-/// bottom, so a 12 dB reduction sits as far down as a 12 dB lower level.
-const OVERLAY: WaveformOverlay = WaveformOverlay {
-    window_samples: 15 * DYNAMICS_WAVEFORM_WINDOW_SAMPLES,
-    align_to_latency: true,
-    gain_floor_db: Some(-48.0),
-    amplitude: true,
-};
-/// The latency the overlay lines its input up through: the 10 ms
-/// lookahead at the highest rate the app offers.
-const MAX_OVERLAY_LATENCY: usize = 1920;
-// The tap's history must hold the whole window behind that latency.
-const _: () =
-    assert!(OVERLAY.window_samples + MAX_OVERLAY_LATENCY <= effects::SPECTRUM_RING_CAPACITY);
+/// The overlay: input and output levels with the gain over them, slow.
+const OVERLAY: WaveformOverlay = WaveformOverlay::LEVELS;
 
 /// The sidechain high-pass switch: its param name and pill label.
 const IGNORE_BASS_LABEL: &str = "Ignore Bass";
@@ -154,7 +138,9 @@ pub(crate) fn draw_panel(ui: &mut egui::Ui, slot: &Arc<effects::EffectSlot>) -> 
             size: graph_size(ui, salt),
             db_range: GRAPH_DB_RANGE,
             meter_max_db: METER_MAX_DB,
-            show_level_dot: true,
+            level_dot: LevelDot::OnCurve,
+            gain_floor_db: None,
+            close_below_db: None,
             show_makeup: true,
         }),
         _ => None,
@@ -458,28 +444,45 @@ mod readout_tests {
     }
 
     #[test]
-    fn the_gate_and_limiter_panels_paint_no_dot_and_no_makeup() {
-        type Draw = fn(&mut egui::Ui, &Arc<effects::EffectSlot>);
-        let gate: Draw = |ui, slot| {
-            crate::ui::gate_ui::draw_panel(ui, slot);
+    fn the_limiter_paints_no_dot_and_neither_it_nor_the_gate_a_makeup() {
+        let slot = probe_effect_slot("Limiter", crate::ui::limiter_ui::probe_controls());
+        slot.readouts.set_input_level_db(Some(-10.0));
+        slot.readouts.set_makeup_db(Some(3.4));
+        let shapes = painted_shapes(|ui| {
+            crate::ui::limiter_ui::draw_panel(ui, &slot, 48_000);
+        });
+        assert!(level_dots(&shapes).is_empty());
+        assert!(!texts(&shapes).iter().any(|t| t.starts_with("auto")));
+        let slot = probe_effect_slot("Gate", crate::ui::gate_ui::probe_controls());
+        slot.readouts.set_makeup_db(Some(3.4));
+        let shapes = painted_shapes(|ui| {
+            crate::ui::gate_ui::draw_panel(ui, &slot);
+        });
+        assert!(!texts(&shapes).iter().any(|t| t.starts_with("auto")));
+    }
+
+    /// The Gate's dot sits at the detector's level and the gain the gate
+    /// applies now, not on the curve: an open gate passes a level under
+    /// its threshold whole, a closed one drops it by its gain.
+    #[test]
+    fn the_gates_dot_shows_the_gain_it_applies() {
+        let slot = probe_effect_slot("Gate", crate::ui::gate_ui::probe_controls());
+        slot.readouts.set_input_level_db(Some(-42.0));
+        let dot_y = |gain_db: f32| {
+            slot.readouts.set_gain_reduction_db(Some(gain_db));
+            let shapes = painted_shapes(|ui| {
+                crate::ui::gate_ui::draw_panel(ui, &slot);
+            });
+            let dots = level_dots(&shapes);
+            assert_eq!(dots.len(), 1, "{dots:?}");
+            dots[0].y
         };
-        let limiter: Draw = |ui, slot| {
-            crate::ui::limiter_ui::draw_panel(ui, slot, 48_000);
-        };
-        for (name, controls, draw) in [
-            ("Gate", crate::ui::gate_ui::probe_controls(), gate),
-            ("Limiter", crate::ui::limiter_ui::probe_controls(), limiter),
-        ] {
-            let slot = probe_effect_slot(name, controls);
-            slot.readouts.set_input_level_db(Some(-10.0));
-            slot.readouts.set_makeup_db(Some(3.4));
-            let shapes = painted_shapes(|ui| draw(ui, &slot));
-            assert!(level_dots(&shapes).is_empty(), "{name}");
-            assert!(
-                !texts(&shapes).iter().any(|t| t.starts_with("auto")),
-                "{name}"
-            );
-        }
+        let (open, closed) = (dot_y(0.0), dot_y(-30.0));
+        // The graph spans 80 dB over 150 px.
+        assert!(
+            (closed - open - 30.0 * 150.0 / 80.0).abs() < 0.5,
+            "{open} {closed}"
+        );
     }
 
     #[test]
@@ -822,11 +825,11 @@ mod layout_tests {
         (graph, overlay, meter)
     }
 
-    /// The Compressor's top row is the graph and the overlay to the panel's
-    /// right edge, no meter; the Gate's and the Limiter's keep the meter
+    /// The Compressor's and the Gate's top row is the graph and the overlay
+    /// to the panel's right edge, no meter; the Limiter keeps the meter
     /// beside the graph.
     #[test]
-    fn the_compressors_overlay_fills_the_meters_place_and_the_gate_and_limiter_keep_it() {
+    fn the_compressor_and_gate_have_no_meter_and_the_limiter_keeps_it() {
         let ctx = crate::fonts::context();
         let (out, size) = run_panel(
             &ctx,
@@ -865,29 +868,39 @@ mod layout_tests {
             "{overlay:?} {size:?}"
         );
 
-        type Draw = fn(&mut egui::Ui, &Arc<effects::EffectSlot>);
-        let gate: Draw = |ui, slot| {
-            crate::ui::gate_ui::draw_panel(ui, slot);
-        };
-        let limiter: Draw = |ui, slot| {
-            crate::ui::limiter_ui::draw_panel(ui, slot, 48_000);
-        };
-        for (name, controls, draw) in [
-            ("Gate", crate::ui::gate_ui::probe_controls(), gate),
-            ("Limiter", crate::ui::limiter_ui::probe_controls(), limiter),
-        ] {
-            let slot = tapped_slot(name, controls);
-            let ctx = crate::fonts::context();
-            let out = ctx.run(screen(), |ctx| {
-                egui::CentralPanel::default().show(ctx, |ui| draw(ui, &slot));
+        let gate = tapped_slot("Gate", crate::ui::gate_ui::probe_controls());
+        let out = ctx.run(screen(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                crate::ui::gate_ui::draw_panel(ui, &gate);
             });
-            let (graph, overlay, meter) = top_row(&out);
-            assert!(graph.right() < meter.left(), "{name}: {graph:?} {meter:?}");
-            assert!(
-                meter.right() < overlay.left(),
-                "{name}: {meter:?} {overlay:?}"
-            );
+        });
+        let mut gate_rects = Vec::new();
+        for s in &out.shapes {
+            walk(&s.shape, &mut |shape| {
+                if let egui::Shape::Rect(r) = shape {
+                    if (r.rect.height() - DYNAMICS_TOP_ROW_HEIGHT).abs() < 0.01 {
+                        gate_rects.push(r.rect);
+                    }
+                }
+            });
         }
+        assert!(
+            gate_rects
+                .iter()
+                .all(|r| (r.width() - meter_width).abs() >= 0.01),
+            "the Gate has no meter: {gate_rects:?}"
+        );
+
+        let limiter = tapped_slot("Limiter", crate::ui::limiter_ui::probe_controls());
+        let ctx = crate::fonts::context();
+        let out = ctx.run(screen(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                crate::ui::limiter_ui::draw_panel(ui, &limiter, 48_000);
+            });
+        });
+        let (graph, overlay, meter) = top_row(&out);
+        assert!(graph.right() < meter.left(), "{graph:?} {meter:?}");
+        assert!(meter.right() < overlay.left(), "{meter:?} {overlay:?}");
     }
 
     /// The knob face (the black disc) nearest under `label` (a

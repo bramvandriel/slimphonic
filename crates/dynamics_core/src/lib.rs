@@ -301,7 +301,16 @@ pub enum DetectorMode {
     /// A one-pole moving RMS with `window_ms` as its time constant:
     /// closer to perceived loudness, smoother for compression.
     Rms { window_ms: f32 },
+    /// `|sample|` at once on a rise, falling with `release_ms` as its time
+    /// constant: a gate's detector, fast on a hit and steady through a
+    /// waveform's zero crossings (raw `Peak` reads silence at every one).
+    PeakDecay { release_ms: f32 },
 }
+
+/// How far below the threshold a gate's level must fall before it closes
+/// (it opens at the threshold): no flutter from a level hovering there.
+/// Shared by the Gate plugin and its graph.
+pub const GATE_HYSTERESIS_DB: f32 = 4.0;
 
 /// Turns a per-sample signal into the linear level [`GainComputer`]
 /// reads; one instance per channel, see [`link_levels`].
@@ -350,6 +359,10 @@ impl LevelDetector {
                     1.0 - (-RMS_START_FLOOR_SECS / window_secs).exp(),
                 )
             }
+            // The decay's coefficient rides in the RMS one's place.
+            DetectorMode::PeakDecay { release_ms } => {
+                (time_to_coeff(release_ms / 1000.0, sample_rate), 1.0)
+            }
             DetectorMode::Peak => (0.0, 1.0),
         };
         Self {
@@ -377,7 +390,7 @@ impl LevelDetector {
     /// which has no history.
     pub fn signal_samples(&self) -> u32 {
         match self.mode {
-            DetectorMode::Peak => u32::MAX,
+            DetectorMode::Peak | DetectorMode::PeakDecay { .. } => u32::MAX,
             DetectorMode::Rms { .. } => self.signal_samples,
         }
     }
@@ -386,6 +399,10 @@ impl LevelDetector {
     pub fn process(&mut self, sample: f32) -> f32 {
         match self.mode {
             DetectorMode::Peak => sample.abs(),
+            DetectorMode::PeakDecay { .. } => {
+                self.rms_state = flush_denormal(sample.abs().max(self.rms_coeff * self.rms_state));
+                self.rms_state
+            }
             DetectorMode::Rms { .. } => {
                 if self.rms_state < SILENCE_MEAN_SQUARE {
                     self.reset();
@@ -817,6 +834,33 @@ pub fn db_to_linear(db: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The gate's detector rises with a sample at once and falls with its
+    /// release, so a sine reads near its peak through every zero crossing.
+    #[test]
+    fn a_peak_decay_detector_rises_at_once_and_falls_slowly() {
+        let rate = 48_000.0;
+        let mut d = LevelDetector::new(DetectorMode::PeakDecay { release_ms: 10.0 }, rate);
+        assert_eq!(d.process(0.5), 0.5);
+        let after_1ms = (0..48).map(|_| d.process(0.0)).last().unwrap();
+        assert!(
+            (after_1ms - 0.5 * (-0.1f32).exp()).abs() < 1e-3,
+            "{after_1ms}"
+        );
+        let mut low = f32::INFINITY;
+        for i in 0..4800 {
+            let x = (2.0 * std::f32::consts::PI * 50.0 * i as f32 / rate).sin();
+            if i > 960 {
+                low = low.min(d.process(x));
+            } else {
+                d.process(x);
+            }
+        }
+        assert!(
+            low > 0.5,
+            "a 50 Hz sine never reads below half its peak: {low}"
+        );
+    }
 
     // --- GainComputer: hand-calculated values ---------------------------
 

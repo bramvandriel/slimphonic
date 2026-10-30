@@ -47,17 +47,15 @@ fn every_bundled_effect_loads_and_exposes_its_declared_parameters() {
         ),
         (
             bundled("slimphonic_gate", "gate.clap"),
-            12,
+            10,
             names(&[
                 "Threshold",
                 "Range",
                 "Attack",
                 "Hold",
                 "Release",
-                "Hysteresis",
                 "Ratio",
                 "Knee",
-                "Lookahead",
                 "Sidechain HP",
                 "Sidechain LP",
                 "External Sidechain",
@@ -440,7 +438,6 @@ mod gate_hosting_tests {
         set("Attack", 0.1);
         set("Release", 10.0);
         set("Hold", 0.0);
-        set("Hysteresis", 0.0);
         set("Range", 80.0);
 
         // A loud (well above threshold) tone should pass through close
@@ -474,8 +471,8 @@ mod gate_hosting_tests {
             .gain_reduction_db()
             .expect("Slim Gate must implement com.slimphonic.dynamics.meter");
         assert!(gain_reduction_db < -20.0, "expected the meter to report substantial gain reduction once the gate settled closed, got {gain_reduction_db}");
-        // The Gate writes only the reduction: the later fields stay unreported.
-        assert_eq!(clap_effect.readouts().input_level_db(), None);
+        // The Gate reports its detector level (the graph's dot), never a makeup.
+        assert!(clap_effect.readouts().input_level_db().is_some());
         assert_eq!(clap_effect.readouts().makeup_db(), None);
     }
 
@@ -508,7 +505,6 @@ mod gate_hosting_tests {
         set("Attack", 0.1);
         set("Release", 10.0);
         set("Hold", 0.0);
-        set("Hysteresis", 0.0);
         set("Range", 80.0);
         set("External Sidechain", 1.0);
 

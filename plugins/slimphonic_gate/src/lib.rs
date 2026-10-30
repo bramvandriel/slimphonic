@@ -17,7 +17,9 @@ use clap_abi::*;
 use clap_plugin_support::{
     does_nothing, returns_true, write_c_string, Instance, ParamSpec, PluginInfo, PluginParams,
 };
-use dynamics_core::{DetectorMode, DynamicsProcessor, GainComputer, GainMode, LookaheadBuffer};
+use dynamics_core::{
+    DetectorMode, DynamicsProcessor, GainComputer, GainMode, LookaheadBuffer, GATE_HYSTERESIS_DB,
+};
 use std::ffi::{c_char, c_void, CStr};
 use std::sync::atomic::{AtomicU32, Ordering};
 
@@ -32,9 +34,9 @@ static ALLOC_COUNTER: alloc_counter::CountingAllocator = alloc_counter::Counting
 /// closed (the expansion curve, clamped to `-range_db`), feeding that to
 /// the envelope follower. A continuous curve alone chatters at the
 /// threshold: a signal hovering there produces a rapidly oscillating
-/// target. Hysteresis keeps it open until the level drops `hysteresis_db`
-/// further; hold extends "open" a fixed time after that, so a decaying
-/// tail doesn't chatter either.
+/// target. Hysteresis keeps it open until the level drops
+/// `GATE_HYSTERESIS_DB` further; hold extends "open" a fixed time after
+/// that, so a decaying tail doesn't chatter either.
 struct HysteresisGate {
     open: bool,
     hold_remaining_samples: u32,
@@ -58,7 +60,6 @@ impl HysteresisGate {
         &mut self,
         level_db: f32,
         threshold_db: f32,
-        hysteresis_db: f32,
         hold_samples: u32,
         range_db: f32,
         curve: &GainComputer,
@@ -66,7 +67,7 @@ impl HysteresisGate {
         if level_db > threshold_db {
             self.open = true;
             self.hold_remaining_samples = hold_samples;
-        } else if level_db < threshold_db - hysteresis_db {
+        } else if level_db < threshold_db - GATE_HYSTERESIS_DB {
             self.open = false;
         }
         if self.hold_remaining_samples > 0 {
@@ -88,14 +89,23 @@ const PARAM_RANGE: u32 = 1;
 const PARAM_ATTACK: u32 = 2;
 const PARAM_HOLD: u32 = 3;
 const PARAM_RELEASE: u32 = 4;
-const PARAM_HYSTERESIS: u32 = 5;
-const PARAM_RATIO: u32 = 6;
-const PARAM_KNEE: u32 = 7;
-const PARAM_LOOKAHEAD: u32 = 8;
-const PARAM_SIDECHAIN_HP: u32 = 9;
-const PARAM_SIDECHAIN_LP: u32 = 10;
-const PARAM_EXTERNAL_SIDECHAIN: u32 = 11;
-const PARAM_COUNT: u32 = 12;
+const PARAM_RATIO: u32 = 5;
+const PARAM_KNEE: u32 = 6;
+const PARAM_SIDECHAIN_HP: u32 = 7;
+const PARAM_SIDECHAIN_LP: u32 = 8;
+const PARAM_EXTERNAL_SIDECHAIN: u32 = 9;
+const PARAM_COUNT: u32 = 10;
+
+/// The fixed lookahead (Bram, 2026-10-31: no knob): the audio waits this
+/// long, so the gate is most of the way open when a hit arrives (at the
+/// default 2 ms Attack, from fully closed, about -7 dB).
+const LOOKAHEAD_SECS: f32 = 0.005;
+/// The detector's fall: long enough to ride through a 50 Hz cycle's zero
+/// crossings, short against any Hold or Release.
+const DETECTOR_RELEASE_MS: f32 = 10.0;
+const DETECTOR: DetectorMode = DetectorMode::PeakDecay {
+    release_ms: DETECTOR_RELEASE_MS,
+};
 
 /// One entry per parameter in id order, the single table every
 /// `params_*` function reads.
@@ -103,12 +113,10 @@ static PARAM_SPECS: [ParamSpec; PARAM_COUNT as usize] = [
     ParamSpec::new("Threshold", -80.0, 0.0, -40.0),
     ParamSpec::new("Range", 0.0, 80.0, 80.0),
     ParamSpec::new("Attack", 0.1, 100.0, 2.0),
-    ParamSpec::new("Hold", 0.0, 2000.0, 50.0),
+    ParamSpec::new("Hold", 0.0, 2000.0, 20.0),
     ParamSpec::new("Release", 1.0, 2000.0, 150.0),
-    ParamSpec::new("Hysteresis", 0.0, 20.0, 6.0),
     ParamSpec::new("Ratio", 1.0, 20.0, 4.0),
     ParamSpec::new("Knee", 0.0, 24.0, 3.0),
-    ParamSpec::new("Lookahead", 0.0, 10.0, 0.0),
     ParamSpec::new("Sidechain HP", 20.0, 2000.0, 20.0),
     ParamSpec::new("Sidechain LP", 200.0, 20_000.0, 20_000.0),
     ParamSpec::new("External Sidechain", 0.0, 1.0, 0.0).stepped(),
@@ -119,7 +127,7 @@ static PARAM_SPECS: [ParamSpec; PARAM_COUNT as usize] = [
 const MAX_BLOCK_FRAMES: usize = 8192;
 /// `Lookahead`'s own max (10ms) at a generously high sample rate —
 /// sizes `LookaheadBuffer`'s fixed capacity once, up front.
-const MAX_LOOKAHEAD_SAMPLES: u32 = (10.0 / 1000.0 * 192_000.0) as u32;
+const MAX_LOOKAHEAD_SAMPLES: u32 = (LOOKAHEAD_SECS * 192_000.0) as u32;
 
 /// What both threads touch: atomics only.
 struct Shared {
@@ -127,6 +135,8 @@ struct Shared {
     /// The average (L/R) smoothed reduction on the last sample, for the
     /// meter (main thread).
     last_gain_reduction_db: AtomicF32,
+    /// The block's highest detector level (dB), for the graph's dot.
+    last_input_level_db: AtomicF32,
     /// The latency in effect, published by `activate` and `process` for
     /// `latency.get` (main thread).
     latency: AtomicU32,
@@ -151,10 +161,8 @@ impl PluginParams for Shared {
 
     fn value_to_text(id: u32, value: f64) -> Option<String> {
         Some(match id {
-            PARAM_THRESHOLD | PARAM_RANGE | PARAM_HYSTERESIS | PARAM_KNEE => {
-                format!("{value:.1} dB")
-            }
-            PARAM_ATTACK | PARAM_HOLD | PARAM_RELEASE | PARAM_LOOKAHEAD => format!("{value:.1} ms"),
+            PARAM_THRESHOLD | PARAM_RANGE | PARAM_KNEE => format!("{value:.1} dB"),
+            PARAM_ATTACK | PARAM_HOLD | PARAM_RELEASE => format!("{value:.1} ms"),
             PARAM_RATIO => format!("1:{value:.1}"),
             PARAM_SIDECHAIN_HP | PARAM_SIDECHAIN_LP => format!("{value:.0} Hz"),
             PARAM_EXTERNAL_SIDECHAIN => {
@@ -194,10 +202,13 @@ impl AudioState {
         let knee_db = shared.params[PARAM_KNEE as usize].get();
         self.processor.computer = GainComputer::new(GainMode::Expand, threshold_db, ratio, knee_db);
 
-        let attack_secs = shared.params[PARAM_ATTACK as usize].get() / 1000.0;
-        let release_secs = shared.params[PARAM_RELEASE as usize].get() / 1000.0;
+        // The follower's "attack" moves the gain down, its "release" up: for a
+        // gate that is closing and opening, so the knobs go the other way round
+        // (Attack opens, Release closes).
+        let open_secs = shared.params[PARAM_ATTACK as usize].get() / 1000.0;
+        let close_secs = shared.params[PARAM_RELEASE as usize].get() / 1000.0;
         self.processor
-            .set_envelope_times(attack_secs, release_secs, self.sample_rate);
+            .set_envelope_times(close_secs, open_secs, self.sample_rate);
 
         let hp_hz = shared.params[PARAM_SIDECHAIN_HP as usize].get();
         if (hp_hz - self.sidechain_hp_applied_hz).abs() > f32::EPSILON {
@@ -223,13 +234,15 @@ impl AudioState {
                 .sidechain_filter_r
                 .set_low_pass(engaged.then_some(lp_hz), self.sample_rate);
         }
+    }
 
-        let lookahead_samples = ((shared.params[PARAM_LOOKAHEAD as usize].get() / 1000.0)
-            * self.sample_rate)
+    /// The fixed lookahead at this rate; set at activation, never in `process`.
+    fn set_lookahead(&mut self) {
+        let samples = (LOOKAHEAD_SECS * self.sample_rate)
             .round()
             .clamp(0.0, MAX_LOOKAHEAD_SAMPLES as f32) as u32;
-        self.lookahead_l.set_delay_samples(lookahead_samples);
-        self.lookahead_r.set_delay_samples(lookahead_samples);
+        self.lookahead_l.set_delay_samples(samples);
+        self.lookahead_r.set_delay_samples(samples);
     }
 
     fn current_latency_samples(&self) -> u32 {
@@ -239,20 +252,20 @@ impl AudioState {
 
 /// The instance behind `plugin_data`. The main-thread callbacks that may
 /// run alongside `process` (`params.*`, `state.*`, `latency.get`,
-/// `dynamics_meter.get`) read and write only `Shared`; the host is used
-/// only for `request_restart`, which is `[thread-safe]`.
+/// `dynamics_meter.get`) read and write only `Shared`.
 type Plugin = Instance<Shared, AudioState>;
 
 fn new_instance(host: *const ClapHost) -> Plugin {
     let sample_rate = 48_000.0;
     let params = std::array::from_fn(|i| AtomicF32::new(PARAM_SPECS[i].default as f32));
     let mut processor = DynamicsProcessor::new(GainMode::Expand, sample_rate);
-    processor.set_detector_mode(DetectorMode::Peak, sample_rate);
+    processor.set_detector_mode(DETECTOR, sample_rate);
     Instance::new(
         host,
         Shared {
             params,
             last_gain_reduction_db: AtomicF32::new(0.0),
+            last_input_level_db: AtomicF32::new(f32::NEG_INFINITY),
             latency: AtomicU32::new(0),
         },
         AudioState {
@@ -299,8 +312,8 @@ unsafe extern "C" fn plugin_activate(
         let inst = Plugin::audio_of(plugin);
         inst.sample_rate = sample_rate.max(1.0) as f32;
         inst.processor = DynamicsProcessor::new(GainMode::Expand, inst.sample_rate);
-        inst.processor
-            .set_detector_mode(DetectorMode::Peak, inst.sample_rate);
+        inst.processor.set_detector_mode(DETECTOR, inst.sample_rate);
+        inst.set_lookahead();
         inst.sidechain_hp_applied_hz = f32::NAN; // force apply_derived_state to re-engage the filters at the new rate
         inst.sidechain_lp_applied_hz = f32::NAN;
         inst.apply_derived_state(shared);
@@ -323,8 +336,10 @@ unsafe extern "C" fn plugin_reset(plugin: *const ClapPlugin) {
 }
 
 /// How close to its rest the gain must be before `process` lets the host
-/// sleep the plugin (`CLAP_PROCESS_CONTINUE_IF_NOT_QUIET`).
-const GAIN_AT_REST_DB: f32 = 0.01;
+/// sleep the plugin (`CLAP_PROCESS_CONTINUE_IF_NOT_QUIET`). Not tighter: a
+/// long Release's one-pole in dB stops moving short of -Range in f32 (at
+/// 2 s, 80 dB down, about 0.4 dB short), and that far down it is silence.
+const GAIN_AT_REST_DB: f32 = 0.5;
 
 unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const ClapProcess) -> i32 {
     clap_abi::guarded_process(plugin, process, || {
@@ -334,7 +349,6 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
         }
         const CLAP_PROCESS_CONTINUE: i32 = 1;
         const CLAP_PROCESS_CONTINUE_IF_NOT_QUIET: i32 = 2;
-        let host = Plugin::host_of(plugin);
         let shared = Plugin::shared_of(plugin);
         let inst = Plugin::audio_of(plugin);
         let proc = &*process;
@@ -362,14 +376,7 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
 
         // Re-derived every block: param changes from `state_load`/`flush`
         // (main thread) only write the atomics.
-        let latency_before = inst.current_latency_samples();
         inst.apply_derived_state(shared);
-        let latency = inst.current_latency_samples();
-        shared.latency.store(latency, Ordering::Relaxed);
-        if latency != latency_before && !host.is_null() {
-            // Thread-safe per `clap.latency`.
-            ((*host).request_restart)(host);
-        }
 
         if proc.audio_outputs_count == 0 || frame_count == 0 {
             return CLAP_PROCESS_CONTINUE;
@@ -419,6 +426,7 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
 
         let mut event_idx = 0;
         let mut segment_start = 0usize;
+        let mut input_level_db = f32::NEG_INFINITY;
         loop {
             // Apply every event landing exactly at `segment_start` before
             // rendering the segment that begins here.
@@ -438,7 +446,6 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
                 .map(|&(t, _, _)| (t as usize).min(frame_count))
                 .unwrap_or(frame_count);
             let threshold_db = inst.processor.computer.threshold_db;
-            let hysteresis_db = shared.params[PARAM_HYSTERESIS as usize].get();
             let range_db = shared.params[PARAM_RANGE as usize].get();
             let hold_samples = ((shared.params[PARAM_HOLD as usize].get() / 1000.0)
                 * inst.sample_rate)
@@ -450,10 +457,10 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
                 let (level_l_db, level_r_db) = inst
                     .processor
                     .detect_stereo_db(detector_l[i], detector_r[i]);
+                input_level_db = input_level_db.max(level_l_db.max(level_r_db));
                 let target_l = inst.gate_l.target_gain_db(
                     level_l_db,
                     threshold_db,
-                    hysteresis_db,
                     hold_samples,
                     range_db,
                     &inst.processor.computer,
@@ -461,7 +468,6 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
                 let target_r = inst.gate_r.target_gain_db(
                     level_r_db,
                     threshold_db,
-                    hysteresis_db,
                     hold_samples,
                     range_db,
                     &inst.processor.computer,
@@ -478,6 +484,8 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
                 break;
             }
         }
+
+        shared.last_input_level_db.set(input_level_db);
 
         // Once closed (silence's rest: Range down, the hold over), quiet in
         // and out is all the host needs to stop calling; asleep while still
@@ -505,7 +513,7 @@ static LATENCY_EXT: ClapPluginLatency = ClapPluginLatency { get: latency_get };
 // for a third-party host that doesn't track params itself
 
 const STATE_MAGIC: u32 = 0x4741_5445; // "GATE"
-const STATE_VERSION: u32 = 1;
+const STATE_VERSION: u32 = 2;
 
 static STATE_EXT: ClapPluginState = Plugin::f64_state_ext::<STATE_MAGIC, STATE_VERSION>();
 
@@ -519,7 +527,9 @@ unsafe extern "C" fn dynamics_meter_get(
         if out.is_null() {
             return false;
         }
-        (*out).gain_reduction_db = Plugin::shared_of(plugin).last_gain_reduction_db.get();
+        let shared = Plugin::shared_of(plugin);
+        (*out).gain_reduction_db = shared.last_gain_reduction_db.get();
+        (*out).input_level_db = shared.last_input_level_db.get();
         true
     })
 }
@@ -621,7 +631,7 @@ static PLUGIN_INFO: PluginInfo = PluginInfo {
     name: c"Slim Gate",
     vendor: c"Slimphonic",
     version: c"0.1.0",
-    description: c"A gate/downward expander with hysteresis, hold, and lookahead",
+    description: c"A gate/downward expander with hold and a short lookahead",
     features: &[c"audio-effect", c"gate"],
 };
 
@@ -699,5 +709,156 @@ mod panic_tests {
         let status = plugin.process(Some((&input, &input)), &mut l, &mut r, &[]);
         assert_eq!(status, CLAP_PROCESS_ERROR);
         assert!(l.iter().all(|&s| s == 0.0));
+    }
+}
+
+/// What the knobs do to the sound (Bram, 2026-10-31: Attack and Release were
+/// swapped, the detector chopped at zero crossings, and nothing tested it).
+#[cfg(test)]
+mod sound_tests {
+    use super::*;
+    use clap_test_host::{param_event, TestPlugin};
+
+    const SR: usize = 48_000;
+    const BLOCK: usize = 512;
+
+    fn sine(amp: f32, hz: f32, secs: f32) -> Vec<f32> {
+        (0..(secs * SR as f32) as usize)
+            .map(|i| amp * (2.0 * std::f32::consts::PI * hz * i as f32 / SR as f32).sin())
+            .collect()
+    }
+
+    /// The left output of `x` through a fresh Gate at `params`.
+    fn render(params: &[(u32, f64)], x: &[f32]) -> Vec<f32> {
+        let plugin = TestPlugin::new(&clap_entry, PLUGIN_ID);
+        let events: Vec<_> = params
+            .iter()
+            .map(|&(id, v)| param_event(0, id, v))
+            .collect();
+        let mut out = Vec::with_capacity(x.len());
+        let (mut l, mut r) = (vec![0.0; BLOCK], vec![0.0; BLOCK]);
+        for (n, chunk) in x.chunks(BLOCK).enumerate() {
+            let (l, r) = (&mut l[..chunk.len()], &mut r[..chunk.len()]);
+            let ev: &[_] = if n == 0 { &events } else { &[] };
+            plugin.process_params(Some((chunk, chunk)), l, r, ev);
+            out.extend_from_slice(l);
+        }
+        out
+    }
+
+    fn lookahead() -> usize {
+        (LOOKAHEAD_SECS * SR as f32).round() as usize
+    }
+
+    fn rms_db(x: &[f32]) -> f32 {
+        let ms = x.iter().map(|s| s * s).sum::<f32>() / x.len().max(1) as f32;
+        10.0 * ms.max(1e-30).log10()
+    }
+
+    /// Silence, then a tone well over the threshold from `at` on.
+    fn burst(at: f32, secs: f32) -> Vec<f32> {
+        let mut x = vec![0.0; (at * SR as f32) as usize];
+        x.extend(sine(0.3, 1000.0, secs));
+        x
+    }
+
+    #[test]
+    fn the_lookahead_is_fixed_and_reported() {
+        let plugin = TestPlugin::new(&clap_entry, PLUGIN_ID);
+        assert_eq!(plugin.latency(), Some(lookahead() as u32));
+    }
+
+    /// Attack is how fast the gate opens: a short one lets a tone's start
+    /// through almost whole, a long one fades it in.
+    #[test]
+    fn attack_sets_how_fast_the_gate_opens() {
+        let x = burst(0.2, 0.3);
+        let onset = (0.2 * SR as f32) as usize + lookahead();
+        let first_10ms = |attack: f64| {
+            let out = render(&[(PARAM_ATTACK, attack)], &x);
+            rms_db(&out[onset..onset + SR / 100]) - rms_db(&x[onset - lookahead()..][..SR / 100])
+        };
+        let (fast, slow) = (first_10ms(0.5), first_10ms(50.0));
+        assert!(fast > -1.0, "a 0.5 ms attack: {fast:.1} dB");
+        assert!(
+            slow < fast - 10.0,
+            "a 50 ms attack fades in: {slow:.1} vs {fast:.1} dB"
+        );
+    }
+
+    /// Release is how fast it closes after the hold: a short one silences
+    /// the noise after the tone soon, a long one lets it fade.
+    #[test]
+    fn release_sets_how_fast_the_gate_closes() {
+        let mut x = burst(0.0, 0.3);
+        let noise_at = x.len();
+        x.extend(sine(0.003, 3000.0, 1.0)); // -53 dBFS, under the -40 dB threshold
+        let noise_db = rms_db(&x[noise_at..noise_at + SR / 10]);
+        let after = |release: f64, from_ms: usize| {
+            let out = render(
+                &[
+                    (PARAM_RELEASE, release),
+                    (PARAM_HOLD, 0.0),
+                    (PARAM_RANGE, 40.0),
+                ],
+                &x,
+            );
+            let at = noise_at + lookahead() + from_ms * SR / 1000;
+            rms_db(&out[at..at + SR / 50]) - noise_db
+        };
+        let (fast, slow) = (after(5.0, 100), after(500.0, 100));
+        assert!(fast < -30.0, "a 5 ms release: {fast:.1} dB");
+        assert!(slow > -15.0, "a 500 ms release: {slow:.1} dB");
+    }
+
+    /// Closed, the curve's gain is floored at Range: a steep Ratio takes a
+    /// noise floor to exactly -Range.
+    #[test]
+    fn a_closed_gate_lowers_a_noise_floor_by_range() {
+        let x = sine(0.003, 3000.0, 1.5);
+        for range in [20.0, 60.0] {
+            let out = render(&[(PARAM_RATIO, 20.0), (PARAM_RANGE, range)], &x);
+            let change = rms_db(&out[SR..]) - rms_db(&x[SR - lookahead()..x.len() - lookahead()]);
+            assert!(
+                (change + range as f32).abs() < 0.5,
+                "Range {range}: {change:.1} dB"
+            );
+        }
+    }
+
+    /// A level that dips a little under the threshold once the gate is open
+    /// keeps it open (the hysteresis); one well under closes it.
+    #[test]
+    fn a_level_just_under_the_threshold_keeps_the_gate_open() {
+        let threshold_amp = 10f32.powf(-40.0 / 20.0);
+        let mut x = sine(threshold_amp * 2.0, 1000.0, 0.3); // +6 dB: opens
+        let dip_at = x.len();
+        x.extend(sine(threshold_amp * 0.8, 1000.0, 0.5)); // -2 dB: stays open
+        let low_at = x.len();
+        x.extend(sine(threshold_amp * 0.4, 1000.0, 0.5)); // -8 dB: closes
+        let params = [
+            (PARAM_HOLD, 0.0),
+            (PARAM_RELEASE, 20.0),
+            (PARAM_RANGE, 40.0),
+        ];
+        let out = render(&params, &x);
+        let change = |from: usize| {
+            let at = from + SR * 3 / 10;
+            rms_db(&out[at + lookahead()..][..SR / 10]) - rms_db(&x[at..][..SR / 10])
+        };
+        assert!(change(dip_at).abs() < 0.5, "{:.1} dB", change(dip_at));
+        assert!(change(low_at) < -10.0, "{:.1} dB", change(low_at));
+    }
+
+    /// With no Hold a low note over the threshold stays whole: the detector
+    /// rides through its zero crossings instead of closing at each one.
+    #[test]
+    fn a_bass_note_passes_whole_without_hold() {
+        let x = sine(0.3, 50.0, 1.0);
+        let out = render(&[(PARAM_HOLD, 0.0), (PARAM_RELEASE, 5.0)], &x);
+        let tail = SR / 2..SR - lookahead();
+        let delayed = tail.start + lookahead()..tail.end + lookahead();
+        let change = rms_db(&out[delayed]) - rms_db(&x[tail]);
+        assert!(change.abs() < 0.3, "{change:.2} dB");
     }
 }

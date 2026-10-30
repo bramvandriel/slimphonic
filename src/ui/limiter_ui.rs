@@ -13,7 +13,7 @@ use super::panel_probe::{probe_controls_from, probe_effect_slot};
 use super::widgets::{db_format, ms_format, PERCENT_FORMAT};
 use super::widgets::{
     dynamics_knob as knob, dynamics_top_row, measure_dynamics_panel, titled_pane, toggle_pill,
-    DynamicsGraph, DYNAMICS_METER_SIZE, PANEL_ROW_GAP, PILL_WIDTH,
+    DynamicsGraph, LevelDot, DYNAMICS_METER_SIZE, PANEL_ROW_GAP, PILL_WIDTH,
 };
 use crate::effects;
 use crate::effects::find_control as find;
@@ -55,7 +55,9 @@ pub(crate) fn draw_panel(
             size: GRAPH_SIZE,
             db_range: GRAPH_DB_RANGE,
             meter_max_db: METER_MAX_DB,
-            show_level_dot: false,
+            level_dot: LevelDot::Off,
+            gain_floor_db: None,
+            close_below_db: None,
             show_makeup: false,
         }),
         _ => None,

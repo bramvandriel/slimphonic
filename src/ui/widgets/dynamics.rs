@@ -60,12 +60,25 @@ const RATIO_DRAG_PIXELS_PER_UNIT: f32 = 6.0;
 /// The live level dot's radius on [`transfer_curve_graph`]'s curve.
 pub(crate) const LEVEL_DOT_RADIUS: f32 = 3.5;
 
+/// What a transfer-curve graph draws besides the curve and its handles.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct CurveMarks {
+    /// The live level dot: the detector's level (dB), and the gain the
+    /// plugin applies there now (dB), or `None` to ride the curve.
+    pub(crate) level: Option<(f32, Option<f32>)>,
+    /// The curve never goes lower than this gain (dB, `<= 0`): a gate's Range.
+    pub(crate) gain_floor_db: Option<f32>,
+    /// A faint vertical line this far under the threshold: where an open
+    /// gate closes (`dynamics_core::GATE_HYSTERESIS_DB`).
+    pub(crate) close_below_db: Option<f32>,
+}
+
 /// A static input-vs-output dB transfer curve for `computer` with a
 /// draggable threshold marker and ratio marker, a square plot over
-/// `db_range`, and a dot riding the curve at `level_db` (the detector's
-/// level) when that is inside the range. Mutates `computer` (caller-owned
-/// scratch rebuilt from the live params every frame) and returns whether
-/// anything changed, and the graph's rect.
+/// `db_range`, and `marks` (the level dot when inside the range, the gain
+/// floor, the close line). Mutates `computer` (caller-owned scratch
+/// rebuilt from the live params every frame) and returns whether anything
+/// changed, and the graph's rect.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn transfer_curve_graph(
     ui: &mut egui::Ui,
@@ -75,7 +88,7 @@ pub(crate) fn transfer_curve_graph(
     db_range: std::ops::RangeInclusive<f32>,
     threshold_range: std::ops::RangeInclusive<f32>,
     ratio_range: std::ops::RangeInclusive<f32>,
-    level_db: Option<f32>,
+    marks: CurveMarks,
 ) -> (bool, egui::Rect) {
     let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click_and_drag());
     // Owned colors up front: `drag_point_2d` needs `&mut ui`.
@@ -97,7 +110,18 @@ pub(crate) fn transfer_curve_graph(
 
     // One segment per pixel column, recomputed every frame.
     let accent = theme::palette().active_note;
-    let output_db = |input_db: f32| (input_db + computer.gain_db(input_db)).clamp(db_min, db_max);
+    let floor = marks.gain_floor_db.unwrap_or(f32::NEG_INFINITY);
+    let output_db =
+        |input_db: f32| (input_db + computer.gain_db(input_db).max(floor)).clamp(db_min, db_max);
+    if let Some(below) = marks.close_below_db {
+        let x = to_x(computer.threshold_db - below);
+        if x > rect.left() {
+            ui.painter().line_segment(
+                [egui::pos2(x, rect.top()), egui::pos2(x, rect.bottom())],
+                egui::Stroke::new(1.0_f32, accent.gamma_multiply(0.35)),
+            );
+        }
+    }
     let steps = (rect.width().round() as usize).max(2);
     let curve_points: Vec<egui::Pos2> = (0..=steps)
         .map(|i| {
@@ -122,9 +146,13 @@ pub(crate) fn transfer_curve_graph(
         db_min
     };
     let ratio_pos = egui::pos2(to_x(ratio_x_db), to_y(output_db(ratio_x_db)));
-    let level_pos = level_db
-        .filter(|db| db_range.contains(db))
-        .map(|db| egui::pos2(to_x(db), to_y(output_db(db))));
+    let level_pos = marks
+        .level
+        .filter(|(db, _)| db_range.contains(db))
+        .map(|(db, gain)| {
+            let out = gain.map_or_else(|| output_db(db), |g| (db + g).clamp(db_min, db_max));
+            egui::pos2(to_x(db), to_y(out))
+        });
 
     let grabbed = drag_point_2d(
         ui,
@@ -283,14 +311,34 @@ pub(crate) struct WaveformOverlay {
 }
 
 impl WaveformOverlay {
-    /// The Gate's and Limiter's: the latest window, no alignment, no gain.
+    /// The Limiter's: the latest window, no alignment, no gain.
     pub(crate) const PLAIN: Self = Self {
         window_samples: DYNAMICS_WAVEFORM_WINDOW_SAMPLES,
         align_to_latency: false,
         gain_floor_db: None,
         amplitude: false,
     };
+    /// The Compressor's and the Gate's: fifteen plain windows (Bram,
+    /// 2026-10-30: slow enough to read what happens), input and output as
+    /// peak levels, the input delayed by the plugin's lookahead so the two
+    /// sit on top of each other while it passes, and the gain on the same
+    /// axis: 0 dB(FS) at the top to -48 dB at the bottom, so a 12 dB
+    /// reduction sits as far down as a 12 dB lower level.
+    pub(crate) const LEVELS: Self = Self {
+        window_samples: 15 * DYNAMICS_WAVEFORM_WINDOW_SAMPLES,
+        align_to_latency: true,
+        gain_floor_db: Some(-48.0),
+        amplitude: true,
+    };
 }
+
+/// The longest latency a `LEVELS` overlay lines its input up through: the
+/// Compressor's 10 ms lookahead at the highest rate the app offers.
+const MAX_OVERLAY_LATENCY: usize = 1920;
+// The tap's history must hold the whole window behind that latency.
+const _: () = assert!(
+    WaveformOverlay::LEVELS.window_samples + MAX_OVERLAY_LATENCY <= effects::SPECTRUM_RING_CAPACITY
+);
 
 /// The amplitude overlay's floor when the overlay names none.
 const AMPLITUDE_FLOOR_DB: f32 = -48.0;
@@ -648,6 +696,18 @@ pub(crate) fn dynamics_knob_sized(
     ))
 }
 
+/// Where the graph's live level dot sits.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum LevelDot {
+    Off,
+    /// On the curve at the detector's level (the Compressor: its gain is
+    /// the curve's, smoothed).
+    OnCurve,
+    /// At the detector's level and the gain the plugin applies now (the
+    /// Gate: open or closed is its hold and hysteresis, not the curve).
+    AppliedGain,
+}
+
 /// What a dynamics panel's transfer-curve graph and meter show.
 pub(crate) struct DynamicsGraph<'a> {
     pub(crate) mode: GainMode,
@@ -663,8 +723,12 @@ pub(crate) struct DynamicsGraph<'a> {
     pub(crate) db_range: std::ops::RangeInclusive<f32>,
     /// How much reduction reads as "full" on the meter.
     pub(crate) meter_max_db: f32,
-    /// A dot on the curve at the plugin's live detector level.
-    pub(crate) show_level_dot: bool,
+    /// The live level dot, if any.
+    pub(crate) level_dot: LevelDot,
+    /// The curve's lowest gain (dB, `<= 0`): the Gate's Range.
+    pub(crate) gain_floor_db: Option<f32>,
+    /// Where an open gate closes, this far under the threshold.
+    pub(crate) close_below_db: Option<f32>,
     /// The plugin's automatic makeup, in the graph's lower right corner
     /// (inside the graph, so the top row keeps its measured height).
     pub(crate) show_makeup: bool,
@@ -703,7 +767,7 @@ fn dynamics_graph(
     let dt = ui.input(|i| i.stable_dt);
     // The meter's ballistics, so the dot jumps up with a hit and falls
     // back slowly enough to read.
-    let level_db = if graph.show_level_dot {
+    let level_db = if graph.level_dot != LevelDot::Off {
         slot.readouts.input_level_db().map(|level_db| {
             ui.memory_mut(|m| {
                 m.data
@@ -727,7 +791,15 @@ fn dynamics_graph(
         graph.db_range.clone(),
         graph.threshold.min()..=graph.threshold.max(),
         ratio_range,
-        level_db,
+        CurveMarks {
+            level: level_db.map(|db| {
+                let applied = (graph.level_dot == LevelDot::AppliedGain)
+                    .then(|| slot.readouts.gain_reduction_db().unwrap_or(0.0));
+                (db, applied)
+            }),
+            gain_floor_db: graph.gain_floor_db,
+            close_below_db: graph.close_below_db,
+        },
     );
     if graph.show_makeup {
         let makeup_db = slot.readouts.makeup_db().unwrap_or(0.0);

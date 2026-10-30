@@ -1,7 +1,10 @@
 //! The Gate's dedicated editor panel; params are looked up by name. The
-//! transfer-curve graph, gain-reduction meter and waveform overlay come
-//! from `ui/widgets/`; this file lays out its 12 params and those
-//! three widgets with the house `styled_pane`/pill/knob language.
+//! transfer-curve graph (with the live level dot at the gain the gate
+//! applies, the Range floor and the close line) and the level overlay come
+//! from `ui/widgets/`, laid out like the Compressor's: no gain-reduction
+//! meter, the overlay drawing the gain. Panes: Shape (Thres, Range, Ratio,
+//! Knee), Envelope (Attack opens, Hold, Release closes) and Sidechain; the
+//! hysteresis and the lookahead are fixed in the plugin (Bram, 2026-10-31).
 
 use std::sync::Arc;
 
@@ -10,19 +13,19 @@ use eframe::egui;
 use super::panel_probe::{probe_controls_from, probe_effect_slot};
 use super::widgets::{db_format, ms_format};
 use super::widgets::{
-    dynamics_knob as knob, dynamics_sidechain_pane, dynamics_top_row, measure_dynamics_panel,
-    titled_pane, DynamicsGraph, KnobFormat, DYNAMICS_METER_SIZE, PANEL_ROW_GAP,
+    dynamics_knob as knob, dynamics_sidechain_pane, dynamics_top_row_with, measure_dynamics_panel,
+    titled_pane, DynamicsGraph, KnobFormat, LevelDot, TopRowOrder, WaveformOverlay, PANEL_ROW_GAP,
 };
 use crate::effects;
 use crate::effects::find_control as find;
-use dynamics_core::GainMode;
+use dynamics_core::{GainMode, GATE_HYSTERESIS_DB};
 
 const GRAPH_SIZE: egui::Vec2 = egui::vec2(220.0, 150.0);
 /// The graph's dB span, covering Threshold (-80..0) and Range (max 80).
 const GRAPH_DB_RANGE: std::ops::RangeInclusive<f32> = -80.0..=0.0;
-/// How much reduction reads as "full" on the gain-reduction meter —
-/// Range's own max (80dB).
-const METER_MAX_DB: f32 = 80.0;
+/// The panel is this much wider than its panes need, the overlay taking
+/// the rest (Bram, 2026-10-31: 10 % wider).
+const EXTRA_WIDTH: f32 = 1.10;
 
 pub(crate) fn draw_panel(ui: &mut egui::Ui, slot: &Arc<effects::EffectSlot>) -> egui::Vec2 {
     let c = &slot.controls;
@@ -44,18 +47,26 @@ pub(crate) fn draw_panel(ui: &mut egui::Ui, slot: &Arc<effects::EffectSlot>) -> 
             knee_db: knee.value.get(),
             size: GRAPH_SIZE,
             db_range: GRAPH_DB_RANGE,
-            // The meter reads full at the gate's own Range.
-            meter_max_db: range.value.get().clamp(1.0, METER_MAX_DB),
-            show_level_dot: false,
+            meter_max_db: range.value.get().max(1.0),
+            level_dot: LevelDot::AppliedGain,
+            gain_floor_db: Some(-range.value.get()),
+            close_below_db: Some(GATE_HYSTERESIS_DB),
             show_makeup: false,
         }),
         _ => None,
     };
-    dynamics_top_row(ui, slot, salt, graph, |_| {});
+    dynamics_top_row_with(
+        ui,
+        slot,
+        salt,
+        graph,
+        WaveformOverlay::LEVELS,
+        TopRowOrder::NoMeter,
+        |_| {},
+    );
     ui.horizontal(|ui| {
         draw_shape_pane(ui, c, salt);
         draw_envelope_pane(ui, c, salt);
-        draw_lookahead_pane(ui, c, salt);
         dynamics_sidechain_pane(ui, c, salt, false);
     })
     .response
@@ -66,7 +77,7 @@ pub(crate) fn draw_panel(ui: &mut egui::Ui, slot: &Arc<effects::EffectSlot>) -> 
 fn draw_shape_pane(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize) {
     titled_pane(ui, "Shape", 0.0, None, |ui| {
         ui.horizontal(|ui| {
-            knob(ui, c, salt, "Threshold", "Threshold", db_format(1), 2.4);
+            knob(ui, c, salt, "Threshold", "Thres", db_format(1), 2.0);
             knob(ui, c, salt, "Range", "Range", db_format(1), 2.0);
         });
         ui.horizontal(|ui| {
@@ -85,17 +96,8 @@ fn draw_envelope_pane(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usi
         ui.horizontal(|ui| {
             knob(ui, c, salt, "Attack", "Attack", ms_format(1), 2.4);
             knob(ui, c, salt, "Hold", "Hold", ms_format(0), 2.0);
-        });
-        ui.horizontal(|ui| {
             knob(ui, c, salt, "Release", "Release", ms_format(0), 2.4);
-            knob(ui, c, salt, "Hysteresis", "Hyst.", db_format(1), 1.8);
         });
-    });
-}
-
-fn draw_lookahead_pane(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize) {
-    titled_pane(ui, "Lookahead", 0.0, None, |ui| {
-        knob(ui, c, salt, "Lookahead", "Lookahead", ms_format(1), 3.0);
     });
 }
 
@@ -108,8 +110,9 @@ pub(crate) fn tapered_knob_format(name: &str) -> Option<KnobFormat> {
 
 pub(crate) fn measure_panel_size() -> egui::Vec2 {
     static MEASURED: std::sync::OnceLock<egui::Vec2> = std::sync::OnceLock::new();
-    measure_dynamics_panel(&MEASURED, GRAPH_SIZE.x + DYNAMICS_METER_SIZE.x, |ui| {
-        draw_panel(ui, &probe_effect_slot("Gate", probe_controls()))
+    measure_dynamics_panel(&MEASURED, GRAPH_SIZE.x, |ui| {
+        let size = draw_panel(ui, &probe_effect_slot("Gate", probe_controls()));
+        egui::vec2(size.x * EXTRA_WIDTH, size.y)
     })
 }
 
@@ -118,12 +121,10 @@ pub(crate) fn probe_controls() -> Vec<effects::EffectControl> {
         ("Threshold", -80.0, 0.0, -40.0),
         ("Range", 0.0, 80.0, 80.0),
         ("Attack", 0.1, 100.0, 2.0),
-        ("Hold", 0.0, 2000.0, 50.0),
+        ("Hold", 0.0, 2000.0, 20.0),
         ("Release", 1.0, 2000.0, 150.0),
-        ("Hysteresis", 0.0, 20.0, 6.0),
         ("Ratio", 1.0, 20.0, 4.0),
         ("Knee", 0.0, 24.0, 3.0),
-        ("Lookahead", 0.0, 10.0, 0.0),
         ("Sidechain HP", 20.0, 2000.0, 20.0),
         ("Sidechain LP", 200.0, 20_000.0, 20_000.0),
         ("External Sidechain", 0.0, 1.0, 0.0),
@@ -153,7 +154,7 @@ mod taper_tests {
         let rules = crate::ui::panel_probe::heading_rules_in(None, |ui| {
             draw_panel(ui, &slot);
         });
-        assert_eq!(rules, 4);
+        assert_eq!(rules, 3);
     }
 
     #[test]

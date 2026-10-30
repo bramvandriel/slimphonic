@@ -163,6 +163,19 @@ Letters are chronological. **Done** (`plans/done/`):
   Compressor") and Limiter
   (true peak, lookahead, dither); shared transfer-curve graph and
   gain-reduction meter widgets; `com.slimphonic.dynamics.meter`.
+  Gate review (Bram, 2026-10-31: hard to get it to remove a noise floor):
+  its Attack and Release were swapped (the shared follower's "attack"
+  moves the gain down, which for a gate is closing), and its raw peak
+  detector read silence at every zero crossing. Now Attack opens, Release
+  closes, the detector is `DetectorMode::PeakDecay` (10 ms fall), the
+  hysteresis is fixed at `GATE_HYSTERESIS_DB` (4 dB) and the lookahead at
+  5 ms (both knobs gone, state version 2; Ratio and Knee stay, the curve
+  makes them plain), Hold defaults to 20 ms, and the plugin reports its
+  detector level. The panel reads Shape (Thres, Range, Ratio, Knee),
+  Envelope (Attack, Hold, Release), Sidechain; no meter; the
+  Compressor's slow level overlay (`WaveformOverlay::LEVELS`); the graph
+  draws the Range floor, a faint close line and a dot at the gain the
+  gate applies (`LevelDot::AppliedGain`); 10 % wider than its panes.
 - **R. Saturation** — `crates/waveshaping` (five ADAA-antialiased
   curves, bitcrusher, 2x/4x oversampling). Custom is the last Character:
   a free-drawn curve (2-16 points with a tension per segment, stored as

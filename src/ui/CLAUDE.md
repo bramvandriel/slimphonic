@@ -29,7 +29,7 @@ Paths are relative to `src/`.
 | `ui/export_ui.rs` | The Export dialog: Render (range, tail, master/stems and the stem checklist), Format, Quality and Output panes, the progress footer and the done report; `ExportSettings` in `settings.rs`. |
 | `ui/file_browser.rs` | The Browser: Samples, Instruments, Effects, Clips tabs, directory state and plugin-discovery helpers. |
 | `ui/library_dialog.rs` | The shared libraries dialog (tabs "Add library" and "Manage libraries": folder browser, rename, remove) for the Samples tab and every preset Load dialog; it holds no list, the caller passes rows in and applies the `LibraryEdit`s it gets back. |
-| `ui/gate_ui.rs` | The Gate's editor panel: 12 params around the transfer-curve graph and meters. |
+| `ui/gate_ui.rs` | The Gate's editor panel: the transfer-curve graph (Range floor, close line, a dot at the applied gain) and the slow level overlay, no meter; panes Shape (Thres, Range, Ratio, Knee), Envelope (Attack, Hold, Release), Sidechain; 10 % wider than its panes. |
 | `ui/generator_ui.rs` | The generator clip's editor window: dispatch by kind, `GeneratorPanelCtx`, edits returned. Also in `src/midi_generator/CLAUDE.md`. |
 | `ui/icons.rs` | The app's icon glyphs, named once, each checked to draw under the app's fonts. |
 | `ui/lfo_macher_ui.rs` | The LFO-macher's editor panel: a row of seven preset thumbnails as wide as the example-run view (fade-in, steady, fade-out; zoom, pan, draggable fade envelopes; a bright middle line and a fainter moved baseline), then the Shape, Rate, Level and Fade panes at one height; returns `LfoEdit`s, sized from its own measured layout. Also in `src/midi_generator/CLAUDE.md`. |
