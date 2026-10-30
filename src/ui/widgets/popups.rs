@@ -846,7 +846,9 @@ mod dropdown_tests {
                 let path = entry.path();
                 if path.is_dir() {
                     stack.push(path);
-                } else if path.extension().is_some_and(|e| e == "rs") {
+                } else if path.extension().is_some_and(|e| e == "rs")
+                    && !crate::source_audit::is_test_module_file(&path)
+                {
                     files.push(path);
                 }
             }

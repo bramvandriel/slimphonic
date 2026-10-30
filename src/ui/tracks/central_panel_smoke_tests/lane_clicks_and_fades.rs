@@ -1,0 +1,864 @@
+use super::*;
+
+#[test]
+fn a_name_drag_still_reorders_and_a_right_drag_from_an_empty_lane_still_erases() {
+    let (mut app, ctx, probe) = empty_instruments(3);
+    let first = app.tracks[0].id;
+    drag(
+        &mut app,
+        &ctx,
+        name_pos(&probe, 0),
+        name_pos(&probe, 2),
+        1.0,
+    );
+    assert_eq!(app.tracks[2].id, first, "the name drag moved the track");
+
+    let (mut app, path) = populated_app();
+    let ctx = crate::fonts::context();
+    frame(&mut app, &ctx, Vec::new());
+    let centres = placement_centres(&mut app, &ctx);
+    let probe = layout_at(&mut app, &ctx, 1200.0);
+    let before = placement_count(&app);
+    let press = |pos, pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Secondary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    let from = empty_lane_pos(&probe, 0);
+    frame(
+        &mut app,
+        &ctx,
+        vec![egui::Event::PointerMoved(from), press(from, true)],
+    );
+    frame(&mut app, &ctx, vec![egui::Event::PointerMoved(centres[0])]);
+    frame(&mut app, &ctx, vec![press(centres[0], false)]);
+    frame(&mut app, &ctx, Vec::new());
+    assert_eq!(placement_count(&app), before - 1, "the clip was erased");
+    let _ = std::fs::remove_file(path);
+}
+
+/// The reorder handle is gone: no row paints its glyph.
+#[test]
+fn no_row_draws_a_reorder_handle() {
+    fn has_text(shape: &egui::Shape, needle: &str) -> bool {
+        match shape {
+            egui::Shape::Text(text) => text.galley.text().contains(needle),
+            egui::Shape::Vec(shapes) => shapes.iter().any(|s| has_text(s, needle)),
+            _ => false,
+        }
+    }
+    let (mut app, path) = populated_app();
+    let ctx = crate::fonts::context();
+    let _ = layout_at(&mut app, &ctx, 1200.0);
+    let output = ctx.run(
+        egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1200.0, 700.0),
+            )),
+            ..Default::default()
+        },
+        |ctx| {
+            app.draw_central_panel(ctx);
+        },
+    );
+    assert!(
+        output
+            .shapes
+            .iter()
+            .any(|s| has_text(&s.shape, ADD_TRACK_LABEL)),
+        "the probe sees the rows' text"
+    );
+    assert!(!output.shapes.iter().any(|s| has_text(&s.shape, "\u{2630}")));
+    let _ = std::fs::remove_file(path);
+}
+
+/// Mute lights `mute_active` for a user mute, the dimmer `mute_by_solo`
+/// for a track only silenced by someone else's Solo.
+#[test]
+fn mute_shows_a_dimmer_red_when_only_another_tracks_solo_silences_it() {
+    let ctx = crate::fonts::context();
+    let frame_fills = |app: &mut SlimphonicApp| {
+        let output = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1200.0, 700.0),
+                )),
+                ..Default::default()
+            },
+            |ctx| {
+                app.draw_central_panel(ctx);
+            },
+        );
+        let fills: Vec<_> = flat_shapes(&output.shapes)
+            .iter()
+            .filter_map(|s| match s {
+                egui::Shape::Rect(r) => Some(r.fill),
+                _ => None,
+            })
+            .collect();
+        (
+            fills.contains(&theme::palette().mute_active),
+            fills.contains(&theme::palette().mute_by_solo),
+        )
+    };
+    let mut app = SlimphonicApp::new(crate::fonts::context(), None, None);
+    let a = app.add_empty_instrument_track();
+    let b = app.add_empty_instrument_track();
+    assert_eq!(frame_fills(&mut app), (false, false), "neither");
+    app.tracks[a].muted = true;
+    assert_eq!(frame_fills(&mut app), (true, false), "user-muted");
+    app.tracks[a].muted = false;
+    app.tracks[b].solo = true;
+    app.recompute_daw_mutes();
+    assert_eq!(frame_fills(&mut app), (false, true), "solo-muted");
+}
+
+/// Select an Instrument inside a Group: the Group's row paints the dimmed
+/// background but its name pill stays unlit; the Instrument's pill
+/// lights; the Group's bar on the Instrument is lit.
+#[test]
+fn a_highlighted_group_row_paints_the_dim_background_and_an_unlit_pill() {
+    let mut app = SlimphonicApp::new(crate::fonts::context(), None, None);
+    let first = app.add_empty_instrument_track();
+    let inst = app.tracks[first].id;
+    let group = app.group_tracks(&[inst]).expect("grouped");
+    assert_eq!(app.track_order()[..2], [group, inst]);
+    app.click_track(1, crate::track_selection::ClickMods::Plain);
+    assert!(app.selection.contains(inst) && !app.selection.contains(group));
+
+    let ctx = crate::fonts::context();
+    let probe = layout_at(&mut app, &ctx, 1200.0);
+    let output = ctx.run(
+        egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1200.0, 700.0),
+            )),
+            ..Default::default()
+        },
+        |ctx| {
+            app.draw_central_panel(ctx);
+        },
+    );
+    let shapes = flat_shapes(&output.shapes);
+    let visuals = theme::daw_visuals();
+    let fills_in = |area: egui::Rect, fill: egui::Color32| {
+        shapes.iter().any(|s| match s {
+            egui::Shape::Rect(r) => r.fill == fill && area.contains_rect(r.rect),
+            _ => false,
+        })
+    };
+    let group_bg = selected_row_color(&visuals, &app.tracks[0]);
+    let inst_bg = selected_row_color(&visuals, &app.tracks[1]);
+    let pill = |i: usize| {
+        egui::Rect::from_center_size(name_pos(&probe, i), egui::vec2(NAME_COL_WIDTH, KNOB_SIZE))
+            .expand(2.0)
+    };
+    // Dim background on both rows.
+    assert!(fills_in(probe.rows[0].0.expand(1.0), group_bg));
+    assert!(fills_in(probe.rows[1].0.expand(1.0), inst_bg));
+    // The pill: lit only on the selected Instrument.
+    assert!(!fills_in(pill(0), track_color(&app.tracks[0])));
+    assert!(fills_in(pill(1), track_color(&app.tracks[1])));
+    // The Instrument's bar is the Group's dimmed colour.
+    let gutter = egui::Rect::from_min_size(
+        probe.rows[1].0.min,
+        egui::vec2(HEADER_GUTTER_WIDTH, probe.rows[1].0.height()),
+    );
+    assert!(fills_in(gutter, group_bg));
+}
+
+/// Plan 1.9 on a real frame: a Group > Instrument > Linked Automation
+/// chain, the Group selected. The linked track's gutter holds two
+/// bars (the Group's lit, the Instrument's plain), the Instrument's one
+/// (lit), the Group's none; names and lanes keep the x of top-level
+/// tracks of the same kind and name.
+#[test]
+/// Every kind's lane starts at the ruler's left edge at every scale:
+/// at 1.5 an Instrument's and an Automation track's header used to end
+/// a pixel later than a Samples track's, and their lanes followed it.
+fn every_kinds_lane_starts_at_the_ruler() {
+    use crate::InstrumentKind;
+    let mut app = SlimphonicApp::new(crate::fonts::context(), None, None);
+    for kind in [
+        InstrumentKind::TriadicSynth,
+        InstrumentKind::Sample,
+        InstrumentKind::Recording,
+        InstrumentKind::Bus,
+        InstrumentKind::Sampler,
+    ] {
+        let i = app.add_track(kind);
+        if kind == InstrumentKind::Sample {
+            let path =
+                crate::app_samples::sample_clip_instance_tests::temp_wav("lane_align", 44100, 4410);
+            app.create_sample_instance(i, &path, 0.0);
+            std::fs::remove_file(&path).ok();
+        }
+    }
+    app.add_automation_track();
+    app.add_group_track();
+    for ppp in [1.0, 1.25, 1.5, 2.0] {
+        let ctx = crate::fonts::context_at(ppp);
+        let probe = layout_at(&mut app, &ctx, 1200.0);
+        let lefts: Vec<(crate::TrackKind, f32)> = app
+            .tracks
+            .iter()
+            .zip(&probe.rows)
+            .map(|(t, (_, lane))| (t.kind, lane.left()))
+            .collect();
+        assert!(
+            lefts.iter().all(|(_, x)| *x == probe.ruler.left()),
+            "at {ppp}x the ruler starts at {} but the lanes at {lefts:?}",
+            probe.ruler.left()
+        );
+    }
+}
+
+#[test]
+fn a_depth_two_row_paints_two_bars_and_nothing_moves() {
+    use super::indent::{bar_fill, BarRole};
+    let mut app = SlimphonicApp::new(crate::fonts::context(), None, None);
+    let first = app.add_empty_instrument_track();
+    let inst = app.tracks[first].id;
+    app.add_empty_instrument_track();
+    app.add_automation_track();
+    let group = app.group_tracks(&[inst]).expect("grouped");
+    let linked = app.add_automation_for(inst, true).expect("linked");
+    let ids = app.track_order();
+    let (top_inst, free_auto) = (ids[3], ids[4]);
+    assert_eq!(ids[..3], [group, inst, linked]);
+    for (id, name) in [
+        (inst, "Same"),
+        (top_inst, "Same"),
+        (linked, "Auto"),
+        (free_auto, "Auto"),
+    ] {
+        app.tracks.iter_mut().find(|t| t.id == id).unwrap().name = name.into();
+    }
+    app.click_track(0, crate::track_selection::ClickMods::Plain);
+    assert!(app.selection.contains(group) && !app.selection.contains(inst));
+
+    let ctx = crate::fonts::context();
+    let probe = layout_at(&mut app, &ctx, 1200.0);
+    let output = ctx.run(
+        egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1200.0, 700.0),
+            )),
+            ..Default::default()
+        },
+        |ctx| {
+            app.draw_central_panel(ctx);
+        },
+    );
+    let shapes = flat_shapes(&output.shapes);
+    let visuals = theme::daw_visuals();
+    // The bar and the selected Group's row background are one colour.
+    let group_bg = selected_row_color(&visuals, &app.tracks[0]);
+    let lit = bar_fill(&visuals, BarRole::ParentLit, group_bg);
+    let plain = bar_fill(&visuals, BarRole::Plain, egui::Color32::TRANSPARENT);
+    // Filled rects inside row `i`'s gutter, left to right.
+    let gutter_rects = |i: usize| {
+        let row = probe.rows[i].0;
+        let gutter =
+            egui::Rect::from_min_size(row.min, egui::vec2(HEADER_GUTTER_WIDTH, row.height()));
+        let mut rects: Vec<(egui::Rect, egui::Color32)> = shapes
+            .iter()
+            .filter_map(|s| match s {
+                egui::Shape::Rect(r)
+                    if gutter.contains_rect(r.rect) && r.rect.width() < HEADER_GUTTER_WIDTH =>
+                {
+                    Some((r.rect, r.fill))
+                }
+                _ => None,
+            })
+            .collect();
+        rects.sort_by(|a, b| a.0.left().total_cmp(&b.0.left()));
+        rects
+    };
+    assert!(gutter_rects(0).is_empty(), "the Group is level 0");
+    let one = gutter_rects(1);
+    assert_eq!(one.iter().map(|r| r.1).collect::<Vec<_>>(), vec![lit]);
+    let two = gutter_rects(2);
+    assert_eq!(
+        two.iter().map(|r| r.1).collect::<Vec<_>>(),
+        vec![lit, plain]
+    );
+    assert_eq!(two[0].0.left(), probe.rows[2].0.left());
+    assert_eq!(two[0].0.x_range(), one[0].0.x_range(), "level 1 lines up");
+    assert!(two[0].0.right() < two[1].0.left(), "side by side, apart");
+    assert!(gutter_rects(3).is_empty() && gutter_rects(4).is_empty());
+
+    // Lanes and names keep their x.
+    let lane_left = probe.rows[0].1.left();
+    assert!(probe.rows.iter().all(|(_, lane)| lane.left() == lane_left));
+    let name_x = |i: usize, name: &str| {
+        let row = probe.rows[i].0;
+        shapes
+            .iter()
+            .find_map(|s| match s {
+                egui::Shape::Text(t)
+                    if t.galley.text() == name && row.y_range().contains(t.pos.y) =>
+                {
+                    Some(t.pos.x)
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("row {i} draws {name}"))
+    };
+    assert_eq!(name_x(1, "Same"), name_x(3, "Same"));
+    assert_eq!(name_x(2, "Auto"), name_x(4, "Auto"));
+
+    // Dissolving the Group moves its members up a level, and their
+    // bars follow: the Instrument has none, its linked track one.
+    assert!(app.ungroup_tracks(&[group], crate::routing_graph::LeaveMode::Reroute));
+    let bars = |id: u64| {
+        super::indent::indent_bars(
+            &app.tracks,
+            id,
+            |_| false,
+            egui::Rect::ZERO,
+            HEADER_GUTTER_WIDTH,
+            app.track_layout_config.indent_bar_width,
+        )
+        .len()
+    };
+    assert_eq!((bars(inst), bars(linked)), (0, 1));
+}
+
+/// A right-button click at `pos` with `mods` held, through the eraser's own per-frame pass.
+fn right_click_with(
+    app: &mut SlimphonicApp,
+    ctx: &egui::Context,
+    pos: egui::Pos2,
+    mods: egui::Modifiers,
+) {
+    let secondary = egui::PointerButton::Secondary;
+    let press = |pressed| egui::Event::PointerButton {
+        pos,
+        button: secondary,
+        pressed,
+        modifiers: mods,
+    };
+    let run = |app: &mut SlimphonicApp, events| {
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1200.0, 700.0),
+            )),
+            modifiers: mods,
+            events,
+            ..Default::default()
+        };
+        let _ = ctx.run(input, |ctx| {
+            app.update_eraser(ctx);
+            app.draw_central_panel(ctx);
+        });
+    };
+    run(app, vec![egui::Event::PointerMoved(pos), press(true)]);
+    run(app, vec![press(false)]);
+    run(app, Vec::new());
+}
+
+#[test]
+fn a_right_button_eraser_press_clears_the_clip_selection_hit_or_miss() {
+    crate::settings::with_temp_config_home(|| {
+        let (mut app, path) = populated_app();
+        let ctx = crate::fonts::context();
+        let spots = placement_centres(&mut app, &ctx);
+        select_placements(&mut app, &ctx, &spots[..2], egui::Modifiers::COMMAND);
+        assert_eq!(app.clip_selection.len(), 2);
+        let probe = layout_at(&mut app, &ctx, 1200.0);
+        right_click_with(
+            &mut app,
+            &ctx,
+            empty_lane_pos(&probe, 2),
+            egui::Modifiers::NONE,
+        );
+        assert!(app.clip_selection.is_empty(), "a miss clears it");
+
+        select_placements(&mut app, &ctx, &spots[..2], egui::Modifiers::COMMAND);
+        let before = placement_count(&app);
+        right_click_with(&mut app, &ctx, spots[2], egui::Modifiers::NONE);
+        assert_eq!(placement_count(&app), before - 1, "the hit clip is erased");
+        assert!(app.clip_selection.is_empty(), "and the selection ends");
+        let _ = std::fs::remove_file(path);
+    });
+}
+
+#[test]
+fn a_shift_right_click_that_opens_the_menu_keeps_the_clip_selection() {
+    crate::settings::with_temp_config_home(|| {
+        let (mut app, path) = populated_app();
+        let ctx = crate::fonts::context();
+        let spots = placement_centres(&mut app, &ctx);
+        select_placements(&mut app, &ctx, &spots[..2], egui::Modifiers::COMMAND);
+        let probe = layout_at(&mut app, &ctx, 1200.0);
+        right_click_with(
+            &mut app,
+            &ctx,
+            empty_lane_pos(&probe, 2),
+            egui::Modifiers::SHIFT,
+        );
+        assert_eq!(app.clip_selection.len(), 2);
+        let _ = std::fs::remove_file(path);
+    });
+}
+
+/// The populated app's Sample track lane and the screen span of its clip at beat 1.
+fn sample_clip_box(app: &mut SlimphonicApp, ctx: &egui::Context) -> (egui::Rect, f32, f32) {
+    let probe = layout_at(app, ctx, 1200.0);
+    let lane = probe.rows[2].1;
+    let view = view_of(app);
+    let inst = &app.tracks[2].sample_instances[0];
+    let len = inst.length_beats(&app.sample_library, app.tempo_bpm);
+    (
+        lane,
+        view.beat_to_x(lane, inst.start_beat),
+        view.beat_to_x(lane, inst.start_beat + len),
+    )
+}
+
+#[test]
+fn a_right_press_on_a_fade_handle_resets_it_and_erases_nothing() {
+    crate::settings::with_temp_config_home(|| {
+        let (mut app, path) = populated_app();
+        let ctx = crate::fonts::context();
+        assert_eq!(
+            crate::controls::current().rmb_on_item(&egui::Modifiers::NONE),
+            crate::controls::RmbAction::Delete,
+            "an eraser scheme"
+        );
+        app.tracks[2].sample_instances[0].fade_in.manual_secs = Some(0.5);
+        app.tracks[2].sample_instances[0].gain_db = -6.0;
+        let (lane, x0, x1) = sample_clip_box(&mut app, &ctx);
+        assert!(x1 - x0 > 60.0, "wide enough for the semicircle");
+        let foot = view_of(&app).beat_to_x(lane, 1.0 + 0.5 * app.tempo_bpm / 60.0);
+        let triangle = egui::pos2(foot + 2.0, lane.top() + 5.0);
+        let semicircle = egui::pos2((x0 + x1) / 2.0, lane.bottom() - 4.0);
+        let before = placement_count(&app);
+
+        right_click_with(&mut app, &ctx, triangle, egui::Modifiers::NONE);
+        assert_eq!(placement_count(&app), before, "the clip stays");
+        assert_eq!(app.tracks[2].sample_instances[0].fade_in.manual_secs, None);
+
+        right_click_with(&mut app, &ctx, semicircle, egui::Modifiers::NONE);
+        assert_eq!(placement_count(&app), before, "the clip stays");
+        assert_eq!(app.tracks[2].sample_instances[0].gain_db, 0.0);
+
+        // Off the handles the same press still erases.
+        right_click_with(
+            &mut app,
+            &ctx,
+            egui::pos2((x0 + x1) / 2.0, lane.center().y),
+            egui::Modifiers::NONE,
+        );
+        assert_eq!(placement_count(&app), before - 1);
+        let _ = std::fs::remove_file(path);
+    });
+}
+
+#[test]
+fn a_pointer_drag_on_a_fade_triangle_changes_the_fade() {
+    crate::settings::with_temp_config_home(|| {
+        let (mut app, path) = populated_app();
+        let ctx = crate::fonts::context();
+        app.tracks[2].sample_instances[0].fade_in.manual_secs = Some(0.5);
+        let (lane, _, _) = sample_clip_box(&mut app, &ctx);
+        let foot = view_of(&app).beat_to_x(lane, 1.0 + 0.5 * app.tempo_bpm / 60.0);
+        let start = egui::pos2(foot + 2.0, lane.top() + 5.0);
+        drag_with(
+            &mut app,
+            &ctx,
+            start,
+            start + egui::vec2(30.0, 0.0),
+            egui::Modifiers::NONE,
+        );
+        let secs = app.tracks[2].sample_instances[0]
+            .fade_in
+            .manual_secs
+            .expect("manual");
+        assert!(secs > 0.5, "dragged longer: {secs}");
+        assert_eq!(
+            app.tracks[2].sample_instances[0].start_beat, 1.0,
+            "not moved"
+        );
+        let _ = std::fs::remove_file(path);
+    });
+}
+
+#[test]
+fn a_pointer_drag_on_the_semicircle_changes_the_gain_in_one_undo_step() {
+    crate::settings::with_temp_config_home(|| {
+        let (mut app, path) = populated_app();
+        let ctx = crate::fonts::context();
+        let (lane, x0, x1) = sample_clip_box(&mut app, &ctx);
+        let start = egui::pos2((x0 + x1) / 2.0, lane.bottom() - 4.0);
+        let steps = app.app_undo_stack.len();
+        drag_with(
+            &mut app,
+            &ctx,
+            start,
+            start + egui::vec2(0.0, -16.0),
+            egui::Modifiers::NONE,
+        );
+        let gain = app.tracks[2].sample_instances[0].gain_db;
+        assert!(gain > 1.0, "dragged up raises it: {gain}");
+        assert_eq!(
+            app.tracks[2].sample_instances[0].start_beat, 1.0,
+            "not moved"
+        );
+        assert_eq!(app.app_undo_stack.len(), steps + 1, "one step");
+        app.undo();
+        assert_eq!(app.tracks[2].sample_instances[0].gain_db, 0.0);
+        let _ = std::fs::remove_file(path);
+    });
+}
+
+#[test]
+fn dragging_the_lower_right_grip_stretches_and_is_one_undo_step() {
+    crate::settings::with_temp_config_home(|| {
+        let (mut app, path) = populated_app();
+        let ctx = crate::fonts::context();
+        let (lane, _, x1) = sample_clip_box(&mut app, &ctx);
+        let before = app.tracks[2].sample_instances[0].length_beats(&app.sample_library, 120.0);
+        let start = egui::pos2(x1 - 4.0, lane.bottom() - 4.0);
+        let steps = app.app_undo_stack.len();
+        drag_with(
+            &mut app,
+            &ctx,
+            start,
+            start + egui::vec2(40.0, 0.0),
+            egui::Modifiers::NONE,
+        );
+        let inst = &app.tracks[2].sample_instances[0];
+        let crate::clip_mix::ClipStretch::Ratio(ratio) = inst.stretch else {
+            panic!("stretched: {:?}", inst.stretch);
+        };
+        assert!(ratio > 1.0, "dragged out lengthens: {ratio}");
+        assert_eq!(inst.start_beat, 1.0, "the start stays");
+        let after = inst.length_beats(&app.sample_library, app.tempo_bpm);
+        assert!(after > before, "{after} vs {before}");
+        assert_eq!(app.app_undo_stack.len(), steps + 1, "one step");
+        app.undo();
+        let inst = &app.tracks[2].sample_instances[0];
+        assert_eq!(inst.stretch, crate::clip_mix::ClipStretch::Off);
+        let _ = std::fs::remove_file(path);
+    });
+}
+
+#[test]
+fn dragging_the_edge_still_crops() {
+    crate::settings::with_temp_config_home(|| {
+        let (mut app, path) = populated_app();
+        let ctx = crate::fonts::context();
+        let (lane, _, x1) = sample_clip_box(&mut app, &ctx);
+        let before = app.tracks[2].sample_instances[0].length_beats(&app.sample_library, 120.0);
+        let start = egui::pos2(x1 - 2.0, lane.center().y);
+        drag_with(
+            &mut app,
+            &ctx,
+            start,
+            start - egui::vec2(30.0, 0.0),
+            egui::Modifiers::NONE,
+        );
+        let inst = &app.tracks[2].sample_instances[0];
+        assert_eq!(inst.stretch, crate::clip_mix::ClipStretch::Off);
+        assert!(inst.length_beats(&app.sample_library, 120.0) < before);
+        let _ = std::fs::remove_file(path);
+    });
+}
+
+#[test]
+fn the_grip_needs_a_wide_enough_clip() {
+    let lane = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(400.0, 60.0));
+    let clip = |w: f32| egui::Rect::from_min_size(egui::pos2(50.0, 5.0), egui::vec2(w, 50.0));
+    let min = fade_handles::MIN_GAIN_CLIP_PX;
+    assert_eq!(
+        stretch_grips::grip_rects(clip(min - 1.0), lane, min),
+        [None, None]
+    );
+    let [left, right] = stretch_grips::grip_rects(clip(min), lane, min);
+    assert!(left.is_some() && right.is_some());
+    // A clip running off the lane's edge has no grip there.
+    let off = egui::Rect::from_min_size(egui::pos2(-20.0, 5.0), egui::vec2(60.0, 50.0));
+    let [left, right] = stretch_grips::grip_rects(off, lane, min);
+    assert!(left.is_none() && right.is_some());
+}
+
+#[test]
+fn the_eraser_skips_the_grip() {
+    crate::settings::with_temp_config_home(|| {
+        let (mut app, path) = populated_app();
+        let ctx = crate::fonts::context();
+        let (lane, _, x1) = sample_clip_box(&mut app, &ctx);
+        let before = placement_count(&app);
+        let grip = egui::pos2(x1 - 4.0, lane.bottom() - 4.0);
+        right_click_with(&mut app, &ctx, grip, egui::Modifiers::NONE);
+        assert_eq!(placement_count(&app), before, "the clip stays");
+        assert_eq!(
+            app.tracks[2].sample_instances[0].stretch,
+            crate::clip_mix::ClipStretch::Off
+        );
+        let _ = std::fs::remove_file(path);
+    });
+}
+
+#[test]
+fn clicking_the_strip_of_a_covered_clip_selects_it_and_moving_it_brings_it_to_the_top() {
+    crate::settings::with_temp_config_home(|| {
+        let (mut app, path) = populated_app();
+        let ctx = crate::fonts::context();
+        let lower = app.tracks[2].sample_instances[0].id;
+        app.create_sample_instance(2, &path, 1.0);
+        let upper = app.tracks[2].sample_instances[1].id;
+        let (lane, x0, _) = sample_clip_box(&mut app, &ctx);
+        // Off the middle: once selected, the semicircle sits there.
+        let strip = egui::pos2(x0 + 12.0, lane.bottom() - 2.0);
+        click(&mut app, &ctx, strip);
+        let (_, sel) = app.selected_clip_instance().expect("selected");
+        assert_eq!(
+            sel.instance_id, lower,
+            "the covered clip, not the one above"
+        );
+        // Moving it puts it on top.
+        drag(&mut app, &ctx, strip, strip + egui::vec2(60.0, 0.0), 0.2);
+        let order: Vec<u64> = app.tracks[2]
+            .sample_instances
+            .iter()
+            .map(|c| c.id)
+            .collect();
+        let starts: Vec<f32> = app.tracks[2]
+            .sample_instances
+            .iter()
+            .map(|c| c.start_beat)
+            .collect();
+        assert_eq!(order, vec![upper, lower], "{starts:?}");
+        let _ = std::fs::remove_file(path);
+    });
+}
+
+#[test]
+fn a_ctrl_click_on_a_second_clip_selects_both() {
+    crate::settings::with_temp_config_home(|| {
+        let (mut app, path) = populated_app();
+        let ctx = crate::fonts::context();
+        let spots = placement_centres(&mut app, &ctx);
+        select_placements(&mut app, &ctx, &spots[..2], egui::Modifiers::COMMAND);
+        assert_eq!(app.clip_selection.len(), 2);
+        assert_eq!(app.clip_selection_resolved().len(), 2);
+        assert!(app.clip_rename.target().is_none(), "no rename");
+        let _ = std::fs::remove_file(path);
+    });
+}
+
+/// The box that spans rows 2 and 3 of the populated app, from the empty
+/// right of row 2 to the left edge of the Sampler clip in row 3.
+fn box_over_rows_two_and_three(
+    app: &mut SlimphonicApp,
+    ctx: &egui::Context,
+) -> (egui::Pos2, egui::Pos2) {
+    let spots = placement_centres(app, ctx);
+    let probe = layout_at(app, ctx, 1200.0);
+    let start = empty_lane_pos(&probe, 2);
+    // spots[1] is the Sampler clip (beats 1-3, track 2), spots[2] the
+    // Recording clip (beats 2-4, track 3): both reach right of the
+    // Sampler clip's centre.
+    (start, egui::pos2(spots[1].x, spots[2].y))
+}
+
+#[test]
+fn a_box_from_an_empty_lane_selects_the_clips_it_overlaps_on_every_row() {
+    crate::settings::with_temp_config_home(|| {
+        let (mut app, path) = populated_app();
+        let ctx = crate::fonts::context();
+        let (start, end) = box_over_rows_two_and_three(&mut app, &ctx);
+        let tracks_before = app.selection.track_ids().to_vec();
+        drag_with(&mut app, &ctx, start, end, egui::Modifiers::NONE);
+        let mut rows: Vec<usize> = app
+            .clip_selection_resolved()
+            .iter()
+            .map(|(idx, _, _)| *idx)
+            .collect();
+        rows.sort();
+        assert_eq!(
+            rows,
+            vec![2, 3],
+            "the MIDI and automation clips are outside"
+        );
+        assert_eq!(
+            app.selection.track_ids(),
+            &tracks_before[..],
+            "tracks untouched"
+        );
+        let _ = std::fs::remove_file(path);
+    });
+}
+
+#[test]
+fn a_box_with_the_selection_modifier_adds_to_the_selection() {
+    crate::settings::with_temp_config_home(|| {
+        let (mut app, path) = populated_app();
+        let ctx = crate::fonts::context();
+        let spots = placement_centres(&mut app, &ctx);
+        click(&mut app, &ctx, spots[0]);
+        assert_eq!(app.clip_selection.len(), 1);
+        let (start, end) = box_over_rows_two_and_three(&mut app, &ctx);
+        drag_with(&mut app, &ctx, start, end, egui::Modifiers::COMMAND);
+        let mut rows: Vec<usize> = app
+            .clip_selection_resolved()
+            .iter()
+            .map(|(idx, _, _)| *idx)
+            .collect();
+        rows.sort();
+        assert_eq!(rows, vec![0, 2, 3]);
+        let _ = std::fs::remove_file(path);
+    });
+}
+
+#[test]
+fn a_click_on_an_empty_lane_clears_the_clip_selection_and_steers_the_browser() {
+    crate::settings::with_temp_config_home(|| {
+        let (mut app, path) = populated_app();
+        let ctx = crate::fonts::context();
+        let spots = placement_centres(&mut app, &ctx);
+        click(&mut app, &ctx, spots[0]);
+        assert_eq!(app.clip_selection.len(), 1);
+        let probe = layout_at(&mut app, &ctx, 1200.0);
+        app.left_tab = crate::ui::LeftTab::Samples;
+        click(&mut app, &ctx, empty_lane_pos(&probe, 2));
+        assert!(app.clip_selection.is_empty());
+        assert_eq!(app.left_tab, crate::ui::LeftTab::Clips);
+        let _ = std::fs::remove_file(path);
+    });
+}
+
+#[test]
+fn a_box_starting_below_the_last_track_reaches_up_into_its_clip() {
+    crate::settings::with_temp_config_home(|| {
+        let mut app = SlimphonicApp::new(crate::fonts::context(), None, None);
+        let samples = app.add_track(InstrumentKind::Sample);
+        let path = temp_wav("box_below_last_track", 44100, 44100);
+        app.create_sample_instance(samples, &path, 1.0);
+        app.selection = crate::Selection::None;
+        let ctx = crate::fonts::context();
+        let spots = placement_centres(&mut app, &ctx);
+        let probe = layout_at(&mut app, &ctx, 1200.0);
+        let start = egui::pos2(
+            probe.rows[0].1.right() - 40.0,
+            probe.add_slot.bottom() + 100.0,
+        );
+        drag_with(&mut app, &ctx, start, spots[0], egui::Modifiers::NONE);
+        assert_eq!(app.clip_selection.len(), 1);
+        assert!(
+            !matches!(app.dragging, Some(DragPayload::TrackReorder { .. })),
+            "no reorder drag"
+        );
+        let _ = std::fs::remove_file(path);
+    });
+}
+
+#[test]
+fn a_box_drag_starts_no_track_reorder() {
+    crate::settings::with_temp_config_home(|| {
+        let (mut app, path) = populated_app();
+        let ctx = crate::fonts::context();
+        let order = app.track_order();
+        let (start, end) = box_over_rows_two_and_three(&mut app, &ctx);
+        drag_with(&mut app, &ctx, start, end, egui::Modifiers::NONE);
+        assert!(app.dragging.is_none());
+        assert_eq!(app.track_order(), order);
+        let _ = std::fs::remove_file(path);
+    });
+}
+
+#[test]
+fn a_ctrl_shift_click_selects_every_clip_in_the_box_between_two_clips() {
+    crate::settings::with_temp_config_home(|| {
+        let (mut app, path) = populated_app();
+        let ctx = crate::fonts::context();
+        let spots = placement_centres(&mut app, &ctx);
+        // spots: the MIDI clip (track 0), the Sampler clip (track 2, beats
+        // 1-3), the Recording clip (track 3, beats 2-4), the automation
+        // clip (track 4, beats 0-4).
+        click(&mut app, &ctx, spots[0]);
+        click_with(
+            &mut app,
+            &ctx,
+            spots[2],
+            egui::PointerButton::Primary,
+            egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
+        );
+        let tracks: Vec<usize> = app
+            .clip_selection_resolved()
+            .iter()
+            .map(|(idx, _, _)| *idx)
+            .collect();
+        assert_eq!(tracks.len(), 3, "{tracks:?}");
+        assert!(tracks.contains(&0) && tracks.contains(&2) && tracks.contains(&3));
+        assert!(
+            !tracks.contains(&4),
+            "the automation track is outside the box"
+        );
+        let _ = std::fs::remove_file(path);
+    });
+}
+
+#[test]
+fn a_plain_click_on_another_clip_reduces_the_selection_to_it() {
+    crate::settings::with_temp_config_home(|| {
+        let (mut app, path) = populated_app();
+        let ctx = crate::fonts::context();
+        let spots = placement_centres(&mut app, &ctx);
+        select_placements(&mut app, &ctx, &spots[..2], egui::Modifiers::COMMAND);
+        assert_eq!(app.clip_selection.len(), 2);
+        click(&mut app, &ctx, spots[2]);
+        assert_eq!(app.clip_selection.len(), 1);
+        assert_eq!(app.selected_clip_instance().map(|(idx, _)| idx), Some(3));
+        let _ = std::fs::remove_file(path);
+    });
+}
+
+#[test]
+fn delete_removes_every_selected_clip_as_one_undo_step() {
+    crate::settings::with_temp_config_home(|| {
+        let (mut app, path) = populated_app();
+        let ctx = crate::fonts::context();
+        let spots = placement_centres(&mut app, &ctx);
+        select_placements(&mut app, &ctx, &spots[..2], egui::Modifiers::COMMAND);
+        let before = placement_count(&app);
+        let depth = app.app_undo_stack.len();
+        frame(&mut app, &ctx, key(egui::Key::Delete));
+        assert_eq!(placement_count(&app), before - 2);
+        assert!(app.clip_selection.is_empty());
+        assert_eq!(app.app_undo_stack.len(), depth + 1, "one undo step");
+        app.undo();
+        assert_eq!(placement_count(&app), before);
+        let _ = std::fs::remove_file(path);
+    });
+}
+
+#[test]
+fn a_box_select_with_nothing_loaded_selects_and_delete_removes_the_clips() {
+    crate::settings::with_temp_config_home(|| {
+        let (mut app, path) = populated_app();
+        let ctx = crate::fonts::context();
+        app.loaded_clip = None;
+        app.clip_selection.clear();
+        let ids: Vec<u64> = app.tracks.iter().map(|t| t.id).collect();
+        app.box_select_clips(&ids, 0.0, 16.0, false);
+        let n = app.clip_selection.len();
+        assert!(n >= 2, "the box caught clips");
+        assert!(app.loaded_clip.is_none());
+        assert_eq!(app.clip_selection_resolved().len(), n);
+        assert!(app.selected_clip_instance().is_some(), "focus is live");
+        let before = placement_count(&app);
+        frame(&mut app, &ctx, key(egui::Key::Delete));
+        assert_eq!(placement_count(&app), before - n);
+        let _ = std::fs::remove_file(path);
+    });
+}

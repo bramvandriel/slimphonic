@@ -114,7 +114,27 @@ Paths are relative to `src/`.
 | `ui/tracks/indent.rs` | The track hierarchy's indentation bars: one per level in the header gutter. |
 | `ui/tracks/reorder.rs` | The track reorder drag's target: slot under the pointer, insertion line or drop-into mark. |
 | `ui/tracks/row.rs` | One Tracks-pane row: background, header, lane, whole-row drop and reorder checks (`RowCtx`, `will_record`), the shared take box. |
+| `ui/tracks/armed_pulse_tests.rs` | Test-only: the armed-track pulse period and its bar timing. |
+| `ui/tracks/automation_lane_tests.rs` | Test-only: the lane's automation coordinate round-trips and press-priority routing. |
+| `ui/tracks/central_panel_smoke_tests.rs` | Test-only: the whole Tracks pane through a real frame: the shared fixtures (`populated_app`, `frame`, `click`, ...) and the topic files below. |
+| `ui/tracks/central_panel_smoke_tests/clip_selection_and_rename.rs` | Test-only: clip multi-selection, box select, clip edits and the rename shortcuts. |
+| `ui/tracks/central_panel_smoke_tests/freeze_links_and_expanded_rows.rs` | Test-only: freeze menus and frozen lanes, linked-track dialogs, expanded rows. |
+| `ui/tracks/central_panel_smoke_tests/lane_clicks_and_fades.rs` | Test-only: empty-lane clicks and the browser tab, mute/group row painting, rename keys, fade and stretch handles. |
+| `ui/tracks/central_panel_smoke_tests/layout_drops_and_row_drag.rs` | Test-only: separator and zone layout, drops onto lanes, input knobs, row multi-selection and row drags. |
+| `ui/tracks/central_panel_smoke_tests/placements_and_menus.rs` | Test-only: placement delete/erase/menu gestures and the name menus. |
+| `ui/tracks/crossfade_drawing_tests.rs` | Test-only: the complement fade drawn under an overlapping clip. |
+| `ui/tracks/lane_click_tests.rs` | Test-only: what counts as a double click in a lane. |
+| `ui/tracks/midi_instance_drag_tests.rs` | Test-only: MIDI instance edge hit-testing and drag position, grow and shrink. |
+| `ui/tracks/midi_take_visual_tests.rs` | Test-only: a MIDI take's armed pulse and growing box. |
+| `ui/tracks/mute_solo_vertical_centering_tests.rs` | Test-only: the mute/solo block centred in its row. |
+| `ui/tracks/name_pill_tests.rs` | Test-only: the name pill and the add pill sharing one height. |
+| `ui/tracks/row_background_tests.rs` | Test-only: an armed audio row's background pulse. |
+| `ui/tracks/row_drop_target_tests.rs` | Test-only: which row a dragged plugin or clip lights as its drop target. |
 | `ui/tracks/ruler_tests.rs` | Test-only: the Tracks ruler's loop-range gestures through the real pane, one undo step each. |
+| `ui/tracks/timeline_span_tests.rs` | Test-only: the Tracks pane's scroll span past the song. |
+| `ui/tracks/track_color_coding_tests.rs` | Test-only: which instrument tracks get their own colour. |
+| `ui/tracks/tracks_drop_zone_tests.rs` | Test-only: the header/lane drop zones and the empty-area drop. |
+| `ui/tracks/voice_info_readout_tests.rs` | Test-only: the voices-of-capacity readout text. |
 | `ui/triadic_synth_ui/display_tests.rs` | Test-only: the oscillator display blocks' geometry, scrollbar edits and scope ring. |
 | `ui/triadic_synth_ui/scope.rs` | What an oscillator display shows: a static waveform cycle, noise, or a live chaos phosphor trace. |
 | `ui/window_level_live_tests.rs` | Test-only, live (ignored; needs an X server and window manager): editor window level above or below the main window. |

@@ -24,6 +24,7 @@ Paths are relative to `src/`.
 | `app_export.rs` | Export, session side: what blocks it, plugins into and out of offline mode around a render, starting and polling the render and the output pipeline (`export_pipeline.rs`). |
 | `export_pipeline/tests.rs` | Test-only: the export post stage, the temporary float master turned into the chosen files. |
 | `docs_map_tests.rs` | Test-only: the Map tables of the area documents name every `.rs` under `src/` and only real files; every `crates/` and `plugins/` directory has a row. |
+| `source_audit.rs` | Test-only: `is_test_module_file`, which the source-text audits (buttons, fields, dropdowns, glyphs, platform calls) use to skip files that are test modules of their own. |
 | `app_effect_move.rs` | Copying or moving a configured effect to another chain (the Filters & Effects drag), each call one undo step. |
 | `app_groovebox_play.rs` | Groovebox Play: Space in a Groovebox window loops the song over one pattern from the bar under the playhead, the pattern sounding there as temporary MIDI beside the track's clips; a slot picked while playing waits for the wrap. |
 | `app_groovebox.rs` | The Slim Groovebox pattern on its track: kept in step with the instrument, edits as undo steps, rows added and removed (the last one empties its pad, undone with the plugin state), rows grown to filled pads each frame. |

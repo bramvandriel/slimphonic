@@ -1,0 +1,214 @@
+use super::*;
+use crate::TrackKind;
+
+const EVERY_KIND: [TrackKind; 5] = [
+    TrackKind::Instrument,
+    TrackKind::Bus,
+    TrackKind::Sample,
+    TrackKind::Recording,
+    TrackKind::Automation,
+];
+
+fn effect() -> DragPayload {
+    DragPayload::Plugin(crate::AnyPluginInfo::from_arc(std::sync::Arc::new(
+        crate::clap_host::ClapPluginInfo {
+            path: "x.clap".into(),
+            plugin_id: "x".into(),
+            name: "X".into(),
+            vendor: String::new(),
+            features: vec!["audio-effect".into()],
+            ..Default::default()
+        },
+    )))
+}
+
+#[test]
+fn the_instrument_picker_lists_only_the_instrument_plugins() {
+    let plugin = |name: &str, feature: &str| {
+        crate::AnyPluginInfo::from_arc(std::sync::Arc::new(crate::clap_host::ClapPluginInfo {
+            path: format!("{name}.clap").into(),
+            plugin_id: name.into(),
+            name: name.into(),
+            vendor: String::new(),
+            features: vec![feature.into()],
+            ..Default::default()
+        }))
+    };
+    let plugins = vec![
+        plugin("Synth A", "instrument"),
+        plugin("Reverb", "audio-effect"),
+    ];
+    let ctx = crate::fonts::context();
+    let out = ctx.run(egui::RawInput::default(), |ctx| {
+        egui::CentralPanel::default().show(ctx, |ui| {
+            instrument_picker_ui(ui, &plugins, |_| {});
+        });
+    });
+    let mut texts = Vec::new();
+    for clipped in &out.shapes {
+        if let egui::epaint::Shape::Text(t) = &clipped.shape {
+            texts.push(t.galley.text().to_string());
+        }
+    }
+    assert_eq!(texts, vec!["Synth A".to_string()]);
+}
+
+/// An instrument plugin loads onto a track's instrument slot, which a
+/// Bus doesn't have; a Group takes it as a new member playing it.
+#[test]
+fn an_instrument_lights_a_group_but_never_a_bus() {
+    let instrument = DragPayload::Plugin(crate::AnyPluginInfo::from_arc(std::sync::Arc::new(
+        crate::clap_host::ClapPluginInfo {
+            path: "x.clap".into(),
+            plugin_id: "x".into(),
+            name: "X".into(),
+            vendor: String::new(),
+            features: vec!["instrument".into()],
+            ..Default::default()
+        },
+    )));
+    for on_lane in [false, true] {
+        for kind in [TrackKind::Bus, TrackKind::Automation] {
+            assert_eq!(
+                row_drop_target(kind, false, &instrument, on_lane),
+                None,
+                "{kind:?}"
+            );
+        }
+        for kind in [TrackKind::Instrument, TrackKind::Group] {
+            assert_eq!(
+                row_drop_target(kind, false, &instrument, on_lane),
+                Some(RowDropTarget::WholeRow),
+                "{kind:?}"
+            );
+        }
+        assert_eq!(
+            row_drop_target(TrackKind::Group, false, &effect(), on_lane),
+            Some(RowDropTarget::WholeRow),
+            "an effect still lands on a Group"
+        );
+    }
+}
+
+#[test]
+fn an_effect_lights_every_track_but_automation_on_both_sides() {
+    for kind in EVERY_KIND {
+        for on_lane in [false, true] {
+            let expected = (kind != TrackKind::Automation).then_some(RowDropTarget::WholeRow);
+            assert_eq!(
+                row_drop_target(kind, false, &effect(), on_lane),
+                expected,
+                "{kind:?}, lane side {on_lane}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_new_generator_is_accepted_exactly_where_a_library_midi_clip_is() {
+    let template = DragPayload::NewGenerator(crate::midi_generator::GeneratorKind::Schrittmacher);
+    let midi = DragPayload::MidiFromLibrary(1);
+    let kinds = EVERY_KIND.into_iter().chain([TrackKind::Group]);
+    for kind in kinds {
+        for accepts_midi in [false, true] {
+            for on_lane in [false, true] {
+                assert_eq!(
+                    row_drop_target(kind, accepts_midi, &template, on_lane),
+                    row_drop_target(kind, accepts_midi, &midi, on_lane),
+                    "{kind:?}, midi {accepts_midi}, lane side {on_lane}"
+                );
+            }
+        }
+    }
+    for zone in [
+        TracksDropZone::EmptyHeaders,
+        TracksDropZone::EmptyLanes { beat: 0.0 },
+    ] {
+        assert_eq!(
+            below_tracks_drop(zone, &template),
+            below_tracks_drop(zone, &midi)
+        );
+    }
+}
+
+#[test]
+fn an_automation_track_takes_only_automation_clips() {
+    let a = TrackKind::Automation;
+    assert_eq!(
+        row_drop_target(a, false, &DragPayload::AutomationFromLibrary(1), true),
+        Some(RowDropTarget::Lane)
+    );
+    assert_eq!(
+        row_drop_target(a, false, &DragPayload::AutomationFromLibrary(1), false),
+        None
+    );
+    for on_lane in [false, true] {
+        assert_eq!(
+            row_drop_target(a, false, &DragPayload::Wav("a.wav".into()), on_lane),
+            None
+        );
+        assert_eq!(
+            row_drop_target(a, false, &DragPayload::MidiFromLibrary(1), on_lane),
+            None
+        );
+    }
+}
+
+#[test]
+fn clips_land_on_their_own_kind_of_lane_only() {
+    let midi = DragPayload::MidiFromLibrary(1);
+    assert_eq!(
+        row_drop_target(TrackKind::Instrument, true, &midi, true),
+        Some(RowDropTarget::Lane)
+    );
+    assert_eq!(
+        row_drop_target(TrackKind::Instrument, true, &midi, false),
+        None
+    );
+    assert_eq!(row_drop_target(TrackKind::Sample, false, &midi, true), None);
+    let sample = DragPayload::Instance {
+        kind: ClipKind::Sample,
+        source_track_idx: 0,
+        instance_id: 1,
+        grab_offset_beats: 0.0,
+    };
+    assert_eq!(
+        row_drop_target(TrackKind::Recording, false, &sample, true),
+        Some(RowDropTarget::Lane)
+    );
+    assert_eq!(row_drop_target(TrackKind::Bus, false, &sample, true), None);
+}
+
+#[test]
+fn a_group_takes_a_midi_clip_only_while_it_holds_an_instrument() {
+    let midi = DragPayload::MidiFromLibrary(1);
+    assert_eq!(
+        row_drop_target(TrackKind::Group, true, &midi, true),
+        Some(RowDropTarget::Lane)
+    );
+    assert_eq!(row_drop_target(TrackKind::Group, true, &midi, false), None);
+    assert_eq!(row_drop_target(TrackKind::Group, false, &midi, true), None);
+    assert_eq!(row_drop_target(TrackKind::Bus, false, &midi, true), None);
+}
+
+#[test]
+fn a_browser_sample_lands_only_on_a_samples_or_recording_lane() {
+    let wav = DragPayload::Wav("a.wav".into());
+    for kind in [TrackKind::Sample, TrackKind::Recording] {
+        assert_eq!(
+            row_drop_target(kind, false, &wav, true),
+            Some(RowDropTarget::Lane)
+        );
+        assert_eq!(row_drop_target(kind, false, &wav, false), None);
+    }
+    for kind in [
+        TrackKind::Instrument,
+        TrackKind::Automation,
+        TrackKind::Bus,
+        TrackKind::Group,
+    ] {
+        for on_lane in [false, true] {
+            assert_eq!(row_drop_target(kind, true, &wav, on_lane), None, "{kind:?}");
+        }
+    }
+}

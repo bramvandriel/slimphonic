@@ -404,6 +404,7 @@ mod tests {
                     || name.ends_with("_tests.rs")
                     || name == "tests.rs"
                     || name == "icons.rs"
+                    || crate::source_audit::is_test_module_file(&path)
                 {
                     continue;
                 }

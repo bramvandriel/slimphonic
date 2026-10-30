@@ -107,6 +107,8 @@ mod sample_preview;
 mod selection;
 mod settings;
 mod sndfile;
+#[cfg(test)]
+mod source_audit;
 mod span_edit;
 mod take_drift;
 mod take_timing;
