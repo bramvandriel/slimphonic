@@ -90,6 +90,29 @@ pub(crate) fn snapped_start(beat: f32, grid: crate::span_edit::SnapGrid, snap: b
     crate::span_edit::snap(beat.max(0.0), grid, snap)
 }
 
+/// Where a placed clip `len` beats long, dragged to start at `beat`, lands: whichever of
+/// its two edges is nearer a grid line snaps to it, the left one on a tie, never before the
+/// song start (Bram, 2026-10-30: a stretched or trimmed clip off the grid's length still
+/// ends on the grid). The one rule for every track clip's move and its landing preview;
+/// notes and the loop range snap their start alone (`snapped_start`).
+pub(crate) fn snapped_move(
+    beat: f32,
+    len: f32,
+    grid: crate::span_edit::SnapGrid,
+    snap: bool,
+) -> f32 {
+    let by_start = snapped_start(beat, grid, snap);
+    if !snap || len <= 0.0 {
+        return by_start;
+    }
+    let by_end = crate::span_edit::snap(beat + len, grid, true) - len;
+    if by_end >= 0.0 && (by_end - beat).abs() < (by_start - beat).abs() {
+        by_end
+    } else {
+        by_start
+    }
+}
+
 /// Where a clip newly placed (stamped or dropped) at `beat` lands: the
 /// left-biased `snap_place`, never before the song start.
 pub(crate) fn snapped_place(beat: f32, grid: crate::span_edit::SnapGrid, snap: bool) -> f32 {
@@ -252,6 +275,31 @@ pub(crate) fn apply_resize<T: PlacedClip>(
 #[cfg(test)]
 mod placement_tests {
     use super::*;
+
+    /// A clip whose length is off the grid snaps by whichever edge is nearer a line; on
+    /// the grid's length, or with Snap off, it is the start alone.
+    #[test]
+    fn a_moved_clip_snaps_by_its_nearer_edge() {
+        let grid = crate::span_edit::SnapGrid::new(1, crate::time_signature::TimeSignature::COMMON);
+        assert_eq!(snapped_move(4.4, 2.5, grid, true), 4.5, "the end at 7");
+        assert_eq!(snapped_move(4.2, 2.5, grid, true), 4.0, "the start at 4");
+        assert_eq!(
+            snapped_move(4.25, 2.5, grid, true),
+            4.0,
+            "a tie keeps the start"
+        );
+        assert_eq!(
+            snapped_move(4.4, 2.0, grid, true),
+            4.0,
+            "a whole length: one answer"
+        );
+        assert_eq!(snapped_move(4.4, 2.5, grid, false), 4.4);
+        assert_eq!(
+            snapped_move(-0.3, 0.4, grid, true),
+            0.0,
+            "never before the start"
+        );
+    }
 
     #[test]
     fn effective_length_follows_the_clip_until_pinned() {

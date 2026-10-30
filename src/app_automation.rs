@@ -633,6 +633,7 @@ impl SlimphonicApp {
     ) {
         self.move_placed_clip(
             |t| &mut t.automation_instances,
+            crate::ClipKind::Automation,
             source_idx,
             instance_id,
             target_idx,

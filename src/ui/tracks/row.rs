@@ -2819,12 +2819,20 @@ pub(super) fn draw_row_drop_targets(
             if let Some(len) = row.dragging_clip_len {
                 // Keep the grab point under the cursor.
                 let raw_beat = lane_beat - row.dragging_grab_offset_beats;
-                let place = if row.dragging_is_move {
-                    crate::clip_placement::snapped_start
+                let snapped = if row.dragging_is_move {
+                    crate::clip_placement::snapped_move(
+                        raw_beat,
+                        len,
+                        row.snap_grid(),
+                        row.effective_snap,
+                    )
                 } else {
-                    crate::clip_placement::snapped_place
+                    crate::clip_placement::snapped_place(
+                        raw_beat,
+                        row.snap_grid(),
+                        row.effective_snap,
+                    )
                 };
-                let snapped = place(raw_beat, row.snap_grid(), row.effective_snap);
                 draw_landing_preview(ui, row.view, lane_rect, snapped, len);
             }
         }

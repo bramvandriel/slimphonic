@@ -192,6 +192,8 @@ pub(crate) struct SelectedClipInstance {
 pub(crate) struct SetDragPlan {
     pub members: Vec<(usize, SelectedClipInstance, Placement)>,
     dragged_start: f32,
+    /// The dragged clip's length: either of its edges snaps (`snapped_move`).
+    dragged_len: f32,
     grab_offset_beats: f32,
 }
 
@@ -206,8 +208,12 @@ impl SetDragPlan {
         grid: crate::span_edit::SnapGrid,
         snap: bool,
     ) -> f32 {
-        let new_start =
-            crate::clip_placement::snapped_start(cursor_beat - self.grab_offset_beats, grid, snap);
+        let new_start = crate::clip_placement::snapped_move(
+            cursor_beat - self.grab_offset_beats,
+            self.dragged_len,
+            grid,
+            snap,
+        );
         let earliest = self
             .members
             .iter()
@@ -851,9 +857,13 @@ impl SlimphonicApp {
             return None;
         }
         let dragged_start = members.iter().find(|m| m.1 == dragged)?.2.start_beat;
+        let (_, dragged_len) =
+            self.clip_libraries()
+                .span(self.tracks.get(source_idx)?, kind, instance_id)?;
         Some(SetDragPlan {
             members,
             dragged_start,
+            dragged_len,
             grab_offset_beats,
         })
     }
@@ -1168,12 +1178,13 @@ impl SlimphonicApp {
         }
     }
 
-    /// Repositions a placed clip (snapped unless `snap` is false), moving
-    /// it to another track if dropped there. `list` picks the kind's own
-    /// instance list on a track.
+    /// Repositions a placed clip (snapped unless `snap` is false, by either edge,
+    /// `snapped_move`), moving it to another track if dropped there. `list` picks the
+    /// kind's own instance list on a track, `kind` names it.
     pub(crate) fn move_placed_clip<T: PlacedClip>(
         &mut self,
         list: fn(&mut Track) -> &mut Vec<T>,
+        kind: ClipKind,
         source_idx: usize,
         instance_id: u64,
         target_idx: usize,
@@ -1181,8 +1192,13 @@ impl SlimphonicApp {
         snap: bool,
     ) {
         self.push_app_undo();
+        let len = self
+            .tracks
+            .get(source_idx)
+            .and_then(|track| self.clip_libraries().span(track, kind, instance_id))
+            .map_or(0.0, |(_, len)| len);
         let new_start_beat =
-            crate::clip_placement::snapped_start(new_start_beat, self.snap_grid(), snap);
+            crate::clip_placement::snapped_move(new_start_beat, len, self.snap_grid(), snap);
         if source_idx == target_idx {
             if let Some(track) = self.tracks.get_mut(source_idx) {
                 if let Some(inst) = list(track).iter_mut().find(|c| c.id() == instance_id) {
@@ -1347,6 +1363,24 @@ mod clip_kind_dispatch_tests {
         app.time_sig_den = 4;
         app.move_midi_instance(track, inst_id, track, 3.4, true);
         assert_eq!(app.tracks[track].midi_instances[0].start_beat, 3.0);
+    }
+
+    /// A moved clip off the grid's length lands with its end on the grid when the end is
+    /// nearer a line than the start (`snapped_move`).
+    #[test]
+    fn a_moved_clip_ends_on_the_grid_when_its_end_is_nearer() {
+        let mut app = app();
+        app.grid_division = 1;
+        let track = app.add_track_with_name("Keys".into());
+        let midi_id = app.create_midi_clip(Some(track));
+        app.place_clip(track, LoadedClip::new(ClipRef::Midi(midi_id)), 0.0, true);
+        let inst = &mut app.tracks[track].midi_instances[0];
+        inst.placement.length = crate::clip_placement::PlacementLength::Pinned(2.5);
+        let inst_id = inst.id;
+        app.move_midi_instance(track, inst_id, track, 4.4, true);
+        assert_eq!(app.tracks[track].midi_instances[0].start_beat, 4.5);
+        app.move_midi_instance(track, inst_id, track, 8.2, true);
+        assert_eq!(app.tracks[track].midi_instances[0].start_beat, 8.0);
     }
 
     /// Stamp, Ctrl+drag duplicate and remove each go through one

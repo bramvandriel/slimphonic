@@ -425,6 +425,7 @@ impl SlimphonicApp {
     ) {
         self.move_placed_clip(
             |t| &mut t.sample_instances,
+            crate::ClipKind::Sample,
             source_idx,
             instance_id,
             target_idx,

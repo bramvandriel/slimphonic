@@ -888,6 +888,7 @@ impl SlimphonicApp {
     ) {
         self.move_placed_clip(
             |t| &mut t.midi_instances,
+            crate::ClipKind::Midi,
             source_idx,
             instance_id,
             target_idx,

@@ -630,7 +630,10 @@ line closer than one division (`min_length_from`/`min_length_to`).
 Placing a new note or clip (piano-roll click, stamping the loaded clip, a
 Browser/file/generator drop and its landing preview) uses `snap_place`,
 left-biased: the cell's left line through two thirds of the cell; moves,
-trims, nudges and quantize keep nearest-line `snap`. Frames:
+trims, nudges and quantize keep nearest-line `snap`. A placed clip's move (one clip or a
+set, and its landing preview) snaps by whichever edge is nearer a line,
+`clip_placement::snapped_move`, so a clip off the grid's length can end on the grid;
+notes and the loop range snap their start alone. Frames:
 song beats on the Tracks pane (`SlimphonicApp::snap_grid`), clip content beats
 in the piano roll (notes, quantize, loop markers), a placed automation clip's
 points in its lane's frame seen from its content 0
