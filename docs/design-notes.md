@@ -2068,7 +2068,9 @@ Added the same evening: a `manual-link` entry
 - **20261029. Online libraries** (`plans/20261029.OnlineLibraries.md`, reviewed by two fresh
   reviewers; section 7 binding; built 2026-10-30, branch `online-libraries`). Splice,
   BandLab and Freesound as their real websites in an editor window, their downloads in
-  `~/Samples/Online/<Service>/`, listed under "Online libraries" in the Samples tab. Came
+  `~/Samples/Online/<Service>/<yyyy-mm-dd>/` (a folder per day since Bram's 2026-10-30
+  test, packs unpacked inside it; a name downloaded again replaces its copy in any earlier
+  day folder), listed under "Online libraries" in the Samples tab. Came
   from a Python WebKitGTK prototype Bram tested live (`tools/web_sounds_probe/`).
   - **Decided:** a web child of our own binary (`SLIMPHONIC_WEB`) with GTK 3 and WebKitGTK
     4.1 loaded by dlopen, never in the app process (Bram's D1); the window on the plugin

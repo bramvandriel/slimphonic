@@ -15,7 +15,7 @@ the record: `docs/design-notes.md`, "Online libraries".
 | `src/online_libraries/recipe.rs` | A site's recipe as data (`sites/<id>.json` + its CSS and JS), `sign_in_state`, `checks_sign_in_on`, `redirects_to_login_from`; `UserLibrary` (one the user added: name, search page, login page) and `OnlineLibrarySettings` (hidden ids, added libraries, in the settings file); `active`, the one rule of which libraries show (never none); `validate` runs in a test. |
 | `src/online_libraries/sign_in.rs` | `TabSignIn`, one tab's sign-in state machine (login once, home once after signing in, mismatch at the deadline), and the watcher script. Pure. |
 | `src/online_libraries/check.rs` | The online check's verdicts (missing, unexpected, unparsable, blocked) and its page script. Pure. |
-| `src/online_libraries/downloads.rs` | A download's way from `.incoming/<n>` into `<Service>/` under a name reserved when it started. No GTK. |
+| `src/online_libraries/downloads.rs` | A download's way from `.incoming/<n>` into `<Service>/<yyyy-mm-dd>/`, the day it started, under a name reserved then; the same name in earlier day folders goes (`remove_earlier_copies`). No GTK. |
 | `src/online_libraries/names.rs` | Download names made safe, `unique_name`, the download kinds, archive stems, macOS litter, `path_is_inside`. Pure. |
 | `src/online_libraries/protocol.rs` | The JSON-lines protocol between the app and its web child (`Command`, `Event`), the bounded line reader. |
 | `src/online_libraries/sites/` | The recipes: `<id>.json`, Splice's compact stylesheet, BandLab's `keep_scroll.js`, and `outline.js` (the page outline the checks write). |
@@ -26,7 +26,7 @@ the record: `docs/design-notes.md`, "Online libraries".
 | `src/online_libraries/recipe_tests.rs` | Test-only: the shipped recipes are valid, `validate` names each broken rule, hosts and sign-in rules. |
 | `src/online_libraries/sign_in_tests.rs` | Test-only: `TabSignIn` (login once, home once, mismatch at the deadline, the bar's toggle) and the watcher script. |
 | `src/online_libraries/check_tests.rs` | Test-only: the online check's verdicts and its page script. |
-| `src/online_libraries/downloads_tests.rs` | Test-only: `.incoming` to the service's folder, same-name downloads, failures, stale files. |
+| `src/online_libraries/downloads_tests.rs` | Test-only: `.incoming` to the service's day folder, same-name downloads across days, failures, stale files. |
 | `src/online_libraries/names_tests.rs` | Test-only: name cleaning, uniqueness, download kinds, macOS litter, `path_is_inside`. |
 | `src/online_libraries/protocol_tests.rs` | Test-only: the protocol's round trips, wire format, skipped lines and the bounded reader. |
 | `src/online_libraries/child/tests.rs` | Test-only: the child's arguments and its library loading. |

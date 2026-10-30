@@ -621,7 +621,11 @@ impl OnlineLibraries {
         let Some(tab) = self.tab_of(&site) else {
             return;
         };
-        let folder = self.folder(tab);
+        // Unpacked beside the archive: its day folder (`downloads.rs`).
+        let folder = archive
+            .parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| self.folder(tab));
         let incoming = self.download_root.join(INCOMING_DIR);
         let (tx, rx) = mpsc::channel();
         spawn_thread("online-unpack", move || {
@@ -669,7 +673,14 @@ impl crate::SlimphonicApp {
                         Some(format!("{name} is in Online libraries / {service}"));
                     // The new file shows, selected, in its service's open row.
                     self.sample_dir_cache.clear();
-                    self.online.reveal = self.online.tab_of(&site);
+                    let tab = self.online.tab_of(&site);
+                    self.online.reveal = tab;
+                    // Its day folder opens too (`downloads.rs`).
+                    if let (Some(tab), Some(day)) = (tab, path.parent()) {
+                        if let Some(open) = self.online.expanded.get_mut(tab) {
+                            open.insert(day.to_path_buf());
+                        }
+                    }
                     self.browser_selection.sample = Some(path.clone());
                 }
                 Notice::ForProject { path } => {
@@ -743,11 +754,13 @@ pub(crate) fn unpack_pack(
         let stem = archive_stem(&name);
         let target = folder.join(&stem);
         std::fs::create_dir_all(folder).map_err(|e| e.to_string())?;
-        // The same pack downloaded again replaces the first (as a file does).
+        // The same pack downloaded again replaces the first (as a file does), whichever
+        // day it came.
         if target.is_dir() {
             std::fs::remove_dir_all(&target).map_err(|e| e.to_string())?;
         }
         std::fs::rename(&tmp, &target).map_err(|e| e.to_string())?;
+        crate::online_libraries::downloads::remove_earlier_copies(folder, &stem);
         Ok::<_, String>(target)
     })();
     match unpacked {
