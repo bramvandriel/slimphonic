@@ -1,0 +1,572 @@
+use super::*;
+use crate::InstrumentKind;
+use eframe::egui;
+
+fn empty_dir(name: &str) -> PathBuf {
+    let dir =
+        std::env::temp_dir().join(format!("slimphonic_save_as_{name}_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+/// The reported bug: saving a never-saved project emptied it. Save As
+/// must keep everything open and write it all to the new folder.
+#[test]
+fn save_as_keeps_the_open_project_and_reloads_it_intact() {
+    crate::settings::with_temp_config_home(|| {
+        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        let synth = app.add_track(InstrumentKind::TriadicSynth);
+        let clip = app.create_midi_clip(Some(synth));
+        app.create_midi_instance(synth, clip, 0.0);
+        app.add_track(InstrumentKind::Bus);
+        let track_count = app.tracks.len();
+
+        let dir = empty_dir("keeps");
+        app.save_project_as(dir.clone()).expect("save as");
+        assert_eq!(app.tracks.len(), track_count, "nothing may be cleared");
+        assert_eq!(app.midi_library.len(), 1);
+        assert_eq!(app.project_dir.as_deref(), Some(dir.as_path()));
+        assert!(is_project_dir(&dir));
+
+        let mut reopened = SlimphonicApp::new(egui::Context::default(), None, None);
+        reopened.open_project(dir.clone()).expect("open");
+        assert_eq!(reopened.tracks.len(), track_count);
+        assert_eq!(reopened.midi_library.len(), 1);
+        std::fs::remove_dir_all(&dir).ok();
+    });
+}
+
+/// "Change color" picks on a track, a sample clip and an automation
+/// clip come back after a reload, as do picks on the normally neutral
+/// Bus, Automation and Samples tracks; an unpicked track stays
+/// name-derived.
+#[test]
+fn colour_picks_survive_save_and_reload() {
+    crate::settings::with_temp_config_home(|| {
+        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        let synth = app.add_track(InstrumentKind::TriadicSynth);
+        let samples = app.add_track(InstrumentKind::Sample);
+        let wav =
+            crate::app_samples::sample_clip_instance_tests::temp_wav("colour_picks", 44100, 4410);
+        app.create_sample_instance(samples, &wav, 0.0);
+        let automation = app.add_automation_track();
+        let clip_id = app.create_automation_clip(4.0);
+        app.create_automation_instance(automation, clip_id, 0.0);
+        let (a, b, c) = (
+            name_color::swatch_color(0, 1),
+            name_color::swatch_color(3, 4),
+            name_color::swatch_color(7, 7),
+        );
+        app.set_track_color(synth, Some(a));
+        let sample_id = app.sample_library[0].id;
+        app.set_clip_color(crate::ClipRef::Sample(sample_id), Some(b));
+        app.set_clip_color(crate::ClipRef::Automation(clip_id), Some(c));
+        let neutral = [
+            app.add_track(InstrumentKind::Bus),
+            automation,
+            app.add_track(InstrumentKind::Sample),
+        ];
+        let neutral_pick = |n: usize| name_color::swatch_color(n + 1, 2 * n);
+        for (n, &idx) in neutral.iter().enumerate() {
+            app.set_track_color(idx, Some(neutral_pick(n)));
+        }
+
+        let dir = empty_dir("colour_picks");
+        app.save_project_as(dir.clone()).expect("save as");
+        let mut reopened = SlimphonicApp::new(egui::Context::default(), None, None);
+        reopened.open_project(dir.clone()).expect("open");
+        assert_eq!(reopened.tracks[synth].color_override, Some(a));
+        assert_eq!(reopened.tracks[samples].color_override, None);
+        assert_eq!(reopened.sample_library[0].color_override, Some(b));
+        assert_eq!(reopened.automation_library[0].color_override, Some(c));
+        for (n, &idx) in neutral.iter().enumerate() {
+            assert_eq!(reopened.tracks[idx].kind, app.tracks[idx].kind);
+            assert_eq!(
+                crate::ui::tracks::track_color(&reopened.tracks[idx]),
+                neutral_pick(n)
+            );
+        }
+        std::fs::remove_dir_all(&dir).ok();
+        let _ = std::fs::remove_file(wav);
+    });
+}
+
+/// A chain switched off, a track's and Master's, is still off after a
+/// reload; a project without the fields loads with both on.
+#[test]
+fn a_chain_switched_off_stays_off_across_save_and_reload() {
+    crate::settings::with_temp_config_home(|| {
+        let on_fake = || {
+            let (backend, _driver) = crate::audio_backend::fake::FakeBackend::new((48_000, 48_000));
+            let engine = crate::audio::AudioEngine::with_backend(Box::new(backend)).unwrap();
+            SlimphonicApp::new(egui::Context::default(), Some(engine), None)
+        };
+        let mut app = on_fake();
+        let off = app.add_track(InstrumentKind::Bus);
+        let on = app.add_track(InstrumentKind::Bus);
+        app.tracks[off].track.effects.set_enabled(false);
+        app.audio
+            .as_ref()
+            .unwrap()
+            .master_effects
+            .set_enabled(false);
+
+        let dir = empty_dir("chain_off");
+        app.save_project_as(dir.clone()).expect("save as");
+        let mut reopened = on_fake();
+        reopened.open_project(dir.clone()).expect("open");
+        assert!(!reopened.tracks[off].track.effects.is_enabled());
+        assert!(reopened.tracks[on].track.effects.is_enabled());
+        assert!(!reopened.audio.as_ref().unwrap().master_effects.is_enabled());
+
+        let path = dir.join("project.json");
+        let mut json: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        json.as_object_mut().unwrap().remove("master_effects_off");
+        for track in json["tracks"].as_array_mut().unwrap() {
+            track.as_object_mut().unwrap().remove("effects_off");
+        }
+        std::fs::write(&path, serde_json::to_string(&json).unwrap()).unwrap();
+        let mut old = on_fake();
+        old.open_project(dir.clone())
+            .expect("open without the fields");
+        assert!(old.tracks.iter().all(|t| t.track.effects.is_enabled()));
+        assert!(old.audio.as_ref().unwrap().master_effects.is_enabled());
+        std::fs::remove_dir_all(&dir).ok();
+    });
+}
+
+/// A Master-chain effect's sidechain source track survives save and
+/// reload (the id is remapped onto the reloaded track).
+#[test]
+fn a_master_effects_sidechain_source_survives_save_and_reload() {
+    crate::settings::with_temp_config_home(|| {
+        let on_fake = || {
+            let (backend, _driver) = crate::audio_backend::fake::FakeBackend::new((48_000, 48_000));
+            let engine = crate::audio::AudioEngine::with_backend(Box::new(backend)).unwrap();
+            SlimphonicApp::new(egui::Context::default(), Some(engine), None)
+        };
+        let mut app = on_fake();
+        app.add_track(InstrumentKind::Bus);
+        let source = app.add_track(InstrumentKind::Bus);
+        let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("plugins/slimphonic_gate/gate.clap");
+        let info = crate::clap_host::plugins_in_file(&path)
+            .expect("the bundled gate scans")
+            .remove(0);
+        let master = app.audio.as_ref().unwrap().master_effects.clone();
+        app.add_effect_to_chain(&master, &crate::AnyPluginInfo::from_arc(Arc::new(info)));
+        master.snapshot()[0].set_sidechain_source(Some(app.tracks[source].id));
+
+        let dir = empty_dir("master_sidechain");
+        app.save_project_as(dir.clone()).expect("save as");
+        let mut reopened = on_fake();
+        reopened.open_project(dir.clone()).expect("open");
+        let back = reopened.audio.as_ref().unwrap().master_effects.snapshot();
+        assert_eq!(back[0].sidechain_source(), Some(reopened.tracks[source].id));
+        std::fs::remove_dir_all(&dir).ok();
+    });
+}
+
+/// The MIDI source rides beside the sidechain source, the same remap.
+#[test]
+fn a_master_effects_midi_source_survives_save_and_reload() {
+    crate::settings::with_temp_config_home(|| {
+        let on_fake = || {
+            let (backend, _driver) = crate::audio_backend::fake::FakeBackend::new((48_000, 48_000));
+            let engine = crate::audio::AudioEngine::with_backend(Box::new(backend)).unwrap();
+            SlimphonicApp::new(egui::Context::default(), Some(engine), None)
+        };
+        let mut app = on_fake();
+        app.add_track(InstrumentKind::Bus);
+        let source = app.add_track(InstrumentKind::Bus);
+        let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("plugins/slimphonic_gate/gate.clap");
+        let info = crate::clap_host::plugins_in_file(&path)
+            .expect("the bundled gate scans")
+            .remove(0);
+        let master = app.audio.as_ref().unwrap().master_effects.clone();
+        app.add_effect_to_chain(&master, &crate::AnyPluginInfo::from_arc(Arc::new(info)));
+        master.snapshot()[0].set_midi_source(Some(app.tracks[source].id));
+
+        let dir = empty_dir("master_midi_source");
+        app.save_project_as(dir.clone()).expect("save as");
+        let mut reopened = on_fake();
+        reopened.open_project(dir.clone()).expect("open");
+        let back = reopened.audio.as_ref().unwrap().master_effects.snapshot();
+        assert_eq!(back[0].midi_source(), Some(reopened.tracks[source].id));
+        assert_eq!(back[0].sidechain_source(), None);
+        std::fs::remove_dir_all(&dir).ok();
+    });
+}
+
+/// Opening a project replaces the Master chain instead of stacking the
+/// loaded slots under the old ones.
+#[test]
+fn opening_a_project_clears_the_master_effect_chain_first() {
+    crate::settings::with_temp_config_home(|| {
+        let on_fake = || {
+            let (backend, _driver) = crate::audio_backend::fake::FakeBackend::new((48_000, 48_000));
+            let engine = crate::audio::AudioEngine::with_backend(Box::new(backend)).unwrap();
+            SlimphonicApp::new(egui::Context::default(), Some(engine), None)
+        };
+        let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("plugins/slimphonic_gate/gate.clap");
+        let info = Arc::new(
+            crate::clap_host::plugins_in_file(&path)
+                .expect("the bundled gate scans")
+                .remove(0),
+        );
+        let add_master_effect = |app: &mut SlimphonicApp| {
+            let master = app.audio.as_ref().unwrap().master_effects.clone();
+            app.add_effect_to_chain(&master, &crate::AnyPluginInfo::from_arc(info.clone()));
+        };
+        let master_len =
+            |app: &SlimphonicApp| app.audio.as_ref().unwrap().master_effects.snapshot().len();
+
+        let mut empty = on_fake();
+        let empty_dir_path = empty_dir("master_chain_empty");
+        empty
+            .save_project_as(empty_dir_path.clone())
+            .expect("save empty");
+        let mut with_one = on_fake();
+        add_master_effect(&mut with_one);
+        let one_dir = empty_dir("master_chain_one");
+        with_one.save_project_as(one_dir.clone()).expect("save one");
+
+        let mut app = on_fake();
+        add_master_effect(&mut app);
+        assert_eq!(master_len(&app), 1);
+        app.open_project(empty_dir_path.clone())
+            .expect("open empty");
+        assert_eq!(master_len(&app), 0);
+
+        add_master_effect(&mut app);
+        app.open_project(one_dir.clone()).expect("open one");
+        assert_eq!(master_len(&app), 1);
+
+        std::fs::remove_dir_all(&empty_dir_path).ok();
+        std::fs::remove_dir_all(&one_dir).ok();
+    });
+}
+
+/// A Compressor whose saved params say "Sidechain" on (an older build's
+/// visible switch, loaded by name when the state is refused or missing)
+/// but which has no sidechain source opens with its hidden Sidechain
+/// param off: on, it would detect the silent sidechain and never compress.
+#[test]
+fn a_compressor_without_a_source_opens_with_its_sidechain_param_off() {
+    crate::settings::with_temp_config_home(|| {
+        let on_fake = || {
+            let (backend, _driver) = crate::audio_backend::fake::FakeBackend::new((48_000, 48_000));
+            let engine = crate::audio::AudioEngine::with_backend(Box::new(backend)).unwrap();
+            SlimphonicApp::new(egui::Context::default(), Some(engine), None)
+        };
+        let mut app = on_fake();
+        let idx = app.add_track(InstrumentKind::Bus);
+        let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("plugins/slimphonic_compressor/compressor.clap");
+        let info = crate::clap_host::plugins_in_file(&path)
+            .expect("the bundled compressor scans")
+            .remove(0);
+        let handle = app.tracks[idx].track.clone();
+        app.add_effect_to_chain(
+            &handle.effects,
+            &crate::AnyPluginInfo::from_arc(Arc::new(info)),
+        );
+
+        let dir = empty_dir("compressor_sidechain_param");
+        app.save_project_as(dir.clone()).expect("save as");
+        // As an older Compressor's project reads: its state refused
+        // (here: gone), its params saying Sidechain on.
+        let file = dir.join("project.json");
+        let mut json: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        fn edit(v: &mut serde_json::Value, edited: &mut usize) {
+            if let Some(plugin) = v.get_mut("plugin").filter(|p| p.get("params").is_some()) {
+                plugin["state_path"] = serde_json::Value::Null;
+                let params = plugin["params"].as_array_mut().unwrap();
+                for p in params.iter_mut() {
+                    if p[0] == "Sidechain" {
+                        p[1] = serde_json::json!(1.0);
+                        *edited += 1;
+                    }
+                }
+            }
+            match v {
+                serde_json::Value::Object(map) => map.values_mut().for_each(|c| edit(c, edited)),
+                serde_json::Value::Array(items) => items.iter_mut().for_each(|c| edit(c, edited)),
+                _ => {}
+            }
+        }
+        let mut edited = 0;
+        edit(&mut json, &mut edited);
+        assert_eq!(edited, 1, "the Compressor's saved Sidechain param");
+        std::fs::write(&file, serde_json::to_string(&json).unwrap()).unwrap();
+
+        let mut reopened = on_fake();
+        reopened.open_project(dir.clone()).expect("open");
+        let slot = reopened.tracks[idx].track.effects.snapshot()[0].clone();
+        let control = crate::effects::find_control(
+            &slot.controls,
+            crate::effects::SIDECHAIN_FOLLOWS_SOURCE_PARAM,
+        )
+        .expect("the Compressor's hidden Sidechain param");
+        assert_eq!(slot.sidechain_source(), None);
+        assert_eq!(control.value.get(), 0.0, "no source, so no sidechain");
+        reopened.graceful_shutdown_plugins();
+        app.graceful_shutdown_plugins();
+        std::fs::remove_dir_all(&dir).ok();
+    });
+}
+
+/// A MIDI clip's loop travels in the clip's own .mid, as loopStart/
+/// loopEnd markers.
+/// The loop range survives a save and an open, and the opened project
+/// starts from its range start, stopped. A New project has none.
+#[test]
+fn the_loop_range_survives_save_and_reload() {
+    crate::settings::with_temp_config_home(|| {
+        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        app.song_loop.range = crate::loop_range::LoopRange::new(4.0, 10.5);
+        let dir = empty_dir("loop_range");
+        app.save_project_as(dir.clone()).expect("save as");
+
+        let mut reopened = SlimphonicApp::new(egui::Context::default(), None, None);
+        reopened.click_ruler_at(7.0);
+        reopened.open_project(dir.clone()).expect("open");
+        let range = reopened.song_loop.range.expect("a range");
+        assert_eq!((range.start(), range.end()), (4.0, 10.5));
+        assert!(reopened.song_loop.enabled);
+        assert_eq!(reopened.transport_start.start_beat, 4.0);
+        assert!(reopened.transport_start.at_start_position);
+        assert!(!reopened.playing);
+
+        reopened.reset_to_blank_project();
+        assert_eq!(reopened.song_loop.range, None);
+        assert_eq!(reopened.transport_start.start_beat, 0.0);
+        std::fs::remove_dir_all(&dir).ok();
+    });
+}
+
+/// A hand-edited range that can't be one is dropped and reported; the
+/// rest of the project loads.
+#[test]
+fn a_corrupt_loop_range_is_dropped_with_a_warning() {
+    crate::settings::with_temp_config_home(|| {
+        for (start, end) in [(8.0, 4.0), (-2.0, 4.0), (4.0, 4.0)] {
+            let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+            let dir = empty_dir("corrupt_loop_range");
+            app.save_project_as(dir.clone()).expect("save as");
+            let mut file = project::read(&dir).unwrap();
+            file.loop_range = Some(project::LoopRangeData { start, end });
+            project::write(&dir, &file).unwrap();
+
+            let mut reopened = SlimphonicApp::new(egui::Context::default(), None, None);
+            reopened.open_project(dir.clone()).expect("open");
+            assert_eq!(reopened.song_loop.range, None);
+            assert_eq!(reopened.transport_start.start_beat, 0.0);
+            let msg = reopened.status_message.clone().unwrap_or_default();
+            assert!(msg.contains("loop range"), "{start}..{end}: {msg:?}");
+            std::fs::remove_dir_all(&dir).ok();
+        }
+    });
+}
+
+#[test]
+fn a_midi_clips_loop_markers_survive_save_and_reload() {
+    crate::settings::with_temp_config_home(|| {
+        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        let synth = app.add_track(InstrumentKind::TriadicSynth);
+        let clip = app.create_midi_clip(Some(synth));
+        app.midi_library[0].loop_start = 4.0;
+        app.midi_library[0].loop_end = 12.0;
+        app.create_midi_instance(synth, clip, 0.0);
+
+        let dir = empty_dir("loop_point");
+        app.save_project_as(dir.clone()).expect("save as");
+        let mut reopened = SlimphonicApp::new(egui::Context::default(), None, None);
+        reopened.open_project(dir.clone()).expect("open");
+        assert_eq!(reopened.midi_library[0].loop_markers(), (4.0, 12.0));
+        std::fs::remove_dir_all(&dir).ok();
+    });
+}
+
+/// Notes saved out of start order come back numbered in the `.mid`'s
+/// order, so the expressions are matched through the id the note will
+/// have after the reload.
+fn clip_with_expression_notes(app: &mut SlimphonicApp, track: usize) -> u64 {
+    use crate::midi_clip::{MidiNote, NoteExpressionKind as K};
+    let clip = app.create_midi_clip(Some(track));
+    let note = |id, pitch, start| MidiNote {
+        id,
+        note: pitch,
+        start_beat: start,
+        length_beats: 1.0,
+        velocity: 90,
+        release_velocity: 64,
+        expressions: Vec::new(),
+    };
+    let mut late = note(7, 67, 2.0);
+    late.set_expression(K::Pan, -0.5);
+    late.set_expression(K::Tuning, 2.0);
+    late.set_expression(K::Pressure, 0.3);
+    late.release_velocity = 100;
+    let mut early = note(3, 60, 0.0);
+    early.set_expression(K::Tuning, -1.5);
+    let plain = note(9, 64, 1.0);
+    app.midi_library[0].notes = vec![late, early, plain];
+    clip
+}
+
+#[test]
+fn note_expressions_and_release_velocity_survive_save_and_reload_by_note() {
+    use crate::midi_clip::NoteExpressionKind as K;
+    crate::settings::with_temp_config_home(|| {
+        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        let synth = app.add_track(InstrumentKind::TriadicSynth);
+        let clip = clip_with_expression_notes(&mut app, synth);
+        app.create_midi_instance(synth, clip, 0.0);
+
+        let dir = empty_dir("note_expressions");
+        app.save_project_as(dir.clone()).expect("save as");
+        let file = project::read(&dir).unwrap();
+        let entries = &file.midi_library[0].note_expressions;
+        assert_eq!(
+            entries.len(),
+            1,
+            "only the pan: tuning and pressure ride in the .mid as MPE: {entries:?}"
+        );
+        let mut reopened = SlimphonicApp::new(egui::Context::default(), None, None);
+        reopened.open_project(dir.clone()).expect("open");
+        let msg = reopened.status_message.clone().unwrap_or_default();
+        assert!(!msg.contains("issues"), "a clean load: {msg:?}");
+        let notes = &reopened.midi_library[0].notes;
+        let by_pitch = |p: u8| notes.iter().find(|n| n.note == p).unwrap();
+        let late = by_pitch(67);
+        assert_eq!(late.expression(K::Pan), -0.5);
+        assert_eq!(late.expression(K::Tuning), 2.0);
+        assert_eq!(
+            late.expression(K::Pressure),
+            38.0 / 127.0,
+            "pressure on the MIDI 1/127 grid"
+        );
+        assert_eq!(late.release_velocity, 100);
+        assert_eq!(by_pitch(60).expression(K::Tuning), -1.5);
+        assert!(!by_pitch(60).has_expression(K::Pan));
+        let plain = by_pitch(64);
+        assert!(
+            plain.expressions.is_empty(),
+            "a note at the defaults stores nothing"
+        );
+        assert_eq!(plain.release_velocity, 64);
+        std::fs::remove_dir_all(&dir).ok();
+    });
+}
+
+#[test]
+fn a_bad_note_expression_entry_is_reported_once_and_skipped() {
+    use crate::midi_clip::NoteExpressionKind as K;
+    crate::settings::with_temp_config_home(|| {
+        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        let synth = app.add_track(InstrumentKind::TriadicSynth);
+        let clip = clip_with_expression_notes(&mut app, synth);
+        app.create_midi_instance(synth, clip, 0.0);
+        let dir = empty_dir("note_expressions_bad");
+        app.save_project_as(dir.clone()).expect("save as");
+        let mut file = project::read(&dir).unwrap();
+        let point = |value| project::ExpressionPointData {
+            offset_beats: 0.0,
+            value,
+        };
+        let entry = |note_id, kind: &str, points| project::NoteExpressionData {
+            note_id,
+            kind: kind.to_string(),
+            points,
+        };
+        // Note 1 is the earliest note (pitch 60), which already has a tuning.
+        file.midi_library[0].note_expressions = vec![
+            entry(1, "vibrato", vec![point(0.5)]),
+            entry(1, "pan", vec![point(4.0)]),
+            entry(1, "pan", vec![]),
+            // Only the .mid holds a tuning: an entry here is invalid.
+            entry(1, "tuning", vec![point(5.0)]),
+            entry(99, "pan", vec![point(0.5)]),
+            entry(1, "pan", vec![point(0.25)]),
+        ];
+        project::write(&dir, &file).unwrap();
+
+        let mut reopened = SlimphonicApp::new(egui::Context::default(), None, None);
+        reopened.open_project(dir.clone()).expect("open");
+        let msg = reopened.status_message.clone().unwrap_or_default();
+        for needle in [
+            "\"tuning\" is not",
+            "vibrato",
+            "out of range",
+            "no usable points",
+            "doesn't exist",
+        ] {
+            assert_eq!(msg.matches(needle).count(), 1, "{needle}: {msg:?}");
+        }
+        let first = reopened.midi_library[0]
+            .notes
+            .iter()
+            .find(|n| n.note == 60)
+            .unwrap();
+        assert_eq!(first.expression(K::Pan), 0.25, "the one good entry applies");
+        assert_eq!(
+            first.expression(K::Tuning),
+            -1.5,
+            "the .mid's own, not the entry's"
+        );
+        assert!(!first.has_expression(K::Pressure));
+        std::fs::remove_dir_all(&dir).ok();
+    });
+}
+
+#[test]
+fn a_midi_clips_editor_range_and_playhead_are_not_saved() {
+    crate::settings::with_temp_config_home(|| {
+        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        let synth = app.add_track(InstrumentKind::TriadicSynth);
+        let clip = app.create_midi_clip(Some(synth));
+        app.create_midi_instance(synth, clip, 0.0);
+        let track_id = app.tracks[synth].id;
+        let instance_id = app.tracks[synth].midi_instances[0].id;
+        app.open_midi_clip_piano_roll(clip, Some((track_id, instance_id)));
+        app.midi_library[0].play_range = Some((1.0, 3.0));
+        app.midi_library[0].editor_playhead = 2.0;
+
+        let dir = empty_dir("editor_range");
+        app.save_project_as(dir.clone()).expect("save as");
+        let mut reopened = SlimphonicApp::new(egui::Context::default(), None, None);
+        reopened.open_project(dir.clone()).expect("open");
+        let c = &reopened.midi_library[0];
+        assert_eq!(c.editor_instance, None);
+        assert_eq!(c.play_range, None);
+        assert_eq!(c.editor_playhead, 0.0);
+        std::fs::remove_dir_all(&dir).ok();
+    });
+}
+
+#[test]
+fn save_as_refuses_a_folder_holding_another_project_but_resaves_its_own() {
+    crate::settings::with_temp_config_home(|| {
+        let other = empty_dir("other");
+        let mut first = SlimphonicApp::new(egui::Context::default(), None, None);
+        first.save_project_as(other.clone()).expect("first save");
+
+        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        app.add_track(InstrumentKind::Bus);
+        assert!(app.save_project_as(other.clone()).is_err());
+        assert_eq!(app.project_dir, None, "a refused Save As changes nothing");
+
+        let own = empty_dir("own");
+        app.save_project_as(own.clone()).expect("save as");
+        app.save_project_as(own.clone())
+            .expect("re-saving its own folder");
+        std::fs::remove_dir_all(&other).ok();
+        std::fs::remove_dir_all(&own).ok();
+    });
+}

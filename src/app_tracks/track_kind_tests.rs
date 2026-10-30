@@ -1,0 +1,767 @@
+use super::*;
+
+#[test]
+pub(crate) fn adding_a_bus_track_sets_bus_kind_and_no_instrument() {
+    let ctx = egui::Context::default();
+    let mut app = SlimphonicApp::new(ctx, None, None);
+    let idx = app.add_track(InstrumentKind::Bus);
+    assert!(app.tracks[idx].kind == TrackKind::Bus);
+    assert!(matches!(app.tracks[idx].slot, InstrumentSlot::Empty));
+}
+
+#[test]
+pub(crate) fn selecting_any_track_never_changes_the_browser_tab() {
+    // Track selection used to jump the Browser to a "relevant" tab;
+    // nothing in the Tracks pane may change the Browser tab.
+    let ctx = egui::Context::default();
+    let mut app = SlimphonicApp::new(ctx, None, None);
+    let instrument_idx = app.add_track(InstrumentKind::Sampler);
+    let sample_idx = app.add_track(InstrumentKind::Sample);
+
+    app.left_tab = ui::LeftTab::Clips;
+    app.select_track(sample_idx);
+    assert_eq!(
+        app.left_tab,
+        ui::LeftTab::Clips,
+        "selecting a Sample track must not disturb an unrelated tab choice"
+    );
+
+    app.left_tab = ui::LeftTab::Clips;
+    app.select_track(instrument_idx);
+    assert_eq!(
+        app.left_tab,
+        ui::LeftTab::Clips,
+        "selecting an Instrument track must not disturb an unrelated tab choice"
+    );
+}
+
+#[test]
+pub(crate) fn only_an_empty_click_steers_the_browser_tab() {
+    // Selection never moves the tab (above); the empty-space clicks that
+    // do are tested through the real panes in `ui/tracks.rs` (lanes and
+    // the headers below the last track) and `ui/effect_drop_tests.rs`
+    // (the Filters & Effects background).
+    let ctx = egui::Context::default();
+    let mut app = SlimphonicApp::new(ctx, None, None);
+    let idx = app.add_track(InstrumentKind::Sampler);
+    app.left_tab = ui::LeftTab::Web;
+    app.click_track(idx, crate::track_selection::ClickMods::Plain);
+    assert_eq!(app.left_tab, ui::LeftTab::Web);
+}
+
+#[test]
+pub(crate) fn loading_a_real_instrument_resets_kind_to_instrument() {
+    let ctx = egui::Context::default();
+    let mut app = SlimphonicApp::new(ctx, None, None);
+    let idx = app.add_track(InstrumentKind::Bus);
+    assert!(app.tracks[idx].kind == TrackKind::Bus);
+
+    app.change_instrument(idx, InstrumentKind::Sampler);
+
+    assert!(
+        app.tracks[idx].kind == TrackKind::Instrument,
+        "loading a real instrument onto a former bus track must clear its Bus kind"
+    );
+}
+
+#[test]
+pub(crate) fn changing_an_instrument_track_to_bus_clears_its_instrument() {
+    let ctx = egui::Context::default();
+    let mut app = SlimphonicApp::new(ctx, None, None);
+    let idx = app.add_track(InstrumentKind::Sampler);
+    assert!(app.tracks[idx].kind == TrackKind::Instrument);
+
+    app.change_instrument(idx, InstrumentKind::Bus);
+
+    assert!(app.tracks[idx].kind == TrackKind::Bus);
+    assert!(matches!(app.tracks[idx].slot, InstrumentSlot::Empty));
+}
+
+#[test]
+pub(crate) fn undo_after_adding_a_bus_track_restores_its_kind_through_the_snapshot_roundtrip() {
+    let ctx = egui::Context::default();
+    let mut app = SlimphonicApp::new(ctx, None, None);
+    app.add_track(InstrumentKind::Sampler);
+    let bus_idx = app.add_track(InstrumentKind::Bus);
+    assert!(app.tracks[bus_idx].kind == TrackKind::Bus);
+
+    app.remove_track(bus_idx);
+    assert!(
+        app.tracks.iter().all(|t| t.kind != TrackKind::Bus),
+        "expected the bus track to be gone after removal"
+    );
+
+    app.undo();
+    assert!(
+        app.tracks.iter().any(|t| t.kind == TrackKind::Bus),
+        "expected undo to restore the removed bus track, kind included"
+    );
+}
+
+#[test]
+pub(crate) fn clear_incoming_connections_never_reroutes_the_freed_tracks_to_master() {
+    let ctx = egui::Context::default();
+    let mut app = SlimphonicApp::new(ctx, None, None);
+    let bus_idx = app.add_track(InstrumentKind::Bus);
+    let synth_idx = app.add_track(InstrumentKind::Sampler);
+    let bus_id = app.tracks[bus_idx].id;
+    app.tracks[synth_idx].route_targets = vec![RouteEdge {
+        target: RouteTarget::Track(bus_id),
+        gain: 100.0,
+    }];
+
+    app.clear_incoming_connections(bus_id);
+
+    assert!(app.tracks[synth_idx].route_targets.is_empty(), "clearing incoming connections must leave the freed track with no route at all, not silently fall back to Master");
+}
+
+#[test]
+pub(crate) fn deleting_a_bus_leaves_tracks_that_only_routed_into_it_with_no_route() {
+    let ctx = egui::Context::default();
+    let mut app = SlimphonicApp::new(ctx, None, None);
+    let bus_idx = app.add_track(InstrumentKind::Bus);
+    let synth_idx = app.add_track(InstrumentKind::Sampler);
+    let bus_id = app.tracks[bus_idx].id;
+    app.tracks[synth_idx].route_targets = vec![RouteEdge {
+        target: RouteTarget::Track(bus_id),
+        gain: 100.0,
+    }];
+
+    app.remove_track(bus_idx);
+
+    let synth = app
+        .tracks
+        .iter()
+        .find(|t| t.id != bus_id)
+        .expect("the synth track should still be there");
+    assert!(synth.route_targets.is_empty(), "deleting a bus must leave tracks that only routed into it with no route at all, not silently fall back to Master");
+}
+
+#[test]
+pub(crate) fn a_sample_track_has_no_instrument() {
+    let ctx = egui::Context::default();
+    let mut app = SlimphonicApp::new(ctx, None, None);
+    let idx = app.add_track(InstrumentKind::Sample);
+    assert!(app.tracks[idx].kind == TrackKind::Sample);
+    // The clip player is its only sound source.
+    assert!(matches!(app.tracks[idx].slot, InstrumentSlot::Empty));
+    assert!(!app.tracks[idx].show_editor, "nothing to open an editor on");
+    assert_eq!(app.tracks[idx].name, "Samples");
+}
+
+#[test]
+pub(crate) fn adding_a_recording_track_sets_recording_kind_with_no_instrument() {
+    let ctx = egui::Context::default();
+    let mut app = SlimphonicApp::new(ctx, None, None);
+    let idx = app.add_track(InstrumentKind::Recording);
+    assert!(app.tracks[idx].kind == TrackKind::Recording);
+    // Recording is a Samples track plus the recording workflow: its
+    // slot is empty like a plain Samples track's.
+    assert!(matches!(app.tracks[idx].slot, InstrumentSlot::Empty));
+    assert_eq!(app.tracks[idx].name, "Record");
+    assert!(
+        app.tracks[idx].audio_input.is_none(),
+        "a fresh Recording track starts unconnected"
+    );
+}
+
+#[test]
+pub(crate) fn recording_track_supports_sample_clips_the_same_as_a_samples_track() {
+    // The structural guarantee behind the two-kind split: anything
+    // gated on `supports_sample_clips` must treat Sample and
+    // Recording identically.
+    assert!(TrackKind::Sample.supports_sample_clips());
+    assert!(TrackKind::Recording.supports_sample_clips());
+    assert!(!TrackKind::Instrument.supports_sample_clips());
+    assert!(!TrackKind::Bus.supports_sample_clips());
+    assert!(!TrackKind::Automation.supports_sample_clips());
+}
+
+#[test]
+pub(crate) fn loading_a_real_instrument_resets_a_sample_track_to_instrument_kind() {
+    let ctx = egui::Context::default();
+    let mut app = SlimphonicApp::new(ctx, None, None);
+    let idx = app.add_track(InstrumentKind::Sample);
+    assert!(app.tracks[idx].kind == TrackKind::Sample);
+
+    app.change_instrument(idx, InstrumentKind::Sampler);
+
+    assert!(
+        app.tracks[idx].kind == TrackKind::Instrument,
+        "loading a real instrument onto a former sample track must clear its Sample kind"
+    );
+}
+
+#[test]
+pub(crate) fn changing_a_recording_track_away_disconnects_its_input() {
+    let ctx = egui::Context::default();
+    let mut app = SlimphonicApp::new(ctx, None, None);
+    let idx = app.add_track(InstrumentKind::Recording);
+    app.tracks[idx].audio_input = Some(AudioInputBinding {
+        source_id: "s".to_string(),
+        source_channels: 2,
+        channels: crate::audio_input::InputChannels::Stereo(0, 1),
+        display_name: "Test".to_string(),
+        arm: ArmState::Off,
+    });
+
+    app.change_instrument(idx, InstrumentKind::Sampler);
+
+    assert!(app.tracks[idx].kind == TrackKind::Instrument);
+    assert!(
+        app.tracks[idx].audio_input.is_none(),
+        "a Samples/Instrument/Bus track must never carry a stale input binding from a former Recording track"
+    );
+}
+
+#[test]
+pub(crate) fn changing_an_instrument_track_to_sample_empties_its_slot() {
+    let ctx = egui::Context::default();
+    let mut app = SlimphonicApp::new(ctx, None, None);
+    let idx = app.add_track(InstrumentKind::Sampler);
+    assert!(app.tracks[idx].kind == TrackKind::Instrument);
+
+    app.change_instrument(idx, InstrumentKind::Sample);
+
+    assert!(app.tracks[idx].kind == TrackKind::Sample);
+    assert!(matches!(app.tracks[idx].slot, InstrumentSlot::Empty));
+    assert!(app.tracks[idx].groovebox.is_none());
+}
+
+#[test]
+pub(crate) fn bus_and_sample_tracks_get_distinct_names_from_each_other() {
+    let ctx = egui::Context::default();
+    let mut app = SlimphonicApp::new(ctx, None, None);
+    let bus_idx = app.add_track(InstrumentKind::Bus);
+    let sample_idx = app.add_track(InstrumentKind::Sample);
+    assert_eq!(app.tracks[bus_idx].name, "Bus");
+    assert_eq!(app.tracks[sample_idx].name, "Samples");
+}
+
+#[test]
+pub(crate) fn strip_slim_prefix_trims_only_a_leading_slimphonic() {
+    assert_eq!(
+        SlimphonicApp::strip_slim_prefix("Slim Parametric EQ"),
+        "Parametric EQ"
+    );
+    assert_eq!(SlimphonicApp::strip_slim_prefix("Slim Delay"), "Delay");
+    // Third-party names are untouched.
+    assert_eq!(SlimphonicApp::strip_slim_prefix("Surge XT"), "Surge XT");
+    // Only with the separating space.
+    assert_eq!(
+        SlimphonicApp::strip_slim_prefix("SlimSomething"),
+        "SlimSomething"
+    );
+}
+
+#[test]
+pub(crate) fn adding_a_bundled_effect_names_its_chain_slot_without_the_slimphonic_prefix() {
+    let Some(eq_info) = clap_host::scan_plugins()
+        .into_iter()
+        .find(|p| p.name == "Slim Parametric EQ")
+    else {
+        eprintln!("skipping: Slim Parametric EQ not found by scan_plugins (build plugins/slimphonic_parametric_eq first)");
+        return;
+    };
+    let ctx = egui::Context::default();
+    let mut app = SlimphonicApp::new(ctx, None, None);
+    let idx = app.add_track(InstrumentKind::TriadicSynth);
+    let handle = app.tracks[idx].track.clone();
+    app.add_effect_to_chain(&handle.effects, &AnyPluginInfo::from_arc(Arc::new(eq_info)));
+    let slots = handle.effects.snapshot();
+    let slot = slots
+        .first()
+        .expect("the EQ should have loaded into a slot");
+    assert_eq!(
+        slot.display_name, "Parametric EQ",
+        "the chain slot's own label should have the redundant 'Slim' prefix trimmed off"
+    );
+}
+
+fn app_with_eq_on_a_synth_track() -> Option<(SlimphonicApp, usize, Arc<effects::EffectSlot>)> {
+    let Some(eq_info) = clap_host::scan_plugins()
+        .into_iter()
+        .find(|p| p.name == "Slim Parametric EQ")
+    else {
+        eprintln!("skipping: Slim Parametric EQ not found by scan_plugins (build plugins/slimphonic_parametric_eq first)");
+        return None;
+    };
+    let ctx = egui::Context::default();
+    let mut app = SlimphonicApp::new(ctx, None, None);
+    let idx = app.add_track(InstrumentKind::TriadicSynth);
+    let handle = app.tracks[idx].track.clone();
+    app.add_effect_to_chain(&handle.effects, &AnyPluginInfo::from_arc(Arc::new(eq_info)));
+    let slot = handle.effects.snapshot()[0].clone();
+    // Drain the load's own touch so the poll's is the first one seen.
+    let _ = parameters::take_pending_touch();
+    Some((app, idx, slot))
+}
+
+#[test]
+pub(crate) fn polling_adopts_a_parameter_the_plugin_changed_itself_and_records_a_touch() {
+    let Some((mut app, idx, slot)) = app_with_eq_on_a_synth_track() else {
+        return;
+    };
+    let before = slot.controls[1].value.get();
+    assert!(!slot.controls[1].is_automation_overridden());
+    let target = if before > 1000.0 { 440.0 } else { 2000.0 };
+    slot.with_clap_effect_mut(|e| e.inject_param_value_for_test(1, target));
+    // Our own EQ doesn't echo the change back as an output event, so
+    // this exercises the plain round-robin path.
+    slot.readouts.take_params_dirty();
+    for _ in 0..64 {
+        app.ui_time += PARAM_POLL_ROUND_ROBIN_INTERVAL_SECS;
+        app.poll_plugin_params();
+        if (slot.controls[1].value.get() - target).abs() < 1.0 {
+            break;
+        }
+    }
+    assert!(
+        (slot.controls[1].value.get() - target).abs() < 1.0,
+        "the DAW-side control should follow the plugin's own value {target}, got {}",
+        slot.controls[1].value.get()
+    );
+    assert!(
+        slot.controls[1].is_automation_overridden(),
+        "a change in the plugin's own GUI takes the parameter over from automation"
+    );
+    let track_id = app.tracks[idx].id;
+    match parameters::take_pending_touch() {
+        Some(parameters::PendingTouch::Resolved(id, name)) => {
+            assert_eq!(
+                id,
+                parameters::ParameterId::PluginParam(
+                    parameters::ParameterOwner::TrackEffect(track_id, slot.id),
+                    1
+                )
+            );
+            assert!(
+                name.ends_with("— Parametric EQ — Band 1 Freq"),
+                "unexpected touch name {name:?}"
+            );
+        }
+        _ => panic!("expected a resolved touch"),
+    }
+}
+
+#[test]
+pub(crate) fn polling_follows_an_instrument_parameter_too() {
+    let ctx = egui::Context::default();
+    let mut app = SlimphonicApp::new(ctx, None, None);
+    let idx = app.add_track(InstrumentKind::TriadicSynth);
+    let _ = parameters::take_pending_touch();
+    let track = app.tracks[idx].track.clone();
+    let InstrumentSlot::Plugin(handle) = &app.tracks[idx].slot else {
+        panic!("expected Clap slot")
+    };
+    let handle = handle.clone();
+    let (index, ctl) = handle
+        .controls
+        .iter()
+        .enumerate()
+        .find(|(_, c)| c.has_name("Osc 3 Unison Voices"))
+        .expect("the synth exposes its unison voice count");
+    let target = if ctl.value.get() > 2.5 { 1.0 } else { 4.0 };
+    track.with_clap_instrument_mut(|i| i.inject_param_value_for_test(index, target));
+    track.instrument_readouts().mark_params_dirty();
+    assert!(!ctl.is_automation_overridden());
+    app.poll_plugin_params();
+    assert!(
+        (ctl.value.get() - target).abs() < 1e-3,
+        "instrument control should follow the plugin's own value {target}, got {}",
+        ctl.value.get()
+    );
+    assert!(
+        ctl.is_automation_overridden(),
+        "adoption latches the override"
+    );
+    let track_id = app.tracks[idx].id;
+    match parameters::take_pending_touch() {
+        Some(parameters::PendingTouch::Resolved(id, name)) => {
+            assert_eq!(
+                id,
+                parameters::ParameterId::PluginParam(
+                    parameters::ParameterOwner::Instrument(track_id),
+                    index
+                )
+            );
+            assert!(
+                name.ends_with("— Osc 3 Unison Voices"),
+                "unexpected touch name {name:?}"
+            );
+        }
+        _ => panic!("expected a resolved touch"),
+    }
+}
+
+#[test]
+pub(crate) fn a_dirty_instance_is_polled_in_full_within_one_frame() {
+    let Some((mut app, _idx, slot)) = app_with_eq_on_a_synth_track() else {
+        return;
+    };
+    let last = slot.controls.len() - 1;
+    let before = slot.controls[last].value.get();
+    let target = if before > 0.5 { 0.0 } else { 1.0 };
+    slot.with_clap_effect_mut(|e| e.inject_param_value_for_test(last, target));
+    slot.readouts.mark_params_dirty();
+    let polled = app.poll_plugin_params();
+    assert!(
+        polled >= slot.controls.len(),
+        "a dirty instance should have every control read, polled {polled}"
+    );
+    assert!(
+        (slot.controls[last].value.get() - target).abs() < 1e-3,
+        "the last control should be adopted in the same frame, got {}",
+        slot.controls[last].value.get()
+    );
+}
+
+#[test]
+pub(crate) fn an_idle_poll_stays_within_its_budget_and_wraps() {
+    let Some((mut app, _idx, _slot)) = app_with_eq_on_a_synth_track() else {
+        return;
+    };
+    app.playing = false;
+    for _ in 0..20 {
+        app.ui_time += PARAM_POLL_ROUND_ROBIN_INTERVAL_SECS;
+        assert!(app.poll_plugin_params() <= PARAM_POLL_BUDGET_IDLE);
+    }
+    app.playing = true;
+    app.ui_time += PARAM_POLL_ROUND_ROBIN_INTERVAL_SECS;
+    assert!(app.poll_plugin_params() <= PARAM_POLL_BUDGET_PLAYING);
+}
+
+/// Frames faster than the round-robin clock read nothing from a plugin
+/// that reported no change of its own, however many frames there are.
+#[test]
+pub(crate) fn the_round_robin_share_runs_on_a_clock_not_per_frame() {
+    let Some((mut app, idx, slot)) = app_with_eq_on_a_synth_track() else {
+        return;
+    };
+    slot.readouts.take_params_dirty();
+    app.tracks[idx]
+        .track
+        .instrument_readouts()
+        .take_params_dirty();
+    app.playing = false;
+    app.ui_time = 10.0;
+    assert_eq!(app.poll_plugin_params(), PARAM_POLL_BUDGET_IDLE);
+    // A 240 Hz display's frames within one interval.
+    for _ in 0..10 {
+        app.ui_time += 1.0 / 240.0;
+        assert_eq!(app.poll_plugin_params(), 0, "an idle plugin isn't asked");
+    }
+    app.ui_time = 11.0;
+    assert_eq!(app.poll_plugin_params(), PARAM_POLL_BUDGET_IDLE);
+}
+
+/// The round-robin sweep passes hidden controls over (VST3 MIDI
+/// proxies) without spending its budget on them.
+#[test]
+pub(crate) fn the_round_robin_sweep_skips_hidden_controls() {
+    let Some((mut app, idx, slot)) = app_with_eq_on_a_synth_track() else {
+        return;
+    };
+    slot.readouts.take_params_dirty();
+    let track = &app.tracks[idx];
+    track.track.instrument_readouts().take_params_dirty();
+    let instrument_controls = match &track.slot {
+        InstrumentSlot::Plugin(handle) => handle.controls.clone(),
+        _ => panic!("a CLAP synth"),
+    };
+    for control in instrument_controls.iter().chain(&slot.controls[1..]) {
+        let meta = control.meta();
+        control.set_meta(effects::ControlMeta {
+            flags: meta.flags.with_hidden(),
+            ..meta
+        });
+    }
+    app.playing = false;
+    app.ui_time = 10.0;
+    assert_eq!(app.poll_plugin_params(), 1, "the one visible control");
+}
+
+#[test]
+pub(crate) fn a_pending_host_write_is_not_clobbered_by_the_poll() {
+    let Some((mut app, _idx, slot)) = app_with_eq_on_a_synth_track() else {
+        return;
+    };
+    // A knob drag the audio thread hasn't processed yet.
+    slot.controls[1].value.set(3000.0);
+    slot.readouts.mark_params_dirty();
+    app.poll_plugin_params();
+    assert_eq!(slot.controls[1].value.get(), 3000.0);
+}
+
+#[test]
+pub(crate) fn adding_a_bundled_instrument_track_by_discovery_names_it_without_the_slimphonic_prefix(
+) {
+    let Some(info) = clap_host::scan_plugins()
+        .into_iter()
+        .find(|p| p.is_instrument() && p.name == "Slim Drum Kit")
+    else {
+        eprintln!("skipping: Slim Drum Kit not found by scan_plugins (build plugins/slimphonic_drumkit first)");
+        return;
+    };
+    let ctx = egui::Context::default();
+    let mut app = SlimphonicApp::new(ctx, None, None);
+    let idx = app.add_track_with_clap_plugin(&info.path, &info.plugin_id, &info.name);
+    assert_eq!(app.tracks[idx].name, "Drum Kit", "a track named after a discovered bundled instrument should have the redundant 'Slim' prefix trimmed off");
+}
+
+/// An open rename stays on its own track when an earlier track is
+/// removed (the deferred `pending_track_removal` path), and closes
+/// when its own track goes.
+#[test]
+fn an_open_track_rename_follows_its_track_across_a_removal() {
+    let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+    let first = app.add_track(InstrumentKind::TriadicSynth);
+    let second = app.add_track(InstrumentKind::TriadicSynth);
+    let second_id = app.tracks[second].id;
+    app.track_rename.start(second_id, "x".to_string());
+    app.finish_remove_track(first);
+    assert_eq!(app.track_rename.target(), Some(&second_id));
+    app.finish_remove_track(0);
+    assert_eq!(app.track_rename.target(), None);
+}
+
+/// Renaming a track into another track's name used to leave two
+/// identical names (reported as "renaming spawned an extra track").
+/// Drives the real UI across two frames, since a `TextEdit` surrenders
+/// focus the frame after it's requested.
+#[test]
+pub(crate) fn renaming_a_track_to_a_colliding_name_is_uniquified_not_left_duplicated() {
+    let ctx = egui::Context::default();
+    let mut app = SlimphonicApp::new(ctx.clone(), None, None);
+    let idx_a = app.add_track(InstrumentKind::TriadicSynth);
+    let idx_b = app.add_track(InstrumentKind::TriadicSynth);
+    assert_eq!(app.tracks[idx_a].name, "Triadic Synth");
+    assert_eq!(app.tracks[idx_b].name, "Triadic Synth 1");
+
+    // Frame 1: start renaming; focus lands next frame.
+    app.track_rename
+        .start(app.tracks[idx_a].id, "Triadic Synth".to_string());
+    let _ = ctx.run(Default::default(), |ctx| {
+        app.draw_central_panel(ctx);
+    });
+
+    // Frame 2: set a colliding name and press Enter for real.
+    *app.track_rename.buffer_mut() = "Triadic Synth 1".to_string();
+    let mut raw = egui::RawInput::default();
+    raw.events.push(egui::Event::Key {
+        key: egui::Key::Enter,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    });
+    let _ = ctx.run(raw, |ctx| {
+        app.draw_central_panel(ctx);
+    });
+
+    assert_eq!(
+        app.tracks.len(),
+        2,
+        "renaming a track must never change the track count"
+    );
+    assert_eq!(
+        app.tracks[idx_b].name, "Triadic Synth 1",
+        "the other track's own name must stay untouched"
+    );
+    assert_ne!(app.tracks[idx_a].name, "Triadic Synth 1", "renaming into a name that collides with another track must not leave two tracks reading the same name");
+    assert!(
+        app.track_rename.target().is_none(),
+        "committing the rename should exit rename mode"
+    );
+}
+
+/// A track name with spaces and digits used to fail the (letters and
+/// digits only) validator and the rename was silently dropped.
+#[test]
+pub(crate) fn renaming_a_track_accepts_spaces_and_digits() {
+    let ctx = egui::Context::default();
+    let mut app = SlimphonicApp::new(ctx.clone(), None, None);
+    let idx = app.add_track(InstrumentKind::TriadicSynth);
+
+    app.track_rename
+        .start(app.tracks[idx].id, "Triadic Synth".to_string());
+    let _ = ctx.run(Default::default(), |ctx| {
+        app.draw_central_panel(ctx);
+    });
+
+    *app.track_rename.buffer_mut() = "  Lead Synth 2 (DI)  ".to_string();
+    let mut raw = egui::RawInput::default();
+    raw.events.push(egui::Event::Key {
+        key: egui::Key::Enter,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    });
+    let _ = ctx.run(raw, |ctx| {
+        app.draw_central_panel(ctx);
+    });
+
+    assert_eq!(app.tracks[idx].name, "Lead Synth 2 (DI)");
+    assert!(app.track_rename.target().is_none());
+}
+
+/// Confirming a rename with Enter also activated the Browser's stale
+/// sample selection ("pressing Enter sometimes generates a new
+/// track"); `browser_active` gates that now.
+#[test]
+pub(crate) fn confirming_a_track_rename_does_not_also_add_a_track_from_a_stale_browser_selection() {
+    let ctx = egui::Context::default();
+    let mut app = SlimphonicApp::new(ctx.clone(), None, None);
+    let idx_a = app.add_track(InstrumentKind::TriadicSynth);
+    assert_eq!(app.tracks.len(), 1);
+
+    // A stale sample selection with the Browser inactive.
+    app.sample_libraries.push(ui::SampleLibrary::new(
+        "Test".to_string(),
+        std::path::PathBuf::from("/nonexistent-test-library"),
+    ));
+    app.browser_selection.sample = Some(std::path::PathBuf::from(
+        "/nonexistent-test-library/kick.wav",
+    ));
+    app.browser_active = false;
+
+    // Frame 1: start renaming.
+    app.track_rename
+        .start(app.tracks[idx_a].id, "Triadic Synth".to_string());
+    let _ = ctx.run(Default::default(), |ctx| {
+        app.draw_file_browser(ctx);
+        app.draw_central_panel(ctx);
+    });
+
+    // Frame 2: confirm with Enter, drawing the Browser too.
+    *app.track_rename.buffer_mut() = "Lead".to_string();
+    let mut raw = egui::RawInput::default();
+    raw.events.push(egui::Event::Key {
+        key: egui::Key::Enter,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    });
+    let _ = ctx.run(raw, |ctx| {
+        app.draw_file_browser(ctx);
+        app.draw_central_panel(ctx);
+    });
+
+    assert_eq!(
+        app.tracks.len(),
+        1,
+        "confirming a rename must never also add a track from a stale Browser selection"
+    );
+    assert_eq!(
+        app.tracks[idx_a].name, "Lead",
+        "the rename itself must still go through normally"
+    );
+    assert_eq!(
+        app.browser_selection.sample,
+        Some(std::path::PathBuf::from("/nonexistent-test-library/kick.wav")),
+        "the Browser's own selection must be left exactly where it was, ready to resume once the user clicks back into it"
+    );
+}
+
+/// The collision test for a Bus track (suspected of still spawning an
+/// extra track).
+#[test]
+pub(crate) fn renaming_a_bus_track_to_a_colliding_name_is_uniquified_not_duplicated() {
+    let ctx = egui::Context::default();
+    let mut app = SlimphonicApp::new(ctx.clone(), None, None);
+    let idx_a = app.add_track(InstrumentKind::Bus);
+    let idx_b = app.add_track(InstrumentKind::Bus);
+    assert_eq!(app.tracks[idx_a].name, "Bus");
+    assert_eq!(app.tracks[idx_b].name, "Bus 1");
+    let total_before = app.tracks.len();
+
+    app.track_rename
+        .start(app.tracks[idx_a].id, "Bus".to_string());
+    let _ = ctx.run(Default::default(), |ctx| {
+        app.draw_central_panel(ctx);
+    });
+
+    *app.track_rename.buffer_mut() = "Bus 1".to_string();
+    let mut raw = egui::RawInput::default();
+    raw.events.push(egui::Event::Key {
+        key: egui::Key::Enter,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    });
+    let _ = ctx.run(raw, |ctx| {
+        app.draw_central_panel(ctx);
+    });
+
+    assert_eq!(
+        app.tracks.len(),
+        total_before,
+        "renaming a Bus track must never change the track count"
+    );
+    assert!(
+        app.tracks.iter().all(|t| t.kind != TrackKind::Instrument),
+        "renaming a Bus track must never create a new Instrument track"
+    );
+    assert_eq!(
+        app.tracks[idx_b].name, "Bus 1",
+        "the other track's own name must stay untouched"
+    );
+    assert_ne!(app.tracks[idx_a].name, "Bus 1", "renaming into a name that collides with another track must not leave two tracks reading the same name");
+    assert!(
+        app.track_rename.target().is_none(),
+        "committing the rename should exit rename mode"
+    );
+}
+
+/// Same as the Bus test above, for an Automation track.
+#[test]
+pub(crate) fn renaming_an_automation_track_to_a_colliding_name_is_uniquified_not_duplicated() {
+    let ctx = egui::Context::default();
+    let mut app = SlimphonicApp::new(ctx.clone(), None, None);
+    let idx_a = app.add_automation_track();
+    let idx_b = app.add_automation_track();
+    assert_eq!(app.tracks[idx_a].name, "Automation");
+    assert_eq!(app.tracks[idx_b].name, "Automation 1");
+    let total_before = app.tracks.len();
+
+    app.track_rename
+        .start(app.tracks[idx_a].id, "Automation".to_string());
+    let _ = ctx.run(Default::default(), |ctx| {
+        app.draw_central_panel(ctx);
+    });
+
+    *app.track_rename.buffer_mut() = "Automation 1".to_string();
+    let mut raw = egui::RawInput::default();
+    raw.events.push(egui::Event::Key {
+        key: egui::Key::Enter,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    });
+    let _ = ctx.run(raw, |ctx| {
+        app.draw_central_panel(ctx);
+    });
+
+    assert_eq!(
+        app.tracks.len(),
+        total_before,
+        "renaming an Automation track must never change the track count"
+    );
+    assert!(
+        app.tracks.iter().all(|t| t.kind != TrackKind::Instrument),
+        "renaming an Automation track must never create a new Instrument track"
+    );
+    assert_eq!(
+        app.tracks[idx_b].name, "Automation 1",
+        "the other track's own name must stay untouched"
+    );
+    assert_ne!(app.tracks[idx_a].name, "Automation 1", "renaming into a name that collides with another track must not leave two tracks reading the same name");
+    assert!(
+        app.track_rename.target().is_none(),
+        "committing the rename should exit rename mode"
+    );
+}

@@ -46,6 +46,13 @@ Paths are relative to `src/`.
 | `app_plugin_host.rs` | Per-frame host services for hosted plugins: main-thread callbacks, run-loop fds, the `clap.log` drain, track hints. |
 | `app_project_io.rs` | Project new/open/save and the sample-folder housekeeping that runs while saving. |
 | `app_project_io/bypass_tests.rs` | Test-only: an effect slot's bypass through a project file, including Master's chain. |
+| `app_project_io/stale_reference_tests.rs` | Test-only: a saved project's references to missing or stale ids. |
+| `app_project_io/save_as_tests.rs` | Test-only: Save As and project-file writing. |
+| `app_project_io/clap_state_project_tests.rs` | Test-only: a CLAP plugin's full state through a project, with real binaries. |
+| `app_project_io/track_id_tests.rs` | Test-only: track ids through save, load and undo. |
+| `app_project_io/input_knob_tests.rs` | Test-only: input knobs through a project file. |
+| `app_project_io/plugin_state_round_trip_tests.rs` | Test-only: every format's saved plugin state through one project file. |
+| `app_project_io/sample_clip_fields_tests.rs` | Test-only: sample-clip fields through a project file. |
 | `app_project_io/missing_plugin_tests.rs` | Test-only: a project opened where its plugins are not installed: slots stay, save back unchanged, links kept. |
 | `app_project_io/placement_tests.rs` | Test-only: a corrupt project.json never puts an impossible placement into the session; bad clips are dropped with a report. |
 | `app_project_io/untrusted_id_tests.rs` | Test-only: ids no Slimphonic writes are refused, and a MIDI claim on a track that cannot play MIDI is dropped with a line. |
@@ -57,6 +64,14 @@ Paths are relative to `src/`.
 | `app_tracks/editor_policy_tests.rs` | Test-only: at most one plugin editor open; closes on a Tracks-pane click, Escape or another editor. |
 | `app_tracks/hidden_editor_tests.rs` | Test-only: a plugin GUI hidden long enough is destroyed, one per call, and rebuilt on next open. |
 | `app_tracks/param_rescan_tests.rs` | Test-only: `clap_host_params` rescan, clear and flush from the test probe through the app's per-frame poll. |
+| `app_tracks/app_instrument_flow_tests.rs` | Test-only: the app-level instrument add, swap and remove flow. |
+| `app_tracks/instrument_naming_tests.rs` | Test-only: instrument track naming. |
+| `app_tracks/track_kind_tests.rs` | Test-only: the track kinds and their per-kind behaviour. |
+| `app_tracks/instrument_editor_lifecycle_tests.rs` | Test-only: the instrument editor's lifecycle. |
+| `app_tracks/undo_reuse_tests.rs` | Test-only: undo reusing plugin instances. |
+| `app_tracks/instrument_swap_editor_tests.rs` | Test-only: editors across an instrument swap. |
+| `app_tracks/multi_track_tests.rs` | Test-only: operations over several selected tracks. |
+| `app_tracks/threads_setting_tests.rs` | Test-only: the Threads setting. |
 | `app_transport.rs` | The song transport: play/pause, stop, the audio-callback watchdog, song and loop-length helpers. |
 | `app_undo.rs` | App-level undo/redo: the snapshot types and the snapshot, push and restore machinery. |
 | `app_undo/effect_chain_undo_tests.rs` | Test-only: effect-chain add, remove and reorder as undo steps, on a track and on Master. |
