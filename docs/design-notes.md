@@ -1564,8 +1564,7 @@ Added the same evening: a `manual-link` entry
   once the mirror got a dirty flag (writers raise it through a hook in `AtomicF32`,
   a 128-block full scan is the net; mix_callback unchanged); forbidden-sleep stays
   82-100 us. Also served:
-  `clap.scratch-memory/1` (one 64-byte aligned buffer per instance, concurrency hint
-  above 1 refused) and per-instance counters of `request_flush`, `request_callback`,
+  `clap.scratch-memory/1` (dropped again on 2026-10-29: a draft extension) and per-instance counters of `request_flush`, `request_callback`,
   `request_restart`, `params.rescan` and `request_process`, shown as rates in the
   wrapper's facts line while non-zero.
 

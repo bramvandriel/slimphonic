@@ -258,13 +258,10 @@ starts over at the wake. The per-plugin "May be put to sleep" switch
 sleeping instrument no longer pays the per-block parameter scan: see the
 mirror's dirty flag, below.
 
-CLAP host extensions beyond the ones in `src/clap_host/CLAUDE.md`'s list:
-`clap.scratch-memory/1` (`clap_host/scratch.rs`): `reserve` is
-`[main-thread & being-activated]`, so it is refused while the plugin processes,
-for a `max_concurrency_hint` above 1 (one buffer per instance; the plugin may ask
-again for less) and above 64 MiB; the buffer is 64-byte aligned, uninitialised
-for the plugin, freed by the next deactivation; `access` is one atomic load of
-the buffer's pointer (null if none), no lock, no allocation. Every host
+The host does not offer the draft `clap.scratch-memory` (dropped 2026-10-29).
+`clap.thread-check`'s `is_audio_thread` is true only inside `lock::as_audio_thread` (the
+callback, graph workers, the audio-role thread, a thread-pool task, a GUI-thread restart
+stand-in), never on a plugin's own threads. Every host
 callback the plugin makes that the GUI may care about (`request_flush`,
 `request_callback`, `request_restart`, `params.rescan`, `request_process`) is
 counted in `PluginReadouts::host_calls` (relaxed `fetch_add`, any thread); the

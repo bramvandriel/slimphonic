@@ -163,11 +163,8 @@ pub(super) struct ClapHostData {
     /// Main thread only; atomic for `Sync`.
     pub(super) curve_dynamic: AtomicBool,
     /// Between activation and deactivation, and start and stop of processing; shared
-    /// with `ClapPluginCore` so host callbacks can tell (`clap.scratch-memory`'s
-    /// `reserve` is refused while processing).
+    /// with `ClapPluginCore` so host callbacks can tell.
     pub(super) lifecycle: crate::plugin_lifecycle::PluginLifecycle,
-    /// `clap.scratch-memory`'s buffer.
-    pub(super) scratch: super::scratch::ScratchMemory,
 }
 
 impl ClapHostData {
@@ -185,7 +182,6 @@ impl ClapHostData {
             unoffered: UnofferedAsks::new(),
             curve_dynamic: AtomicBool::new(false),
             lifecycle: Default::default(),
-            scratch: Default::default(),
         }
     }
 
@@ -398,11 +394,14 @@ unsafe extern "C" fn host_is_main_thread(host: *const ClapHost) -> bool {
     let data = &*((*host).host_data as *const ClapHostData);
     std::thread::current().id() == data.guard.main
 }
-unsafe extern "C" fn host_is_audio_thread(host: *const ClapHost) -> bool {
+unsafe extern "C" fn host_is_audio_thread(_host: *const ClapHost) -> bool {
     #[cfg(test)]
     crate::lock::test_counters::note_plugin_code();
-    let data = &*((*host).host_data as *const ClapHostData);
-    std::thread::current().id() != data.guard.main
+    // Only threads that run audio (the callback, graph workers, the audio-role
+    // thread, a thread-pool task) count; a plugin's own threads do not. A GUI-thread
+    // stand-in for a restart cycle is inside `as_audio_thread` too, so there both
+    // this and `is_main_thread` answer true, as the stand-in intends.
+    crate::lock::is_audio_thread()
 }
 static HOST_THREAD_CHECK: ClapHostThreadCheck = ClapHostThreadCheck {
     is_main_thread: host_is_main_thread,
@@ -918,9 +917,6 @@ pub(super) fn offered_extension(id: &[u8]) -> *const c_void {
         }
         b"clap.thread-check" => &HOST_THREAD_CHECK as *const ClapHostThreadCheck as *const c_void,
         b"clap.params" => &HOST_PARAMS as *const ClapHostParams as *const c_void,
-        b"clap.scratch-memory/1" => {
-            &super::scratch::HOST_SCRATCH_MEMORY as *const ClapHostScratchMemory as *const c_void
-        }
         b"clap.latency" => &HOST_LATENCY as *const ClapHostLatency as *const c_void,
         b"clap.tail" => &HOST_TAIL as *const ClapHostTail as *const c_void,
         b"clap.note-ports" => &HOST_NOTE_PORTS as *const ClapHostNotePorts as *const c_void,

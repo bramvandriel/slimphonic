@@ -376,7 +376,7 @@ impl ThreadPool {
         {
             // Touches no shared state: the in-flight job owns it.
             for i in 0..num_tasks {
-                unsafe { exec(plugin_ptr, i) };
+                crate::lock::as_audio_thread(|| unsafe { exec(plugin_ptr, i) });
             }
             return;
         }
@@ -729,7 +729,7 @@ fn run_available_tasks(s: &Shared) {
         // Reconstructed from the integer stored in `execute`.
         let exec: unsafe extern "C" fn(*const ClapPlugin, u32) =
             unsafe { std::mem::transmute(exec) };
-        unsafe { exec(plugin_ptr, index) };
+        crate::lock::as_audio_thread(|| unsafe { exec(plugin_ptr, index) });
         s.remaining.fetch_sub(1, Ordering::AcqRel);
     }
 }

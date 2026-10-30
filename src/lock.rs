@@ -226,7 +226,32 @@ impl<T> Drop for StructuralGuard<'_, T> {
 pub fn as_audio_thread<R>(f: impl FnOnce() -> R) -> R {
     #[cfg(test)]
     let _scope = test_counters::AudioScope::enter();
+    let _depth = AudioDepth::enter();
     f()
+}
+
+thread_local! {
+    static AUDIO_DEPTH: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// Restores the depth on exit, a panic included.
+struct AudioDepth;
+impl AudioDepth {
+    fn enter() -> Self {
+        AUDIO_DEPTH.with(|d| d.set(d.get() + 1));
+        AudioDepth
+    }
+}
+impl Drop for AudioDepth {
+    fn drop(&mut self) {
+        AUDIO_DEPTH.with(|d| d.set(d.get() - 1));
+    }
+}
+
+/// Whether this thread is inside `as_audio_thread`: what `clap.thread-check`'s
+/// `is_audio_thread` answers.
+pub fn is_audio_thread() -> bool {
+    AUDIO_DEPTH.with(|d| d.get()) > 0
 }
 
 /// Per-thread counts of `AudioMutex` use, for the lock-discipline tests.

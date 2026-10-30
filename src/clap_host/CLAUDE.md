@@ -42,8 +42,6 @@ parameter sync, the shared modules, diagnosing a segfault) is in
 | `clap_host/restart.rs` | A real `request_restart`: CLAP's cycle on the shared suspend handshake (`RestartHandoff`, `RestartResult`). |
 | `clap_host/restart_tests.rs` | Test-only: the restart handshake and audio-ports rescans against the fake plugin, through the engine on the fake backend. |
 | `clap_host/scan.rs` | Plugin search paths (`scan_roots`), the scan and its descriptors (`ClapPluginInfo`, category tables). |
-| `clap_host/scratch.rs` | `clap.scratch-memory/1`, host side: `ScratchMemory`, `reserve` on the main thread, `access` one atomic load. |
-| `clap_host/scratch_tests.rs` | Test-only: the scratch-memory extension against `fake_plugin`. |
 | `clap_host/host_call_tests.rs` | Test-only: the plugin's host callbacks counted in `PluginReadouts::host_calls`. |
 | `clap_host/sleep.rs` | `AudioSleep`: maps the process status onto the sleep rules (`stop_processing`, `start_processing`) for the audio halves. |
 | `clap_host/sleep_tests.rs` | Test-only: when a plugin sleeps, what wakes it, stop/start pairing, nothing lost, against the fake plugin. |

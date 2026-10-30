@@ -40,7 +40,6 @@ mod params;
 mod plugin_core;
 mod restart;
 mod scan;
-mod scratch;
 mod sleep;
 
 pub use effect::*;
@@ -87,6 +86,8 @@ mod posix_fd_tests;
 mod state_dirty_tests;
 #[cfg(test)]
 pub(crate) mod test_probe_tests;
+#[cfg(test)]
+mod thread_check_tests;
 #[cfg(test)]
 mod vital_tests;
 

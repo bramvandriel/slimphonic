@@ -231,8 +231,6 @@ impl ClapPluginCore {
         self.host_data
             .lifecycle
             .deactivate_if_active(|| unsafe { (plugin.deactivate)(self.plugin_ptr) });
-        // Deactivating releases the scratch memory (`clap.scratch-memory`).
-        self.host_data.scratch.release();
         // The audio-role thread gets the entry point and the pointer, not
         // `&ClapPlugin` (whose raw pointers aren't `Sync`).
         struct PluginPtr(*const ClapPlugin);
