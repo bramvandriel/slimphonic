@@ -34,12 +34,13 @@ pub(crate) struct GError {
     pub message: *const c_char,
 }
 
-const SONAMES: [&str; 5] = [
+const SONAMES: [&str; 6] = [
     "libglib-2.0.so.0",
     "libgobject-2.0.so.0",
     "libgtk-3.so.0",
     "libwebkit2gtk-4.1.so.0",
     "libjavascriptcoregtk-4.1.so.0",
+    "libgdk-3.so.0",
 ];
 
 macro_rules! web_api {
@@ -109,6 +110,7 @@ web_api! {
         gtk_container_add: unsafe extern "C" fn(GPointer, GPointer),
         gtk_widget_show_all: unsafe extern "C" fn(GPointer),
         gtk_widget_show: unsafe extern "C" fn(GPointer),
+        gtk_widget_get_window: unsafe extern "C" fn(GPointer) -> GPointer,
         gtk_stack_new: unsafe extern "C" fn() -> GPointer,
         gtk_stack_add_named: unsafe extern "C" fn(GPointer, GPointer, *const c_char),
         gtk_stack_set_visible_child_name: unsafe extern "C" fn(GPointer, *const c_char),
@@ -155,6 +157,10 @@ web_api! {
     }
     4 => {
         jsc_value_to_string: unsafe extern "C" fn(GPointer) -> *mut c_char,
+    }
+    5 => {
+        gdk_window_show: unsafe extern "C" fn(GPointer),
+        gdk_window_move_resize: unsafe extern "C" fn(GPointer, c_int, c_int, c_int, c_int),
     }
 }
 

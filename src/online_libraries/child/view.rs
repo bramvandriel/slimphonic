@@ -285,14 +285,29 @@ fn apply(command: Command) {
                     let plug = (web.gtk_plug_new)(window_id as c_ulong);
                     let stack = with_state(|s| s.stack).expect("state is set");
                     attach(web, plug, stack);
+                    // A plug waits for its embedder to map it (XEmbed); the wrapper's
+                    // companion is a plain X11 window that never does, so the plug maps
+                    // itself (Bram's docking spike run, 2026-10-30: the page stayed empty).
+                    let window = (web.gtk_widget_get_window)(plug);
+                    if !window.is_null() {
+                        (web.gdk_window_show)(window);
+                    }
                 }
             }
         }
         Command::Show(site) => show(&site),
         Command::Size([w, h]) => {
             if let Some(container) = with_state(|s| s.container).filter(|c| !c.is_null()) {
-                // SAFETY: the container is a live GtkWindow (a plug is one).
-                unsafe { (web.gtk_window_resize)(container, w.max(1) as c_int, h.max(1) as c_int) };
+                let (w, h) = (w.max(1) as c_int, h.max(1) as c_int);
+                // SAFETY: the container is a live GtkWindow (a plug is one). A plug's own X11
+                // window is sized directly too: no embedder configures it.
+                unsafe {
+                    (web.gtk_window_resize)(container, w, h);
+                    let window = (web.gtk_widget_get_window)(container);
+                    if !window.is_null() {
+                        (web.gdk_window_move_resize)(window, 0, 0, w, h);
+                    }
+                }
             }
         }
         Command::Back | Command::Forward | Command::Reload | Command::Home => {

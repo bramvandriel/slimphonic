@@ -2066,10 +2066,6 @@ Added the same evening: a `manual-link` entry
     a tempo-bound loop played across keys drifting off the grid, Stretch on with a
     melody played from it, or a clip duplicated per pitch as a workaround. U3c only if
     measured. D6, `params.rescan(ALL)`, is its own later plan (a data-model change).
-  - **Not built:** A0b (a contiguous-slice read fast path for `LoopedSampleSource`,
-    then the Sinc gate again; Sinc becomes the default only when it passes), G2 (keys
-    keep tempo: a per-voice real-time `Stretcher`, pitch shift only), slicing, and
-    crop rendering (dropped by Bram).
 - **20261029. Online libraries** (`plans/20261029.OnlineLibraries.md`, reviewed by two fresh
   reviewers; section 7 binding; built 2026-10-30, branch `online-libraries`). Splice,
   BandLab and Freesound as their real websites in an editor window, their downloads in

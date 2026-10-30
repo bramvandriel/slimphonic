@@ -22,6 +22,14 @@ the record: `docs/design-notes.md`, "Online libraries".
 | `src/online_libraries/child/ffi.rs` | GLib, GObject, GTK 3, WebKitGTK 4.1 and JavaScriptCore loaded by dlopen in the child only. |
 | `src/online_libraries/child/view.rs` | The window: plug or standalone window, one view per recipe in a stack, the shared context, stdin commands, page, sign-in and download signals. |
 | `src/online_libraries/child/check.rs` | The `online-check` mode: every recipe's page off-screen, one verdict line per site, an exit code. |
+| `src/online_libraries/recipe_tests.rs` | Test-only: the shipped recipes are valid, `validate` names each broken rule, hosts and sign-in rules. |
+| `src/online_libraries/sign_in_tests.rs` | Test-only: `TabSignIn` (login once, home once, mismatch at the deadline, the bar's toggle) and the watcher script. |
+| `src/online_libraries/check_tests.rs` | Test-only: the online check's verdicts and its page script. |
+| `src/online_libraries/downloads_tests.rs` | Test-only: `.incoming` to the service's folder, same-name downloads, failures, stale files. |
+| `src/online_libraries/names_tests.rs` | Test-only: name cleaning, uniqueness, download kinds, macOS litter, `path_is_inside`. |
+| `src/online_libraries/protocol_tests.rs` | Test-only: the protocol's round trips, wire format, skipped lines and the bounded reader. |
+| `src/online_libraries/child/tests.rs` | Test-only: the child's arguments and its library loading. |
+| `src/app_online_libraries/tests.rs` | Test-only: the app side against an in-process child (pipes), the lock, the 15-minute clock, the editor rule, packs. |
 | `src/app_online_libraries.rs` | The app side: the child's process and pipes (`Link`), the lock on the data folder, the window's clock, notices for the Status bar, unpacking packs. |
 | `src/ui/online_libraries_ui.rs` | The window (on the plugin wrappers' bar, tab strip and docking) and the Samples tab's Online libraries section. |
 | `.github/workflows/online-canary.yml` | The weekly check of the public pages; a changed page opens one issue. |

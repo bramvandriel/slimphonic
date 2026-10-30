@@ -102,7 +102,10 @@ def run_parent(xembed):
     while child.poll() is None:
         x.XNextEvent(d, ctypes.byref(ev))
         t = ev.type
-        if t == ReparentNotify and ulong_at(ev, 48) == win:
+        # A plug's window is created in the parent or reparented into it.
+        created = t == CreateNotify and ulong_at(ev, 32) == win
+        reparented = t == ReparentNotify and ulong_at(ev, 48) == win
+        if (created or reparented) and not plug:
             plug = ulong_at(ev, 40)
             print(f"[parent] plug window {plug:#x} docked", flush=True)
             x.XResizeWindow(d, plug, *size)
@@ -146,6 +149,11 @@ def run_plug(parent_xid):
     plug.add(box)
     plug.connect("embedded", lambda *_: print(f"[plug] embedded={plug.get_embedded()}", flush=True))
     plug.show_all()
+    # A plug waits for its embedder to map it (XEmbed); a plain X11 parent never does, so
+    # the plug maps its own window, as the web child does.
+    plug.get_window().show()
+    plug.get_window().move_resize(0, 0, 1400, 900)
+    print(f"[plug] window {plug.get_window().get_xid():#x} shown", flush=True)
     Gtk.main()
 
 
