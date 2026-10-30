@@ -570,7 +570,7 @@ pub(crate) fn power_toggle(ui: &mut egui::Ui, on: bool) -> egui::Response {
         } else {
             visuals.weak_text_color()
         };
-        let stroke = egui::Stroke::new((side / 10.0).max(1.2), color);
+        let stroke = icons::line_art_stroke(side, color);
         icons::paint_power(ui.painter(), rect.shrink(side * 0.15), stroke);
     }
     response

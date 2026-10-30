@@ -2766,8 +2766,19 @@ impl SlimphonicApp {
                 if let Some(dir) = self.project_dir.clone() {
                     ui.add(egui::Label::new(dir.display().to_string()).truncate())
                         .on_hover_text(dir.display().to_string());
-                    if ui
-                        .button(format!("{} Clean Up Unused WAVs", icons::CLEAN_UP))
+                    let clean_up = ui.button(format!("{} Clean Up Unused WAVs", icons::BROOM_SLOT));
+                    // The broom goes over the em space the label starts with.
+                    let em = ui.text_style_height(&egui::TextStyle::Button);
+                    let slot = egui::Rect::from_min_size(
+                        egui::pos2(
+                            clean_up.rect.left() + ui.spacing().button_padding.x,
+                            clean_up.rect.center().y - em / 2.0,
+                        ),
+                        egui::vec2(em, em),
+                    );
+                    let ink = ui.style().interact(&clean_up).fg_stroke.color;
+                    icons::paint_broom(ui.painter(), slot, icons::line_art_stroke(em, ink));
+                    if clean_up
                         .on_hover_text("Deletes samples/ files no track references anymore")
                         .clicked()
                     {

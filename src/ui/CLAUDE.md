@@ -1369,7 +1369,10 @@ and the folds once did), and `no_glyph_literal_outside_icons_rs` fails if
 another file in `src/ui` spells one. To add one: pick a character the
 fonts have (run the test), add the constant with a one-line doc of where
 it is used, use it at the site. A symbol that is not a text glyph is
-painted, like `paint_metronome`.
+painted, like `paint_metronome`, `paint_power` and `paint_broom`; inside a
+text label it goes over an em-space slot constant (`BROOM_SLOT`,
+`KEYBOARD_SLOT`). A new line-art glyph draws with `icons::line_art_stroke`
+(0.075 of its side): Bram found the power symbol's first 0.1 too heavy.
 
 **A `ScrollArea`'s persisted id is not its salt.** `id_salt(x)` wraps `x`
 in `egui::Id::new` before `ui.make_persistent_id`, so code that reads or

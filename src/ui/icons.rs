@@ -57,8 +57,9 @@ pub(crate) const SNOWFLAKE: &str = "❄";
 pub(crate) const FOLDER: &str = "📁";
 /// A MIDI file: Browser file rows.
 pub(crate) const MIDI_FILE: &str = "🎼";
-/// The Browser's "Clean Up Unused WAVs" button.
-pub(crate) const CLEAN_UP: &str = "🗑";
+/// Room for the Browser's "Clean Up Unused WAVs" broom, an em space: the broom is painted
+/// over it ([`paint_broom`]), since the fonts have no 🧹.
+pub(crate) const BROOM_SLOT: &str = "\u{2003}";
 /// A plugin file: the missing-plugin Locate picker and the effect-slot drag ghost.
 pub(crate) const PLUGIN_FILE: &str = "🔌";
 /// A route being dragged, and its drag ghost.
@@ -73,6 +74,12 @@ pub(crate) const KEY_DOWN: &str = "↓";
 pub(crate) const KEY_UP: &str = "↑";
 /// A plugin's own window, opened from its wrapper bar (a GUI that can't be embedded).
 pub(crate) const EXTERNAL_WINDOW: &str = "❐";
+
+/// The house line weight for line-art glyphs we draw ourselves: 0.075 of the glyph's
+/// side (25 % lighter than the power symbol's first 0.1, Bram 2026-10-30), at least 0.9 px.
+pub(crate) fn line_art_stroke(side: f32, color: egui::Color32) -> egui::Stroke {
+    egui::Stroke::new((side * 0.075).max(0.9), color)
+}
 
 /// The power symbol (IEC 5009) as line art, centred in `rect`: a ring open at the top and a
 /// stroke from the top down to the ring's centre. The app's fonts have no such glyph.
@@ -99,6 +106,54 @@ fn power_shapes(rect: egui::Rect, stroke: egui::Stroke) -> Vec<egui::Shape> {
         egui::Shape::line(ring, stroke),
         egui::Shape::line_segment([top, centre], stroke),
     ]
+}
+
+/// A broom as line art, fitted and centred in `rect`, leaning right. Unit geometry, upright
+/// before the 35 degree lean: the handle from (0.5, 0) to (0.5, 0.56), the head a trapezoid
+/// (top x 0.40..0.60 at y 0.56, base x 0.20..0.80 at y 1.0) split by two bristle lines.
+pub(crate) fn paint_broom(painter: &egui::Painter, rect: egui::Rect, stroke: egui::Stroke) {
+    painter.extend(broom_shapes(rect, stroke));
+}
+
+fn broom_shapes(rect: egui::Rect, stroke: egui::Stroke) -> Vec<egui::Shape> {
+    use egui::{pos2, vec2, Shape};
+    let handle = [pos2(0.5, 0.0), pos2(0.5, 0.56)];
+    let head = [
+        pos2(0.40, 0.56),
+        pos2(0.60, 0.56),
+        pos2(0.80, 1.0),
+        pos2(0.20, 1.0),
+    ];
+    let bristles = [
+        [pos2(0.45, 0.74), pos2(0.40, 1.0)],
+        [pos2(0.55, 0.74), pos2(0.60, 1.0)],
+    ];
+    let (sin, cos) = 35f32.to_radians().sin_cos();
+    let lean = |p: egui::Pos2| {
+        let (x, y) = (p.x - 0.5, p.y - 0.5);
+        vec2(x * cos - y * sin, x * sin + y * cos)
+    };
+    let bounds = handle
+        .iter()
+        .chain(&head)
+        .fold(egui::Rect::NOTHING, |r, p| {
+            r.union(egui::Rect::from_min_size(
+                lean(*p).to_pos2(),
+                egui::Vec2::ZERO,
+            ))
+        });
+    // Inset by the stroke so the outline stays inside `rect`.
+    let side = (rect.width().min(rect.height()) - stroke.width).max(0.0);
+    let scale = side / bounds.width().max(bounds.height());
+    let place = |p: egui::Pos2| rect.center() + (lean(p) - bounds.center().to_vec2()) * scale;
+    let mut shapes = vec![
+        Shape::line_segment(handle.map(place), stroke),
+        Shape::closed_line(head.iter().map(|p| place(*p)).collect(), stroke),
+    ];
+    for line in bristles {
+        shapes.push(Shape::line_segment(line.map(place), stroke));
+    }
+    shapes
 }
 
 /// The metronome as line art, fitted and centred in `rect`. Unit geometry, in fractions of the
@@ -189,7 +244,7 @@ pub(crate) fn paint_keyboard(painter: &egui::Painter, rect: egui::Rect, color: e
 mod tests {
     use super::*;
 
-    const ALL: [&str; 34] = [
+    const ALL: [&str; 33] = [
         SAMPLE,
         INSTRUMENT,
         EFFECT,
@@ -215,7 +270,6 @@ mod tests {
         ROW_MENU,
         FOLDER,
         MIDI_FILE,
-        CLEAN_UP,
         PLUGIN_FILE,
         LINK,
         REORDER,
@@ -244,6 +298,25 @@ mod tests {
             assert!(
                 points.iter().all(|p| inner.contains(*p)),
                 "{size}: {points:?}"
+            );
+        }
+    }
+
+    /// The broom stays inside the rect it is given, whatever its size.
+    #[test]
+    fn the_broom_stays_in_its_rect() {
+        for size in [12.0_f32, 14.0, 24.0] {
+            let rect =
+                egui::Rect::from_min_size(egui::pos2(5.0, 7.0), egui::vec2(size, size * 1.2));
+            let stroke = line_art_stroke(size, egui::Color32::WHITE);
+            let bounds = broom_shapes(rect, stroke)
+                .iter()
+                .fold(egui::Rect::NOTHING, |acc, s| {
+                    acc.union(s.visual_bounding_rect())
+                });
+            assert!(
+                rect.expand(0.01).contains_rect(bounds),
+                "{size}: {bounds:?} outside {rect:?}"
             );
         }
     }
