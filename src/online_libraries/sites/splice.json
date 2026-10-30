@@ -1,16 +1,23 @@
 {
   "id": "splice",
   "name": "Splice",
-  "hosts": ["splice.com"],
+  "hosts": [
+    "splice.com"
+  ],
   "home": "https://splice.com/sounds/search/samples",
   "login": "https://splice.com/accounts/sign-in",
   "ready": "[data-qa=\"asset-list\"]",
   "signed_out": "[data-qa=\"navbar-sign-in\"]",
-  "check_on": ["https://splice.com/sounds/"],
+  "check_on": [
+    "https://splice.com/sounds/"
+  ],
   "probe": {
     "url": "https://splice.com/sounds/search/samples",
     "selectors": [
       "header.global-nav",
+      "a.glyph-link",
+      "nav#global_nav",
+      "section.global-nav__user",
       ".promo-banner",
       "section.faq-section",
       "[data-qa=\"asset-list\"]",

@@ -1,10 +1,12 @@
-/* Splice, compact: the search bar, the filters, the sound list and the
-   player stay; the site's top navigation and its marketing go. Selectors
-   are Splice's data-qa attributes and its unsuffixed class names (the
-   svelte-xxxx suffixes change with every deploy). Ctrl+Shift+F shows the
-   full site again, e.g. to log in or reach account pages. */
+/* Splice, compact: the logo and the profile button in the top bar, then the search
+   bar, the filters, the sound list and the player; the main menu (Sounds, Instrument,
+   Plugins, Community, Pricing and their flyouts) and the marketing go. Hiding the whole
+   header left its top bar as an empty band (Bram, 2026-10-30). Selectors are Splice's
+   data-qa attributes and its unsuffixed class names (the svelte-xxxx suffixes change
+   with every deploy). The bar's Compact toggle shows the full site again. */
 
-header.global-nav,
+nav#global_nav,
+#burgerLabel,
 .promo-banner,
 section.faq-section,
 section.footer,
