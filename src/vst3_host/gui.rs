@@ -650,6 +650,10 @@ impl crate::plugin_gui::NativeGui for Vst3Gui {
         self.sizing().size.get()
     }
 
+    fn gui_created(&mut self) -> bool {
+        self.sizing().size.get().is_some()
+    }
+
     /// `attached`, then one `onSize` for the size the host chose or the
     /// plugin asked for before it, if any (always for a resizable view).
     fn embed(&mut self, x11_window: u64) -> bool {

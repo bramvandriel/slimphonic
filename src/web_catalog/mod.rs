@@ -5,6 +5,7 @@
 pub(crate) mod archive;
 pub(crate) mod data_folder;
 pub(crate) mod download;
+pub(crate) mod editor_marks;
 pub(crate) mod format;
 pub(crate) mod github;
 pub(crate) mod images;

@@ -317,7 +317,7 @@ impl Shared {
         let wanted = self.value(PARAM_RENAME_TRIGGER).unwrap_or(0.0) >= 0.5;
         if self.rename_requested.swap(wanted, Ordering::Relaxed) != wanted && !host.is_null() {
             // SAFETY: a host pointer the host gave us stays valid.
-            unsafe { ((*host).request_callback)(host) };
+            unsafe { clap_plugin_support::request_callback(host) };
         }
     }
 

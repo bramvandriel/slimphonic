@@ -1662,6 +1662,7 @@ impl SlimphonicApp {
             settings_warnings.into_status_message("Settings file"),
             web_warnings.into_status_message("Web catalogue"),
             web_catalog.quarantine_notice(),
+            web_catalog.editor_notice(),
         ]
         .into_iter()
         .flatten()

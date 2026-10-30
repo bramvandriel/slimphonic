@@ -1475,25 +1475,57 @@ impl NativeGuiOwner for effects::EffectSlot {
 
 /// Every method runs through the owner's `native_gui` mutex, a plain
 /// blocking lock the audio thread never touches, for CLAP and VST3 alike.
-struct NativeGuiAccess<'a, O: NativeGuiOwner>(&'a O);
+///
+/// The second field is the plugin's library file: a web-installed plugin's first GUI
+/// creation then runs under an editor marker (`web_catalog::editor_marks`), and while its
+/// marker was left behind by a crash the GUI is not created at all (Retry clears it).
+struct NativeGuiAccess<'a, O: NativeGuiOwner>(&'a O, Option<&'a std::path::Path>);
+
+impl<O: NativeGuiOwner> NativeGuiAccess<'_, O> {
+    fn held(&self) -> bool {
+        self.1
+            .is_some_and(crate::web_catalog::editor_marks::is_held)
+    }
+    fn mark(&self) -> Option<crate::web_catalog::probe::Guard> {
+        self.1.and_then(crate::web_catalog::editor_marks::arm)
+    }
+}
 
 impl<O: NativeGuiOwner> PluginGuiAccess for NativeGuiAccess<'_, O> {
     // Cached: a plugin's GUI support never changes after the first check.
+    // A held editor is not asked (a VST3 view is created by the question) and not cached.
     fn gui_supported(&self) -> bool {
+        if self.held() {
+            return true;
+        }
         self.0.gui_supported_cache().get_or_init(|| {
+            let _marked = self.mark();
             self.0
                 .with_native_gui(|gui| gui.supported())
                 .unwrap_or(false)
         })
     }
     fn gui_create(&self, pixels_per_point: f32, max: Option<(u32, u32)>) -> Option<(u32, u32)> {
+        if self.held() {
+            return None;
+        }
         self.0
-            .with_native_gui(|gui| gui.create_fitted(pixels_per_point, max))
+            .with_native_gui(|gui| {
+                // Only the first creation is the risky one; the calls after it are idempotent.
+                let _marked = if gui.gui_created() { None } else { self.mark() };
+                gui.create_fitted(pixels_per_point, max)
+            })
             .flatten()
     }
     fn gui_embed(&self, x11_window: u64) -> bool {
+        if self.held() {
+            return false;
+        }
         self.0
-            .with_native_gui(|gui| gui.embed(x11_window))
+            .with_native_gui(|gui| {
+                let _marked = self.mark();
+                gui.embed(x11_window)
+            })
             .unwrap_or(false)
     }
     fn gui_show(&self) {
@@ -1581,6 +1613,25 @@ fn external_window_button(
         schedule_native_gui_service(ctx, next, std::time::Duration::ZERO);
     }
     Some(response.rect)
+}
+
+/// The wrapper bar's Retry for a plugin whose editor crashed while opening last time
+/// (`web_catalog::editor_marks`): drawn only while that marker is left, and a click clears it,
+/// so the next frame creates the editor again (marked anew). Returns whether it was clicked.
+fn editor_retry_pill(ui: &mut egui::Ui, plugin: Option<&std::path::Path>) -> bool {
+    let Some(plugin) = plugin.filter(|p| crate::web_catalog::editor_marks::is_held(p)) else {
+        return false;
+    };
+    ui.add_space(WRAPPER_BAR_GAP);
+    let response = super::widgets::pill_button(ui, "Retry").on_hover_text(
+        "The editor crashed while opening last time, so it was not opened again by itself. \
+         Try to open it again",
+    );
+    if response.clicked() {
+        crate::web_catalog::editor_marks::retry(plugin);
+        return true;
+    }
+    false
 }
 
 /// While a wrapper is hidden but its native GUI still exists, the GUI is
@@ -2494,7 +2545,7 @@ fn draw_effect_editor_window(
     let viewport_id = effect_viewport_id(slot.id);
     // Checked up front so the default size and the tab strip can be
     // decided before the viewport opens.
-    let access = NativeGuiAccess(&**slot);
+    let access = NativeGuiAccess(&**slot, Some(slot.source.path()));
     let gui_supported = access.gui_supported();
     let first_tab = wrapper_first_tab(gui_supported, bundled.is_some());
     let effective_tab = slot
@@ -2617,6 +2668,7 @@ fn draw_effect_editor_window(
                     }
                 }
                 external_window_button(ctx, ui, &access, &slot.display_name);
+                editor_retry_pill(ui, Some(slot.source.path()));
                 for kind in [SlotInput::Sidechain, SlotInput::Midi] {
                     if slot.has_input(kind) {
                         ui.add_space(WRAPPER_BAR_GAP);
@@ -4154,12 +4206,17 @@ pub(crate) struct InstrumentEditorView {
 /// current plugin once and cached until its next swap
 /// (`TrackHandle::set_instrument`).
 pub(crate) fn instrument_editor_view(track: &crate::Track) -> InstrumentEditorView {
-    let gui_supported = track.track.gui_supported_cache().get_or_init(|| {
-        track
-            .track
-            .with_native_gui_mut(|gui| gui.supported())
-            .unwrap_or(false)
-    });
+    let plugin_file = track.slot.handle().map(|h| h.source.path());
+    let held = plugin_file.is_some_and(crate::web_catalog::editor_marks::is_held);
+    // A held editor is not asked (a VST3 view is created by the question) and not cached.
+    let gui_supported = held
+        || track.track.gui_supported_cache().get_or_init(|| {
+            let _marked = plugin_file.and_then(crate::web_catalog::editor_marks::arm);
+            track
+                .track
+                .with_native_gui_mut(|gui| gui.supported())
+                .unwrap_or(false)
+        });
     // Real native embedding or one of our own bundled instruments'
     // dedicated panel: either way the wrapper offers a real two-tab choice
     // (`BundledInstrumentKind`). Only `gui_supported` governs sizing and
@@ -5490,7 +5547,13 @@ fn draw_instrument_window(
                     size_fallback,
                 )
                 .and_then(|pill| pill.picked);
-                external_window_button(ctx, ui, &NativeGuiAccess(&**track_handle), &slot_label);
+                external_window_button(
+                    ctx,
+                    ui,
+                    &NativeGuiAccess(&**track_handle, Some(&facts.path)),
+                    &slot_label,
+                );
+                editor_retry_pill(ui, Some(&facts.path));
                 if let Some(pill) = keyboard_pill(ui, native_shown, layer, keys_to_plugin, accent) {
                     if pill.clicked() {
                         keys_to_plugin_picked = Some(!keys_to_plugin);
@@ -5522,7 +5585,10 @@ fn draw_instrument_window(
         let pushed_before = param_undo.pushed();
         // A new scale: the GUI is created anew after the cooldown this starts.
         let any_gui_destroyed_at = if gui_scale_picked.is_some() {
-            destroy_native_gui_for_rescale(&NativeGuiAccess(&**track_handle), embedded_gui);
+            destroy_native_gui_for_rescale(
+                &NativeGuiAccess(&**track_handle, Some(&facts.path)),
+                embedded_gui,
+            );
             Some(ctx.input(|i| i.time))
         } else {
             any_gui_destroyed_at
@@ -5536,7 +5602,7 @@ fn draw_instrument_window(
                 draw_plugin_error(ui, &track_handle.instrument_readouts());
                 match slot {
                     InstrumentSlot::Plugin(handle) => {
-                        let access = NativeGuiAccess(&**track_handle);
+                        let access = NativeGuiAccess(&**track_handle, Some(&facts.path));
                         draw_native_gui_or_fallback(
                             ctx,
                             ui,
@@ -7117,6 +7183,76 @@ mod generic_control_list_tests {
             .unwrap();
         assert_eq!(main.param_text(index, 0.0).as_deref(), Some("Off"));
         assert_eq!(main.param_text(index, 5.0).as_deref(), Some("Peaking"));
+    }
+}
+
+#[cfg(test)]
+mod editor_retry_tests {
+    use super::*;
+    use crate::web_catalog::editor_marks::{self, EditorMarks};
+    use crate::web_catalog::probe::Quarantine;
+
+    fn frame(
+        ctx: &egui::Context,
+        plugin: &std::path::Path,
+        events: Vec<egui::Event>,
+    ) -> egui::Rect {
+        let mut rect = egui::Rect::NOTHING;
+        let input = egui::RawInput {
+            events,
+            ..Default::default()
+        };
+        let _ = ctx.run(input, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    editor_retry_pill(ui, Some(plugin));
+                    rect = ui.min_rect();
+                });
+            });
+        });
+        rect
+    }
+
+    #[test]
+    fn retry_on_the_wrapper_bar_clears_the_marker() {
+        crate::settings::with_temp_config_home(|| {
+            let file = std::path::Path::new("/home/someone/.clap/Bad.clap");
+            // An editor open that never returned.
+            std::mem::forget(Quarantine::in_settings().unwrap().arm_editor(file).unwrap());
+            editor_marks::install(EditorMarks::new(
+                Quarantine::in_settings(),
+                vec![file.to_path_buf()],
+            ));
+            let ctx = crate::fonts::context();
+            let rect = frame(&ctx, file, vec![]);
+            assert!(rect.width() > 10.0, "the Retry pill is drawn while held");
+
+            let pos = egui::pos2(rect.right() - 4.0, rect.center().y);
+            for pressed in [true, false] {
+                frame(
+                    &ctx,
+                    file,
+                    vec![
+                        egui::Event::PointerMoved(pos),
+                        egui::Event::PointerButton {
+                            pos,
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: Default::default(),
+                        },
+                    ],
+                );
+            }
+            assert!(!editor_marks::is_held(file));
+            assert!(Quarantine::in_settings()
+                .unwrap()
+                .pending_editors()
+                .is_empty());
+            assert!(
+                frame(&ctx, file, vec![]).width() < 1.0,
+                "no pill once cleared"
+            );
+        });
     }
 }
 
@@ -8805,7 +8941,7 @@ mod external_window_button_tests {
         };
         let _ = ctx.run(input, |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
-                rect = external_window_button(ctx, ui, &NativeGuiAccess(slot), "Fake");
+                rect = external_window_button(ctx, ui, &NativeGuiAccess(slot, None), "Fake");
             });
         });
         rect
@@ -8975,7 +9111,7 @@ mod gui_scale_tests {
     fn the_chosen_scale_reaches_clap_set_scale_and_auto_passes_the_display_scale() {
         for (choice, expected) in [(Some(125), 1.25), (None, 1.5)] {
             let (_app, state, slot) = app_with_fake_gui();
-            let access = NativeGuiAccess(&*slot);
+            let access = NativeGuiAccess(&*slot, None);
             assert!(access.gui_supported());
             assert_eq!(
                 access.gui_create(native_gui_scale(choice, 1.5), None),

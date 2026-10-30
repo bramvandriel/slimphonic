@@ -342,7 +342,7 @@ impl AudioState {
             self.residual_asked = Some(want);
             // SAFETY: the host outlives the plugin; `request_callback` is
             // `[thread-safe]`.
-            unsafe { ((*host).request_callback)(host) };
+            unsafe { clap_plugin_support::request_callback(host) };
         }
     }
 }

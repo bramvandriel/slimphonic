@@ -464,6 +464,60 @@ fn a_quarantined_file_is_not_loaded_until_the_user_tries_again() {
     });
 }
 
+/// A web-installed bundled plugin whose first editor open never returned.
+fn app_with_a_left_editor_marker(delay: &Path) -> SlimphonicApp {
+    let delay_str = delay.to_str().unwrap();
+    // The marker of an editor that never came back: the guard's drop never ran.
+    std::mem::forget(
+        Quarantine::in_settings()
+            .unwrap()
+            .arm_editor(delay)
+            .unwrap(),
+    );
+    settings::save_web_installed(&[record("dexed", "1", delay_str)]).unwrap();
+    SlimphonicApp::new(egui::Context::default(), None, None)
+}
+
+#[test]
+fn a_left_editor_marker_loads_the_plugin_and_blocks_only_its_editor() {
+    settings::with_temp_config_home(|| {
+        let delay =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("plugins/slimphonic_delay/delay.clap");
+        let app = app_with_a_left_editor_marker(&delay);
+        assert!(lists_plugin_from(&app, &delay), "the plugin was not loaded");
+        assert_ne!(app.web_catalog.status_of("dexed"), EntryStatus::Quarantined);
+        assert_ne!(
+            app.web_catalog.status_of("dexed"),
+            EntryStatus::NotInstalled
+        );
+        assert!(crate::web_catalog::editor_marks::is_held(&delay));
+        assert!(!crate::web_catalog::editor_marks::is_held(Path::new(
+            "/x/Other.clap"
+        )));
+        let message = app.status_message.as_deref().unwrap();
+        assert!(
+            message.contains("editor crashed while opening last time")
+                && message.contains("press Retry in its window to try again"),
+            "{message}"
+        );
+    });
+}
+
+#[test]
+fn the_web_tabs_try_again_clears_an_editor_marker() {
+    settings::with_temp_config_home(|| {
+        let delay =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("plugins/slimphonic_delay/delay.clap");
+        let mut app = app_with_a_left_editor_marker(&delay);
+        app.web_try_again("dexed");
+        assert!(!crate::web_catalog::editor_marks::is_held(&delay));
+        assert!(Quarantine::in_settings()
+            .unwrap()
+            .pending_editors()
+            .is_empty());
+    });
+}
+
 /// How the catalogue's `formats.clap.plugin_ids` / `formats.vst3.class_ids` get filled: run
 /// `cargo test print_scanned_plugin_ids -- --ignored --nocapture` on a machine that has the
 /// plugin installed in both formats and copy its two rows into `catalog/linux.json`, in the

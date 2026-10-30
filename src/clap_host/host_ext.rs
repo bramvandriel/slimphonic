@@ -456,9 +456,11 @@ static HOST_PARAMS: ClapHostParams = ClapHostParams {
 // stores a flag: no repaint request, which would lock and allocate.
 
 unsafe extern "C" fn host_latency_changed(host: *const ClapHost) {
-    let data = &*((*host).host_data as *const ClapHostData);
-    data.readouts
-        .request_attention(crate::plugin_readouts::ATTENTION_LATENCY);
+    clap_abi::ffi_guard((), || {
+        let data = &*((*host).host_data as *const ClapHostData);
+        data.readouts
+            .request_attention(crate::plugin_readouts::ATTENTION_LATENCY);
+    })
 }
 static HOST_LATENCY: ClapHostLatency = ClapHostLatency {
     changed: host_latency_changed,
@@ -961,19 +963,23 @@ pub(super) unsafe extern "C" fn clap_host_noop(_host: *const ClapHost) {}
 /// it on its next block and wakes a sleeping plugin
 /// (`ClapHostData::process_requested`).
 pub(super) unsafe extern "C" fn host_request_process(host: *const ClapHost) {
-    let data = &*((*host).host_data as *const ClapHostData);
-    data.readouts.host_calls.note(HostCall::Process);
-    data.process_requested.store(true, Ordering::Release);
+    clap_abi::ffi_guard((), || {
+        let data = &*((*host).host_data as *const ClapHostData);
+        data.readouts.host_calls.note(HostCall::Process);
+        data.process_requested.store(true, Ordering::Release);
+    })
 }
 
 /// `request_callback` (`[thread-safe]`): the plugin wants `on_main_thread`
 /// called. Only flagged, since plugins call this from `process()`; the
 /// GUI's next frame services it (see `PLUGIN_SERVICE_INTERVAL`).
 pub(super) unsafe extern "C" fn host_request_callback(host: *const ClapHost) {
-    let data = &*((*host).host_data as *const ClapHostData);
-    data.readouts.host_calls.note(HostCall::Callback);
-    data.readouts
-        .request_attention(crate::plugin_readouts::ATTENTION_CALLBACK);
+    clap_abi::ffi_guard((), || {
+        let data = &*((*host).host_data as *const ClapHostData);
+        data.readouts.host_calls.note(HostCall::Callback);
+        data.readouts
+            .request_attention(crate::plugin_readouts::ATTENTION_CALLBACK);
+    })
 }
 
 /// Calls `on_main_thread` if `readouts` holds a request, clearing just that

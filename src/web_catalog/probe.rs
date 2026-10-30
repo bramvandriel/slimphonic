@@ -258,7 +258,7 @@ impl Quarantine {
         crate::settings::settings_dir().map(|d| Quarantine::new(d.join("quarantine")))
     }
 
-    fn marker_for(&self, path: &Path) -> PathBuf {
+    fn marker_for(&self, path: &Path, kind: MarkerKind) -> PathBuf {
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         path.hash(&mut hasher);
         let name: String = path
@@ -275,19 +275,36 @@ impl Quarantine {
             })
             .take(64)
             .collect();
-        self.dir
-            .join(format!("{name}-{:016x}.json", hasher.finish()))
+        self.dir.join(format!(
+            "{name}-{:016x}{}.json",
+            hasher.finish(),
+            kind.file_infix()
+        ))
     }
 
     /// Writes the marker (and syncs it: a crash must find it). Fails if it cannot, in which
     /// case the caller should not load in-process.
     pub(crate) fn arm(&self, path: &Path) -> Result<Guard, String> {
+        self.arm_kind(path, MarkerKind::Load)
+    }
+
+    /// The marker of a first editor creation: a left one means the process died inside the
+    /// plugin's GUI, not its load, so the plugin still loads (`editor_marks`).
+    pub(crate) fn arm_editor(&self, path: &Path) -> Result<Guard, String> {
+        self.arm_kind(path, MarkerKind::Editor)
+    }
+
+    fn arm_kind(&self, path: &Path, kind: MarkerKind) -> Result<Guard, String> {
         std::fs::create_dir_all(&self.dir).map_err(|e| format!("{}: {e}", self.dir.display()))?;
-        let marker = self.marker_for(path);
+        let marker = self.marker_for(path, kind);
         let written_at = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_secs());
-        let body = json!({ "path": path.to_string_lossy(), "written_at": written_at });
+        let body = json!({
+            "path": path.to_string_lossy(),
+            "written_at": written_at,
+            "kind": kind.name(),
+        });
         let write = || -> std::io::Result<()> {
             let mut file = std::fs::File::create(&marker)?;
             file.write_all(body.to_string().as_bytes())?;
@@ -299,6 +316,15 @@ impl Quarantine {
 
     /// The files whose load never finished.
     pub(crate) fn pending(&self) -> Vec<PathBuf> {
+        self.left_behind(MarkerKind::Load)
+    }
+
+    /// The files whose first editor creation never finished.
+    pub(crate) fn pending_editors(&self) -> Vec<PathBuf> {
+        self.left_behind(MarkerKind::Editor)
+    }
+
+    fn left_behind(&self, kind: MarkerKind) -> Vec<PathBuf> {
         let Ok(entries) = std::fs::read_dir(&self.dir) else {
             return Vec::new();
         };
@@ -306,6 +332,7 @@ impl Quarantine {
             .flatten()
             .filter_map(|e| std::fs::read_to_string(e.path()).ok())
             .filter_map(|text| serde_json::from_str::<Value>(&text).ok())
+            .filter(|doc| doc["kind"].as_str().unwrap_or(MarkerKind::Load.name()) == kind.name())
             .filter_map(|doc| doc["path"].as_str().map(PathBuf::from))
             .collect();
         found.sort();
@@ -314,7 +341,35 @@ impl Quarantine {
 
     /// Forgets a left-behind marker (the user has been told, or removed the file).
     pub(crate) fn clear(&self, path: &Path) {
-        let _ = std::fs::remove_file(self.marker_for(path));
+        let _ = std::fs::remove_file(self.marker_for(path, MarkerKind::Load));
+    }
+
+    /// Forgets a left-behind editor marker (the user pressed Retry, or "try again").
+    pub(crate) fn clear_editor(&self, path: &Path) {
+        let _ = std::fs::remove_file(self.marker_for(path, MarkerKind::Editor));
+    }
+}
+
+/// What a marker guards: a library load, or a plugin's first editor creation.
+#[derive(Clone, Copy)]
+enum MarkerKind {
+    Load,
+    Editor,
+}
+
+impl MarkerKind {
+    fn name(self) -> &'static str {
+        match self {
+            MarkerKind::Load => "load",
+            MarkerKind::Editor => "editor",
+        }
+    }
+
+    fn file_infix(self) -> &'static str {
+        match self {
+            MarkerKind::Load => "",
+            MarkerKind::Editor => ".editor",
+        }
     }
 }
 

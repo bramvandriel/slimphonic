@@ -25,6 +25,9 @@ pub(crate) trait NativeGui: Send {
     /// sizes stay physical) and returns its current size in physical
     /// pixels; must precede `embed`.
     fn create(&mut self, pixels_per_point: f32) -> Option<(u32, u32)>;
+    /// Whether `create` has already run (and so is idempotent from here): the first one is
+    /// the call that runs the plugin's GUI code for the first time.
+    fn gui_created(&mut self) -> bool;
     /// `create`, then, when the reported size exceeds `max` (physical
     /// pixels) and the plugin lets the host resize it, asks for the
     /// scaled-down size and returns what the plugin applied. A fixed-size

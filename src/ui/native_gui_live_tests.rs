@@ -275,7 +275,7 @@ impl eframe::App for LiveApp {
         if self.frame == 1 {
             builder = builder.with_position([200.0, 150.0]);
         }
-        let access = NativeGuiAccess(&self.owner);
+        let access = NativeGuiAccess(&self.owner, None);
         let embedded = &mut self.embedded;
         let mut wrapper_pos = None;
         // Kept alive while hidden, as the instrument editor does.
@@ -1130,7 +1130,7 @@ fn wrapper_sizes_live() {
             }
             let label = self.plugins[self.current].0.clone();
             let owner = self.owner.as_ref().unwrap();
-            let access = NativeGuiAccess(owner);
+            let access = NativeGuiAccess(owner, None);
             let default = owner
                 .with_native_gui(|gui| gui.create_fitted(ppp, max_native_size(ctx)))
                 .flatten()

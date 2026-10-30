@@ -19,6 +19,7 @@ its decisions: `docs/design-notes.md`, "20261009. Web plugin catalogue".
 | `src/web_catalog/archive_tests.rs` | Test-only: the member filter, the after-extraction check and `extract_members` against a misbehaving fake `tar`. |
 | `src/web_catalog/data_folder.rs` | A vendor data folder (`~/.u-he/<Name>`) beside an installed plugin: placement, updates, what an uninstall may remove. |
 | `src/web_catalog/download.rs` | Fetching the archive with `curl` through `tools.rs` and checking its sha256. |
+| `src/web_catalog/editor_marks.rs` | The editor marker: a web-installed plugin's first GUI creation runs under a marker; one left at start holds that plugin's editor until Retry. |
 | `src/web_catalog/format.rs` | What the catalogue asks of a plugin format: listed, target dir, loaded, used by a track. |
 | `src/web_catalog/github.rs` | The inspector's "Refresh": a live GitHub snapshot (stars, last push, latest release) via curl; no egui. |
 | `src/web_catalog/github_tests.rs` | Test-only: `github.rs` against a fake `curl` answering from fixtures. |

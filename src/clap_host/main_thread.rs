@@ -849,6 +849,9 @@ impl crate::plugin_gui::NativeGui for ClapMainThread {
     fn create(&mut self, pixels_per_point: f32) -> Option<(u32, u32)> {
         self.gui_create(pixels_per_point)
     }
+    fn gui_created(&mut self) -> bool {
+        self.gui.created
+    }
     fn embed(&mut self, x11_window: u64) -> bool {
         self.gui_embed(x11_window)
     }

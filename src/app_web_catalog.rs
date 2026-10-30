@@ -17,6 +17,7 @@ use crate::load_safety::LoadWarnings;
 use crate::plugin_format::{PluginFormat, PluginScan};
 use crate::plugin_key::PluginKey;
 use crate::plugin_prefs::PluginPrefs;
+use crate::web_catalog::editor_marks::{self, EditorMarks};
 use crate::web_catalog::github::refresh_allowed;
 use crate::web_catalog::install::{
     plan_install_in, InstallError, KeptFolder, PlanEnv, Record, Refusal, Step, CONFIRM_BYTES,
@@ -236,7 +237,53 @@ impl WebCatalog {
         web.prefs.apply_saved(&settings::load_plugin_prefs());
         web.refresh_last = refresh_source.as_ref().and_then(refresh::last_check);
         web.refresh = refresh_source;
+        web.install_editor_marks();
         web
+    }
+
+    /// Every file a web install placed, as recorded.
+    fn web_files(&self) -> Vec<PathBuf> {
+        self.records
+            .iter()
+            .flat_map(|r| r.files.iter().map(|(_, file)| file.clone()))
+            .collect()
+    }
+
+    /// Makes this thread's editor markers (`editor_marks`) match the records; the editor
+    /// markers a crash left are read here, once per start.
+    fn install_editor_marks(&self) {
+        editor_marks::install(EditorMarks::new(
+            scan_quarantine(crate::app_smoke::requested()),
+            self.web_files(),
+        ));
+    }
+
+    /// One status line naming the plugins whose editor crashed while opening last time, or
+    /// `None` when there are none.
+    pub(crate) fn editor_notice(&self) -> Option<String> {
+        let held = editor_marks::held_files();
+        let lines: Vec<String> = held
+            .iter()
+            .map(|file| {
+                let name = self
+                    .records
+                    .iter()
+                    .find(|r| r.files.iter().any(|(_, f)| f == file))
+                    .and_then(|r| self.catalog.entry(&r.catalog_id))
+                    .map(|e| e.name.clone())
+                    .unwrap_or_else(|| {
+                        file.file_name()
+                            .unwrap_or(file.as_os_str())
+                            .to_string_lossy()
+                            .into_owned()
+                    });
+                format!(
+                    "{name}'s editor crashed while opening last time; press Retry in its \
+                     window to try again"
+                )
+            })
+            .collect();
+        (!lines.is_empty()).then(|| lines.join("; "))
     }
 
     pub(crate) fn with_parts(
@@ -358,6 +405,7 @@ impl WebCatalog {
         }
         self.quarantined
             .retain(|q| !files.iter().any(|file| q.starts_with(file)));
+        editor_marks::forget(&files);
     }
 
     /// The install record whose file is `path` or holds it (a VST3's library sits inside its
@@ -713,6 +761,7 @@ impl WebCatalog {
     }
 
     fn save_records(&self) -> Option<WebEvent> {
+        editor_marks::set_web_files(self.web_files());
         settings::save_web_installed(&self.records)
             .err()
             .map(|why| WebEvent::Failed {
