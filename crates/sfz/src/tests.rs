@@ -1,0 +1,445 @@
+use super::*;
+
+fn regions(text: &str) -> Vec<SfzRegion> {
+    parse(text).regions
+}
+
+/// A directory of its own under the temp dir, emptied first.
+fn temp_dir(name: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("sfz_{name}_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+#[test]
+fn parses_a_single_plain_region() {
+    let r = regions("<region> sample=kick.wav key=36");
+    assert_eq!(r.len(), 1);
+    assert_eq!(r[0].sample, "kick.wav");
+    assert_eq!(r[0].lokey, Some(36));
+    assert_eq!(r[0].hikey, Some(36));
+    assert_eq!(r[0].pitch_keycenter, Some(36));
+    assert_eq!((r[0].lovel, r[0].hivel), (0, 127));
+}
+
+#[test]
+fn group_opcodes_apply_to_every_region_under_it() {
+    let r = regions(
+        "<group> group=1 off_by=2
+         <region> sample=hat_closed.wav key=42
+         <region> sample=hat_closed2.wav key=42 lovel=64",
+    );
+    assert_eq!(r.len(), 2);
+    for region in &r {
+        assert_eq!((region.group, region.off_by), (1, 2));
+    }
+    assert_eq!(r[1].lovel, 64);
+}
+
+#[test]
+fn a_region_opcode_overrides_the_group_default() {
+    let r = regions("<group> volume=-3 <region> sample=a.wav key=36 volume=-6");
+    assert_eq!(r[0].volume_db, -6.0);
+}
+
+#[test]
+fn a_new_group_replaces_the_previous_ones_defaults() {
+    let r = regions(
+        "<group> group=1 <region> sample=a.wav key=36
+         <group> group=2 <region> sample=b.wav key=38",
+    );
+    assert_eq!((r[0].group, r[1].group), (1, 2));
+}
+
+#[test]
+fn global_master_and_group_stack_and_a_new_master_clears_the_group() {
+    let r = regions(
+        "<global> volume=-6
+         <master> pan=50
+         <group> seq_length=2
+         <region> sample=a.wav key=36 seq_position=2
+         <master> pan=-50
+         <region> sample=b.wav key=38",
+    );
+    assert_eq!((r[0].volume_db, r[0].pan, r[0].seq_length), (-6.0, 50.0, 2));
+    assert_eq!(
+        (r[1].volume_db, r[1].pan, r[1].seq_length),
+        (-6.0, -50.0, 1)
+    );
+}
+
+#[test]
+fn control_sets_the_sample_folder_and_the_key_offsets() {
+    let r = regions(
+        r"<control> default_path=Samples\Kick\ note_offset=1 octave_offset=-1
+          <region> sample=hit.wav key=48",
+    );
+    assert_eq!(r[0].sample, "Samples/Kick/hit.wav");
+    assert_eq!(r[0].lokey, Some(37));
+}
+
+#[test]
+fn line_and_block_comments_are_stripped() {
+    let r = regions(
+        "<region> sample=a.wav key=36 // a comment, not an opcode
+         // <region> sample=commented_out.wav key=99
+         /* <region> sample=blocked.wav
+            key=98 */ <region> sample=b.wav key=37",
+    );
+    let samples: Vec<_> = r.iter().map(|r| r.sample.as_str()).collect();
+    assert_eq!(samples, ["a.wav", "b.wav"]);
+}
+
+#[test]
+fn unsupported_opcodes_are_counted_by_their_numbered_name() {
+    let i = parse(
+        "<region> sample=a.wav key=36 fil_type=lpf_2p eq1_gain_oncc1=10\n         <region> sample=b.wav key=37 eq2_gain_oncc7=10",
+    );
+    assert_eq!(i.regions.len(), 2);
+    assert_eq!(i.unsupported.get("fil_type"), Some(&1));
+    assert_eq!(i.unsupported.get("eqN_gain_onccN"), Some(&2));
+}
+
+#[test]
+fn round_robin_random_and_trigger_are_read() {
+    let r = regions(
+        "<region> sample=a.wav key=36 seq_length=4 seq_position=3 lorand=0.25 hirand=0.5
+         <region> sample=b.wav key=36 trigger=release_key",
+    );
+    assert_eq!((r[0].seq_length, r[0].seq_position), (4, 3));
+    assert_eq!((r[0].lorand, r[0].hirand), (0.25, 0.5));
+    assert_eq!(r[0].trigger, Trigger::Attack);
+    assert_eq!(r[1].trigger, Trigger::Release);
+}
+
+#[test]
+fn controller_ranges_and_their_starting_values() {
+    let i = parse(
+        "<control> set_cc4=100 set_hdcc7=0.5
+         <region> sample=open.wav key=46 locc4=90 hicc4=127
+         <region> sample=closed.wav key=46 hicc4=10",
+    );
+    assert_eq!(i.cc_default(4), 100);
+    assert_eq!(i.cc_default(7), 64);
+    assert_eq!(i.cc_default(1), 0);
+    assert_eq!(
+        i.regions[0].cc_ranges,
+        [CcRange {
+            cc: 4,
+            lo: 90,
+            hi: 127
+        }]
+    );
+    assert_eq!(
+        i.regions[1].cc_ranges,
+        [CcRange {
+            cc: 4,
+            lo: 0,
+            hi: 10
+        }]
+    );
+}
+
+#[test]
+fn the_velocity_curve_follows_sfz() {
+    let plain = SfzRegion::default();
+    assert_eq!(plain.velocity_gain(127), 1.0);
+    // Squared by default.
+    assert!((plain.velocity_gain(64) - (64.0f32 / 127.0).powi(2)).abs() < 1e-6);
+    let flat = regions("<region> sample=a.wav amp_veltrack=0").remove(0);
+    assert_eq!(flat.velocity_gain(1), 1.0);
+    let half = regions("<region> sample=a.wav amp_veltrack=50").remove(0);
+    assert!((half.velocity_gain(0) - 0.5).abs() < 1e-6);
+    // A point at 64 makes the curve linear on both sides of it.
+    let curved = regions("<region> sample=a.wav amp_velcurve_64=1").remove(0);
+    assert_eq!(curved.velocity_gain(64), 1.0);
+    assert_eq!(curved.velocity_gain(100), 1.0);
+    assert!((curved.velocity_gain(32) - 0.5).abs() < 1e-6);
+}
+
+#[test]
+fn pitch_gain_offset_and_end() {
+    let r = regions(
+        "<region> sample=a.wav lokey=40 hikey=44 pitch_keycenter=42 tune=-20 transpose=1
+          volume=-6 amplitude=50 offset=100 offset_random=20 end=999
+         <region> sample=b.wav key=40 end=-1",
+    );
+    assert!(r[0].covers_key(44) && !r[0].covers_key(45));
+    assert_eq!(r[0].cents_for_key(42), 80.0);
+    assert_eq!(r[0].cents_for_key(44), 280.0);
+    assert!((r[0].gain_db() - (-6.0 - 6.0206)).abs() < 1e-3);
+    assert_eq!(
+        (r[0].offset, r[0].offset_random, r[0].end),
+        (100, 20, Some(999))
+    );
+    assert!(r[1].disabled);
+}
+
+#[test]
+fn controller_modulations_evaluate_at_the_starting_values() {
+    let i = parse(
+        "<control> set_cc30=127 set_cc31=0 set_cc41=64
+         <curve> curve_index=7 v000=1 v127=0
+         <global> group_volume=-3 master_amplitude=50
+         <region> sample=close.wav key=36 amplitude_cc30=100 tune_oncc41=200 pan_oncc41=-50 width=0 width_oncc30=100
+         <region> sample=room.wav key=36 amplitude_oncc31=100
+         <region> sample=curved.wav key=36 volume_oncc31=-12 volume_curvecc31=7
+         <region> sample=curve_only.wav key=36 amplitude_curvecc31=4",
+    );
+    let mods: Vec<StaticMods> = i.regions.iter().map(|r| i.static_mods(r)).collect();
+    assert_eq!(mods[0].amplitude, 1.0);
+    assert_eq!((i.regions[0].width, mods[0].width), (0.0, 100.0));
+    assert!((mods[0].tune_cents - 200.0 * 64.0 / 127.0).abs() < 1e-3);
+    assert!((mods[0].pan + 50.0 * 64.0 / 127.0).abs() < 1e-3);
+    assert_eq!(
+        mods[1].amplitude, 0.0,
+        "a mic fader at 0 silences its region"
+    );
+    // The file's curve 7 is 1 at a controller value of 0.
+    assert_eq!(mods[2].volume_db, -12.0);
+    assert_eq!(
+        mods[3].amplitude, 1.0,
+        "a curve with no amount moves nothing"
+    );
+    assert!((i.regions[0].gain_db() - (-3.0 - 6.0206)).abs() < 1e-3);
+}
+
+#[test]
+fn the_amplitude_envelope_with_its_controller_modulations() {
+    let i = parse(
+        "<control> set_cc4=127
+         <region> sample=a.wav key=42 ampeg_attack=0.01 ampeg_decay=0.5 ampeg_sustain=20
+           ampeg_release=0.3 ampeg_decay_oncc4=1.5
+         <region> sample=b.wav key=42",
+    );
+    let env = i.envelope(&i.regions[0]).unwrap();
+    assert_eq!(
+        (env.attack, env.hold, env.sustain, env.release),
+        (0.01, 0.0, 20.0, 0.3)
+    );
+    assert!((env.decay - 2.0).abs() < 1e-6);
+    assert_eq!(
+        i.envelope(&i.regions[1]),
+        None,
+        "no ampeg opcode, no envelope of its own"
+    );
+}
+
+#[test]
+fn keyswitches_and_off_modes() {
+    let r = regions(
+        "<group> sw_default=24 sw_lokey=24 sw_hikey=25
+         <region> sample=a.wav key=36 sw_last=24 off_mode=normal
+         <region> sample=b.wav key=36 sw_last=25 off_mode=time off_time=0.1",
+    );
+    assert!(r[0].plays_at_start() && !r[1].plays_at_start());
+    assert_eq!(r[0].off_mode, OffMode::Normal);
+    assert_eq!((r[1].off_mode, r[1].off_time), (OffMode::Time, 0.1));
+}
+
+#[test]
+fn builtin_curves() {
+    let i = SfzInstrument::default();
+    assert_eq!(i.curve(0, 127), 1.0);
+    assert_eq!(i.curve(1, 0), -1.0);
+    assert_eq!(i.curve(2, 0), 1.0);
+    assert_eq!(i.curve(4, 127), 1.0);
+}
+
+#[test]
+fn labels_come_from_the_region_and_the_nearest_header() {
+    let r = regions(
+        "<global> global_label=Kit <group> group_label=Snare <region> sample=a.wav key=38
+         <region> sample=b.wav key=38 region_label=Rim",
+    );
+    assert_eq!(r[0].group_label.as_deref(), Some("Snare"));
+    assert_eq!(r[0].region_label, None);
+    assert_eq!(r[1].region_label.as_deref(), Some("Rim"));
+}
+
+#[test]
+fn note_names_resolve_to_the_same_midi_number_as_this_apps_own_convention() {
+    // "C4 = middle C = 60" — see `piano_roll::note_name`'s own doc comment.
+    assert_eq!(parse_key("c4"), Some(60));
+    assert_eq!(parse_key("C4"), Some(60));
+    assert_eq!(parse_key("C#4"), Some(61));
+    assert_eq!(parse_key("Db4"), Some(61));
+    assert_eq!(parse_key("C-1"), Some(0));
+    assert_eq!(parse_key("60"), Some(60));
+}
+
+#[test]
+fn sample_paths_with_spaces_are_kept_intact() {
+    let r = regions("<region> sample=My Kick Drum.wav key=36 lovel=1");
+    assert_eq!(r[0].sample, "My Kick Drum.wav");
+    assert_eq!(r[0].lovel, 1);
+}
+
+#[test]
+fn empty_or_malformed_text_produces_no_regions_rather_than_failing() {
+    assert!(regions("").is_empty());
+    assert!(regions("this isn't sfz at all, just some prose").is_empty());
+}
+
+#[test]
+fn defines_are_substituted_as_whole_names() {
+    let r = regions(
+        "#define $KICK_KEY 36
+         #define $v5 20
+         #define $v51h 90
+         #define $SAMPLE_DIR samples/kick
+         <region> sample=$SAMPLE_DIR/hit.wav key=$KICK_KEY lovel=$v5 hivel=$v51h amp_velcurve_$v51h=1",
+    );
+    assert_eq!(r[0].sample, "samples/kick/hit.wav");
+    assert_eq!((r[0].lokey, r[0].hikey), (Some(36), Some(36)));
+    assert_eq!((r[0].lovel, r[0].hivel), (20, 90));
+    assert_eq!(r[0].amp_velcurve, [(90, 1.0)]);
+}
+
+#[test]
+fn a_macro_redefined_partway_through_only_affects_lines_after_it() {
+    // The Tchimera kit redefines `$SAMPLE_DIR` per drum-type file; an
+    // earlier version let the first definition win everywhere, so most
+    // pads silently failed to load.
+    let r = regions(
+        "#define $SAMPLE_DIR samples/kick
+<region>
+sample=$SAMPLE_DIR/kick_hit.wav
+key=36
+
+#define $SAMPLE_DIR samples/snare
+<region>
+sample=$SAMPLE_DIR/snare_hit.wav
+key=38
+",
+    );
+    assert_eq!(r[0].sample, "samples/kick/kick_hit.wav");
+    assert_eq!(r[1].sample, "samples/snare/snare_hit.wav");
+}
+
+#[test]
+fn include_pulls_in_another_files_own_content() {
+    let dir = temp_dir("include");
+    std::fs::write(dir.join("kick.sfz"), "<region> sample=kick.wav key=36").unwrap();
+    std::fs::write(dir.join("main.sfz"), "#include \"kick.sfz\"").unwrap();
+    let r = parse_file(&dir.join("main.sfz")).unwrap().regions;
+    assert_eq!(r.len(), 1);
+    assert_eq!(r[0].sample, "kick.wav");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn include_and_define_compose_the_way_the_real_tchimera_kit_uses_them() {
+    let dir = temp_dir("compose");
+    std::fs::create_dir_all(dir.join("sfz")).unwrap();
+    std::fs::write(dir.join("keymap.sfz"), "#define $KICK_KEY 36").unwrap();
+    std::fs::write(
+        dir.join("sfz").join("kick_hit.sfz"),
+        "<region>\nsample=$SAMPLE_DIR/hit.wav\nhivel=127",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("kick.sfz"),
+        "#include \"keymap.sfz\"\n#define $SAMPLE_DIR samples/kick\n<group>\nkey=$KICK_KEY\n#include \"sfz/kick_hit.sfz\"",
+    )
+    .unwrap();
+    let r = parse_file(&dir.join("kick.sfz")).unwrap().regions;
+    assert_eq!(r.len(), 1);
+    assert_eq!(r[0].sample, "samples/kick/hit.wav");
+    assert_eq!(
+        r[0].lokey,
+        Some(36),
+        "the <group>'s key= applies to the included region"
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn parse_file_on_a_missing_top_level_file_reports_an_error() {
+    assert!(parse_file(Path::new("/nonexistent/does/not/exist.sfz")).is_err());
+}
+
+#[test]
+fn parse_file_tolerates_a_missing_nested_include_and_latin1_bytes() {
+    let dir = temp_dir("missing_include");
+    let mut text = b"#include \"does_not_exist.sfz\"\n// caf\xe9\n".to_vec();
+    text.extend_from_slice(b"<region> sample=kick.wav key=36");
+    std::fs::write(dir.join("main.sfz"), text).unwrap();
+    let r = parse_file(&dir.join("main.sfz")).unwrap().regions;
+    assert_eq!(r.len(), 1);
+    assert_eq!(r[0].sample, "kick.wav");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn the_cc0_body_percussion_kit_parses_completely() {
+    // sfzinstruments/body_percussion (CC0), its .sfz files only.
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata/body_percussion/Programs");
+    let mut files = 0;
+    for entry in std::fs::read_dir(&root).unwrap().flatten() {
+        let path = entry.path();
+        if path.extension().and_then(|e| e.to_str()) != Some("sfz") {
+            continue;
+        }
+        files += 1;
+        let i = parse_file(&path).unwrap();
+        assert!(!i.regions.is_empty(), "{}", path.display());
+        for r in &i.regions {
+            assert!(
+                !r.sample.is_empty() && r.lokey.is_some(),
+                "{}: {r:?}",
+                path.display()
+            );
+        }
+    }
+    assert!(files > 0);
+}
+
+/// The compatibility report over a corpus of real kits: every `.sfz` under
+/// `SFZ_CORPUS` (`tools/sfz_corpus/fetch.py` downloads one) parses, and
+/// the opcodes this crate has no field for are listed by how often they
+/// appear. `cargo test -- --ignored corpus --nocapture`.
+#[test]
+#[ignore]
+fn corpus_report() {
+    let Some(root) = std::env::var_os("SFZ_CORPUS") else {
+        eprintln!("SFZ_CORPUS not set");
+        return;
+    };
+    let mut files = Vec::new();
+    let mut stack = vec![std::path::PathBuf::from(root)];
+    while let Some(dir) = stack.pop() {
+        for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                stack.push(path);
+            } else if path.extension().and_then(|e| e.to_str()) == Some("sfz") {
+                files.push(path);
+            }
+        }
+    }
+    let mut unsupported: BTreeMap<String, usize> = BTreeMap::new();
+    let (mut regions_total, mut empty_files) = (0, 0);
+    for path in &files {
+        let i = parse_file(path).unwrap();
+        regions_total += i.regions.len();
+        if i.regions.is_empty() {
+            empty_files += 1;
+        }
+        for (k, n) in i.unsupported {
+            *unsupported.entry(k).or_insert(0) += n;
+        }
+    }
+    let unsupported_total: usize = unsupported.values().sum();
+    let mut by_count: Vec<_> = unsupported.into_iter().collect();
+    by_count.sort_by_key(|(_, n)| std::cmp::Reverse(*n));
+    eprintln!(
+        "{} files, {regions_total} regions, {empty_files} files without regions",
+        files.len()
+    );
+    eprintln!("unsupported opcode uses: {unsupported_total} (applied to regions)");
+    for (k, n) in by_count.iter().take(40) {
+        eprintln!("{n:8} {k}");
+    }
+}

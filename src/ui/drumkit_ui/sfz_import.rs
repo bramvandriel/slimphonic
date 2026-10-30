@@ -1,0 +1,248 @@
+//! An SFZ instrument as Drum Kit pads: one pad per key the kit uses, each
+//! region covering that key one layer (`clap_abi::ClapDrumkitLayer`), with
+//! the controller modulations evaluated at their starting values. Pure: no
+//! file is read, so the rules are tested without a plugin.
+
+use clap_abi::{
+    ClapDrumkitCcRange, ClapDrumkitLayer, CLAP_DRUMKIT_LAYER_CC_RANGES, CLAP_DRUMKIT_MAX_LAYERS,
+};
+use sfz::{OffMode, SfzInstrument, SfzRegion, Trigger};
+use std::collections::BTreeMap;
+use std::path::Path;
+
+/// One pad of an imported kit.
+pub(crate) struct KitPad {
+    pub(crate) key: u8,
+    /// Its regions' header label (`group_label`), else a region label with
+    /// a letter in it; `None` leaves the sample's name.
+    pub(crate) label: Option<String>,
+    /// Each layer's sample path (empty: silence) and rules.
+    pub(crate) layers: Vec<(String, ClapDrumkitLayer)>,
+}
+
+/// What an import would load, and what it leaves out.
+#[derive(Default)]
+pub(crate) struct KitImport {
+    /// In key order.
+    pub(crate) pads: Vec<KitPad>,
+    /// Regions with no sample, no key, a built-in generator other than
+    /// `*silence`, or past a pad's layer limit, and controller ranges past
+    /// a layer's four.
+    pub(crate) regions_without_sample: usize,
+    pub(crate) regions_without_key: usize,
+    pub(crate) generator_regions: usize,
+    pub(crate) layers_over_limit: usize,
+    pub(crate) cc_ranges_over_limit: usize,
+}
+
+/// `instrument`'s pads, its sample paths joined to `dir` (the `.sfz`
+/// file's folder). A region that is disabled or needs a keyswitch other
+/// than the starting one plays nowhere.
+pub(crate) fn kit_pads(instrument: &SfzInstrument, dir: &Path) -> KitImport {
+    let mut import = KitImport::default();
+    let mut by_key: BTreeMap<u8, KitPad> = BTreeMap::new();
+    for region in instrument.regions.iter().filter(|r| r.plays_at_start()) {
+        let path = if region.sample.is_empty() {
+            import.regions_without_sample += 1;
+            continue;
+        } else if region.sample == "*silence" {
+            String::new()
+        } else if region.sample.starts_with('*') {
+            import.generator_regions += 1;
+            continue;
+        } else {
+            dir.join(&region.sample).display().to_string()
+        };
+        let (Some(lo), Some(hi)) = (region.lokey.or(region.hikey), region.hikey.or(region.lokey))
+        else {
+            import.regions_without_key += 1;
+            continue;
+        };
+        for key in lo.max(0)..=hi.min(127) {
+            let key = key as u8;
+            let pad = by_key.entry(key).or_insert_with(|| KitPad {
+                key,
+                label: None,
+                layers: Vec::new(),
+            });
+            if pad.layers.len() >= CLAP_DRUMKIT_MAX_LAYERS as usize {
+                import.layers_over_limit += 1;
+                continue;
+            }
+            if region.cc_ranges.len() > CLAP_DRUMKIT_LAYER_CC_RANGES {
+                import.cc_ranges_over_limit += 1;
+            }
+            pad.label = pad.label.take().or_else(|| pad_label(region));
+            pad.layers
+                .push((path.clone(), layer_rules(instrument, region, key)));
+        }
+    }
+    import.pads = by_key.into_values().collect();
+    import
+}
+
+/// A region's name for its pad: the header's label, else its own when it
+/// is a word (DrumGizmo numbers its velocity layers).
+fn pad_label(region: &SfzRegion) -> Option<String> {
+    let wordy = |l: &&String| l.chars().any(char::is_alphabetic);
+    region
+        .group_label
+        .as_ref()
+        .filter(wordy)
+        .or(region.region_label.as_ref().filter(wordy))
+        .cloned()
+}
+
+/// SFZ's `off_mode=fast`: sfizz fades over about 6 ms.
+const FAST_OFF_SECS: f32 = 0.006;
+
+/// `region`'s rules played on `key`.
+fn layer_rules(instrument: &SfzInstrument, region: &SfzRegion, key: u8) -> ClapDrumkitLayer {
+    let mods = instrument.static_mods(region);
+    let mut cc = [ClapDrumkitCcRange::default(); CLAP_DRUMKIT_LAYER_CC_RANGES];
+    for (slot, range) in cc.iter_mut().zip(&region.cc_ranges) {
+        *slot = ClapDrumkitCcRange {
+            cc: range.cc,
+            lo: range.lo,
+            hi: range.hi,
+            _reserved: 0,
+        };
+    }
+    let envelope = match instrument.envelope(region) {
+        Some(e) => [e.attack, e.hold, e.decay, e.sustain / 100.0, e.release],
+        None => ClapDrumkitLayer::default().envelope,
+    };
+    let to_frames = |v: f64| v.round().clamp(0.0, (u32::MAX - 1) as f64) as u32;
+    ClapDrumkitLayer {
+        lovel: region.lovel,
+        hivel: region.hivel,
+        trigger_release: (region.trigger == Trigger::Release) as u8,
+        cc_count: region.cc_ranges.len().min(CLAP_DRUMKIT_LAYER_CC_RANGES) as u8,
+        cc,
+        seq_length: region.seq_length,
+        seq_position: region.seq_position,
+        lorand: region.lorand,
+        hirand: region.hirand,
+        gain_db: region.gain_db() + mods.volume_db + sfz::amplitude_to_db(mods.amplitude),
+        pan: ((region.pan + mods.pan) / 100.0).clamp(-1.0, 1.0),
+        width: ((region.width + mods.width) / 100.0).clamp(-1.0, 1.0),
+        tune_cents: region.cents_for_key(key as i32) + mods.tune_cents,
+        velocity_gain: std::array::from_fn(|v| region.velocity_gain(v as u8)),
+        offset: to_frames(region.offset as f64 + mods.offset as f64),
+        offset_random: to_frames(region.offset_random as f64),
+        end: region.end.map_or(u32::MAX, |e| to_frames(e as f64)),
+        group: region.group,
+        off_by: region.off_by,
+        off_fade_secs: match region.off_mode {
+            OffMode::Fast => FAST_OFF_SECS,
+            OffMode::Normal => -1.0,
+            OffMode::Time => region.off_time,
+        },
+        envelope,
+        polyphony: region.note_polyphony.unwrap_or(0),
+        ..ClapDrumkitLayer::default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn import(text: &str) -> KitImport {
+        kit_pads(&sfz::parse(text), Path::new("/kit"))
+    }
+
+    #[test]
+    fn one_pad_per_key_and_one_layer_per_region() {
+        let kit = import(
+            "<group> group_label=Snare key=38
+             <region> sample=s1.wav hivel=63 seq_length=2 seq_position=1
+             <region> sample=s2.wav hivel=63 seq_length=2 seq_position=2
+             <region> sample=s3.wav lovel=64
+             <group> group_label=Kick
+             <region> sample=k.wav key=36",
+        );
+        let keys: Vec<u8> = kit.pads.iter().map(|p| p.key).collect();
+        assert_eq!(keys, [36, 38]);
+        assert_eq!(kit.pads[1].label.as_deref(), Some("Snare"));
+        assert_eq!(kit.pads[1].layers.len(), 3);
+        let (path, rules) = &kit.pads[1].layers[1];
+        assert_eq!(path, "/kit/s2.wav");
+        assert_eq!(
+            (rules.hivel, rules.seq_length, rules.seq_position),
+            (63, 2, 2)
+        );
+        assert_eq!(kit.pads[1].layers[2].1.lovel, 64);
+    }
+
+    #[test]
+    fn a_key_range_spreads_over_its_keys_with_their_pitch() {
+        let kit = import("<region> sample=tom.wav lokey=45 hikey=47 pitch_keycenter=45");
+        assert_eq!(kit.pads.len(), 3);
+        assert_eq!(kit.pads[2].layers[0].1.tune_cents, 200.0);
+    }
+
+    #[test]
+    fn silence_generators_and_skipped_regions() {
+        let kit = import(
+            "<region> sample=*silence key=44 group=1
+             <region> sample=*sine key=45
+             <region> sample=a.wav
+             <region> key=46
+             <region> sample=b.wav key=47 end=-1
+             <region> sample=c.wav key=48 sw_last=24 sw_default=25",
+        );
+        assert_eq!(kit.pads.len(), 1);
+        assert_eq!(kit.pads[0].layers[0].0, "", "a silent layer");
+        assert_eq!(kit.pads[0].layers[0].1.group, 1);
+        assert_eq!(
+            (
+                kit.generator_regions,
+                kit.regions_without_key,
+                kit.regions_without_sample
+            ),
+            (1, 1, 1)
+        );
+    }
+
+    #[test]
+    fn the_rules_carry_every_opcode_the_pad_plays() {
+        let kit = import(
+            "<control> set_cc30=0
+             <region> sample=a.wav key=42 locc4=0 hicc4=20 trigger=release lorand=0.5
+               volume=-6 amplitude_cc30=100 pan=50 width=0 tune=10 offset=10 offset_random=5
+               end=1000 group=2 off_by=3 off_mode=normal ampeg_release=0.2 note_polyphony=1
+               amp_veltrack=0",
+        );
+        let rules = &kit.pads[0].layers[0].1;
+        assert_eq!(rules.cc_count, 1);
+        assert_eq!((rules.cc[0].cc, rules.cc[0].lo, rules.cc[0].hi), (4, 0, 20));
+        assert_eq!((rules.trigger_release, rules.lorand), (1, 0.5));
+        assert!(
+            rules.gain_db < -100.0,
+            "a mic fader at 0: {}",
+            rules.gain_db
+        );
+        assert_eq!((rules.pan, rules.width, rules.tune_cents), (0.5, 0.0, 10.0));
+        assert_eq!(
+            (rules.offset, rules.offset_random, rules.end),
+            (10, 5, 1000)
+        );
+        assert_eq!(
+            (rules.group, rules.off_by, rules.off_fade_secs),
+            (2, 3, -1.0)
+        );
+        assert_eq!((rules.envelope[0], rules.envelope[4]), (0.0, 0.2));
+        assert_eq!(rules.polyphony, 1);
+        assert_eq!(rules.velocity_gain[1], 1.0, "amp_veltrack=0");
+    }
+
+    #[test]
+    fn a_layer_without_an_envelope_keeps_the_pads() {
+        let kit = import("<region> sample=a.wav key=36");
+        let rules = &kit.pads[0].layers[0].1;
+        assert!(rules.envelope[0] < 0.0);
+        assert_eq!(rules.off_fade_secs, FAST_OFF_SECS);
+        assert!((rules.velocity_gain[64] - (64.0f32 / 127.0).powi(2)).abs() < 1e-6);
+    }
+}

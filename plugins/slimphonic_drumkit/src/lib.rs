@@ -1,13 +1,15 @@
 //! The bundled Drum Kit, a CLAP instrument in Rust: 16 sample
-//! pads (MIDI notes 36..=51, pad 1 = note 36), each with volume/pan/
-//! tune/choke group and an AHDSR envelope (`crates/envelope`, through
+//! pads (MIDI notes 36..=51, pad 1 = note 36, until a kit puts them on its
+//! own keys; up to `MAX_PADS` in all, the rest at default parameters), each
+//! with volume/pan/tune/choke group and an AHDSR envelope (`crates/envelope`, through
 //! `resampling`'s voices), summed through Glue (`compressor`), then
 //! Transients (`transient_core::DrumPunch`, 50 % neutral: an all-pass and
 //! its 1.5 ms lookahead, reported through `clap.latency`; the knob's whole
 //! travel is a fifth of the punch's, `punch_amount`), then Warmth
 //! (`warmth::Warmth`, level-matched). No native GUI;
-//! `ui/drumkit_ui.rs` draws the panel. One sample per pad, no velocity
-//! layers (deferred). What a note-off does is each pad's Mode
+//! `ui/drumkit_ui.rs` draws the panel. A pad holds one sample or an SFZ
+//! key's layers (`pad.rs`: velocity and controller ranges, round robin,
+//! random choice, release triggers, exclusive groups). What a note-off does is each pad's Mode
 //! (`PadMode`): Run (the default) plays the sample to its end whatever the
 //! key does, with the fixed envelope every pad had before it had a choice
 //! (full level until the sample ends); Gate stops it when the key is
@@ -24,9 +26,7 @@
 //! to `on_main_thread` to be freed, so `process` never allocates or frees
 //! for it (see `Shared`).
 //!
-//! Rebuild after editing:
-//!   cargo build --release
-//!   cp target/release/libslimphonic_drumkit.so drumkit.clap.tmp && mv drumkit.clap.tmp drumkit.clap
+//! Rebuild after editing: `scripts/ritual.sh rebuild-clap drumkit`.
 
 use clap_abi::*;
 use clap_plugin_support::{
@@ -34,11 +34,18 @@ use clap_plugin_support::{
     returns_true, stream_read_exact, stream_write_all, write_c_string, Instance, ParamSpec,
     PluginInfo, PluginParams, PluginRender, RenderMode, SleepGap,
 };
-use resampling::{playback_ratio, AdsrParams, InterpolationQuality, VoicePool};
+use pad::{LayerRules, LayerSpec, PadVoice};
+use resampling::AdsrParams;
 use rt_handoff::Mailbox;
 use sample_asset::SampleAsset;
 use std::ffi::{c_char, c_void, CStr};
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, AtomicU8, Ordering};
+use xorshift::XorShift64Star;
+
+mod pad;
+
+#[cfg(test)]
+mod layer_tests;
 use std::sync::Mutex;
 
 /// `#[cfg(test)]`-only counting allocator (`crates/alloc_counter`).
@@ -46,7 +53,13 @@ use std::sync::Mutex;
 #[global_allocator]
 static ALLOC_COUNTER: alloc_counter::CountingAllocator = alloc_counter::CountingAllocator;
 
+/// Pads with their own parameters and a place in the panel.
 const PAD_COUNT: usize = 16;
+/// Every pad, the rest playing at the default parameters
+/// (`Shared::extra_pad_params`), so a kit can use every key.
+const MAX_PADS: usize = CLAP_DRUMKIT_MAX_PADS as usize;
+/// `Shared::pad_keys`' and `key_pads`' "none".
+const NO_KEY: u8 = u8::MAX;
 /// Pad 1 = MIDI note 36 (the MPC/Maschine low-note layout), ascending
 /// through pad 16 = note 51.
 const FIRST_PAD_NOTE: u8 = 36;
@@ -200,8 +213,14 @@ fn pan_gains(pan: f32) -> (f32, f32) {
 
 /// Loads any supported file, keeping mono mono (3+ channels keep the
 /// first two): `audio_decode::decode_mono_or_stereo`, shared with the app.
-fn load_audio_file(path: &str) -> Result<SampleAsset, String> {
-    let decoded = audio_decode::decode_mono_or_stereo(std::path::Path::new(path))?;
+/// Frames after `end` (an SFZ region's last) are dropped; `u32::MAX`
+/// keeps them all.
+fn load_audio_file(path: &str, end: u32) -> Result<SampleAsset, String> {
+    let mut decoded = audio_decode::decode_mono_or_stereo(std::path::Path::new(path))?;
+    if end != u32::MAX {
+        let keep = (end as usize + 1).saturating_mul(decoded.channels.max(1) as usize);
+        decoded.samples.truncate(keep);
+    }
     Ok(SampleAsset::new(
         decoded.channels,
         decoded.sample_rate,
@@ -363,7 +382,11 @@ fn adsr_params(value: impl Fn(u32) -> f32) -> AdsrParams {
 /// `note_name_get`, `set_pad_name` and `state_save` use.
 #[derive(Default)]
 struct PadInfo {
-    sample_path: Option<String>,
+    /// Every layer asked for, its file whether or not it decoded, so a
+    /// save keeps what a missing file stood for; empty for an empty pad.
+    layers: Vec<LayerSpec>,
+    /// Whether any of `layers` decoded.
+    loaded: bool,
     /// The name the user (or a kit's `.idf`) gave the pad; `None` shows
     /// the sample's file stem. Loading a sample resets it.
     custom_name: Option<String>,
@@ -374,82 +397,50 @@ struct PadInfo {
 }
 
 impl PadInfo {
+    /// The pad's first sample's path, `None` for a pad with nothing loaded.
+    fn sample_path(&self) -> Option<&str> {
+        if !self.loaded {
+            return None;
+        }
+        self.layers
+            .iter()
+            .map(|l| l.path.as_str())
+            .find(|p| !p.is_empty())
+    }
+
     /// The pad's name exactly as set, else its sample's (or its missing
     /// sample's) file stem; `None` for an empty, unrenamed pad, which
     /// `clap.note-name` leaves out so the piano roll only names real pads.
     fn display_name(&self) -> Option<String> {
         self.custom_name.clone().or_else(|| {
-            self.sample_path
-                .as_deref()
+            self.sample_path()
                 .or(self.unloaded_path.as_deref())
                 .map(sample_display_name)
         })
     }
 }
 
-/// The pads `clap.note-name` reports, in pad order: `(pad index, name)`.
-fn named_pads(info: &[PadInfo]) -> impl Iterator<Item = (usize, String)> + '_ {
-    info.iter()
-        .enumerate()
-        .filter_map(|(pad, info)| info.display_name().map(|name| (pad, name)))
-}
-
-/// A pad's playing state; audio thread only (see `Instance::audio_of`).
-struct PadVoice {
-    sample: Option<SampleAsset>,
-    voice_pool: VoicePool,
-}
-
-impl PadVoice {
-    fn trigger(&mut self, params: &PadParams, sample_rate: f64, velocity: f32) {
-        let Some(sample) = &self.sample else { return };
-        let tuning_ratio = playback_ratio(0, 0, false, params.tune_semitones.get().round(), 0.0);
-        let sample_rate_ratio = sample.sample_rate as f32 / sample_rate.max(1.0) as f32;
-        let ratio = tuning_ratio * sample_rate_ratio;
-        self.voice_pool
-            .note_on(PAD_VOICE_NOTE, 0, ratio, params.envelope_params(), velocity);
-    }
-
-    fn choke(&mut self) {
-        self.voice_pool.choke(PAD_VOICE_NOTE);
-    }
-
-    /// A note's own tuning or pan, on the pad's newest hit: tuning on top of the pad's Tune
-    /// (clamped to ±48 semitones), pan through the pad's pan law on top of its Pan knob.
-    /// Volume, pressure and the rest are ignored.
-    fn express(&mut self, expression_id: i32, value: f64) {
-        match expression_id {
-            CLAP_NOTE_EXPRESSION_TUNING if value.is_finite() => {
-                let semitones = value.clamp(-48.0, 48.0) as f32;
-                self.voice_pool
-                    .tune_newest(PAD_VOICE_NOTE, 2f32.powf(semitones / 12.0));
-            }
-            CLAP_NOTE_EXPRESSION_PAN if value.is_finite() => {
-                let pan = (value.clamp(0.0, 1.0) * 2.0 - 1.0) as f32;
-                self.voice_pool.pan_newest(PAD_VOICE_NOTE, pan_gains(pan));
-            }
-            _ => {}
+/// The pads `clap.note-name` reports, in pad order: `(key, name)` for
+/// every pad with a key and a name.
+fn named_pads<'a>(
+    info: &'a [PadInfo],
+    keys: &'a [AtomicU8],
+) -> impl Iterator<Item = (u8, String)> + 'a {
+    info.iter().zip(keys).filter_map(|(info, key)| {
+        let key = key.load(Ordering::Relaxed);
+        if key == NO_KEY {
+            return None;
         }
-    }
-
-    /// A note-off: nothing in Run; in Gate and Envelope the pad's hits
-    /// enter their envelope's Release, each with the envelope it started
-    /// with (a Release of 0 is the envelope's 1 ms shortest stage, never a
-    /// hard cut).
-    fn release(&mut self, params: &PadParams) {
-        if params.mode() != PadMode::Run {
-            self.voice_pool.note_off(PAD_VOICE_NOTE, true);
-        }
-    }
+        info.display_name().map(|name| (key, name))
+    })
 }
 
-/// A newly decoded pad sample on its way from `load_pad` (main thread) to
-/// `process` through that pad's `Shared::swaps` mailbox, with a voice pool
+/// A newly decoded pad on its way from `load_pad_layers` (main thread) to
+/// `process` through that pad's `Shared::swaps` mailbox, its voice pools
 /// built off the audio thread; after the swap the same box carries the
-/// replaced ones back to be freed on the main thread.
+/// replaced pad back to be freed on the main thread.
 struct PadSwap {
-    sample: Option<SampleAsset>,
-    voice_pool: VoicePool,
+    pad: PadVoice,
 }
 
 /// Live `PadSwap`s, so a test can prove none leak.
@@ -482,6 +473,11 @@ enum PadEvent {
     NoteOff {
         pad_index: usize,
     },
+    /// A MIDI controller change, which the layers' controller ranges read.
+    Controller {
+        cc: u8,
+        value: u8,
+    },
     /// A note expression on a pad's key: CLAP's tuning (semitones) or pan (0..1, 0.5
     /// centre), applied to that pad's newest hit, the one its note-on just started.
     Expression {
@@ -500,6 +496,15 @@ enum PadEvent {
 /// only the main thread locks.
 struct Shared {
     pads: Vec<PadParams>, // len == PAD_COUNT
+    /// What every pad from `PAD_COUNT` on plays at: the defaults.
+    extra_pad_params: PadParams,
+    /// Each pad's key (`NO_KEY`: none), and each key's pad, written by
+    /// `set_pad_key` (main thread), read per note event.
+    pad_keys: [AtomicU8; MAX_PADS],
+    key_pads: [AtomicU8; 128],
+    /// Raised by `offer_pad`, so a block with no new pad skips the
+    /// mailboxes.
+    swaps_pending: std::sync::atomic::AtomicBool,
     glue_amount: AtomicF32,
     warmth_amount: AtomicF32,
     transients_amount: AtomicF32,
@@ -511,8 +516,12 @@ struct Shared {
     render: RenderMode,
     /// The rate `activate` last got (`f64` bits), for main-thread callers.
     sample_rate_bits: AtomicU64,
-    /// One per pad.
+    /// One per pad (`MAX_PADS`).
     swaps: Vec<Mailbox<PadSwap>>,
+    /// Each controller's starting value (`set_cc_default`), and a count
+    /// of changes so `process` copies them only after one.
+    cc_defaults: [AtomicU8; 128],
+    cc_defaults_epoch: AtomicU32,
     /// Main thread only.
     pad_info: Mutex<Vec<PadInfo>>,
 }
@@ -521,7 +530,15 @@ struct Shared {
 /// the choke actions and the bus stages' state.
 struct AudioState {
     sample_rate: f64,
-    pads: Vec<PadVoice>, // len == PAD_COUNT
+    pads: Vec<PadVoice>, // len == MAX_PADS
+    /// The controllers' values as the layers see them: the defaults, then
+    /// every MIDI controller change since.
+    cc: [u8; 128],
+    /// The `cc_defaults_epoch` `cc` was last reset to.
+    cc_epoch_seen: u32,
+    /// Each hit's random number (`lorand`/`hirand`, `offset_random`);
+    /// seeded, so a reset plays the same kit again.
+    rng: XorShift64Star,
     compressor: compressor::Compressor,
     transients: transient_core::DrumPunch,
     /// This block's Transients changes, `(frame, value)` in time order,
@@ -538,6 +555,9 @@ struct AudioState {
     voices_only: bool,
     scratch_l: Vec<f32>,
     scratch_r: Vec<f32>,
+    /// A pool with a stereo width of its own renders through these.
+    width_l: Vec<f32>,
+    width_r: Vec<f32>,
     /// Per-block scratch for `plugin_process` -- persisted and fully
     /// drained (never reallocated) each call via `mem::take` and back.
     /// `(time, arrival order, event)`, so an unstable in-place sort keeps
@@ -555,6 +575,27 @@ type Plugin = Instance<Shared, AudioState>;
 /// sends for one knob in one block.
 const TRANSIENTS_CHANGES_CAPACITY: usize = 64;
 
+/// Pad `pad`'s key on a fresh kit: 36 + pad for the panel's pads, none
+/// for the rest.
+fn default_key(pad: usize) -> u8 {
+    if pad < PAD_COUNT {
+        FIRST_PAD_NOTE + pad as u8
+    } else {
+        NO_KEY
+    }
+}
+
+/// Key `key`'s pad on a fresh kit (`default_key`'s inverse).
+fn default_pad(key: usize) -> u8 {
+    match key.checked_sub(FIRST_PAD_NOTE as usize) {
+        Some(pad) if pad < PAD_COUNT => pad as u8,
+        _ => NO_KEY,
+    }
+}
+
+/// `AudioState::rng`'s seed, again at every reset.
+const RNG_SEED: u64 = 0x5EED_D2B4;
+
 fn new_instance(host: *const ClapHost) -> Plugin {
     let sample_rate = 48_000.0;
     let transients = transient_core::DrumPunch::new(sample_rate as f32);
@@ -562,23 +603,27 @@ fn new_instance(host: *const ClapHost) -> Plugin {
         host,
         Shared {
             pads: (0..PAD_COUNT).map(|_| PadParams::new()).collect(),
+            extra_pad_params: PadParams::new(),
+            pad_keys: std::array::from_fn(|pad| AtomicU8::new(default_key(pad))),
+            key_pads: std::array::from_fn(|key| AtomicU8::new(default_pad(key))),
+            swaps_pending: std::sync::atomic::AtomicBool::new(false),
             glue_amount: AtomicF32::new(0.0),
             warmth_amount: AtomicF32::new(0.0),
             transients_amount: AtomicF32::new(NEUTRAL_TRANSIENTS as f32),
             latency: AtomicU32::new(transients.latency_samples()),
             render: RenderMode::default(),
             sample_rate_bits: AtomicU64::new(f64::to_bits(sample_rate)),
-            swaps: (0..PAD_COUNT).map(|_| Mailbox::new()).collect(),
-            pad_info: Mutex::new((0..PAD_COUNT).map(|_| PadInfo::default()).collect()),
+            swaps: (0..MAX_PADS).map(|_| Mailbox::new()).collect(),
+            cc_defaults: std::array::from_fn(|_| AtomicU8::new(0)),
+            cc_defaults_epoch: AtomicU32::new(0),
+            pad_info: Mutex::new((0..MAX_PADS).map(|_| PadInfo::default()).collect()),
         },
         AudioState {
             sample_rate,
-            pads: (0..PAD_COUNT)
-                .map(|_| PadVoice {
-                    sample: None,
-                    voice_pool: VoicePool::new(PAD_VOICE_CAPACITY, sample_rate as f32),
-                })
-                .collect(),
+            pads: (0..MAX_PADS).map(|_| PadVoice::empty()).collect(),
+            cc: [0; 128],
+            cc_epoch_seen: 0,
+            rng: XorShift64Star::new(RNG_SEED),
             compressor: compressor::Compressor::new(sample_rate as f32),
             transients,
             transients_changes: Vec::with_capacity(TRANSIENTS_CHANGES_CAPACITY),
@@ -588,6 +633,8 @@ fn new_instance(host: *const ClapHost) -> Plugin {
             voices_only: false,
             scratch_l: vec![0.0; MAX_BLOCK_FRAMES],
             scratch_r: vec![0.0; MAX_BLOCK_FRAMES],
+            width_l: vec![0.0; MAX_BLOCK_FRAMES],
+            width_r: vec![0.0; MAX_BLOCK_FRAMES],
             segments: Vec::with_capacity(SEGMENTS_CAPACITY),
         },
     )
@@ -598,46 +645,108 @@ impl Shared {
         self.pad_info.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// Loads `path` onto `pad_index` (main thread only): decodes here and
-    /// hands the sample to `process` through the pad's mailbox; `false`
-    /// for a bad index or an undecodable file, leaving the pad untouched.
+    /// Loads `path` onto `pad_index` as one whole-sample layer (main
+    /// thread only); `false` for a bad index or an undecodable file,
+    /// leaving the pad untouched.
     fn load_pad(&self, pad_index: usize, path: &str) -> bool {
-        if pad_index >= PAD_COUNT {
-            return false;
-        }
-        let Ok(asset) = load_audio_file(path) else {
-            return false;
+        let layer = LayerSpec {
+            path: path.to_string(),
+            rules: LayerRules::whole_sample(),
         };
-        self.offer_pad(pad_index, Some((asset, path)));
-        true
+        self.load_layers(pad_index, vec![layer])
+            .is_some_and(|r| r.first_missing.is_none())
+    }
+
+    /// Loads `layers` onto `pad_index` (main thread only): decodes here and
+    /// hands the pad to `process` through its mailbox. `None` (the pad
+    /// untouched) for a bad index or when no layer decodes; else what
+    /// failed. A silent layer counts as decoded.
+    fn load_layers(&self, pad_index: usize, layers: Vec<LayerSpec>) -> Option<pad::BuildReport> {
+        if pad_index >= MAX_PADS || layers.is_empty() {
+            return None;
+        }
+        let sample_rate = f64::from_bits(self.sample_rate_bits.load(Ordering::Relaxed));
+        let (pad, report) = PadVoice::build(&layers, sample_rate as f32, load_audio_file);
+        if pad.layer_count() == 0 {
+            return None;
+        }
+        self.offer_pad(pad_index, pad);
+        let mut info = self.pad_info();
+        info[pad_index].custom_name = None;
+        info[pad_index].layers = layers;
+        info[pad_index].loaded = true;
+        info[pad_index].unloaded_path = report.first_missing.clone();
+        drop(info);
+        Some(report)
     }
 
     /// Returns `pad_index` to its fresh state (main thread only): no
     /// sample, no name, so a loaded state with neither really has neither.
     fn clear_pad(&self, pad_index: usize) {
-        if self.pad_info()[pad_index].sample_path.is_some() {
-            self.offer_pad(pad_index, None);
+        if !self.pad_info()[pad_index].layers.is_empty() {
+            self.offer_pad(pad_index, PadVoice::empty());
         }
         self.pad_info()[pad_index] = PadInfo::default();
     }
 
-    /// Hands `pad_index` its new sample (or none) through its mailbox and
-    /// updates the main-thread mirror. `pad_index` must be in range.
-    fn offer_pad(&self, pad_index: usize, sample: Option<(SampleAsset, &str)>) {
+    /// Hands `pad_index` its new layers through its mailbox. `pad_index`
+    /// must be in range.
+    fn offer_pad(&self, pad_index: usize, pad: PadVoice) {
         let swap = &self.swaps[pad_index];
         swap.collect_retired();
-        let sample_rate = f64::from_bits(self.sample_rate_bits.load(Ordering::Relaxed));
-        let (asset, path) = sample.unzip();
         #[cfg(test)]
         LIVE_PAD_SWAPS.fetch_add(1, Ordering::Relaxed);
-        swap.offer(Box::new(PadSwap {
-            sample: asset,
-            voice_pool: VoicePool::new(PAD_VOICE_CAPACITY, sample_rate as f32),
-        }));
-        let mut info = self.pad_info();
-        info[pad_index].custom_name = None;
-        info[pad_index].sample_path = path.map(str::to_string);
-        info[pad_index].unloaded_path = None;
+        swap.offer(Box::new(PadSwap { pad }));
+        self.swaps_pending.store(true, Ordering::Release);
+    }
+
+    /// The parameters pad `pad` plays with.
+    fn params_of(&self, pad: usize) -> &PadParams {
+        self.pads.get(pad).unwrap_or(&self.extra_pad_params)
+    }
+
+    /// The pad on MIDI key `key`, if any.
+    fn pad_for_key(&self, key: i16) -> Option<usize> {
+        let pad = self
+            .key_pads
+            .get(usize::try_from(key).ok()?)?
+            .load(Ordering::Relaxed);
+        (pad != NO_KEY).then_some(pad as usize)
+    }
+
+    /// Pad `pad`'s key, `None` for none.
+    fn key_of(&self, pad: usize) -> Option<u8> {
+        let key = self.pad_keys.get(pad)?.load(Ordering::Relaxed);
+        (key != NO_KEY).then_some(key)
+    }
+
+    /// Puts pad `pad` on `key` (`None`: on none), taking the key from any
+    /// pad that had it (main thread only); `false` for a bad pad or key.
+    fn set_pad_key(&self, pad: usize, key: Option<u8>) -> bool {
+        if pad >= MAX_PADS || key.is_some_and(|k| k > 127) {
+            return false;
+        }
+        if let Some(old) = self.key_of(pad) {
+            self.key_pads[old as usize].store(NO_KEY, Ordering::Relaxed);
+        }
+        if let Some(key) = key {
+            let previous = self.key_pads[key as usize].swap(pad as u8, Ordering::Relaxed);
+            if previous != NO_KEY && previous as usize != pad {
+                self.pad_keys[previous as usize].store(NO_KEY, Ordering::Relaxed);
+            }
+        }
+        self.pad_keys[pad].store(key.unwrap_or(NO_KEY), Ordering::Relaxed);
+        true
+    }
+
+    /// Sets controller `cc`'s starting value (main thread only).
+    fn set_cc_default(&self, cc: usize, value: u8) -> bool {
+        let Some(slot) = self.cc_defaults.get(cc) else {
+            return false;
+        };
+        slot.store(value.min(127), Ordering::Relaxed);
+        self.cc_defaults_epoch.fetch_add(1, Ordering::Release);
+        true
     }
 
     /// Overrides `pad_index`'s display name (see `set_pad_name` in
@@ -655,18 +764,29 @@ impl Shared {
     /// Installs every pending pad sample by swapping, retiring the replaced
     /// ones; returns whether any was installed. Audio-thread state.
     fn install_pending_swaps(&self, audio: &mut AudioState) -> bool {
+        if !self.swaps_pending.swap(false, Ordering::Acquire) {
+            return false;
+        }
         let mut installed = false;
         for (mailbox, pad) in self.swaps.iter().zip(audio.pads.iter_mut()) {
             let Some(mut swap) = mailbox.take() else {
                 continue;
             };
-            std::mem::swap(&mut pad.sample, &mut swap.sample);
-            std::mem::swap(&mut pad.voice_pool, &mut swap.voice_pool);
-            pad.voice_pool.set_sample_rate(audio.sample_rate as f32);
+            std::mem::swap(pad, &mut swap.pad);
+            pad.set_sample_rate(audio.sample_rate as f32);
             mailbox.retire(swap);
             installed = true;
         }
         installed
+    }
+
+    /// Copies the controllers' starting values into `audio.cc` (a reset,
+    /// or the first block after `set_cc_default`). Audio-thread state.
+    fn reset_controllers(&self, audio: &mut AudioState) {
+        audio.cc_epoch_seen = self.cc_defaults_epoch.load(Ordering::Acquire);
+        for (value, default) in audio.cc.iter_mut().zip(&self.cc_defaults) {
+            *value = default.load(Ordering::Relaxed);
+        }
     }
 
     /// Frees whatever `process` retired. Main thread.
@@ -827,7 +947,7 @@ unsafe extern "C" fn plugin_activate(
         inst.sample_rate_bits
             .store(audio.sample_rate.to_bits(), Ordering::Relaxed);
         for pad in &mut audio.pads {
-            pad.voice_pool = VoicePool::new(PAD_VOICE_CAPACITY, audio.sample_rate as f32);
+            pad.rebuild_pools(audio.sample_rate as f32);
         }
         audio.compressor = compressor::Compressor::new(audio.sample_rate as f32);
         audio.sleep_gap.forget();
@@ -856,10 +976,13 @@ unsafe extern "C" fn plugin_deactivate(plugin: *const ClapPlugin) {
 
 unsafe extern "C" fn plugin_reset(plugin: *const ClapPlugin) {
     clap_abi::ffi_guard((), || {
+        let shared = Plugin::shared_of(plugin);
         let audio = Plugin::audio_of(plugin);
         for pad in &mut audio.pads {
-            pad.choke();
+            pad.reset();
         }
+        shared.reset_controllers(audio);
+        audio.rng = XorShift64Star::new(RNG_SEED);
         audio.compressor.reset();
         audio.transients.reset();
         audio.warmth.reset();
@@ -887,6 +1010,9 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
         if shared.install_pending_swaps(inst) {
             // `on_main_thread` frees the retired pads.
             Plugin::request_callback(plugin);
+        }
+        if shared.cc_defaults_epoch.load(Ordering::Acquire) != inst.cc_epoch_seen {
+            shared.reset_controllers(inst);
         }
 
         if proc.audio_outputs_count == 0 || frame_count == 0 {
@@ -933,10 +1059,7 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
                     }
                     CLAP_EVENT_NOTE_ON => {
                         let ev = &*(header as *const ClapEventNote);
-                        if ev.key >= FIRST_PAD_NOTE as i16
-                            && (ev.key as usize) < FIRST_PAD_NOTE as usize + PAD_COUNT
-                        {
-                            let pad_index = (ev.key - FIRST_PAD_NOTE as i16) as usize;
+                        if let Some(pad_index) = shared.pad_for_key(ev.key) {
                             // Clamped defensively: FFI-sourced.
                             let velocity = (ev.velocity as f32).clamp(0.0, 1.0);
                             inst.segments.push((
@@ -951,10 +1074,7 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
                     }
                     CLAP_EVENT_NOTE_OFF => {
                         let ev = &*(header as *const ClapEventNote);
-                        if ev.key >= FIRST_PAD_NOTE as i16
-                            && (ev.key as usize) < FIRST_PAD_NOTE as usize + PAD_COUNT
-                        {
-                            let pad_index = (ev.key - FIRST_PAD_NOTE as i16) as usize;
+                        if let Some(pad_index) = shared.pad_for_key(ev.key) {
                             inst.segments.push((
                                 (*header).time,
                                 i,
@@ -964,10 +1084,7 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
                     }
                     CLAP_EVENT_NOTE_EXPRESSION => {
                         let ev = &*(header as *const ClapEventNoteExpression);
-                        if ev.key >= FIRST_PAD_NOTE as i16
-                            && (ev.key as usize) < FIRST_PAD_NOTE as usize + PAD_COUNT
-                        {
-                            let pad_index = (ev.key - FIRST_PAD_NOTE as i16) as usize;
+                        if let Some(pad_index) = shared.pad_for_key(ev.key) {
                             inst.segments.push((
                                 (*header).time,
                                 i,
@@ -981,6 +1098,19 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
                     }
                     CLAP_EVENT_NOTE_CHOKE => {
                         inst.segments.push(((*header).time, i, PadEvent::ChokeAll));
+                    }
+                    CLAP_EVENT_MIDI => {
+                        let ev = &*(header as *const ClapEventMidi);
+                        if ev.data[0] & 0xF0 == 0xB0 {
+                            inst.segments.push((
+                                (*header).time,
+                                i,
+                                PadEvent::Controller {
+                                    cc: ev.data[1] & 127,
+                                    value: ev.data[2] & 127,
+                                },
+                            ));
+                        }
                     }
                     _ => {}
                 }
@@ -1011,7 +1141,7 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
                     pad_index,
                     velocity,
                 } => {
-                    let group = shared.pads[pad_index].choke_group.get();
+                    let group = shared.params_of(pad_index).choke_group.get();
                     if group > 0.0 {
                         for j in 0..PAD_COUNT {
                             if j != pad_index && shared.pads[j].choke_group.get() == group {
@@ -1019,18 +1149,22 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
                             }
                         }
                     }
-                    let sample_rate = inst.sample_rate;
-                    inst.pads[pad_index].trigger(&shared.pads[pad_index], sample_rate, velocity);
+                    hit(inst, shared, pad_index, velocity, false);
                 }
-                // A no-op in Run, the pad's default (`PadMode`).
+                // A release layer plays in any Mode; the hits release
+                // only in Gate and Envelope (`PadMode`).
                 PadEvent::NoteOff { pad_index } => {
-                    inst.pads[pad_index].release(&shared.pads[pad_index]);
+                    if shared.params_of(pad_index).mode() != PadMode::Run {
+                        inst.pads[pad_index].release_all();
+                    }
+                    hit(inst, shared, pad_index, 0.0, true);
                 }
+                PadEvent::Controller { cc, value } => inst.cc[cc as usize] = value,
                 PadEvent::Expression {
                     pad_index,
                     expression_id,
                     value,
-                } => inst.pads[pad_index].express(expression_id, value),
+                } => express(&mut inst.pads[pad_index], expression_id, value),
                 PadEvent::Param { id, value } => {
                     shared.set_value(id, value);
                     if id == TRANSIENTS_PARAM_ID {
@@ -1065,16 +1199,50 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
         // No pad sounding: the bus (Glue, the Transients lookahead, Warmth)
         // rings out to quiet, after which the host may stop calling until
         // the next hit.
-        if inst
-            .pads
-            .iter()
-            .all(|pad| pad.voice_pool.active_voice_count() == 0)
-        {
+        if inst.pads.iter().all(|pad| pad.active_voice_count() == 0) {
             CLAP_PROCESS_CONTINUE_IF_NOT_QUIET
         } else {
             CLAP_PROCESS_CONTINUE
         }
     })
+}
+
+/// A note-on (`release`: a note-off) on `pad_index`: the layers it picks
+/// first silence what their exclusive groups turn off, on every pad, then
+/// start.
+fn hit(inst: &mut AudioState, shared: &Shared, pad_index: usize, velocity: f32, release: bool) {
+    let sample_rate = inst.sample_rate;
+    let AudioState { pads, cc, rng, .. } = inst;
+    if !pads[pad_index].pick(velocity, release, cc, rng) {
+        return;
+    }
+    for layer in 0..pads[pad_index].layer_count() {
+        let group = pads[pad_index].picked_group(layer);
+        if group != 0 {
+            for pad in pads.iter_mut() {
+                pad.silence_group(group, sample_rate);
+            }
+        }
+    }
+    let params = shared.params_of(pad_index);
+    inst.pads[pad_index].start_picked(params, sample_rate, &mut inst.rng, release);
+}
+
+/// A note's own tuning or pan, on the pad's newest hit: tuning on top of
+/// the pad's Tune (clamped to ±48 semitones), pan through the pad's pan
+/// law on top of its Pan knob. Volume, pressure and the rest are ignored.
+fn express(pad: &mut PadVoice, expression_id: i32, value: f64) {
+    match expression_id {
+        CLAP_NOTE_EXPRESSION_TUNING if value.is_finite() => {
+            let semitones = value.clamp(-48.0, 48.0) as f32;
+            pad.express(Some(2f32.powf(semitones / 12.0)), None);
+        }
+        CLAP_NOTE_EXPRESSION_PAN if value.is_finite() => {
+            let pan = (value.clamp(0.0, 1.0) * 2.0 - 1.0) as f32;
+            pad.express(None, Some(pan_gains(pan)));
+        }
+        _ => {}
+    }
 }
 
 /// The output bus over the whole block: Glue, then Transients (each
@@ -1147,31 +1315,21 @@ fn render_pads_segment(
     if start >= end {
         return;
     }
-    for (pad, params) in inst.pads.iter_mut().zip(&shared.pads) {
-        if pad.voice_pool.active_voice_count() == 0 {
+    for (index, pad) in inst.pads.iter_mut().enumerate() {
+        if pad.active_voice_count() == 0 {
             continue;
         }
-        let Some(sample) = &pad.sample else { continue };
+        let params = shared.params_of(index);
         let len = end - start;
         let scratch_l = &mut inst.scratch_l[..len];
         let scratch_r = &mut inst.scratch_r[..len];
         scratch_l.fill(0.0);
         scratch_r.fill(0.0);
-        let right_channel = if sample.channels >= 2 { 1 } else { 0 };
-        let left_source = sample_asset::SampleAssetChannel {
-            asset: sample,
-            channel: 0,
-        };
-        let right_source = sample_asset::SampleAssetChannel {
-            asset: sample,
-            channel: right_channel,
-        };
-        pad.voice_pool.render_stereo(
-            &left_source,
-            &right_source,
-            InterpolationQuality::Cubic,
+        pad.render(
             scratch_l,
             scratch_r,
+            &mut inst.width_l[..len],
+            &mut inst.width_r[..len],
         );
 
         let (gain_l, gain_r) = pan_gains(params.pan.get());
@@ -1250,7 +1408,8 @@ static NOTE_PORTS_EXT: ClapPluginNotePorts = ClapPluginNotePorts {
 
 unsafe extern "C" fn note_name_count(plugin: *const ClapPlugin) -> u32 {
     clap_abi::ffi_guard(0, || {
-        named_pads(&Plugin::shared_of(plugin).pad_info()).count() as u32
+        let shared = Plugin::shared_of(plugin);
+        named_pads(&shared.pad_info(), &shared.pad_keys).count() as u32
     })
 }
 
@@ -1260,8 +1419,9 @@ unsafe extern "C" fn note_name_get(
     out: *mut ClapNoteName,
 ) -> bool {
     clap_abi::ffi_guard(false, || {
-        let info = Plugin::shared_of(plugin).pad_info();
-        let Some((pad, name)) = named_pads(&info).nth(index as usize) else {
+        let shared = Plugin::shared_of(plugin);
+        let info = shared.pad_info();
+        let Some((key, name)) = named_pads(&info, &shared.pad_keys).nth(index as usize) else {
             return false;
         };
         if out.is_null() {
@@ -1273,7 +1433,7 @@ unsafe extern "C" fn note_name_get(
             &name,
         );
         out.port = -1;
-        out.key = FIRST_PAD_NOTE as i16 + pad as i16;
+        out.key = key as i16;
         out.channel = -1;
         true
     })
@@ -1377,7 +1537,7 @@ unsafe extern "C" fn drumkit_pad_get_path(
         let info = Plugin::shared_of(plugin).pad_info();
         let Some(path) = info
             .get(pad_index as usize)
-            .and_then(|pad| pad.sample_path.as_deref())
+            .and_then(|pad| pad.sample_path())
         else {
             return 0;
         };
@@ -1391,7 +1551,7 @@ unsafe extern "C" fn drumkit_pad_get_path(
 
 unsafe extern "C" fn drumkit_pad_clear(plugin: *const ClapPlugin, pad_index: u32) -> bool {
     clap_abi::ffi_guard(false, || {
-        if pad_index as usize >= PAD_COUNT {
+        if pad_index as usize >= MAX_PADS {
             return false;
         }
         Plugin::shared_of(plugin).clear_pad(pad_index as usize);
@@ -1402,28 +1562,116 @@ unsafe extern "C" fn drumkit_pad_clear(plugin: *const ClapPlugin, pad_index: u32
     })
 }
 
+unsafe extern "C" fn drumkit_pad_load_layers(
+    plugin: *const ClapPlugin,
+    pad_index: u32,
+    layers: *const ClapDrumkitLayer,
+    count: u32,
+) -> bool {
+    clap_abi::ffi_guard(false, || {
+        if layers.is_null() || count == 0 {
+            return false;
+        }
+        let given = std::slice::from_raw_parts(layers, count.min(CLAP_DRUMKIT_MAX_LAYERS) as usize);
+        let mut specs = Vec::with_capacity(given.len());
+        for layer in given {
+            let path = if layer.path_len == 0 || layer.path.is_null() {
+                String::new()
+            } else {
+                let bytes = std::slice::from_raw_parts(layer.path, layer.path_len as usize);
+                let Ok(path) = std::str::from_utf8(bytes) else {
+                    return false;
+                };
+                path.to_string()
+            };
+            specs.push(LayerSpec {
+                path,
+                rules: LayerRules::new(*layer),
+            });
+        }
+        let loaded = Plugin::shared_of(plugin)
+            .load_layers(pad_index as usize, specs)
+            .is_some();
+        if loaded {
+            note_names_changed(plugin);
+            // A sleeping kit takes the pad from its mailbox at once.
+            Plugin::request_process(plugin);
+        }
+        loaded
+    })
+}
+
+unsafe extern "C" fn drumkit_set_cc_default(
+    plugin: *const ClapPlugin,
+    cc: u32,
+    value: u32,
+) -> bool {
+    clap_abi::ffi_guard(false, || {
+        let set = Plugin::shared_of(plugin).set_cc_default(cc as usize, value.min(127) as u8);
+        if set {
+            Plugin::request_process(plugin);
+        }
+        set
+    })
+}
+
+unsafe extern "C" fn drumkit_set_pad_key(
+    plugin: *const ClapPlugin,
+    pad_index: u32,
+    key: i32,
+) -> bool {
+    clap_abi::ffi_guard(false, || {
+        let key = match key {
+            -1 => None,
+            0..=127 => Some(key as u8),
+            _ => return false,
+        };
+        let set = Plugin::shared_of(plugin).set_pad_key(pad_index as usize, key);
+        if set {
+            note_names_changed(plugin);
+        }
+        set
+    })
+}
+
+unsafe extern "C" fn drumkit_get_pad_key(plugin: *const ClapPlugin, pad_index: u32) -> i32 {
+    clap_abi::ffi_guard(-1, || {
+        Plugin::shared_of(plugin)
+            .key_of(pad_index as usize)
+            .map_or(-1, i32::from)
+    })
+}
+
 static DRUMKIT_PAD_EXT: ClapPluginDrumkitPad = ClapPluginDrumkitPad {
     load_pad: drumkit_pad_load,
     set_pad_name: drumkit_pad_set_name,
     get_unloaded_path: drumkit_pad_get_unloaded_path,
     clear_pad: drumkit_pad_clear,
     get_pad_path: drumkit_pad_get_path,
+    load_pad_layers: drumkit_pad_load_layers,
+    set_cc_default: drumkit_set_cc_default,
+    set_pad_key: drumkit_set_pad_key,
+    get_pad_key: drumkit_get_pad_key,
 };
 
 // clap.params
 
 static PARAMS_EXT: ClapPluginParams = Plugin::params_ext();
 
-// clap.state: magic + version + every param's f64 in id order + each
-// pad's sample path then its own name (each a u32 length + UTF-8, empty =
-// none). The path goes through the host's `com.slimphonic.state-paths`
-// both ways (as is without it), so a project can hold the samples.
-// Versions 2-6 had two switches per pad where version 7 has the Mode
-// (`params_from_older_state` maps them); version 2 had no names either.
+// clap.state: magic + version + every param's f64 in id order + per pad
+// its own name, its layer count and each layer's path and rules
+// (`LayerRules::to_bytes`) + the 128 controllers' starting values. Strings
+// and byte runs are a u32 length + bytes, empty = none. Every path goes
+// through the host's `com.slimphonic.state-paths` both ways (as is without
+// it), so a project can hold the samples. Version 7 had one sample path
+// then the name per pad and no controllers; versions 2-6 had two switches
+// per pad where 7 has the Mode (`params_from_older_state` maps them);
+// version 2 had no names either.
 
 const STATE_MAGIC: u32 = 0x444B_5453; // "STKD" little-endian, a
                                       // recognizable, unlikely-to-collide tag
-const STATE_VERSION: u32 = 7;
+const STATE_VERSION: u32 = 8;
+const STATE_VERSION_ONE_SAMPLE: u32 = 7;
 const STATE_VERSION_WITHOUT_NAMES: u32 = 2;
 
 /// Where versions 2-6 kept what version 7 moved: each pad's "Note-Off
@@ -1479,13 +1727,12 @@ fn params_from_older_state(old: &[f64]) -> Vec<f64> {
         .collect()
 }
 
-/// Writes `text` as a u32 length plus its UTF-8 bytes.
+/// Writes `bytes` as a u32 length plus the bytes (a string as UTF-8).
 ///
 /// # Safety
 /// `stream` must be a live host stream, as for `stream_write_all`.
-unsafe fn write_state_string(stream: *const ClapOStream, text: &str) -> bool {
-    stream_write_all(stream, &(text.len() as u32).to_le_bytes())
-        && stream_write_all(stream, text.as_bytes())
+unsafe fn write_state_bytes(stream: *const ClapOStream, bytes: &[u8]) -> bool {
+    stream_write_all(stream, &(bytes.len() as u32).to_le_bytes()) && stream_write_all(stream, bytes)
 }
 
 /// The longest state string (a path or a pad name) a load accepts: far
@@ -1510,6 +1757,61 @@ unsafe fn read_state_bytes(stream: *const ClapIStream) -> Option<Vec<u8>> {
     stream_read_exact(stream, &mut buf).then_some(buf)
 }
 
+/// One pad's name and layers from a state of `version`: version 8's layer
+/// list, or an older one's single path as one whole-sample layer. `None`
+/// for a truncated or corrupt stream.
+///
+/// # Safety
+/// `stream` must be a live host stream, as for `stream_read_exact`.
+unsafe fn read_pad_state(
+    stream: *const ClapIStream,
+    version: u32,
+    host: *const ClapHost,
+) -> Option<(String, Vec<LayerSpec>)> {
+    let path_of = |bytes: Vec<u8>| -> Option<String> {
+        let path = String::from_utf8(bytes).ok()?;
+        // A name the host stored relative to its project.
+        Some(if path.is_empty() {
+            path
+        } else {
+            absolute_state_path(host, &path)
+        })
+    };
+    if version < STATE_VERSION {
+        let path_buf = read_state_bytes(stream)?;
+        let name = if version != STATE_VERSION_WITHOUT_NAMES {
+            String::from_utf8_lossy(&read_state_bytes(stream)?).into_owned()
+        } else {
+            String::new()
+        };
+        // A path that is not UTF-8 names no file this kit can open.
+        let layers = match path_of(path_buf) {
+            Some(path) if !path.is_empty() => vec![LayerSpec {
+                path,
+                rules: LayerRules::whole_sample(),
+            }],
+            _ => Vec::new(),
+        };
+        return Some((name, layers));
+    }
+    let name = String::from_utf8_lossy(&read_state_bytes(stream)?).into_owned();
+    let mut count = [0u8; 4];
+    if !stream_read_exact(stream, &mut count) {
+        return None;
+    }
+    let count = u32::from_le_bytes(count);
+    if count > CLAP_DRUMKIT_MAX_LAYERS {
+        return None;
+    }
+    let mut layers = Vec::with_capacity(count as usize);
+    for _ in 0..count {
+        let path = path_of(read_state_bytes(stream)?)?;
+        let rules = LayerRules::from_bytes(&read_state_bytes(stream)?)?;
+        layers.push(LayerSpec { path, rules });
+    }
+    Some((name, layers))
+}
+
 unsafe extern "C" fn state_save(plugin: *const ClapPlugin, stream: *const ClapOStream) -> bool {
     clap_abi::ffi_guard(false, || {
         let inst = Plugin::shared_of(plugin);
@@ -1525,19 +1827,39 @@ unsafe extern "C" fn state_save(plugin: *const ClapPlugin, stream: *const ClapOS
             }
         }
         let host = Plugin::host_of(plugin);
-        for pad in inst.pad_info().iter() {
-            // A pad whose file was missing at load keeps its reference, so
-            // saving before the file is back doesn't lose it. The host may
-            // copy the file into its project and name the copy.
-            let path = pad.sample_path.as_deref().or(pad.unloaded_path.as_deref());
-            let stored = path.map(|p| abstract_state_path(host, p));
-            if !write_state_string(stream, stored.as_deref().unwrap_or(""))
-                || !write_state_string(stream, pad.custom_name.as_deref().unwrap_or(""))
+        if !stream_write_all(stream, &(MAX_PADS as u32).to_le_bytes()) {
+            return false;
+        }
+        for (pad, key) in inst.pad_info().iter().zip(&inst.pad_keys) {
+            let name = pad.custom_name.as_deref().unwrap_or("");
+            if !stream_write_all(stream, &[key.load(Ordering::Relaxed)])
+                || !write_state_bytes(stream, name.as_bytes())
+                || !stream_write_all(stream, &(pad.layers.len() as u32).to_le_bytes())
             {
                 return false;
             }
+            // A layer whose file was missing at load keeps its reference,
+            // so saving before the file is back doesn't lose it. The host
+            // may copy the file into its project and name the copy.
+            for layer in &pad.layers {
+                let stored = if layer.path.is_empty() {
+                    String::new()
+                } else {
+                    abstract_state_path(host, &layer.path)
+                };
+                if !write_state_bytes(stream, stored.as_bytes())
+                    || !write_state_bytes(stream, &layer.rules.to_bytes())
+                {
+                    return false;
+                }
+            }
         }
-        true
+        let cc: Vec<u8> = inst
+            .cc_defaults
+            .iter()
+            .map(|v| v.load(Ordering::Relaxed))
+            .collect();
+        stream_write_all(stream, &cc)
     })
 }
 
@@ -1564,7 +1886,7 @@ unsafe fn state_load_inner(plugin: *const ClapPlugin, stream: *const ClapIStream
         let magic = u32::from_le_bytes(header[0..4].try_into().unwrap());
         let version = u32::from_le_bytes(header[4..8].try_into().unwrap());
         let saved_params = match version {
-            STATE_VERSION => TOTAL_PARAM_COUNT,
+            STATE_VERSION | STATE_VERSION_ONE_SAMPLE => TOTAL_PARAM_COUNT,
             // An unrecognized/future format — decline rather than misread it.
             _ => match older_state_param_count(version) {
                 Some(count) => count,
@@ -1582,38 +1904,70 @@ unsafe fn state_load_inner(plugin: *const ClapPlugin, stream: *const ClapIStream
             }
             saved.push(f64::from_le_bytes(buf));
         }
-        if version != STATE_VERSION {
+        if version < STATE_VERSION_ONE_SAMPLE {
             saved = params_from_older_state(&saved);
         }
         for (id, value) in (0..TOTAL_PARAM_COUNT).zip(saved) {
             inst.set_value(id, value);
         }
-        for pad_index in 0..PAD_COUNT {
-            let Some(path_buf) = read_state_bytes(stream) else {
+        let host = Plugin::host_of(plugin);
+        let pad_count = if version >= STATE_VERSION {
+            let mut count = [0u8; 4];
+            if !stream_read_exact(stream, &mut count) {
+                return false;
+            }
+            u32::from_le_bytes(count) as usize
+        } else {
+            PAD_COUNT
+        };
+        if pad_count > MAX_PADS {
+            return false;
+        }
+        let mut pads = Vec::with_capacity(pad_count);
+        for pad in 0..pad_count {
+            let key = if version >= STATE_VERSION {
+                let mut key = [0u8; 1];
+                if !stream_read_exact(stream, &mut key) {
+                    return false;
+                }
+                key[0]
+            } else {
+                default_key(pad)
+            };
+            let Some((name, layers)) = read_pad_state(stream, version, host) else {
                 return false;
             };
-            let name = if version != STATE_VERSION_WITHOUT_NAMES {
-                let Some(name) = read_state_bytes(stream) else {
-                    return false;
-                };
-                String::from_utf8_lossy(&name).into_owned()
-            } else {
-                String::new()
-            };
-            // A pad with no sample, or one whose file can't be decoded, ends
-            // up empty, as on a fresh instance.
-            let mut path = String::from_utf8_lossy(&path_buf).into_owned();
-            if !path.is_empty() {
-                // A name the host stored relative to its project.
-                path = absolute_state_path(Plugin::host_of(plugin), &path);
-            }
-            let loaded = !path.is_empty()
-                && std::str::from_utf8(&path_buf).is_ok()
-                && inst.load_pad(pad_index, &path);
-            if !loaded {
+            pads.push((key, name, layers));
+        }
+        // Every pad off its key first, so the state's keys land whole.
+        for pad in 0..MAX_PADS {
+            inst.set_pad_key(pad, None);
+        }
+        for (pad, (key, ..)) in pads.iter().enumerate() {
+            inst.set_pad_key(pad, (*key <= 127).then_some(*key));
+        }
+        for pad in pads.len()..MAX_PADS {
+            inst.clear_pad(pad);
+        }
+        let pads = pads.into_iter().map(|(_, name, layers)| (name, layers));
+        let mut cc = [0u8; 128];
+        if version >= STATE_VERSION && !stream_read_exact(stream, &mut cc) {
+            return false;
+        }
+        for (index, value) in cc.iter().enumerate() {
+            inst.set_cc_default(index, *value);
+        }
+        for (pad_index, (name, layers)) in pads.enumerate() {
+            // A pad with no sample, or none that decodes, ends up empty, as
+            // on a fresh instance, but keeps its layers for the next save.
+            if layers.is_empty() || inst.load_layers(pad_index, layers.clone()).is_none() {
                 inst.clear_pad(pad_index);
-                // After `clear_pad`, which resets it.
-                inst.pad_info()[pad_index].unloaded_path = (!path.is_empty()).then_some(path);
+                let mut info = inst.pad_info();
+                info[pad_index].unloaded_path = layers
+                    .iter()
+                    .map(|l| l.path.clone())
+                    .find(|p| !p.is_empty());
+                info[pad_index].layers = layers;
             }
             inst.set_pad_name(pad_index, &name);
         }
@@ -1827,6 +2181,7 @@ mod untrusted_tests {
 #[cfg(test)]
 mod handoff_tests {
     use super::*;
+    use resampling::{playback_ratio, InterpolationQuality, VoicePool};
     use std::sync::atomic::{AtomicBool, AtomicUsize};
     use std::sync::Arc;
 
@@ -1981,11 +2336,12 @@ mod handoff_tests {
             unsafe { drumkit_pad_set_name(self.ptr, pad, name.as_ptr(), name.len() as u32) }
         }
 
-        /// A full `clap.state` blob with default params and `paths` per pad.
+        /// A full version 7 `clap.state` blob (one path per pad, which
+        /// version 8 still reads) with default params and `paths` per pad.
         fn state_blob(&self, paths: &[&str; PAD_COUNT]) -> Vec<u8> {
             let defaults = new_instance(std::ptr::null());
             let mut bytes = STATE_MAGIC.to_le_bytes().to_vec();
-            bytes.extend_from_slice(&STATE_VERSION.to_le_bytes());
+            bytes.extend_from_slice(&STATE_VERSION_ONE_SAMPLE.to_le_bytes());
             for id in 0..TOTAL_PARAM_COUNT {
                 bytes.extend_from_slice(&defaults.shared().value(id).unwrap().to_le_bytes());
             }
@@ -2043,7 +2399,7 @@ mod handoff_tests {
 
         fn pad_frames(&self, pad: usize) -> Option<usize> {
             let audio = unsafe { super::Plugin::audio_of(self.ptr) };
-            audio.pads[pad].sample.as_ref().map(|s| s.frame_count())
+            audio.pads[pad].first_sample().map(|s| s.frame_count())
         }
     }
 
@@ -2142,7 +2498,7 @@ mod handoff_tests {
         assert!(plugin.clear_pad(3));
         assert_eq!(plugin.note_name(3), None);
         assert!(plugin.note_names().is_empty());
-        assert!(!plugin.clear_pad(PAD_COUNT as u32));
+        assert!(!plugin.clear_pad(MAX_PADS as u32));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -2227,9 +2583,10 @@ mod handoff_tests {
         assert_eq!(plugin.unloaded_path(5), None, "a later load clears it");
         let mut expected = [""; PAD_COUNT];
         expected[5] = &kick;
-        assert_eq!(
-            plugin.save_state(),
-            plugin.state_blob(&expected),
+        let reference = Plugin::new();
+        assert!(reference.state_load(&reference.state_blob(&expected)));
+        assert!(
+            plugin.save_state() == reference.save_state(),
             "the loaded sample replaces the missing path"
         );
         let mut paths = [""; PAD_COUNT];
@@ -2701,7 +3058,7 @@ mod handoff_tests {
         // SAFETY: nothing else processes this instance while it's read here.
         let audio = unsafe { super::Plugin::audio_of(plugin.ptr()) };
         assert_eq!(
-            audio.pads[0].sample.as_ref().map(|s| s.frame_count()),
+            audio.pads[0].first_sample().map(|s| s.frame_count()),
             Some(48_000),
             "installed"
         );
@@ -2912,8 +3269,8 @@ mod handoff_tests {
         }
         // SAFETY: nothing processes this instance while it's read here.
         let sample = unsafe { super::Plugin::audio_of(plugin.ptr()) }.pads[0]
-            .sample
-            .clone()
+            .first_sample()
+            .cloned()
             .unwrap();
         let left = sample_asset::SampleAssetChannel {
             asset: &sample,
@@ -3259,9 +3616,8 @@ mod handoff_tests {
     #[test]
     fn an_older_state_maps_its_switches_to_modes() {
         let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
-        let source = Plugin::new();
-        let saved = source.save_state();
-        let tail = &saved[8 + 8 * TOTAL_PARAM_COUNT as usize..];
+        // Version 6's pads: no path and no name each.
+        let tail = &[0u8; 8 * PAD_COUNT][..];
         let defaults = new_instance(std::ptr::null());
         let default_of = |id: u32| defaults.shared().value(id).unwrap();
 

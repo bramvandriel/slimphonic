@@ -1,59 +1,484 @@
-//! A minimal SFZ (<https://sfzformat.com/>) parser for what a drum-kit
-//! importer needs: `sample`, `key`, `lokey`, `hikey`, `pitch_keycenter`,
-//! `lovel`, `hivel`, `group`, `off_by`, `tune`, `volume`, `pan`. Other
-//! opcodes are silently ignored. `<region>` opcodes layer on top of the
-//! most recent `<group>` (or `<master>`/`<global>`, treated the same).
+//! An SFZ (<https://sfzformat.com/>) parser: the header hierarchy
+//! (`<control>`, `<global>`, `<master>`, `<group>`, `<region>`, each level
+//! inheriting the ones above it and a region's own opcodes winning),
+//! `#include` and `#define`, and the opcodes a sample player needs to pick
+//! and shape a sample per hit: key and velocity ranges, round robin
+//! (`seq_length`/`seq_position`), random layers (`lorand`/`hirand`),
+//! controller ranges (`loccN`/`hiccN` with `set_ccN` defaults), release
+//! triggers, exclusive groups (`group`/`off_by`), pitch, gain, pan, the
+//! velocity curve, start offset and end. Every other opcode is counted in
+//! [`SfzInstrument::unsupported`], so a caller can say what a file asks
+//! for that it does not play. `parse` does no file I/O; `parse_file`
+//! resolves includes first.
 
-/// One `<region>`, resolved against its `<group>`. `sample` is the raw
-/// path as written, relative to the `.sfz` file's directory.
-#[derive(Debug, Clone, Default, PartialEq)]
+use std::collections::BTreeMap;
+use std::path::Path;
+
+/// A `<region>` resolved against every header above it.
+#[derive(Debug, Clone, PartialEq)]
 pub struct SfzRegion {
+    /// The sample path with `default_path` prepended and `\` turned into
+    /// `/`, relative to the `.sfz` file's directory; empty when the region
+    /// names none. A built-in generator keeps its `*` name (`*silence`).
     pub sample: String,
+    /// The key range after `note_offset`/`octave_offset`; `None` when the
+    /// region names no key at all (SFZ's default is every key).
     pub lokey: Option<i32>,
     pub hikey: Option<i32>,
-    pub key: Option<i32>,
     pub pitch_keycenter: Option<i32>,
-    pub lovel: Option<i32>,
-    pub hivel: Option<i32>,
-    pub group: Option<i32>,
-    pub off_by: Option<i32>,
-    pub tune: Option<i32>,
-    pub volume: Option<f32>,
-    pub pan: Option<f32>,
+    /// Inclusive, `0..=127`.
+    pub lovel: u8,
+    pub hivel: u8,
+    /// A hit plays this region when the hit's random number in `0..1` is
+    /// in `lorand..hirand` (`hirand` 1 included).
+    pub lorand: f32,
+    pub hirand: f32,
+    /// Round robin: of every `seq_length` hits the region's other
+    /// conditions allow, it plays the `seq_position`th (both from 1).
+    pub seq_length: u32,
+    pub seq_position: u32,
+    pub trigger: Trigger,
+    /// Every controller range the region needs, inclusive.
+    pub cc_ranges: Vec<CcRange>,
+    /// The exclusive group this region belongs to (0: none) and the group
+    /// whose hits silence it (0: none).
+    pub group: u32,
+    pub off_by: u32,
+    /// How an `off_by` silences the region: `Fast` at once, `Normal`
+    /// through its envelope's release, `Time` over `off_time` seconds.
+    pub off_mode: OffMode,
+    pub off_time: f32,
+    /// The keyswitch the region needs (`sw_last`) and the one held from
+    /// the start (`sw_default`).
+    pub sw_last: Option<i32>,
+    pub sw_default: Option<i32>,
+    /// How many hits of this region's key may sound at once
+    /// (`note_polyphony`).
+    pub note_polyphony: Option<u32>,
+    /// `tune` in cents and `transpose` in semitones.
+    pub tune: f32,
+    pub transpose: f32,
+    /// Cents per key away from `pitch_keycenter`.
+    pub pitch_keytrack: f32,
+    /// `volume` in dB.
+    pub volume_db: f32,
+    /// `amplitude` in percent.
+    pub amplitude: f32,
+    /// `-100..=100`.
+    pub pan: f32,
+    /// Stereo width in percent: 100 as recorded, 0 mono, -100 swapped.
+    pub width: f32,
+    /// Percent, `-100..=100`.
+    pub amp_veltrack: f32,
+    /// `amp_velcurve_N` points, `(velocity, gain 0..1)`, sorted.
+    pub amp_velcurve: Vec<(u8, f32)>,
+    /// Start and end in sample frames; `end` is the last frame played.
+    pub offset: u64,
+    pub offset_random: u64,
+    pub end: Option<u64>,
+    /// `end=-1` (or any negative end): the region never plays.
+    pub disabled: bool,
+    /// `region_label`, and the nearest of `group_label`, `master_label`
+    /// and `global_label`.
+    pub region_label: Option<String>,
+    pub group_label: Option<String>,
+    /// `global_volume`, `master_volume`, `group_volume` (dB, added to
+    /// `volume`) and the same levels' `*_amplitude` (percent, multiplied).
+    pub header_volume_db: [f32; 3],
+    pub header_amplitude: [f32; 3],
+    /// The amplitude envelope's `ampeg_*` opcodes in SFZ units (seconds;
+    /// sustain in percent), `None` where the file gives none.
+    pub ampeg: [Option<f32>; 6],
+    /// Controller modulations of a fixed target (`amplitude_onccN`,
+    /// `volume_onccN`, `pan_onccN`, `tune_onccN`, `offset_onccN` and their
+    /// `_ccN` spellings), each with the curve its `*_curveccN` names.
+    /// [`SfzInstrument::static_mods`] evaluates them at the controllers'
+    /// starting values.
+    pub cc_mods: Vec<CcMod>,
+}
+
+/// What a [`CcMod`] moves.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ModTarget {
+    /// Percent, multiplied: each modulation scales the amplitude by
+    /// `amount / 100` times its curve's value.
+    Amplitude,
+    /// dB, added.
+    Volume,
+    /// `-100..=100`, added.
+    Pan,
+    /// Cents, added.
+    Tune,
+    /// Frames, added.
+    Offset,
+    /// Percent, added.
+    Width,
+    /// An `ampeg` stage (seconds, sustain percent), added; the index into
+    /// [`AMPEG_STAGES`].
+    Ampeg(usize),
+}
+
+/// The `ampeg_*` stages in [`SfzRegion::ampeg`]'s order.
+pub const AMPEG_STAGES: [&str; 6] = ["delay", "attack", "hold", "decay", "sustain", "release"];
+
+/// An amplitude envelope in SFZ's units: seconds, `sustain` in percent.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Ampeg {
+    pub delay: f32,
+    pub attack: f32,
+    pub hold: f32,
+    pub decay: f32,
+    pub sustain: f32,
+    pub release: f32,
+}
+
+/// `amount` of controller `cc` through curve `curve` onto `target`;
+/// `None` while only the curve is given, which moves nothing.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CcMod {
+    pub target: ModTarget,
+    pub cc: u8,
+    pub amount: Option<f32>,
+    pub curve: u32,
+}
+
+/// What a region's controller modulations add up to at a set of
+/// controller values.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct StaticMods {
+    /// A linear factor on the amplitude.
+    pub amplitude: f32,
+    pub volume_db: f32,
+    pub pan: f32,
+    pub tune_cents: f32,
+    pub offset: f32,
+    pub width: f32,
+}
+
+impl Default for SfzRegion {
+    fn default() -> Self {
+        Self {
+            sample: String::new(),
+            lokey: None,
+            hikey: None,
+            pitch_keycenter: None,
+            lovel: 0,
+            hivel: 127,
+            lorand: 0.0,
+            hirand: 1.0,
+            seq_length: 1,
+            seq_position: 1,
+            trigger: Trigger::Attack,
+            cc_ranges: Vec::new(),
+            group: 0,
+            off_by: 0,
+            off_mode: OffMode::Fast,
+            off_time: 0.006,
+            sw_last: None,
+            sw_default: None,
+            note_polyphony: None,
+            tune: 0.0,
+            transpose: 0.0,
+            pitch_keytrack: 100.0,
+            volume_db: 0.0,
+            amplitude: 100.0,
+            pan: 0.0,
+            width: 100.0,
+            amp_veltrack: 100.0,
+            amp_velcurve: Vec::new(),
+            offset: 0,
+            offset_random: 0,
+            end: None,
+            disabled: false,
+            region_label: None,
+            group_label: None,
+            header_volume_db: [0.0; 3],
+            header_amplitude: [100.0; 3],
+            ampeg: [None; 6],
+            cc_mods: Vec::new(),
+        }
+    }
+}
+
+impl SfzRegion {
+    /// Whether the region plays with only its starting keyswitch held.
+    pub fn plays_at_start(&self) -> bool {
+        !self.disabled
+            && match (self.sw_last, self.sw_default) {
+                (Some(needed), Some(held)) => needed == held,
+                _ => true,
+            }
+    }
+
+    /// Whether `key` is in the region's key range.
+    pub fn covers_key(&self, key: i32) -> bool {
+        match (self.lokey, self.hikey) {
+            (Some(lo), Some(hi)) => (lo..=hi).contains(&key),
+            (Some(lo), None) => key >= lo,
+            (None, Some(hi)) => key <= hi,
+            (None, None) => false,
+        }
+    }
+
+    /// The cents this region plays `key` away from its sample's own pitch:
+    /// `tune`, `transpose` and the keytracked distance from the key centre.
+    pub fn cents_for_key(&self, key: i32) -> f32 {
+        // SFZ's default centre is 60 whatever the key range.
+        let center = self.pitch_keycenter.unwrap_or(60);
+        self.tune + self.transpose * 100.0 + (key - center) as f32 * self.pitch_keytrack
+    }
+
+    /// The region's volume and amplitude opcodes, every header level's
+    /// included, as one gain in dB; controller modulations not included.
+    pub fn gain_db(&self) -> f32 {
+        let amplitude = self
+            .header_amplitude
+            .iter()
+            .fold(self.amplitude / 100.0, |a, h| a * h / 100.0);
+        self.volume_db + self.header_volume_db.iter().sum::<f32>() + amplitude_to_db(amplitude)
+    }
+
+    /// The gain a hit at `velocity` (`0..=127`) plays this region at,
+    /// `0..=1`: the velocity curve (`amp_velcurve_N` points, linear between
+    /// them, from 0 at 0 to 1 at 127 unless a point says otherwise; SFZ's
+    /// squared curve without any), followed by `amp_veltrack` percent of it.
+    pub fn velocity_gain(&self, velocity: u8) -> f32 {
+        let v = velocity.min(127);
+        let curve = if self.amp_velcurve.is_empty() {
+            let x = v as f32 / 127.0;
+            x * x
+        } else {
+            curve_at(&self.amp_velcurve, v)
+        };
+        let track = (self.amp_veltrack / 100.0).clamp(-1.0, 1.0);
+        if track >= 0.0 {
+            1.0 - track + track * curve
+        } else {
+            1.0 + track * curve
+        }
+    }
+}
+
+/// A linear amplitude in dB, -144 for silence.
+pub fn amplitude_to_db(amplitude: f32) -> f32 {
+    if amplitude > 0.0 {
+        20.0 * amplitude.log10()
+    } else {
+        -144.0
+    }
+}
+
+/// `points` (sorted) linearly interpolated at `v`, with 0 at 0 and 1 at
+/// 127 where no point is given.
+fn curve_at(points: &[(u8, f32)], v: u8) -> f32 {
+    let mut lo = (0u8, 0.0f32);
+    let mut hi = (127u8, 1.0f32);
+    for &(pv, pg) in points {
+        if pv <= v && pv >= lo.0 {
+            lo = (pv, pg);
+        }
+        if pv >= v && pv <= hi.0 {
+            hi = (pv, pg);
+        }
+    }
+    if hi.0 == lo.0 {
+        return lo.1;
+    }
+    let t = (v - lo.0) as f32 / (hi.0 - lo.0) as f32;
+    lo.1 + (hi.1 - lo.1) * t
+}
+
+/// See [`SfzRegion::off_mode`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OffMode {
+    Fast,
+    Normal,
+    Time,
+}
+
+/// When a region sounds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Trigger {
+    /// On the note-on (`attack`, and `first`/`legato`, which only differ
+    /// for overlapping notes on a melodic instrument).
+    Attack,
+    /// On the note-off, at the note-on's velocity (`release`, `release_key`).
+    Release,
+}
+
+/// A controller range a region needs: CC `cc` in `lo..=hi`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CcRange {
+    pub cc: u8,
+    pub lo: u8,
+    pub hi: u8,
+}
+
+/// A parsed file.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct SfzInstrument {
+    pub regions: Vec<SfzRegion>,
+    /// Starting controller values (`set_ccN`, `set_hdccN`) in file order;
+    /// a controller with none starts at 0.
+    pub cc_defaults: Vec<(u8, u8)>,
+    /// Opcodes the file uses that no field above holds, by name with each
+    /// number written `N` (`ampeg_decay_onccN`), and how often they appear.
+    pub unsupported: BTreeMap<String, usize>,
+    /// The file's own `<curve>`s by `curve_index`, 128 values each.
+    pub curves: BTreeMap<u32, Vec<f32>>,
+}
+
+impl SfzInstrument {
+    /// Controller `cc`'s starting value.
+    pub fn cc_default(&self, cc: u8) -> u8 {
+        self.cc_defaults
+            .iter()
+            .rev()
+            .find(|(c, _)| *c == cc)
+            .map_or(0, |(_, v)| *v)
+    }
+
+    /// Curve `index` at controller value `value`: the file's own `<curve>`,
+    /// else SFZ's built-in ones (0 linear, 1 bipolar, 2 inverted, 3 bipolar
+    /// inverted, 4 squared, 5 square root, 6 square root inverted), else
+    /// linear.
+    pub fn curve(&self, index: u32, value: u8) -> f32 {
+        let x = value.min(127) as f32 / 127.0;
+        if let Some(points) = self.curves.get(&index) {
+            return points[value.min(127) as usize];
+        }
+        match index {
+            1 => 2.0 * x - 1.0,
+            2 => 1.0 - x,
+            3 => 1.0 - 2.0 * x,
+            4 => x * x,
+            5 => x.sqrt(),
+            6 => (1.0 - x).sqrt(),
+            _ => x,
+        }
+    }
+
+    /// `region`'s controller modulations with every controller at its
+    /// starting value (`set_ccN`).
+    pub fn static_mods(&self, region: &SfzRegion) -> StaticMods {
+        let mut mods = StaticMods {
+            amplitude: 1.0,
+            volume_db: 0.0,
+            pan: 0.0,
+            tune_cents: 0.0,
+            offset: 0.0,
+            width: 0.0,
+        };
+        for m in &region.cc_mods {
+            let Some(amount) = m.amount else { continue };
+            let value = self.cc_default(m.cc);
+            let curved = self.curve(m.curve, value);
+            match m.target {
+                ModTarget::Amplitude => mods.amplitude *= amount / 100.0 * curved,
+                ModTarget::Volume => mods.volume_db += amount * curved,
+                ModTarget::Pan => mods.pan += amount * curved,
+                ModTarget::Tune => mods.tune_cents += amount * curved,
+                ModTarget::Offset => mods.offset += amount * value as f32 / 127.0,
+                ModTarget::Width => mods.width += amount * curved,
+                ModTarget::Ampeg(_) => {}
+            }
+        }
+        mods
+    }
+
+    /// `region`'s amplitude envelope with its controller modulations at
+    /// the starting values, SFZ's defaults for the stages it leaves out
+    /// (release 1 ms, sustain 100 %, the rest 0); `None` when the region
+    /// has no `ampeg` opcode at all, so a player keeps its own.
+    pub fn envelope(&self, region: &SfzRegion) -> Option<Ampeg> {
+        let mut stages = region.ampeg;
+        for m in &region.cc_mods {
+            let (ModTarget::Ampeg(stage), Some(amount)) = (m.target, m.amount) else {
+                continue;
+            };
+            let moved = amount * self.curve(m.curve, self.cc_default(m.cc));
+            let base = stages[stage].unwrap_or(AMPEG_DEFAULTS[stage]);
+            stages[stage] = Some(base + moved);
+        }
+        if stages.iter().all(Option::is_none) {
+            return None;
+        }
+        let stage = |i: usize| stages[i].unwrap_or(AMPEG_DEFAULTS[i]).max(0.0);
+        Some(Ampeg {
+            delay: stage(0),
+            attack: stage(1),
+            hold: stage(2),
+            decay: stage(3),
+            sustain: stage(4).min(100.0),
+            release: stage(5),
+        })
+    }
+}
+
+/// SFZ's value for an `ampeg` stage the file leaves out.
+const AMPEG_DEFAULTS: [f32; 6] = [0.0, 0.0, 0.0, 0.0, 100.0, 0.001];
+
+/// A `<curve>`'s 128 values from its `vN` points, linear between them,
+/// 0 at 0 and 1 at 127 where the file gives none.
+fn curve_points(opcodes: &[(String, String)]) -> Option<(u32, Vec<f32>)> {
+    let mut index = None;
+    let mut points: Vec<(u8, f32)> = Vec::new();
+    for (k, v) in opcodes {
+        if k == "curve_index" {
+            index = v.parse().ok();
+        } else if let (Some(n), Ok(value)) = (k.strip_prefix('v'), v.parse::<f32>()) {
+            if let Ok(n) = n.parse::<u8>() {
+                points.retain(|(p, _)| *p != n.min(127));
+                points.push((n.min(127), value));
+            }
+        }
+    }
+    points.sort_by_key(|(p, _)| *p);
+    Some((index?, (0..=127u8).map(|v| curve_at(&points, v)).collect()))
 }
 
 /// Reads and parses the `.sfz` at `path`, resolving `#include` (recursive,
-/// relative to each file's directory) and `#define` substitution first;
-/// the Tchimera Drum Kit uses both. `parse` stays file-I/O-free.
+/// relative to each file's directory) and `#define` substitution first.
 ///
-/// `Err` only if `path` itself can't be read -- a *nested* `#include`
-/// that's unreadable or too deep still contributes nothing rather than
-/// failing the whole parse (a missing sample file three includes deep
-/// just means fewer regions, not a reason to reject the kit the user
-/// actually pointed at), but silently returning zero regions for the
-/// file the user themselves chose reads to them as "empty kit," not
-/// "something's wrong" -- the caller can't tell those apart otherwise.
-pub fn parse_file(path: &std::path::Path) -> Result<Vec<SfzRegion>, String> {
+/// `Err` only if `path` itself can't be read: a nested `#include` that is
+/// unreadable or too deep contributes nothing rather than failing the
+/// whole parse, but the file the user chose reading as empty would say
+/// "empty kit" where "something's wrong" is meant.
+pub fn parse_file(path: &Path) -> Result<SfzInstrument, String> {
     std::fs::metadata(path).map_err(|e| e.to_string())?;
-    let text = resolve_includes(path, 0);
-    Ok(parse(&substitute_defines(&text)))
+    let root = path.parent().unwrap_or_else(|| Path::new("."));
+    let text = resolve_includes(path, root, 0);
+    Ok(parse(&text))
 }
 
 const MAX_INCLUDE_DEPTH: usize = 8;
 
-fn resolve_includes(path: &std::path::Path, depth: usize) -> String {
+/// `path`'s text with every `#include` replaced by the included file's.
+/// An include path is relative to the top `.sfz` file's directory (`root`),
+/// as sfizz and Sforzando read it, else to the including file's own.
+fn resolve_includes(path: &Path, root: &Path, depth: usize) -> String {
     if depth > MAX_INCLUDE_DEPTH {
         return String::new();
     }
-    let Ok(text) = std::fs::read_to_string(path) else {
+    let Ok(bytes) = std::fs::read(path) else {
         return String::new();
     };
-    let base_dir = path.parent().unwrap_or_else(|| std::path::Path::new("."));
+    // Kits written on Windows are often Latin-1; a stray byte must not
+    // lose the file.
+    let text = String::from_utf8_lossy(&bytes);
+    let base_dir = path.parent().unwrap_or_else(|| Path::new("."));
     let mut out = String::new();
     for line in text.lines() {
         if let Some(rest) = line.trim_start().strip_prefix("#include") {
             if let Some(inc_path) = quoted(rest) {
-                out.push_str(&resolve_includes(&base_dir.join(inc_path), depth + 1));
+                let inc_path = inc_path.replace('\\', "/");
+                let from_root = root.join(&inc_path);
+                let inc = if from_root.is_file() {
+                    from_root
+                } else {
+                    base_dir.join(&inc_path)
+                };
+                out.push_str(&resolve_includes(&inc, root, depth + 1));
                 out.push('\n');
                 continue;
             }
@@ -73,10 +498,9 @@ fn quoted(s: &str) -> Option<&str> {
 
 /// Walks `text` with a macro table reflecting only the `#define`s seen so
 /// far: a later `#define` of the same name replaces it for later lines
-/// only (C-preprocessor scoping). Necessary, not a nicety: the Tchimera
-/// kit redefines `$SAMPLE_DIR` once per drum-type file, and collecting
-/// every `#define` first resolved most pads into the wrong directory
-/// with no visible error. `#define` lines are dropped from the output.
+/// only (C-preprocessor scoping; the Tchimera kit redefines `$SAMPLE_DIR`
+/// per drum). A `$name` is replaced only as a whole identifier, so `$v5`
+/// never eats the front of `$v51h`. `#define` lines are dropped.
 fn substitute_defines(text: &str) -> String {
     let mut current: Vec<(String, String)> = Vec::new();
     let mut out = String::new();
@@ -84,7 +508,7 @@ fn substitute_defines(text: &str) -> String {
         if let Some(rest) = line.trim_start().strip_prefix("#define") {
             let mut parts = rest.trim().splitn(2, char::is_whitespace);
             if let (Some(name), Some(value)) = (parts.next(), parts.next()) {
-                let value = value.trim().to_string();
+                let value = expand_line(value.trim(), &current);
                 match current.iter_mut().find(|(n, _)| n == name) {
                     Some((_, v)) => *v = value,
                     None => current.push((name.to_string(), value)),
@@ -92,44 +516,354 @@ fn substitute_defines(text: &str) -> String {
             }
             continue;
         }
-        let mut line_out = line.to_string();
-        for (name, value) in &current {
-            line_out = line_out.replace(name.as_str(), value.as_str());
-        }
-        out.push_str(&line_out);
+        out.push_str(&expand_line(line, &current));
         out.push('\n');
     }
     out
 }
 
-/// Parses `text` into its `<region>` list; never fails outright, a
-/// malformed file just yields an empty or partial `Vec`.
-pub fn parse(text: &str) -> Vec<SfzRegion> {
-    let cleaned = strip_line_comments(text);
+fn expand_line(line: &str, defines: &[(String, String)]) -> String {
+    if defines.is_empty() || !line.contains('$') {
+        return line.to_string();
+    }
+    let mut out = String::with_capacity(line.len());
+    let mut rest = line;
+    while let Some(at) = rest.find('$') {
+        out.push_str(&rest[..at]);
+        let after = &rest[at + 1..];
+        let len = after
+            .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+            .unwrap_or(after.len());
+        let name = &rest[at..at + 1 + len];
+        match defines.iter().find(|(n, _)| n == name) {
+            Some((_, value)) => out.push_str(value),
+            None => out.push_str(name),
+        }
+        rest = &rest[at + 1 + len..];
+    }
+    out.push_str(rest);
+    out
+}
+
+/// What `<control>` sets for the regions after it.
+#[derive(Default)]
+struct Control {
+    default_path: String,
+    note_offset: i32,
+    octave_offset: i32,
+}
+
+/// Parses `text` (after `#include`s are resolved), applying its
+/// `#define`s. Never fails: a malformed file just yields fewer regions.
+pub fn parse(text: &str) -> SfzInstrument {
+    let cleaned = strip_comments(&substitute_defines(text));
     let tags = find_tags(&cleaned);
-    let mut regions = Vec::new();
-    let mut group_opcodes: Vec<(String, String)> = Vec::new();
+    let mut instrument = SfzInstrument::default();
+    let mut control = Control::default();
+    let mut global: Vec<(String, String)> = Vec::new();
+    let mut master: Vec<(String, String)> = Vec::new();
+    let mut group: Vec<(String, String)> = Vec::new();
 
     for (idx, tag) in tags.iter().enumerate() {
         let content_end = tags
             .get(idx + 1)
             .map(|t| t.header_start)
             .unwrap_or(cleaned.len());
-        let content = &cleaned[tag.header_end..content_end];
-        let opcodes = tokenize_opcodes(content);
+        let opcodes = tokenize_opcodes(&cleaned[tag.header_end..content_end]);
         match tag.name.as_str() {
-            // A fresh `<group>` (or `<master>`/`<global>`) replaces the
-            // previous one.
-            "group" | "master" | "global" => group_opcodes = opcodes,
-            "region" => {
-                let mut merged = group_opcodes.clone();
-                merged.extend(opcodes); // region opcodes override same-named group ones, since they're applied second
-                regions.push(build_region(&merged));
+            "control" => {
+                for (k, v) in &opcodes {
+                    apply_control(&mut control, &mut instrument, k, v);
+                }
             }
-            _ => {}
+            "global" => {
+                global = opcodes;
+                master.clear();
+                group.clear();
+            }
+            "master" => {
+                master = opcodes;
+                group.clear();
+            }
+            "group" => group = opcodes,
+            "region" => {
+                let mut region = SfzRegion::default();
+                for (k, v) in global.iter().chain(&master).chain(&group).chain(&opcodes) {
+                    if !apply_opcode(&mut region, k, v) {
+                        *instrument.unsupported.entry(normalized(k)).or_insert(0) += 1;
+                    }
+                }
+                finish_region(&mut region, &control);
+                instrument.regions.push(region);
+            }
+            "curve" => {
+                if let Some((index, values)) = curve_points(&opcodes) {
+                    instrument.curves.insert(index, values);
+                }
+            }
+            // `<effect>` is a bus effect, not a region's.
+            "effect" => {}
+            other => {
+                *instrument
+                    .unsupported
+                    .entry(format!("<{other}>"))
+                    .or_insert(0) += 1;
+            }
         }
     }
-    regions
+    instrument
+}
+
+fn apply_control(control: &mut Control, instrument: &mut SfzInstrument, k: &str, v: &str) {
+    match k {
+        "default_path" => control.default_path = v.replace('\\', "/"),
+        "note_offset" => control.note_offset = v.parse().unwrap_or(0),
+        "octave_offset" => control.octave_offset = v.parse().unwrap_or(0),
+        _ => {
+            if let Some(cc) = numbered(k, "set_cc").or_else(|| numbered(k, "set_hdcc")) {
+                if let (Ok(cc), Some(value)) = (u8::try_from(cc), parse_cc_value(k, v)) {
+                    instrument.cc_defaults.push((cc, value));
+                }
+            } else if numbered(k, "label_cc").is_none() {
+                *instrument.unsupported.entry(normalized(k)).or_insert(0) += 1;
+            }
+        }
+    }
+}
+
+/// A `set_ccN` (0..127) or `set_hdccN` (0..1) value as 0..127.
+fn parse_cc_value(k: &str, v: &str) -> Option<u8> {
+    let value: f32 = v.parse().ok()?;
+    let value = if k.starts_with("set_hdcc") {
+        value * 127.0
+    } else {
+        value
+    };
+    Some(value.round().clamp(0.0, 127.0) as u8)
+}
+
+/// The number `k` ends in when it is `prefix` plus digits.
+fn numbered(k: &str, prefix: &str) -> Option<u32> {
+    let digits = k.strip_prefix(prefix)?;
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    digits.parse().ok()
+}
+
+/// `k` with every run of digits written `N`, so `amp_velcurve_64` and
+/// `amp_velcurve_127` count as one opcode.
+fn normalized(k: &str) -> String {
+    let mut out = String::with_capacity(k.len());
+    let mut in_digits = false;
+    for c in k.chars() {
+        if c.is_ascii_digit() {
+            if !in_digits {
+                out.push('N');
+            }
+            in_digits = true;
+        } else {
+            out.push(c);
+            in_digits = false;
+        }
+    }
+    out
+}
+
+/// Applies one opcode; `false` when the region has no field for it.
+fn apply_opcode(r: &mut SfzRegion, k: &str, v: &str) -> bool {
+    let f = || v.parse::<f32>().ok();
+    match k {
+        "sample" => r.sample = v.replace('\\', "/"),
+        "key" => {
+            let key = parse_key(v);
+            r.lokey = key;
+            r.hikey = key;
+            r.pitch_keycenter = key;
+        }
+        "lokey" => r.lokey = parse_key(v),
+        "hikey" => r.hikey = parse_key(v),
+        "pitch_keycenter" => r.pitch_keycenter = parse_key(v),
+        "lovel" => r.lovel = parse_u7(v).unwrap_or(r.lovel),
+        "hivel" => r.hivel = parse_u7(v).unwrap_or(r.hivel),
+        "lorand" => r.lorand = f().unwrap_or(r.lorand),
+        "hirand" => r.hirand = f().unwrap_or(r.hirand),
+        "seq_length" => r.seq_length = v.parse::<u32>().unwrap_or(1).max(1),
+        "seq_position" => r.seq_position = v.parse::<u32>().unwrap_or(1).max(1),
+        "trigger" => {
+            r.trigger = match v {
+                "release" | "release_key" => Trigger::Release,
+                _ => Trigger::Attack,
+            }
+        }
+        "group" | "polyphony_group" => r.group = v.parse().unwrap_or(0),
+        "off_by" | "offby" => r.off_by = v.parse().unwrap_or(0),
+        "off_mode" => {
+            r.off_mode = match v {
+                "normal" => OffMode::Normal,
+                "time" => OffMode::Time,
+                _ => OffMode::Fast,
+            }
+        }
+        "off_time" => r.off_time = f().unwrap_or(0.006).max(0.0),
+        "sw_last" => r.sw_last = parse_key(v),
+        "note_polyphony" => r.note_polyphony = v.parse().ok(),
+        "sw_default" => r.sw_default = parse_key(v),
+        // A keyswitch's range and name only matter while one is pressed;
+        // a pad has no pitch bend.
+        "sw_lokey" | "sw_hikey" | "sw_label" | "bend_up" | "bend_down" | "bend_step" => {}
+        "tune" | "pitch" => r.tune = f().unwrap_or(0.0),
+        "transpose" => r.transpose = f().unwrap_or(0.0),
+        "pitch_keytrack" => r.pitch_keytrack = f().unwrap_or(100.0),
+        "volume" | "gain" => r.volume_db = f().unwrap_or(0.0),
+        "global_volume" => r.header_volume_db[0] = f().unwrap_or(0.0),
+        "master_volume" => r.header_volume_db[1] = f().unwrap_or(0.0),
+        "group_volume" => r.header_volume_db[2] = f().unwrap_or(0.0),
+        "global_amplitude" => r.header_amplitude[0] = f().unwrap_or(100.0),
+        "master_amplitude" => r.header_amplitude[1] = f().unwrap_or(100.0),
+        "group_amplitude" => r.header_amplitude[2] = f().unwrap_or(100.0),
+        "amplitude" => r.amplitude = f().unwrap_or(100.0),
+        "pan" => r.pan = f().unwrap_or(0.0).clamp(-100.0, 100.0),
+        "width" => r.width = f().unwrap_or(100.0).clamp(-100.0, 100.0),
+        "amp_veltrack" => r.amp_veltrack = f().unwrap_or(100.0),
+        "offset" => r.offset = v.parse().unwrap_or(0),
+        "offset_random" => r.offset_random = v.parse().unwrap_or(0),
+        "end" => match v.parse::<i64>() {
+            Ok(end) if end < 0 => r.disabled = true,
+            Ok(end) => r.end = Some(end as u64),
+            Err(_) => {}
+        },
+        "region_label" => r.region_label = Some(v.to_string()),
+        _ if k.starts_with("ampeg_") && AMPEG_STAGES.contains(&&k[6..]) => {
+            let stage = AMPEG_STAGES.iter().position(|s| *s == &k[6..]).unwrap();
+            r.ampeg[stage] = f();
+        }
+        // Applied global first, so the nearest header's label stays.
+        "group_label" | "master_label" | "global_label" => r.group_label = Some(v.to_string()),
+        // A drum hit plays to its end or its envelope; a loop over the
+        // body of a hit sounds the same as the one-shot.
+        "loop_mode" | "loopmode" => {}
+        _ => return apply_numbered(r, k, v),
+    }
+    true
+}
+
+fn apply_numbered(r: &mut SfzRegion, k: &str, v: &str) -> bool {
+    if let Some(vel) = numbered(k, "amp_velcurve_") {
+        if let Ok(gain) = v.parse::<f32>() {
+            let vel = vel.min(127) as u8;
+            r.amp_velcurve.retain(|(pv, _)| *pv != vel);
+            r.amp_velcurve.push((vel, gain.clamp(0.0, 1.0)));
+            r.amp_velcurve.sort_by_key(|(pv, _)| *pv);
+        }
+        return true;
+    }
+    for (prefix, low) in [("locc", true), ("hicc", false)] {
+        if let Some(cc) = numbered(k, prefix) {
+            let (Ok(cc), Some(value)) = (u8::try_from(cc), parse_u7(v)) else {
+                return true;
+            };
+            let index = match r.cc_ranges.iter().position(|range| range.cc == cc) {
+                Some(index) => index,
+                None => {
+                    r.cc_ranges.push(CcRange { cc, lo: 0, hi: 127 });
+                    r.cc_ranges.len() - 1
+                }
+            };
+            if low {
+                r.cc_ranges[index].lo = value;
+            } else {
+                r.cc_ranges[index].hi = value;
+            }
+            return true;
+        }
+    }
+    apply_cc_mod(r, k, v)
+}
+
+/// The modulation opcodes: `<target>_onccN`/`<target>_ccN` set an amount,
+/// `<target>_curveccN` its curve; the `_smoothccN`/`_stepccN` shaping of a
+/// live change does nothing at a fixed value.
+fn apply_cc_mod(r: &mut SfzRegion, k: &str, v: &str) -> bool {
+    const TARGETS: [(&str, ModTarget); 13] = [
+        ("width", ModTarget::Width),
+        ("ampeg_delay", ModTarget::Ampeg(0)),
+        ("ampeg_attack", ModTarget::Ampeg(1)),
+        ("ampeg_hold", ModTarget::Ampeg(2)),
+        ("ampeg_decay", ModTarget::Ampeg(3)),
+        ("ampeg_sustain", ModTarget::Ampeg(4)),
+        ("ampeg_release", ModTarget::Ampeg(5)),
+        ("amplitude", ModTarget::Amplitude),
+        ("volume", ModTarget::Volume),
+        ("gain", ModTarget::Volume),
+        ("pan", ModTarget::Pan),
+        ("tune", ModTarget::Tune),
+        ("offset", ModTarget::Offset),
+    ];
+    // SFZ 1 writes an envelope's modulation `ampeg_attackccN`.
+    let Some((name, target)) = TARGETS.iter().find(|(name, _)| {
+        k.starts_with(name)
+            && (k[name.len()..].starts_with('_')
+                || name.starts_with("ampeg_") && numbered(&k[name.len()..], "cc").is_some())
+    }) else {
+        return false;
+    };
+    let suffix = k[name.len()..].trim_start_matches('_');
+    let amount_cc = numbered(suffix, "oncc").or_else(|| numbered(suffix, "cc"));
+    let curve_cc = numbered(suffix, "curvecc");
+    let ignored = numbered(suffix, "smoothcc").or_else(|| numbered(suffix, "stepcc"));
+    let Some(cc) = amount_cc.or(curve_cc).or(ignored) else {
+        return false;
+    };
+    let Ok(cc) = u8::try_from(cc) else {
+        return true;
+    };
+    if ignored.is_some() {
+        return true;
+    }
+    let index = match r
+        .cc_mods
+        .iter()
+        .position(|m| m.target == *target && m.cc == cc)
+    {
+        Some(index) => index,
+        None => {
+            r.cc_mods.push(CcMod {
+                target: *target,
+                cc,
+                amount: None,
+                curve: 0,
+            });
+            r.cc_mods.len() - 1
+        }
+    };
+    if amount_cc.is_some() {
+        r.cc_mods[index].amount = Some(v.parse().unwrap_or(0.0));
+    } else {
+        r.cc_mods[index].curve = v.parse().unwrap_or(0);
+    }
+    true
+}
+
+/// A `0..=127` value, clamped.
+fn parse_u7(v: &str) -> Option<u8> {
+    let n: f32 = v.parse().ok()?;
+    Some(n.round().clamp(0.0, 127.0) as u8)
+}
+
+fn finish_region(r: &mut SfzRegion, control: &Control) {
+    if !r.sample.is_empty() && !r.sample.starts_with('*') {
+        r.sample = format!("{}{}", control.default_path, r.sample);
+    }
+    let shift = control.note_offset + 12 * control.octave_offset;
+    if shift != 0 {
+        for k in [&mut r.lokey, &mut r.hikey, &mut r.pitch_keycenter]
+            .into_iter()
+            .flatten()
+        {
+            *k += shift;
+        }
+    }
 }
 
 struct TagPos {
@@ -160,13 +894,31 @@ fn find_tags(text: &str) -> Vec<TagPos> {
     tags
 }
 
-/// Strips `//` comments to end of line (not inside quoted values, an
-/// accepted simplification).
-fn strip_line_comments(text: &str) -> String {
-    text.lines()
-        .map(|line| line.find("//").map(|idx| &line[..idx]).unwrap_or(line))
-        .collect::<Vec<_>>()
-        .join("\n")
+/// Strips `//` comments to the end of the line and `/* */` blocks (not
+/// inside quoted values, an accepted simplification).
+fn strip_comments(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    loop {
+        let line_at = rest.find("//");
+        let block_at = rest.find("/*");
+        match (line_at, block_at) {
+            (Some(l), b) if b.is_none_or(|b| l < b) => {
+                out.push_str(&rest[..l]);
+                rest = rest[l..].find('\n').map_or("", |n| &rest[l + n..]);
+            }
+            (_, Some(b)) => {
+                out.push_str(&rest[..b]);
+                out.push(' ');
+                let body = &rest[b + 2..];
+                rest = body.find("*/").map_or("", |e| &body[e + 2..]);
+            }
+            _ => {
+                out.push_str(rest);
+                return out;
+            }
+        }
+    }
 }
 
 /// Splits a tag's content into `(opcode, value)` pairs; a value can
@@ -199,37 +951,9 @@ fn tokenize_opcodes(block: &str) -> Vec<(String, String)> {
     result
 }
 
-fn build_region(opcodes: &[(String, String)]) -> SfzRegion {
-    let mut r = SfzRegion::default();
-    for (k, v) in opcodes {
-        match k.as_str() {
-            "sample" => r.sample = v.clone(),
-            "key" => r.key = parse_key(v),
-            "lokey" => r.lokey = parse_key(v),
-            "hikey" => r.hikey = parse_key(v),
-            "pitch_keycenter" => r.pitch_keycenter = parse_key(v),
-            "lovel" => r.lovel = v.parse().ok(),
-            "hivel" => r.hivel = v.parse().ok(),
-            "group" => r.group = v.parse().ok(),
-            "off_by" | "offby" => r.off_by = v.parse().ok(),
-            "tune" => r.tune = v.parse().ok(),
-            "volume" => r.volume = v.parse().ok(),
-            "pan" => r.pan = v.parse().ok(),
-            _ => {}
-        }
-    }
-    // `key` is shorthand for lokey = hikey = pitch_keycenter.
-    if let Some(key) = r.key {
-        r.lokey.get_or_insert(key);
-        r.hikey.get_or_insert(key);
-        r.pitch_keycenter.get_or_insert(key);
-    }
-    r
-}
-
 /// A key opcode is a MIDI number (`"60"`) or a note name (`"c4"`,
 /// `"C#3"`, `"Eb2"`), `C4 = 60`.
-fn parse_key(s: &str) -> Option<i32> {
+pub fn parse_key(s: &str) -> Option<i32> {
     if let Ok(n) = s.parse::<i32>() {
         return Some(n);
     }
@@ -267,210 +991,4 @@ fn parse_note_name(s: &str) -> Option<i32> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn parses_a_single_plain_region() {
-        let text = "<region> sample=kick.wav key=36";
-        let regions = parse(text);
-        assert_eq!(regions.len(), 1);
-        assert_eq!(regions[0].sample, "kick.wav");
-        assert_eq!(regions[0].lokey, Some(36));
-        assert_eq!(regions[0].hikey, Some(36));
-        assert_eq!(regions[0].pitch_keycenter, Some(36));
-    }
-
-    #[test]
-    fn group_opcodes_apply_to_every_region_under_it() {
-        let text = "
-            <group> group=1 off_by=2
-            <region> sample=hat_closed.wav key=42
-            <region> sample=hat_closed2.wav key=42 lovel=64
-        ";
-        let regions = parse(text);
-        assert_eq!(regions.len(), 2);
-        for r in &regions {
-            assert_eq!(r.group, Some(1));
-            assert_eq!(r.off_by, Some(2));
-        }
-        assert_eq!(regions[1].lovel, Some(64));
-    }
-
-    #[test]
-    fn a_region_opcode_overrides_the_group_default() {
-        let text = "
-            <group> volume=-3
-            <region> sample=a.wav key=36 volume=-6
-        ";
-        let regions = parse(text);
-        assert_eq!(regions[0].volume, Some(-6.0));
-    }
-
-    #[test]
-    fn a_new_group_replaces_the_previous_ones_defaults() {
-        let text = "
-            <group> group=1
-            <region> sample=a.wav key=36
-            <group> group=2
-            <region> sample=b.wav key=38
-        ";
-        let regions = parse(text);
-        assert_eq!(regions[0].group, Some(1));
-        assert_eq!(regions[1].group, Some(2));
-    }
-
-    #[test]
-    fn line_comments_are_stripped() {
-        let text = "
-            <region> sample=a.wav key=36 // this is a comment, not an opcode
-            // <region> sample=commented_out.wav key=99
-        ";
-        let regions = parse(text);
-        assert_eq!(regions.len(), 1);
-        assert_eq!(regions[0].sample, "a.wav");
-    }
-
-    #[test]
-    fn unrecognized_opcodes_are_silently_ignored() {
-        let text = "<region> sample=a.wav key=36 ampeg_release=0.4 lochan=1";
-        let regions = parse(text);
-        assert_eq!(regions.len(), 1);
-        assert_eq!(regions[0].sample, "a.wav");
-    }
-
-    #[test]
-    fn missing_opcodes_default_to_none() {
-        let text = "<region> sample=a.wav";
-        let regions = parse(text);
-        assert_eq!(regions[0].lokey, None);
-        assert_eq!(regions[0].lovel, None);
-        assert_eq!(regions[0].group, None);
-    }
-
-    #[test]
-    fn note_names_resolve_to_the_same_midi_number_as_this_apps_own_convention() {
-        // "C4 = middle C = 60" — see `piano_roll::note_name`'s own doc comment.
-        assert_eq!(parse_key("c4"), Some(60));
-        assert_eq!(parse_key("C4"), Some(60));
-        assert_eq!(parse_key("C#4"), Some(61));
-        assert_eq!(parse_key("Db4"), Some(61));
-        assert_eq!(parse_key("C-1"), Some(0));
-        assert_eq!(parse_key("60"), Some(60));
-    }
-
-    #[test]
-    fn sample_paths_with_spaces_are_kept_intact() {
-        let text = r#"<region> sample=My Kick Drum.wav key=36 lovel=0"#;
-        let regions = parse(text);
-        assert_eq!(regions[0].sample, "My Kick Drum.wav");
-        assert_eq!(regions[0].lovel, Some(0));
-    }
-
-    #[test]
-    fn empty_or_malformed_text_produces_no_regions_rather_than_failing() {
-        assert_eq!(parse(""), Vec::new());
-        assert_eq!(parse("this isn't sfz at all, just some prose"), Vec::new());
-    }
-
-    #[test]
-    fn defines_are_substituted_textually() {
-        let text = "
-            #define $KICK_KEY 36
-            #define $SAMPLE_DIR samples/kick
-            <region> sample=$SAMPLE_DIR/hit.wav key=$KICK_KEY
-        ";
-        let out = substitute_defines(text);
-        let regions = parse(&out);
-        assert_eq!(regions[0].sample, "samples/kick/hit.wav");
-        assert_eq!(regions[0].key, Some(36));
-    }
-
-    #[test]
-    fn include_pulls_in_another_files_own_content() {
-        let dir = std::env::temp_dir().join(format!("sfz_include_test_{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("kick.sfz"), "<region> sample=kick.wav key=36").unwrap();
-        std::fs::write(dir.join("main.sfz"), "#include \"kick.sfz\"").unwrap();
-
-        let regions = parse_file(&dir.join("main.sfz")).unwrap();
-        assert_eq!(regions.len(), 1);
-        assert_eq!(regions[0].sample, "kick.wav");
-
-        std::fs::remove_dir_all(&dir).ok();
-    }
-
-    #[test]
-    fn include_and_define_compose_the_way_the_real_tchimera_kit_uses_them() {
-        // A minimal reproduction of the real kit's shape: `#include` inside
-        // a `<group>`, plus a `#define` used for a key and a path fragment.
-        let dir = std::env::temp_dir().join(format!("sfz_compose_test_{}", std::process::id()));
-        std::fs::create_dir_all(dir.join("sfz")).unwrap();
-        std::fs::write(dir.join("keymap.sfz"), "#define $KICK_KEY 36").unwrap();
-        std::fs::write(
-            dir.join("sfz").join("kick_hit.sfz"),
-            "<region>\nsample=$SAMPLE_DIR/hit.wav\nhivel=127",
-        )
-        .unwrap();
-        std::fs::write(
-            dir.join("kick.sfz"),
-            "#include \"keymap.sfz\"\n#define $SAMPLE_DIR samples/kick\n<group>\nkey=$KICK_KEY\n#include \"sfz/kick_hit.sfz\"",
-        )
-        .unwrap();
-
-        let regions = parse_file(&dir.join("kick.sfz")).unwrap();
-        assert_eq!(regions.len(), 1);
-        assert_eq!(regions[0].sample, "samples/kick/hit.wav");
-        assert_eq!(regions[0].key, Some(36), "the <group>'s own key= should still apply to the region pulled in by the nested #include");
-
-        std::fs::remove_dir_all(&dir).ok();
-    }
-
-    #[test]
-    fn parse_file_on_a_missing_top_level_file_reports_an_error() {
-        let result = parse_file(std::path::Path::new("/nonexistent/does/not/exist.sfz"));
-        assert!(result.is_err());
-    }
-
-    #[test]
-    fn parse_file_tolerates_a_missing_nested_include() {
-        let dir =
-            std::env::temp_dir().join(format!("sfz_missing_include_test_{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(
-            dir.join("main.sfz"),
-            "#include \"does_not_exist.sfz\"\n<region> sample=kick.wav key=36",
-        )
-        .unwrap();
-
-        // The top-level file is real, so this must still succeed --
-        // only the missing nested include contributes nothing.
-        let regions = parse_file(&dir.join("main.sfz")).unwrap();
-        assert_eq!(regions.len(), 1);
-        assert_eq!(regions[0].sample, "kick.wav");
-
-        std::fs::remove_dir_all(&dir).ok();
-    }
-
-    #[test]
-    fn a_macro_redefined_partway_through_only_affects_lines_after_it() {
-        // The Tchimera kit redefines `$SAMPLE_DIR` per drum-type file; an
-        // earlier version let the first definition win everywhere, so most
-        // pads silently failed to load.
-        let text = "\
-#define $SAMPLE_DIR samples/kick
-<region>
-sample=$SAMPLE_DIR/kick_hit.wav
-key=36
-
-#define $SAMPLE_DIR samples/snare
-<region>
-sample=$SAMPLE_DIR/snare_hit.wav
-key=38
-";
-        let regions = parse(&substitute_defines(text));
-        assert_eq!(regions.len(), 2);
-        assert_eq!(regions[0].sample, "samples/kick/kick_hit.wav");
-        assert_eq!(regions[1].sample, "samples/snare/snare_hit.wav", "the second region should use the *redefined* $SAMPLE_DIR, not the first drum's own value");
-    }
-}
+mod tests;

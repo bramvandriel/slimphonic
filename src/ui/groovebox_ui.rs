@@ -333,7 +333,7 @@ pub(crate) fn draw_panel(
         if let Some(text) = ghost_text {
             super::widgets::draw_drag_ghost(ui.ctx(), drag.pos(), text);
         }
-        let names = track.note_names_cached();
+        let names = super::drumkit_ui::pad_names(track);
         if super::widgets::rename_shortcut_pressed(ui.ctx()) {
             start_pad_rename(ui, handle, selected, &names);
         }

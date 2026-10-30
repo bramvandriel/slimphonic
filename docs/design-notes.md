@@ -58,7 +58,23 @@ Letters are chronological. **Done** (`plans/done/`):
   "20260920. VST3 GUI" below).
 - **N. Drum Kit** — 16 pads, choke groups, a Glue/Transients/Warmth
   bus, SFZ/IDF
-  import. One sample per pad, no velocity layers. Since 2026-10-25 a note's
+  import. Since 2026-10-30 (Bram: the Drum Kit gets every behaviour SFZ
+  compatibility needs, the panel unchanged for now) a pad holds an SFZ key's
+  regions as layers (`plugins/slimphonic_drumkit/src/pad.rs`): velocity and
+  controller ranges (live MIDI CCs, `set_ccN` defaults), round robin per
+  region (sfizz's counting, not Sforzando's shared counter), random layers,
+  release triggers, exclusive groups across pads (`off_mode` fast as a 6 ms
+  fade, normal through the layer's release, time over `off_time`; silent
+  `*silence` layers), gain, pan, width, tune, offset (+random), end, the
+  velocity curve, the amplitude envelope (played in Run mode; Gate and
+  Envelope keep the pad's), polyphony per sample. Controller modulations are
+  evaluated once, at the starting values. A kit keeps its own keys: every key
+  is a pad (up to 128, `CLAP_DRUMKIT_MAX_PADS`), named for the piano roll;
+  the panel shows the first 16. Not played: filters, EQ, LFOs, pitch
+  envelopes, envelope shapes, keyswitch changes, `delay`; the import lists
+  what a kit uses of those. `crates/sfz`'s ignored `corpus_report` over the
+  sfzinstruments drum kits (`tools/sfz_corpus/fetch.py`): 1,808 files parse.
+  State version 8 (version 7 still loads). Before that: one sample per pad, no velocity layers. Since 2026-10-25 a note's
   Tuning and Pan expressions retune and place the hit its note-on started
   (`resampling::VoicePool::tune_newest`/`pan_newest`; older hits still ringing on
   the pad keep theirs), for the Groovebox's per-step pitch and pan; the bench shows

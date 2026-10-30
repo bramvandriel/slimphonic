@@ -699,6 +699,132 @@ pub struct ClapPluginDrumkitPad {
     /// `get_unloaded_path` copies one: up to `capacity` bytes (UTF-8) into
     /// `out`, returning its full length, 0 for an empty pad. Main thread only.
     pub get_pad_path: unsafe extern "C" fn(*const ClapPlugin, u32, *mut u8, u32) -> u32,
+    /// Loads `count` layers onto pad `pad_index` (an SFZ kit's regions for
+    /// one key), replacing what it held; the pad's name goes back to its
+    /// first sample's. Every layer whose conditions a hit meets plays.
+    /// `false` for a bad index, no layers, or no layer that decodes (the
+    /// pad is then untouched). Main thread only (real file I/O).
+    pub load_pad_layers:
+        unsafe extern "C" fn(*const ClapPlugin, u32, *const ClapDrumkitLayer, u32) -> bool,
+    /// Sets controller `cc`'s starting value (an SFZ `set_ccN`): what a
+    /// layer's controller range is checked against until the controller
+    /// moves, and again after a reset. `false` for a controller past 127.
+    /// Main thread only.
+    pub set_cc_default: unsafe extern "C" fn(*const ClapPlugin, u32, u32) -> bool,
+    /// Sets the MIDI key pad `pad_index` plays on (`0..=127`, `-1`: none);
+    /// a key another pad had moves to this one. Pads `0..16` start on keys
+    /// 36..=51, the rest on none. `false` for a bad index or key. Main
+    /// thread only.
+    pub set_pad_key: unsafe extern "C" fn(*const ClapPlugin, u32, i32) -> bool,
+    /// The key pad `pad_index` plays on, `-1` for none or a bad index.
+    /// Main thread only.
+    pub get_pad_key: unsafe extern "C" fn(*const ClapPlugin, u32) -> i32,
+}
+
+/// Pads the Drum Kit holds in all: the first `CLAP_DRUMKIT_PAD_COUNT`
+/// have their own parameters and a place in the panel; the rest play at
+/// the defaults, so a kit can use every key.
+pub const CLAP_DRUMKIT_MAX_PADS: u32 = 128;
+
+/// Layers a pad holds at most; `load_pad_layers` keeps the first ones.
+pub const CLAP_DRUMKIT_MAX_LAYERS: u32 = 256;
+/// Controller ranges a layer can need at once.
+pub const CLAP_DRUMKIT_LAYER_CC_RANGES: usize = 4;
+
+/// A controller range a layer needs: CC `cc` in `lo..=hi`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ClapDrumkitCcRange {
+    pub cc: u8,
+    pub lo: u8,
+    pub hi: u8,
+    pub _reserved: u8,
+}
+
+/// One sample of a drum pad and the hits it plays on: an SFZ region
+/// resolved for its key. `path` must stay valid for the call only.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct ClapDrumkitLayer {
+    /// UTF-8, `path_len` bytes; empty is silence: a layer that plays
+    /// nothing but still silences what its `group` turns off.
+    pub path: *const u8,
+    pub path_len: u32,
+    /// The velocities it plays on, `0..=127` inclusive.
+    pub lovel: u8,
+    pub hivel: u8,
+    /// 1: plays on the note-off, at the note-on's velocity.
+    pub trigger_release: u8,
+    /// How many of `cc` are used.
+    pub cc_count: u8,
+    pub cc: [ClapDrumkitCcRange; CLAP_DRUMKIT_LAYER_CC_RANGES],
+    /// Round robin: of every `seq_length` hits whose other conditions it
+    /// meets, it plays the `seq_position`th (both from 1).
+    pub seq_length: u32,
+    pub seq_position: u32,
+    /// Plays when the hit's random number in `0..1` is in
+    /// `lorand..hirand` (`hirand` 1 included).
+    pub lorand: f32,
+    pub hirand: f32,
+    pub gain_db: f32,
+    /// `-1..=1`.
+    pub pan: f32,
+    /// Stereo width, `-1..=1`: 1 as recorded, 0 mono, -1 swapped.
+    pub width: f32,
+    pub tune_cents: f32,
+    /// The gain (`0..=1`) a hit at each velocity plays at; a negative
+    /// first entry plays at the note's own velocity (`load_pad`'s).
+    pub velocity_gain: [f32; 128],
+    /// Sample frames: where a hit starts, plus up to `offset_random`
+    /// more, and the last frame played (`u32::MAX`: the sample's end).
+    pub offset: u32,
+    pub offset_random: u32,
+    pub end: u32,
+    /// The exclusive group it belongs to and the one whose hits silence
+    /// it (0: none).
+    pub group: u32,
+    pub off_by: u32,
+    /// How an `off_by` silences it: `< 0` through its envelope's release,
+    /// else a fade of that many seconds (0 cuts).
+    pub off_fade_secs: f32,
+    /// Its own envelope, seconds (sustain `0..=1`): attack, hold, decay,
+    /// sustain, release; `envelope[0] < 0` keeps the pad's.
+    pub envelope: [f32; 5],
+    /// How many of its hits may sound at once (0: the pad's limit).
+    pub polyphony: u32,
+}
+
+impl Default for ClapDrumkitLayer {
+    /// A whole sample on every hit at the note's velocity: what
+    /// `load_pad` loads.
+    fn default() -> Self {
+        Self {
+            path: std::ptr::null(),
+            path_len: 0,
+            lovel: 0,
+            hivel: 127,
+            trigger_release: 0,
+            cc_count: 0,
+            cc: [ClapDrumkitCcRange::default(); CLAP_DRUMKIT_LAYER_CC_RANGES],
+            seq_length: 1,
+            seq_position: 1,
+            lorand: 0.0,
+            hirand: 1.0,
+            gain_db: 0.0,
+            pan: 0.0,
+            width: 1.0,
+            tune_cents: 0.0,
+            velocity_gain: [-1.0; 128],
+            offset: 0,
+            offset_random: 0,
+            end: u32::MAX,
+            group: 0,
+            off_by: 0,
+            off_fade_secs: 0.0,
+            envelope: [-1.0, 0.0, 0.0, 1.0, 0.0],
+            polyphony: 0,
+        }
+    }
 }
 
 // com.slimphonic.state-paths: a custom host extension (LV2's

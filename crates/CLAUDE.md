@@ -38,7 +38,7 @@ look, not one large file.
 | `crates/resampling/` | Sample-playback resampling and pitch shifting: playback ratio, cubic and sinc interpolation (`SincBank`, one table per Sampler instance), voices over `PlaybackSource` (`retime` moves sounding voices when a stretch lands); `batch` is the offline sample-rate converter (about -120 dB stopband) on the `SincKernel` the take drift correction shares. |
 | `crates/rt_handoff/` | Wait-free GUI-to-audio-thread handoff: `Mailbox`, `SpscRing`, `BoundedMpsc`; no audio-side allocation. |
 | `crates/sample_asset/` | `SampleAsset`, its non-destructive edit stack, loop points and crossfade looping. |
-| `crates/sfz/` | A minimal SFZ parser (`SfzRegion`, `parse`, `parse_file`) for the drum-kit importer. |
+| `crates/sfz/` | An SFZ parser (`SfzInstrument`, `SfzRegion`, `parse`, `parse_file`): the header hierarchy, includes and defines, every opcode a sample player needs to pick and shape a hit, curves and controller modulations at their starting values, and a count of the opcodes it has no field for; the Drum Kit importer reads it, a corpus report test (`SFZ_CORPUS`) checks it against real kits. |
 | `crates/stretch/` | Phase-vocoder time stretcher (tempo change, pitch kept): `Stretcher` streams, `stretch_buffer` does a whole buffer. A Rust port of the design of Signalsmith Stretch (MIT, `LICENSE-SIGNALSMITH`); time-stretch only, no pitch shift. |
 | `crates/transient_core/` | The Slim Transient Shaper's DSP: a two-band, threshold-free transient shaper, plus `drum_punch`. |
 | `crates/vst3_abi/` | Hand-transcribed VST3 COM/vtable ABI for hosting one main stereo bus with note input. |

@@ -714,7 +714,7 @@ impl ClapMainThread {
             return Vec::new();
         };
         let mut buf = vec![0u8; 1024];
-        (0..CLAP_DRUMKIT_PAD_COUNT)
+        (0..CLAP_DRUMKIT_MAX_PADS)
             .filter_map(|pad| {
                 let get = |buf: &mut Vec<u8>| unsafe {
                     ((*ext).get_unloaded_path)(
@@ -753,6 +753,89 @@ impl ClapMainThread {
             len = get(&mut buf).min(buf.len());
         }
         (len > 0).then(|| String::from_utf8_lossy(&buf[..len]).into_owned())
+    }
+
+    /// Loads `layers` (each a sample path, empty for a silent layer, and
+    /// its rules; the rules' own path fields are ignored) onto pad
+    /// `pad_index` via the drum-pad extension: an SFZ key's regions.
+    /// `false` for other plugins, a bad index or nothing that decodes.
+    pub fn load_drum_pad_layers(
+        &mut self,
+        pad_index: u32,
+        layers: &[(String, ClapDrumkitLayer)],
+    ) -> bool {
+        let Some(ext) = self.core.drumkit_pad_ext else {
+            return false;
+        };
+        self.note_names = None;
+        let raw: Vec<ClapDrumkitLayer> = layers
+            .iter()
+            .map(|(path, rules)| ClapDrumkitLayer {
+                path: path.as_ptr(),
+                path_len: path.len() as u32,
+                ..*rules
+            })
+            .collect();
+        // `raw` borrows `layers`' paths, alive for the call.
+        let loaded = unsafe {
+            ((*ext).load_pad_layers)(
+                self.core.plugin_ptr,
+                pad_index,
+                raw.as_ptr(),
+                raw.len() as u32,
+            )
+        };
+        if loaded {
+            self.core.host_changed_state();
+        }
+        loaded
+    }
+
+    /// Puts pad `pad_index` on MIDI key `key` (`None`: none) via the
+    /// drum-pad extension; `false` for other plugins or a bad index.
+    pub fn set_drum_pad_key(&mut self, pad_index: u32, key: Option<u8>) -> bool {
+        let Some(ext) = self.core.drumkit_pad_ext else {
+            return false;
+        };
+        self.note_names = None;
+        let key = key.map_or(-1, i32::from);
+        let set = unsafe { ((*ext).set_pad_key)(self.core.plugin_ptr, pad_index, key) };
+        if set {
+            self.core.host_changed_state();
+        }
+        set
+    }
+
+    /// The MIDI key each of the first `count` pads plays on, `None` for
+    /// none; empty for other plugins.
+    pub fn drum_pad_keys(&self, count: u32) -> Vec<Option<u8>> {
+        if self.core.drumkit_pad_ext.is_none() {
+            return Vec::new();
+        }
+        (0..count).map(|pad| self.drum_pad_key(pad)).collect()
+    }
+
+    /// The MIDI key pad `pad_index` plays on; `None` for none or another
+    /// plugin.
+    pub fn drum_pad_key(&self, pad_index: u32) -> Option<u8> {
+        let ext = self.core.drumkit_pad_ext?;
+        let key = unsafe { ((*ext).get_pad_key)(self.core.plugin_ptr, pad_index) };
+        u8::try_from(key).ok()
+    }
+
+    /// Sets controller `cc`'s starting value (an SFZ `set_ccN`) via the
+    /// drum-pad extension; `false` for other plugins.
+    pub fn set_drum_cc_default(&mut self, cc: u8, value: u8) -> bool {
+        let Some(ext) = self.core.drumkit_pad_ext else {
+            return false;
+        };
+        let set = unsafe {
+            ((*ext).set_cc_default)(self.core.plugin_ptr, u32::from(cc), u32::from(value))
+        };
+        if set {
+            self.core.host_changed_state();
+        }
+        set
     }
 
     /// Overrides a pad's display name (the SFZ importer uses `.idf` names).

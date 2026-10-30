@@ -1,0 +1,502 @@
+//! Pads with several layers (`pad.rs`) through the real C ABI: which
+//! layer a hit plays, the exclusive groups, the controllers, the state.
+
+use super::*;
+use clap_test_host::TestPlugin;
+use clap_test_host::TimedEvent::{Midi, Off, On};
+
+/// Every layer here is a constant at `level` for a second, so the output's
+/// level names the layer that played.
+fn dc_wav(dir: &std::path::Path, level: f32) -> String {
+    let path = dir.join(format!("dc_{}.wav", (level * 1000.0).round()));
+    let value = (level * i16::MAX as f32).round() as i16;
+    let frames = 48_000u32;
+    let mut bytes = Vec::new();
+    bytes.extend_from_slice(b"RIFF");
+    bytes.extend_from_slice(&(36 + frames * 2).to_le_bytes());
+    bytes.extend_from_slice(b"WAVEfmt ");
+    bytes.extend_from_slice(&16u32.to_le_bytes());
+    bytes.extend_from_slice(&1u16.to_le_bytes());
+    bytes.extend_from_slice(&1u16.to_le_bytes());
+    bytes.extend_from_slice(&48_000u32.to_le_bytes());
+    bytes.extend_from_slice(&96_000u32.to_le_bytes());
+    bytes.extend_from_slice(&2u16.to_le_bytes());
+    bytes.extend_from_slice(&16u16.to_le_bytes());
+    bytes.extend_from_slice(b"data");
+    bytes.extend_from_slice(&(frames * 2).to_le_bytes());
+    for _ in 0..frames {
+        bytes.extend_from_slice(&value.to_le_bytes());
+    }
+    std::fs::write(&path, bytes).unwrap();
+    path.to_str().unwrap().to_string()
+}
+
+fn temp_dir(tag: &str) -> std::path::PathBuf {
+    let dir =
+        std::env::temp_dir().join(format!("slim_drumkit_layers_{tag}_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+/// A layer at full gain whatever the velocity, so levels compare exactly.
+fn layer(path: &str) -> ClapDrumkitLayer {
+    ClapDrumkitLayer {
+        path: path.as_ptr(),
+        path_len: path.len() as u32,
+        velocity_gain: [1.0; 128],
+        ..ClapDrumkitLayer::default()
+    }
+}
+
+/// A kit without its bus, so a pad's output is its layers' sum.
+fn kit() -> TestPlugin {
+    let plugin = TestPlugin::new(&clap_entry, PLUGIN_ID);
+    // SAFETY: nothing processes this instance while it's set.
+    unsafe { super::Plugin::audio_of(plugin.ptr()) }.voices_only = true;
+    plugin
+}
+
+fn load(plugin: &TestPlugin, pad: u32, layers: &[ClapDrumkitLayer]) {
+    assert!(unsafe {
+        drumkit_pad_load_layers(plugin.ptr(), pad, layers.as_ptr(), layers.len() as u32)
+    });
+}
+
+/// The level 200 frames into a block that starts with `events`.
+fn level_after(plugin: &TestPlugin, events: &[clap_test_host::TimedEvent]) -> f32 {
+    let (mut l, mut r) = (vec![0.0f32; 256], vec![0.0f32; 256]);
+    plugin.process_timed(None, &mut l, &mut r, events);
+    l[200]
+}
+
+/// A hit on pad `pad` at `velocity`, choking whatever still rings first
+/// so each hit's level is its own.
+fn hit(plugin: &TestPlugin, pad: i16, velocity: f64) -> f32 {
+    let key = FIRST_PAD_NOTE as i16 + pad;
+    let level = level_after(plugin, &[On(0, key, velocity)]);
+    level_after(plugin, &[clap_test_host::TimedEvent::Choke(0, key)]);
+    level
+}
+
+fn close(a: f32, b: f32) -> bool {
+    (a - b).abs() < 1e-3
+}
+
+#[test]
+fn velocity_picks_the_layer() {
+    let dir = temp_dir("velocity");
+    let (soft, loud) = (dc_wav(&dir, 0.1), dc_wav(&dir, 0.4));
+    let plugin = kit();
+    load(
+        &plugin,
+        0,
+        &[
+            ClapDrumkitLayer {
+                hivel: 63,
+                ..layer(&soft)
+            },
+            ClapDrumkitLayer {
+                lovel: 64,
+                ..layer(&loud)
+            },
+        ],
+    );
+    assert!(close(hit(&plugin, 0, 0.3), 0.1));
+    assert!(close(hit(&plugin, 0, 0.9), 0.4));
+}
+
+#[test]
+fn round_robin_cycles_and_a_reset_starts_it_again() {
+    let dir = temp_dir("round_robin");
+    let paths: Vec<String> = [0.1, 0.2, 0.3].iter().map(|l| dc_wav(&dir, *l)).collect();
+    let plugin = kit();
+    let layers: Vec<_> = paths
+        .iter()
+        .enumerate()
+        .map(|(i, p)| ClapDrumkitLayer {
+            seq_length: 3,
+            seq_position: i as u32 + 1,
+            ..layer(p)
+        })
+        .collect();
+    load(&plugin, 0, &layers);
+    let levels: Vec<f32> = (0..4).map(|_| hit(&plugin, 0, 1.0)).collect();
+    for (level, expected) in levels.iter().zip([0.1, 0.2, 0.3, 0.1]) {
+        assert!(close(*level, expected), "{levels:?}");
+    }
+    plugin.reset();
+    assert!(
+        close(hit(&plugin, 0, 1.0), 0.1),
+        "a reset starts at the first"
+    );
+}
+
+#[test]
+fn random_layers_split_the_hits_and_never_double() {
+    let dir = temp_dir("random");
+    let (a, b) = (dc_wav(&dir, 0.1), dc_wav(&dir, 0.3));
+    let plugin = kit();
+    load(
+        &plugin,
+        0,
+        &[
+            ClapDrumkitLayer {
+                hirand: 0.5,
+                ..layer(&a)
+            },
+            ClapDrumkitLayer {
+                lorand: 0.5,
+                ..layer(&b)
+            },
+        ],
+    );
+    let levels: Vec<f32> = (0..40).map(|_| hit(&plugin, 0, 1.0)).collect();
+    assert!(
+        levels.iter().all(|l| close(*l, 0.1) || close(*l, 0.3)),
+        "{levels:?}"
+    );
+    let a_hits = levels.iter().filter(|l| close(**l, 0.1)).count();
+    assert!((8..=32).contains(&a_hits), "{a_hits} of 40");
+}
+
+#[test]
+fn a_controller_range_follows_its_default_then_the_controller() {
+    let dir = temp_dir("controller");
+    let (closed, open) = (dc_wav(&dir, 0.1), dc_wav(&dir, 0.3));
+    let range = |lo, hi| {
+        let mut cc = [ClapDrumkitCcRange::default(); CLAP_DRUMKIT_LAYER_CC_RANGES];
+        cc[0] = ClapDrumkitCcRange {
+            cc: 4,
+            lo,
+            hi,
+            _reserved: 0,
+        };
+        cc
+    };
+    let plugin = kit();
+    load(
+        &plugin,
+        0,
+        &[
+            ClapDrumkitLayer {
+                cc_count: 1,
+                cc: range(90, 127),
+                ..layer(&closed)
+            },
+            ClapDrumkitLayer {
+                cc_count: 1,
+                cc: range(0, 10),
+                ..layer(&open)
+            },
+        ],
+    );
+    assert!(
+        close(hit(&plugin, 0, 1.0), 0.3),
+        "every controller starts at 0"
+    );
+    assert!(unsafe { drumkit_set_cc_default(plugin.ptr(), 4, 127) });
+    assert!(close(hit(&plugin, 0, 1.0), 0.1), "the kit's starting value");
+    let key = FIRST_PAD_NOTE as i16;
+    let level = level_after(&plugin, &[Midi(0, 0xB0, 4, 0), On(1, key, 1.0)]);
+    assert!(close(level, 0.3), "a pedal moved before the hit");
+    plugin.reset();
+    assert!(
+        close(hit(&plugin, 0, 1.0), 0.1),
+        "a reset returns to the default"
+    );
+}
+
+#[test]
+fn a_release_layer_plays_on_the_note_off_at_the_note_on_velocity() {
+    let dir = temp_dir("release");
+    let (attack, release) = (dc_wav(&dir, 0.1), dc_wav(&dir, 0.5));
+    let plugin = kit();
+    load(
+        &plugin,
+        0,
+        &[
+            layer(&attack),
+            ClapDrumkitLayer {
+                trigger_release: 1,
+                velocity_gain: std::array::from_fn(|v| v as f32 / 127.0),
+                ..layer(&release)
+            },
+        ],
+    );
+    let key = FIRST_PAD_NOTE as i16;
+    assert!(close(level_after(&plugin, &[On(0, key, 1.0)]), 0.1));
+    let both = level_after(&plugin, &[Off(0, key)]);
+    assert!(
+        close(both, 0.6),
+        "Run keeps the attack, the release joins: {both}"
+    );
+    level_after(&plugin, &[clap_test_host::TimedEvent::Choke(0, key)]);
+    level_after(&plugin, &[On(0, key, 0.5)]);
+    let both = level_after(&plugin, &[Off(0, key)]);
+    assert!(close(both, 0.1 + 0.5 * 64.0 / 127.0), "{both}");
+}
+
+#[test]
+fn an_exclusive_group_silences_its_off_by_layers_on_any_pad() {
+    let dir = temp_dir("off_by");
+    let (open, closed) = (dc_wav(&dir, 0.3), dc_wav(&dir, 0.1));
+    let plugin = kit();
+    load(
+        &plugin,
+        0,
+        &[ClapDrumkitLayer {
+            group: 2,
+            off_by: 1,
+            ..layer(&open)
+        }],
+    );
+    load(
+        &plugin,
+        1,
+        &[ClapDrumkitLayer {
+            group: 1,
+            ..layer(&closed)
+        }],
+    );
+    // A silent layer: plays nothing, still silences group 1's targets.
+    let pedal = ClapDrumkitLayer {
+        group: 1,
+        ..ClapDrumkitLayer::default()
+    };
+    load(&plugin, 2, &[pedal]);
+    let (open_key, closed_key, pedal_key) = (36, 37, 38);
+    assert!(close(level_after(&plugin, &[On(0, open_key, 1.0)]), 0.3));
+    let after = level_after(&plugin, &[On(0, closed_key, 1.0)]);
+    assert!(
+        close(after, 0.1),
+        "the closed hat cut the open one: {after}"
+    );
+    level_after(&plugin, &[clap_test_host::TimedEvent::Choke(0, closed_key)]);
+    level_after(&plugin, &[On(0, open_key, 1.0)]);
+    assert!(close(level_after(&plugin, &[On(0, pedal_key, 1.0)]), 0.0));
+    // The closed hat's own group is not its off_by: it rings on.
+    level_after(&plugin, &[On(0, closed_key, 1.0)]);
+    assert!(close(level_after(&plugin, &[On(0, closed_key, 1.0)]), 0.2));
+}
+
+#[test]
+fn layer_gain_offset_end_and_tune_shape_the_hit() {
+    let dir = temp_dir("shape");
+    let path = dc_wav(&dir, 0.5);
+    let plugin = kit();
+    load(
+        &plugin,
+        0,
+        &[ClapDrumkitLayer {
+            gain_db: -6.0206,
+            end: 99,
+            ..layer(&path)
+        }],
+    );
+    let key = FIRST_PAD_NOTE as i16;
+    let (mut l, mut r) = (vec![0.0f32; 256], vec![0.0f32; 256]);
+    plugin.process_timed(None, &mut l, &mut r, &[On(0, key, 1.0)]);
+    assert!(close(l[50], 0.25), "{}", l[50]);
+    assert!(l[120].abs() < 1e-6, "ends after frame 99");
+    let unloaded = unsafe { super::Plugin::audio_of(plugin.ptr()) }.pads[0]
+        .first_sample()
+        .map(|s| s.frame_count());
+    assert_eq!(unloaded, Some(100));
+}
+
+#[test]
+fn layers_and_controller_defaults_round_trip_through_state() {
+    let dir = temp_dir("state");
+    let (a, b) = (dc_wav(&dir, 0.1), dc_wav(&dir, 0.3));
+    let plugin = kit();
+    load(
+        &plugin,
+        3,
+        &[
+            ClapDrumkitLayer {
+                hivel: 63,
+                seq_length: 2,
+                ..layer(&a)
+            },
+            ClapDrumkitLayer {
+                lovel: 64,
+                group: 7,
+                ..layer(&b)
+            },
+            ClapDrumkitLayer::default(),
+        ],
+    );
+    assert!(unsafe { drumkit_set_cc_default(plugin.ptr(), 64, 100) });
+    let saved = plugin.save().unwrap();
+    let reloaded = kit();
+    assert!(reloaded.load(&saved));
+    assert_eq!(reloaded.save().unwrap(), saved);
+    assert!(close(hit(&reloaded, 3, 0.9), 0.3));
+    let shared = unsafe { super::Plugin::shared_of(reloaded.ptr()) };
+    assert_eq!(shared.cc_defaults[64].load(Ordering::Relaxed), 100);
+    assert_eq!(shared.pad_info()[3].layers.len(), 3);
+}
+
+#[test]
+fn a_layered_kit_neither_allocates_nor_frees_while_it_plays() {
+    let dir = temp_dir("alloc");
+    let paths: Vec<String> = [0.1, 0.2].iter().map(|l| dc_wav(&dir, *l)).collect();
+    let plugin = kit();
+    let layers: Vec<_> = paths
+        .iter()
+        .enumerate()
+        .map(|(i, p)| ClapDrumkitLayer {
+            seq_length: 2,
+            seq_position: i as u32 + 1,
+            group: 1,
+            off_by: 1,
+            trigger_release: (i == 1) as u8,
+            offset_random: 10,
+            width: 0.5,
+            off_fade_secs: 0.003,
+            ..layer(p)
+        })
+        .collect();
+    load(&plugin, 0, &layers);
+    let (mut l, mut r) = (vec![0.0f32; 256], vec![0.0f32; 256]);
+    let key = FIRST_PAD_NOTE as i16;
+    let events = [
+        Midi(0, 0xB0, 4, 64),
+        On(1, key, 0.8),
+        Off(50, key),
+        On(100, key, 0.5),
+        clap_test_host::TimedEvent::Expression(100, key, CLAP_NOTE_EXPRESSION_PAN, 0.2),
+    ];
+    plugin.process_timed(None, &mut l, &mut r, &events);
+    let before = (
+        alloc_counter::thread_alloc_count(),
+        alloc_counter::thread_free_count(),
+    );
+    for _ in 0..8 {
+        plugin.process_timed(None, &mut l, &mut r, &events);
+    }
+    let after = (
+        alloc_counter::thread_alloc_count(),
+        alloc_counter::thread_free_count(),
+    );
+    assert_eq!(before, after, "(allocations, frees)");
+}
+
+#[test]
+fn a_pad_plays_on_its_own_key_and_past_the_panels_sixteen() {
+    let dir = temp_dir("keys");
+    let (kick, bell) = (dc_wav(&dir, 0.1), dc_wav(&dir, 0.3));
+    let plugin = kit();
+    load(&plugin, 0, &[layer(&kick)]);
+    load(&plugin, 40, &[layer(&bell)]);
+    assert!(unsafe { drumkit_set_pad_key(plugin.ptr(), 40, 81) });
+    assert!(unsafe { drumkit_set_pad_key(plugin.ptr(), 0, 35) });
+    assert_eq!(unsafe { drumkit_get_pad_key(plugin.ptr(), 40) }, 81);
+    assert!(close(level_after(&plugin, &[On(0, 81, 1.0)]), 0.3));
+    level_after(&plugin, &[clap_test_host::TimedEvent::Choke(0, 81)]);
+    assert!(close(level_after(&plugin, &[On(0, 35, 1.0)]), 0.1));
+    level_after(&plugin, &[clap_test_host::TimedEvent::Choke(0, 35)]);
+    assert!(
+        close(level_after(&plugin, &[On(0, 36, 1.0)]), 0.0),
+        "36 left with the pad"
+    );
+    // A key taken by another pad leaves the pad that had it.
+    assert!(unsafe { drumkit_set_pad_key(plugin.ptr(), 1, 81) });
+    assert_eq!(unsafe { drumkit_get_pad_key(plugin.ptr(), 40) }, -1);
+    assert!(unsafe { drumkit_set_pad_key(plugin.ptr(), 40, 81) });
+
+    let shared = unsafe { super::Plugin::shared_of(plugin.ptr()) };
+    let names: Vec<(u8, String)> = named_pads(&shared.pad_info(), &shared.pad_keys).collect();
+    assert_eq!(
+        names,
+        [(35, "dc_100".to_string()), (81, "dc_300".to_string())]
+    );
+
+    let saved = plugin.save().unwrap();
+    let reloaded = kit();
+    assert!(reloaded.load(&saved));
+    assert_eq!(unsafe { drumkit_get_pad_key(reloaded.ptr(), 40) }, 81);
+    assert_eq!(unsafe { drumkit_get_pad_key(reloaded.ptr(), 1) }, -1);
+    assert_eq!(unsafe { drumkit_get_pad_key(reloaded.ptr(), 2) }, 38);
+    assert!(close(level_after(&reloaded, &[On(0, 81, 1.0)]), 0.3));
+}
+
+/// A 48 kHz 16-bit stereo WAV, `left` and `right` constants.
+fn stereo_wav(dir: &std::path::Path, left: f32, right: f32) -> String {
+    let path = dir.join("stereo.wav");
+    let frames = 4_800u32;
+    let mut bytes = Vec::new();
+    bytes.extend_from_slice(b"RIFF");
+    bytes.extend_from_slice(&(36 + frames * 4).to_le_bytes());
+    bytes.extend_from_slice(b"WAVEfmt ");
+    bytes.extend_from_slice(&16u32.to_le_bytes());
+    bytes.extend_from_slice(&1u16.to_le_bytes());
+    bytes.extend_from_slice(&2u16.to_le_bytes());
+    bytes.extend_from_slice(&48_000u32.to_le_bytes());
+    bytes.extend_from_slice(&192_000u32.to_le_bytes());
+    bytes.extend_from_slice(&4u16.to_le_bytes());
+    bytes.extend_from_slice(&16u16.to_le_bytes());
+    bytes.extend_from_slice(b"data");
+    bytes.extend_from_slice(&(frames * 4).to_le_bytes());
+    let value = |v: f32| (v * i16::MAX as f32).round() as i16;
+    for _ in 0..frames {
+        bytes.extend_from_slice(&value(left).to_le_bytes());
+        bytes.extend_from_slice(&value(right).to_le_bytes());
+    }
+    std::fs::write(&path, bytes).unwrap();
+    path.to_str().unwrap().to_string()
+}
+
+#[test]
+fn width_zero_plays_a_stereo_sample_in_mono() {
+    let dir = temp_dir("width");
+    let path = stereo_wav(&dir, 0.4, 0.0);
+    let plugin = kit();
+    load(
+        &plugin,
+        0,
+        &[ClapDrumkitLayer {
+            width: 0.0,
+            ..layer(&path)
+        }],
+    );
+    let (mut l, mut r) = (vec![0.0f32; 256], vec![0.0f32; 256]);
+    plugin.process_timed(None, &mut l, &mut r, &[On(0, FIRST_PAD_NOTE as i16, 1.0)]);
+    assert!(
+        close(l[200], 0.2) && close(r[200], 0.2),
+        "{} {}",
+        l[200],
+        r[200]
+    );
+}
+
+#[test]
+fn an_off_fade_ramps_the_silenced_layer_out() {
+    let dir = temp_dir("off_fade");
+    let (open, closed) = (dc_wav(&dir, 0.3), dc_wav(&dir, 0.1));
+    let plugin = kit();
+    load(
+        &plugin,
+        0,
+        &[ClapDrumkitLayer {
+            off_by: 1,
+            off_fade_secs: 0.002,
+            ..layer(&open)
+        }],
+    );
+    load(
+        &plugin,
+        1,
+        &[ClapDrumkitLayer {
+            group: 1,
+            ..layer(&closed)
+        }],
+    );
+    level_after(&plugin, &[On(0, 36, 1.0)]);
+    let (mut l, mut r) = (vec![0.0f32; 256], vec![0.0f32; 256]);
+    plugin.process_timed(None, &mut l, &mut r, &[On(0, 37, 1.0)]);
+    // 96 frames of fade at 48 kHz: the open hat is about half way at 48.
+    assert!(l[48] > 0.2 && l[48] < 0.3, "{}", l[48]);
+    assert!(close(l[150], 0.1), "{}", l[150]);
+}

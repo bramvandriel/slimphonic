@@ -27,6 +27,11 @@ use super::widgets::{
     WidgetState, ADSR_KNOB_SPACING,
 };
 use crate::load_safety::LoadWarnings;
+use clap_abi::{
+    ClapDrumkitLayer, CLAP_DRUMKIT_LAYER_CC_RANGES, CLAP_DRUMKIT_MAX_LAYERS, CLAP_DRUMKIT_MAX_PADS,
+};
+
+mod sfz_import;
 use crate::{name_color, truncate_label, InstrumentHandle};
 
 const PAD_COUNT: usize = 16;
@@ -131,6 +136,66 @@ pub(crate) fn load_pad(track: &Arc<crate::audio::TrackHandle>, pad: usize, path:
         .unwrap_or(false)
 }
 
+/// Loads an SFZ key's `layers` onto `pad` (the plugin's
+/// `load_pad_layers`).
+fn load_pad_layers(
+    track: &Arc<crate::audio::TrackHandle>,
+    pad: usize,
+    layers: &[(String, ClapDrumkitLayer)],
+) -> bool {
+    track
+        .with_clap_main_thread(|main| main.load_drum_pad_layers(pad as u32, layers))
+        .unwrap_or(false)
+}
+
+/// Puts `pad` on MIDI key `key` (`None`: none).
+fn set_pad_key(track: &Arc<crate::audio::TrackHandle>, pad: usize, key: Option<u8>) -> bool {
+    track
+        .with_clap_main_thread(|main| main.set_drum_pad_key(pad as u32, key))
+        .unwrap_or(false)
+}
+
+/// Sets controller `cc`'s starting value (an SFZ `set_ccN`).
+fn set_cc_default(track: &Arc<crate::audio::TrackHandle>, cc: u8, value: u8) -> bool {
+    track
+        .with_clap_main_thread(|main| main.set_drum_cc_default(cc, value))
+        .unwrap_or(false)
+}
+
+/// The kit's note names keyed by panel pad (`FIRST_PAD_NOTE + pad`),
+/// whatever key each pad plays on (an SFZ kit's own): what the pad grid's
+/// labels look up. A plugin that reports no pad keys keeps its names.
+pub(crate) fn pad_names(
+    track: &Arc<crate::audio::TrackHandle>,
+) -> Vec<crate::clap_host::ClapNoteNameEntry> {
+    let names = track.note_names_cached();
+    let keys = track
+        .with_clap_main_thread(|main| main.drum_pad_keys(PAD_COUNT as u32))
+        .unwrap_or_default();
+    if keys.is_empty() {
+        return names;
+    }
+    keys.iter()
+        .enumerate()
+        .filter_map(|(pad, key)| {
+            let key = (*key)?;
+            let entry = names.iter().find(|e| e.key == key as i16)?;
+            Some(crate::clap_host::ClapNoteNameEntry {
+                name: entry.name.clone(),
+                key: FIRST_PAD_NOTE as i16 + pad as i16,
+            })
+        })
+        .collect()
+}
+
+/// The MIDI key panel pad `pad` plays on: the plugin's, else 36 + pad.
+pub(crate) fn pad_note(track: &Arc<crate::audio::TrackHandle>, pad: usize) -> u8 {
+    track
+        .with_clap_main_thread(|main| main.drum_pad_key(pad as u32))
+        .flatten()
+        .unwrap_or(FIRST_PAD_NOTE + pad as u8)
+}
+
 /// Empties `pad`: no sample, no name (the plugin's `clear_pad`).
 fn clear_pad(track: &Arc<crate::audio::TrackHandle>, pad: usize) -> bool {
     track
@@ -229,70 +294,99 @@ fn import_kit_from_dir_impl(track: &Arc<crate::audio::TrackHandle>, picked: &Pat
     };
 
     // `parse_file` resolves `#include`/`#define` first.
-    let regions = match sfz::parse_file(&sfz_path) {
-        Ok(regions) => regions,
+    let instrument = match sfz::parse_file(&sfz_path) {
+        Ok(instrument) => instrument,
         Err(e) => {
             return format!("Couldn't read {}: {e}", sfz_path.display());
         }
     };
-
-    // One pad per distinct key, keeping the highest-velocity region.
-    // A region skipped here is never individually named in the final
-    // message (the user only wants category-level insight, not a
-    // per-region skip log) -- just counted, one warning per category.
-    let mut regions_without_sample = 0;
-    let mut regions_without_key = 0;
-    let mut by_key: Vec<(i32, sfz::SfzRegion)> = Vec::new();
-    for region in regions {
-        if region.sample.is_empty() {
-            regions_without_sample += 1;
-            continue;
-        }
-        let Some(key) = region.key.or(region.lokey) else {
-            regions_without_key += 1;
-            continue;
-        };
-        let this_vel = region.hivel.unwrap_or(127);
-        match by_key.iter_mut().find(|(k, _)| *k == key) {
-            Some((_, existing)) => {
-                if this_vel > existing.hivel.unwrap_or(127) {
-                    *existing = region;
-                }
-            }
-            None => by_key.push((key, region)),
-        }
-    }
-    by_key.sort_by_key(|(key, _)| *key);
-    if regions_without_sample > 0 {
+    let kit = sfz_import::kit_pads(&instrument, dir);
+    // A skipped region is never named one by one, only counted, one
+    // warning per kind.
+    if kit.regions_without_sample > 0 {
         warnings.push("one or more regions had no sample assigned");
     }
-    if regions_without_key > 0 {
+    if kit.regions_without_key > 0 {
         warnings.push("one or more regions had no key assigned, so couldn't be placed on a pad");
     }
-    if by_key.len() > PAD_COUNT {
+    if kit.generator_regions > 0 {
+        warnings.push("one or more regions use a built-in generator (only *silence plays)");
+    }
+    if kit.layers_over_limit > 0 {
         warnings.push(format!(
-            "kit has more than {PAD_COUNT} pads — extras were not imported"
+            "a key had more than {CLAP_DRUMKIT_MAX_LAYERS} regions; the rest were left out"
+        ));
+    }
+    if kit.cc_ranges_over_limit > 0 {
+        warnings.push(format!(
+            "a region needed more than {CLAP_DRUMKIT_LAYER_CC_RANGES} controller ranges; \
+             the first {CLAP_DRUMKIT_LAYER_CC_RANGES} are kept"
+        ));
+    }
+    if kit.pads.len() > CLAP_DRUMKIT_MAX_PADS as usize {
+        warnings.push("kit uses more keys than the Drum Kit has pads; extras were not imported");
+    }
+    if !instrument.unsupported.is_empty() {
+        let mut opcodes: Vec<(&String, &usize)> = instrument.unsupported.iter().collect();
+        opcodes.sort_by_key(|(_, n)| std::cmp::Reverse(**n));
+        let names: Vec<&str> = opcodes.iter().take(6).map(|(k, _)| k.as_str()).collect();
+        let more = opcodes.len().saturating_sub(names.len());
+        let more = if more > 0 {
+            format!(" and {more} more")
+        } else {
+            String::new()
+        };
+        warnings.push(format!(
+            "plays without what the Drum Kit doesn't do yet: {}{more}",
+            names.join(", ")
         ));
     }
 
-    let mut loaded = 0;
+    let mut loaded = 0usize;
+    let mut loaded_layers = 0usize;
     let mut named = 0;
-    let mut samples_not_found = 0;
-    for (pad, (key, region)) in by_key.into_iter().take(PAD_COUNT).enumerate() {
-        let sample_path = dir.join(&region.sample);
-        if !load_pad(track, pad, &sample_path.display().to_string()) {
-            samples_not_found += 1;
+    let mut samples_not_found = false;
+    let mut used_keys = Vec::new();
+    let pad_total = CLAP_DRUMKIT_MAX_PADS as usize;
+    for (pad, kit_pad) in kit.pads.iter().take(pad_total).enumerate() {
+        if !load_pad_layers(track, pad, &kit_pad.layers) {
+            samples_not_found = true;
+            clear_pad(track, pad);
+            set_pad_key(track, pad, None);
             continue;
         }
         loaded += 1;
-        // A `.idf` name for this note overrides the filename default.
-        if let Some(entry) = names.iter().find(|e| e.note == key) {
-            if set_pad_name(track, pad, &entry.name) {
+        loaded_layers += kit_pad.layers.len();
+        set_pad_key(track, pad, Some(kit_pad.key));
+        used_keys.push(kit_pad.key);
+        // A `.idf` name for this note overrides the kit's own label.
+        let name = names
+            .iter()
+            .find(|e| e.note == kit_pad.key as i32)
+            .map(|e| e.name.clone())
+            .or_else(|| kit_pad.label.clone());
+        if let Some(name) = name {
+            if set_pad_name(track, pad, &name) && idf_path.is_some() {
                 named += 1;
             }
         }
     }
-    if samples_not_found > 0 {
+    // The pads the kit leaves over: emptied, the panel's on the lowest keys
+    // from 36 the kit doesn't use, the rest on none.
+    let mut free_keys = (FIRST_PAD_NOTE..=127).filter(|k| !used_keys.contains(k));
+    for pad in kit.pads.len().min(pad_total)..pad_total {
+        clear_pad(track, pad);
+        let key = if pad < PAD_COUNT {
+            free_keys.next()
+        } else {
+            None
+        };
+        set_pad_key(track, pad, key);
+    }
+    for cc in 0..128u8 {
+        set_cc_default(track, cc, instrument.cc_default(cc));
+    }
+    if samples_not_found {
         warnings.push("one or more sample files were not found or couldn't be loaded");
     }
 
@@ -301,8 +395,14 @@ fn import_kit_from_dir_impl(track: &Arc<crate::audio::TrackHandle>, picked: &Pat
     } else {
         String::new()
     };
+    let hidden = loaded.saturating_sub(PAD_COUNT);
+    let hidden_note = if hidden > 0 {
+        format!(", {hidden} beyond the panel's {PAD_COUNT} (played from their keys)")
+    } else {
+        String::new()
+    };
     let base = format!(
-        "Loaded {loaded} pad(s) from {}{idf_note}",
+        "Loaded {loaded} pad(s), {loaded_layers} layer(s) from {}{hidden_note}{idf_note}",
         sfz_path.file_name().unwrap_or_default().to_string_lossy()
     );
     warnings
@@ -358,23 +458,54 @@ mod import_kit_warning_tests {
         std::fs::remove_dir_all(&dir).ok();
     }
 
+    /// A kit of 20 keys through the real plugin: every key becomes a pad on
+    /// its own key, layers and all, the first 16 in the panel and every one
+    /// named for the piano roll; the opcodes it can't play are listed.
     #[test]
-    fn reports_extra_pads_beyond_pad_count_dropped() {
-        let dir = temp_kit_dir("overflow");
-        let mut sfz = String::new();
-        for key in 0..(PAD_COUNT + 1) {
-            sfz.push_str(&format!("<region> sample=s{key}.wav key={key}\n"));
+    fn every_key_of_a_kit_becomes_a_pad_on_its_own_key() {
+        let dir = temp_kit_dir("every_key");
+        let tone: Vec<f32> = (0..480).map(|i| (i as f32 * 0.05).sin() * 0.5).collect();
+        let mut sfz = String::from("<control> set_cc4=100\n");
+        for key in 30..50 {
+            for layer in 0..2 {
+                let file = format!("k{key}_{layer}.wav");
+                wav_writer::write_wav_f32(&dir.join(&file), 1, 48_000, &tone).unwrap();
+                sfz.push_str(&format!(
+                    "<region> group_label=Drum{key} sample={file} key={key} \
+                     seq_length=2 seq_position={} fil_type=lpf_2p\n",
+                    layer + 1
+                ));
+            }
         }
         std::fs::write(dir.join("full_kit.sfz"), sfz).unwrap();
-        let track = crate::audio::TrackHandle::new(1);
+        let mut app = crate::SlimphonicApp::new(crate::fonts::context(), None, None);
+        let idx = app.add_track_with_clap_plugin(
+            Path::new(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/plugins/slimphonic_drumkit/drumkit.clap"
+            )),
+            crate::BUNDLED_DRUMKIT_ID,
+            "Kit",
+        );
+        let track = app.tracks[idx].track.clone();
 
         let msg = import_kit_from_dir(&track, &dir.join("full_kit.sfz"));
 
-        assert!(
-            msg.contains("more than 16 pads"),
-            "expected a warning that extra pads beyond PAD_COUNT were dropped, got: {msg:?}"
+        assert!(msg.starts_with("Loaded 20 pad(s), 40 layer(s)"), "{msg}");
+        assert!(msg.contains("4 beyond the panel's 16"), "{msg}");
+        assert!(msg.contains("fil_type"), "{msg}");
+        let names = track.note_names_cached();
+        let keys: Vec<i16> = names.iter().map(|e| e.key).collect();
+        assert_eq!(keys, (30..50).collect::<Vec<i16>>());
+        assert_eq!(names[19].name, "Drum49");
+        assert_eq!(
+            pad_note(&track, 0),
+            30,
+            "the panel's pad 1 plays the kit's first key"
         );
-
+        let panel = pad_names(&track);
+        assert_eq!(panel.len(), PAD_COUNT);
+        assert_eq!(pad_name(15, &panel), Some("Drum45"));
         std::fs::remove_dir_all(&dir).ok();
     }
 
@@ -576,7 +707,7 @@ pub(crate) fn draw_panel(
         super::widgets::draw_drag_ghost(ui.ctx(), drag.pos, text);
     }
     // Fetched once for the whole grid; every pad's tooltip reads it.
-    let names = track.note_names_cached();
+    let names = pad_names(track);
     // F2 / Ctrl+R in this window renames the selected pad.
     if super::widgets::rename_shortcut_pressed(ui.ctx()) {
         start_pad_rename(ui, handle, selected_pad, &names);
@@ -1099,7 +1230,7 @@ pub(crate) fn draw_pad(
     let color = name_color::choke_group_color(choke_group);
     let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
 
-    let note = FIRST_PAD_NOTE + pad as u8;
+    let note = pad_note(track, pad);
     // Press-and-hold preview, keyed through `ui.memory()` since this
     // panel needs 16 independent held flags.
     let held_id = ui.id().with(("drumkit_pad_held", pad));

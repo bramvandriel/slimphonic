@@ -588,6 +588,10 @@ pub struct Voice {
     /// of them done; `fade_pos >= fade_len` is no ramp.
     fade_len: u32,
     fade_pos: u32,
+    /// A linear gain ramp from 1 to 0 over `fade_out_len` frames, after
+    /// which the voice is finished; `fade_out_len == 0` is none.
+    fade_out_len: u32,
+    fade_out_pos: u32,
     /// Keys-keep-tempo state; `None` for a tape-style voice.
     kt: Option<keep_tempo::KeepTempoVoice>,
 }
@@ -616,6 +620,8 @@ impl Voice {
             tune_factor: 1.0,
             fade_len: 0,
             fade_pos: 0,
+            fade_out_len: 0,
+            fade_out_pos: 0,
             kt: None,
         }
     }
@@ -627,15 +633,34 @@ impl Voice {
         self.fade_pos = 0;
     }
 
-    /// The fade-in gain of this output frame; advances the ramp.
+    /// Fades the voice out over the next `frames` output frames, then
+    /// ends it; a fade already running keeps the shorter of the two.
+    pub fn fade_out(&mut self, frames: usize) {
+        let frames = frames.clamp(1, u32::MAX as usize) as u32;
+        let left = self.fade_out_len.saturating_sub(self.fade_out_pos);
+        if self.fade_out_len == 0 || frames < left {
+            self.fade_out_len = frames;
+            self.fade_out_pos = 0;
+        }
+    }
+
+    /// The fade gain of this output frame; advances the ramps.
     #[inline]
     fn fade_gain(&mut self) -> f32 {
-        if self.fade_pos >= self.fade_len {
-            return 1.0;
+        let mut g = 1.0;
+        if self.fade_pos < self.fade_len {
+            g = self.fade_pos as f32 / self.fade_len as f32;
+            self.fade_pos += 1;
         }
-        let g = self.fade_pos as f32 / self.fade_len as f32;
-        self.fade_pos += 1;
+        if self.fade_out_len > 0 {
+            g *= 1.0 - self.fade_out_pos as f32 / self.fade_out_len as f32;
+            self.fade_out_pos = (self.fade_out_pos + 1).min(self.fade_out_len);
+        }
         g
+    }
+
+    fn faded_out(&self) -> bool {
+        self.fade_out_len > 0 && self.fade_out_pos >= self.fade_out_len
     }
 
     /// The ratio the playhead advances by: the trigger's times the note's own tuning.
@@ -646,8 +671,12 @@ impl Voice {
     pub fn is_finished(&self, source_len: usize) -> bool {
         match &self.kt {
             // The source ending is not the end: its tail is still in the stretcher.
-            Some(kt) => self.envelope.is_finished() || kt.drain == Some(0),
-            None => self.envelope.is_finished() || self.playhead >= source_len as f64,
+            Some(kt) => self.envelope.is_finished() || kt.drain == Some(0) || self.faded_out(),
+            None => {
+                self.envelope.is_finished()
+                    || self.playhead >= source_len as f64
+                    || self.faded_out()
+            }
         }
     }
 
@@ -993,6 +1022,17 @@ impl VoicePool {
         }
     }
 
+    /// Fades every voice of `note` out over `frames` output frames, then
+    /// ends it: an exclusive group's silencing without a click. No
+    /// allocation.
+    pub fn fade_out(&mut self, note: u8, frames: usize) {
+        for voice in &mut self.voices {
+            if voice.note == note {
+                voice.fade_out(frames);
+            }
+        }
+    }
+
     /// Immediately removes every voice matching `note`, no release tail:
     /// what a choke group needs (a closed hi-hat choking an open one).
     pub fn choke(&mut self, note: u8) {
@@ -1091,6 +1131,32 @@ impl VoicePool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_fade_out_ramps_to_silence_and_ends_the_voice() {
+        let source = vec![1.0f32; 1000];
+        let mut pool = VoicePool::new(2, 48_000.0);
+        let flat = AdsrParams {
+            attack_secs: 0.0,
+            hold_secs: 0.0,
+            decay_secs: 0.0,
+            sustain_level: 1.0,
+            ..AdsrParams::default()
+        };
+        pool.note_on(0, 0, 1.0, flat, 1.0);
+        let mut warm = vec![0.0f32; 200];
+        pool.render(&source[..], InterpolationQuality::None, &mut warm);
+        pool.fade_out(0, 4);
+        let mut out = vec![0.0f32; 8];
+        pool.render(&source[..], InterpolationQuality::None, &mut out);
+        let level = warm[199];
+        let expected = [1.0, 0.75, 0.5, 0.25].map(|g| g * level);
+        for (got, want) in out.iter().zip(expected) {
+            assert!((got - want).abs() < 1e-6, "{out:?}");
+        }
+        assert!(out[4..].iter().all(|v| *v == 0.0), "{out:?}");
+        assert_eq!(pool.active_voice_count(), 0);
+    }
 
     #[test]
     fn reset_and_rate_and_limit_changes_never_reallocate() {
