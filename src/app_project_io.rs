@@ -562,7 +562,7 @@ impl SlimphonicApp {
         self.tempo_bpm = 120.0;
         self.time_sig_num = 4;
         self.time_sig_den = 4;
-        self.grid_division = 2;
+        self.grid_division = crate::DEFAULT_GRID_DIVISION;
         self.snap_enabled = true;
         self.declick_clip_edges = true;
         self.count_in = Default::default();

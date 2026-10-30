@@ -188,6 +188,8 @@ const TIME_SIG_PRESETS: [(u32, u32); 7] = [(2, 4), (3, 4), (4, 4), (5, 4), (6, 8
 /// Snap-grid resolutions, "1/N" (binary for straight, others for
 /// triplets). Shared with the piano roll.
 pub(crate) const GRID_OPTIONS: [u32; 7] = [1, 2, 3, 4, 6, 8, 12];
+/// The grid a new project or a fresh start opens with: one beat (Bram, 2026-10-30).
+pub(crate) const DEFAULT_GRID_DIVISION: u32 = 1;
 /// Buffer sizes offered in the Audio popup; `None` = device default.
 const BUFFER_SIZE_OPTIONS: [Option<u32>; 7] = [
     None,
@@ -1684,7 +1686,7 @@ impl SlimphonicApp {
             tempo_bpm: 120.0,
             time_sig_num: 4,
             time_sig_den: 4,
-            grid_division: 2,
+            grid_division: DEFAULT_GRID_DIVISION,
             snap_enabled: true,
             declick_clip_edges: true,
             keyboard_as_midi_enabled: true,
