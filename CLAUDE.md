@@ -56,7 +56,7 @@ one area file your files belong to; do not read the rest of `docs/`.
 | VST3 host: `vst3_host.rs`, `vst3_host/`, `crates/vst3_abi` | `src/vst3_host/CLAUDE.md` |
 | Session model: `main.rs` types, every `app_*.rs`, automation, project file, undo, track hierarchy, time signature, loop range, MIDI I/O and clock sync, settings, the control scheme (`controls.rs`), untrusted-input loading | `docs/session-model.md` |
 | MIDI generators (Schrittmacher) | `src/midi_generator/CLAUDE.md` |
-| GUI: `ui/`, fonts, theme, widgets, every plugin panel, the egui lessons | `src/ui/CLAUDE.md` |
+| GUI: `ui/`, fonts, theme, widgets, every plugin panel, the egui lessons (one line each; full text in `docs/ui-lessons.md`) | `src/ui/CLAUDE.md` |
 | Web plugin catalogue: `web_catalog/`, `app_web_catalog.rs`, `catalog/linux.json` | `src/web_catalog/CLAUDE.md` |
 | DSP and plumbing crates | `crates/CLAUDE.md` (`crates/chaos_osc/CLAUDE.md`, `crates/physmod_core/CLAUDE.md`) |
 | Bundled CLAP plugins | `plugins/CLAUDE.md` (`plugins/slimphonic_triadic_synth/CLAUDE.md`) |

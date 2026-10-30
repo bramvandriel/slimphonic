@@ -136,3 +136,63 @@ fn every_crate_and_plugin_directory_has_a_row() {
         "directories with no row in their CLAUDE.md: {unnamed:#?}"
     );
 }
+
+/// Problems in a `StyleGuideAndTips.md`-style index: each row `| N | title | `path` |` must name
+/// a file (`read` gives its text, `None` when absent) holding a `## N.` or `### N.` heading.
+/// Section 9 is exempt by name: it was folded into the "Established conventions" of `CLAUDE.md`
+/// and has no heading of its own.
+fn style_guide_problems(index: &str, read: &dyn Fn(&str) -> Option<String>) -> Vec<String> {
+    let mut problems = Vec::new();
+    for line in index.lines().filter(|l| l.starts_with('|')) {
+        let cells: Vec<&str> = line.trim_matches('|').split('|').map(str::trim).collect();
+        let (Some(number), Some(path)) = (cells.first(), cells.last()) else {
+            continue;
+        };
+        if number.is_empty() || !number.bytes().all(|b| b.is_ascii_digit()) {
+            continue;
+        }
+        if *number == "9" {
+            continue;
+        }
+        let path = path.trim_matches('`');
+        let Some(text) = read(path) else {
+            problems.push(format!("section {number}: `{path}` does not exist"));
+            continue;
+        };
+        let has_heading = text.lines().any(|l| {
+            let hashes = l.bytes().take_while(|&b| b == b'#').count();
+            (2..=3).contains(&hashes)
+                && l[hashes..]
+                    .strip_prefix(' ')
+                    .and_then(|r| r.strip_prefix(*number))
+                    .is_some_and(|r| r.starts_with('.'))
+        });
+        if !has_heading {
+            problems.push(format!(
+                "section {number}: no `## {number}.` heading in `{path}`"
+            ));
+        }
+    }
+    problems
+}
+
+#[test]
+fn every_style_guide_index_entry_names_an_existing_heading() {
+    let root = root();
+    let index = std::fs::read_to_string(root.join("StyleGuideAndTips.md")).unwrap();
+    let problems = style_guide_problems(&index, &|p| std::fs::read_to_string(root.join(p)).ok());
+    assert!(
+        problems.is_empty(),
+        "StyleGuideAndTips.md index: {problems:#?}"
+    );
+}
+
+#[test]
+fn the_style_guide_check_flags_a_planted_violation() {
+    let index = "| 1 | Real | `a.md` |\n| 2 | Missing heading | `a.md` |\n| 3 | No file | `b.md` |\n| 9 | Exempt | `a.md` |\n";
+    let read = |p: &str| (p == "a.md").then(|| "## 1. Real\ntext\n".to_string());
+    let problems = style_guide_problems(index, &read);
+    assert_eq!(problems.len(), 2, "{problems:#?}");
+    assert!(problems[0].contains("section 2"));
+    assert!(problems[1].contains("section 3"));
+}

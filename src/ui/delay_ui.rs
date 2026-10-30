@@ -170,7 +170,7 @@ fn draw_time_pane(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize) 
 /// `EffectControl`s, the ms Time while free and the stepped Div while
 /// synced, each committed the way `knob_control_ui` commits (latch,
 /// taper, link marker). The knob's continuous raw position lives in
-/// `ui.memory()` (lesson 4 of `src/ui/CLAUDE.md`).
+/// `ui.memory()` (lesson 4 of `docs/ui-lessons.md`).
 fn time_knob(
     ui: &mut egui::Ui,
     label: &str,

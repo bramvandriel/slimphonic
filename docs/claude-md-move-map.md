@@ -54,7 +54,8 @@ The file is now an index; each section kept its number and heading.
 
 | Sections | Now in |
 |---|---|
-| 1-8, 10, 14, 16, 17, 19-22 (egui, panels, Tracks pane) | `src/ui/CLAUDE.md`, "Lessons" |
+| 1-8, 10, 14, 16, 17, 19-23 (egui, panels, Tracks pane) | `docs/ui-lessons.md` (one line each in `src/ui/CLAUDE.md`, "Lessons") |
+| 25 (the DAW look) | `src/ui/CLAUDE.md` |
 | 9 (working in this repo) | `CLAUDE.md` |
 | 11, host side (FFI headers, logging, param events, main-thread calls, Known Vital behaviours) | `src/clap_host/CLAUDE.md` |
 | 11, bundled-plugin side (`clap_plugin_support`, `Mailbox` hand-off, warm-up and `reset`) | `plugins/CLAUDE.md` |

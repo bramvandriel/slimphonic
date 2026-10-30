@@ -8,29 +8,30 @@ still finds them through this index:
 
 | § | Section | Now in |
 |---|---|---|
-| 1 | The recurring bug: unbounded-width layout frames | `src/ui/CLAUDE.md` |
-| 2 | Measure, don't guess | `src/ui/CLAUDE.md` |
-| 3 | Probes in the same frame need their own salt | `src/ui/CLAUDE.md` |
-| 4 | Continuous UI state vs. quantized model state | `src/ui/CLAUDE.md` |
-| 5 | Sizing a panel/window from its own real layout | `src/ui/CLAUDE.md` |
-| 6 | Specific egui gotchas worth remembering | `src/ui/CLAUDE.md` |
-| 7 | Reuse before building — the standing rule | `src/ui/CLAUDE.md` |
-| 8 | Testing discipline for UI/layout code | `src/ui/CLAUDE.md` |
+| 1 | The recurring bug: unbounded-width layout frames | `docs/ui-lessons.md` |
+| 2 | Measure, don't guess | `docs/ui-lessons.md` |
+| 3 | Probes in the same frame need their own salt | `docs/ui-lessons.md` |
+| 4 | Continuous UI state vs. quantized model state | `docs/ui-lessons.md` |
+| 5 | Sizing a panel/window from its own real layout | `docs/ui-lessons.md` |
+| 6 | Specific egui gotchas worth remembering | `docs/ui-lessons.md` |
+| 7 | Reuse before building — the standing rule | `docs/ui-lessons.md` |
+| 8 | Testing discipline for UI/layout code | `docs/ui-lessons.md` |
 | 9 | Working in this repo generally | `CLAUDE.md` |
-| 10 | Quick checklist for a new plugin's dedicated GUI panel | `src/ui/CLAUDE.md` |
-| 11 | Hosting third-party CLAP plugins / real-time audio engine work | `src/clap_host/CLAUDE.md (host side), plugins/CLAUDE.md (bundled-plugin side)` |
+| 10 | Quick checklist for a new plugin's dedicated GUI panel | `docs/ui-lessons.md` |
+| 11 | Hosting third-party CLAP plugins / real-time audio engine work (host side) | `src/clap_host/CLAUDE.md` |
+| 11 | Hosting third-party CLAP plugins / real-time audio engine work (bundled-plugin side) | `plugins/CLAUDE.md` |
 | 12 | Hand-rolling a COM/vtable ABI (VST3) | `src/vst3_host/CLAUDE.md` |
 | 13 | Diagnosing a live-reported plugin-hosting segfault | `docs/plugin-hosting.md` |
-| 14 | When a fix is "still broken" | `src/ui/CLAUDE.md` |
+| 14 | When a fix is "still broken" | `docs/ui-lessons.md` |
 | 15 | DSP gain-staging and smoothing gotchas | `plugins/CLAUDE.md` |
-| 16 | A method call inside `ui/tracks.rs`'s per-row loop needs the whole `&mut self` | `src/ui/CLAUDE.md` |
-| 17 | A bare `return` inside the per-row closure | `src/ui/CLAUDE.md` |
+| 16 | A method call inside `ui/tracks.rs`'s per-row loop needs the whole `&mut self` | `docs/ui-lessons.md` |
+| 17 | A bare `return` inside the per-row closure | `docs/ui-lessons.md` |
 | 18 | Rebuilding a plugin the host may have loaded | `plugins/CLAUDE.md` |
-| 19 | A drag that starts on a click-only widget | `src/ui/CLAUDE.md` |
-| 20 | Text, glyphs, scroll ids and drags | `src/ui/CLAUDE.md` |
-| 21 | Editor windows for model objects | `src/ui/CLAUDE.md` |
-| 22 | Dynamics-style panels | `src/ui/CLAUDE.md` |
-| 23 | Bram's taste in editor panels (LFO-macher rounds) | `src/ui/CLAUDE.md` |
+| 19 | A drag that starts on a click-only widget | `docs/ui-lessons.md` |
+| 20 | Text, glyphs, scroll ids and drags | `docs/ui-lessons.md` |
+| 21 | Editor windows for model objects | `docs/ui-lessons.md` |
+| 22 | Dynamics-style panels | `docs/ui-lessons.md` |
+| 23 | Bram's taste in editor panels (LFO-macher rounds) | `docs/ui-lessons.md` |
 | 24 | Parallel summation stays bit-identical only with a fixed add order | `src/audio/CLAUDE.md` |
 | 25 | The DAW look: one primitive, two families (pills, dropdowns, fields) | `src/ui/CLAUDE.md` |
 

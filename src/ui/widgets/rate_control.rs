@@ -41,7 +41,7 @@ pub(crate) struct RateOutput {
 /// A column of `label`, the rate knob and its readout. In synced mode the
 /// knob turns continuously over the divisions while the state gets whole
 /// steps (its raw position lives in `ui.memory` under `id`, lesson 4 of
-/// `src/ui/CLAUDE.md`); in free mode it edits the free value.
+/// `docs/ui-lessons.md`); in free mode it edits the free value.
 pub(crate) fn rate_control(
     ui: &mut egui::Ui,
     id: egui::Id,

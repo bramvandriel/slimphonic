@@ -1,7 +1,7 @@
 //! The LFO-macher's editor: the panel an automation clip with a generator opens in its own
 //! window. It reads the clip and returns `LfoEdit`s, each carrying the whole generator so two
 //! changes in one frame compose; `SlimphonicApp::apply_lfo_edits` applies them after the
-//! viewport loop that borrows the library (lessons 16 and 21 of `src/ui/CLAUDE.md`). The
+//! viewport loop that borrows the library (lessons 16 and 21 of `docs/ui-lessons.md`). The
 //! shapes are the Schrittmacher's: `GestureEdge` says how an edit joins the undo history,
 //! and the window is sized from the panel's own measured layout.
 
@@ -1326,7 +1326,7 @@ fn float_knob_in(
 }
 
 /// [`float_knob`] for a whole number: the knob's own position stays unrounded in egui
-/// memory while the model gets the rounded value (lesson 4 of `src/ui/CLAUDE.md`).
+/// memory while the model gets the rounded value (lesson 4 of `docs/ui-lessons.md`).
 #[allow(clippy::too_many_arguments)]
 fn int_knob(
     ui: &mut egui::Ui,

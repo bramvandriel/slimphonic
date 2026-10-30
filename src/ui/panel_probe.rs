@@ -54,7 +54,7 @@ pub(crate) fn probe_effect_slot(
 
 /// An `InstrumentHandle` named `name` for bundled plugin `plugin_id`
 /// around `controls`, for measuring and testing a panel: a measure never
-/// gets a live handle (`src/ui/CLAUDE.md` lesson 14).
+/// gets a live handle (`docs/ui-lessons.md` lesson 14).
 pub(crate) fn probe_instrument_handle(
     plugin_id: &str,
     name: &str,

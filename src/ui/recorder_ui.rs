@@ -572,7 +572,7 @@ impl TakeFacts {
 
 /// Everything a pane reads. The layout probe draws the panes with the
 /// probe controls and no slot, take or status (never live state:
-/// `src/ui/CLAUDE.md` lesson 14).
+/// `docs/ui-lessons.md` lesson 14).
 struct PaneCtx<'a> {
     controls: &'a [effects::EffectControl],
     /// The slot Capture asks; `None` in the layout probe.
