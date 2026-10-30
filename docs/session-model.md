@@ -253,7 +253,9 @@ S.MainRsRefactor.md`, a pure file move with no behavior change):
   by `track_hierarchy`'s and `routing_graph::membership_routes`' pure
   functions first, then applied whole as one undo step.
 - `app_transport.rs` — the main song transport: play/pause/stop, the
-  audio-callback watchdog, song/loop-length helpers, and the song's
+  audio-callback watchdog, song/loop-length helpers (whole bars by
+  `content_bars`, which ignores up to 1 ms past a bar line, so a loop
+  stretched to tempo a hair long does not loop through an empty bar), and the song's
   loop range (`SlimphonicApp::song_loop`, pushed every frame by
   `push_song_loop`) with the start position (`transport_start`,
   `loop_range::TransportStart`: transport state, not saved, not

@@ -57,17 +57,24 @@ impl SlimphonicApp {
     /// `TIMELINE_BARS`, for the Tracks pane's scroll range. The loop uses
     /// `loop_length_bars` instead.
     pub(crate) fn song_length_bars(&self) -> f32 {
-        let beats_per_bar = self.bar_beats();
-        let bars = (self.song_length_beats() / beats_per_bar).ceil();
-        bars.max(audio::TIMELINE_BARS as f32)
+        self.content_bars().max(audio::TIMELINE_BARS as f32)
     }
 
     /// Where the transport loops: content length rounded up to a bar,
     /// floored at one bar.
     pub(crate) fn loop_length_bars(&self) -> f32 {
-        let beats_per_bar = self.bar_beats();
-        let bars = (self.song_length_beats() / beats_per_bar).ceil();
-        bars.max(1.0)
+        self.content_bars().max(1.0)
+    }
+
+    /// The whole bars the content covers. A clip ending a hair past a bar line does not add
+    /// a bar: a loop stretched to the song tempo lands up to about half a millisecond long
+    /// (the stretch ratio's 1/65536 step, frame rounding, `f32` beats), which would loop
+    /// through an empty bar. The allowance is 1 ms at the song tempo, or 1/100 000 of the
+    /// content's length when that is more (the ratio step's error grows with the clip).
+    fn content_bars(&self) -> f32 {
+        let beats = self.song_length_beats();
+        let allowance = (self.tempo_bpm / 60_000.0).max(beats * 1e-5);
+        ((beats - allowance).max(0.0) / self.bar_beats()).ceil()
     }
 
     /// `loop_length_bars` in engine beats: where the engine wraps.
@@ -906,5 +913,74 @@ mod stop_tests {
         assert_eq!(app.timeline_reach_bars(), 6.0);
         app.playhead_beats = 100.0;
         assert_eq!(app.timeline_reach_bars(), 6.0, "no take running");
+    }
+}
+
+#[cfg(test)]
+mod song_end_tests {
+    use crate::clip_placement::{Placement, PlacementLength};
+    use crate::{InstrumentKind, SampleClipInstance, SampleLibraryClip, SlimphonicApp};
+    use eframe::egui;
+
+    /// A 4-bar loop at 161 BPM (44.1 kHz, cut to the nearest frame) on a Samples track at
+    /// 134 BPM, its tempo estimated from its length as the import does, placed with
+    /// `length`.
+    fn app_with_loop(
+        stretch: crate::clip_mix::ClipStretch,
+        length: PlacementLength,
+    ) -> SlimphonicApp {
+        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        app.tempo_bpm = 134.0;
+        let idx = app.add_track(InstrumentKind::Sample);
+        let (rate, frames) = (44_100_u32, 262_957_usize);
+        let secs = frames as f32 / rate as f32;
+        app.sample_library.push(SampleLibraryClip {
+            id: 1,
+            name: "loop".into(),
+            path: "loop.wav".into(),
+            natural_length_secs: secs,
+            tempo_bpm: Some((16.0 * 60.0 / f64::from(secs)) as f32),
+            overview: None,
+            color_override: None,
+            original_frames: Some((rate, frames)),
+        });
+        app.tracks[idx].sample_instances.push(SampleClipInstance {
+            id: 2,
+            sample_id: 1,
+            placement: Placement {
+                length,
+                ..Placement::at(0.0)
+            },
+            fade_in: Default::default(),
+            fade_out: Default::default(),
+            gain_db: 0.0,
+            stretch,
+        });
+        app
+    }
+
+    /// The stretch's rounding leaves the loop a hair over four bars; the song still loops
+    /// at four.
+    #[test]
+    fn a_loop_stretched_to_tempo_a_hair_long_loops_at_its_own_bars() {
+        let app = app_with_loop(
+            crate::clip_mix::ClipStretch::ToTempo,
+            PlacementLength::FollowsClip,
+        );
+        let beats = app.song_length_beats();
+        assert!(beats > 16.0 && beats < 16.001, "{beats}");
+        assert_eq!(app.loop_length_bars(), 4.0);
+    }
+
+    /// Content 2 ms past the bar line is real content: it gets its bar. Half a millisecond
+    /// is not.
+    #[test]
+    fn content_well_past_a_bar_line_still_adds_the_bar() {
+        let beats_per_ms = 134.0 / 60_000.0;
+        for (ms, bars) in [(2.0, 5.0), (0.5, 4.0)] {
+            let length = PlacementLength::Pinned(16.0 + ms * beats_per_ms);
+            let app = app_with_loop(crate::clip_mix::ClipStretch::Off, length);
+            assert_eq!(app.loop_length_bars(), bars, "{ms} ms");
+        }
     }
 }
