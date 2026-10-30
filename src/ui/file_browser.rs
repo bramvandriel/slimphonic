@@ -322,8 +322,8 @@ fn filter_and_rank<'a, T>(items: &'a [T], query: &str, name_of: impl Fn(&T) -> &
             contains.push(item);
         }
     }
-    prefix.sort_by_key(|i| name_of(i).to_lowercase());
-    contains.sort_by_key(|i| name_of(i).to_lowercase());
+    prefix.sort_by(|a, b| crate::natural_order::natural_cmp(name_of(a), name_of(b)));
+    contains.sort_by(|a, b| crate::natural_order::natural_cmp(name_of(a), name_of(b)));
     prefix.into_iter().chain(contains).collect()
 }
 
@@ -652,8 +652,8 @@ impl FileBrowser {
                 }
             }
         }
-        dirs.sort();
-        plugins.sort();
+        crate::natural_order::sort_paths(&mut dirs);
+        crate::natural_order::sort_paths(&mut plugins);
         (dirs, plugins)
     }
 
@@ -671,8 +671,8 @@ impl FileBrowser {
                 }
             }
         }
-        dirs.sort();
-        midis.sort();
+        crate::natural_order::sort_paths(&mut dirs);
+        crate::natural_order::sort_paths(&mut midis);
         (dirs, midis)
     }
 }
@@ -746,8 +746,8 @@ fn read_dir_listing(dir: &Path) -> (Vec<PathBuf>, Vec<PathBuf>) {
             }
         }
     }
-    dirs.sort();
-    wavs.sort();
+    crate::natural_order::sort_paths(&mut dirs);
+    crate::natural_order::sort_paths(&mut wavs);
     (dirs, wavs)
 }
 
@@ -801,7 +801,7 @@ impl SampleDirCache {
             out.extend(wavs);
             pending.extend(dirs);
         }
-        out.sort();
+        crate::natural_order::sort_paths(&mut out);
         out
     }
 
@@ -1020,8 +1020,8 @@ pub(crate) fn draw_file_picker(
             dirs.push(entry_path.clone());
         }
     }
-    dirs.sort();
-    files.sort();
+    crate::natural_order::sort_paths(&mut dirs);
+    crate::natural_order::sort_paths(&mut files);
 
     let mut keyboard_moved = false;
     if pick_on_double_click && !files.is_empty() && ui.memory(|m| m.focused().is_none()) {
@@ -1277,7 +1277,7 @@ pub(crate) fn draw_folder_browser(
                     .map(|e| e.path())
                     .filter(|p| p.is_dir())
                     .collect();
-                dirs.sort();
+                crate::natural_order::sort_paths(&mut dirs);
                 for d in dirs {
                     let name = d
                         .file_name()
@@ -2996,7 +2996,7 @@ impl SlimphonicApp {
             .iter()
             .map(|c| (c.id, c.name.clone()))
             .collect();
-        library_entries.sort_by_key(|(_, name)| name.to_lowercase());
+        library_entries.sort_by(|(_, a), (_, b)| crate::natural_order::natural_cmp(a, b));
         let library_empty = library_entries.is_empty();
         let sorted_ids: Vec<u64> =
             filter_and_rank(&library_entries, &filter, |(_, name)| name.as_str())
@@ -3055,7 +3055,7 @@ impl SlimphonicApp {
             .iter()
             .map(|c| (c.id, c.name.clone()))
             .collect();
-        automation_entries.sort_by_key(|(_, name)| name.to_lowercase());
+        automation_entries.sort_by(|(_, a), (_, b)| crate::natural_order::natural_cmp(a, b));
         let automation_empty = automation_entries.is_empty();
         let sorted_automation_ids: Vec<u64> = filter_and_rank(
             &automation_entries,
@@ -3338,7 +3338,7 @@ impl SlimphonicApp {
             .iter()
             .map(|c| (c.id, c.name.clone()))
             .collect();
-        entries.sort_by_key(|(_, name)| name.to_lowercase());
+        entries.sort_by(|(_, a), (_, b)| crate::natural_order::natural_cmp(a, b));
         for (sample_id, _) in entries {
             let Some(clip) = self.sample_library.iter().find(|c| c.id == sample_id) else {
                 continue;
