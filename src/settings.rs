@@ -504,8 +504,22 @@ pub(crate) fn settings_dir() -> Option<PathBuf> {
         {
             return Some(dir.join("slimphonic"));
         }
+        // A test that did not redirect still never reaches the user's real settings: the
+        // freeze tests' saves filled Bram's recent projects, and an unguarded save of a
+        // test's sample libraries replaced his own (2026-10-30). Shared by every unguarded
+        // test of this run, never by the user.
+        return Some(unredirected_test_settings_dir());
     }
+    #[allow(unreachable_code)]
     dirs::config_dir().map(|dir| dir.join("slimphonic"))
+}
+
+/// Where a test's settings go when it did not redirect them (`with_temp_config_home`).
+#[cfg(test)]
+fn unredirected_test_settings_dir() -> PathBuf {
+    std::env::temp_dir()
+        .join(format!("slimphonic-test-settings-{}", std::process::id()))
+        .join("slimphonic")
 }
 
 fn settings_path() -> Option<PathBuf> {
@@ -1082,6 +1096,15 @@ pub(crate) fn with_temp_config_home<T>(f: impl FnOnce() -> T) -> T {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_test_never_reaches_the_users_real_settings() {
+        // Without `with_temp_config_home` (unless another test redirected meanwhile, then
+        // into its temp dir): never the user's config folder.
+        let real = dirs::config_dir().map(|dir| dir.join("slimphonic"));
+        assert_ne!(settings_dir(), real);
+        assert!(settings_dir().unwrap().starts_with(std::env::temp_dir()));
+    }
 
     fn device_setting(id: &str, enabled: bool) -> MidiDeviceSetting {
         MidiDeviceSetting {
