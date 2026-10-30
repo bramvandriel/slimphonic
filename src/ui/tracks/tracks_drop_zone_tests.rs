@@ -257,11 +257,8 @@ fn each_payload_creates_its_track_on_each_side_below_the_tracks() {
             None,
             Some(N::EmptyInstrumentWithClip),
         ),
-        (
-            &placed(ClipKind::Sample),
-            None,
-            Some(N::SamplesTrackWithClip),
-        ),
+        // A placed sample clip makes no track: only a Browser sample does.
+        (&placed(ClipKind::Sample), None, None),
         (
             &placed(ClipKind::Automation),
             None,
