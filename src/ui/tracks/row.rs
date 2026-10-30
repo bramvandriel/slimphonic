@@ -165,6 +165,9 @@ pub(super) struct RowCtx<'a> {
     pub declick_clip_edges: bool,
     /// The sample instances not yet playing their full render (`ClipAudio::provisional`).
     pub provisional_clips: &'a std::collections::HashSet<u64>,
+    /// The renders the sample clips play (`ClipAudio::cache`), drawn from when zoomed in.
+    pub clip_renders:
+        &'a crate::decoded_audio::DecodedAudioCache<crate::app_clip_audio::ClipAudioKey>,
     pub pointer_pos: Option<egui::Pos2>,
     pub pointer_released: bool,
     /// The x of the header/lane separator (every lane's left edge), for
@@ -2512,6 +2515,8 @@ fn draw_lane_contents(
         crate::track_layout::shows_clip_content(lane_rect.height(), &row.layout_config),
         track.is_frozen(),
         row.provisional_clips,
+        row.clip_renders,
+        row.mix_rate,
     );
     // A Groovebox whose window is shown has its temporary MIDI where it plays: the bar
     // under the playhead, or where its Play began.
@@ -2585,6 +2590,7 @@ fn draw_lane_contents(
                             channels,
                             egui::Color32::WHITE.gamma_multiply(0.8),
                             1.0,
+                            None,
                         )
                     });
                 }

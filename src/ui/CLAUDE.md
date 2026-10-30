@@ -645,7 +645,10 @@ view draws its grid with the timelines' own `timeline::paint_grid_line`.
 - `theme.rs` (the OKLCH color palette)
 - `waveform_overview.rs` (the off-thread, fixed-density per-channel waveform
   overview behind a placed sample clip's own drawing in `ui/tracks.rs` —
-  ordinary thread priority, never touches app state directly; see `docs/design-notes.md`'s `20260919.WaveformLodAndInlineAutomation` entry)
+  ordinary thread priority, never touches app state directly; see `docs/design-notes.md`'s `20260919.WaveformLodAndInlineAutomation` entry).
+  Zoomed in past it (under half a bucket per pixel; the pane zooms in to
+  `TRACKS_MIN_VISIBLE_SECS`, 50 ms), a clip whose render is in `ClipAudio::cache` draws
+  from that render's frames instead (`ClipFrames`, `waveform_overview::columns_from_frames`)
 
 # Lessons
 

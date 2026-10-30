@@ -280,6 +280,16 @@ fn fold_triangle(centre: egui::Pos2, folded: bool) -> Vec<egui::Pos2> {
 /// content, so there is room to place the next clip.
 const SCROLL_PAST_SONG_BARS: f32 = 9.0;
 
+/// The shortest stretch of song the Tracks pane zooms in to, in seconds (Bram, 2026-10-30:
+/// sample edits at the 20 ms scale, which then spans close to half the lane). Not shorter:
+/// the view's beats are `f32`, a pixel at this zoom is about one ulp a few hundred bars in.
+pub(crate) const TRACKS_MIN_VISIBLE_SECS: f32 = 0.05;
+
+/// [`TRACKS_MIN_VISIBLE_SECS`] in bars at `tempo_bpm`, the Tracks pane's closest zoom.
+pub(crate) fn tracks_min_visible_bars(tempo_bpm: f32, bar_beats: f32) -> f32 {
+    TRACKS_MIN_VISIBLE_SECS * tempo_bpm.max(1.0) / 60.0 / bar_beats.max(0.01)
+}
+
 /// The Tracks pane's whole scrollable span in bars: at least
 /// [`SCROLL_PAST_SONG_BARS`] past what the song reaches (`loop_bars`:
 /// `SlimphonicApp::timeline_reach_bars`), and
@@ -2004,6 +2014,10 @@ fn draw_lane(
     frozen: bool,
     // Sample instances whose full render has not landed: their waveform draws dimmed.
     provisional_clips: &std::collections::HashSet<u64>,
+    // The renders the clips play, at `mix_rate`: a clip zoomed in past its overview draws
+    // from its frames.
+    clip_renders: &crate::decoded_audio::DecodedAudioCache<crate::app_clip_audio::ClipAudioKey>,
+    mix_rate: u32,
 ) {
     let painter = painter.with_clip_rect(rect);
     let bar_beats = meter.bar_beats();
@@ -2153,10 +2167,16 @@ fn draw_lane(
                         }
                         // The overview is the original audio; a beat of the stretched clip
                         // shows less (or more) of it, so the drawn length is the resolved one.
-                        let secs_per_beat = stretch_grips::source_secs_per_beat(
-                            tempo_bpm,
-                            inst.stretch.ratio(lib_clip.tempo_bpm, tempo_bpm),
-                        );
+                        let ratio = inst.stretch.ratio(lib_clip.tempo_bpm, tempo_bpm);
+                        let secs_per_beat = stretch_grips::source_secs_per_beat(tempo_bpm, ratio);
+                        let render = crate::app_clip_audio::ClipAudioKey::of(inst.sample_id, ratio);
+                        let frames = clip_renders
+                            .get(&render, mix_rate)
+                            .map(|buffer| ClipFrames {
+                                buffer,
+                                rate: mix_rate as f32,
+                                song_secs_per_beat: 60.0 / tempo_bpm.max(1.0),
+                            });
                         draw_clip_waveform(
                             &painter,
                             view,
@@ -2172,6 +2192,7 @@ fn draw_lane(
                             overview.channels,
                             wave_color,
                             resolved.map_or(1.0, |r| r.gain),
+                            frames,
                         );
                     }
                 }
@@ -2449,6 +2470,20 @@ fn draw_fade_curves(
 /// a live take derives it directly from the current tempo instead (see
 /// each call site).
 #[allow(clippy::too_many_arguments)]
+/// The audio a sample clip plays, for drawing it closer than its overview resolves: the
+/// clip's render at the engine's rate (stretched as it plays, before the clip gain).
+#[derive(Clone, Copy)]
+pub(crate) struct ClipFrames<'a> {
+    pub buffer: &'a crate::audio::AudioBuffer,
+    pub rate: f32,
+    /// Seconds per beat of the song: the render plays one frame per `1 / rate` of these.
+    pub song_secs_per_beat: f32,
+}
+
+/// The overview resolves a column while it has at least this many buckets in it; closer,
+/// a clip with its render in hand is drawn from its frames.
+const OVERVIEW_BUCKETS_PER_COLUMN: f32 = 0.5;
+
 fn draw_clip_waveform(
     painter: &egui::Painter,
     view: TimelineView,
@@ -2464,6 +2499,7 @@ fn draw_clip_waveform(
     channels: u8,
     color: egui::Color32,
     gain: f32,
+    frames: Option<ClipFrames<'_>>,
 ) {
     let vis_left = clip_rect.left().max(lane_rect.left());
     let vis_right = clip_rect.right().min(lane_rect.right());
@@ -2489,53 +2525,49 @@ fn draw_clip_waveform(
             clip_rect.bottom() - 2.0,
         ),
     );
-    if wave_rect.width() <= 0.0 {
+    if wave_rect.width() < 1.0 {
         return;
     }
-    draw_waveform_columns(
-        painter,
-        wave_rect,
-        buckets,
-        buckets_per_second,
-        channels,
-        first_beat * seconds_per_beat,
-        last_beat * seconds_per_beat,
-        color,
-        gain,
-    );
+    let columns = wave_rect.width().round().max(1.0) as usize;
+    let source_secs = (last_beat - first_beat) * seconds_per_beat;
+    let overview_too_coarse =
+        source_secs * buckets_per_second / (columns as f32) < OVERVIEW_BUCKETS_PER_COLUMN;
+    // Zoomed in past the overview: the frames the clip plays, exact at any zoom (Bram,
+    // 2026-10-30: edits at the 20 ms scale need the real waveform, not 4 ms blocks).
+    let cols = match frames.filter(|_| overview_too_coarse) {
+        Some(f) => {
+            let frame_at =
+                |beat: f32| f64::from(beat) * f64::from(f.song_secs_per_beat) * f64::from(f.rate);
+            let len = (f.buffer.samples.len() / 2).min(f.buffer.frames);
+            crate::waveform_overview::columns_from_frames(
+                &f.buffer.samples[..len * 2],
+                frame_at(first_beat),
+                frame_at(last_beat),
+                columns,
+            )
+        }
+        None => crate::waveform_overview::columns_for(
+            buckets,
+            buckets_per_second,
+            first_beat * seconds_per_beat,
+            last_beat * seconds_per_beat,
+            columns,
+        ),
+    };
+    paint_waveform_columns(painter, wave_rect, &cols, channels, color, gain);
 }
 
-/// Reduces `buckets`' own `[first_second, last_second)` range to one
-/// pixel column per unit of `rect`'s width (`waveform_overview::
-/// columns_for` -- min/max merged when zoomed out, each bucket repeated
-/// across its own span when zoomed in past the overview's own
-/// resolution) and paints them: stereo shares a centre line, the left
-/// channel rectified upward in the upper half, the right channel
-/// rectified downward in the lower half; mono is one symmetric envelope,
-/// full height. Never assumes the waveform fills `rect`.
-#[allow(clippy::too_many_arguments)]
-fn draw_waveform_columns(
+/// Paints one pixel column per entry of `cols` from `rect`'s left: stereo shares a centre
+/// line, the left channel rectified upward in the upper half, the right channel rectified
+/// downward in the lower half; mono is one envelope, full height.
+fn paint_waveform_columns(
     painter: &egui::Painter,
     rect: egui::Rect,
-    buckets: &[[f32; 4]],
-    buckets_per_second: f32,
+    cols: &[[f32; 4]],
     channels: u8,
-    first_second: f32,
-    last_second: f32,
     color: egui::Color32,
     gain: f32,
 ) {
-    if buckets.is_empty() || rect.width() < 1.0 {
-        return;
-    }
-    let columns = rect.width().round().max(1.0) as usize;
-    let cols = crate::waveform_overview::columns_for(
-        buckets,
-        buckets_per_second,
-        first_second,
-        last_second,
-        columns,
-    );
     let mid_y = rect.center().y;
     let half_h = (rect.height() * 0.5 - 1.0).max(0.0);
     for (i, bucket) in cols.iter().enumerate() {
@@ -3086,7 +3118,7 @@ impl SlimphonicApp {
                 timeline_area,
                 total_bars,
                 beats_per_bar,
-                0.5,
+                tracks_min_visible_bars(self.tempo_bpm, beats_per_bar),
                 &mut self.tracks_visible_bars,
                 &mut self.tracks_scroll_beats,
             );
@@ -3411,6 +3443,7 @@ impl SlimphonicApp {
                                 .map_or(crate::clip_mix::FALLBACK_RATE, |a| a.sample_rate),
                             declick_clip_edges: self.declick_clip_edges,
                             provisional_clips: &self.clip_audio.provisional,
+                            clip_renders: &self.clip_audio.cache,
                             next_midi_instance_id: self.next_midi_instance_id,
                             next_sample_instance_id: self.next_sample_instance_id,
                             next_automation_instance_id: self.next_automation_instance_id,

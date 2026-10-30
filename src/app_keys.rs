@@ -110,8 +110,6 @@ pub(crate) const FIXED_KEYS: crate::ui::ShortcutGroups = &[
 
 /// Zoom step of Ctrl + / Ctrl -: the visible span shrinks or grows by this.
 const ZOOM_STEP: f32 = 1.25;
-/// The fewest bars the Tracks pane shows, as its Ctrl+scroll zoom.
-const MIN_VISIBLE_BARS: f32 = 0.5;
 
 impl SlimphonicApp {
     /// Every fixed key of the main window, once per frame. Ctrl + 0 / + / -
@@ -257,7 +255,7 @@ impl SlimphonicApp {
             self.timeline_reach_bars(),
             self.song_length_bars(),
         ) * bar;
-        let min = MIN_VISIBLE_BARS * bar;
+        let min = crate::ui::tracks::tracks_min_visible_bars(self.tempo_bpm, bar) * bar;
         let visible = (self.tracks_visible_bars * bar).max(0.01);
         let centre = self.tracks_scroll_beats + visible / 2.0;
         let new_visible = (visible / factor).clamp(min, total.max(min));
@@ -620,6 +618,14 @@ mod tests {
         assert!(
             (app.tracks_visible_bars - total).abs() < 1e-3,
             "never past the song"
+        );
+        for _ in 0..80 {
+            press(&mut app, &ctx, egui::Key::Plus, CTRL);
+        }
+        let secs = app.tracks_visible_bars * app.bar_beats() * 60.0 / app.tempo_bpm;
+        assert!(
+            (secs - crate::ui::tracks::TRACKS_MIN_VISIBLE_SECS).abs() < 1e-5,
+            "in to 50 ms of song, not further: {secs}"
         );
         app.tracks_scroll_beats = 3.0;
         press(&mut app, &ctx, egui::Key::Num0, CTRL);

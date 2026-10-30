@@ -30,7 +30,7 @@ pub(crate) struct ClipAudioKey {
 }
 
 impl ClipAudioKey {
-    fn of(sample_id: u64, ratio: f64) -> Self {
+    pub(crate) fn of(sample_id: u64, ratio: f64) -> Self {
         Self {
             sample_id,
             ratio_q: crate::clip_mix::ratio_q(ratio),

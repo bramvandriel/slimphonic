@@ -297,6 +297,50 @@ pub(crate) fn columns_for(
     out
 }
 
+/// One column per pixel straight from interleaved stereo `samples`, over the frame range
+/// `[first_frame, last_frame)`, for a zoom the overview is too coarse for: each column's
+/// min/max over the frames inside it and the values interpolated at its two edges, so where
+/// a frame is wider than a pixel neighbouring columns join into one continuous trace.
+pub(crate) fn columns_from_frames(
+    samples: &[f32],
+    first_frame: f64,
+    last_frame: f64,
+    columns: usize,
+) -> Vec<[f32; 4]> {
+    let frames = samples.len() / 2;
+    if columns == 0 || frames == 0 {
+        return Vec::new();
+    }
+    let at = |frame: f64, ch: usize| {
+        let frame = frame.clamp(0.0, (frames - 1) as f64);
+        let i = frame.floor() as usize;
+        let j = (i + 1).min(frames - 1);
+        let t = (frame - i as f64) as f32;
+        samples[i * 2 + ch] + (samples[j * 2 + ch] - samples[i * 2 + ch]) * t
+    };
+    let span = (last_frame - first_frame).max(0.0);
+    (0..columns)
+        .map(|col| {
+            let t0 = first_frame + span * col as f64 / columns as f64;
+            let t1 = first_frame + span * (col + 1) as f64 / columns as f64;
+            let inside = (t0.ceil().max(0.0) as usize).min(frames)
+                ..(t1.ceil().max(0.0) as usize).min(frames);
+            let mut out = [0.0f32; 4];
+            for ch in 0..2 {
+                let (a, b) = (at(t0, ch), at(t1, ch));
+                let (mut lo, mut hi) = (a.min(b), a.max(b));
+                for i in inside.clone() {
+                    lo = lo.min(samples[i * 2 + ch]);
+                    hi = hi.max(samples[i * 2 + ch]);
+                }
+                out[ch * 2] = lo;
+                out[ch * 2 + 1] = hi;
+            }
+            out
+        })
+        .collect()
+}
+
 fn merge_range(range: &[[f32; 4]]) -> [f32; 4] {
     let mut acc = range[0];
     for b in &range[1..] {
@@ -714,5 +758,39 @@ mod tests {
             .iter()
             .any(|b| b[1] > 0.01 || b[3] > 0.01 || b[0] < -0.01 || b[2] < -0.01);
         assert!(has_energy, "a real tone should show up as non-silence");
+    }
+
+    /// Many frames to a column: each column is the min/max of exactly its own frames.
+    #[test]
+    fn frame_columns_hold_each_columns_own_extremes() {
+        // Frames 0..8, left = frame index, right = minus it.
+        let samples: Vec<f32> = (0..8).flat_map(|i| [i as f32, -(i as f32)]).collect();
+        let cols = columns_from_frames(&samples, 0.0, 8.0, 2);
+        assert_eq!(
+            cols[0],
+            [0.0, 4.0, -4.0, 0.0],
+            "frames 0..4 and the edge at 4"
+        );
+        assert_eq!(
+            cols[1],
+            [4.0, 7.0, -7.0, -4.0],
+            "the edge past the end holds the last"
+        );
+    }
+
+    /// A frame wider than a column: the columns interpolate, so they join into one trace
+    /// instead of repeating a frame as a flat step.
+    #[test]
+    fn frame_columns_interpolate_between_frames_when_zoomed_past_them() {
+        let samples = [0.0, 0.0, 1.0, -1.0];
+        let cols = columns_from_frames(&samples, 0.0, 1.0, 4);
+        assert_eq!(cols[0], [0.0, 0.25, -0.25, 0.0]);
+        assert_eq!(cols[3], [0.75, 1.0, -1.0, -0.75]);
+        for pair in cols.windows(2) {
+            assert_eq!(
+                pair[0][1], pair[1][0],
+                "each column starts where the last ended"
+            );
+        }
     }
 }

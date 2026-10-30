@@ -150,6 +150,7 @@ fn a_waveform_fills_a_taller_clip() {
                 2,
                 egui::Color32::WHITE,
                 1.0,
+                None,
             );
         });
         let rects: Vec<egui::Rect> = flat_shapes(&output.shapes)
@@ -172,6 +173,61 @@ fn a_waveform_fills_a_taller_clip() {
         (expanded - (standard + 38.0)).abs() < 0.01,
         "{standard} -> {expanded}: the waveform grows with its clip"
     );
+}
+
+/// Zoomed in past the overview, a clip with its render draws the render's frames; zoomed
+/// out it keeps the overview. Here the overview is full scale and the render silent, so
+/// only the zoomed-in draw is flat.
+#[test]
+fn a_clip_zoomed_in_past_its_overview_draws_its_frames() {
+    let buckets = vec![[-1.0, 1.0, -1.0, 1.0]; 256];
+    let buffer = crate::audio::AudioBuffer {
+        samples: vec![0.0; 48_000 * 2],
+        frames: 48_000,
+    };
+    let frames = ClipFrames {
+        buffer: &buffer,
+        rate: 48_000.0,
+        song_secs_per_beat: 0.5,
+    };
+    let lane = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1000.0, 60.0));
+    let tallest = |visible_beats: f32| {
+        let view = TimelineView::new(visible_beats / 4.0, 0.5, 4.0);
+        let ctx = crate::fonts::context();
+        let output = ctx.run(egui::RawInput::default(), |ctx| {
+            let painter = ctx.layer_painter(egui::LayerId::background());
+            draw_clip_waveform(
+                &painter,
+                view,
+                lane,
+                lane,
+                0.0,
+                0.0,
+                0.0,
+                2.0,
+                0.5,
+                &buckets,
+                256.0,
+                2,
+                egui::Color32::WHITE,
+                1.0,
+                Some(frames),
+            );
+        });
+        flat_shapes(&output.shapes)
+            .iter()
+            .filter_map(|s| match s {
+                egui::Shape::Rect(r) => Some(r.rect.height()),
+                _ => None,
+            })
+            .fold(0.0, f32::max)
+    };
+    // 1 beat over 1000 px: 128 buckets, too coarse; 0.1 beat (50 ms) even more so.
+    assert!(tallest(0.1) < 1.0, "the silent render");
+    // 2 beats over 1000 px: 256 buckets cover 1000 px only at 0.256 a column; still frames.
+    assert!(tallest(2.0) < 1.0);
+    // 16 beats: the clip's 2 beats span 125 px, two buckets a column: the overview.
+    assert!(tallest(16.0) > 20.0, "the overview");
 }
 
 /// The waveform is drawn at true playtime: an untrimmed sample clip
