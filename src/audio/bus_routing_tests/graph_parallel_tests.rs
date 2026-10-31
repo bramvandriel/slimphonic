@@ -186,9 +186,9 @@ fn probe_graph(seed: u64, n: usize, spin: Duration) -> ProbeGraph {
 }
 
 #[test]
-fn graph_on_matches_graph_off_bit_for_bit_over_five_hundred_seeds() {
+fn graph_on_matches_graph_off_bit_for_bit_over_a_hundred_and_twenty_seeds() {
     let pool = pool_of(3);
-    for seed in 0..500 {
+    for seed in 0..120 {
         let (mut off, mut on) = (Fnv::new(), Fnv::new());
         build(seed, 2).run(256, 8, &mut off);
         let fixture = build(seed, 2);

@@ -1650,8 +1650,13 @@ mod tests {
             _sample_rate: u32,
             _gain_l: f32,
             _gain_r: f32,
-            _transport: &crate::instrument::TransportInfo,
+            transport: &crate::instrument::TransportInfo,
         ) {
+            // Silent past the first bar, so a render's tail ends after
+            // half a second instead of running to the 30 s cap.
+            if transport.song_pos_beats >= 4.0 {
+                return;
+            }
             output.iter_mut().for_each(|s| *s += self.0);
         }
         fn as_any_mut(&mut self) -> &mut dyn std::any::Any {

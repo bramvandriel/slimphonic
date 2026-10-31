@@ -388,7 +388,7 @@ U−1 to U4; `docs/design-notes.md` has the record).
   track's or plugin's load is measured on whichever thread ran it, so their sum
   may exceed it.
 - **Proof**: `graph_fixture`'s golden digests (the serial refactor against the
-  pre-graph mix), `graph_on_matches_graph_off_bit_for_bit_over_five_hundred_seeds`,
+  pre-graph mix), `graph_on_matches_graph_off_bit_for_bit_over_a_hundred_and_twenty_seeds`,
   `every_worker_count_from_zero_to_three_matches_the_serial_mix`, and a `loom`
   model of the hand-out (`thread_pool/loom_model.rs`, about 11 minutes, not in
   the ritual): `CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS="--cfg

@@ -723,8 +723,10 @@ mod tests {
 
     static NEXT: AtomicUsize = AtomicUsize::new(0);
 
-    /// Silent for the first beat at 120 bpm, then a constant: a sound that
-    /// starts late, so the crop has a start beat to keep.
+    /// Silent for the first beat at 120 bpm, then a constant until the end of
+    /// the bar: a sound that starts late, so the crop has a start beat to
+    /// keep, and stops, so a render's tail ends after half a second instead
+    /// of running to the 30 s cap.
     struct LateDc {
         level: f32,
     }
@@ -743,7 +745,8 @@ mod tests {
             transport: &crate::instrument::TransportInfo,
         ) {
             for (i, frame) in output.chunks_mut(out_channels).enumerate() {
-                if transport.playhead_samples + i as u64 >= sample_rate as u64 / 2 {
+                let at = transport.playhead_samples + i as u64;
+                if (sample_rate as u64 / 2..sample_rate as u64 * 2).contains(&at) {
                     frame.iter_mut().for_each(|s| *s += self.level);
                 }
             }

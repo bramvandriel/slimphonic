@@ -925,9 +925,18 @@ fn the_generator_never_overwrites_an_existing_preset() {
     let own = dir.join(format!("Lorenz Organ Test.{ext}"));
     std::fs::write(&edited, "edited by ear, not even JSON").unwrap();
     std::fs::write(&own, "Bram's own preset").unwrap();
+    // Every preset but the second already present: the run renders one
+    // instead of the whole bank, and still shows what it keeps and adds.
+    let file_of = |p: &Preset| dir.join(format!("{}.{ext}", p.name));
+    for p in &PRESETS[2..] {
+        std::fs::write(file_of(p), "present").unwrap();
+    }
     let written = write_missing_presets(&dir, None);
-    assert_eq!(written.len(), PRESETS.len() - 1);
-    assert!(!written.contains(&PRESETS[0].name.to_string()));
+    assert_eq!(written, vec![PRESETS[1].name.to_string()]);
+    assert_eq!(
+        std::fs::read_to_string(file_of(&PRESETS[2])).unwrap(),
+        "present"
+    );
     assert_eq!(
         std::fs::read_to_string(&edited).unwrap(),
         "edited by ear, not even JSON"

@@ -220,15 +220,14 @@ mod tests {
             for code in [126, 127] {
                 let mut app = app();
                 app.rt_retry_tried = true;
-                let generation = crate::clap_host::global_thread_pool_context_generation();
                 app.start_priority_raise_with(move || Ok(Some(code)));
                 finish(&mut app);
                 assert!(app.status_message.is_none());
+                // The Done branch (limits reread, workers rejoined) is the
+                // one that clears this; the pool's generation is global, and
+                // any test opening an engine bumps it, so it cannot witness
+                // the absence of a rejoin here.
                 assert!(app.rt_retry_tried, "the button stays");
-                assert_eq!(
-                    crate::clap_host::global_thread_pool_context_generation(),
-                    generation
-                );
             }
         });
     }

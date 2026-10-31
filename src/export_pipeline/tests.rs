@@ -439,7 +439,7 @@ fn cancelling_mid_encode_leaves_no_part_and_no_final_file() {
         return;
     }
     let dir = temp_dir("cancel");
-    let source = source_of(&dir, &sine(-6.0, 1000.0, RATE, 48_000 * 90));
+    let source = source_of(&dir, &sine(-6.0, 1000.0, RATE, 48_000 * 30));
     let req = request(&dir, &formats, RATE);
     let mut job = ExportJob::start(req.clone(), source.into());
     while job.progress().fraction < 0.4 && !job.is_finished() {

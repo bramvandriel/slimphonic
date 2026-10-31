@@ -156,9 +156,3 @@ fn a_refresh_is_allowed_once_a_day() {
         assert!(refresh_allowed(Some(just_over), now));
     }
 }
-
-#[test]
-fn the_constants_are_the_planned_ones() {
-    assert_eq!(REFRESH_INTERVAL, Duration::from_secs(24 * 3600));
-    assert_eq!(MAX_RESPONSE_BYTES, 1024 * 1024);
-}

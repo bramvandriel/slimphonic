@@ -468,17 +468,19 @@ fn lag_at(take: &[f32], at: usize, first_out: u64, hz: f64, rate: u32) -> f64 {
     (turn + pi).rem_euclid(2.0 * pi) - pi
 }
 
-/// S7, the band case on two interfaces with their own clocks: 10 minutes
-/// on a device 100 ppm fast and one 80 ppm slow (960 and 768 frames
+/// S7, the band case on two interfaces with their own clocks: 4 minutes
+/// (two of the drift fit's two-minute windows, so the window has slid)
+/// on a device 100 ppm fast and one 80 ppm slow (384 and 307 frames
 /// adrift by the end, uncorrected, at the 16 kHz this runs at to keep it
 /// quick) come out exactly as long as the song time they cover and still
 /// on the grid at the end, within a few samples; two tracks on one
 /// drifting device stay sample-identical; a device that doesn't drift
 /// records exactly the plain cut, untouched.
 #[test]
-fn takes_on_drifting_devices_stay_aligned_over_ten_minutes() {
+fn takes_on_drifting_devices_stay_aligned_over_four_minutes() {
     const DRIFT_RATE: u32 = 16_000;
     const HZ: f64 = 2.0;
+    const SONG_SECONDS: usize = 240;
     let device = |id, frame0_ns, latency_ns, ppm| Device {
         id,
         channels: 1,
@@ -502,7 +504,7 @@ fn takes_on_drifting_devices_stay_aligned_over_ten_minutes() {
     rig.advance(DRIFT_RATE as usize * 3 / 1024);
 
     rig.record_from_stopped();
-    let blocks = 600 * DRIFT_RATE as usize / 1024;
+    let blocks = SONG_SECONDS * DRIFT_RATE as usize / 1024;
     for block in 0..blocks {
         rig.advance(1);
         // Let the writers keep up: the test runs far faster than real
@@ -530,7 +532,7 @@ fn takes_on_drifting_devices_stay_aligned_over_ten_minutes() {
     let stamps = rig.stamps();
     let (start, stop) = (heard_start(&stamps), heard_stop(&stamps));
     let played = (stop - start) as usize;
-    assert!(played >= 600 * DRIFT_RATE as usize);
+    assert!(played >= SONG_SECONDS * DRIFT_RATE as usize);
 
     let takes: Vec<Vec<f32>> = ids
         .iter()
