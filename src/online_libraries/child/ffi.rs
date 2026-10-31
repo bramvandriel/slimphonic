@@ -94,6 +94,7 @@ web_api! {
         g_signal_connect_data: unsafe extern "C" fn(
             GPointer, *const c_char, GCallback, GPointer, GPointer, c_int,
         ) -> c_ulong,
+        g_object_unref: unsafe extern "C" fn(GPointer),
         g_object_new: unsafe extern "C" fn(usize, *const c_char, ...) -> GPointer,
     }
     2 => {
@@ -105,6 +106,7 @@ web_api! {
         gtk_window_set_default_size: unsafe extern "C" fn(GPointer, c_int, c_int),
         gtk_window_resize: unsafe extern "C" fn(GPointer, c_int, c_int),
         gtk_plug_new: unsafe extern "C" fn(c_ulong) -> GPointer,
+        gtk_widget_destroy: unsafe extern "C" fn(GPointer),
         gtk_offscreen_window_new: unsafe extern "C" fn() -> GPointer,
         gtk_widget_set_size_request: unsafe extern "C" fn(GPointer, c_int, c_int),
         gtk_container_add: unsafe extern "C" fn(GPointer, GPointer),

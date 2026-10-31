@@ -15,6 +15,7 @@ the record: `docs/design-notes.md`, "Online libraries".
 | `src/online_libraries/recipe.rs` | A site's recipe as data (`sites/<id>.json` + its CSS and JS), `sign_in_state`, `checks_sign_in_on`, `redirects_to_login_from`; `UserLibrary` (one the user added: name, search page, login page) and `OnlineLibrarySettings` (hidden ids, added libraries, in the settings file); `active`, the one rule of which libraries show (never none); `validate` runs in a test. |
 | `src/online_libraries/sign_in.rs` | `TabSignIn`, one tab's sign-in state machine (login once, home once after signing in, mismatch at the deadline), and the watcher script. Pure. |
 | `src/online_libraries/check.rs` | The online check's verdicts (missing, unexpected, unparsable, blocked) and its page script. Pure. |
+| `src/online_libraries/bench.rs` | The page benchmark's pure side: the page script (load timing, 2 s settle, 3 s scripted scroll with every frame interval), `RunResult`, median/percentile/late counts, the summary table. |
 | `src/online_libraries/downloads.rs` | A download's way from `.incoming/<n>` into `<Service>/<yyyy-mm-dd>/`, the day it started, under a name reserved then; the same name in earlier day folders goes (`remove_earlier_copies`). No GTK. |
 | `src/online_libraries/names.rs` | Download names made safe, `unique_name`, the download kinds, archive stems, macOS litter, `path_is_inside`. Pure. |
 | `src/online_libraries/protocol.rs` | The JSON-lines protocol between the app and its web child (`Command`, `Event`), the bounded line reader. |
@@ -23,6 +24,8 @@ the record: `docs/design-notes.md`, "Online libraries".
 | `src/online_libraries/child/ffi.rs` | GLib, GObject, GTK 3, WebKitGTK 4.1 and JavaScriptCore loaded by dlopen in the child only. |
 | `src/online_libraries/child/view.rs` | The window: plug or standalone window, one view per recipe in a stack, the shared context, stdin commands, page, sign-in and download signals. |
 | `src/online_libraries/child/check.rs` | The `online-check` mode: every recipe's page off-screen, one verdict line per site, an exit code. |
+| `src/online_libraries/child/bench.rs` | The `online-bench` mode: one site at a time, `runs` fresh contexts and views each (off-screen or visible), the web processes' RSS from `/proc`, one JSON line per run, the table on stderr. |
+| `src/online_libraries/bench_tests.rs` | Test-only: the benchmark's statistics, table text, JSON round trip and script. |
 | `src/online_libraries/recipe_tests.rs` | Test-only: the shipped recipes are valid, `validate` names each broken rule, hosts and sign-in rules. |
 | `src/online_libraries/sign_in_tests.rs` | Test-only: `TabSignIn` (login once, home once, mismatch at the deadline, the bar's toggle) and the watcher script. |
 | `src/online_libraries/check_tests.rs` | Test-only: the online check's verdicts and its page script. |
@@ -77,3 +80,25 @@ the record: `docs/design-notes.md`, "Online libraries".
 3. Read the outline for the attributes the site uses now (Splice marks its elements with
    `data-qa`, not `data-testid`), edit `sites/<id>.json` (and its CSS), run the check again
    until it exits 0, and `cargo test online_libraries`.
+
+## Measuring the pages
+
+`scripts/online-bench.sh [--runs N] [--site ID]... [--visible]` (needs `target/release/slimphonic`)
+runs the child's `bench` mode under three WebKit variants (none, `WEBKIT_DISABLE_DMABUF_RENDERER=1`,
+`WEBKIT_WEB_RENDER_DEVICE_FILE=/dev/dri/renderD129`); or directly
+`SLIMPHONIC_WEB='{"mode":"bench","runs":3,"sites":["splice"]}' target/release/slimphonic`.
+Signed out, a scratch data folder, one site at a time, each run a cold fresh view; the app
+may stay open. One JSON line per run on stdout, a median table per site on stderr; exit 1
+when a run failed or timed out (60 s).
+
+- `ttfb` the server's first answer, `dcl` the page usable, `load` loaded (ms from navigation
+  start): these are mostly the site and the network.
+- `idle` the longest gap between frames during the 2 s after load (a script busy while idle).
+- `frames`, `p50`, `p95`, `max` the frame intervals of a 3 s scripted scroll of the page's
+  main scroller; `late` > 25 ms, `vlate` > 50 ms (a long main-thread block; WebKit has no
+  Long Tasks API). `frames 0` means rAF did not tick.
+- `MB` transferred (where the browser reports it), `rssMB` the web processes' resident memory.
+
+Off-screen frame times miss the final on-screen compositing step; `--visible` includes it but
+opens real windows on the desktop. Slow `ttfb`/`load` with smooth frames is the site; late
+frames while scrolling are rendering (ours or the page's scripts).

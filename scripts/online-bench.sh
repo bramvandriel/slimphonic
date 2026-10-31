@@ -1,0 +1,59 @@
+#!/usr/bin/env bash
+# Benchmarks the Online libraries pages (the web child's `bench` mode) under three WebKit
+# environment variants, one summary table each. Builds nothing: needs target/release/slimphonic.
+set -u
+
+usage() {
+  cat <<'USAGE'
+Usage: scripts/online-bench.sh [--runs N] [--site ID]... [--visible]
+
+Runs target/release/slimphonic in bench mode three times, once per WebKit variant:
+  (none)
+  WEBKIT_DISABLE_DMABUF_RENDERER=1
+  WEBKIT_WEB_RENDER_DEVICE_FILE=/dev/dri/renderD129
+and prints which variant precedes each table (the tables go to stderr, one JSON line per
+run to stdout).
+
+  --runs N     runs per site (default 3)
+  --site ID    measure only this library; repeatable (default every active library)
+  --visible    real windows on the desktop instead of off-screen ones (includes compositing)
+  --help       this text
+USAGE
+}
+
+runs=3
+visible=false
+sites=()
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --help|-h) usage; exit 0 ;;
+    --runs) runs="${2:?--runs needs a number}"; shift 2 ;;
+    --site) sites+=("${2:?--site needs an id}"); shift 2 ;;
+    --visible) visible=true; shift ;;
+    *) echo "unknown option $1" >&2; usage >&2; exit 2 ;;
+  esac
+done
+case "$runs" in ''|*[!0-9]*) echo "--runs must be a number" >&2; exit 2 ;; esac
+
+root="$(cd "$(dirname "$0")/.." && pwd)"
+bin="${CARGO_TARGET_DIR:-$root/target}/release/slimphonic"
+[ -x "$bin" ] || { echo "no $bin: run cargo build --release first" >&2; exit 2; }
+
+json="{\"mode\":\"bench\",\"runs\":$runs,\"visible\":$visible"
+if [ ${#sites[@]} -gt 0 ]; then
+  list=$(printf '"%s",' "${sites[@]}")
+  json="$json,\"sites\":[${list%,}]"
+fi
+json="$json}"
+
+status=0
+run_variant() {
+  local label="$1"; shift
+  echo "=== variant: $label"
+  env "$@" SLIMPHONIC_WEB="$json" "$bin" >/dev/null || status=1
+}
+run_variant "(none)" -u WEBKIT_DISABLE_DMABUF_RENDERER
+run_variant "WEBKIT_DISABLE_DMABUF_RENDERER=1" WEBKIT_DISABLE_DMABUF_RENDERER=1
+run_variant "WEBKIT_WEB_RENDER_DEVICE_FILE=/dev/dri/renderD129" \
+  WEBKIT_WEB_RENDER_DEVICE_FILE=/dev/dri/renderD129
+exit $status

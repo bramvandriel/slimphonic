@@ -3,6 +3,7 @@
 //! view per recipe in a stack, takes `Command`s on stdin and reports `Event`s on stdout, one
 //! JSON line each. The app process never loads GTK; a crash here costs only this window.
 
+mod bench;
 mod check;
 mod ffi;
 #[cfg(test)]
@@ -48,6 +49,26 @@ pub(crate) enum ChildArgs {
         #[serde(flatten)]
         session: Session,
     },
+    /// Load each library's public page in a fresh view, `runs` times, one site at a time, and
+    /// report load timings, scroll smoothness and memory, then exit (`bench.rs`). Always a
+    /// scratch data folder, signed out.
+    Bench {
+        #[serde(default = "default_runs")]
+        runs: u32,
+        /// Library ids to measure; default every active library.
+        #[serde(default)]
+        sites: Option<Vec<String>>,
+        /// A normal window on the desktop instead of an off-screen one (includes the final
+        /// on-screen compositing).
+        #[serde(default)]
+        visible: bool,
+        #[serde(flatten)]
+        session: Session,
+    },
+}
+
+fn default_runs() -> u32 {
+    3
 }
 
 /// Where a window's data lives; the app passes both, a development run takes the defaults.
@@ -137,6 +158,15 @@ fn run(args: ChildArgs) -> i32 {
     } = args
     {
         return check::run(web, signed_in, outline, &session);
+    }
+    if let ChildArgs::Bench {
+        runs,
+        sites,
+        visible,
+        session,
+    } = args
+    {
+        return bench::run(web, runs, sites, visible, &session);
     }
     match view::run(web, args) {
         Ok(()) => 0,
