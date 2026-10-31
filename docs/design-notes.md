@@ -2056,6 +2056,27 @@ Added the same evening: a `manual-link` entry
     G2 `54a41503` (Keys Keep Tempo, opt-in; shelved in the 20261029 review fixes,
     see that entry).
   - **Not built:** slicing, and crop rendering (dropped by Bram).
+- **20261030. Compartments** (`plans/20261030.Compartments.md` v3, reviewed once; built
+  2026-10-30 and 31, one implementer per unit, each a pure move or a compiler-checked regroup,
+  test count unchanged). Shipped:
+  - **Test modules in their own files** (F0): `ui/tracks.rs` 10,749 to 3,874 lines, and the
+    same for `effects_ui.rs`, `file_browser.rs`, `app_project_io.rs`, `app_tracks.rs`,
+    `piano_roll.rs`. `src/ui/CLAUDE.md`'s lessons moved to `docs/ui-lessons.md` (D1).
+  - **State groups** (S1-S5): `src/app_state/` holds `Takes`, `ComputerKeys`, `Renames`,
+    `Dialogs`, `PerfReadouts`, `SaveState`, `IdCounters` (`fresh_*`/`raise_*_past`, today's
+    arithmetic kept) and `TracksView`; `SlimphonicApp` 180 to 115 fields. A track's per-frame
+    GUI state is `Track::view` (`TrackView`), declared last so the plugin's GUI drops before
+    its companion window (Vital's `BadWindow`).
+  - **Splits by concept** (F1-F3): `ui/tracks/`, `ui/effects_ui/`, `ui/file_browser/`;
+    `tracks.rs` 965, `effects_ui.rs` 433, `file_browser.rs` 437 lines.
+  - **Audits read whole files** (`source_audit::production_lines`): before, they stopped at a
+    file's first test module and missed about 19,000 production lines; the full read found
+    three stock buttons in the Browser (now pills) and three unmarked menu entries.
+  - **Guards** (G1): `SlimphonicApp` at most 120 fields, no file past 4,000 lines (two listed
+    exceptions), and the two conventions in `CLAUDE.md`.
+  Not built, and why (plan section 7): a session-model crate (`Track` still holds the engine
+  handle and egui types), converting existing panels to view-in/actions-out, per-group undo
+  and save. Follow-up seen: `Track::param_undo` is reset with the view state and could join it.
 - **20261029. Review fixes** (`plans/20261029.ReviewFixes.md` v6, from the adversarial
   review `plans/20261029.AdversarialReview.md` of `54a41503`; units U1-U11 built in
   order, one commit each, ritual-clean). Bram's decisions:
