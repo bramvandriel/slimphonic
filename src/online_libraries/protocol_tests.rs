@@ -45,7 +45,8 @@ fn commands_and_events_round_trip_through_their_lines() {
         Event::DownloadProgress {
             site: "splice".into(),
             name: "kick.wav".into(),
-            percent: 42,
+            received: 420,
+            total: Some(1000),
         },
         Event::DownloadsActive(2),
         Event::RecipeMismatch {

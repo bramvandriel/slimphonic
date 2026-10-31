@@ -85,6 +85,8 @@ struct Running {
     name: String,
     /// The last percent reported.
     percent: u8,
+    /// The received byte count of the last report.
+    sent: u64,
 }
 
 thread_local! {
@@ -920,6 +922,7 @@ unsafe extern "C" fn on_decide_destination(
                 site: planned.site.clone(),
                 name: planned.name.clone(),
                 percent: 0,
+                sent: 0,
             });
             s.downloads.active()
         })
@@ -948,13 +951,30 @@ unsafe extern "C" fn on_received_data(download: GPointer, _length: u64, _data: G
             return;
         };
         // SAFETY: a live download, during its own signal.
-        let progress = unsafe { (web.webkit_download_get_estimated_progress)(download) };
-        let percent = (progress.clamp(0.0, 1.0) * 100.0) as u8;
-        // One line per whole percent at most: a download's data arrives in many small reads.
+        let (received, total) = unsafe {
+            let received = (web.webkit_download_get_received_data_length)(download);
+            // The response exists once the headers arrived, before any data; 0 is unknown.
+            let response = (web.webkit_download_get_response)(download);
+            let length = if response.is_null() {
+                0
+            } else {
+                (web.webkit_uri_response_get_content_length)(response)
+            };
+            (received, (length > 0).then_some(length))
+        };
+        let percent = total.map_or(0, |t| (received.min(t) * 100 / t) as u8);
+        // A line per whole percent, or per 64 KiB while the size is unknown, at most: a
+        // download's data arrives in many small reads.
         let grown = with_state(|s| {
             let running = s.running.iter_mut().find(|r| r.download == download)?;
-            (percent > running.percent).then(|| {
+            let step = if total.is_some() {
+                percent > running.percent
+            } else {
+                received >= running.sent + PROGRESS_STEP_BYTES
+            };
+            step.then(|| {
                 running.percent = percent;
+                running.sent = received;
                 (running.site.clone(), running.name.clone())
             })
         })
@@ -963,11 +983,15 @@ unsafe extern "C" fn on_received_data(download: GPointer, _length: u64, _data: G
             emit(&Event::DownloadProgress {
                 site,
                 name,
-                percent,
+                received,
+                total,
             });
         }
     });
 }
+
+/// How much more data an unknown-size download receives between two progress lines.
+const PROGRESS_STEP_BYTES: u64 = 64 * 1024;
 
 unsafe extern "C" fn on_download_failed(download: GPointer, error: *const GError, _data: GPointer) {
     // SAFETY: the signal's GError, valid for this call.

@@ -33,82 +33,119 @@ const SETTINGS_TAB: &str = "Settings";
 
 /// The status line under the page: the main window's Status bar height.
 const STATUS_LINE_HEIGHT: f32 = 22.0;
-/// The status line's progress bar.
-const STATUS_PROGRESS_WIDTH: f32 = 160.0;
-const STATUS_PROGRESS_HEIGHT: f32 = 8.0;
+/// Inner space at the line's ends.
+const STATUS_LINE_PAD: f32 = 8.0;
 
 /// What the window's status line shows (Bram, 2026-10-30: the feedback on a download belongs
-/// in the window it starts from).
+/// in the window it starts from; 2026-10-31: the whole line is the animation).
 #[derive(Debug, PartialEq)]
 pub(crate) struct StatusLine {
-    /// Where the next download goes.
+    /// Where the next download goes: "Download to: Library".
     pub destination: String,
-    /// The running download: its name (with "+n more" when several run) and its fraction.
-    pub progress: Option<(String, f32)>,
+    /// The destination's folder, for the hover.
+    pub destination_hover: String,
+    /// The running download: "name · size" (with "+n more" when several run) and how full
+    /// the bar is, `None` while the size is unknown (the bar sweeps).
+    pub progress: Option<(String, Option<f32>)>,
     /// Shown while nothing runs: the last line about a download.
     pub last: Option<String>,
 }
 
 pub(crate) fn status_line(online: &OnlineLibraries) -> StatusLine {
-    let destination = if online.to_project {
-        "Download to: Project (joins this project's samples)".to_string()
+    let (destination, destination_hover) = if online.to_project {
+        (
+            "Download to: Project".to_string(),
+            tilde(&online.project_staging),
+        )
     } else {
         let today = crate::online_libraries::downloads::today();
-        format!(
-            "Download to: Library, {}",
-            tilde(&online.folder(online.tab).join(today))
+        (
+            "Download to: Library".to_string(),
+            tilde(&online.folder(online.tab).join(today)),
         )
     };
     let progress = online.transfers.first().map(|t| {
-        let name = match online.transfers.len() - 1 {
-            0 => t.name.clone(),
-            more => format!("{} (+{more} more)", t.name),
-        };
-        (name, f32::from(t.percent) / 100.0)
+        let mut text = t.name.clone();
+        if let Some(size) = t.size_text() {
+            text = format!("{text} · {size}");
+        }
+        if online.transfers.len() > 1 {
+            text = format!("{text} (+{} more)", online.transfers.len() - 1);
+        }
+        (text, t.fraction())
     });
     StatusLine {
         destination,
+        destination_hover,
         progress,
         last: online.last_line.clone(),
     }
 }
 
-/// The status line: the destination at the left, the download at the right.
+/// The status line over the panel's whole rect. While a download shows, the DAW accent
+/// fills it (in proportion, or sweeping while the size is unknown) with white text on top;
+/// otherwise the destination at the left and the last download line at the right.
 fn draw_status_line(ui: &mut egui::Ui, line: &StatusLine) {
-    let text = |s: &str| egui::RichText::new(s).color(crate::theme::plain_text_color());
-    ui.horizontal_centered(|ui| {
-        ui.label(text(&line.destination));
-        ui.with_layout(
-            egui::Layout::right_to_left(egui::Align::Center),
-            |ui| match &line.progress {
-                Some((name, fraction)) if *fraction > 0.0 => {
-                    ui.add(
-                        egui::ProgressBar::new(*fraction)
-                            .desired_width(STATUS_PROGRESS_WIDTH)
-                            .desired_height(STATUS_PROGRESS_HEIGHT)
-                            .fill(crate::theme::palette().daw_accent),
-                    );
-                    ui.label(text(&format!("{:.0} %", fraction * 100.0)));
-                    ui.add(egui::Label::new(text(&format!("Downloading {name}"))).truncate());
-                }
-                // No size known (a site that streams its file, Splice's do): a block sweeps
-                // across the bar until the download lands, so it still visibly moves.
-                Some((name, _)) => {
-                    draw_download_sweep(ui, ui.input(|i| i.time));
-                    ui.add(egui::Label::new(text(&format!("Downloading {name}…"))).truncate());
-                    ui.ctx().request_repaint_after(SWEEP_FRAME);
-                }
-                None => {
-                    if let Some(last) = &line.last {
-                        ui.add(egui::Label::new(text(last)).truncate());
-                    }
-                }
-            },
+    let rect = ui.max_rect();
+    let (_, response) = ui.allocate_exact_size(rect.size(), egui::Sense::hover());
+    let painter = ui.painter();
+    painter.rect_filled(rect, 0.0, ui.visuals().panel_fill);
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    let busy = line.progress.is_some();
+    let color = if busy {
+        egui::Color32::WHITE
+    } else {
+        crate::theme::plain_text_color()
+    };
+    if let Some((_, fraction)) = &line.progress {
+        let accent = crate::theme::palette().daw_accent;
+        let (from, to) = match fraction {
+            Some(f) => (0.0, rect.width() * f),
+            None => sweep_span(ui.input(|i| i.time), rect.width()),
+        };
+        if to > from {
+            let bar = egui::Rect::from_x_y_ranges(
+                (rect.left() + from)..=(rect.left() + to),
+                rect.y_range(),
+            );
+            painter.rect_filled(bar, 0.0, accent);
+        }
+        ui.ctx().request_repaint_after(SWEEP_FRAME);
+        // The root pass expires a transfer that arrived; it must run while one shows.
+        ui.ctx()
+            .request_repaint_after_for(SWEEP_FRAME, egui::ViewportId::ROOT);
+    }
+    let left_end = painter
+        .text(
+            rect.left_center() + egui::vec2(STATUS_LINE_PAD, 0.0),
+            egui::Align2::LEFT_CENTER,
+            &line.destination,
+            font.clone(),
+            color,
+        )
+        .right();
+    let right = match (&line.progress, &line.last) {
+        (Some((text, _)), _) => Some(text),
+        (None, last) => last.as_ref(),
+    };
+    if let Some(text) = right {
+        let room = (rect.right() - STATUS_LINE_PAD - left_end - STATUS_LINE_PAD).max(0.0);
+        let mut job = egui::text::LayoutJob::simple_singleline(text.clone(), font, color);
+        job.wrap.max_width = room;
+        job.wrap.max_rows = 1;
+        job.wrap.break_anywhere = true;
+        let galley = painter.layout_job(job);
+        let at = egui::pos2(
+            rect.right() - STATUS_LINE_PAD - galley.size().x,
+            rect.center().y - galley.size().y / 2.0,
         );
-    });
+        painter.galley(at, galley, color);
+    }
+    response.on_hover_text(&line.destination_hover);
 }
 
-/// One sweep of the unknown-size download bar, left to right, and its redraw interval.
+/// One sweep of the unknown-size download bar, left to right, and its redraw interval
+/// (about 30 frames a second).
 const SWEEP_SECS: f64 = 1.2;
 const SWEEP_FRAME: std::time::Duration = std::time::Duration::from_millis(33);
 /// The sweeping block's share of the bar's width.
@@ -121,21 +158,6 @@ pub(crate) fn sweep_span(time: f64, width: f32) -> (f32, f32) {
     let phase = (time / SWEEP_SECS).fract() as f32;
     let left = -block + phase * (width + block);
     (left.max(0.0), (left + block).min(width))
-}
-
-/// The unknown-size download bar: the progress bar's track with a block sweeping across it.
-fn draw_download_sweep(ui: &mut egui::Ui, time: f64) {
-    let size = egui::vec2(STATUS_PROGRESS_WIDTH, STATUS_PROGRESS_HEIGHT);
-    let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
-    let rounding = STATUS_PROGRESS_HEIGHT / 2.0;
-    let painter = ui.painter();
-    painter.rect_filled(rect, rounding, ui.visuals().extreme_bg_color);
-    let (from, to) = sweep_span(time, rect.width());
-    if to > from {
-        let block =
-            egui::Rect::from_x_y_ranges((rect.left() + from)..=(rect.left() + to), rect.y_range());
-        painter.rect_filled(block, rounding, crate::theme::palette().daw_accent);
-    }
 }
 
 /// The default page area in physical pixels on a monitor `monitor` points wide: the full
@@ -321,16 +343,16 @@ fn draw_bar(ui: &mut egui::Ui, online: &OnlineLibraries, layer: BarLayer) -> Bar
         ui.add_space(WRAPPER_BAR_GAP);
         ui.label(egui::RichText::new("Download to:").color(crate::theme::plain_text_color()));
         let service = &online.recipes[online.tab].name;
+        let library = hover_text(
+            pill_toggle(ui, "Library", !online.to_project),
+            layer,
+            format!("Downloads go to Online libraries / {service}, for any project"),
+        );
         let project = hover_text(
             pill_toggle(ui, "Project", online.to_project),
             layer,
             "Downloads join this project's samples: rename them there, and saving files \
              them in the project's samples folder under that name",
-        );
-        let library = hover_text(
-            pill_toggle(ui, "Library", !online.to_project),
-            layer,
-            format!("Downloads go to Online libraries / {service}, for any project"),
         );
         if project.clicked() && !online.to_project {
             clicks.to_project = Some(true);
@@ -744,6 +766,7 @@ fn draw_window_frame(
     let status = status_line(&online_cell.lock_ignore_poison());
     egui::TopBottomPanel::bottom("online_libraries_status")
         .exact_height(STATUS_LINE_HEIGHT)
+        .frame(egui::Frame::none())
         .show(ctx, |ui| draw_status_line(ui, &status));
     egui::CentralPanel::default().show(ctx, |ui| {
         let (mut embedded, mut hidden_since, show_page) = {
@@ -928,36 +951,76 @@ mod tests {
         });
     }
 
-    /// The status line names where downloads go and, while one runs, its name and progress;
+    fn transfer(
+        name: &str,
+        received: u64,
+        total: Option<u64>,
+    ) -> crate::app_online_libraries::Transfer {
+        crate::app_online_libraries::Transfer {
+            site: "splice".into(),
+            name: name.into(),
+            received,
+            total,
+            started_at: 0.0,
+            finished_at: None,
+        }
+    }
+
+    /// The status line names where downloads go and, while one runs, its name and size;
     /// with nothing running it keeps the last download line.
     #[test]
     fn the_status_line_shows_the_destination_and_the_running_download() {
         let dir = std::env::temp_dir().join(format!("online_status_{}", std::process::id()));
         let mut online = OnlineLibraries::with_folders(dir.join("data"), dir.join("Online"));
-        online.to_project = true;
         let line = status_line(&online);
-        assert!(line.destination.contains("Project"));
-        assert_eq!((line.progress, line.last), (None, None));
-        online.to_project = false;
+        assert_eq!(line.destination, "Download to: Library");
         let service = online.recipes[online.tab].name.clone();
-        assert!(status_line(&online)
-            .destination
+        assert!(line
+            .destination_hover
             .contains(&format!("Online/{service}/")));
-        for name in ["kick.wav", "snare.wav"] {
-            online
-                .transfers
-                .push(crate::app_online_libraries::Transfer {
-                    site: online.recipes[0].id.clone(),
-                    name: name.into(),
-                    percent: 40,
-                });
-        }
+        assert_eq!((line.progress, line.last), (None, None));
+        online.to_project = true;
+        assert_eq!(status_line(&online).destination, "Download to: Project");
+        online
+            .transfers
+            .push(transfer("kick.wav", 400, Some(1_200_000)));
+        online.transfers.push(transfer("snare.wav", 0, None));
+        let (text, fraction) = status_line(&online).progress.unwrap();
+        assert_eq!(text, "kick.wav · 1.2 MB (+1 more)");
+        assert!(fraction.unwrap() < 0.01);
+        online.transfers.remove(0);
         assert_eq!(
             status_line(&online).progress,
-            Some(("kick.wav (+1 more)".into(), 0.4))
+            Some(("snare.wav".into(), None)),
+            "no size before the first byte, and the bar sweeps"
+        );
+        online.transfers[0].received = 850_000;
+        assert_eq!(
+            status_line(&online).progress,
+            Some(("snare.wav · 850 KB".into(), None)),
+            "the bytes so far while the total is unknown"
         );
         online.transfers.clear();
         online.last_line = Some("kick.wav is in Online libraries / X".into());
         assert_eq!(status_line(&online).last, online.last_line);
+    }
+
+    #[test]
+    fn the_status_line_draws_idle_and_busy_without_panicking() {
+        let mut online = OnlineLibraries::with_folders("/tmp/x".into(), "/tmp/y".into());
+        let ctx = crate::fonts::context();
+        let draw = |line: &StatusLine| {
+            let _ = ctx.run(Default::default(), |ctx| {
+                egui::TopBottomPanel::bottom("s")
+                    .exact_height(STATUS_LINE_HEIGHT)
+                    .frame(egui::Frame::none())
+                    .show(ctx, |ui| draw_status_line(ui, line));
+            });
+        };
+        draw(&status_line(&online));
+        online.transfers.push(transfer("a.wav", 5, Some(10)));
+        draw(&status_line(&online));
+        online.transfers[0].total = None;
+        draw(&status_line(&online));
     }
 }

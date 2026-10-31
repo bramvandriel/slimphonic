@@ -5,7 +5,10 @@ use std::io::Write;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use super::{Link, Notice, OnlineLibraries, ONLINE_WINDOW_DESTROY_AFTER_HIDDEN_SECS};
+use super::{
+    format_size, Link, Notice, OnlineLibraries, MIN_SHOW_SECS,
+    ONLINE_WINDOW_DESTROY_AFTER_HIDDEN_SECS,
+};
 use crate::editor_window::EditorWindow;
 use crate::online_libraries::protocol::{to_line, Command, Event};
 
@@ -340,8 +343,8 @@ fn saved_under_its_project_name() {
 #[test]
 fn the_toggle_sends_where_downloads_go() {
     let mut f = fake("toggle");
-    f.online.set_to_project(false);
     f.online.set_to_project(true);
+    f.online.set_to_project(false);
     f.online.send(Command::Quit);
     let mut text = String::new();
     std::io::Read::read_to_string(&mut f.commands, &mut text).unwrap();
@@ -349,9 +352,9 @@ fn the_toggle_sends_where_downloads_go() {
     assert_eq!(
         text.lines().collect::<Vec<_>>(),
         [
-            format!("{{\"download_into\":{staging}}}").as_str(),
             "{\"download_into\":null}",
             format!("{{\"download_into\":{staging}}}").as_str(),
+            "{\"download_into\":null}",
             "\"quit\"",
         ]
     );
@@ -582,13 +585,16 @@ fn a_running_download_is_tracked_from_start_to_arrival() {
     f.say(&Event::DownloadProgress {
         site: site.clone(),
         name: "kick.wav".into(),
-        percent: 40,
+        received: 40,
+        total: Some(100),
     });
-    f.poll_until(|o| o.transfers.first().is_some_and(|t| t.percent == 40));
+    f.poll_until(|o| o.transfers.first().is_some_and(|t| t.received == 40));
     f.say(&Event::Downloaded {
         site: site.clone(),
         path: folder.join("kick.wav").to_string_lossy().into(),
     });
+    f.poll_until(|o| o.transfers.first().is_some_and(|t| t.finished_at.is_some()));
+    f.online.now = MIN_SHOW_SECS;
     f.poll_until(|o| o.transfers.is_empty());
     f.say(&Event::DownloadStarted {
         site,
@@ -604,7 +610,7 @@ fn a_running_download_is_tracked_from_start_to_arrival() {
 #[test]
 fn a_pack_downloaded_for_the_project_unpacks_into_the_library() {
     let mut f = fake("project_pack");
-    assert!(f.online.to_project);
+    f.online.set_to_project(true);
     std::fs::create_dir_all(&f.online.project_staging).unwrap();
     let zip = f.online.project_staging.join("Loops.zip");
     write_zip(&zip, &[("Loops/a.wav", b"a")]);
@@ -621,4 +627,98 @@ fn a_pack_downloaded_for_the_project_unpacks_into_the_library() {
     let notices = f.poll_until(|_| unpacked.join("Loops/a.wav").is_file());
     assert!(!notices.is_empty());
     assert!(!f.online.project_staging.join("Loops").exists());
+}
+
+/// A small file arrives within one poll: it still shows, full, for `MIN_SHOW_SECS`.
+#[test]
+fn a_download_that_arrives_at_once_still_shows_for_its_minimum_time() {
+    let mut f = fake("transfer_race");
+    let folder = f.online.folder(0).join("2026-10-30");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("kick.wav"), b"x").unwrap();
+    let site = f.online.recipes[0].id.clone();
+    f.online.now = 10.0;
+    f.say(&Event::DownloadStarted {
+        site: site.clone(),
+        name: "kick.wav".into(),
+    });
+    f.say(&Event::Downloaded {
+        site,
+        path: folder.join("kick.wav").to_string_lossy().into(),
+    });
+    f.say(&Event::DownloadsActive(0));
+    f.poll_until(|o| o.downloads_active == 0 && !o.transfers.is_empty());
+    assert_eq!(f.online.transfers.len(), 1, "not gone in the same poll");
+    assert_eq!(f.online.transfers[0].fraction(), Some(1.0), "shown full");
+    f.online.now = 10.0 + MIN_SHOW_SECS - 0.1;
+    f.online.poll();
+    assert_eq!(
+        f.online.transfers.len(),
+        1,
+        "still there before the time is up"
+    );
+    f.online.now = 10.0 + MIN_SHOW_SECS;
+    f.online.poll();
+    assert!(f.online.transfers.is_empty(), "gone after it");
+}
+
+/// An unknown total keeps the bar sweeping with the bytes so far; a known one gives a
+/// fraction; a failure goes at once.
+#[test]
+fn a_transfer_shows_its_bytes_or_its_fraction_and_a_failure_goes_at_once() {
+    let mut f = fake("transfer_sizes");
+    let site = f.online.recipes[0].id.clone();
+    let name = || "loop.wav".to_string();
+    f.say(&Event::DownloadStarted {
+        site: site.clone(),
+        name: name(),
+    });
+    f.say(&Event::DownloadProgress {
+        site: site.clone(),
+        name: name(),
+        received: 300_000,
+        total: None,
+    });
+    f.poll_until(|o| o.transfers.first().is_some_and(|t| t.received == 300_000));
+    let t = &f.online.transfers[0];
+    assert_eq!(
+        (t.fraction(), t.size_text().as_deref()),
+        (None, Some("300 KB"))
+    );
+    f.say(&Event::DownloadProgress {
+        site: site.clone(),
+        name: name(),
+        received: 250,
+        total: Some(1000),
+    });
+    f.poll_until(|o| o.transfers.first().is_some_and(|t| t.total == Some(1000)));
+    let t = &f.online.transfers[0];
+    assert_eq!(
+        (t.fraction(), t.size_text().as_deref()),
+        (Some(0.25), Some("1 KB"))
+    );
+    f.say(&Event::DownloadFailed {
+        site,
+        name: name(),
+        error: "no".into(),
+    });
+    f.poll_until(|o| o.transfers.is_empty());
+}
+
+#[test]
+fn sizes_are_written_in_kilobytes_and_megabytes() {
+    assert_eq!(format_size(3), "3 B");
+    assert_eq!(format_size(850_000), "850 KB");
+    assert_eq!(format_size(1_200_000), "1.2 MB");
+    assert_eq!(format_size(2_500_000_000), "2.5 GB");
+}
+
+#[test]
+fn downloads_go_to_the_library_by_default() {
+    let mut f = fake("default_target");
+    assert!(!f.online.to_project);
+    f.online.send(Command::Quit);
+    let mut text = String::new();
+    std::io::Read::read_to_string(&mut f.commands, &mut text).unwrap();
+    assert_eq!(text.lines().next(), Some("{\"download_into\":null}"));
 }

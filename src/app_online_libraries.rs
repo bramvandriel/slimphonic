@@ -186,13 +186,58 @@ fn spawn_thread(name: &str, f: impl FnOnce() + Send + 'static) {
         .expect("spawning an online-libraries thread");
 }
 
-/// A download the child is running, for the window's status line.
+/// A transfer stays on the status line at least this long from its start: a small file
+/// arrives within a frame or two and would otherwise never be seen.
+pub(crate) const MIN_SHOW_SECS: f64 = 1.5;
+
+/// A download the child is running (or just finished), for the window's status line.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Transfer {
     pub(crate) site: String,
     pub(crate) name: String,
-    /// Whole percent, from the child's progress lines; 0 until the first.
-    pub(crate) percent: u8,
+    /// Bytes so far, from the child's progress lines; 0 until the first.
+    pub(crate) received: u64,
+    /// The response's length, when it has one.
+    pub(crate) total: Option<u64>,
+    /// `OnlineLibraries::now` at the start.
+    pub(crate) started_at: f64,
+    /// When it arrived; it then shows as full until `MIN_SHOW_SECS` have passed.
+    pub(crate) finished_at: Option<f64>,
+}
+
+impl Transfer {
+    /// How full the bar is: 1 once arrived, the share received when the length is known,
+    /// `None` while it is not (the bar sweeps).
+    pub(crate) fn fraction(&self) -> Option<f32> {
+        if self.finished_at.is_some() {
+            return Some(1.0);
+        }
+        self.total
+            .map(|t| (self.received as f64 / t as f64).clamp(0.0, 1.0) as f32)
+    }
+
+    /// The size the status line shows: the length when known, else what arrived so far;
+    /// nothing before the first byte.
+    pub(crate) fn size_text(&self) -> Option<String> {
+        self.total
+            .or((self.received > 0).then_some(self.received))
+            .map(format_size)
+    }
+}
+
+/// `850 KB`, `1.2 MB`, `3 B`: decimal units, one decimal from MB up.
+pub(crate) fn format_size(bytes: u64) -> String {
+    const KB: f64 = 1000.0;
+    let b = bytes as f64;
+    if b < KB {
+        format!("{bytes} B")
+    } else if b < KB * KB {
+        format!("{:.0} KB", b / KB)
+    } else if b < KB * KB * KB {
+        format!("{:.1} MB", b / (KB * KB))
+    } else {
+        format!("{:.1} GB", b / (KB * KB * KB))
+    }
 }
 
 /// The running child: its link and, for a real process, the process.
@@ -222,6 +267,9 @@ pub(crate) struct OnlineLibraries {
     pub(crate) downloads_active: u32,
     /// The downloads running, oldest first, for the window's status line.
     pub(crate) transfers: Vec<Transfer>,
+    /// The app's clock in seconds (`ui_time`), set each frame before `poll`; the transfers'
+    /// show time runs on it.
+    pub(crate) now: f64,
     /// The last line about a download (arrived, unpacking, failed), kept for the window's
     /// status line while nothing runs.
     pub(crate) last_line: Option<String>,
@@ -339,7 +387,7 @@ impl OnlineLibraries {
             expanded: vec![HashSet::new(); recipe::all().len()],
             reveal: None,
             unpacks: Vec::new(),
-            to_project: true,
+            to_project: false,
             project_staging,
             settings: OnlineLibrarySettings::default(),
             add_form: UserLibrary {
@@ -349,6 +397,7 @@ impl OnlineLibraries {
             },
             add_error: None,
             window_changed: false,
+            now: 0.0,
         }
     }
 
@@ -432,7 +481,7 @@ impl OnlineLibraries {
         self.to_project.then(|| self.project_staging.clone())
     }
 
-    /// The bar's toggle: downloads for the project (the default) or for the library.
+    /// The bar's toggle: downloads for the project or for the library (the default).
     pub(crate) fn set_to_project(&mut self, on: bool) {
         self.to_project = on;
         self.send(Command::DownloadInto(self.download_target()));
@@ -521,6 +570,7 @@ impl OnlineLibraries {
     /// Drains the child's events into the session and returns what the app should act on.
     pub(crate) fn poll(&mut self) -> Vec<Notice> {
         let mut notices = Vec::new();
+        self.expire_transfers();
         self.poll_unpacks(&mut notices);
         let Some(child) = &self.child else {
             self.window_changed |= !notices.is_empty();
@@ -539,6 +589,15 @@ impl OnlineLibraries {
         notices
     }
 
+    /// Drops the arrived transfers that have shown for `MIN_SHOW_SECS`.
+    fn expire_transfers(&mut self) {
+        let now = self.now;
+        let before = self.transfers.len();
+        self.transfers
+            .retain(|t| t.finished_at.is_none() || now - t.started_at < MIN_SHOW_SECS);
+        self.window_changed |= self.transfers.len() != before;
+    }
+
     fn on_event(&mut self, event: Event, notices: &mut Vec<Notice>) {
         match event {
             Event::Ready { engine } => self.engine = Some(engine),
@@ -555,26 +614,38 @@ impl OnlineLibraries {
                 self.transfers.push(Transfer {
                     site,
                     name,
-                    percent: 0,
+                    received: 0,
+                    total: None,
+                    started_at: self.now,
+                    finished_at: None,
                 });
             }
             Event::DownloadProgress {
                 site,
                 name,
-                percent,
+                received,
+                total,
             } => {
                 if let Some(t) = self
                     .transfers
                     .iter_mut()
-                    .find(|t| t.site == site && t.name == name)
+                    .find(|t| t.finished_at.is_none() && t.site == site && t.name == name)
                 {
-                    t.percent = percent.min(100);
+                    t.received = received;
+                    t.total = total;
                 }
             }
             Event::Downloaded { site, path } => {
                 let path = PathBuf::from(path);
                 let file = path.file_name().unwrap_or_default().to_string_lossy();
-                self.transfers.retain(|t| t.site != site || t.name != file);
+                let now = self.now;
+                if let Some(t) = self
+                    .transfers
+                    .iter_mut()
+                    .find(|t| t.finished_at.is_none() && t.site == site && t.name == file)
+                {
+                    t.finished_at = Some(now);
+                }
                 let for_project = path_is_inside(&path, &self.project_staging);
                 let inside = for_project
                     || self
@@ -613,13 +684,15 @@ impl OnlineLibraries {
                     "Download of {name} from {} failed: {error}",
                     self.name_of(&site)
                 )));
-                self.transfers.retain(|t| t.site != site || t.name != name);
+                self.transfers
+                    .retain(|t| t.finished_at.is_some() || t.site != site || t.name != name);
             }
             Event::DownloadsActive(n) => {
                 self.downloads_active = n;
-                // A failure the child could not name leaves no line to match.
+                // A failure the child could not name leaves no line to match; the arrived
+                // ones stay for their show time.
                 if n == 0 {
-                    self.transfers.clear();
+                    self.transfers.retain(|t| t.finished_at.is_some());
                 }
             }
             Event::RecipeMismatch { site, .. } => {
@@ -732,6 +805,7 @@ impl crate::SlimphonicApp {
         let notices = {
             let mut online = self.online();
             online.destroy_if_hidden_long(self.ui_time);
+            online.now = self.ui_time;
             online.poll()
         };
         let told = !notices.is_empty();

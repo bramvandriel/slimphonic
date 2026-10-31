@@ -50,12 +50,13 @@ pub(crate) enum Event {
         site: String,
         name: String,
     },
-    /// A running download's progress in whole percent, sent when it grows (WebKit's
-    /// estimate; it stays 0 while the size is unknown).
+    /// A running download's progress, sent when a whole percent or (size unknown) 64 KiB
+    /// more arrived: the bytes so far and the response's length, `None` when it has none.
     DownloadProgress {
         site: String,
         name: String,
-        percent: u8,
+        received: u64,
+        total: Option<u64>,
     },
     /// A finished file, already in its site's folder under its final name.
     Downloaded {

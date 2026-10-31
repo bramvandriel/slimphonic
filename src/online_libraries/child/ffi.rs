@@ -159,7 +159,9 @@ web_api! {
         webkit_download_get_web_view: unsafe extern "C" fn(GPointer) -> GPointer,
         webkit_download_set_destination: unsafe extern "C" fn(GPointer, *const c_char),
         webkit_download_cancel: unsafe extern "C" fn(GPointer),
-        webkit_download_get_estimated_progress: unsafe extern "C" fn(GPointer) -> f64,
+        webkit_download_get_received_data_length: unsafe extern "C" fn(GPointer) -> u64,
+        webkit_download_get_response: unsafe extern "C" fn(GPointer) -> GPointer,
+        webkit_uri_response_get_content_length: unsafe extern "C" fn(GPointer) -> u64,
     }
     4 => {
         jsc_value_to_string: unsafe extern "C" fn(GPointer) -> *mut c_char,
