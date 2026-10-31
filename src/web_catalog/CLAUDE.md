@@ -138,8 +138,8 @@ refused, with a Status bar line, by every app that checks before the pair is com
 equal one counts as up to date. Copy `linux.json` into this repo's `catalog/` as before: it
 is the embedded fallback.
 
-`catalog/linux.json` is the vendored manifest (57 entries, 23 editor's
-picks; 10 entries free closed source), synced from the catalogue repo (see the root `CLAUDE.md`, "Established conventions").
+`catalog/linux.json` is the vendored manifest (58 entries, 23 editor's
+picks; 11 entries free closed source), synced from the catalogue repo (see the root `CLAUDE.md`, "Established conventions").
 `ui/web_tab.rs` draws the rows and applies their actions through
 `WebCatalog`; `ui/web_inspector.rs` is the inspector. `SLIMPHONIC_PROBE`
 is the second child mode beside `SLIMPHONIC_SMOKE`.

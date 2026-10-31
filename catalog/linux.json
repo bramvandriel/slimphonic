@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "generated_at": "2026-10-23",
+  "generated_at": "2026-10-31",
   "min_app_version": "0.7.0",
   "plugins": [
     {
@@ -4175,6 +4175,64 @@
           "link_label": null
         }
       }
+    },
+    {
+      "catalog_id": "sforzando",
+      "name": "sforzando",
+      "vendor": "Plogue",
+      "kind": "instrument",
+      "experimental": false,
+      "rolling_tag": false,
+      "license": {
+        "spdx": "Freeware (Plogue EULA)",
+        "url": "https://www.plogue.com/products/sforzando.html",
+        "kind": "free-closed-source"
+      },
+      "description": "Plogue's free SFZ player: loads an .sfz instrument and plays it with the complete SFZ opcode set (the format's reference implementation), so any SFZ library sounds as its author made it. The Linux version is a beta whose installer needs administrator rights (it installs system-wide with sudo), so it is a link here; once installed, Slimphonic finds it. Free, closed source.",
+      "image": null,
+      "homepage": "https://www.plogue.com/products/sforzando.html",
+      "source": null,
+      "github": null,
+      "score": {
+        "editors_pick": true,
+        "note": "The reference SFZ player: plays the whole SFZ format, the route for full SFZ support.",
+        "tested_with": null
+      },
+      "formats": {
+        "clap": {
+          "plugin_ids": [
+            "com.Plogue.sforzando"
+          ],
+          "features": [
+            "instrument",
+            "sampler"
+          ],
+          "paths": []
+        },
+        "vst3": {
+          "class_ids": [
+            "5c5ca79682fc437ab6539ba204bab349"
+          ],
+          "bundles": []
+        }
+      },
+      "content": null,
+      "install": {
+        "linux-x86_64": {
+          "kind": "manual-link",
+          "version": null,
+          "url": null,
+          "sha256": null,
+          "size_bytes": null,
+          "archive": "none",
+          "companions": [],
+          "min_glibc": null,
+          "distro_hint": null,
+          "post_install_notes": "Download the Linux x86_64 zip, unpack it and run install_sforzando.sh (it asks for your password: it installs the CLAP to /usr/lib/clap and the VST3 to /usr/lib/vst3). Then restart Slimphonic; sforzando appears in the Instruments tab.",
+          "link_url": "https://plogue.com/downloads.html#sforzando",
+          "link_label": null
+        }
+      }
     }
   ],
   "hidden": [
@@ -4342,6 +4400,11 @@
       "key": "clap:com.ArthurBenilov.Aeolus",
       "name": "Aeolus",
       "category": "keys"
+    },
+    {
+      "key": "clap:com.Plogue.sforzando",
+      "name": "sforzando",
+      "category": "sampler"
     },
     {
       "key": "clap:com.ardura.actuate",
@@ -4542,6 +4605,11 @@
       "key": "clap:studio.kx.distrho.ildaeil#synth",
       "name": "Ildaeil-Synth",
       "category": "modular"
+    },
+    {
+      "key": "vst3:5c5ca79682fc437ab6539ba204bab349",
+      "name": "sforzando",
+      "category": "sampler"
     },
     {
       "key": "vst3:abcdef019182faeb54696c7252697078",

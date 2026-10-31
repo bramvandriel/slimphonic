@@ -1185,7 +1185,7 @@ mod tests {
         let catalog = Catalog::embedded(&mut warnings);
         assert_eq!(warnings.into_status_message("catalogue"), None);
         assert_eq!(catalog.schema_version, SCHEMA_VERSION);
-        assert_eq!(catalog.plugins.len(), 57);
+        assert_eq!(catalog.plugins.len(), 58);
         assert_eq!(catalog.hidden.len(), 32);
         let picks = catalog
             .plugins
@@ -1193,10 +1193,10 @@ mod tests {
             .filter(|e| e.score.editors_pick)
             .count();
         assert_eq!(
-            picks, 22,
+            picks, 23,
             "the 12 of decision 1 less master_me, Vital, Aeolus, RipplerX, ChowKick, Terrain, \
              BYOD, Chow Multi Tool, Chow Tape Model and Sunset Circuits, plus the three u-he \
-             freeware synths"
+             freeware synths and sforzando"
         );
         let experimental: Vec<_> = catalog
             .plugins
@@ -1254,21 +1254,24 @@ mod tests {
                 "triplecheese",
                 "zebralette3",
                 "podolski",
-                "graillon"
+                "graillon",
+                "sforzando"
             ]
         );
         for e in catalog.plugins.iter().filter(|e| e.is_closed_source()) {
             assert!(e.source.is_none() && e.github.is_none(), "{}", e.catalog_id);
             let install = e.linux_install().unwrap();
-            assert_eq!(
-                install.kind,
-                InstallKind::VendorDownload,
-                "{}",
-                e.catalog_id
-            );
+            // sforzando's Linux installer needs root, so it is a link (Bram's pick for full SFZ).
+            let link = e.catalog_id == "sforzando";
+            let kind = if link {
+                InstallKind::ManualLink
+            } else {
+                InstallKind::VendorDownload
+            };
+            assert_eq!(install.kind, kind, "{}", e.catalog_id);
             let uhe = e.vendor == "u-he";
             assert_eq!(install.data.is_some(), uhe, "{}", e.catalog_id);
-            assert_eq!(e.score.editors_pick, uhe, "{}", e.catalog_id);
+            assert_eq!(e.score.editors_pick, uhe || link, "{}", e.catalog_id);
         }
         // Podolski and Triple Cheese ship no CLAP on Linux: their VST3 is installed.
         for id in ["podolski", "triplecheese"] {
