@@ -539,6 +539,7 @@ impl SlimphonicApp {
     /// where), settings at their defaults, the transport stopped.
     pub(crate) fn reset_to_blank_project(&mut self) {
         self.clear_previous_project();
+        self.purge_parked_samples();
         // Open raises these above the loaded ids; a blank project starts over.
         self.ids.reset();
         self.app_undo_stack.clear();
@@ -588,6 +589,15 @@ impl SlimphonicApp {
         let mut audit = PlacementAudit::default();
 
         self.clear_previous_project();
+        let tracked = self.save.parked_samples.len();
+        let old_dir = self.save.project_dir.clone();
+        let purged = self.purge_parked_samples();
+        // A crash left these behind: nothing can undo them any more.
+        let leftover_cleaned = if old_dir.as_deref() == Some(dir.as_path()) {
+            purged.saturating_sub(tracked)
+        } else {
+            project::purge_cleaned_samples(&dir)
+        };
         self.app_undo_stack.clear();
         self.app_redo_stack.clear();
 
@@ -1424,6 +1434,11 @@ impl SlimphonicApp {
             message.push(' ');
             message.push_str(&warning);
         }
+        if leftover_cleaned > 0 {
+            message.push_str(&format!(
+                " Deleted {leftover_cleaned} cleaned-up sample file(s) a crash left behind."
+            ));
+        }
         self.status_message = Some(message);
         Ok(())
     }
@@ -2030,9 +2045,9 @@ impl SlimphonicApp {
         files.named_files()
     }
 
-    /// Deletes every file under `samples/` no track, library clip or
-    /// plugin state references. Returns the count.
-    pub(crate) fn cleanup_unused_samples(&self) -> usize {
+    /// Moves every file under `samples/` no track, library clip or plugin state
+    /// references into `samples/.cleaned/`, as one undo step. Returns the count.
+    pub(crate) fn cleanup_unused_samples(&mut self) -> usize {
         let Some(dir) = &self.save.project_dir else {
             return 0;
         };
@@ -2059,7 +2074,73 @@ impl SlimphonicApp {
                 keep.insert(c);
             }
         }
-        project::cleanup_unused_samples(dir, &keep)
+        let unused = project::unused_samples(dir, &keep);
+        if unused.is_empty() {
+            return 0;
+        }
+        let dir = dir.clone();
+        self.push_app_undo();
+        let parked = project::park_samples(&dir, &unused);
+        let count = parked.len();
+        self.save.parked_samples.extend(parked);
+        count
+    }
+
+    /// Makes the files on disk match `target`, the parked list of the snapshot being
+    /// restored: parked now but not in `target` go back to their original path, parked in
+    /// `target` but not now go back into `.cleaned/`. A move that fails leaves the file
+    /// where it is and says so in the Status bar.
+    pub(crate) fn reconcile_parked_samples(&mut self, target: Vec<project::ParkedSample>) {
+        if self.save.parked_samples == target {
+            return;
+        }
+        let current = std::mem::take(&mut self.save.parked_samples);
+        let mut result = Vec::new();
+        let mut failed = Vec::new();
+        for item in &current {
+            if target.contains(item) {
+                result.push(item.clone());
+            } else if project::move_without_overwriting(&item.parked, &item.original).is_err() {
+                failed.push(item.original.clone());
+                result.push(item.clone());
+            }
+        }
+        for item in target {
+            if current.contains(&item) {
+                continue;
+            }
+            if project::move_without_overwriting(&item.original, &item.parked).is_ok() {
+                result.push(item);
+            } else {
+                failed.push(item.original);
+            }
+        }
+        self.save.parked_samples = result;
+        self.sample_dir_cache.clear();
+        if !failed.is_empty() {
+            let names: Vec<String> = failed
+                .iter()
+                .map(|p| {
+                    p.file_name()
+                        .map(|n| n.to_string_lossy().to_string())
+                        .unwrap_or_default()
+                })
+                .collect();
+            self.status_message = Some(format!(
+                "Couldn't move {} (a file is in the way or it is gone).",
+                names.join(", ")
+            ));
+        }
+    }
+
+    /// The undo history the parked files belong to ends: deletes `.cleaned/`.
+    /// Returns how many files went.
+    pub(crate) fn purge_parked_samples(&mut self) -> usize {
+        self.save.parked_samples.clear();
+        match &self.save.project_dir {
+            Some(dir) => project::purge_cleaned_samples(dir),
+            None => 0,
+        }
     }
 
     /// Renames a sample file in place to `desired` (extension included),

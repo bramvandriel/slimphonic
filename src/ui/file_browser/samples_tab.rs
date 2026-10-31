@@ -71,7 +71,7 @@ impl SlimphonicApp {
                         },
                     );
                     if clean_up
-                        .on_hover_text("Deletes samples/ files no track references anymore")
+                        .on_hover_text("Moves samples/ files no track references anymore out of the way (deleted when the project closes). Undo with Ctrl+Z")
                         .clicked()
                     {
                         let removed = self.cleanup_unused_samples();

@@ -21,6 +21,9 @@ pub(crate) struct SaveState {
     /// also requests a repaint, so sending it every frame kept the whole
     /// app repainting at the display's full rate forever.
     pub(crate) sent_window_title: String,
+    /// Sample files Clean Up moved into `samples/.cleaned/`; undo moves them back, and
+    /// they are deleted when the project closes (`project::purge_cleaned_samples`).
+    pub(crate) parked_samples: Vec<crate::project::ParkedSample>,
 }
 
 impl SaveState {
@@ -33,6 +36,7 @@ impl SaveState {
             last_dirty_check: f64::NEG_INFINITY,
             dirty: false,
             sent_window_title: String::new(),
+            parked_samples: Vec::new(),
         }
     }
 }

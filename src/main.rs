@@ -2123,6 +2123,7 @@ impl eframe::App for SlimphonicApp {
             audio.stop_at(self.transport_start.start_beat);
         }
         self.takes.finish_takes_for_exit();
+        self.purge_parked_samples();
         self.graceful_shutdown_plugins();
         if self.smoke.is_some() {
             eprintln!("[smoke] shutdown done");

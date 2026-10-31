@@ -68,6 +68,7 @@ Paths are relative to `src/`.
 | `app_project_io/untrusted_id_tests.rs` | Test-only: ids no Slimphonic writes are refused, and a MIDI claim on a track that cannot play MIDI is dropped with a line. |
 | `app_routing.rs` | Routing edits: adding a connection through the one cycle check; the Bus and Group delete dialogs. |
 | `app_samples.rs` | Sample clip/instance lifecycle (`SampleLibraryClip`/`SampleClipInstance`) and the Sampler/Recorder loading paths. |
+| `app_samples/cleanup_undo_tests.rs` | Test-only: Clean Up Unused WAVs as an undo step (park, undo, redo, purge on close). |
 | `app_samples/playback_tests.rs` | Test-only: a placed sample clip played by the whole app on the fake backend. |
 | `app_smoke.rs` | Smoke-play mode (`SLIMPHONIC_SMOKE=1`): builds a tiny song, plays it, prints the `[smoke]` line, closes normally. |
 | `app_tracks.rs` | Track, instrument and effect lifecycle; the plugin-editor window lifecycle and one-editor policy (`open_editor`, `close_editor`). |
@@ -370,6 +371,9 @@ S.MainRsRefactor.md`, a pure file move with no behavior change):
   snapshot; restoring it leaves the start position alone. Neither undo
   nor project open ever opens an editor: only a user's pick does
   (`open_editor_after_pick`).
+  Clean Up Unused WAVs is an undo step too: the files move to `samples/.cleaned/`
+  (`SaveState::parked_samples`, in the snapshot; restore reconciles the disk) and are
+  deleted when the project closes or opens another (`purge_parked_samples`).
   App undo never changes a kept plugin's parameters: those belong to
   each instrument/effect editor window's own undo (`param_undo.rs`,
   one `EditHistory` per window, one entry per gesture over the edits

@@ -66,7 +66,10 @@ fn read_dir_listing(dir: &Path) -> (Vec<PathBuf>, Vec<PathBuf>) {
                 Err(_) => path.is_dir(),
             };
             if is_dir {
-                dirs.push(path);
+                // `samples/.cleaned/` holds Clean Up's undoable leftovers.
+                if !entry.file_name().to_string_lossy().starts_with('.') {
+                    dirs.push(path);
+                }
             } else if is_supported_audio_file(&path) {
                 wavs.push(path);
             }

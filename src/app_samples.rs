@@ -1662,6 +1662,8 @@ pub(crate) mod sample_clip_instance_tests {
 }
 
 #[cfg(test)]
+mod cleanup_undo_tests;
+#[cfg(test)]
 mod playback_tests;
 
 #[cfg(test)]

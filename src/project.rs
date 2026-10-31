@@ -931,27 +931,118 @@ pub fn relative_to(project_dir: &Path, path: &Path) -> String {
     }
 }
 
-/// Deletes every file in `<project_dir>/samples/` that isn't in `keep`
-/// (absolute, canonicalized paths). Returns how many files were removed.
-pub fn cleanup_unused_samples(
+/// A sample file Clean Up moved out of `samples/` into `samples/.cleaned/`, so the undo
+/// step can move it back.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ParkedSample {
+    pub original: PathBuf,
+    pub parked: PathBuf,
+}
+
+/// Where Clean Up parks files: undoable until the project closes.
+pub fn cleaned_dir(project_dir: &Path) -> PathBuf {
+    project_dir.join("samples").join(".cleaned")
+}
+
+/// The files directly in `<project_dir>/samples/` that aren't in `keep` (absolute,
+/// canonicalized paths).
+pub fn unused_samples(
     project_dir: &Path,
     keep: &std::collections::HashSet<PathBuf>,
-) -> usize {
-    let samples_dir = project_dir.join("samples");
-    let Ok(entries) = std::fs::read_dir(&samples_dir) else {
-        return 0;
+) -> Vec<PathBuf> {
+    let Ok(entries) = std::fs::read_dir(project_dir.join("samples")) else {
+        return Vec::new();
     };
-    let mut removed = 0;
+    let mut unused = Vec::new();
     for entry in entries.flatten() {
         let path = entry.path();
         if !path.is_file() {
             continue;
         }
         let canonical = path.canonicalize().unwrap_or_else(|_| path.clone());
-        if !keep.contains(&canonical) && std::fs::remove_file(&path).is_ok() {
-            removed += 1;
+        if !keep.contains(&canonical) {
+            unused.push(path);
         }
     }
+    unused.sort();
+    unused
+}
+
+/// Moves `from` to `to` unless something is already at `to` (a symlink counts).
+pub fn move_without_overwriting(from: &Path, to: &Path) -> io::Result<()> {
+    if to.symlink_metadata().is_ok() {
+        return Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            format!("{} already exists", to.display()),
+        ));
+    }
+    if let Some(parent) = to.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    std::fs::rename(from, to)
+}
+
+/// Moves each of `files` into `<project_dir>/samples/.cleaned/` under its own name (a
+/// numbered one if taken). A file that can't move stays put and is left out.
+pub fn park_samples(project_dir: &Path, files: &[PathBuf]) -> Vec<ParkedSample> {
+    let cleaned = cleaned_dir(project_dir);
+    let mut parked = Vec::new();
+    for original in files {
+        let Some(name) = original
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+        else {
+            continue;
+        };
+        let unique = crate::online_libraries::names::unique_name(&name, |n| {
+            cleaned.join(n).symlink_metadata().is_ok()
+        });
+        let target = cleaned.join(unique);
+        if move_without_overwriting(original, &target).is_ok() {
+            parked.push(ParkedSample {
+                original: original.clone(),
+                parked: target,
+            });
+        }
+    }
+    parked
+}
+
+/// Deletes the file `path` if it sits directly in `<project_dir>/samples/.cleaned/`, the
+/// only place this app deletes a sample from. Anything else (another folder, a `..`
+/// path, a directory) is refused. A symlink is removed itself, never followed.
+pub fn remove_cleaned_file(project_dir: &Path, path: &Path) -> bool {
+    let cleaned = cleaned_dir(project_dir);
+    let inside = path.parent() == Some(cleaned.as_path())
+        && path.file_name().is_some_and(|n| n != "." && n != "..");
+    if !inside {
+        return false;
+    }
+    match path.symlink_metadata() {
+        Ok(meta) if !meta.is_dir() => std::fs::remove_file(path).is_ok(),
+        _ => false,
+    }
+}
+
+/// Deletes `<project_dir>/samples/.cleaned/` and what it holds (the undo history that
+/// could bring it back has ended). Returns how many files went.
+pub fn purge_cleaned_samples(project_dir: &Path) -> usize {
+    let cleaned = cleaned_dir(project_dir);
+    // A `.cleaned` that is itself a link is not ours to empty.
+    if !cleaned
+        .symlink_metadata()
+        .is_ok_and(|m| m.is_dir() && !m.file_type().is_symlink())
+    {
+        return 0;
+    }
+    let Ok(entries) = std::fs::read_dir(&cleaned) else {
+        return 0;
+    };
+    let removed = entries
+        .flatten()
+        .filter(|e| remove_cleaned_file(project_dir, &e.path()))
+        .count();
+    let _ = std::fs::remove_dir(&cleaned);
     removed
 }
 

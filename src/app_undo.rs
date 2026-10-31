@@ -139,6 +139,8 @@ pub(crate) struct AppSnapshot {
     master_effects_on: bool,
     links: Vec<crate::midi_links::ControllerLink>,
     song: SongSettings,
+    /// Files Clean Up has parked in `samples/.cleaned/`; restoring reconciles the disk.
+    parked_samples: Vec<crate::project::ParkedSample>,
 }
 
 /// The project-wide values that have no track to live on. Master volume and pan travel
@@ -476,6 +478,7 @@ impl SlimphonicApp {
                 .is_none_or(|a| a.master_effects.is_enabled()),
             links: self.links.clone(),
             song: self.song_settings(),
+            parked_samples: self.save.parked_samples.clone(),
         }
     }
 
@@ -839,6 +842,7 @@ impl SlimphonicApp {
     /// restores them fully.
     pub(crate) fn restore_snapshot(&mut self, snapshot: AppSnapshot, outgoing: &mut AppSnapshot) {
         self.song_loop.range = snapshot.loop_range;
+        self.reconcile_parked_samples(snapshot.parked_samples);
         let song = snapshot.song;
         let meter_changed =
             (song.time_sig_num, song.time_sig_den) != (self.time_sig_num, self.time_sig_den);
@@ -1162,22 +1166,23 @@ impl SlimphonicApp {
     pub(crate) fn undo(&mut self) {
         if let Some(snapshot) = self.app_undo_stack.pop() {
             let mut current = self.snapshot_tracks();
+            // Before the restore, which may report a problem of its own.
+            self.status_message = Some("Undo".to_string());
             self.restore_snapshot(snapshot, &mut current);
             crate::edit_history::note_edit();
             self.app_redo_stack.push(current);
             self.pending_track_removal.clear();
-            self.status_message = Some("Undo".to_string());
         }
     }
 
     pub(crate) fn redo(&mut self) {
         if let Some(snapshot) = self.app_redo_stack.pop() {
             let mut current = self.snapshot_tracks();
+            self.status_message = Some("Redo".to_string());
             self.restore_snapshot(snapshot, &mut current);
             crate::edit_history::note_edit();
             self.app_undo_stack.push(current);
             self.pending_track_removal.clear();
-            self.status_message = Some("Redo".to_string());
         }
     }
 
