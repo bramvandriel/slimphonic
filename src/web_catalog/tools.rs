@@ -17,7 +17,7 @@
 //! Online libraries' web child): stdin, stdout and stderr piped to the caller, no timeout,
 //! killed and reaped when its `LongLivedChild` is dropped, and an environment cleared then
 //! given only what a desktop program needs (`long_lived_env`: the display, the session bus,
-//! the user's language, not `LC_ALL=C`).
+//! the user's language and input method, WebKit's own switches; not `LC_ALL=C`).
 
 use std::ffi::{OsStr, OsString};
 use std::fmt;
@@ -1046,8 +1046,9 @@ impl ToolCtx {
 
 /// What a desktop child (a GTK window) may inherit, besides `extra`: the display, the session
 /// bus and runtime folder, the user's data and cache folders and language (it drives a web
-/// page's Accept-Language and input), and the sound server.
-const LONG_LIVED_ENV: [&str; 14] = [
+/// page's Accept-Language and input), the input method (dead keys, compose), the desktop's
+/// scale, and the sound server.
+const LONG_LIVED_ENV: [&str; 18] = [
     "PATH",
     "HOME",
     "DISPLAY",
@@ -1062,18 +1063,33 @@ const LONG_LIVED_ENV: [&str; 14] = [
     "PULSE_SERVER",
     "LANG",
     "LANGUAGE",
+    "GTK_IM_MODULE",
+    "XMODIFIERS",
+    "GDK_SCALE",
+    "GDK_DPI_SCALE",
 ];
 
-/// The environment of a long-lived child: the allowed names read through `get`, then `extra`
-/// (which wins).
+/// Names a desktop child may inherit by prefix: WebKitGTK's own switches (which GPU renders,
+/// the DMA-BUF renderer, compositing), so a workaround set in the user's shell reaches the
+/// web view.
+const LONG_LIVED_ENV_PREFIXES: [&str; 1] = ["WEBKIT_"];
+
+/// The environment of a long-lived child: the allowed names of `ours` (the app's own
+/// environment), then `extra` (which wins).
 pub(crate) fn long_lived_env(
-    get: impl Fn(&str) -> Option<OsString>,
+    ours: impl IntoIterator<Item = (OsString, OsString)>,
     extra: &[(&str, &OsStr)],
 ) -> Vec<(OsString, OsString)> {
-    let mut env: Vec<(OsString, OsString)> = LONG_LIVED_ENV
-        .iter()
-        .filter(|name| !extra.iter().any(|(k, _)| k == *name))
-        .filter_map(|name| get(name).map(|v| (OsString::from(name), v)))
+    let allowed = |name: &str| {
+        LONG_LIVED_ENV.contains(&name)
+            || LONG_LIVED_ENV_PREFIXES.iter().any(|p| name.starts_with(p))
+    };
+    let mut env: Vec<(OsString, OsString)> = ours
+        .into_iter()
+        .filter(|(name, _)| {
+            name.to_str()
+                .is_some_and(|n| allowed(n) && !extra.iter().any(|(k, _)| *k == n))
+        })
         .collect();
     env.extend(
         extra
@@ -1116,7 +1132,7 @@ pub(crate) fn spawn_long_lived(
     let mut cmd = Command::new(program);
     cmd.args(args)
         .env_clear()
-        .envs(long_lived_env(|n| std::env::var_os(n), extra))
+        .envs(long_lived_env(std::env::vars_os(), extra))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());

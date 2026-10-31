@@ -598,6 +598,7 @@ impl crate::SlimphonicApp {
         let placements = &mut self.window_placements;
         let online = &mut self.online;
         let mut close = false;
+        let mut transport = false;
         ctx.show_viewport_immediate(viewport, builder, |ctx, _class| {
             placements.observe(key, ctx.input(|i| i.viewport().outer_rect).map(|r| r.min));
             let mut clicks = BarClicks::default();
@@ -637,6 +638,16 @@ impl crate::SlimphonicApp {
                         |ui| settings_edit = draw_settings(ui, &mut gui.online.borrow_mut()),
                     );
                 }
+                // Space belongs to the page (a search box, a preview's play key); Ctrl+Space
+                // stays the transport, as in a plugin wrapper.
+                if let Some(gui) = embedded.as_mut() {
+                    gui.set_key_grab(crate::embedded_gui::KeyGrab {
+                        space: false,
+                        ctrl_space: true,
+                        alphanumerics: false,
+                    });
+                    transport |= gui.route_keys(|_| false).transport;
+                }
                 // A child that went away during the draw takes its companion with it.
                 online.embedded = embedded.filter(|_| online.has_child());
                 online.embedded_hidden_since = hidden_since;
@@ -647,6 +658,9 @@ impl crate::SlimphonicApp {
             crate::app_tracks::EditorEscape::report_if_pressed(ctx);
             close = ctx.input(|i| i.viewport().close_requested());
         });
+        if transport {
+            self.toggle_playback_by_space();
+        }
         if close {
             self.close_editor();
         }

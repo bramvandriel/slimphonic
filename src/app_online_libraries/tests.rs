@@ -400,15 +400,18 @@ fn an_unsafe_pack_is_refused_and_kept() {
 #[test]
 fn the_long_lived_childs_environment_is_a_desktops_not_ours() {
     use std::ffi::{OsStr, OsString};
-    let ours = |name: &str| -> Option<OsString> {
-        match name {
-            "DISPLAY" => Some(":0".into()),
-            "LANG" => Some("nl_NL.UTF-8".into()),
-            "GDK_BACKEND" => Some("wayland".into()),
-            "AWS_SECRET_ACCESS_KEY" => Some("x".into()),
-            _ => None,
-        }
-    };
+    let ours: Vec<(OsString, OsString)> = [
+        ("DISPLAY", ":0"),
+        ("LANG", "nl_NL.UTF-8"),
+        ("GDK_BACKEND", "wayland"),
+        ("AWS_SECRET_ACCESS_KEY", "x"),
+        ("GTK_IM_MODULE", "ibus"),
+        ("WEBKIT_DISABLE_DMABUF_RENDERER", "1"),
+        ("NOT_WEBKIT_X", "1"),
+    ]
+    .into_iter()
+    .map(|(k, v)| (k.into(), v.into()))
+    .collect();
     let env = crate::web_catalog::tools::long_lived_env(
         ours,
         &[
@@ -423,6 +426,9 @@ fn the_long_lived_childs_environment_is_a_desktops_not_ours() {
     assert_eq!(get("SLIMPHONIC_WEB"), Some("{}".into()));
     assert_eq!(get("AWS_SECRET_ACCESS_KEY"), None);
     assert_eq!(get("LC_ALL"), None);
+    assert_eq!(get("GTK_IM_MODULE"), Some("ibus".into()));
+    assert_eq!(get("WEBKIT_DISABLE_DMABUF_RENDERER"), Some("1".into()));
+    assert_eq!(get("NOT_WEBKIT_X"), None);
 }
 
 #[test]

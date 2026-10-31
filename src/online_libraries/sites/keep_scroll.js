@@ -8,6 +8,14 @@
     (e === document.scrollingElement || /auto|scroll/.test(getComputedStyle(e).overflowY));
   const scrollers = () =>
     [document.scrollingElement, ...document.querySelectorAll('*')].filter(e => e && canScroll(e));
+  // The elements the user has scrolled, collected as they scroll: a click
+  // reads these instead of styling the whole page (play buttons are clicks
+  // too). The full scan runs only to find a re-rendered scroller's successor.
+  const scrolled = new Set();
+  addEventListener('scroll', event => {
+    const e = event.target === document ? document.scrollingElement : event.target;
+    if (e instanceof Element) scrolled.add(e);
+  }, true);
   // A re-render may replace the scroller itself: find its successor by the
   // classes of it and its parents.
   const keyOf = e => {
@@ -26,7 +34,8 @@
   addEventListener('click', event => {
     const target = event.target instanceof Element ? event.target : null;
     if (target && target.closest('a[href]:not([download])')) return;
-    const saved = scrollers()
+    for (const e of scrolled) if (!e.isConnected) scrolled.delete(e);
+    const saved = [...scrolled]
       .filter(e => e.scrollTop > 0)
       .map(e => ({ el: e, key: keyOf(e), top: e.scrollTop }));
     if (!saved.length) return;

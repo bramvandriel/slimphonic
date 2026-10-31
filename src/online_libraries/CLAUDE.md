@@ -51,6 +51,15 @@ the record: `docs/design-notes.md`, "Online libraries".
   checks (`archive::safe_pack_members`, `extract_whole`, `verify_extracted`).
 - **Writing never blocks the GUI.** Commands go through a bounded queue on a writer thread;
   a child that stops reading is marked unresponsive and dropped.
+- **The child inherits a desktop's environment, not ours** (`tools::long_lived_env`): the
+  display, session bus, language and input method (`GTK_IM_MODULE`, `XMODIFIERS`), the
+  desktop scale, and every `WEBKIT_*` switch, so a WebKit workaround set in the user's shell
+  (which GPU renders, `WEBKIT_DISABLE_DMABUF_RENDERER`) reaches the web view.
+- **Space belongs to the page.** The docked window grabs only Ctrl+Space (the transport, as in
+  a plugin wrapper); bare Space reaches a search box or a preview's play key.
+- **A fix-up script reads no more of the page than it must.** A click is a play button as
+  often as anything else: `keep_scroll.js` remembers the elements the user scrolled and scans
+  the page only to find a re-rendered scroller's successor.
 - **Our scripts run in their own JavaScript world** (`sign_in::WORLD`), so a page can neither
   see nor forge the watcher's messages.
 - **Only the site's own downloads, the real website.** No private APIs, no scraping, no way
