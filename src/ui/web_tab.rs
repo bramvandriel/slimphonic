@@ -274,17 +274,18 @@ pub(in crate::ui) struct Row {
     uninstall_note: Option<String>,
 }
 
+/// The button of a link-only entry (a vendor download page), and its inner margin.
+const LINK_BUTTON_LABEL: &str = "Download";
+const LINK_BUTTON_PAD: f32 = 4.0;
+
 pub(in crate::ui) fn build_row(app: &SlimphonicApp, entry: &Entry) -> Row {
     let status = row_status(&app.web_catalog, &entry.catalog_id);
     let (label, state_hover) = state_label(&status);
     let progress = download_fraction(&status);
     let link_button = match &status {
-        EntryStatus::LinkOnly(_) => Some(
-            entry
-                .linux_install()
-                .and_then(|i| i.link_label.clone())
-                .unwrap_or_else(|| "Open page".to_string()),
-        ),
+        // Short, so a Browser-pane row keeps room for the name; where it leads is on
+        // the row's hover and in the inspector.
+        EntryStatus::LinkOnly(_) => Some(LINK_BUTTON_LABEL.to_string()),
         _ => None,
     };
     Row {
@@ -347,8 +348,12 @@ fn draw_row(ui: &mut egui::Ui, row: &Row, selected: bool, active: bool) -> (egui
             },
         );
         let right_width = if let Some(text) = &row.link_button {
+            // Narrow inner margins: the pill hugs its label.
+            let label =
+                ui.painter()
+                    .layout_no_wrap(text.clone(), font.clone(), egui::Color32::WHITE);
             let size = egui::vec2(
-                super::widgets::pill_width(ui, text),
+                label.size().x + 2.0 * LINK_BUTTON_PAD,
                 ui.spacing().interact_size.y,
             );
             let button = egui::Rect::from_center_size(
@@ -357,7 +362,14 @@ fn draw_row(ui: &mut egui::Ui, row: &Row, selected: bool, active: bool) -> (egui
             );
             button_clicked = ui
                 .allocate_new_ui(egui::UiBuilder::new().max_rect(button), |ui| {
-                    super::widgets::pill_button(ui, text)
+                    super::widgets::pill(
+                        ui,
+                        text,
+                        Some(size.x),
+                        false,
+                        crate::theme::palette().daw_accent,
+                        true,
+                    )
                 })
                 .inner
                 .clicked();
