@@ -523,7 +523,7 @@ impl SlimphonicApp {
                 track.track.set_instrument(None);
                 track.slot = InstrumentSlot::Empty;
                 track.groovebox = None;
-                self.tracks[idx].show_editor = false;
+                self.tracks[idx].view.show_editor = false;
             } else {
                 // They would play twice beside the baked clip.
                 self.tracks[idx].sample_instances.clear();
@@ -1065,7 +1065,7 @@ mod tests {
             assert!(r.track().slot.handle().is_some(), "an instrument before");
             r.bake(TapPoint::Dry);
             assert!(matches!(r.track().slot, InstrumentSlot::Empty));
-            assert!(!r.track().show_editor);
+            assert!(!r.track().view.show_editor);
             r.app.undo();
             assert!(
                 r.track().slot.handle().is_some(),

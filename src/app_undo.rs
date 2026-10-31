@@ -903,7 +903,7 @@ impl SlimphonicApp {
                         if track.reset_editor_for_new_instrument() {
                             self.any_gui_destroyed_at = Some(self.ui_time);
                         }
-                        track.show_editor = false;
+                        track.view.show_editor = false;
                         track.track.set_instrument(None);
                         track.slot = InstrumentSlot::Empty;
                         if !matches!(cs.slot, SlotSnap::Empty) {
@@ -984,7 +984,7 @@ impl SlimphonicApp {
         let mut removed_effects = Vec::new();
         for mut track in removed {
             stash_outgoing(track.id, self.capture_instrument_state(&track));
-            if track.embedded_gui.is_some() {
+            if track.view.embedded_gui.is_some() {
                 self.any_gui_destroyed_at = Some(self.ui_time);
             }
             track.close_editor();
@@ -2288,5 +2288,72 @@ mod name_lane_target_tests {
         assert!(app.has_unsaved_work());
         app.undo();
         assert!(app.links[0].mode_overridden);
+    }
+}
+
+#[cfg(test)]
+mod track_view_undo_tests {
+    use super::TrackSnap;
+    use crate::{InstrumentKind, SlimphonicApp};
+    use eframe::egui;
+
+    /// Every field of a track's snapshot, named and none skipped: a new field
+    /// fails to compile here until someone decides whether it belongs in the
+    /// snapshot or in `TrackView` (per-frame GUI state, never undone).
+    #[allow(dead_code)]
+    fn every_snapshot_field_is_named(snap: TrackSnap) {
+        let TrackSnap {
+            id: _,
+            parent_id: _,
+            linked_to: _,
+            midi_claims: _,
+            height: _,
+            folded: _,
+            height_before_fold: _,
+            name: _,
+            color_override: _,
+            input_volume: _,
+            input_pan: _,
+            output_volume: _,
+            pan: _,
+            muted: _,
+            solo: _,
+            kind: _,
+            route_targets: _,
+            slot: _,
+            midi_instances: _,
+            sample_instances: _,
+            automation_targets: _,
+            lost_targets: _,
+            automation_instances: _,
+            audio_input: _,
+            instrument_state: _,
+            effects: _,
+            effects_on: _,
+            groovebox: _,
+            frozen: _,
+        } = snap;
+    }
+
+    /// An undo that keeps the track's instrument leaves the track's view state
+    /// (editor generation, hidden-since time, peak holds) as it was.
+    #[test]
+    fn track_view_state_is_neither_saved_nor_undone() {
+        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        let idx = app.add_track(InstrumentKind::Bus);
+        app.push_app_undo();
+        app.tracks[idx].name = "renamed".into();
+        let view = &mut app.tracks[idx].view;
+        view.editor_generation = 7;
+        view.gui_hidden_since = Some(12.5);
+        view.vu_peak_hold_l.update(-6.0, 0.01);
+        let held = view.vu_peak_hold_l.update(-60.0, 0.01);
+
+        app.undo();
+        assert_ne!(app.tracks[idx].name, "renamed", "the undo ran");
+        let view = &mut app.tracks[idx].view;
+        assert_eq!(view.editor_generation, 7);
+        assert_eq!(view.gui_hidden_since, Some(12.5));
+        assert_eq!(view.vu_peak_hold_l.update(-60.0, 0.0), held);
     }
 }

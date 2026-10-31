@@ -2218,7 +2218,7 @@ mod tests {
         let (mut app, id, _) = track_with_an_effect();
         app.tracks[0].frozen = Some(frozen_at(TapPoint::Dry));
         app.open_editor(EditorWindow::Instrument(id));
-        assert!(!app.tracks[0].show_editor);
+        assert!(!app.tracks[0].view.show_editor);
         assert_eq!(
             app.freeze.notice.as_deref(),
             Some("Lead is frozen. Unfreeze it from the track menu to edit its instrument.")
@@ -2230,7 +2230,7 @@ mod tests {
         );
         app.tracks[0].frozen = None;
         app.open_editor(EditorWindow::Instrument(id));
-        assert!(app.tracks[0].show_editor, "unfreezing lifts the lock");
+        assert!(app.tracks[0].view.show_editor, "unfreezing lifts the lock");
         assert_eq!(app.freeze.notice, None);
     }
 

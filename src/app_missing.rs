@@ -223,7 +223,10 @@ impl SlimphonicApp {
             return Err("the instrument is not a placeholder".to_string());
         };
         let sample_path = sample_path.clone();
-        let (editor_was_open, tab) = (self.tracks[idx].show_editor, self.tracks[idx].wrapper_tab);
+        let (editor_was_open, tab) = (
+            self.tracks[idx].view.show_editor,
+            self.tracks[idx].view.wrapper_tab,
+        );
         // Its first load already reported the sample's warnings.
         let mut ignored = crate::load_safety::LoadWarnings::default();
         let loaded = self.try_load_instrument_onto_track(
@@ -237,8 +240,8 @@ impl SlimphonicApp {
         match loaded {
             Ok(refused) => {
                 let track = &mut self.tracks[idx];
-                track.wrapper_tab = tab;
-                track.show_editor = editor_was_open;
+                track.view.wrapper_tab = tab;
+                track.view.show_editor = editor_was_open;
                 if refused {
                     self.status_message = Some(format!(
                         "{} refused its saved state; loaded its saved parameter values.",
@@ -494,7 +497,7 @@ impl SlimphonicApp {
                 if track.reset_editor_for_new_instrument() {
                     self.any_gui_destroyed_at = Some(self.ui_time);
                 }
-                track.show_editor = false;
+                track.view.show_editor = false;
                 track.slot = InstrumentSlot::Empty;
                 self.instrument_changed(idx);
             }

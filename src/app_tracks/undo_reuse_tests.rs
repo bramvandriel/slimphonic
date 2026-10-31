@@ -27,7 +27,7 @@ fn undoing_a_clip_move_keeps_every_instrument_and_its_editor_state() {
     let a = add_triadic(&mut app);
     let b = add_triadic(&mut app);
     // Picking B opened its editor and hid A's.
-    assert!(!app.tracks[a].show_editor && app.tracks[b].show_editor);
+    assert!(!app.tracks[a].view.show_editor && app.tracks[b].view.show_editor);
     app.create_midi_instance(a, clip, 0.0);
     let inst = app.tracks[a].midi_instances[0].id;
     let control = clap_handle(&app, a).controls[0].clone();
@@ -50,8 +50,11 @@ fn undoing_a_clip_move_keeps_every_instrument_and_its_editor_state() {
             "instrument {i} kept"
         );
     }
-    assert!(!app.tracks[a].show_editor, "a hidden editor stays hidden");
-    assert!(app.tracks[b].show_editor, "an open editor stays open");
+    assert!(
+        !app.tracks[a].view.show_editor,
+        "a hidden editor stays hidden"
+    );
+    assert!(app.tracks[b].view.show_editor, "an open editor stays open");
     assert_eq!(
         control.value.get(),
         0.75,
@@ -64,7 +67,7 @@ fn undoing_a_clip_move_keeps_every_instrument_and_its_editor_state() {
         assert!(Arc::ptr_eq(&app.tracks[i].track, &handles[i]));
         assert!(Arc::ptr_eq(&clap_handle(&app, i), &slots[i]));
     }
-    assert!(!app.tracks[a].show_editor && app.tracks[b].show_editor);
+    assert!(!app.tracks[a].view.show_editor && app.tracks[b].view.show_editor);
     assert_eq!(control.value.get(), 0.75);
 }
 
@@ -186,7 +189,7 @@ fn undoing_an_added_track_removes_only_it_and_redo_never_opens_its_editor() {
     assert!(Arc::ptr_eq(&clap_handle(&app, 0), &kept_slot));
     assert_eq!(app.retired_tracks.len(), 1, "dropped a frame later");
     assert!(
-        !app.retired_tracks[0].show_editor,
+        !app.retired_tracks[0].view.show_editor,
         "its editor closed first"
     );
 
@@ -199,7 +202,7 @@ fn undoing_an_added_track_removes_only_it_and_redo_never_opens_its_editor() {
         crate::BUNDLED_TRIADIC_SYNTH_ID
     );
     assert!(
-        app.tracks.iter().all(|t| !t.show_editor),
+        app.tracks.iter().all(|t| !t.view.show_editor),
         "redo must not open an editor"
     );
 }
@@ -288,7 +291,10 @@ fn undoing_an_instrument_swap_brings_back_the_old_plugin_with_its_state() {
             Some(stem.as_str()),
             "round {round}: pad 3 keeps its sample"
         );
-        assert!(!app.tracks[idx].show_editor, "undo never opens an editor");
+        assert!(
+            !app.tracks[idx].view.show_editor,
+            "undo never opens an editor"
+        );
 
         app.redo();
         assert_eq!(
@@ -296,7 +302,10 @@ fn undoing_an_instrument_swap_brings_back_the_old_plugin_with_its_state() {
             crate::BUNDLED_TRIADIC_SYNTH_ID
         );
         assert!(Arc::ptr_eq(&app.tracks[idx].track, &track_handle));
-        assert!(!app.tracks[idx].show_editor, "redo never opens an editor");
+        assert!(
+            !app.tracks[idx].view.show_editor,
+            "redo never opens an editor"
+        );
     }
     std::fs::remove_file(&wav).ok();
 }

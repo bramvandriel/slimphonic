@@ -51,20 +51,23 @@ fn a_swap_resets_every_piece_of_editor_state() {
     assert_eq!(view.bundled_kind, Some(BundledInstrumentKind::TriadicSynth));
     assert_eq!(view.effective_tab, WrapperTab::Native, "our panel");
     let track = &mut app.tracks[idx];
-    track.wrapper_tab = Some(WrapperTab::Generic);
-    track.test_note_held = true;
-    track.gui_hidden_since = Some(1.0);
+    track.view.wrapper_tab = Some(WrapperTab::Generic);
+    track.view.test_note_held = true;
+    track.view.gui_hidden_since = Some(1.0);
     let old_viewport = track.editor_viewport_id();
 
     swap_to_clap(&mut app, idx, &drumkit());
     let track = &app.tracks[idx];
-    assert_eq!(track.wrapper_tab, None);
-    assert_eq!(track.gui_hidden_since, None);
-    assert!(!track.test_note_held);
-    assert!(track.embedded_gui.is_none());
+    assert_eq!(track.view.wrapper_tab, None);
+    assert_eq!(track.view.gui_hidden_since, None);
+    assert!(!track.view.test_note_held);
+    assert!(track.view.embedded_gui.is_none());
     assert!(!track.param_undo.can_undo());
     assert_ne!(track.editor_viewport_id(), old_viewport, "a fresh window");
-    assert!(track.show_editor, "a picked instrument opens its editor");
+    assert!(
+        track.view.show_editor,
+        "a picked instrument opens its editor"
+    );
     let view = instrument_editor_view(track);
     assert_eq!(view.bundled_kind, Some(BundledInstrumentKind::DrumKit));
     assert_eq!(view.effective_tab, WrapperTab::Native, "the Drum Kit panel");
@@ -76,10 +79,10 @@ fn a_swap_resets_every_piece_of_editor_state() {
 fn a_swap_to_bus_closes_the_editor() {
     let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
     let idx = add_triadic(&mut app);
-    assert!(app.tracks[idx].show_editor);
+    assert!(app.tracks[idx].view.show_editor);
     let old_viewport = app.tracks[idx].editor_viewport_id();
     app.change_instrument(idx, InstrumentKind::Bus);
-    assert!(!app.tracks[idx].show_editor);
+    assert!(!app.tracks[idx].view.show_editor);
     assert_ne!(app.tracks[idx].editor_viewport_id(), old_viewport);
 }
 
@@ -90,7 +93,7 @@ fn undoing_a_swap_gives_the_restored_plugin_its_own_view() {
     let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
     let idx = add_triadic(&mut app);
     swap_to_clap(&mut app, idx, &drumkit());
-    app.tracks[idx].wrapper_tab = Some(WrapperTab::Generic);
+    app.tracks[idx].view.wrapper_tab = Some(WrapperTab::Generic);
     app.undo();
     let view = instrument_editor_view(&app.tracks[idx]);
     assert_eq!(view.bundled_kind, Some(BundledInstrumentKind::TriadicSynth));
@@ -113,14 +116,14 @@ fn triadic_then_swap_to_vital_shows_vitals_own_gui() {
         let before = instrument_editor_view(&app.tracks[idx]);
         assert!(!before.gui_supported);
         if pick_generic_first {
-            app.tracks[idx].wrapper_tab = Some(WrapperTab::Generic);
+            app.tracks[idx].view.wrapper_tab = Some(WrapperTab::Generic);
         }
         swap_to_clap(&mut app, idx, &vital);
         let view = instrument_editor_view(&app.tracks[idx]);
         assert!(view.gui_supported, "Vital has a native GUI");
         assert_eq!(view.bundled_kind, None);
         assert_eq!(view.effective_tab, WrapperTab::Native);
-        assert!(app.tracks[idx].show_editor);
+        assert!(app.tracks[idx].view.show_editor);
 
         // And back: our own panel, not an attempt to embed Vital's.
         app.change_instrument_to_clap_plugin(
@@ -149,7 +152,7 @@ fn swap_from_vital_to_surge_stays_native() {
     let idx = add_triadic(&mut app);
     swap_to_clap(&mut app, idx, &vital);
     assert!(instrument_editor_view(&app.tracks[idx]).gui_supported);
-    app.tracks[idx].wrapper_tab = Some(WrapperTab::Generic);
+    app.tracks[idx].view.wrapper_tab = Some(WrapperTab::Generic);
     swap_to_clap(&mut app, idx, &surge);
     let view = instrument_editor_view(&app.tracks[idx]);
     assert!(view.gui_supported, "Surge XT has a native GUI");

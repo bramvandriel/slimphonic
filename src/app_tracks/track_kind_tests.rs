@@ -145,7 +145,10 @@ pub(crate) fn a_sample_track_has_no_instrument() {
     assert!(app.tracks[idx].kind == TrackKind::Sample);
     // The clip player is its only sound source.
     assert!(matches!(app.tracks[idx].slot, InstrumentSlot::Empty));
-    assert!(!app.tracks[idx].show_editor, "nothing to open an editor on");
+    assert!(
+        !app.tracks[idx].view.show_editor,
+        "nothing to open an editor on"
+    );
     assert_eq!(app.tracks[idx].name, "Samples");
 }
 

@@ -899,50 +899,10 @@ struct Track {
     kind: TrackKind,
     /// Every destination this track feeds (each at most once).
     route_targets: Vec<RouteEdge>,
-    /// Whether the instrument editor window is open (every editor is its
-    /// own native window).
-    show_editor: bool,
-    /// Whether the editor's "Test Note" button is held.
-    test_note_held: bool,
-    /// The Sampler editor's piano strip key the mouse is holding, on this track.
-    sampler_strip_key_held: Option<(Arc<audio::TrackHandle>, u8)>,
-    /// The Sampler panel's decoded waveform, re-decoded only when the
-    /// sample changes.
-    sampler_waveform_cache: ui::sampler_ui::WaveformCache,
-    /// The wrapper tab showing; `None` = Native if the plugin has a GUI,
-    /// else Generic.
-    wrapper_tab: Option<WrapperTab>,
-    /// The plugin's embedded native GUI, live while the Native tab shows.
-    embedded_gui: Option<embedded_gui::EmbeddedPluginGui>,
-    /// `ui_time` since when that GUI has been hidden (window closed, or the
-    /// Generic tab showing); `None` while it shows or once it is gone.
-    /// `SlimphonicApp::destroy_long_hidden_editors` tears it down after
-    /// `GUI_DESTROY_AFTER_HIDDEN_SECS` with the window closed.
-    gui_hidden_since: Option<f64>,
-    /// Physical key -> the exact note it sent while the plugin's own
-    /// native GUI had focus and its keyboard pill was not selected -- the
-    /// wrapper-focused counterpart of `SlimphonicApp::keyboard_held_
-    /// notes`, kept separate because it targets *this* track
-    /// specifically rather than whichever track the Tracks pane has
-    /// selected.
-    wrapper_keyboard_held_notes: crate::computer_keyboard::HeldKeys,
     /// The editor window's own undo of its instrument's parameters; kept
     /// across closing and reopening the window, emptied when the
     /// instrument is replaced (`ParamUndo::bind`).
     param_undo: param_undo::ParamUndo,
-    /// Bumped on every instrument swap, so the new instrument's editor is
-    /// a fresh viewport (`instrument_viewport_id`): opened at its own size,
-    /// with its own app id for docking, never the old plugin's window.
-    editor_generation: u64,
-    /// VU-meter ballistics for the mixer strip's Pan (left channel) and
-    /// Gain (right channel) knobs -- independent so one channel's decay
-    /// never drags the other's reading down with it.
-    vu_peak_hold_l: metering::PeakHold,
-    vu_peak_hold_r: metering::PeakHold,
-    /// VU-meter ballistics for a bound Recording track's input knob (see
-    /// `Track::shows_input_knobs`).
-    input_vu_peak_hold: metering::PeakHold,
-
     /// Placements of library MIDI clips on this lane.
     midi_instances: Vec<MidiClipInstance>,
     /// Placements of library samples (Sample and Recording tracks only).
@@ -965,6 +925,11 @@ struct Track {
     groovebox_lanes: app_groovebox::UndoLanes,
     /// Set while the track plays a rendered file instead of its plugins.
     frozen: Option<Frozen>,
+    /// Declared last on purpose: fields drop in order, and the plugin's native GUI
+    /// (`view.embedded_gui`) must go before its companion window; Vital crashed
+    /// with `BadWindow` when the window went first (`reset_editor_for_new_instrument`).
+    /// `track` and `slot` above drop before it, as they always did.
+    view: app_state::TrackView,
 }
 
 impl Track {
@@ -1075,28 +1040,7 @@ impl Track {
                 target: RouteTarget::Master,
                 gain: 100.0,
             }],
-            show_editor: false,
-            test_note_held: false,
-            sampler_strip_key_held: None,
-            sampler_waveform_cache: ui::sampler_ui::WaveformCache::default(),
-            wrapper_tab: None,
-            embedded_gui: None,
-            gui_hidden_since: None,
-            wrapper_keyboard_held_notes: Default::default(),
             param_undo: Default::default(),
-            editor_generation: 0,
-            vu_peak_hold_l: metering::PeakHold::new(
-                metering::VU_HOLD_SECONDS,
-                metering::VU_DECAY_DB_PER_SECOND,
-            ),
-            vu_peak_hold_r: metering::PeakHold::new(
-                metering::VU_HOLD_SECONDS,
-                metering::VU_DECAY_DB_PER_SECOND,
-            ),
-            input_vu_peak_hold: metering::PeakHold::new(
-                metering::VU_HOLD_SECONDS,
-                metering::VU_DECAY_DB_PER_SECOND,
-            ),
             midi_instances: Vec::new(),
             sample_instances: Vec::new(),
             automation_targets: Vec::new(),
@@ -1106,6 +1050,7 @@ impl Track {
             groovebox: None,
             groovebox_lanes: Default::default(),
             frozen: None,
+            view: app_state::TrackView::new(),
         }
     }
 
@@ -1123,9 +1068,9 @@ impl Track {
     /// was never created.
     fn close_editor(&mut self) {
         self.track.with_native_gui_mut(|gui| gui.destroy());
-        self.embedded_gui = None;
-        self.gui_hidden_since = None;
-        self.show_editor = false;
+        self.view.embedded_gui = None;
+        self.view.gui_hidden_since = None;
+        self.view.show_editor = false;
     }
 
     /// Forgets everything the instrument editor knew about the outgoing
@@ -1140,20 +1085,20 @@ impl Track {
     /// caller starts the recreate cooldown, `any_gui_destroyed_at`).
     fn reset_editor_for_new_instrument(&mut self) -> bool {
         self.track.with_native_gui_mut(|gui| gui.destroy());
-        let destroyed = self.embedded_gui.take().is_some();
-        self.gui_hidden_since = None;
-        self.wrapper_tab = None;
-        self.wrapper_keyboard_held_notes = Default::default();
-        self.test_note_held = false;
-        self.sampler_waveform_cache = Default::default();
+        let destroyed = self.view.embedded_gui.take().is_some();
+        self.view.gui_hidden_since = None;
+        self.view.wrapper_tab = None;
+        self.view.wrapper_keyboard_held_notes = Default::default();
+        self.view.test_note_held = false;
+        self.view.sampler_waveform_cache = Default::default();
         self.param_undo = Default::default();
-        self.editor_generation += 1;
+        self.view.editor_generation += 1;
         destroyed
     }
 
     /// This track's instrument editor viewport, for its current instrument.
     fn editor_viewport_id(&self) -> egui::ViewportId {
-        instrument_viewport_id(self.id, self.editor_generation)
+        instrument_viewport_id(self.id, self.view.editor_generation)
     }
 
     /// Closes the editor window without destroying the native GUI, so
@@ -1161,12 +1106,12 @@ impl Track {
     /// `destroy_long_hidden_editors` has torn it down. `now` (`ui_time`)
     /// starts that clock, unless the Generic tab already hid the GUI.
     fn hide_editor(&mut self, now: f64) {
-        if let Some(win) = self.embedded_gui.as_mut() {
+        if let Some(win) = self.view.embedded_gui.as_mut() {
             win.hide();
-            self.gui_hidden_since.get_or_insert(now);
+            self.view.gui_hidden_since.get_or_insert(now);
         }
         self.track.with_native_gui_mut(|gui| gui.hide());
-        self.show_editor = false;
+        self.view.show_editor = false;
     }
 }
 

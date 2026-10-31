@@ -1018,7 +1018,7 @@ fn deleting_a_group_whose_member_has_its_editor_open_keeps_the_hierarchy() {
     let (mut app, ids) = app_with(3);
     let g = group(&mut app, &[ids[0], ids[2]]);
     let member = app.tracks.iter().position(|t| t.id == ids[2]).unwrap();
-    app.tracks[member].show_editor = true;
+    app.tracks[member].view.show_editor = true;
     let doomed = crate::track_hierarchy::close_over_subtrees(&app.tracks, &[g]);
     app.delete_tracks(&doomed, false);
     assert!(app.tracks.iter().any(|t| t.id == g), "the Group waits too");

@@ -1186,8 +1186,14 @@ fn draw_mixer_row(
     // ballistics so one channel's decay never drags the
     // other's meter down with it.
     let dt = ui.input(|i| i.stable_dt);
-    let held_db_l = track.vu_peak_hold_l.update(track.track.level_l_dbfs(), dt);
-    let held_db_r = track.vu_peak_hold_r.update(track.track.level_r_dbfs(), dt);
+    let held_db_l = track
+        .view
+        .vu_peak_hold_l
+        .update(track.track.level_l_dbfs(), dt);
+    let held_db_r = track
+        .view
+        .vu_peak_hold_r
+        .update(track.track.level_r_dbfs(), dt);
     let (pan_vu_fill, pan_vu_clipping, pan_vu_t) = vu_fill_and_clip(held_db_l, track_color(track));
     let (vol_vu_fill, vol_vu_clipping, vol_vu_t) = vu_fill_and_clip(held_db_r, track_color(track));
     if pan_vu_t > 0.0 || vol_vu_t > 0.0 {

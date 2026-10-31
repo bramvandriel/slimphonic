@@ -98,7 +98,7 @@ impl SlimphonicApp {
             return;
         };
         let track = self.tracks.iter().find(|t| t.id == play.track_id);
-        let alive = track.is_some_and(|t| t.groovebox.is_some() && t.show_editor);
+        let alive = track.is_some_and(|t| t.groovebox.is_some() && t.view.show_editor);
         let transport = self
             .audio
             .as_ref()
@@ -170,7 +170,7 @@ mod tests {
         let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
         let idx = app.add_track_with_clap_plugin(&drumkit, crate::BUNDLED_GROOVEBOX_ID, "Beat");
         let id = app.tracks[idx].id;
-        app.tracks[idx].show_editor = true;
+        app.tracks[idx].view.show_editor = true;
         (app, idx, id)
     }
 
@@ -217,7 +217,7 @@ mod tests {
         app.playing = true;
         app.step_groovebox_play();
         assert!(app.groovebox_play.is_some());
-        app.tracks[idx].show_editor = false;
+        app.tracks[idx].view.show_editor = false;
         app.step_groovebox_play();
         assert!(app.groovebox_play.is_none());
     }
@@ -233,7 +233,7 @@ mod tests {
             .join("plugins/slimphonic_drumkit/drumkit.clap");
         let idx = app.add_track_with_clap_plugin(&drumkit, crate::BUNDLED_GROOVEBOX_ID, "Beat");
         let id = app.tracks[idx].id;
-        app.tracks[idx].show_editor = true;
+        app.tracks[idx].view.show_editor = true;
         light(&mut app, idx, 0, 0);
         app.playhead_beats = 5.0;
 

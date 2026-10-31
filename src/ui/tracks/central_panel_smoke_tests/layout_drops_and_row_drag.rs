@@ -212,7 +212,7 @@ fn release_wav_with_editor(
             editor_rect,
         )
     });
-    app.tracks[editor_track].show_editor = true;
+    app.tracks[editor_track].view.show_editor = true;
     app.dragging = Some(DragPayload::Wav(path));
     let button = |pressed| egui::Event::PointerButton {
         pos,
@@ -756,11 +756,14 @@ fn a_click_on_the_name_still_selects_then_opens() {
     let undo_depth = app.app_undo_stack.len();
     click(&mut app, &ctx, name_pos(&probe, 0));
     assert_eq!(selected_rows(&app), vec![0]);
-    assert!(!app.tracks[0].show_editor, "the first click only selects");
+    assert!(
+        !app.tracks[0].view.show_editor,
+        "the first click only selects"
+    );
     frame(&mut app, &ctx, Vec::new());
     click(&mut app, &ctx, name_pos(&probe, 0));
     assert!(
-        app.tracks[0].show_editor,
+        app.tracks[0].view.show_editor,
         "a click on the selected name opens it"
     );
     assert!(app.dragging.is_none());
@@ -787,7 +790,7 @@ fn a_slow_name_drag_never_opens_or_renames() {
         2.0,
     );
     assert_eq!(app.tracks[2].id, synth, "the track moved");
-    assert!(!app.tracks[2].show_editor, "no editor");
+    assert!(!app.tracks[2].view.show_editor, "no editor");
     assert!(!app.renames.track_rename.is(&synth), "no rename");
     let _ = std::fs::remove_file(path);
 }

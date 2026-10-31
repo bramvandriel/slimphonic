@@ -792,7 +792,7 @@ impl SlimphonicApp {
         let instruments = self
             .tracks
             .iter()
-            .filter(|t| t.show_editor)
+            .filter(|t| t.view.show_editor)
             .map(|t| EditorWindow::Instrument(t.id));
         let effects = self
             .all_effect_slots()
@@ -835,7 +835,7 @@ impl SlimphonicApp {
         match which {
             EditorWindow::Instrument(id) => {
                 if let Some(track) = self.tracks.iter_mut().find(|t| t.id == id) {
-                    track.show_editor = true;
+                    track.view.show_editor = true;
                 }
                 // Opening a synth leaves the Tracks pane: drop the clip cursor.
                 self.loaded_clip = None;
@@ -881,7 +881,7 @@ impl SlimphonicApp {
         self.freeze.notice = None;
         let now = self.ui_time;
         for track in &mut self.tracks {
-            if track.show_editor && keep != Some(EditorWindow::Instrument(track.id)) {
+            if track.view.show_editor && keep != Some(EditorWindow::Instrument(track.id)) {
                 track.hide_editor(now);
             }
         }
@@ -964,7 +964,7 @@ impl SlimphonicApp {
         for track in &mut self.tracks {
             // The Generic tab hides the GUI too, but the open wrapper still
             // asks it for its size every frame, which would recreate it.
-            if track.show_editor || !overdue(track.gui_hidden_since) {
+            if track.view.show_editor || !overdue(track.view.gui_hidden_since) {
                 continue;
             }
             let source = track.slot.handle().map(|h| &h.source);
@@ -1193,7 +1193,7 @@ impl SlimphonicApp {
         let source = handle.source.clone();
         let display_name = handle.display_name.clone();
         let sample_path = handle.sample_path.lock_ignore_poison().clone();
-        let (editor_was_open, tab) = (track.show_editor, track.wrapper_tab);
+        let (editor_was_open, tab) = (track.view.show_editor, track.view.wrapper_tab);
         // Its first load already reported the sample's warnings.
         let mut ignored = crate::load_safety::LoadWarnings::default();
         let refused = self.load_instrument_onto_track(
@@ -1208,8 +1208,8 @@ impl SlimphonicApp {
             return;
         };
         let track = &mut self.tracks[idx];
-        track.wrapper_tab = tab;
-        track.show_editor = editor_was_open;
+        track.view.wrapper_tab = tab;
+        track.view.show_editor = editor_was_open;
         self.status_message = Some(if refused {
             format!("{display_name} refused its saved state; loaded its saved parameter values.")
         } else {
@@ -1573,7 +1573,7 @@ impl SlimphonicApp {
                     self.any_gui_destroyed_at = Some(self.ui_time);
                 }
                 // Nothing left to edit.
-                track.show_editor = false;
+                track.view.show_editor = false;
                 track.track.set_instrument(None);
                 track.slot = InstrumentSlot::Empty;
                 track.groovebox = None;
@@ -1699,8 +1699,8 @@ impl SlimphonicApp {
         // it in order: a group delete removes children before their parent,
         // and the parent going now with a child still pending would leave
         // that child pointing at a missing parent.
-        if self.tracks[idx].show_editor || !self.pending_track_removal.is_empty() {
-            if self.tracks[idx].show_editor {
+        if self.tracks[idx].view.show_editor || !self.pending_track_removal.is_empty() {
+            if self.tracks[idx].view.show_editor {
                 self.tracks[idx].close_editor();
                 self.any_gui_destroyed_at = Some(self.ui_time);
             }

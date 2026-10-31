@@ -2042,7 +2042,7 @@ impl crate::SlimphonicApp {
         let rects = self
             .tracks
             .iter()
-            .filter(|t| t.show_editor)
+            .filter(|t| t.view.show_editor)
             .filter_map(|t| editor_inner_rect(ctx, t.editor_viewport_id()));
         drop_claimed_by_viewport(root_global_cursor_pos(ctx), rects)
     }
@@ -4184,7 +4184,10 @@ pub(crate) fn instrument_editor_view(track: &crate::Track) -> InstrumentEditorVi
         .handle()
         .and_then(|handle| BundledInstrumentKind::from_plugin_id(handle.plugin_id()));
     let first_tab = wrapper_first_tab(gui_supported, bundled_kind.is_some());
-    let effective_tab = track.wrapper_tab.unwrap_or(default_wrapper_tab(first_tab));
+    let effective_tab = track
+        .view
+        .wrapper_tab
+        .unwrap_or(default_wrapper_tab(first_tab));
     InstrumentEditorView {
         gui_supported,
         bundled_kind,
@@ -4939,7 +4942,7 @@ impl SlimphonicApp {
             let outcome = draw_instrument_window(ctx, track, &frame, window_placements);
             // A closed or hidden window reports no key, which releases a held one.
             crate::app_clip_preview::step_strip_key(
-                &mut track.sampler_strip_key_held,
+                &mut track.view.sampler_strip_key_held,
                 &track.track,
                 outcome.sampler_strip_key,
             );
@@ -5156,10 +5159,10 @@ fn draw_instrument_window(
     // closes a viewport for good, and a companion window reparenting
     // against a mid-teardown wrapper produced a `BadWindow` panic.
     // The wrapper closes only once `embedded_gui` is `None` too.
-    let editor_visible_now = track.show_editor;
+    let editor_visible_now = track.view.show_editor;
     let viewport_id = track.editor_viewport_id();
     let visible_sent_id = egui::Id::new("instrument_window_visible_sent").with(viewport_id);
-    if !editor_visible_now && track.embedded_gui.is_none() {
+    if !editor_visible_now && track.view.embedded_gui.is_none() {
         // The viewport closes; a new one starts from its builder.
         ctx.memory_mut(|m| m.data.remove::<bool>(visible_sent_id));
         return outcome;
@@ -5301,15 +5304,15 @@ fn draw_instrument_window(
         .with_one_core(slot.handle().and_then(|h| {
             crate::app_tracks::one_core_of(&h.source, crate::app_tracks::KEEP_ON_ONE_CORE, prefs)
         }));
-    let test_note_held = &mut track.test_note_held;
-    let sampler_waveform_cache = &mut track.sampler_waveform_cache;
-    let wrapper_tab = &mut track.wrapper_tab;
-    let embedded_gui = &mut track.embedded_gui;
-    let gui_hidden_since = &mut track.gui_hidden_since;
+    let test_note_held = &mut track.view.test_note_held;
+    let sampler_waveform_cache = &mut track.view.sampler_waveform_cache;
+    let wrapper_tab = &mut track.view.wrapper_tab;
+    let embedded_gui = &mut track.view.embedded_gui;
+    let gui_hidden_since = &mut track.view.gui_hidden_since;
     let mut keys_to_plugin_picked = None;
     let mut head_actions = GenericHeadActions::default();
     let mut missing_action: Option<MissingAction> = None;
-    let wrapper_keyboard_held_notes = &mut track.wrapper_keyboard_held_notes;
+    let wrapper_keyboard_held_notes = &mut track.view.wrapper_keyboard_held_notes;
     // The engine's handle, named apart from the GUI-side `track`.
     let track_handle = &track.track;
     let preset_host = InstrumentPresetHost::new(track_handle, heartbeat, ctx);

@@ -247,8 +247,8 @@ impl SlimphonicApp {
         self.playhead_beats = beat;
         // Snap every VU meter dark immediately.
         for track in &mut self.tracks {
-            track.vu_peak_hold_l.reset();
-            track.vu_peak_hold_r.reset();
+            track.view.vu_peak_hold_l.reset();
+            track.view.vu_peak_hold_r.reset();
         }
         self.master_meters.reset_vu();
         if was_playing {

@@ -385,7 +385,7 @@ pub(crate) fn loading_a_real_instrument_opens_its_editor() {
     let mut app = SlimphonicApp::new(ctx, None, None);
     let idx = app.add_track(InstrumentKind::TriadicSynth);
     assert!(
-        app.tracks[idx].show_editor,
+        app.tracks[idx].view.show_editor,
         "expected add_track to open the new instrument's editor"
     );
 }
@@ -397,15 +397,15 @@ pub(crate) fn loading_a_second_instrument_closes_the_first_editor() {
     let ctx = egui::Context::default();
     let mut app = SlimphonicApp::new(ctx, None, None);
     let idx_a = app.add_track(InstrumentKind::TriadicSynth);
-    assert!(app.tracks[idx_a].show_editor);
+    assert!(app.tracks[idx_a].view.show_editor);
 
     let idx_b = app.add_track(InstrumentKind::TriadicSynth);
     assert!(
-        app.tracks[idx_b].show_editor,
+        app.tracks[idx_b].view.show_editor,
         "the new instrument's editor should be open"
     );
     assert!(
-        !app.tracks[idx_a].show_editor,
+        !app.tracks[idx_a].view.show_editor,
         "the previous one's editor should have been closed"
     );
 }
@@ -418,7 +418,7 @@ pub(crate) fn sampler_never_auto_opens_its_editor() {
     let mut app = SlimphonicApp::new(ctx, None, None);
     let idx = app.add_track(InstrumentKind::Sampler);
     assert!(
-        !app.tracks[idx].show_editor,
+        !app.tracks[idx].view.show_editor,
         "the Sampler must not auto-open its editor on load"
     );
 }
@@ -429,11 +429,11 @@ pub(crate) fn opening_an_instrument_editor_unloads_the_clip_cursor() {
     let ctx = egui::Context::default();
     let mut app = SlimphonicApp::new(ctx, None, None);
     let idx = app.add_track(InstrumentKind::Sampler);
-    app.tracks[idx].show_editor = false; // add_track itself already opened it — start clean
+    app.tracks[idx].view.show_editor = false; // add_track itself already opened it — start clean
 
     app.loaded_clip = Some(crate::app_clips::LoadedClip::new(ClipRef::Midi(1)));
     app.open_editor_exclusively(idx);
-    assert!(app.tracks[idx].show_editor);
+    assert!(app.tracks[idx].view.show_editor);
     assert!(app.loaded_clip.is_none());
 }
 
@@ -444,13 +444,13 @@ pub(crate) fn opening_a_piano_roll_hides_an_open_instrument_editor() {
     let mut app = SlimphonicApp::new(ctx, None, None);
     let idx = app.add_track(InstrumentKind::TriadicSynth);
     assert!(
-        app.tracks[idx].show_editor,
+        app.tracks[idx].view.show_editor,
         "add_track should have opened it"
     );
 
     app.create_midi_clip(None);
     assert!(
-        !app.tracks[idx].show_editor,
+        !app.tracks[idx].view.show_editor,
         "opening the piano roll should hide the instrument editor"
     );
 }

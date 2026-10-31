@@ -1,0 +1,71 @@
+//! A track's per-frame GUI state: the instrument editor window, its embedded
+//! native GUI and the meters' ballistics. Never saved, never in an undo
+//! snapshot (`AppSnapshot`); it lives apart from the session model and the
+//! engine handle on `Track`.
+
+use std::sync::Arc;
+
+use crate::{audio, embedded_gui, metering, ui, WrapperTab};
+
+pub(crate) struct TrackView {
+    /// Whether the instrument editor window is open (every editor is its
+    /// own native window).
+    pub(crate) show_editor: bool,
+    /// Whether the editor's "Test Note" button is held.
+    pub(crate) test_note_held: bool,
+    /// The Sampler editor's piano strip key the mouse is holding, on this track.
+    pub(crate) sampler_strip_key_held: Option<(Arc<audio::TrackHandle>, u8)>,
+    /// The Sampler panel's decoded waveform, re-decoded only when the
+    /// sample changes.
+    pub(crate) sampler_waveform_cache: ui::sampler_ui::WaveformCache,
+    /// The wrapper tab showing; `None` = Native if the plugin has a GUI,
+    /// else Generic.
+    pub(crate) wrapper_tab: Option<WrapperTab>,
+    /// The plugin's embedded native GUI, live while the Native tab shows.
+    pub(crate) embedded_gui: Option<embedded_gui::EmbeddedPluginGui>,
+    /// `ui_time` since when that GUI has been hidden (window closed, or the
+    /// Generic tab showing); `None` while it shows or once it is gone.
+    /// `SlimphonicApp::destroy_long_hidden_editors` tears it down after
+    /// `GUI_DESTROY_AFTER_HIDDEN_SECS` with the window closed.
+    pub(crate) gui_hidden_since: Option<f64>,
+    /// Physical key -> the exact note it sent while the plugin's own
+    /// native GUI had focus and its keyboard pill was not selected -- the
+    /// wrapper-focused counterpart of `SlimphonicApp::keyboard_held_
+    /// notes`, kept separate because it targets *this* track
+    /// specifically rather than whichever track the Tracks pane has
+    /// selected.
+    pub(crate) wrapper_keyboard_held_notes: crate::computer_keyboard::HeldKeys,
+    /// Bumped on every instrument swap, so the new instrument's editor is
+    /// a fresh viewport (`instrument_viewport_id`): opened at its own size,
+    /// with its own app id for docking, never the old plugin's window.
+    pub(crate) editor_generation: u64,
+    /// VU-meter ballistics for the mixer strip's Pan (left channel) and
+    /// Gain (right channel) knobs -- independent so one channel's decay
+    /// never drags the other's reading down with it.
+    pub(crate) vu_peak_hold_l: metering::PeakHold,
+    pub(crate) vu_peak_hold_r: metering::PeakHold,
+    /// VU-meter ballistics for a bound Recording track's input knob (see
+    /// `Track::shows_input_knobs`).
+    pub(crate) input_vu_peak_hold: metering::PeakHold,
+}
+
+impl TrackView {
+    pub(crate) fn new() -> Self {
+        let hold =
+            || metering::PeakHold::new(metering::VU_HOLD_SECONDS, metering::VU_DECAY_DB_PER_SECOND);
+        Self {
+            show_editor: false,
+            test_note_held: false,
+            sampler_strip_key_held: None,
+            sampler_waveform_cache: ui::sampler_ui::WaveformCache::default(),
+            wrapper_tab: None,
+            embedded_gui: None,
+            gui_hidden_since: None,
+            wrapper_keyboard_held_notes: Default::default(),
+            editor_generation: 0,
+            vu_peak_hold_l: hold(),
+            vu_peak_hold_r: hold(),
+            input_vu_peak_hold: hold(),
+        }
+    }
+}

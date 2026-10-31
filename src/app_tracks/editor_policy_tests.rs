@@ -68,7 +68,7 @@ fn a_click_anywhere_keeps_the_editor_open_and_does_not_destroy_it() {
     let idx = app.add_track(InstrumentKind::TriadicSynth);
     let id = app.tracks[idx].id;
     let handle = app.tracks[idx].track.clone();
-    let generation = app.tracks[idx].editor_generation;
+    let generation = app.tracks[idx].view.editor_generation;
     assert_eq!(app.open_editor_window(), Some(EditorWindow::Instrument(id)));
     for pos in [
         egui::pos2(100.0, 300.0),
@@ -80,7 +80,7 @@ fn a_click_anywhere_keeps_the_editor_open_and_does_not_destroy_it() {
         assert_eq!(app.open_editor_window(), Some(EditorWindow::Instrument(id)));
     }
     assert!(Arc::ptr_eq(&app.tracks[idx].track, &handle));
-    assert_eq!(app.tracks[idx].editor_generation, generation);
+    assert_eq!(app.tracks[idx].view.editor_generation, generation);
 }
 
 #[test]
@@ -217,7 +217,7 @@ fn opening_a_piano_roll_closes_the_instrument_editor_and_the_reverse() {
         Some(EditorWindow::PianoRoll(clip))
     );
     assert!(
-        !app.tracks[idx].show_editor,
+        !app.tracks[idx].view.show_editor,
         "the instrument editor was hidden"
     );
 

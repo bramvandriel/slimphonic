@@ -578,7 +578,7 @@ fn draw_input_knobs(
         )
     });
     let gain_vu = track.track.input_capture().map(|capture| {
-        let held_db = track.input_vu_peak_hold.update(
+        let held_db = track.view.input_vu_peak_hold.update(
             metering::dbfs_peak(&[capture.peak()]),
             ui.input(|inp| inp.stable_dt),
         );
@@ -2540,7 +2540,7 @@ fn draw_lane_contents(
     );
     // A Groovebox whose window is shown has its temporary MIDI where it plays: the bar
     // under the playhead, or where its Play began.
-    if let Some(groovebox) = track.groovebox.as_ref().filter(|_| track.show_editor) {
+    if let Some(groovebox) = track.groovebox.as_ref().filter(|_| track.view.show_editor) {
         let anchor = row
             .groovebox_play
             .filter(|&(id, _)| id == track.id)

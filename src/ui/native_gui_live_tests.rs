@@ -588,7 +588,11 @@ fn instrument_swap_live_gives_each_plugin_its_own_view() {
             let app = self.app.as_ref().unwrap();
             let track = &app.tracks[0];
             let view = instrument_editor_view(track);
-            let companion = track.embedded_gui.as_ref().map(|w| w.window_id() as u32);
+            let companion = track
+                .view
+                .embedded_gui
+                .as_ref()
+                .map(|w| w.window_id() as u32);
             let seen = companion.map(|id| self.probe.seen(id));
             if self.frame == 1 || since == 0 {
                 eprintln!("[live] frame {}: view {view:?}", self.frame);
@@ -845,8 +849,12 @@ fn hidden_editor_live_reopens_the_same_gui() {
             }
             let since = self.frame - self.step_start;
             let track = &self.app.as_ref().unwrap().tracks[0];
-            let show_editor = track.show_editor;
-            let companion = track.embedded_gui.as_ref().map(|w| w.window_id() as u32);
+            let show_editor = track.view.show_editor;
+            let companion = track
+                .view
+                .embedded_gui
+                .as_ref()
+                .map(|w| w.window_id() as u32);
             let seen = companion.map(|id| self.probe.seen(id));
             match self.step {
                 Step::Open => {
@@ -1463,6 +1471,7 @@ fn native_gui_idle_cost_live() {
             }
             eframe::App::update(self.app.as_mut().unwrap(), ctx, frame);
             let companion = self.app.as_ref().unwrap().tracks[0]
+                .view
                 .embedded_gui
                 .as_ref()
                 .map(|w| w.window_id() as u32);
@@ -1893,6 +1902,7 @@ fn destroyed_editor_live_recreates() {
         }
         fn companion(&self) -> Option<u32> {
             self.app.as_ref()?.tracks[0]
+                .view
                 .embedded_gui
                 .as_ref()
                 .map(|w| w.window_id() as u32)
@@ -2148,16 +2158,16 @@ fn destroyed_editor_live_recreates() {
                     if elapsed >= Duration::from_secs(self.phase_secs) {
                         // The app's own destroy, its clock run out.
                         let app = self.app.as_mut().unwrap();
-                        let stamped = app.tracks[0].gui_hidden_since.is_some();
+                        let stamped = app.tracks[0].view.gui_hidden_since.is_some();
                         let start = Instant::now();
                         // Backdated, so the recreate cooldown starts now.
-                        if let Some(since) = app.tracks[0].gui_hidden_since.as_mut() {
+                        if let Some(since) = app.tracks[0].view.gui_hidden_since.as_mut() {
                             *since -= crate::app_tracks::GUI_DESTROY_AFTER_HIDDEN_SECS;
                         }
                         app.destroy_long_hidden_editors(app.ui_time);
                         let ms = start.elapsed().as_secs_f64() * 1e3;
-                        let destroyed = app.tracks[0].embedded_gui.is_none()
-                            && app.tracks[0].gui_hidden_since.is_none();
+                        let destroyed = app.tracks[0].view.embedded_gui.is_none()
+                            && app.tracks[0].view.gui_hidden_since.is_none();
                         let line = format!("{}: destroy took {ms:.1} ms", self.label());
                         self.report(line);
                         if !stamped || !destroyed {

@@ -136,11 +136,14 @@ fn opening_a_project_opens_no_instrument_editor() {
         let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
         app.add_track(crate::InstrumentKind::TriadicSynth);
         app.add_track(crate::InstrumentKind::TriadicSynth);
-        assert!(app.tracks.iter().any(|t| t.show_editor), "a pick opens one");
+        assert!(
+            app.tracks.iter().any(|t| t.view.show_editor),
+            "a pick opens one"
+        );
         let dir = empty_dir("no_editor");
         let reopened = save_and_reopen(&mut app, &dir);
         assert_eq!(reopened.tracks.len(), 2);
-        assert!(reopened.tracks.iter().all(|t| !t.show_editor));
+        assert!(reopened.tracks.iter().all(|t| !t.view.show_editor));
         std::fs::remove_dir_all(&dir).ok();
     });
 }

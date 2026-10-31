@@ -75,11 +75,11 @@ fn gui_calls(state: &FakeState) -> Vec<String> {
 fn destroy_long_hidden_editors_waits_out_the_clock() {
     let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
     let idx = app.add_track(InstrumentKind::Sampler);
-    app.tracks[idx].gui_hidden_since = Some(100.0);
+    app.tracks[idx].view.gui_hidden_since = Some(100.0);
 
     app.destroy_long_hidden_editors(100.0 + GUI_DESTROY_AFTER_HIDDEN_SECS - 1.0);
     assert!(
-        app.tracks[idx].gui_hidden_since.is_some(),
+        app.tracks[idx].view.gui_hidden_since.is_some(),
         "not destroyed yet"
     );
     assert!(app.any_gui_destroyed_at.is_none());
@@ -87,7 +87,7 @@ fn destroy_long_hidden_editors_waits_out_the_clock() {
     let now = 100.0 + GUI_DESTROY_AFTER_HIDDEN_SECS;
     app.destroy_long_hidden_editors(now);
     assert!(
-        app.tracks[idx].gui_hidden_since.is_none(),
+        app.tracks[idx].view.gui_hidden_since.is_none(),
         "close_editor clears it"
     );
     assert_eq!(
@@ -102,29 +102,29 @@ fn destroy_long_hidden_editors_only_destroys_one_per_call() {
     let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
     let a = app.add_track(InstrumentKind::Sampler);
     let b = app.add_track(InstrumentKind::TriadicSynth);
-    app.tracks[a].show_editor = false;
-    app.tracks[b].show_editor = false;
-    app.tracks[a].gui_hidden_since = Some(100.0);
-    app.tracks[b].gui_hidden_since = Some(100.0);
+    app.tracks[a].view.show_editor = false;
+    app.tracks[b].view.show_editor = false;
+    app.tracks[a].view.gui_hidden_since = Some(100.0);
+    app.tracks[b].view.gui_hidden_since = Some(100.0);
 
     let now = 100.0 + GUI_DESTROY_AFTER_HIDDEN_SECS;
     app.destroy_long_hidden_editors(now);
     let waiting = [a, b]
         .iter()
-        .filter(|&&i| app.tracks[i].gui_hidden_since.is_some())
+        .filter(|&&i| app.tracks[i].view.gui_hidden_since.is_some())
         .count();
     assert_eq!(waiting, 1, "one destroyed, the other waits its turn");
     app.destroy_long_hidden_editors(now + 0.016);
     assert!([a, b]
         .iter()
-        .all(|&i| app.tracks[i].gui_hidden_since.is_none()));
+        .all(|&i| app.tracks[i].view.gui_hidden_since.is_none()));
 }
 
 #[test]
 fn destroy_long_hidden_editors_leaves_a_never_hidden_editor_alone() {
     let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
     let idx = app.add_track(InstrumentKind::Sampler);
-    assert!(app.tracks[idx].gui_hidden_since.is_none());
+    assert!(app.tracks[idx].view.gui_hidden_since.is_none());
     app.destroy_long_hidden_editors(1000.0);
     assert!(app.any_gui_destroyed_at.is_none());
 }
@@ -140,7 +140,7 @@ fn a_destroyed_clap_instrument_gui_is_created_anew_on_reopen() {
     app.save.project_dir = Some(std::env::temp_dir());
     let id = app.tracks[idx].id;
     app.open_editor(EditorWindow::Instrument(id));
-    app.tracks[idx].wrapper_tab = Some(WrapperTab::Native);
+    app.tracks[idx].view.wrapper_tab = Some(WrapperTab::Native);
     app.tracks[idx].track.with_native_gui_mut(open_gui);
     assert_eq!(
         gui_calls(&state),
@@ -151,16 +151,16 @@ fn a_destroyed_clap_instrument_gui_is_created_anew_on_reopen() {
     app.ui_time = 10.0;
     app.close_editor();
     // The editor's own hide stamps this with an embedded window open.
-    app.tracks[idx].gui_hidden_since = Some(10.0);
+    app.tracks[idx].view.gui_hidden_since = Some(10.0);
     assert_eq!(gui_calls(&state), ["hide"]);
     let viewport = app.tracks[idx].editor_viewport_id();
 
     app.destroy_long_hidden_editors(10.0 + GUI_DESTROY_AFTER_HIDDEN_SECS);
     assert_eq!(gui_calls(&state), ["destroy"]);
     let track = &app.tracks[idx];
-    assert!(track.embedded_gui.is_none() && track.gui_hidden_since.is_none());
-    assert!(!track.show_editor);
-    assert_eq!(track.wrapper_tab, Some(WrapperTab::Native), "tab kept");
+    assert!(track.view.embedded_gui.is_none() && track.view.gui_hidden_since.is_none());
+    assert!(!track.view.show_editor);
+    assert_eq!(track.view.wrapper_tab, Some(WrapperTab::Native), "tab kept");
     assert_eq!(track.editor_viewport_id(), viewport, "same window id");
     assert!(app.any_gui_destroyed_at.is_some());
     assert!(!app.has_unsaved_work(), "a destroy is no edit");
@@ -257,21 +257,24 @@ fn a_hidden_gui_waits_while_shown_dragged_onto_external_or_opted_out() {
 
     // Its window open on the Generic tab.
     app.open_editor(EditorWindow::Instrument(id));
-    app.tracks[idx].wrapper_tab = Some(WrapperTab::Generic);
-    app.tracks[idx].gui_hidden_since = Some(1.0);
+    app.tracks[idx].view.wrapper_tab = Some(WrapperTab::Generic);
+    app.tracks[idx].view.gui_hidden_since = Some(1.0);
     app.destroy_long_hidden_editors(late);
-    assert!(app.tracks[idx].gui_hidden_since.is_some(), "window open");
+    assert!(
+        app.tracks[idx].view.gui_hidden_since.is_some(),
+        "window open"
+    );
 
     // Closed, but a drag is in flight.
     app.close_editor();
     app.dragging = Some(DragPayload::Wav("/nowhere/a.wav".into()));
     app.destroy_long_hidden_editors(late);
-    assert!(app.tracks[idx].gui_hidden_since.is_some(), "dragging");
+    assert!(app.tracks[idx].view.gui_hidden_since.is_some(), "dragging");
     app.dragging = None;
 
     // On the opt-out list.
     app.destroy_long_hidden_editors_except(late, &[FAKE_KEY]);
-    assert!(app.tracks[idx].gui_hidden_since.is_some(), "opted out");
+    assert!(app.tracks[idx].view.gui_hidden_since.is_some(), "opted out");
     assert!(
         !gui_calls(&state).contains(&"destroy".to_string()),
         "nothing destroyed while waiting"

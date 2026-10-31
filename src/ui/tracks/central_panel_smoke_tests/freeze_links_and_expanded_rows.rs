@@ -939,10 +939,10 @@ fn a_groups_name_button_opens_no_instrument_picker() {
     let (mut app, ctx, probe) = instrument_above_group();
     let name = name_pos(&probe, 1);
     let picker = egui::Id::new(("pick_instrument_popup", app.tracks[1].id));
-    let editors: Vec<bool> = app.tracks.iter().map(|t| t.show_editor).collect();
+    let editors: Vec<bool> = app.tracks.iter().map(|t| t.view.show_editor).collect();
     click(&mut app, &ctx, name);
     assert!(!ctx.memory(|m| m.is_popup_open(picker)));
-    let after: Vec<bool> = app.tracks.iter().map(|t| t.show_editor).collect();
+    let after: Vec<bool> = app.tracks.iter().map(|t| t.view.show_editor).collect();
     assert_eq!(after, editors, "no editor opened or closed");
     click_with(
         &mut app,
