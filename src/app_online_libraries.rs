@@ -865,6 +865,12 @@ pub(crate) fn unpack_pack(
 
 /// Runs the child's `check-libs` once: the WebKit version, or what is missing.
 fn check_libs() -> Result<String, String> {
+    // Under `cargo test` our own executable is the test harness: re-run with the child's
+    // variable it ignores it and runs the whole suite again (10 s of every core, until the
+    // timeout), and no web child could start from it anyway.
+    if cfg!(test) {
+        return Err("no web view under cargo test".into());
+    }
     let exe = crate::web_catalog::probe::own_executable().map_err(|e| e.to_string())?;
     let json = serde_json::to_string(&ChildArgs::CheckLibs).expect("serializes");
     let invocation = tools::Invocation::for_program(exe, Vec::<&str>::new())
