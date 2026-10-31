@@ -104,6 +104,25 @@ fn closing_the_project_deletes_the_cleaned_folder() {
 }
 
 #[test]
+fn closing_after_a_save_as_elsewhere_still_deletes_the_old_cleaned_folder() {
+    crate::settings::with_temp_config_home(|| {
+        let mut r = rig("save_as_close");
+        r.app.cleanup_unused_samples();
+        // Save As to a new folder moves the project; the parked files stay where they were.
+        let elsewhere = std::env::temp_dir().join(format!(
+            "slimphonic_cleanup_elsewhere_{}",
+            std::process::id()
+        ));
+        r.app.save.project_dir = Some(elsewhere);
+
+        r.app.reset_to_blank_project();
+
+        assert!(!r.dir.join("samples").join(".cleaned").exists());
+        assert!(r.kept.exists());
+    });
+}
+
+#[test]
 fn opening_a_project_deletes_a_cleaned_folder_a_crash_left() {
     crate::settings::with_temp_config_home(|| {
         let mut r = rig("leftover");

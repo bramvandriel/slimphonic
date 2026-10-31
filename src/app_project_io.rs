@@ -2136,11 +2136,20 @@ impl SlimphonicApp {
     /// The undo history the parked files belong to ends: deletes `.cleaned/`.
     /// Returns how many files went.
     pub(crate) fn purge_parked_samples(&mut self) -> usize {
-        self.save.parked_samples.clear();
-        match &self.save.project_dir {
-            Some(dir) => project::purge_cleaned_samples(dir),
-            None => 0,
-        }
+        // Every project a parked file came from, not only the current one: after a Save As
+        // to a new folder the parked files still sit in the old project's `.cleaned/`.
+        let mut dirs: Vec<PathBuf> = self
+            .save
+            .parked_samples
+            .drain(..)
+            .filter_map(|p| Some(p.parked.parent()?.parent()?.parent()?.to_path_buf()))
+            .collect();
+        dirs.extend(self.save.project_dir.clone());
+        dirs.sort();
+        dirs.dedup();
+        dirs.iter()
+            .map(|dir| project::purge_cleaned_samples(dir))
+            .sum()
     }
 
     /// Renames a sample file in place to `desired` (extension included),
