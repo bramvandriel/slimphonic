@@ -1279,8 +1279,9 @@ fn track_fade_handles(
     (handles, resolved)
 }
 
-/// The fade edit a double-click (`toggle`) or right-click at `pos` makes, if it lands on
-/// a handle: the curve or circle toggles or resets the curve, a triangle returns to auto.
+/// The fade edit a right-click at `pos` makes, if it lands on a handle: the curve or
+/// circle returns to the automatic curve, a triangle to the automatic length; a
+/// double-click (`toggle`) makes none (one curve covers every shape).
 fn fade_click_edit(
     track: &Track,
     lane_rect: egui::Rect,
@@ -1291,9 +1292,8 @@ fn fade_click_edit(
     let (handles, _) = track_fade_handles(track, lane_rect, row, Some(pos));
     let (instance_id, side, grab) = hit_fade(&handles.hit(pos)?)?;
     let kind = match (grab, toggle) {
-        (FadeGrab::Tension, true) => FadeEditKind::ToggleShape,
+        (_, true) => return None,
         (FadeGrab::Tension, false) => FadeEditKind::ResetCurve,
-        (FadeGrab::Length, true) => return None,
         (FadeGrab::Length, false) => FadeEditKind::ResetToAuto,
     };
     Some((
@@ -1841,6 +1841,10 @@ fn lane_drag_start(
                 },
                 clip_start_beat: r.start_beat,
                 clip_end_beat: r.end_beat,
+                start_tension: match side {
+                    FadeSide::In => r.fade_in_tension,
+                    FadeSide::Out => r.fade_out_tension,
+                },
             })
         });
         let stretch_grab = handle_hit.as_ref().and_then(|(hit, _)| {
@@ -2121,11 +2125,27 @@ fn fade_drag_continue(
                 row.effective_snap,
             );
             set_manual_secs(fade, secs);
-            row.actions.fade_status = Some(drag_status(drag.side, drag.grab, fade, secs));
+            row.actions.fade_status = Some(drag_status(
+                drag.side,
+                drag.grab,
+                fade,
+                drag.start_tension,
+                secs,
+            ));
         }
         FadeGrab::Tension => {
-            bend_tension(fade, ui.input(|inp| inp.pointer.delta().y));
-            row.actions.fade_status = Some(drag_status(drag.side, drag.grab, fade, 0.0));
+            bend_tension(
+                fade,
+                drag.start_tension,
+                ui.input(|inp| inp.pointer.delta().y),
+            );
+            row.actions.fade_status = Some(drag_status(
+                drag.side,
+                drag.grab,
+                fade,
+                drag.start_tension,
+                0.0,
+            ));
         }
     }
 }

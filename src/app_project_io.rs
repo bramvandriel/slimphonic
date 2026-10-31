@@ -43,28 +43,22 @@ fn placement_to_data(p: &crate::clip_placement::Placement) -> project::Placement
 fn clip_fade_to_data(f: &crate::clip_mix::ClipFade) -> project::ClipFadeData {
     project::ClipFadeData {
         manual_secs: f.manual_secs,
-        shape: match f.shape {
-            curve::FadeShape::SCurve => project::FadeShapeData::SCurve,
-            curve::FadeShape::Single => project::FadeShapeData::Single,
-        },
-        tension: f.tension,
+        curve: f.tension,
     }
 }
 
 /// A fade read from a file; `None` when its numbers are not usable (not finite, a
-/// negative length, a tension outside -1..1).
+/// negative length, a curve outside -1..1).
 fn clip_fade_from_data(d: project::ClipFadeData) -> Option<crate::clip_mix::ClipFade> {
     let length_ok = d
         .manual_secs
         .is_none_or(|secs| secs.is_finite() && secs >= 0.0);
-    let tension_ok = d.tension.is_finite() && (-1.0..=1.0).contains(&d.tension);
-    (length_ok && tension_ok).then_some(crate::clip_mix::ClipFade {
+    let curve_ok = d
+        .curve
+        .is_none_or(|k| k.is_finite() && (-1.0..=1.0).contains(&k));
+    (length_ok && curve_ok).then_some(crate::clip_mix::ClipFade {
         manual_secs: d.manual_secs,
-        shape: match d.shape {
-            project::FadeShapeData::SCurve => curve::FadeShape::SCurve,
-            project::FadeShapeData::Single => curve::FadeShape::Single,
-        },
-        tension: d.tension,
+        tension: d.curve,
     })
 }
 

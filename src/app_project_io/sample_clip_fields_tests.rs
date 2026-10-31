@@ -6,8 +6,7 @@ use eframe::egui;
 fn fade(manual_secs: Option<f32>, tension: f32) -> project::ClipFadeData {
     project::ClipFadeData {
         manual_secs,
-        shape: project::FadeShapeData::SCurve,
-        tension,
+        curve: Some(tension),
     }
 }
 
@@ -18,8 +17,7 @@ fn saved_project(name: &str) -> (PathBuf, PathBuf) {
     app.create_sample_instance(track, &wav, 0.0);
     app.tracks[track].sample_instances[0].fade_in = ClipFade {
         manual_secs: Some(0.125),
-        shape: curve::FadeShape::Single,
-        tension: -0.5,
+        tension: Some(-0.5),
     };
     app.tracks[track].sample_instances[0].gain_db = -3.5;
     app.declick_clip_edges = false;
@@ -50,8 +48,7 @@ fn fades_gain_and_the_declick_flag_round_trip_through_the_project_file() {
             inst.fade_in,
             ClipFade {
                 manual_secs: Some(0.125),
-                shape: curve::FadeShape::Single,
-                tension: -0.5
+                tension: Some(-0.5),
             }
         );
         assert_eq!(inst.fade_out, ClipFade::default());
@@ -184,7 +181,7 @@ fn a_hand_edited_invalid_fade_loads_as_the_default_with_one_warning() {
             .find(|t| !t["sample_instances"].as_array().unwrap().is_empty())
             .unwrap();
         let inst = &mut sample_track["sample_instances"][0];
-        inst["fade_in"]["tension"] = serde_json::json!(7.0);
+        inst["fade_in"]["curve"] = serde_json::json!(7.0);
         inst["fade_out"]["manual_secs"] = serde_json::json!(-1.0);
         inst["gain_db"] = serde_json::json!(500.0);
         std::fs::write(&path, serde_json::to_string(&json).unwrap()).unwrap();
@@ -211,10 +208,12 @@ fn a_hand_edited_invalid_fade_loads_as_the_default_with_one_warning() {
     });
 }
 
+/// A fade written before the one-curve fades (its `shape` and `tension`) loads with
+/// the automatic curve: those keys are not read, the length is kept, nothing is reported.
 #[test]
-fn an_s_curve_fade_with_a_negative_tension_loads_clamped_with_one_warning() {
+fn a_fade_from_before_the_one_curve_loads_with_the_automatic_curve() {
     crate::settings::with_temp_config_home(|| {
-        let (dir, wav) = saved_project("negative_s");
+        let (dir, wav) = saved_project("old_fade_keys");
         let path = dir.join("project.json");
         let mut json: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
@@ -225,8 +224,8 @@ fn an_s_curve_fade_with_a_negative_tension_loads_clamped_with_one_warning() {
             .find(|t| !t["sample_instances"].as_array().unwrap().is_empty())
             .unwrap();
         let inst = &mut sample_track["sample_instances"][0];
-        inst["fade_out"]["shape"] = serde_json::json!("s_curve");
-        inst["fade_out"]["tension"] = serde_json::json!(-0.6);
+        inst["fade_in"] =
+            serde_json::json!({"manual_secs": 0.25, "shape": "single", "tension": -0.6});
         std::fs::write(&path, serde_json::to_string(&json).unwrap()).unwrap();
 
         let mut reopened = SlimphonicApp::new(egui::Context::default(), None, None);
@@ -237,18 +236,15 @@ fn an_s_curve_fade_with_a_negative_tension_loads_clamped_with_one_warning() {
             .find(|t| !t.sample_instances.is_empty())
             .unwrap()
             .sample_instances[0];
-        assert_eq!(inst.fade_out.shape, curve::FadeShape::SCurve);
-        assert_eq!(inst.fade_out.tension, 0.0);
         assert_eq!(
-            inst.fade_in.tension, -0.5,
-            "a Single fade keeps its negative tension"
+            inst.fade_in,
+            ClipFade {
+                manual_secs: Some(0.25),
+                tension: None
+            }
         );
         let msg = reopened.status_message.clone().unwrap_or_default();
-        assert_eq!(
-            msg.matches("invalid fade or gain").count(),
-            1,
-            "got: {msg:?}"
-        );
+        assert!(!msg.contains("invalid fade"), "got: {msg:?}");
         std::fs::remove_dir_all(&dir).ok();
         let _ = std::fs::remove_file(wav);
     });

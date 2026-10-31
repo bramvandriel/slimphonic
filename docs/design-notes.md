@@ -1992,6 +1992,18 @@ Added the same evening: a `manual-link` entry
     envelope code shared with the LFO editor), CP4 `268bb090` (gain semicircle,
     crossfade complements, covered strip, the declick switch, right-press resets
     and the eraser skipping handles).
+  - **One curve per fade** (Bram, 2026-10-31): the S/single shapes and the
+    equal-power/equal-gain laws gave way to one value per fade, `curve::sine_fade`
+    (a window on one sine wave: sin at +100 %, the steepest S at +-50 %, the line at
+    0, the end of a cosine at -100 %), and the clip below follows its mirror in time
+    (`sine_fade_mirror`): +100 % is the equal-power crossfade, 0 equal gain, and
+    what the lane draws is symmetric and plays. The curve is automatic until dragged
+    (a crossfade's is the sine, a punch-in's and a plain fade's the line; right-press
+    resets it); the project stores `curve` (null = automatic) and ignores an older
+    file's `shape`/`tension`, so those fades load automatic. Cost: about 18 ns a
+    sample for a fade and its mirror against 7.5 for the old law (`bench_sine_fade`,
+    balanced profile), only inside fades; `bench_mix_callback_clips`' crossfade-heavy
+    stack 49 us per 256-frame block.
   - **Part B shipped separately** as MP2: a missing plugin keeps its slot and state
     as a placeholder (`missing_plugin.rs`, `app_missing.rs`).
 - **20261028. Sampler: simpler, then stretch** (`plans/20261028.Sampler.md`, reviewed

@@ -1427,17 +1427,19 @@ pub(crate) mod sample_clip_instance_tests {
         let track_id = app.tracks[idx].id;
         let fresh = crate::clip_mix::ClipFade::default();
         // A click-type gesture: one step, and one undo restores it.
+        app.tracks[idx].sample_instances[0].fade_in.tension = Some(0.4);
+        let curved = app.tracks[idx].sample_instances[0].fade_in;
         let edit = FadeEdit {
             instance_id: order[0],
             side: FadeSide::In,
-            kind: FadeEditKind::ToggleShape,
+            kind: FadeEditKind::ResetCurve,
         };
         let steps = app.app_undo_stack.len();
         app.apply_sample_fade_edit(track_id, edit);
         assert_eq!(app.app_undo_stack.len(), steps + 1);
-        assert_ne!(app.tracks[idx].sample_instances[0].fade_in, fresh);
-        app.undo();
         assert_eq!(app.tracks[idx].sample_instances[0].fade_in, fresh);
+        app.undo();
+        assert_eq!(app.tracks[idx].sample_instances[0].fade_in, curved);
         // A reset that changes nothing pushes nothing.
         let steps = app.app_undo_stack.len();
         let reset = FadeEdit {
@@ -1452,7 +1454,7 @@ pub(crate) mod sample_clip_instance_tests {
         for frame in 0..5 {
             let fade = &mut app.tracks[idx].sample_instances[0].fade_out;
             set_manual_secs(fade, 0.1 * frame as f32);
-            bend_tension(fade, -3.0);
+            bend_tension(fade, 0.0, -3.0);
         }
         assert_eq!(app.app_undo_stack.len(), steps, "the frames push nothing");
         app.undo();

@@ -129,6 +129,9 @@ plumbing on top of it), no `egui`, each independently `cargo test`-able:
 - `curve` — the free-draw point+tension curve model automation and the
   Wummsgeber envelope shape are both built from; `eased` is the tension law
   alone, public for a ramp that is not a segment (the LFO-macher's fades).
+  `sine_fade` is the clip fades' one-value curve (a window on one sine wave:
+  sin at +1, the steepest S at +-0.5, the line at 0, the end of a cosine at -1)
+  and `sine_fade_mirror` the gain the clip below keeps under it.
 - `delay_line` — the circular-buffer/fractional-delay primitive behind
   the Delay plugin's own taps *and* the Reverb's FDN tank.
 - `dither` — TPDF dither, used by the Limiter's optional Dither toggle.

@@ -13,16 +13,17 @@
 //! - Where clips overlap, the clip on top plays; a covered clip stays in the list.
 //! - An auto fade is computed against the highest clip below whose audible span contains
 //!   the edge (a clip the top clip covers completely is no such clip): a partial overlap
-//!   crossfades over the whole overlap with equal power; a punch-in (the top clip lies
-//!   inside the one below) gets `PUNCH_CROSSFADE_SECS` at both edges with equal gain.
+//!   crossfades over the whole overlap with equal power (an automatic curve of
+//!   `AUTO_CROSSFADE_CURVE`, sin over cos); a punch-in (the top clip lies inside the one
+//!   below) gets `PUNCH_CROSSFADE_SECS` at both edges with equal gain (the straight line).
 //! - A manual fade keeps its length. Both are clamped here, at resolve time, so a tempo
 //!   change never rewrites the stored value: each fade to the clip, the pair to the clip.
 //! - Every edge also gets a `DECLICK_SECS` raised-cosine ramp (a project option), which
 //!   is part of the clip's envelope `g`; the clip's gain is not.
-//! - A clip below plays `complement(g)` of every clip above it that is active, per the law
-//!   the edge was tagged with; its weight is its own `g` times those complements.
-
-use curve::FadeShape;
+//! - Every fade is one `curve::sine_fade` of its edge's curve (the user's, else the
+//!   automatic one). A clip below plays the mirror of every active clip above it
+//!   (`curve::sine_fade_mirror` of that clip's `g`: its fade turned round in time, Bram,
+//!   2026-10-31); its weight is its own `g` times those mirrors.
 
 /// Length of the crossfade at the edges of a punch-in.
 pub(crate) const PUNCH_CROSSFADE_SECS: f64 = 0.010;
@@ -39,41 +40,29 @@ pub(crate) const MAX_GAIN_DB: f32 = 24.0;
 /// Two edges closer than this are the same edge (float noise from beats to seconds).
 const EDGE_EPS_SECS: f64 = 1e-9;
 
-/// One edge's fade: `manual_secs` `None` is auto (only `resolve_clips` produces the length).
-#[derive(Clone, Copy, Debug, PartialEq)]
+/// One edge's fade: `manual_secs` `None` is an automatic length and `tension` `None` an
+/// automatic curve (only `resolve_clips` produces either).
+#[derive(Clone, Copy, Debug, PartialEq, Default)]
 pub(crate) struct ClipFade {
     pub manual_secs: Option<f32>,
-    pub shape: FadeShape,
-    /// `-1.0..=1.0` for a `Single` fade, `0.0..=1.0` for an `SCurve` (`curve::fade_gain`'s law).
-    pub tension: f32,
+    /// The curve, `-1.0..=1.0` (`curve::sine_fade`).
+    pub tension: Option<f32>,
 }
 
 impl ClipFade {
-    /// The tension range this fade's shape allows.
-    pub(crate) fn tension_range(shape: FadeShape) -> std::ops::RangeInclusive<f32> {
-        match shape {
-            FadeShape::SCurve => 0.0..=1.0,
-            FadeShape::Single => -1.0..=1.0,
-        }
-    }
-
-    /// The fade with its tension inside its shape's range.
+    /// The fade with its curve inside `-1.0..=1.0`.
     pub(crate) fn with_valid_tension(mut self) -> Self {
-        let range = Self::tension_range(self.shape);
-        self.tension = self.tension.clamp(*range.start(), *range.end());
+        self.tension = self.tension.map(|k| k.clamp(-1.0, 1.0));
         self
     }
 }
 
-impl Default for ClipFade {
-    fn default() -> Self {
-        Self {
-            manual_secs: None,
-            shape: FadeShape::SCurve,
-            tension: 0.0,
-        }
-    }
-}
+/// The automatic curve of a crossfade over the clip below: +1, a sine fade-in over the
+/// mirrored cosine, the equal-power crossfade.
+pub(crate) const AUTO_CROSSFADE_CURVE: f32 = 1.0;
+/// The automatic curve of a punch-in's short crossfade and of a fade with no clip below:
+/// the straight line (mirrored: equal gain).
+pub(crate) const AUTO_PLAIN_CURVE: f32 = 0.0;
 
 /// How a sample clip's playing length relates to its sample's: the ratio is always
 /// played length / original length (a 100 BPM loop at song 120 is 100/120).
@@ -170,23 +159,6 @@ pub(crate) fn gain_linear(db: f32) -> f32 {
     }
 }
 
-/// How the clip below gives way under a clip's edge.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum CrossfadeLaw {
-    /// `sqrt(1 - g^2)`: constant loudness for unrelated material.
-    EqualPower,
-    /// `1 - g`: constant level for takes of one performance (the punch-in).
-    EqualGain,
-}
-
-/// How much of the clips below a clip's level `g` leaves, by the crossfade `law`.
-pub(crate) fn complement_gain(law: CrossfadeLaw, g: f32) -> f32 {
-    match law {
-        CrossfadeLaw::EqualPower => (1.0 - g * g).max(0.0).sqrt(),
-        CrossfadeLaw::EqualGain => (1.0 - g).max(0.0),
-    }
-}
-
 /// One clip as the resolver reads it, in beats and seconds.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct ClipInput {
@@ -242,13 +214,12 @@ pub(crate) struct ResolvedClip {
     pub fade_out_secs: f32,
     pub fade_in_auto: bool,
     pub fade_out_auto: bool,
-    pub fade_in_shape: FadeShape,
-    pub fade_out_shape: FadeShape,
+    /// Each fade's curve (`curve::sine_fade`): the user's, else the automatic one.
     pub fade_in_tension: f32,
     pub fade_out_tension: f32,
-    /// The law of the crossfade at each edge; `None` with no clip below that edge.
-    pub fade_in_law: Option<CrossfadeLaw>,
-    pub fade_out_law: Option<CrossfadeLaw>,
+    /// Whether each edge crossfades over a clip below.
+    pub fade_in_crosses: bool,
+    pub fade_out_crosses: bool,
     /// Linear clip gain (kept out of the envelope and of the complements).
     pub gain: f32,
     /// The clips above this one that overlap it.
@@ -269,31 +240,31 @@ fn covers(top: &Span, below: &Span) -> bool {
     top.s <= below.s + EDGE_EPS_SECS && top.e >= below.e - EDGE_EPS_SECS
 }
 
-/// The auto length and law of `top`'s left edge, against the highest clip below that
+/// The auto length and curve of `top`'s left edge, against the highest clip below that
 /// contains it.
-fn left_edge(spans: &[Span], k: usize) -> Option<(f64, CrossfadeLaw)> {
+fn left_edge(spans: &[Span], k: usize) -> Option<(f64, f32)> {
     let top = &spans[k];
     let below = spans[..k]
         .iter()
         .rev()
         .find(|a| !covers(top, a) && a.s <= top.s + EDGE_EPS_SECS && top.s < a.e - EDGE_EPS_SECS)?;
     Some(if top.e <= below.e + EDGE_EPS_SECS {
-        (PUNCH_CROSSFADE_SECS, CrossfadeLaw::EqualGain)
+        (PUNCH_CROSSFADE_SECS, AUTO_PLAIN_CURVE)
     } else {
-        (below.e - top.s, CrossfadeLaw::EqualPower)
+        (below.e - top.s, AUTO_CROSSFADE_CURVE)
     })
 }
 
-fn right_edge(spans: &[Span], k: usize) -> Option<(f64, CrossfadeLaw)> {
+fn right_edge(spans: &[Span], k: usize) -> Option<(f64, f32)> {
     let top = &spans[k];
     let below = spans[..k]
         .iter()
         .rev()
         .find(|a| !covers(top, a) && a.s + EDGE_EPS_SECS < top.e && top.e <= a.e + EDGE_EPS_SECS)?;
     Some(if top.s >= below.s - EDGE_EPS_SECS {
-        (PUNCH_CROSSFADE_SECS, CrossfadeLaw::EqualGain)
+        (PUNCH_CROSSFADE_SECS, AUTO_PLAIN_CURVE)
     } else {
-        (top.e - below.s, CrossfadeLaw::EqualPower)
+        (top.e - below.s, AUTO_CROSSFADE_CURVE)
     })
 }
 
@@ -350,8 +321,8 @@ pub(crate) fn resolve_clips(inputs: &[ClipInput], mix: &MixSettings) -> Vec<Reso
         let start_frame = (s * rate).round().clamp(-bound, bound) as i64;
         let len_frames = (e * rate).round().clamp(-bound, bound) as i64 - start_frame;
 
-        let (auto_in, law_in) = left_edge(&spans, k).unzip();
-        let (auto_out, law_out) = right_edge(&spans, k).unzip();
+        let (auto_in, curve_in) = left_edge(&spans, k).unzip();
+        let (auto_out, curve_out) = right_edge(&spans, k).unzip();
         let in_auto = c.fade_in.manual_secs.is_none();
         let out_auto = c.fade_out.manual_secs.is_none();
         let want_in = c
@@ -388,12 +359,16 @@ pub(crate) fn resolve_clips(inputs: &[ClipInput], mix: &MixSettings) -> Vec<Reso
             fade_out_secs: fout as f32,
             fade_in_auto: in_auto,
             fade_out_auto: out_auto,
-            fade_in_shape: c.fade_in.shape,
-            fade_out_shape: c.fade_out.shape,
-            fade_in_tension: c.fade_in.tension,
-            fade_out_tension: c.fade_out.tension,
-            fade_in_law: law_in,
-            fade_out_law: law_out,
+            fade_in_tension: c
+                .fade_in
+                .tension
+                .unwrap_or(curve_in.unwrap_or(AUTO_PLAIN_CURVE)),
+            fade_out_tension: c
+                .fade_out
+                .tension
+                .unwrap_or(curve_out.unwrap_or(AUTO_PLAIN_CURVE)),
+            fade_in_crosses: curve_in.is_some(),
+            fade_out_crosses: curve_out.is_some(),
             gain: gain_linear(c.gain_db),
             above: Vec::new(),
             covered_beats: Vec::new(),
@@ -455,16 +430,14 @@ impl ResolvedClip {
         let from_end = len_frames - frame;
         let mut g = 1.0;
         if frame < self.fade_in_frames {
-            g *= curve::fade_gain(
+            g *= curve::sine_fade(
                 frame as f32 / self.fade_in_frames as f32,
-                self.fade_in_shape,
                 self.fade_in_tension,
             );
         }
         if from_end < self.fade_out_frames {
-            g *= curve::fade_gain(
+            g *= curve::sine_fade(
                 from_end as f32 / self.fade_out_frames as f32,
-                self.fade_out_shape,
                 self.fade_out_tension,
             );
         }
@@ -481,14 +454,14 @@ impl ResolvedClip {
     }
 
     /// How much of the clips below this clip's `g` leaves, `frame` frames into a clip
-    /// `len_frames` long.
+    /// `len_frames` long: the nearer fade's mirror (`curve::sine_fade_mirror`).
     pub(crate) fn complement_in(&self, frame: i64, len_frames: i64, g: f32) -> f32 {
-        let law = if frame < len_frames / 2 {
-            self.fade_in_law
+        let tension = if frame < len_frames / 2 {
+            self.fade_in_tension
         } else {
-            self.fade_out_law
+            self.fade_out_tension
         };
-        complement_gain(law.unwrap_or(CrossfadeLaw::EqualPower), g)
+        curve::sine_fade_mirror(g, tension)
     }
 
     #[cfg(test)]
@@ -632,7 +605,10 @@ mod tests {
         // B (top) starts inside A and ends after it.
         let r = resolve_clips(&[clip(1, 0.0, 4.0), clip(2, 3.0, 4.0)], &mix(false));
         assert!(near(r[1].fade_in_secs, 1.0));
-        assert_eq!(r[1].fade_in_law, Some(CrossfadeLaw::EqualPower));
+        assert_eq!(
+            (r[1].fade_in_tension, r[1].fade_in_crosses),
+            (AUTO_CROSSFADE_CURVE, true)
+        );
         assert!(r[1].fade_in_auto);
         for secs in [3.0, 3.25, 3.5, 3.9] {
             let w = weights_at(&r, frame(secs));
@@ -647,7 +623,10 @@ mod tests {
         // B (top) starts before A and ends inside it.
         let r = resolve_clips(&[clip(1, 3.0, 4.0), clip(2, 0.0, 4.0)], &mix(false));
         assert!(near(r[1].fade_out_secs, 1.0));
-        assert_eq!(r[1].fade_out_law, Some(CrossfadeLaw::EqualPower));
+        assert_eq!(
+            (r[1].fade_out_tension, r[1].fade_out_crosses),
+            (AUTO_CROSSFADE_CURVE, true)
+        );
         for secs in [3.0, 3.25, 3.5, 3.9] {
             let w = weights_at(&r, frame(secs));
             assert!(near(w[0] * w[0] + w[1] * w[1], 1.0), "power at {secs}");
@@ -659,8 +638,14 @@ mod tests {
     fn a_punch_in_crossfades_ten_milliseconds_with_equal_gain_and_the_lower_clip_returns() {
         let r = resolve_clips(&[clip(1, 0.0, 10.0), clip(2, 4.0, 2.0)], &mix(false));
         assert!(near(r[1].fade_in_secs, 0.010) && near(r[1].fade_out_secs, 0.010));
-        assert_eq!(r[1].fade_in_law, Some(CrossfadeLaw::EqualGain));
-        assert_eq!(r[1].fade_out_law, Some(CrossfadeLaw::EqualGain));
+        assert_eq!(
+            (r[1].fade_in_tension, r[1].fade_in_crosses),
+            (AUTO_PLAIN_CURVE, true)
+        );
+        assert_eq!(
+            (r[1].fade_out_tension, r[1].fade_out_crosses),
+            (AUTO_PLAIN_CURVE, true)
+        );
         for secs in [4.0, 4.003, 4.005, 4.009] {
             let w = weights_at(&r, frame(secs));
             assert!(near(w[0] + w[1], 1.0), "gain at {secs}");
@@ -671,6 +656,31 @@ mod tests {
         assert!(near(weights_at(&r, frame(6.5))[1], 0.0));
     }
 
+    /// The clip below follows the mirror of the top clip's own curve: a user's S-curve
+    /// fades the lower clip out along the same S turned round (Bram, 2026-10-31).
+    #[test]
+    fn the_clip_below_follows_the_mirror_of_the_top_clips_curve() {
+        let mut top = clip(2, 3.0, 4.0);
+        top.fade_in = ClipFade {
+            manual_secs: None,
+            tension: Some(-0.5),
+        };
+        let r = resolve_clips(&[clip(1, 0.0, 4.0), top], &mix(false));
+        assert_eq!(r[1].fade_in_tension, -0.5);
+        for secs in [3.1, 3.25, 3.5, 3.75, 3.9] {
+            let t = (secs - 3.0) as f32;
+            let w = weights_at(&r, frame(secs));
+            assert!(
+                (w[1] - curve::sine_fade(t, -0.5)).abs() < 1e-3,
+                "top at {secs}"
+            );
+            assert!(
+                (w[0] - curve::sine_fade(1.0 - t, -0.5)).abs() < 2e-3,
+                "below at {secs}"
+            );
+        }
+    }
+
     #[test]
     fn a_fully_covered_clip_is_silent_and_still_listed() {
         let r = resolve_clips(&[clip(1, 2.0, 2.0), clip(2, 0.0, 8.0)], &mix(false));
@@ -678,7 +688,7 @@ mod tests {
         assert!(r[0].fully_covered && !r[1].fully_covered);
         assert_eq!(r[0].above.len(), 1);
         // The top clip takes nothing from the covered one: no crossfade against it.
-        assert_eq!(r[1].fade_in_law, None);
+        assert!(!r[1].fade_in_crosses);
         for secs in [2.0, 3.0, 3.99] {
             assert_eq!(weights_at(&r, frame(secs))[0], 0.0);
         }
@@ -702,12 +712,19 @@ mod tests {
         let mut b = clip(2, 1.0, 6.0);
         b.fade_in = manual(2.0);
         let r = resolve_clips(&[clip(1, 0.0, 12.0), b, c], &mix(false));
-        assert_eq!(r[2].fade_in_law, Some(CrossfadeLaw::EqualPower));
-        assert_eq!(r[1].fade_in_law, Some(CrossfadeLaw::EqualGain));
+        assert_eq!(
+            (r[2].fade_in_tension, r[2].fade_in_crosses),
+            (AUTO_CROSSFADE_CURVE, true)
+        );
+        assert_eq!(
+            (r[1].fade_in_tension, r[1].fade_in_crosses),
+            (AUTO_PLAIN_CURVE, true)
+        );
         let w = weights_at(&r, frame(2.5));
         let gb = r[1].envelope_at(frame(2.5) - r[1].start_frame);
         let gc = r[2].envelope_at(frame(2.5) - r[2].start_frame);
-        assert!(near(gc, 0.5) && near(gb, 0.75));
+        // C's automatic curve is the sine (half way: sin 45 degrees), B's the line.
+        assert!(near(gc, std::f32::consts::FRAC_1_SQRT_2) && near(gb, 0.75));
         assert!(near(w[2], gc));
         assert!(near(w[1], gb * (1.0 - gc * gc).sqrt()));
         assert!(near(w[0], (1.0 - gb) * (1.0 - gc * gc).sqrt()));
@@ -955,7 +972,10 @@ mod tests {
         let over = placed(2, 1.0, ClipStretch::Ratio(0.5), follows());
         let resolved = resolve_track(&[under, over], &library, 60.0, RATE, false);
         assert_eq!(resolved.len(), 2);
-        assert_eq!(resolved[1].fade_in_law, Some(CrossfadeLaw::EqualGain));
+        assert_eq!(
+            (resolved[1].fade_in_tension, resolved[1].fade_in_crosses),
+            (AUTO_PLAIN_CURVE, true)
+        );
         assert!((resolved[1].fade_in_secs - PUNCH_CROSSFADE_SECS as f32).abs() < 1e-6);
         assert_eq!(resolved[1].len_frames, 2 * 48_000);
     }

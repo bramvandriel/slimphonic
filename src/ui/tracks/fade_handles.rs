@@ -14,7 +14,6 @@ use crate::ui::widgets::{
 };
 use crate::ui::TimelineView;
 use crate::SampleClipInstance;
-use curve::FadeShape;
 
 /// A lane shorter than this has no handles (they would sit on each other).
 const MIN_HANDLE_CLIP_HEIGHT: f32 = 18.0;
@@ -65,14 +64,17 @@ pub(crate) struct FadeDrag {
     /// The clip's audible span, in beats.
     pub clip_start_beat: f64,
     pub clip_end_beat: f64,
+    /// The fade's resolved curve at the press: where a drag of an automatic curve starts.
+    pub start_tension: f32,
 }
 
 /// A click-type gesture, applied to the data after the pass (it needs an undo step
 /// pushed before it changes anything).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum FadeEditKind {
-    ToggleShape,
+    /// Right-click on the curve or its circle: the automatic curve again.
     ResetCurve,
+    /// Right-click on the length triangle: the automatic length again.
     ResetToAuto,
 }
 
@@ -112,17 +114,7 @@ impl FadeEdit {
 
 fn apply_edit(fade: &mut ClipFade, kind: FadeEditKind) {
     match kind {
-        FadeEditKind::ToggleShape => {
-            fade.shape = match fade.shape {
-                FadeShape::SCurve => FadeShape::Single,
-                FadeShape::Single => FadeShape::SCurve,
-            };
-            *fade = fade.with_valid_tension();
-        }
-        FadeEditKind::ResetCurve => {
-            fade.shape = FadeShape::SCurve;
-            fade.tension = 0.0;
-        }
+        FadeEditKind::ResetCurve => fade.tension = None,
         FadeEditKind::ResetToAuto => fade.manual_secs = None,
     }
 }
@@ -162,11 +154,14 @@ pub(crate) fn set_manual_secs(fade: &mut ClipFade, secs: f32) {
     fade.manual_secs = Some(secs.max(0.0));
 }
 
-/// The fade's tension after a vertical drag, through the LFO editor's drag law, kept in
-/// the shape's range (an S-curve never goes negative).
-pub(crate) fn bend_tension(fade: &mut ClipFade, drag_dy: f32) {
-    fade.tension = tension_after_drag(fade.tension, drag_dy);
-    *fade = fade.with_valid_tension();
+/// The fade's curve after a vertical drag, through the LFO editor's drag law: up raises
+/// it towards +1 (a sine), down lowers it towards -1 (the end of a cosine), an S-curve
+/// either way through +-0.5. An automatic curve starts from `resolved`, its value now.
+pub(crate) fn bend_tension(fade: &mut ClipFade, resolved: f32, drag_dy: f32) {
+    fade.tension = Some(tension_after_drag(
+        fade.tension.unwrap_or(resolved),
+        drag_dy,
+    ));
 }
 
 /// A gain gesture, applied to the data after the pass (the app knows the clip selection).
@@ -252,6 +247,7 @@ pub(crate) fn drag_status(
     side: FadeSide,
     grab: FadeGrab,
     fade: &ClipFade,
+    resolved_tension: f32,
     shown_secs: f32,
 ) -> String {
     let name = match side {
@@ -260,7 +256,10 @@ pub(crate) fn drag_status(
     };
     match grab {
         FadeGrab::Length => format!("{name} {:.0} ms", shown_secs * 1000.0),
-        FadeGrab::Tension => format!("{name} tension {:+.2}", fade.tension),
+        FadeGrab::Tension => format!(
+            "{name} curve {:+.0} %",
+            fade.tension.unwrap_or(resolved_tension) * 100.0
+        ),
     }
 }
 
@@ -287,7 +286,6 @@ pub(crate) struct SideGeometry {
     foot_x: f32,
     top: f32,
     bottom: f32,
-    shape: FadeShape,
     tension: f32,
     /// False when this dot's grab area would overlap another handle's (`resolve_overlaps`).
     tension_dot: bool,
@@ -299,11 +297,7 @@ impl SideGeometry {
     }
 
     fn gain_at(&self, u: f32) -> f32 {
-        curve::fade_gain(
-            if self.rising() { u } else { 1.0 - u },
-            self.shape,
-            self.tension,
-        )
+        curve::sine_fade(if self.rising() { u } else { 1.0 - u }, self.tension)
     }
 
     /// The curve from the clip's edge to the fade's foot (inward for the fade-out).
@@ -389,13 +383,12 @@ impl FadeHandles {
                 let clip_rect = super::super::tracks::clip_box(lane_rect, x_start, x_end);
                 let is_selected = selected.contains(&(crate::ClipKind::Sample, r.id));
                 handles_visible(show_content, clip_rect, is_selected, pointer).then(|| {
-                    let side = |side, edge_x, foot_x, shape, tension| SideGeometry {
+                    let side = |side, edge_x, foot_x, tension| SideGeometry {
                         side,
                         edge_x,
                         foot_x,
                         top: clip_rect.top(),
                         bottom: clip_rect.bottom(),
-                        shape,
                         tension,
                         tension_dot: true,
                     };
@@ -419,14 +412,12 @@ impl FadeHandles {
                                 FadeSide::In,
                                 x_start,
                                 view.beat_to_x(lane_rect, (r.start_beat + r.fade_in_beats) as f32),
-                                r.fade_in_shape,
                                 r.fade_in_tension,
                             ),
                             side(
                                 FadeSide::Out,
                                 x_end,
                                 view.beat_to_x(lane_rect, (r.end_beat - r.fade_out_beats) as f32),
-                                r.fade_out_shape,
                                 r.fade_out_tension,
                             ),
                         ],
@@ -767,41 +758,28 @@ mod tests {
             "{hit:?}"
         );
         let mut fade = ClipFade::default();
-        bend_tension(&mut fade, -20.0);
+        bend_tension(&mut fade, 0.0, -20.0);
         assert_eq!(
             fade.tension,
-            crate::ui::widgets::tension_after_drag(0.0, -20.0)
+            Some(crate::ui::widgets::tension_after_drag(0.0, -20.0))
         );
-        assert!(fade.tension > 0.0, "up raises the curve");
-        bend_tension(&mut fade, 500.0);
-        assert_eq!(fade.tension, 0.0, "an S-curve stops at the straight line");
-        let mut single = ClipFade {
-            shape: FadeShape::Single,
-            ..ClipFade::default()
-        };
-        bend_tension(&mut single, 500.0);
-        assert_eq!(single.tension, -1.0, "a single bow goes both ways");
+        assert!(fade.tension > Some(0.0), "up raises the curve");
+        bend_tension(&mut fade, 0.0, 500.0);
+        assert_eq!(fade.tension, Some(-1.0), "down goes all the way to -1");
+        // An automatic curve starts from its resolved value.
+        let mut auto = ClipFade::default();
+        bend_tension(&mut auto, 1.0, 0.0);
+        assert_eq!(auto.tension, Some(1.0));
     }
 
     #[test]
-    fn double_click_toggles_the_shape() {
-        let mut fade = ClipFade::default();
-        apply_edit(&mut fade, FadeEditKind::ToggleShape);
-        assert_eq!(fade.shape, FadeShape::Single);
-        apply_edit(&mut fade, FadeEditKind::ToggleShape);
-        assert_eq!(fade.shape, FadeShape::SCurve);
-    }
-
-    #[test]
-    fn right_click_on_the_curve_resets_shape_and_tension() {
+    fn right_click_on_the_curve_returns_it_to_auto() {
         let mut fade = ClipFade {
             manual_secs: Some(0.2),
-            shape: FadeShape::Single,
-            tension: 0.7,
+            tension: Some(0.7),
         };
         apply_edit(&mut fade, FadeEditKind::ResetCurve);
-        assert_eq!(fade.shape, FadeShape::SCurve);
-        assert_eq!(fade.tension, 0.0);
+        assert_eq!(fade.tension, None);
         assert_eq!(fade.manual_secs, Some(0.2), "the length is left alone");
     }
 
@@ -809,12 +787,11 @@ mod tests {
     fn right_click_on_a_triangle_returns_the_fade_to_auto() {
         let mut fade = ClipFade {
             manual_secs: Some(0.2),
-            shape: FadeShape::Single,
-            tension: 0.7,
+            tension: Some(0.7),
         };
         apply_edit(&mut fade, FadeEditKind::ResetToAuto);
         assert_eq!(fade.manual_secs, None);
-        assert_eq!(fade.tension, 0.7, "the curve is left alone");
+        assert_eq!(fade.tension, Some(0.7), "the curve is left alone");
     }
 
     #[test]
@@ -943,41 +920,12 @@ mod tests {
     }
 
     #[test]
-    fn s_curve_tension_never_goes_negative() {
-        // Drag.
-        let mut fade = ClipFade::default();
-        bend_tension(&mut fade, 300.0);
-        assert_eq!(fade.tension, 0.0);
-        bend_tension(&mut fade, -300.0);
-        assert_eq!(fade.tension, 1.0);
-        // Toggle: a single bow's negative tension becomes 0 on the way to an S-curve.
-        let mut fade = ClipFade {
-            manual_secs: None,
-            shape: FadeShape::Single,
-            tension: -0.6,
-        };
-        apply_edit(&mut fade, FadeEditKind::ToggleShape);
-        assert_eq!(fade.shape, FadeShape::SCurve);
-        assert_eq!(fade.tension, 0.0);
-        apply_edit(&mut fade, FadeEditKind::ToggleShape);
-        assert_eq!(fade.shape, FadeShape::Single);
-        // The law itself, for safety.
-        for t in [0.2, 0.5, 0.8] {
-            assert_eq!(
-                curve::fade_gain(t, FadeShape::SCurve, -0.8),
-                curve::fade_gain(t, FadeShape::SCurve, 0.0)
-            );
-        }
-        // (Project load is covered by `app_project_io`'s sample_clip_fields_tests.)
-    }
-
-    #[test]
     fn the_lfo_output_is_unchanged() {
-        // The LFO-macher only fades with `Single`, whose law the S-curve rule leaves alone.
+        // The LFO-macher keeps its own fade law (`Single`); clip fades are `sine_fade`.
         for tension in [-1.0f32, -0.4, 0.0, 0.5, 1.0] {
             for t in [0.0f32, 0.1, 0.5, 0.9, 1.0] {
                 assert_eq!(
-                    curve::fade_gain(t, FadeShape::Single, tension),
+                    curve::fade_gain(t, curve::FadeShape::Single, tension),
                     curve::eased(t, -tension)
                 );
             }

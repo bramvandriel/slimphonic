@@ -1,5 +1,5 @@
 use super::*;
-use crate::clip_mix::{resolve_clips, ClipFade, ClipInput, CrossfadeLaw, MixSettings};
+use crate::clip_mix::{resolve_clips, ClipFade, ClipInput, MixSettings};
 
 fn pair(top_start: f64) -> Vec<crate::clip_mix::ResolvedClip> {
     let input = |id, start_beat, length_beats| ClipInput {
@@ -28,7 +28,13 @@ fn a_partial_overlap_draws_the_lower_clips_complement_over_the_top_clips_fade_in
     let curves = crossfade_complements(&r[0], &r);
     assert_eq!(curves.len(), 1, "one crossfade: {curves:?}");
     let curve = &curves[0];
-    assert_eq!(r[1].fade_in_law, Some(CrossfadeLaw::EqualPower));
+    assert!(r[1].fade_in_crosses);
+    // The mirror of the top clip's automatic sine: a cosine, so equal power.
+    for (beat, level) in curve.iter() {
+        let t = ((beat - 4.0) / 4.0) as f32;
+        let want = (std::f32::consts::FRAC_PI_2 * t).cos();
+        assert!((level - want).abs() < 2e-3, "{beat}: {level} vs {want}");
+    }
     // From full level where the clip above starts to silence where it has settled.
     assert!((curve[0].0 - 4.0).abs() < 1e-6 && (curve[0].1 - 1.0).abs() < 1e-4);
     let last = curve.last().unwrap();

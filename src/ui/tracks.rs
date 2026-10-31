@@ -2331,31 +2331,30 @@ fn crossfade_complements(
             (
                 top.start_beat,
                 top.fade_in_beats,
-                top.fade_in_shape,
                 top.fade_in_tension,
-                top.fade_in_law,
+                top.fade_in_crosses,
                 true,
             ),
             (
                 top.end_beat - top.fade_out_beats,
                 top.fade_out_beats,
-                top.fade_out_shape,
                 top.fade_out_tension,
-                top.fade_out_law,
+                top.fade_out_crosses,
                 false,
             ),
         ];
-        for (from, beats, shape, tension, law, rising) in edges {
-            let Some(law) = law.filter(|_| beats > 0.0) else {
+        for (from, beats, tension, crosses, rising) in edges {
+            if !crosses || beats <= 0.0 {
                 continue;
-            };
+            }
+            // The engine's own mirror of the top fade's level, so what is drawn plays.
             let points: Vec<(f64, f32)> = (0..=STEPS)
                 .map(|k| {
                     let t = k as f32 / STEPS as f32;
-                    let g = curve::fade_gain(if rising { t } else { 1.0 - t }, shape, tension);
+                    let g = curve::sine_fade(if rising { t } else { 1.0 - t }, tension);
                     (
                         from + beats * f64::from(t),
-                        crate::clip_mix::complement_gain(law, g),
+                        curve::sine_fade_mirror(g, tension),
                     )
                 })
                 .filter(|&(beat, _)| {
@@ -2414,12 +2413,12 @@ fn draw_fade_curves(
         return;
     }
     let stroke = fade_curve_stroke();
-    let line = |from_beat: f64, beats: f64, shape, tension: f32, rising: bool| {
+    let line = |from_beat: f64, beats: f64, tension: f32, rising: bool| {
         if beats <= 0.0 {
             return;
         }
         let points = crate::ui::widgets::envelope_polyline(24, |t| {
-            let gain = curve::fade_gain(if rising { t } else { 1.0 - t }, shape, tension);
+            let gain = curve::sine_fade(if rising { t } else { 1.0 - t }, tension);
             let beat = from_beat + beats * f64::from(t);
             egui::pos2(
                 view.beat_to_x(lane_rect, beat as f32),
@@ -2443,14 +2442,12 @@ fn draw_fade_curves(
     line(
         resolved.start_beat,
         resolved.fade_in_beats,
-        resolved.fade_in_shape,
         resolved.fade_in_tension,
         true,
     );
     line(
         resolved.end_beat - resolved.fade_out_beats,
         resolved.fade_out_beats,
-        resolved.fade_out_shape,
         resolved.fade_out_tension,
         false,
     );

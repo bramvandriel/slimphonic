@@ -269,14 +269,16 @@ conversation, not ad hoc descriptions like "the left panel":
   (`ui/tracks/fade_handles.rs`; the data is on the instance, the fades the
   lane draws come from `clip_mix::resolve_clips`, the same call the engine plays):
   a triangle in each top corner sets the fade length (snapped; the fine modifier
-  frees it), a circle at the fade's middle bends its tension by a vertical drag,
-  a double-click on a fade toggles S-curve and single, and a right press on a
-  triangle, a circle or the gain semicircle resets it (an auto fade back to
-  automatic) in every control scheme. The eraser's sweep skips the handles, so
+  frees it), a circle at the fade's middle bends its curve by a vertical drag
+  (one value, `curve::sine_fade`: up towards a sine, down towards the end of a
+  cosine, an S either way through +-50 %), and a right press on a triangle, a
+  circle or the gain semicircle resets it (length and curve back to automatic:
+  a crossfade's curve is the sine, any other the straight line) in every
+  control scheme. The eraser's sweep skips the handles, so
   a right-drag starting there erases nothing. The **gain semicircle** on the
   lower edge drags the clip's gain in dB (every selected clip moves together;
   a clip under 48 px has none). Where a clip crosses one below, the lane also
-  draws the **crossfade complement** line, and a clip another covers completely
+  draws the **crossfade complement** line (the top fade turned round in time, `curve::sine_fade_mirror`, what the engine plays), and a clip another covers completely
   is a thin **covered strip**. A grip in each lower corner (`ui/tracks/stretch_grips.rs`)
   stretches the clip to a new length: the clip redraws at once, the end snaps to the grid
   while Snap is on, a readout names ratio, tempo and bars, and the drop is one
