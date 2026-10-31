@@ -339,7 +339,7 @@ impl SlimphonicApp {
         let meter = self.time_sig();
         for track in &self.tracks {
             let mut notes = by_destination.remove(&track.id).unwrap_or_default();
-            self.swing.apply(&mut notes, meter);
+            self.swing.apply(&mut notes, meter, self.tempo_bpm);
             track.track.set_midi_notes(notes);
         }
     }

@@ -614,13 +614,15 @@ impl SlimphonicApp {
         self.grid_division = project_file.grid_division;
         self.snap_enabled = project_file.snap_enabled;
         self.declick_clip_edges = project_file.declick_clip_edges;
-        self.swing = crate::swing::Swing::with_amount(project_file.swing).unwrap_or_else(|| {
-            warnings.push(format!(
-                "swing {} is not a number; straight",
-                project_file.swing
-            ));
-            crate::swing::Swing::STRAIGHT
-        });
+        self.swing = crate::swing::Swing::STRAIGHT
+            .with_amount(project_file.swing)
+            .unwrap_or_else(|| {
+                warnings.push(format!(
+                    "swing {} is not a number; straight",
+                    project_file.swing
+                ));
+                crate::swing::Swing::STRAIGHT
+            });
         if project_file.swing.is_finite() && self.swing.amount != project_file.swing {
             warnings.push(format!(
                 "swing {} % is out of range; {} %",

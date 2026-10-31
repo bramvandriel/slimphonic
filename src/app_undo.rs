@@ -2098,7 +2098,7 @@ mod song_settings_tests {
         let mut app = app();
         let before = app.song_settings();
         app.push_song_step(GestureEdge::Instant, before);
-        app.swing = crate::swing::Swing::with_amount(70.0).unwrap();
+        app.swing = crate::swing::Swing::STRAIGHT.with_amount(70.0).unwrap();
         app.undo();
         assert_eq!(app.swing, crate::swing::Swing::STRAIGHT);
         app.redo();

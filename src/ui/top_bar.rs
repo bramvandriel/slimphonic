@@ -1846,7 +1846,7 @@ impl SlimphonicApp {
         if let Some(edge) = crate::ui::widgets::knob_gesture_edge(ui, id, &response) {
             self.push_song_step(edge, before);
         }
-        if let Some(swing) = crate::swing::Swing::with_amount(amount) {
+        if let Some(swing) = self.swing.with_amount(amount) {
             self.swing = swing;
         }
         response.on_hover_text(format!(

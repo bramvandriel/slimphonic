@@ -1296,6 +1296,7 @@ impl SlimphonicApp {
                 0
             } else {
                 u64::from(self.swing.amount.to_bits())
+                    | u64::from(self.swing.feel_ms.to_bits()) << 32
             },
             song_end: self.song_length_beats().to_bits() as u64,
             content: hashed(|h| self.hash_track_content(track, h)),
@@ -2511,7 +2512,7 @@ mod tests {
     #[test]
     fn a_swing_change_makes_a_frozen_midi_track_stale() {
         let mut r = frozen_rig(TapPoint::Dry);
-        r.app.swing = crate::swing::Swing::with_amount(66.0).unwrap();
+        r.app.swing = crate::swing::Swing::STRAIGHT.with_amount(66.0).unwrap();
         assert!(goes_stale(&mut r.app, r.id));
         assert_eq!(why(&r.app, r.id), "Out of date: the swing changed");
     }

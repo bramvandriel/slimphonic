@@ -175,7 +175,9 @@ impl SlimphonicApp {
     /// possibly the start of one, else remembered as a key held before.
     pub(crate) fn record_captured(&mut self, mut event: CapturedEvent, range: Option<(f32, f32)>) {
         // Played against a swung project, kept as written: playback swings it again.
-        event.song_beat = self.swing.unwarp(event.song_beat, self.time_sig());
+        event.song_beat = self
+            .swing
+            .unwarp(event.song_beat, self.time_sig(), self.tempo_bpm);
         let key = |note: u8| (event.lane, event.device, event.channel, note);
         match event.event {
             LiveEvent::NoteOff { note } => {
@@ -714,7 +716,7 @@ mod midi_record_tests {
     #[test]
     fn a_take_in_a_swung_project_is_stored_as_written_and_played_swung() {
         let (mut app, lane) = recording_app();
-        app.swing = crate::swing::Swing::with_amount(75.0).unwrap();
+        app.swing = crate::swing::Swing::STRAIGHT.with_amount(75.0).unwrap();
         feed(
             &mut app,
             &[event(lane, on(60), 4.375), event(lane, off(60), 4.5)],

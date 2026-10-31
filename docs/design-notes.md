@@ -2144,4 +2144,9 @@ Added the same evening: a `manual-link` entry
   (`SongSettings`, one undo step per knob gesture), saved as `swing` (defaulted to 50
   for older songs), and in the freeze digest of a track playing MIDI ("the swing
   changed"). Not yet: clip audition in the piano roll plays straight; per-clip
-  Follow/Off/own, Bake swing, an 1/8 grid, accent and feel.
+  Follow/Off/own, Bake swing, an 1/8 grid.
+  Decided 2026-10-31 (Bram): the timing model is swing plus feel and nothing more; no
+  accent (loudness); humanize and push/drag are to be solved another way, not in
+  `swing.rs`. Feel (`Swing::feel_ms`, +-30 ms: the off-beat sixteenth later, laid back,
+  or earlier, pushing, a fixed time on top of the amount) is in the code, warped and
+  unwarped like the amount and in the freeze digest, but not on the knob and not saved.
