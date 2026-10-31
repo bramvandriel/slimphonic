@@ -408,9 +408,11 @@ impl SlimphonicApp {
             if hb != self.perf.audio_last_heartbeat {
                 self.perf.audio_last_heartbeat = hb;
                 self.perf.audio_last_heartbeat_seen_at = self.ui_time;
+                self.perf.watchdog_failures = 0;
                 return;
             }
-            if self.ui_time - self.perf.audio_last_heartbeat_seen_at < WATCHDOG_TIMEOUT_SECS {
+            let wait = watchdog_wait_secs(WATCHDOG_TIMEOUT_SECS, self.perf.watchdog_failures);
+            if self.ui_time - self.perf.audio_last_heartbeat_seen_at < wait {
                 return;
             }
         }
@@ -454,7 +456,28 @@ impl SlimphonicApp {
         // timeout, not every frame.
         self.perf.audio_last_heartbeat = audio.heartbeat();
         self.perf.audio_last_heartbeat_seen_at = self.ui_time;
+        // A stream that never got going (the device itself stopped clocking: a USB
+        // interface that dropped and came back) is retried less and less often, and
+        // the Status bar says where to look.
+        if !internal_error && hb == 0 {
+            self.perf.watchdog_failures = self.perf.watchdog_failures.saturating_add(1);
+            if self.perf.watchdog_failures >= 2 {
+                let next = watchdog_wait_secs(WATCHDOG_TIMEOUT_SECS, self.perf.watchdog_failures);
+                self.status_message = Some(format!(
+                    "The audio output device sends no audio (unplugged or stuck?). \
+                     Retrying every {next:.0} s; reconnecting the device or picking \
+                     another output usually helps."
+                ));
+            }
+        }
     }
+}
+
+/// How long the watchdog waits for a heartbeat before the next rebuild, after
+/// `failures` rebuilds in a row that never processed a block: the timeout, doubled per
+/// failure, at most 30 s.
+pub(crate) fn watchdog_wait_secs(timeout: f64, failures: u32) -> f64 {
+    (timeout * 2f64.powi(failures.min(8) as i32)).min(30.0)
 }
 
 /// What `check_realtime_status` has already told the user this run.
@@ -572,6 +595,19 @@ mod realtime_status_message_tests {
         assert!(realtime_status_message(&status, &mut state)
             .unwrap()
             .starts_with("PipeWire's audio thread"));
+    }
+}
+
+#[cfg(test)]
+mod watchdog_wait_tests {
+    #[test]
+    fn a_stream_that_never_starts_is_retried_less_and_less_often() {
+        let wait = |n| super::watchdog_wait_secs(2.0, n);
+        assert_eq!(wait(0), 2.0);
+        assert_eq!(wait(1), 4.0);
+        assert_eq!(wait(3), 16.0);
+        assert_eq!(wait(4), 30.0);
+        assert_eq!(wait(u32::MAX), 30.0);
     }
 }
 

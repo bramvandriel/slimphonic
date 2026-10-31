@@ -11,6 +11,9 @@ pub(crate) struct PerfReadouts {
     /// The watchdog's last heartbeat reading and when it was seen.
     pub(crate) audio_last_heartbeat: u64,
     pub(crate) audio_last_heartbeat_seen_at: f64,
+    /// Watchdog rebuilds in a row after which the stream still processed no block: each
+    /// doubles the wait before the next (`app_transport::watchdog_wait_secs`).
+    pub(crate) watchdog_failures: u32,
     /// What the real-time warnings already told the user this run.
     pub(crate) rt_warnings: app_transport::RtWarningState,
     /// `ui_time` of the last CPU pressure reading handed to the engine
@@ -39,6 +42,7 @@ impl PerfReadouts {
             last_restart_notice: None,
             audio_last_heartbeat: 0,
             audio_last_heartbeat_seen_at: 0.0,
+            watchdog_failures: 0,
             rt_warnings: Default::default(),
             cpu_pressure_read_at: std::cell::Cell::new(f64::NEG_INFINITY),
             graph_workers_shown: (0, std::time::Instant::now()),
