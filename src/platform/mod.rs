@@ -6,6 +6,7 @@ pub(crate) mod cpu;
 pub(crate) mod memory;
 pub(crate) mod pressure;
 pub(crate) mod rt;
+pub(crate) mod stdout;
 
 /// p99 of an ordinary thread's wake from `park` to its first instruction,
 /// ns (`bench_worker_wake_latency`, Ryzen 7 6800HS, balanced profile,

@@ -361,7 +361,7 @@ impl SlimphonicApp {
         }
         let now = std::time::Instant::now();
         while let Some(message) = plugin_log::GLOBAL_LOG.pop() {
-            let shown = plugin_log::shows_on_stderr(message.severity, debug_to_stderr());
+            let shown = plugin_log::shows_on_stderr(message.severity, plugin_log::plugin_debug());
             if let Some(line) = shown
                 .then(|| self.plugin_log.stderr_line(&message))
                 .flatten()
@@ -373,13 +373,6 @@ impl SlimphonicApp {
             }
         }
     }
-}
-
-/// `SLIMPHONIC_PLUGIN_DEBUG=1`: plugins' DEBUG log lines (an interface a
-/// plugin asked for and didn't get, ...) reach stderr too. Read once.
-fn debug_to_stderr() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("SLIMPHONIC_PLUGIN_DEBUG").is_some_and(|v| v == "1"))
 }
 
 #[cfg(test)]

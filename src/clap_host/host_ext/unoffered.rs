@@ -36,13 +36,13 @@ impl UnofferedAsks {
 
 #[cfg(test)]
 thread_local! {
-    /// Lines `note_unoffered` printed on this thread, for the tests.
+    /// Lines `note_unoffered` noted on this thread (printed or not), for the tests.
     pub(super) static UNOFFERED_LINES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// Logs, once per instance and id, that the plugin asked for a host
 /// extension this host doesn't offer. On the main thread the line is
-/// printed directly; elsewhere (possibly the audio thread) it is copied
+/// printed directly (with `SLIMPHONIC_PLUGIN_DEBUG=1` only); elsewhere (possibly the audio thread) it is copied
 /// into the lock-free log queue at debug severity (stderr only), from a
 /// stack buffer.
 pub(super) unsafe fn note_unoffered(host: *const ClapHost, id: &[u8]) {
@@ -54,11 +54,15 @@ pub(super) unsafe fn note_unoffered(host: *const ClapHost, id: &[u8]) {
         return;
     }
     if std::thread::current().id() == data.guard.main {
-        stderr_line(format_args!(
-            "[clap] {} asked for host extension {}, not offered",
-            data.guard.name.as_str(),
-            String::from_utf8_lossy(id)
-        ));
+        // Noise for a user (plugins probe for many optional interfaces), as the queued
+        // DEBUG lines below are.
+        if crate::plugin_log::plugin_debug() {
+            stderr_line(format_args!(
+                "[clap] {} asked for host extension {}, not offered",
+                data.guard.name.as_str(),
+                String::from_utf8_lossy(id)
+            ));
+        }
         #[cfg(test)]
         UNOFFERED_LINES.with(|n| n.set(n.get() + 1));
         return;

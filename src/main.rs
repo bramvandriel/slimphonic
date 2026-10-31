@@ -96,6 +96,7 @@ mod plugin_key;
 mod plugin_library;
 mod plugin_lifecycle;
 mod plugin_log;
+mod plugin_output;
 mod plugin_prefs;
 mod plugin_readouts;
 mod plugin_restart;
@@ -2513,6 +2514,7 @@ fn main() -> eframe::Result<()> {
     if let Some(code) = online_libraries::child::child_mode_entry() {
         std::process::exit(code);
     }
+    plugin_output::redirect_for_gui_run();
     let native_options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default().with_inner_size([1100.0, 750.0]),
         ..Default::default()

@@ -983,8 +983,13 @@ fn only_tools_rs_spawns_processes() {
     // Built in pieces so this file does not contain the literal itself.
     let needle = format!("{}::{}", "Command", "new");
     // Exempt: a test that launches `xclock` as a stand-in X client for the live GUI-docking
-    // check; it is #[ignore]d, never ships, and has nothing to do with downloads.
-    let exempt = ["web_catalog/tools.rs", "ui/native_gui_live_tests.rs"];
+    // check; it is #[ignore]d, never ships, and has nothing to do with downloads. And the
+    // plugin output test, which reruns this test binary as a child (the redirect takes fd 1).
+    let exempt = [
+        "web_catalog/tools.rs",
+        "ui/native_gui_live_tests.rs",
+        "plugin_output/tests.rs",
+    ];
     let mut files = Vec::new();
     rust_files(
         &Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),

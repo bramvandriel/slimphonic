@@ -26,7 +26,9 @@ other real-time rules are in the root `CLAUDE.md`, "Architecture".
 | `plugin_key.rs` | `PluginKey`: the one stable plugin identity (`clap:`, `vst3:`, `ladspa:`), parsed and printed. |
 | `plugin_library.rs` | Opening a plugin's shared library eagerly, never unloading CLAP/VST3, and the module entry lock. |
 | `plugin_lifecycle.rs` | `PluginLifecycle`: the inactive/active/processing gate for whether the audio thread may call the plugin. |
-| `plugin_log.rs` | `LogQueue`, `LogReporter`: lock-free queue for messages a plugin logs through the host from `process()`; INFO and worse go to stderr, DEBUG (e.g. an interface a plugin asked for and did not get) only with `SLIMPHONIC_PLUGIN_DEBUG=1`. |
+| `plugin_log.rs` | `LogQueue`, `LogReporter`: lock-free queue for messages a plugin logs through the host from `process()`; INFO and worse go to stderr, DEBUG (e.g. an interface a plugin asked for and did not get, also our own "asked for host extension ..., not offered" line) only with `SLIMPHONIC_PLUGIN_DEBUG=1` (`plugin_debug`). |
+| `plugin_output.rs` | In the normal GUI run, stdout (plugins' chatter from their C code, inherited by child processes) goes to `~/.cache/slimphonic/plugin-output.log` through a pipe and a drain thread, never past 5 MB (`CappedWriter`), cleared by the first start of a day or when nine tenths full (`starts_fresh`); the smoke run and `SLIMPHONIC_PLUGIN_DEBUG=1` keep stdout on the terminal. |
+| `plugin_output/tests.rs` | Test-only: when a start clears the log, the cap, the session header, and the redirect itself in a child process. |
 | `plugin_prefs.rs` | `PluginPrefs`, `HiddenBy`: per-plugin hide and category preferences, looked up across format aliases. |
 | `plugin_readouts.rs` | `PluginReadouts`: lock-free readouts a plugin publishes for the GUI (also listed in `src/audio/CLAUDE.md`). |
 | `plugin_restart.rs` | Format-neutral plugin restart: suspend handshake, main-thread driver, restart-loop limiter. |

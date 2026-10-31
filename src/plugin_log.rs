@@ -251,6 +251,14 @@ impl LogReporter {
 /// only with `show_debug` (plugins probe for many optional interfaces and
 /// log that; it is noise for a user, Bram 2026-10-18), everything else
 /// always.
+/// `SLIMPHONIC_PLUGIN_DEBUG=1`: plugins' DEBUG log lines and our own notes on what a plugin
+/// asked for and did not get reach stderr, and plugins' stdout stays on the terminal
+/// (`plugin_output.rs`). Read once.
+pub(crate) fn plugin_debug() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("SLIMPHONIC_PLUGIN_DEBUG").is_some_and(|v| v == "1"))
+}
+
 pub(crate) fn shows_on_stderr(severity: i32, show_debug: bool) -> bool {
     severity != clap_abi::CLAP_LOG_DEBUG || show_debug
 }

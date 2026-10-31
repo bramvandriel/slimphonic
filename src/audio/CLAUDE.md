@@ -64,6 +64,7 @@ Recording and input capture: `src/audio_input/CLAUDE.md`.
 | `platform/mod.rs` | The one place OS calls live, and the per-platform graph constants; Linux implementations, stubs elsewhere. |
 | `platform/cpu.rs` | The count of performance cores (not SMT siblings) worth running audio workers on; sysfs on Linux. |
 | `platform/memory.rs` | The app's resident memory for the Top menu's readout; `/proc/self/statm` on Linux. |
+| `platform/stdout.rs` | Moving fd 1 onto a pipe the app reads (`stdout_into_pipe`) and the local calendar time (`local_time`), for `plugin_output.rs`. |
 | `platform/pressure.rs` | Linux pressure stall information: the share of the last ten seconds in which a runnable task waited for a CPU. |
 | `platform/rt/mod.rs` | Real-time scheduling primitives: what the OS offers, nothing about who asks (that is `rt_priority`). |
 | `platform/rt/linux.rs` | `SCHED_FIFO`, RealtimeKit over D-Bus, the `RLIMIT_RTTIME` guard and the PipeWire data-loop raise. |
