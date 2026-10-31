@@ -76,11 +76,11 @@ fn events_reach_the_session_and_unreadable_lines_are_skipped() {
     f.say_raw("running 1 test");
     f.say_raw("{garbage");
     f.say(&Event::Ready {
-        webkit: "2.52.6".into(),
+        engine: "WebKitGTK 2.52.6".into(),
     });
     f.say(&Event::DownloadsActive(2));
     f.poll_until(|o| o.downloads_active == 2);
-    assert_eq!(f.online.webkit.as_deref(), Some("2.52.6"));
+    assert_eq!(f.online.engine.as_deref(), Some("WebKitGTK 2.52.6"));
 }
 
 #[test]
@@ -296,9 +296,9 @@ fn a_change_the_root_pass_saw_repaints_the_online_window_only_then() {
     // A child event: the next poll flags the window.
     let mut f = fake("repaint");
     f.say(&Event::Ready {
-        webkit: "2.52.6".into(),
+        engine: "WebKitGTK 2.52.6".into(),
     });
-    f.poll_until(|o| o.webkit.is_some());
+    f.poll_until(|o| o.engine.is_some());
     assert!(f.online.window_changed, "a polled event flags the window");
     app.online().window_changed = true;
     assert!(

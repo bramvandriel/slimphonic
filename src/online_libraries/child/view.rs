@@ -207,7 +207,7 @@ pub(super) fn run(web: &'static Web, args: ChildArgs) -> Result<(), String> {
     }
     start_stdin_reader(web);
     emit(&Event::Ready {
-        webkit: web.webkit_version(),
+        engine: format!("WebKitGTK {}", web.webkit_version()),
     });
     // SAFETY: the main loop, until `gtk_main_quit`.
     unsafe { (web.gtk_main)() };
@@ -321,7 +321,7 @@ fn apply(command: Command) {
         return;
     };
     match command {
-        Command::Embed(window_id) => {
+        Command::Embed { parent: window_id } => {
             if with_state(|s| s.container.is_null()) == Some(true) {
                 // SAFETY: a plug on the X11 window the app made for it.
                 unsafe {

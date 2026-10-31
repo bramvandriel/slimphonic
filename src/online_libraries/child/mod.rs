@@ -18,6 +18,12 @@ use serde::{Deserialize, Serialize};
 use super::protocol::{to_line, Event};
 
 /// The variable that turns the binary into the web child.
+/// What the web view needs installed, named for the user (the only place the app side
+/// learns the toolkit).
+pub(crate) const REQUIREMENT: &str = "WebKitGTK 4.1";
+/// Where to get it.
+pub(crate) const REQUIREMENT_HINT: &str = "Ubuntu: libwebkit2gtk-4.1-0";
+
 pub(crate) const CHILD_ENV: &str = "SLIMPHONIC_WEB";
 
 /// What the child is started for.
@@ -129,6 +135,9 @@ pub(crate) fn child_mode_entry() -> Option<i32> {
 }
 
 fn run(args: ChildArgs) -> i32 {
+    // The page is docked into an X11 window, so GTK must not pick Wayland. SAFETY (needed
+    // from edition 2024 on): no other thread exists yet, and GTK is loaded only below.
+    std::env::set_var("GDK_BACKEND", "x11");
     if let ChildArgs::CheckLibs = args {
         let report = match ffi::web() {
             Ok(web) => LibsReport {

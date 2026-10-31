@@ -101,10 +101,11 @@ impl Downloads {
         folder_name: &str,
         suggested: &str,
     ) -> std::io::Result<(u64, Planned)> {
-        let folder = self
-            .target
-            .clone()
-            .unwrap_or_else(|| self.root.join(folder_name).join((self.today)()));
+        let folder = self.target.clone().unwrap_or_else(|| {
+            self.root
+                .join(super::names::folder_name(folder_name))
+                .join((self.today)())
+        });
         let incoming_dir = self.root.join(INCOMING_DIR);
         std::fs::create_dir_all(&folder)?;
         std::fs::create_dir_all(&incoming_dir)?;

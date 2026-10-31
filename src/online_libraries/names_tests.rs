@@ -133,3 +133,41 @@ fn a_reported_path_is_believed_only_inside_its_folder() {
     }
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn characters_windows_refuses_become_underscores_and_trailing_dots_go() {
+    assert_eq!(
+        clean_file_name("a<b>c:d\"e|f?g*h.wav"),
+        "a_b_c_d_e_f_g_h.wav"
+    );
+    assert_eq!(clean_file_name("kick.wav. . "), "kick.wav");
+    assert_eq!(clean_file_name("..."), "download");
+    assert_eq!(clean_file_name("???"), "___");
+    assert_eq!(clean_file_name(" . "), "download");
+}
+
+#[test]
+fn windows_device_names_get_a_prefix_whatever_the_case_or_extension() {
+    assert_eq!(clean_file_name("CON.wav"), "_CON.wav");
+    assert_eq!(clean_file_name("nul"), "_nul");
+    assert_eq!(clean_file_name("Com1.txt"), "_Com1.txt");
+    assert_eq!(clean_file_name("lpt9"), "_lpt9");
+    assert_eq!(clean_file_name("CONSOLE.wav"), "CONSOLE.wav");
+    assert_eq!(clean_file_name("con_x.wav"), "con_x.wav");
+    assert_eq!(clean_file_name("COM0.wav"), "COM0.wav");
+}
+
+#[test]
+fn a_library_called_con_or_with_a_colon_gets_a_folder_name_that_works_everywhere() {
+    use super::names::folder_name;
+    assert_eq!(folder_name("Con"), "_Con");
+    assert_eq!(folder_name("A:B"), "A_B");
+    assert_eq!(folder_name("Splice"), "Splice");
+}
+
+#[test]
+fn the_extension_survives_a_long_reserved_name() {
+    let long = format!("{}.wav", "x".repeat(400));
+    let cleaned = clean_file_name(&long);
+    assert!(cleaned.len() <= MAX_NAME_BYTES && cleaned.ends_with(".wav"));
+}

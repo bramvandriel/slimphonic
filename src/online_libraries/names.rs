@@ -11,22 +11,50 @@ pub(crate) const MAX_NAME_BYTES: usize = 200;
 /// The name used when nothing usable is left of a suggestion.
 const FALLBACK_NAME: &str = "download";
 
+/// Names Windows reserves as devices, with or without an extension.
+const RESERVED_STEMS: [&str; 22] = [
+    "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8",
+    "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+];
+
 /// A site's suggested file name, made safe to write: its last path component; control and
 /// Unicode format characters (U+202E, which can make "evil\u{202E}vaw.exe" read as a
 /// .wav, and kin) removed; leading dots and spaces removed, so no hidden file; empty, `.`
 /// and `..` become "download"; at most `MAX_NAME_BYTES`, cut on a character boundary with
-/// the extension kept.
+/// the extension kept. One rule on every OS, so a folder moves between machines: characters
+/// Windows refuses (`< > : " | ? *`) become `_`, trailing dots and spaces go, and a Windows
+/// device name (`CON`, `nul.txt`, `COM1`) gets a `_` prefix.
 pub(crate) fn clean_file_name(suggested: &str) -> String {
     let last = suggested.rsplit(['/', '\\']).next().unwrap_or("");
     let kept: String = last
         .chars()
         .filter(|c| !c.is_control() && !is_format_char(*c))
+        .map(|c| if "<>:\"|?*".contains(c) { '_' } else { c })
         .collect();
-    let trimmed = kept.trim().trim_start_matches(['.', ' ']).to_string();
+    let trimmed = kept
+        .trim()
+        .trim_start_matches(['.', ' '])
+        .trim_end_matches(['.', ' '])
+        .to_string();
     if trimmed.is_empty() || trimmed == "." || trimmed == ".." {
         return FALLBACK_NAME.to_string();
     }
-    shorten(&trimmed, MAX_NAME_BYTES)
+    let stem = trimmed.split('.').next().unwrap_or("");
+    let reserved = RESERVED_STEMS
+        .iter()
+        .any(|r| r.eq_ignore_ascii_case(stem.trim_end()));
+    let named = if reserved {
+        format!("_{trimmed}")
+    } else {
+        trimmed
+    };
+    shorten(&named, MAX_NAME_BYTES)
+}
+
+/// The folder a library called `name` downloads into: the same rule as a file name, so
+/// `Con` or `A:B` works on every OS (the display name stays as typed).
+pub(crate) fn folder_name(name: &str) -> String {
+    clean_file_name(name)
 }
 
 /// Unicode's format characters (category Cf) that matter in a file name: the bidi

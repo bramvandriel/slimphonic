@@ -15,8 +15,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use crate::lock::LockIgnorePoison;
-use crate::online_libraries::child::{ChildArgs, LibsReport, Session, CHILD_ENV};
-use crate::online_libraries::names::{download_kind, path_is_inside, DownloadKind};
+use crate::online_libraries::child::{self, ChildArgs, LibsReport, Session, CHILD_ENV};
+use crate::online_libraries::names::{self, download_kind, path_is_inside, DownloadKind};
 use crate::online_libraries::protocol::{
     parse_event, read_line_bounded, to_line, Command, Event, Line, Page,
 };
@@ -218,7 +218,7 @@ pub(crate) struct OnlineLibraries {
     data_dir: PathBuf,
     pub(crate) sandbox: bool,
     child: Option<WebChild>,
-    pub(crate) webkit: Option<String>,
+    pub(crate) engine: Option<String>,
     pub(crate) downloads_active: u32,
     /// The downloads running, oldest first, for the window's status line.
     pub(crate) transfers: Vec<Transfer>,
@@ -323,7 +323,7 @@ impl OnlineLibraries {
             data_dir,
             sandbox: true,
             child: None,
-            webkit: None,
+            engine: None,
             downloads_active: 0,
             transfers: Vec::new(),
             last_line: None,
@@ -363,7 +363,8 @@ impl OnlineLibraries {
 
     /// The service folder of recipe `index`.
     pub(crate) fn folder(&self, index: usize) -> PathBuf {
-        self.download_root.join(&self.recipes[index].name)
+        self.download_root
+            .join(names::folder_name(&self.recipes[index].name))
     }
 
     pub(crate) fn tab_of(&self, site: &str) -> Option<usize> {
@@ -389,7 +390,7 @@ impl OnlineLibraries {
             return Ok(());
         }
         if let Err(e) = self.libs().clone() {
-            return Err(format!("Online libraries need WebKitGTK 4.1: {e}"));
+            return Err(format!("Online libraries need {}: {e}", child::REQUIREMENT));
         }
         self.take_lock()?;
         let args = ChildArgs::Embed(Session {
@@ -401,15 +402,8 @@ impl OnlineLibraries {
         let json = serde_json::to_string(&args).expect("serializes");
         let exe = crate::web_catalog::probe::own_executable()
             .map_err(|e| format!("cannot find Slimphonic's own executable: {e}"))?;
-        let mut process = tools::spawn_long_lived(
-            &exe,
-            &[],
-            &[
-                (CHILD_ENV, OsStr::new(&json)),
-                ("GDK_BACKEND", OsStr::new("x11")),
-            ],
-        )
-        .map_err(|e| format!("cannot start the web view: {e}"))?;
+        let mut process = tools::spawn_long_lived(&exe, &[], &[(CHILD_ENV, OsStr::new(&json))])
+            .map_err(|e| format!("cannot start the web view: {e}"))?;
         let (Some(stdin), Some(stdout), Some(stderr)) = (
             process.stdin.take(),
             process.stdout.take(),
@@ -456,10 +450,15 @@ impl OnlineLibraries {
             .write(true)
             .open(self.data_dir.join("lock"))
             .map_err(|e| format!("cannot open the online libraries' lock: {e}"))?;
-        use std::os::fd::AsRawFd;
-        // SAFETY: flock on a file descriptor we own; released when the file closes.
-        if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
-            return Err("Online libraries are open in another Slimphonic window".into());
+        // Released when the file closes.
+        match file.try_lock() {
+            Ok(()) => {}
+            Err(std::fs::TryLockError::WouldBlock) => {
+                return Err("Online libraries are open in another Slimphonic window".into());
+            }
+            Err(std::fs::TryLockError::Error(e)) => {
+                return Err(format!("cannot lock the online libraries' folder: {e}"));
+            }
         }
         self.lock = Some(file);
         Ok(())
@@ -542,7 +541,7 @@ impl OnlineLibraries {
 
     fn on_event(&mut self, event: Event, notices: &mut Vec<Notice>) {
         match event {
-            Event::Ready { webkit } => self.webkit = Some(webkit),
+            Event::Ready { engine } => self.engine = Some(engine),
             Event::Page(page) => {
                 if let Some(tab) = self.tab_of(&page.site) {
                     self.pages[tab] = Some(page);
@@ -889,11 +888,12 @@ fn check_libs() -> Result<String, String> {
 
 /// A path for the Info tab, shortened to `~`.
 pub(crate) fn tilde(path: &Path) -> String {
-    match std::env::var_os("HOME").map(PathBuf::from) {
-        Some(home) if path.starts_with(&home) => {
-            format!("~/{}", path.strip_prefix(&home).unwrap_or(path).display())
-        }
-        _ => path.display().to_string(),
+    match dirs::home_dir()
+        .as_deref()
+        .and_then(|home| path.strip_prefix(home).ok())
+    {
+        Some(rest) => format!("~/{}", rest.display()),
+        None => path.display().to_string(),
     }
 }
 

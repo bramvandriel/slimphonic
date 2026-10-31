@@ -54,6 +54,11 @@ the record: `docs/design-notes.md`, "Online libraries".
   is believed only inside its service's folder (`path_is_inside`); a download's name is
   cleaned (`clean_file_name`); a pack is unpacked only after the plugin installer's archive
   checks (`archive::safe_pack_members`, `extract_whole`, `verify_extracted`).
+- **Portable by seam.** The child sets its own `GDK_BACKEND=x11` at the start of `run`; the
+  app side names no toolkit (`child::REQUIREMENT`). File and library-folder names go through
+  one rule on every OS (`clean_file_name`, `folder_name`: Windows-refused characters,
+  trailing dots, device names). The data folder's lock is `File::try_lock`. Folders come
+  from `dirs`.
 - **Writing never blocks the GUI.** Commands go through a bounded queue on a writer thread;
   a child that stops reading is marked unresponsive and dropped.
 - **The child inherits a desktop's environment, not ours** (`tools::long_lived_env`): the

@@ -19,6 +19,7 @@ use super::wrapper_overlay::{hover_text, BarLayer};
 use crate::app_online_libraries::{tilde, OnlineLibraries};
 use crate::editor_window::EditorWindow;
 use crate::lock::LockIgnorePoison;
+use crate::online_libraries::child;
 use crate::online_libraries::protocol::Command;
 use crate::online_libraries::recipe::{self, OnlineLibrarySettings, Recipe, UserLibrary};
 
@@ -213,7 +214,7 @@ impl PluginGuiAccess for WebGui<'_> {
 
     fn gui_embed(&self, x11_window: u64) -> bool {
         let online = self.online.lock_ignore_poison();
-        online.send(Command::Embed(x11_window));
+        online.send(Command::Embed { parent: x11_window });
         online.send(Command::Show(online.recipes[online.tab].id.clone()));
         true
     }
@@ -505,8 +506,8 @@ fn draw_settings(ui: &mut egui::Ui, online: &mut OnlineLibraries) -> Option<Sett
                 ui.colored_label(crate::theme::palette().status_error, why);
             }
             ui.add_space(10.0);
-            let webkit = online.webkit.as_deref().unwrap_or("not started");
-            ui.label(format!("WebKitGTK {webkit}"));
+            let engine = online.engine.as_deref().unwrap_or("not started");
+            ui.label(engine.to_string());
             ui.label("Sign in with an email address: Google refuses embedded browsers.");
             ui.add_space(6.0);
             ui.strong("Downloads go to");
@@ -564,7 +565,10 @@ impl crate::SlimphonicApp {
     pub(crate) fn open_online_library(&mut self, site: &str) {
         let libs = self.online().libs().clone();
         if let Err(why) = libs {
-            self.status_message = Some(format!("Online libraries need WebKitGTK 4.1: {why}"));
+            self.status_message = Some(format!(
+                "Online libraries need {}: {why}",
+                child::REQUIREMENT
+            ));
             return;
         }
         {
@@ -638,7 +642,11 @@ impl crate::SlimphonicApp {
                     self.online().expanded[i] = expanded;
                     let hover = match &unavailable {
                         Some(why) => {
-                            format!("Needs WebKitGTK 4.1 (Ubuntu: libwebkit2gtk-4.1-0)\n{why}")
+                            format!(
+                                "Needs {} ({})\n{why}",
+                                child::REQUIREMENT,
+                                child::REQUIREMENT_HINT
+                            )
                         }
                         None => format!(
                             "Open {name} in the Online libraries window\nDownloads: {}",

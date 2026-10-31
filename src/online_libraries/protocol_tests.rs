@@ -11,7 +11,7 @@ use super::recipe::SignInState;
 #[test]
 fn commands_and_events_round_trip_through_their_lines() {
     let commands = [
-        Command::Embed(0x4a0_0007),
+        Command::Embed { parent: 0x4a0_0007 },
         Command::Show("splice".into()),
         Command::Size([1800, 1000]),
         Command::Back,
@@ -27,7 +27,7 @@ fn commands_and_events_round_trip_through_their_lines() {
     }
     let events = [
         Event::Ready {
-            webkit: "2.52.6".into(),
+            engine: "WebKitGTK 2.52.6".into(),
         },
         Event::Page(Page {
             site: "splice".into(),

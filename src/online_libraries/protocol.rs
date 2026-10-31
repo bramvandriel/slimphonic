@@ -18,8 +18,10 @@ pub(crate) const MAX_PAGE_TEXT_BYTES: usize = 2048;
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum Command {
-    /// Dock into this X11 window (the wrapper's companion).
-    Embed(u64),
+    /// Dock into `parent`, the native window to dock into (an X11 window id on Linux).
+    Embed {
+        parent: u64,
+    },
     /// Show this site's tab, loading its home page the first time.
     Show(String),
     /// The content area's size in physical pixels.
@@ -38,9 +40,9 @@ pub(crate) enum Command {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum Event {
-    /// Started; the WebKitGTK version, for the Info tab.
+    /// Started; the web engine's name and version as the child reports it, for the Info tab.
     Ready {
-        webkit: String,
+        engine: String,
     },
     /// A tab's page changed or settled.
     Page(Page),
