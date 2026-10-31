@@ -8,8 +8,8 @@
 //! repeats, not windows of their own.
 //!
 //! A placement that repeats its content by nature (a generator clip, whose
-//! natural length is one cycle, or a looped clip placed longer than its
-//! natural length) is instead the whole placement: the content axis is the
+//! natural length is one cycle, or a looped clip whose placement reads past
+//! its loop end) is instead the whole placement: the content axis is the
 //! placement itself, from 0 to its length, so clip play spans it and the
 //! engine's own wrap loops it, and a range selects a part of it.
 
@@ -81,9 +81,16 @@ impl ClipTime {
             playing_trim: crate::playing_trim(inst, clip),
             effective_length: inst.effective_length(library, beats_per_bar),
         });
+        // A looped clip repeats once the placement reads past its loop end (Bram,
+        // 2026-10-31: a clip looping its first half, placed a bar long, played the half and
+        // then silence in clip play), as the engine plays it (`midi_clip::expand_notes`).
         let repeats = clip.generator.is_some()
-            || (clip.loop_region().is_some()
-                && placement.is_some_and(|p| p.effective_length > natural));
+            || match (clip.loop_region(), placement) {
+                (Some(r), Some(p)) => {
+                    p.effective_length > natural || p.playing_trim + p.effective_length > r.end
+                }
+                _ => false,
+            };
         if let (true, Some(p)) = (repeats, placement) {
             return Self {
                 placement: Some(ClipPlacement {
@@ -250,8 +257,10 @@ mod tests {
         assert_eq!(t.song_to_content(12.5), None, "the second pass is a repeat");
     }
 
+    /// A placement reading past the clip's loop end repeats the loop, so the whole
+    /// placement is played, as the engine plays it.
     #[test]
-    fn the_first_pass_ends_at_the_clips_loop_end() {
+    fn a_placement_past_the_loop_end_plays_whole() {
         let mut clip = clip_8_beats(5);
         clip.loop_end = 4.0;
         let tracks = [track_with(
@@ -259,7 +268,20 @@ mod tests {
             &[(1, 5, 0.0, 0.0, PlacementLength::Pinned(6.0))],
         )];
         let t = resolve(&tracks, clip, None);
-        assert_eq!(t.audible(), Some((0.0, 4.0)));
+        assert_eq!(t.audible(), Some((0.0, 6.0)));
+    }
+
+    /// A placement that stops at or before the loop end keeps the first-pass rule.
+    #[test]
+    fn a_placement_inside_the_loop_keeps_the_first_pass_rule() {
+        let mut clip = clip_8_beats(5);
+        clip.loop_end = 4.0;
+        let tracks = [track_with(
+            1,
+            &[(1, 5, 0.0, 0.0, PlacementLength::Pinned(3.0))],
+        )];
+        let t = resolve(&tracks, clip, None);
+        assert_eq!(t.audible(), Some((0.0, 3.0)));
     }
 
     #[test]
@@ -328,8 +350,10 @@ mod tests {
         assert_eq!(t.content_to_song(20.0), Some(24.0));
     }
 
+    /// Bram's case (2026-10-31): a clip looping its first half, placed as long as the
+    /// clip, plays its loop twice in clip play, not the half and then silence.
     #[test]
-    fn a_looped_clip_that_fits_its_placement_keeps_the_first_pass_rule() {
+    fn a_looped_clip_as_long_as_its_placement_loops_over_the_rest() {
         let mut clip = clip_8_beats(5);
         clip.loop_end = 4.0;
         let tracks = [track_with(
@@ -338,6 +362,6 @@ mod tests {
         )];
         let t = resolve(&tracks, clip, None);
         assert_eq!(t.natural_length, 8.0);
-        assert_eq!(t.audible(), Some((0.0, 4.0)));
+        assert_eq!(t.audible(), Some((0.0, 8.0)));
     }
 }

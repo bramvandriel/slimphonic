@@ -64,6 +64,15 @@ impl ClipPlay {
     }
 }
 
+/// Where the editor shows a clip-play `cursor`: past a loop's end it starts over at the
+/// loop's start, as the notes it plays there do (`expand_notes`).
+fn shown_cursor(cursor: f32, looped: Option<crate::midi_clip::LoopRegion>) -> f32 {
+    match looped {
+        Some(r) if cursor >= r.end => r.start + (cursor - r.start).rem_euclid(r.end - r.start),
+        _ => cursor,
+    }
+}
+
 impl SlimphonicApp {
     /// Space in a piano roll or a generator window: anything playing is
     /// stopped (the Stop button); else this clip's play range plays from
@@ -184,7 +193,13 @@ impl SlimphonicApp {
     /// The clip clip play runs on and where it is in that clip's own
     /// beats, for the piano roll's playhead.
     pub(crate) fn clip_play_cursor(&self) -> Option<(u64, f32)> {
-        self.clip_play.as_ref().map(|p| (p.clip_id, p.cursor))
+        let play = self.clip_play.as_ref()?;
+        let looped = self
+            .midi_library
+            .iter()
+            .find(|c| c.id == play.clip_id)
+            .and_then(|c| c.loop_region());
+        Some((play.clip_id, shown_cursor(play.cursor, looped)))
     }
 
     /// The song span the first open piano roll with a play range plays
@@ -609,5 +624,21 @@ mod tests {
             app.stop_all();
             assert!(!app.audio.as_ref().unwrap().loop_push().1);
         }
+    }
+}
+
+#[cfg(test)]
+mod shown_cursor_tests {
+    use super::shown_cursor;
+    use crate::midi_clip::LoopRegion;
+
+    /// The editor's playhead starts over at the loop's start once clip play passes its end.
+    #[test]
+    fn the_shown_cursor_wraps_at_the_loop_end() {
+        let looped = LoopRegion::new(0.0, 2.0);
+        assert_eq!(shown_cursor(1.5, looped), 1.5);
+        assert_eq!(shown_cursor(2.5, looped), 0.5);
+        assert_eq!(shown_cursor(3.0, LoopRegion::new(1.0, 2.0)), 1.0);
+        assert_eq!(shown_cursor(3.0, None), 3.0);
     }
 }
