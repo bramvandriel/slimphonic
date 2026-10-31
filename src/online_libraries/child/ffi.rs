@@ -12,6 +12,8 @@ pub(crate) type GSourceFunc = unsafe extern "C" fn(GPointer) -> c_int;
 /// `GCallback`: every signal handler is cast to this when connected.
 pub(crate) type GCallback = unsafe extern "C" fn();
 
+/// `WebKitLoadEvent`'s first step.
+pub(crate) const WEBKIT_LOAD_STARTED: c_int = 0;
 /// `WebKitLoadEvent`'s last step.
 pub(crate) const WEBKIT_LOAD_FINISHED: c_int = 3;
 /// `GtkWindowType`'s ordinary window.
@@ -86,6 +88,7 @@ web_api! {
     0 => {
         g_idle_add: unsafe extern "C" fn(GSourceFunc, GPointer) -> c_uint,
         g_free: unsafe extern "C" fn(GPointer),
+        g_timeout_add: unsafe extern "C" fn(c_uint, GSourceFunc, GPointer) -> c_uint,
         g_timeout_add_seconds: unsafe extern "C" fn(c_uint, GSourceFunc, GPointer) -> c_uint,
         g_filename_to_uri:
             unsafe extern "C" fn(*const c_char, *const c_char, *mut GPointer) -> *mut c_char,

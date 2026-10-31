@@ -5,18 +5,22 @@
 //! commands over through `g_idle_add`.
 
 use std::cell::RefCell;
+use std::collections::VecDeque;
 use std::ffi::{c_char, c_int, c_ulong, CString};
 use std::path::Path;
 use std::ptr::{null, null_mut};
+use std::sync::OnceLock;
+use std::time::Instant;
 
 use super::ffi::{
     borrowed_str, GCallback, GError, GPointer, Web, GTK_WINDOW_TOPLEVEL, G_SOURCE_REMOVE,
-    WEBKIT_COOKIE_PERSISTENT_STORAGE_SQLITE, WEBKIT_LOAD_FINISHED,
+    WEBKIT_COOKIE_PERSISTENT_STORAGE_SQLITE, WEBKIT_LOAD_FINISHED, WEBKIT_LOAD_STARTED,
     WEBKIT_USER_CONTENT_INJECT_TOP_FRAME, WEBKIT_USER_SCRIPT_INJECT_AT_DOCUMENT_END,
     WEBKIT_USER_STYLE_LEVEL_USER,
 };
 use super::{emit, guarded, ChildArgs, Session};
 use crate::online_libraries::downloads::Downloads;
+use crate::online_libraries::preload::{preload_targets, Seen, UsedTabs, USED_AFTER_SECS};
 use crate::online_libraries::protocol::{
     cut, parse_command, read_line_bounded, Command, Event, Line, Page, MAX_PAGE_TEXT_BYTES,
 };
@@ -35,6 +39,8 @@ struct Tab {
     sign_in: TabSignIn,
     /// Whether the compact stylesheet is installed now.
     compact_on: bool,
+    /// Whether the page has finished loading and not started again since.
+    loaded: bool,
 }
 
 struct State {
@@ -50,7 +56,22 @@ struct State {
     downloads: Downloads,
     /// The running downloads, by WebKit's download object.
     running: Vec<Running>,
+    /// The tabs used this session, most recent first; memory only.
+    used: UsedTabs,
+    /// The tab on show once it is loaded, and when that began.
+    seen: Option<Seen>,
+    /// Bumped whenever `seen` changes, so an older 5 s timer finds itself stale.
+    seen_gen: usize,
+    /// The tabs still to load in the background, in order.
+    preload_queue: VecDeque<usize>,
+    /// The background tab loading now.
+    preload_current: Option<usize>,
+    /// Bumped whenever `preload_current` changes, so an older 20 s cap finds itself stale.
+    preload_gen: usize,
 }
+
+/// The longest a background load holds up the next one, in milliseconds.
+const PRELOAD_CAP_MS: u32 = 20_000;
 
 /// A running download: WebKit's object, our id, and what its progress lines name.
 struct Running {
@@ -131,6 +152,7 @@ pub(super) fn run(web: &'static Web, args: ChildArgs) -> Result<(), String> {
             content: unsafe { (web.webkit_user_content_manager_new)() },
             sign_in: TabSignIn::default(),
             compact_on: false,
+            loaded: false,
         })
         .collect();
     STATE.with(|s| {
@@ -144,6 +166,12 @@ pub(super) fn run(web: &'static Web, args: ChildArgs) -> Result<(), String> {
             visible: None,
             downloads: Downloads::new(session.downloads()),
             running: Vec::new(),
+            used: UsedTabs::default(),
+            seen: None,
+            seen_gen: 0,
+            preload_queue: VecDeque::new(),
+            preload_current: None,
+            preload_gen: 0,
         })
     });
     // SAFETY: `on_download_started` has the "download-started" signature.
@@ -383,6 +411,129 @@ fn show(site: &str) {
     with_state(|s| s.visible = Some(index));
     // SAFETY: the child was added under this name above or before.
     unsafe { (web.gtk_stack_set_visible_child_name)(stack, name.as_ptr()) };
+    clear_seen();
+    // A tab loaded in the background is on show and loaded at once.
+    if with_state(|s| s.tabs[index].loaded) == Some(true) {
+        start_seen(index);
+    }
+}
+
+fn now_secs() -> f64 {
+    static START: OnceLock<Instant> = OnceLock::new();
+    START.get_or_init(Instant::now).elapsed().as_secs_f64()
+}
+
+fn clear_seen() {
+    with_state(|s| {
+        s.seen = None;
+        s.seen_gen += 1;
+    });
+}
+
+/// The tab on show has loaded: start the clock for "used" and look for tabs to preload.
+fn start_seen(index: usize) {
+    let Some((web, gen)) = with_state(|s| {
+        s.seen = Some(Seen {
+            index,
+            since: now_secs(),
+        });
+        s.seen_gen += 1;
+        (s.web, s.seen_gen)
+    }) else {
+        return;
+    };
+    // SAFETY: a plain timer on the main loop; the callback ignores a stale `gen`.
+    unsafe {
+        (web.g_timeout_add)(
+            (USED_AFTER_SECS * 1000.0) as u32,
+            on_used_timer,
+            gen as GPointer,
+        )
+    };
+    queue_preloads();
+}
+
+unsafe extern "C" fn on_used_timer(data: GPointer) -> c_int {
+    guarded("used timer", || {
+        with_state(|s| {
+            if let Some(seen) = s.seen.filter(|_| s.seen_gen == data as usize) {
+                if seen.is_used(seen.index, now_secs()) && s.visible == Some(seen.index) {
+                    s.used.mark_used(seen.index);
+                }
+            }
+        });
+    });
+    G_SOURCE_REMOVE
+}
+
+/// Fills the preload queue from the tab on show, unless a preload is still running.
+fn queue_preloads() {
+    let queued = with_state(|s| {
+        if s.preload_current.is_some() || !s.preload_queue.is_empty() {
+            return false;
+        }
+        let Some(visible) = s.visible else {
+            return false;
+        };
+        let targets = preload_targets(visible, s.tabs.len(), &s.used);
+        s.preload_queue = targets
+            .into_iter()
+            .filter(|&i| s.tabs[i].view.is_null())
+            .collect();
+        true
+    });
+    if queued == Some(true) {
+        next_preload();
+    }
+}
+
+/// Starts the next queued background tab: its view is made and loads, but is not shown.
+fn next_preload() {
+    let Some(next) = with_state(|s| {
+        s.preload_current = None;
+        s.preload_gen += 1;
+        while let Some(i) = s.preload_queue.pop_front() {
+            // A tab the user showed meanwhile already has its view.
+            if s.tabs[i].view.is_null() && s.visible != Some(i) {
+                return Some(i);
+            }
+        }
+        None
+    })
+    .flatten() else {
+        return;
+    };
+    let view = make_tab(next);
+    let (web, stack, name, home, gen) = with_state(|s| {
+        s.preload_current = Some(next);
+        (
+            s.web,
+            s.stack,
+            c(&s.recipes[next].id),
+            s.recipes[next].home.clone(),
+            s.preload_gen,
+        )
+    })
+    .expect("state is set");
+    eprintln!("[web] preloading {}", name.to_string_lossy());
+    // SAFETY: the stack owns the view from here on; it is not made the visible child.
+    unsafe {
+        (web.gtk_stack_add_named)(stack, view, name.as_ptr());
+        (web.gtk_widget_show)(view);
+        (web.webkit_web_view_load_uri)(view, c(&home).as_ptr());
+        (web.g_timeout_add)(PRELOAD_CAP_MS, on_preload_cap, gen as GPointer);
+    }
+}
+
+unsafe extern "C" fn on_preload_cap(data: GPointer) -> c_int {
+    guarded("preload cap", || {
+        if with_state(|s| s.preload_gen == data as usize && s.preload_current.is_some())
+            == Some(true)
+        {
+            next_preload();
+        }
+    });
+    G_SOURCE_REMOVE
 }
 
 /// Makes tab `index`'s view: the shared context, the tab's content manager with the sign-in
@@ -553,8 +704,30 @@ fn report_page(index: usize) {
 }
 
 unsafe extern "C" fn on_load_changed(_view: GPointer, event: c_int, data: GPointer) {
-    if event == WEBKIT_LOAD_FINISHED {
-        guarded("load-changed", || report_page(data as usize));
+    let index = data as usize;
+    if event == WEBKIT_LOAD_STARTED {
+        guarded("load-changed", || {
+            with_state(|s| s.tabs[index].loaded = false);
+            if with_state(|s| s.visible == Some(index)) == Some(true) {
+                clear_seen();
+            }
+        });
+    } else if event == WEBKIT_LOAD_FINISHED {
+        guarded("load-changed", || {
+            report_page(index);
+            let Some((visible, was_current)) = with_state(|s| {
+                s.tabs[index].loaded = true;
+                (s.visible == Some(index), s.preload_current == Some(index))
+            }) else {
+                return;
+            };
+            if was_current {
+                next_preload();
+            }
+            if visible {
+                start_seen(index);
+            }
+        });
     }
 }
 

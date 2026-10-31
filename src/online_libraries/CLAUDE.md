@@ -16,6 +16,7 @@ the record: `docs/design-notes.md`, "Online libraries".
 | `src/online_libraries/sign_in.rs` | `TabSignIn`, one tab's sign-in state machine (login once, home once after signing in, mismatch at the deadline), and the watcher script. Pure. |
 | `src/online_libraries/check.rs` | The online check's verdicts (missing, unexpected, unparsable, blocked) and its page script. Pure. |
 | `src/online_libraries/bench.rs` | The page benchmark's pure side: the page script (load timing, 2 s settle, 3 s scripted scroll with every frame interval), `RunResult`, median/percentile/late counts, the summary table. |
+| `src/online_libraries/preload.rs` | Which tabs the child loads in the background (`preload_targets`: the most recently used, then the nearest by tab order, at most two), `UsedTabs`, and `Seen`, the 5 s "used" rule. Pure. |
 | `src/online_libraries/downloads.rs` | A download's way from `.incoming/<n>` into `<Service>/<yyyy-mm-dd>/`, the day it started, under a name reserved then; the same name in earlier day folders goes (`remove_earlier_copies`). No GTK. |
 | `src/online_libraries/names.rs` | Download names made safe, `unique_name`, the download kinds, archive stems, macOS litter, `path_is_inside`. Pure. |
 | `src/online_libraries/protocol.rs` | The JSON-lines protocol between the app and its web child (`Command`, `Event`), the bounded line reader. |
@@ -31,6 +32,7 @@ the record: `docs/design-notes.md`, "Online libraries".
 | `src/online_libraries/check_tests.rs` | Test-only: the online check's verdicts and its page script. |
 | `src/online_libraries/downloads_tests.rs` | Test-only: `.incoming` to the service's day folder, same-name downloads across days, failures, stale files. |
 | `src/online_libraries/names_tests.rs` | Test-only: name cleaning, uniqueness, download kinds, macOS litter, `path_is_inside`. |
+| `src/online_libraries/preload_tests.rs` | Test-only: the preload targets (no history, history first, edges), `mark_used`, the 5 s rule. |
 | `src/online_libraries/protocol_tests.rs` | Test-only: the protocol's round trips, wire format, skipped lines and the bounded reader. |
 | `src/online_libraries/child/tests.rs` | Test-only: the child's arguments and its library loading. |
 | `src/app_online_libraries/tests.rs` | Test-only: the app side against an in-process child (pipes), the lock, the 15-minute clock, the editor rule, packs. |
@@ -58,6 +60,12 @@ the record: `docs/design-notes.md`, "Online libraries".
   display, session bus, language and input method (`GTK_IM_MODULE`, `XMODIFIERS`), the
   desktop scale, and every `WEBKIT_*` switch, so a WebKit workaround set in the user's shell
   (which GPU renders, `WEBKIT_DISABLE_DMABUF_RENDERER`) reaches the web view.
+- **Preloading.** When the tab on show finishes loading, the child loads up to two other
+  tabs behind it, one after the other (the next starts at the previous one's load end or
+  after 20 s): first the most recently *used* tabs (shown and loaded for 5 s, kept in the
+  child's memory only), then the nearest by tab order, left first. A tab that already has a
+  view is skipped. Each loaded page costs 600-1000 MB, hence two; hidden libraries are not
+  tabs, so never loaded. Logged as `[web] preloading <site>`.
 - **Space belongs to the page.** The docked window grabs only Ctrl+Space (the transport, as in
   a plugin wrapper); bare Space reaches a search box or a preview's play key.
 - **A fix-up script reads no more of the page than it must.** A click is a play button as

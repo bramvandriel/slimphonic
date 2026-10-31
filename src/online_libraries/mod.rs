@@ -11,6 +11,7 @@ pub(crate) mod check;
 pub(crate) mod child;
 pub(crate) mod downloads;
 pub(crate) mod names;
+pub(crate) mod preload;
 pub(crate) mod protocol;
 pub(crate) mod recipe;
 pub(crate) mod sign_in;
@@ -23,6 +24,8 @@ mod check_tests;
 mod downloads_tests;
 #[cfg(test)]
 mod names_tests;
+#[cfg(test)]
+mod preload_tests;
 #[cfg(test)]
 mod protocol_tests;
 #[cfg(test)]
