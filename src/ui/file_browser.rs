@@ -1307,6 +1307,7 @@ fn plugin_row_ui(
         }
         // A plugin the project uses is not offered for removal (Bram, 2026-10-10).
         if let Some(record) = env.catalog.record_for_path(plugin.path()) {
+            // not a pill: menu entry
             if !record_in_use(record, env.in_use)
                 && ui
                     .button("Uninstall")
@@ -1390,14 +1391,15 @@ fn category_menu(ui: &mut egui::Ui, plugin: &AnyPluginInfo, env: &mut PluginRowE
     let default = prefs.default_category_of(plugin);
     ui.menu_button("Category", |ui| {
         for category in PluginCategory::ALL {
+            // not a pill: Category submenu entry
             if ui.radio(category == current, category.label()).clicked() {
-                // not a pill: Category submenu entry
                 env.actions.category = Some((plugin.key(), Some(category)));
                 ui.close_menu();
             }
         }
         if chosen.is_some() {
             ui.separator();
+            // not a pill: Category submenu entry
             if ui
                 .button(format!("Use default ({})", default.label()))
                 .clicked()

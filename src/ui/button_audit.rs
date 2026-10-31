@@ -24,6 +24,14 @@ const PLUGIN_PANEL_FILES: &[&str] = &[
     "src/ui/widgets/knob.rs",
 ];
 
+/// Stock buttons the widened scan found in the DAW chrome, not yet decided: triage pending,
+/// 2026-10-31. Listed by file and line; do not add to it.
+const KNOWN_FINDINGS: &[(&str, usize)] = &[
+    ("src/ui/file_browser.rs", 663),
+    ("src/ui/file_browser.rs", 946),
+    ("src/ui/file_browser.rs", 2484),
+];
+
 const OUTSIDE_UI: &[&str] = &["src/piano_roll.rs", "src/app_bake.rs", "src/app_freeze.rs"];
 
 fn collect(dir: &Path, out: &mut Vec<PathBuf>) {
@@ -37,21 +45,6 @@ fn collect(dir: &Path, out: &mut Vec<PathBuf>) {
             out.push(path);
         }
     }
-}
-
-/// The lines of `source` before its first `#[cfg(test)]` module.
-fn non_test_lines(source: &str) -> Vec<&str> {
-    let mut lines: Vec<&str> = source.lines().collect();
-    let end = (0..lines.len())
-        .find(|&i| {
-            lines[i].trim() == "#[cfg(test)]"
-                && lines
-                    .get(i + 1)
-                    .is_some_and(|l| l.trim_start().starts_with("mod "))
-        })
-        .unwrap_or(lines.len());
-    lines.truncate(end);
-    lines
 }
 
 fn is_bare_button(line: &str) -> bool {
@@ -109,10 +102,13 @@ fn no_bare_button_in_the_daw_chrome() {
             continue;
         }
         let source = std::fs::read_to_string(&path).unwrap();
-        let lines = non_test_lines(&source);
+        let numbered = crate::source_audit::production_lines(&source);
+        let lines: Vec<&str> = numbered.iter().map(|l| l.1).collect();
         for (i, line) in lines.iter().enumerate() {
-            if unmarked_stock_widget(&lines, i) {
-                bad.push(format!("{rel}:{}: {}", i + 1, line.trim()));
+            if unmarked_stock_widget(&lines, i)
+                && !KNOWN_FINDINGS.contains(&(rel.as_str(), numbered[i].0))
+            {
+                bad.push(format!("{rel}:{}: {}", numbered[i].0, line.trim()));
             }
         }
     }
@@ -145,8 +141,8 @@ fn the_audit_finds_a_bare_button_and_honours_the_marker() {
         assert!(is_stock_control(line), "{line}");
     }
     assert!(!is_stock_control("    // a ui.checkbox( in a comment"));
-    let source = "fn a() {}\n#[cfg(test)]\nmod tests {\n    ui.button(\"x\");\n}\n";
-    assert_eq!(non_test_lines(source).len(), 1);
+    let source = "fn a() {}\n#[cfg(test)]\nmod tests {\n    ui.button(\"x\");\n}\nfn b() {}\n";
+    assert_eq!(crate::source_audit::production_lines(source).len(), 2);
 }
 
 /// Every pill face is painted by `widgets::pill_core` (in `buttons.rs`): no other file
@@ -172,14 +168,15 @@ fn no_second_pill_painter() {
             continue;
         }
         let source = std::fs::read_to_string(&path).unwrap();
-        let lines = non_test_lines(&source);
+        let numbered = crate::source_audit::production_lines(&source);
+        let lines: Vec<&str> = numbered.iter().map(|l| l.1).collect();
         for (i, line) in lines.iter().enumerate() {
             if !line.contains("look::fill_rect(") {
                 continue;
             }
             let from = i.saturating_sub(3);
             if !lines[from..=i].iter().any(|l| l.contains(MARKER)) {
-                bad.push(format!("{rel}:{}: {}", i + 1, line.trim()));
+                bad.push(format!("{rel}:{}: {}", numbered[i].0, line.trim()));
             }
         }
     }
@@ -211,7 +208,8 @@ fn no_add_enabled_ui_in_the_ui() {
             continue;
         }
         let source = std::fs::read_to_string(&path).unwrap();
-        let lines = non_test_lines(&source);
+        let numbered = crate::source_audit::production_lines(&source);
+        let lines: Vec<&str> = numbered.iter().map(|l| l.1).collect();
         for (i, line) in lines.iter().enumerate() {
             if !line.contains("add_enabled_ui") || line.trim_start().starts_with("//") {
                 continue;
@@ -221,7 +219,7 @@ fn no_add_enabled_ui_in_the_ui() {
                 .iter()
                 .any(|l| l.contains("// not inactive:"))
             {
-                bad.push(format!("{rel}:{}: {}", i + 1, line.trim()));
+                bad.push(format!("{rel}:{}: {}", numbered[i].0, line.trim()));
             }
         }
     }

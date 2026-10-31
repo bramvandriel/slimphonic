@@ -875,8 +875,11 @@ mod dropdown_tests {
             std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/ui/widgets/popups.rs"),
         )
         .unwrap();
-        let production = popups.split("#[cfg(test)]").next().unwrap();
-        assert_eq!(production.matches("ComboBox::").count(), 1);
+        let combo_boxes = crate::source_audit::production_lines(&popups)
+            .iter()
+            .filter(|l| l.1.contains("ComboBox::"))
+            .count();
+        assert_eq!(combo_boxes, 1);
     }
 
     /// Files and the reasons their fields keep a look of their own.
@@ -901,8 +904,9 @@ mod dropdown_tests {
                 continue;
             }
             let text = std::fs::read_to_string(&path).unwrap();
-            let text = text.split("#[cfg(test)]").next().unwrap();
-            for (n, line) in text.lines().enumerate() {
+            let numbered = crate::source_audit::production_lines(&text);
+            let lines: Vec<&str> = numbered.iter().map(|l| l.1).collect();
+            for (n, line) in lines.iter().enumerate() {
                 let field = [
                     "DragValue::new",
                     "TextEdit::singleline",
@@ -913,9 +917,9 @@ mod dropdown_tests {
                 if !field {
                     continue;
                 }
-                let before = &text.lines().collect::<Vec<_>>()[n.saturating_sub(12)..=n];
+                let before = &lines[n.saturating_sub(12)..=n];
                 if !before.iter().any(|l| l.contains("flat_field")) {
-                    offenders.push(format!("{rel}:{}", n + 1));
+                    offenders.push(format!("{rel}:{}", numbered[n].0));
                 }
             }
         }

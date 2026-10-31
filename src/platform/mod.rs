@@ -62,15 +62,14 @@ mod tests {
         for file in files {
             let text = std::fs::read_to_string(&file).unwrap();
             // Test modules (a bench reading the power profile) may name the OS.
-            let production = text.split("#[cfg(test)]").next().unwrap();
-            for (n, line) in production.lines().enumerate() {
+            for (n, line) in crate::source_audit::production_lines(&text) {
                 let code = line.split("//").next().unwrap();
                 for needle in &needles {
                     assert!(
                         !code.contains(needle.as_str()),
                         "{}:{} names `{needle}`; OS calls belong in src/platform",
                         file.display(),
-                        n + 1
+                        n
                     );
                 }
             }
@@ -84,7 +83,10 @@ mod tests {
             Path::new(env!("CARGO_MANIFEST_DIR")).join("src/ui/top_bar.rs"),
         )
         .unwrap();
-        let production = text.split("#[cfg(test)]").next().unwrap();
+        let production: String = crate::source_audit::production_lines(&text)
+            .iter()
+            .map(|l| format!("{}\n", l.1))
+            .collect();
         let needles = [format!("{}::", "libc"), format!("/{}/self", "proc")];
         for needle in &needles {
             assert!(

@@ -352,31 +352,15 @@ mod tests {
             0x2190..=0x21FF | 0x2300..=0x2BFF | 0x1D100..=0x1D1FF | 0x1F000..=0x1FAFF)
     }
 
-    /// The lines of `text` that put a symbol in code: comment lines and inline `#[cfg(test)]`
-    /// modules (up to the `}` in column 0) are skipped.
+    /// The lines of `text` that put a symbol in code: comment lines and `#[cfg(test)]` items
+    /// are skipped.
     fn symbol_lines(text: &str) -> Vec<String> {
-        let mut found = Vec::new();
-        let mut lines = text.lines().peekable();
-        while let Some(line) = lines.next() {
-            // `mod x;` is a test file of its own, skipped by name.
-            if line.starts_with("#[cfg(test)]")
-                && lines
-                    .peek()
-                    .is_some_and(|n| n.starts_with("mod ") && n.ends_with('{'))
-            {
-                for inner in lines.by_ref() {
-                    if inner == "}" {
-                        break;
-                    }
-                }
-                continue;
-            }
-            let code = line.trim_start();
-            if !code.starts_with("//") && code.chars().any(is_symbol) {
-                found.push(code.to_string());
-            }
-        }
-        found
+        crate::source_audit::production_lines(text)
+            .into_iter()
+            .map(|(_, line)| line.trim_start())
+            .filter(|code| !code.starts_with("//") && code.chars().any(is_symbol))
+            .map(str::to_string)
+            .collect()
     }
 
     #[test]
