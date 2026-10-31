@@ -1,0 +1,314 @@
+use super::*;
+use crate::app_samples::sample_clip_instance_tests::temp_wav;
+use crate::midi_generator::GeneratorKind;
+use crate::InstrumentKind;
+
+/// Every piece of text drawn this frame, with where it was drawn.
+fn texts(shapes: &[egui::epaint::ClippedShape]) -> Vec<(String, egui::Rect)> {
+    fn walk(shape: &egui::Shape, out: &mut Vec<(String, egui::Rect)>) {
+        match shape {
+            egui::Shape::Text(t) => out.push((
+                t.galley.text().to_string(),
+                t.galley.rect.translate(t.pos.to_vec2()),
+            )),
+            egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, out)),
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    shapes.iter().for_each(|c| walk(&c.shape, &mut out));
+    out
+}
+
+fn frame(
+    app: &mut SlimphonicApp,
+    ctx: &egui::Context,
+    events: Vec<egui::Event>,
+) -> Vec<(String, egui::Rect)> {
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 700.0));
+    let input = egui::RawInput {
+        screen_rect: Some(screen),
+        events,
+        ..Default::default()
+    };
+    let output = ctx.run(input, |ctx| app.draw_file_browser(ctx));
+    texts(&output.shapes)
+}
+
+/// Right-clicks the Clips-tab row labelled `name`; returns every
+/// text the next frame draws (the open menu's entries among them).
+fn right_click_row(app: &mut SlimphonicApp, name: &str) -> Vec<String> {
+    let ctx = crate::fonts::context();
+    let drawn = frame(app, &ctx, Vec::new());
+    let (_, rect) = drawn
+        .iter()
+        .find(|(text, _)| text == name)
+        .unwrap_or_else(|| panic!("{name} is listed"))
+        .clone();
+    let pos = rect.center();
+    let press = |pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Secondary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    frame(app, &ctx, vec![egui::Event::PointerMoved(pos), press(true)]);
+    frame(app, &ctx, vec![press(false)]);
+    frame(app, &ctx, Vec::new())
+        .into_iter()
+        .map(|(text, _)| text)
+        .collect()
+}
+
+/// The Samples tab's Project section lists the sample clips; right-clicking
+/// a sample clip (Samples tab) or automation clip (Clips tab) offers "Change color" then "Rename" (an
+/// automation clip also "Delete"), a MIDI clip (drawn in its track's
+/// colour) keeps Clone/Rename/Delete.
+#[test]
+fn library_clips_offer_change_color_in_the_browser() {
+    let mut app = SlimphonicApp::new(crate::fonts::context(), None, None);
+    app.left_tab = LeftTab::Clips;
+    let synth = app.add_track(InstrumentKind::TriadicSynth);
+    let midi_id = app.create_kept_midi_clip(Some(synth));
+    app.midi_library[0].name = "Keys".into();
+    let samples = app.add_track(InstrumentKind::Sample);
+    let path = temp_wav("browser_clip_menu", 44100, 4410);
+    app.create_sample_instance(samples, &path, 0.0);
+    app.sample_library[0].name = "Kick".into();
+    let automation = app.add_automation_track();
+    let clip_id = app.create_automation_clip(4.0);
+    app.create_automation_instance(automation, clip_id, 0.0);
+    app.automation_library[0].name = "Sweep".into();
+
+    for (tab, name) in [(LeftTab::Samples, "Kick"), (LeftTab::Clips, "Sweep")] {
+        app.left_tab = tab;
+        let shown = right_click_row(&mut app, name);
+        let at = |entry: &str| shown.iter().position(|t| t == entry);
+        let (color, rename) = (at("Change color"), at("Rename"));
+        assert!(color.is_some(), "{name}: {shown:?}");
+        assert!(color < rename, "{name}: Change color comes first");
+    }
+    app.left_tab = LeftTab::Clips;
+    let shown = right_click_row(&mut app, "Sweep");
+    assert!(shown.iter().any(|t| t == "Delete"), "{shown:?}");
+    let shown = right_click_row(&mut app, "Keys");
+    assert!(!shown.iter().any(|t| t == "Change color"), "{shown:?}");
+    assert!(shown.iter().any(|t| t == "Clone"), "{shown:?}");
+    assert!(app.midi_library.iter().any(|c| c.id == midi_id));
+    let _ = std::fs::remove_file(path);
+}
+
+/// A click on a Project sample selects it, as a click on a library file
+/// does (and previews it, which needs an audio device).
+#[test]
+fn a_click_on_a_project_sample_selects_it() {
+    let mut app = SlimphonicApp::new(crate::fonts::context(), None, None);
+    app.left_tab = LeftTab::Samples;
+    let samples = app.add_track(InstrumentKind::Sample);
+    let path = temp_wav("browser_project_click", 44100, 4410);
+    app.create_sample_instance(samples, &path, 0.0);
+    app.sample_library[0].name = "Kick".into();
+    let ctx = crate::fonts::context();
+    let drawn = frame(&mut app, &ctx, Vec::new());
+    let pos = drawn
+        .iter()
+        .find(|(t, _)| t == "Kick")
+        .expect("listed")
+        .1
+        .center();
+    let press = |pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    frame(
+        &mut app,
+        &ctx,
+        vec![egui::Event::PointerMoved(pos), press(true)],
+    );
+    frame(&mut app, &ctx, vec![press(false)]);
+    assert_eq!(
+        app.browser_selection.sample.as_deref(),
+        Some(path.as_path())
+    );
+    let _ = std::fs::remove_file(path);
+}
+
+fn app_with_a_generator_clip() -> SlimphonicApp {
+    let mut app = SlimphonicApp::new(crate::fonts::context(), None, None);
+    app.left_tab = LeftTab::Clips;
+    let id = app.create_generator_clip(GeneratorKind::Schrittmacher, app.generator_init());
+    assert_eq!(app.midi_library[0].id, id);
+    app
+}
+
+const SCHRITTMACHER_TEMPLATE: &str = "Schrittmacher (for MIDI)";
+const LFO_TEMPLATE: &str = "LFO-macher (for automation)";
+
+#[test]
+fn the_clips_tab_draws_midi_then_generators_then_automation() {
+    let mut app = app_with_a_generator_clip();
+    let ctx = crate::fonts::context();
+    let drawn = frame(&mut app, &ctx, Vec::new());
+    let y_of = |label: &str| {
+        drawn
+            .iter()
+            .find(|(t, _)| t == label)
+            .unwrap_or_else(|| panic!("{label} is drawn: {drawn:?}"))
+            .1
+            .top()
+    };
+    let (midi, generators, automation) = (y_of("MIDI"), y_of("Generators"), y_of("Automation"));
+    assert!(midi < generators && generators < automation);
+    // Both templates sit under the one heading.
+    let (schritt, lfo) = (y_of(SCHRITTMACHER_TEMPLATE), y_of(LFO_TEMPLATE));
+    assert!(generators < schritt && schritt < lfo && lfo < automation);
+    // A configured Schrittmacher is a MIDI clip: it lists under MIDI, once.
+    let clip = y_of("Schrittmacher 1");
+    assert!(midi < clip && clip < generators);
+    assert_eq!(
+        drawn.iter().filter(|(t, _)| t == "Schrittmacher 1").count(),
+        1
+    );
+    assert!(!drawn.iter().any(|(t, _)| t == "MIDI generators"));
+}
+
+#[test]
+fn the_filter_finds_a_generator_clip_and_keeps_the_templates() {
+    let mut app = app_with_a_generator_clip();
+    let ctx = crate::fonts::context();
+    app.browser_filters.get_mut(LeftTab::Clips).push_str("zzz");
+    let drawn = frame(&mut app, &ctx, Vec::new());
+    for template in [SCHRITTMACHER_TEMPLATE, LFO_TEMPLATE] {
+        assert!(drawn.iter().any(|(t, _)| t == template), "{drawn:?}");
+    }
+    assert!(
+        !drawn.iter().any(|(t, _)| t.ends_with("Schrittmacher 1")),
+        "{drawn:?}"
+    );
+    app.browser_filters.get_mut(LeftTab::Clips).clear();
+    app.browser_filters
+        .get_mut(LeftTab::Clips)
+        .push_str("schritt");
+    let drawn = frame(&mut app, &ctx, Vec::new());
+    assert!(
+        drawn.iter().any(|(t, _)| t.ends_with("Schrittmacher 1")),
+        "{drawn:?}"
+    );
+    assert!(
+        drawn.iter().any(|(t, _)| t == SCHRITTMACHER_TEMPLATE),
+        "{drawn:?}"
+    );
+}
+
+#[test]
+fn a_template_row_has_no_rename_or_delete_and_a_generator_clip_has_both() {
+    let mut app = app_with_a_generator_clip();
+    let shown = right_click_row(&mut app, SCHRITTMACHER_TEMPLATE);
+    for entry in ["Rename", "Delete", "Clone"] {
+        assert!(!shown.iter().any(|t| t == entry), "{entry}: {shown:?}");
+    }
+    let shown = right_click_row(&mut app, "Schrittmacher 1");
+    for entry in ["Rename", "Delete", "Clone"] {
+        assert!(shown.iter().any(|t| t == entry), "{entry}: {shown:?}");
+    }
+}
+
+#[test]
+fn dragging_a_template_starts_a_new_generator_drag() {
+    let mut app = app_with_a_generator_clip();
+    let ctx = crate::fonts::context();
+    let drawn = frame(&mut app, &ctx, Vec::new());
+    let rect = drawn
+        .iter()
+        .find(|(t, _)| t == SCHRITTMACHER_TEMPLATE)
+        .unwrap()
+        .1;
+    let start = rect.center();
+    let press = |pressed| egui::Event::PointerButton {
+        pos: start,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    frame(
+        &mut app,
+        &ctx,
+        vec![egui::Event::PointerMoved(start), press(true)],
+    );
+    for step in 1..=4 {
+        let pos = start + egui::vec2(20.0 * step as f32, 0.0);
+        frame(&mut app, &ctx, vec![egui::Event::PointerMoved(pos)]);
+    }
+    assert!(matches!(
+        app.dragging,
+        Some(DragPayload::NewGenerator(GeneratorKind::Schrittmacher))
+    ));
+}
+
+#[test]
+fn dragging_the_lfo_template_starts_a_new_lfo_macher_drag() {
+    let mut app = app_with_a_generator_clip();
+    let ctx = crate::fonts::context();
+    let drawn = frame(&mut app, &ctx, Vec::new());
+    let start = drawn
+        .iter()
+        .find(|(t, _)| t == LFO_TEMPLATE)
+        .unwrap()
+        .1
+        .center();
+    let press = |pressed| egui::Event::PointerButton {
+        pos: start,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    frame(
+        &mut app,
+        &ctx,
+        vec![egui::Event::PointerMoved(start), press(true)],
+    );
+    for step in 1..=4 {
+        let pos = start + egui::vec2(20.0 * step as f32, 0.0);
+        frame(&mut app, &ctx, vec![egui::Event::PointerMoved(pos)]);
+    }
+    assert!(matches!(app.dragging, Some(DragPayload::NewLfoMacher)));
+}
+
+#[test]
+fn a_generated_automation_clip_lists_under_automation_with_the_glyph() {
+    let mut app = app_with_a_generator_clip();
+    let id = app.create_generated_automation_clip(Default::default());
+    let name = app
+        .automation_library
+        .iter()
+        .find(|c| c.id == id)
+        .unwrap()
+        .name
+        .clone();
+    let ctx = crate::fonts::context();
+    let drawn = frame(&mut app, &ctx, Vec::new());
+    let y_of = |label: &str| drawn.iter().find(|(t, _)| t == label).unwrap().1.top();
+    assert!(y_of("Automation") < y_of(&name), "listed under Automation");
+    // The drop and double-click texts are the plain automation row's.
+    let shown = right_click_row(&mut app, &name);
+    assert!(shown.iter().any(|t| t == "Delete"), "{shown:?}");
+}
+
+#[test]
+fn a_clips_color_menu_reflects_its_pick() {
+    let mut app = SlimphonicApp::new(crate::fonts::context(), None, None);
+    let automation = app.add_automation_track();
+    let clip_id = app.create_automation_clip(4.0);
+    app.create_automation_instance(automation, clip_id, 0.0);
+    let clip = ClipRef::Automation(clip_id);
+    let menu = clip_color_menu(&app.clip_libraries(), clip).unwrap();
+    assert!(!menu.overridden);
+    assert_eq!(menu.reset_label, RESET_TO_NAME_COLOR);
+    let pick = name_color::swatch_color(1, 6);
+    app.set_clip_color(clip, Some(pick));
+    let menu = clip_color_menu(&app.clip_libraries(), clip).unwrap();
+    assert_eq!((menu.current, menu.overridden), (pick, true));
+    assert_eq!(app.automation_library[0].color(), pick);
+}

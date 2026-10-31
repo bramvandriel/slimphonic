@@ -107,6 +107,21 @@ Paths are relative to `src/`.
 | `piano_roll/note_value_lane_tests.rs` | Test-only: the note-value lane (pressure and other readouts) and the `WINDOW_SIZE` source scan. |
 | `ui/effect_drop_tests.rs` | Test-only: where an effect dropped on the Filters & Effects pane lands, rule and real pane. |
 | `ui/file_browser/instrument_grouping_tests.rs` | Test-only: the Instruments tab's category grouping through the real Browser and catalogue. |
+| `ui/file_browser/browser_filters_tests.rs` | Test-only: browser filters tests of the Browser. |
+| `ui/file_browser/clip_context_menu_tests.rs` | Test-only: clip context menu tests of the Browser. |
+| `ui/file_browser/effects_grouping_tests.rs` | Test-only: effects grouping tests of the Browser. |
+| `ui/file_browser/filter_and_rank_tests.rs` | Test-only: filter and rank tests of the Browser. |
+| `ui/file_browser/folder_browser_pick_tests.rs` | Test-only: folder browser pick tests of the Browser. |
+| `ui/file_browser/handle_list_navigation_tests.rs` | Test-only: handle list navigation tests of the Browser. |
+| `ui/file_browser/heading_tests.rs` | Test-only: heading tests of the Browser. |
+| `ui/file_browser/library_dialog_tests.rs` | Test-only: library dialog tests of the Browser. |
+| `ui/file_browser/plugin_tab_tests.rs` | Test-only: plugin tab tests of the Browser. |
+| `ui/file_browser/plugin_visibility_tests.rs` | Test-only: plugin visibility tests of the Browser. |
+| `ui/file_browser/project_section_tests.rs` | Test-only: project section tests of the Browser. |
+| `ui/file_browser/rename_tests.rs` | Test-only: rename tests of the Browser. |
+| `ui/file_browser/search_skips_collapsing_header_tests.rs` | Test-only: search skips collapsing header tests of the Browser. |
+| `ui/file_browser/step_file_selection_tests.rs` | Test-only: step file selection tests of the Browser. |
+| `ui/file_browser/truncating_label_tests.rs` | Test-only: truncating label tests of the Browser. |
 | `ui/luthier_ui/canvas.rs` | The Luthier top view's canvas: cabinet, holes, bridge, strings, rattles and mics drawn from the plugin's params. |
 | `ui/luthier_ui/ruler.rs` | The Luthier string ruler under the canvas: the selected string as a strip with centimetre ticks. |
 | `ui/luthier_ui/top_view.rs` | The Luthier top view's gestures: palette row, canvas clicks, drags, scrolls, context menu, info line. |
