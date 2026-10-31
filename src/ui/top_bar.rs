@@ -372,6 +372,7 @@ impl SlimphonicApp {
                     if self.time_sig() != meter_before {
                         self.rerender_generators();
                     }
+                    self.draw_swing_knob(ui);
 
                     ui.separator();
 
@@ -1818,6 +1819,41 @@ impl SlimphonicApp {
                 "Restretched {moved} sample clip(s) to the new tempo"
             ));
         }
+    }
+
+    /// The swing knob beside the time signature, unlabelled (Bram, 2026-10-31: nothing more
+    /// yet): 50 % straight to 75 %, every MIDI note's second sixteenth of a pair played
+    /// later (`swing.rs`). One undo step per gesture, as the meter.
+    fn draw_swing_knob(&mut self, ui: &mut egui::Ui) {
+        let before = self.song_settings();
+        let id = egui::Id::new("swing_knob");
+        let mut amount = self.swing.amount;
+        let response = crate::ui::widgets::knob_ui(
+            ui,
+            id,
+            &mut amount,
+            crate::swing::SWING_MIN,
+            crate::swing::SWING_MAX,
+            crate::ui::widgets::KnobSize::S,
+            crate::swing::SWING_MIN,
+            crate::ui::widgets::KnobFormat::Raw {
+                decimals: 0,
+                suffix: " %",
+            },
+            None,
+            None,
+        );
+        if let Some(edge) = crate::ui::widgets::knob_gesture_edge(ui, id, &response) {
+            self.push_song_step(edge, before);
+        }
+        if let Some(swing) = crate::swing::Swing::with_amount(amount) {
+            self.swing = swing;
+        }
+        response.on_hover_text(format!(
+            "Swing {:.0} %: the second sixteenth of each pair plays this far into it \
+             (50 % straight, 66 % triplet, 75 % dotted). MIDI only; notes stay as written",
+            self.swing.amount
+        ));
     }
 
     pub(crate) fn handle_quit_request(&mut self, ctx: &egui::Context) {

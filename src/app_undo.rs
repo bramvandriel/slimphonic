@@ -152,6 +152,7 @@ pub(crate) struct SongSettings {
     pub master_volume: f32,
     pub master_pan: f32,
     pub declick_clip_edges: bool,
+    pub swing: crate::swing::Swing,
 }
 
 /// Which value a knob gesture changed.
@@ -486,6 +487,7 @@ impl SlimphonicApp {
             master_volume: self.master_volume,
             master_pan: self.master_pan,
             declick_clip_edges: self.declick_clip_edges,
+            swing: self.swing,
         }
     }
 
@@ -854,6 +856,7 @@ impl SlimphonicApp {
         self.master_volume = song.master_volume;
         self.master_pan = song.master_pan;
         self.declick_clip_edges = song.declick_clip_edges;
+        self.swing = song.swing;
         if meter_changed {
             self.rerender_generators();
         }
@@ -2088,6 +2091,18 @@ mod song_settings_tests {
         assert!(app.has_unsaved_work());
         app.undo();
         assert_eq!(app.tempo_bpm, 120.0);
+    }
+
+    #[test]
+    fn undo_restores_the_swing() {
+        let mut app = app();
+        let before = app.song_settings();
+        app.push_song_step(GestureEdge::Instant, before);
+        app.swing = crate::swing::Swing::with_amount(70.0).unwrap();
+        app.undo();
+        assert_eq!(app.swing, crate::swing::Swing::STRAIGHT);
+        app.redo();
+        assert_eq!(app.swing.amount, 70.0);
     }
 
     #[test]

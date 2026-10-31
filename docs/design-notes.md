@@ -2130,3 +2130,18 @@ Added the same evening: a `manual-link` entry
   - **Not built:** Sign out from the Info tab, the xvfb fixture tests in CI (the online
     check covers the pages live), and the XEMBED focus handshake, which waits on Bram's
     run of the docking spike (`tools/web_sounds_probe/xembed_spike.py`).
+- **20261015. Swing** (`plans/20261015.Swing.md`; reviewed 2026-10-31 by the plan-review
+  skill: the core held, the plan's integration point and its recording, freeze and
+  Groovebox gaps were wrong or missing). Bram's decisions, 2026-10-31: amount first,
+  built to take accent and feel later (D1); notes recorded in a swung project are
+  stored un-swung (D2); every view shows notes as written (D3); the Groovebox follows
+  the project swing (D4); a small unlabelled knob beside the time signature, nothing
+  more yet (D5). Built: `swing.rs` (`Swing::warp`/`unwarp`/`apply`: sixteenth pairs per
+  bar, the second one's onset at the amount, 50..75 %; positions inside a sixteenth
+  move in proportion; a bar's odd sixteenth plays straight), applied once to every
+  note list `publish_midi_notes` hands over (clips, running takes, Groovebox Play),
+  `unwarp` on every captured event in `record_captured`; the swing is a song setting
+  (`SongSettings`, one undo step per knob gesture), saved as `swing` (defaulted to 50
+  for older songs), and in the freeze digest of a track playing MIDI ("the swing
+  changed"). Not yet: clip audition in the piano roll plays straight; per-clip
+  Follow/Off/own, Bake swing, an 1/8 grid, accent and feel.

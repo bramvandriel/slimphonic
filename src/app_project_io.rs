@@ -559,6 +559,7 @@ impl SlimphonicApp {
         self.grid_division = crate::DEFAULT_GRID_DIVISION;
         self.snap_enabled = true;
         self.declick_clip_edges = true;
+        self.swing = crate::swing::Swing::STRAIGHT;
         self.count_in = Default::default();
         self.follow = Default::default();
         self.follow_animation = None;
@@ -613,6 +614,19 @@ impl SlimphonicApp {
         self.grid_division = project_file.grid_division;
         self.snap_enabled = project_file.snap_enabled;
         self.declick_clip_edges = project_file.declick_clip_edges;
+        self.swing = crate::swing::Swing::with_amount(project_file.swing).unwrap_or_else(|| {
+            warnings.push(format!(
+                "swing {} is not a number; straight",
+                project_file.swing
+            ));
+            crate::swing::Swing::STRAIGHT
+        });
+        if project_file.swing.is_finite() && self.swing.amount != project_file.swing {
+            warnings.push(format!(
+                "swing {} % is out of range; {} %",
+                project_file.swing, self.swing.amount
+            ));
+        }
         self.count_in = crate::app_follow::CountIn {
             on_record: project_file.count_in.on_record,
             on_play: project_file.count_in.on_play,
@@ -1934,6 +1948,7 @@ impl SlimphonicApp {
             grid_division: self.grid_division,
             snap_enabled: self.snap_enabled,
             declick_clip_edges: self.declick_clip_edges,
+            swing: self.swing.amount,
             count_in: project::CountInData {
                 on_record: self.count_in.on_record,
                 on_play: self.count_in.on_play,

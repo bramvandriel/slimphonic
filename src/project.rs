@@ -17,6 +17,10 @@ use crate::midi_generator::{steps, Generator, Phase};
 
 pub const DAW_VERSION: &str = env!("CARGO_PKG_VERSION");
 
+fn default_swing() -> f32 {
+    crate::swing::SWING_MIN
+}
+
 #[derive(Serialize, Deserialize)]
 pub struct ProjectFile {
     pub daw_version: String,
@@ -29,6 +33,10 @@ pub struct ProjectFile {
     /// "Declick clip edges": the 3 ms ramp every sample clip edge gets
     /// (`clip_mix`).
     pub declick_clip_edges: bool,
+    /// The swing amount, percent of a sixteenth pair (`swing.rs`): 50 is straight.
+    /// Defaulted, so a song saved before swing opens straight.
+    #[serde(default = "default_swing")]
+    pub swing: f32,
     /// Defaulted: the songs saved before the count-in rows and the follow
     /// mode existed lack both (the one reason for a default here).
     #[serde(default)]
@@ -1401,6 +1409,7 @@ mod tests {
             grid_division: 16,
             snap_enabled: false,
             declick_clip_edges: false,
+            swing: 62.0,
             count_in: CountInData {
                 on_record: false,
                 on_play: true,
@@ -1611,6 +1620,14 @@ mod tests {
         let read_back = read(&dir).unwrap();
         assert_eq!(read_back.project_name, "Test Song");
         assert_eq!(read_back.time_sig_num, 3);
+        assert_eq!(read_back.swing, 62.0);
+        // A song saved before swing existed opens straight.
+        let mut json: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(dir.join("project.json")).unwrap())
+                .unwrap();
+        json.as_object_mut().unwrap().remove("swing");
+        let old: ProjectFile = serde_json::from_value(json).unwrap();
+        assert_eq!(old.swing, crate::swing::SWING_MIN);
         assert_eq!(read_back.follow, "smooth");
         assert_eq!(
             read_back.count_in,

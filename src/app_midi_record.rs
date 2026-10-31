@@ -173,7 +173,9 @@ impl SlimphonicApp {
 
     /// One captured event: into its lane's running take, else (a note-on)
     /// possibly the start of one, else remembered as a key held before.
-    pub(crate) fn record_captured(&mut self, event: CapturedEvent, range: Option<(f32, f32)>) {
+    pub(crate) fn record_captured(&mut self, mut event: CapturedEvent, range: Option<(f32, f32)>) {
+        // Played against a swung project, kept as written: playback swings it again.
+        event.song_beat = self.swing.unwarp(event.song_beat, self.time_sig());
         let key = |note: u8| (event.lane, event.device, event.channel, note);
         match event.event {
             LiveEvent::NoteOff { note } => {
@@ -705,6 +707,31 @@ mod midi_record_tests {
         assert!(app.midi_record_now.contains(&other_id));
         stop(&mut app);
         assert!(app.midi_record_now.is_empty(), "settled once stopped");
+    }
+
+    /// Played against 75 % swing, a note on the second sixteenth is kept where it is
+    /// written (0.25 into the bar), and playback swings it back to where it was played.
+    #[test]
+    fn a_take_in_a_swung_project_is_stored_as_written_and_played_swung() {
+        let (mut app, lane) = recording_app();
+        app.swing = crate::swing::Swing::with_amount(75.0).unwrap();
+        feed(
+            &mut app,
+            &[event(lane, on(60), 4.375), event(lane, off(60), 4.5)],
+        );
+        let take = &app.midi_takes[&lane];
+        assert!((take.notes[0].start_beat - 0.25).abs() < 1e-6);
+        assert!((take.notes[0].length_beats - 0.25).abs() < 1e-6);
+        app.publish_midi_notes(4.0);
+        let published: Vec<(f32, f32)> = app.tracks[0].track.midi_notes.with_published(|s| {
+            s.notes()
+                .iter()
+                .map(|n| (n.start_beat, n.length_beats))
+                .collect()
+        });
+        assert_eq!(published.len(), 1);
+        assert!((published[0].0 - 4.375).abs() < 1e-6, "{published:?}");
+        assert!((published[0].1 - 0.125).abs() < 1e-6, "{published:?}");
     }
 
     #[test]

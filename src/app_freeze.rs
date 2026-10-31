@@ -1185,6 +1185,8 @@ impl UpstreamKind {
 pub(crate) struct FreezeDigest {
     tempo: u64,
     meter: u64,
+    /// The project swing, for a track that plays MIDI (0 for one that plays none).
+    swing: u64,
     song_end: u64,
     /// The track's own clips, Groovebox pattern and input stage.
     content: u64,
@@ -1210,6 +1212,7 @@ impl FreezeDigest {
             [
                 self.tempo,
                 self.meter,
+                self.swing,
                 self.song_end,
                 self.content,
                 self.instrument,
@@ -1231,6 +1234,7 @@ impl FreezeDigest {
         };
         note(self.tempo != now.tempo, "the tempo changed");
         note(self.meter != now.meter, "the meter changed");
+        note(self.swing != now.swing, "the swing changed");
         note(self.song_end != now.song_end, "the song's length changed");
         note(self.content != now.content, "its clips changed");
         note(self.instrument != now.instrument, "its instrument changed");
@@ -1288,6 +1292,11 @@ impl SlimphonicApp {
         let mut digest = FreezeDigest {
             tempo: self.tempo_bpm.to_bits() as u64,
             meter: ((self.time_sig_num as u64) << 32) | self.time_sig_den as u64,
+            swing: if track.midi_instances.is_empty() && track.groovebox.is_none() {
+                0
+            } else {
+                u64::from(self.swing.amount.to_bits())
+            },
             song_end: self.song_length_beats().to_bits() as u64,
             content: hashed(|h| self.hash_track_content(track, h)),
             instrument: hashed(|h| Self::hash_instrument(track, h, &automated)),
@@ -2497,6 +2506,14 @@ mod tests {
         r.app.tempo_bpm = 90.0;
         assert!(goes_stale(&mut r.app, r.id));
         assert_eq!(why(&r.app, r.id), "Out of date: the tempo changed");
+    }
+
+    #[test]
+    fn a_swing_change_makes_a_frozen_midi_track_stale() {
+        let mut r = frozen_rig(TapPoint::Dry);
+        r.app.swing = crate::swing::Swing::with_amount(66.0).unwrap();
+        assert!(goes_stale(&mut r.app, r.id));
+        assert_eq!(why(&r.app, r.id), "Out of date: the swing changed");
     }
 
     #[test]

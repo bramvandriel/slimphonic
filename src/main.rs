@@ -113,6 +113,7 @@ mod sndfile;
 #[cfg(test)]
 mod source_audit;
 mod span_edit;
+mod swing;
 mod take_drift;
 mod take_timing;
 mod take_writer;
@@ -1237,6 +1238,8 @@ struct SlimphonicApp {
     snap_enabled: bool,
     /// The project's "Declick clip edges" (`clip_mix`), saved with it; no undo step.
     declick_clip_edges: bool,
+    /// The project's swing (`swing.rs`), played on every MIDI note; a song setting.
+    swing: swing::Swing,
     /// `plans/20260923.ComputerKeyboardAsMidi.md`: lets the computer
     /// keyboard play the selected track like a scale-locked MIDI
     /// keyboard. Defaults on at every launch (reversed from an earlier,
@@ -1694,6 +1697,7 @@ impl SlimphonicApp {
             grid_division: DEFAULT_GRID_DIVISION,
             snap_enabled: true,
             declick_clip_edges: true,
+            swing: swing::Swing::STRAIGHT,
             keyboard_as_midi_enabled: true,
             keyboard: preferred_keyboard_layout.unwrap_or_default(),
             keyboard_held_notes: Default::default(),

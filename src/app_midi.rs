@@ -334,10 +334,13 @@ impl SlimphonicApp {
                     .extend(notes.iter().cloned());
             }
         }
+        // Swing moves the notes only here, where they are handed over: every view shows them
+        // as written (Bram, 2026-10-31).
+        let meter = self.time_sig();
         for track in &self.tracks {
-            track
-                .track
-                .set_midi_notes(by_destination.remove(&track.id).unwrap_or_default());
+            let mut notes = by_destination.remove(&track.id).unwrap_or_default();
+            self.swing.apply(&mut notes, meter);
+            track.track.set_midi_notes(notes);
         }
     }
 
