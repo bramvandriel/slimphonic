@@ -146,16 +146,15 @@ impl SlimphonicApp {
     /// Once a frame: no row is ever hidden while its pad holds a sample, so a kit loaded
     /// by a preset, a kit import or a sample dropped on a pad shows its rows. A pad with a
     /// sample (or a name of its own) is named in `clap.note-name`, cached on the plugin's
-    /// main-thread half. Only grows: a smaller kit leaves the rows, the last removable.
+    /// main-thread half, under its own key; `pad_names` puts each name back on its pad.
+    /// Only grows: a smaller kit leaves the rows, the last removable.
     pub(crate) fn grow_groovebox_rows_to_filled_pads(&mut self) {
         use crate::midi_generator::groovebox::{FIRST_PAD_NOTE, MAX_ROWS};
         for track in &mut self.tracks {
             let Some(groovebox) = track.groovebox.as_mut() else {
                 continue;
             };
-            let highest = track
-                .track
-                .note_names_cached()
+            let highest = crate::ui::groovebox_ui::pad_names(&track.track)
                 .iter()
                 .filter_map(|n| usize::try_from(n.key - i16::from(FIRST_PAD_NOTE)).ok())
                 .filter(|&pad| pad < MAX_ROWS)
@@ -234,8 +233,9 @@ impl SlimphonicApp {
             Some(handle) => crate::ui::groovebox_ui::run_rows(handle),
             None => [false; MAX_ROWS],
         };
+        let keys = crate::ui::groovebox_ui::pad_keys(&track.track);
         let mut next_id = 0;
-        groovebox.render(&run, &mut next_id)
+        groovebox.render(&run, &keys, &mut next_id)
     }
 
     /// Adds a row (the next pad) at the bottom, one undo step; nothing at 16 rows.

@@ -27,7 +27,7 @@ use super::widgets::{
 use crate::edit_history::GestureEdge;
 use crate::midi_clip::NoteExpressionKind;
 use crate::midi_generator::groovebox::{
-    length_choices, GrooveRow, Groovebox, FIRST_PAD_NOTE, MAX_ROWS, MAX_STEPS, SLOT_NAMES,
+    length_choices, GrooveRow, Groovebox, MAX_ROWS, MAX_STEPS, SLOT_NAMES,
 };
 use crate::midi_generator::steps::{self, PAN_STEPS};
 use crate::time_signature::TimeSignature;
@@ -271,6 +271,15 @@ pub(crate) fn run_rows(handle: &InstrumentHandle) -> [bool; MAX_ROWS] {
             .get(MODE_BASE_ID + pad)
             .is_some_and(|mode| mode.value.get().round() == 0.0)
     })
+}
+
+/// The kit's pad names keyed by panel pad, whatever key each pad sits on.
+pub(crate) use super::drumkit_ui::pad_names;
+
+/// The key each row's pad sits on: the kit's own (an SFZ kit keeps its keys), 36 + row on a
+/// fresh one. What a row plays, in the pattern and on a step click.
+pub(crate) fn pad_keys(track: &crate::audio::TrackHandle) -> [u8; MAX_ROWS] {
+    std::array::from_fn(|pad| super::drumkit_ui::pad_note(track, pad))
 }
 
 /// Steps sit in groups of a beat: four sixteenths, or six in a meter of dotted quarters
@@ -1297,7 +1306,7 @@ fn audition(
     if velocity == 0 {
         return;
     }
-    let note = FIRST_PAD_NOTE + i as u8;
+    let note = super::drumkit_ui::pad_note(track, i);
     track.note_off(note);
     track.note_on(note, velocity);
     let pitch = row.pitch[step];

@@ -1,5 +1,6 @@
-//! The Slim Groovebox's pattern: up to 16 rows, row i playing the Drum Kit pad on note
-//! 36 + i, in four slots (A..D) of which one is selected. A slot holds what configures the
+//! The Slim Groovebox's pattern: up to 16 rows, row i playing the Drum Kit's pad i on
+//! whatever key that pad sits (36 + i on a fresh kit; an imported SFZ kit keeps its own
+//! keys), in four slots (A..D) of which one is selected. A slot holds what configures the
 //! steps (per row: note length, offset, default velocity, and each step's velocity, pitch
 //! and pan); the plugin-wide Length and the row count are shared by every slot. Every step
 //! is a sixteenth. `render` is a pure function of the pattern, the meter and which rows'
@@ -17,8 +18,10 @@ pub(crate) const MAX_STEPS: usize = 32;
 pub(crate) const MIN_STEPS: usize = 3;
 pub(crate) const SLOTS: usize = 4;
 pub(crate) const SLOT_NAMES: [&str; SLOTS] = ["A", "B", "C", "D"];
-/// Row 0's pad: the Drum Kit's pad 1 (`plugins/slimphonic_drumkit`, `FIRST_PAD_NOTE`).
+/// Row 0's pad's key on a fresh kit: the Drum Kit's pad 1 (`plugins/slimphonic_drumkit`,
+/// `FIRST_PAD_NOTE`).
 pub(crate) const FIRST_PAD_NOTE: u8 = 36;
+
 const DEFAULT_VELOCITY: u8 = 100;
 /// Length counts sixteenths, whatever a row's own step duration.
 const SIXTEENTH_TICKS: u32 = TICKS_PER_BEAT / 4;
@@ -153,8 +156,14 @@ impl Groovebox {
     }
 
     /// The selected slot's notes for one pass of the pattern. `run[i]` is whether row i's
-    /// pad plays its sample to the end (Run), so its notes are written half a step long.
-    pub(crate) fn render(&self, run: &[bool; MAX_ROWS], next_note_id: &mut u64) -> Rendered {
+    /// pad plays its sample to the end (Run), so its notes are written half a step long;
+    /// `keys[i]` is the key row i's pad sits on.
+    pub(crate) fn render(
+        &self,
+        run: &[bool; MAX_ROWS],
+        keys: &[u8; MAX_ROWS],
+        next_note_id: &mut u64,
+    ) -> Rendered {
         let span = self.pattern_ticks();
         let length = usize::from(self.length).clamp(MIN_STEPS, MAX_STEPS);
         let mut notes: Vec<(u32, MidiNote)> = Vec::new();
@@ -168,7 +177,7 @@ impl Groovebox {
             for (start, len, k) in row_notes(row, length, span, run[i]) {
                 let mut note = MidiNote {
                     id: 0,
-                    note: FIRST_PAD_NOTE + i as u8,
+                    note: keys[i],
                     start_beat: ticks_to_beats(start),
                     length_beats: ticks_to_beats(len),
                     velocity: super::steps::played_velocity(row.steps[k], row.velocity),
@@ -273,6 +282,16 @@ mod tests {
 
     const COMMON: TimeSignature = TimeSignature::COMMON;
     const WALK: [bool; MAX_ROWS] = [false; MAX_ROWS];
+    /// Each row's pad key on a fresh kit.
+    const FRESH_KIT_KEYS: [u8; MAX_ROWS] = {
+        let mut keys = [0; MAX_ROWS];
+        let mut i = 0;
+        while i < MAX_ROWS {
+            keys[i] = FIRST_PAD_NOTE + i as u8;
+            i += 1;
+        }
+        keys
+    };
 
     fn gb(length: u8, rows: u8) -> Groovebox {
         let mut g = Groovebox::new(COMMON);
@@ -284,7 +303,7 @@ mod tests {
     /// (note, start tick, length ticks, velocity) of one render.
     fn ticks(g: &Groovebox, run: &[bool; MAX_ROWS]) -> Vec<(u8, u32, u32, u8)> {
         let to_ticks = |b: f32| (b * TICKS_PER_BEAT as f32).round() as u32;
-        g.render(run, &mut 1)
+        g.render(run, &FRESH_KIT_KEYS, &mut 1)
             .notes
             .iter()
             .map(|n| {
@@ -330,7 +349,7 @@ mod tests {
     fn the_pattern_is_exactly_length_sixteenths_long() {
         for length in [3u8, 12, 16, 32] {
             let g = gb(length, 1);
-            let rendered = g.render(&WALK, &mut 1);
+            let rendered = g.render(&WALK, &FRESH_KIT_KEYS, &mut 1);
             assert_eq!(rendered.cycle_beats, f32::from(length) / 4.0);
         }
     }
@@ -343,6 +362,21 @@ mod tests {
         }
         let notes = ticks(&g, &WALK);
         assert_eq!(notes.iter().map(|n| n.0).collect::<Vec<_>>(), [36, 37]);
+    }
+
+    /// Row i plays pad i where the kit put it: an SFZ kit's pad 1 on key 26 is row 0.
+    #[test]
+    fn each_row_plays_on_its_pads_own_key() {
+        let mut g = gb(16, 3);
+        for row in &mut g.pattern_mut().rows[..3] {
+            row.steps[0] = 100;
+        }
+        let mut keys = FRESH_KIT_KEYS;
+        keys[..3].copy_from_slice(&[26, 42, 38]);
+        let notes = g.render(&WALK, &keys, &mut 1).notes;
+        let mut played: Vec<u8> = notes.iter().map(|n| n.note).collect();
+        played.sort();
+        assert_eq!(played, [26, 38, 42]);
     }
 
     #[test]
@@ -411,7 +445,7 @@ mod tests {
         row.pitch[0] = 3;
         row.pan[0] = -10;
         row.steps[1] = 100;
-        let notes = g.render(&WALK, &mut 1).notes;
+        let notes = g.render(&WALK, &FRESH_KIT_KEYS, &mut 1).notes;
         assert_eq!(notes[0].expression(NoteExpressionKind::Tuning), 3.0);
         assert_eq!(notes[0].expression(NoteExpressionKind::Pan), -0.5);
         assert!(
@@ -428,7 +462,7 @@ mod tests {
         assert_eq!(ticks(&g, &WALK)[0].1, 0);
         g.selected = 1;
         assert_eq!(ticks(&g, &WALK)[0].1, 18);
-        assert_eq!(g.render(&WALK, &mut 1).cycle_beats, 3.0);
+        assert_eq!(g.render(&WALK, &FRESH_KIT_KEYS, &mut 1).cycle_beats, 3.0);
         assert!(g.slots[2].is_empty());
     }
 
@@ -457,7 +491,7 @@ mod tests {
         g.pattern_mut().rows[0].steps[0] = 100;
         g.pattern_mut().rows[0].steps[8] = 100;
         let mut next = 40;
-        let notes = g.render(&WALK, &mut next).notes;
+        let notes = g.render(&WALK, &FRESH_KIT_KEYS, &mut next).notes;
         assert_eq!(notes.iter().map(|n| n.id).collect::<Vec<_>>(), [40, 41]);
         assert_eq!(next, 42);
     }

@@ -189,7 +189,7 @@ pub(crate) fn pad_names(
 }
 
 /// The MIDI key panel pad `pad` plays on: the plugin's, else 36 + pad.
-pub(crate) fn pad_note(track: &Arc<crate::audio::TrackHandle>, pad: usize) -> u8 {
+pub(crate) fn pad_note(track: &crate::audio::TrackHandle, pad: usize) -> u8 {
     track
         .with_clap_main_thread(|main| main.drum_pad_key(pad as u32))
         .flatten()

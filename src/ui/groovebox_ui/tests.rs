@@ -4,6 +4,7 @@
 use super::test_geometry::get;
 use super::*;
 use crate::live_events::LiveEvent;
+use crate::midi_generator::groovebox::FIRST_PAD_NOTE;
 use crate::SlimphonicApp;
 
 struct Window {
@@ -686,4 +687,29 @@ fn a_pad_file_that_fails_is_not_decoded_again() {
     }
     assert_eq!(jobs_for(&path), 1);
     std::fs::remove_file(&wav).ok();
+}
+
+/// A kit whose pads sit on their own keys (an SFZ import: pad 1 on key 26) still plays pad
+/// i from row i, on a step click and in the pattern; it once played key 36 + i, the pad
+/// ten rows further down.
+#[test]
+fn row_i_plays_pad_i_on_the_key_the_kit_put_it() {
+    let mut w = Window::new();
+    let track = w.app.tracks[w.idx].track.clone();
+    let moved = track
+        .with_clap_main_thread(|main| main.set_drum_pad_key(0, Some(26)))
+        .unwrap_or(false);
+    assert!(moved, "the Groovebox's kit moves its pad");
+    assert_eq!(pad_keys(&track)[..2], [26, FIRST_PAD_NOTE + 1]);
+
+    let _ = w.note_ons();
+    let at = w.step(0, 0);
+    w.click(at);
+    assert_eq!(
+        w.note_ons(),
+        vec![(26, 100)],
+        "the click sounds pad 1 on its key"
+    );
+    let notes = w.app.render_groovebox(w.idx, 0).notes;
+    assert_eq!(notes.iter().map(|n| n.note).collect::<Vec<_>>(), [26]);
 }
