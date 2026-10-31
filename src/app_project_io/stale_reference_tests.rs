@@ -50,7 +50,7 @@ fn an_unreadable_project_fails_with_a_dialog_and_keeps_the_open_one() {
             .shapes
             .iter()
             .any(|s| has_text(&s.shape, "Project not opened")));
-        assert!(app.open_failure.is_some());
+        assert!(app.dialogs.open_failure.is_some());
         let mut input = egui::RawInput::default();
         input.events.push(egui::Event::Key {
             key: egui::Key::Escape,
@@ -60,7 +60,7 @@ fn an_unreadable_project_fails_with_a_dialog_and_keeps_the_open_one() {
             modifiers: Default::default(),
         });
         let _ = ctx.run(input, |ctx| app.draw_open_failure(ctx));
-        assert!(app.open_failure.is_none(), "dismissed");
+        assert!(app.dialogs.open_failure.is_none(), "dismissed");
         let _ = std::fs::remove_dir_all(&dir);
     });
 }

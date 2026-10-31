@@ -651,7 +651,7 @@ fn a_ctrl_click_on_a_second_clip_selects_both() {
         select_placements(&mut app, &ctx, &spots[..2], egui::Modifiers::COMMAND);
         assert_eq!(app.clip_selection.len(), 2);
         assert_eq!(app.clip_selection_resolved().len(), 2);
-        assert!(app.clip_rename.target().is_none(), "no rename");
+        assert!(app.renames.clip_rename.target().is_none(), "no rename");
         let _ = std::fs::remove_file(path);
     });
 }

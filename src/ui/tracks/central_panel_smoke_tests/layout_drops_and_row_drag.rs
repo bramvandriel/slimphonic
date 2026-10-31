@@ -788,7 +788,7 @@ fn a_slow_name_drag_never_opens_or_renames() {
     );
     assert_eq!(app.tracks[2].id, synth, "the track moved");
     assert!(!app.tracks[2].show_editor, "no editor");
-    assert!(!app.track_rename.is(&synth), "no rename");
+    assert!(!app.renames.track_rename.is(&synth), "no rename");
     let _ = std::fs::remove_file(path);
 }
 

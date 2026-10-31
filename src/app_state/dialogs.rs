@@ -1,0 +1,58 @@
+//! The open dialogs, popups and pending confirmations: the top-bar popups, the quit
+//! and New questions, the open-failure message, the feedback and delete confirms and
+//! the Tracks pane's right-click menus. Set by the menu and key handlers, drawn and
+//! cleared by the dialog code in `ui/`, `app_inputs.rs` and `app_routing.rs`.
+
+use crate::{app_inputs, app_routing, ui};
+
+pub(crate) struct Dialogs {
+    /// A connect the input dialog asked for that records this app's own
+    /// output, waiting on the feedback warning's Connect/Cancel
+    /// (`app_inputs::draw_feedback_confirm`).
+    pub(crate) pending_feedback_confirm: Option<app_inputs::PendingFeedbackConfirm>,
+    /// A Delete waiting on the Bus or Group dialog
+    /// (`app_routing::draw_delete_confirm`).
+    pub(crate) pending_delete: Option<app_routing::PendingDelete>,
+    /// The placed clip's right-click menu while open (`ui/tracks/actions.rs`).
+    pub(crate) clip_menu: Option<ui::tracks::ClipMenu>,
+    /// The menu of a right-click on an Automation lane's empty space.
+    pub(crate) lane_menu: Option<ui::tracks::LaneMenu>,
+    /// The "unsaved changes, quit anyway?" dialog is showing.
+    pub(crate) quit_dialog_open: bool,
+    /// File > New is asking about unsaved work (`draw_new_project_question`).
+    pub(crate) new_project_dialog_open: bool,
+    /// Why the last project open failed, shown in a dialog until
+    /// dismissed (`report_open_failure`).
+    pub(crate) open_failure: Option<String>,
+    /// Audio Settings popup open state (`dialog_popup_with`), tracked
+    /// here rather than through egui's single global popup slot, which
+    /// the nested combo boxes evict.
+    pub(crate) audio_settings_popup_open: bool,
+    /// The Controls dialog (`ui/controls_ui.rs`).
+    pub(crate) controls_popup_open: bool,
+    /// The main window's F1 shortcuts list (`app_keys.rs`).
+    pub(crate) show_shortcuts_help: bool,
+    /// The MIDI device list popup (`dialog_popup_with`).
+    pub(crate) midi_devices_popup_open: bool,
+    /// The Links dialog (`dialog_popup_with`).
+    pub(crate) links_popup_open: bool,
+}
+
+impl Dialogs {
+    pub(crate) fn new() -> Self {
+        Self {
+            audio_settings_popup_open: false,
+            controls_popup_open: false,
+            show_shortcuts_help: false,
+            midi_devices_popup_open: false,
+            links_popup_open: false,
+            quit_dialog_open: false,
+            new_project_dialog_open: false,
+            open_failure: None,
+            pending_feedback_confirm: None,
+            pending_delete: None,
+            clip_menu: None,
+            lane_menu: None,
+        }
+    }
+}

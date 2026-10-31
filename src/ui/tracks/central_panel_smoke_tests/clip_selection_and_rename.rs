@@ -182,7 +182,7 @@ fn a_ctrl_click_on_a_placement_selects_it_without_renaming() {
         egui::Modifiers::COMMAND,
     );
     assert!(app.selected_clip_instance().is_some(), "selected");
-    assert!(app.clip_rename.target().is_none(), "no rename");
+    assert!(app.renames.clip_rename.target().is_none(), "no rename");
     let _ = std::fs::remove_file(path);
 }
 
@@ -196,8 +196,11 @@ fn a_shift_click_on_a_placement_opens_the_clip_rename_just_above_it() {
     let clip = selected_clip(&app);
     app.clip_selection.clear();
     shift_click(&mut app, &ctx, pos);
-    assert_eq!(app.clip_rename.target(), Some(&clip));
-    let anchor = app.clip_rename_anchor.expect("anchored to the placement");
+    assert_eq!(app.renames.clip_rename.target(), Some(&clip));
+    let anchor = app
+        .renames
+        .clip_rename_anchor
+        .expect("anchored to the placement");
     assert!(anchor.contains(pos), "{anchor:?} holds {pos:?}");
     let popup = ctx
         .memory(|m| m.area_rect(egui::Id::new("clip_rename_popup")))
@@ -225,12 +228,15 @@ fn the_rename_shortcut_renames_the_selected_placements_clip() {
         let pos = a_placement_pos(&mut app, &ctx);
         let clip = selected_clip(&app);
         key_frame(&mut app, &ctx, k, modifiers);
-        assert_eq!(app.clip_rename.target(), Some(&clip), "{k:?}");
-        let anchor = app.clip_rename_anchor.expect("anchored");
+        assert_eq!(app.renames.clip_rename.target(), Some(&clip), "{k:?}");
+        let anchor = app.renames.clip_rename_anchor.expect("anchored");
         assert!(anchor.contains(pos), "{k:?}: {anchor:?} holds {pos:?}");
-        *app.clip_rename.buffer_mut() = "Renamed".to_string();
+        *app.renames.clip_rename.buffer_mut() = "Renamed".to_string();
         frame(&mut app, &ctx, key(egui::Key::Enter));
-        assert!(app.clip_rename.target().is_none(), "{k:?}: committed");
+        assert!(
+            app.renames.clip_rename.target().is_none(),
+            "{k:?}: committed"
+        );
         let name = app.clip_libraries().name(clip).unwrap();
         assert!(name.starts_with("Renamed"), "{k:?}: {name}");
         let _ = std::fs::remove_file(path);
@@ -249,12 +255,12 @@ fn the_rename_shortcut_renames_every_selected_track_as_one_undo_step() {
         let untouched = (app.tracks[1].name.clone(), app.tracks[3].name.clone());
         key_frame(&mut app, &ctx, k, modifiers);
         assert!(
-            app.track_rename.is(&focus),
+            app.renames.track_rename.is(&focus),
             "{k:?}: the field is on the focus track"
         );
-        assert_eq!(app.track_rename_group, vec![first, focus]);
+        assert_eq!(app.renames.track_rename_group, vec![first, focus]);
         let undo_depth = app.app_undo_stack.len();
-        *app.track_rename.buffer_mut() = "Drums".to_string();
+        *app.renames.track_rename.buffer_mut() = "Drums".to_string();
         frame(&mut app, &ctx, key(egui::Key::Enter));
         let (a, b) = (app.tracks[0].name.clone(), app.tracks[2].name.clone());
         assert!(a.starts_with("Drums") && b.starts_with("Drums"), "{a}, {b}");
@@ -277,8 +283,8 @@ fn after_a_track_click_the_shortcut_renames_the_track_not_the_placement() {
     assert!(app.selected_clip_instance().is_some());
     app.click_track(1, crate::track_selection::ClickMods::Plain);
     key_frame(&mut app, &ctx, egui::Key::F2, egui::Modifiers::NONE);
-    assert!(app.clip_rename.target().is_none());
-    assert!(app.track_rename.is(&app.tracks[1].id));
+    assert!(app.renames.clip_rename.target().is_none());
+    assert!(app.renames.track_rename.is(&app.tracks[1].id));
     let _ = std::fs::remove_file(path);
 }
 
@@ -302,7 +308,7 @@ fn the_rename_shortcut_waits_while_a_text_field_has_focus() {
             app.draw_central_panel(ctx);
         });
     }
-    assert!(app.track_rename.target().is_none());
+    assert!(app.renames.track_rename.target().is_none());
 }
 
 /// The rename click (Shift+click by default) on any track kind's name
@@ -316,11 +322,11 @@ fn a_shift_click_on_every_track_kinds_name_renames_it() {
         let id = app.tracks[i].id;
         shift_click(&mut app, &ctx, name_pos(&probe, i));
         assert!(
-            app.track_rename.is(&id),
+            app.renames.track_rename.is(&id),
             "{:?} track {i}",
             app.tracks[i].kind
         );
-        app.track_rename.finish();
+        app.renames.track_rename.finish();
         frame(&mut app, &ctx, Vec::new());
     }
     let _ = std::fs::remove_file(path);
@@ -934,7 +940,7 @@ fn a_collapsed_line_selects_on_a_click_and_expands_on_the_second() {
     assert_eq!(selected_rows(&app), vec![0], "the click selects the track");
     assert_eq!(app.tracks[0].height.state, HeightState::Collapsed);
     assert!(app.selected_clip_instance().is_none(), "no clip selected");
-    assert!(app.dragging.is_none() && !app.track_rename.is(&app.tracks[0].id));
+    assert!(app.dragging.is_none() && !app.renames.track_rename.is(&app.tracks[0].id));
     assert_eq!(app.app_undo_stack.len(), undo_depth);
     click_with(&mut app, &ctx, pos, primary, egui::Modifiers::NONE);
     assert_eq!(app.tracks[0].height.state, HeightState::Standard);

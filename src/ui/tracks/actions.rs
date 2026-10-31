@@ -409,7 +409,7 @@ impl SlimphonicApp {
             // the rename click or inline rename just this track. Never assigned
             // directly: two rows reading the same name after a rename
             // looked exactly like "an extra track got created".
-            let group = std::mem::take(&mut self.track_rename_group);
+            let group = std::mem::take(&mut self.renames.track_rename_group);
             let renamed_id = self.tracks.get(idx).map(|t| t.id);
             let targets: Vec<usize> = if renamed_id.is_some_and(|id| group.contains(&id)) {
                 self.tracks
@@ -549,10 +549,10 @@ impl SlimphonicApp {
             }
         }
         if clip_menu.is_some() {
-            self.clip_menu = clip_menu;
+            self.dialogs.clip_menu = clip_menu;
         }
         if lane_menu.is_some() {
-            self.lane_menu = lane_menu;
+            self.dialogs.lane_menu = lane_menu;
         }
         self.draw_clip_menu(ctx);
         self.draw_lane_menu(ctx, effective_snap);
@@ -690,7 +690,7 @@ impl SlimphonicApp {
     /// and Remove (this placement). A press outside it or Escape closes
     /// it; so does its placement going away.
     fn draw_clip_menu(&mut self, ctx: &egui::Context) {
-        let Some(menu) = self.clip_menu.clone() else {
+        let Some(menu) = self.dialogs.clip_menu.clone() else {
             return;
         };
         let still_there = self
@@ -698,7 +698,7 @@ impl SlimphonicApp {
             .get(menu.track_idx)
             .is_some_and(|t| t.placed_clip(menu.kind, menu.instance_id) == Some(menu.clip));
         if !still_there {
-            self.clip_menu = None;
+            self.dialogs.clip_menu = None;
             return;
         }
         let mut pick = None;
@@ -787,7 +787,7 @@ impl SlimphonicApp {
                 });
             });
         if pick.is_some() || menu_dismissed(ctx, area.response.rect) {
-            self.clip_menu = None;
+            self.dialogs.clip_menu = None;
         }
         match pick {
             Some(ClipMenuPick::Open) => match menu.clip {
@@ -840,11 +840,11 @@ impl SlimphonicApp {
     /// The Automation lane's menu while `lane_menu` is set: "New LFO-macher"
     /// places a default one where the lane was clicked (snapped like a drop).
     fn draw_lane_menu(&mut self, ctx: &egui::Context, effective_snap: bool) {
-        let Some(menu) = self.lane_menu.clone() else {
+        let Some(menu) = self.dialogs.lane_menu.clone() else {
             return;
         };
         if self.tracks.get(menu.track_idx).map(|t| t.kind) != Some(crate::TrackKind::Automation) {
-            self.lane_menu = None;
+            self.dialogs.lane_menu = None;
             return;
         }
         let mut picked = false;
@@ -860,7 +860,7 @@ impl SlimphonicApp {
                 });
             });
         if picked || menu_dismissed(ctx, area.response.rect) {
-            self.lane_menu = None;
+            self.dialogs.lane_menu = None;
         }
         if picked {
             let snapped =

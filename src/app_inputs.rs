@@ -243,7 +243,7 @@ impl SlimphonicApp {
         let track = &self.tracks[track_idx];
         match audio_input::feedback_risk_message(source) {
             Some(message) => {
-                self.pending_feedback_confirm = Some(PendingFeedbackConfirm {
+                self.dialogs.pending_feedback_confirm = Some(PendingFeedbackConfirm {
                     track_id: track.id,
                     source: source.clone(),
                     channel_label: channel_label.to_string(),
@@ -259,7 +259,7 @@ impl SlimphonicApp {
     /// Connect goes ahead, Cancel (or Escape) leaves the track's input as
     /// it was. Called once per frame.
     pub(crate) fn draw_feedback_confirm(&mut self, ctx: &eframe::egui::Context) {
-        let Some(pending) = &self.pending_feedback_confirm else {
+        let Some(pending) = &self.dialogs.pending_feedback_confirm else {
             return;
         };
         let Some(confirmed) =
@@ -267,7 +267,7 @@ impl SlimphonicApp {
         else {
             return;
         };
-        let Some(pending) = self.pending_feedback_confirm.take() else {
+        let Some(pending) = self.dialogs.pending_feedback_confirm.take() else {
             return;
         };
         if !confirmed {
@@ -1352,7 +1352,7 @@ mod arm_tests {
             "nothing connected yet"
         );
         assert_eq!(app.tracks[idx].name, name_before);
-        assert!(app.pending_feedback_confirm.is_some());
+        assert!(app.dialogs.pending_feedback_confirm.is_some());
     }
 
     #[test]

@@ -42,9 +42,9 @@ impl SlimphonicApp {
         )
         .on_hover_text("Mouse gestures: the modifiers, right-click and rename");
         if button.clicked() {
-            self.controls_popup_open = !self.controls_popup_open;
+            self.dialogs.controls_popup_open = !self.dialogs.controls_popup_open;
         }
-        let mut open = self.controls_popup_open;
+        let mut open = self.dialogs.controls_popup_open;
         let id = egui::Id::new(CONTROLS_POPUP);
         let mut failed = None;
         dialog_popup_with(ui, id, &mut open, &button, DIALOG_WIDTH, |ui| {
@@ -63,7 +63,7 @@ impl SlimphonicApp {
                 }
             });
         });
-        self.controls_popup_open = open;
+        self.dialogs.controls_popup_open = open;
         if failed.is_some() {
             self.status_message = failed;
         }
@@ -430,7 +430,7 @@ mod tests {
     fn the_controls_dialog_opens_from_the_top_menu() {
         let ctx = crate::fonts::context();
         let mut app = SlimphonicApp::new(ctx.clone(), None, None);
-        app.controls_popup_open = true;
+        app.dialogs.controls_popup_open = true;
         for _ in 0..3 {
             let _ = ctx.run(Default::default(), |ctx| app.draw_top_bar(ctx));
         }

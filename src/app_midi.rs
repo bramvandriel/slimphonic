@@ -818,7 +818,7 @@ impl SlimphonicApp {
         for track in &mut self.tracks {
             track.midi_instances.retain(|inst| inst.midi_id != midi_id);
         }
-        self.midi_rename.finish_if(&midi_id);
+        self.renames.midi_rename.finish_if(&midi_id);
         if self.browser_selection.midi_clip == Some(midi_id) {
             self.browser_selection.midi_clip = None;
         }

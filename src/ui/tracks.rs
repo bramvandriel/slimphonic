@@ -3456,8 +3456,8 @@ impl SlimphonicApp {
                             dragging: &mut self.dragging,
                             loaded_clip: &mut self.loaded_clip,
                             selected_instance: &mut self.clip_selection,
-                            track_rename: &mut self.track_rename,
-                            track_rename_group: &mut self.track_rename_group,
+                            track_rename: &mut self.renames.track_rename,
+                            track_rename_group: &mut self.renames.track_rename_group,
                             group_menus: &group_menus,
                             fold_members: &fold_members,
                             eraser_stroke,
@@ -3753,8 +3753,10 @@ impl SlimphonicApp {
         let Some(track) = self.tracks.iter().find(|t| t.id == field_on) else {
             return false;
         };
-        self.track_rename.start(track.id, track.name.clone());
-        self.track_rename_group = ids;
+        self.renames
+            .track_rename
+            .start(track.id, track.name.clone());
+        self.renames.track_rename_group = ids;
         true
     }
 
@@ -3766,8 +3768,8 @@ impl SlimphonicApp {
         name: String,
         anchor: Option<egui::Rect>,
     ) {
-        self.clip_rename.start_selecting_all(clip, name);
-        self.clip_rename_anchor = anchor;
+        self.renames.clip_rename.start_selecting_all(clip, name);
+        self.renames.clip_rename_anchor = anchor;
     }
 
     /// The floating rename dialog for `clip_rename` (a placed instance's
@@ -3776,7 +3778,7 @@ impl SlimphonicApp {
     /// in and the rename is a library-level operation; for a placement it
     /// sits just above it.
     fn draw_clip_rename_popup(&mut self, ctx: &egui::Context) {
-        let Some(&clip_ref) = self.clip_rename.target() else {
+        let Some(&clip_ref) = self.renames.clip_rename.target() else {
             return;
         };
         let popup_id = egui::Id::new("clip_rename_popup");
@@ -3785,6 +3787,7 @@ impl SlimphonicApp {
             .and_then(|state| state.size)
             .unwrap_or(egui::vec2(224.0, 64.0));
         let popup_pos = self
+            .renames
             .clip_rename_anchor
             .map(|anchor| super::widgets::rename_popup_rect(anchor, size, ctx.screen_rect()).min);
         let mut still_open = true;
@@ -3798,6 +3801,7 @@ impl SlimphonicApp {
         }
         window.show(ctx, |ui| {
             let event = self
+                .renames
                 .clip_rename
                 .show(ui, |ui, edit| ui.add_sized([200.0, 20.0], edit));
             if let RenameEvent::Confirmed(desired) = event {
@@ -3806,11 +3810,11 @@ impl SlimphonicApp {
                     ClipRef::Sample(id) => self.rename_sample_clip(id, &desired),
                     ClipRef::Automation(id) => self.rename_automation_clip(id, &desired),
                 };
-                self.clip_rename.finish();
+                self.renames.clip_rename.finish();
             }
         });
         if !still_open {
-            self.clip_rename.finish();
+            self.renames.clip_rename.finish();
         }
     }
 }

@@ -416,7 +416,7 @@ fn shift_right_click_opens_the_placement_menu_instead_of_deleting() {
     shift_frame(&mut app, vec![press(centres[0], secondary, false)]);
     shift_frame(&mut app, Vec::new());
     assert_eq!(placement_count(&app), before, "nothing erased");
-    let menu = app.clip_menu.clone().expect("the menu opened");
+    let menu = app.dialogs.clip_menu.clone().expect("the menu opened");
     assert_eq!(menu.clip, ClipRef::Midi(app.midi_library[0].id));
 
     // Escape closes it.
@@ -431,7 +431,7 @@ fn shift_right_click_opens_the_placement_menu_instead_of_deleting() {
             modifiers: egui::Modifiers::NONE,
         }],
     );
-    assert!(app.clip_menu.is_none(), "Escape closed the menu");
+    assert!(app.dialogs.clip_menu.is_none(), "Escape closed the menu");
     // The frame after: egui hit-tests a press against last frame's
     // widgets, and the menu was still drawn on the Escape frame.
     frame(&mut app, &ctx, Vec::new());
@@ -446,7 +446,7 @@ fn shift_right_click_opens_the_placement_menu_instead_of_deleting() {
     );
     shift_frame(&mut app, vec![press(centres[0], secondary, false)]);
     shift_frame(&mut app, Vec::new());
-    assert!(app.clip_menu.is_some());
+    assert!(app.dialogs.clip_menu.is_some());
     let menu_rect = ctx
         .memory(|m| m.area_rect(egui::Id::new("placed_clip_menu")))
         .expect("the menu was drawn");
@@ -473,7 +473,7 @@ fn shift_right_click_opens_the_placement_menu_instead_of_deleting() {
         before - 1,
         "Remove took the placement"
     );
-    assert!(app.clip_menu.is_none());
+    assert!(app.dialogs.clip_menu.is_none());
     let _ = std::fs::remove_file(path);
 }
 
@@ -524,7 +524,7 @@ fn the_automation_lanes_menu_starts_a_new_lfo_macher() {
         shift_frame(app, Vec::new());
     };
     open(&mut app);
-    assert!(app.lane_menu.is_some(), "the menu opened");
+    assert!(app.dialogs.lane_menu.is_some(), "the menu opened");
     frame(
         &mut app,
         &ctx,
@@ -536,7 +536,7 @@ fn the_automation_lanes_menu_starts_a_new_lfo_macher() {
             modifiers: egui::Modifiers::NONE,
         }],
     );
-    assert!(app.lane_menu.is_none(), "Escape closed it");
+    assert!(app.dialogs.lane_menu.is_none(), "Escape closed it");
     frame(&mut app, &ctx, Vec::new());
 
     open(&mut app);
@@ -558,7 +558,7 @@ fn the_automation_lanes_menu_starts_a_new_lfo_macher() {
     );
     frame(&mut app, &ctx, vec![plain(entry, false)]);
     frame(&mut app, &ctx, Vec::new());
-    assert!(app.lane_menu.is_none());
+    assert!(app.dialogs.lane_menu.is_none());
     let instances = &app.tracks[automation].automation_instances;
     assert_eq!(instances.len(), 2);
     let made = app
@@ -681,12 +681,14 @@ fn delete_while_renaming_a_track_leaves_the_placement_alone() {
     select_some_placement(&mut app, &ctx);
     let before = placement_count(&app);
     let renamed = app.tracks[0].id;
-    app.track_rename.start(renamed, app.tracks[0].name.clone());
+    app.renames
+        .track_rename
+        .start(renamed, app.tracks[0].name.clone());
     frame(&mut app, &ctx, Vec::new());
     frame(&mut app, &ctx, key(egui::Key::Backspace));
     frame(&mut app, &ctx, key(egui::Key::Delete));
     assert_eq!(
-        app.track_rename.target(),
+        app.renames.track_rename.target(),
         Some(&renamed),
         "the rename field kept the keys"
     );
@@ -856,7 +858,9 @@ fn ctrl_d_ignored_in_a_text_field() {
     let ctx = crate::fonts::context();
     select_trimmed_midi_placement(&mut app, &ctx);
     let renamed = app.tracks[0].id;
-    app.track_rename.start(renamed, app.tracks[0].name.clone());
+    app.renames
+        .track_rename
+        .start(renamed, app.tracks[0].name.clone());
     frame(&mut app, &ctx, Vec::new());
     let before = placement_count(&app);
     frame_ctrl_d(&mut app, &ctx);

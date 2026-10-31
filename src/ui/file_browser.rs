@@ -120,13 +120,13 @@ impl SlimphonicApp {
             return;
         };
 
-        if self.midi_rename.is(&midi_id) {
-            let event = self.midi_rename.show(ui, |ui, edit| {
+        if self.renames.midi_rename.is(&midi_id) {
+            let event = self.renames.midi_rename.show(ui, |ui, edit| {
                 ui.add_sized([ui.available_width(), 20.0], edit)
             });
             if let RenameEvent::Confirmed(desired) = event {
                 match self.rename_midi_clip(midi_id, &desired) {
-                    Ok(()) => self.midi_rename.finish(),
+                    Ok(()) => self.renames.midi_rename.finish(),
                     Err(()) => {
                         self.status_message = Some("That name (and every auto-numbered variant of it) is already taken — pick something else.".to_string())
                     }
@@ -157,7 +157,7 @@ impl SlimphonicApp {
             }
             let click = list_click(ui, egui::Id::new(("midi_clip_row", midi_id)), &response);
             if rename_click(ui, click, &response) {
-                self.midi_rename.start(midi_id, name.clone());
+                self.renames.midi_rename.start(midi_id, name.clone());
             } else if click.is_double() || (click.is_single() && is_selected) {
                 // A second click on the selected row opens it too.
                 rows.open = Some(midi_id);
@@ -175,7 +175,7 @@ impl SlimphonicApp {
                 }
                 // not a pill: menu entry
                 if ui.button("Rename").clicked() {
-                    self.midi_rename.start(midi_id, name.clone());
+                    self.renames.midi_rename.start(midi_id, name.clone());
                     ui.close_menu();
                 }
                 // not a pill: menu entry
@@ -1706,16 +1706,16 @@ impl SlimphonicApp {
                 .unwrap_or_default()
                 .to_string_lossy()
                 .to_string();
-            if self.sample_rename.is(child) {
+            if self.renames.sample_rename.is(child) {
                 ui.horizontal(|ui| {
                     ui.add_space(indent);
-                    let event = self.sample_rename.show(ui, |ui, edit| {
+                    let event = self.renames.sample_rename.show(ui, |ui, edit| {
                         ui.add_sized([ui.available_width(), 20.0], edit)
                     });
                     if let RenameEvent::Confirmed(desired) = event {
                         match self.rename_sample_folder(child, &desired) {
                             Ok(new_dir) => {
-                                self.sample_rename.finish();
+                                self.renames.sample_rename.finish();
                                 // This library's open folders are out of
                                 // `self` during the walk.
                                 remap_paths_under(expanded, child, &new_dir);
@@ -1726,7 +1726,7 @@ impl SlimphonicApp {
                 });
                 // Renamed, its children are drawn under the new name next
                 // frame.
-                if is_expanded && self.sample_rename.is(child) {
+                if is_expanded && self.renames.sample_rename.is(child) {
                     self.draw_sample_tree_node(
                         ui,
                         child,
@@ -1753,7 +1753,9 @@ impl SlimphonicApp {
                     ))
                 });
                 if rename_click(ui, ListClick::of(&response), &response) {
-                    self.sample_rename.start(child.clone(), name.clone());
+                    self.renames
+                        .sample_rename
+                        .start(child.clone(), name.clone());
                 } else if response.clicked() {
                     self.browser_selection.sample = Some(child.clone());
                     if is_expanded {
@@ -1765,7 +1767,9 @@ impl SlimphonicApp {
                 response.context_menu(|ui| {
                     // not a pill: menu entry
                     if ui.button("Rename").clicked() {
-                        self.sample_rename.start(child.clone(), name.clone());
+                        self.renames
+                            .sample_rename
+                            .start(child.clone(), name.clone());
                         ui.close_menu();
                     }
                 });
@@ -1818,14 +1822,14 @@ impl SlimphonicApp {
         order.push(wav.to_path_buf());
         ui.horizontal(|ui| {
             ui.add_space(indent);
-            if self.sample_rename.target().map(PathBuf::as_path) == Some(wav) {
-                let event = self.sample_rename.show(ui, |ui, edit| {
+            if self.renames.sample_rename.target().map(PathBuf::as_path) == Some(wav) {
+                let event = self.renames.sample_rename.show(ui, |ui, edit| {
                     ui.add_sized([ui.available_width(), 20.0], edit)
                 });
                 if let RenameEvent::Confirmed(desired) = event {
                     match self.rename_sample_file(wav, &desired) {
                         Ok(()) => {
-                            self.sample_rename.finish();
+                            self.renames.sample_rename.finish();
                             self.sample_dir_cache.clear();
                             self.preview_decoder.clear();
                         }
@@ -1859,7 +1863,9 @@ impl SlimphonicApp {
             }
             let click = list_click(ui, egui::Id::new(("sample_row", wav)), &response);
             if rename_click(ui, click, &response) {
-                self.sample_rename.start(wav.to_path_buf(), name.clone());
+                self.renames
+                    .sample_rename
+                    .start(wav.to_path_buf(), name.clone());
             } else if click.is_single() {
                 self.browser_selection.sample = Some(wav.to_path_buf());
                 self.preview_sample(wav);
@@ -1867,7 +1873,9 @@ impl SlimphonicApp {
             response.context_menu(|ui| {
                 // not a pill: menu entry
                 if ui.button("Rename").clicked() {
-                    self.sample_rename.start(wav.to_path_buf(), name.clone());
+                    self.renames
+                        .sample_rename
+                        .start(wav.to_path_buf(), name.clone());
                     ui.close_menu();
                 }
             });
@@ -1894,7 +1902,7 @@ impl SlimphonicApp {
                     .unwrap_or_default()
                     .to_string_lossy()
                     .to_string();
-                self.sample_rename.start(path, name);
+                self.renames.sample_rename.start(path, name);
                 true
             }
             LeftTab::Clips => {
@@ -1902,13 +1910,13 @@ impl SlimphonicApp {
                     let Some(clip) = self.midi_library.iter().find(|c| c.id == id) else {
                         return false;
                     };
-                    self.midi_rename.start(id, clip.name.clone());
+                    self.renames.midi_rename.start(id, clip.name.clone());
                     true
                 } else if let Some(id) = self.browser_selection.automation_clip {
                     let Some(clip) = self.automation_library.iter().find(|c| c.id == id) else {
                         return false;
                     };
-                    self.automation_rename.start(id, clip.name.clone());
+                    self.renames.automation_rename.start(id, clip.name.clone());
                     true
                 } else {
                     false
@@ -1921,7 +1929,7 @@ impl SlimphonicApp {
     /// The inline field renaming library `i`'s display name, in place of
     /// its heading.
     fn draw_sample_library_rename(&mut self, ui: &mut egui::Ui, i: usize) {
-        let event = self.sample_library_rename.show(ui, |ui, edit| {
+        let event = self.renames.sample_library_rename.show(ui, |ui, edit| {
             ui.add_sized([ui.available_width(), 20.0], edit)
         });
         if let RenameEvent::Confirmed(desired) = event {
@@ -1930,7 +1938,7 @@ impl SlimphonicApp {
                 self.sample_libraries[i].name = desired.to_string();
                 self.persist_sample_libraries();
             }
-            self.sample_library_rename.finish();
+            self.renames.sample_library_rename.finish();
         }
     }
 
@@ -2521,7 +2529,7 @@ impl SlimphonicApp {
                             let name = self.sample_libraries[i].name.clone();
                             let root = self.sample_libraries[i].root.clone();
                             let header_id = ui.make_persistent_id(("sample_library", i));
-                            let header = if self.sample_library_rename.is(&root) {
+                            let header = if self.renames.sample_library_rename.is(&root) {
                                 self.draw_sample_library_rename(ui, i);
                                 // The body stays as it was, open or not.
                                 let open = searching
@@ -2578,13 +2586,16 @@ impl SlimphonicApp {
                                 header.context_menu(|ui| {
                                     // not a pill: menu entry
                                     if ui.button("Rename").clicked() {
-                                        self.sample_library_rename
+                                        self.renames
+                                            .sample_library_rename
                                             .start(root.clone(), name.clone());
                                         ui.close_menu();
                                     }
                                 });
                                 if rename_click(ui, ListClick::of(&header), &header) {
-                                    self.sample_library_rename.start(root.clone(), name.clone());
+                                    self.renames
+                                        .sample_library_rename
+                                        .start(root.clone(), name.clone());
                                 }
                             }
                         }
@@ -2777,13 +2788,13 @@ impl SlimphonicApp {
                 continue;
             };
 
-            if self.automation_rename.is(&clip_id) {
-                let event = self.automation_rename.show(ui, |ui, edit| {
+            if self.renames.automation_rename.is(&clip_id) {
+                let event = self.renames.automation_rename.show(ui, |ui, edit| {
                     ui.add_sized([ui.available_width(), 20.0], edit)
                 });
                 if let RenameEvent::Confirmed(desired) = event {
                     match self.rename_automation_clip(clip_id, &desired) {
-                        Ok(()) => self.automation_rename.finish(),
+                        Ok(()) => self.renames.automation_rename.finish(),
                         Err(()) => {
                             self.status_message = Some("That name (and every auto-numbered variant of it) is already taken — pick something else.".to_string())
                         }
@@ -2821,7 +2832,7 @@ impl SlimphonicApp {
                 }
                 let click = list_click(ui, egui::Id::new(("automation_clip_row", clip_id)), &response);
                 if rename_click(ui, click, &response) {
-                    self.automation_rename.start(clip_id, name.clone());
+                    self.renames.automation_rename.start(clip_id, name.clone());
                 } else if click.is_double() || (click.is_single() && is_selected) {
                     // A second click on the selected row opens it too.
                     open_automation_id = Some(clip_id);
@@ -2841,7 +2852,7 @@ impl SlimphonicApp {
                     }
                     // not a pill: menu entry
                     if ui.button("Rename").clicked() {
-                        self.automation_rename.start(clip_id, name.clone());
+                        self.renames.automation_rename.start(clip_id, name.clone());
                         ui.close_menu();
                     }
                     // not a pill: menu entry

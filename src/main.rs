@@ -1362,13 +1362,7 @@ struct SlimphonicApp {
     /// refresh lands.
     input_sources: Vec<audio_input::InputSource>,
     input_sources_rx: Option<std::sync::mpsc::Receiver<Vec<audio_input::InputSource>>>,
-    /// A connect the input dialog asked for that records this app's own
-    /// output, waiting on the feedback warning's Connect/Cancel
-    /// (`app_inputs::draw_feedback_confirm`).
-    pending_feedback_confirm: Option<app_inputs::PendingFeedbackConfirm>,
-    /// A Delete waiting on the Bus or Group dialog
-    /// (`app_routing::draw_delete_confirm`).
-    pending_delete: Option<app_routing::PendingDelete>,
+    dialogs: app_state::Dialogs,
     takes: app_state::Takes,
     left_tab: ui::LeftTab,
     /// Previous frame's tab, to detect a switch (the search box re-focuses).
@@ -1387,10 +1381,6 @@ struct SlimphonicApp {
     /// (`app_eraser.rs`).
     eraser_sweep: Option<app_eraser::EraserSweep>,
     eraser_stroke: Option<(egui::Pos2, egui::Pos2)>,
-    /// The placed clip's right-click menu while open (`ui/tracks/actions.rs`).
-    clip_menu: Option<ui::tracks::ClipMenu>,
-    /// The menu of a right-click on an Automation lane's empty space.
-    lane_menu: Option<ui::tracks::LaneMenu>,
     /// When the status bar last reported a plugin restart
     /// (`app_plugin_host::RESTART_NOTICE_INTERVAL`).
     last_restart_notice: Option<std::time::Instant>,
@@ -1442,15 +1432,8 @@ struct SlimphonicApp {
     freeze: app_freeze::FreezeState,
     clip_audio: app_clip_audio::ClipAudio,
     bake: app_bake::BakeState,
-    /// The "unsaved changes, quit anyway?" dialog is showing.
-    quit_dialog_open: bool,
-    /// File > New is asking about unsaved work (`draw_new_project_question`).
-    new_project_dialog_open: bool,
     /// The Save As the New question opened starts the new project once it saves.
     new_after_save: bool,
-    /// Why the last project open failed, shown in a dialog until
-    /// dismissed (`report_open_failure`).
-    open_failure: Option<String>,
     /// The user chose to quit: the next close goes through unasked.
     quit_allowed: bool,
     /// The edit revision and plugin hash at the last save/new/open (see
@@ -1464,34 +1447,10 @@ struct SlimphonicApp {
     /// app repainting at the display's full rate forever.
     sent_window_title: String,
 
-    /// In-place rename of a track's name, by track id (an index would
-    /// need remapping on every reorder and removal).
-    track_rename: ui::InlineRename<u64>,
-    /// The tracks a menu Rename renames together (the selection it was
-    /// opened on); empty for a single-track rename.
-    track_rename_group: Vec<u64>,
-
-    /// Inline rename of a library MIDI clip's Browser row, by id.
-    midi_rename: ui::InlineRename<u64>,
-
-    /// Inline rename of an Automation browser row.
-    automation_rename: ui::InlineRename<u64>,
-
-    /// The clip rename popup (a placed instance's rename click or F2 /
-    /// Ctrl+R, a Browser sample clip's Rename); renames the library entry.
-    clip_rename: ui::InlineRename<ClipRef>,
-    /// The screen rect of the placement `clip_rename` was opened on: the
-    /// popup sits just above it. `None` opens it at its default spot.
-    clip_rename_anchor: Option<egui::Rect>,
+    renames: app_state::Renames,
     /// The selected placement's screen rect, last frame (`ui/tracks/
     /// row.rs`), for F2 / Ctrl+R's popup.
     selected_clip_rect: Option<egui::Rect>,
-
-    /// The sample file or folder being renamed inline (confirming renames
-    /// it on disk).
-    sample_rename: ui::InlineRename<PathBuf>,
-    /// A sample library's display name being renamed inline, by root.
-    sample_library_rename: ui::InlineRename<PathBuf>,
 
     /// Per-tab Browser selection: a click or Up/Down moves it,
     /// double-click or Enter acts.
@@ -1532,18 +1491,6 @@ struct SlimphonicApp {
     rt_retry_tried: bool,
     /// The running "Increase DAW priority" pkexec call.
     rt_raise: Option<crate::app_rt_raise::RaiseJob>,
-    /// Audio Settings popup open state (`dialog_popup_with`), tracked
-    /// here rather than through egui's single global popup slot, which
-    /// the nested combo boxes evict.
-    audio_settings_popup_open: bool,
-    /// The Controls dialog (`ui/controls_ui.rs`).
-    controls_popup_open: bool,
-    /// The main window's F1 shortcuts list (`app_keys.rs`).
-    show_shortcuts_help: bool,
-    /// The MIDI device list popup (`dialog_popup_with`).
-    midi_devices_popup_open: bool,
-    /// The Links dialog (`dialog_popup_with`).
-    links_popup_open: bool,
     /// Ballistics for the top bar's CPU light.
     cpu_load_peak_hold: metering::PeakHold,
     /// Each plugin's CPU load averaged over the last second for the CPU
@@ -1695,14 +1642,11 @@ impl SlimphonicApp {
                 .unwrap_or_else(audio_backend::default_input_backend),
             input_sources: Vec::new(),
             input_sources_rx: None,
-            pending_feedback_confirm: None,
-            pending_delete: None,
+            dialogs: app_state::Dialogs::new(),
             takes: app_state::Takes::new(),
             status_message: (!start_up_message.is_empty()).then(|| start_up_message.join("  ")),
             eraser_sweep: None,
             eraser_stroke: None,
-            clip_menu: None,
-            lane_menu: None,
             last_restart_notice: None,
             audio_last_heartbeat: 0,
             audio_last_heartbeat_seen_at: 0.0,
@@ -1731,24 +1675,14 @@ impl SlimphonicApp {
             freeze: app_freeze::FreezeState::new(),
             clip_audio: Default::default(),
             bake: app_bake::BakeState::default(),
-            quit_dialog_open: false,
-            new_project_dialog_open: false,
             new_after_save: false,
-            open_failure: None,
             quit_allowed: false,
             saved_state: None,
             last_dirty_check: f64::NEG_INFINITY,
             sent_window_title: String::new(),
             dirty: false,
-            track_rename: Default::default(),
-            track_rename_group: Vec::new(),
-            midi_rename: Default::default(),
-            automation_rename: Default::default(),
-            clip_rename: Default::default(),
-            clip_rename_anchor: None,
+            renames: app_state::Renames::new(),
             selected_clip_rect: None,
-            sample_rename: Default::default(),
-            sample_library_rename: Default::default(),
             tracks_scroll_y: 0.0,
             track_layout_config,
             track_layout: Default::default(),
@@ -1764,11 +1698,6 @@ impl SlimphonicApp {
             graph_workers_shown: (0, std::time::Instant::now()),
             rt_retry_tried: false,
             rt_raise: None,
-            audio_settings_popup_open: false,
-            controls_popup_open: false,
-            show_shortcuts_help: false,
-            midi_devices_popup_open: false,
-            links_popup_open: false,
             cpu_load_peak_hold: metering::PeakHold::new(
                 metering::CPU_LOAD_HOLD_SECONDS,
                 metering::CPU_LOAD_DECAY_PERCENT_PER_SECOND,

@@ -395,7 +395,7 @@ fn request_delete_group(app: &mut SlimphonicApp, g: u64) {
 fn deleting_a_group_asks_with_the_affected_track_count() {
     let (mut app, _ids, g, _) = delete_rig();
     request_delete_group(&mut app, g);
-    let pending = app.pending_delete.as_ref().expect("the dialog");
+    let pending = app.dialogs.pending_delete.as_ref().expect("the dialog");
     assert_eq!(pending.dialog, DeleteDialog::Group);
     assert_eq!(pending.members, 2);
     assert_eq!(pending.linked_children, 1);
@@ -465,7 +465,7 @@ fn an_empty_group_nothing_feeds_deletes_without_asking() {
     let g = group(&mut app, &[ids[0]]);
     app.apply_group_action(GroupAction::UngroupBreak, &[ids[0]]);
     request_delete_group(&mut app, g);
-    assert!(app.pending_delete.is_none());
+    assert!(app.dialogs.pending_delete.is_none());
     assert!(!app.tracks.iter().any(|t| t.id == g));
 }
 
@@ -666,7 +666,7 @@ fn random_grouping_sequences_keep_the_invariants_and_every_track_audible() {
                     }
                 }
             }
-            app.pending_delete = None;
+            app.dialogs.pending_delete = None;
             assert_eq!(
                 track_hierarchy::check_invariants(&app.tracks),
                 Ok(()),

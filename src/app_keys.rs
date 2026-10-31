@@ -226,7 +226,7 @@ impl SlimphonicApp {
             ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(!full));
         }
         if plain && pressed(egui::Key::F1) {
-            self.show_shortcuts_help = !self.show_shortcuts_help;
+            self.dialogs.show_shortcuts_help = !self.dialogs.show_shortcuts_help;
         }
     }
 
@@ -236,7 +236,7 @@ impl SlimphonicApp {
             ctx,
             "main_window",
             "Shortcuts",
-            &mut self.show_shortcuts_help,
+            &mut self.dialogs.show_shortcuts_help,
             FIXED_KEYS,
         );
     }
@@ -678,11 +678,11 @@ mod tests {
     fn f1_opens_the_shortcuts_window_and_esc_closes_it() {
         let (mut app, ctx) = app();
         press(&mut app, &ctx, egui::Key::F1, egui::Modifiers::NONE);
-        assert!(app.show_shortcuts_help);
+        assert!(app.dialogs.show_shortcuts_help);
         let drawn = ctx.memory(|m| m.area_rect(egui::Id::new(("main_window", "shortcuts_window"))));
         assert!(drawn.is_some(), "the window drew");
         press(&mut app, &ctx, egui::Key::Escape, egui::Modifiers::NONE);
-        assert!(!app.show_shortcuts_help);
+        assert!(!app.dialogs.show_shortcuts_help);
     }
 
     /// Nothing fires while a text field has the keyboard: Ctrl+A would

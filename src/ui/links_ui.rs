@@ -542,7 +542,7 @@ mod tests {
         knob_menu_asks_for_a_link(&mut app);
         assert_eq!(app.links.len(), 1);
         assert_eq!((app.links[0].target, app.links[0].cc), (target, 74));
-        assert!(!app.links_popup_open, "no dialog opens");
+        assert!(!app.dialogs.links_popup_open, "no dialog opens");
         assert!(app
             .status_message
             .as_deref()

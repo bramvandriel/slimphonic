@@ -1725,7 +1725,7 @@ impl SlimphonicApp {
             self.finish_take(removed_id);
         }
         let mut track = self.tracks.remove(idx);
-        self.track_rename.finish_if(&removed_id);
+        self.renames.track_rename.finish_if(&removed_id);
         // A merely hidden editor still has a live `embedded_gui`; dropping
         // that before the plugin's `gui_destroy` is the `BadWindow`
         // ordering. `close_editor` is a no-op without one.

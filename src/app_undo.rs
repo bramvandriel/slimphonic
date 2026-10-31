@@ -1093,7 +1093,7 @@ impl SlimphonicApp {
         self.selection = snapshot.selection;
         let ids: Vec<u64> = self.tracks.iter().map(|t| t.id).collect();
         self.selection.retain(|id| ids.contains(&id));
-        self.track_rename.finish();
+        self.renames.track_rename.finish();
 
         let mut max_instance_id = self.next_midi_instance_id;
         for track in &self.tracks {

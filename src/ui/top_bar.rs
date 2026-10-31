@@ -542,7 +542,7 @@ impl SlimphonicApp {
     /// New: a clean unsaved project at once, after the unsaved-work question.
     pub(crate) fn file_new(&mut self) {
         if self.has_unsaved_work() {
-            self.new_project_dialog_open = true;
+            self.dialogs.new_project_dialog_open = true;
         } else {
             self.start_blank_project();
         }
@@ -878,11 +878,11 @@ impl SlimphonicApp {
              to link them (Ctrl+L)"
         });
         if button.clicked() {
-            self.links_popup_open = !self.links_popup_open;
+            self.dialogs.links_popup_open = !self.dialogs.links_popup_open;
         }
-        let mut open = self.links_popup_open;
+        let mut open = self.dialogs.links_popup_open;
         *action = draw_links_dialog(ui, &button, &mut open, view);
-        self.links_popup_open = open;
+        self.dialogs.links_popup_open = open;
     }
 
     fn draw_midi_devices_button(&mut self, ui: &mut egui::Ui) {
@@ -909,9 +909,9 @@ impl SlimphonicApp {
             "MIDI: no devices"
         });
         if button.clicked() {
-            self.midi_devices_popup_open = !self.midi_devices_popup_open;
+            self.dialogs.midi_devices_popup_open = !self.dialogs.midi_devices_popup_open;
         }
-        let mut open = self.midi_devices_popup_open;
+        let mut open = self.dialogs.midi_devices_popup_open;
         let id = egui::Id::new("midi_devices_popup");
         dialog_popup_with(ui, id, &mut open, &button, 260.0, |ui| {
             *ui.style_mut() = (*ui.ctx().style()).clone();
@@ -1011,7 +1011,7 @@ impl SlimphonicApp {
                 "Devices connect by themselves; claim one on a track from its instrument window",
             );
         });
-        self.midi_devices_popup_open = open;
+        self.dialogs.midi_devices_popup_open = open;
     }
 
     fn draw_audio_settings_button(&mut self, ui: &mut egui::Ui) {
@@ -1026,9 +1026,9 @@ impl SlimphonicApp {
         )
         .on_hover_text("Sample rate and buffer size");
         if button.clicked() {
-            self.audio_settings_popup_open = !self.audio_settings_popup_open;
+            self.dialogs.audio_settings_popup_open = !self.dialogs.audio_settings_popup_open;
         }
-        let mut open = self.audio_settings_popup_open;
+        let mut open = self.dialogs.audio_settings_popup_open;
         let id = egui::Id::new(AUDIO_SETTINGS_POPUP);
         dialog_popup_with(ui, id, &mut open, &button, 220.0, |ui| {
             // The plain theme, not the popup's menu look: these are combos
@@ -1127,7 +1127,7 @@ impl SlimphonicApp {
             });
             });
         });
-        self.audio_settings_popup_open = open;
+        self.dialogs.audio_settings_popup_open = open;
     }
 
     /// The CPU popup's Threads rows: the Off / Auto choice and, with Auto,
@@ -1738,7 +1738,7 @@ mod audio_settings_popup_tests {
     fn realtime_row_keeps_the_audio_popup_a_sane_width() {
         let ctx = crate::fonts::context();
         let mut app = SlimphonicApp::new(ctx.clone(), None, None);
-        app.audio_settings_popup_open = true;
+        app.dialogs.audio_settings_popup_open = true;
         for _ in 0..3 {
             let _ = ctx.run(Default::default(), |ctx| app.draw_top_bar(ctx));
         }
@@ -1775,17 +1775,17 @@ impl SlimphonicApp {
     pub(crate) fn report_open_failure(&mut self, name: &str, reason: String) {
         let message = format!("Couldn't open \"{name}\": {reason}");
         self.status_message = Some(message.clone());
-        self.open_failure = Some(message);
+        self.dialogs.open_failure = Some(message);
     }
 
     /// The dialog `report_open_failure` raises; once per frame from
     /// `update()`.
     pub(crate) fn draw_open_failure(&mut self, ctx: &egui::Context) {
-        let Some(message) = &self.open_failure else {
+        let Some(message) = &self.dialogs.open_failure else {
             return;
         };
         if crate::ui::confirm_modal(ctx, "Project not opened", message, &["OK"], 0).is_some() {
-            self.open_failure = None;
+            self.dialogs.open_failure = None;
         }
     }
 
@@ -1875,9 +1875,9 @@ impl SlimphonicApp {
                 egui::WindowLevel::AlwaysOnTop,
             ));
             ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
-            self.quit_dialog_open = true;
+            self.dialogs.quit_dialog_open = true;
         }
-        if !self.quit_dialog_open {
+        if !self.dialogs.quit_dialog_open {
             return;
         }
         let message = match &self.project_dir {
@@ -1896,7 +1896,7 @@ impl SlimphonicApp {
         ) else {
             return;
         };
-        self.quit_dialog_open = false;
+        self.dialogs.quit_dialog_open = false;
         ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(
             egui::WindowLevel::Normal,
         ));
@@ -1919,7 +1919,7 @@ impl SlimphonicApp {
     /// starts; a never-saved project's Save opens Save As and starts it
     /// once that saves), Don't save, or Cancel. Once per frame from `update()`.
     pub(crate) fn draw_new_project_question(&mut self, ctx: &egui::Context) {
-        if !self.new_project_dialog_open {
+        if !self.dialogs.new_project_dialog_open {
             return;
         }
         let message = match &self.project_dir {
@@ -1938,7 +1938,7 @@ impl SlimphonicApp {
         ) else {
             return;
         };
-        self.new_project_dialog_open = false;
+        self.dialogs.new_project_dialog_open = false;
         self.answer_new_project_question(answer);
     }
 
@@ -1997,7 +1997,7 @@ mod quit_tests {
         let ctx = egui::Context::default();
         assert!(!app.has_unsaved_work());
         assert!(!cancels_close(&frame(&mut app, &ctx, true)));
-        assert!(!app.quit_dialog_open);
+        assert!(!app.dialogs.quit_dialog_open);
     }
 
     #[test]
@@ -2008,7 +2008,7 @@ mod quit_tests {
         let ctx = egui::Context::default();
         let output = frame(&mut app, &ctx, true);
         assert!(cancels_close(&output));
-        assert!(app.quit_dialog_open);
+        assert!(app.dialogs.quit_dialog_open);
         let commands = &output.viewport_output[&egui::ViewportId::ROOT].commands;
         assert!(
             commands.contains(&egui::ViewportCommand::WindowLevel(
@@ -2026,7 +2026,7 @@ mod quit_tests {
             modifiers: Default::default(),
         });
         let output = ctx.run(input, |ctx| app.handle_quit_request(ctx));
-        assert!(!app.quit_dialog_open && !app.quit_allowed);
+        assert!(!app.dialogs.quit_dialog_open && !app.quit_allowed);
         assert!(output.viewport_output[&egui::ViewportId::ROOT]
             .commands
             .contains(&egui::ViewportCommand::WindowLevel(
@@ -2057,7 +2057,7 @@ mod quit_tests {
         app.mark_saved();
         app.file_new();
         assert!(app.tracks.is_empty() && app.project_dir.is_none());
-        assert!(app.app_undo_stack.is_empty() && !app.new_project_dialog_open);
+        assert!(app.app_undo_stack.is_empty() && !app.dialogs.new_project_dialog_open);
         assert!(!app.has_unsaved_work());
         assert_eq!(app.status_message.as_deref(), Some("New project."));
     }
@@ -2068,10 +2068,10 @@ mod quit_tests {
         let ctx = egui::Context::default();
         app.add_empty_instrument_track();
         app.file_new();
-        assert!(app.new_project_dialog_open && app.tracks.len() == 1);
+        assert!(app.dialogs.new_project_dialog_open && app.tracks.len() == 1);
         ask_frame(&mut app, &ctx, None);
         ask_frame(&mut app, &ctx, Some(egui::Key::Escape));
-        assert!(!app.new_project_dialog_open);
+        assert!(!app.dialogs.new_project_dialog_open);
         assert_eq!(app.tracks.len(), 1);
         assert!(app.has_unsaved_work());
     }

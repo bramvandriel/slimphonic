@@ -235,7 +235,7 @@ fn deleting_a_parent_says_how_many_linked_tracks_go_and_undo_restores_all() {
     let targets = app.menu_targets(idx(&app, ins));
     app.request_delete_tracks(&targets);
     assert!(
-        app.pending_delete.is_none(),
+        app.dialogs.pending_delete.is_none(),
         "no question for a plain track"
     );
     assert_eq!(app.track_order(), vec![keep]);

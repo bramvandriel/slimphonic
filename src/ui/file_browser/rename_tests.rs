@@ -206,15 +206,18 @@ fn the_rename_shortcut_renames_the_browsers_selected_row() {
             let snare = f.drums.join("snare.wav");
             app.browser_selection.sample = Some(snare.clone());
             frame(&mut app, &ctx, 0.1, mods, key_events(key, mods));
-            assert!(app.sample_rename.is(&snare), "{key:?}: the file");
-            app.sample_rename.finish();
+            assert!(app.renames.sample_rename.is(&snare), "{key:?}: the file");
+            app.renames.sample_rename.finish();
             frame(&mut app, &ctx, 0.1, none(), Vec::new()); // focus leaves the field
 
             // A folder, on disk, with what's under it.
             app.browser_selection.sample = Some(f.drums.clone());
             frame(&mut app, &ctx, 0.1, mods, key_events(key, mods));
-            assert!(app.sample_rename.is(&f.drums), "{key:?}: the folder");
-            *app.sample_rename.buffer_mut() = "Perc".into();
+            assert!(
+                app.renames.sample_rename.is(&f.drums),
+                "{key:?}: the folder"
+            );
+            *app.renames.sample_rename.buffer_mut() = "Perc".into();
             frame(
                 &mut app,
                 &ctx,
@@ -222,7 +225,10 @@ fn the_rename_shortcut_renames_the_browsers_selected_row() {
                 none(),
                 key_events(egui::Key::Enter, none()),
             );
-            assert!(app.sample_rename.target().is_none(), "{key:?}: committed");
+            assert!(
+                app.renames.sample_rename.target().is_none(),
+                "{key:?}: committed"
+            );
             let moved_kick = f.root.join("Perc").join("Sub").join("kick.wav");
             assert!(moved_kick.is_file(), "{key:?}: renamed on disk");
             assert_eq!(app.sample_library[0].path, moved_kick);
@@ -232,15 +238,15 @@ fn the_rename_shortcut_renames_the_browsers_selected_row() {
             let midi = app.create_kept_midi_clip(None);
             app.browser_selection.midi_clip = Some(midi);
             frame(&mut app, &ctx, 0.1, mods, key_events(key, mods));
-            assert!(app.midi_rename.is(&midi), "{key:?}: the MIDI clip");
-            app.midi_rename.finish();
+            assert!(app.renames.midi_rename.is(&midi), "{key:?}: the MIDI clip");
+            app.renames.midi_rename.finish();
             frame(&mut app, &ctx, 0.1, none(), Vec::new()); // focus leaves the field
             let automation = app.create_automation_clip(4.0);
             app.browser_selection.midi_clip = None;
             app.browser_selection.automation_clip = Some(automation);
             frame(&mut app, &ctx, 0.1, mods, key_events(key, mods));
-            assert!(app.automation_rename.is(&automation), "{key:?}");
-            app.automation_rename.finish();
+            assert!(app.renames.automation_rename.is(&automation), "{key:?}");
+            app.renames.automation_rename.finish();
             frame(&mut app, &ctx, 0.1, none(), Vec::new()); // focus leaves the field
 
             app.left_tab = LeftTab::Instruments;
@@ -264,7 +270,7 @@ fn a_ctrl_click_on_a_browser_row_selects_without_renaming() {
         press_row(&mut app, &ctx, "snare.wav", 0.0, shift);
         let snare = f.drums.join("snare.wav");
         assert_eq!(app.browser_selection.sample, Some(snare));
-        assert!(app.sample_rename.target().is_none());
+        assert!(app.renames.sample_rename.target().is_none());
 
         app.left_tab = LeftTab::Clips;
         let midi = app.create_kept_midi_clip(None);
@@ -277,7 +283,7 @@ fn a_ctrl_click_on_a_browser_row_selects_without_renaming() {
             .name = name.clone();
         press_row(&mut app, &ctx, &name, 0.0, shift);
         assert_eq!(app.browser_selection.midi_clip, Some(midi));
-        assert!(app.midi_rename.target().is_none());
+        assert!(app.renames.midi_rename.target().is_none());
 
         let automation = app.create_automation_clip(4.0);
         app.automation_library
@@ -287,7 +293,7 @@ fn a_ctrl_click_on_a_browser_row_selects_without_renaming() {
             .name = "Sweep".into();
         press_row(&mut app, &ctx, "Sweep", 0.0, shift);
         assert_eq!(app.browser_selection.automation_clip, Some(automation));
-        assert!(app.automation_rename.target().is_none());
+        assert!(app.renames.automation_rename.target().is_none());
         let _ = std::fs::remove_dir_all(&f.root);
     });
 }
@@ -359,16 +365,22 @@ fn a_shift_click_renames_every_kind_of_browser_row() {
         app.sample_libraries[0].expanded.insert(f.drums.clone());
 
         press_row(&mut app, &ctx, "snare.wav", 0.0, shift());
-        assert!(app.sample_rename.is(&f.drums.join("snare.wav")), "file");
-        app.sample_rename.finish();
+        assert!(
+            app.renames.sample_rename.is(&f.drums.join("snare.wav")),
+            "file"
+        );
+        app.renames.sample_rename.finish();
         frame(&mut app, &ctx, 0.1, none(), Vec::new()); // focus leaves the field
         press_row(&mut app, &ctx, "📁 Drums", 0.0, shift());
-        assert!(app.sample_rename.is(&f.drums), "folder");
-        app.sample_rename.finish();
+        assert!(app.renames.sample_rename.is(&f.drums), "folder");
+        app.renames.sample_rename.finish();
         frame(&mut app, &ctx, 0.1, none(), Vec::new()); // focus leaves the field
         press_row(&mut app, &ctx, "Lib", 0.0, shift());
-        assert!(app.sample_library_rename.is(&f.root), "library heading");
-        *app.sample_library_rename.buffer_mut() = "Kits".into();
+        assert!(
+            app.renames.sample_library_rename.is(&f.root),
+            "library heading"
+        );
+        *app.renames.sample_library_rename.buffer_mut() = "Kits".into();
         frame(&mut app, &ctx, 0.1, none(), Vec::new());
         frame(
             &mut app,
@@ -393,8 +405,8 @@ fn a_shift_click_renames_every_kind_of_browser_row() {
             .unwrap()
             .name = name.clone();
         press_row(&mut app, &ctx, &name, 0.0, shift());
-        assert!(app.midi_rename.is(&midi), "MIDI clip");
-        app.midi_rename.finish();
+        assert!(app.renames.midi_rename.is(&midi), "MIDI clip");
+        app.renames.midi_rename.finish();
         frame(&mut app, &ctx, 0.1, none(), Vec::new()); // focus leaves the field
         let automation = app.create_automation_clip(4.0);
         app.automation_library
@@ -403,18 +415,21 @@ fn a_shift_click_renames_every_kind_of_browser_row() {
             .unwrap()
             .name = "Sweep".into();
         press_row(&mut app, &ctx, "Sweep", 0.0, shift());
-        assert!(app.automation_rename.is(&automation), "automation clip");
-        app.automation_rename.finish();
+        assert!(
+            app.renames.automation_rename.is(&automation),
+            "automation clip"
+        );
+        app.renames.automation_rename.finish();
         frame(&mut app, &ctx, 0.1, none(), Vec::new()); // focus leaves the field
         app.left_tab = LeftTab::Samples;
         let sample_clip = app.sample_library[0].name.clone();
         press_row(&mut app, &ctx, &sample_clip, 0.0, shift());
         assert_eq!(
-            app.clip_rename.target(),
+            app.renames.clip_rename.target(),
             Some(&ClipRef::Sample(app.sample_library[0].id)),
             "sample clip"
         );
-        assert!(app.clip_rename_anchor.is_some(), "above its row");
+        assert!(app.renames.clip_rename_anchor.is_some(), "above its row");
         let _ = std::fs::remove_dir_all(&f.root);
     });
 }
