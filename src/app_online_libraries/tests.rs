@@ -235,15 +235,77 @@ fn the_online_window_takes_part_in_the_one_editor_rule() {
     );
     app.open_editor(EditorWindow::Instrument(id));
     assert_eq!(app.open_editor_window(), Some(EditorWindow::Instrument(id)));
-    assert!(!app.online.show && app.online.hidden_since.is_some());
+    assert!(!app.online().show && app.online().hidden_since.is_some());
     app.open_editor(EditorWindow::OnlineLibraries);
     assert_eq!(
         app.open_editor_window(),
         Some(EditorWindow::OnlineLibraries)
     );
-    assert!(app.online.hidden_since.is_none());
+    assert!(app.online().hidden_since.is_none());
     app.close_editor();
     assert_eq!(app.open_editor_window(), None);
+}
+
+#[test]
+fn the_online_window_output_reaches_the_app() {
+    use crate::ui::online_libraries_ui::OnlineWindowOutput;
+    let ctx = crate::fonts::context();
+    let mut app = crate::SlimphonicApp::new(ctx.clone(), None, None);
+    app.open_editor(EditorWindow::OnlineLibraries);
+    // The root pass places the window, which is when its placement starts to exist.
+    let _ = ctx.run(Default::default(), |ctx| {
+        app.draw_online_libraries_window(ctx)
+    });
+    app.playing = true;
+    let at = egui::pos2(120.0, 80.0);
+    app.online_io.lock().unwrap().out = OnlineWindowOutput {
+        position: Some(at),
+        close: true,
+        transport: true,
+    };
+    app.apply_online_window_output();
+    assert_eq!(
+        app.window_placements
+            .last_seen(EditorWindow::OnlineLibraries),
+        Some(at)
+    );
+    assert!(!app.playing, "Ctrl+Space stopped the song");
+    assert_eq!(app.open_editor_window(), None, "the editor closed");
+    assert_eq!(
+        app.online_io.lock().unwrap().out,
+        OnlineWindowOutput::default()
+    );
+}
+
+#[test]
+fn a_change_the_root_pass_saw_repaints_the_online_window_only_then() {
+    let ctx = crate::fonts::context();
+    // Without it egui runs a deferred viewport inline, as an embedded one.
+    ctx.set_embed_viewports(false);
+    let mut app = crate::SlimphonicApp::new(ctx.clone(), None, None);
+    app.open_editor(EditorWindow::OnlineLibraries);
+    let viewport = egui::ViewportId::from_hash_of("online_libraries");
+    let delay = |app: &mut crate::SlimphonicApp| {
+        let out = ctx.run(Default::default(), |ctx| {
+            app.draw_online_libraries_window(ctx)
+        });
+        out.viewport_output[&viewport].repaint_delay
+    };
+    let _ = delay(&mut app);
+    assert!(delay(&mut app) > Duration::from_secs(1), "nothing changed");
+    // A child event: the next poll flags the window.
+    let mut f = fake("repaint");
+    f.say(&Event::Ready {
+        webkit: "2.52.6".into(),
+    });
+    f.poll_until(|o| o.webkit.is_some());
+    assert!(f.online.window_changed, "a polled event flags the window");
+    app.online().window_changed = true;
+    assert!(
+        delay(&mut app) < Duration::from_millis(10),
+        "the window repaints"
+    );
+    assert!(!app.online().window_changed, "once");
 }
 
 #[test]
@@ -260,7 +322,7 @@ fn saved_under_its_project_name() {
     crate::app_samples::sample_clip_instance_tests::write_test_wav(&staged, 44100, 441);
     let ctx = crate::fonts::context();
     let mut app = crate::SlimphonicApp::new(ctx, None, None);
-    app.online.project_staging = staging.clone();
+    app.online().project_staging = staging.clone();
     let id = app.find_or_create_sample_clip(&staged).unwrap();
     app.set_sample_clip_name(id, "Big kick").unwrap();
     let project = dir.join("project");

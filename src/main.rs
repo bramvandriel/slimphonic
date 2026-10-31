@@ -1374,7 +1374,9 @@ struct SlimphonicApp {
     /// The Web tab's catalogue, installs and records (`app_web_catalog.rs`).
     pub(crate) web_catalog: app_web_catalog::WebCatalog,
     /// The Online libraries' window and web child (`app_online_libraries.rs`).
-    pub(crate) online: app_online_libraries::OnlineLibraries,
+    pub(crate) online: Arc<Mutex<app_online_libraries::OnlineLibraries>>,
+    /// What the Online libraries' window hands the root pass (`OnlineWindowIo`).
+    pub(crate) online_io: Arc<Mutex<ui::online_libraries_ui::OnlineWindowIo>>,
     /// Where inputs are listed and opened: the audio backend's per-device
     /// capture (libpulse), or a fake in tests.
     input_backend: Arc<dyn audio_input::AudioInputBackend>,
@@ -1680,7 +1682,8 @@ impl SlimphonicApp {
         .collect::<Vec<_>>();
         Self {
             web_catalog,
-            online: app_online_libraries::OnlineLibraries::new(),
+            online: Arc::new(Mutex::new(app_online_libraries::OnlineLibraries::new())),
+            online_io: Arc::default(),
             automation_target_names: Vec::new(),
             last_touched_parameter: None,
             recent_touches: parameters::RecentTouches::default(),

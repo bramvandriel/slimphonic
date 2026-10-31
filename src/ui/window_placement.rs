@@ -234,6 +234,12 @@ impl WindowPlacements {
         }
     }
 
+    /// Tests: the last position `observe` took for `key`.
+    #[cfg(test)]
+    pub(crate) fn last_seen(&self, key: EditorWindow) -> Option<egui::Pos2> {
+        self.open.get(&key)?.last_seen
+    }
+
     /// Reports `key`'s window's current outer position (`ViewportInfo::
     /// outer_rect.min`, read inside its viewport). Remembers it once the
     /// user has moved the window.

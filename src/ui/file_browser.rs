@@ -2778,7 +2778,7 @@ impl SlimphonicApp {
         egui::CentralPanel::default()
             .frame(egui::Frame::none())
             .show_inside(ui, |ui| {
-                if self.sample_libraries.is_empty() && self.online.recipes.is_empty() {
+                if self.sample_libraries.is_empty() && self.online().recipes.is_empty() {
                     // An empty Samples tab shows only the button.
                     return;
                 }

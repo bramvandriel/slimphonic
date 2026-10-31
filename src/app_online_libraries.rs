@@ -263,6 +263,9 @@ pub(crate) struct OnlineLibraries {
     /// The Settings tab's "Add a library" fields, and why the last try was refused.
     pub(crate) add_form: UserLibrary,
     pub(crate) add_error: Option<String>,
+    /// Something the window shows changed outside its own frame (a child event, a tab
+    /// chosen from the Samples tab); the root pass repaints the window, once, and clears it.
+    pub(crate) window_changed: bool,
 }
 
 impl OnlineLibraries {
@@ -345,6 +348,7 @@ impl OnlineLibraries {
                 login: None,
             },
             add_error: None,
+            window_changed: false,
         }
     }
 
@@ -471,6 +475,7 @@ impl OnlineLibraries {
     pub(crate) fn select(&mut self, site: &str) {
         if let Some(tab) = self.tab_of(site) {
             self.tab = tab;
+            self.window_changed = true;
             self.send(Command::Show(site.to_string()));
         }
     }
@@ -519,16 +524,19 @@ impl OnlineLibraries {
         let mut notices = Vec::new();
         self.poll_unpacks(&mut notices);
         let Some(child) = &self.child else {
+            self.window_changed |= !notices.is_empty();
             return notices;
         };
         let mut events = Vec::new();
         while let Some(event) = child.link.try_event() {
             events.push(event);
         }
+        self.window_changed |= !events.is_empty();
         for event in events {
             self.on_event(event, &mut notices);
         }
         self.check_child(&mut notices);
+        self.window_changed |= !notices.is_empty();
         notices
     }
 
@@ -646,6 +654,7 @@ impl OnlineLibraries {
         // Dropping the process kills and reaps it; the companion window goes with it, so
         // the next open docks a fresh child.
         self.child = None;
+        self.window_changed = true;
         self.embedded = None;
         self.downloads_active = 0;
         self.pages.iter_mut().for_each(|p| *p = None);
@@ -711,30 +720,46 @@ impl OnlineLibraries {
 }
 
 impl crate::SlimphonicApp {
+    /// The Online libraries' state, locked. The GUI thread's alone (the window's deferred
+    /// closure runs on it too), so never contended; do not hold the guard across a call
+    /// that could take it again.
+    pub(crate) fn online(&self) -> std::sync::MutexGuard<'_, OnlineLibraries> {
+        use crate::lock::LockIgnorePoison;
+        self.online.lock_ignore_poison()
+    }
+
     /// Once a frame: the child's news, its hidden-window clock, and the Status bar lines.
     pub(crate) fn poll_online_libraries(&mut self) {
-        self.online.destroy_if_hidden_long(self.ui_time);
-        let notices = self.online.poll();
+        let notices = {
+            let mut online = self.online();
+            online.destroy_if_hidden_long(self.ui_time);
+            online.poll()
+        };
         let told = !notices.is_empty();
         for notice in notices {
             match notice {
                 Notice::Status(line) => self.status_message = Some(line),
                 Notice::Downloaded { site, path } => {
-                    let service = self
-                        .online
-                        .tab_of(&site)
-                        .map_or(site.clone(), |t| self.online.recipes[t].name.clone());
+                    let service = {
+                        let online = self.online();
+                        online
+                            .tab_of(&site)
+                            .map_or(site.clone(), |t| online.recipes[t].name.clone())
+                    };
                     let name = path.file_name().unwrap_or_default().to_string_lossy();
                     self.status_message =
                         Some(format!("{name} is in Online libraries / {service}"));
                     // The new file shows, selected, in its service's open row.
                     self.sample_dir_cache.clear();
-                    let tab = self.online.tab_of(&site);
-                    self.online.reveal = tab;
-                    // Its day folder opens too (`downloads.rs`).
-                    if let (Some(tab), Some(day)) = (tab, path.parent()) {
-                        if let Some(open) = self.online.expanded.get_mut(tab) {
-                            open.insert(day.to_path_buf());
+                    {
+                        let mut online = self.online();
+                        let tab = online.tab_of(&site);
+                        online.reveal = tab;
+                        // Its day folder opens too (`downloads.rs`).
+                        if let (Some(tab), Some(day)) = (tab, path.parent()) {
+                            if let Some(open) = online.expanded.get_mut(tab) {
+                                open.insert(day.to_path_buf());
+                            }
                         }
                     }
                     self.browser_selection.sample = Some(path.clone());
@@ -753,7 +778,10 @@ impl crate::SlimphonicApp {
         }
         // The window's status line repeats the newest of them.
         if told {
-            self.online.last_line = self.status_message.clone();
+            let line = self.status_message.clone();
+            let mut online = self.online();
+            online.last_line = line;
+            online.window_changed = true;
         }
     }
 }

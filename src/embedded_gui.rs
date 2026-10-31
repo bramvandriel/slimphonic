@@ -312,6 +312,9 @@ mod linux {
         /// Wakes the GUI thread when a grabbed key arrives; see
         /// `set_waker`. Rearmed by `pump`, which drains the connection.
         waker: Option<crate::fd_waker::FdWatch>,
+        /// The viewport a wake also repaints (a deferred window: the global waker repaints
+        /// only the root); see `set_wake_viewport`.
+        wake_viewport: std::sync::Arc<std::sync::Mutex<Option<egui::ViewportId>>>,
         /// The XEmbed conversation with a GTK plug inside this window, once
         /// `xembed_set_active` found the plug.
         xembed: Option<XEmbed>,
@@ -361,9 +364,27 @@ mod linux {
                         read: true,
                         write: false,
                     },
-                    std::sync::Arc::new(|| {}),
+                    {
+                        let ctx = ctx.clone();
+                        let target = self.wake_viewport.clone();
+                        std::sync::Arc::new(move || {
+                            use crate::lock::LockIgnorePoison;
+                            if let Some(id) = *target.lock_ignore_poison() {
+                                ctx.request_repaint_after_for(
+                                    std::time::Duration::from_nanos(1),
+                                    id,
+                                );
+                            }
+                        })
+                    },
                 );
             }
+        }
+
+        /// Makes a wake (a grabbed key) repaint viewport `id` too, for a window that is a
+        /// deferred viewport and so is not drawn with every root frame.
+        pub fn set_wake_viewport(&mut self, id: egui::ViewportId) {
+            *crate::lock::LockIgnorePoison::lock_ignore_poison(&*self.wake_viewport) = Some(id);
         }
 
         /// Creates the (unmapped, 1x1) companion window; placement happens
@@ -418,6 +439,7 @@ mod linux {
                 router: super::KeyRouter::default(),
                 focus_checked: None,
                 waker: None,
+                wake_viewport: Default::default(),
                 xembed: None,
                 xembed_looked_at: None,
             };
@@ -1150,6 +1172,7 @@ impl EmbeddedPluginGui {
         false
     }
     pub fn set_waker(&mut self, _ctx: &eframe::egui::Context) {}
+    pub fn set_wake_viewport(&mut self, _id: eframe::egui::ViewportId) {}
     pub fn sync_rect(&mut self, _x: i32, _y: i32, _width: u32, _height: u32) {}
     pub fn hide(&mut self) {}
     pub fn try_dock(&mut self, _wm_class: &str) -> bool {

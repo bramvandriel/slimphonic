@@ -5,7 +5,7 @@
 //! under the page (where downloads go, the running download's progress) and the Settings tab.
 //! Plan: `plans/20261029.OnlineLibraries.md`, sections 7.2 and 9.
 
-use std::cell::RefCell;
+use std::sync::{Arc, Mutex};
 
 use super::effects_ui::{
     draw_native_gui_or_fallback, plugin_wrapper_builder, wrapper_bar_panel, wrapper_bar_strip,
@@ -18,6 +18,7 @@ use super::widgets::{
 use super::wrapper_overlay::{hover_text, BarLayer};
 use crate::app_online_libraries::{tilde, OnlineLibraries};
 use crate::editor_window::EditorWindow;
+use crate::lock::LockIgnorePoison;
 use crate::online_libraries::protocol::Command;
 use crate::online_libraries::recipe::{self, OnlineLibrarySettings, Recipe, UserLibrary};
 
@@ -112,8 +113,36 @@ pub(crate) fn default_content_size(monitor: Option<egui::Vec2>, ppp: f32) -> (u3
 
 /// The web child seen as a native GUI, so the plugin wrappers' docking drives it.
 struct WebGui<'a> {
-    online: RefCell<&'a mut OnlineLibraries>,
+    online: &'a Mutex<OnlineLibraries>,
     ctx: egui::Context,
+}
+
+/// The window's viewport; a deferred one, so it repaints on its own schedule.
+fn window_viewport() -> egui::ViewportId {
+    egui::ViewportId::from_hash_of("online_libraries")
+}
+
+/// A repaint due at once, in one frame (a zero delay would draw two).
+const AT_ONCE: std::time::Duration = std::time::Duration::from_nanos(1);
+
+/// What the window's frame hands the root pass, which applies it (`SlimphonicApp::
+/// apply_online_window_output`): the deferred closure has no `&mut SlimphonicApp`.
+#[derive(Debug, Default, PartialEq)]
+pub(crate) struct OnlineWindowOutput {
+    /// Where the window's outer rect starts, for `WindowPlacements::observe`.
+    pub position: Option<egui::Pos2>,
+    /// The window was asked to close (its X, or Escape).
+    pub close: bool,
+    /// Ctrl+Space reached the docked page's key grab.
+    pub transport: bool,
+}
+
+/// The state the root pass and the window's closure share besides `OnlineLibraries`.
+#[derive(Debug, Default)]
+pub(crate) struct OnlineWindowIo {
+    /// `SlimphonicApp::any_gui_destroyed_at`, written each root frame.
+    pub destroyed_at: Option<f64>,
+    pub out: OnlineWindowOutput,
 }
 
 impl PluginGuiAccess for WebGui<'_> {
@@ -122,10 +151,17 @@ impl PluginGuiAccess for WebGui<'_> {
     }
 
     fn gui_create(&self, pixels_per_point: f32, _max: Option<(u32, u32)>) -> Option<(u32, u32)> {
-        let mut online = self.online.borrow_mut();
+        let mut online = self.online.lock_ignore_poison();
         if !online.has_child() {
             let ctx = self.ctx.clone();
-            if let Err(e) = online.ensure_child(move || ctx.request_repaint()) {
+            // The child's events are read by the root pass (`poll_online_libraries`), which
+            // repaints the window if they changed it; the window itself also wakes, since
+            // a repaint of the viewport on show is all a deferred setup would otherwise get.
+            let wake = move || {
+                ctx.request_repaint_after_for(AT_ONCE, egui::ViewportId::ROOT);
+                ctx.request_repaint_after_for(AT_ONCE, window_viewport());
+            };
+            if let Err(e) = online.ensure_child(wake) {
                 online.stopped = Some(e);
                 return None;
             }
@@ -139,7 +175,7 @@ impl PluginGuiAccess for WebGui<'_> {
     }
 
     fn gui_embed(&self, x11_window: u64) -> bool {
-        let online = self.online.borrow();
+        let online = self.online.lock_ignore_poison();
         online.send(Command::Embed(x11_window));
         online.send(Command::Show(online.recipes[online.tab].id.clone()));
         true
@@ -150,7 +186,7 @@ impl PluginGuiAccess for WebGui<'_> {
     fn gui_hide(&self) {}
 
     fn gui_set_size(&self, width: u32, height: u32) -> Option<(u32, u32)> {
-        let mut online = self.online.borrow_mut();
+        let mut online = self.online.lock_ignore_poison();
         if online.content_size != Some((width, height)) {
             online.content_size = Some((width, height));
             online.send(Command::Size([width, height]));
@@ -169,11 +205,11 @@ impl PluginGuiAccess for WebGui<'_> {
     }
 
     fn gui_was_closed(&self) -> bool {
-        !self.online.borrow().has_child()
+        !self.online.lock_ignore_poison().has_child()
     }
 
     fn gui_destroy(&self) {
-        self.online.borrow_mut().quit_child();
+        self.online.lock_ignore_poison().quit_child();
     }
 
     fn gui_external_window(&self) -> bool {
@@ -489,12 +525,16 @@ impl crate::SlimphonicApp {
     /// Opens the window on `site`'s tab (the one-editor rule: `open_editor`). The first
     /// time, this checks that WebKitGTK is installed; without it the rows grey out.
     pub(crate) fn open_online_library(&mut self, site: &str) {
-        if let Err(why) = self.online.libs().clone() {
+        let libs = self.online().libs().clone();
+        if let Err(why) = libs {
             self.status_message = Some(format!("Online libraries need WebKitGTK 4.1: {why}"));
             return;
         }
-        self.online.settings_tab = false;
-        self.online.select(site);
+        {
+            let mut online = self.online();
+            online.settings_tab = false;
+            online.select(site);
+        }
         self.open_editor(EditorWindow::OnlineLibraries);
     }
 
@@ -509,16 +549,19 @@ impl crate::SlimphonicApp {
         scroll_to_selection: bool,
     ) {
         let searching = super::file_browser::search_active(self.browser_filters.get(self.left_tab));
-        let unavailable = self.online.unavailable().map(str::to_string);
+        let unavailable = self.online().unavailable().map(str::to_string);
+        let service_count = self.online().recipes.len();
         let mut open_site = None;
         egui::CollapsingHeader::new("Online libraries")
             .id_salt("online_libraries_section")
             .default_open(true)
             .open(searching.then_some(true))
             .show(ui, |ui| {
-                for i in 0..self.online.recipes.len() {
-                    let name = self.online.recipes[i].name.clone();
-                    let folder = self.online.folder(i);
+                for i in 0..service_count {
+                    let (name, folder) = {
+                        let online = self.online();
+                        (online.recipes[i].name.clone(), online.folder(i))
+                    };
                     let id = ui.make_persistent_id(("online_library", i));
                     let mut state =
                         egui::collapsing_header::CollapsingState::load_with_default_open(
@@ -526,15 +569,18 @@ impl crate::SlimphonicApp {
                             id,
                             false,
                         );
-                    if self.online.reveal == Some(i) || searching {
+                    let revealed = self.online().reveal == Some(i);
+                    if revealed || searching {
                         state.set_open(true);
-                        self.online.reveal = self.online.reveal.filter(|r| *r != i);
+                        if revealed {
+                            self.online().reveal = None;
+                        }
                     }
                     let text = match unavailable {
                         Some(_) => egui::RichText::new(&name).weak(),
                         None => egui::RichText::new(&name),
                     };
-                    let mut expanded = std::mem::take(&mut self.online.expanded[i]);
+                    let mut expanded = std::mem::take(&mut self.online().expanded[i]);
                     let (_, header, _) = state
                         .show_header(ui, |ui| {
                             ui.add(egui::Label::new(text).sense(egui::Sense::click()))
@@ -552,7 +598,7 @@ impl crate::SlimphonicApp {
                                 ui.weak("No downloads yet");
                             }
                         });
-                    self.online.expanded[i] = expanded;
+                    self.online().expanded[i] = expanded;
                     let hover = match &unavailable {
                         Some(why) => {
                             format!("Needs WebKitGTK 4.1 (Ubuntu: libwebkit2gtk-4.1-0)\n{why}")
@@ -571,7 +617,7 @@ impl crate::SlimphonicApp {
                             );
                         state.set_open(true);
                         state.store(ui.ctx());
-                        open_site = Some(self.online.recipes[i].id.clone());
+                        open_site = Some(self.online().recipes[i].id.clone());
                     }
                 }
             });
@@ -580,12 +626,37 @@ impl crate::SlimphonicApp {
         }
     }
 
-    /// The window, while open.
+    /// Applies what the window's last frames left (`OnlineWindowOutput`): the observed
+    /// position, a Ctrl+Space from the docked page, a close request.
+    pub(crate) fn apply_online_window_output(&mut self) {
+        let out = std::mem::take(&mut self.online_io.lock_ignore_poison().out);
+        self.window_placements
+            .observe(EditorWindow::OnlineLibraries, out.position);
+        if out.transport {
+            self.toggle_playback_by_space();
+        }
+        if out.close {
+            self.close_editor();
+        }
+    }
+
+    /// The window, while open. A deferred viewport: it repaints on its own input, its
+    /// child's events (`poll_online_libraries` and the child's waker ask for it) and,
+    /// while the page is docked, a grabbed key (`EmbeddedPluginGui::set_wake_viewport`),
+    /// not with every frame of the root window.
     pub(crate) fn draw_online_libraries_window(&mut self, ctx: &egui::Context) {
-        if !self.online.show {
+        self.apply_online_window_output();
+        let (show, changed) = {
+            let mut online = self.online();
+            (online.show, std::mem::take(&mut online.window_changed))
+        };
+        if !show {
             return;
         }
-        let viewport = egui::ViewportId::from_hash_of("online_libraries");
+        let viewport = window_viewport();
+        if changed {
+            ctx.request_repaint_after_for(AT_ONCE, viewport);
+        }
         let key = EditorWindow::OnlineLibraries;
         let monitor = ctx.input(|i| i.viewport().monitor_size);
         let (w, h) = default_content_size(monitor, 1.0);
@@ -594,80 +665,111 @@ impl crate::SlimphonicApp {
             .with_inner_size(size)
             .with_resizable(true);
         let builder = self.window_placements.place(builder, key, viewport, size);
-        let destroyed_at = self.any_gui_destroyed_at;
-        let placements = &mut self.window_placements;
-        let online = &mut self.online;
-        let mut close = false;
-        let mut transport = false;
-        ctx.show_viewport_immediate(viewport, builder, |ctx, _class| {
-            placements.observe(key, ctx.input(|i| i.viewport().outer_rect).map(|r| r.min));
-            let mut clicks = BarClicks::default();
-            // A docked page would cover egui's own tooltips under the bar.
-            let docked = !online.settings_tab && online.embedded.is_some();
-            let layer = BarLayer::for_wrapper(docked, false);
-            wrapper_bar_panel(ctx, "online_libraries_bar").show(ctx, |ui| {
-                clicks = draw_bar(ui, online, layer);
-            });
-            apply_bar(online, &clicks);
-            // Before the page, so the page's area (and the docked view) ends above it.
-            let status = status_line(online);
-            egui::TopBottomPanel::bottom("online_libraries_status")
-                .exact_height(STATUS_LINE_HEIGHT)
-                .show(ctx, |ui| draw_status_line(ui, &status));
-            egui::CentralPanel::default().show(ctx, |ui| {
-                let mut embedded = online.embedded.take();
-                let mut hidden_since = online.embedded_hidden_since;
-                let show_page = !online.settings_tab;
-                let mut settings_edit = None;
-                {
-                    let gui = WebGui {
-                        online: RefCell::new(&mut *online),
-                        ctx: ctx.clone(),
-                    };
-                    draw_native_gui_or_fallback(
-                        ctx,
-                        ui,
-                        show_page,
-                        &gui,
-                        ctx.pixels_per_point(),
-                        &mut embedded,
-                        &mut hidden_since,
-                        destroyed_at,
-                        "online_libraries",
-                        "Online libraries",
-                        |ui| settings_edit = draw_settings(ui, &mut gui.online.borrow_mut()),
-                    );
-                }
-                // Space belongs to the page (a search box, a preview's play key); Ctrl+Space
-                // stays the transport, as in a plugin wrapper.
-                if let Some(gui) = embedded.as_mut() {
-                    gui.set_key_grab(crate::embedded_gui::KeyGrab {
-                        space: false,
-                        ctrl_space: true,
-                        alphanumerics: false,
-                    });
-                    transport |= gui.route_keys(|_| false).transport;
-                    // The page is active and focused while this window or the page holds
-                    // the keyboard (XEmbed: GTK and WebKit see an active, focused window).
-                    let active = ctx.input(|i| i.focused) || gui.has_input_focus();
-                    gui.xembed_set_active(active);
-                }
-                // A child that went away during the draw takes its companion with it.
-                online.embedded = embedded.filter(|_| online.has_child());
-                online.embedded_hidden_since = hidden_since;
-                if let Some(edit) = settings_edit {
-                    apply_settings_edit(online, &edit);
-                }
-            });
-            crate::app_tracks::EditorEscape::report_if_pressed(ctx);
-            close = ctx.input(|i| i.viewport().close_requested());
+        self.online_io.lock_ignore_poison().destroyed_at = self.any_gui_destroyed_at;
+        let online = Arc::clone(&self.online);
+        let io = Arc::clone(&self.online_io);
+        ctx.show_viewport_deferred(viewport, builder, move |ctx, _class| {
+            draw_window_frame(ctx, &online, &io);
         });
-        if transport {
-            self.toggle_playback_by_space();
+    }
+}
+
+/// One frame of the window, in its own viewport pass.
+fn draw_window_frame(
+    ctx: &egui::Context,
+    online_cell: &Arc<Mutex<OnlineLibraries>>,
+    io: &Mutex<OnlineWindowIo>,
+) {
+    let destroyed_at = io.lock_ignore_poison().destroyed_at;
+    let mut out = OnlineWindowOutput {
+        position: ctx.input(|i| i.viewport().outer_rect).map(|r| r.min),
+        ..Default::default()
+    };
+    let mut clicks = BarClicks::default();
+    // A docked page would cover egui's own tooltips under the bar.
+    let layer = {
+        let online = online_cell.lock_ignore_poison();
+        BarLayer::for_wrapper(!online.settings_tab && online.embedded.is_some(), false)
+    };
+    wrapper_bar_panel(ctx, "online_libraries_bar").show(ctx, |ui| {
+        clicks = draw_bar(ui, &online_cell.lock_ignore_poison(), layer);
+    });
+    apply_bar(&mut online_cell.lock_ignore_poison(), &clicks);
+    // Before the page, so the page's area (and the docked view) ends above it.
+    let status = status_line(&online_cell.lock_ignore_poison());
+    egui::TopBottomPanel::bottom("online_libraries_status")
+        .exact_height(STATUS_LINE_HEIGHT)
+        .show(ctx, |ui| draw_status_line(ui, &status));
+    egui::CentralPanel::default().show(ctx, |ui| {
+        let (mut embedded, mut hidden_since, show_page) = {
+            let mut online = online_cell.lock_ignore_poison();
+            (
+                online.embedded.take(),
+                online.embedded_hidden_since,
+                !online.settings_tab,
+            )
+        };
+        let mut settings_edit = None;
+        {
+            let gui = WebGui {
+                online: online_cell,
+                ctx: ctx.clone(),
+            };
+            draw_native_gui_or_fallback(
+                ctx,
+                ui,
+                show_page,
+                &gui,
+                ctx.pixels_per_point(),
+                &mut embedded,
+                &mut hidden_since,
+                destroyed_at,
+                "online_libraries",
+                "Online libraries",
+                |ui| {
+                    settings_edit = draw_settings(ui, &mut online_cell.lock_ignore_poison());
+                },
+            );
         }
-        if close {
-            self.close_editor();
+        // Space belongs to the page (a search box, a preview's play key); Ctrl+Space
+        // stays the transport, as in a plugin wrapper.
+        if let Some(gui) = embedded.as_mut() {
+            gui.set_key_grab(crate::embedded_gui::KeyGrab {
+                space: false,
+                ctrl_space: true,
+                alphanumerics: false,
+            });
+            // A grabbed key wakes this viewport, not only the root.
+            gui.set_wake_viewport(window_viewport());
+            out.transport |= gui.route_keys(|_| false).transport;
+            // The page is active and focused while this window or the page holds
+            // the keyboard (XEmbed: GTK and WebKit see an active, focused window).
+            let active = ctx.input(|i| i.focused) || gui.has_input_focus();
+            gui.xembed_set_active(active);
         }
+        let mut online = online_cell.lock_ignore_poison();
+        // A child that went away during the draw takes its companion with it.
+        let has_child = online.has_child();
+        online.embedded = embedded.filter(|_| has_child);
+        online.embedded_hidden_since = hidden_since;
+        if let Some(edit) = settings_edit {
+            apply_settings_edit(&mut online, &edit);
+        }
+    });
+    let escaped = crate::app_tracks::EditorEscape::report_if_pressed(ctx);
+    out.close = ctx.input(|i| i.viewport().close_requested());
+    let wake_root = out.close || out.transport || escaped;
+    {
+        // Unread output of an earlier frame stays: a close or a key must not be lost to a
+        // frame that came before the root pass applied it.
+        let mut io = io.lock_ignore_poison();
+        io.out.position = out.position.or(io.out.position);
+        io.out.close |= out.close;
+        io.out.transport |= out.transport;
+    }
+    if wake_root {
+        // The root pass applies the output and closes the editor on Escape.
+        ctx.request_repaint_after_for(AT_ONCE, egui::ViewportId::ROOT);
     }
 }
 
@@ -686,16 +788,17 @@ mod tests {
 
     #[test]
     fn a_size_the_user_gave_is_kept_for_the_next_open() {
-        let mut online = OnlineLibraries::with_folders("/tmp/x".into(), "/tmp/y".into());
+        let online = Mutex::new(OnlineLibraries::with_folders(
+            "/tmp/x".into(),
+            "/tmp/y".into(),
+        ));
         let ctx = egui::Context::default();
-        {
-            let gui = WebGui {
-                online: RefCell::new(&mut online),
-                ctx: ctx.clone(),
-            };
-            assert_eq!(gui.gui_set_size(1200, 900), Some((1200, 900)));
-        }
-        assert_eq!(online.content_size, Some((1200, 900)));
+        let gui = WebGui {
+            online: &online,
+            ctx: ctx.clone(),
+        };
+        assert_eq!(gui.gui_set_size(1200, 900), Some((1200, 900)));
+        assert_eq!(online.lock_ignore_poison().content_size, Some((1200, 900)));
     }
 
     #[test]

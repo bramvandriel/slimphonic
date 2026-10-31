@@ -103,10 +103,14 @@ impl EditorEscape {
     /// Called from inside an editor window's viewport, last in its
     /// frame, so a widget that wants Escape (a text field, the Luthier
     /// canvas) has already taken it.
-    pub(crate) fn report_if_pressed(ctx: &egui::Context) {
-        if !ctx.wants_keyboard_input() && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+    /// Whether it reported one.
+    pub(crate) fn report_if_pressed(ctx: &egui::Context) -> bool {
+        let pressed =
+            !ctx.wants_keyboard_input() && ctx.input(|i| i.key_pressed(egui::Key::Escape));
+        if pressed {
             ctx.data_mut(|d| d.insert_temp(Self::id(), true));
         }
+        pressed
     }
 }
 
@@ -805,7 +809,7 @@ impl SlimphonicApp {
             .iter()
             .filter(|c| c.show_editor)
             .map(|c| EditorWindow::Automation(c.id));
-        let online = self.online.show.then_some(EditorWindow::OnlineLibraries);
+        let online = self.online().show.then_some(EditorWindow::OnlineLibraries);
         instruments
             .chain(effects)
             .chain(piano_rolls)
@@ -862,7 +866,7 @@ impl SlimphonicApp {
                 }
             }
             EditorWindow::WebInspector(_) => {}
-            EditorWindow::OnlineLibraries => self.online.shown(),
+            EditorWindow::OnlineLibraries => self.online().shown(),
         }
     }
 
@@ -906,8 +910,8 @@ impl SlimphonicApp {
         for id in automation {
             self.close_automation_editor(id);
         }
-        if self.online.show && keep != Some(EditorWindow::OnlineLibraries) {
-            self.online.hide(now);
+        if self.online().show && keep != Some(EditorWindow::OnlineLibraries) {
+            self.online().hide(now);
         }
     }
 

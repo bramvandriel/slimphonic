@@ -1662,11 +1662,12 @@ impl SlimphonicApp {
             }
         }
         // Library entries live once project-wide, so copy each once.
+        let staging = self.online().project_staging.clone();
         for clip in &mut self.sample_library {
             // A sound downloaded for the project is filed under the name the user gave it
             // in the Project list, not the site's (Bram, 2026-10-30). Copied, not moved:
             // an undo step from before the save still names the staged file.
-            if clip.path.starts_with(&self.online.project_staging) {
+            if clip.path.starts_with(&staging) {
                 let samples = dir.join("samples");
                 std::fs::create_dir_all(&samples).map_err(|e| e.to_string())?;
                 let target = crate::app_online_libraries::project_file_name(

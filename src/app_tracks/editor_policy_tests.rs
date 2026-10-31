@@ -119,7 +119,9 @@ fn escape_reported_by_the_editor_window_closes_it() {
         }],
         ..Default::default()
     };
-    let _ = ctx.run(input, EditorEscape::report_if_pressed);
+    let _ = ctx.run(input, |ctx| {
+        EditorEscape::report_if_pressed(ctx);
+    });
     app.apply_editor_close_policy(&ctx, false);
     assert!(app.open_editor_window().is_none());
 }
@@ -178,7 +180,9 @@ fn escape_in_a_viewport(app: &mut SlimphonicApp, ctx: &egui::Context) {
         }],
         ..Default::default()
     };
-    let _ = ctx.run(input, EditorEscape::report_if_pressed);
+    let _ = ctx.run(input, |ctx| {
+        EditorEscape::report_if_pressed(ctx);
+    });
     app.apply_editor_close_policy(ctx, false);
 }
 
