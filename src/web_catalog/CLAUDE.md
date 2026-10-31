@@ -85,6 +85,10 @@ checks it; no egui anywhere in it, each file one concern:
   system already provides refuses with "installed by your system". A data-folder entry
   (u-he) places the folder as `~/.u-he/<Name>` before the probe and copies its `.so` to
   `<Name>.clap` or into a `<Name>.vst3` bundle; the folder itself is `data_folder`'s.
+- Adoption — `adopt_unrecorded` (`set_scanned` runs it after every scan): an entry with no
+  record, not link-only, whose chosen format's scanned file is a direct child of that format's
+  `target_dir()` gets a `Record` (scanned version or "unknown", no data files) and is saved
+  once, so a lost record does not leave it "installed by your system". Files elsewhere stay the system's.
 - `data_folder` — a vendor data folder (`InstallTo::UHeData`), where the user's own presets
   and the plugin's settings live beside the download's files; the rule is that those stay.
   `~/.u-he` is under the passwd entry's home (`getpwuid_r`), not `$HOME`: the u-he library

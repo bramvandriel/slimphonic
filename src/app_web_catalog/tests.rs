@@ -984,3 +984,162 @@ mod catalogue_refresh {
         assert!(!app.web_catalog.refresh_running());
     }
 }
+
+/// A fake install folder with `Fake.clap` directly in it, and a catalogue knowing "fake".
+struct AdoptRig {
+    dir: TempDir,
+    catalog: Validated<Catalog>,
+    id: String,
+}
+
+impl AdoptRig {
+    fn new() -> Self {
+        let dir = TempDir::new();
+        std::fs::write(dir.path().join("Fake.clap"), b"x").unwrap();
+        let catalog = Rig::with_plugin().catalog(|_| {});
+        let id = catalog
+            .entry("fake")
+            .unwrap()
+            .formats
+            .clap
+            .as_ref()
+            .unwrap()
+            .plugin_ids[0]
+            .clone();
+        AdoptRig { dir, catalog, id }
+    }
+
+    fn targets(&self) -> Vec<(PluginFormat, PathBuf)> {
+        vec![(PluginFormat::Clap, self.dir.path().to_path_buf())]
+    }
+
+    fn adopt(&self, file: PathBuf, records: &[Record], version: Option<&str>) -> Vec<Record> {
+        let scanned: HashMap<String, PathBuf> = [(self.id.clone(), file)].into();
+        let versions: HashMap<String, String> = version
+            .map(|v| (self.id.clone(), v.to_string()))
+            .into_iter()
+            .collect();
+        adopt_unrecorded(
+            &self.catalog.plugins,
+            records,
+            &scanned,
+            &versions,
+            &self.targets(),
+            7,
+        )
+    }
+
+    fn web(&self) -> WebCatalog {
+        let env = Rig::with_plugin().env();
+        WebCatalog::with_parts(
+            Rig::with_plugin().catalog(|_| {}),
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            Box::new(move || Ok(env.clone())),
+        )
+    }
+}
+
+#[test]
+fn a_plugin_directly_in_the_install_folder_gets_a_record_with_its_scanned_version() {
+    let rig = AdoptRig::new();
+    let file = rig.dir.path().join("Fake.clap");
+    let found = rig.adopt(file.clone(), &[], Some("0.9"));
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].catalog_id, "fake");
+    assert_eq!(found[0].version, "0.9");
+    assert_eq!(found[0].files, [(PluginFormat::Clap, file)]);
+    assert_eq!(found[0].installed_at, 7);
+    assert!(found[0].data_dirs.is_empty() && found[0].data_files.is_none());
+    assert_eq!(
+        rig.adopt(rig.dir.path().join("Fake.clap"), &[], None)[0].version,
+        "unknown"
+    );
+}
+
+#[test]
+fn a_plugin_in_another_folder_or_a_subfolder_is_not_adopted() {
+    let rig = AdoptRig::new();
+    let other = TempDir::new();
+    std::fs::write(other.path().join("Fake.clap"), b"x").unwrap();
+    assert!(rig
+        .adopt(other.path().join("Fake.clap"), &[], None)
+        .is_empty());
+    let sub = rig.dir.path().join("sub");
+    std::fs::create_dir(&sub).unwrap();
+    std::fs::write(sub.join("Fake.clap"), b"x").unwrap();
+    assert!(rig.adopt(sub.join("Fake.clap"), &[], None).is_empty());
+}
+
+#[test]
+fn an_entry_with_a_record_is_left_alone() {
+    let rig = AdoptRig::new();
+    let have = [record("fake", "1.0", "/elsewhere/Fake.clap")];
+    assert!(rig
+        .adopt(rig.dir.path().join("Fake.clap"), &have, None)
+        .is_empty());
+}
+
+#[test]
+fn a_link_only_entry_is_never_adopted() {
+    let catalog = crate::web_catalog::manifest::Catalog::embedded(&mut Default::default());
+    let vital = catalog.entry("vital").unwrap();
+    let id = vital.formats.clap.as_ref().unwrap().plugin_ids[0].clone();
+    let dir = TempDir::new();
+    std::fs::write(dir.path().join("Vital.clap"), b"x").unwrap();
+    let scanned: HashMap<String, PathBuf> = [(id, dir.path().join("Vital.clap"))].into();
+    let targets = [(PluginFormat::Clap, dir.path().to_path_buf())];
+    let found = adopt_unrecorded(
+        std::slice::from_ref(vital),
+        &[],
+        &scanned,
+        &HashMap::new(),
+        &targets,
+        0,
+    );
+    assert!(found.is_empty());
+}
+
+#[test]
+fn adopting_saves_once_and_nothing_to_adopt_saves_nothing() {
+    crate::settings::with_temp_config_home(|| {
+        let rig = AdoptRig::new();
+        let mut web = rig.web();
+        web.scanned = [(rig.id.clone(), rig.dir.path().join("Fake.clap"))].into();
+        assert!(web.adopt_scanned(&[]).is_none());
+        assert!(crate::settings::load_web_installed().is_empty());
+        let notice = web.adopt_scanned(&rig.targets()).unwrap();
+        assert!(
+            notice.starts_with("Took back 1 plugin installed earlier"),
+            "{notice}"
+        );
+        assert_eq!(crate::settings::load_web_installed().len(), 1);
+        assert!(web.adopt_scanned(&rig.targets()).is_none());
+    });
+}
+
+#[test]
+fn an_adopted_plugin_reads_as_installed_or_outdated_and_can_be_uninstalled() {
+    crate::settings::with_temp_config_home(|| {
+        let rig = AdoptRig::new();
+        let mut web = rig.web();
+        web.scanned = [(rig.id.clone(), rig.dir.path().join("Fake.clap"))].into();
+        assert!(matches!(
+            web.status_of("fake"),
+            EntryStatus::InstalledBySystem(_)
+        ));
+        web.scanned_versions = [(rig.id.clone(), "1.0".to_string())].into();
+        web.adopt_scanned(&rig.targets()).unwrap();
+        let status = web.status_of("fake");
+        assert!(matches!(status, EntryStatus::Installed(_)), "{status:?}");
+        // No version known: the catalogue's is newer as far as we can tell.
+        let mut web = rig.web();
+        web.scanned = [(rig.id.clone(), rig.dir.path().join("Fake.clap"))].into();
+        web.adopt_scanned(&rig.targets()).unwrap();
+        assert!(matches!(
+            web.status_of("fake"),
+            EntryStatus::UpdateAvailable { .. }
+        ));
+    });
+}

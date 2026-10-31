@@ -1430,8 +1430,9 @@ impl SlimphonicApp {
         let mut web_catalog = app_web_catalog::WebCatalog::new(&mut web_warnings);
         let plugin_scan = web_catalog.scan_plugins();
         let (available_plugins, unloadable_plugins) = (plugin_scan.plugins, plugin_scan.unloadable);
-        web_catalog.set_scanned(&available_plugins);
+        let adopted_notice = web_catalog.set_scanned(&available_plugins);
         let start_up_message = [
+            adopted_notice,
             settings_warnings.into_status_message("Settings file"),
             web_warnings.into_status_message("Web catalogue"),
             web_catalog.quarantine_notice(),

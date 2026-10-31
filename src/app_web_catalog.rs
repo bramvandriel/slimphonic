@@ -431,9 +431,48 @@ impl WebCatalog {
     }
 
     /// Remembers where each plugin of the latest scan lives (`rescan_plugins` calls it).
-    pub(crate) fn set_scanned(&mut self, plugins: &[AnyPluginInfo]) {
+    /// Returns a notice when plugins installed earlier got their records back.
+    pub(crate) fn set_scanned(&mut self, plugins: &[AnyPluginInfo]) -> Option<String> {
         self.scanned = scanned_paths_by_id(plugins);
         self.scanned_versions = scanned_versions_by_id(plugins);
+        self.adopt_scanned(&install_dirs())
+    }
+
+    /// Gives a plugin the web tab installed once, whose record is lost, its record back.
+    fn adopt_scanned(&mut self, target_dirs: &[(PluginFormat, PathBuf)]) -> Option<String> {
+        let adopted = adopt_unrecorded(
+            &self.catalog.plugins,
+            &self.records,
+            &self.scanned,
+            &self.scanned_versions,
+            target_dirs,
+            SystemTime::now()
+                .duration_since(SystemTime::UNIX_EPOCH)
+                .map_or(0, |d| d.as_secs()),
+        );
+        if adopted.is_empty() {
+            return None;
+        }
+        let names: Vec<String> = adopted
+            .iter()
+            .map(|r| {
+                self.catalog
+                    .entry(&r.catalog_id)
+                    .map_or_else(|| r.catalog_id.clone(), |e| e.name.clone())
+            })
+            .collect();
+        let count = adopted.len();
+        self.records.extend(adopted);
+        let failure = self.save_records().and_then(|event| match event {
+            WebEvent::Failed { reason, .. } => Some(reason),
+            _ => None,
+        });
+        let notice = format!(
+            "Took back {count} plugin{} installed earlier (records were missing): {}",
+            if count == 1 { "" } else { "s" },
+            names.join(", ")
+        );
+        Some(failure.map_or(notice.clone(), |why| format!("{notice}; {why}")))
     }
 
     pub(crate) fn job_of(&self, catalog_id: &str) -> Option<&InstallJob> {
@@ -895,6 +934,76 @@ pub(crate) fn scanned_paths_by_id(plugins: &[AnyPluginInfo]) -> HashMap<String, 
             .or_insert_with(|| plugin.path().to_path_buf());
     }
     found
+}
+
+/// Where the web tab installs each format. Tests pass their own folders, so the scans of the
+/// developer's real plugin folders never write a record.
+fn install_dirs() -> Vec<(PluginFormat, PathBuf)> {
+    if cfg!(test) {
+        return Vec::new();
+    }
+    PluginFormat::catalogue_formats()
+        .filter_map(|f| f.target_dir().ok().map(|dir| (f, dir)))
+        .collect()
+}
+
+/// The records to create for catalogue entries that have none yet but whose chosen format's
+/// scanned file sits directly in that format's install folder: the web tab put it there (the
+/// record was lost). A link-only entry is the user's own install and a file anywhere else
+/// (`/usr`, a subfolder) is the system's, so neither is taken. The version is the scanned
+/// one, or "unknown", so an update then shows.
+pub(crate) fn adopt_unrecorded(
+    entries: &[Entry],
+    records: &[Record],
+    scanned: &HashMap<String, PathBuf>,
+    scanned_versions: &HashMap<String, String>,
+    target_dirs: &[(PluginFormat, PathBuf)],
+    now: u64,
+) -> Vec<Record> {
+    let mut adopted = Vec::new();
+    for entry in entries {
+        let manual = entry
+            .linux_install()
+            .is_some_and(|i| i.kind == InstallKind::ManualLink);
+        if manual || records.iter().any(|r| r.catalog_id == entry.catalog_id) {
+            continue;
+        }
+        let Some(format) = PluginFormat::chosen_for(entry) else {
+            continue;
+        };
+        let Some((_, dir)) = target_dirs.iter().find(|(f, _)| *f == format) else {
+            continue;
+        };
+        let Ok(dir) = dir.canonicalize() else {
+            continue;
+        };
+        let Some((id, path)) = format
+            .ids(entry)
+            .iter()
+            .find_map(|id| scanned.get(id).map(|path| (id, path)))
+        else {
+            continue;
+        };
+        let direct = path
+            .canonicalize()
+            .ok()
+            .is_some_and(|p| p.parent() == Some(dir.as_path()));
+        if !direct {
+            continue;
+        }
+        adopted.push(Record {
+            catalog_id: entry.catalog_id.clone(),
+            version: scanned_versions
+                .get(id)
+                .cloned()
+                .unwrap_or_else(|| "unknown".to_string()),
+            files: vec![(format, path.clone())],
+            installed_at: now,
+            data_dirs: Vec::new(),
+            data_files: None,
+        });
+    }
+    adopted
 }
 
 fn catalogue_scanned(plugins: &[AnyPluginInfo]) -> impl Iterator<Item = &AnyPluginInfo> {

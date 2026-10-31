@@ -316,7 +316,9 @@ impl SlimphonicApp {
         let scan = self.web_catalog.scan_plugins();
         self.available_plugins = scan.plugins;
         self.unloadable_plugins = scan.unloadable;
-        self.web_catalog.set_scanned(&self.available_plugins);
+        if let Some(notice) = self.web_catalog.set_scanned(&self.available_plugins) {
+            self.status_message = Some(notice);
+        }
         self.retry_missing_found_by_scan();
     }
 
