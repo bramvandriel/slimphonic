@@ -659,8 +659,7 @@ pub(crate) fn draw_sample_picker(
 /// folder's name (its full path on hover).
 fn dir_up_header(ui: &mut egui::Ui, dir: &mut PathBuf) {
     ui.horizontal(|ui| {
-        if ui
-            .button(icons::UP_DIR)
+        if super::widgets::pill_button(ui, icons::UP_DIR)
             .on_hover_text("Up one directory")
             .clicked()
         {
@@ -942,8 +941,7 @@ pub(crate) fn draw_folder_browser(
 ) -> FolderPick {
     let mut result = FolderPick::None;
     ui.horizontal(|ui| {
-        if ui
-            .button(icons::UP_DIR)
+        if super::widgets::pill_button(ui, icons::UP_DIR)
             .on_hover_text("Up one directory")
             .clicked()
         {
@@ -2481,18 +2479,33 @@ impl SlimphonicApp {
                 if let Some(dir) = self.save.project_dir.clone() {
                     ui.add(egui::Label::new(dir.display().to_string()).truncate())
                         .on_hover_text(dir.display().to_string());
-                    let clean_up = ui.button(format!("{} Clean Up Unused WAVs", icons::BROOM_SLOT));
-                    // The broom goes over the em space the label starts with.
-                    let em = ui.text_style_height(&egui::TextStyle::Button);
-                    let slot = egui::Rect::from_min_size(
-                        egui::pos2(
-                            clean_up.rect.left() + ui.spacing().button_padding.x,
-                            clean_up.rect.center().y - em / 2.0,
-                        ),
-                        egui::vec2(em, em),
+                    let label = format!("{} Clean Up Unused WAVs", icons::BROOM_SLOT);
+                    let size = egui::vec2(
+                        super::widgets::pill_width(ui, &label),
+                        ui.spacing().interact_size.y,
                     );
-                    let ink = ui.style().interact(&clean_up).fg_stroke.color;
-                    icons::paint_broom(ui.painter(), slot, icons::line_art_stroke(em, ink));
+                    let em = ui.text_style_height(&egui::TextStyle::Button);
+                    let accent = crate::theme::palette().daw_accent;
+                    let clean_up = super::widgets::pill_painted(
+                        ui,
+                        size,
+                        false,
+                        accent,
+                        true,
+                        |p, rect, color| {
+                            let font = egui::FontId::proportional(crate::UI_FONT_SIZE);
+                            let galley = p.layout_no_wrap(label.clone(), font, color);
+                            let at = egui::Align2::CENTER_CENTER
+                                .anchor_size(rect.center(), galley.size());
+                            // The broom goes over the em space the label starts with.
+                            let slot = egui::Rect::from_min_size(
+                                egui::pos2(at.min.x, rect.center().y - em / 2.0),
+                                egui::vec2(em, em),
+                            );
+                            p.galley(at.min, galley, color);
+                            icons::paint_broom(p, slot, icons::line_art_stroke(em, color));
+                        },
+                    );
                     if clean_up
                         .on_hover_text("Deletes samples/ files no track references anymore")
                         .clicked()

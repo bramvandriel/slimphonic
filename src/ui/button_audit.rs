@@ -24,14 +24,6 @@ const PLUGIN_PANEL_FILES: &[&str] = &[
     "src/ui/widgets/knob.rs",
 ];
 
-/// Stock buttons the widened scan found in the DAW chrome, not yet decided: triage pending,
-/// 2026-10-31. Listed by file and line; do not add to it.
-const KNOWN_FINDINGS: &[(&str, usize)] = &[
-    ("src/ui/file_browser.rs", 663),
-    ("src/ui/file_browser.rs", 946),
-    ("src/ui/file_browser.rs", 2484),
-];
-
 const OUTSIDE_UI: &[&str] = &["src/piano_roll.rs", "src/app_bake.rs", "src/app_freeze.rs"];
 
 fn collect(dir: &Path, out: &mut Vec<PathBuf>) {
@@ -105,9 +97,7 @@ fn no_bare_button_in_the_daw_chrome() {
         let numbered = crate::source_audit::production_lines(&source);
         let lines: Vec<&str> = numbered.iter().map(|l| l.1).collect();
         for (i, line) in lines.iter().enumerate() {
-            if unmarked_stock_widget(&lines, i)
-                && !KNOWN_FINDINGS.contains(&(rel.as_str(), numbered[i].0))
-            {
+            if unmarked_stock_widget(&lines, i) {
                 bad.push(format!("{rel}:{}: {}", numbered[i].0, line.trim()));
             }
         }
