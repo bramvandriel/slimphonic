@@ -702,7 +702,7 @@ fn set_state(app: &mut SlimphonicApp, id: u64, state: HeightState) {
 fn drawn(app: &mut SlimphonicApp) -> Vec<HeightState> {
     app.refresh_track_layout();
     (0..app.tracks.len())
-        .map(|i| app.track_layout.row(i).unwrap().state)
+        .map(|i| app.tracks_view.track_layout.row(i).unwrap().state)
         .collect()
 }
 
@@ -983,7 +983,7 @@ fn a_folded_group_that_loses_its_only_member_unfolds() {
     );
     // The next track dropped in stays visible.
     assert!(app.drop_tracks(ids[0], DropSlot::Into(g)));
-    let layout = &app.track_layout;
+    let layout = &app.tracks_view.track_layout;
     let row = layout.rows().iter().find(|r| r.id == ids[0]).unwrap();
     assert_eq!(row.state, crate::track_layout::HeightState::Standard);
 }

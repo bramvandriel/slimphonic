@@ -1012,8 +1012,7 @@ impl SlimphonicApp {
         };
         let length_beats =
             take_writer::frames_to_beats(frames, take.sample_rate, self.tempo_bpm).max(0.01);
-        let id = self.next_sample_instance_id;
-        self.next_sample_instance_id += 1;
+        let id = self.ids.fresh_sample_instance();
         if let Some(track) = self.tracks.get_mut(track_idx) {
             track.sample_instances.push(SampleClipInstance {
                 id,

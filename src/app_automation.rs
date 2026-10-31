@@ -37,8 +37,7 @@ impl SlimphonicApp {
         points: Vec<automation::AutomationPoint>,
         length_beats: f32,
     ) -> u64 {
-        let id = self.next_automation_clip_id;
-        self.next_automation_clip_id += 1;
+        let id = self.ids.fresh_automation_clip();
         let mut clip = automation::AutomationLibraryClip::new(
             id,
             format!("Automation {}", id + 1),
@@ -59,8 +58,7 @@ impl SlimphonicApp {
         &mut self,
         lfo: automation::lfo::LfoGenerator,
     ) -> u64 {
-        let id = self.next_automation_clip_id;
-        self.next_automation_clip_id += 1;
+        let id = self.ids.fresh_automation_clip();
         let name = (1u32..)
             .map(|n| format!("LFO-macher {n}"))
             .find(|candidate| self.automation_library.iter().all(|c| &c.name != candidate))
@@ -102,8 +100,7 @@ impl SlimphonicApp {
         clip_id: u64,
         start_beat: f32,
     ) {
-        let id = self.next_automation_instance_id;
-        self.next_automation_instance_id += 1;
+        let id = self.ids.fresh_automation_instance();
         if let Some(track) = self.tracks.get_mut(track_idx) {
             track.automation_instances.push(AutomationClipInstance {
                 id,
@@ -324,8 +321,7 @@ impl SlimphonicApp {
     ) {
         // No editor opens: it would close the piano roll this lane lives in.
         let clip_id = self.push_library_automation_clip(Vec::new(), length_beats);
-        let instance_id = self.next_automation_instance_id;
-        self.next_automation_instance_id += 1;
+        let instance_id = self.ids.fresh_automation_instance();
         if let Some(clip) = self.midi_library.iter_mut().find(|c| c.id == midi_id) {
             let lane = clip.lane_mut_or_insert(target);
             lane.instances.push(AutomationClipInstance {
@@ -651,7 +647,7 @@ impl SlimphonicApp {
     ) {
         self.finish_duplicate_placed_clip(
             |t| &mut t.automation_instances,
-            |app| &mut app.next_automation_instance_id,
+            |app| &mut app.ids.next_automation_instance_id,
             track_idx,
             new_id,
             dup,

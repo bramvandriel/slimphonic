@@ -232,8 +232,8 @@ pub(super) fn layout_at(
 
 pub(super) fn view_of(app: &SlimphonicApp) -> TimelineView {
     TimelineView::new(
-        app.tracks_visible_bars,
-        app.tracks_scroll_beats,
+        app.tracks_view.tracks_visible_bars,
+        app.tracks_view.tracks_scroll_beats,
         app.bar_beats(),
     )
 }

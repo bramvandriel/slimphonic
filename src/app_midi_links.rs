@@ -528,8 +528,7 @@ impl SlimphonicApp {
                     trim_start,
                     length,
                 } => {
-                    let id = self.next_automation_instance_id;
-                    self.next_automation_instance_id += 1;
+                    let id = self.ids.fresh_automation_instance();
                     self.tracks[track_idx]
                         .automation_instances
                         .push(AutomationClipInstance {

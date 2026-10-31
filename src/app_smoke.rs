@@ -139,8 +139,7 @@ impl SlimphonicApp {
             .find(|c| c.has_name("Transient gain") && c.max() > 50.0 && c.min() < -50.0)
             .ok_or_else(|| format!("Transient Shaper didn't load: {:?}", self.status_message))?;
         attack.value.set(50.0);
-        let clip_id = self.next_midi_clip_id;
-        self.next_midi_clip_id += 1;
+        let clip_id = self.ids.fresh_midi_clip();
         self.midi_library.push(smoke_clip(clip_id));
         self.create_midi_instance(idx, clip_id, 0.0);
         // An Init Schrittmacher beside it, so the run exercises the generator path.

@@ -151,6 +151,7 @@ fn mixed_heights_keep_both_panes_on_the_layouts_rows() {
     assert_eq!(first.height(), 2.0 * 38.0, "Expanded: twice Standard");
     for (k, &i) in shown.iter().enumerate() {
         let expected = app
+            .tracks_view
             .track_layout
             .row(i)
             .unwrap()
@@ -165,7 +166,7 @@ fn mixed_heights_keep_both_panes_on_the_layouts_rows() {
     }
     assert_eq!(
         probe.add_slot.top(),
-        first.top() + app.track_layout.content_height(),
+        first.top() + app.tracks_view.track_layout.content_height(),
         "the add row follows the stack"
     );
     let _ = std::fs::remove_file(path);
@@ -189,10 +190,13 @@ fn only_rows_on_screen_are_drawn() {
     );
     let first = probe.rows[0].0;
     assert_eq!(first.top(), probe.ruler.bottom() + 1.5);
-    assert_eq!(app.track_layout.content_height(), 40.0 * (38.0 + 1.5));
+    assert_eq!(
+        app.tracks_view.track_layout.content_height(),
+        40.0 * (38.0 + 1.5)
+    );
     assert_eq!(
         probe.add_slot.top(),
-        first.top() + app.track_layout.content_height()
+        first.top() + app.tracks_view.track_layout.content_height()
     );
 }
 

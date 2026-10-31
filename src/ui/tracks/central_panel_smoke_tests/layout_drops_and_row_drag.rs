@@ -8,8 +8,8 @@ fn the_separator_ends_exactly_at_beat_zero_of_every_lane() {
     let (mut app, path) = populated_app();
     for width in [800.0, 1200.0, 1920.0] {
         for visible_bars in [2.0, 8.0, 32.0] {
-            app.tracks_visible_bars = visible_bars;
-            app.tracks_scroll_beats = 0.0;
+            app.tracks_view.tracks_visible_bars = visible_bars;
+            app.tracks_view.tracks_scroll_beats = 0.0;
             let ctx = crate::fonts::context();
             let probe = layout_at(&mut app, &ctx, width);
             let view = view_of(&app);
@@ -43,12 +43,12 @@ fn the_separator_ends_exactly_at_beat_zero_of_every_lane() {
 #[test]
 fn scrolled_the_separator_stays_on_the_lane_edge() {
     let (mut app, path) = populated_app();
-    app.tracks_visible_bars = 2.0;
-    app.tracks_scroll_beats = 4.0;
+    app.tracks_view.tracks_visible_bars = 2.0;
+    app.tracks_view.tracks_scroll_beats = 4.0;
     let ctx = crate::fonts::context();
     let probe = layout_at(&mut app, &ctx, 1200.0);
     assert_eq!(
-        app.tracks_scroll_beats, 4.0,
+        app.tracks_view.tracks_scroll_beats, 4.0,
         "the scroll was not clamped away"
     );
     let view = view_of(&app);

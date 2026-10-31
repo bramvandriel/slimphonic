@@ -323,7 +323,7 @@ fn a_depth_two_row_paints_two_bars_and_nothing_moves() {
             |_| false,
             egui::Rect::ZERO,
             HEADER_GUTTER_WIDTH,
-            app.track_layout_config.indent_bar_width,
+            app.tracks_view.track_layout_config.indent_bar_width,
         )
         .len()
     };

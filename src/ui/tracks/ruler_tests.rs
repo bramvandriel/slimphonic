@@ -24,8 +24,8 @@ fn app() -> (SlimphonicApp, FakeDriver, egui::Context) {
     app.app_undo_stack.clear();
     app.grid_division = 1;
     app.snap_enabled = true;
-    app.tracks_visible_bars = 4.0;
-    app.tracks_scroll_beats = 0.0;
+    app.tracks_view.tracks_visible_bars = 4.0;
+    app.tracks_view.tracks_scroll_beats = 0.0;
     (app, driver, ctx)
 }
 
@@ -64,8 +64,8 @@ fn layout(app: &mut SlimphonicApp, ctx: &egui::Context) -> TracksLayoutProbe {
 
 fn view_of(app: &SlimphonicApp) -> TimelineView {
     TimelineView::new(
-        app.tracks_visible_bars,
-        app.tracks_scroll_beats,
+        app.tracks_view.tracks_visible_bars,
+        app.tracks_view.tracks_scroll_beats,
         app.bar_beats(),
     )
 }
@@ -368,7 +368,7 @@ fn a_body_drag_back_to_where_it_started_leaves_no_undo_step() {
 #[test]
 fn a_middle_drag_pans_and_edits_nothing() {
     let (mut app, _driver, ctx) = app();
-    app.tracks_visible_bars = 2.0;
+    app.tracks_view.tracks_visible_bars = 2.0;
     let (from, to) = (at(&mut app, &ctx, 6.0), at(&mut app, &ctx, 2.0));
     let start_before = app.transport_start.start_beat;
     drag_with(
@@ -379,7 +379,7 @@ fn a_middle_drag_pans_and_edits_nothing() {
         to,
         egui::Modifiers::NONE,
     );
-    assert!(app.tracks_scroll_beats > 1.0, "panned");
+    assert!(app.tracks_view.tracks_scroll_beats > 1.0, "panned");
     assert_eq!(bounds(&app), None);
     assert_eq!(app.transport_start.start_beat, start_before);
     assert!(app.app_undo_stack.is_empty());

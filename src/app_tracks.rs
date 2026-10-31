@@ -1492,7 +1492,7 @@ impl SlimphonicApp {
     /// A new empty track named exactly `name`; the primitive `add_track`,
     /// project-open and undo restore build on.
     pub(crate) fn add_track_with_name(&mut self, name: String) -> usize {
-        let id = self.next_track_id;
+        let id = self.ids.next_track_id;
         self.add_track_with_id(name, id)
     }
 
@@ -1500,7 +1500,7 @@ impl SlimphonicApp {
     /// allocator stays above it.
     pub(crate) fn add_track_with_id(&mut self, name: String, id: u64) -> usize {
         let idx = self.tracks.len();
-        self.next_track_id = self.next_track_id.max(id.saturating_add(1));
+        self.ids.raise_track_past(id);
         let track = match &self.audio {
             Some(engine) => engine.add_track(id),
             None => audio::TrackHandle::new(id),
@@ -1514,7 +1514,7 @@ impl SlimphonicApp {
     /// both at once (`publish_track_list`).
     pub(crate) fn add_track_unpublished(&mut self, name: String, id: u64) -> usize {
         let idx = self.tracks.len();
-        self.next_track_id = self.next_track_id.max(id.saturating_add(1));
+        self.ids.raise_track_past(id);
         let track = match &self.audio {
             Some(engine) => engine.new_track_handle(id),
             None => audio::TrackHandle::new(id),

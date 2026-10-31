@@ -644,7 +644,7 @@ impl SlimphonicApp {
             // as they were.
             self.open_editor(crate::editor_window::EditorWindow::Automation(clip_id));
         }
-        self.selected_clip_rect = selected_clip_rect;
+        self.tracks_view.selected_clip_rect = selected_clip_rect;
         if let Some((clip_ref, name, anchor)) = start_rename_clip {
             self.start_clip_rename(clip_ref, name, Some(anchor));
         }
@@ -1746,9 +1746,9 @@ pub(super) mod drop_below_tracks_tests {
             let tracks = app.tracks.len();
             let undo_depth = app.app_undo_stack.len();
             let copy_id = match kind {
-                ClipKind::Midi => app.next_midi_instance_id,
-                ClipKind::Sample => app.next_sample_instance_id,
-                ClipKind::Automation => app.next_automation_instance_id,
+                ClipKind::Midi => app.ids.next_midi_instance_id,
+                ClipKind::Sample => app.ids.next_sample_instance_id,
+                ClipKind::Automation => app.ids.next_automation_instance_id,
             };
             let copy = app.tracks[source].clip_instance_copy(kind, id).unwrap();
             app.finish_duplicate_clip_instance(source, copy_id, copy);
@@ -1790,7 +1790,7 @@ pub(super) mod drop_below_tracks_tests {
         let mut app = app();
         let (source, id) = placed_clip(&mut app, ClipKind::Midi, "lane_dup");
         let undo_depth = app.app_undo_stack.len();
-        let copy_id = app.next_midi_instance_id;
+        let copy_id = app.ids.next_midi_instance_id;
         let copy = app.tracks[source]
             .clip_instance_copy(ClipKind::Midi, id)
             .unwrap();
@@ -1851,9 +1851,9 @@ pub(super) mod drop_below_tracks_tests {
     /// copy's id.
     fn press_ctrl_drag(app: &mut SlimphonicApp, source: usize, kind: ClipKind, id: u64) -> u64 {
         let copy_id = match kind {
-            ClipKind::Midi => app.next_midi_instance_id,
-            ClipKind::Sample => app.next_sample_instance_id,
-            ClipKind::Automation => app.next_automation_instance_id,
+            ClipKind::Midi => app.ids.next_midi_instance_id,
+            ClipKind::Sample => app.ids.next_sample_instance_id,
+            ClipKind::Automation => app.ids.next_automation_instance_id,
         };
         let copy = app.tracks[source].clip_instance_copy(kind, id).unwrap();
         app.finish_duplicate_clip_instance(source, copy_id, copy);

@@ -84,8 +84,8 @@ impl SlimphonicApp {
     /// Once per frame while playing: moves `tracks_scroll_beats` per `follow`.
     /// `update()` keeps repainting while `follow_animation` runs.
     pub(crate) fn follow_playhead_view(&mut self) {
-        if !self.playing || self.follow == FollowMode::Off {
-            self.follow_animation = None;
+        if !self.playing || self.tracks_view.follow == FollowMode::Off {
+            self.tracks_view.follow_animation = None;
             return;
         }
         let bar = self.bar_beats();
@@ -93,43 +93,43 @@ impl SlimphonicApp {
             self.timeline_reach_bars(),
             self.song_length_bars(),
         ) * bar;
-        let visible = (self.tracks_visible_bars * bar).max(0.01);
+        let visible = (self.tracks_view.tracks_visible_bars * bar).max(0.01);
         let playhead = self.playhead_beats;
         let max_scroll = (total - visible).max(0.0);
         let target = (playhead - visible / 3.0).clamp(0.0, max_scroll);
-        match self.follow {
+        match self.tracks_view.follow {
             FollowMode::Off => {}
             FollowMode::Smooth => {
-                self.follow_animation = None;
-                self.tracks_scroll_beats = target;
+                self.tracks_view.follow_animation = None;
+                self.tracks_view.tracks_scroll_beats = target;
             }
             FollowMode::Page => {
-                if let Some(anim) = self.follow_animation {
-                    if self.tracks_scroll_beats != anim.last_written {
+                if let Some(anim) = self.tracks_view.follow_animation {
+                    if self.tracks_view.tracks_scroll_beats != anim.last_written {
                         // The user scrolled under the animation.
-                        self.follow_animation = None;
+                        self.tracks_view.follow_animation = None;
                     }
                 }
-                let scroll = self.tracks_scroll_beats;
-                if self.follow_animation.is_none()
+                let scroll = self.tracks_view.tracks_scroll_beats;
+                if self.tracks_view.follow_animation.is_none()
                     && (playhead < scroll || playhead >= scroll + visible)
                     && (target - scroll).abs() > f32::EPSILON
                 {
-                    self.follow_animation = Some(FollowAnimation {
+                    self.tracks_view.follow_animation = Some(FollowAnimation {
                         from: scroll,
                         to: target,
                         started: self.ui_time,
                         last_written: scroll,
                     });
                 }
-                if let Some(anim) = &mut self.follow_animation {
+                if let Some(anim) = &mut self.tracks_view.follow_animation {
                     let t = ((self.ui_time - anim.started) / PAGE_SECONDS).clamp(0.0, 1.0) as f32;
                     let eased = t * (2.0 - t);
                     let value = anim.from + (anim.to - anim.from) * eased;
                     anim.last_written = value;
-                    self.tracks_scroll_beats = value;
+                    self.tracks_view.tracks_scroll_beats = value;
                     if t >= 1.0 {
-                        self.follow_animation = None;
+                        self.tracks_view.follow_animation = None;
                     }
                 }
             }
@@ -149,8 +149,8 @@ mod tests {
     fn playing_app(mode: FollowMode) -> SlimphonicApp {
         let mut app = app();
         app.playing = true;
-        app.follow = mode;
-        app.tracks_visible_bars = 2.0;
+        app.tracks_view.follow = mode;
+        app.tracks_view.tracks_visible_bars = 2.0;
         app
     }
 
@@ -160,12 +160,15 @@ mod tests {
         app.ui_time = 10.0;
         app.playhead_beats = 20.0;
         app.follow_playhead_view();
-        let anim = app.follow_animation.expect("a page jump started");
+        let anim = app
+            .tracks_view
+            .follow_animation
+            .expect("a page jump started");
         assert!((anim.to - (20.0 - 8.0 / 3.0)).abs() < 1e-4, "{}", anim.to);
         app.ui_time = 10.0 + PAGE_SECONDS;
         app.follow_playhead_view();
-        assert!((app.tracks_scroll_beats - anim.to).abs() < 1e-4);
-        assert!(app.follow_animation.is_none());
+        assert!((app.tracks_view.tracks_scroll_beats - anim.to).abs() < 1e-4);
+        assert!(app.tracks_view.follow_animation.is_none());
     }
 
     #[test]
@@ -174,37 +177,40 @@ mod tests {
         app.ui_time = 10.0;
         app.playhead_beats = 20.0;
         app.follow_playhead_view();
-        let to = app.follow_animation.unwrap().to;
+        let to = app.tracks_view.follow_animation.unwrap().to;
         app.ui_time = 10.0 + PAGE_SECONDS / 2.0;
         app.follow_playhead_view();
         assert!(
-            app.tracks_scroll_beats > 0.0 && app.tracks_scroll_beats < to,
+            app.tracks_view.tracks_scroll_beats > 0.0 && app.tracks_view.tracks_scroll_beats < to,
             "{} of {to}",
-            app.tracks_scroll_beats
+            app.tracks_view.tracks_scroll_beats
         );
     }
 
     #[test]
     fn page_follow_pages_back_when_the_playhead_wraps_to_the_start() {
         let mut app = playing_app(FollowMode::Page);
-        app.tracks_scroll_beats = 16.0;
+        app.tracks_view.tracks_scroll_beats = 16.0;
         app.ui_time = 5.0;
         app.playhead_beats = 0.0;
         app.follow_playhead_view();
-        assert_eq!(app.follow_animation.expect("paging back").to, 0.0);
+        assert_eq!(
+            app.tracks_view.follow_animation.expect("paging back").to,
+            0.0
+        );
         app.ui_time = 5.0 + PAGE_SECONDS;
         app.follow_playhead_view();
-        assert_eq!(app.tracks_scroll_beats, 0.0);
+        assert_eq!(app.tracks_view.tracks_scroll_beats, 0.0);
     }
 
     #[test]
     fn page_follow_leaves_the_view_while_the_playhead_is_inside_it() {
         let mut app = playing_app(FollowMode::Page);
-        app.tracks_scroll_beats = 4.0;
+        app.tracks_view.tracks_scroll_beats = 4.0;
         app.playhead_beats = 8.0;
         app.follow_playhead_view();
-        assert!(app.follow_animation.is_none());
-        assert_eq!(app.tracks_scroll_beats, 4.0);
+        assert!(app.tracks_view.follow_animation.is_none());
+        assert_eq!(app.tracks_view.tracks_scroll_beats, 4.0);
     }
 
     #[test]
@@ -215,12 +221,12 @@ mod tests {
         app.follow_playhead_view();
         app.ui_time = 1.05;
         app.follow_playhead_view();
-        app.tracks_scroll_beats = 3.0;
+        app.tracks_view.tracks_scroll_beats = 3.0;
         app.ui_time = 1.06;
         app.playhead_beats = 4.0;
         app.follow_playhead_view();
-        assert!(app.follow_animation.is_none());
-        assert_eq!(app.tracks_scroll_beats, 3.0);
+        assert!(app.tracks_view.follow_animation.is_none());
+        assert_eq!(app.tracks_view.tracks_scroll_beats, 3.0);
     }
 
     #[test]
@@ -228,10 +234,10 @@ mod tests {
         let mut app = playing_app(FollowMode::Smooth);
         app.playhead_beats = 12.0;
         app.follow_playhead_view();
-        assert!((app.tracks_scroll_beats - (12.0 - 8.0 / 3.0)).abs() < 1e-4);
+        assert!((app.tracks_view.tracks_scroll_beats - (12.0 - 8.0 / 3.0)).abs() < 1e-4);
         app.playhead_beats = 1.0;
         app.follow_playhead_view();
-        assert_eq!(app.tracks_scroll_beats, 0.0);
+        assert_eq!(app.tracks_view.tracks_scroll_beats, 0.0);
         let bar = app.bar_beats();
         let total = crate::ui::tracks::tracks_timeline_bars(
             app.timeline_reach_bars(),
@@ -239,7 +245,7 @@ mod tests {
         ) * bar;
         app.playhead_beats = total + 50.0;
         app.follow_playhead_view();
-        assert!((app.tracks_scroll_beats - (total - 8.0)).abs() < 1e-4);
+        assert!((app.tracks_view.tracks_scroll_beats - (total - 8.0)).abs() < 1e-4);
     }
 
     #[test]
@@ -247,11 +253,11 @@ mod tests {
         let mut app = playing_app(FollowMode::Off);
         app.playhead_beats = 30.0;
         app.follow_playhead_view();
-        assert_eq!(app.tracks_scroll_beats, 0.0);
-        app.follow = FollowMode::Smooth;
+        assert_eq!(app.tracks_view.tracks_scroll_beats, 0.0);
+        app.tracks_view.follow = FollowMode::Smooth;
         app.playing = false;
         app.follow_playhead_view();
-        assert_eq!(app.tracks_scroll_beats, 0.0);
+        assert_eq!(app.tracks_view.tracks_scroll_beats, 0.0);
     }
 
     #[test]

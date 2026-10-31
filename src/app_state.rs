@@ -3,14 +3,18 @@
 
 mod computer_keys;
 mod dialogs;
+mod id_counters;
 mod perf_readouts;
 mod renames;
 mod save_state;
 mod takes;
+mod tracks_view;
 
 pub(crate) use computer_keys::ComputerKeys;
 pub(crate) use dialogs::Dialogs;
+pub(crate) use id_counters::IdCounters;
 pub(crate) use perf_readouts::PerfReadouts;
 pub(crate) use renames::Renames;
 pub(crate) use save_state::SaveState;
 pub(crate) use takes::Takes;
+pub(crate) use tracks_view::TracksView;

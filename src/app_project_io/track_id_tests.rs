@@ -296,7 +296,7 @@ fn a_link_to_a_missing_track_is_reported() {
 fn the_largest_saved_track_id_does_not_overflow_the_allocator() {
     let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
     app.add_track_with_id("Huge".to_string(), u64::MAX);
-    assert_eq!(app.next_track_id, u64::MAX);
+    assert_eq!(app.ids.next_track_id, u64::MAX);
 }
 
 #[test]

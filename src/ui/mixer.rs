@@ -427,7 +427,7 @@ struct MixerFrame {
 impl SlimphonicApp {
     pub(crate) fn draw_mixer(&mut self, ctx: &egui::Context) {
         self.ensure_track_layout();
-        let config = self.track_layout_config;
+        let config = self.tracks_view.track_layout_config;
         // Whether any VU meter still has something to animate; once dark
         // and stopped, stop requesting continuous repaints.
         let any_vu_signal = self.playing;
@@ -537,7 +537,7 @@ impl SlimphonicApp {
                         egui::ScrollArea::vertical()
                             .id_salt("mixer_scroll")
                             .max_height(ui.available_height())
-                            .vertical_scroll_offset(self.tracks_scroll_y)
+                            .vertical_scroll_offset(self.tracks_view.tracks_scroll_y)
                             .show(ui, |ui| {
                                 // The Tracks pane's own row spacing, so the
                                 // ruler's stand-in ends where its ruler does.
@@ -565,7 +565,9 @@ impl SlimphonicApp {
                                     egui::Rect,
                                 )> = Vec::new();
                                 for (i, track) in self.tracks.iter_mut().enumerate() {
-                                    let Some(layout) = self.track_layout.row(i).copied() else {
+                                    let Some(layout) =
+                                        self.tracks_view.track_layout.row(i).copied()
+                                    else {
                                         continue;
                                     };
                                     if !layout.visible() {
@@ -594,7 +596,8 @@ impl SlimphonicApp {
                                     #[cfg(test)]
                                     rows_probe.push((track.id, _row_rect));
                                 }
-                                let rows_end = rows_origin.y + self.track_layout.content_height();
+                                let rows_end =
+                                    rows_origin.y + self.tracks_view.track_layout.content_height();
                                 ui.add_space((rows_end - ui.cursor().min.y).max(0.0));
                                 #[cfg(test)]
                                 ui.ctx().data_mut(|d| {
@@ -799,119 +802,129 @@ impl SlimphonicApp {
         let mut master_vol_rect = egui::Rect::NOTHING;
         let mut master_endpoint_rect = egui::Rect::NOTHING;
         let (pan_before, volume_before) = (self.master_pan, self.master_volume);
-        let master_row_rect = row_frame(ui, self.track_layout_config.standard_height, |ui| {
-            let pan_response = vu_knob_ui(
-                ui,
-                egui::Id::new("master_pan"),
-                &mut self.master_pan,
-                0.0,
-                100.0,
-                KnobSize::L,
-                crate::DEFAULT_PAN,
-                crate::ui::HOST_PAN_FORMAT,
-                Some(master_pan_vu_fill),
-                master_pan_vu_clipping,
-                None,
-            );
-            master_pan_rect = pan_response.rect;
-            let pan_edge =
-                super::widgets::knob_gesture_edge(ui, egui::Id::new("master_pan"), &pan_response);
-            let vol_response = vu_knob_ui(
-                ui,
-                egui::Id::new("master_vol"),
-                &mut self.master_volume,
-                0.0,
-                crate::VOLUME_MAX,
-                KnobSize::L,
-                crate::DEFAULT_VOLUME,
-                crate::ui::HOST_PERCENT_FORMAT,
-                Some(master_vol_vu_fill),
-                master_vol_vu_clipping,
-                None,
-            );
-            master_vol_rect = vol_response.rect;
-            #[cfg(test)]
-            ui.ctx().data_mut(|d| {
-                d.insert_temp(
-                    egui::Id::new("master_vol").with("test_rect"),
-                    master_vol_rect,
-                )
-            });
-            let vol_edge =
-                super::widgets::knob_gesture_edge(ui, egui::Id::new("master_vol"), &vol_response);
-            frame
-                .knob_steps
-                .extend(pan_edge.map(|edge| crate::app_undo::KnobStep {
-                    target: crate::app_undo::KnobTarget::MasterPan,
-                    before: pan_before,
-                    edge,
-                }));
-            frame
-                .knob_steps
-                .extend(vol_edge.map(|edge| crate::app_undo::KnobStep {
-                    target: crate::app_undo::KnobTarget::MasterVolume,
-                    before: volume_before,
-                    edge,
-                }));
-
-            // Master is a destination only: a receiving Knob or empty.
-            let edge_idx = frame
-                .selected_edges
-                .iter()
-                .position(|e| e.target == RouteTarget::Master);
-            let master_visual = if edge_idx.is_some() {
-                EndpointVisual::Knob
-            } else {
-                EndpointVisual::EmptyCircle
-            };
-            let editable = matches!(master_visual, EndpointVisual::Knob) && edge_idx.is_some();
-            let mut endpoint_value = edge_idx
-                .map(|idx| frame.selected_edges[idx].gain)
-                .unwrap_or(100.0);
-            // Never `SendDot`, so `send_color` is unused.
-            let gain_before = endpoint_value;
-            let (endpoint_response, _) = routing_endpoint_ui(
-                ui,
-                egui::Id::new("master_endpoint"),
-                &mut endpoint_value,
-                false,
-                false,
-                editable,
-                master_visual,
-                egui::Color32::WHITE,
-            );
-            let endpoint_rect = endpoint_response.rect;
-            frame.master_endpoint_pos = Some(endpoint_rect.center());
-            master_endpoint_rect = endpoint_rect;
-            if edge_idx.is_none()
-                && connector_route_menu(
+        let master_row_rect = row_frame(
+            ui,
+            self.tracks_view.track_layout_config.standard_height,
+            |ui| {
+                let pan_response = vu_knob_ui(
                     ui,
-                    frame,
-                    endpoint_rect,
-                    egui::Id::new("master_endpoint_ctx"),
-                    RouteTarget::Master,
-                    "Master",
-                )
-            {
-                frame.select_master = true;
-            }
-            let edge = super::widgets::knob_gesture_edge(
-                ui,
-                egui::Id::new("master_endpoint"),
-                &endpoint_response,
-            );
-            if let (true, Some(edge)) = (editable, edge) {
-                let source = frame.selected_source_id.unwrap();
-                frame
-                    .new_edge_gains
-                    .push((source, RouteTarget::Master, endpoint_value));
-                frame.knob_steps.push(crate::app_undo::KnobStep {
-                    target: crate::app_undo::KnobTarget::EdgeGain(source, RouteTarget::Master),
-                    before: gain_before,
-                    edge,
+                    egui::Id::new("master_pan"),
+                    &mut self.master_pan,
+                    0.0,
+                    100.0,
+                    KnobSize::L,
+                    crate::DEFAULT_PAN,
+                    crate::ui::HOST_PAN_FORMAT,
+                    Some(master_pan_vu_fill),
+                    master_pan_vu_clipping,
+                    None,
+                );
+                master_pan_rect = pan_response.rect;
+                let pan_edge = super::widgets::knob_gesture_edge(
+                    ui,
+                    egui::Id::new("master_pan"),
+                    &pan_response,
+                );
+                let vol_response = vu_knob_ui(
+                    ui,
+                    egui::Id::new("master_vol"),
+                    &mut self.master_volume,
+                    0.0,
+                    crate::VOLUME_MAX,
+                    KnobSize::L,
+                    crate::DEFAULT_VOLUME,
+                    crate::ui::HOST_PERCENT_FORMAT,
+                    Some(master_vol_vu_fill),
+                    master_vol_vu_clipping,
+                    None,
+                );
+                master_vol_rect = vol_response.rect;
+                #[cfg(test)]
+                ui.ctx().data_mut(|d| {
+                    d.insert_temp(
+                        egui::Id::new("master_vol").with("test_rect"),
+                        master_vol_rect,
+                    )
                 });
-            }
-        });
+                let vol_edge = super::widgets::knob_gesture_edge(
+                    ui,
+                    egui::Id::new("master_vol"),
+                    &vol_response,
+                );
+                frame
+                    .knob_steps
+                    .extend(pan_edge.map(|edge| crate::app_undo::KnobStep {
+                        target: crate::app_undo::KnobTarget::MasterPan,
+                        before: pan_before,
+                        edge,
+                    }));
+                frame
+                    .knob_steps
+                    .extend(vol_edge.map(|edge| crate::app_undo::KnobStep {
+                        target: crate::app_undo::KnobTarget::MasterVolume,
+                        before: volume_before,
+                        edge,
+                    }));
+
+                // Master is a destination only: a receiving Knob or empty.
+                let edge_idx = frame
+                    .selected_edges
+                    .iter()
+                    .position(|e| e.target == RouteTarget::Master);
+                let master_visual = if edge_idx.is_some() {
+                    EndpointVisual::Knob
+                } else {
+                    EndpointVisual::EmptyCircle
+                };
+                let editable = matches!(master_visual, EndpointVisual::Knob) && edge_idx.is_some();
+                let mut endpoint_value = edge_idx
+                    .map(|idx| frame.selected_edges[idx].gain)
+                    .unwrap_or(100.0);
+                // Never `SendDot`, so `send_color` is unused.
+                let gain_before = endpoint_value;
+                let (endpoint_response, _) = routing_endpoint_ui(
+                    ui,
+                    egui::Id::new("master_endpoint"),
+                    &mut endpoint_value,
+                    false,
+                    false,
+                    editable,
+                    master_visual,
+                    egui::Color32::WHITE,
+                );
+                let endpoint_rect = endpoint_response.rect;
+                frame.master_endpoint_pos = Some(endpoint_rect.center());
+                master_endpoint_rect = endpoint_rect;
+                if edge_idx.is_none()
+                    && connector_route_menu(
+                        ui,
+                        frame,
+                        endpoint_rect,
+                        egui::Id::new("master_endpoint_ctx"),
+                        RouteTarget::Master,
+                        "Master",
+                    )
+                {
+                    frame.select_master = true;
+                }
+                let edge = super::widgets::knob_gesture_edge(
+                    ui,
+                    egui::Id::new("master_endpoint"),
+                    &endpoint_response,
+                );
+                if let (true, Some(edge)) = (editable, edge) {
+                    let source = frame.selected_source_id.unwrap();
+                    frame
+                        .new_edge_gains
+                        .push((source, RouteTarget::Master, endpoint_value));
+                    frame.knob_steps.push(crate::app_undo::KnobStep {
+                        target: crate::app_undo::KnobTarget::EdgeGain(source, RouteTarget::Master),
+                        before: gain_before,
+                        edge,
+                    });
+                }
+            },
+        );
         let chart_readings = MasterChartReadings {
             lufs: master_lufs,
             db: master_db,

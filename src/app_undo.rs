@@ -871,7 +871,7 @@ impl SlimphonicApp {
         };
 
         let sample_rate = self.audio.as_ref().map(|a| a.sample_rate).unwrap_or(44100);
-        let mut max_id = self.next_track_id;
+        let mut max_id = self.ids.next_track_id;
         let mut pending_input_reconnects: Vec<usize> = Vec::new();
         // (track index, slot to instantiate, its saved state), loaded once
         // `self.tracks` is back in place.
@@ -972,7 +972,7 @@ impl SlimphonicApp {
             tracks.push(track);
         }
         self.tracks = tracks;
-        self.next_track_id = max_id;
+        self.ids.next_track_id = max_id;
 
         // Tracks the snapshot doesn't have: their editor closes now (plugin
         // GUI before companion window) and the `Track` itself is dropped a
@@ -1095,49 +1095,37 @@ impl SlimphonicApp {
         self.selection.retain(|id| ids.contains(&id));
         self.renames.track_rename.finish();
 
-        let mut max_instance_id = self.next_midi_instance_id;
         for track in &self.tracks {
             for inst in &track.midi_instances {
-                max_instance_id = max_instance_id.max(inst.id + 1);
+                self.ids.raise_midi_instance_past(inst.id);
             }
         }
-        self.next_midi_instance_id = max_instance_id;
 
-        let mut max_clip_id = self.next_midi_clip_id;
         for clip in &snapshot.midi_library {
-            max_clip_id = max_clip_id.max(clip.id + 1);
+            self.ids.raise_midi_clip_past(clip.id);
         }
-        self.next_midi_clip_id = max_clip_id;
         self.midi_library = snapshot.midi_library;
 
-        let mut max_sample_instance_id = self.next_sample_instance_id;
         for track in &self.tracks {
             for inst in &track.sample_instances {
-                max_sample_instance_id = max_sample_instance_id.max(inst.id + 1);
+                self.ids.raise_sample_instance_past(inst.id);
             }
         }
-        self.next_sample_instance_id = max_sample_instance_id;
 
-        let mut max_sample_clip_id = self.next_sample_clip_id;
         for clip in &snapshot.sample_library {
-            max_sample_clip_id = max_sample_clip_id.max(clip.id + 1);
+            self.ids.raise_sample_clip_past(clip.id);
         }
-        self.next_sample_clip_id = max_sample_clip_id;
         self.sample_library = snapshot.sample_library;
 
-        let mut max_automation_instance_id = self.next_automation_instance_id;
         for track in &self.tracks {
             for inst in &track.automation_instances {
-                max_automation_instance_id = max_automation_instance_id.max(inst.id + 1);
+                self.ids.raise_automation_instance_past(inst.id);
             }
         }
-        self.next_automation_instance_id = max_automation_instance_id;
 
-        let mut max_automation_clip_id = self.next_automation_clip_id;
         for clip in &snapshot.automation_library {
-            max_automation_clip_id = max_automation_clip_id.max(clip.id + 1);
+            self.ids.raise_automation_clip_past(clip.id);
         }
-        self.next_automation_clip_id = max_automation_clip_id;
         self.automation_library = snapshot.automation_library;
 
         for idx in pending_input_reconnects {

@@ -3041,7 +3041,7 @@ impl SlimphonicApp {
     /// piano roll's focus is handled by `MidiClip::focus_until` instead.
     pub(crate) fn draw_central_panel(&mut self, ctx: &egui::Context) -> Option<egui::ViewportId> {
         self.ensure_track_layout();
-        let config = self.track_layout_config;
+        let config = self.tracks_view.track_layout_config;
         let pointer_released = ctx.input(|i| i.pointer.any_released());
         // An editor window covering the cursor takes a sample drop itself.
         let pointer_pos = if self.wav_drop_claimed_by_editor(ctx) {
@@ -3117,25 +3117,25 @@ impl SlimphonicApp {
                 total_bars,
                 beats_per_bar,
                 tracks_min_visible_bars(self.tempo_bpm, beats_per_bar),
-                &mut self.tracks_visible_bars,
-                &mut self.tracks_scroll_beats,
+                &mut self.tracks_view.tracks_visible_bars,
+                &mut self.tracks_view.tracks_scroll_beats,
             );
             apply_timeline_pan(
                 ctx,
                 timeline_area,
                 total_bars,
                 beats_per_bar,
-                self.tracks_visible_bars,
-                &mut self.tracks_scroll_beats,
+                self.tracks_view.tracks_visible_bars,
+                &mut self.tracks_view.tracks_scroll_beats,
             );
             let total_beats_val = total_bars * beats_per_bar;
-            let visible_beats_val = self.tracks_visible_bars * beats_per_bar;
-            self.tracks_scroll_beats = self
-                .tracks_scroll_beats
+            let visible_beats_val = self.tracks_view.tracks_visible_bars * beats_per_bar;
+            self.tracks_view.tracks_scroll_beats = self
+                .tracks_view.tracks_scroll_beats
                 .clamp(0.0, (total_beats_val - visible_beats_val).max(0.0));
             let view = TimelineView::new(
-                self.tracks_visible_bars,
-                self.tracks_scroll_beats,
+                self.tracks_view.tracks_visible_bars,
+                self.tracks_view.tracks_scroll_beats,
                 beats_per_bar,
             );
 
@@ -3323,8 +3323,8 @@ impl SlimphonicApp {
                             scrollbar_rect,
                             total_bars,
                             beats_per_bar,
-                            self.tracks_visible_bars,
-                            &mut self.tracks_scroll_beats,
+                            self.tracks_view.tracks_visible_bars,
+                            &mut self.tracks_view.tracks_scroll_beats,
                         );
                     });
                 })
@@ -3442,9 +3442,9 @@ impl SlimphonicApp {
                             declick_clip_edges: self.declick_clip_edges,
                             provisional_clips: &self.clip_audio.provisional,
                             clip_renders: &self.clip_audio.cache,
-                            next_midi_instance_id: self.next_midi_instance_id,
-                            next_sample_instance_id: self.next_sample_instance_id,
-                            next_automation_instance_id: self.next_automation_instance_id,
+                            next_midi_instance_id: self.ids.next_midi_instance_id,
+                            next_sample_instance_id: self.ids.next_sample_instance_id,
+                            next_automation_instance_id: self.ids.next_automation_instance_id,
                             automation_target_params: &automation_target_params,
                             last_touched_target: last_touched_target.as_ref(),
                             recent_touch_targets: &recent_touch_targets,
@@ -3481,7 +3481,7 @@ impl SlimphonicApp {
                         // Collapsed rows' click bands, `(index, band)`.
                         let mut collapsed_bands: Vec<(usize, egui::Rect)> = Vec::new();
                         for (i, track) in self.tracks.iter_mut().enumerate() {
-                            let Some(layout) = self.track_layout.row(i).copied() else {
+                            let Some(layout) = self.tracks_view.track_layout.row(i).copied() else {
                                 continue;
                             };
                             if !layout.visible() {
@@ -3535,7 +3535,7 @@ impl SlimphonicApp {
                         }
                         // What follows the rows starts where the stack ends,
                         // however many of them were drawn.
-                        let rows_end = rows_origin.y + self.track_layout.content_height();
+                        let rows_end = rows_origin.y + self.tracks_view.track_layout.content_height();
                         ui.add_space((rows_end - ui.cursor().min.y).max(0.0));
                         for (i, band) in collapsed_bands {
                             if let Some(track) = self.tracks.get(i) {
@@ -3639,7 +3639,7 @@ impl SlimphonicApp {
                         ruler_rect = ruler;
                         box_rows = row_rects;
                     });
-            self.tracks_scroll_y = scroll_output.state.offset.y;
+            self.tracks_view.tracks_scroll_y = scroll_output.state.offset.y;
             // After the rows, so no lane's own hover cursor overrides it.
             if matches!(self.dragging, Some(DragPayload::TrackReorder { .. })) {
                 ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
@@ -3737,7 +3737,7 @@ impl SlimphonicApp {
                 return false;
             };
             let name = self.clip_libraries().name(clip).unwrap_or_default();
-            self.start_clip_rename(clip, name, self.selected_clip_rect);
+            self.start_clip_rename(clip, name, self.tracks_view.selected_clip_rect);
             return true;
         }
         let ids = self.selection.track_ids().to_vec();

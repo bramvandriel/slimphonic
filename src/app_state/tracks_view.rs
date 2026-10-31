@@ -1,0 +1,40 @@
+//! The Tracks pane's view state: scroll, zoom, follow mode and the row layout
+//! the Tracks pane and the Mixer both draw from.
+
+use crate::{app_follow, audio, settings, track_layout};
+use eframe::egui;
+
+pub(crate) struct TracksView {
+    /// The selected placement's screen rect, last frame (`ui/tracks/
+    /// row.rs`), for F2 / Ctrl+R's popup.
+    pub(crate) selected_clip_rect: Option<egui::Rect>,
+    /// Shared scroll offset of the track list and the mixer.
+    pub(crate) tracks_scroll_y: f32,
+    /// The track rows' sizes, read from the settings at startup.
+    pub(crate) track_layout_config: settings::TrackLayoutConfig,
+    /// Where every track's row sits this frame: the one layout pass both
+    /// the Tracks pane and the Mixer draw from (`refresh_track_layout`).
+    pub(crate) track_layout: track_layout::TrackLayout,
+    /// Horizontal zoom/pan of the lanes and ruler.
+    pub(crate) tracks_visible_bars: f32,
+    pub(crate) tracks_scroll_beats: f32,
+    /// Whether the Tracks pane follows the playhead, saved with the project
+    /// (`app_follow.rs`).
+    pub(crate) follow: app_follow::FollowMode,
+    pub(crate) follow_animation: Option<app_follow::FollowAnimation>,
+}
+
+impl TracksView {
+    pub(crate) fn new(track_layout_config: settings::TrackLayoutConfig) -> Self {
+        Self {
+            selected_clip_rect: None,
+            tracks_scroll_y: 0.0,
+            track_layout_config,
+            track_layout: Default::default(),
+            tracks_visible_bars: audio::TIMELINE_BARS as f32,
+            tracks_scroll_beats: 0.0,
+            follow: app_follow::FollowMode::Off,
+            follow_animation: None,
+        }
+    }
+}

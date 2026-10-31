@@ -540,13 +540,7 @@ impl SlimphonicApp {
     pub(crate) fn reset_to_blank_project(&mut self) {
         self.clear_previous_project();
         // Open raises these above the loaded ids; a blank project starts over.
-        self.next_track_id = 0;
-        self.next_midi_clip_id = 0;
-        self.next_midi_instance_id = 0;
-        self.next_sample_clip_id = 0;
-        self.next_sample_instance_id = 0;
-        self.next_automation_clip_id = 0;
-        self.next_automation_instance_id = 0;
+        self.ids.reset();
         self.app_undo_stack.clear();
         self.app_redo_stack.clear();
         self.project_name = "Untitled Project".to_string();
@@ -561,8 +555,8 @@ impl SlimphonicApp {
         self.declick_clip_edges = true;
         self.swing = crate::swing::Swing::STRAIGHT;
         self.count_in = Default::default();
-        self.follow = Default::default();
-        self.follow_animation = None;
+        self.tracks_view.follow = Default::default();
+        self.tracks_view.follow_animation = None;
         self.song_loop = crate::loop_range::SongLoop::default();
         self.reset_transport_for_project();
         self.master_volume = DEFAULT_VOLUME;
@@ -634,8 +628,8 @@ impl SlimphonicApp {
             on_play: project_file.count_in.on_play,
             bars: project_file.count_in.bars.clamp(1, 2),
         };
-        self.follow = crate::app_follow::FollowMode::from_key(&project_file.follow);
-        self.follow_animation = None;
+        self.tracks_view.follow = crate::app_follow::FollowMode::from_key(&project_file.follow);
+        self.tracks_view.follow_animation = None;
         self.song_loop = crate::loop_range::SongLoop {
             range: loop_range_from_data(project_file.loop_range, &mut warnings),
             ..Default::default()
@@ -644,9 +638,8 @@ impl SlimphonicApp {
         self.master_volume = project_file.master_volume;
         self.master_pan = project_file.master_pan;
 
-        let mut max_clip_id = self.next_midi_clip_id;
         for mld in project_file.midi_library {
-            max_clip_id = max_clip_id.max(mld.id + 1);
+            self.ids.raise_midi_clip_past(mld.id);
             let abs = dir.join(&mld.midi_file);
             let automation_lanes_data = mld.automation_lanes;
             let note_expressions_data = mld.note_expressions;
@@ -725,8 +718,7 @@ impl SlimphonicApp {
                                 &mut audit,
                                 &what,
                             )?;
-                            let id = self.next_automation_instance_id;
-                            self.next_automation_instance_id += 1;
+                            let id = self.ids.fresh_automation_instance();
                             Some(AutomationClipInstance {
                                 id,
                                 clip_id: ad.clip_id,
@@ -742,11 +734,9 @@ impl SlimphonicApp {
                 .collect();
             self.midi_library.push(clip);
         }
-        self.next_midi_clip_id = max_clip_id;
 
-        let mut max_sample_clip_id = self.next_sample_clip_id;
         for sld in project_file.sample_library {
-            max_sample_clip_id = max_sample_clip_id.max(sld.id + 1);
+            self.ids.raise_sample_clip_past(sld.id);
             let abs_path = dir.join(sld.path);
             let color_override = color_from_data(sld.color, &sld.name, &mut warnings);
             let tempo_bpm = match sld.tempo_bpm {
@@ -798,11 +788,9 @@ impl SlimphonicApp {
             });
             self.waveform_overview_worker.request(sld.id, abs_path);
         }
-        self.next_sample_clip_id = max_sample_clip_id;
 
-        let mut max_automation_clip_id = self.next_automation_clip_id;
         for ald in project_file.automation_library {
-            max_automation_clip_id = max_automation_clip_id.max(ald.id + 1);
+            self.ids.raise_automation_clip_past(ald.id);
             let mut points_fixed = 0;
             let points: Vec<automation::AutomationPoint> = ald
                 .points
@@ -879,7 +867,6 @@ impl SlimphonicApp {
             clip.color_override = color_override;
             self.automation_library.push(clip);
         }
-        self.next_automation_clip_id = max_automation_clip_id;
 
         // Every cross-reference names a track by its saved id. A track
         // keeps that id unless this session already used it (per-id state
@@ -887,9 +874,9 @@ impl SlimphonicApp {
         // over from the previous project) or another track in the file
         // claimed it first; then it gets a fresh one, and `track_ids` maps
         // the saved id to it.
-        let first_unused_id = self.next_track_id;
+        let first_unused_id = self.ids.next_track_id;
         if let Some(max_saved) = project_file.tracks.iter().map(|t| t.id).max() {
-            self.next_track_id = self.next_track_id.max(max_saved.saturating_add(1));
+            self.ids.raise_track_past(max_saved);
         }
         let mut track_ids: std::collections::HashMap<u64, u64> = std::collections::HashMap::new();
         // The hierarchy names tracks that may not exist yet while loading;
@@ -1097,8 +1084,7 @@ impl SlimphonicApp {
                 else {
                     continue;
                 };
-                let id = self.next_midi_instance_id;
-                self.next_midi_instance_id += 1;
+                let id = self.ids.fresh_midi_instance();
                 track.midi_instances.push(MidiClipInstance {
                     id,
                     midi_id: mid.midi_id,
@@ -1128,8 +1114,7 @@ impl SlimphonicApp {
                 else {
                     continue;
                 };
-                let id = self.next_sample_instance_id;
-                self.next_sample_instance_id += 1;
+                let id = self.ids.fresh_sample_instance();
                 let (fade_in, fade_out, gain_db, invalid) = sample_clip_fields_from_data(&sd);
                 invalid_clip_fields += usize::from(invalid);
                 let (stretch, repaired) = stretch_from_data(sd.stretch);
@@ -1179,8 +1164,7 @@ impl SlimphonicApp {
                 else {
                     continue;
                 };
-                let id = self.next_automation_instance_id;
-                self.next_automation_instance_id += 1;
+                let id = self.ids.fresh_automation_instance();
                 track.automation_instances.push(AutomationClipInstance {
                     id,
                     clip_id: ad.clip_id,
@@ -1402,9 +1386,10 @@ impl SlimphonicApp {
         for problem in crate::track_hierarchy::repair(&mut self.tracks, |t| t.name.clone()) {
             warnings.push(problem);
         }
-        for problem in
-            crate::track_layout::repair_heights(&mut self.tracks, &self.track_layout_config)
-        {
+        for problem in crate::track_layout::repair_heights(
+            &mut self.tracks,
+            &self.tracks_view.track_layout_config,
+        ) {
             warnings.push(problem);
         }
         self.debug_check_hierarchy();
@@ -1957,7 +1942,7 @@ impl SlimphonicApp {
                 on_play: self.count_in.on_play,
                 bars: self.count_in.bars,
             },
-            follow: self.follow.to_key().to_string(),
+            follow: self.tracks_view.follow.to_key().to_string(),
             loop_range: self.song_loop.range.map(|r| project::LoopRangeData {
                 start: r.start(),
                 end: r.end(),

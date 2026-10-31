@@ -428,15 +428,15 @@ impl SlimphonicApp {
             let new_id = match &mut copy {
                 ClipInstanceCopy::Midi(c) => {
                     c.placement.start_beat = start;
-                    self.next_midi_instance_id
+                    self.ids.next_midi_instance_id
                 }
                 ClipInstanceCopy::Sample(c) => {
                     c.placement.start_beat = start;
-                    self.next_sample_instance_id
+                    self.ids.next_sample_instance_id
                 }
                 ClipInstanceCopy::Automation(c) => {
                     c.placement.start_beat = start;
-                    self.next_automation_instance_id
+                    self.ids.next_automation_instance_id
                 }
             };
             self.finish_duplicate_clip_instance(track_idx, new_id, copy);
@@ -832,9 +832,9 @@ impl SlimphonicApp {
     /// The id the next new placement of `kind` gets.
     fn next_instance_id(&self, kind: ClipKind) -> u64 {
         match kind {
-            ClipKind::Midi => self.next_midi_instance_id,
-            ClipKind::Sample => self.next_sample_instance_id,
-            ClipKind::Automation => self.next_automation_instance_id,
+            ClipKind::Midi => self.ids.next_midi_instance_id,
+            ClipKind::Sample => self.ids.next_sample_instance_id,
+            ClipKind::Automation => self.ids.next_automation_instance_id,
         }
     }
 
@@ -1006,17 +1006,17 @@ impl SlimphonicApp {
         let beats_per_bar = self.bar_beats();
         let (new_id, start, length) = match &copy {
             ClipInstanceCopy::Midi(c) => (
-                self.next_midi_instance_id,
+                self.ids.next_midi_instance_id,
                 c.placement.start_beat,
                 c.effective_length(&self.midi_library, beats_per_bar),
             ),
             ClipInstanceCopy::Sample(c) => (
-                self.next_sample_instance_id,
+                self.ids.next_sample_instance_id,
                 c.placement.start_beat,
                 c.length_beats(&self.sample_library, self.tempo_bpm),
             ),
             ClipInstanceCopy::Automation(c) => (
-                self.next_automation_instance_id,
+                self.ids.next_automation_instance_id,
                 c.placement.start_beat,
                 c.effective_length(&self.automation_library),
             ),
@@ -1407,10 +1407,10 @@ mod clip_kind_dispatch_tests {
         let copy = app.tracks[sample_track]
             .clip_instance_copy(ClipKind::Sample, original)
             .unwrap();
-        let new_id = app.next_sample_instance_id;
+        let new_id = app.ids.next_sample_instance_id;
         app.finish_duplicate_clip_instance(sample_track, new_id, copy);
         assert_eq!(app.tracks[sample_track].sample_instances.len(), 3);
-        assert!(app.next_sample_instance_id > new_id);
+        assert!(app.ids.next_sample_instance_id > new_id);
 
         app.remove_clip_instance(sample_track, ClipKind::Sample, original);
         let remaining = &app.tracks[sample_track].sample_instances;

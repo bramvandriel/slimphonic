@@ -1271,11 +1271,9 @@ struct SlimphonicApp {
     loop_range_edit_before: Option<Option<loop_range::LoopRange>>,
 
     tracks: Vec<Track>,
-    next_track_id: u64,
-    next_automation_instance_id: u64,
+    ids: app_state::IdCounters,
     /// The shared automation-clip library.
     automation_library: Vec<automation::AutomationLibraryClip>,
-    next_automation_clip_id: u64,
     /// Track removals deferred one frame because their editor was open
     /// (see `remove_track`).
     pending_track_removal: Vec<u64>,
@@ -1309,12 +1307,8 @@ struct SlimphonicApp {
     any_gui_destroyed_at: Option<f64>,
     /// The shared MIDI clip library.
     midi_library: Vec<crate::midi_clip::MidiClip>,
-    next_midi_clip_id: u64,
-    next_midi_instance_id: u64,
     /// The shared sample library.
     sample_library: Vec<SampleLibraryClip>,
-    next_sample_clip_id: u64,
-    next_sample_instance_id: u64,
     /// What is selected: a track, Master, or nothing.
     selection: Selection,
     /// What the Filters & Effects pane shows: follows the selection except
@@ -1426,30 +1420,14 @@ struct SlimphonicApp {
     bake: app_bake::BakeState,
 
     renames: app_state::Renames,
-    /// The selected placement's screen rect, last frame (`ui/tracks/
-    /// row.rs`), for F2 / Ctrl+R's popup.
-    selected_clip_rect: Option<egui::Rect>,
+    tracks_view: app_state::TracksView,
 
     /// Per-tab Browser selection: a click or Up/Down moves it,
     /// double-click or Enter acts.
     browser_selection: ui::BrowserSelection,
 
-    /// Shared scroll offset of the track list and the mixer.
-    tracks_scroll_y: f32,
-    /// The track rows' sizes, read from the settings at startup.
-    track_layout_config: settings::TrackLayoutConfig,
-    /// Where every track's row sits this frame: the one layout pass both
-    /// the Tracks pane and the Mixer draw from (`refresh_track_layout`).
-    track_layout: track_layout::TrackLayout,
     /// Where editor windows open and were moved to, this session only.
     window_placements: ui::window_placement::WindowPlacements,
-    /// Horizontal zoom/pan of the lanes and ruler.
-    tracks_visible_bars: f32,
-    tracks_scroll_beats: f32,
-    /// Whether the Tracks pane follows the playhead, saved with the project
-    /// (`app_follow.rs`).
-    follow: app_follow::FollowMode,
-    follow_animation: Option<app_follow::FollowAnimation>,
     /// When the metronome counts in, saved with the project.
     count_in: app_follow::CountIn,
 
@@ -1560,10 +1538,8 @@ impl SlimphonicApp {
             transport_start: loop_range::TransportStart::default(),
             loop_range_edit_before: None,
             tracks: Vec::new(),
-            next_track_id: 0,
-            next_automation_instance_id: 0,
+            ids: app_state::IdCounters::new(),
             automation_library: Vec::new(),
-            next_automation_clip_id: 0,
             pending_track_removal: Vec::new(),
             retired_tracks: Vec::new(),
             ui_time: 0.0,
@@ -1575,11 +1551,7 @@ impl SlimphonicApp {
             piano_keys_held: std::collections::HashMap::new(),
             any_gui_destroyed_at: None,
             midi_library: Vec::new(),
-            next_midi_clip_id: 0,
-            next_midi_instance_id: 0,
             sample_library: Vec::new(),
-            next_sample_clip_id: 0,
-            next_sample_instance_id: 0,
             selection: Selection::None,
             effects_pane_master: false,
             effects_pane_track_id: None,
@@ -1633,15 +1605,8 @@ impl SlimphonicApp {
             clip_audio: Default::default(),
             bake: app_bake::BakeState::default(),
             renames: app_state::Renames::new(),
-            selected_clip_rect: None,
-            tracks_scroll_y: 0.0,
-            track_layout_config,
-            track_layout: Default::default(),
+            tracks_view: app_state::TracksView::new(track_layout_config),
             window_placements: Default::default(),
-            tracks_visible_bars: audio::TIMELINE_BARS as f32,
-            tracks_scroll_beats: 0.0,
-            follow: app_follow::FollowMode::Off,
-            follow_animation: None,
             count_in: app_follow::CountIn::default(),
             buffer_size_frames: audio.as_ref().and_then(|a| a.buffer_size_frames),
             threads: settings::load_threads(),
@@ -1670,14 +1635,15 @@ impl SlimphonicApp {
     /// Lays out every track's row (`track_layout::compute`): once per
     /// frame, before any pane draws.
     fn refresh_track_layout(&mut self) {
-        self.track_layout = track_layout::compute(&self.tracks, &self.track_layout_config);
+        self.tracks_view.track_layout =
+            track_layout::compute(&self.tracks, &self.tracks_view.track_layout_config);
     }
 
     /// Refreshes the layout if the track list changed since it was
     /// computed: a pane drawn after a mid-frame edit, or one drawn on its
     /// own (tests), never draws a row at another track's place.
     fn ensure_track_layout(&mut self) {
-        if !self.track_layout.matches(&self.tracks) {
+        if !self.tracks_view.track_layout.matches(&self.tracks) {
             self.refresh_track_layout();
         }
     }
@@ -2133,7 +2099,7 @@ impl eframe::App for SlimphonicApp {
 
         self.refresh_track_layout();
         self.follow_playhead_view();
-        if self.follow_animation.is_some() {
+        if self.tracks_view.follow_animation.is_some() {
             ctx.request_repaint();
         }
         self.update_eraser(ctx);

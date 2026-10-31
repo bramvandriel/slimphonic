@@ -354,8 +354,7 @@ impl SlimphonicApp {
         if let Some(clip) = self.automation_library.iter_mut().find(|c| c.id == clip_id) {
             clip.name = format!("{clip_name} {}", target.label());
         }
-        let instance_id = self.next_automation_instance_id;
-        self.next_automation_instance_id += 1;
+        let instance_id = self.ids.fresh_automation_instance();
         if let Some(clip) = self.midi_library.iter_mut().find(|c| c.id == midi_id) {
             clip.lane_mut_or_insert(target)
                 .instances

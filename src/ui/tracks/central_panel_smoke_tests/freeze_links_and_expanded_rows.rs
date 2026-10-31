@@ -57,7 +57,7 @@ fn height_buttons_show_on_selected_rows_and_step_the_whole_selection() {
     assert_eq!(plus0.center().x, minus(0).center().x);
     assert_eq!(minus(0).top() - plus0.bottom(), HEIGHT_BUTTON_GAP);
     // The stack fits the Standard band.
-    assert!(minus(0).bottom() - plus0.top() <= app.track_layout_config.standard_height);
+    assert!(minus(0).bottom() - plus0.top() <= app.tracks_view.track_layout_config.standard_height);
     // Each glyph is centred on its circle.
     for (step, r) in [(Larger, plus0), (Smaller, minus(0))] {
         let galley: Option<egui::Rect> =
@@ -578,7 +578,7 @@ fn the_fold_triangle_folds_a_tracks_linked_automation() {
     assert_eq!(folded_probe.rows[auto_row].0.height(), collapsed);
     // The Mixer places its rows from the same layout.
     assert_eq!(
-        app.track_layout.row(auto_row).unwrap().state,
+        app.tracks_view.track_layout.row(auto_row).unwrap().state,
         crate::track_layout::HeightState::Collapsed
     );
     assert_eq!(

@@ -960,8 +960,7 @@ mod tests {
         r.app.tracks[r.idx].midi_instances.clear();
         let old = r.dir.join("old.wav");
         std::fs::write(&old, b"").unwrap();
-        let sample_id = r.app.next_sample_clip_id;
-        r.app.next_sample_clip_id += 1;
+        let sample_id = r.app.ids.fresh_sample_clip();
         r.app.sample_library.push(crate::SampleLibraryClip {
             id: sample_id,
             name: "old".to_string(),

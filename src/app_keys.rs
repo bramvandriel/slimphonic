@@ -256,19 +256,19 @@ impl SlimphonicApp {
             self.song_length_bars(),
         ) * bar;
         let min = crate::ui::tracks::tracks_min_visible_bars(self.tempo_bpm, bar) * bar;
-        let visible = (self.tracks_visible_bars * bar).max(0.01);
-        let centre = self.tracks_scroll_beats + visible / 2.0;
+        let visible = (self.tracks_view.tracks_visible_bars * bar).max(0.01);
+        let centre = self.tracks_view.tracks_scroll_beats + visible / 2.0;
         let new_visible = (visible / factor).clamp(min, total.max(min));
-        self.tracks_scroll_beats =
+        self.tracks_view.tracks_scroll_beats =
             (centre - new_visible / 2.0).clamp(0.0, (total - new_visible).max(0.0));
-        self.tracks_visible_bars = new_visible / bar;
+        self.tracks_view.tracks_visible_bars = new_visible / bar;
     }
 
     /// Ctrl + 0: the zoom and scroll of a fresh project and every track at
     /// its standard height.
     pub(crate) fn reset_view(&mut self) {
-        self.tracks_visible_bars = crate::audio::TIMELINE_BARS as f32;
-        self.tracks_scroll_beats = 0.0;
+        self.tracks_view.tracks_visible_bars = crate::audio::TIMELINE_BARS as f32;
+        self.tracks_view.tracks_scroll_beats = 0.0;
         self.reset_track_heights();
     }
 }
@@ -603,11 +603,11 @@ mod tests {
     fn zoom_keys_change_the_visible_span_and_ctrl_0_resets_the_view() {
         let (mut app, ctx) = app();
         app.add_track(InstrumentKind::Bus);
-        let before = app.tracks_visible_bars;
+        let before = app.tracks_view.tracks_visible_bars;
         press(&mut app, &ctx, egui::Key::Plus, CTRL);
-        assert!((app.tracks_visible_bars - before / ZOOM_STEP).abs() < 1e-4);
+        assert!((app.tracks_view.tracks_visible_bars - before / ZOOM_STEP).abs() < 1e-4);
         press(&mut app, &ctx, egui::Key::Minus, CTRL);
-        assert!((app.tracks_visible_bars - before).abs() < 1e-4);
+        assert!((app.tracks_view.tracks_visible_bars - before).abs() < 1e-4);
         for _ in 0..40 {
             press(&mut app, &ctx, egui::Key::Minus, CTRL);
         }
@@ -616,21 +616,24 @@ mod tests {
             app.song_length_bars(),
         );
         assert!(
-            (app.tracks_visible_bars - total).abs() < 1e-3,
+            (app.tracks_view.tracks_visible_bars - total).abs() < 1e-3,
             "never past the song"
         );
         for _ in 0..80 {
             press(&mut app, &ctx, egui::Key::Plus, CTRL);
         }
-        let secs = app.tracks_visible_bars * app.bar_beats() * 60.0 / app.tempo_bpm;
+        let secs = app.tracks_view.tracks_visible_bars * app.bar_beats() * 60.0 / app.tempo_bpm;
         assert!(
             (secs - crate::ui::tracks::TRACKS_MIN_VISIBLE_SECS).abs() < 1e-5,
             "in to 50 ms of song, not further: {secs}"
         );
-        app.tracks_scroll_beats = 3.0;
+        app.tracks_view.tracks_scroll_beats = 3.0;
         press(&mut app, &ctx, egui::Key::Num0, CTRL);
-        assert_eq!(app.tracks_visible_bars, crate::audio::TIMELINE_BARS as f32);
-        assert_eq!(app.tracks_scroll_beats, 0.0);
+        assert_eq!(
+            app.tracks_view.tracks_visible_bars,
+            crate::audio::TIMELINE_BARS as f32
+        );
+        assert_eq!(app.tracks_view.tracks_scroll_beats, 0.0);
     }
 
     #[test]

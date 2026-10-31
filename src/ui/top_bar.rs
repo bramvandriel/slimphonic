@@ -770,9 +770,9 @@ impl SlimphonicApp {
             (FollowMode::Smooth, "Follow playhead: Smooth scroll"),
         ] {
             // not a pill: Play menu entry
-            if ui.radio(self.follow == mode, label).clicked() {
-                self.follow = mode;
-                self.follow_animation = None;
+            if ui.radio(self.tracks_view.follow == mode, label).clicked() {
+                self.tracks_view.follow = mode;
+                self.tracks_view.follow_animation = None;
                 ui.close_menu();
             }
         }
