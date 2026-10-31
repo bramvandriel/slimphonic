@@ -414,7 +414,7 @@ impl SlimphonicApp {
         // Instruments only (Bus/Sample quick-adds live in the
         // track menus). A click selects; double-click or Enter adds
         // a track. Up/Down walk "Discovered" + "Browse for more".
-        if let Some(plugin) = self.draw_plugin_tab(ui, true) {
+        if let Some(plugin) = self.draw_plugin_tab_with_manage_button(ui, true) {
             if plugin.is_instrument() {
                 self.add_track_with_plugin(&plugin.source(), plugin.name());
             }
@@ -424,8 +424,36 @@ impl SlimphonicApp {
     /// The Effects tab: `draw_plugin_tab` for effects; activating one adds it
     /// to the current chain.
     pub(super) fn draw_effects_tab(&mut self, ui: &mut egui::Ui) {
-        if let Some(plugin) = self.draw_plugin_tab(ui, false) {
+        if let Some(plugin) = self.draw_plugin_tab_with_manage_button(ui, false) {
             self.add_effect_to_current_chain(&plugin);
         }
+    }
+
+    /// `draw_plugin_tab` over the always visible "Manage plugins" button, placed as the
+    /// Samples tab's "Manage libraries".
+    fn draw_plugin_tab_with_manage_button(
+        &mut self,
+        ui: &mut egui::Ui,
+        instruments: bool,
+    ) -> Option<AnyPluginInfo> {
+        egui::TopBottomPanel::bottom(egui::Id::new(("manage_plugins_button", instruments)))
+            .frame(egui::Frame::none())
+            .show_separator_line(false)
+            .show_inside(ui, |ui| {
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    // So the focus outline isn't clipped.
+                    ui.add_space(1.0);
+                    let label = super::super::plugin_manager::MANAGE_PLUGINS_BUTTON;
+                    if crate::ui::widgets::pill_button(ui, label).clicked() {
+                        self.open_plugin_manager();
+                    }
+                });
+                ui.add_space(4.0);
+            });
+        egui::CentralPanel::default()
+            .frame(egui::Frame::none())
+            .show_inside(ui, |ui| self.draw_plugin_tab(ui, instruments))
+            .inner
     }
 }

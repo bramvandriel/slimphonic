@@ -574,3 +574,17 @@ fn browse_for_more_is_the_effects_tabs_alone() {
         assert_eq!(app.plugin_browser.current_dir, start);
     });
 }
+
+/// Both plugin tabs end in the "Manage plugins" button, which opens the dialog.
+#[test]
+fn the_manage_plugins_button_opens_the_dialog_from_either_tab() {
+    with_temp_config_home(|| {
+        for tab in [LeftTab::Instruments, LeftTab::Effects] {
+            let mut app = app();
+            app.left_tab = tab;
+            let ctx = crate::fonts::context();
+            click_text(&mut app, &ctx, "Manage plugins");
+            assert!(app.web_tab.manager.is_some(), "{tab:?}");
+        }
+    });
+}

@@ -203,7 +203,7 @@ fn chip(ui: &mut egui::Ui, text: &str) {
 }
 
 /// What the inspector shows beyond the manifest: the fetched picture and the live numbers.
-struct Extras {
+pub(super) struct Extras {
     texture: Option<egui::TextureHandle>,
     /// Why there is no picture, when the fetch failed.
     image_failure: Option<String>,
@@ -212,7 +212,7 @@ struct Extras {
 
 /// What a click in the content asked for.
 #[derive(Default)]
-struct Clicks {
+pub(super) struct Clicks {
     open_license: bool,
     refresh_github: bool,
 }
@@ -263,7 +263,12 @@ fn field(ui: &mut egui::Ui, label: &str, value: impl Into<String>) {
 }
 
 /// Draws the scrolling content; what was clicked.
-fn draw_content(ui: &mut egui::Ui, entry: &Entry, status: &EntryStatus, extras: &Extras) -> Clicks {
+pub(super) fn draw_content(
+    ui: &mut egui::Ui,
+    entry: &Entry,
+    status: &EntryStatus,
+    extras: &Extras,
+) -> Clicks {
     let mut clicks = Clicks::default();
     ui.horizontal(|ui| {
         entry_image(ui, &entry.name, extras);
@@ -401,7 +406,7 @@ fn refresh_button(ui: &mut egui::Ui, state: RefreshState) -> bool {
 }
 
 /// The bottom row; the clicked button, if any.
-fn draw_buttons(
+pub(super) fn draw_buttons(
     ui: &mut egui::Ui,
     entry: &Entry,
     buttons: &[InspectorButton],
@@ -430,7 +435,12 @@ fn draw_buttons(
 }
 
 /// Runs a button: the shared row actions through `apply`, Source and Close here.
-fn run_button(ctx: &egui::Context, app: &mut SlimphonicApp, id: &str, button: InspectorButton) {
+pub(super) fn run_button(
+    ctx: &egui::Context,
+    app: &mut SlimphonicApp,
+    id: &str,
+    button: InspectorButton,
+) {
     match button {
         InspectorButton::Close => app.web_tab.inspector = None,
         InspectorButton::Source => {
@@ -452,6 +462,37 @@ fn run_button(ctx: &egui::Context, app: &mut SlimphonicApp, id: &str, button: In
 }
 
 impl SlimphonicApp {
+    /// The entry's picture and live GitHub numbers, and whether either is still on its way.
+    pub(super) fn entry_extras(&mut self, ctx: &egui::Context, id: &str) -> (Extras, bool) {
+        let (texture, image_failure) = self.web_catalog.image_for(ctx, id);
+        let github = self.web_catalog.github_view(id);
+        let waiting =
+            self.web_catalog.image_loading(id) || github.refresh == RefreshState::Fetching;
+        let extras = Extras {
+            texture,
+            image_failure,
+            github,
+        };
+        (extras, waiting)
+    }
+
+    /// What a click in an entry's details asked for: a GitHub refresh, the licence page.
+    pub(super) fn apply_entry_clicks(
+        &mut self,
+        ctx: &egui::Context,
+        entry: &Entry,
+        clicks: &Clicks,
+    ) {
+        if clicks.refresh_github {
+            self.web_catalog.refresh_github(&entry.catalog_id);
+        }
+        if clicks.open_license {
+            if let Err(message) = open_url(ctx, &entry.license.url) {
+                self.status_message = Some(message);
+            }
+        }
+    }
+
     /// Draws the open inspector, if any, as its own native window; mirrors
     /// `draw_automation_editor_windows`.
     pub(crate) fn draw_web_inspector(&mut self, ctx: &egui::Context) {
@@ -472,15 +513,7 @@ impl SlimphonicApp {
             .with_active(true);
         let builder = self.window_placements.place(builder, key, viewport, SIZE);
 
-        let (texture, image_failure) = self.web_catalog.image_for(ctx, &id);
-        let github = self.web_catalog.github_view(&id);
-        let waiting =
-            self.web_catalog.image_loading(&id) || github.refresh == RefreshState::Fetching;
-        let extras = Extras {
-            texture,
-            image_failure,
-            github,
-        };
+        let (extras, waiting) = self.entry_extras(ctx, &id);
         let status = row_status(&self.web_catalog, &id);
         let buttons = inspector_buttons(&status, entry.source.is_some());
         let uninstall_note = self.web_catalog.uninstall_note(&id);
@@ -509,14 +542,7 @@ impl SlimphonicApp {
                 ctx.input(|i| i.viewport().close_requested() || i.key_pressed(egui::Key::Escape));
         });
 
-        if clicks.refresh_github {
-            self.web_catalog.refresh_github(&id);
-        }
-        if clicks.open_license {
-            if let Err(message) = open_url(ctx, &entry.license.url) {
-                self.status_message = Some(message);
-            }
-        }
+        self.apply_entry_clicks(ctx, &entry, &clicks);
         if let Some(button) = clicked {
             run_button(ctx, self, &id, button);
         }

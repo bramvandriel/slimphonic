@@ -43,6 +43,8 @@ Paths are relative to `src/`.
 | `ui/mod.rs` | The `ui` module root: declares each panel's submodule. |
 | `ui/panel_probe.rs` | What bundled panels measure themselves with: synthetic control lists, throwaway effect slots, headless sizing. |
 | `ui/parametric_eq_ui.rs` | The Parametric EQ's panel: response graph with a draggable token per band, readout, Output Gain. |
+| `ui/plugin_manager.rs` | The Manage plugins dialog (the Instruments and Effects tabs' bottom button, `MANAGE_PLUGINS_BUTTON`): its own OS window, a filterable tree Instruments / Effects / Both, each split System-installed (collapsed by default) / Slimphonic-managed (has an install record) / Not yet installed (`tree_items`, `entry_place`), one selection; on the right a catalogue entry's inspector content and buttons (`web_inspector::draw_content`/`draw_buttons`/`run_button`), or a scanned plugin no entry lists (bundled ones are left out) with its facts; Close always in the footer; asks the large-download question in its own window. |
+| `ui/plugin_manager/tests.rs` | Test-only: the tree's placement rules and the dialog through real frames. |
 | `ui/plugin_facts.rs` | The wrapper window's facts line (format, version, licence), resolved from scan and catalogue. |
 | `ui/preset_ui.rs` | The preset bar (Init/Load/Save) and its dialogs, shared by every instrument panel with presets; its buttons stand on the Drum Kit's pad grid (`BAR_CELL` wide, `BAR_GAP` apart, the arrow pair one cell). |
 | `ui/recorder_ui.rs` | The Recorder's editor panel: state controls and a waveform view of the take. |
@@ -291,7 +293,9 @@ conversation, not ad hoc descriptions like "the left panel":
   only), `PluginListCtx` for the shared arguments, header ids salted per tab; the UI only
   calls the resolver. The Instruments and Effects tabs list "Native" (a plugin loaded from a
   bundled plugin's own directory, `AnyPluginInfo::is_bundled`, never by its "Slim " name),
-  "Discovered" (both collapsible entry points, open by default), **"From web"** (closed by
+  "Discovered" (both collapsible entry points, open by default; both tabs end in an always
+  visible "Manage plugins" button, as the Samples tab ends in "Manage libraries", which opens
+  `ui/plugin_manager.rs`), **"From web"** (closed by
   default; "Editor's picks" and "All other" inside: the catalogue entries of the tab's kind or
   `Both` that still have work left, i.e. everything but installed-and-current or installed by the
   system or the user, drawn by the Web tab's own `draw_one` so Details, the closed-source badge,

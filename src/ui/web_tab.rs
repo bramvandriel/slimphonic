@@ -24,6 +24,8 @@ pub(crate) struct WebTabState {
     pub(crate) pending_download: Option<(String, u64)>,
     /// The entry whose inspector window is open (one at a time).
     pub(crate) inspector: Option<String>,
+    /// The Manage plugins dialog, while it is open.
+    pub(crate) manager: Option<super::plugin_manager::PluginManager>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -672,11 +674,9 @@ pub(super) fn apply(ctx: &egui::Context, app: &mut SlimphonicApp, id: &str, acti
     }
 }
 
-/// "Download 1.1 GB?" for an install past `CONFIRM_BYTES`.
-pub(super) fn draw_download_confirm(ctx: &egui::Context, app: &mut SlimphonicApp) {
-    let Some((id, bytes)) = app.web_tab.pending_download.clone() else {
-        return;
-    };
+/// The pending download's question: the entry, the title and the message.
+pub(super) fn download_question(app: &SlimphonicApp) -> Option<(String, String, String)> {
+    let (id, bytes) = app.web_tab.pending_download.clone()?;
     let name = app
         .web_catalog
         .catalog
@@ -684,13 +684,31 @@ pub(super) fn draw_download_confirm(ctx: &egui::Context, app: &mut SlimphonicApp
         .map_or(id.clone(), |e| e.name.clone());
     let title = format!("Download {}?", format_size(bytes));
     let message = format!("Installing {name} downloads {}.", format_size(bytes));
-    let Some(button) = super::confirm_modal(ctx, &title, &message, &["Download", "Cancel"], 1)
-    else {
-        return;
-    };
+    Some((id, title, message))
+}
+
+/// The buttons of the download question; the first downloads.
+pub(super) const DOWNLOAD_BUTTONS: [&str; 2] = ["Download", "Cancel"];
+
+/// Carries out the answer `button` to the download question about `id`.
+pub(super) fn answer_download(app: &mut SlimphonicApp, id: &str, button: usize) {
     app.web_tab.pending_download = None;
     if button == 0 {
-        app.web_catalog.install_confirmed(&id);
+        app.web_catalog.install_confirmed(id);
+    }
+}
+
+/// "Download 1.1 GB?" for an install past `CONFIRM_BYTES`. While the Manage plugins dialog is
+/// open it asks in its own window instead.
+pub(super) fn draw_download_confirm(ctx: &egui::Context, app: &mut SlimphonicApp) {
+    if app.web_tab.manager.is_some() {
+        return;
+    }
+    let Some((id, title, message)) = download_question(app) else {
+        return;
+    };
+    if let Some(button) = super::confirm_modal(ctx, &title, &message, &DOWNLOAD_BUTTONS, 1) {
+        answer_download(app, &id, button);
     }
 }
 

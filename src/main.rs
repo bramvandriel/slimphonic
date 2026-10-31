@@ -2079,6 +2079,7 @@ impl eframe::App for SlimphonicApp {
         self.draw_piano_roll_windows(ctx);
         self.draw_automation_editor_windows(ctx);
         self.draw_web_inspector(ctx);
+        self.draw_plugin_manager(ctx);
         self.draw_online_libraries_window(ctx);
 
         self.draw_folder_picker_window(ctx);

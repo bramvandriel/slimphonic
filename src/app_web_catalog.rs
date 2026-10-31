@@ -408,6 +408,11 @@ impl WebCatalog {
         editor_marks::forget(&files);
     }
 
+    /// Whether the Web tab installed `catalog_id` (it has an install record).
+    pub(crate) fn is_recorded(&self, catalog_id: &str) -> bool {
+        self.records.iter().any(|r| r.catalog_id == catalog_id)
+    }
+
     /// The install record whose file is `path` or holds it (a VST3's library sits inside its
     /// bundle): what a Browser row's Uninstall acts on.
     pub(crate) fn record_for_path(&self, path: &Path) -> Option<&Record> {

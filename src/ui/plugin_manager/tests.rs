@@ -1,0 +1,320 @@
+//! The Manage plugins dialog: where each plugin and catalogue entry sits in the tree, and the
+//! dialog through real frames (the embedded viewport, as in every test).
+
+use super::*;
+use crate::app_web_catalog::WebCatalog;
+use crate::plugin_format::PluginFormat;
+use crate::settings::{with_temp_config_home, Record};
+use crate::web_catalog::install::Refusal;
+use crate::web_catalog::manifest::{Catalog, Entry};
+use std::sync::Arc;
+
+fn clap(name: &str, id: &str, features: &[&str], path: &str) -> AnyPluginInfo {
+    AnyPluginInfo::from_arc(Arc::new(crate::clap_host::ClapPluginInfo {
+        path: path.into(),
+        plugin_id: id.into(),
+        name: name.into(),
+        features: features.iter().map(|f| f.to_string()).collect(),
+        ..Default::default()
+    }))
+}
+
+fn bundled_path(file: &str) -> String {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("plugins/slimphonic_delay");
+    dir.join(file).to_string_lossy().into_owned()
+}
+
+fn record_of(entry: &Entry, file: &str) -> Record {
+    Record {
+        catalog_id: entry.catalog_id.clone(),
+        version: "1".into(),
+        files: vec![(PluginFormat::Clap, file.into())],
+        installed_at: 0,
+        data_dirs: Vec::new(),
+        data_files: None,
+    }
+}
+
+/// The embedded catalogue's first two entries with a CLAP id that downloads: the first
+/// installed by the Web tab, the second by the system; plus a plugin no entry lists (twice:
+/// two files, one id), a bundled one and a LADSPA effect.
+struct Fixture {
+    app: SlimphonicApp,
+    managed: Entry,
+    system: Entry,
+}
+
+fn first_clap_id(entry: &Entry) -> String {
+    entry.formats.clap.as_ref().unwrap().plugin_ids[0].clone()
+}
+
+fn fixture() -> Fixture {
+    let catalog = Catalog::embedded(&mut Default::default());
+    let mut downloadable = catalog.plugins.iter().filter(|e| {
+        e.formats
+            .clap
+            .as_ref()
+            .is_some_and(|c| !c.plugin_ids.is_empty())
+            && e.linux_install().is_some_and(|i| i.link_url.is_none())
+    });
+    let managed = downloadable.next().unwrap().clone();
+    let system = downloadable.next().unwrap().clone();
+    let managed_file = "/home/u/.clap/managed.clap";
+    let plugins = vec![
+        clap(
+            "Managed",
+            &first_clap_id(&managed),
+            &["instrument"],
+            managed_file,
+        ),
+        clap(
+            "Distro",
+            &first_clap_id(&system),
+            &[],
+            "/usr/lib/clap/d.clap",
+        ),
+        clap(
+            "Loner Synth",
+            "org.loner",
+            &["instrument"],
+            "/usr/lib/clap/l.clap",
+        ),
+        clap(
+            "Loner Synth",
+            "org.loner",
+            &["instrument"],
+            "/home/u/.clap/l.clap",
+        ),
+        clap(
+            "Slim Test",
+            "com.slimphonic.t",
+            &[],
+            &bundled_path("t.clap"),
+        ),
+        AnyPluginInfo::from_arc(Arc::new(crate::ladspa::LadspaPluginInfo {
+            path: "/usr/lib/ladspa/caps.so".into(),
+            index: 0,
+            unique_id: 2601,
+            label: "CabinetIII".into(),
+            name: "C* CabinetIII".into(),
+            maker: "Tim Goetze".into(),
+            audio_in_count: 1,
+            audio_out_count: 1,
+            control_count: 0,
+        })),
+    ];
+    let mut app = SlimphonicApp::new(crate::fonts::context(), None, None);
+    app.web_catalog = WebCatalog::with_parts(
+        catalog,
+        vec![record_of(&managed, managed_file)],
+        Vec::new(),
+        Vec::new(),
+        Box::new(|| Err(Refusal::UnknownEntry)),
+    );
+    app.web_catalog.set_scanned(&plugins);
+    app.available_plugins = plugins;
+    Fixture {
+        app,
+        managed,
+        system,
+    }
+}
+
+fn find<'a>(items: &'a [TreeItem], item: &ManagedItem) -> &'a TreeItem {
+    items.iter().find(|i| &i.item == item).expect("listed")
+}
+
+#[test]
+fn each_entry_and_plugin_sits_under_its_kind_and_who_installed_it() {
+    with_temp_config_home(|| {
+        let f = fixture();
+        let items = tree_items(&f.app.web_catalog, &f.app.available_plugins);
+        let managed = find(&items, &ManagedItem::Entry(f.managed.catalog_id.clone()));
+        assert_eq!(managed.place, Place::Managed);
+        assert_eq!(managed.kind, entry_kind(f.managed.kind));
+        let system = find(&items, &ManagedItem::Entry(f.system.catalog_id.clone()));
+        assert_eq!(system.place, Place::System);
+        // Every other entry is not installed.
+        let not_installed = items
+            .iter()
+            .filter(|i| matches!(i.item, ManagedItem::Entry(_)))
+            .filter(|i| i.place == Place::NotInstalled)
+            .count();
+        let link_only_installed = 0;
+        assert_eq!(
+            not_installed + 2 + link_only_installed,
+            f.app.web_catalog.catalog.plugins.len()
+        );
+
+        // A plugin no entry lists: once, though it sits in two files.
+        let loner = ManagedItem::Scanned(PluginKey::new(PluginFormat::Clap, "org.loner"));
+        assert_eq!(items.iter().filter(|i| i.item == loner).count(), 1);
+        let loner = find(&items, &loner);
+        assert_eq!(
+            (loner.kind, loner.place),
+            (Kind::Instruments, Place::System)
+        );
+        assert_eq!(loner.note, "CLAP");
+        let cabinet = items.iter().find(|i| i.name == "C* CabinetIII").unwrap();
+        assert_eq!(
+            (cabinet.kind, cabinet.place),
+            (Kind::Effects, Place::System)
+        );
+        assert_eq!(cabinet.vendor, "Tim Goetze");
+
+        // A scanned plugin an entry lists is that entry's row; a bundled one is not listed.
+        for gone in ["Managed", "Distro", "Slim Test"] {
+            assert!(items.iter().all(|i| i.name != gone), "{gone}");
+        }
+    });
+}
+
+#[test]
+fn an_entry_with_a_record_stays_managed_whatever_its_job() {
+    use crate::app_web_catalog::JobState;
+    let busy = JobState::Uninstalling;
+    assert_eq!(entry_place(&EntryStatus::Busy(&busy), true), Place::Managed);
+    assert_eq!(
+        entry_place(&EntryStatus::Busy(&JobState::Queued), false),
+        Place::NotInstalled
+    );
+    assert_eq!(
+        entry_place(&EntryStatus::InstalledBySystem("/x".into()), true),
+        Place::System
+    );
+    assert_eq!(entry_place(&EntryStatus::Quarantined, true), Place::Managed);
+}
+
+#[test]
+fn the_filter_matches_name_or_vendor_from_two_characters() {
+    let item = TreeItem {
+        item: ManagedItem::Entry("x".into()),
+        name: "Surge XT".into(),
+        note: String::new(),
+        vendor: "Surge Synth Team".into(),
+        kind: Kind::Instruments,
+        place: Place::System,
+    };
+    assert!(matches(&item, "xt"));
+    assert!(matches(&item, "team"));
+    assert!(matches(&item, "q"), "one character does not filter yet");
+    assert!(!matches(&item, "vital"));
+}
+
+type Texts = Vec<(String, egui::Rect)>;
+
+fn frame(app: &mut SlimphonicApp, ctx: &egui::Context, events: Vec<egui::Event>) -> Texts {
+    fn walk(shape: &egui::Shape, out: &mut Texts) {
+        match shape {
+            egui::Shape::Text(t) => out.push((
+                t.galley.text().to_string(),
+                t.galley.rect.translate(t.pos.to_vec2()),
+            )),
+            egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, out)),
+            _ => {}
+        }
+    }
+    let input = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(1000.0, 2400.0),
+        )),
+        time: Some(ctx.input(|i| i.time) + 0.1),
+        events,
+        ..Default::default()
+    };
+    let output = ctx.run(input, |ctx| app.draw_plugin_manager(ctx));
+    let mut out = Vec::new();
+    output.shapes.iter().for_each(|c| walk(&c.shape, &mut out));
+    out
+}
+
+fn click(app: &mut SlimphonicApp, ctx: &egui::Context, needle: &str) {
+    let drawn = frame(app, ctx, Vec::new());
+    let pos = drawn
+        .iter()
+        .find(|(t, _)| t.starts_with(needle))
+        .unwrap_or_else(|| panic!("{needle} is drawn: {drawn:?}"))
+        .1
+        .center();
+    let button = |pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    frame(app, ctx, vec![egui::Event::PointerMoved(pos), button(true)]);
+    frame(app, ctx, vec![button(false)]);
+}
+
+fn has(drawn: &Texts, needle: &str) -> bool {
+    drawn.iter().any(|(t, _)| t.contains(needle))
+}
+
+#[test]
+fn a_click_on_a_row_shows_its_details_and_close_closes() {
+    with_temp_config_home(|| {
+        let mut f = fixture();
+        let ctx = crate::fonts::context();
+        f.app.open_plugin_manager();
+        let drawn = frame(&mut f.app, &ctx, Vec::new());
+        assert!(has(&drawn, "Pick a plugin on the left."));
+        assert!(has(&drawn, "Slimphonic-managed (1)"), "{drawn:?}");
+        // System-installed starts collapsed.
+        assert!(!has(&drawn, "Loner Synth"));
+
+        click(&mut f.app, &ctx, "System-installed");
+        click(&mut f.app, &ctx, "Loner Synth");
+        let selected = f.app.web_tab.manager.as_ref().unwrap().selected.clone();
+        assert_eq!(
+            selected,
+            Some(ManagedItem::Scanned(PluginKey::new(
+                PluginFormat::Clap,
+                "org.loner"
+            )))
+        );
+        let drawn = frame(&mut f.app, &ctx, Vec::new());
+        assert!(has(&drawn, "Installed outside Slimphonic"));
+        assert!(has(&drawn, "/usr/lib/clap/l.clap"));
+
+        click(&mut f.app, &ctx, &f.managed.name.clone());
+        let drawn = frame(&mut f.app, &ctx, Vec::new());
+        assert!(has(&drawn, "Uninstall"), "the entry's own buttons show");
+        assert!(drawn.iter().filter(|(t, _)| t == "Close").count() == 1);
+
+        click(&mut f.app, &ctx, "Close");
+        assert!(f.app.web_tab.manager.is_none());
+    });
+}
+
+#[test]
+fn the_filter_lists_every_match_without_collapsing() {
+    with_temp_config_home(|| {
+        let mut f = fixture();
+        let ctx = crate::fonts::context();
+        f.app.open_plugin_manager();
+        f.app.web_tab.manager.as_mut().unwrap().filter = "loner".into();
+        let drawn = frame(&mut f.app, &ctx, Vec::new());
+        assert!(has(&drawn, "Loner Synth"));
+        assert!(!has(&drawn, &f.managed.name));
+    });
+}
+
+#[test]
+fn escape_closes_the_dialog() {
+    with_temp_config_home(|| {
+        let mut f = fixture();
+        let ctx = crate::fonts::context();
+        f.app.open_plugin_manager();
+        frame(&mut f.app, &ctx, Vec::new());
+        let escape = egui::Event::Key {
+            key: egui::Key::Escape,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(&mut f.app, &ctx, vec![escape]);
+        assert!(f.app.web_tab.manager.is_none());
+    });
+}

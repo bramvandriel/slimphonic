@@ -1,0 +1,463 @@
+//! The Manage plugins dialog, opened from the Instruments and Effects tabs: every plugin the
+//! scan found and every catalogue entry as a tree on the left (Instruments, Effects, Both,
+//! each split by who installed it), the selected one's details on the right. A catalogue
+//! entry shows the inspector's own content and buttons (`web_inspector`), acting through
+//! the Web tab's `apply` like the row menu does; a plugin the catalogue does not list shows
+//! what the scan knows of it. Slimphonic's bundled plugins are not listed: there is nothing
+//! to manage about them.
+
+use super::file_browser::{search_active, selectable_row};
+use super::plugin_facts::{catalogue_id_of, plugin_facts, PluginFacts};
+use super::web_inspector::{
+    draw_buttons, draw_content, inspector_buttons, run_button, Clicks, InspectorButton,
+};
+use super::web_tab::{answer_download, download_question, row_status, state_label};
+use crate::app_web_catalog::{EntryStatus, WebCatalog};
+use crate::plugin_key::PluginKey;
+use crate::web_catalog::manifest::PluginKind;
+use crate::{AnyPluginInfo, SlimphonicApp};
+
+/// The tabs' button that opens the dialog.
+pub(crate) const MANAGE_PLUGINS_BUTTON: &str = "Manage plugins";
+const TITLE: &str = "Plugins";
+const SIZE: egui::Vec2 = egui::vec2(780.0, 540.0);
+const TREE_WIDTH: f32 = 270.0;
+
+/// What the tree lists: a catalogue entry, or a scanned plugin the catalogue does not know.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub(crate) enum ManagedItem {
+    Entry(String),
+    Scanned(PluginKey),
+}
+
+/// The dialog's own state; not persisted.
+#[derive(Default)]
+pub(crate) struct PluginManager {
+    pub(crate) selected: Option<ManagedItem>,
+    pub(crate) filter: String,
+}
+
+/// The tree's first level.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum Kind {
+    Instruments,
+    Effects,
+    Both,
+}
+
+impl Kind {
+    const ALL: [Kind; 3] = [Kind::Instruments, Kind::Effects, Kind::Both];
+
+    fn label(self) -> &'static str {
+        match self {
+            Kind::Instruments => "Instruments",
+            Kind::Effects => "Effects",
+            Kind::Both => "Both",
+        }
+    }
+}
+
+/// The tree's second level: who installed it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum Place {
+    System,
+    Managed,
+    NotInstalled,
+}
+
+impl Place {
+    const ALL: [Place; 3] = [Place::System, Place::Managed, Place::NotInstalled];
+
+    fn label(self) -> &'static str {
+        match self {
+            Place::System => "System-installed",
+            Place::Managed => "Slimphonic-managed",
+            Place::NotInstalled => "Not yet installed",
+        }
+    }
+}
+
+/// One row of the tree.
+#[derive(Clone, Debug)]
+pub(super) struct TreeItem {
+    pub(super) item: ManagedItem,
+    pub(super) name: String,
+    /// The weak text after the name: the entry's state, or the plugin's format.
+    pub(super) note: String,
+    /// What the filter also matches: the vendor.
+    pub(super) vendor: String,
+    pub(super) kind: Kind,
+    pub(super) place: Place,
+}
+
+/// Where a catalogue entry sits: installed by someone else, by us (it has a record, even
+/// while an update or uninstall runs), or not at all.
+pub(super) fn entry_place(status: &EntryStatus, recorded: bool) -> Place {
+    match status {
+        EntryStatus::InstalledBySystem(_) | EntryStatus::InstalledByUser { .. } => Place::System,
+        _ if recorded => Place::Managed,
+        _ => Place::NotInstalled,
+    }
+}
+
+fn entry_kind(kind: PluginKind) -> Kind {
+    match kind {
+        PluginKind::Instrument => Kind::Instruments,
+        PluginKind::Effect => Kind::Effects,
+        PluginKind::Both => Kind::Both,
+    }
+}
+
+/// Every row of the tree, alphabetical within each place: the catalogue's entries, then each
+/// scanned plugin no entry lists and Slimphonic did not bundle, once per format and id.
+pub(super) fn tree_items(catalog: &WebCatalog, plugins: &[AnyPluginInfo]) -> Vec<TreeItem> {
+    let mut items: Vec<TreeItem> = catalog
+        .catalog
+        .plugins
+        .iter()
+        .map(|entry| {
+            let status = row_status(catalog, &entry.catalog_id);
+            TreeItem {
+                item: ManagedItem::Entry(entry.catalog_id.clone()),
+                name: entry.name.clone(),
+                note: state_label(&status).0,
+                vendor: entry.vendor.clone(),
+                kind: entry_kind(entry.kind),
+                place: entry_place(&status, catalog.is_recorded(&entry.catalog_id)),
+            }
+        })
+        .collect();
+    let mut seen = std::collections::HashSet::new();
+    for plugin in plugins {
+        if plugin.is_bundled() || catalogue_id_of(&catalog.catalog, &plugin.source()).is_some() {
+            continue;
+        }
+        let key = plugin.key();
+        if !seen.insert(key.clone()) {
+            continue;
+        }
+        items.push(TreeItem {
+            item: ManagedItem::Scanned(key.clone()),
+            name: plugin.name().to_string(),
+            note: key.format.spec().label.to_string(),
+            vendor: plugin.vendor().to_string(),
+            kind: if plugin.is_instrument() {
+                Kind::Instruments
+            } else {
+                Kind::Effects
+            },
+            place: Place::System,
+        });
+    }
+    items.sort_by_cached_key(|i| (i.name.to_lowercase(), i.note.clone()));
+    items
+}
+
+/// Whether `item` matches the filter `query` (by name or vendor); a short query matches all.
+fn matches(item: &TreeItem, query: &str) -> bool {
+    if !search_active(query) {
+        return true;
+    }
+    let query = query.to_lowercase();
+    item.name.to_lowercase().contains(&query) || item.vendor.to_lowercase().contains(&query)
+}
+
+/// One row; true when it was clicked.
+fn draw_item(ui: &mut egui::Ui, item: &TreeItem, selected: bool) -> bool {
+    let mut job = egui::text::LayoutJob::default();
+    let style = ui.style().clone();
+    egui::RichText::new(&item.name).append_to(
+        &mut job,
+        &style,
+        egui::FontSelection::Default,
+        egui::Align::Center,
+    );
+    egui::RichText::new(format!("  {}", item.note))
+        .weak()
+        .small()
+        .append_to(
+            &mut job,
+            &style,
+            egui::FontSelection::Default,
+            egui::Align::Center,
+        );
+    selectable_row(ui, selected, true, |ui| {
+        ui.add(egui::Label::new(job).truncate().sense(egui::Sense::click()))
+    })
+    .on_hover_text(&item.name)
+    .clicked()
+}
+
+/// The tree; the row clicked, if any. While a query is typed every level is a plain heading,
+/// so a collapsed one cannot hide a match.
+fn draw_tree(
+    ui: &mut egui::Ui,
+    items: &[TreeItem],
+    selected: Option<&ManagedItem>,
+    query: &str,
+) -> Option<ManagedItem> {
+    let flat = search_active(query);
+    let mut clicked = None;
+    for kind in Kind::ALL {
+        let of_kind: Vec<&TreeItem> = items
+            .iter()
+            .filter(|i| i.kind == kind && matches(i, query))
+            .collect();
+        if of_kind.is_empty() {
+            continue;
+        }
+        let mut places = |ui: &mut egui::Ui| {
+            for place in Place::ALL {
+                let rows: Vec<&&TreeItem> = of_kind.iter().filter(|i| i.place == place).collect();
+                if rows.is_empty() {
+                    continue;
+                }
+                let title = format!("{} ({})", place.label(), rows.len());
+                let mut body = |ui: &mut egui::Ui| {
+                    for item in &rows {
+                        if draw_item(ui, item, selected == Some(&item.item)) {
+                            clicked = Some(item.item.clone());
+                        }
+                    }
+                };
+                if flat {
+                    ui.weak(title);
+                    body(ui);
+                } else {
+                    egui::CollapsingHeader::new(title)
+                        .id_salt(("plugin_manager_place", kind.label(), place.label()))
+                        .default_open(place != Place::System)
+                        .show(ui, body);
+                }
+            }
+        };
+        if flat {
+            ui.strong(kind.label());
+            places(ui);
+        } else {
+            egui::CollapsingHeader::new(egui::RichText::new(kind.label()).strong())
+                .id_salt(("plugin_manager_kind", kind.label()))
+                .default_open(true)
+                .show(ui, places);
+        }
+    }
+    clicked
+}
+
+fn field(ui: &mut egui::Ui, label: &str, value: impl Into<String>) {
+    ui.horizontal_wrapped(|ui| {
+        ui.weak(label);
+        ui.add(egui::Label::new(value.into()).selectable(true));
+    });
+}
+
+/// A plugin the catalogue does not list: what the scan knows of it.
+fn draw_scanned(ui: &mut egui::Ui, facts: &PluginFacts, instrument: bool) {
+    ui.heading(facts.name.as_deref().unwrap_or("Plugin"));
+    if let Some(vendor) = &facts.vendor {
+        ui.weak(vendor);
+    }
+    ui.add_space(6.0);
+    field(ui, "Kind", if instrument { "Instrument" } else { "Effect" });
+    field(ui, "Format", facts.format);
+    if let Some(version) = &facts.version {
+        field(ui, "Version", version.clone());
+    }
+    if let Some(licence) = &facts.licence {
+        field(ui, "Licence", licence.clone());
+    }
+    field(ui, "File", facts.path.display().to_string());
+    ui.add_space(6.0);
+    ui.label(
+        "Installed outside Slimphonic: remove or update it the way it was installed \
+         (the system's package manager, or the vendor's installer).",
+    );
+}
+
+/// What the right side shows, gathered before the window borrows the app.
+// One per frame on the stack: boxing the entry would only add an allocation.
+#[allow(clippy::large_enum_variant)]
+enum Detail<'a> {
+    Nothing,
+    Entry {
+        entry: crate::web_catalog::manifest::Entry,
+        status: EntryStatus<'a>,
+        extras: super::web_inspector::Extras,
+        buttons: Vec<InspectorButton>,
+        uninstall_note: Option<String>,
+    },
+    Scanned {
+        facts: PluginFacts,
+        instrument: bool,
+    },
+}
+
+impl SlimphonicApp {
+    /// Opens the Manage plugins dialog (or keeps the open one).
+    pub(crate) fn open_plugin_manager(&mut self) {
+        self.web_tab.manager.get_or_insert_with(Default::default);
+    }
+
+    /// Draws the Manage plugins dialog, if open, as its own native window.
+    pub(crate) fn draw_plugin_manager(&mut self, ctx: &egui::Context) {
+        let Some(selected) = self.web_tab.manager.as_ref().map(|m| m.selected.clone()) else {
+            return;
+        };
+        let items = tree_items(&self.web_catalog, &self.available_plugins);
+        let mut waiting = false;
+        let entry_extras = match &selected {
+            Some(ManagedItem::Entry(id)) => {
+                let (extras, still) = self.entry_extras(ctx, id);
+                waiting = still;
+                Some(extras)
+            }
+            _ => None,
+        };
+        let detail = match (&selected, entry_extras) {
+            (Some(ManagedItem::Entry(id)), Some(extras)) => {
+                match self.web_catalog.catalog.entry(id).cloned() {
+                    Some(entry) => {
+                        let status = row_status(&self.web_catalog, id);
+                        waiting |= matches!(&status, EntryStatus::Busy(job) if job.is_active());
+                        let mut buttons = inspector_buttons(&status, entry.source.is_some());
+                        // The dialog has its own Close.
+                        buttons.retain(|b| *b != InspectorButton::Close);
+                        Detail::Entry {
+                            uninstall_note: self.web_catalog.uninstall_note(id),
+                            entry,
+                            status,
+                            extras,
+                            buttons,
+                        }
+                    }
+                    None => Detail::Nothing,
+                }
+            }
+            (Some(ManagedItem::Scanned(key)), _) => {
+                match self.available_plugins.iter().find(|p| p.key() == *key) {
+                    Some(plugin) => Detail::Scanned {
+                        facts: plugin_facts(
+                            &plugin.source(),
+                            &self.available_plugins,
+                            &self.web_catalog.catalog,
+                        ),
+                        instrument: plugin.is_instrument(),
+                    },
+                    None => Detail::Nothing,
+                }
+            }
+            _ => Detail::Nothing,
+        };
+        let question = download_question(self);
+
+        let Some(manager) = self.web_tab.manager.as_mut() else {
+            return;
+        };
+        let builder = egui::ViewportBuilder::default()
+            .with_title(TITLE)
+            .with_inner_size(SIZE)
+            .with_min_inner_size(egui::vec2(520.0, 340.0))
+            .with_resizable(true);
+        let viewport = egui::ViewportId::from_hash_of("plugin_manager");
+        let mut clicked_item = None;
+        let mut clicked_button = None;
+        let mut clicks = Clicks::default();
+        let mut answer = None;
+        let mut close = false;
+        ctx.show_viewport_immediate(viewport, builder, |ctx, _class| {
+            if waiting {
+                // A running job's progress and a fetched picture are read each frame.
+                ctx.request_repaint_after(std::time::Duration::from_millis(100));
+            }
+            egui::TopBottomPanel::bottom("plugin_manager_buttons").show(ctx, |ui| {
+                ui.add_space(4.0);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if super::widgets::pill_button(ui, "Close").clicked() {
+                        close = true;
+                    }
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        if let Detail::Entry {
+                            entry,
+                            buttons,
+                            uninstall_note,
+                            ..
+                        } = &detail
+                        {
+                            clicked_button =
+                                draw_buttons(ui, entry, buttons, uninstall_note.as_deref());
+                        }
+                    });
+                });
+                ui.add_space(4.0);
+            });
+            egui::SidePanel::left("plugin_manager_tree")
+                .resizable(true)
+                .default_width(TREE_WIDTH)
+                .show(ctx, |ui| {
+                    ui.add_space(4.0);
+                    super::widgets::flat_field(ui, |ui| {
+                        ui.add(
+                            egui::TextEdit::singleline(&mut manager.filter)
+                                .hint_text("Filter…")
+                                .desired_width(f32::INFINITY),
+                        )
+                    });
+                    ui.separator();
+                    egui::ScrollArea::vertical()
+                        .id_salt("plugin_manager_tree_scroll")
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| {
+                            clicked_item =
+                                draw_tree(ui, &items, manager.selected.as_ref(), &manager.filter);
+                        });
+                });
+            egui::CentralPanel::default().show(ctx, |ui| {
+                egui::ScrollArea::vertical()
+                    .id_salt("plugin_manager_detail_scroll")
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| match &detail {
+                        Detail::Nothing => {
+                            ui.weak("Pick a plugin on the left.");
+                        }
+                        Detail::Entry {
+                            entry,
+                            status,
+                            extras,
+                            ..
+                        } => clicks = draw_content(ui, entry, status, extras),
+                        Detail::Scanned { facts, instrument } => {
+                            draw_scanned(ui, facts, *instrument)
+                        }
+                    });
+            });
+            if let Some((_, title, message)) = &question {
+                answer =
+                    super::confirm_modal(ctx, title, message, &super::web_tab::DOWNLOAD_BUTTONS, 1);
+            }
+            close |= ctx.input(|i| i.viewport().close_requested())
+                || (question.is_none() && ctx.input(|i| i.key_pressed(egui::Key::Escape)));
+        });
+        if let Some(item) = clicked_item {
+            manager.selected = Some(item);
+        }
+        let entry = match detail {
+            Detail::Entry { entry, .. } => Some(entry),
+            _ => None,
+        };
+        if let Some(entry) = entry {
+            self.apply_entry_clicks(ctx, &entry, &clicks);
+            if let Some(button) = clicked_button {
+                run_button(ctx, self, &entry.catalog_id, button);
+            }
+        }
+        if let (Some((id, _, _)), Some(button)) = (question, answer) {
+            answer_download(self, &id, button);
+        }
+        if close {
+            self.web_tab.manager = None;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;
