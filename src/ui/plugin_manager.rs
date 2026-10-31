@@ -371,7 +371,11 @@ impl SlimphonicApp {
             }
             egui::TopBottomPanel::bottom("plugin_manager_buttons").show(ctx, |ui| {
                 ui.add_space(4.0);
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                // One row's height, given: a centred layout takes all the height it is
+                // offered, and in a panel sized by its content that grows every frame.
+                let row = egui::vec2(ui.available_width(), ui.spacing().interact_size.y);
+                let right_to_left = egui::Layout::right_to_left(egui::Align::Center);
+                ui.allocate_ui_with_layout(row, right_to_left, |ui| {
                     if super::widgets::pill_button(ui, "Close").clicked() {
                         close = true;
                     }

@@ -318,3 +318,24 @@ fn escape_closes_the_dialog() {
         assert!(f.app.web_tab.manager.is_none());
     });
 }
+
+/// The footer keeps one row's height frame after frame: a centred layout in it once took
+/// the whole height each frame, so the footer grew until it covered the dialog.
+#[test]
+fn the_footer_keeps_its_height_frame_after_frame() {
+    with_temp_config_home(|| {
+        let mut f = fixture();
+        let ctx = crate::fonts::context();
+        f.app.open_plugin_manager();
+        let close_y = |drawn: &Texts| drawn.iter().find(|(t, _)| t == "Close").unwrap().1.top();
+        // The first frame lays the panel out before it knows its height.
+        frame(&mut f.app, &ctx, Vec::new());
+        let first = close_y(&frame(&mut f.app, &ctx, Vec::new()));
+        for _ in 0..20 {
+            frame(&mut f.app, &ctx, Vec::new());
+        }
+        let drawn = frame(&mut f.app, &ctx, Vec::new());
+        assert_eq!(close_y(&drawn), first);
+        assert!(has(&drawn, "Pick a plugin on the left."), "{drawn:?}");
+    });
+}
