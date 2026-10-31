@@ -556,13 +556,13 @@ impl SlimphonicApp {
     pub(crate) fn file_open(&mut self) {
         self.folder_picker = Some(FolderPicker::new(
             PickerMode::Open,
-            self.project_dir.as_deref(),
+            self.save.project_dir.as_deref(),
         ));
     }
 
     /// Save; a never-saved project chooses where first, then saves.
     pub(crate) fn file_save(&mut self) {
-        if self.project_dir.is_some() {
+        if self.save.project_dir.is_some() {
             self.status_message = match self.save_project() {
                 Ok(issues) => Some(issues.unwrap_or_else(|| "Project saved.".to_string())),
                 Err(e) => Some(format!("Save failed: {e}")),
@@ -575,7 +575,7 @@ impl SlimphonicApp {
     pub(crate) fn file_save_as(&mut self) {
         self.folder_picker = Some(FolderPicker::new(
             PickerMode::SaveAs,
-            self.project_dir.as_deref(),
+            self.save.project_dir.as_deref(),
         ));
     }
 
@@ -1182,11 +1182,11 @@ impl SlimphonicApp {
             .audio
             .as_ref()
             .map_or((0, 0), |a| (a.graph_cap(), a.take_graph_workers_peak()));
-        let (shown, seen) = self.graph_workers_shown;
+        let (shown, seen) = self.perf.graph_workers_shown;
         if peak >= shown || seen.elapsed().as_secs_f32() > 1.5 {
-            self.graph_workers_shown = (peak, std::time::Instant::now());
+            self.perf.graph_workers_shown = (peak, std::time::Instant::now());
         }
-        let k = self.graph_workers_shown.0.min(cap);
+        let k = self.perf.graph_workers_shown.0.min(cap);
         let (real_time, wanted) = crate::clap_host::global_thread_pool_if_built()
             .map_or((0, 0), |p| (p.real_time_workers(), p.wanted_realtime()));
         let (workers, short) = workers_text(real_time, wanted);
@@ -1292,12 +1292,13 @@ impl SlimphonicApp {
     fn memory_reading_mb(&mut self) -> Option<f64> {
         let now = std::time::Instant::now();
         let stale = self
+            .perf
             .memory_reading
             .is_none_or(|(_, at)| now.duration_since(at).as_secs_f32() >= 1.0);
         if stale {
-            self.memory_reading = Some((crate::platform::memory::process_memory_mb(), now));
+            self.perf.memory_reading = Some((crate::platform::memory::process_memory_mb(), now));
         }
-        self.memory_reading.and_then(|(mb, _)| mb)
+        self.perf.memory_reading.and_then(|(mb, _)| mb)
     }
 
     /// The CPU light as a button: its dropdown breaks the aggregate down
@@ -1311,7 +1312,7 @@ impl SlimphonicApp {
             .as_ref()
             .map(|a| a.take_cpu_load_peak_percent())
             .unwrap_or(0.0);
-        let held_cpu_load = self.cpu_load_peak_hold.update(cpu_load, cpu_dt);
+        let held_cpu_load = self.perf.cpu_load_peak_hold.update(cpu_load, cpu_dt);
         super::audio_load::publish(ui.ctx(), held_cpu_load);
         let cpu_fill = name_color::cpu_load_color(held_cpu_load / 100.0);
         let cpu_overloaded = held_cpu_load >= 100.0;
@@ -1324,8 +1325,8 @@ impl SlimphonicApp {
             let was_open = ui.memory(|m| m.is_popup_open(popup_id));
             ui.memory_mut(|m| m.toggle_popup(popup_id));
             if !was_open {
-                self.plugin_cpu_averages.clear();
-                self.cpu_total_average.reset();
+                self.perf.plugin_cpu_averages.clear();
+                self.perf.cpu_total_average.reset();
                 // Nothing drains these while the popup is closed, so they
                 // hold the peak since it was last open; start fresh.
                 let _ = self.take_plugin_cpu_peaks();
@@ -1343,8 +1344,8 @@ impl SlimphonicApp {
         let is_open = ui.memory(|m| m.is_popup_open(popup_id));
         if !is_open {
             // Closed: the next open averages from nothing.
-            self.plugin_cpu_averages.clear();
-            self.cpu_total_average.reset();
+            self.perf.plugin_cpu_averages.clear();
+            self.perf.cpu_total_average.reset();
         }
         egui::popup::popup_below_widget(
             ui,
@@ -1353,7 +1354,7 @@ impl SlimphonicApp {
             egui::popup::PopupCloseBehavior::CloseOnClickOutside,
             |ui| {
                 ui.set_min_width(280.0);
-                let total = self.cpu_total_average.update(cpu_load, cpu_dt);
+                let total = self.perf.cpu_total_average.update(cpu_load, cpu_dt);
                 ui.horizontal(|ui| {
                     ui.strong("CPU Load");
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -1369,7 +1370,7 @@ impl SlimphonicApp {
                 if readings.is_empty() {
                     ui.weak("No plugins loaded.");
                 }
-                let rows = cpu_popup_rows(&mut self.plugin_cpu_averages, readings, cpu_dt);
+                let rows = cpu_popup_rows(&mut self.perf.plugin_cpu_averages, readings, cpu_dt);
                 egui::ScrollArea::vertical()
                     .max_height(280.0)
                     .show(ui, |ui| {
@@ -1529,7 +1530,8 @@ impl SlimphonicApp {
                     }
                     PickerMode::SaveAs => {
                         let saved = self.save_project_as(dir);
-                        let started = saved.is_ok() && std::mem::take(&mut self.new_after_save);
+                        let started =
+                            saved.is_ok() && std::mem::take(&mut self.save.new_after_save);
                         self.status_message = match saved {
                             Ok(_) if started => {
                                 self.start_blank_project();
@@ -1545,7 +1547,7 @@ impl SlimphonicApp {
             }
             Some(PickerAction::Cancel) => {
                 self.folder_picker = None;
-                self.new_after_save = false;
+                self.save.new_after_save = false;
             }
             None => {}
         }
@@ -1763,7 +1765,7 @@ impl SlimphonicApp {
     /// Whether closing now would lose work: a saved project with changes
     /// since its last save, or a never-saved session holding anything.
     pub(crate) fn has_unsaved_work(&self) -> bool {
-        match &self.project_dir {
+        match &self.save.project_dir {
             Some(_) => self.differs_from_saved(),
             None => !self.tracks.is_empty() || !self.midi_library.is_empty(),
         }
@@ -1865,7 +1867,7 @@ impl SlimphonicApp {
             return;
         }
         if ctx.input(|i| i.viewport().close_requested())
-            && !self.quit_allowed
+            && !self.save.quit_allowed
             && self.has_unsaved_work()
         {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
@@ -1880,7 +1882,7 @@ impl SlimphonicApp {
         if !self.dialogs.quit_dialog_open {
             return;
         }
-        let message = match &self.project_dir {
+        let message = match &self.save.project_dir {
             Some(_) => format!(
                 "\"{}\" has unsaved changes. Quit anyway?",
                 self.project_name
@@ -1901,7 +1903,7 @@ impl SlimphonicApp {
             egui::WindowLevel::Normal,
         ));
         match answer {
-            0 if self.project_dir.is_some() => match self.save_project() {
+            0 if self.save.project_dir.is_some() => match self.save_project() {
                 Ok(_) => self.quit_now(ctx),
                 Err(e) => self.status_message = Some(format!("Save failed: {e}")),
             },
@@ -1922,7 +1924,7 @@ impl SlimphonicApp {
         if !self.dialogs.new_project_dialog_open {
             return;
         }
-        let message = match &self.project_dir {
+        let message = match &self.save.project_dir {
             Some(_) => format!(
                 "\"{}\" has unsaved changes. Start a new project anyway?",
                 self.project_name
@@ -1944,12 +1946,12 @@ impl SlimphonicApp {
 
     fn answer_new_project_question(&mut self, answer: usize) {
         match answer {
-            0 if self.project_dir.is_some() => match self.save_project() {
+            0 if self.save.project_dir.is_some() => match self.save_project() {
                 Ok(_) => self.start_blank_project(),
                 Err(e) => self.status_message = Some(format!("Save failed: {e}")),
             },
             0 => {
-                self.new_after_save = true;
+                self.save.new_after_save = true;
                 self.file_save_as();
                 self.status_message =
                     Some("Choose where to save the project; the new project starts after.".into());
@@ -1961,7 +1963,7 @@ impl SlimphonicApp {
 
     /// Closes the main window, past the unsaved-work question.
     fn quit_now(&mut self, ctx: &egui::Context) {
-        self.quit_allowed = true;
+        self.save.quit_allowed = true;
         ctx.send_viewport_cmd(egui::ViewportCommand::Close);
     }
 }
@@ -2026,7 +2028,7 @@ mod quit_tests {
             modifiers: Default::default(),
         });
         let output = ctx.run(input, |ctx| app.handle_quit_request(ctx));
-        assert!(!app.dialogs.quit_dialog_open && !app.quit_allowed);
+        assert!(!app.dialogs.quit_dialog_open && !app.save.quit_allowed);
         assert!(output.viewport_output[&egui::ViewportId::ROOT]
             .commands
             .contains(&egui::ViewportCommand::WindowLevel(
@@ -2053,10 +2055,10 @@ mod quit_tests {
     fn new_on_a_fresh_app_resets_at_once() {
         let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
         app.add_empty_instrument_track();
-        app.project_dir = Some(std::env::temp_dir());
+        app.save.project_dir = Some(std::env::temp_dir());
         app.mark_saved();
         app.file_new();
-        assert!(app.tracks.is_empty() && app.project_dir.is_none());
+        assert!(app.tracks.is_empty() && app.save.project_dir.is_none());
         assert!(app.app_undo_stack.is_empty() && !app.dialogs.new_project_dialog_open);
         assert!(!app.has_unsaved_work());
         assert_eq!(app.status_message.as_deref(), Some("New project."));
@@ -2085,7 +2087,7 @@ mod quit_tests {
         app.answer_new_project_question(1);
         assert!(app.tracks.is_empty() && !app.has_unsaved_work());
         assert_eq!(app.project_name, "Untitled Project");
-        assert!(app.project_dir.is_none());
+        assert!(app.save.project_dir.is_none());
     }
 
     #[test]
@@ -2095,7 +2097,7 @@ mod quit_tests {
             app.add_empty_instrument_track();
             app.file_new();
             app.answer_new_project_question(0);
-            assert!(app.folder_picker.is_some() && app.new_after_save);
+            assert!(app.folder_picker.is_some() && app.save.new_after_save);
             assert_eq!(app.tracks.len(), 1);
         });
     }
@@ -2119,7 +2121,7 @@ mod quit_tests {
     fn a_saved_project_without_changes_quits_unasked() {
         let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
         app.add_empty_instrument_track();
-        app.project_dir = Some(std::env::temp_dir());
+        app.save.project_dir = Some(std::env::temp_dir());
         app.mark_saved();
         assert!(!app.has_unsaved_work());
         app.add_empty_instrument_track();
@@ -2527,7 +2529,7 @@ mod cpu_popup_tests {
                 open = frame(&mut app, Vec::new());
             }
             assert_eq!(
-                app.plugin_cpu_averages.len(),
+                app.perf.plugin_cpu_averages.len(),
                 1,
                 "the Gate's mean, while open"
             );
@@ -2535,7 +2537,7 @@ mod cpu_popup_tests {
             let total = text_rect(&open, "0.0%").expect("the total, right-aligned");
             assert!(total.left() > title.right(), "{title:?} {total:?}");
             assert!(
-                app.cpu_total_average.mean().is_some(),
+                app.perf.cpu_total_average.mean().is_some(),
                 "the total's mean, while open"
             );
             let memory = text_rect(&open, "Memory").expect("the Memory row");
@@ -2546,8 +2548,11 @@ mod cpu_popup_tests {
                 frame(&mut app, events);
             }
             frame(&mut app, Vec::new());
-            assert!(app.plugin_cpu_averages.is_empty(), "forgotten on close");
-            assert!(app.cpu_total_average.mean().is_none(), "the total too");
+            assert!(
+                app.perf.plugin_cpu_averages.is_empty(),
+                "forgotten on close"
+            );
+            assert!(app.perf.cpu_total_average.mean().is_none(), "the total too");
         });
     }
 }

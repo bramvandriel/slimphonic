@@ -222,8 +222,8 @@ impl SlimphonicApp {
         self.push_wanted_realtime();
         self.push_keep_on_one_core();
         // Once a second while the graph may run: a file read, so not every frame.
-        if cap > 0 && self.ui_time - self.cpu_pressure_read_at.get() >= 1.0 {
-            self.cpu_pressure_read_at.set(self.ui_time);
+        if cap > 0 && self.ui_time - self.perf.cpu_pressure_read_at.get() >= 1.0 {
+            self.perf.cpu_pressure_read_at.set(self.ui_time);
             if let Some(percent) = crate::platform::pressure::cpu_some_avg10() {
                 audio.set_cpu_pressure(percent);
             }

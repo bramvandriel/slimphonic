@@ -1085,7 +1085,7 @@ mod automation_persistence_tests {
             )];
 
             let dir = temp_project_dir("plugin_param");
-            app.project_dir = Some(dir.clone());
+            app.save.project_dir = Some(dir.clone());
             app.save_project().expect("save should succeed");
 
             let mut reloaded = SlimphonicApp::new(egui::Context::default(), None, None);
@@ -1132,7 +1132,7 @@ mod automation_persistence_tests {
             app.create_midi_instance(idx, midi_id, 0.0);
 
             let dir = temp_project_dir("midiclip_note_less");
-            app.project_dir = Some(dir.clone());
+            app.save.project_dir = Some(dir.clone());
             app.save_project().expect("save should succeed");
 
             let mut reloaded = SlimphonicApp::new(egui::Context::default(), None, None);
@@ -1349,7 +1349,7 @@ mod automation_persistence_tests {
 
             // --- Save, then reload into a *fresh* app (simulates close+reopen) ---
             let dir = temp_project_dir("full_demo_song");
-            app.project_dir = Some(dir.clone());
+            app.save.project_dir = Some(dir.clone());
             app.save_project().expect("save should succeed");
 
             let mut reloaded = SlimphonicApp::new(egui::Context::default(), None, None);

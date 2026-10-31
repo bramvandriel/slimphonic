@@ -406,7 +406,8 @@ fn a_restart_is_reported_in_the_status_bar_rate_limited() {
     );
     assert_eq!(fx.activates.load(Ordering::Relaxed), 3, "it did restart");
 
-    app.last_restart_notice = app
+    app.perf.last_restart_notice = app
+        .perf
         .last_restart_notice
         .and_then(|at| at.checked_sub(RESTART_NOTICE_INTERVAL));
     fx.request_restart();

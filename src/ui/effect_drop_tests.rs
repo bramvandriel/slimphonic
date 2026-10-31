@@ -794,7 +794,7 @@ fn saved_rig() -> (egui::Context, SlimphonicApp) {
     app.add_effect_to_chain(&chain.effects, &bundled("slimphonic_gate", "gate.clap"));
     app.add_effect_to_chain(&chain.effects, &bundled("slimphonic_reverb", "reverb.clap"));
     app.select_track(idx);
-    app.project_dir = Some(std::env::temp_dir());
+    app.save.project_dir = Some(std::env::temp_dir());
     for _ in 0..3 {
         frame(&mut app, &ctx, Vec::new());
     }

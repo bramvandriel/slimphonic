@@ -197,12 +197,13 @@ impl SlimphonicApp {
         }
         let now = std::time::Instant::now();
         let notice_due = self
+            .perf
             .last_restart_notice
             .is_none_or(|at| now.saturating_duration_since(at) >= RESTART_NOTICE_INTERVAL);
         let status = problem.or_else(|| restarted_status(&restarted).filter(|_| notice_due));
         if status.is_some() {
             self.status_message = status;
-            self.last_restart_notice = Some(now);
+            self.perf.last_restart_notice = Some(now);
         }
     }
 

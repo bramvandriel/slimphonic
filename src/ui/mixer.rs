@@ -1975,7 +1975,7 @@ mod knob_gesture_tests {
         app.add_track(InstrumentKind::Bus);
         app.add_track(InstrumentKind::Bus);
         app.select_track(0);
-        app.project_dir = Some(std::env::temp_dir());
+        app.save.project_dir = Some(std::env::temp_dir());
         for k in 0..3 {
             run(&mut app, &ctx, k as f64 * 0.01, Vec::new());
         }

@@ -22,7 +22,7 @@ fn input_gain_and_pan_round_trip_through_the_project_file() {
             std::env::temp_dir().join(format!("slimphonic_input_knobs_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        app.project_dir = Some(dir.clone());
+        app.save.project_dir = Some(dir.clone());
         app.save_project().expect("save");
         let file = project::read(&dir).expect("read back");
         assert_eq!(

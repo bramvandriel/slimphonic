@@ -1381,14 +1381,7 @@ struct SlimphonicApp {
     /// (`app_eraser.rs`).
     eraser_sweep: Option<app_eraser::EraserSweep>,
     eraser_stroke: Option<(egui::Pos2, egui::Pos2)>,
-    /// When the status bar last reported a plugin restart
-    /// (`app_plugin_host::RESTART_NOTICE_INTERVAL`).
-    last_restart_notice: Option<std::time::Instant>,
-    /// The watchdog's last heartbeat reading and when it was seen.
-    audio_last_heartbeat: u64,
-    audio_last_heartbeat_seen_at: f64,
-    /// What the real-time warnings already told the user this run.
-    rt_warnings: app_transport::RtWarningState,
+    perf: app_state::PerfReadouts,
     /// Which drained `clap.log` messages reach the status bar
     /// (`drain_plugin_log`).
     plugin_log: plugin_log::LogReporter,
@@ -1421,8 +1414,7 @@ struct SlimphonicApp {
     /// a duplicate-and-move is one undo step. Cleared on every release.
     duplicating_instance: Option<(ClipKind, u64)>,
 
-    /// The open project folder; `None` = scratch.
-    project_dir: Option<PathBuf>,
+    save: app_state::SaveState,
     folder_picker: Option<ui::FolderPicker>,
     /// The Locate picker and Replace dialog of a missing plugin (`app_missing.rs`).
     missing_dialogs: app_missing::MissingDialogs,
@@ -1432,20 +1424,6 @@ struct SlimphonicApp {
     freeze: app_freeze::FreezeState,
     clip_audio: app_clip_audio::ClipAudio,
     bake: app_bake::BakeState,
-    /// The Save As the New question opened starts the new project once it saves.
-    new_after_save: bool,
-    /// The user chose to quit: the next close goes through unasked.
-    quit_allowed: bool,
-    /// The edit revision and plugin hash at the last save/new/open (see
-    /// `differs_from_saved`).
-    saved_state: Option<(u64, u64)>,
-    /// `ui_time` of the last dirty-flag recomputation — see `update`.
-    last_dirty_check: f64,
-    dirty: bool,
-    /// The main window title last sent (`update`): a viewport command
-    /// also requests a repaint, so sending it every frame kept the whole
-    /// app repainting at the display's full rate forever.
-    sent_window_title: String,
 
     renames: app_state::Renames,
     /// The selected placement's screen rect, last frame (`ui/tracks/
@@ -1481,26 +1459,8 @@ struct SlimphonicApp {
     buffer_size_frames: Option<u32>,
     /// The Audio popup's Threads choice (`settings::save_threads` on change).
     threads: settings::Threads,
-    /// `ui_time` of the last CPU pressure reading handed to the engine
-    /// (`push_graph_settings`, once a second).
-    cpu_pressure_read_at: std::cell::Cell<f64>,
-    /// The most workers a block used lately and when it was seen, so the
-    /// Audio popup's "using k of N cores" holds a spike for a moment.
-    graph_workers_shown: (usize, std::time::Instant),
-    /// A Stop already asked the refused workers for real-time again.
-    rt_retry_tried: bool,
     /// The running "Increase DAW priority" pkexec call.
     rt_raise: Option<crate::app_rt_raise::RaiseJob>,
-    /// Ballistics for the top bar's CPU light.
-    cpu_load_peak_hold: metering::PeakHold,
-    /// Each plugin's CPU load averaged over the last second for the CPU
-    /// dropdown, keyed by a stable id; only kept while it is open.
-    plugin_cpu_averages: std::collections::HashMap<String, metering::WindowedAverage>,
-    /// The engine's whole CPU load, averaged the same way for the dropdown's
-    /// title; reset when it closes.
-    cpu_total_average: metering::WindowedAverage,
-    /// The CPU dropdown's memory row: last reading (MB) and when it was read.
-    memory_reading: Option<(Option<f64>, std::time::Instant)>,
     audio_error: Option<String>,
     midi: midi::MidiManager,
 
@@ -1647,10 +1607,7 @@ impl SlimphonicApp {
             status_message: (!start_up_message.is_empty()).then(|| start_up_message.join("  ")),
             eraser_sweep: None,
             eraser_stroke: None,
-            last_restart_notice: None,
-            audio_last_heartbeat: 0,
-            audio_last_heartbeat_seen_at: 0.0,
-            rt_warnings: Default::default(),
+            perf: app_state::PerfReadouts::new(),
             plugin_log: Default::default(),
             smoke: None,
             left_tab: ui::LeftTab::Samples,
@@ -1668,19 +1625,13 @@ impl SlimphonicApp {
             app_undo_group_depth: 0,
             plugin_change_open: false,
             duplicating_instance: None,
-            project_dir: None,
+            save: app_state::SaveState::new(),
             folder_picker: None,
             missing_dialogs: Default::default(),
             export_dialog: None,
             freeze: app_freeze::FreezeState::new(),
             clip_audio: Default::default(),
             bake: app_bake::BakeState::default(),
-            new_after_save: false,
-            quit_allowed: false,
-            saved_state: None,
-            last_dirty_check: f64::NEG_INFINITY,
-            sent_window_title: String::new(),
-            dirty: false,
             renames: app_state::Renames::new(),
             selected_clip_rect: None,
             tracks_scroll_y: 0.0,
@@ -1694,17 +1645,7 @@ impl SlimphonicApp {
             count_in: app_follow::CountIn::default(),
             buffer_size_frames: audio.as_ref().and_then(|a| a.buffer_size_frames),
             threads: settings::load_threads(),
-            cpu_pressure_read_at: std::cell::Cell::new(f64::NEG_INFINITY),
-            graph_workers_shown: (0, std::time::Instant::now()),
-            rt_retry_tried: false,
             rt_raise: None,
-            cpu_load_peak_hold: metering::PeakHold::new(
-                metering::CPU_LOAD_HOLD_SECONDS,
-                metering::CPU_LOAD_DECAY_PERCENT_PER_SECOND,
-            ),
-            plugin_cpu_averages: std::collections::HashMap::new(),
-            cpu_total_average: metering::WindowedAverage::new(metering::CPU_AVERAGE_WINDOW_SECONDS),
-            memory_reading: None,
             audio,
             audio_error,
             midi,
@@ -2065,30 +2006,30 @@ impl eframe::App for SlimphonicApp {
 
         // Unsaved-changes indicator + window title, re-fingerprinted a few
         // times a second (it hashes every plugin's state).
-        if self.project_dir.is_none() {
-            self.dirty = false;
+        if self.save.project_dir.is_none() {
+            self.save.dirty = false;
         }
         // A frozen track's sources are checked in the same pass, saved or not.
-        if self.ui_time - self.last_dirty_check >= DIRTY_CHECK_INTERVAL_SECS
-            && (self.project_dir.is_some() || self.tracks.iter().any(|t| t.is_frozen()))
+        if self.ui_time - self.save.last_dirty_check >= DIRTY_CHECK_INTERVAL_SECS
+            && (self.save.project_dir.is_some() || self.tracks.iter().any(|t| t.is_frozen()))
         {
-            self.last_dirty_check = self.ui_time;
-            if self.project_dir.is_some() {
-                self.dirty = self.differs_from_saved();
+            self.save.last_dirty_check = self.ui_time;
+            if self.save.project_dir.is_some() {
+                self.save.dirty = self.differs_from_saved();
             }
             self.check_frozen_stale(self.change_key());
         }
-        let title = match &self.project_dir {
+        let title = match &self.save.project_dir {
             Some(_) => format!(
                 "Slimphonic - {}{}",
                 self.project_name,
-                if self.dirty { " *" } else { "" }
+                if self.save.dirty { " *" } else { "" }
             ),
             None => "Slimphonic".to_string(),
         };
-        if title != self.sent_window_title {
+        if title != self.save.sent_window_title {
             ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
-            self.sent_window_title = title;
+            self.save.sent_window_title = title;
         }
 
         let pointer_pos = ctx.input(|i| i.pointer.interact_pos());

@@ -26,7 +26,7 @@ fn save_as_keeps_the_open_project_and_reloads_it_intact() {
         app.save_project_as(dir.clone()).expect("save as");
         assert_eq!(app.tracks.len(), track_count, "nothing may be cleared");
         assert_eq!(app.midi_library.len(), 1);
-        assert_eq!(app.project_dir.as_deref(), Some(dir.as_path()));
+        assert_eq!(app.save.project_dir.as_deref(), Some(dir.as_path()));
         assert!(is_project_dir(&dir));
 
         let mut reopened = SlimphonicApp::new(egui::Context::default(), None, None);
@@ -560,7 +560,10 @@ fn save_as_refuses_a_folder_holding_another_project_but_resaves_its_own() {
         let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
         app.add_track(InstrumentKind::Bus);
         assert!(app.save_project_as(other.clone()).is_err());
-        assert_eq!(app.project_dir, None, "a refused Save As changes nothing");
+        assert_eq!(
+            app.save.project_dir, None,
+            "a refused Save As changes nothing"
+        );
 
         let own = empty_dir("own");
         app.save_project_as(own.clone()).expect("save as");

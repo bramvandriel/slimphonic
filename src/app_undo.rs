@@ -1196,8 +1196,8 @@ impl SlimphonicApp {
     /// Marks the current state as the last saved one (after a save, or a
     /// fresh New/Open).
     pub(crate) fn mark_saved(&mut self) {
-        self.saved_state = Some((crate::edit_history::edit_revision(), self.plugin_hash()));
-        self.last_dirty_check = f64::NEG_INFINITY;
+        self.save.saved_state = Some((crate::edit_history::edit_revision(), self.plugin_hash()));
+        self.save.last_dirty_check = f64::NEG_INFINITY;
     }
 
     /// A 64-bit hash of every plugin's state: params, dirty epoch and effect chain, hashed
@@ -1250,7 +1250,7 @@ impl SlimphonicApp {
     /// Whether the session differs from its last save: an undo step made, undone or redone
     /// since (`edit_history::edit_revision`), or a plugin's own state changed.
     pub(crate) fn differs_from_saved(&self) -> bool {
-        self.saved_state != Some((crate::edit_history::edit_revision(), self.plugin_hash()))
+        self.save.saved_state != Some((crate::edit_history::edit_revision(), self.plugin_hash()))
     }
 
     /// One number for "an input of a frozen track may have changed": the edit revision, the
@@ -1623,7 +1623,7 @@ mod unsaved_plugin_state_tests {
             .track
             .effects
             .edit(|chain| chain.extend(slots));
-        app.project_dir = Some(std::env::temp_dir());
+        app.save.project_dir = Some(std::env::temp_dir());
         app.mark_saved();
         assert!(!app.has_unsaved_work());
         app
@@ -1707,7 +1707,7 @@ mod unsaved_plugin_state_tests {
             state.answers.lock_ignore_poison().push(c"clap.state");
             let mut app = saved_project_with(vec![fake_slot(state.clone())]);
             let dir = temp_dir("mark_dirty");
-            app.project_dir = Some(dir.clone());
+            app.save.project_dir = Some(dir.clone());
             app.save_project().expect("save should succeed");
             assert!(!app.has_unsaved_work());
 
@@ -1764,7 +1764,7 @@ mod unsaved_plugin_state_tests {
             chain.effects.snapshot()[0].controls[0].value.set(0.3);
 
             let dir = temp_dir("open");
-            app.project_dir = Some(dir.clone());
+            app.save.project_dir = Some(dir.clone());
             app.save_project().expect("save should succeed");
             assert!(!app.has_unsaved_work());
 
@@ -1863,7 +1863,7 @@ mod unsaved_rule_tests {
 
     fn app() -> SlimphonicApp {
         let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
-        app.project_dir = Some(std::env::temp_dir());
+        app.save.project_dir = Some(std::env::temp_dir());
         app.mark_saved();
         app
     }
@@ -2008,7 +2008,7 @@ mod unsaved_rule_tests {
             let mut a = app();
             a.add_track(InstrumentKind::Bus);
             a.push_app_undo();
-            a.project_dir = Some(dir.0.clone());
+            a.save.project_dir = Some(dir.0.clone());
             a.save_project().expect("save should succeed");
             assert!(!a.has_unsaved_work());
 
@@ -2052,7 +2052,7 @@ mod song_settings_tests {
 
     fn app() -> SlimphonicApp {
         let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
-        app.project_dir = Some(std::env::temp_dir());
+        app.save.project_dir = Some(std::env::temp_dir());
         app.mark_saved();
         app
     }
@@ -2144,7 +2144,7 @@ mod name_lane_target_tests {
 
     fn app() -> SlimphonicApp {
         let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
-        app.project_dir = Some(std::env::temp_dir());
+        app.save.project_dir = Some(std::env::temp_dir());
         app.mark_saved();
         app
     }

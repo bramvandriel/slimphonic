@@ -385,7 +385,7 @@ impl SlimphonicApp {
     /// (see `realtime_status_message`).
     pub(crate) fn check_realtime_status(&mut self) {
         let status = crate::rt_priority::rt_status();
-        if let Some(message) = realtime_status_message(&status, &mut self.rt_warnings) {
+        if let Some(message) = realtime_status_message(&status, &mut self.perf.rt_warnings) {
             self.status_message = Some(message.to_string());
         }
     }
@@ -405,12 +405,12 @@ impl SlimphonicApp {
         let internal_error = audio.take_needs_rebuild();
         let hb = audio.heartbeat();
         if !internal_error {
-            if hb != self.audio_last_heartbeat {
-                self.audio_last_heartbeat = hb;
-                self.audio_last_heartbeat_seen_at = self.ui_time;
+            if hb != self.perf.audio_last_heartbeat {
+                self.perf.audio_last_heartbeat = hb;
+                self.perf.audio_last_heartbeat_seen_at = self.ui_time;
                 return;
             }
-            if self.ui_time - self.audio_last_heartbeat_seen_at < WATCHDOG_TIMEOUT_SECS {
+            if self.ui_time - self.perf.audio_last_heartbeat_seen_at < WATCHDOG_TIMEOUT_SECS {
                 return;
             }
         }
@@ -420,7 +420,7 @@ impl SlimphonicApp {
         let cause = if internal_error {
             "callback kept panicking".to_string()
         } else {
-            let stalled_secs = self.ui_time - self.audio_last_heartbeat_seen_at;
+            let stalled_secs = self.ui_time - self.perf.audio_last_heartbeat_seen_at;
             format!("callback stalled for {stalled_secs:.2}s (heartbeat stuck at {hb})")
         };
         eprintln!(
@@ -452,8 +452,8 @@ impl SlimphonicApp {
         };
         // Fresh window either way, so a failed rebuild retries after a full
         // timeout, not every frame.
-        self.audio_last_heartbeat = audio.heartbeat();
-        self.audio_last_heartbeat_seen_at = self.ui_time;
+        self.perf.audio_last_heartbeat = audio.heartbeat();
+        self.perf.audio_last_heartbeat_seen_at = self.ui_time;
     }
 }
 

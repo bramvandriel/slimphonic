@@ -98,7 +98,7 @@ impl SlimphonicApp {
         }
         if let Some(pool) = crate::clap_host::global_thread_pool_if_built() {
             if pool.retry_refused_realtime(self.playing) {
-                self.rt_retry_tried = true;
+                self.perf.rt_retry_tried = true;
             }
         }
     }
@@ -110,7 +110,7 @@ impl SlimphonicApp {
         };
         raise_button_shown(
             self.threads == crate::settings::Threads::Auto,
-            self.rt_retry_tried,
+            self.perf.rt_retry_tried,
             pool.real_time_workers(),
             pool.wanted_realtime(),
             self.rt_raise.is_some(),
@@ -144,7 +144,7 @@ impl SlimphonicApp {
                 // rtkit restarted with other limits: read them again and
                 // let every worker ask.
                 crate::platform::rt::reset_rtkit_limits();
-                self.rt_retry_tried = false;
+                self.perf.rt_retry_tried = false;
                 if let Some(pool) = crate::clap_host::global_thread_pool_if_built() {
                     pool.rejoin_workers();
                 }
@@ -219,7 +219,7 @@ mod tests {
         crate::settings::with_temp_config_home(|| {
             for code in [126, 127] {
                 let mut app = app();
-                app.rt_retry_tried = true;
+                app.perf.rt_retry_tried = true;
                 app.start_priority_raise_with(move || Ok(Some(code)));
                 finish(&mut app);
                 assert!(app.status_message.is_none());
@@ -227,7 +227,7 @@ mod tests {
                 // one that clears this; the pool's generation is global, and
                 // any test opening an engine bumps it, so it cannot witness
                 // the absence of a rejoin here.
-                assert!(app.rt_retry_tried, "the button stays");
+                assert!(app.perf.rt_retry_tried, "the button stays");
             }
         });
     }
@@ -251,7 +251,7 @@ mod tests {
         crate::settings::with_temp_config_home(|| {
             crate::clap_host::global_thread_pool();
             let mut app = app();
-            app.rt_retry_tried = true;
+            app.perf.rt_retry_tried = true;
             let generation = crate::clap_host::global_thread_pool_context_generation();
             let resets =
                 || crate::platform::rt::RTKIT_RESETS.load(std::sync::atomic::Ordering::Relaxed);
@@ -263,7 +263,7 @@ mod tests {
                 crate::clap_host::global_thread_pool_context_generation() > generation,
                 "a new context generation went out"
             );
-            assert!(!app.rt_retry_tried, "the button is gone");
+            assert!(!app.perf.rt_retry_tried, "the button is gone");
         });
     }
 

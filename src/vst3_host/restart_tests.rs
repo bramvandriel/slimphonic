@@ -490,7 +490,7 @@ fn a_refused_reactivation_leaves_it_inactive_with_a_status_line() {
     state.clear_fail();
     state.request_restart(RESTART_LATENCY_CHANGED);
     // Past the notice interval the problem line started.
-    app.last_restart_notice = None;
+    app.perf.last_restart_notice = None;
     app.service_plugin_callbacks();
     assert_eq!(app.status_message.as_deref(), Some("Fake VST3 restarted."));
     process(&slot, &mut buffer, None);

@@ -2476,7 +2476,7 @@ impl SlimphonicApp {
                     return;
                 }
 
-                if let Some(dir) = self.project_dir.clone() {
+                if let Some(dir) = self.save.project_dir.clone() {
                     ui.add(egui::Label::new(dir.display().to_string()).truncate())
                         .on_hover_text(dir.display().to_string());
                     let clean_up = ui.button(format!("{} Clean Up Unused WAVs", icons::BROOM_SLOT));
@@ -3160,7 +3160,8 @@ impl SlimphonicApp {
 
     /// Where the libraries dialog's Add tab starts browsing.
     fn library_dialog_start(&self) -> PathBuf {
-        self.project_dir
+        self.save
+            .project_dir
             .clone()
             .or_else(|| std::env::current_dir().ok())
             .unwrap_or_else(|| PathBuf::from("/"))

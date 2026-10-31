@@ -79,7 +79,7 @@ fn a_route_to_a_track_id_that_no_longer_exists_is_dropped_and_reported() {
         }];
 
         let dir = temp_project_dir("route");
-        app.project_dir = Some(dir.clone());
+        app.save.project_dir = Some(dir.clone());
         app.save_project().expect("save should succeed");
 
         // Hand-corrupt the saved route to point at a track index
@@ -119,7 +119,7 @@ fn a_midi_instance_pointing_at_a_missing_clip_is_dropped_and_reported() {
         app.create_midi_instance(idx, midi_id, 0.0);
 
         let dir = temp_project_dir("midi_instance");
-        app.project_dir = Some(dir.clone());
+        app.save.project_dir = Some(dir.clone());
         app.save_project().expect("save should succeed");
 
         // Hand-corrupt the placement to reference a clip id that was
