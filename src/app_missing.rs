@@ -149,9 +149,7 @@ impl SlimphonicApp {
             }
             MissingAction::Install => {
                 if let Some(id) = self.install_entry_for(&missing) {
-                    self.left_tab = crate::ui::LeftTab::Web;
-                    self.web_tab.selected_entry = Some(id.clone());
-                    self.web_tab.inspector = Some(id);
+                    self.open_plugin_manager_at(id);
                 }
             }
             MissingAction::Replace => {

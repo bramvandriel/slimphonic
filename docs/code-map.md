@@ -38,7 +38,7 @@ comment and its public items. "Area" is the document to read before changing it.
 | `app_tracks.rs` | Track and instrument/plugin lifecycle: add/remove/reorder, load instruments and effects, editor GUI lifecycle. | `docs/session-model.md` |
 | `app_transport.rs` | The main song transport: play/pause, stop, audio-callback watchdog, song and loop length helpers; `push_song_loop` pushes the Tracks range, or clip play's span while it runs. | `docs/session-model.md` |
 | `app_undo.rs` | App-level undo/redo: snapshot types and the snapshot, push and restore machinery. | `docs/session-model.md` |
-| `app_web_catalog.rs` | The Web tab's session model: catalogue, install jobs per entry, entry status, install records in settings. | `src/web_catalog/CLAUDE.md` |
+| `app_web_catalog.rs` | The plugin catalogue's session model: catalogue, install jobs per entry, entry status, install records in settings. | `src/web_catalog/CLAUDE.md` |
 | `atomic_value.rs` | `AtomicF32`: lock-free f32 storage shared between the GUI and the audio callback. | `src/audio/CLAUDE.md` |
 | `audio_input.rs` | Backend-agnostic half of audio input capture for a Recording track's external input. | `src/audio_input/CLAUDE.md` |
 | `audio_role.rs` | `run_as_audio_role`: runs a plugin's audio-thread-only calls off the main thread when no audio thread processes it. | `docs/plugin-hosting.md` |
@@ -144,7 +144,7 @@ Submodules of the same-named file in the table above, unless noted.
 | `app_samples/` | Tests for sample playback (`app_samples.rs`). | `docs/session-model.md` |
 | `app_tracks/` | Tests for the editor-window policy, hidden editors and parameter rescans (`app_tracks.rs`). | `docs/session-model.md` |
 | `app_undo/` | Tests for effect-chain undo (`app_undo.rs`). | `docs/session-model.md` |
-| `app_web_catalog/` | Tests for the Web tab session model (`app_web_catalog.rs`). | `src/web_catalog/CLAUDE.md` |
+| `app_web_catalog/` | Tests for the plugin catalogue's session model (`app_web_catalog.rs`). | `src/web_catalog/CLAUDE.md` |
 | `audio/` | Audio engine internals: track handles, scheduling, track graph, metronome, preview, dropout counters, test signals, tests. | `src/audio/CLAUDE.md` |
 | `automation/` | The LFO-macher's pure model and renderer (`lfo.rs`) and the overlap crossfade (`blend.rs`), submodules of `automation.rs`. | `src/midi_generator/CLAUDE.md` |
 | `audio_backend/` | The `AudioBackend` trait, the cpal/pulse implementation and the fake backend for tests. | `src/audio/CLAUDE.md` |

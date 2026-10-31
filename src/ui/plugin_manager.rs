@@ -298,6 +298,15 @@ impl SlimphonicApp {
         self.web_tab.manager.get_or_insert_with(Default::default);
     }
 
+    /// Opens the Manage plugins dialog on the catalogue entry `catalog_id`.
+    pub(crate) fn open_plugin_manager_at(&mut self, catalog_id: String) {
+        self.open_plugin_manager();
+        if let Some(manager) = &mut self.web_tab.manager {
+            manager.selected = Some(ManagedItem::Entry(catalog_id));
+            manager.filter.clear();
+        }
+    }
+
     /// Draws the Manage plugins dialog, if open, as its own native window.
     pub(crate) fn draw_plugin_manager(&mut self, ctx: &egui::Context) {
         let Some(selected) = self.web_tab.manager.as_ref().map(|m| m.selected.clone()) else {

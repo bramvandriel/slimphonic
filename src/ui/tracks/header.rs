@@ -100,7 +100,7 @@ pub(super) enum PickedInstrument {
 }
 
 /// The one instrument-picker menu: every discovered instrument plugin in
-/// the Insts tab's order (both read `available_plugins` directly).
+/// the Instruments tab's order (both read `available_plugins` directly).
 /// Shared by a track's "Change Instrument" submenu and an empty
 /// Instrument track's name button.
 pub(super) fn instrument_picker_ui(

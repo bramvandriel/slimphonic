@@ -195,7 +195,8 @@ descriptions like "the left panel". Each region in full: `src/ui/CLAUDE.md`.
 - **Status bar** (id `"feedback_row"`) — full width, below the Top menu:
   transient feedback only. Not a right-click menu.
 - **Browser** (`ui/file_browser.rs`) — left: the Samples, Instruments,
-  Effects, Clips and Web tabs.
+  Effects and Clips tabs (the plugin catalogue lives in the Instruments and Effects
+  tabs' "From web" section and the Manage plugins dialog).
 - **Tracks** (`ui/tracks.rs`) — the track list, one row per `Track`, with
   its timeline lane. Deliberately not called "Sequencer."
 - **Mixer** (`ui/mixer.rs`) — right: one row per track, aligned with the

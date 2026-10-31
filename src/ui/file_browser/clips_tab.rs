@@ -216,7 +216,7 @@ impl SlimphonicApp {
         let mut order: Vec<ClipsNavItem> = Vec::new();
 
         // `auto_shrink([false, true])`: see the sibling
-        // comment on the Insts/Effects list's own
+        // comment on the Instruments/Effects list's own
         // `ScrollArea` for why this matters.
         egui::ScrollArea::vertical()
             .auto_shrink([false, true])

@@ -1,4 +1,4 @@
-//! The Insts and Effects tabs: `draw_plugin_tab`, the plugin and MIDI file browsers.
+//! The Instruments and Effects tabs: `draw_plugin_tab`, the plugin and MIDI file browsers.
 
 use super::*;
 
@@ -28,7 +28,7 @@ impl SlimphonicApp {
             .map(NavItem::Item)
     }
 
-    /// The Insts (`instruments`) or Effects tab: the "Native" and
+    /// The Instruments (`instruments`) or Effects tab: the "Native" and
     /// "Discovered" lists, "Browse for more", and keyboard navigation
     /// across all three. Returns the plugin a double-click or Enter
     /// activated (the selection is then cleared, so the Enter doesn't
@@ -188,7 +188,6 @@ impl SlimphonicApp {
                 selection = Some(NavItem::Web(id));
             }
         }
-        super::super::web_tab::draw_download_confirm(ui.ctx(), self);
         if let Some(plugin) = select {
             selection = Some(NavItem::Item(plugin));
         }
@@ -239,7 +238,7 @@ impl SlimphonicApp {
         activate
     }
 
-    /// The "browse anywhere on disk" section shared by the Insts and
+    /// The "browse anywhere on disk" section shared by the Instruments and
     /// Effects tabs, filtered by `want_instruments`. Rows go onto `order`;
     /// a click writes `select`, a double-click `activate`, for the caller.
     #[allow(clippy::too_many_arguments)]
@@ -286,7 +285,7 @@ impl SlimphonicApp {
         };
         egui::ScrollArea::vertical()
             .id_salt(scroll_salt)
-            // See the sibling comment on the Insts/Effects list's own
+            // See the sibling comment on the Instruments/Effects list's own
             // `ScrollArea` for why this matters.
             .auto_shrink([false, true])
             .show(ui, |ui| {
@@ -356,7 +355,7 @@ impl SlimphonicApp {
             .collect();
         egui::ScrollArea::vertical()
             .id_salt("midi_browse_scroll")
-            // See the sibling comment on the Insts/Effects list's own
+            // See the sibling comment on the Instruments/Effects list's own
             // `ScrollArea` for why this matters.
             .auto_shrink([false, true])
             .show(ui, |ui| {
@@ -408,7 +407,7 @@ impl SlimphonicApp {
             });
     }
 
-    /// The Insts tab: `draw_plugin_tab` for instruments; activating one adds
+    /// The Instruments tab: `draw_plugin_tab` for instruments; activating one adds
     /// a track with it.
     pub(super) fn draw_instruments_tab(&mut self, ui: &mut egui::Ui) {
         // Instruments only (Bus/Sample quick-adds live in the

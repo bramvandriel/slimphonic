@@ -2056,6 +2056,15 @@ Added the same evening: a `manual-link` entry
     G2 `54a41503` (Keys Keep Tempo, opt-in; shelved in the 20261029 review fixes,
     see that entry).
   - **Not built:** slicing, and crop rendering (dropped by Bram).
+- **20261031. Browser tree and Manage plugins** (Bram's asks, no plan file). The Samples and
+  Clips tabs tidied (broom on the Project heading, a Libraries heading); the Instruments and
+  Effects tabs became one tree each (Native, Discovered, From web with Editor's picks / All
+  other, Hidden), the From web rows drawn by the old Web tab's row code; both tabs end in a
+  "Manage plugins" button opening `ui/plugin_manager.rs` (Instruments / Effects / Both, each
+  System-installed / Slimphonic-managed / Not yet installed, details and actions on the
+  right). The Web tab was then removed and the Insts tab renamed Instruments (the Browser's
+  minimum width 227 to 237 pt for it); a missing plugin's Install opens the dialog on its
+  entry. The separate Details window stays for a From web row.
 - **20261030. Compartments** (`plans/20261030.Compartments.md` v3, reviewed once; built
   2026-10-30 and 31, one implementer per unit, each a pure move or a compiler-checked regroup,
   test count unchanged). Shipped:

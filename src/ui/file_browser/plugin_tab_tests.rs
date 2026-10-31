@@ -77,6 +77,6 @@ fn the_effects_tab_keeps_its_own_selection_and_moves_it_with_the_arrows() {
     }
     assert!(
         app.browser_selection.instrument.is_none(),
-        "the Insts tab is untouched"
+        "the Instruments tab is untouched"
     );
 }

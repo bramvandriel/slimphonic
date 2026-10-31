@@ -64,7 +64,7 @@ so commit the rebuilt binary together with its source.
 
 ## The plugin catalogue
 
-The Web tab's list of installable plugins is not edited here: additions
+The list of installable plugins (the Instruments and Effects tabs' From web section) is not edited here: additions
 and corrections go to
 [slimphonic-catalog](https://github.com/bramvandriel/slimphonic-catalog),
 and `catalog/linux.json` is synced from it (see `CLAUDE.md`, "Established

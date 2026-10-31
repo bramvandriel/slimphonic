@@ -531,7 +531,7 @@ impl SlimphonicApp {
                     false
                 }
             }
-            LeftTab::Instruments | LeftTab::Effects | LeftTab::Web => false,
+            LeftTab::Instruments | LeftTab::Effects => false,
         }
     }
 

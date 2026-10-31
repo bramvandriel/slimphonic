@@ -1,4 +1,4 @@
-//! The left navigation panel — Samples/Insts/Effects/Clips tabs — plus the
+//! The left navigation panel — Samples/Instruments/Effects/Clips tabs — plus the
 //! directory-browsing state and plugin-discovery helpers it's built on.
 
 use crate::ui::icons;
@@ -60,7 +60,7 @@ mod search_skips_collapsing_header_tests;
 mod handle_list_navigation_tests;
 
 /// Browses the real filesystem from the launch directory, for the
-/// Insts/Effects "find a plugin anywhere" section and the Clips tab's
+/// Instruments/Effects "find a plugin anywhere" section and the Clips tab's
 /// MIDI-file import browser. The Samples tab browses configured
 /// `SampleLibrary` roots instead.
 pub(crate) struct FileBrowser {
@@ -196,11 +196,11 @@ fn browser_filter_box(ui: &mut egui::Ui, text: &mut String) -> (egui::Response, 
 }
 
 /// The Browser's tab labels, left to right (the order of the tabs array in `draw_file_browser`).
-pub(crate) const BROWSER_TAB_LABELS: [&str; 5] = ["Samples", "Insts", "Effects", "Clips", "Web"];
+pub(crate) const BROWSER_TAB_LABELS: [&str; 4] = ["Samples", "Instruments", "Effects", "Clips"];
 
 /// The Browser's narrowest width: the tab strip squeezed to one space of padding each side
-/// (223 pt measured by `widgets/tabs.rs`, plus 4 pt of margin).
-pub(crate) const BROWSER_MIN_WIDTH: f32 = 227.0;
+/// (233 pt measured by `widgets/tabs.rs`, plus 4 pt of margin).
+pub(crate) const BROWSER_MIN_WIDTH: f32 = 237.0;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(crate) enum LeftTab {
@@ -209,8 +209,6 @@ pub(crate) enum LeftTab {
     Effects,
     /// "Clips": anything droppable on a track, grouped by kind.
     Clips,
-    /// "Web": the catalogue of installable plugins (`web_tab.rs`).
-    Web,
 }
 
 /// One filter/search string per Browser tab — a plain, single-key
@@ -227,7 +225,6 @@ pub(crate) struct BrowserFilters {
     instruments: String,
     effects: String,
     clips: String,
-    web: String,
 }
 
 impl BrowserFilters {
@@ -237,7 +234,6 @@ impl BrowserFilters {
             LeftTab::Instruments => &self.instruments,
             LeftTab::Effects => &self.effects,
             LeftTab::Clips => &self.clips,
-            LeftTab::Web => &self.web,
         }
     }
 
@@ -247,7 +243,6 @@ impl BrowserFilters {
             LeftTab::Instruments => &mut self.instruments,
             LeftTab::Effects => &mut self.effects,
             LeftTab::Clips => &mut self.clips,
-            LeftTab::Web => &mut self.web,
         }
     }
 }
@@ -299,7 +294,7 @@ pub(crate) fn truncating_label(
 }
 
 impl SlimphonicApp {
-    /// The Browser: Samples/Insts/Effects/Clips tabs.
+    /// The Browser: Samples/Instruments/Effects/Clips tabs.
     pub(crate) fn draw_file_browser(&mut self, ctx: &egui::Context) {
         let side_panel_frame =
             egui::Frame::side_top_panel(&ctx.style()).inner_margin(egui::Margin::same(8.0));
@@ -315,7 +310,6 @@ impl SlimphonicApp {
                     LeftTab::Instruments,
                     LeftTab::Effects,
                     LeftTab::Clips,
-                    LeftTab::Web,
                 ];
                 let selected = tabs.iter().position(|t| *t == self.left_tab).unwrap_or(0);
                 let (_, strip) = browser_heading_and_tabs(ui, selected);
@@ -363,8 +357,6 @@ impl SlimphonicApp {
                     LeftTab::Effects => self.draw_effects_tab(ui),
 
                     LeftTab::Clips => self.draw_clips_tab(ui),
-
-                    LeftTab::Web => super::web_tab::draw_web_tab(ui, self),
                 }
             });
 
@@ -397,7 +389,7 @@ mod folder_browser_pick_tests;
 #[cfg(test)]
 mod clip_context_menu_tests;
 
-/// The Insts and Effects tabs share `draw_plugin_tab`; these drive it
+/// The Instruments and Effects tabs share `draw_plugin_tab`; these drive it
 /// through the real Browser.
 /// The Effects tab lists "Discovered" plugins under category groups, and
 /// flat while a query is typed; the Instruments tab is always flat.

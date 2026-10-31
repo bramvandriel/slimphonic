@@ -390,14 +390,14 @@ mod tests {
         let mut out = None;
         let _ = ctx.run(egui::RawInput::default(), |ctx| {
             egui::SidePanel::left("probe")
-                .exact_width(200.0)
+                .exact_width(crate::ui::file_browser::BROWSER_MIN_WIDTH)
                 .show(ctx, |ui| {
                     let row = ui.max_rect();
                     let strip = ui
                         .horizontal(|ui| {
                             tab_strip(
                                 ui,
-                                &["Samples", "Insts", "Effects", "Clips"],
+                                &crate::ui::file_browser::BROWSER_TAB_LABELS,
                                 1,
                                 TAB_STRIP_HEIGHT,
                                 None,
@@ -464,12 +464,12 @@ mod tests {
         }
     }
 
-    /// The Browser's minimum width keeps all five tabs inside the row with at least the
+    /// The Browser's minimum width keeps all four tabs inside the row with at least the
     /// floor of their padding (one space each side), and is not wasteful.
     #[test]
-    fn the_fifth_tab_fits_the_browsers_minimum_width() {
+    fn the_last_tab_fits_the_browsers_minimum_width() {
         use crate::ui::file_browser::{BROWSER_MIN_WIDTH, BROWSER_TAB_LABELS};
-        assert_eq!(BROWSER_TAB_LABELS.len(), 5);
+        assert_eq!(BROWSER_TAB_LABELS.len(), 4);
         let ctx = crate::fonts::context();
         let font = egui::FontId::proportional(crate::UI_FONT_SIZE);
         let tightest = width_with_padding(&BROWSER_TAB_LABELS, tab_pad_floor(&ctx, &font));
@@ -480,7 +480,7 @@ mod tests {
         let (rects, row) = browser_strip(BROWSER_MIN_WIDTH, &BROWSER_TAB_LABELS);
         assert!(
             rects.last().unwrap().right() <= row.right() + 0.01,
-            "Web tab overflows: {rects:?} {row:?}"
+            "the last tab overflows: {rects:?} {row:?}"
         );
         // Not wasteful either: a little narrower is cramped.
         assert!(tightest > BROWSER_MIN_WIDTH - 10.0, "needs only {tightest}");
@@ -511,7 +511,7 @@ mod tests {
         let ctx = crate::fonts::context();
         let font = egui::FontId::proportional(crate::UI_FONT_SIZE);
         let one_space = crate::fonts::text_breathing_room(&ctx, &font) / 2.0;
-        let labels = ["Samples", "Insts", "Effects", "Clips"];
+        let labels = ["Samples", "Instruments", "Effects", "Clips"];
         let (rects, _) = browser_strip(60.0, &labels);
         for (rect, label) in rects.iter().zip(labels) {
             let text = ctx.fonts(|f| {

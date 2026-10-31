@@ -86,7 +86,7 @@ Paths are relative to `src/`.
 | `app_transport.rs` | The song transport: play/pause, stop, the audio-callback watchdog, song and loop-length helpers. |
 | `app_undo.rs` | App-level undo/redo: the snapshot types and the snapshot, push and restore machinery. |
 | `app_undo/effect_chain_undo_tests.rs` | Test-only: effect-chain add, remove and reorder as undo steps, on a track and on Master. |
-| `app_web_catalog.rs` | The Web tab's session model: catalogue, one `InstallJob` per entry, `status_of`; also in `src/web_catalog/CLAUDE.md`. |
+| `app_web_catalog.rs` | The plugin catalogue's session model: catalogue, one `InstallJob` per entry, `status_of`; also in `src/web_catalog/CLAUDE.md`. |
 | `app_web_catalog/tests.rs` | Test-only: `WebCatalog` and its worker against a fake `curl`; no network. |
 | `main.rs` | Type definitions (`Track`, `TrackKind`, `SlimphonicApp`, ...), shared UI constants and the top-level `eframe::App::update` glue. |
 
@@ -341,7 +341,7 @@ S.MainRsRefactor.md`, a pure file move with no behavior change):
 - `app_smoke.rs` — `SLIMPHONIC_SMOKE` mode: builds a tiny song in
   memory, plays it, reports the dropout counters and closes (the
   ritual's smoke run, see the root `CLAUDE.md`, "Established conventions").
-- `app_web_catalog.rs` — the Web tab's session model: `WebCatalog`
+- `app_web_catalog.rs` — the plugin catalogue's session model: `WebCatalog`
   (the catalogue, one `InstallJob` state machine per entry being
   installed or removed, `status_of` for what a row shows, the GitHub
   Refresh and picture state). The worker thread never touches the

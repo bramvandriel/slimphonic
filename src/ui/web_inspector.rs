@@ -5,10 +5,10 @@
 //!
 //! `plans/20261009.WebPluginCatalog.md` section 2.6.
 
-use super::file_browser::{open_url, LeftTab};
+use super::file_browser::open_url;
 use super::web_tab::{
-    apply, download_fraction, draw_download_bar, draw_download_confirm, format_size, row_actions,
-    row_status, state_label, RowAction,
+    apply, download_fraction, draw_download_bar, format_size, row_actions, row_status, state_label,
+    RowAction,
 };
 use super::window_placement::EditorWindow;
 use crate::app_web_catalog::{EntryStatus, GitHubView, JobState, RefreshState};
@@ -548,10 +548,6 @@ impl SlimphonicApp {
         }
         if close {
             self.web_tab.inspector = None;
-        }
-        // The Web tab draws its own confirmation; with another tab showing, nobody would.
-        if self.left_tab != LeftTab::Web {
-            draw_download_confirm(ctx, self);
         }
     }
 }

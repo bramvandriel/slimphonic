@@ -1,11 +1,12 @@
-//! The Browser's Web tab: the plugin catalogue as rows, each with what its install is doing.
-//! Reads the catalogue and `WebCatalog::status_of` and changes things only through
-//! `WebCatalog`'s own mutators (`install`, `cancel`, `dismiss`) and `SlimphonicApp::
-//! web_uninstall`; it never touches settings, JSON or the worker.
+//! The plugin catalogue's rows, each with what its install is doing: the Instruments and
+//! Effects tabs' "From web" section draws them, the inspector and the Manage plugins dialog
+//! share the state labels and actions. Reads the catalogue and `WebCatalog::status_of` and
+//! changes things only through `WebCatalog`'s own mutators (`install`, `cancel`, `dismiss`)
+//! and `SlimphonicApp::web_uninstall`; it never touches settings, JSON or the worker.
 //!
 //! `plans/20261009.WebPluginCatalog.md` section 2.6.
 
-use super::file_browser::{begin_plugin_drag, open_url, selectable_row, LeftTab};
+use super::file_browser::{begin_plugin_drag, open_url, selectable_row};
 use super::list_click::list_click;
 use crate::app_web_catalog::{draggable_plugins, EntryStatus, JobState};
 use crate::theme;
@@ -14,12 +15,9 @@ use crate::web_catalog::install::CONFIRM_BYTES;
 use crate::web_catalog::manifest::{Entry, PluginKind};
 use crate::SlimphonicApp;
 
-/// The tab's own state; not persisted.
+/// The catalogue windows' state; not persisted.
 #[derive(Default)]
 pub(crate) struct WebTabState {
-    /// Off: only the editor's picks are listed.
-    pub(crate) show_all: bool,
-    pub(crate) selected_entry: Option<String>,
     /// An install waiting for the user's yes: the entry and its download size.
     pub(crate) pending_download: Option<(String, u64)>,
     /// The entry whose inspector window is open (one at a time).
@@ -187,13 +185,12 @@ pub(crate) fn name_suffix(entry: &Entry) -> String {
     parts.join(" · ")
 }
 
-/// The entries to list, by name: every one with "Show all", else the editor's picks; a
-/// non-empty `filter` keeps those whose name, vendor or description contains it.
-pub(crate) fn listed<'a>(entries: &'a [Entry], filter: &str, show_all: bool) -> Vec<&'a Entry> {
+/// The entries to list, by name: a non-empty `filter` keeps those whose name, vendor or
+/// description contains it.
+pub(crate) fn listed<'a>(entries: &'a [Entry], filter: &str) -> Vec<&'a Entry> {
     let needle = filter.trim().to_lowercase();
     let mut out: Vec<&Entry> = entries
         .iter()
-        .filter(|e| show_all || e.score.editors_pick)
         .filter(|e| {
             needle.is_empty()
                 || [&e.name, &e.vendor, &e.description]
@@ -205,37 +202,8 @@ pub(crate) fn listed<'a>(entries: &'a [Entry], filter: &str, show_all: bool) -> 
     out
 }
 
-const GROUPS: [(PluginKind, &str); 3] = [
-    (PluginKind::Instrument, "Instruments"),
-    (PluginKind::Effect, "Effects"),
-    (PluginKind::Both, "Both"),
-];
-
-/// The heading of the closed-source group, after the open-source ones under "Show all".
-pub(crate) const CLOSED_SOURCE_GROUP: &str = "Free (closed source)";
 /// The badge on every closed-source row, in the picks too, and in the inspector.
 pub(crate) const CLOSED_SOURCE_BADGE: &str = "closed source";
-
-/// Which group heading a row is drawn under: every row by its kind while only the picks are
-/// listed (a closed-source pick keeps its badge there), the closed-source rows in a group of
-/// their own under "Show all".
-pub(crate) fn group_of(kind: PluginKind, closed_source: bool, show_all: bool) -> &'static str {
-    if closed_source && show_all {
-        return CLOSED_SOURCE_GROUP;
-    }
-    GROUPS
-        .iter()
-        .find(|(k, _)| *k == kind)
-        .map_or("Both", |(_, heading)| heading)
-}
-
-/// The group headings in drawing order.
-fn headings() -> impl Iterator<Item = &'static str> {
-    GROUPS
-        .iter()
-        .map(|(_, heading)| *heading)
-        .chain([CLOSED_SOURCE_GROUP])
-}
 
 /// The badge's look: small weak text on a faint fill.
 fn badge_format(ui: &egui::Ui) -> egui::TextFormat {
@@ -258,7 +226,6 @@ pub(crate) fn closed_source_badge(ui: &mut egui::Ui) {
 /// Everything one row draws, owned so the catalogue is free again before anything changes.
 pub(in crate::ui) struct Row {
     pub(in crate::ui) id: String,
-    kind: PluginKind,
     name: String,
     suffix: String,
     closed_source: bool,
@@ -292,7 +259,6 @@ pub(in crate::ui) fn build_row(app: &SlimphonicApp, entry: &Entry) -> Row {
     };
     Row {
         id: entry.catalog_id.clone(),
-        kind: entry.kind,
         name: entry.name.clone(),
         suffix: name_suffix(entry),
         closed_source: entry.is_closed_source(),
@@ -417,93 +383,6 @@ fn draw_row(ui: &mut egui::Ui, row: &Row, selected: bool, active: bool) -> (egui
     (response, button_clicked)
 }
 
-/// The Web tab: "Show all", then the rows under Instruments / Effects / Both, and under "Show
-/// all" the closed-source ones under their own heading (`group_of`; flat while a filter is
-/// typed), then the over-size confirmation when one is pending.
-pub(super) fn draw_web_tab(ui: &mut egui::Ui, app: &mut SlimphonicApp) {
-    // The tab's first open of the day checks for a newer signed catalogue, in the background.
-    app.web_catalog.refresh_catalog_if_due();
-    let filter = app.browser_filters.get(LeftTab::Web).to_string();
-    let total = app.web_catalog.catalog.plugins.len();
-    let picks = app
-        .web_catalog
-        .catalog
-        .plugins
-        .iter()
-        .filter(|e| e.score.editors_pick)
-        .count();
-    ui.horizontal(|ui| {
-        let show_all = crate::ui::widgets::pill_toggle(ui, "Show all", app.web_tab.show_all);
-        if show_all.clicked() {
-            app.web_tab.show_all = !app.web_tab.show_all;
-        }
-        show_all.on_hover_text("Off: only the editor's picks. On: every plugin in the catalogue.");
-        ui.weak(if app.web_tab.show_all {
-            format!("{total} plugins")
-        } else {
-            format!("{picks} of {total}: editor's picks")
-        });
-    });
-
-    let rows: Vec<Row> = listed(
-        &app.web_catalog.catalog.plugins,
-        &filter,
-        app.web_tab.show_all,
-    )
-    .into_iter()
-    .map(|e| build_row(app, e))
-    .collect();
-
-    let active = app.browser_active;
-    let mut intents: Vec<Intent> = Vec::new();
-    let mut drag = None;
-    egui::ScrollArea::vertical()
-        .auto_shrink([false, true])
-        .id_salt("web_scroll")
-        .show(ui, |ui| {
-            if rows.is_empty() {
-                ui.weak(if filter.is_empty() {
-                    "Nothing in the catalogue."
-                } else if app.web_tab.show_all {
-                    "No matches."
-                } else {
-                    "No matches among the picks. Try Show all."
-                });
-            }
-            let selected = &app.web_tab.selected_entry;
-            let show_all = app.web_tab.show_all;
-            if filter.is_empty() {
-                for heading in headings() {
-                    let mut group = rows
-                        .iter()
-                        .filter(|r| group_of(r.kind, r.closed_source, show_all) == heading)
-                        .peekable();
-                    if group.peek().is_none() {
-                        continue;
-                    }
-                    ui.strong(heading);
-                    for row in group {
-                        draw_one(ui, row, selected, active, &mut intents, &mut drag);
-                    }
-                }
-            } else {
-                for row in &rows {
-                    draw_one(ui, row, selected, active, &mut intents, &mut drag);
-                }
-            }
-        });
-
-    if drag.is_some() {
-        app.dragging = drag;
-    }
-    for intent in intents {
-        if let Some(id) = apply_intent(ui.ctx(), app, intent) {
-            app.web_tab.selected_entry = Some(id);
-        }
-    }
-    draw_download_confirm(ui.ctx(), app);
-}
-
 /// Carries out one click's intent; a selection is the caller's (each list keeps its own), so
 /// it comes back as the entry's id.
 pub(in crate::ui) fn apply_intent(
@@ -558,7 +437,7 @@ pub(in crate::ui) fn from_web_rows(
         ""
     };
     let (mut picks, mut others) = (Vec::new(), Vec::new());
-    for entry in listed(&app.web_catalog.catalog.plugins, filter, true) {
+    for entry in listed(&app.web_catalog.catalog.plugins, filter) {
         if entry.kind != kind && entry.kind != PluginKind::Both {
             continue;
         }
@@ -698,17 +577,19 @@ pub(super) fn answer_download(app: &mut SlimphonicApp, id: &str, button: usize) 
     }
 }
 
-/// "Download 1.1 GB?" for an install past `CONFIRM_BYTES`. While the Manage plugins dialog is
-/// open it asks in its own window instead.
-pub(super) fn draw_download_confirm(ctx: &egui::Context, app: &mut SlimphonicApp) {
-    if app.web_tab.manager.is_some() {
-        return;
-    }
-    let Some((id, title, message)) = download_question(app) else {
-        return;
-    };
-    if let Some(button) = super::confirm_modal(ctx, &title, &message, &DOWNLOAD_BUTTONS, 1) {
-        answer_download(app, &id, button);
+impl SlimphonicApp {
+    /// "Download 1.1 GB?" for an install past `CONFIRM_BYTES`, in the main window, once a
+    /// frame. While the Manage plugins dialog is open it asks in its own window instead.
+    pub(crate) fn draw_download_confirm(&mut self, ctx: &egui::Context) {
+        if self.web_tab.manager.is_some() {
+            return;
+        }
+        let Some((id, title, message)) = download_question(self) else {
+            return;
+        };
+        if let Some(button) = super::confirm_modal(ctx, &title, &message, &DOWNLOAD_BUTTONS, 1) {
+            answer_download(self, &id, button);
+        }
     }
 }
 
@@ -968,16 +849,9 @@ mod tests {
     }
 
     #[test]
-    fn picks_first_show_all_and_a_filter_that_matches_vendor_and_description() {
-        // The shipped catalogue is all picks so far: make some entries plain.
-        let mut plugins = embedded().plugins.clone();
-        for e in plugins.iter_mut().step_by(2) {
-            e.score.editors_pick = false;
-        }
-        let picks = plugins.iter().filter(|e| e.score.editors_pick).count();
-        assert!(picks > 0 && picks < plugins.len(), "needs both kinds");
-        assert_eq!(listed(&plugins, "", false).len(), picks);
-        assert_eq!(listed(&plugins, "", true).len(), plugins.len());
+    fn a_filter_matches_name_vendor_and_description() {
+        let plugins = embedded().plugins.clone();
+        assert_eq!(listed(&plugins, "").len(), plugins.len());
         let sample = &plugins[0];
         let first_word = sample.description.split_whitespace().next().unwrap();
         for needle in [
@@ -986,114 +860,18 @@ mod tests {
             first_word.to_string(),
         ] {
             assert!(
-                listed(&plugins, &needle, true)
+                listed(&plugins, &needle)
                     .iter()
                     .any(|e| e.catalog_id == sample.catalog_id),
                 "{needle} should find {}",
                 sample.name
             );
         }
-        // Picks only, even when the query matches a plain entry.
-        assert!(!listed(&plugins, &sample.name, false)
-            .iter()
-            .any(|e| e.catalog_id == sample.catalog_id));
-        assert!(listed(&plugins, "no such plugin zzz", true).is_empty());
-    }
-
-    /// Every text `draw_file_browser` draws this frame.
-    fn texts(app: &mut SlimphonicApp, ctx: &egui::Context) -> Vec<String> {
-        fn walk(shape: &egui::Shape, out: &mut Vec<String>) {
-            match shape {
-                egui::Shape::Text(t) => out.push(t.galley.text().to_string()),
-                egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, out)),
-                _ => {}
-            }
-        }
-        let input = egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(
-                egui::Pos2::ZERO,
-                egui::vec2(1200.0, 1400.0),
-            )),
-            ..Default::default()
-        };
-        let output = ctx.run(input, |ctx| app.draw_file_browser(ctx));
-        let mut out = Vec::new();
-        output.shapes.iter().for_each(|c| walk(&c.shape, &mut out));
-        out
-    }
-
-    #[test]
-    fn the_tab_lists_the_picks_then_everything_under_kind_headings() {
-        let ctx = crate::fonts::context();
-        let mut app = SlimphonicApp::new(ctx.clone(), None, None);
-        app.left_tab = LeftTab::Web;
-        let plugins = app.web_catalog.catalog.plugins.clone();
-        let drawn = |t: &[String], e: &Entry| t.iter().any(|s| s.starts_with(&e.name));
-        let t = texts(&mut app, &ctx);
-        let picks = plugins.iter().filter(|e| e.score.editors_pick).count();
-        assert_eq!(
-            plugins.iter().filter(|e| drawn(&t, e)).count(),
-            picks,
-            "{t:?}"
-        );
-        assert!(t.iter().any(|s| s == "Instruments" || s == "Effects"));
-
-        app.web_tab.show_all = true;
-        let t = texts(&mut app, &ctx);
-        assert!(plugins.iter().all(|e| drawn(&t, e)), "{t:?}");
-    }
-
-    #[test]
-    fn closed_source_rows_group_apart_only_under_show_all() {
-        use PluginKind::*;
-        assert_eq!(group_of(Instrument, true, true), CLOSED_SOURCE_GROUP);
-        assert_eq!(group_of(Effect, true, true), CLOSED_SOURCE_GROUP);
-        assert_eq!(group_of(Instrument, true, false), "Instruments");
-        assert_eq!(group_of(Effect, false, true), "Effects");
-        assert_eq!(group_of(Both, false, false), "Both");
-        assert_eq!(headings().last(), Some(CLOSED_SOURCE_GROUP));
-    }
-
-    #[test]
-    fn the_closed_source_group_and_badge_are_drawn() {
-        let ctx = crate::fonts::context();
-        let mut app = SlimphonicApp::new(ctx.clone(), None, None);
-        app.left_tab = LeftTab::Web;
-        let badge = format!(" {CLOSED_SOURCE_BADGE} ");
-        let has = |t: &[String], s: &str| t.iter().any(|x| x.contains(s));
-        // Picks only: the u-he picks under Instruments, badged; no closed-source heading.
-        let t = texts(&mut app, &ctx);
-        assert!(has(&t, "Zebralette 3") && has(&t, &badge), "{t:?}");
-        assert!(!t.iter().any(|s| s == CLOSED_SOURCE_GROUP), "{t:?}");
-        // Show all: the heading, after the open-source groups, and the TAL rows.
-        app.web_tab.show_all = true;
-        let t = texts(&mut app, &ctx);
-        let at = |s: &str| t.iter().position(|x| x == s);
-        let closed = at(CLOSED_SOURCE_GROUP).expect("the closed-source heading");
-        assert!(at("Instruments").unwrap() < closed && at("Effects").unwrap() < closed);
-        let noisemaker = t
-            .iter()
-            .position(|x| x.starts_with("TAL-NoiseMaker"))
-            .unwrap();
-        assert!(noisemaker > closed, "{t:?}");
-    }
-
-    #[test]
-    fn a_filter_flattens_the_groups() {
-        let ctx = crate::fonts::context();
-        let mut app = SlimphonicApp::new(ctx.clone(), None, None);
-        app.left_tab = LeftTab::Web;
-        app.web_tab.show_all = true;
-        let name = app.web_catalog.catalog.plugins[0].name.clone();
-        *app.browser_filters.get_mut(LeftTab::Web) = name.clone();
-        let t = texts(&mut app, &ctx);
-        assert!(t.iter().any(|s| s.starts_with(&name)), "{t:?}");
-        assert!(!t.iter().any(|s| s == "Instruments" || s == "Both"));
+        assert!(listed(&plugins, "no such plugin zzz").is_empty());
     }
 }
-
 #[cfg(test)]
-mod drag_tests {
+mod chip_tests {
     use super::*;
     use std::sync::Arc;
 
@@ -1105,104 +883,11 @@ mod drag_tests {
         }))
     }
 
-    /// One frame of the Web tab with `events`; returns the position of the first text that
-    /// starts with `find`.
-    fn frame(
-        ctx: &egui::Context,
-        app: &mut SlimphonicApp,
-        events: Vec<egui::Event>,
-        find: &str,
-    ) -> Option<egui::Pos2> {
-        fn walk(shape: &egui::Shape, find: &str, out: &mut Option<egui::Pos2>) {
-            match shape {
-                egui::Shape::Text(t) if t.galley.text().starts_with(find) && out.is_none() => {
-                    *out = Some(t.pos + egui::vec2(8.0, 6.0));
-                }
-                egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, find, out)),
-                _ => {}
-            }
-        }
-        let input = egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(
-                egui::Pos2::ZERO,
-                egui::vec2(1200.0, 1400.0),
-            )),
-            events,
-            ..Default::default()
-        };
-        let output = ctx.run(input, |ctx| app.draw_file_browser(ctx));
-        let mut found = None;
-        output
-            .shapes
-            .iter()
-            .for_each(|c| walk(&c.shape, find, &mut found));
-        found
-    }
-
-    fn drag_from(app: &mut SlimphonicApp, ctx: &egui::Context, find: &str) {
-        let at = frame(ctx, app, vec![], find).expect("the row is drawn");
-        let button = |pressed| egui::Event::PointerButton {
-            pos: at,
-            button: egui::PointerButton::Primary,
-            pressed,
-            modifiers: Default::default(),
-        };
-        frame(ctx, app, vec![egui::Event::PointerMoved(at)], find);
-        frame(ctx, app, vec![button(true)], find);
-        for step in 1..=3 {
-            let to = at + egui::vec2(10.0 * step as f32, 0.0);
-            frame(ctx, app, vec![egui::Event::PointerMoved(to)], find);
-        }
-    }
-
-    fn setup(scanned: Vec<crate::AnyPluginInfo>) -> (egui::Context, SlimphonicApp) {
-        let ctx = crate::fonts::context();
-        let mut app = SlimphonicApp::new(ctx.clone(), None, None);
-        app.left_tab = LeftTab::Web;
-        app.web_tab.show_all = true;
-        app.available_plugins = scanned;
-        app.web_catalog.set_scanned(&app.available_plugins);
-        (ctx, app)
-    }
-
-    #[test]
-    fn dragging_an_installed_row_starts_the_browsers_plugin_drag() {
-        // Own settings: the user's real ones (a hidden plugin, an install record) or
-        // another test's must not change what the row drags.
-        crate::settings::with_temp_config_home(|| {
-            let dexed = clap("com.digital-suburban.dexed", "Dexed");
-            let (ctx, mut app) = setup(vec![dexed.clone()]);
-            drag_from(&mut app, &ctx, "Dexed");
-            assert!(
-                matches!(&app.dragging, Some(crate::DragPayload::Plugin(p)) if *p == dexed),
-                "dragging was not the scanned plugin"
-            );
-        });
-    }
-
-    #[test]
-    fn dragging_a_not_installed_row_starts_nothing() {
-        let (ctx, mut app) = setup(vec![]);
-        drag_from(&mut app, &ctx, "Dexed");
-        assert!(app.dragging.is_none());
-    }
-
     #[test]
     fn chips_exist_only_for_multi_plugin_entries() {
         let one = clap("a", "a");
         assert!(!has_plugin_chips(&[]));
         assert!(!has_plugin_chips(std::slice::from_ref(&one)));
         assert!(has_plugin_chips(&[one.clone(), one]));
-
-        let ids = [
-            "org.surge-synth-team.surge-xt",
-            "org.surge-synth-team.surge-xt-fx",
-        ];
-        let (ctx, mut app) = setup(vec![clap(ids[0], "Chip Synth"), clap(ids[1], "Chip FX")]);
-        app.web_tab.selected_entry = Some("surge-xt".into());
-        frame(&ctx, &mut app, vec![], "Surge");
-        assert!(frame(&ctx, &mut app, vec![], "Chip FX").is_some());
-        app.web_tab.selected_entry = Some("dexed".into());
-        assert!(frame(&ctx, &mut app, vec![], "Chip FX").is_none());
     }
 }

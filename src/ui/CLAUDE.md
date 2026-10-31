@@ -59,7 +59,7 @@ Paths are relative to `src/`.
 | `ui/transient_shaper_ui.rs` | Slim Transient Shaper's panel: scrolling scope, then Detect, Shape and Out panes. |
 | `ui/triadic_synth_ui.rs` | TriadicSynth's editor panel: an oscillator row per voice with display blocks and knobs. A double-click on Cutoff alternates 20 kHz and C4 (261.63 Hz). |
 | `ui/web_inspector.rs` | The Web catalogue inspector: one entry's details in its own OS window. |
-| `ui/web_tab.rs` | The Browser's Web tab: catalogue rows with install state, acting only through `WebCatalog` mutators. |
+| `ui/web_tab.rs` | The catalogue rows the plugin tabs' From web section draws (`draw_one`, `from_web_rows`), their state labels and actions, the large-download question (`draw_download_confirm`, once a frame from `update`); acting only through `WebCatalog` mutators. |
 | `ui/window_placement.rs` | Where an editor window opens: the one placement rule (`window_top_left`, `clamp_on_screen`). |
 | `ui/wummsgeber_ui.rs` | The Wummsgeber's panel: preset thumbnails strip and the editable cycle view. |
 | `ui/wrapper_overlay.rs` | The plugin wrapper bar's pickers, plugin menu and hover texts in an always-on-top OS window of their own while a native GUI is docked (`BarLayer`), egui's popup and tooltip otherwise. |
@@ -267,7 +267,7 @@ conversation, not ad hoc descriptions like "the left panel":
   clips).
 - **Browser** (`SidePanel::left`, id `"file_browser"`, `ui/
   file_browser.rs`) — fixed width, always visible. A "Browser" heading
-  (no separator) over five tabs on `widgets::tab_strip` (touching, one
+  (no separator) over four tabs on `widgets::tab_strip` (touching, one
   shared border between neighbours; the top of the strip level with the
   Tracks pane's separator line): Samples, Instruments (its "Discovered" grouped by
   `PluginCategory`, "Native" flat), Effects (grouped by CLAP category; a filter flattens
@@ -278,16 +278,15 @@ conversation, not ad hoc descriptions like "the left panel":
   "LFO-macher (for automation)"; the LFO one drags onto an Automation lane)
   and `Browse for more` (a heading like the others);
   its `.mid` file rows import on a click, and drag onto an
-  Instrument or Group lane to import and place, `DragPayload::MidiFile`) and Web (`ui/web_tab.rs`: the plugin
-  catalogue, editor's picks first, "Show all" for the rest, a state
-  label per row; free closed-source entries carry a small "closed source" badge and, under
-  "Show all", sit in their own "Free (closed source)" group after the open-source ones). The Samples tab opens with a `Project` section (the
+  Instrument or Group lane to import and place, `DragPayload::MidiFile`). There is no Web tab
+  (removed 2026-10-31): the catalogue is the plugin tabs' From web section and the Manage
+  plugins dialog. The Samples tab opens with a `Project` section (the
   project's sample clips, or "no project samples yet"; an icon-only broom pill
   right-aligned on its heading cleans up unused WAVs when the project has a folder),
   then a `Libraries` heading over the filter box and the libraries. `BROWSER_MIN_WIDTH` is measured, not guessed: the fit test
   (`tabs.rs`) checks the last tab's right edge fits at that width.
-  Web rows whose plugin is installed drag onto a track like Instruments/
-  Effects rows do (`web_tab.rs`). Both tabs draw through one path: `PluginSection { title,
+  A From web row whose plugin is installed (an update waiting) drags onto a track like
+  Instruments/Effects rows do (`web_tab.rs`). Both tabs draw through one path: `PluginSection { title,
   plugins, grouped }` per section, `Grouping { labels, group_of }` per tab (Effects: CLAP
   category, both sections; Instruments: `plugin_prefs::PluginPrefs::category_of`, Discovered
   only), `PluginListCtx` for the shared arguments, header ids salted per tab; the UI only
@@ -298,7 +297,7 @@ conversation, not ad hoc descriptions like "the left panel":
   `ui/plugin_manager.rs`), **"From web"** (closed by
   default; "Editor's picks" and "All other" inside: the catalogue entries of the tab's kind or
   `Both` that still have work left, i.e. everything but installed-and-current or installed by the
-  system or the user, drawn by the Web tab's own `draw_one` so Details, the closed-source badge,
+  system or the user, drawn by `web_tab::draw_one` so Details, the closed-source badge,
   the download confirmation, chips and drag all work; `web_tab::from_web_rows`, `NavItem::Web`,
   Enter acts as a double-click; the tab also triggers the daily catalogue refresh) and then
   **"Hidden"**, collapsed by default (every entry point is a plain label while a query is
@@ -311,7 +310,7 @@ conversation, not ad hoc descriptions like "the left panel":
   Every plugin row there has a right-click menu: Hide (Unhide on a hidden one), a Category
   submenu on a non-bundled instrument (every category, the current one checked, and "Use
   default (<label>)" while the user's own choice is set; a deferred `PluginRowActions`
-  action like Hide), plus Uninstall when the Web tab installed it (`WebCatalog::record_for_path`); the Manual/Website/Support
+  action like Hide), plus Uninstall when Slimphonic installed it (`WebCatalog::record_for_path`); the Manual/Website/Support
   links left these tabs. "Browse for more" belongs to the Effects tab alone (its Left/Right
   folder keys too). The pickers list `visible_plugins`; `plugin_facts` and a track already
   using a hidden plugin read the raw scan. A row's "Details…", or a double-click on an installed

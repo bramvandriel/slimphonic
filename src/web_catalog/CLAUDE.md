@@ -11,10 +11,10 @@ its decisions: `docs/design-notes.md`, "20261009. Web plugin catalogue".
 | File | Owns |
 |---|---|
 | `catalog/linux.json` | The vendored catalogue manifest, generated in the catalogue repo; never hand-edited. |
-| `src/app_web_catalog.rs` | The Web tab's session model: catalogue, one `InstallJob` per entry, `status_of`; the only writer of install records. |
+| `src/app_web_catalog.rs` | The plugin catalogue's session model: catalogue, one `InstallJob` per entry, `status_of`; the only writer of install records. |
 | `src/app_web_catalog/tests.rs` | Test-only: `WebCatalog` and its worker against a fake `curl`, a temporary settings folder and plugin folder. |
 | `src/ui/web_inspector.rs` | One entry's details in its own OS window, acting through `web_tab::apply`; also in `src/ui/CLAUDE.md`. |
-| `src/ui/web_tab.rs` | The Browser's Web tab rows and their install status; changes things only through `WebCatalog`'s mutators; also in `src/ui/CLAUDE.md`. |
+| `src/ui/web_tab.rs` | The catalogue rows (the plugin tabs' From web section) and their install status; changes things only through `WebCatalog`'s mutators; also in `src/ui/CLAUDE.md`. |
 | `src/web_catalog/archive.rs` | Reading a downloaded archive without trusting it: list, filter safe members, extract, verify what landed. |
 | `src/web_catalog/archive_tests.rs` | Test-only: the member filter, the after-extraction check and `extract_members` against a misbehaving fake `tar`. |
 | `src/web_catalog/data_folder.rs` | A vendor data folder (`~/.u-he/<Name>`) beside an installed plugin: placement, updates, what an uninstall may remove. |
@@ -37,7 +37,7 @@ its decisions: `docs/design-notes.md`, "20261009. Web plugin catalogue".
 | `src/web_catalog/tools_tests.rs` | Test-only: `tools.rs` argv, validation, parsers and `run()` against fake tools and real archives. |
 | `src/web_catalog/worker.rs` | The thread installs and uninstalls run on: requests in, replies out, no app state; no egui. |
 
-**`src/web_catalog/`** — the Web tab's catalogue and everything that
+**`src/web_catalog/`** — the plugin catalogue and everything that
 checks it; no egui anywhere in it, each file one concern:
 - `manifest` — the serde types, `validate` (the one place every manifest
   byte is checked: https, asset hosts, no `..`, globs, bounded strings,
@@ -117,8 +117,8 @@ checks it; no egui anywhere in it, each file one concern:
 - `github` — the inspector's Refresh: two unauthenticated API calls,
   once per 24 h, session memory only.
 - `refresh` — the signed catalogue refresh (C13). `PUBLIC_KEY` is Bram's minisign key
-  (id 97C258F2D52E3872; the secret key is offline with him). The Web tab's draw and the
-  Instruments and Effects tabs' (their From web section) call
+  (id 97C258F2D52E3872; the secret key is offline with him). The
+  Instruments and Effects tabs' draw (their From web section) calls
   `WebCatalog::refresh_catalog_if_due`: at most once a day across runs (the stamp file
   `last-check`), the worker fetches `linux.json.minisig` then `linux.json` from
   `raw.githubusercontent.com/bramvandriel/slimphonic-catalog/main/` (curl through `tools`,

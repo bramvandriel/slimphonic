@@ -44,9 +44,9 @@ pub(crate) fn only_an_empty_click_steers_the_browser_tab() {
     let ctx = egui::Context::default();
     let mut app = SlimphonicApp::new(ctx, None, None);
     let idx = app.add_track(InstrumentKind::Sampler);
-    app.left_tab = ui::LeftTab::Web;
+    app.left_tab = ui::LeftTab::Clips;
     app.click_track(idx, crate::track_selection::ClickMods::Plain);
-    assert_eq!(app.left_tab, ui::LeftTab::Web);
+    assert_eq!(app.left_tab, ui::LeftTab::Clips);
 }
 
 #[test]

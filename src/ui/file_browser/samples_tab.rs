@@ -49,7 +49,7 @@ impl SlimphonicApp {
                 // The one scrollbar for every library. Not animated: a
                 // keyboard step should land instantly, not slide.
                 // `auto_shrink([false, true])`: see the sibling
-                // comment on the Insts/Effects list's own
+                // comment on the Instruments/Effects list's own
                 // `ScrollArea` for why this matters.
                 // While a query is active, each library's
                 // `CollapsingHeader` is skipped, not forced open: its
