@@ -5,6 +5,11 @@ use super::*;
 /// Tallest the Samples tab's Project list grows before it scrolls.
 const PROJECT_SAMPLES_MAX_HEIGHT: f32 = 140.0;
 
+/// Where the clean-up pill leaves its rect, for the tests.
+pub(super) fn clean_up_pill_id() -> egui::Id {
+    egui::Id::new("clean_up_pill_rect")
+}
+
 impl SlimphonicApp {
     /// The Samples tab below its Project section and filter box (both drawn by
     /// `draw_file_browser`): every configured library as a collapsible tree (a plain
@@ -38,49 +43,6 @@ impl SlimphonicApp {
                 if self.sample_libraries.is_empty() && self.online().recipes.is_empty() {
                     // An empty Samples tab shows only the button.
                     return;
-                }
-
-                if let Some(dir) = self.save.project_dir.clone() {
-                    ui.add(egui::Label::new(dir.display().to_string()).truncate())
-                        .on_hover_text(dir.display().to_string());
-                    let label = format!("{} Clean Up Unused WAVs", icons::BROOM_SLOT);
-                    let size = egui::vec2(
-                        super::super::widgets::pill_width(ui, &label),
-                        ui.spacing().interact_size.y,
-                    );
-                    let em = ui.text_style_height(&egui::TextStyle::Button);
-                    let accent = crate::theme::palette().daw_accent;
-                    let clean_up = super::super::widgets::pill_painted(
-                        ui,
-                        size,
-                        false,
-                        accent,
-                        true,
-                        |p, rect, color| {
-                            let font = egui::FontId::proportional(crate::UI_FONT_SIZE);
-                            let galley = p.layout_no_wrap(label.clone(), font, color);
-                            let at = egui::Align2::CENTER_CENTER
-                                .anchor_size(rect.center(), galley.size());
-                            // The broom goes over the em space the label starts with.
-                            let slot = egui::Rect::from_min_size(
-                                egui::pos2(at.min.x, rect.center().y - em / 2.0),
-                                egui::vec2(em, em),
-                            );
-                            p.galley(at.min, galley, color);
-                            icons::paint_broom(p, slot, icons::line_art_stroke(em, color));
-                        },
-                    );
-                    if clean_up
-                        .on_hover_text("Moves samples/ files no track references anymore out of the way (deleted when the project closes). Undo with Ctrl+Z")
-                        .clicked()
-                    {
-                        let removed = self.cleanup_unused_samples();
-                        self.sample_dir_cache.clear();
-                        self.preview_decoder.clear();
-                        self.status_message =
-                            Some(format!("Removed {removed} unused sample file(s)."));
-                    }
-                    ui.separator();
                 }
 
                 let mut order: Vec<PathBuf> = Vec::new();
@@ -245,7 +207,15 @@ impl SlimphonicApp {
     /// library file. Scrolls past a fixed height so a big project can't
     /// push the libraries off the pane.
     pub(super) fn draw_project_samples(&mut self, ui: &mut egui::Ui) {
-        ui.strong("Project");
+        ui.horizontal(|ui| {
+            ui.strong("Project");
+            // It cleans the project's WAVs only, so it sits on this heading.
+            if self.save.project_dir.is_some() {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    self.draw_clean_up_pill(ui);
+                });
+            }
+        });
         let mut color_pick: Option<(ClipRef, ColorPick)> = None;
         if self.sample_library.is_empty() {
             ui.weak("no project samples yet");
@@ -260,6 +230,36 @@ impl SlimphonicApp {
             self.set_clip_color(clip, pick.as_override());
         }
         ui.add_space(4.0);
+    }
+
+    /// The icon-only broom on the "Project" heading's line: moves the unused WAVs out of
+    /// `samples/` (one undo step). Its rect is left in egui's temp data for the tests.
+    fn draw_clean_up_pill(&mut self, ui: &mut egui::Ui) {
+        let h = ui.spacing().interact_size.y;
+        let em = ui.text_style_height(&egui::TextStyle::Button);
+        let accent = crate::theme::palette().daw_accent;
+        let clean_up = super::super::widgets::pill_painted(
+            ui,
+            egui::vec2(h * 1.4, h),
+            false,
+            accent,
+            true,
+            |p, rect, color| {
+                let slot = egui::Rect::from_center_size(rect.center(), egui::vec2(em, em));
+                icons::paint_broom(p, slot, icons::line_art_stroke(em, color));
+            },
+        );
+        ui.ctx()
+            .data_mut(|d| d.insert_temp(clean_up_pill_id(), clean_up.rect));
+        if clean_up
+            .on_hover_text("Clean up this project's unused WAVs (undo with Ctrl+Z)")
+            .clicked()
+        {
+            let removed = self.cleanup_unused_samples();
+            self.sample_dir_cache.clear();
+            self.preview_decoder.clear();
+            self.status_message = Some(format!("Removed {removed} unused sample file(s)."));
+        }
     }
 
     /// The rows of `draw_project_samples`.

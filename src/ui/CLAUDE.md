@@ -269,17 +269,19 @@ conversation, not ad hoc descriptions like "the left panel":
   Tracks pane's separator line): Samples, Instruments (its "Discovered" grouped by
   `PluginCategory`, "Native" flat), Effects (grouped by CLAP category; a filter flattens
   both), Clips (every droppable library
-  clip, grouped `MIDI` (a configured Schrittmacher lists here with the ▦ glyph),
+  clip, grouped `Project MIDI` (a configured Schrittmacher lists here with the ▦ glyph),
+  `Project automation` (a configured LFO-macher lists here with the ▦ glyph),
   `Generators` (the two templates, "Schrittmacher (for MIDI)" and
   "LFO-macher (for automation)"; the LFO one drags onto an Automation lane)
-  and `Automation` (a configured LFO-macher lists here with the ▦ glyph);
+  and `Browse for more` (a heading like the others);
   its `.mid` file rows import on a click, and drag onto an
   Instrument or Group lane to import and place, `DragPayload::MidiFile`) and Web (`ui/web_tab.rs`: the plugin
   catalogue, editor's picks first, "Show all" for the rest, a state
   label per row; free closed-source entries carry a small "closed source" badge and, under
   "Show all", sit in their own "Free (closed source)" group after the open-source ones). The Samples tab opens with a `Project` section (the
-  project's sample clips, or "no project samples yet") above the filter
-  box, then the libraries. `BROWSER_MIN_WIDTH` is measured, not guessed: the fit test
+  project's sample clips, or "no project samples yet"; an icon-only broom pill
+  right-aligned on its heading cleans up unused WAVs when the project has a folder),
+  then a `Libraries` heading over the filter box and the libraries. `BROWSER_MIN_WIDTH` is measured, not guessed: the fit test
   (`tabs.rs`) checks the last tab's right edge fits at that width.
   Web rows whose plugin is installed drag onto a track like Instruments/
   Effects rows do (`web_tab.rs`). Both tabs draw through one path: `PluginSection { title,

@@ -144,9 +144,52 @@ fn the_clips_tab_no_longer_has_a_samples_group() {
             .any(|(t, r)| t == gone && r.top() > strip_bottom);
         assert!(!in_body, "{gone}: {drawn:?}");
     }
-    find(&drawn, "MIDI");
-    find(&drawn, "Automation");
+    find(&drawn, "Project MIDI");
+    find(&drawn, "Project automation");
     paths.iter().for_each(|p| {
         let _ = std::fs::remove_file(p);
+    });
+}
+
+#[test]
+fn the_samples_tab_shows_no_project_path_and_a_libraries_heading_above_the_filter() {
+    crate::settings::with_temp_config_home(|| {
+        let ctx = crate::fonts::context();
+        let mut app = SlimphonicApp::new(ctx.clone(), None, None);
+        app.left_tab = LeftTab::Samples;
+        let dir = std::env::temp_dir().join("slimphonic_no_path_label_test");
+        app.save.project_dir = Some(dir.clone());
+        let drawn = drawn_texts(&mut app, &ctx);
+        let path = dir.display().to_string();
+        assert!(!drawn.iter().any(|(t, _)| t.contains(&path)), "{drawn:?}");
+        let libraries = find(&drawn, "Libraries");
+        let filter = find(&drawn, "Filter…");
+        assert!(
+            libraries.bottom() <= filter.top(),
+            "heading above the filter"
+        );
+        assert!(find(&drawn, "Project").bottom() <= libraries.top());
+    });
+}
+
+#[test]
+fn the_broom_sits_right_of_the_project_heading_on_its_row_and_only_with_a_project_folder() {
+    crate::settings::with_temp_config_home(|| {
+        let ctx = crate::fonts::context();
+        let mut app = SlimphonicApp::new(ctx.clone(), None, None);
+        app.left_tab = LeftTab::Samples;
+        let broom = |ctx: &egui::Context| -> Option<egui::Rect> {
+            ctx.data_mut(|d| d.get_temp(samples_tab::clean_up_pill_id()))
+        };
+        drawn_texts(&mut app, &ctx);
+        let before = broom(&ctx);
+        app.save.project_dir = Some(std::env::temp_dir().join("slimphonic_broom_test"));
+        let drawn = drawn_texts(&mut app, &ctx);
+        let heading = find(&drawn, "Project");
+        let rect = broom(&ctx).expect("the broom is drawn with a project folder");
+        assert_ne!(Some(rect), before, "absent without a project folder");
+        assert!(rect.min.x > heading.right(), "right of the heading");
+        assert!(rect.min.y < heading.bottom() && rect.max.y > heading.top());
+        assert!(rect.width() < 60.0, "icon only: {rect:?}");
     });
 }

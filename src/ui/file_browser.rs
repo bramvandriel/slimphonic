@@ -339,6 +339,9 @@ impl SlimphonicApp {
                 if self.left_tab == LeftTab::Samples {
                     self.draw_project_samples(ui);
                 }
+                if self.left_tab == LeftTab::Samples {
+                    ui.strong("Libraries");
+                }
                 let active_filter = self.browser_filters.get_mut(self.left_tab);
                 let filter_was_empty = active_filter.is_empty();
                 let (filter_response, _) = browser_filter_box(ui, active_filter);

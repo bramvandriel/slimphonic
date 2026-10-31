@@ -147,7 +147,7 @@ const SCHRITTMACHER_TEMPLATE: &str = "Schrittmacher (for MIDI)";
 const LFO_TEMPLATE: &str = "LFO-macher (for automation)";
 
 #[test]
-fn the_clips_tab_draws_midi_then_generators_then_automation() {
+fn the_clips_tab_draws_project_midi_then_automation_then_generators() {
     let mut app = app_with_a_generator_clip();
     let ctx = crate::fonts::context();
     let drawn = frame(&mut app, &ctx, Vec::new());
@@ -159,14 +159,19 @@ fn the_clips_tab_draws_midi_then_generators_then_automation() {
             .1
             .top()
     };
-    let (midi, generators, automation) = (y_of("MIDI"), y_of("Generators"), y_of("Automation"));
-    assert!(midi < generators && generators < automation);
+    let (midi, generators, automation) = (
+        y_of("Project MIDI"),
+        y_of("Generators"),
+        y_of("Project automation"),
+    );
+    assert!(midi < automation && automation < generators);
+    assert!(generators < y_of("Browse for more"));
     // Both templates sit under the one heading.
     let (schritt, lfo) = (y_of(SCHRITTMACHER_TEMPLATE), y_of(LFO_TEMPLATE));
-    assert!(generators < schritt && schritt < lfo && lfo < automation);
+    assert!(generators < schritt && schritt < lfo);
     // A configured Schrittmacher is a MIDI clip: it lists under MIDI, once.
     let clip = y_of("Schrittmacher 1");
-    assert!(midi < clip && clip < generators);
+    assert!(midi < clip && clip < automation);
     assert_eq!(
         drawn.iter().filter(|(t, _)| t == "Schrittmacher 1").count(),
         1
@@ -290,7 +295,10 @@ fn a_generated_automation_clip_lists_under_automation_with_the_glyph() {
     let ctx = crate::fonts::context();
     let drawn = frame(&mut app, &ctx, Vec::new());
     let y_of = |label: &str| drawn.iter().find(|(t, _)| t == label).unwrap().1.top();
-    assert!(y_of("Automation") < y_of(&name), "listed under Automation");
+    assert!(
+        y_of("Project automation") < y_of(&name),
+        "listed under Project automation"
+    );
     // The drop and double-click texts are the plain automation row's.
     let shown = right_click_row(&mut app, &name);
     assert!(shown.iter().any(|t| t == "Delete"), "{shown:?}");
@@ -311,4 +319,24 @@ fn a_clips_color_menu_reflects_its_pick() {
     let menu = clip_color_menu(&app.clip_libraries(), clip).unwrap();
     assert_eq!((menu.current, menu.overridden), (pick, true));
     assert_eq!(app.automation_library[0].color(), pick);
+}
+
+#[test]
+fn arrow_down_from_the_last_project_midi_clip_lands_on_the_first_automation_clip() {
+    let mut app = app_with_a_generator_clip();
+    let ctx = crate::fonts::context();
+    let auto = app.create_automation_clip(4.0);
+    app.browser_active = true;
+    app.browser_selection.midi_clip = Some(app.midi_library[0].id);
+    frame(&mut app, &ctx, Vec::new());
+    let down = egui::Event::Key {
+        key: egui::Key::ArrowDown,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    };
+    frame(&mut app, &ctx, vec![down]);
+    assert_eq!(app.browser_selection.automation_clip, Some(auto));
+    assert!(app.browser_selection.generator_template.is_none());
 }

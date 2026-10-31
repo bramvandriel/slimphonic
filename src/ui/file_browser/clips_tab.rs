@@ -180,14 +180,14 @@ impl SlimphonicApp {
         });
     }
 
-    /// The Clips tab: the MIDI and Automation libraries, then MIDI's "Browse
-    /// for more", with one keyboard pass over all of them. The project's
+    /// The Clips tab: the project's MIDI and automation clips, the generator
+    /// templates, then MIDI's "Browse for more", with one keyboard pass over all of them. The project's
     /// sample clips live on the Samples tab, next to the files they came from.
     pub(super) fn draw_clips_tab(&mut self, ui: &mut egui::Ui) {
-        // Grouped: MIDI (configured Schrittmacher clips too, marked with the ▦
-        // glyph), Generators (the templates), Automation, then "Browse for more"
-        // (MIDI only).
-        ui.strong("MIDI");
+        // Grouped: Project MIDI (configured Schrittmacher clips too, marked with
+        // the ▦ glyph), Project automation, Generators (the templates), then
+        // "Browse for more" (MIDI only).
+        ui.strong("Project MIDI");
 
         // No "+ New MIDI" here: MIDI is created in the context of
         // a track.
@@ -227,15 +227,6 @@ impl SlimphonicApp {
                 }
             });
 
-        ui.add_space(8.0);
-        ui.separator();
-        ui.strong("Generators");
-        // A template is never filtered out: it is the only way to make a first clip.
-        for kind in GeneratorTemplate::ALL {
-            order.push(ClipsNavItem::GeneratorTemplate(kind));
-            self.draw_generator_template_row(ui, kind);
-        }
-
         if let Some(id) = rows.open {
             self.open_midi_clip_piano_roll(id, None);
         }
@@ -248,7 +239,7 @@ impl SlimphonicApp {
 
         ui.add_space(8.0);
         ui.separator();
-        ui.strong("Automation");
+        ui.strong("Project automation");
 
         // No "+ New" here either; created from a track's lane.
         let mut automation_entries: Vec<(u64, String)> = self
@@ -369,7 +360,16 @@ impl SlimphonicApp {
 
         ui.add_space(8.0);
         ui.separator();
-        ui.label(egui::RichText::new("Browse for more").weak());
+        ui.strong("Generators");
+        // A template is never filtered out: it is the only way to make a first clip.
+        for kind in GeneratorTemplate::ALL {
+            order.push(ClipsNavItem::GeneratorTemplate(kind));
+            self.draw_generator_template_row(ui, kind);
+        }
+
+        ui.add_space(8.0);
+        ui.separator();
+        ui.strong("Browse for more");
         let mut browse_select: Option<PathBuf> = None;
         let browse_selected = self.browser_selection.midi_browse.clone();
         self.draw_midi_file_browser(

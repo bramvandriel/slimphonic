@@ -61,9 +61,6 @@ pub(crate) const SNOWFLAKE: &str = "❄";
 pub(crate) const FOLDER: &str = "📁";
 /// A MIDI file: Browser file rows.
 pub(crate) const MIDI_FILE: &str = "🎼";
-/// Room for the Browser's "Clean Up Unused WAVs" broom, an em space: the broom is painted
-/// over it ([`paint_broom`]), since the fonts have no 🧹.
-pub(crate) const BROOM_SLOT: &str = "\u{2003}";
 /// A plugin file: the missing-plugin Locate picker and the effect-slot drag ghost.
 pub(crate) const PLUGIN_FILE: &str = "🔌";
 /// A route being dragged, and its drag ghost.
