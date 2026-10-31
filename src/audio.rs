@@ -501,6 +501,11 @@ impl AudioEngine {
         self.shared.preview.play_stream(stream);
     }
 
+    /// Ends the Browser's preview, and nothing else.
+    pub fn preview_stop(&self) {
+        self.shared.preview.replace_source(None);
+    }
+
     /// Whether a stream is open (a failed rebuild, or a rate change in
     /// progress, leaves none).
     pub fn has_stream(&self) -> bool {

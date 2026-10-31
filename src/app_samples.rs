@@ -689,6 +689,16 @@ impl SlimphonicApp {
         }
     }
 
+    /// Stops the Browser's preview (and one still decoding): a sample dragged
+    /// out of the Browser is going onto a track, not being auditioned (Bram,
+    /// 2026-10-31).
+    pub(crate) fn stop_sample_preview(&mut self) {
+        self.preview_decoder.stop();
+        if let Some(audio) = &self.audio {
+            audio.preview_stop();
+        }
+    }
+
     /// Once per frame: a preview whose decode just finished starts now.
     pub(crate) fn poll_preview_decodes(&mut self) {
         match self.preview_decoder.poll() {

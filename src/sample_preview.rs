@@ -242,6 +242,13 @@ impl PreviewDecoder {
         landed
     }
 
+    /// Nothing is to play: a decode still running for `play` does not start
+    /// when it lands, and a stream stops.
+    pub(crate) fn stop(&mut self) {
+        self.pending_play = None;
+        self.cancel_stream();
+    }
+
     /// Forget every decoded buffer (a rename or delete changed the files).
     pub(crate) fn clear(&mut self) {
         self.cache.clear();
@@ -515,6 +522,25 @@ mod tests {
         let buffer = landed.expect("decode failed");
         assert_eq!(buffer.frames, 4800, "resampled 44.1k -> 48k");
         assert!(matches!(decoder.play(&wav, 48_000), PlayOutcome::Cached(_)));
+        let _ = std::fs::remove_file(wav);
+    }
+
+    /// A stopped preview whose decode was still running does not start when the
+    /// decode lands (a drag out of the Browser stopped it).
+    #[test]
+    fn a_stopped_pending_play_does_not_start_when_its_decode_lands() {
+        let wav = silent_wav("stopped", 4410);
+        let mut decoder = PreviewDecoder::new();
+        assert!(matches!(decoder.play(&wav, 48_000), PlayOutcome::Pending));
+        decoder.stop();
+        for _ in 0..400 {
+            assert!(decoder.poll().is_none(), "nothing starts");
+            if decoder.in_flight.is_empty() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(decoder.in_flight.is_empty(), "the decode landed");
         let _ = std::fs::remove_file(wav);
     }
 

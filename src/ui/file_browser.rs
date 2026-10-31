@@ -260,14 +260,16 @@ fn handle_list_navigation<T: PartialEq + Clone>(
     (enter, moved)
 }
 
-/// The selected-row fill: the theme's selection tint while the Browser
-/// is active, neutral grey once the user clicked elsewhere. The
-/// selection itself stays.
+/// The selected-row fill: a subtle grey while the Browser is active, a
+/// fainter one once the user clicked elsewhere. The selection itself stays.
 pub(crate) fn selected_row_fill(ui: &egui::Ui, active: bool) -> egui::Color32 {
+    // A grey just above the panel's (Bram, 2026-10-31: the blue cursor was too loud):
+    // the panes' grey with the keyboard, halfway to the panel without it.
+    let pane = crate::theme::palette().pane_fill;
     if active {
-        ui.visuals().selection.bg_fill.gamma_multiply(0.5)
+        pane
     } else {
-        ui.visuals().widgets.inactive.bg_fill
+        ui.visuals().panel_fill.lerp_to_gamma(pane, 0.5)
     }
 }
 
@@ -2168,6 +2170,7 @@ impl SlimphonicApp {
             }
             if response.drag_started() {
                 self.dragging = Some(DragPayload::Wav(wav.to_path_buf()));
+                self.stop_sample_preview();
             }
             let click = list_click(ui, egui::Id::new(("sample_row", wav)), &response);
             if rename_click(ui, click, &response) {
@@ -3363,6 +3366,7 @@ impl SlimphonicApp {
                 });
                 if response.drag_started() {
                     self.dragging = Some(DragPayload::Wav(path.clone()));
+                    self.stop_sample_preview();
                 }
                 response.context_menu(|ui| {
                     if let Some(menu) = color_menu {
