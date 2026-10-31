@@ -67,6 +67,11 @@ the record: `docs/design-notes.md`, "Online libraries".
   view is skipped. Each loaded page costs 600-1000 MB, hence two, and never more than two
   preloaded pages the user has not shown yet at once (`Tab::preloaded_unshown`); hidden
   libraries are not tabs, so never loaded. Logged as `[web] preloading <site>`.
+- **The docked page knows it is active and focused** (XEmbed, `EmbeddedPluginGui::
+  xembed_set_active`): the companion tells the plug it is embedded, then activates and
+  focuses it while the window or the page holds the keyboard, and gives the plug the X focus
+  when it asks (a click into the page). Without it GTK and WebKit took the page for a
+  background window.
 - **Space belongs to the page.** The docked window grabs only Ctrl+Space (the transport, as in
   a plugin wrapper); bare Space reaches a search box or a preview's play key.
 - **A fix-up script reads no more of the page than it must.** A click is a play button as

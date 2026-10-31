@@ -647,6 +647,10 @@ impl crate::SlimphonicApp {
                         alphanumerics: false,
                     });
                     transport |= gui.route_keys(|_| false).transport;
+                    // The page is active and focused while this window or the page holds
+                    // the keyboard (XEmbed: GTK and WebKit see an active, focused window).
+                    let active = ctx.input(|i| i.focused) || gui.has_input_focus();
+                    gui.xembed_set_active(active);
                 }
                 // A child that went away during the draw takes its companion with it.
                 online.embedded = embedded.filter(|_| online.has_child());

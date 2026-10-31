@@ -212,8 +212,8 @@ mod linux {
     use eframe::egui;
     use x11rb::connection::Connection as _;
     use x11rb::protocol::xproto::{
-        AtomEnum, ConfigureWindowAux, ConnectionExt as _, CreateWindowAux, EventMask, GrabMode,
-        InputFocus, ModMask, StackMode, WindowClass,
+        AtomEnum, ClientMessageEvent, ConfigureWindowAux, ConnectionExt as _, CreateWindowAux,
+        EventMask, GrabMode, InputFocus, ModMask, StackMode, WindowClass,
     };
     use x11rb::protocol::Event;
     use x11rb::rust_connection::RustConnection;
@@ -312,7 +312,34 @@ mod linux {
         /// Wakes the GUI thread when a grabbed key arrives; see
         /// `set_waker`. Rearmed by `pump`, which drains the connection.
         waker: Option<crate::fd_waker::FdWatch>,
+        /// The XEmbed conversation with a GTK plug inside this window, once
+        /// `xembed_set_active` found the plug.
+        xembed: Option<XEmbed>,
+        /// When `xembed_set_active` last looked for the plug without finding it.
+        xembed_looked_at: Option<std::time::Instant>,
     }
+
+    /// A GTK plug docked in the companion (the Online libraries' web child) and what it
+    /// was last told.
+    struct XEmbed {
+        atom: u32,
+        plug: u32,
+        /// Activated and focused (`Some(true)`), deactivated (`Some(false)`), or not
+        /// told yet.
+        active: Option<bool>,
+    }
+
+    // XEmbed 0.5's messages and focus detail, the subset a plug needs to know it is
+    // embedded, in an active window and focused.
+    const XEMBED_EMBEDDED_NOTIFY: u32 = 0;
+    const XEMBED_WINDOW_ACTIVATE: u32 = 1;
+    const XEMBED_WINDOW_DEACTIVATE: u32 = 2;
+    const XEMBED_REQUEST_FOCUS: u32 = 3;
+    const XEMBED_FOCUS_IN: u32 = 4;
+    const XEMBED_FOCUS_OUT: u32 = 5;
+    const XEMBED_FOCUS_CURRENT: u32 = 0;
+    /// How often a plug not there yet is looked for (one round trip each).
+    const XEMBED_LOOK_EVERY: std::time::Duration = std::time::Duration::from_millis(250);
 
     /// How long a `has_input_focus` answer is reused: it costs a few X11
     /// round trips, and only has to notice the user switching to another
@@ -391,6 +418,8 @@ mod linux {
                 router: super::KeyRouter::default(),
                 focus_checked: None,
                 waker: None,
+                xembed: None,
+                xembed_looked_at: None,
             };
             // A plugin's default until its wrapper says otherwise: keys to
             // the DAW, no notes playing.
@@ -698,13 +727,117 @@ mod linux {
             self.shown = false;
         }
 
+        /// Speaks XEmbed to the GTK plug inside this window (the Online
+        /// libraries' web child): tells it it is embedded, then activates and
+        /// focuses it while `active` (the wrapper or the page has the keyboard
+        /// focus) and deactivates it otherwise. GTK decides from these whether
+        /// its window is active and focused, and WebKit whether the page is;
+        /// without them a docked page takes itself for a background window.
+        /// Messages go only on a change; a plug not there yet is looked for at
+        /// most every `XEMBED_LOOK_EVERY`.
+        pub fn xembed_set_active(&mut self, active: bool) {
+            if self.xembed.is_none() {
+                let now = std::time::Instant::now();
+                if self
+                    .xembed_looked_at
+                    .is_some_and(|at| now.duration_since(at) < XEMBED_LOOK_EVERY)
+                {
+                    return;
+                }
+                self.xembed_looked_at = Some(now);
+                self.xembed = self.find_plug();
+                let Some(x) = &self.xembed else {
+                    return;
+                };
+                gui_debug!("companion {:#x}: XEmbed plug {:#x}", self.win_id, x.plug);
+                self.send_xembed(XEMBED_EMBEDDED_NOTIFY, 0, self.win_id, 0);
+            }
+            let Some(x) = self.xembed.as_mut() else {
+                return;
+            };
+            if x.active == Some(active) {
+                return;
+            }
+            x.active = Some(active);
+            if active {
+                self.send_xembed(XEMBED_WINDOW_ACTIVATE, 0, 0, 0);
+                self.send_xembed(XEMBED_FOCUS_IN, XEMBED_FOCUS_CURRENT, 0, 0);
+            } else {
+                self.send_xembed(XEMBED_FOCUS_OUT, 0, 0, 0);
+                self.send_xembed(XEMBED_WINDOW_DEACTIVATE, 0, 0, 0);
+            }
+            let _ = self.conn.flush();
+        }
+
+        /// The first child of the companion (the plug the web child made on
+        /// it), with the `_XEMBED` atom.
+        fn find_plug(&self) -> Option<XEmbed> {
+            let tree = self.conn.query_tree(self.win_id).ok()?.reply().ok()?;
+            let plug = *tree.children.first()?;
+            let atom = self
+                .conn
+                .intern_atom(false, b"_XEMBED")
+                .ok()?
+                .reply()
+                .ok()?
+                .atom;
+            Some(XEmbed {
+                atom,
+                plug,
+                active: None,
+            })
+        }
+
+        fn send_xembed(&self, message: u32, detail: u32, data1: u32, data2: u32) {
+            let Some(x) = &self.xembed else {
+                return;
+            };
+            let event = ClientMessageEvent::new(
+                32,
+                x.plug,
+                x.atom,
+                [x11rb::CURRENT_TIME, message, detail, data1, data2],
+            );
+            let _ = self
+                .conn
+                .send_event(false, x.plug, EventMask::NO_EVENT, event);
+        }
+
+        /// The plug asks for the keyboard (a click into the page): focus goes to
+        /// the plug itself, so typing reaches it wherever the pointer is.
+        fn grant_xembed_focus(&mut self) {
+            let Some(x) = self.xembed.as_mut() else {
+                return;
+            };
+            let plug = x.plug;
+            let was_active = x.active == Some(true);
+            x.active = Some(true);
+            let _ = self
+                .conn
+                .set_input_focus(InputFocus::PARENT, plug, x11rb::CURRENT_TIME);
+            if !was_active {
+                self.send_xembed(XEMBED_WINDOW_ACTIVATE, 0, 0, 0);
+            }
+            self.send_xembed(XEMBED_FOCUS_IN, XEMBED_FOCUS_CURRENT, 0, 0);
+            let _ = self.conn.flush();
+        }
+
         /// Drains our window's X11 events: the grabbed keys' presses and
-        /// releases, kept for `route_keys`.
+        /// releases, kept for `route_keys`, and an XEmbed plug's focus request.
         pub fn pump(&mut self) {
             while let Ok(Some(event)) = self.conn.poll_for_event() {
                 let (ev, pressed) = match event {
                     Event::KeyPress(ev) => (ev, true),
                     Event::KeyRelease(ev) => (ev, false),
+                    Event::ClientMessage(ev) => {
+                        let request = self.xembed.as_ref().is_some_and(|x| {
+                            ev.type_ == x.atom && ev.data.as_data32()[1] == XEMBED_REQUEST_FOCUS
+                        });
+                        if request {
+                            self.grant_xembed_focus();
+                        }
+                        continue;
+                    }
                     _ => continue,
                 };
                 let key = if Some(ev.detail) == self.space_keycode {
@@ -1027,6 +1160,7 @@ impl EmbeddedPluginGui {
     }
     pub fn pump(&mut self) {}
     pub fn set_key_grab(&mut self, _grab: KeyGrab) {}
+    pub fn xembed_set_active(&mut self, _active: bool) {}
     pub fn route_keys(&mut self, _offer: impl FnMut(GrabbedKey) -> bool) -> RoutedKeys {
         RoutedKeys::default()
     }
