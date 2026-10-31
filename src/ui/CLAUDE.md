@@ -53,7 +53,7 @@ Paths are relative to `src/`.
 | `ui/timeline.rs` | The timeline cluster shared by lanes and piano roll: `TimelineView`, zoom, pan, ruler, playhead. |
 | `ui/top_bar.rs` | The Top menu (transport, tempo, signature, grid, buffer, MIDI device list), the Status bar (link readout and Link button) and the Open/Save As folder picker (File > New needs none: it resets to a blank, unsaved project, asking first about unsaved work). |
 | `tempo_estimate.rs` | A sample's likely bar count and tempo from its length, the song tempo and the meter. |
-| `ui/tracks.rs` | The Tracks pane: track list, ruler, shared timeline, placed-clip drag and resize. |
+| `ui/tracks.rs` | The Tracks pane: `draw_central_panel`, the clip rename popup, the shared timeline bars and the module declarations; everything else is in `ui/tracks/`. |
 | `ui/transient_shaper_ui.rs` | Slim Transient Shaper's panel: scrolling scope, then Detect, Shape and Out panes. |
 | `ui/triadic_synth_ui.rs` | TriadicSynth's editor panel: an oscillator row per voice with display blocks and knobs. A double-click on Cutoff alternates 20 kHz and C4 (261.63 Hz). |
 | `ui/web_inspector.rs` | The Web catalogue inspector: one entry's details in its own OS window. |
@@ -153,6 +153,13 @@ Paths are relative to `src/`.
 | `ui/tracks/indent.rs` | The track hierarchy's indentation bars: one per level in the header gutter. |
 | `ui/tracks/reorder.rs` | The track reorder drag's target: slot under the pointer, insertion line or drop-into mark. |
 | `ui/tracks/row.rs` | One Tracks-pane row: background, header, lane, whole-row drop and reorder checks (`RowCtx`, `will_record`), the shared take box. |
+| `ui/tracks/automation_lane.rs` | The automation lane: point snapping, `AutomationLaneMap`, instance rects, double-click and point-edit decisions, `draw_automation_instances`. |
+| `ui/tracks/drop_zones.rs` | Where a drag lands: `row_drop_target`, `TracksRow`/`TracksDropZone`, the drop areas and hints below the last track. |
+| `ui/tracks/header.rs` | A track's header: `draw_track_name_button`, row colours, armed pulse, mute/solo, fold triangle, height buttons, separator, instrument picker. |
+| `ui/tracks/hit_test.rs` | What a press lands on: `lane_click`, `hit_test_body`/`hit_test_edges`, `classify_press`, edge grabs, `select_or_open`, `finish_box_select`. |
+| `ui/tracks/lane_draw.rs` | A track's timeline lane: `draw_lane`, note silhouettes, crossfades, fade curves, clip waveforms. |
+| `ui/tracks/piano_roll_windows.rs` | The piano-roll pop-out windows (`draw_piano_roll_windows`) and the ghost clips they show. |
+| `ui/tracks/track_menus.rs` | The track context menu and its colour, freeze, bake and group entries, plus the voices readout. |
 | `ui/tracks/armed_pulse_tests.rs` | Test-only: the armed-track pulse period and its bar timing. |
 | `ui/tracks/automation_lane_tests.rs` | Test-only: the lane's automation coordinate round-trips and press-priority routing. |
 | `ui/tracks/central_panel_smoke_tests.rs` | Test-only: the whole Tracks pane through a real frame: the shared fixtures (`populated_app`, `frame`, `click`, ...) and the topic files below. |
@@ -648,8 +655,13 @@ the real bundled plugin).
 
 **The Tracks pane's** `ui/tracks.rs` is split into `ui/tracks/row.rs` (one
 row: background, header, lane, whole-row drop checks, over a `RowCtx`),
-`actions.rs` (the deferred actions the row loop records and applies after it)
-and `reorder.rs` (the reorder drag's drop slot and the drop itself). **Shared
+`actions.rs` (the deferred actions the row loop records and applies after it),
+`reorder.rs` (the reorder drag's drop slot and the drop itself), `hit_test.rs`
+(what a press lands on), `drop_zones.rs` (where a drag lands), `header.rs` (the
+name button and the rest of a header), `track_menus.rs` (the context menu),
+`automation_lane.rs`, `lane_draw.rs` (`draw_lane` and the clip drawing) and
+`piano_roll_windows.rs`; `tracks.rs` keeps `draw_central_panel` and the rename
+popup. **Shared
 widgets** beyond the knob: `widgets/tabs.rs` (the notebook `tab_strip`),
 `control_widgets.rs` (widgets bound to one plugin param: choice pills, on/off
 pills, a note selector, a drag value) and `param_curve.rs` (a free-drawn

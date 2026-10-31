@@ -935,7 +935,11 @@ mod tests {
 
     #[test]
     fn the_automation_points_and_the_clip_handles_use_one_painter() {
-        let tracks = include_str!("../tracks.rs");
+        let tracks = concat!(
+            include_str!("../tracks.rs"),
+            include_str!("automation_lane.rs"),
+            include_str!("lane_draw.rs"),
+        );
         let handles = include_str!("fade_handles.rs");
         assert!(tracks.contains("paint_handle_dot("), "automation points");
         assert!(handles.contains("paint_handle_dot("), "fade handles");
@@ -1016,7 +1020,11 @@ mod tests {
         assert!(curve.first().unwrap().1 > 0.99 && curve.last().unwrap().1 < 0.01);
         // One stroke draws every fade curve, the complement and the clip's own alike,
         // thin like the automation curve.
-        let tracks = include_str!("../tracks.rs");
+        let tracks = concat!(
+            include_str!("../tracks.rs"),
+            include_str!("automation_lane.rs"),
+            include_str!("lane_draw.rs"),
+        );
         assert!(tracks.matches("fade_curve_stroke()").count() >= 2);
         assert!(!tracks.contains("complement_stroke"));
         assert_eq!(super::super::fade_curve_stroke().width, 1.0);

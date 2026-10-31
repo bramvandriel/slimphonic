@@ -1,0 +1,441 @@
+//! The piano-roll pop-out windows and the ghost clips they show.
+
+use super::*;
+
+impl SlimphonicApp {
+    /// For every open piano roll, the ghost notes of the clips playing in
+    /// parallel with it. See `app_midi::ghost_clips_for`.
+    fn compute_ghost_clips(&self) -> std::collections::HashMap<u64, Vec<piano_roll::GhostClip>> {
+        let beats_per_bar = self.bar_beats();
+        self.midi_library
+            .iter()
+            .filter(|clip| clip.show_piano_roll)
+            .map(|clip| {
+                let ghosts = crate::app_midi::ghost_clips_for(
+                    &self.tracks,
+                    &self.midi_library,
+                    clip.id,
+                    beats_per_bar,
+                );
+                (clip.id, ghosts)
+            })
+            .filter(|(_, ghosts)| !ghosts.is_empty())
+            .collect()
+    }
+
+    /// Every clip with `show_piano_roll` gets its own OS window this
+    /// frame. A note lights up if any track placing this clip has it
+    /// sounding.
+    pub(crate) fn draw_piano_roll_windows(&mut self, ctx: &egui::Context) {
+        let meter = self.time_sig();
+        // A clip's first open takes the main window's grid (see
+        // `MidiClip::seed_grid_on_first_open`).
+        let daw_grid = self.grid_division;
+        for clip in self.midi_library.iter_mut().filter(|c| c.show_piano_roll) {
+            clip.seed_grid_on_first_open(daw_grid);
+        }
+        let tracks = &self.tracks;
+        let automation_library = &self.automation_library;
+        let ghost_map = self.compute_ghost_clips();
+        // Precomputed per open clip (the loop below holds
+        // `self.midi_library.iter_mut()`): which track's instrument its
+        // preview resolves to, and every track that places it.
+        let resolved_map: std::collections::HashMap<u64, Option<u64>> = self
+            .midi_library
+            .iter()
+            .filter(|c| c.show_piano_roll)
+            .map(|c| (c.id, self.resolved_preview_track_id(c.id)))
+            .collect();
+        let placements_map: std::collections::HashMap<u64, Vec<(u64, String)>> = self
+            .midi_library
+            .iter()
+            .filter(|c| c.show_piano_roll)
+            .map(|c| (c.id, tracks_placing(tracks, c.id)))
+            // Only lanes that sound: a Group with no instrument can't audition.
+            .map(|(id, placing)| {
+                let audible = placing
+                    .into_iter()
+                    .filter(|(tid, _)| crate::track_hierarchy::accepts_midi_clips(tracks, *tid))
+                    .map(|(tid, name)| {
+                        let label =
+                            crate::app_clip_preview::preview_target_label(tracks, tid, &name);
+                        (tid, label)
+                    })
+                    .collect();
+                (id, audible)
+            })
+            .collect();
+
+        // What each open editor's ruler needs: the part of the clip its
+        // placement plays, and whether anything is playing.
+        let transport_playing =
+            self.playing || self.clip_preview.is_some() || self.clip_play.is_some();
+        let editor_time_map: std::collections::HashMap<u64, piano_roll::EditorTime> = self
+            .midi_library
+            .iter()
+            .filter(|c| c.show_piano_roll)
+            .map(|c| {
+                let time = crate::clip_time::ClipTime::resolve(
+                    tracks,
+                    &self.midi_library,
+                    c.id,
+                    c.editor_instance,
+                    meter.bar_beats(),
+                );
+                (
+                    c.id,
+                    piano_roll::EditorTime {
+                        audible: time.audible(),
+                        ruler_length: time.placement.map(|_| time.natural_length),
+                        transport_playing,
+                    },
+                )
+            })
+            .collect();
+
+        // Which clip the standalone preview is playing, for its playhead.
+        let preview_beat_for = self
+            .clip_preview
+            .as_ref()
+            .map(|p| (p.clip_id, p.cursor_beat))
+            .or_else(|| self.clip_play_cursor());
+        // Where the playing song is in each open clip's content, through a
+        // placement on its resolved track first (`song_to_content_beat`).
+        let song_beat_for: std::collections::HashMap<u64, f32> = if self.playing {
+            self.midi_library
+                .iter()
+                .filter(|c| c.show_piano_roll)
+                .filter_map(|c| {
+                    crate::app_midi::song_to_content_beat(
+                        tracks,
+                        &self.midi_library,
+                        c.id,
+                        self.playhead_beats,
+                        meter.bar_beats(),
+                        resolved_map.get(&c.id).copied().flatten(),
+                    )
+                    .map(|beat| (c.id, beat))
+                })
+                .collect()
+        } else {
+            std::collections::HashMap::new()
+        };
+        // A generator editor's context, worked out here because the loop below holds the
+        // library: the colour of the track placing it and where the song is in its content.
+        let note_key = self.computer_keys.keyboard.note_key();
+        let generator_ctxs: std::collections::HashMap<u64, generator_ui::GeneratorPanelCtx> = self
+            .midi_library
+            .iter()
+            .filter(|c| c.show_piano_roll && c.generator.is_some())
+            .map(|c| {
+                let accent = tracks
+                    .iter()
+                    .find(|t| t.midi_instances.iter().any(|i| i.midi_id == c.id))
+                    .map(track_color)
+                    .unwrap_or_else(|| ctx.style().visuals.selection.bg_fill);
+                // Clip play's cursor is placement-relative for a repeating clip, so
+                // while the song drives, the in-cycle song beat is the marker.
+                let song_beat = song_beat_for.get(&c.id).copied();
+                let preview_beat = preview_beat_for
+                    .filter(|(id, _)| *id == c.id && song_beat.is_none())
+                    .map(|(_, beat)| beat);
+                (
+                    c.id,
+                    generator_ui::GeneratorPanelCtx {
+                        song_beat,
+                        preview_beat,
+                        meter,
+                        accent,
+                        note_key,
+                    },
+                )
+            })
+            .collect();
+
+        let now = ctx.input(|i| i.time);
+        let mut closed_ids: Vec<u64> = Vec::new();
+        let mut space_pressed_for: Option<u64> = None;
+        let mut ctrl_space_pressed_for: Option<u64> = None;
+        let mut renames: Vec<(u64, String)> = Vec::new();
+        let mut finalized_renames: Vec<(u64, String)> = Vec::new();
+        // Clip-bound automation's deferred actions: `piano_roll::draw_panel`
+        // borrows one `MidiClip`, so anything needing id counters or other
+        // fields is collected and applied after the loop.
+        let mut place_new_midi_clip_automation: Vec<(
+            u64,
+            crate::midi_clip::MidiAutomationTarget,
+            f32,
+        )> = Vec::new();
+        // A generator editor's output, for the same reason: applied after the loop.
+        let mut generator_outputs: Vec<(u64, generator_ui::WindowOutput)> = Vec::new();
+        let mut open_midi_automation_editor_for: Vec<u64> = Vec::new();
+        let mut remove_midi_automation_instance: Vec<(u64, u64)> = Vec::new();
+        let mut ensure_default_midi_clip_automation: Vec<(
+            u64,
+            crate::midi_clip::MidiAutomationTarget,
+        )> = Vec::new();
+        // Clips still in their focus-retry window; the focus command is
+        // sent after the loop, once each viewport exists this frame. See
+        // `MidiClip::focus_until`.
+        let mut focus_retries: Vec<egui::ViewportId> = Vec::new();
+        let snap_enabled = &mut self.snap_enabled;
+        let piano_keys_held = &mut self.piano_keys_held;
+        let window_placements = &mut self.window_placements;
+        let mut drawn_ids: Vec<u64> = Vec::new();
+        for clip in self.midi_library.iter_mut() {
+            if !clip.show_piano_roll {
+                continue;
+            }
+            let midi_id = clip.id;
+            drawn_ids.push(midi_id);
+            let viewport_id = piano_roll_viewport_id(clip.id);
+            if let Some(deadline) = clip.focus_until {
+                if now < deadline {
+                    focus_retries.push(viewport_id);
+                } else {
+                    clip.focus_until = None;
+                }
+            }
+            // `with_active(true)`: without it a fresh piano roll window
+            // didn't reliably get keyboard focus on Linux, so a Ctrl+scroll
+            // right after opening read as a plain scroll.
+            // A generator clip gets its generator's editor, never the piano roll.
+            let (title, size) = match &clip.generator {
+                Some(g) => (
+                    format!("{} — {}", g.kind().label(), clip.name),
+                    generator_ui::measured_window_size(g.kind()),
+                ),
+                None => (
+                    format!("MIDI — {}", clip.name),
+                    crate::piano_roll::WINDOW_SIZE,
+                ),
+            };
+            let builder = egui::ViewportBuilder::default()
+                .with_title(title)
+                .with_inner_size(size)
+                .with_active(true);
+            let placement_key = EditorWindow::PianoRoll(midi_id);
+            let builder = window_placements.place(builder, placement_key, viewport_id, size);
+
+            let mut close_requested = false;
+            let ghosts = ghost_map.get(&midi_id).cloned().unwrap_or_default();
+            let placements = placements_map.get(&midi_id).cloned().unwrap_or_default();
+            let resolved_id = resolved_map.get(&midi_id).copied().flatten();
+            // What this editor plays through: the resolved track's MIDI
+            // destination (every instrument below a Group).
+            let preview_tracks: Vec<std::sync::Arc<crate::audio::TrackHandle>> = resolved_id
+                .map(|id| crate::app_midi::destination_handles(tracks, id))
+                .unwrap_or_default();
+            // Whose sounding notes light the keys: every placing track's
+            // destination, so a Group's clip lights from its instruments.
+            let lit = crate::app_midi::lit_handles_for_clip(tracks, midi_id);
+            // The clip audition's cursor wins over the song's playhead.
+            let playhead_beat = preview_beat_for
+                .filter(|(id, _)| *id == midi_id)
+                .map(|(_, beat)| beat)
+                .or_else(|| song_beat_for.get(&midi_id).copied());
+
+            ctx.show_viewport_immediate(viewport_id, builder, |ctx, _class| {
+                window_placements.observe(
+                    placement_key,
+                    ctx.input(|i| i.viewport().outer_rect).map(|r| r.min),
+                );
+                // Keep redrawing while open so notes lighting up from
+                // live playback/MIDI input show up promptly.
+                ctx.request_repaint();
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    if let Some(panel_ctx) = generator_ctxs.get(&midi_id) {
+                        generator_outputs
+                            .push((midi_id, generator_ui::window_body(ui, clip, panel_ctx)));
+                        return;
+                    }
+                    // Which track's instrument this editor plays through; only
+                    // once the clip is placed somewhere.
+                    if !placements.is_empty() {
+                        ui.horizontal(|ui| {
+                            ui.label("Instrument:");
+                            let current_label = resolved_id
+                                .and_then(|id| placements.iter().find(|(pid, _)| *pid == id))
+                                .map(|(_, name)| name.clone())
+                                .unwrap_or_else(|| "—".to_string());
+                            crate::ui::widgets::dropdown(
+                                ui,
+                                ("piano_roll_instrument_picker", midi_id),
+                                crate::ui::widgets::DropdownOpts::new(current_label),
+                                |ui| {
+                                    if ui
+                                        .selectable_label(
+                                            clip.preview_track_id.is_none(),
+                                            "Auto (first placement)",
+                                        )
+                                        .clicked()
+                                    {
+                                        clip.preview_track_id = None;
+                                    }
+                                    for (id, name) in &placements {
+                                        if ui
+                                            .selectable_label(
+                                                clip.preview_track_id == Some(*id),
+                                                name,
+                                            )
+                                            .clicked()
+                                        {
+                                            clip.preview_track_id = Some(*id);
+                                        }
+                                    }
+                                },
+                            );
+                        });
+                        ui.separator();
+                    }
+                    let preview_tracks_on = preview_tracks.clone();
+                    let preview_tracks_off = preview_tracks.clone();
+                    // `clap.note-name` labels (a drum kit's "Kick"/"Snare"),
+                    // from whichever track this clip previews through; empty
+                    // means the default pitch labels.
+                    let note_name_overrides = preview_tracks
+                        .first()
+                        .map(|t| t.note_names_cached())
+                        .unwrap_or_default();
+                    let panel_result = piano_roll::draw_panel(
+                        ui,
+                        clip,
+                        meter,
+                        &ghosts,
+                        playhead_beat,
+                        editor_time_map.get(&midi_id).copied().unwrap_or_default(),
+                        automation_library,
+                        &note_name_overrides,
+                        self.computer_keys.keyboard.low_octave,
+                        self.computer_keys.keyboard.note_key(),
+                        snap_enabled,
+                        |note| lit.iter().any(|h| h.is_note_active(note)),
+                        move |pitch, vel| {
+                            for t in &preview_tracks_on {
+                                t.note_on(pitch, vel);
+                            }
+                        },
+                        move |pitch| {
+                            for t in &preview_tracks_off {
+                                t.note_off(pitch);
+                            }
+                        },
+                    );
+                    // A key-column press plays through the same instrument
+                    // as the edit previews.
+                    let velocity = clip.default_velocity;
+                    let mut held = piano_keys_held.remove(&midi_id);
+                    crate::app_clip_preview::step_held_piano_key(
+                        &mut held,
+                        panel_result
+                            .held_piano_key
+                            .filter(|_| !preview_tracks.is_empty())
+                            .map(|pitch| (preview_tracks.clone(), pitch)),
+                        |a, b| {
+                            a.len() == b.len()
+                                && a.iter().zip(b).all(|(x, y)| std::sync::Arc::ptr_eq(x, y))
+                        },
+                        |ts, pitch| ts.iter().for_each(|t| t.note_on(pitch, velocity)),
+                        |ts, pitch| ts.iter().for_each(|t| t.note_off(pitch)),
+                    );
+                    if let Some(held) = held {
+                        piano_keys_held.insert(midi_id, held);
+                    }
+                    if let Some(name) = panel_result.name_committed {
+                        renames.push((midi_id, name));
+                    }
+                    if let Some(name) = panel_result.name_finalized {
+                        finalized_renames.push((midi_id, name));
+                    }
+                    if let Some(beat) = panel_result.place_new_automation_at {
+                        if let crate::midi_clip::LowerLane::Automation(target) = clip.lower_lane {
+                            place_new_midi_clip_automation.push((midi_id, target, beat));
+                        }
+                    }
+                    if let Some(id) = panel_result.open_automation_editor_for {
+                        open_midi_automation_editor_for.push(id);
+                    }
+                    if let Some(id) = panel_result.remove_automation_instance {
+                        remove_midi_automation_instance.push((midi_id, id));
+                    }
+                    if let Some(target) = panel_result.newly_selected_automation_target {
+                        ensure_default_midi_clip_automation.push((midi_id, target));
+                    }
+                });
+                if ctx.input(|i| i.viewport().close_requested()) {
+                    close_requested = true;
+                }
+                // Its own OS window, so the main window's Space check never
+                // sees this. Space stops the song, or plays it from the loop
+                // range's start, else from this clip's placement
+                // (`toggle_clip_play`); Ctrl+Space previews the clip alone.
+                if !ctx.wants_keyboard_input() {
+                    ctx.input(|i| {
+                        if i.key_pressed(egui::Key::Space) {
+                            if i.modifiers.command {
+                                ctrl_space_pressed_for = Some(midi_id);
+                            } else {
+                                space_pressed_for = Some(midi_id);
+                            }
+                        }
+                    });
+                }
+                // Last, so a widget that wants Escape (a note-name field) took it first.
+                crate::app_tracks::EditorEscape::report_if_pressed(ctx);
+            });
+
+            if close_requested {
+                closed_ids.push(midi_id);
+            }
+        }
+        // A key held in a window that closed, or whose clip is gone, would
+        // otherwise ring forever.
+        self.piano_keys_held.retain(|id, (tracks, pitch)| {
+            let keep = drawn_ids.contains(id) && !closed_ids.contains(id);
+            if !keep {
+                tracks.iter().for_each(|t| t.note_off(*pitch));
+            }
+            keep
+        });
+        // Applied after the loop, via the no-undo-entry path.
+        for (id, name) in renames {
+            self.live_rename_midi_clip(id, &name);
+        }
+        for (id, name) in finalized_renames {
+            self.finalize_midi_clip_rename(id, &name);
+        }
+        for (clip_id, output) in generator_outputs {
+            // The same viewport now draws the piano roll, at its size.
+            if output.edits.iter().any(|e| e.bake) {
+                ctx.send_viewport_cmd_to(
+                    piano_roll_viewport_id(clip_id),
+                    egui::ViewportCommand::InnerSize(crate::piano_roll::WINDOW_SIZE),
+                );
+            }
+            self.apply_generator_window_output(clip_id, output);
+        }
+        for (midi_id, target, beat) in place_new_midi_clip_automation {
+            self.add_midi_clip_automation_at(midi_id, target, beat, self.bar_beats());
+        }
+        for (midi_id, target) in ensure_default_midi_clip_automation {
+            self.ensure_default_midi_clip_automation(midi_id, target);
+        }
+        for id in open_midi_automation_editor_for {
+            self.open_editor(crate::editor_window::EditorWindow::Automation(id));
+        }
+        for (midi_id, instance_id) in remove_midi_automation_instance {
+            self.remove_midi_clip_automation_instance(midi_id, instance_id);
+        }
+        for id in closed_ids {
+            self.close_piano_roll(id);
+        }
+        if let Some(id) = ctrl_space_pressed_for {
+            self.toggle_clip_preview(id);
+        } else if let Some(id) = space_pressed_for {
+            self.toggle_clip_play(id);
+        }
+        for id in focus_retries {
+            ctx.send_viewport_cmd_to(id, egui::ViewportCommand::Focus);
+        }
+    }
+}

@@ -1,0 +1,708 @@
+//! A track's timeline lane: `draw_lane` and the clip, silhouette, crossfade, fade-curve and waveform drawing it uses.
+
+use super::*;
+
+/// The lowest and highest pitch among `notes`, if any.
+pub(super) fn pitch_range(notes: impl Iterator<Item = u8> + Clone) -> Option<(u8, u8)> {
+    Some((notes.clone().min()?, notes.max()?))
+}
+
+/// The pitch range a placed clip's silhouette maps over: the whole library
+/// clip's notes (not the placed window), at least an octave tall, so a trim
+/// or loop never moves a note's y and a few close notes stay in a band.
+pub(super) fn library_silhouette_range(clip: &crate::midi_clip::MidiClip) -> Option<(u8, u8)> {
+    let (min, max) = pitch_range(clip.notes.iter().map(|n| n.note))?;
+    Some((min, max.max(min.saturating_add(12))))
+}
+
+/// The rectangles of a miniature piano-roll silhouette: pitch mapped over
+/// `range` (min, max) so the contour reads, clipped to `clip_rect`.
+/// `rect` is the lane rect the beats map onto. Shared by a placed clip and
+/// a running take.
+pub(super) fn note_silhouette_rects(
+    view: TimelineView,
+    rect: egui::Rect,
+    clip_rect: egui::Rect,
+    notes: &[crate::audio::PlacedMidiNote],
+    range: (u8, u8),
+) -> Vec<egui::Rect> {
+    let (min_note, max_note) = range;
+    let note_span = (max_note as i32 - min_note as i32).max(1) as f32;
+    let pad = 3.0_f32;
+    let top = clip_rect.top() + pad;
+    let bottom = clip_rect.bottom() - pad;
+    let usable_height = (bottom - top).max(1.0);
+    let mut out = Vec::new();
+    for note in notes {
+        let nx0 = view.beat_to_x(rect, note.start_beat).max(clip_rect.left());
+        let nx1 = view
+            .beat_to_x(rect, note.start_beat + note.length_beats)
+            .min(clip_rect.right());
+        if nx1 <= clip_rect.left() || nx0 >= clip_rect.right() {
+            continue;
+        }
+        let t = (note.note as i32 - min_note as i32) as f32 / note_span;
+        let y = bottom - t * usable_height;
+        out.push(egui::Rect::from_min_max(
+            egui::pos2(nx0, y - 0.8),
+            egui::pos2(nx1.max(nx0 + 1.0), y + 0.8),
+        ));
+    }
+    out
+}
+
+pub(super) fn draw_note_silhouette(
+    painter: &egui::Painter,
+    view: TimelineView,
+    rect: egui::Rect,
+    clip_rect: egui::Rect,
+    notes: &[crate::audio::PlacedMidiNote],
+    range: (u8, u8),
+) {
+    let note_color = clip_content_color();
+    for note_rect in note_silhouette_rects(view, rect, clip_rect, notes, range) {
+        painter.rect_filled(note_rect, 0.5, note_color);
+    }
+}
+
+/// The waveform of a clip whose full render is still coming, as a share of its colour.
+const PROVISIONAL_WAVE_ALPHA: f32 = 0.45;
+
+/// A track row's timeline lane: beat/bar grid, placed MIDI, sample and
+/// automation instances, and the playhead.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn draw_lane(
+    painter: &egui::Painter,
+    rect: egui::Rect,
+    meter: TimeSignature,
+    total_bars: u32,
+    grid_division: u32,
+    view: TimelineView,
+    // The song's loop range `(start, end)`: a faint tint over the grid.
+    loop_range: Option<(f32, f32)>,
+    playhead_beats: f32,
+    playing: bool,
+    midi_instances: &[MidiClipInstance],
+    midi_library: &[crate::midi_clip::MidiClip],
+    sample_instances: &[SampleClipInstance],
+    sample_library: &[SampleLibraryClip],
+    tempo_bpm: f32,
+    // The track's sample clips as `clip_mix::resolve_clips` decided them this frame
+    // (resolved fades, what a clip above covers); drawn read-only.
+    resolved_clips: &[crate::clip_mix::ResolvedClip],
+    // The fade handles showing this frame (hover or selection, tall enough lane).
+    fade_handles: &fade_handles::FadeHandles,
+    automation_instances: &[AutomationClipInstance],
+    automation_library: &[automation::AutomationLibraryClip],
+    // The track's own color (`track_color`): a placed MIDI clip's fill
+    // (a MIDI clip carries no color of its own -- the Browser's Clips
+    // tab shows it in its track's color too), and, dimmed, a placed
+    // sample clip's background so the border can carry the sample-name
+    // color.
+    track_bg_color: egui::Color32,
+    // The selected row leaves its lane background transparent so the
+    // row's own selection tint (painted behind the row) shows through
+    // the grid; every other row's lane is solid. By selection only,
+    // never by track kind.
+    lane_background_transparent: bool,
+    visuals: &egui::Visuals,
+    // Current pointer position, screen space, so an automation instance's
+    // interior dots can show only while actually hovered (Part B's hover
+    // affordance) without this read-only rendering function needing an
+    // interactive `egui::Response` of its own.
+    pointer_pos: Option<egui::Pos2>,
+    // The placements selected on this lane (what Delete removes), each
+    // outlined so it's clear which ones those are.
+    selected_instances: &[(ClipKind, u64)],
+    // Whether the row is tall enough for clip content (notes, waveforms,
+    // automation curves); below that each clip is its coloured bar alone
+    // (`track_layout::shows_clip_content`).
+    show_content: bool,
+    // A frozen track's clips are locked: drawn in the inactive look.
+    frozen: bool,
+    // Sample instances whose full render has not landed: their waveform draws dimmed.
+    provisional_clips: &std::collections::HashSet<u64>,
+    // The renders the clips play, at `mix_rate`: a clip zoomed in past its overview draws
+    // from its frames.
+    clip_renders: &crate::decoded_audio::DecodedAudioCache<crate::app_clip_audio::ClipAudioKey>,
+    mix_rate: u32,
+) {
+    let painter = painter.with_clip_rect(rect);
+    let bar_beats = meter.bar_beats();
+    if !lane_background_transparent {
+        painter.rect_filled(rect, 2.0, visuals.extreme_bg_color);
+    }
+    draw_beat_grid(
+        &painter,
+        rect,
+        &view,
+        total_bars,
+        meter,
+        grid_division,
+        visuals,
+    );
+    // After the grid, before the clips: the range lives in the ruler, the
+    // lanes only show where it is.
+    if let Some((start, end)) = loop_range {
+        let span = view.beat_to_x(rect, start)..=view.beat_to_x(rect, end);
+        painter.rect_filled(
+            egui::Rect::from_x_y_ranges(span, rect.y_range()),
+            0.0,
+            theme::loop_range_colors().tint,
+        );
+    }
+
+    for inst in midi_instances {
+        let x0 = view.beat_to_x(rect, inst.start_beat);
+        let x1 = view.beat_to_x(
+            rect,
+            inst.start_beat + inst.effective_length(midi_library, bar_beats),
+        );
+        if x1 <= rect.left() || x0 >= rect.right() {
+            continue;
+        }
+        let source_clip = midi_library.iter().find(|c| c.id == inst.midi_id);
+        let name = source_clip.map(|c| c.name.as_str()).unwrap_or("?");
+        let label = if source_clip.is_some_and(|c| c.generator.is_some()) {
+            format!("{} {name}", crate::ui::icons::GENERATED)
+        } else {
+            name.to_string()
+        };
+        let fill = track_bg_color;
+        let clip_rect = clip_box(rect, x0, x1);
+        painter.rect_filled(clip_rect, 2.0, fill);
+        // The loop markers where this window actually reaches them
+        // (`midi_clip::loop_marker_offsets`, the mapping playback uses),
+        // so a left crop never moves them: the loop start darker, each
+        // wrap back to it (a loop end) in full.
+        if let Some(clip) = source_clip {
+            let window_len = inst.effective_length(midi_library, bar_beats);
+            let markers = crate::midi_clip::loop_marker_offsets(
+                inst.trim_start,
+                window_len,
+                clip.loop_region(),
+            );
+            let loop_color = theme::palette().loop_point;
+            let start_mark = markers
+                .loop_start
+                .map(|o| (o, crate::piano_roll::loop_start_color(loop_color)));
+            let wrap_marks = markers.wraps.iter().map(|&o| (o, loop_color));
+            for (offset, color) in start_mark.into_iter().chain(wrap_marks) {
+                let x = view.beat_to_x(rect, inst.start_beat + offset);
+                if x > x0 && x < x1 {
+                    painter.line_segment(
+                        [
+                            egui::pos2(x, clip_rect.top()),
+                            egui::pos2(x, clip_rect.bottom()),
+                        ],
+                        egui::Stroke::new(1.0_f32, color),
+                    );
+                }
+            }
+        }
+        // A miniature piano-roll silhouette: the notes actually playing
+        // in this window (loop-tiling included), pitch mapped to this
+        // clip's whole range so the contour reads and trimming leaves each
+        // note's y. Skipped on slivers.
+        if show_content && clip_rect.width() > 10.0 {
+            let range = source_clip.and_then(library_silhouette_range);
+            if let Some(range) = range {
+                let notes = instance_notes(inst, midi_library, bar_beats);
+                draw_note_silhouette(&painter, view, rect, clip_rect, &notes, range);
+            }
+        }
+
+        if clip_rect.width() > 24.0 && clip_rect.height() > 9.0 {
+            painter.text(
+                clip_rect.left_top() + egui::vec2(3.0, 1.0),
+                egui::Align2::LEFT_TOP,
+                label,
+                egui::FontId::proportional(9.0),
+                theme::palette().clip_text,
+            );
+        }
+    }
+
+    // Placed sample clips: track-hued background, sample-name border,
+    // and that color lightened as the overview waveform.
+    let mut covered_strips: Vec<(f32, f32, egui::Color32)> = Vec::new();
+    // The clips drawn whole, whose fade curves are drawn after all of them: a clip drawn
+    // later would otherwise paint its fill over the curves of one below.
+    let mut curve_clips: Vec<(egui::Rect, &crate::clip_mix::ResolvedClip)> = Vec::new();
+    for inst in sample_instances {
+        let x0 = view.beat_to_x(rect, inst.start_beat);
+        let x1 = view.beat_to_x(
+            rect,
+            inst.start_beat + inst.length_beats(sample_library, tempo_bpm),
+        );
+        if x1 <= rect.left() || x0 >= rect.right() {
+            continue;
+        }
+        let lib_clip = sample_library.iter().find(|c| c.id == inst.sample_id);
+        let name = lib_clip.map(|c| c.name.as_str()).unwrap_or("?");
+        let border = lib_clip
+            .map(|c| c.color())
+            .unwrap_or_else(|| name_color::color_for_name(name));
+        let clip_rect = clip_box(rect, x0, x1);
+        let resolved = resolved_clips.iter().find(|r| r.id == inst.id);
+        // A clip a clip above plays over entirely is a thin strip at the lane's bottom
+        // edge, drawn after the rest; selected, it draws whole (its handles show).
+        let selected_here = selected_instances.contains(&(ClipKind::Sample, inst.id));
+        if resolved.is_some_and(|r| r.fully_covered) && !selected_here && show_content {
+            covered_strips.push((x0, x1, border));
+            continue;
+        }
+        painter.rect_filled(clip_rect, 2.0, track_bg_color.gamma_multiply(0.35));
+
+        // The portion of the overview this instance's trim window plays,
+        // cropped at the sample's natural length so a stretch past the
+        // content stays visibly bare. `None` until the background worker
+        // (`waveform_overview.rs`) has an answer -- the clip still draws
+        // its box, border and name meanwhile.
+        if let Some(lib_clip) = lib_clip.filter(|_| show_content) {
+            if let Some(overview) = &lib_clip.overview {
+                if !overview.buckets.is_empty() && lib_clip.natural_length_secs > 0.0 {
+                    let content_end_beats = lib_clip
+                        .natural_length_beats(
+                            inst.stretch.ratio(lib_clip.tempo_bpm, tempo_bpm),
+                            tempo_bpm,
+                        )
+                        .min(inst.trim_start + inst.length_beats(sample_library, tempo_bpm));
+                    if content_end_beats > inst.trim_start {
+                        let mut wave_color = name_color::lighten_toward_white(border, 0.55);
+                        if provisional_clips.contains(&inst.id) {
+                            wave_color = wave_color.gamma_multiply(PROVISIONAL_WAVE_ALPHA);
+                        }
+                        // The overview is the original audio; a beat of the stretched clip
+                        // shows less (or more) of it, so the drawn length is the resolved one.
+                        let ratio = inst.stretch.ratio(lib_clip.tempo_bpm, tempo_bpm);
+                        let secs_per_beat = stretch_grips::source_secs_per_beat(tempo_bpm, ratio);
+                        let render = crate::app_clip_audio::ClipAudioKey::of(inst.sample_id, ratio);
+                        let frames = clip_renders
+                            .get(&render, mix_rate)
+                            .map(|buffer| ClipFrames {
+                                buffer,
+                                rate: mix_rate as f32,
+                                song_secs_per_beat: 60.0 / tempo_bpm.max(1.0),
+                            });
+                        draw_clip_waveform(
+                            &painter,
+                            view,
+                            rect,
+                            clip_rect,
+                            inst.start_beat,
+                            inst.trim_start,
+                            inst.trim_start,
+                            content_end_beats,
+                            secs_per_beat,
+                            &overview.buckets,
+                            overview.buckets_per_second,
+                            overview.channels,
+                            wave_color,
+                            resolved.map_or(1.0, |r| r.gain),
+                            frames,
+                        );
+                    }
+                }
+            }
+        }
+
+        if let Some(resolved) = resolved {
+            draw_resolved_clip(&painter, view, rect, clip_rect, resolved);
+            curve_clips.push((clip_rect, resolved));
+        }
+
+        painter.rect_stroke(clip_rect, 2.0, egui::Stroke::new(1.5_f32, border));
+        if clip_rect.width() > 24.0 && clip_rect.height() > 9.0 {
+            painter.text(
+                clip_rect.left_top() + egui::vec2(3.0, 1.0),
+                egui::Align2::LEFT_TOP,
+                name,
+                egui::FontId::proportional(9.0),
+                theme::palette().clip_text,
+            );
+        }
+    }
+
+    for (clip_rect, resolved) in curve_clips.iter().copied() {
+        draw_fade_curves(
+            &painter,
+            view,
+            rect,
+            clip_rect,
+            resolved,
+            resolved_clips,
+            show_content,
+        );
+    }
+    // The handles go over the curves, a covered clip's over its cover.
+    let hovered = pointer_pos.and_then(|p| fade_handles.hit(p));
+    for handles in &fade_handles.clips {
+        if resolved_clips
+            .iter()
+            .any(|r| r.id == handles.id && r.fully_covered)
+        {
+            continue;
+        }
+        handles.paint(
+            &painter,
+            hovered.as_ref(),
+            fade_handles.gain_active == Some(handles.id),
+        );
+    }
+
+    for (x0, x1, color) in covered_strips {
+        let strip = egui::Rect::from_x_y_ranges(
+            x0..=x1,
+            (rect.bottom() - fade_handles::STRIP_HEIGHT)..=rect.bottom(),
+        );
+        painter.rect_filled(strip, 1.0, color.gamma_multiply(0.8));
+    }
+    for handles in &fade_handles.clips {
+        if resolved_clips
+            .iter()
+            .any(|r| r.id == handles.id && r.fully_covered)
+        {
+            handles.paint(
+                &painter,
+                hovered.as_ref(),
+                fade_handles.gain_active == Some(handles.id),
+            );
+        }
+    }
+
+    draw_automation_instances(
+        &painter,
+        view,
+        rect,
+        automation_instances,
+        automation_library,
+        pointer_pos,
+        clip_content_color(),
+        show_content,
+    );
+
+    if frozen {
+        // The pane's own fill over the clips, the way a bypassed slot greys.
+        let pane = crate::ui::widgets::inactive_look(visuals).pill;
+        painter.rect_filled(rect, 2.0, pane.gamma_multiply(0.6));
+    }
+
+    // The selected placements: outlined in the piano roll's "selected"
+    // colour, on top of whatever their own kind drew.
+    for &(kind, id) in selected_instances {
+        let selected_span = match kind {
+            ClipKind::Midi => midi_instances.iter().find(|c| c.id == id).map(|c| {
+                let len = c.effective_length(midi_library, bar_beats);
+                (c.start_beat, len)
+            }),
+            ClipKind::Sample => sample_instances
+                .iter()
+                .find(|c| c.id == id)
+                .map(|c| (c.start_beat, c.length_beats(sample_library, tempo_bpm))),
+            ClipKind::Automation => automation_instances
+                .iter()
+                .find(|c| c.id == id)
+                .map(|c| (c.start_beat, c.effective_length(automation_library))),
+        };
+        if let Some((start, len)) = selected_span {
+            let sel_rect = clip_box(
+                rect,
+                view.beat_to_x(rect, start),
+                view.beat_to_x(rect, start + len),
+            );
+            painter.rect_stroke(
+                sel_rect,
+                2.0,
+                egui::Stroke::new(1.0_f32, theme::palette().selection_stroke),
+            );
+        }
+    }
+
+    draw_playhead(&painter, rect, playhead_beats, view, playing);
+}
+
+/// The lower clip's complement curves in the crossfades of the clips above it, as
+/// `(beat, level)` points: one per fade-in or fade-out of a clip above that lies over
+/// `lower`, only the part inside `lower`'s span.
+pub(super) fn crossfade_complements(
+    lower: &crate::clip_mix::ResolvedClip,
+    all: &[crate::clip_mix::ResolvedClip],
+) -> Vec<Vec<(f64, f32)>> {
+    const STEPS: usize = 24;
+    let mut curves = Vec::new();
+    for overlap in &lower.above {
+        let Some(top) = all.get(overlap.index) else {
+            continue;
+        };
+        let edges = [
+            (
+                top.start_beat,
+                top.fade_in_beats,
+                top.fade_in_tension,
+                top.fade_in_crosses,
+                true,
+            ),
+            (
+                top.end_beat - top.fade_out_beats,
+                top.fade_out_beats,
+                top.fade_out_tension,
+                top.fade_out_crosses,
+                false,
+            ),
+        ];
+        for (from, beats, tension, crosses, rising) in edges {
+            if !crosses || beats <= 0.0 {
+                continue;
+            }
+            // The engine's own mirror of the top fade's level, so what is drawn plays.
+            let points: Vec<(f64, f32)> = (0..=STEPS)
+                .map(|k| {
+                    let t = k as f32 / STEPS as f32;
+                    let g = curve::sine_fade(if rising { t } else { 1.0 - t }, tension);
+                    (
+                        from + beats * f64::from(t),
+                        curve::sine_fade_mirror(g, tension),
+                    )
+                })
+                .filter(|&(beat, _)| {
+                    beat >= lower.start_beat.max(overlap.start_beat)
+                        && beat <= lower.end_beat.min(overlap.end_beat)
+                })
+                .collect();
+            if points.len() >= 2 {
+                curves.push(points);
+            }
+        }
+    }
+    curves
+}
+
+/// What `clip_mix` resolved for a sample clip, read-only: the part a clip above covers,
+/// dimmed.
+fn draw_resolved_clip(
+    painter: &egui::Painter,
+    view: TimelineView,
+    lane_rect: egui::Rect,
+    clip_rect: egui::Rect,
+    resolved: &crate::clip_mix::ResolvedClip,
+) {
+    for &(from, to) in &resolved.covered_beats {
+        let covered = egui::Rect::from_x_y_ranges(
+            view.beat_to_x(lane_rect, from as f32)..=view.beat_to_x(lane_rect, to as f32),
+            clip_rect.y_range(),
+        )
+        .intersect(clip_rect);
+        if covered.is_positive() {
+            painter.rect_filled(covered, 0.0, egui::Color32::from_black_alpha(120));
+        }
+    }
+}
+
+/// The stroke of every fade curve on a sample lane, a clip's own and the complement of the
+/// clip below alike: the automation curve's, thin and the same strength.
+pub(crate) fn fade_curve_stroke() -> egui::Stroke {
+    egui::Stroke::new(1.0_f32, clip_content_color())
+}
+
+/// A sample clip's fade-in and fade-out curves as lines from the clip's bottom edge up to
+/// full level, and, where a clip above fades over it, the complement curves of those
+/// fades in the crossfade's law, all in one stroke.
+fn draw_fade_curves(
+    painter: &egui::Painter,
+    view: TimelineView,
+    lane_rect: egui::Rect,
+    clip_rect: egui::Rect,
+    resolved: &crate::clip_mix::ResolvedClip,
+    all: &[crate::clip_mix::ResolvedClip],
+    show_content: bool,
+) {
+    if !show_content {
+        return;
+    }
+    let stroke = fade_curve_stroke();
+    let line = |from_beat: f64, beats: f64, tension: f32, rising: bool| {
+        if beats <= 0.0 {
+            return;
+        }
+        let points = crate::ui::widgets::envelope_polyline(24, |t| {
+            let gain = curve::sine_fade(if rising { t } else { 1.0 - t }, tension);
+            let beat = from_beat + beats * f64::from(t);
+            egui::pos2(
+                view.beat_to_x(lane_rect, beat as f32),
+                clip_rect.bottom() - gain * clip_rect.height(),
+            )
+        });
+        painter.add(egui::Shape::line(points, stroke));
+    };
+    for points in crossfade_complements(resolved, all) {
+        let points: Vec<egui::Pos2> = points
+            .into_iter()
+            .map(|(beat, gain)| {
+                egui::pos2(
+                    view.beat_to_x(lane_rect, beat as f32),
+                    clip_rect.bottom() - gain * clip_rect.height(),
+                )
+            })
+            .collect();
+        painter.add(egui::Shape::line(points, stroke));
+    }
+    line(
+        resolved.start_beat,
+        resolved.fade_in_beats,
+        resolved.fade_in_tension,
+        true,
+    );
+    line(
+        resolved.end_beat - resolved.fade_out_beats,
+        resolved.fade_out_beats,
+        resolved.fade_out_tension,
+        false,
+    );
+}
+
+/// The audio a sample clip plays, for drawing it closer than its overview resolves: the
+/// clip's render at the engine's rate (stretched as it plays, before the clip gain).
+#[derive(Clone, Copy)]
+pub(crate) struct ClipFrames<'a> {
+    pub buffer: &'a crate::audio::AudioBuffer,
+    pub rate: f32,
+    /// Seconds per beat of the song: the render plays one frame per `1 / rate` of these.
+    pub song_secs_per_beat: f32,
+}
+
+/// The overview resolves a column while it has at least this many buckets in it; closer,
+/// a clip with its render in hand is drawn from its frames.
+const OVERVIEW_BUCKETS_PER_COLUMN: f32 = 0.5;
+
+/// Draws a placed sample clip's waveform (a library overview, or a
+/// growing take's own live buckets -- both share this) into `clip_rect`,
+/// clipped to `lane_rect`'s own visible columns
+/// (`plans/20260919.WaveformLodAndInlineAutomation.md` Part A). `start_
+/// beat`/`trim_start` place the clip on the timeline the same way an
+/// instance's own placement does; `content_start_beat`/`content_end_
+/// beat` bound the clip-relative window actually being played (already
+/// cropped at the sample's natural length, or the take's own length);
+/// `seconds_per_beat` is the caller's own beat-to-content-seconds ratio
+/// -- a stored overview derives it from its own measured duration versus
+/// the library clip's beats (tempo-independent once both are captured),
+/// a live take derives it directly from the current tempo instead (see
+/// each call site).
+/// `frames`, when given, is drawn from instead once the overview is too coarse.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn draw_clip_waveform(
+    painter: &egui::Painter,
+    view: TimelineView,
+    lane_rect: egui::Rect,
+    clip_rect: egui::Rect,
+    start_beat: f32,
+    trim_start: f32,
+    content_start_beat: f32,
+    content_end_beat: f32,
+    seconds_per_beat: f32,
+    buckets: &[[f32; 4]],
+    buckets_per_second: f32,
+    channels: u8,
+    color: egui::Color32,
+    gain: f32,
+    frames: Option<ClipFrames<'_>>,
+) {
+    let vis_left = clip_rect.left().max(lane_rect.left());
+    let vis_right = clip_rect.right().min(lane_rect.right());
+    if vis_right <= vis_left || buckets.is_empty() {
+        return;
+    }
+    let clip_beat_at = |x: f32| {
+        (view.x_to_beat(lane_rect, x) - start_beat + trim_start)
+            .clamp(content_start_beat, content_end_beat)
+    };
+    let first_beat = clip_beat_at(vis_left);
+    let last_beat = clip_beat_at(vis_right);
+    if last_beat <= first_beat {
+        return;
+    }
+    // Only where the content plays: a box cropped past the sample's end stays bare
+    // there, the waveform at its true playtime instead of spread over the box.
+    let content_x = |beat: f32| view.beat_to_x(lane_rect, start_beat + beat - trim_start);
+    let wave_rect = egui::Rect::from_min_max(
+        egui::pos2(content_x(first_beat).max(vis_left), clip_rect.top() + 2.0),
+        egui::pos2(
+            content_x(last_beat).min(vis_right),
+            clip_rect.bottom() - 2.0,
+        ),
+    );
+    if wave_rect.width() < 1.0 {
+        return;
+    }
+    let columns = wave_rect.width().round().max(1.0) as usize;
+    let source_secs = (last_beat - first_beat) * seconds_per_beat;
+    let overview_too_coarse =
+        source_secs * buckets_per_second / (columns as f32) < OVERVIEW_BUCKETS_PER_COLUMN;
+    // Zoomed in past the overview: the frames the clip plays, exact at any zoom (Bram,
+    // 2026-10-30: edits at the 20 ms scale need the real waveform, not 4 ms blocks).
+    let cols = match frames.filter(|_| overview_too_coarse) {
+        Some(f) => {
+            let frame_at =
+                |beat: f32| f64::from(beat) * f64::from(f.song_secs_per_beat) * f64::from(f.rate);
+            let len = (f.buffer.samples.len() / 2).min(f.buffer.frames);
+            crate::waveform_overview::columns_from_frames(
+                &f.buffer.samples[..len * 2],
+                frame_at(first_beat),
+                frame_at(last_beat),
+                columns,
+            )
+        }
+        None => crate::waveform_overview::columns_for(
+            buckets,
+            buckets_per_second,
+            first_beat * seconds_per_beat,
+            last_beat * seconds_per_beat,
+            columns,
+        ),
+    };
+    paint_waveform_columns(painter, wave_rect, &cols, channels, color, gain);
+}
+
+/// Paints one pixel column per entry of `cols` from `rect`'s left: stereo shares a centre
+/// line, the left channel rectified upward in the upper half, the right channel rectified
+/// downward in the lower half; mono is one envelope, full height.
+fn paint_waveform_columns(
+    painter: &egui::Painter,
+    rect: egui::Rect,
+    cols: &[[f32; 4]],
+    channels: u8,
+    color: egui::Color32,
+    gain: f32,
+) {
+    let mid_y = rect.center().y;
+    let half_h = (rect.height() * 0.5 - 1.0).max(0.0);
+    for (i, bucket) in cols.iter().enumerate() {
+        let x0 = rect.left() + i as f32;
+        let x1 = (x0 + 1.0).min(rect.right());
+        if channels <= 1 {
+            let y_top = mid_y - (bucket[1] * gain).clamp(-1.0, 1.0) * half_h;
+            let y_bot = mid_y - (bucket[0] * gain).clamp(-1.0, 1.0) * half_h;
+            painter.rect_filled(
+                egui::Rect::from_min_max(
+                    egui::pos2(x0, y_top.min(y_bot)),
+                    egui::pos2(x1, y_top.max(y_bot).max(y_top.min(y_bot) + 0.5)),
+                ),
+                0.0,
+                color,
+            );
+        } else {
+            let l = (bucket[1].max(bucket[0].abs()) * gain).clamp(0.0, 1.0);
+            let r = (bucket[3].max(bucket[2].abs()) * gain).clamp(0.0, 1.0);
+            painter.rect_filled(
+                egui::Rect::from_min_max(egui::pos2(x0, mid_y - l * half_h), egui::pos2(x1, mid_y)),
+                0.0,
+                color,
+            );
+            painter.rect_filled(
+                egui::Rect::from_min_max(egui::pos2(x0, mid_y), egui::pos2(x1, mid_y + r * half_h)),
+                0.0,
+                color,
+            );
+        }
+    }
+}
