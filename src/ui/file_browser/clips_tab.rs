@@ -1,0 +1,504 @@
+//! The Clips tab: MIDI, generator and Automation clip rows, the clip colour menu, `draw_clips_tab`.
+
+use super::*;
+
+/// A library clip's "Change color" entry, or `None` for a kind drawn in
+/// its track's colour (MIDI) and so without one.
+pub(super) fn clip_color_menu(libs: &ClipLibraries<'_>, clip: ClipRef) -> Option<ColorMenu> {
+    libs.own_color(clip).map(|(current, overridden)| ColorMenu {
+        current,
+        overridden,
+        reset_label: RESET_TO_NAME_COLOR,
+    })
+}
+
+/// The Clips tab's color dot for a MIDI clip: it carries no color of its
+/// own, so it shows the color of the first track it's placed on
+/// (`tracks::track_color`, the same color that track's row wears), and
+/// the inactive-button grey of Mute/Solo while it isn't placed anywhere.
+/// Automation clips are different: they keep their own name-derived color.
+fn placed_clip_color(
+    ui: &egui::Ui,
+    tracks: &[crate::Track],
+    placed_on: impl Fn(&crate::Track) -> bool,
+) -> egui::Color32 {
+    tracks
+        .iter()
+        .find(|t| placed_on(t))
+        .map(super::super::tracks::track_color)
+        .unwrap_or(ui.visuals().widgets.inactive.bg_fill)
+}
+
+/// `NavItem` for the Clips tab, whose `order` spans MIDI clip ids,
+/// browse paths and Automation clip ids.
+#[derive(Clone, PartialEq)]
+pub(super) enum ClipsNavItem {
+    Midi(u64),
+    GeneratorTemplate(GeneratorTemplate),
+    Dir(PathBuf),
+    File(PathBuf),
+    Automation(u64),
+}
+
+/// What the Clips tab's template rows tell the user instead of opening anything.
+const TEMPLATE_HINT: &str = "Drag onto an Instrument lane";
+
+/// What the Clips tab's MIDI rows asked for this frame, applied once every
+/// row is drawn (a row can't borrow the app for the action it triggers).
+#[derive(Default)]
+struct MidiRowActions {
+    open: Option<u64>,
+    clone: Option<u64>,
+    delete: Option<u64>,
+}
+
+/// The ▦ glyph drawn into a row's 10 px colour-dot slot: a generator row's mark sits
+/// where a MIDI row's dot sits, so names line up across the Clips tab.
+fn generated_glyph_in_slot(ui: &egui::Ui, slot: egui::Rect, color: egui::Color32) {
+    ui.painter().text(
+        slot.center(),
+        egui::Align2::CENTER_CENTER,
+        icons::GENERATED,
+        egui::FontId::proportional(slot.height() + 2.0),
+        color,
+    );
+}
+
+impl SlimphonicApp {
+    /// One library MIDI clip's row on the Clips tab, plain or generated: the
+    /// placing track's colour dot, the name (drag to place, double-click to
+    /// open, the rename click to rename, right-click for rename/clone/delete), and
+    /// for a generator clip the generated glyph before the name. While the
+    /// clip is being renamed, the rename field instead.
+    fn draw_midi_clip_row(&mut self, ui: &mut egui::Ui, midi_id: u64, rows: &mut MidiRowActions) {
+        let Some((name, generated)) = self
+            .midi_library
+            .iter()
+            .find(|c| c.id == midi_id)
+            .map(|c| (c.name.clone(), c.generator.is_some()))
+        else {
+            return;
+        };
+
+        if self.renames.midi_rename.is(&midi_id) {
+            let event = self.renames.midi_rename.show(ui, |ui, edit| {
+                ui.add_sized([ui.available_width(), 20.0], edit)
+            });
+            if let RenameEvent::Confirmed(desired) = event {
+                match self.rename_midi_clip(midi_id, &desired) {
+                    Ok(()) => self.renames.midi_rename.finish(),
+                    Err(()) => {
+                        self.status_message = Some("That name (and every auto-numbered variant of it) is already taken — pick something else.".to_string())
+                    }
+                }
+            }
+            return;
+        }
+
+        ui.horizontal(|ui| {
+            let (dot_rect, _) = ui.allocate_exact_size(egui::vec2(10.0, 10.0), egui::Sense::hover());
+            let dot_color = placed_clip_color(ui, &self.tracks, |t| t.midi_instances.iter().any(|i| i.midi_id == midi_id));
+            // A generator clip's dot is the ▦ glyph in the same colour, in the dot's own
+            // slot, so every row's name starts at the same x.
+            if generated {
+                generated_glyph_in_slot(ui, dot_rect, dot_color);
+            } else {
+                ui.painter().rect_filled(dot_rect, 2.0, dot_color);
+            }
+            let label = name.clone();
+            let is_selected = self.browser_selection.midi_clip == Some(midi_id);
+            let response = selectable_row(ui, is_selected, self.browser_active, |ui| {
+                truncating_label(ui, label, egui::Sense::click_and_drag())
+                    .on_hover_text(format!("Click: select. Double-click, Enter or a second click: open its editor. Drag onto a track: place an instance. {}: rename. Right-click: rename/clone/delete.", rename_hint()))
+            });
+
+            if response.drag_started() {
+                self.dragging = Some(DragPayload::MidiFromLibrary(midi_id));
+            }
+            let click = list_click(ui, egui::Id::new(("midi_clip_row", midi_id)), &response);
+            if rename_click(ui, click, &response) {
+                self.renames.midi_rename.start(midi_id, name.clone());
+            } else if click.is_double() || (click.is_single() && is_selected) {
+                // A second click on the selected row opens it too.
+                rows.open = Some(midi_id);
+            } else if click.is_single() {
+                self.browser_selection.midi_clip = Some(midi_id);
+                self.browser_selection.midi_browse = None;
+                self.browser_selection.automation_clip = None;
+                self.browser_selection.generator_template = None;
+            }
+            response.context_menu(|ui| {
+                // not a pill: menu entry
+                if ui.button("Clone").clicked() {
+                    rows.clone = Some(midi_id);
+                    ui.close_menu();
+                }
+                // not a pill: menu entry
+                if ui.button("Rename").clicked() {
+                    self.renames.midi_rename.start(midi_id, name.clone());
+                    ui.close_menu();
+                }
+                // not a pill: menu entry
+                if ui.button("Delete").clicked() {
+                    rows.delete = Some(midi_id);
+                    ui.close_menu();
+                }
+            });
+
+        });
+    }
+
+    /// A `Generators` template: no colour dot (its slot is kept so the
+    /// names line up), no rename, clone or delete; dragging a Schrittmacher
+    /// onto an Instrument lane makes a new generator clip there, an LFO-macher
+    /// onto an Automation lane.
+    fn draw_generator_template_row(&mut self, ui: &mut egui::Ui, kind: GeneratorTemplate) {
+        ui.horizontal(|ui| {
+            let (slot, _) = ui.allocate_exact_size(egui::vec2(10.0, 10.0), egui::Sense::hover());
+            generated_glyph_in_slot(ui, slot, ui.visuals().weak_text_color());
+            let is_selected = self.browser_selection.generator_template == Some(kind);
+            let response = selectable_row(ui, is_selected, self.browser_active, |ui| {
+                truncating_label(ui, kind.label(), egui::Sense::click_and_drag()).on_hover_text(
+                    format!(
+                        "{TEMPLATE_HINT}: a new {} clip is made where you drop it.",
+                        kind.name()
+                    ),
+                )
+            });
+            if response.drag_started() {
+                self.dragging = Some(match kind {
+                    GeneratorTemplate::Midi(midi_kind) => DragPayload::NewGenerator(midi_kind),
+                    GeneratorTemplate::Lfo => DragPayload::NewLfoMacher,
+                });
+            }
+            if response.clicked() {
+                self.browser_selection.generator_template = Some(kind);
+                self.browser_selection.midi_clip = None;
+                self.browser_selection.midi_browse = None;
+                self.browser_selection.automation_clip = None;
+            }
+        });
+    }
+
+    /// The Clips tab: the MIDI and Automation libraries, then MIDI's "Browse
+    /// for more", with one keyboard pass over all of them. The project's
+    /// sample clips live on the Samples tab, next to the files they came from.
+    pub(super) fn draw_clips_tab(&mut self, ui: &mut egui::Ui) {
+        // Grouped: MIDI (configured Schrittmacher clips too, marked with the ▦
+        // glyph), Generators (the templates), Automation, then "Browse for more"
+        // (MIDI only).
+        ui.strong("MIDI");
+
+        // No "+ New MIDI" here: MIDI is created in the context of
+        // a track.
+        let filter = self.browser_filters.get(self.left_tab).to_string();
+        let mut library_entries: Vec<(u64, String)> = self
+            .midi_library
+            .iter()
+            .map(|c| (c.id, c.name.clone()))
+            .collect();
+        library_entries.sort_by(|(_, a), (_, b)| crate::natural_order::natural_cmp(a, b));
+        let library_empty = library_entries.is_empty();
+        let sorted_ids: Vec<u64> =
+            filter_and_rank(&library_entries, &filter, |(_, name)| name.as_str())
+                .into_iter()
+                .map(|(id, _)| *id)
+                .collect();
+
+        if library_empty {
+            ui.weak("No MIDI clips yet.");
+        } else if sorted_ids.is_empty() {
+            ui.weak("No matches.");
+        }
+
+        let mut rows = MidiRowActions::default();
+        // The flattened keyboard-nav order for the whole tab.
+        let mut order: Vec<ClipsNavItem> = Vec::new();
+
+        // `auto_shrink([false, true])`: see the sibling
+        // comment on the Insts/Effects list's own
+        // `ScrollArea` for why this matters.
+        egui::ScrollArea::vertical()
+            .auto_shrink([false, true])
+            .show(ui, |ui| {
+                for midi_id in sorted_ids {
+                    order.push(ClipsNavItem::Midi(midi_id));
+                    self.draw_midi_clip_row(ui, midi_id, &mut rows);
+                }
+            });
+
+        ui.add_space(8.0);
+        ui.separator();
+        ui.strong("Generators");
+        // A template is never filtered out: it is the only way to make a first clip.
+        for kind in GeneratorTemplate::ALL {
+            order.push(ClipsNavItem::GeneratorTemplate(kind));
+            self.draw_generator_template_row(ui, kind);
+        }
+
+        if let Some(id) = rows.open {
+            self.open_midi_clip_piano_roll(id, None);
+        }
+        if let Some(id) = rows.clone {
+            self.clone_midi_clip(id);
+        }
+        if let Some(id) = rows.delete {
+            self.delete_midi_clip(id);
+        }
+
+        ui.add_space(8.0);
+        ui.separator();
+        ui.strong("Automation");
+
+        // No "+ New" here either; created from a track's lane.
+        let mut automation_entries: Vec<(u64, String)> = self
+            .automation_library
+            .iter()
+            .map(|c| (c.id, c.name.clone()))
+            .collect();
+        automation_entries.sort_by(|(_, a), (_, b)| crate::natural_order::natural_cmp(a, b));
+        let automation_empty = automation_entries.is_empty();
+        let sorted_automation_ids: Vec<u64> = filter_and_rank(
+            &automation_entries,
+            self.browser_filters.get(self.left_tab),
+            |(_, name)| name.as_str(),
+        )
+        .into_iter()
+        .map(|(id, _)| *id)
+        .collect();
+
+        if automation_empty {
+            ui.weak("No automation clips yet.");
+        } else if sorted_automation_ids.is_empty() {
+            ui.weak("No matches.");
+        }
+
+        let mut open_automation_id: Option<u64> = None;
+        let mut delete_automation_id: Option<u64> = None;
+        // A "Change color" pick on a sample or automation
+        // clip, applied once the rows are drawn.
+        let mut color_pick: Option<(ClipRef, ColorPick)> = None;
+
+        for clip_id in sorted_automation_ids {
+            order.push(ClipsNavItem::Automation(clip_id));
+            let Some(name) = self
+                .automation_library
+                .iter()
+                .find(|c| c.id == clip_id)
+                .map(|c| c.name.clone())
+            else {
+                continue;
+            };
+
+            if self.renames.automation_rename.is(&clip_id) {
+                let event = self.renames.automation_rename.show(ui, |ui, edit| {
+                    ui.add_sized([ui.available_width(), 20.0], edit)
+                });
+                if let RenameEvent::Confirmed(desired) = event {
+                    match self.rename_automation_clip(clip_id, &desired) {
+                        Ok(()) => self.renames.automation_rename.finish(),
+                        Err(()) => {
+                            self.status_message = Some("That name (and every auto-numbered variant of it) is already taken — pick something else.".to_string())
+                        }
+                    }
+                }
+                continue;
+            }
+
+            ui.horizontal(|ui| {
+                let (dot_rect, _) = ui.allocate_exact_size(egui::vec2(10.0, 10.0), egui::Sense::hover());
+                // An Automation clip keeps its own name-derived
+                // color (its placed instances are drawn in it too),
+                // unlike a MIDI clip, which takes its track's.
+                let dot_color = self
+                    .automation_library
+                    .iter()
+                    .find(|c| c.id == clip_id)
+                    .map(ClipColor::color)
+                    .unwrap_or_else(|| name_color::color_for_name(&name));
+                // A generated clip's dot is the ▦ glyph, as a generated MIDI clip's.
+                if self.automation_clip_is_generated(clip_id) {
+                    generated_glyph_in_slot(ui, dot_rect, dot_color);
+                } else {
+                    ui.painter().rect_filled(dot_rect, 2.0, dot_color);
+                }
+
+                let is_selected = self.browser_selection.automation_clip == Some(clip_id);
+                let response = selectable_row(ui, is_selected, self.browser_active, |ui| {
+                    truncating_label(ui, &name, egui::Sense::click_and_drag())
+                        .on_hover_text(format!("Click: select. Double-click, Enter or a second click: open its curve editor. Drag onto an Automation track: place an instance. Right-click: change color, rename, delete. {}: rename.", rename_hint()))
+                });
+
+                if response.drag_started() {
+                    self.dragging = Some(DragPayload::AutomationFromLibrary(clip_id));
+                }
+                let click = list_click(ui, egui::Id::new(("automation_clip_row", clip_id)), &response);
+                if rename_click(ui, click, &response) {
+                    self.renames.automation_rename.start(clip_id, name.clone());
+                } else if click.is_double() || (click.is_single() && is_selected) {
+                    // A second click on the selected row opens it too.
+                    open_automation_id = Some(clip_id);
+                } else if click.is_single() {
+                    self.browser_selection.automation_clip = Some(clip_id);
+                    self.browser_selection.midi_clip = None;
+                    self.browser_selection.midi_browse = None;
+                    self.browser_selection.generator_template = None;
+                }
+                let color_menu = clip_color_menu(&self.clip_libraries(), ClipRef::Automation(clip_id));
+                response.context_menu(|ui| {
+                    if let Some(menu) = color_menu {
+                        if let Some(pick) = change_color_menu(ui, menu) {
+                            color_pick = Some((ClipRef::Automation(clip_id), pick));
+                        }
+                        ui.separator();
+                    }
+                    // not a pill: menu entry
+                    if ui.button("Rename").clicked() {
+                        self.renames.automation_rename.start(clip_id, name.clone());
+                        ui.close_menu();
+                    }
+                    // not a pill: menu entry
+                    if ui.button("Delete").clicked() {
+                        delete_automation_id = Some(clip_id);
+                        ui.close_menu();
+                    }
+                });
+
+            });
+        }
+
+        ui.add_space(8.0);
+        ui.separator();
+        ui.label(egui::RichText::new("Browse for more").weak());
+        let mut browse_select: Option<PathBuf> = None;
+        let browse_selected = self.browser_selection.midi_browse.clone();
+        self.draw_midi_file_browser(
+            ui,
+            browse_selected.as_deref(),
+            &mut order,
+            &mut browse_select,
+        );
+        if browse_select.is_some() {
+            self.browser_selection.midi_browse = browse_select;
+            self.browser_selection.midi_clip = None;
+            self.browser_selection.automation_clip = None;
+            self.browser_selection.generator_template = None;
+        }
+
+        // One combined key pass over the whole flattened order.
+        let mut combined: Option<ClipsNavItem> = self
+            .browser_selection
+            .midi_clip
+            .map(ClipsNavItem::Midi)
+            .or(self
+                .browser_selection
+                .generator_template
+                .map(ClipsNavItem::GeneratorTemplate))
+            .or_else(|| {
+                self.browser_selection.midi_browse.clone().map(|p| {
+                    if p.is_dir() {
+                        ClipsNavItem::Dir(p)
+                    } else {
+                        ClipsNavItem::File(p)
+                    }
+                })
+            })
+            .or_else(|| {
+                self.browser_selection
+                    .automation_clip
+                    .map(ClipsNavItem::Automation)
+            });
+        let (enter_pressed, _moved) =
+            handle_list_navigation(ui.ctx(), &order, &mut combined, self.browser_active);
+        let (left_pressed, right_pressed) = if self.browser_active {
+            ui.ctx().input(|i| {
+                (
+                    i.key_pressed(egui::Key::ArrowLeft),
+                    i.key_pressed(egui::Key::ArrowRight),
+                )
+            })
+        } else {
+            (false, false)
+        };
+        match combined {
+            Some(ClipsNavItem::Midi(id)) => {
+                self.browser_selection.midi_clip = Some(id);
+                self.browser_selection.midi_browse = None;
+                self.browser_selection.automation_clip = None;
+                self.browser_selection.generator_template = None;
+                if enter_pressed {
+                    self.open_midi_clip_piano_roll(id, None);
+                    // Otherwise the Enter stays pending.
+                    self.browser_selection.midi_clip = None;
+                }
+            }
+            Some(ClipsNavItem::Dir(dir)) => {
+                self.browser_selection.midi_browse = Some(dir.clone());
+                self.browser_selection.midi_clip = None;
+                self.browser_selection.automation_clip = None;
+                self.browser_selection.generator_template = None;
+                if enter_pressed || right_pressed {
+                    self.midi_browser.current_dir = dir;
+                    // Land on the entered folder's first row.
+                    let (dirs, files) = self.midi_browser.midi_entries();
+                    self.browser_selection.midi_browse =
+                        dirs.into_iter().next().or_else(|| files.into_iter().next());
+                }
+            }
+            Some(ClipsNavItem::File(file)) => {
+                self.browser_selection.midi_browse = Some(file.clone());
+                self.browser_selection.midi_clip = None;
+                self.browser_selection.automation_clip = None;
+                self.browser_selection.generator_template = None;
+                if enter_pressed {
+                    if let Err(e) = self.import_midi_file(&file) {
+                        self.status_message = Some(e);
+                    }
+                    // Otherwise the Enter stays pending.
+                    self.browser_selection.midi_browse = None;
+                }
+            }
+            Some(ClipsNavItem::Automation(id)) => {
+                self.browser_selection.automation_clip = Some(id);
+                self.browser_selection.midi_clip = None;
+                self.browser_selection.midi_browse = None;
+                self.browser_selection.generator_template = None;
+                if enter_pressed {
+                    open_automation_id = Some(id);
+                    // Otherwise the Enter stays pending.
+                    self.browser_selection.automation_clip = None;
+                    self.browser_selection.generator_template = None;
+                }
+            }
+            Some(ClipsNavItem::GeneratorTemplate(kind)) => {
+                self.browser_selection.generator_template = Some(kind);
+                self.browser_selection.midi_clip = None;
+                self.browser_selection.midi_browse = None;
+                self.browser_selection.automation_clip = None;
+                if enter_pressed {
+                    self.status_message = Some(TEMPLATE_HINT.to_string());
+                }
+            }
+            None => {}
+        }
+        if left_pressed {
+            // The only folder here is MIDI's "Browse for more":
+            // step back out and land on the folder just left.
+            let previous_dir = self.midi_browser.current_dir.clone();
+            if let Some(parent) = previous_dir.parent() {
+                self.midi_browser.current_dir = parent.to_path_buf();
+                self.browser_selection.midi_browse = Some(previous_dir);
+                self.browser_selection.midi_clip = None;
+                self.browser_selection.automation_clip = None;
+                self.browser_selection.generator_template = None;
+            }
+        }
+
+        if let Some(id) = open_automation_id {
+            self.open_editor(crate::editor_window::EditorWindow::Automation(id));
+        }
+        if let Some(id) = delete_automation_id {
+            self.delete_automation_clip(id);
+        }
+    }
+}

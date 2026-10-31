@@ -1,0 +1,332 @@
+//! The Samples tab body: `draw_samples_tab`, the Project section and the sample clip rows.
+
+use super::*;
+
+/// Tallest the Samples tab's Project list grows before it scrolls.
+const PROJECT_SAMPLES_MAX_HEIGHT: f32 = 140.0;
+
+impl SlimphonicApp {
+    /// The Samples tab below its Project section and filter box (both drawn by
+    /// `draw_file_browser`): every configured library as a collapsible tree (a plain
+    /// heading while searching), keyboard navigation with previews, and the
+    /// "Add sample libraries" button.
+    pub(super) fn draw_samples_tab(&mut self, ui: &mut egui::Ui) {
+        // Consumed one frame after `handle_list_navigation` set
+        // it; see `BrowserSelection::scroll_to_selection`.
+        let scroll_to_selection = std::mem::take(&mut self.browser_selection.scroll_to_selection);
+        self.sample_dir_cache.refresh(ui.input(|i| i.time));
+        // Always visible: the one way besides the tab's right-click
+        // menu to open the add flow.
+        egui::TopBottomPanel::bottom("sample_libraries_add_button")
+            .frame(egui::Frame::none())
+            .show_separator_line(false)
+            .show_inside(ui, |ui| {
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    // So the focus outline isn't clipped.
+                    ui.add_space(1.0);
+                    if crate::ui::widgets::pill_button(ui, SAMPLE_LIBRARIES_BUTTON).clicked() {
+                        self.open_sample_libraries_adding();
+                    }
+                });
+                ui.add_space(4.0);
+            });
+
+        egui::CentralPanel::default()
+            .frame(egui::Frame::none())
+            .show_inside(ui, |ui| {
+                if self.sample_libraries.is_empty() && self.online().recipes.is_empty() {
+                    // An empty Samples tab shows only the button.
+                    return;
+                }
+
+                if let Some(dir) = self.save.project_dir.clone() {
+                    ui.add(egui::Label::new(dir.display().to_string()).truncate())
+                        .on_hover_text(dir.display().to_string());
+                    let label = format!("{} Clean Up Unused WAVs", icons::BROOM_SLOT);
+                    let size = egui::vec2(
+                        super::super::widgets::pill_width(ui, &label),
+                        ui.spacing().interact_size.y,
+                    );
+                    let em = ui.text_style_height(&egui::TextStyle::Button);
+                    let accent = crate::theme::palette().daw_accent;
+                    let clean_up = super::super::widgets::pill_painted(
+                        ui,
+                        size,
+                        false,
+                        accent,
+                        true,
+                        |p, rect, color| {
+                            let font = egui::FontId::proportional(crate::UI_FONT_SIZE);
+                            let galley = p.layout_no_wrap(label.clone(), font, color);
+                            let at = egui::Align2::CENTER_CENTER
+                                .anchor_size(rect.center(), galley.size());
+                            // The broom goes over the em space the label starts with.
+                            let slot = egui::Rect::from_min_size(
+                                egui::pos2(at.min.x, rect.center().y - em / 2.0),
+                                egui::vec2(em, em),
+                            );
+                            p.galley(at.min, galley, color);
+                            icons::paint_broom(p, slot, icons::line_art_stroke(em, color));
+                        },
+                    );
+                    if clean_up
+                        .on_hover_text("Deletes samples/ files no track references anymore")
+                        .clicked()
+                    {
+                        let removed = self.cleanup_unused_samples();
+                        self.sample_dir_cache.clear();
+                        self.preview_decoder.clear();
+                        self.status_message =
+                            Some(format!("Removed {removed} unused sample file(s)."));
+                    }
+                    ui.separator();
+                }
+
+                let mut order: Vec<PathBuf> = Vec::new();
+                // The one scrollbar for every library. Not animated: a
+                // keyboard step should land instantly, not slide.
+                // `auto_shrink([false, true])`: see the sibling
+                // comment on the Insts/Effects list's own
+                // `ScrollArea` for why this matters.
+                // While a query is active, each library's
+                // `CollapsingHeader` is skipped, not forced open: its
+                // body never runs while collapsed, so a collapsed
+                // library would drop out of the results, and forcing
+                // it open would overwrite its remembered state. Skipped,
+                // that state is untouched and back once the query
+                // clears (sub-folders work the same way, see
+                // `draw_sample_library_body`).
+                let searching = search_active(self.browser_filters.get(self.left_tab));
+                egui::ScrollArea::vertical()
+                    .id_salt("sample_libraries_scroll")
+                    .animated(false)
+                    .auto_shrink([false, true])
+                    .show(ui, |ui| {
+                        self.draw_online_libraries_section(ui, &mut order, scroll_to_selection);
+                        for i in 0..self.sample_libraries.len() {
+                            let name = self.sample_libraries[i].name.clone();
+                            let root = self.sample_libraries[i].root.clone();
+                            let header_id = ui.make_persistent_id(("sample_library", i));
+                            let header = if self.renames.sample_library_rename.is(&root) {
+                                self.draw_sample_library_rename(ui, i);
+                                // The body stays as it was, open or not.
+                                let open = searching
+                                    || egui::collapsing_header::CollapsingState::load(
+                                        ui.ctx(),
+                                        header_id,
+                                    )
+                                    .is_none_or(|s| s.is_open());
+                                if open {
+                                    ui.indent(header_id, |ui| {
+                                        self.draw_sample_library_body(
+                                            ui,
+                                            i,
+                                            &mut order,
+                                            scroll_to_selection,
+                                        );
+                                    });
+                                }
+                                None
+                            } else if searching {
+                                let header = ui.add(
+                                    egui::Label::new(egui::RichText::new(&name).strong())
+                                        .sense(egui::Sense::click()),
+                                );
+                                self.draw_sample_library_body(
+                                    ui,
+                                    i,
+                                    &mut order,
+                                    scroll_to_selection,
+                                );
+                                Some(header)
+                            } else {
+                                let shown = egui::CollapsingHeader::new(&name)
+                                    .id_salt(("sample_library", i))
+                                    .default_open(true)
+                                    .show(ui, |ui| {
+                                        self.draw_sample_library_body(
+                                            ui,
+                                            i,
+                                            &mut order,
+                                            scroll_to_selection,
+                                        );
+                                    });
+                                Some(shown.header_response)
+                            };
+                            // A library's name is its display name, as in
+                            // the Manage dialog; the folder keeps its own.
+                            if let Some(header) = header {
+                                let header = header.on_hover_text(format!(
+                                    "{}\n\n{} or right-click: rename this library.",
+                                    root.display(),
+                                    rename_hint()
+                                ));
+                                header.context_menu(|ui| {
+                                    // not a pill: menu entry
+                                    if ui.button("Rename").clicked() {
+                                        self.renames
+                                            .sample_library_rename
+                                            .start(root.clone(), name.clone());
+                                        ui.close_menu();
+                                    }
+                                });
+                                if rename_click(ui, ListClick::of(&header), &header) {
+                                    self.renames
+                                        .sample_library_rename
+                                        .start(root.clone(), name.clone());
+                                }
+                            }
+                        }
+                    });
+
+                // Up/Down walk the flattened order across every
+                // library, previewing each sample; Enter/Right expands
+                // a folder, Left collapses. Space deliberately does not
+                // preview: it's the transport's Play/Stop.
+                let had_selection = self.browser_selection.sample.clone();
+                let (enter_pressed, moved) = handle_list_navigation(
+                    ui.ctx(),
+                    &order,
+                    &mut self.browser_selection.sample,
+                    self.browser_active,
+                );
+                if moved {
+                    self.browser_selection.scroll_to_selection = true;
+                }
+                // Gated on `browser_active` like `handle_list_navigation`.
+                let (left_pressed, right_pressed) = if self.browser_active {
+                    ui.ctx().input(|i| {
+                        (
+                            i.key_pressed(egui::Key::ArrowLeft),
+                            i.key_pressed(egui::Key::ArrowRight),
+                        )
+                    })
+                } else {
+                    (false, false)
+                };
+                if let Some(path) = self.browser_selection.sample.clone() {
+                    if path.is_dir() {
+                        if enter_pressed || right_pressed {
+                            self.expand_sample_dir(&path);
+                        }
+                    } else if enter_pressed {
+                        self.add_instrument_track_with_sample(&path);
+                        // Otherwise the Enter stays pending and would
+                        // re-add on the next press.
+                        self.browser_selection.sample = None;
+                    } else if self.browser_selection.sample != had_selection {
+                        self.preview_sample(&path);
+                    }
+                    if left_pressed {
+                        self.collapse_sample_dir(&path);
+                    }
+                }
+                // Keep the rows around the cursor decoded, and stop a
+                // streamed preview the cursor has left; cheap when
+                // nothing moved (see `PreviewDecoder::set_window`).
+                if let Some(sample_rate) = self.audio.as_ref().map(|a| a.sample_rate) {
+                    let window = crate::sample_preview::neighbour_window(
+                        &order,
+                        self.browser_selection.sample.as_deref(),
+                        |p| !self.sample_dir_cache.is_folder_row(p),
+                    );
+                    self.preview_decoder.set_window(window, sample_rate);
+                }
+            });
+    }
+
+    /// The Samples tab's "Project" section, above the filter box: every
+    /// sample clip in the project's library, in its own colour, unfiltered
+    /// (the filter is for the libraries below). The one place a sample
+    /// clip's own menu lives (a right-click on a placement removes that
+    /// placement), so "Change color" and "Rename" act on the library clip
+    /// and every placement follows. Dragging a row places it like a
+    /// library file. Scrolls past a fixed height so a big project can't
+    /// push the libraries off the pane.
+    pub(super) fn draw_project_samples(&mut self, ui: &mut egui::Ui) {
+        ui.strong("Project");
+        let mut color_pick: Option<(ClipRef, ColorPick)> = None;
+        if self.sample_library.is_empty() {
+            ui.weak("no project samples yet");
+        } else {
+            egui::ScrollArea::vertical()
+                .id_salt("project_samples")
+                .max_height(PROJECT_SAMPLES_MAX_HEIGHT)
+                .auto_shrink([false, true])
+                .show(ui, |ui| self.draw_sample_clip_rows(ui, &mut color_pick));
+        }
+        if let Some((clip, pick)) = color_pick {
+            self.set_clip_color(clip, pick.as_override());
+        }
+        ui.add_space(4.0);
+    }
+
+    /// The rows of `draw_project_samples`.
+    fn draw_sample_clip_rows(
+        &mut self,
+        ui: &mut egui::Ui,
+        color_pick: &mut Option<(ClipRef, ColorPick)>,
+    ) {
+        let mut entries: Vec<(u64, String)> = self
+            .sample_library
+            .iter()
+            .map(|c| (c.id, c.name.clone()))
+            .collect();
+        entries.sort_by(|(_, a), (_, b)| crate::natural_order::natural_cmp(a, b));
+        for (sample_id, _) in entries {
+            let Some(clip) = self.sample_library.iter().find(|c| c.id == sample_id) else {
+                continue;
+            };
+            let (name, path, dot_color) = (clip.name.clone(), clip.path.clone(), clip.color());
+            let clip_ref = ClipRef::Sample(sample_id);
+            let color_menu = clip_color_menu(&self.clip_libraries(), clip_ref);
+            ui.horizontal(|ui| {
+                let (dot_rect, _) =
+                    ui.allocate_exact_size(egui::vec2(10.0, 10.0), egui::Sense::hover());
+                ui.painter().rect_filled(dot_rect, 2.0, dot_color);
+                // Selected and previewed on a click, as a library file is.
+                let is_selected = self.browser_selection.sample.as_deref() == Some(path.as_path());
+                let response = selectable_row(ui, is_selected, self.browser_active, |ui| {
+                    truncating_label(ui, &name, egui::Sense::click_and_drag()).on_hover_text(
+                        format!(
+                            "Click: select and preview. Drag onto a track: place it. \
+                             Right-click: change color, rename. {}: rename.",
+                            rename_hint()
+                        ),
+                    )
+                });
+                if response.drag_started() {
+                    self.dragging = Some(DragPayload::Wav(path.clone()));
+                    self.stop_sample_preview();
+                }
+                response.context_menu(|ui| {
+                    if let Some(menu) = color_menu {
+                        if let Some(pick) = change_color_menu(ui, menu) {
+                            *color_pick = Some((clip_ref, pick));
+                        }
+                        ui.separator();
+                    }
+                    // not a pill: menu entry
+                    if ui.button("Rename").clicked() {
+                        // The same floating dialog as a placement's rename,
+                        // above this row.
+                        self.start_clip_rename(clip_ref, name.clone(), Some(response.rect));
+                        ui.close_menu();
+                    }
+                });
+                let click = list_click(
+                    ui,
+                    egui::Id::new(("project_sample_row", sample_id)),
+                    &response,
+                );
+                if rename_click(ui, click, &response) {
+                    self.start_clip_rename(clip_ref, name.clone(), Some(response.rect));
+                } else if click.is_single() {
+                    self.browser_selection.sample = Some(path.clone());
+                    self.preview_sample(&path);
+                }
+            });
+        }
+    }
+}

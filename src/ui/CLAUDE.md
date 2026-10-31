@@ -27,7 +27,7 @@ Paths are relative to `src/`.
 | `ui/groovebox_ui/tests.rs` | Test-only: the Groovebox panel through real pointer input and app undo. |
 | `ui/effects_ui.rs` | The Filters & Effects pane and the plugin wrapper windows: the shared pieces (viewport ids, owner accent, undo events, `AppDrag`, the preset host, `draw_plugin_error`) and the module declarations; the rest is in `ui/effects_ui/`. |
 | `ui/export_ui.rs` | The Export dialog: Render (range, tail, master/stems and the stem checklist), Format, Quality and Output panes, the progress footer and the done report; `ExportSettings` in `settings.rs`. |
-| `ui/file_browser.rs` | The Browser: Samples, Instruments, Effects, Clips tabs, directory state and plugin-discovery helpers. |
+| `ui/file_browser.rs` | The Browser: `draw_file_browser`, heading and tab strip, filter box, `LeftTab`, `BrowserFilters`, `FileBrowser`, `truncating_label`, the file-kind predicates and the module declarations; everything else is in `ui/file_browser/`. |
 | `ui/library_dialog.rs` | The shared libraries dialog (tabs "Add library" and "Manage libraries": folder browser, rename, remove) for the Samples tab and every preset Load dialog; it holds no list, the caller passes rows in and applies the `LibraryEdit`s it gets back. |
 | `ui/gate_ui.rs` | The Gate's editor panel: the transfer-curve graph (Range floor, close line, a dot at the applied gain) and the slow level overlay, no meter; panes Shape (Thres, Range, Ratio, Knee), Envelope (Attack, Hold, Release), Sidechain; 10 % wider than its panes. |
 | `ui/generator_ui.rs` | The generator clip's editor window: dispatch by kind, `GeneratorPanelCtx`, edits returned. Also in `src/midi_generator/CLAUDE.md`. |
@@ -147,6 +147,13 @@ Paths are relative to `src/`.
 | `ui/parametric_eq_ui/analyzer_tests.rs` | Test-only: the EQ analyzer draws continuously across the FFT crossover and band-width seams. |
 | `ui/lfo_macher_ui/tests.rs` | Test-only: the LFO panel through real pointer input, the history and the window size. |
 | `ui/schrittmacher_ui/tests.rs` | Test-only: the Schrittmacher panel through real pointer input and undo. Also in `src/midi_generator/CLAUDE.md`. |
+| `ui/file_browser/navigation.rs` | `NavItem`, `BrowserSelection`, `handle_list_navigation`, the selected-row fill, `filter_and_rank`, `search_active`, `step_file_selection`. |
+| `ui/file_browser/sample_libraries.rs` | `SampleLibrary`, path remapping, `SampleDirCache`, the Samples tab library tree, the libraries manager window and its edits. |
+| `ui/file_browser/pickers.rs` | The standalone pickers: `draw_sample_picker`, `draw_file_picker` and its cached listing, `draw_folder_browser`, `FolderPick`, `dir_up_header`. |
+| `ui/file_browser/plugin_rows.rs` | A plugin row and its menu, sections, grouping, category menu, hidden and unloadable rows, `open_url`, `begin_plugin_drag`. |
+| `ui/file_browser/plugin_tabs.rs` | The Insts and Effects tabs: `draw_plugin_tab`, the plugin and MIDI file browsers. |
+| `ui/file_browser/samples_tab.rs` | The Samples tab body: `draw_samples_tab`, the Project section, sample clip rows. |
+| `ui/file_browser/clips_tab.rs` | The Clips tab: `draw_clips_tab`, the clip colour menu, MIDI and generator rows. |
 | `ui/tracks/actions.rs` | The Tracks pane's deferred actions (`TracksPaneActions`) applied after the row loop. |
 | `ui/tracks/stretch_grips.rs` | A sample clip's stretch grips in the lower corners: geometry and the drag-to-ratio function (`ClipStretch`), the readout text; hit-tested by `fade_handles.rs`, wired by `row.rs`. |
 | `ui/tracks/fade_handles.rs` | A sample clip's fade triangles, tension circles and gain semicircle in the lane: geometry, hit-testing and gesture-to-data functions, wired by `row.rs`, painted by `draw_lane`. |

@@ -1,0 +1,165 @@
+//! Browser selection and list navigation: `NavItem`, `BrowserSelection`, Up/Down/Enter handling,
+//! the selected-row fill, and the search ranking and file stepping the tabs share.
+
+use super::*;
+
+/// One row of a folder-plus-items browser's flattened keyboard-nav
+/// `order`: a folder or an actionable item. Generic so the Insts and
+/// Effects tabs share it.
+#[derive(Clone, PartialEq)]
+pub(crate) enum NavItem<T> {
+    Dir(PathBuf),
+    Item(T),
+}
+
+/// The Insts or Effects tab's selection: one plugin row, or one folder
+/// row of its "Browse for more" section, never both.
+pub(crate) type PluginTabSelection = Option<NavItem<AnyPluginInfo>>;
+
+/// What each Browser tab has selected; a click or Up/Down moves it,
+/// double-click or Enter acts.
+#[derive(Default)]
+pub(crate) struct BrowserSelection {
+    pub(crate) sample: Option<PathBuf>,
+    pub(crate) instrument: PluginTabSelection,
+    pub(crate) effect: PluginTabSelection,
+    /// The Clips tab: a MIDI clip, an automation clip, or a row of MIDI's
+    /// "Browse for more" section (one at a time).
+    pub(crate) midi_clip: Option<u64>,
+    pub(crate) automation_clip: Option<u64>,
+    pub(crate) midi_browse: Option<PathBuf>,
+    /// A `Generators` template row (nothing to open: Enter shows a hint).
+    pub(crate) generator_template: Option<GeneratorTemplate>,
+    /// One-frame flag after Up/Down moved the sample selection: scroll it
+    /// into view. Not set on clicks.
+    pub(crate) scroll_to_selection: bool,
+}
+
+/// Up/Down moves `*selected` through `order` (rebuilt every frame),
+/// clamped at the ends; no valid selection picks the first item.
+/// Returns `(enter_pressed, moved)`: Enter means "activate the
+/// selection" (same as double-click); `moved` can only be acted on next
+/// frame, see `BrowserSelection::scroll_to_selection`. `active == false` is a
+/// complete no-op, so a stray Enter (confirming a rename elsewhere) can
+/// never activate a stale Browser selection.
+pub(super) fn handle_list_navigation<T: PartialEq + Clone>(
+    ctx: &egui::Context,
+    order: &[T],
+    selected: &mut Option<T>,
+    active: bool,
+) -> (bool, bool) {
+    if !active {
+        return (false, false);
+    }
+    let (up, down, enter) = ctx.input(|i| {
+        (
+            i.key_pressed(egui::Key::ArrowUp),
+            i.key_pressed(egui::Key::ArrowDown),
+            i.key_pressed(egui::Key::Enter),
+        )
+    });
+    let mut moved = false;
+    if (up || down) && !order.is_empty() {
+        let current_index = selected
+            .as_ref()
+            .and_then(|s| order.iter().position(|item| item == s));
+        let next_index = match current_index {
+            Some(i) if down => (i + 1).min(order.len() - 1),
+            Some(i) => i.saturating_sub(1), // up (the only other case `current_index` can reach here)
+            None => 0,
+        };
+        *selected = Some(order[next_index].clone());
+        moved = true;
+    }
+    (enter, moved)
+}
+
+/// The selected-row fill: a subtle grey while the Browser is active, a
+/// fainter one once the user clicked elsewhere. The selection itself stays.
+pub(crate) fn selected_row_fill(ui: &egui::Ui, active: bool) -> egui::Color32 {
+    // A grey just above the panel's (Bram, 2026-10-31: the blue cursor was too loud):
+    // the panes' grey with the keyboard, halfway to the panel without it.
+    let pane = crate::theme::palette().pane_fill;
+    if active {
+        pane
+    } else {
+        ui.visuals().panel_fill.lerp_to_gamma(pane, 0.5)
+    }
+}
+
+/// A Browser row drawn by `add`, with the selected-row fill behind it
+/// while `selected` (`selected_row_fill`'s `active` look while the
+/// Browser has the keyboard). The fill is painted under the row,
+/// through a placeholder shape, since the row's rect is only known once
+/// it's drawn.
+pub(in crate::ui) fn selectable_row(
+    ui: &mut egui::Ui,
+    selected: bool,
+    active: bool,
+    add: impl FnOnce(&mut egui::Ui) -> egui::Response,
+) -> egui::Response {
+    let background = ui.painter().add(egui::Shape::Noop);
+    let response = add(ui);
+    if selected {
+        let fill = selected_row_fill(ui, active);
+        ui.painter().set(
+            background,
+            egui::Shape::rect_filled(response.rect.expand(1.0), 2.0, fill),
+        );
+    }
+    response
+}
+
+/// A query only filters from this many characters: a single character
+/// matches too broadly and made the first keystroke feel laggy.
+const MIN_SEARCH_CHARS: usize = 2;
+
+/// Whether `query` is long enough to filter (see `MIN_SEARCH_CHARS`).
+pub(in crate::ui) fn search_active(query: &str) -> bool {
+    query.chars().count() >= MIN_SEARCH_CHARS
+}
+
+/// Filters `items` to those whose `name_of` contains `query`
+/// (case-insensitive), prefix matches first, each group alphabetical. A
+/// short query returns everything in original order. Shared by every
+/// Browser list.
+pub(super) fn filter_and_rank<'a, T>(
+    items: &'a [T],
+    query: &str,
+    name_of: impl Fn(&T) -> &str,
+) -> Vec<&'a T> {
+    if !search_active(query) {
+        return items.iter().collect();
+    }
+    let q = query.to_lowercase();
+    let mut prefix: Vec<&T> = Vec::new();
+    let mut contains: Vec<&T> = Vec::new();
+    for item in items {
+        let name = name_of(item).to_lowercase();
+        if name.starts_with(&q) {
+            prefix.push(item);
+        } else if name.contains(&q) {
+            contains.push(item);
+        }
+    }
+    prefix.sort_by(|a, b| crate::natural_order::natural_cmp(name_of(a), name_of(b)));
+    contains.sort_by(|a, b| crate::natural_order::natural_cmp(name_of(a), name_of(b)));
+    prefix.into_iter().chain(contains).collect()
+}
+
+/// The file one step down (or up) from `selected` in `files`, stopping at
+/// either end; the first (or last) when nothing listed is selected.
+pub(super) fn step_file_selection(
+    files: &[PathBuf],
+    selected: Option<&Path>,
+    down: bool,
+) -> Option<PathBuf> {
+    let last = files.len().checked_sub(1)?;
+    let index = match selected.and_then(|s| files.iter().position(|f| f == s)) {
+        Some(i) if down => (i + 1).min(last),
+        Some(i) => i.saturating_sub(1),
+        None if down => 0,
+        None => last,
+    };
+    Some(files[index].clone())
+}

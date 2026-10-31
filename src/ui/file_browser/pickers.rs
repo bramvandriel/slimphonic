@@ -1,0 +1,410 @@
+//! The standalone pickers: the sample picker, the file picker with its cached listing, the folder
+//! browser and its `FolderPick` outcome.
+
+use super::*;
+
+/// The default folder a standalone sample picker (`draw_sample_picker`)
+/// should start in: the first configured sample library, else home.
+/// Never `assets/drumkits` (kit definitions, which would show as empty
+/// here) — the Drum Kit's own "Browse for a Drum Kit…" button, a
+/// different picker entirely, is what starts there.
+pub(crate) fn default_sample_browse_dir() -> PathBuf {
+    settings::load_sample_libraries()
+        .into_iter()
+        .next()
+        .map(|lib| lib.path)
+        .filter(|p| p.is_dir())
+        .unwrap_or_else(|| {
+            std::env::var_os("HOME")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| PathBuf::from("."))
+        })
+}
+
+/// A minimal, standalone sample picker: the same configured library
+/// roots and format filter as the Samples tab itself (`settings::
+/// load_sample_libraries`, `is_supported_audio_file`), walked one
+/// directory at a time — driven by purely local state (`current_dir`,
+/// the caller's own, first seeded from `default_sample_browse_dir`)
+/// rather than `&mut SlimphonicApp`, which the real Samples tab's own
+/// tree/search/rename/drag machinery is inseparably tied to and which
+/// isn't available from inside a plugin editor's own separate viewport.
+/// The Drum Kit's "Browse for sample N" button opens it, so it follows
+/// whatever `is_supported_audio_file` supports and whichever sample
+/// libraries are actually configured, instead of hand-rolling its own
+/// directory walk from a guessed starting folder (the bug this replaced:
+/// the old per-pad browser started at the *first* library root with no
+/// way to reach any other one). A thin wrapper
+/// over `draw_file_picker` — its own two call sites are untouched by
+/// that genericization (`plans/20260922.PresetManagement.md` section
+/// 4/8 phase 1: the preset browser needs this exact shape too, and this
+/// is the one piece of the sample browser cheap enough to genericize
+/// directly rather than build a parallel copy of). Returns the file
+/// picked this frame, if any.
+pub(crate) fn draw_sample_picker(
+    ui: &mut egui::Ui,
+    current_dir: &mut PathBuf,
+    id_salt: impl std::hash::Hash,
+) -> Option<PathBuf> {
+    let libraries: Vec<(String, PathBuf)> = settings::load_sample_libraries()
+        .into_iter()
+        .map(|e| (e.name, e.path))
+        .collect();
+    // `pick_on_double_click: false` (every click picks immediately, same
+    // as always) means the selection this tracks is never actually read
+    // by anything -- a plain scratch local, not backed by `ui.memory`.
+    let mut selected = None;
+    draw_file_picker(
+        ui,
+        current_dir,
+        id_salt,
+        &libraries,
+        is_supported_audio_file,
+        icons::SAMPLE,
+        "No supported audio files here.",
+        false,
+        false,
+        &mut selected,
+    )
+}
+
+/// A folder browser's header row: an up-one-directory button and the
+/// folder's name (its full path on hover).
+pub(super) fn dir_up_header(ui: &mut egui::Ui, dir: &mut PathBuf) {
+    ui.horizontal(|ui| {
+        if super::super::widgets::pill_button(ui, icons::UP_DIR)
+            .on_hover_text("Up one directory")
+            .clicked()
+        {
+            if let Some(parent) = dir.parent() {
+                *dir = parent.to_path_buf();
+            }
+        }
+        let dir_name = dir
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_else(|| dir.display().to_string());
+        truncating_label(ui, dir_name, egui::Sense::hover())
+            .on_hover_text(dir.display().to_string());
+    });
+}
+
+/// The generic form `draw_sample_picker` wraps: a named-library-root row,
+/// an up-one-directory / current-folder row, then a scrollable folder
+/// tree filtered by `is_supported` — every bit of behavior `draw_sample_
+/// picker`'s own doc comment describes, minus which libraries/file types
+/// it's for. `libraries` is `(name, root)` pairs rather than a named
+/// type: the sample and preset library-entry shapes are both already
+/// exactly this (`settings::SampleLibraryEntry`, and the equivalent
+/// preset type), so a plain tuple avoids a third, redundant shape purely
+/// for this one call boundary. `file_icon`/`empty_message` are the only
+/// other caller-visible differences (folders always show 📁 regardless
+/// of kind). `strip_file_extension`: whether a listed *file*'s own
+/// extension is hidden from its displayed name (directories never show
+/// one regardless) — `false` for `draw_sample_picker` (a sample's
+/// extension, `.wav` vs `.aiff`, is real information), `true` for a
+/// per-plugin preset picker (`presets::preset_extension`'s own value is
+/// implied by which plugin's browser this is, so showing it on every
+/// row is just noise — requested live, "never show the extension, just
+/// the file name before the dot, for a clean look"). `pick_on_double_
+/// click`: `false` (the Sample picker) keeps a single click picking
+/// immediately, as always; `true` (TriadicSynth's own Load dialog, for
+/// its metadata preview column) makes a single click only update
+/// `selected` (highlighted the same way `plugin_row_ui`/`draw_plugin_
+/// list_section` already highlight a selected plugin row), and a
+/// double click is what actually picks — so the caller can show a
+/// preset's own details before committing to loading it. In that mode
+/// Up/Down also move `selected` through the listed files (unless a text
+/// field has focus), so a caller that acts on the selection (the preset
+/// Load dialog loads it) can be browsed from the keyboard. Returns the
+/// file picked (activated) this frame, if any.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn draw_file_picker(
+    ui: &mut egui::Ui,
+    current_dir: &mut PathBuf,
+    id_salt: impl std::hash::Hash,
+    libraries: &[(String, PathBuf)],
+    is_supported: impl Fn(&Path) -> bool,
+    file_icon: &str,
+    empty_message: &str,
+    strip_file_extension: bool,
+    pick_on_double_click: bool,
+    selected: &mut Option<PathBuf>,
+) -> Option<PathBuf> {
+    if !libraries.is_empty() {
+        ui.horizontal_wrapped(|ui| {
+            for (name, path) in libraries {
+                let at_this_library = current_dir == path || current_dir.starts_with(path);
+                if ui.selectable_label(at_this_library, name).clicked() {
+                    *current_dir = path.clone();
+                }
+            }
+        });
+    }
+    dir_up_header(ui, current_dir);
+    ui.separator();
+
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    let mut files: Vec<PathBuf> = Vec::new();
+    // A supported entry is a file even when it is a directory on disk (a .vst3 bundle).
+    for (entry_path, is_dir) in cached_listing(ui, &id_salt, current_dir).iter() {
+        if is_supported(entry_path) {
+            files.push(entry_path.clone());
+        } else if *is_dir {
+            dirs.push(entry_path.clone());
+        }
+    }
+    crate::natural_order::sort_paths(&mut dirs);
+    crate::natural_order::sort_paths(&mut files);
+
+    let mut keyboard_moved = false;
+    if pick_on_double_click && !files.is_empty() && ui.memory(|m| m.focused().is_none()) {
+        let (down, up) = ui.input_mut(|i| {
+            (
+                i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown),
+                i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp),
+            )
+        });
+        if down != up {
+            *selected = step_file_selection(&files, selected.as_deref(), down);
+            keyboard_moved = true;
+        }
+    }
+
+    let mut picked = None;
+    egui::ScrollArea::vertical()
+        .auto_shrink([false, false])
+        .id_salt(id_salt)
+        .show(ui, |ui| {
+            for dir in &dirs {
+                let name = dir
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .to_string();
+                if truncating_label(
+                    ui,
+                    format!("{} {name}", icons::FOLDER),
+                    egui::Sense::click(),
+                )
+                .clicked()
+                {
+                    *current_dir = dir.clone();
+                }
+            }
+            if dirs.is_empty() && files.is_empty() {
+                ui.weak(empty_message);
+            }
+            for file in &files {
+                let shown = if strip_file_extension {
+                    file.file_stem()
+                } else {
+                    file.file_name()
+                };
+                let name = shown.unwrap_or_default().to_string_lossy().to_string();
+                let is_selected =
+                    pick_on_double_click && selected.as_deref() == Some(file.as_path());
+                let response = selectable_row(ui, is_selected, true, |ui| {
+                    truncating_label(ui, format!("{file_icon} {name}"), egui::Sense::click())
+                });
+                if is_selected && keyboard_moved {
+                    response.scroll_to_me(None);
+                }
+                if pick_on_double_click {
+                    match list_click(ui, egui::Id::new(("file_picker", file)), &response) {
+                        ListClick::Double => picked = Some(file.clone()),
+                        ListClick::Single => *selected = Some(file.clone()),
+                        ListClick::None => {}
+                    }
+                } else if response.clicked() {
+                    picked = Some(file.clone());
+                }
+            }
+        });
+    picked
+}
+
+/// How long one folder listing is kept before the folder is read again.
+const LISTING_TTL_SECS: f64 = 2.0;
+
+#[derive(Clone)]
+struct Listing {
+    dir: PathBuf,
+    read_at: f64,
+    entries: std::sync::Arc<Vec<(PathBuf, bool)>>,
+}
+
+/// The entries of `dir` with whether each is a directory, read at most every
+/// `LISTING_TTL_SECS` per picker, not on every frame (a read and a stat per entry).
+fn cached_listing(
+    ui: &egui::Ui,
+    id_salt: &impl std::hash::Hash,
+    dir: &Path,
+) -> std::sync::Arc<Vec<(PathBuf, bool)>> {
+    let id = egui::Id::new(("file_picker_listing", id_salt));
+    let now = ui.input(|i| i.time);
+    if let Some(l) = ui.data(|d| d.get_temp::<Listing>(id)) {
+        if l.dir == dir && now - l.read_at < LISTING_TTL_SECS {
+            return l.entries;
+        }
+    }
+    let entries: Vec<(PathBuf, bool)> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| {
+            let path = e.path();
+            let is_dir = path.is_dir();
+            (path, is_dir)
+        })
+        .collect();
+    let entries = std::sync::Arc::new(entries);
+    ui.data_mut(|d| {
+        d.insert_temp(
+            id,
+            Listing {
+                dir: dir.to_path_buf(),
+                read_at: now,
+                entries: entries.clone(),
+            },
+        )
+    });
+    entries
+}
+
+/// The outcome of one frame's interaction with [`draw_folder_browser`].
+#[derive(Debug)]
+pub(crate) enum FolderPick {
+    None,
+    /// Navigate into (or up out of) a folder; the caller re-draws next
+    /// frame with this as the new `dir`.
+    BrowseInto(PathBuf),
+    /// A pickable folder was clicked: the caller highlights it.
+    Select(PathBuf),
+    /// The confirm button was clicked (for the highlighted folder if
+    /// any, else the one being shown), or a pickable folder was
+    /// double-clicked.
+    Confirmed(PathBuf),
+    Cancel,
+}
+
+/// A folder-only browser for picking a directory to use as a new
+/// library root: up-one-level, navigate into a subfolder, create a new
+/// subfolder, "Use This Folder"/"Cancel". Originally the Samples
+/// browser's own "Manage sample libraries" -> "+ Add Library…" flow;
+/// factored out here so TriadicSynth's own preset-library "+ Add
+/// library…" flow and the New/Open Project folder picker
+/// (`top_bar.rs`'s `draw_folder_picker_window`, previously its own
+/// third hand-rolled copy) all reuse the exact same widget instead of
+/// three near-identical implementations (requested live: "re-use that
+/// library browser... make it a generic ui element" — and, once the
+/// New/Open picker's own "Create new folder" field surfaced during that
+/// merge, "ensure that all browsers will get that button thanks to
+/// making things more generic", which is why it's built into this
+/// function unconditionally rather than an opt-in flag one caller could
+/// forget to pass). Purely a function of `dir` and `new_folder_name` —
+/// the caller owns all persisted state (which directory is currently
+/// shown, the in-progress new-folder name, whether the picker is even
+/// open) and decides what a `Confirmed` pick means.
+///
+/// `entry_suffix` is the one deliberate escape hatch, for a caller-
+/// specific annotation next to a subfolder's own name — the New/Open
+/// picker's own "(project)" marker on a folder that already has a
+/// `project.json`, which this shared widget has no business knowing
+/// about by itself (that's a project-browser concept, not a generic
+/// folder-browsing one). Callers with nothing to add just pass `|_| None`.
+///
+/// `pickable` marks folders that are chosen as a whole rather than
+/// browsed into (a project, for Open): like a file in a file dialog, a
+/// click highlights one (`Select`, shown via `selected`) and a
+/// double-click confirms it. The confirm button acts on `selected` if
+/// set, else on `dir`, and is enabled per `confirm_enabled`. Callers
+/// that only pick plain folders pass `|_| false`, `None`, `true`.
+/// `dismiss_label` names the button beside it that answers `Cancel`
+/// ("Cancel" for a picker, "Close" where it closes a whole dialog).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn draw_folder_browser(
+    ui: &mut egui::Ui,
+    dir: &Path,
+    scroll_id: impl std::hash::Hash,
+    new_folder_name: &mut String,
+    entry_suffix: impl Fn(&Path) -> Option<String>,
+    pickable: impl Fn(&Path) -> bool,
+    selected: Option<&Path>,
+    confirm_label: &str,
+    confirm_enabled: bool,
+    dismiss_label: &str,
+) -> FolderPick {
+    let mut result = FolderPick::None;
+    ui.horizontal(|ui| {
+        if super::super::widgets::pill_button(ui, icons::UP_DIR)
+            .on_hover_text("Up one directory")
+            .clicked()
+        {
+            if let Some(parent) = dir.parent() {
+                result = FolderPick::BrowseInto(parent.to_path_buf());
+            }
+        }
+        ui.add(egui::Label::new(dir.display().to_string()).truncate());
+    });
+    ui.separator();
+    egui::ScrollArea::vertical()
+        .id_salt(scroll_id)
+        .max_height(220.0)
+        .show(ui, |ui| {
+            if let Ok(read_dir) = std::fs::read_dir(dir) {
+                let mut dirs: Vec<PathBuf> = read_dir
+                    .flatten()
+                    .map(|e| e.path())
+                    .filter(|p| p.is_dir())
+                    .collect();
+                crate::natural_order::sort_paths(&mut dirs);
+                for d in dirs {
+                    let name = d
+                        .file_name()
+                        .unwrap_or_default()
+                        .to_string_lossy()
+                        .to_string();
+                    let label = match entry_suffix(&d) {
+                        Some(suffix) => format!("{} {name}  {suffix}", icons::FOLDER),
+                        None => format!("{} {name}", icons::FOLDER),
+                    };
+                    if pickable(&d) {
+                        let row = ui.selectable_label(selected == Some(d.as_path()), label);
+                        match list_click(ui, egui::Id::new(("folder_browser", &d)), &row) {
+                            ListClick::Double => result = FolderPick::Confirmed(d),
+                            ListClick::Single => result = FolderPick::Select(d),
+                            ListClick::None => {}
+                        }
+                    } else if ui.selectable_label(false, label).clicked() {
+                        result = FolderPick::BrowseInto(d);
+                    }
+                }
+            }
+        });
+    ui.separator();
+    ui.horizontal(|ui| {
+        ui.label("New folder:");
+        crate::ui::widgets::flat_field(ui, |ui| ui.text_edit_singleline(new_folder_name));
+        if crate::ui::widgets::pill_button(ui, "Create").clicked()
+            && !new_folder_name.trim().is_empty()
+        {
+            let new_dir = dir.join(new_folder_name.trim());
+            if std::fs::create_dir_all(&new_dir).is_ok() {
+                result = FolderPick::BrowseInto(new_dir);
+                new_folder_name.clear();
+            }
+        }
+    });
+    ui.separator();
+    ui.horizontal(|ui| {
+        let confirm = crate::ui::widgets::pill_button_enabled(ui, confirm_label, confirm_enabled);
+        if confirm.clicked() {
+            result = FolderPick::Confirmed(selected.unwrap_or(dir).to_path_buf());
+        }
+        if crate::ui::widgets::pill_button(ui, dismiss_label).clicked() {
+            result = FolderPick::Cancel;
+        }
+    });
+    result
+}
