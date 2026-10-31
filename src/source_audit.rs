@@ -129,3 +129,118 @@ fn production_lines_drop_test_items_and_keep_the_code_around_them() {
     // Production code survives and keeps its text.
     assert_eq!(production_lines("x\ny"), [(1, "x"), (2, "y")]);
 }
+
+/// The number of fields of `struct name` in `source`: one per line indented four spaces that
+/// reads `name:` or `pub(crate) name:` between the struct's opening and its closing `}`.
+fn struct_field_count(source: &str, name: &str) -> Option<usize> {
+    let open = format!("struct {name} {{");
+    let mut lines = source
+        .lines()
+        .skip_while(|l| !l.trim_start().starts_with(&open));
+    lines.next()?;
+    let field = |l: &str| {
+        let l = l.strip_prefix("    ")?;
+        let l = l.strip_prefix("pub(crate) ").unwrap_or(l);
+        let (ident, _) = l.split_once(':')?;
+        (!ident.is_empty() && ident.chars().all(|c| c == '_' || c.is_ascii_alphanumeric()))
+            .then_some(())
+    };
+    Some(
+        lines
+            .take_while(|l| *l != "}")
+            .filter(|l| field(l).is_some())
+            .count(),
+    )
+}
+
+/// `SlimphonicApp`'s field count may not pass this: new state goes into an `app_state` group
+/// (plans/20261030.Compartments.md, G1). 115 after the groups S1 to S4, plus room for five.
+const SLIMPHONIC_APP_MAX_FIELDS: usize = 120;
+
+#[test]
+fn slimphonic_app_stays_grouped() {
+    let main = include_str!("main.rs");
+    let n = struct_field_count(main, "SlimphonicApp").expect("SlimphonicApp is in main.rs");
+    assert!(
+        n <= SLIMPHONIC_APP_MAX_FIELDS,
+        "SlimphonicApp has {n} fields (at most {SLIMPHONIC_APP_MAX_FIELDS}): put new state in \
+         an `app_state` group or make a new one (src/app_state.rs)"
+    );
+}
+
+#[test]
+fn the_field_count_flags_a_planted_violation() {
+    let planted = "struct App {\n    a: u8,\n    pub(crate) b: u8,\n    /// doc: no field\n    c:\n        u8,\n}\nstruct Other {\n    d: u8,\n}\n";
+    assert_eq!(struct_field_count(planted, "App"), Some(3));
+    assert_eq!(struct_field_count(planted, "Missing"), None);
+}
+
+/// A source file may not grow past this many lines (plans/20261030.Compartments.md, G1).
+const MAX_FILE_LINES: usize = 4000;
+
+/// The files over `MAX_FILE_LINES` today, each with its reason; its size is its own ceiling,
+/// so shrinking is free and growing fails.
+const OVERSIZED: &[(&str, usize, &str)] = &[
+    (
+        "audio/bus_routing_tests.rs",
+        4755,
+        "test-only: the routing suite, one fixture shared by all",
+    ),
+    (
+        "audio.rs",
+        4181,
+        "the real-time engine, left out of the moves under the real-time rules",
+    ),
+];
+
+/// Every `(path relative to src/, lines)` past its ceiling.
+fn oversized(files: &[(String, usize)]) -> Vec<String> {
+    files
+        .iter()
+        .filter_map(|(path, lines)| {
+            let ceiling = OVERSIZED
+                .iter()
+                .find(|(p, _, _)| p == path)
+                .map_or(MAX_FILE_LINES, |(_, n, _)| *n);
+            (*lines > ceiling).then(|| format!("{path}: {lines} lines (ceiling {ceiling})"))
+        })
+        .collect()
+}
+
+#[test]
+fn no_source_file_grows_past_4000_lines() {
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut stack = vec![src.clone()];
+    let mut files = Vec::new();
+    while let Some(dir) = stack.pop() {
+        for entry in std::fs::read_dir(&dir).unwrap().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                stack.push(path);
+            } else if path.extension().is_some_and(|e| e == "rs") {
+                let lines = std::fs::read_to_string(&path).unwrap().lines().count();
+                let rel = path.strip_prefix(&src).unwrap().display().to_string();
+                files.push((rel, lines));
+            }
+        }
+    }
+    let over = oversized(&files);
+    assert!(
+        over.is_empty(),
+        "split these into files of one concept each (src/ui/tracks/ is the pattern):\n{}",
+        over.join("\n")
+    );
+}
+
+#[test]
+fn the_file_size_check_flags_a_planted_violation() {
+    let files = [
+        ("ui/new_panel.rs".to_string(), MAX_FILE_LINES + 1),
+        ("audio.rs".to_string(), 4182),
+        ("audio/bus_routing_tests.rs".to_string(), 4000),
+        ("ui/small.rs".to_string(), 10),
+    ];
+    let over = oversized(&files);
+    assert_eq!(over.len(), 2, "{over:?}");
+    assert!(over[0].starts_with("ui/new_panel.rs") && over[1].starts_with("audio.rs"));
+}

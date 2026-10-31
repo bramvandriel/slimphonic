@@ -257,6 +257,15 @@ descriptions like "the left panel". Each region in full: `src/ui/CLAUDE.md`.
   (only four corner dots show); no outlines. Enforced by `button_audit.rs`
   (`no_bare_button_in_the_daw_chrome`, `no_second_pill_painter`, exception marker
   `// not a pill: <why>`) and `popups.rs` tests. Full text: `src/ui/CLAUDE.md` lesson 25.
+- **New state goes into an `app_state` group** (`src/app_state.rs`: takes, computer keys,
+  renames, dialogs, perf readouts, save state, id counters, Tracks view; a track's view state is
+  `Track::view`), never as a loose `SlimphonicApp` field; a test caps the field count
+  (`source_audit::slimphonic_app_stays_grouped`). **No source file grows past 4,000 lines**
+  (`no_source_file_grows_past_4000_lines`): split by concept, as `ui/tracks/`, `ui/effects_ui/`
+  and `ui/file_browser/` are. Test modules live in their own files (`#[cfg(test)] mod x;`).
+- **A new panel, or a substantially reworked one, takes a read-only view and returns
+  actions** for the app to apply (`ui/links_ui.rs`: `links_view`, `draw_links_dialog`,
+  `apply_link_action`). Existing panels are not converted for their own sake.
 - **Never `git add -A`**; stage files by name. Two stray paths
   (`session.txt`, `test_song/`) are deliberately left untracked. When
   another agent works in the same checkout, `git status --short` shows its
