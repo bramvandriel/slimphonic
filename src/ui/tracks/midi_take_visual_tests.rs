@@ -25,12 +25,13 @@ fn pulse_shows_for_a_track_that_will_record_midi_stopped_or_playing() {
         assert!(lanes.contains(&id));
         assert!(!lanes.contains(&other_id), "an unfocused track stays still");
     }
-    app.midi_takes
+    app.takes
+        .midi_takes
         .insert(id, MidiTake::start(id, 0.0, 0.0, std::iter::empty()));
     assert!(!app.will_record_midi_lanes().contains(&id), "a take runs");
-    app.midi_takes.clear();
+    app.takes.midi_takes.clear();
     app.recording = false;
-    app.midi_record_now.insert(other_id);
+    app.takes.midi_record_now.insert(other_id);
     let lanes = app.will_record_midi_lanes();
     assert!(lanes.contains(&other_id) && !lanes.contains(&id));
 }

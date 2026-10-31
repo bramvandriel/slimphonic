@@ -11,7 +11,7 @@ use crate::midi_take::{wants_midi_take, MidiTake};
 use crate::{automation, AutomationClipInstance, SlimphonicApp, TrackKind};
 
 /// Shortest note a take keeps: a release in the same tick as its press.
-const MIN_NOTE_BEATS: f32 = 1.0 / 960.0;
+pub(crate) const MIN_NOTE_BEATS: f32 = 1.0 / 960.0;
 
 impl SlimphonicApp {
     /// Every event the audio thread captured since the last call, oldest
@@ -24,12 +24,6 @@ impl SlimphonicApp {
         out
     }
 
-    /// Whether a MIDI take runs on any track: the transport doesn't loop
-    /// past its range then unless it started inside it (`schedule::no_wrap`).
-    pub(crate) fn midi_take_running(&self) -> bool {
-        !self.midi_takes.is_empty()
-    }
-
     /// Whether `lane` records MIDI when the Record button is on: the focus
     /// track, or one started with "Record now".
     pub(crate) fn midi_lane_is_target(&self, lane: u64) -> bool {
@@ -38,7 +32,7 @@ impl SlimphonicApp {
             return false;
         }
         self.selection.focus() == Some(lane)
-            || self.midi_record_now.contains(&lane)
+            || self.takes.midi_record_now.contains(&lane)
             || self.lane_has_active_claim(lane)
     }
 
@@ -61,12 +55,12 @@ impl SlimphonicApp {
         self.tracks
             .iter()
             .filter(|t| matches!(t.kind, TrackKind::Instrument | TrackKind::Group))
-            .filter(|t| !self.midi_takes.contains_key(&t.id))
+            .filter(|t| !self.takes.midi_takes.contains_key(&t.id))
             .filter(|t| {
                 midi_lane_will_record(
                     self.midi_lane_is_target(t.id),
                     self.recording,
-                    self.midi_record_now.contains(&t.id),
+                    self.takes.midi_record_now.contains(&t.id),
                 )
             })
             .map(|t| t.id)
@@ -79,7 +73,7 @@ impl SlimphonicApp {
         if self.refuse_if_track_frozen(track_id) {
             return;
         }
-        self.midi_record_now.insert(track_id);
+        self.takes.midi_record_now.insert(track_id);
         self.start_transport_for_recording();
     }
 
@@ -100,28 +94,32 @@ impl SlimphonicApp {
         self.follow_playhead_for_automation();
 
         let playing = self.playing;
-        let stop_edge = self.midi_saw_playing && !playing;
-        let punch_out = self.midi_saw_recording && !self.recording && playing;
+        let stop_edge = self.takes.midi_saw_playing && !playing;
+        let punch_out = self.takes.midi_saw_recording && !self.recording && playing;
         let ending: Vec<u64> = self
+            .takes
             .midi_takes
             .keys()
             .copied()
-            .filter(|lane| !playing || (!self.recording && !self.midi_record_now.contains(lane)))
+            .filter(|lane| {
+                !playing || (!self.recording && !self.takes.midi_record_now.contains(lane))
+            })
             .collect();
         if stop_edge || punch_out || !ending.is_empty() {
-            let was_recording =
-                self.recording || self.midi_saw_recording || !self.midi_record_now.is_empty();
+            let was_recording = self.recording
+                || self.takes.midi_saw_recording
+                || !self.takes.midi_record_now.is_empty();
             self.finish_recording(ending, was_recording && (stop_edge || punch_out));
         }
-        self.midi_saw_playing = playing;
-        self.midi_saw_recording = self.recording;
+        self.takes.midi_saw_playing = playing;
+        self.takes.midi_saw_recording = self.recording;
 
         let transport_running = playing || self.audio.as_ref().is_some_and(|a| a.is_counting_in());
-        if record_now_settles(transport_running, self.midi_take_running()) {
-            self.midi_record_now.clear();
+        if record_now_settles(transport_running, self.takes.midi_take_running()) {
+            self.takes.midi_record_now.clear();
         }
         if let Some(audio) = &self.audio {
-            audio.set_take_flags(self.take_running(), self.midi_take_running());
+            audio.set_take_flags(self.takes.take_running(), self.takes.midi_take_running());
         }
     }
 
@@ -129,46 +127,47 @@ impl SlimphonicApp {
     /// bar; the others keep their track's current name for the status line.
     fn drop_takes_of_removed_tracks(&mut self) {
         let mut removed = Vec::new();
-        for (lane, take) in &mut self.midi_takes {
+        for (lane, take) in &mut self.takes.midi_takes {
             match self.tracks.iter().find(|t| t.id == *lane) {
                 Some(track) => take.track_name = track.name.clone(),
                 None => removed.push(*lane),
             }
         }
         for lane in removed {
-            if let Some(take) = self.midi_takes.remove(&lane) {
+            if let Some(take) = self.takes.midi_takes.remove(&lane) {
                 self.status_message = Some(format!(
                     "{} removed: its MIDI take was discarded",
                     take.track_name
                 ));
             }
         }
-        self.midi_held_before
+        self.takes
+            .midi_held_before
             .retain(|(lane, ..), _| self.tracks.iter().any(|t| t.id == *lane));
     }
 
     /// Keeps each take's stop beat on the playhead and sees a wrap at the
     /// loop range even when no event crosses it.
     fn follow_playhead(&mut self, range: Option<(f32, f32)>) {
-        if !self.playing || self.midi_takes.is_empty() {
-            self.midi_last_playhead = self.playhead_beats;
+        if !self.playing || self.takes.midi_takes.is_empty() {
+            self.takes.midi_last_playhead = self.playhead_beats;
             return;
         }
         let Some(audio) = &self.audio else { return };
         let now = audio.playhead_beats();
         let wrapped = range.filter(|&(start, end)| {
-            now < self.midi_last_playhead - 1.0
+            now < self.takes.midi_last_playhead - 1.0
                 && now >= start - 0.01
                 && now < end
-                && self.midi_last_playhead >= end - 2.0
+                && self.takes.midi_last_playhead >= end - 2.0
         });
-        for take in self.midi_takes.values_mut() {
+        for take in self.takes.midi_takes.values_mut() {
             if let Some(range) = wrapped {
                 take.wrap(range);
             }
             take.note_playhead(f64::from(now));
         }
-        self.midi_last_playhead = now;
+        self.takes.midi_last_playhead = now;
     }
 
     /// One captured event: into its lane's running take, else (a note-on)
@@ -181,10 +180,11 @@ impl SlimphonicApp {
         let key = |note: u8| (event.lane, event.device, event.channel, note);
         match event.event {
             LiveEvent::NoteOff { note } => {
-                self.midi_held_before.remove(&key(note));
+                self.takes.midi_held_before.remove(&key(note));
             }
             LiveEvent::NoteOn { note, velocity } if !event.playing => {
-                self.midi_held_before
+                self.takes
+                    .midi_held_before
                     .insert(key(note), (event.song_beat, velocity));
                 return;
             }
@@ -193,7 +193,7 @@ impl SlimphonicApp {
         if !event.playing {
             return;
         }
-        if let Some(take) = self.midi_takes.get_mut(&event.lane) {
+        if let Some(take) = self.takes.midi_takes.get_mut(&event.lane) {
             take.apply(&event, range);
             return;
         }
@@ -205,21 +205,24 @@ impl SlimphonicApp {
             self.recording,
             self.playing,
             self.midi_lane_is_target(event.lane),
-            self.midi_record_now.contains(&event.lane),
+            self.takes.midi_record_now.contains(&event.lane),
         );
         if !(accepts && wants) {
-            self.midi_held_before
+            self.takes
+                .midi_held_before
                 .insert(key(note), (event.song_beat, velocity));
             return;
         }
-        self.midi_held_before.remove(&key(note));
+        self.takes.midi_held_before.remove(&key(note));
         let held: Vec<(u8, u8, u8)> = self
+            .takes
             .midi_held_before
             .iter()
             .filter(|((lane, ..), _)| *lane == event.lane)
             .map(|(&(_, _, channel, note), &(_, velocity))| (channel, note, velocity))
             .collect();
-        self.midi_held_before
+        self.takes
+            .midi_held_before
             .retain(|(lane, ..), _| *lane != event.lane);
         let start_bar = self.floor_to_bar(event.song_beat as f32);
         let mut take = MidiTake::start(event.lane, event.song_beat, start_bar, held.into_iter());
@@ -227,7 +230,7 @@ impl SlimphonicApp {
         if let Some(track) = self.tracks.iter().find(|t| t.id == event.lane) {
             take.track_name = track.name.clone();
         }
-        self.midi_takes.insert(event.lane, take);
+        self.takes.midi_takes.insert(event.lane, take);
     }
 
     /// Turns the takes on `lanes` into library clips placed on their
@@ -238,7 +241,7 @@ impl SlimphonicApp {
     pub(crate) fn finish_recording(&mut self, lanes: Vec<u64>, announce_nothing: bool) {
         let mut takes: Vec<MidiTake> = lanes
             .iter()
-            .filter_map(|lane| self.midi_takes.remove(lane))
+            .filter_map(|lane| self.takes.midi_takes.remove(lane))
             .collect();
         takes.sort_by_key(|take| {
             self.tracks
@@ -261,7 +264,7 @@ impl SlimphonicApp {
         });
         if names.is_empty() && automation_clips == 0 {
             self.cancel_pending_undo();
-            if announce_nothing && self.active_takes.is_empty() {
+            if announce_nothing && self.takes.active_takes.is_empty() {
                 self.status_message = Some("Nothing recorded".to_string());
             }
             return;
@@ -363,25 +366,6 @@ impl SlimphonicApp {
                 });
         }
     }
-
-    /// The notes of the running takes as placed notes for the audio
-    /// thread, so what pass one recorded is heard in pass two. A note
-    /// still held has no end yet and waits.
-    pub(crate) fn running_take_notes(&self, lane: u64) -> Vec<crate::audio::PlacedMidiNote> {
-        let Some(take) = self.midi_takes.get(&lane) else {
-            return Vec::new();
-        };
-        take.closed_notes()
-            .map(|n| crate::audio::PlacedMidiNote {
-                note: n.note,
-                start_beat: take.start_bar_beat + n.start_beat,
-                length_beats: n.length_beats.max(MIN_NOTE_BEATS),
-                velocity: n.velocity,
-                release_velocity: crate::midi_clip::DEFAULT_RELEASE_VELOCITY,
-                expressions: Default::default(),
-            })
-            .collect()
-    }
 }
 
 /// Whether a lane without a take yet is about to record MIDI.
@@ -460,13 +444,16 @@ mod midi_record_tests {
     fn first_note_on_starts_take_and_a_note_off_does_not() {
         let (mut app, lane) = recording_app();
         feed(&mut app, &[event(lane, off(60), 5.0)]);
-        assert!(app.midi_takes.is_empty(), "a stray note-off starts nothing");
+        assert!(
+            app.takes.midi_takes.is_empty(),
+            "a stray note-off starts nothing"
+        );
         feed(&mut app, &[event(lane, on(60), 5.25)]);
-        let take = &app.midi_takes[&lane];
+        let take = &app.takes.midi_takes[&lane];
         assert_eq!(take.start_bar_beat, 4.0);
         assert_eq!(take.notes.len(), 1);
         assert_eq!(take.notes[0].start_beat, 1.25);
-        assert!(app.midi_take_running());
+        assert!(app.takes.midi_take_running());
     }
 
     #[test]
@@ -487,13 +474,13 @@ mod midi_record_tests {
         let other = app.add_empty_instrument_track();
         assert_ne!(app.tracks[other].id, lane);
         app.update_midi_recording();
-        assert!(app.midi_takes.contains_key(&lane), "focus moved away");
+        assert!(app.takes.midi_takes.contains_key(&lane), "focus moved away");
         feed(
             &mut app,
             &[event(lane, off(60), 5.0), event(lane, on(62), 6.0)],
         );
         assert_eq!(
-            app.midi_takes[&lane].notes.len(),
+            app.takes.midi_takes[&lane].notes.len(),
             2,
             "appended, not a new take"
         );
@@ -510,7 +497,7 @@ mod midi_record_tests {
         );
         app.recording = false;
         app.update_midi_recording();
-        assert!(app.midi_takes.is_empty());
+        assert!(app.takes.midi_takes.is_empty());
         assert_eq!(app.midi_library.len(), 1);
         assert_eq!(app.status_message.as_deref(), Some("Keys take 1"));
     }
@@ -652,7 +639,7 @@ mod midi_record_tests {
         assert_ne!(app.tracks[other].id, lane);
         app.remove_track(0);
         app.update_midi_recording();
-        assert!(app.midi_takes.is_empty());
+        assert!(app.takes.midi_takes.is_empty());
         assert_eq!(
             app.status_message.as_deref(),
             Some("Keys removed: its MIDI take was discarded")
@@ -686,29 +673,32 @@ mod midi_record_tests {
         app.selection = crate::Selection::single(lane);
         app.recording = false;
         feed(&mut app, &[event(other_id, on(60), 4.0)]);
-        assert!(app.midi_takes.is_empty(), "record off, not a target");
+        assert!(app.takes.midi_takes.is_empty(), "record off, not a target");
         app.recording = true;
         feed(
             &mut app,
             &[event(other_id, off(60), 4.2), event(other_id, on(60), 4.5)],
         );
-        assert!(app.midi_takes.is_empty(), "record on, but not the focus");
+        assert!(
+            app.takes.midi_takes.is_empty(),
+            "record on, but not the focus"
+        );
         app.recording = false;
-        app.midi_record_now.insert(other_id);
+        app.takes.midi_record_now.insert(other_id);
         assert!(app.midi_lane_is_target(other_id));
         feed(
             &mut app,
             &[event(other_id, off(60), 4.6), event(other_id, on(62), 5.0)],
         );
-        assert!(app.midi_takes.contains_key(&other_id));
+        assert!(app.takes.midi_takes.contains_key(&other_id));
         app.update_midi_recording();
         assert!(
-            app.midi_takes.contains_key(&other_id),
+            app.takes.midi_takes.contains_key(&other_id),
             "record now outlives the button"
         );
-        assert!(app.midi_record_now.contains(&other_id));
+        assert!(app.takes.midi_record_now.contains(&other_id));
         stop(&mut app);
-        assert!(app.midi_record_now.is_empty(), "settled once stopped");
+        assert!(app.takes.midi_record_now.is_empty(), "settled once stopped");
     }
 
     /// Played against 75 % swing, a note on the second sixteenth is kept where it is
@@ -721,7 +711,7 @@ mod midi_record_tests {
             &mut app,
             &[event(lane, on(60), 4.375), event(lane, off(60), 4.5)],
         );
-        let take = &app.midi_takes[&lane];
+        let take = &app.takes.midi_takes[&lane];
         assert!((take.notes[0].start_beat - 0.25).abs() < 1e-6);
         assert!((take.notes[0].length_beats - 0.25).abs() < 1e-6);
         app.publish_midi_notes(4.0);

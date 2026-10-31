@@ -22,7 +22,7 @@ fn armed_audio_track_still_pulses() {
     app.select_track(idx);
 
     let track = &app.tracks[idx];
-    let armed_not_recording = row::audio_will_record(track, &app.active_takes);
+    let armed_not_recording = row::audio_will_record(track, &app.takes.active_takes);
     assert!(app.focus_track_idx() == Some(idx));
     assert!(
         armed_not_recording,

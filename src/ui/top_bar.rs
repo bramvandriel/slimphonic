@@ -307,9 +307,9 @@ impl SlimphonicApp {
                         self.toggle_record_button();
                     }
                     if crate::app_midi_record::overdub_label_shown(
-                        self.midi_take_running(),
+                        self.takes.midi_take_running(),
                         self.song_loop.active().is_some(),
-                        !self.active_takes.is_empty(),
+                        !self.takes.active_takes.is_empty(),
                     ) {
                         ui.weak("Overdub")
                             .on_hover_text("Each loop pass adds to the same clip");
@@ -421,7 +421,7 @@ impl SlimphonicApp {
                     let keys = crate::ui::widgets::pill_painted(
                         ui,
                         keys_size,
-                        self.keyboard_as_midi_enabled,
+                        self.computer_keys.keyboard_as_midi_enabled,
                         theme::palette().daw_accent,
                         true,
                         |painter, rect, color| {
@@ -433,16 +433,17 @@ impl SlimphonicApp {
                         },
                     );
                     if keys.clicked() {
-                        self.keyboard_as_midi_enabled = !self.keyboard_as_midi_enabled;
+                        self.computer_keys.keyboard_as_midi_enabled =
+                            !self.computer_keys.keyboard_as_midi_enabled;
                     }
                     keys.on_hover_text(
                         "Play the selected track from the computer keyboard \
                              (QWERTYUIOP / ASDFGHJKL / ZXCVBNM, one octave per row)",
                     );
-                    let layout_before = self.keyboard;
-                    scale_keyboard_picker_button(ui, &mut self.keyboard);
-                    if self.keyboard != layout_before {
-                        let _ = crate::settings::save_keyboard_layout(self.keyboard);
+                    let layout_before = self.computer_keys.keyboard;
+                    scale_keyboard_picker_button(ui, &mut self.computer_keys.keyboard);
+                    if self.computer_keys.keyboard != layout_before {
+                        let _ = crate::settings::save_keyboard_layout(self.computer_keys.keyboard);
                     }
 
                     if let Some(err) = &self.audio_error {
@@ -466,8 +467,9 @@ impl SlimphonicApp {
                     // right-most first, so this reads, left to right,
                     // "<pair readout> | C4 ↓".
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if let Some(event_text) =
-                            self.midi.last_event_text(self.keyboard.note_key())
+                        if let Some(event_text) = self
+                            .midi
+                            .last_event_text(self.computer_keys.keyboard.note_key())
                         {
                             ui.monospace(event_text);
                             ui.separator();
@@ -884,7 +886,9 @@ impl SlimphonicApp {
     }
 
     fn draw_midi_devices_button(&mut self, ui: &mut egui::Ui) {
-        let activity = self.midi.device_activity(self.keyboard.note_key());
+        let activity = self
+            .midi
+            .device_activity(self.computer_keys.keyboard.note_key());
         let any_present = self.midi.devices().listed().iter().any(|e| e.present);
         let text = match activity.first() {
             Some((_, device, note)) => format!("{device} {note}"),

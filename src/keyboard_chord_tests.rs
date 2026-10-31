@@ -21,7 +21,7 @@ impl Rig {
         app.midi.plug_for_test(&[]);
         let idx = app.add_empty_instrument_track();
         app.selection = Selection::single(app.tracks[idx].id);
-        app.keyboard_as_midi_enabled = true;
+        app.computer_keys.keyboard_as_midi_enabled = true;
         app.midi.set_routes(app.live_routes());
         Rig {
             app,
@@ -71,9 +71,11 @@ impl Rig {
         let (main_focused, wrapper_focused) = (main.0, wrapper.0);
         let (main_raw, wrapper_raw) = (raw(main), raw(wrapper));
         let app = &mut self.app;
-        let enabled = app.keyboard_as_midi_enabled;
+        let enabled = app.computer_keys.keyboard_as_midi_enabled;
         let _ = self.ctx.run(main_raw, |ctx| {
-            app.keyboard_feed.feed(ctx, enabled, main_focused);
+            app.computer_keys
+                .keyboard_feed
+                .feed(ctx, enabled, main_focused);
         });
         let mut wrapper_feed = computer_keyboard::KeyboardFeed::default();
         let mut text = String::new();
@@ -92,7 +94,7 @@ impl Rig {
                 docked,
             );
         });
-        app.keyboard_feed.absorb(wrapper_feed);
+        app.computer_keys.keyboard_feed.absorb(wrapper_feed);
         app.apply_keyboard_events(&self.ctx);
     }
 
@@ -119,7 +121,9 @@ fn key(key: Key, pressed: bool, repeat: bool) -> egui::Event {
 
 fn notes(rig: &Rig, keys: &[Key]) -> Vec<u8> {
     keys.iter()
-        .map(|k| computer_keyboard::note_for_physical_key(*k, rig.app.keyboard).unwrap())
+        .map(|k| {
+            computer_keyboard::note_for_physical_key(*k, rig.app.computer_keys.keyboard).unwrap()
+        })
         .collect()
 }
 

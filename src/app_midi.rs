@@ -314,7 +314,7 @@ impl SlimphonicApp {
         // A running take sounds like a placed clip, so pass one is heard in
         // pass two. Track order keeps the published list stable.
         for track in &self.tracks {
-            let notes = self.running_take_notes(track.id);
+            let notes = self.takes.running_take_notes(track.id);
             if notes.is_empty() {
                 continue;
             }
@@ -669,7 +669,7 @@ impl SlimphonicApp {
     /// What a new generator is tuned to: the root and scale the top bar's keyboard
     /// selector shows now.
     pub(crate) fn generator_init(&self) -> GeneratorInit {
-        GeneratorInit::from_keyboard(self.keyboard)
+        GeneratorInit::from_keyboard(self.computer_keys.keyboard)
     }
 
     /// A new library generator clip of `kind` with its Init parameters for `init`,

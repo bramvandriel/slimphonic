@@ -309,7 +309,7 @@ fn record_now_track_is_a_pool_destination() {
         let mut app = app_with_ports(&[PAD_PORT]);
         let (f, r) = (instrument(&mut app, "F"), instrument(&mut app, "R"));
         focus(&mut app, f);
-        app.midi_record_now.insert(app.tracks[r].id);
+        app.takes.midi_record_now.insert(app.tracks[r].id);
         sync(&app);
         assert_eq!(app.live_routes().pool.len(), 2);
         app.midi.receive_from_for_test(PAD, &note_on());

@@ -206,7 +206,7 @@ impl SlimphonicApp {
         if let Some(range) = self.song_loop.range {
             reach = reach.max((range.end() / bar).ceil());
         }
-        if self.take_running() {
+        if self.takes.take_running() {
             reach = reach.max((self.playhead_beats / bar).ceil());
         }
         reach

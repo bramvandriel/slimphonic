@@ -15,6 +15,9 @@ Paths are relative to `src/`.
 |---|---|
 | `app_automation.rs` | Automation clip/instance lifecycle for track-bound and clip-bound lanes; resolving both into the audio thread's shapes each frame. |
 | `app_automation/generated_tests.rs` | Test-only: a generated (LFO-macher) automation clip through the session model: renders, resolvers, guards, growth, save and load. |
+| `app_state.rs` | The `SlimphonicApp` state groups, one struct per concern, re-exported from `app_state/`. |
+| `app_state/takes.rs` | `Takes`: the recording-take state (audio, MIDI and automation takes, offsets, held-off tracks) and the queries over it (`take_running`, `midi_take_running`, `running_take_notes`, `finish_takes_for_exit`). |
+| `app_state/computer_keys.rs` | `ComputerKeys`: the computer keyboard played as MIDI (switch, layout, held keys, target tracks) and the effect wrapper's held keys. |
 | `app_bake.rs` | Bake audio (a track's sound becomes a sample clip): the track menu's entries, the connections a bake would cut (`bake_casualties_of`), the confirm dialog and clean-up, the in-place swap in one undo step; renders through `app_freeze.rs`'s run. |
 | `app_clip_audio.rs` | The clip player's feed: worker decodes into `decoded_audio::DecodedAudioCache`, and each frame one `ClipSchedule` per Sample or Recording track from `clip_mix`, published to the engine. |
 | `app_clip_preview.rs` | The standalone clip-audition transport (`ClipPreview`), independent of the song transport. |

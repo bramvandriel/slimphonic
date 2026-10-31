@@ -4559,8 +4559,10 @@ impl SlimphonicApp {
         let one_core = |source: &crate::plugin_source::PluginSource| {
             crate::app_tracks::one_core_of(source, crate::app_tracks::KEEP_ON_ONE_CORE, prefs)
         };
-        let (keyboard_as_midi, main_window_focused) =
-            (self.keyboard_as_midi_enabled, self.main_window_focused);
+        let (keyboard_as_midi, main_window_focused) = (
+            self.computer_keys.keyboard_as_midi_enabled,
+            self.main_window_focused,
+        );
         let keys_for = |slot: &effects::EffectSlot| EffectWindowKeys {
             to_plugin: slot.source.key().is_some_and(|k| prefs.keys_to_plugin(&k)),
             keyboard_as_midi,
@@ -4638,7 +4640,7 @@ impl SlimphonicApp {
                 }
                 playing_keys |= outcome.playing_keys;
                 notes.extend(outcome.notes);
-                self.keyboard_feed.absorb(outcome.keys);
+                self.computer_keys.keyboard_feed.absorb(outcome.keys);
                 if let Some(events) = slot.with_clap_main_thread(|m| m.drain_undo_events()) {
                     undo_events.extend(events);
                 }
@@ -4702,7 +4704,7 @@ impl SlimphonicApp {
                 }
                 playing_keys |= outcome.playing_keys;
                 notes.extend(outcome.notes);
-                self.keyboard_feed.absorb(outcome.keys);
+                self.computer_keys.keyboard_feed.absorb(outcome.keys);
                 if let Some(events) = slot.with_clap_main_thread(|m| m.drain_undo_events()) {
                     undo_events.extend(events);
                 }
@@ -4754,21 +4756,21 @@ impl SlimphonicApp {
         } else {
             Vec::new()
         };
-        let old = &self.effect_wrapper_note_targets;
+        let old = &self.computer_keys.effect_wrapper_note_targets;
         let changed =
             targets.len() != old.len() || targets.iter().zip(old).any(|(a, b)| !Arc::ptr_eq(a, b));
         if changed {
-            for note in self.effect_wrapper_held_notes.release_all() {
+            for note in self.computer_keys.effect_wrapper_held_notes.release_all() {
                 self.midi.keyboard().note_off(note);
             }
-            self.effect_wrapper_note_targets = targets;
+            self.computer_keys.effect_wrapper_note_targets = targets;
         }
-        if !self.effect_wrapper_note_targets.is_empty() {
+        if !self.computer_keys.effect_wrapper_note_targets.is_empty() {
             play_grabbed_keys(
                 ctx,
-                &mut self.effect_wrapper_held_notes,
+                &mut self.computer_keys.effect_wrapper_held_notes,
                 notes,
-                self.keyboard,
+                self.computer_keys.keyboard,
                 self.midi.keyboard(),
             );
         }
@@ -4845,8 +4847,8 @@ impl SlimphonicApp {
         let tempo_bpm = self.tempo_bpm;
         let meter = self.time_sig();
         // For the wrapper's alphanumeric-keys-to-DAW passthrough.
-        let keyboard_as_midi_enabled = self.keyboard_as_midi_enabled;
-        let keyboard_layout = self.keyboard;
+        let keyboard_as_midi_enabled = self.computer_keys.keyboard_as_midi_enabled;
+        let keyboard_layout = self.computer_keys.keyboard;
         // `inner_rect`, not `outer_rect`, for the drag-position math below:
         // `outer_rect` includes the window manager's decorations (egui's
         // doc on `ViewportInfo::outer_rect`), while `hover_pos()` and every
@@ -4943,7 +4945,7 @@ impl SlimphonicApp {
             );
             undo_events.extend(outcome.undo_events);
             space_toggled |= outcome.space_toggled;
-            self.keyboard_feed.absorb(outcome.keys);
+            self.computer_keys.keyboard_feed.absorb(outcome.keys);
             any_drumkit_drag_resolved |= outcome.drumkit_drag_resolved;
             if let Some(path) = outcome.generic_drop {
                 generic_sample_drops.push((track_index, path));

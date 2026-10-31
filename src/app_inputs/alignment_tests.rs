@@ -224,7 +224,7 @@ impl Rig {
         self.app.toggle_playback();
         for _ in 0..2500 {
             self.advance(1);
-            if self.app.active_takes.is_empty() {
+            if self.app.takes.active_takes.is_empty() {
                 return;
             }
             std::thread::sleep(std::time::Duration::from_millis(1));
@@ -242,12 +242,12 @@ impl Rig {
         self.app.toggle_playback();
         let deadline = std::time::Instant::now() + limit;
         let mut corrections = std::collections::HashMap::new();
-        while !self.app.active_takes.is_empty() {
+        while !self.app.takes.active_takes.is_empty() {
             assert!(
                 std::time::Instant::now() < deadline,
                 "the takes never completed"
             );
-            for (id, take) in &self.app.active_takes {
+            for (id, take) in &self.app.takes.active_takes {
                 corrections.insert(*id, take.drift_ppm);
             }
             self.advance(1);
@@ -432,7 +432,7 @@ fn a_take_runs_on_past_the_song_end() {
         rig.stamps().latest_song_sample > 24_000,
         "the song ran on past its end"
     );
-    assert_eq!(rig.app.active_takes.len(), 1, "still recording");
+    assert_eq!(rig.app.takes.active_takes.len(), 1, "still recording");
     rig.stop();
     let stamps = rig.stamps();
     let (start_beat, samples) = rig.take(track);
@@ -513,6 +513,7 @@ fn takes_on_drifting_devices_stay_aligned_over_four_minutes() {
             let played = rig.out_frames - rig.stamps().play_start_frame;
             while rig
                 .app
+                .takes
                 .active_takes
                 .values()
                 .any(|t| t.writer.frames_written() + 5 * (DRIFT_RATE as u64) < played)
@@ -672,7 +673,7 @@ fn a_take_started_just_before_the_range_end_does_not_wrap() {
     rig.advance(4);
     let at = rig.engine().playhead_beats();
     assert!(at > 2.0, "played on past the range end: {at}");
-    assert_eq!(rig.app.active_takes.len(), 1);
+    assert_eq!(rig.app.takes.active_takes.len(), 1);
     rig.stop();
     rig.take(track);
 }

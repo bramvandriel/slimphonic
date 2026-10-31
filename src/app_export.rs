@@ -289,7 +289,7 @@ impl SlimphonicApp {
     /// Why Export can't start now, if it can't: a take records (or the
     /// Record button would start one), which a render would cut off.
     pub(crate) fn export_blocked_reason(&self) -> Option<&'static str> {
-        if self.recording || self.take_running() {
+        if self.recording || self.takes.take_running() {
             return Some("Stop recording before exporting.");
         }
         if self.audio.as_ref().is_some_and(|a| a.is_rendering()) {

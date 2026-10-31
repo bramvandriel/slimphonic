@@ -498,7 +498,7 @@ impl SlimphonicApp {
             self.tracks
                 .iter()
                 .map(|t| t.id)
-                .filter(|id| self.midi_record_now.contains(id)),
+                .filter(|id| self.takes.midi_record_now.contains(id)),
         );
         let mut pool: Vec<Destination> = Vec::new();
         for lane in lanes {
@@ -1549,7 +1549,7 @@ impl SlimphonicApp {
             if let Some(track) = self.tracks.get(idx) {
                 if track.kind == TrackKind::Recording {
                     let track_id = track.id;
-                    if self.active_takes.contains_key(&track_id) {
+                    if self.takes.active_takes.contains_key(&track_id) {
                         self.finish_take(track_id);
                     }
                     if let Some(track) = self.tracks.get_mut(idx) {
@@ -1721,7 +1721,7 @@ impl SlimphonicApp {
         // nothing else would ever stop it (`update_recording` only checks
         // whether the capture itself died).
         let removed_id = self.tracks[idx].id;
-        if self.active_takes.contains_key(&removed_id) {
+        if self.takes.active_takes.contains_key(&removed_id) {
             self.finish_take(removed_id);
         }
         let mut track = self.tracks.remove(idx);

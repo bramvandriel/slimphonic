@@ -93,17 +93,17 @@ impl SlimphonicApp {
     /// Whether recording is on: the Record button, or a track started with
     /// "Record now". The MIDI and the automation recorder share it.
     pub(crate) fn recording_is_on(&self) -> bool {
-        self.recording || !self.midi_record_now.is_empty()
+        self.recording || !self.takes.midi_record_now.is_empty()
     }
 
     /// Keeps the running automation takes' end on the playhead.
     pub(crate) fn follow_playhead_for_automation(&mut self) {
-        if !self.playing || self.automation_takes.is_empty() {
+        if !self.playing || self.takes.automation_takes.is_empty() {
             return;
         }
         let Some(audio) = &self.audio else { return };
         let now = f64::from(audio.playhead_beats());
-        for take in self.automation_takes.values_mut() {
+        for take in self.takes.automation_takes.values_mut() {
             take.last_beat = take.last_beat.max(now);
         }
     }
@@ -357,15 +357,19 @@ impl SlimphonicApp {
         beat: f64,
         percent: f32,
     ) {
-        let take = self.automation_takes.entry(target).or_insert_with(|| {
-            control.set_user_controlled(true);
-            AutomationTake {
-                pre_take_percent: before,
-                samples: Vec::new(),
-                control,
-                last_beat: beat,
-            }
-        });
+        let take = self
+            .takes
+            .automation_takes
+            .entry(target)
+            .or_insert_with(|| {
+                control.set_user_controlled(true);
+                AutomationTake {
+                    pre_take_percent: before,
+                    samples: Vec::new(),
+                    control,
+                    last_beat: beat,
+                }
+            });
         take.samples.push((beat, percent));
         take.last_beat = take.last_beat.max(beat);
     }
@@ -378,7 +382,7 @@ impl SlimphonicApp {
     /// the recording drives it on the next Play. Runs inside the caller's
     /// undo step. Returns the clips made and warnings for the status line.
     pub(crate) fn finish_automation_takes(&mut self) -> (usize, Vec<String>) {
-        let takes = std::mem::take(&mut self.automation_takes);
+        let takes = std::mem::take(&mut self.takes.automation_takes);
         let mut made = 0;
         let mut warnings = Vec::new();
         for (target, take) in takes {
@@ -1113,7 +1117,7 @@ mod automation_record_tests {
     fn moves_are_recorded_at_their_song_beats() {
         let mut r = rig();
         move_at_beat(&mut r.app, 127, 5);
-        let take = &r.app.automation_takes[&r.target];
+        let take = &r.app.takes.automation_takes[&r.target];
         assert!((take.samples[0].0 - 5.0).abs() < 1e-6, "{:?}", take.samples);
         assert!((take.samples[0].1 - 100.0).abs() < 1e-3);
     }
@@ -1123,7 +1127,7 @@ mod automation_record_tests {
         let mut r = rig();
         r.app.playing = false;
         move_at_beat(&mut r.app, 100, 1);
-        assert!(r.app.automation_takes.is_empty());
+        assert!(r.app.takes.automation_takes.is_empty());
         let moved = control(&r.app, r.target);
         assert!(
             (percent_of(&moved) - 100.0 * 100.0 / 127.0).abs() < 0.01,
@@ -1132,7 +1136,7 @@ mod automation_record_tests {
         r.app.playing = true;
         r.app.recording = false;
         move_at_beat(&mut r.app, 90, 2);
-        assert!(r.app.automation_takes.is_empty(), "record off");
+        assert!(r.app.takes.automation_takes.is_empty(), "record off");
     }
 
     #[test]
@@ -1249,7 +1253,7 @@ mod automation_record_tests {
         let audio = r.app.audio.as_ref().unwrap();
         audio.publish_stamp_for_test(0, BASE_NS + 2 * BEAT_NS);
         move_at(&mut r.app, CC, 100, BASE_NS + 3 * BEAT_NS);
-        let samples = &r.app.automation_takes[&r.target].samples;
+        let samples = &r.app.takes.automation_takes[&r.target].samples;
         assert_eq!(samples.len(), 2);
         assert!(
             samples[1].0 < samples[0].0,

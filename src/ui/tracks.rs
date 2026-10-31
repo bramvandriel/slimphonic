@@ -2719,7 +2719,7 @@ impl SlimphonicApp {
         };
         // A generator editor's context, worked out here because the loop below holds the
         // library: the colour of the track placing it and where the song is in its content.
-        let note_key = self.keyboard.note_key();
+        let note_key = self.computer_keys.keyboard.note_key();
         let generator_ctxs: std::collections::HashMap<u64, generator_ui::GeneratorPanelCtx> = self
             .midi_library
             .iter()
@@ -2903,8 +2903,8 @@ impl SlimphonicApp {
                         editor_time_map.get(&midi_id).copied().unwrap_or_default(),
                         automation_library,
                         &note_name_overrides,
-                        self.keyboard.low_octave,
-                        self.keyboard.note_key(),
+                        self.computer_keys.keyboard.low_octave,
+                        self.computer_keys.keyboard.note_key(),
                         snap_enabled,
                         |note| lit.iter().any(|h| h.is_note_active(note)),
                         move |pitch, vel| {
@@ -3402,7 +3402,7 @@ impl SlimphonicApp {
                         let mut row = RowCtx {
                             midi_lanes: &midi_lanes,
                             will_record_midi: &will_record_midi,
-                            midi_takes: &self.midi_takes,
+                            midi_takes: &self.takes.midi_takes,
                             view,
                             visuals: &visuals,
                             libs: &libs,
@@ -3452,7 +3452,7 @@ impl SlimphonicApp {
                             automated_strip_knobs: &automated_strip_knobs,
                             bound_input_picks: &bound_input_picks,
                             available_plugins: &listed_plugins,
-                            active_takes: &self.active_takes,
+                            active_takes: &self.takes.active_takes,
                             dragging: &mut self.dragging,
                             loaded_clip: &mut self.loaded_clip,
                             selected_instance: &mut self.clip_selection,

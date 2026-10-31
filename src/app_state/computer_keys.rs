@@ -1,0 +1,48 @@
+//! The computer keyboard played as a MIDI keyboard: its on/off switch, layout, the
+//! held keys and the tracks they sounded on, plus the same for an effect wrapper's
+//! grab. Written by the per-frame keyboard pass in `main.rs` and the wrapper paths.
+
+use crate::{audio, computer_keyboard};
+use std::sync::Arc;
+
+pub(crate) struct ComputerKeys {
+    /// `plans/20260923.ComputerKeyboardAsMidi.md`: lets the computer
+    /// keyboard play the selected track like a scale-locked MIDI
+    /// keyboard. Defaults on at every launch (reversed from an earlier,
+    /// more cautious default after live testing: "the default should be
+    /// that the keyboard is used as MIDI... up to the user to turn it
+    /// off") -- never persisted, so this is the value every session
+    /// actually starts at, not just the first one.
+    pub(crate) keyboard_as_midi_enabled: bool,
+    pub(crate) keyboard: computer_keyboard::KeyboardLayout,
+    /// The keys sounding a note (`computer_keyboard::HeldKeys`). Never
+    /// persisted.
+    pub(crate) keyboard_held_notes: computer_keyboard::HeldKeys,
+    /// This frame's key events from every window, applied once per frame.
+    pub(crate) keyboard_feed: computer_keyboard::KeyboardFeed,
+    /// The tracks `keyboard_held_notes` were actually sent to, tracked
+    /// separately from `selection` so switching tracks mid-hold
+    /// can release notes on the *old* tracks rather than stranding them.
+    pub(crate) keyboard_target_tracks: Vec<Arc<audio::TrackHandle>>,
+    /// The keys sounding a note from an effect wrapper's grab: the letters
+    /// typed while an effect's own native GUI has the focus, with its keys
+    /// going to the DAW. Apart from `keyboard_held_notes`, which ends its
+    /// notes whenever the main window loses the focus.
+    pub(crate) effect_wrapper_held_notes: computer_keyboard::HeldKeys,
+    /// The tracks `effect_wrapper_held_notes` were sent to.
+    pub(crate) effect_wrapper_note_targets: Vec<Arc<audio::TrackHandle>>,
+}
+
+impl ComputerKeys {
+    pub(crate) fn new(layout: computer_keyboard::KeyboardLayout) -> Self {
+        Self {
+            keyboard_as_midi_enabled: true,
+            keyboard: layout,
+            keyboard_held_notes: Default::default(),
+            keyboard_feed: Default::default(),
+            effect_wrapper_held_notes: Default::default(),
+            effect_wrapper_note_targets: Vec::new(),
+            keyboard_target_tracks: Vec::new(),
+        }
+    }
+}

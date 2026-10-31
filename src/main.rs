@@ -35,6 +35,7 @@ mod app_routing;
 mod app_rt_raise;
 mod app_samples;
 mod app_smoke;
+mod app_state;
 mod app_tracks;
 mod app_transport;
 mod app_undo;
@@ -1240,31 +1241,7 @@ struct SlimphonicApp {
     declick_clip_edges: bool,
     /// The project's swing (`swing.rs`), played on every MIDI note; a song setting.
     swing: swing::Swing,
-    /// `plans/20260923.ComputerKeyboardAsMidi.md`: lets the computer
-    /// keyboard play the selected track like a scale-locked MIDI
-    /// keyboard. Defaults on at every launch (reversed from an earlier,
-    /// more cautious default after live testing: "the default should be
-    /// that the keyboard is used as MIDI... up to the user to turn it
-    /// off") -- never persisted, so this is the value every session
-    /// actually starts at, not just the first one.
-    keyboard_as_midi_enabled: bool,
-    keyboard: computer_keyboard::KeyboardLayout,
-    /// The keys sounding a note (`computer_keyboard::HeldKeys`). Never
-    /// persisted.
-    keyboard_held_notes: computer_keyboard::HeldKeys,
-    /// This frame's key events from every window, applied once per frame.
-    keyboard_feed: computer_keyboard::KeyboardFeed,
-    /// The tracks `keyboard_held_notes` were actually sent to, tracked
-    /// separately from `selection` so switching tracks mid-hold
-    /// can release notes on the *old* tracks rather than stranding them.
-    keyboard_target_tracks: Vec<Arc<audio::TrackHandle>>,
-    /// The keys sounding a note from an effect wrapper's grab: the letters
-    /// typed while an effect's own native GUI has the focus, with its keys
-    /// going to the DAW. Apart from `keyboard_held_notes`, which ends its
-    /// notes whenever the main window loses the focus.
-    effect_wrapper_held_notes: computer_keyboard::HeldKeys,
-    /// The tracks `effect_wrapper_held_notes` were sent to.
-    effect_wrapper_note_targets: Vec<Arc<audio::TrackHandle>>,
+    computer_keys: app_state::ComputerKeys,
     master_volume: f32,
     master_pan: f32,
     /// A tempo drag is in progress and its undo step is open (`draw_tempo_field`).
@@ -1392,49 +1369,7 @@ struct SlimphonicApp {
     /// A Delete waiting on the Bus or Group dialog
     /// (`app_routing::draw_delete_confirm`).
     pending_delete: Option<app_routing::PendingDelete>,
-    /// One entry per track currently recording a take -- see
-    /// `app_inputs::update_recording`/`take_writer.rs`.
-    active_takes: std::collections::HashMap<u64, app_inputs::ActiveTake>,
-    /// `playing` as `update_recording` last saw it: a take armed on the
-    /// frame playback starts begins exactly where it starts.
-    recording_saw_playing: bool,
-    /// The running MIDI takes by the id of the track whose lane gets the
-    /// clip (`app_midi_record.rs`), outside the library until Stop.
-    midi_takes: std::collections::HashMap<u64, midi_take::MidiTake>,
-    /// Tracks started with "Record now": they record MIDI whatever the
-    /// Record button says, until the transport stops with no take running.
-    midi_record_now: std::collections::HashSet<u64>,
-    /// Linked knobs moved during the running take, by parameter
-    /// (`app_midi_links.rs`): turned into automation clips at Stop.
-    automation_takes:
-        std::collections::HashMap<parameters::ParameterId, app_midi_links::AutomationTake>,
-    /// Keys down before their take began, by (lane, device, channel, note):
-    /// the song beat and velocity of the note-on. A take that starts while
-    /// they are held records them from the clip's first beat.
-    midi_held_before: std::collections::HashMap<(u64, u16, u8, u8), (f64, u8)>,
-    /// `playing` and `recording` as `update_midi_recording` last saw them,
-    /// to catch a Stop and a punch-out.
-    midi_saw_playing: bool,
-    midi_saw_recording: bool,
-    /// The engine's playhead as the last frame saw it, to catch a wrap.
-    midi_last_playhead: f32,
-    /// Each capture device's record offset from the app settings, by
-    /// source id (`settings::load_input_record_offsets`).
-    record_offsets_us: std::collections::HashMap<String, i64>,
-    /// Per capture device (`InputClock::device`) with takes running: its
-    /// output-to-input frame map, shared by those takes (`take_drift`).
-    take_maps: std::collections::HashMap<usize, take_drift::DeviceTakeMap>,
-    /// Placed takes whose writer is still `fsync`ing (`app_inputs::
-    /// SyncingTake`).
-    syncing_takes: Vec<app_inputs::SyncingTake>,
-    /// Tracks whose take a failure ended (a failed write, a dead
-    /// capture): no new take starts there until the track stops wanting
-    /// one (Stop, disarm), or every frame would retry and fail again.
-    takes_held_off: std::collections::HashSet<u64>,
-    /// Per track: which capture (by address) and what it had lost when
-    /// last folded into the dropout counters (`app_inputs::
-    /// collect_input_losses`).
-    input_losses_seen: std::collections::HashMap<u64, (usize, audio_input::InputLosses)>,
+    takes: app_state::Takes,
     left_tab: ui::LeftTab,
     /// Previous frame's tab, to detect a switch (the search box re-focuses).
     left_tab_prev: ui::LeftTab,
@@ -1701,13 +1636,9 @@ impl SlimphonicApp {
             snap_enabled: true,
             declick_clip_edges: true,
             swing: swing::Swing::STRAIGHT,
-            keyboard_as_midi_enabled: true,
-            keyboard: preferred_keyboard_layout.unwrap_or_default(),
-            keyboard_held_notes: Default::default(),
-            keyboard_feed: Default::default(),
-            effect_wrapper_held_notes: Default::default(),
-            effect_wrapper_note_targets: Vec::new(),
-            keyboard_target_tracks: Vec::new(),
+            computer_keys: app_state::ComputerKeys::new(
+                preferred_keyboard_layout.unwrap_or_default(),
+            ),
             master_volume: DEFAULT_VOLUME,
             master_pan: 50.0,
             tempo_drag_open: false,
@@ -1766,20 +1697,7 @@ impl SlimphonicApp {
             input_sources_rx: None,
             pending_feedback_confirm: None,
             pending_delete: None,
-            active_takes: std::collections::HashMap::new(),
-            recording_saw_playing: false,
-            midi_takes: std::collections::HashMap::new(),
-            midi_record_now: std::collections::HashSet::new(),
-            automation_takes: std::collections::HashMap::new(),
-            midi_held_before: std::collections::HashMap::new(),
-            midi_saw_playing: false,
-            midi_saw_recording: false,
-            midi_last_playhead: 0.0,
-            record_offsets_us: settings::load_input_record_offsets(),
-            take_maps: std::collections::HashMap::new(),
-            syncing_takes: Vec::new(),
-            takes_held_off: std::collections::HashSet::new(),
-            input_losses_seen: std::collections::HashMap::new(),
+            takes: app_state::Takes::new(),
             status_message: (!start_up_message.is_empty()).then(|| start_up_message.join("  ")),
             eraser_sweep: None,
             eraser_stroke: None,
@@ -1900,12 +1818,13 @@ impl SlimphonicApp {
     /// the instrument wrappers have fed it; one `HeldKeys` table serves
     /// them all, so a chord that moves between windows ends cleanly.
     fn apply_keyboard_events(&mut self, ctx: &egui::Context) {
-        let feed = std::mem::take(&mut self.keyboard_feed);
+        let feed = std::mem::take(&mut self.computer_keys.keyboard_feed);
         let keyboard_target = self.midi.keyboard().targets();
-        let keyboard_target_changed = keyboard_target.len() != self.keyboard_target_tracks.len()
+        let keyboard_target_changed = keyboard_target.len()
+            != self.computer_keys.keyboard_target_tracks.len()
             || keyboard_target
                 .iter()
-                .zip(&self.keyboard_target_tracks)
+                .zip(&self.computer_keys.keyboard_target_tracks)
                 .any(|(a, b)| !Arc::ptr_eq(a, b));
         if keyboard_target_changed {
             // The tracks about to stop being the target -- not the new
@@ -1913,12 +1832,12 @@ impl SlimphonicApp {
             // tracks mid-hold never strands a note.
             self.release_all_held_keyboard_notes();
         }
-        self.keyboard_target_tracks = keyboard_target.clone();
+        self.computer_keys.keyboard_target_tracks = keyboard_target.clone();
         if !feed.eligible {
-            if !self.keyboard_held_notes.is_empty() {
+            if !self.computer_keys.keyboard_held_notes.is_empty() {
                 crate::keys_trace!(
                     "not eligible: enabled={} no window can play",
-                    self.keyboard_as_midi_enabled
+                    self.computer_keys.keyboard_as_midi_enabled
                 );
             }
             // Covers the toggle switching off, a text field gaining
@@ -1931,18 +1850,22 @@ impl SlimphonicApp {
             let now = feed.time;
             for fed in &feed.events {
                 if fed.pressed && !fed.repeat && !fed.chord {
-                    let note = computer_keyboard::note_for_physical_key(fed.key, self.keyboard);
-                    if let Some(note) = self.keyboard_held_notes.press(fed.key, note) {
+                    let note = computer_keyboard::note_for_physical_key(
+                        fed.key,
+                        self.computer_keys.keyboard,
+                    );
+                    if let Some(note) = self.computer_keys.keyboard_held_notes.press(fed.key, note)
+                    {
                         self.midi.keyboard().note_on(note, 100);
                     }
                 } else if !fed.pressed {
-                    self.keyboard_held_notes.release(fed.key, now);
+                    self.computer_keys.keyboard_held_notes.release(fed.key, now);
                 }
             }
-            for note in self.keyboard_held_notes.due_offs(now) {
+            for note in self.computer_keys.keyboard_held_notes.due_offs(now) {
                 self.midi.keyboard().note_off(note);
             }
-            if self.keyboard_held_notes.has_pending_release() {
+            if self.computer_keys.keyboard_held_notes.has_pending_release() {
                 ctx.request_repaint_after(std::time::Duration::from_secs_f64(
                     computer_keyboard::RELEASE_GRACE_SECS,
                 ));
@@ -1957,7 +1880,7 @@ impl SlimphonicApp {
     /// that track. Called when the toggle switches off, the selected
     /// track changes mid-hold, or the main window loses keyboard focus.
     fn release_all_held_keyboard_notes(&mut self) {
-        for note in self.keyboard_held_notes.release_all() {
+        for note in self.computer_keys.keyboard_held_notes.release_all() {
             self.midi.keyboard().note_off(note);
         }
     }
@@ -2130,7 +2053,7 @@ impl eframe::App for SlimphonicApp {
         self.clip_audio.set_context(ctx);
         self.midi.poll_hotplug(
             self.ui_time,
-            self.midi_take_running() || self.take_running(),
+            self.takes.midi_take_running() || self.takes.take_running(),
         );
         self.poll_midi_sync(ctx);
         self.poll_input_sources();
@@ -2271,8 +2194,11 @@ impl eframe::App for SlimphonicApp {
         // `note_off`), so a real MIDI keyboard and this one coexist
         // with nothing to coordinate.
         let main_focused_now = ctx.input(|i| i.focused);
-        self.keyboard_feed
-            .feed(ctx, self.keyboard_as_midi_enabled, main_focused_now);
+        self.computer_keys.keyboard_feed.feed(
+            ctx,
+            self.computer_keys.keyboard_as_midi_enabled,
+            main_focused_now,
+        );
 
         // Escape and the live Move/Copy cursor of a carried effect; the rows
         // that refuse it set NoDrop later in the frame.
@@ -2420,7 +2346,7 @@ impl eframe::App for SlimphonicApp {
         if let Some(audio) = &self.audio {
             audio.stop_at(self.transport_start.start_beat);
         }
-        self.finish_takes_for_exit();
+        self.takes.finish_takes_for_exit();
         self.graceful_shutdown_plugins();
         if self.smoke.is_some() {
             eprintln!("[smoke] shutdown done");
