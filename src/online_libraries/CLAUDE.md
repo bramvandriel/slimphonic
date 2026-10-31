@@ -37,7 +37,7 @@ the record: `docs/design-notes.md`, "Online libraries".
 | `src/online_libraries/child/tests.rs` | Test-only: the child's arguments and its library loading. |
 | `src/app_online_libraries/tests.rs` | Test-only: the app side against an in-process child (pipes), the lock, the 15-minute clock, the editor rule, packs. |
 | `src/app_online_libraries.rs` | The app side: the child's process and pipes (`Link`), the lock on the data folder, the window's clock, notices for the Status bar, unpacking packs. |
-| `src/ui/online_libraries_ui.rs` | The window (on the plugin wrappers' bar, tab strip and docking), its status line under the page (`status_line`: where downloads go, the running download's name and progress from the child's `DownloadProgress`, else the last download line) and the Samples tab's Online libraries section. |
+| `src/ui/online_libraries_ui.rs` | The window (on the plugin wrappers' bar, tab strip and docking), its status line under the page (`status_line`: where downloads go, the running download's name and progress from the child's `DownloadProgress`, a block sweeping left to right while no size is known (Splice streams its files), else the last download line) and the Samples tab's Online libraries section. |
 | `.github/workflows/online-canary.yml` | The weekly check of the public pages; a changed page opens one issue. |
 
 ## Rules

@@ -80,7 +80,7 @@ fn draw_status_line(ui: &mut egui::Ui, line: &StatusLine) {
         ui.with_layout(
             egui::Layout::right_to_left(egui::Align::Center),
             |ui| match &line.progress {
-                Some((name, fraction)) => {
+                Some((name, fraction)) if *fraction > 0.0 => {
                     ui.add(
                         egui::ProgressBar::new(*fraction)
                             .desired_width(STATUS_PROGRESS_WIDTH)
@@ -90,6 +90,13 @@ fn draw_status_line(ui: &mut egui::Ui, line: &StatusLine) {
                     ui.label(text(&format!("{:.0} %", fraction * 100.0)));
                     ui.add(egui::Label::new(text(&format!("Downloading {name}"))).truncate());
                 }
+                // No size known (a site that streams its file, Splice's do): a block sweeps
+                // across the bar until the download lands, so it still visibly moves.
+                Some((name, _)) => {
+                    draw_download_sweep(ui, ui.input(|i| i.time));
+                    ui.add(egui::Label::new(text(&format!("Downloading {name}…"))).truncate());
+                    ui.ctx().request_repaint_after(SWEEP_FRAME);
+                }
                 None => {
                     if let Some(last) = &line.last {
                         ui.add(egui::Label::new(text(last)).truncate());
@@ -98,6 +105,36 @@ fn draw_status_line(ui: &mut egui::Ui, line: &StatusLine) {
             },
         );
     });
+}
+
+/// One sweep of the unknown-size download bar, left to right, and its redraw interval.
+const SWEEP_SECS: f64 = 1.2;
+const SWEEP_FRAME: std::time::Duration = std::time::Duration::from_millis(33);
+/// The sweeping block's share of the bar's width.
+const SWEEP_SHARE: f32 = 0.3;
+
+/// The sweeping block's span in a bar `width` wide at `time` seconds, clipped to the bar: it
+/// enters at the left edge and leaves at the right one, once per `SWEEP_SECS`.
+pub(crate) fn sweep_span(time: f64, width: f32) -> (f32, f32) {
+    let block = width * SWEEP_SHARE;
+    let phase = (time / SWEEP_SECS).fract() as f32;
+    let left = -block + phase * (width + block);
+    (left.max(0.0), (left + block).min(width))
+}
+
+/// The unknown-size download bar: the progress bar's track with a block sweeping across it.
+fn draw_download_sweep(ui: &mut egui::Ui, time: f64) {
+    let size = egui::vec2(STATUS_PROGRESS_WIDTH, STATUS_PROGRESS_HEIGHT);
+    let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+    let rounding = STATUS_PROGRESS_HEIGHT / 2.0;
+    let painter = ui.painter();
+    painter.rect_filled(rect, rounding, ui.visuals().extreme_bg_color);
+    let (from, to) = sweep_span(time, rect.width());
+    if to > from {
+        let block =
+            egui::Rect::from_x_y_ranges((rect.left() + from)..=(rect.left() + to), rect.y_range());
+        painter.rect_filled(block, rounding, crate::theme::palette().daw_accent);
+    }
 }
 
 /// The default page area in physical pixels on a monitor `monitor` points wide: the full
@@ -775,6 +812,22 @@ fn draw_window_frame(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_download_sweep_crosses_the_bar_left_to_right_and_starts_again() {
+        let w = 160.0;
+        let at = |t: f64| super::sweep_span(t, w);
+        assert_eq!(at(0.0), (0.0, 0.0), "enters at the left edge");
+        let (a, b) = at(0.3);
+        let (c, d) = at(0.6);
+        assert!(c > a && d > b, "moves right: {a}..{b} then {c}..{d}");
+        assert!(at(1.19).0 > 140.0, "leaves at the right edge");
+        assert_eq!(at(super::SWEEP_SECS), at(0.0), "and starts again");
+        assert!((0..100).all(|i| {
+            let (x, y) = at(i as f64 * 0.037);
+            0.0 <= x && x <= y && y <= w
+        }));
+    }
+
     use super::*;
 
     #[test]
