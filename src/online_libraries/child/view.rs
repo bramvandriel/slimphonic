@@ -20,7 +20,9 @@ use super::ffi::{
 };
 use super::{emit, guarded, ChildArgs, Session};
 use crate::online_libraries::downloads::Downloads;
-use crate::online_libraries::preload::{preload_targets, Seen, UsedTabs, USED_AFTER_SECS};
+use crate::online_libraries::preload::{
+    preload_targets, Seen, UsedTabs, MAX_PRELOADS, USED_AFTER_SECS,
+};
 use crate::online_libraries::protocol::{
     cut, parse_command, read_line_bounded, Command, Event, Line, Page, MAX_PAGE_TEXT_BYTES,
 };
@@ -41,6 +43,8 @@ struct Tab {
     compact_on: bool,
     /// Whether the page has finished loading and not started again since.
     loaded: bool,
+    /// Loaded in the background and not shown since: these count against `MAX_PRELOADS`.
+    preloaded_unshown: bool,
 }
 
 struct State {
@@ -153,6 +157,7 @@ pub(super) fn run(web: &'static Web, args: ChildArgs) -> Result<(), String> {
             sign_in: TabSignIn::default(),
             compact_on: false,
             loaded: false,
+            preloaded_unshown: false,
         })
         .collect();
     STATE.with(|s| {
@@ -408,7 +413,10 @@ fn show(site: &str) {
             (web.webkit_web_view_load_uri)(view, c(&home).as_ptr());
         }
     }
-    with_state(|s| s.visible = Some(index));
+    with_state(|s| {
+        s.visible = Some(index);
+        s.tabs[index].preloaded_unshown = false;
+    });
     // SAFETY: the child was added under this name above or before.
     unsafe { (web.gtk_stack_set_visible_child_name)(stack, name.as_ptr()) };
     clear_seen();
@@ -475,10 +483,15 @@ fn queue_preloads() {
         let Some(visible) = s.visible else {
             return false;
         };
+        // At most `MAX_PRELOADS` background pages the user has not looked at yet, whatever
+        // how many triggers there were: each costs a web process of 0.6 to 1 GB.
+        let waiting = s.tabs.iter().filter(|t| t.preloaded_unshown).count();
+        let room = MAX_PRELOADS.saturating_sub(waiting);
         let targets = preload_targets(visible, s.tabs.len(), &s.used);
         s.preload_queue = targets
             .into_iter()
             .filter(|&i| s.tabs[i].view.is_null())
+            .take(room)
             .collect();
         true
     });
@@ -506,6 +519,7 @@ fn next_preload() {
     let view = make_tab(next);
     let (web, stack, name, home, gen) = with_state(|s| {
         s.preload_current = Some(next);
+        s.tabs[next].preloaded_unshown = true;
         (
             s.web,
             s.stack,

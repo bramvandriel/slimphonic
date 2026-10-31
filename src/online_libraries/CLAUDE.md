@@ -64,8 +64,9 @@ the record: `docs/design-notes.md`, "Online libraries".
   tabs behind it, one after the other (the next starts at the previous one's load end or
   after 20 s): first the most recently *used* tabs (shown and loaded for 5 s, kept in the
   child's memory only), then the nearest by tab order, left first. A tab that already has a
-  view is skipped. Each loaded page costs 600-1000 MB, hence two; hidden libraries are not
-  tabs, so never loaded. Logged as `[web] preloading <site>`.
+  view is skipped. Each loaded page costs 600-1000 MB, hence two, and never more than two
+  preloaded pages the user has not shown yet at once (`Tab::preloaded_unshown`); hidden
+  libraries are not tabs, so never loaded. Logged as `[web] preloading <site>`.
 - **Space belongs to the page.** The docked window grabs only Ctrl+Space (the transport, as in
   a plugin wrapper); bare Space reaches a search box or a preview's play key.
 - **A fix-up script reads no more of the page than it must.** A click is a play button as
