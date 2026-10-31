@@ -25,8 +25,9 @@ surface completeness against an external standard (5); re-verifying old
 findings across repeated passes over time (6); untrusted input —
 foreign file decoding and third-party plugin loading, this project's
 actual attack surface (7); dead code, stale `allow(dead_code)`
-reasons and irrelevant comments across the whole repo (8); and whether
-each feature and each of the user's decisions still earns its cost (9). Read chapter
+reasons and irrelevant comments across the whole repo (8); whether
+each feature and each of the user's decisions still earns its cost (9); and
+whether the code keeps a later port to Windows and macOS possible (10). Read chapter
 0 before running any review at all — it's the part that makes the rest
 trustworthy.
 
@@ -677,3 +678,53 @@ decided (plan and date), its cost (code, run time, UI), the evidence for
 its benefit, the verdict and the cheaper alternative. End with the
 questions for Bram in one go, each with a recommendation. Like every
 review here, it changes nothing until Bram decides.
+
+## 10. Portability: what would block a Windows or macOS port
+
+Slimphonic is Linux-first and no port is planned yet (Bram, 2026-10-31: plans and reviews
+check that nothing makes one harder than it needs to be). The pattern that keeps a port
+possible is already in the code: one seam per OS-specific concern, a stub or an error
+elsewhere, feature code that never names the OS. This chapter is the inventory to check
+new work against, and the questions to ask of it.
+
+**What is Linux-only today, and behind which seam** (checked 2026-10-31, master `49da8140`):
+
+| Concern | Today | Seam | Windows / macOS would need |
+|---|---|---|---|
+| Plugin GUI embedding | X11 child windows and XEmbed (`x11rb`); CLAP `x11` window API, VST3 X11 platform type | `embedded_gui.rs`, `clap_host/gui.rs`, `vst3_host` | an HWND / NSView parent; CLAP `win32`/`cocoa`, VST3 `HWND`/`NSView` |
+| Audio output | `cpal` (ALSA, PipeWire's ALSA layer) | `audio_backend::AudioBackend` | cpal's WASAPI / CoreAudio hosts (cpal is portable) |
+| Audio input | one libpulse capture per device (`libpulse-binding`, Linux-only dependency) | `audio_backend/cpal_pulse/` | cpal input or WASAPI / CoreAudio capture |
+| Real-time priority | `SCHED_FIFO` via `libc`, RealtimeKit over D-Bus (`zbus`), `pkexec` for the raise | `platform/rt/`, `rt_priority.rs`, `app_rt_raise.rs` | MMCSS (`AvSetMmThreadCharacteristics`); macOS time-constraint policy / audio workgroups |
+| CPU count, memory, CPU pressure | `/proc`, PSI | `platform/` (stubs elsewhere) | the OS's own counters |
+| Waking the GUI on a file descriptor | `epoll` | `fd_waker.rs` | an event / kqueue, or a thread and a channel |
+| Online libraries' web view | WebKitGTK 4.1, `dlopen` in a child process | `online_libraries/child/` | WebView2 / WKWebView |
+| FLAC / MP3 / OGG export | `libsndfile.so.1` by `dlopen` | `sndfile.rs` | `sndfile.dll` / `libsndfile.dylib`, or a Rust encoder |
+| Downloads and archives | system `curl`, `tar`, `unzip`, `ar`, `7z` | `web_catalog/tools.rs` (the only `Command`) | Windows 10+ ships `curl` and `tar` only |
+| Plugin formats and folders | CLAP, VST3, LADSPA (Linux only) in Linux paths | `plugin_format.rs`, `plugin_library.rs` | each OS's CLAP / VST3 folders; no LADSPA |
+| The web catalogue | `catalog/linux.json` | `web_catalog/manifest.rs` | a catalogue per OS |
+| Own executable for child processes | `/proc/self/exe`, falling back to `current_exe` | `web_catalog/probe.rs` | the fallback already works |
+| Build target | `target-cpu=x86-64-v2` for `x86_64-unknown-linux-gnu` only | `.cargo/config.toml` | per-target flags; macOS is ARM (no x86 intrinsics are used today) |
+
+Settings and data folders already go through `dirs` (`settings.rs`), and paths through
+`Path`/`join`; keep it that way.
+
+**Questions for a review of new code:**
+- **Does it call the OS outside a seam?** `libc::`, `/proc`, `/sys`, `/tmp`, `std::process::Command`,
+  a `.so` name, an X11 or GTK call, a hard-coded `/` path: each must sit in one of the files in
+  the table or in `platform/`, with a stub for other systems. A test already greps for `Command`
+  outside `tools.rs` and for OS calls in the audio and pool code (`platform/mod.rs`); a new seam
+  deserves the same kind of guard.
+- **Does a new dependency build on all three?** Check its targets on crates.io or its docs. A
+  Linux-only one goes under `[target.'cfg(target_os = "linux")'.dependencies]` and is reached
+  only through a seam.
+- **Does it assume x86-64?** SIMD needs a scalar path; no `std::arch::x86_64` without a
+  `cfg` and a fallback.
+- **Does it assume X11 or a Unix file system?** Window ids as `u32`/`u64` X11 handles, symlink
+  or permission-bit logic, case-sensitive file names, `~` expansion done by hand.
+- **Does it add Linux-only user-facing behaviour** (a `pkexec` prompt, a desktop-specific
+  path in text)? Fine where it must be, but named as Linux-only where it is shown.
+
+Severity: a new OS call outside a seam, or a non-portable dependency in shared code, is a
+**Major**; an unavoidable Linux-only piece that sits behind a seam and says what the other
+systems would need is fine and not a finding.
+

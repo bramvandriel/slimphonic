@@ -104,6 +104,23 @@ and fixing, is about code review and does not apply here.
    - Generic does not mean speculative: no option, parameter or trait without a
      caller in this plan or the next one already queued.
 
+7. **Portable to Windows and macOS later.** Slimphonic is Linux-first, and a port is not
+   planned yet, but a plan must not make one harder than it needs to be
+   (`AdversarialReviewGuide.md` chapter 10 lists what is Linux-only today).
+   - Every OS call goes behind `src/platform/` (or an existing seam: `audio_backend`,
+     `plugin_format`, `embedded_gui`, `web_catalog/tools.rs`, `sndfile.rs`), with a stub or
+     an error for other systems, never scattered through feature code.
+   - No new Linux-only assumption in shared code: paths built with `Path`/`join` (no `/`
+     strings, no `/proc` or `/tmp` outside `platform/`), user folders through the existing
+     settings and data-folder helpers, no new dependency on a system tool or `.so` without
+     saying what it would be on the other two systems.
+   - A new dependency builds on all three (check its docs or crates.io targets), or sits
+     under `[target.'cfg(target_os = "linux")'.dependencies]` behind a seam.
+   - Nothing assumes x86-64 only (macOS is ARM now): SIMD has a scalar path, and
+     `target-cpu` flags stay in `.cargo/config.toml`'s per-target section.
+   - Where the plan cannot avoid Linux-only work (X11 embedding, WebKitGTK), it says so in
+     one line, names the seam it lives behind, and what the other systems would need.
+
 ## 2. Severity and the report
 
 **Severity:**
@@ -124,7 +141,7 @@ fixing every finding adds layers and tests for cases that cannot happen.
 
 **The report:** a one-line verdict first. Then at most about 10 findings, most
 severe first. Then what is good and should stay. Then one line per question
-0–6. About 1,200 words at most.
+0–7. About 1,200 words at most.
 
 ## 3. How to run a review
 
@@ -137,7 +154,7 @@ severe first. Then what is good and should stay. Then one line per question
    - **One or two units:** one reviewer for all questions, or the managing
      session itself if the plan has no audio-thread code.
    - **Three or more units:** two or three reviewers, each with a group of
-     questions. For example: 0, 1 and 6; 2 and 3; and 5 when user-visible
+     questions. For example: 0, 1, 6 and 7; 2 and 3; and 5 when user-visible
      behaviour changes.
    - **Audio-thread code changes:** question 4 gets its own reviewer. It never
      shares one with question 5, because web research crowds out code reading.
@@ -169,7 +186,7 @@ severe first. Then what is good and should stay. Then one line per question
      questions that had a Blocker or Major.
    - Stop when a round returns no Blocker or Major.
    - After two rounds, what is still open goes to Bram as decisions.
-9. **A plan is ready to build** when questions 0–6 have a yes or a stated and
+9. **A plan is ready to build** when questions 0–7 have a yes or a stated and
    accepted exception, every decision is answered, and the units are ordered and
    sized, each with its tests named. The build then follows
    `.claude/skills/subagents-manager/SKILL.md`.
