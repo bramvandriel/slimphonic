@@ -1,5 +1,5 @@
 //! A track's per-frame GUI state: the instrument editor window, its embedded
-//! native GUI and the meters' ballistics. Never saved, never in an undo
+//! native GUI, the editor's parameter undo and the meters' ballistics. Never saved, never in an undo
 //! snapshot (`AppSnapshot`); it lives apart from the session model and the
 //! engine handle on `Track`.
 
@@ -47,6 +47,10 @@ pub(crate) struct TrackView {
     /// VU-meter ballistics for a bound Recording track's input knob (see
     /// `Track::shows_input_knobs`).
     pub(crate) input_vu_peak_hold: metering::PeakHold,
+    /// The editor window's own undo of its instrument's parameters; kept
+    /// across closing and reopening the window, emptied when the
+    /// instrument is replaced (`ParamUndo::bind`).
+    pub(crate) param_undo: crate::param_undo::ParamUndo,
 }
 
 impl TrackView {
@@ -66,6 +70,7 @@ impl TrackView {
             vu_peak_hold_l: hold(),
             vu_peak_hold_r: hold(),
             input_vu_peak_hold: hold(),
+            param_undo: Default::default(),
         }
     }
 }

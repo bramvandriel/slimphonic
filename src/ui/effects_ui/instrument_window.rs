@@ -245,8 +245,8 @@ fn draw_instrument_window(
         InstrumentSlot::Plugin(h) => &h.controls,
         InstrumentSlot::Empty | InstrumentSlot::Missing { .. } => &[],
     };
-    track.param_undo.bind(controls);
-    let param_undo = &mut track.param_undo;
+    track.view.param_undo.bind(controls);
+    let param_undo = &mut track.view.param_undo;
     // A Groovebox window's Ctrl+Z undoes its newest edit, a knob (this history) or a
     // step (app undo, applied after the loop): `UndoLanes` keeps their order.
     let is_groovebox = track.groovebox.is_some();

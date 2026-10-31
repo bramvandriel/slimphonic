@@ -62,7 +62,7 @@ fn a_swap_resets_every_piece_of_editor_state() {
     assert_eq!(track.view.gui_hidden_since, None);
     assert!(!track.view.test_note_held);
     assert!(track.view.embedded_gui.is_none());
-    assert!(!track.param_undo.can_undo());
+    assert!(!track.view.param_undo.can_undo());
     assert_ne!(track.editor_viewport_id(), old_viewport, "a fresh window");
     assert!(
         track.view.show_editor,

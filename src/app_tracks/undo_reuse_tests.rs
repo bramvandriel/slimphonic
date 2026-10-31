@@ -85,14 +85,14 @@ fn a_synth_windows_undo_touches_only_its_own_instrument() {
     let up = GestureInput::default();
     for (idx, handle, value) in [(a, &ha, 0.3), (b, &hb, 0.6)] {
         let track = &mut app.tracks[idx];
-        track.param_undo.bind(&handle.controls);
+        track.view.param_undo.bind(&handle.controls);
         let before = ParamUndo::snapshot(&handle.controls);
         crate::parameters::apply_user_edit(&handle.controls[0], value);
-        track.param_undo.observe(&before, &handle.controls, up);
+        track.view.param_undo.observe(&before, &handle.controls, up);
     }
     let start_b = ParamUndo::snapshot(&hb.controls);
 
-    assert!(app.tracks[a].param_undo.undo(&ha.controls, None));
+    assert!(app.tracks[a].view.param_undo.undo(&ha.controls, None));
     assert_ne!(ha.controls[0].value.get(), 0.3, "A's knob went back");
     assert_eq!(ParamUndo::snapshot(&hb.controls), start_b, "B untouched");
     assert_eq!(app.app_undo_stack.len(), app_undo_depth);
@@ -103,7 +103,7 @@ fn a_synth_windows_undo_touches_only_its_own_instrument() {
     app.undo();
     assert_eq!(ha.controls[0].value.get(), a_now);
     assert_eq!(hb.controls[0].value.get(), 0.6);
-    assert!(app.tracks[b].param_undo.can_undo(), "B's history kept");
+    assert!(app.tracks[b].view.param_undo.can_undo(), "B's history kept");
 }
 
 /// An editor-window undo and redo reach the plugin itself, the way a
@@ -129,19 +129,19 @@ fn a_synth_window_undo_and_redo_reach_the_plugin() {
             .expect("the plugin reads its param")
     };
 
-    let undo = &mut app.tracks[idx].param_undo;
+    let undo = &mut app.tracks[idx].view.param_undo;
     undo.bind(&handle.controls);
     let before = ParamUndo::snapshot(&handle.controls);
     crate::parameters::apply_user_edit(control, edited);
     undo.observe(&before, &handle.controls, GestureInput::default());
     assert!((plugin_value(&app) - edited).abs() < 1e-4);
 
-    assert!(app.tracks[idx].param_undo.undo(&handle.controls, None));
+    assert!(app.tracks[idx].view.param_undo.undo(&handle.controls, None));
     assert!(
         (plugin_value(&app) - original).abs() < 1e-4,
         "undo reached it"
     );
-    assert!(app.tracks[idx].param_undo.redo(&handle.controls, None));
+    assert!(app.tracks[idx].view.param_undo.redo(&handle.controls, None));
     assert!(
         (plugin_value(&app) - edited).abs() < 1e-4,
         "redo reached it"
@@ -155,7 +155,7 @@ fn a_replaced_instrument_starts_an_empty_param_history() {
     let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
     let idx = add_triadic(&mut app);
     let handle = clap_handle(&app, idx);
-    let undo = &mut app.tracks[idx].param_undo;
+    let undo = &mut app.tracks[idx].view.param_undo;
     undo.bind(&handle.controls);
     let before = ParamUndo::snapshot(&handle.controls);
     crate::parameters::apply_user_edit(&handle.controls[0], 0.4);
@@ -169,7 +169,7 @@ fn a_replaced_instrument_starts_an_empty_param_history() {
         "Slim Triadic Synth",
     );
     let fresh = clap_handle(&app, idx);
-    let undo = &mut app.tracks[idx].param_undo;
+    let undo = &mut app.tracks[idx].view.param_undo;
     undo.bind(&fresh.controls);
     assert!(!undo.can_undo());
 }

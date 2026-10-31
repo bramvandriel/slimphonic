@@ -899,10 +899,6 @@ struct Track {
     kind: TrackKind,
     /// Every destination this track feeds (each at most once).
     route_targets: Vec<RouteEdge>,
-    /// The editor window's own undo of its instrument's parameters; kept
-    /// across closing and reopening the window, emptied when the
-    /// instrument is replaced (`ParamUndo::bind`).
-    param_undo: param_undo::ParamUndo,
     /// Placements of library MIDI clips on this lane.
     midi_instances: Vec<MidiClipInstance>,
     /// Placements of library samples (Sample and Recording tracks only).
@@ -1040,7 +1036,6 @@ impl Track {
                 target: RouteTarget::Master,
                 gain: 100.0,
             }],
-            param_undo: Default::default(),
             midi_instances: Vec::new(),
             sample_instances: Vec::new(),
             automation_targets: Vec::new(),
@@ -1091,7 +1086,7 @@ impl Track {
         self.view.wrapper_keyboard_held_notes = Default::default();
         self.view.test_note_held = false;
         self.view.sampler_waveform_cache = Default::default();
-        self.param_undo = Default::default();
+        self.view.param_undo = Default::default();
         self.view.editor_generation += 1;
         destroyed
     }

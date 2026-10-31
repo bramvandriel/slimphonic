@@ -67,8 +67,8 @@ fn with_param_undo<R>(
             let track = tracks.iter_mut().find(|t| t.id == id)?;
             match &track.slot {
                 crate::InstrumentSlot::Plugin(handle) => {
-                    track.param_undo.bind(&handle.controls);
-                    f(&mut track.param_undo, &handle.controls)
+                    track.view.param_undo.bind(&handle.controls);
+                    f(&mut track.view.param_undo, &handle.controls)
                 }
                 _ => None,
             }
@@ -742,10 +742,10 @@ mod tests {
         assert_eq!(steps(&app), depth, "an app undo never reaches a plugin");
         assert!(crate::edit_history::edit_revision() > revision, "unsaved");
         let controls = ctl_controls(&app, idx);
-        assert!(app.tracks[idx].param_undo.undo(&controls, None));
+        assert!(app.tracks[idx].view.param_undo.undo(&controls, None));
         assert_eq!(ctl.value.get(), start);
         assert!(
-            !app.tracks[idx].param_undo.undo(&controls, None),
+            !app.tracks[idx].view.param_undo.undo(&controls, None),
             "one entry"
         );
     }
