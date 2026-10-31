@@ -47,7 +47,7 @@ fn every_bundled_effect_loads_and_exposes_its_declared_parameters() {
         ),
         (
             bundled("slimphonic_gate", "gate.clap"),
-            10,
+            11,
             names(&[
                 "Threshold",
                 "Range",
@@ -58,7 +58,8 @@ fn every_bundled_effect_loads_and_exposes_its_declared_parameters() {
                 "Knee",
                 "Sidechain HP",
                 "Sidechain LP",
-                "External Sidechain",
+                "Sidechain",
+                "Mix",
             ]),
         ),
         (
@@ -506,7 +507,7 @@ mod gate_hosting_tests {
         set("Release", 10.0);
         set("Hold", 0.0);
         set("Range", 80.0);
-        set("External Sidechain", 1.0);
+        set("Sidechain", 1.0);
 
         let mut main = vec![0.0f32; 512 * 2];
         let mut sidechain = vec![0.0f32; 512 * 2];

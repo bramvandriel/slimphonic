@@ -24,7 +24,7 @@ use super::panel_probe::{probe_controls_from, probe_effect_slot};
 use super::widgets::{db_format, PERCENT_FORMAT};
 use super::widgets::{
     dynamics_knob as knob, dynamics_top_row_with, label_knob_row, label_knob_row_width,
-    measure_dynamics_panel, push_to_floor, titled_pane, titled_pane_in_state,
+    measure_dynamics_panel, on_floor, pane_probe, titled_pane, titled_pane_in_state,
     titled_pane_inner_width, toggle_pill, DynamicsGraph, KnobFormat, KnobSize, LevelDot,
     TopRowOrder, WaveformOverlay, WidgetState, DYNAMICS_TOP_ROW_HEIGHT, PANEL_ROW_GAP,
     PUSH_TO_FLOOR_SLACK,
@@ -55,11 +55,9 @@ const ENVELOPE_ROWS: [(&str, KnobFormat); 2] =
     [("Attack", ATTACK_FORMAT), ("Release", RELEASE_FORMAT)];
 const ENVELOPE_KNOB: KnobSize = KnobSize::M;
 const BASS_FREQ_KNOB: KnobSize = KnobSize::S;
-/// Salt offsets for the in-frame probes (StyleGuide section 3): the ones
-/// that measure a whole pane, and the ones that measure a pane's floor
-/// row (`on_floor`), which also run inside the pane probes.
+/// Salt offset for the in-frame probes that measure a whole pane
+/// (StyleGuide section 3).
 const PROBE_SALT: usize = 0x5a17_c0de;
-const FLOOR_PROBE_SALT: usize = 0x0f10_0e00;
 
 const ATTACK_FORMAT: KnobFormat = KnobFormat::LogRaw {
     decimals: 1,
@@ -80,12 +78,7 @@ const AMOUNT_FORMAT: KnobFormat = KnobFormat::Mapped {
 /// on the probe controls, never the live ones: StyleGuide section 14),
 /// the top row's height.
 fn graph_size(ui: &mut egui::Ui, salt: usize) -> egui::Vec2 {
-    let mut probe = ui.new_child(
-        egui::UiBuilder::new()
-            .max_rect(ui.available_rect_before_wrap())
-            .layout(egui::Layout::left_to_right(egui::Align::Min))
-            .invisible(),
-    );
+    let mut probe = pane_probe(ui);
     let controls = probe_controls();
     let width =
         draw_compress_pane(&mut probe, &controls, salt.wrapping_add(PROBE_SALT), 0.0).width();
@@ -96,29 +89,10 @@ fn graph_size(ui: &mut egui::Ui, salt: usize) -> egui::Vec2 {
 /// probe controls), plus the room `push_to_floor` leaves under a floor
 /// row, so the Envelope's rows sit on that floor like every other pane's.
 fn lower_pane_height(ui: &mut egui::Ui, salt: usize) -> f32 {
-    let mut probe = ui.new_child(
-        egui::UiBuilder::new()
-            .max_rect(ui.available_rect_before_wrap())
-            .layout(egui::Layout::left_to_right(egui::Align::Min))
-            .invisible(),
-    );
+    let mut probe = pane_probe(ui);
     let controls = probe_controls();
     draw_envelope_pane(&mut probe, &controls, salt.wrapping_add(PROBE_SALT), 0.0).height()
         + PUSH_TO_FLOOR_SLACK
-}
-
-/// Draws `add` (handed the salt to use) on the floor of `ui`'s remaining
-/// height, its height measured first by an invisible run of `add`.
-fn on_floor(ui: &mut egui::Ui, salt: usize, add: impl Fn(&mut egui::Ui, usize)) {
-    let mut probe = ui.new_child(
-        egui::UiBuilder::new()
-            .max_rect(ui.available_rect_before_wrap())
-            .layout(*ui.layout())
-            .invisible(),
-    );
-    add(&mut probe, salt.wrapping_add(FLOOR_PROBE_SALT));
-    let height = probe.min_rect().height();
-    push_to_floor(ui, height, |ui| add(ui, salt));
 }
 
 pub(crate) fn draw_panel(ui: &mut egui::Ui, slot: &Arc<effects::EffectSlot>) -> egui::Vec2 {

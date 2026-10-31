@@ -2,19 +2,26 @@
 //! transfer-curve graph (with the live level dot at the gain the gate
 //! applies, the Range floor and the close line) and the level overlay come
 //! from `ui/widgets/`, laid out like the Compressor's: no gain-reduction
-//! meter, the overlay drawing the gain. Panes: Shape (Thres, Range, Ratio,
-//! Knee), Envelope (Attack opens, Hold, Release closes) and Sidechain; the
-//! hysteresis and the lookahead are fixed in the plugin (Bram, 2026-10-31).
+//! meter, the overlay drawing the gain. Panes, all as tall as the Sidechain
+//! pane with their knobs on its floor (`on_floor`, as the Compressor's):
+//! Shape (Thres, Range, Ratio, Knee in one row), Envelope (Attack opens,
+//! Hold, Release closes), Sidechain (HP and LP as label-left rows; inactive
+//! until the wrapper's dropdown names a source, the plugin following it
+//! through its hidden "Sidechain" param,
+//! `effects::SIDECHAIN_FOLLOWS_SOURCE_PARAM`) and Out (Mix). The hysteresis
+//! and the lookahead are fixed in the plugin (Bram, 2026-10-31).
 
 use std::sync::Arc;
 
 use eframe::egui;
 
 use super::panel_probe::{probe_controls_from, probe_effect_slot};
-use super::widgets::{db_format, ms_format};
+use super::widgets::{db_format, ms_format, PERCENT_FORMAT};
 use super::widgets::{
-    dynamics_knob as knob, dynamics_sidechain_pane, dynamics_top_row_with, measure_dynamics_panel,
-    titled_pane, DynamicsGraph, KnobFormat, LevelDot, TopRowOrder, WaveformOverlay, PANEL_ROW_GAP,
+    dynamics_knob as knob, dynamics_top_row_with, label_knob_row, label_knob_row_width,
+    measure_dynamics_panel, on_floor, pane_probe, titled_pane, titled_pane_in_state,
+    titled_pane_inner_width, DynamicsGraph, KnobFormat, KnobSize, LevelDot, TopRowOrder,
+    WaveformOverlay, WidgetState, PANEL_ROW_GAP, PUSH_TO_FLOOR_SLACK,
 };
 use crate::effects;
 use crate::effects::find_control as find;
@@ -26,6 +33,12 @@ const GRAPH_DB_RANGE: std::ops::RangeInclusive<f32> = -80.0..=0.0;
 /// The panel is this much wider than its panes need, the overlay taking
 /// the rest (Bram, 2026-10-31: 10 % wider).
 const EXTRA_WIDTH: f32 = 1.10;
+/// Salt offset for the in-frame probe that measures the Sidechain pane
+/// (StyleGuide section 3).
+const PROBE_SALT: usize = 0x6a7e_c0de;
+/// The Sidechain rows: (param, label).
+const SIDECHAIN_ROWS: [(&str, &str); 2] = [("Sidechain HP", "HP"), ("Sidechain LP", "LP")];
+const SIDECHAIN_KNOB: KnobSize = KnobSize::M;
 
 pub(crate) fn draw_panel(ui: &mut egui::Ui, slot: &Arc<effects::EffectSlot>) -> egui::Vec2 {
     let c = &slot.controls;
@@ -64,41 +77,130 @@ pub(crate) fn draw_panel(ui: &mut egui::Ui, slot: &Arc<effects::EffectSlot>) -> 
         TopRowOrder::NoMeter,
         |_| {},
     );
+    let has_source = slot.sidechain_source().is_some();
     ui.horizontal(|ui| {
-        draw_shape_pane(ui, c, salt);
-        draw_envelope_pane(ui, c, salt);
-        dynamics_sidechain_pane(ui, c, salt, false);
+        let height = lower_pane_height(ui, salt);
+        draw_shape_pane(ui, c, salt, height);
+        draw_envelope_pane(ui, c, salt, height);
+        draw_sidechain_pane(ui, c, salt, has_source, height);
+        draw_out_pane(ui, c, salt, height);
     })
     .response
     .rect
     .size()
 }
 
-fn draw_shape_pane(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize) {
-    titled_pane(ui, "Shape", 0.0, None, |ui| {
-        ui.horizontal(|ui| {
-            knob(ui, c, salt, "Threshold", "Thres", db_format(1), 2.0);
-            knob(ui, c, salt, "Range", "Range", db_format(1), 2.0);
-        });
-        ui.horizontal(|ui| {
-            let ratio = KnobFormat::Raw {
-                decimals: 1,
-                suffix: ":1",
-            };
-            knob(ui, c, salt, "Ratio", "Ratio", ratio, 2.0);
-            knob(ui, c, salt, "Knee", "Knee", db_format(1), 2.0);
-        });
-    });
+/// Every pane's height: the Sidechain pane's own (the tallest, measured on
+/// the probe controls), plus the room `push_to_floor` leaves under a floor
+/// row, so every pane's knobs sit on that floor.
+fn lower_pane_height(ui: &mut egui::Ui, salt: usize) -> f32 {
+    let mut probe = pane_probe(ui);
+    let controls = probe_controls();
+    draw_sidechain_pane(
+        &mut probe,
+        &controls,
+        salt.wrapping_add(PROBE_SALT),
+        true,
+        0.0,
+    )
+    .height()
+        + PUSH_TO_FLOOR_SLACK
 }
 
-fn draw_envelope_pane(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize) {
-    titled_pane(ui, "Envelope", 0.0, None, |ui| {
-        ui.horizontal(|ui| {
-            knob(ui, c, salt, "Attack", "Attack", ms_format(1), 2.4);
-            knob(ui, c, salt, "Hold", "Hold", ms_format(0), 2.0);
-            knob(ui, c, salt, "Release", "Release", ms_format(0), 2.4);
+/// Each pane is `height` tall (`0.0`: its content's height). Returns the
+/// pane's rect.
+fn draw_shape_pane(
+    ui: &mut egui::Ui,
+    c: &[effects::EffectControl],
+    salt: usize,
+    height: f32,
+) -> egui::Rect {
+    titled_pane(ui, "Shape", height, None, |ui| {
+        on_floor(ui, salt, |ui, salt| {
+            ui.horizontal(|ui| {
+                let ratio = KnobFormat::Raw {
+                    decimals: 1,
+                    suffix: ":1",
+                };
+                knob(ui, c, salt, "Threshold", "Thres", db_format(1), 2.0);
+                knob(ui, c, salt, "Range", "Range", db_format(1), 2.0);
+                knob(ui, c, salt, "Ratio", "Ratio", ratio, 2.0);
+                knob(ui, c, salt, "Knee", "Knee", db_format(1), 2.0);
+            });
         });
-    });
+    })
+    .0
+}
+
+fn draw_envelope_pane(
+    ui: &mut egui::Ui,
+    c: &[effects::EffectControl],
+    salt: usize,
+    height: f32,
+) -> egui::Rect {
+    titled_pane(ui, "Envelope", height, None, |ui| {
+        on_floor(ui, salt, |ui, salt| {
+            ui.horizontal(|ui| {
+                knob(ui, c, salt, "Attack", "Attack", ms_format(1), 2.4);
+                knob(ui, c, salt, "Hold", "Hold", ms_format(0), 2.0);
+                knob(ui, c, salt, "Release", "Release", ms_format(0), 2.4);
+            });
+        });
+    })
+    .0
+}
+
+/// HP and LP as label-left rows on the floor. Inactive without a sidechain
+/// source (`WidgetState`: greyed like a bypassed effect slot, heading
+/// included, and inert).
+fn draw_sidechain_pane(
+    ui: &mut egui::Ui,
+    c: &[effects::EffectControl],
+    salt: usize,
+    has_source: bool,
+    height: f32,
+) -> egui::Rect {
+    let labels = SIDECHAIN_ROWS.map(|(_, label)| label);
+    let width = titled_pane_inner_width(
+        ui,
+        "Sidechain",
+        label_knob_row_width(ui, &labels, SIDECHAIN_KNOB),
+    );
+    let state = WidgetState::active_if(has_source);
+    titled_pane_in_state(ui, "Sidechain", state, height, None, |ui| {
+        on_floor(ui, salt, |ui, salt| {
+            ui.vertical(|ui| {
+                for (name, label) in SIDECHAIN_ROWS {
+                    if let Some(control) = find(c, name) {
+                        label_knob_row(
+                            ui,
+                            label,
+                            (salt, name),
+                            control,
+                            SIDECHAIN_KNOB,
+                            KnobFormat::Frequency,
+                            width,
+                        );
+                    }
+                }
+            });
+        });
+    })
+    .0
+}
+
+fn draw_out_pane(
+    ui: &mut egui::Ui,
+    c: &[effects::EffectControl],
+    salt: usize,
+    height: f32,
+) -> egui::Rect {
+    titled_pane(ui, "Out", height, None, |ui| {
+        on_floor(ui, salt, |ui, salt| {
+            knob(ui, c, salt, "Mix", "Mix", PERCENT_FORMAT, 2.0);
+        });
+    })
+    .0
 }
 
 /// The panel's non-linear knobs by param name, for
@@ -127,7 +229,8 @@ pub(crate) fn probe_controls() -> Vec<effects::EffectControl> {
         ("Knee", 0.0, 24.0, 3.0),
         ("Sidechain HP", 20.0, 2000.0, 20.0),
         ("Sidechain LP", 200.0, 20_000.0, 20_000.0),
-        ("External Sidechain", 0.0, 1.0, 0.0),
+        (effects::SIDECHAIN_FOLLOWS_SOURCE_PARAM, 0.0, 1.0, 0.0),
+        ("Mix", 0.0, 100.0, 100.0),
     ])
 }
 
@@ -151,16 +254,18 @@ mod taper_tests {
     #[test]
     fn every_heading_rule_fits_inside_its_pane() {
         let slot = probe_effect_slot("Gate", probe_controls());
+        // With a source, so the Sidechain pane is drawn in full colour.
+        slot.set_sidechain_source(Some(1));
         let rules = crate::ui::panel_probe::heading_rules_in(None, |ui| {
             draw_panel(ui, &slot);
         });
-        assert_eq!(rules, 3);
+        assert_eq!(rules, 4);
     }
 
     #[test]
     fn every_pill_is_borderless() {
         let slot = probe_effect_slot("Gate", probe_controls());
-        crate::ui::panel_probe::assert_pills_are_borderless(1, |ui| {
+        crate::ui::panel_probe::assert_pills_are_borderless(0, |ui| {
             draw_panel(ui, &slot);
         });
     }
@@ -174,6 +279,241 @@ mod probe_vs_plugin_tests {
         super::super::panel_probe::assert_probe_matches_bundled_plugin(
             "Slim Gate",
             &super::probe_controls(),
+        );
+    }
+}
+
+#[cfg(test)]
+mod layout_tests {
+    use super::*;
+    use crate::ui::panel_probe::{find_text, knob_beside, probe_frame, walk};
+
+    fn slot(with_source: bool) -> Arc<effects::EffectSlot> {
+        let slot = probe_effect_slot("Gate", probe_controls());
+        if with_source {
+            slot.set_sidechain_source(Some(1));
+        }
+        slot
+    }
+
+    fn run_panel(ctx: &egui::Context, slot: &Arc<effects::EffectSlot>) -> egui::FullOutput {
+        ctx.run(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(3000.0, 2000.0),
+                )),
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    draw_panel(ui, slot);
+                });
+            },
+        )
+    }
+
+    /// The knob face (the black disc) nearest under `label` (a
+    /// label-over-knob column).
+    fn knob_under(out: &egui::FullOutput, label: egui::Rect) -> egui::Rect {
+        let mut best: Option<egui::Rect> = None;
+        for s in &out.shapes {
+            walk(&s.shape, &mut |shape| {
+                if let egui::Shape::Circle(c) = shape {
+                    let near = |at: egui::Pos2| (at - label.center()).length();
+                    if c.fill == egui::Color32::BLACK
+                        && c.center.y > label.bottom()
+                        && best.is_none_or(|b| near(c.center) < near(b.center()))
+                    {
+                        best = Some(egui::Rect::from_center_size(
+                            c.center,
+                            egui::Vec2::splat(2.0 * c.radius),
+                        ));
+                    }
+                }
+            });
+        }
+        best.expect("a knob under the label")
+    }
+
+    /// Thres, Range, Ratio and Knee are four columns of one row.
+    #[test]
+    fn the_four_shape_knobs_share_one_row() {
+        let ctx = crate::fonts::context();
+        let out = run_panel(&ctx, &slot(true));
+        let labels: Vec<egui::Rect> = ["Thres", "Range", "Ratio", "Knee"]
+            .iter()
+            .map(|t| find_text(&out.shapes, t).unwrap_or_else(|| panic!("{t}")))
+            .collect();
+        assert!(labels.windows(2).all(|w| w[0].right() < w[1].left()));
+        let faces: Vec<egui::Rect> = labels.iter().map(|l| knob_under(&out, *l)).collect();
+        for (label, face) in labels.iter().zip(&faces) {
+            assert!((label.top() - labels[0].top()).abs() < 0.5, "{label:?}");
+            assert!(
+                (face.center().y - faces[0].center().y).abs() < 0.5,
+                "{face:?}"
+            );
+        }
+    }
+
+    /// All four panes are as tall as the Sidechain pane, with a source or
+    /// without.
+    #[test]
+    fn every_pane_is_as_tall_as_the_sidechain_pane() {
+        for with_source in [false, true] {
+            let slot = slot(with_source);
+            let c = &slot.controls;
+            let (panes, natural) = probe_frame(|ui| {
+                let natural = ui
+                    .scope(|ui| draw_sidechain_pane(ui, c, 1, with_source, 0.0))
+                    .inner
+                    .height();
+                let height = lower_pane_height(ui, 0);
+                let panes = ui
+                    .horizontal(|ui| {
+                        [
+                            draw_shape_pane(ui, c, 0, height),
+                            draw_envelope_pane(ui, c, 0, height),
+                            draw_sidechain_pane(ui, c, 0, with_source, height),
+                            draw_out_pane(ui, c, 0, height),
+                        ]
+                    })
+                    .inner;
+                (panes, natural)
+            });
+            assert!(
+                (panes[2].height() - natural - PUSH_TO_FLOOR_SLACK).abs() < 0.5,
+                "the Sidechain pane's own height: {:?} vs {natural}",
+                panes[2]
+            );
+            for pane in &panes {
+                assert!((pane.height() - panes[2].height()).abs() < 0.5, "{pane:?}");
+                assert!((pane.top() - panes[2].top()).abs() < 0.5);
+            }
+        }
+    }
+
+    /// Every pane's knobs end on the floor the LP knob ends on.
+    #[test]
+    fn the_knobs_sit_on_the_floor_of_their_panes() {
+        let ctx = crate::fonts::context();
+        let out = run_panel(&ctx, &slot(true));
+        let lp = knob_beside(&out.shapes, find_text(&out.shapes, "LP").unwrap()).unwrap();
+        for label in [
+            "Thres", "Range", "Ratio", "Knee", "Attack", "Hold", "Release", "Mix",
+        ] {
+            let text = find_text(&out.shapes, label).unwrap();
+            let knob = knob_under(&out, text);
+            assert!(
+                (knob.bottom() - lp.bottom()).abs() <= 0.5,
+                "{label}: {knob:?} vs LP {lp:?}"
+            );
+            assert!(text.bottom() <= knob.top(), "{label} above its knob");
+        }
+    }
+
+    /// HP above LP, each label left of its knob, the knobs on one right edge.
+    #[test]
+    fn the_sidechain_rows_put_the_label_left_and_the_knob_right() {
+        let ctx = crate::fonts::context();
+        let out = run_panel(&ctx, &slot(true));
+        let rows: Vec<(egui::Rect, egui::Rect)> = ["HP", "LP"]
+            .iter()
+            .map(|name| {
+                let label = find_text(&out.shapes, name).unwrap();
+                let knob = knob_beside(&out.shapes, label).unwrap();
+                assert!(label.right() < knob.left(), "{name}");
+                assert!((label.center().y - knob.center().y).abs() < 2.0, "{name}");
+                (label, knob)
+            })
+            .collect();
+        assert!(rows[0].0.bottom() <= rows[1].0.top(), "HP above LP");
+        assert!((rows[0].1.right() - rows[1].1.right()).abs() < 0.5);
+        let rule = find_text(&out.shapes, "SIDECHAIN").unwrap();
+        assert!(rows[0].0.left() >= rule.left() - 0.5, "inside the pane");
+        assert!(find_text(&out.shapes, "Ext").is_none(), "no Ext button");
+    }
+
+    /// The Out pane holds the Mix knob and nothing else.
+    #[test]
+    fn the_out_pane_holds_exactly_the_mix_knob() {
+        let ctx = crate::fonts::context();
+        let out = run_panel(&ctx, &slot(true));
+        let heading = find_text(&out.shapes, "OUT").expect("the Out pane");
+        let sidechain = find_text(&out.shapes, "SIDECHAIN").unwrap();
+        assert!(sidechain.left() < heading.left());
+        let mut knobs = 0;
+        let mut labels = Vec::new();
+        for s in &out.shapes {
+            walk(&s.shape, &mut |shape| match shape {
+                egui::Shape::Circle(c)
+                    if c.fill == egui::Color32::BLACK && c.center.x > heading.left() - 1.0 =>
+                {
+                    knobs += 1
+                }
+                egui::Shape::Text(t)
+                    if t.pos.x > heading.left() - 1.0 && t.pos.y > heading.bottom() =>
+                {
+                    labels.push(t.galley.text().to_string())
+                }
+                _ => {}
+            });
+        }
+        assert_eq!(knobs, 1);
+        assert_eq!(
+            labels.first().map(String::as_str),
+            Some("Mix"),
+            "{labels:?}"
+        );
+    }
+
+    /// The Sidechain heading's title colour.
+    fn sidechain_title_colour(out: &egui::FullOutput) -> egui::Color32 {
+        let mut colour = None;
+        for s in &out.shapes {
+            walk(&s.shape, &mut |shape| {
+                if let egui::Shape::Text(t) = shape {
+                    if t.galley.text() == "SIDECHAIN" {
+                        colour = Some(t.galley.job.sections[0].format.color);
+                    }
+                }
+            });
+        }
+        colour.expect("the Sidechain title")
+    }
+
+    /// Without a source the pane is greyed like a bypassed slot; with one it
+    /// is drawn like the other panes, and the size never changes.
+    #[test]
+    fn the_sidechain_pane_is_inactive_without_a_source_and_active_with_one() {
+        let ctx = crate::fonts::context();
+        let visuals = ctx.style().visuals.clone();
+        let look = crate::ui::widgets::inactive_look(&visuals);
+        let without = run_panel(&ctx, &slot(false));
+        assert_eq!(sidechain_title_colour(&without), look.text);
+        let with = run_panel(&ctx, &slot(true));
+        assert_eq!(sidechain_title_colour(&with), visuals.strong_text_color());
+        let size = |with_source| probe_frame(|ui| draw_panel(ui, &slot(with_source)));
+        assert_eq!(size(false), size(true));
+    }
+
+    /// The measured size is the drawn panel's, widened by `EXTRA_WIDTH`.
+    #[test]
+    fn the_measured_size_is_the_drawn_panels() {
+        use crate::ui::panel_probe::MEASURED_SIZE_SAFETY_MARGIN;
+        let (drawn, lower) = probe_frame(|ui| {
+            let mut lower = egui::Vec2::ZERO;
+            let rect = ui
+                .scope(|ui| lower = draw_panel(ui, &slot(false)))
+                .response
+                .rect;
+            (rect.size(), lower)
+        });
+        let measured = measure_panel_size() - egui::Vec2::splat(MEASURED_SIZE_SAFETY_MARGIN);
+        assert!((measured.y - drawn.y).abs() < 0.5, "{measured:?} {drawn:?}");
+        assert!(
+            (measured.x - lower.x * EXTRA_WIDTH).abs() < 0.5,
+            "{measured:?} {lower:?}"
         );
     }
 }

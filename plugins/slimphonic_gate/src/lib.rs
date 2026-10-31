@@ -93,8 +93,14 @@ const PARAM_RATIO: u32 = 5;
 const PARAM_KNEE: u32 = 6;
 const PARAM_SIDECHAIN_HP: u32 = 7;
 const PARAM_SIDECHAIN_LP: u32 = 8;
-const PARAM_EXTERNAL_SIDECHAIN: u32 = 9;
-const PARAM_COUNT: u32 = 10;
+const PARAM_SIDECHAIN: u32 = 9;
+const PARAM_MIX: u32 = 10;
+const PARAM_COUNT: u32 = 11;
+
+/// The external-sidechain switch's name; hidden and not automatable, the
+/// host sets it from its sidechain-source choice
+/// (`effects::SIDECHAIN_FOLLOWS_SOURCE_PARAM`), as for the Compressor.
+const SIDECHAIN_NAME: &str = "Sidechain";
 
 /// The fixed lookahead (Bram, 2026-10-31: no knob): the audio waits this
 /// long, so the gate is most of the way open when a hit arrives (at the
@@ -119,7 +125,9 @@ static PARAM_SPECS: [ParamSpec; PARAM_COUNT as usize] = [
     ParamSpec::new("Knee", 0.0, 24.0, 3.0),
     ParamSpec::new("Sidechain HP", 20.0, 2000.0, 20.0),
     ParamSpec::new("Sidechain LP", 200.0, 20_000.0, 20_000.0),
-    ParamSpec::new("External Sidechain", 0.0, 1.0, 0.0).stepped(),
+    ParamSpec::new(SIDECHAIN_NAME, 0.0, 1.0, 0.0)
+        .with_flags(CLAP_PARAM_IS_STEPPED | CLAP_PARAM_IS_HIDDEN),
+    ParamSpec::new("Mix", 0.0, 100.0, 100.0),
 ];
 
 /// Upper bound on frames-per-block this plugin ever expects — matches
@@ -165,7 +173,8 @@ impl PluginParams for Shared {
             PARAM_ATTACK | PARAM_HOLD | PARAM_RELEASE => format!("{value:.1} ms"),
             PARAM_RATIO => format!("1:{value:.1}"),
             PARAM_SIDECHAIN_HP | PARAM_SIDECHAIN_LP => format!("{value:.0} Hz"),
-            PARAM_EXTERNAL_SIDECHAIN => {
+            PARAM_MIX => format!("{value:.0} %"),
+            PARAM_SIDECHAIN => {
                 if value >= 0.5 {
                     "On".to_string()
                 } else {
@@ -404,9 +413,8 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
 
         // The external sidechain: only when the param is on and a host actually
         // connected it; otherwise the main input's level.
-        let external_wanted = shared.params[PARAM_EXTERNAL_SIDECHAIN as usize].get() >= 0.5;
-        let sidechain: Option<(&[f32], &[f32])> = if external_wanted && proc.audio_inputs_count >= 2
-        {
+        let external_wanted = shared.params[PARAM_SIDECHAIN as usize].get() >= 0.5;
+        let sidechain: Option<(&[f32], &[f32])> = if proc.audio_inputs_count >= 2 {
             let sc_in = &*proc.audio_inputs.add(1);
             if sc_in.data32.is_null() {
                 None
@@ -422,7 +430,7 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
         } else {
             None
         };
-        let (detector_l, detector_r) = sidechain.unwrap_or((main_l, main_r));
+        let (detector_l, detector_r) = pick_detector(external_wanted, sidechain, (main_l, main_r));
 
         let mut event_idx = 0;
         let mut segment_start = 0usize;
@@ -451,6 +459,7 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
                 * inst.sample_rate)
                 .round()
                 .max(0.0) as u32;
+            let mix = shared.params[PARAM_MIX as usize].get() / 100.0;
             for i in segment_start..segment_end {
                 let dl = inst.lookahead_l.process(main_l[i]);
                 let dr = inst.lookahead_r.process(main_r[i]);
@@ -476,8 +485,9 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
                 shared
                     .last_gain_reduction_db
                     .set((gain_l.gain_db + gain_r.gain_db) * 0.5);
-                out_l[i] = dl * gain_l.gain_linear;
-                out_r[i] = dr * gain_r.gain_linear;
+                // Dry and wet both come out of the lookahead, so Mix blends in phase.
+                out_l[i] = dl * (1.0 - mix) + dl * gain_l.gain_linear * mix;
+                out_r[i] = dr * (1.0 - mix) + dr * gain_r.gain_linear * mix;
             }
             segment_start = segment_end;
             if segment_start >= frame_count {
@@ -499,6 +509,16 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
     })
 }
 
+/// The signal the detector listens to: the sidechain only while the hidden
+/// "Sidechain" param asks for it and the host connected it, else the main input.
+fn pick_detector<'a>(
+    wanted: bool,
+    sidechain: Option<(&'a [f32], &'a [f32])>,
+    main: (&'a [f32], &'a [f32]),
+) -> (&'a [f32], &'a [f32]) {
+    sidechain.filter(|_| wanted).unwrap_or(main)
+}
+
 // clap.latency
 
 unsafe extern "C" fn latency_get(plugin: *const ClapPlugin) -> u32 {
@@ -513,7 +533,7 @@ static LATENCY_EXT: ClapPluginLatency = ClapPluginLatency { get: latency_get };
 // for a third-party host that doesn't track params itself
 
 const STATE_MAGIC: u32 = 0x4741_5445; // "GATE"
-const STATE_VERSION: u32 = 2;
+const STATE_VERSION: u32 = 3;
 
 static STATE_EXT: ClapPluginState = Plugin::f64_state_ext::<STATE_MAGIC, STATE_VERSION>();
 
@@ -860,5 +880,52 @@ mod sound_tests {
         let delayed = tail.start + lookahead()..tail.end + lookahead();
         let change = rms_db(&out[delayed]) - rms_db(&x[tail]);
         assert!(change.abs() < 0.3, "{change:.2} dB");
+    }
+
+    /// Mix blends the lookahead-delayed dry signal with the gated one: 0 % is
+    /// the dry signal untouched, 100 % the gate alone, 50 % their average.
+    #[test]
+    fn mix_blends_the_delayed_dry_signal_with_the_gated_one() {
+        let x = burst(0.2, 0.3);
+        let closed = [(PARAM_HOLD, 0.0), (PARAM_RELEASE, 5.0)];
+        let at = |mix: f64| {
+            let mut params = closed.to_vec();
+            params.push((PARAM_MIX, mix));
+            render(&params, &x)
+        };
+        let (dry, half, wet) = (at(0.0), at(50.0), at(100.0));
+        let delayed = |i: usize| {
+            if i >= lookahead() {
+                x[i - lookahead()]
+            } else {
+                0.0
+            }
+        };
+        let mut gated_somewhere = false;
+        for i in 0..x.len() {
+            assert!((dry[i] - delayed(i)).abs() < 1e-6, "dry at {i}");
+            assert!(
+                (half[i] - (dry[i] + wet[i]) * 0.5).abs() < 1e-6,
+                "half at {i}"
+            );
+            gated_somewhere |= (wet[i] - dry[i]).abs() > 1e-3;
+        }
+        assert!(gated_somewhere, "the gate must have shut at some point");
+        assert_eq!(wet, render(&closed, &x), "the default Mix is 100 %");
+    }
+
+    /// The detector hears the sidechain only while the hidden param is on.
+    #[test]
+    fn the_detector_uses_the_sidechain_only_while_the_hidden_param_is_on() {
+        let (ml, mr, sl, sr) = ([1.0f32], [2.0f32], [3.0f32], [4.0f32]);
+        let side = Some((&sl[..], &sr[..]));
+        let main = (&ml[..], &mr[..]);
+        assert_eq!(pick_detector(true, side, main), (&sl[..], &sr[..]));
+        assert_eq!(pick_detector(false, side, main), main);
+        assert_eq!(pick_detector(true, None, main), main, "unconnected: main");
+        let spec = &PARAM_SPECS[PARAM_SIDECHAIN as usize];
+        assert_eq!(spec.name, SIDECHAIN_NAME);
+        assert!(spec.flags & CLAP_PARAM_IS_HIDDEN != 0);
+        assert!(spec.flags & CLAP_PARAM_IS_AUTOMATABLE == 0);
     }
 }

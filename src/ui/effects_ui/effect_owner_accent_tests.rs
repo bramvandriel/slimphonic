@@ -59,11 +59,15 @@ fn reloading_an_effect_keeps_its_slot_id_its_editor_and_every_parameter_value() 
                 .value
                 .set(lo + (hi - lo) * (0.3 + 0.1 * (i % 5) as f32));
         }
-        let before: Vec<(String, f32)> = old
-            .controls
-            .iter()
-            .map(|c| (c.name().to_string(), c.value.get()))
-            .collect();
+        // The host owns the follow-the-source param; it is not the user's value.
+        let user_values = |slot: &Arc<crate::effects::EffectSlot>| -> Vec<(String, f32)> {
+            slot.controls
+                .iter()
+                .filter(|c| &*c.name() != crate::effects::SIDECHAIN_FOLLOWS_SOURCE_PARAM)
+                .map(|c| (c.name().to_string(), c.value.get()))
+                .collect()
+        };
+        let before = user_values(&old);
         app.reload_effect(crate::EffectChainId::Track(app.tracks[bass].id), old.id);
         let slots = handle.effects.snapshot();
         assert_eq!(slots.len(), 1);
@@ -74,11 +78,7 @@ fn reloading_an_effect_keeps_its_slot_id_its_editor_and_every_parameter_value() 
             new.show_editor.load(Ordering::Relaxed),
             "the editor stays open"
         );
-        let after: Vec<(String, f32)> = new
-            .controls
-            .iter()
-            .map(|c| (c.name().to_string(), c.value.get()))
-            .collect();
+        let after = user_values(new);
         assert_eq!(after.len(), before.len());
         for ((name, was), (_, now)) in before.iter().zip(&after) {
             assert!((was - now).abs() < 1e-4, "{name}: {was} became {now}");

@@ -902,39 +902,6 @@ pub(crate) fn dynamics_top_row_with(
     });
 }
 
-/// The Sidechain pane: the Ext pill, the HP and LP filters, and with
-/// `with_link` the Stereo Link knob.
-pub(crate) fn dynamics_sidechain_pane(
-    ui: &mut egui::Ui,
-    controls: &[effects::EffectControl],
-    salt: usize,
-    with_link: bool,
-) {
-    titled_pane(ui, "Sidechain", 0.0, None, |ui| {
-        if let Some(ctrl) = effects::find_control(controls, "External Sidechain") {
-            toggle_pill(ui, ctrl, "Ext", PILL_WIDTH).on_hover_text(
-                "Detect from the external sidechain input instead of the main signal",
-            );
-        }
-        ui.horizontal(|ui| {
-            let freq = KnobFormat::Frequency;
-            dynamics_knob(ui, controls, salt, "Sidechain HP", "HP", freq, 2.6);
-            dynamics_knob(ui, controls, salt, "Sidechain LP", "LP", freq, 2.6);
-            if with_link {
-                dynamics_knob(
-                    ui,
-                    controls,
-                    salt,
-                    "Stereo Link",
-                    "Link",
-                    PERCENT_FORMAT,
-                    2.2,
-                );
-            }
-        });
-    });
-}
-
 // A scrolling scope: about two seconds of what a plugin heard and what it
 // made, with its own applied gain drawn over them.
 

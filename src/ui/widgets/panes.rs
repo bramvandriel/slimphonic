@@ -763,6 +763,35 @@ pub(crate) fn push_to_floor(
     add_contents(ui);
 }
 
+/// Salt offset for [`on_floor`]'s measuring run (StyleGuide section 3), which
+/// also runs inside a panel's own pane probes.
+const FLOOR_PROBE_SALT: usize = 0x0f10_0e00;
+
+/// An invisible child of `ui` over its remaining space, laid out left to
+/// right, to measure what a pane would take without drawing it.
+pub(crate) fn pane_probe(ui: &mut egui::Ui) -> egui::Ui {
+    ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(ui.available_rect_before_wrap())
+            .layout(egui::Layout::left_to_right(egui::Align::Min))
+            .invisible(),
+    )
+}
+
+/// Draws `add` (handed the salt to use) on the floor of `ui`'s remaining
+/// height, its height measured first by an invisible run of `add`.
+pub(crate) fn on_floor(ui: &mut egui::Ui, salt: usize, add: impl Fn(&mut egui::Ui, usize)) {
+    let mut probe = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(ui.available_rect_before_wrap())
+            .layout(*ui.layout())
+            .invisible(),
+    );
+    add(&mut probe, salt.wrapping_add(FLOOR_PROBE_SALT));
+    let height = probe.min_rect().height();
+    push_to_floor(ui, height, |ui| add(ui, salt));
+}
+
 /// The standard pill for a button or a two-state toggle in a plugin
 /// panel: borderless, the accent fill with white text while `selected`,
 /// the muted accent on hover, `extreme_bg_color` otherwise (the Triadic

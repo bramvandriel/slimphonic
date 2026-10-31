@@ -8,7 +8,7 @@ audio_ports in 2
 audio_ports out 1
   id=0 name="Output" flags=1 channels=2 type="stereo" in_place=0
 latency 240
-params 10
+params 11
   #0 id=0 name="Threshold" module="" min=-80.0 max=0.0 default=-40.0 flags=0x20 value=-40.0
      text min/default/max: "-80.0 dB" / "-40.0 dB" / "0.0 dB"
      text_to_value(text(default)) = -40.0
@@ -36,16 +36,19 @@ params 10
   #8 id=8 name="Sidechain LP" module="" min=200.0 max=20000.0 default=20000.0 flags=0x20 value=20000.0
      text min/default/max: "200 Hz" / "20000 Hz" / "20000 Hz"
      text_to_value(text(default)) = 20000.0
-  #9 id=9 name="External Sidechain" module="" min=0.0 max=1.0 default=0.0 flags=0x21 value=0.0
+  #9 id=9 name="Sidechain" module="" min=0.0 max=1.0 default=0.0 flags=0x5 value=0.0
      text min/default/max: "Off" / "Off" / "On"
      text_to_value(text(default)) = <refused>
-state_default 88 bytes
-    455441470200000000000000000044c000000000000054400000000000000040
+  #10 id=10 name="Mix" module="" min=0.0 max=100.0 default=100.0 flags=0x20 value=100.0
+     text min/default/max: "0 %" / "100 %" / "100 %"
+     text_to_value(text(default)) = 100.0
+state_default 96 bytes
+    455441470300000000000000000044c000000000000054400000000000000040
     00000000000034400000000000c0624000000000000010400000000000000840
-    0000000000003440000000000088d3400000000000000000
-state_after_first_min_last_max 88 bytes
-    455441470200000000000000000054c000000000000054400000000000000040
+    0000000000003440000000000088d34000000000000000000000000000005940
+state_after_first_min_last_max 96 bytes
+    455441470300000000000000000054c000000000000054400000000000000040
     00000000000034400000000000c0624000000000000010400000000000000840
-    0000000000003440000000000088d340000000000000f03f
+    0000000000003440000000000088d34000000000000000000000000000005940
 process(silence) 1
 process(silence) after reset 1
