@@ -111,6 +111,24 @@ Paths are relative to `src/`.
 | `ui/luthier_ui/ruler.rs` | The Luthier string ruler under the canvas: the selected string as a strip with centimetre ticks. |
 | `ui/luthier_ui/top_view.rs` | The Luthier top view's gestures: palette row, canvas clicks, drags, scrolls, context menu, info line. |
 | `ui/native_gui_live_tests.rs` | Test-only, live (ignored; needs a display and the real Vital): a native plugin GUI docks and stays mapped in its wrapper. |
+| `ui/effects_ui/chain_power_toggle_tests.rs` | Test-only: the effect chain power toggle. |
+| `ui/effects_ui/editor_retry_tests.rs` | Test-only: the editor window retry after a failed open. |
+| `ui/effects_ui/effect_owner_accent_tests.rs` | Test-only: the effect owner accent colour. |
+| `ui/effects_ui/external_window_button_tests.rs` | Test-only: the external window button. |
+| `ui/effects_ui/generic_control_list_tests.rs` | Test-only: the generic panel rows against the test probe. |
+| `ui/effects_ui/generic_control_row_tests.rs` | Test-only: the generic panel control rows. |
+| `ui/effects_ui/generic_panel_tests.rs` | Test-only: the one generic panel: parameter order, no name-matched widgets. |
+| `ui/effects_ui/gui_scale_tests.rs` | Test-only: plugin GUI scale handling in the wrapper windows. |
+| `ui/effects_ui/header_knob_tests.rs` | Test-only: the effect slot header knobs. |
+| `ui/effects_ui/keep_on_one_core_tests.rs` | Test-only: the keep-on-one-core control. |
+| `ui/effects_ui/knob_taper_tests.rs` | Test-only: knob tapers matching the panel value formats. |
+| `ui/effects_ui/many_params_tests.rs` | Test-only: plugins with many parameters. |
+| `ui/effects_ui/mini_curve_slot_tests.rs` | Test-only: the mini curve effect slots. |
+| `ui/effects_ui/native_gui_service_tests.rs` | Test-only: the native GUI service. |
+| `ui/effects_ui/sidechain_picker_tests.rs` | Test-only: the sidechain picker. |
+| `ui/effects_ui/undo_event_tests.rs` | Test-only: undo events from the effects pane. |
+| `ui/effects_ui/wrapper_bar_tests.rs` | Test-only: the plugin wrapper bar. |
+| `ui/effects_ui/wrapper_consistency_tests.rs` | Test-only: one tab rule and Bypass radio across the instrument and effect wrappers. |
 | `ui/parametric_eq_ui/analyzer_tests.rs` | Test-only: the EQ analyzer draws continuously across the FFT crossover and band-width seams. |
 | `ui/lfo_macher_ui/tests.rs` | Test-only: the LFO panel through real pointer input, the history and the window size. |
 | `ui/schrittmacher_ui/tests.rs` | Test-only: the Schrittmacher panel through real pointer input and undo. Also in `src/midi_generator/CLAUDE.md`. |

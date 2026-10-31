@@ -1,0 +1,348 @@
+use super::*;
+use crate::{RouteEdge, RouteTarget, SlimphonicApp, TrackKind};
+
+fn pick(id: u64, kind: TrackKind, routes_to: &[u64]) -> SidechainPick {
+    SidechainPick {
+        id,
+        name: format!("t{id}"),
+        color: None,
+        kind,
+        routes_to: routes_to.iter().map(|&id| RouteTarget::Track(id)).collect(),
+    }
+}
+
+fn ids(picks: &[SidechainPick], owner: u64) -> Vec<u64> {
+    slot_source_options(picks, RouteTarget::Track(owner), SlotInput::Sidechain)
+        .iter()
+        .map(|t| t.id)
+        .collect()
+}
+
+fn route(app: &mut SlimphonicApp, from: usize, to: usize, gain: f32) {
+    let target = RouteTarget::Track(app.tracks[to].id);
+    app.tracks[from]
+        .route_targets
+        .push(RouteEdge { target, gain });
+}
+
+/// Bram's example: Kick feeds Bass through a Mixer "Sidechain to this
+/// track" (a gain-0 route), Pad through an ordinary route; Hats only
+/// goes to Master. Bass's dropdown offers Kick and Pad, never Hats.
+#[test]
+fn only_tracks_routed_in_are_offered_at_any_gain() {
+    let mut app = SlimphonicApp::new(crate::fonts::context(), None, None);
+    let kick = app.add_track_with_name("Kick".into());
+    let bass = app.add_track_with_name("Bass".into());
+    let hats = app.add_track_with_name("Hats".into());
+    let pad = app.add_track_with_name("Pad".into());
+    route(&mut app, kick, bass, 0.0);
+    route(&mut app, pad, bass, 100.0);
+    let picks = sidechain_picks(&app.tracks);
+    let bass_id = app.tracks[bass].id;
+    assert_eq!(
+        ids(&picks, bass_id),
+        vec![app.tracks[kick].id, app.tracks[pad].id]
+    );
+    assert!(!ids(&picks, bass_id).contains(&app.tracks[hats].id));
+    // Nothing is routed into Kick, so its dropdown has only None.
+    assert!(ids(&picks, app.tracks[kick].id).is_empty());
+}
+
+/// A track the owner also feeds (a routing cycle) would loop the
+/// owner's own output into its detector; an Automation track is never
+/// audio.
+#[test]
+fn a_cycle_and_an_automation_track_are_not_offered() {
+    let picks = [
+        pick(1, TrackKind::Instrument, &[2]),
+        pick(2, TrackKind::Bus, &[1]),
+        pick(3, TrackKind::Automation, &[1]),
+        pick(4, TrackKind::Sample, &[1]),
+    ];
+    assert_eq!(ids(&picks, 1), vec![4]);
+}
+
+/// Removing the cable keeps the source selected (and feeding), shown
+/// as "not routed" rather than silently swapped or dropped.
+#[test]
+fn a_source_no_longer_routed_in_stays_selected_and_is_marked() {
+    let routed = [
+        pick(1, TrackKind::Instrument, &[2]),
+        pick(2, TrackKind::Instrument, &[]),
+    ];
+    let options = slot_source_options(&routed, RouteTarget::Track(2), SlotInput::Sidechain);
+    assert_eq!(
+        sidechain_selection(&routed, &options, Some(1)),
+        SidechainSelection::Routed(&routed[0])
+    );
+    let unrouted = [
+        pick(1, TrackKind::Instrument, &[]),
+        pick(2, TrackKind::Instrument, &[]),
+    ];
+    let options = slot_source_options(&unrouted, RouteTarget::Track(2), SlotInput::Sidechain);
+    assert!(options.is_empty());
+    assert_eq!(
+        sidechain_selection(&unrouted, &options, Some(1)),
+        SidechainSelection::NotRouted(&unrouted[0])
+    );
+    assert_eq!(
+        sidechain_selection(&unrouted, &options, None),
+        SidechainSelection::None
+    );
+    // A source id with no track left reads as None, never a stray name.
+    assert_eq!(
+        sidechain_selection(&unrouted, &options, Some(99)),
+        SidechainSelection::None
+    );
+}
+
+/// The dropdown's rows: None, the sources routed in, a separator and the
+/// "New sidechain input:" label, then every other audio track. The owner,
+/// a track it feeds and an Automation track are never offered.
+#[test]
+fn the_rows_list_routed_sources_then_the_new_input_candidates() {
+    let picks = [
+        pick(1, TrackKind::Instrument, &[5]),
+        pick(2, TrackKind::Instrument, &[]),
+        pick(3, TrackKind::Automation, &[]),
+        pick(4, TrackKind::Bus, &[]),
+        pick(5, TrackKind::Instrument, &[4]),
+        pick(6, TrackKind::Sample, &[]),
+    ];
+    let owner = RouteTarget::Track(5);
+    let options = slot_source_options(&picks, owner, SlotInput::Sidechain);
+    let selection = sidechain_selection(&picks, &options, None);
+    assert_eq!(
+        slot_source_rows(&picks, owner, SlotInput::Sidechain, &selection),
+        vec![
+            SidechainRow::None,
+            SidechainRow::Routed(&picks[0]),
+            SidechainRow::Separator,
+            SidechainRow::NewLabel,
+            SidechainRow::New(&picks[1]),
+            SidechainRow::New(&picks[5]),
+        ],
+        "no Automation (3), no Bus 4 (the owner feeds it), not the owner"
+    );
+    let owner = RouteTarget::Track(2);
+    let selection = SidechainSelection::None;
+    let rows = slot_source_rows(&picks, owner, SlotInput::Sidechain, &selection);
+    assert_eq!(rows[..2], [SidechainRow::None, SidechainRow::NoneYet]);
+}
+
+/// A new input is one undo step: the gain-0 route goes on undo and comes
+/// back on redo (the slot's source is not part of undo: it stays selected,
+/// shown "not routed", like any source whose cable is removed); a loop
+/// changes nothing.
+/// The MIDI list is the same rows over Instrument tracks only.
+#[test]
+fn the_midi_rows_hold_only_instrument_tracks() {
+    let owner = RouteTarget::Track(9);
+    let picks = vec![
+        pick(1, TrackKind::Instrument, &[9]),
+        pick(2, TrackKind::Bus, &[9]),
+        pick(3, TrackKind::Sample, &[]),
+        pick(4, TrackKind::Instrument, &[]),
+        pick(5, TrackKind::Group, &[]),
+        pick(9, TrackKind::Bus, &[]),
+    ];
+    let selection = SidechainSelection::None;
+    assert_eq!(
+        slot_source_rows(&picks, owner, SlotInput::Midi, &selection),
+        [
+            SidechainRow::None,
+            SidechainRow::Routed(&picks[0]),
+            SidechainRow::Separator,
+            SidechainRow::NewLabel,
+            SidechainRow::New(&picks[3]),
+        ]
+    );
+}
+
+#[test]
+fn a_new_sidechain_input_adds_a_silent_route_and_the_source_in_one_undo_step() {
+    let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("plugins/slimphonic_wummsgeber/wummsgeber.clap");
+    let info = crate::clap_host::plugins_in_file(&path)
+        .unwrap_or_default()
+        .into_iter()
+        .next()
+        .expect("the bundled Wummsgeber");
+    let mut app = SlimphonicApp::new(crate::fonts::context(), None, None);
+    let kick = app.add_track_with_name("Kick".into());
+    let bass = app.add_track_with_name("Bass".into());
+    let handle = app.tracks[bass].track.clone();
+    app.add_effect_to_chain(
+        &handle.effects,
+        &crate::AnyPluginInfo::from_arc(Arc::new(info)),
+    );
+    let slot = handle.effects.snapshot()[0].clone();
+    let (kick_id, bass_id) = (app.tracks[kick].id, app.tracks[bass].id);
+    let target = RouteTarget::Track(bass_id);
+
+    app.add_slot_route(crate::effects::SlotInput::Sidechain, &slot, target, kick_id);
+    assert_eq!(slot.sidechain_source(), Some(kick_id));
+    let edge = app.tracks[kick]
+        .route_targets
+        .iter()
+        .find(|e| e.target == target)
+        .expect("the route");
+    assert_eq!(edge.gain, 0.0);
+    assert_eq!(
+        app.new_rope.map(|r| (r.source_id, r.target)),
+        Some((kick_id, target))
+    );
+
+    app.undo();
+    assert!(app.tracks[kick]
+        .route_targets
+        .iter()
+        .all(|e| e.target != target));
+    app.redo();
+    assert_eq!(slot.sidechain_source(), Some(kick_id));
+    assert!(app.tracks[kick]
+        .route_targets
+        .iter()
+        .any(|e| e.target == target));
+
+    // Bass already feeds nothing; make Kick downstream of Bass and a pick refused.
+    app.tracks[bass].route_targets.push(RouteEdge {
+        target: RouteTarget::Track(kick_id),
+        gain: 100.0,
+    });
+    app.tracks[kick].route_targets.clear();
+    slot.set_sidechain_source(None);
+    app.add_slot_route(crate::effects::SlotInput::Sidechain, &slot, target, kick_id);
+    assert_eq!(slot.sidechain_source(), None, "a loop is refused");
+}
+
+fn click_frames(ctx: &egui::Context, pos: egui::Pos2, mut frame: impl FnMut(&egui::Context)) {
+    for pressed in [true, false] {
+        let input = egui::RawInput {
+            events: vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: Default::default(),
+                },
+            ],
+            ..Default::default()
+        };
+        let _ = ctx.run(input, |ctx| frame(ctx));
+    }
+}
+
+/// The whole editor window: a track's Wummsgeber shows the dropdown in
+/// its bar and picking Kick sets the slot's `sidechain_source`; the
+/// same plugin on Master lists the tracks routed to Master
+/// (a 0 % edge included), never one that is not.
+#[test]
+fn picking_a_source_in_the_editor_bar_sets_it_and_master_lists_tracks_routed_to_it() {
+    let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("plugins/slimphonic_wummsgeber/wummsgeber.clap");
+    let info = crate::clap_host::plugins_in_file(&path)
+        .unwrap_or_default()
+        .into_iter()
+        .next()
+        .expect("the bundled Wummsgeber");
+    let mut app = SlimphonicApp::new(crate::fonts::context(), None, None);
+    let kick = app.add_track_with_name("Kick".into());
+    let bass = app.add_track_with_name("Bass".into());
+    let hats = app.add_track_with_name("Hats".into());
+    route(&mut app, kick, bass, 0.0);
+    let handle = app.tracks[bass].track.clone();
+    app.add_effect_to_chain(
+        &handle.effects,
+        &crate::AnyPluginInfo::from_arc(Arc::new(info)),
+    );
+    let slot = handle.effects.snapshot()[0].clone();
+    assert!(slot.has_sidechain_port());
+    slot.show_editor.store(true, Ordering::Relaxed);
+    let picks = sidechain_picks(&app.tracks);
+    let bass_id = app.tracks[bass].id;
+    let kick_id = app.tracks[kick].id;
+    let hats_id = app.tracks[hats].id;
+    let mut placements = WindowPlacements::default();
+
+    let ctx = crate::fonts::context();
+    let mut draw = |ctx: &egui::Context, owner: RouteTarget| {
+        ctx.data_mut(|d| {
+            d.remove::<egui::Rect>(egui::Id::new(SIDECHAIN_COMBO_PROBE_ID));
+            d.remove::<Vec<(Option<u64>, egui::Rect)>>(egui::Id::new(SIDECHAIN_ENTRY_PROBE_ID));
+        });
+        let _ = draw_effect_editor_window(
+            ctx,
+            &slot,
+            48_000,
+            None,
+            120.0,
+            crate::span_edit::SnapGrid::new(4, crate::time_signature::TimeSignature::COMMON),
+            0.0,
+            false,
+            None,
+            owner,
+            effect_owner_accent(None, &ctx.style().visuals),
+            &picks,
+            &mut placements,
+            &PluginFacts::default(),
+            None,
+            EffectWindowKeys::default(),
+        );
+    };
+    let combo_rect = |ctx: &egui::Context| {
+        ctx.data(|d| d.get_temp::<egui::Rect>(egui::Id::new(SIDECHAIN_COMBO_PROBE_ID)))
+    };
+    let entries = |ctx: &egui::Context| {
+        ctx.data(|d| {
+            d.get_temp::<Vec<(Option<u64>, egui::Rect)>>(egui::Id::new(SIDECHAIN_ENTRY_PROBE_ID))
+        })
+        .unwrap_or_default()
+    };
+
+    let bass_t = RouteTarget::Track(bass_id);
+    let _ = ctx.run(Default::default(), |ctx| draw(ctx, bass_t));
+    let combo = combo_rect(&ctx).expect("the picker in the wrapper bar");
+    click_frames(&ctx, combo.center(), |ctx| draw(ctx, bass_t));
+    // A popup's first frame is an invisible sizing pass; read the
+    // entries where the next one draws them.
+    let _ = ctx.run(Default::default(), |ctx| draw(ctx, bass_t));
+    let listed = entries(&ctx);
+    let listed_ids: Vec<Option<u64>> = listed.iter().map(|(id, _)| *id).collect();
+    assert_eq!(
+        listed_ids,
+        vec![None, Some(kick_id), Some(hats_id)],
+        "None, the routed Kick, then Hats under the new inputs"
+    );
+    let kick_entry = listed[1].1;
+    click_frames(&ctx, kick_entry.center(), |ctx| draw(ctx, bass_t));
+    assert_eq!(slot.sidechain_source(), Some(kick_id));
+}
+
+/// Master's own slots get the dropdown, listing exactly the tracks
+/// routed to Master (a 0 % sidechain edge included).
+#[test]
+fn master_slots_list_the_tracks_routed_to_master() {
+    let mut app = SlimphonicApp::new(crate::fonts::context(), None, None);
+    let kick = app.add_track_with_name("Kick".into());
+    let pad = app.add_track_with_name("Pad".into());
+    let hats = app.add_track_with_name("Hats".into());
+    // New tracks route to Master by default; set each edge by hand.
+    for track in &mut app.tracks {
+        track.route_targets.clear();
+    }
+    for (idx, gain) in [(kick, 0.0), (pad, 100.0)] {
+        app.tracks[idx].route_targets.push(RouteEdge {
+            target: RouteTarget::Master,
+            gain,
+        });
+    }
+    route(&mut app, hats, pad, 100.0);
+    let picks = sidechain_picks(&app.tracks);
+    let listed: Vec<u64> = slot_source_options(&picks, RouteTarget::Master, SlotInput::Sidechain)
+        .iter()
+        .map(|t| t.id)
+        .collect();
+    assert_eq!(listed, vec![app.tracks[kick].id, app.tracks[pad].id]);
+}
