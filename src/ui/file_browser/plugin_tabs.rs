@@ -69,6 +69,14 @@ impl SlimphonicApp {
             .map(|(p, _)| p)
             .filter(|p| p.is_instrument() == instruments)
             .collect();
+        // The daily catalogue check, as the Web tab's first draw does; cheap when not due.
+        self.web_catalog.refresh_catalog_if_due();
+        let filter = self.browser_filters.get(self.left_tab).to_string();
+        let (picks, others) = super::super::web_tab::from_web_rows(self, instruments, &filter);
+        let selected_web = match &selection {
+            Some(NavItem::Web(id)) => Some(id.clone()),
+            _ => None,
+        };
         let mut row_actions = PluginRowActions::default();
         let in_use = self.plugin_paths_in_use();
         let mut env = PluginRowEnv {
@@ -76,7 +84,6 @@ impl SlimphonicApp {
             actions: &mut row_actions,
             in_use: &in_use,
         };
-        let filter = self.browser_filters.get(self.left_tab).to_string();
         let salt = if instruments { "insts" } else { "effects" };
         // Effects group both sections by CLAP category; instruments group "Discovered" by
         // `PluginCategory` and keep the bundled "Native" ones flat. A query flattens every
@@ -106,6 +113,7 @@ impl SlimphonicApp {
                 grouped: true,
             },
         ];
+        let mut web_intents: Vec<super::super::web_tab::Intent> = Vec::new();
         let mut cx = PluginListCtx {
             selected: selected_item.as_ref(),
             active: self.browser_active,
@@ -114,56 +122,42 @@ impl SlimphonicApp {
             select: &mut select,
             activate: &mut activate,
             env: &mut env,
+            web_intents: &mut web_intents,
+            selected_web: selected_web.as_deref(),
         };
         let hidden = HiddenRows {
             plugins: &hidden,
             unloadable: &self.unloadable_plugins,
         };
-        if !search_active(&filter) && !(native.is_empty() && discovered.is_empty()) {
-            draw_grouped_plugin_sections(ui, salt, &sections, &grouping, &hidden, &mut cx);
-        } else {
-            let [native_section, discovered_section] = &sections;
-            draw_plugin_list_section(
-                ui,
-                &format!("{salt}_native_scroll"),
-                native_section,
-                &filter,
-                |_ui| {},
-                &mut cx,
-            );
-            draw_plugin_list_section(
-                ui,
-                &format!("{salt}_discovered_scroll"),
-                discovered_section,
-                &filter,
-                |ui| {
-                    ui.label(egui::RichText::new("Discovered").weak());
-                    if !filter.is_empty() {
-                        ui.weak("No matches.");
-                    } else if instruments {
-                        ui.weak("No instrument plugins found.");
-                    } else {
-                        ui.weak("No effect plugins found.");
-                        ui.weak("Scanned $LADSPA_PATH/$CLAP_PATH, or /usr/lib/ladspa, /usr/lib/clap and friends.");
-                    }
-                },
-                &mut cx,
-            );
-            if !hidden.is_empty() {
-                egui::ScrollArea::vertical()
-                    .id_salt(format!("{salt}_hidden_scroll"))
-                    .auto_shrink([false, true])
-                    .show(ui, |ui| {
-                        draw_hidden_section(ui, salt, &hidden, &filter, &mut cx)
-                    });
-            }
-        }
+        draw_plugin_tree(
+            ui,
+            salt,
+            &sections,
+            &grouping,
+            &WebRows {
+                picks: &picks,
+                others: &others,
+            },
+            &hidden,
+            &filter,
+            |ui| {
+                if !filter.is_empty() {
+                    ui.weak("No matches.");
+                } else if instruments {
+                    ui.weak("No instrument plugins found.");
+                } else {
+                    ui.weak("No effect plugins found.");
+                    ui.weak("Scanned $LADSPA_PATH/$CLAP_PATH, or /usr/lib/ladspa, /usr/lib/clap and friends.");
+                }
+            },
+            &mut cx,
+        );
 
         // Browse for more is the Effects tab's: the Instruments tab lists what is installed.
         let browse = !instruments;
         if browse {
             ui.separator();
-            ui.label(egui::RichText::new("Browse for more").weak());
+            ui.strong("Browse for more");
             self.draw_plugin_browser(
                 ui,
                 instruments,
@@ -189,6 +183,12 @@ impl SlimphonicApp {
         if let Some(catalog_id) = row_actions.uninstall.take() {
             self.web_uninstall(&catalog_id);
         }
+        for intent in web_intents {
+            if let Some(id) = super::super::web_tab::apply_intent(ui.ctx(), self, intent) {
+                selection = Some(NavItem::Web(id));
+            }
+        }
+        super::super::web_tab::draw_download_confirm(ui.ctx(), self);
         if let Some(plugin) = select {
             selection = Some(NavItem::Item(plugin));
         }
@@ -215,6 +215,9 @@ impl SlimphonicApp {
                 selection = self.first_item_in_current_plugin_dir(instruments);
             }
             Some(NavItem::Item(plugin)) if enter_pressed => activate = Some(plugin),
+            Some(NavItem::Web(id)) if enter_pressed => {
+                super::super::web_tab::activate_entry(ui.ctx(), self, &id);
+            }
             _ => {}
         }
         if left_pressed {

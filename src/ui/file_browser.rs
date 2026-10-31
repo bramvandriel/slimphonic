@@ -407,6 +407,8 @@ mod effects_grouping_tests;
 #[cfg(test)]
 mod instrument_grouping_tests;
 
+#[cfg(test)]
+mod from_web_tests;
 /// Test-only: plugin tab tests.
 #[cfg(test)]
 mod plugin_tab_tests;

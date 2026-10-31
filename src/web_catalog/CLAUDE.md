@@ -113,7 +113,8 @@ checks it; no egui anywhere in it, each file one concern:
 - `github` — the inspector's Refresh: two unauthenticated API calls,
   once per 24 h, session memory only.
 - `refresh` — the signed catalogue refresh (C13). `PUBLIC_KEY` is Bram's minisign key
-  (id 97C258F2D52E3872; the secret key is offline with him). The Web tab's draw calls
+  (id 97C258F2D52E3872; the secret key is offline with him). The Web tab's draw and the
+  Instruments and Effects tabs' (their From web section) call
   `WebCatalog::refresh_catalog_if_due`: at most once a day across runs (the stamp file
   `last-check`), the worker fetches `linux.json.minisig` then `linux.json` from
   `raw.githubusercontent.com/bramvandriel/slimphonic-catalog/main/` (curl through `tools`,

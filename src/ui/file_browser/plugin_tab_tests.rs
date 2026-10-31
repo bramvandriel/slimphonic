@@ -72,7 +72,7 @@ fn the_effects_tab_keeps_its_own_selection_and_moves_it_with_the_arrows() {
     frame(&mut app, &ctx, vec![down]);
     match &app.browser_selection.effect {
         Some(NavItem::Item(p)) => assert!(!p.is_instrument(), "{} is an instrument", p.name()),
-        Some(NavItem::Dir(_)) => {}
+        Some(NavItem::Dir(_) | NavItem::Web(_)) => {}
         None => panic!("ArrowDown selects the first row"),
     }
     assert!(

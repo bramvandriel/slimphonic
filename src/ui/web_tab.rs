@@ -148,7 +148,7 @@ pub(crate) fn row_actions(status: &EntryStatus) -> Vec<RowAction> {
 }
 
 /// What a double-click does; an installed entry's belongs to the inspector (C8).
-fn double_click_action(status: &EntryStatus) -> Option<RowAction> {
+pub(in crate::ui) fn double_click_action(status: &EntryStatus) -> Option<RowAction> {
     match status {
         EntryStatus::NotInstalled => Some(RowAction::Install),
         EntryStatus::UpdateAvailable { .. } => Some(RowAction::Update),
@@ -254,8 +254,8 @@ pub(crate) fn closed_source_badge(ui: &mut egui::Ui) {
 }
 
 /// Everything one row draws, owned so the catalogue is free again before anything changes.
-struct Row {
-    id: String,
+pub(in crate::ui) struct Row {
+    pub(in crate::ui) id: String,
     kind: PluginKind,
     name: String,
     suffix: String,
@@ -274,7 +274,7 @@ struct Row {
     uninstall_note: Option<String>,
 }
 
-fn build_row(app: &SlimphonicApp, entry: &Entry) -> Row {
+pub(in crate::ui) fn build_row(app: &SlimphonicApp, entry: &Entry) -> Row {
     let status = row_status(&app.web_catalog, &entry.catalog_id);
     let (label, state_hover) = state_label(&status);
     let progress = download_fraction(&status);
@@ -325,7 +325,7 @@ pub(super) fn draw_download_bar(ui: &mut egui::Ui, fraction: f32) {
 }
 
 /// What a frame's clicks asked for; applied after the rows are drawn.
-enum Intent {
+pub(in crate::ui) enum Intent {
     Select(String),
     Do(String, RowAction),
     Details(String),
@@ -483,16 +483,85 @@ pub(super) fn draw_web_tab(ui: &mut egui::Ui, app: &mut SlimphonicApp) {
         app.dragging = drag;
     }
     for intent in intents {
-        match intent {
-            Intent::Select(id) => app.web_tab.selected_entry = Some(id),
-            Intent::Do(id, action) => apply(ui.ctx(), app, &id, action),
-            Intent::Details(id) => app.web_tab.inspector = Some(id),
+        if let Some(id) = apply_intent(ui.ctx(), app, intent) {
+            app.web_tab.selected_entry = Some(id);
         }
     }
     draw_download_confirm(ui.ctx(), app);
 }
 
-fn draw_one(
+/// Carries out one click's intent; a selection is the caller's (each list keeps its own), so
+/// it comes back as the entry's id.
+pub(in crate::ui) fn apply_intent(
+    ctx: &egui::Context,
+    app: &mut SlimphonicApp,
+    intent: Intent,
+) -> Option<String> {
+    match intent {
+        Intent::Select(id) => return Some(id),
+        Intent::Do(id, action) => apply(ctx, app, &id, action),
+        Intent::Details(id) => app.web_tab.inspector = Some(id),
+    }
+    None
+}
+
+/// Enter on a selected row: what a double-click does, else the inspector.
+pub(in crate::ui) fn activate_entry(ctx: &egui::Context, app: &mut SlimphonicApp, id: &str) {
+    match double_click_action(&row_status(&app.web_catalog, id)) {
+        Some(action) => apply(ctx, app, id, action),
+        None => app.web_tab.inspector = Some(id.to_string()),
+    }
+}
+
+/// Whether a catalogue entry still has something to do in the plugin tabs' "From web"
+/// section: everything but installed-and-current (or installed by the system or the user),
+/// which the plugin lists show under "Discovered".
+pub(in crate::ui) fn has_work_left(status: &EntryStatus) -> bool {
+    !matches!(
+        status,
+        EntryStatus::Installed(_)
+            | EntryStatus::InstalledBySystem(_)
+            | EntryStatus::InstalledByUser { .. }
+    )
+}
+
+/// The rows of an Instruments (`instruments`) or Effects tab's "From web" section: the
+/// entries of its kind or `Both` with work left that match `filter`, as (editor's picks,
+/// all other).
+pub(in crate::ui) fn from_web_rows(
+    app: &SlimphonicApp,
+    instruments: bool,
+    filter: &str,
+) -> (Vec<Row>, Vec<Row>) {
+    let kind = if instruments {
+        PluginKind::Instrument
+    } else {
+        PluginKind::Effect
+    };
+    let filter = if super::file_browser::search_active(filter) {
+        filter
+    } else {
+        ""
+    };
+    let (mut picks, mut others) = (Vec::new(), Vec::new());
+    for entry in listed(&app.web_catalog.catalog.plugins, filter, true) {
+        if entry.kind != kind && entry.kind != PluginKind::Both {
+            continue;
+        }
+        if !has_work_left(&row_status(&app.web_catalog, &entry.catalog_id)) {
+            continue;
+        }
+        let row = build_row(app, entry);
+        if entry.score.editors_pick {
+            picks.push(row);
+        } else {
+            others.push(row);
+        }
+    }
+    (picks, others)
+}
+
+pub(in crate::ui) fn draw_one(
     ui: &mut egui::Ui,
     row: &Row,
     selected: &Option<String>,
@@ -812,6 +881,37 @@ mod tests {
             None
         );
         assert_eq!(double_click_action(&EntryStatus::Installed(&r)), None);
+    }
+
+    #[test]
+    fn from_web_keeps_every_state_with_work_left_and_drops_the_installed_ones() {
+        let r = record("1");
+        let upd = EntryStatus::UpdateAvailable {
+            installed: &r,
+            latest: "2",
+        };
+        for (status, listed) in [
+            (EntryStatus::NotInstalled, true),
+            (EntryStatus::Busy(&JobState::Probing), true),
+            (EntryStatus::Busy(&JobState::Failed("x".into())), true),
+            (EntryStatus::Busy(&JobState::Cancelled), true),
+            (upd, true),
+            (EntryStatus::RestartToLoad(&r), true),
+            (EntryStatus::Quarantined, true),
+            (EntryStatus::LinkOnly("u"), true),
+            (EntryStatus::NeedsTool(Tool::SevenZ), true),
+            (EntryStatus::Installed(&r), false),
+            (EntryStatus::InstalledBySystem(PathBuf::new()), false),
+            (
+                EntryStatus::InstalledByUser {
+                    path: PathBuf::new(),
+                    version: None,
+                },
+                false,
+            ),
+        ] {
+            assert_eq!(has_work_left(&status), listed, "{status:?}");
+        }
     }
 
     fn embedded() -> crate::web_catalog::manifest::Validated<crate::web_catalog::manifest::Catalog>

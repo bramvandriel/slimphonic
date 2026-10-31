@@ -1,5 +1,6 @@
 //! Plugin rows: one row, its menu, the sections and category grouping, hidden and unloadable rows.
 
+use super::super::web_tab::{draw_one, Intent, Row};
 use super::*;
 
 /// Opens a plugin's web page in the system browser through egui's own
@@ -141,6 +142,10 @@ pub(super) struct PluginListCtx<'a, 'e> {
     pub(super) select: &'a mut Option<AnyPluginInfo>,
     pub(super) activate: &'a mut Option<AnyPluginInfo>,
     pub(super) env: &'a mut PluginRowEnv<'e>,
+    /// The "From web" rows' clicks, applied after the rows are drawn.
+    pub(super) web_intents: &'a mut Vec<Intent>,
+    /// The selected "From web" entry's id.
+    pub(super) selected_web: Option<&'a str>,
 }
 
 /// One "Native"/"Discovered" section of a plugin tab.
@@ -215,43 +220,7 @@ fn category_menu(ui: &mut egui::Ui, plugin: &AnyPluginInfo, env: &mut PluginRowE
     });
 }
 
-/// One plugin-list section drawn flat (a header and a filtered, ranked list in its own
-/// scroll area): every section of a tab while a query is typed, or when the tab lists
-/// nothing. Every row is appended to `order` in visual sequence for keyboard nav.
-pub(super) fn draw_plugin_list_section(
-    ui: &mut egui::Ui,
-    id_salt: &str,
-    section: &PluginSection<'_>,
-    filter: &str,
-    draw_empty: impl FnOnce(&mut egui::Ui),
-    cx: &mut PluginListCtx<'_, '_>,
-) {
-    let filtered: Vec<AnyPluginInfo> = filter_and_rank(section.plugins, filter, |p| p.name())
-        .into_iter()
-        .cloned()
-        .collect();
-    if filtered.is_empty() {
-        // `draw_empty` decides whether to draw anything, header included:
-        // an empty "Native" heading would read as a bug.
-        draw_empty(ui);
-        return;
-    }
-    ui.label(egui::RichText::new(section.title).weak());
-    egui::ScrollArea::vertical()
-        .id_salt(id_salt)
-        // Default `auto_shrink` is `true` on both axes: the area (and so
-        // its content's own `available_width()`, and where the vertical
-        // scrollbar actually sits) shrinks to whatever's currently the
-        // *widest row*, not the panel's real width -- so widening the
-        // resizable Browser pane never gave a row's own `.truncate()`
-        // any more room to work with, and the scrollbar drifted off the
-        // panel's real right edge. Never shrink horizontally; still
-        // shrink vertically, same as any ordinary scrollable list.
-        .auto_shrink([false, true])
-        .show(ui, |ui| draw_plugin_rows(ui, filtered, cx));
-}
-
-/// The "Hidden" section after "Native" and "Discovered": one flat list under a header that
+/// The "Hidden" section: one flat list under a header that
 /// is collapsed by default, the hidden plugins and then the files the scan could not load.
 /// While a query is typed the header is a plain label instead (a collapsed one would hide
 /// matches) and its saved open/closed state is left alone, as the Samples tab does. Draws
@@ -275,15 +244,14 @@ pub(super) fn draw_hidden_section(
         draw_plugin_rows(ui, shown, cx);
         draw_unloadable_rows(ui, &failed);
     };
-    if search_active(filter) {
-        ui.label(egui::RichText::new("Hidden").weak());
-        rows(ui);
-    } else {
-        egui::CollapsingHeader::new("Hidden")
-            .id_salt((id_salt, "hidden"))
-            .default_open(false)
-            .show(ui, rows);
-    }
+    entry_point(
+        ui,
+        (id_salt, "hidden"),
+        "Hidden",
+        search_active(filter),
+        false,
+        rows,
+    );
 }
 
 /// What a tab's "Hidden" section lists.
@@ -296,8 +264,10 @@ pub(super) struct HiddenRows<'a> {
 }
 
 impl HiddenRows<'_> {
-    pub(super) fn is_empty(&self) -> bool {
-        self.plugins.is_empty() && self.unloadable.is_empty()
+    /// Nothing in "Hidden" matches `filter`.
+    fn is_empty_for(&self, filter: &str) -> bool {
+        filter_and_rank(self.plugins, filter, |p| p.name()).is_empty()
+            && filter_and_rank(self.unloadable, filter, |p| &p.name).is_empty()
     }
 }
 
@@ -342,40 +312,134 @@ pub(super) fn plugins_by_group<'l>(
         .collect()
 }
 
-/// A tab's "Native" and "Discovered" sections in one scroll area, each either flat or split
-/// into collapsible groups (`section.grouped`). A group header's open/closed state is egui's
-/// persistent `CollapsingState` under an id salted per tab and section, like a sample
-/// library's; a collapsed group draws no rows, so keyboard navigation skips them. The flat
-/// "Hidden" section closes the same scroll area.
-pub(super) fn draw_grouped_plugin_sections(
+/// The "From web" section's rows: the catalogue entries of the tab's kind that still have
+/// something to do, the editor's picks apart from the rest.
+pub(super) struct WebRows<'a> {
+    pub(super) picks: &'a [Row],
+    pub(super) others: &'a [Row],
+}
+
+/// One entry point of a tab's tree (Native, Discovered, From web, Hidden, or a child of From
+/// web): a collapsible header, open or closed by default. While a query is typed it is a
+/// plain label instead and the saved open/closed state is left alone (a collapsed header
+/// would hide matches), as the Samples tab does.
+fn entry_point(
+    ui: &mut egui::Ui,
+    id: impl std::hash::Hash,
+    title: &str,
+    searching: bool,
+    default_open: bool,
+    body: impl FnOnce(&mut egui::Ui),
+) {
+    if searching {
+        ui.label(egui::RichText::new(title).weak());
+        body(ui);
+    } else {
+        egui::CollapsingHeader::new(title)
+            .id_salt(id)
+            .default_open(default_open)
+            .show(ui, body);
+    }
+}
+
+fn draw_web_rows(ui: &mut egui::Ui, rows: &[Row], cx: &mut PluginListCtx<'_, '_>) {
+    let selected = cx.selected_web.map(str::to_string);
+    for row in rows {
+        cx.order.push(NavItem::Web(row.id.clone()));
+        draw_one(ui, row, &selected, cx.active, cx.web_intents, cx.dragging);
+    }
+}
+
+/// A tab's tree in one scroll area: "Native" and "Discovered" (each flat or split into
+/// collapsible groups by `section.grouped`), "From web" (editor's picks, all other) and the
+/// flat "Hidden" list, in that order, each a collapsible entry point and a section only when
+/// it has rows. A query lists the matches flat under plain headings in every section. A
+/// group header's open/closed state is egui's persistent `CollapsingState` under an id
+/// salted per tab and section, like a sample library's; a collapsed header draws no rows, so
+/// keyboard navigation skips them. `draw_empty` runs when nothing at all is listed.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn draw_plugin_tree(
     ui: &mut egui::Ui,
     tab_salt: &str,
     sections: &[PluginSection<'_>],
     grouping: &Grouping<'_>,
+    web: &WebRows<'_>,
     hidden: &HiddenRows<'_>,
+    filter: &str,
+    draw_empty: impl FnOnce(&mut egui::Ui),
     cx: &mut PluginListCtx<'_, '_>,
 ) {
+    let searching = search_active(filter);
     egui::ScrollArea::vertical()
         .id_salt(format!("{tab_salt}_scroll"))
         .auto_shrink([false, true])
         .show(ui, |ui| {
+            let mut any = false;
             for section in sections {
-                if section.plugins.is_empty() {
+                let shown: Vec<AnyPluginInfo> =
+                    filter_and_rank(section.plugins, filter, |p| p.name())
+                        .into_iter()
+                        .cloned()
+                        .collect();
+                if shown.is_empty() {
                     continue;
                 }
-                ui.label(egui::RichText::new(section.title).weak());
-                if !section.grouped {
-                    draw_plugin_rows(ui, section.plugins.to_vec(), cx);
-                    continue;
-                }
-                for (group, members) in plugins_by_group(section.plugins, grouping) {
-                    egui::CollapsingHeader::new(group)
-                        .id_salt(category_header_id(tab_salt, section.title, group))
-                        .default_open(true)
-                        .show(ui, |ui| draw_plugin_rows(ui, members, cx));
-                }
+                any = true;
+                entry_point(
+                    ui,
+                    (tab_salt, "section", section.title),
+                    section.title,
+                    searching,
+                    true,
+                    |ui| {
+                        if searching || !section.grouped {
+                            draw_plugin_rows(ui, shown, cx);
+                            return;
+                        }
+                        for (group, members) in plugins_by_group(&shown, grouping) {
+                            egui::CollapsingHeader::new(group)
+                                .id_salt(category_header_id(tab_salt, section.title, group))
+                                .default_open(true)
+                                .show(ui, |ui| draw_plugin_rows(ui, members, cx));
+                        }
+                    },
+                );
             }
-            draw_hidden_section(ui, tab_salt, hidden, "", cx);
+            if !(web.picks.is_empty() && web.others.is_empty()) {
+                any = true;
+                entry_point(
+                    ui,
+                    (tab_salt, "from_web"),
+                    "From web",
+                    searching,
+                    false,
+                    |ui| {
+                        for (title, rows, open) in [
+                            ("Editor's picks", web.picks, true),
+                            ("All other", web.others, false),
+                        ] {
+                            if rows.is_empty() {
+                                continue;
+                            }
+                            entry_point(
+                                ui,
+                                (tab_salt, "from_web", title),
+                                title,
+                                searching,
+                                open,
+                                |ui| draw_web_rows(ui, rows, cx),
+                            );
+                        }
+                    },
+                );
+            }
+            if !hidden.is_empty_for(filter) {
+                any = true;
+                draw_hidden_section(ui, tab_salt, hidden, filter, cx);
+            }
+            if !any {
+                draw_empty(ui);
+            }
         });
 }
 

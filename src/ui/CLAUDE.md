@@ -115,6 +115,7 @@ Paths are relative to `src/`.
 | `ui/file_browser/handle_list_navigation_tests.rs` | Test-only: handle list navigation tests of the Browser. |
 | `ui/file_browser/heading_tests.rs` | Test-only: heading tests of the Browser. |
 | `ui/file_browser/library_dialog_tests.rs` | Test-only: library dialog tests of the Browser. |
+| `ui/file_browser/from_web_tests.rs` | Test-only: the plugin tabs' From web section (order, kinds, what leaves, filter, double-click, refresh). |
 | `ui/file_browser/plugin_tab_tests.rs` | Test-only: plugin tab tests of the Browser. |
 | `ui/file_browser/plugin_visibility_tests.rs` | Test-only: plugin visibility tests of the Browser. |
 | `ui/file_browser/project_section_tests.rs` | Test-only: project section tests of the Browser. |
@@ -150,7 +151,7 @@ Paths are relative to `src/`.
 | `ui/file_browser/navigation.rs` | `NavItem`, `BrowserSelection`, `handle_list_navigation`, the selected-row fill, `filter_and_rank`, `search_active`, `step_file_selection`. |
 | `ui/file_browser/sample_libraries.rs` | `SampleLibrary`, path remapping, `SampleDirCache`, the Samples tab library tree, the libraries manager window and its edits. |
 | `ui/file_browser/pickers.rs` | The standalone pickers: `draw_sample_picker`, `draw_file_picker` and its cached listing, `draw_folder_browser`, `FolderPick`, `dir_up_header`. |
-| `ui/file_browser/plugin_rows.rs` | A plugin row and its menu, sections, grouping, category menu, hidden and unloadable rows, `open_url`, `begin_plugin_drag`. |
+| `ui/file_browser/plugin_rows.rs` | A plugin row and its menu, the tab tree (`draw_plugin_tree`: Native, Discovered, From web, Hidden), grouping, category menu, hidden and unloadable rows, `open_url`, `begin_plugin_drag`. |
 | `ui/file_browser/plugin_tabs.rs` | The Insts and Effects tabs: `draw_plugin_tab`, the plugin and MIDI file browsers. |
 | `ui/file_browser/samples_tab.rs` | The Samples tab body: `draw_samples_tab`, the Project section, sample clip rows. |
 | `ui/file_browser/clips_tab.rs` | The Clips tab: `draw_clips_tab`, the clip colour menu, MIDI and generator rows. |
@@ -290,9 +291,14 @@ conversation, not ad hoc descriptions like "the left panel":
   only), `PluginListCtx` for the shared arguments, header ids salted per tab; the UI only
   calls the resolver. The Instruments and Effects tabs list "Native" (a plugin loaded from a
   bundled plugin's own directory, `AnyPluginInfo::is_bundled`, never by its "Slim " name),
-  "Discovered"
-  and then a third header, **"Hidden"**, collapsed by default (a plain label while a query is
-  typed, so matches show): plugins the user hid or the Editor's list hides, still draggable,
+  "Discovered" (both collapsible entry points, open by default), **"From web"** (closed by
+  default; "Editor's picks" and "All other" inside: the catalogue entries of the tab's kind or
+  `Both` that still have work left, i.e. everything but installed-and-current or installed by the
+  system or the user, drawn by the Web tab's own `draw_one` so Details, the closed-source badge,
+  the download confirmation, chips and drag all work; `web_tab::from_web_rows`, `NavItem::Web`,
+  Enter acts as a double-click; the tab also triggers the daily catalogue refresh) and then
+  **"Hidden"**, collapsed by default (every entry point is a plain label while a query is
+  typed, so matches show; the filter covers From web by name, vendor and description): plugins the user hid or the Editor's list hides, still draggable,
   then the library files the scan could not load (`SlimphonicApp::unloadable_plugins`), in
   both tabs since a file that failed says nothing of what it holds: greyed (a disabled ui),
   "⚠ <file name>", never selectable, draggable or in the keyboard order, the format and
