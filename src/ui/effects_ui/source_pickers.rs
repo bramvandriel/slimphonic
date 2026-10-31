@@ -1,0 +1,508 @@
+//! The wrapper bar's source pickers: a slot's sidechain or MIDI-in source, and the MIDI input claim picker.
+
+use super::*;
+
+/// The wrapper bar's "Sidechain: [source]" or "MIDI in: [source]" dropdown
+/// (`kind`): which track feeds this slot's sidechain, or sends it notes.
+/// The MIDI one lists only Instrument tracks (a Schrittmacher on one
+/// qualifies), has no "(not routed)" row (a pick without its rope is
+/// cleared, `sync_midi_inputs`), and says "New MIDI input:". The sidechain
+/// one lists the tracks routed into `owner`, then
+/// under "New sidechain input:" every other track that could be routed in;
+/// picking one of those asks the caller (the return value) for a gain-0 route
+/// plus the source, since the picker cannot reach the app. A source that
+/// is no longer routed in stays selected (it still feeds the detector, so a
+/// removed cable never silently changes the sound, and undoing the removal
+/// restores it), marked "(not routed)"; picking None or a routed track
+/// replaces it. The list is a bar picker on `layer`, so it shows above a
+/// docked plugin GUI.
+pub(super) fn draw_slot_source_picker(
+    ui: &mut egui::Ui,
+    slot: &Arc<effects::EffectSlot>,
+    owner: crate::RouteTarget,
+    picks: &[SidechainPick],
+    layer: BarLayer,
+    kind: SlotInput,
+    steps: &mut Vec<EffectStep>,
+) -> Option<u64> {
+    let options = slot_source_options(picks, owner, kind);
+    let current = slot.input(kind).get();
+    let mut selection = sidechain_selection(picks, &options, current);
+    if let (SlotInput::Midi, SidechainSelection::NotRouted(_)) = (kind, &selection) {
+        selection = SidechainSelection::None;
+    }
+    let rows = slot_source_rows(picks, owner, kind, &selection);
+    let warn = ui.visuals().warn_fg_color;
+    let weak = ui.visuals().weak_text_color();
+    let pick_text = |t: &SidechainPick| {
+        let text = egui::RichText::new(&t.name);
+        match t.color {
+            Some(color) => text.color(color),
+            None => text,
+        }
+    };
+    let not_routed_text =
+        |t: &SidechainPick| egui::RichText::new(format!("{} (not routed)", t.name)).color(warn);
+    let selected_text = match selection {
+        SidechainSelection::None => egui::RichText::new("None"),
+        SidechainSelection::Routed(t) => pick_text(t),
+        SidechainSelection::NotRouted(t) => not_routed_text(t),
+    };
+    let (label, popup_name, new_label) = match kind {
+        SlotInput::Sidechain => ("Sidechain:", "sidechain_source", "New sidechain input:"),
+        SlotInput::Midi => ("MIDI in:", "midi_source", "New MIDI input:"),
+    };
+    ui.label(bar_text(label));
+    let popup_id = ui.make_persistent_id((popup_name, slot.id));
+    let open = ui.memory(|m| m.is_popup_open(popup_id));
+    let combo = combo_button(ui, selected_text, open, SIDECHAIN_COMBO_WIDTH);
+    if combo.clicked() {
+        ui.memory_mut(|m| m.toggle_popup(popup_id));
+    }
+    let items: Vec<PickerItem> = rows
+        .iter()
+        .map(|row| match row {
+            SidechainRow::None => PickerItem::new("None", current.is_none()),
+            SidechainRow::Routed(t) | SidechainRow::New(t) => {
+                PickerItem::new(pick_text(t), current == Some(t.id))
+            }
+            SidechainRow::NotRouted(t) => PickerItem::new(not_routed_text(t), true).inert(),
+            SidechainRow::NoneYet => PickerItem::new(
+                egui::RichText::new("(none connected yet)").color(weak),
+                false,
+            )
+            .inert(),
+            SidechainRow::Separator => PickerItem::separator(),
+            SidechainRow::NewLabel => {
+                PickerItem::new(egui::RichText::new(new_label).color(weak), false).inert()
+            }
+        })
+        .collect();
+    let picked = super::super::wrapper_overlay::bar_picker(
+        ui,
+        layer,
+        popup_id,
+        &combo,
+        SIDECHAIN_COMBO_WIDTH,
+        &items,
+    );
+    let mut new_source = None;
+    match picked.and_then(|i| rows.get(i)) {
+        Some(SidechainRow::None) => {
+            steps.push(EffectStep::Source(slot.id, kind, current));
+            slot.set_source(kind, None)
+        }
+        Some(SidechainRow::Routed(t)) => {
+            steps.push(EffectStep::Source(slot.id, kind, current));
+            slot.set_source(kind, Some(t.id))
+        }
+        Some(SidechainRow::New(t)) => new_source = Some(t.id),
+        _ => {}
+    }
+    #[cfg(test)]
+    {
+        let probed = ui.ctx().data(|d| {
+            d.get_temp::<Vec<egui::Rect>>(super::super::wrapper_overlay::row_probe_id(popup_id))
+        });
+        if ui.memory(|m| m.is_popup_open(popup_id)) {
+            for (row, rect) in rows.iter().zip(probed.unwrap_or_default()) {
+                match row {
+                    SidechainRow::None => record_sidechain_probe(ui.ctx(), None, rect),
+                    SidechainRow::Routed(t) | SidechainRow::New(t) => {
+                        record_sidechain_probe(ui.ctx(), Some(t.id), rect)
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    let hover = match (kind, selection) {
+        (SlotInput::Midi, _) => "Instrument tracks routed into this one send it their \
+              notes, in step with its audio. A track under \"New MIDI input\" gets \
+              a silent (0 %) route into this one when picked; erasing the cable \
+              clears the choice."
+            .to_string(),
+        (_, SidechainSelection::NotRouted(t)) => format!(
+            "{} still feeds this sidechain but is no longer routed into this \
+             track. Route it in again in the Mixer, or pick another source.",
+            t.name
+        ),
+        _ => "Tracks routed into this one, at any level. A track under \"New \
+              sidechain input\" gets a silent (0 %) route into this one when \
+              picked: it feeds the sidechain without being heard."
+            .to_string(),
+    };
+    #[cfg(test)]
+    ui.ctx()
+        .data_mut(|d| d.insert_temp(egui::Id::new(SIDECHAIN_COMBO_PROBE_ID), combo.rect));
+    let combo_response = super::super::wrapper_overlay::hover_text(combo, layer, hover);
+    // The source was cleared because its track was deleted; the badge
+    // stays until the dropdown is next opened.
+    if slot.sidechain.cleared.load(Ordering::Relaxed) {
+        if combo_response.clicked() {
+            slot.sidechain.cleared.store(false, Ordering::Relaxed);
+        } else {
+            super::super::wrapper_overlay::hover_text(
+                ui.colored_label(warn, icons::WARNING),
+                layer,
+                "The sidechain source track was deleted.",
+            );
+        }
+    }
+    new_source
+}
+
+/// A dropdown's closed look, `width` wide, as egui's combo box draws it:
+/// `text` at the left, truncated, and the arrow at the right; lit while
+/// its list is `open`.
+fn combo_button(ui: &mut egui::Ui, text: egui::RichText, open: bool, width: f32) -> egui::Response {
+    let height = ui.spacing().interact_size.y;
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::click());
+    if ui.is_rect_visible(rect) {
+        let visuals = if open {
+            ui.visuals().widgets.open
+        } else {
+            *ui.style().interact(&response)
+        };
+        let painter = ui.painter();
+        painter.rect(
+            rect.expand(visuals.expansion),
+            visuals.rounding,
+            visuals.weak_bg_fill,
+            visuals.bg_stroke,
+        );
+        let inner = rect.shrink2(ui.spacing().button_padding);
+        let icon = egui::Vec2::splat(ui.spacing().icon_width);
+        let galley = egui::WidgetText::from(text).into_galley(
+            ui,
+            Some(egui::TextWrapMode::Truncate),
+            inner.width() - ui.spacing().icon_spacing - icon.x,
+            egui::TextStyle::Button,
+        );
+        let text_pos = egui::Align2::LEFT_CENTER
+            .align_size_within_rect(galley.size(), inner)
+            .min;
+        painter.galley(text_pos, galley, visuals.text_color());
+        // egui's own combo arrow: a downward triangle in the icon's box.
+        let icon_rect = egui::Align2::RIGHT_CENTER.align_size_within_rect(icon, inner);
+        let arrow = egui::Rect::from_center_size(
+            icon_rect.center(),
+            egui::vec2(icon_rect.width() * 0.7, icon_rect.height() * 0.45),
+        );
+        painter.add(egui::Shape::convex_polygon(
+            vec![arrow.left_top(), arrow.right_top(), arrow.center_bottom()],
+            visuals.fg_stroke.color,
+            egui::Stroke::NONE,
+        ));
+    }
+    response
+}
+
+/// Tests only: where the dropdown and each of its entries (`None` = the
+/// "None" entry) were drawn last frame, so a test can click them.
+#[cfg(test)]
+pub(super) const SIDECHAIN_COMBO_PROBE_ID: &str = "sidechain_combo_probe";
+#[cfg(test)]
+pub(super) const SIDECHAIN_ENTRY_PROBE_ID: &str = "sidechain_entry_probe";
+
+#[cfg(test)]
+fn record_sidechain_probe(ctx: &egui::Context, entry: Option<u64>, rect: egui::Rect) {
+    ctx.data_mut(|d| {
+        d.get_temp_mut_or_default::<Vec<(Option<u64>, egui::Rect)>>(egui::Id::new(
+            SIDECHAIN_ENTRY_PROBE_ID,
+        ))
+        .push((entry, rect))
+    });
+}
+
+/// One device the "Claim MIDI" list offers.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ClaimDevice {
+    pub id: crate::midi::DeviceId,
+    pub label: String,
+    pub present: bool,
+}
+
+/// The list's devices: connected ones, then remembered absent ones, the
+/// computer keyboard last.
+pub(crate) fn claim_devices(registry: &crate::midi::DeviceRegistry) -> Vec<ClaimDevice> {
+    let row = |e: &crate::midi::DeviceEntry, keyboard: bool| ClaimDevice {
+        id: e.id.clone(),
+        label: if keyboard {
+            e.id.as_str().to_string()
+        } else {
+            e.id.short_label().to_string()
+        },
+        present: e.present,
+    };
+    let mut rows: Vec<ClaimDevice> = registry
+        .listed()
+        .into_iter()
+        .map(|e| row(e, false))
+        .collect();
+    rows.extend(registry.keyboard().map(|e| row(e, true)));
+    rows
+}
+
+/// The list's rows: one per device, the device a track claims but the
+/// registry does not know appended as absent.
+pub(super) fn claim_entries(
+    devices: &[ClaimDevice],
+    claims: &[crate::midi::routing::MidiClaim],
+) -> Vec<ClaimDevice> {
+    let mut all = devices.to_vec();
+    for claim in claims {
+        if !all.iter().any(|d| d.id == claim.device) {
+            all.push(ClaimDevice {
+                id: claim.device.clone(),
+                label: claim.device.short_label().to_string(),
+                present: false,
+            });
+        }
+    }
+    all
+}
+
+/// The instrument wrapper bar's "Claim MIDI: [summary]" dropdown: the devices
+/// this track always hears, as a check list. Checking one takes that
+/// device out of the pool that follows the focus track. Returns the check
+/// toggled this frame, applied after the frame as one undo step.
+pub(super) fn draw_claim_picker(
+    ui: &mut egui::Ui,
+    track_id: u64,
+    claims: &[crate::midi::routing::MidiClaim],
+    devices: &[ClaimDevice],
+    layer: BarLayer,
+) -> Option<crate::midi::routing::ClaimAction> {
+    ui.label(bar_text("Claim MIDI:"));
+    let popup_id = ui.make_persistent_id(("midi_claims", track_id));
+    let open = ui.memory(|m| m.is_popup_open(popup_id));
+    let summary = crate::midi::routing::claim_summary(claims);
+    let combo = combo_button(
+        ui,
+        egui::RichText::new(summary),
+        open,
+        SIDECHAIN_COMBO_WIDTH,
+    );
+    let combo = super::super::wrapper_overlay::hover_text(
+        combo,
+        layer,
+        "Devices this track always hears. A claimed device no longer follows the focus track.",
+    );
+    if combo.clicked() {
+        ui.memory_mut(|m| m.toggle_popup(popup_id));
+    }
+    let weak = ui.visuals().weak_text_color();
+    let entries = claim_entries(devices, claims);
+    let items: Vec<PickerItem> = entries
+        .iter()
+        .map(|device| {
+            let name = if device.present {
+                device.label.clone()
+            } else {
+                format!("{} (not connected)", device.label)
+            };
+            let text = egui::RichText::new(name);
+            let text = if device.present {
+                text
+            } else {
+                text.color(weak)
+            };
+            let on = claims.iter().any(|c| c.device == device.id);
+            PickerItem::new(text, on)
+        })
+        .collect();
+    let picked = super::super::wrapper_overlay::bar_picker(
+        ui,
+        layer,
+        popup_id,
+        &combo,
+        SIDECHAIN_COMBO_WIDTH,
+        &items,
+    )?;
+    let device = entries.get(picked)?;
+    let on = !claims.iter().any(|c| c.device == device.id);
+    Some(crate::midi::routing::ClaimAction {
+        track_id,
+        device: device.id.clone(),
+        on,
+    })
+}
+
+/// The sidechain dropdown's fixed width, so a long track name can't widen
+/// the wrapper bar past a narrow panel.
+const SIDECHAIN_COMBO_WIDTH: f32 = 110.0;
+
+/// One track as the sidechain dropdown sees it.
+pub(crate) struct SidechainPick {
+    pub id: u64,
+    pub name: String,
+    /// `Track::color`, what the Tracks pane draws.
+    pub color: Option<egui::Color32>,
+    pub kind: crate::TrackKind,
+    /// Where this one's output is routed, at any gain: the Mixer's
+    /// "Sidechain to ..." is a gain-0 route.
+    pub routes_to: Vec<crate::RouteTarget>,
+}
+
+/// Every track as the sidechain dropdowns see it, in track order.
+pub(crate) fn sidechain_picks(tracks: &[crate::Track]) -> Vec<SidechainPick> {
+    tracks
+        .iter()
+        .map(|t| SidechainPick {
+            id: t.id,
+            name: t.name.clone(),
+            color: t.display_color(),
+            kind: t.kind,
+            routes_to: t.route_targets.iter().map(|edge| edge.target).collect(),
+        })
+        .collect()
+}
+
+/// What the sidechain dropdown shows as selected.
+#[derive(Debug, PartialEq)]
+pub(super) enum SidechainSelection<'a> {
+    None,
+    Routed(&'a SidechainPick),
+    /// Selected, but no longer among `sidechain_options`.
+    NotRouted(&'a SidechainPick),
+}
+
+impl std::fmt::Debug for SidechainPick {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "SidechainPick({})", self.id)
+    }
+}
+
+impl PartialEq for SidechainPick {
+    fn eq(&self, other: &Self) -> bool {
+        self.id == other.id
+    }
+}
+
+pub(super) fn sidechain_selection<'a>(
+    picks: &'a [SidechainPick],
+    options: &[&'a SidechainPick],
+    current: Option<u64>,
+) -> SidechainSelection<'a> {
+    let Some(id) = current else {
+        return SidechainSelection::None;
+    };
+    if let Some(t) = options.iter().find(|t| t.id == id) {
+        return SidechainSelection::Routed(t);
+    }
+    // A deleted source track was already cleared on deletion.
+    match picks.iter().find(|t| t.id == id) {
+        Some(t) => SidechainSelection::NotRouted(t),
+        None => SidechainSelection::None,
+    }
+}
+
+/// `owner` and everything it feeds, directly or through buses.
+fn sidechain_downstream(
+    picks: &[SidechainPick],
+    owner: crate::RouteTarget,
+) -> Vec<crate::RouteTarget> {
+    let mut downstream = vec![owner];
+    let mut i = 0;
+    while let Some(&target) = downstream.get(i) {
+        let crate::RouteTarget::Track(id) = target else {
+            i += 1;
+            continue;
+        };
+        if let Some(t) = picks.iter().find(|t| t.id == id) {
+            for &target in &t.routes_to {
+                if !downstream.contains(&target) {
+                    downstream.push(target);
+                }
+            }
+        }
+        i += 1;
+    }
+    downstream
+}
+
+/// The sources the dropdown offers an effect on `owner` (a track or Master)
+/// for the input `kind`: the tracks routed into `owner` (any gain), in
+/// track order, that `offers` (the sidechain: any but an Automation track,
+/// which is never audio) and any track `owner` also feeds, directly or through
+/// buses -- a routing cycle that would loop `owner`'s own output back
+/// into its detector.
+pub(super) fn slot_source_options(
+    picks: &[SidechainPick],
+    owner: crate::RouteTarget,
+    kind: SlotInput,
+) -> Vec<&SidechainPick> {
+    let downstream = sidechain_downstream(picks, owner);
+    picks
+        .iter()
+        .filter(|t| t.routes_to.contains(&owner))
+        .filter(|t| !downstream.contains(&crate::RouteTarget::Track(t.id)))
+        .filter(|t| offers(kind, t.kind))
+        .collect()
+}
+
+/// Whether a track of `track_kind` can be a source of `kind`: the sidechain
+/// takes any audio-making track, MIDI only Instrument tracks (Groups are
+/// not offered in v1).
+pub(crate) fn offers(kind: SlotInput, track_kind: crate::TrackKind) -> bool {
+    match kind {
+        SlotInput::Sidechain => track_kind != crate::TrackKind::Automation,
+        SlotInput::Midi => track_kind == crate::TrackKind::Instrument,
+    }
+}
+
+/// The tracks that could become a new sidechain input of `owner`: every one
+/// that makes audio and is not routed in already, `owner` itself or
+/// downstream of it (a route from there would loop).
+fn slot_source_new(
+    picks: &[SidechainPick],
+    owner: crate::RouteTarget,
+    kind: SlotInput,
+) -> Vec<&SidechainPick> {
+    let downstream = sidechain_downstream(picks, owner);
+    picks
+        .iter()
+        .filter(|t| !t.routes_to.contains(&owner))
+        .filter(|t| !downstream.contains(&crate::RouteTarget::Track(t.id)))
+        .filter(|t| offers(kind, t.kind))
+        .collect()
+}
+
+/// One row of the sidechain dropdown, in the order shown.
+#[derive(Debug, PartialEq)]
+pub(super) enum SidechainRow<'a> {
+    None,
+    Routed(&'a SidechainPick),
+    /// The selected source that is no longer routed in; only to read.
+    NotRouted(&'a SidechainPick),
+    /// Shown in place of the routed sources when there are none.
+    NoneYet,
+    Separator,
+    NewLabel,
+    New(&'a SidechainPick),
+}
+
+pub(super) fn slot_source_rows<'a>(
+    picks: &'a [SidechainPick],
+    owner: crate::RouteTarget,
+    kind: SlotInput,
+    selection: &SidechainSelection<'a>,
+) -> Vec<SidechainRow<'a>> {
+    let mut rows = vec![SidechainRow::None];
+    let options = slot_source_options(picks, owner, kind);
+    rows.extend(options.iter().map(|&t| SidechainRow::Routed(t)));
+    if let SidechainSelection::NotRouted(t) = selection {
+        rows.push(SidechainRow::NotRouted(t));
+    }
+    if options.is_empty() {
+        rows.push(SidechainRow::NoneYet);
+    }
+    let new = slot_source_new(picks, owner, kind);
+    if !new.is_empty() {
+        rows.push(SidechainRow::Separator);
+        rows.push(SidechainRow::NewLabel);
+        rows.extend(new.into_iter().map(SidechainRow::New));
+    }
+    rows
+}

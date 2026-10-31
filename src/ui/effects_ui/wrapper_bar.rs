@@ -1,0 +1,560 @@
+//! The plugin wrapper window's bar: tab strip, window sizing, the GUI scale and keyboard pills, the external-window button, the editor retry pill and their pick appliers.
+
+use super::*;
+
+/// The wrapper bar's panel: the default top panel's frame with 2 pt more room above the
+/// tabs, and no separator line under it (the tab strip's own baseline is the only line).
+pub(in crate::ui) fn wrapper_bar_panel(
+    ctx: &egui::Context,
+    id: &'static str,
+) -> egui::TopBottomPanel {
+    let frame = egui::Frame::side_top_panel(&ctx.style()).inner_margin(egui::Margin {
+        left: 8.0,
+        right: 8.0,
+        top: 4.0,
+        bottom: 2.0,
+    });
+    egui::TopBottomPanel::top(id)
+        .exact_height(WRAPPER_BAR_HEIGHT)
+        .frame(frame)
+        .show_separator_line(false)
+}
+
+/// A plain label on the wrapper bar's fill (`theme::wrapper_bar_fill`), in the
+/// panels' plain light grey.
+pub(super) fn bar_text(text: impl Into<String>) -> egui::RichText {
+    egui::RichText::new(text).color(theme::plain_text_color())
+}
+
+/// The first tab of every wrapper, instrument or effect alike: "Native" for a
+/// plugin's own GUI, "Slimphonic" for a bundled plugin's host-drawn panel, none
+/// (Generic alone) for a plugin with neither.
+pub(crate) fn wrapper_first_tab(gui_supported: bool, has_own_panel: bool) -> Option<&'static str> {
+    if gui_supported {
+        Some("Native")
+    } else if has_own_panel {
+        Some("Slimphonic")
+    } else {
+        None
+    }
+}
+
+/// The tab a wrapper shows until the user picks one: its first tab, if it has one.
+pub(super) fn default_wrapper_tab(first_tab: Option<&str>) -> crate::WrapperTab {
+    if first_tab.is_some() {
+        crate::WrapperTab::Native
+    } else {
+        crate::WrapperTab::Generic
+    }
+}
+
+/// What `wrapper_tab_strip` drew: the tab clicked, and the bar's fill and baseline
+/// (only the tests read those).
+pub(super) struct WrapperStrip {
+    pub(super) clicked: Option<crate::WrapperTab>,
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(super) fill: egui::Rect,
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(super) baseline: (egui::Rangef, f32),
+}
+
+/// The wrapper bar's tab strip every editor window draws: `first_label`
+/// (`wrapper_first_tab`) beside Generic, or Generic alone (permanently
+/// active) when there is no first view. The bar stands out from the window:
+/// `theme::wrapper_bar_fill` from the window's top edge down to the baseline,
+/// and the baseline edge to edge, both over the bar panel's whole width
+/// (its clip rect), behind everything the bar draws after the strip.
+pub(super) fn wrapper_tab_strip(
+    ui: &mut egui::Ui,
+    first_label: Option<&str>,
+    effective: crate::WrapperTab,
+    accent: egui::Color32,
+) -> WrapperStrip {
+    let (labels, selected): (Vec<&str>, usize) = match first_label {
+        Some(label) => (
+            vec![label, "Generic"],
+            usize::from(effective == crate::WrapperTab::Generic),
+        ),
+        None => (vec!["Generic"], 0),
+    };
+    let strip = wrapper_bar_strip(ui, &labels, selected, accent);
+    let clicked = strip.clicked.map(|i| {
+        if first_label.is_some() && i == 0 {
+            crate::WrapperTab::Native
+        } else {
+            crate::WrapperTab::Generic
+        }
+    });
+    WrapperStrip {
+        clicked,
+        fill: strip.fill,
+        baseline: strip.baseline,
+    }
+}
+
+/// What `wrapper_bar_strip` drew: the index of the tab clicked, the bar's fill and baseline.
+pub(in crate::ui) struct BarStrip {
+    pub clicked: Option<usize>,
+    pub fill: egui::Rect,
+    pub baseline: (egui::Rangef, f32),
+}
+
+/// A wrapper bar's tab strip over any `labels`, the one every editor window and the Online
+/// libraries' window draw (`wrapper_tab_strip` is its plugin form).
+pub(in crate::ui) fn wrapper_bar_strip(
+    ui: &mut egui::Ui,
+    labels: &[&str],
+    selected: usize,
+    accent: egui::Color32,
+) -> BarStrip {
+    // Painted once the baseline is known, but behind the tabs.
+    let fill_slot = ui.painter().add(egui::Shape::Noop);
+    let bar = ui.clip_rect();
+    // The tabs belong to the panel below them, not to the grey bar: each is
+    // filled with the window's own background, with the plain strip's
+    // colours (the open tab's label in the plugin's accent).
+    let line = ui.visuals().widgets.noninteractive.bg_stroke.color;
+    let style = TabStyle {
+        selected_label: accent,
+        selected_border: line,
+        other: ui.visuals().weak_text_color(),
+        other_border: line,
+        line,
+        baseline: bar.x_range(),
+        fill: Some(ui.visuals().panel_fill),
+    };
+    let strip = tab_strip_styled(ui, labels, selected, TAB_STRIP_HEIGHT, style);
+    let fill = egui::Rect::from_x_y_ranges(
+        bar.x_range(),
+        bar.top()..=strip.baseline_y - TAB_STROKE_WIDTH / 2.0,
+    );
+    ui.painter().set(
+        fill_slot,
+        egui::Shape::rect_filled(fill, 0.0, theme::wrapper_bar_fill()),
+    );
+    BarStrip {
+        clicked: strip.clicked,
+        fill,
+        baseline: (bar.x_range(), strip.baseline_y),
+    }
+}
+
+/// `egui::Frame::central_panel`'s default `inner_margin`; the wrapper's
+/// target size adds it back so the reserved content rect isn't too small.
+pub(in crate::ui) const CENTRAL_PANEL_MARGIN: f32 = 8.0;
+
+/// The largest share of the monitor a wrapper window may take.
+pub(super) const MAX_WRAPPER_SCREEN_SHARE: f32 = 0.9;
+
+/// The most physical pixels a native GUI may have so that its wrapper
+/// (GUI + bar + margins) stays within `MAX_WRAPPER_SCREEN_SHARE` of a
+/// monitor of `monitor` points.
+pub(super) fn max_native_size_on(monitor: egui::Vec2, ppp: f32) -> (u32, u32) {
+    let content = monitor * MAX_WRAPPER_SCREEN_SHARE - wrapper_window_size(egui::Vec2::ZERO);
+    (
+        (content.x * ppp).floor().max(1.0) as u32,
+        (content.y * ppp).floor().max(1.0) as u32,
+    )
+}
+
+/// `max_native_size_on` for `ctx`'s monitor; `None` until egui knows it.
+pub(super) fn max_native_size(ctx: &egui::Context) -> Option<(u32, u32)> {
+    let monitor = ctx.input(|i| i.viewport().monitor_size)?;
+    Some(max_native_size_on(monitor, ctx.pixels_per_point()))
+}
+
+/// The wrapper window's logical size for a native GUI of `native_size`
+/// physical pixels: the GUI plus the wrapper bar and panel margin at
+/// `ppp`. Shared by the snap-to-native-size on embed and the min-size
+/// floor for a non-resizable plugin.
+pub(super) fn wrapper_size_for_native(native_size: (u32, u32), ppp: f32) -> egui::Vec2 {
+    wrapper_window_size(egui::vec2(
+        native_size.0 as f32 / ppp,
+        native_size.1 as f32 / ppp,
+    ))
+}
+
+/// `wrapper_size_for_native` for a size a plugin asked for after the first open, within `max`.
+pub(super) fn capped_wrapper_size(
+    native_size: (u32, u32),
+    max: Option<(u32, u32)>,
+    ppp: f32,
+) -> egui::Vec2 {
+    let size = max.map_or(native_size, |max| {
+        crate::plugin_gui::cap_native_size(native_size, max)
+    });
+    wrapper_size_for_native(size, ppp)
+}
+
+/// After any plugin's GUI is destroyed, no GUI is created for this long: a
+/// fast destroy-then-recreate crashed Vital's EGL surface setup (`abort()`),
+/// and plugin libraries share process-wide driver state.
+pub(super) const GUI_RECREATE_COOLDOWN_SECS: f64 = 0.5;
+
+/// Whether the recreate cooldown after the last GUI destroy is over at `now`.
+pub(super) fn gui_cooldown_elapsed(any_gui_destroyed_at: Option<f64>, now: f64) -> bool {
+    any_gui_destroyed_at.is_none_or(|destroyed_at| now - destroyed_at >= GUI_RECREATE_COOLDOWN_SECS)
+}
+
+/// The scale a plugin's native GUI is created at: the user's choice for this
+/// plugin in percent (the wrapper bar's scale pill, `PluginPrefs::gui_scale`),
+/// else the display scale. Sizes stay physical pixels either way, so the
+/// wrapper still converts them with the window's own `ppp`.
+pub(crate) fn native_gui_scale(percent: Option<u16>, ppp: f32) -> f32 {
+    percent.map_or(ppp, |p| f32::from(p) / 100.0)
+}
+
+/// The native GUI's size before its wrapper's viewport is drawn, for the
+/// viewport builder: `create` (idempotent) once the recreate cooldown is
+/// over, else the last size this viewport learned. Creating during the
+/// cooldown would undo it for a GUI the scale pill just threw away; and a
+/// builder without the size leaves an open window's size alone.
+pub(super) fn native_size_hint(
+    ctx: &egui::Context,
+    viewport_id: egui::ViewportId,
+    any_gui_destroyed_at: Option<f64>,
+    create: impl FnOnce() -> Option<(u32, u32)>,
+) -> Option<(u32, u32)> {
+    let id = egui::Id::new("native_size_hint").with(viewport_id);
+    let now = ctx.input(|i| i.time);
+    if !gui_cooldown_elapsed(any_gui_destroyed_at, now) {
+        return ctx.memory(|m| m.data.get_temp::<(u32, u32)>(id));
+    }
+    let size = create();
+    if let Some(size) = size {
+        ctx.memory_mut(|m| m.data.insert_temp(id, size));
+    }
+    size
+}
+
+/// Whether a native GUI's size is unknown only because the recreate cooldown
+/// holds its creation back: its wrapper's builder then gives no size, so an
+/// open window keeps its own instead of jumping to the no-size guess.
+pub(super) fn native_size_unknown_in_cooldown(
+    ctx: &egui::Context,
+    gui_supported: bool,
+    native_size_hint: Option<(u32, u32)>,
+    any_gui_destroyed_at: Option<f64>,
+) -> bool {
+    gui_supported
+        && native_size_hint.is_none()
+        && !gui_cooldown_elapsed(any_gui_destroyed_at, ctx.input(|i| i.time))
+}
+
+/// The scale pill's text for a choice (`plugin_prefs::GUI_SCALE_CHOICES`).
+fn gui_scale_label(percent: Option<u16>) -> String {
+    match percent {
+        None => "Auto".to_string(),
+        Some(p) => format!("{p} %"),
+    }
+}
+
+/// The scale pill's hover; `size_fallback` adds that this plugin ignores the
+/// host's scale and is sized by it instead.
+pub(super) fn gui_scale_hover(display: f32, size_fallback: bool) -> String {
+    let mut text = format!(
+        "The scale this plugin draws its own window at, remembered for this \
+         plugin. Auto follows the display scale ({display} %); some plugins \
+         zoom on top of it themselves (Surge XT)."
+    );
+    if size_fallback {
+        text.push_str(" (scaled by size: this plugin ignores the host scale)");
+    }
+    text
+}
+
+/// What the wrapper bar's scale pill drew and picked.
+pub(super) struct ScalePill {
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(super) rect: egui::Rect,
+    /// A choice other than `current`: `Some(None)` is Auto.
+    pub(super) picked: Option<Option<u16>>,
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(super) popup_id: egui::Id,
+}
+
+/// The wrapper bar's native-GUI scale pill: the current choice
+/// (`GUI_SCALE_CHOICES`), opening the four in the house picker. Only while
+/// the Native tab shows a plugin's own GUI (`native_shown`); draws nothing
+/// otherwise. A pick is remembered per plugin (`PluginPrefs::set_gui_scale`)
+/// and the GUI is created anew at it (`destroy_native_gui_for_rescale`):
+/// plugins answer a live `set_scale`/`setContentScaleFactor` unevenly (a JUCE
+/// editor relayouts only on the host's `onSize`, DPF applies it late), a
+/// fresh GUI always reads it before its first size.
+pub(super) fn gui_scale_pill(
+    ui: &mut egui::Ui,
+    id_salt: impl std::hash::Hash,
+    native_shown: bool,
+    layer: BarLayer,
+    current: Option<u16>,
+    size_fallback: bool,
+) -> Option<ScalePill> {
+    if !native_shown {
+        return None;
+    }
+    let labels: Vec<String> = crate::plugin_prefs::GUI_SCALE_CHOICES
+        .iter()
+        .map(|c| gui_scale_label(*c))
+        .collect();
+    let label_refs: Vec<&str> = labels.iter().map(String::as_str).collect();
+    let width = super::super::widgets::pill_width_for(ui, &label_refs);
+    let popup_id = ui.make_persistent_id(("gui_scale_popup", id_salt));
+    let open = ui.memory(|m| m.is_popup_open(popup_id));
+    let display = (ui.ctx().pixels_per_point() * 100.0).round();
+    let response = super::super::wrapper_overlay::hover_text(
+        super::super::widgets::button_pill(ui, &gui_scale_label(current), open, width),
+        layer,
+        gui_scale_hover(display, size_fallback),
+    );
+    if response.clicked() {
+        ui.memory_mut(|m| m.toggle_popup(popup_id));
+    }
+    let items: Vec<PickerItem> = crate::plugin_prefs::GUI_SCALE_CHOICES
+        .iter()
+        .zip(&labels)
+        .map(|(choice, label)| {
+            let text = if choice.is_none() {
+                format!("{label} ({display} %)")
+            } else {
+                label.clone()
+            };
+            PickerItem::new(text, *choice == current)
+        })
+        .collect();
+    let picked =
+        super::super::wrapper_overlay::bar_picker(ui, layer, popup_id, &response, width, &items)
+            .map(|i| crate::plugin_prefs::GUI_SCALE_CHOICES[i])
+            .filter(|choice| *choice != current);
+    Some(ScalePill {
+        rect: response.rect,
+        picked,
+        popup_id,
+    })
+}
+
+/// The padding either side of a lone glyph on a pill: a glyph has no letters
+/// to crowd, so it skips the breathing room a label gets, which keeps the
+/// keyboard pill clear of the Mix knob in the narrowest native wrapper.
+const GLYPH_PILL_PAD: f32 = 6.0;
+
+/// The wrapper bar's keyboard pill, just the keyboard glyph: selected
+/// ("typing here"), letters, digits and Space go to the plugin's own GUI;
+/// unselected, the DAW grabs them (`embedded_gui::KeyGrab::for_wrapper`).
+/// Only while the Native tab shows a plugin's own GUI (`native_shown`): our
+/// own panels are drawn in-process and need no grab. Lit in the wrapper's
+/// `accent`, as the open tab's label. Whether it was clicked this frame.
+pub(super) fn keyboard_pill(
+    ui: &mut egui::Ui,
+    native_shown: bool,
+    layer: BarLayer,
+    typing_here: bool,
+    accent: egui::Color32,
+) -> Option<egui::Response> {
+    if !native_shown {
+        return None;
+    }
+    let width = super::super::widgets::pill_width_padded(
+        ui,
+        &[icons::KEYBOARD],
+        &egui::FontId::proportional(crate::UI_FONT_SIZE),
+        2.0 * GLYPH_PILL_PAD,
+        super::super::widgets::PILL_WIDTH,
+    );
+    let response = ui
+        .scope(|ui| {
+            ui.visuals_mut().selection.bg_fill = accent;
+            super::super::widgets::button_pill(ui, icons::KEYBOARD, typing_here, width)
+        })
+        .inner;
+    Some(super::super::wrapper_overlay::hover_text(
+        response,
+        layer,
+        "Selected: typing here. Letters, digits, Space and Escape go to the \
+         plugin's own window (e.g. to name a preset).\n\
+         Not selected: the DAW takes the keys. Letters and digits play notes \
+         from the computer keyboard and Space plays and stops, even while the \
+         plugin's own window has focus.\n\
+         Ctrl+Space always plays and stops. Remembered for this plugin.",
+    ))
+}
+
+/// Plays a frame's grabbed letters and digits (`RoutedKeys::notes`) where the
+/// computer keyboard goes (`held_table` routes them as device 1), through its
+/// mapping (`keyboard`: root, scale and octave). They are raw X11 events from the plugin GUI's own connection,
+/// where auto-repeat arrives as release+press pairs (`HeldKeys` absorbs them).
+pub(super) fn play_grabbed_keys(
+    ctx: &egui::Context,
+    held: &mut crate::computer_keyboard::HeldKeys,
+    notes: &[(egui::Key, bool)],
+    keyboard: crate::computer_keyboard::KeyboardLayout,
+    held_table: &crate::midi::KeyboardNotes,
+) {
+    let now = ctx.input(|i| i.time);
+    for &(key, pressed) in notes {
+        if pressed {
+            let note = crate::computer_keyboard::note_for_physical_key(key, keyboard);
+            if let Some(note) = held.press(key, note) {
+                held_table.note_on(note, 100);
+            }
+        } else {
+            held.release(key, now);
+        }
+    }
+    for note in held.due_offs(now) {
+        held_table.note_off(note);
+    }
+    if held.has_pending_release() {
+        ctx.request_repaint_after(std::time::Duration::from_secs_f64(
+            crate::computer_keyboard::RELEASE_GRACE_SECS,
+        ));
+    }
+}
+
+/// Throws a plugin's native GUI away so that it is created anew, at a new
+/// scale, once the recreate cooldown the caller starts is over: the plugin's
+/// GUI first, then its companion window, like every teardown.
+pub(super) fn destroy_native_gui_for_rescale(
+    gui: &dyn PluginGuiAccess,
+    embedded_gui: &mut Option<crate::embedded_gui::EmbeddedPluginGui>,
+) {
+    gui.gui_destroy();
+    *embedded_gui = None;
+}
+
+/// The wrapper window's size for `content` drawn inside it: the content
+/// plus the `CentralPanel` margin on every side (a measured panel probes
+/// inside one, so without it the window insets the content twice) and
+/// the wrapper bar.
+pub(super) fn wrapper_window_size(content: egui::Vec2) -> egui::Vec2 {
+    content
+        + egui::vec2(
+            2.0 * CENTRAL_PANEL_MARGIN,
+            WRAPPER_BAR_HEIGHT + 2.0 * CENTRAL_PANEL_MARGIN,
+        )
+}
+
+/// The wrapper bar's button for a plugin whose GUI is a window of its own
+/// (`NativeGui::external_window`): it opens and closes that window, and
+/// shows it open while it is, so the plugin closing it itself turns the
+/// button off. While open, the window comes and goes with its wrapper (a
+/// closed editor hides it; reopening the editor shows it again) and is
+/// serviced at its timers' rate like an embedded GUI. Draws nothing for any
+/// other plugin; returns the button's rect when drawn.
+pub(super) fn external_window_button(
+    ctx: &egui::Context,
+    ui: &mut egui::Ui,
+    gui: &dyn PluginGuiAccess,
+    title: &str,
+) -> Option<egui::Rect> {
+    if !gui.gui_external_window() {
+        return None;
+    }
+    let ppp = ctx.pixels_per_point();
+    let mut open = gui.gui_external_window_visible();
+    if open {
+        // Shown again after the wrapper was closed and reopened; a no-op
+        // while it shows.
+        open = gui.gui_set_external_window_visible(true, title, ppp);
+    }
+    ui.add_space(WRAPPER_BAR_GAP);
+    let label = format!("{} Plugin window", icons::EXTERNAL_WINDOW);
+    let response = super::super::widgets::pill_toggle(ui, &label, open).on_hover_text(if open {
+        "Close the plugin's own window"
+    } else {
+        "Open the plugin's own window: it can't be shown inside this one"
+    });
+    if response.clicked() {
+        open = gui.gui_set_external_window_visible(!open, title, ppp);
+    }
+    if open {
+        let next = gui.gui_pump();
+        schedule_native_gui_service(ctx, next, std::time::Duration::ZERO);
+    }
+    Some(response.rect)
+}
+
+/// The wrapper bar's Retry for a plugin whose editor crashed while opening last time
+/// (`web_catalog::editor_marks`): drawn only while that marker is left, and a click clears it,
+/// so the next frame creates the editor again (marked anew). Returns whether it was clicked.
+pub(super) fn editor_retry_pill(ui: &mut egui::Ui, plugin: Option<&std::path::Path>) -> bool {
+    let Some(plugin) = plugin.filter(|p| crate::web_catalog::editor_marks::is_held(p)) else {
+        return false;
+    };
+    ui.add_space(WRAPPER_BAR_GAP);
+    let response = super::super::widgets::pill_button(ui, "Retry").on_hover_text(
+        "The editor crashed while opening last time, so it was not opened again by itself. \
+         Try to open it again",
+    );
+    if response.clicked() {
+        crate::web_catalog::editor_marks::retry(plugin);
+        return true;
+    }
+    false
+}
+
+impl SlimphonicApp {
+    /// A wrapper's scale pill picked `percent` (`None`: Auto) for the plugin
+    /// with `key`, its GUI already destroyed: remembered for the plugin, and
+    /// the recreate cooldown starts.
+    pub(super) fn apply_gui_scale_pick(
+        &mut self,
+        ctx: &egui::Context,
+        key: Option<crate::plugin_key::PluginKey>,
+        percent: Option<u16>,
+    ) {
+        self.any_gui_destroyed_at = Some(ctx.input(|i| i.time));
+        let Some(key) = key else {
+            return;
+        };
+        if let Err(e) = self.web_catalog.prefs.set_gui_scale(&key, percent) {
+            self.status_message = Some(format!("Could not save the plugin scale: {e}"));
+        }
+    }
+
+    /// A wrapper's keyboard pill was clicked for the plugin with `key`:
+    /// remembered for the plugin (`on`: typing here).
+    pub(super) fn apply_keys_to_plugin_pick(
+        &mut self,
+        key: Option<crate::plugin_key::PluginKey>,
+        on: bool,
+    ) {
+        let Some(key) = key else {
+            return;
+        };
+        if let Err(e) = self.web_catalog.prefs.set_keys_to_plugin(&key, on) {
+            self.status_message = Some(format!("Could not save the keys setting: {e}"));
+        }
+    }
+
+    /// A wrapper's sleep checkbox was toggled for the plugin with `key`: remembered for the
+    /// plugin and applied to this instance at once (`readouts` is its audio half's flag).
+    pub(super) fn apply_may_sleep_pick(
+        &mut self,
+        key: Option<crate::plugin_key::PluginKey>,
+        on: bool,
+        readouts: &crate::plugin_readouts::PluginReadouts,
+    ) {
+        readouts.set_may_sleep(on);
+        let Some(key) = key else {
+            return;
+        };
+        if let Err(e) = self.web_catalog.prefs.set_may_sleep(&key, on) {
+            self.status_message = Some(format!("Could not save the sleep setting: {e}"));
+        }
+    }
+
+    /// Saves a "Keep on one core" pick; the next frame's `push_graph_settings` moves the
+    /// tracks holding the plugin.
+    pub(crate) fn apply_keep_on_one_core_pick(
+        &mut self,
+        key: Option<crate::plugin_key::PluginKey>,
+        on: bool,
+    ) {
+        let Some(key) = key else {
+            return;
+        };
+        if let Err(e) = self.web_catalog.prefs.set_keep_on_one_core(&key, on) {
+            self.status_message = Some(format!("Could not save the Keep on one core setting: {e}"));
+        }
+    }
+}

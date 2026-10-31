@@ -891,7 +891,7 @@ mod dropdown_tests {
         // The widget wraps every DragValue itself, with its own look per knob size.
         ("ui/widgets/control_widgets.rs", "generic control widget"),
         // The generic slider's value box inside a plugin panel (plugin-panel look, own unit).
-        ("ui/effects_ui.rs", "plugin panel value box"),
+        ("ui/effects_ui/generic_panel.rs", "plugin panel value box"),
     ];
 
     /// Every field in `src/ui` goes through `flat_field` unless its file is listed above.

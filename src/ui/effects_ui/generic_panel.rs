@@ -1,0 +1,737 @@
+//! The Generic tab of a plugin wrapper: parameter rows, the value box, the control list, the CLAP parameter and global menus, and the keep-on-one-core row.
+
+use super::*;
+
+/// Renders a `clap.context-menu` item list into an open egui menu,
+/// calling `on_click(action_id)`. Flattened: submenus become an italic
+/// header plus separator rather than a nested flyout (real nesting fights
+/// `context_menu`'s `FnOnce` closure more than it's worth).
+fn draw_clap_menu_items(ui: &mut egui::Ui, items: &[ClapMenuItem], mut on_click: impl FnMut(u32)) {
+    for item in items {
+        match item {
+            ClapMenuItem::Entry {
+                label,
+                enabled,
+                action_id,
+            } => {
+                // not a pill: menu entry
+                if ui.add_enabled(*enabled, egui::Button::new(label)).clicked() {
+                    on_click(*action_id);
+                    ui.close_menu();
+                }
+            }
+            ClapMenuItem::CheckEntry {
+                label,
+                enabled,
+                checked,
+                action_id,
+            } => {
+                let mut checked_mut = *checked;
+                if ui
+                    .add_enabled(*enabled, egui::Checkbox::new(&mut checked_mut, label)) // not a pill: plugin menu check entry
+                    .clicked()
+                {
+                    on_click(*action_id);
+                    ui.close_menu();
+                }
+            }
+            ClapMenuItem::Separator => {
+                ui.separator();
+            }
+            ClapMenuItem::Title { title, enabled } => {
+                let text = egui::RichText::new(title.as_str()).strong();
+                ui.label(if *enabled { text } else { text.weak() });
+            }
+            ClapMenuItem::BeginSubmenu { label, enabled } => {
+                ui.separator();
+                let text = egui::RichText::new(label.as_str()).italics();
+                ui.label(if *enabled {
+                    text.weak()
+                } else {
+                    text.weak().strikethrough()
+                });
+            }
+            ClapMenuItem::EndSubmenu => {}
+        }
+    }
+}
+
+/// The "Test Note" for every instrument: C4 (60), the Sampler's default
+/// root, so a freshly loaded sample auditions at its own pitch.
+pub(crate) const TEST_NOTE: u8 = 60;
+
+/// A press-and-hold button that plays `TEST_NOTE` on `track` while held;
+/// `held` remembers across frames whether it's sounding.
+fn test_note_button(ui: &mut egui::Ui, track: &crate::audio::TrackHandle, held: &mut bool) {
+    let button = super::super::widgets::pill_button(ui, "Test Note (hold)");
+    if button.is_pointer_button_down_on() {
+        if !*held {
+            track.note_on(TEST_NOTE, 100);
+            *held = true;
+        }
+    } else if *held {
+        track.note_off(TEST_NOTE);
+        *held = false;
+    }
+}
+
+/// Runs a closure on a plugin's main-thread half (`NativeGui`: CLAP or
+/// VST3), if it has one.
+pub(super) type MainThreadCall<'a> =
+    &'a dyn Fn(&mut dyn FnMut(&mut dyn crate::plugin_gui::NativeGui));
+
+/// Runs `f` on the CLAP main-thread half behind `call_main`, if it is one:
+/// what only CLAP offers (`clap.context-menu`).
+fn with_clap_main(
+    call_main: MainThreadCall,
+    f: &mut dyn FnMut(&mut crate::clap_host::ClapMainThread),
+) {
+    call_main(&mut |gui| {
+        if let Some(main) = gui.as_clap_main_mut() {
+            f(main);
+        }
+    });
+}
+
+/// A generic panel row's reach into its plugin's main-thread half, either
+/// format: the control's index (its identity), the call (the value's text
+/// both ways, `NativeGui::param_text`), and whether the plugin offers a
+/// `clap.context-menu`.
+#[derive(Clone, Copy)]
+pub(super) struct PluginRow<'a> {
+    pub(super) index: usize,
+    pub(super) call_main: MainThreadCall<'a>,
+    pub(super) context_menu: bool,
+}
+
+/// Which widget a control's declared flags give its generic row.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum RowKind {
+    Slider,
+    /// Whole steps, shown as the plugin's own text ("Saw").
+    Stepped,
+    /// A readout.
+    ReadOnly,
+    /// The bypass toggle every effect slot has.
+    Bypass,
+}
+
+pub(crate) fn row_kind(flags: effects::ControlFlags) -> RowKind {
+    if flags.read_only() {
+        RowKind::ReadOnly
+    } else if flags.bypass() {
+        RowKind::Bypass
+    } else if flags.stepped() || flags.is_enum() {
+        RowKind::Stepped
+    } else {
+        RowKind::Slider
+    }
+}
+
+/// The generic list's slider rail, the same for every row so the rails line up.
+pub(super) const GENERIC_SLIDER_WIDTH: f32 = 120.0;
+/// The least room a slider's value box takes.
+const GENERIC_VALUE_WIDTH: f32 = 64.0;
+/// The longest value text a box shows whole; the box is sized for it, and
+/// longer text is cut with an ellipsis (whole on hover). The Compressor's
+/// Ratio, at 11 characters, is the widest value a bundled plugin writes.
+const VALUE_BOX_SAMPLE: &str = "82 % ~4.5:1";
+/// Decimals a value shows at most.
+const VALUE_MAX_DECIMALS: usize = 5;
+
+/// The value box's fixed width: [`VALUE_BOX_SAMPLE`] plus the box's own
+/// padding, never less than [`GENERIC_VALUE_WIDTH`]. Every row's box is
+/// this wide, so a long value can't push its row's column out of line.
+pub(super) fn generic_value_width(ui: &egui::Ui) -> f32 {
+    let text = ui
+        .painter()
+        .layout_no_wrap(
+            VALUE_BOX_SAMPLE.to_owned(),
+            egui::TextStyle::Body.resolve(ui.style()),
+            egui::Color32::WHITE,
+        )
+        .size()
+        .x;
+    (text + 2.0 * ui.spacing().button_padding.x).max(GENERIC_VALUE_WIDTH)
+}
+
+/// The generic list's widget column: the rail, egui's gap and the value box.
+fn generic_widget_column_width(ui: &egui::Ui) -> f32 {
+    GENERIC_SLIDER_WIDTH + ui.spacing().item_spacing.x + generic_value_width(ui)
+}
+
+/// A plain number as a value box shows it: whole numbers bare, otherwise at
+/// most [`VALUE_MAX_DECIMALS`] decimals without trailing zeros.
+pub(super) fn value_number_text(v: f64) -> String {
+    if (v - v.round()).abs() < 1e-9 {
+        return format!("{}", v.round());
+    }
+    let text = format!("{v:.VALUE_MAX_DECIMALS$}");
+    text.trim_end_matches('0').trim_end_matches('.').to_owned()
+}
+
+/// `text` fitted to a value box: every decimal run cut to
+/// [`VALUE_MAX_DECIMALS`] digits, then anything past
+/// [`VALUE_BOX_SAMPLE`]'s length cut with an ellipsis.
+pub(super) fn value_box_text(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut decimals: Option<usize> = None;
+    let mut prev_digit = false;
+    for c in text.chars() {
+        if c.is_ascii_digit() {
+            if let Some(n) = decimals.as_mut() {
+                *n += 1;
+                if *n > VALUE_MAX_DECIMALS {
+                    continue;
+                }
+            }
+            prev_digit = true;
+        } else {
+            decimals = (c == '.' && prev_digit).then_some(0);
+            prev_digit = false;
+        }
+        out.push(c);
+    }
+    let max = VALUE_BOX_SAMPLE.chars().count();
+    if out.chars().count() > max {
+        out = out.chars().take(max - 1).collect::<String>() + "…";
+    }
+    out
+}
+
+/// A row's value box: a fixed-width `DragValue` over `min..=max` (a drag
+/// across it spans the range as the rail does), its text from `format`
+/// fitted by [`value_box_text`], the whole text on hover when cut; a typed
+/// value goes through `parse`. With `step`, the value lands on a step.
+fn value_box(
+    ui: &mut egui::Ui,
+    value: &mut f32,
+    (min, max): (f32, f32),
+    step: Option<f32>,
+    format: &dyn Fn(f64) -> String,
+    parse: &dyn Fn(&str) -> Option<f64>,
+) -> egui::Response {
+    let full = format(f64::from(*value));
+    let speed = f64::from((max - min).abs()) / f64::from(GENERIC_SLIDER_WIDTH);
+    let drag = egui::DragValue::new(value)
+        .range(min..=max)
+        .speed(speed)
+        .custom_formatter(|v, _| value_box_text(&format(v)))
+        .custom_parser(parse);
+    let size = egui::vec2(generic_value_width(ui), ui.spacing().interact_size.y);
+    let mut response = ui.add_sized(size, drag);
+    if let Some(step) = step.filter(|s| *s > 0.0) {
+        *value = (min + ((*value - min) / step).round() * step).clamp(min.min(max), max.max(min));
+    }
+    if value_box_text(&full) != full {
+        response = response.on_hover_text(full);
+    }
+    response
+}
+
+/// Where one generic row put its pieces (only the tests read them).
+#[cfg_attr(not(test), allow(dead_code))]
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct RowRects {
+    pub name: egui::Rect,
+    /// The column the widget sits in, flush with the panel's right edge.
+    pub column: egui::Rect,
+    pub widget: egui::Rect,
+}
+
+/// A generic panel's row for `control`: its name left-aligned (truncated to the room
+/// left), the widget its flags call for (`row_kind`) in a fixed column flush right,
+/// committed as a user edit (drag edges latch it user-controlled). With `plugin`, a value
+/// shows as the plugin's own text when it gives one (`NativeGui::param_text`), a typed
+/// value is read by the plugin (`param_value_from_text`), and a right-click on the row,
+/// its name or its widget shows the plugin's `clap.context-menu` for the param.
+pub(super) fn generic_control_row(
+    ui: &mut egui::Ui,
+    control: &effects::EffectControl,
+    plugin: Option<PluginRow>,
+) -> RowRects {
+    let text_of = |value: f32| -> Option<String> {
+        let plugin = plugin?;
+        let mut text = None;
+        (plugin.call_main)(&mut |gui| text = gui.param_text(plugin.index, value));
+        text
+    };
+    let value_of = |text: &str| -> Option<f64> {
+        let mut value = None;
+        if let Some(plugin) = plugin {
+            (plugin.call_main)(&mut |gui| {
+                value = gui.param_value_from_text(plugin.index, text);
+            });
+        }
+        value.map(f64::from).or_else(|| text.trim().parse().ok())
+    };
+    let row = ui.horizontal(|ui| {
+        let height = ui.spacing().interact_size.y;
+        let column_width = generic_widget_column_width(ui);
+        let name_width =
+            (ui.available_width() - column_width - ui.spacing().item_spacing.x).max(0.0);
+        let label = ui
+            .allocate_ui_with_layout(
+                egui::vec2(name_width, height),
+                egui::Layout::left_to_right(egui::Align::Center),
+                |ui| {
+                    // Claims the whole name column, so the widget column lands flush right.
+                    ui.set_min_width(name_width);
+                    ui.add(egui::Label::new(&*control.name()).truncate())
+                },
+            )
+            .inner;
+        let before = control.value.get();
+        let mut value = before;
+        let (min, max) = (control.min(), control.max());
+        let meta = control.meta();
+        let kind = row_kind(meta.flags);
+        // Sliders start at the column's left edge, so every rail starts at the same x;
+        // a readout or a toggle sits at its right edge, under the values.
+        let layout = match kind {
+            RowKind::Slider | RowKind::Stepped => egui::Layout::left_to_right(egui::Align::Center),
+            RowKind::ReadOnly | RowKind::Bypass => egui::Layout::right_to_left(egui::Align::Center),
+        };
+        let column = ui.allocate_ui_with_layout(egui::vec2(column_width, height), layout, |ui| {
+            ui.set_min_width(column_width);
+            ui.spacing_mut().slider_width = GENERIC_SLIDER_WIDTH;
+            match kind {
+                RowKind::Slider => {
+                    let rail = ui.add(egui::Slider::new(&mut value, min..=max).show_value(false)); // not a pill: the Generic tab is plain on purpose
+                                                                                                   // The plugin's own text when it has one ("440 Hz"; a VST3 value is
+                                                                                                   // otherwise a bare 0..1), else the number.
+                    let has_text = text_of(before).is_some();
+                    let format = |v: f64| {
+                        has_text
+                            .then(|| text_of(v as f32))
+                            .flatten()
+                            .unwrap_or_else(|| value_number_text(v))
+                    };
+                    let boxed = value_box(ui, &mut value, (min, max), None, &format, &value_of);
+                    let response = rail.union(boxed);
+                    commit_control_edit(control, &response, before, value);
+                    response
+                }
+                RowKind::Stepped => {
+                    let step = meta.step_size(min, max);
+                    let rail = ui.add(
+                        egui::Slider::new(&mut value, min..=max) // not a pill: the Generic tab is plain on purpose
+                            .step_by(step as f64)
+                            .show_value(false),
+                    );
+                    let format = |v: f64| {
+                        text_of(v as f32).unwrap_or_else(|| {
+                            // The step's number: counted from the range's start
+                            // when the range is cut into steps.
+                            let at = if meta.step_count > 0 {
+                                (v - min as f64) / step as f64
+                            } else {
+                                v
+                            };
+                            format!("{}", at.round())
+                        })
+                    };
+                    let boxed =
+                        value_box(ui, &mut value, (min, max), Some(step), &format, &value_of);
+                    let response = rail.union(boxed);
+                    commit_control_edit(control, &response, before, value);
+                    response
+                }
+                RowKind::ReadOnly => {
+                    let full = text_of(before).unwrap_or_else(|| value_number_text(before.into()));
+                    let shown = value_box_text(&full);
+                    let label = ui.label(&shown);
+                    if shown != full {
+                        label.on_hover_text(full)
+                    } else {
+                        label
+                    }
+                }
+                RowKind::Bypass => {
+                    let bypassed = control.is_on();
+                    let toggle = bypass_toggle(ui, bypassed);
+                    if toggle.clicked() {
+                        parameters::apply_user_edit(control, control.on_value(!bypassed));
+                    }
+                    toggle
+                }
+            }
+        });
+        let rects = RowRects {
+            name: label.rect,
+            column: column.response.rect,
+            widget: column.inner.rect,
+        };
+        ([label, column.inner], rects)
+    });
+    let ([label, widget], rects) = row.inner;
+    if let Some(plugin) = plugin.filter(|p| p.context_menu) {
+        // The name and the widget take the pointer over the row itself.
+        for response in [&label, &widget, &row.response] {
+            response.context_menu(|ui| clap_param_menu(ui, plugin.index, plugin.call_main));
+        }
+    }
+    rects
+}
+
+/// What `generic_control_list` put on screen.
+#[derive(Default)]
+pub(crate) struct DrawnRows {
+    /// Control index and widget, in drawing order.
+    pub rows: Vec<(usize, RowKind)>,
+    /// Where each of `rows` was drawn.
+    pub rects: Vec<RowRects>,
+    /// Module headers, in drawing order.
+    pub headers: Vec<String>,
+    /// What the Generic tab's head asked for (`draw_generic_panel` fills it).
+    pub head: GenericHeadActions,
+    /// The parameter list's scroll area, where `generic_panel` drew it.
+    pub list: Option<egui::Rect>,
+}
+
+/// What the Generic tab's head decided this frame, applied by the caller after the frame
+/// (it needs `&mut self` beyond the borrowed track or slot).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct GenericHeadActions {
+    /// "Reload plugin" was clicked.
+    pub reload: bool,
+    /// The sleep checkbox's new state, if it was toggled.
+    pub may_sleep: Option<bool>,
+    /// The "Keep on one core" checkbox's new state, if it was toggled.
+    pub keep_on_one_core: Option<bool>,
+}
+
+/// More visible controls than this start with their module headers closed.
+pub(super) const MODULES_OPEN_UP_TO: usize = 40;
+
+/// Every control of a generic panel as a `generic_control_row`, hidden
+/// ones and those `skip` names left out. A control's index is its
+/// identity, so nothing is renumbered. Controls with a `module` sit under
+/// a collapsing header per module (after those without one); a plugin
+/// that gives none gets a flat list.
+pub(super) fn generic_control_list(
+    ui: &mut egui::Ui,
+    controls: &[effects::EffectControl],
+    skip: &dyn Fn(usize) -> bool,
+    call_main: Option<MainThreadCall>,
+    context_menu: bool,
+) -> DrawnRows {
+    let mut drawn = DrawnRows::default();
+    let visible: Vec<usize> = (0..controls.len())
+        .filter(|&i| !controls[i].flags().hidden() && !skip(i))
+        .collect();
+    // Only rows in view are laid out (a plugin may have thousands: Fire has
+    // 4634): a row out of view takes the height it had when last drawn
+    // (remembered per row, a plain row's height until then) as empty space.
+    let clip = ui.clip_rect();
+    let default_height = ui.spacing().interact_size.y + ui.spacing().item_spacing.y;
+    let row = |ui: &mut egui::Ui, drawn: &mut DrawnRows, i: usize| {
+        let height_id = ui.id().with(("generic_row_height", i));
+        let top = ui.cursor().top();
+        let height = ui
+            .data(|d| d.get_temp::<f32>(height_id))
+            .unwrap_or(default_height);
+        if top + height < clip.top() || top > clip.bottom() {
+            ui.add_space(height);
+            return;
+        }
+        let plugin = call_main.map(|call_main| PluginRow {
+            index: i,
+            call_main,
+            context_menu,
+        });
+        let rects = generic_control_row(ui, &controls[i], plugin);
+        let drawn_height = ui.cursor().top() - top;
+        ui.data_mut(|d| d.insert_temp(height_id, drawn_height));
+        drawn.rows.push((i, row_kind(controls[i].flags())));
+        drawn.rects.push(rects);
+    };
+    for &i in visible
+        .iter()
+        .filter(|&&i| controls[i].meta().module.is_empty())
+    {
+        row(ui, &mut drawn, i);
+    }
+    let mut modules: Vec<Arc<str>> = Vec::new();
+    for &i in &visible {
+        let module = controls[i].meta().module;
+        if !module.is_empty() && !modules.contains(&module) {
+            modules.push(module);
+        }
+    }
+    // Two panels in one window may share a module name.
+    ui.push_id(controls.as_ptr(), |ui| {
+        for module in modules {
+            drawn.headers.push(module.to_string());
+            egui::CollapsingHeader::new(&*module)
+                .default_open(visible.len() <= MODULES_OPEN_UP_TO)
+                .icon(plain_fold_icon)
+                .show(ui, |ui| {
+                    for &i in visible
+                        .iter()
+                        .filter(|&&i| controls[i].meta().module == module)
+                    {
+                        row(ui, &mut drawn, i);
+                    }
+                });
+        }
+    });
+    drawn
+}
+
+/// The plugin's `clap.context-menu` for the param at control `index`.
+fn clap_param_menu(ui: &mut egui::Ui, index: usize, call_main: MainThreadCall) {
+    let kind = clap_abi::CLAP_CONTEXT_MENU_TARGET_KIND_PARAM;
+    let mut param_id = None;
+    with_clap_main(call_main, &mut |m| param_id = m.param_id_at_index(index));
+    let Some(param_id) = param_id else {
+        return;
+    };
+    let mut items = Vec::new();
+    with_clap_main(call_main, &mut |m| {
+        items = m.context_menu_populate(kind, param_id)
+    });
+    draw_clap_menu_items(ui, &items, |action_id| {
+        with_clap_main(call_main, &mut |m| {
+            m.context_menu_perform(kind, param_id, action_id);
+        });
+    });
+}
+/// The plugin's `clap.context-menu` for the plugin as a whole.
+fn clap_global_menu(ui: &mut egui::Ui, call_main: MainThreadCall) {
+    let kind = clap_abi::CLAP_CONTEXT_MENU_TARGET_KIND_GLOBAL;
+    let mut items = Vec::new();
+    with_clap_main(call_main, &mut |m| items = m.context_menu_populate(kind, 0));
+    if items.is_empty() {
+        ui.weak("No plugin menu entries.");
+    }
+    draw_clap_menu_items(ui, &items, |action_id| {
+        with_clap_main(call_main, &mut |m| {
+            m.context_menu_perform(kind, 0, action_id);
+        });
+    });
+}
+
+/// Right-click anywhere on a wrapper bar's free space opens the plugin's
+/// global menu, when it has the extension. Call before the bar's widgets
+/// so they stay on top and keep their own clicks. On the overlay `layer`
+/// the menu opens at the click in the overlay window, above a docked GUI.
+pub(super) fn wrapper_bar_global_menu(
+    ui: &mut egui::Ui,
+    id_salt: impl std::hash::Hash,
+    supported: bool,
+    call_main: MainThreadCall,
+    layer: BarLayer,
+) {
+    if !supported {
+        return;
+    }
+    let id = ui.id().with(id_salt);
+    let bar = ui.interact(ui.max_rect(), id, egui::Sense::click());
+    let BarLayer::Overlay { plugin_focused } = layer else {
+        bar.context_menu(|ui| clap_global_menu(ui, call_main));
+        return;
+    };
+    let popup_id = id.with("overlay_menu");
+    let pos_id = popup_id.with("pos");
+    if bar.secondary_clicked() {
+        if let Some(pos) = bar.interact_pointer_pos() {
+            ui.ctx().data_mut(|d| d.insert_temp(pos_id, pos));
+            ui.memory_mut(|m| m.open_popup(popup_id));
+        }
+    }
+    if !ui.memory(|m| m.is_popup_open(popup_id)) {
+        return;
+    }
+    let Some(pos) = ui.ctx().data(|d| d.get_temp::<egui::Pos2>(pos_id)) else {
+        return;
+    };
+    let kind = clap_abi::CLAP_CONTEXT_MENU_TARGET_KIND_GLOBAL;
+    let mut entries = Vec::new();
+    with_clap_main(call_main, &mut |m| {
+        entries = m.context_menu_populate(kind, 0)
+    });
+    let (items, actions) = clap_menu_picker_items(&entries, ui.visuals());
+    let picked = super::super::wrapper_overlay::overlay_list(
+        ui.ctx(),
+        plugin_focused,
+        popup_id,
+        egui::Rect::NOTHING,
+        pos,
+        0.0,
+        &items,
+    );
+    if let Some(action_id) = picked.and_then(|i| actions[i]) {
+        with_clap_main(call_main, &mut |m| {
+            m.context_menu_perform(kind, 0, action_id);
+        });
+    }
+}
+
+/// A `clap.context-menu` item list as bar picker rows, flattened as
+/// `draw_clap_menu_items` draws it, with each row's action (`None` for a
+/// row only to read). A checked entry shows selected.
+pub(super) fn clap_menu_picker_items(
+    items: &[ClapMenuItem],
+    visuals: &egui::Visuals,
+) -> (Vec<PickerItem>, Vec<Option<u32>>) {
+    let weak = visuals.weak_text_color();
+    let entry = |label: &str, enabled: bool, selected: bool| {
+        let text = egui::RichText::new(label);
+        if enabled {
+            PickerItem::new(text, selected)
+        } else {
+            PickerItem::new(text.color(weak), selected).inert()
+        }
+    };
+    let mut rows = Vec::new();
+    for item in items {
+        let row = match item {
+            ClapMenuItem::Entry {
+                label,
+                enabled,
+                action_id,
+            } => (entry(label, *enabled, false), enabled.then_some(*action_id)),
+            ClapMenuItem::CheckEntry {
+                label,
+                enabled,
+                checked,
+                action_id,
+            } => (
+                entry(label, *enabled, *checked),
+                enabled.then_some(*action_id),
+            ),
+            ClapMenuItem::Separator => (PickerItem::separator(), None),
+            ClapMenuItem::Title { title, enabled } => {
+                let text = egui::RichText::new(title.as_str()).strong();
+                let text = if *enabled { text } else { text.weak() };
+                (PickerItem::new(text, false).inert(), None)
+            }
+            ClapMenuItem::BeginSubmenu { label, enabled } => {
+                rows.push((PickerItem::separator(), None));
+                let text = egui::RichText::new(label.as_str()).italics().weak();
+                let text = if *enabled { text } else { text.strikethrough() };
+                (PickerItem::new(text, false).inert(), None)
+            }
+            ClapMenuItem::EndSubmenu => continue,
+        };
+        rows.push(row);
+    }
+    if rows.is_empty() {
+        let text = egui::RichText::new("No plugin menu entries.").color(weak);
+        rows.push((PickerItem::new(text, false).inert(), None));
+    }
+    rows.into_iter().unzip()
+}
+
+/// The Generic tab of every wrapper (CLAP or VST3 instrument, CLAP, VST3 or
+/// LADSPA effect): the facts line, the Reload button (and an instrument's Test Note
+/// button), the sleep checkbox (`may_sleep` is its state), a separator, then every parameter as one plain row in parameter order. Nothing
+/// is matched by name, so the look is the same whatever it wraps; `header_knob`
+/// is the control an effect's header already shows. Plain on purpose: every text
+/// is the default light grey (`theme::plain_text_color`), only the sliders'
+/// handles keep the plugin's accent.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn draw_generic_panel(
+    ui: &mut egui::Ui,
+    controls: &[effects::EffectControl],
+    header_knob: Option<usize>,
+    facts: &PluginFacts,
+    test_note: Option<(&crate::audio::TrackHandle, &mut bool)>,
+    may_sleep: bool,
+    call_main: Option<MainThreadCall>,
+    context_menu: bool,
+) -> DrawnRows {
+    ui.scope(|ui| {
+        ui.visuals_mut().override_text_color = Some(theme::plain_text_color());
+        // `horizontal`, not `horizontal_centered`: the latter claims the whole remaining
+        // height for this one row and left nothing for the list (seen live: an empty
+        // Generic tab).
+        ui.horizontal(|ui| {
+            draw_facts_line(ui, facts);
+        });
+        let mut head = GenericHeadActions::default();
+        ui.horizontal(|ui| {
+            if super::super::widgets::pill_button(ui, "Reload plugin")
+                .on_hover_text("Save the plugin's state, make a new instance with it, same slot")
+                .clicked()
+            {
+                head.reload = true;
+            }
+            if let Some((track, held)) = test_note {
+                test_note_button(ui, track, held);
+            }
+        });
+        let mut checked = may_sleep;
+        if super::super::widgets::checkbox_ui(ui, &mut checked, "May be put to sleep when silent")
+            .on_hover_text("Off keeps the plugin processing even when it has nothing to play")
+            .changed()
+        {
+            head.may_sleep = Some(checked);
+        }
+        if let Some(one_core) = facts.one_core {
+            head.keep_on_one_core = keep_on_one_core_row(ui, one_core);
+        }
+        ui.separator();
+        // Not shrunk sideways: the bar stays at the panel's right edge when every module
+        // is collapsed.
+        let list = egui::ScrollArea::vertical()
+            .auto_shrink([false, true])
+            .show(ui, |ui| {
+                generic_control_list(
+                    ui,
+                    controls,
+                    &|i| header_knob == Some(i),
+                    call_main,
+                    context_menu,
+                )
+            });
+        let mut drawn = list.inner;
+        drawn.head = head;
+        drawn.list = Some(list.inner_rect);
+        drawn
+    })
+    .inner
+}
+
+/// The Generic tab's "Keep on one core" checkbox and the built-in verdict under it; the
+/// new state if it was toggled. Greyed for a plugin on the built-in list, which
+/// unchecking cannot release.
+pub(super) fn keep_on_one_core_row(
+    ui: &mut egui::Ui,
+    one_core: crate::app_tracks::OneCore,
+) -> Option<bool> {
+    let mut checked = one_core.kept;
+    let state = super::super::widgets::WidgetState::active_if(!one_core.listed);
+    let changed = super::super::widgets::widget_state_scope(ui, state, |ui| {
+        super::super::widgets::checkbox_ui(ui, &mut checked, "Keep on one core")
+            .on_hover_text(
+                "Render this plugin on the audio thread itself, never on another core beside \
+                 other tracks: for a plugin that misbehaves with Threads on Auto",
+            )
+            .changed()
+    });
+    ui.label(if one_core.listed {
+        "Auto: kept on one core (known issue)"
+    } else {
+        "Auto: may share cores"
+    });
+    changed.then_some(checked)
+}
+
+/// A module header's fold triangle in the plain text grey rather than the widget
+/// accent `paint_default_icon` reads.
+fn plain_fold_icon(ui: &mut egui::Ui, openness: f32, response: &egui::Response) {
+    let saved = ui.visuals().widgets.clone();
+    let grey = theme::plain_text_color();
+    let widgets = &mut ui.visuals_mut().widgets;
+    for state in [
+        &mut widgets.inactive,
+        &mut widgets.hovered,
+        &mut widgets.active,
+    ] {
+        state.fg_stroke.color = grey;
+    }
+    egui::collapsing_header::paint_default_icon(ui, openness, response);
+    ui.visuals_mut().widgets = saved;
+}
