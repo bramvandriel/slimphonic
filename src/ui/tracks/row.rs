@@ -2508,6 +2508,26 @@ fn draw_lane_contents(
             && !track.is_frozen(),
     );
     fade_handles.gain_active = gain_active;
+    // A running Groovebox Play on this track silences its placed clips (on a Group's lane
+    // too, the instruments below are what the pattern takes over, but only this track's own
+    // lane is marked).
+    let pattern_wins = row
+        .groovebox_play
+        .is_some_and(|(id, _)| id == track.id && track.groovebox.is_some());
+    if pattern_wins {
+        let bar_beats = row.beats_per_bar;
+        for inst in lane_instances.iter() {
+            let len = inst.effective_length(row.libs.midi, bar_beats);
+            let rect = egui::Rect::from_x_y_ranges(
+                row.view.beat_to_x(lane_rect, inst.start_beat)
+                    ..=row.view.beat_to_x(lane_rect, inst.start_beat + len),
+                lane_rect.y_range(),
+            );
+            let id = ui.id().with(("pattern_wins_hover", track.id, inst.id));
+            ui.interact(rect, id, egui::Sense::hover())
+                .on_hover_text("Silent while Groovebox Play runs");
+        }
+    }
     draw_lane(
         ui.painter(),
         lane_rect,
@@ -2533,7 +2553,7 @@ fn draw_lane_contents(
         row.pointer_pos,
         &selected_here,
         crate::track_layout::shows_clip_content(lane_rect.height(), &row.layout_config),
-        track.is_frozen(),
+        track.is_frozen() || pattern_wins,
         row.provisional_clips,
         row.clip_renders,
         row.mix_rate,

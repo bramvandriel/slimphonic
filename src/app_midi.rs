@@ -294,6 +294,13 @@ impl SlimphonicApp {
     pub(crate) fn publish_midi_notes(&self, beats_per_bar: f32) {
         let mut by_destination: std::collections::HashMap<u64, Vec<crate::audio::CurvedNote>> =
             std::collections::HashMap::new();
+        // While a Groovebox Play runs its pattern is the only MIDI its instrument plays:
+        // placed clips (its own or a Group's) are silent there; takes still sound.
+        let play = self.groovebox_play_notes();
+        let pattern_wins: Vec<u64> = play
+            .as_ref()
+            .map(|(track_id, _)| crate::track_hierarchy::midi_destination(&self.tracks, *track_id))
+            .unwrap_or_default();
         for track in self.tracks.iter().filter(|t| !t.midi_instances.is_empty()) {
             let destination = crate::track_hierarchy::midi_destination(&self.tracks, track.id);
             if destination.is_empty() {
@@ -306,7 +313,10 @@ impl SlimphonicApp {
                     crate::instance_curved_notes(inst, &self.midi_library, beats_per_bar)
                 })
                 .collect();
-            for id in destination {
+            for id in destination
+                .into_iter()
+                .filter(|id| !pattern_wins.contains(id))
+            {
                 by_destination
                     .entry(id)
                     .or_default()
@@ -332,8 +342,7 @@ impl SlimphonicApp {
                     .extend(notes.iter().cloned());
             }
         }
-        // A Groovebox Play's temporary MIDI plays beside the track's clips.
-        if let Some((track_id, notes)) = self.groovebox_play_notes() {
+        if let Some((track_id, notes)) = play {
             for id in crate::track_hierarchy::midi_destination(&self.tracks, track_id) {
                 by_destination
                     .entry(id)

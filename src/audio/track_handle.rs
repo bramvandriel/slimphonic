@@ -676,6 +676,12 @@ impl TrackHandle {
             .publish_if_changed(schedule, |a, b| a == b);
     }
 
+    /// Tests: the notes last published.
+    #[cfg(test)]
+    pub fn published_curved_notes(&self) -> Vec<CurvedNote> {
+        self.last_curved_notes.lock_ignore_poison().clone()
+    }
+
     /// Tests: the schedule last published.
     #[cfg(test)]
     pub fn published_clip_schedule(&self) -> ClipSchedule {

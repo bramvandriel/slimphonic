@@ -36,7 +36,7 @@ Paths are relative to `src/`.
 | `docs_map_tests.rs` | Test-only: the Map tables of the area documents name every `.rs` under `src/` and only real files; every `crates/` and `plugins/` directory has a row. |
 | `source_audit.rs` | Test-only: what the source-text audits count as production code (`is_test_module_file`, `production_lines`), and the growth guards: `SlimphonicApp`'s field ceiling and the 4,000-line file ceiling with its listed exceptions. |
 | `app_effect_move.rs` | Copying or moving a configured effect to another chain (the Filters & Effects drag), each call one undo step. |
-| `app_groovebox_play.rs` | Groovebox Play: Space in a Groovebox window loops the song over one pattern from the bar under the playhead, the pattern sounding there as temporary MIDI beside the track's clips; a slot picked while playing waits for the wrap. |
+| `app_groovebox_play.rs` | Groovebox Play: Space in a Groovebox window loops the song over one pattern from the bar under the playhead, the pattern sounding there as temporary MIDI while the track's placed clips fall silent; a slot picked while playing waits for the wrap. |
 | `app_groovebox.rs` | The Slim Groovebox pattern on its track: kept in step with the instrument, edits as undo steps, rows added and removed (the last one empties its pad, undone with the plugin state), rows grown to filled pads each frame. |
 | `app_grouping.rs` | Group Tracks on the session model: group, ungroup, dissolve, hierarchy-aware drop, Add Automation. |
 | `app_grouping/link_tests.rs` | Test-only: Linked Automation Tracks through the real app (Add Automation, restricted targets, drops, deletes). |
@@ -268,12 +268,13 @@ S.MainRsRefactor.md`, a pure file move with no behavior change):
 - `app_groovebox_play.rs` — Groovebox Play (`GrooveboxPlay`, D1a/D3a/O1a): plain Space in the
   window (`toggle_groovebox_play`) anchors at the bar under the playhead and loops the engine over
   one pattern (`groovebox_play_span`, ahead of clip play in `push_song_loop`); while it runs,
-  `publish_midi_notes` adds one rendered pass of the sounding slot at the anchor to the track's
-  MIDI destination (`groovebox_play_notes`), so the pattern is heard only then and never becomes a
-  clip. A slot picked while playing takes over when the engine wraps (`step_groovebox_play`, which
+  `publish_midi_notes` gives the track's MIDI destination one rendered pass of the sounding slot
+  at the anchor (`groovebox_play_notes`) and no placed-clip notes (the track's own or a Group's;
+  running takes still sound), so the pattern is the only MIDI heard and never becomes a clip. A slot picked while playing takes over when the engine wraps (`step_groovebox_play`, which
   also ends the play with its window, track or transport); `stop_clip_play` ends it too, so every
   Stop path does. While the window is shown the lane draws the pattern's span as an outline
-  (`draw_groovebox_ghost`).
+  (`draw_groovebox_ghost`); while it plays, that track's own clips draw in the frozen lane's
+  inactive look, hover "Silent while Groovebox Play runs".
 - `app_grouping.rs` — Group Tracks: grouping the selection (Ctrl/
   Cmd+G), ungrouping and dissolving (Ctrl/Cmd+Shift+G, the track
   menu), the track drop (`drop_tracks`, which also links a free

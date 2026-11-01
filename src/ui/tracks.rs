@@ -919,6 +919,9 @@ mod row_drop_target_tests;
 mod crossfade_drawing_tests;
 
 #[cfg(test)]
+mod groovebox_pattern_wins_tests;
+
+#[cfg(test)]
 mod timeline_span_tests;
 
 #[cfg(test)]

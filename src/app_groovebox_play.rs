@@ -282,4 +282,90 @@ mod tests {
         let second = app.groovebox_play_notes().unwrap().1;
         assert_eq!(second[0].note.start_beat, 2.0, "slot B from the next pass");
     }
+
+    fn published(app: &SlimphonicApp, idx: usize) -> Vec<(u8, f32)> {
+        let mut notes: Vec<_> = app.tracks[idx]
+            .track
+            .published_curved_notes()
+            .iter()
+            .map(|n| (n.note.note, n.note.start_beat))
+            .collect();
+        notes.sort_by(|a, b| a.1.total_cmp(&b.1));
+        notes
+    }
+
+    #[test]
+    fn the_pattern_is_the_only_midi_while_play_runs_and_the_clips_return_after_stop() {
+        let (mut app, idx, id) = app_with_groovebox();
+        light(&mut app, idx, 0, 4);
+        app.bake_groovebox(id);
+        assert_eq!(app.tracks[idx].midi_instances.len(), 1);
+        app.publish_midi_notes(4.0);
+        let clip_notes = published(&app, idx);
+        assert_eq!(clip_notes.len(), 1, "the clip sounds on its own");
+        app.playhead_beats = 0.0;
+        app.toggle_groovebox_play(id);
+        app.publish_midi_notes(4.0);
+        assert_eq!(
+            published(&app, idx),
+            clip_notes,
+            "the pattern alone, no doubling"
+        );
+        app.toggle_groovebox_play(id);
+        app.publish_midi_notes(4.0);
+        assert_eq!(published(&app, idx), clip_notes);
+    }
+
+    #[test]
+    fn baking_while_play_runs_does_not_double_the_notes() {
+        let (mut app, idx, id) = app_with_groovebox();
+        light(&mut app, idx, 0, 4);
+        app.toggle_groovebox_play(id);
+        app.publish_midi_notes(4.0);
+        let before = published(&app, idx);
+        app.playing = true;
+        app.bake_groovebox(id);
+        app.publish_midi_notes(4.0);
+        assert_eq!(app.tracks[idx].midi_instances.len(), 1);
+        assert_eq!(published(&app, idx), before);
+    }
+
+    #[test]
+    fn a_running_take_and_other_tracks_clips_still_sound_during_play() {
+        let (mut app, idx, id) = app_with_groovebox();
+        light(&mut app, idx, 0, 4);
+        app.bake_groovebox(id);
+        // Another instrument track with its own clip.
+        let other = app.add_empty_instrument_track();
+        let clip = app.create_kept_midi_clip(Some(other));
+        app.midi_library
+            .iter_mut()
+            .find(|c| c.id == clip)
+            .unwrap()
+            .notes
+            .push(crate::midi_clip::MidiNote {
+                id: 1,
+                note: 72,
+                start_beat: 0.0,
+                length_beats: 1.0,
+                velocity: 100,
+                release_velocity: crate::midi_clip::DEFAULT_RELEASE_VELOCITY,
+                expressions: Vec::new(),
+            });
+        app.create_midi_instance(other, clip, 0.0);
+        let mut take =
+            crate::midi_take::MidiTake::start(id, 0.0, 0.0, [(0u8, 70u8, 90u8)].into_iter());
+        take.close_open_notes(1.0);
+        app.takes.midi_takes.insert(id, take);
+        app.toggle_groovebox_play(id);
+        app.publish_midi_notes(4.0);
+        let own: Vec<u8> = published(&app, idx).iter().map(|n| n.0).collect();
+        assert!(own.contains(&70), "the take is heard: {own:?}");
+        assert_eq!(
+            own.len(),
+            2,
+            "the take and the pattern, not the baked clip: {own:?}"
+        );
+        assert_eq!(published(&app, other), vec![(72, 0.0)]);
+    }
 }
