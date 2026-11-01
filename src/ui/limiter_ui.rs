@@ -10,7 +10,7 @@ use std::sync::Arc;
 use eframe::egui;
 
 use super::panel_probe::{probe_controls_from, probe_effect_slot};
-use super::widgets::{db_format, ms_format, PERCENT_FORMAT};
+use super::widgets::{db_format, ms_format, ms_time_format, KnobFormat, PERCENT_FORMAT};
 use super::widgets::{
     dynamics_knob as knob, dynamics_top_row, measure_dynamics_panel, titled_pane, toggle_pill,
     DynamicsGraph, LevelDot, DYNAMICS_METER_SIZE, PANEL_ROW_GAP, PILL_WIDTH,
@@ -175,7 +175,7 @@ fn draw_release_pane(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usiz
             );
         }
         ui.horizontal(|ui| {
-            knob(ui, c, salt, "Release", "Release", ms_format(0), 2.4);
+            knob(ui, c, salt, "Release", "Release", RELEASE_FORMAT, 2.4);
             knob(ui, c, salt, "Lookahead", "L.Ahead", ms_format(1), 2.2);
         });
     });
@@ -218,6 +218,15 @@ fn draw_output_pane(ui: &mut egui::Ui, c: &[effects::EffectControl], _salt: usiz
         }
     });
 }
+
+/// The panel's non-linear knobs by param name, for
+/// `effects_ui::panel_knob_formats`; must match the knobs drawn above.
+pub(crate) fn tapered_knob_format(name: &str) -> Option<KnobFormat> {
+    (name == "Release").then_some(RELEASE_FORMAT)
+}
+
+// Min matches the plugin's range (`probe_controls`).
+const RELEASE_FORMAT: KnobFormat = ms_time_format(0, 1.0);
 
 pub(crate) fn measure_panel_size() -> egui::Vec2 {
     static MEASURED: std::sync::OnceLock<egui::Vec2> = std::sync::OnceLock::new();
@@ -272,6 +281,24 @@ mod probe_vs_plugin_tests {
         super::super::panel_probe::assert_probe_matches_bundled_plugin(
             "Slim Limiter",
             &super::probe_controls(),
+        );
+    }
+}
+
+#[cfg(test)]
+mod taper_tests {
+    use super::*;
+
+    #[test]
+    fn tapered_knobs_match_the_panel() {
+        let slot = probe_effect_slot("Limiter", probe_controls());
+        crate::ui::effects_ui::assert_drawn_tapers_match_panel_formats(
+            crate::BUNDLED_LIMITER_ID,
+            false,
+            &slot.controls,
+            |ui| {
+                draw_panel(ui, &slot, 48_000);
+            },
         );
     }
 }

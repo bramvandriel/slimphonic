@@ -21,7 +21,7 @@ use std::sync::Arc;
 use eframe::egui;
 
 use super::panel_probe::{probe_controls_from, probe_effect_slot};
-use super::widgets::{db_format, PERCENT_FORMAT};
+use super::widgets::{db_format, ms_time_format, PERCENT_FORMAT};
 use super::widgets::{
     dynamics_knob as knob, dynamics_top_row_with, label_knob_row, label_knob_row_width,
     measure_dynamics_panel, on_floor, pane_probe, titled_pane, titled_pane_in_state,
@@ -59,14 +59,8 @@ const BASS_FREQ_KNOB: KnobSize = KnobSize::S;
 /// (StyleGuide section 3).
 const PROBE_SALT: usize = 0x5a17_c0de;
 
-const ATTACK_FORMAT: KnobFormat = KnobFormat::LogRaw {
-    decimals: 1,
-    suffix: " ms",
-};
-const RELEASE_FORMAT: KnobFormat = KnobFormat::LogRaw {
-    decimals: 0,
-    suffix: " ms",
-};
+const ATTACK_FORMAT: KnobFormat = ms_time_format(1, 0.1);
+const RELEASE_FORMAT: KnobFormat = ms_time_format(0, 20.0);
 /// Amount with the ratio it amounts to, as the plugin's own text reads.
 const AMOUNT_FORMAT: KnobFormat = KnobFormat::Mapped {
     show: |v| format!("{v:.0} % ~{:.1}:1", amount_to_ratio(v / 100.0)),

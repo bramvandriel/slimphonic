@@ -98,6 +98,9 @@ pub(crate) fn panel_knob_formats(
             (_, Some(effects::BundledEffectKind::Gate)) => {
                 super::super::gate_ui::tapered_knob_format(name)
             }
+            (_, Some(effects::BundledEffectKind::Limiter)) => {
+                super::super::limiter_ui::tapered_knob_format(name)
+            }
             (_, Some(effects::BundledEffectKind::Delay)) => {
                 super::super::delay_ui::tapered_knob_format(name)
             }

@@ -358,3 +358,40 @@ fn a_third_party_effect_stays_linear() {
         [Taper::Linear]
     );
 }
+
+#[test]
+fn the_gate_and_limiter_time_knobs_seed_the_tapers_that_keep_the_low_end_precise() {
+    assert_eq!(
+        seeded(
+            Some(crate::BUNDLED_GATE_ID),
+            false,
+            &["Threshold", "Attack", "Hold", "Release"]
+        ),
+        [Taper::Linear, Taper::Log, Taper::AdsrTime, Taper::Log]
+    );
+    assert_eq!(
+        seeded(
+            Some(crate::BUNDLED_LIMITER_ID),
+            false,
+            &["Ceiling", "Release", "Lookahead"]
+        ),
+        [Taper::Linear, Taper::Log, Taper::Linear]
+    );
+}
+
+#[test]
+fn the_gate_release_gives_its_first_ten_milliseconds_a_quarter_of_the_travel() {
+    let format = crate::ui::gate_ui::tapered_knob_format("Release").unwrap();
+    let travel = format.taper().position_of(10.0, 1.0, 2000.0);
+    assert!(travel >= 0.25, "first 10 ms take {travel} of the travel");
+}
+
+#[test]
+fn the_compressor_time_formats_keep_their_log_taper_and_display() {
+    let attack = crate::ui::compressor_ui::tapered_knob_format("Attack").unwrap();
+    let release = crate::ui::compressor_ui::tapered_knob_format("Release").unwrap();
+    assert_eq!(attack.taper(), Taper::Log);
+    assert_eq!(release.taper(), Taper::Log);
+    assert_eq!(attack.display(2.5), "2.5 ms");
+    assert_eq!(release.display(150.0), "150 ms");
+}

@@ -16,7 +16,7 @@ use std::sync::Arc;
 use eframe::egui;
 
 use super::panel_probe::{probe_controls_from, probe_effect_slot};
-use super::widgets::{db_format, ms_format, PERCENT_FORMAT};
+use super::widgets::{db_format, ms_time_format, PERCENT_FORMAT};
 use super::widgets::{
     dynamics_knob as knob, dynamics_top_row_with, label_knob_row_width, label_knob_row_with,
     measure_dynamics_panel, on_floor, pane_horizontal_margins, pane_probe, titled_pane,
@@ -180,9 +180,9 @@ fn draw_envelope_pane(
     titled_pane(ui, "Envelope", height, width, |ui| {
         on_floor(ui, salt, |ui, salt| {
             ui.horizontal(|ui| {
-                knob(ui, c, salt, "Attack", "Attack", ms_format(1), 2.4);
-                knob(ui, c, salt, "Hold", "Hold", ms_format(0), 2.0);
-                knob(ui, c, salt, "Release", "Release", ms_format(0), 2.4);
+                knob(ui, c, salt, "Attack", "Attack", ATTACK_FORMAT, 2.4);
+                knob(ui, c, salt, "Hold", "Hold", HOLD_FORMAT, 2.0);
+                knob(ui, c, salt, "Release", "Release", RELEASE_FORMAT, 2.4);
             });
         });
     })
@@ -263,8 +263,19 @@ fn draw_out_pane(
 /// `effects_ui::panel_knob_formats`; must match the knobs drawn above
 /// (`tapered_knobs_match_the_panel` checks it).
 pub(crate) fn tapered_knob_format(name: &str) -> Option<KnobFormat> {
-    matches!(name, "Sidechain HP" | "Sidechain LP").then_some(KnobFormat::Frequency)
+    match name {
+        "Attack" => Some(ATTACK_FORMAT),
+        "Hold" => Some(HOLD_FORMAT),
+        "Release" => Some(RELEASE_FORMAT),
+        "Sidechain HP" | "Sidechain LP" => Some(KnobFormat::Frequency),
+        _ => None,
+    }
 }
+
+// Mins match the plugin's ranges (`probe_controls`).
+const ATTACK_FORMAT: KnobFormat = ms_time_format(1, 0.1);
+const HOLD_FORMAT: KnobFormat = ms_time_format(0, 0.0);
+const RELEASE_FORMAT: KnobFormat = ms_time_format(0, 1.0);
 
 pub(crate) fn measure_panel_size() -> egui::Vec2 {
     static MEASURED: std::sync::OnceLock<egui::Vec2> = std::sync::OnceLock::new();

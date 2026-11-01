@@ -62,6 +62,12 @@ pub(crate) enum KnobFormat {
         decimals: usize,
         suffix: &'static str,
     },
+    /// `Raw`'s display with the envelope times' ease-in travel: a time in
+    /// ms whose range starts at 0, where no ratio exists for `LogRaw`.
+    EaseRaw {
+        decimals: usize,
+        suffix: &'static str,
+    },
     /// A knob whose raw value is a position the plugin maps to what it
     /// means (Slim Luthier's Stiffness: 0..1 onto a log B): `show` gives
     /// the shown text for a raw value (suffix included), `number` the
@@ -132,7 +138,9 @@ impl KnobFormat {
                 format!("{:.0}%", percent_of(value, hundred_percent_at))
             }
             KnobFormat::SecondsFromMs => format!("{:.3}s", value / 1000.0),
-            KnobFormat::Raw { decimals, suffix } | KnobFormat::LogRaw { decimals, suffix } => {
+            KnobFormat::Raw { decimals, suffix }
+            | KnobFormat::LogRaw { decimals, suffix }
+            | KnobFormat::EaseRaw { decimals, suffix } => {
                 format!("{value:.decimals$}{suffix}")
             }
             KnobFormat::StepLabels(labels) => step_label(labels, value).to_string(),
@@ -154,7 +162,7 @@ impl KnobFormat {
     pub(crate) fn taper(self) -> Taper {
         match self {
             KnobFormat::Frequency | KnobFormat::LogRaw { .. } => Taper::Log,
-            KnobFormat::SecondsFromMs => Taper::AdsrTime,
+            KnobFormat::SecondsFromMs | KnobFormat::EaseRaw { .. } => Taper::AdsrTime,
             _ => Taper::Linear,
         }
     }
@@ -172,7 +180,9 @@ impl KnobFormat {
                 format!("{:.0}", percent_of(value, hundred_percent_at))
             }
             KnobFormat::SecondsFromMs => format!("{:.3}", value / 1000.0),
-            KnobFormat::Raw { decimals, .. } | KnobFormat::LogRaw { decimals, .. } => {
+            KnobFormat::Raw { decimals, .. }
+            | KnobFormat::LogRaw { decimals, .. }
+            | KnobFormat::EaseRaw { decimals, .. } => {
                 format!("{value:.decimals$}")
             }
             // Typing a name back in isn't supported — manual entry falls
@@ -208,6 +218,7 @@ impl KnobFormat {
             KnobFormat::SecondsFromMs => typed * 1000.0,
             KnobFormat::Raw { .. }
             | KnobFormat::LogRaw { .. }
+            | KnobFormat::EaseRaw { .. }
             | KnobFormat::Mapped { .. }
             | KnobFormat::Pan { .. }
             | KnobFormat::StepLabels(_)
@@ -2481,6 +2492,22 @@ pub(crate) const fn ms_format(decimals: usize) -> KnobFormat {
     KnobFormat::Raw {
         decimals,
         suffix: " ms",
+    }
+}
+/// A time in ms for a knob that wants fine travel near its low end: the
+/// one place that decides the taper. A range starting above 0 travels
+/// log (equal travel per ratio), one starting at 0 eases in.
+pub(crate) const fn ms_time_format(decimals: usize, min_ms: f32) -> KnobFormat {
+    if min_ms > 0.0 {
+        KnobFormat::LogRaw {
+            decimals,
+            suffix: " ms",
+        }
+    } else {
+        KnobFormat::EaseRaw {
+            decimals,
+            suffix: " ms",
+        }
     }
 }
 /// A whole-number percentage of a param stored in percent.
