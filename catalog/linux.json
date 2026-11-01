@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "generated_at": "2026-10-31",
+  "generated_at": "2026-11-01",
   "min_app_version": "0.7.0",
   "plugins": [
     {
@@ -4201,7 +4201,7 @@
       "formats": {
         "clap": {
           "plugin_ids": [
-            "com.Plogue.sforzando"
+            "com.Plogue Art et Technologie, Inc.sforzando"
           ],
           "features": [
             "instrument",
@@ -4402,7 +4402,7 @@
       "category": "keys"
     },
     {
-      "key": "clap:com.Plogue.sforzando",
+      "key": "clap:com.Plogue Art et Technologie, Inc.sforzando",
       "name": "sforzando",
       "category": "sampler"
     },
