@@ -44,9 +44,10 @@ pub(crate) struct StatusLine {
     pub destination: String,
     /// The destination's folder, for the hover.
     pub destination_hover: String,
-    /// One row per running download, oldest first: "name · size" and how full the bar is,
-    /// `None` while the size is unknown (the bar sweeps).
-    pub rows: Vec<(String, Option<f32>)>,
+    /// One row per running download, oldest first: where it goes ("Download to: Project"),
+    /// "name · size" and how full the bar is, `None` while the size is unknown (the bar
+    /// sweeps).
+    pub rows: Vec<(String, String, Option<f32>)>,
     /// Shown while nothing runs: the last line about a download.
     pub last: Option<String>,
 }
@@ -54,13 +55,13 @@ pub(crate) struct StatusLine {
 pub(crate) fn status_line(online: &OnlineLibraries) -> StatusLine {
     let (destination, destination_hover) = if online.to_project {
         (
-            "Download to: Project".to_string(),
+            destination_label(true).to_string(),
             tilde(&online.project_staging),
         )
     } else {
         let today = crate::online_libraries::downloads::today();
         (
-            "Download to: Library".to_string(),
+            destination_label(false).to_string(),
             tilde(&online.folder(online.tab).join(today)),
         )
     };
@@ -72,7 +73,11 @@ pub(crate) fn status_line(online: &OnlineLibraries) -> StatusLine {
             if let Some(size) = t.size_text() {
                 text = format!("{text} · {size}");
             }
-            (text, t.fraction())
+            (
+                destination_label(t.to_project).to_string(),
+                text,
+                t.fraction(),
+            )
         })
         .collect();
     StatusLine {
@@ -83,6 +88,15 @@ pub(crate) fn status_line(online: &OnlineLibraries) -> StatusLine {
     }
 }
 
+/// A row's destination text: where its download goes.
+fn destination_label(to_project: bool) -> &'static str {
+    if to_project {
+        "Download to: Project"
+    } else {
+        "Download to: Library"
+    }
+}
+
 /// The status line's height: one row per running download, at least one.
 fn status_line_height(rows: usize) -> f32 {
     rows.max(1) as f32 * STATUS_LINE_HEIGHT
@@ -90,8 +104,9 @@ fn status_line_height(rows: usize) -> f32 {
 
 /// The status line over the panel's whole rect, one row per download, oldest at the top.
 /// While a download shows, the DAW accent fills its row (in proportion, or sweeping while the
-/// size is unknown) with white text on top; the destination sits at the left of the bottom
-/// row. With no download: the destination at the left and the last download line at the right.
+/// size is unknown) with white text on top, each row naming where its own download goes (the
+/// toggle may change between downloads). With no download: the next destination at the left
+/// and the last download line at the right.
 fn draw_status_line(ui: &mut egui::Ui, line: &StatusLine) {
     let rect = ui.max_rect();
     let (_, response) = ui.allocate_exact_size(rect.size(), egui::Sense::hover());
@@ -103,14 +118,18 @@ fn draw_status_line(ui: &mut egui::Ui, line: &StatusLine) {
             egui::pos2(rect.left(), top),
             egui::vec2(rect.width(), STATUS_LINE_HEIGHT),
         );
-        let bottom = index + 1 == count.max(1);
         let download = line.rows.get(index);
-        let right = match download {
-            Some((text, _)) => Some(text),
-            None => line.last.as_ref(),
+        let (destination, right) = match download {
+            Some((to, text, _)) => (to.as_str(), Some(text)),
+            None => (line.destination.as_str(), line.last.as_ref()),
         };
-        let destination = bottom.then_some(line.destination.as_str());
-        draw_row(ui, row_rect, destination, download.map(|r| r.1), right);
+        draw_row(
+            ui,
+            row_rect,
+            Some(destination),
+            download.map(|r| r.2),
+            right,
+        );
     }
     if count > 0 {
         ui.ctx().request_repaint_after(SWEEP_FRAME);
@@ -997,6 +1016,7 @@ mod tests {
             total,
             started_at: 0.0,
             finished_at: None,
+            to_project: false,
         }
     }
 
@@ -1021,15 +1041,25 @@ mod tests {
         online.transfers.push(transfer("snare.wav", 0, None));
         let rows = status_line(&online).rows;
         assert_eq!(rows.len(), 2, "one row per transfer, oldest first");
-        assert_eq!(rows[0].0, "kick.wav · 1.2 MB");
-        assert!(rows[0].1.unwrap() < 0.01);
-        assert_eq!(rows[1], ("snare.wav".into(), None), "no size yet, sweeps");
+        assert_eq!(rows[0].1, "kick.wav · 1.2 MB");
+        assert!(rows[0].2.unwrap() < 0.01);
+        assert_eq!(rows[1].1, "snare.wav", "no size yet");
+        assert_eq!(rows[1].2, None, "sweeps");
         online.transfers[1].received = 850_000;
         assert_eq!(
-            status_line(&online).rows[1],
-            ("snare.wav · 850 KB".into(), None),
+            (
+                status_line(&online).rows[1].1.as_str(),
+                status_line(&online).rows[1].2
+            ),
+            ("snare.wav · 850 KB", None),
             "the bytes so far while the total is unknown"
         );
+        // Each row names its own download's destination, whatever the toggle says now.
+        online.transfers[0].to_project = true;
+        online.to_project = false;
+        let rows = status_line(&online).rows;
+        assert_eq!(rows[0].0, "Download to: Project");
+        assert_eq!(rows[1].0, "Download to: Library");
         online.transfers.clear();
         online.last_line = Some("kick.wav is in Online libraries / X".into());
         assert_eq!(status_line(&online).last, online.last_line);

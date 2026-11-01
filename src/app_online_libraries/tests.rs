@@ -589,6 +589,16 @@ fn a_running_download_is_tracked_from_start_to_arrival() {
         total: Some(100),
     });
     f.poll_until(|o| o.transfers.first().is_some_and(|t| t.received == 40));
+    assert!(
+        !f.online.transfers[0].to_project,
+        "started while the toggle said Library"
+    );
+    f.online.set_to_project(true);
+    assert!(
+        !f.online.transfers[0].to_project,
+        "the toggle does not move a running one"
+    );
+    f.online.set_to_project(false);
     f.say(&Event::Downloaded {
         site: site.clone(),
         path: folder.join("kick.wav").to_string_lossy().into(),

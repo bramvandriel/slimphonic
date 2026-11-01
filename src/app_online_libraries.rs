@@ -206,6 +206,8 @@ pub(crate) struct Transfer {
     pub(crate) started_at: f64,
     /// When it arrived; it then shows as full until `SHOW_AFTER_ARRIVAL_SECS` have passed.
     pub(crate) finished_at: Option<f64>,
+    /// Where it was headed when it started: the "Download to" toggle may change mid-transfer.
+    pub(crate) to_project: bool,
 }
 
 impl Transfer {
@@ -626,6 +628,7 @@ impl OnlineLibraries {
                     total: None,
                     started_at: self.now,
                     finished_at: None,
+                    to_project: self.to_project,
                 });
             }
             Event::DownloadProgress {
