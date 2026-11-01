@@ -16,6 +16,10 @@ pub(crate) type GCallback = unsafe extern "C" fn();
 pub(crate) const WEBKIT_LOAD_STARTED: c_int = 0;
 /// `WebKitLoadEvent`'s last step.
 pub(crate) const WEBKIT_LOAD_FINISHED: c_int = 3;
+/// `WEBKIT_POLICY_DECISION_TYPE_RESPONSE`: the decision on a response that arrived.
+pub(crate) const WEBKIT_POLICY_DECISION_TYPE_RESPONSE: c_int = 2;
+/// `SOUP_STATUS_NO_CONTENT`.
+pub(crate) const HTTP_NO_CONTENT: u32 = 204;
 /// `GtkWindowType`'s ordinary window.
 pub(crate) const GTK_WINDOW_TOPLEVEL: c_int = 0;
 pub(crate) const G_SOURCE_REMOVE: c_int = 0;
@@ -162,6 +166,13 @@ web_api! {
         webkit_download_get_received_data_length: unsafe extern "C" fn(GPointer) -> u64,
         webkit_download_get_response: unsafe extern "C" fn(GPointer) -> GPointer,
         webkit_uri_response_get_content_length: unsafe extern "C" fn(GPointer) -> u64,
+        webkit_uri_response_get_status_code: unsafe extern "C" fn(GPointer) -> u32,
+        webkit_response_policy_decision_get_response: unsafe extern "C" fn(GPointer) -> GPointer,
+        webkit_response_policy_decision_is_mime_type_supported:
+            unsafe extern "C" fn(GPointer) -> c_int,
+        webkit_response_policy_decision_is_main_frame_main_resource:
+            unsafe extern "C" fn(GPointer) -> c_int,
+        webkit_policy_decision_download: unsafe extern "C" fn(GPointer),
     }
     4 => {
         jsc_value_to_string: unsafe extern "C" fn(GPointer) -> *mut c_char,

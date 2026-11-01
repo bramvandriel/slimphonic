@@ -104,3 +104,14 @@ fn the_bench_mode_has_defaults_and_takes_every_field() {
         }
     );
 }
+
+/// A plain link to a pack (FreePats' `.7z`, `application/x-7z-compressed`, no
+/// `Content-Disposition`) is a download; a page, an iframe's file and an empty answer are not.
+#[test]
+fn a_page_response_the_view_cannot_show_is_a_download() {
+    use super::view::is_file_to_download;
+    assert!(is_file_to_download(true, false, 200));
+    assert!(!is_file_to_download(true, true, 200), "a page");
+    assert!(!is_file_to_download(false, false, 200), "inside an iframe");
+    assert!(!is_file_to_download(true, false, 204), "no content");
+}

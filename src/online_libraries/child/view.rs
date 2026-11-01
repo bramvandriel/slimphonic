@@ -14,7 +14,8 @@ use std::time::Instant;
 
 use super::ffi::{
     borrowed_str, GCallback, GError, GPointer, Web, GTK_WINDOW_TOPLEVEL, G_SOURCE_REMOVE,
-    WEBKIT_COOKIE_PERSISTENT_STORAGE_SQLITE, WEBKIT_LOAD_FINISHED, WEBKIT_LOAD_STARTED,
+    HTTP_NO_CONTENT, WEBKIT_COOKIE_PERSISTENT_STORAGE_SQLITE, WEBKIT_LOAD_FINISHED,
+    WEBKIT_LOAD_STARTED, WEBKIT_POLICY_DECISION_TYPE_RESPONSE,
     WEBKIT_USER_CONTENT_INJECT_TOP_FRAME, WEBKIT_USER_SCRIPT_INJECT_AT_DOCUMENT_END,
     WEBKIT_USER_STYLE_LEVEL_USER,
 };
@@ -625,6 +626,16 @@ fn make_tab(index: usize) -> GPointer {
         connect(
             web,
             view,
+            "decide-policy",
+            callback!(
+                on_decide_policy,
+                unsafe extern "C" fn(GPointer, GPointer, c_int, GPointer) -> c_int
+            ),
+            index,
+        );
+        connect(
+            web,
+            view,
             "web-process-terminated",
             callback!(
                 on_web_process_terminated,
@@ -810,6 +821,48 @@ unsafe extern "C" fn on_watcher_message(_content: GPointer, result: GPointer, da
 }
 
 // ---- downloads ---------------------------------------------------------------------------
+
+/// Whether a response is a file to download: the page itself (never an iframe's) came back as a
+/// type the view cannot show. WebKit's own default downloads only a `Content-Disposition:
+/// attachment` and *ignores* the rest, so a plain link to a `.7z` (FreePats' packs) did nothing.
+pub(crate) fn is_file_to_download(main_frame: bool, shows: bool, status: u32) -> bool {
+    main_frame && !shows && status != HTTP_NO_CONTENT
+}
+
+/// "decide-policy": a page response the view cannot show becomes a download (which
+/// "download-started" then places); everything else is left to WebKit's default.
+unsafe extern "C" fn on_decide_policy(
+    _view: GPointer,
+    decision: GPointer,
+    kind: c_int,
+    _data: GPointer,
+) -> c_int {
+    guarded("decide-policy", || {
+        if kind != WEBKIT_POLICY_DECISION_TYPE_RESPONSE {
+            return 0;
+        }
+        let Some(web) = with_state(|s| s.web) else {
+            return 0;
+        };
+        // SAFETY: `decision` is the live response decision of this signal.
+        unsafe {
+            let response = (web.webkit_response_policy_decision_get_response)(decision);
+            let status = if response.is_null() {
+                0
+            } else {
+                (web.webkit_uri_response_get_status_code)(response)
+            };
+            let main_frame =
+                (web.webkit_response_policy_decision_is_main_frame_main_resource)(decision) != 0;
+            let shows = (web.webkit_response_policy_decision_is_mime_type_supported)(decision) != 0;
+            if is_file_to_download(main_frame, shows, status) {
+                (web.webkit_policy_decision_download)(decision);
+                return 1;
+            }
+        }
+        0
+    })
+}
 
 unsafe extern "C" fn on_download_started(_context: GPointer, download: GPointer, _data: GPointer) {
     guarded("download-started", || {

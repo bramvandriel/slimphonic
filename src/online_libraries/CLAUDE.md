@@ -84,6 +84,9 @@ the record: `docs/design-notes.md`, "Online libraries".
   the page only to find a re-rendered scroller's successor.
 - **Our scripts run in their own JavaScript world** (`sign_in::WORLD`), so a page can neither
   see nor forge the watcher's messages.
+- **A page the view cannot show is a download** (`view::on_decide_policy`, `is_file_to_download`): WebKit's
+  default downloads only a `Content-Disposition: attachment` and silently ignores any other unshowable
+  response, so a plain link to a pack (FreePats' `.7z`) did nothing. Main frame only, never an iframe's.
 - **Only the site's own downloads, the real website.** No private APIs, no scraping, no way
   around a bot check; Google sign-in does not work in an embedded browser and is not tried.
 
