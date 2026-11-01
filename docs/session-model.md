@@ -447,7 +447,13 @@ S.MainRsRefactor.md`, a pure file move with no behavior change):
   64..127 to 0.5..1, 64 being exactly 0.5, and invert it) and a list of `ExpressionPoint`s
   (`offset_beats` from the note start, `value`). Today every lane writes
   one point at offset 0, so a curve per note is a later editor over the
-  same shape. A note at the neutral default stores no entry
+  same shape; a MIDI take records curves from MPE input and poly aftertouch (`MidiTake::apply`:
+  each `NoteExpression` for an open (channel, note) appends a point, a curve's first point
+  always at offset 0, a late starter preceded by the neutral; the step rule `value_at` is
+  the last point at or before an offset; when the note closes `thin` drops points within
+  `thin_tolerance` of the last kept one, keeps first and last, doubles the tolerance until
+  at most `MAX_EXPRESSION_POINTS` (512) remain, and a curve flat at neutral is removed).
+  A note at the neutral default stores no entry
   (`set_expression` to it removes it) and sends no event, so most users
   never meet them; copies and pastes carry them with the `MidiNote` clone.
   *Persistence.* Tuning, Pressure and Brightness travel in the clip's own `.mid` as MPE
@@ -813,7 +819,8 @@ library `MidiClip` named "<Track> take N" (`take_name`) plus an instance on
 the lane (a Group's id for a Group), through `push_library_midi_clip`,
 which import shares. Controllers that no link takes go to clip-bound lanes
 of the same clip (`lane_target_for`; CC 1 is `ModWheel`, pitch bend its
-own lane), as automation clips in percent. "Record now" in the Instrument
+own lane), as automation clips in percent. Per-note expressions (MPE bend, pressure,
+CC74, poly aftertouch) are not lanes: they become curves on the note itself. "Record now" in the Instrument
 and Group name menu starts a take with the Record button off and settles
 when the transport stops (`record_now_settles`). Nothing is quantized on
 input; Alt+Q in the piano roll does that afterwards.

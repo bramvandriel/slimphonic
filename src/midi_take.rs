@@ -5,7 +5,9 @@
 //! captured events is `app_midi_record.rs`.
 
 use crate::live_events::{CapturedEvent, LiveEvent};
-use crate::midi_clip::{MidiAutomationTarget, MidiNote};
+use crate::midi_clip::{
+    ExpressionPoint, MidiAutomationTarget, MidiNote, NoteExpression, NoteExpressionKind,
+};
 use std::collections::HashMap;
 
 /// Whether a note-on on a lane starts a take: the transport plays and
@@ -149,6 +151,60 @@ impl MidiTake {
         if let Some(idx) = self.open.remove(&(channel, note)) {
             let n = &mut self.notes[idx];
             n.length_beats = (end - n.start_beat).max(0.0);
+            let length = n.length_beats;
+            for e in &mut n.expressions {
+                e.points.retain(|p| p.offset_beats <= length);
+                e.thin(e.kind.thin_tolerance());
+            }
+            // A curve that ended up flat at neutral says nothing.
+            n.expressions
+                .retain(|e| e.points.iter().any(|p| p.value != e.kind.default_value()));
+        }
+    }
+
+    /// Appends one value to the open note's curve of `kind`. A curve's
+    /// first point is always at offset 0: one arriving later is preceded by
+    /// the neutral the note started from.
+    fn add_expression(
+        &mut self,
+        channel: u8,
+        note: u8,
+        kind: NoteExpressionKind,
+        value: f32,
+        relative: f32,
+    ) {
+        let Some(&idx) = self.open.get(&(channel, note)) else {
+            return;
+        };
+        let n = &mut self.notes[idx];
+        let offset = (relative - n.start_beat).max(0.0);
+        let (lo, hi) = kind.range();
+        let value = if value.is_nan() {
+            kind.default_value()
+        } else {
+            value.clamp(lo, hi)
+        };
+        let at = |offset_beats, value| ExpressionPoint {
+            offset_beats,
+            value,
+        };
+        let curve = match n.expressions.iter().position(|e| e.kind == kind) {
+            Some(i) => &mut n.expressions[i],
+            None => {
+                n.expressions.push(NoteExpression {
+                    kind,
+                    points: Vec::new(),
+                });
+                n.expressions.last_mut().expect("just pushed")
+            }
+        };
+        if curve.points.is_empty() {
+            if offset > 0.0 {
+                curve.points.push(at(0.0, kind.default_value()));
+            }
+            curve.points.push(at(offset, value));
+        } else {
+            curve.points.push(at(offset, value));
         }
     }
 
@@ -169,6 +225,9 @@ impl MidiTake {
                 self.open_note(captured.channel, note, velocity, relative);
             }
             LiveEvent::NoteOff { note, .. } => self.close_note(captured.channel, note, relative),
+            LiveEvent::NoteExpression {
+                note, kind, value, ..
+            } => self.add_expression(captured.channel, note, kind, value, relative),
             ref controller => {
                 if let Some(target) = lane_target_for(controller) {
                     let sample = (beat, controller_percent(controller));
@@ -303,6 +362,193 @@ mod tests {
         ];
         assert_eq!(take_name("Keys", names.iter().copied()), "Keys take 3");
         assert_eq!(take_name("Bass", names.iter().copied()), "Bass take 1");
+    }
+
+    fn event(event: LiveEvent, channel: u8, song_beat: f64) -> CapturedEvent {
+        CapturedEvent {
+            event,
+            lane: 1,
+            device: 1,
+            channel,
+            song_beat,
+            frame_clock: 0,
+            playing: true,
+        }
+    }
+
+    fn on(note: u8, channel: u8, beat: f64) -> CapturedEvent {
+        let e = LiveEvent::NoteOn {
+            note,
+            velocity: 100,
+            channel,
+        };
+        event(e, channel, beat)
+    }
+
+    fn off(note: u8, channel: u8, beat: f64) -> CapturedEvent {
+        event(LiveEvent::NoteOff { note, channel }, channel, beat)
+    }
+
+    fn expr(
+        note: u8,
+        channel: u8,
+        kind: NoteExpressionKind,
+        value: f32,
+        beat: f64,
+    ) -> CapturedEvent {
+        let e = LiveEvent::NoteExpression {
+            note,
+            channel,
+            kind,
+            value,
+        };
+        event(e, channel, beat)
+    }
+
+    fn curve(note: &MidiNote, kind: NoteExpressionKind) -> Option<&NoteExpression> {
+        note.expressions.iter().find(|e| e.kind == kind)
+    }
+
+    fn take() -> MidiTake {
+        MidiTake::start(1, 0.0, 0.0, std::iter::empty())
+    }
+
+    #[test]
+    fn a_scripted_mpe_note_keeps_tuning_and_a_pressure_curve_from_offset_zero() {
+        use NoteExpressionKind as K;
+        let mut t = take();
+        t.apply(&on(60, 2, 1.0), None);
+        for (i, v) in [0.0f32, 1.0, 2.0, 3.0].into_iter().enumerate() {
+            t.apply(&expr(60, 2, K::Tuning, v, 1.0 + 0.1 * i as f64), None);
+        }
+        t.apply(&expr(60, 2, K::Pressure, 0.4, 1.25), None);
+        t.apply(&expr(60, 2, K::Pressure, 0.8, 1.5), None);
+        t.apply(&off(60, 2, 2.0), None);
+        let note = &t.notes[0];
+        let tuning = curve(note, K::Tuning).expect("tuning curve");
+        assert_eq!(tuning.points[0].offset_beats, 0.0);
+        assert_eq!(tuning.points.len(), 4);
+        let pressure = curve(note, K::Pressure).expect("pressure curve");
+        assert_eq!(
+            pressure.points[0],
+            ExpressionPoint {
+                offset_beats: 0.0,
+                value: 0.0
+            }
+        );
+        assert_eq!(pressure.points.len(), 3);
+        assert!((pressure.points[1].offset_beats - 0.25).abs() < 1e-5);
+        assert_eq!(pressure.points[2].value, 0.8);
+    }
+
+    #[test]
+    fn two_notes_on_one_key_on_two_channels_keep_separate_curves() {
+        use NoteExpressionKind as K;
+        let mut t = take();
+        t.apply(&on(60, 2, 1.0), None);
+        t.apply(&on(60, 3, 1.0), None);
+        t.apply(&expr(60, 2, K::Pressure, 0.5, 1.0), None);
+        t.apply(&expr(60, 3, K::Pressure, 0.9, 1.0), None);
+        t.apply(&off(60, 2, 2.0), None);
+        t.apply(&off(60, 3, 2.0), None);
+        assert_eq!(
+            curve(&t.notes[0], K::Pressure).unwrap().points[0].value,
+            0.5
+        );
+        assert_eq!(
+            curve(&t.notes[1], K::Pressure).unwrap().points[0].value,
+            0.9
+        );
+    }
+
+    #[test]
+    fn an_expression_for_no_open_note_is_ignored() {
+        let mut t = take();
+        t.apply(&expr(60, 2, NoteExpressionKind::Pressure, 0.5, 1.0), None);
+        assert!(t.notes.is_empty());
+    }
+
+    #[test]
+    fn values_are_clamped_to_the_kinds_range() {
+        use NoteExpressionKind as K;
+        let mut t = take();
+        t.apply(&on(60, 2, 1.0), None);
+        t.apply(&expr(60, 2, K::Tuning, 99.0, 1.0), None);
+        t.apply(&off(60, 2, 2.0), None);
+        assert_eq!(curve(&t.notes[0], K::Tuning).unwrap().points[0].value, 48.0);
+    }
+
+    #[test]
+    fn closing_a_note_thins_changes_under_the_tolerance_and_keeps_first_and_last() {
+        use NoteExpressionKind as K;
+        let mut t = take();
+        t.apply(&on(60, 2, 1.0), None);
+        for (i, v) in [0.0f32, 0.002, 0.003, 0.5, 0.502, 0.503]
+            .into_iter()
+            .enumerate()
+        {
+            t.apply(&expr(60, 2, K::Pressure, v, 1.0 + 0.1 * i as f64), None);
+        }
+        t.apply(&off(60, 2, 2.0), None);
+        let values: Vec<f32> = curve(&t.notes[0], K::Pressure)
+            .unwrap()
+            .points
+            .iter()
+            .map(|p| p.value)
+            .collect();
+        assert_eq!(values, vec![0.0, 0.5, 0.503]);
+    }
+
+    #[test]
+    fn a_2000_point_vibrato_is_capped_by_doubling_the_tolerance() {
+        use NoteExpressionKind as K;
+        let mut e = NoteExpression {
+            kind: K::Tuning,
+            points: (0..2000)
+                .map(|i| ExpressionPoint {
+                    offset_beats: i as f32 * 0.001,
+                    value: 0.5 * (i as f32 * 0.3).sin(),
+                })
+                .collect(),
+        };
+        e.thin(K::Tuning.thin_tolerance());
+        assert!(e.points.len() <= crate::midi_clip::MAX_EXPRESSION_POINTS);
+        assert!(e.points.len() > 2);
+        assert_eq!(e.points[0].offset_beats, 0.0);
+        assert!((e.points.last().unwrap().offset_beats - 1.999).abs() < 1e-4);
+    }
+
+    #[test]
+    fn a_curve_that_ends_flat_at_neutral_is_removed() {
+        use NoteExpressionKind as K;
+        let mut t = take();
+        t.apply(&on(60, 2, 1.0), None);
+        t.apply(&expr(60, 2, K::Brightness, 0.5, 1.0), None);
+        t.apply(&expr(60, 2, K::Brightness, 0.5, 1.5), None);
+        t.apply(&off(60, 2, 2.0), None);
+        assert!(t.notes[0].expressions.is_empty());
+    }
+
+    #[test]
+    fn value_at_steps_before_between_and_after_the_points() {
+        let e = NoteExpression {
+            kind: NoteExpressionKind::Tuning,
+            points: vec![
+                ExpressionPoint {
+                    offset_beats: 0.0,
+                    value: 1.0,
+                },
+                ExpressionPoint {
+                    offset_beats: 0.5,
+                    value: 2.0,
+                },
+            ],
+        };
+        assert_eq!(e.value_at(-1.0), 1.0);
+        assert_eq!(e.value_at(0.0), 1.0);
+        assert_eq!(e.value_at(0.49), 1.0);
+        assert_eq!(e.value_at(0.5), 2.0);
+        assert_eq!(e.value_at(9.0), 2.0);
     }
 
     #[test]

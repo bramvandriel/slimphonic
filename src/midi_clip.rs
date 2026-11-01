@@ -43,6 +43,17 @@ impl NoteExpressionKind {
         }
     }
 
+    /// How far a recorded value may stray from the last kept point before
+    /// it is worth a point of its own: just under what the controller's
+    /// resolution can tell apart.
+    pub fn thin_tolerance(self) -> f32 {
+        match self {
+            NoteExpressionKind::Tuning => 0.01,
+            NoteExpressionKind::Pressure | NoteExpressionKind::Brightness => 1.0 / 254.0,
+            NoteExpressionKind::Pan => 0.005,
+        }
+    }
+
     /// The name the project file stores.
     pub fn name(self) -> &'static str {
         match self {
@@ -94,6 +105,56 @@ pub struct ExpressionPoint {
 pub struct NoteExpression {
     pub kind: NoteExpressionKind,
     pub points: Vec<ExpressionPoint>,
+}
+
+/// The most points a recorded curve keeps; `NoteExpression::thin` coarsens
+/// its tolerance until a curve fits.
+pub const MAX_EXPRESSION_POINTS: usize = 512;
+
+impl NoteExpression {
+    /// The value at `offset_beats`: the last point at or before it (a step
+    /// curve; the first point is at offset 0, so before it is that value too).
+    #[cfg_attr(not(test), allow(dead_code))]
+    // the engine reads it from M4 on; tests read it now
+    pub fn value_at(&self, offset_beats: f32) -> f32 {
+        let after = self
+            .points
+            .partition_point(|p| p.offset_beats <= offset_beats);
+        match after {
+            0 => self
+                .points
+                .first()
+                .map_or(self.kind.default_value(), |p| p.value),
+            n => self.points[n - 1].value,
+        }
+    }
+
+    /// Drops every point within `tolerance` of the last kept value, keeping
+    /// the first and the last; while still over `MAX_EXPRESSION_POINTS`
+    /// the tolerance doubles and it goes again.
+    pub fn thin(&mut self, tolerance: f32) {
+        let mut tolerance = tolerance.max(f32::MIN_POSITIVE);
+        loop {
+            let Some(last) = self.points.len().checked_sub(1) else {
+                return;
+            };
+            let mut kept: Vec<ExpressionPoint> = Vec::with_capacity(self.points.len());
+            for (i, p) in self.points.iter().enumerate() {
+                let keep = match kept.last() {
+                    None => true,
+                    Some(k) => i == last || (p.value - k.value).abs() > tolerance,
+                };
+                if keep {
+                    kept.push(*p);
+                }
+            }
+            self.points = kept;
+            if self.points.len() <= MAX_EXPRESSION_POINTS {
+                return;
+            }
+            tolerance *= 2.0;
+        }
+    }
 }
 
 /// A note's expression values at its start: `None` where the note
