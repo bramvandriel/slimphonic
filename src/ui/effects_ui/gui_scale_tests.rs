@@ -224,7 +224,7 @@ fn tempfile_dir() -> PathBuf {
 /// `draw_effect_editor_window` lays them out (undo/redo shows only with our
 /// own panel, never beside these pills). Returns the scale pill's, the
 /// keyboard pill's and the knob's rects.
-fn native_bar(width: f32) -> [egui::Rect; 3] {
+fn native_bar(width: f32) -> [egui::Rect; 4] {
     let slot = probe_effect_slot(
         "Fx",
         probe_controls_from([("Drive", 0.0, 1.0, 0.5), ("Mix", 0.0, 1.0, 0.5)]),
@@ -258,6 +258,13 @@ fn native_bar(width: f32) -> [egui::Rect; 3] {
                             keyboard_pill(ui, true, BarLayer::Plain, true, egui::Color32::RED)
                                 .unwrap()
                                 .rect;
+                        ui.add_space(WRAPPER_BAR_GAP);
+                        let undo_start = ui.cursor().left();
+                        super::super::widgets::undo_redo_request(ui, true, true, false);
+                        let undo = egui::Rect::from_min_max(
+                            egui::pos2(undo_start, keys.top()),
+                            egui::pos2(ui.cursor().left(), keys.bottom()),
+                        );
                         let knob = ui
                             .with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                 draw_header_knob(
@@ -269,7 +276,7 @@ fn native_bar(width: f32) -> [egui::Rect; 3] {
                             })
                             .inner
                             .expect("the Mix knob");
-                        rects = Some([pill.rect, keys, knob]);
+                        rects = Some([pill.rect, keys, undo, knob]);
                     });
                 });
             },
@@ -278,14 +285,14 @@ fn native_bar(width: f32) -> [egui::Rect; 3] {
     rects.unwrap()
 }
 
-/// The narrowest wrapper a native GUI gets in practice, a 600 px wide one
+/// The narrowest wrapper a native GUI gets in practice, a 480 px wide one
 /// at 1.5 plus the panel margins: the pill and the knob stay apart, both
 /// inside the bar's height.
 #[test]
 fn the_scale_pill_keyboard_pill_and_mix_knob_do_not_overlap_in_a_narrow_wrapper() {
-    let width = wrapper_size_for_native((600, 320), 1.5).x;
-    let [pill, keys, knob] = native_bar(width);
-    for (left, right) in [(pill, keys), (keys, knob)] {
+    let width = wrapper_size_for_native((480, 320), 1.5).x;
+    let [pill, keys, undo, knob] = native_bar(width);
+    for (left, right) in [(pill, keys), (keys, undo), (undo, knob)] {
         assert!(left.right() + 4.0 <= right.left(), "{left:?} {right:?}");
     }
     assert!(keys.height() <= TAB_STRIP_HEIGHT, "{keys:?}");
@@ -1111,4 +1118,23 @@ fn the_header_knob_s_drag_readout_stays_in_the_bar_above_a_docked_gui() {
     let shown = ctx.memory(|m| m.area_rect(readout)).expect("the readout");
     assert!(bar.contains_rect(shown), "{shown:?} in {bar:?}");
     assert!(shown.right() <= knob.left(), "left of the knob");
+}
+
+/// The narrowest width at which the bar's items keep a 4 pt gap, measured whole points up
+/// from the left; `MIN_WRAPPER_WIDTH` (a bar's measured need plus slack) must cover it.
+#[test]
+fn the_narrowest_wrapper_holds_its_bar_without_overlap() {
+    let fits = |w: f32| {
+        let [pill, keys, undo, knob] = native_bar(w);
+        [(pill, keys), (keys, undo), (undo, knob)]
+            .iter()
+            .all(|(l, r)| l.right() + 4.0 <= r.left())
+    };
+    let needed = (200..800)
+        .find(|w| fits(*w as f32))
+        .expect("some width fits");
+    assert!(
+        MIN_WRAPPER_WIDTH >= needed as f32 + 8.0,
+        "the bar needs {needed} pt, the floor is {MIN_WRAPPER_WIDTH}"
+    );
 }

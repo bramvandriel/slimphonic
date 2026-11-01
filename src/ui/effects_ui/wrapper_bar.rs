@@ -150,7 +150,7 @@ pub(super) const MAX_WRAPPER_SCREEN_SHARE: f32 = 0.9;
 /// (GUI + bar + margins) stays within `MAX_WRAPPER_SCREEN_SHARE` of a
 /// monitor of `monitor` points.
 pub(super) fn max_native_size_on(monitor: egui::Vec2, ppp: f32) -> (u32, u32) {
-    let content = monitor * MAX_WRAPPER_SCREEN_SHARE - wrapper_window_size(egui::Vec2::ZERO);
+    let content = monitor * MAX_WRAPPER_SCREEN_SHARE - wrapper_chrome();
     (
         (content.x * ppp).floor().max(1.0) as u32,
         (content.y * ppp).floor().max(1.0) as u32,
@@ -425,13 +425,25 @@ pub(super) fn destroy_native_gui_for_rescale(
 /// plus the `CentralPanel` margin on every side (a measured panel probes
 /// inside one, so without it the window insets the content twice) and
 /// the wrapper bar.
+/// Never narrower than the bar needs (`MIN_WRAPPER_WIDTH`).
 pub(super) fn wrapper_window_size(content: egui::Vec2) -> egui::Vec2 {
-    content
-        + egui::vec2(
-            2.0 * CENTRAL_PANEL_MARGIN,
-            WRAPPER_BAR_HEIGHT + 2.0 * CENTRAL_PANEL_MARGIN,
-        )
+    let size = content + wrapper_chrome();
+    egui::vec2(size.x.max(MIN_WRAPPER_WIDTH), size.y)
 }
+
+/// What the window adds around its content: the panel margins and the bar.
+fn wrapper_chrome() -> egui::Vec2 {
+    egui::vec2(
+        2.0 * CENTRAL_PANEL_MARGIN,
+        WRAPPER_BAR_HEIGHT + 2.0 * CENTRAL_PANEL_MARGIN,
+    )
+}
+
+/// The narrowest wrapper window: the widest bar a wrapper draws without overlap (tabs, "Size:
+/// 125 %", the keys pill, the Mix knob and undo/redo), measured at 440 pt by
+/// `the_narrowest_wrapper_holds_its_bar_without_overlap`, plus slack for the pickers and buttons
+/// that come and go.
+pub(in crate::ui) const MIN_WRAPPER_WIDTH: f32 = 450.0;
 
 /// The wrapper bar's button for a plugin whose GUI is a window of its own
 /// (`NativeGui::external_window`): it opens and closes that window, and

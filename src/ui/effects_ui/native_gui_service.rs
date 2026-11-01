@@ -211,6 +211,7 @@ pub(in crate::ui) fn plugin_wrapper_builder(
     egui::ViewportBuilder::default()
         .with_title(title)
         .with_app_id(crate::embedded_gui::wrapper_app_id(viewport_id))
+        .with_min_inner_size([MIN_WRAPPER_WIDTH, WRAPPER_BAR_HEIGHT])
 }
 
 /// Draws a plugin's embedded native GUI (Native tab) or falls back to

@@ -613,7 +613,7 @@ fn draw_strip(ui: &mut egui::Ui, p: &Panes, width: f32) -> Option<u8> {
         width,
         STRIP_HEIGHT,
         STRIP_RANGE,
-        current,
+        Some(current),
         !tracking,
     );
     if let (Some(root), Some(note)) = (root, out.set_root) {

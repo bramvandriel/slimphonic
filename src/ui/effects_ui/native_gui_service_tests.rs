@@ -39,11 +39,12 @@ fn a_plugin_initiated_resize_gets_the_same_window_as_the_first_open() {
             assert_eq!(capped_wrapper_size(native, None, ppp), first);
             assert_eq!(capped_wrapper_size(native, Some((9999, 9999)), ppp), first);
             let content = egui::vec2(native.0 as f32 / ppp, native.1 as f32 / ppp);
+            // Narrower than the bar needs, the window is the bar's width (`MIN_WRAPPER_WIDTH`).
             assert_eq!(
-                first - content,
+                first,
                 egui::vec2(
-                    2.0 * CENTRAL_PANEL_MARGIN,
-                    WRAPPER_BAR_HEIGHT + 2.0 * CENTRAL_PANEL_MARGIN
+                    (content.x + 2.0 * CENTRAL_PANEL_MARGIN).max(MIN_WRAPPER_WIDTH),
+                    content.y + WRAPPER_BAR_HEIGHT + 2.0 * CENTRAL_PANEL_MARGIN
                 )
             );
         }

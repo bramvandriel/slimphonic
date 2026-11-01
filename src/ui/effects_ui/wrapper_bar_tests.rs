@@ -67,57 +67,6 @@ fn the_checks_can_fail() {
 }
 
 #[test]
-fn narrow_bar_fits_claim_dropdown() {
-    use crate::midi::routing::MidiClaim;
-    let ctx = crate::fonts::context();
-    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(500.0, 300.0));
-    // Where the dropdown ends and where undo starts, for a claim list.
-    let layout = |claims: &[MidiClaim]| {
-        let mut ends = None;
-        let _ = ctx.run(
-            egui::RawInput {
-                screen_rect: Some(screen),
-                ..Default::default()
-            },
-            |ctx| {
-                wrapper_bar_panel(ctx, "bar").show(ctx, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.add_space(4.0);
-                        wrapper_tab_strip(
-                            ui,
-                            Some("Slimphonic"),
-                            crate::WrapperTab::Native,
-                            egui::Color32::from_rgb(200, 60, 60),
-                        );
-                        ui.add_space(WRAPPER_BAR_GAP);
-                        draw_claim_picker(ui, 1, claims, &[], BarLayer::Plain);
-                        let combo_end = ui.cursor().left();
-                        ui.add_space(WRAPPER_BAR_GAP);
-                        let undo = super::super::widgets::undo_redo_request(ui, true, true, false);
-                        ends = Some((combo_end, undo.is_none(), ui.min_rect().right()));
-                    });
-                });
-            },
-        );
-        ends.unwrap()
-    };
-    let long = vec![
-        MidiClaim {
-            device: crate::midi::DeviceId::new("A very long controller name:Port 1"),
-        },
-        MidiClaim {
-            device: crate::midi::DeviceId::new("Pad"),
-        },
-    ];
-    let (empty_end, _, empty_right) = layout(&[]);
-    let (long_end, _, long_right) = layout(&long);
-    assert_eq!(empty_end, long_end, "the summary truncates, never widens");
-    assert_eq!(empty_right, long_right);
-    assert!(long_right <= screen.right(), "ends at {long_right}");
-    assert_eq!(claim_entries(&[], &long).len(), 2, "one row per device");
-}
-
-#[test]
 fn the_bar_is_two_points_taller_than_before() {
     assert_eq!(WRAPPER_BAR_HEIGHT, TAB_STRIP_HEIGHT + 6.0);
 }

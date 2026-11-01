@@ -60,10 +60,6 @@ fn draw_clap_menu_items(ui: &mut egui::Ui, items: &[ClapMenuItem], mut on_click:
 /// root, so a freshly loaded sample auditions at its own pitch.
 pub(crate) const TEST_NOTE: u8 = 60;
 
-/// The root the Generic tab's keyboard pane passes: outside the strip, so no key is lit as a
-/// root (the pane has none).
-const NO_ROOT: u8 = u8::MAX;
-
 /// The keyboard pane's height under the parameter list.
 const KEYBOARD_PANE_HEIGHT: f32 = super::super::sampler_ui::STRIP_HEIGHT;
 
@@ -720,7 +716,7 @@ pub(super) fn draw_generic_panel(
                 ui.available_width(),
                 super::super::sampler_ui::STRIP_HEIGHT,
                 super::super::sampler_ui::STRIP_RANGE,
-                NO_ROOT,
+                None,
                 false,
             )
             .held;

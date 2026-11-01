@@ -69,15 +69,15 @@ fn key_at(local: egui::Vec2, range: &RangeInclusive<u8>, width: f32, height: f32
     hit(false)
 }
 
-/// Draws the strip `width` x `height` over `range` with `root` filled in
-/// the accent and named. `dimmed` greys it (it still plays and sets the root).
+/// Draws the strip `width` x `height` over `range` with `root` (if the strip has one) filled in
+/// the accent and named; without one a right-click does nothing. `dimmed` greys it (it still plays and sets the root).
 pub(crate) fn piano_strip(
     ui: &mut egui::Ui,
     id: egui::Id,
     width: f32,
     height: f32,
     range: RangeInclusive<u8>,
-    root: u8,
+    root: Option<u8>,
     dimmed: bool,
 ) -> PianoStripResponse {
     let rect = ui
@@ -92,7 +92,7 @@ pub(crate) fn piano_strip(
             .filter(|_| primary_down && response.is_pointer_button_down_on())
             .and_then(key_under),
         set_root: pointer
-            .filter(|_| response.secondary_clicked())
+            .filter(|_| root.is_some() && response.secondary_clicked())
             .and_then(key_under),
     };
     let hover_key = response.hover_pos().and_then(key_under);
@@ -122,7 +122,7 @@ pub(crate) fn piano_strip(
         );
         let base = if black { BLACK_KEY } else { WHITE_KEY };
         let lit = out.held == Some(note) || hover_key == Some(note);
-        let fill = if note == root {
+        let fill = if Some(note) == root {
             accent
         } else if lit {
             tint(base.gamma_multiply(if black { 2.0 } else { 0.85 }))
@@ -131,7 +131,7 @@ pub(crate) fn piano_strip(
         };
         painter.rect_filled(key, 0.0, fill);
         painter.rect_stroke(key, 0.0, egui::Stroke::new(1.0_f32, tint(BLACK_KEY)));
-        if note == root {
+        if Some(note) == root {
             painter.text(
                 egui::pos2(key.center().x, key.bottom() - 2.0),
                 egui::Align2::CENTER_BOTTOM,
@@ -156,7 +156,11 @@ pub(crate) fn piano_strip(
             .filter(|n| is_black_key(*n) == black)
             .for_each(draw_key);
     }
-    response.on_hover_text("Click: play \u{b7} right-click: set root");
+    response.on_hover_text(if root.is_some() {
+        "Click: play \u{b7} right-click: set root"
+    } else {
+        "Click: play"
+    });
     out
 }
 
@@ -201,7 +205,7 @@ mod tests {
                     ui.add_space(ORIGIN.y - ui.cursor().top());
                     ui.horizontal(|ui| {
                         ui.add_space(ORIGIN.x - ui.cursor().left());
-                        out = piano_strip(ui, egui::Id::new("strip"), W, H, RANGE, 60, false);
+                        out = piano_strip(ui, egui::Id::new("strip"), W, H, RANGE, Some(60), false);
                     });
                 });
             });

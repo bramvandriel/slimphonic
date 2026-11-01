@@ -367,3 +367,40 @@ fn an_effect_s_generic_tab_has_no_keyboard_pane() {
     let list = drawn.list.unwrap();
     assert!(used.bottom() <= list.bottom() + 1.0, "{used:?} {list:?}");
 }
+
+/// The claim row sits inside the narrowest wrapper's width, whatever the claim summary says.
+#[test]
+fn the_claim_row_fits_the_narrowest_wrapper_s_generic_tab() {
+    use crate::midi::routing::MidiClaim;
+    let ctx = crate::fonts::context();
+    let long = vec![
+        MidiClaim {
+            device: crate::midi::DeviceId::new("A very long controller name:Port 1"),
+        },
+        MidiClaim {
+            device: crate::midi::DeviceId::new("Pad"),
+        },
+    ];
+    let mut right = 0.0;
+    let _ = ctx.run(
+        egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(MIN_WRAPPER_WIDTH, 300.0),
+            )),
+            ..Default::default()
+        },
+        |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    draw_claim_picker(ui, 1, &long, &[], BarLayer::Plain);
+                    right = ui.min_rect().right();
+                });
+            });
+        },
+    );
+    assert!(
+        right <= MIN_WRAPPER_WIDTH - CENTRAL_PANEL_MARGIN,
+        "ends at {right}"
+    );
+}
