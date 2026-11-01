@@ -922,7 +922,7 @@ impl SlimphonicApp {
                 .devices()
                 .listed()
                 .iter()
-                .map(|e| (e.index, e.id.clone(), e.enabled, e.present))
+                .map(|e| (e.index, e.id.clone(), e.enabled, e.present, e.mpe))
                 .collect();
             let present_ids: Vec<_> = rows.iter().filter(|r| r.3).map(|r| r.1.clone()).collect();
             if rows.is_empty() {
@@ -930,12 +930,21 @@ impl SlimphonicApp {
             }
             let reassign_key = egui::Id::new("midi_reassign_from");
             let mut toggled = None;
+            let mut mpe_toggled = None;
             let mut reassign = None;
-            for (index, device, enabled, present) in rows {
+            for (index, device, enabled, present, mpe) in rows {
                 let id = device.as_str();
                 ui.horizontal(|ui| {
                     if super::widgets::pill_toggle(ui, "On", enabled).clicked() {
                         toggled = Some((index, !enabled));
+                    }
+                    if super::widgets::pill_toggle(ui, "MPE", mpe)
+                        .on_hover_text(
+                            "Per-note pitch bend, pressure and slide from an MPE controller",
+                        )
+                        .clicked()
+                    {
+                        mpe_toggled = Some((index, !mpe));
                     }
                     let label = if present {
                         egui::RichText::new(id)
@@ -1001,6 +1010,9 @@ impl SlimphonicApp {
             }
             if let Some((index, on)) = toggled {
                 self.midi.set_enabled(index, on);
+            }
+            if let Some((index, on)) = mpe_toggled {
+                self.midi.set_mpe(index, on);
             }
             if let Some((from, to)) = reassign {
                 ui.data_mut(|d| d.remove::<crate::midi::DeviceId>(reassign_key));

@@ -1,5 +1,6 @@
 mod devices;
 mod held;
+mod mpe;
 pub(crate) mod routing;
 
 use crate::lock::LockIgnorePoison;
@@ -15,6 +16,7 @@ use crate::live_events::LiveSource;
 pub(crate) use devices::{DeviceEntry, DeviceId, DeviceRegistry};
 use devices::{PortSource, KEYBOARD_INDEX};
 use held::{HeldNotes, Released};
+use mpe::{MpeInput, MpeOut};
 use routing::LiveRoutes;
 
 use crate::midi_links::{LastMoved, LastMovedCc, LinkedCcEvent};
@@ -31,6 +33,8 @@ struct LiveTargets {
     /// half (`midi_links`).
     last_moved: Option<LastMoved>,
     inbox: Arc<LinkInbox>,
+    /// Per device index, created on its first message.
+    mpe: HashMap<u16, MpeInput>,
 }
 
 /// Where the MIDI thread leaves what the GUI reads about controller links.
@@ -41,6 +45,9 @@ struct LinkInbox {
     /// Messages the full queue refused, since the start.
     dropped: AtomicU64,
     moved: Mutex<Option<LastMovedCc>>,
+    /// Devices that sent an MPE configuration message, until the GUI reads
+    /// them (a device appears once).
+    mpe_configured: Mutex<Vec<u16>>,
 }
 
 impl LinkInbox {
@@ -211,6 +218,11 @@ impl MidiManager {
         set_routes(&self.targets, routes);
     }
 
+    /// The devices that sent an MPE configuration message since the last call.
+    pub(crate) fn take_mpe_configured(&self) -> Vec<u16> {
+        std::mem::take(&mut *self.inbox.mpe_configured.lock_ignore_poison())
+    }
+
     /// The next linked CC message the MIDI thread diverted, oldest first.
     pub(crate) fn pop_linked_cc(&self) -> Option<LinkedCcEvent> {
         self.inbox.queue.pop()
@@ -236,6 +248,7 @@ impl MidiManager {
                 .collect(),
             claims: Vec::new(),
             links: Vec::new(),
+            mpe_devices: Vec::new(),
         });
     }
 
@@ -403,6 +416,15 @@ impl MidiManager {
         self.persist();
     }
 
+    /// The device list's MPE toggle; remembered.
+    pub(crate) fn set_mpe(&mut self, index: u16, on: bool) {
+        let Some(entry) = self.devices.entry_mut(index) else {
+            return;
+        };
+        entry.mpe = on;
+        self.persist();
+    }
+
     fn persist(&self) {
         let _ = crate::settings::save_midi_devices(&self.devices.to_settings());
     }
@@ -545,16 +567,22 @@ struct ParsedMidi {
     data2: u8,
 }
 
-/// `None` for a message shorter than the three bytes every handled kind has.
+/// `None` for a system message or one cut short. Program change (0xC0) and
+/// channel pressure (0xD0) have one data byte, which `data2` repeats as 0.
 fn parse_message(message: &[u8]) -> Option<ParsedMidi> {
-    if message.len() < 3 {
+    let status = *message.first()?;
+    if !(0x80..0xF0).contains(&status) {
+        return None;
+    }
+    let one_byte = matches!(status & 0xF0, 0xC0 | 0xD0);
+    if message.len() < if one_byte { 2 } else { 3 } {
         return None;
     }
     Some(ParsedMidi {
-        status: message[0] & 0xF0,
-        channel: message[0] & 0x0F,
+        status: status & 0xF0,
+        channel: status & 0x0F,
         data1: message[1],
-        data2: message[2],
+        data2: if one_byte { 0 } else { message[2] },
     })
 }
 
@@ -587,6 +615,72 @@ fn handle_midi_message(
     }
 
     let mut targets = targets.lock_ignore_poison();
+    let source = LiveSource {
+        device,
+        channel,
+        record_lane: None,
+    };
+    let mpe_on = targets.routes.mpe_devices.contains(&device);
+    let outs = targets.mpe.entry(device).or_default().process(msg, mpe_on);
+    for out in outs {
+        match out {
+            MpeOut::PassThrough => pass_through(&mut targets, device, msg, ctx),
+            MpeOut::NoteOn {
+                note,
+                velocity,
+                channel,
+            } => {
+                let routed: Vec<_> = routing::route(&targets.routes, device, channel).collect();
+                let handles: Vec<_> = routed.iter().map(|(track, _)| track.clone()).collect();
+                targets
+                    .held
+                    .note_on(device, channel, note, channel, &handles);
+                for (track, source) in routed {
+                    track.note_on_on_channel(source, note, velocity, channel);
+                }
+            }
+            MpeOut::NoteOff { note, channel } => {
+                let (instrument_channel, handles) = targets.held.note_off(device, channel, note);
+                for track in handles {
+                    track.note_off_on_channel(source, note, instrument_channel);
+                }
+            }
+            // To the tracks the note started on, not through a fresh route.
+            MpeOut::Expression {
+                note,
+                channel,
+                kind,
+                value,
+            } => {
+                if let Some((instrument_channel, handles)) =
+                    targets.held.tracks_of(device, channel, note)
+                {
+                    for track in handles {
+                        track.note_expression_from(source, note, instrument_channel, kind, value);
+                    }
+                }
+            }
+            MpeOut::Configured => {
+                let mut configured = targets.inbox.mpe_configured.lock_ignore_poison();
+                if !configured.contains(&device) {
+                    configured.push(device);
+                }
+                drop(configured);
+                ctx.request_repaint();
+            }
+        }
+    }
+}
+
+/// A message as a plain device's: note on and off, bend and CCs to the
+/// tracks the routes name.
+fn pass_through(targets: &mut LiveTargets, device: u16, msg: ParsedMidi, ctx: &egui::Context) {
+    let ParsedMidi {
+        status,
+        channel,
+        data1: note,
+        data2: velocity,
+    } = msg;
     let source = LiveSource {
         device,
         channel,
@@ -652,6 +746,7 @@ mod tests {
                 .collect(),
             claims: Vec::new(),
             links: Vec::new(),
+            mpe_devices: Vec::new(),
         }
     }
 
@@ -744,6 +839,19 @@ mod tests {
         };
         assert!(routed.iter().all(|(_, source)| *source == expected));
         assert_eq!(parse_message(&[0x90, 60]), None, "too short");
+    }
+
+    #[test]
+    fn two_byte_messages_parse_and_system_messages_do_not() {
+        let pressure = parse_message(&[0xD3, 90]).unwrap();
+        assert_eq!(
+            (pressure.status, pressure.channel, pressure.data1),
+            (0xD0, 3, 90)
+        );
+        assert_eq!(parse_message(&[0xC1, 5]).unwrap().status, 0xC0);
+        assert_eq!(parse_message(&[0xD0]), None);
+        assert_eq!(parse_message(&[0xF8]), None);
+        assert_eq!(parse_message(&[0xF0, 1, 2]), None);
     }
 
     /// A key held across a retarget is released on the track that started

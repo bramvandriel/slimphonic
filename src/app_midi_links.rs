@@ -245,12 +245,29 @@ impl SlimphonicApp {
         while let Some(event) = self.midi.pop_linked_cc() {
             self.apply_linked_cc(event);
         }
+        self.apply_mpe_configurations();
         let dropped = self.midi.linked_cc_dropped();
         if dropped > self.linked_cc_dropped_reported {
             self.linked_cc_dropped_reported = dropped;
             self.status_message = Some(format!(
                 "{dropped} controller messages were dropped (the app fell behind)."
             ));
+        }
+    }
+
+    /// A device that sent an MPE configuration message gets its MPE switch on.
+    /// The GUI is the switch's only writer.
+    fn apply_mpe_configurations(&mut self) {
+        for index in self.midi.take_mpe_configured() {
+            let Some(entry) = self.midi.devices().entry(index) else {
+                continue;
+            };
+            if entry.mpe {
+                continue;
+            }
+            let label = entry.id.short_label().to_string();
+            self.midi.set_mpe(index, true);
+            self.status_message = Some(format!("{label} sent an MPE configuration: MPE on"));
         }
     }
 
@@ -576,6 +593,28 @@ mod tests {
 
     fn sync(app: &SlimphonicApp) {
         app.midi.set_routes(app.live_routes());
+    }
+
+    #[test]
+    fn an_mpe_configuration_message_switches_the_device_on_and_says_so() {
+        crate::settings::with_temp_config_home(|| {
+            let mut app = app_with_ports(&[PAD_PORT]);
+            let index = pad(&app);
+            assert!(!app.midi.devices().entry(index).unwrap().mpe);
+            for message in [[0xB0, 101, 0], [0xB0, 100, 6], [0xB0, 6, 15]] {
+                app.midi.receive_from_for_test(index, &message);
+            }
+            app.update_links();
+            assert!(app.midi.devices().entry(index).unwrap().mpe);
+            assert!(app
+                .status_message
+                .as_deref()
+                .unwrap()
+                .ends_with("sent an MPE configuration: MPE on"));
+            assert!(crate::settings::load_midi_devices().iter().any(|d| d.mpe));
+            sync(&app);
+            assert_eq!(app.live_routes().mpe_devices, vec![index]);
+        });
     }
 
     fn volume_of(app: &SlimphonicApp, idx: usize) -> ParameterId {

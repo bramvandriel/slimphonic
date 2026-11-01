@@ -60,6 +60,17 @@ impl HeldNotes {
             .unwrap_or_default()
     }
 
+    /// The instrument channel and tracks a held note went to, leaving it held
+    /// (none if it is not held).
+    pub(crate) fn tracks_of(
+        &self,
+        device: u16,
+        channel: u8,
+        note: u8,
+    ) -> Option<(u8, Vec<Arc<TrackHandle>>)> {
+        self.held.get(&(device, channel, note)).cloned()
+    }
+
     /// Takes every note `device` holds, on any channel.
     pub(crate) fn release_device(&mut self, device: u16) -> Vec<Released> {
         self.release_where(|key| key.0 == device)

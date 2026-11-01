@@ -93,6 +93,8 @@ pub(crate) struct DeviceEntry {
     pub index: u16,
     pub enabled: bool,
     pub present: bool,
+    /// Per-note bend, pressure and timbre from member channels (`midi/mpe.rs`).
+    pub mpe: bool,
     pub software: bool,
     /// The current full ALSA name while present.
     pub port_name: Option<String>,
@@ -112,6 +114,7 @@ impl Default for DeviceRegistry {
                 index: KEYBOARD_INDEX,
                 enabled: true,
                 present: true,
+                mpe: false,
                 software: false,
                 port_name: None,
                 last_seen_unix: 0,
@@ -136,6 +139,7 @@ impl DeviceRegistry {
                 index,
                 enabled: device.enabled,
                 present: false,
+                mpe: device.mpe,
                 software: false,
                 port_name: None,
                 last_seen_unix: device.last_seen_unix,
@@ -151,6 +155,7 @@ impl DeviceRegistry {
             .map(|e| MidiDeviceSetting {
                 id: e.id.as_str().to_string(),
                 enabled: e.enabled,
+                mpe: e.mpe,
                 last_seen_unix: e.last_seen_unix,
             })
             .collect()
@@ -247,6 +252,7 @@ impl DeviceRegistry {
                         index,
                         enabled: !software,
                         present: false,
+                        mpe: false,
                         software,
                         port_name: None,
                         last_seen_unix: 0,
@@ -417,6 +423,7 @@ mod tests {
         let saved = vec![MidiDeviceSetting {
             id: "Pad:Pad MIDI 1".into(),
             enabled: false,
+            mpe: true,
             last_seen_unix: 5,
         }];
         let mut registry = DeviceRegistry::from_settings(&saved);

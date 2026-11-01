@@ -557,10 +557,19 @@ impl SlimphonicApp {
             .collect();
         links.sort_unstable();
         links.dedup();
+        let mpe_devices = self
+            .midi
+            .devices()
+            .entries()
+            .iter()
+            .filter(|e| e.mpe && e.present)
+            .map(|e| e.index)
+            .collect();
         LiveRoutes {
             pool,
             claims,
             links,
+            mpe_devices,
         }
     }
 

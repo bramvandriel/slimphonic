@@ -907,6 +907,9 @@ pub(crate) fn save_controls(controls: &crate::controls::Controls) -> Result<(), 
 pub(crate) struct MidiDeviceSetting {
     pub id: String,
     pub enabled: bool,
+    /// The device's MPE switch.
+    #[serde(default)]
+    pub mpe: bool,
     pub last_seen_unix: u64,
 }
 
@@ -1129,6 +1132,7 @@ mod tests {
         MidiDeviceSetting {
             id: id.to_string(),
             enabled,
+            mpe: false,
             last_seen_unix: 1_700_000_000,
         }
     }

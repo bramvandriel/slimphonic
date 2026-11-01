@@ -887,6 +887,46 @@ impl TrackHandle {
         );
     }
 
+    /// A live note-on that reaches the instrument on `channel` (an MPE member
+    /// channel).
+    pub fn note_on_on_channel(
+        &self,
+        source: crate::live_events::LiveSource,
+        note: u8,
+        velocity: u8,
+        channel: u8,
+    ) {
+        self.mark_note_on(note);
+        self.live_events.push_from(
+            crate::live_events::LiveEvent::NoteOn {
+                note,
+                velocity,
+                channel,
+            },
+            source,
+        );
+    }
+
+    /// A live per-note expression for the note held on `channel`.
+    pub fn note_expression_from(
+        &self,
+        source: crate::live_events::LiveSource,
+        note: u8,
+        channel: u8,
+        kind: crate::midi_clip::NoteExpressionKind,
+        value: f32,
+    ) {
+        self.live_events.push_from(
+            crate::live_events::LiveEvent::NoteExpression {
+                note,
+                channel,
+                kind,
+                value,
+            },
+            source,
+        );
+    }
+
     /// A clip audition's note-off, with the note's release velocity.
     pub fn note_off_velocity(&self, note: u8, velocity: u8) {
         self.mark_note_off(note);

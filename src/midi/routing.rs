@@ -123,6 +123,8 @@ pub(crate) struct LiveRoutes {
     /// `(device index, wire channel, cc)` of every CC a controller link
     /// takes: diverted to the GUI before any track hears it.
     pub links: Vec<(u16, u8, u8)>,
+    /// Registry indices of the devices whose MPE switch is on.
+    pub mpe_devices: Vec<u16>,
 }
 
 impl LiveRoutes {
@@ -199,6 +201,7 @@ mod tests {
             pool: vec![Destination::recordable(focus.clone(), None)],
             claims: vec![claim(KEYS, &other)],
             links: Vec::new(),
+            mpe_devices: Vec::new(),
         };
         let got = reached(&routes, PAD, 0);
         assert_eq!(got.len(), 1);
@@ -214,6 +217,7 @@ mod tests {
             pool: vec![Destination::recordable(focus.clone(), None)],
             claims: vec![claim(PAD, &drums)],
             links: Vec::new(),
+            mpe_devices: Vec::new(),
         };
         for channel in [0, 9] {
             let got = reached(&routes, PAD, channel);
@@ -234,6 +238,7 @@ mod tests {
             pool: vec![Destination::recordable(focus, None)],
             claims: vec![claim(PAD, &a), claim(PAD, &b)],
             links: Vec::new(),
+            mpe_devices: Vec::new(),
         };
         let got = reached(&routes, PAD, 0);
         assert_eq!(got.len(), 2);
@@ -247,6 +252,7 @@ mod tests {
             pool: vec![Destination::recordable(focus.clone(), None)],
             claims: Vec::new(),
             links: Vec::new(),
+            mpe_devices: Vec::new(),
         };
         assert!(Arc::ptr_eq(&reached(&routes, KEYBOARD_INDEX, 0)[0], &focus));
         routes.claims.push(claim(KEYBOARD_INDEX, &claimant));
@@ -283,6 +289,7 @@ mod tests {
             ],
             claims: Vec::new(),
             links: Vec::new(),
+            mpe_devices: Vec::new(),
         };
         let sources: Vec<_> = route(&routes, PAD, 2).map(|(_, s)| s).collect();
         assert_eq!(sources[0].device, PAD);

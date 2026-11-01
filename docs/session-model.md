@@ -109,6 +109,8 @@ Paths are relative to `src/`.
 | `midi/devices.rs` | The device registry: stable `DeviceId`s, indices never reused, enabled defaults, the pure hotplug diff. |
 | `midi/held.rs` | Which notes are down per device and channel and the tracks each went to, so a note-off follows its note-on. |
 | `midi/held/tests.rs` | Test-only: the instrument channel a held note-on used comes back from its note-off and from a release. |
+| `midi/mpe.rs` | `MpeInput`, per device and pure: MPE zones and RPN tracking turn member-channel bend, pressure and CC74 into note expressions; poly aftertouch into pressure on a plain device. |
+| `midi/mpe/tests.rs` | Test-only: the MPE rules, and the handler end to end on a recording track. |
 | `midi/routing.rs` | Where a live event goes: `LiveRoutes` (pool and claims, built per frame), the MIDI thread's pure `route`. |
 | `midi_clip.rs` | A MIDI clip's data model: `MidiClip`, `MidiNote` (release velocity, per-note expressions), `LowerLane`, clip-bound automation lanes, note naming. |
 | `midi_file.rs` | A minimal Standard MIDI File codec (`write_smf`, `read_smf`) for round-tripping clip notes (release velocity in the note-off) as real `.mid` files. |
@@ -761,6 +763,21 @@ tracks through one route table, never through a per-device target list.
   user enables them. The Top menu's device list shows presence, errors and
   the enable switch, and Reassign moves a vanished device's claims and
   links to another (`rewrite_device`).
+- **MPE devices.** A device row's "MPE" switch (`DeviceEntry::mpe`, saved
+  as `MidiDeviceSetting::mpe`; `LiveRoutes::mpe_devices` carries it to the
+  MIDI thread) makes `midi/mpe.rs` read that device's member channels
+  (default: lower zone, 15 members): a note-on starts on its member channel
+  (`LiveEvent::NoteOn { channel }`, kept in the held table so the note-off
+  matches), and bend, channel pressure and CC74 become `NoteExpression`s
+  (Tuning, Pressure, Brightness) sent to the tracks that note went to
+  (`HeldNotes::tracks_of`), never through `track_cc` or the links. Master
+  channel messages stay as for a plain device. An MPE Configuration Message
+  (RPN 6) is tracked even while the switch is off; the MIDI thread posts the
+  device to `LinkInbox::mpe_configured`, and the GUI (`update_links`) is the
+  only writer of the switch: it turns it on, saves and says so in the Status
+  bar. A plain device's poly aftertouch becomes that key's Pressure. The
+  master channel's own bend range (RPN 0 there) is not tracked: its bend
+  passes through raw.
 - **Linked CCs** are diverted on the MIDI thread before any ring, so a
   linked controller never reaches an instrument ("Controller links",
   below).

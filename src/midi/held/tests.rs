@@ -25,3 +25,14 @@ fn release_all_returns_each_notes_instrument_channel() {
     released.sort();
     assert_eq!(released, [(60, 3), (62, 0)]);
 }
+
+#[test]
+fn tracks_of_looks_up_a_held_note_without_releasing_it() {
+    let mut held = HeldNotes::default();
+    let track = TrackHandle::new(1);
+    held.note_on(2, 5, 60, 5, std::slice::from_ref(&track));
+    let (channel, handles) = held.tracks_of(2, 5, 60).unwrap();
+    assert_eq!((channel, handles.len()), (5, 1));
+    assert!(held.tracks_of(2, 6, 60).is_none(), "another channel's key");
+    assert!(!held.is_empty());
+}
