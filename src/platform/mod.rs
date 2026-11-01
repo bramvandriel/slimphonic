@@ -7,6 +7,8 @@ pub(crate) mod memory;
 pub(crate) mod pressure;
 pub(crate) mod rt;
 pub(crate) mod stdout;
+#[cfg(all(test, target_os = "linux"))]
+mod test_tmp;
 
 /// p99 of an ordinary thread's wake from `park` to its first instruction,
 /// ns (`bench_worker_wake_latency`, Ryzen 7 6800HS, balanced profile,

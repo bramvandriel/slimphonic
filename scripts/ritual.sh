@@ -173,6 +173,8 @@ smoke_run() {
     if [[ $status -eq 0 ]] && grep -qF '[smoke] shutdown done' "$log" \
         && grep -F '[smoke]' "$log" | grep -vqF 'shutdown done'; then
         passed+=("app smoke")
+        # Kept only when the run failed.
+        rm -f "$log"
     else
         failed+=("app smoke")
         echo "!! app smoke failed (exit $status); the log's tail:"
