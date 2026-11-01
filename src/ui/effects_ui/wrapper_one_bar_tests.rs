@@ -116,55 +116,64 @@ fn text_rect(out: &egui::FullOutput, text: &str) -> Option<egui::Rect> {
 
 #[test]
 fn an_effect_wrapper_s_bar_reads_the_same_on_the_native_and_generic_tabs() {
-    let ctx = crate::fonts::context();
-    let frames = [vec![], vec![]];
-    let mut bars = Vec::new();
-    for tab in [crate::WrapperTab::Native, crate::WrapperTab::Generic] {
-        let mut app = effect_app(true, tab);
-        let out = run_frames(&ctx, &mut app, &frames, draw_effects);
-        bars.push(bar_labels(&out));
-    }
-    assert_eq!(bars[0], bars[1], "the bar changed with the tab");
-    assert!(bars[0].contains(&"Size: auto".to_string()), "{:?}", bars[0]);
-    assert!(
-        bars[0].contains(&icons::KEYBOARD.to_string()),
-        "{:?}",
-        bars[0]
-    );
+    // The size pill reads the remembered GUI scale; another test may set one.
+    crate::settings::with_temp_config_home(|| {
+        let ctx = crate::fonts::context();
+        let frames = [vec![], vec![]];
+        let mut bars = Vec::new();
+        for tab in [crate::WrapperTab::Native, crate::WrapperTab::Generic] {
+            let mut app = effect_app(true, tab);
+            let out = run_frames(&ctx, &mut app, &frames, draw_effects);
+            bars.push(bar_labels(&out));
+        }
+        assert_eq!(bars[0], bars[1], "the bar changed with the tab");
+        assert!(bars[0].contains(&"Size: auto".to_string()), "{:?}", bars[0]);
+        assert!(
+            bars[0].contains(&icons::KEYBOARD.to_string()),
+            "{:?}",
+            bars[0]
+        );
+    });
 }
 
 #[test]
 fn an_instrument_wrapper_s_bar_reads_the_same_on_the_native_and_generic_tabs() {
-    let ctx = crate::fonts::context();
-    let frames = [vec![], vec![]];
-    let mut bars = Vec::new();
-    for tab in [crate::WrapperTab::Native, crate::WrapperTab::Generic] {
-        let mut app = instrument_app(true, tab);
-        let out = run_frames(&ctx, &mut app, &frames, draw_instruments);
-        bars.push(bar_labels(&out));
-    }
-    assert_eq!(bars[0], bars[1], "the bar changed with the tab");
-    assert!(bars[0].contains(&"Size: auto".to_string()), "{:?}", bars[0]);
-    assert!(
-        !bars[0].iter().any(|t| t.starts_with("Claim MIDI")),
-        "Claim MIDI left the bar: {:?}",
-        bars[0]
-    );
+    // The size pill reads the remembered GUI scale; another test may set one.
+    crate::settings::with_temp_config_home(|| {
+        let ctx = crate::fonts::context();
+        let frames = [vec![], vec![]];
+        let mut bars = Vec::new();
+        for tab in [crate::WrapperTab::Native, crate::WrapperTab::Generic] {
+            let mut app = instrument_app(true, tab);
+            let out = run_frames(&ctx, &mut app, &frames, draw_instruments);
+            bars.push(bar_labels(&out));
+        }
+        assert_eq!(bars[0], bars[1], "the bar changed with the tab");
+        assert!(bars[0].contains(&"Size: auto".to_string()), "{:?}", bars[0]);
+        assert!(
+            !bars[0].iter().any(|t| t.starts_with("Claim MIDI")),
+            "Claim MIDI left the bar: {:?}",
+            bars[0]
+        );
+    });
 }
 
 #[test]
 fn a_plugin_without_a_native_gui_has_no_size_or_keys_pill() {
-    let ctx = crate::fonts::context();
-    let mut app = effect_app(false, crate::WrapperTab::Generic);
-    let out = run_frames(&ctx, &mut app, &[vec![], vec![]], draw_effects);
-    let bar = bar_labels(&out);
-    assert!(!bar.contains(&"Size: auto".to_string()), "{bar:?}");
-    assert!(!bar.contains(&icons::KEYBOARD.to_string()), "{bar:?}");
-    let mut app = instrument_app(false, crate::WrapperTab::Generic);
-    let out = run_frames(&ctx, &mut app, &[vec![], vec![]], draw_instruments);
-    let bar = bar_labels(&out);
-    assert!(!bar.contains(&"Size: auto".to_string()), "{bar:?}");
-    assert!(!bar.contains(&icons::KEYBOARD.to_string()), "{bar:?}");
+    // The size pill reads the remembered GUI scale; another test may set one.
+    crate::settings::with_temp_config_home(|| {
+        let ctx = crate::fonts::context();
+        let mut app = effect_app(false, crate::WrapperTab::Generic);
+        let out = run_frames(&ctx, &mut app, &[vec![], vec![]], draw_effects);
+        let bar = bar_labels(&out);
+        assert!(!bar.contains(&"Size: auto".to_string()), "{bar:?}");
+        assert!(!bar.contains(&icons::KEYBOARD.to_string()), "{bar:?}");
+        let mut app = instrument_app(false, crate::WrapperTab::Generic);
+        let out = run_frames(&ctx, &mut app, &[vec![], vec![]], draw_instruments);
+        let bar = bar_labels(&out);
+        assert!(!bar.contains(&"Size: auto".to_string()), "{bar:?}");
+        assert!(!bar.contains(&icons::KEYBOARD.to_string()), "{bar:?}");
+    });
 }
 
 #[test]
