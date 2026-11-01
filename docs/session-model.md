@@ -461,8 +461,12 @@ S.MainRsRefactor.md`, a pure file move with no behavior change):
   ±12 on each member channel, ±48 when a note's tuning needs it, every note on a member channel of its own with its bend
   channel pressure and, off neutral, a CC74 just before its note-on; a clip with neither is written exactly
   as before; read back from the bend and pressure in force at each note-on, a tuning to
-  the cent; bends inside a note are dropped with one warning), so a clip dragged to
-  another DAW keeps them. MPE has no per-note pan, so `project.json`
+  the cent. A curve's later points are a bend, channel pressure or CC74 on the note's member
+  channel at the point's tick, never past the note's end; on read, one arriving while notes
+  sound on a member channel becomes a point on every note sounding on it, thinned per note.
+  Two notes sharing a member channel (more than fifteen at once) keep their start values but
+  not their in-note points, with one warning on the save (`write_smf`'s `Ok(Some)`, shown via
+  `plugin_files::warn`)), so a clip dragged to another DAW keeps them. MPE has no per-note pan, so `project.json`
   holds `note_expressions` (Pan only; a Tuning, Pressure or Brightness entry there is passed over,
   the `.mid` being their source) beside the clip (`project::NoteExpressionData`:
   `note_id`, `kind` name, points), matched to notes by id on load; a file

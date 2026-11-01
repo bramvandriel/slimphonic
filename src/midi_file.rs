@@ -9,11 +9,13 @@
 //! MMA RP-053), the standard other DAWs read and write: when any note carries one,
 //! the file opens with the MPE Configuration Message (a lower zone of 15 member
 //! channels) and each member channel's pitch-bend range (RPN 0, ±12, ±48 when a tuning needs it), every
-//! note sounds on a member channel of its own, and its pitch bend and channel pressure
-//! go just before its note-on. A file with no tuning, pressure or brightness is written exactly as
+//! note sounds on a member channel of its own, and its pitch bend, channel pressure and CC74
+//! go just before its note-on, the later points of its curves at their ticks. A file with no tuning, pressure or brightness is written exactly as
 //! before. On read, a note on a member channel takes the bend and pressure in force at
-//! its note-on (a pressure arriving while it is held counts too); bends later inside a
-//! note are dropped, with one warning per file.
+//! its note-on; a bend, pressure or CC74 arriving while notes sound on a member channel adds
+//! a point to the curve of every note sounding on it. The writer does the same for a curve's
+//! later points, except for two notes that share a member channel (more than fifteen at
+//! once): their start values are written, their in-note points are not, with one warning.
 //!
 //! `read_smf` is lenient by design for *malformed* input too, not just
 //! unsupported features: a truncated or corrupted track stops cleanly
@@ -22,6 +24,7 @@
 //! silently dropping the rest of the file. See `plans/20260924.UntrustedInputHardening.md`.
 
 use crate::load_safety::LoadWarnings;
+use crate::midi_clip::{ExpressionPoint, NoteExpression, NoteExpressionKind};
 use crate::time_signature::TimeSignature;
 use std::io;
 use std::path::Path;
@@ -36,13 +39,18 @@ pub struct SmfNote {
     /// The note-off's velocity; 64 for a note ended by a note-on with
     /// velocity 0, which carries none.
     pub release_velocity: u8,
-    /// The note's own tuning in semitones (MPE pitch bend), within ±`MPE_WIDE_BEND_RANGE`.
-    pub tuning: f32,
-    /// The note's own pressure, 0..1 (MPE channel pressure).
-    pub pressure: f32,
-    /// The note's own brightness, 0..1 (MPE timbre, CC74), 0.5 neutral.
-    pub brightness: f32,
+    /// The note's Tuning (MPE pitch bend, semitones within ±`MPE_WIDE_BEND_RANGE`), Pressure
+    /// (channel pressure) and Brightness (CC74) curves; a kind without an entry is neutral.
+    /// Pan lives in project.json, not here.
+    pub expressions: Vec<NoteExpression>,
 }
+
+/// The kinds a `.mid` carries.
+const SMF_KINDS: [NoteExpressionKind; 3] = [
+    NoteExpressionKind::Tuning,
+    NoteExpressionKind::Pressure,
+    NoteExpressionKind::Brightness,
+];
 
 /// The pitch-bend range written for every member channel, in semitones, unless a note's
 /// tuning needs the wider one.
@@ -53,24 +61,33 @@ const MPE_WIDE_BEND_RANGE: f32 = 48.0;
 const MPE_MEMBERS: u8 = 15;
 
 impl SmfNote {
-    /// A clip note as written to a file: its first Tuning and Pressure points.
+    /// A clip note as written to a file: its Tuning, Pressure and Brightness curves.
     pub fn of(n: &crate::midi_clip::MidiNote) -> Self {
-        use crate::midi_clip::NoteExpressionKind;
         SmfNote {
             note: n.note,
             start_beat: n.start_beat,
             length_beats: n.length_beats,
             velocity: n.velocity,
             release_velocity: n.release_velocity,
-            tuning: n.expression(NoteExpressionKind::Tuning),
-            pressure: n.expression(NoteExpressionKind::Pressure),
-            brightness: n.expression(NoteExpressionKind::Brightness),
+            expressions: n
+                .expressions
+                .iter()
+                .filter(|e| SMF_KINDS.contains(&e.kind))
+                .cloned()
+                .collect(),
         }
+    }
+
+    /// The curve of `kind`, empty when the note has none.
+    fn curve(&self, kind: NoteExpressionKind) -> &[ExpressionPoint] {
+        self.expressions
+            .iter()
+            .find(|e| e.kind == kind)
+            .map_or(&[], |e| &e.points)
     }
 
     /// The clip note this file note becomes, numbered `id`.
     pub fn into_note(self, id: u64) -> crate::midi_clip::MidiNote {
-        use crate::midi_clip::NoteExpressionKind;
         let mut note = crate::midi_clip::MidiNote {
             id,
             note: self.note,
@@ -80,9 +97,27 @@ impl SmfNote {
             release_velocity: self.release_velocity,
             expressions: Vec::new(),
         };
-        note.set_expression(NoteExpressionKind::Tuning, self.tuning);
-        note.set_expression(NoteExpressionKind::Pressure, self.pressure);
-        note.set_expression(NoteExpressionKind::Brightness, self.brightness);
+        for kind in SMF_KINDS {
+            let (lo, hi) = kind.range();
+            let mut points: Vec<ExpressionPoint> = self
+                .curve(kind)
+                .iter()
+                .filter(|p| !p.value.is_nan() && p.offset_beats.is_finite())
+                .map(|p| ExpressionPoint {
+                    offset_beats: p.offset_beats.max(0.0),
+                    value: p.value.clamp(lo, hi),
+                })
+                .collect();
+            points.sort_by(|a, b| a.offset_beats.total_cmp(&b.offset_beats));
+            // The first point is at the note's start; a curve flat at neutral is no entry.
+            if let Some(first) = points.first_mut() {
+                first.offset_beats = 0.0;
+            }
+            if points.iter().all(|p| p.value == kind.default_value()) {
+                continue;
+            }
+            note.expressions.push(NoteExpression { kind, points });
+        }
         note
     }
 }
@@ -92,8 +127,26 @@ fn bend_value(tuning: f32, range: f32) -> u16 {
     (8192.0 + (tuning / range * 8192.0).round()).clamp(0.0, 16383.0) as u16
 }
 
-/// A sounding note on read: start tick, velocity, tuning, pressure, brightness.
-type HeldNote = (u32, u8, f32, f32, f32);
+/// A sounding note on read: start tick, velocity, and its tuning, pressure and brightness
+/// curves (the `SMF_KINDS` order), each starting with its value at the note-on.
+struct HeldNote {
+    start: u32,
+    velocity: u8,
+    curves: [Vec<ExpressionPoint>; 3],
+}
+
+/// Adds a point to a curve being read: at the same offset it replaces the last one, an
+/// unchanged value adds nothing.
+fn push_point(points: &mut Vec<ExpressionPoint>, offset_beats: f32, value: f32) {
+    match points.last_mut() {
+        Some(last) if last.offset_beats == offset_beats => last.value = value,
+        Some(last) if last.value == value => {}
+        _ => points.push(ExpressionPoint {
+            offset_beats,
+            value,
+        }),
+    }
+}
 
 fn beat_to_ticks(beat: f32) -> u32 {
     (beat.max(0.0) * TICKS_PER_QUARTER as f32).round() as u32
@@ -160,14 +213,15 @@ pub struct SmfContents {
 /// total length (its End of Track position) is padded out to a whole
 /// number of the meter's bars (`TimeSignature::quarters_per_bar`, the SMF
 /// division being ticks per quarter like an engine beat) covering the last
-/// note's end (and the loop end), not just cut off right after it.
+/// note's end (and the loop end), not just cut off right after it. `Ok(Some)` carries one
+/// warning for the caller to show (curves that could not be written).
 pub fn write_smf(
     path: &Path,
     notes: &[SmfNote],
     tempo_bpm: f32,
     meter: TimeSignature,
     loop_beats: Option<(f32, f32)>,
-) -> io::Result<()> {
+) -> io::Result<Option<String>> {
     // At one tick: the MPE setup, then note-offs, then bends, pressures and markers, then
     // note-ons, so a channel freed and reused on the same tick (a note clipped at the next
     // one) ends, retunes and starts in that order.
@@ -180,11 +234,25 @@ pub fn write_smf(
         order: u8,
         bytes: Vec<u8>,
     }
-    let neutral_brightness = crate::midi_clip::NoteExpressionKind::Brightness.default_value();
+    let non_neutral = |n: &SmfNote, kind: NoteExpressionKind| {
+        n.curve(kind)
+            .iter()
+            .any(|p| p.value != kind.default_value())
+    };
     let mpe = notes
         .iter()
-        .any(|n| n.tuning != 0.0 || n.pressure != 0.0 || n.brightness != neutral_brightness);
-    let bend_range = if notes.iter().any(|n| n.tuning.abs() > MPE_BEND_RANGE) {
+        .any(|n| SMF_KINDS.iter().any(|&k| non_neutral(n, k)));
+    // A neutral brightness is written too once any note is not, so a reused channel does
+    // not carry the last note's CC74.
+    let any_brightness = notes
+        .iter()
+        .any(|n| non_neutral(n, NoteExpressionKind::Brightness));
+    let wide = notes.iter().any(|n| {
+        n.curve(NoteExpressionKind::Tuning)
+            .iter()
+            .any(|p| p.value.abs() > MPE_BEND_RANGE)
+    });
+    let bend_range = if wide {
         MPE_WIDE_BEND_RANGE
     } else {
         MPE_BEND_RANGE
@@ -217,6 +285,8 @@ pub fn write_smf(
     // Each note's member channel: the next one free at its start, round robin; with all
     // fifteen sounding, the one that frees soonest is shared.
     let mut channel_of = vec![0u8; notes.len()];
+    // Notes sounding together on one channel (more than fifteen at once).
+    let mut shares_channel = vec![false; notes.len()];
     if mpe {
         let mut order: Vec<usize> = (0..notes.len()).collect();
         order.sort_by_key(|&i| (beat_to_ticks(notes[i].start_beat), notes[i].note));
@@ -236,35 +306,87 @@ pub fn write_smf(
             channel_of[i] = slot as u8 + 1;
         }
     }
-    let mut last_end_beat = 0.0f32;
-    for (n, &channel) in notes.iter().zip(&channel_of) {
+    let tick_span = |n: &SmfNote| {
         let start = beat_to_ticks(n.start_beat);
-        let end = beat_to_ticks(n.start_beat + n.length_beats).max(start + 1);
+        (
+            start,
+            beat_to_ticks(n.start_beat + n.length_beats).max(start + 1),
+        )
+    };
+    if mpe {
+        for channel in 1..=MPE_MEMBERS {
+            // (end, note) of the notes still sounding on this channel.
+            let mut sounding: Vec<(u32, usize)> = Vec::new();
+            let mut on_channel: Vec<usize> = (0..notes.len())
+                .filter(|&i| channel_of[i] == channel)
+                .collect();
+            on_channel.sort_by_key(|&i| tick_span(&notes[i]).0);
+            for i in on_channel {
+                let (start, end) = tick_span(&notes[i]);
+                sounding.retain(|&(e, _)| e > start);
+                if !sounding.is_empty() {
+                    shares_channel[i] = true;
+                    for &(_, j) in &sounding {
+                        shares_channel[j] = true;
+                    }
+                }
+                sounding.push((end, i));
+            }
+        }
+    }
+    let mut lost_curves = false;
+    let mut last_end_beat = 0.0f32;
+    for (i, (n, &channel)) in notes.iter().zip(&channel_of).enumerate() {
+        let (start, end) = tick_span(n);
         if mpe {
-            let bend = bend_value(n.tuning, bend_range);
-            events.push(Ev {
-                tick: start,
-                order: CONTROL,
-                bytes: vec![0xE0 | channel, (bend & 0x7F) as u8, (bend >> 7) as u8],
-            });
-            events.push(Ev {
-                tick: start,
-                order: CONTROL,
-                bytes: vec![
-                    0xD0 | channel,
-                    (n.pressure.clamp(0.0, 1.0) * 127.0).round() as u8,
+            let first = |kind: NoteExpressionKind| {
+                n.curve(kind)
+                    .first()
+                    .map_or(kind.default_value(), |p| p.value)
+            };
+            // One message of `kind` carrying `value`, on this note's member channel.
+            let message = |kind: NoteExpressionKind, value: f32| match kind {
+                NoteExpressionKind::Tuning => {
+                    let bend = bend_value(value, bend_range);
+                    vec![0xE0 | channel, (bend & 0x7F) as u8, (bend >> 7) as u8]
+                }
+                NoteExpressionKind::Pressure => {
+                    vec![
+                        0xD0 | channel,
+                        (value.clamp(0.0, 1.0) * 127.0).round() as u8,
+                    ]
+                }
+                _ => vec![
+                    0xB0 | channel,
+                    74,
+                    crate::midi_clip::cc74_from_brightness(value),
                 ],
-            });
-            if n.brightness != neutral_brightness {
+            };
+            for kind in SMF_KINDS {
+                if kind == NoteExpressionKind::Brightness && !any_brightness {
+                    continue;
+                }
                 events.push(Ev {
                     tick: start,
                     order: CONTROL,
-                    bytes: vec![
-                        0xB0 | channel,
-                        74,
-                        crate::midi_clip::cc74_from_brightness(n.brightness),
-                    ],
+                    bytes: message(kind, first(kind)),
                 });
+                for p in n.curve(kind).iter().skip(1) {
+                    let tick =
+                        start + (p.offset_beats.max(0.0) * TICKS_PER_QUARTER as f32).round() as u32;
+                    if tick <= start || tick >= end {
+                        continue;
+                    }
+                    if shares_channel[i] {
+                        lost_curves = true;
+                        continue;
+                    }
+                    events.push(Ev {
+                        tick,
+                        order: CONTROL,
+                        bytes: message(kind, p.value),
+                    });
+                }
             }
         }
         events.push(Ev {
@@ -342,7 +464,32 @@ pub fn write_smf(
     file.extend_from_slice(&(track.len() as u32).to_be_bytes());
     file.extend_from_slice(&track);
 
-    std::fs::write(path, file)
+    std::fs::write(path, file)?;
+    Ok(lost_curves.then(|| {
+        "notes sharing an MPE channel (more than fifteen sounding at once) lost their \
+         in-note expression curves; their start values were kept"
+            .to_string()
+    }))
+}
+
+/// A bend (curve 0), pressure (1) or CC74 (2) value arriving on a member channel: a point on
+/// the curve of every note sounding on it, `tick - start` after its note-on.
+fn add_points(
+    active: &mut std::collections::HashMap<(u8, u8), HeldNote>,
+    channel: u8,
+    tick: u32,
+    division: u32,
+    curve: usize,
+    value: f32,
+) {
+    for held in active
+        .iter_mut()
+        .filter(|(&(ch, _), h)| ch == channel && h.start <= tick)
+        .map(|(_, h)| h)
+    {
+        let offset = (tick - held.start) as f32 / division as f32;
+        push_point(&mut held.curves[curve], offset, value);
+    }
 }
 
 /// A bounds-checked read cursor over one track's own byte range — every
@@ -426,14 +573,13 @@ pub fn read_smf(path: &Path) -> io::Result<(SmfContents, LoadWarnings)> {
     let division = u16::from_be_bytes([data[12], data[13]]).max(1) as u32;
     let mut pos = 8usize.saturating_add(header_len);
 
-    let neutral_brightness = crate::midi_clip::NoteExpressionKind::Brightness.default_value();
+    let neutral_brightness = NoteExpressionKind::Brightness.default_value();
     let mut notes = Vec::new();
     let mut tempo_bpm = None;
     let mut time_signature = None;
     let mut loop_end_beat = None;
     let mut loop_start_beat = None;
-    // Sounding notes by (channel, key): start tick, velocity, tuning, pressure,
-    // brightness.
+    // Sounding notes by (channel, key).
     let mut active: std::collections::HashMap<(u8, u8), HeldNote> =
         std::collections::HashMap::new();
     // MPE: the member channels of the lower zone once its configuration message is read,
@@ -444,7 +590,6 @@ pub fn read_smf(path: &Path) -> io::Result<(SmfContents, LoadWarnings)> {
     let mut bend = [8192u16; 16];
     let mut pressure = [0.0f32; 16];
     let mut brightness = [neutral_brightness; 16];
-    let mut bends_dropped = false;
     let mut tunings_clamped = false;
 
     for track_index in 0..ntrks.max(1) {
@@ -588,55 +733,56 @@ pub fn read_smf(path: &Path) -> io::Result<(SmfContents, LoadWarnings)> {
                             let value = crate::midi_clip::brightness_from_cc74(vel);
                             brightness[c] = value;
                             if member {
-                                for (_, held) in
-                                    active.iter_mut().filter(|(&(ch, _), _)| ch == channel)
-                                {
-                                    if held.4 == neutral_brightness {
-                                        held.4 = value;
-                                    }
-                                }
+                                add_points(&mut active, channel, tick, division, 2, value);
                             }
                         }
                         _ => {}
                     }
                 } else if hi == 0xE0 {
                     let value = (u16::from(vel) << 7) | u16::from(note);
-                    if member
-                        && active
-                            .iter()
-                            .any(|(&(ch, _), &(start, ..))| ch == channel && start < tick)
-                    {
-                        bends_dropped = true;
+                    let c = usize::from(channel);
+                    bend[c] = value;
+                    if member {
+                        let semitones = (f32::from(value) - 8192.0) / 8192.0 * bend_range[c];
+                        if semitones.abs() > MPE_WIDE_BEND_RANGE {
+                            tunings_clamped = true;
+                        }
+                        let tuning = semitones.clamp(-MPE_WIDE_BEND_RANGE, MPE_WIDE_BEND_RANGE);
+                        // To the cent: a 14-bit bend gives back what was written.
+                        let tuning = (tuning * 100.0).round() / 100.0;
+                        add_points(&mut active, channel, tick, division, 0, tuning);
                     }
-                    bend[usize::from(channel)] = value;
                 } else if hi == 0xD0 {
                     let value = f32::from(note.min(127)) / 127.0;
                     pressure[usize::from(channel)] = value;
                     if member {
-                        for (_, held) in active.iter_mut().filter(|(&(ch, _), _)| ch == channel) {
-                            if held.3 == 0.0 {
-                                held.3 = value;
-                            }
-                        }
+                        add_points(&mut active, channel, tick, division, 1, value);
                     }
                 } else if hi == 0x90 && vel > 0 {
-                    let (tuning, start_pressure, start_brightness) = if member {
+                    let starts = if member {
                         let c = usize::from(channel);
                         let semitones = (f32::from(bend[c]) - 8192.0) / 8192.0 * bend_range[c];
                         if semitones.abs() > MPE_WIDE_BEND_RANGE {
                             tunings_clamped = true;
                         }
-                        (
-                            semitones.clamp(-MPE_WIDE_BEND_RANGE, MPE_WIDE_BEND_RANGE),
-                            pressure[c],
-                            brightness[c],
-                        )
+                        let tuning = semitones.clamp(-MPE_WIDE_BEND_RANGE, MPE_WIDE_BEND_RANGE);
+                        [(tuning * 100.0).round() / 100.0, pressure[c], brightness[c]]
                     } else {
-                        (0.0, 0.0, neutral_brightness)
+                        [0.0, 0.0, neutral_brightness]
+                    };
+                    let start_point = |value| {
+                        vec![ExpressionPoint {
+                            offset_beats: 0.0,
+                            value,
+                        }]
                     };
                     active.insert(
                         (channel, note),
-                        (tick, vel, tuning, start_pressure, start_brightness),
+                        HeldNote {
+                            start: tick,
+                            velocity: vel,
+                            curves: starts.map(start_point),
+                        },
                     );
                 } else if hi == 0x80 || hi == 0x90 {
                     // Note-on velocity 0 is a note-off with no velocity of its own.
@@ -645,19 +791,23 @@ pub fn read_smf(path: &Path) -> io::Result<(SmfContents, LoadWarnings)> {
                     } else {
                         crate::midi_clip::DEFAULT_RELEASE_VELOCITY
                     };
-                    if let Some((start_tick, start_vel, tuning, held_pressure, held_brightness)) =
-                        active.remove(&(channel, note))
-                    {
+                    if let Some(held) = active.remove(&(channel, note)) {
+                        let mut expressions = Vec::new();
+                        for (kind, points) in SMF_KINDS.into_iter().zip(held.curves) {
+                            if points.iter().all(|p| p.value == kind.default_value()) {
+                                continue;
+                            }
+                            let mut curve = NoteExpression { kind, points };
+                            curve.thin(kind.thin_tolerance());
+                            expressions.push(curve);
+                        }
                         notes.push(SmfNote {
                             note,
-                            start_beat: start_tick as f32 / division as f32,
-                            length_beats: (tick - start_tick).max(1) as f32 / division as f32,
-                            velocity: start_vel,
+                            start_beat: held.start as f32 / division as f32,
+                            length_beats: (tick - held.start).max(1) as f32 / division as f32,
+                            velocity: held.velocity,
                             release_velocity,
-                            // To the cent: a 14-bit bend gives back what was written.
-                            tuning: (tuning * 100.0).round() / 100.0,
-                            pressure: held_pressure,
-                            brightness: held_brightness,
+                            expressions,
                         });
                     }
                 }
@@ -673,11 +823,6 @@ pub fn read_smf(path: &Path) -> io::Result<(SmfContents, LoadWarnings)> {
         pos = track_end;
     }
 
-    if bends_dropped {
-        warnings.push(
-            "pitch bends inside notes were dropped: only the bend at each note's start is kept",
-        );
-    }
     if tunings_clamped {
         warnings.push(format!(
             "pitch bends beyond ±{MPE_WIDE_BEND_RANGE} semitones were clamped to it"
@@ -782,9 +927,7 @@ mod tests {
                 length_beats: 1.0,
                 velocity: 100,
                 release_velocity: 64,
-                tuning: 0.0,
-                pressure: 0.0,
-                brightness: 0.5,
+                expressions: Vec::new(),
             },
             SmfNote {
                 note: 64,
@@ -792,9 +935,7 @@ mod tests {
                 length_beats: 0.5,
                 velocity: 80,
                 release_velocity: 64,
-                tuning: 0.0,
-                pressure: 0.0,
-                brightness: 0.5,
+                expressions: Vec::new(),
             },
             SmfNote {
                 note: 67,
@@ -802,9 +943,7 @@ mod tests {
                 length_beats: 2.0,
                 velocity: 127,
                 release_velocity: 64,
-                tuning: 0.0,
-                pressure: 0.0,
-                brightness: 0.5,
+                expressions: Vec::new(),
             },
         ];
         write_smf(&path, &notes_in, 140.0, TimeSignature::COMMON, None).unwrap();
@@ -854,9 +993,7 @@ mod tests {
             length_beats: 1.0,
             velocity: 90,
             release_velocity,
-            tuning: 0.0,
-            pressure: 0.0,
-            brightness: 0.5,
+            expressions: Vec::new(),
         };
         let notes = vec![note(60, 0.0, 100), note(62, 2.0, 0), note(64, 4.0, 64)];
         write_smf(&path, &notes, 120.0, TimeSignature::COMMON, None).unwrap();
@@ -899,9 +1036,7 @@ mod tests {
             length_beats: 1.0,
             velocity: 100,
             release_velocity: 64,
-            tuning: 0.0,
-            pressure: 0.0,
-            brightness: 0.5,
+            expressions: Vec::new(),
         }];
         write_smf(
             &path,
@@ -993,9 +1128,7 @@ mod tests {
             length_beats: 1.0,
             velocity: 100,
             release_velocity: 64,
-            tuning: 0.0,
-            pressure: 0.0,
-            brightness: 0.5,
+            expressions: Vec::new(),
         }];
         write_smf(&path, &notes, 120.0, TimeSignature::COMMON, None).unwrap();
         assert_eq!(
@@ -1012,9 +1145,7 @@ mod tests {
             length_beats: 1.0,
             velocity: 100,
             release_velocity: 64,
-            tuning: 0.0,
-            pressure: 0.0,
-            brightness: 0.5,
+            expressions: Vec::new(),
         }];
         for (meter, quarters) in [((6, 8), 6), ((7, 8), 7), ((3, 2), 6)] {
             let ts = TimeSignature::new(meter.0, meter.1);
@@ -1040,9 +1171,7 @@ mod tests {
             length_beats: 1.0,
             velocity: 100,
             release_velocity: 64,
-            tuning: 0.0,
-            pressure: 0.0,
-            brightness: 0.5,
+            expressions: Vec::new(),
         }];
         // FF 58 04 nn dd cc bb: dd is log2 of the denominator, cc the
         // MIDI clocks in one beat unit (12 for an eighth).
@@ -1080,9 +1209,7 @@ mod tests {
             length_beats: 1.0,
             velocity: 100,
             release_velocity: 64,
-            tuning: 0.0,
-            pressure: 0.0,
-            brightness: 0.5,
+            expressions: Vec::new(),
         }];
         write_smf(&path, &notes, 120.0, TimeSignature::COMMON, None).unwrap();
 
@@ -1143,9 +1270,44 @@ mod tests {
             length_beats: length,
             velocity: 100,
             release_velocity: 64,
-            tuning,
-            pressure,
-            brightness: 0.5,
+            expressions: Vec::new(),
+        }
+        .with(NoteExpressionKind::Tuning, &[(0.0, tuning)])
+        .with(NoteExpressionKind::Pressure, &[(0.0, pressure)])
+    }
+
+    impl SmfNote {
+        /// This note with `kind`'s curve set to `(offset, value)` points.
+        fn with(mut self, kind: NoteExpressionKind, points: &[(f32, f32)]) -> Self {
+            self.expressions.retain(|e| e.kind != kind);
+            if points.iter().any(|p| p.1 != kind.default_value()) {
+                self.expressions.push(NoteExpression {
+                    kind,
+                    points: points
+                        .iter()
+                        .map(|&(offset_beats, value)| ExpressionPoint {
+                            offset_beats,
+                            value,
+                        })
+                        .collect(),
+                });
+            }
+            self
+        }
+
+        /// The curve of `kind` as `(offset, value)` pairs.
+        fn pairs(&self, kind: NoteExpressionKind) -> Vec<(f32, f32)> {
+            self.curve(kind)
+                .iter()
+                .map(|p| (p.offset_beats, p.value))
+                .collect()
+        }
+
+        /// The value at the note's start.
+        fn at_start(&self, kind: NoteExpressionKind) -> f32 {
+            self.curve(kind)
+                .first()
+                .map_or(kind.default_value(), |p| p.value)
         }
     }
 
@@ -1199,7 +1361,13 @@ mod tests {
         assert!(warnings.is_empty(), "{warnings}");
         let got: Vec<(u8, f32, f32)> = back
             .iter()
-            .map(|n| (n.note, n.tuning, n.pressure))
+            .map(|n| {
+                (
+                    n.note,
+                    n.at_start(NoteExpressionKind::Tuning),
+                    n.at_start(NoteExpressionKind::Pressure),
+                )
+            })
             .collect();
         assert_eq!(
             got,
@@ -1216,7 +1384,11 @@ mod tests {
         let (back, _) = round_trip("same_key", &notes);
         assert_eq!(back.len(), 8);
         for (i, n) in back.iter().enumerate() {
-            assert_eq!(n.tuning, i as f32 - 4.0, "note {i}");
+            assert_eq!(
+                n.at_start(NoteExpressionKind::Tuning),
+                i as f32 - 4.0,
+                "note {i}"
+            );
             assert!(
                 (n.length_beats - 0.25).abs() < 1e-4,
                 "note {i}: {}",
@@ -1233,7 +1405,11 @@ mod tests {
         let (back, _) = round_trip("sixteen", &notes);
         assert_eq!(back.len(), 16);
         for (i, n) in back.iter().enumerate() {
-            assert_eq!(n.tuning, (i % 12) as f32, "note {i}");
+            assert_eq!(
+                n.at_start(NoteExpressionKind::Tuning),
+                (i % 12) as f32,
+                "note {i}"
+            );
         }
     }
 
@@ -1241,7 +1417,7 @@ mod tests {
     /// default for member channels), a bend that moves inside a held note, pressure that
     /// arrives after a note-on, and an untuned note on the master channel.
     #[test]
-    fn a_third_party_mpe_file_reads_its_bends_at_each_note_start() {
+    fn a_third_party_mpe_file_reads_its_bends_as_points_in_each_note() {
         let mut events = vec![
             0x00, 0xB0, 101, 0, 0x00, 0xB0, 100, 6, 0x00, 0xB0, 6, 15, // MCM: 15 members
             // Channel 2: a quarter of +48 up (+12), then the note.
@@ -1249,7 +1425,7 @@ mod tests {
             0x00, 0x91, 60, 100,
         ];
         events.extend_from_slice(&[
-            0x60, 0xE1, 0x00, 0x60, // a bend inside the held note: dropped
+            0x60, 0xE1, 0x00, 0x60, // a bend inside the held note: a point at 0.2 beat
             0x00, 0xD2, 90, // pressure on channel 3, before its note
             0x00, 0x92, 62, 80, // channel 3's note takes it
             0x10, 0xD1, 127, // channel 2's pressure after its note-on: taken
@@ -1264,17 +1440,155 @@ mod tests {
         let got: Vec<(u8, f32, f32)> = contents
             .notes
             .iter()
-            .map(|n| (n.note, n.tuning, n.pressure))
+            .map(|n| {
+                (
+                    n.note,
+                    n.at_start(NoteExpressionKind::Tuning),
+                    n.at_start(NoteExpressionKind::Pressure),
+                )
+            })
             .collect();
         assert_eq!(
             got,
-            [(60, 12.0, 1.0), (62, 0.0, 90.0 / 127.0), (64, 0.0, 0.0)]
+            [(60, 12.0, 0.0), (62, 0.0, 90.0 / 127.0), (64, 0.0, 0.0)]
         );
-        let message = warnings.into_status_message("x").unwrap_or_default();
         assert_eq!(
-            message.matches("inside notes were dropped").count(),
-            1,
-            "{message}"
+            contents.notes[0].pairs(NoteExpressionKind::Tuning),
+            [(0.0, 12.0), (0.2, 24.0)]
+        );
+        assert_eq!(
+            contents.notes[0].pairs(NoteExpressionKind::Pressure),
+            [(0.0, 0.0), (112.0 / 480.0, 1.0)]
+        );
+        assert!(warnings.into_status_message("x").is_none());
+    }
+
+    fn kind_curve(note: &SmfNote, kind: NoteExpressionKind) -> Vec<(f32, f32)> {
+        note.pairs(kind)
+    }
+
+    #[test]
+    fn tuning_pressure_and_brightness_curves_round_trip_through_the_file() {
+        use NoteExpressionKind as K;
+        let bright = |cc: u8| crate::midi_clip::brightness_from_cc74(cc);
+        let tuning = [(0.0, 1.0), (0.25, 2.5), (0.5, -1.0), (1.0, 0.0), (1.5, 3.0)];
+        let pressure = [(0.0, 0.0), (0.25, 20.0 / 127.0), (0.5, 90.0 / 127.0)];
+        let brightness = [(0.0, bright(40)), (0.75, bright(100)), (1.25, bright(10))];
+        let note = tuned(60, 0.0, 2.0, 0.0, 0.0)
+            .with(K::Tuning, &tuning)
+            .with(K::Pressure, &pressure)
+            .with(K::Brightness, &brightness);
+        let (back, warnings) = round_trip("curves", &[note, tuned(64, 2.0, 1.0, 0.0, 0.0)]);
+        assert_eq!(warnings, "");
+        assert_eq!(kind_curve(&back[0], K::Tuning), tuning);
+        assert_eq!(kind_curve(&back[0], K::Pressure), pressure);
+        assert_eq!(kind_curve(&back[0], K::Brightness), brightness);
+        assert!(back[1].expressions.is_empty());
+    }
+
+    #[test]
+    fn a_plus_and_minus_twenty_four_semitone_slide_round_trips_with_the_wide_range() {
+        use NoteExpressionKind as K;
+        let slide = [(0.0, -24.0), (0.5, 0.0), (1.0, 24.0)];
+        let note = tuned(60, 0.0, 2.0, 0.0, 0.0).with(K::Tuning, &slide);
+        let dir = mpe_dir("slide");
+        let path = dir.join("t.mid");
+        write_smf(&path, &[note], 120.0, TimeSignature::COMMON, None).unwrap();
+        let data = std::fs::read(&path).unwrap();
+        // RPN 0 data entry: 48 semitones on the first member channel.
+        assert!(data.windows(3).any(|w| w == [0xB1, 6, 48]));
+        let (contents, _) = read_smf(&path).unwrap();
+        std::fs::remove_dir_all(&dir).ok();
+        assert_eq!(kind_curve(&contents.notes[0], K::Tuning), slide);
+    }
+
+    #[test]
+    fn a_curve_starting_neutral_and_rising_keeps_its_first_point() {
+        use NoteExpressionKind as K;
+        let rise = [(0.0, 0.0), (0.5, 0.8)];
+        let note = tuned(60, 0.0, 1.0, 0.0, 0.0).with(K::Pressure, &rise);
+        let (back, _) = round_trip("rise", &[note]);
+        let got = kind_curve(&back[0], K::Pressure);
+        assert_eq!(got.len(), 2);
+        assert_eq!(got[0], (0.0, 0.0));
+        assert_eq!(got[1].0, 0.5);
+        assert!((got[1].1 - 0.8).abs() < 0.005);
+    }
+
+    #[test]
+    fn notes_sharing_a_member_channel_keep_start_values_and_lose_in_note_points() {
+        use NoteExpressionKind as K;
+        // Sixteen at once: the sixteenth shares the channel of the one that frees soonest.
+        let notes: Vec<SmfNote> = (0..16)
+            .map(|i| {
+                tuned(40 + i as u8, i as f32 * 0.01, 4.0, 1.0, 0.0)
+                    .with(K::Tuning, &[(0.0, 1.0), (1.0, 5.0)])
+            })
+            .collect();
+        let dir = mpe_dir("shared");
+        let path = dir.join("t.mid");
+        let warning = write_smf(&path, &notes, 120.0, TimeSignature::COMMON, None).unwrap();
+        let (mut contents, _) = read_smf(&path).unwrap();
+        std::fs::remove_dir_all(&dir).ok();
+        let warning = warning.expect("one warning");
+        assert!(warning.contains("sharing an MPE channel"), "{warning}");
+        contents.notes.sort_by_key(|n| n.note);
+        let with_curve = contents
+            .notes
+            .iter()
+            .filter(|n| n.pairs(K::Tuning).len() == 2)
+            .count();
+        // The two sharing a channel (the first and the sixteenth) are flat at their start.
+        assert_eq!(with_curve, 14);
+        for n in &contents.notes {
+            assert!(n.at_start(K::Tuning) != 0.0);
+        }
+    }
+
+    #[test]
+    fn a_dense_in_note_bend_stream_is_thinned_to_the_point_cap() {
+        let mut events = vec![
+            0x00, 0xB0, 101, 0, 0x00, 0xB0, 100, 6, 0x00, 0xB0, 6, 15, 0x00, 0x91, 60, 100,
+        ];
+        for i in 0..3000u32 {
+            let value = 8192 + (i % 2000) * 3;
+            events.extend_from_slice(&[0x01, 0xE1, (value & 0x7F) as u8, (value >> 7) as u8]);
+        }
+        events.extend_from_slice(&[0x01, 0x81, 60, 64, 0x00, 0xFF, 0x2F, 0x00]);
+        let path = smf(&[0, 0, 0, 1, 0x01, 0xE0], &events);
+        let (contents, _) = read_smf(&path).unwrap();
+        std::fs::remove_file(&path).ok();
+        let n = contents.notes[0].curve(NoteExpressionKind::Tuning).len();
+        assert!(
+            (2..=crate::midi_clip::MAX_EXPRESSION_POINTS).contains(&n),
+            "{n}"
+        );
+    }
+
+    #[test]
+    fn a_file_without_curves_is_written_as_plain_midi_bytes() {
+        let dir = mpe_dir("bytes");
+        let path = dir.join("t.mid");
+        write_smf(
+            &path,
+            &[tuned(60, 0.0, 1.0, 0.0, 0.0)],
+            120.0,
+            TimeSignature::COMMON,
+            None,
+        )
+        .unwrap();
+        let data = std::fs::read(&path).unwrap();
+        std::fs::remove_dir_all(&dir).ok();
+        let track = &data[22..];
+        assert_eq!(
+            track,
+            [
+                0x00, 0xFF, 0x51, 3, 0x07, 0xA1, 0x20, // 120 bpm
+                0x00, 0xFF, 0x58, 4, 4, 2, 24, 8, // 4/4
+                0x00, 0x90, 60, 100, // note-on
+                0x83, 0x60, 0x80, 60, 64, // off after 480 ticks
+                0x8B, 0x20, 0xFF, 0x2F, 0x00, // end of track at four beats
+            ]
         );
     }
 
@@ -1288,7 +1602,7 @@ mod tests {
         let path = smf(&[0, 0, 0, 1, 0x01, 0xE0], &events);
         let (contents, warnings) = read_smf(&path).unwrap();
         std::fs::remove_file(&path).ok();
-        assert_eq!(contents.notes[0].tuning, 48.0);
+        assert_eq!(contents.notes[0].at_start(NoteExpressionKind::Tuning), 48.0);
         let message = warnings.into_status_message("x").unwrap_or_default();
         assert!(message.contains("clamped"), "{message}");
     }
@@ -1301,23 +1615,23 @@ mod tests {
         let path = smf(&[0, 0, 0, 1, 0x01, 0xE0], &events);
         let (contents, warnings) = read_smf(&path).unwrap();
         std::fs::remove_file(&path).ok();
-        assert_eq!(contents.notes[0].tuning, 0.0);
+        assert_eq!(contents.notes[0].at_start(NoteExpressionKind::Tuning), 0.0);
         assert!(warnings.into_status_message("x").is_none());
     }
 
     #[test]
     fn brightness_and_a_wide_tuning_round_trip_as_mpe() {
-        let mut bright = tuned(60, 0.0, 1.0, 24.0, 0.0);
+        let bright = tuned(60, 0.0, 1.0, 24.0, 0.0);
         let want =
             crate::midi_clip::brightness_from_cc74(crate::midi_clip::cc74_from_brightness(0.8));
-        bright.brightness = want;
+        let bright = bright.with(NoteExpressionKind::Brightness, &[(0.0, want)]);
         let plain = tuned(64, 1.0, 1.0, 0.0, 0.0);
         let (back, warnings) = round_trip("bright", &[bright, plain]);
         assert_eq!(warnings, "");
-        assert_eq!(back[0].tuning, 24.0);
-        assert_eq!(back[0].brightness, want);
-        assert!((back[0].brightness - 0.8).abs() < 0.01);
-        assert_eq!(back[1].brightness, 0.5);
+        assert_eq!(back[0].at_start(NoteExpressionKind::Tuning), 24.0);
+        assert_eq!(back[0].at_start(NoteExpressionKind::Brightness), want);
+        assert!((want - 0.8).abs() < 0.01);
+        assert_eq!(back[1].at_start(NoteExpressionKind::Brightness), 0.5);
     }
 
     #[test]

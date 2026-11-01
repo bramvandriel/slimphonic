@@ -1702,7 +1702,7 @@ impl SlimphonicApp {
                 loaded_id.insert(clip.notes[i].id, rank as u64 + 1);
             }
             let loop_beats = clip.loop_region().map(|r| (r.start, r.end));
-            midi_file::write_smf(
+            let lost = midi_file::write_smf(
                 &path,
                 &smf_notes,
                 self.tempo_bpm,
@@ -1710,6 +1710,9 @@ impl SlimphonicApp {
                 loop_beats,
             )
             .map_err(|e| e.to_string())?;
+            if let Some(lost) = lost {
+                crate::plugin_files::warn(format!("{}: {lost}", clip.name));
+            }
             // Canonicalized after writing, so the file exists.
             kept_midi_paths.insert(path.canonicalize().unwrap_or_else(|_| path.clone()));
             let automation_lanes = clip
