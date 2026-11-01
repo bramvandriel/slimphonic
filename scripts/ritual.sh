@@ -191,11 +191,10 @@ for dir in "${projects[@]}"; do
 done
 
 # Not a step and never a failure: the hard stop is the source_audit test (7,000 lines).
-if [[ $run_app == 1 ]]; then
-    big="$(cd "$REPO" && find src -name '*.rs' -print0 | xargs -0 wc -l \
-        | awk '$2 != "total" && $1 > 4000 {printf " %s %d", $2, $1}')"
-    [[ -n "$big" ]] && echo "files past 4,000 lines (a split is the managing session's call):$big"
-fi
+# The app, every crate and every plugin, whichever of them this run checked.
+big="$(cd "$REPO" && find src crates plugins tools -name target -prune -o -name '*.rs' -print0 \
+    | xargs -0 wc -l | awk '$2 != "total" && $1 > 4000 {printf " %s %d", $2, $1}')"
+[[ -n "$big" ]] && echo "files past 4,000 lines (a split is the managing session's call):$big"
 
 elapsed=$((SECONDS - started))
 if [[ ${#failed[@]} -eq 0 ]]; then
