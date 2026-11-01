@@ -412,6 +412,10 @@ mod generic_panel_tests;
 #[cfg(test)]
 mod wrapper_consistency_tests;
 
+/// One wrapper bar on every tab; Claim MIDI and the keyboard pane on an instrument's Generic tab.
+#[cfg(test)]
+mod wrapper_one_bar_tests;
+
 /// Test-only: many params tests.
 #[cfg(test)]
 mod many_params_tests;

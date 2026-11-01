@@ -146,6 +146,7 @@ Paths are relative to `src/`.
 | `ui/effects_ui/sidechain_picker_tests.rs` | Test-only: the sidechain picker. |
 | `ui/effects_ui/undo_event_tests.rs` | Test-only: undo events from the effects pane. |
 | `ui/effects_ui/wrapper_bar_tests.rs` | Test-only: the plugin wrapper bar. |
+| `ui/effects_ui/wrapper_one_bar_tests.rs` | Test-only: one bar on every tab, Claim MIDI under Reload plugin, the Generic tab's keyboard pane. |
 | `ui/effects_ui/wrapper_consistency_tests.rs` | Test-only: one tab rule and Bypass radio across the instrument and effect wrappers. |
 | `ui/parametric_eq_ui/analyzer_tests.rs` | Test-only: the EQ analyzer draws continuously across the FFT crossover and band-width seams. |
 | `ui/lfo_macher_ui/tests.rs` | Test-only: the LFO panel through real pointer input, the history and the window size. |
@@ -512,8 +513,12 @@ conversation, not ad hoc descriptions like "the left panel":
   under "New MIDI input:" the other Instrument tracks not downstream; no "(not routed)"
   row (a pick lives only with its rope). A vocoder shows both. The Mixer is unchanged:
   the rope is the route, dimmed at gain 0, and erasing it clears the pick.
-  An instrument's bar has a "Claim MIDI: [summary]" dropdown between Generic and the menu and
-  undo/redo buttons (`claim_devices`, `bar_picker`): one check per device (no keys/pads halves), each pick one undo step and closing the list (the track then hears only its claims;
+  The bar holds the same contents on every tab: the tabs, then (for a plugin with a native GUI at
+  all) the "Size: auto" pill and the keyboard pill, the external-window and retry buttons, an
+  effect's pickers and Mix knob, and always undo/redo; a pick made while the Native tab is
+  not shown only stores the choice. An instrument's "Claim MIDI: [summary]" dropdown is not in
+  the bar: it sits on the Generic tab's own row under "Reload plugin" (`draw_generic_panel`'s
+  `extra_head`; `claim_devices`, `bar_picker`): one check per device (no keys/pads halves), each pick one undo step and closing the list (the track then hears only its claims;
   `docs/session-model.md`, "Live input").
   The accent (the open tab's label, the bar's knob, the panel or Generic tab) is the
   owner's: an instrument's track colour; for an effect, bundled or not, the colour of the
@@ -529,8 +534,12 @@ conversation, not ad hoc descriptions like "the left panel":
   Ctrl+Space always, as the transport; bare Space, and the letters and digits while the
   computer keyboard plays notes, unless the bar's keyboard pill is selected ("typing here":
   `keyboard_pill`, a `button_pill` showing only the ⌨ glyph, lit in the owner's accent,
-  shown with a native GUI on the Native tab, remembered per plugin,
+  shown on every tab for a plugin with a native GUI, remembered per plugin,
   `PluginPrefs::keys_to_plugin`; selected, they go to the plugin, to type a preset name).
+  An instrument's Generic tab ends in a piano strip (`piano_strip`, the Sampler's height and
+  range) under the parameter list: the held key plays the track like the Sampler's, through
+  `GenericHeadActions::held_key` and `step_strip_key`, so a closed tab or hidden window
+  releases it. An effect's Generic tab has none.
   Instrument and effect wrappers alike: an instrument's grabbed letters play its own track,
   an effect's play where the computer keyboard plays (`play_effect_wrapper_keys`, the focus
   track's MIDI destination, `live_routes`), both through `play_grabbed_keys`. A VST3
@@ -567,8 +576,8 @@ conversation, not ad hoc descriptions like "the left panel":
   for both the first open and a plugin's own later resize
   (`wrapper_size_for_native`), capped at `MAX_WRAPPER_SCREEN_SHARE` (90 %)
   of the monitor; a resizable plugin is asked for the capped size
-  through `set_size`. On the Native tab the bar has a scale pill right of
-  the tabs (`gui_scale_pill`: Auto / 100 / 125 / 150 %, the house picker,
+  through `set_size`. The bar has a size pill right of
+  the tabs (`gui_scale_pill`: Size: auto / 100 / 125 / 150 %, the house picker,
   remembered per plugin; `docs/plugin-hosting.md`, "Native GUI scale"): a
   pick destroys the GUI, which comes back at the new scale after the
   recreate cooldown (`GUI_RECREATE_COOLDOWN_SECS`; the builder's size hint

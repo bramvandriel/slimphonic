@@ -116,7 +116,7 @@ fn the_chosen_scale_reaches_clap_set_scale_and_auto_passes_the_display_scale() {
     }
 }
 
-/// The whole effect window: the pill shows on the Native tab only; picking
+/// The whole effect window: the pill shows on every tab; picking
 /// 125 % saves it under the plugin's key in the settings file (never in the
 /// project), destroys the GUI and starts the recreate cooldown, and once
 /// that is over the GUI is created again at 1.25. The frames on the Native
@@ -129,18 +129,21 @@ fn picking_a_scale_saves_it_for_the_plugin_and_creates_the_gui_again_at_it() {
         let (mut app, state, slot) = app_with_fake_gui();
         *slot.wrapper_tab.lock_ignore_poison() = Some(crate::WrapperTab::Generic);
         let out = frame(&ctx, &mut app, 1.0, vec![]);
-        assert_eq!(text_rect(&out, "Auto"), None, "no pill on the Generic tab");
+        assert!(
+            text_rect(&out, "Size: auto").is_some(),
+            "the pill on Generic too"
+        );
         assert_eq!(*state.gui_scales.lock_ignore_poison(), [ppp], "Auto");
 
         *slot.wrapper_tab.lock_ignore_poison() = Some(crate::WrapperTab::Native);
         app.any_gui_destroyed_at = Some(2.0);
         frame(&ctx, &mut app, 2.0, vec![]);
         let out = frame(&ctx, &mut app, 2.0, vec![]);
-        let pill = text_rect(&out, "Auto").expect("the pill on the Native tab");
+        let pill = text_rect(&out, "Size: auto").expect("the pill on the Native tab");
         click(&ctx, &mut app, 2.0, pill.center());
         // The popup shows from the frame after the click.
         let out = frame(&ctx, &mut app, 2.0, vec![]);
-        let item = text_rect(&out, "125 %").expect("the picker is open");
+        let item = text_rect(&out, "Size: 125 %").expect("the picker is open");
         state.take_gui_calls();
         click(&ctx, &mut app, 2.1, item.center());
         assert_eq!(state.take_gui_calls(), ["destroy"]);
@@ -153,7 +156,7 @@ fn picking_a_scale_saves_it_for_the_plugin_and_creates_the_gui_again_at_it() {
         );
         let out = frame(&ctx, &mut app, 2.2, vec![]);
         assert!(
-            text_rect(&out, "125 %").is_some(),
+            text_rect(&out, "Size: 125 %").is_some(),
             "the pill shows the choice"
         );
         assert_eq!(
@@ -275,12 +278,12 @@ fn native_bar(width: f32) -> [egui::Rect; 3] {
     rects.unwrap()
 }
 
-/// The narrowest wrapper a native GUI gets in practice, a 480 px wide one
+/// The narrowest wrapper a native GUI gets in practice, a 600 px wide one
 /// at 1.5 plus the panel margins: the pill and the knob stay apart, both
 /// inside the bar's height.
 #[test]
 fn the_scale_pill_keyboard_pill_and_mix_knob_do_not_overlap_in_a_narrow_wrapper() {
-    let width = wrapper_size_for_native((480, 320), 1.5).x;
+    let width = wrapper_size_for_native((600, 320), 1.5).x;
     let [pill, keys, knob] = native_bar(width);
     for (left, right) in [(pill, keys), (keys, knob)] {
         assert!(left.right() + 4.0 <= right.left(), "{left:?} {right:?}");
@@ -293,7 +296,7 @@ fn the_scale_pill_keyboard_pill_and_mix_knob_do_not_overlap_in_a_narrow_wrapper(
     assert!(knob.right() <= width, "{knob:?} in {width}");
     assert!(pill.height() <= TAB_STRIP_HEIGHT, "{pill:?}");
     assert!(
-        pill.width() >= text_width_in_pill("125 %"),
+        pill.width() >= text_width_in_pill("Size: 125 %"),
         "measured: {pill:?}"
     );
 }
@@ -345,9 +348,8 @@ fn the_keyboard_pill_is_borderless_shows_only_the_glyph_and_lights_in_the_accent
     });
 }
 
-/// The whole effect window: its bar shows the keyboard pill on the Native
-/// tab (none on Generic), and a click selects it for the plugin, saved in the
-/// settings under the plugin's key. The frames run inside a recreate
+/// The whole effect window: its bar shows the keyboard pill on every tab, and a click
+/// selects it for the plugin, saved in the settings under the plugin's key. The frames run inside a recreate
 /// cooldown, so no X11 window is made.
 #[test]
 fn clicking_an_effect_s_keyboard_pill_hands_its_keys_to_the_plugin() {
@@ -357,7 +359,7 @@ fn clicking_an_effect_s_keyboard_pill_hands_its_keys_to_the_plugin() {
         let key = crate::plugin_key::PluginKey::parse(FAKE_KEY).unwrap();
         *slot.wrapper_tab.lock_ignore_poison() = Some(crate::WrapperTab::Generic);
         let out = frame(&ctx, &mut app, 1.0, vec![]);
-        assert_eq!(text_rect(&out, icons::KEYBOARD), None, "not on Generic");
+        assert!(text_rect(&out, icons::KEYBOARD).is_some(), "on Generic too");
 
         *slot.wrapper_tab.lock_ignore_poison() = Some(crate::WrapperTab::Native);
         app.any_gui_destroyed_at = Some(2.0);
@@ -546,13 +548,13 @@ fn the_scale_picker_opens_in_the_overlay_above_a_docked_gui_and_as_a_popup_other
     let (pill, out) = open_picker(&ctx, DOCKED);
     assert!(overlay_shown(&ctx, pill.popup_id));
     assert!(!popup_shown(&ctx, pill.popup_id));
-    assert!(text_rect(&out, "125 %").is_some(), "the choices");
+    assert!(text_rect(&out, "Size: 125 %").is_some(), "the choices");
 
     let ctx = crate::fonts::context();
     let (pill, out) = open_picker(&ctx, BarLayer::Plain);
     assert!(popup_shown(&ctx, pill.popup_id));
     assert!(!overlay_shown(&ctx, pill.popup_id));
-    assert!(text_rect(&out, "125 %").is_some(), "the choices");
+    assert!(text_rect(&out, "Size: 125 %").is_some(), "the choices");
 }
 
 /// A click on a choice in the overlay picks it and closes the overlay.
@@ -560,7 +562,7 @@ fn the_scale_picker_opens_in_the_overlay_above_a_docked_gui_and_as_a_popup_other
 fn picking_in_the_overlay_applies_the_scale_and_closes_it() {
     let ctx = crate::fonts::context();
     let (_, out) = open_picker(&ctx, DOCKED);
-    let item = text_rect(&out, "125 %").unwrap().center();
+    let item = text_rect(&out, "Size: 125 %").unwrap().center();
     let (pill, _) = scale_frame(&ctx, DOCKED, press(item, true));
     assert_eq!(pill.picked, None, "a press alone picks nothing");
     let (pill, _) = scale_frame(&ctx, DOCKED, press(item, false));

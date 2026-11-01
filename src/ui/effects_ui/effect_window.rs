@@ -108,8 +108,6 @@ pub(super) fn draw_effect_editor_window(
     let mut space_toggled = false;
     let mut recorder_action = None;
     // The editor window's own parameter undo, over the panel it draws.
-    let host_panel_shown =
-        !(effective_tab == crate::WrapperTab::Native && gui_supported) && !slot.controls.is_empty();
     let mut param_undo = slot.param_undo.lock_ignore_poison();
     let mut undo_step = None;
     let native_shown = effective_tab == crate::WrapperTab::Native && gui_supported;
@@ -167,7 +165,7 @@ pub(super) fn draw_effect_editor_window(
                 if let Some(tab) = wrapper_tab_strip(ui, first_tab, effective_tab, accent).clicked {
                     *slot.wrapper_tab.lock_ignore_poison() = Some(tab);
                 }
-                if native_shown {
+                if gui_supported {
                     ui.add_space(WRAPPER_BAR_GAP);
                 }
                 let size_fallback = native_shown
@@ -177,13 +175,14 @@ pub(super) fn draw_effect_editor_window(
                 gui_scale_picked = gui_scale_pill(
                     ui,
                     slot.id,
-                    native_shown,
+                    gui_supported,
                     layer,
                     gui_scale_choice,
                     size_fallback,
                 )
                 .and_then(|pill| pill.picked);
-                if let Some(pill) = keyboard_pill(ui, native_shown, layer, keys.to_plugin, accent) {
+                if let Some(pill) = keyboard_pill(ui, gui_supported, layer, keys.to_plugin, accent)
+                {
                     if pill.clicked() {
                         keys_to_plugin_picked = Some(!keys.to_plugin);
                     }
@@ -206,7 +205,7 @@ pub(super) fn draw_effect_editor_window(
                         }
                     }
                 }
-                if host_panel_shown {
+                {
                     ui.add_space(WRAPPER_BAR_GAP);
                     undo_step = super::super::widgets::undo_redo_request(
                         ui,
@@ -322,6 +321,7 @@ pub(super) fn draw_effect_editor_window(
                                 !slot.readouts.keep_awake(),
                                 Some(&call_main),
                                 slot.context_menu_supported,
+                                None,
                             )
                             .head;
                         }

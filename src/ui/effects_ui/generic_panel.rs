@@ -60,6 +60,16 @@ fn draw_clap_menu_items(ui: &mut egui::Ui, items: &[ClapMenuItem], mut on_click:
 /// root, so a freshly loaded sample auditions at its own pitch.
 pub(crate) const TEST_NOTE: u8 = 60;
 
+/// The root the Generic tab's keyboard pane passes: outside the strip, so no key is lit as a
+/// root (the pane has none).
+const NO_ROOT: u8 = u8::MAX;
+
+/// The keyboard pane's height under the parameter list.
+const KEYBOARD_PANE_HEIGHT: f32 = super::super::sampler_ui::STRIP_HEIGHT;
+
+/// The least height the parameter list keeps in a window too short for the keyboard pane.
+const MIN_LIST_HEIGHT: f32 = 40.0;
+
 /// A press-and-hold button that plays `TEST_NOTE` on `track` while held;
 /// `held` remembers across frames whether it's sounding.
 fn test_note_button(ui: &mut egui::Ui, track: &crate::audio::TrackHandle, held: &mut bool) {
@@ -399,6 +409,8 @@ pub(crate) struct GenericHeadActions {
     pub may_sleep: Option<bool>,
     /// The "Keep on one core" checkbox's new state, if it was toggled.
     pub keep_on_one_core: Option<bool>,
+    /// The key of the keyboard pane the pointer holds, an instrument's Generic tab only.
+    pub held_key: Option<u8>,
 }
 
 /// More visible controls than this start with their module headers closed.
@@ -641,6 +653,7 @@ pub(super) fn draw_generic_panel(
     may_sleep: bool,
     call_main: Option<MainThreadCall>,
     context_menu: bool,
+    extra_head: Option<&mut dyn FnMut(&mut egui::Ui)>,
 ) -> DrawnRows {
     ui.scope(|ui| {
         ui.visuals_mut().override_text_color = Some(theme::plain_text_color());
@@ -651,6 +664,7 @@ pub(super) fn draw_generic_panel(
             draw_facts_line(ui, facts);
         });
         let mut head = GenericHeadActions::default();
+        let keyboard = test_note.is_some();
         ui.horizontal(|ui| {
             if super::super::widgets::pill_button(ui, "Reload plugin")
                 .on_hover_text("Save the plugin's state, make a new instance with it, same slot")
@@ -662,6 +676,9 @@ pub(super) fn draw_generic_panel(
                 test_note_button(ui, track, held);
             }
         });
+        if let Some(extra_head) = extra_head {
+            ui.horizontal(|ui| extra_head(ui));
+        }
         let mut checked = may_sleep;
         if super::super::widgets::checkbox_ui(ui, &mut checked, "May be put to sleep when silent")
             .on_hover_text("Off keeps the plugin processing even when it has nothing to play")
@@ -673,19 +690,41 @@ pub(super) fn draw_generic_panel(
             head.keep_on_one_core = keep_on_one_core_row(ui, one_core);
         }
         ui.separator();
-        // Not shrunk sideways: the bar stays at the panel's right edge when every module
-        // is collapsed.
-        let list = egui::ScrollArea::vertical()
-            .auto_shrink([false, true])
-            .show(ui, |ui| {
-                generic_control_list(
-                    ui,
-                    controls,
-                    &|i| header_knob == Some(i),
-                    call_main,
-                    context_menu,
-                )
-            });
+        // An instrument's keyboard pane sits fixed at the foot: the list takes the height
+        // left above it.
+        let keyboard_reserve = KEYBOARD_PANE_HEIGHT + 2.0 * ui.spacing().item_spacing.y;
+        let mut list_area = egui::ScrollArea::vertical();
+        list_area = if keyboard {
+            list_area
+                .max_height((ui.available_height() - keyboard_reserve).max(MIN_LIST_HEIGHT))
+                .auto_shrink([false, false])
+        } else {
+            // Not shrunk sideways: the bar stays at the panel's right edge when every
+            // module is collapsed.
+            list_area.auto_shrink([false, true])
+        };
+        let list = list_area.show(ui, |ui| {
+            generic_control_list(
+                ui,
+                controls,
+                &|i| header_knob == Some(i),
+                call_main,
+                context_menu,
+            )
+        });
+        if keyboard {
+            ui.separator();
+            head.held_key = super::super::widgets::piano_strip(
+                ui,
+                ui.id().with("generic_keyboard"),
+                ui.available_width(),
+                super::super::sampler_ui::STRIP_HEIGHT,
+                super::super::sampler_ui::STRIP_RANGE,
+                NO_ROOT,
+                false,
+            )
+            .held;
+        }
         let mut drawn = list.inner;
         drawn.head = head;
         drawn.list = Some(list.inner_rect);

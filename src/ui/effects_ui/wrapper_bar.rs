@@ -244,8 +244,8 @@ pub(super) fn native_size_unknown_in_cooldown(
 /// The scale pill's text for a choice (`plugin_prefs::GUI_SCALE_CHOICES`).
 fn gui_scale_label(percent: Option<u16>) -> String {
     match percent {
-        None => "Auto".to_string(),
-        Some(p) => format!("{p} %"),
+        None => "Size: auto".to_string(),
+        Some(p) => format!("Size: {p} %"),
     }
 }
 
@@ -274,9 +274,9 @@ pub(super) struct ScalePill {
 }
 
 /// The wrapper bar's native-GUI scale pill: the current choice
-/// (`GUI_SCALE_CHOICES`), opening the four in the house picker. Only while
-/// the Native tab shows a plugin's own GUI (`native_shown`); draws nothing
-/// otherwise. A pick is remembered per plugin (`PluginPrefs::set_gui_scale`)
+/// (`GUI_SCALE_CHOICES`), opening the four in the house picker. On every
+/// tab, for a plugin that has a native GUI at all (`gui_supported`); draws
+/// nothing otherwise. A pick is remembered per plugin (`PluginPrefs::set_gui_scale`)
 /// and the GUI is created anew at it (`destroy_native_gui_for_rescale`):
 /// plugins answer a live `set_scale`/`setContentScaleFactor` unevenly (a JUCE
 /// editor relayouts only on the host's `onSize`, DPF applies it late), a
@@ -284,12 +284,12 @@ pub(super) struct ScalePill {
 pub(super) fn gui_scale_pill(
     ui: &mut egui::Ui,
     id_salt: impl std::hash::Hash,
-    native_shown: bool,
+    gui_supported: bool,
     layer: BarLayer,
     current: Option<u16>,
     size_fallback: bool,
 ) -> Option<ScalePill> {
-    if !native_shown {
+    if !gui_supported {
         return None;
     }
     let labels: Vec<String> = crate::plugin_prefs::GUI_SCALE_CHOICES
@@ -340,17 +340,17 @@ const GLYPH_PILL_PAD: f32 = 6.0;
 /// The wrapper bar's keyboard pill, just the keyboard glyph: selected
 /// ("typing here"), letters, digits and Space go to the plugin's own GUI;
 /// unselected, the DAW grabs them (`embedded_gui::KeyGrab::for_wrapper`).
-/// Only while the Native tab shows a plugin's own GUI (`native_shown`): our
-/// own panels are drawn in-process and need no grab. Lit in the wrapper's
+/// On every tab, for a plugin that has a native GUI at all (`gui_supported`);
+/// while none is docked it only changes the remembered choice. Lit in the wrapper's
 /// `accent`, as the open tab's label. Whether it was clicked this frame.
 pub(super) fn keyboard_pill(
     ui: &mut egui::Ui,
-    native_shown: bool,
+    gui_supported: bool,
     layer: BarLayer,
     typing_here: bool,
     accent: egui::Color32,
 ) -> Option<egui::Response> {
-    if !native_shown {
+    if !gui_supported {
         return None;
     }
     let width = super::super::widgets::pill_width_padded(

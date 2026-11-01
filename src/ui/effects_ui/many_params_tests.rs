@@ -29,8 +29,9 @@ fn the_generic_list_draws_only_the_rows_in_view() {
             },
             |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
-                    drawn =
-                        draw_generic_panel(ui, &controls, None, &facts, None, true, None, false);
+                    drawn = draw_generic_panel(
+                        ui, &controls, None, &facts, None, true, None, false, None,
+                    );
                 });
             },
         );

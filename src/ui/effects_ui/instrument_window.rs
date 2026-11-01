@@ -253,11 +253,10 @@ fn draw_instrument_window(
     let track_id = track.id;
     let groovebox_lanes = &mut track.groovebox_lanes;
     let mut groovebox_step = None;
-    let host_panel_shown =
-        !(effective_tab == crate::WrapperTab::Native && gui_supported) && !controls.is_empty();
     let mut undo_step = None;
     let native_shown = effective_tab == crate::WrapperTab::Native && gui_supported;
     let mut gui_scale_picked = None;
+    let mut generic_claim_action = None;
     let slot = &track.slot;
     let facts = slot
         .handle()
@@ -456,9 +455,7 @@ fn draw_instrument_window(
                     *wrapper_tab = Some(tab);
                 }
                 ui.add_space(WRAPPER_BAR_GAP);
-                outcome.claim_action =
-                    draw_claim_picker(ui, track.id, &track.midi_claims, frame.claim_devices, layer);
-                if native_shown {
+                if gui_supported {
                     ui.add_space(WRAPPER_BAR_GAP);
                 }
                 let size_fallback = native_shown
@@ -468,12 +465,18 @@ fn draw_instrument_window(
                 gui_scale_picked = gui_scale_pill(
                     ui,
                     viewport_id,
-                    native_shown,
+                    gui_supported,
                     layer,
                     gui_scale_choice,
                     size_fallback,
                 )
                 .and_then(|pill| pill.picked);
+                if let Some(pill) = keyboard_pill(ui, gui_supported, layer, keys_to_plugin, accent)
+                {
+                    if pill.clicked() {
+                        keys_to_plugin_picked = Some(!keys_to_plugin);
+                    }
+                }
                 external_window_button(
                     ctx,
                     ui,
@@ -481,12 +484,7 @@ fn draw_instrument_window(
                     &slot_label,
                 );
                 editor_retry_pill(ui, Some(&facts.path));
-                if let Some(pill) = keyboard_pill(ui, native_shown, layer, keys_to_plugin, accent) {
-                    if pill.clicked() {
-                        keys_to_plugin_picked = Some(!keys_to_plugin);
-                    }
-                }
-                if host_panel_shown {
+                {
                     ui.add_space(WRAPPER_BAR_GAP);
                     undo_step = super::super::widgets::undo_redo_request(
                         ui,
@@ -564,6 +562,15 @@ fn draw_instrument_window(
                                             .map(|p| (p.1, p.2)),
                                         out: &mut groovebox_out,
                                     },
+                                    Some(&mut |ui: &mut egui::Ui| {
+                                        generic_claim_action = draw_claim_picker(
+                                            ui,
+                                            track_id,
+                                            &track.midi_claims,
+                                            frame.claim_devices,
+                                            layer,
+                                        );
+                                    }),
                                 )
                             },
                         );
@@ -682,7 +689,8 @@ fn draw_instrument_window(
     }
     outcome.drumkit_drag_resolved = drumkit_drag_resolved;
     outcome.generic_drop = generic_drag_resolved.or(sampler_out.browse);
-    outcome.sampler_strip_key = sampler_out.held_strip_key;
+    outcome.sampler_strip_key = sampler_out.held_strip_key.or(head_actions.held_key);
+    outcome.claim_action = generic_claim_action;
     if let Some(status) = sampler_out.status.take() {
         outcome.status = Some(status);
     }

@@ -732,8 +732,8 @@ tracks through one route table, never through a per-device target list.
   take the same route.
 - **Claims.** `Track::midi_claims` (saved in `TrackData`, snapshotted for
   undo) lists the claimed devices (one entry per device, every channel; an
-  older file's keys/pads half loads as the whole device), chosen in the instrument wrapper bar's "Claim MIDI"
-  dropdown (one undo step per check). A claiming track hears only its
+  older file's keys/pads half loads as the whole device), chosen in the "Claim MIDI" dropdown on the instrument wrapper's Generic tab
+  (one undo step per check). A claiming track hears only its
   claims, whatever has focus, and records them without the focus too
   (`midi_lane_is_target`). Several tracks may claim one device and all hear
   it; a device nobody claims stays in the pool. An absent device yields no

@@ -95,8 +95,8 @@ const KNOB_LABEL_ROOM: f32 = 4.0;
 /// Middle C, what a double-click on the Root readout restores.
 const ROOT_DEFAULT: f32 = 60.0;
 /// The piano strip at the panel's foot: its height and the keys it spans.
-const STRIP_HEIGHT: f32 = 28.0;
-const STRIP_RANGE: std::ops::RangeInclusive<u8> = 24..=96;
+pub(crate) const STRIP_HEIGHT: f32 = 28.0;
+pub(crate) const STRIP_RANGE: std::ops::RangeInclusive<u8> = 24..=96;
 /// Salt offset for the floor rows' own measuring runs (`on_floor`), which
 /// also run inside the row probes (StyleGuide section 3).
 const FLOOR_PROBE_SALT: usize = 0x0f10_0e00;

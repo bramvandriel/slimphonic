@@ -226,6 +226,7 @@ fn generic_frame(controls: &[effects::EffectControl]) -> GenericFrame {
                         true,
                         None,
                         false,
+                        None,
                     );
                 });
             });
@@ -340,6 +341,14 @@ fn every_text_is_plain_grey_and_only_the_handles_keep_the_accent() {
     let mut seen = Vec::new();
     for shape in &frame.shapes {
         if let egui::Shape::Text(t) = &shape.shape {
+            // The keyboard pane's octave labels are the strip's own.
+            let text = t.galley.text();
+            if text.len() == 2
+                && text.starts_with('C')
+                && text.ends_with(|c: char| c.is_ascii_digit())
+            {
+                continue;
+            }
             for section in &t.galley.job.sections {
                 let color = t.override_text_color.unwrap_or(
                     if section.format.color == egui::Color32::PLACEHOLDER {

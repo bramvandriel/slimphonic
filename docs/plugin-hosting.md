@@ -378,7 +378,7 @@ Part of the automation design (`docs/session-model.md`, "Automation"):
 
 A plugin's own GUI is created at a scale: Auto, the default, is the
 wrapper window's display scale (`pixels_per_point`); the wrapper bar's
-scale pill (`effects_ui::gui_scale_pill`, Native tab only) offers 100,
+scale pill (`effects_ui::gui_scale_pill`, every tab of a plugin with a native GUI) offers 100,
 125 and 150 % instead, remembered per plugin as an app setting
 (`PluginPrefs::gui_scale`, `plugin_gui_scales` in the settings file, never
 the project). The scale goes to CLAP `set_scale` and VST3

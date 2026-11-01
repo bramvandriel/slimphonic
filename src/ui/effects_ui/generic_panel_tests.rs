@@ -28,6 +28,7 @@ fn draw(
                     true,
                     None,
                     false,
+                    None,
                 );
             });
         });
@@ -176,6 +177,7 @@ fn the_parameter_rows_are_drawn_below_the_test_note_row() {
                     true,
                     None,
                     false,
+                    None,
                 );
             });
         });
@@ -239,6 +241,7 @@ fn the_generic_head_runs_facts_then_reload_and_test_note_then_the_sleep_checkbox
                     true,
                     None,
                     false,
+                    None,
                 );
             });
         });
@@ -319,9 +322,10 @@ fn the_list_scrollbar_stays_at_the_panels_right_edge_with_every_module_collapsed
         let _ = ctx.run(input, |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
                 bar = ui.max_rect();
-                list = draw_generic_panel(ui, &controls, None, &facts, None, true, None, false)
-                    .list
-                    .unwrap();
+                list =
+                    draw_generic_panel(ui, &controls, None, &facts, None, true, None, false, None)
+                        .list
+                        .unwrap();
             });
         });
     }

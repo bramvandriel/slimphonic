@@ -177,6 +177,7 @@ pub(super) fn draw_instrument_panel(
     facts: &PluginFacts,
     sampler_out: &mut super::super::sampler_ui::SamplerPanelOutput,
     groovebox: GrooveboxPanelIo<'_>,
+    generic_head: Option<&mut dyn FnMut(&mut egui::Ui)>,
 ) -> GenericHeadActions {
     let kind = (!force_generic)
         .then(|| BundledInstrumentKind::from_plugin_id(handle.plugin_id()))
@@ -279,6 +280,7 @@ pub(super) fn draw_instrument_panel(
                 !track.instrument_readouts().keep_awake(),
                 Some(&call_main),
                 menu_supported,
+                generic_head,
             )
             .head;
         }
