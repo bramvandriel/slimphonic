@@ -5,7 +5,7 @@
 
 use super::*;
 use crate::midi_clip::{ExpressionValues, NoteExpressionKind};
-use crate::note_log::{RecordingSink, TapEvent, TapKind, NOTE_OUT_CAPACITY};
+use crate::note_log::{RecordingSink, TapEvent, TapKind, NOTE_LOG_ROOM, NOTE_OUT_CAPACITY};
 
 fn placed(pitch: u8, start_frame: u32, length_frames: u32) -> PlacedMidiNote {
     PlacedMidiNote {
@@ -170,7 +170,7 @@ fn the_log_is_this_blocks_only() {
 
 #[test]
 fn a_full_log_drops_and_counts_what_does_not_fit() {
-    let mut log = Vec::with_capacity(NOTE_OUT_CAPACITY);
+    let mut log = Vec::with_capacity(NOTE_LOG_ROOM);
     let mut sink = RecordingSink::new(None, &mut log);
     for i in 0..NOTE_OUT_CAPACITY + 3 {
         sink.note_on_at((i % 128) as u8, 100, 0, i as u32, false);
@@ -178,7 +178,7 @@ fn a_full_log_drops_and_counts_what_does_not_fit() {
     let dropped = sink.dropped;
     assert_eq!(dropped, 3);
     assert_eq!(log.len(), NOTE_OUT_CAPACITY);
-    assert_eq!(log.capacity(), NOTE_OUT_CAPACITY, "never grew");
+    assert_eq!(log.capacity(), NOTE_LOG_ROOM, "never grew");
 
     // The engine adds the sink's count to the dropout counter.
     let counters = DropoutCounters::default();
@@ -232,7 +232,7 @@ fn an_instrument_track_fed_from_another_tracks_log_plays_its_notes() {
     let mut receiver = OffsetTrackingInstrument {
         events: receiver_events.clone(),
     };
-    let mut copy = Vec::with_capacity(NOTE_OUT_CAPACITY);
+    let mut copy = Vec::with_capacity(NOTE_LOG_ROOM);
     assert!(source.copy_note_log(source_serial, &mut copy, &AtomicU64::new(0)));
     for event in &copy {
         event.replay(&mut receiver);
@@ -284,7 +284,7 @@ fn a_track_skipped_for_one_core_sends_no_stale_notes() {
     track.set_midi_notes(vec![placed(60, 100, 10_000)]);
     let harness = playing(track.clone());
     let misses = AtomicU64::new(0);
-    let mut copy = Vec::with_capacity(NOTE_OUT_CAPACITY);
+    let mut copy = Vec::with_capacity(NOTE_LOG_ROOM);
     harness.render_block();
     assert!(track.copy_note_log(harness.last_serial(), &mut copy, &misses));
     assert_eq!(notes(&copy), [(true, 60, 100)]);
@@ -346,7 +346,7 @@ fn a_stale_note_log_read_allocates_nothing() {
     harness.render_block();
     render_with_busy_log(&track, &harness);
     let serial = harness.last_serial();
-    let mut copy = Vec::with_capacity(NOTE_OUT_CAPACITY);
+    let mut copy = Vec::with_capacity(NOTE_LOG_ROOM);
     let misses = AtomicU64::new(0);
     let before = (
         alloc_counter::thread_alloc_count(),
@@ -358,4 +358,60 @@ fn a_stale_note_log_read_allocates_nothing() {
         alloc_counter::thread_free_count(),
     );
     assert_eq!(after, before, "(allocations, frees) of a stale read");
+}
+
+#[test]
+fn a_log_full_of_expressions_still_takes_note_ons_and_every_note_off() {
+    use crate::note_input::{HELD_NOTE_SLOTS, NOTE_RESERVE};
+    let mut log = Vec::with_capacity(NOTE_LOG_ROOM);
+    let mut sink = RecordingSink::new(None, &mut log);
+    for i in 0..NOTE_OUT_CAPACITY {
+        sink.pitch_bend_at(8192, 0, i as u32, false);
+    }
+    assert_eq!(
+        sink.dropped, NOTE_RESERVE as u32,
+        "refused past the reserve"
+    );
+    for i in 0..NOTE_RESERVE {
+        sink.note_on_at((i % 128) as u8, 100, 0, 5000, false);
+    }
+    assert_eq!(
+        sink.dropped, NOTE_RESERVE as u32,
+        "the reserve took the note-ons"
+    );
+    sink.note_on_at(1, 100, 0, 5000, false);
+    assert_eq!(
+        sink.dropped,
+        NOTE_RESERVE as u32 + 1,
+        "a note-on past the capacity"
+    );
+    for i in 0..HELD_NOTE_SLOTS {
+        sink.note_off_at((i % 128) as u8, 0, (i / 128) as u8, 6000, false);
+    }
+    assert_eq!(sink.dropped, NOTE_RESERVE as u32 + 1, "every note-off fit");
+    assert_eq!(log.len(), NOTE_OUT_CAPACITY + HELD_NOTE_SLOTS);
+    assert_eq!(log.capacity(), NOTE_LOG_ROOM, "never grew");
+}
+
+#[test]
+fn a_full_log_takes_a_release_without_allocating() {
+    let mut log = Vec::with_capacity(NOTE_LOG_ROOM);
+    let mut sink = RecordingSink::new(None, &mut log);
+    for i in 0..NOTE_OUT_CAPACITY {
+        sink.note_on_at((i % 128) as u8, 100, 0, i as u32, false);
+    }
+    let before = (
+        alloc_counter::thread_alloc_count(),
+        alloc_counter::thread_free_count(),
+    );
+    sink.note_off_at(60, 0, 0, 3000, false);
+    sink.control_change_at(64, 0, 0, 3000, false);
+    sink.note_on_at(61, 100, 0, 3000, false);
+    let after = (
+        alloc_counter::thread_alloc_count(),
+        alloc_counter::thread_free_count(),
+    );
+    assert_eq!(before, after, "(allocations, frees) with the log full");
+    assert_eq!(sink.dropped, 1, "only the note-on was refused");
+    assert_eq!(log.len(), NOTE_OUT_CAPACITY + 2);
 }

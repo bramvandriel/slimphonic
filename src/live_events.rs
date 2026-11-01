@@ -57,6 +57,25 @@ pub enum LiveEvent {
     },
 }
 
+impl LiveEvent {
+    /// What a full ring keeps this event for (`note_input::admit`).
+    pub fn class(&self) -> crate::note_input::EventClass {
+        use crate::note_input::{is_release_cc, EventClass};
+        match *self {
+            LiveEvent::NoteOn { velocity: 0, .. }
+            | LiveEvent::NoteOff { .. }
+            | LiveEvent::NoteOffVelocity { .. } => EventClass::Release,
+            LiveEvent::NoteOn { .. } => EventClass::Note,
+            LiveEvent::ControlChange { cc, value } if is_release_cc(cc, value) => {
+                EventClass::Release
+            }
+            LiveEvent::NoteExpression { .. }
+            | LiveEvent::PitchBend(_)
+            | LiveEvent::ControlChange { .. } => EventClass::Expression,
+        }
+    }
+}
+
 /// Who produced a live event, for the recorder. `device` 0 is "not
 /// recordable" (the piano roll's keys, a pad click, a test note, a clip
 /// audition): the audio thread captures only events with a device.
@@ -234,6 +253,10 @@ impl LiveTiming {
 /// drops the excess (counted in `dropped`) rather than blocking anyone.
 const CAPACITY: usize = 1024;
 
+/// Slots allocated: the capacity plus the room releases still get
+/// (`note_input::admit`).
+const SLOTS: usize = CAPACITY + crate::note_input::HELD_NOTE_SLOTS;
+
 pub struct LiveEventQueue {
     /// Each event with its arrival time (`now_ns`) and its source.
     slots: Box<[UnsafeCell<(LiveEvent, u64, LiveSource)>]>,
@@ -246,7 +269,7 @@ pub struct LiveEventQueue {
 }
 
 // The consumer reads slots strictly below `tail` and producers write
-// slots at or above `tail` (mod CAPACITY, never wrapping onto `head`), so
+// slots at or above `tail` (mod SLOTS, never wrapping onto `head`), so
 // no slot is ever accessed from two threads at once.
 unsafe impl Sync for LiveEventQueue {}
 unsafe impl Send for LiveEventQueue {}
@@ -259,7 +282,7 @@ impl Default for LiveEventQueue {
 
 impl LiveEventQueue {
     pub fn new() -> Self {
-        let slots: Vec<UnsafeCell<(LiveEvent, u64, LiveSource)>> = (0..CAPACITY)
+        let slots: Vec<UnsafeCell<(LiveEvent, u64, LiveSource)>> = (0..SLOTS)
             .map(|_| {
                 UnsafeCell::new((
                     LiveEvent::NoteOff {
@@ -298,11 +321,11 @@ impl LiveEventQueue {
         let _guard = self.producer.lock_ignore_poison();
         let tail = self.tail.load(Ordering::Relaxed);
         let head = self.head.load(Ordering::Acquire);
-        if tail.wrapping_sub(head) >= CAPACITY {
+        if !crate::note_input::admit(tail.wrapping_sub(head), CAPACITY, event.class()) {
             self.dropped.fetch_add(1, Ordering::Relaxed);
             return;
         }
-        unsafe { *self.slots[tail % CAPACITY].get() = (event, t_ns, source) };
+        unsafe { *self.slots[tail % SLOTS].get() = (event, t_ns, source) };
         self.tail.store(tail.wrapping_add(1), Ordering::Release);
     }
 
@@ -318,7 +341,7 @@ impl LiveEventQueue {
         if head == tail {
             return None;
         }
-        let event = unsafe { *self.slots[head % CAPACITY].get() };
+        let event = unsafe { *self.slots[head % SLOTS].get() };
         self.head.store(head.wrapping_add(1), Ordering::Release);
         Some(event)
     }
@@ -453,6 +476,73 @@ mod tests {
             n += 1;
         }
         assert_eq!(n, CAPACITY);
+    }
+
+    fn queued(q: &LiveEventQueue) -> usize {
+        std::iter::from_fn(|| q.pop()).count()
+    }
+
+    #[test]
+    fn a_ring_full_of_expressions_still_takes_note_ons_and_every_note_off() {
+        use crate::note_input::{HELD_NOTE_SLOTS, NOTE_RESERVE};
+        let q = LiveEventQueue::new();
+        for _ in 0..CAPACITY + 10 {
+            q.push(LiveEvent::PitchBend(8192));
+        }
+        assert_eq!(
+            q.dropped(),
+            10 + NOTE_RESERVE as u32,
+            "refused past the reserve"
+        );
+        for note in 0..NOTE_RESERVE {
+            q.push(LiveEvent::NoteOn {
+                note: note as u8,
+                velocity: 90,
+                channel: 0,
+            });
+        }
+        assert_eq!(
+            q.dropped(),
+            10 + NOTE_RESERVE as u32,
+            "the reserve took the note-ons"
+        );
+        q.push(LiveEvent::NoteOn {
+            note: 1,
+            velocity: 90,
+            channel: 0,
+        });
+        assert_eq!(
+            q.dropped(),
+            11 + NOTE_RESERVE as u32,
+            "a note-on past the capacity"
+        );
+        for i in 0..HELD_NOTE_SLOTS {
+            q.push(LiveEvent::NoteOff {
+                note: (i % 128) as u8,
+                channel: (i / 128) as u8,
+            });
+        }
+        assert_eq!(q.dropped(), 11 + NOTE_RESERVE as u32, "every note-off fit");
+        assert_eq!(queued(&q), CAPACITY + HELD_NOTE_SLOTS);
+    }
+
+    #[test]
+    fn a_ring_full_of_note_ons_still_takes_a_release_cc() {
+        let q = LiveEventQueue::new();
+        for i in 0..CAPACITY {
+            q.push(LiveEvent::NoteOn {
+                note: (i % 128) as u8,
+                velocity: 90,
+                channel: 0,
+            });
+        }
+        q.push(LiveEvent::NoteOff {
+            note: 1,
+            channel: 0,
+        });
+        q.push(LiveEvent::ControlChange { cc: 64, value: 0 });
+        q.push(LiveEvent::ControlChange { cc: 64, value: 127 });
+        assert_eq!(q.dropped(), 1, "only the sustain-on is refused");
     }
 
     #[test]

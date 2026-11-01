@@ -7,6 +7,8 @@ use crate::instrument::TransportInfo;
 use crate::midi_clip::{ExpressionPoint, ExpressionValues, NoteExpressionKind};
 use crate::thread_pool::ThreadPool;
 
+mod bench;
+
 const BEAT: u32 = 24_000;
 
 #[derive(Debug, PartialEq)]
@@ -518,4 +520,23 @@ fn gui_cost_of_publishing_two_thousand_notes_with_three_curves() {
         "gui_cost: build {build:?} ({} points), unchanged frame (build + compare) {unchanged:?}",
         built.point_count()
     );
+}
+
+#[test]
+fn an_unchanged_input_publishes_nothing_and_a_real_change_does() {
+    let track = TrackHandle::new(1);
+    let input = || vec![sliding(60, 0.0, 1.0, &[(0.0, 0.0), (0.5, 1.0)])];
+    track.set_curved_notes(input());
+    let published = track.midi_notes.offer_count();
+    track.set_curved_notes(input());
+    track.set_curved_notes(input());
+    assert_eq!(track.midi_notes.offer_count(), published, "nothing new");
+    track.set_curved_notes(vec![sliding(60, 0.0, 1.0, &[(0.0, 0.0), (0.5, 0.9)])]);
+    assert_eq!(
+        track.midi_notes.offer_count(),
+        published + 1,
+        "a moved point"
+    );
+    track.set_curved_notes(Vec::new());
+    assert_eq!(track.midi_notes.offer_count(), published + 2, "emptied");
 }

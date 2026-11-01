@@ -13,6 +13,11 @@ use crate::midi_clip::NoteExpressionKind;
 /// is dropped and counted (`DropoutCounters::midi_events_dropped`).
 pub const NOTE_OUT_CAPACITY: usize = 2048;
 
+/// What a log (and every copy of it) is allocated for: the capacity plus the
+/// room releases still get (`note_input::admit`), so none is ever dropped
+/// and nothing grows.
+pub const NOTE_LOG_ROOM: usize = NOTE_OUT_CAPACITY + crate::note_input::HELD_NOTE_SLOTS;
+
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum TapKind {
     /// `key`, `a` the velocity 0..127.
@@ -109,8 +114,8 @@ pub struct RecordingSink<'a> {
 }
 
 impl<'a> RecordingSink<'a> {
-    /// `log` must have been allocated with `NOTE_OUT_CAPACITY`, so a push
-    /// below it never allocates.
+    /// `log` must have been allocated with `NOTE_LOG_ROOM`, so a push
+    /// the admission rule accepts never allocates.
     pub fn new(inner: Option<&'a mut dyn Instrument>, log: &'a mut Vec<TapEvent>) -> Self {
         RecordingSink {
             inner,
@@ -121,7 +126,8 @@ impl<'a> RecordingSink<'a> {
     }
 
     fn push(&mut self, event: TapEvent) {
-        if self.log.len() < NOTE_OUT_CAPACITY {
+        let class = crate::note_input::class_of_tap(&event);
+        if crate::note_input::admit(self.log.len(), NOTE_OUT_CAPACITY, class) {
             self.log.push(event);
         } else {
             self.dropped += 1;

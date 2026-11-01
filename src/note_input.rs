@@ -12,7 +12,7 @@
 //! route going away) empties the queue and ends the notes the plugin
 //! holds, so none is stuck and none arrives out of place.
 
-use crate::note_log::{TapEvent, TapKind, NOTE_OUT_CAPACITY};
+use crate::note_log::{TapEvent, TapKind, NOTE_LOG_ROOM};
 use crate::plugin_sleep::HeldNotes;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -34,13 +34,57 @@ pub const HELD_NOTE_SLOTS: usize = 16 * 128;
 /// releases that always get through.
 pub const NOTE_EVENT_ROOM: usize = NOTE_BLOCK_CAPACITY + HELD_NOTE_SLOTS;
 
-/// The one admission rule of every host's event queue: an event is taken
-/// while the queue holds fewer than `cap`; a release (see `is_release_midi`)
-/// also while it holds fewer than `cap + HELD_NOTE_SLOTS`, so a full block
-/// never leaves a note hanging. `cap` is the named capacity the queue was
-/// built for, never `Vec::capacity()`, which may be larger.
-pub fn admit(len: usize, cap: usize, is_release: bool) -> bool {
-    len < cap || (is_release && len < cap + HELD_NOTE_SLOTS)
+/// Expression traffic (bends, pressure, CCs, curve points) stops this many
+/// events below a queue's capacity, so a burst of it at a loop wrap never
+/// crowds out the note-ons that follow.
+pub const NOTE_RESERVE: usize = 256;
+
+/// What an event is worth to a full queue (`admit`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EventClass {
+    /// Ends sound (see `is_release_midi`): always taken.
+    Release,
+    /// Starts a note.
+    Note,
+    /// Bends, pressure, CCs and note expressions: the first to go.
+    Expression,
+}
+
+/// The one admission rule of every note queue: a release is taken while the
+/// queue holds fewer than `cap + HELD_NOTE_SLOTS` (so a full block never
+/// leaves a note hanging), a note-on below `cap`, an expression below
+/// `cap - NOTE_RESERVE`. `cap` is the named capacity the queue was built for,
+/// never `Vec::capacity()`, which may be larger; storage is `cap +
+/// HELD_NOTE_SLOTS`.
+pub fn admit(len: usize, cap: usize, class: EventClass) -> bool {
+    match class {
+        EventClass::Release => len < cap + HELD_NOTE_SLOTS,
+        EventClass::Note => len < cap,
+        EventClass::Expression => len < cap.saturating_sub(NOTE_RESERVE),
+    }
+}
+
+/// The class of a raw MIDI message.
+pub fn class_of_midi(data: [u8; 3]) -> EventClass {
+    if is_release_midi(data) {
+        EventClass::Release
+    } else if data[0] & 0xF0 == 0x90 {
+        EventClass::Note
+    } else {
+        EventClass::Expression
+    }
+}
+
+/// The class of a logged event.
+pub fn class_of_tap(event: &TapEvent) -> EventClass {
+    match event.kind {
+        TapKind::NoteOff => EventClass::Release,
+        TapKind::NoteOn => EventClass::Note,
+        TapKind::ControlChange if is_release_cc(event.key, event.a as u8) => EventClass::Release,
+        TapKind::ControlChange | TapKind::Expression(_) | TapKind::PitchBend => {
+            EventClass::Expression
+        }
+    }
 }
 
 /// Whether a raw MIDI message ends sound: note-off, note-on with velocity 0,
@@ -106,9 +150,9 @@ struct Seen {
 impl NoteInput {
     pub fn new() -> Self {
         NoteInput {
-            queue: VecDeque::with_capacity(NOTE_DELAY_CAPACITY),
+            queue: VecDeque::with_capacity(NOTE_DELAY_CAPACITY + HELD_NOTE_SLOTS),
             held: HeldNotes::default(),
-            scratch: Vec::with_capacity(NOTE_OUT_CAPACITY),
+            scratch: Vec::with_capacity(NOTE_LOG_ROOM),
             due: Vec::with_capacity(NOTE_EVENT_ROOM),
             release_pending: false,
             last: None,
@@ -166,7 +210,7 @@ impl NoteInput {
         if live {
             let shift = b.frame_clock + b.slot_late as u64;
             for event in &self.scratch {
-                if self.queue.len() < NOTE_DELAY_CAPACITY {
+                if admit(self.queue.len(), NOTE_DELAY_CAPACITY, class_of_tap(event)) {
                     self.queue
                         .push_back((shift + event.offset_frames as u64, *event));
                 } else {
@@ -182,7 +226,7 @@ impl NoteInput {
         if self.release_pending {
             self.release_pending = false;
             self.held.drain(|channel, key| {
-                if !admit(self.due.len(), NOTE_BLOCK_CAPACITY, true) {
+                if !admit(self.due.len(), NOTE_BLOCK_CAPACITY, EventClass::Release) {
                     return;
                 }
                 self.due.push(TapEvent {
@@ -203,13 +247,7 @@ impl NoteInput {
                 break;
             }
             self.queue.pop_front();
-            if !admit(
-                self.due.len(),
-                NOTE_BLOCK_CAPACITY,
-                event.kind == TapKind::NoteOff
-                    || (event.kind == TapKind::ControlChange
-                        && is_release_cc(event.key, event.a as u8)),
-            ) {
+            if !admit(self.due.len(), NOTE_BLOCK_CAPACITY, class_of_tap(&event)) {
                 dropped.fetch_add(1, Ordering::Relaxed);
                 continue;
             }

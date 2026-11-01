@@ -196,6 +196,37 @@ fn a_note_on_past_capacity_is_dropped_and_counted() {
     assert_eq!(seen(&state).len(), crate::note_input::NOTE_BLOCK_CAPACITY);
 }
 
+/// Expressions stop `NOTE_RESERVE` below the capacity; note-ons still fill
+/// that reserve and every note-off still gets in.
+#[test]
+fn a_queue_full_of_expressions_still_takes_note_ons_and_every_note_off() {
+    use crate::note_input::{HELD_NOTE_SLOTS, NOTE_BLOCK_CAPACITY, NOTE_RESERVE};
+    let (_state, mut synth) = instrument();
+    for _ in 0..NOTE_BLOCK_CAPACITY {
+        synth.pitch_bend_at(8192, 0, 0, false);
+    }
+    assert_eq!(dropped(&mut synth), NOTE_RESERVE as u64);
+    for i in 0..NOTE_RESERVE {
+        synth.note_on_at((i % 128) as u8, 100, 0, 0, false);
+    }
+    assert_eq!(
+        dropped(&mut synth),
+        NOTE_RESERVE as u64,
+        "the reserve took the note-ons"
+    );
+    synth.note_on_at(1, 100, 0, 0, false);
+    assert_eq!(dropped(&mut synth), NOTE_RESERVE as u64 + 1);
+    for i in 0..HELD_NOTE_SLOTS {
+        synth.note_off_at((i % 128) as u8, 0, (i / 128) as u8, 1, false);
+    }
+    assert_eq!(
+        dropped(&mut synth),
+        NOTE_RESERVE as u64 + 1,
+        "every note-off fit"
+    );
+    render(&mut synth);
+}
+
 /// The engine's dropout counter gets each refused event once: the trait hands
 /// over what was dropped since its last call.
 #[test]

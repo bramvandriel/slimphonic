@@ -97,6 +97,9 @@ pub struct TrackHandle {
     pub(super) muted: AtomicBool,
     /// Piano-roll notes, republished by the GUI whenever they change.
     pub midi_notes: Published<PlacedNotes>,
+    /// The input `midi_notes` was last built from (GUI side): an unchanged
+    /// frame compares this instead of rebuilding the point arrays.
+    last_curved_notes: Mutex<Vec<CurvedNote>>,
     /// The clips the engine plays itself on a Sample or Recording track
     /// (`clip_player.rs`); empty elsewhere.
     pub(super) clip_schedule: Published<ClipSchedule>,
@@ -144,7 +147,7 @@ pub struct TrackHandle {
     /// in time order, for the effects that take this track as their MIDI
     /// source: cleared at the start of the track's render, filled during
     /// it, read by receivers later in the same callback (the tap's twin).
-    /// Allocated once at `NOTE_OUT_CAPACITY`. Written by this track's task,
+    /// Allocated once at `NOTE_LOG_ROOM`. Written by this track's task,
     /// read by tasks that start after it.
     pub(super) note_out: Stamped<crate::note_log::TapEvent>,
     /// How many effect slots take this track as their MIDI source, kept by
@@ -346,6 +349,7 @@ impl TrackHandle {
             ),
             muted: AtomicBool::new(false),
             midi_notes: Published::new(PlacedNotes::new(Vec::new())),
+            last_curved_notes: Mutex::new(Vec::new()),
             clip_schedule: Published::new(ClipSchedule::default()),
             clip_player: PlayerState::new(),
             instrument: AudioMutex::new(None),
@@ -361,7 +365,7 @@ impl TrackHandle {
             // them once.
             output: Stamped::new(crate::effects::MAX_BLOCK_FRAMES * 2),
             sidechain_tap: Stamped::new(crate::effects::MAX_BLOCK_FRAMES * 2),
-            note_out: Stamped::new(crate::note_log::NOTE_OUT_CAPACITY),
+            note_out: Stamped::new(crate::note_log::NOTE_LOG_ROOM),
             note_listeners: AtomicU32::new(0),
             last_cost_ns: AtomicU32::new(0),
             process_on_caller: AtomicBool::new(false),
@@ -600,7 +604,7 @@ impl TrackHandle {
     }
 
     /// Copies this block's log into `scratch` (cleared first; no
-    /// allocation once `scratch` has `NOTE_OUT_CAPACITY`). `false` when the
+    /// allocation once `scratch` has `NOTE_LOG_ROOM`). `false` when the
     /// track did not write its log this block (muted, unlistened, skipped or
     /// busy): the receiver gets no notes, and a note it began must end.
     pub(super) fn copy_note_log(
@@ -658,8 +662,12 @@ impl TrackHandle {
 
     /// `set_midi_notes` with each note's mid-note expression curves.
     pub fn set_curved_notes(&self, notes: Vec<CurvedNote>) {
-        self.midi_notes
-            .publish_if_changed(PlacedNotes::new(notes), |a, b| a == b);
+        let mut last = self.last_curved_notes.lock_ignore_poison();
+        if *last == notes {
+            return;
+        }
+        self.midi_notes.publish(PlacedNotes::new(notes.clone()));
+        *last = notes;
     }
 
     /// Called every GUI frame; publishes only when the schedule changed.

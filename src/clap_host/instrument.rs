@@ -139,19 +139,20 @@ impl ClapInstrument {
         ) && core.is_processing()
     }
 
-    /// Queues `kind` for the next block, never growing `pending`: past
-    /// `NOTE_BLOCK_CAPACITY` only a release is taken (`note_input::admit`),
-    /// the rest is counted as dropped.
+    /// Queues `kind` for the next block, never growing `pending`: per
+    /// `note_input::admit`'s classes; a refused event is counted as dropped.
     fn queue(&mut self, offset: u32, live: bool, kind: QueuedKind) {
-        let is_release = match &kind {
-            QueuedKind::Note { on, .. } => !on,
-            QueuedKind::Midi(data) => crate::note_input::is_release_midi(*data),
-            QueuedKind::Expression { .. } => false,
+        use crate::note_input::EventClass;
+        let class = match &kind {
+            QueuedKind::Note { on: true, .. } => EventClass::Note,
+            QueuedKind::Note { on: false, .. } => EventClass::Release,
+            QueuedKind::Midi(data) => crate::note_input::class_of_midi(*data),
+            QueuedKind::Expression { .. } => EventClass::Expression,
         };
         if !crate::note_input::admit(
             self.pending.len(),
             crate::note_input::NOTE_BLOCK_CAPACITY,
-            is_release,
+            class,
         ) {
             self.dropped_events += 1;
             return;

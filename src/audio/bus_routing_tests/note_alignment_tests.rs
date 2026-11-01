@@ -435,3 +435,65 @@ fn a_full_delay_queue_drops_and_counts() {
         (6000 - NOTE_DELAY_CAPACITY) as u64
     );
 }
+
+/// A delay queue full of expressions still takes note-ons up to the
+/// capacity and every note-off, and never grows.
+#[test]
+fn a_delay_queue_full_of_expressions_still_takes_note_ons_and_every_note_off() {
+    use crate::note_input::{
+        NoteBlock, NoteInput, HELD_NOTE_SLOTS, NOTE_DELAY_CAPACITY, NOTE_RESERVE,
+    };
+    let mut input = NoteInput::new();
+    let dropped = AtomicU64::new(0);
+    let event = |kind, key: u8, offset_frames| TapEvent {
+        kind,
+        key,
+        channel: 0,
+        note_id: -1,
+        a: 0.0,
+        b: 0.0,
+        offset_frames,
+    };
+    let block = NoteBlock {
+        source: Some(1),
+        pick_epoch: 0,
+        slot_late: 1_000_000,
+        frame_clock: 0,
+        frames: 256,
+        playing: true,
+        epoch: 0,
+        seeked: false,
+        bypassed: false,
+    };
+    let mut feed = |events: Vec<TapEvent>| {
+        input.block(
+            &block,
+            &mut |_, scratch| {
+                scratch.clear();
+                scratch.extend(events.iter().copied());
+                true
+            },
+            &dropped,
+        );
+        dropped.load(Ordering::Relaxed)
+    };
+    let bend = event(TapKind::PitchBend, 0, 0);
+    let mut refused = 0;
+    for _ in 0..3 {
+        refused = feed(vec![bend; 1500]);
+    }
+    assert_eq!(
+        refused,
+        (4500 - (NOTE_DELAY_CAPACITY - NOTE_RESERVE)) as u64,
+        "expressions stop at the reserve"
+    );
+    let ons: Vec<_> = (0..NOTE_RESERVE)
+        .map(|i| event(TapKind::NoteOn, (i % 128) as u8, 0))
+        .collect();
+    assert_eq!(feed(ons), refused, "the reserve took the note-ons");
+    assert_eq!(feed(vec![event(TapKind::NoteOn, 1, 0)]), refused + 1);
+    let offs: Vec<_> = (0..HELD_NOTE_SLOTS.min(1500))
+        .map(|i| event(TapKind::NoteOff, (i % 128) as u8, 0))
+        .collect();
+    assert_eq!(feed(offs), refused + 1, "every note-off fit");
+}

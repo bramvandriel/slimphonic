@@ -24,6 +24,7 @@ Recording and input capture: `src/audio_input/CLAUDE.md`.
 | `audio/bus_routing_tests/graph_model.rs` | Test-only: a list-scheduling model of the track graph on several threads, fed with measured per-track costs. |
 | `audio/bus_routing_tests/midi_capture_tests.rs` | Test-only: the audio-thread capture of live MIDI events for the recorder (lane and song beat). |
 | `audio/bus_routing_tests/note_expression_tests.rs` | Test-only: placed notes' expressions and release velocity on their way to the instrument. |
+| `audio/bus_routing_tests/note_expression_tests/bench.rs` | Test-only: `bench_expression_block`, the worst block MPE curves can make (points on and off, interleaved). |
 | `audio/bus_routing_tests/render_tests.rs` | Test-only: offline renders against the same engine on the fake backend: what is written, where it stops, the stream coming back. |
 | `audio/bus_routing_tests/sync_latency_tests.rs` | Test-only: tempo-synced effects and sidechains behind a path with latency. |
 | `audio/dropouts.rs` | `DropoutCounters`, `DropoutSnapshot`: every way the audio thread loses a block, counted. |
@@ -318,7 +319,16 @@ rules: those under "Real-time rules" above, plus these engine-only ones:
   (`copy_note_log`, `try_lock`, only from a track that routes to the slot's
   owner, is not muted and is listened to) into its `NoteInput`, which
   delays it by `slot_late`; a full log or queue drops and counts
-  `midi_events_dropped` (also on the `[smoke]` line). No allocation, no
+  `midi_events_dropped` (also on the `[smoke]` line). **One admission rule
+  for every queue that carries notes** (`note_input::admit`; the live ring,
+  a CLAP/VST3 instrument's pending list, the log, the delay queue): an event
+  has a class, `Release` (note-off, sustain off, all-notes-off: taken while
+  the queue holds fewer than `cap + HELD_NOTE_SLOTS`), `Note` (below `cap`)
+  or `Expression` (bends, pressure, CCs, curve points: below `cap -
+  NOTE_RESERVE`, 256), so expression traffic never costs a note and a
+  note-off always fits. Each queue is allocated at `cap + HELD_NOTE_SLOTS`
+  (`NOTE_LOG_ROOM` for the log and its copies) so a release never grows
+  anything; `cap` is the named constant, never `Vec::capacity()`. No allocation, no
   blocking lock; `logging_a_block_allocates_nothing` and
   `delivering_notes_to_a_slot_allocates_nothing` hold it.
 

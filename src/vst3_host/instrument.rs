@@ -2,7 +2,7 @@
 //! `instantiate_instrument`.
 
 use super::*;
-use crate::note_input::{admit, HELD_NOTE_SLOTS, NOTE_BLOCK_CAPACITY, NOTE_EVENT_ROOM};
+use crate::note_input::{admit, EventClass, HELD_NOTE_SLOTS, NOTE_BLOCK_CAPACITY, NOTE_EVENT_ROOM};
 
 /// Loads `info` as an instrument (`load_vst3` with its event input bus)
 /// and returns a `Box<dyn Instrument>`.
@@ -214,7 +214,15 @@ impl Vst3Instrument {
             channel: note.channel & 0x0F,
             ..note
         };
-        if !admit(self.pending_notes.len(), NOTE_BLOCK_CAPACITY, !note.is_on) {
+        if !admit(
+            self.pending_notes.len(),
+            NOTE_BLOCK_CAPACITY,
+            if note.is_on {
+                EventClass::Note
+            } else {
+                EventClass::Release
+            },
+        ) {
             self.dropped_events += 1;
             return;
         }
@@ -235,8 +243,12 @@ impl Vst3Instrument {
             value,
         };
         // Sustain off and all-notes-off are releases: they still get in.
-        let release = crate::note_input::is_release_cc(controller, (value * 127.0).round() as u8);
-        if !admit(self.pending_midi.len(), MIDI_POINT_CAPACITY, release) {
+        let class = if crate::note_input::is_release_cc(controller, (value * 127.0).round() as u8) {
+            EventClass::Release
+        } else {
+            EventClass::Note
+        };
+        if !admit(self.pending_midi.len(), MIDI_POINT_CAPACITY, class) {
             self.dropped_events += 1;
             return;
         }
