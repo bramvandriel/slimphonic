@@ -565,10 +565,6 @@ impl PadVoice {
         self.sounding
     }
 
-    pub(crate) fn active_voice_count(&self) -> usize {
-        self.pools.iter().map(VoicePool::active_voice_count).sum()
-    }
-
     /// Back to the start: no voice, every round robin at its first hit.
     pub(crate) fn reset(&mut self) {
         self.choke();
