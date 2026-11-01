@@ -395,3 +395,12 @@ fn the_compressor_time_formats_keep_their_log_taper_and_display() {
     assert_eq!(attack.display(2.5), "2.5 ms");
     assert_eq!(release.display(150.0), "150 ms");
 }
+
+/// The Reverb's Predelay (0..200 ms) eases in, so short predelays get room.
+#[test]
+fn the_reverb_predelay_eases_in() {
+    assert_eq!(
+        seeded(Some(crate::BUNDLED_REVERB_ID), false, &["Predelay", "Size"]),
+        [Taper::AdsrTime, Taper::Linear]
+    );
+}

@@ -13,7 +13,7 @@ use crate::effects::find_control as find;
 use super::panel_probe::{
     invisible_probe, measure_once, probe_controls_from, MEASURED_SIZE_SAFETY_MARGIN, PROBE_SALT,
 };
-use super::widgets::{db_format, ms_format, PANEL_ROW_GAP, PERCENT_FORMAT};
+use super::widgets::{db_format, ms_time_format, PANEL_ROW_GAP, PERCENT_FORMAT};
 use super::widgets::{
     label_knob_row, label_knob_row_width, pane_horizontal_margins, titled_pane,
     titled_pane_inner_width, KnobFormat, KnobSize,
@@ -49,7 +49,7 @@ const fn knob(
 }
 
 const SPACE_KNOBS: [Knob; 4] = [
-    knob("Predelay", "Predelay", "predelay", ms_format(0)),
+    knob("Predelay", "Predelay", "predelay", PREDELAY_FORMAT),
     knob(
         "Size",
         "Size",
@@ -90,6 +90,8 @@ const CHARACTER_KNOBS: [Knob; 6] = [
 
 const SHIMMER_KNOB: Knob = knob("Shimmer", "Shimmer", "shimmer", PERCENT_FORMAT);
 
+/// Predelay starts at 0 ms: the ease-in time taper, so short predelays get room.
+const PREDELAY_FORMAT: KnobFormat = ms_time_format(0, 0.0);
 const DUCK_ATTACK_FORMAT: KnobFormat = KnobFormat::LogRaw {
     decimals: 1,
     suffix: " ms",
@@ -123,6 +125,7 @@ const DUCKING_KNOBS: [Knob; 3] = [
 /// (`tapered_knobs_match_the_panel` checks it).
 pub(crate) fn tapered_knob_format(name: &str) -> Option<KnobFormat> {
     match name {
+        "Predelay" => Some(PREDELAY_FORMAT),
         "Duck Attack" => Some(DUCK_ATTACK_FORMAT),
         "Duck Release" => Some(DUCK_RELEASE_FORMAT),
         _ => None,
