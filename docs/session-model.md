@@ -494,6 +494,14 @@ S.MainRsRefactor.md`, a pure file move with no behavior change):
   `NOTE_EVENT_ROOM` (`note_input.rs`). The clip audition
   and clip play's MIDI-only mode push the same through the live ring
   (`LiveEvent::NoteExpression`, `NoteOffVelocity`); live keys carry none.
+  *Mid-note points* (a placed note's Tuning, Pressure and Brightness curves) travel with the
+  note on the GUI side as `audio::CurvedNote` (`expand_notes` shifts offsets by the cut, drops
+  points past the cut end and starts a cut note at `value_at(cut)`; the per-destination merge
+  concatenates; `Swing::apply` warps each point's beat with its note) and are flattened per
+  track in `PlacedNotes` (`audio/schedule/placed_notes.rs`). The engine sends each point at its frame
+  after the block's note-ons (`schedule_segment`), only while its note holds the voice, and a
+  note joined mid-slide (seek, play-from, loop wrap) starts at the curve's value there. A
+  running take and a pan stay on the note-on only.
   *The lane.* The piano roll's bottom pane is a `LowerLane`: Velocity,
   Release, Pan, Tuning, Pressure, Bright, then the clip-automation targets.
   Release, Pressure and Bright (snap to the CC74 grid, readout "Bright 64") are unipolar bars like velocity (snap 1/127),

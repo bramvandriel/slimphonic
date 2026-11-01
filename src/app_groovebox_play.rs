@@ -126,7 +126,7 @@ impl SlimphonicApp {
 
     /// The temporary MIDI of a running Groovebox Play: one pass of the sounding slot at the
     /// anchor, for `publish_midi_notes`. Empty when nothing plays.
-    pub(crate) fn groovebox_play_notes(&self) -> Option<(u64, Vec<crate::audio::PlacedMidiNote>)> {
+    pub(crate) fn groovebox_play_notes(&self) -> Option<(u64, Vec<crate::audio::CurvedNote>)> {
         let play = self.groovebox_play.as_ref()?;
         let idx = self.tracks.iter().position(|t| t.id == play.track_id)?;
         self.tracks[idx].groovebox.as_ref()?;
@@ -135,13 +135,16 @@ impl SlimphonicApp {
         let notes = rendered
             .notes
             .iter()
-            .map(|n| crate::audio::PlacedMidiNote {
-                note: n.note,
-                start_beat: play.anchor + n.start_beat,
-                length_beats: n.length_beats,
-                velocity: n.velocity,
-                release_velocity: n.release_velocity,
-                expressions: crate::midi_clip::ExpressionValues::of(n),
+            .map(|n| {
+                let placed = crate::audio::PlacedMidiNote {
+                    note: n.note,
+                    start_beat: play.anchor + n.start_beat,
+                    length_beats: n.length_beats,
+                    velocity: n.velocity,
+                    release_velocity: n.release_velocity,
+                    expressions: crate::midi_clip::ExpressionValues::of(n),
+                };
+                crate::audio::CurvedNote::with_expressions(placed, &n.expressions)
             })
             .collect();
         Some((track.id, notes))
@@ -194,7 +197,7 @@ mod tests {
         assert_eq!(track, id);
         assert_eq!(notes.len(), 1);
         assert_eq!(
-            notes[0].start_beat, 9.0,
+            notes[0].note.start_beat, 9.0,
             "step 5 is beat 1 of the bar later"
         );
     }
@@ -273,10 +276,10 @@ mod tests {
         app.playhead_beats = 3.0;
         app.step_groovebox_play();
         let first = app.groovebox_play_notes().unwrap().1;
-        assert_eq!(first[0].start_beat, 0.0, "slot A plays out its pass");
+        assert_eq!(first[0].note.start_beat, 0.0, "slot A plays out its pass");
         app.playhead_beats = 0.1;
         app.step_groovebox_play();
         let second = app.groovebox_play_notes().unwrap().1;
-        assert_eq!(second[0].start_beat, 2.0, "slot B from the next pass");
+        assert_eq!(second[0].note.start_beat, 2.0, "slot B from the next pass");
     }
 }

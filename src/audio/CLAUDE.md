@@ -42,6 +42,7 @@ Recording and input capture: `src/audio_input/CLAUDE.md`.
 | `audio/parallel.rs` | The parallel track graph: the Dag built from `plan_routing`'s order, the per-slot scratch, the worker-count decision with hysteresis, the contention cap (late wakes, CPU pressure), the task around `render_track` (runs on `ThreadPool::run_dag`; off unless the GUI sets the cap). |
 | `audio/bus_routing_tests/graph_parallel_tests.rs` | Test-only: graph on against off, bit for bit; panics, kept-on-one-core, restarts, fan-out plugins, serial cases, the worker-count table. |
 | `audio/preview.rs` | `PreviewPlayer` (Browser sample audition) and `PreviewStream` (streamed preview ring). |
+| `audio/schedule/placed_notes.rs` | `CurvedNote` (GUI side), `PlacedNotes` (published): placed notes with their mid-note Tuning/Pressure/Brightness points. |
 | `audio/schedule.rs` | `PlacedMidiNote`, `SortedNotes`: placed notes as the audio thread sees them; per-block scheduling. |
 | `audio/test_signal.rs` | Test signal whose every stretch names its source position, and `locate`, which finds that position in rendered audio. |
 | `audio/stereo_delay.rs` | `StereoDelay`: preallocated whole-sample delay for sidechain alignment. |
@@ -120,6 +121,17 @@ graph" below):
 - A placed note's expressions and release velocity are fixed-size `Copy` data on the audio
   path (`ExpressionValues` in `PlacedMidiNote` and `Onset`, `scheduled_release`'s
   `[AtomicU8; 128]` per pitch): no allocation, nothing new to free.
+- **Mid-note expression points** (`schedule/placed_notes.rs`, `schedule_segment`): `PlacedNotes` holds
+  the sorted notes, per note a (start, count) range of its points per curve kind, all
+  points (absolute `f64` beats), and `order`, the non-first points by beat, so a block
+  binary-searches the few it plays. The first point of a curve rides on the note-on as
+  `ExpressionValues`. `PointStream` sends a segment's points in frame order after the
+  note-ons (a point on a note-on's frame follows it) through `note_expression_at`, and
+  only while `scheduled_note_off_sample(pitch)` is within a sample of the point's note's
+  end: a later same-pitch note, a live key that suppressed the catch-up, a wrap or a stop
+  all end a note's points. A catch-up onset sends the curve's value at the segment start
+  (`PlacedNotes::value_at_sample`), not its first point. No allocation, no lock; points
+  are per track, so the parallel graph is unchanged.
 - **Accepted residual risk, by the user's decision (2026-09-25):**
   replacing an instrument, or adding or removing an effect, *during
   playback* has a sub-microsecond window (the structural pointer swap) in

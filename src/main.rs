@@ -2142,6 +2142,18 @@ fn instance_notes(
     midi_library: &[crate::midi_clip::MidiClip],
     beats_per_bar: f32,
 ) -> Vec<audio::PlacedMidiNote> {
+    instance_curved_notes(instance, midi_library, beats_per_bar)
+        .into_iter()
+        .map(|c| c.note)
+        .collect()
+}
+
+/// `instance_notes` with each note's mid-note expression curves, for the engine.
+fn instance_curved_notes(
+    instance: &MidiClipInstance,
+    midi_library: &[crate::midi_clip::MidiClip],
+    beats_per_bar: f32,
+) -> Vec<audio::CurvedNote> {
     let Some(clip) = midi_library.iter().find(|c| c.id == instance.midi_id) else {
         return Vec::new();
     };
@@ -2149,13 +2161,16 @@ fn instance_notes(
     let trim = playing_trim(instance, clip);
     crate::midi_clip::expand_notes(&clip.notes, trim, length, clip.loop_region())
         .into_iter()
-        .map(|n| audio::PlacedMidiNote {
-            note: n.note,
-            start_beat: instance.start_beat + n.offset,
-            length_beats: n.length_beats,
-            velocity: n.velocity,
-            release_velocity: n.release_velocity,
-            expressions: n.expressions,
+        .map(|n| audio::CurvedNote {
+            note: audio::PlacedMidiNote {
+                note: n.note,
+                start_beat: instance.start_beat + n.offset,
+                length_beats: n.length_beats,
+                velocity: n.velocity,
+                release_velocity: n.release_velocity,
+                expressions: n.expressions,
+            },
+            curves: n.curves,
         })
         .collect()
 }

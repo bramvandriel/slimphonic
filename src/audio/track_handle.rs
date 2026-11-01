@@ -96,7 +96,7 @@ pub struct TrackHandle {
     pub input_pan_control: crate::effects::EffectControl,
     pub(super) muted: AtomicBool,
     /// Piano-roll notes, republished by the GUI whenever they change.
-    pub midi_notes: Published<SortedNotes<PlacedMidiNote>>,
+    pub midi_notes: Published<PlacedNotes>,
     /// The clips the engine plays itself on a Sample or Recording track
     /// (`clip_player.rs`); empty elsewhere.
     pub(super) clip_schedule: Published<ClipSchedule>,
@@ -345,7 +345,7 @@ impl TrackHandle {
                 crate::DEFAULT_PAN,
             ),
             muted: AtomicBool::new(false),
-            midi_notes: Published::new(SortedNotes::new(Vec::new())),
+            midi_notes: Published::new(PlacedNotes::new(Vec::new())),
             clip_schedule: Published::new(ClipSchedule::default()),
             clip_player: PlayerState::new(),
             instrument: AudioMutex::new(None),
@@ -651,9 +651,15 @@ impl TrackHandle {
     }
 
     /// Called every GUI frame; publishes only when the list changed.
+    #[cfg(test)]
     pub fn set_midi_notes(&self, notes: Vec<PlacedMidiNote>) {
+        self.set_curved_notes(notes.into_iter().map(CurvedNote::plain).collect());
+    }
+
+    /// `set_midi_notes` with each note's mid-note expression curves.
+    pub fn set_curved_notes(&self, notes: Vec<CurvedNote>) {
         self.midi_notes
-            .publish_if_changed(SortedNotes::new(notes), |a, b| a.notes == b.notes);
+            .publish_if_changed(PlacedNotes::new(notes), |a, b| a == b);
     }
 
     /// Called every GUI frame; publishes only when the schedule changed.

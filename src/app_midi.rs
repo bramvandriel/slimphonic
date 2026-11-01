@@ -292,7 +292,7 @@ impl SlimphonicApp {
     /// nothing changed compares equal and publishes nothing. A track that
     /// is no destination (a Group's own handle) gets none.
     pub(crate) fn publish_midi_notes(&self, beats_per_bar: f32) {
-        let mut by_destination: std::collections::HashMap<u64, Vec<crate::audio::PlacedMidiNote>> =
+        let mut by_destination: std::collections::HashMap<u64, Vec<crate::audio::CurvedNote>> =
             std::collections::HashMap::new();
         for track in self.tracks.iter().filter(|t| !t.midi_instances.is_empty()) {
             let destination = crate::track_hierarchy::midi_destination(&self.tracks, track.id);
@@ -302,7 +302,9 @@ impl SlimphonicApp {
             let notes: Vec<_> = track
                 .midi_instances
                 .iter()
-                .flat_map(|inst| crate::instance_notes(inst, &self.midi_library, beats_per_bar))
+                .flat_map(|inst| {
+                    crate::instance_curved_notes(inst, &self.midi_library, beats_per_bar)
+                })
                 .collect();
             for id in destination {
                 by_destination
@@ -314,7 +316,12 @@ impl SlimphonicApp {
         // A running take sounds like a placed clip, so pass one is heard in
         // pass two. Track order keeps the published list stable.
         for track in &self.tracks {
-            let notes = self.takes.running_take_notes(track.id);
+            let notes: Vec<_> = self
+                .takes
+                .running_take_notes(track.id)
+                .into_iter()
+                .map(crate::audio::CurvedNote::plain)
+                .collect();
             if notes.is_empty() {
                 continue;
             }
@@ -340,7 +347,7 @@ impl SlimphonicApp {
         for track in &self.tracks {
             let mut notes = by_destination.remove(&track.id).unwrap_or_default();
             self.swing.apply(&mut notes, meter, self.tempo_bpm);
-            track.track.set_midi_notes(notes);
+            track.track.set_curved_notes(notes);
         }
     }
 

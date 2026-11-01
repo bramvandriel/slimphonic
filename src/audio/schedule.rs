@@ -3,6 +3,9 @@
 
 use super::*;
 
+mod placed_notes;
+pub use placed_notes::*;
+
 /// A piano-roll note as the audio thread sees it (absolute song beats).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PlacedMidiNote {
@@ -76,14 +79,27 @@ impl<N: NoteSpan> SortedNotes<N> {
     /// `beats_to_sample` is monotonic, a note before the slice ends before
     /// `seg_start` (so it neither starts in the segment nor spans it), and
     /// one after it starts at or past `seg_end`.
+    #[cfg(test)]
     pub(super) fn in_segment(&self, seg_start: i64, seg_end: i64, tempo: f64, sr: f64) -> &[N] {
+        let range = self.segment_range(seg_start, seg_end, tempo, sr);
+        self.notes.get(range).unwrap_or(&[])
+    }
+
+    /// `in_segment` as indices into the sorted notes (empty when inverted).
+    pub(super) fn segment_range(
+        &self,
+        seg_start: i64,
+        seg_end: i64,
+        tempo: f64,
+        sr: f64,
+    ) -> std::ops::Range<usize> {
         let lo = self
             .max_end_beats
             .partition_point(|&end| beats_to_sample(end, tempo, sr) < seg_start);
         let hi = self
             .notes
             .partition_point(|n| beats_to_sample(n.start_beat() as f64, tempo, sr) < seg_end);
-        self.notes.get(lo..hi).unwrap_or(&[])
+        lo..hi
     }
 }
 
@@ -271,8 +287,11 @@ pub(super) fn schedule_segment(
     note_offs.clear();
     note_ons.clear();
 
-    if let Some(notes) = track.midi_notes.current() {
-        for note in notes.in_segment(seg_start, seg_end, tempo64, sr64) {
+    let placed = track.midi_notes.current();
+    if let Some(placed) = placed.as_deref() {
+        let notes = &placed.notes;
+        for idx in notes.segment_range(seg_start, seg_end, tempo64, sr64) {
+            let note = &notes.notes[idx];
             let start_sample = beats_to_sample(note.start_beat as f64, tempo64, sr64);
             let end_sample = beats_to_sample(
                 note.start_beat as f64 + note.length_beats as f64,
@@ -287,6 +306,17 @@ pub(super) fn schedule_segment(
                 && end_sample > seg_start
                 && !track.is_note_active(note.note);
             if ordinary_onset || catch_up_onset {
+                let mut expressions = note.expressions;
+                if !ordinary_onset {
+                    // Chase: a note joined mid-slide starts at the curve's value
+                    // here, not at its first point.
+                    for (slot, kind) in CURVE_KINDS.iter().enumerate() {
+                        if let Some(v) = placed.value_at_sample(idx, slot, seg_start, tempo64, sr64)
+                        {
+                            set_start_value(&mut expressions, *kind, v);
+                        }
+                    }
+                }
                 let offset = if ordinary_onset {
                     segment.offset_of(start_sample)
                 } else {
@@ -300,7 +330,7 @@ pub(super) fn schedule_segment(
                         pitch: note.note,
                         velocity: note.velocity,
                         offset,
-                        expressions: note.expressions,
+                        expressions,
                     },
                     note.release_velocity,
                     end_sample,
@@ -312,13 +342,85 @@ pub(super) fn schedule_segment(
     for &(pitch, release, offset) in note_offs.iter() {
         instrument.note_off_at(pitch, release, 0, offset, false);
     }
+    let mut points = PointStream {
+        placed: placed.as_deref().map(|p| &**p),
+        next: 0,
+        order: placed
+            .as_deref()
+            .map_or(&[][..], |p| p.points_in(seg_start, seg_end, tempo64, sr64)),
+        segment: &segment,
+        tempo: tempo64,
+        sr: sr64,
+    };
     for on in note_ons.iter() {
+        points.send_before(track, instrument, Some(on.offset));
         instrument.note_on_at(on.pitch, on.velocity, 0, on.offset, false);
         // Right behind the note-on, at its frame: the plugin applies them
         // to the voice that note-on starts.
         on.expressions.for_each(|kind, value| {
             instrument.note_expression_at(on.pitch, 0, -1, kind, value, on.offset, false)
         });
+    }
+    points.send_before(track, instrument, None);
+}
+
+/// A segment's mid-note expression points, in offset order, merged with its
+/// note-ons: a point at a note-on's frame goes right after that note-on.
+struct PointStream<'a> {
+    placed: Option<&'a PlacedNotes>,
+    /// `PlacedNotes::order` entries inside the segment.
+    order: &'a [u32],
+    next: usize,
+    segment: &'a Segment,
+    tempo: f64,
+    sr: f64,
+}
+
+impl PointStream<'_> {
+    /// Sends the points before frame `before` (all left, for `None`). A point
+    /// is sent only while its note holds the voice: the pitch's deadline is
+    /// still its own end (a later same-pitch note, a live key that suppressed a
+    /// catch-up, a wrap or a stop took it otherwise). A deadline a tempo change
+    /// rescaled may differ by a sample from the note's own end.
+    fn send_before(
+        &mut self,
+        track: &TrackHandle,
+        instrument: &mut dyn Instrument,
+        before: Option<u32>,
+    ) {
+        let Some(placed) = self.placed else {
+            return;
+        };
+        while let Some(&i) = self.order.get(self.next) {
+            let point = &placed.points[i as usize];
+            let offset = self
+                .segment
+                .offset_of(beats_to_sample(point.beat, self.tempo, self.sr));
+            if before.is_some_and(|b| offset >= b) {
+                break;
+            }
+            self.next += 1;
+            let Some(note) = placed.notes.notes.get(point.note_idx as usize) else {
+                continue;
+            };
+            let end = beats_to_sample(
+                note.start_beat as f64 + note.length_beats as f64,
+                self.tempo,
+                self.sr,
+            );
+            let near = |due: i64| due.saturating_sub(end).abs() <= 1;
+            if near(track.scheduled_note_off_sample(note.note)) {
+                instrument.note_expression_at(
+                    note.note,
+                    0,
+                    -1,
+                    point.kind,
+                    point.value,
+                    offset,
+                    false,
+                );
+            }
+        }
     }
 }
 

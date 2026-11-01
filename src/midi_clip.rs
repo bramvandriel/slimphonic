@@ -114,8 +114,6 @@ pub const MAX_EXPRESSION_POINTS: usize = 512;
 impl NoteExpression {
     /// The value at `offset_beats`: the last point at or before it (a step
     /// curve; the first point is at offset 0, so before it is that value too).
-    #[cfg_attr(not(test), allow(dead_code))]
-    // the engine reads it from M4 on; tests read it now
     pub fn value_at(&self, offset_beats: f32) -> f32 {
         let after = self
             .points
@@ -784,14 +782,44 @@ pub(crate) fn loop_marker_offsets(
 }
 
 /// One note an instance plays, relative to the instance's own start.
-#[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(Clone, PartialEq, Debug)]
 pub(crate) struct ExpandedNote {
     pub note: u8,
     pub offset: f32,
     pub length_beats: f32,
     pub velocity: u8,
     pub release_velocity: u8,
+    /// The values at the note's start (a cut note: where it is cut).
     pub expressions: ExpressionValues,
+    /// Tuning, Pressure and Brightness points from the note's own start (first
+    /// at 0), empty where the note has no such curve.
+    pub curves: [Vec<ExpressionPoint>; 3],
+}
+
+/// `n`'s curves for the part of it that plays: from `cut` beats into the note,
+/// for `length` beats. The first point is the value at the cut; points past the
+/// end are dropped.
+fn playing_curves(n: &MidiNote, cut: f32, length: f32) -> [Vec<ExpressionPoint>; 3] {
+    use NoteExpressionKind as K;
+    [K::Tuning, K::Pressure, K::Brightness].map(|kind| {
+        let Some(e) = n.expressions.iter().find(|e| e.kind == kind) else {
+            return Vec::new();
+        };
+        let mut out = vec![ExpressionPoint {
+            offset_beats: 0.0,
+            value: e.value_at(cut),
+        }];
+        out.extend(
+            e.points
+                .iter()
+                .filter(|p| p.offset_beats > cut && p.offset_beats - cut < length)
+                .map(|p| ExpressionPoint {
+                    offset_beats: p.offset_beats - cut,
+                    value: p.value,
+                }),
+        );
+        out
+    })
 }
 
 /// Every note an instance plays: each [`content_segments`] stretch plays
@@ -818,13 +846,23 @@ pub(crate) fn expand_notes(
                 continue;
             }
             let from = n.start_beat.max(seg.content_start);
+            let length_beats = end.min(seg.content_end) - from;
+            let curves = playing_curves(n, from - n.start_beat, length_beats);
+            let mut expressions = ExpressionValues::of(n);
+            expressions.tuning = curves[0].first().map(|p| p.value).or(expressions.tuning);
+            expressions.pressure = curves[1].first().map(|p| p.value).or(expressions.pressure);
+            expressions.brightness = curves[2]
+                .first()
+                .map(|p| p.value)
+                .or(expressions.brightness);
             out.push(ExpandedNote {
                 note: n.note,
                 offset: seg.offset + (from - seg.content_start),
-                length_beats: end.min(seg.content_end) - from,
+                length_beats,
                 velocity: n.velocity,
                 release_velocity: n.release_velocity,
-                expressions: ExpressionValues::of(n),
+                expressions,
+                curves,
             });
         }
     }
@@ -1527,6 +1565,60 @@ mod loop_tests {
         let out = expand_notes(&notes, 4.0, 12.0, region(4.0, 8.0));
         let cut: Vec<(f32, f32)> = out.iter().map(|n| (n.offset, n.length_beats)).collect();
         assert_eq!(cut, vec![(3.0, 1.0), (7.0, 1.0), (11.0, 1.0)]);
+    }
+
+    fn with_tuning(mut n: MidiNote, points: &[(f32, f32)]) -> MidiNote {
+        n.expressions.push(NoteExpression {
+            kind: NoteExpressionKind::Tuning,
+            points: points
+                .iter()
+                .map(|&(offset_beats, value)| ExpressionPoint {
+                    offset_beats,
+                    value,
+                })
+                .collect(),
+        });
+        n
+    }
+
+    fn tuning(n: &ExpandedNote) -> Vec<(f32, f32)> {
+        n.curves[0]
+            .iter()
+            .map(|p| (p.offset_beats, p.value))
+            .collect()
+    }
+
+    #[test]
+    fn a_note_cut_at_the_crop_point_shifts_its_points_and_starts_at_the_value_there() {
+        // Slide 0 -> 1 -> 2 -> 3 at 0, 1, 2, 3 beats; cropped at beat 2.5.
+        let notes = vec![with_tuning(
+            note(1, 60, 0.0, 4.0),
+            &[(0.0, 0.0), (1.0, 1.0), (2.0, 2.0), (3.0, 3.0)],
+        )];
+        let out = expand_notes(&notes, 2.5, 4.0, None);
+        assert_eq!(tuning(&out[0]), vec![(0.0, 2.0), (0.5, 3.0)]);
+        assert_eq!(out[0].expressions.tuning, Some(2.0));
+    }
+
+    #[test]
+    fn points_past_the_loop_end_are_dropped_and_each_pass_replays_the_curve() {
+        // Loop [4, 8): a 3-beat note at 7 is cut to 1 beat; its point at 2 is gone.
+        let notes = vec![with_tuning(
+            note(1, 64, 7.0, 3.0),
+            &[(0.0, 1.0), (0.5, 2.0), (2.0, 3.0)],
+        )];
+        let out = expand_notes(&notes, 4.0, 12.0, region(4.0, 8.0));
+        assert_eq!(out.len(), 3);
+        for n in &out {
+            assert_eq!(tuning(n), vec![(0.0, 1.0), (0.5, 2.0)]);
+        }
+    }
+
+    #[test]
+    fn a_note_without_a_curve_expands_to_none() {
+        let out = expand_notes(&[note(1, 60, 0.0, 1.0)], 0.0, 2.0, None);
+        assert!(out[0].curves.iter().all(|c| c.is_empty()));
+        assert_eq!(out[0].expressions, ExpressionValues::default());
     }
 
     #[test]

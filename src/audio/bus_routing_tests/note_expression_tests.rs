@@ -4,7 +4,8 @@
 
 use super::*;
 use crate::instrument::TransportInfo;
-use crate::midi_clip::{ExpressionValues, NoteExpressionKind};
+use crate::midi_clip::{ExpressionPoint, ExpressionValues, NoteExpressionKind};
+use crate::thread_pool::ThreadPool;
 
 const BEAT: u32 = 24_000;
 
@@ -133,5 +134,388 @@ fn a_retriggered_pitch_releases_the_earlier_note_with_its_own_velocity() {
     assert!(
         events.contains(&Heard::Off(60, 99, BEAT * 3 / 2)),
         "{events:?}"
+    );
+}
+
+// ---- Mid-note expression points ----
+
+const TUNING: NoteExpressionKind = NoteExpressionKind::Tuning;
+
+/// A note at `pitch` from `start` for `length` beats with a tuning curve of
+/// `(offset, value)` points; the first sets the note-on's value.
+fn sliding(pitch: u8, start: f32, length: f32, tuning: &[(f32, f32)]) -> CurvedNote {
+    let mut curved = CurvedNote::plain(PlacedMidiNote {
+        note: pitch,
+        start_beat: start,
+        length_beats: length,
+        velocity: 90,
+        release_velocity: 64,
+        expressions: ExpressionValues {
+            tuning: tuning.first().map(|p| p.1),
+            ..Default::default()
+        },
+    });
+    curved.curves[0] = tuning
+        .iter()
+        .map(|&(offset_beats, value)| ExpressionPoint {
+            offset_beats,
+            value,
+        })
+        .collect();
+    curved
+}
+
+/// One track played block by block, as the audio thread would.
+struct Player {
+    track: Arc<TrackHandle>,
+    recorder: Recorder,
+    offs: Vec<(u8, u8, u32)>,
+    ons: Vec<Onset>,
+}
+
+impl Player {
+    fn new(notes: Vec<CurvedNote>) -> Self {
+        let track = TrackHandle::new(1);
+        track.set_curved_notes(notes);
+        Self {
+            track,
+            recorder: Recorder(Vec::new()),
+            offs: Vec::with_capacity(NOTES_RESERVED),
+            ons: Vec::with_capacity(NOTES_RESERVED),
+        }
+    }
+
+    /// One block at song sample `base`; returns what the instrument heard in it.
+    fn block(
+        &mut self,
+        base: i64,
+        frames: usize,
+        wrap_at: Option<u32>,
+        loop_start: i64,
+        rechase: bool,
+        stop_offset: Option<u32>,
+    ) -> Vec<Heard> {
+        let track = self.track.clone();
+        crate::lock::as_audio_thread(|| {
+            track.refresh_published();
+            schedule_block(
+                &track,
+                &mut self.recorder,
+                &mut self.offs,
+                &mut self.ons,
+                base,
+                frames,
+                wrap_at,
+                loop_start,
+                rechase,
+                stop_offset,
+                120.0,
+                48_000.0,
+            );
+        });
+        std::mem::take(&mut self.recorder.0)
+    }
+
+    fn plain_block(&mut self, base: i64, frames: usize) -> Vec<Heard> {
+        self.block(base, frames, None, 0, false, None)
+    }
+}
+
+fn tune(pitch: u8, value: f32, offset: u32) -> Heard {
+    Heard::Expression(pitch, -1, TUNING, value, offset)
+}
+
+#[test]
+fn a_three_point_curve_reaches_the_instrument_at_each_points_frame() {
+    let mut player = Player::new(vec![sliding(
+        60,
+        0.5,
+        1.0,
+        &[(0.0, 0.5), (0.25, 1.0), (0.5, 2.0)],
+    )]);
+    let on = BEAT / 2;
+    assert_eq!(
+        player.plain_block(0, 2 * BEAT as usize),
+        [
+            Heard::On(60, 90, on),
+            tune(60, 0.5, on),
+            tune(60, 1.0, on + BEAT / 4),
+            tune(60, 2.0, on + BEAT / 2),
+            Heard::Off(60, 64, BEAT * 3 / 2),
+        ]
+    );
+}
+
+#[test]
+fn a_point_in_a_later_block_than_its_note_on_still_arrives_on_its_frame() {
+    let mut player = Player::new(vec![sliding(60, 0.0, 2.0, &[(0.0, 0.0), (1.0, 3.0)])]);
+    let first = player.plain_block(0, BEAT as usize);
+    assert_eq!(first, [Heard::On(60, 90, 0), tune(60, 0.0, 0)]);
+    let second = player.plain_block(BEAT as i64, BEAT as usize);
+    assert_eq!(second, [tune(60, 3.0, 0)]);
+}
+
+#[test]
+fn a_point_on_a_note_ons_frame_comes_right_after_that_note_on() {
+    let mut player = Player::new(vec![
+        sliding(60, 0.0, 2.0, &[(0.0, 0.0), (1.0, 1.0)]),
+        sliding(64, 1.0, 0.5, &[]),
+    ]);
+    let events = player.plain_block(0, 2 * BEAT as usize);
+    assert_eq!(
+        &events[..4],
+        [
+            Heard::On(60, 90, 0),
+            tune(60, 0.0, 0),
+            Heard::On(64, 90, BEAT),
+            tune(60, 1.0, BEAT),
+        ]
+    );
+}
+
+#[test]
+fn a_seek_into_a_slide_starts_the_note_at_the_curves_value_there() {
+    // 0 -> 1 -> 2 -> 3 at beats 0..3; the block starts at beat 2.5.
+    let slide = [(0.0, 0.0), (1.0, 1.0), (2.0, 2.0), (3.0, 3.0)];
+    let mut player = Player::new(vec![sliding(60, 0.0, 4.0, &slide)]);
+    let events = player.plain_block(5 * BEAT as i64 / 2, BEAT as usize);
+    assert_eq!(
+        events,
+        [
+            Heard::On(60, 90, 0),
+            tune(60, 2.0, 0),
+            tune(60, 3.0, BEAT / 2),
+        ]
+    );
+}
+
+#[test]
+fn a_loop_wrap_in_a_slide_restarts_the_note_at_the_value_at_the_loop_start() {
+    let slide = [(0.0, 0.0), (1.0, 1.0), (2.0, 2.0), (3.0, 3.0)];
+    let mut player = Player::new(vec![sliding(60, 0.0, 4.0, &slide)]);
+    // Beats 2.5..3.5, then the loop starts again at beat 1.5.
+    let events = player.block(
+        5 * BEAT as i64 / 2,
+        2 * BEAT as usize,
+        Some(BEAT),
+        3 * BEAT as i64 / 2,
+        false,
+        None,
+    );
+    assert_eq!(
+        events,
+        [
+            Heard::On(60, 90, 0),
+            tune(60, 2.0, 0),
+            tune(60, 3.0, BEAT / 2),
+            Heard::Off(60, 64, BEAT),
+            Heard::On(60, 90, BEAT),
+            tune(60, 1.0, BEAT),
+            tune(60, 2.0, BEAT + BEAT / 2),
+        ]
+    );
+}
+
+#[test]
+fn a_later_note_of_the_same_pitch_that_took_the_voice_gets_none_of_the_earlier_points() {
+    let mut player = Player::new(vec![
+        sliding(60, 0.0, 2.0, &[(0.0, 0.0), (1.0, 5.0)]),
+        sliding(60, 0.5, 1.0, &[(0.0, 7.0)]),
+    ]);
+    let events = player.plain_block(0, 2 * BEAT as usize);
+    assert!(
+        !events.contains(&tune(60, 5.0, BEAT)),
+        "the first note's point at beat 1 belongs to a note that no longer sounds: {events:?}"
+    );
+    assert!(events.contains(&tune(60, 7.0, BEAT / 2)), "{events:?}");
+}
+
+#[test]
+fn a_held_live_key_that_suppressed_the_catch_up_gets_none_of_the_points() {
+    let mut player = Player::new(vec![sliding(60, 0.0, 4.0, &[(0.0, 0.0), (1.0, 1.0)])]);
+    player.track.mark_note_on(60); // a key held on the keyboard
+    let events = player.plain_block(BEAT as i64 / 2, BEAT as usize);
+    assert_eq!(events, [], "no catch-up, so no point either");
+}
+
+#[test]
+fn a_note_ended_by_a_stop_gets_none_of_the_points_after_it() {
+    let mut player = Player::new(vec![sliding(
+        60,
+        0.0,
+        4.0,
+        &[(0.0, 0.0), (0.1, 1.0), (0.5, 2.0)],
+    )]);
+    // A render's stop at frame 6000: the point at beat 0.1 (frame 2400) is
+    // before it, the one at beat 0.5 (frame 12000) after.
+    let events = player.block(0, BEAT as usize, None, 0, false, Some(6000));
+    assert_eq!(
+        events,
+        [
+            Heard::On(60, 90, 0),
+            tune(60, 0.0, 0),
+            tune(60, 1.0, 2400),
+            Heard::Off(60, 64, 6000),
+        ]
+    );
+}
+
+/// Adds the last tuning it was sent to every output frame, from the frame it
+/// was sent for.
+struct TuningTone {
+    pending: Vec<(u32, f32)>,
+    current: f32,
+}
+
+impl Instrument for TuningTone {
+    fn note_on(&mut self, _: u8, _: u8) {}
+    fn note_off(&mut self, _: u8) {}
+    fn note_expression_at(
+        &mut self,
+        _: u8,
+        _: u8,
+        _: i32,
+        kind: NoteExpressionKind,
+        value: f32,
+        offset: u32,
+        _: bool,
+    ) {
+        if kind == TUNING {
+            self.pending.push((offset, value));
+        }
+    }
+    fn render(
+        &mut self,
+        output: &mut [f32],
+        channels: usize,
+        _: u32,
+        _: f32,
+        _: f32,
+        _: &TransportInfo,
+    ) {
+        for (frame, out) in output.chunks_mut(channels).enumerate() {
+            for &(offset, value) in &self.pending {
+                if offset as usize == frame {
+                    self.current = value;
+                }
+            }
+            out.iter_mut().for_each(|x| *x += self.current * 0.01);
+        }
+        self.pending.clear();
+    }
+    fn reset(&mut self) {}
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+}
+
+/// Three tracks each sliding on its own beats (frames 48, 144 and 200 of the
+/// first block), rendered by the mix callback.
+fn sliding_graph() -> MixHarness {
+    let tracks: Vec<_> = (0..3u64)
+        .map(|i| {
+            let track = TrackHandle::new(1 + i);
+            track.set_instrument(Some(Box::new(TuningTone {
+                pending: Vec::with_capacity(64),
+                current: 0.0,
+            })));
+            track.set_input_gain(100.0);
+            track.set_routes_to_master(true);
+            let step = 0.001 * (i + 1) as f32;
+            track.set_curved_notes(vec![sliding(
+                60 + i as u8,
+                0.0,
+                8.0,
+                &[(0.0, 1.0), (step, 2.0 + i as f32), (2.0 * step, 4.0)],
+            )]);
+            track
+        })
+        .collect();
+    let harness = MixHarness::new(tracks);
+    harness.song_end_beats.set(16.0);
+    harness.playing.store(true, Ordering::Relaxed);
+    harness
+}
+
+#[test]
+fn points_render_bit_for_bit_the_same_on_the_serial_and_the_parallel_graph() {
+    let pool = Arc::new(ThreadPool::with_workers(2));
+    let serial = sliding_graph();
+    let parallel = sliding_graph();
+    parallel.enable_graph_for_test(pool, 2, Some(2));
+    let mut distinct = std::collections::BTreeSet::new();
+    for block in 0..4 {
+        let (s, p) = (serial.render_frames(256), parallel.render_frames(256));
+        assert_eq!(s, p, "block {block}");
+        distinct.extend(s.iter().map(|x| x.to_bits()));
+    }
+    assert!(
+        distinct.len() > 3,
+        "the slide is audible: {}",
+        distinct.len()
+    );
+}
+
+#[test]
+fn a_block_that_sends_points_does_not_allocate() {
+    let harness = sliding_graph();
+    let mut scratch = BlockScratch::new(256);
+    harness.render_into(&mut scratch); // installs the notes, grows the scratch
+    harness.playhead_samples.store(0, Ordering::Relaxed);
+    harness.render_into(&mut scratch);
+    harness.playhead_samples.store(0, Ordering::Relaxed);
+    let before = (
+        alloc_counter::thread_alloc_count(),
+        alloc_counter::thread_free_count(),
+    );
+    for _ in 0..3 {
+        harness.render_into(&mut scratch);
+        harness.playhead_samples.store(0, Ordering::Relaxed);
+    }
+    let after = (
+        alloc_counter::thread_alloc_count(),
+        alloc_counter::thread_free_count(),
+    );
+    assert_eq!(
+        before, after,
+        "(allocations, frees) over blocks with points"
+    );
+    harness.collect_retired();
+}
+
+/// The GUI's cost of publishing 2,000 notes with 3 curves of 50 points each,
+/// as `set_curved_notes` does it every frame (`cargo test --release
+/// gui_cost_ -- --ignored --nocapture`).
+#[test]
+#[ignore]
+fn gui_cost_of_publishing_two_thousand_notes_with_three_curves() {
+    let notes = || -> Vec<CurvedNote> {
+        (0..2000)
+            .map(|i| {
+                let mut n = sliding(36 + (i % 60) as u8, i as f32 * 0.25, 0.25, &[(0.0, 0.0)]);
+                for (slot, curve) in n.curves.iter_mut().enumerate() {
+                    *curve = (0..50)
+                        .map(|k| ExpressionPoint {
+                            offset_beats: k as f32 * 0.005,
+                            value: (k + slot) as f32 * 0.01,
+                        })
+                        .collect();
+                }
+                n
+            })
+            .collect()
+    };
+    let track = TrackHandle::new(1);
+    track.set_curved_notes(notes());
+    let (first, again) = (notes(), notes());
+    let t = std::time::Instant::now();
+    track.set_curved_notes(first); // equal to the published list: build + compare
+    let unchanged = t.elapsed();
+    let t = std::time::Instant::now();
+    let built = PlacedNotes::new(again);
+    let build = t.elapsed();
+    println!(
+        "gui_cost: build {build:?} ({} points), unchanged frame (build + compare) {unchanged:?}",
+        built.point_count()
     );
 }

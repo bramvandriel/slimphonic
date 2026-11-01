@@ -127,25 +127,31 @@ impl Swing {
         pair_start + f(beat - pair_start)
     }
 
-    /// Every note's start and end moved to where they play.
+    /// Every note's start and end moved to where they play, and its expression points
+    /// with it: each point's absolute beat takes the same warp.
     pub(crate) fn apply(
         self,
-        notes: &mut [crate::audio::PlacedMidiNote],
+        notes: &mut [crate::audio::CurvedNote],
         meter: TimeSignature,
         tempo_bpm: f32,
     ) {
         if self.is_straight() {
             return;
         }
-        for note in notes {
+        for curved in notes {
+            let note = &mut curved.note;
             let start = f64::from(note.start_beat);
             let end = start + f64::from(note.length_beats);
-            let (start, end) = (
+            let (warped_start, warped_end) = (
                 self.warp(start, meter, tempo_bpm),
                 self.warp(end, meter, tempo_bpm),
             );
-            note.start_beat = start as f32;
-            note.length_beats = (end - start) as f32;
+            note.start_beat = warped_start as f32;
+            note.length_beats = (warped_end - warped_start) as f32;
+            for point in curved.curves.iter_mut().flatten() {
+                let at = self.warp(start + f64::from(point.offset_beats), meter, tempo_bpm);
+                point.offset_beats = (at - warped_start) as f32;
+            }
         }
     }
 }
@@ -221,11 +227,39 @@ mod tests {
             release_velocity: 64,
             expressions: Default::default(),
         };
-        let mut notes = [note(0.0, 0.25), note(0.25, 0.25)];
-        swing(70.0).apply(&mut notes, FOUR, 120.0);
+        let mut curved = [note(0.0, 0.25), note(0.25, 0.25)].map(crate::audio::CurvedNote::plain);
+        swing(70.0).apply(&mut curved, FOUR, 120.0);
+        let notes = curved.map(|c| c.note);
         assert!((notes[0].start_beat + notes[0].length_beats - notes[1].start_beat).abs() < 1e-6);
         assert!((notes[1].start_beat - 0.35).abs() < 1e-6);
         assert!((notes[1].start_beat + notes[1].length_beats - 0.5).abs() < 1e-6);
+    }
+
+    /// A note's expression points ride the same warp as the note.
+    #[test]
+    fn a_notes_points_move_with_it() {
+        use crate::midi_clip::ExpressionPoint;
+        let point = |offset_beats: f32, value: f32| ExpressionPoint {
+            offset_beats,
+            value,
+        };
+        let mut note = crate::audio::CurvedNote::plain(crate::audio::PlacedMidiNote {
+            note: 60,
+            start_beat: 0.25,
+            length_beats: 0.25,
+            velocity: 100,
+            release_velocity: 64,
+            expressions: Default::default(),
+        });
+        note.curves[0] = vec![point(0.0, 0.0), point(0.125, 1.0)];
+        let mut notes = [note];
+        let s = swing(70.0);
+        s.apply(&mut notes, FOUR, 120.0);
+        let moved = &notes[0];
+        let abs = |offset: f32| f64::from(moved.note.start_beat) + f64::from(offset);
+        assert_eq!(moved.curves[0][0].offset_beats, 0.0);
+        assert!((abs(moved.curves[0][1].offset_beats) - s.warp(0.375, FOUR, 120.0)).abs() < 1e-6);
+        assert!(moved.curves[0][1].offset_beats > 0.0);
     }
 
     #[test]
