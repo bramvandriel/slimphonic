@@ -381,6 +381,9 @@ pub(super) struct HostApplicationObj {
     ref_count: AtomicU32,
     /// Where an interface asked for and not offered is reported, once.
     pub(super) guard: crate::plugin_callback_guard::CallbackGuard,
+    /// The instance's frame once its GUI half exists (`link_run_loop`), one reference held:
+    /// its `Linux::IRunLoop` is answered here too.
+    run_loop_frame: std::sync::atomic::AtomicPtr<c_void>,
 }
 
 const SUPPORT_OFFSET: usize = std::mem::offset_of!(HostApplicationObj, support_vtbl);
@@ -396,8 +399,43 @@ pub(super) fn new_host_application_raw(plugin_name: &str) -> *mut c_void {
         support_vtbl: &PLUG_INTERFACE_SUPPORT_VTBL,
         ref_count: AtomicU32::new(1),
         guard: crate::plugin_callback_guard::CallbackGuard::new(plugin_name),
+        run_loop_frame: std::sync::atomic::AtomicPtr::new(std::ptr::null_mut()),
     });
     Box::into_raw(obj) as *mut c_void
+}
+
+/// Lets the host application at `host_app` answer `Linux::IRunLoop` with the run loop of
+/// the frame at `frame`, the same one the editor's frame offers. The spec puts the run loop
+/// on the frame only, but some plugins look for it on the host context they were
+/// initialized with: Plogue's sforzando logs "No host context to create timers" and falls
+/// back to timers of its own, which leave its editor half redrawn. Holds a reference to the
+/// frame until the host application goes. Main thread, once per instance.
+pub(super) unsafe fn link_run_loop(host_app: *mut c_void, frame: *mut c_void) {
+    if host_app.is_null() || frame.is_null() {
+        return;
+    }
+    frame_add_ref(frame);
+    let previous = (*(host_app as *const HostApplicationObj))
+        .run_loop_frame
+        .swap(frame, std::sync::atomic::Ordering::AcqRel);
+    if !previous.is_null() {
+        frame_release(previous);
+    }
+}
+
+/// Undoes `link_run_loop`: the host application stops answering `Linux::IRunLoop` and
+/// lets go of the frame, so the GUI half's teardown releases the frame itself, outside the
+/// module lock.
+pub(super) unsafe fn unlink_run_loop(host_app: *mut c_void) {
+    if host_app.is_null() {
+        return;
+    }
+    let frame = (*(host_app as *const HostApplicationObj))
+        .run_loop_frame
+        .swap(std::ptr::null_mut(), std::sync::atomic::Ordering::AcqRel);
+    if !frame.is_null() {
+        frame_release(frame);
+    }
 }
 
 unsafe extern "C" fn ha_query_interface(
@@ -421,6 +459,15 @@ unsafe extern "C" fn ha_query_interface(
                 as *mut c_void;
             return K_RESULT_OK;
         }
+        if want == IID_LINUX_IRUN_LOOP {
+            let frame = (*(this as *const HostApplicationObj))
+                .run_loop_frame
+                .load(std::sync::atomic::Ordering::Acquire);
+            if !frame.is_null() {
+                // The frame's own answer: its run loop, a reference on the frame.
+                return frame_query_interface(frame, iid, obj);
+            }
+        }
         log_unoffered(&(*(this as *const HostApplicationObj)).guard, &want);
         *obj = std::ptr::null_mut();
         K_NO_INTERFACE
@@ -438,7 +485,14 @@ unsafe extern "C" fn ha_release(this: *mut c_void) -> u32 {
         .ref_count
         .fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
     if prev == 1 {
-        drop(Box::from_raw(this as *mut HostApplicationObj));
+        let owned = Box::from_raw(this as *mut HostApplicationObj);
+        let frame = owned
+            .run_loop_frame
+            .swap(std::ptr::null_mut(), std::sync::atomic::Ordering::AcqRel);
+        drop(owned);
+        if !frame.is_null() {
+            frame_release(frame);
+        }
         0
     } else {
         prev - 1
@@ -490,8 +544,9 @@ unsafe extern "C" fn ha_create_instance(
 /// The interfaces this host implements: what `isPlugInterfaceSupported`
 /// answers `kResultTrue` for (the host application and its support
 /// object, messages, attribute lists, the component handlers, the frame).
-/// Not `Linux::IRunLoop`: only a view's frame offers it, the host
-/// application does not, and a plugin told yes here would look for it there.
+/// Not `Linux::IRunLoop`: the view's frame is where the spec offers it; the host
+/// application answers it only once the instance's frame exists (`link_run_loop`), for
+/// plugins that look there anyway, so it is not advertised.
 fn host_implements(iid: &TUid) -> bool {
     [
         IID_IHOST_APPLICATION,

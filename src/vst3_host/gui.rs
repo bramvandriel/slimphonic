@@ -120,10 +120,12 @@ impl Drop for Vst3Gui {
         unsafe {
             // Before the lock: see `NativeGui::destroy`.
             self.destroy_view();
-            // Our reference to the frame; with the view gone, normally the
+            // The host application's reference to the frame goes first
+            // (`link_run_loop`), so ours, with the view gone, is normally the
             // last. Its release releases every handler still registered and
             // closes its fd watches. Outside the lock like the view: the
             // handlers are the editor's.
+            super::host_objects::unlink_run_loop(self.host_app_ptr);
             release(self.host_frame_ptr);
         }
         // The controller's teardown; see `lock_module_entry`.
@@ -915,6 +917,7 @@ pub(super) unsafe fn build_vst3_gui(
         controller_connection,
     } = wired;
     let host_frame_ptr = new_host_frame_raw(readouts.clone(), plugin_name);
+    super::host_objects::link_run_loop(host_app_ptr, host_frame_ptr);
     let last_synced: Vec<f32> = controls.iter().map(|c| c.value.get()).collect();
     let controller_seen = last_synced.clone();
     let info_listener = controller.and_then(|c| qi(c, &IID_IINFO_LISTENER));

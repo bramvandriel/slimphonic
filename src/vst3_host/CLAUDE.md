@@ -129,7 +129,11 @@ shared run loop and fd waker are described with CLAP in
   Accept`), except `resizeView` and the run loop's, which are refused
   (`Refuse`); the handler, frame and host application each log an
   interface asked for and not offered once (debug level, stderr only). The host application also answers
-  `IPlugInterfaceSupport`. Creating a component/controller and
+  `IPlugInterfaceSupport`, and, once the instance's GUI half exists, `Linux::IRunLoop` with the
+  frame's own run loop (`link_run_loop`, undone first in `Vst3Gui`'s drop): the spec puts it
+  on the frame, but Plogue's sforzando asks its host context and otherwise runs timers of its
+  own ("No host context to create timers" in its log); not advertised by
+  `isPlugInterfaceSupported`. Creating a component/controller and
   tearing one down (`Vst3Core`'s and `Vst3Gui`'s `Drop`) both run under
   `plugin_library::lock_module_entry` (shared by every format), the spec's one-UI-thread rule made structural: a
   JUCE plugin whose last instance drops on one thread while another

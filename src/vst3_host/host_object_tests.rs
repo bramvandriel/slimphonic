@@ -1840,3 +1840,39 @@ fn host_application_answers_interface_support_and_creates_objects() {
         release(app);
     }
 }
+
+/// The host application answers `Linux::IRunLoop` once linked to the instance's frame, with
+/// that frame's own run loop (sforzando asks its host context for one); before, it does
+/// not. It keeps the frame alive until the host application goes.
+#[test]
+fn the_host_application_answers_the_frames_run_loop_once_linked() {
+    unsafe {
+        let app = new_host_application_raw("Test VST3");
+        assert!(qi(app, &IID_LINUX_IRUN_LOOP).is_none(), "no frame yet");
+        let frame_ptr = new_host_frame_raw(Arc::default(), "Test VST3");
+        link_run_loop(app, frame_ptr);
+        let run_loop = qi(app, &IID_LINUX_IRUN_LOOP).expect("IRunLoop from the host app");
+        let from_frame = qi(frame_ptr, &IID_LINUX_IRUN_LOOP).expect("IRunLoop");
+        assert_eq!(run_loop, from_frame, "the frame's own run loop");
+        release(from_frame);
+
+        let vtbl = &*(*(run_loop as *const *const IRunLoopVtbl));
+        let timer = new_fake_timer_handler();
+        assert_eq!((vtbl.register_timer)(run_loop, timer, 50), K_RESULT_OK);
+        assert!(
+            pump_host_frame(frame_ptr).is_some(),
+            "the frame services it"
+        );
+        assert_eq!((vtbl.unregister_timer)(run_loop, timer), K_RESULT_OK);
+        release(timer);
+        release(run_loop);
+
+        // The editor side lets go first; the host application still holds the frame.
+        release(frame_ptr);
+        let run_loop = qi(app, &IID_LINUX_IRUN_LOOP).expect("the frame lives on");
+        release(run_loop);
+        unlink_run_loop(app);
+        assert!(qi(app, &IID_LINUX_IRUN_LOOP).is_none(), "unlinked");
+        release(app);
+    }
+}
