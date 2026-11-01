@@ -1,6 +1,7 @@
 //! The bundled algorithmic reverb, a CLAP effect in Rust superseding
 //! the earlier `reverb.c` test filter. An 8-channel feedback delay
-//! network (`dsp::Tank`), chosen over a 2-line plate because echo
+//! network (`dsp::Tank`) fed by a per-side Hadamard input diffuser
+//! (`dsp::Diffuser`), chosen over a 2-line plate because echo
 //! density is the biggest lever against a thin sound; predelay, early
 //! reflections balanced by Distance, HF+LF damping inside the loop,
 //! per-line modulation against metallic ringing, Width, and an optional
@@ -25,6 +26,8 @@
 mod dsp;
 #[cfg(test)]
 mod ducking_tests;
+#[cfg(test)]
+mod room_tests;
 
 /// `#[cfg(test)]`-only counting allocator (`crates/alloc_counter`).
 #[cfg(test)]
@@ -37,9 +40,7 @@ use clap_plugin_support::{
     PluginParams, PluginTail, SleepGap, TailCell,
 };
 use delay_line::DelayLine;
-use dsp::{
-    DuckSettings, Ducker, EarlyReflections, InputDiffuser, PitchShifterUp, Tank, NUM_CHANNELS,
-};
+use dsp::{Diffuser, DuckSettings, Ducker, EarlyReflections, PitchShifterUp, Tank, NUM_CHANNELS};
 use std::ffi::{c_char, c_void, CStr};
 
 // Parameter identity, ranges, defaults
@@ -164,16 +165,11 @@ const EARLY_REFLECTIONS_S: f64 = 0.2;
 /// (a full-scale noise burst peaks about 7 dB over), and the -120 dBFS it
 /// decays to: the dB a tail has to fall.
 const TAIL_FALL_DB: f64 = 30.0 + 120.0;
-/// How fast the input diffusers ring down, in dB per second: each allpass
-/// keeps `DIFFUSER_ALLPASS_FEEDBACK` (0.5, 6 dB) per pass of its longest
-/// line (113 ms). The output falls at the slower of this and the tank.
-const DIFFUSER_FALL_DB_PER_S: f64 = 6.02 / 0.113;
-
 impl Shared {
     /// How long after the input stopped the output can still be heard:
-    /// the predelay and the early reflections, then `TAIL_FALL_DB` at the
-    /// slower of the tank's fall (60 dB per RT60) and the input diffusers'
-    /// (a short Decay rings as long as they do), stretched while Shimmer
+    /// the predelay, the early reflections and the input diffuser at its
+    /// longest (it has no feedback, so it only delays), then `TAIL_FALL_DB`
+    /// at the tank's fall (60 dB per RT60), stretched while Shimmer
     /// feeds the tank back, plus the duck's release (a ducked tail comes
     /// back up once the input lets go). The host also waits for the output
     /// to be quiet, so a tail longer than this is never cut
@@ -197,9 +193,10 @@ impl Shared {
         } else {
             0.0
         };
-        let fall_db_per_s = (60.0 / rt60).min(DIFFUSER_FALL_DB_PER_S);
+        let fall_db_per_s = 60.0 / rt60;
         predelay
             + EARLY_REFLECTIONS_S
+            + dsp::diffuser_max_seconds()
             + TAIL_FALL_DB / fall_db_per_s * (1.0 + 3.0 * shimmer)
             + duck_release
     }
@@ -280,8 +277,8 @@ struct AudioState {
 
     predelay_l: DelayLine,
     predelay_r: DelayLine,
-    input_diffuser_l: InputDiffuser,
-    input_diffuser_r: InputDiffuser,
+    diffuser_l: Diffuser,
+    diffuser_r: Diffuser,
     early_l: EarlyReflections,
     early_r: EarlyReflections,
     tank: Tank,
@@ -298,9 +295,13 @@ struct AudioState {
     sleep_gap: SleepGap,
     /// Set by `catch_up`: the next block's glides start on their targets.
     snap_glides: bool,
+    /// Tests measure the diffuser and tank alone, without the early taps.
+    #[cfg(test)]
+    early_muted: bool,
 
     predelay_smoother: biquad::OnePoleSmoother,
     size_smoother: biquad::OnePoleSmoother,
+    diffusion_smoother: biquad::OnePoleSmoother,
     mix_smoother: biquad::OnePoleSmoother,
 }
 
@@ -310,8 +311,8 @@ impl AudioState {
         let sr = self.sample_rate as f32;
         self.predelay_l = DelayLine::new(((PREDELAY_MAX_MS / 1000.0) as f32 * sr) as usize + 8);
         self.predelay_r = DelayLine::new(((PREDELAY_MAX_MS / 1000.0) as f32 * sr) as usize + 8);
-        self.input_diffuser_l = InputDiffuser::new(sr, 67.0, 107.0);
-        self.input_diffuser_r = InputDiffuser::new(sr, 73.0, 113.0);
+        self.diffuser_l = Diffuser::new(0, sr);
+        self.diffuser_r = Diffuser::new(1, sr);
         self.early_l = EarlyReflections::new(sr);
         self.early_r = EarlyReflections::new(sr);
         self.tank = Tank::new(sr);
@@ -334,6 +335,11 @@ impl AudioState {
             SIZE_SMOOTH_MS,
             sr,
         );
+        self.diffusion_smoother = biquad::OnePoleSmoother::new(
+            (shared.diffusion_pct.get() / 100.0).clamp(0.0, 1.0),
+            SIZE_SMOOTH_MS,
+            sr,
+        );
         self.mix_smoother = biquad::OnePoleSmoother::new(
             (shared.mix_pct.get() / 100.0).clamp(0.0, 1.0),
             MIX_SMOOTH_MS,
@@ -344,6 +350,8 @@ impl AudioState {
     fn deactivate(&mut self) {
         self.predelay_l.reset();
         self.predelay_r.reset();
+        self.diffuser_l.reset();
+        self.diffuser_r.reset();
         self.tank.reset();
         self.early_l.reset();
         self.early_r.reset();
@@ -388,12 +396,15 @@ impl AudioState {
         );
         self.size_smoother
             .set_target(shared.size.get().clamp(SIZE_MIN as f32, SIZE_MAX as f32));
+        self.diffusion_smoother
+            .set_target((shared.diffusion_pct.get() / 100.0).clamp(0.0, 1.0));
         self.mix_smoother
             .set_target((shared.mix_pct.get() / 100.0).clamp(0.0, 1.0));
         if std::mem::take(&mut self.snap_glides) {
             for s in [
                 &mut self.predelay_smoother,
                 &mut self.size_smoother,
+                &mut self.diffusion_smoother,
                 &mut self.mix_smoother,
             ] {
                 s.snap(s.target());
@@ -404,7 +415,6 @@ impl AudioState {
             .decay_s
             .get()
             .clamp(DECAY_MIN_S as f32, DECAY_MAX_S as f32);
-        let diffusion = (shared.diffusion_pct.get() / 100.0).clamp(0.0, 1.0);
         let hf_damping = (shared.hf_damping_pct.get() / 100.0).clamp(0.0, 1.0);
         let lf_damping = (shared.lf_damping_pct.get() / 100.0).clamp(0.0, 1.0);
         let mod_rate = shared
@@ -465,20 +475,21 @@ impl AudioState {
             self.predelay_l.write(in_l[i]);
             self.predelay_r.write(in_r[i]);
 
-            let diff_l = self.input_diffuser_l.process(pd_l, diffusion);
-            let diff_r = self.input_diffuser_r.process(pd_r, diffusion);
+            let diffusion = self.diffusion_smoother.tick();
+            let diffuser_length = dsp::diffuser_length_samples(size, diffusion, sr);
+            let diff_l = self.diffuser_l.process(pd_l, diffuser_length);
+            let diff_r = self.diffuser_r.process(pd_r, diffuser_length);
 
             let er_l = self.early_l.process(pd_l, size) * er_gain;
             let er_r = self.early_r.process(pd_r, size) * er_gain;
 
-            // Shimmer: last sample's pitch-shifted output re-enters this
-            // sample's input (a one-sample feedback loop, not an ordering bug).
-            let net_in_l = diff_l + self.shimmer_feedback;
-            let net_in_r = diff_r + self.shimmer_feedback;
+            // Shimmer: last sample's pitch-shifted output joins the tank injection
+            // after the diffuser (a one-sample feedback loop, not an ordering bug).
+            let injection = dsp::tank_injection(&diff_l, &diff_r, self.shimmer_feedback);
 
             let channels = self
                 .tank
-                .process(net_in_l, net_in_r, size, &gains, mod_rate, mod_depth);
+                .process(&injection, size, &gains, mod_rate, mod_depth);
 
             // Width blends the 8-channel mono sum (0) with a decorrelated
             // even/odd split (1).
@@ -502,6 +513,12 @@ impl AudioState {
             let duck_gain = self
                 .ducker
                 .next_gain(in_l[i], in_r[i], duck, duck_ms_to_ticks);
+            #[cfg(test)]
+            let (er_l, er_r) = if self.early_muted {
+                (0.0, 0.0)
+            } else {
+                (er_l, er_r)
+            };
             let wet_l = (er_l + tail_l) * duck_gain;
             let wet_r = (er_r + tail_r) * duck_gain;
 
@@ -551,8 +568,8 @@ fn new_instance(host: *const ClapHost) -> Plugin {
             predelay_r: DelayLine::new(
                 ((PREDELAY_MAX_MS / 1000.0) as f32 * sample_rate) as usize + 8,
             ),
-            input_diffuser_l: InputDiffuser::new(sample_rate, 67.0, 107.0),
-            input_diffuser_r: InputDiffuser::new(sample_rate, 73.0, 113.0),
+            diffuser_l: Diffuser::new(0, sample_rate),
+            diffuser_r: Diffuser::new(1, sample_rate),
             early_l: EarlyReflections::new(sample_rate),
             early_r: EarlyReflections::new(sample_rate),
             tank: Tank::new(sample_rate),
@@ -561,6 +578,8 @@ fn new_instance(host: *const ClapHost) -> Plugin {
             ducker: Ducker::new(sample_rate),
             sleep_gap: SleepGap::default(),
             snap_glides: false,
+            #[cfg(test)]
+            early_muted: false,
             predelay_smoother: biquad::OnePoleSmoother::new(
                 PARAM_SPECS[PARAM_PREDELAY_MS as usize].default as f32 * 0.001 * sample_rate,
                 PREDELAY_SMOOTH_MS,
@@ -568,6 +587,11 @@ fn new_instance(host: *const ClapHost) -> Plugin {
             ),
             size_smoother: biquad::OnePoleSmoother::new(
                 PARAM_SPECS[PARAM_SIZE as usize].default as f32,
+                SIZE_SMOOTH_MS,
+                sample_rate,
+            ),
+            diffusion_smoother: biquad::OnePoleSmoother::new(
+                PARAM_SPECS[PARAM_DIFFUSION as usize].default as f32 / 100.0,
                 SIZE_SMOOTH_MS,
                 sample_rate,
             ),
@@ -792,7 +816,7 @@ static PLUGIN_INFO: PluginInfo = PluginInfo {
     name: c"Slim Reverb",
     vendor: c"Slimphonic",
     version: c"0.1.0",
-    description: c"An 8-channel feedback delay network reverb with early reflections, frequency-dependent damping, and shimmer",
+    description: c"An 8-channel feedback delay network reverb with a Hadamard input diffuser, early reflections, frequency-dependent damping, and shimmer",
     features: &[c"audio-effect", c"reverb"],
 };
 
@@ -1087,9 +1111,7 @@ mod tests {
     /// `clap.tail` covers the ring-out: after a full-scale noise burst, the
     /// wet output falls under -120 dBFS for good before the reported tail
     /// ends, at short and long Decays and Sizes, with the longest Predelay
-    /// and undamped (the slowest decay). Measured 2026-10-17: a 0.5 s
-    /// Decay rings 2.5 s (the diffusers), 2.5 s for 5.1 s; the tails are
-    /// 3.2 and 6.7 s.
+    /// and undamped (the slowest decay).
     #[test]
     fn the_reported_tail_covers_the_ring_out() {
         const RATE: f64 = 48_000.0;

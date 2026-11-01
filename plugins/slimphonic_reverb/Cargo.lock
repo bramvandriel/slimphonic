@@ -48,4 +48,16 @@ dependencies = [
  "clap_test_host",
  "delay_line",
  "mix_law",
+ "wav_writer",
+]
+
+[[package]]
+name = "wav_meta"
+version = "0.1.0"
+
+[[package]]
+name = "wav_writer"
+version = "0.1.0"
+dependencies = [
+ "wav_meta",
 ]

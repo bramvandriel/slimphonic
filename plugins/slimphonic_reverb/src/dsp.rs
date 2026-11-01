@@ -1,66 +1,141 @@
 //! Pure DSP building blocks for the reverb, no CLAP dependency.
-//! Signal order: predelay, a per-channel allpass pre-diffuser, an
-//! 8-channel feedback delay network (`Tank`: Householder-mixed, each
-//! line damped by HF+LF shelves and lightly modulated), width-blended
-//! to stereo with a fixed early-reflection cluster (balanced by
-//! Distance) and an optional shimmer return (a pitch-shifted tail fed
-//! back into the tank). v1 uses a simple 2-stage allpass input diffuser
-//! rather than a multi-channel Hadamard network; the tank's mixing does
-//! the heavy lifting for density.
+//! Signal order: predelay, a per-side 4-channel Hadamard input diffuser
+//! (`Diffuser`: 4 steps of integer delays, its length set by Size and
+//! Diffusion), an 8-channel feedback delay network (`Tank`:
+//! Householder-mixed, each line damped by HF+LF shelves and lightly
+//! modulated), width-blended to stereo with a fixed early-reflection
+//! cluster (balanced by Distance) and an optional shimmer return (a
+//! pitch-shifted tail fed back into the tank).
 
 use delay_line::{DelayLine, Lfo};
 
-/// A Freeverb-style allpass, the same structure (and non-textbook
-/// caveat) as `slimphonic_delay::dsp::Allpass`; a diffusion choice, not a
-/// general primitive, so not in `crates/delay_line`.
-struct Allpass {
-    buffer: Vec<f32>,
-    index: usize,
+/// Channels per side in the input diffuser, and the steps each signal passes.
+const DIFF_CHANNELS: usize = 4;
+const DIFF_STEPS: usize = 4;
+
+/// The diffuser's full length (ms) at Size 1, Diffusion 100 %: the four step lengths are this
+/// times 1, 2, 4 and 8 over 15.
+/// The diffuser's length as a share of the tank's first arrival, at Diffusion 0 and the
+/// span Diffusion 100 % adds.
+const DIFF_SHARE_MIN: f32 = 0.35;
+const DIFF_SHARE_SPAN: f32 = 0.9;
+const DIFF_STEP_WEIGHT: [f32; DIFF_STEPS] = [1.0 / 15.0, 2.0 / 15.0, 4.0 / 15.0, 8.0 / 15.0];
+
+/// Where in its step each channel reads, as a fraction of the step length: channel `c` lies in
+/// `[c/4, (c+1)/4)` so the four never coincide. Indexed `[side][step][channel]`; left and right
+/// differ. Drawn once from Python's `random.Random(20261101)` as
+/// `(c + uniform(0.08, 0.92)) / 4`, rounded to four places, and committed: never a runtime RNG.
+const DIFF_DELAY_FRAC: [[[f32; DIFF_CHANNELS]; DIFF_STEPS]; 2] = [
+    [
+        [0.1746, 0.2943, 0.6028, 0.916],
+        [0.0306, 0.316, 0.5892, 0.7998],
+        [0.2225, 0.4449, 0.6958, 0.7891],
+        [0.211, 0.2703, 0.5255, 0.8515],
+    ],
+    [
+        [0.1242, 0.4646, 0.6636, 0.9543],
+        [0.0429, 0.3393, 0.7, 0.8084],
+        [0.0884, 0.2761, 0.6805, 0.8567],
+        [0.0916, 0.3665, 0.7017, 0.8783],
+    ],
+];
+
+/// What the diffuser's output is scaled by: the allpass pair it replaced was not energy
+/// preserving (its `-x + delayed` form boosts a white-noise input by about 5.6 dB at the
+/// default Diffusion), and the tail level, so the Mix balance of existing songs, is held to it.
+const DIFF_OUTPUT_GAIN: f32 = 1.9;
+
+/// After each step's delays, output `i` is `sign * delayed[source]` for `(source, sign)`
+/// here, before the Hadamard mix: a different shuffle and polarity per step, so the steps do
+/// not repeat each other's pattern.
+const DIFF_SHUFFLE: [[(usize, f32); DIFF_CHANNELS]; DIFF_STEPS] = [
+    [(1, 1.0), (3, -1.0), (0, -1.0), (2, 1.0)],
+    [(2, -1.0), (0, 1.0), (3, 1.0), (1, -1.0)],
+    [(3, 1.0), (2, 1.0), (1, -1.0), (0, -1.0)],
+    [(1, -1.0), (0, -1.0), (2, 1.0), (3, 1.0)],
+];
+
+/// The diffuser's total length in samples, a share of the tank's first arrival (so it follows
+/// Size with the room): Diffusion runs it from `DIFF_SHARE_MIN` (never zero: a zero-length
+/// diffuser is a static matrix with a 1-4 sample comb) to `DIFF_SHARE_MIN + DIFF_SHARE_SPAN`,
+/// reaching the tank's first arrival, with no gap before the tail, from about 70 %.
+pub fn diffuser_length_samples(size: f32, diffusion: f32, sample_rate: f32) -> f32 {
+    let first_tank_arrival = BASE_DELAY_MS[0] * 0.001 * sample_rate * size;
+    first_tank_arrival * (DIFF_SHARE_MIN + DIFF_SHARE_SPAN * diffusion.clamp(0.0, 1.0))
 }
 
-impl Allpass {
-    fn new(length_samples: usize) -> Self {
-        Self {
-            buffer: vec![0.0; length_samples.max(1)],
-            index: 0,
+/// The longest the diffuser holds a sample, in seconds: its length at the largest Size.
+pub fn diffuser_max_seconds() -> f64 {
+    diffuser_length_samples(MAX_SIZE, 1.0, 1000.0) as f64 / 1000.0
+}
+
+/// One side's input diffuser: 4 channels through 4 steps of integer delay, shuffle with
+/// polarity flips, and an orthonormal Hadamard-4. 256 arrivals per input sample with no
+/// feedback and no direct path, so a small room gets a dense start instead of discrete echoes.
+pub struct Diffuser {
+    side: usize,
+    /// `[step][channel]`.
+    lines: [[DelayLine; DIFF_CHANNELS]; DIFF_STEPS],
+}
+
+impl Diffuser {
+    /// Lines big enough for the longest length (`MAX_SIZE`, Diffusion 100 %).
+    pub fn new(side: usize, sample_rate: f32) -> Self {
+        let longest = diffuser_length_samples(MAX_SIZE, 1.0, sample_rate);
+        let lines = std::array::from_fn(|step| {
+            let capacity = (longest * DIFF_STEP_WEIGHT[step]).ceil() as usize + 4;
+            std::array::from_fn(|_| DelayLine::new(capacity))
+        });
+        Self { side, lines }
+    }
+
+    pub fn reset(&mut self) {
+        for line in self.lines.iter_mut().flatten() {
+            line.reset();
         }
     }
 
-    fn process(&mut self, input: f32, feedback: f32) -> f32 {
-        let delayed = self.buffer[self.index];
-        let output = -input + delayed;
-        self.buffer[self.index] = input + delayed * feedback;
-        self.index = (self.index + 1) % self.buffer.len();
-        output
-    }
-}
-
-const DIFFUSER_ALLPASS_FEEDBACK: f32 = 0.5;
-
-/// Two cascaded [`Allpass`] stages per channel; `amount` blends between
-/// passthrough and the fully smeared cascade.
-pub struct InputDiffuser {
-    stage1: Allpass,
-    stage2: Allpass,
-}
-
-impl InputDiffuser {
-    pub fn new(sample_rate: f32, tap1_ms: f32, tap2_ms: f32) -> Self {
-        let ms_to_samples = |ms: f32| ((ms * 0.001 * sample_rate) as usize).max(1);
-        Self {
-            stage1: Allpass::new(ms_to_samples(tap1_ms)),
-            stage2: Allpass::new(ms_to_samples(tap2_ms)),
+    /// One sample through the diffuser of total length `length_samples`; the four outputs go
+    /// to the tank. The input enters every channel at unity (energy 4x^2) and leaves scaled by
+    /// `DIFF_OUTPUT_GAIN`.
+    pub fn process(&mut self, input: f32, length_samples: f32) -> [f32; DIFF_CHANNELS] {
+        let mut v = [input; DIFF_CHANNELS];
+        for step in 0..DIFF_STEPS {
+            let step_len = length_samples * DIFF_STEP_WEIGHT[step];
+            let mut delayed = [0.0f32; DIFF_CHANNELS];
+            for c in 0..DIFF_CHANNELS {
+                let line = &mut self.lines[step][c];
+                line.write(v[c]);
+                let d = (DIFF_DELAY_FRAC[self.side][step][c] * step_len).round() as usize;
+                delayed[c] = line.read_int(d + 1);
+            }
+            let [a, b, c, d] = DIFF_SHUFFLE[step].map(|(src, sign)| delayed[src] * sign);
+            v = [
+                0.5 * (a + b + c + d),
+                0.5 * (a - b + c - d),
+                0.5 * (a + b - c - d),
+                0.5 * (a - b - c + d),
+            ];
         }
+        v.map(|x| x * DIFF_OUTPUT_GAIN)
     }
+}
 
-    pub fn process(&mut self, input: f32, amount: f32) -> f32 {
-        let diffused = self.stage2.process(
-            self.stage1.process(input, DIFFUSER_ALLPASS_FEEDBACK),
-            DIFFUSER_ALLPASS_FEEDBACK,
-        );
-        let amount = amount.clamp(0.0, 1.0);
-        input * (1.0 - amount) + diffused * amount
-    }
+/// The 8 tank injections from the two diffusers' outputs (left feeds lines 0, 2, 4, 6, right
+/// lines 1, 3, 5, 7) plus the shimmer return. The odd lines keep their inverted sign, which
+/// leaves the shimmer return alternating across lines as it always did.
+pub fn tank_injection(
+    left: &[f32; DIFF_CHANNELS],
+    right: &[f32; DIFF_CHANNELS],
+    shimmer: f32,
+) -> [f32; NUM_CHANNELS] {
+    std::array::from_fn(|i| {
+        if i % 2 == 0 {
+            left[i / 2] + shimmer
+        } else {
+            -(right[i / 2] + shimmer)
+        }
+    })
 }
 
 /// Parallel delay lines in the tank; 8 is the FDN literature's sweet
@@ -242,16 +317,15 @@ impl Tank {
         }
     }
 
-    /// One sample tick: inject the inputs (alternating channel and sign),
-    /// read every line, Householder-mix, apply each line's RT60 gain
+    /// One sample tick: inject `injection` (one value per line, from
+    /// [`tank_injection`]), read every line, Householder-mix, apply each line's RT60 gain
     /// (`gains`, from [`Self::line_gains`]),
     /// write back damped, and return the 8 raw line outputs for the
     /// caller's Width blend.
     #[allow(clippy::too_many_arguments)]
     pub fn process(
         &mut self,
-        input_l: f32,
-        input_r: f32,
+        injection: &[f32; NUM_CHANNELS],
         size: f32,
         gains: &[f32; NUM_CHANNELS],
         mod_rate_hz: f32,
@@ -270,12 +344,8 @@ impl Tank {
             *m -= (2.0 / NUM_CHANNELS as f32) * sum;
         }
 
-        // Alternating L/R and sign, so the injection isn't a correlated
-        // copy across every line.
         for (i, line) in self.lines.iter_mut().enumerate() {
-            let sign = if i % 2 == 0 { 1.0 } else { -1.0 };
-            let injected = if i % 2 == 0 { input_l } else { input_r } * sign;
-            line.feed(mixed[i] + injected, gains[i]);
+            line.feed(mixed[i] + injection[i], gains[i]);
         }
 
         outputs
@@ -604,7 +674,13 @@ mod tests {
         let mut peak = 0.0f32;
         for i in 0..96_000 {
             let input = if i == 0 { 1.0 } else { 0.0 };
-            let outputs = tank.process(input, input, 1.0, &gains, 0.3, 0.4);
+            let outputs = tank.process(
+                &tank_injection(&[input; 4], &[input; 4], 0.0),
+                1.0,
+                &gains,
+                0.3,
+                0.4,
+            );
             for o in outputs {
                 assert!(o.is_finite(), "tank output went non-finite at sample {i}");
                 peak = peak.max(o.abs());
@@ -615,7 +691,7 @@ mod tests {
         // silence, not be sustaining forever.
         let mut tail_peak = 0.0f32;
         for _ in 0..4800 {
-            for o in tank.process(0.0, 0.0, 1.0, &gains, 0.3, 0.4) {
+            for o in tank.process(&[0.0; NUM_CHANNELS], 1.0, &gains, 0.3, 0.4) {
                 tail_peak = tail_peak.max(o.abs());
             }
         }
@@ -638,7 +714,13 @@ mod tests {
         for i in 0..9_600 {
             // 200ms @ 48kHz
             let input = if i == 0 { 1.0 } else { 0.0 };
-            let outputs = tank.process(input, input, 1.0, &gains, 0.0, 0.0);
+            let outputs = tank.process(
+                &tank_injection(&[input; 4], &[input; 4], 0.0),
+                1.0,
+                &gains,
+                0.0,
+                0.0,
+            );
             for (t, o) in touched.iter_mut().zip(outputs) {
                 if o.abs() > 1e-6 {
                     *t = true;
@@ -714,11 +796,35 @@ mod tests {
     }
 
     #[test]
-    fn input_diffuser_at_zero_amount_is_a_clean_passthrough() {
-        let mut d = InputDiffuser::new(44_100.0, 71.0, 113.0);
-        for i in 0..500 {
-            let x = (i as f32 * 0.041).sin();
-            assert!((d.process(x, 0.0) - x).abs() < 1e-5);
+    fn diffuser_spreads_an_impulse_over_many_arrivals_and_keeps_its_energy() {
+        // 4 unit copies in (energy 4), a lossless network out: the energy leaves intact, times the output gain squared.
+        let mut d = Diffuser::new(0, 48_000.0);
+        let length = diffuser_length_samples(1.0, 1.0, 48_000.0);
+        let (mut energy, mut arrivals) = (0.0f32, 0);
+        for i in 0..4800 {
+            let out = d.process(if i == 0 { 1.0 } else { 0.0 }, length);
+            for o in out {
+                energy += o * o;
+                arrivals += (o.abs() > 1e-6) as usize;
+            }
+        }
+        let expected = 4.0 * DIFF_OUTPUT_GAIN * DIFF_OUTPUT_GAIN;
+        assert!((energy - expected).abs() < 1e-2, "energy {energy}");
+        assert!(arrivals > 100, "arrivals {arrivals}");
+    }
+
+    #[test]
+    fn diffusion_spans_the_diffuser_from_a_third_to_past_the_first_tank_arrival() {
+        for size in [MIN_SIZE, 1.0, MAX_SIZE] {
+            let first = BASE_DELAY_MS[0] * 48.0 * size;
+            let short = diffuser_length_samples(size, 0.0, 48_000.0);
+            let default = diffuser_length_samples(size, 0.65, 48_000.0);
+            let full = diffuser_length_samples(size, 1.0, 48_000.0);
+            assert!((short / first - DIFF_SHARE_MIN).abs() < 1e-4);
+            assert!(
+                default < first && full > first,
+                "{default} {full} vs {first}"
+            );
         }
     }
 

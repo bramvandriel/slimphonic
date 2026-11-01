@@ -95,7 +95,7 @@ Luthier's residual table). What each returns, and why:
 - **Reverb, Delay: `TAIL`** with `clap.tail` (worked out every block into
   a `TailCell`). A delay's repeats have silent gaps, so the output going
   quiet can't decide; the tail is the predelay plus the fall to -120 dBFS
-  at the slower of the tank and the input diffusers (Reverb), or the
+  of the tank, plus the input diffuser at its longest (Reverb), or the
   repeats' fall at the loop gain, Diffusion's worst boost included, from
   what the loop builds up to (Delay; at a loop gain of 1 or more it is
   infinite). Both catch their modulation LFOs up on the time the host let

@@ -20,6 +20,7 @@ mix_law = { path = "../../crates/mix_law" }
 [dev-dependencies]
 alloc_counter = { path = "../../crates/alloc_counter" }
 clap_test_host = { path = "../../crates/clap_test_host" }
+wav_writer = { path = "../../crates/wav_writer" }
 
 [profile.release]
 opt-level = 2
