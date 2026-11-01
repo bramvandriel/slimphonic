@@ -435,3 +435,6 @@ mod gui_scale_tests;
 /// Test-only: chain power toggle tests.
 #[cfg(test)]
 mod chain_power_toggle_tests;
+/// Open wrappers hide while a modal dialog shows in the main window.
+#[cfg(test)]
+mod wrapper_modal_hide_tests;

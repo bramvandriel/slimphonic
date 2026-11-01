@@ -1818,7 +1818,6 @@ impl eframe::App for SlimphonicApp {
         self.retired_tracks.clear();
         self.ui_time = ctx.input(|i| i.time);
         self.main_window_focused = ctx.input(|i| i.focused);
-        ui::window_placement::note_window_focus(ctx, self.main_window_focused);
         self.window_placements
             .begin_frame(ui::window_placement::RootFrame::read(ctx));
         self.step_clip_preview(ctx);
@@ -2525,6 +2524,7 @@ fn main() -> eframe::Result<()> {
         native_options,
         Box::new(|cc| {
             embedded_gui::keep_foreign_x_errors_from_winit(cc);
+            embedded_gui::remember_main_window(cc);
             fd_waker::set_repaint_context(&cc.egui_ctx);
             fonts::apply_text_style_sizes(&cc.egui_ctx);
             cc.egui_ctx.set_visuals(theme::daw_visuals());

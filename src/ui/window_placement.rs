@@ -262,61 +262,105 @@ impl WindowPlacements {
     }
 }
 
-/// How long the app may be without a focused window before the open
-/// editor stops staying on top: moving focus between our own windows
-/// passes through a moment where none has it.
-const FOCUS_GRACE_SECS: f64 = 0.3;
-
-fn app_focus_id() -> egui::Id {
-    egui::Id::new("window_placement_app_focused_at")
-}
-
 fn modal_dialog_id() -> egui::Id {
     egui::Id::new("window_placement_modal_dialog_pass")
 }
 
-/// Called every frame by the main window and every editor with whether
-/// that window (or a plugin GUI docked in it) has the keyboard focus.
-pub(crate) fn note_window_focus(ctx: &egui::Context, focused: bool) {
-    if focused {
-        let now = ctx.input(|i| i.time);
-        ctx.data_mut(|d| d.insert_temp(app_focus_id(), now));
-    }
+/// Root passes, not the calling viewport's own count: the dialog is noted
+/// from the main window and read from every wrapper's viewport.
+fn root_pass(ctx: &egui::Context) -> u64 {
+    ctx.cumulative_pass_nr_for(egui::ViewportId::ROOT)
 }
 
-/// Marks this frame as showing a modal dialog in the main window; the
-/// open editor then stacks normally so the dialog can't hide behind it.
+/// Marks this frame as showing a modal dialog in the main window; open
+/// plugin wrappers hide until it is answered, so it can't be missed
+/// behind them.
 pub(crate) fn note_modal_dialog(ctx: &egui::Context) {
-    let pass = ctx.cumulative_pass_nr();
+    let pass = root_pass(ctx);
     ctx.data_mut(|d| d.insert_temp(modal_dialog_id(), pass));
 }
 
-/// The window level of the one open plugin editor: on top (of the main
-/// window too) while this app is in use, so the main window can't cover
-/// it; normal while another application is, so that one can, and while a
-/// modal dialog shows in the main window. Call from inside the editor's
-/// viewport after `note_window_focus`; schedules the repaint that drops it
-/// once the focus grace ends.
-pub(crate) fn editor_window_level(ctx: &egui::Context) -> egui::WindowLevel {
-    let pass = ctx.cumulative_pass_nr();
+/// Whether a modal dialog was noted this pass or the one before.
+pub(crate) fn modal_dialog_showing(ctx: &egui::Context) -> bool {
+    let pass = root_pass(ctx);
     let modal = ctx
         .data(|d| d.get_temp::<u64>(modal_dialog_id()))
         .is_some_and(|at| pass.saturating_sub(at) <= 1);
-    let now = ctx.input(|i| i.time);
-    let unfocused_for = ctx
-        .data(|d| d.get_temp::<f64>(app_focus_id()))
-        .map_or(f64::INFINITY, |at| now - at);
-    if modal || unfocused_for >= FOCUS_GRACE_SECS {
-        return egui::WindowLevel::Normal;
+    if modal {
+        // The pass after the answer notes nothing; make sure it happens.
+        ctx.request_repaint_after_for(std::time::Duration::from_millis(50), egui::ViewportId::ROOT);
     }
-    if unfocused_for > 0.0 {
-        // The root's frame draws every editor viewport.
-        ctx.request_repaint_after_for(
-            std::time::Duration::from_secs_f64(FOCUS_GRACE_SECS - unfocused_for),
-            egui::ViewportId::ROOT,
-        );
+    modal
+}
+
+/// Whether a wrapper viewport should be mapped: its editor is open and no
+/// modal dialog is showing in the main window.
+pub(crate) fn wrapper_wanted_visible(ctx: &egui::Context, editor_open: bool) -> bool {
+    editor_open && !modal_dialog_showing(ctx)
+}
+
+pub(crate) fn wrapper_visible_sent_id(viewport_id: egui::ViewportId) -> egui::Id {
+    egui::Id::new("wrapper_visible_sent").with(viewport_id)
+}
+
+/// Keeps the viewport's mapped state at `wanted`, sending a command only on
+/// a change (each one also requests a repaint). Never takes the focus.
+pub(crate) fn sync_wrapper_visible(
+    ctx: &egui::Context,
+    viewport_id: egui::ViewportId,
+    wanted: bool,
+) {
+    let id = wrapper_visible_sent_id(viewport_id);
+    if ctx.memory(|m| m.data.get_temp::<bool>(id)) != Some(wanted) {
+        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(wanted));
+        ctx.memory_mut(|m| m.data.insert_temp(id, wanted));
     }
-    egui::WindowLevel::AlwaysOnTop
+}
+
+/// How many frames a wrapper keeps looking for its X11 window to make it
+/// transient for the main window.
+const TRANSIENT_ATTEMPTS: u32 = 30;
+
+/// Retry bookkeeping of `ensure_transient_for_main`, per viewport.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct TransientState {
+    attempts: u32,
+    done: bool,
+    /// Root pass of the last call: a gap means the viewport was closed in
+    /// between, so a rebuilt one starts over.
+    last_pass: u64,
+}
+
+/// Called from a wrapper viewport's own frame: makes its window transient
+/// for the main window (`set` does the X11 call, true when it took), once,
+/// trying for at most `TRANSIENT_ATTEMPTS` frames. The window manager then
+/// keeps the wrapper above the main window and above nothing else.
+pub(crate) fn ensure_transient_for_main(
+    ctx: &egui::Context,
+    viewport_id: egui::ViewportId,
+    set: impl FnOnce(&str) -> bool,
+) {
+    let id = egui::Id::new("wrapper_transient_state").with(viewport_id);
+    let pass = root_pass(ctx);
+    let mut state = ctx
+        .data(|d| d.get_temp::<TransientState>(id))
+        .filter(|s| pass.saturating_sub(s.last_pass) <= 1)
+        .unwrap_or(TransientState {
+            attempts: 0,
+            done: false,
+            last_pass: pass,
+        });
+    state.last_pass = pass;
+    if !state.done && state.attempts < TRANSIENT_ATTEMPTS {
+        state.attempts += 1;
+        state.done = set(&crate::embedded_gui::wrapper_app_id(viewport_id));
+        if !state.done && state.attempts == TRANSIENT_ATTEMPTS {
+            eprintln!(
+                "[gui] wrapper {viewport_id:?}: could not be made transient for the main window"
+            );
+        }
+    }
+    ctx.data_mut(|d| d.insert_temp(id, state));
 }
 
 #[cfg(test)]
@@ -522,8 +566,115 @@ mod tests {
             Some(pos2(1520.0, 750.0))
         );
     }
-}
 
-#[cfg(all(test, target_os = "linux"))]
-#[path = "window_level_live_tests.rs"]
-mod window_level_live_tests;
+    fn pass(ctx: &egui::Context, mut f: impl FnMut(&egui::Context)) -> egui::FullOutput {
+        ctx.run(egui::RawInput::default(), |c| f(c))
+    }
+
+    fn root_commands(out: &egui::FullOutput) -> Vec<egui::ViewportCommand> {
+        out.viewport_output[&egui::ViewportId::ROOT]
+            .commands
+            .clone()
+    }
+
+    #[test]
+    fn the_transient_hint_is_set_once_and_then_left_alone() {
+        let ctx = egui::Context::default();
+        let vp = egui::ViewportId::from_hash_of("w");
+        let mut calls = 0;
+        for _ in 0..5 {
+            pass(&ctx, |ctx| {
+                ensure_transient_for_main(ctx, vp, |_| {
+                    calls += 1;
+                    calls == 2
+                })
+            });
+        }
+        assert_eq!(calls, 2, "retried until it took, then never again");
+    }
+
+    #[test]
+    fn the_transient_hint_gives_up_after_its_attempts() {
+        let ctx = egui::Context::default();
+        let vp = egui::ViewportId::from_hash_of("w");
+        let mut calls = 0;
+        for _ in 0..TRANSIENT_ATTEMPTS + 10 {
+            pass(&ctx, |ctx| {
+                ensure_transient_for_main(ctx, vp, |_| {
+                    calls += 1;
+                    false
+                })
+            });
+        }
+        assert_eq!(calls, TRANSIENT_ATTEMPTS);
+    }
+
+    #[test]
+    fn a_rebuilt_viewport_and_a_new_id_each_start_over() {
+        let ctx = egui::Context::default();
+        let a = egui::ViewportId::from_hash_of("a");
+        let b = egui::ViewportId::from_hash_of("b");
+        let mut calls = Vec::new();
+        let run = |ctx: &egui::Context, vp, calls: &mut Vec<String>| {
+            ensure_transient_for_main(ctx, vp, |class| {
+                calls.push(class.to_string());
+                true
+            })
+        };
+        pass(&ctx, |ctx| run(ctx, a, &mut calls));
+        pass(&ctx, |ctx| run(ctx, a, &mut calls));
+        pass(&ctx, |ctx| run(ctx, b, &mut calls));
+        // Two passes without the viewport: it was closed and is rebuilt.
+        pass(&ctx, |_| {});
+        pass(&ctx, |_| {});
+        pass(&ctx, |ctx| run(ctx, a, &mut calls));
+        assert_eq!(
+            calls,
+            vec![
+                crate::embedded_gui::wrapper_app_id(a),
+                crate::embedded_gui::wrapper_app_id(b),
+                crate::embedded_gui::wrapper_app_id(a),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_modal_dialog_hides_the_wrapper_once_and_its_end_shows_it_once() {
+        let ctx = egui::Context::default();
+        let vp = egui::ViewportId::from_hash_of("w");
+        let frame = |ctx: &egui::Context, modal: bool| {
+            pass(ctx, |ctx| {
+                if modal {
+                    note_modal_dialog(ctx);
+                }
+                let wanted = wrapper_wanted_visible(ctx, true);
+                sync_wrapper_visible(ctx, vp, wanted);
+            })
+        };
+        let visible = egui::ViewportCommand::Visible(true);
+        let hidden = egui::ViewportCommand::Visible(false);
+        assert_eq!(root_commands(&frame(&ctx, false)), vec![visible.clone()]);
+        assert!(
+            root_commands(&frame(&ctx, false)).is_empty(),
+            "no change, no command"
+        );
+        assert_eq!(root_commands(&frame(&ctx, true)), vec![hidden.clone()]);
+        assert!(root_commands(&frame(&ctx, true)).is_empty());
+        // The dialog was answered: the pass after still counts, then it shows.
+        let mut sent = Vec::new();
+        for _ in 0..3 {
+            sent.extend(root_commands(&frame(&ctx, false)));
+        }
+        assert_eq!(sent, vec![visible]);
+    }
+
+    #[test]
+    fn a_closed_editor_stays_hidden_through_a_modal() {
+        let ctx = egui::Context::default();
+        pass(&ctx, note_modal_dialog);
+        pass(&ctx, |ctx| assert!(!wrapper_wanted_visible(ctx, false)));
+        for _ in 0..3 {
+            pass(&ctx, |ctx| assert!(!wrapper_wanted_visible(ctx, false)));
+        }
+    }
+}

@@ -1871,11 +1871,6 @@ impl SlimphonicApp {
             && self.has_unsaved_work()
         {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            // The dialog lives in the main window: raise it above every
-            // plugin editor until it is answered, so it can't hide behind one.
-            ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(
-                egui::WindowLevel::AlwaysOnTop,
-            ));
             ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
             self.dialogs.quit_dialog_open = true;
         }
@@ -1899,9 +1894,6 @@ impl SlimphonicApp {
             return;
         };
         self.dialogs.quit_dialog_open = false;
-        ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(
-            egui::WindowLevel::Normal,
-        ));
         match answer {
             0 if self.save.project_dir.is_some() => match self.save_project() {
                 Ok(_) => self.quit_now(ctx),
@@ -2013,10 +2005,11 @@ mod quit_tests {
         assert!(app.dialogs.quit_dialog_open);
         let commands = &output.viewport_output[&egui::ViewportId::ROOT].commands;
         assert!(
-            commands.contains(&egui::ViewportCommand::WindowLevel(
-                egui::WindowLevel::AlwaysOnTop
-            )) && commands.contains(&egui::ViewportCommand::Focus),
-            "the main window is raised above the editors: {commands:?}"
+            commands.contains(&egui::ViewportCommand::Focus)
+                && !commands
+                    .iter()
+                    .any(|c| matches!(c, egui::ViewportCommand::WindowLevel(_))),
+            "the main window is focused and no window level is touched: {commands:?}"
         );
         // Escape is the dialog's Cancel: back to the app, still unsaved.
         let mut input = egui::RawInput::default();
@@ -2027,13 +2020,8 @@ mod quit_tests {
             repeat: false,
             modifiers: Default::default(),
         });
-        let output = ctx.run(input, |ctx| app.handle_quit_request(ctx));
+        let _ = ctx.run(input, |ctx| app.handle_quit_request(ctx));
         assert!(!app.dialogs.quit_dialog_open && !app.save.quit_allowed);
-        assert!(output.viewport_output[&egui::ViewportId::ROOT]
-            .commands
-            .contains(&egui::ViewportCommand::WindowLevel(
-                egui::WindowLevel::Normal
-            )));
         assert!(cancels_close(&frame(&mut app, &ctx, true)), "asks again");
     }
 

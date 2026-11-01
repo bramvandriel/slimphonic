@@ -148,6 +148,7 @@ Paths are relative to `src/`.
 | `ui/effects_ui/wrapper_bar_tests.rs` | Test-only: the plugin wrapper bar. |
 | `ui/effects_ui/wrapper_one_bar_tests.rs` | Test-only: one bar on every tab, Claim MIDI under Reload plugin, the Generic tab's keyboard pane. |
 | `ui/effects_ui/wrapper_consistency_tests.rs` | Test-only: one tab rule and Bypass radio across the instrument and effect wrappers. |
+| `ui/effects_ui/wrapper_modal_hide_tests.rs` | Test-only: open wrappers hide while a modal dialog shows in the main window and return once. |
 | `ui/parametric_eq_ui/analyzer_tests.rs` | Test-only: the EQ analyzer draws continuously across the FFT crossover and band-width seams. |
 | `ui/lfo_macher_ui/tests.rs` | Test-only: the LFO panel through real pointer input, the history and the window size. |
 | `ui/schrittmacher_ui/tests.rs` | Test-only: the Schrittmacher panel through real pointer input and undo. Also in `src/midi_generator/CLAUDE.md`. |
@@ -203,7 +204,6 @@ Paths are relative to `src/`.
 | `ui/effects_ui/instrument_window.rs` | The instrument editor windows: `draw_instrument_windows`, `draw_instrument_window`. |
 | `ui/triadic_synth_ui/display_tests.rs` | Test-only: the oscillator display blocks' geometry, scrollbar edits and scope ring. |
 | `ui/triadic_synth_ui/scope.rs` | What an oscillator display shows: a static waveform cycle, noise, or a live chaos phosphor trace. |
-| `ui/window_level_live_tests.rs` | Test-only, live (ignored; needs an X server and window manager): editor window level above or below the main window. |
 
 ## Fonts
 
@@ -666,10 +666,11 @@ from), and `window_placement.rs` (where every editor window opens:
 halfway between the opening click and the Tracks pane's lane area, on
 screen, or where the user last moved it this session; one
 `WindowPlacements` on `SlimphonicApp`, keyed per track instrument,
-effect slot, piano roll and automation clip; the open plugin editor stays
-above the main window while the app has the focus, `editor_window_level`,
-and stacks normally while another application does or a `confirm_modal`
-dialog shows), `widgets/` (the shared
+effect slot, piano roll and automation clip; a plugin wrapper is made
+`WM_TRANSIENT_FOR` the main window (`ensure_transient_for_main`,
+`embedded_gui::set_transient_for_main`), so it stays above the main window
+and above no other program, and it hides while a `confirm_modal` dialog shows
+in the main window (`note_modal_dialog`, `sync_wrapper_visible`)), `widgets/` (the shared
 widgets, by kind: `knob`, `panes`, `popups`, `buttons`, `waveform`,
 `dynamics`, `pill_scrollbar` (`control_pill_scrollbar`: a param-bound
 scrollbar, a pill in a black gutter, horizontal or vertical, stepped or

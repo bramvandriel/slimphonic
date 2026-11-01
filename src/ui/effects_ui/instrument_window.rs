@@ -16,8 +16,7 @@ struct InstrumentWindowFrame<'a> {
     keyboard_as_midi_enabled: bool,
     keyboard_layout: crate::computer_keyboard::KeyboardLayout,
     main_window_focused: bool,
-    /// A sample drag from the Browser is in flight, and its file.
-    browser_drag_active: bool,
+    /// The file of a sample drag from the Browser in flight.
     dragging_wav_path: Option<PathBuf>,
     /// The ROOT window's view of that drag, in screen space.
     root_drag_released: bool,
@@ -88,7 +87,6 @@ fn draw_instrument_window(
         keyboard_as_midi_enabled,
         keyboard_layout,
         main_window_focused,
-        browser_drag_active,
         ref dragging_wav_path,
         root_drag_released,
         root_global_cursor_pos,
@@ -122,7 +120,7 @@ fn draw_instrument_window(
     // The wrapper closes only once `embedded_gui` is `None` too.
     let editor_visible_now = track.view.show_editor;
     let viewport_id = track.editor_viewport_id();
-    let visible_sent_id = egui::Id::new("instrument_window_visible_sent").with(viewport_id);
+    let visible_sent_id = super::super::window_placement::wrapper_visible_sent_id(viewport_id);
     if !editor_visible_now && track.view.embedded_gui.is_none() {
         // The viewport closes; a new one starts from its builder.
         ctx.memory_mut(|m| m.data.remove::<bool>(visible_sent_id));
@@ -225,7 +223,10 @@ fn draw_instrument_window(
     // for the Drum Kit's pad drag-and-drop.
     let mut builder =
         plugin_wrapper_builder(viewport_id, format!("{} — {}", track.name, slot_label))
-            .with_visible(editor_visible_now)
+            .with_visible(super::super::window_placement::wrapper_wanted_visible(
+                ctx,
+                editor_visible_now,
+            ))
             .with_drag_and_drop(true);
     if !native_size_unknown_in_cooldown(ctx, gui_supported, native_size_hint, any_gui_destroyed_at)
     {
@@ -312,10 +313,17 @@ fn draw_instrument_window(
         // sync, sending only a change: every viewport command also
         // requests a repaint, so a per-frame send kept the app
         // repainting at the display's full rate.
-        if ctx.memory(|m| m.data.get_temp::<bool>(visible_sent_id)) != Some(editor_visible_now) {
-            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(editor_visible_now));
-            ctx.memory_mut(|m| m.data.insert_temp(visible_sent_id, editor_visible_now));
-        }
+        super::super::window_placement::sync_wrapper_visible(
+            ctx,
+            viewport_id,
+            super::super::window_placement::wrapper_wanted_visible(ctx, editor_visible_now),
+        );
+        // Above the main window, and above nothing else.
+        super::super::window_placement::ensure_transient_for_main(
+            ctx,
+            viewport_id,
+            crate::embedded_gui::set_transient_for_main,
+        );
         if !editor_visible_now {
             // Hidden but alive: nothing else to do this frame.
             return;
@@ -324,46 +332,10 @@ fn draw_instrument_window(
             placement_key,
             ctx.input(|i| i.viewport().outer_rect).map(|r| r.min),
         );
-        // Re-evaluated from *this* viewport's own frame, not the
-        // root window's: if the main window goes idle (loses
-        // focus, stops repainting -- ordinary reactive-GUI
-        // behavior), a command sent only from its own pass would
-        // never fire again, leaving whatever `WindowLevel` was
-        // last sent stuck at the OS level with nothing left to
-        // correct it. `main_window_focused || this window's own
-        // focus` covers both click-to-focus and focus-follows-
-        // mouse window managers -- a drag that's moved onto this
-        // window without a click yet (focus-follows-mouse) or
-        // still in flight from the Browser pane under click-to-
-        // focus (this window was never clicked, so the main
-        // window plausibly still has focus) must both still count.
         let this_focused = ctx.input(|i| i.focused);
         outcome
             .keys
             .feed(ctx, keyboard_as_midi_enabled, this_focused);
-        super::super::window_placement::note_window_focus(
-            ctx,
-            this_focused
-                || embedded_gui
-                    .as_mut()
-                    .is_some_and(|gui| gui.has_input_focus()),
-        );
-        let level = if browser_drag_active && (main_window_focused || this_focused) {
-            egui::WindowLevel::AlwaysOnTop
-        } else {
-            // The open editor stays above the main window while the app
-            // is in use (`editor_window_level`).
-            super::super::window_placement::editor_window_level(ctx)
-        };
-        // Sent only on a change: each send is an X11 `_NET_WM_STATE`
-        // message, and one per frame is enough window-manager churn to
-        // stop a drag in the Browser from ever passing its threshold.
-        // Keyed per viewport, since every open editor runs this.
-        let level_id = egui::Id::new("instrument_window_level_sent").with(viewport_id);
-        if ctx.memory(|m| m.data.get_temp::<egui::WindowLevel>(level_id)) != Some(level) {
-            ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(level));
-            ctx.memory_mut(|m| m.data.insert_temp(level_id, level));
-        }
         // This viewport's own local view of the in-flight
         // app-internal drag, built from the ROOT window's
         // authoritative position and release state (`root_
@@ -721,16 +693,7 @@ impl SlimphonicApp {
         // doc on `ViewportInfo::outer_rect`), while `hover_pos()` and every
         // widget rect are relative to the content area. Mixing them puts a
         // drop off by about a title bar's height.
-        // Read once, before the loop borrows `self.tracks`: every open
-        // instrument editor (any plugin is a plausible drop target) stays
-        // `WindowLevel::AlwaysOnTop` while a sample drag from the Browser
-        // is in flight, and normal stacking applies otherwise
-        // (`plans/20260920.DrumKitBrowserDragDrop.md`). Gated on a drag
-        // already under way, not on hovering the Browser: `AlwaysOnTop`
-        // also takes input from whatever it overlaps, so raising it on
-        // hover could swallow the very click that starts the drag.
-        let browser_drag_active = matches!(&self.dragging, Some(DragPayload::Wav(_)));
-        // Same reasoning, same pre-loop capture: a Drum Kit pad reads
+        // Read once, before the loop borrows `self.tracks`: a Drum Kit pad reads
         // this from inside its own separate viewport, which has no
         // access to `self.dragging` otherwise.
         let dragging_wav_path: Option<PathBuf> = match &self.dragging {
@@ -786,7 +749,6 @@ impl SlimphonicApp {
             keyboard_as_midi_enabled,
             keyboard_layout,
             main_window_focused: self.main_window_focused,
-            browser_drag_active,
             dragging_wav_path,
             root_drag_released,
             root_global_cursor_pos,

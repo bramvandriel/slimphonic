@@ -125,8 +125,6 @@ pub(super) fn draw_effect_editor_window(
             placement_key,
             ctx.input(|i| i.viewport().outer_rect).map(|r| r.min),
         );
-        // Above the main window while the app is in use, like the
-        // instrument editor; sent only on a change.
         let (gui_embedded, gui_focused) = slot
             .embedded_gui
             .lock_ignore_poison()
@@ -141,13 +139,18 @@ pub(super) fn draw_effect_editor_window(
             this_focused,
             native_shown && gui_embedded,
         );
-        super::super::window_placement::note_window_focus(ctx, this_focused || gui_focused);
-        let level = super::super::window_placement::editor_window_level(ctx);
-        let level_id = egui::Id::new("effect_window_level_sent").with(viewport_id);
-        if ctx.memory(|m| m.data.get_temp::<egui::WindowLevel>(level_id)) != Some(level) {
-            ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(level));
-            ctx.memory_mut(|m| m.data.insert_temp(level_id, level));
-        }
+        // Hidden while a modal dialog shows in the main window; above the
+        // main window and nothing else otherwise.
+        super::super::window_placement::sync_wrapper_visible(
+            ctx,
+            viewport_id,
+            super::super::window_placement::wrapper_wanted_visible(ctx, true),
+        );
+        super::super::window_placement::ensure_transient_for_main(
+            ctx,
+            viewport_id,
+            crate::embedded_gui::set_transient_for_main,
+        );
         // The same wrapper bar every editor gets (`wrapper_first_tab`).
         wrapper_bar_panel(ctx, "effect_wrapper_bar").show(ctx, |ui| {
             let call_main = |f: &mut dyn FnMut(&mut dyn crate::plugin_gui::NativeGui)| {

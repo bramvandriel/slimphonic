@@ -95,6 +95,33 @@ pub fn keep_foreign_x_errors_from_winit(cc: &eframe::CreationContext<'_>) {
 #[cfg(not(target_os = "linux"))]
 pub fn keep_foreign_x_errors_from_winit(_cc: &eframe::CreationContext<'_>) {}
 
+/// Records the main window's X11 id, the window every plugin wrapper is
+/// made transient for (`set_transient_for_main`). Call once, at app creation.
+#[cfg(target_os = "linux")]
+pub fn remember_main_window(cc: &eframe::CreationContext<'_>) {
+    use winit::raw_window_handle::{HasWindowHandle as _, RawWindowHandle};
+    let Ok(handle) = cc.window_handle() else {
+        return;
+    };
+    let id = match handle.as_raw() {
+        RawWindowHandle::Xlib(h) => h.window as u32,
+        RawWindowHandle::Xcb(h) => h.window.get(),
+        _ => return,
+    };
+    let _ = linux::MAIN_WINDOW.set(id);
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn remember_main_window(_cc: &eframe::CreationContext<'_>) {}
+
+/// Marks the window with WM_CLASS `wm_class` (a wrapper's
+/// `wrapper_app_id`) as transient for the main window: the window manager
+/// keeps it above the main window and no other program's. True once set.
+#[cfg(not(target_os = "linux"))]
+pub fn set_transient_for_main(_wm_class: &str) -> bool {
+    false
+}
+
 /// The app id (X11 WM_CLASS) of the plugin wrapper viewport `viewport_id`:
 /// unique across every window on the display (our pid plus the viewport's
 /// id), so `EmbeddedPluginGui::try_dock` can find the wrapper's X11 window
@@ -217,6 +244,81 @@ mod linux {
     };
     use x11rb::protocol::Event;
     use x11rb::rust_connection::RustConnection;
+    use x11rb::wrapper::ConnectionExt as _;
+
+    /// The window with WM_CLASS class `class` among the root's
+    /// descendants down to `MAX_CLIENT_DEPTH`, one pipelined round trip
+    /// per level. Only windows without a WM_CLASS (window-manager
+    /// frames) are descended into.
+    pub(super) fn find_window_by_class(
+        conn: &impl x11rb::connection::Connection,
+        root: u32,
+        class: &str,
+    ) -> Option<u32> {
+        let mut level = vec![root];
+        for _ in 0..MAX_CLIENT_DEPTH {
+            let tree_cookies: Vec<_> = level.iter().map(|&w| conn.query_tree(w)).collect();
+            let children: Vec<u32> = tree_cookies
+                .into_iter()
+                .filter_map(|cookie| cookie.ok()?.reply().ok())
+                .flat_map(|tree| tree.children)
+                .collect();
+            let class_cookies: Vec<_> = children
+                .iter()
+                .map(|&w| conn.get_property(false, w, AtomEnum::WM_CLASS, AtomEnum::STRING, 0, 256))
+                .collect();
+            let mut frames = Vec::new();
+            for (&window, cookie) in children.iter().zip(class_cookies) {
+                match cookie.ok().and_then(|c| c.reply().ok()) {
+                    Some(reply) if !reply.value.is_empty() => {
+                        if super::wm_class_is(&reply.value, class) {
+                            return Some(window);
+                        }
+                    }
+                    _ => frames.push(window),
+                }
+            }
+            level = frames;
+        }
+        None
+    }
+
+    /// The main window's X11 id, recorded once at startup.
+    pub(super) static MAIN_WINDOW: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+
+    /// One connection for every wrapper's transient hint, opened on first use.
+    fn hint_connection() -> Option<&'static std::sync::Mutex<(RustConnection, u32)>> {
+        static CONN: std::sync::OnceLock<Option<std::sync::Mutex<(RustConnection, u32)>>> =
+            std::sync::OnceLock::new();
+        CONN.get_or_init(|| {
+            let (conn, screen_num) = x11rb::connect(None).ok()?;
+            let root = conn.setup().roots[screen_num].root;
+            Some(std::sync::Mutex::new((conn, root)))
+        })
+        .as_ref()
+    }
+
+    pub fn set_transient_for_main(wm_class: &str) -> bool {
+        let Some(&main) = MAIN_WINDOW.get() else {
+            return false;
+        };
+        let Some(conn) = hint_connection() else {
+            return false;
+        };
+        let guard = crate::lock::LockIgnorePoison::lock_ignore_poison(conn);
+        let (conn, root) = &*guard;
+        let Some(wrapper) = find_window_by_class(conn, *root, wm_class) else {
+            return false;
+        };
+        let set = conn.change_property32(
+            x11rb::protocol::xproto::PropMode::REPLACE,
+            wrapper,
+            AtomEnum::WM_TRANSIENT_FOR,
+            AtomEnum::WINDOW,
+            &[main],
+        );
+        set.is_ok() && conn.flush().is_ok()
+    }
 
     /// winit sets the wrapper's WM_CLASS before the viewport's first frame
     /// runs, so the first lookup normally succeeds; a few more cover a
@@ -641,7 +743,7 @@ mod linux {
                 return false;
             }
             self.dock_attempts += 1;
-            let Some(wrapper) = self.find_window_by_class(wm_class) else {
+            let Some(wrapper) = find_window_by_class(&self.conn, self.root, wm_class) else {
                 gui_debug!(
                     "companion {:#x}: no window with WM_CLASS {wm_class:?} (attempt {})",
                     self.win_id,
@@ -683,48 +785,6 @@ mod linux {
         /// Not docked yet, with `try_dock` attempts left.
         pub fn docking(&self) -> bool {
             self.docked_in.is_none() && self.dock_attempts < MAX_DOCK_ATTEMPTS
-        }
-
-        /// The window with WM_CLASS class `class` among the root's
-        /// descendants down to `MAX_CLIENT_DEPTH`, one pipelined round trip
-        /// per level. Only windows without a WM_CLASS (window-manager
-        /// frames) are descended into.
-        fn find_window_by_class(&self, class: &str) -> Option<u32> {
-            let mut level = vec![self.root];
-            for _ in 0..MAX_CLIENT_DEPTH {
-                let tree_cookies: Vec<_> = level.iter().map(|&w| self.conn.query_tree(w)).collect();
-                let children: Vec<u32> = tree_cookies
-                    .into_iter()
-                    .filter_map(|cookie| cookie.ok()?.reply().ok())
-                    .flat_map(|tree| tree.children)
-                    .collect();
-                let class_cookies: Vec<_> = children
-                    .iter()
-                    .map(|&w| {
-                        self.conn.get_property(
-                            false,
-                            w,
-                            AtomEnum::WM_CLASS,
-                            AtomEnum::STRING,
-                            0,
-                            256,
-                        )
-                    })
-                    .collect();
-                let mut frames = Vec::new();
-                for (&window, cookie) in children.iter().zip(class_cookies) {
-                    match cookie.ok().and_then(|c| c.reply().ok()) {
-                        Some(reply) if !reply.value.is_empty() => {
-                            if super::wm_class_is(&reply.value, class) {
-                                return Some(window);
-                            }
-                        }
-                        _ => frames.push(window),
-                    }
-                }
-                level = frames;
-            }
-            None
         }
 
         /// Unmaps without destroying, so a re-show is cheap. Only for the
@@ -1031,7 +1091,7 @@ mod linux {
 }
 
 #[cfg(target_os = "linux")]
-pub use linux::EmbeddedPluginGui;
+pub use linux::{set_transient_for_main, EmbeddedPluginGui};
 
 #[cfg(test)]
 mod tests {
