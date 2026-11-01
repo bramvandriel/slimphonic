@@ -437,8 +437,25 @@ impl AudioState {
         let er_gain = 1.0 - distance * 0.7;
 
         let n = in_l.len().min(in_r.len()).min(out_l.len()).min(out_r.len());
+        // The line gains cost a `powf` each, so they are computed at the block's
+        // first and last Size and stepped linearly between; with Size still the
+        // step is 0 and every sample gets exactly the per-sample value.
+        let mut size_probe = self.size_smoother;
+        let first_size = size_probe.tick();
+        for _ in 1..n {
+            size_probe.tick();
+        }
+        let mut gains = self.tank.line_gains(first_size, rt60);
+        let last_gains = self.tank.line_gains(size_probe.value(), rt60);
+        let steps = n.saturating_sub(1).max(1) as f32;
+        let gain_steps: [f32; NUM_CHANNELS] =
+            std::array::from_fn(|k| (last_gains[k] - gains[k]) / steps);
+        let first_gains = gains;
         for i in 0..n {
             let size = self.size_smoother.tick();
+            for k in 0..NUM_CHANNELS {
+                gains[k] = first_gains[k] + gain_steps[k] * i as f32;
+            }
             // A floor above 0: reading a delay line before it's been written
             // that far back returns stale content, not silence.
             let predelay_samples = self.predelay_smoother.tick().max(1.0);
@@ -461,7 +478,7 @@ impl AudioState {
 
             let channels = self
                 .tank
-                .process(net_in_l, net_in_r, size, rt60, mod_rate, mod_depth);
+                .process(net_in_l, net_in_r, size, &gains, mod_rate, mod_depth);
 
             // Width blends the 8-channel mono sum (0) with a decorrelated
             // even/odd split (1).
@@ -473,7 +490,12 @@ impl AudioState {
             let tail_r = mono_sum * (1.0 - width) + odd_sum * width;
 
             let shimmer_src = (tail_l + tail_r) * 0.5;
-            self.shimmer_feedback = self.pitch_shifter.process(shimmer_src) * shimmer_amount;
+            self.shimmer_feedback = if shimmer_amount > 0.0 {
+                self.pitch_shifter.process(shimmer_src) * shimmer_amount
+            } else {
+                self.pitch_shifter.write_only(shimmer_src);
+                0.0
+            };
 
             // Only the wet output is ducked: the tank keeps building, so
             // the tail is there in full when the input lets go.

@@ -124,25 +124,10 @@ impl TankLine {
         }
     }
 
-    fn set_damping(&mut self, hf_damping: f32, lf_damping: f32, sample_rate: f32) {
-        let hf_coeffs = biquad::BiquadCoeffs::from_params(
-            &biquad::FilterParams {
-                kind: biquad::FilterKind::HighShelf,
-                freq_hz: HF_DAMPING_FREQ_HZ,
-                gain_db: damping_gain_db(hf_damping),
-                q: std::f32::consts::FRAC_1_SQRT_2,
-            },
-            sample_rate,
-        );
-        let lf_coeffs = biquad::BiquadCoeffs::from_params(
-            &biquad::FilterParams {
-                kind: biquad::FilterKind::LowShelf,
-                freq_hz: LF_DAMPING_FREQ_HZ,
-                gain_db: damping_gain_db(lf_damping),
-                q: std::f32::consts::FRAC_1_SQRT_2,
-            },
-            sample_rate,
-        );
+    fn set_damping(
+        &mut self,
+        (hf_coeffs, lf_coeffs): (biquad::BiquadCoeffs, biquad::BiquadCoeffs),
+    ) {
         self.hf_damp.set_coeffs(hf_coeffs);
         self.lf_damp.set_coeffs(lf_coeffs);
     }
@@ -208,10 +193,38 @@ impl Tank {
         Self { lines, sample_rate }
     }
 
+    /// One coefficient pair for every line: today every line damps alike.
     pub fn set_damping(&mut self, hf_damping: f32, lf_damping: f32) {
+        let hf_coeffs = biquad::BiquadCoeffs::from_params(
+            &biquad::FilterParams {
+                kind: biquad::FilterKind::HighShelf,
+                freq_hz: HF_DAMPING_FREQ_HZ,
+                gain_db: damping_gain_db(hf_damping),
+                q: std::f32::consts::FRAC_1_SQRT_2,
+            },
+            self.sample_rate,
+        );
+        let lf_coeffs = biquad::BiquadCoeffs::from_params(
+            &biquad::FilterParams {
+                kind: biquad::FilterKind::LowShelf,
+                freq_hz: LF_DAMPING_FREQ_HZ,
+                gain_db: damping_gain_db(lf_damping),
+                q: std::f32::consts::FRAC_1_SQRT_2,
+            },
+            self.sample_rate,
+        );
         for line in &mut self.lines {
-            line.set_damping(hf_damping, lf_damping, self.sample_rate);
+            line.set_damping((hf_coeffs, lf_coeffs));
         }
+    }
+
+    /// Each line's round-trip gain at `size`, for [`Self::process`]: a `powf`
+    /// per line, so the caller computes it per block, not per sample.
+    pub fn line_gains(&self, size: f32, rt60_seconds: f32) -> [f32; NUM_CHANNELS] {
+        std::array::from_fn(|i| {
+            let delay_seconds = self.lines[i].base_delay_samples * size / self.sample_rate;
+            per_line_gain(delay_seconds, rt60_seconds)
+        })
     }
 
     pub fn reset(&mut self) {
@@ -230,7 +243,8 @@ impl Tank {
     }
 
     /// One sample tick: inject the inputs (alternating channel and sign),
-    /// read every line, Householder-mix, apply each line's RT60 gain,
+    /// read every line, Householder-mix, apply each line's RT60 gain
+    /// (`gains`, from [`Self::line_gains`]),
     /// write back damped, and return the 8 raw line outputs for the
     /// caller's Width blend.
     #[allow(clippy::too_many_arguments)]
@@ -239,7 +253,7 @@ impl Tank {
         input_l: f32,
         input_r: f32,
         size: f32,
-        rt60_seconds: f32,
+        gains: &[f32; NUM_CHANNELS],
         mod_rate_hz: f32,
         mod_depth: f32,
     ) -> [f32; NUM_CHANNELS] {
@@ -261,11 +275,7 @@ impl Tank {
         for (i, line) in self.lines.iter_mut().enumerate() {
             let sign = if i % 2 == 0 { 1.0 } else { -1.0 };
             let injected = if i % 2 == 0 { input_l } else { input_r } * sign;
-            let delay_seconds = line.base_delay_samples * size / self.sample_rate;
-            line.feed(
-                mixed[i] + injected,
-                per_line_gain(delay_seconds, rt60_seconds),
-            );
+            line.feed(mixed[i] + injected, gains[i]);
         }
 
         outputs
@@ -356,6 +366,14 @@ impl PitchShifterUp {
         let out = self.line.read(delay_a) * env_a + self.line.read(delay_b) * env_b;
         self.phase = (self.phase + 1.0) % self.period_samples;
         out
+    }
+
+    /// What [`Self::process`] does to the state, without the reads: at
+    /// Shimmer 0 the output is unused, but the line stays filled and the
+    /// grains move on, so turning Shimmer up sounds as it always did.
+    pub fn write_only(&mut self, input: f32) {
+        self.line.write(input);
+        self.phase = (self.phase + 1.0) % self.period_samples;
     }
 
     pub fn reset(&mut self) {
@@ -581,11 +599,12 @@ mod tests {
     #[test]
     fn tank_settles_to_silence_from_an_impulse_and_never_blows_up() {
         let mut tank = Tank::new(48_000.0);
+        let gains = tank.line_gains(1.0, 1.5);
         tank.set_damping(0.3, 0.1);
         let mut peak = 0.0f32;
         for i in 0..96_000 {
             let input = if i == 0 { 1.0 } else { 0.0 };
-            let outputs = tank.process(input, input, 1.0, 1.5, 0.3, 0.4);
+            let outputs = tank.process(input, input, 1.0, &gains, 0.3, 0.4);
             for o in outputs {
                 assert!(o.is_finite(), "tank output went non-finite at sample {i}");
                 peak = peak.max(o.abs());
@@ -596,7 +615,7 @@ mod tests {
         // silence, not be sustaining forever.
         let mut tail_peak = 0.0f32;
         for _ in 0..4800 {
-            for o in tank.process(0.0, 0.0, 1.0, 1.5, 0.3, 0.4) {
+            for o in tank.process(0.0, 0.0, 1.0, &gains, 0.3, 0.4) {
                 tail_peak = tail_peak.max(o.abs());
             }
         }
@@ -613,12 +632,13 @@ mod tests {
         // can show before the shortest delay (~23ms); 200ms is past several
         // round trips of the longest (53ms).
         let mut tank = Tank::new(48_000.0);
+        let gains = tank.line_gains(1.0, 3.0);
         tank.set_damping(0.0, 0.0);
         let mut touched = [false; NUM_CHANNELS];
         for i in 0..9_600 {
             // 200ms @ 48kHz
             let input = if i == 0 { 1.0 } else { 0.0 };
-            let outputs = tank.process(input, input, 1.0, 3.0, 0.0, 0.0);
+            let outputs = tank.process(input, input, 1.0, &gains, 0.0, 0.0);
             for (t, o) in touched.iter_mut().zip(outputs) {
                 if o.abs() > 1e-6 {
                     *t = true;
