@@ -380,29 +380,35 @@ mod audition_expression_tests {
             [
                 LiveEvent::NoteOn {
                     note: 60,
-                    velocity: 100
+                    velocity: 100,
+                    channel: 0
                 },
                 LiveEvent::NoteExpression {
                     note: 60,
                     kind: NoteExpressionKind::Pan,
-                    value: 0.5
+                    value: 0.5,
+                    channel: 0
                 },
                 LiveEvent::NoteExpression {
                     note: 60,
                     kind: NoteExpressionKind::Pressure,
-                    value: 0.25
+                    value: 0.25,
+                    channel: 0
                 },
                 LiveEvent::NoteOn {
                     note: 64,
-                    velocity: 100
+                    velocity: 100,
+                    channel: 0
                 },
                 LiveEvent::NoteOffVelocity {
                     note: 60,
-                    velocity: 90
+                    velocity: 90,
+                    channel: 0
                 },
                 LiveEvent::NoteOffVelocity {
                     note: 64,
-                    velocity: 64
+                    velocity: 64,
+                    channel: 0
                 },
             ]
         );
@@ -675,10 +681,26 @@ mod strip_key_tests {
         let on = |note| NoteOn {
             note,
             velocity: 100,
+            channel: 0,
         };
         assert_eq!(step(Some(60)), vec![on(60)]);
         assert_eq!(step(Some(60)), vec![], "holding is silent");
-        assert_eq!(step(Some(62)), vec![NoteOff { note: 60 }, on(62)]);
-        assert_eq!(step(None), vec![NoteOff { note: 62 }]);
+        assert_eq!(
+            step(Some(62)),
+            vec![
+                NoteOff {
+                    note: 60,
+                    channel: 0
+                },
+                on(62)
+            ]
+        );
+        assert_eq!(
+            step(None),
+            vec![NoteOff {
+                note: 62,
+                channel: 0
+            }]
+        );
     }
 }

@@ -2364,12 +2364,16 @@ fn live_events_reach_the_instrument_at_their_arrival_offsets() {
         crate::live_events::LiveEvent::NoteOn {
             note: 60,
             velocity: 100,
+            channel: 0,
         },
         prev + 2 * ms,
         crate::live_events::LiveSource::NONE,
     );
     track.live_events.push_at(
-        crate::live_events::LiveEvent::NoteOff { note: 60 },
+        crate::live_events::LiveEvent::NoteOff {
+            note: 60,
+            channel: 0,
+        },
         prev + 7 * ms,
         crate::live_events::LiveSource::NONE,
     );
@@ -4354,8 +4358,12 @@ fn the_live_event_drain_marks_events_live() {
         LiveEvent::NoteOn {
             note: 60,
             velocity: 100,
+            channel: 0,
         },
-        LiveEvent::NoteOff { note: 60 },
+        LiveEvent::NoteOff {
+            note: 60,
+            channel: 0,
+        },
         LiveEvent::PitchBend(9000),
         LiveEvent::ControlChange { cc: 1, value: 5 },
     ] {

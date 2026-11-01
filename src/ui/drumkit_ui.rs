@@ -2602,10 +2602,11 @@ mod pad_grid_tests {
         let on = LiveEvent::NoteOn {
             note,
             velocity: 100,
+            channel: 0,
         };
         assert_eq!(frame(0.1, Some(true)), vec![on], "the press");
         assert_eq!(frame(0.2, None), vec![], "held: nothing more");
-        let off = LiveEvent::NoteOff { note };
+        let off = LiveEvent::NoteOff { note, channel: 0 };
         assert_eq!(frame(0.3, Some(false)), vec![off], "the release");
         assert_eq!(frame(0.4, None), vec![], "and nothing after");
     }

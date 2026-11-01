@@ -16,34 +16,45 @@ pub(crate) struct Released {
     pub device: u16,
     pub channel: u8,
     pub note: u8,
+    /// The channel the instrument received the note-on on.
+    pub instrument_channel: u8,
     pub handles: Vec<Arc<TrackHandle>>,
 }
 
 #[derive(Default)]
 pub(crate) struct HeldNotes {
-    held: HashMap<Key, Vec<Arc<TrackHandle>>>,
+    held: HashMap<Key, (u8, Vec<Arc<TrackHandle>>)>,
 }
 
 impl HeldNotes {
     /// Records a note-on that went to `handles`; a repeated note-on adds the
-    /// tracks it reached this time.
+    /// tracks it reached this time. `instrument_channel` is the channel the
+    /// instrument received it on, which the note-off must reuse.
     pub(crate) fn note_on(
         &mut self,
         device: u16,
         channel: u8,
         note: u8,
+        instrument_channel: u8,
         handles: &[Arc<TrackHandle>],
     ) {
         let entry = self.held.entry((device, channel, note)).or_default();
+        entry.0 = instrument_channel;
         for handle in handles {
-            if !entry.iter().any(|h| Arc::ptr_eq(h, handle)) {
-                entry.push(handle.clone());
+            if !entry.1.iter().any(|h| Arc::ptr_eq(h, handle)) {
+                entry.1.push(handle.clone());
             }
         }
     }
 
-    /// The tracks the matching note-on went to (none if it was not held).
-    pub(crate) fn note_off(&mut self, device: u16, channel: u8, note: u8) -> Vec<Arc<TrackHandle>> {
+    /// The instrument channel and tracks the matching note-on went to (none
+    /// if it was not held).
+    pub(crate) fn note_off(
+        &mut self,
+        device: u16,
+        channel: u8,
+        note: u8,
+    ) -> (u8, Vec<Arc<TrackHandle>>) {
         self.held
             .remove(&(device, channel, note))
             .unwrap_or_default()
@@ -62,12 +73,15 @@ impl HeldNotes {
         let keys: Vec<Key> = self.held.keys().filter(|k| pick(k)).copied().collect();
         keys.into_iter()
             .filter_map(|key| {
-                self.held.remove(&key).map(|handles| Released {
-                    device: key.0,
-                    channel: key.1,
-                    note: key.2,
-                    handles,
-                })
+                self.held
+                    .remove(&key)
+                    .map(|(instrument_channel, handles)| Released {
+                        device: key.0,
+                        channel: key.1,
+                        note: key.2,
+                        instrument_channel,
+                        handles,
+                    })
             })
             .collect()
     }
@@ -77,3 +91,6 @@ impl HeldNotes {
         self.held.is_empty()
     }
 }
+
+#[cfg(test)]
+mod tests;

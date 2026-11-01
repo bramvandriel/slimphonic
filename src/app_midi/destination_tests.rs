@@ -200,7 +200,8 @@ fn the_audition_plays_the_destination_and_lights_the_keys() {
                 case.drain(idx),
                 vec![NoteOn {
                     note: 60,
-                    velocity: 100
+                    velocity: 100,
+                    channel: 0
                 }]
             );
         }
@@ -250,9 +251,13 @@ fn a_focus_change_releases_every_destination() {
                 vec![
                     NoteOn {
                         note: 60,
-                        velocity: 100
+                        velocity: 100,
+                        channel: 0
                     },
-                    NoteOff { note: 60 }
+                    NoteOff {
+                        note: 60,
+                        channel: 0
+                    }
                 ]
             );
         }

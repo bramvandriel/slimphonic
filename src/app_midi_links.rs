@@ -1346,13 +1346,22 @@ mod automation_record_tests {
                 LiveEvent::NoteOn {
                     note: 60,
                     velocity: 90,
+                    channel: 0,
                 },
                 1.0,
             ),
             None,
         );
-        r.app
-            .record_captured(note(LiveEvent::NoteOff { note: 60 }, 2.0), None);
+        r.app.record_captured(
+            note(
+                LiveEvent::NoteOff {
+                    note: 60,
+                    channel: 0,
+                },
+                2.0,
+            ),
+            None,
+        );
         move_at_beat(&mut r.app, 64, 1);
         let depth = r.app.app_undo_stack.len();
         stop(&mut r.app);

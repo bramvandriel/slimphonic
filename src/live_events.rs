@@ -24,23 +24,29 @@ use std::sync::Mutex;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum LiveEvent {
+    /// `channel` on the note events: the channel the instrument receives
+    /// (0..15); 0 except for an MPE device's member notes.
     NoteOn {
         note: u8,
         velocity: u8,
+        channel: u8,
     },
     NoteOff {
         note: u8,
+        channel: u8,
     },
     /// A note-off with a release velocity (a clip audition, which plays a
     /// clip's notes through this ring).
     NoteOffVelocity {
         note: u8,
         velocity: u8,
+        channel: u8,
     },
     /// A note expression for the sounding `note`, sent right after its
     /// note-on (a clip audition).
     NoteExpression {
         note: u8,
+        channel: u8,
         kind: crate::midi_clip::NoteExpressionKind,
         value: f32,
     },
@@ -254,7 +260,16 @@ impl Default for LiveEventQueue {
 impl LiveEventQueue {
     pub fn new() -> Self {
         let slots: Vec<UnsafeCell<(LiveEvent, u64, LiveSource)>> = (0..CAPACITY)
-            .map(|_| UnsafeCell::new((LiveEvent::NoteOff { note: 0 }, 0, LiveSource::NONE)))
+            .map(|_| {
+                UnsafeCell::new((
+                    LiveEvent::NoteOff {
+                        note: 0,
+                        channel: 0,
+                    },
+                    0,
+                    LiveSource::NONE,
+                ))
+            })
             .collect();
         Self {
             slots: slots.into_boxed_slice(),
@@ -325,6 +340,11 @@ mod tests {
     use super::*;
     use std::sync::Arc;
 
+    #[test]
+    fn a_live_event_stays_small_enough_to_copy_through_the_ring() {
+        assert!(std::mem::size_of::<LiveEvent>() <= 12);
+    }
+
     /// Step 5.3: an event lands as far into the next block as it arrived
     /// after the previous block's start, clamped into the block.
     #[test]
@@ -358,19 +378,24 @@ mod tests {
             LiveEvent::NoteOn {
                 note: 1,
                 velocity: 1,
+                channel: 0,
             },
             42,
             LiveSource::NONE,
         );
         let before = now_ns();
-        q.push(LiveEvent::NoteOff { note: 1 });
+        q.push(LiveEvent::NoteOff {
+            note: 1,
+            channel: 0,
+        });
         let after = now_ns();
         assert_eq!(
             q.pop_timed(),
             Some((
                 LiveEvent::NoteOn {
                     note: 1,
-                    velocity: 1
+                    velocity: 1,
+                    channel: 0
                 },
                 42,
                 LiveSource::NONE
@@ -386,18 +411,29 @@ mod tests {
         q.push(LiveEvent::NoteOn {
             note: 60,
             velocity: 100,
+            channel: 0,
         });
         q.push(LiveEvent::PitchBend(8192));
-        q.push(LiveEvent::NoteOff { note: 60 });
+        q.push(LiveEvent::NoteOff {
+            note: 60,
+            channel: 0,
+        });
         assert_eq!(
             q.pop(),
             Some(LiveEvent::NoteOn {
                 note: 60,
-                velocity: 100
+                velocity: 100,
+                channel: 0
             })
         );
         assert_eq!(q.pop(), Some(LiveEvent::PitchBend(8192)));
-        assert_eq!(q.pop(), Some(LiveEvent::NoteOff { note: 60 }));
+        assert_eq!(
+            q.pop(),
+            Some(LiveEvent::NoteOff {
+                note: 60,
+                channel: 0
+            })
+        );
         assert_eq!(q.pop(), None);
     }
 
@@ -408,6 +444,7 @@ mod tests {
             q.push(LiveEvent::NoteOn {
                 note: (i % 128) as u8,
                 velocity: 1,
+                channel: 0,
             });
         }
         assert_eq!(q.dropped(), 5);
@@ -453,6 +490,7 @@ mod tests {
                         q.push(LiveEvent::NoteOn {
                             note: p,
                             velocity: (i % 128) as u8,
+                            channel: 0,
                         });
                     }
                 })
@@ -489,8 +527,9 @@ mod tests {
                             LiveEvent::NoteOn {
                                 note,
                                 velocity: 100,
+                                channel: 0,
                             },
-                            LiveEvent::NoteOff { note },
+                            LiveEvent::NoteOff { note, channel: 0 },
                         ] {
                             // Stay clear of the full ring (two producers
                             // can each pass the check) so nothing drops.
@@ -519,7 +558,7 @@ mod tests {
                     ons[note as usize] += 1;
                     popped += 1;
                 }
-                Some(LiveEvent::NoteOff { note }) => {
+                Some(LiveEvent::NoteOff { note, .. }) => {
                     assert!(last_on[note as usize], "off without its on");
                     last_on[note as usize] = false;
                     offs[note as usize] += 1;

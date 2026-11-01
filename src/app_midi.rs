@@ -2028,6 +2028,7 @@ mod group_midi_tests {
         let on = vec![NoteOn {
             note: 60,
             velocity: 100,
+            channel: 0,
         }];
         assert_eq!(drain(&app, a), on);
         assert_eq!(drain(&app, b), on);
@@ -2103,7 +2104,8 @@ mod group_midi_tests {
                 drain(&app, idx),
                 vec![NoteOn {
                     note: 64,
-                    velocity: 90
+                    velocity: 90,
+                    channel: 0
                 }]
             );
         }
@@ -2115,7 +2117,13 @@ mod group_midi_tests {
             |ts, p| ts.iter().for_each(|t| t.note_off(p)),
         );
         for idx in [a, b] {
-            assert_eq!(drain(&app, idx), vec![NoteOff { note: 64 }]);
+            assert_eq!(
+                drain(&app, idx),
+                vec![NoteOff {
+                    note: 64,
+                    channel: 0
+                }]
+            );
         }
     }
 }

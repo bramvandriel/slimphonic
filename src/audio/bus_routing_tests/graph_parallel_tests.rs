@@ -789,6 +789,7 @@ fn live_events_reach_the_instrument_with_the_graph_on() {
         crate::live_events::LiveEvent::NoteOn {
             note: 60,
             velocity: 100,
+            channel: 0,
         },
         crate::live_events::now_ns(),
         crate::live_events::LiveSource::NONE,

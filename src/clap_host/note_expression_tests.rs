@@ -35,9 +35,9 @@ fn seen(state: &FakeState) -> Vec<SeenNoteEvent> {
 fn a_note_with_pan_tuning_and_pressure_sends_the_note_on_three_expressions_and_the_note_off() {
     let (state, mut synth) = instrument();
     synth.note_on_at(60, 100, 0, 40, false);
-    synth.note_expression_at(60, 0, -1, NoteExpressionKind::Pan, 0.5, 40);
-    synth.note_expression_at(60, 0, -1, NoteExpressionKind::Tuning, 2.0, 40);
-    synth.note_expression_at(60, 0, -1, NoteExpressionKind::Pressure, 0.3, 40);
+    synth.note_expression_at(60, 0, -1, NoteExpressionKind::Pan, 0.5, 40, false);
+    synth.note_expression_at(60, 0, -1, NoteExpressionKind::Tuning, 2.0, 40, false);
+    synth.note_expression_at(60, 0, -1, NoteExpressionKind::Pressure, 0.3, 40, false);
     synth.note_off_at(60, 100, 0, 200, false);
     render(&mut synth);
     let events = seen(&state);
@@ -96,9 +96,9 @@ fn a_block_full_of_notes_with_three_expressions_each_loses_no_event() {
         let key = 20 + i;
         let at = i as u32 * 4;
         synth.note_on_at(key, 100, 0, at, false);
-        synth.note_expression_at(key, 0, -1, NoteExpressionKind::Pan, -1.0, at);
-        synth.note_expression_at(key, 0, -1, NoteExpressionKind::Tuning, 1.0, at);
-        synth.note_expression_at(key, 0, -1, NoteExpressionKind::Pressure, 1.0, at);
+        synth.note_expression_at(key, 0, -1, NoteExpressionKind::Pan, -1.0, at, false);
+        synth.note_expression_at(key, 0, -1, NoteExpressionKind::Tuning, 1.0, at, false);
+        synth.note_expression_at(key, 0, -1, NoteExpressionKind::Pressure, 1.0, at, false);
         synth.note_off_at(key, 64, 0, at + 2, false);
     }
     render(&mut synth);
@@ -130,7 +130,7 @@ fn an_expression_for_a_midi_dialect_instrument_is_dropped() {
         CLAP_NOTE_DIALECT_MIDI
     );
     synth.note_on_at(60, 100, 0, 0, false);
-    synth.note_expression_at(60, 0, -1, NoteExpressionKind::Pan, 0.5, 0);
+    synth.note_expression_at(60, 0, -1, NoteExpressionKind::Pan, 0.5, 0, false);
     render(&mut synth);
     assert!(
         seen(&state).is_empty(),
@@ -255,4 +255,65 @@ fn a_block_of_1024_ons_and_300_offs_on_3_channels() {
     });
     assert_eq!((allocs, frees), (0, 0));
     assert_eq!(dropped(&mut synth), 0);
+}
+
+#[test]
+fn live_events_on_channel_3_reach_the_plugin_on_channel_3_and_the_expression_is_live() {
+    use crate::live_events::{BlockCapture, LiveEvent, LiveSource, LiveTiming};
+    let (state, synth) = instrument();
+    let track = crate::audio::TrackHandle::new(1);
+    track.set_instrument(Some(synth));
+    for event in [
+        LiveEvent::NoteOn {
+            note: 60,
+            velocity: 100,
+            channel: 3,
+        },
+        LiveEvent::NoteExpression {
+            note: 60,
+            channel: 3,
+            kind: NoteExpressionKind::Pressure,
+            value: 0.5,
+        },
+        LiveEvent::NoteOff {
+            note: 60,
+            channel: 3,
+        },
+    ] {
+        track.live_events.push_at(event, 0, LiveSource::NONE);
+    }
+    {
+        let mut slot = track.instrument.lock_for_test();
+        track.drain_live_events(
+            slot.as_mut().unwrap().as_mut(),
+            &LiveTiming::IMMEDIATE,
+            &BlockCapture::NONE,
+        );
+        render(slot.as_mut().unwrap());
+    }
+    let summary: Vec<(u16, i16, bool)> = seen(&state)
+        .iter()
+        .map(|e| (e.event_type, e.channel, e.flags & CLAP_EVENT_IS_LIVE != 0))
+        .collect();
+    assert_eq!(
+        summary,
+        [
+            (CLAP_EVENT_NOTE_ON, 3, true),
+            (CLAP_EVENT_NOTE_EXPRESSION, 3, true),
+            (CLAP_EVENT_NOTE_OFF, 3, true),
+        ]
+    );
+}
+
+#[test]
+fn a_placed_notes_expression_is_not_flagged_live() {
+    let (state, mut synth) = instrument();
+    synth.note_on_at(60, 100, 0, 0, false);
+    synth.note_expression_at(60, 0, -1, NoteExpressionKind::Pan, 0.5, 0, false);
+    render(&mut synth);
+    let expression = seen(&state)
+        .into_iter()
+        .find(|e| e.event_type == CLAP_EVENT_NOTE_EXPRESSION)
+        .unwrap();
+    assert_eq!(expression.flags & CLAP_EVENT_IS_LIVE, 0);
 }

@@ -183,7 +183,7 @@ const MAX_FILE_LINES: usize = 4000;
 const OVERSIZED: &[(&str, usize, &str)] = &[
     (
         "audio/bus_routing_tests.rs",
-        4755,
+        4763,
         "test-only: the routing suite, one fixture shared by all",
     ),
     (

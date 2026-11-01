@@ -131,7 +131,7 @@ fn offs(events: &[LiveEvent]) -> Vec<u8> {
     let mut v: Vec<u8> = events
         .iter()
         .filter_map(|e| match e {
-            NoteOff { note } => Some(*note),
+            NoteOff { note, .. } => Some(*note),
             _ => None,
         })
         .collect();

@@ -230,11 +230,12 @@ impl crate::instrument::Instrument for ClapInstrument {
         kind: crate::midi_clip::NoteExpressionKind,
         value: f32,
         offset_frames: u32,
+        live: bool,
     ) {
         let (expression_id, value) = expression_to_clap(kind, value);
         self.queue(
             offset_frames,
-            false,
+            live,
             QueuedKind::Expression {
                 key: note,
                 channel: channel & 0x0F,

@@ -105,7 +105,7 @@ pub struct TrackHandle {
     /// The instrument in this track's slot. Only the audio thread (and
     /// rare main-thread operations) lock this; live events go through
     /// `live_events`.
-    pub(super) instrument: AudioMutex<Option<Box<dyn Instrument>>>,
+    pub(crate) instrument: AudioMutex<Option<Box<dyn Instrument>>>,
     /// Which of the 128 notes is sounding — lit up in the piano roll.
     pub(super) active_notes: [AtomicBool; 128],
     /// Per pitch: the absolute sample at which the currently-sounding
@@ -195,7 +195,7 @@ pub struct TrackHandle {
     /// drained by the audio thread while it holds `instrument` — see
     /// `live_events`. Nothing outside the callback locks `instrument`
     /// for a live event any more.
-    pub(super) live_events: crate::live_events::LiveEventQueue,
+    pub(crate) live_events: crate::live_events::LiveEventQueue,
     /// The current instrument's lock-free GUI readouts (Sampler
     /// playhead). Replaced only by `set_instrument`; the audio thread
     /// never touches this mutex.
@@ -878,7 +878,11 @@ impl TrackHandle {
     pub fn note_on_from(&self, source: crate::live_events::LiveSource, note: u8, velocity: u8) {
         self.mark_note_on(note);
         self.live_events.push_from(
-            crate::live_events::LiveEvent::NoteOn { note, velocity },
+            crate::live_events::LiveEvent::NoteOn {
+                note,
+                velocity,
+                channel: 0,
+            },
             source,
         );
     }
@@ -887,7 +891,11 @@ impl TrackHandle {
     pub fn note_off_velocity(&self, note: u8, velocity: u8) {
         self.mark_note_off(note);
         self.live_events.push_from(
-            crate::live_events::LiveEvent::NoteOffVelocity { note, velocity },
+            crate::live_events::LiveEvent::NoteOffVelocity {
+                note,
+                velocity,
+                channel: 0,
+            },
             crate::live_events::LiveSource::NONE,
         );
     }
@@ -900,7 +908,12 @@ impl TrackHandle {
         value: f32,
     ) {
         self.live_events.push_from(
-            crate::live_events::LiveEvent::NoteExpression { note, kind, value },
+            crate::live_events::LiveEvent::NoteExpression {
+                note,
+                channel: 0,
+                kind,
+                value,
+            },
             crate::live_events::LiveSource::NONE,
         );
     }
@@ -928,9 +941,21 @@ impl TrackHandle {
     }
 
     pub fn note_off_from(&self, source: crate::live_events::LiveSource, note: u8) {
+        self.note_off_on_channel(source, note, 0);
+    }
+
+    /// `note_off_from` on the channel the matching note-on reached the instrument on.
+    pub fn note_off_on_channel(
+        &self,
+        source: crate::live_events::LiveSource,
+        note: u8,
+        channel: u8,
+    ) {
         self.mark_note_off(note);
-        self.live_events
-            .push_from(crate::live_events::LiveEvent::NoteOff { note }, source);
+        self.live_events.push_from(
+            crate::live_events::LiveEvent::NoteOff { note, channel },
+            source,
+        );
     }
 
     /// Audio thread, for a track not rendered this block: see
@@ -949,7 +974,7 @@ impl TrackHandle {
     /// `timing` gives its arrival time (a fixed one-block delay, see
     /// `LiveTiming`) — the audio thread's own per-block step, also used by
     /// `render_for_test`.
-    pub(super) fn drain_live_events(
+    pub(crate) fn drain_live_events(
         &self,
         instrument: &mut dyn Instrument,
         timing: &crate::live_events::LiveTiming,
@@ -960,16 +985,25 @@ impl TrackHandle {
             let offset = timing.offset(t_ns);
             capture.capture(event, source, self.id, offset);
             match event {
-                LiveEvent::NoteOn { note, velocity } => {
-                    instrument.note_on_at(note, velocity, 0, offset, true)
+                LiveEvent::NoteOn {
+                    note,
+                    velocity,
+                    channel,
+                } => instrument.note_on_at(note, velocity, channel, offset, true),
+                LiveEvent::NoteOff { note, channel } => {
+                    instrument.note_off_at(note, 0, channel, offset, true)
                 }
-                LiveEvent::NoteOff { note } => instrument.note_off_at(note, 0, 0, offset, true),
-                LiveEvent::NoteOffVelocity { note, velocity } => {
-                    instrument.note_off_at(note, velocity, 0, offset, true)
-                }
-                LiveEvent::NoteExpression { note, kind, value } => {
-                    instrument.note_expression_at(note, 0, -1, kind, value, offset)
-                }
+                LiveEvent::NoteOffVelocity {
+                    note,
+                    velocity,
+                    channel,
+                } => instrument.note_off_at(note, velocity, channel, offset, true),
+                LiveEvent::NoteExpression {
+                    note,
+                    channel,
+                    kind,
+                    value,
+                } => instrument.note_expression_at(note, channel, -1, kind, value, offset, true),
                 // The producer already latched `controller_override`, so the
                 // clip-bound lane stays quiet for the rest of the pass;
                 // forgetting its last send makes it re-assert once that ends.

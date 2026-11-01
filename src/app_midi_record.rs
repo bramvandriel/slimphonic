@@ -179,10 +179,10 @@ impl SlimphonicApp {
             .unwarp(event.song_beat, self.time_sig(), self.tempo_bpm);
         let key = |note: u8| (event.lane, event.device, event.channel, note);
         match event.event {
-            LiveEvent::NoteOff { note } => {
+            LiveEvent::NoteOff { note, .. } => {
                 self.takes.midi_held_before.remove(&key(note));
             }
-            LiveEvent::NoteOn { note, velocity } if !event.playing => {
+            LiveEvent::NoteOn { note, velocity, .. } if !event.playing => {
                 self.takes
                     .midi_held_before
                     .insert(key(note), (event.song_beat, velocity));
@@ -197,7 +197,7 @@ impl SlimphonicApp {
             take.apply(&event, range);
             return;
         }
-        let LiveEvent::NoteOn { note, velocity } = event.event else {
+        let LiveEvent::NoteOn { note, velocity, .. } = event.event else {
             return;
         };
         let accepts = crate::track_hierarchy::accepts_midi_clips(&self.tracks, event.lane);
@@ -396,11 +396,15 @@ mod midi_record_tests {
     }
 
     fn on(note: u8) -> LiveEvent {
-        LiveEvent::NoteOn { note, velocity: 90 }
+        LiveEvent::NoteOn {
+            note,
+            velocity: 90,
+            channel: 0,
+        }
     }
 
     fn off(note: u8) -> LiveEvent {
-        LiveEvent::NoteOff { note }
+        LiveEvent::NoteOff { note, channel: 0 }
     }
 
     /// An app with one focused Instrument track, Record on, transport

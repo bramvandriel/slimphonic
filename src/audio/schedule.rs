@@ -317,7 +317,7 @@ pub(super) fn schedule_segment(
         // Right behind the note-on, at its frame: the plugin applies them
         // to the voice that note-on starts.
         on.expressions.for_each(|kind, value| {
-            instrument.note_expression_at(on.pitch, 0, -1, kind, value, on.offset)
+            instrument.note_expression_at(on.pitch, 0, -1, kind, value, on.offset, false)
         });
     }
 }

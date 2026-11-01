@@ -38,6 +38,7 @@ impl Instrument for Recorder {
         kind: NoteExpressionKind,
         value: f32,
         offset: u32,
+        _live: bool,
     ) {
         self.0
             .push(Heard::Expression(note, note_id, kind, value, offset));

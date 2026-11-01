@@ -31,6 +31,8 @@ pub(crate) struct SeenNoteEvent {
     pub value: f64,
     /// A note expression's id, else -1.
     pub expression_id: i32,
+    /// The event header's flags (`CLAP_EVENT_IS_LIVE`).
+    pub flags: u32,
 }
 
 /// What the fake plugin does and what it saw. Shared with the test.
@@ -418,6 +420,7 @@ unsafe extern "C" fn process(plugin: *const ClapPlugin, process: *const ClapProc
                         key: n.key,
                         value: n.velocity,
                         expression_id: -1,
+                        flags: header.flags,
                     })
                 }
                 CLAP_EVENT_NOTE_EXPRESSION => {
@@ -430,6 +433,7 @@ unsafe extern "C" fn process(plugin: *const ClapPlugin, process: *const ClapProc
                         key: n.key,
                         value: n.value,
                         expression_id: n.expression_id,
+                        flags: header.flags,
                     })
                 }
                 _ => None,

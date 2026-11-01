@@ -165,10 +165,10 @@ impl MidiTake {
         self.note_playhead(beat);
         let relative = (beat - f64::from(self.start_bar_beat)) as f32;
         match captured.event {
-            LiveEvent::NoteOn { note, velocity } => {
+            LiveEvent::NoteOn { note, velocity, .. } => {
                 self.open_note(captured.channel, note, velocity, relative);
             }
-            LiveEvent::NoteOff { note } => self.close_note(captured.channel, note, relative),
+            LiveEvent::NoteOff { note, .. } => self.close_note(captured.channel, note, relative),
             ref controller => {
                 if let Some(target) = lane_target_for(controller) {
                     let sample = (beat, controller_percent(controller));
@@ -278,11 +278,18 @@ mod tests {
         assert_eq!(
             lane_target_for(&LiveEvent::NoteOn {
                 note: 60,
-                velocity: 90
+                velocity: 90,
+                channel: 0
             }),
             None
         );
-        assert_eq!(lane_target_for(&LiveEvent::NoteOff { note: 60 }), None);
+        assert_eq!(
+            lane_target_for(&LiveEvent::NoteOff {
+                note: 60,
+                channel: 0
+            }),
+            None
+        );
     }
 
     #[test]

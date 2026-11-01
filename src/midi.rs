@@ -77,7 +77,7 @@ impl LiveTargets {
                 record_lane: None,
             };
             for track in &note.handles {
-                track.note_off_from(source, note.note);
+                track.note_off_on_channel(source, note.note, note.instrument_channel);
             }
         }
     }
@@ -129,7 +129,7 @@ impl KeyboardNotes {
             "KeyboardNotes::note_on {note} to {} track(s)",
             handles.len()
         );
-        targets.held.note_on(KEYBOARD_INDEX, 0, note, &handles);
+        targets.held.note_on(KEYBOARD_INDEX, 0, note, 0, &handles);
         for (track, source) in routed {
             track.note_on_from(source, note, velocity);
         }
@@ -145,7 +145,7 @@ impl KeyboardNotes {
 
     pub fn note_off(&self, note: u8) {
         let mut targets = self.targets.lock_ignore_poison();
-        let handles = targets.held.note_off(KEYBOARD_INDEX, 0, note);
+        let (instrument_channel, handles) = targets.held.note_off(KEYBOARD_INDEX, 0, note);
         crate::keys_trace!(
             "KeyboardNotes::note_off {note} to {} track(s){}",
             handles.len(),
@@ -156,7 +156,7 @@ impl KeyboardNotes {
             }
         );
         for track in handles {
-            track.note_off_from(Self::SOURCE, note);
+            track.note_off_on_channel(Self::SOURCE, note, instrument_channel);
         }
     }
 }
@@ -596,14 +596,15 @@ fn handle_midi_message(
         0x90 if velocity > 0 => {
             let routed: Vec<_> = routing::route(&targets.routes, device, channel).collect();
             let handles: Vec<_> = routed.iter().map(|(track, _)| track.clone()).collect();
-            targets.held.note_on(device, channel, note, &handles);
+            targets.held.note_on(device, channel, note, 0, &handles);
             for (track, source) in routed {
                 track.note_on_from(source, note, velocity);
             }
         }
         0x80 | 0x90 => {
-            for track in targets.held.note_off(device, channel, note) {
-                track.note_off_from(source, note);
+            let (instrument_channel, handles) = targets.held.note_off(device, channel, note);
+            for track in handles {
+                track.note_off_on_channel(source, note, instrument_channel);
             }
         }
         // Pitch bend: LSB then MSB into the 14-bit range.

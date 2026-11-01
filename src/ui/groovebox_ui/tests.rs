@@ -138,7 +138,7 @@ impl Window {
         let engine = &self.app.tracks[self.idx].track;
         std::iter::from_fn(|| engine.pop_live_event())
             .filter_map(|e| match e {
-                LiveEvent::NoteOn { note, velocity } => Some((note, velocity)),
+                LiveEvent::NoteOn { note, velocity, .. } => Some((note, velocity)),
                 _ => None,
             })
             .collect()

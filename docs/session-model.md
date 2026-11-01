@@ -108,6 +108,7 @@ Paths are relative to `src/`.
 | `midi.rs` | Several MIDI inputs via `midir`: `MidiManager` (one connection per enabled device, hotplug poll, the computer keyboard as device 1), the divert of linked CCs, per-device activity text (no `//!` head). |
 | `midi/devices.rs` | The device registry: stable `DeviceId`s, indices never reused, enabled defaults, the pure hotplug diff. |
 | `midi/held.rs` | Which notes are down per device and channel and the tracks each went to, so a note-off follows its note-on. |
+| `midi/held/tests.rs` | Test-only: the instrument channel a held note-on used comes back from its note-off and from a release. |
 | `midi/routing.rs` | Where a live event goes: `LiveRoutes` (pool and claims, built per frame), the MIDI thread's pure `route`. |
 | `midi_clip.rs` | A MIDI clip's data model: `MidiClip`, `MidiNote` (release velocity, per-note expressions), `LowerLane`, clip-bound automation lanes, note naming. |
 | `midi_file.rs` | A minimal Standard MIDI File codec (`write_smf`, `read_smf`) for round-tripping clip notes (release velocity in the note-off) as real `.mid` files. |

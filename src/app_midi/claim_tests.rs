@@ -95,7 +95,8 @@ fn a_claimed_device_sends_pads_and_keys_to_the_claimant_and_the_rest_follows_foc
             drain(&app, lead),
             vec![NoteOn {
                 note: 60,
-                velocity: 100
+                velocity: 100,
+                channel: 0
             }]
         );
     });
@@ -284,9 +285,13 @@ fn focus_change_keeps_a_claimed_chord_and_releases_pool_notes() {
             vec![
                 NoteOn {
                     note: 60,
-                    velocity: 100
+                    velocity: 100,
+                    channel: 0
                 },
-                NoteOff { note: 60 }
+                NoteOff {
+                    note: 60,
+                    channel: 0
+                }
             ],
             "the pool's note ends where it started"
         );
@@ -294,12 +299,19 @@ fn focus_change_keeps_a_claimed_chord_and_releases_pool_notes() {
             drain(&app, claimant),
             vec![NoteOn {
                 note: 60,
-                velocity: 100
+                velocity: 100,
+                channel: 0
             }],
             "the claimed chord keeps sounding"
         );
         app.midi.receive_from_for_test(PAD, &[0x80, 60, 0]);
-        assert_eq!(drain(&app, claimant), vec![NoteOff { note: 60 }]);
+        assert_eq!(
+            drain(&app, claimant),
+            vec![NoteOff {
+                note: 60,
+                channel: 0
+            }]
+        );
     });
 }
 

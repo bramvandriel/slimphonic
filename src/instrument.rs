@@ -97,6 +97,7 @@ pub trait Instrument: Send {
     /// `note_on_at` at the same `offset_frames`. `note_id` is the id the
     /// note-on carried, -1 for none. Default no-op: formats and plugins
     /// without note expressions ignore it.
+    #[allow(clippy::too_many_arguments)]
     fn note_expression_at(
         &mut self,
         note: u8,
@@ -105,8 +106,9 @@ pub trait Instrument: Send {
         kind: crate::midi_clip::NoteExpressionKind,
         value: f32,
         offset_frames: u32,
+        live: bool,
     ) {
-        let _ = (note, channel, note_id, kind, value, offset_frames);
+        let _ = (note, channel, note_id, kind, value, offset_frames, live);
     }
     /// A MIDI CC (clip-bound automation and hardware controllers).
     /// Default no-op.

@@ -78,6 +78,7 @@ fn note(n: u8) -> LiveEvent {
     LiveEvent::NoteOn {
         note: n,
         velocity: 90,
+        channel: 0,
     }
 }
 

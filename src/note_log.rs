@@ -66,6 +66,7 @@ impl TapEvent {
                 kind,
                 self.a,
                 self.offset_frames,
+                false,
             ),
             TapKind::ControlChange => instrument.control_change_at(
                 self.key,
@@ -189,9 +190,10 @@ impl Instrument for RecordingSink<'_> {
         kind: NoteExpressionKind,
         value: f32,
         offset_frames: u32,
+        live: bool,
     ) {
         if let Some(inner) = self.inner.as_deref_mut() {
-            inner.note_expression_at(note, channel, note_id, kind, value, offset_frames);
+            inner.note_expression_at(note, channel, note_id, kind, value, offset_frames, live);
         }
         let mut event = Self::event(
             TapKind::Expression(kind),

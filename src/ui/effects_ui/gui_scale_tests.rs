@@ -453,11 +453,12 @@ fn an_effect_wrapper_s_grabbed_letter_plays_the_focus_track_and_ends_cleanly() {
         live_events(&app, piano),
         [NoteOn {
             note,
-            velocity: 100
+            velocity: 100,
+            channel: 0
         }]
     );
     effect_keys(&mut app, 1.1, false, &[]);
-    assert_eq!(live_events(&app, piano), [NoteOff { note }]);
+    assert_eq!(live_events(&app, piano), [NoteOff { note, channel: 0 }]);
 
     effect_keys(&mut app, 2.0, true, &[(egui::Key::Z, true)]);
     app.selection = crate::Selection::single(app.tracks[organ].id);
@@ -468,9 +469,10 @@ fn an_effect_wrapper_s_grabbed_letter_plays_the_focus_track_and_ends_cleanly() {
         [
             NoteOn {
                 note,
-                velocity: 100
+                velocity: 100,
+                channel: 0
             },
-            NoteOff { note }
+            NoteOff { note, channel: 0 }
         ]
     );
     assert!(live_events(&app, organ).is_empty(), "never sent there");
