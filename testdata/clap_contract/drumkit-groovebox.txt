@@ -10,8 +10,8 @@ note_ports in 1
 note_ports out 0
 latency 72
 params 211
-  #0 id=0 name="Pad 1 Volume" module="Pad 1" min=-60.0 max=12.0 default=0.0 flags=0x20 value=0.0
-     text min/default/max: "-60.0 dB" / "+0.0 dB" / "+12.0 dB"
+  #0 id=0 name="Pad 1 Volume" module="Pad 1" min=-30.0 max=6.0 default=0.0 flags=0x20 value=0.0
+     text min/default/max: "-30.0 dB" / "+0.0 dB" / "+6.0 dB"
      text_to_value(text(default)) = 0.0
   #1 id=1 name="Pad 1 Pan" module="Pad 1" min=-1.0 max=1.0 default=0.0 flags=0x20 value=0.0
      text min/default/max: "-1.00" / "+0.00" / "+1.00"
@@ -22,8 +22,8 @@ params 211
   #3 id=3 name="Pad 1 Choke Group" module="Pad 1" min=0.0 max=16.0 default=0.0 flags=0x1 value=0.0
      text min/default/max: "None" / "None" / "Group 16"
      text_to_value(text(default)) = <refused>
-  #4 id=4 name="Pad 2 Volume" module="Pad 2" min=-60.0 max=12.0 default=0.0 flags=0x20 value=0.0
-     text min/default/max: "-60.0 dB" / "+0.0 dB" / "+12.0 dB"
+  #4 id=4 name="Pad 2 Volume" module="Pad 2" min=-30.0 max=6.0 default=0.0 flags=0x20 value=0.0
+     text min/default/max: "-30.0 dB" / "+0.0 dB" / "+6.0 dB"
      text_to_value(text(default)) = 0.0
   #5 id=5 name="Pad 2 Pan" module="Pad 2" min=-1.0 max=1.0 default=0.0 flags=0x20 value=0.0
      text min/default/max: "-1.00" / "+0.00" / "+1.00"
@@ -34,8 +34,8 @@ params 211
   #7 id=7 name="Pad 2 Choke Group" module="Pad 2" min=0.0 max=16.0 default=0.0 flags=0x1 value=0.0
      text min/default/max: "None" / "None" / "Group 16"
      text_to_value(text(default)) = <refused>
-  #8 id=8 name="Pad 3 Volume" module="Pad 3" min=-60.0 max=12.0 default=0.0 flags=0x20 value=0.0
-     text min/default/max: "-60.0 dB" / "+0.0 dB" / "+12.0 dB"
+  #8 id=8 name="Pad 3 Volume" module="Pad 3" min=-30.0 max=6.0 default=0.0 flags=0x20 value=0.0
+     text min/default/max: "-30.0 dB" / "+0.0 dB" / "+6.0 dB"
      text_to_value(text(default)) = 0.0
   #9 id=9 name="Pad 3 Pan" module="Pad 3" min=-1.0 max=1.0 default=0.0 flags=0x20 value=0.0
      text min/default/max: "-1.00" / "+0.00" / "+1.00"
@@ -46,8 +46,8 @@ params 211
   #11 id=11 name="Pad 3 Choke Group" module="Pad 3" min=0.0 max=16.0 default=0.0 flags=0x1 value=0.0
      text min/default/max: "None" / "None" / "Group 16"
      text_to_value(text(default)) = <refused>
-  #12 id=12 name="Pad 4 Volume" module="Pad 4" min=-60.0 max=12.0 default=0.0 flags=0x20 value=0.0
-     text min/default/max: "-60.0 dB" / "+0.0 dB" / "+12.0 dB"
+  #12 id=12 name="Pad 4 Volume" module="Pad 4" min=-30.0 max=6.0 default=0.0 flags=0x20 value=0.0
+     text min/default/max: "-30.0 dB" / "+0.0 dB" / "+6.0 dB"
      text_to_value(text(default)) = 0.0
   #13 id=13 name="Pad 4 Pan" module="Pad 4" min=-1.0 max=1.0 default=0.0 flags=0x20 value=0.0
      text min/default/max: "-1.00" / "+0.00" / "+1.00"
@@ -58,8 +58,8 @@ params 211
   #15 id=15 name="Pad 4 Choke Group" module="Pad 4" min=0.0 max=16.0 default=0.0 flags=0x1 value=0.0
      text min/default/max: "None" / "None" / "Group 16"
      text_to_value(text(default)) = <refused>
-  #16 id=16 name="Pad 5 Volume" module="Pad 5" min=-60.0 max=12.0 default=0.0 flags=0x20 value=0.0
-     text min/default/max: "-60.0 dB" / "+0.0 dB" / "+12.0 dB"
+  #16 id=16 name="Pad 5 Volume" module="Pad 5" min=-30.0 max=6.0 default=0.0 flags=0x20 value=0.0
+     text min/default/max: "-30.0 dB" / "+0.0 dB" / "+6.0 dB"
      text_to_value(text(default)) = 0.0
   #17 id=17 name="Pad 5 Pan" module="Pad 5" min=-1.0 max=1.0 default=0.0 flags=0x20 value=0.0
      text min/default/max: "-1.00" / "+0.00" / "+1.00"
@@ -70,8 +70,8 @@ params 211
   #19 id=19 name="Pad 5 Choke Group" module="Pad 5" min=0.0 max=16.0 default=0.0 flags=0x1 value=0.0
      text min/default/max: "None" / "None" / "Group 16"
      text_to_value(text(default)) = <refused>
-  #20 id=20 name="Pad 6 Volume" module="Pad 6" min=-60.0 max=12.0 default=0.0 flags=0x20 value=0.0
-     text min/default/max: "-60.0 dB" / "+0.0 dB" / "+12.0 dB"
+  #20 id=20 name="Pad 6 Volume" module="Pad 6" min=-30.0 max=6.0 default=0.0 flags=0x20 value=0.0
+     text min/default/max: "-30.0 dB" / "+0.0 dB" / "+6.0 dB"
      text_to_value(text(default)) = 0.0
   #21 id=21 name="Pad 6 Pan" module="Pad 6" min=-1.0 max=1.0 default=0.0 flags=0x20 value=0.0
      text min/default/max: "-1.00" / "+0.00" / "+1.00"
@@ -82,8 +82,8 @@ params 211
   #23 id=23 name="Pad 6 Choke Group" module="Pad 6" min=0.0 max=16.0 default=0.0 flags=0x1 value=0.0
      text min/default/max: "None" / "None" / "Group 16"
      text_to_value(text(default)) = <refused>
-  #24 id=24 name="Pad 7 Volume" module="Pad 7" min=-60.0 max=12.0 default=0.0 flags=0x20 value=0.0
-     text min/default/max: "-60.0 dB" / "+0.0 dB" / "+12.0 dB"
+  #24 id=24 name="Pad 7 Volume" module="Pad 7" min=-30.0 max=6.0 default=0.0 flags=0x20 value=0.0
+     text min/default/max: "-30.0 dB" / "+0.0 dB" / "+6.0 dB"
      text_to_value(text(default)) = 0.0
   #25 id=25 name="Pad 7 Pan" module="Pad 7" min=-1.0 max=1.0 default=0.0 flags=0x20 value=0.0
      text min/default/max: "-1.00" / "+0.00" / "+1.00"
@@ -94,8 +94,8 @@ params 211
   #27 id=27 name="Pad 7 Choke Group" module="Pad 7" min=0.0 max=16.0 default=0.0 flags=0x1 value=0.0
      text min/default/max: "None" / "None" / "Group 16"
      text_to_value(text(default)) = <refused>
-  #28 id=28 name="Pad 8 Volume" module="Pad 8" min=-60.0 max=12.0 default=0.0 flags=0x20 value=0.0
-     text min/default/max: "-60.0 dB" / "+0.0 dB" / "+12.0 dB"
+  #28 id=28 name="Pad 8 Volume" module="Pad 8" min=-30.0 max=6.0 default=0.0 flags=0x20 value=0.0
+     text min/default/max: "-30.0 dB" / "+0.0 dB" / "+6.0 dB"
      text_to_value(text(default)) = 0.0
   #29 id=29 name="Pad 8 Pan" module="Pad 8" min=-1.0 max=1.0 default=0.0 flags=0x20 value=0.0
      text min/default/max: "-1.00" / "+0.00" / "+1.00"
@@ -106,8 +106,8 @@ params 211
   #31 id=31 name="Pad 8 Choke Group" module="Pad 8" min=0.0 max=16.0 default=0.0 flags=0x1 value=0.0
      text min/default/max: "None" / "None" / "Group 16"
      text_to_value(text(default)) = <refused>
-  #32 id=32 name="Pad 9 Volume" module="Pad 9" min=-60.0 max=12.0 default=0.0 flags=0x20 value=0.0
-     text min/default/max: "-60.0 dB" / "+0.0 dB" / "+12.0 dB"
+  #32 id=32 name="Pad 9 Volume" module="Pad 9" min=-30.0 max=6.0 default=0.0 flags=0x20 value=0.0
+     text min/default/max: "-30.0 dB" / "+0.0 dB" / "+6.0 dB"
      text_to_value(text(default)) = 0.0
   #33 id=33 name="Pad 9 Pan" module="Pad 9" min=-1.0 max=1.0 default=0.0 flags=0x20 value=0.0
      text min/default/max: "-1.00" / "+0.00" / "+1.00"
@@ -118,8 +118,8 @@ params 211
   #35 id=35 name="Pad 9 Choke Group" module="Pad 9" min=0.0 max=16.0 default=0.0 flags=0x1 value=0.0
      text min/default/max: "None" / "None" / "Group 16"
      text_to_value(text(default)) = <refused>
-  #36 id=36 name="Pad 10 Volume" module="Pad 10" min=-60.0 max=12.0 default=0.0 flags=0x20 value=0.0
-     text min/default/max: "-60.0 dB" / "+0.0 dB" / "+12.0 dB"
+  #36 id=36 name="Pad 10 Volume" module="Pad 10" min=-30.0 max=6.0 default=0.0 flags=0x20 value=0.0
+     text min/default/max: "-30.0 dB" / "+0.0 dB" / "+6.0 dB"
      text_to_value(text(default)) = 0.0
   #37 id=37 name="Pad 10 Pan" module="Pad 10" min=-1.0 max=1.0 default=0.0 flags=0x20 value=0.0
      text min/default/max: "-1.00" / "+0.00" / "+1.00"
@@ -130,8 +130,8 @@ params 211
   #39 id=39 name="Pad 10 Choke Group" module="Pad 10" min=0.0 max=16.0 default=0.0 flags=0x1 value=0.0
      text min/default/max: "None" / "None" / "Group 16"
      text_to_value(text(default)) = <refused>
-  #40 id=40 name="Pad 11 Volume" module="Pad 11" min=-60.0 max=12.0 default=0.0 flags=0x20 value=0.0
-     text min/default/max: "-60.0 dB" / "+0.0 dB" / "+12.0 dB"
+  #40 id=40 name="Pad 11 Volume" module="Pad 11" min=-30.0 max=6.0 default=0.0 flags=0x20 value=0.0
+     text min/default/max: "-30.0 dB" / "+0.0 dB" / "+6.0 dB"
      text_to_value(text(default)) = 0.0
   #41 id=41 name="Pad 11 Pan" module="Pad 11" min=-1.0 max=1.0 default=0.0 flags=0x20 value=0.0
      text min/default/max: "-1.00" / "+0.00" / "+1.00"
@@ -142,8 +142,8 @@ params 211
   #43 id=43 name="Pad 11 Choke Group" module="Pad 11" min=0.0 max=16.0 default=0.0 flags=0x1 value=0.0
      text min/default/max: "None" / "None" / "Group 16"
      text_to_value(text(default)) = <refused>
-  #44 id=44 name="Pad 12 Volume" module="Pad 12" min=-60.0 max=12.0 default=0.0 flags=0x20 value=0.0
-     text min/default/max: "-60.0 dB" / "+0.0 dB" / "+12.0 dB"
+  #44 id=44 name="Pad 12 Volume" module="Pad 12" min=-30.0 max=6.0 default=0.0 flags=0x20 value=0.0
+     text min/default/max: "-30.0 dB" / "+0.0 dB" / "+6.0 dB"
      text_to_value(text(default)) = 0.0
   #45 id=45 name="Pad 12 Pan" module="Pad 12" min=-1.0 max=1.0 default=0.0 flags=0x20 value=0.0
      text min/default/max: "-1.00" / "+0.00" / "+1.00"
@@ -154,8 +154,8 @@ params 211
   #47 id=47 name="Pad 12 Choke Group" module="Pad 12" min=0.0 max=16.0 default=0.0 flags=0x1 value=0.0
      text min/default/max: "None" / "None" / "Group 16"
      text_to_value(text(default)) = <refused>
-  #48 id=48 name="Pad 13 Volume" module="Pad 13" min=-60.0 max=12.0 default=0.0 flags=0x20 value=0.0
-     text min/default/max: "-60.0 dB" / "+0.0 dB" / "+12.0 dB"
+  #48 id=48 name="Pad 13 Volume" module="Pad 13" min=-30.0 max=6.0 default=0.0 flags=0x20 value=0.0
+     text min/default/max: "-30.0 dB" / "+0.0 dB" / "+6.0 dB"
      text_to_value(text(default)) = 0.0
   #49 id=49 name="Pad 13 Pan" module="Pad 13" min=-1.0 max=1.0 default=0.0 flags=0x20 value=0.0
      text min/default/max: "-1.00" / "+0.00" / "+1.00"
@@ -166,8 +166,8 @@ params 211
   #51 id=51 name="Pad 13 Choke Group" module="Pad 13" min=0.0 max=16.0 default=0.0 flags=0x1 value=0.0
      text min/default/max: "None" / "None" / "Group 16"
      text_to_value(text(default)) = <refused>
-  #52 id=52 name="Pad 14 Volume" module="Pad 14" min=-60.0 max=12.0 default=0.0 flags=0x20 value=0.0
-     text min/default/max: "-60.0 dB" / "+0.0 dB" / "+12.0 dB"
+  #52 id=52 name="Pad 14 Volume" module="Pad 14" min=-30.0 max=6.0 default=0.0 flags=0x20 value=0.0
+     text min/default/max: "-30.0 dB" / "+0.0 dB" / "+6.0 dB"
      text_to_value(text(default)) = 0.0
   #53 id=53 name="Pad 14 Pan" module="Pad 14" min=-1.0 max=1.0 default=0.0 flags=0x20 value=0.0
      text min/default/max: "-1.00" / "+0.00" / "+1.00"
@@ -178,8 +178,8 @@ params 211
   #55 id=55 name="Pad 14 Choke Group" module="Pad 14" min=0.0 max=16.0 default=0.0 flags=0x1 value=0.0
      text min/default/max: "None" / "None" / "Group 16"
      text_to_value(text(default)) = <refused>
-  #56 id=56 name="Pad 15 Volume" module="Pad 15" min=-60.0 max=12.0 default=0.0 flags=0x20 value=0.0
-     text min/default/max: "-60.0 dB" / "+0.0 dB" / "+12.0 dB"
+  #56 id=56 name="Pad 15 Volume" module="Pad 15" min=-30.0 max=6.0 default=0.0 flags=0x20 value=0.0
+     text min/default/max: "-30.0 dB" / "+0.0 dB" / "+6.0 dB"
      text_to_value(text(default)) = 0.0
   #57 id=57 name="Pad 15 Pan" module="Pad 15" min=-1.0 max=1.0 default=0.0 flags=0x20 value=0.0
      text min/default/max: "-1.00" / "+0.00" / "+1.00"
@@ -190,8 +190,8 @@ params 211
   #59 id=59 name="Pad 15 Choke Group" module="Pad 15" min=0.0 max=16.0 default=0.0 flags=0x1 value=0.0
      text min/default/max: "None" / "None" / "Group 16"
      text_to_value(text(default)) = <refused>
-  #60 id=60 name="Pad 16 Volume" module="Pad 16" min=-60.0 max=12.0 default=0.0 flags=0x20 value=0.0
-     text min/default/max: "-60.0 dB" / "+0.0 dB" / "+12.0 dB"
+  #60 id=60 name="Pad 16 Volume" module="Pad 16" min=-30.0 max=6.0 default=0.0 flags=0x20 value=0.0
+     text min/default/max: "-30.0 dB" / "+0.0 dB" / "+6.0 dB"
      text_to_value(text(default)) = 0.0
   #61 id=61 name="Pad 16 Pan" module="Pad 16" min=-1.0 max=1.0 default=0.0 flags=0x20 value=0.0
      text min/default/max: "-1.00" / "+0.00" / "+1.00"
@@ -739,7 +739,7 @@ state_default 2980 bytes
     0000000000000000000000000000000000000000000000000000000000000000
     00000000
 state_after_first_min_last_max 2980 bytes
-    53544b44080000000000000000004ec000000000000000000000000000000000
+    53544b44080000000000000000003ec000000000000000000000000000000000
     0000000000000000000000000000000000000000000000000000000000000000
     0000000000000000000000000000000000000000000000000000000000000000
     0000000000000000000000000000000000000000000000000000000000000000

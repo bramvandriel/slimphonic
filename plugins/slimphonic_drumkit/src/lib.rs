@@ -183,8 +183,8 @@ impl PadMode {
     }
 }
 
-const VOLUME_MIN_DB: f64 = -60.0;
-const VOLUME_MAX_DB: f64 = 12.0;
+const VOLUME_MIN_DB: f64 = -30.0;
+const VOLUME_MAX_DB: f64 = 6.0;
 const TUNE_MIN_SEMITONES: f64 = -24.0;
 const TUNE_MAX_SEMITONES: f64 = 24.0;
 /// Matches `name_color::MAX_CHOKE_GROUPS` on the host side.
@@ -878,7 +878,9 @@ impl PluginParams for Shared {
             return;
         };
         match id % SLOTS_PER_PAD {
-            SLOT_VOLUME_DB => pad.volume_db.set(v),
+            SLOT_VOLUME_DB => pad
+                .volume_db
+                .set(v.clamp(VOLUME_MIN_DB as f32, VOLUME_MAX_DB as f32)),
             SLOT_PAN => pad.pan.set(v),
             SLOT_TUNE_SEMITONES => pad.tune_semitones.set(v),
             SLOT_CHOKE_GROUP => pad
@@ -2605,6 +2607,25 @@ mod handoff_tests {
             "a later state load that works"
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The pad Volume knob runs -30..+6 dB; a saved state outside that clamps on load.
+    #[test]
+    fn a_saved_pad_volume_outside_the_range_loads_clamped() {
+        let spec = param_spec(SLOT_VOLUME_DB).unwrap();
+        assert_eq!((spec.min, spec.max, spec.default), (-30.0, 6.0, 0.0));
+        let plugin = Plugin::new();
+        let mut blob = plugin.state_blob(&[""; PAD_COUNT]);
+        for (pad, db) in [(0u32, -50.0f64), (1, 10.0), (2, -12.0)] {
+            let at = 8 + (pad * SLOTS_PER_PAD + SLOT_VOLUME_DB) as usize * 8;
+            blob[at..at + 8].copy_from_slice(&db.to_le_bytes());
+        }
+        assert!(plugin.state_load(&blob));
+        let shared = unsafe { super::Plugin::shared_of(plugin.ptr) };
+        let volume = |pad: u32| shared.value(pad * SLOTS_PER_PAD + SLOT_VOLUME_DB).unwrap();
+        assert_eq!(volume(0), -30.0);
+        assert_eq!(volume(1), 6.0);
+        assert_eq!(volume(2), -12.0);
     }
 
     /// One thread plays a pattern (with choke groups and Glue/Warmth on)

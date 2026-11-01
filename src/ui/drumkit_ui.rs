@@ -91,7 +91,7 @@ pub(crate) fn tapered_knob_format(index: usize) -> Option<KnobFormat> {
 pub(crate) fn probe_controls() -> Vec<crate::effects::EffectControl> {
     let mut specs: Vec<(String, f32, f32, f32)> = Vec::with_capacity(PARAM_COUNT);
     for pad in 1..=PAD_COUNT {
-        specs.push((format!("Pad {pad} Volume"), -60.0, 12.0, 0.0));
+        specs.push((format!("Pad {pad} Volume"), -30.0, 6.0, 0.0));
         specs.push((format!("Pad {pad} Pan"), -1.0, 1.0, 0.0));
         specs.push((format!("Pad {pad} Tune"), -24.0, 24.0, 0.0));
         specs.push((format!("Pad {pad} Choke Group"), 0.0, 16.0, 0.0));
