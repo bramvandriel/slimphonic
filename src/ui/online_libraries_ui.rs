@@ -44,9 +44,9 @@ pub(crate) struct StatusLine {
     pub destination: String,
     /// The destination's folder, for the hover.
     pub destination_hover: String,
-    /// The running download: "name · size" (with "+n more" when several run) and how full
-    /// the bar is, `None` while the size is unknown (the bar sweeps).
-    pub progress: Option<(String, Option<f32>)>,
+    /// One row per running download, oldest first: "name · size" and how full the bar is,
+    /// `None` while the size is unknown (the bar sweeps).
+    pub rows: Vec<(String, Option<f32>)>,
     /// Shown while nothing runs: the last line about a download.
     pub last: Option<String>,
 }
@@ -64,40 +64,80 @@ pub(crate) fn status_line(online: &OnlineLibraries) -> StatusLine {
             tilde(&online.folder(online.tab).join(today)),
         )
     };
-    let progress = online.transfers.first().map(|t| {
-        let mut text = t.name.clone();
-        if let Some(size) = t.size_text() {
-            text = format!("{text} · {size}");
-        }
-        if online.transfers.len() > 1 {
-            text = format!("{text} (+{} more)", online.transfers.len() - 1);
-        }
-        (text, t.fraction())
-    });
+    let rows = online
+        .transfers
+        .iter()
+        .map(|t| {
+            let mut text = t.name.clone();
+            if let Some(size) = t.size_text() {
+                text = format!("{text} · {size}");
+            }
+            (text, t.fraction())
+        })
+        .collect();
     StatusLine {
         destination,
         destination_hover,
-        progress,
+        rows,
         last: online.last_line.clone(),
     }
 }
 
-/// The status line over the panel's whole rect. While a download shows, the DAW accent
-/// fills it (in proportion, or sweeping while the size is unknown) with white text on top;
-/// otherwise the destination at the left and the last download line at the right.
+/// The status line's height: one row per running download, at least one.
+fn status_line_height(rows: usize) -> f32 {
+    rows.max(1) as f32 * STATUS_LINE_HEIGHT
+}
+
+/// The status line over the panel's whole rect, one row per download, oldest at the top.
+/// While a download shows, the DAW accent fills its row (in proportion, or sweeping while the
+/// size is unknown) with white text on top; the destination sits at the left of the bottom
+/// row. With no download: the destination at the left and the last download line at the right.
 fn draw_status_line(ui: &mut egui::Ui, line: &StatusLine) {
     let rect = ui.max_rect();
     let (_, response) = ui.allocate_exact_size(rect.size(), egui::Sense::hover());
+    ui.painter().rect_filled(rect, 0.0, ui.visuals().panel_fill);
+    let count = line.rows.len();
+    for index in 0..count.max(1) {
+        let top = rect.bottom() - (count.max(1) - index) as f32 * STATUS_LINE_HEIGHT;
+        let row_rect = egui::Rect::from_min_size(
+            egui::pos2(rect.left(), top),
+            egui::vec2(rect.width(), STATUS_LINE_HEIGHT),
+        );
+        let bottom = index + 1 == count.max(1);
+        let download = line.rows.get(index);
+        let right = match download {
+            Some((text, _)) => Some(text),
+            None => line.last.as_ref(),
+        };
+        let destination = bottom.then_some(line.destination.as_str());
+        draw_row(ui, row_rect, destination, download.map(|r| r.1), right);
+    }
+    if count > 0 {
+        ui.ctx().request_repaint_after(SWEEP_FRAME);
+        // The root pass expires a transfer that arrived; it must run while one shows.
+        ui.ctx()
+            .request_repaint_after_for(SWEEP_FRAME, egui::ViewportId::ROOT);
+    }
+    response.on_hover_text(&line.destination_hover);
+}
+
+/// One row: the accent bar when it carries a download (`Some(fraction)`, `None` inside it
+/// sweeping), the destination at the left when given, `right` at the right.
+fn draw_row(
+    ui: &egui::Ui,
+    rect: egui::Rect,
+    destination: Option<&str>,
+    download: Option<Option<f32>>,
+    right: Option<&String>,
+) {
     let painter = ui.painter();
-    painter.rect_filled(rect, 0.0, ui.visuals().panel_fill);
     let font = egui::TextStyle::Body.resolve(ui.style());
-    let busy = line.progress.is_some();
-    let color = if busy {
+    let color = if download.is_some() {
         egui::Color32::WHITE
     } else {
         crate::theme::plain_text_color()
     };
-    if let Some((_, fraction)) = &line.progress {
+    if let Some(fraction) = download {
         let accent = crate::theme::palette().daw_accent;
         let (from, to) = match fraction {
             Some(f) => (0.0, rect.width() * f),
@@ -110,23 +150,18 @@ fn draw_status_line(ui: &mut egui::Ui, line: &StatusLine) {
             );
             painter.rect_filled(bar, 0.0, accent);
         }
-        ui.ctx().request_repaint_after(SWEEP_FRAME);
-        // The root pass expires a transfer that arrived; it must run while one shows.
-        ui.ctx()
-            .request_repaint_after_for(SWEEP_FRAME, egui::ViewportId::ROOT);
     }
-    let left_end = painter
-        .text(
-            rect.left_center() + egui::vec2(STATUS_LINE_PAD, 0.0),
-            egui::Align2::LEFT_CENTER,
-            &line.destination,
-            font.clone(),
-            color,
-        )
-        .right();
-    let right = match (&line.progress, &line.last) {
-        (Some((text, _)), _) => Some(text),
-        (None, last) => last.as_ref(),
+    let left_end = match destination {
+        Some(text) => painter
+            .text(
+                rect.left_center() + egui::vec2(STATUS_LINE_PAD, 0.0),
+                egui::Align2::LEFT_CENTER,
+                text,
+                font.clone(),
+                color,
+            )
+            .right(),
+        None => rect.left(),
     };
     if let Some(text) = right {
         let room = (rect.right() - STATUS_LINE_PAD - left_end - STATUS_LINE_PAD).max(0.0);
@@ -141,7 +176,6 @@ fn draw_status_line(ui: &mut egui::Ui, line: &StatusLine) {
         );
         painter.galley(at, galley, color);
     }
-    response.on_hover_text(&line.destination_hover);
 }
 
 /// One sweep of the unknown-size download bar, left to right, and its redraw interval
@@ -765,7 +799,7 @@ fn draw_window_frame(
     // Before the page, so the page's area (and the docked view) ends above it.
     let status = status_line(&online_cell.lock_ignore_poison());
     egui::TopBottomPanel::bottom("online_libraries_status")
-        .exact_height(STATUS_LINE_HEIGHT)
+        .exact_height(status_line_height(status.rows.len()))
         .frame(egui::Frame::none())
         .show(ctx, |ui| draw_status_line(ui, &status));
     egui::CentralPanel::default().show(ctx, |ui| {
@@ -978,26 +1012,22 @@ mod tests {
         assert!(line
             .destination_hover
             .contains(&format!("Online/{service}/")));
-        assert_eq!((line.progress, line.last), (None, None));
+        assert_eq!((line.rows, line.last), (Vec::new(), None));
         online.to_project = true;
         assert_eq!(status_line(&online).destination, "Download to: Project");
         online
             .transfers
             .push(transfer("kick.wav", 400, Some(1_200_000)));
         online.transfers.push(transfer("snare.wav", 0, None));
-        let (text, fraction) = status_line(&online).progress.unwrap();
-        assert_eq!(text, "kick.wav · 1.2 MB (+1 more)");
-        assert!(fraction.unwrap() < 0.01);
-        online.transfers.remove(0);
+        let rows = status_line(&online).rows;
+        assert_eq!(rows.len(), 2, "one row per transfer, oldest first");
+        assert_eq!(rows[0].0, "kick.wav · 1.2 MB");
+        assert!(rows[0].1.unwrap() < 0.01);
+        assert_eq!(rows[1], ("snare.wav".into(), None), "no size yet, sweeps");
+        online.transfers[1].received = 850_000;
         assert_eq!(
-            status_line(&online).progress,
-            Some(("snare.wav".into(), None)),
-            "no size before the first byte, and the bar sweeps"
-        );
-        online.transfers[0].received = 850_000;
-        assert_eq!(
-            status_line(&online).progress,
-            Some(("snare.wav · 850 KB".into(), None)),
+            status_line(&online).rows[1],
+            ("snare.wav · 850 KB".into(), None),
             "the bytes so far while the total is unknown"
         );
         online.transfers.clear();
@@ -1022,5 +1052,57 @@ mod tests {
         draw(&status_line(&online));
         online.transfers[0].total = None;
         draw(&status_line(&online));
+    }
+
+    #[test]
+    fn the_status_line_height_is_one_row_per_download_and_at_least_one() {
+        assert_eq!(status_line_height(0), STATUS_LINE_HEIGHT);
+        assert_eq!(status_line_height(1), STATUS_LINE_HEIGHT);
+        assert_eq!(status_line_height(3), 3.0 * STATUS_LINE_HEIGHT);
+    }
+
+    #[test]
+    fn two_downloads_draw_two_accent_rows_the_known_one_half_full() {
+        let mut online = OnlineLibraries::with_folders("/tmp/x".into(), "/tmp/y".into());
+        online.transfers.push(transfer("a.wav", 5, Some(10)));
+        online.transfers.push(transfer("b.wav", 0, None));
+        let line = status_line(&online);
+        let ctx = crate::fonts::context();
+        let mut screen = egui::Rect::NOTHING;
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(400.0, 100.0),
+            )),
+            ..Default::default()
+        };
+        let output = ctx.run(input, |ctx| {
+            egui::TopBottomPanel::bottom("s")
+                .exact_height(status_line_height(line.rows.len()))
+                .frame(egui::Frame::none())
+                .show(ctx, |ui| {
+                    screen = ui.max_rect();
+                    draw_status_line(ui, &line)
+                });
+        });
+        let accent = crate::theme::palette().daw_accent;
+        let mut fills: Vec<egui::Rect> = output
+            .shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                egui::Shape::Rect(r) if r.fill == accent => Some(r.rect),
+                _ => None,
+            })
+            .collect();
+        fills.sort_by(|a, b| a.top().total_cmp(&b.top()));
+        assert_eq!(screen.height(), 2.0 * STATUS_LINE_HEIGHT);
+        assert!(!fills.is_empty() && fills.len() <= 2, "{fills:?}");
+        let first = fills[0];
+        assert_eq!(first.top(), screen.top(), "oldest on the top row");
+        assert_eq!(first.height(), STATUS_LINE_HEIGHT);
+        assert!((first.width() - screen.width() * 0.5).abs() < 0.5);
+        if let Some(second) = fills.get(1) {
+            assert_eq!(second.top(), screen.top() + STATUS_LINE_HEIGHT);
+        }
     }
 }

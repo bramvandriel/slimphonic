@@ -189,6 +189,9 @@ fn spawn_thread(name: &str, f: impl FnOnce() + Send + 'static) {
 /// A transfer stays on the status line at least this long from its start: a small file
 /// arrives within a frame or two and would otherwise never be seen.
 pub(crate) const MIN_SHOW_SECS: f64 = 1.5;
+/// An arrived transfer's row stays (full) this long after it arrived, so parallel downloads
+/// stay readable; the row then leaves and the line shrinks.
+pub(crate) const SHOW_AFTER_ARRIVAL_SECS: f64 = 4.0;
 
 /// A download the child is running (or just finished), for the window's status line.
 #[derive(Debug, Clone, PartialEq)]
@@ -201,7 +204,7 @@ pub(crate) struct Transfer {
     pub(crate) total: Option<u64>,
     /// `OnlineLibraries::now` at the start.
     pub(crate) started_at: f64,
-    /// When it arrived; it then shows as full until `MIN_SHOW_SECS` have passed.
+    /// When it arrived; it then shows as full until `SHOW_AFTER_ARRIVAL_SECS` have passed.
     pub(crate) finished_at: Option<f64>,
 }
 
@@ -589,12 +592,17 @@ impl OnlineLibraries {
         notices
     }
 
-    /// Drops the arrived transfers that have shown for `MIN_SHOW_SECS`.
+    /// Drops the arrived transfers that arrived `SHOW_AFTER_ARRIVAL_SECS` ago and have shown
+    /// for at least `MIN_SHOW_SECS` from their start.
     fn expire_transfers(&mut self) {
         let now = self.now;
         let before = self.transfers.len();
-        self.transfers
-            .retain(|t| t.finished_at.is_none() || now - t.started_at < MIN_SHOW_SECS);
+        self.transfers.retain(|t| match t.finished_at {
+            None => true,
+            Some(done) => {
+                now - done < SHOW_AFTER_ARRIVAL_SECS || now - t.started_at < MIN_SHOW_SECS
+            }
+        });
         self.window_changed |= self.transfers.len() != before;
     }
 

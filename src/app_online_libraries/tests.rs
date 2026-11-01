@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use super::{
     format_size, Link, Notice, OnlineLibraries, MIN_SHOW_SECS,
-    ONLINE_WINDOW_DESTROY_AFTER_HIDDEN_SECS,
+    ONLINE_WINDOW_DESTROY_AFTER_HIDDEN_SECS, SHOW_AFTER_ARRIVAL_SECS,
 };
 use crate::editor_window::EditorWindow;
 use crate::online_libraries::protocol::{to_line, Command, Event};
@@ -594,7 +594,7 @@ fn a_running_download_is_tracked_from_start_to_arrival() {
         path: folder.join("kick.wav").to_string_lossy().into(),
     });
     f.poll_until(|o| o.transfers.first().is_some_and(|t| t.finished_at.is_some()));
-    f.online.now = MIN_SHOW_SECS;
+    f.online.now = SHOW_AFTER_ARRIVAL_SECS + 0.1;
     f.poll_until(|o| o.transfers.is_empty());
     f.say(&Event::DownloadStarted {
         site,
@@ -629,7 +629,7 @@ fn a_pack_downloaded_for_the_project_unpacks_into_the_library() {
     assert!(!f.online.project_staging.join("Loops").exists());
 }
 
-/// A small file arrives within one poll: it still shows, full, for `MIN_SHOW_SECS`.
+/// A small file arrives within one poll: it still shows, full, for `SHOW_AFTER_ARRIVAL_SECS`.
 #[test]
 fn a_download_that_arrives_at_once_still_shows_for_its_minimum_time() {
     let mut f = fake("transfer_race");
@@ -652,12 +652,15 @@ fn a_download_that_arrives_at_once_still_shows_for_its_minimum_time() {
     assert_eq!(f.online.transfers[0].fraction(), Some(1.0), "shown full");
     f.online.now = 10.0 + MIN_SHOW_SECS - 0.1;
     f.online.poll();
+    assert_eq!(f.online.transfers.len(), 1, "still there at 1.4 s");
+    f.online.now = 10.0 + SHOW_AFTER_ARRIVAL_SECS - 0.1;
+    f.online.poll();
     assert_eq!(
         f.online.transfers.len(),
         1,
-        "still there before the time is up"
+        "an arrived row stays until 4 s"
     );
-    f.online.now = 10.0 + MIN_SHOW_SECS;
+    f.online.now = 10.0 + SHOW_AFTER_ARRIVAL_SECS + 0.1;
     f.online.poll();
     assert!(f.online.transfers.is_empty(), "gone after it");
 }
