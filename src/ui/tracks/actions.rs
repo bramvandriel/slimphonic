@@ -1336,6 +1336,7 @@ pub(super) mod drop_below_tracks_tests {
             release_velocity: 64,
             tuning: 0.0,
             pressure: 0.0,
+            brightness: 0.5,
         };
         crate::midi_file::write_smf(
             &path,

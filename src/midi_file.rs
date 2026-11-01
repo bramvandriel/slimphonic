@@ -5,12 +5,12 @@
 //! fancier (multiple tracks, SMPTE division, other meta/sysex events) is
 //! skipped rather than misparsed.
 //!
-//! A note's own tuning and pressure travel as MPE (MIDI Polyphonic Expression,
+//! A note's own tuning, pressure and brightness (CC74) travel as MPE (MIDI Polyphonic Expression,
 //! MMA RP-053), the standard other DAWs read and write: when any note carries one,
 //! the file opens with the MPE Configuration Message (a lower zone of 15 member
-//! channels) and each member channel's pitch-bend range (RPN 0, ±12 semitones), every
+//! channels) and each member channel's pitch-bend range (RPN 0, ±12, ±48 when a tuning needs it), every
 //! note sounds on a member channel of its own, and its pitch bend and channel pressure
-//! go just before its note-on. A file with no tuning or pressure is written exactly as
+//! go just before its note-on. A file with no tuning, pressure or brightness is written exactly as
 //! before. On read, a note on a member channel takes the bend and pressure in force at
 //! its note-on (a pressure arriving while it is held counts too); bends later inside a
 //! note are dropped, with one warning per file.
@@ -36,15 +36,19 @@ pub struct SmfNote {
     /// The note-off's velocity; 64 for a note ended by a note-on with
     /// velocity 0, which carries none.
     pub release_velocity: u8,
-    /// The note's own tuning in semitones (MPE pitch bend), within ±`MPE_BEND_RANGE`.
+    /// The note's own tuning in semitones (MPE pitch bend), within ±`MPE_WIDE_BEND_RANGE`.
     pub tuning: f32,
     /// The note's own pressure, 0..1 (MPE channel pressure).
     pub pressure: f32,
+    /// The note's own brightness, 0..1 (MPE timbre, CC74), 0.5 neutral.
+    pub brightness: f32,
 }
 
-/// The pitch-bend range written for every member channel, in semitones: the Tuning
-/// expression's own range.
+/// The pitch-bend range written for every member channel, in semitones, unless a note's
+/// tuning needs the wider one.
 const MPE_BEND_RANGE: f32 = 12.0;
+/// The wide range: the Tuning expression's own.
+const MPE_WIDE_BEND_RANGE: f32 = 48.0;
 /// Member channels of the MPE lower zone: MIDI channels 2..16 (indices 1..=15).
 const MPE_MEMBERS: u8 = 15;
 
@@ -60,6 +64,7 @@ impl SmfNote {
             release_velocity: n.release_velocity,
             tuning: n.expression(NoteExpressionKind::Tuning),
             pressure: n.expression(NoteExpressionKind::Pressure),
+            brightness: n.expression(NoteExpressionKind::Brightness),
         }
     }
 
@@ -77,14 +82,18 @@ impl SmfNote {
         };
         note.set_expression(NoteExpressionKind::Tuning, self.tuning);
         note.set_expression(NoteExpressionKind::Pressure, self.pressure);
+        note.set_expression(NoteExpressionKind::Brightness, self.brightness);
         note
     }
 }
 
 /// A note's MPE pitch-bend value for `tuning` semitones, 14 bits, 8192 centre.
-fn bend_value(tuning: f32) -> u16 {
-    (8192.0 + (tuning / MPE_BEND_RANGE * 8192.0).round()).clamp(0.0, 16383.0) as u16
+fn bend_value(tuning: f32, range: f32) -> u16 {
+    (8192.0 + (tuning / range * 8192.0).round()).clamp(0.0, 16383.0) as u16
 }
+
+/// A sounding note on read: start tick, velocity, tuning, pressure, brightness.
+type HeldNote = (u32, u8, f32, f32, f32);
 
 fn beat_to_ticks(beat: f32) -> u32 {
     (beat.max(0.0) * TICKS_PER_QUARTER as f32).round() as u32
@@ -171,7 +180,15 @@ pub fn write_smf(
         order: u8,
         bytes: Vec<u8>,
     }
-    let mpe = notes.iter().any(|n| n.tuning != 0.0 || n.pressure != 0.0);
+    let neutral_brightness = crate::midi_clip::NoteExpressionKind::Brightness.default_value();
+    let mpe = notes
+        .iter()
+        .any(|n| n.tuning != 0.0 || n.pressure != 0.0 || n.brightness != neutral_brightness);
+    let bend_range = if notes.iter().any(|n| n.tuning.abs() > MPE_BEND_RANGE) {
+        MPE_WIDE_BEND_RANGE
+    } else {
+        MPE_BEND_RANGE
+    };
     let mut events: Vec<Ev> = Vec::with_capacity(notes.len() * 4 + 80);
     if mpe {
         let cc = |channel: u8, controller: u8, value: u8| Ev {
@@ -188,7 +205,7 @@ pub fn write_smf(
             for (controller, value) in [
                 (101, 0),
                 (100, 0),
-                (6, MPE_BEND_RANGE as u8),
+                (6, bend_range as u8),
                 (38, 0),
                 (101, 127),
                 (100, 127),
@@ -224,7 +241,7 @@ pub fn write_smf(
         let start = beat_to_ticks(n.start_beat);
         let end = beat_to_ticks(n.start_beat + n.length_beats).max(start + 1);
         if mpe {
-            let bend = bend_value(n.tuning);
+            let bend = bend_value(n.tuning, bend_range);
             events.push(Ev {
                 tick: start,
                 order: CONTROL,
@@ -238,6 +255,17 @@ pub fn write_smf(
                     (n.pressure.clamp(0.0, 1.0) * 127.0).round() as u8,
                 ],
             });
+            if n.brightness != neutral_brightness {
+                events.push(Ev {
+                    tick: start,
+                    order: CONTROL,
+                    bytes: vec![
+                        0xB0 | channel,
+                        74,
+                        crate::midi_clip::cc74_from_brightness(n.brightness),
+                    ],
+                });
+            }
         }
         events.push(Ev {
             tick: start,
@@ -398,13 +426,15 @@ pub fn read_smf(path: &Path) -> io::Result<(SmfContents, LoadWarnings)> {
     let division = u16::from_be_bytes([data[12], data[13]]).max(1) as u32;
     let mut pos = 8usize.saturating_add(header_len);
 
+    let neutral_brightness = crate::midi_clip::NoteExpressionKind::Brightness.default_value();
     let mut notes = Vec::new();
     let mut tempo_bpm = None;
     let mut time_signature = None;
     let mut loop_end_beat = None;
     let mut loop_start_beat = None;
-    // Sounding notes by (channel, key): start tick, velocity, tuning, pressure.
-    let mut active: std::collections::HashMap<(u8, u8), (u32, u8, f32, f32)> =
+    // Sounding notes by (channel, key): start tick, velocity, tuning, pressure,
+    // brightness.
+    let mut active: std::collections::HashMap<(u8, u8), HeldNote> =
         std::collections::HashMap::new();
     // MPE: the member channels of the lower zone once its configuration message is read,
     // each channel's selected RPN, pitch-bend range, bend and pressure.
@@ -413,6 +443,7 @@ pub fn read_smf(path: &Path) -> io::Result<(SmfContents, LoadWarnings)> {
     let mut bend_range = [2.0f32; 16];
     let mut bend = [8192u16; 16];
     let mut pressure = [0.0f32; 16];
+    let mut brightness = [neutral_brightness; 16];
     let mut bends_dropped = false;
     let mut tunings_clamped = false;
 
@@ -553,6 +584,19 @@ pub fn read_smf(path: &Path) -> io::Result<(SmfContents, LoadWarnings)> {
                             }
                         }
                         6 if rpn[c] == (0, 0) => bend_range[c] = f32::from(vel),
+                        74 => {
+                            let value = crate::midi_clip::brightness_from_cc74(vel);
+                            brightness[c] = value;
+                            if member {
+                                for (_, held) in
+                                    active.iter_mut().filter(|(&(ch, _), _)| ch == channel)
+                                {
+                                    if held.4 == neutral_brightness {
+                                        held.4 = value;
+                                    }
+                                }
+                            }
+                        }
                         _ => {}
                     }
                 } else if hi == 0xE0 {
@@ -576,20 +620,24 @@ pub fn read_smf(path: &Path) -> io::Result<(SmfContents, LoadWarnings)> {
                         }
                     }
                 } else if hi == 0x90 && vel > 0 {
-                    let (tuning, start_pressure) = if member {
+                    let (tuning, start_pressure, start_brightness) = if member {
                         let c = usize::from(channel);
                         let semitones = (f32::from(bend[c]) - 8192.0) / 8192.0 * bend_range[c];
-                        if semitones.abs() > MPE_BEND_RANGE {
+                        if semitones.abs() > MPE_WIDE_BEND_RANGE {
                             tunings_clamped = true;
                         }
                         (
-                            semitones.clamp(-MPE_BEND_RANGE, MPE_BEND_RANGE),
+                            semitones.clamp(-MPE_WIDE_BEND_RANGE, MPE_WIDE_BEND_RANGE),
                             pressure[c],
+                            brightness[c],
                         )
                     } else {
-                        (0.0, 0.0)
+                        (0.0, 0.0, neutral_brightness)
                     };
-                    active.insert((channel, note), (tick, vel, tuning, start_pressure));
+                    active.insert(
+                        (channel, note),
+                        (tick, vel, tuning, start_pressure, start_brightness),
+                    );
                 } else if hi == 0x80 || hi == 0x90 {
                     // Note-on velocity 0 is a note-off with no velocity of its own.
                     let release_velocity = if hi == 0x80 {
@@ -597,7 +645,7 @@ pub fn read_smf(path: &Path) -> io::Result<(SmfContents, LoadWarnings)> {
                     } else {
                         crate::midi_clip::DEFAULT_RELEASE_VELOCITY
                     };
-                    if let Some((start_tick, start_vel, tuning, held_pressure)) =
+                    if let Some((start_tick, start_vel, tuning, held_pressure, held_brightness)) =
                         active.remove(&(channel, note))
                     {
                         notes.push(SmfNote {
@@ -609,6 +657,7 @@ pub fn read_smf(path: &Path) -> io::Result<(SmfContents, LoadWarnings)> {
                             // To the cent: a 14-bit bend gives back what was written.
                             tuning: (tuning * 100.0).round() / 100.0,
                             pressure: held_pressure,
+                            brightness: held_brightness,
                         });
                     }
                 }
@@ -631,7 +680,7 @@ pub fn read_smf(path: &Path) -> io::Result<(SmfContents, LoadWarnings)> {
     }
     if tunings_clamped {
         warnings.push(format!(
-            "pitch bends beyond ±{MPE_BEND_RANGE} semitones were clamped to it"
+            "pitch bends beyond ±{MPE_WIDE_BEND_RANGE} semitones were clamped to it"
         ));
     }
     Ok((
@@ -735,6 +784,7 @@ mod tests {
                 release_velocity: 64,
                 tuning: 0.0,
                 pressure: 0.0,
+                brightness: 0.5,
             },
             SmfNote {
                 note: 64,
@@ -744,6 +794,7 @@ mod tests {
                 release_velocity: 64,
                 tuning: 0.0,
                 pressure: 0.0,
+                brightness: 0.5,
             },
             SmfNote {
                 note: 67,
@@ -753,6 +804,7 @@ mod tests {
                 release_velocity: 64,
                 tuning: 0.0,
                 pressure: 0.0,
+                brightness: 0.5,
             },
         ];
         write_smf(&path, &notes_in, 140.0, TimeSignature::COMMON, None).unwrap();
@@ -804,6 +856,7 @@ mod tests {
             release_velocity,
             tuning: 0.0,
             pressure: 0.0,
+            brightness: 0.5,
         };
         let notes = vec![note(60, 0.0, 100), note(62, 2.0, 0), note(64, 4.0, 64)];
         write_smf(&path, &notes, 120.0, TimeSignature::COMMON, None).unwrap();
@@ -848,6 +901,7 @@ mod tests {
             release_velocity: 64,
             tuning: 0.0,
             pressure: 0.0,
+            brightness: 0.5,
         }];
         write_smf(
             &path,
@@ -941,6 +995,7 @@ mod tests {
             release_velocity: 64,
             tuning: 0.0,
             pressure: 0.0,
+            brightness: 0.5,
         }];
         write_smf(&path, &notes, 120.0, TimeSignature::COMMON, None).unwrap();
         assert_eq!(
@@ -959,6 +1014,7 @@ mod tests {
             release_velocity: 64,
             tuning: 0.0,
             pressure: 0.0,
+            brightness: 0.5,
         }];
         for (meter, quarters) in [((6, 8), 6), ((7, 8), 7), ((3, 2), 6)] {
             let ts = TimeSignature::new(meter.0, meter.1);
@@ -986,6 +1042,7 @@ mod tests {
             release_velocity: 64,
             tuning: 0.0,
             pressure: 0.0,
+            brightness: 0.5,
         }];
         // FF 58 04 nn dd cc bb: dd is log2 of the denominator, cc the
         // MIDI clocks in one beat unit (12 for an eighth).
@@ -1025,6 +1082,7 @@ mod tests {
             release_velocity: 64,
             tuning: 0.0,
             pressure: 0.0,
+            brightness: 0.5,
         }];
         write_smf(&path, &notes, 120.0, TimeSignature::COMMON, None).unwrap();
 
@@ -1087,6 +1145,7 @@ mod tests {
             release_velocity: 64,
             tuning,
             pressure,
+            brightness: 0.5,
         }
     }
 
@@ -1220,16 +1279,16 @@ mod tests {
     }
 
     #[test]
-    fn a_bend_past_twelve_semitones_is_clamped_with_a_warning() {
+    fn a_bend_past_forty_eight_semitones_is_clamped_with_a_warning() {
         let events = [
-            0x00, 0xB0, 101, 0, 0x00, 0xB0, 100, 6, 0x00, 0xB0, 6, 15, 0x00, 0xE1, 0x7F,
-            0x7F, // +48 (the member default range)
+            0x00, 0xB0, 101, 0, 0x00, 0xB0, 100, 6, 0x00, 0xB0, 6, 15, 0x00, 0xB1, 101, 0, 0x00,
+            0xB1, 100, 0, 0x00, 0xB1, 6, 96, 0x00, 0xE1, 0x7F, 0x7F, // about +96
             0x00, 0x91, 60, 100, 0x60, 0x81, 60, 64, 0x00, 0xFF, 0x2F, 0x00,
         ];
         let path = smf(&[0, 0, 0, 1, 0x01, 0xE0], &events);
         let (contents, warnings) = read_smf(&path).unwrap();
         std::fs::remove_file(&path).ok();
-        assert_eq!(contents.notes[0].tuning, 12.0);
+        assert_eq!(contents.notes[0].tuning, 48.0);
         let message = warnings.into_status_message("x").unwrap_or_default();
         assert!(message.contains("clamped"), "{message}");
     }
@@ -1244,5 +1303,38 @@ mod tests {
         std::fs::remove_file(&path).ok();
         assert_eq!(contents.notes[0].tuning, 0.0);
         assert!(warnings.into_status_message("x").is_none());
+    }
+
+    #[test]
+    fn brightness_and_a_wide_tuning_round_trip_as_mpe() {
+        let mut bright = tuned(60, 0.0, 1.0, 24.0, 0.0);
+        let want =
+            crate::midi_clip::brightness_from_cc74(crate::midi_clip::cc74_from_brightness(0.8));
+        bright.brightness = want;
+        let plain = tuned(64, 1.0, 1.0, 0.0, 0.0);
+        let (back, warnings) = round_trip("bright", &[bright, plain]);
+        assert_eq!(warnings, "");
+        assert_eq!(back[0].tuning, 24.0);
+        assert_eq!(back[0].brightness, want);
+        assert!((back[0].brightness - 0.8).abs() < 0.01);
+        assert_eq!(back[1].brightness, 0.5);
+    }
+
+    #[test]
+    fn a_neutral_brightness_alone_does_not_make_a_file_mpe() {
+        let dir = mpe_dir("bright_plain");
+        let path = dir.join("t.mid");
+        write_smf(
+            &path,
+            &[tuned(60, 0.0, 1.0, 0.0, 0.0)],
+            120.0,
+            TimeSignature::COMMON,
+            None,
+        )
+        .unwrap();
+        let data = std::fs::read(&path).unwrap();
+        std::fs::remove_dir_all(&dir).ok();
+        assert!(!data.windows(3).any(|w| w == [0xB1, 74, 64]));
+        assert!(!data.windows(2).any(|w| w == [0xB1, 101]));
     }
 }

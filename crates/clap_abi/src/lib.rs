@@ -158,6 +158,7 @@ pub const CLAP_EVENT_NOTE_EXPRESSION: u16 = 4;
 /// Pan 0..1 (0.5 centre), tuning in semitones, pressure 0..1.
 pub const CLAP_NOTE_EXPRESSION_PAN: i32 = 1;
 pub const CLAP_NOTE_EXPRESSION_TUNING: i32 = 2;
+pub const CLAP_NOTE_EXPRESSION_BRIGHTNESS: i32 = 5;
 pub const CLAP_NOTE_EXPRESSION_PRESSURE: i32 = 6;
 pub const CLAP_EVENT_TRANSPORT: u16 = 9;
 // Raw MIDI passthrough: a 3-byte message, the host's vehicle for
@@ -1722,9 +1723,10 @@ mod layout_tests {
                 CLAP_EVENT_NOTE_EXPRESSION as i32,
                 CLAP_NOTE_EXPRESSION_PAN,
                 CLAP_NOTE_EXPRESSION_TUNING,
+                CLAP_NOTE_EXPRESSION_BRIGHTNESS,
                 CLAP_NOTE_EXPRESSION_PRESSURE
             ],
-            [4, 1, 2, 6]
+            [4, 1, 2, 5, 6]
         );
         assert_eq!(offset_of!(ClapEventNoteExpression, expression_id), 16);
         assert_eq!(offset_of!(ClapEventNoteExpression, value), 32);

@@ -1645,6 +1645,8 @@ struct NoteLaneDrag {
 
 fn lane_range(lane: LowerLane) -> (f32, f32) {
     match lane {
+        // The lane's scale stays ±12; a stored value beyond it draws at the edge.
+        LowerLane::Expression(NoteExpressionKind::Tuning) => (-12.0, 12.0),
         LowerLane::Expression(k) => k.range(),
         _ => (0.0, 127.0),
     }
@@ -1702,6 +1704,9 @@ fn lane_value_at(lane: LowerLane, y: f32, rect: egui::Rect, precise: bool) -> f3
         }
         LowerLane::Expression(NoteExpressionKind::Tuning) => raw.round(),
         LowerLane::Expression(NoteExpressionKind::Pressure) => (raw * 127.0).round() / 127.0,
+        LowerLane::Expression(NoteExpressionKind::Brightness) => {
+            crate::midi_clip::brightness_from_cc74(crate::midi_clip::cc74_from_brightness(raw))
+        }
         _ => raw.round(),
     }
 }
@@ -1721,11 +1726,14 @@ fn lane_readout(lane: LowerLane, value: f32) -> String {
         LowerLane::Expression(NoteExpressionKind::Pressure) => {
             format!("Press {} %", (value * 100.0).round() as i32)
         }
+        LowerLane::Expression(NoteExpressionKind::Brightness) => {
+            format!("Bright {}", crate::midi_clip::cc74_from_brightness(value))
+        }
         _ => format!("Vel {}", value.round() as i32),
     }
 }
 
-/// The Release, Pan, Tuning and Pressure lanes: one value per note, drawn as a
+/// The Release, Pan, Tuning, Pressure and Brightness lanes: one value per note, drawn as a
 /// bar, dragged like the Velocity lane's. A drag on a selected note moves every
 /// selected note by the same delta; a double-click resets to the default.
 #[allow(clippy::too_many_arguments)]
@@ -1764,23 +1772,24 @@ fn draw_note_value_lane(
             continue;
         }
         let value = lane_value(lane, n);
+        let drawn = value.clamp(lo, hi);
         let color = if selected_notes.contains(&n.id) {
             palette.selection_fill
         } else {
             palette.clip_fill
         };
         let (base_y, y) = if bipolar {
-            (centre_y, centre_y - value / hi * lane_height * 0.5)
+            (centre_y, centre_y - drawn / hi * lane_height * 0.5)
         } else {
             (
                 grid_rect.bottom(),
-                grid_rect.bottom() - (value - lo) / (hi - lo) * lane_height,
+                grid_rect.bottom() - (drawn - lo) / (hi - lo) * lane_height,
             )
         };
         if value == default && matches!(lane, LowerLane::Expression(_)) {
             // No bar to draw: a tick keeps the note's x visible.
             painter.rect_filled(
-                egui::Rect::from_center_size(egui::pos2(x, base_y), egui::vec2(8.0, 2.0)),
+                egui::Rect::from_center_size(egui::pos2(x, y), egui::vec2(8.0, 2.0)),
                 0.0,
                 palette.ghost_note,
             );
@@ -1960,6 +1969,10 @@ fn draw_lower_lane(ui: &mut egui::Ui, ctx: LowerLaneCtx<'_>) {
             (
                 LowerLane::Expression(NoteExpressionKind::Pressure),
                 "Pressure",
+            ),
+            (
+                LowerLane::Expression(NoteExpressionKind::Brightness),
+                "Bright",
             ),
         ];
         for (lane, name) in note_lanes {

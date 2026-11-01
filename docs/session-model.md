@@ -439,21 +439,23 @@ S.MainRsRefactor.md`, a pure file move with no behavior change):
   present, `DEFAULT_RELEASE_VELOCITY` 64, the MIDI convention for an
   unspecified note-off) and `expressions: Vec<NoteExpression>`, empty for
   the common note. A `NoteExpression` is a `NoteExpressionKind` (`Pan`
-  -1..1 with 0 centre, `Tuning` -12..12 semitones, `Pressure` 0..1; the
-  kind's `range`/`default_value`) and a list of `ExpressionPoint`s
+  -1..1 with 0 centre, `Tuning` -48..48 semitones, `Pressure` 0..1, `Brightness`
+  0..1 with 0.5 neutral (MPE timbre, CC74); the kind's `range`/`default_value`;
+  `brightness_from_cc74`/`cc74_from_brightness` in `midi_clip.rs` map 0..64 to 0..0.5 and
+  64..127 to 0.5..1, 64 being exactly 0.5, and invert it) and a list of `ExpressionPoint`s
   (`offset_beats` from the note start, `value`). Today every lane writes
   one point at offset 0, so a curve per note is a later editor over the
   same shape. A note at the neutral default stores no entry
   (`set_expression` to it removes it) and sends no event, so most users
   never meet them; copies and pastes carry them with the `MidiNote` clone.
-  *Persistence.* Tuning and Pressure travel in the clip's own `.mid` as MPE
+  *Persistence.* Tuning, Pressure and Brightness travel in the clip's own `.mid` as MPE
   (`midi_file.rs`, 2026-10-25: the MPE configuration message, a pitch-bend range of
-  ±12 on each member channel, every note on a member channel of its own with its bend
-  and channel pressure just before its note-on; a clip with neither is written exactly
+  ±12 on each member channel, ±48 when a note's tuning needs it, every note on a member channel of its own with its bend
+  channel pressure and, off neutral, a CC74 just before its note-on; a clip with neither is written exactly
   as before; read back from the bend and pressure in force at each note-on, a tuning to
   the cent; bends inside a note are dropped with one warning), so a clip dragged to
   another DAW keeps them. MPE has no per-note pan, so `project.json`
-  holds `note_expressions` (Pan only; a Tuning or Pressure entry there is passed over,
+  holds `note_expressions` (Pan only; a Tuning, Pressure or Brightness entry there is passed over,
   the `.mid` being their source) beside the clip (`project::NoteExpressionData`:
   `note_id`, `kind` name, points), matched to notes by id on load; a file
   without the field has none. The loader numbers the `.mid`'s notes 1..n in
@@ -466,7 +468,7 @@ S.MainRsRefactor.md`, a pure file move with no behavior change):
   rendered). *Playback.* A CLAP instrument gets one note-expression event
   per expression right after the note-on, same frame offset, `note_id` -1
   as the note-on carries (pan sent as `(pan + 1) / 2`, tuning in
-  semitones, pressure as is), and the note-off carries
+  semitones, pressure and brightness as is, CLAP id 5 for brightness), and the note-off carries
   `release_velocity / 127` (64 by default for a placed note; a live key's
   note-off still sends 0). The bundled Drum Kit plays Tuning and Pan on the hit
   the note-on started (so its piano-roll Tune and Pan lanes are heard) and
@@ -481,9 +483,9 @@ S.MainRsRefactor.md`, a pure file move with no behavior change):
   and clip play's MIDI-only mode push the same through the live ring
   (`LiveEvent::NoteExpression`, `NoteOffVelocity`); live keys carry none.
   *The lane.* The piano roll's bottom pane is a `LowerLane`: Velocity,
-  Release, Pan, Tuning, Pressure, then the clip-automation targets.
-  Release and Pressure are unipolar bars like velocity (snap 1/127),
-  Pan and Tuning bipolar about a centre line (pan snaps to 0.05, tuning to
+  Release, Pan, Tuning, Pressure, Bright, then the clip-automation targets.
+  Release, Pressure and Bright (snap to the CC74 grid, readout "Bright 64") are unipolar bars like velocity (snap 1/127),
+  Pan and Tuning bipolar about a centre line (the Tuning lane's scale stays ±12; a stored value past it draws at the edge) (pan snaps to 0.05, tuning to
   whole semitones; the precision modifier frees pan and steps tuning in
   cents; pressure and release stay 1/127 regardless). A note at its
   default draws a ghost tick, a double-click resets, one undo step per

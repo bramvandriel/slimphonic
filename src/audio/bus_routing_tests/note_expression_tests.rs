@@ -93,6 +93,7 @@ fn a_placed_note_with_expressions_sends_them_right_after_its_note_on_and_its_rel
         pan: Some(0.5),
         tuning: Some(2.0),
         pressure: Some(0.3),
+        brightness: None,
     };
     assert_eq!(
         heard(vec![note(60, 100, expressions)]),

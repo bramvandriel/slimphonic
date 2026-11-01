@@ -13,27 +13,33 @@ pub enum NoteExpressionKind {
     Pan,
     Tuning,
     Pressure,
+    /// MPE's timbre (CC74), 0..1 with 0.5 neutral.
+    Brightness,
 }
 
 impl NoteExpressionKind {
-    pub const ALL: [NoteExpressionKind; 3] = [
+    pub const ALL: [NoteExpressionKind; 4] = [
         NoteExpressionKind::Pan,
         NoteExpressionKind::Tuning,
         NoteExpressionKind::Pressure,
+        NoteExpressionKind::Brightness,
     ];
 
     /// The neutral value: a note at it stores and sends nothing.
     pub fn default_value(self) -> f32 {
-        0.0
+        match self {
+            NoteExpressionKind::Brightness => 0.5,
+            _ => 0.0,
+        }
     }
 
     /// The inclusive value range: pan -1 (left)..1 (right), tuning in
-    /// semitones, pressure 0..1.
+    /// semitones, pressure and brightness 0..1.
     pub fn range(self) -> (f32, f32) {
         match self {
             NoteExpressionKind::Pan => (-1.0, 1.0),
-            NoteExpressionKind::Tuning => (-12.0, 12.0),
-            NoteExpressionKind::Pressure => (0.0, 1.0),
+            NoteExpressionKind::Tuning => (-48.0, 48.0),
+            NoteExpressionKind::Pressure | NoteExpressionKind::Brightness => (0.0, 1.0),
         }
     }
 
@@ -43,12 +49,35 @@ impl NoteExpressionKind {
             NoteExpressionKind::Pan => "pan",
             NoteExpressionKind::Tuning => "tuning",
             NoteExpressionKind::Pressure => "pressure",
+            NoteExpressionKind::Brightness => "brightness",
         }
     }
 
     pub fn from_name(name: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|k| k.name() == name)
     }
+}
+
+/// A CC74 value as a Brightness: 0..64 maps to 0..0.5 and 64..127 to 0.5..1, so the
+/// controller's centre, 64, is exactly the neutral 0.5.
+pub fn brightness_from_cc74(cc: u8) -> f32 {
+    let cc = f32::from(cc.min(127));
+    if cc <= 64.0 {
+        cc / 128.0
+    } else {
+        0.5 + (cc - 64.0) / 126.0
+    }
+}
+
+/// The CC74 value nearest a Brightness (the inverse of `brightness_from_cc74`).
+pub fn cc74_from_brightness(brightness: f32) -> u8 {
+    let b = brightness.clamp(0.0, 1.0);
+    let cc = if b <= 0.5 {
+        b * 128.0
+    } else {
+        64.0 + (b - 0.5) * 126.0
+    };
+    cc.round() as u8
 }
 
 /// One value of a note expression, `offset_beats` from the note's start.
@@ -74,6 +103,7 @@ pub struct ExpressionValues {
     pub pan: Option<f32>,
     pub tuning: Option<f32>,
     pub pressure: Option<f32>,
+    pub brightness: Option<f32>,
 }
 
 impl ExpressionValues {
@@ -85,16 +115,18 @@ impl ExpressionValues {
             pan: get(K::Pan),
             tuning: get(K::Tuning),
             pressure: get(K::Pressure),
+            brightness: get(K::Brightness),
         }
     }
 
-    /// The set expressions in a fixed order (pan, tuning, pressure).
+    /// The set expressions in a fixed order (pan, tuning, pressure, brightness).
     pub fn for_each(&self, mut f: impl FnMut(NoteExpressionKind, f32)) {
         use NoteExpressionKind as K;
         for (kind, value) in [
             (K::Pan, self.pan),
             (K::Tuning, self.tuning),
             (K::Pressure, self.pressure),
+            (K::Brightness, self.brightness),
         ] {
             if let Some(v) = value {
                 f(kind, v);
@@ -354,6 +386,7 @@ impl LowerLane {
             LowerLane::Expression(NoteExpressionKind::Pan) => "Pan".to_string(),
             LowerLane::Expression(NoteExpressionKind::Tuning) => "Tune".to_string(),
             LowerLane::Expression(NoteExpressionKind::Pressure) => "Press".to_string(),
+            LowerLane::Expression(NoteExpressionKind::Brightness) => "Bright".to_string(),
             LowerLane::Automation(t) => t.short_label(),
         }
     }
@@ -1177,13 +1210,51 @@ mod expression_tests {
     }
 
     #[test]
+    fn each_kind_has_its_neutral_value_and_range() {
+        use NoteExpressionKind as K;
+        let table = [
+            (K::Pan, 0.0, (-1.0, 1.0)),
+            (K::Tuning, 0.0, (-48.0, 48.0)),
+            (K::Pressure, 0.0, (0.0, 1.0)),
+            (K::Brightness, 0.5, (0.0, 1.0)),
+        ];
+        for (kind, neutral, range) in table {
+            assert_eq!(kind.default_value(), neutral, "{kind:?}");
+            assert_eq!(kind.range(), range, "{kind:?}");
+            assert_eq!(K::from_name(kind.name()), Some(kind));
+        }
+    }
+
+    #[test]
+    fn a_note_at_brightness_one_half_stores_no_entry() {
+        let mut n = plain();
+        n.set_expression(NoteExpressionKind::Brightness, 0.8);
+        assert!(n.has_expression(NoteExpressionKind::Brightness));
+        n.set_expression(NoteExpressionKind::Brightness, 0.5);
+        assert!(n.expressions.is_empty());
+        assert_eq!(n.expression(NoteExpressionKind::Brightness), 0.5);
+    }
+
+    #[test]
+    fn cc74_and_brightness_map_both_ways_with_64_at_the_centre() {
+        assert_eq!(brightness_from_cc74(64), 0.5);
+        assert_eq!(brightness_from_cc74(0), 0.0);
+        assert_eq!(brightness_from_cc74(127), 1.0);
+        for v in 0..=127u8 {
+            assert_eq!(cc74_from_brightness(brightness_from_cc74(v)), v);
+        }
+    }
+
+    #[test]
     fn expression_values_clamp_to_the_kinds_range() {
         let mut n = plain();
         n.set_expression(NoteExpressionKind::Pan, 5.0);
         n.set_expression(NoteExpressionKind::Tuning, -40.0);
         n.set_expression(NoteExpressionKind::Pressure, -1.0);
         assert_eq!(n.expression(NoteExpressionKind::Pan), 1.0);
-        assert_eq!(n.expression(NoteExpressionKind::Tuning), -12.0);
+        assert_eq!(n.expression(NoteExpressionKind::Tuning), -40.0);
+        n.set_expression(NoteExpressionKind::Tuning, -90.0);
+        assert_eq!(n.expression(NoteExpressionKind::Tuning), -48.0);
         assert!(
             !n.has_expression(NoteExpressionKind::Pressure),
             "clamped to the default"

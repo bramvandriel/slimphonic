@@ -60,7 +60,7 @@ pub(super) fn push_note(
 }
 
 /// CLAP's expression id and value range for a session expression: pan is
-/// 0..1 (0.5 centre), tuning is semitones, pressure 0..1.
+/// 0..1 (0.5 centre), tuning is semitones, pressure and brightness 0..1.
 pub(super) fn expression_to_clap(
     kind: crate::midi_clip::NoteExpressionKind,
     value: f32,
@@ -70,6 +70,7 @@ pub(super) fn expression_to_clap(
         K::Pan => (CLAP_NOTE_EXPRESSION_PAN, (value as f64 + 1.0) / 2.0),
         K::Tuning => (CLAP_NOTE_EXPRESSION_TUNING, value as f64),
         K::Pressure => (CLAP_NOTE_EXPRESSION_PRESSURE, value as f64),
+        K::Brightness => (CLAP_NOTE_EXPRESSION_BRIGHTNESS, value as f64),
     }
 }
 

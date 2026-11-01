@@ -77,6 +77,20 @@ fn a_note_with_pan_tuning_and_pressure_sends_the_note_on_three_expressions_and_t
 }
 
 #[test]
+fn a_brightness_expression_reaches_the_plugin_as_clap_id_5() {
+    let (state, mut synth) = instrument();
+    synth.note_on_at(60, 100, 0, 40, false);
+    synth.note_expression_at(60, 0, -1, NoteExpressionKind::Brightness, 0.8, 40, false);
+    render(&mut synth);
+    let ids: Vec<i32> = seen(&state)
+        .iter()
+        .filter(|e| e.event_type == CLAP_EVENT_NOTE_EXPRESSION)
+        .map(|e| e.expression_id)
+        .collect();
+    assert_eq!(ids, [5]);
+}
+
+#[test]
 fn a_note_without_expressions_sends_only_its_note_on_and_note_off() {
     let (state, mut synth) = instrument();
     synth.note_on_at(64, 90, 0, 0, false);
