@@ -124,3 +124,9 @@ when a run failed or timed out (60 s).
 Off-screen frame times miss the final on-screen compositing step; `--visible` includes it but
 opens real windows on the desktop. Slow `ttfb`/`load` with smooth frames is the site; late
 frames while scrolling are rendering (ours or the page's scripts).
+
+## Testing
+
+- One `*_tests.rs` per concern (`recipe_tests`, `downloads_tests`, `sign_in_tests`, `names_tests`, `protocol_tests`, `preload_tests`, `check_tests`); the app side is `app_online_libraries/tests.rs`.
+- Tests never open a page window or the network; page measuring is the ignored `bench_tests.rs`/`child/bench.rs` path.
+- `docs/guards.md` (processes only through `web_catalog::tools`).

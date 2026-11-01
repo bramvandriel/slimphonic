@@ -234,3 +234,9 @@ rename swaps the directory entry; the running process keeps the old
 inode and picks up the new binary on its next launch. Every plugin's
 documented rebuild command and `tools/install_clap_plugins.sh` do it
 this way.
+
+## Testing
+
+- Each plugin tests itself (`scripts/ritual.sh --plugin <name>`: test, both clippys, fmt); a new instrument needs the two sample-accuracy tests named above, and `crates/clap_test_host` drives it through the C ABI.
+- The app side checks every committed `.clap`: `clap_host/bundled_plugin_tests.rs`, `bundled_sleep_tests.rs`, `contract_tests.rs` (goldens: `docs/guards.md`). Rebuild the `.clap` before those run.
+- `docs/recipes.md`.

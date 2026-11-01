@@ -190,6 +190,13 @@ for dir in "${projects[@]}"; do
     check_project "$dir" "${dir#"$REPO"/}" 0
 done
 
+# Not a step and never a failure: the hard stop is the source_audit test (7,000 lines).
+if [[ $run_app == 1 ]]; then
+    big="$(cd "$REPO" && find src -name '*.rs' -print0 | xargs -0 wc -l \
+        | awk '$2 != "total" && $1 > 4000 {printf " %s %d", $2, $1}')"
+    [[ -n "$big" ]] && echo "files past 4,000 lines (a split is the managing session's call):$big"
+fi
+
 elapsed=$((SECONDS - started))
 if [[ ${#failed[@]} -eq 0 ]]; then
     echo "ritual: OK, ${#passed[@]} steps passed in ${elapsed} s"

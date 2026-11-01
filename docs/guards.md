@@ -1,0 +1,51 @@
+# Guards: what can fail a change, and how to satisfy it
+
+Bram's rule: **put code in the most logical place. Never work around a guard by moving code
+somewhere illogical, splitting a file oddly or hiding a literal.** A guard you cannot
+satisfy logically: stop and say so in your report; the managing session decides (and may
+change the guard). Run the guard's test alone first: `cargo test --quiet <test name>`.
+
+All paths are relative to the repo root; the tests are in the app crate unless stated.
+
+## Source-text audits (they read `src/`)
+
+| Test (file) | Trips when | How to satisfy it |
+|---|---|---|
+| `the_map_tables_name_every_source_file_and_only_real_ones` (`src/docs_map_tests.rs`) | A new `.rs` file in `src/` has no row in a Map table, or a row names a file that is gone (rename, delete). | Add `\| `path` \| Test-only: ... or the concept it owns \|` to the Map of the area `CLAUDE.md` for its directory, or of `docs/code-map.md` for a file directly in `src/`. Rows use the path relative to `src/`. |
+| `every_crate_and_plugin_directory_has_a_row` (same) | A new `crates/*` or `plugins/*` directory has no `crates/x/` row. | Add the row to `crates/CLAUDE.md` or `plugins/CLAUDE.md`. |
+| `every_style_guide_index_entry_names_an_existing_heading` (same) | A numbered lesson in `StyleGuideAndTips.md` points at a heading that moved. | Keep the `## N.` heading in the file the index names. |
+| `no_source_file_grows_past_7000_lines` (`src/source_audit.rs`) | Any `src/**/*.rs` has more than 7,000 lines. | Stop and tell the managing session. Never squeeze code to fit. Past 4,000 lines `scripts/ritual.sh` only prints a warning ("files past 4,000 lines"); the managing session schedules the split. |
+| `slimphonic_app_stays_grouped` (`src/source_audit.rs`) | `SlimphonicApp` has more fields than its cap. | New state goes into an `app_state` group (`src/app_state.rs`), or `Track::view` for per-track view state. |
+| `no_bare_button_in_the_daw_chrome` (`src/ui/button_audit.rs`) | A stock egui button, toggle, radio, checkbox or slider in `src/ui/` chrome (plugin panels in `PLUGIN_PANEL_FILES` are exempt). | Build on `widgets::pill_core` (`pill_button`, `pill_toggle`, `flat_field`; `button_pill`/`toggle_pill` in plugin panels). A menu entry or hit area under a painted widget: `// not a pill: <why>` on the line or the three above. |
+| `no_second_pill_painter` (same) | `look::fill_rect(` outside `widgets/buttons.rs` and `widgets/look.rs`. | Paint pill faces through `pill_core`; a non-pill face is marked `// not a pill: <why>`. |
+| `no_add_enabled_ui_in_the_ui` (same) | `add_enabled_ui` anywhere in `src/` production code. | Use `widget_state_scope` (inactive, not faded). A justified use: `// not inactive: <why>` within three lines above. |
+| `every_dropdown_is_flat`, `every_text_field_goes_through_flat_field` (`src/ui/widgets/popups.rs`) | `ComboBox::` outside `dropdown`; a `DragValue::new` / `TextEdit::singleline` / `text_edit_singleline` without `flat_field` within 12 lines above (files in `OWN_LOOK` exempt). | `widgets::dropdown`; wrap fields in `widgets::flat_field`. |
+| `no_glyph_literal_outside_icons_rs` (`src/ui/icons.rs`) | A symbol character literal (arrows, play marks ...) in production code outside `icons.rs`. | Add the icon to `ui::icons` and call it. |
+| `only_tools_rs_spawns_processes` (`src/web_catalog/tools_tests.rs`) | `Command::new` in any file but `web_catalog/tools.rs` (two test files are exempt). | Route the program through `web_catalog::tools` (a new `Tool` and an argv builder there). |
+| `only_platform_names_os_scheduling_calls`, `process_memory_mb_lives_in_platform` (`src/platform/mod.rs`) | `libc::`, `zbus`, `RLIMIT_`, `/proc/`, `/sys/` in `thread_pool.rs`, `audio.rs`, `rt_priority.rs`, `clap_host/host_ext.rs`, `audio/` or the Top menu's memory readout. | Put the OS call behind a `src/platform/` function and call that. |
+| `the_automation_points_and_the_clip_handles_use_one_painter` and its neighbours (`src/ui/tracks/fade_handles.rs`) | `include_str!` checks that fades and automation points share `paint_handle_dot` / `fade_curve_stroke`. | Reuse those painters instead of a second one. |
+
+Each audit skips test modules (`source_audit::production_lines`, `is_test_module_file`):
+a test file must be a `#[cfg(test)] mod x;` file or named `*tests*` / `tests.rs` to be skipped.
+
+## Behaviour guards worth knowing
+
+| Test (file) | What it pins | If it fails |
+|---|---|---|
+| `clap_contract_matches_golden_for_every_bundled_plugin` (`src/clap_host/contract_tests.rs`, goldens in `testdata/clap_contract/`) | Every bundled plugin's descriptor, ports, parameter infos and state bytes: projects store parameters by name and automation by index. | If the change is deliberate: `SLIMPHONIC_UPDATE_GOLDEN=1 cargo test clap_contract`, commit the goldens with the plugin. It needs the committed `.clap` files, so rebuild a changed plugin first (`scripts/ritual.sh rebuild-clap <plugin>`). |
+| `gui_paths_complete_and_do_their_work_while_every_render_lock_is_held` and two more (`src/lock_discipline_tests.rs`) | The GUI never takes an audio lock; structural edits take one only for a pointer swap. | Do the work through the published copy / pointer swap (`src/audio/CLAUDE.md`). |
+| `nothing_is_allocated_on_the_callback_or_the_workers_with_the_log_on` (`src/audio/bus_routing_tests/cost_log_tests.rs`) | No allocation on the audio thread (`alloc_counter`). | Preallocate; see "Real-time rules" in `src/audio/CLAUDE.md`. |
+| `every_bundled_plugin_processes_safely_while_the_main_thread_calls_in` (`src/clap_host/concurrency_tests.rs`), `bundled_sleep_tests.rs` | Every committed `.clap` survives concurrent main-thread calls and honours the sleep rules. | The `.clap` may be stale: rebuild it. |
+
+## The ritual's per-project checks
+
+- `scripts/ritual.sh --no-smoke` (the app): build, test, clippy with warnings denied on stable
+  and `+1.99.1`, `cargo fmt --check`, then the size warning (never a failure).
+- `--plugin <name>` / `--crate <path>`: that project's own test, both clippys (warnings
+  denied) and fmt, each from its own directory. A change in `plugins/` or `crates/` needs this
+  as well as the app run: a lint the app build never sees (a dead field in the plugin) fails
+  here, as CI does. `--app` adds the app run.
+- `scripts/ritual.sh rebuild-clap <plugin>`: release-builds and replaces the committed
+  `.clap` through `X.clap.tmp` + `mv`. Never `cp` onto a `.clap` (a running app has it mmap'd:
+  SIGBUS). Commit the rebuilt binary with its source.
+- The smoke run (`SLIMPHONIC_SMOKE=1`, plays out loud) belongs to the managing session.

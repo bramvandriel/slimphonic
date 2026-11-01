@@ -539,3 +539,10 @@ and the offline render, above).
   the callback thread, the `clap.thread-pool` workers, the input capture
   thread — plus the FTZ/DAZ denormal mode they all set; the OS calls
   themselves live in `src/platform/rt`)
+
+## Testing
+
+- Engine behaviour: `audio/bus_routing_tests/` (one file per concern: `render_tests`, `graph_parallel_tests`, `loop_range_tests`, `clip_player_tests`, `frozen_tests` ...; fixtures in `graph_fixture.rs`, signals in `audio/test_signal.rs`). Extend the file of the concern; a new concern gets a new file there.
+- The engine runs headless on `audio_backend::fake` (`FakeDriver::pump`, `pump_blocks`, `output`).
+- Audio-thread allocation: `cost_log_tests.rs` with `crates/alloc_counter`. GUI-never-blocks: `src/lock_discipline_tests.rs`.
+- A track's published state: `TrackHandle::published_curved_notes`, `drain_live_events`. More: `docs/recipes.md`; guards: `docs/guards.md`.

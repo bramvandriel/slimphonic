@@ -63,3 +63,9 @@ robustness".
   the output's clock, a Kaiser-windowed sinc, about -100 dB to 20 kHz; a
   device not clearly drifting, at least 8 frames and a significant rate the
   same way, is cut exactly as before)
+
+## Testing
+
+- Each concern keeps its tests beside it (`take_drift/tests.rs`, `clock_drift/live_tests.rs`, `take_writer*`); extend the one of the file you change.
+- Takes: `MidiTake::start` + `close_open_notes` (`src/midi_take.rs`). The engine side runs on `audio_backend::fake::with_capture_inputs`.
+- See `docs/recipes.md` and `docs/guards.md`.

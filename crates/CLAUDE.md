@@ -249,3 +249,9 @@ plumbing on top of it), no `egui`, each independently `cargo test`-able:
   the same "core crate + thin CLAP wrapper" shape as `dynamics_core`.
 
 DSP gain-staging and smoothing gotchas: `plugins/CLAUDE.md`, section 15.
+
+## Testing
+
+- Each crate is tested alone (`scripts/ritual.sh --crate crates/<name>`); its tests must compile with warnings denied even if only the app uses it.
+- Shared fixtures: `clap_test_host` (in-process CLAP host), `alloc_counter` (allocation proofs), `xorshift` (seeded RNG).
+- `docs/recipes.md`, `docs/guards.md`.

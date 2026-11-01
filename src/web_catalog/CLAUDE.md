@@ -147,3 +147,8 @@ picks; 11 entries free closed source), synced from the catalogue repo (see the r
 `ui/web_tab.rs` draws the rows and applies their actions through
 `WebCatalog`; `ui/web_inspector.rs` is the inspector. `SLIMPHONIC_PROBE`
 is the second child mode beside `SLIMPHONIC_SMOKE`.
+
+## Testing
+
+- One `*_tests.rs` per file: `tools_tests` (argv, parsers, exit codes, and the only-tools-spawns-processes audit), `archive_tests`, `install_tests`, `probe_tests`, `refresh_tests`, `github_tests`, `image_tests`; the app side is `app_web_catalog/tests.rs` (`for_tests` builds a state).
+- A test removes what it creates (a `Drop` on the rig, as `tools_tests.rs` does). `docs/guards.md`, `docs/recipes.md`.

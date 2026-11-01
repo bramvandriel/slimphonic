@@ -315,3 +315,9 @@ the real-time hardening plan). None of these is a host bug.
   thread (≈8 ms), `process()` returns silence instead of rendering.
   Expected plugin behaviour. Evidence: the "blocks while the main thread
   loads state" row of `vital_audio_thread_allocations`.
+
+## Testing
+
+- The fake plugin: `fake_plugin.rs` (`fake_instrument`, `fake_effect`, `FakeState`, `SeenNoteEvent`); the awkward-spec fixture `plugins/slimphonic_test_probe` via `test_probe_tests.rs`. Lifecycle and restarts: `lifecycle_tests.rs`, `restart_tests.rs`, `sleep_tests.rs`.
+- Every bundled `.clap`: `bundled_plugin_tests.rs`, `concurrency_tests.rs`; the outward contract: `contract_tests.rs` with goldens (regenerate: `docs/guards.md`).
+- New host behaviour gets a `*_tests.rs` file here, declared `#[cfg(test)] mod`, and a Map row.

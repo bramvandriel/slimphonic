@@ -63,3 +63,9 @@ and phase as strings, steps as 16-character strings), validated into
 | `ui/widgets/note_selector.rs` | A MIDI note picker of two boxes, pitch class and octave. Also in `src/ui/CLAUDE.md`. |
 | `ui/widgets/step_row.rs` | A step-sequencer row of velocity cells with click, right-click and drag editing, optional pitch and pan lanes (fixed Shift + drag, the cross with its dot), groups of any size, an audition report, and the shared tool menu (`StepTool`). Also in `src/ui/CLAUDE.md`. |
 
+
+## Testing
+
+- Generator behaviour is tested from the app side: `app_midi/generator_tests.rs`; the pure pieces (`steps.rs`) in `midi_generator.rs`'s `tests` module.
+- The Groovebox plugin has its own tests in its plugin project (`scripts/ritual.sh --plugin <name>`).
+- `docs/recipes.md`, `docs/guards.md`.

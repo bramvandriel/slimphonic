@@ -307,3 +307,8 @@ XT Effects).
   sent (no controller map). A note wakes a sleeping plugin and a held one
   keeps it awake. Format-neutral part: `docs/plugin-hosting.md`, "Notes
   into an effect".
+
+## Testing
+
+- The fake plugin: `fake_plugin.rs`; `lifecycle_tests.rs::fake_instrument` builds an instrument on it. One `*_tests.rs` per concern (`bus_tests`, `editor_tests`, `midi_tests`, `restart_tests`, `sleep_tests`, `transport_tests`); extend the matching one.
+- `docs/recipes.md`, `docs/guards.md`.

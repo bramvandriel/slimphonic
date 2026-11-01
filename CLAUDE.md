@@ -24,6 +24,10 @@ working on one of them.
 (`.claude/agents/`) say what to read. Use the index below only to find the
 one area file your files belong to; do not read the rest of `docs/`.
 
+- `docs/guards.md` — every audit test and ritual check that can fail a change: what trips it,
+  how to satisfy it. Read before the first build.
+- `docs/recipes.md` — "how do I ..." one-liners naming the function or file (test fixtures,
+  warnings, held notes, rebuilding a `.clap`).
 - `docs/code-map.md` — every file directly in `src/` (which loads no nested
   file), the concept it owns and the area document to read; each area file
   opens with the same kind of map for its own directory.
@@ -261,9 +265,10 @@ descriptions like "the left panel". Each region in full: `src/ui/CLAUDE.md`.
 - **New state goes into an `app_state` group** (`src/app_state.rs`: takes, computer keys,
   renames, dialogs, perf readouts, save state, id counters, Tracks view; a track's view state is
   `Track::view`), never as a loose `SlimphonicApp` field; a test caps the field count
-  (`source_audit::slimphonic_app_stays_grouped`). **No source file grows past 4,000 lines**
-  (`no_source_file_grows_past_4000_lines`): split by concept, as `ui/tracks/`, `ui/effects_ui/`
-  and `ui/file_browser/` are. Test modules live in their own files (`#[cfg(test)] mod x;`).
+  (`source_audit::slimphonic_app_stays_grouped`). **Put code in the most logical place, never bent around a size limit.** Past 4,000 lines
+  the ritual prints a warning and the managing session schedules a split (by concept, as
+  `ui/tracks/`, `ui/effects_ui/` and `ui/file_browser/` are); 7,000 is the hard stop
+  (`no_source_file_grows_past_7000_lines`). Test modules live in their own files (`#[cfg(test)] mod x;`).
 - **A new panel, or a substantially reworked one, takes a read-only view and returns
   actions** for the app to apply (`ui/links_ui.rs`: `links_view`, `draw_links_dialog`,
   `apply_link_action`). Existing panels are not converted for their own sake.

@@ -1,0 +1,33 @@
+# Recipes: "how do I ..." in one line
+
+Names were checked against the code on 2026-11-01; `grep -rn "fn <name>" src` finds the current home.
+Guards that can trip a change: `docs/guards.md`.
+
+## Tests
+
+- Report a save/load warning: `plugin_files::warn(message)` (`src/plugin_files.rs`).
+- Isolate settings (`settings.json`) in a test: `settings::with_temp_config_home(|| ...)` (`src/settings.rs`).
+- Run the engine in a test: `audio_backend::fake` (`FakeDriver::pump`, `pump_blocks`, `output`); see `src/audio/bus_routing_tests/graph_fixture.rs` for graph rigs and `src/audio/test_signal.rs` for test signals.
+- Build an instrument slot with a private `InstrumentHandle`: tests inside `src/main.rs` (it is private there), e.g. `last_touched_parameter_tests`, with a `fake_instrument`.
+- A fake CLAP plugin: `clap_host/fake_plugin.rs` (`fake_instrument`, `fake_effect`, `FakeState`, `SeenNoteEvent` records the notes it received).
+- A fake VST3 plugin: `vst3_host/fake_plugin.rs`, `vst3_host/lifecycle_tests.rs::fake_instrument`.
+- Read a track's published notes: `TrackHandle::published_curved_notes()` (`src/audio/track_handle.rs`).
+- Drive a track's live event queue: `TrackHandle::drain_live_events` (`src/audio/track_handle.rs`).
+- Build a MIDI take: `MidiTake::start(...)`, then `close_open_notes(end)` (`src/midi_take.rs`).
+- Hold a note from a UI key or strip: `step_strip_key` (`src/app_clip_preview.rs`).
+- A viewport's commands (`ViewportCommand`) in a test: egui reports them under `ViewportId::ROOT`.
+- Prove no allocation on a hot path: `crates/alloc_counter` (see `src/audio/bus_routing_tests/cost_log_tests.rs`).
+- Drive a bundled `.clap` through its C ABI: `crates/clap_test_host`; the awkward-spec fixture is `plugins/slimphonic_test_probe`.
+- A benchmark's power profile: name it in `SLIMPHONIC_BENCH_PROFILE=$(powerprofilesctl get)`; baseline compare: `SLIMPHONIC_BENCH_BASELINE`, `SLIMPHONIC_BENCH_COMPARE=1` (`CLAUDE.md`, "Established conventions").
+- A test must remove every file it creates: put the cleanup in a `Drop` on the rig (`web_catalog/tools_tests.rs` shows it).
+
+## Code
+
+- Delay a dry path by the plugin's latency: `waveshaping::LatencyDelay` (`crates/waveshaping`, fixed at the offline length); for a short, changing delay the Saturation's `AlignDelay` (`plugins/slimphonic_saturation/src/dsp.rs`).
+- Start an external program: only through `web_catalog::tools` (`web_catalog/tools.rs`).
+- Add a widget the button audit accepts: build it on `widgets::pill_core`; a deliberate stock widget gets `// not a pill: <why>`.
+- A new source file's Map row: the Map table of the `CLAUDE.md` in its directory (`docs/code-map.md` for files directly in `src/`); `docs_map_tests` fails without it.
+- Rebuild a `.clap`: `scripts/ritual.sh rebuild-clap <plugin>`.
+- Regenerate a plugin's contract golden: `SLIMPHONIC_UPDATE_GOLDEN=1 cargo test clap_contract` after rebuilding its `.clap` (`src/clap_host/contract_tests.rs`, goldens in `testdata/clap_contract/`).
+- Put an OS call anywhere near the audio path: behind `src/platform/`.
+- A symbol or icon glyph: `ui::icons`, never a literal.

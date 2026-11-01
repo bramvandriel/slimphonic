@@ -821,3 +821,9 @@ A selected clip or note is outlined 1 px in `palette().selection_stroke` (the br
 grey, the clip-text tone); a selected note, its velocity bar and the selected EQ band
 fill with `selection_fill` (the five note lanes' bars too). There is no yellow `selected_note` any more. The Tracks
 ruler's clip-range band is `daw_accent` at 0.35.
+
+## Testing
+
+- Panel tests sit in `*_tests.rs` / `tests.rs` beside the panel (`ui/effects_ui/gui_scale_tests.rs`, `ui/lfo_macher_ui/tests.rs`, `ui/tracks/*_tests.rs`); drive egui headless (`egui::Context::run` with raw input events), as the neighbours do.
+- Audits that read `src/ui`: `button_audit.rs`, `widgets/popups.rs`, `icons.rs` (all in `docs/guards.md`): a new widget builds on `pill_core`.
+- A viewport's commands are reported under `ViewportId::ROOT`. `docs/recipes.md` has the rest.

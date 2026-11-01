@@ -32,6 +32,7 @@ implementer must never have to hunt.
 ```
 git worktree add -b <unit> .claude/worktrees/<unit> master
 mkdir -p $CLAUDE_JOB_DIR/tmp/target-<unit>
+ln -s <main>/plans .claude/worktrees/<unit>/plans   # gitignored, never committed
 ```
 
 Give the agent that path and `CARGO_TARGET_DIR=$CLAUDE_JOB_DIR/tmp/target-<unit>`
@@ -47,6 +48,11 @@ in this order, and keep the whole brief under about a page:
 - **Goal**, one sentence, in the user's terms.
 - **Mechanism**: what is wrong or missing and why, as you verified it.
 - **Change**: each file with the line range and what to do there.
+- **Test home**: the test file to extend and the fixtures to use (`docs/recipes.md`).
+- **Guards you will hit**: the entries of `docs/guards.md` this change touches (new file
+  Map row, process spawning, button audit ...).
+- **Plan**: `<absolute path in the main checkout>` (`plans/` is gitignored; the worktree
+  symlink makes it readable).
 - **Reading list**: the files above plus at most one area `CLAUDE.md` or `docs/` file,
   then the words "nothing else".
 - **Proof**: the filtered test commands, then `scripts/ritual.sh --no-smoke` (never
@@ -72,9 +78,11 @@ in this order, and keep the whole brief under about a page:
    run in its worktree; this run is the one that counts, and the only audible one.
    `ritual.sh` holds a machine-wide lock (`/tmp/slimphonic-smoke.lock`) around the
    smoke run, so two rituals never play at once.
-5. `git push origin master`, then `git worktree remove -f -f .claude/worktrees/<unit>`
+5. Check the ritual's "files past 4,000 lines" warning: a file new to the list gets a split
+   queued as its own unit (agents never bend code around the limit).
+6. `git push origin master`, then `git worktree remove -f -f .claude/worktrees/<unit>`
    and `git branch -D <unit>`. Delete the branch on `origin` too if it was ever pushed.
-6. Report to the user: what changed, where it lives, what was verified, what was left
+7. Report to the user: what changed, where it lives, what was verified, what was left
    out and why. Ask first only for anything risky (a schema change, a plugin-swap lock
    window, a deleted feature).
 

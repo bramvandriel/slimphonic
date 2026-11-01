@@ -562,3 +562,9 @@ captured and inspected.
   long after the plugin itself looks inert. Leak the library handle
   (`ManuallyDrop<Library>`) instead — the memory cost of never
   unloading a `.so`/`.clap` file is trivial next to a hard crash.
+
+## Testing
+
+- Format-neutral layer: tests sit beside the code (`plugin_source`, `effects.rs` tests, `plugin_lifecycle.rs`, `param_mirror.rs`); per-format fixtures are in `src/clap_host/CLAUDE.md` and `src/vst3_host/CLAUDE.md` (Testing).
+- GUI-never-blocks proof: `src/lock_discipline_tests.rs`. Restarts: `clap_host/restart_tests.rs`, `vst3_host/restart_tests.rs`.
+- `docs/recipes.md` (fake plugins, live events), `docs/guards.md`.

@@ -34,7 +34,7 @@ Paths are relative to `src/`.
 | `app_export.rs` | Export, session side: what blocks it, plugins into and out of offline mode around a render, starting and polling the render and the output pipeline (`export_pipeline.rs`). |
 | `export_pipeline/tests.rs` | Test-only: the export post stage, the temporary float master turned into the chosen files. |
 | `docs_map_tests.rs` | Test-only: the Map tables of the area documents name every `.rs` under `src/` and only real files; every `crates/` and `plugins/` directory has a row. |
-| `source_audit.rs` | Test-only: what the source-text audits count as production code (`is_test_module_file`, `production_lines`), and the growth guards: `SlimphonicApp`'s field ceiling and the 4,000-line file ceiling with its listed exceptions. |
+| `source_audit.rs` | Test-only: what the source-text audits count as production code (`is_test_module_file`, `production_lines`), and the growth guards: `SlimphonicApp`'s field ceiling and the 7,000-line file hard stop. |
 | `app_effect_move.rs` | Copying or moving a configured effect to another chain (the Filters & Effects drag), each call one undo step. |
 | `app_groovebox_play.rs` | Groovebox Play: Space in a Groovebox window loops the song over one pattern from the bar under the playhead, the pattern sounding there as temporary MIDI while the track's placed clips fall silent; a slot picked while playing waits for the wrap. |
 | `app_groovebox.rs` | The Slim Groovebox pattern on its track: kept in step with the instrument, edits as undo steps, rows added and removed (the last one empties its pad, undone with the plugin state), rows grown to filled pads each frame. |
@@ -1167,3 +1167,9 @@ state the plugin takes wins over `params`, a refused one is a warning.
   library)
 - `settings.rs` (the on-disk app-settings file — the MIDI device registry, etc. —
   separate from `project.rs`'s per-project one)
+
+## Testing
+
+- Tests for an `app_*.rs` file live in `app_*/…_tests.rs` or its own `#[cfg(test)] mod`; a unit needing private types of `main.rs` (`Track`, `InstrumentHandle`) goes in a test module inside `main.rs`.
+- A `SlimphonicApp` for a test: see the `rig()` helpers in the `app_*.rs` test modules (`app_routing.rs`, `app_freeze.rs`, `app_effect_move.rs`) and extend the nearest.
+- Settings: `settings::with_temp_config_home`. Save warnings: `plugin_files::warn`. More: `docs/recipes.md`, `docs/guards.md`.
