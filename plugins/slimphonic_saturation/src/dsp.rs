@@ -13,8 +13,8 @@
 
 use biquad::{Biquad, BiquadCoeffs, FilterKind, FilterParams};
 use waveshaping::{
-    Adaa, AsymmetricTube, Bitcrusher, CustomCurveWaveshaper, DcBlocker, DiodeClip, HardClip,
-    Oversampler2x, Oversampler4x, SoftClipCubic, TanhSaturate,
+    Adaa, AdaaOversampler2x, AsymmetricTube, Bitcrusher, CustomCurveWaveshaper, DcBlocker,
+    DiodeClip, HardClip, Oversampler4x, SoftClipCubic, TanhSaturate,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -95,7 +95,7 @@ impl Oversampling {
     /// Added latency in samples at the non-oversampled rate.
     pub(crate) fn latency_samples(self) -> u32 {
         match self {
-            Oversampling::X2 => Oversampler2x::latency_samples(),
+            Oversampling::X2 => AdaaOversampler2x::latency_samples(),
             Oversampling::X4 => Oversampler4x::latency_samples(),
         }
     }
@@ -185,6 +185,21 @@ impl ActiveCurve {
         }
     }
 
+    /// The curve's slope at the origin: the gain of its linear part (an
+    /// asymmetric tube or a drawn curve is not 1 there).
+    pub(crate) fn small_signal_slope(&self) -> f32 {
+        const H: f32 = 0.01;
+        let eval = |x: f32| match self {
+            ActiveCurve::Tube(a) => a.eval_curve(x),
+            ActiveCurve::Tape(a) => a.eval_curve(x),
+            ActiveCurve::Transistor(a) => a.eval_curve(x),
+            ActiveCurve::Diode(a) => a.eval_curve(x),
+            ActiveCurve::DigitalClip(a) => a.eval_curve(x),
+            ActiveCurve::Custom(a) => a.eval_curve(x),
+        };
+        (eval(H) - eval(-H)) / (2.0 * H)
+    }
+
     /// Re-samples the custom points into the wrapped shaper; a no-op unless
     /// Custom is active.
     pub(crate) fn rebuild_custom(&mut self, points: &[curve::CurvePoint]) {
@@ -265,15 +280,16 @@ pub(crate) struct SaturationChannel {
     pub(crate) curve: ActiveCurve,
     pub(crate) bitcrusher: Bitcrusher,
     pub(crate) dc_blocker: DcBlocker,
-    /// The dry path's copy of `dc_blocker`, so the two share its phase
-    /// shift (+0.76 rad at 20 Hz) and Mix does not comb in the bass.
-    pub(crate) dry_dc_blocker: DcBlocker,
-    pub(crate) os2x: Oversampler2x,
+    pub(crate) os2x: AdaaOversampler2x,
     pub(crate) os4x: Oversampler4x,
     pub(crate) tone_lo_shelf: Biquad,
     pub(crate) tone_hi_shelf: Biquad,
-    /// The dry signal, delayed to meet the wet path's latency.
+    /// The dry signal, delayed to meet the wet path's latency: the dry path
+    /// is this and nothing else, so Mix 0 is the input delayed, bit for bit.
     pub(crate) dry_delay: AlignDelay,
+    /// The Drive-boosted input, delayed the same: the wet path's linear part,
+    /// which the DC blocker must not touch.
+    pub(crate) driven_delay: AlignDelay,
     /// Crush's wet signal, delayed by the same latency so the reported
     /// latency holds for every character.
     pub(crate) crush_delay: AlignDelay,
@@ -288,12 +304,12 @@ impl SaturationChannel {
             curve: ActiveCurve::new(kind),
             bitcrusher: Bitcrusher::new(16.0, 1),
             dc_blocker: DcBlocker::new(sample_rate),
-            dry_dc_blocker: DcBlocker::new(sample_rate),
-            os2x: Oversampler2x::new(),
+            os2x: AdaaOversampler2x::new(),
             os4x: Oversampler4x::new(),
             tone_lo_shelf: Biquad::new(BiquadCoeffs::default()),
             tone_hi_shelf: Biquad::new(BiquadCoeffs::default()),
             dry_delay: AlignDelay::new(0),
+            driven_delay: AlignDelay::new(0),
             crush_delay: AlignDelay::new(0),
             sample_rate,
         }
@@ -301,25 +317,30 @@ impl SaturationChannel {
 
     pub(crate) fn reset(&mut self) {
         self.dc_blocker = DcBlocker::new(self.sample_rate);
-        self.dry_dc_blocker = DcBlocker::new(self.sample_rate);
         self.os2x.reset();
         self.os4x.reset();
         self.tone_lo_shelf.reset();
         self.tone_hi_shelf.reset();
         self.dry_delay.reset();
+        self.driven_delay.reset();
         self.crush_delay.reset();
     }
 }
 
 /// Runs `x` (already Drive-boosted) through the active curve at
-/// `oversampling`'s factor, then DC blocking if `character` needs it.
+/// `oversampling`'s factor, then DC blocking if `character` needs it. The
+/// blocker sees only the distortion (the wet minus the aligned linear part,
+/// `slope` times the driven input) and the linear part is added back
+/// untouched, so it never shifts a phase.
 /// Never handles Crush; the caller routes around this entirely.
 pub(crate) fn process_waveshaped(
     ch: &mut SaturationChannel,
     x: f32,
     oversampling: Oversampling,
     needs_dc_block: bool,
+    slope: f32,
 ) -> f32 {
+    let aligned = ch.driven_delay.push(x);
     let waveshaped = match oversampling {
         Oversampling::X2 => {
             let SaturationChannel { curve, os2x, .. } = ch;
@@ -331,7 +352,8 @@ pub(crate) fn process_waveshaped(
         }
     };
     if needs_dc_block {
-        ch.dc_blocker.process(waveshaped)
+        let linear = slope * aligned;
+        linear + ch.dc_blocker.process(waveshaped - linear)
     } else {
         waveshaped
     }

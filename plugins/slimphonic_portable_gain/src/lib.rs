@@ -31,7 +31,7 @@ use clap_plugin_support::{
 use std::ffi::{c_char, c_void, CStr};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
-use waveshaping::{Adaa, OfflineOversampler2x, TanhSaturate};
+use waveshaping::{Adaa, OfflineAdaaOversampler2x, TanhSaturate};
 
 const PARAM_DRIVE_DB: u32 = 0;
 const PARAM_OUTPUT_DB: u32 = 1;
@@ -116,7 +116,7 @@ struct AudioState {
     left: Adaa<TanhSaturate>,
     right: Adaa<TanhSaturate>,
     /// The offline (2x) path, built at activation; `None` in playback.
-    oversampled: Option<[OfflineOversampler2x; 2]>,
+    oversampled: Option<[OfflineAdaaOversampler2x; 2]>,
     drive_smoother: OnePoleSmoother,
     output_smoother: OnePoleSmoother,
 }
@@ -129,11 +129,15 @@ impl AudioState {
         self.right = Adaa::new(TanhSaturate);
         // Fixed until the next activation; a render-mode change asks the host for one.
         let offline = shared.render.is_offline();
-        self.oversampled =
-            offline.then(|| [OfflineOversampler2x::new(), OfflineOversampler2x::new()]);
+        self.oversampled = offline.then(|| {
+            [
+                OfflineAdaaOversampler2x::new(),
+                OfflineAdaaOversampler2x::new(),
+            ]
+        });
         shared.latency.store(
             if offline {
-                OfflineOversampler2x::latency_samples()
+                OfflineAdaaOversampler2x::latency_samples()
             } else {
                 0
             },
@@ -147,7 +151,7 @@ impl AudioState {
         self.left.reset();
         self.right.reset();
         if let Some(os) = &mut self.oversampled {
-            os.iter_mut().for_each(OfflineOversampler2x::reset);
+            os.iter_mut().for_each(OfflineAdaaOversampler2x::reset);
         }
     }
 
@@ -647,8 +651,8 @@ mod offline_render_tests {
             let mut inst = instance(offline, 0.0);
             let reported = inst.0.shared().latency.load(Ordering::Relaxed) as usize;
             let out = run(&mut inst, &x);
-            // First-order ADAA averages two samples, which leaves up to half a (here 2x)
-            // sample on the centroid.
+            // The aligned oversampler cancels first-order ADAA's half oversampled sample;
+            // the plain path keeps ADAA's half sample (no oversampler to fold it into).
             let (num, den) = out
                 .iter()
                 .enumerate()
@@ -658,13 +662,13 @@ mod offline_render_tests {
                 });
             let centroid = num / den;
             assert!(
-                (centroid - (100 + reported) as f64).abs() <= 0.5,
+                (centroid - (100 + reported) as f64).abs() <= if offline { 1e-3 } else { 0.5 },
                 "offline {offline}: centroid {centroid}, reported {reported}"
             );
             assert_eq!(
                 reported,
                 if offline {
-                    OfflineOversampler2x::latency_samples() as usize
+                    OfflineAdaaOversampler2x::latency_samples() as usize
                 } else {
                     0
                 }
@@ -710,7 +714,7 @@ mod offline_render_tests {
         }
         assert_eq!(
             plugin.latency(),
-            Some(OfflineOversampler2x::latency_samples())
+            Some(OfflineAdaaOversampler2x::latency_samples())
         );
     }
 

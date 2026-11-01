@@ -486,6 +486,50 @@ const HALFBAND_TAPS: usize = 15;
 /// operating rate as ever, but a transition about 4x narrower, so the first
 /// images above Nyquist are really attenuated.
 const OFFLINE_HALFBAND_TAPS: usize = 63;
+/// The downsampling halfbands of the ADAA-aligned oversamplers: one tap
+/// shorter (even length, group delay k + 0.5 oversampled samples), so the
+/// half oversampled sample first-order ADAA adds is cancelled and up + ADAA +
+/// down is a whole number of base samples: (15 - 1) / 2 + 0.5 + (14 - 1) / 2
+/// = 14 oversampled = 7 base, today's latency.
+const ADAA_HALFBAND_TAPS: usize = 14;
+const OFFLINE_ADAA_HALFBAND_TAPS: usize = 62;
+
+fn hamming_window(k: usize, n: usize) -> f32 {
+    let x = k as f32 / (n - 1) as f32;
+    0.54 - 0.46 * (2.0 * std::f32::consts::PI * x).cos()
+}
+
+/// Modified Bessel function of the first kind, order 0 (power series).
+fn bessel_i0(x: f32) -> f32 {
+    let q = x * x / 4.0;
+    let (mut term, mut sum) = (1.0f32, 1.0f32);
+    for i in 1..30 {
+        term *= q / (i * i) as f32;
+        sum += term;
+    }
+    sum
+}
+
+fn kaiser_window(k: usize, n: usize, beta: f32) -> f32 {
+    let r = 2.0 * k as f32 / (n - 1) as f32 - 1.0;
+    bessel_i0(beta * (1.0 - r * r).max(0.0).sqrt()) / bessel_i0(beta)
+}
+
+/// The window of a halfband design. The odd designs are Blackman. The even
+/// (ADAA-aligned) ones lose a tap, so they take the window that keeps the
+/// passband as flat and the images as low as the odd one: Hamming at 14 taps
+/// (Blackman would droop 0.17 dB more at 15 kHz), Kaiser 6 at 62 (Blackman's
+/// first-image rejection falls 1 dB short, enough to fail the Drum Kit's
+/// alias test by a hair).
+fn halfband_window(k: usize, taps: usize) -> f32 {
+    if !taps.is_multiple_of(2) {
+        blackman_window(k, taps)
+    } else if taps < 32 {
+        hamming_window(k, taps)
+    } else {
+        kaiser_window(k, taps, 6.0)
+    }
+}
 
 /// A windowed-sinc halfband lowpass (cutoff at a quarter of the
 /// operating rate), normalized to exactly unity DC gain.
@@ -494,7 +538,7 @@ fn design_halfband<const TAPS: usize>() -> [f32; TAPS] {
     let mut raw = [0.0f32; TAPS];
     for (k, slot) in raw.iter_mut().enumerate() {
         let n = k as f32 - m;
-        *slot = 0.5 * sinc(0.5 * n) * blackman_window(k, TAPS);
+        *slot = 0.5 * sinc(0.5 * n) * halfband_window(k, TAPS);
     }
     let sum: f32 = raw.iter().sum();
     for c in raw.iter_mut() {
@@ -543,11 +587,14 @@ impl<const TAPS: usize> HalfbandFilter<TAPS> {
 
 /// 2x oversampling around a per-sample nonlinearity: zero-stuff and
 /// lowpass, apply `f` to both samples at the higher rate, lowpass and
-/// decimate.
+/// decimate. `DOWN_TAPS` is the decimating filter's length: the same as `TAPS`
+/// unless the nonlinearity is first-order ADAA, which delays by half an
+/// oversampled sample; an even `DOWN_TAPS` (exactly linear phase, delay k + 0.5)
+/// then lands the whole chain on a whole base sample.
 #[derive(Clone, Debug)]
-pub struct Oversampler<const TAPS: usize, const ON_GRID: bool> {
+pub struct Oversampler<const TAPS: usize, const ON_GRID: bool, const DOWN_TAPS: usize = TAPS> {
     up: HalfbandFilter<TAPS>,
-    down: HalfbandFilter<TAPS>,
+    down: HalfbandFilter<DOWN_TAPS>,
 }
 
 /// The playback oversampler: 15-tap halfbands, cheap, exactly 7 samples of
@@ -558,7 +605,18 @@ pub type Oversampler2x = Oversampler<HALFBAND_TAPS, true>;
 /// The offline-render oversampler: 63-tap halfbands, exactly 31 samples.
 pub type OfflineOversampler2x = Oversampler<OFFLINE_HALFBAND_TAPS, true>;
 
-impl<const TAPS: usize, const ON_GRID: bool> Oversampler<TAPS, ON_GRID> {
+/// [`Oversampler2x`] for a first-order ADAA `f`: 14-tap decimator, the ADAA's
+/// half sample included, exactly 7 samples of latency.
+pub type AdaaOversampler2x = Oversampler<HALFBAND_TAPS, true, ADAA_HALFBAND_TAPS>;
+
+/// [`OfflineOversampler2x`] for a first-order ADAA `f`: 62-tap decimator,
+/// exactly 31 samples.
+pub type OfflineAdaaOversampler2x =
+    Oversampler<OFFLINE_HALFBAND_TAPS, true, OFFLINE_ADAA_HALFBAND_TAPS>;
+
+impl<const TAPS: usize, const ON_GRID: bool, const DOWN_TAPS: usize>
+    Oversampler<TAPS, ON_GRID, DOWN_TAPS>
+{
     pub fn new() -> Self {
         Self {
             up: HalfbandFilter::new(),
@@ -590,9 +648,12 @@ impl<const TAPS: usize, const ON_GRID: bool> Oversampler<TAPS, ON_GRID> {
     }
 
     /// This stage's latency in original-rate samples: the two halfband
-    /// filters' group delays sum to `(TAPS - 1) / 2`.
+    /// filters' group delays sum to `(TAPS - 1) / 2` oversampled samples when
+    /// both are odd; with an even decimator the ADAA's half sample is part of
+    /// the sum ((TAPS - 1) / 2 + (DOWN_TAPS - 1) / 2 + 0.5, then halved).
     pub const fn latency_samples() -> u32 {
-        (TAPS as u32 - 1) / 2
+        let oversampled = (TAPS as u32 - 1) + (DOWN_TAPS as u32 - 1) + (DOWN_TAPS as u32 + 1) % 2;
+        oversampled / 4
     }
 }
 
@@ -629,18 +690,21 @@ impl LatencyDelay {
     }
 }
 
-impl<const TAPS: usize, const ON_GRID: bool> Default for Oversampler<TAPS, ON_GRID> {
+impl<const TAPS: usize, const ON_GRID: bool, const DOWN_TAPS: usize> Default
+    for Oversampler<TAPS, ON_GRID, DOWN_TAPS>
+{
     fn default() -> Self {
         Self::new()
     }
 }
 
-/// 4x oversampling: two nested [`Oversampler2x`] stages, with one sample of
-/// delay at the 2x rate between them so the whole delay is a whole number
-/// of original-rate samples.
+/// 4x oversampling for a first-order ADAA `f`: an [`Oversampler2x`] outer
+/// stage and an [`AdaaOversampler2x`] inner one (the stage that runs `f`, at
+/// 4x), with one sample of delay at the 2x rate between them so the whole
+/// delay is a whole number of original-rate samples.
 pub struct Oversampler4x {
     outer: Oversampler2x,
-    inner: Oversampler2x,
+    inner: AdaaOversampler2x,
     /// The one-sample delay at the 2x rate.
     held: f32,
 }
@@ -649,7 +713,7 @@ impl Oversampler4x {
     pub fn new() -> Self {
         Self {
             outer: Oversampler2x::new(),
-            inner: Oversampler2x::new(),
+            inner: AdaaOversampler2x::new(),
             held: 0.0,
         }
     }
@@ -671,7 +735,7 @@ impl Oversampler4x {
     /// The outer stage's delay is in original-rate samples; the inner
     /// stage plus the one-sample hold run at 2x, so they count half.
     pub const fn latency_samples() -> u32 {
-        Oversampler2x::latency_samples() + Oversampler2x::latency_samples().div_ceil(2)
+        Oversampler2x::latency_samples() + AdaaOversampler2x::latency_samples().div_ceil(2)
     }
 }
 
@@ -1045,7 +1109,9 @@ mod oversampling_tests {
         assert!(max_error < 0.05, "identity round-trip through Oversampler2x drifted too far from the delayed input, max_error={max_error}");
     }
 
-    fn impulse_peak<const TAPS: usize, const G: bool>(os: &mut Oversampler<TAPS, G>) -> usize {
+    fn impulse_peak<const TAPS: usize, const G: bool, const D: usize>(
+        os: &mut Oversampler<TAPS, G, D>,
+    ) -> usize {
         let out: Vec<f32> = (0..200)
             .map(|n| os.process(if n == 20 { 1.0 } else { 0.0 }, |s| s))
             .collect();
@@ -1169,8 +1235,17 @@ mod oversampling_tests {
         let (at, _) = peak(&mut |x| os2.process(x, |s| s));
         assert_eq!(at, 7);
         assert_eq!(Oversampler2x::latency_samples(), 7);
+        // The 4x stage is built for first-order ADAA: f(x) = x through it is
+        // the mean of two neighbours.
         let mut os4 = Oversampler4x::new();
-        let (at, skew) = peak(&mut |x| os4.process(x, |s| s));
+        let mut prev = 0.0f32;
+        let (at, skew) = peak(&mut |x| {
+            os4.process(x, |s| {
+                let y = 0.5 * (s + prev);
+                prev = s;
+                y
+            })
+        });
         assert_eq!(at, Oversampler4x::latency_samples() as usize);
         assert_eq!(Oversampler4x::latency_samples(), 11);
         assert!(
@@ -1407,5 +1482,86 @@ mod custom_curve_tests {
         let mut shaper = CustomCurveWaveshaper::new();
         shaper.rebuild(&[]);
         assert_eq!(shaper.eval(0.5), 0.0);
+    }
+
+    /// Frequencies below are whole cycles in the 4000-sample window, or the
+    /// phase estimate leaks. Phase (rad, wrapped) and gain of a sine through `run`, which maps one
+    /// sample to one, against the input delayed by `latency` whole samples.
+    fn phase_and_gain(freq: f32, latency: usize, run: &mut dyn FnMut(f32) -> f32) -> (f32, f32) {
+        let w = std::f32::consts::TAU * freq / 48_000.0;
+        let (mut re, mut im, mut ref_energy, mut out_energy) = (0.0f64, 0.0f64, 0.0f64, 0.0f64);
+        for n in 0..6000usize {
+            let y = run((w * n as f32).sin());
+            if n >= 2000 {
+                let r = (w * (n - latency) as f32).sin() as f64;
+                let c = (w * (n - latency) as f32).cos() as f64;
+                re += y as f64 * r;
+                im += y as f64 * c;
+                ref_energy += r * r;
+                out_energy += (y as f64) * (y as f64);
+            }
+        }
+        // y = g * sin(wt - d + phi): the cosine part is the phase.
+        (
+            (im / re).atan() as f32,
+            (out_energy / ref_energy).sqrt() as f32,
+        )
+    }
+
+    fn adaa_identity_phase_error_to_15_khz<const T: usize, const D: usize>(
+        os: &mut Oversampler<T, true, D>,
+    ) -> (f32, f32) {
+        let latency = Oversampler::<T, true, D>::latency_samples() as usize;
+        let mut worst = (0.0f32, 0.0f32);
+        for freq in [96.0, 1008.0, 5004.0, 10_008.0, 15_000.0] {
+            os.reset();
+            let mut prev = 0.0f32;
+            let (phase, gain) = phase_and_gain(freq, latency, &mut |x| {
+                // First-order ADAA of f(x) = x: the mean of two neighbours.
+                os.process(x, |s| {
+                    let y = 0.5 * (s + prev);
+                    prev = s;
+                    y
+                })
+            });
+            println!("{freq} Hz: phase {phase}, gain {gain}");
+            worst.0 = worst.0.max(phase.abs());
+            worst.1 = worst.1.max((gain - 1.0).abs());
+        }
+        worst
+    }
+
+    #[test]
+    fn a_linear_function_through_adaa_and_the_aligned_oversampler_is_a_whole_sample_delay() {
+        let (phase, gain) = adaa_identity_phase_error_to_15_khz(&mut AdaaOversampler2x::new());
+        println!("live: worst phase {phase} rad, worst gain error {gain}");
+        assert!(phase < 0.005, "{phase}");
+        let (phase, gain) =
+            adaa_identity_phase_error_to_15_khz(&mut OfflineAdaaOversampler2x::new());
+        println!("offline: worst phase {phase} rad, worst gain error {gain}");
+        assert!(phase < 0.005, "{phase}");
+    }
+
+    #[test]
+    fn the_aligned_oversamplers_report_the_latency_the_unaligned_ones_do() {
+        assert_eq!(AdaaOversampler2x::latency_samples(), 7);
+        assert_eq!(OfflineAdaaOversampler2x::latency_samples(), 31);
+        assert_eq!(Oversampler4x::latency_samples(), 11);
+    }
+
+    #[test]
+    fn the_aligned_decimator_passband_is_as_flat_as_the_odd_one() {
+        let gain_at = |freq: f32, run: &mut dyn FnMut(f32) -> f32| phase_and_gain(freq, 0, run).1;
+        for freq in [1008.0, 5004.0, 10_008.0, 15_000.0] {
+            let mut odd = Oversampler2x::new();
+            let mut aligned = AdaaOversampler2x::new();
+            let g_odd = gain_at(freq, &mut |x| odd.process(x, |s| s));
+            let g_aligned = gain_at(freq, &mut |x| aligned.process(x, |s| s));
+            println!("{freq} Hz: odd {g_odd}, aligned {g_aligned}");
+            assert!(
+                (g_aligned - 1.0).abs() <= (g_odd - 1.0).abs() + 0.005,
+                "{freq}: {g_aligned} vs {g_odd}"
+            );
+        }
     }
 }

@@ -23,7 +23,7 @@
 //!
 //! Offline renders can run the saturation 2x oversampled
 //! ([`Warmth::set_oversampled`]): the residual goes through
-//! `waveshaping::OfflineOversampler2x` and the rest of the signal is delayed to
+//! `waveshaping::OfflineAdaaOversampler2x` and the rest of the signal is delayed to
 //! match, so the stage reports [`Warmth::latency_samples`] (0 otherwise)
 //! and the bypass delays by the same amount.
 //!
@@ -35,10 +35,10 @@
 //! [`Warmth::reset`] on a transport reset, and feed `amount` 0..1 per
 //! block; the host side draws it with `ui::widgets::warmth_knob`.
 
-use waveshaping::{LatencyDelay, OfflineOversampler2x};
+use waveshaping::{LatencyDelay, OfflineAdaaOversampler2x};
 
 /// The latency of the oversampled stage, in samples.
-pub const OVERSAMPLED_LATENCY: u32 = OfflineOversampler2x::latency_samples();
+pub const OVERSAMPLED_LATENCY: u32 = OfflineAdaaOversampler2x::latency_samples();
 
 /// The knob's per-sample smoothing time constant.
 const AMOUNT_SMOOTH_MS: f32 = 20.0;
@@ -151,7 +151,7 @@ impl Channel {
         x: f32,
         amount: f32,
         c: &Coeffs,
-        oversampled: Option<(&mut OfflineOversampler2x, &mut LatencyDelay)>,
+        oversampled: Option<(&mut OfflineAdaaOversampler2x, &mut LatencyDelay)>,
     ) -> f32 {
         self.tilt_lp += c.tilt * (x - self.tilt_lp);
         let t = x - TILT_DEPTH * amount * (x - self.tilt_lp);
@@ -221,7 +221,7 @@ pub struct Warmth {
     /// Set while bypassed, so the state is reset once on entry.
     idle: bool,
     /// The 2x path's oversamplers (one per channel), when on.
-    oversampled: Option<[OfflineOversampler2x; 2]>,
+    oversampled: Option<[OfflineAdaaOversampler2x; 2]>,
     delays: [LatencyDelay; 2],
 }
 
@@ -252,7 +252,12 @@ impl Warmth {
     /// to the plain path; clears the state. Nothing is allocated, but call
     /// it at activation: the latency changes with it.
     pub fn set_oversampled(&mut self, on: bool) {
-        self.oversampled = on.then(|| [OfflineOversampler2x::new(), OfflineOversampler2x::new()]);
+        self.oversampled = on.then(|| {
+            [
+                OfflineAdaaOversampler2x::new(),
+                OfflineAdaaOversampler2x::new(),
+            ]
+        });
         self.reset();
     }
 
@@ -277,7 +282,7 @@ impl Warmth {
     /// running through.
     fn reset_dsp(&mut self) {
         if let Some(os) = &mut self.oversampled {
-            os.iter_mut().for_each(OfflineOversampler2x::reset);
+            os.iter_mut().for_each(OfflineAdaaOversampler2x::reset);
         }
         self.channels = [Channel::default(); 2];
         self.amount = 0.0;

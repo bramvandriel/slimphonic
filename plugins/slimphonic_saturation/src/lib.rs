@@ -327,6 +327,8 @@ impl AudioState {
         let latency = self.oversampling.latency_samples();
         self.left.dry_delay = dsp::AlignDelay::new(latency);
         self.right.dry_delay = dsp::AlignDelay::new(latency);
+        self.left.driven_delay = dsp::AlignDelay::new(latency);
+        self.right.driven_delay = dsp::AlignDelay::new(latency);
         self.left.crush_delay = dsp::AlignDelay::new(latency);
         self.right.crush_delay = dsp::AlignDelay::new(latency);
         shared.latency.store(latency, Ordering::Relaxed);
@@ -401,6 +403,7 @@ impl AudioState {
 
         let oversampling = self.oversampling;
         let needs_dc_block = character.needs_dc_block();
+        let slope = self.left.curve.small_signal_slope();
         let auto_gain_on = shared.auto_gain.get() >= 0.5;
 
         // Tone coefficients once per block, a shape control.
@@ -437,12 +440,19 @@ impl AudioState {
                 )
             } else {
                 (
-                    dsp::process_waveshaped(&mut self.left, driven_l, oversampling, needs_dc_block),
+                    dsp::process_waveshaped(
+                        &mut self.left,
+                        driven_l,
+                        oversampling,
+                        needs_dc_block,
+                        slope,
+                    ),
                     dsp::process_waveshaped(
                         &mut self.right,
                         driven_r,
                         oversampling,
                         needs_dc_block,
+                        slope,
                     ),
                 )
             };
@@ -477,12 +487,8 @@ impl AudioState {
             let output_linear = dsp::db_to_linear(self.output_smoother.tick());
 
             // The dry waits as long as the wet path, or Mix would comb.
-            let mut dry_l = self.left.dry_delay.push(x_l);
-            let mut dry_r = self.right.dry_delay.push(x_r);
-            if needs_dc_block {
-                dry_l = self.left.dry_dc_blocker.process(dry_l);
-                dry_r = self.right.dry_dc_blocker.process(dry_r);
-            }
+            let dry_l = self.left.dry_delay.push(x_l);
+            let dry_r = self.right.dry_delay.push(x_r);
             out_l[i] = (dry_l * dry_gain + wet_l * wet_gain) * output_linear;
             out_r[i] = (dry_r * dry_gain + wet_r * wet_gain) * output_linear;
         }
@@ -961,11 +967,12 @@ mod tests {
 
     #[test]
     fn zero_percent_mix_is_the_input_delayed_by_the_reported_latency_bit_exact() {
-        for offline in [false, true] {
+        for (offline, character) in (0..dsp::CHARACTER_COUNT).flat_map(|c| [(false, c), (true, c)])
+        {
             let mut inst = PluginInstance::new();
             inst.set_value(PARAM_MIX, 0.0);
             inst.set_value(PARAM_DRIVE_DB, 24.0);
-            inst.set_value(PARAM_CHARACTER, 4.0);
+            inst.set_value(PARAM_CHARACTER, character as f64);
             inst.0.shared().render.set(offline);
             inst.activate(48_000.0);
             let latency = inst.current_latency_samples() as usize;
@@ -986,8 +993,14 @@ mod tests {
                 } else {
                     0.0
                 };
-                assert_eq!(out_l[i], expected, "left at sample {i}, offline {offline}");
-                assert_eq!(out_r[i], expected, "right at sample {i}, offline {offline}");
+                assert_eq!(
+                    out_l[i], expected,
+                    "left at {i}, offline {offline}, char {character}"
+                );
+                assert_eq!(
+                    out_r[i], expected,
+                    "right at {i}, offline {offline}, char {character}"
+                );
             }
         }
     }
@@ -1045,14 +1058,10 @@ mod tests {
                     let dry = fundamental(&mixed(character, 0.0, offline, &input), freq);
                     let wet = fundamental(&mixed(character, 100.0, offline, &input), freq);
                     let half = fundamental(&mixed(character, 50.0, offline, &input), freq);
-                    // In phase, but for first-order ADAA's own delay of half an
-                    // oversampled sample (a quarter sample at 2x), which no whole
-                    // sample of latency can match.
-                    let adaa_lag = std::f32::consts::TAU * freq / 48_000.0 * 0.25;
                     let angle =
                         (wet.1 * dry.0 - wet.0 * dry.1).atan2(wet.0 * dry.0 + wet.1 * dry.1);
                     assert!(
-                        angle.abs() < adaa_lag + 0.02,
+                        angle.abs() < 0.02,
                         "character {character} at {freq} Hz, offline {offline}: \
                          wet leads the dry by {angle:.3} rad"
                     );
@@ -1060,12 +1069,34 @@ mod tests {
                     let expected =
                         magnitude_db(dry) + 20.0 * (1.0 + 10f32.powf(wet_over_dry / 10.0)).log10();
                     assert!(
-                        (magnitude_db(half) - expected).abs() < 0.3,
+                        (magnitude_db(half) - expected).abs() < 0.1,
                         "character {character} at {freq} Hz, offline {offline}: \
                          half mix {:.2} dB, in-phase sum {expected:.2} dB",
                         magnitude_db(half)
                     );
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn the_dc_blocker_leaves_the_linear_part_in_phase() {
+        // Tube is a DC-blocked character; at Drive 0 and a quiet level the wet
+        // is its linear part, which the blocker must not turn.
+        assert!(Character::Tube.needs_dc_block());
+        for offline in [false, true] {
+            for nominal in [20.0f32, 50.0] {
+                let freq = (nominal * 8192.0 / 48_000.0).round() * 48_000.0 / 8192.0;
+                let input: Vec<f32> = (0..16_384)
+                    .map(|i| (std::f32::consts::TAU * freq * i as f32 / 48_000.0).sin() * 0.01)
+                    .collect();
+                let dry = fundamental(&mixed(0, 0.0, offline, &input), freq);
+                let wet = fundamental(&mixed(0, 100.0, offline, &input), freq);
+                let angle = (wet.1 * dry.0 - wet.0 * dry.1).atan2(wet.0 * dry.0 + wet.1 * dry.1);
+                assert!(
+                    angle.abs() < 0.02,
+                    "{freq} Hz, offline {offline}: wet leads the dry by {angle:.4} rad"
+                );
             }
         }
     }
@@ -1101,7 +1132,7 @@ mod tests {
             hi = hi.max(db);
         }
         assert!(
-            hi - lo < 0.5,
+            hi - lo < 0.2,
             "magnitude spans {lo:.2}..{hi:.2} dB (at {worst} Hz lowest)"
         );
     }
