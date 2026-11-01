@@ -490,6 +490,6 @@ mod render_tests {
         assert_eq!(plugin.latency(), Some(72 + 2 * OFFLINE_OVERSAMPLER_LATENCY));
     }
 
-    /// `waveshaping::OfflineOversampler2x`'s latency at 48 kHz (63 taps).
+    /// `waveshaping::OfflineAdaaOversampler2x`'s latency at 48 kHz.
     const OFFLINE_OVERSAMPLER_LATENCY: u32 = 31;
 }

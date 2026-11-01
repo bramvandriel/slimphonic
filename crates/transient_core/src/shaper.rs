@@ -10,7 +10,7 @@ use crate::{ATTACK_CAP_DB, HOP, LOOKAHEAD_MS, SUSTAIN_CAP_DB};
 use crossover::StereoLr4;
 use dynamics_core::db_to_linear;
 use warmth::{Warmth, OVERSAMPLED_LATENCY};
-use waveshaping::{Adaa, LatencyDelay, OfflineOversampler2x, SoftClipCubic};
+use waveshaping::{Adaa, LatencyDelay, OfflineAdaaOversampler2x, SoftClipCubic};
 
 /// Samples processed between the per-sample pass and the Drive/Mix/Output pass; the dry
 /// copy for Mix lives on the stack at this size.
@@ -226,7 +226,7 @@ pub struct TransientShaper {
     clip_r: Adaa<SoftClipCubic>,
     /// The offline (2x) path: oversamplers around the Clip, and the delay
     /// that keeps the output on the same latency when Clip is off.
-    clip_oversampled: Option<[OfflineOversampler2x; 2]>,
+    clip_oversampled: Option<[OfflineAdaaOversampler2x; 2]>,
     clip_delays: [LatencyDelay; 2],
 }
 
@@ -294,8 +294,12 @@ impl TransientShaper {
     /// latency changes with it ([`Self::latency_samples`]).
     pub fn set_oversampled(&mut self, on: bool) {
         self.warmth.set_oversampled(on);
-        self.clip_oversampled =
-            on.then(|| [OfflineOversampler2x::new(), OfflineOversampler2x::new()]);
+        self.clip_oversampled = on.then(|| {
+            [
+                OfflineAdaaOversampler2x::new(),
+                OfflineAdaaOversampler2x::new(),
+            ]
+        });
         self.reset();
     }
 
@@ -351,7 +355,7 @@ impl TransientShaper {
         self.clip_l.reset();
         self.clip_r.reset();
         if let Some(os) = &mut self.clip_oversampled {
-            os.iter_mut().for_each(OfflineOversampler2x::reset);
+            os.iter_mut().for_each(OfflineAdaaOversampler2x::reset);
         }
         self.clip_delays.iter_mut().for_each(LatencyDelay::reset);
         self.ring.fill([0.0; 6]);
@@ -443,14 +447,15 @@ impl TransientShaper {
             if let (Some(lo), Some(hi)) = (low_db, high_db) {
                 self.hop(lo, hi);
             }
-            // The dry is the bands' own sum, so it carries the crossover's all-pass phase
-            // like the wet; the raw input would comb against it at a Mix between 0 and 100.
-            self.ring[self.write & self.mask] = [lo_l, lo_r, hi_l, hi_r, lo_l + hi_l, lo_r + hi_r];
+            // The dry is the raw input, a whole-sample delay only. The wet is that same delayed
+            // input plus the bands' change, so the crossover's phase rides only on what the
+            // shaper alters and a Mix between 0 and 100 never combs.
+            self.ring[self.write & self.mask] = [lo_l, lo_r, hi_l, hi_r, xl, xr];
             let d = self.ring[self.write.wrapping_sub(self.delay) & self.mask];
             self.write = self.write.wrapping_add(1);
             let (gl, gh) = (self.gain_low.advance(), self.gain_high.advance());
-            l[i] = d[0] * gl + d[2] * gh;
-            r[i] = d[1] * gl + d[3] * gh;
+            l[i] = d[4] + (gl - 1.0) * d[0] + (gh - 1.0) * d[2];
+            r[i] = d[5] + (gl - 1.0) * d[1] + (gh - 1.0) * d[3];
             // The wet path gains the Drive's latency when oversampled; the dry waits for it.
             let dry = self.ring[self.write.wrapping_sub(1 + self.delay + wet_extra) & self.mask];
             dry_l[i] = dry[4];

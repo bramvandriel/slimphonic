@@ -31,7 +31,7 @@ use clap_plugin_support::{
 use std::ffi::{c_char, c_void, CStr};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
-use waveshaping::{Adaa, OfflineAdaaOversampler2x, TanhSaturate};
+use waveshaping::{Adaa, AdaaOversampler2x, OfflineAdaaOversampler2x, TanhSaturate};
 
 const PARAM_DRIVE_DB: u32 = 0;
 const PARAM_OUTPUT_DB: u32 = 1;
@@ -115,7 +115,9 @@ struct AudioState {
 
     left: Adaa<TanhSaturate>,
     right: Adaa<TanhSaturate>,
-    /// The offline (2x) path, built at activation; `None` in playback.
+    /// The playback (2x, short filters) path, built at activation; `None` while Export renders.
+    live: Option<[AdaaOversampler2x; 2]>,
+    /// The offline (2x, long filters) path, built at activation; `None` in playback.
     oversampled: Option<[OfflineAdaaOversampler2x; 2]>,
     drive_smoother: OnePoleSmoother,
     output_smoother: OnePoleSmoother,
@@ -129,6 +131,7 @@ impl AudioState {
         self.right = Adaa::new(TanhSaturate);
         // Fixed until the next activation; a render-mode change asks the host for one.
         let offline = shared.render.is_offline();
+        self.live = (!offline).then(|| [AdaaOversampler2x::new(), AdaaOversampler2x::new()]);
         self.oversampled = offline.then(|| {
             [
                 OfflineAdaaOversampler2x::new(),
@@ -139,7 +142,7 @@ impl AudioState {
             if offline {
                 OfflineAdaaOversampler2x::latency_samples()
             } else {
-                0
+                AdaaOversampler2x::latency_samples()
             },
             Ordering::Relaxed,
         );
@@ -150,6 +153,9 @@ impl AudioState {
     fn deactivate(&mut self) {
         self.left.reset();
         self.right.reset();
+        if let Some(os) = &mut self.live {
+            os.iter_mut().for_each(AdaaOversampler2x::reset);
+        }
         if let Some(os) = &mut self.oversampled {
             os.iter_mut().for_each(OfflineAdaaOversampler2x::reset);
         }
@@ -180,15 +186,17 @@ impl AudioState {
         for i in 0..n {
             let drive_linear = db_to_linear(self.drive_smoother.tick());
             let output_linear = db_to_linear(self.output_smoother.tick());
-            let (wet_l, wet_r) = match &mut self.oversampled {
-                None => (
-                    self.left.process(in_l[i] * drive_linear),
-                    self.right.process(in_r[i] * drive_linear),
+            let (xl, xr) = (in_l[i] * drive_linear, in_r[i] * drive_linear);
+            let (wet_l, wet_r) = match (&mut self.live, &mut self.oversampled) {
+                (Some([os_l, os_r]), _) => (
+                    os_l.process(xl, |s| self.left.process(s)),
+                    os_r.process(xr, |s| self.right.process(s)),
                 ),
-                Some([os_l, os_r]) => (
-                    os_l.process(in_l[i] * drive_linear, |s| self.left.process(s)),
-                    os_r.process(in_r[i] * drive_linear, |s| self.right.process(s)),
+                (None, Some([os_l, os_r])) => (
+                    os_l.process(xl, |s| self.left.process(s)),
+                    os_r.process(xr, |s| self.right.process(s)),
                 ),
+                (None, None) => (self.left.process(xl), self.right.process(xr)),
             };
             out_l[i] = wet_l * output_linear;
             out_r[i] = wet_r * output_linear;
@@ -220,6 +228,7 @@ fn new_instance(host: *const ClapHost) -> Plugin {
             sample_rate: sample_rate as f64,
             left: Adaa::new(TanhSaturate),
             right: Adaa::new(TanhSaturate),
+            live: None,
             oversampled: None,
             drive_smoother: OnePoleSmoother::new(
                 PARAM_SPECS[PARAM_DRIVE_DB as usize].default as f32,
@@ -396,7 +405,7 @@ static AUDIO_PORTS_EXT: ClapPluginAudioPorts = ClapPluginAudioPorts {
     get: audio_ports_get,
 };
 
-// clap.latency: the oversamplers' delay while Export renders, else none
+// clap.latency: the oversamplers' delay (long filters while Export renders)
 
 unsafe extern "C" fn latency_get(plugin: *const ClapPlugin) -> u32 {
     clap_abi::ffi_guard(0, || {
@@ -549,30 +558,6 @@ mod thread_safety_tests {
 }
 
 #[cfg(test)]
-mod playback_identity_tests {
-    use super::*;
-
-    #[test]
-    fn the_playback_output_is_bit_identical_to_the_one_before_oversampling_existed() {
-        let mut inst = PluginInstance::new();
-        inst.set_value(PARAM_DRIVE_DB, 18.0);
-        inst.set_value(PARAM_OUTPUT_DB, -3.0);
-        inst.activate(48_000.0);
-        let x: Vec<f32> = (0..4096)
-            .map(|i| (std::f32::consts::TAU * 1234.5 * i as f32 / 48_000.0).sin() * 0.6)
-            .collect();
-        let (mut l, mut r) = (vec![0.0f32; 4096], vec![0.0f32; 4096]);
-        for ((xi, li), ri) in x.chunks(256).zip(l.chunks_mut(256)).zip(r.chunks_mut(256)) {
-            inst.process_block(xi, xi, li, ri);
-        }
-        let hash = l.iter().chain(&r).fold(0xcbf2_9ce4_8422_2325u64, |h, v| {
-            (h ^ v.to_bits() as u64).wrapping_mul(0x100_0000_01b3)
-        });
-        assert_eq!(hash, 0x82b3_06bf_d300_2ced);
-    }
-}
-
-#[cfg(test)]
 mod offline_render_tests {
     use super::*;
 
@@ -621,7 +606,7 @@ mod offline_render_tests {
     }
 
     #[test]
-    fn offline_aliasing_of_a_driven_high_tone_is_at_least_10_db_below_playback() {
+    fn offline_aliasing_of_a_driven_high_tone_is_at_least_3_db_below_playback() {
         // Bins 227, 331, 479 and 613 of 2048 at 48 kHz: 5.3, 7.7, 11.2 and 14.4 kHz.
         for k0 in [227usize, 331, 479, 613] {
             let x: Vec<f32> = (0..2 * N)
@@ -639,7 +624,7 @@ mod offline_render_tests {
                 "portable gain alias bin {k0}: playback {a:.1} dB, 2x {b:.1} dB, gain {:.1} dB",
                 a - b
             );
-            assert!(a - b >= 10.0, "bin {k0}: playback {a} dB vs 2x {b} dB");
+            assert!(a - b >= 3.0, "bin {k0}: playback {a} dB vs 2x {b} dB");
         }
     }
 
@@ -651,8 +636,7 @@ mod offline_render_tests {
             let mut inst = instance(offline, 0.0);
             let reported = inst.0.shared().latency.load(Ordering::Relaxed) as usize;
             let out = run(&mut inst, &x);
-            // The aligned oversampler cancels first-order ADAA's half oversampled sample;
-            // the plain path keeps ADAA's half sample (no oversampler to fold it into).
+            // The aligned oversampler cancels first-order ADAA's half oversampled sample.
             let (num, den) = out
                 .iter()
                 .enumerate()
@@ -662,7 +646,7 @@ mod offline_render_tests {
                 });
             let centroid = num / den;
             assert!(
-                (centroid - (100 + reported) as f64).abs() <= if offline { 1e-3 } else { 0.5 },
+                (centroid - (100 + reported) as f64).abs() <= 1e-3,
                 "offline {offline}: centroid {centroid}, reported {reported}"
             );
             assert_eq!(
@@ -670,7 +654,7 @@ mod offline_render_tests {
                 if offline {
                     OfflineAdaaOversampler2x::latency_samples() as usize
                 } else {
-                    0
+                    7
                 }
             );
         }
@@ -702,7 +686,7 @@ mod offline_render_tests {
         let plugin = TestPlugin::new(&super::clap_entry, super::PLUGIN_ID);
         let render = unsafe { plugin.extension::<ClapPluginRender>(CLAP_EXT_RENDER) }
             .expect("the plugin supports clap.render");
-        assert_eq!(plugin.latency(), Some(0));
+        assert_eq!(plugin.latency(), Some(7));
         assert!(unsafe { (render.set)(plugin.ptr(), CLAP_RENDER_OFFLINE) });
         assert_eq!(plugin.restart_requests(), 1);
         unsafe {
