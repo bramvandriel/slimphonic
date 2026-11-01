@@ -120,6 +120,13 @@ pub(crate) fn automation_instance_rect(
     Some(clip_box(lane_rect, x0, x1))
 }
 
+/// The height of the dotted "held value" line for `value` in `lane`: the clips' own
+/// vertical mapping (their box inset and value margins), so the line leaves exactly
+/// from a clip's last point.
+pub(crate) fn held_value_y(lane: egui::Rect, value: f32) -> f32 {
+    AutomationLaneMap::new(clip_box(lane, lane.left(), lane.right()), 0.0, 1.0).value_to_y(value)
+}
+
 /// The topmost automation instance (last-drawn-wins, like every other
 /// lane hit test here) whose own box contains `pos`, with its library
 /// clip and clip-local mapping already resolved -- the one shared lookup
@@ -296,8 +303,6 @@ pub(crate) fn draw_automation_instances(
             })
             .collect();
         spans.sort_by(|a, b| a.0.total_cmp(&b.0));
-        let lane_top = rect.top() + 2.0;
-        let lane_bottom = rect.bottom() - 1.0;
         for (i, &(_, end_beat, held, color)) in spans.iter().enumerate() {
             let x0 = view.beat_to_x(rect, end_beat).max(rect.left());
             let x1 = spans
@@ -308,7 +313,7 @@ pub(crate) fn draw_automation_instances(
             if x0 >= x1 {
                 continue;
             }
-            let y = lane_bottom - (held / 100.0).clamp(0.0, 1.0) * (lane_bottom - lane_top);
+            let y = held_value_y(rect, held);
             painter.add(egui::Shape::dashed_line(
                 &[egui::pos2(x0, y), egui::pos2(x1, y)],
                 egui::Stroke::new(1.0_f32, color),

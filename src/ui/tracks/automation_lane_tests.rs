@@ -508,3 +508,20 @@ fn right_click_and_double_click_near_an_end_point_keep_their_existing_meaning() 
         AutomationDoubleClickOutcome::OpenEditor
     ));
 }
+
+/// The dotted hold line sits exactly where a clip in the same lane draws the same value,
+/// short lane or tall (Bram: it left a few pixels off the clip's last point).
+#[test]
+fn the_hold_line_meets_the_clips_last_point_at_every_value() {
+    for height in [18.0, 40.0, 120.0] {
+        let lane = egui::Rect::from_min_size(egui::pos2(0.0, 100.0), egui::vec2(800.0, height));
+        let clip = AutomationLaneMap::new(clip_box(lane, 100.0, 300.0), 0.0, 4.0);
+        for value in [0.0, 12.5, 50.0, 87.5, 100.0] {
+            assert_eq!(
+                held_value_y(lane, value),
+                clip.value_to_y(value),
+                "height {height}, value {value}"
+            );
+        }
+    }
+}
