@@ -418,8 +418,19 @@ fn reset_returns_to_the_start_up_state() {
     assert_eq!(a, first);
 }
 
+/// What the dry path carries: the input through the crossover's low + high sum (an all-pass).
+fn dry_through_the_crossover(x: &[f32]) -> Vec<f32> {
+    let mut c = crossover::Lr4Crossover::new(reference_params().split_hz, SR);
+    x.iter()
+        .map(|&v| {
+            let (lo, hi) = c.split(v);
+            lo + hi
+        })
+        .collect()
+}
+
 #[test]
-fn mix_0_is_the_delayed_input_and_clip_stays_under_0_dbfs() {
+fn mix_0_is_the_all_passed_delayed_input_and_clip_stays_under_0_dbfs() {
     let x = standard_scene(0.0);
     let run = run_with(
         p(|q| {
@@ -430,7 +441,7 @@ fn mix_0_is_the_delayed_input_and_clip_stays_under_0_dbfs() {
     );
     let d = TransientShaper::new(SR).latency_samples() as usize;
     // The mix gain ramps in from its start-up value, which already is mix 0.
-    assert_eq!(&run.out[d..], &x[..x.len() - d]);
+    assert_eq!(&run.out[d..], &dry_through_the_crossover(&x)[..x.len() - d]);
     let loud: Vec<f32> = x.iter().map(|v| v * 8.0).collect();
     let run = run_with(p(|q| q.clip = true), &loud);
     let peak = run.out.iter().fold(0.0f32, |m, v| m.max(v.abs()));
@@ -1005,7 +1016,7 @@ fn oversampled_latency_adds_one_oversampler_each_for_the_drive_and_the_clip() {
 }
 
 #[test]
-fn oversampled_mix_0_with_clip_off_is_the_exactly_delayed_input_at_the_reported_latency() {
+fn oversampled_mix_0_with_clip_off_is_the_all_passed_input_at_the_reported_latency() {
     let x = standard_scene(0.0);
     for drive in [0.0, 60.0] {
         let out = run_oversampled(
@@ -1018,8 +1029,56 @@ fn oversampled_mix_0_with_clip_off_is_the_exactly_delayed_input_at_the_reported_
         let mut s = TransientShaper::new(SR);
         s.set_oversampled(true);
         let d = s.latency_samples() as usize;
-        assert_eq!(&out[d..], &x[..x.len() - d], "drive {drive}");
+        assert_eq!(
+            &out[d..],
+            &dry_through_the_crossover(&x)[..x.len() - d],
+            "drive {drive}"
+        );
     }
+}
+
+/// Every shaping control at zero: the wet path is the all-passed, delayed input.
+fn all_neutral(mix_pct: f32) -> ShaperParams {
+    p(|q| {
+        q.attack_pct = 0.0;
+        q.sustain_pct = 0.0;
+        q.detail_pct = 0.0;
+        q.attack_curve = 0.0;
+        q.release_curve = 0.0;
+        q.drive_pct = 0.0;
+        q.clip = false;
+        q.mix_pct = mix_pct;
+    })
+}
+
+#[test]
+fn with_every_control_neutral_mix_0_and_100_match_and_50_is_exactly_their_sum() {
+    let x = standard_scene(-12.0);
+    let reference = run_with(all_neutral(100.0), &x).out;
+    // The spillover law runs both paths at full gain at 50 %, so that output is twice the other two.
+    for (mix, gain) in [(0.0, 1.0), (50.0, 2.0)] {
+        let out = run_with(all_neutral(mix), &x).out;
+        let worst = out
+            .iter()
+            .zip(&reference)
+            .fold(0.0f32, |m, (a, b)| m.max((a * (1.0 / gain) - b).abs()));
+        assert!(worst < 1e-5, "mix {mix}: differs by {worst}");
+    }
+}
+
+#[test]
+fn a_sine_at_the_split_keeps_its_level_at_a_half_mix() {
+    let f = reference_params().split_hz;
+    let x: Vec<f32> = (0..16_384)
+        .map(|i| 0.25 * (TAU * f * i as f32 / SR).sin())
+        .collect();
+    let rms = |v: &[f32]| (v[8192..].iter().map(|a| a * a).sum::<f32>() / 8192.0).sqrt();
+    let full = rms(&run_with(all_neutral(100.0), &x).out);
+    let half = rms(&run_with(all_neutral(50.0), &x).out);
+    // The spillover law adds the two equal paths (+6.02 dB); a dry out of phase with the
+    // wet at the split would cancel instead.
+    let db = 20.0 * (half / full).log10();
+    assert!((db - 6.02).abs() < 0.1, "{db}");
 }
 
 #[test]

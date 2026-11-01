@@ -220,16 +220,63 @@ impl RmsFollower {
     }
 }
 
+/// The longest `Oversampling::latency_samples` (4x).
+const MAX_MIX_DELAY: usize = 16;
+
+/// A fixed whole-sample delay set at activation: the dry (and Crush's
+/// un-oversampled wet) path waits as long as the oversampled wet path,
+/// so Mix blends aligned signals and never combs.
+#[derive(Clone, Copy)]
+pub(crate) struct AlignDelay {
+    buf: [f32; MAX_MIX_DELAY],
+    pos: usize,
+    len: usize,
+}
+
+impl AlignDelay {
+    pub(crate) fn new(len: u32) -> Self {
+        Self {
+            buf: [0.0; MAX_MIX_DELAY],
+            pos: 0,
+            len: (len as usize).min(MAX_MIX_DELAY),
+        }
+    }
+
+    #[inline]
+    pub(crate) fn push(&mut self, x: f32) -> f32 {
+        if self.len == 0 {
+            return x;
+        }
+        let y = self.buf[self.pos];
+        self.buf[self.pos] = x;
+        self.pos = (self.pos + 1) % self.len;
+        y
+    }
+
+    pub(crate) fn reset(&mut self) {
+        self.buf = [0.0; MAX_MIX_DELAY];
+        self.pos = 0;
+    }
+}
+
 /// One channel's waveshaping, oversampling, DC-block and Tone chain; L
 /// and R each own a full instance so their state is independent.
 pub(crate) struct SaturationChannel {
     pub(crate) curve: ActiveCurve,
     pub(crate) bitcrusher: Bitcrusher,
     pub(crate) dc_blocker: DcBlocker,
+    /// The dry path's copy of `dc_blocker`, so the two share its phase
+    /// shift (+0.76 rad at 20 Hz) and Mix does not comb in the bass.
+    pub(crate) dry_dc_blocker: DcBlocker,
     pub(crate) os2x: Oversampler2x,
     pub(crate) os4x: Oversampler4x,
     pub(crate) tone_lo_shelf: Biquad,
     pub(crate) tone_hi_shelf: Biquad,
+    /// The dry signal, delayed to meet the wet path's latency.
+    pub(crate) dry_delay: AlignDelay,
+    /// Crush's wet signal, delayed by the same latency so the reported
+    /// latency holds for every character.
+    pub(crate) crush_delay: AlignDelay,
     /// Kept so [`Self::reset`] can rebuild [`DcBlocker`], which has no
     /// `reset`.
     sample_rate: f32,
@@ -241,20 +288,26 @@ impl SaturationChannel {
             curve: ActiveCurve::new(kind),
             bitcrusher: Bitcrusher::new(16.0, 1),
             dc_blocker: DcBlocker::new(sample_rate),
+            dry_dc_blocker: DcBlocker::new(sample_rate),
             os2x: Oversampler2x::new(),
             os4x: Oversampler4x::new(),
             tone_lo_shelf: Biquad::new(BiquadCoeffs::default()),
             tone_hi_shelf: Biquad::new(BiquadCoeffs::default()),
+            dry_delay: AlignDelay::new(0),
+            crush_delay: AlignDelay::new(0),
             sample_rate,
         }
     }
 
     pub(crate) fn reset(&mut self) {
         self.dc_blocker = DcBlocker::new(self.sample_rate);
+        self.dry_dc_blocker = DcBlocker::new(self.sample_rate);
         self.os2x.reset();
         self.os4x.reset();
         self.tone_lo_shelf.reset();
         self.tone_hi_shelf.reset();
+        self.dry_delay.reset();
+        self.crush_delay.reset();
     }
 }
 

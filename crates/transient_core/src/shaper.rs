@@ -443,7 +443,9 @@ impl TransientShaper {
             if let (Some(lo), Some(hi)) = (low_db, high_db) {
                 self.hop(lo, hi);
             }
-            self.ring[self.write & self.mask] = [lo_l, lo_r, hi_l, hi_r, xl, xr];
+            // The dry is the bands' own sum, so it carries the crossover's all-pass phase
+            // like the wet; the raw input would comb against it at a Mix between 0 and 100.
+            self.ring[self.write & self.mask] = [lo_l, lo_r, hi_l, hi_r, lo_l + hi_l, lo_r + hi_r];
             let d = self.ring[self.write.wrapping_sub(self.delay) & self.mask];
             self.write = self.write.wrapping_add(1);
             let (gl, gh) = (self.gain_low.advance(), self.gain_high.advance());

@@ -324,9 +324,12 @@ impl AudioState {
         self.sleep_gap.forget();
         // Fixed until the next activation; a render-mode change asks the host for one.
         self.oversampling = Oversampling::for_render(shared.render.is_offline());
-        shared
-            .latency
-            .store(self.oversampling.latency_samples(), Ordering::Relaxed);
+        let latency = self.oversampling.latency_samples();
+        self.left.dry_delay = dsp::AlignDelay::new(latency);
+        self.right.dry_delay = dsp::AlignDelay::new(latency);
+        self.left.crush_delay = dsp::AlignDelay::new(latency);
+        self.right.crush_delay = dsp::AlignDelay::new(latency);
+        shared.latency.store(latency, Ordering::Relaxed);
     }
 
     fn deactivate(&mut self) {
@@ -426,9 +429,11 @@ impl AudioState {
             let driven_r = x_r * drive_linear;
 
             let (raw_wet_l, raw_wet_r) = if is_crush {
+                let crushed_l = self.left.bitcrusher.process(driven_l.clamp(-1.0, 1.0));
+                let crushed_r = self.right.bitcrusher.process(driven_r.clamp(-1.0, 1.0));
                 (
-                    self.left.bitcrusher.process(driven_l.clamp(-1.0, 1.0)),
-                    self.right.bitcrusher.process(driven_r.clamp(-1.0, 1.0)),
+                    self.left.crush_delay.push(crushed_l),
+                    self.right.crush_delay.push(crushed_r),
                 )
             } else {
                 (
@@ -471,8 +476,15 @@ impl AudioState {
             let (dry_gain, wet_gain) = mix_law::dry_wet_gains(mix);
             let output_linear = dsp::db_to_linear(self.output_smoother.tick());
 
-            out_l[i] = (x_l * dry_gain + wet_l * wet_gain) * output_linear;
-            out_r[i] = (x_r * dry_gain + wet_r * wet_gain) * output_linear;
+            // The dry waits as long as the wet path, or Mix would comb.
+            let mut dry_l = self.left.dry_delay.push(x_l);
+            let mut dry_r = self.right.dry_delay.push(x_r);
+            if needs_dc_block {
+                dry_l = self.left.dry_dc_blocker.process(dry_l);
+                dry_r = self.right.dry_dc_blocker.process(dry_r);
+            }
+            out_l[i] = (dry_l * dry_gain + wet_l * wet_gain) * output_linear;
+            out_r[i] = (dry_r * dry_gain + wet_r * wet_gain) * output_linear;
         }
     }
 }
@@ -948,33 +960,150 @@ mod tests {
     }
 
     #[test]
-    fn zero_percent_mix_leaves_the_signal_bit_exact_dry() {
-        let mut inst = instance_with_params(
-            48_000.0,
-            &[
-                (PARAM_MIX, 0.0),
-                (PARAM_DRIVE_DB, 24.0),
-                (PARAM_CHARACTER, 4.0),
-            ],
-        );
-        // Run past the mix smoother's own settling time.
-        let warm_up = vec![0.0f32; 4096];
-        let mut scratch_l = vec![0.0f32; 4096];
-        let mut scratch_r = vec![0.0f32; 4096];
-        inst.process_block(&warm_up, &warm_up, &mut scratch_l, &mut scratch_r);
+    fn zero_percent_mix_is_the_input_delayed_by_the_reported_latency_bit_exact() {
+        for offline in [false, true] {
+            let mut inst = PluginInstance::new();
+            inst.set_value(PARAM_MIX, 0.0);
+            inst.set_value(PARAM_DRIVE_DB, 24.0);
+            inst.set_value(PARAM_CHARACTER, 4.0);
+            inst.0.shared().render.set(offline);
+            inst.activate(48_000.0);
+            let latency = inst.current_latency_samples() as usize;
+            assert!(latency > 0);
+            // Run past the mix smoother's own settling time.
+            let warm_up = vec![0.0f32; 4096];
+            let mut scratch_l = vec![0.0f32; 4096];
+            let mut scratch_r = vec![0.0f32; 4096];
+            inst.process_block(&warm_up, &warm_up, &mut scratch_l, &mut scratch_r);
 
-        let in_block: Vec<f32> = (0..512).map(|i| (i as f32 * 0.1).sin() * 0.5).collect();
-        let mut out_l = vec![0.0f32; 512];
-        let mut out_r = vec![0.0f32; 512];
-        inst.process_block(&in_block, &in_block, &mut out_l, &mut out_r);
-        for i in 0..512 {
-            assert!(
-                (out_l[i] - in_block[i]).abs() < 1e-4,
-                "at 0% mix output should equal dry input at sample {i}: {} vs {}",
-                out_l[i],
-                in_block[i]
-            );
+            let in_block: Vec<f32> = (0..512).map(|i| (i as f32 * 0.1).sin() * 0.5).collect();
+            let mut out_l = vec![0.0f32; 512];
+            let mut out_r = vec![0.0f32; 512];
+            inst.process_block(&in_block, &in_block, &mut out_l, &mut out_r);
+            for i in 0..512 {
+                let expected = if i >= latency {
+                    in_block[i - latency]
+                } else {
+                    0.0
+                };
+                assert_eq!(out_l[i], expected, "left at sample {i}, offline {offline}");
+                assert_eq!(out_r[i], expected, "right at sample {i}, offline {offline}");
+            }
         }
+    }
+
+    /// One mono-in-both-channels pass at the given Mix, Drive 0 dB, Tone
+    /// neutral, Auto-Gain off, after a settling block of silence.
+    fn mixed(character: u32, mix: f64, offline: bool, input: &[f32]) -> Vec<f32> {
+        let mut inst = PluginInstance::new();
+        inst.set_value(PARAM_CHARACTER, character as f64);
+        inst.set_value(PARAM_DRIVE_DB, 0.0);
+        inst.set_value(PARAM_TONE, 0.0);
+        inst.set_value(PARAM_AUTO_GAIN, 0.0);
+        inst.set_value(PARAM_MIX, mix);
+        inst.0.shared().render.set(offline);
+        inst.activate(48_000.0);
+        let silence = vec![0.0f32; 4096];
+        let mut sink_l = vec![0.0f32; 4096];
+        let mut sink_r = vec![0.0f32; 4096];
+        inst.process_block(&silence, &silence, &mut sink_l, &mut sink_r);
+        let mut out_l = vec![0.0f32; input.len()];
+        let mut out_r = vec![0.0f32; input.len()];
+        inst.process_block(input, input, &mut out_l, &mut out_r);
+        out_l
+    }
+
+    /// The complex amplitude of `x`'s second half at `freq` (a one-bin DFT).
+    fn fundamental(x: &[f32], freq: f32) -> (f32, f32) {
+        let w = std::f32::consts::TAU * freq / 48_000.0;
+        let start = x.len() / 2;
+        let (mut re, mut im) = (0.0f32, 0.0f32);
+        for (n, v) in x.iter().enumerate().skip(start) {
+            re += v * (w * n as f32).cos();
+            im -= v * (w * n as f32).sin();
+        }
+        (re, im)
+    }
+
+    fn magnitude_db((re, im): (f32, f32)) -> f32 {
+        10.0 * (re * re + im * im).log10()
+    }
+
+    #[test]
+    fn a_half_mix_adds_the_aligned_wet_to_the_dry_without_phasing() {
+        // Spillover law: at 50 % both paths are at full gain, so the
+        // fundamental is the complex sum of the dry and the wet one; a
+        // wet path out of step with the dry would not match it.
+        for offline in [false, true] {
+            for character in 0..dsp::CHARACTER_COUNT as u32 {
+                for nominal in [50.0f32, 200.0, 1000.0, 5000.0, 15_000.0] {
+                    // A whole number of cycles in the measured half.
+                    let freq = (nominal * 8192.0 / 48_000.0).round() * 48_000.0 / 8192.0;
+                    let input: Vec<f32> = (0..16_384)
+                        .map(|i| (std::f32::consts::TAU * freq * i as f32 / 48_000.0).sin() * 0.05)
+                        .collect();
+                    let dry = fundamental(&mixed(character, 0.0, offline, &input), freq);
+                    let wet = fundamental(&mixed(character, 100.0, offline, &input), freq);
+                    let half = fundamental(&mixed(character, 50.0, offline, &input), freq);
+                    // In phase, but for first-order ADAA's own delay of half an
+                    // oversampled sample (a quarter sample at 2x), which no whole
+                    // sample of latency can match.
+                    let adaa_lag = std::f32::consts::TAU * freq / 48_000.0 * 0.25;
+                    let angle =
+                        (wet.1 * dry.0 - wet.0 * dry.1).atan2(wet.0 * dry.0 + wet.1 * dry.1);
+                    assert!(
+                        angle.abs() < adaa_lag + 0.02,
+                        "character {character} at {freq} Hz, offline {offline}: \
+                         wet leads the dry by {angle:.3} rad"
+                    );
+                    let wet_over_dry = (magnitude_db(wet) - magnitude_db(dry)) / 2.0;
+                    let expected =
+                        magnitude_db(dry) + 20.0 * (1.0 + 10f32.powf(wet_over_dry / 10.0)).log10();
+                    assert!(
+                        (magnitude_db(half) - expected).abs() < 0.3,
+                        "character {character} at {freq} Hz, offline {offline}: \
+                         half mix {:.2} dB, in-phase sum {expected:.2} dB",
+                        magnitude_db(half)
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_half_mix_impulse_response_has_no_comb_notches() {
+        // Digital Clip at Drive 0 and a tiny impulse is a unity wet path.
+        let mut input = vec![0.0f32; 4096];
+        input[100] = 0.01;
+        let half = mixed(4, 50.0, false, &input);
+        let wet = mixed(4, 100.0, false, &input);
+        let at = |response: &[f32], w: f32| {
+            let (mut re, mut im) = (0.0f32, 0.0f32);
+            for (n, v) in response.iter().enumerate() {
+                re += v * (w * n as f32).cos();
+                im -= v * (w * n as f32).sin();
+            }
+            (re * re + im * im).sqrt() / 0.01
+        };
+        let mut lo = f32::MAX;
+        let mut hi = f32::MIN;
+        let mut worst = 0.0;
+        for k in 0..60 {
+            let f = 20.0 * (1000.0f32).powf(k as f32 / 59.0);
+            let w = std::f32::consts::TAU * f / 48_000.0;
+            // Against the wet path's own response: a dry in step with it
+            // adds to it everywhere, a misaligned one leaves notches.
+            let db = 20.0 * (at(&half, w) / (1.0 + at(&wet, w))).log10();
+            if db < lo {
+                lo = db;
+                worst = f;
+            }
+            hi = hi.max(db);
+        }
+        assert!(
+            hi - lo < 0.5,
+            "magnitude spans {lo:.2}..{hi:.2} dB (at {worst} Hz lowest)"
+        );
     }
 
     #[test]
