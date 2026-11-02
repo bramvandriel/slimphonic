@@ -1,0 +1,200 @@
+use super::*;
+
+const FS: f64 = 48_000.0;
+const CYCLE_WAVES: [BasicWave; 4] = [
+    BasicWave::Triangle,
+    BasicWave::Block,
+    BasicWave::Saw,
+    BasicWave::SawBlock,
+];
+const ALL_WAVES: [BasicWave; 5] = [
+    BasicWave::Sine,
+    BasicWave::Triangle,
+    BasicWave::Block,
+    BasicWave::Saw,
+    BasicWave::SawBlock,
+];
+
+/// `n` stereo samples of one analog copy at `hz`, Chaos `chaos`, its phase
+/// advanced as the synth does (times the copy's rate).
+fn render(wave: BasicWave, chaos: f64, hz: f64, n: usize, seed: u64) -> (Vec<f32>, Vec<f32>) {
+    let set = AnalogSettings::new(chaos, FS);
+    let mut osc = AnalogOsc::start(seed);
+    let mut temp_draws = Draws::new(seed ^ 1);
+    let mut temp = Drift::start(&mut temp_draws);
+    let dt = hz / FS;
+    let mut phase = 0.0;
+    let (mut l, mut r) = (Vec::with_capacity(n), Vec::with_capacity(n));
+    for _ in 0..n {
+        let t = AnalogOsc::temperature(&mut temp, &mut temp_draws, &set);
+        let (a, b) = osc.sample(wave, phase, dt, &set, t);
+        phase += dt * osc.rate();
+        l.push(a);
+        r.push(b);
+    }
+    (l, r)
+}
+
+#[test]
+fn chaos_zero_is_off_and_plays_the_clean_waveform_bit_for_bit() {
+    for chaos in [0.0, -0.3, f64::NAN] {
+        let set = AnalogSettings::new(chaos, FS);
+        assert!(!set.is_on());
+        for wave in ALL_WAVES {
+            for i in 0..4000 {
+                let phase = i as f64 * 0.003_7 - 2.0;
+                assert_eq!(
+                    set.nominal_sample(wave, phase, 0.004).to_bits(),
+                    waveform_sample(wave, phase, 0.004).to_bits(),
+                    "{wave:?} at {phase}"
+                );
+            }
+        }
+    }
+}
+
+/// A hair of Chaos sounds like none: the knob has no jump at 0.
+#[test]
+fn a_little_chaos_is_close_to_the_clean_waveform() {
+    let dt = 220.0 / FS;
+    for wave in ALL_WAVES {
+        let set = AnalogSettings::new(1e-4, FS);
+        let (mut diff, mut power) = (0.0, 0.0);
+        for i in 0..4800 {
+            let phase = i as f64 * dt;
+            let clean = waveform_sample(wave, phase, dt) as f64;
+            let analog = set.nominal_sample(wave, phase, dt) as f64;
+            diff += (analog - clean) * (analog - clean);
+            power += clean * clean;
+        }
+        let db = 10.0 * (diff / power).log10();
+        assert!(db < -40.0, "{wave:?}: difference {db:.1} dB");
+    }
+}
+
+/// Every waveform at every Chaos stays bounded, finite and free of DC, and
+/// a seed plays the same twice.
+#[test]
+fn every_waveform_is_bounded_without_dc_and_repeatable() {
+    for wave in ALL_WAVES {
+        for chaos in [0.3, 0.8, 1.0] {
+            for hz in [55.0, 440.0, 3520.0] {
+                let n = FS as usize;
+                let (l, r) = render(wave, chaos, hz, n, 42);
+                assert_eq!((l.clone(), r.clone()), render(wave, chaos, hz, n, 42));
+                for (ch, x) in [("L", &l), ("R", &r)] {
+                    let peak = x.iter().fold(0.0f32, |m, v| m.max(v.abs()));
+                    assert!(
+                        peak.is_finite() && peak < 2.0,
+                        "{wave:?} {chaos} {hz} {ch}: {peak}"
+                    );
+                    let mean = x.iter().map(|&v| v as f64).sum::<f64>() / n as f64;
+                    let tol = if wave == BasicWave::SawBlock {
+                        0.45
+                    } else {
+                        0.05
+                    };
+                    assert!(mean.abs() < tol, "{wave:?} {chaos} {hz} {ch}: DC {mean}");
+                }
+            }
+        }
+    }
+}
+
+/// Chaos turns the mono sine into a stereo one, L and R about as loud.
+#[test]
+fn chaos_turns_the_sine_stereo_with_equal_channels() {
+    let (l, r) = render(BasicWave::Sine, 0.8, 220.0, FS as usize, 3);
+    let dot = |a: &[f32], b: &[f32]| {
+        a.iter()
+            .zip(b)
+            .map(|(&x, &y)| x as f64 * y as f64)
+            .sum::<f64>()
+    };
+    let (ll, rr, lr) = (dot(&l, &l), dot(&r, &r), dot(&l, &r));
+    let correlation = lr / (ll * rr).sqrt();
+    let balance_db = 10.0 * (ll / rr).log10();
+    assert!(correlation < 0.9, "correlation {correlation}");
+    assert!(balance_db.abs() < 1.5, "L/R {balance_db:.2} dB");
+}
+
+/// Every other waveform gets a little width too, far less than the sine.
+#[test]
+fn chaos_gives_every_waveform_a_little_width() {
+    for wave in CYCLE_WAVES {
+        let (l, r) = render(wave, 0.8, 220.0, FS as usize, 5);
+        assert_ne!(l, r, "{wave:?}");
+    }
+}
+
+/// Tilt: on a low note the block's tops sag (the start of a half cycle
+/// sits above its end).
+#[test]
+fn a_low_block_sags() {
+    let hz = 55.0;
+    let (l, _) = render(BasicWave::Block, 0.8, hz, FS as usize, 9);
+    let period = (FS / hz) as usize;
+    let start = 20 * period;
+    let early = l[start + period / 20] as f64;
+    let late = l[start + period * 9 / 20] as f64;
+    assert!(early - late > 0.05, "early {early}, late {late}");
+}
+
+/// Kepler's equation is solved: three Newton steps land within 1e-9 for
+/// the largest eccentricity.
+#[test]
+fn the_orbit_solves_kepler_s_equation() {
+    let e: f64 = 0.5;
+    for i in 0..10_000 {
+        let m = TAU * i as f64 / 10_000.0;
+        let mut big_e = m + e * m.sin();
+        for _ in 0..3 {
+            let (s, c) = big_e.sin_cos();
+            big_e -= (big_e - e * s - m) / (1.0 - e * c);
+        }
+        assert!((big_e - e * big_e.sin() - m).abs() < 1e-9, "M {m}");
+    }
+}
+
+/// The share of a tone's power that lands off its harmonics: aliasing.
+fn alias_db(x: &[f32], hz: f64) -> f64 {
+    const N: usize = 1 << 16;
+    let twiddles = fft::precompute_twiddles(N);
+    let window = fft::hann_window(N);
+    let p = fft::power_spectrum_with_twiddles(&x[x.len() - N..], &window, &twiddles);
+    let bin_hz = FS / N as f64;
+    let (mut on, mut off) = (0.0, 0.0);
+    for (i, &v) in p.iter().enumerate().skip(4) {
+        let f = i as f64 * bin_hz;
+        let n = (f / hz).round();
+        if n >= 1.0 && (f - n * hz).abs() < 4.0 * bin_hz {
+            on += v as f64;
+        } else {
+            off += v as f64;
+        }
+    }
+    10.0 * (off / on).log10()
+}
+
+/// Band-limiting kept: at a high note the analog shapes alias no more than
+/// the clean ones (nominal shapes, so jitter does not smear the harmonics).
+#[test]
+fn the_analog_shapes_alias_no_more_than_the_clean_ones() {
+    let hz = 1234.5;
+    let dt = hz / FS;
+    let n = 1 << 17;
+    for wave in ALL_WAVES {
+        let clean: Vec<f32> = (0..n)
+            .map(|i| waveform_sample(wave, i as f64 * dt, dt))
+            .collect();
+        let set = AnalogSettings::new(1.0, FS);
+        let analog: Vec<f32> = (0..n)
+            .map(|i| set.nominal_sample(wave, i as f64 * dt, dt))
+            .collect();
+        let (c, a) = (alias_db(&clean, hz), alias_db(&analog, hz));
+        assert!(
+            a < c.max(-80.0) + 3.0,
+            "{wave:?}: analog {a:.1} dB, clean {c:.1} dB"
+        );
+    }
+}

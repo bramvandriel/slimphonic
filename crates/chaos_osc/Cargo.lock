@@ -3,9 +3,17 @@
 version = 4
 
 [[package]]
+name = "analog_character"
+version = "0.1.0"
+dependencies = [
+ "xorshift",
+]
+
+[[package]]
 name = "chaos_osc"
 version = "0.1.0"
 dependencies = [
+ "analog_character",
  "fft",
  "xorshift",
 ]

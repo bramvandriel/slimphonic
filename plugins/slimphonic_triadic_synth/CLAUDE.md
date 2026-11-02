@@ -38,7 +38,14 @@ Preset management"). The design, from its record (plan A and later):
   Rössler and Hénon). A chaos generator is one per voice, X left and Y right (levelled
   to the middle, Duffing's turned 45°: `crates/chaos_osc`), Pan a
   balance, feeding cross-mod with its mid; Freedom is its tuned-to-free
-  blend, and a basic waveform's skew (0 bit-identical). FM into a chaos
+  blend, and a basic waveform's Chaos, its analog character (since
+  2026-11-02, replacing the skew; `chaos_osc::analog`; 0 bit-identical):
+  `Voice::analog` holds one state per oscillator and unison voice, drawn
+  at note-on from `analog_character::seed(key, slot, notes_started)`, and
+  `Voice::temperature` one shared drift per voice; a basic oscillator is
+  stereo inside then, its cross-mod signal the mid; a stacked FM copy
+  plays the nominal shape; drift and jitter run on the voice's own clock,
+  so any buffer size renders the same (`analog_tests.rs`). FM into a chaos
   target is pitch-neutral (Bram): the exponential bend, which averages
   sharp (+33 cents at Amount 0.2, +200 at 0.5 under a sine), is divided
   by I0(c·ln 2), its exact mean under a full-scale sine, then by what two
@@ -57,7 +64,7 @@ Preset management"). The design, from its record (plan A and later):
   geometry in all three panes (`osc_block_side`, measured): a flat black
   scope screen, the Waveform as a stepped pill scrollbar under it (11
   entries on Osc 1 and 2, five on Osc 3; hover names the entry under the
-  pointer; a double-click resets it to Saw) and Freedom/skew as a
+  pointer; a double-click resets it to Saw) and Freedom/Chaos as a
   continuous one on its right (0 at the bottom, a double-click resets to
   0); the waveform buttons, the combo and the Freedom knob are gone.
   A chaos generator is drawn live (`triadic_synth_ui/scope.rs`'s
@@ -72,7 +79,7 @@ Preset management"). The design, from its record (plan A and later):
   which the light publishes each frame); unfocused it holds its last
   frame. The panes'
   shared sizes are measured once per panel (`panel_layout`). A basic waveform
-  is one still cycle with its skew, Noise a still stretch with its slope
+  is one still cycle at its nominal analog shape, Noise a still stretch with its slope
   (the bar reads "Slope" for Noise: white, pink at 50 %, brown at 100 %,
   in the synth as on the screen).
   Measured (release, power-saver): the open, focused panel 0.38-0.40 ms a

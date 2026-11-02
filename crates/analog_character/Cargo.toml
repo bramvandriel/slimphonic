@@ -1,0 +1,18 @@
+[package]
+name = "analog_character"
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+publish = false
+
+# The small imperfections of analog circuits as reusable parts: one law
+# from a Chaos amount to a feature's strength, a per-note seed, a
+# mean-reverting drift, and seeded random draws. The Triadic Synth's
+# basic waveforms are its first user (through `chaos_osc`).
+
+[dependencies]
+xorshift = { path = "../xorshift" }
+
+# Standalone workspace root: referenced by path from the main binary and
+# from the bundled plugins, which are separate Cargo projects.
+[workspace]

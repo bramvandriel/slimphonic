@@ -3,7 +3,7 @@
 The `app_*.rs` split above and the five UI regions below cover the
 session-model/GUI core, but a lot of this codebase's own weight lives
 in two directories neither section names: `crates/` (shared DSP and
-plugin plumbing, 34 of them) and `plugins/` (the bundled CLAP plugins
+plugin plumbing, 35 of them) and `plugins/` (the bundled CLAP plugins
 themselves, 16 of them). Both follow the same convention — small, focused, one concern
 per crate/plugin, not one big shared DSP or plugin-template blob — so
 "where's the compressor's gain-reduction math" and "where's the
@@ -14,11 +14,12 @@ look, not one large file.
 
 | Crate | Owns |
 |---|---|
+| `crates/analog_character/` | Analog imperfections as reusable parts: the Chaos-to-strength law (`Feature`, vintage at 0.8), per-note `seed`, `Draws`, a mean-reverting `Drift`. |
 | `crates/alloc_counter/` | Test-only: a counting global allocator proving a hot path neither allocates nor frees, per thread. |
 | `crates/test_tmp/` | Test-only: `TestDir`, a unique scratch folder under the temp dir that removes itself on drop, panics included. |
 | `crates/audio_decode/` | Audio file decoding through `symphonia` (`AudioFileDecoder`, `decode_audio_file`) for the app, Sampler and Drum Kit. |
 | `crates/biquad/` | Biquad filter DSP (RBJ cookbook): coefficients, single section, cascades; no CLAP or GUI. |
-| `crates/chaos_osc/` | Chaos oscillators as stereo oscillators, plus the Triadic Synth's basic waveforms and Freedom control. |
+| `crates/chaos_osc/` | Chaos oscillators as stereo oscillators, plus the Triadic Synth's basic waveforms and their Chaos (analog character, `analog.rs`). |
 | `crates/clap_abi/` | The raw CLAP C ABI: `#[repr(C)]` structs, vtables, extension ids and event constants, written once. |
 | `crates/clap_plugin_support/` | Plugin-side plumbing shared by bundled Rust CLAP plugins: C-string and stream helpers on top of `clap_abi`; `param_events.rs`, a block's parameter events in a fixed-capacity list that never grows on the audio thread. |
 | `crates/clap_test_host/` | Test-only: a minimal in-process CLAP host driving a plugin through its real C ABI; a dev-dependency. |
@@ -68,6 +69,13 @@ plumbing on top of it), no `egui`, each independently `cargo test`-able:
   summed EQ response (each band's sections built once, then evaluated
   per point; equal bit for bit to summing `eq_band_response_db`): the
   EQ panel's curve and the EQ plugin's mini curve both call it.
+- `analog_character` — the parts of an analog imperfection, with no
+  numbers of its own: `Feature` (off below a start, its vintage strength
+  at Chaos 0.8, its caricature at 1), `seed` (a note's parts to one seed),
+  `Draws`, `Drift` (a slow Ornstein-Uhlenbeck walk with spread 1, stepped
+  every 64 samples from the note's start, smoothed). The Triadic Synth's
+  basic waveforms use it through `chaos_osc::analog`; a Groovebox per-pad
+  slop would bring its own numbers.
 - `chaos_osc` — the Triadic Synth's chaos oscillators and the one
   waveform list; see `crates/chaos_osc/CLAUDE.md`.
 - `clap_abi` / `vst3_abi` — the raw, hand-transcribed C/COM ABI structs

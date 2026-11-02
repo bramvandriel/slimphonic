@@ -16,7 +16,7 @@ use crate::Kind;
 /// which oscillators reach it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Family {
-    /// A cycle Freedom skews (`basic::Skew`); on every oscillator.
+    /// A cycle Freedom gives analog character (`analog`); on every oscillator.
     Basic,
     /// A chaos generator: Freedom frees it from the note; Osc 1 and 2.
     Chaos,
@@ -29,7 +29,7 @@ impl Family {
     /// What the Freedom control is called on this family.
     pub const fn freedom_label(self) -> &'static str {
         match self {
-            Family::Basic => "Skew",
+            Family::Basic => "Chaos",
             Family::Chaos => "Freedom",
             Family::Noise => "Slope",
         }
@@ -262,7 +262,7 @@ mod tests {
     #[test]
     fn freedom_is_named_by_family() {
         let label = |w: OscWave| w.family().freedom_label();
-        assert_eq!(label(OscWave::Basic(BasicWave::Block)), "Skew");
+        assert_eq!(label(OscWave::Basic(BasicWave::Block)), "Chaos");
         assert_eq!(label(OscWave::Chaos(Kind::Rossler)), "Freedom");
         assert_eq!(label(OscWave::Basic(BasicWave::Noise)), "Slope");
     }

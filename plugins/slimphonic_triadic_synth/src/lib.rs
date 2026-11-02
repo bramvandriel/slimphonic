@@ -63,8 +63,11 @@
 //! `activate`'s `chaos_osc::prepare` stored (so every note starts
 //! differently, tuned from its first cycle, for about 0.1 µs), seeded from
 //! its own generator (`CHAOS_SEED`), so a render is deterministic and
-//! `reset` restores it. For the basic waveforms Freedom is a skew
-//! (`chaos_osc::basic`); at 0 they are unskewed, bit for bit. For Noise it
+//! `reset` restores it. For the basic waveforms Freedom is Chaos, their
+//! analog character (`chaos_osc::analog`: one state per oscillator and
+//! unison voice in `Voice::analog`, drawn per note from its key, slot and
+//! `notes_started`, plus a shared temperature per voice); at 0 they are the
+//! clean waveforms, bit for bit. For Noise it
 //! is the spectral slope, 1/f^(2·Freedom) in power (white, pink at 0.5,
 //! brown at 1, all equally loud by ITU-R BS.1770's K-weighting;
 //! `chaos_osc::basic::NoiseSlope`), one filter state per
@@ -752,6 +755,9 @@ mod loudness_diag;
 
 #[cfg(test)]
 mod loudness_tests;
+
+#[cfg(test)]
+mod analog_tests;
 
 /// A panic inside `process` is contained by `clap_abi::guarded_process`
 /// instead of aborting the host.

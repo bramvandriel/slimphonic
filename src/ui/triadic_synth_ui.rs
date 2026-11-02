@@ -1,7 +1,7 @@
 //! TriadicSynth's dedicated editor panel. Left column: one wider pane per
 //! oscillator (`draw_osc_row`/`osc_row_contents`) — the display block
 //! (`osc_display_block`: an XY scope of the waveform, the Waveform
-//! scrollbar under it, the Freedom/skew scrollbar beside it), the
+//! scrollbar under it, the Freedom/Chaos scrollbar beside it), the
 //! Lvl/Pan/Step/Fine 2x2 knob matrix, a vertical separator,
 //! then that row's own "extra" section inline in the same pane: Osc 1
 //! and 2 get "Mod -> Osc 2"/"Mod -> Osc 3", Osc 3 gets Unison, in the
@@ -537,16 +537,16 @@ fn osc_display_block(
     }
     let accent = ui.visuals().selection.bg_fill;
     let painter = scope_screen(ui, rects.screen, accent);
-    let skew = freedom.map_or(0.0, |f| f.value.get());
+    let freedom_value = freedom.map_or(0.0, |f| f.value.get());
     match shape {
         OscWave::Basic(BasicWave::Noise) => {
-            let trace = StaticTrace::noise(skew);
+            let trace = StaticTrace::noise(freedom_value);
             let gain = trace.gain();
             let value = |i: usize| trace.values[i] * gain;
             paint_trace(&painter, rects.screen, STATIC_POINTS, value, accent, 0.7);
         }
         OscWave::Basic(wave) => {
-            let trace = StaticTrace::basic(wave, skew);
+            let trace = StaticTrace::basic(wave, freedom_value);
             let gain = trace.gain();
             let value = |i: usize| trace.values[i] * gain;
             paint_trace(&painter, rects.screen, STATIC_POINTS, value, accent, 1.0);
@@ -559,9 +559,15 @@ fn osc_display_block(
             // the last frame stays up and no frame is asked for.
             let (now, predicted_dt, focused) =
                 ui.input(|i| (i.time, i.predicted_dt, i.viewport().focused == Some(true)));
-            scope::with_chaos_scope(&cell, kind, skew, focused.then_some(now), |scope| {
-                paint_phosphor_xy(&painter, rects.screen, &scope.ring, scope.gain, accent);
-            });
+            scope::with_chaos_scope(
+                &cell,
+                kind,
+                freedom_value,
+                focused.then_some(now),
+                |scope| {
+                    paint_phosphor_xy(&painter, rects.screen, &scope.ring, scope.gain, accent);
+                },
+            );
             if focused {
                 let frame = if super::audio_load::is_busy(ui.ctx()) {
                     SCOPE_FRAME_BUSY

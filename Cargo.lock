@@ -163,6 +163,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "analog_character"
+version = "0.1.0"
+dependencies = [
+ "xorshift",
+]
+
+[[package]]
 name = "android-activity"
 version = "0.6.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -709,6 +716,7 @@ dependencies = [
 name = "chaos_osc"
 version = "0.1.0"
 dependencies = [
+ "analog_character",
  "xorshift",
 ]
 

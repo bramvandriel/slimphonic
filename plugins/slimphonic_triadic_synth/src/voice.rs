@@ -31,6 +31,8 @@
 //! A change of Voice Mode releases every sounding voice and forgets the
 //! held keys, so no voice is left stuck in a mode that no longer owns it.
 
+use analog_character::{Draws, Drift};
+use chaos_osc::analog::AnalogOsc;
 use chaos_osc::{AnyChaos, Calibrations, ChaosOsc};
 use envelope::{Envelope, Stage};
 use xorshift::XorShift64Star;
@@ -87,6 +89,13 @@ pub(crate) struct Voice {
     pub(crate) fm_mean: [[f64; 2]; NUM_CHAOS_OSC],
     /// Per oscillator, Noise's slope-filter state.
     pub(crate) noise: [NoiseState; NUM_OSC],
+    /// Per oscillator and unison voice, its analog character's state
+    /// (Chaos on a basic waveform; `chaos_osc::analog`), drawn per note.
+    pub(crate) analog: [[AnalogOsc; MAX_UNISON]; NUM_OSC],
+    /// The voice's shared "temperature": a drift every analog oscillator
+    /// of it takes a share of, and its draws.
+    pub(crate) temperature: Drift,
+    pub(crate) temperature_draws: Draws,
     /// Per unison voice of the one oscillator that stacks (Osc 3), the
     /// slope states of its own copies of Osc 1 and Osc 2 (`mod_phases`).
     pub(crate) mod_noise: [[NoiseState; 2]; MAX_UNISON],
@@ -530,6 +539,16 @@ impl AudioState {
         voice.filter = Default::default();
         voice.noise = Default::default();
         voice.mod_noise = Default::default();
+        // Every note draws its own analog character, the same on every
+        // playback from the same Stop (`notes_started` restarts there).
+        let note_seed = analog_character::seed(&[key as u64, idx as u64, age]);
+        for (o, oscs) in voice.analog.iter_mut().enumerate() {
+            for (k, osc) in oscs.iter_mut().enumerate() {
+                *osc = AnalogOsc::start(analog_character::seed(&[note_seed, o as u64, k as u64]));
+            }
+        }
+        voice.temperature_draws = Draws::new(note_seed);
+        voice.temperature = Drift::start(&mut voice.temperature_draws);
         // A fresh generator per note, made at the voice's next render.
         voice.chaos = [None; NUM_CHAOS_OSC];
         voice.fm_mean = [[1.0; 2]; NUM_CHAOS_OSC];

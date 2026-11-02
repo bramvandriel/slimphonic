@@ -6,7 +6,7 @@
   list renumbered) and its one waveform list, `waveform::WAVEFORMS`: each
   entry's `OscWave` (`Basic(BasicWave)` or `Chaos(Kind)`) and name, in
   Bram's order (Sine, Triangle, Block, Saw, Saw-Block, the three
-  generators, Noise); its `Family` names the Freedom control ("Skew",
+  generators, Noise); its `Family` names the Freedom control ("Chaos",
   "Freedom", "Slope") and says which oscillators reach it (the basic five
   every one, the rest Osc 1 and 2; the five come first, checked at compile
   time, so a Waveform value is the same index everywhere). The plugin's
@@ -39,8 +39,21 @@
   `every_generator_is_tuned_from_its_first_cycles`) and costs about
   0.1 µs (`examples/new_cost.rs`; the per-note Duffing settle it replaced
   cost 77 µs alone, 22 in a chord). Also the six basic waveforms
-  (`basic::BasicWave`) with their skew (`basic.rs`, `waveform_sample`,
-  `Skew` for an oscillator's block);
+  (`basic::BasicWave`, `basic.rs`, `waveform_sample`) and their Chaos
+  (`analog.rs`, 2026-11-02, `plans/20261102_TriadicSynthUpdate.md`; the
+  old skew is gone): at 0 the clean waveform bit for bit, with Chaos an
+  analog model per waveform (the sine an orbit read from two turned
+  directions, Kepler-timed, precessing, with a moon; the saw's curved
+  ramp and finite reset; the block's imprecise width and tilt; the
+  triangle's curved, unequal slopes; the saw-block both), plus per-note
+  slop, per-cycle jitter, shape drift with a voice-shared temperature,
+  and a little width. `CALIBRATION` is the one table of numbers (vintage
+  at 0.8, caricature at 1). `AnalogOsc` is one copy's state (the synth
+  keeps one per oscillator and unison voice); `AnalogSettings::
+  nominal_sample` is the stateless shape a stacked FM copy and the
+  panel's picture play. Tests: `analog_tests.rs` (Chaos 0 bit-identical,
+  bounded and DC-free, stereo sine, block sag, aliasing no worse than
+  clean);
   their phase wraps use a truncating floor, not `%` (an `fmod` call),
   and give the same bits (tested against the `%` version). Noise's
   freedom is its spectral slope, 1/f^(2m) in power (`NoiseSlope`: white

@@ -2,7 +2,8 @@
 //! (normalized X to the left channel, Y to the right, levelled to sit in
 //! the middle; Duffing's turned 45°, see "Stereo"), plus the Triadic
 //! Synth's basic waveforms and what the same Freedom control does to them
-//! ([`basic`]: a phase-distortion skew, and for Noise a spectral slope),
+//! ([`basic`] and [`analog`]: Chaos as analog character, and for Noise a
+//! spectral slope),
 //! and the one list of them all ([`waveform`]: names, order, which
 //! oscillators reach which, what Freedom is called on each).
 //!
@@ -92,6 +93,7 @@
 //! guard never clicks; a map that leaves its basin is reseeded at one
 //! breakpoint, which the curve passes through without a jump.
 
+pub mod analog;
 pub mod analysis;
 mod balance;
 pub mod basic;

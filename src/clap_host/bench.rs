@@ -274,7 +274,7 @@ const SYNTH_FULL_PATCH: [(&str, f32); 20] = [
 ];
 
 /// Three saws, Osc 3 a 7-voice stack fed FM by Osc 2, itself FM'd by
-/// Osc 1, every oscillator skewed: each voice-frame draws about 23
+/// Osc 1, every oscillator at Chaos 0.4: each voice-frame draws about 23
 /// basic-waveform samples, the synth's heaviest basic patch.
 const SYNTH_STACKED_FM_SKEW: [(&str, f32); 13] = [
     ("Osc 2 Waveform", 3.0),
@@ -291,6 +291,24 @@ const SYNTH_STACKED_FM_SKEW: [(&str, f32); 13] = [
     ("Osc 3 Freedom", 0.4),
     ("Osc 3 Coarse", 12.0),
 ];
+
+/// [`SYNTH_STACKED_FM_SKEW`] with every oscillator's Freedom (Chaos) at
+/// `chaos`.
+fn stacked_fm_at(chaos: f32) -> Vec<(&'static str, f32)> {
+    SYNTH_STACKED_FM_SKEW
+        .iter()
+        .map(|&(name, value)| {
+            (
+                name,
+                if name.ends_with("Freedom") {
+                    chaos
+                } else {
+                    value
+                },
+            )
+        })
+        .collect()
+}
 
 /// The TriadicSynth: a four-note chord retriggered every 64 blocks.
 /// `preset` sets named controls once, up front.
@@ -1005,7 +1023,17 @@ fn bench_triadic_synth_voices() {
         ("sections off", sections_off, None, 16),
         ("saw + LFO + LP", lfo_lp, None, 16),
         ("3 saws, uni 7", unison7, None, 16),
-        ("+ FM 1>2>3, skew", SYNTH_STACKED_FM_SKEW.to_vec(), None, 16),
+        (
+            "+ FM 1>2>3, Chaos .4",
+            SYNTH_STACKED_FM_SKEW.to_vec(),
+            None,
+            16,
+        ),
+        // The same at analog Chaos 0.8 (vintage) and 1 (caricature): each
+        // basic oscillator copy runs its analog model, the stack's copies
+        // stereo.
+        ("+ FM 1>2>3, Chaos .8", stacked_fm_at(0.8), None, 16),
+        ("+ FM 1>2>3, Chaos 1", stacked_fm_at(1.0), None, 16),
         ("Rössler 1+2", chaos(Kind::Rossler), None, 16),
         // The combs (Filter Type 4 C1, 5 C1 twice, 6 C2), at Resonance 75;
         // a baseline from before them reads these types as something else.

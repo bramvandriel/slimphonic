@@ -2,11 +2,12 @@
 //! Prints, per generator, ns per stereo sample at 110/440/1760 Hz (substeps
 //! included) and freedom 0/0.5/1, and the measured pitch at freedom 0.
 //! This laptop's clock swings with its power profile, so every cell is the
-//! fastest of several interleaved rounds, next to a skewed basic saw
-//! measured the same way as a yardstick.
+//! fastest of several interleaved rounds, next to an analog basic saw
+//! (Chaos 0.8, one stereo copy) measured the same way as a yardstick.
 
+use chaos_osc::analog::{AnalogOsc, AnalogSettings};
 use chaos_osc::analysis::{cents, measure_period};
-use chaos_osc::basic::{skewed_sample, waveform_sample, BasicWave, SkewOsc};
+use chaos_osc::basic::{waveform_sample, BasicWave, ShapeOsc};
 use chaos_osc::{AnyChaos, ChaosOsc, Kind};
 use std::hint::black_box;
 use std::time::Instant;
@@ -41,13 +42,16 @@ fn main() {
             waveform_sample(BasicWave::Noise, phase, 440.0 / FS)
         }));
         for (best, m) in noise_best[1..].iter_mut().zip([0.0, 0.5]) {
-            let mut osc = SkewOsc::new(BasicWave::Noise, m, FS);
+            let mut osc = ShapeOsc::new(BasicWave::Noise, m, FS);
             *best = best.min(time(|| osc.next(440.0 / FS)));
         }
         let mut phase = 0.0f64;
+        let set = AnalogSettings::new(0.8, FS);
+        let mut saw = AnalogOsc::start(1);
         saw_best = saw_best.min(time(|| {
-            phase += 440.0 / FS;
-            skewed_sample(BasicWave::Saw, phase, 440.0 / FS, 0.5)
+            let (l, r) = saw.sample(BasicWave::Saw, phase, 440.0 / FS, &set, 0.0);
+            phase += 440.0 / FS * saw.rate();
+            l + r
         }));
         for (g, kind) in Kind::ALL.iter().enumerate() {
             for (n, f0) in NOTES.iter().enumerate() {
@@ -65,7 +69,7 @@ fn main() {
         }
     }
     println!("ns per stereo sample, one voice, fastest of {ROUNDS} rounds");
-    println!("yardstick: a skewed basic saw at 440 Hz, {saw_best:.1} ns");
+    println!("yardstick: an analog basic saw at 440 Hz, Chaos 0.8,, {saw_best:.1} ns");
     println!(
         "noise: bare hash {:.1} ns, with its slope at freedom 0 {:.1} ns, 0.5 {:.1} ns",
         noise_best[0], noise_best[1], noise_best[2]

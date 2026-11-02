@@ -8,6 +8,7 @@
 
 use std::sync::{Arc, Mutex};
 
+use chaos_osc::analog::AnalogSettings;
 use chaos_osc::basic::{self, BasicWave};
 use chaos_osc::{AnyChaos, ChaosOsc, Kind};
 use eframe::egui;
@@ -172,7 +173,7 @@ pub(super) fn with_chaos_scope<R>(
     draw(scope)
 }
 
-/// One cycle of a basic waveform at `skew`, `points` long: what the
+/// One cycle of a basic waveform at `chaos`, `points` long: what the
 /// display draws for it; for Noise a stretch with its slope.
 pub(super) struct StaticTrace {
     pub(super) values: [f32; STATIC_POINTS],
@@ -180,7 +181,7 @@ pub(super) struct StaticTrace {
 
 impl StaticTrace {
     /// The gain that fits the trace's peak to `GAIN_FILL` of the screen
-    /// (a skewed Block's pulse reaches 1.9 once its DC is out).
+    /// (an analog Block's pulse reaches past 1 once its DC is out).
     pub(super) fn gain(&self) -> f32 {
         let peak = self.values.iter().fold(0.0_f32, |p, v| p.max(v.abs()));
         GAIN_FILL / peak.max(0.2)
@@ -191,24 +192,27 @@ impl StaticTrace {
 pub(super) const STATIC_POINTS: usize = 128;
 
 impl StaticTrace {
-    pub(super) fn basic(waveform: BasicWave, skew: f32) -> Self {
-        // A tiny phase step keeps the BLEP corrections to the edges.
+    pub(super) fn basic(waveform: BasicWave, chaos: f32) -> Self {
+        // A tiny phase step keeps the BLEP corrections to the edges; the
+        // analog shape at its nominal values (no per-note slop or drift),
+        // as a stacked copy plays it.
         const DT: f64 = 1e-4;
+        let analog = AnalogSettings::new(chaos as f64, FS);
         let mut values = [0.0; STATIC_POINTS];
         for (i, v) in values.iter_mut().enumerate() {
             let phase = i as f64 / (STATIC_POINTS - 1) as f64;
-            *v = basic::skewed_sample(waveform, phase.min(1.0 - 1e-9), DT, skew as f64);
+            *v = analog.nominal_sample(waveform, phase.min(1.0 - 1e-9), DT);
         }
         Self { values }
     }
 
     /// A stretch of noise with `freedom`'s slope (white, pink, brown), made
-    /// by the plugin's own code (`basic::SkewOsc`, the synth's `Shape`) at
+    /// by the plugin's own code (`basic::ShapeOsc`, the synth's `Shape`) at
     /// 48 kHz once its filter has settled, every `NOISE_STRIDE`th sample:
     /// about 11 ms, long enough for the brown end to wander visibly.
     pub(super) fn noise(freedom: f32) -> Self {
         const NOISE_STRIDE: usize = 4;
-        let mut osc = basic::SkewOsc::new(BasicWave::Noise, freedom as f64, FS);
+        let mut osc = basic::ShapeOsc::new(BasicWave::Noise, freedom as f64, FS);
         let dt = REFERENCE_HZ / FS;
         for _ in 0..FS as usize / 20 {
             osc.next(dt);

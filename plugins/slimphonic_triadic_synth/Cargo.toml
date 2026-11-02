@@ -11,6 +11,7 @@ publish = false
 crate-type = ["cdylib"]
 
 [dependencies]
+analog_character = { path = "../../crates/analog_character" }
 chaos_osc = { path = "../../crates/chaos_osc" }
 envelope = { path = "../../crates/envelope" }
 clap_abi = { path = "../../crates/clap_abi" }

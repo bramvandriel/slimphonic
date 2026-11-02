@@ -12,7 +12,7 @@ use std::f64::consts::PI;
 // Noise's slope).
 #[cfg(test)]
 pub use chaos_osc::basic::{waveform_sample, BasicWave};
-pub use chaos_osc::basic::{NoiseSlope, NoiseState, Shape, Skew};
+pub use chaos_osc::basic::{NoiseSlope, NoiseState, Shape};
 
 pub const FILTER_OFF: i32 = 0;
 pub const FILTER_LP: i32 = 1;

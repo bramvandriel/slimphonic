@@ -8,9 +8,10 @@ publish = false
 # Chaos oscillators for the Triadic Synth: continuous flows played by
 # phase-time integration (tuned to the note), iterated maps read as
 # per-cycle breakpoint waveforms, Duffing driven at the note, and the
-# phase-distortion skew for the basic six waveforms.
+# analog character (Chaos) of the basic six waveforms.
 
 [dependencies]
+analog_character = { path = "../analog_character" }
 xorshift = { path = "../xorshift" }
 
 [dev-dependencies]

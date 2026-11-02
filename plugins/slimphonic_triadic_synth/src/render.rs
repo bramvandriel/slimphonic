@@ -11,10 +11,11 @@ use envelope::{AdsrParams, Envelope};
 
 use crate::balance;
 use crate::comb::{CombKind, CombSettings, VoiceLines};
-use crate::dsp::{self, pan_gains, pow2, FadeSettings, NoiseState, Shape, Skew, FILTER_LP};
+use crate::dsp::{self, pan_gains, pow2, FadeSettings, NoiseState, Shape, FILTER_LP};
 use crate::params::*;
 use crate::voice::Voice;
 use crate::{AudioState, MAX_BLOCK_FRAMES};
+use chaos_osc::analog::{AnalogOsc, AnalogSettings};
 
 /// The MIDI default absent an RPN range message, which every keyboard
 /// assumes.
@@ -81,6 +82,9 @@ pub(crate) struct BlockSettings {
     /// What each oscillator plays.
     wave: [OscWave; NUM_OSC],
     shape: [Shape; NUM_OSC],
+    /// Per oscillator, it plays its analog model (Chaos on a basic
+    /// waveform), with a state per unison voice (`Voice::analog`).
+    analog: [bool; NUM_OSC],
     pub(crate) freedom: [f64; NUM_OSC],
     pub(crate) chaos: [Option<Kind>; NUM_OSC],
     chaos_pan: [(f64, f64); NUM_OSC],
@@ -324,8 +328,13 @@ impl AudioState {
             }
         }
         let shape: [Shape; NUM_OSC] = std::array::from_fn(|o| Shape {
-            skew: Skew::new(freedom[o]),
+            analog: AnalogSettings::new(freedom[o], sr),
             slope: self.noise_slope[o],
+        });
+        // A basic waveform but Noise with Chaos above 0 plays its analog
+        // model; at 0 the clean waveform, bit for bit as before.
+        let analog: [bool; NUM_OSC] = std::array::from_fn(|o| {
+            shape[o].analog.is_on() && matches!(wave[o], OscWave::Basic(w) if w != BasicWave::Noise)
         });
         let chaos: [Option<Kind>; NUM_OSC] = std::array::from_fn(|o| match wave[o] {
             OscWave::Chaos(kind) => Some(kind),
@@ -465,6 +474,7 @@ impl AudioState {
             filter_lfo_rest: depths.filter_lfo_at(0.0),
             wave,
             shape,
+            analog,
             freedom,
             chaos,
             chaos_pan: std::array::from_fn(|o| pan_gains(p[osc_pan(o)])),
@@ -831,6 +841,17 @@ impl Voice {
         // oscillator's cross-mod reads while the chain is all single
         // voices (`stacked_mod` otherwise).
         let mut osc_raw = [0.0f32; NUM_OSC];
+        // The voice's temperature moves once per frame while any of its
+        // oscillators plays an analog model (the drift's rate is the same
+        // for each).
+        let temperature = match (0..NUM_OSC).find(|&o| block.analog[o] && block.basic_runs[o]) {
+            Some(o) => AnalogOsc::temperature(
+                &mut self.temperature,
+                &mut self.temperature_draws,
+                &block.shape[o].analog,
+            ),
+            None => 0.0,
+        };
         for o in 0..NUM_OSC {
             let modulator = if o > 0 { osc_raw[o - 1] } else { 0.0 };
             osc_raw[o] = match block.wave[o] {
@@ -838,7 +859,11 @@ impl Voice {
                     self.chaos_osc_sample(o, block, chain, modulator, freq, vibrato_ratio, &mut out)
                 }
                 OscWave::Basic(wave) if block.basic_runs[o] => {
-                    let osc = BasicOsc { o, wave };
+                    let osc = BasicOsc {
+                        o,
+                        wave,
+                        temperature,
+                    };
                     self.basic_osc_sample(osc, block, chain, modulator, vibrato_ratio, &mut out)
                 }
                 OscWave::Basic(_) => {
@@ -880,7 +905,7 @@ impl Voice {
             // keeps the average pitch on the note for any modulator: first
             // by the mean a full-scale sine gives, exactly (so a sine needs
             // nothing more, and a mod-wheel sweep is followed at once), then
-            // by what two slow one-poles measure is left (a skewed or
+            // by what two slow one-poles measure is left (an analog or
             // non-sine waveform, noise, a chaos source, whose means differ
             // and which may carry DC). A linear law, 1 + k·m, would be
             // neutral only for a modulator with no DC and would need a
@@ -910,7 +935,11 @@ impl Voice {
     /// the next oscillator's cross-mod.
     fn basic_osc_sample(
         &mut self,
-        BasicOsc { o, wave }: BasicOsc,
+        BasicOsc {
+            o,
+            wave,
+            temperature,
+        }: BasicOsc,
         block: &BlockSettings,
         chain: &ModChain,
         modulator: f32,
@@ -928,6 +957,21 @@ impl Voice {
             // apply (each exactly 1 or the oscillator's own, so the same
             // bits as the stack's loop gives).
             let voice_dt = chain.osc_dt[o] * vibrato_ratio;
+            if block.analog[o] {
+                let analog = &mut self.analog[o][0];
+                let phase = self.phases[o][0] + phase_mod;
+                let (l, r) =
+                    analog.sample(wave, phase, voice_dt, &chain.shape[o].analog, temperature);
+                let scale = am_rm_scale as f32;
+                let (l, r) = (l * scale, r * scale);
+                if lvl > 0.0 {
+                    let g = lvl as f32;
+                    out.0 += l * g * block.unison_gain_l[o][0] as f32;
+                    out.1 += r * g * block.unison_gain_r[o][0] as f32;
+                }
+                self.phases[o][0] += voice_dt * analog.rate();
+                return 0.5 * (l + r);
+            }
             let raw = chain.shape[o].sample(
                 wave,
                 self.phases[o][0] + phase_mod,
@@ -959,6 +1003,22 @@ impl Voice {
                 }
             }
             let voice_dt = chain.osc_dt[o] * block.unison_ratio[o][k] * vibrato_ratio;
+            if block.analog[o] {
+                let analog = &mut self.analog[o][k];
+                let phase = self.phases[o][k] + phase_mod;
+                let (l, r) =
+                    analog.sample(wave, phase, voice_dt, &chain.shape[o].analog, temperature);
+                let scale = am_rm_scale as f32;
+                let (l, r) = (l * scale, r * scale);
+                mono_sum += 0.5 * (l + r) * gain_scale;
+                if lvl > 0.0 {
+                    let g = lvl as f32 * gain_scale;
+                    out.0 += l * g * block.unison_gain_l[o][k] as f32;
+                    out.1 += r * g * block.unison_gain_r[o][k] as f32;
+                }
+                self.phases[o][k] += voice_dt * analog.rate();
+                continue;
+            }
             // Noise is never stacked (Osc 3 has no Noise), so one slope
             // state per oscillator serves.
             let raw = chain.shape[o].sample(
@@ -995,16 +1055,24 @@ impl Voice {
                 let rate = block.unison_ratio[o][k] * vibrato_ratio;
                 chain.skip_stacked(o, &mut self.mod_phases[o][k], rate);
             }
-            self.phases[o][k] += chain.osc_dt[o] * block.unison_ratio[o][k] * vibrato_ratio;
+            // An analog copy keeps its last cycle's rate while unheard.
+            let rate = if block.analog[o] {
+                self.analog[o][k].rate()
+            } else {
+                1.0
+            };
+            self.phases[o][k] += chain.osc_dt[o] * block.unison_ratio[o][k] * vibrato_ratio * rate;
         }
     }
 }
 
-/// A basic oscillator: which one, and its waveform.
+/// A basic oscillator: which one, its waveform, and the voice's
+/// temperature this frame (for an analog model).
 #[derive(Clone, Copy)]
 struct BasicOsc {
     o: usize,
     wave: BasicWave,
+    temperature: f64,
 }
 
 /// One voice's cross-mod settings for a block.

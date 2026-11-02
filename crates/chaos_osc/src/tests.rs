@@ -1,6 +1,5 @@
 use super::*;
 use crate::analysis::{cents, measure_period};
-use crate::basic::{skewed_sample, waveform_sample};
 
 const FS: f64 = 48_000.0;
 
@@ -87,57 +86,6 @@ fn diag_calibrations() {
     let cal = prepare();
     let orbit_time = std::f64::consts::TAU / cal.rossler.omega.abs();
     println!("rossler: T {orbit_time:.3} omega {:.3}", cal.rossler.omega);
-}
-
-#[test]
-fn skew_zero_is_the_plugin_waveform_bit_for_bit() {
-    for w in crate::waveform::basic_waves() {
-        for i in 0..5000 {
-            let phase = i as f64 * 0.003_7 - 3.0;
-            let dt = 0.004;
-            assert_eq!(
-                skewed_sample(w, phase, dt, 0.0).to_bits(),
-                waveform_sample(w, phase, dt).to_bits()
-            );
-        }
-    }
-}
-
-#[test]
-fn skew_brings_the_sine_peak_early_with_a_long_tail() {
-    let peak_at = |m: f64| {
-        (0..1000)
-            .map(|i| {
-                (
-                    i,
-                    skewed_sample(basic::BasicWave::Sine, i as f64 / 1000.0, 0.001, m),
-                )
-            })
-            .max_by(|a, b| a.1.total_cmp(&b.1))
-            .unwrap()
-            .0
-    };
-    assert_eq!(peak_at(0.0), 250);
-    assert!(peak_at(0.5) < 150 && peak_at(1.0) < peak_at(0.5));
-}
-
-#[test]
-fn a_skewed_block_keeps_no_dc() {
-    for m in [0.3, 0.7, 1.0] {
-        let n = 4800;
-        let dc: f64 = (0..n)
-            .map(|i| {
-                skewed_sample(
-                    basic::BasicWave::Block,
-                    i as f64 / n as f64,
-                    1.0 / n as f64,
-                    m,
-                ) as f64
-            })
-            .sum::<f64>()
-            / n as f64;
-        assert!(dc.abs() < 0.01, "m {m}: dc {dc}");
-    }
 }
 
 /// Calibration is `prepare`'s alone: making, starting, restarting and
