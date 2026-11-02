@@ -320,13 +320,13 @@ impl AudioState {
     }
 
     /// One stereo frame through the duck. Lows only off: `in * gain` exactly.
-    /// On: the delta form `in + (gain - 1) * low`, so the highs, and any
-    /// un-ducked signal, are exactly the input (the crossover's phase shift
-    /// never reaches the dry path).
+    /// On: the classic split `gain * low + high`, so only the low band is
+    /// ducked; the bands carry the LR4 crossover's phase, so with gain 1 this
+    /// is an all-pass (flat level), not the exact input.
     #[inline]
     fn duck(&mut self, in_l: f32, in_r: f32, gain: f32) -> (f32, f32) {
-        let (low_l, _) = self.lows_l.split(in_l);
-        let (low_r, _) = self.lows_r.split(in_r);
+        let (low_l, high_l) = self.lows_l.split(in_l);
+        let (low_r, high_r) = self.lows_r.split(in_r);
         let step = 1.0 / (LOWS_CROSSFADE_MS * 0.001 * self.sample_rate);
         if self.lows_mix < self.lows_target {
             self.lows_mix = (self.lows_mix + step).min(self.lows_target);
@@ -337,8 +337,7 @@ impl AudioState {
         if self.lows_mix == 0.0 {
             return full;
         }
-        let k = gain - 1.0;
-        let lows = (in_l + k * low_l, in_r + k * low_r);
+        let lows = (gain * low_l + high_l, gain * low_r + high_r);
         if self.lows_mix == 1.0 {
             return lows;
         }
@@ -1068,41 +1067,35 @@ mod lows_only_tests {
         samples[from..].iter().fold(0.0, |m, s| m.max(s.abs()))
     }
 
-    /// A 5 kHz sine through a -40 dB duck is the input, a 60 Hz sine is ducked.
+    /// With Lows Freq at its 150 Hz default, a -40 dB duck takes the bass
+    /// down and leaves the highs at their level.
     #[test]
-    fn lows_only_leaves_the_highs_exact() {
-        let on = |b: usize| {
+    fn lows_only_ducks_the_bass_and_keeps_the_highs() {
+        let on = |_: usize| {
             let mut e = full_duck();
             e.push((PARAM_LOWS_ONLY, 1.0));
-            let _ = b;
             e
         };
-        let (input, output) = run(&fresh(), 5000.0, 40, on);
         let settled = 20 * BLOCK;
-        let worst = (settled..input.len())
-            .map(|i| (output[i] - input[i]).abs())
-            .fold(0.0, f32::max);
-        assert!(worst < 1e-4, "highs differ by {worst}");
-        // The delta form ducks only where the low band's phase lag is small, far
-        // below the split: 60 Hz under a 2 kHz split.
-        let wide = |b: usize| {
-            let mut e = on(b);
-            e.push((PARAM_LOWS_FREQ, 2000.0));
-            e
-        };
-        let (input, output) = run(&fresh(), 60.0, 40, wide);
-        let ratio = peak_after(&output, settled) / peak_after(&input, settled);
-        assert!(ratio < 0.15, "60 Hz not ducked: {ratio}");
+        let (input, output) = run(&fresh(), 5000.0, 40, on);
+        let db = 20.0 * (peak_after(&output, settled) / peak_after(&input, settled)).log10();
+        assert!(db.abs() < 0.1, "5 kHz level moved by {db} dB");
+        let (input, output) = run(&fresh(), 60.0, 40, on);
+        let db = 20.0 * (peak_after(&output, settled) / peak_after(&input, settled)).log10();
+        assert!(db <= -20.0, "60 Hz only {db} dB");
     }
 
-    /// Gain 1 (Mix 0) leaves nothing to duck: output is the input.
+    /// Gain 1 (Mix 0) is the LR4 all-pass: not bit-exact (the bands carry the
+    /// crossover's phase), but flat in level.
     #[test]
-    fn lows_only_unducked_is_the_input() {
-        let (input, output) = run(&fresh(), 80.0, 16, |_| {
-            vec![(PARAM_MIX, 0.0), (PARAM_LOWS_ONLY, 1.0)]
-        });
-        for (i, (a, b)) in input.iter().zip(&output).enumerate() {
-            assert!((a - b).abs() < 1e-6, "sample {i}: {a} vs {b}");
+    fn lows_only_unducked_has_a_flat_level() {
+        let settled = 20 * BLOCK;
+        for hz in [30.0, 80.0, 150.0, 400.0, 1000.0, 5000.0, 15000.0] {
+            let (input, output) = run(&fresh(), hz, 40, |_| {
+                vec![(PARAM_MIX, 0.0), (PARAM_LOWS_ONLY, 1.0)]
+            });
+            let db = 20.0 * (peak_after(&output, settled) / peak_after(&input, settled)).log10();
+            assert!(db.abs() < 0.1, "{hz} Hz off by {db} dB");
         }
     }
 
