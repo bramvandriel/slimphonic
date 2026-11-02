@@ -3,7 +3,9 @@
 //! network (`dsp::Tank`) fed by a per-side Hadamard input diffuser
 //! (`dsp::Diffuser`), chosen over a 2-line plate because echo
 //! density is the biggest lever against a thin sound; predelay, the
-//! diffuser's early tap balanced by Distance, HF+LF damping inside the loop,
+//! diffuser's early tap balanced by Distance, HF+LF damping inside the loop (a Decay ratio
+//! per band, each line's shelves sized to its length so all lines ring alike), a 12 kHz
+//! input cut,
 //! per-line modulation against metallic ringing, Width, and an optional
 //! Shimmer return (`dsp::PitchShifterUp`, +12 semitones fed back).
 //!
@@ -23,6 +25,8 @@
 //! long the input can still be heard after it stopped (`tail_seconds`), so
 //! a host may stop processing a silent reverb once its tail has rung out.
 
+#[cfg(test)]
+mod decay_tests;
 mod dsp;
 #[cfg(test)]
 mod ducking_tests;
@@ -273,6 +277,8 @@ struct AudioState {
 
     predelay_l: DelayLine,
     predelay_r: DelayLine,
+    input_cut_l: biquad::Biquad,
+    input_cut_r: biquad::Biquad,
     diffuser_l: Diffuser,
     diffuser_r: Diffuser,
     tank: Tank,
@@ -307,6 +313,8 @@ impl AudioState {
         let sr = self.sample_rate as f32;
         self.predelay_l = DelayLine::new(((PREDELAY_MAX_MS / 1000.0) as f32 * sr) as usize + 8);
         self.predelay_r = DelayLine::new(((PREDELAY_MAX_MS / 1000.0) as f32 * sr) as usize + 8);
+        let cut = biquad::Biquad::new(dsp::input_cut_coeffs(sr));
+        (self.input_cut_l, self.input_cut_r) = (cut, cut);
         self.diffuser_l = Diffuser::new(0, sr);
         self.diffuser_r = Diffuser::new(1, sr);
         self.tank = Tank::new(sr);
@@ -344,6 +352,8 @@ impl AudioState {
     fn deactivate(&mut self) {
         self.predelay_l.reset();
         self.predelay_r.reset();
+        self.input_cut_l.reset();
+        self.input_cut_r.reset();
         self.diffuser_l.reset();
         self.diffuser_r.reset();
         self.tank.reset();
@@ -433,22 +443,24 @@ impl AudioState {
         };
         let duck_ms_to_ticks = Ducker::ms_to_ticks(sr);
 
-        // Damping coefficients once per block, a shape control.
-        self.tank.set_damping(hf_damping, lf_damping);
         // Distance rebalances the early sound against the tank.
         let er_gain = 1.0 - distance * 0.7;
 
         let n = in_l.len().min(in_r.len()).min(out_l.len()).min(out_r.len());
         // The line gains cost a `powf` each, so they are computed at the block's
-        // first and last Size and stepped linearly between; with Size still the
-        // step is 0 and every sample gets exactly the per-sample value.
+        // first and last tank scale and stepped linearly between; with Size still the
+        // step is 0 and every sample gets exactly the per-sample value. The damping
+        // follows the block's last scale and only recomputes when an input changed.
         let mut size_probe = self.size_smoother;
         let first_size = size_probe.tick();
         for _ in 1..n {
             size_probe.tick();
         }
-        let mut gains = self.tank.line_gains(first_size, rt60);
-        let last_gains = self.tank.line_gains(size_probe.value(), rt60);
+        let last_scale = dsp::tank_scale(size_probe.value());
+        self.tank
+            .update_damping(last_scale, rt60, hf_damping, lf_damping);
+        let mut gains = self.tank.line_gains(dsp::tank_scale(first_size), rt60);
+        let last_gains = self.tank.line_gains(last_scale, rt60);
         let steps = n.saturating_sub(1).max(1) as f32;
         let gain_steps: [f32; NUM_CHANNELS] =
             std::array::from_fn(|k| (last_gains[k] - gains[k]) / steps);
@@ -462,8 +474,12 @@ impl AudioState {
             // that far back returns stale content, not silence.
             let predelay_samples = self.predelay_smoother.tick().max(1.0);
 
-            let pd_l = self.predelay_l.read(predelay_samples);
-            let pd_r = self.predelay_r.read(predelay_samples);
+            let pd_l = self
+                .input_cut_l
+                .process(self.predelay_l.read(predelay_samples));
+            let pd_r = self
+                .input_cut_r
+                .process(self.predelay_r.read(predelay_samples));
             self.predelay_l.write(in_l[i]);
             self.predelay_r.write(in_r[i]);
 
@@ -476,9 +492,13 @@ impl AudioState {
             // after the diffuser (a one-sample feedback loop, not an ordering bug).
             let injection = dsp::tank_injection(&diff_l, &diff_r, self.shimmer_feedback);
 
-            let channels = self
-                .tank
-                .process(&injection, size, &gains, mod_rate, mod_depth);
+            let channels = self.tank.process(
+                &injection,
+                dsp::tank_scale(size),
+                &gains,
+                mod_rate,
+                mod_depth,
+            );
 
             // Width blends the 8-channel mono sum (0) with a decorrelated
             // even/odd split (1).
@@ -567,6 +587,8 @@ fn new_instance(host: *const ClapHost) -> Plugin {
             predelay_r: DelayLine::new(
                 ((PREDELAY_MAX_MS / 1000.0) as f32 * sample_rate) as usize + 8,
             ),
+            input_cut_l: biquad::Biquad::new(dsp::input_cut_coeffs(sample_rate)),
+            input_cut_r: biquad::Biquad::new(dsp::input_cut_coeffs(sample_rate)),
             diffuser_l: Diffuser::new(0, sample_rate),
             diffuser_r: Diffuser::new(1, sample_rate),
             tank: Tank::new(sample_rate),

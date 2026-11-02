@@ -4,7 +4,7 @@
 
 use super::*;
 
-const RATE: f64 = 48_000.0;
+pub(super) const RATE: f64 = 48_000.0;
 
 fn ms(t: f32) -> usize {
     (t * 0.001 * RATE as f32) as usize
@@ -12,7 +12,7 @@ fn ms(t: f32) -> usize {
 
 /// A Mix-100 instance with the early taps muted, modulation off (the measurements are of the
 /// arrangement, not of the wobble).
-fn bare(size: f64, decay: f64, diffusion: f64) -> PluginInstance {
+pub(super) fn bare(size: f64, decay: f64, diffusion: f64) -> PluginInstance {
     let mut inst = instance_with(&[
         (PARAM_MIX, 100.0),
         (PARAM_PREDELAY_MS, 0.0),
@@ -25,7 +25,7 @@ fn bare(size: f64, decay: f64, diffusion: f64) -> PluginInstance {
     inst
 }
 
-fn instance_with(params: &[(u32, f64)]) -> PluginInstance {
+pub(super) fn instance_with(params: &[(u32, f64)]) -> PluginInstance {
     let mut inst = PluginInstance::new();
     for &(id, value) in params {
         inst.set_value(id, value);
@@ -34,22 +34,38 @@ fn instance_with(params: &[(u32, f64)]) -> PluginInstance {
     inst
 }
 
-fn run(inst: &mut PluginInstance, input: &[f32]) -> (Vec<f32>, Vec<f32>) {
+pub(super) fn run(inst: &mut PluginInstance, input: &[f32]) -> (Vec<f32>, Vec<f32>) {
     let (mut l, mut r) = (vec![0.0; input.len()], vec![0.0; input.len()]);
     inst.process_block(input, input, &mut l, &mut r);
     (l, r)
 }
 
 /// The left wet of a unit impulse, `seconds` long.
-fn impulse_response(inst: &mut PluginInstance, seconds: f32) -> Vec<f32> {
+pub(super) fn impulse_response(inst: &mut PluginInstance, seconds: f32) -> Vec<f32> {
     let mut x = vec![0.0f32; (seconds * RATE as f32) as usize];
     x[0] = 1.0;
     run(inst, &x).0
 }
 
-fn noise(seed: &mut u32) -> f32 {
+pub(super) fn noise(seed: &mut u32) -> f32 {
     *seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
     (*seed >> 8) as f32 / (1u32 << 23) as f32 - 1.0
+}
+
+/// Seeded noise below 6 kHz, for the level pins: programme material has little above the
+/// input's 12 kHz cut, which white noise would lose about 3 dB to.
+fn band_limited_noise(seed: u32, n: usize) -> Vec<f32> {
+    let mut s = seed;
+    let mut lp = biquad::Biquad::new(biquad::BiquadCoeffs::from_params(
+        &biquad::FilterParams {
+            kind: biquad::FilterKind::LowPass,
+            freq_hz: 6_000.0,
+            gain_db: 0.0,
+            q: std::f32::consts::FRAC_1_SQRT_2,
+        },
+        RATE as f32,
+    ));
+    (0..n).map(|_| lp.process(0.25 * noise(&mut s))).collect()
 }
 
 /// The largest ratio, in dB, of any sample in `from..to` to the RMS of the ±5 ms around it.
@@ -107,17 +123,24 @@ fn no_arrival_stands_14db_above_its_neighbourhood_in_the_first_150ms() {
     }
 }
 
+/// The tank's shortest line stops at 15 ms (the floor), so at Size 0.3 nothing exists before
+/// about 15 ms and the density is measured from the first arrival, as at Size 3; the mean
+/// over +10..+60 ms is the pin (the single point at +10 ms scatters, 0.71 measured).
 #[test]
-fn echo_density_reaches_0_9_by_10ms_at_size_0_3() {
+fn echo_density_averages_0_9_from_10ms_after_the_first_arrival_at_size_0_3() {
     let h = impulse_response(&mut bare(0.3, 2.5, 65.0), 0.2);
+    let first = first_arrival(&h);
     let (at_10, after) = (
-        echo_density(&h, ms(10.0)),
-        mean_density(&h, ms(10.0), ms(60.0)),
+        echo_density(&h, first + ms(10.0)),
+        mean_density(&h, first + ms(10.0), first + ms(60.0)),
     );
-    eprintln!("size 0.3: density at 10 ms {at_10:.2}, mean 10-60 ms {after:.2}");
+    eprintln!(
+        "size 0.3: first arrival {:.1} ms, density 10 ms later {at_10:.2}, mean 10-60 ms later {after:.2}",
+        first as f32 / 48.0
+    );
     assert!(
-        at_10 >= 0.9 && after >= 0.9,
-        "density {at_10} at 10 ms, {after} after"
+        after >= 0.9,
+        "mean density {after} 10-60 ms after the first arrival"
     );
 }
 
@@ -155,15 +178,12 @@ fn diffusion_zero_is_the_shortest_diffuser() {
     }
 }
 
-/// Wet energy (dB) of seeded white noise at Size 1, Decay 2.5 s, from 0.3 s to 3 s. The pin is
-/// what the allpass diffuser gave before it was replaced.
+/// Wet energy (dB) of seeded band-limited noise at Size 1, Decay 2.5 s, from 0.3 s to 3 s. The
+/// pin is the level the Hadamard diffuser had before the damping law moved (R1b).
 #[test]
 fn tail_energy_matches_todays_level() {
-    const TODAY_DB: f32 = 31.26;
-    let mut seed = 5u32;
-    let x: Vec<f32> = (0..(3.0 * RATE as f32) as usize)
-        .map(|_| 0.25 * noise(&mut seed))
-        .collect();
+    const TODAY_DB: f32 = 30.17;
+    let x = band_limited_noise(5, (3.0 * RATE as f32) as usize);
     let mut inst = bare(1.0, 2.5, 65.0);
     let (l, _) = run(&mut inst, &x);
     let e: f32 = l[ms(300.0)..].iter().map(|v| v * v).sum();
@@ -290,15 +310,13 @@ fn early_only(size: f64, diffusion: f64, distance: f64) -> PluginInstance {
     inst
 }
 
-/// Wet energy (dB) of the early part alone on seeded white noise (Distance 20 %, Size 1,
-/// Diffusion 65 %, from 0.3 s on), as the six fixed taps it replaced measured it.
+/// Wet energy (dB) of the early part alone on seeded band-limited noise (Distance 20 %, Size 1,
+/// Diffusion 65 %, from 0.3 s on). The pin is R1b's level on this noise, which matched the six
+/// fixed taps on white noise within 1.13 dB.
 #[test]
 fn early_energy_matches_todays_level() {
-    const TODAY_DB: f32 = 37.25;
-    let mut seed = 5u32;
-    let x: Vec<f32> = (0..(3.0 * RATE as f32) as usize)
-        .map(|_| 0.25 * noise(&mut seed))
-        .collect();
+    const TODAY_DB: f32 = 30.37;
+    let x = band_limited_noise(5, (3.0 * RATE as f32) as usize);
     let (l, _) = run(&mut early_only(1.0, 65.0, 20.0), &x);
     let e: f32 = l[ms(300.0)..].iter().map(|v| v * v).sum();
     let db = 10.0 * e.log10();

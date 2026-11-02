@@ -2,8 +2,8 @@
 //! Signal order: predelay, a per-side 4-channel Hadamard input diffuser
 //! (`Diffuser`: 4 steps of integer delays, its length set by Size and
 //! Diffusion), an 8-channel feedback delay network (`Tank`:
-//! Householder-mixed, each line damped by HF+LF shelves and lightly
-//! modulated), width-blended to stereo together with the diffuser's own
+//! Householder-mixed, each line damped by HF+LF shelves sized to its own length so every
+//! line rings alike, and lightly modulated), width-blended to stereo together with the diffuser's own
 //! early tap (the early sound, balanced by Distance) and an optional shimmer
 //! return (a pitch-shifted tail fed back into the tank).
 
@@ -16,7 +16,7 @@ const DIFF_STEPS: usize = 4;
 /// The four step lengths are the diffuser's length times 1, 2, 4 and 8 over 15.
 /// The diffuser's length as a share of the tank's first arrival, at Diffusion 0 and the
 /// span Diffusion 100 % adds.
-const DIFF_SHARE_MIN: f32 = 0.35;
+const DIFF_SHARE_MIN: f32 = 0.5;
 const DIFF_SHARE_SPAN: f32 = 1.5;
 const DIFF_STEP_WEIGHT: [f32; DIFF_STEPS] = [1.0 / 15.0, 2.0 / 15.0, 4.0 / 15.0, 8.0 / 15.0];
 
@@ -39,10 +39,10 @@ const DIFF_DELAY_FRAC: [[[f32; DIFF_CHANNELS]; DIFF_STEPS]; 2] = [
     ],
 ];
 
-/// What the diffuser's output is scaled by: the allpass pair it replaced was not energy
-/// preserving (its `-x + delayed` form boosts a white-noise input by about 5.6 dB at the
-/// default Diffusion), and the tail level, so the Mix balance of existing songs, is held to it.
-const DIFF_OUTPUT_GAIN: f32 = 1.9;
+/// What the diffuser's output is scaled by, so the tail level at the default patch (Mix balance
+/// of existing songs) holds: the damping law lengthens the low and high bands' decay, which
+/// would otherwise make the tail about 2.4 dB louder (`tail_energy_matches_todays_level`).
+const DIFF_OUTPUT_GAIN: f32 = 1.45;
 
 /// How much of each step's early tap reaches the output. The first steps are sparse, so a high
 /// weight there stands out as a hard echo; the last step is quiet so the early sound hands over
@@ -67,10 +67,10 @@ const DIFF_SHUFFLE: [[(usize, f32); DIFF_CHANNELS]; DIFF_STEPS] = [
 /// The diffuser's total length in samples, a share of the tank's first arrival (so it follows
 /// Size with the room): Diffusion runs it from `DIFF_SHARE_MIN` (never zero: a zero-length
 /// diffuser is a static matrix with a 1-4 sample comb) to `DIFF_SHARE_MIN + DIFF_SHARE_SPAN`,
-/// passing the tank's first arrival from about 45 %: the diffuser's last arrivals are sparse, so
+/// passing the tank's first arrival from about 33 %: the diffuser's last arrivals are sparse, so
 /// at the default Diffusion the early sound must reach past the tank's start to leave no gap.
 pub fn diffuser_length_samples(size: f32, diffusion: f32, sample_rate: f32) -> f32 {
-    let first_tank_arrival = BASE_DELAY_MS[0] * 0.001 * sample_rate * size;
+    let first_tank_arrival = BASE_DELAY_MS[0] * 0.001 * sample_rate * tank_scale(size);
     first_tank_arrival * (DIFF_SHARE_MIN + DIFF_SHARE_SPAN * diffusion.clamp(0.0, 1.0))
 }
 
@@ -159,33 +159,110 @@ pub fn tank_injection(
 /// O(N) regardless.
 pub const NUM_CHANNELS: usize = 8;
 
-/// Base delay lengths in ms (scaled by Size): eight distinct primes
-/// across a ~2.3x range, so no two lines share a factor or sit close
-/// (which reads as metallic ringing). Picked once and left alone.
-const BASE_DELAY_MS: [f32; NUM_CHANNELS] = [23.0, 29.0, 31.0, 37.0, 41.0, 43.0, 47.0, 53.0];
+/// Base delay lengths in ms (scaled by [`tank_scale`]): a ~3x spread so no two lines sit
+/// close (which reads as metallic ringing), in non-integer ms because whole-ms lengths are
+/// all multiples of 48 samples at 48 kHz. Found once by a seeded search (Python
+/// `random.seed(20261102)`, first line 22.37 ms; each next line drawn at
+/// `22.37 * 3^(i/7) * uniform(0.97, 1.03)`, 3 decimals, at least 2.5 ms after the previous,
+/// kept when its rounded sample count at the floor scale is prime at both 44.1 and 48 kHz and
+/// coprime with the earlier lines'): at the floor scale the counts are pairwise coprime and
+/// over 1 ms apart (`effective_tank_lengths_are_mutually_prime_and_1ms_apart`). Left alone.
+const BASE_DELAY_MS: [f32; NUM_CHANNELS] =
+    [22.37, 26.63, 30.805, 36.149, 41.034, 48.137, 57.388, 66.908];
+
+/// The shortest the tank's shortest line gets, in ms: below this a loop is short enough to
+/// sound as a comb (a 7 ms loop is a 143 Hz buzz).
+const TANK_FLOOR_MS: f32 = 15.0;
+
+/// The one scale every tank line is multiplied by at `size`: Size, but never below the floor
+/// for the shortest line. One common scale keeps the ratios between lines (a per-line clamp
+/// would stack lines on one length, one strong comb). Below the floor Size shapes only the
+/// early part's reach through the diffuser.
+pub fn tank_scale(size: f32) -> f32 {
+    size.max(TANK_FLOOR_MS / BASE_DELAY_MS[0])
+}
 
 /// Per-line modulation-rate multipliers, all different so the LFOs never
 /// lock into a shared period.
 const MOD_RATE_MULT: [f32; NUM_CHANNELS] = [1.00, 1.13, 0.91, 1.27, 0.79, 1.41, 0.87, 1.19];
 
 /// The most read-delay wobble modulation adds at 100% Depth, small enough
-/// to read as lush rather than vibrato.
+/// to read as lush rather than vibrato; a short line gets `MOD_DEPTH_SHARE` of its length
+/// instead (a fixed 2.2 ms is a vibrato on a 15 ms loop).
 const MAX_MOD_DEPTH_MS: f32 = 2.2;
+const MOD_DEPTH_SHARE: f32 = 0.04;
 
 /// Fixed shelf corners for both damping filters (only the amount is a
 /// knob), away from the midrange so 100% reads as darker, not muffled.
 const HF_DAMPING_FREQ_HZ: f32 = 4_500.0;
 const LF_DAMPING_FREQ_HZ: f32 = 180.0;
 
-/// The shelf gain, in dB, at Damping = 100%. Always a *cut* (damping
-/// only ever removes energy, never adds it back) — see `damping_gain_db`.
-const MAX_DAMPING_CUT_DB: f32 = -22.0;
+/// The high band's decay time as a share of the Decay time at Damping 100 % (at 0 % it is 1);
+/// the low band's likewise. Jot's law: a Decay time per band, whatever the line length.
+const HF_RT60_RATIO_AT_FULL: f32 = 0.1;
+const LF_RT60_RATIO_AT_FULL: f32 = 0.5;
 
-/// A `0.0..=1.0` Damping amount to the shelf gain in dB (`<= 0`); shared
-/// by `decay_time_at_freq` and the running filters so they can't drift.
-pub fn damping_gain_db(amount: f32) -> f32 {
-    amount.clamp(0.0, 1.0) * MAX_DAMPING_CUT_DB
+/// The shelf's deepest plateau gain in dB: a line cannot lose more than this per round trip.
+const MIN_SHELF_DB: f32 = -60.0;
+
+/// The `0.0..=1.0` HF Damping as the high band's share of the Decay time.
+fn hf_rt60_ratio(amount: f32) -> f32 {
+    1.0 - (1.0 - HF_RT60_RATIO_AT_FULL) * amount.clamp(0.0, 1.0)
 }
+
+/// The `0.0..=1.0` LF Damping as the low band's share of the Decay time.
+fn lf_rt60_ratio(amount: f32) -> f32 {
+    1.0 - (1.0 - LF_RT60_RATIO_AT_FULL) * amount.clamp(0.0, 1.0)
+}
+
+/// The shelf plateau gain, in dB (`<= 0`), that makes a line of `delay_seconds` decay in
+/// `rt60_seconds * ratio` above (or below) the corner, on top of [`per_line_gain`]: the extra
+/// loss per round trip is `60 * delay * (1/(rt60*ratio) - 1/rt60)` dB. Shared by
+/// `decay_time_at_freq` and the running filters so they can't drift.
+fn shelf_plateau_db(delay_seconds: f32, rt60_seconds: f32, ratio: f32) -> f32 {
+    let rt60 = rt60_seconds.max(0.01);
+    (-60.0 * delay_seconds * (1.0 / (rt60 * ratio) - 1.0 / rt60)).clamp(MIN_SHELF_DB, 0.0)
+}
+
+/// The high- and low-shelf coefficients damping a line of `delay_seconds`.
+fn damping_coeffs(
+    delay_seconds: f32,
+    rt60_seconds: f32,
+    hf_damping: f32,
+    lf_damping: f32,
+    sample_rate: f32,
+) -> (biquad::BiquadCoeffs, biquad::BiquadCoeffs) {
+    let shelf = |kind, freq_hz, ratio| {
+        biquad::BiquadCoeffs::from_params(
+            &biquad::FilterParams {
+                kind,
+                freq_hz,
+                gain_db: shelf_plateau_db(delay_seconds, rt60_seconds, ratio),
+                q: std::f32::consts::FRAC_1_SQRT_2,
+            },
+            sample_rate,
+        )
+    };
+    (
+        shelf(
+            biquad::FilterKind::HighShelf,
+            HF_DAMPING_FREQ_HZ,
+            hf_rt60_ratio(hf_damping),
+        ),
+        shelf(
+            biquad::FilterKind::LowShelf,
+            LF_DAMPING_FREQ_HZ,
+            lf_rt60_ratio(lf_damping),
+        ),
+    )
+}
+
+/// The one-pole low-pass on each side's input, before the diffuser: it takes the top octave
+/// (where the sparse early arrivals sound harshest) off what the reverb hears.
+pub fn input_cut_coeffs(sample_rate: f32) -> biquad::BiquadCoeffs {
+    biquad::BiquadCoeffs::first_order(false, INPUT_CUT_HZ, sample_rate)
+}
+const INPUT_CUT_HZ: f32 = 12_000.0;
 
 /// One tank line: its [`DelayLine`], [`Lfo`] and HF+LF damping pair.
 struct TankLine {
@@ -196,13 +273,17 @@ struct TankLine {
     base_delay_samples: f32,
     /// This line's entry from [`MOD_RATE_MULT`].
     mod_rate_mult: f32,
+    /// Tests read whole samples to measure the damping law without the linear interpolation's
+    /// own high-frequency roll-off at a fractional length.
+    #[cfg(test)]
+    whole_sample_lengths: bool,
 }
 
 impl TankLine {
     fn new(sample_rate: f32, base_delay_ms: f32, lfo_phase: f32, mod_rate_mult: f32) -> Self {
         let base_delay_samples = base_delay_ms * 0.001 * sample_rate;
-        // Headroom for the largest possible size scale (`MAX_SIZE`) plus
-        // modulation depth plus interpolation lookahead.
+        // Headroom for the largest possible scale (`MAX_SIZE`) plus
+        // the modulation cap plus interpolation lookahead.
         let capacity =
             (base_delay_samples * MAX_SIZE + MAX_MOD_DEPTH_MS * 0.001 * sample_rate + 8.0) as usize;
         Self {
@@ -212,6 +293,8 @@ impl TankLine {
             lf_damp: biquad::Biquad::new(biquad::BiquadCoeffs::default()),
             base_delay_samples,
             mod_rate_mult,
+            #[cfg(test)]
+            whole_sample_lengths: false,
         }
     }
 
@@ -223,15 +306,22 @@ impl TankLine {
         self.lf_damp.set_coeffs(lf_coeffs);
     }
 
-    /// Reads this round trip's output; must be followed by [`Self::feed`].
-    fn read(&mut self, size: f32, mod_rate_hz: f32, mod_depth: f32, sample_rate: f32) -> f32 {
+    /// Reads this round trip's output; must be followed by [`Self::feed`]. The wobble's depth
+    /// is `MOD_DEPTH_SHARE` of this line's length, capped at `MAX_MOD_DEPTH_MS`.
+    fn read(&mut self, scale: f32, mod_rate_hz: f32, mod_depth: f32, sample_rate: f32) -> f32 {
+        let line_samples = self.base_delay_samples * scale;
+        #[cfg(test)]
+        let line_samples = if self.whole_sample_lengths {
+            line_samples.round()
+        } else {
+            line_samples
+        };
+        let max_depth_samples =
+            (MOD_DEPTH_SHARE * line_samples).min(MAX_MOD_DEPTH_MS * 0.001 * sample_rate);
         let mod_samples = self.lfo.tick(mod_rate_hz * self.mod_rate_mult, sample_rate)
             * mod_depth.clamp(0.0, 1.0)
-            * MAX_MOD_DEPTH_MS
-            * 0.001
-            * sample_rate;
-        let delay_samples = (self.base_delay_samples * size + mod_samples).max(1.0);
-        self.delay.read(delay_samples)
+            * max_depth_samples;
+        self.delay.read((line_samples + mod_samples).max(1.0))
     }
 
     /// Writes the mixed feedback plus fresh input back in, damped first:
@@ -269,6 +359,9 @@ fn per_line_gain(delay_seconds: f32, rt60_seconds: f32) -> f32 {
 pub struct Tank {
     lines: [TankLine; NUM_CHANNELS],
     sample_rate: f32,
+    /// What the running damping coefficients were computed from: tank scale, Decay and the two
+    /// Damping amounts. `None` until the first block.
+    damping_inputs: Option<[f32; 4]>,
 }
 
 impl Tank {
@@ -281,41 +374,54 @@ impl Tank {
                 MOD_RATE_MULT[i],
             )
         });
-        Self { lines, sample_rate }
-    }
-
-    /// One coefficient pair for every line: today every line damps alike.
-    pub fn set_damping(&mut self, hf_damping: f32, lf_damping: f32) {
-        let hf_coeffs = biquad::BiquadCoeffs::from_params(
-            &biquad::FilterParams {
-                kind: biquad::FilterKind::HighShelf,
-                freq_hz: HF_DAMPING_FREQ_HZ,
-                gain_db: damping_gain_db(hf_damping),
-                q: std::f32::consts::FRAC_1_SQRT_2,
-            },
-            self.sample_rate,
-        );
-        let lf_coeffs = biquad::BiquadCoeffs::from_params(
-            &biquad::FilterParams {
-                kind: biquad::FilterKind::LowShelf,
-                freq_hz: LF_DAMPING_FREQ_HZ,
-                gain_db: damping_gain_db(lf_damping),
-                q: std::f32::consts::FRAC_1_SQRT_2,
-            },
-            self.sample_rate,
-        );
-        for line in &mut self.lines {
-            line.set_damping((hf_coeffs, lf_coeffs));
+        Self {
+            lines,
+            sample_rate,
+            damping_inputs: None,
         }
     }
 
-    /// Each line's round-trip gain at `size`, for [`Self::process`]: a `powf`
+    /// Each line's damping for its own length, so every line loses the same dB per second
+    /// above the corner. Recomputed (up to 16 `from_params`) only when `scale`, Decay or a
+    /// Damping amount differs from the last call.
+    pub fn update_damping(
+        &mut self,
+        scale: f32,
+        rt60_seconds: f32,
+        hf_damping: f32,
+        lf_damping: f32,
+    ) {
+        let inputs = [scale, rt60_seconds, hf_damping, lf_damping];
+        if self.damping_inputs == Some(inputs) {
+            return;
+        }
+        self.damping_inputs = Some(inputs);
+        for line in &mut self.lines {
+            let delay_seconds = line.base_delay_samples * scale / self.sample_rate;
+            line.set_damping(damping_coeffs(
+                delay_seconds,
+                rt60_seconds,
+                hf_damping,
+                lf_damping,
+                self.sample_rate,
+            ));
+        }
+    }
+
+    /// Each line's round-trip gain at tank `scale`, for [`Self::process`]: a `powf`
     /// per line, so the caller computes it per block, not per sample.
-    pub fn line_gains(&self, size: f32, rt60_seconds: f32) -> [f32; NUM_CHANNELS] {
+    pub fn line_gains(&self, scale: f32, rt60_seconds: f32) -> [f32; NUM_CHANNELS] {
         std::array::from_fn(|i| {
-            let delay_seconds = self.lines[i].base_delay_samples * size / self.sample_rate;
+            let delay_seconds = self.lines[i].base_delay_samples * scale / self.sample_rate;
             per_line_gain(delay_seconds, rt60_seconds)
         })
+    }
+
+    #[cfg(test)]
+    pub fn set_whole_sample_lengths(&mut self, on: bool) {
+        for line in &mut self.lines {
+            line.whole_sample_lengths = on;
+        }
     }
 
     pub fn reset(&mut self) {
@@ -342,14 +448,14 @@ impl Tank {
     pub fn process(
         &mut self,
         injection: &[f32; NUM_CHANNELS],
-        size: f32,
+        scale: f32,
         gains: &[f32; NUM_CHANNELS],
         mod_rate_hz: f32,
         mod_depth: f32,
     ) -> [f32; NUM_CHANNELS] {
         let mut outputs = [0.0f32; NUM_CHANNELS];
         for (i, line) in self.lines.iter_mut().enumerate() {
-            outputs[i] = line.read(size, mod_rate_hz, mod_depth, self.sample_rate);
+            outputs[i] = line.read(scale, mod_rate_hz, mod_depth, self.sample_rate);
         }
 
         // Householder reflection: mixed[i] = raw[i] - (2/N) * sum(raw), an
@@ -591,38 +697,27 @@ impl Ducker {
     }
 }
 
-/// The effective decay time (seconds to -60dB) at `freq_hz` given the
-/// base `rt60_seconds` and the damping amounts; pure and analytical from
-/// `BiquadCoeffs::magnitude_response_db`. The base tank loses
-/// `60 / rt60` dB per second; each round trip (about `avg_delay_ms`)
-/// additionally loses the shelf cut at `freq_hz`; adding the rates and
-/// solving gives the frequency-dependent RT60. `ui/reverb_ui.rs` keeps a
-/// verbatim copy (a cdylib can't be imported); change both together.
-#[cfg_attr(not(test), allow(dead_code))] // only this module's tests call it; the UI keeps its own copy
+/// The effective decay time (seconds to -60dB) at `freq_hz` given the base `rt60_seconds`,
+/// the damping amounts and the tank `scale`; pure and analytical from
+/// `BiquadCoeffs::magnitude_response_db`, for the average line. The shelves' plateau gains
+/// give every line `rt60 * ratio` above the corner whatever its length, so this is the target
+/// the running tank is measured against (the panel draws no curve).
+#[cfg_attr(not(test), allow(dead_code))] // only this module's and the decay tests call it
 pub fn decay_time_at_freq(
     freq_hz: f32,
     rt60_seconds: f32,
     hf_damping: f32,
     lf_damping: f32,
+    scale: f32,
     sample_rate: f32,
 ) -> f32 {
-    let avg_delay_seconds = BASE_DELAY_MS.iter().sum::<f32>() / NUM_CHANNELS as f32 / 1000.0;
-    let hf_coeffs = biquad::BiquadCoeffs::from_params(
-        &biquad::FilterParams {
-            kind: biquad::FilterKind::HighShelf,
-            freq_hz: HF_DAMPING_FREQ_HZ,
-            gain_db: damping_gain_db(hf_damping),
-            q: std::f32::consts::FRAC_1_SQRT_2,
-        },
-        sample_rate,
-    );
-    let lf_coeffs = biquad::BiquadCoeffs::from_params(
-        &biquad::FilterParams {
-            kind: biquad::FilterKind::LowShelf,
-            freq_hz: LF_DAMPING_FREQ_HZ,
-            gain_db: damping_gain_db(lf_damping),
-            q: std::f32::consts::FRAC_1_SQRT_2,
-        },
+    let avg_delay_seconds =
+        BASE_DELAY_MS.iter().sum::<f32>() / NUM_CHANNELS as f32 / 1000.0 * scale;
+    let (hf_coeffs, lf_coeffs) = damping_coeffs(
+        avg_delay_seconds,
+        rt60_seconds,
+        hf_damping,
+        lf_damping,
         sample_rate,
     );
     let shelf_db = hf_coeffs.magnitude_response_db(freq_hz, sample_rate)
@@ -653,7 +748,7 @@ mod tests {
     fn tank_settles_to_silence_from_an_impulse_and_never_blows_up() {
         let mut tank = Tank::new(48_000.0);
         let gains = tank.line_gains(1.0, 1.5);
-        tank.set_damping(0.3, 0.1);
+        tank.update_damping(1.0, 1.5, 0.3, 0.1);
         let mut peak = 0.0f32;
         for i in 0..96_000 {
             let input = if i == 0 { 1.0 } else { 0.0 };
@@ -688,11 +783,11 @@ mod tests {
     fn tank_builds_dense_echoes_quickly_from_a_single_impulse() {
         // The point of an 8-line Householder tank: within one round trip of
         // the longest line an impulse is spread across every line. Nothing
-        // can show before the shortest delay (~23ms); 200ms is past several
-        // round trips of the longest (53ms).
+        // can show before the shortest delay (~22ms); 200ms is past several
+        // round trips of the longest (67ms).
         let mut tank = Tank::new(48_000.0);
         let gains = tank.line_gains(1.0, 3.0);
-        tank.set_damping(0.0, 0.0);
+        tank.update_damping(1.0, 3.0, 0.0, 0.0);
         let mut touched = [false; NUM_CHANNELS];
         for i in 0..9_600 {
             // 200ms @ 48kHz
@@ -716,16 +811,16 @@ mod tests {
     #[test]
     fn hf_damping_makes_high_frequencies_decay_faster_than_low() {
         let rt60 = 2.0;
-        let low = decay_time_at_freq(200.0, rt60, 0.8, 0.0, 48_000.0);
-        let high = decay_time_at_freq(8_000.0, rt60, 0.8, 0.0, 48_000.0);
+        let low = decay_time_at_freq(200.0, rt60, 0.8, 0.0, 1.0, 48_000.0);
+        let high = decay_time_at_freq(8_000.0, rt60, 0.8, 0.0, 1.0, 48_000.0);
         assert!(high < low, "with HF damping applied, 8kHz should decay faster (shorter RT60) than 200Hz: high={high} low={low}");
     }
 
     #[test]
     fn lf_damping_makes_low_frequencies_decay_faster_than_high() {
         let rt60 = 2.0;
-        let low = decay_time_at_freq(80.0, rt60, 0.0, 0.8, 48_000.0);
-        let high = decay_time_at_freq(8_000.0, rt60, 0.0, 0.8, 48_000.0);
+        let low = decay_time_at_freq(80.0, rt60, 0.0, 0.8, 1.0, 48_000.0);
+        let high = decay_time_at_freq(8_000.0, rt60, 0.0, 0.8, 1.0, 48_000.0);
         assert!(low < high, "with LF damping applied, 80Hz should decay faster (shorter RT60) than 8kHz: low={low} high={high}");
     }
 
@@ -733,7 +828,7 @@ mod tests {
     fn zero_damping_matches_the_base_rt60_everywhere() {
         let rt60 = 3.3;
         for freq in [60.0, 500.0, 2_000.0, 10_000.0] {
-            let d = decay_time_at_freq(freq, rt60, 0.0, 0.0, 48_000.0);
+            let d = decay_time_at_freq(freq, rt60, 0.0, 0.0, 1.0, 48_000.0);
             assert!((d - rt60).abs() < 0.05, "with no damping, decay time at {freq}Hz should equal the base RT60 ({rt60}s), got {d}s");
         }
     }
@@ -797,9 +892,55 @@ mod tests {
     }
 
     #[test]
+    fn effective_tank_lengths_are_mutually_prime_and_1ms_apart() {
+        fn gcd(a: usize, b: usize) -> usize {
+            if b == 0 {
+                a
+            } else {
+                gcd(b, a % b)
+            }
+        }
+        let scale = tank_scale(MIN_SIZE);
+        assert_eq!(
+            scale,
+            TANK_FLOOR_MS / BASE_DELAY_MS[0],
+            "the floor binds at Size 0.3"
+        );
+        for sr in [44_100.0f32, 48_000.0] {
+            let n: Vec<usize> = BASE_DELAY_MS
+                .iter()
+                .map(|ms| (ms * 0.001 * sr * scale).round() as usize)
+                .collect();
+            for i in 0..NUM_CHANNELS {
+                for j in i + 1..NUM_CHANNELS {
+                    assert_eq!(
+                        gcd(n[i], n[j]),
+                        1,
+                        "{sr} Hz: {} and {} share a factor",
+                        n[i],
+                        n[j]
+                    );
+                    let apart_ms = (n[j] as f32 - n[i] as f32).abs() / sr * 1000.0;
+                    assert!(
+                        apart_ms >= 1.0,
+                        "{sr} Hz: lines {i} and {j} are {apart_ms} ms apart"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_tank_never_shrinks_below_the_floor_and_follows_size_above_it() {
+        assert_eq!(tank_scale(0.3), TANK_FLOOR_MS / BASE_DELAY_MS[0]);
+        assert_eq!(tank_scale(1.0), 1.0);
+        assert_eq!(tank_scale(MAX_SIZE), MAX_SIZE);
+    }
+
+    #[test]
     fn diffusion_spans_the_diffuser_from_a_third_to_well_past_the_first_tank_arrival() {
         for size in [MIN_SIZE, 1.0, MAX_SIZE] {
-            let first = BASE_DELAY_MS[0] * 48.0 * size;
+            let first = BASE_DELAY_MS[0] * 48.0 * tank_scale(size);
             let short = diffuser_length_samples(size, 0.0, 48_000.0);
             let default = diffuser_length_samples(size, 0.65, 48_000.0);
             let full = diffuser_length_samples(size, 1.0, 48_000.0);

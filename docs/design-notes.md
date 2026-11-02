@@ -52,7 +52,10 @@ Letters are chronological. **Done** (`plans/done/`):
 - **K. Reverb** — an 8-line Householder FDN with in-loop damping,
   modulation and shimmer, fed by per-side Hadamard diffusers whose own
   tap is the early sound (R1/R1b: no fixed reflection taps); chosen over a
-  2-line plate for echo density.
+  2-line plate for echo density. R2: damping is a Decay ratio per band applied by line
+  length (every line rings alike), modulation depth follows line length, the tank stops
+  shrinking at a 15 ms shortest line (Size then scales only the diffuser's reach), 12 kHz
+  input cut; chosen over one shelf gain for all lines.
 - **M. VST3 review** — `crates/vst3_abi` + `vst3_host.rs` (single
   process, same-or-split controller, one stereo bus, notes and pitch
   bend; no GUI or state persistence then; both shipped since, see
