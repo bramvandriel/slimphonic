@@ -19,8 +19,9 @@ use biquad::{FilterKind, FilterParams};
 use super::panel_probe::{measure_once, probe_controls_from, MEASURED_SIZE_SAFETY_MARGIN};
 use super::widgets::db_format;
 use super::widgets::{
-    drag_axis_value, heat_color, knob_column, knob_control_ui, knob_control_ui_in_range,
-    labeled_knob_control_sized, widget_state_scope, KnobFormat, KnobSize, WidgetState,
+    button_pill, drag_axis_value, heat_color, knob_column, knob_control_ui,
+    knob_control_ui_in_range, labeled_knob_control_sized, pill_width_padded, widget_state_scope,
+    KnobFormat, KnobSize, WidgetState,
 };
 
 const BAND_COUNT: usize = 7;
@@ -78,6 +79,7 @@ const FREQ_ZONES: [(&str, f32); 6] = [
     ("Treble", 6_000.0),
 ];
 /// The control row's height: a title line over an `L` knob, measured.
+const TOKEN_OFF_GREY: egui::Color32 = egui::Color32::from_gray(110);
 const READOUT_ROW_HEIGHT: f32 = 50.0;
 /// The zone pills' height, and the gap each keeps to its range's ends
 /// (see `FREQ_ZONES`).
@@ -850,10 +852,10 @@ pub(crate) fn draw_panel(
             ui.label("Analyzer:");
             // Independent toggles: Pre as a grey background layer, Post in
             // blue on top.
-            if ui.selectable_label(toggles.pre, "Pre").clicked() {
+            if analyzer_pill(ui, "Pre", toggles.pre).clicked() {
                 toggles.pre = !toggles.pre;
             }
-            if ui.selectable_label(toggles.post, "Post").clicked() {
+            if analyzer_pill(ui, "Post", toggles.post).clicked() {
                 toggles.post = !toggles.post;
             }
             if toggles.any() {
@@ -867,7 +869,7 @@ pub(crate) fn draw_panel(
                     (DisplayMode::Histogram, "Histogram"),
                     (DisplayMode::Heatmap, "Heatmap"),
                 ] {
-                    if ui.selectable_label(display_mode == mode, label).clicked() {
+                    if analyzer_pill(ui, label, display_mode == mode).clicked() {
                         display_mode = mode;
                     }
                 }
@@ -1019,6 +1021,13 @@ fn probe_controls() -> Vec<EffectControl> {
     probe_controls_from(specs)
 }
 
+/// A top-row toggle as a plugin-panel pill, as wide as its label plus padding (measured).
+fn analyzer_pill(ui: &mut egui::Ui, label: &str, on: bool) -> egui::Response {
+    let font = egui::FontId::proportional(crate::UI_FONT_SIZE);
+    let width = pill_width_padded(ui, &[label], &font, 16.0, 0.0);
+    button_pill(ui, label, on, width)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn draw_graph(
     ui: &mut egui::Ui,
@@ -1036,6 +1045,15 @@ fn draw_graph(
     let painter = ui.painter_at(rect);
     let visuals = ui.visuals().clone();
     painter.rect_filled(rect, 2.0, visuals.extreme_bg_color);
+    // The waterfall sits behind the grid; the Pre outline stays on top.
+    if display_mode == DisplayMode::Heatmap {
+        let (waterfall, _) = heatmap_layers(spectrum_pre, spectrum_post);
+        if let (Some(columns), Some(history)) = (waterfall, heatmap) {
+            history.maybe_push_row(columns, dt);
+            let inner = history.0.lock_ignore_poison();
+            draw_heatmap(&painter, rect, &inner, visuals.extreme_bg_color);
+        }
+    }
     // Post keeps its blue; Pre reuses the Sampler's dim-background grey,
     // the same "reference behind the live trace" role.
     let post_color = theme::palette().waveform_selected;
@@ -1074,10 +1092,10 @@ fn draw_graph(
     // Zone names as floating pills along the top edge, each spanning its
     // own range less a gap so neighbours never touch: indicative only, so
     // no boundary lines; the bottom axis keeps the frequency labels.
-    // Bright text on the dark pill (black on it was near invisible), and
-    // bold: egui's bundled fonts have no bold face, so each name is drawn
-    // twice, a fraction of a pixel apart.
-    let zone_text_color = visuals.strong_text_color();
+    // Black text on a light grey pill, and bold: egui's bundled fonts have
+    // no bold face, so each name is drawn twice, a fraction of a pixel apart.
+    let zone_text_color = egui::Color32::BLACK;
+    let zone_pill_fill = visuals.text_color();
     for (i, &(name, low)) in FREQ_ZONES.iter().enumerate() {
         let high = FREQ_ZONES.get(i + 1).map_or(FREQ_MAX_HZ, |z| z.1);
         let galley = painter.layout_no_wrap(
@@ -1092,11 +1110,7 @@ fn draw_graph(
                 rect.top() + 4.0 + ZONE_PILL_HEIGHT,
             ),
         );
-        painter.rect_filled(
-            pill,
-            ZONE_PILL_HEIGHT / 2.0,
-            visuals.widgets.noninteractive.bg_fill,
-        );
+        painter.rect_filled(pill, ZONE_PILL_HEIGHT / 2.0, zone_pill_fill);
         painter.rect_stroke(
             pill,
             ZONE_PILL_HEIGHT / 2.0,
@@ -1155,14 +1169,7 @@ fn draw_graph(
             }
         }
         DisplayMode::Heatmap => {
-            let (waterfall, outline) = heatmap_layers(spectrum_pre, spectrum_post);
-            if let (Some(columns), Some(history)) = (waterfall, heatmap) {
-                history.maybe_push_row(columns, dt);
-                {
-                    let inner = history.0.lock_ignore_poison();
-                    draw_heatmap(&painter, rect, &inner, visuals.extreme_bg_color);
-                }
-            }
+            let (_, outline) = heatmap_layers(spectrum_pre, spectrum_post);
             if let Some(columns) = outline {
                 draw_spectrum_outline(&painter, rect, columns, visuals.strong_text_color());
             }
@@ -1250,20 +1257,9 @@ fn draw_graph(
         }
         draw_type_menu(&response, band, b.kind, controls);
 
-        // Palette colors, as every other plugin panel: this instance's own
-        // accent (the same color the knob rings/pane strip already use —
-        // read off `Visuals` rather than `theme::palette()` directly, since
-        // it's per-instance now, not one shared static) for a live band,
-        // the selected-note yellow for the selected one, the inactive
-        // widget fill for an Off band.
-        let palette = theme::palette();
-        let fill = if is_off {
-            visuals.widgets.inactive.bg_fill
-        } else if *selected == band {
-            palette.selection_fill
-        } else {
-            visuals.widgets.inactive.fg_stroke.color
-        };
+        // Curve blue for a live band, this instance's accent for the selected one,
+        // grey for an Off band.
+        let fill = token_fill(&visuals, is_off, *selected == band);
         painter.circle_filled(egui::pos2(x, y), token_size / 2.0, fill);
         painter.circle_stroke(
             egui::pos2(x, y),
@@ -1290,6 +1286,17 @@ fn draw_graph(
                 draw_token_readout(ui, pos, b);
             }
         }
+    }
+}
+
+/// A band token's fill: grey when Off, the panel accent when selected, else the curve's blue.
+fn token_fill(visuals: &egui::Visuals, is_off: bool, is_selected: bool) -> egui::Color32 {
+    if is_off {
+        TOKEN_OFF_GREY
+    } else if is_selected {
+        visuals.selection.bg_fill
+    } else {
+        theme::palette().clip_fill
     }
 }
 
@@ -1387,6 +1394,23 @@ fn labeled_column(
     knob_column(ui, label, KnobSize::L.px() * width_factor, knob)
 }
 
+/// "Band N" top-aligned with the band's type beneath it, in a column wide enough for the
+/// widest type name (measured).
+fn band_label_column(ui: &mut egui::Ui, band: usize, kind: BandType) {
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    let mut texts: Vec<&str> = TYPE_LABELS.to_vec();
+    texts.push("Band 7");
+    let width = pill_width_padded(ui, &texts, &font, 8.0, 0.0);
+    ui.allocate_ui_with_layout(
+        egui::vec2(width, ui.available_height()),
+        egui::Layout::top_down(egui::Align::Min),
+        |ui| {
+            ui.strong(format!("Band {}", band + 1));
+            ui.label(kind.label());
+        },
+    );
+}
+
 /// The selected band's control row: "Band N", a Type knob whose title
 /// is the current type, a Slope knob (Low/High Pass only, its column
 /// kept so the row doesn't reflow) titled with the current slope, then
@@ -1409,20 +1433,19 @@ fn draw_band_readout(
         egui::Layout::left_to_right(egui::Align::Center),
         |ui| {
             ui.add_space(8.0);
-            ui.strong(format!("Band {}", band + 1));
+            band_label_column(ui, band, values.kind);
             ui.separator();
 
             let type_control = band_control(controls, band, SLOT_TYPE);
-            let type_resp =
-                labeled_column(ui, values.kind.label(), NAMED_KNOB_WIDTH_FACTOR, |ui| {
-                    knob_control_ui(
-                        ui,
-                        egui::Id::new(("eq_band_type", band)),
-                        type_control,
-                        KnobSize::L,
-                        KnobFormat::StepLabels(&TYPE_LABELS),
-                    )
-                });
+            let type_resp = labeled_column(ui, "Type", NAMED_KNOB_WIDTH_FACTOR, |ui| {
+                knob_control_ui(
+                    ui,
+                    egui::Id::new(("eq_band_type", band)),
+                    type_control,
+                    KnobSize::L,
+                    KnobFormat::StepLabels(&TYPE_LABELS),
+                )
+            });
             // Only on the user's own edit, not on automation moving Type.
             let new_kind = BandType::from_param_value(type_control.value.get());
             if type_resp.changed() && new_kind != values.kind {
@@ -1728,6 +1751,184 @@ mod gain_state_tests {
             let moved = band_control(&controls, 0, SLOT_GAIN).value.get() != 3.0;
             assert_eq!(moved, active, "{}: the drag", kind.label());
         }
+    }
+}
+
+#[cfg(test)]
+mod polish_tests {
+    use super::*;
+
+    const ACCENT: egui::Color32 = egui::Color32::from_rgb(250, 10, 200);
+
+    fn flatten(out: &egui::FullOutput) -> Vec<egui::Shape> {
+        let mut flat = Vec::new();
+        for s in &out.shapes {
+            crate::ui::panel_probe::walk(&s.shape, &mut |shape| flat.push(shape.clone()));
+        }
+        flat
+    }
+
+    /// One frame of the graph with band 0 selected; band 0 live, band 1 Off, the rest live.
+    fn graph_frame(mode: DisplayMode) -> Vec<egui::Shape> {
+        let ctx = crate::fonts::context();
+        let controls = probe_controls();
+        let live = BandValues {
+            kind: BandType::Filter(FilterKind::Peaking),
+            freq_hz: 1000.0,
+            gain_db: 3.0,
+            q: 1.0,
+            slope_stages: 1,
+        };
+        let mut bands = [live; BAND_COUNT];
+        for (i, b) in bands.iter_mut().enumerate() {
+            b.freq_hz = 100.0 * (i as f32 + 1.0) * 3.0;
+        }
+        bands[1].kind = BandType::Off;
+        let history = HeatmapHistory::new();
+        let columns = vec![-30.0_f32; DISPLAY_COLUMNS];
+        let out = ctx.run(Default::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                ui.visuals_mut().selection.bg_fill = ACCENT;
+                let rect =
+                    egui::Rect::from_min_size(egui::pos2(10.0, 30.0), egui::vec2(700.0, 300.0));
+                let mut selected = 0;
+                draw_graph(
+                    ui,
+                    rect,
+                    &bands,
+                    48_000.0,
+                    &mut selected,
+                    &controls,
+                    Some(&columns),
+                    Some(&columns),
+                    mode,
+                    Some(&history),
+                    1.0,
+                );
+            });
+        });
+        flatten(&out)
+    }
+
+    /// The fills of the band tokens' circles, by band number (the circle under each digit).
+    fn token_fill_of(shapes: &[egui::Shape], band: usize) -> egui::Color32 {
+        let digit = format!("{}", band + 1);
+        let centre = shapes
+            .iter()
+            .find_map(|s| match s {
+                egui::Shape::Text(t) if t.galley.text() == digit => {
+                    Some(t.visual_bounding_rect().center())
+                }
+                _ => None,
+            })
+            .expect("the token digit");
+        shapes
+            .iter()
+            .find_map(|s| match s {
+                egui::Shape::Circle(c)
+                    if c.fill != egui::Color32::TRANSPARENT
+                        && (c.center - centre).length() < 3.0 =>
+                {
+                    Some(c.fill)
+                }
+                _ => None,
+            })
+            .expect("the token circle")
+    }
+
+    #[test]
+    fn an_active_band_token_is_drawn_in_the_curve_colour() {
+        let shapes = graph_frame(DisplayMode::Curve);
+        assert_eq!(token_fill_of(&shapes, 2), theme::palette().clip_fill);
+    }
+
+    #[test]
+    fn the_selected_band_token_is_drawn_in_the_accent() {
+        let shapes = graph_frame(DisplayMode::Curve);
+        assert_eq!(token_fill_of(&shapes, 0), ACCENT);
+    }
+
+    #[test]
+    fn an_off_band_token_is_grey() {
+        let shapes = graph_frame(DisplayMode::Curve);
+        let fill = token_fill_of(&shapes, 1);
+        assert_eq!(fill, TOKEN_OFF_GREY);
+        assert!(fill.r() == fill.g() && fill.g() == fill.b());
+    }
+
+    #[test]
+    fn the_heatmap_is_painted_before_the_grid() {
+        let shapes = graph_frame(DisplayMode::Heatmap);
+        let mesh = shapes
+            .iter()
+            .position(|s| matches!(s, egui::Shape::Mesh(_)))
+            .expect("the heatmap mesh");
+        let grid = shapes
+            .iter()
+            .position(|s| matches!(s, egui::Shape::LineSegment { .. }))
+            .expect("a grid line");
+        assert!(mesh < grid, "mesh at {mesh}, first grid line at {grid}");
+    }
+
+    #[test]
+    fn zone_pill_text_is_black() {
+        let shapes = graph_frame(DisplayMode::Curve);
+        let zone = FREQ_ZONES[0].0;
+        let texts: Vec<_> = shapes
+            .iter()
+            .filter_map(|s| match s {
+                egui::Shape::Text(t) if t.galley.text() == zone => Some(t),
+                _ => None,
+            })
+            .collect();
+        assert!(!texts.is_empty());
+        for t in texts {
+            let colour = t.galley.job.sections[0].format.color;
+            assert!(colour == egui::Color32::BLACK || t.fallback_color == egui::Color32::BLACK);
+        }
+    }
+
+    fn readout_shapes(kind: BandType) -> Vec<egui::Shape> {
+        let ctx = crate::fonts::context();
+        let controls = probe_controls();
+        band_control(&controls, 0, SLOT_TYPE)
+            .value
+            .set(kind.to_param_value());
+        let out = ctx.run(Default::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                ui.set_width(PANEL_WIDTH);
+                draw_band_readout(ui, 0, &controls, 0, read_band(&controls, 0));
+            });
+        });
+        flatten(&out)
+    }
+
+    fn text_rect(shapes: &[egui::Shape], text: &str) -> Option<egui::Rect> {
+        shapes.iter().find_map(|s| match s {
+            egui::Shape::Text(t) if t.galley.text() == text => Some(t.visual_bounding_rect()),
+            _ => None,
+        })
+    }
+
+    #[test]
+    fn the_type_knob_is_labelled_type() {
+        for kind in [BandType::Filter(FilterKind::HighShelf), BandType::Off] {
+            let shapes = readout_shapes(kind);
+            assert!(text_rect(&shapes, "Type").is_some(), "{}", kind.label());
+        }
+    }
+
+    #[test]
+    fn the_band_label_has_its_type_beneath_it() {
+        let kind = BandType::Filter(FilterKind::HighShelf);
+        let shapes = readout_shapes(kind);
+        let band = text_rect(&shapes, "Band 1").expect("the band label");
+        let ty = text_rect(&shapes, kind.label()).expect("the type name");
+        assert!(ty.top() >= band.bottom() - 1.0, "{band:?} / {ty:?}");
+        assert!((ty.left() - band.left()).abs() < 1.0);
+        // Top-aligned: the band label sits at the row's top, above the knob titles.
+        let type_title = text_rect(&shapes, "Type").unwrap();
+        assert!((band.top() - type_title.top()).abs() < 2.0);
     }
 }
 
