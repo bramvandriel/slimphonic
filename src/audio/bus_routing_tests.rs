@@ -699,4 +699,5 @@ mod render_tests;
 mod reset_tests;
 mod routing_tests;
 mod sync_latency_tests;
+mod time_gate_tests;
 mod transport_tests;

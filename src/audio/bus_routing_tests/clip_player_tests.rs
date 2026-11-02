@@ -15,7 +15,7 @@ const BLOCK: usize = 256;
 const RAMP: usize = 144;
 
 /// Frame `n` holds `(n + 1) * 5e-6` on both channels: every frame is told apart.
-fn ramp(frames: usize) -> Arc<AudioBuffer> {
+pub(super) fn ramp(frames: usize) -> Arc<AudioBuffer> {
     let samples = (0..frames)
         .flat_map(|n| {
             let v = (n + 1) as f32 * 5e-6;
@@ -25,14 +25,19 @@ fn ramp(frames: usize) -> Arc<AudioBuffer> {
     Arc::new(AudioBuffer { samples, frames })
 }
 
-fn constant(frames: usize, level: f32) -> Arc<AudioBuffer> {
+pub(super) fn constant(frames: usize, level: f32) -> Arc<AudioBuffer> {
     Arc::new(AudioBuffer {
         samples: vec![level; frames * 2],
         frames,
     })
 }
 
-fn input(id: u64, start_beat: f64, length_beats: f64, buffer: &AudioBuffer) -> ClipInput {
+pub(super) fn input(
+    id: u64,
+    start_beat: f64,
+    length_beats: f64,
+    buffer: &AudioBuffer,
+) -> ClipInput {
     ClipInput {
         id,
         start_beat,
@@ -45,7 +50,11 @@ fn input(id: u64, start_beat: f64, length_beats: f64, buffer: &AudioBuffer) -> C
     }
 }
 
-fn schedule_at(tempo: f64, declick: bool, clips: &[(ClipInput, Arc<AudioBuffer>)]) -> ClipSchedule {
+pub(super) fn schedule_at(
+    tempo: f64,
+    declick: bool,
+    clips: &[(ClipInput, Arc<AudioBuffer>)],
+) -> ClipSchedule {
     let inputs: Vec<ClipInput> = clips.iter().map(|(input, _)| *input).collect();
     let resolved = clip_mix::resolve_clips(
         &inputs,
@@ -73,7 +82,7 @@ fn schedule(declick: bool, clips: &[(ClipInput, Arc<AudioBuffer>)]) -> ClipSched
     schedule_at(120.0, declick, clips)
 }
 
-fn track_with(schedule: ClipSchedule) -> Arc<TrackHandle> {
+pub(super) fn track_with(schedule: ClipSchedule) -> Arc<TrackHandle> {
     let track = TrackHandle::new(1);
     track.set_input_gain(100.0);
     track.set_output_gain(100.0);

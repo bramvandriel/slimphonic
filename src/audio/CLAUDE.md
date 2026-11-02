@@ -33,6 +33,7 @@ Recording and input capture: `src/audio_input/CLAUDE.md`.
 | `audio/bus_routing_tests/realtime_safety_tests.rs` | Test-only: caught panics, dropout counters and no allocation on the audio thread. |
 | `audio/bus_routing_tests/reset_tests.rs` | Test-only: the reset handshake: a Stop resets every instrument, the acks the GUI waits for. |
 | `audio/bus_routing_tests/routing_tests.rs` | Test-only: the track graph: buses, fan-out, mute, edge gains, clipping, a reroute published with a removal. |
+| `audio/bus_routing_tests/time_gate_tests.rs` | Test-only: the time gate: three fixture projects (MIDI with expressions, sample clips, a loop range with tempo changes) with pinned hashes of their per-block event logs and renders, serial and parallel, the baseline for moving song-time arithmetic; `write_time_gate_logs` writes them out. |
 | `audio/bus_routing_tests/transport_tests.rs` | Test-only: loop length, a seek with a tempo change, MIDI clock out, the block transport. |
 | `audio/bus_routing_tests/render_tests.rs` | Test-only: offline renders against the same engine on the fake backend: what is written, where it stops, the stream coming back. |
 | `audio/bus_routing_tests/sync_latency_tests.rs` | Test-only: tempo-synced effects and sidechains behind a path with latency. |
