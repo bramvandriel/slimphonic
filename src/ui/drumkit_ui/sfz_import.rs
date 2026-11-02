@@ -172,11 +172,16 @@ fn layer_rules(instrument: &SfzInstrument, region: &SfzRegion, key: u8) -> ClapD
         };
     }
     let ampeg = instrument.envelope(region);
+    let shapes = ampeg.and_then(|e| e.shapes);
     let envelope = match ampeg {
-        Some(e) => [e.attack, e.hold, e.decay, e.sustain / 100.0, e.release],
+        Some(e) => {
+            let sustain = e.sustain / 100.0;
+            let tension = shapes.map_or(0.0, |s| tension_for_shape(s[1]));
+            let decay = resampling::sfz_decay_to_stage_secs(e.decay, sustain, tension);
+            [e.attack, e.hold, decay, sustain, e.release]
+        }
         None => ClapDrumkitLayer::default().envelope,
     };
-    let shapes = ampeg.and_then(|e| e.shapes);
     let to_frames = |v: f64| v.round().clamp(0.0, (u32::MAX - 1) as f64) as u32;
     ClapDrumkitLayer {
         lovel: region.lovel,
@@ -338,6 +343,17 @@ mod tests {
         assert_eq!(rules.envelope_shaped, 1);
         assert_eq!(rules.envelope_tensions[0], 0.0);
         assert!((rules.envelope_tensions[2] - 3f32.log2() / 3.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn an_imported_sfz_decay_keeps_its_time_to_sustain() {
+        // Sustain 50 %: ln(2) / 9 of the 0.9 s to the floor, 69.3 ms.
+        let kit = import("<region> sample=a.wav key=36 ampeg_decay=0.9 ampeg_sustain=50");
+        let rules = &kit.pads[0].layers[0].1;
+        assert!((rules.envelope[2] - 0.9 * 2f32.ln() / 9.0).abs() < 1e-5);
+        assert_eq!(rules.envelope[3], 0.5);
+        let kit = import("<region> sample=a.wav key=36 ampeg_decay=0.9 ampeg_sustain=0");
+        assert_eq!(kit.pads[0].layers[0].1.envelope[2], 0.9);
     }
 
     #[test]

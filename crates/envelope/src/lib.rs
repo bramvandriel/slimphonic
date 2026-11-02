@@ -37,15 +37,16 @@ pub enum Fall {
     /// tension.
     #[default]
     Linear,
-    /// SFZ's (sfizz's and ARIA's) default: the level falls by the same
-    /// number of dB every moment, to [`EXP_FLOOR_DB`] at the stage time, so
-    /// a Decay reaches a sustain above that sooner; the tension bends time
-    /// the same way as in `Linear`. How acoustic sounds die away.
+    /// The level falls by the same number of dB every moment: a Decay
+    /// lands on its Sustain exactly at the Decay time, a Release reaches
+    /// [`EXP_FLOOR_DB`] at the Release time. The tension bends time the
+    /// same way as in `Linear`. How acoustic sounds die away.
     Exponential,
 }
 
-/// The depth an exponential stage reaches at its stage time:
-/// `exp(-EXP_DEPTH)`, about -78 dB, sfizz's `secondsToExpRate`.
+/// The depth an exponential Release reaches at its stage time, and the
+/// lowest a Decay's Sustain is taken to be: `exp(-EXP_DEPTH)`, about
+/// -78 dB, sfizz's `secondsToExpRate`.
 const EXP_DEPTH: f32 = 9.0;
 /// [`EXP_DEPTH`] in dB.
 pub const EXP_FLOOR_DB: f32 = -78.2;
@@ -63,31 +64,41 @@ pub fn envelope_curve_inverse(y: f32, tension: f32) -> f32 {
     }
 }
 
-/// How long the Decay takes to reach the sustain, in seconds: its time
-/// when it falls linearly, less when it falls exponentially to a sustain
-/// above the floor.
+/// How long the Decay takes to reach the sustain, in seconds: its time,
+/// whichever way it falls.
 pub fn decay_stage_secs(p: &AdsrParams) -> f32 {
-    let decay_s = falling_stage_secs(p.decay_secs, p.fall);
-    let sustain = p.sustain_level.clamp(0.0, 1.0);
-    match p.fall {
-        Fall::Linear => decay_s,
-        Fall::Exponential if sustain <= 0.0 => decay_s,
-        Fall::Exponential => {
-            let depth = (-sustain.ln() / EXP_DEPTH).min(1.0);
-            decay_s * envelope_curve_inverse(depth, p.decay_tension)
-        }
-    }
+    falling_stage_secs(p.decay_secs, p.fall)
 }
 
 /// The Decay's level `u` of its time (`p.decay_secs`) in, `u` in `0..=1`.
+/// Exponentially it is dB-linear from full level to the sustain (a sustain
+/// under the -78 dB floor counts as the floor).
 #[inline]
 pub fn decay_level(u: f32, p: &AdsrParams) -> f32 {
     let sustain = p.sustain_level.clamp(0.0, 1.0);
     let shaped = envelope_curve(u, p.decay_tension);
     match p.fall {
         Fall::Linear => 1.0 - shaped * (1.0 - sustain),
-        Fall::Exponential => (-EXP_DEPTH * shaped).exp().max(sustain),
+        Fall::Exponential => {
+            if sustain <= 0.0 {
+                (-EXP_DEPTH * shaped).exp()
+            } else {
+                (sustain.max((-EXP_DEPTH).exp()).ln() * shaped).exp()
+            }
+        }
     }
+}
+
+/// The time an SFZ `ampeg_decay` of `decay` seconds (time to the -78 dB
+/// floor, as sfizz plays it) takes to reach `sustain` (0..=1): the Decay
+/// time that gives a kit the same timing under [`Fall::Exponential`].
+pub fn sfz_decay_to_stage_secs(decay: f32, sustain: f32, tension: f32) -> f32 {
+    let sustain = sustain.clamp(0.0, 1.0);
+    if sustain <= 0.0 {
+        return decay;
+    }
+    let depth = (-sustain.ln() / EXP_DEPTH).min(1.0);
+    decay * envelope_curve_inverse(depth, tension)
 }
 
 /// What the Release has left of its starting level `u` of its time in,
@@ -336,11 +347,11 @@ fn advance_held(
             1.0
         }
         Stage::Decay => {
-            let decay_s = falling_stage_secs(p.decay_secs, p.fall);
+            let decay_s = decay_stage_secs(p);
             *elapsed += dt;
             let t = (*elapsed / decay_s).min(1.0);
             let level = decay_level(t, p);
-            if *elapsed >= decay_stage_secs(p) {
+            if *elapsed >= decay_s {
                 *stage = Stage::Sustain;
                 *elapsed = 0.0;
             }
@@ -769,29 +780,74 @@ mod tests {
         assert!(env.is_idle(), "ends at the release time");
     }
 
-    #[test]
-    fn an_exponential_decay_reaches_a_high_sustain_sooner() {
-        let p = exponential(AdsrParams {
+    fn decay_only(fall: Fall, sustain: f32, tension: f32) -> AdsrParams {
+        AdsrParams {
             attack_secs: 0.0,
             hold_secs: 0.0,
             decay_secs: 1.0,
-            sustain_level: 0.5,
+            decay_tension: tension,
+            sustain_level: sustain,
+            fall,
             ..AdsrParams::default()
-        });
-        // ln(2) / 9 of the decay time: about 77 ms.
-        let expected = 2f32.ln() / EXP_DEPTH;
-        assert!((decay_stage_secs(&p) - expected).abs() < 1e-6);
-        let mut env = Envelope::triggered();
-        let levels: Vec<f32> = (0..9_600).map(|_| env.advance(DT, &p)).collect();
-        // Past the 1 ms Attack every step falls, to the sustain.
-        assert!(
-            levels[60..].windows(2).all(|w| w[1] <= w[0] + 1e-6),
-            "falls to the sustain"
-        );
-        assert_eq!(env.stage(), Stage::Sustain);
-        assert_eq!(*levels.last().unwrap(), 0.5);
-        let at = (expected * 48_000.0) as usize;
-        assert!(levels[at - 100] > 0.5 && levels[at + 100] == 0.5);
+        }
+    }
+
+    #[test]
+    fn exp_decay_lands_on_sustain_at_the_decay_time() {
+        for sustain in [0.5f32, 0.1, 0.01] {
+            let p = decay_only(Fall::Exponential, sustain, 0.0);
+            assert_eq!(decay_stage_secs(&p), 1.0);
+            assert!((decay_level(1.0, &p) - sustain).abs() < 1e-3);
+            for i in 0..10 {
+                assert!(decay_level(i as f32 / 10.0, &p) > sustain, "{sustain} {i}");
+            }
+            let mut env = Envelope::triggered();
+            let levels: Vec<f32> = (0..50_000).map(|_| env.advance(DT, &p)).collect();
+            // 1 ms Attack, then the 1 s Decay.
+            assert!(levels[48_000 - 200] > sustain + 1e-4);
+            assert!((levels[48_000 + 100] - sustain).abs() < 1e-3);
+            assert_eq!(env.stage(), Stage::Sustain);
+        }
+    }
+
+    #[test]
+    fn exp_decay_falls_at_a_constant_db_rate_with_zero_tension() {
+        let p = decay_only(Fall::Exponential, 0.1, 0.0);
+        let db = |u: f32| 20.0 * decay_level(u, &p).log10();
+        let step = db(0.1) - db(0.0);
+        for i in 1..10 {
+            let u = i as f32 / 10.0;
+            assert!((db(u + 0.1) - db(u) - step).abs() < 1e-3, "{u}");
+        }
+        assert!((db(1.0) + 20.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn exp_decay_to_zero_sustain_is_unchanged() {
+        for tension in [-0.5f32, 0.0, 0.5] {
+            let p = decay_only(Fall::Exponential, 0.0, tension);
+            for i in 0..=20 {
+                let u = i as f32 / 20.0;
+                let today = (-EXP_DEPTH * envelope_curve(u, tension)).exp();
+                assert_eq!(decay_level(u, &p).to_bits(), today.to_bits());
+            }
+        }
+    }
+
+    #[test]
+    fn linear_fall_is_unchanged() {
+        let p = decay_only(Fall::Linear, 0.3, 0.0);
+        assert_eq!(decay_stage_secs(&p), 1.0);
+        assert!((decay_level(0.5, &p) - 0.65).abs() < 1e-6);
+        assert!((decay_level(1.0, &p) - 0.3).abs() < 1e-6);
+    }
+
+    #[test]
+    fn an_sfz_decay_converted_keeps_its_time_to_sustain() {
+        // ln(2) / 9 of the time to the floor for a sustain of 0.5.
+        let t = sfz_decay_to_stage_secs(1.0, 0.5, 0.0);
+        assert!((t - 2f32.ln() / EXP_DEPTH).abs() < 1e-6);
+        assert_eq!(sfz_decay_to_stage_secs(0.4, 0.0, 0.3), 0.4);
     }
 
     #[test]

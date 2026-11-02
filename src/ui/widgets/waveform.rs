@@ -486,8 +486,8 @@ pub(crate) fn envelope_curve_points(
     }
     let attack = params.attack_secs.max(0.0);
     let hold = params.hold_secs.max(0.0);
-    // The time the Decay takes to reach the sustain (less than its knob
-    // when it falls exponentially to a sustain above the floor).
+    // The Decay lasts its time whichever way it falls (at least the
+    // minimum, as played).
     let decay_knob = params.decay_secs.max(0.0);
     let decay = if decay_knob > 0.0 {
         decay_stage_secs(&params)
@@ -507,8 +507,7 @@ pub(crate) fn envelope_curve_points(
     type Shape<'a> = &'a dyn Fn(f32) -> f32;
     let attack_shape = |u: f32| envelope_curve(u, params.attack_tension);
     let hold_shape = |_: f32| 1.0;
-    let decay_time = falling_stage_secs(decay_knob, params.fall);
-    let decay_shape = |u: f32| decay_level(u * decay / decay_time, &params);
+    let decay_shape = |u: f32| decay_level(u, &params);
     let sustain_shape = |_: f32| sustain;
     let held: [(f32, f32, Shape); 4] = [
         (0.0, attack, &attack_shape),
@@ -813,6 +812,48 @@ mod envelope_curve_points_tests {
                 (drawn - played).abs() < 0.02,
                 "at t={t}: drawn {drawn}, played {played}"
             );
+        }
+    }
+
+    #[test]
+    fn the_drawn_envelope_equals_the_played_envelope() {
+        for fall in [resampling::Fall::Exponential, resampling::Fall::Linear] {
+            for tension in [-0.5, 0.0, 0.5] {
+                let params = AdsrParams {
+                    delay_secs: 0.0,
+                    fall,
+                    attack_secs: 0.1,
+                    attack_tension: 0.0,
+                    hold_secs: 0.05,
+                    decay_secs: 0.4,
+                    decay_tension: tension,
+                    sustain_level: 0.3,
+                    release_secs: 0.25,
+                    release_tension: 0.0,
+                };
+                let total = 1.0;
+                let points = envelope_curve_points(params, total, total, 4_000);
+                let rate = 48_000.0;
+                let mut env = resampling::AdsrEnvelope::new(params, rate);
+                for n in 1..(0.9 * rate) as usize {
+                    let x = n as f32 / rate / total;
+                    let played = env.advance();
+                    let i = points
+                        .partition_point(|p| p.x < x)
+                        .clamp(1, points.len() - 1);
+                    let (a, b) = (&points[i - 1], &points[i]);
+                    let f = if b.x > a.x {
+                        (x - a.x) / (b.x - a.x)
+                    } else {
+                        1.0
+                    };
+                    let drawn = a.level + (b.level - a.level) * f;
+                    assert!(
+                        (drawn - played).abs() < 1e-3,
+                        "{fall:?} {tension} at {x}: drawn {drawn}, played {played}"
+                    );
+                }
+            }
         }
     }
 }
