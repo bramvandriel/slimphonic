@@ -584,3 +584,140 @@ fn a_range_wrap_with_the_metronome_does_not_allocate() {
     );
     assert_eq!(onsets(&scratch.output), vec![1097, 4097]);
 }
+
+/// Renders `blocks` more 512-frame blocks and returns how often note A
+/// started.
+fn onsets_of_a_over(
+    harness: &MixHarness,
+    events: &Mutex<Vec<(u8, bool, u32)>>,
+    blocks: usize,
+) -> usize {
+    events.lock_ignore_poison().clear();
+    for _ in 0..blocks {
+        harness.render_frames(512);
+    }
+    let events = events.lock_ignore_poison();
+    events.iter().filter(|e| e.0 == 60 && e.1).count()
+}
+
+#[test]
+fn a_mid_block_wrap_cuts_clip_notes_and_restarts_at_the_exact_frame() {
+    // Block 1 is [47288, 47800); the wrap block [47800, 48312) wraps at 200.
+    let (harness, events) = loop_wrap_setup(48_000 - 200 - 512);
+    harness.render_frames(512);
+    assert_eq!(
+        *events.lock_ignore_poison(),
+        vec![(64, false, 200), (60, true, 200)]
+    );
+    assert_eq!(harness.playhead_samples.load(Ordering::Relaxed), 312);
+    assert_eq!(
+        onsets_of_a_over(&harness, &events, 50),
+        0,
+        "no second attack of A"
+    );
+}
+
+#[test]
+fn a_block_ending_exactly_on_the_loop_end_wraps_at_the_next_block_start() {
+    // Block 2 is [47488, 48000): no wrap inside it.
+    let (harness, events) = loop_wrap_setup(48_000 - 1024);
+    harness.render_frames(512);
+    assert_eq!(*events.lock_ignore_poison(), vec![]);
+    assert_eq!(harness.playhead_samples.load(Ordering::Relaxed), 48_000);
+    harness.render_frames(512);
+    assert_eq!(
+        *events.lock_ignore_poison(),
+        vec![(64, false, 0), (60, true, 0)]
+    );
+    assert_eq!(harness.playhead_samples.load(Ordering::Relaxed), 512);
+    assert_eq!(
+        onsets_of_a_over(&harness, &events, 50),
+        0,
+        "no second attack of A"
+    );
+}
+
+#[test]
+fn the_stop_flag_parks_the_playhead_on_the_loop_end_instead_of_wrapping() {
+    // A 2-beat loop is 48 000 samples; the setup block plays 512 of the 712 before the end.
+    let (harness, _events) = loop_wrap_setup(48_000 - 200 - 512);
+    harness.stop_at_loop_end.store(true, Ordering::Relaxed);
+    harness.render_frames(512);
+    assert!(
+        !harness.playing.load(Ordering::Relaxed),
+        "the block that crosses the end stops the transport"
+    );
+    assert_eq!(harness.playhead_samples.load(Ordering::Relaxed), 48_000);
+    harness.render_frames(512);
+    assert_eq!(
+        harness.playhead_samples.load(Ordering::Relaxed),
+        48_000,
+        "a stopped transport stays parked"
+    );
+}
+
+#[test]
+fn the_stop_flag_stops_a_block_that_starts_on_the_loop_end_without_playing_it() {
+    let (harness, _events) = loop_wrap_setup(48_000 - 1024);
+    harness.stop_at_loop_end.store(true, Ordering::Relaxed);
+    harness.render_frames(512);
+    assert_eq!(harness.playhead_samples.load(Ordering::Relaxed), 48_000);
+    assert!(harness.playing.load(Ordering::Relaxed));
+    harness.render_frames(512);
+    assert!(!harness.playing.load(Ordering::Relaxed));
+    assert_eq!(harness.playhead_samples.load(Ordering::Relaxed), 48_000);
+}
+
+#[test]
+fn a_loop_shortened_behind_the_playhead_cuts_at_offset_0_and_plays_from_0() {
+    // 50 000 is inside the 4-beat loop, past the 2-beat one.
+    let (harness, events) = loop_wrap_setup(50_000 - 512);
+    harness.render_frames(512);
+    assert_eq!(
+        *events.lock_ignore_poison(),
+        vec![(64, false, 0), (60, true, 0)]
+    );
+    assert_eq!(harness.playhead_samples.load(Ordering::Relaxed), 512);
+    assert_eq!(
+        onsets_of_a_over(&harness, &events, 50),
+        0,
+        "no second attack of A"
+    );
+}
+
+#[test]
+fn a_held_live_key_keeps_sounding_across_the_wrap() {
+    let (harness, events) = loop_wrap_setup(48_000 - 200 - 512);
+    harness.published_tracks()[0].note_on(70, 100);
+    harness.render_frames(512);
+    let events = events.lock_ignore_poison();
+    // At whatever offset its arrival gives (step 5.3's one-block delay).
+    assert!(
+        events.iter().any(|e| e.0 == 70 && e.1),
+        "the live key was delivered"
+    );
+    assert!(
+        !events.iter().any(|e| e.0 == 70 && !e.1),
+        "the wrap must not cut a held live key: {events:?}"
+    );
+    assert!(harness.published_tracks()[0].is_note_active(70));
+}
+
+#[test]
+fn loop_wrap_offset_covers_every_case() {
+    assert_eq!(loop_wrap_offset(0, 512, 48_000), None);
+    assert_eq!(
+        loop_wrap_offset(47_488, 512, 48_000),
+        None,
+        "ends exactly on the loop end"
+    );
+    assert_eq!(loop_wrap_offset(47_800, 512, 48_000), Some(200));
+    assert_eq!(loop_wrap_offset(48_000, 512, 48_000), Some(0));
+    assert_eq!(
+        loop_wrap_offset(60_000, 512, 48_000),
+        Some(0),
+        "shortened loop"
+    );
+    assert_eq!(loop_wrap_offset(47_999, 512, 48_000), Some(1));
+    assert_eq!(loop_wrap_offset(123, 512, 0), None, "no loop");
+}

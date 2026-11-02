@@ -7,8 +7,6 @@ use crate::instrument::TransportInfo;
 use crate::midi_clip::{ExpressionPoint, ExpressionValues, NoteExpressionKind};
 use crate::thread_pool::ThreadPool;
 
-mod bench;
-
 const BEAT: u32 = 24_000;
 
 #[derive(Debug, PartialEq)]

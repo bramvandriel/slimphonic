@@ -1,0 +1,169 @@
+//! Plugin latency compensation and the sidechain taps behind it.
+
+use super::*;
+
+/// Plan 1.11: a Group (a Bus with members) sums children whose plugins
+/// report different latencies aligned, and its sum reaches Master aligned
+/// with a slower track routed there directly, to the frame. Each source
+/// plays alone (the others muted) to see where its impulse lands.
+#[test]
+fn a_groups_children_of_different_latency_reach_master_aligned() {
+    let arrival = |audible: u64| {
+        let fast = impulse_track(1, 0);
+        let slow = impulse_track(2, 64);
+        let group = TrackHandle::new(3);
+        group.set_output_gain(100.0);
+        group.set_pan(50.0);
+        let direct = impulse_track(4, 100);
+        for child in [&fast, &slow] {
+            child.set_route_targets(vec![(group.clone(), 100.0)]);
+            child.set_routes_to_master(false);
+        }
+        for t in [&fast, &slow, &direct] {
+            t.set_muted(t.id() != audible);
+        }
+        let harness = MixHarness::new(vec![fast, slow, group, direct]);
+        impulse_frames(&harness.render_block())
+    };
+    assert_eq!(arrival(1), vec![100], "the child without latency");
+    assert_eq!(arrival(2), vec![100], "the child with 64 frames");
+    assert_eq!(arrival(4), vec![100], "the direct track, the latest path");
+}
+
+/// A plugin reporting 100 000 frames of latency is compensated for only
+/// `MAX_COMPENSATION_SAMPLES`, with one warning; the direct track waits
+/// exactly that long and nothing overflows.
+#[test]
+fn an_absurd_reported_latency_is_clamped_with_a_warning() {
+    let reported = clamp_plugin_latency(100_000, "Test plugin");
+    assert_eq!(reported, MAX_COMPENSATION_SAMPLES as u32);
+    let warning = take_latency_clamp_warning().expect("the clamp warns");
+    assert!(
+        warning.contains("Test plugin") && warning.contains("100000"),
+        "{warning}"
+    );
+    assert!(take_latency_clamp_warning().is_none(), "once");
+    assert_eq!(clamp_plugin_latency(500, "x"), 500, "in range is untouched");
+    assert!(take_latency_clamp_warning().is_none());
+
+    let slow = impulse_track(1, 100_000);
+    for slot in slow.effects.snapshot() {
+        slot.latency.store(reported, Ordering::Relaxed);
+    }
+    let direct = impulse_track(2, 0);
+    slow.set_muted(true);
+    let harness = MixHarness::new(vec![slow, direct]);
+    let frames = MAX_COMPENSATION_SAMPLES + 256;
+    assert_eq!(
+        impulse_frames(&harness.render_frames(frames)),
+        vec![MAX_COMPENSATION_SAMPLES]
+    );
+}
+
+/// What a sidechain effect keyed on `track` would be handed for the block
+/// `harness` last rendered (`copy_sidechain_tap`'s zeros when stale).
+fn tap_as_read(track: &Arc<TrackHandle>, harness: &MixHarness, frames: usize) -> Vec<f32> {
+    let mut scratch = Vec::with_capacity(crate::effects::MAX_BLOCK_FRAMES * 2);
+    let latency = copy_sidechain_tap(
+        std::slice::from_ref(track),
+        &[0],
+        track.id(),
+        harness.last_serial(),
+        frames * 2,
+        &mut scratch,
+        &AtomicU64::new(0),
+    );
+    assert_eq!(latency, Some(0), "a stale tap still aligns");
+    scratch
+}
+
+/// A muted source sends silence to the effects keyed on it, from the next
+/// block on, not its last block repeated.
+#[test]
+fn a_muted_sidechain_source_taps_silence_from_the_next_block() {
+    let (track, harness, tap) = input_stage_tap(half, quarter, 100.0, crate::DEFAULT_PAN);
+    assert!(tap.iter().any(|v| *v != 0.0));
+    track.set_muted(true);
+    for _ in 0..2 {
+        harness.render_block();
+        let muted = tap_as_read(&track, &harness, 256);
+        assert_eq!(muted.len(), tap.len());
+        assert!(muted.iter().all(|v| *v == 0.0));
+    }
+}
+
+#[test]
+fn unmuting_a_sidechain_source_restores_its_tap() {
+    let (track, harness, tap) = input_stage_tap(half, quarter, 100.0, crate::DEFAULT_PAN);
+    track.set_muted(true);
+    harness.render_block();
+    track.set_muted(false);
+    harness.render_block();
+    let back = tap_as_read(&track, &harness, 256);
+    assert!(back.iter().any(|v| *v != 0.0));
+    assert_eq!(back, tap);
+}
+
+/// A track whose tap write was busy for one block hands zeros of the
+/// block's length, not last block's audio, and the next block is current.
+#[test]
+fn a_track_skipped_for_one_core_sends_no_stale_sidechain() {
+    let (track, harness, tap) = input_stage_tap(half, quarter, 100.0, crate::DEFAULT_PAN);
+    assert_eq!(tap_as_read(&track, &harness, 256), tap);
+    {
+        let _busy = track.sidechain_tap.write_ignore_poison();
+        harness.render_block();
+    }
+    let skipped = tap_as_read(&track, &harness, 256);
+    assert_eq!(skipped.len(), tap.len());
+    assert!(skipped.iter().all(|v| *v == 0.0));
+    harness.render_block();
+    assert_eq!(tap_as_read(&track, &harness, 256), tap);
+}
+
+/// The three buffers are stamped one by one: a busy tap write leaves the
+/// output current, a busy output write leaves the tap current.
+#[test]
+fn a_failed_tap_write_with_a_good_output_write_reads_stale() {
+    let (track, harness, _) = input_stage_tap(half, quarter, 100.0, crate::DEFAULT_PAN);
+    {
+        let _busy = track.sidechain_tap.write_ignore_poison();
+        harness.render_block();
+    }
+    let serial = harness.last_serial();
+    assert!(track.output.is_current(serial));
+    assert!(!track.sidechain_tap.is_current(serial));
+    {
+        let _busy = track.output.write_ignore_poison();
+        harness.render_block();
+    }
+    let serial = harness.last_serial();
+    assert!(!track.output.is_current(serial));
+    assert!(track.sidechain_tap.is_current(serial));
+}
+
+/// The stale path fills the scratch within its capacity.
+#[test]
+fn a_stale_sidechain_read_allocates_nothing() {
+    let (track, harness, _) = input_stage_tap(half, quarter, 100.0, crate::DEFAULT_PAN);
+    track.set_muted(true);
+    harness.render_block();
+    let mut scratch = Vec::with_capacity(crate::effects::MAX_BLOCK_FRAMES * 2);
+    let tracks = [track.clone()];
+    let serial = harness.last_serial();
+    let misses = AtomicU64::new(0);
+    let mut read = || {
+        copy_sidechain_tap(&tracks, &[0], 1, serial, 512, &mut scratch, &misses);
+    };
+    read();
+    let before = (
+        alloc_counter::thread_alloc_count(),
+        alloc_counter::thread_free_count(),
+    );
+    read();
+    let after = (
+        alloc_counter::thread_alloc_count(),
+        alloc_counter::thread_free_count(),
+    );
+    assert_eq!(after, before, "(allocations, frees) of a stale read");
+}

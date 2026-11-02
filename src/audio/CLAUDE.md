@@ -14,9 +14,9 @@ Recording and input capture: `src/audio_input/CLAUDE.md`.
 |---|---|
 | `atomic_value.rs` | `AtomicF32`: lock-free f32 shared between the GUI writer and the audio-thread reader. |
 | `audio.rs` | The mixer: `AudioEngine`, `mix_callback`, `EngineProcess`, transport, master mix, stream handling and rebuilds. |
-| `audio/bus_routing_tests.rs` | Test-only: engine mixing and bus routing tests against test instruments; hosts the submodules below. |
+| `audio/bus_routing_tests.rs` | Test-only: the shared fixtures of the engine mixing tests (`MixHarness`, test instruments); hosts the submodules below. |
 | `audio/bus_routing_tests/engine_backend_tests.rs` | Test-only: `AudioEngine` on the fake backend: stream open, rebuild, events, the frame clock. |
-| `audio/bus_routing_tests/loop_range_tests.rs` | Test-only: where a playing block wraps at the loop range, what plays after, and the range handover. |
+| `audio/bus_routing_tests/loop_range_tests.rs` | Test-only: where a playing block wraps at the loop range, what plays after, the range handover and the mid-block wrap offsets. |
 | `audio/bus_routing_tests/clip_player_tests.rs` | Test-only: the clip player inside `render_track`, a Sample or Recording track's clips played from a published schedule. |
 | `audio/bus_routing_tests/cost_log_tests.rs` | Test-only: the cause log's writes, CSV round trip and full ring, and that a run without the log times nothing. |
 | `audio/bus_routing_tests/frozen_tests.rs` | Test-only: the frozen player inside `render_track`: what a frozen track plays and skips, its latency, its way back. |
@@ -24,7 +24,16 @@ Recording and input capture: `src/audio_input/CLAUDE.md`.
 | `audio/bus_routing_tests/graph_model.rs` | Test-only: a list-scheduling model of the track graph on several threads, fed with measured per-track costs. |
 | `audio/bus_routing_tests/midi_capture_tests.rs` | Test-only: the audio-thread capture of live MIDI events for the recorder (lane and song beat). |
 | `audio/bus_routing_tests/note_expression_tests.rs` | Test-only: placed notes' expressions and release velocity on their way to the instrument. |
-| `audio/bus_routing_tests/note_expression_tests/bench.rs` | Test-only: `bench_expression_block`, the worst block MPE curves can make (points on and off, interleaved). |
+| `audio/bus_routing_tests/automation_tests.rs` | Test-only: automation through the callback: clip-bound lanes, user overrides, plugin-parameter targets, knob tapers. |
+| `audio/bus_routing_tests/bench_tests.rs` | Test-only: the mixer benchmarks run by hand (`bench_mix_callback*`, `bench_realistic_song`, `bench_heavy_synths`, `bench_note_scan`, `bench_graph_overhead`, `bench_expression_block`). |
+| `audio/bus_routing_tests/input_stage_tests.rs` | Test-only: the live input path: a bound track's monitor and the Input gain and pan stage. |
+| `audio/bus_routing_tests/latency_tests.rs` | Test-only: plugin latency compensation and the sidechain taps behind it. |
+| `audio/bus_routing_tests/metering_tests.rs` | Test-only: level meters and the metronome: per-channel readings, clicks, count-in, the master chain. |
+| `audio/bus_routing_tests/note_timing_tests.rs` | Test-only: when notes reach an instrument: sample offsets, retriggers, catch-up onsets, live events, the segment scan. |
+| `audio/bus_routing_tests/realtime_safety_tests.rs` | Test-only: caught panics, dropout counters and no allocation on the audio thread. |
+| `audio/bus_routing_tests/reset_tests.rs` | Test-only: the reset handshake: a Stop resets every instrument, the acks the GUI waits for. |
+| `audio/bus_routing_tests/routing_tests.rs` | Test-only: the track graph: buses, fan-out, mute, edge gains, clipping, a reroute published with a removal. |
+| `audio/bus_routing_tests/transport_tests.rs` | Test-only: loop length, a seek with a tempo change, MIDI clock out, the block transport. |
 | `audio/bus_routing_tests/render_tests.rs` | Test-only: offline renders against the same engine on the fake backend: what is written, where it stops, the stream coming back. |
 | `audio/bus_routing_tests/sync_latency_tests.rs` | Test-only: tempo-synced effects and sidechains behind a path with latency. |
 | `audio/dropouts.rs` | `DropoutCounters`, `DropoutSnapshot`: every way the audio thread loses a block, counted. |
