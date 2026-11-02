@@ -273,10 +273,10 @@ struct TankLine {
     base_delay_samples: f32,
     /// This line's entry from [`MOD_RATE_MULT`].
     mod_rate_mult: f32,
-    /// Tests read whole samples to measure the damping law without the linear interpolation's
-    /// own high-frequency roll-off at a fractional length.
-    #[cfg(test)]
-    whole_sample_lengths: bool,
+    /// Interpolates the read's fraction; an allpass passes every frequency at full level,
+    /// where linear interpolation would darken the tank at fractional lengths.
+    /// The allpass's last output; its input history is the buffer itself.
+    last_fraction_out: f32,
 }
 
 impl TankLine {
@@ -285,7 +285,7 @@ impl TankLine {
         // Headroom for the largest possible scale (`MAX_SIZE`) plus
         // the modulation cap plus interpolation lookahead.
         let capacity =
-            (base_delay_samples * MAX_SIZE + MAX_MOD_DEPTH_MS * 0.001 * sample_rate + 8.0) as usize;
+            (base_delay_samples * MAX_SIZE + MAX_MOD_DEPTH_MS * 0.001 * sample_rate + 9.0) as usize;
         Self {
             delay: DelayLine::new(capacity),
             lfo: Lfo::new(lfo_phase),
@@ -293,8 +293,7 @@ impl TankLine {
             lf_damp: biquad::Biquad::new(biquad::BiquadCoeffs::default()),
             base_delay_samples,
             mod_rate_mult,
-            #[cfg(test)]
-            whole_sample_lengths: false,
+            last_fraction_out: 0.0,
         }
     }
 
@@ -310,18 +309,25 @@ impl TankLine {
     /// is `MOD_DEPTH_SHARE` of this line's length, capped at `MAX_MOD_DEPTH_MS`.
     fn read(&mut self, scale: f32, mod_rate_hz: f32, mod_depth: f32, sample_rate: f32) -> f32 {
         let line_samples = self.base_delay_samples * scale;
-        #[cfg(test)]
-        let line_samples = if self.whole_sample_lengths {
-            line_samples.round()
-        } else {
-            line_samples
-        };
         let max_depth_samples =
             (MOD_DEPTH_SHARE * line_samples).min(MAX_MOD_DEPTH_MS * 0.001 * sample_rate);
         let mod_samples = self.lfo.tick(mod_rate_hz * self.mod_rate_mult, sample_rate)
             * mod_depth.clamp(0.0, 1.0)
             * max_depth_samples;
-        self.delay.read((line_samples + mod_samples).max(1.0))
+        // Whole part from the buffer, fraction in [0.5, 1.5) from the allpass so its pole
+        // stays away from -1 (`a` in (-0.2, 0.33]).
+        let total = (line_samples + mod_samples).max(2.0);
+        let whole = (total - 0.5).floor();
+        let frac = total - whole;
+        let a = (1.0 - frac) / (1.0 + frac);
+        // y[n] = a x[n] + x[n-1] - a y[n-1], with both inputs read from the buffer rather than
+        // held in a state that a changing `a` would leave stale: a read that crosses a whole
+        // sample then steps by no more than the filter's own error.
+        let newer = self.delay.read_int(whole as usize);
+        let older = self.delay.read_int(whole as usize + 1);
+        let y = a * (newer - self.last_fraction_out) + older;
+        self.last_fraction_out = if y.abs() < 1e-20 { 0.0 } else { y };
+        y
     }
 
     /// Writes the mixed feedback plus fresh input back in, damped first:
@@ -335,6 +341,7 @@ impl TankLine {
 
     fn reset(&mut self) {
         self.delay.reset();
+        self.last_fraction_out = 0.0;
         self.hf_damp.reset();
         self.lf_damp.reset();
     }
@@ -415,13 +422,6 @@ impl Tank {
             let delay_seconds = self.lines[i].base_delay_samples * scale / self.sample_rate;
             per_line_gain(delay_seconds, rt60_seconds)
         })
-    }
-
-    #[cfg(test)]
-    pub fn set_whole_sample_lengths(&mut self, on: bool) {
-        for line in &mut self.lines {
-            line.whole_sample_lengths = on;
-        }
     }
 
     pub fn reset(&mut self) {
@@ -730,6 +730,68 @@ pub fn decay_time_at_freq(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const TEST_RATE: f32 = 48_000.0;
+
+    /// Feeds a sine into a fresh line and returns what `read` gives at `scale`, `mod_depth`.
+    fn line_through(
+        freq_hz: f32,
+        scale: f32,
+        mod_rate_hz: f32,
+        mod_depth: f32,
+        samples: usize,
+    ) -> Vec<f32> {
+        let mut line = TankLine::new(TEST_RATE, 30.0, 0.0, 1.0);
+        (0..samples)
+            .map(|n| {
+                let y = line.read(scale, mod_rate_hz, mod_depth, TEST_RATE);
+                let x = (std::f32::consts::TAU * freq_hz * n as f32 / TEST_RATE).sin();
+                line.delay.write(x);
+                y
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_allpass_read_has_a_flat_level() {
+        let base = 30.0 * 0.001 * TEST_RATE;
+        for step in 0..=10 {
+            let frac = 0.5 + step as f32 * 0.1;
+            let scale = (100.0 + frac) / base;
+            for freq in [
+                20.0, 100.0, 1_000.0, 5_000.0, 8_000.0, 12_000.0, 16_000.0, 20_000.0,
+            ] {
+                let y = line_through(freq, scale, 0.0, 0.0, 60_000);
+                let tail = &y[12_000..60_000];
+                let rms = (tail.iter().map(|&v| (v as f64).powi(2)).sum::<f64>()
+                    / tail.len() as f64)
+                    .sqrt();
+                let db = 20.0 * (rms * std::f64::consts::SQRT_2).log10();
+                assert!(
+                    db.abs() < 0.05,
+                    "fraction {frac}, {freq} Hz: level {db:.3} dB"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn modulation_crossing_a_whole_sample_does_not_click() {
+        // Full depth sweeps the delay across many whole samples; the output may step no more
+        // than twice what the input sine itself steps (the sweep's Doppler adds a little).
+        let freq = 1_000.0;
+        let input_step = std::f32::consts::TAU * freq / TEST_RATE;
+        let y = line_through(freq, 1.0, 3.0, 1.0, 96_000);
+        let worst = y[2_000..]
+            .windows(2)
+            .map(|w| (w[1] - w[0]).abs())
+            .fold(0.0f32, f32::max);
+        eprintln!("worst step {worst:.4} vs input {input_step:.4}");
+        assert!(
+            worst < 2.0 * input_step,
+            "step {worst} vs input {input_step}"
+        );
+    }
 
     #[test]
     fn per_line_gain_reaches_minus_60db_after_rt60() {
