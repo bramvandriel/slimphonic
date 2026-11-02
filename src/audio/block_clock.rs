@@ -1,0 +1,313 @@
+//! The block clock: one block's transport and song position, and the pending seek/stop/tempo handling.
+
+use super::*;
+
+/// One block's transport and song position, worked out once by
+/// `begin_block` and read by every later phase of `mix_callback`.
+#[derive(Clone, Copy)]
+pub(super) struct BlockClock {
+    pub(super) frame_count: usize,
+    /// When this block's live events land (see `LiveTiming`).
+    pub(super) live_timing: crate::live_events::LiveTiming,
+    /// A GUI Stop/seek was applied at the start of this block.
+    pub(super) seeked: bool,
+    /// The tempo changed since the previous block: old tempo over new, by
+    /// which the playhead was just rescaled (and every frozen note-off
+    /// deadline still has to be).
+    pub(super) tempo_rescale: Option<f64>,
+    pub(super) reset_generation: u64,
+    /// `EngineShared::panic_generation` as this block found it.
+    pub(super) panic_generation: u64,
+    pub(super) is_playing: bool,
+    /// The playhead as this block found it.
+    pub(super) base_sample: u64,
+    /// The master fader, linear.
+    pub(super) master: f32,
+    pub(super) tempo64: f64,
+    pub(super) sr64: f64,
+    /// See `loop_wrap_offset`.
+    pub(super) wrap_at: Option<u32>,
+    /// Where song time continues after a wrap (the loop range start).
+    pub(super) loop_start: u64,
+    /// Where the next block starts (`WrapPlan::next_playhead`).
+    pub(super) next_playhead: u64,
+    /// Where this block's song time starts (see `begin_block`).
+    pub(super) effective_base: u64,
+    /// A render runs (`render.rs`).
+    pub(super) rendering: bool,
+    /// While rendering, where the stop beat falls in this block (see
+    /// `render::stop_offset`): clip scheduling stops there and every
+    /// scheduled note ends; 0 from the stop beat on. `None` otherwise.
+    pub(super) stop_offset: Option<u32>,
+    pub(super) song_pos_beats: f64,
+    pub(super) override_epoch: u64,
+    pub(super) transport: crate::instrument::TransportInfo,
+    /// Frames from the loop's last wrap to the start of this block, or
+    /// `u64::MAX` (see `TransportInfo::delayed`).
+    pub(super) frames_since_wrap: u64,
+}
+
+/// How many output frames after a block's first frame its audio is heard:
+/// the path compensation (last block's plan), the Master chain and the
+/// master clip's fixed delay. Take timing maps a song position to the frame
+/// it is heard at with it.
+pub(super) fn heard_lateness(shared: &EngineShared) -> u64 {
+    let factor = shared.oversampling_factor.load(Ordering::Relaxed);
+    shared.master_path_latency.load(Ordering::Relaxed) as u64
+        + shared.master_effects.total_latency_samples() as u64
+        + crate::oversampling::latency_frames(factor) as u64
+}
+
+/// `mix_callback`'s first phase: applies a pending Stop/seek, reads the
+/// transport, finds the loop wrap, and ends every automation override
+/// at the start of a new pass.
+pub(super) fn begin_block(
+    shared: &EngineShared,
+    routing_scratch: &mut RoutingScratch,
+    sample_rate: u32,
+    frame_count: usize,
+    out_frame: u64,
+) -> BlockClock {
+    let EngineShared {
+        playing,
+        playhead_samples,
+        tempo_bpm,
+        time_sig_num,
+        time_sig_den,
+        song_end_beats,
+        loop_range,
+        stop_at_loop_end,
+        master_volume,
+        pending_seek,
+        reset_generation,
+        panic_generation,
+        audio_take,
+        midi_take,
+        ..
+    } = shared;
+    // Live events land one block after they arrived (see `LiveTiming`).
+    let block_start_ns = crate::live_events::now_ns();
+    let live_timing = crate::live_events::LiveTiming {
+        prev_block_start_ns: routing_scratch.prev_block_start_ns,
+        sample_rate,
+        frames: frame_count,
+    };
+    routing_scratch.prev_block_start_ns = block_start_ns;
+    // Loaded before `playing`, with Acquire pairing with the Release
+    // `fetch_add` at the end of `AudioEngine::stop_at`: stop stores `playing =
+    // false` first, so a block that sees the new generation also sees the
+    // transport stopped and never schedules notes in the block it resets.
+    let reset_generation = reset_generation.load(Ordering::Acquire);
+    let panic_generation = panic_generation.load(Ordering::Acquire);
+    let mut is_playing = playing.load(Ordering::Relaxed);
+    let tempo = tempo_bpm.get().max(1.0);
+    // `playhead_samples` has exactly one writer, this callback: a GUI
+    // Stop/seek posts its beat here instead, converted at this block's
+    // tempo, so a tempo change posted alongside it can't move it.
+    let target = pending_seek.swap(NO_SEEK, Ordering::Relaxed);
+    let seeked = target != NO_SEEK;
+    if seeked {
+        let beats = f64::from_bits(target);
+        let samples = beats_to_sample(beats, tempo as f64, sample_rate as f64).max(0) as u64;
+        playhead_samples.store(samples, Ordering::Relaxed);
+    }
+    // The playhead is kept in samples, so a tempo change alone would move
+    // its beat position (at bar 33 a 120 -> 128 BPM change jumped it
+    // eight beats ahead). Rescaling it keeps the song where it was. A
+    // seek applied this block was already converted at the new tempo.
+    let tempo_rescale = rescale_ratio(routing_scratch.last_tempo, tempo, seeked);
+    routing_scratch.last_tempo = tempo;
+    let mut base_sample = playhead_samples.load(Ordering::Relaxed);
+    if let Some(ratio) = tempo_rescale {
+        base_sample = (base_sample as f64 * ratio).round() as u64;
+        playhead_samples.store(base_sample, Ordering::Relaxed);
+    }
+    let master = master_volume.get() / 100.0;
+    let sr64 = sample_rate as f64;
+    let tempo64 = tempo as f64;
+    // The loop wraps inside this callback, at its exact frame, to the loop
+    // range's start (see `schedule::wrap_plan`, `schedule_block`). The
+    // loop is always on: without a range it is the whole song, `(0,
+    // song_end)`, and both are pushed every frame.
+    let loop_samples = LoopSamples::resolve(
+        loop_range.load_bits(),
+        song_end_beats.get().max(1.0) as f64,
+        tempo64,
+        sr64,
+        frame_count,
+    );
+    let audio_take = audio_take.load(Ordering::Relaxed);
+    let midi_take = midi_take.load(Ordering::Relaxed);
+    let recording = audio_take || midi_take;
+    // A render plays straight through, as a take does.
+    let rendering = shared.render.is_active();
+    let started = is_playing && !routing_scratch.was_playing;
+    let range_key = loop_samples.valid.then(|| loop_range.load_bits());
+    // The pass a MIDI take begins in decides whether it may loop: only a
+    // range it started inside, with the pass heading for the range end.
+    // The latch is judged as the re-decision below would leave it.
+    if !recording {
+        routing_scratch.started_in_range = false;
+    } else if midi_take && !routing_scratch.was_midi_take {
+        let relatch = seeked || started || routing_scratch.last_loop_range != Some(range_key);
+        let latched = if relatch {
+            base_sample < loop_samples.end
+        } else {
+            routing_scratch.wrap_to_range
+        };
+        // The GUI pushes (0, song end) for "no range": that is no range.
+        let real_range = loop_samples.valid
+            && !(loop_samples.start == 0 && loop_samples.end == loop_samples.song_end);
+        routing_scratch.started_in_range = real_range && latched;
+    }
+    routing_scratch.was_midi_take = midi_take;
+    let no_wrap =
+        schedule::no_wrap(audio_take, midi_take, routing_scratch.started_in_range) || rendering;
+    // Where this pass ends is latched (`wrap_to_range`), and re-decided
+    // from the playhead only when the playhead or the range moved for
+    // another reason than playing on.
+    if seeked
+        || started
+        || routing_scratch.last_loop_range != Some(range_key)
+        || (routing_scratch.was_no_wrap && !no_wrap)
+    {
+        routing_scratch.wrap_to_range = base_sample < loop_samples.end;
+    }
+    routing_scratch.last_loop_range = Some(range_key);
+    routing_scratch.was_no_wrap = no_wrap;
+    let mut plan = if is_playing {
+        wrap_plan(
+            base_sample,
+            frame_count,
+            loop_samples.start,
+            loop_samples.end,
+            loop_samples.song_end,
+            no_wrap,
+            routing_scratch.wrap_to_range,
+        )
+    } else {
+        WrapPlan {
+            wrap_at: None,
+            loop_start: loop_samples.start,
+            cycle_to_range: base_sample < loop_samples.end,
+            next_playhead: base_sample,
+            latch: routing_scratch.wrap_to_range,
+        }
+    };
+    // Clip play past the audible content: where the loop would wrap, stop
+    // with the playhead parked on the end this pass heads for. A block that
+    // starts on the end plays nothing; a block that crosses it plays on
+    // (up to one block) and parks at the end.
+    if is_playing && plan.wrap_at.is_some() && stop_at_loop_end.load(Ordering::Relaxed) {
+        let end = if routing_scratch.wrap_to_range {
+            loop_samples.end
+        } else {
+            loop_samples.song_end
+        };
+        playing.store(false, Ordering::Relaxed);
+        if plan.wrap_at == Some(0) {
+            is_playing = false;
+        }
+        plan = WrapPlan {
+            wrap_at: None,
+            loop_start: plan.loop_start,
+            cycle_to_range: routing_scratch.wrap_to_range,
+            next_playhead: end,
+            latch: routing_scratch.wrap_to_range,
+        };
+        playhead_samples.store(end, Ordering::Relaxed);
+    }
+    routing_scratch.wrap_to_range = plan.latch;
+    let wrap_at = plan.wrap_at;
+    // How long ago the loop wrapped, for the transport a latent path sees.
+    let frames_since_wrap = if seeked || started || !is_playing {
+        u64::MAX
+    } else if wrap_at == Some(0) {
+        0
+    } else {
+        routing_scratch.frames_since_wrap
+    };
+    routing_scratch.frames_since_wrap = match wrap_at {
+        _ if !is_playing => u64::MAX,
+        Some(w) if w > 0 => (frame_count as u64).saturating_sub(w as u64),
+        _ => frames_since_wrap.saturating_add(frame_count as u64),
+    };
+    // A new pass through the song (a loop wrap, a Stop reset, a fresh Play)
+    // hands every parameter the user took over back to automation: one
+    // counter bump, no control visited.
+    let stop_reset = reset_generation != routing_scratch.last_reset_generation;
+    routing_scratch.was_playing = is_playing;
+    routing_scratch.last_reset_generation = reset_generation;
+    if wrap_at.is_some() || stop_reset || started {
+        crate::automation_override::advance();
+    }
+    let override_epoch = crate::automation_override::current();
+    // Where this block's song time starts for everything block-level
+    // (automation, transport, metronome, effect playheads): a block that
+    // starts at or past the loop end plays from the loop start, so nothing
+    // ever runs at a position past the loop.
+    let effective_base = if wrap_at == Some(0) {
+        plan.loop_start
+    } else {
+        base_sample
+    };
+    let song_pos_beats = effective_base as f64 / sr64 / 60.0 * tempo64;
+    let stop_offset = rendering.then(|| {
+        let stop = beats_to_sample(shared.render.stop_beats(), tempo64, sr64).max(0) as u64;
+        render::stop_offset(effective_base, frame_count, stop)
+    });
+    // No cycle while rendering ("both 0 when the engine does not loop").
+    let (loop_start_beats, loop_end_beats) = if rendering {
+        (0.0, 0.0)
+    } else if plan.cycle_to_range {
+        (loop_samples.start_beats, loop_samples.end_beats)
+    } else {
+        (loop_samples.start_beats, loop_samples.song_end_beats)
+    };
+    let transport = crate::instrument::TransportInfo {
+        tempo_bpm: tempo,
+        time_sig_num: time_sig_num.load(Ordering::Relaxed),
+        time_sig_den: time_sig_den.load(Ordering::Relaxed),
+        playing: is_playing,
+        song_pos_beats,
+        // The cycle this block's position plays: from the range start to
+        // the range end, or to the song end past it.
+        loop_start_beats,
+        loop_end_beats,
+        recording,
+        no_wrap,
+        playhead_samples: effective_base,
+        frame_clock: out_frame,
+        system_time_ns: block_start_ns.min(i64::MAX as u64) as i64,
+    };
+    BlockClock {
+        frames_since_wrap,
+        frame_count,
+        live_timing,
+        seeked,
+        tempo_rescale,
+        reset_generation,
+        panic_generation,
+        is_playing,
+        base_sample,
+        master,
+        tempo64,
+        sr64,
+        wrap_at,
+        loop_start: plan.loop_start,
+        next_playhead: plan.next_playhead,
+        effective_base,
+        rendering,
+        stop_offset: stop_offset.flatten(),
+        song_pos_beats,
+        override_epoch,
+        transport,
+    }
+}
+
+/// Old tempo over new when the tempo changed since the previous block
+/// (`last` is NaN before the first block) and no seek (already at the new
+/// tempo) was applied this block.
+pub(super) fn rescale_ratio(last: f32, tempo: f32, seeked: bool) -> Option<f64> {
+    (!seeked && last.is_finite() && last != tempo).then(|| last as f64 / tempo as f64)
+}

@@ -1,0 +1,918 @@
+//! Rendering the tracks and the master stage of one block.
+
+use super::*;
+
+/// Renders every track in `plan_routing`'s order, then does what needs the
+/// finished tracks: the sum into Master and the render's stems.
+pub(super) fn render_tracks(
+    shared: &EngineShared,
+    tracks: &[Arc<TrackHandle>],
+    scratch: &mut CallbackScratch,
+    output: &mut [f32],
+    out_channels: usize,
+    sample_rate: u32,
+    clock: &BlockClock,
+) {
+    let dropouts = &shared.dropouts;
+    let CallbackScratch {
+        graph,
+        routing: routing_scratch,
+        phases: phase_times,
+        ..
+    } = scratch;
+    let RoutingScratch {
+        out_edges,
+        direct_to_master,
+        direct_to_master_gain,
+        in_edges,
+        pos,
+        block_serial,
+        order,
+        compensation,
+        sidechain_wait,
+        incoming_max_latency,
+        effective_latency,
+        master_gain_curve,
+        ..
+    } = &*routing_scratch;
+    let rendering = clock.rendering;
+    let ctx = GraphCtx {
+        shared,
+        tracks,
+        clock,
+        out_channels,
+        sample_rate,
+        block_serial: *block_serial,
+        pos,
+        out_edges,
+        in_edges,
+        compensation,
+        sidechain_wait,
+        incoming_max_latency,
+        effective_latency,
+        // What a delivered live event needs to be dated on the song's timeline.
+        capture: crate::live_events::BlockCapture {
+            base_sample: clock.effective_base,
+            wrap_at: clock.wrap_at,
+            loop_start_sample: clock.loop_start,
+            tempo_bpm: clock.tempo64,
+            sample_rate: clock.sr64 as u32,
+            frame_clock: clock.transport.frame_clock,
+            playing: clock.is_playing,
+            sink: Some(crate::live_events::CaptureSink {
+                queue: &shared.captured,
+                dropped: &dropouts.midi_capture_dropped,
+            }),
+        },
+    };
+    let shape = parallel::BlockShape {
+        frames: clock.frame_count,
+        out_channels,
+        sample_rate,
+        rendering,
+    };
+    let track_work_start = phase_times.as_ref().map(|_| std::time::Instant::now());
+    match graph.plan(shared, tracks, routing_scratch, &shape) {
+        Some((pool, k)) => {
+            shared
+                .graph_workers_peak
+                .fetch_max(k as u32, Ordering::Relaxed);
+            // A panicking task aborts the run; the caller panics like a serial
+            // panic would, inside `render_in_blocks`' `catch_unwind`.
+            if graph.run(pool, k, &ctx, order).is_err() {
+                panic!("a track task panicked");
+            }
+            if let Some(phases) = phase_times.as_mut() {
+                phases.graph_k = k as u8;
+                phases.graph_late = pool.last_run_was_late();
+                phases.graph_invited = pool.last_run_arrivals(&mut phases.graph_arrivals) as u8;
+            }
+        }
+        None => {
+            // Counted only while the graph is enabled: with it off every block
+            // is serial and the number would say nothing.
+            let enabled = shared.graph_cap.load(Ordering::Relaxed) > 0;
+            if enabled {
+                DropoutCounters::add(&dropouts.graph_serial_blocks, 1);
+            }
+            // The cause log wants every track's cost, Threads Off included.
+            let measure = (phase_times.is_some() && !rendering)
+                || (enabled && graph.measure_this_serial_block());
+            let task = graph.caller();
+            for &i in order.iter() {
+                #[cfg(test)]
+                let _timer = TrackTimer {
+                    times: phase_times.as_mut(),
+                    index: i,
+                    start: std::time::Instant::now(),
+                };
+                if measure {
+                    parallel::render_measured(i, &ctx, task);
+                } else {
+                    render_track(i, &ctx, task);
+                }
+            }
+        }
+    }
+
+    if let (Some(start), Some(phases)) = (track_work_start, phase_times.as_mut()) {
+        phases.track_work = start.elapsed().as_nanos() as u64;
+    }
+
+    // After every track: the stems and the direct-to-Master sum, in `order`,
+    // from the tracks that rendered this block (a muted track's output is
+    // not this block's).
+    let through_master_stem = rendering
+        .then(|| shared.render.through_master_stem())
+        .flatten();
+    for &i in order.iter() {
+        let track = &tracks[i];
+        if !track.output.is_current(*block_serial) {
+            continue;
+        }
+        let Ok(out) = track.output.try_read_ignore_poison() else {
+            DropoutCounters::add(&dropouts.graph_buffer_miss, 1);
+            continue;
+        };
+        // A render's stem tap: post-fader and delay-compensated, after this
+        // track's own inserts and before its routes.
+        if rendering {
+            shared.render.record_stem(track.id(), &out);
+        }
+        // A through-master stem pass: Master hears only that stem, at its
+        // tap (the Master fader but no route gain), whatever the track
+        // routes to; every other track stays out of Master.
+        let into_master = match through_master_stem {
+            Some(stem) => (track.id() == stem).then_some(1.0),
+            None => direct_to_master[i].then_some(direct_to_master_gain[i]),
+        };
+        if let (Some(edge_gain), true) = (into_master, out.len() == output.len()) {
+            for (frame, &master_g) in master_gain_curve.iter().enumerate() {
+                let g = master_g * edge_gain;
+                let base = frame * out_channels;
+                for o in 0..out_channels {
+                    output[base + o] += out[base + o] * g;
+                }
+            }
+        }
+    }
+}
+
+/// Everything a track's task reads that is shared and fixed for the block:
+/// references and copies only, so tasks can later run on other threads.
+pub(super) struct GraphCtx<'a> {
+    pub(super) shared: &'a EngineShared,
+    pub(super) tracks: &'a [Arc<TrackHandle>],
+    pub(super) clock: &'a BlockClock,
+    pub(super) out_channels: usize,
+    pub(super) sample_rate: u32,
+    /// `RoutingScratch::block_serial` of this block.
+    pub(super) block_serial: u64,
+    /// Each track's place in the rendering order.
+    pub(super) pos: &'a [usize],
+    pub(super) out_edges: &'a [Vec<usize>],
+    pub(super) in_edges: &'a [Vec<(usize, f32)>],
+    pub(super) compensation: &'a [u32],
+    pub(super) sidechain_wait: &'a [u32],
+    pub(super) incoming_max_latency: &'a [u32],
+    pub(super) effective_latency: &'a [u32],
+    /// What a delivered live event needs to be dated on the song's timeline.
+    pub(super) capture: crate::live_events::BlockCapture<'a>,
+}
+
+/// One track: instrument, live input, routed-in audio, inserts,
+/// fader/pan, compensation, meters, then its block into its own `output`
+/// for Master and the tracks it feeds to pull.
+pub(super) fn render_track(i: usize, ctx: &GraphCtx, task: &mut TaskScratch) {
+    let GraphCtx {
+        shared,
+        tracks,
+        clock,
+        out_channels,
+        sample_rate,
+        capture,
+        ..
+    } = ctx;
+    let (out_channels, sample_rate) = (*out_channels, *sample_rate);
+    let dropouts = &shared.dropouts;
+    let BlockClock {
+        frame_count,
+        live_timing,
+        reset_generation,
+        panic_generation,
+        is_playing,
+        tempo64,
+        sr64,
+        wrap_at,
+        loop_start,
+        effective_base,
+        transport,
+        seeked,
+        tempo_rescale,
+        rendering,
+        stop_offset,
+        ..
+    } = **clock;
+    let effective_latency = ctx.effective_latency;
+    let track = &tracks[i];
+    let TaskScratch {
+        track: track_scratch,
+        sidechain: sidechain_scratch,
+        input: input_scratch,
+        received,
+        note_offs,
+        note_ons,
+    } = task;
+    let block_len = track_scratch.len();
+    let mut sidechain_lookup = |source_id: u64, scratch: &mut Vec<f32>| -> Option<u32> {
+        copy_sidechain_tap(
+            tracks,
+            effective_latency,
+            source_id,
+            ctx.block_serial,
+            block_len,
+            scratch,
+            &dropouts.graph_buffer_miss,
+        )
+    };
+    // A pending Stop/shutdown reset, acknowledged even by a muted
+    // track or one without an instrument, so `reset_all_and_wait`
+    // never waits on them. A busy instrument retries next block.
+    if track.reset_applied.load(Ordering::Relaxed) != reset_generation {
+        if let Ok(mut slot) = track.instrument.try_lock_audio() {
+            if let Some(instrument) = slot.as_mut() {
+                track.apply_reset(instrument.as_mut());
+            }
+            track
+                .reset_applied
+                .store(reset_generation, Ordering::Release);
+        }
+    }
+    // A pending panic, likewise for every track, muted or not; a busy
+    // instrument or effect retries next block.
+    if track.panic_applied.load(Ordering::Relaxed) != panic_generation {
+        if let Ok(mut slot) = track.instrument.try_lock_audio() {
+            if let Some(instrument) = slot.as_mut() {
+                track.apply_panic(instrument.as_mut());
+            }
+            track
+                .panic_applied
+                .store(panic_generation, Ordering::Release);
+        }
+    }
+    track.effects.apply_panic(panic_generation);
+    if track.muted.load(Ordering::Relaxed)
+        && !(rendering && shared.render.forces_unmuted(track.id()))
+    {
+        // Not processed, but its plugins still take pending params.
+        track.deliver_pending_params();
+        // A muted input's monitor is drained and dropped, not left to
+        // fill: a full ring would read as lost audio, and unmuting
+        // would start on stale input.
+        if let Some(input) = track.input.current() {
+            if let Some(capture) = input.as_ref() {
+                capture.discard_monitor();
+            }
+        }
+        // Its buffers keep last block's stamp, so no reader takes them.
+        return;
+    }
+    track_scratch.fill(0.0);
+    let frozen_mode = track.frozen_mode();
+    // A frozen buffer takes the place of the strip up to its tap: the dry
+    // one of the instrument and the input stage, the wet one of everything
+    // up to the sidechain tap. Either way it lands in `track_scratch` now.
+    if frozen_mode != FROZEN_NONE {
+        let played = match track.frozen.current() {
+            Some(frozen) => frozen.as_ref().as_ref().is_some_and(|frozen| {
+                frozen.copy_block(
+                    effective_base,
+                    loop_start,
+                    wrap_at,
+                    track_scratch,
+                    out_channels,
+                );
+                true
+            }),
+            None => false,
+        };
+        if played {
+            track.frozen_blocks_played.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    // Instruments render regardless of transport so live input can be
+    // monitored while stopped. Pan and fader apply further down, once.
+    //
+    // The notes an instrument is sent (live keys first, then the
+    // clips') also go into the track's note log while an effect takes
+    // this track as its MIDI source; `RecordingSink` is the instrument
+    // to the scheduler and writes the log on the way through. Without
+    // an instrument, or with its lock missed, the clips' notes still
+    // reach the log, so a receiver follows the song.
+    let mut log = if track.note_listeners() > 0 {
+        let mut log = track.note_out.try_open();
+        match log.as_mut() {
+            Some(log) => log.clear(),
+            None => DropoutCounters::add(&dropouts.graph_buffer_miss, 1),
+        }
+        log
+    } else {
+        None
+    };
+    // Set when the instrument comes back from a freeze: its sounding notes are chased again.
+    let resumed = std::cell::Cell::new(false);
+    let mut feed_notes = |instrument: &mut dyn Instrument, live: bool| {
+        // Live input first (a held key, the test-note
+        // button, a clip preview), regardless of transport; none
+        // reaches a render.
+        if rendering {
+            track.live_events.discard_all();
+        } else if live {
+            track.drain_live_events(instrument, &live_timing, capture);
+        }
+        // Piano-roll playback, sample-accurate:
+        // every onset and note-off inside this block reaches
+        // the instrument with its own frame offset
+        // (`Instrument::note_on_at`/`note_off_at`).
+        if is_playing {
+            let rechase = seeked || resumed.take();
+            schedule_block(
+                track,
+                instrument,
+                note_offs,
+                note_ons,
+                effective_base as i64,
+                frame_count,
+                wrap_at,
+                loop_start as i64,
+                rechase,
+                stop_offset,
+                tempo64,
+                sr64,
+            );
+        }
+    };
+    let missed = match track.instrument.try_lock_audio() {
+        Ok(mut slot) if frozen_mode != FROZEN_NONE => {
+            // Not rendered, but it gets what a muted track's does: pending
+            // parameters, its live events dropped. The clips' notes still
+            // reach the log, so a MIDI route from this track follows the song.
+            track.live_events.discard_all();
+            if let Some(instrument) = slot.as_mut() {
+                instrument.deliver_pending_params();
+            }
+            track.instrument_skipped.store(true, Ordering::Relaxed);
+            if let Some(log) = log.as_deref_mut() {
+                let mut sink = RecordingSink::new(None, log);
+                feed_notes(&mut sink, false);
+                DropoutCounters::add(&dropouts.midi_events_dropped, sink.dropped);
+                note_log::sort_by_offset(log);
+            }
+            false
+        }
+        Ok(mut slot) => {
+            // Back from a freeze: the instrument sat out blocks, so it starts
+            // clean and the clips' sounding notes are chased again.
+            if track.instrument_skipped.swap(false, Ordering::Relaxed) {
+                if let Some(instrument) = slot.as_mut() {
+                    track.apply_reset(instrument.as_mut());
+                }
+                resumed.set(true);
+            }
+            match (slot.as_mut(), log.as_deref_mut()) {
+                (Some(instrument), None) => feed_notes(instrument.as_mut(), true),
+                (instrument, Some(log)) => {
+                    let mut sink = RecordingSink::new(
+                        instrument.map(|i| i.as_mut() as &mut dyn Instrument),
+                        log,
+                    );
+                    feed_notes(&mut sink, true);
+                    DropoutCounters::add(&dropouts.midi_events_dropped, sink.dropped);
+                    note_log::sort_by_offset(log);
+                }
+                (None, None) => {}
+            }
+            if let Some(instrument) = slot.as_mut() {
+                let render_start = std::time::Instant::now();
+                // Unity here: the input stage's gain and pan ramp below,
+                // over the instrument and the live input together.
+                instrument.render(
+                    track_scratch,
+                    out_channels,
+                    sample_rate,
+                    1.0,
+                    1.0,
+                    &transport,
+                );
+                DropoutCounters::add(
+                    &dropouts.midi_events_dropped,
+                    instrument.take_dropped_events().min(u64::from(u32::MAX)) as u32,
+                );
+                let budget_secs = frame_count as f64 / sample_rate.max(1) as f64;
+                if budget_secs > 0.0 {
+                    track.instrument_cpu_load.fetch_max(
+                        (render_start.elapsed().as_secs_f64() / budget_secs * 100.0) as f32,
+                    );
+                }
+            }
+            false
+        }
+        Err(_) => true,
+    };
+    if missed {
+        DropoutCounters::add(&dropouts.lost_instrument_lock, 1);
+        // The live keys stay queued for the instrument; the clips'
+        // notes reach the log through no instrument.
+        if let Some(log) = log.as_deref_mut() {
+            let mut sink = RecordingSink::new(None, log);
+            feed_notes(&mut sink, false);
+            DropoutCounters::add(&dropouts.midi_events_dropped, sink.dropped);
+            note_log::sort_by_offset(log);
+        }
+    }
+    if log.is_some() {
+        drop(log);
+        track.note_out.mark(ctx.block_serial);
+    }
+
+    // The track's clips, played by the engine: song time from the block's wrap
+    // plan, never from `playhead_samples`. Added under the live input below.
+    match track.clip_schedule.current() {
+        Some(schedule) if is_playing && frozen_mode == FROZEN_NONE => clip_player::play_block(
+            &schedule,
+            sample_rate,
+            &track.clip_player,
+            &BlockTiming {
+                base: effective_base,
+                loop_start,
+                wrap_at,
+                stop_offset,
+                tempo64,
+                sr64,
+                rescaled: tempo_rescale.is_some(),
+            },
+            track_scratch,
+            out_channels,
+        ),
+        _ => track.clip_player.stand_down(),
+    }
+
+    // Live external input (a bound Recording track, `plans/
+    // 20260919.AudioInput.md`): mixed in on top of
+    // whatever the track already rendered above, through
+    // the same input stage below.
+    // `try_lock` only, like every other per-block read here: a
+    // miss is silence for this block, never a stall.
+    if frozen_mode != FROZEN_NONE {
+        // The file has the input baked in: whatever it monitors is dropped.
+        if let Some(input) = track.input.current() {
+            if let Some(capture) = input.as_ref() {
+                capture.discard_monitor();
+            }
+        }
+    } else if out_channels >= 2 {
+        if let Some(input) = track.input.current() {
+            // A render hears no live input: drained, as on a muted track.
+            if let (Some(capture), true) = (input.as_ref(), rendering) {
+                capture.discard_monitor();
+            } else if let Some(capture) = input.as_ref() {
+                let frames = track_scratch.len() / out_channels;
+                if input_scratch.len() < frames * 2 {
+                    input_scratch.resize(frames * 2, 0.0);
+                }
+                let popped = capture.pop_monitor_stereo(&mut input_scratch[..frames * 2]);
+                for f in 0..popped {
+                    track_scratch[f * out_channels] += input_scratch[f * 2];
+                    track_scratch[f * out_channels + 1] += input_scratch[f * 2 + 1];
+                }
+            }
+        }
+    }
+
+    // The input stage: Input gain and Input pan, ramped like the
+    // fader, on this track's own signal only (routed-in audio joins
+    // after).
+    let (in_l, in_r) = input_stage_gains(
+        track.input_gain_control.value.get(),
+        track.input_pan_control.value.get(),
+    );
+    if frozen_mode != FROZEN_NONE {
+        // Baked into the file.
+    } else if out_channels >= 2 {
+        let ended_l = ramp_gain(
+            track_scratch,
+            0,
+            out_channels,
+            load_f32(&track.last_input_gain_l_bits),
+            in_l,
+        );
+        let ended_r = ramp_gain(
+            track_scratch,
+            1,
+            out_channels,
+            load_f32(&track.last_input_gain_r_bits),
+            in_r,
+        );
+        store_f32(&track.last_input_gain_l_bits, ended_l);
+        store_f32(&track.last_input_gain_r_bits, ended_r);
+    } else {
+        // Mono out has no pan, as the fader's own mono path.
+        let gain = track.input_gain_control.value.get() / 100.0;
+        let ended = ramp_gain(
+            track_scratch,
+            0,
+            1,
+            load_f32(&track.last_input_gain_l_bits),
+            gain,
+        );
+        store_f32(&track.last_input_gain_l_bits, ended);
+    }
+
+    // A track render's dry tap: this track's own signal, before the routes.
+    if rendering && frozen_mode != FROZEN_WET {
+        shared.render.record_tap(
+            track.id(),
+            render::TapPoint::Dry,
+            track_scratch,
+            track.instrument_latency_in_use(),
+        );
+    }
+
+    let wet_frozen = frozen_mode == FROZEN_WET;
+    let input_late = if wet_frozen {
+        0
+    } else {
+        track
+            .instrument_latency_in_use()
+            .saturating_add(ctx.incoming_max_latency[i])
+            .saturating_add(ctx.sidechain_wait[i])
+    };
+    if wet_frozen {
+        // The file has the routed-in audio and the chain in it.
+        track.effects.skip_frozen_block();
+    } else {
+        // Pull what upstream tracks routed here, scaled by each edge's gain, in
+        // the order they render: a source muted this block wrote nothing, and
+        // one placed after this track (a routing cycle) has not rendered yet.
+        // The fold runs even with no sources: `x + 0.0` turns -0.0 into +0.0.
+        received.clear();
+        received.resize(track_scratch.len(), 0.0);
+        for &(src, g) in ctx.in_edges[i].iter() {
+            let source = &tracks[src];
+            if ctx.pos[src] >= ctx.pos[i] || !source.output.is_current(ctx.block_serial) {
+                continue;
+            }
+            match source.output.try_read_ignore_poison() {
+                Ok(out) => {
+                    if out.len() == received.len() {
+                        for (d, s) in received.iter_mut().zip(out.iter()) {
+                            *d += *s * g;
+                        }
+                    }
+                }
+                Err(_) => DropoutCounters::add(&dropouts.graph_buffer_miss, 1),
+            }
+        }
+        for (d, s) in track_scratch.iter_mut().zip(received.iter()) {
+            *d += *s;
+        }
+
+        // Insert effects run on the combined signal — post-gain,
+        // pre-mix — before it's forwarded onward.
+        // A slower sidechain source: the whole input waits for it.
+        if ctx.sidechain_wait[i] > 0 {
+            if let Ok(mut wait) = track.sidechain_wait.try_lock_ignore_poison() {
+                wait.process(track_scratch, out_channels, ctx.sidechain_wait[i] as usize);
+            }
+        }
+        // The notes a slot takes from another track: only from a track
+        // that routes to this one (the rope is the route), is not muted
+        // and is listened to.
+        let routed_here = ctx.out_edges;
+        let mut note_lookup = |source_id: u64, scratch: &mut Vec<crate::note_log::TapEvent>| {
+            let Some(src) = tracks.iter().position(|t| t.id() == source_id) else {
+                return false;
+            };
+            routed_here[src].contains(&i)
+                && copy_note_log(
+                    &tracks[src],
+                    ctx.block_serial,
+                    scratch,
+                    &dropouts.graph_buffer_miss,
+                )
+        };
+        let missed = track.effects.process_with_notes(
+            track_scratch,
+            out_channels,
+            sample_rate,
+            &transport,
+            effective_base,
+            crate::effects::InputLateness {
+                frames: input_late,
+                frames_since_wrap: ctx.clock.frames_since_wrap,
+            },
+            sidechain_scratch,
+            &mut sidechain_lookup,
+            &mut crate::effects::NoteTaps {
+                lookup: &mut note_lookup,
+                dropped: &dropouts.midi_events_dropped,
+                epoch: reset_generation.wrapping_add(panic_generation),
+                seeked,
+            },
+        );
+        DropoutCounters::add(&dropouts.lost_effect_lock, missed);
+    }
+
+    // A track render's wet tap: after the chain, before compensation and
+    // the fader, as late as the chain's input plus the chain itself.
+    if rendering {
+        shared.render.record_tap(
+            track.id(),
+            render::TapPoint::Wet,
+            track_scratch,
+            if wet_frozen {
+                0
+            } else {
+                input_late.saturating_add(track.effects.total_latency_samples())
+            },
+        );
+    }
+
+    // Publish the post-effects, pre-fader signal for sidechain
+    // consumers.
+    let published = track.sidechain_tap.write(ctx.block_serial, |tap| {
+        if tap.len() != track_scratch.len() {
+            tap.resize(track_scratch.len(), 0.0);
+        }
+        tap.copy_from_slice(track_scratch);
+    });
+    if !published {
+        DropoutCounters::add(&dropouts.graph_buffer_miss, 1);
+    }
+
+    // Fader/pan, applied once to the whole strip, ramped (see
+    // `ramp_gain`).
+    let out_gain = track.volume_control.value.get() / 100.0;
+    if out_channels >= 2 {
+        let (pan_l, pan_r) = pan_law(track.pan_control.value.get() / 100.0);
+        let gain_l = out_gain * pan_l;
+        let gain_r = out_gain * pan_r;
+        let ended_l = ramp_gain(
+            track_scratch,
+            0,
+            out_channels,
+            load_f32(&track.last_gain_l_bits),
+            gain_l,
+        );
+        let ended_r = ramp_gain(
+            track_scratch,
+            1,
+            out_channels,
+            load_f32(&track.last_gain_r_bits),
+            gain_r,
+        );
+        store_f32(&track.last_gain_l_bits, ended_l);
+        store_f32(&track.last_gain_r_bits, ended_r);
+    } else {
+        let ended = ramp_gain(
+            track_scratch,
+            0,
+            1,
+            load_f32(&track.last_gain_l_bits),
+            out_gain,
+        );
+        store_f32(&track.last_gain_l_bits, ended);
+    }
+
+    // Plugin-delay compensation: delay this track's final output by
+    // `ctx.compensation[i]` so it lines up with the slowest path.
+    // `read_int(1)` is the sample just written, so `n + 1` delays by
+    // exactly `n`; a longer delay clamps to the line's capacity.
+    if out_channels >= 2 {
+        if let (Ok(mut delay_l), Ok(mut delay_r)) = (
+            track.compensation_delay_l.try_lock_ignore_poison(),
+            track.compensation_delay_r.try_lock_ignore_poison(),
+        ) {
+            let comp = (ctx.compensation[i] as usize).saturating_add(1);
+            for frame in 0..(track_scratch.len() / out_channels) {
+                let base = frame * out_channels;
+                delay_l.write(track_scratch[base]);
+                delay_r.write(track_scratch[base + 1]);
+                track_scratch[base] = delay_l.read_int(comp);
+                track_scratch[base + 1] = delay_r.read_int(comp);
+            }
+        }
+    }
+
+    // This track's final block, for the tracks it feeds and for Master.
+    let published = track.output.write(ctx.block_serial, |out| {
+        if out.len() != track_scratch.len() {
+            out.resize(track_scratch.len(), 0.0);
+        }
+        out.copy_from_slice(track_scratch);
+    });
+    if !published {
+        DropoutCounters::add(&dropouts.graph_buffer_miss, 1);
+    }
+
+    // The mixer's VU meter readings, post-fader, split by channel
+    // (see `level_l_dbfs_bits`'s own doc comment). A mono output
+    // device has no real right channel to read, so both meters
+    // just read the same combined peak.
+    if out_channels >= 2 {
+        store_f32(
+            &track.level_l_dbfs_bits,
+            crate::metering::dbfs_peak_channel(track_scratch, 0, out_channels),
+        );
+        store_f32(
+            &track.level_r_dbfs_bits,
+            crate::metering::dbfs_peak_channel(track_scratch, 1, out_channels),
+        );
+    } else {
+        let combined = crate::metering::dbfs_peak(track_scratch);
+        store_f32(&track.level_l_dbfs_bits, combined);
+        store_f32(&track.level_r_dbfs_bits, combined);
+    }
+}
+
+/// The master stage: inserts, pan, the oversampled hard clip, and the
+/// master meters.
+pub(super) fn render_master(
+    shared: &EngineShared,
+    tracks: &[Arc<TrackHandle>],
+    scratch: &mut CallbackScratch,
+    output: &mut [f32],
+    out_channels: usize,
+    sample_rate: u32,
+    clock: &BlockClock,
+) {
+    let EngineShared {
+        master_effects,
+        dropouts,
+        master_pan,
+        oversampling_factor,
+        master_level_dbfs,
+        master_level_l_dbfs,
+        master_level_r_dbfs,
+        master_level_lufs,
+        master_level_dba,
+        ..
+    } = shared;
+    let CallbackScratch {
+        graph,
+        routing: routing_scratch,
+        metronome,
+        a_weighting: master_a_weighting,
+        k_weighting: master_k_weighting,
+        oversamplers,
+        ..
+    } = scratch;
+    let sidechain_scratch = &mut graph.caller().sidechain;
+    let master_a_weighting: &mut [crate::metering::AWeighting] = master_a_weighting;
+    let master_k_weighting: &mut [crate::metering::KWeighting] = master_k_weighting;
+    let oversamplers: &mut [crate::oversampling::ChannelOversampler] = oversamplers;
+    let BlockClock {
+        frame_count,
+        effective_base,
+        transport,
+        panic_generation,
+        ..
+    } = *clock;
+    master_effects.apply_panic(panic_generation);
+    // Master inserts, on the summed mix; a slot's sidechain source is any
+    // track, whose tap this block is already current.
+    // The Master's input is as late as the latest path into it. A source
+    // later than that is not waited for (nothing downstream needs the
+    // alignment more than the mix does); the chain counts it.
+    let effective_latency = &routing_scratch.effective_latency;
+    let to_master = &routing_scratch.direct_to_master;
+    let block_len = output.len();
+    let mut note_lookup = |source_id: u64, scratch: &mut Vec<crate::note_log::TapEvent>| {
+        let Some(src) = tracks.iter().position(|t| t.id() == source_id) else {
+            return false;
+        };
+        to_master.get(src).copied().unwrap_or(false)
+            && copy_note_log(
+                &tracks[src],
+                routing_scratch.block_serial,
+                scratch,
+                &dropouts.graph_buffer_miss,
+            )
+    };
+    let missed = master_effects.process_with_notes(
+        output,
+        out_channels,
+        sample_rate,
+        &transport,
+        effective_base,
+        crate::effects::InputLateness {
+            frames: shared.master_path_latency.load(Ordering::Relaxed),
+            frames_since_wrap: clock.frames_since_wrap,
+        },
+        sidechain_scratch,
+        &mut |source_id, scratch| {
+            copy_sidechain_tap(
+                tracks,
+                effective_latency,
+                source_id,
+                routing_scratch.block_serial,
+                block_len,
+                scratch,
+                &dropouts.graph_buffer_miss,
+            )
+        },
+        &mut crate::effects::NoteTaps {
+            lookup: &mut note_lookup,
+            dropped: &dropouts.midi_events_dropped,
+            epoch: clock.reset_generation.wrapping_add(clock.panic_generation),
+            seeked: clock.seeked,
+        },
+    );
+    DropoutCounters::add(&dropouts.lost_effect_lock, missed);
+
+    // The metronome: after the chain, before the pan and the clip. Not in an
+    // export.
+    if !clock.rendering {
+        render_metronome(shared, metronome, output, out_channels, sample_rate, clock);
+    }
+
+    // Master pan, ramped (see `ramp_gain`).
+    if out_channels >= 2 {
+        let master_pan = (master_pan.get() / 100.0).clamp(0.0, 1.0);
+        let (mpan_l, mpan_r) = master_balance(master_pan);
+        routing_scratch.last_master_pan_l = ramp_gain(
+            output,
+            0,
+            out_channels,
+            routing_scratch.last_master_pan_l,
+            mpan_l,
+        );
+        routing_scratch.last_master_pan_r = ramp_gain(
+            output,
+            1,
+            out_channels,
+            routing_scratch.last_master_pan_r,
+            mpan_r,
+        );
+    }
+
+    // Hard clip: the final safety net. Oversampled so the clip's harmonics
+    // don't fold back as aliasing (see `oversampling`).
+    let oversampling_factor = oversampling_factor.load(Ordering::Relaxed);
+    for (ch, sampler) in oversamplers.iter_mut().enumerate().take(out_channels) {
+        sampler.process_clip_interleaved(output, ch, out_channels, oversampling_factor);
+    }
+
+    // Master VU reading, post-clip: combined (feeds the loudness chart)
+    // and split by channel (feeds the Mixer's Pan/Gain VU discs -- see
+    // `EngineShared::master_level_l_dbfs`'s doc comment).
+    master_level_dbfs.set(crate::metering::dbfs_peak(output));
+    if out_channels >= 2 {
+        master_level_l_dbfs.set(crate::metering::dbfs_peak_channel(output, 0, out_channels));
+        master_level_r_dbfs.set(crate::metering::dbfs_peak_channel(output, 1, out_channels));
+    } else {
+        let combined = crate::metering::dbfs_peak(output);
+        master_level_l_dbfs.set(combined);
+        master_level_r_dbfs.set(combined);
+    }
+
+    // Momentary LUFS/dB(A): each channel through its own weighting filter,
+    // then the mean of the per-channel mean-squares (BS.1770).
+    if out_channels > 0
+        && frame_count > 0
+        && master_a_weighting.len() == out_channels
+        && master_k_weighting.len() == out_channels
+    {
+        let mut k_mean_sq_sum = 0.0f64;
+        let mut a_mean_sq_sum = 0.0f64;
+        for ch in 0..out_channels {
+            let mut k_sum_sq = 0.0f64;
+            let mut a_sum_sq = 0.0f64;
+            for frame in 0..frame_count {
+                let s = output[frame * out_channels + ch];
+                let k = master_k_weighting[ch].process(s) as f64;
+                k_sum_sq += k * k;
+                let a = master_a_weighting[ch].process(s) as f64;
+                a_sum_sq += a * a;
+            }
+            k_mean_sq_sum += k_sum_sq / frame_count as f64;
+            a_mean_sq_sum += a_sum_sq / frame_count as f64;
+        }
+        let k_mean_sq = k_mean_sq_sum / out_channels as f64;
+        let lufs = if k_mean_sq > 0.0 {
+            (-0.691 + 10.0 * k_mean_sq.log10()) as f32
+        } else {
+            f32::NEG_INFINITY
+        };
+        master_level_lufs.set(lufs);
+
+        let a_mean_sq = a_mean_sq_sum / out_channels as f64;
+        let dba = if a_mean_sq > 0.0 {
+            (10.0 * a_mean_sq.log10()) as f32
+        } else {
+            f32::NEG_INFINITY
+        };
+        master_level_dba.set(dba);
+    }
+}

@@ -29,7 +29,16 @@ Recording and input capture: `src/audio_input/CLAUDE.md`.
 | `audio/bus_routing_tests/sync_latency_tests.rs` | Test-only: tempo-synced effects and sidechains behind a path with latency. |
 | `audio/dropouts.rs` | `DropoutCounters`, `DropoutSnapshot`: every way the audio thread loses a block, counted. |
 | `audio/render.rs` | Offline rendering, Export's core: the live engine pumped at full speed on an `OfflineStream` into a temporary 32-bit float WAV of the master. |
-| `audio/metronome.rs` | The master bus's metronome click generator and where its clicks fall in a block. |
+| `audio/metronome.rs` | The master bus's metronome click generator, where its clicks fall in a block, and `render_metronome`/`render_click` (the click mixed onto the output). |
+| `audio/automation.rs` | Track-bound and clip-bound automation per block: `apply_track_automation`, `slot_input_latency`, `send_clip_automation`. |
+| `audio/block_clock.rs` | `BlockClock`, `begin_block` (pending Stop/seek, transport, loop wrap), `heard_lateness`, `rescale_ratio`. |
+| `audio/import_resample.rs` | Import-time resampling (`resample_stereo_sinc`, `StreamingResampler`) and the `load_audio_file_resampled*` loaders. |
+| `audio/import_resample/tests.rs` | Test-only: every supported audio format decodes and resamples from `test_fixtures/`. |
+| `audio/latency_compensation.rs` | Plugin-delay compensation arithmetic (`compute_latency_compensation_into`), pure. |
+| `audio/latency_compensation/tests.rs` | Test-only: the compensation arithmetic on small graphs. |
+| `audio/routing.rs` | `plan_routing` (master ramp, edges, order, compensation, output sizing), `copy_sidechain_tap`, `copy_note_log`. |
+| `audio/scratch.rs` | The per-callback scratch: `CallbackScratch`, `PhaseTimes`, `TaskScratch`, `RoutingScratch` and their reserved sizes. |
+| `audio/track_mix.rs` | `render_tracks`, `GraphCtx`, `render_track` and `render_master`: one block's tracks and master stage. |
 | `note_log.rs` | `TapEvent`, `RecordingSink`: the per-block log of the notes a track sends, for effects that take its MIDI. |
 | `note_input.rs` | `NoteInput`: a slot's cross-block delay queue that puts incoming notes on the slot's own clock, and the held notes it must end. |
 | `audio/bus_routing_tests/note_log_tests.rs` | Test-only: the per-track note log: contents, gating, a missed lock, overflow, no allocation. |

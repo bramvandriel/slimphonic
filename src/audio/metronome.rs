@@ -1,7 +1,8 @@
 //! The master bus's metronome click generator.
 
-use super::beats_to_sample;
+use super::{beats_to_sample, mix_preview_frame, BlockClock, EngineShared};
 use crate::time_signature::TimeSignature;
+use std::sync::atomic::Ordering;
 
 /// The accented-downbeat and regular-beat click frequencies, and the
 /// click's own total length. No single spec exists for "what a metronome
@@ -229,6 +230,129 @@ pub(super) fn count_in_clicks(
                 k % units_per_bar == 0,
             );
         }
+    }
+}
+
+/// The metronome click, mixed onto `output` after the master chain (a master
+/// Limiter never ducks it). The music of song sample `s` leaves the chain
+/// `master_path_latency + chain latency` frames late, so a playing click is
+/// delayed by the same (`Metronome::delayed`) to land with its beat; a
+/// count-in has no music to align with and is not.
+pub(super) fn render_metronome(
+    shared: &EngineShared,
+    metronome: &mut Metronome,
+    output: &mut [f32],
+    out_channels: usize,
+    sample_rate: u32,
+    clock: &BlockClock,
+) {
+    let meter = shared.meter();
+    let EngineShared {
+        metronome_enabled,
+        count_in_bars,
+        count_in_target_samples,
+        count_in_elapsed_samples,
+        count_in_finished,
+        ..
+    } = shared;
+    let BlockClock {
+        frame_count,
+        is_playing,
+        tempo64,
+        sr64,
+        base_sample,
+        wrap_at,
+        loop_start,
+        ..
+    } = *clock;
+    // Rendered in one pass from frame 0: up to each click (in block order),
+    // then the click is (re)started, then on to the block's end, so a click
+    // still ringing from a previous block carries through. A count-in bar
+    // takes priority over clicking while playing (`playing` stays false
+    // throughout a count-in, so the two never actually overlap).
+    let count_in_left = count_in_target_samples.load(Ordering::Relaxed);
+    let delay = if count_in_left > 0 {
+        0
+    } else {
+        (shared.master_path_latency.load(Ordering::Relaxed) as usize)
+            .saturating_add(shared.master_effects.total_latency_samples() as usize)
+    };
+    let mut rendered = 0;
+    let mut on_click = |offset: usize, accent: bool| {
+        render_click(
+            metronome,
+            output,
+            out_channels,
+            sample_rate,
+            rendered,
+            offset,
+            delay,
+        );
+        rendered = offset;
+        metronome.trigger(accent, sample_rate);
+    };
+    if count_in_left > 0 {
+        let elapsed_before = count_in_elapsed_samples.load(Ordering::Relaxed);
+        let elapsed_after = (elapsed_before + frame_count as u32).min(count_in_left);
+        // One bar counted from the count-in's own start (not the song's
+        // playhead): its first unit is the accented downbeat.
+        count_in_clicks(
+            meter,
+            tempo64,
+            sr64,
+            elapsed_before,
+            elapsed_after,
+            count_in_bars.load(Ordering::Relaxed),
+            &mut on_click,
+        );
+        if elapsed_after >= count_in_left {
+            count_in_target_samples.store(0, Ordering::Relaxed);
+            count_in_elapsed_samples.store(0, Ordering::Relaxed);
+            count_in_finished.store(true, Ordering::Relaxed);
+        } else {
+            count_in_elapsed_samples.store(elapsed_after, Ordering::Relaxed);
+        }
+    } else if is_playing && metronome_enabled.load(Ordering::Relaxed) {
+        // Song-time beat units on each side of a loop wrap.
+        block_clicks(
+            meter,
+            tempo64,
+            sr64,
+            base_sample,
+            frame_count,
+            wrap_at,
+            loop_start,
+            &mut on_click,
+        );
+    }
+    render_click(
+        metronome,
+        output,
+        out_channels,
+        sample_rate,
+        rendered,
+        frame_count,
+        delay,
+    );
+}
+
+/// Mixes whatever click is ringing into frames `from..to` of `output`.
+pub(super) fn render_click(
+    metronome: &mut Metronome,
+    output: &mut [f32],
+    out_channels: usize,
+    sample_rate: u32,
+    from: usize,
+    to: usize,
+    delay: usize,
+) {
+    for frame in from..to {
+        if metronome.remaining == 0 && metronome.tail == 0 {
+            return;
+        }
+        let s = metronome.next_sample(sample_rate);
+        let s = metronome.delayed(s, delay);
+        mix_preview_frame(output, out_channels, frame, s, s);
     }
 }
 
