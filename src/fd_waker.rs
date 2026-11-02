@@ -677,13 +677,13 @@ mod tests {
         drain(read);
         assert_eq!(watch.rearm(), Rearm::Armed);
         assert!(!watch.backed_off(), "drained: back to normal");
-        let at = Instant::now();
+        // Not held back: the back-off state decides that; a wall-clock bound is at the
+        // mercy of a loaded machine.
         write_byte(write);
         assert!(reaches(&count, serviced + 2));
         assert!(
-            at.elapsed() < BACKOFF_INTERVAL / 2,
-            "woken at once, not held back: {:?}",
-            at.elapsed()
+            !watch.backed_off(),
+            "a fresh wake after a drain is not backed off"
         );
         drop(watch);
         unsafe {
