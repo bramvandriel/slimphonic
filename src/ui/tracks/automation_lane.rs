@@ -281,29 +281,46 @@ pub(crate) fn draw_automation_instances(
     show_curves: bool,
 ) {
     // Between clips, and after the last one, an Automation track holds
-    // the value the preceding clip ended on (see
-    // `automation::evaluate_track`): shown as a thin dotted line in that
-    // clip's color from its end to the next clip's start (or the lane's
-    // right edge), at the held value's height. Clipped to the lane, so it
-    // stays visible with the clip itself scrolled out of view.
+    // the value the preceding clip ended on, and before the first clip the
+    // value that clip starts on (see `automation::evaluate_lane`): shown as
+    // a thin dotted line in that clip's color at the held value's height,
+    // from the song's start to the first clip, and from each clip's end to
+    // the next clip's start (or the lane's right edge). Clipped to the
+    // lane, so it stays visible with the clip itself scrolled out of view.
     if show_curves {
-        let mut spans: Vec<(f32, f32, f32, egui::Color32)> = automation_instances
+        // (start, end, value at its start, value it ends on, colour)
+        let mut spans: Vec<(f32, f32, f32, f32, egui::Color32)> = automation_instances
             .iter()
             .filter_map(|inst| {
                 let clip = automation_library.iter().find(|c| c.id == inst.clip_id)?;
                 let length = inst.effective_length(automation_library);
-                let held =
-                    automation::evaluate_curve(&clip.points_for(length), inst.trim_start + length)?;
+                let points = clip.points_for(length);
+                let first = automation::evaluate_curve(&points, inst.trim_start)?;
+                let held = automation::evaluate_curve(&points, inst.trim_start + length)?;
                 Some((
                     inst.start_beat,
                     inst.start_beat + length,
+                    first,
                     held,
                     clip.color(),
                 ))
             })
             .collect();
         spans.sort_by(|a, b| a.0.total_cmp(&b.0));
-        for (i, &(_, end_beat, held, color)) in spans.iter().enumerate() {
+        if let Some(&(start_beat, _, first, _, color)) = spans.first() {
+            let x0 = view.beat_to_x(rect, 0.0).max(rect.left());
+            let x1 = view.beat_to_x(rect, start_beat).min(rect.right());
+            if x0 < x1 {
+                let y = held_value_y(rect, first);
+                painter.add(egui::Shape::dashed_line(
+                    &[egui::pos2(x0, y), egui::pos2(x1, y)],
+                    egui::Stroke::new(1.0_f32, color),
+                    2.0,
+                    3.0,
+                ));
+            }
+        }
+        for (i, &(_, end_beat, _, held, color)) in spans.iter().enumerate() {
             let x0 = view.beat_to_x(rect, end_beat).max(rect.left());
             let x1 = spans
                 .get(i + 1)

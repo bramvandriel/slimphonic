@@ -525,3 +525,66 @@ fn the_hold_line_meets_the_clips_last_point_at_every_value() {
         }
     }
 }
+
+/// Before the first clip the lane draws its lead-in: a dotted line from the song's start to
+/// the first clip, at the height of the value that clip starts on (what plays there).
+#[test]
+fn the_lead_in_runs_from_the_song_start_to_the_first_clip_at_its_first_value() {
+    let mut clip = AutomationLibraryClip::new(1, "Test", 4.0);
+    clip.points = vec![point(1, 0.0, 30.0), point(2, 4.0, 80.0)];
+    let instances = vec![crate::AutomationClipInstance {
+        id: 1,
+        clip_id: 1,
+        placement: crate::clip_placement::Placement::at(8.0),
+    }];
+    let lane = egui::Rect::from_min_size(egui::pos2(0.0, 100.0), egui::vec2(800.0, 40.0));
+    let view = crate::ui::timeline::TimelineView::new(4.0, 0.0, 4.0);
+    let ctx = crate::fonts::context();
+    let mut shapes = Vec::new();
+    let _ = ctx.run(egui::RawInput::default(), |ctx| {
+        let painter = ctx.layer_painter(egui::LayerId::background());
+        draw_automation_instances(
+            &painter,
+            view,
+            lane,
+            &instances,
+            std::slice::from_ref(&clip),
+            None,
+            egui::Color32::WHITE,
+            true,
+        );
+    });
+    let out = ctx.run(egui::RawInput::default(), |ctx| {
+        let painter = ctx.layer_painter(egui::LayerId::background());
+        draw_automation_instances(
+            &painter,
+            view,
+            lane,
+            &instances,
+            std::slice::from_ref(&clip),
+            None,
+            egui::Color32::WHITE,
+            true,
+        );
+    });
+    for clipped in &out.shapes {
+        crate::ui::panel_probe::walk(&clipped.shape, &mut |shape| {
+            if let egui::Shape::LineSegment { points, .. } = shape {
+                shapes.push(*points);
+            }
+        });
+    }
+    let y = held_value_y(lane, 30.0);
+    let first_x = view.beat_to_x(lane, 8.0);
+    let dashes: Vec<_> = shapes
+        .iter()
+        .filter(|p| (p[0].y - y).abs() < 0.01 && (p[1].y - y).abs() < 0.01)
+        .filter(|p| p[1].x <= first_x + 0.01)
+        .collect();
+    assert!(!dashes.is_empty(), "no lead-in dashes at y {y}: {shapes:?}");
+    let left = dashes.iter().map(|p| p[0].x).fold(f32::MAX, f32::min);
+    assert!(
+        (left - lane.left()).abs() < 0.5,
+        "starts at the song start: {left}"
+    );
+}

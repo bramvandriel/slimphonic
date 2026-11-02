@@ -5,7 +5,8 @@
 //! `PlacedAutomationTrack` (the audio thread's flattened, absolute-time
 //! view, rebuilt every frame). A clip's curve is one continuous shape
 //! (per-segment `tension`); between instances the target holds its last
-//! value. Values are a plain 0..100 percentage of the target knob's
+//! value, and before an Automation track's first instance the value that
+//! instance starts on (`evaluate_lane`). Values are a plain 0..100 percentage of the target knob's
 //! travel, mapped through its taper (`effects::ControlRange::taper`) at
 //! write time.
 
@@ -659,6 +660,21 @@ pub(crate) fn evaluate_track(track: &PlacedAutomationTrack, time_beats: f32) -> 
         .and_then(|c| c.value_at(c.end_beats()))
 }
 
+/// An Automation track's value at `time_beats`: [`evaluate_track`], and before the first
+/// clip the value that clip starts on, so the target is automated from the song's start
+/// (Bram, 2026-11-02). Clip-bound MIDI lanes keep [`evaluate_track`]: a MIDI clip's own
+/// controllers say nothing before the clip.
+pub(crate) fn evaluate_lane(track: &PlacedAutomationTrack, time_beats: f32) -> Option<f32> {
+    evaluate_track(track, time_beats).or_else(|| lead_in_value(track))
+}
+
+/// The value an Automation track holds before its first clip: that clip's value at its
+/// own start (`clips` are in start order). Shared by playback and the lane's drawing.
+pub(crate) fn lead_in_value(track: &PlacedAutomationTrack) -> Option<f32> {
+    let first = track.clips.first()?;
+    first.value_at(first.start_beats)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1161,5 +1177,31 @@ mod tests {
         )));
         assert_eq!(other.clips, base.clips);
         assert_eq!(at(&other, 3.0), at(&base, 3.0));
+    }
+
+    /// Before its first clip an Automation track holds the value that clip starts on; a
+    /// clip-bound lane (`evaluate_track`) still says nothing there.
+    #[test]
+    fn before_the_first_clip_the_lane_holds_its_first_value() {
+        let track = PlacedAutomationTrack::new(
+            None,
+            vec![
+                placed(
+                    8.0,
+                    4.0,
+                    vec![point(1, 0.0, 30.0, 0.0), point(2, 4.0, 70.0, 0.0)],
+                ),
+                placed(16.0, 4.0, vec![point(3, 0.0, 90.0, 0.0)]),
+            ],
+        );
+        assert_eq!(evaluate_track(&track, 2.0), None);
+        assert_eq!(evaluate_lane(&track, 0.0), Some(30.0));
+        assert_eq!(evaluate_lane(&track, 7.9), Some(30.0));
+        assert_eq!(evaluate_lane(&track, 10.0), evaluate_track(&track, 10.0));
+        assert_eq!(evaluate_lane(&track, 14.0), Some(70.0));
+        assert_eq!(
+            evaluate_lane(&PlacedAutomationTrack::new(None, vec![]), 0.0),
+            None
+        );
     }
 }

@@ -856,7 +856,11 @@ mechanism (see `plans/D.Automation.md` for the full design):
   — discoverable via `parameters::list_parameters` and resolved on the
   audio thread by `audio::apply_track_automation`, one phase of
   `mix_callback`. Several automation tracks targeting the same parameter *sum*,
-  then hard-clip — never last-write-wins. A **Linked Automation Track**
+  then hard-clip — never last-write-wins. An Automation track's value runs from the song's
+  start: before its first clip it holds the value that clip starts on, between clips and
+  after the last the value the previous clip ended on (`automation::evaluate_lane`; the lane
+  draws both as dotted lines). Clip-bound MIDI lanes say nothing before their clip
+  (`evaluate_track`). A **Linked Automation Track**
   (`Track::linked_to`, a child of an Instrument, Samples or Bus track)
   automates only its parent's own parameters: `track_hierarchy::
   link_allows` is the one rule (reached through `target_allowed` for a

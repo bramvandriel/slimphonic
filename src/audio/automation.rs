@@ -48,7 +48,7 @@ pub(super) fn apply_track_automation(
                     .delayed(late, clock.sr64 as u32, clock.frames_since_wrap)
                     .song_pos_beats;
                 let Some(value_percent) =
-                    crate::automation::evaluate_track(auto_track, song_pos_beats as f32)
+                    crate::automation::evaluate_lane(auto_track, song_pos_beats as f32)
                 else {
                     continue;
                 };
