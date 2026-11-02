@@ -447,15 +447,14 @@ impl TransientShaper {
             if let (Some(lo), Some(hi)) = (low_db, high_db) {
                 self.hop(lo, hi);
             }
-            // The dry is the raw input, a whole-sample delay only. The wet is that same delayed
-            // input plus the bands' change, so the crossover's phase rides only on what the
-            // shaper alters and a Mix between 0 and 100 never combs.
-            self.ring[self.write & self.mask] = [lo_l, lo_r, hi_l, hi_r, xl, xr];
+            // The dry is the bands' own sum, so it carries the crossover's all-pass phase
+            // like the wet; the raw input would comb against it at a Mix between 0 and 100.
+            self.ring[self.write & self.mask] = [lo_l, lo_r, hi_l, hi_r, lo_l + hi_l, lo_r + hi_r];
             let d = self.ring[self.write.wrapping_sub(self.delay) & self.mask];
             self.write = self.write.wrapping_add(1);
             let (gl, gh) = (self.gain_low.advance(), self.gain_high.advance());
-            l[i] = d[4] + (gl - 1.0) * d[0] + (gh - 1.0) * d[2];
-            r[i] = d[5] + (gl - 1.0) * d[1] + (gh - 1.0) * d[3];
+            l[i] = d[0] * gl + d[2] * gh;
+            r[i] = d[1] * gl + d[3] * gh;
             // The wet path gains the Drive's latency when oversampled; the dry waits for it.
             let dry = self.ring[self.write.wrapping_sub(1 + self.delay + wet_extra) & self.mask];
             dry_l[i] = dry[4];

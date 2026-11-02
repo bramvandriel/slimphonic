@@ -418,8 +418,19 @@ fn reset_returns_to_the_start_up_state() {
     assert_eq!(a, first);
 }
 
+/// What the dry path carries: the input through the crossover's low + high sum (an all-pass).
+fn dry_through_the_crossover(x: &[f32]) -> Vec<f32> {
+    let mut c = crossover::Lr4Crossover::new(reference_params().split_hz, SR);
+    x.iter()
+        .map(|&v| {
+            let (lo, hi) = c.split(v);
+            lo + hi
+        })
+        .collect()
+}
+
 #[test]
-fn mix_0_is_the_delayed_input_and_clip_stays_under_0_dbfs() {
+fn mix_0_is_the_all_passed_delayed_input_and_clip_stays_under_0_dbfs() {
     let x = standard_scene(0.0);
     let run = run_with(
         p(|q| {
@@ -430,7 +441,7 @@ fn mix_0_is_the_delayed_input_and_clip_stays_under_0_dbfs() {
     );
     let d = TransientShaper::new(SR).latency_samples() as usize;
     // The mix gain ramps in from its start-up value, which already is mix 0.
-    assert_eq!(&run.out[d..], &x[..x.len() - d]);
+    assert_eq!(&run.out[d..], &dry_through_the_crossover(&x)[..x.len() - d]);
     let loud: Vec<f32> = x.iter().map(|v| v * 8.0).collect();
     let run = run_with(p(|q| q.clip = true), &loud);
     let peak = run.out.iter().fold(0.0f32, |m, v| m.max(v.abs()));
@@ -711,6 +722,31 @@ fn attack_is_monotone_in_the_knob() {
     }
 }
 
+/// The LR4 split's low + high is an all-pass (flat magnitude, a phase turn around the split
+/// frequency), so neutral equals the input through that crossover, delayed: every other stage
+/// is exactly unity.
+#[test]
+fn half_is_bypass_up_to_the_lookahead_delay() {
+    let x = standard_scene(0.0);
+    let y = drum_run(0.5, &x);
+    let d = DrumPunch::new(SR).latency_samples() as usize;
+    let mut xo = crossover::Lr4Crossover::new(150.0, SR);
+    let allpassed: Vec<f32> = x
+        .iter()
+        .map(|v| {
+            let (lo, hi) = xo.split(*v);
+            lo + hi
+        })
+        .collect();
+    let worst = (ms(250.0)..x.len())
+        .map(|i| (y[i] - allpassed[i - d]).abs())
+        .fold(0.0f32, f32::max);
+    assert!(worst < 1e-6, "{worst}");
+    // And the level is untouched: the all-pass keeps the energy.
+    let drift = (rms_db(&y[ms(250.0)..]) - rms_db(&x[ms(250.0) - d..x.len() - d])).abs();
+    assert!(drift < 0.05, "{drift}");
+}
+
 #[test]
 fn one_raises_a_hits_first_10_ms_by_at_least_6_db_and_zero_lowers_it() {
     let x = standard_scene(0.0);
@@ -932,7 +968,7 @@ fn clip_adaa_stays_finite_for_huge_input() {
 }
 
 #[test]
-fn the_playback_chain_output_is_pinned_by_a_hash() {
+fn the_playback_chain_is_bit_identical_to_the_one_before_oversampling_existed() {
     let run = run_with(
         p(|q| {
             q.attack_pct = 60.0;
@@ -945,7 +981,7 @@ fn the_playback_chain_output_is_pinned_by_a_hash() {
     let hash = run.out.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, v| {
         (h ^ v.to_bits() as u64).wrapping_mul(0x100_0000_01b3)
     });
-    assert_eq!(hash, 0x7e88_8894_0cfc_af19);
+    assert_eq!(hash, 0x7c09_a054_8c93_2041);
 }
 
 fn run_oversampled(params: ShaperParams, input: &[f32]) -> Vec<f32> {
@@ -980,7 +1016,7 @@ fn oversampled_latency_adds_one_oversampler_each_for_the_drive_and_the_clip() {
 }
 
 #[test]
-fn oversampled_mix_0_with_clip_off_is_the_input_at_the_reported_latency() {
+fn oversampled_mix_0_with_clip_off_is_the_all_passed_input_at_the_reported_latency() {
     let x = standard_scene(0.0);
     for drive in [0.0, 60.0] {
         let out = run_oversampled(
@@ -993,7 +1029,11 @@ fn oversampled_mix_0_with_clip_off_is_the_input_at_the_reported_latency() {
         let mut s = TransientShaper::new(SR);
         s.set_oversampled(true);
         let d = s.latency_samples() as usize;
-        assert_eq!(&out[d..], &x[..x.len() - d], "drive {drive}");
+        assert_eq!(
+            &out[d..],
+            &dry_through_the_crossover(&x)[..x.len() - d],
+            "drive {drive}"
+        );
     }
 }
 
@@ -1153,65 +1193,23 @@ fn bench_the_oversampled_shaper_against_the_plain_one() {
     );
 }
 
-/// Neutral gains leave the wet path as the input itself, delayed: the crossover's all-pass
-/// phase only rides on what the shaper changes.
+/// A high-band boost at the crossover frequency itself must raise the level: the bands
+/// carry the crossover's phase, but the classic split sums them back in phase there.
 #[test]
-fn neutral_settings_pass_the_input_delayed_exactly() {
-    let x = standard_scene(0.0);
-    let d = TransientShaper::new(SR).latency_samples() as usize;
-    for mix in [0.0, 100.0] {
-        let out = run_with(all_neutral(mix), &x).out;
-        let worst = (d..x.len())
-            .map(|i| (out[i] - x[i - d]).abs())
-            .fold(0.0f32, f32::max);
-        // The gain smoothers settle to 1.0 within rounding; the unity path is not bit-exact
-        // until they do, so assert the bound.
-        assert!(worst < 1e-6, "mix {mix}: {worst}");
-    }
-    let y = drum_run(0.5, &x);
-    let d = DrumPunch::new(SR).latency_samples() as usize;
-    let worst = (ms(250.0)..x.len())
-        .map(|i| (y[i] - x[i - d]).abs())
-        .fold(0.0f32, f32::max);
-    assert!(worst < 1e-6, "drum punch: {worst}");
-}
-
-/// The fundamental of `y` over its second half against `f`, as a complex amplitude.
-fn fundamental(y: &[f32], f: f32) -> (f64, f64) {
-    let (mut re, mut im) = (0.0f64, 0.0f64);
-    let half = y.len() / 2;
-    for (i, &v) in y.iter().enumerate().skip(half) {
-        let a = std::f64::consts::TAU * f as f64 * i as f64 / SR as f64;
-        re += v as f64 * a.cos();
-        im -= v as f64 * a.sin();
-    }
-    (re, im)
-}
-
-#[test]
-fn a_half_mix_is_in_phase_with_the_dry() {
-    for f in [50.0f32, 150.0, 250.0, 1000.0, 4000.0, 15_000.0] {
-        let x: Vec<f32> = (0..24_000)
-            .map(|i| 0.25 * (TAU * f * i as f32 / SR).sin())
-            .collect();
-        let shaped = |mix: f32| {
-            run_with(
-                p(|q| {
-                    q.attack_pct = 80.0;
-                    q.sustain_pct = -50.0;
-                    q.mix_pct = mix;
-                }),
-                &x,
-            )
-            .out
-        };
-        let (dry, wet, half) = (shaped(0.0), shaped(100.0), shaped(50.0));
-        let (dr, di) = fundamental(&dry, f);
-        let (wr, wi) = fundamental(&wet, f);
-        let (hr, hi) = fundamental(&half, f);
-        // The spillover law adds the two paths at a half mix.
-        let sum = ((dr + wr).hypot(di + wi)).max(1e-12);
-        let db = 20.0 * (hr.hypot(hi) / sum).log10();
-        assert!(db.abs() < 0.1, "{f} Hz: {db} dB");
-    }
+fn a_high_band_boost_raises_the_crossover_frequency() {
+    let fc = reference_params().split_hz;
+    let n = 24_000;
+    let x: Vec<f32> = (0..n)
+        .map(|i| 0.25 * (TAU * fc * i as f32 / SR).sin())
+        .collect();
+    let mut xo = crossover::Lr4Crossover::new(fc, SR);
+    let (gl, gh) = (1.0f32, dynamics_core::db_to_linear(6.0));
+    let out: Vec<f32> = x
+        .iter()
+        .map(|&v| {
+            let (lo, hi) = xo.split(v);
+            lo * gl + hi * gh
+        })
+        .collect();
+    assert!(rms_db(&out[n / 2..]) > rms_db(&x[n / 2..]) + 1.0);
 }

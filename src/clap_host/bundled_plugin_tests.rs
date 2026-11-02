@@ -911,14 +911,21 @@ mod drumkit_hosting_tests {
         buf
     }
 
-    /// The bus's neutral Transients stage (its 72-frame lookahead, nothing else),
-    /// applied to a step from 0 to `level` (interleaved stereo) at frame 0: what a
+    /// The bus's neutral Transients stage (an LR4 all-pass at 150 Hz
+    /// after its 72-frame lookahead), computed independently, applied to
+    /// a step from 0 to `level` (interleaved stereo) at frame 0: what a
     /// kit puts out once a constant tone starts there.
     fn neutral_bus_of_a_step(level: (f32, f32), frames: usize) -> Vec<f32> {
+        let mut xo = [
+            crossover::Lr4Crossover::new(150.0, 48_000.0),
+            crossover::Lr4Crossover::new(150.0, 48_000.0),
+        ];
         let mut out = vec![0.0f32; frames * 2];
         for frame in 72..frames {
-            out[frame * 2] = level.0;
-            out[frame * 2 + 1] = level.1;
+            for (channel, step) in [level.0, level.1].into_iter().enumerate() {
+                let (lo, hi) = xo[channel].split(step);
+                out[frame * 2 + channel] = lo + hi;
+            }
         }
         out
     }
@@ -946,7 +953,7 @@ mod drumkit_hosting_tests {
             .map(|i| (kept[i] - stopped[i] - expected[i]).abs())
             .fold(0.0f32, f32::max);
         // Float rounding only: the bus's 150 Hz filters carry a steady
-        // (DC) tone, A fade of
+        // (DC) tone at a large internal gain, about 1e-4 here. A fade of
         // even 1 ms would leave tenths.
         assert!(worst < 1e-3, "{what}: off by {worst}");
     }
