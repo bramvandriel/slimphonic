@@ -30,6 +30,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "crossover"
+version = "0.1.0"
+dependencies = [
+ "biquad",
+]
+
+[[package]]
 name = "curve"
 version = "0.1.0"
 
@@ -42,6 +49,7 @@ dependencies = [
  "clap_abi",
  "clap_plugin_support",
  "clap_test_host",
+ "crossover",
  "wummsgeber_core",
 ]
 

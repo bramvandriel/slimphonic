@@ -96,7 +96,7 @@ fn every_bundled_effect_loads_and_exposes_its_declared_parameters() {
         ),
         (
             bundled("slimphonic_wummsgeber", "wummsgeber.clap"),
-            8 + 3 * wummsgeber_core::MAX_SHAPE_POINTS,
+            10 + 3 * wummsgeber_core::MAX_SHAPE_POINTS,
             names(&[
                 "Rate",
                 "Mix",

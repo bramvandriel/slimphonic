@@ -31,6 +31,7 @@ use clap_plugin_support::{
     does_nothing, parse_leading_number, returns_true, write_c_string, Instance, ParamSpec,
     PluginInfo, PluginParams,
 };
+use crossover::Lr4Crossover;
 use std::ffi::{c_char, c_void, CStr};
 use wummsgeber_core::{
     cycle_beats_for_rate_index, default_shape_slot, mix_text, WummsgeberEngine, DEFAULT_MIX_DB,
@@ -70,7 +71,18 @@ const PARAM_SHAPE_BASE: u32 = 7;
 /// Plays the whole curve later, in percent of the cycle (never earlier:
 /// an Audio-mode hit can't be anticipated, and Sync behaves the same).
 const PARAM_OFFSET: u32 = PARAM_SHAPE_BASE + 3 * MAX_SHAPE_POINTS as u32;
-const PARAM_COUNT: u32 = PARAM_OFFSET + 1;
+/// 1 = only the low band (below `PARAM_LOWS_FREQ`) is ducked; the highs pass untouched.
+const PARAM_LOWS_ONLY: u32 = PARAM_OFFSET + 1;
+/// The split frequency of Lows only, in Hz.
+const PARAM_LOWS_FREQ: u32 = PARAM_OFFSET + 2;
+const PARAM_COUNT: u32 = PARAM_OFFSET + 3;
+
+const LOWS_FREQ_MIN_HZ: f64 = 40.0;
+const LOWS_FREQ_MAX_HZ: f64 = 2000.0;
+const LOWS_FREQ_DEFAULT_HZ: f64 = 150.0;
+/// The crossfade between the full-band and the lows-only duck when Lows only
+/// is switched, so the switch does not click.
+const LOWS_CROSSFADE_MS: f32 = 10.0;
 
 /// Which field of a point slot a shape param id addresses.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -141,6 +153,14 @@ fn param_spec(id: u32) -> Option<ParamSpec> {
             true,
         ),
         PARAM_OFFSET => spec("Offset", 0.0, 50.0, 0.0, false),
+        PARAM_LOWS_ONLY => spec("Lows Only", 0.0, 1.0, 0.0, true),
+        PARAM_LOWS_FREQ => spec(
+            "Lows Freq",
+            LOWS_FREQ_MIN_HZ,
+            LOWS_FREQ_MAX_HZ,
+            LOWS_FREQ_DEFAULT_HZ,
+            false,
+        ),
         _ => {
             let (slot, field) = shape_param(id)?;
             let (time, level, tension) = default_shape_slot(slot);
@@ -245,6 +265,8 @@ impl PluginParams for Shared {
             }
             PARAM_SMOOTH | PARAM_RETRIGGER_GUARD => format!("{value:.1} ms"),
             PARAM_OFFSET => format!("{value:.1}%"),
+            PARAM_LOWS_ONLY => if value >= 0.5 { "On" } else { "Off" }.to_string(),
+            PARAM_LOWS_FREQ => format!("{value:.0} Hz"),
             _ => match shape_param(id) {
                 // A plain fraction of the cycle, so `text_to_value` reads it
                 // straight back.
@@ -275,9 +297,58 @@ struct AudioState {
     /// click. Kept out of the engine so the GUI draws the ideal
     /// unsmoothed shape.
     gain_smoother: OnePoleSmoother,
+    /// One low-band splitter per channel, always running so that switching
+    /// Lows only on finds a warm filter.
+    lows_l: Lr4Crossover,
+    lows_r: Lr4Crossover,
+    /// 0 = full-band duck (`in * gain`), 1 = lows-only duck; ramps between.
+    lows_mix: f32,
+    lows_target: f32,
 }
 
 impl AudioState {
+    /// Applies the Lows controls once per block.
+    fn apply_lows(&mut self, shared: &Shared) {
+        let hz = shared.params[PARAM_LOWS_FREQ as usize].get();
+        self.lows_l.set_frequency(hz);
+        self.lows_r.set_frequency(hz);
+        self.lows_target = if shared.params[PARAM_LOWS_ONLY as usize].get() >= 0.5 {
+            1.0
+        } else {
+            0.0
+        };
+    }
+
+    /// One stereo frame through the duck. Lows only off: `in * gain` exactly.
+    /// On: the delta form `in + (gain - 1) * low`, so the highs, and any
+    /// un-ducked signal, are exactly the input (the crossover's phase shift
+    /// never reaches the dry path).
+    #[inline]
+    fn duck(&mut self, in_l: f32, in_r: f32, gain: f32) -> (f32, f32) {
+        let (low_l, _) = self.lows_l.split(in_l);
+        let (low_r, _) = self.lows_r.split(in_r);
+        let step = 1.0 / (LOWS_CROSSFADE_MS * 0.001 * self.sample_rate);
+        if self.lows_mix < self.lows_target {
+            self.lows_mix = (self.lows_mix + step).min(self.lows_target);
+        } else if self.lows_mix > self.lows_target {
+            self.lows_mix = (self.lows_mix - step).max(self.lows_target);
+        }
+        let full = (in_l * gain, in_r * gain);
+        if self.lows_mix == 0.0 {
+            return full;
+        }
+        let k = gain - 1.0;
+        let lows = (in_l + k * low_l, in_r + k * low_r);
+        if self.lows_mix == 1.0 {
+            return lows;
+        }
+        let m = self.lows_mix;
+        (
+            full.0 + m * (lows.0 - full.0),
+            full.1 + m * (lows.1 - full.1),
+        )
+    }
+
     /// Recomputes the engine's shape/rate/mix from the
     /// atomics, once per block: the envelope is a pure function of song
     /// position, so per-sample timing isn't needed.
@@ -324,6 +395,10 @@ fn new_instance(host: *const ClapHost) -> Plugin {
             engine: WummsgeberEngine::new(),
             was_playing: false,
             gain_smoother: OnePoleSmoother::new(1.0, GAIN_SMOOTH_MS, sample_rate),
+            lows_l: Lr4Crossover::new(LOWS_FREQ_DEFAULT_HZ as f32, sample_rate),
+            lows_r: Lr4Crossover::new(LOWS_FREQ_DEFAULT_HZ as f32, sample_rate),
+            lows_mix: 0.0,
+            lows_target: 0.0,
         },
     )
 }
@@ -344,6 +419,11 @@ unsafe extern "C" fn plugin_activate(
         // Rebuilt at the real rate and snapped to unity: a fresh activation has
         // no stream to glide from.
         inst.gain_smoother = OnePoleSmoother::new(1.0, GAIN_SMOOTH_MS, inst.sample_rate);
+        let hz = shared.params[PARAM_LOWS_FREQ as usize].get();
+        inst.lows_l = Lr4Crossover::new(hz, inst.sample_rate);
+        inst.lows_r = Lr4Crossover::new(hz, inst.sample_rate);
+        inst.apply_lows(shared);
+        inst.lows_mix = inst.lows_target;
         true
     })
 }
@@ -356,6 +436,8 @@ unsafe extern "C" fn plugin_reset(plugin: *const ClapPlugin) {
         inst.was_playing = false;
         // Back to unity, as on activate: a reset is a fresh start.
         inst.gain_smoother = OnePoleSmoother::new(1.0, GAIN_SMOOTH_MS, inst.sample_rate);
+        inst.lows_l.reset();
+        inst.lows_r.reset();
     })
 }
 
@@ -390,6 +472,7 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
         // Re-derived every block: param changes from `state_load`/`flush`
         // (main thread) only write the atomics.
         inst.apply_derived_state(shared);
+        inst.apply_lows(shared);
 
         // The host's tempo/song position from `transport`, falling back to
         // 120bpm/not playing.
@@ -469,8 +552,7 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
                     shared
                         .last_gain_reduction_db
                         .set(inst.engine.audio_triggered_reduction_db());
-                    out_l[i] = in_l[i] * gain;
-                    out_r[i] = in_r[i] * gain;
+                    (out_l[i], out_r[i]) = inst.duck(in_l[i], in_r[i], gain);
                     inst.engine.advance_audio_triggered(beats_per_sample);
                 }
             } else {
@@ -483,8 +565,7 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
                     shared
                         .last_gain_reduction_db
                         .set(inst.engine.reduction_db_at_phase(phase));
-                    out_l[i] = in_l[i] * gain;
-                    out_r[i] = in_r[i] * gain;
+                    (out_l[i], out_r[i]) = inst.duck(in_l[i], in_r[i], gain);
                 }
             }
         }
@@ -516,7 +597,7 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
 const STATE_MAGIC: u32 = 0x5755_4D53; // "WUMS"
 /// Bumped whenever the param list changes: a blob of another layout must
 /// fail cleanly rather than land its values on the wrong params.
-const STATE_VERSION: u32 = 5;
+const STATE_VERSION: u32 = 6;
 
 /// The generic f64 state, with `load` also marking the curve (a preset
 /// loaded into a bypassed slot).
@@ -879,7 +960,7 @@ mod mix_and_state_tests {
         for (id, value) in values {
             let loaded = other.get_value(id).unwrap();
             assert!(
-                (loaded - value).abs() < 1e-5,
+                (loaded - value).abs() < 1e-5 * value.abs().max(1.0),
                 "param {id}: {loaded} != {value}"
             );
         }
@@ -910,5 +991,135 @@ mod thread_safety_tests {
             false,
             std::time::Duration::from_secs(1),
         );
+    }
+}
+
+#[cfg(test)]
+mod lows_only_tests {
+    use super::*;
+
+    const BLOCK: usize = 512;
+    const PINNED_DEFAULT_HASH: u64 = 9_974_427_338_378_408_205;
+
+    fn sine(hz: f32, start: usize, out: &mut [f32]) {
+        for (i, s) in out.iter_mut().enumerate() {
+            let t = (start + i) as f32 / 48_000.0;
+            *s = 0.5 * (std::f32::consts::TAU * hz * t).sin();
+        }
+    }
+
+    /// Mono-in-both-channels `hz` sine for `blocks` blocks through the plugin;
+    /// returns the (input, output) left channels.
+    fn run(
+        plugin: &clap_test_host::TestPlugin,
+        hz: f32,
+        blocks: usize,
+        events_for: impl Fn(usize) -> Vec<(u32, f64)>,
+    ) -> (Vec<f32>, Vec<f32>) {
+        let (mut all_in, mut all_out) = (Vec::new(), Vec::new());
+        for b in 0..blocks {
+            let mut input = vec![0.0f32; BLOCK];
+            sine(hz, b * BLOCK, &mut input);
+            let (mut l, mut r) = (vec![0.0f32; BLOCK], vec![0.0f32; BLOCK]);
+            let events: Vec<_> = events_for(b)
+                .into_iter()
+                .map(|(id, v)| clap_test_host::param_event(0, id, v))
+                .collect();
+            plugin.process_params(Some((&input, &input)), &mut l, &mut r, &events);
+            all_in.extend_from_slice(&input);
+            all_out.extend_from_slice(&l);
+        }
+        (all_in, all_out)
+    }
+
+    /// Mix 40 dB over a flat zero-level shape: a constant -40 dB duck.
+    fn full_duck() -> Vec<(u32, f64)> {
+        vec![
+            (PARAM_MIX, 40.0),
+            (PARAM_SHAPE_POINTS, 2.0),
+            (shape_param_id(0, ShapeField::Level), 0.0),
+            (shape_param_id(1, ShapeField::Level), 0.0),
+        ]
+    }
+
+    fn fnv(samples: &[f32]) -> u64 {
+        samples.iter().fold(0xcbf2_9ce4_8422_2325, |h, s| {
+            (h ^ s.to_bits() as u64).wrapping_mul(0x0100_0000_01b3)
+        })
+    }
+
+    fn fresh() -> clap_test_host::TestPlugin {
+        clap_test_host::TestPlugin::new(&clap_entry, PLUGIN_ID)
+    }
+
+    /// With Lows only off the output is `in * gain` exactly, whatever Lows Freq is.
+    #[test]
+    fn lows_only_off_is_bit_identical_to_today() {
+        let pinned = fnv(&run(&fresh(), 110.0, 8, |_| Vec::new()).1);
+        assert_eq!(pinned, PINNED_DEFAULT_HASH);
+        let retuned = fnv(&run(&fresh(), 110.0, 8, |_| vec![(PARAM_LOWS_FREQ, 900.0)]).1);
+        assert_eq!(
+            retuned, PINNED_DEFAULT_HASH,
+            "Lows Freq alone changes nothing"
+        );
+    }
+
+    fn peak_after(samples: &[f32], from: usize) -> f32 {
+        samples[from..].iter().fold(0.0, |m, s| m.max(s.abs()))
+    }
+
+    /// A 5 kHz sine through a -40 dB duck is the input, a 60 Hz sine is ducked.
+    #[test]
+    fn lows_only_leaves_the_highs_exact() {
+        let on = |b: usize| {
+            let mut e = full_duck();
+            e.push((PARAM_LOWS_ONLY, 1.0));
+            let _ = b;
+            e
+        };
+        let (input, output) = run(&fresh(), 5000.0, 40, on);
+        let settled = 20 * BLOCK;
+        let worst = (settled..input.len())
+            .map(|i| (output[i] - input[i]).abs())
+            .fold(0.0, f32::max);
+        assert!(worst < 1e-4, "highs differ by {worst}");
+        // The delta form ducks only where the low band's phase lag is small, far
+        // below the split: 60 Hz under a 2 kHz split.
+        let wide = |b: usize| {
+            let mut e = on(b);
+            e.push((PARAM_LOWS_FREQ, 2000.0));
+            e
+        };
+        let (input, output) = run(&fresh(), 60.0, 40, wide);
+        let ratio = peak_after(&output, settled) / peak_after(&input, settled);
+        assert!(ratio < 0.15, "60 Hz not ducked: {ratio}");
+    }
+
+    /// Gain 1 (Mix 0) leaves nothing to duck: output is the input.
+    #[test]
+    fn lows_only_unducked_is_the_input() {
+        let (input, output) = run(&fresh(), 80.0, 16, |_| {
+            vec![(PARAM_MIX, 0.0), (PARAM_LOWS_ONLY, 1.0)]
+        });
+        for (i, (a, b)) in input.iter().zip(&output).enumerate() {
+            assert!((a - b).abs() < 1e-6, "sample {i}: {a} vs {b}");
+        }
+    }
+
+    /// Switching Lows only mid-stream crossfades: no sample step beyond what
+    /// the same signal makes without the switch (the bound is 0.05, a click
+    /// would be the whole ducked amplitude, ~0.5).
+    #[test]
+    fn switching_lows_only_does_not_click() {
+        let (_, output) = run(&fresh(), 60.0, 40, |b| {
+            let mut e = full_duck();
+            e.push((PARAM_LOWS_ONLY, if b >= 20 { 1.0 } else { 0.0 }));
+            e
+        });
+        let max_step = output[10 * BLOCK..]
+            .windows(2)
+            .map(|w| (w[1] - w[0]).abs())
+            .fold(0.0, f32::max);
+        assert!(max_step < 0.05, "max step {max_step}");
     }
 }

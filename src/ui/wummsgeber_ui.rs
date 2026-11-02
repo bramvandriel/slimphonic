@@ -4,7 +4,7 @@
 //! the left edge each cycle, and edited in place with the automation
 //! clip editor's own gestures, over the main window's grid with its own
 //! Snap toggle).
-//! Bottom row: Trigger, Rate, Timing, Output.
+//! Bottom row: Trigger, Rate, Timing, Lows, Output.
 
 use std::sync::Arc;
 
@@ -20,7 +20,10 @@ use super::panel_probe::{
 };
 use super::timeline::paint_grid_line;
 use super::widgets::db_format;
-use super::widgets::{button_pill, control_pill_row, control_pills, PillSpec, PANEL_ROW_GAP};
+use super::widgets::{
+    button_pill, control_pill_row, control_pills, toggle_pill, widget_state_scope, PillSpec,
+    WidgetState, PANEL_ROW_GAP,
+};
 use super::widgets::{
     edit_param_curve, knob_control_ui, pill_width_for, titled_pane, waveform_peaks_ui, KnobFormat,
     KnobSize, ParamCurve, PILL_HEIGHT, PILL_SPACING,
@@ -51,9 +54,6 @@ const OFFSET_FORMAT: KnobFormat = KnobFormat::Raw {
     decimals: 1,
     suffix: "%",
 };
-/// The Snap pill is narrower than its label's usual pill room: the Offset
-/// knob shares the row.
-const SNAP_PILL_WIDTH: f32 = 36.0;
 const SNAP_HINT: &str = "Snap points to the grid: the Tracks pane's grid over the cycle in Sync \
                          mode, sixteenths of the cycle in Audio mode (hold Alt to place freely)";
 /// Audio mode's cycle starts on a hit, not on the song's grid, so its grid
@@ -141,7 +141,7 @@ fn draw_controls_row(
     c: &[effects::EffectControl],
     salt: usize,
     cycle_ms: Option<f32>,
-) -> [egui::Rect; 4] {
+) -> [egui::Rect; 5] {
     let layout = pane_layout();
     let fixed = |i: usize| PaneSize {
         min_height: layout.height,
@@ -151,7 +151,8 @@ fn draw_controls_row(
         draw_trigger_pane(ui, c, salt, fixed(0)),
         draw_rate_pane(ui, c, fixed(1)),
         draw_timing_pane(ui, c, salt, cycle_ms, fixed(2)),
-        draw_output_pane(ui, c, salt, fixed(3)),
+        draw_lows_pane(ui, c, salt, fixed(3)),
+        draw_output_pane(ui, c, salt, fixed(4)),
     ]
 }
 
@@ -164,7 +165,7 @@ struct PaneSize {
 
 /// Every bottom pane's natural width and the row's common height.
 struct PaneLayout {
-    widths: [f32; 4],
+    widths: [f32; 5],
     height: f32,
 }
 
@@ -186,6 +187,7 @@ fn pane_layout() -> &'static PaneLayout {
                     draw_trigger_pane(ui, &controls, 0, natural),
                     draw_rate_pane(ui, &controls, natural),
                     draw_timing_pane(ui, &controls, 0, None, natural),
+                    draw_lows_pane(ui, &controls, 0, natural),
                     draw_output_pane(ui, &controls, 0, natural),
                 ]
             })
@@ -689,22 +691,27 @@ fn draw_trigger_pane(
     size: PaneSize,
 ) -> egui::Rect {
     titled_pane(ui, "Trigger", size.min_height, size.width, |ui| {
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 3.0;
-            let mut audio_mode = false;
-            if let Some(ctrl) = find(c, "Trigger Mode") {
-                audio_mode = ctrl.value.get() >= 0.5;
-                let width = pill_width_for(ui, &TRIGGER_LABELS);
-                let pills = [
-                    PillSpec::new(0, TRIGGER_LABELS[0])
-                        .with_hover("Duck on every Rate period, locked to the song"),
-                    PillSpec::new(1, TRIGGER_LABELS[1]).with_hover(
-                        "Duck on each hit in the Sidechain source picked in the bar above (or \
-                         this track's own input, if none is set)",
-                    ),
-                ];
-                control_pills(ui, ctrl, &pills, width);
+        let width = shared_pill_width(ui);
+        ui.spacing_mut().item_spacing.y = PILL_SPACING;
+        let audio_mode = find(c, "Trigger Mode").is_some_and(|m| m.value.get() >= 0.5);
+        let mode = find(c, "Trigger Mode");
+        let pill = |ui: &mut egui::Ui, value: usize, hover: &'static str| {
+            if let Some(ctrl) = mode {
+                let spec = [PillSpec::new(value, TRIGGER_LABELS[value]).with_hover(hover)];
+                control_pills(ui, ctrl, &spec, width);
             }
+        };
+        ui.horizontal(|ui| {
+            pill(ui, 0, "Duck on every Rate period, locked to the song");
+        });
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = PILL_SPACING;
+            pill(
+                ui,
+                1,
+                "Duck on each hit in the Sidechain source picked in the bar above (or \
+                 this track's own input, if none is set)",
+            );
             if let Some(ctrl) = find(c, "Sensitivity") {
                 let knob = KnobSize::M.px();
                 let (rect, _) = ui.allocate_exact_size(
@@ -732,11 +739,21 @@ fn draw_trigger_pane(
     .0
 }
 
+/// The width of a Trigger pill and of a Rate pill alike, so the two panes'
+/// pills line up in columns and rows.
+fn shared_pill_width(ui: &egui::Ui) -> f32 {
+    pill_width_for(ui, &TRIGGER_LABELS).max(RATE_PILL_WIDTH)
+}
+
 fn draw_rate_pane(ui: &mut egui::Ui, c: &[effects::EffectControl], size: PaneSize) -> egui::Rect {
     titled_pane(ui, "Rate", size.min_height, size.width, |ui| {
         if let Some(ctrl) = find(c, "Rate") {
+            let width = shared_pill_width(ui);
+            ui.spacing_mut().item_spacing.y = PILL_SPACING;
             let pills = RATE_PILLS.map(|(value, label)| PillSpec::new(value, label));
-            control_pill_row(ui, ctrl, &pills, RATE_PILL_WIDTH, PILL_SPACING);
+            for row in pills.chunks(3) {
+                control_pill_row(ui, ctrl, row, width, PILL_SPACING);
+            }
         }
     })
     .0
@@ -802,28 +819,75 @@ fn draw_timing_pane(
     size: PaneSize,
 ) -> egui::Rect {
     titled_pane(ui, "Timing", size.min_height, size.width, |ui| {
-        ui.horizontal(|ui| {
-            if let Some(ctrl) = find(c, "Offset") {
-                knob_control_ui(
-                    ui,
-                    egui::Id::new((salt, "offset")),
-                    ctrl,
-                    KnobSize::M,
-                    OFFSET_FORMAT,
-                )
-                .on_hover_text(offset_hover(ctrl.value.get(), cycle_ms));
-            }
-            let on = snap_enabled(ui.ctx(), salt);
-            if button_pill(ui, "Snap", on, SNAP_PILL_WIDTH)
-                .on_hover_text(SNAP_HINT)
-                .clicked()
-            {
-                set_snap_enabled(ui.ctx(), salt, !on);
-            }
+        ui.spacing_mut().item_spacing.y = PILL_SPACING;
+        // The Snap pill spans the Offset row, so the knob's right edge is
+        // the toggle's.
+        let row = ui
+            .horizontal(|ui| {
+                ui.label("Offset");
+                if let Some(ctrl) = find(c, "Offset") {
+                    knob_control_ui(
+                        ui,
+                        egui::Id::new((salt, "offset")),
+                        ctrl,
+                        KnobSize::M,
+                        OFFSET_FORMAT,
+                    )
+                    .on_hover_text(offset_hover(ctrl.value.get(), cycle_ms));
+                }
+            })
+            .response
+            .rect;
+        let on = snap_enabled(ui.ctx(), salt);
+        if button_pill(ui, "Snap", on, row.width())
+            .on_hover_text(SNAP_HINT)
+            .clicked()
+        {
+            set_snap_enabled(ui.ctx(), salt, !on);
+        }
+    })
+    .0
+}
+
+const LOWS_HINT: &str = "Lows only: duck just the band below Freq, a classic sidechain on the \
+                         bass; the highs pass untouched";
+const LOWS_FREQ_HINT: &str = "Freq: where the low band ends";
+
+/// Lows only and its split frequency; the Freq knob is greyed while the
+/// toggle is off.
+fn draw_lows_pane(
+    ui: &mut egui::Ui,
+    c: &[effects::EffectControl],
+    salt: usize,
+    size: PaneSize,
+) -> egui::Rect {
+    titled_pane(ui, "Lows", size.min_height, size.width, |ui| {
+        ui.spacing_mut().item_spacing.y = PILL_SPACING;
+        let on = find(c, "Lows Only").is_some_and(|t| t.value.get() >= 0.5);
+        if let Some(ctrl) = find(c, "Lows Only") {
+            let width = pill_width_for(ui, &[LOWS_LABEL]);
+            toggle_pill(ui, ctrl, LOWS_LABEL, width).on_hover_text(LOWS_HINT);
+        }
+        widget_state_scope(ui, WidgetState::active_if(on), |ui| {
+            ui.horizontal(|ui| {
+                ui.label("Freq");
+                if let Some(ctrl) = find(c, "Lows Freq") {
+                    knob_control_ui(
+                        ui,
+                        egui::Id::new((salt, "lows_freq")),
+                        ctrl,
+                        KnobSize::M,
+                        KnobFormat::Frequency,
+                    )
+                    .on_hover_text(LOWS_FREQ_HINT);
+                }
+            });
         });
     })
     .0
 }
+
+const LOWS_LABEL: &str = "Lows only";
 
 fn snap_id(salt: usize) -> egui::Id {
     egui::Id::new((salt, "wummsgeber_snap"))
@@ -923,6 +987,8 @@ fn probe_controls() -> Vec<effects::EffectControl> {
             wummsgeber_core::DEFAULT_RETRIGGER_GUARD_MS,
         ),
         ("Offset", 0.0, 50.0, 0.0),
+        ("Lows Only", 0.0, 1.0, 0.0),
+        ("Lows Freq", 40.0, 2000.0, 150.0),
         (
             "Shape Points",
             MIN_SHAPE_POINTS as f32,
@@ -1117,7 +1183,7 @@ mod pane_layout_tests {
         out.expect("one pass draws once")
     }
 
-    fn row(controls: &[effects::EffectControl]) -> [egui::Rect; 4] {
+    fn row(controls: &[effects::EffectControl]) -> [egui::Rect; 5] {
         headless(|ui| draw_controls_row(ui, controls, 0, None))
     }
 
@@ -1153,7 +1219,7 @@ mod pane_layout_tests {
     fn every_pane_fits_its_title() {
         let rects = row(&probe_controls());
         let title_widths = headless(|ui| {
-            ["Trigger", "Rate", "Timing", "Output"].map(|title| {
+            ["Trigger", "Rate", "Timing", "Lows", "Output"].map(|title| {
                 ui.painter()
                     .layout_no_wrap(
                         title.to_uppercase(),
@@ -1170,9 +1236,9 @@ mod pane_layout_tests {
         }
     }
 
-    /// The bottom row reads Trigger, Rate, Timing, Output, left to right.
+    /// The bottom row reads Trigger, Rate, Timing, Lows, Output, left to right.
     #[test]
-    fn the_panes_read_trigger_rate_timing_output() {
+    fn the_panes_read_trigger_rate_timing_lows_output() {
         let ctx = crate::fonts::context();
         let controls = probe_controls();
         let out = ctx.run(Default::default(), |ctx| {
@@ -1188,13 +1254,13 @@ mod pane_layout_tests {
                 _ => None,
             })
             .filter(|(_, text)| {
-                ["TRIGGER", "RATE", "TIMING", "OUTPUT", "GRID"]
+                ["TRIGGER", "RATE", "TIMING", "LOWS", "OUTPUT", "GRID"]
                     .contains(&text.to_uppercase().as_str())
             })
             .collect();
         titles.sort_by(|a, b| a.0.total_cmp(&b.0));
         let names: Vec<String> = titles.into_iter().map(|t| t.1.to_uppercase()).collect();
-        assert_eq!(names, ["TRIGGER", "RATE", "TIMING", "OUTPUT"]);
+        assert_eq!(names, ["TRIGGER", "RATE", "TIMING", "LOWS", "OUTPUT"]);
     }
 
     /// With no meter beside it, the cycle view takes the panel's whole
@@ -1248,7 +1314,7 @@ mod pane_layout_tests {
         let rules = crate::ui::panel_probe::heading_rules_in(None, |ui| {
             draw_panel(ui, &slot, SnapGrid::new(4, TimeSignature::COMMON), 120.0);
         });
-        assert_eq!(rules, 4);
+        assert_eq!(rules, 5);
     }
 
     #[test]
@@ -1957,5 +2023,182 @@ mod cycle_grid_tests {
                 assert!((snapped - pair[0]).abs() < 1e-5, "{grid:?} {near_left}");
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod bottom_row_tests {
+    use super::*;
+
+    /// Every painted shape, groups flattened.
+    fn flat(shapes: Vec<egui::epaint::ClippedShape>) -> Vec<egui::Shape> {
+        fn walk(shape: egui::Shape, out: &mut Vec<egui::Shape>) {
+            match shape {
+                egui::Shape::Vec(v) => v.into_iter().for_each(|s| walk(s, out)),
+                other => out.push(other),
+            }
+        }
+        let mut out = Vec::new();
+        shapes.into_iter().for_each(|c| walk(c.shape, &mut out));
+        out
+    }
+
+    struct Row {
+        panes: [egui::Rect; 5],
+        shapes: Vec<egui::Shape>,
+    }
+
+    impl Row {
+        /// The centre of the text shape reading `text`.
+        fn text(&self, text: &str) -> egui::Pos2 {
+            self.text_shape(text).0
+        }
+
+        fn text_shape(&self, text: &str) -> (egui::Pos2, String) {
+            self.shapes
+                .iter()
+                .find_map(|s| match s {
+                    egui::Shape::Text(t) if t.galley.text() == text => {
+                        Some((t.pos + t.galley.rect.center().to_vec2(), format!("{t:?}")))
+                    }
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("no text {text:?}"))
+        }
+
+        /// The smallest painted rect holding `at`.
+        fn face_at(&self, at: egui::Pos2) -> egui::Rect {
+            self.shapes
+                .iter()
+                .filter_map(|s| match s {
+                    egui::Shape::Rect(r) if r.rect.contains(at) => Some(r.rect),
+                    _ => None,
+                })
+                .min_by(|a, b| a.area().total_cmp(&b.area()))
+                .expect("a face")
+        }
+    }
+
+    fn draw_row(set: &[(&str, f32)]) -> Row {
+        let controls = probe_controls();
+        for (name, value) in set {
+            find(&controls, name).expect(name).value.set(*value);
+        }
+        let ctx = crate::fonts::context();
+        let mut panes = None;
+        let out = ctx.run(Default::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                ui.spacing_mut().item_spacing = egui::vec2(PANEL_ROW_GAP, PANEL_ROW_GAP);
+                panes = Some(
+                    ui.horizontal(|ui| draw_controls_row(ui, &controls, 0, None))
+                        .inner,
+                );
+            });
+        });
+        Row {
+            panes: panes.unwrap(),
+            shapes: flat(out.shapes),
+        }
+    }
+
+    #[test]
+    fn every_bottom_pane_has_one_height() {
+        let row = draw_row(&[]);
+        let h = row.panes[0].height();
+        for pane in row.panes {
+            assert!((pane.height() - h).abs() < 0.5, "{:?}", row.panes);
+        }
+    }
+
+    #[test]
+    fn the_rate_grid_aligns_with_the_trigger_pills() {
+        let row = draw_row(&[]);
+        let (sync, audio) = (row.text("Sync"), row.text("Audio"));
+        let grid = [
+            ["1/32", "1/16", "1/8"].map(|t| row.text(t)),
+            ["1/4", "1/2", "1/1"].map(|t| row.text(t)),
+        ];
+        // Pill rows share a y with the Trigger pills.
+        assert!((grid[0][0].y - sync.y).abs() < 0.5);
+        assert!((grid[1][0].y - audio.y).abs() < 0.5);
+        // Equal widths: the grid's columns sit a trigger pill's width plus the gap apart.
+        let ctx = crate::fonts::context();
+        let mut width = 0.0;
+        let _ = ctx.run(Default::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| width = shared_pill_width(ui));
+        });
+        let sync_face = row.face_at(sync);
+        assert!((sync_face.width() - width).abs() < 0.5);
+        for r in &grid {
+            assert!(
+                (r[1].x - r[0].x - width - PILL_SPACING).abs() < 0.5,
+                "{r:?}"
+            );
+            assert!(
+                (r[2].x - r[1].x - width - PILL_SPACING).abs() < 0.5,
+                "{r:?}"
+            );
+        }
+        assert!((grid[0][0].x - grid[1][0].x).abs() < 0.5);
+    }
+
+    #[test]
+    fn sync_sits_above_audio_and_sensitivity_beside_audio() {
+        let (sync, audio) = {
+            let row = draw_row(&[]);
+            (row.text("Sync"), row.text("Audio"))
+        };
+        assert!((sync.x - audio.x).abs() < 0.5, "same column");
+        assert!(sync.y < audio.y, "Sync above Audio");
+        let beside = |row: &Row| {
+            let face = row.face_at(row.text("Audio"));
+            row.shapes
+                .iter()
+                .filter(|s| {
+                    let r = s.visual_bounding_rect();
+                    r.min.x >= face.max.x - 0.5
+                        && r.max.x <= row.panes[0].max.x
+                        && r.center().y > face.min.y - 1.0
+                        && r.center().y < face.max.y + 1.0
+                })
+                .count()
+        };
+        let shown = beside(&draw_row(&[("Trigger Mode", 1.0)]));
+        let hidden = beside(&draw_row(&[("Trigger Mode", 0.0)]));
+        assert!(
+            shown > hidden,
+            "the knob shows in Audio mode: {shown} {hidden}"
+        );
+    }
+
+    #[test]
+    fn the_offset_label_is_left_of_its_knob_and_snap_below() {
+        let row = draw_row(&[]);
+        let (offset, snap) = (row.text("Offset"), row.text("Snap"));
+        let pane = row.panes[2];
+        assert!(snap.y > offset.y, "Snap below the Offset row");
+        let snap_face = row.face_at(snap);
+        let knob_right = row
+            .shapes
+            .iter()
+            .map(|s| s.visual_bounding_rect())
+            .filter(|r| {
+                pane.contains_rect(*r) && r.center().y < snap_face.min.y && r.min.x > offset.x
+            })
+            .map(|r| r.max.x)
+            .fold(f32::MIN, f32::max);
+        assert!(knob_right > offset.x, "the knob is right of its label");
+        assert!(
+            (knob_right - snap_face.max.x).abs() < 1.5,
+            "knob {knob_right} vs toggle {}",
+            snap_face.max.x
+        );
+    }
+
+    #[test]
+    fn the_freq_knob_is_inactive_while_lows_only_is_off() {
+        let off = draw_row(&[("Lows Only", 0.0)]).text_shape("Freq").1;
+        let on = draw_row(&[("Lows Only", 1.0)]).text_shape("Freq").1;
+        assert_ne!(off, on, "the Freq label looks different while inactive");
     }
 }
