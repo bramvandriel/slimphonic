@@ -224,6 +224,12 @@ pub fn plugin_visuals(accent: Color32) -> egui::Visuals {
     )
 }
 
+/// Whether `visuals` are a plugin panel's (`plugin_visuals`) and not the DAW's: only a plugin
+/// panel's panel fill is `plugin_panel_fill`, which is how a shared widget tells them apart.
+pub fn is_plugin_panel(visuals: &egui::Visuals) -> bool {
+    visuals.panel_fill == palette().plugin_panel_fill
+}
+
 /// `accent` muted the way a track's row tints with its colour: 15 % of it
 /// over the DAW's dark panel. A selected track row's background, and a
 /// plugin pill's hover.

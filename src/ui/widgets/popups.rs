@@ -82,23 +82,63 @@ pub(crate) fn dropdown<R>(
     opts: DropdownOpts,
     add_contents: impl FnOnce(&mut egui::Ui) -> R,
 ) -> egui::InnerResponse<Option<R>> {
-    let mut combo = egui::ComboBox::from_id_salt(id_salt)
-        .icon(paint_flat_down_triangle)
-        .selected_text(opts.selected_text);
-    if let Some(width) = opts.width {
-        combo = combo.width(width);
-    }
-    if opts.truncate {
-        combo = combo.wrap_mode(egui::TextWrapMode::Truncate);
-    }
-    let mut inner = None;
-    let response = super::flat_field(ui, |ui| {
-        let shown = combo.show_ui(ui, add_contents);
-        inner = shown.inner;
-        shown.response
-    });
-    egui::InnerResponse::new(inner, response)
+    ui.scope(|ui| {
+        if crate::theme::is_plugin_panel(ui.visuals()) {
+            // The accent and the panel fills are for the panel's knobs; a dropdown reads as
+            // the DAW's own, only tighter.
+            *ui.visuals_mut() = crate::theme::daw_visuals();
+            let spacing = ui.spacing_mut();
+            spacing.button_padding.x = spacing.button_padding.x.min(PLUGIN_DROPDOWN_PAD_X);
+            spacing.button_padding.y = 0.0;
+            spacing.interact_size.y = PLUGIN_DROPDOWN_HEIGHT;
+        }
+        let text = opts.selected_text;
+        let font = egui::TextStyle::Button.resolve(ui.style());
+        let icon_room = ui.spacing().icon_width + ui.spacing().icon_spacing;
+        let side = ui.spacing().button_padding.x + icon_room;
+        // The box's own text is invisible and only sizes the box; the label is painted
+        // centred over it below. Room for the arrow goes on both sides so the centre holds.
+        let natural = ui
+            .painter()
+            .layout_no_wrap(text.clone(), font.clone(), egui::Color32::WHITE)
+            .size()
+            .x;
+        let mut combo = egui::ComboBox::from_id_salt(id_salt)
+            .icon(paint_flat_down_triangle)
+            .selected_text(egui::RichText::new(&text).color(egui::Color32::TRANSPARENT))
+            .width(opts.width.unwrap_or(natural + 2.0 * side));
+        if opts.truncate {
+            combo = combo.wrap_mode(egui::TextWrapMode::Truncate);
+        }
+        let mut inner = None;
+        let response = super::flat_field(ui, |ui| {
+            let shown = combo.show_ui(ui, add_contents);
+            inner = shown.inner;
+            shown.response
+        });
+        let rect = response.rect;
+        let mut job = egui::text::LayoutJob::simple_singleline(
+            text,
+            font,
+            ui.style().interact(&response).text_color(),
+        );
+        job.wrap =
+            egui::text::TextWrapping::truncate_at_width((rect.width() - 2.0 * side).max(1.0));
+        let galley = ui.painter().layout_job(job);
+        let at = egui::Align2::CENTER_CENTER.align_size_within_rect(galley.size(), rect);
+        ui.painter()
+            .with_clip_rect(rect)
+            .galley(at.min, galley, egui::Color32::PLACEHOLDER);
+        egui::InnerResponse::new(inner, response)
+    })
+    .inner
 }
+
+/// A plugin panel's dropdown is tighter than the DAW's: the panels pack a dropdown into a
+/// knob row (the Groovebox Mode column, a Schrittmacher row) where the DAW's roomy padding
+/// and 18 pt height would crowd its neighbours.
+const PLUGIN_DROPDOWN_PAD_X: f32 = 3.0;
+const PLUGIN_DROPDOWN_HEIGHT: f32 = 16.0;
 
 fn paint_flat_down_triangle(
     ui: &egui::Ui,
@@ -777,6 +817,74 @@ mod dropdown_tests {
                 _ => None,
             })
             .collect()
+    }
+
+    /// One dropdown reading "Gate", drawn in the DAW's or a red plugin panel's visuals:
+    /// its box rect and the visible (not transparent) label's rect and colour.
+    fn gate_dropdown(plugin: bool) -> (egui::Rect, egui::Rect, egui::Color32) {
+        let ctx = crate::fonts::context();
+        let input = || egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(400.0, 120.0),
+            )),
+            ..Default::default()
+        };
+        let boxed = std::cell::Cell::new(egui::Rect::NOTHING);
+        let draw = |ctx: &egui::Context| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                if plugin {
+                    *ui.visuals_mut() = crate::theme::plugin_visuals(egui::Color32::RED);
+                }
+                let shown = dropdown(ui, "gate", DropdownOpts::new("Gate").width(90.0), |ui| {
+                    ui.label("Gate");
+                });
+                boxed.set(shown.response.rect);
+            });
+        };
+        let _ = ctx.run(input(), draw);
+        let out = ctx.run(input(), draw);
+        let mut label = None;
+        for clipped in &out.shapes {
+            crate::ui::panel_probe::walk(&clipped.shape, &mut |shape| {
+                if let egui::Shape::Text(t) = shape {
+                    let color = t.galley.job.sections[0].format.color;
+                    if t.galley.text() == "Gate" && color != egui::Color32::TRANSPARENT {
+                        label = Some((egui::Rect::from_min_size(t.pos, t.galley.size()), color));
+                    }
+                }
+            });
+        }
+        let (text, color) = label.expect("the visible label");
+        (boxed.get(), text, color)
+    }
+
+    #[test]
+    fn a_dropdown_in_a_plugin_panel_paints_its_text_in_the_daw_text_colour() {
+        let (_, _, daw) = gate_dropdown(false);
+        let (_, _, plugin) = gate_dropdown(true);
+        assert_eq!(plugin, daw);
+        assert_ne!(plugin, egui::Color32::RED);
+    }
+
+    #[test]
+    fn a_dropdowns_selected_text_is_centred() {
+        for plugin in [false, true] {
+            let (boxed, text, _) = gate_dropdown(plugin);
+            let off = text.center() - boxed.center();
+            assert!(
+                off.x.abs() <= 1.0 && off.y.abs() <= 1.0,
+                "{plugin}: {off:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_dropdown_in_a_plugin_panel_is_more_compact_than_in_the_daw() {
+        let (daw, _, _) = gate_dropdown(false);
+        let (plugin, _, _) = gate_dropdown(true);
+        assert!(plugin.height() < daw.height(), "{plugin:?} {daw:?}");
+        println!("daw {} plugin {}", daw.height(), plugin.height());
     }
 
     #[test]
