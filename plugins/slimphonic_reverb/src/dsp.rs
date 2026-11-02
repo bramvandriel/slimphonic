@@ -3,9 +3,9 @@
 //! (`Diffuser`: 4 steps of integer delays, its length set by Size and
 //! Diffusion), an 8-channel feedback delay network (`Tank`:
 //! Householder-mixed, each line damped by HF+LF shelves and lightly
-//! modulated), width-blended to stereo with a fixed early-reflection
-//! cluster (balanced by Distance) and an optional shimmer return (a
-//! pitch-shifted tail fed back into the tank).
+//! modulated), width-blended to stereo together with the diffuser's own
+//! early tap (the early sound, balanced by Distance) and an optional shimmer
+//! return (a pitch-shifted tail fed back into the tank).
 
 use delay_line::{DelayLine, Lfo};
 
@@ -13,12 +13,11 @@ use delay_line::{DelayLine, Lfo};
 const DIFF_CHANNELS: usize = 4;
 const DIFF_STEPS: usize = 4;
 
-/// The diffuser's full length (ms) at Size 1, Diffusion 100 %: the four step lengths are this
-/// times 1, 2, 4 and 8 over 15.
+/// The four step lengths are the diffuser's length times 1, 2, 4 and 8 over 15.
 /// The diffuser's length as a share of the tank's first arrival, at Diffusion 0 and the
 /// span Diffusion 100 % adds.
 const DIFF_SHARE_MIN: f32 = 0.35;
-const DIFF_SHARE_SPAN: f32 = 0.9;
+const DIFF_SHARE_SPAN: f32 = 1.5;
 const DIFF_STEP_WEIGHT: [f32; DIFF_STEPS] = [1.0 / 15.0, 2.0 / 15.0, 4.0 / 15.0, 8.0 / 15.0];
 
 /// Where in its step each channel reads, as a fraction of the step length: channel `c` lies in
@@ -45,6 +44,16 @@ const DIFF_DELAY_FRAC: [[[f32; DIFF_CHANNELS]; DIFF_STEPS]; 2] = [
 /// default Diffusion), and the tail level, so the Mix balance of existing songs, is held to it.
 const DIFF_OUTPUT_GAIN: f32 = 1.9;
 
+/// How much of each step's early tap reaches the output. The first steps are sparse, so a high
+/// weight there stands out as a hard echo; the last step is quiet so the early sound hands over
+/// to the tank's onset without a bump. Tuned against `room_tests` (hard echoes, energy gaps).
+const EARLY_STEP_GAIN: [f32; DIFF_STEPS] = [0.4, 0.55, 0.6, 0.3];
+
+/// The early tap's scale, set so that at Distance 20 %, Size 1, Diffusion 65 % its energy on
+/// white noise equals what the six fixed taps it replaced gave
+/// (`early_energy_matches_todays_level`).
+const EARLY_OUTPUT_GAIN: f32 = 1.5;
+
 /// After each step's delays, output `i` is `sign * delayed[source]` for `(source, sign)`
 /// here, before the Hadamard mix: a different shuffle and polarity per step, so the steps do
 /// not repeat each other's pattern.
@@ -58,7 +67,8 @@ const DIFF_SHUFFLE: [[(usize, f32); DIFF_CHANNELS]; DIFF_STEPS] = [
 /// The diffuser's total length in samples, a share of the tank's first arrival (so it follows
 /// Size with the room): Diffusion runs it from `DIFF_SHARE_MIN` (never zero: a zero-length
 /// diffuser is a static matrix with a 1-4 sample comb) to `DIFF_SHARE_MIN + DIFF_SHARE_SPAN`,
-/// reaching the tank's first arrival, with no gap before the tail, from about 70 %.
+/// passing the tank's first arrival from about 45 %: the diffuser's last arrivals are sparse, so
+/// at the default Diffusion the early sound must reach past the tank's start to leave no gap.
 pub fn diffuser_length_samples(size: f32, diffusion: f32, sample_rate: f32) -> f32 {
     let first_tank_arrival = BASE_DELAY_MS[0] * 0.001 * sample_rate * size;
     first_tank_arrival * (DIFF_SHARE_MIN + DIFF_SHARE_SPAN * diffusion.clamp(0.0, 1.0))
@@ -95,11 +105,15 @@ impl Diffuser {
         }
     }
 
-    /// One sample through the diffuser of total length `length_samples`; the four outputs go
-    /// to the tank. The input enters every channel at unity (energy 4x^2) and leaves scaled by
-    /// `DIFF_OUTPUT_GAIN`.
-    pub fn process(&mut self, input: f32, length_samples: f32) -> [f32; DIFF_CHANNELS] {
+    /// One sample through the diffuser of total length `length_samples`: the four outputs go
+    /// to the tank, and the early tap (the weighted sum, over the steps, of `c0 + c1 + c2 - c3`
+    /// of the delayed channels before the shuffle and mix, halved: the odd-parity signs keep
+    /// every arrival of the step, where a plain sum after a Hadamard reads one row and
+    /// collapses to a single spike) is the early sound. The input enters every channel at
+    /// unity (energy 4x^2) and the outputs leave scaled by `DIFF_OUTPUT_GAIN`.
+    pub fn process(&mut self, input: f32, length_samples: f32) -> ([f32; DIFF_CHANNELS], f32) {
         let mut v = [input; DIFF_CHANNELS];
+        let mut early = 0.0;
         for step in 0..DIFF_STEPS {
             let step_len = length_samples * DIFF_STEP_WEIGHT[step];
             let mut delayed = [0.0f32; DIFF_CHANNELS];
@@ -109,6 +123,8 @@ impl Diffuser {
                 let d = (DIFF_DELAY_FRAC[self.side][step][c] * step_len).round() as usize;
                 delayed[c] = line.read_int(d + 1);
             }
+            early +=
+                EARLY_STEP_GAIN[step] * 0.5 * (delayed[0] + delayed[1] + delayed[2] - delayed[3]);
             let [a, b, c, d] = DIFF_SHUFFLE[step].map(|(src, sign)| delayed[src] * sign);
             v = [
                 0.5 * (a + b + c + d),
@@ -117,7 +133,7 @@ impl Diffuser {
                 0.5 * (a - b - c + d),
             ];
         }
-        v.map(|x| x * DIFF_OUTPUT_GAIN)
+        (v.map(|x| x * DIFF_OUTPUT_GAIN), early * EARLY_OUTPUT_GAIN)
     }
 }
 
@@ -349,39 +365,6 @@ impl Tank {
         }
 
         outputs
-    }
-}
-
-/// A small fixed early-reflection tap cluster; `Distance` scales its
-/// level and `size` stretches its spacing.
-const EARLY_TAP_MS: [f32; 6] = [7.0, 13.0, 21.0, 29.0, 41.0, 57.0];
-const EARLY_TAP_GAIN: [f32; 6] = [1.0, 0.82, 0.67, 0.55, 0.40, 0.28];
-
-pub struct EarlyReflections {
-    line: DelayLine,
-    sample_rate: f32,
-}
-
-impl EarlyReflections {
-    pub fn new(sample_rate: f32) -> Self {
-        let capacity = ((EARLY_TAP_MS[5] * MAX_SIZE * 0.001 * sample_rate) as usize) + 8;
-        Self {
-            line: DelayLine::new(capacity),
-            sample_rate,
-        }
-    }
-
-    pub fn process(&mut self, input: f32, size: f32) -> f32 {
-        self.line.write(input);
-        EARLY_TAP_MS
-            .iter()
-            .zip(EARLY_TAP_GAIN)
-            .map(|(ms, gain)| self.line.read(ms * size * 0.001 * self.sample_rate) * gain)
-            .sum()
-    }
-
-    pub fn reset(&mut self) {
-        self.line.reset();
     }
 }
 
@@ -802,7 +785,7 @@ mod tests {
         let length = diffuser_length_samples(1.0, 1.0, 48_000.0);
         let (mut energy, mut arrivals) = (0.0f32, 0);
         for i in 0..4800 {
-            let out = d.process(if i == 0 { 1.0 } else { 0.0 }, length);
+            let (out, _) = d.process(if i == 0 { 1.0 } else { 0.0 }, length);
             for o in out {
                 energy += o * o;
                 arrivals += (o.abs() > 1e-6) as usize;
@@ -814,7 +797,7 @@ mod tests {
     }
 
     #[test]
-    fn diffusion_spans_the_diffuser_from_a_third_to_past_the_first_tank_arrival() {
+    fn diffusion_spans_the_diffuser_from_a_third_to_well_past_the_first_tank_arrival() {
         for size in [MIN_SIZE, 1.0, MAX_SIZE] {
             let first = BASE_DELAY_MS[0] * 48.0 * size;
             let short = diffuser_length_samples(size, 0.0, 48_000.0);
@@ -822,27 +805,9 @@ mod tests {
             let full = diffuser_length_samples(size, 1.0, 48_000.0);
             assert!((short / first - DIFF_SHARE_MIN).abs() < 1e-4);
             assert!(
-                default < first && full > first,
+                default > first && full > default,
                 "{default} {full} vs {first}"
             );
         }
-    }
-
-    #[test]
-    fn early_reflections_stay_bounded_and_produce_output() {
-        let mut er = EarlyReflections::new(48_000.0);
-        let mut saw_output = false;
-        for i in 0..4800 {
-            let input = if i == 0 { 1.0 } else { 0.0 };
-            let out = er.process(input, 1.0);
-            assert!(out.is_finite());
-            if out.abs() > 1e-4 {
-                saw_output = true;
-            }
-        }
-        assert!(
-            saw_output,
-            "early reflections should produce audible taps from an impulse"
-        );
     }
 }

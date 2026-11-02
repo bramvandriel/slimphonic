@@ -2,8 +2,8 @@
 //! the earlier `reverb.c` test filter. An 8-channel feedback delay
 //! network (`dsp::Tank`) fed by a per-side Hadamard input diffuser
 //! (`dsp::Diffuser`), chosen over a 2-line plate because echo
-//! density is the biggest lever against a thin sound; predelay, early
-//! reflections balanced by Distance, HF+LF damping inside the loop,
+//! density is the biggest lever against a thin sound; predelay, the
+//! diffuser's early tap balanced by Distance, HF+LF damping inside the loop,
 //! per-line modulation against metallic ringing, Width, and an optional
 //! Shimmer return (`dsp::PitchShifterUp`, +12 semitones fed back).
 //!
@@ -40,7 +40,7 @@ use clap_plugin_support::{
     PluginParams, PluginTail, SleepGap, TailCell,
 };
 use delay_line::DelayLine;
-use dsp::{Diffuser, DuckSettings, Ducker, EarlyReflections, PitchShifterUp, Tank, NUM_CHANNELS};
+use dsp::{Diffuser, DuckSettings, Ducker, PitchShifterUp, Tank, NUM_CHANNELS};
 use std::ffi::{c_char, c_void, CStr};
 
 // Parameter identity, ranges, defaults
@@ -158,17 +158,14 @@ impl PluginTail for Shared {
     }
 }
 
-/// The longest the early reflections hold a sample (57 ms at the largest
-/// Size), with room to spare.
-const EARLY_REFLECTIONS_S: f64 = 0.2;
 /// How far above full scale the wet output may build up before it decays
 /// (a full-scale noise burst peaks about 7 dB over), and the -120 dBFS it
 /// decays to: the dB a tail has to fall.
 const TAIL_FALL_DB: f64 = 30.0 + 120.0;
 impl Shared {
     /// How long after the input stopped the output can still be heard:
-    /// the predelay, the early reflections and the input diffuser at its
-    /// longest (it has no feedback, so it only delays), then `TAIL_FALL_DB`
+    /// the predelay and the input diffuser at its longest (it has no feedback, so it only
+    /// delays, and the early sound is a tap of it, so it ends with it), then `TAIL_FALL_DB`
     /// at the tank's fall (60 dB per RT60), stretched while Shimmer
     /// feeds the tank back, plus the duck's release (a ducked tail comes
     /// back up once the input lets go). The host also waits for the output
@@ -195,7 +192,6 @@ impl Shared {
         };
         let fall_db_per_s = 60.0 / rt60;
         predelay
-            + EARLY_REFLECTIONS_S
             + dsp::diffuser_max_seconds()
             + TAIL_FALL_DB / fall_db_per_s * (1.0 + 3.0 * shimmer)
             + duck_release
@@ -279,8 +275,6 @@ struct AudioState {
     predelay_r: DelayLine,
     diffuser_l: Diffuser,
     diffuser_r: Diffuser,
-    early_l: EarlyReflections,
-    early_r: EarlyReflections,
     tank: Tank,
     pitch_shifter: PitchShifterUp,
     /// This sample's shimmer return, computed from the previous sample's
@@ -295,9 +289,11 @@ struct AudioState {
     sleep_gap: SleepGap,
     /// Set by `catch_up`: the next block's glides start on their targets.
     snap_glides: bool,
-    /// Tests measure the diffuser and tank alone, without the early taps.
+    /// Tests measure the tank alone (`early_muted`) or the early part alone (`tail_muted`).
     #[cfg(test)]
     early_muted: bool,
+    #[cfg(test)]
+    tail_muted: bool,
 
     predelay_smoother: biquad::OnePoleSmoother,
     size_smoother: biquad::OnePoleSmoother,
@@ -313,8 +309,6 @@ impl AudioState {
         self.predelay_r = DelayLine::new(((PREDELAY_MAX_MS / 1000.0) as f32 * sr) as usize + 8);
         self.diffuser_l = Diffuser::new(0, sr);
         self.diffuser_r = Diffuser::new(1, sr);
-        self.early_l = EarlyReflections::new(sr);
-        self.early_r = EarlyReflections::new(sr);
         self.tank = Tank::new(sr);
         self.pitch_shifter = PitchShifterUp::new(sr);
         self.shimmer_feedback = 0.0;
@@ -353,8 +347,6 @@ impl AudioState {
         self.diffuser_l.reset();
         self.diffuser_r.reset();
         self.tank.reset();
-        self.early_l.reset();
-        self.early_r.reset();
         self.pitch_shifter.reset();
         self.shimmer_feedback = 0.0;
         self.ducker.reset();
@@ -443,7 +435,7 @@ impl AudioState {
 
         // Damping coefficients once per block, a shape control.
         self.tank.set_damping(hf_damping, lf_damping);
-        // Distance rebalances early reflections against the tank.
+        // Distance rebalances the early sound against the tank.
         let er_gain = 1.0 - distance * 0.7;
 
         let n = in_l.len().min(in_r.len()).min(out_l.len()).min(out_r.len());
@@ -477,11 +469,8 @@ impl AudioState {
 
             let diffusion = self.diffusion_smoother.tick();
             let diffuser_length = dsp::diffuser_length_samples(size, diffusion, sr);
-            let diff_l = self.diffuser_l.process(pd_l, diffuser_length);
-            let diff_r = self.diffuser_r.process(pd_r, diffuser_length);
-
-            let er_l = self.early_l.process(pd_l, size) * er_gain;
-            let er_r = self.early_r.process(pd_r, size) * er_gain;
+            let (diff_l, early_l) = self.diffuser_l.process(pd_l, diffuser_length);
+            let (diff_r, early_r) = self.diffuser_r.process(pd_r, diffuser_length);
 
             // Shimmer: last sample's pitch-shifted output joins the tank injection
             // after the diffuser (a one-sample feedback loop, not an ordering bug).
@@ -499,6 +488,10 @@ impl AudioState {
                 channels.iter().skip(1).step_by(2).sum::<f32>() / (NUM_CHANNELS / 2) as f32;
             let tail_l = mono_sum * (1.0 - width) + even_sum * width;
             let tail_r = mono_sum * (1.0 - width) + odd_sum * width;
+            // The early part takes the same blend: Width 0 is mono for it too.
+            let early_mono = 0.5 * (early_l + early_r);
+            let er_l = (early_mono * (1.0 - width) + early_l * width) * er_gain;
+            let er_r = (early_mono * (1.0 - width) + early_r * width) * er_gain;
 
             let shimmer_src = (tail_l + tail_r) * 0.5;
             self.shimmer_feedback = if shimmer_amount > 0.0 {
@@ -518,6 +511,12 @@ impl AudioState {
                 (0.0, 0.0)
             } else {
                 (er_l, er_r)
+            };
+            #[cfg(test)]
+            let (tail_l, tail_r) = if self.tail_muted {
+                (0.0, 0.0)
+            } else {
+                (tail_l, tail_r)
             };
             let wet_l = (er_l + tail_l) * duck_gain;
             let wet_r = (er_r + tail_r) * duck_gain;
@@ -570,8 +569,6 @@ fn new_instance(host: *const ClapHost) -> Plugin {
             ),
             diffuser_l: Diffuser::new(0, sample_rate),
             diffuser_r: Diffuser::new(1, sample_rate),
-            early_l: EarlyReflections::new(sample_rate),
-            early_r: EarlyReflections::new(sample_rate),
             tank: Tank::new(sample_rate),
             pitch_shifter: PitchShifterUp::new(sample_rate),
             shimmer_feedback: 0.0,
@@ -580,6 +577,8 @@ fn new_instance(host: *const ClapHost) -> Plugin {
             snap_glides: false,
             #[cfg(test)]
             early_muted: false,
+            #[cfg(test)]
+            tail_muted: false,
             predelay_smoother: biquad::OnePoleSmoother::new(
                 PARAM_SPECS[PARAM_PREDELAY_MS as usize].default as f32 * 0.001 * sample_rate,
                 PREDELAY_SMOOTH_MS,
@@ -816,7 +815,7 @@ static PLUGIN_INFO: PluginInfo = PluginInfo {
     name: c"Slim Reverb",
     vendor: c"Slimphonic",
     version: c"0.1.0",
-    description: c"An 8-channel feedback delay network reverb with a Hadamard input diffuser, early reflections, frequency-dependent damping, and shimmer",
+    description: c"An 8-channel feedback delay network reverb with a Hadamard input diffuser that also gives the early sound, frequency-dependent damping, and shimmer",
     features: &[c"audio-effect", c"reverb"],
 };
 
@@ -895,8 +894,8 @@ mod tests {
 
     #[test]
     fn an_impulse_produces_a_decaying_tail_consistent_with_its_own_decay_setting() {
-        // Diffusion at 0% and early reflections left out: the ER taps are
-        // sharp spikes, and comparing the first 50ms against 300ms mostly
+        // Diffusion at 0% and the early part left out: it is
+        // sharp arrivals, and comparing the first 50ms against 300ms mostly
         // measured them. Two later windows isolate the tank's decay.
         let mut inst = instance_with_params(
             48_000.0,

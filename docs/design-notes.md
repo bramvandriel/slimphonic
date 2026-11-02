@@ -50,8 +50,9 @@ Letters are chronological. **Done** (`plans/done/`):
   "Capture"), hitpoint slicing, a spectrogram. Comping and elastic
   time/pitch were explicitly scoped out.
 - **K. Reverb** — an 8-line Householder FDN with in-loop damping,
-  modulation, early reflections and shimmer; chosen over a 2-line plate
-  for echo density.
+  modulation and shimmer, fed by per-side Hadamard diffusers whose own
+  tap is the early sound (R1/R1b: no fixed reflection taps); chosen over a
+  2-line plate for echo density.
 - **M. VST3 review** — `crates/vst3_abi` + `vst3_host.rs` (single
   process, same-or-split controller, one stereo bus, notes and pitch
   bend; no GUI or state persistence then; both shipped since, see

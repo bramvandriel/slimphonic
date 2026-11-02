@@ -1,5 +1,6 @@
 //! Small-room behaviour of the input diffuser and tank: the wet impulse response without the
-//! early taps (hard echoes, echo density, tail level), and the listening files Bram judges.
+//! early part (hard echoes, echo density, tail level), the early part on its own (level,
+//! stereo, gaps), and the listening files Bram judges.
 
 use super::*;
 
@@ -274,4 +275,154 @@ fn write_listening_files() {
         );
     }
     write("diffusion_sweep", (l, r));
+}
+
+fn early_only(size: f64, diffusion: f64, distance: f64) -> PluginInstance {
+    let mut inst = instance_with(&[
+        (PARAM_MIX, 100.0),
+        (PARAM_PREDELAY_MS, 0.0),
+        (PARAM_SIZE, size),
+        (PARAM_DIFFUSION, diffusion),
+        (PARAM_DISTANCE, distance),
+        (PARAM_MOD_DEPTH, 0.0),
+    ]);
+    inst.0.parts_mut().1.tail_muted = true;
+    inst
+}
+
+/// Wet energy (dB) of the early part alone on seeded white noise (Distance 20 %, Size 1,
+/// Diffusion 65 %, from 0.3 s on), as the six fixed taps it replaced measured it.
+#[test]
+fn early_energy_matches_todays_level() {
+    const TODAY_DB: f32 = 37.25;
+    let mut seed = 5u32;
+    let x: Vec<f32> = (0..(3.0 * RATE as f32) as usize)
+        .map(|_| 0.25 * noise(&mut seed))
+        .collect();
+    let (l, _) = run(&mut early_only(1.0, 65.0, 20.0), &x);
+    let e: f32 = l[ms(300.0)..].iter().map(|v| v * v).sum();
+    let db = 10.0 * e.log10();
+    eprintln!("early energy {db:.2} dB (today {TODAY_DB})");
+    assert!(
+        (db - TODAY_DB).abs() < 1.5,
+        "early energy {db:.2} dB vs {TODAY_DB}"
+    );
+}
+
+fn run_stereo(inst: &mut PluginInstance, l: &[f32], r: &[f32]) -> (Vec<f32>, Vec<f32>) {
+    let (mut ol, mut or) = (vec![0.0; l.len()], vec![0.0; l.len()]);
+    inst.process_block(l, r, &mut ol, &mut or);
+    (ol, or)
+}
+
+fn noise_vec(seed: u32, n: usize) -> Vec<f32> {
+    let mut s = seed;
+    (0..n).map(|_| 0.25 * noise(&mut s)).collect()
+}
+
+#[test]
+fn early_left_and_right_correlate_below_0_3() {
+    for size in [0.3, 1.0] {
+        let n = ms(50.0);
+        let (l, r) = run_stereo(
+            &mut early_only(size, 65.0, 20.0),
+            &noise_vec(11, n),
+            &noise_vec(12, n),
+        );
+        let dot: f32 = l.iter().zip(&r).map(|(a, b)| a * b).sum();
+        let norm =
+            (l.iter().map(|v| v * v).sum::<f32>() * r.iter().map(|v| v * v).sum::<f32>()).sqrt();
+        eprintln!("early L/R correlation, size {size}: {:.3}", dot / norm);
+        assert!(dot / norm < 0.3, "size {size}: correlation {}", dot / norm);
+    }
+}
+
+#[test]
+fn a_hard_left_input_keeps_its_early_energy_left() {
+    let n = ms(30.0);
+    let silent = vec![0.0f32; n];
+    let (l, r) = run_stereo(&mut early_only(1.0, 65.0, 20.0), &noise_vec(13, n), &silent);
+    let (el, er): (f32, f32) = (l.iter().map(|v| v * v).sum(), r.iter().map(|v| v * v).sum());
+    let ratio = 10.0 * (el / er.max(1e-30)).log10();
+    eprintln!("hard left: right early {ratio:.1} dB below left");
+    assert!(ratio >= 12.0, "right is only {ratio:.1} dB below left");
+}
+
+/// The smallest 10 ms window level in `from..to` relative to the mean (in dB) of the levels of
+/// the windows 10 ms before and after it (windows step by 1 ms).
+fn worst_energy_dip_db(h: &[f32], from: usize, to: usize) -> f32 {
+    let w = ms(10.0);
+    let level = |at: usize| 10.0 * h[at..at + w].iter().map(|v| v * v).sum::<f32>().log10();
+    let mut worst = f32::MAX;
+    for at in (from..to).step_by(ms(1.0)) {
+        worst = worst.min(level(at) - 0.5 * (level(at - w) + level(at + w)));
+    }
+    worst
+}
+
+/// The full wet (early part and tail), 10 ms windows from 15 ms to 50 ms (their neighbours
+/// reach 5..60 ms). At Diffusion 0 the diffuser is a quarter of the tank's first arrival
+/// and the tail starts late, so a gap is allowed there by design; it is only logged.
+#[test]
+fn no_energy_gap_between_early_and_tail() {
+    for diffusion in [0.0, 65.0, 100.0] {
+        for size in [0.3, 1.0] {
+            let mut inst = instance_with(&[
+                (PARAM_MIX, 100.0),
+                (PARAM_PREDELAY_MS, 0.0),
+                (PARAM_SIZE, size),
+                (PARAM_DECAY_S, 2.5),
+                (PARAM_DIFFUSION, diffusion),
+                (PARAM_MOD_DEPTH, 0.0),
+            ]);
+            let h = impulse_response(&mut inst, 0.2);
+            let dip = worst_energy_dip_db(&h, ms(15.0), ms(50.0));
+            eprintln!("energy dip: diffusion {diffusion}, size {size}: {dip:.1} dB");
+            if diffusion > 0.0 {
+                assert!(
+                    dip > -6.0,
+                    "diffusion {diffusion}, size {size}: dip {dip:.1} dB"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn width_zero_is_mono_including_the_early_part() {
+    let n = ms(200.0);
+    let mut inst = instance_with(&[
+        (PARAM_MIX, 100.0),
+        (PARAM_PREDELAY_MS, 0.0),
+        (PARAM_SIZE, 0.6),
+        (PARAM_DECAY_S, 0.8),
+        (PARAM_WIDTH, 0.0),
+    ]);
+    let (l, r) = run_stereo(&mut inst, &noise_vec(21, n), &noise_vec(22, n));
+    let worst = l
+        .iter()
+        .zip(&r)
+        .map(|(a, b)| (a - b).abs())
+        .fold(0.0, f32::max);
+    assert!(l.iter().any(|v| v.abs() > 1e-3), "silent");
+    assert!(worst < 1e-5, "left and right differ by {worst}");
+}
+
+/// The hard-echo bound again on the full wet: the early part adds arrivals to the diffuser's.
+#[test]
+fn no_arrival_stands_14db_above_its_neighbourhood_with_the_early_part_on() {
+    for size in [0.3, 1.0] {
+        let mut inst = instance_with(&[
+            (PARAM_MIX, 100.0),
+            (PARAM_PREDELAY_MS, 0.0),
+            (PARAM_SIZE, size),
+            (PARAM_DECAY_S, 2.5),
+            (PARAM_DIFFUSION, 65.0),
+            (PARAM_MOD_DEPTH, 0.0),
+        ]);
+        let h = impulse_response(&mut inst, 0.2);
+        let worst = worst_arrival_over_neighbourhood_db(&h, 0, ms(150.0));
+        eprintln!("full wet: size {size}: worst arrival {worst:.1} dB");
+        assert!(worst < HARD_ECHO_LIMIT_DB, "size {size}: {worst:.1} dB");
+    }
 }
