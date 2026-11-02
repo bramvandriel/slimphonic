@@ -19,6 +19,7 @@ wav_writer = { path = "../../crates/wav_writer" }
 [dev-dependencies]
 alloc_counter = { path = "../../crates/alloc_counter" }
 clap_test_host = { path = "../../crates/clap_test_host" }
+test_tmp = { path = "../../crates/test_tmp" }
 
 [profile.release]
 opt-level = 2

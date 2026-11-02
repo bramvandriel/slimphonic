@@ -237,6 +237,7 @@ dependencies = [
  "resampling",
  "rt_handoff",
  "sample_asset",
+ "test_tmp",
  "transient_core",
  "warmth",
  "xorshift",
@@ -432,6 +433,10 @@ dependencies = [
  "quote",
  "unicode-ident",
 ]
+
+[[package]]
+name = "test_tmp"
+version = "0.1.0"
 
 [[package]]
 name = "transient_core"

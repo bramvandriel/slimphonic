@@ -13,6 +13,7 @@ name = "audio_decode"
 version = "0.1.0"
 dependencies = [
  "symphonia",
+ "test_tmp",
  "wav_writer",
 ]
 
@@ -269,5 +270,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "test_tmp"
+version = "0.1.0"
+
+[[package]]
+name = "wav_meta"
+version = "0.1.0"
+
+[[package]]
 name = "wav_writer"
 version = "0.1.0"
+dependencies = [
+ "wav_meta",
+]

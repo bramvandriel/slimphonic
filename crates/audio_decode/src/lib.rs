@@ -300,15 +300,12 @@ pub fn decode_mono_or_stereo(path: &Path) -> Result<DecodedAudio, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use test_tmp::TestDir;
 
     fn fixture(name: &str) -> std::path::PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../test_fixtures")
             .join(name)
-    }
-
-    fn temp(name: &str) -> std::path::PathBuf {
-        std::env::temp_dir().join(format!("audio_decode_{name}_{}", std::process::id()))
     }
 
     #[test]
@@ -333,62 +330,60 @@ mod tests {
 
     #[test]
     fn a_stereo_file_stays_stereo_and_three_channels_keep_the_first_two() {
+        let dir = TestDir::new("audio_decode");
         let frames: Vec<f32> = (0..300).map(|i| i as f32 / 1000.0).collect();
-        let stereo = temp("stereo.wav");
+        let stereo = dir.join("stereo.wav");
         wav_writer::write_wav_f32(&stereo, 2, 48_000, &frames).unwrap();
         let d = decode_mono_or_stereo(&stereo).unwrap();
         assert_eq!((d.channels, d.sample_rate), (2, 48_000));
         assert_eq!(d.samples, frames);
         assert_eq!(decode_audio_file(&stereo).unwrap().samples, frames);
 
-        let three = temp("three.wav");
+        let three = dir.join("three.wav");
         wav_writer::write_wav_f32(&three, 3, 48_000, &frames).unwrap();
         let kept: Vec<f32> = frames.chunks(3).flat_map(|f| [f[0], f[1]]).collect();
         let d = decode_mono_or_stereo(&three).unwrap();
         assert_eq!(d.channels, 2);
         assert_eq!(d.samples, kept);
         assert_eq!(decode_audio_file(&three).unwrap().samples, kept);
-        std::fs::remove_file(stereo).ok();
-        std::fs::remove_file(three).ok();
     }
 
     #[test]
     fn a_file_with_no_audio_is_an_error() {
-        let empty = temp("empty.wav");
+        let dir = TestDir::new("audio_decode");
+        let empty = dir.join("empty.wav");
         wav_writer::write_wav_f32(&empty, 2, 48_000, &[]).unwrap();
         assert!(decode_mono_or_stereo(&empty).is_err());
-        let junk = temp("junk.wav");
+        let junk = dir.join("junk.wav");
         std::fs::write(&junk, b"not audio at all").unwrap();
         assert!(decode_mono_or_stereo(&junk).is_err());
         assert!(decode_audio_file(&junk).is_err());
-        std::fs::remove_file(empty).ok();
-        std::fs::remove_file(junk).ok();
     }
 
     #[test]
     fn a_truncated_file_keeps_what_decoded() {
+        let dir = TestDir::new("audio_decode");
         let frames: Vec<f32> = (0..20_000).map(|i| (i as f32 * 0.001).sin()).collect();
-        let path = temp("truncated.wav");
+        let path = dir.join("truncated.wav");
         wav_writer::write_wav_f32(&path, 2, 48_000, &frames).unwrap();
         let bytes = std::fs::read(&path).unwrap();
         std::fs::write(&path, &bytes[..bytes.len() / 2]).unwrap();
         let d = decode_mono_or_stereo(&path).unwrap();
         assert!(!d.samples.is_empty() && d.samples.len() < frames.len());
         assert_eq!(&d.samples[..], &frames[..d.samples.len()]);
-        std::fs::remove_file(path).ok();
     }
 
     #[test]
     fn non_finite_samples_decode_as_silence() {
+        let dir = TestDir::new("audio_decode");
         let frames = [0.5, f32::NAN, f32::INFINITY, -0.25, f32::NEG_INFINITY, 0.1];
-        let path = temp("non_finite.wav");
+        let path = dir.join("non_finite.wav");
         wav_writer::write_wav_f32(&path, 2, 48_000, &frames).unwrap();
         let expected = [0.5, 0.0, 0.0, -0.25, 0.0, 0.1];
         let d = decode_mono_or_stereo(&path).unwrap();
         assert_eq!((d.samples, d.non_finite_samples), (expected.to_vec(), 3));
         let d = decode_audio_file(&path).unwrap();
         assert_eq!((d.samples, d.non_finite_samples), (expected.to_vec(), 3));
-        std::fs::remove_file(path).ok();
     }
 
     #[test]

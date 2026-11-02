@@ -1104,11 +1104,8 @@ mod capture_tests {
         }
     }
 
-    fn temp_dir(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("slim_recorder_{name}_{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        dir
+    fn temp_dir(name: &str) -> test_tmp::TestDir {
+        test_tmp::TestDir::new(&format!("slim_recorder_{name}"))
     }
 
     /// 10 s of blocks carrying a counting ramp into a small ring while the
@@ -1176,7 +1173,6 @@ mod capture_tests {
         assert!(overruns > 0 && silent > 0, "the writer really fell behind");
         assert!(real > 0);
         drop(plugin);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Recording into a ring that keeps overflowing, plus the pre-roll:
@@ -1216,7 +1212,6 @@ mod capture_tests {
         plugin.process(&mut l, &mut r, true);
         let _ = plugin.wait_for_take();
         drop(plugin);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Capture empties the pre-roll (`snapshot_floor`): a second snapshot
@@ -1300,6 +1295,5 @@ mod capture_tests {
         assert_eq!(second.len(), 256, "the next take is mono");
         assert!(second.iter().all(|&v| v == -0.125), "the sum of both sides");
         drop(plugin);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -12,6 +12,7 @@ symphonia = { version = "0.5", features = ["aiff", "mp3", "aac", "isomp4"] }
 
 [dev-dependencies]
 wav_writer = { path = "../wav_writer" }
+test_tmp = { path = "../test_tmp" }
 
 # Standalone workspace root: referenced by path from the main binary and
 # from the bundled plugins, which are separate Cargo projects.

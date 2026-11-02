@@ -4,12 +4,9 @@ fn regions(text: &str) -> Vec<SfzRegion> {
     parse(text).regions
 }
 
-/// A directory of its own under the temp dir, emptied first.
-fn temp_dir(name: &str) -> std::path::PathBuf {
-    let dir = std::env::temp_dir().join(format!("sfz_{name}_{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
+/// A directory of its own under the temp dir, removed when dropped.
+fn temp_dir(name: &str) -> test_tmp::TestDir {
+    test_tmp::TestDir::new(&format!("sfz_{name}"))
 }
 
 #[test]
@@ -383,7 +380,6 @@ fn include_pulls_in_another_files_own_content() {
     let r = parse_file(&dir.join("main.sfz")).unwrap().regions;
     assert_eq!(r.len(), 1);
     assert_eq!(r[0].sample, "kick.wav");
-    std::fs::remove_dir_all(&dir).ok();
 }
 
 #[test]
@@ -409,7 +405,6 @@ fn include_and_define_compose_the_way_the_real_tchimera_kit_uses_them() {
         Some(36),
         "the <group>'s key= applies to the included region"
     );
-    std::fs::remove_dir_all(&dir).ok();
 }
 
 #[test]
@@ -426,7 +421,6 @@ fn parse_file_tolerates_a_missing_nested_include_and_latin1_bytes() {
     let r = parse_file(&dir.join("main.sfz")).unwrap().regions;
     assert_eq!(r.len(), 1);
     assert_eq!(r[0].sample, "kick.wav");
-    std::fs::remove_dir_all(&dir).ok();
 }
 
 #[test]

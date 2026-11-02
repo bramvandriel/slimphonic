@@ -211,6 +211,7 @@ dependencies = [
  "rt_handoff",
  "sample_asset",
  "stretch",
+ "test_tmp",
 ]
 
 [[package]]
@@ -403,6 +404,10 @@ dependencies = [
  "quote",
  "unicode-ident",
 ]
+
+[[package]]
+name = "test_tmp"
+version = "0.1.0"
 
 [[package]]
 name = "unicode-ident"

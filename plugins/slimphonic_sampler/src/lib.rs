@@ -2373,8 +2373,7 @@ mod handoff_tests {
     fn loading_while_processing_is_safe_and_the_last_load_wins() {
         let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
         let live_before = LIVE_SWAPS.load(Ordering::Relaxed);
-        let dir = std::env::temp_dir().join(format!("slim_sampler_handoff_{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = test_tmp::TestDir::new("slim_sampler_handoff");
         let wav_a = dir.join("a.wav");
         let wav_b = dir.join("b.wav");
         write_wav(&wav_a, 3_000, 8_000);
@@ -2458,7 +2457,6 @@ mod handoff_tests {
             live_before,
             "no SamplerSwap leaked"
         );
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Installing a new sample in `process`, and `reset`, neither allocate
@@ -2853,16 +2851,7 @@ mod handoff_tests {
     #[test]
     fn state_round_trips_every_param_and_the_path() {
         let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
-        let dir =
-            std::env::temp_dir().join(format!("slimphonic_sampler_rt_{}", std::process::id()));
-        struct Cleanup(std::path::PathBuf);
-        impl Drop for Cleanup {
-            fn drop(&mut self) {
-                let _ = std::fs::remove_dir_all(&self.0);
-            }
-        }
-        let _cleanup = Cleanup(dir.clone());
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = test_tmp::TestDir::new("slimphonic_sampler_rt");
         let wav = dir.join("a.wav");
         write_wav(&wav, 480, 1000);
         let path = wav.to_str().unwrap();

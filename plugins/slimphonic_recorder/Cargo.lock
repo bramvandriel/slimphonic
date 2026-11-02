@@ -38,9 +38,21 @@ dependencies = [
  "clap_plugin_support",
  "clap_test_host",
  "rt_handoff",
+ "test_tmp",
  "wav_writer",
 ]
 
 [[package]]
+name = "test_tmp"
+version = "0.1.0"
+
+[[package]]
+name = "wav_meta"
+version = "0.1.0"
+
+[[package]]
 name = "wav_writer"
 version = "0.1.0"
+dependencies = [
+ "wav_meta",
+]

@@ -472,11 +472,12 @@ impl WavFile {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use test_tmp::TestDir;
 
     #[test]
     fn truncating_keeps_the_first_frames_and_fixes_the_header() {
-        let path =
-            std::env::temp_dir().join(format!("wav_writer_truncate_{}.wav", std::process::id()));
+        let dir = TestDir::new("wav_writer");
+        let path = dir.join("truncate.wav");
         let mut file = WavFile::create(&path, 2, 48_000).unwrap();
         let samples: Vec<f32> = (0..20).map(|i| i as f32).collect();
         file.append_samples(&samples, &mut Vec::new()).unwrap();
@@ -486,11 +487,6 @@ mod tests {
         let bytes = std::fs::read(&path).unwrap();
         assert_eq!(bytes.len() as u64, WAV_HEADER_LEN + 4 * 2 * 4);
         assert_eq!(&bytes[..44], &header_bytes(2, 48_000, 4 * 2 * 4));
-        let _ = std::fs::remove_file(&path);
-    }
-
-    fn temp(name: &str) -> std::path::PathBuf {
-        std::env::temp_dir().join(format!("wav_writer_{name}_{}.wav", std::process::id()))
     }
 
     /// The bytes the app's and the Recorder's hand-rolled writers produced.
@@ -523,8 +519,9 @@ mod tests {
     /// Streaming and one-shot writes of the same samples are the same file.
     #[test]
     fn a_finalized_wav_file_equals_the_one_shot_write() {
+        let dir = TestDir::new("wav_writer");
         let samples: Vec<f32> = (0..1000).map(|i| (i as f32 * 0.01).sin()).collect();
-        let streamed = temp("streamed");
+        let streamed = dir.join("streamed.wav");
         let mut file = WavFile::create(&streamed, 2, 44_100).unwrap();
         let mut scratch = Vec::new();
         for chunk in samples.chunks(130) {
@@ -532,20 +529,19 @@ mod tests {
         }
         assert_eq!(file.frames_written(), 500);
         file.finalize();
-        let one_shot = temp("one_shot");
+        let one_shot = dir.join("one_shot.wav");
         write_wav_f32(&one_shot, 2, 44_100, &samples).unwrap();
         assert_eq!(
             std::fs::read(&streamed).unwrap(),
             std::fs::read(&one_shot).unwrap()
         );
-        std::fs::remove_file(streamed).ok();
-        std::fs::remove_file(one_shot).ok();
     }
 
     /// Before the final header, the file is valid up to the last flush.
     #[test]
     fn flush_header_covers_everything_appended_so_far() {
-        let path = temp("flushed");
+        let dir = TestDir::new("wav_writer");
+        let path = dir.join("flushed.wav");
         let mut file = WavFile::create(&path, 1, 8_000).unwrap();
         let mut scratch = Vec::new();
         file.append_samples(&[0.5; 10], &mut scratch).unwrap();
@@ -555,7 +551,6 @@ mod tests {
         assert_eq!(&bytes[40..44], &40u32.to_le_bytes(), "10 frames flushed");
         assert_eq!(bytes.len(), 44 + 14 * 4, "the later samples are on disk");
         drop(file);
-        std::fs::remove_file(path).ok();
     }
 
     /// A minimal RIFF walk: (chunk id, payload) in file order.
@@ -619,7 +614,8 @@ mod tests {
 
     #[test]
     fn the_info_chunk_carries_the_tags_and_pads_odd_strings() {
-        let path = temp("tags");
+        let dir = TestDir::new("wav_writer");
+        let path = dir.join("tags.wav");
         write_wav_pcm(&path, 1, 48_000, 16, &[1, -2, 3], &TAGS).unwrap();
         let bytes = std::fs::read(&path).unwrap();
         let all = chunks(&bytes);
@@ -637,12 +633,12 @@ mod tests {
         // "Sunrise" + NUL is 8 bytes (even), "Bram" + NUL is 5: padded.
         assert_eq!(all[1].1.len() % 2, 0);
         assert!(all[1].1.len() > 4 + 3 * 8 + 8 + 5 + 15);
-        std::fs::remove_file(path).ok();
     }
 
     #[test]
     fn untagged_files_have_no_list_chunk_and_odd_data_is_padded() {
-        let path = temp("odd");
+        let dir = TestDir::new("wav_writer");
+        let path = dir.join("odd.wav");
         // Three 24-bit mono samples: 9 data bytes.
         write_wav_pcm(&path, 1, 44_100, 24, &[1, 2, 3], &WavTags::default()).unwrap();
         let bytes = std::fs::read(&path).unwrap();
@@ -650,14 +646,14 @@ mod tests {
         assert_eq!(all.len(), 2);
         assert_eq!(all[1].1.len(), 9);
         assert_eq!(bytes.len() % 2, 0);
-        std::fs::remove_file(path).ok();
     }
 
     #[test]
     fn a_tagged_float_copy_keeps_the_audio_bit_exact_and_puts_list_before_data() {
+        let dir = TestDir::new("wav_writer");
         let samples: Vec<f32> = (0..3001).map(|n| (n as f32 * 0.37).sin() * 0.9).collect();
-        let src = temp("copy_src");
-        let dst = temp("copy_dst");
+        let src = dir.join("copy_src.wav");
+        let dst = dir.join("copy_dst.wav");
         write_wav_f32(&src, 1, 44_100, &samples).unwrap();
         copy_float_wav_with_tags(&src, &dst, &TAGS).unwrap();
         let bytes = std::fs::read(&dst).unwrap();
@@ -674,14 +670,13 @@ mod tests {
         // No tags: the plain file back, byte for byte.
         copy_float_wav_with_tags(&src, &dst, &WavTags::default()).unwrap();
         assert_eq!(std::fs::read(&src).unwrap(), std::fs::read(&dst).unwrap());
-        std::fs::remove_file(src).ok();
-        std::fs::remove_file(dst).ok();
     }
 
     #[test]
     fn a_streamed_tagged_float_file_decodes_bit_exact_with_its_tags_first() {
+        let dir = TestDir::new("wav_writer");
         let samples: Vec<f32> = (0..2000).map(|n| (n as f32 * 0.11).cos() * 0.8).collect();
-        let path = temp("float_streamed");
+        let path = dir.join("float_streamed.wav");
         let mut file = PcmWavFile::create_float(&path, 2, 48_000, &TAGS).unwrap();
         for chunk in samples.chunks(77) {
             file.append_f32(chunk).unwrap();
@@ -694,13 +689,13 @@ mod tests {
         let back = audio_decode::decode_audio_file(&path).unwrap();
         assert_eq!(back.samples, samples);
         assert_eq!(back.sample_rate, 48_000);
-        std::fs::remove_file(path).ok();
     }
 
     /// Writes the range's edges and a ramp, reads them back through
     /// symphonia: the same integers, bit for bit.
     #[test]
     fn pcm_wavs_decode_bit_exact_through_symphonia() {
+        let dir = TestDir::new("wav_writer");
         for bits in [16u16, 24] {
             let max = (1i32 << (bits - 1)) - 1;
             let mut samples = vec![0, 1, -1, max, -max - 1, max - 1, -max];
@@ -708,9 +703,9 @@ mod tests {
             if samples.len() % 2 == 1 {
                 samples.push(5);
             }
-            let one_shot = temp(&format!("rt_oneshot_{bits}"));
+            let one_shot = dir.join(format!("rt_oneshot_{bits}.wav"));
             write_wav_pcm(&one_shot, 2, 44_100, bits, &samples, &TAGS).unwrap();
-            let streamed = temp(&format!("rt_streamed_{bits}"));
+            let streamed = dir.join(format!("rt_streamed_{bits}.wav"));
             let mut file = PcmWavFile::create(&streamed, 2, 44_100, bits, &TAGS).unwrap();
             for chunk in samples.chunks(100) {
                 file.append_samples(chunk).unwrap();
@@ -726,17 +721,15 @@ mod tests {
             let scale = (1u64 << (bits - 1)) as f32;
             let back: Vec<i32> = decoded.samples.iter().map(|s| (s * scale) as i32).collect();
             assert_eq!(back, samples, "{bits}-bit");
-            std::fs::remove_file(one_shot).ok();
-            std::fs::remove_file(streamed).ok();
         }
     }
 
     #[test]
     fn out_of_range_samples_clamp() {
-        let path = temp("clamp");
+        let dir = TestDir::new("wav_writer");
+        let path = dir.join("clamp.wav");
         write_wav_pcm(&path, 1, 8_000, 16, &[40_000, -40_000], &WavTags::default()).unwrap();
         let bytes = std::fs::read(&path).unwrap();
         assert_eq!(&bytes[44..48], &[0xff, 0x7f, 0x00, 0x80]);
-        std::fs::remove_file(path).ok();
     }
 }

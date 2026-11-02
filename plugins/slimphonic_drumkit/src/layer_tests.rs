@@ -31,12 +31,8 @@ fn dc_wav(dir: &std::path::Path, level: f32) -> String {
     path.to_str().unwrap().to_string()
 }
 
-fn temp_dir(tag: &str) -> std::path::PathBuf {
-    let dir =
-        std::env::temp_dir().join(format!("slim_drumkit_layers_{tag}_{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
+fn temp_dir(tag: &str) -> test_tmp::TestDir {
+    test_tmp::TestDir::new(&format!("slim_drumkit_layers_{tag}"))
 }
 
 /// A layer at full gain whatever the velocity, so levels compare exactly.

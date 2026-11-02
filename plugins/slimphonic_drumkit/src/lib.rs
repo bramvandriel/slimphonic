@@ -2449,10 +2449,8 @@ mod handoff_tests {
         std::fs::write(path, bytes).unwrap();
     }
 
-    fn temp_dir(tag: &str) -> std::path::PathBuf {
-        let dir = std::env::temp_dir().join(format!("slim_drumkit_{tag}_{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        dir
+    fn temp_dir(tag: &str) -> test_tmp::TestDir {
+        test_tmp::TestDir::new(&format!("slim_drumkit_{tag}"))
     }
 
     /// `clap.note-name` reports only pads with a sample or a name of their
@@ -2489,7 +2487,6 @@ mod handoff_tests {
         );
         assert!(plugin.set_pad_name(1, ""));
         assert_eq!(plugin.note_name(1), None, "no sample, no name: hidden");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Clearing a pad drops its sample and its name from the kit and from
@@ -2508,7 +2505,6 @@ mod handoff_tests {
         assert_eq!(plugin.note_name(3), None);
         assert!(plugin.note_names().is_empty());
         assert!(!plugin.clear_pad(MAX_PADS as u32));
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// A pad's own name survives a state save and load, sample or not.
@@ -2537,7 +2533,6 @@ mod handoff_tests {
         // A state without names clears the old ones.
         assert!(reloaded.state_load(&reloaded.state_blob(&[""; PAD_COUNT])));
         assert!(reloaded.note_names().is_empty());
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// A loaded state with no sample on a pad, or a sample file that can't
@@ -2606,7 +2601,6 @@ mod handoff_tests {
             None,
             "a later state load that works"
         );
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// The pad Volume knob runs -30..+6 dB; a saved state outside that clamps on load.
@@ -2739,7 +2733,6 @@ mod handoff_tests {
             live_before,
             "no PadSwap leaked"
         );
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// A 70 Hz decaying kick on pad 0, a hit every 47 blocks of 256, the
@@ -2790,7 +2783,6 @@ mod handoff_tests {
             let h = (h ^ l.to_bits() as u64).wrapping_mul(0x100_0000_01b3);
             (h ^ r.to_bits() as u64).wrapping_mul(0x100_0000_01b3)
         });
-        let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(hash, 0x2223_82ec_155c_f1cb);
     }
 
@@ -2830,7 +2822,6 @@ mod handoff_tests {
         for i in 0..playback.len() - extra {
             assert_eq!(rendered[i + extra], playback[i], "frame {i}");
         }
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// With Warmth on, the offline render lines up with the playback one at
@@ -2854,7 +2845,6 @@ mod handoff_tests {
             .min_by(|&a, &b| error_at(a).total_cmp(&error_at(b)))
             .unwrap();
         assert_eq!(best, warmth::OVERSAMPLED_LATENCY as usize);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// The oversampled Warmth neither allocates nor frees in `process`.
@@ -2882,7 +2872,6 @@ mod handoff_tests {
         }
         assert_eq!(alloc_counter::thread_alloc_count(), allocs, "allocations");
         assert_eq!(alloc_counter::thread_free_count(), frees, "frees");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// A render-mode change while active asks the host to restart, and the
@@ -2961,7 +2950,6 @@ mod handoff_tests {
             );
             assert!(a - b >= 10.0, "bin {k0}: playback {a} dB vs 2x {b} dB");
         }
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Warmth colours the kit without turning it up: a kick-like hit
@@ -3012,7 +3000,6 @@ mod handoff_tests {
             "Warmth 100 moved the level {delta:+.2} dB"
         );
         assert!(dry != warm, "Warmth 100 changed nothing");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Installing a pad sample in `process`, and `reset`, neither allocate
@@ -3050,7 +3037,6 @@ mod handoff_tests {
             "asked to collect"
         );
         plugin.on_main_thread();
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// A Drum Kit whose first pad holds a second of noise, installed by one
@@ -3091,7 +3077,6 @@ mod handoff_tests {
             "installed"
         );
         plugin.on_main_thread();
-        let _ = std::fs::remove_dir_all(&dir);
         plugin
     }
 
@@ -3754,7 +3739,6 @@ mod handoff_tests {
         let (mut l, mut r) = (vec![0.0f32; 256], vec![0.0f32; 256]);
         plugin.process(None, &mut l, &mut r, &[]);
         plugin.on_main_thread();
-        let _ = std::fs::remove_dir_all(&dir);
         plugin
     }
 

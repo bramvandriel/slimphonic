@@ -1,0 +1,10 @@
+[package]
+name = "test_tmp"
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+publish = false
+
+# Test-only: a dev-dependency of the crates and plugins whose tests write
+# files. Standalone workspace root, like every crate.
+[workspace]
