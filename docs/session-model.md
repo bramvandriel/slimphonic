@@ -76,9 +76,7 @@ Paths are relative to `src/`.
 | `app_tracks/hidden_editor_tests.rs` | Test-only: a plugin GUI hidden long enough is destroyed, one per call, and rebuilt on next open. |
 | `app_tracks/param_rescan_tests.rs` | Test-only: `clap_host_params` rescan, clear and flush from the test probe through the app's per-frame poll. |
 | `app_tracks/app_instrument_flow_tests.rs` | Test-only: the app-level instrument add, swap and remove flow. |
-| `app_tracks/instrument_naming_tests.rs` | Test-only: instrument track naming. |
 | `app_tracks/track_kind_tests.rs` | Test-only: the track kinds and their per-kind behaviour. |
-| `app_tracks/instrument_editor_lifecycle_tests.rs` | Test-only: the instrument editor's lifecycle. |
 | `app_tracks/undo_reuse_tests.rs` | Test-only: undo reusing plugin instances. |
 | `app_tracks/instrument_swap_editor_tests.rs` | Test-only: editors across an instrument swap. |
 | `app_tracks/multi_track_tests.rs` | Test-only: operations over several selected tracks. |

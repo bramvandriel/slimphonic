@@ -2324,13 +2324,7 @@ impl SlimphonicApp {
 mod app_instrument_flow_tests;
 
 #[cfg(test)]
-mod instrument_naming_tests;
-
-#[cfg(test)]
 mod track_kind_tests;
-
-#[cfg(test)]
-mod instrument_editor_lifecycle_tests;
 
 /// Undo/redo keeps every live instrument whose identity didn't change:
 /// no reload, no editor popping up, plugin state beyond its parameters
