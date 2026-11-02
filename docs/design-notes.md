@@ -2060,6 +2060,16 @@ Added the same evening: a `manual-link` entry
     G2 `54a41503` (Keys Keep Tempo, opt-in; shelved in the 20261029 review fixes,
     see that entry).
   - **Not built:** slicing, and crop rendering (dropped by Bram).
+- **20261101. MPE input and per-note curves** (`plans/20261101.MpeInput.md` v3, reviewed twice;
+  Bram answered D1–D5 as recommended; built M1a, M2, M1b, M3, M6, M4a, M4b, M5 2026-11-01..03).
+  Shipped: live notes carry their MIDI channel; an MPE switch per device (also set by the
+  device's MPE configuration message), member-channel bend, pressure and CC74 become per-note
+  Tuning, Pressure and the new Brightness expression, poly aftertouch per-note pressure; Tuning
+  ±48 st (Groovebox ±12); a MIDI take records curves (thinned, at most 512 points); the `.mid`
+  keeps them as MPE; placed notes play their curve points mid-note, admitted after notes in every
+  note queue (`note_input::admit`, `bench_expression_block`); the piano roll draws a note's curve
+  in its lane, a drag moves the whole curve (D4), shortening truncates it. Not shipped: VST3 MPE
+  (D5), drawing or editing single curve points, curve-aware swing.
 - **20261031. Browser tree and Manage plugins** (Bram's asks, no plan file). The Samples and
   Clips tabs tidied (broom on the Project heading, a Libraries heading); the Instruments and
   Effects tabs became one tree each (Native, Discovered, From web with Editor's picks / All

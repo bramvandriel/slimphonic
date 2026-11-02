@@ -157,7 +157,9 @@ wrapper bar offers it now; it waits for a Browser preset drop or picker.
 - **Note expressions ride right after the note-on.** `Instrument::note_expression_at`
   queues a `QueuedKind::Expression`, sent as `CLAP_EVENT_NOTE_EXPRESSION` at the note-on's
   offset with `note_id` -1 (pan mapped `(pan + 1) / 2` to CLAP's 0..1, tuning in semitones,
-  pressure 0..1); a MIDI-dialect port drops it. The note-off velocity is the note's release
+  pressure and brightness 0..1); a placed note's mid-note curve points follow at their own
+  frames while the note holds its voice (`src/audio/CLAUDE.md`, "Mid-note expression points"),
+  and live MPE input arrives flagged `CLAP_EVENT_IS_LIVE`; a MIDI-dialect port drops them. The note-off velocity is the note's release
   velocity / 127 for a placed note or audition (64 default; it used to be 0, and a live key's note-off still is). A placed note queues up to five
   events; the instrument's `pending` and event list are sized `NOTE_EVENT_ROOM`
   (`note_input.rs`: the block capacity plus room for every release, `admit`) plus its params. Tests: `note_expression_tests.rs` against the fake plugin.
