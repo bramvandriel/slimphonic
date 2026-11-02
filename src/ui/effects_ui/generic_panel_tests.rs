@@ -1,5 +1,9 @@
+//! Test-only: the one generic panel: parameter order, rows, control list, many parameters, keep-on-one-core.
+
 use super::*;
+use crate::app_tracks::OneCore;
 use crate::ui::panel_probe::probe_controls_from;
+use std::cell::Cell;
 
 /// The texts of one frame of the panel and what it drew.
 fn draw(
@@ -348,4 +352,450 @@ fn the_test_note_button_is_for_instruments_only() {
         !without.iter().any(|t| t.contains("Test Note")),
         "{without:?}"
     );
+}
+
+mod generic_control_list {
+    use super::*;
+    use crate::clap_host::{instantiate, plugins_in_file, ClapEffect};
+    use std::cell::RefCell;
+
+    fn plugin(dir: &str, file: &str) -> crate::clap_host::ClapPluginInfo {
+        let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("plugins")
+            .join(dir)
+            .join(file);
+        plugins_in_file(&path)
+            .unwrap_or_default()
+            .into_iter()
+            .next()
+            .expect("committed")
+    }
+
+    fn probe() -> (Box<dyn effects::Effect>, Vec<effects::EffectControl>) {
+        instantiate(
+            &plugin("slimphonic_test_probe", "test_probe.clap"),
+            48_000,
+            512,
+        )
+        .expect("loads")
+    }
+
+    fn draw(
+        controls: &[effects::EffectControl],
+        main: Option<&RefCell<&mut crate::clap_host::ClapMainThread>>,
+        frames: usize,
+    ) -> DrawnRows {
+        let call_main = |f: &mut dyn FnMut(&mut dyn crate::plugin_gui::NativeGui)| {
+            f(&mut **main.unwrap().borrow_mut());
+        };
+        let ctx = crate::fonts::context();
+        let mut drawn = DrawnRows::default();
+        for frame in 0..frames {
+            let input = egui::RawInput {
+                time: Some(frame as f64 * 0.05),
+                ..Default::default()
+            };
+            let _ = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    drawn = generic_control_list(
+                        ui,
+                        controls,
+                        &|_| false,
+                        main.map(|_| &call_main as MainThreadCall),
+                        false,
+                    );
+                });
+            });
+        }
+        drawn
+    }
+
+    #[test]
+    fn each_flag_gets_its_widget_and_hidden_is_skipped_without_renumbering() {
+        let (_effect, controls) = probe();
+        let drawn = draw(&controls, None, 2);
+        use RowKind::*;
+        assert_eq!(
+            drawn.rows,
+            [
+                (0, Slider),
+                (2, ReadOnly),
+                (3, Bypass),
+                (4, Slider),
+                (5, Stepped),
+                (6, Stepped),
+                (7, Stepped),
+                (8, Stepped),
+                (9, Stepped),
+                (10, Stepped),
+                (11, Stepped)
+            ],
+            "index 1 (Hidden) is absent, every other row keeps its index"
+        );
+        assert_eq!(controls.len(), 12);
+        assert_eq!(&*controls[1].name(), "Hidden");
+        assert_eq!(&*controls[6].name(), "Shape");
+    }
+
+    #[test]
+    fn modules_become_headers_and_a_moduleless_plugin_stays_flat() {
+        let (_effect, controls) = probe();
+        let drawn = draw(&controls, None, 1);
+        assert_eq!(
+            drawn.headers,
+            ["Probe/Flags", "Probe/Enum", "Probe/Control"]
+        );
+        let plain: Vec<_> = ["A", "B"]
+            .iter()
+            .map(|n| {
+                effects::EffectControl::new(
+                    n.to_string(),
+                    Arc::new(crate::atomic_value::AtomicF32::new(0.0)),
+                    0.0,
+                    1.0,
+                    0.0,
+                )
+            })
+            .collect();
+        let drawn = draw(&plain, None, 1);
+        assert!(drawn.headers.is_empty());
+        assert_eq!(drawn.rows.len(), 2);
+    }
+
+    #[test]
+    fn an_enum_shows_the_plugin_text_and_asks_once_per_value() {
+        let (mut effect, controls) = probe();
+        let main = effect
+            .as_any_mut()
+            .downcast_mut::<ClapEffect>()
+            .unwrap()
+            .main_thread_mut()
+            .unwrap();
+        controls[6].value.set(1.0);
+        assert_eq!(main.param_text(6, 1.0).as_deref(), Some("Saw"));
+        assert_eq!(main.param_text(6, 1.0).as_deref(), Some("Saw"));
+        assert_eq!(main.text_queries, 1, "the second ask is a compare");
+        assert_eq!(main.param_text(6, 2.0).as_deref(), Some("Square"));
+        assert_eq!(main.text_queries, 2, "a new value is asked once");
+        let cell = RefCell::new(main);
+        draw(&controls, Some(&cell), 1);
+        let after_one_frame = cell.borrow().text_queries;
+        draw(&controls, Some(&cell), 4);
+        assert_eq!(
+            cell.borrow().text_queries,
+            after_one_frame,
+            "more frames over unchanged values ask the plugin nothing"
+        );
+    }
+
+    #[test]
+    fn the_parametric_eq_type_param_shows_its_names() {
+        let (mut effect, controls) = instantiate(
+            &plugin("slimphonic_parametric_eq", "parametric_eq.clap"),
+            48_000,
+            512,
+        )
+        .expect("loads");
+        let index = controls
+            .iter()
+            .position(|c| c.has_name("Band 1 Type"))
+            .expect("Band 1 Type");
+        assert!(row_kind(controls[index].flags()) == RowKind::Stepped);
+        let main = effect
+            .as_any_mut()
+            .downcast_mut::<ClapEffect>()
+            .unwrap()
+            .main_thread_mut()
+            .unwrap();
+        assert_eq!(main.param_text(index, 0.0).as_deref(), Some("Off"));
+        assert_eq!(main.param_text(index, 5.0).as_deref(), Some("Peaking"));
+    }
+}
+
+#[test]
+fn value_text_keeps_at_most_five_decimals_and_fits_the_sample() {
+    assert_eq!(value_number_text(120.0), "120");
+    assert_eq!(value_number_text(4.986751234), "4.98675");
+    assert_eq!(value_number_text(0.5), "0.5");
+    assert_eq!(value_box_text("4.986751234 ms"), "4.98675 ms");
+    assert_eq!(
+        value_box_text("82 % ~4.5:1"),
+        "82 % ~4.5:1",
+        "the sample fits whole"
+    );
+    assert_eq!(
+        value_box_text("1.2.3456789"),
+        "1.2.34567",
+        "each decimal run"
+    );
+    assert_eq!(value_box_text("Very long plugin text"), "Very long …");
+}
+
+/// A long value can't widen its row: every row's widget column and
+/// value box keep the same edges whatever the value reads.
+#[test]
+fn a_long_value_keeps_the_rows_lined_up() {
+    let control = |name: &str, value: f32, max: f32| {
+        effects::EffectControl::new(
+            name.to_string(),
+            Arc::new(crate::atomic_value::AtomicF32::new(value)),
+            0.0,
+            max,
+            value,
+        )
+    };
+    let controls = [
+        control("Beats Per Minute", 120.0, 200.0),
+        control("Chorus Delay 1", 4.986_751, 10.0),
+        control("Ratio", 1_234.567_9, 100_000.0),
+    ];
+    let ctx = crate::fonts::context();
+    let mut rects = Vec::new();
+    let mut value_width = 0.0;
+    for _ in 0..2 {
+        rects.clear();
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                value_width = generic_value_width(ui);
+                for c in &controls {
+                    rects.push(generic_control_row(ui, c, None));
+                }
+            });
+        });
+    }
+    let first = rects[0];
+    for r in &rects {
+        assert!((r.widget.left() - first.widget.left()).abs() < 0.5, "{r:?}");
+        assert!(
+            (r.widget.right() - first.widget.right()).abs() < 0.5,
+            "{r:?}"
+        );
+    }
+    assert!(
+        first.widget.width()
+            <= GENERIC_SLIDER_WIDTH + ctx.style().spacing.item_spacing.x + value_width + 0.5,
+        "the column holds the rail and one fixed box: {first:?}"
+    );
+}
+
+/// Right-clicks a generic row; returns how often it reached the plugin's
+/// main thread (the value's text every frame, the param's menu on the
+/// right-click).
+fn right_click_row(with_menu: bool) -> usize {
+    let control = effects::EffectControl::new(
+        "Cutoff".to_string(),
+        Arc::new(crate::atomic_value::AtomicF32::new(0.5)),
+        0.0,
+        1.0,
+        0.5,
+    );
+    let calls = Cell::new(0);
+    let call_main = |_: &mut dyn FnMut(&mut dyn crate::plugin_gui::NativeGui)| {
+        calls.set(calls.get() + 1);
+    };
+    let ctx = crate::fonts::context();
+    let pos = egui::pos2(20.0, 10.0);
+    for (frame, pressed) in [None, Some(true), Some(false), None, None]
+        .into_iter()
+        .enumerate()
+    {
+        let mut events = vec![egui::Event::PointerMoved(pos)];
+        if let Some(pressed) = pressed {
+            events.push(egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Secondary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            });
+        }
+        let input = egui::RawInput {
+            time: Some(frame as f64 * 0.05),
+            events,
+            ..Default::default()
+        };
+        let _ = ctx.run(input, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                let plugin = PluginRow {
+                    index: 3,
+                    call_main: &call_main,
+                    context_menu: with_menu,
+                };
+                generic_control_row(ui, &control, Some(plugin));
+            });
+        });
+    }
+    calls.get()
+}
+
+/// The `clap.context-menu` a generic effect row had, every generic row
+/// (a CLAP instrument's too) now gets through the one row widget.
+#[test]
+fn a_right_click_asks_the_plugin_for_the_param_menu() {
+    assert!(right_click_row(true) > right_click_row(false));
+}
+
+/// A stepped VST3 param (normalized 0..1, `stepCount` 4) dragged across
+/// its slider reaches exactly its five values (the review's C3: a step
+/// of 1 reached only the ends).
+#[test]
+fn a_four_step_param_reaches_all_five_values() {
+    let control = effects::EffectControl::new(
+        "Mode".to_string(),
+        Arc::new(crate::atomic_value::AtomicF32::new(0.0)),
+        0.0,
+        1.0,
+        0.0,
+    )
+    .with_meta(effects::ControlMeta {
+        flags: effects::ControlFlags::from_vst3(vst3_abi::PARAM_CAN_AUTOMATE, 4),
+        step_count: 4,
+        ..Default::default()
+    });
+    let ctx = crate::fonts::context();
+    let frame = |events: Vec<egui::Event>, n: usize| {
+        let input = egui::RawInput {
+            time: Some(n as f64 * 0.05),
+            events,
+            ..Default::default()
+        };
+        let mut rects = None;
+        let _ = ctx.run(input, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                rects = Some(generic_control_row(ui, &control, None));
+            });
+        });
+        rects.unwrap()
+    };
+    let rail = frame(Vec::new(), 0).widget;
+    let (left, right, y) = (
+        rail.left(),
+        rail.left() + GENERIC_SLIDER_WIDTH,
+        rail.center().y,
+    );
+    let button = |pos, pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    let start = egui::pos2(left, y);
+    frame(
+        vec![egui::Event::PointerMoved(start), button(start, true)],
+        1,
+    );
+    let mut seen = Vec::new();
+    for i in 0..=40 {
+        let pos = egui::pos2(left + (right - left) * i as f32 / 40.0, y);
+        frame(vec![egui::Event::PointerMoved(pos)], 2 + i);
+        let value = control.value.get();
+        if !seen.contains(&value) {
+            seen.push(value);
+        }
+    }
+    assert_eq!(seen, [0.0, 0.25, 0.5, 0.75, 1.0]);
+}
+
+/// A plugin with thousands of parameters (Fire has 4634) lays out only the rows in
+/// view: drawing all of them cost ~12 ms a frame in release.
+#[test]
+fn the_generic_list_draws_only_the_rows_in_view() {
+    let controls: Vec<effects::EffectControl> = (0..3000)
+        .map(|i| {
+            effects::EffectControl::new(
+                format!("Param {i}"),
+                Arc::new(crate::atomic_value::AtomicF32::new(0.5)),
+                0.0,
+                1.0,
+                0.5,
+            )
+        })
+        .collect();
+    let facts = PluginFacts::default();
+    let ctx = crate::fonts::context();
+    let mut drawn = DrawnRows::default();
+    for _ in 0..2 {
+        let _ = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(600.0, 600.0),
+                )),
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    drawn = draw_generic_panel(
+                        ui, &controls, None, &facts, None, true, None, false, None,
+                    );
+                });
+            },
+        );
+    }
+    assert!(
+        !drawn.rows.is_empty() && drawn.rows[0].0 == 0,
+        "the top rows are drawn"
+    );
+    assert!(drawn.rows.len() < 60, "{} rows laid out", drawn.rows.len());
+}
+
+/// Clicks the row's checkbox (press and release on two frames) and returns what the
+/// row reported on each frame.
+fn click_row(one_core: OneCore) -> Vec<Option<bool>> {
+    let ctx = crate::fonts::context();
+    let mut at = egui::Pos2::ZERO;
+    let mut picks = Vec::new();
+    let frame = |events: Vec<egui::Event>, picks: &mut Vec<Option<bool>>, at: &mut egui::Pos2| {
+        let input = egui::RawInput {
+            events,
+            ..Default::default()
+        };
+        let _ = ctx.run(input, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                *at = ui.cursor().min + egui::vec2(8.0, 8.0);
+                picks.push(keep_on_one_core_row(ui, one_core));
+            });
+        });
+    };
+    frame(Vec::new(), &mut picks, &mut at);
+    let press = |pos, pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: Default::default(),
+    };
+    let pos = at;
+    frame(
+        vec![egui::Event::PointerMoved(pos), press(pos, true)],
+        &mut picks,
+        &mut at,
+    );
+    frame(vec![press(pos, false)], &mut picks, &mut at);
+    picks
+}
+
+#[test]
+fn the_checkbox_shows_the_effective_value_and_a_click_turns_it() {
+    let kept = OneCore {
+        kept: true,
+        listed: false,
+    };
+    assert_eq!(
+        click_row(kept).last(),
+        Some(&Some(false)),
+        "checked, so a click unchecks"
+    );
+    let shared = OneCore {
+        kept: false,
+        listed: false,
+    };
+    assert_eq!(click_row(shared).last(), Some(&Some(true)));
+}
+
+#[test]
+fn a_listed_plugin_s_checkbox_ignores_clicks() {
+    let listed = OneCore {
+        kept: true,
+        listed: true,
+    };
+    assert!(click_row(listed).iter().all(Option::is_none));
 }

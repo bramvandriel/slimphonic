@@ -108,47 +108,25 @@ Paths are relative to `src/`.
 | `piano_roll/vertical_middle_drag_scroll_id_tests.rs` | Test-only: the middle-drag vertical scroll area id stays stable. |
 | `piano_roll/note_value_lane_tests.rs` | Test-only: the note-value lane (pressure and other readouts) and the `WINDOW_SIZE` source scan. |
 | `ui/effect_drop_tests.rs` | Test-only: where an effect dropped on the Filters & Effects pane lands, rule and real pane. |
-| `ui/file_browser/instrument_grouping_tests.rs` | Test-only: the Instruments tab's category grouping through the real Browser and catalogue. |
-| `ui/file_browser/browser_filters_tests.rs` | Test-only: browser filters tests of the Browser. |
-| `ui/file_browser/clip_context_menu_tests.rs` | Test-only: clip context menu tests of the Browser. |
-| `ui/file_browser/effects_grouping_tests.rs` | Test-only: effects grouping tests of the Browser. |
-| `ui/file_browser/filter_and_rank_tests.rs` | Test-only: filter and rank tests of the Browser. |
-| `ui/file_browser/folder_browser_pick_tests.rs` | Test-only: folder browser pick tests of the Browser. |
-| `ui/file_browser/handle_list_navigation_tests.rs` | Test-only: handle list navigation tests of the Browser. |
-| `ui/file_browser/heading_tests.rs` | Test-only: heading tests of the Browser. |
-| `ui/file_browser/library_dialog_tests.rs` | Test-only: library dialog tests of the Browser. |
-| `ui/file_browser/from_web_tests.rs` | Test-only: the plugin tabs' From web section (order, kinds, what leaves, filter, double-click, refresh). |
-| `ui/file_browser/plugin_tab_tests.rs` | Test-only: plugin tab tests of the Browser. |
-| `ui/file_browser/plugin_visibility_tests.rs` | Test-only: plugin visibility tests of the Browser. |
-| `ui/file_browser/project_section_tests.rs` | Test-only: project section tests of the Browser. |
-| `ui/file_browser/rename_tests.rs` | Test-only: rename tests of the Browser. |
-| `ui/file_browser/search_skips_collapsing_header_tests.rs` | Test-only: search skips collapsing header tests of the Browser. |
-| `ui/file_browser/step_file_selection_tests.rs` | Test-only: step file selection tests of the Browser. |
-| `ui/file_browser/truncating_label_tests.rs` | Test-only: truncating label tests of the Browser. |
+| `ui/file_browser/navigation_tests.rs` | Test-only: the Browser's list navigation: filter and rank, Enter and arrows, file stepping, a search through collapsed libraries. |
+| `ui/file_browser/file_browser_tests.rs` | Test-only: the Browser frame: per-tab filters, heading and tab strip, truncating labels, the rename shortcut. |
+| `ui/file_browser/plugin_tabs_tests.rs` | Test-only: the Instruments and Effects tabs through the real Browser: visibility tiers, category grouping, From web, selection. |
+| `ui/file_browser/clips_tab_tests.rs` | Test-only: the Clips tab: context menus, generator templates, clip colours. |
+| `ui/file_browser/pickers_tests.rs` | Test-only: the folder browser's pick and confirm. |
+| `ui/file_browser/samples_tab_tests.rs` | Test-only: the Samples tab's Project section and its place above the filter box. |
+| `ui/file_browser/sample_libraries_tests.rs` | Test-only: the sample library dialog. |
 | `ui/luthier_ui/canvas.rs` | The Luthier top view's canvas: cabinet, holes, bridge, strings, rattles and mics drawn from the plugin's params. |
 | `ui/luthier_ui/ruler.rs` | The Luthier string ruler under the canvas: the selected string as a strip with centimetre ticks. |
 | `ui/luthier_ui/top_view.rs` | The Luthier top view's gestures: palette row, canvas clicks, drags, scrolls, context menu, info line. |
 | `ui/native_gui_live_tests.rs` | Test-only, live (ignored; needs a display and the real Vital): a native plugin GUI docks and stays mapped in its wrapper. |
-| `ui/effects_ui/chain_power_toggle_tests.rs` | Test-only: the effect chain power toggle. |
-| `ui/effects_ui/editor_retry_tests.rs` | Test-only: the editor window retry after a failed open. |
-| `ui/effects_ui/effect_owner_accent_tests.rs` | Test-only: the effect owner accent colour. |
-| `ui/effects_ui/external_window_button_tests.rs` | Test-only: the external window button. |
-| `ui/effects_ui/generic_control_list_tests.rs` | Test-only: the generic panel rows against the test probe. |
-| `ui/effects_ui/generic_control_row_tests.rs` | Test-only: the generic panel control rows. |
-| `ui/effects_ui/generic_panel_tests.rs` | Test-only: the one generic panel: parameter order, no name-matched widgets. |
-| `ui/effects_ui/gui_scale_tests.rs` | Test-only: plugin GUI scale handling in the wrapper windows. |
-| `ui/effects_ui/header_knob_tests.rs` | Test-only: the effect slot header knobs. |
-| `ui/effects_ui/keep_on_one_core_tests.rs` | Test-only: the keep-on-one-core control. |
-| `ui/effects_ui/knob_taper_tests.rs` | Test-only: knob tapers matching the panel value formats. |
-| `ui/effects_ui/many_params_tests.rs` | Test-only: plugins with many parameters. |
-| `ui/effects_ui/mini_curve_slot_tests.rs` | Test-only: the mini curve effect slots. |
+| `ui/effects_ui/wrapper_bar_tests.rs` | Test-only: the plugin wrapper bar: tab strip, GUI scale and keyboard pills, retry pill, external window button. |
+| `ui/effects_ui/effect_window_tests.rs` | Test-only: the wrapper windows: one bar and one tab rule, Claim MIDI, modal hide, owner accent. |
+| `ui/effects_ui/header_controls_tests.rs` | Test-only: the chain power toggle and the effect slot header knobs. |
+| `ui/effects_ui/generic_panel_tests.rs` | Test-only: the one generic panel: parameter order, rows, many parameters, keep-on-one-core. |
+| `ui/effects_ui/chain_pane_tests.rs` | Test-only: the effect chain pane: knob tapers and the mini curve slots. |
+| `ui/effects_ui/source_pickers_tests.rs` | Test-only: the sidechain picker. |
+| `ui/effects_ui/effects_ui_tests.rs` | Test-only: undo events from the effects pane. |
 | `ui/effects_ui/native_gui_service_tests.rs` | Test-only: the native GUI service. |
-| `ui/effects_ui/sidechain_picker_tests.rs` | Test-only: the sidechain picker. |
-| `ui/effects_ui/undo_event_tests.rs` | Test-only: undo events from the effects pane. |
-| `ui/effects_ui/wrapper_bar_tests.rs` | Test-only: the plugin wrapper bar. |
-| `ui/effects_ui/wrapper_one_bar_tests.rs` | Test-only: one bar on every tab, Claim MIDI under Reload plugin, the Generic tab's keyboard pane. |
-| `ui/effects_ui/wrapper_consistency_tests.rs` | Test-only: one tab rule and Bypass radio across the instrument and effect wrappers. |
-| `ui/effects_ui/wrapper_modal_hide_tests.rs` | Test-only: open wrappers hide while a modal dialog shows in the main window and return once. |
 | `ui/parametric_eq_ui/analyzer_tests.rs` | Test-only: the EQ analyzer draws continuously across the FFT crossover and band-width seams. |
 | `ui/lfo_macher_ui/tests.rs` | Test-only: the LFO panel through real pointer input, the history and the window size. |
 | `ui/schrittmacher_ui/tests.rs` | Test-only: the Schrittmacher panel through real pointer input and undo. Also in `src/midi_generator/CLAUDE.md`. |

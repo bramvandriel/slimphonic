@@ -1,0 +1,1464 @@
+//! Test-only: the Instruments and Effects tabs through the real Browser: visibility tiers, grouping, From web, selection.
+
+use super::*;
+use crate::plugin_format::PluginFormat;
+use crate::settings::with_temp_config_home;
+use crate::web_catalog::install::Record;
+use std::sync::Arc;
+
+pub(super) type Texts = Vec<(String, egui::Rect)>;
+
+pub(super) fn clap(name: &str, id: &str, features: &[&str], path: &str) -> AnyPluginInfo {
+    AnyPluginInfo::from_arc(Arc::new(crate::clap_host::ClapPluginInfo {
+        path: path.into(),
+        plugin_id: id.into(),
+        name: name.into(),
+        features: features.iter().map(|f| f.to_string()).collect(),
+        ..Default::default()
+    }))
+}
+
+/// A path inside a bundled plugin's directory: what makes a test plugin "Native".
+pub(super) fn bundled_path(file: &str) -> String {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("plugins/slimphonic_delay");
+    dir.join(file).to_string_lossy().into_owned()
+}
+
+/// "Native" is where a plugin is loaded from: a third-party plugin calling itself
+/// "Slim ..." (even with a `com.slimphonic.` id) is not, a bundled binary is.
+#[test]
+fn a_plugin_named_slim_elsewhere_is_not_native() {
+    let spoof = clap(
+        "Slim Spoof",
+        "com.slimphonic.spoof",
+        &["instrument"],
+        "/home/u/.clap/spoof.clap",
+    );
+    assert!(!is_native(&spoof));
+    let bundled = clap(
+        "Slim Delay",
+        "com.slimphonic.delay",
+        &[],
+        &bundled_path("x.clap"),
+    );
+    assert!(is_native(&bundled));
+}
+
+fn cabinet() -> AnyPluginInfo {
+    AnyPluginInfo::from_arc(Arc::new(crate::ladspa::LadspaPluginInfo {
+        path: "/usr/lib/ladspa/caps.so".into(),
+        index: 0,
+        unique_id: 2601,
+        label: "CabinetIII".into(),
+        name: "C* CabinetIII".into(),
+        maker: "Tim Goetze".into(),
+        audio_in_count: 1,
+        audio_out_count: 1,
+        control_count: 0,
+    }))
+}
+
+/// Four instruments (Native, Discovered, one hidden by the user, one by the Editor) and
+/// four effects likewise; "Plain Synth" carries a Web install record.
+fn app() -> SlimphonicApp {
+    let mut app = SlimphonicApp::new(crate::fonts::context(), None, None);
+    let synth = |n: &str, id: &str, path: &str| clap(n, id, &["instrument"], path);
+    let fx = |n: &str, id: &str, f: &str| clap(n, id, &["audio-effect", f], "/fx.clap");
+    let (bundled_synth, bundled_fx) = (bundled_path("t.clap"), bundled_path("d.clap"));
+    app.available_plugins = vec![
+        synth("Slim Test Synth", "com.slimphonic.t", &bundled_synth),
+        synth("Plain Synth", "org.a.plain", "/home/u/.clap/plain.clap"),
+        synth("User Hid Synth", "org.a.user", "/u.clap"),
+        synth("Editor Hid Synth", "org.a.editor", "/e.clap"),
+        clap(
+            "Slim Test Delay",
+            "com.slimphonic.d",
+            &["audio-effect", "delay"],
+            &bundled_fx,
+        ),
+        fx("Plain Fx", "org.b.plain", "reverb"),
+        fx("User Hid Fx", "org.b.user", "reverb"),
+        cabinet(),
+    ];
+    let record = Record {
+        catalog_id: "plain".into(),
+        version: "1".into(),
+        files: vec![(PluginFormat::Clap, "/home/u/.clap/plain.clap".into())],
+        installed_at: 0,
+        data_dirs: Vec::new(),
+        data_files: None,
+    };
+    app.web_catalog = crate::app_web_catalog::WebCatalog::for_tests(
+        &["clap:org.a.editor", "ladspa:2601"],
+        vec![record],
+    );
+    for id in ["org.a.user", "org.b.user"] {
+        let key = crate::plugin_key::PluginKey::new(PluginFormat::Clap, id);
+        app.web_catalog.prefs.set_hidden(&key, true).unwrap();
+    }
+    app
+}
+
+/// One Browser frame a second after the last, with the pointer parked in the Browser so
+/// its keys are live; every text drawn, with where.
+pub(super) fn frame(
+    app: &mut SlimphonicApp,
+    ctx: &egui::Context,
+    events: Vec<egui::Event>,
+) -> Texts {
+    fn walk(shape: &egui::Shape, out: &mut Texts) {
+        match shape {
+            egui::Shape::Text(t) => out.push((
+                t.galley.text().to_string(),
+                t.galley.rect.translate(t.pos.to_vec2()),
+            )),
+            egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, out)),
+            _ => {}
+        }
+    }
+    let input = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(1200.0, 700.0),
+        )),
+        time: Some(ctx.input(|i| i.time) + 0.1),
+        events,
+        ..Default::default()
+    };
+    let output = ctx.run(input, |ctx| app.draw_file_browser(ctx));
+    let mut out = Vec::new();
+    output.shapes.iter().for_each(|c| walk(&c.shape, &mut out));
+    out
+}
+
+pub(super) fn is_text(drawn: &str, needle: &str) -> bool {
+    drawn == needle || drawn.ends_with(&format!(" {needle}"))
+}
+
+pub(super) fn lists(texts: &Texts, needle: &str) -> bool {
+    texts.iter().any(|(t, _)| is_text(t, needle))
+}
+
+pub(super) fn rect_of(texts: &Texts, needle: &str) -> egui::Rect {
+    texts
+        .iter()
+        .find(|(t, _)| is_text(t, needle))
+        .unwrap_or_else(|| panic!("{needle} is not drawn: {texts:?}"))
+        .1
+}
+
+pub(super) fn y_of(texts: &Texts, needle: &str) -> f32 {
+    rect_of(texts, needle).min.y
+}
+
+pub(super) fn button(pos: egui::Pos2, button: egui::PointerButton, pressed: bool) -> egui::Event {
+    egui::Event::PointerButton {
+        pos,
+        button,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    }
+}
+
+fn key(key: egui::Key) -> egui::Event {
+    egui::Event::Key {
+        key,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    }
+}
+
+/// Clicks the text `needle` with the left button.
+pub(super) fn click_text(app: &mut SlimphonicApp, ctx: &egui::Context, needle: &str) {
+    let pos = rect_of(&frame(app, ctx, Vec::new()), needle).center();
+    let p = egui::PointerButton::Primary;
+    frame(
+        app,
+        ctx,
+        vec![egui::Event::PointerMoved(pos), button(pos, p, true)],
+    );
+    frame(app, ctx, vec![button(pos, p, false)]);
+    frame(app, ctx, Vec::new());
+}
+
+/// Opens the right-click menu of the row `name`; the frame that draws it.
+pub(super) fn open_menu(app: &mut SlimphonicApp, ctx: &egui::Context, name: &str) -> Texts {
+    let pos = rect_of(&frame(app, ctx, Vec::new()), name).center();
+    let s = egui::PointerButton::Secondary;
+    frame(
+        app,
+        ctx,
+        vec![egui::Event::PointerMoved(pos), button(pos, s, true)],
+    );
+    frame(app, ctx, vec![button(pos, s, false)]);
+    frame(app, ctx, Vec::new());
+    frame(app, ctx, Vec::new())
+}
+
+/// The row menu's entries (everything it can offer, by exact text).
+fn menu_of(app: &mut SlimphonicApp, ctx: &egui::Context, name: &str) -> Vec<String> {
+    let open = open_menu(app, ctx, name);
+    let entries = [
+        "Hide",
+        "Unhide",
+        "Uninstall",
+        "Manual…",
+        "Website…",
+        "Support…",
+    ];
+    let shown = entries
+        .iter()
+        .filter(|e| open.iter().any(|(t, _)| t == *e))
+        .map(|e| e.to_string())
+        .collect();
+    // Close it so the next row's menu starts clean.
+    frame(
+        app,
+        ctx,
+        vec![egui::Event::Key {
+            key: egui::Key::Escape,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }],
+    );
+    shown
+}
+
+#[test]
+fn the_instruments_tab_draws_native_discovered_then_a_collapsed_hidden() {
+    with_temp_config_home(|| {
+        let ctx = crate::fonts::context();
+        let mut app = app();
+        app.left_tab = LeftTab::Instruments;
+        let texts = frame(&mut app, &ctx, Vec::new());
+        let (native, discovered, hidden) = (
+            y_of(&texts, "Native"),
+            y_of(&texts, "Discovered"),
+            y_of(&texts, "Hidden"),
+        );
+        assert!(native < y_of(&texts, "Slim Test Synth"));
+        assert!(native < discovered && discovered < y_of(&texts, "Plain Synth"));
+        assert!(
+            y_of(&texts, "Plain Synth") < hidden,
+            "Hidden follows Discovered"
+        );
+        assert!(
+            !lists(&texts, "User Hid Synth") && !lists(&texts, "Editor Hid Synth"),
+            "collapsed by default: {texts:?}"
+        );
+
+        click_text(&mut app, &ctx, "Hidden");
+        let open = frame(&mut app, &ctx, Vec::new());
+        assert!(
+            lists(&open, "User Hid Synth") && lists(&open, "Editor Hid Synth"),
+            "{open:?}"
+        );
+        // A hidden row's hover (egui shows no tooltip to a test's pointer) says who hid it.
+        let plugin = app.available_plugins[2].clone();
+        let by = app.web_catalog.prefs.hidden_by(&plugin);
+        assert!(plugin_row_hover(&plugin, by).ends_with("\nHidden by you."));
+        let editor = app.available_plugins[3].clone();
+        let by = app.web_catalog.prefs.hidden_by(&editor);
+        assert!(plugin_row_hover(&editor, by).ends_with("\nHidden by the Editor."));
+        assert!(!plugin_row_hover(&editor, None).contains("Hidden by"));
+    });
+}
+
+#[test]
+fn the_effects_tab_puts_hidden_below_its_groups() {
+    with_temp_config_home(|| {
+        let ctx = crate::fonts::context();
+        let mut app = app();
+        app.left_tab = LeftTab::Effects;
+        let texts = frame(&mut app, &ctx, Vec::new());
+        let hidden = y_of(&texts, "Hidden");
+        for shown in [
+            "Slim Test Delay",
+            "Plain Fx",
+            "Native",
+            "Discovered",
+            "Reverb",
+            "Delay",
+        ] {
+            assert!(
+                y_of(&texts, shown) < hidden,
+                "{shown} sits above Hidden: {texts:?}"
+            );
+        }
+        assert!(!lists(&texts, "User Hid Fx") && !lists(&texts, "C* CabinetIII"));
+        click_text(&mut app, &ctx, "Hidden");
+        let open = frame(&mut app, &ctx, Vec::new());
+        assert!(
+            lists(&open, "User Hid Fx") && lists(&open, "C* CabinetIII"),
+            "{open:?}"
+        );
+        assert!(y_of(&open, "User Hid Fx") > hidden && y_of(&open, "C* CabinetIII") > hidden);
+    });
+}
+
+/// The colour every text `needle` is painted in this frame.
+fn colors_of(app: &mut SlimphonicApp, ctx: &egui::Context, needle: &str) -> Vec<egui::Color32> {
+    fn walk(shape: &egui::Shape, needle: &str, out: &mut Vec<egui::Color32>) {
+        match shape {
+            egui::Shape::Text(t) if is_text(t.galley.text(), needle) => {
+                out.push(t.override_text_color.unwrap_or(t.fallback_color))
+            }
+            egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, needle, out)),
+            _ => {}
+        }
+    }
+    let input = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(1200.0, 700.0),
+        )),
+        time: Some(ctx.input(|i| i.time) + 0.1),
+        ..Default::default()
+    };
+    let output = ctx.run(input, |ctx| app.draw_file_browser(ctx));
+    let mut out = Vec::new();
+    output
+        .shapes
+        .iter()
+        .for_each(|c| walk(&c.shape, needle, &mut out));
+    out
+}
+
+/// Presses on `needle`, drags it 40 pt right and lets go.
+fn drag_text(app: &mut SlimphonicApp, ctx: &egui::Context, needle: &str) {
+    let at = rect_of(&frame(app, ctx, Vec::new()), needle).center();
+    let p = egui::PointerButton::Primary;
+    frame(app, ctx, vec![egui::Event::PointerMoved(at)]);
+    frame(app, ctx, vec![button(at, p, true)]);
+    for step in 1..=4 {
+        let to = at + egui::vec2(10.0 * step as f32, 0.0);
+        frame(app, ctx, vec![egui::Event::PointerMoved(to)]);
+    }
+}
+
+/// A library file the scan could not load is listed under "Hidden" in both tabs, greyed,
+/// neither selectable nor draggable, its reason on hover.
+#[test]
+fn an_unloadable_file_is_listed_greyed_under_hidden_in_both_tabs() {
+    with_temp_config_home(|| {
+        let ctx = crate::fonts::context();
+        let mut app = app();
+        app.unloadable_plugins = vec![UnloadablePlugin::new(
+            PluginFormat::Clap,
+            "/home/u/.clap/Broken.clap".into(),
+            "no clap_entry symbol".into(),
+        )];
+        for tab in [LeftTab::Instruments, LeftTab::Effects] {
+            app.left_tab = tab;
+            let closed = frame(&mut app, &ctx, Vec::new());
+            assert!(!lists(&closed, "Broken.clap"), "collapsed: {closed:?}");
+            if !lists(&closed, "User Hid Synth") && !lists(&closed, "User Hid Fx") {
+                click_text(&mut app, &ctx, "Hidden");
+            }
+            let open = frame(&mut app, &ctx, Vec::new());
+            assert!(
+                y_of(&open, "Broken.clap") > y_of(&open, "Hidden"),
+                "{tab:?}: {open:?}"
+            );
+            let hidden_plugin = if tab == LeftTab::Instruments {
+                "User Hid Synth"
+            } else {
+                "User Hid Fx"
+            };
+            assert_ne!(
+                colors_of(&mut app, &ctx, "Broken.clap"),
+                colors_of(&mut app, &ctx, hidden_plugin),
+                "{tab:?}: greyed"
+            );
+
+            click_text(&mut app, &ctx, "Broken.clap");
+            assert!(
+                app.browser_selection.instrument.is_none()
+                    && app.browser_selection.effect.is_none(),
+                "{tab:?}: not selectable"
+            );
+            drag_text(&mut app, &ctx, "Broken.clap");
+            assert!(app.dragging.is_none(), "{tab:?}: not draggable");
+            frame(
+                &mut app,
+                &ctx,
+                vec![button(
+                    egui::pos2(0.0, 0.0),
+                    egui::PointerButton::Primary,
+                    false,
+                )],
+            );
+            // The same gesture on a hidden plugin does drag: the check above is real.
+            drag_text(&mut app, &ctx, hidden_plugin);
+            assert!(app.dragging.is_some(), "{tab:?}: {hidden_plugin} drags");
+            app.dragging = None;
+            frame(
+                &mut app,
+                &ctx,
+                vec![button(
+                    egui::pos2(0.0, 0.0),
+                    egui::PointerButton::Primary,
+                    false,
+                )],
+            );
+        }
+        let hover = app.unloadable_plugins[0].hover_text();
+        assert!(
+            hover.contains("CLAP")
+                && hover.contains("no clap_entry symbol")
+                && hover.contains("/home/u/.clap/Broken.clap"),
+            "{hover}"
+        );
+        // A query reaches it too.
+        app.browser_filters
+            .get_mut(LeftTab::Effects)
+            .push_str("broken");
+        assert!(lists(&frame(&mut app, &ctx, Vec::new()), "Broken.clap"));
+    });
+}
+
+#[test]
+fn a_query_lists_hidden_matches_and_leaves_the_header_collapsed_afterwards() {
+    with_temp_config_home(|| {
+        let ctx = crate::fonts::context();
+        let mut app = app();
+        app.left_tab = LeftTab::Instruments;
+        app.browser_filters
+            .get_mut(LeftTab::Instruments)
+            .push_str("hid");
+        let texts = frame(&mut app, &ctx, Vec::new());
+        assert!(
+            lists(&texts, "User Hid Synth") && lists(&texts, "Editor Hid Synth"),
+            "{texts:?}"
+        );
+        assert!(!lists(&texts, "Plain Synth"));
+        app.browser_filters.get_mut(LeftTab::Instruments).clear();
+        let texts = frame(&mut app, &ctx, Vec::new());
+        assert!(
+            !lists(&texts, "User Hid Synth"),
+            "collapsed again: {texts:?}"
+        );
+    });
+}
+
+#[test]
+fn a_record_whose_file_the_project_holds_counts_as_in_use() {
+    let record = crate::settings::Record {
+        catalog_id: "x".into(),
+        version: "1".into(),
+        files: vec![(
+            crate::plugin_format::PluginFormat::Vst3,
+            PathBuf::from("/home/u/.vst3/X.vst3"),
+        )],
+        installed_at: 0,
+        data_dirs: Vec::new(),
+        data_files: None,
+    };
+    let inside = PathBuf::from("/home/u/.vst3/X.vst3/Contents/x86_64-linux/X.so");
+    assert!(record_in_use(&record, &[inside]));
+    assert!(!record_in_use(
+        &record,
+        &[PathBuf::from("/home/u/.clap/Y.clap")]
+    ));
+    assert!(!record_in_use(&record, &[]));
+}
+
+#[test]
+fn the_row_menu_offers_hide_unhide_and_uninstall_and_no_links() {
+    with_temp_config_home(|| {
+        let ctx = crate::fonts::context();
+        let mut app = app();
+        app.left_tab = LeftTab::Instruments;
+        assert_eq!(menu_of(&mut app, &ctx, "Slim Test Synth"), ["Hide"]);
+        assert_eq!(
+            menu_of(&mut app, &ctx, "Plain Synth"),
+            ["Hide", "Uninstall"]
+        );
+        click_text(&mut app, &ctx, "Hidden");
+        assert_eq!(menu_of(&mut app, &ctx, "User Hid Synth"), ["Unhide"]);
+        assert_eq!(menu_of(&mut app, &ctx, "Editor Hid Synth"), ["Unhide"]);
+        // The Effects tab's rows too (a CLAP descriptor's links are no longer offered).
+        app.left_tab = LeftTab::Effects;
+        assert_eq!(menu_of(&mut app, &ctx, "Plain Fx"), ["Hide"]);
+    });
+}
+
+#[test]
+fn clicking_hide_and_unhide_moves_the_row_and_saves() {
+    with_temp_config_home(|| {
+        let ctx = crate::fonts::context();
+        let mut app = app();
+        app.left_tab = LeftTab::Instruments;
+        let plain = app.available_plugins[1].clone();
+        let open = open_menu(&mut app, &ctx, "Plain Synth");
+        let pos = rect_of(&open, "Hide").center();
+        let p = egui::PointerButton::Primary;
+        frame(
+            &mut app,
+            &ctx,
+            vec![egui::Event::PointerMoved(pos), button(pos, p, true)],
+        );
+        frame(&mut app, &ctx, vec![button(pos, p, false)]);
+        let texts = frame(&mut app, &ctx, Vec::new());
+        assert!(
+            !lists(&texts, "Plain Synth"),
+            "moved under the collapsed Hidden: {texts:?}"
+        );
+        assert_eq!(
+            app.web_catalog.prefs.hidden_by(&plain),
+            Some(crate::plugin_prefs::HiddenBy::User)
+        );
+        assert!(crate::settings::load_plugin_prefs()
+            .hidden
+            .contains(&"clap:org.a.plain".to_string()));
+
+        // Unhide an Editor-hidden one: it joins Discovered and an override is saved.
+        click_text(&mut app, &ctx, "Hidden");
+        let open = open_menu(&mut app, &ctx, "Editor Hid Synth");
+        let pos = rect_of(&open, "Unhide").center();
+        frame(
+            &mut app,
+            &ctx,
+            vec![egui::Event::PointerMoved(pos), button(pos, p, true)],
+        );
+        frame(&mut app, &ctx, vec![button(pos, p, false)]);
+        let texts = frame(&mut app, &ctx, Vec::new());
+        assert!(
+            y_of(&texts, "Editor Hid Synth") < y_of(&texts, "Hidden"),
+            "{texts:?}"
+        );
+        assert_eq!(
+            crate::settings::load_plugin_prefs().unhidden,
+            ["clap:org.a.editor".to_string()]
+        );
+    });
+}
+
+#[test]
+fn browse_for_more_is_the_effects_tabs_alone() {
+    with_temp_config_home(|| {
+        let ctx = crate::fonts::context();
+        let mut app = app();
+        app.left_tab = LeftTab::Effects;
+        let texts = frame(&mut app, &ctx, Vec::new());
+        assert!(lists(&texts, "Browse for more"), "{texts:?}");
+        // Control: Left on the Effects tab steps the folder browser up.
+        let start = app.plugin_browser.current_dir.clone();
+        assert!(start.parent().is_some());
+        frame(
+            &mut app,
+            &ctx,
+            vec![egui::Event::PointerMoved(egui::pos2(40.0, 300.0))],
+        );
+        frame(&mut app, &ctx, vec![key(egui::Key::ArrowLeft)]);
+        assert_ne!(app.plugin_browser.current_dir, start);
+
+        app.plugin_browser.current_dir = start.clone();
+        app.left_tab = LeftTab::Instruments;
+        let texts = frame(&mut app, &ctx, Vec::new());
+        assert!(!lists(&texts, "Browse for more"), "{texts:?}");
+        frame(
+            &mut app,
+            &ctx,
+            vec![egui::Event::PointerMoved(egui::pos2(40.0, 300.0))],
+        );
+        for k in [
+            egui::Key::ArrowLeft,
+            egui::Key::ArrowRight,
+            egui::Key::Enter,
+        ] {
+            frame(&mut app, &ctx, vec![key(k)]);
+        }
+        assert_eq!(app.plugin_browser.current_dir, start);
+    });
+}
+
+/// Both plugin tabs end in the "Manage plugins" button, which opens the dialog.
+#[test]
+fn the_manage_plugins_button_opens_the_dialog_from_either_tab() {
+    with_temp_config_home(|| {
+        for tab in [LeftTab::Instruments, LeftTab::Effects] {
+            let mut app = app();
+            app.left_tab = tab;
+            let ctx = crate::fonts::context();
+            click_text(&mut app, &ctx, "Manage plugins");
+            assert!(app.web_tab.manager.is_some(), "{tab:?}");
+        }
+    });
+}
+
+mod effects_grouping {
+    use super::super::navigation_tests::{frame, lists};
+    use super::*;
+
+    fn surge_pair() -> [AnyPluginInfo; 2] {
+        [
+            AnyPluginInfo::from_arc(std::sync::Arc::new(crate::vst3_host::Vst3PluginInfo {
+                so_path: "/usr/lib/vst3/Surge XT.vst3".into(),
+                class_id: [
+                    0xab, 0xcd, 0xef, 0x01, 0x91, 0x82, 0xfa, 0xeb, 0x56, 0x6d, 0x62, 0x41, 0x53,
+                    0x67, 0x58, 0x54,
+                ],
+                name: "Surge XT".into(),
+                is_instrument: true,
+                sub_categories: String::new(),
+                replaces: Vec::new(),
+            })),
+            AnyPluginInfo::from_arc(std::sync::Arc::new(crate::clap_host::ClapPluginInfo {
+                plugin_id: "org.surge-synth-team.surge-xt".into(),
+                name: "Surge XT".into(),
+                features: vec!["instrument".into()],
+                ..Default::default()
+            })),
+        ]
+    }
+
+    #[test]
+    fn a_plugin_installed_in_both_formats_is_listed_once_but_kept_in_the_scan() {
+        let ctx = crate::fonts::context();
+        let mut app = SlimphonicApp::new(ctx.clone(), None, None);
+        app.left_tab = LeftTab::Instruments;
+        app.available_plugins = surge_pair().to_vec();
+        let texts = frame(&mut app, &ctx, Vec::new());
+        let rows = texts
+            .iter()
+            .filter(|(t, _)| t.ends_with("Surge XT"))
+            .count();
+        assert_eq!(rows, 1, "{texts:?}");
+        assert_eq!(app.available_plugins.len(), 2);
+        // Without its CLAP sibling the VST3 shows.
+        app.available_plugins.truncate(1);
+        let texts = frame(&mut app, &ctx, Vec::new());
+        assert_eq!(
+            texts
+                .iter()
+                .filter(|(t, _)| t.ends_with("Surge XT"))
+                .count(),
+            1
+        );
+    }
+
+    fn y_of(texts: &[(String, egui::Rect)], needle: &str) -> f32 {
+        texts
+            .iter()
+            .find(|(t, _)| t.contains(needle))
+            .unwrap_or_else(|| panic!("{needle} is not drawn: {texts:?}"))
+            .1
+            .min
+            .y
+    }
+
+    #[test]
+    fn bundled_effects_sit_under_their_group_and_a_query_flattens_them() {
+        let ctx = crate::fonts::context();
+        let mut app = SlimphonicApp::new(ctx.clone(), None, None);
+        app.left_tab = LeftTab::Effects;
+        // Only the bundled plugins, so the Native section is the whole list.
+        app.available_plugins
+            .retain(|p| is_native(p) && !p.is_instrument());
+        let texts = frame(&mut app, &ctx, Vec::new());
+        let header_y = |label: &str| {
+            texts
+                .iter()
+                .find(|(t, _)| t == label)
+                .unwrap_or_else(|| panic!("no {label} header: {texts:?}"))
+                .1
+                .min
+                .y
+        };
+        // (group, its bundled effects), in the order the groups are listed.
+        let expected: [(&str, &[&str]); 6] = [
+            ("Reverb", &["Slim Reverb"]),
+            ("Delay", &["Slim Delay"]),
+            ("EQ and filters", &["Slim Parametric EQ"]),
+            (
+                "Dynamics",
+                &[
+                    "Slim Compressor",
+                    "Slim Gate",
+                    "Slim Limiter",
+                    "Slim Wummsgeber",
+                ],
+            ),
+            ("Distortion", &["Slim Saturation"]),
+            ("Utility and mixing", &["Slim Recorder"]),
+        ];
+        for (i, (group, names)) in expected.iter().enumerate() {
+            let top = header_y(group);
+            let bottom = expected.get(i + 1).map_or(f32::MAX, |(g, _)| header_y(g));
+            for name in *names {
+                let y = y_of(&texts, name);
+                assert!(
+                    top < y && y < bottom,
+                    "{name} is not under {group}: {texts:?}"
+                );
+            }
+        }
+
+        app.browser_filters
+            .get_mut(LeftTab::Effects)
+            .push_str("slim");
+        let texts = frame(&mut app, &ctx, Vec::new());
+        assert!(lists(&texts, "Slim Reverb") && lists(&texts, "Slim Gate"));
+        assert!(!lists(&texts, "Dynamics"), "flat under a query: {texts:?}");
+    }
+
+    #[test]
+    fn groups_follow_the_listed_order_and_unnamed_categories_are_other() {
+        let clap = |name: &str, features: &[&str]| {
+            AnyPluginInfo::from_arc(std::sync::Arc::new(crate::clap_host::ClapPluginInfo {
+                name: name.into(),
+                features: features.iter().map(|f| f.to_string()).collect(),
+                ..Default::default()
+            }))
+        };
+        let effects = Grouping {
+            labels: crate::clap_host::CATEGORY_GROUPS,
+            group_of: &effect_group_of,
+        };
+        let groups = plugins_by_group(
+            &[
+                clap("plain", &["audio-effect"]),
+                clap("verb", &["audio-effect", "reverb"]),
+                clap("squash", &["audio-effect", "limiter"]),
+                clap("another", &["audio-effect", "compressor"]),
+            ],
+            &effects,
+        );
+        let shape: Vec<(&str, Vec<&str>)> = groups
+            .iter()
+            .map(|(g, ps)| (*g, ps.iter().map(|p| p.name()).collect()))
+            .collect();
+        assert_eq!(
+            shape,
+            vec![
+                ("Reverb", vec!["verb"]),
+                ("Dynamics", vec!["squash", "another"]),
+                ("Other", vec!["plain"]),
+            ]
+        );
+    }
+
+    #[test]
+    fn the_instruments_tab_never_shows_an_effect_group() {
+        let ctx = crate::fonts::context();
+        let mut app = SlimphonicApp::new(ctx.clone(), None, None);
+        app.left_tab = LeftTab::Instruments;
+        let texts = frame(&mut app, &ctx, Vec::new());
+        // "Other" is a label both tabs have.
+        for group in crate::clap_host::CATEGORY_GROUPS
+            .iter()
+            .filter(|g| **g != "Other")
+        {
+            assert!(!texts.iter().any(|(t, _)| t == group), "{group}: {texts:?}");
+        }
+    }
+}
+
+mod instrument_grouping {
+    //! The Instruments tab lists "Discovered" under `PluginCategory` groups (curated rows from
+    //! the vendored catalogue, then metadata) and keeps "Native" flat; driven through the real
+    //! Browser with the real catalogue and a temporary settings folder.
+
+    use super::*;
+    use super::{clap, click_text, frame, lists, open_menu, y_of, Texts};
+    use crate::settings::with_temp_config_home;
+    use std::sync::Arc;
+
+    /// Surge XT's VST3 class id; the catalogue pairs it with its CLAP id, which is curated.
+    const SURGE_VST3: [u8; 16] = [
+        0xab, 0xcd, 0xef, 0x01, 0x91, 0x82, 0xfa, 0xeb, 0x56, 0x6d, 0x62, 0x41, 0x53, 0x67, 0x58,
+        0x54,
+    ];
+
+    /// The bundled instruments plus one Discovered instrument per kind of evidence, and two
+    /// effects (one with no category).
+    fn app() -> SlimphonicApp {
+        let mut app = SlimphonicApp::new(crate::fonts::context(), None, None);
+        let synth = |name: &str, id: &str, features: &[&str]| {
+            let mut all = vec!["instrument"];
+            all.extend_from_slice(features);
+            clap(name, id, &all, &format!("/x/{id}.clap"))
+        };
+        let mut plugins: Vec<AnyPluginInfo> = app
+            .available_plugins
+            .iter()
+            .filter(|p| is_native(p))
+            .cloned()
+            .collect();
+        assert!(plugins.iter().any(|p| p.name() == "Slim Luthier"));
+        plugins.extend([
+            // Curated FM; its own features would say FM too.
+            synth("Dexed", "com.digital-suburban.dexed", &["FM"]),
+            // Curated Keys although it claims "virtual analog".
+            synth("Aeolus", "com.ArthurBenilov.Aeolus", &["virtual analog"]),
+            synth("Kick Thing", "org.x.kick", &["drum"]),
+            synth("Bare Synth", "org.x.bare", &["synthesizer"]),
+            synth("Mystery", "org.x.mystery", &[]),
+            // Only the VST3 face: found through its CLAP's curated row.
+            AnyPluginInfo::from_arc(Arc::new(crate::vst3_host::Vst3PluginInfo {
+                so_path: "/usr/lib/vst3/Surge XT.vst3".into(),
+                class_id: SURGE_VST3,
+                name: "Surge XT".into(),
+                is_instrument: true,
+                sub_categories: "Instrument|Synth".into(),
+                replaces: Vec::new(),
+            })),
+            clap(
+                "Plain Fx",
+                "org.b.plain",
+                &["audio-effect", "reverb"],
+                "/fx.clap",
+            ),
+            clap("Odd Fx", "org.b.odd", &["audio-effect"], "/odd.clap"),
+        ]);
+        app.available_plugins = plugins;
+        app.left_tab = LeftTab::Instruments;
+        app
+    }
+
+    fn header_y(texts: &Texts, label: &str) -> Option<f32> {
+        texts.iter().find(|(t, _)| t == label).map(|(_, r)| r.min.y)
+    }
+
+    #[test]
+    fn discovered_is_grouped_in_category_order_and_native_stays_flat() {
+        with_temp_config_home(|| {
+            let ctx = crate::fonts::context();
+            let mut app = app();
+            let texts = frame(&mut app, &ctx, Vec::new());
+            // (group, its members), in the order the groups must be listed.
+            let expected: [(&str, &[&str]); 5] = [
+                ("Subtractive and Virtual Analog", &["Surge XT"]),
+                ("FM", &["Dexed"]),
+                ("Keys and organs", &["Aeolus"]),
+                ("Drums", &["Kick Thing"]),
+                ("Other", &["Bare Synth", "Mystery"]),
+            ];
+            let discovered = y_of(&texts, "Discovered");
+            for (i, (group, names)) in expected.iter().enumerate() {
+                let top =
+                    header_y(&texts, group).unwrap_or_else(|| panic!("no {group}: {texts:?}"));
+                assert!(top > discovered, "{group} sits under Discovered");
+                let bottom = expected
+                    .get(i + 1)
+                    .and_then(|(g, _)| header_y(&texts, g))
+                    .unwrap_or(f32::MAX);
+                for name in *names {
+                    let y = y_of(&texts, name);
+                    assert!(
+                        top < y && y < bottom,
+                        "{name} is not under {group}: {texts:?}"
+                    );
+                }
+            }
+            // Empty groups are left out.
+            for empty in ["Wavetable", "Additive and spectral", "Samplers", "Modular"] {
+                assert_eq!(header_y(&texts, empty), None, "{empty}: {texts:?}");
+            }
+            // Native: the bundled instruments, flat, above Discovered.
+            let native = y_of(&texts, "Native");
+            for name in ["Slim Luthier", "Slim Sampler", "Slim Drum Kit"] {
+                let y = y_of(&texts, name);
+                assert!(native < y && y < discovered, "{name}: {texts:?}");
+            }
+            // The effects are not on this tab.
+            assert!(!lists(&texts, "Plain Fx") && !lists(&texts, "Odd Fx"));
+        });
+    }
+
+    #[test]
+    fn a_query_flattens_the_groups() {
+        with_temp_config_home(|| {
+            let ctx = crate::fonts::context();
+            let mut app = app();
+            app.browser_filters
+                .get_mut(LeftTab::Instruments)
+                .push_str("de");
+            let texts = frame(&mut app, &ctx, Vec::new());
+            assert!(lists(&texts, "Dexed"), "{texts:?}");
+            assert_eq!(
+                header_y(&texts, "FM"),
+                None,
+                "flat under a query: {texts:?}"
+            );
+        });
+    }
+
+    #[test]
+    fn a_hidden_instrument_leaves_its_group_for_the_hidden_section() {
+        with_temp_config_home(|| {
+            let ctx = crate::fonts::context();
+            let mut app = app();
+            let key = crate::plugin_key::PluginKey::new(PluginFormat::Clap, "org.x.kick");
+            app.web_catalog.prefs.set_hidden(&key, true).unwrap();
+            let texts = frame(&mut app, &ctx, Vec::new());
+            assert_eq!(
+                header_y(&texts, "Drums"),
+                None,
+                "its only member left: {texts:?}"
+            );
+            assert!(lists(&texts, "Hidden"));
+            assert!(
+                !lists(&texts, "Kick Thing"),
+                "Hidden is collapsed: {texts:?}"
+            );
+            click_text(&mut app, &ctx, "Hidden");
+            let texts = frame(&mut app, &ctx, Vec::new());
+            assert!(y_of(&texts, "Kick Thing") > y_of(&texts, "Hidden"));
+        });
+    }
+
+    #[test]
+    fn the_tabs_keep_their_own_group_open_state() {
+        with_temp_config_home(|| {
+            let ctx = crate::fonts::context();
+            let mut app = app();
+            let texts = frame(&mut app, &ctx, Vec::new());
+            assert!(lists(&texts, "Mystery"));
+            click_text(&mut app, &ctx, "Other");
+            let texts = frame(&mut app, &ctx, Vec::new());
+            assert!(header_y(&texts, "Other").is_some());
+            assert!(!lists(&texts, "Mystery"), "collapsed: {texts:?}");
+
+            app.left_tab = LeftTab::Effects;
+            let texts = frame(&mut app, &ctx, Vec::new());
+            assert!(header_y(&texts, "Other").is_some());
+            assert!(
+                lists(&texts, "Odd Fx"),
+                "the Effects tab's Other is still open: {texts:?}"
+            );
+        });
+    }
+
+    /// Picks `label` in the row `name`'s Category submenu.
+    fn pick_category(app: &mut SlimphonicApp, ctx: &egui::Context, name: &str, label: &str) {
+        let menu = open_menu(app, ctx, name);
+        assert!(lists(&menu, "Category"), "{name}'s menu: {menu:?}");
+        click_text(app, ctx, "Category");
+        click_text(app, ctx, label);
+    }
+
+    /// Whether the row `name` is listed under `group`: below its header, above the next header.
+    fn under(texts: &Texts, group: &str, name: &str) -> bool {
+        let Some(top) = header_y(texts, group) else {
+            return false;
+        };
+        let bottom = PluginCategory::LABELS
+            .iter()
+            .chain(["Hidden"].iter())
+            .filter_map(|l| header_y(texts, l))
+            .filter(|y| *y > top)
+            .fold(f32::MAX, f32::min);
+        texts
+            .iter()
+            .any(|(t, r)| t.ends_with(&format!(" {name}")) && r.min.y > top && r.min.y < bottom)
+    }
+
+    fn escape() -> egui::Event {
+        egui::Event::Key {
+            key: egui::Key::Escape,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }
+    }
+
+    #[test]
+    fn the_category_menu_moves_a_row_and_use_default_brings_it_back() {
+        with_temp_config_home(|| {
+            let ctx = crate::fonts::context();
+            let mut app = app();
+            assert!(under(
+                &frame(&mut app, &ctx, Vec::new()),
+                "Other",
+                "Mystery"
+            ));
+
+            pick_category(&mut app, &ctx, "Mystery", "Wavetable");
+            let texts = frame(&mut app, &ctx, Vec::new());
+            assert!(under(&texts, "Wavetable", "Mystery"), "{texts:?}");
+            assert_eq!(
+                crate::settings::load_plugin_prefs().categories,
+                [("clap:org.x.mystery".to_string(), "wavetable".to_string())].into()
+            );
+
+            pick_category(&mut app, &ctx, "Mystery", "Use default (Other)");
+            let texts = frame(&mut app, &ctx, Vec::new());
+            assert!(under(&texts, "Other", "Mystery"), "{texts:?}");
+            assert_eq!(header_y(&texts, "Wavetable"), None);
+            assert!(crate::settings::load_plugin_prefs().categories.is_empty());
+        });
+    }
+
+    #[test]
+    fn the_category_menu_is_offered_on_discovered_and_hidden_rows_not_native_ones() {
+        with_temp_config_home(|| {
+            let ctx = crate::fonts::context();
+            let mut app = app();
+            let native = open_menu(&mut app, &ctx, "Slim Luthier");
+            assert!(
+                lists(&native, "Hide") && !lists(&native, "Category"),
+                "{native:?}"
+            );
+            frame(&mut app, &ctx, vec![escape()]);
+
+            let key = crate::plugin_key::PluginKey::new(PluginFormat::Clap, "org.x.kick");
+            app.web_catalog.prefs.set_hidden(&key, true).unwrap();
+            click_text(&mut app, &ctx, "Hidden");
+            pick_category(&mut app, &ctx, "Kick Thing", "Samplers");
+            let kick = app
+                .available_plugins
+                .iter()
+                .find(|p| p.name() == "Kick Thing")
+                .unwrap();
+            assert_eq!(
+                app.web_catalog.prefs.category_override(kick),
+                Some(PluginCategory::Sampler)
+            );
+        });
+    }
+}
+
+mod from_web {
+    //! The Instruments and Effects tabs' "From web" section: the catalogue's entries that still
+    //! have something to do, inside the same tree as the scanned plugins. Driven through the real
+    //! Browser with the embedded catalogue, fake install plumbing and a temporary settings folder.
+
+    use super::*;
+    use super::{button, click_text, frame, is_text, lists, y_of, Texts};
+    use crate::app_web_catalog::{InstallJob, JobState, WebCatalog};
+    use crate::settings::{with_temp_config_home, Record};
+    use crate::web_catalog::install::Refusal;
+    use crate::web_catalog::manifest::{Catalog, Entry, PluginKind};
+    use crate::web_catalog::refresh_tests::{fake, source, Serve};
+
+    fn catalog_app(records: Vec<Record>, quarantined: Vec<PathBuf>) -> SlimphonicApp {
+        let mut app = SlimphonicApp::new(crate::fonts::context(), None, None);
+        app.available_plugins.clear();
+        app.web_catalog = WebCatalog::with_parts(
+            Catalog::embedded(&mut Default::default()),
+            records,
+            quarantined,
+            Vec::new(),
+            Box::new(|| Err(Refusal::UnknownEntry)),
+        );
+        app.left_tab = LeftTab::Instruments;
+        app
+    }
+
+    fn entry(app: &SlimphonicApp, keep: impl Fn(&Entry) -> bool) -> &Entry {
+        app.web_catalog
+            .catalog
+            .plugins
+            .iter()
+            .find(|e| keep(e))
+            .expect("the embedded catalogue has such an entry")
+    }
+
+    fn record_of(entry: &Entry, version: &str, file: &str) -> Record {
+        Record {
+            catalog_id: entry.catalog_id.clone(),
+            version: version.into(),
+            files: vec![(crate::plugin_format::PluginFormat::Clap, file.into())],
+            installed_at: 0,
+            data_dirs: Vec::new(),
+            data_files: None,
+        }
+    }
+
+    fn in_section(app: &SlimphonicApp, instruments: bool) -> Vec<String> {
+        let (picks, others) = crate::ui::web_tab::from_web_rows(app, instruments, "");
+        picks.into_iter().chain(others).map(|r| r.id).collect()
+    }
+
+    fn double_click(app: &mut SlimphonicApp, ctx: &egui::Context, name: &str) {
+        // The filter box shows the same text: the row is the lowest match.
+        let drawn = frame(app, ctx, Vec::new());
+        let pos = drawn
+            .iter()
+            .filter(|(t, _)| t.starts_with(name))
+            .map(|(_, r)| r.center())
+            .max_by(|a, b| a.y.total_cmp(&b.y))
+            .expect("the row is drawn");
+        let p = egui::PointerButton::Primary;
+        frame(app, ctx, vec![egui::Event::PointerMoved(pos)]);
+        for _ in 0..2 {
+            frame(app, ctx, vec![button(pos, p, true)]);
+            frame(app, ctx, vec![button(pos, p, false)]);
+        }
+        frame(app, ctx, Vec::new());
+    }
+
+    #[test]
+    fn from_web_sits_between_discovered_and_hidden_and_opens_and_closes() {
+        with_temp_config_home(|| {
+            let ctx = crate::fonts::context();
+            let mut app = catalog_app(Vec::new(), Vec::new());
+            let plugin = |name: &str, id: &str| super::clap(name, id, &["instrument"], "/x.clap");
+            app.available_plugins = vec![
+                plugin("Slim Native One", "com.slimphonic.one"),
+                plugin("Plain Synth", "org.a.plain"),
+                plugin("Hidden Synth", "org.a.hidden"),
+            ];
+            let hide = crate::plugin_key::PluginKey::new(PluginFormat::Clap, "org.a.hidden");
+            app.web_catalog.prefs.set_hidden(&hide, true).unwrap();
+            let pick = entry(&app, |e| {
+                e.kind == PluginKind::Instrument && e.score.editors_pick
+            });
+            let other = entry(&app, |e| {
+                e.kind == PluginKind::Instrument && !e.score.editors_pick
+            });
+            let (pick, other) = (pick.name.clone(), other.name.clone());
+
+            let texts = frame(&mut app, &ctx, Vec::new());
+            let ys: Vec<f32> = ["Discovered", "From web", "Hidden"]
+                .iter()
+                .map(|h| y_of(&texts, h))
+                .collect();
+            assert!(ys[0] < ys[1] && ys[1] < ys[2], "{texts:?}");
+            assert!(
+                !lists(&texts, &pick),
+                "From web is closed by default: {texts:?}"
+            );
+
+            click_text(&mut app, &ctx, "From web");
+            let texts = frame(&mut app, &ctx, Vec::new());
+            let (picks_y, other_y) = (y_of(&texts, "Editor's picks"), y_of(&texts, "All other"));
+            assert!(y_of(&texts, "From web") < picks_y && picks_y < other_y);
+            assert!(
+                picks_y < y_of(&texts, &pick) && y_of(&texts, &pick) < other_y,
+                "{texts:?}"
+            );
+            assert!(
+                !lists(&texts, &other),
+                "All other is closed by default: {texts:?}"
+            );
+            assert!(other_y < y_of(&texts, "Hidden"));
+
+            click_text(&mut app, &ctx, "All other");
+            assert!(lists(&frame(&mut app, &ctx, Vec::new()), &other));
+
+            click_text(&mut app, &ctx, "From web");
+            for _ in 0..30 {
+                frame(&mut app, &ctx, Vec::new());
+            }
+            let texts = frame(&mut app, &ctx, Vec::new());
+            assert!(
+                !lists(&texts, &pick) && !lists(&texts, "Editor's picks"),
+                "{texts:?}"
+            );
+
+            // Native and Discovered start open and collapse too.
+            assert!(lists(&texts, "Plain Synth") && lists(&texts, "Slim Native One"));
+            click_text(&mut app, &ctx, "Discovered");
+            for _ in 0..30 {
+                frame(&mut app, &ctx, Vec::new());
+            }
+            assert!(!lists(&frame(&mut app, &ctx, Vec::new()), "Plain Synth"));
+        });
+    }
+
+    #[test]
+    fn from_web_lists_only_this_tabs_kind_and_both() {
+        with_temp_config_home(|| {
+            let app = catalog_app(Vec::new(), Vec::new());
+            let ids = |instruments| in_section(&app, instruments);
+            let (instruments, effects) = (ids(true), ids(false));
+            for e in &app.web_catalog.catalog.plugins {
+                let (in_i, in_e) = (
+                    instruments.contains(&e.catalog_id),
+                    effects.contains(&e.catalog_id),
+                );
+                match e.kind {
+                    PluginKind::Instrument => assert!(in_i && !in_e, "{}", e.name),
+                    PluginKind::Effect => assert!(!in_i && in_e, "{}", e.name),
+                    PluginKind::Both => assert!(in_i && in_e, "{}", e.name),
+                }
+            }
+            // Picks and the rest are split on the editor's pick.
+            let (picks, others) = crate::ui::web_tab::from_web_rows(&app, true, "");
+            let by_id = |id: &str| {
+                app.web_catalog
+                    .catalog
+                    .entry(id)
+                    .unwrap()
+                    .score
+                    .editors_pick
+            };
+            assert!(!picks.is_empty() && !others.is_empty());
+            assert!(picks.iter().all(|r| by_id(&r.id)) && others.iter().all(|r| !by_id(&r.id)));
+        });
+    }
+
+    #[test]
+    fn an_entry_leaves_from_web_only_when_nothing_is_left_to_do() {
+        with_temp_config_home(|| {
+            let mut app = catalog_app(Vec::new(), Vec::new());
+            let ids: Vec<(String, Option<String>)> = app
+                .web_catalog
+                .catalog
+                .plugins
+                .iter()
+                .filter(|e| e.kind != PluginKind::Effect)
+                .map(|e| {
+                    (
+                        e.catalog_id.clone(),
+                        e.linux_install().and_then(|i| i.version.clone()),
+                    )
+                })
+                .collect();
+            let plain = |id: &str| id != "vital" && id != "dexed";
+            let mut free = ids.iter().filter(|(id, _)| plain(id));
+            let (current, _) = free.next().unwrap().clone();
+            let (installing, _) = free.next().unwrap().clone();
+            let (failed, _) = free.next().unwrap().clone();
+            let (stale, stale_latest) = free
+                .find(|(_, v)| v.is_some())
+                .map(|(i, v)| (i.clone(), v.clone()))
+                .expect("an entry with a version");
+            let (quarantined, _) = free.next().unwrap().clone();
+            let by_system = "dexed".to_string();
+            assert!(![&current, &installing, &failed, &stale, &quarantined].contains(&&by_system));
+            let by_user = "vital".to_string();
+
+            let version_of = |app: &SlimphonicApp, id: &str| {
+                let e = app.web_catalog.catalog.entry(id).unwrap();
+                (e.clone(), e.linux_install().and_then(|i| i.version.clone()))
+            };
+            let (cur_entry, cur_version) = version_of(&app, &current);
+            let (stale_entry, _) = version_of(&app, &stale);
+            let (q_entry, _) = version_of(&app, &quarantined);
+            assert!(stale_latest.is_some());
+            let records = vec![
+                record_of(
+                    &cur_entry,
+                    cur_version.as_deref().unwrap_or("1"),
+                    "/no/current.clap",
+                ),
+                record_of(&stale_entry, "0.0.1-old", "/no/stale.clap"),
+                record_of(&q_entry, "1", "/no/quarantined.clap"),
+            ];
+            let q_path = PathBuf::from("/no/quarantined.clap");
+            app = catalog_app(records, vec![q_path]);
+            for (id, state) in [
+                (&installing, JobState::Downloading { bytes: 1, total: 4 }),
+                (&failed, JobState::Failed("disk full".into())),
+            ] {
+                app.web_catalog.jobs.push(InstallJob {
+                    catalog_id: id.clone(),
+                    state,
+                    notes: Vec::new(),
+                });
+            }
+            // Installed by the system: the scan finds the entry's own plugin id.
+            let sys_entry = app.web_catalog.catalog.entry(&by_system).unwrap().clone();
+            let sys_id = sys_entry
+                .formats
+                .clap
+                .as_ref()
+                .and_then(|c| c.plugin_ids.first().cloned());
+            let listed = in_section(&app, true);
+            // (stale needs an update only when its latest differs from the record: it does)
+            if cur_version.is_some() {
+                assert!(
+                    !listed.contains(&current),
+                    "{current} is installed and current"
+                );
+            }
+            for present in [&installing, &failed, &stale, &quarantined, &by_user] {
+                assert!(
+                    listed.contains(present),
+                    "{present} still has work: {listed:?}"
+                );
+            }
+            {
+                let id = sys_id.expect("Dexed has a CLAP id");
+                let plugin = super::clap(&sys_entry.name, &id, &[], "/sys.clap");
+                app.available_plugins = vec![plugin];
+                app.web_catalog.set_scanned(&app.available_plugins);
+                assert!(
+                    !in_section(&app, true).contains(&by_system),
+                    "installed by the system"
+                );
+            }
+        });
+    }
+
+    #[test]
+    fn the_filter_finds_a_from_web_entry_by_vendor_and_by_description_and_opens_its_section() {
+        with_temp_config_home(|| {
+            let ctx = crate::fonts::context();
+            let mut app = catalog_app(Vec::new(), Vec::new());
+            let sample = entry(&app, |e| e.catalog_id == "dexed").clone();
+            let word = sample
+                .description
+                .split_whitespace()
+                .find(|w| w.len() > 6 && w.chars().all(char::is_alphabetic))
+                .expect("a long word")
+                .to_string();
+            assert!(!lists(&frame(&mut app, &ctx, Vec::new()), &sample.name));
+            for query in [sample.vendor.clone(), word] {
+                *app.browser_filters.get_mut(LeftTab::Instruments) = query.clone();
+                let texts = frame(&mut app, &ctx, Vec::new());
+                assert!(
+                    texts.iter().any(|(t, _)| is_text(t, &sample.name)),
+                    "{query} finds {}: {texts:?}",
+                    sample.name
+                );
+            }
+            // A vendor matching nothing here lists nothing of the section.
+            *app.browser_filters.get_mut(LeftTab::Instruments) = "zzzzqq".into();
+            let texts: Texts = frame(&mut app, &ctx, Vec::new());
+            assert!(
+                !lists(&texts, "From web") && lists(&texts, "No matches."),
+                "{texts:?}"
+            );
+        });
+    }
+
+    #[test]
+    fn a_double_click_on_a_from_web_row_installs_or_asks_before_a_big_download() {
+        with_temp_config_home(|| {
+            let ctx = crate::fonts::context();
+            let mut app = catalog_app(Vec::new(), Vec::new());
+            let small = entry(&app, |e| {
+                e.kind == PluginKind::Instrument
+                    && e.linux_install()
+                        .is_some_and(|i| i.size_bytes.unwrap_or(0) < 1_000_000)
+                    && e.linux_install().is_some_and(|i| {
+                        i.kind != crate::web_catalog::manifest::InstallKind::ManualLink
+                    })
+                    && !e.is_closed_source()
+            })
+            .clone();
+            let big = entry(&app, |e| e.catalog_id == "cardinal").clone();
+            for target in [&small, &big] {
+                *app.browser_filters.get_mut(LeftTab::Instruments) = target.name.clone();
+                double_click(&mut app, &ctx, &target.name);
+            }
+            // The fake plumbing refuses the small one: a failed job proves the install started.
+            assert!(
+                matches!(
+                    app.web_catalog.job_of(&small.catalog_id).map(|j| &j.state),
+                    Some(JobState::Failed(_))
+                ),
+                "the small entry's install was started"
+            );
+            // The big one waits for the user's yes.
+            assert_eq!(
+                app.web_tab
+                    .pending_download
+                    .as_ref()
+                    .map(|(id, _)| id.as_str()),
+                Some("cardinal")
+            );
+            assert!(app.web_catalog.job_of("cardinal").is_none());
+        });
+    }
+
+    #[test]
+    fn the_plugin_tab_triggers_the_daily_catalogue_refresh() {
+        with_temp_config_home(|| {
+            let ctx = crate::fonts::context();
+            let mut app = catalog_app(Vec::new(), Vec::new());
+            let dir = crate::web_catalog::tools_tests::TempDir::new();
+            let fakes = fake(Serve::Status(404), Serve::Status(404));
+            app.web_catalog
+                .set_refresh_source(source(dir.path(), &fakes));
+            assert!(!app.web_catalog.refresh_running());
+            frame(&mut app, &ctx, Vec::new());
+            assert!(app.web_catalog.refresh_running());
+        });
+    }
+}
+
+mod plugin_tab {
+    use super::*;
+
+    fn frame(app: &mut SlimphonicApp, ctx: &egui::Context, events: Vec<egui::Event>) {
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 700.0));
+        let mut all = vec![egui::Event::PointerMoved(egui::pos2(40.0, 300.0))];
+        all.extend(events);
+        let input = egui::RawInput {
+            screen_rect: Some(screen),
+            events: all,
+            ..Default::default()
+        };
+        let _ = ctx.run(input, |ctx| app.draw_file_browser(ctx));
+    }
+
+    fn enter() -> egui::Event {
+        egui::Event::Key {
+            key: egui::Key::Enter,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }
+    }
+
+    fn native(app: &SlimphonicApp, name: &str) -> Option<AnyPluginInfo> {
+        app.available_plugins
+            .iter()
+            .find(|p| p.name() == name)
+            .cloned()
+    }
+
+    #[test]
+    fn a_plugin_link_opens_only_as_http_or_https() {
+        let ctx = crate::fonts::context();
+        for bad in ["file:///etc/passwd", "javascript:alert(1)", "xdg-open", ""] {
+            assert!(open_url(&ctx, bad).is_err(), "{bad}");
+        }
+        assert!(open_url(&ctx, "https://example.org/manual").is_ok());
+    }
+
+    #[test]
+    fn enter_on_a_selected_instrument_adds_a_track_and_clears_the_selection() {
+        let ctx = crate::fonts::context();
+        let mut app = SlimphonicApp::new(ctx.clone(), None, None);
+        let Some(synth) = native(&app, "Slim Triadic Synth") else {
+            eprintln!("skipping: Slim Triadic Synth not scanned");
+            return;
+        };
+        app.left_tab = LeftTab::Instruments;
+        frame(&mut app, &ctx, Vec::new()); // the pointer makes the Browser active
+        assert!(app.browser_active);
+        let before = app.tracks.len();
+        app.browser_selection.instrument = Some(NavItem::Item(synth));
+        frame(&mut app, &ctx, vec![enter()]);
+        assert_eq!(app.tracks.len(), before + 1);
+        assert!(app.browser_selection.instrument.is_none());
+    }
+
+    #[test]
+    fn the_effects_tab_keeps_its_own_selection_and_moves_it_with_the_arrows() {
+        let ctx = crate::fonts::context();
+        let mut app = SlimphonicApp::new(ctx.clone(), None, None);
+        app.left_tab = LeftTab::Effects;
+        frame(&mut app, &ctx, Vec::new());
+        let down = egui::Event::Key {
+            key: egui::Key::ArrowDown,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(&mut app, &ctx, vec![down]);
+        match &app.browser_selection.effect {
+            Some(NavItem::Item(p)) => assert!(!p.is_instrument(), "{} is an instrument", p.name()),
+            Some(NavItem::Dir(_) | NavItem::Web(_)) => {}
+            None => panic!("ArrowDown selects the first row"),
+        }
+        assert!(
+            app.browser_selection.instrument.is_none(),
+            "the Instruments tab is untouched"
+        );
+    }
+}

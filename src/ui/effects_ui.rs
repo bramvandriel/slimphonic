@@ -338,10 +338,6 @@ impl crate::SlimphonicApp {
     }
 }
 
-/// Test-only: keep on one core tests.
-#[cfg(test)]
-mod keep_on_one_core_tests;
-
 #[cfg(all(test, target_os = "linux"))]
 #[path = "native_gui_live_tests.rs"]
 mod native_gui_live_tests;
@@ -350,17 +346,9 @@ mod native_gui_live_tests;
 #[path = "effect_drop_tests.rs"]
 mod effect_drop_tests;
 
-/// Test-only: effect owner accent tests.
-#[cfg(test)]
-mod effect_owner_accent_tests;
-
 /// Test-only: native gui service tests.
 #[cfg(test)]
 mod native_gui_service_tests;
-
-/// Test-only: sidechain picker tests.
-#[cfg(test)]
-mod sidechain_picker_tests;
 
 /// "plugin error (processing stopped)" while the plugin's `process`
 /// reports `CLAP_PROCESS_ERROR` (a bundled plugin does so for good after a
@@ -374,67 +362,23 @@ fn draw_plugin_error(ui: &mut egui::Ui, readouts: &crate::plugin_readouts::Plugi
     }
 }
 
-/// Test-only: knob taper tests.
 #[cfg(test)]
-mod knob_taper_tests;
+mod chain_pane_tests;
 
-/// Test-only: generic control row tests.
 #[cfg(test)]
-mod generic_control_row_tests;
+mod effect_window_tests;
 
-/// Test-only: undo event tests.
 #[cfg(test)]
-mod undo_event_tests;
+mod effects_ui_tests;
 
-/// The generic panel's rows against the test probe, which declares one
-/// parameter per flag and an enum in `Probe/…` modules.
-#[cfg(test)]
-mod generic_control_list_tests;
-
-/// Test-only: editor retry tests.
-#[cfg(test)]
-mod editor_retry_tests;
-
-/// Test-only: wrapper bar tests.
-#[cfg(test)]
-mod wrapper_bar_tests;
-
-/// Test-only: header knob tests.
-#[cfg(test)]
-mod header_knob_tests;
-
-/// The one generic panel: parameter order, no name-matched widgets.
 #[cfg(test)]
 mod generic_panel_tests;
 
-/// Bram's 2026-10-10 wrapper requests: one tab rule for both wrappers, no Bypass in the effect
-/// wrapper, a radio for the slot's Bypass, and a plain, right-aligned Generic list.
 #[cfg(test)]
-mod wrapper_consistency_tests;
+mod header_controls_tests;
 
-/// One wrapper bar on every tab; Claim MIDI and the keyboard pane on an instrument's Generic tab.
 #[cfg(test)]
-mod wrapper_one_bar_tests;
+mod source_pickers_tests;
 
-/// Test-only: many params tests.
 #[cfg(test)]
-mod many_params_tests;
-
-/// Test-only: mini curve slot tests.
-#[cfg(test)]
-mod mini_curve_slot_tests;
-
-/// Test-only: external window button tests.
-#[cfg(test)]
-mod external_window_button_tests;
-
-/// Test-only: gui scale tests.
-#[cfg(test)]
-mod gui_scale_tests;
-
-/// Test-only: chain power toggle tests.
-#[cfg(test)]
-mod chain_power_toggle_tests;
-/// Open wrappers hide while a modal dialog shows in the main window.
-#[cfg(test)]
-mod wrapper_modal_hide_tests;
+mod wrapper_bar_tests;

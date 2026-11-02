@@ -1,0 +1,280 @@
+//! Test-only: the Browser's list navigation, ranking and file stepping helpers.
+
+use super::*;
+use crate::app_samples::sample_clip_instance_tests::write_test_wav;
+
+#[test]
+fn prefix_matches_come_first_alphabetically_then_substring_matches() {
+    // "Bram" ranks BramAaa/BramBbb/Bramsterdam ahead of "Different
+    // than Bram"/"Similar to Bram", each group alphabetical.
+    let items = [
+        "Bramsterdam filter",
+        "Different than Bram filter",
+        "BramBbb filter",
+        "Similar to Bram filter",
+        "BramAaa filter",
+    ];
+    let ranked: Vec<&str> = filter_and_rank(&items, "Bram", |s| s)
+        .into_iter()
+        .copied()
+        .collect();
+    assert_eq!(
+        ranked,
+        vec![
+            "BramAaa filter",
+            "BramBbb filter",
+            "Bramsterdam filter",
+            "Different than Bram filter",
+            "Similar to Bram filter"
+        ]
+    );
+}
+
+#[test]
+fn matching_is_case_insensitive() {
+    let items = ["REVERB", "delay", "Bram Reverb"];
+    let ranked: Vec<&str> = filter_and_rank(&items, "reverb", |s| s)
+        .into_iter()
+        .copied()
+        .collect();
+    assert_eq!(ranked, vec!["REVERB", "Bram Reverb"]);
+}
+
+#[test]
+fn empty_query_returns_everything_unranked() {
+    let items = ["Zebra", "Apple", "Mango"];
+    let ranked: Vec<&str> = filter_and_rank(&items, "", |s| s)
+        .into_iter()
+        .copied()
+        .collect();
+    assert_eq!(
+        ranked,
+        vec!["Zebra", "Apple", "Mango"],
+        "an empty query shouldn't reorder anything"
+    );
+}
+
+#[test]
+fn no_matches_returns_empty() {
+    let items = ["Zebra", "Apple"];
+    assert!(filter_and_rank(&items, "xyz", |s| s).is_empty());
+}
+
+/// One character behaves like an empty query; two starts filtering.
+#[test]
+fn a_single_character_query_does_not_filter_yet() {
+    let items = ["Kick", "Snare", "Hat"];
+    let ranked: Vec<&str> = filter_and_rank(&items, "K", |s| s)
+        .into_iter()
+        .copied()
+        .collect();
+    assert_eq!(
+        ranked,
+        vec!["Kick", "Snare", "Hat"],
+        "one character shouldn't filter or reorder anything yet"
+    );
+
+    let ranked: Vec<&str> = filter_and_rank(&items, "Ki", |s| s)
+        .into_iter()
+        .copied()
+        .collect();
+    assert_eq!(
+        ranked,
+        vec!["Kick"],
+        "two characters should start filtering as usual"
+    );
+}
+
+/// `active: false` must be a genuine no-op, so a stray Enter (e.g.
+/// confirming a rename) never activates a stale selection.
+#[test]
+fn inactive_ignores_enter_and_arrows_and_leaves_selection_untouched() {
+    let ctx = crate::fonts::context();
+    let order = vec![PathBuf::from("a"), PathBuf::from("b"), PathBuf::from("c")];
+    let mut selected = Some(PathBuf::from("a"));
+    let mut raw = egui::RawInput::default();
+    raw.events.push(egui::Event::Key {
+        key: egui::Key::Enter,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    });
+    raw.events.push(egui::Event::Key {
+        key: egui::Key::ArrowDown,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    });
+    let mut result = (false, false);
+    let _ = ctx.run(raw, |ctx| {
+        result = handle_list_navigation(ctx, &order, &mut selected, false);
+    });
+    assert_eq!(result, (false, false), "an inactive Browser must report neither Enter nor a move, regardless of what was actually pressed");
+    assert_eq!(
+        selected,
+        Some(PathBuf::from("a")),
+        "the selection itself must stay exactly where it was"
+    );
+}
+
+/// The same key event with `active: true` behaves normally.
+#[test]
+fn active_still_reports_enter_and_moves_the_selection() {
+    let ctx = crate::fonts::context();
+    let order = vec![PathBuf::from("a"), PathBuf::from("b"), PathBuf::from("c")];
+    let mut selected = Some(PathBuf::from("a"));
+    let mut raw = egui::RawInput::default();
+    raw.events.push(egui::Event::Key {
+        key: egui::Key::Enter,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    });
+    raw.events.push(egui::Event::Key {
+        key: egui::Key::ArrowDown,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    });
+    let mut result = (false, false);
+    let _ = ctx.run(raw, |ctx| {
+        result = handle_list_navigation(ctx, &order, &mut selected, true);
+    });
+    assert_eq!(result, (true, true));
+    assert_eq!(selected, Some(PathBuf::from("b")));
+}
+
+fn files() -> Vec<PathBuf> {
+    ["a", "b", "c"].iter().map(PathBuf::from).collect()
+}
+
+#[test]
+fn steps_down_and_up_and_stops_at_the_ends() {
+    let f = files();
+    let at = |p: &str| Some(PathBuf::from(p));
+    assert_eq!(step_file_selection(&f, Some(Path::new("a")), true), at("b"));
+    assert_eq!(
+        step_file_selection(&f, Some(Path::new("b")), false),
+        at("a")
+    );
+    assert_eq!(step_file_selection(&f, Some(Path::new("c")), true), at("c"));
+    assert_eq!(
+        step_file_selection(&f, Some(Path::new("a")), false),
+        at("a")
+    );
+}
+
+#[test]
+fn with_nothing_listed_selected_starts_at_the_near_end() {
+    let f = files();
+    assert_eq!(
+        step_file_selection(&f, None, true),
+        Some(PathBuf::from("a"))
+    );
+    assert_eq!(
+        step_file_selection(&f, Some(Path::new("elsewhere")), false),
+        Some(PathBuf::from("c"))
+    );
+    assert_eq!(step_file_selection(&[], None, true), None);
+}
+
+/// Every text the Browser draws this frame, with where.
+pub(super) fn frame(
+    app: &mut SlimphonicApp,
+    ctx: &egui::Context,
+    events: Vec<egui::Event>,
+) -> Vec<(String, egui::Rect)> {
+    fn walk(shape: &egui::Shape, out: &mut Vec<(String, egui::Rect)>) {
+        match shape {
+            egui::Shape::Text(t) => out.push((
+                t.galley.text().to_string(),
+                t.galley.rect.translate(t.pos.to_vec2()),
+            )),
+            egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, out)),
+            _ => {}
+        }
+    }
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 700.0));
+    let input = egui::RawInput {
+        screen_rect: Some(screen),
+        events,
+        ..Default::default()
+    };
+    let output = ctx.run(input, |ctx| app.draw_file_browser(ctx));
+    let mut texts = Vec::new();
+    output
+        .shapes
+        .iter()
+        .for_each(|c| walk(&c.shape, &mut texts));
+    texts
+}
+
+pub(super) fn lists(texts: &[(String, egui::Rect)], needle: &str) -> bool {
+    texts.iter().any(|(text, _)| text.contains(needle))
+}
+
+/// The search covers a library the user collapsed (its
+/// `CollapsingHeader` body never runs while collapsed, so the search
+/// skips the header rather than forcing it open), and once the query
+/// clears the library is collapsed again, as the user left it.
+#[test]
+fn a_search_lists_a_collapsed_librarys_samples_and_leaves_it_collapsed() {
+    let root =
+        std::env::temp_dir().join(format!("slimphonic_browser_search_{}", std::process::id()));
+    std::fs::create_dir_all(&root).unwrap();
+    write_test_wav(&root.join("kick_drum.wav"), 44100, 441);
+    let ctx = crate::fonts::context();
+    let mut app = SlimphonicApp::new(ctx.clone(), None, None);
+    app.left_tab = LeftTab::Samples;
+    app.sample_libraries = vec![SampleLibrary::new("Drums".into(), root.clone())];
+
+    let texts = frame(&mut app, &ctx, Vec::new());
+    assert!(lists(&texts, "kick_drum"), "open by default: {texts:?}");
+    let (_, header) = texts
+        .iter()
+        .find(|(text, _)| text == "Drums")
+        .expect("the library's header")
+        .clone();
+    let press = |pressed| egui::Event::PointerButton {
+        pos: header.center(),
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    frame(
+        &mut app,
+        &ctx,
+        vec![egui::Event::PointerMoved(header.center()), press(true)],
+    );
+    frame(&mut app, &ctx, vec![press(false)]);
+    // Past the collapse animation.
+    for _ in 0..30 {
+        frame(&mut app, &ctx, Vec::new());
+    }
+    assert!(
+        !lists(&frame(&mut app, &ctx, Vec::new()), "kick_drum"),
+        "collapsed by the click"
+    );
+
+    app.browser_filters
+        .get_mut(LeftTab::Samples)
+        .push_str("kick");
+    assert!(
+        lists(&frame(&mut app, &ctx, Vec::new()), "kick_drum"),
+        "the search lists the collapsed library's sample"
+    );
+
+    app.browser_filters.get_mut(LeftTab::Samples).clear();
+    for _ in 0..30 {
+        frame(&mut app, &ctx, Vec::new());
+    }
+    assert!(
+        !lists(&frame(&mut app, &ctx, Vec::new()), "kick_drum"),
+        "collapsed again once the query clears"
+    );
+    let _ = std::fs::remove_dir_all(&root);
+}

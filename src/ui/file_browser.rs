@@ -43,22 +43,6 @@ use navigation::*;
 use pickers::*;
 use plugin_rows::*;
 
-/// Test-only: filter and rank tests.
-#[cfg(test)]
-mod filter_and_rank_tests;
-
-/// Test-only: browser filters tests.
-#[cfg(test)]
-mod browser_filters_tests;
-
-/// Test-only: search skips collapsing header tests.
-#[cfg(test)]
-mod search_skips_collapsing_header_tests;
-
-/// Test-only: handle list navigation tests.
-#[cfg(test)]
-mod handle_list_navigation_tests;
-
 /// Browses the real filesystem from the launch directory, for the
 /// Instruments/Effects "find a plugin anywhere" section and the Clips tab's
 /// MIDI-file import browser. The Samples tab browses configured
@@ -122,10 +106,6 @@ pub(crate) fn is_supported_audio_file(path: &Path) -> bool {
         Some(ext) if ["wav", "aiff", "aif", "flac", "mp3", "m4a", "aac", "ogg"].iter().any(|s| ext.eq_ignore_ascii_case(s))
     )
 }
-
-/// Test-only: step file selection tests.
-#[cfg(test)]
-mod step_file_selection_tests;
 
 /// Whether `path`'s extension is one a format lists here (`FormatSpec::browse_extensions`).
 fn is_supported_plugin_file(path: &Path) -> bool {
@@ -421,58 +401,28 @@ impl SlimphonicApp {
     }
 }
 
-/// Test-only: truncating label tests.
-#[cfg(test)]
-mod truncating_label_tests;
-
-/// Test-only: folder browser pick tests.
-#[cfg(test)]
-mod folder_browser_pick_tests;
-
-/// Test-only: clip context menu tests.
-#[cfg(test)]
-mod clip_context_menu_tests;
-
-/// The Instruments and Effects tabs share `draw_plugin_tab`; these drive it
-/// through the real Browser.
-/// The Effects tab lists "Discovered" plugins under category groups, and
-/// flat while a query is typed; the Instruments tab is always flat.
-#[cfg(test)]
-mod effects_grouping_tests;
-
-#[cfg(test)]
-mod instrument_grouping_tests;
-
-#[cfg(test)]
-mod from_web_tests;
-/// Test-only: plugin tab tests.
-#[cfg(test)]
-mod plugin_tab_tests;
-
 /// The scheme's rename gesture for hover texts ("Shift+click, F2 or Ctrl+R").
 fn rename_hint() -> String {
     crate::controls::current().describe(crate::controls::Intention::Rename)
 }
 
-/// One rename rule in the Browser: the scheme's rename click (Shift+click by
-/// default), F2 and Ctrl/Cmd+R rename; folders rename on disk with every
-/// reference.
 #[cfg(test)]
-mod rename_tests;
+mod clips_tab_tests;
 
-/// The Samples tab's Project section and its place above the filter box.
 #[cfg(test)]
-mod project_section_tests;
+mod file_browser_tests;
 
-/// Test-only: heading tests.
 #[cfg(test)]
-mod heading_tests;
+mod navigation_tests;
 
-/// Plugin visibility tiers in the real Browser: the Hidden header, the row menu, and
-/// "Browse for more" on the Effects tab only.
 #[cfg(test)]
-mod plugin_visibility_tests;
+mod pickers_tests;
 
-/// Test-only: library dialog tests.
 #[cfg(test)]
-mod library_dialog_tests;
+mod plugin_tabs_tests;
+
+#[cfg(test)]
+mod sample_libraries_tests;
+
+#[cfg(test)]
+mod samples_tab_tests;
