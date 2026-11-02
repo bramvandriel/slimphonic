@@ -95,9 +95,9 @@ pub(crate) fn dropdown<R>(
         let text = opts.selected_text;
         let font = egui::TextStyle::Button.resolve(ui.style());
         let icon_room = ui.spacing().icon_width + ui.spacing().icon_spacing;
-        let side = ui.spacing().button_padding.x + icon_room;
-        // The box's own text is invisible and only sizes the box; the label is painted
-        // centred over it below. Room for the arrow goes on both sides so the centre holds.
+        let pad = ui.spacing().button_padding.x;
+        // The box's own text is invisible and only sizes the box, as egui sizes it (padding,
+        // the text, the arrow); the label is painted over it below.
         let natural = ui
             .painter()
             .layout_no_wrap(text.clone(), font.clone(), egui::Color32::WHITE)
@@ -106,7 +106,7 @@ pub(crate) fn dropdown<R>(
         let mut combo = egui::ComboBox::from_id_salt(id_salt)
             .icon(paint_flat_down_triangle)
             .selected_text(egui::RichText::new(&text).color(egui::Color32::TRANSPARENT))
-            .width(opts.width.unwrap_or(natural + 2.0 * side));
+            .width(opts.width.unwrap_or(natural + 2.0 * pad + icon_room));
         if opts.truncate {
             combo = combo.wrap_mode(egui::TextWrapMode::Truncate);
         }
@@ -117,15 +117,29 @@ pub(crate) fn dropdown<R>(
             shown.response
         });
         let rect = response.rect;
+        // The room egui's own label had: between the left padding and the arrow.
+        let text_area = egui::Rect::from_min_max(
+            rect.min + egui::vec2(pad, 0.0),
+            rect.max - egui::vec2(pad + icon_room, 0.0),
+        );
         let mut job = egui::text::LayoutJob::simple_singleline(
             text,
             font,
             ui.style().interact(&response).text_color(),
         );
-        job.wrap =
-            egui::text::TextWrapping::truncate_at_width((rect.width() - 2.0 * side).max(1.0));
+        if opts.truncate {
+            job.wrap = egui::text::TextWrapping::truncate_at_width(text_area.width().max(1.0));
+        }
         let galley = ui.painter().layout_job(job);
-        let at = egui::Align2::CENTER_CENTER.align_size_within_rect(galley.size(), rect);
+        // Centred in the whole box while it fits clear of the arrow on both sides, else in
+        // the room left of the arrow, so a label the box was sized for never loses letters.
+        let centred_room = rect.width() - 2.0 * (pad + icon_room);
+        let area = if galley.size().x <= centred_room {
+            rect
+        } else {
+            text_area
+        };
+        let at = egui::Align2::CENTER_CENTER.align_size_within_rect(galley.size(), area);
         ui.painter()
             .with_clip_rect(rect)
             .galley(at.min, galley, egui::Color32::PLACEHOLDER);
@@ -876,6 +890,71 @@ mod dropdown_tests {
                 off.x.abs() <= 1.0 && off.y.abs() <= 1.0,
                 "{plugin}: {off:?}"
             );
+        }
+    }
+
+    /// A box sized as egui sizes it (padding, label, arrow) shows the whole label: the
+    /// Groovebox Mode column and the Top menu's Grid and meter pickers are sized that way.
+    #[test]
+    fn a_box_sized_for_its_label_shows_the_whole_label() {
+        for plugin in [false, true] {
+            for truncate in [false, true] {
+                let ctx = crate::fonts::context();
+                let input = || egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(400.0, 120.0),
+                    )),
+                    ..Default::default()
+                };
+                let draw = |ctx: &egui::Context| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        if plugin {
+                            *ui.visuals_mut() = crate::theme::plugin_visuals(egui::Color32::RED);
+                        }
+                        // The width the caller measures: the label, the padding, the arrow.
+                        let mut probe = ui.style().as_ref().clone();
+                        if plugin {
+                            probe.spacing.button_padding.x =
+                                probe.spacing.button_padding.x.min(PLUGIN_DROPDOWN_PAD_X);
+                        }
+                        let text_w = ui
+                            .painter()
+                            .layout_no_wrap(
+                                "Env".into(),
+                                egui::TextStyle::Button.resolve(&probe),
+                                egui::Color32::WHITE,
+                            )
+                            .size()
+                            .x;
+                        let width = text_w
+                            + 2.0 * probe.spacing.button_padding.x
+                            + probe.spacing.icon_width
+                            + probe.spacing.icon_spacing;
+                        let mut opts = DropdownOpts::new("Env").width(width);
+                        if truncate {
+                            opts = opts.truncate();
+                        }
+                        dropdown(ui, "tight", opts, |ui| ui.label("Env"));
+                    });
+                };
+                let _ = ctx.run(input(), draw);
+                let out = ctx.run(input(), draw);
+                let mut texts = Vec::new();
+                for clipped in &out.shapes {
+                    crate::ui::panel_probe::walk(&clipped.shape, &mut |shape| {
+                        if let egui::Shape::Text(t) = shape {
+                            if t.galley.job.sections[0].format.color != egui::Color32::TRANSPARENT {
+                                texts.push(t.galley.text().to_string());
+                            }
+                        }
+                    });
+                }
+                assert!(
+                    texts.iter().any(|t| t == "Env"),
+                    "plugin {plugin}, truncate {truncate}: {texts:?}"
+                );
+            }
         }
     }
 
