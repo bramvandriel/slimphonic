@@ -749,9 +749,9 @@ mod tests {
         let source = include_str!("buttons.rs");
         assert!(source.contains("    pill_painted(ui, button_size, on, on_fill, true, paint)"));
         assert!(source.contains("pill_core(ui, size, PillStyle::DAW, lit, accent, enabled, paint)"));
-        let row = include_str!("../tracks/row.rs");
+        let header = include_str!("../tracks/header.rs");
         assert_eq!(
-            row.matches("daw_toggle_button(").count(),
+            header.matches("daw_toggle_button(").count(),
             2,
             "Mute and Solo"
         );

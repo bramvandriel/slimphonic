@@ -365,8 +365,8 @@ fn texts_in(app: &mut SlimphonicApp, ctx: &egui::Context, area: egui::Rect) -> V
 /// does.
 #[test]
 fn only_a_group_holding_tracks_shows_the_triangle() {
-    assert!(!row::fold_control_shown(0));
-    assert!(row::fold_control_shown(1));
+    assert!(!header::fold_control_shown(0));
+    assert!(header::fold_control_shown(1));
     let (mut app, _, _) = empty_instruments(2);
     let empty = app.add_group_track();
     let empty_id = app.tracks[empty].id;
@@ -537,7 +537,7 @@ fn the_fold_triangle_folds_a_tracks_linked_automation() {
 
     let (plain_area, members, _) = fold_control(&ctx, ids[1]).expect("probed");
     assert!(
-        !row::fold_control_shown(members),
+        !header::fold_control_shown(members),
         "no linked track: no triangle"
     );
     click_with(

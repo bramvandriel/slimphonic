@@ -491,50 +491,6 @@ impl SlimphonicApp {
         });
     }
 
-    /// F2 / Ctrl+R in the active Browser: renames the current tab's
-    /// selected row (the highlighted one a click or Up/Down moved to) in
-    /// place. Samples: the file or folder on disk. Clips: the MIDI or
-    /// automation clip. The plugin tabs have nothing to rename. Returns
-    /// whether a rename opened.
-    pub(crate) fn rename_browser_selection(&mut self) -> bool {
-        match self.left_tab {
-            LeftTab::Samples => {
-                let Some(path) = self.browser_selection.sample.clone() else {
-                    return false;
-                };
-                // A search lists files only; a folder's field wouldn't show.
-                if path.is_dir() && search_active(self.browser_filters.get(self.left_tab)) {
-                    return false;
-                }
-                let name = path
-                    .file_name()
-                    .unwrap_or_default()
-                    .to_string_lossy()
-                    .to_string();
-                self.renames.sample_rename.start(path, name);
-                true
-            }
-            LeftTab::Clips => {
-                if let Some(id) = self.browser_selection.midi_clip {
-                    let Some(clip) = self.midi_library.iter().find(|c| c.id == id) else {
-                        return false;
-                    };
-                    self.renames.midi_rename.start(id, clip.name.clone());
-                    true
-                } else if let Some(id) = self.browser_selection.automation_clip {
-                    let Some(clip) = self.automation_library.iter().find(|c| c.id == id) else {
-                        return false;
-                    };
-                    self.renames.automation_rename.start(id, clip.name.clone());
-                    true
-                } else {
-                    false
-                }
-            }
-            LeftTab::Instruments | LeftTab::Effects => false,
-        }
-    }
-
     /// The inline field renaming library `i`'s display name, in place of
     /// its heading.
     pub(super) fn draw_sample_library_rename(&mut self, ui: &mut egui::Ui, i: usize) {

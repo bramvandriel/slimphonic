@@ -160,14 +160,15 @@ Paths are relative to `src/`.
 | `ui/file_browser/samples_tab.rs` | The Samples tab body: `draw_samples_tab`, the Project section, sample clip rows. |
 | `ui/file_browser/clips_tab.rs` | The Clips tab: `draw_clips_tab`, the clip colour menu, MIDI and generator rows. |
 | `ui/tracks/actions.rs` | The Tracks pane's deferred actions (`TracksPaneActions`) applied after the row loop. |
-| `ui/tracks/stretch_grips.rs` | A sample clip's stretch grips in the lower corners: geometry and the drag-to-ratio function (`ClipStretch`), the readout text; hit-tested by `fade_handles.rs`, wired by `row.rs`. |
-| `ui/tracks/fade_handles.rs` | A sample clip's fade triangles, tension circles and gain semicircle in the lane: geometry, hit-testing and gesture-to-data functions, wired by `row.rs`, painted by `draw_lane`. |
+| `ui/tracks/stretch_grips.rs` | A sample clip's stretch grips in the lower corners: geometry and the drag-to-ratio function (`ClipStretch`), the readout text; hit-tested by `fade_handles.rs`, wired by `lane_gestures.rs`. |
+| `ui/tracks/fade_handles.rs` | A sample clip's fade triangles, tension circles and gain semicircle in the lane: geometry, hit-testing and gesture-to-data functions, wired by `lane_gestures.rs`, painted by `draw_lane`. |
 | `ui/tracks/indent.rs` | The track hierarchy's indentation bars: one per level in the header gutter. |
 | `ui/tracks/reorder.rs` | The track reorder drag's target: slot under the pointer, insertion line or drop-into mark. |
-| `ui/tracks/row.rs` | One Tracks-pane row: background, header, lane, whole-row drop and reorder checks (`RowCtx`, `will_record`), the shared take box. |
+| `ui/tracks/row.rs` | One Tracks-pane row: background, the lane's frame and painted contents, whole-row drop and reorder checks (`RowCtx`, `will_record`), the shared take box. |
+| `ui/tracks/lane_gestures.rs` | What a press, drag and release on a track's lane does: clicks, the eraser, clip/fade/stretch drags, the hover cursor. |
 | `ui/tracks/automation_lane.rs` | The automation lane: point snapping, `AutomationLaneMap`, instance rects, double-click and point-edit decisions, `draw_automation_instances`. |
 | `ui/tracks/drop_zones.rs` | Where a drag lands: `row_drop_target`, `TracksRow`/`TracksDropZone`, the drop areas and hints below the last track. |
-| `ui/tracks/header.rs` | A track's header: `draw_track_name_button`, row colours, armed pulse, mute/solo, fold triangle, height buttons, separator, instrument picker. |
+| `ui/tracks/header.rs` | A track's header, whole: `draw_row_header`, name button and its menus, input knobs, mute/solo, fold triangle, height buttons, row colours, armed pulse, separator, instrument picker. |
 | `ui/tracks/hit_test.rs` | What a press lands on: `lane_click`, `hit_test_body`/`hit_test_edges`, `classify_press`, edge grabs, `select_or_open`, `finish_box_select`. |
 | `ui/tracks/lane_draw.rs` | A track's timeline lane: `draw_lane`, note silhouettes, crossfades, fade curves, clip waveforms. |
 | `ui/tracks/piano_roll_windows.rs` | The piano-roll pop-out windows (`draw_piano_roll_windows`) and the ghost clips they show. |
@@ -692,7 +693,7 @@ measures itself with: its `probe_controls`, a probe `EffectSlot`,
 the real bundled plugin).
 
 **The Tracks pane's** `ui/tracks.rs` is split into `ui/tracks/row.rs` (one
-row: background, header, lane, whole-row drop checks, over a `RowCtx`),
+row: background, the lane frame and contents, whole-row drop checks, over a `RowCtx`), `lane_gestures.rs` (lane clicks and drags),
 `actions.rs` (the deferred actions the row loop records and applies after it),
 `reorder.rs` (the reorder drag's drop slot and the drop itself), `hit_test.rs`
 (what a press lands on), `drop_zones.rs` (where a drag lands), `header.rs` (the

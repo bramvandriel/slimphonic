@@ -13,6 +13,7 @@ mod header;
 mod hit_test;
 mod indent;
 mod lane_draw;
+mod lane_gestures;
 mod piano_roll_windows;
 mod reorder;
 mod row;
@@ -65,6 +66,7 @@ use drop_zones::*;
 use header::*;
 use hit_test::*;
 use lane_draw::*;
+use lane_gestures::*;
 use track_menus::*;
 
 /// Bars the Tracks pane always lets you scroll past the song's last
@@ -613,7 +615,7 @@ impl SlimphonicApp {
                                     // Last, over the lane and its clips, so
                                     // a hovered button wins its gestures.
                                     if row.selection.contains(track.id) {
-                                        row::draw_height_buttons(
+                                        header::draw_height_buttons(
                                             ui,
                                             track,
                                             rect,
