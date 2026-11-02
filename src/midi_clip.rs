@@ -258,6 +258,41 @@ impl MidiNote {
     }
 }
 
+impl MidiNote {
+    /// Moves every point of `kind` by `delta`, each clamped to the kind's range.
+    /// A note with no entry or one point behaves as `set_expression` on the
+    /// start value plus `delta`; a curve keeps its entry (and its shape).
+    pub fn shift_expression(&mut self, kind: NoteExpressionKind, delta: f32) {
+        let curved = self
+            .expressions
+            .iter()
+            .any(|e| e.kind == kind && e.points.len() > 1);
+        if !curved {
+            self.set_expression(kind, self.expression(kind) + delta);
+            return;
+        }
+        let (lo, hi) = kind.range();
+        if let Some(e) = self.expressions.iter_mut().find(|e| e.kind == kind) {
+            for p in &mut e.points {
+                p.value = (p.value + delta).clamp(lo, hi);
+            }
+        }
+    }
+
+    /// Sets the length; a shorter note drops the curve points that now start
+    /// at or past its end (the first point always stays). Lengthening adds none.
+    pub fn set_length(&mut self, length_beats: f32) {
+        self.length_beats = length_beats;
+        for e in &mut self.expressions {
+            let mut index = 0;
+            e.points.retain(|p| {
+                index += 1;
+                index == 1 || p.offset_beats < length_beats
+            });
+        }
+    }
+}
+
 /// A named, reusable region of MIDI notes in the project's library,
 /// independent of any track. Placing it creates a `MidiClipInstance`
 /// referencing it by id, so editing once updates every instance. Carries
@@ -1254,6 +1289,50 @@ mod tests {
 #[cfg(test)]
 mod expression_tests {
     use super::*;
+
+    fn curved() -> MidiNote {
+        let mut n = MidiNote {
+            id: 1,
+            note: 60,
+            start_beat: 0.0,
+            length_beats: 1.0,
+            velocity: 100,
+            release_velocity: DEFAULT_RELEASE_VELOCITY,
+            expressions: Vec::new(),
+        };
+        n.expressions.push(NoteExpression {
+            kind: NoteExpressionKind::Tuning,
+            points: [(0.0, 2.0), (0.4, -3.0), (0.7, 6.0)]
+                .map(|(offset_beats, value)| ExpressionPoint {
+                    offset_beats,
+                    value,
+                })
+                .to_vec(),
+        });
+        n
+    }
+
+    #[test]
+    fn shift_expression_moves_every_point_by_the_delta_and_clamps() {
+        let mut n = curved();
+        let (_, hi) = NoteExpressionKind::Tuning.range();
+        n.shift_expression(NoteExpressionKind::Tuning, 5.0);
+        let v: Vec<f32> = n.expressions[0].points.iter().map(|p| p.value).collect();
+        assert_eq!(v, vec![7.0, 2.0, (6.0f32 + 5.0).clamp(-hi, hi)]);
+        n.shift_expression(NoteExpressionKind::Tuning, 1000.0);
+        assert!(n.expressions[0].points.iter().all(|p| p.value == hi));
+        assert_eq!(n.expressions[0].points.len(), 3);
+    }
+
+    #[test]
+    fn shift_expression_on_a_plain_note_is_set_expression() {
+        let mut n = curved();
+        n.expressions.clear();
+        n.shift_expression(NoteExpressionKind::Tuning, 3.0);
+        assert_eq!(n.expression(NoteExpressionKind::Tuning), 3.0);
+        n.shift_expression(NoteExpressionKind::Tuning, -3.0);
+        assert!(n.expressions.is_empty());
+    }
 
     fn plain() -> MidiNote {
         MidiNote {

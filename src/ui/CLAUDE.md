@@ -398,7 +398,7 @@ conversation, not ad hoc descriptions like "the left panel":
   Vel, Rel, Pan, Tune, Press (the five per-note lanes, `draw_note_value_lane`) or one clip-automation
   lane. Pan and Tune are bipolar bars about a centre line, the others unipolar; a note at its default
   draws a ghost tick. The readout while dragging is `Vel 90`, `Rel 64`, `L 30 %`/`R 30 %`, `+2.00 st`,
-  `Press 40 %`. A drag on a selected note moves the whole selection by the same delta, an unselected
+  `Press 40 %`. A note with a recorded curve draws it as a thin step line across the note; a drag moves the whole curve by the bar's delta, shortening a note drops its points past the end (`MidiNote::set_length`). A drag on a selected note moves the whole selection by the same delta, an unselected
   note alone; double-click resets; one undo step per gesture. Model and snaps: `docs/session-model.md`,
   "Per-note expressions".
   A row that will record shows the armed pulse (`RowCtx::will_record`, audio or MIDI: an armed Recording

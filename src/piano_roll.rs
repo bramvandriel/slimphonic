@@ -7,7 +7,7 @@ mod edit_ops;
 
 use crate::midi_clip::{
     note_name_in_key, note_name_override, pitch_class_name_in_key, LowerLane, MidiAutomationLane,
-    MidiAutomationTarget, MidiClip, MidiNote, NoteExpressionKind, UndoSnapshot,
+    MidiAutomationTarget, MidiClip, MidiNote, NoteExpression, NoteExpressionKind, UndoSnapshot,
 };
 use edit_ops::*;
 
@@ -1334,7 +1334,7 @@ fn draw_note_grid(ui: &mut egui::Ui, ctx: NoteGridCtx<'_>) -> Option<u8> {
                         for (id, new_start, new_length) in resolved {
                             if let Some(n) = notes.iter_mut().find(|n| n.id == id) {
                                 n.start_beat = new_start;
-                                n.length_beats = new_length;
+                                n.set_length(new_length);
                             }
                         }
                     }
@@ -1641,6 +1641,9 @@ struct NoteLaneDrag {
     dragged: u64,
     dragged_start: f32,
     starts: Vec<(u64, f32)>,
+    /// Each moved note's curve of the lane's kind as the press found it; every
+    /// frame shifts these, so a drag back restores them exactly.
+    curves: Vec<(u64, Option<NoteExpression>)>,
 }
 
 fn lane_range(lane: LowerLane) -> (f32, f32) {
@@ -1666,6 +1669,13 @@ fn lane_is_bipolar(lane: LowerLane) -> bool {
         lane,
         LowerLane::Expression(NoteExpressionKind::Pan | NoteExpressionKind::Tuning)
     )
+}
+
+fn lane_curve(lane: LowerLane, n: &MidiNote) -> Option<&NoteExpression> {
+    match lane {
+        LowerLane::Expression(k) => n.expressions.iter().find(|e| e.kind == k),
+        _ => None,
+    }
 }
 
 fn lane_value(lane: LowerLane, n: &MidiNote) -> f32 {
@@ -1797,6 +1807,35 @@ fn draw_note_value_lane(
         }
         let bar = egui::Rect::from_x_y_ranges((x - 2.0)..=(x + 2.0), y.min(base_y)..=y.max(base_y));
         painter.rect_filled(bar, 1.0, color);
+        if let Some(curve) = lane_curve(lane, n).filter(|c| c.points.len() > 1) {
+            // The step curve as playback sends it: each value holds to the next point.
+            let y_of = |v: f32| {
+                let v = v.clamp(lo, hi);
+                if bipolar {
+                    centre_y - v / hi * lane_height * 0.5
+                } else {
+                    grid_rect.bottom() - (v - lo) / (hi - lo) * lane_height
+                }
+            };
+            let end_x = view.beat_to_x(grid_rect, n.start_beat + n.length_beats);
+            let stroke = egui::Stroke::new(1.0_f32, color);
+            for (i, p) in curve.points.iter().enumerate() {
+                let x0 = view.beat_to_x(grid_rect, n.start_beat + p.offset_beats);
+                let x1 = curve
+                    .points
+                    .get(i + 1)
+                    .map_or(end_x, |q| {
+                        view.beat_to_x(grid_rect, n.start_beat + q.offset_beats)
+                    })
+                    .min(end_x);
+                let py = y_of(p.value);
+                painter.line_segment([egui::pos2(x0, py), egui::pos2(x1, py)], stroke);
+                if let Some(q) = curve.points.get(i + 1).filter(|_| x1 > x0) {
+                    painter
+                        .line_segment([egui::pos2(x1, py), egui::pos2(x1, y_of(q.value))], stroke);
+                }
+            }
+        }
     }
 
     let drag_id = ui.id().with("note_value_lane_drag");
@@ -1858,10 +1897,16 @@ fn draw_note_value_lane(
                     .iter()
                     .find(|(gid, _)| *gid == id)
                     .map_or(default, |(_, v)| *v);
+                let curves = starts
+                    .iter()
+                    .filter_map(|(gid, _)| notes.iter().find(|n| n.id == *gid))
+                    .map(|n| (n.id, lane_curve(lane, n).cloned()))
+                    .collect();
                 let drag = NoteLaneDrag {
                     dragged: id,
                     dragged_start,
                     starts,
+                    curves,
                 };
                 ui.memory_mut(|m| m.data.insert_temp(drag_id, drag));
             }
@@ -1884,7 +1929,18 @@ fn draw_note_value_lane(
             } else {
                 start + delta
             };
-            set_lane_value(lane, n, v);
+            let curve = drag.curves.iter().find(|(c, _)| c == id).map(|(_, c)| c);
+            match (lane, curve) {
+                (LowerLane::Expression(k), Some(curve)) => {
+                    // Put the press-time curve back, then move all of it by the
+                    // start's change.
+                    n.expressions.retain(|e| e.kind != k);
+                    n.expressions.extend(curve.clone());
+                    let (lo, hi) = lane_range(lane);
+                    n.shift_expression(k, v.clamp(lo, hi) - *start);
+                }
+                _ => set_lane_value(lane, n, v),
+            }
         }
     }
     if let Some(n) = notes.iter().find(|n| n.id == drag.dragged) {

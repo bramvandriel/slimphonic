@@ -183,7 +183,7 @@ pub(super) fn glue_notes(notes: &mut Vec<MidiNote>, selected: &mut HashSet<u64>)
                 if n.start_beat <= last.start_beat + last.length_beats + 1e-4 {
                     let new_end =
                         (last.start_beat + last.length_beats).max(n.start_beat + n.length_beats);
-                    last.length_beats = new_end - last.start_beat;
+                    last.set_length(new_end - last.start_beat);
                     continue;
                 }
             }
@@ -211,7 +211,7 @@ pub(super) fn legato_notes(notes: &mut [MidiNote], selected: &HashSet<u64>) {
             continue;
         }
         if let Some(&next_start) = starts.iter().find(|&&s| s > n.start_beat + 1e-4) {
-            n.length_beats = (next_start - n.start_beat).max(1e-3);
+            n.set_length((next_start - n.start_beat).max(1e-3));
         }
     }
 }
