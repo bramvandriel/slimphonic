@@ -172,6 +172,21 @@ fn paint_flat_down_triangle(
     ));
 }
 
+/// Whether a press outside `menu_rect` or Escape closes a menu drawn there.
+pub(crate) fn menu_dismissed(ctx: &egui::Context, menu_rect: egui::Rect) -> bool {
+    let (pressed_outside, escape) = ctx.input(|i| {
+        let outside = i
+            .pointer
+            .interact_pos()
+            .is_some_and(|p| !menu_rect.contains(p));
+        (
+            i.pointer.any_pressed() && outside,
+            i.key_pressed(egui::Key::Escape),
+        )
+    });
+    pressed_outside || escape
+}
+
 /// egui's own (private) menu style, so a picker's items read as menu
 /// entries rather than buttons.
 pub(crate) fn apply_menu_style(style: &mut egui::Style) {

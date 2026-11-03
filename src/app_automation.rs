@@ -380,6 +380,14 @@ impl SlimphonicApp {
                 value,
                 first_frame,
             } => self.move_automation_point_value_only(clip_id, point_id, value, first_frame),
+            AutomationPointEdit::SetValue {
+                clip_id,
+                point_id,
+                value,
+            } => self.set_automation_point_value(clip_id, point_id, value),
+            AutomationPointEdit::Delete { clip_id, point_id } => {
+                self.delete_automation_point(clip_id, point_id)
+            }
             AutomationPointEdit::Bend {
                 clip_id,
                 left_point_id,
@@ -807,6 +815,18 @@ impl SlimphonicApp {
                 clip.history.push(clip.points.clone());
             }
             automation_ui::move_point(clip, point_id, time_beats, value);
+        }
+    }
+
+    /// Sets `point_id`'s value to a typed one, as one undo step.
+    pub(crate) fn set_automation_point_value(&mut self, clip_id: u64, point_id: u64, value: f32) {
+        if self.automation_clip_is_generated(clip_id) {
+            return;
+        }
+        self.push_app_undo();
+        if let Some(clip) = self.automation_library.iter_mut().find(|c| c.id == clip_id) {
+            clip.history.push(clip.points.clone());
+            automation_ui::move_point_value_only(&mut clip.points, point_id, value);
         }
     }
 

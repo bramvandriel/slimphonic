@@ -43,6 +43,8 @@ Paths are relative to `src/`.
 | `ui/mod.rs` | The `ui` module root: declares each panel's submodule. |
 | `ui/panel_probe.rs` | What bundled panels measure themselves with: synthetic control lists, throwaway effect slots, headless sizing. |
 | `ui/parametric_eq_ui.rs` | The Parametric EQ's panel: response graph with a draggable token per band, readout, Output Gain. |
+| `ui/point_menu.rs` | The menu on a free-drawn curve point ("Set value…" through a `ValueAxis`, "Delete" on interior points), shared by `edit_curve_points` and the automation lane gestures. |
+| `ui/point_menu/tests.rs` | Test-only: the point menu through real pointer and key input under both control schemes. |
 | `ui/plugin_manager.rs` | The Manage plugins dialog (the Instruments and Effects tabs' bottom button, `MANAGE_PLUGINS_BUTTON`): its own OS window, a filterable tree Instruments / Effects / Both, each split System-installed (collapsed by default) / Slimphonic-managed (has an install record) / Not yet installed (`tree_items`, `entry_place`), one selection; on the right a catalogue entry's inspector content and buttons (`web_inspector::draw_content`/`draw_buttons`/`run_button`), or a scanned plugin no entry lists (bundled ones are left out) with its facts; Close always in the footer; asks the large-download question in its own window. |
 | `ui/plugin_manager/tests.rs` | Test-only: the tree's placement rules and the dialog through real frames. |
 | `ui/plugin_facts.rs` | The wrapper window's facts line (format, version, licence), resolved from scan and catalogue. |
@@ -597,7 +599,7 @@ eraser (`app_eraser.rs`): the stroke since last frame is sampled every
 step per sweep. The placed clip's menu (Open, Rename…, Remove) is
 `draw_clip_menu` in `ui/tracks/actions.rs`, an Area at the click that a
 press elsewhere or Escape closes; the piano roll's note menu is one
-entry, "Delete note". Never erased: tracks, library clips, the loop
+entry, "Delete note". Where right-click means the menu, a curve point's menu (`ui/point_menu.rs`, one for every free-drawn curve) offers "Set value…" (types the value in the axis's unit, Enter applies, Escape cancels) and, on an interior point, "Delete". Never erased: tracks, library clips, the loop
 range, knobs.
 
 **Clip selection in the Tracks pane** (`docs/session-model.md`, "Clip

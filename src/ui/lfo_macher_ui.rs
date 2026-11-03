@@ -1238,6 +1238,7 @@ fn custom_curve(ui: &mut egui::Ui, ed: &mut Editor, size: egui::Vec2) {
         linked_end_values: true,
         wrap_period: None,
         new_point_id: next_id,
+        value_axis: crate::ui::point_menu::ValueAxis::percent(0.0, 1.0, 1.0),
     };
     let id = ed.id("custom_curve");
     let before = ed.working.custom.clone();

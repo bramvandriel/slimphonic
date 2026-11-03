@@ -32,6 +32,7 @@ mod list_click;
 mod luthier_ui;
 mod missing_plugin_ui;
 mod mixer;
+pub(crate) mod point_menu;
 pub(crate) use mixer::MasterMeterState;
 pub(crate) mod online_libraries_ui;
 pub(crate) mod panel_probe;

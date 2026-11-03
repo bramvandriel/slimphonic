@@ -97,6 +97,7 @@ struct PianoRollRig {
     time: f64,
     midi_id: u64,
     lane: egui::Rect,
+    lane_id: egui::Id,
 }
 
 impl PianoRollRig {
@@ -106,6 +107,7 @@ impl PianoRollRig {
             time: 0.0,
             midi_id,
             lane: egui::Rect::NOTHING,
+            lane_id: egui::Id::NULL,
         };
         rig.frame(app, Vec::new(), egui::Modifiers::NONE);
         rig.frame(app, Vec::new(), egui::Modifiers::NONE);
@@ -123,13 +125,14 @@ impl PianoRollRig {
         self.time += 0.05;
         let mut actions = Vec::new();
         let mut lane = self.lane;
+        let mut lane_id = self.lane_id;
         let mut snap_enabled = false;
         let midi_id = self.midi_id;
         let _ = self
             .ctx
             .run(raw_input(self.time, events, modifiers), |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
-                    let lane_id = ui.id().with("piano_roll_velocity_lane");
+                    lane_id = ui.id().with("piano_roll_velocity_lane");
                     let clip = app
                         .midi_library
                         .iter_mut()
@@ -158,6 +161,7 @@ impl PianoRollRig {
                 });
             });
         self.lane = lane;
+        self.lane_id = lane_id;
         app.apply_midi_lane_actions(actions);
     }
 
@@ -325,4 +329,232 @@ fn the_piano_rolls_lane_and_the_tracks_lane_return_the_same_actions_for_the_same
             "the gesture produced a {kind} action: {on_a_track:?}"
         );
     }
+}
+
+const SHIFT: egui::Modifiers = egui::Modifiers {
+    shift: true,
+    ..egui::Modifiers::NONE
+};
+
+/// The library clip behind the first instance, given two points at 40 % and 60 %.
+fn give_the_clip_two_points(app: &mut SlimphonicApp, instances: &[AutomationClipInstance]) -> u64 {
+    let clip_id = instances[0].clip_id;
+    let clip = app
+        .automation_library
+        .iter_mut()
+        .find(|c| c.id == clip_id)
+        .unwrap();
+    let point = |id, time_beats, value| automation::AutomationPoint {
+        id,
+        time_beats,
+        value,
+        tension: 0.0,
+    };
+    clip.points = vec![point(1, 0.0, 40.0), point(2, 4.0, 60.0)];
+    clip.next_point_id = 3;
+    clip_id
+}
+
+fn point_value(app: &SlimphonicApp, clip_id: u64, point_id: u64) -> f32 {
+    app.automation_library
+        .iter()
+        .find(|c| c.id == clip_id)
+        .unwrap()
+        .points
+        .iter()
+        .find(|p| p.id == point_id)
+        .unwrap()
+        .value
+}
+
+fn key_press(key: egui::Key) -> Vec<Vec<egui::Event>> {
+    [true, false]
+        .map(|pressed| {
+            vec![egui::Event::Key {
+                key,
+                physical_key: Some(key),
+                pressed,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }]
+        })
+        .to_vec()
+}
+
+fn secondary(pos: egui::Pos2, pressed: bool, modifiers: egui::Modifiers) -> egui::Event {
+    egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Secondary,
+        pressed,
+        modifiers,
+    }
+}
+
+impl PianoRollRig {
+    fn menu_rect(&self) -> Option<egui::Rect> {
+        let id = self.lane_id.with("point_menu").with("menu");
+        self.ctx.memory(|m| m.area_rect(id))
+    }
+
+    /// Shift+right-clicks down the first point's column until its menu opens (the lane's
+    /// vertical mapping is the lane's own business).
+    fn open_first_point_menu(&mut self, app: &mut SlimphonicApp) -> egui::Rect {
+        let x = self.at(app, 0.0).x + 1.0;
+        let mut y = self.lane.top() + 2.0;
+        while self.menu_rect().is_none() {
+            assert!(y < self.lane.bottom(), "no point menu opened");
+            let pos = egui::pos2(x, y);
+            self.frame(app, vec![egui::Event::PointerMoved(pos)], SHIFT);
+            self.frame(app, vec![secondary(pos, true, SHIFT)], SHIFT);
+            self.frame(app, vec![secondary(pos, false, SHIFT)], SHIFT);
+            self.frame(app, Vec::new(), SHIFT);
+            y += 3.0;
+        }
+        self.frame(app, Vec::new(), egui::Modifiers::NONE);
+        self.menu_rect().unwrap()
+    }
+
+    fn click(&mut self, app: &mut SlimphonicApp, pos: egui::Pos2) {
+        self.frame(
+            app,
+            vec![egui::Event::PointerMoved(pos)],
+            egui::Modifiers::NONE,
+        );
+        self.frame(
+            app,
+            vec![button(pos, true, egui::Modifiers::NONE)],
+            egui::Modifiers::NONE,
+        );
+        self.frame(
+            app,
+            vec![button(pos, false, egui::Modifiers::NONE)],
+            egui::Modifiers::NONE,
+        );
+        self.frame(app, Vec::new(), egui::Modifiers::NONE);
+    }
+
+    fn type_text(&mut self, app: &mut SlimphonicApp, erase: usize, text: &str) {
+        for _ in 0..erase {
+            for events in key_press(egui::Key::Backspace) {
+                self.frame(app, events, egui::Modifiers::NONE);
+            }
+        }
+        self.frame(
+            app,
+            vec![egui::Event::Text(text.to_string())],
+            egui::Modifiers::NONE,
+        );
+        for events in key_press(egui::Key::Enter) {
+            self.frame(app, events, egui::Modifiers::NONE);
+        }
+        self.frame(app, Vec::new(), egui::Modifiers::NONE);
+    }
+}
+
+#[test]
+fn set_value_on_the_piano_rolls_lane() {
+    let (mut app, midi_id) = app_with_lane();
+    let instances = app
+        .automation_instances_of(&lane_owner(midi_id))
+        .unwrap()
+        .clone();
+    let clip_id = give_the_clip_two_points(&mut app, &instances);
+    let mut rig = PianoRollRig::new(&mut app, midi_id);
+    let steps = app.app_undo_stack.len();
+    let menu = rig.open_first_point_menu(&mut app);
+    rig.click(&mut app, menu.min + egui::vec2(12.0, 12.0));
+    rig.frame(&mut app, Vec::new(), egui::Modifiers::NONE);
+    rig.type_text(&mut app, 2, "75");
+    assert_eq!(point_value(&app, clip_id, 1), 75.0);
+    assert_eq!(point_value(&app, clip_id, 2), 60.0);
+    assert_eq!(app.app_undo_stack.len(), steps + 1, "one undo step");
+    app.undo();
+    assert_eq!(point_value(&app, clip_id, 1), 40.0);
+}
+
+#[test]
+fn set_value_on_the_tracks_lane() {
+    let (mut app, midi_id) = app_with_lane();
+    let instances = app
+        .automation_instances_of(&lane_owner(midi_id))
+        .unwrap()
+        .clone();
+    let clip_id = give_the_clip_two_points(&mut app, &instances);
+    let ctx = egui::Context::default();
+    let rect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(800.0, 100.0));
+    let view = TimelineView::new(2.0, 0.0, 4.0);
+    let inst_rect = automation_instance_rect(view, rect, &instances[0], &app.automation_library)
+        .expect("the instance is on screen");
+    let map = AutomationLaneMap::new(
+        inst_rect,
+        instances[0].trim_start,
+        instances[0].effective_length(&app.automation_library),
+    );
+    let first = egui::pos2(map.beat_to_x(0.0) + 1.0, map.value_to_y(40.0));
+    let mut time = 0.0;
+    let steps = app.app_undo_stack.len();
+    let mut run = |app: &mut SlimphonicApp, events: Vec<egui::Event>, modifiers| {
+        time += 0.05;
+        let mut actions = Vec::new();
+        let _ = ctx.run(raw_input(time, events, modifiers), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                let response =
+                    ui.interact(rect, egui::Id::new("lane"), egui::Sense::click_and_drag());
+                let geo = LaneGeometry {
+                    view,
+                    rect,
+                    library: &app.automation_library,
+                    grid: crate::span_edit::SnapGrid::new(
+                        4,
+                        crate::time_signature::TimeSignature::COMMON,
+                    ),
+                    snap: false,
+                };
+                actions = automation_lane_gestures(
+                    ui,
+                    &response,
+                    &LaneOwner::Track(0),
+                    &instances,
+                    &geo,
+                    None,
+                );
+            });
+        });
+        let menu =
+            ctx.memory(|m| m.area_rect(egui::Id::new("lane").with("point_menu").with("menu")));
+        for action in actions {
+            if let LaneAction::Point(edit) = action {
+                app.apply_automation_point_edit(edit);
+            }
+        }
+        menu
+    };
+    run(&mut app, Vec::new(), egui::Modifiers::NONE);
+    run(&mut app, Vec::new(), egui::Modifiers::NONE);
+    run(&mut app, vec![egui::Event::PointerMoved(first)], SHIFT);
+    run(&mut app, vec![secondary(first, true, SHIFT)], SHIFT);
+    run(&mut app, vec![secondary(first, false, SHIFT)], SHIFT);
+    run(&mut app, Vec::new(), egui::Modifiers::NONE);
+    let menu = run(&mut app, Vec::new(), egui::Modifiers::NONE);
+    let menu_rect = menu.expect("the point menu is open");
+    let entry = menu_rect.min + egui::vec2(12.0, 12.0);
+    let none = egui::Modifiers::NONE;
+    run(&mut app, vec![egui::Event::PointerMoved(entry)], none);
+    run(&mut app, vec![button(entry, true, none)], none);
+    run(&mut app, vec![button(entry, false, none)], none);
+    run(&mut app, Vec::new(), none);
+    run(&mut app, Vec::new(), none);
+    for _ in 0..2 {
+        for events in key_press(egui::Key::Backspace) {
+            run(&mut app, events, none);
+        }
+    }
+    run(&mut app, vec![egui::Event::Text("10".to_string())], none);
+    for events in key_press(egui::Key::Enter) {
+        run(&mut app, events, none);
+    }
+    run(&mut app, Vec::new(), none);
+    assert_eq!(point_value(&app, clip_id, 1), 10.0);
+    assert_eq!(point_value(&app, clip_id, 2), 60.0);
+    assert_eq!(app.app_undo_stack.len(), steps + 1, "one undo step");
 }

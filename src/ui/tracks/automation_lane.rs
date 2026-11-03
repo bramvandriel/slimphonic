@@ -224,6 +224,14 @@ pub(crate) enum AutomationPointEdit {
         value: f32,
         first_frame: bool,
     },
+    /// "Set value…" in a point's menu: the typed value, one undo step.
+    SetValue {
+        clip_id: u64,
+        point_id: u64,
+        value: f32,
+    },
+    /// "Delete" in a point's menu.
+    Delete { clip_id: u64, point_id: u64 },
     /// A segment-bend drag on the curve itself, priority 3 of 4 (`plans/
     /// 20260919.WaveformLodAndInlineAutomation.md` Part C). `first_frame`
     /// is the same "push undo/history once" marker as `Move`'s.

@@ -15,6 +15,7 @@ use eframe::egui;
 
 use super::list_click::{list_click, ListClick};
 use crate::automation::{self, AutomationLibraryClip, AutomationPoint};
+use crate::ui::point_menu::{draw_point_menu, PointMenu, PointMenuOutcome, ValueAxis};
 use crate::ui::widgets::{drag_point_2d, undo_redo_controls};
 use crate::ui::window_placement::EditorWindow;
 use crate::ui::{
@@ -431,6 +432,11 @@ fn editor_snap_grid(division: u32) -> crate::span_edit::SnapGrid {
     )
 }
 
+/// Automation clips hold 0..100 (percent of the knob's travel) and type that.
+pub(crate) fn automation_value_axis() -> ValueAxis {
+    ValueAxis::percent(0.0, 100.0, 100.0)
+}
+
 /// The automation editor's grid gestures: `edit_curve_points` under the
 /// clip's own rules. `snap` is the grid to snap a point's time to,
 /// `None` with snapping off (or Alt held). Every edit snapshots
@@ -463,6 +469,7 @@ fn handle_point_and_curve_interaction(
         linked_end_values: false,
         wrap_period: None,
         new_point_id: clip.next_point_id,
+        value_axis: automation_value_axis(),
     };
     let history = &mut clip.history;
     let result = edit_curve_points(
@@ -529,6 +536,8 @@ pub(crate) struct CurveEditRules {
     pub(crate) wrap_period: Option<f32>,
     /// The id a point added this frame gets.
     pub(crate) new_point_id: u64,
+    /// What "Set value…" types: the curve's value range and unit.
+    pub(crate) value_axis: ValueAxis,
 }
 
 /// Which edit `edit_curve_points` made this frame, by the point's index
@@ -581,6 +590,9 @@ fn edit_curve_points_with(
 ) -> Option<CurveEdit> {
     let time_to_x = mapping.time_to_x;
     let value_to_y = mapping.value_to_y;
+    if let Some(edit) = drive_point_menu(ui, id, points, rules, before_edit) {
+        return edit;
+    }
     // A middle-drag over this grid is the timeline pan; `press_origin()`,
     // `dragged()` and `drag_point_2d` are all button-agnostic, so without
     // this a pan would also bend a segment or move a point.
@@ -643,6 +655,18 @@ fn edit_curve_points_with(
                     insert_curve_point(points, rules.new_point_id, time, value);
                     return index_of(points, rules.new_point_id)
                         .map(|index| CurveEdit::Inserted { index });
+                }
+            }
+        } else if response.secondary_clicked() && !rmb_deletes(ui) {
+            if let Some(pos) = response.interact_pointer_pos() {
+                if let Some(point_id) =
+                    point_near(points, &time_to_x, &value_to_y, pos, POINT_HIT_RADIUS)
+                {
+                    let interior =
+                        interior_point_near(points, &time_to_x, &value_to_y, pos, POINT_HIT_RADIUS)
+                            .is_some();
+                    let menu = PointMenu::new(pos, point_id, None, interior);
+                    ui.memory_mut(|m| m.data.insert_temp(id.with("point_menu"), menu));
                 }
             }
         } else if response.secondary_clicked() && rmb_deletes(ui) {
@@ -721,6 +745,58 @@ fn edit_curve_points_with(
         return index_of(points, left_id).map(|index| CurveEdit::Bent { index });
     }
     None
+}
+
+/// Draws the point menu while one is open on this curve and applies what it did: `Some`
+/// when the frame's edit is decided (`Some(None)` for a menu that changed nothing).
+fn drive_point_menu(
+    ui: &mut egui::Ui,
+    id: egui::Id,
+    points: &mut Vec<AutomationPoint>,
+    rules: &CurveEditRules,
+    before_edit: &mut dyn FnMut(&[AutomationPoint]),
+) -> Option<Option<CurveEdit>> {
+    let key = id.with("point_menu");
+    let mut menu: PointMenu = ui.memory(|m| m.data.get_temp(key))?;
+    let index = points.iter().position(|p| p.id == menu.point_id);
+    let Some(index) = index else {
+        ui.memory_mut(|m| m.data.remove::<PointMenu>(key));
+        return None;
+    };
+    let outcome = draw_point_menu(
+        ui.ctx(),
+        key,
+        &mut menu,
+        points[index].value,
+        &rules.value_axis,
+    );
+    if outcome == PointMenuOutcome::Open {
+        ui.memory_mut(|m| m.data.insert_temp(key, menu));
+        return None;
+    }
+    ui.memory_mut(|m| m.data.remove::<PointMenu>(key));
+    match outcome {
+        PointMenuOutcome::SetValue(value) => {
+            before_edit(points);
+            points[index].value = value;
+            let last = points.len() - 1;
+            let linked = rules.linked_end_values && last > 0 && (index == 0 || index == last);
+            if linked {
+                points[last - index].value = value;
+            }
+            Some(Some(CurveEdit::Moved { index }))
+        }
+        PointMenuOutcome::Delete => {
+            let before = points.clone();
+            let id = points[index].id;
+            if delete_point(points, id) {
+                before_edit(&before);
+                return Some(Some(CurveEdit::Deleted { index }));
+            }
+            Some(None)
+        }
+        _ => Some(None),
+    }
 }
 
 /// `time` or its image one period earlier or later, whichever lies

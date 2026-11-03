@@ -58,6 +58,8 @@ pub(crate) enum LaneAction {
     /// An edit to a library clip's points (double-click add, point or curve drag).
     Point(AutomationPointEdit),
     Erase(EraserHit),
+    /// A right-click opened a point's menu: the placement's own menu stays shut.
+    PointMenuOpened,
     /// A press on empty lane: the box selection starts here.
     EmptyPress {
         pos: egui::Pos2,
@@ -127,6 +129,7 @@ pub(crate) fn automation_lane_gestures(
     };
     let mut out = Vec::new();
     lane.clicks(&mut out);
+    lane.point_menu(&mut out);
     if let Some(stroke) = eraser {
         lane.erase(stroke, &mut out);
     }
@@ -257,6 +260,71 @@ impl Lane<'_> {
             }
             None => LaneAction::PlaceNew { beat },
         });
+    }
+
+    /// A right-click on a point where right-click means the menu opens its point menu; while
+    /// it is open it is drawn here and its pick returned as an edit. The state lives in egui
+    /// memory under the lane's id, so the Tracks pane and the piano roll share it.
+    fn point_menu(&self, out: &mut Vec<LaneAction>) {
+        use crate::ui::automation_ui::{
+            automation_value_axis, interior_point_near, point_near, rmb_deletes,
+            LANE_POINT_HIT_RADIUS,
+        };
+        use crate::ui::point_menu::{draw_point_menu, PointMenu, PointMenuOutcome};
+        let ctx = self.ui.ctx();
+        let key = self.response.id.with("point_menu");
+        if self.response.secondary_clicked() && !rmb_deletes(self.ui) {
+            let hit = self
+                .response
+                .interact_pointer_pos()
+                .and_then(|pos| self.at(pos).map(|h| (pos, h)));
+            if let Some((pos, (inst, clip, map))) = hit {
+                let (to_x, to_y) = (|t| map.beat_to_x(t), |v| map.value_to_y(v));
+                let points = clip.editable_points();
+                if let Some(point_id) = point_near(points, &to_x, &to_y, pos, LANE_POINT_HIT_RADIUS)
+                {
+                    let interior =
+                        interior_point_near(points, &to_x, &to_y, pos, LANE_POINT_HIT_RADIUS)
+                            .is_some();
+                    let menu = PointMenu::new(pos, point_id, Some(inst.clip_id), interior);
+                    ctx.memory_mut(|m| m.data.insert_temp(key, menu));
+                    out.push(LaneAction::PointMenuOpened);
+                }
+            }
+        }
+        let Some(mut menu) = ctx.memory(|m| m.data.get_temp::<PointMenu>(key)) else {
+            return;
+        };
+        let current = menu.clip_id.and_then(|clip_id| {
+            let clip = self.geo.library.iter().find(|c| c.id == clip_id)?;
+            let point = clip.points.iter().find(|p| p.id == menu.point_id)?;
+            Some((clip_id, point.value))
+        });
+        let Some((clip_id, value)) = current else {
+            ctx.memory_mut(|m| m.data.remove::<PointMenu>(key));
+            return;
+        };
+        let point_id = menu.point_id;
+        let outcome = draw_point_menu(ctx, key, &mut menu, value, &automation_value_axis());
+        if outcome == PointMenuOutcome::Open {
+            ctx.memory_mut(|m| m.data.insert_temp(key, menu));
+            return;
+        }
+        ctx.memory_mut(|m| m.data.remove::<PointMenu>(key));
+        match outcome {
+            PointMenuOutcome::SetValue(value) => {
+                out.push(LaneAction::Point(AutomationPointEdit::SetValue {
+                    clip_id,
+                    point_id,
+                    value,
+                }))
+            }
+            PointMenuOutcome::Delete => out.push(LaneAction::Point(AutomationPointEdit::Delete {
+                clip_id,
+                point_id,
+            })),
+            _ => {}
+        }
     }
 
     /// An interior point under the stroke goes instead of the placement, and the placement

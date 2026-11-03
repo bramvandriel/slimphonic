@@ -12,6 +12,7 @@ use super::{
 };
 use crate::app_clips::ClipInstanceCopy;
 use crate::audio_input::{InputChannels, InputSource};
+use crate::ui::widgets::menu_dismissed;
 use crate::ui::TimelineView;
 use crate::{
     ArmState, ClipKind, ClipRef, DragPayload, InstrumentKind, InstrumentSlot, SampleClipInstance,
@@ -48,6 +49,8 @@ pub(super) struct TracksPaneActions {
     pub eraser_hits: Vec<EraserHit>,
     /// A right-click on a placement opened its menu.
     pub clip_menu: Option<ClipMenu>,
+    /// A right-click opened an automation point's menu: no placement menu on the same click.
+    pub point_menu_opened: bool,
     /// A right-click on an Automation lane's empty space opened its menu.
     pub lane_menu: Option<LaneMenu>,
     /// The ruler's click, loop range gesture or range removal.
@@ -244,6 +247,7 @@ impl SlimphonicApp {
             clear_clip_selection,
             eraser_hits,
             clip_menu,
+            point_menu_opened: _,
             lane_menu,
             ruler,
             drop_target,
@@ -602,21 +606,6 @@ impl SlimphonicApp {
 /// A sample clip has no editor, so its menu offers no Open.
 fn clip_menu_has_open(kind: ClipKind) -> bool {
     kind != ClipKind::Sample
-}
-
-/// Whether a press outside `menu_rect` or Escape closes a menu drawn there.
-fn menu_dismissed(ctx: &egui::Context, menu_rect: egui::Rect) -> bool {
-    let (pressed_outside, escape) = ctx.input(|i| {
-        let outside = i
-            .pointer
-            .interact_pos()
-            .is_some_and(|p| !menu_rect.contains(p));
-        (
-            i.pointer.any_pressed() && outside,
-            i.key_pressed(egui::Key::Escape),
-        )
-    });
-    pressed_outside || escape
 }
 
 /// What the placed clip's menu was asked.

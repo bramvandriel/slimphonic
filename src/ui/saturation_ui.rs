@@ -278,6 +278,7 @@ fn draw_custom_curve(
         wrap_period: None,
         // Ids are slots, `0..len`.
         new_point_id: curve.read().len() as u64,
+        value_axis: crate::ui::point_menu::ValueAxis::percent(-1.0, 1.0, 1.0),
     };
     let (response, points) = edit_param_curve(ui, id, rect, curve, &mapping, &rules);
     paint_curve(ui.painter(), &points, &time_to_x, &value_to_y);

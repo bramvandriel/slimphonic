@@ -508,6 +508,7 @@ fn draw_shape_editor(
         wrap_period: (offset != 0.0).then_some(1.0),
         // Ids are slots, `0..len`.
         new_point_id: shape.read().len() as u64,
+        value_axis: crate::ui::point_menu::ValueAxis::percent(0.0, 100.0, 100.0),
     };
     let id = egui::Id::new((salt, "shape_editor"));
     let (response, points) = edit_param_curve(ui, id, rect, shape, &mapping, &rules);
@@ -1703,6 +1704,45 @@ mod shape_editor_tests {
         assert!(points.iter().all(|p| p.0 != 0.21), "{points:?}");
         assert_eq!(points[2], (0.40, 100.0, 0.0), "slots shifted down");
         assert_eq!(*points.last().unwrap(), (1.0, 20.0, 0.0));
+    }
+
+    #[test]
+    fn the_wummsgeber_curve_gets_set_value() {
+        let mut h = Harness::new();
+        let at = pos_of(0.21, 72.0);
+        // Shift flips the default scheme's delete into the point menu.
+        h.modifiers = egui::Modifiers {
+            shift: true,
+            ..egui::Modifiers::NONE
+        };
+        h.click(at, egui::PointerButton::Secondary, 1);
+        h.modifiers = egui::Modifiers::NONE;
+        h.frames(vec![egui::Event::PointerMoved(at + egui::vec2(12.0, 14.0))]);
+        h.click(at + egui::vec2(12.0, 14.0), egui::PointerButton::Primary, 1);
+        h.frames(Vec::new());
+        let key = |pressed| egui::Event::Key {
+            key: egui::Key::Backspace,
+            physical_key: Some(egui::Key::Backspace),
+            pressed,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        h.frames(vec![key(true), key(false), key(true), key(false)]);
+        h.frames(vec![egui::Event::Text("55".to_string())]);
+        h.frames(vec![egui::Event::Key {
+            key: egui::Key::Enter,
+            physical_key: Some(egui::Key::Enter),
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }]);
+        let points = h.points();
+        assert_eq!(points.len(), 6, "{points:?}");
+        assert_eq!(
+            points[2],
+            (0.21, 55.0, -0.5),
+            "only the level changed: {points:?}"
+        );
     }
 
     #[test]

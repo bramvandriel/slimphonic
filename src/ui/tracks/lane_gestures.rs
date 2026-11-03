@@ -418,7 +418,11 @@ pub(super) fn lane_clicks(
             crate::controls::current().rmb_on_item(&inp.modifiers)
                 == crate::controls::RmbAction::Menu
         });
-        if let Some(pos) = lane_response.interact_pointer_pos().filter(|_| menu) {
+        let point_menu = row.actions.point_menu_opened;
+        if let Some(pos) = lane_response
+            .interact_pointer_pos()
+            .filter(|_| menu && !point_menu)
+        {
             if handle_reset(track, lane_rect, row, pos) {
                 // The handle took the click.
             } else if let Some((instance_id, clip)) =
@@ -708,6 +712,7 @@ pub(super) fn automation_lane(
                 row.actions.automation_point_edit = Some(edit);
             }
             LaneAction::Erase(hit) => row.actions.eraser_hits.push(hit),
+            LaneAction::PointMenuOpened => row.actions.point_menu_opened = true,
             LaneAction::EmptyPress { pos } => row.select_box.press(ui.ctx(), pos),
             // The drop applies the move; only the press starts the drag.
             LaneAction::Body {

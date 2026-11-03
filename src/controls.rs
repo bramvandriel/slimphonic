@@ -552,8 +552,27 @@ static CURRENT: RwLock<Controls> = RwLock::new(Controls {
     alt_mouse_ok: false,
 });
 
+#[cfg(test)]
+thread_local! {
+    static TEST_SCHEME: std::cell::Cell<Option<Controls>> = const { std::cell::Cell::new(None) };
+}
+
+/// Runs `f` with `scheme` in force on this thread alone, so a test of a non-default scheme
+/// never changes what a parallel test reads.
+#[cfg(test)]
+pub(crate) fn with_scheme<R>(scheme: Controls, f: impl FnOnce() -> R) -> R {
+    let before = TEST_SCHEME.with(|s| s.replace(Some(scheme)));
+    let out = f();
+    TEST_SCHEME.with(|s| s.set(before));
+    out
+}
+
 /// The scheme in force, for every pane and widget.
 pub(crate) fn current() -> Controls {
+    #[cfg(test)]
+    if let Some(scheme) = TEST_SCHEME.with(|s| s.get()) {
+        return scheme;
+    }
     *CURRENT.read().unwrap_or_else(|e| e.into_inner())
 }
 
