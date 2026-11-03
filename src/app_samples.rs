@@ -497,7 +497,7 @@ impl SlimphonicApp {
     }
 
     /// The clip menu's Halve / Double tempo: the library tempo times `factor`, so every
-    /// ToTempo placement of the sample moves; one undo step. Refused outside 40..=300.
+    /// ToTempo placement of the sample moves; one undo step. Refused outside `TEMPO_RANGE`.
     pub(crate) fn scale_sample_tempo(&mut self, sample_id: u64, factor: f32) {
         let Some(tempo) = self
             .sample_library
@@ -509,8 +509,13 @@ impl SlimphonicApp {
         };
         // not song time: a tempo times a factor
         let scaled = tempo * factor;
-        if !(40.0..=300.0).contains(&scaled) {
-            self.status_message = Some(format!("{scaled:.1} BPM is outside 40 to 300 BPM."));
+        if !crate::time::TEMPO_RANGE.contains(&scaled) {
+            let range = crate::time::TEMPO_RANGE;
+            self.status_message = Some(format!(
+                "{scaled:.1} BPM is outside {} to {} BPM.",
+                range.start(),
+                range.end()
+            ));
             return;
         }
         self.push_app_undo();

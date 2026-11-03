@@ -265,6 +265,19 @@ pub(crate) fn clip_content_color() -> egui::Color32 {
 /// lane, the accent in the piano roll's own lane. Without `show_curves`
 /// (a row too short for content, `track_layout::shows_clip_content`) each
 /// clip is its box alone.
+/// The points `inst` plays: a generated clip's render at the song's tempo where it starts.
+fn points_of(
+    clip: &automation::AutomationLibraryClip,
+    inst: &AutomationClipInstance,
+    length: f32,
+    map: Option<&crate::tempo_map::TempoMap>,
+) -> std::sync::Arc<[automation::AutomationPoint]> {
+    match map {
+        Some(map) => clip.points_at(length, map.bpm_at(f64::from(inst.start_beat)) as f32),
+        None => clip.points_for(length),
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn draw_automation_instances(
     painter: &egui::Painter,
@@ -275,6 +288,9 @@ pub(crate) fn draw_automation_instances(
     pointer_pos: Option<egui::Pos2>,
     curve_color: egui::Color32,
     show_curves: bool,
+    // The song's map, for a generated clip's render at the tempo where each placement starts;
+    // `None` (the piano roll's lane, whose clip has no song position) renders at the default.
+    song_map: Option<&crate::tempo_map::TempoMap>,
 ) {
     // Between clips, and after the last one, an Automation track holds
     // the value the preceding clip ended on, and before the first clip the
@@ -290,7 +306,7 @@ pub(crate) fn draw_automation_instances(
             .filter_map(|inst| {
                 let clip = automation_library.iter().find(|c| c.id == inst.clip_id)?;
                 let length = inst.effective_length(automation_library);
-                let points = clip.points_for(length);
+                let points = points_of(clip, inst, length, song_map);
                 let first = automation::evaluate_curve(&points, inst.trim_start)?;
                 let held = automation::evaluate_curve(&points, inst.trim_start + length)?;
                 Some((
@@ -375,7 +391,7 @@ pub(crate) fn draw_automation_instances(
             let clipped = painter.with_clip_rect(clip_rect);
             // A generated clip plays its render; its hand-editable points are
             // none, so it has no dots to grab or show.
-            let shown = clip.points_for(length);
+            let shown = points_of(clip, inst, length, song_map);
             let editable = clip.editable_points();
             let in_view = clipped.clip_rect();
             let line = super::super::automation_ui::curve_polyline(

@@ -2248,6 +2248,7 @@ fn draw_lower_lane(ui: &mut egui::Ui, ctx: LowerLaneCtx<'_>) {
                 ui.input(|i| i.pointer.hover_pos()),
                 crate::theme::palette().waveform_selected,
                 true,
+                None,
             );
 
             // The lane's clicks, drags and eraser are the Tracks lane's own gestures; the app

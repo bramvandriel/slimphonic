@@ -170,7 +170,8 @@ pub(crate) struct FreezeRun {
     /// changes it, and the result is then thrown away.
     generation: u64,
     end_beats: f64,
-    pub(crate) tempo: f64,
+    /// The song's tempo map when the render began: the crop reads song time through it.
+    pub(crate) map: crate::tempo_map::TempoMap,
     pub(crate) meter_denominator: u32,
     /// Whether the plugins were switched to their offline mode.
     offline_plugins: bool,
@@ -568,7 +569,7 @@ impl SlimphonicApp {
                     // After the plugins went offline: that switch is not an edit.
                     generation: self.change_key(),
                     end_beats,
-                    tempo: self.tempo_bpm as f64,
+                    map: self.song_map(),
                     meter_denominator: self.time_sig_den,
                     offline_plugins: true,
                     cancelling: false,
@@ -748,7 +749,7 @@ impl SlimphonicApp {
         let render = self.next_render_number(&dir, id);
         let dest = dir.join(file_name(id, render));
         let Some(out) =
-            audio::crop_track_render(stem, &dest, run.tempo, run.meter_denominator, 0.0)?
+            audio::crop_track_render(stem, &dest, &run.map, run.meter_denominator, 0.0)?
         else {
             return Ok(None);
         };
@@ -838,7 +839,8 @@ impl SlimphonicApp {
         let Some(rate) = self.audio.as_ref().map(|a| a.sample_rate) else {
             return;
         };
-        let tempo = self.tempo_bpm;
+        let map = self.song_map();
+        let song = crate::tempo_map::SongClock::new(&map, rate as f64);
         for idx in 0..self.tracks.len() {
             let (id, handle) = (self.tracks[idx].id, self.tracks[idx].track.clone());
             // A Refreeze is rendering this track's plugins; its old file stays out.
@@ -857,9 +859,7 @@ impl SlimphonicApp {
                 }
                 continue;
             };
-            let start_sample =
-                crate::time::frame_at_beat(frozen.start_beat, (tempo as f64).max(1.0), rate as f64)
-                    .max(0) as u64;
+            let start_sample = song.frame_at_beat(frozen.start_beat).max(0) as u64;
             let current = self.freeze.published.get(&id).is_some_and(|p| {
                 p.handle == handle_key
                     && p.render == frozen.render
@@ -1183,6 +1183,7 @@ impl UpstreamKind {
 /// stable across toolchains, so a saved digest would not survive an upgrade.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct FreezeDigest {
+    /// The song's tempo map (the compiled map, once the tempo row can change it).
     tempo: u64,
     meter: u64,
     /// The project swing, for a track that plays MIDI (0 for one that plays none).
@@ -1277,11 +1278,27 @@ impl SlimphonicApp {
     /// What track `track_id`'s render at `tap` would hear, as hashes. Pure:
     /// it reads the session and changes nothing.
     pub(crate) fn freeze_digest(&self, track_id: u64, tap: TapPoint) -> FreezeDigest {
-        self.digest_walk(track_id, tap, &mut Vec::new())
+        self.freeze_digest_on(&self.song_map(), track_id, tap)
+    }
+
+    /// [`Self::freeze_digest`] on `map`, which a stale check compares by its whole shape.
+    pub(crate) fn freeze_digest_on(
+        &self,
+        map: &crate::tempo_map::TempoMap,
+        track_id: u64,
+        tap: TapPoint,
+    ) -> FreezeDigest {
+        self.digest_walk(map, track_id, tap, &mut Vec::new())
     }
 
     /// `path` holds the tracks being walked, so a routing loop ends.
-    fn digest_walk(&self, id: u64, tap: TapPoint, path: &mut Vec<u64>) -> FreezeDigest {
+    fn digest_walk(
+        &self,
+        map: &crate::tempo_map::TempoMap,
+        id: u64,
+        tap: TapPoint,
+        path: &mut Vec<u64>,
+    ) -> FreezeDigest {
         let Some(track) = self.tracks.iter().find(|t| t.id == id) else {
             return FreezeDigest::default();
         };
@@ -1290,7 +1307,7 @@ impl SlimphonicApp {
         let automated = self.automated_cells();
         path.push(id);
         let mut digest = FreezeDigest {
-            tempo: self.tempo_bpm.to_bits() as u64,
+            tempo: hashed(|h| map.hash_shape(h)),
             meter: ((self.time_sig_num as u64) << 32) | self.time_sig_den as u64,
             swing: if track.midi_instances.is_empty() && track.groovebox.is_none() {
                 0
@@ -1339,7 +1356,7 @@ impl SlimphonicApp {
             let hash = if path.contains(&source) {
                 0
             } else {
-                self.upstream_hash(source, path)
+                self.upstream_hash(map, source, path)
             };
             // A routed source is heard at its cable's gain.
             let hash = match kind {
@@ -1370,7 +1387,12 @@ impl SlimphonicApp {
     /// What a downstream track hears of `source`. A track frozen with its
     /// effects is its file: its baseline and whether that went stale. Any
     /// other track (a dry freeze keeps live effects) is walked at its wet tap.
-    fn upstream_hash(&self, source: u64, path: &mut Vec<u64>) -> u64 {
+    fn upstream_hash(
+        &self,
+        map: &crate::tempo_map::TempoMap,
+        source: u64,
+        path: &mut Vec<u64>,
+    ) -> u64 {
         match self
             .tracks
             .iter()
@@ -1380,7 +1402,7 @@ impl SlimphonicApp {
             Some(f) if f.tap == TapPoint::Wet => {
                 hashed(|h| (f.baseline.as_ref().map(FreezeDigest::total), f.stale).hash(h))
             }
-            _ => self.digest_walk(source, TapPoint::Wet, path).total(),
+            _ => self.digest_walk(map, source, TapPoint::Wet, path).total(),
         }
     }
 
@@ -2829,6 +2851,29 @@ mod tests {
         let first = r.app.freeze_digest(r.id, TapPoint::Wet);
         assert_eq!(first.upstream.len(), 1);
         assert_eq!(first, r.app.freeze_digest(r.id, TapPoint::Wet));
+    }
+
+    #[test]
+    fn a_changed_tempo_map_changes_the_digest_and_names_the_tempo() {
+        let r = rig();
+        let flat = r.app.song_map();
+        let ramp = crate::tempo_map::test_ramp_map();
+        let on_flat = r.app.freeze_digest_on(&flat, r.id, TapPoint::Dry);
+        assert_eq!(on_flat, r.app.freeze_digest(r.id, TapPoint::Dry));
+        let on_ramp = r.app.freeze_digest_on(&ramp, r.id, TapPoint::Dry);
+        assert_eq!(on_ramp, r.app.freeze_digest_on(&ramp, r.id, TapPoint::Dry));
+        assert_eq!(
+            on_flat.changes(&on_ramp, |_| String::new()),
+            ["the tempo changed"]
+        );
+        let mut later = ramp.clone();
+        later.segments[1].to_bpm = 100.0;
+        let on_later = r.app.freeze_digest_on(&later, r.id, TapPoint::Dry);
+        assert_ne!(
+            on_ramp.total(),
+            on_later.total(),
+            "a segment's end tempo counts"
+        );
     }
 
     /// A placeholder for a plugin that is not installed.

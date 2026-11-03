@@ -422,6 +422,26 @@ fn color_from_data(
     color
 }
 
+/// The song tempo from a file, pulled into `TEMPO_RANGE` (a NaN becomes the default 120);
+/// every other reader may rely on it, and the change is reported.
+fn song_tempo_from_data(bpm: f32, warnings: &mut LoadWarnings) -> f32 {
+    let range = crate::time::TEMPO_RANGE;
+    if range.contains(&bpm) {
+        return bpm;
+    }
+    let fixed = if bpm.is_nan() {
+        120.0
+    } else {
+        bpm.clamp(*range.start(), *range.end())
+    };
+    warnings.push(format!(
+        "The song tempo {bpm} BPM is outside {} to {} BPM; using {fixed} BPM.",
+        range.start(),
+        range.end()
+    ));
+    fixed
+}
+
 fn audio_input_from_data(data: project::AudioInputData) -> Option<AudioInputBinding> {
     match data {
         project::AudioInputData::None => None,
@@ -602,7 +622,7 @@ impl SlimphonicApp {
         self.app_redo_stack.clear();
 
         self.project_name = project_file.project_name;
-        self.tempo_bpm = project_file.tempo_bpm;
+        self.tempo_bpm = song_tempo_from_data(project_file.tempo_bpm, &mut warnings);
         let meter = TimeSignature::new(project_file.time_sig_num, project_file.time_sig_den);
         let meter = if meter.is_supported() {
             meter
@@ -750,7 +770,7 @@ impl SlimphonicApp {
             let abs_path = dir.join(sld.path);
             let color_override = color_from_data(sld.color, &sld.name, &mut warnings);
             let tempo_bpm = match sld.tempo_bpm {
-                Some(t) if t.is_finite() && (40.0..=300.0).contains(&t) => Some(t),
+                Some(t) if t.is_finite() && crate::time::TEMPO_RANGE.contains(&t) => Some(t),
                 Some(_) => {
                     warnings.push(format!(
                         "sample {:?}: an invalid tempo was dropped (the tempo is now unknown)",
@@ -2410,3 +2430,6 @@ mod plugin_state_round_trip_tests;
 
 #[cfg(test)]
 mod sample_clip_fields_tests;
+
+#[cfg(test)]
+mod tempo_range_tests;

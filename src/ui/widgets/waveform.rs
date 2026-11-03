@@ -339,38 +339,41 @@ pub(crate) fn visible_frac_to_whole_frac(
 }
 
 /// Bar lines (numbered) and beat lines (only once far enough apart to
-/// read) across a plot's visible window, computed fresh every call so a
-/// tempo change moves the grid next frame.
+/// read) across a plot's visible window, where `map` puts them (second 0 is
+/// song beat 0), computed fresh every call so a tempo change moves the grid
+/// next frame.
 pub(crate) fn draw_tempo_grid(
     ui: &mut egui::Ui,
     plot_rect: egui::Rect,
-    tempo_bpm: f32,
+    map: &crate::tempo_map::TempoMap,
     meter: TimeSignature,
     scroll_secs: f32,
     visible_secs: f32,
 ) {
-    if tempo_bpm <= 0.0 || visible_secs <= 0.0 {
+    if map.start_bpm <= 0.0 || visible_secs <= 0.0 {
         return;
     }
     // A "beat" here is the meter's beat unit (an eighth in 6/8), the tempo
     // being quarters per minute.
-    let beats_per_bar = meter.units_per_bar();
-    let secs_per_beat = crate::time::seconds_at_beat_f32(meter.beat_unit() as f32, tempo_bpm);
-    let secs_per_bar = secs_per_beat * beats_per_bar as f32;
+    let beats_per_bar = meter.units_per_bar() as i64;
+    let unit = meter.beat_unit();
+    let secs_of = |beat: i64| map.seconds_at(beat as f64 * unit) as f32;
     let visuals = ui.visuals();
     let painter = ui.painter().with_clip_rect(plot_rect);
 
-    let px_per_beat = plot_rect.width() * secs_per_beat / visible_secs;
+    let first_beat = ((map.beat_at(f64::from(scroll_secs)) / unit).floor() as i64).max(0);
+    let last_beat =
+        ((map.beat_at(f64::from(scroll_secs + visible_secs)) / unit).ceil() as i64).max(0);
+    let px_per_beat =
+        plot_rect.width() * (secs_of(first_beat + 1) - secs_of(first_beat)) / visible_secs;
     if px_per_beat >= 6.0 {
-        let first_beat = (scroll_secs / secs_per_beat).floor() as i64;
-        let last_beat = ((scroll_secs + visible_secs) / secs_per_beat).ceil() as i64;
-        for beat in first_beat.max(0)..=last_beat.max(0) {
-            if beat % beats_per_bar as i64 == 0 {
+        for beat in first_beat..=last_beat {
+            if beat % beats_per_bar == 0 {
                 continue; // bar lines below are drawn more prominently
             }
             let x = super::super::timeline::span_to_x(
                 plot_rect,
-                beat as f32 * secs_per_beat,
+                secs_of(beat),
                 scroll_secs,
                 visible_secs,
             );
@@ -384,12 +387,10 @@ pub(crate) fn draw_tempo_grid(
         }
     }
 
-    let first_bar = (scroll_secs / secs_per_bar).floor() as i64;
-    let last_bar = ((scroll_secs + visible_secs) / secs_per_bar).ceil() as i64;
-    for bar in first_bar.max(0)..=last_bar.max(0) {
+    for bar in first_beat / beats_per_bar..=(last_beat + beats_per_bar - 1) / beats_per_bar {
         let x = super::super::timeline::span_to_x(
             plot_rect,
-            bar as f32 * secs_per_bar,
+            secs_of(bar * beats_per_bar),
             scroll_secs,
             visible_secs,
         );
@@ -1018,12 +1019,17 @@ impl WaveView {
         );
     }
 
-    /// The tempo grid behind the waveform, from the live tempo.
-    pub(crate) fn tempo_grid(&self, ui: &mut egui::Ui, tempo_bpm: f32, meter: TimeSignature) {
+    /// The tempo grid behind the waveform, from the live tempo map.
+    pub(crate) fn tempo_grid(
+        &self,
+        ui: &mut egui::Ui,
+        map: &crate::tempo_map::TempoMap,
+        meter: TimeSignature,
+    ) {
         draw_tempo_grid(
             ui,
             self.rect,
-            tempo_bpm,
+            map,
             meter,
             self.scroll_secs,
             self.visible_secs,

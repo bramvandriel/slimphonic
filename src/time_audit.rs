@@ -240,3 +240,108 @@ fn the_song_time_audit_flags_planted_violations_and_honours_the_marker() {
     let test_only = "#[cfg(test)]\nfn t() { let a = 120.0 / 60.0; }";
     assert!(violations("x.rs", test_only).is_empty());
 }
+
+const RANGE_MARKER: &str = "// not a tempo bound:";
+
+/// Whether `code` has a numeric literal range (`40.0..=300.0`) or a two-literal clamp
+/// (`.clamp(20.0, 300.0)`) reaching 100 or more: the shape of a tempo bound.
+fn has_literal_bounds(code: &str) -> bool {
+    let chars: Vec<char> = code.chars().collect();
+    let is_num = |c: Option<&char>| c.is_some_and(|c| c.is_ascii_digit());
+    for (i, window) in chars.windows(2).enumerate() {
+        if window == ['.', '.'] {
+            let mut after = i + 2;
+            if chars.get(after) == Some(&'=') {
+                after += 1;
+            }
+            let end: String = chars[after.min(chars.len())..]
+                .iter()
+                .take_while(|c| c.is_ascii_digit() || **c == '.' || **c == '_')
+                .collect();
+            let big = end
+                .replace('_', "")
+                .parse::<f64>()
+                .is_ok_and(|v| v >= 100.0);
+            if i > 0 && is_num(chars.get(i - 1)) && big {
+                return true;
+            }
+        }
+    }
+    let Some(at) = code.find(".clamp(") else {
+        return false;
+    };
+    let args = code[at + ".clamp(".len()..].split(')').next().unwrap_or("");
+    let literal = |s: &str| s.trim().parse::<f64>().ok();
+    matches!(args.split(',').collect::<Vec<_>>().as_slice(),
+        [a, b] if literal(a).is_some() && literal(b).is_some_and(|v| v >= 100.0))
+}
+
+/// The `file:line` of every production line in `source` that writes a tempo range literal.
+fn tempo_range_literals(file: &str, source: &str) -> Vec<String> {
+    let all: Vec<&str> = source.lines().collect();
+    crate::source_audit::production_lines(source)
+        .into_iter()
+        .filter(|(_, line)| !line.trim_start().starts_with("//"))
+        .filter(|(_, line)| {
+            let code = line.split("//").next().unwrap_or("");
+            let lower = code.to_lowercase();
+            (lower.contains("tempo") || lower.contains("bpm")) && has_literal_bounds(code)
+        })
+        .filter(|(n, _)| {
+            let from = n.saturating_sub(4);
+            !all[from..*n].iter().any(|l| l.contains(RANGE_MARKER))
+        })
+        .map(|(n, line)| format!("{file}:{n}: {}", line.trim()))
+        .collect()
+}
+
+#[test]
+fn the_tempo_range_is_written_once_in_time_rs() {
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut files = Vec::new();
+    rust_files(&src, &mut files);
+    let mut found = Vec::new();
+    for path in files {
+        let rel = path.strip_prefix(&src).unwrap().display().to_string();
+        if rel == "time.rs" || crate::source_audit::is_test_module_file(&path) {
+            continue;
+        }
+        found.extend(tempo_range_literals(
+            &rel,
+            &std::fs::read_to_string(&path).unwrap(),
+        ));
+    }
+    assert!(
+        found.is_empty(),
+        "a tempo range literal outside time.rs (use `time::TEMPO_RANGE`, or mark a search \
+         window `{RANGE_MARKER} <why>`):\n{}",
+        found.join("\n")
+    );
+}
+
+#[test]
+fn the_tempo_range_audit_flags_a_planted_second_range_literal() {
+    let planted = [
+        "egui::DragValue::new(&mut self.tempo_bpm).range(20.0..=300.0)",
+        "if !(40.0..=300.0).contains(&tempo) {",
+        "let bpm = measured.clamp(20.0, 300.0);",
+        "const BPM_RANGE: RangeInclusive<f64> = 60.0..=200.0;",
+    ];
+    for line in planted {
+        assert_eq!(tempo_range_literals("x.rs", line).len(), 1, "{line}");
+    }
+    let fine = [
+        "let bpm = measured.clamp(lo, hi);",
+        "let tempo = TEMPO_RANGE.contains(&t);",
+        "for i in 0..10 { let tempo = 1; }",
+        "let volume = v.clamp(0.0, 1.0);",
+        "let secs = seconds_at(tempo_bpm).clamp(0.05, 2.0);",
+        "// tempo 40.0..=300.0 in a comment",
+        "let x = (0.0..=1.0).contains(&swing);",
+    ];
+    for line in fine {
+        assert!(tempo_range_literals("x.rs", line).is_empty(), "{line}");
+    }
+    let marked = "// not a tempo bound: search window\nconst R: Range = 60.0..=200.0; // bpm";
+    assert!(tempo_range_literals("x.rs", marked).is_empty());
+}

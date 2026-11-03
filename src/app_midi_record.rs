@@ -176,7 +176,7 @@ impl SlimphonicApp {
         // Played against a swung project, kept as written: playback swings it again.
         event.song_beat = self
             .swing
-            .unwarp(event.song_beat, self.time_sig(), self.tempo_bpm);
+            .unwarp(event.song_beat, self.time_sig(), &self.song_map());
         let key = |note: u8| (event.lane, event.device, event.channel, note);
         match event.event {
             LiveEvent::NoteOff { note, .. } => {

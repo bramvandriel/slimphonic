@@ -140,6 +140,67 @@ fn the_render_cache_drops_the_oldest_length_past_eight() {
     );
 }
 
+fn free_hz() -> LfoGenerator {
+    LfoGenerator {
+        rate: LfoRate::Hz(1.0),
+        ..LfoGenerator::default()
+    }
+}
+
+#[test]
+fn renders_at_different_tempi_are_cached_side_by_side() {
+    let mut app = app();
+    let (_, id) = placed(&mut app, free_hz(), 0.0);
+    let c = clip(&app, id);
+    let slow = c.points_at(16.0, 60.0);
+    let fast = c.points_at(16.0, 180.0);
+    assert_ne!(
+        slow[..],
+        fast[..],
+        "a free-Hz cycle is more beats at a faster tempo"
+    );
+    assert!(std::sync::Arc::ptr_eq(&slow, &c.points_at(16.0, 60.0)));
+    assert!(std::sync::Arc::ptr_eq(&fast, &c.points_at(16.0, 180.0)));
+    assert_eq!(
+        fast[..],
+        automation::lfo::render(c.generator().unwrap(), 180.0, 4.0, 16.0)[..]
+    );
+}
+
+#[test]
+fn a_free_hz_placement_renders_at_the_map_s_tempo_where_it_starts() {
+    let mut app = app();
+    let (track, id) = placed(&mut app, free_hz(), 0.0);
+    app.create_automation_instance(track, id, 32.0);
+    let target = crate::parameters::ParameterId::PluginParam(
+        crate::parameters::ParameterOwner::TrackStrip(app.tracks[track].id),
+        0,
+    );
+    app.tracks[track].automation_targets = vec![target];
+    let map = crate::tempo_map::test_ramp_map();
+    let resolved = app.resolve_automation_tracks_on(&map);
+    let c = clip(&app, id);
+    for placement in &resolved[0].clips {
+        let bpm = map.bpm_at(f64::from(placement.start_beats)) as f32;
+        assert!(std::sync::Arc::ptr_eq(
+            &placement.points,
+            &c.points_at(16.0, bpm)
+        ));
+    }
+    let [first, second] = &resolved[0].clips[..] else {
+        panic!("two placements");
+    };
+    assert_ne!(
+        first.points[..],
+        second.points[..],
+        "120 and 90 BPM at their starts"
+    );
+    assert!(
+        std::sync::Arc::ptr_eq(&first.points, &c.points_at(16.0, 120.0)),
+        "the first placement's render is still cached after the second's"
+    );
+}
+
 #[test]
 fn a_generated_instance_resolves_to_its_render_at_the_instances_start() {
     let mut app = app();

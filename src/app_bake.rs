@@ -371,7 +371,7 @@ impl SlimphonicApp {
                 .map(|n| dir.join(baked_file_name(name, n)))
                 .find(|p| !p.exists())
                 .expect("an unbounded range");
-            match audio::crop_track_render(&stem.path, &dest, run.tempo, run.meter_denominator, 0.0)
+            match audio::crop_track_render(&stem.path, &dest, &run.map, run.meter_denominator, 0.0)
             {
                 Ok(Some(out)) => baked.push(BakedTrack {
                     id: *id,

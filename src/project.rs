@@ -469,7 +469,7 @@ pub struct SampleLibraryData {
     /// same convention as a Sampler instrument's own `sample_path`.
     pub path: String,
     pub natural_length_secs: f32,
-    /// The sample's own tempo; absent means unknown (validated 40..=300 on load).
+    /// The sample's own tempo; absent means unknown (validated against `TEMPO_RANGE` on load).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tempo_bpm: Option<f32>,
 }

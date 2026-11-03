@@ -559,6 +559,15 @@ impl SlimphonicApp {
     /// Flattens every automation track's placements into
     /// `PlacedAutomationTrack`s at absolute time, rebuilt every frame.
     pub(crate) fn resolve_automation_tracks(&self) -> Vec<automation::PlacedAutomationTrack> {
+        self.resolve_automation_tracks_on(&self.song_map())
+    }
+
+    /// [`Self::resolve_automation_tracks`] on `map`: a generated clip renders at the tempo
+    /// where its placement starts.
+    pub(crate) fn resolve_automation_tracks_on(
+        &self,
+        map: &crate::tempo_map::TempoMap,
+    ) -> Vec<automation::PlacedAutomationTrack> {
         self.tracks
             .iter()
             .filter(|track| track.kind == TrackKind::Automation)
@@ -580,7 +589,7 @@ impl SlimphonicApp {
                             inst.start_beat,
                             inst.trim_start,
                             length,
-                            lib.points_for(length),
+                            lib.points_at(length, map.bpm_at(f64::from(inst.start_beat)) as f32),
                         ))
                     })
                     .collect();
@@ -603,6 +612,7 @@ impl SlimphonicApp {
     pub(crate) fn resolve_midi_automation(&self) -> Vec<automation::PlacedMidiAutomation> {
         // Several instances fold into one entry per (recipient, target); the
         // overlap ramps are worked out once the entry is complete.
+        let map = self.song_map();
         let mut grouped: Vec<(
             u64,
             midi_clip::MidiAutomationTarget,
@@ -634,7 +644,7 @@ impl SlimphonicApp {
                                 start_beats,
                                 inst.trim_start,
                                 length,
-                                lib.points_for(length),
+                                lib.points_at(length, map.bpm_at(f64::from(start_beats)) as f32),
                             ))
                         })
                         .collect();

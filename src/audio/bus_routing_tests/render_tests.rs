@@ -1309,7 +1309,34 @@ fn crop(
     std::fs::create_dir_all(&dir.0).unwrap();
     let stem = dir.0.join("stem.wav");
     write_stem(&stem, frames, sounds);
-    crop_track_render(&stem, &dir.0.join("out.wav"), 120.0, denominator, 0.0)
+    crop_track_render(
+        &stem,
+        &dir.0.join("out.wav"),
+        &TempoMap::flat(120.0),
+        denominator,
+        0.0,
+    )
+}
+
+#[test]
+fn a_crop_snaps_to_the_beat_lines_of_a_ramp_map() {
+    let map = super::tempo_map_tests::ramp_map();
+    let at = |beat: f64| super::tempo_map_tests::frame_of(&map, beat) as usize;
+    let dir = TempDir::new("crop-ramp");
+    std::fs::create_dir_all(&dir.0).unwrap();
+    let stem = dir.0.join("stem.wav");
+    let first = at(5.0) + 100;
+    write_stem(&stem, first + 50, &[(first, 0.5), (first + 49, 0.25)]);
+    let out = crop_track_render(&stem, &dir.0.join("out.wav"), &map, 4, 0.0)
+        .unwrap()
+        .expect("something to keep");
+    assert_eq!(out.start_beat, 5.0);
+    assert_eq!(
+        out.frames,
+        (at(6.0) - at(5.0)) as u64,
+        "a beat on the ramp, not a flat one"
+    );
+    assert_ne!(out.frames, BEAT);
 }
 
 #[test]
@@ -1385,7 +1412,7 @@ fn a_failing_crop_writer_leaves_no_file() {
     // A destination that can't be created fails the same way.
     let stem = dir.0.join("stem.wav");
     let missing = dir.0.join("no-such-folder").join("out.wav");
-    assert!(crop_track_render(&stem, &missing, 120.0, 4, 0.0).is_err());
+    assert!(crop_track_render(&stem, &missing, &TempoMap::flat(120.0), 4, 0.0).is_err());
 }
 
 // ---- Frozen tracks in an offline render (`frozen.rs`).
@@ -1464,4 +1491,57 @@ fn a_song_with_a_latent_track_frozen_dry_renders_the_same_master_bit_for_bit() {
 #[test]
 fn a_song_with_a_fed_track_frozen_dry_renders_the_same_master_bit_for_bit() {
     frozen_equals_unfrozen("frozen-dry-fed", TapPoint::Dry, 0, true);
+}
+
+/// Installs the ramp map as the engine's published one, as the GUI will once the tempo row can.
+fn publish_ramp(engine: &AudioEngine) -> TempoMap {
+    let mut map = super::tempo_map_tests::ramp_map();
+    map.generation = engine.shared.map_generation() + 1;
+    engine.shared.tempo_map.publish(map.clone());
+    map
+}
+
+#[test]
+fn an_export_s_range_and_stop_frame_follow_a_ramp_map() {
+    let (mut engine, _driver) = fake_engine();
+    let map = publish_ramp(&engine);
+    let (_, log) = add_track(&engine, vec![note(64, 8.0, 4.0)], 0.0, false);
+    let dir = TempDir::new("ramp-range");
+    let (samples, audio, _) = render(&mut engine, job(2.0, 10.0, TailMode::RingOut, &dir));
+    let at = |beat: f64| super::tempo_map_tests::frame_of(&map, beat) as u64;
+    assert_eq!(
+        audio.frames,
+        at(10.0) - at(2.0),
+        "range and tail at the map's seconds"
+    );
+    assert_ne!(audio.frames, 8 * BEAT, "not the flat length");
+    assert_eq!(samples.len() as u64, 2 * audio.frames);
+    let log = log.lock_ignore_poison();
+    let off = log.notes.iter().find(|e| !e.on).expect("the note ended");
+    assert_eq!(off.sample, at(10.0), "on the stop beat's frame");
+    drop(log);
+    audio.remove_files();
+}
+
+#[test]
+fn a_count_in_is_a_bar_at_the_start_tempo_even_on_a_ramp_map() {
+    let (engine, _driver) = fake_engine();
+    let map = publish_ramp(&engine);
+    assert_eq!(map.start_bpm, 120.0);
+    engine.start_count_in(1);
+    let target = engine
+        .shared
+        .count_in_target_samples
+        .load(Ordering::Relaxed);
+    assert_eq!(u64::from(target), 4 * BEAT, "four quarters at 120 BPM");
+}
+
+#[test]
+fn clock_out_ticks_sit_on_the_map_s_seconds_of_each_24th() {
+    let map = super::tempo_map_tests::ramp_map();
+    let song = crate::tempo_map::SongClock::new(&map, f64::from(RATE));
+    for k in 0..24 * 16 {
+        let want = crate::time::frame_at_seconds(map.seconds_at(k as f64 / 24.0), f64::from(RATE));
+        assert_eq!(song.frame_at_tick(k, 24), want, "tick {k}");
+    }
 }

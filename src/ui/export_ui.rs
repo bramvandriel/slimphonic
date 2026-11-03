@@ -194,7 +194,8 @@ pub(crate) struct ExportContext {
     pub song_beats: f32,
     /// The song's loop range `(start, end)` in beats, when one is set.
     pub loop_range: Option<(f32, f32)>,
-    pub tempo_bpm: f32,
+    /// The song's tempo map: the info line's length is the map's seconds between the ends.
+    pub map: crate::tempo_map::TempoMap,
     pub bar_beats: f32,
     pub project_rate: u32,
     pub project_name: String,
@@ -441,8 +442,7 @@ impl ExportChoices {
         let bar = info.bar_beats.max(0.01) as f64;
         let first = (start / bar).floor() as i64 + 1;
         let last = ((end / bar - 1e-6).ceil() as i64).max(first);
-        let secs =
-            crate::time::seconds_at_beat((end - start).max(0.0), info.tempo_bpm.max(1.0) as f64);
+        let secs = (info.map.seconds_at(end.max(start)) - info.map.seconds_at(start)).max(0.0);
         let tail = if self.tail == TailMode::RingOut {
             " + tail"
         } else {
@@ -920,7 +920,7 @@ impl SlimphonicApp {
         ExportContext {
             song_beats: self.song_length_beats(),
             loop_range: self.song_loop.range.map(|r| (r.start(), r.end())),
-            tempo_bpm: self.tempo_bpm,
+            map: self.song_map(),
             bar_beats: self.bar_beats(),
             project_rate: self.audio.as_ref().map_or(48_000, |a| a.sample_rate),
             project_name: self.project_name.clone(),
@@ -1614,7 +1614,7 @@ mod tests {
         ExportContext {
             song_beats: 4.0 * 38.0,
             loop_range: None,
-            tempo_bpm: 120.0,
+            map: crate::tempo_map::TempoMap::flat(120.0),
             bar_beats: 4.0,
             project_rate: 48_000,
             project_name: "My Song".to_string(),
@@ -1694,6 +1694,22 @@ mod tests {
     fn an_unsaved_project_exports_into_the_music_folder() {
         let dir = default_export_dir(None);
         assert!(dir.ends_with("Slimphonic"), "{dir:?}");
+    }
+
+    #[test]
+    fn the_info_line_measures_the_range_on_the_tempo_map() {
+        let mut ramped = info();
+        ramped.map = crate::tempo_map::test_ramp_map();
+        ramped.song_beats = 16.0;
+        let c = ExportChoices::from_settings(&ExportSettings::default(), &ramped);
+        let (start, end) = c.range_beats(&ramped);
+        let secs = ramped.map.seconds_at(end) - ramped.map.seconds_at(start);
+        assert!(
+            (secs - 16.0 * 60.0 / 120.0).abs() > 1.0,
+            "a ramp is not the flat length"
+        );
+        let line = c.info_line(&ramped);
+        assert!(line.contains(&clock(secs)), "{line}: {}", clock(secs));
     }
 
     #[test]

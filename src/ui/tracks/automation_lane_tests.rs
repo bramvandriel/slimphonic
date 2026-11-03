@@ -552,6 +552,7 @@ fn the_lead_in_runs_from_the_song_start_to_the_first_clip_at_its_first_value() {
             None,
             egui::Color32::WHITE,
             true,
+            None,
         );
     });
     let out = ctx.run(egui::RawInput::default(), |ctx| {
@@ -565,6 +566,7 @@ fn the_lead_in_runs_from_the_song_start_to_the_first_clip_at_its_first_value() {
             None,
             egui::Color32::WHITE,
             true,
+            None,
         );
     });
     for clipped in &out.shapes {

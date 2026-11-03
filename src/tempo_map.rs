@@ -19,12 +19,12 @@ use crate::time::{self, SECONDS_PER_MINUTE};
 use std::ops::Range;
 
 /// The slowest tempo a map may play (`TEMPO_RANGE.start() / 4`: no division by zero, no
-/// unbounded holds). A4 derives it from `TEMPO_RANGE`.
+/// unbounded holds).
 #[cfg_attr(not(test), allow(dead_code))]
-pub(crate) const PLAYED_BPM_FLOOR: f64 = 10.0;
-/// The fastest tempo a map may play (`TEMPO_RANGE.end() * 4`). A4 derives it from `TEMPO_RANGE`.
+pub(crate) const PLAYED_BPM_FLOOR: f64 = *time::TEMPO_RANGE.start() as f64 / 4.0;
+/// The fastest tempo a map may play (`TEMPO_RANGE.end() * 4`).
 #[cfg_attr(not(test), allow(dead_code))]
-pub(crate) const PLAYED_BPM_CEILING: f64 = 1200.0;
+pub(crate) const PLAYED_BPM_CEILING: f64 = *time::TEMPO_RANGE.end() as f64 * 4.0;
 /// How far the cut line may be from the true tempo.
 #[cfg_attr(not(test), allow(dead_code))]
 pub(crate) const CUT_TOLERANCE_BPM: f64 = 0.05;
@@ -127,6 +127,17 @@ impl TempoMap {
             start_bpm,
             segments: Vec::new(),
             generation: 0,
+        }
+    }
+
+    /// Hashes what the map plays (the start tempo and every segment, not the generation).
+    pub(crate) fn hash_shape(&self, h: &mut impl std::hash::Hasher) {
+        use std::hash::Hash;
+        self.start_bpm.to_bits().hash(h);
+        for s in &self.segments {
+            [s.start_beat, s.end_beat, s.from_bpm, s.to_bpm]
+                .map(f64::to_bits)
+                .hash(h);
         }
     }
 
@@ -384,6 +395,26 @@ impl<'a> SongClock<'a> {
             self.frame_at_beat(tick as f64 / ppqn as f64)
         }
     }
+}
+
+/// 120 up to 180 BPM over the first eight beats, 180 down to 90 over the next eight, 90 after:
+/// the ramp the GUI-side readers' tests run on (the GUI publishes only flat maps today).
+#[cfg(test)]
+pub(crate) fn test_ramp_map() -> TempoMap {
+    let segment = |start_beat, end_beat, from_bpm, to_bpm| Segment {
+        start_beat,
+        end_beat,
+        from_bpm,
+        to_bpm,
+        start_secs: 0.0,
+    };
+    TempoMap::new(
+        120.0,
+        vec![
+            segment(0.0, 8.0, 120.0, 180.0),
+            segment(8.0, 16.0, 180.0, 90.0),
+        ],
+    )
 }
 
 #[cfg_attr(not(test), allow(dead_code))]

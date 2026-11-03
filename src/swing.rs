@@ -17,6 +17,7 @@
 //! elsewhere): later is laid back, earlier pushes. It is in the code and not on the knob
 //! yet, so it stays 0 and is not saved.
 
+use crate::tempo_map::TempoMap;
 use crate::time_signature::TimeSignature;
 
 /// One swing unit: a sixteenth, in quarter-note beats.
@@ -77,20 +78,21 @@ impl Swing {
         self.amount <= SWING_MIN && self.feel_ms == 0.0
     }
 
-    /// Where a pair's second sixteenth plays, in beats into the pair, at `tempo_bpm`.
-    fn mid(self, tempo_bpm: f32) -> f64 {
+    /// Where the pair starting at `pair_start` plays its second sixteenth, in beats into the
+    /// pair: the Feel is milliseconds, converted at the song's tempo where the pair starts.
+    fn mid(self, pair_start: f64, map: &TempoMap) -> f64 {
         let swung = PAIR_BEATS * f64::from(self.amount.clamp(SWING_MIN, SWING_MAX)) / 100.0;
         let feel = crate::time::beat_at_seconds(
             f64::from(self.feel_ms.clamp(-FEEL_MAX_MS, FEEL_MAX_MS)) / 1000.0,
-            f64::from(tempo_bpm.max(1.0)),
+            map.bpm_at(pair_start).max(1.0),
         );
         (swung + feel).clamp(PAIR_BEATS * MID_MARGIN, PAIR_BEATS * (1.0 - MID_MARGIN))
     }
 
-    /// Where `beat` (song beats, as written) plays at `tempo_bpm`.
-    pub(crate) fn warp(self, beat: f64, meter: TimeSignature, tempo_bpm: f32) -> f64 {
-        let mid = self.mid(tempo_bpm);
-        self.map(beat, meter, |x| {
+    /// Where `beat` (song beats, as written) plays on `map`.
+    pub(crate) fn warp(self, beat: f64, meter: TimeSignature, map: &TempoMap) -> f64 {
+        self.map(beat, meter, |pair_start, x| {
+            let mid = self.mid(pair_start, map);
             if x < UNIT_BEATS {
                 x * mid / UNIT_BEATS
             } else {
@@ -101,9 +103,9 @@ impl Swing {
 
     /// Where a note played at `beat` is written: `warp`'s inverse, exact since the warp is
     /// strictly increasing.
-    pub(crate) fn unwarp(self, beat: f64, meter: TimeSignature, tempo_bpm: f32) -> f64 {
-        let mid = self.mid(tempo_bpm);
-        self.map(beat, meter, |x| {
+    pub(crate) fn unwarp(self, beat: f64, meter: TimeSignature, map: &TempoMap) -> f64 {
+        self.map(beat, meter, |pair_start, x| {
+            let mid = self.mid(pair_start, map);
             if x < mid {
                 x * UNIT_BEATS / mid
             } else {
@@ -112,9 +114,9 @@ impl Swing {
         })
     }
 
-    /// `f` applied to the offset inside `beat`'s pair; the beat itself where there is no
-    /// whole pair (before the song, a bar's odd unit, straight swing).
-    fn map(self, beat: f64, meter: TimeSignature, f: impl Fn(f64) -> f64) -> f64 {
+    /// `f(pair start, offset)` applied to the offset inside `beat`'s pair; the beat itself
+    /// where there is no whole pair (before the song, a bar's odd unit, straight swing).
+    fn map(self, beat: f64, meter: TimeSignature, f: impl Fn(f64, f64) -> f64) -> f64 {
         let bar = meter.quarters_per_bar();
         if self.is_straight() || !beat.is_finite() || beat < 0.0 || bar <= 0.0 {
             return beat;
@@ -125,7 +127,7 @@ impl Swing {
         if pair_start + PAIR_BEATS > bar_start + bar + 1e-9 {
             return beat;
         }
-        pair_start + f(beat - pair_start)
+        pair_start + f(pair_start, beat - pair_start)
     }
 
     /// Every note's start and end moved to where they play, and its expression points
@@ -134,7 +136,7 @@ impl Swing {
         self,
         notes: &mut [crate::audio::CurvedNote],
         meter: TimeSignature,
-        tempo_bpm: f32,
+        map: &TempoMap,
     ) {
         if self.is_straight() {
             return;
@@ -143,14 +145,12 @@ impl Swing {
             let note = &mut curved.note;
             let start = f64::from(note.start_beat);
             let end = start + f64::from(note.length_beats);
-            let (warped_start, warped_end) = (
-                self.warp(start, meter, tempo_bpm),
-                self.warp(end, meter, tempo_bpm),
-            );
+            let (warped_start, warped_end) =
+                (self.warp(start, meter, map), self.warp(end, meter, map));
             note.start_beat = warped_start as f32;
             note.length_beats = (warped_end - warped_start) as f32;
             for point in curved.curves.iter_mut().flatten() {
-                let at = self.warp(start + f64::from(point.offset_beats), meter, tempo_bpm);
+                let at = self.warp(start + f64::from(point.offset_beats), meter, map);
                 point.offset_beats = (at - warped_start) as f32;
             }
         }
@@ -163,6 +163,10 @@ mod tests {
 
     const FOUR: TimeSignature = TimeSignature::COMMON;
 
+    fn flat(bpm: f64) -> TempoMap {
+        TempoMap::flat(bpm)
+    }
+
     fn swing(amount: f32) -> Swing {
         Swing::STRAIGHT.with_amount(amount).unwrap()
     }
@@ -171,8 +175,8 @@ mod tests {
     #[test]
     fn straight_swing_moves_nothing() {
         for beat in [0.0, 0.1, 0.25, 0.3, 1.75, 17.13] {
-            assert_eq!(Swing::STRAIGHT.warp(beat, FOUR, 120.0), beat);
-            assert_eq!(Swing::STRAIGHT.unwarp(beat, FOUR, 120.0), beat);
+            assert_eq!(Swing::STRAIGHT.warp(beat, FOUR, &flat(120.0)), beat);
+            assert_eq!(Swing::STRAIGHT.unwarp(beat, FOUR, &flat(120.0)), beat);
         }
     }
 
@@ -180,13 +184,16 @@ mod tests {
     #[test]
     fn the_off_sixteenth_moves_to_the_amount_and_the_eighths_stay() {
         let s = swing(75.0);
-        assert!((s.warp(0.25, FOUR, 120.0) - 0.375).abs() < 1e-12);
-        assert!((s.warp(4.75, FOUR, 120.0) - 4.875).abs() < 1e-12);
+        assert!((s.warp(0.25, FOUR, &flat(120.0)) - 0.375).abs() < 1e-12);
+        assert!((s.warp(4.75, FOUR, &flat(120.0)) - 4.875).abs() < 1e-12);
         for beat in [0.0, 0.5, 1.0, 3.5, 4.0] {
-            assert!((s.warp(beat, FOUR, 120.0) - beat).abs() < 1e-12, "{beat}");
+            assert!(
+                (s.warp(beat, FOUR, &flat(120.0)) - beat).abs() < 1e-12,
+                "{beat}"
+            );
         }
         let triplet = swing(66.666_67);
-        assert!((triplet.warp(0.25, FOUR, 120.0) - 1.0 / 3.0).abs() < 1e-6);
+        assert!((triplet.warp(0.25, FOUR, &flat(120.0)) - 1.0 / 3.0).abs() < 1e-6);
     }
 
     /// The warp only ever moves forward and the unwarp takes it back exactly.
@@ -196,11 +203,11 @@ mod tests {
         let mut last = -1.0;
         for i in 0..=800 {
             let beat = i as f64 / 100.0;
-            let played = s.warp(beat, FOUR, 120.0);
+            let played = s.warp(beat, FOUR, &flat(120.0));
             assert!(played > last, "rises at {beat}");
             last = played;
             assert!(
-                (s.unwarp(played, FOUR, 120.0) - beat).abs() < 1e-9,
+                (s.unwarp(played, FOUR, &flat(120.0)) - beat).abs() < 1e-9,
                 "{beat}"
             );
         }
@@ -212,9 +219,9 @@ mod tests {
         let s = swing(75.0);
         let seven_sixteen = TimeSignature::new(7, 16);
         // Bar of 1.75 beats: pairs at 0, 0.5, 1.0; the unit at 1.5 is alone.
-        assert!((s.warp(1.25, seven_sixteen, 120.0) - 1.375).abs() < 1e-12);
-        assert_eq!(s.warp(1.6, seven_sixteen, 120.0), 1.6);
-        assert!((s.warp(1.75 + 0.25, seven_sixteen, 120.0) - (1.75 + 0.375)).abs() < 1e-12);
+        assert!((s.warp(1.25, seven_sixteen, &flat(120.0)) - 1.375).abs() < 1e-12);
+        assert_eq!(s.warp(1.6, seven_sixteen, &flat(120.0)), 1.6);
+        assert!((s.warp(1.75 + 0.25, seven_sixteen, &flat(120.0)) - (1.75 + 0.375)).abs() < 1e-12);
     }
 
     /// A note's start and end move alike: a legato pair stays legato.
@@ -229,7 +236,7 @@ mod tests {
             expressions: Default::default(),
         };
         let mut curved = [note(0.0, 0.25), note(0.25, 0.25)].map(crate::audio::CurvedNote::plain);
-        swing(70.0).apply(&mut curved, FOUR, 120.0);
+        swing(70.0).apply(&mut curved, FOUR, &flat(120.0));
         let notes = curved.map(|c| c.note);
         assert!((notes[0].start_beat + notes[0].length_beats - notes[1].start_beat).abs() < 1e-6);
         assert!((notes[1].start_beat - 0.35).abs() < 1e-6);
@@ -255,11 +262,13 @@ mod tests {
         note.curves[0] = vec![point(0.0, 0.0), point(0.125, 1.0)];
         let mut notes = [note];
         let s = swing(70.0);
-        s.apply(&mut notes, FOUR, 120.0);
+        s.apply(&mut notes, FOUR, &flat(120.0));
         let moved = &notes[0];
         let abs = |offset: f32| f64::from(moved.note.start_beat) + f64::from(offset);
         assert_eq!(moved.curves[0][0].offset_beats, 0.0);
-        assert!((abs(moved.curves[0][1].offset_beats) - s.warp(0.375, FOUR, 120.0)).abs() < 1e-6);
+        assert!(
+            (abs(moved.curves[0][1].offset_beats) - s.warp(0.375, FOUR, &flat(120.0))).abs() < 1e-6
+        );
         assert!(moved.curves[0][1].offset_beats > 0.0);
     }
 
@@ -280,20 +289,48 @@ mod tests {
     fn feel_moves_the_off_beat_by_a_fixed_time() {
         let laid_back = Swing::STRAIGHT.with_feel(10.0).unwrap();
         assert!(!laid_back.is_straight());
-        assert!((laid_back.warp(0.25, FOUR, 120.0) - 0.27).abs() < 1e-9);
+        assert!((laid_back.warp(0.25, FOUR, &flat(120.0)) - 0.27).abs() < 1e-9);
         assert!(
-            (laid_back.warp(0.25, FOUR, 60.0) - 0.26).abs() < 1e-9,
+            (laid_back.warp(0.25, FOUR, &flat(60.0)) - 0.26).abs() < 1e-9,
             "a fixed time"
         );
-        assert_eq!(laid_back.warp(0.5, FOUR, 120.0), 0.5);
+        assert_eq!(laid_back.warp(0.5, FOUR, &flat(120.0)), 0.5);
         let both = swing(66.0).with_feel(-30.0).unwrap();
         let mut last = -1.0;
         for i in 0..=400 {
             let beat = i as f64 / 100.0;
-            let played = both.warp(beat, FOUR, 140.0);
+            let played = both.warp(beat, FOUR, &flat(140.0));
             assert!(played > last);
             last = played;
-            assert!((both.unwarp(played, FOUR, 140.0) - beat).abs() < 1e-9);
+            assert!((both.unwarp(played, FOUR, &flat(140.0)) - beat).abs() < 1e-9);
+        }
+    }
+
+    /// On a ramp the Feel's milliseconds are beats at the tempo where the note's pair starts,
+    /// and unwarp stays warp's exact inverse across the tempo change.
+    #[test]
+    fn feel_on_a_ramp_converts_at_the_tempo_of_the_notes_pair_and_round_trips() {
+        let map = crate::tempo_map::test_ramp_map();
+        let both = swing(62.0).with_feel(25.0).unwrap();
+        for pair_start in [0.0, 2.0, 5.0, 8.5, 12.0, 20.0] {
+            let at = pair_start + 0.25;
+            let bpm = map.bpm_at(pair_start);
+            let on_flat = both.warp(at, FOUR, &flat(bpm));
+            assert!(
+                (both.warp(at, FOUR, &map) - on_flat).abs() < 1e-12,
+                "{pair_start}"
+            );
+        }
+        let mut last = -1.0;
+        for i in 0..=2000 {
+            let beat = i as f64 / 100.0;
+            let played = both.warp(beat, FOUR, &map);
+            assert!(played > last, "{beat}");
+            last = played;
+            assert!(
+                (both.unwarp(played, FOUR, &map) - beat).abs() < 1e-9,
+                "{beat}"
+            );
         }
     }
 }

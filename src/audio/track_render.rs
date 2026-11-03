@@ -6,7 +6,7 @@
 //! range. [`crop_track_render`] then cuts a finished file down to its audible
 //! stretch on beat lines.
 
-use crate::time::{beat_at_frame, frame_at_beat};
+use crate::tempo_map::{SongClock, TempoMap};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
@@ -22,6 +22,7 @@ pub struct TrackRenderOutput {
     pub start_beat: f64,
     pub frames: u64,
     pub sample_rate: u32,
+    /// The map's start tempo (a flat song's tempo).
     pub tempo: f64,
     pub meter_denominator: u32,
 }
@@ -167,14 +168,14 @@ fn audible_span(stem: &mut StemFile) -> std::io::Result<Option<(u64, u64)>> {
 pub fn crop_track_render(
     stem: &Path,
     dest: &Path,
-    tempo: f64,
+    map: &TempoMap,
     meter_denominator: u32,
     range_start_beat: f64,
 ) -> Result<Option<TrackRenderOutput>, String> {
     let mut tmp_name = dest.as_os_str().to_owned();
     tmp_name.push(".tmp");
     let tmp = PathBuf::from(tmp_name);
-    let result = crop_to(stem, &tmp, dest, tempo, meter_denominator, range_start_beat);
+    let result = crop_to(stem, &tmp, dest, map, meter_denominator, range_start_beat);
     if !matches!(result, Ok(Some(_))) {
         let _ = std::fs::remove_file(&tmp);
         if result.is_err() {
@@ -188,7 +189,7 @@ fn crop_to(
     stem: &Path,
     tmp: &Path,
     dest: &Path,
-    tempo: f64,
+    map: &TempoMap,
     meter_denominator: u32,
     range_start_beat: f64,
 ) -> Result<Option<TrackRenderOutput>, String> {
@@ -199,17 +200,18 @@ fn crop_to(
         return Ok(None);
     };
     let rate = source.sample_rate;
-    let (bpm, sr) = (tempo.max(1.0), rate as f64);
+    let song = SongClock::new(map, rate as f64);
+    // The file's frame 0 is the song frame of the range start (`begin_render`'s own rounding).
+    let offset = song.frame_at_beat(range_start_beat);
     // A beat of the meter in quarter-note beats.
     let unit = 4.0 / meter_denominator.max(1) as f64;
     // A frame covers [n, n + 1): judge its middle, so a frame sitting on a
     // beat line rounds to that line, not the one before.
-    let start_beat =
-        (((range_start_beat + beat_at_frame(first as f64 + 0.5, bpm, sr)) / unit).floor() * unit)
-            .max(range_start_beat);
-    let end_beat =
-        ((range_start_beat + beat_at_frame(end as f64 - 0.5, bpm, sr)) / unit).ceil() * unit;
-    let from_start = |beat: f64| frame_at_beat(beat - range_start_beat, bpm, sr).max(0) as u64;
+    let start_beat = ((song.beat_at_frame((offset + first as i64) as f64 + 0.5) / unit).floor()
+        * unit)
+        .max(range_start_beat);
+    let end_beat = (song.beat_at_frame((offset + end as i64) as f64 - 0.5) / unit).ceil() * unit;
+    let from_start = |beat: f64| (song.frame_at_beat(beat) - offset).max(0) as u64;
     let start_frame = from_start(start_beat).min(first);
     let end_frame = from_start(end_beat).max(end);
     let frames = end_frame - start_frame;
@@ -264,7 +266,7 @@ fn crop_to(
         start_beat,
         frames,
         sample_rate: rate,
-        tempo,
+        tempo: map.start_bpm,
         meter_denominator,
     }))
 }

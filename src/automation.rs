@@ -114,21 +114,26 @@ pub(crate) struct AutomationLibraryClip {
     render_cache: RefCell<RenderCache>,
 }
 
-/// A generated clip's renders, valid for the generator, tempo and bar length
-/// they were made at (`set_generator` and `set_render_tempo` drop them), one
-/// per placed length; and a drawn clip's points as a shared copy.
+/// One render: its `(tempo bits, length bits)` key and its points.
+type RenderEntry = ((u32, u32), Arc<[AutomationPoint]>);
+
+/// A generated clip's renders, valid for the generator and bar length they were made at
+/// (`set_generator` and `set_render_tempo` drop them), one per (tempo, placed length): a
+/// free-Hz LFO renders at the tempo where its placement starts, so placements at different
+/// tempi keep their own renders. And a drawn clip's points as a shared copy.
 #[derive(Clone)]
 struct RenderCache {
-    bpm_bits: u32,
+    /// The tempo of a render asked for without a placement (`points_for`).
+    default_bpm_bits: u32,
     bar_bits: u32,
-    entries: Vec<(u32, Arc<[AutomationPoint]>)>,
+    entries: Vec<RenderEntry>,
     drawn: Option<Arc<[AutomationPoint]>>,
 }
 
 impl Default for RenderCache {
     fn default() -> Self {
         Self {
-            bpm_bits: 120.0_f32.to_bits(),
+            default_bpm_bits: 120.0_f32.to_bits(),
             bar_bits: 4.0_f32.to_bits(),
             entries: Vec::new(),
             drawn: None,
@@ -279,12 +284,13 @@ impl AutomationLibraryClip {
         ];
     }
 
-    /// Sets the tempo and bar length renders are made at; a change drops the
-    /// renders. Cheap when nothing changed (the app calls it every frame).
+    /// Sets the bar length renders are made at (a change drops them) and the tempo of a
+    /// render asked for without a placement (`points_for`). Cheap when nothing changed (the
+    /// app calls it every frame).
     pub fn set_render_tempo(&mut self, bpm: f32, bar_beats: f32) {
         let cache = self.render_cache.get_mut();
-        if cache.bpm_bits != bpm.to_bits() || cache.bar_bits != bar_beats.to_bits() {
-            cache.bpm_bits = bpm.to_bits();
+        cache.default_bpm_bits = bpm.to_bits();
+        if cache.bar_bits != bar_beats.to_bits() {
             cache.bar_bits = bar_beats.to_bits();
             cache.entries.clear();
         }
@@ -305,6 +311,12 @@ impl AutomationLibraryClip {
     /// clip's render at that length, made here on a miss. Rendering on demand
     /// means a lane drawn mid-drag at a new length never shows the stub.
     pub fn points_for(&self, length: f32) -> Arc<[AutomationPoint]> {
+        let bpm = f32::from_bits(self.render_cache.borrow().default_bpm_bits);
+        self.points_at(length, bpm)
+    }
+
+    /// [`Self::points_for`] for a placement that starts where the song plays `bpm`.
+    pub fn points_at(&self, length: f32, bpm: f32) -> Arc<[AutomationPoint]> {
         let mut cache = self.render_cache.borrow_mut();
         let Some(lfo) = &self.generator else {
             return match &cache.drawn {
@@ -316,19 +328,16 @@ impl AutomationLibraryClip {
                 }
             };
         };
-        let bits = length.to_bits();
-        if let Some((_, points)) = cache.entries.iter().find(|(l, _)| *l == bits) {
+        let key = (bpm.to_bits(), length.to_bits());
+        if let Some((_, points)) = cache.entries.iter().find(|(k, _)| *k == key) {
             return points.clone();
         }
-        let (bpm, bar_beats) = (
-            f32::from_bits(cache.bpm_bits),
-            f32::from_bits(cache.bar_bits),
-        );
+        let bar_beats = f32::from_bits(cache.bar_bits);
         let points: Arc<[AutomationPoint]> = lfo::render(lfo, bpm, bar_beats, length).into();
         if cache.entries.len() >= RENDER_CACHE_CAP {
             cache.entries.remove(0);
         }
-        cache.entries.push((bits, points.clone()));
+        cache.entries.push((key, points.clone()));
         points
     }
 }

@@ -1263,7 +1263,11 @@ fn draw_display(
     if cache.raw_peaks.is_empty() {
         view.empty_text(ui, EMPTY_TEXT);
     } else {
-        view.tempo_grid(ui, grid_bpm, meter);
+        view.tempo_grid(
+            ui,
+            &crate::tempo_map::TempoMap::flat(f64::from(grid_bpm)),
+            meter,
+        );
         // Plain light grey, not the plugin's accent: `inactive.fg_stroke`
         // is what the accent takeover repurposes for knob rings and pill
         // borders; `noninteractive.fg_stroke` is never touched by it.

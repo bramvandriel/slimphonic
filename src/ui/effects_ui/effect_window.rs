@@ -38,6 +38,7 @@ pub(super) fn draw_effect_editor_window(
     sample_rate: u32,
     project_dir: Option<&std::path::Path>,
     tempo_bpm: f32,
+    song_map: &crate::tempo_map::TempoMap,
     // The Tracks pane's grid and meter (the Recorder's ruler, the
     // Wummsgeber's cycle grid).
     grid: crate::span_edit::SnapGrid,
@@ -272,7 +273,7 @@ pub(super) fn draw_effect_editor_window(
                                         ui,
                                         slot,
                                         project_dir,
-                                        tempo_bpm,
+                                        song_map,
                                         grid.meter,
                                         playhead_beats,
                                         is_playing,
@@ -493,6 +494,7 @@ impl SlimphonicApp {
         };
         // The sidechain dropdowns' source list, built once.
         let track_picker = sidechain_picks(&self.tracks);
+        let song_map = self.song_map();
         let grid = self.snap_grid();
         let visuals = ctx.style().visuals.clone();
         // The GUI mirror, never the audio thread's lock, so every open editor
@@ -508,6 +510,7 @@ impl SlimphonicApp {
                     sample_rate,
                     self.save.project_dir.as_deref(),
                     self.tempo_bpm,
+                    &song_map,
                     grid,
                     self.playhead_beats,
                     self.playing,
@@ -577,6 +580,7 @@ impl SlimphonicApp {
                     sample_rate,
                     self.save.project_dir.as_deref(),
                     self.tempo_bpm,
+                    &song_map,
                     grid,
                     self.playhead_beats,
                     self.playing,

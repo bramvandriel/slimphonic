@@ -5,6 +5,7 @@
 /// Bar counts tried, shortest first (a tie takes the first).
 const CANDIDATE_BARS: [f64; 7] = [0.25, 0.5, 1.0, 2.0, 4.0, 8.0, 16.0];
 /// A tempo outside this is not a loop's tempo.
+// not a tempo bound: search window (a loop's tempo guess, not a limit)
 const BPM_RANGE: std::ops::RangeInclusive<f64> = 60.0..=200.0; // not song time: the tempo search window
 
 pub(crate) struct TempoInput {

@@ -62,6 +62,7 @@ Paths are relative to `src/`.
 | `app_project_io/track_id_tests.rs` | Test-only: track ids through save, load and undo. |
 | `app_project_io/input_knob_tests.rs` | Test-only: input knobs through a project file. |
 | `app_project_io/plugin_state_round_trip_tests.rs` | Test-only: every format's saved plugin state through one project file. |
+| `app_project_io/tempo_range_tests.rs` | Test-only: a song tempo outside `TEMPO_RANGE` (or NaN) loads clamped with one warning line. |
 | `app_project_io/sample_clip_fields_tests.rs` | Test-only: sample-clip fields through a project file. |
 | `app_project_io/missing_plugin_tests.rs` | Test-only: a project opened where its plugins are not installed: slots stay, save back unchanged, links kept. |
 | `app_project_io/placement_tests.rs` | Test-only: a corrupt project.json never puts an impossible placement into the session; bad clips are dropped with a report. |
@@ -607,7 +608,13 @@ inventing a third way to shape new state.
   REAPER's "Beats (position only)" on the tempo map (`clip_mix::clip_frames`): it starts at
   `seconds_at(start_beat)`, its length, trim and fades are fixed in seconds at `bpm_at(start_beat)`
   (a `ToTempo` clip stretches by that ratio), and it is drawn to `beat_at(start + length)`
-  (`TempoMap::drawn_len_beats`); there is no audio stretching on a ramp. Automation
+  (`TempoMap::drawn_len_beats`); there is no audio stretching on a ramp. Readers of song time
+  take the map (`SlimphonicApp::song_map()`): the Export dialog's length line, Freeze's crop and
+  digest (a changed map marks a freeze stale), a generated (LFO-macher) clip's render (cached per
+  (tempo, length), rendered at `bpm_at(placement start)`) and Feel (milliseconds converted at
+  the tempo where the note's pair starts). The song tempo, the tempo field, clock follow and the
+  sample tempo checks share `time::TEMPO_RANGE` (40..300); a project file whose tempo is outside
+  it (or NaN) loads clamped with one `LoadWarnings` line (`song_tempo_from_data`). Automation
   additionally has a *placed* shape (`automation::PlacedAutomationTrack`/
   `PlacedAutomationClip`) — the audio thread's own flattened, absolute-
   time view, rebuilt fresh from the library/instance model every frame

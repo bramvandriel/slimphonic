@@ -19,6 +19,11 @@
 
 pub(crate) const SECONDS_PER_MINUTE: f64 = 60.0;
 
+/// The one tempo range of the DAW (BPM): the tempo field, Tap, clock follow, the sample
+/// tempo checks, the project-file clamp and the tempo clips' axis. `time_audit` forbids
+/// another tempo range literal in `src/`.
+pub(crate) const TEMPO_RANGE: std::ops::RangeInclusive<f32> = 40.0..=300.0;
+
 /// `x` rounded to the nearest integer, a tie going to the lower one.
 #[inline]
 pub(crate) fn round_half_down(x: f64) -> i64 {
@@ -80,7 +85,9 @@ pub(crate) fn frame_at_tick(tick: i64, ppqn: i64, bpm: f64, sample_rate: f64) ->
     round_half_down(tick as f64 * SECONDS_PER_MINUTE * sample_rate / (ppqn as f64 * bpm))
 }
 
-/// The exact (fractional) beat that `frame` is at.
+/// The exact (fractional) beat that `frame` is at: the flat reference for
+/// `SongClock::beat_at_frame`.
+#[cfg(test)]
 #[inline]
 pub(crate) fn beat_at_frame(frame: f64, bpm: f64, sample_rate: f64) -> f64 {
     beat_at_seconds(frame / sample_rate, bpm)

@@ -354,9 +354,10 @@ impl SlimphonicApp {
         // Swing moves the notes only here, where they are handed over: every view shows them
         // as written (Bram, 2026-10-31).
         let meter = self.time_sig();
+        let map = self.song_map();
         for track in &self.tracks {
             let mut notes = by_destination.remove(&track.id).unwrap_or_default();
-            self.swing.apply(&mut notes, meter, self.tempo_bpm);
+            self.swing.apply(&mut notes, meter, &map);
             track.track.set_curved_notes(notes);
         }
     }

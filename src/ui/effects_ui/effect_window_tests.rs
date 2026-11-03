@@ -490,6 +490,7 @@ mod wrapper_consistency {
                     48_000,
                     None,
                     120.0,
+                    &crate::tempo_map::TempoMap::flat(120.0),
                     crate::span_edit::SnapGrid::new(
                         4,
                         crate::time_signature::TimeSignature::COMMON,

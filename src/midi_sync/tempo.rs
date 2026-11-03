@@ -1,6 +1,7 @@
 //! Tempo from an incoming 24-ppqn MIDI clock, and the hysteresis that
 //! decides when the project tempo follows it.
 
+use crate::time::TEMPO_RANGE;
 use std::collections::VecDeque;
 
 /// Clock ticks the fit looks back over: four beats. Long enough that
@@ -172,7 +173,9 @@ impl TempoGate {
         if adopt || difference <= IGNORE_BPM {
             self.small_difference_since = None;
         }
-        adopt.then(|| ((measured * 100.0).round() / 100.0).clamp(20.0, 300.0))
+        adopt.then(|| {
+            ((measured * 100.0).round() / 100.0).clamp(*TEMPO_RANGE.start(), *TEMPO_RANGE.end())
+        })
     }
 }
 
@@ -319,5 +322,6 @@ mod tests {
         assert_eq!(gate.update(128.03, 128.05, 11.9), None);
         assert_eq!(gate.update(128.03, 128.05, 12.0), Some(128.05));
         assert_eq!(gate.update(120.0, 500.0, 13.0), Some(300.0), "clamped");
+        assert_eq!(gate.update(120.0, 12.0, 14.0), Some(40.0), "clamped below");
     }
 }

@@ -119,6 +119,13 @@ graph" below):
   block stored) and each track's note-off deadlines from their beats in `render_track`
   (`TrackHandle::map_generation_applied`, before the muted return); a clip schedule resolved
   by another generation is resolved again on the audio thread until the GUI republishes.
+  The count-in is one bar at the published map's *start* tempo (`published_start_bpm`), whatever
+  the playhead; `begin_render` reads the published copy, so an export's range, tail and stop
+  frame are the map's seconds; clock out ticks are `frame_at_tick`; `crop_track_render` (Freeze,
+  Bake) takes the map. Tempo bounds are one constant, `time::TEMPO_RANGE` (40..300), and
+  `time_audit.rs` fails a second tempo range literal in `src/` (a search window carries
+  `// not a tempo bound: <why>`); the played tempo of a map is kept within a quarter of the
+  range's start and four times its end (`tempo_map::PLAYED_BPM_FLOOR`/`CEILING`).
 - Every value the audio thread reads live (volume, pan, mute, ...)
   is a plain atomic (`AtomicU32`/`AtomicBool`, with `f32` values stored via
   their bit pattern, `store_f32`/`load_f32`), owned by `TrackHandle`. The

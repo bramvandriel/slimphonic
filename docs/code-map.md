@@ -63,7 +63,7 @@ comment and its public items. "Area" is the document to read before changing it.
 | `ladspa.rs` | The hand-rolled LADSPA host (effects only): scanning and instantiating as an `Effect`. | `docs/plugin-hosting.md` |
 | `live_events.rs` | Wait-free delivery of live note/controller events from the MIDI thread and GUI to the audio thread, incl. `NoteOffVelocity` and `NoteExpression` for a clip audition. | `src/audio/CLAUDE.md` |
 | `load_safety.rs` | `LoadWarnings` and `load_guarded`: safe loading of foreign or untrusted content. | `docs/session-model.md` |
-| `time_audit.rs` | Test-only: `song_time_is_converted_only_in_time_rs`, no tempo arithmetic anywhere in `src/` outside `time.rs` (a float 60 counts outside the engine only next to tempo, bpm or beat) (marker `// not song time: <why>`). | `src/audio/CLAUDE.md` |
+| `time_audit.rs` | Test-only: `song_time_is_converted_only_in_time_rs`, no tempo arithmetic anywhere in `src/` outside `time.rs` (a float 60 counts outside the engine only next to tempo, bpm or beat) (marker `// not song time: <why>`), and `the_tempo_range_is_written_once_in_time_rs`, no second tempo range literal (marker `// not a tempo bound: <why>`). | `src/audio/CLAUDE.md` |
 | `lock_discipline_tests.rs` | Test-only: proves the GUI never takes an audio lock and structural edits hold one only for a pointer swap. | `src/audio/CLAUDE.md` |
 | `lock.rs` | Poison-tolerant `Mutex` access and `AudioMutex` (`try_lock_audio` / `lock_structural`). | `src/audio/CLAUDE.md` |
 | `loop_range.rs` | The song's loop range: a content-free placed clip on the timeline, and where Play starts. | `docs/session-model.md` |

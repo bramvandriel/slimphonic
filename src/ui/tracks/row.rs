@@ -618,7 +618,11 @@ fn draw_lane_contents(
                             0.0,
                             0.0,
                             length_beats,
-                            crate::time::seconds_at_beat_f32(1.0, row.tempo_bpm.max(1.0)),
+                            // The waveform is drawn linearly from the take's start, at the tempo there.
+                            crate::time::seconds_at_beat_f32(
+                                1.0,
+                                row.libs.map.bpm_at(f64::from(take.start_beat)) as f32,
+                            ),
                             buckets,
                             take.writer.buckets_per_second(),
                             channels,

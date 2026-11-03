@@ -700,7 +700,7 @@ impl SlimphonicApp {
                 ui.add(
                     egui::DragValue::new(&mut self.tempo_bpm)
                         .speed(0.5)
-                        .range(20.0..=300.0)
+                        .range(crate::time::TEMPO_RANGE)
                         // A typed value commits once, not per keystroke.
                         .update_while_editing(false)
                         .suffix(" BPM"),

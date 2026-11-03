@@ -386,6 +386,7 @@ pub(super) fn draw_lane(
         pointer_pos,
         clip_content_color(),
         show_content,
+        Some(map),
     );
 
     if frozen {

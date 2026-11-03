@@ -486,7 +486,7 @@ pub(crate) fn draw_panel(
     ui: &mut egui::Ui,
     slot: &Arc<effects::EffectSlot>,
     project_dir: Option<&Path>,
-    tempo_bpm: f32,
+    map: &crate::tempo_map::TempoMap,
     meter: crate::time_signature::TimeSignature,
     playhead_beats: f32,
     _is_playing: bool,
@@ -507,7 +507,7 @@ pub(crate) fn draw_panel(
         status: slot.readouts.recorder(),
         last_take: last_take.as_ref(),
         output_dir: &output_dir,
-        tempo_bpm,
+        map,
         meter,
         playhead_beats,
     };
@@ -528,7 +528,7 @@ struct PanelInputs<'a> {
     status: Option<crate::plugin_readouts::RecorderReadout>,
     last_take: Option<&'a PathBuf>,
     output_dir: &'a Path,
-    tempo_bpm: f32,
+    map: &'a crate::tempo_map::TempoMap,
     meter: crate::time_signature::TimeSignature,
     playhead_beats: f32,
 }
@@ -846,7 +846,7 @@ fn draw_plot(
         }
         return;
     }
-    view.tempo_grid(ui, inputs.tempo_bpm, inputs.meter);
+    view.tempo_grid(ui, inputs.map, inputs.meter);
     // The whole take dimmed, the selection brighter on top. Plain grey,
     // not the plugin's accent, as in the Sampler:
     // `noninteractive.fg_stroke`, which the accent takeover leaves alone
@@ -1507,12 +1507,13 @@ pub(crate) fn measure_panel_size() -> egui::Vec2 {
 
 /// A probe slot's inputs: no status, no take, the playhead at 0.
 fn probe_inputs(slot: &Arc<effects::EffectSlot>) -> PanelInputs<'_> {
+    static MAP: crate::tempo_map::TempoMap = crate::tempo_map::TempoMap::flat(120.0);
     PanelInputs {
         slot,
         status: None,
         last_take: None,
         output_dir: Path::new(""),
-        tempo_bpm: 120.0,
+        map: &MAP,
         meter: crate::time_signature::TimeSignature::COMMON,
         playhead_beats: 0.0,
     }
@@ -1571,7 +1572,7 @@ mod take_toolbar_tests {
                     ui,
                     slot,
                     None,
-                    120.0,
+                    &crate::tempo_map::TempoMap::flat(120.0),
                     crate::time_signature::TimeSignature::COMMON,
                     0.0,
                     false,
@@ -1648,7 +1649,15 @@ mod pill_tests {
 
     fn draw(ui: &mut egui::Ui, slot: &Arc<effects::EffectSlot>) {
         let meter = crate::time_signature::TimeSignature::COMMON;
-        draw_panel(ui, slot, None, 120.0, meter, 8.0, false);
+        draw_panel(
+            ui,
+            slot,
+            None,
+            &crate::tempo_map::TempoMap::flat(120.0),
+            meter,
+            8.0,
+            false,
+        );
     }
 
     /// Every pill (Arm, the four Input Modes, both punches and their Nows,
