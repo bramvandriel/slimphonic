@@ -19,8 +19,8 @@
 //!   drifting) and tilt: coupling capacitors high-pass it, so the flat tops
 //!   sag, most on low notes.
 //! - **Triangle:** both slopes curved and slightly unequal in length.
-//! - **Saw-Block:** today's shape with the saw's curved ramp and the
-//!   block's tilt and imprecise plateau end.
+//! - **Saw-Block:** the average of the Saw and the Block, at Chaos 0 as
+//!   with it (the sum tilted as the block is).
 //! - **Every waveform:** per-note slop (each note's oscillators a little
 //!   different: a few cents of tuning, its own shape offsets), a tiny random
 //!   change of the period at every cycle (jitter), a slow drift of the shape
@@ -58,7 +58,7 @@ pub struct Calibration {
     pub triangle_bend: Feature,
     /// The saw's reset time, in seconds (at least two samples).
     pub reset_secs: Feature,
-    /// How far the block's pulse width (and the saw-block's plateau end)
+    /// How far the block's pulse width
     /// moves from 50 %, at most.
     pub pulse_width: Feature,
     /// The coupling capacitors' high-pass, in Hz: the tops' sag.
@@ -220,7 +220,7 @@ struct ShapeParams {
     triangle_bend: f64,
     /// The saw's reset, in cycles.
     reset: f64,
-    /// Block's high share; Saw-Block's plateau end.
+    /// Block's high share.
     pulse_width: f64,
     /// Triangle's rise share.
     rise: f64,
@@ -339,23 +339,8 @@ fn cycle_sample(wave: BasicWave, p: f64, dt: f64, s: &ShapeParams) -> f64 {
             v - (2.0 * w - 1.0)
         }
         BasicWave::SawBlock => {
-            const RISE_END: f64 = 0.4;
-            let k = s.ramp_bend;
-            let end = s.pulse_width.clamp(RISE_END + 2.0 * dt, 1.0 - 2.0 * dt);
-            let q = wrap_once(p + 0.5 * RISE_END);
-            let mut v = if q < RISE_END {
-                -1.0 + 2.0 * bend(q / RISE_END, k)
-            } else if q < end {
-                1.0
-            } else {
-                -1.0
-            };
-            v -= poly_blep(wrap_once(q - end + 1.0), dt);
-            let start = 2.0 * (1.0 + k) / RISE_END;
-            let top = -2.0 * (1.0 - k) / RISE_END;
-            v += half_dt
-                * (start * poly_blamp(q, dt) + top * poly_blamp(wrap_once(q - RISE_END + 1.0), dt));
-            v
+            0.5 * (cycle_sample(BasicWave::Saw, p, dt, s)
+                + cycle_sample(BasicWave::Block, p, dt, s))
         }
         BasicWave::Sine | BasicWave::Noise => waveform_sample(wave, p, dt) as f64,
     }

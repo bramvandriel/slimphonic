@@ -89,12 +89,7 @@ fn every_waveform_is_bounded_without_dc_and_repeatable() {
                         "{wave:?} {chaos} {hz} {ch}: {peak}"
                     );
                     let mean = x.iter().map(|&v| v as f64).sum::<f64>() / n as f64;
-                    let tol = if wave == BasicWave::SawBlock {
-                        0.45
-                    } else {
-                        0.05
-                    };
-                    assert!(mean.abs() < tol, "{wave:?} {chaos} {hz} {ch}: DC {mean}");
+                    assert!(mean.abs() < 0.05, "{wave:?} {chaos} {hz} {ch}: DC {mean}");
                 }
             }
         }
