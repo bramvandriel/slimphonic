@@ -387,7 +387,7 @@ fn start_tempo_drag(
 }
 
 /// A Browser clip carried over the row: a tempo or adjustment clip lights the lane and lands at
-/// the pointer's beat; an LFO-macher is let through to be refused with a Status line.
+/// the pointer's beat; an LFO-macher or a lone track clip is let through to be refused with a Status line.
 fn drop_target(
     ui: &mut egui::Ui,
     v: &TempoRowView<'_>,
@@ -432,7 +432,11 @@ fn drop_target(
     let offered = tempo_clip.is_some()
         || matches!(
             v.dragging,
-            Some(DragPayload::AutomationFromLibrary(_) | DragPayload::NewLfoMacher)
+            Some(
+                DragPayload::AutomationFromLibrary(_)
+                    | DragPayload::NewLfoMacher
+                    | DragPayload::Instance { .. }
+            )
         );
     if offered && v.pointer_released {
         out.drop_at = Some(beat);

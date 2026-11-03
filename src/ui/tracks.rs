@@ -264,6 +264,12 @@ impl SlimphonicApp {
             let beats_per_bar_val = self.bar_beats();
             let meter = self.time_sig();
             let will_record_midi = self.will_record_midi_lanes();
+            let pattern_silenced: Vec<u64> = self
+                .tracks
+                .iter()
+                .map(|t| t.id)
+                .filter(|&id| self.pattern_silences_lane(id))
+                .collect();
             // Field borrows (not `self.clip_libraries()`), so it can live
             // through the `self.tracks.iter_mut()` row loop below.
             let eraser_stroke = self.eraser_stroke;
@@ -525,6 +531,7 @@ impl SlimphonicApp {
                             row_visuals: &row_visuals,
                             effective_snap,
                             loop_range: self.song_loop.active().map(|r| (r.start(), r.end())),
+                            pattern_silenced: &pattern_silenced,
                             groovebox_play: self
                                 .groovebox_play
                                 .as_ref()
@@ -894,10 +901,7 @@ impl SlimphonicApp {
         if self.browser_active {
             return self.rename_browser_selection();
         }
-        if let Some((idx, sel)) = self.selected_clip_instance() {
-            let Some(clip) = self.tracks[idx].placed_clip(sel.kind, sel.instance_id) else {
-                return false;
-            };
+        if let Some(clip) = self.selected_placed_clip() {
             let name = self.clip_libraries().name(clip).unwrap_or_default();
             self.start_clip_rename(clip, name, self.tracks_view.selected_clip_rect);
             return true;

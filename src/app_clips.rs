@@ -545,6 +545,7 @@ impl SlimphonicApp {
     /// The focus of the selected placements, while it still exists and sits on a track (the
     /// tempo row's has no track index). The selection is independent of the clip loaded on the
     /// cursor.
+    #[cfg(test)]
     pub(crate) fn selected_clip_instance(&self) -> Option<(usize, SelectedClipInstance)> {
         let sel = self.clip_selection.focus()?;
         let idx = self
@@ -553,6 +554,21 @@ impl SlimphonicApp {
             .position(|t| Some(t.id) == sel.track_id())?;
         self.placement_of(&LaneOwner::Track(idx), sel.kind, sel.instance_id)?;
         Some((idx, sel))
+    }
+
+    /// The library clip the focus of the selection places, on a track or the tempo row.
+    pub(crate) fn selected_placed_clip(&self) -> Option<ClipRef> {
+        let sel = self.clip_selection.focus()?;
+        match self.lane_owner_of(&sel)? {
+            LaneOwner::Track(idx) => self.tracks[idx].placed_clip(sel.kind, sel.instance_id),
+            LaneOwner::TempoRow => self
+                .tempo_row
+                .instances
+                .iter()
+                .find(|c| c.id == sel.instance_id)
+                .map(|c| ClipRef::Automation(c.clip_id)),
+            LaneOwner::MidiLane { .. } => None,
+        }
     }
 
     /// Where selection entry `sel` sits now; `None` if its track is gone.
@@ -1072,6 +1088,15 @@ impl SlimphonicApp {
             .map(|(owner, sel, _)| (owner, sel))
             .collect();
         let pos = members.iter().position(|m| m.1 == pressed)?;
+        // Refused at the press, as `move_clip_set` refuses the move: the drop would be refused
+        // and leave the copies behind.
+        let touches_frozen = members
+            .iter()
+            .filter_map(|(owner, _)| owner.track_idx())
+            .any(|idx| self.refuse_if_frozen(idx));
+        if touches_frozen {
+            return None;
+        }
         let first = members.remove(pos);
         members.insert(0, first);
         let copies = self.as_one_undo_step(|app| {

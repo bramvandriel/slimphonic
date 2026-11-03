@@ -16,7 +16,8 @@ use crate::{AutomationClipInstance, ClipKind, ClipRef, DragPayload, SlimphonicAp
 use std::hash::{Hash, Hasher};
 
 /// What the Status bar says when something that is not a tempo clip is offered to the row.
-const REFUSED_ON_THE_ROW: &str = "The tempo row takes tempo clips and adjustment clips only.";
+pub(crate) const REFUSED_ON_THE_ROW: &str =
+    "The tempo row takes tempo clips and adjustment clips only.";
 
 /// A clip to make on the tempo row: a line from `line[0]` to `line[1]`, each a (value, tension)
 /// on the clip's axis.
@@ -357,7 +358,7 @@ impl SlimphonicApp {
                 instance_id,
                 grab_offset_beats,
             } => {
-                self.drop_clip_set(
+                let moved_set = self.drop_clip_set(
                     kind,
                     &source,
                     instance_id,
@@ -365,6 +366,11 @@ impl SlimphonicApp {
                     beat,
                     effective_snap,
                 );
+                // A lone clip from a track never fits the row (a tempo kind cannot sit on a
+                // track); a lone row clip moves live, not by a drop.
+                if !moved_set && !source.drag_may_cross_to(&LaneOwner::TempoRow) {
+                    self.status_message = Some(REFUSED_ON_THE_ROW.to_string());
+                }
             }
             _ => {}
         }

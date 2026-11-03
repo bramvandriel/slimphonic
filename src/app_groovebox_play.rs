@@ -150,6 +150,40 @@ impl SlimphonicApp {
         Some((track.id, notes))
     }
 
+    /// The instruments a running Groovebox Play has taken over (its track's MIDI destination):
+    /// placed clips stay silent there. Empty when nothing plays.
+    pub(crate) fn pattern_taken_instruments(&self) -> Vec<u64> {
+        let Some(play) = self.groovebox_play.as_ref() else {
+            return Vec::new();
+        };
+        let has_pattern = self
+            .tracks
+            .iter()
+            .any(|t| t.id == play.track_id && t.groovebox.is_some());
+        if !has_pattern {
+            return Vec::new();
+        }
+        crate::track_hierarchy::midi_destination(&self.tracks, play.track_id)
+    }
+
+    /// The instruments track `track_id`'s placed MIDI clips still sound on while `taken` plays
+    /// a pattern: its MIDI destination less `taken`. The one rule playback and the lane's
+    /// dimming share.
+    pub(crate) fn clip_destinations_left(&self, track_id: u64, taken: &[u64]) -> Vec<u64> {
+        let mut destination = crate::track_hierarchy::midi_destination(&self.tracks, track_id);
+        destination.retain(|id| !taken.contains(id));
+        destination
+    }
+
+    /// Whether the running pattern silences every placed MIDI clip on track `track_id`'s lane:
+    /// it has a MIDI destination and the pattern takes all of it.
+    pub(crate) fn pattern_silences_lane(&self, track_id: u64) -> bool {
+        let taken = self.pattern_taken_instruments();
+        !taken.is_empty()
+            && !crate::track_hierarchy::midi_destination(&self.tracks, track_id).is_empty()
+            && self.clip_destinations_left(track_id, &taken).is_empty()
+    }
+
     /// Where a running Groovebox Play is in track `track_id`'s pattern, and the slot
     /// sounding, for its window's step markers and slot buttons.
     pub(crate) fn groovebox_play_state(&self, track_id: u64) -> Option<(f32, usize)> {

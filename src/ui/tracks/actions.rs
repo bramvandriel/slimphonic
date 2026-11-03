@@ -600,10 +600,13 @@ impl SlimphonicApp {
             self.finish_duplicate_clip_instance(&LaneOwner::Track(track_idx), new_id, copy);
         }
         if let Some(pressed) = duplicate_set_to_create {
-            if let Some(copy_id) = self.duplicate_selection_for_drag(pressed) {
-                if let Some(DragPayload::Instance { instance_id, .. }) = &mut self.dragging {
-                    *instance_id = copy_id;
-                }
+            // A refused copy (a frozen member) leaves the drag on the pressed clip itself, so
+            // the drop is the refused set move.
+            let carried = self
+                .duplicate_selection_for_drag(pressed)
+                .unwrap_or(pressed.instance_id);
+            if let Some(DragPayload::Instance { instance_id, .. }) = &mut self.dragging {
+                *instance_id = carried;
             }
         }
         if let Some(clip_id) = open_automation_editor_for {

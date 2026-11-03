@@ -298,12 +298,9 @@ impl SlimphonicApp {
         // While a Groovebox Play runs its pattern is the only MIDI its instrument plays:
         // placed clips (its own or a Group's) are silent there; takes still sound.
         let play = self.groovebox_play_notes();
-        let pattern_wins: Vec<u64> = play
-            .as_ref()
-            .map(|(track_id, _)| crate::track_hierarchy::midi_destination(&self.tracks, *track_id))
-            .unwrap_or_default();
+        let pattern_wins = self.pattern_taken_instruments();
         for track in self.tracks.iter().filter(|t| !t.midi_instances.is_empty()) {
-            let destination = crate::track_hierarchy::midi_destination(&self.tracks, track.id);
+            let destination = self.clip_destinations_left(track.id, &pattern_wins);
             if destination.is_empty() {
                 continue;
             }
@@ -314,10 +311,7 @@ impl SlimphonicApp {
                     crate::instance_curved_notes(inst, &self.midi_library, beats_per_bar)
                 })
                 .collect();
-            for id in destination
-                .into_iter()
-                .filter(|id| !pattern_wins.contains(id))
-            {
+            for id in destination {
                 by_destination
                     .entry(id)
                     .or_default()

@@ -680,3 +680,61 @@ fn ctrl_set_drag_from_the_row_copies_every_member() {
     assert_eq!(row[1], tracked[1], "the copies moved together");
     assert_eq!(app.app_undo_stack.len(), depth + 1, "one undo step");
 }
+
+#[test]
+fn a_lone_track_clip_dropped_on_the_row_is_refused_with_a_status_line() {
+    let (mut app, ctx, track) = row_and_track_clips(4.0);
+    let probe = layout_at(&mut app, &ctx, 1200.0);
+    let from = track_clip_point(&app, &probe, track, 6.0) + OFF_CURVE;
+    let to = row_clip_point(&app, &probe, 12.0);
+    let depth = app.app_undo_stack.len();
+    drag_with(&mut app, &ctx, from, to, egui::Modifiers::NONE);
+    assert_eq!(app.tracks[track].automation_instances[0].start_beat, 4.0);
+    assert_eq!(app.tempo_row.instances.len(), 1);
+    assert_eq!(app.tempo_row.instances[0].start_beat, 4.0);
+    assert_eq!(
+        app.status_message.as_deref(),
+        Some(crate::app_tempo_row::REFUSED_ON_THE_ROW)
+    );
+    assert_eq!(app.app_undo_stack.len(), depth, "no undo step");
+}
+
+#[test]
+fn f2_renames_a_selected_tempo_row_clip() {
+    for (key, modifiers) in [
+        (egui::Key::F2, egui::Modifiers::NONE),
+        (egui::Key::R, egui::Modifiers::COMMAND),
+    ] {
+        let (mut app, ctx) = app_with_track();
+        let clip = tempo_clip(&mut app, AutomationClipKind::Tempo, 50.0);
+        place(&mut app, clip, 0.0);
+        let probe = layout_at(&mut app, &ctx, 1200.0);
+        let at = row_clip_point(&app, &probe, 2.0);
+        click(&mut app, &ctx, at);
+        assert_eq!(app.clip_selection.len(), 1);
+        app.browser_active = false;
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1200.0, 700.0),
+            )),
+            modifiers,
+            events: vec![egui::Event::Key {
+                key,
+                physical_key: Some(key),
+                pressed: true,
+                repeat: false,
+                modifiers,
+            }],
+            ..Default::default()
+        };
+        let _ = ctx.run(input, |ctx| {
+            app.handle_rename_shortcut(ctx);
+            app.draw_central_panel(ctx);
+        });
+        assert!(
+            app.renames.clip_rename.is(&ClipRef::Automation(clip)),
+            "{key:?}"
+        );
+    }
+}

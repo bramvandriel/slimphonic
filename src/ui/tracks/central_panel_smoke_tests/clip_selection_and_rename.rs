@@ -532,6 +532,22 @@ fn midi_lengths(app: &SlimphonicApp, row: usize) -> Vec<crate::clip_placement::P
         .collect()
 }
 
+/// A Ctrl+drag of a selected set that touches a frozen track is refused at the press: no copy is
+/// made, so nothing is left behind and no undo step is pushed.
+#[test]
+fn a_refused_ctrl_set_copy_onto_a_frozen_track_leaves_nothing_behind() {
+    crate::settings::with_temp_config_home(|| {
+        let (mut app, ctx, sels) = clips_on_three_tracks(&[(0, 4.0), (1, 8.0)]);
+        app.clip_selection.extend(sels);
+        app.tracks[1].frozen = Some(frozen_at(crate::audio::TapPoint::Dry));
+        let depth = app.app_undo_stack.len();
+        drag_clip(&mut app, &ctx, (0, 4.0), (0, 7.0), egui::Modifiers::COMMAND);
+        assert_eq!(midi_starts(&app, 0), vec![4.0]);
+        assert_eq!(midi_starts(&app, 1), vec![8.0]);
+        assert_eq!(app.app_undo_stack.len(), depth, "no stray undo step");
+    });
+}
+
 /// A drag, a trim and Delete on a frozen track's clip change nothing and the
 /// Status bar says to unfreeze; once unfrozen the same gestures work.
 #[test]

@@ -63,6 +63,8 @@ pub(super) struct RowCtx<'a> {
     pub loop_range: Option<(f32, f32)>,
     /// A running Groovebox Play: its track and the song beat of its step 1.
     pub groovebox_play: Option<(u64, f32)>,
+    /// The tracks whose lanes' placed MIDI clips the running pattern silences.
+    pub pattern_silenced: &'a [u64],
     pub grid_division: u32,
     pub meter: TimeSignature,
     pub total_bars: f32,
@@ -500,12 +502,9 @@ fn draw_lane_contents(
             && !track.is_frozen(),
     );
     fade_handles.gain_active = gain_active;
-    // A running Groovebox Play on this track silences its placed clips (on a Group's lane
-    // too, the instruments below are what the pattern takes over, but only this track's own
-    // lane is marked).
-    let pattern_wins = row
-        .groovebox_play
-        .is_some_and(|(id, _)| id == track.id && track.groovebox.is_some());
+    // A running Groovebox Play silences the placed clips of every lane whose whole MIDI
+    // destination it has taken over (`pattern_silences_lane`).
+    let pattern_wins = row.pattern_silenced.contains(&track.id);
     if pattern_wins {
         let bar_beats = row.beats_per_bar;
         for inst in lane_instances.iter() {
