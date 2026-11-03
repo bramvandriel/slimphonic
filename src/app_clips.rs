@@ -458,7 +458,11 @@ impl SlimphonicApp {
                     self.create_sample_instance(track_idx, &path, start);
                 }
             }
-            ClipRef::Automation(id) => self.create_automation_instance(track_idx, id, start),
+            ClipRef::Automation(id) => {
+                // `clip_fits` above refused a misfit, so no empty undo step.
+                self.push_app_undo();
+                self.create_automation_instance(track_idx, id, start);
+            }
         }
     }
 

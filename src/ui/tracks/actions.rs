@@ -1001,6 +1001,7 @@ impl SlimphonicApp {
                 }
                 let snapped =
                     crate::clip_placement::snapped_place(beat, self.snap_grid(), effective_snap);
+                self.push_app_undo();
                 self.create_automation_instance(idx, clip_id, snapped);
                 self.loaded_clip = Some(crate::app_clips::LoadedClip::new(ClipRef::Automation(
                     clip_id,
@@ -1487,6 +1488,51 @@ pub(super) mod drop_below_tracks_tests {
         app.undo();
         assert!(app.automation_library.is_empty());
         assert!(app.tracks[idx].automation_instances.is_empty());
+    }
+
+    #[test]
+    fn a_browser_automation_drop_on_a_track_is_one_undo_step() {
+        let mut app = app();
+        let idx = app.add_automation_track();
+        let clip = app.create_automation_clip(4.0);
+        let depth = app.app_undo_stack.len();
+        app.drop_on_track(idx, DragPayload::AutomationFromLibrary(clip), 2.0, true);
+        assert_eq!(app.tracks[idx].automation_instances.len(), 1);
+        assert_eq!(app.app_undo_stack.len(), depth + 1, "one undo step");
+        app.undo();
+        assert!(app.tracks[idx].automation_instances.is_empty());
+    }
+
+    #[test]
+    fn click_placing_a_loaded_automation_clip_is_one_undo_step() {
+        let mut app = app();
+        let idx = app.add_automation_track();
+        let clip = app.create_automation_clip(4.0);
+        let depth = app.app_undo_stack.len();
+        let loaded = crate::app_clips::LoadedClip::new(ClipRef::Automation(clip));
+        app.place_clip(idx, loaded, 2.0, true);
+        assert_eq!(app.tracks[idx].automation_instances.len(), 1);
+        assert_eq!(app.app_undo_stack.len(), depth + 1, "one undo step");
+        app.undo();
+        assert!(app.tracks[idx].automation_instances.is_empty());
+    }
+
+    #[test]
+    fn a_refused_drop_makes_no_undo_step() {
+        let mut app = app();
+        let idx = app.add_automation_track();
+        let clip = app.create_automation_clip(4.0);
+        app.automation_library
+            .iter_mut()
+            .find(|c| c.id == clip)
+            .unwrap()
+            .kind = crate::automation::AutomationClipKind::Tempo;
+        let depth = app.app_undo_stack.len();
+        app.drop_on_track(idx, DragPayload::AutomationFromLibrary(clip), 2.0, true);
+        let loaded = crate::app_clips::LoadedClip::new(ClipRef::Automation(clip));
+        app.place_clip(idx, loaded, 2.0, true);
+        assert!(app.tracks[idx].automation_instances.is_empty());
+        assert_eq!(app.app_undo_stack.len(), depth, "no undo step");
     }
 
     #[test]
