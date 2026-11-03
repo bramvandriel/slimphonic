@@ -914,7 +914,8 @@ fn new_voice_pool(
     let mut pool = VoicePool::new(MAX_POLYPHONY as usize, sample_rate as f32);
     pool.set_sinc_bank(Some(bank.clone()));
     pool.set_active_limit(polyphony);
-    // One stretcher per voice that may sound while Keys keep tempo is on; the scratch and the
+    // One stretcher per voice that may sound while Keys keep tempo is on (the pool caps them at
+    // `KEEP_TEMPO_VOICES`); the scratch and the
     // common latency are there either way, so a voice started before a restart still lines up.
     pool.enable_keep_tempo(
         sample_rate.round() as u32,

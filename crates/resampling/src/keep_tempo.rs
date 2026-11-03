@@ -22,6 +22,9 @@ pub const KEEP_TEMPO_MAX_PITCH: f64 = 2.0;
 const KEEP_TEMPO_PITCH_RANGE: std::ops::RangeInclusive<f64> = 0.25..=4.0;
 /// A pitch within a cent of 1 skips the stretcher.
 const ONE_CENT: f64 = 0.000_578;
+/// At most this many keys use a stretcher at once; one more takes the oldest stretched
+/// voice's. Bram's CPU and memory call: a two-handed chord fits.
+pub const KEEP_TEMPO_VOICES: usize = 12;
 /// Output frames rendered per stretcher call.
 const CHUNK: usize = 256;
 const MID_CAP: usize = 4 * CHUNK + 8;
@@ -30,12 +33,18 @@ const MID_CAP: usize = 4 * CHUNK + 8;
 pub struct KeepTempoStretcher(Stretcher);
 
 impl KeepTempoStretcher {
+    /// Allocates and faults in all its memory: build it off the audio thread.
     pub fn new(sample_rate: u32) -> Self {
-        Self(Stretcher::with_block_secs(
-            2,
-            sample_rate,
-            KEEP_TEMPO_BLOCK_SECS,
-        ))
+        let mut s = Stretcher::with_block_secs(2, sample_rate, KEEP_TEMPO_BLOCK_SECS);
+        s.prefault();
+        Self(s)
+    }
+
+    /// Another stretcher sharing this one's read-only tables.
+    fn sibling(&self) -> Self {
+        let mut s = self.0.sibling();
+        s.prefault();
+        Self(s)
     }
 }
 
@@ -53,7 +62,7 @@ pub(crate) struct KeepTempoPool {
     half_block: usize,
     // Boxed so a voice holds a pointer, not the stretcher's few hundred bytes of headers.
     #[allow(clippy::vec_box)]
-    spares: Vec<Box<KeepTempoStretcher>>,
+    pub(crate) spares: Vec<Box<KeepTempoStretcher>>,
     mid: [Vec<f32>; 2],
     wet: [Vec<f32>; 2],
 }
@@ -73,9 +82,10 @@ pub(crate) struct KeepTempoVoice {
     pub(crate) mode: Mode,
     /// The common latency.
     pub(crate) lead: usize,
-    pub(crate) start: f64,
-    /// Output frames rendered since the key went down.
-    pub(crate) elapsed: f64,
+    /// Source frames the playhead is behind where a voice started on the key press would be:
+    /// the unplayed lead, which the release anchor is placed ahead of the playhead by. Scaled
+    /// by [`VoicePool::retime`] with the playhead.
+    pub(crate) lag: f64,
     /// Silent frames of the repitched stream (output frames when unstretched) still to feed.
     pub(crate) pre: usize,
     /// Output frames before the envelope starts.
@@ -92,15 +102,21 @@ impl VoicePool {
     /// Allocates: not for the audio thread.
     pub fn enable_keep_tempo(&mut self, sample_rate: u32, stretchers: usize) {
         let mut spares = Vec::with_capacity(self.voices.capacity());
-        for _ in 0..stretchers.min(self.voices.capacity()) {
-            spares.push(Box::new(KeepTempoStretcher::new(sample_rate)));
+        let first = KeepTempoStretcher::new(sample_rate);
+        let half_block = first.0.input_latency();
+        let lead = first.0.output_latency()
+            + (KEEP_TEMPO_MAX_PITCH * first.0.input_latency() as f64).round() as usize;
+        let count = stretchers
+            .min(KEEP_TEMPO_VOICES)
+            .min(self.voices.capacity());
+        for _ in 1..count {
+            spares.push(Box::new(first.sibling()));
         }
-        let half_block = spares.first().map_or_else(
-            || KeepTempoStretcher::new(sample_rate).0.input_latency(),
-            |s| s.0.input_latency(),
-        );
+        if count > 0 {
+            spares.push(Box::new(first));
+        }
         self.kt = Some(KeepTempoPool {
-            lead: keep_tempo_latency(sample_rate),
+            lead,
             half_block,
             spares,
             mid: [vec![0.0; MID_CAP], vec![0.0; MID_CAP]],
@@ -145,8 +161,7 @@ impl VoicePool {
                 speed: tempo_speed.max(f32::MIN_POSITIVE),
                 mode: Mode::Unresolved,
                 lead,
-                start: start_frame,
-                elapsed: 0.0,
+                lag: 0.0,
                 pre: 0,
                 env_lead: lead,
                 release_in: None,
@@ -170,9 +185,47 @@ impl VoicePool {
 
     /// The oldest voice, removed (a hard cut).
     pub(crate) fn steal_oldest(&mut self) {
-        if let Some((oldest, _)) = self.voices.iter().enumerate().min_by_key(|(_, v)| v.age) {
-            let voice = self.voices.remove(oldest);
-            Self::recycle(&mut self.kt, voice);
+        self.steal_oldest_where(|_| true);
+    }
+
+    /// The oldest voice `eligible` accepts, removed; whether there was one.
+    fn steal_oldest_where(&mut self, eligible: impl Fn(&Voice) -> bool) -> bool {
+        let oldest = (self.voices.iter().enumerate())
+            .filter(|(_, v)| eligible(v))
+            .min_by_key(|(_, v)| v.age)
+            .map(|(i, _)| i);
+        let Some(oldest) = oldest else {
+            return false;
+        };
+        let voice = self.voices.remove(oldest);
+        Self::recycle(&mut self.kt, voice);
+        true
+    }
+
+    /// Hands out the stretchers before the block renders, oldest key first. A stretchable key
+    /// finding none left steals the oldest stretched voice's.
+    fn assign_stretchers(&mut self) {
+        loop {
+            let Some(kt) = self.kt.as_ref() else {
+                return;
+            };
+            let next = (self.voices.iter())
+                .filter(|v| v.wants_stretch_decision())
+                .min_by_key(|v| v.age)
+                .map(|v| (v.age, v.wants_stretch()));
+            let Some((age, stretchable)) = next else {
+                return;
+            };
+            if stretchable && kt.spares.is_empty() {
+                self.steal_oldest_where(Voice::is_stretching);
+            }
+            let (Some(kt), Some(voice)) = (
+                self.kt.as_mut(),
+                self.voices.iter_mut().find(|v| v.age == age),
+            ) else {
+                return;
+            };
+            voice.resolve_keep_tempo(kt);
         }
     }
 
@@ -185,6 +238,7 @@ impl VoicePool {
         out_l: &mut [f32],
         out_r: &mut [f32],
     ) {
+        self.assign_stretchers();
         let bank = self.sinc_bank.as_deref();
         for voice in &mut self.voices {
             match (&mut self.kt, voice.kt.is_some()) {
@@ -199,15 +253,40 @@ impl VoicePool {
 }
 
 impl Voice {
+    /// The voice's pitch against the tempo-kept speed.
+    fn kept_pitch(&self) -> f64 {
+        (self.ratio() / self.kt.as_ref().map_or(1.0, |k| k.speed)) as f64
+    }
+
+    /// A keep-tempo voice whose stretcher (or lack of one) is not decided yet.
+    fn wants_stretch_decision(&self) -> bool {
+        self.kt
+            .as_ref()
+            .is_some_and(|k| matches!(k.mode, Mode::Unresolved))
+    }
+
+    /// Whether the key's pitch is one a stretcher can hold.
+    fn wants_stretch(&self) -> bool {
+        let pitch = self.kept_pitch();
+        (pitch - 1.0).abs() > ONE_CENT && KEEP_TEMPO_PITCH_RANGE.contains(&pitch)
+    }
+
+    /// Whether the voice holds a stretcher.
+    pub(crate) fn is_stretching(&self) -> bool {
+        self.kt
+            .as_ref()
+            .is_some_and(|k| matches!(k.mode, Mode::Stretch(..)))
+    }
+
     fn resolve_keep_tempo(&mut self, pool: &mut KeepTempoPool) {
-        let pitch = (self.ratio() / self.kt.as_ref().map_or(1.0, |k| k.speed)) as f64;
+        let pitch = self.kept_pitch();
+        let stretchable = self.wants_stretch();
         let Some(kt) = self.kt.as_mut() else {
             return;
         };
         if !matches!(kt.mode, Mode::Unresolved) {
             return;
         }
-        let stretchable = (pitch - 1.0).abs() > ONE_CENT && KEEP_TEMPO_PITCH_RANGE.contains(&pitch);
         match stretchable.then(|| pool.spares.pop()).flatten() {
             Some(mut stretcher) => {
                 stretcher.0.reset();
@@ -277,9 +356,18 @@ impl Voice {
                     mid_l[j] = 0.0;
                     mid_r[j] = 0.0;
                 } else {
+                    // The release lands where the playhead has caught up with the anchor.
+                    if self.release_ahead.is_some_and(|d| d <= 0.0) {
+                        self.release_started_at = Some(self.playhead.round() as i64);
+                        self.release_ahead = None;
+                    }
                     (mid_l[j], mid_r[j]) =
                         self.read_pair(left, right, quality, table, cutoff_scale);
                     self.playhead += ratio as f64;
+                    kt.lag -= ratio as f64;
+                    if let Some(d) = self.release_ahead.as_mut() {
+                        *d -= ratio as f64;
+                    }
                 }
             }
             let [wet_l, wet_r] = wet;
@@ -313,7 +401,7 @@ impl Voice {
                 out_l[done + i] += dry_l[i] * env * self.gain * self.pan_gains.0;
                 out_r[done + i] += dry_r[i] * env * self.gain * self.pan_gains.1;
             }
-            kt.elapsed += b as f64;
+            kt.lag += b as f64 * kt.speed as f64;
             if let Some(left_to_drain) = kt.drain.as_mut() {
                 *left_to_drain = left_to_drain.saturating_sub(b);
             } else if kt.source_ended {

@@ -134,10 +134,12 @@ const HALVE_LABEL: &str = "\u{f7}2";
 const DOUBLE_LABEL: &str = "\u{d7}2";
 /// Said beside the tempo while Stretch and Key track are both on.
 const REPITCH_NOTE: &str = " \u{b7} other keys repitch";
-/// The latency is Keys keep tempo's whole cost: 3072 frames, 64 ms at 48 kHz.
+/// The latency is Keys keep tempo's whole cost: 3072 frames, 64 ms at 48 kHz; the cap is
+/// `resampling::KEEP_TEMPO_VOICES`.
 const KEYS_KEEP_TEMPO_HINT: &str =
-    "Every key plays at the song tempo at its own pitch (adds about \
-     65 ms of latency, made up by the DAW; more CPU per voice)";
+    "Every key plays at the song tempo at its own pitch. Adds 64 ms of latency at 48 kHz \
+     (made up for clips, but felt when you play live) and holds at most 12 keys at once; \
+     a 13th takes the oldest";
 const BROWSE_LABEL: &str = "Browse for Sample";
 
 /// The edit-control values that change the effective trace, so it's only

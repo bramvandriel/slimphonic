@@ -10,11 +10,14 @@
 
 pub mod batch;
 mod keep_tempo;
+#[cfg(test)]
+mod keep_tempo_tests;
 mod sinc_kernel;
 
 pub use batch::{convert, output_len, SampleRateConverter};
 pub use keep_tempo::{
     keep_tempo_latency, KeepTempoStretcher, KEEP_TEMPO_BLOCK_SECS, KEEP_TEMPO_MAX_PITCH,
+    KEEP_TEMPO_VOICES,
 };
 pub use sinc_kernel::SincKernel;
 
@@ -576,6 +579,10 @@ pub struct Voice {
     /// The raw playhead, rounded, at the moment of release; `None` while
     /// held. Threaded to [`PlaybackSource::read`] as `release_anchor`.
     release_started_at: Option<i64>,
+    /// A keep-tempo voice's pending release anchor: source frames the playhead still has to
+    /// advance before `release_started_at` is taken. A distance, so a retime that wraps the
+    /// playhead through a loop cannot move it; reset with the voice at every note-on.
+    release_ahead: Option<f64>,
     /// Monotonic creation order, for oldest-voice stealing.
     age: u64,
     /// A fixed linear gain set at trigger time (typically the note's
@@ -624,6 +631,7 @@ impl Voice {
             playback_ratio,
             envelope,
             release_started_at: None,
+            release_ahead: None,
             age,
             gain,
             pan_gains: (1.0, 1.0),
@@ -722,13 +730,13 @@ impl Voice {
     /// leaves the voice at full level until the source ends (the
     /// Sampler's "Envelope" toggle off).
     fn trigger_release(&mut self, gate: bool) {
-        if self.release_started_at.is_none() {
-            // A keep-tempo voice reads ahead of what is audible, so its anchor is where the
-            // note would be had it started on the key press, not the playhead.
-            self.release_started_at = Some(match &self.kt {
-                Some(kt) => (kt.start + kt.elapsed * kt.speed as f64).round() as i64,
-                None => self.playhead.round() as i64,
-            });
+        if self.release_started_at.is_none() && self.release_ahead.is_none() {
+            // A keep-tempo voice has not yet read what the key press would have played by
+            // now, so its anchor is that far ahead of the playhead.
+            match &self.kt {
+                Some(kt) => self.release_ahead = Some(kt.lag.max(0.0)),
+                None => self.release_started_at = Some(self.playhead.round() as i64),
+            }
         }
         if gate {
             match &mut self.kt {
@@ -999,15 +1007,26 @@ impl VoicePool {
     /// (a looping voice's runs past the end) into the frame the source
     /// really reads; `map` then takes that frame of the old source to the
     /// new one. A voice's anchor resolves without one. Each voice fades in
-    /// over 5 ms to hide the jump. No allocation.
+    /// over 5 ms to hide the jump (a stretched one does not: its stretcher windows it).
+    /// No allocation.
     pub fn retime(&mut self, resolve: impl Fn(f64, Option<i64>) -> f64, map: impl Fn(f64) -> f64) {
         let fade = (RETIME_FADE_SECS * self.sample_rate).round() as usize;
         for v in &mut self.voices {
-            v.playhead = map(resolve(v.playhead, v.release_started_at));
+            let here = resolve(v.playhead, v.release_started_at);
+            // Distances ahead of the playhead stretch with the map.
+            let slope = map(here + 1.0) - map(here);
+            v.playhead = map(here);
             v.release_started_at = v
                 .release_started_at
                 .map(|r| map(resolve(r as f64, None)).round() as i64);
-            v.fade_in(fade);
+            v.release_ahead = v.release_ahead.map(|d| d * slope);
+            if let Some(kt) = v.kt.as_mut() {
+                kt.lag *= slope;
+            }
+            // A stretcher's own windowing hides the jump.
+            if !v.is_stretching() {
+                v.fade_in(fade);
+            }
         }
     }
 

@@ -17,6 +17,7 @@
 //! windows sum to one at the interval.
 
 use fft::{fft_in_place_with_twiddles, precompute_twiddles};
+use std::sync::Arc;
 use xorshift::XorShift64Star;
 
 /// Stretch beyond this randomises the vertical step, as upstream does.
@@ -119,8 +120,9 @@ pub struct Stretcher {
     n: usize,
     interval: usize,
     bands: usize,
-    window: Vec<f32>,
-    twiddles: Vec<(f32, f32)>,
+    // Shared by the stretchers made through `sibling`: they depend on the block size only.
+    window: Arc<[f32]>,
+    twiddles: Arc<[(f32, f32)]>,
     re: Vec<f32>,
     im: Vec<f32>,
     // Input history, one ring per channel, indexed by absolute input position.
@@ -166,9 +168,7 @@ impl Stretcher {
     }
 
     fn with_block(channels: usize, n: usize) -> Self {
-        let channels = channels.max(1);
         let interval = n / 4;
-        let bands = n / 2 + 1;
         let mut window: Vec<f32> = (0..n)
             .map(|j| {
                 let r = (j as f64 - n as f64 / 2.0) / (n as f64 / 2.0);
@@ -183,6 +183,18 @@ impl Stretcher {
                 window[i + k * interval] *= g;
             }
         }
+        Self::with_tables(channels, n, window.into(), precompute_twiddles(n).into())
+    }
+
+    fn with_tables(
+        channels: usize,
+        n: usize,
+        window: Arc<[f32]>,
+        twiddles: Arc<[(f32, f32)]>,
+    ) -> Self {
+        let channels = channels.max(1);
+        let interval = n / 4;
+        let bands = n / 2 + 1;
         let ring = (2 * n).next_power_of_two();
         Self {
             channels,
@@ -190,7 +202,7 @@ impl Stretcher {
             interval,
             bands,
             window,
-            twiddles: precompute_twiddles(n),
+            twiddles,
             re: vec![0.0; n],
             im: vec![0.0; n],
             in_ring: vec![vec![0.0; ring]; channels],
@@ -210,6 +222,42 @@ impl Stretcher {
             rng: XorShift64Star::new(SEED),
             last_rate: 1.0,
         }
+    }
+
+    /// A fresh stretcher of the same shape that shares this one's window and twiddles
+    /// (read only), so a bank of them holds those once.
+    pub fn sibling(&self) -> Self {
+        Self::with_tables(
+            self.channels,
+            self.n,
+            self.window.clone(),
+            self.twiddles.clone(),
+        )
+    }
+
+    /// Writes every page of the working memory, so the first `process` on the audio thread
+    /// takes no page fault (zeroed allocations are mapped on first touch). Allocates nothing.
+    pub fn prefault(&mut self) {
+        fn touch<T: Default>(v: &mut [T]) {
+            // Half a page apart, so a buffer not aligned to a page misses none.
+            let step = (2048 / std::mem::size_of::<T>().max(1)).max(1);
+            for x in v.iter_mut().step_by(step) {
+                *x = std::hint::black_box(T::default());
+            }
+            if let Some(x) = v.last_mut() {
+                *x = std::hint::black_box(T::default());
+            }
+        }
+        for r in self.in_ring.iter_mut().chain(self.out_ring.iter_mut()) {
+            touch(r);
+        }
+        touch(&mut self.re);
+        touch(&mut self.im);
+        touch(&mut self.input);
+        touch(&mut self.prev);
+        touch(&mut self.output);
+        touch(&mut self.energy);
+        touch(&mut self.pred_energy);
     }
 
     /// Samples between the newest input and the centre of the block that
