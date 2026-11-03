@@ -12,6 +12,7 @@ use envelope::{AdsrParams, Envelope};
 use crate::balance;
 use crate::comb::{CombKind, CombSettings, VoiceLines};
 use crate::dsp::{self, pan_gains, pow2, FadeSettings, NoiseState, Shape, FILTER_LP};
+use crate::lfo::LfoShape;
 use crate::params::*;
 use crate::voice::Voice;
 use crate::{AudioState, MAX_BLOCK_FRAMES};
@@ -246,21 +247,16 @@ impl AudioState {
         .iter()
         .any(|&id| p[id] != 0.0)
             && self.voices.iter().any(|v| !v.env.is_idle());
+        let step = lfo_rate / sr;
         if !read {
             for _ in 0..frames {
-                self.lfo_phase += lfo_rate / sr;
-                if self.lfo_phase >= 1.0 {
-                    self.lfo_phase -= 1.0;
-                }
+                self.lfo.advance(step);
             }
             return;
         }
         for value in &mut self.lfo_buf[..frames] {
-            *value = (self.lfo_phase * 2.0 * std::f64::consts::PI).sin();
-            self.lfo_phase += lfo_rate / sr;
-            if self.lfo_phase >= 1.0 {
-                self.lfo_phase -= 1.0;
-            }
+            *value = self.lfo.value(LfoShape::Sine, step);
+            self.lfo.advance(step);
         }
     }
 

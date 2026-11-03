@@ -110,6 +110,31 @@ pub(crate) fn poly_blamp(t: f64, dt: f64) -> f64 {
     }
 }
 
+/// A value in [-1, 1) from any 64 bits (splitmix64's finalizer): every
+/// input bit moves every output bit. Noise hashes its phase with it, the
+/// LFO's sample-and-hold and smooth noise their cycle number.
+#[inline(always)]
+pub fn hash_bipolar(mut bits: u64) -> f32 {
+    bits ^= bits >> 33;
+    bits = bits.wrapping_mul(0xff51_afd7_ed55_8ccd);
+    bits ^= bits >> 33;
+    bits = bits.wrapping_mul(0xc4ce_b9fe_1a85_ec53);
+    bits ^= bits >> 33;
+    let unit = (bits >> 11) as f64 * (1.0 / 9_007_199_254_740_992.0); // [0, 1)
+    (unit * 2.0 - 1.0) as f32
+}
+
+/// Smooth noise (value noise): cycle `key`'s hashed value joined to the
+/// next cycle's by a smoothstep over `t` (0..1 through the cycle), so it is
+/// continuous across cycle edges with no corner in its slope there.
+#[inline]
+pub fn smooth_noise(key: u64, t: f64) -> f32 {
+    let a = hash_bipolar(key) as f64;
+    let b = hash_bipolar(key.wrapping_add(1)) as f64;
+    let s = t * t * (3.0 - 2.0 * t);
+    (a + (b - a) * s) as f32
+}
+
 /// One oscillator sample at `phase` (cycles, unwrapped). `dt` is the
 /// phase increment per sample, for the PolyBLEP/BLAMP corrections. Saw,
 /// Triangle and Saw-Block are shifted so a rising zero crossing sits at
@@ -145,19 +170,9 @@ pub fn waveform_sample(waveform: BasicWave, phase: f64, dt: f64) -> f32 {
             0.5 * (waveform_sample(BasicWave::Saw, phase, dt)
                 + waveform_sample(BasicWave::Block, phase, dt))
         }
-        BasicWave::Noise => {
-            // White noise hashed from the phase accumulator's bits
-            // (splitmix64's finalizer): no RNG state, and every detuned
-            // unison voice decorrelates on its own.
-            let mut bits = phase.to_bits();
-            bits ^= bits >> 33;
-            bits = bits.wrapping_mul(0xff51_afd7_ed55_8ccd);
-            bits ^= bits >> 33;
-            bits = bits.wrapping_mul(0xc4ce_b9fe_1a85_ec53);
-            bits ^= bits >> 33;
-            let unit = (bits >> 11) as f64 * (1.0 / 9_007_199_254_740_992.0); // [0, 1)
-            (unit * 2.0 - 1.0) as f32
-        }
+        // White noise hashed from the phase accumulator's bits: no RNG
+        // state, and every detuned unison voice decorrelates on its own.
+        BasicWave::Noise => hash_bipolar(phase.to_bits()),
         BasicWave::Saw => {
             let q = wrap_once(p + 0.5);
             let mut v = 2.0 * q - 1.0;

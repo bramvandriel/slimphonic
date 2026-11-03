@@ -126,6 +126,14 @@ Preset management"). The design, from its record (plan A and later):
   a saw through C1 or C2 about 395 µs against 296 through LP, 448 twice
   (`bench_triadic_synth_voices`); every non-comb `ab_triadic_synth`
   scenario 0 differing samples against the build before.
+  The LFO (2026-11-03, plan 20261102 section 7, U3a): one LFO type,
+  `lfo::LfoCursor` (phase, cycle count, a salt for its noise values),
+  whose shapes are the oscillators' own clean functions (Sine, Triangle,
+  Saw, Block as Square, through `chaos_osc::basic::waveform_sample`) and
+  the Noise hash read per cycle (`hash_bipolar`: sample-and-hold;
+  `smooth_noise`: value noise); the old LFO (vibrato, filter, tremolo) is
+  one global cursor on Sine, its sleep catch-up `LfoCursor::advance` over
+  the slept frames; it changed from the f64 sine only by f32 rounding.
   Per-frame work is done per frame, not per voice-frame: the vibrato and
   filter-LFO ratios fill buffers beside the LFO's, both SVF channels
   share one coefficient set, and a landed cutoff fade is evaluated once a

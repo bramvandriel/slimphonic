@@ -96,6 +96,7 @@
 mod balance;
 mod comb;
 mod dsp;
+mod lfo;
 mod params;
 mod render;
 mod voice;
@@ -103,8 +104,8 @@ mod voice;
 use chaos_osc::Calibrations;
 use clap_abi::*;
 use clap_plugin_support::{
-    advance_phase, does_nothing, host_extension, request_callback, returns_true, write_c_string,
-    Instance, ParamSpec, PluginInfo, PluginParams, SleepGap,
+    does_nothing, host_extension, request_callback, returns_true, write_c_string, Instance,
+    ParamSpec, PluginInfo, PluginParams, SleepGap,
 };
 use comb::{CombLines, CombSettings};
 use dsp::{pow2, FadeSettings, NoiseSlope};
@@ -253,8 +254,8 @@ struct AudioState {
     voices: [Voice; VOICE_SLOTS],
     /// Note-ons so far, each voice's `age`; restarted by `reset`.
     notes_started: u64,
-    /// The one LFO's phase (0..1): free-running, shared by every voice.
-    lfo_phase: f64,
+    /// The LFO -> Voice's cursor: free-running, shared by every voice.
+    lfo: lfo::LfoCursor,
     /// The frames the host let the synth sleep (it returns
     /// `CLAP_PROCESS_SLEEP` once every voice is idle), which the LFO
     /// catches up on as if it had run through the sleep
@@ -308,7 +309,7 @@ impl AudioState {
             p: std::array::from_fn(|i| PARAM_SPECS[i].default),
             voices: [Voice::default(); VOICE_SLOTS],
             notes_started: 0,
-            lfo_phase: 0.0,
+            lfo: lfo::LfoCursor::default(),
             sleep_gap: SleepGap::default(),
             lfo_buf: vec![0.0; MAX_BLOCK_FRAMES].into_boxed_slice(),
             vibrato_buf: vec![1.0; MAX_BLOCK_FRAMES].into_boxed_slice(),
@@ -401,7 +402,7 @@ impl AudioState {
     fn reset(&mut self) {
         self.voices = [Voice::default(); VOICE_SLOTS];
         self.notes_started = 0;
-        self.lfo_phase = 0.0;
+        self.lfo = lfo::LfoCursor::default();
         self.sleep_gap.forget();
         self.pitch_bend = 0.0;
         self.mod_wheel = 0.0;
@@ -514,12 +515,10 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
         // run through the sleep (not through a mute or bypass).
         let slept = inst.sleep_gap.skipped(proc.steady_time, proc.frames_count);
         if slept > 0 {
-            inst.lfo_phase = advance_phase(
-                inst.lfo_phase,
-                inst.p[PARAM_LFO_RATE],
-                inst.sample_rate_or_default(),
-                slept,
-            );
+            let sr = inst.sample_rate_or_default();
+            if sr > 0.0 {
+                inst.lfo.advance(inst.p[PARAM_LFO_RATE] * slept as f64 / sr);
+            }
         }
         // Voice Mode may have moved and Voices been lowered between blocks
         // (a flush, the GUI).
