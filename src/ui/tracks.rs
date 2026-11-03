@@ -80,7 +80,8 @@ pub(crate) const TRACKS_MIN_VISIBLE_SECS: f32 = 0.05;
 
 /// [`TRACKS_MIN_VISIBLE_SECS`] in bars at `tempo_bpm`, the Tracks pane's closest zoom.
 pub(crate) fn tracks_min_visible_bars(tempo_bpm: f32, bar_beats: f32) -> f32 {
-    TRACKS_MIN_VISIBLE_SECS * tempo_bpm.max(1.0) / 60.0 / bar_beats.max(0.01)
+    crate::time::beat_at_seconds_f32(TRACKS_MIN_VISIBLE_SECS, tempo_bpm.max(1.0))
+        / bar_beats.max(0.01)
 }
 
 /// The Tracks pane's whole scrollable span in bars: at least

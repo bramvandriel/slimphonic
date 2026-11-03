@@ -63,7 +63,7 @@ comment and its public items. "Area" is the document to read before changing it.
 | `ladspa.rs` | The hand-rolled LADSPA host (effects only): scanning and instantiating as an `Effect`. | `docs/plugin-hosting.md` |
 | `live_events.rs` | Wait-free delivery of live note/controller events from the MIDI thread and GUI to the audio thread, incl. `NoteOffVelocity` and `NoteExpression` for a clip audition. | `src/audio/CLAUDE.md` |
 | `load_safety.rs` | `LoadWarnings` and `load_guarded`: safe loading of foreign or untrusted content. | `docs/session-model.md` |
-| `time_audit.rs` | Test-only: `song_time_is_converted_only_in_time_rs`, no tempo arithmetic in the engine files outside `time.rs` (marker `// not song time: <why>`). | `src/audio/CLAUDE.md` |
+| `time_audit.rs` | Test-only: `song_time_is_converted_only_in_time_rs`, no tempo arithmetic anywhere in `src/` outside `time.rs` (a float 60 counts outside the engine only next to tempo, bpm or beat) (marker `// not song time: <why>`). | `src/audio/CLAUDE.md` |
 | `lock_discipline_tests.rs` | Test-only: proves the GUI never takes an audio lock and structural edits hold one only for a pointer swap. | `src/audio/CLAUDE.md` |
 | `lock.rs` | Poison-tolerant `Mutex` access and `AudioMutex` (`try_lock_audio` / `lock_structural`). | `src/audio/CLAUDE.md` |
 | `loop_range.rs` | The song's loop range: a content-free placed clip on the timeline, and where Play starts. | `docs/session-model.md` |
@@ -119,7 +119,7 @@ comment and its public items. "Area" is the document to read before changing it.
 | `take_drift.rs` | Drift correction for takes on the cpal and libpulse path (JACK is not built). | `src/audio_input/CLAUDE.md` |
 | `take_timing.rs` | Frame-stamped take timing: exact start and stop frames on the capture device's own clock. | `src/audio_input/CLAUDE.md` |
 | `tempo_estimate.rs` | A sample's likely bar count and tempo from its length, the song tempo and the meter (the Sampler info strip, the Sampler's Sample Tempo and a clip's library tempo when the file has no ACID tempo). | `src/ui/CLAUDE.md` |
-| `time.rs` | Song time: the one place beats, seconds and frames convert into each other, and the one rounding rule (positions half down, lengths edge differences). | `src/audio/CLAUDE.md` |
+| `time.rs` | Song time: the one place beats, seconds, frames and tempos convert into each other (engine, GUI and app; `f32` wrappers for drawing), and the one rounding rule (positions half down, lengths edge differences). | `src/audio/CLAUDE.md` |
 | `take_writer.rs` | The take writer: turns a Recording track's input into a WAV in the project's `samples/` while live. | `src/audio_input/CLAUDE.md` |
 | `taper.rs` | How a parameter's knob travel maps onto its value (shared by knobs, automation, new clips). | `docs/plugin-hosting.md` |
 | `theme.rs` | The central color palette from `config/palette.json` and the two `egui::Visuals` builders. | `src/ui/CLAUDE.md` |

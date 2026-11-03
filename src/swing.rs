@@ -80,9 +80,10 @@ impl Swing {
     /// Where a pair's second sixteenth plays, in beats into the pair, at `tempo_bpm`.
     fn mid(self, tempo_bpm: f32) -> f64 {
         let swung = PAIR_BEATS * f64::from(self.amount.clamp(SWING_MIN, SWING_MAX)) / 100.0;
-        let feel = f64::from(self.feel_ms.clamp(-FEEL_MAX_MS, FEEL_MAX_MS)) / 1000.0
-            * f64::from(tempo_bpm.max(1.0))
-            / 60.0;
+        let feel = crate::time::beat_at_seconds(
+            f64::from(self.feel_ms.clamp(-FEEL_MAX_MS, FEEL_MAX_MS)) / 1000.0,
+            f64::from(tempo_bpm.max(1.0)),
+        );
         (swung + feel).clamp(PAIR_BEATS * MID_MARGIN, PAIR_BEATS * (1.0 - MID_MARGIN))
     }
 

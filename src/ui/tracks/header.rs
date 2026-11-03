@@ -205,7 +205,7 @@ pub(super) fn armed_pulse_fraction(
     let beat_pos = if playing {
         playhead_beats as f64
     } else {
-        ui_time * (tempo_bpm as f64 / 60.0)
+        crate::time::beat_at_seconds(ui_time, f64::from(tempo_bpm))
     };
     let cycle_pos = beat_pos / period_beats.max(0.001) as f64;
     1.0 - cycle_pos.rem_euclid(1.0) as f32

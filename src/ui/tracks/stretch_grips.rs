@@ -180,7 +180,7 @@ pub(crate) fn readout(
     beats_per_bar: f32,
 ) -> String {
     let bars = crate::tempo_estimate::bars_at(
-        f64::from(length_beats) * 60.0 / f64::from(song_bpm.max(1.0)),
+        crate::time::seconds_at_beat(f64::from(length_beats), f64::from(song_bpm.max(1.0))),
         f64::from(song_bpm),
         f64::from(beats_per_bar.max(1.0)),
     );
@@ -197,7 +197,7 @@ pub(crate) fn readout(
 /// Seconds of the original sample one beat of the stretched clip shows: what
 /// `draw_clip_waveform` maps the overview with, so the drawn length is the resolved one.
 pub(crate) fn source_secs_per_beat(song_bpm: f32, ratio: f64) -> f32 {
-    (60.0 / (f64::from(song_bpm.max(1.0)) * ratio)) as f32
+    (crate::time::seconds_at_beat(1.0, f64::from(song_bpm.max(1.0))) / ratio) as f32
 }
 
 #[cfg(test)]

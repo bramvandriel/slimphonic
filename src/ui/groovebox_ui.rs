@@ -1322,7 +1322,8 @@ fn audition(
         );
     }
     let beats = f64::from(SIXTEENTH_BEATS) * f64::from(row.note_length.max(1));
-    let seconds = (beats * 60.0 / f64::from(panel.tempo_bpm.max(1.0))).clamp(0.05, 2.0);
+    let seconds =
+        crate::time::seconds_at_beat(beats, f64::from(panel.tempo_bpm.max(1.0))).clamp(0.05, 2.0);
     let due = ctx.input(|inp| inp.time) + seconds;
     let id = auditions_id(salt);
     let mut pending: Vec<(u8, f64)> = ctx.data(|d| d.get_temp(id)).unwrap_or_default();

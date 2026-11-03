@@ -5,7 +5,7 @@
 /// Bar counts tried, shortest first (a tie takes the first).
 const CANDIDATE_BARS: [f64; 7] = [0.25, 0.5, 1.0, 2.0, 4.0, 8.0, 16.0];
 /// A tempo outside this is not a loop's tempo.
-const BPM_RANGE: std::ops::RangeInclusive<f64> = 60.0..=200.0;
+const BPM_RANGE: std::ops::RangeInclusive<f64> = 60.0..=200.0; // not song time: the tempo search window
 
 pub(crate) struct TempoInput {
     /// The length of the region that plays.
@@ -36,7 +36,8 @@ pub(crate) fn estimate(input: TempoInput) -> Option<Estimate> {
     }
     let mut best: Option<(f64, f64, f64)> = None;
     for bars in CANDIDATE_BARS {
-        let bpm = bars * beats_per_bar * 60.0 / region_secs;
+        let bpm = crate::time::bpm_spanning(bars * beats_per_bar, region_secs);
+        // not song time: a ratio of two tempos
         let distance = (bpm / song_bpm).ln().abs();
         // A tolerance, so a tie in exact arithmetic is a tie here too.
         if best.is_none_or(|(_, _, d)| distance < d - 1e-9) {
@@ -53,7 +54,7 @@ pub(crate) fn estimate(input: TempoInput) -> Option<Estimate> {
 
 /// The length of `region_secs` in bars at `bpm`.
 pub(crate) fn bars_at(region_secs: f64, bpm: f64, beats_per_bar: f64) -> f64 {
-    region_secs * bpm / 60.0 / beats_per_bar
+    crate::time::beat_at_seconds(region_secs, bpm) / beats_per_bar
 }
 
 #[cfg(test)]

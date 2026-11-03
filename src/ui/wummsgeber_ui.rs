@@ -794,7 +794,8 @@ fn draw_output_pane(
 fn cycle_ms(c: &[effects::EffectControl], tempo_bpm: f32) -> Option<f32> {
     let rate = find(c, "Rate").map_or(2.0, |r| r.value.get());
     let beats = wummsgeber_core::cycle_beats_for_rate_index(rate.round().max(0.0) as u32);
-    (tempo_bpm.is_finite() && tempo_bpm > 0.0).then(|| beats * 60_000.0 / tempo_bpm)
+    (tempo_bpm.is_finite() && tempo_bpm > 0.0)
+        .then(|| crate::time::seconds_at_beat_f32(beats, tempo_bpm) * 1000.0)
 }
 
 /// The Offset knob's hover: what it does, then its value as a percentage

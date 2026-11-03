@@ -441,7 +441,8 @@ impl ExportChoices {
         let bar = info.bar_beats.max(0.01) as f64;
         let first = (start / bar).floor() as i64 + 1;
         let last = ((end / bar - 1e-6).ceil() as i64).max(first);
-        let secs = (end - start).max(0.0) * 60.0 / info.tempo_bpm.max(1.0) as f64;
+        let secs =
+            crate::time::seconds_at_beat((end - start).max(0.0), info.tempo_bpm.max(1.0) as f64);
         let tail = if self.tail == TailMode::RingOut {
             " + tail"
         } else {

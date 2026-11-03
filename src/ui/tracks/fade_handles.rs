@@ -146,7 +146,7 @@ pub(crate) fn dragged_fade_secs(
             clip_end_beat - foot
         }
     };
-    (beats.max(0.0) * 60.0 / f64::from(tempo_bpm.max(1.0))) as f32
+    crate::time::seconds_at_beat(beats.max(0.0), f64::from(tempo_bpm.max(1.0))) as f32
 }
 
 /// The fade made manual at `secs`.

@@ -502,6 +502,7 @@ impl SlimphonicApp {
         else {
             return;
         };
+        // not song time: a tempo times a factor
         let scaled = tempo * factor;
         if !(40.0..=300.0).contains(&scaled) {
             self.status_message = Some(format!("{scaled:.1} BPM is outside 40 to 300 BPM."));

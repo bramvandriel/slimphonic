@@ -605,7 +605,7 @@ fn draw_lane_contents(
                             0.0,
                             0.0,
                             length_beats,
-                            60.0 / row.tempo_bpm.max(1.0),
+                            crate::time::seconds_at_beat_f32(1.0, row.tempo_bpm.max(1.0)),
                             buckets,
                             take.writer.buckets_per_second(),
                             channels,

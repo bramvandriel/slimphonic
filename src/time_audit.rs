@@ -1,5 +1,5 @@
-//! `song_time_is_converted_only_in_time_rs`: the engine's source files do no tempo arithmetic
-//! of their own; beats, seconds and frames convert through `time.rs` (one rounding rule).
+//! `song_time_is_converted_only_in_time_rs`: no source file but `time.rs` does tempo arithmetic;
+//! beats, seconds and frames convert through `time.rs` (one rounding rule).
 //! A line that is not song time (an LFO rate in Hz, a delay sync) carries
 //! `// not song time: <why>` on it or on one of the three lines above.
 
@@ -80,15 +80,23 @@ fn has_tempo_arithmetic(code: &str) -> bool {
     false
 }
 
+/// Whether `code` talks about tempo or beats: outside the engine a float 60 is also a dB
+/// floor, a MIDI note or a timeout, so it counts only next to one of these words.
+fn mentions_tempo(code: &str) -> bool {
+    let lower = code.to_lowercase();
+    ["tempo", "bpm", "beat"].iter().any(|w| lower.contains(w))
+}
+
 /// The `file:line` of every line in `source` (production lines only) that converts song time.
 fn violations(file: &str, source: &str) -> Vec<String> {
+    let strict = covered(file);
     let all: Vec<&str> = source.lines().collect();
     crate::source_audit::production_lines(source)
         .into_iter()
         .filter(|(_, line)| !line.trim_start().starts_with("//"))
         .filter(|(_, line)| {
             let code = line.split("//").next().unwrap_or("");
-            has_sixty(code) || has_tempo_arithmetic(code)
+            (has_sixty(code) && (strict || mentions_tempo(code))) || has_tempo_arithmetic(code)
         })
         .filter(|(n, _)| {
             let from = n.saturating_sub(4);
@@ -98,7 +106,7 @@ fn violations(file: &str, source: &str) -> Vec<String> {
         .collect()
 }
 
-/// Whether `rel` (relative to `src/`) is an engine file this audit covers.
+/// Whether `rel` (relative to `src/`) is an engine file, where every float 60 counts.
 fn covered(rel: &str) -> bool {
     let name = rel.rsplit('/').next().unwrap_or(rel);
     rel == "audio.rs"
@@ -130,7 +138,7 @@ fn song_time_is_converted_only_in_time_rs() {
     let mut found = Vec::new();
     for path in files {
         let rel = path.strip_prefix(&src).unwrap().display().to_string();
-        if !covered(&rel) || crate::source_audit::is_test_module_file(&path) {
+        if rel == "time.rs" || crate::source_audit::is_test_module_file(&path) {
             continue;
         }
         found.extend(violations(&rel, &std::fs::read_to_string(&path).unwrap()));
@@ -153,8 +161,13 @@ fn the_song_time_audit_flags_planted_violations_and_honours_the_marker() {
         "let f = frames_per_beat;",
         "let q = 60f64 / t;",
     ];
+    assert_eq!(
+        violations("ui/x.rs", "let s = beats * 60.0 / bpm_of(row);").len(),
+        1
+    );
+    assert!(violations("ui/x.rs", "let floor = -60.0;").is_empty());
     for line in planted {
-        assert_eq!(violations("x.rs", line).len(), 1, "{line}");
+        assert_eq!(violations("audio/x.rs", line).len(), 1, "{line}");
     }
     let fine = [
         "let seconds = frames as f64 / rate;",

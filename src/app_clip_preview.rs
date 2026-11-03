@@ -228,8 +228,10 @@ impl SlimphonicApp {
         let (loop_start, loop_end) = region
             .map(|r| (r.start, r.end))
             .unwrap_or((0.0, clip.length_beats(beats_per_bar).max(0.25)));
-        let bps = self.tempo_bpm.max(1.0) / 60.0;
-        let elapsed = (self.ui_time - preview.loop_start_time) as f32 * bps;
+        let elapsed = crate::time::beat_at_seconds_f32(
+            (self.ui_time - preview.loop_start_time) as f32,
+            self.tempo_bpm.max(1.0),
+        );
         let cur_beat = if looping {
             crate::midi_clip::content_beat_at(0.0, region, elapsed)
         } else {

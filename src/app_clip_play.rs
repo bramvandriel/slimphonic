@@ -278,7 +278,6 @@ impl SlimphonicApp {
     /// tempo, the clip's notes sound on its track, the range end wraps to
     /// its start, and the song resumes where the placement plays again.
     fn step_midi_only(&mut self) {
-        let bps = self.tempo_bpm.max(1.0) / 60.0;
         let now = self.ui_time;
         let Some(clip) = self
             .clip_play
@@ -293,7 +292,7 @@ impl SlimphonicApp {
         let dt = (now - play.last_time).clamp(0.0, MAX_STEP_SECS) as f32;
         play.last_time = now;
         let old = play.cursor;
-        let mut new = old + dt * bps;
+        let mut new = old + crate::time::beat_at_seconds_f32(dt, self.tempo_bpm.max(1.0));
         let wrapped = new >= play.range.1;
         let audible = play.time.audible();
         // The song takes over at the audible start when the cursor crosses

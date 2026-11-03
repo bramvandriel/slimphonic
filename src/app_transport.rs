@@ -73,7 +73,7 @@ impl SlimphonicApp {
     /// content's length when that is more (the ratio step's error grows with the clip).
     fn content_bars(&self) -> f32 {
         let beats = self.song_length_beats();
-        let allowance = (self.tempo_bpm / 60_000.0).max(beats * 1e-5);
+        let allowance = crate::time::beat_at_seconds_f32(0.001, self.tempo_bpm).max(beats * 1e-5);
         ((beats - allowance).max(0.0) / self.bar_beats()).ceil()
     }
 

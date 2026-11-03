@@ -276,14 +276,18 @@ pub(super) fn draw_lane(
                         // The overview is the original audio; a beat of the stretched clip
                         // shows less (or more) of it, so the drawn length is the resolved one.
                         let ratio = inst.stretch.ratio(lib_clip.tempo_bpm, tempo_bpm);
-                        let secs_per_beat = stretch_grips::source_secs_per_beat(tempo_bpm, ratio);
+                        let source_secs_per_beat =
+                            stretch_grips::source_secs_per_beat(tempo_bpm, ratio);
                         let render = crate::app_clip_audio::ClipAudioKey::of(inst.sample_id, ratio);
                         let frames = clip_renders
                             .get(&render, mix_rate)
                             .map(|buffer| ClipFrames {
                                 buffer,
                                 rate: mix_rate as f32,
-                                song_secs_per_beat: 60.0 / tempo_bpm.max(1.0),
+                                song_secs_per_beat: crate::time::seconds_at_beat_f32(
+                                    1.0,
+                                    tempo_bpm.max(1.0),
+                                ),
                             });
                         draw_clip_waveform(
                             &painter,
@@ -294,7 +298,7 @@ pub(super) fn draw_lane(
                             inst.trim_start,
                             inst.trim_start,
                             content_end_beats,
-                            secs_per_beat,
+                            source_secs_per_beat,
                             &overview.buckets,
                             overview.buckets_per_second,
                             overview.channels,
@@ -583,7 +587,7 @@ const OVERVIEW_BUCKETS_PER_COLUMN: f32 = 0.5;
 /// instance's own placement does; `content_start_beat`/`content_end_
 /// beat` bound the clip-relative window actually being played (already
 /// cropped at the sample's natural length, or the take's own length);
-/// `seconds_per_beat` is the caller's own beat-to-content-seconds ratio
+/// `source_secs_per_beat` is the caller's own beat-to-content-seconds ratio
 /// -- a stored overview derives it from its own measured duration versus
 /// the library clip's beats (tempo-independent once both are captured),
 /// a live take derives it directly from the current tempo instead (see
@@ -599,7 +603,7 @@ pub(super) fn draw_clip_waveform(
     trim_start: f32,
     content_start_beat: f32,
     content_end_beat: f32,
-    seconds_per_beat: f32,
+    source_secs_per_beat: f32,
     buckets: &[[f32; 4]],
     buckets_per_second: f32,
     channels: u8,
@@ -635,7 +639,7 @@ pub(super) fn draw_clip_waveform(
         return;
     }
     let columns = wave_rect.width().round().max(1.0) as usize;
-    let source_secs = (last_beat - first_beat) * seconds_per_beat;
+    let source_secs = (last_beat - first_beat) * source_secs_per_beat;
     let overview_too_coarse =
         source_secs * buckets_per_second / (columns as f32) < OVERVIEW_BUCKETS_PER_COLUMN;
     // Zoomed in past the overview: the frames the clip plays, exact at any zoom (Bram,
@@ -655,8 +659,8 @@ pub(super) fn draw_clip_waveform(
         None => crate::waveform_overview::columns_for(
             buckets,
             buckets_per_second,
-            first_beat * seconds_per_beat,
-            last_beat * seconds_per_beat,
+            first_beat * source_secs_per_beat,
+            last_beat * source_secs_per_beat,
             columns,
         ),
     };

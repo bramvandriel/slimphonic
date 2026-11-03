@@ -425,7 +425,7 @@ pub fn write_smf(
     let track_end_tick = beat_to_ticks(bars * bar_beats);
 
     let mut track = Vec::new();
-    let micros_per_quarter = (60_000_000.0 / tempo_bpm.max(1.0)) as u32;
+    let micros_per_quarter = crate::time::micros_per_quarter(f64::from(tempo_bpm.max(1.0)));
     write_vlq(&mut track, 0);
     track.extend_from_slice(&[0xFF, 0x51, 0x03]);
     track.push((micros_per_quarter >> 16) as u8);

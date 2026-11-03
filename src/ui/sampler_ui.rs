@@ -1164,9 +1164,9 @@ fn snap_frac_to_grid(whole_frac: f32, total_secs: f32, tempo_bpm: f32) -> f32 {
     if total_secs <= 0.0 || tempo_bpm <= 0.0 {
         return whole_frac;
     }
-    let secs_per_beat = 60.0 / tempo_bpm;
     let time_secs = whole_frac * total_secs;
-    let snapped_secs = (time_secs / secs_per_beat).round() * secs_per_beat;
+    let beat = crate::time::beat_at_seconds_f32(time_secs, tempo_bpm).round();
+    let snapped_secs = crate::time::seconds_at_beat_f32(beat, tempo_bpm);
     (snapped_secs / total_secs).clamp(0.0, 1.0)
 }
 
@@ -1537,6 +1537,7 @@ fn draw_display(
 /// hover: the factor the sample's length is multiplied by, or that the two
 /// tempos match (nothing to stretch: set the sample's own tempo).
 fn stretch_note(sample_bpm: f32, song_bpm: f32) -> (String, String) {
+    // not song time: a ratio of two tempos
     let ratio = sample_bpm / song_bpm.max(1.0);
     if (ratio - 1.0).abs() < 0.0005 {
         (

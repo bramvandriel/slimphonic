@@ -245,7 +245,7 @@ impl LfoGenerator {
             LfoRate::Synced(division) => division.beats(bar_beats),
             LfoRate::Hz(hz) => {
                 let hz = f64::from(hz.clamp(*HZ_RANGE.start(), *HZ_RANGE.end()));
-                f64::from(bpm.max(1.0)) / (60.0 * hz)
+                crate::time::beat_at_seconds(hz.recip(), f64::from(bpm.max(1.0)))
             }
         }
     }

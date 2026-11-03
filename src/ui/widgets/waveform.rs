@@ -355,7 +355,7 @@ pub(crate) fn draw_tempo_grid(
     // A "beat" here is the meter's beat unit (an eighth in 6/8), the tempo
     // being quarters per minute.
     let beats_per_bar = meter.units_per_bar();
-    let secs_per_beat = 60.0 / tempo_bpm * meter.beat_unit() as f32;
+    let secs_per_beat = crate::time::seconds_at_beat_f32(meter.beat_unit() as f32, tempo_bpm);
     let secs_per_bar = secs_per_beat * beats_per_bar as f32;
     let visuals = ui.visuals();
     let painter = ui.painter().with_clip_rect(plot_rect);

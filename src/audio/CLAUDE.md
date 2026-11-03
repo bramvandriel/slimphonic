@@ -102,8 +102,8 @@ graph" below):
 
 - Song time (beats, seconds, frames) is converted only in `src/time.rs`, the one place that
   holds the rounding rule: a position in frames is the exact frame rounded half down, a
-  length the difference of two rounded edges, floor only for a superset window. Engine
-  files do no tempo arithmetic of their own (`time_audit.rs` fails the build on a `* 60.0`,
+  length the difference of two rounded edges, floor only for a superset window.
+  No file in `src/` does tempo arithmetic of its own (`time_audit.rs` fails the build on a `* 60.0`,
   `/ tempo` and the like; a line that is not song time carries `// not song time: <why>`).
 - Every value the audio thread reads live (volume, pan, mute, tempo, ...)
   is a plain atomic (`AtomicU32`/`AtomicBool`, with `f32` values stored via

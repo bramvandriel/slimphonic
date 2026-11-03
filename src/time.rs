@@ -14,8 +14,8 @@
 //! frame above it, so a floor window that is widened by that frame where the test needs it
 //! stays a superset of the exact one.
 //!
-//! The audio thread and everything near it calls these and nothing else: `source_audit`'s
-//! `song_time_is_converted_only_in_time_rs` forbids tempo arithmetic elsewhere in the engine
+//! The audio thread, the GUI and the app call these and nothing else:
+//! `time_audit`'s `song_time_is_converted_only_in_time_rs` forbids tempo arithmetic elsewhere
 //! (a justified exception, an LFO rate or a delay sync, is marked `// not song time: <why>`).
 
 const SECONDS_PER_MINUTE: f64 = 60.0;
@@ -36,6 +36,30 @@ pub(crate) fn seconds_at_beat(beat: f64, bpm: f64) -> f64 {
 #[inline]
 pub(crate) fn beat_at_seconds(secs: f64, bpm: f64) -> f64 {
     secs * bpm / SECONDS_PER_MINUTE
+}
+
+/// [`seconds_at_beat`] in `f32`, for drawing and readouts (never for a frame position).
+#[inline]
+pub(crate) fn seconds_at_beat_f32(beat: f32, bpm: f32) -> f32 {
+    seconds_at_beat(f64::from(beat), f64::from(bpm)) as f32
+}
+
+/// [`beat_at_seconds`] in `f32`, for drawing and readouts.
+#[inline]
+pub(crate) fn beat_at_seconds_f32(secs: f32, bpm: f32) -> f32 {
+    beat_at_seconds(f64::from(secs), f64::from(bpm)) as f32
+}
+
+/// The tempo at which `beats` last `secs`: a loop's or recording's tempo from its length.
+#[inline]
+pub(crate) fn bpm_spanning(beats: f64, secs: f64) -> f64 {
+    beats * SECONDS_PER_MINUTE / secs
+}
+
+/// A quarter note in microseconds, the Standard MIDI File tempo meta event's unit.
+#[inline]
+pub(crate) fn micros_per_quarter(bpm: f64) -> u32 {
+    round_half_down(seconds_at_beat(1.0, bpm) * 1e6) as u32
 }
 
 /// The frame `secs` seconds fall on at `sample_rate`: the rule's one rounding.
