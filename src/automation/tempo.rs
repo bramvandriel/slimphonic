@@ -35,7 +35,6 @@ pub(crate) fn factor_of_percent(percent: f32) -> f32 {
 }
 
 /// The axis position (0..100) of `factor`.
-#[cfg_attr(not(test), allow(dead_code))] // the editor's axis and snap (B3)
 pub(crate) fn percent_of_factor(factor: f32) -> f32 {
     factor.log2() * 50.0 + 50.0
 }

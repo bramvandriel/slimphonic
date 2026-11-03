@@ -187,7 +187,9 @@ pub(crate) fn classify_automation_double_click(
         pos,
     ) {
         let time_beats = super::super::automation_ui::snap_time(map.x_to_beat(pos.x), snap);
-        let value = super::super::automation_ui::snap_value(map.y_to_value(pos.y), snap.is_some());
+        let value = crate::ui::editor_profile::EditorProfile::of(clip.kind)
+            .axis()
+            .snap(map.y_to_value(pos.y), snap.is_some());
         AutomationDoubleClickOutcome::AddPoint { time_beats, value }
     } else {
         AutomationDoubleClickOutcome::OpenEditor

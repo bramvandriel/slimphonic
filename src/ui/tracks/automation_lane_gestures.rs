@@ -267,9 +267,9 @@ impl Lane<'_> {
     /// memory under the lane's id, so the Tracks pane and the piano roll share it.
     fn point_menu(&self, out: &mut Vec<LaneAction>) {
         use crate::ui::automation_ui::{
-            automation_value_axis, interior_point_near, point_near, rmb_deletes,
-            LANE_POINT_HIT_RADIUS,
+            interior_point_near, point_near, rmb_deletes, LANE_POINT_HIT_RADIUS,
         };
+        use crate::ui::editor_profile::EditorProfile;
         use crate::ui::point_menu::{draw_point_menu, PointMenu, PointMenuOutcome};
         let ctx = self.ui.ctx();
         let key = self.response.id.with("point_menu");
@@ -298,14 +298,14 @@ impl Lane<'_> {
         let current = menu.clip_id.and_then(|clip_id| {
             let clip = self.geo.library.iter().find(|c| c.id == clip_id)?;
             let point = clip.points.iter().find(|p| p.id == menu.point_id)?;
-            Some((clip_id, point.value))
+            Some((clip_id, point.value, clip.kind))
         });
-        let Some((clip_id, value)) = current else {
+        let Some((clip_id, value, kind)) = current else {
             ctx.memory_mut(|m| m.data.remove::<PointMenu>(key));
             return;
         };
         let point_id = menu.point_id;
-        let outcome = draw_point_menu(ctx, key, &mut menu, value, &automation_value_axis());
+        let outcome = draw_point_menu(ctx, key, &mut menu, value, &EditorProfile::of(kind).axis());
         if outcome == PointMenuOutcome::Open {
             ctx.memory_mut(|m| m.data.insert_temp(key, menu));
             return;
@@ -469,8 +469,16 @@ impl Lane<'_> {
                 else {
                     return;
                 };
-                let value = crate::ui::automation_ui::snap_value(map.y_to_value(pos.y), g.snap);
                 let clip_id = inst.clip_id;
+                let kind = self
+                    .geo
+                    .library
+                    .iter()
+                    .find(|c| c.id == clip_id)
+                    .map_or(crate::automation::AutomationClipKind::Knob, |c| c.kind);
+                let value = crate::ui::editor_profile::EditorProfile::of(kind)
+                    .axis()
+                    .snap(map.y_to_value(pos.y), g.snap);
                 out.push(LaneAction::Point(if value_only {
                     AutomationPointEdit::MoveValueOnly {
                         clip_id,

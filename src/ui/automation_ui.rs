@@ -14,7 +14,8 @@
 use eframe::egui;
 
 use super::list_click::{list_click, ListClick};
-use crate::automation::{self, AutomationLibraryClip, AutomationPoint};
+use crate::automation::{self, AutomationClipKind, AutomationLibraryClip, AutomationPoint};
+use crate::ui::editor_profile::EditorProfile;
 use crate::ui::point_menu::{draw_point_menu, PointMenu, PointMenuOutcome, ValueAxis};
 use crate::ui::widgets::{drag_point_2d, undo_redo_controls};
 use crate::ui::window_placement::EditorWindow;
@@ -276,6 +277,7 @@ fn draw_automation_clip_editor(
         .input(|i| crate::controls::current().snap(*snap_enabled, &i.modifiers))
         .then(|| editor_snap_grid(clip.grid_division));
 
+    let profile = EditorProfile::of(clip.kind);
     let total_bars = (clip.length_beats / 4.0).max(1.0) + OVERSCROLL_BARS;
     let beats_per_bar = 4.0; // an automation clip has no time signature of its own to snap to
     let area = ui.available_rect_before_wrap();
@@ -330,12 +332,12 @@ fn draw_automation_clip_editor(
         .show_inside(ui, |ui| {
             let (rect, _) = ui.allocate_exact_size(ui.available_size(), egui::Sense::hover());
             let painter = ui.painter();
-            for pct in [0, 20, 40, 60, 80, 100] {
-                let y = rect.bottom() - (pct as f32 / 100.0) * rect.height();
+            for (pct, label) in profile.labels() {
+                let y = rect.bottom() - (pct / 100.0) * rect.height();
                 painter.text(
                     egui::pos2(rect.right() - 4.0, y),
                     egui::Align2::RIGHT_CENTER,
-                    format!("{pct}%"),
+                    label,
                     egui::FontId::monospace(10.0),
                     ui.visuals().weak_text_color(),
                 );
@@ -347,15 +349,13 @@ fn draw_automation_clip_editor(
         let (grid_rect, _) = ui.allocate_exact_size(ui.available_size(), egui::Sense::hover());
         let painter = ui.painter();
         painter.rect_filled(grid_rect, 0.0, ui.visuals().extreme_bg_color);
-        // The value grid: `VALUE_GRID_STEPS` lines, the midline brightest
-        // and the edges next, so the eye finds 50 % first. With Snap on,
-        // values snap to these lines too (`snap_value`).
-        for step in 0..=VALUE_GRID_STEPS {
-            let frac = step as f32 / VALUE_GRID_STEPS as f32;
-            let y = grid_rect.bottom() - frac * grid_rect.height();
-            let stroke = if step * 2 == VALUE_GRID_STEPS {
+        // The value grid (the profile's lines), the midline brightest and the edges
+        // next, so the eye finds 50 % first. A knob's values snap to these lines too.
+        for pct in profile.grid_lines() {
+            let y = grid_rect.bottom() - pct / 100.0 * grid_rect.height();
+            let stroke = if pct == 50.0 {
                 ui.visuals().text_color()
-            } else if step == 0 || step == VALUE_GRID_STEPS {
+            } else if pct == 0.0 || pct == 100.0 {
                 ui.visuals().weak_text_color()
             } else {
                 ui.visuals().weak_text_color().gamma_multiply(0.35)
@@ -434,9 +434,10 @@ fn editor_snap_grid(division: u32) -> crate::span_edit::SnapGrid {
     )
 }
 
-/// Automation clips hold 0..100 (percent of the knob's travel) and type that.
+/// A knob clip holds 0..100 (percent of the knob's travel) and types that.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn automation_value_axis() -> ValueAxis {
-    ValueAxis::percent(0.0, 100.0, 100.0)
+    EditorProfile::of(AutomationClipKind::Knob).axis()
 }
 
 /// The automation editor's grid gestures: `edit_curve_points` under the
@@ -471,7 +472,7 @@ fn handle_point_and_curve_interaction(
         linked_end_values: false,
         wrap_period: None,
         new_point_id: clip.next_point_id,
-        value_axis: automation_value_axis(),
+        value_axis: EditorProfile::of(clip.kind).axis(),
     };
     let history = &mut clip.history;
     let result = edit_curve_points(
@@ -653,7 +654,9 @@ fn edit_curve_points_with(
                     before_edit(points);
                     let time = snap_time((mapping.x_to_time)(pos.x), rules.snap)
                         .clamp(rules.time_range.0, rules.time_range.1);
-                    let value = snap_value((mapping.y_to_value)(pos.y), rules.snap.is_some());
+                    let value = rules
+                        .value_axis
+                        .snap((mapping.y_to_value)(pos.y), rules.snap.is_some());
                     insert_curve_point(points, rules.new_point_id, time, value);
                     return index_of(points, rules.new_point_id)
                         .map(|index| CurveEdit::Inserted { index });
@@ -703,7 +706,9 @@ fn edit_curve_points_with(
                         .map_or(f32::INFINITY, |p| p.time_beats);
                     time = nearest_period_image(time, lo, hi, period);
                 }
-                let value = snap_value((mapping.y_to_value)(pos.y), rules.snap.is_some());
+                let value = rules
+                    .value_axis
+                    .snap((mapping.y_to_value)(pos.y), rules.snap.is_some());
                 let pin_last = rules.end_times == EndPointTimes::Pinned;
                 move_curve_point(points, point_id, time, value, rules.min_time_gap, pin_last);
                 let index = index_of(points, point_id)?;
@@ -1080,8 +1085,8 @@ pub(crate) fn insert_curve_point(
 }
 
 /// A point's value on the value grid while snapping (the same Snap
-/// toggle, and Alt bypass, as the time grid). Shared with the lane's own
-/// value-grid snap, which reuses the same ten-step grid.
+/// toggle, and Alt bypass, as the time grid): a knob's ten-step grid, the default of
+/// every `ValueAxis`.
 pub(crate) fn snap_value(value: f32, snapping: bool) -> f32 {
     if !snapping {
         return value;

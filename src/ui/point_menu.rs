@@ -12,13 +12,16 @@ use std::rc::Rc;
 type ParseValue = dyn Fn(&str) -> Option<f32>;
 
 /// What a curve's values are called when typed: its range and the text mapping both ways.
-/// Today every curve types percent; a tempo curve swaps in BPM here.
+/// Also where a dragged value lands while snapping; `EditorProfile` builds the tempo and
+/// adjustment axes (BPM, a factor), every other curve types percent.
 #[derive(Clone)]
 pub(crate) struct ValueAxis {
     pub(crate) min: f32,
     pub(crate) max: f32,
     to_text: Rc<dyn Fn(f32) -> String>,
     from_text: Rc<ParseValue>,
+    /// A value, and whether the Snap toggle is acting, to the value it lands on.
+    snap: Rc<dyn Fn(f32, bool) -> f32>,
 }
 
 impl ValueAxis {
@@ -33,7 +36,18 @@ impl ValueAxis {
             max,
             to_text: Rc::new(to_text),
             from_text: Rc::new(from_text),
+            snap: Rc::new(super::automation_ui::snap_value),
         }
+    }
+
+    /// This axis with its own snap in place of the ten-step grid over 0..100.
+    pub(crate) fn with_snap(mut self, snap: impl Fn(f32, bool) -> f32 + 'static) -> Self {
+        self.snap = Rc::new(snap);
+        self
+    }
+
+    pub(crate) fn snap(&self, value: f32, snapping: bool) -> f32 {
+        (self.snap)(value, snapping)
     }
 
     /// Values `min..=max` typed as percent of `full_scale` (a 0..1 curve: `percent(0, 1, 1)`;
