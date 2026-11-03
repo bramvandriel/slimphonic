@@ -417,3 +417,39 @@ fn a_delayed_transport_on_a_ramp_follows_the_map() {
         map.beat_at(map.seconds_at(6.0) - 3_800.0 / SR)
     );
 }
+
+#[test]
+fn a_map_install_mid_take_keeps_earlier_frames_where_they_were() {
+    let map = ramp_map();
+    let (track, _events) = tracked_track(1, Vec::new());
+    let harness = playing(vec![track]);
+    install(&harness, map.clone());
+    for _ in 0..40 {
+        harness.render_frames(BLOCK);
+    }
+    let before = harness.transport_stamps.read();
+    let on_map = map.beat_at(before.latest_song_sample as f64 / SR);
+    assert!(
+        (before.latest_song_beat - on_map).abs() < 1e-9,
+        "the stamp carries the map's beat"
+    );
+
+    // A slower map arrives while the take runs: the playhead keeps its beat, so the stamp of
+    // the block before it stays where it was, and an arrival in that block is read from it.
+    let later = TempoMap::flat(60.0);
+    install(&harness, later.clone());
+    harness.render_frames(BLOCK);
+    let after = harness.transport_stamps.read();
+    assert_eq!(after.prev_song_beat, before.latest_song_beat);
+    assert!(after.prev_block_start_ns < after.latest_block_start_ns);
+    let arrival = after.beat_at_ns(after.prev_block_start_ns, &later).unwrap();
+    assert!(
+        (arrival - before.latest_song_beat).abs() < 1e-9,
+        "{arrival}"
+    );
+    let by_sample = later.beat_at(after.prev_song_sample as f64 / SR);
+    assert!(
+        (by_sample - before.latest_song_beat).abs() > 0.1,
+        "reading the old sample through the new map would have moved the frame"
+    );
+}

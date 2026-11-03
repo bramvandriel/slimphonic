@@ -830,7 +830,6 @@ impl SlimphonicApp {
                 audio.output_drift_fit(),
             )
         });
-        let tempo = self.tempo_bpm;
         let playhead = self.playhead_beats;
         let offsets = &self.takes.record_offsets_us;
         // A device's map lasts while any take mapped through it runs.
@@ -866,7 +865,7 @@ impl SlimphonicApp {
                 take.start_beat = playhead;
                 continue;
             };
-            let Some((out_frame, song_sample)) = take_timing::resolve_start(anchor, &stamps) else {
+            let Some((out_frame, song_beat)) = take_timing::resolve_start(anchor, &stamps) else {
                 continue;
             };
             let reading = take_drift::reading(out_fit, take.capture.drift_fit(), out_frame);
@@ -894,7 +893,7 @@ impl SlimphonicApp {
                 delta: Some(delta),
                 out_frame,
             };
-            take.start_beat = take_timing::song_samples_to_beats(song_sample, out_rate, tempo);
+            take.start_beat = song_beat as f32;
         }
 
         for take in self.takes.active_takes.values_mut() {
@@ -1010,8 +1009,13 @@ impl SlimphonicApp {
         let Some(track_idx) = track_idx else {
             return;
         };
-        let length_beats =
-            take_writer::frames_to_beats(frames, take.sample_rate, self.tempo_bpm).max(0.01);
+        let length_beats = take_writer::frames_to_local_beats(
+            frames,
+            take.sample_rate,
+            f64::from(take.start_beat),
+            &self.song_map(),
+        )
+        .max(0.01);
         let id = self.ids.fresh_sample_instance();
         if let Some(track) = self.tracks.get_mut(track_idx) {
             track.sample_instances.push(SampleClipInstance {
@@ -1663,7 +1667,7 @@ pub(crate) mod take_tests {
         let placed = &app.tracks[idx].sample_instances;
         assert_eq!(placed.len(), 1, "what was recorded is placed");
         assert_eq!(placed[0].placement.start_beat, 4.0);
-        let expected = take_writer::frames_to_beats(4096, 48_000, app.tempo_bpm);
+        let expected = take_writer::frames_to_local_beats(4096, 48_000, 4.0, &app.song_map());
         assert!((pinned_length(&placed[0]) - expected).abs() < 1e-4);
 
         // Still playing and armed: no new take until the track stops
@@ -1776,7 +1780,7 @@ pub(crate) mod take_tests {
         let placed = &app.tracks[idx].sample_instances;
         assert_eq!(placed.len(), 1, "the take on the old capture is placed");
         // 4800 frames at the rate it was captured at: 0.1 s.
-        let expected = take_writer::frames_to_beats(4800, 48_000, app.tempo_bpm);
+        let expected = take_writer::frames_to_local_beats(4800, 48_000, 4.0, &app.song_map());
         assert!((pinned_length(&placed[0]) - expected).abs() < 1e-4);
 
         // Settled: no reconnect loop.
@@ -1910,7 +1914,8 @@ pub(crate) mod take_tests {
             message.contains("20 ms lost, filled with silence"),
             "{message}"
         );
-        let expected = take_writer::frames_to_beats((BLOCK * 8) as u64, 48_000, app.tempo_bpm);
+        let expected =
+            take_writer::frames_to_local_beats((BLOCK * 8) as u64, 48_000, 4.0, &app.song_map());
         assert!((pinned_length(&app.tracks[idx].sample_instances[0]) - expected).abs() < 1e-4);
         let written = written.lock().unwrap();
         assert!(written[..BLOCK * 4].iter().all(|&s| s == 0.5));

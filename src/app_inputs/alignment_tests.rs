@@ -402,12 +402,8 @@ fn a_take_started_while_playing_starts_at_the_latest_block() {
     rig.advance(20);
     rig.stop();
     let (start_beat, samples) = rig.take(track);
-    let song = before.latest_song_sample;
-    assert!(song > 0);
-    assert_eq!(
-        start_beat,
-        crate::take_timing::song_samples_to_beats(song, RATE, rig.app.tempo_bpm)
-    );
+    assert!(before.latest_song_sample > 0);
+    assert_eq!(start_beat, before.latest_song_beat as f32);
     let device = rig.device("m4");
     assert_eq!(
         samples[0],

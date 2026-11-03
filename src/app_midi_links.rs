@@ -114,7 +114,7 @@ impl SlimphonicApp {
         let audio = self.audio.as_ref()?;
         audio
             .transport_stamps()
-            .beat_at_ns(now_ns, self.tempo_bpm, audio.sample_rate)
+            .beat_at_ns(now_ns, &self.song_map())
     }
 
     /// The pending pair: the parameter the user touched last and the CC
@@ -1090,7 +1090,7 @@ mod automation_record_tests {
         app.audio
             .as_ref()
             .unwrap()
-            .publish_stamp_for_test(0, BASE_NS);
+            .publish_stamp_for_test(0, 0.0, BASE_NS);
         app.update_midi_recording();
         Rig {
             app,
@@ -1281,7 +1281,7 @@ mod automation_record_tests {
         let mut r = rig();
         let ctl = control(&r.app, r.target);
         let audio = r.app.audio.as_ref().unwrap();
-        audio.publish_stamp_for_test(6 * 24_000, BASE_NS);
+        audio.publish_stamp_for_test(6 * 24_000, 6.0, BASE_NS);
         move_at_beat(&mut r.app, 64, 0);
         assert!(ctl.is_user_controlled());
         // The wrap: the engine ends the override epoch and the next pass
@@ -1289,7 +1289,7 @@ mod automation_record_tests {
         crate::automation_override::advance();
         assert!(ctl.is_automation_overridden(), "held, not handed back");
         let audio = r.app.audio.as_ref().unwrap();
-        audio.publish_stamp_for_test(0, BASE_NS + 2 * BEAT_NS);
+        audio.publish_stamp_for_test(0, 0.0, BASE_NS + 2 * BEAT_NS);
         move_at(&mut r.app, CC, 100, BASE_NS + 3 * BEAT_NS);
         let samples = &r.app.takes.automation_takes[&r.target].samples;
         assert_eq!(samples.len(), 2);

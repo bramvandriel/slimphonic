@@ -120,6 +120,30 @@ fn captured_beat_follows_tempo_change() {
 }
 
 #[test]
+fn a_midi_take_over_a_ramp_lands_notes_on_their_played_beats() {
+    let rig = Rig::new();
+    let track = track_with_instrument(7);
+    let map = super::tempo_map_tests::ramp_map();
+    // Notes 10, 20 and 30 ms into a block that starts 6 s into the song, inside the ramp
+    // from 180 down to 90 BPM, where a flat tempo would be off by whole sixteenths.
+    let base = 6 * 48_000;
+    for (n, ms) in [(60, 10), (61, 20), (62, 30)] {
+        track
+            .live_events
+            .push_at(note(n), PREV + ms * MS, tagged(1, None));
+    }
+    drain(&track, &rig.block(base, &map));
+    let beats: Vec<f64> = rig.captured().iter().map(|c| c.song_beat).collect();
+    assert_eq!(beats.len(), 3);
+    for (got, ms) in beats.iter().zip([10.0, 20.0, 30.0]) {
+        let want = map.beat_at(6.0 + ms / 1000.0);
+        assert!((got - want).abs() < 1e-6, "{got} vs {want}");
+    }
+    let flat = 6.01 * 120.0 / 60.0;
+    assert!((beats[0] - flat).abs() > 1.0, "not the flat tempo's beat");
+}
+
+#[test]
 fn group_event_captured_once() {
     let rig = Rig::new();
     let (a, b) = (track_with_instrument(1), track_with_instrument(2));

@@ -398,11 +398,17 @@ fn run_writer(
     writer.finished.store(true, Ordering::Release);
 }
 
-/// Frames captured so far, in beats at `tempo_bpm` -- the growing
-/// placeholder's live length, and (once stopped) the finished clip's
-/// pinned length before any trim is added back.
-pub(crate) fn frames_to_beats(frames: u64, sample_rate: u32, tempo_bpm: f32) -> f32 {
-    crate::time::beat_at_frame(frames as f64, tempo_bpm as f64, sample_rate.max(1) as f64) as f32
+/// Frames captured so far as a clip length: beats at the tempo where the take starts
+/// (`start_beat`), fixed in seconds as every sample clip's is, so the finished clip's pinned
+/// length and `drawn_len_beats` of it are the same take on a ramp.
+pub(crate) fn frames_to_local_beats(
+    frames: u64,
+    sample_rate: u32,
+    start_beat: f64,
+    map: &crate::tempo_map::TempoMap,
+) -> f32 {
+    let secs = frames as f64 / sample_rate.max(1) as f64;
+    crate::time::beat_at_seconds(secs, map.bpm_at(start_beat)) as f32
 }
 
 /// "<track> take N (<timestamp>).wav" (`plans/20260919.AudioInput.md`'s
@@ -720,9 +726,47 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn frames_to_beats_matches_a_simple_case() {
+    fn the_growing_take_box_follows_the_map() {
+        use crate::tempo_map::{Segment, TempoMap};
+        let map = TempoMap::new(
+            90.0,
+            vec![Segment {
+                start_beat: 0.0,
+                end_beat: 16.0,
+                from_bpm: 90.0,
+                to_bpm: 180.0,
+                start_secs: 0.0,
+            }],
+        );
+        let start = 4.0;
+        let start_secs = map.seconds_at(start);
+        let mut last_end = start;
+        for frames in [12_000u64, 48_000, 96_000, 144_000] {
+            let local = frames_to_local_beats(frames, 48_000, start, &map);
+            let end = start + map.drawn_len_beats(start, f64::from(local));
+            let want = map.beat_at(start_secs + frames as f64 / 48_000.0);
+            assert!((end - want).abs() < 1e-4, "{frames}: {end} vs {want}");
+            assert!(end > last_end, "the box only grows");
+            last_end = end;
+        }
+        // At the tempo where it starts the local length is plain seconds.
+        let one_second = frames_to_local_beats(48_000, 48_000, start, &map);
+        assert!((f64::from(one_second) - map.bpm_at(start) / 60.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn frames_to_local_beats_matches_a_simple_case() {
         // 48000 frames at 48kHz = 1 second; at 120 BPM that's 2 beats.
-        assert!((frames_to_beats(48_000, 48_000, 120.0) - 2.0).abs() < 1e-4);
+        assert!(
+            (frames_to_local_beats(
+                48_000,
+                48_000,
+                0.0,
+                &crate::tempo_map::TempoMap::flat(120.0)
+            ) - 2.0)
+                .abs()
+                < 1e-4
+        );
     }
 
     #[test]

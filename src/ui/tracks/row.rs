@@ -590,8 +590,10 @@ fn draw_lane_contents(
     // sample clip's stored overview uses.
     if let Some(take) = row.active_takes.get(&track.id) {
         let frames = take.writer.frames_written();
-        let length_beats =
-            take_writer::frames_to_beats(frames, take.sample_rate, row.tempo_bpm).max(0.02);
+        let start = f64::from(take.start_beat);
+        let local =
+            take_writer::frames_to_local_beats(frames, take.sample_rate, start, &row.libs.map);
+        let length_beats = (row.libs.map.drawn_len_beats(start, f64::from(local)) as f32).max(0.02);
         let rect = take_box_rect(
             row.view,
             lane_rect,

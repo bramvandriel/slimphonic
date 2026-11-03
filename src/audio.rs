@@ -508,10 +508,22 @@ impl AudioEngine {
 
     /// Writes one block's transport stamp by hand, as the callback would.
     #[cfg(test)]
-    pub(crate) fn publish_stamp_for_test(&self, song_sample: u64, block_start_ns: u64) {
+    pub(crate) fn publish_stamp_for_test(
+        &self,
+        song_sample: u64,
+        song_beat: f64,
+        block_start_ns: u64,
+    ) {
         self.shared
             .transport_stamps
-            .publish_block(0, 256, song_sample, true, 0, block_start_ns);
+            .publish_block(crate::take_timing::BlockStamp {
+                frames: 256,
+                song_sample,
+                song_beat,
+                playing: true,
+                block_start_ns,
+                ..Default::default()
+            });
     }
 
     #[cfg(test)]
@@ -1387,14 +1399,17 @@ fn mix_callback(
         installed,
     );
     scratch.phase_end(timer, |p| &mut p.begin_block);
-    shared.transport_stamps.publish_block(
-        scratch.next_out_frame,
-        frame_count as u64,
-        clock.effective_base,
-        clock.is_playing,
-        heard_lateness(shared),
-        clock.transport.system_time_ns as u64,
-    );
+    shared
+        .transport_stamps
+        .publish_block(crate::take_timing::BlockStamp {
+            frame: scratch.next_out_frame,
+            frames: frame_count as u64,
+            song_sample: clock.effective_base,
+            song_beat: clock.song_pos_beats,
+            playing: clock.is_playing,
+            lateness: heard_lateness(shared),
+            block_start_ns: clock.transport.system_time_ns as u64,
+        });
     scratch.next_out_frame += frame_count as u64;
     scratch.clock_out.process_block(
         shared.midi_clock_out_enabled.load(Ordering::Relaxed) && !rendering,

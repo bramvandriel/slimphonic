@@ -49,6 +49,11 @@ robustness".
 - `take_timing.rs` (where a take starts and stops: the callback's transport
   stamps, and mapping an output frame to the input frame a device captured
   while it was heard)
+  A take's placement reads song time through the tempo map, never a flat tempo: the
+  stamps carry each block's own beat (a later map install does not move it), a take
+  starts at that beat, an audio take's length is seconds (beats at the tempo where it
+  starts, `take_writer::frames_to_local_beats`, drawn by `TempoMap::drawn_len_beats`), and
+  a MIDI note's length is the difference of its two captured map beats.
 - `clock_drift.rs` (each stream's actual rate: a `DriftEstimator` per stream
   thread fits frames against the wall clock, robust to jitter, outliers and
   xruns, published through `FrameTiming`; the output from its heard times, a

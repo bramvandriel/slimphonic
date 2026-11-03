@@ -523,6 +523,40 @@ mod midi_record_tests {
     }
 
     #[test]
+    fn a_midi_note_length_over_a_ramp_is_its_beat_difference() {
+        use crate::tempo_map::{Segment, TempoMap};
+        // 100 BPM up to 200 over the first sixteen beats: a note held for a second and a
+        // half spans more than the 2.5 beats the song tempo alone would give it.
+        let map = TempoMap::new(
+            100.0,
+            vec![Segment {
+                start_beat: 0.0,
+                end_beat: 16.0,
+                from_bpm: 100.0,
+                to_bpm: 200.0,
+                start_secs: 0.0,
+            }],
+        );
+        let (on_beat, off_beat) = (map.beat_at(2.0), map.beat_at(3.5));
+        let (mut app, lane) = recording_app();
+        app.tempo_bpm = 100.0;
+        feed(
+            &mut app,
+            &[event(lane, on(60), on_beat), event(lane, off(60), off_beat)],
+        );
+        stop(&mut app);
+        let bar_start = (on_beat / 4.0).floor() * 4.0;
+        let notes = lane_notes(&app, 0);
+        assert_eq!(notes.len(), 1);
+        assert!((f64::from(notes[0].1) - (on_beat - bar_start)).abs() < 1e-4);
+        assert!((f64::from(notes[0].2) - (off_beat - on_beat)).abs() < 1e-4);
+        assert!(
+            f64::from(notes[0].2) > 2.5 + 0.5,
+            "longer than the 2.5 beats the song tempo gives: {notes:?}"
+        );
+    }
+
+    #[test]
     fn overdub_adds_notes_to_same_clip() {
         let (mut app, lane) = recording_app();
         app.song_loop.range = crate::loop_range::LoopRange::new(8.0, 16.0);
