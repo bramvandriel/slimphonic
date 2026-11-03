@@ -50,6 +50,9 @@ pub(crate) struct DropdownOpts {
     /// Cut a name that no longer fits with an ellipsis instead of growing the box.
     pub truncate: bool,
     pub selected_text: String,
+    /// Its label in the panel's accent: the dropdown is "on", as a lit pill
+    /// is (the Triadic Synth's LFO -> Osc rows).
+    pub lit: bool,
 }
 
 impl DropdownOpts {
@@ -58,7 +61,13 @@ impl DropdownOpts {
             width: None,
             truncate: false,
             selected_text: selected_text.into(),
+            lit: false,
         }
+    }
+
+    pub(crate) fn lit(mut self, lit: bool) -> Self {
+        self.lit = lit;
+        self
     }
 
     pub(crate) fn width(mut self, width: f32) -> Self {
@@ -83,6 +92,9 @@ pub(crate) fn dropdown<R>(
     add_contents: impl FnOnce(&mut egui::Ui) -> R,
 ) -> egui::InnerResponse<Option<R>> {
     ui.scope(|ui| {
+        // The caller's accent, before a plugin panel's dropdown takes the
+        // DAW's visuals.
+        let accent = ui.visuals().selection.bg_fill;
         if crate::theme::is_plugin_panel(ui.visuals()) {
             // The accent and the panel fills are for the panel's knobs; a dropdown reads as
             // the DAW's own, only tighter.
@@ -122,11 +134,12 @@ pub(crate) fn dropdown<R>(
             rect.min + egui::vec2(pad, 0.0),
             rect.max - egui::vec2(pad + icon_room, 0.0),
         );
-        let mut job = egui::text::LayoutJob::simple_singleline(
-            text,
-            font,
-            ui.style().interact(&response).text_color(),
-        );
+        let text_color = if opts.lit {
+            accent
+        } else {
+            ui.style().interact(&response).text_color()
+        };
+        let mut job = egui::text::LayoutJob::simple_singleline(text, font, text_color);
         if opts.truncate {
             job.wrap = egui::text::TextWrapping::truncate_at_width(text_area.width().max(1.0));
         }

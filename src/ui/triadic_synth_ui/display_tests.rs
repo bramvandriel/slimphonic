@@ -1052,3 +1052,77 @@ fn a_double_click_on_cutoff_alternates_between_20_khz_and_c4_and_resets_from_els
     double(&mut h);
     assert_eq!(h.control("Filter Cutoff").value.get(), 20_000.0);
 }
+
+/// The LFO -> Osc pane's tables have one entry per plugin value: the
+/// Shape pills, the Target entries (Osc 3 without Mod amount) and the
+/// Sync divisions.
+#[test]
+fn the_lfo_tables_follow_the_plugin() {
+    let h = Harness::new();
+    let entries = |name: &str| h.control(name).max() as usize + 1;
+    assert_eq!(entries("Osc LFO Shape"), 6);
+    assert_eq!(entries("Osc 1 LFO Target"), lfo_pane::TARGET_LABELS.len());
+    assert_eq!(entries("Osc 2 LFO Target"), lfo_pane::TARGET_LABELS.len());
+    assert_eq!(
+        entries("Osc 3 LFO Target"),
+        lfo_pane::TARGET_LABELS.len() - 1
+    );
+    assert_eq!(entries("Osc LFO Division"), lfo_pane::DIVISION_LABELS.len());
+    assert_eq!(
+        lfo_pane::DIVISION_LABELS[h.control("Osc LFO Division").default() as usize],
+        "1/4"
+    );
+}
+
+/// The ropes: one per oscillator, each a short horizontal run from its
+/// destination row to the Osc rows' left edge, the three one Osc row
+/// apart; dimmed until its row does something, then in the accent.
+#[test]
+fn each_destination_row_ropes_to_the_middle_of_its_osc_row() {
+    let mut h = Harness::new();
+    let ropes = |out: &egui::FullOutput| {
+        let mut walk: Vec<egui::Shape> = out.shapes.iter().map(|c| c.shape.clone()).collect();
+        let mut found = Vec::new();
+        while let Some(shape) = walk.pop() {
+            match shape {
+                egui::Shape::Vec(v) => walk.extend(v),
+                egui::Shape::QuadraticBezier(q) => found.push(q),
+                _ => {}
+            }
+        }
+        found.sort_by(|a, b| a.points[0].y.total_cmp(&b.points[0].y));
+        found
+    };
+    h.frame(vec![]);
+    let dim = ropes(&h.frame(vec![]));
+    assert_eq!(dim.len(), 3);
+    for r in &dim {
+        assert_eq!(r.points[0].y, r.points[2].y, "horizontal");
+        assert_eq!(
+            r.points[2].x, dim[0].points[2].x,
+            "all end at the Osc rows' left"
+        );
+        let run = r.points[2].x - r.points[0].x;
+        assert!(
+            run > 0.0 && run < 2.0 * lfo_pane::ROPE_GAP,
+            "a short rope: {run}"
+        );
+    }
+    let (gap1, gap2) = (
+        dim[1].points[0].y - dim[0].points[0].y,
+        dim[2].points[0].y - dim[1].points[0].y,
+    );
+    assert!((gap1 - gap2).abs() < 0.5, "rows {gap1} and {gap2} apart");
+    parameters::apply_user_edit(h.control("Osc 2 LFO Target"), 3.0);
+    parameters::apply_user_edit(h.control("Osc 2 LFO Depth"), 50.0);
+    let lit = ropes(&h.frame(vec![]));
+    let alpha = |r: &egui::epaint::QuadraticBezierShape| match r.stroke.color {
+        egui::epaint::ColorMode::Solid(c) => c.a(),
+        _ => panic!("a rope is one colour"),
+    };
+    assert!(
+        alpha(&lit[1]) > alpha(&lit[0]),
+        "the heard row's rope is brighter"
+    );
+    assert_eq!(alpha(&lit[0]), alpha(&lit[2]));
+}

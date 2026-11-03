@@ -178,6 +178,16 @@ Preset management"). The design, from its record (plan A and later):
   (120 BPM without one). Under a ramp the host's per-block positions differ
   in the last bits with the buffer size, so the synced tests hold within
   -100 dB (`lfo_tests.rs`); unsynced stays bit for bit.
+  The panel (U4, `src/ui/triadic_synth_ui/lfo_pane.rs`): the LFO -> Osc
+  pane left of the Osc rows, as tall as the three; its LFO column (shape
+  pills in two rows, Free/Sync and the rate through `widgets::rate_control`
+  with the division labels mirrored as `DIVISION_LABELS`, Retrig, in/out,
+  Jitter under a separator) beside a column of three destination rows,
+  each centred on its Osc row (a target `dropdown` whose label is lit in
+  the accent while the row does something, `DropdownOpts::lit`, and a
+  bipolar depth knob); ropes from each row across a 24 px gap to its Osc
+  row, dimmed while the row does nothing. The Filter pane's LFO row reads
+  "LFO -> Voice".
   Per-frame work is done per frame, not per voice-frame: the vibrato and
   filter-LFO ratios fill buffers beside the LFO's, both SVF channels
   share one coefficient set, and a landed cutoff fade is evaluated once a

@@ -1,4 +1,6 @@
-//! TriadicSynth's dedicated editor panel. Left column: one wider pane per
+//! TriadicSynth's dedicated editor panel. Leftmost, the LFO -> Osc pane
+//! (`lfo_pane.rs`), its destination rows on the Osc rows' middles and
+//! roped to them. Then the Osc column: one wider pane per
 //! oscillator (`draw_osc_row`/`osc_row_contents`) — the display block
 //! (`osc_display_block`: an XY scope of the waveform, the Waveform
 //! scrollbar under it, the Freedom/Chaos scrollbar beside it), the
@@ -37,6 +39,7 @@ use super::widgets::{
 };
 use crate::{effects, parameters, InstrumentHandle};
 
+mod lfo_pane;
 mod scope;
 use chaos_osc::basic::BasicWave;
 use chaos_osc::waveform::{self, OscWave};
@@ -200,11 +203,16 @@ pub(crate) fn draw_triadic_synth_panel(
         .show(ui, |ui| {
             ui.spacing_mut().item_spacing = egui::vec2(ROW_GAP, ROW_GAP);
             ui.horizontal(|ui| {
-                ui.vertical(|ui| {
+                // The LFO -> Osc pane, its rows on the Osc rows' middles, the
+                // ropes across the gap to them.
+                let ropes = lfo_pane::lfo_pane(ui, c, salt, pane_height);
+                ui.add_space(lfo_pane::ROPE_GAP - ROW_GAP);
+                let osc_rows = ui.vertical(|ui| {
                     draw_osc_row(ui, c, 1, salt, pane_height, Some(osc_row_width), block_side);
                     draw_osc_row(ui, c, 2, salt, pane_height, Some(osc_row_width), block_side);
                     draw_osc_row(ui, c, 3, salt, pane_height, Some(osc_row_width), block_side);
                 });
+                lfo_pane::paint_ropes(ui, &ropes, osc_rows.response.rect.left());
                 // Doubled from the ambient `ROW_GAP` `item_spacing` alone,
                 // so the gap to the Output pane reads as wider than the
                 // gaps between the three Osc rows themselves -- this pane
@@ -938,7 +946,7 @@ fn filter_contents(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize)
             })
         })
         .collect();
-        knob_row(ui, "LFO", salt, &lfo);
+        knob_row(ui, "LFO -> Voice", salt, &lfo);
         heading
     })
     .inner

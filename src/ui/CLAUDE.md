@@ -192,6 +192,7 @@ Paths are relative to `src/`.
 | `ui/effects_ui/chain_pane.rs` | The Filters & Effects pane: `draw_effect_chain_ui`, slot look, drop index and line, slot editor request, `draw_bottom_panel`, `instrument_editor_view`. |
 | `ui/effects_ui/instrument_window.rs` | The instrument editor windows: `draw_instrument_windows`, `draw_instrument_window`. |
 | `ui/triadic_synth_ui/display_tests.rs` | Test-only: the oscillator display blocks' geometry, scrollbar edits and scope ring. |
+| `ui/triadic_synth_ui/lfo_pane.rs` | The Triadic Synth's LFO -> Osc pane left of the Osc rows: the LFO column (shape pills, Free/Sync rate through `rate_control`, Retrig, phase in/out, Jitter) and a destination row per oscillator (a lit `dropdown`, a bipolar depth knob) on its Osc row's middle, with the short display-only ropes across the gap (`paint_ropes`). |
 | `ui/triadic_synth_ui/scope.rs` | What an oscillator display shows: a static waveform cycle, noise, or a live chaos phosphor trace. |
 
 ## Fonts
