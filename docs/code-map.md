@@ -120,6 +120,8 @@ comment and its public items. "Area" is the document to read before changing it.
 | `take_drift.rs` | Drift correction for takes on the cpal and libpulse path (JACK is not built). | `src/audio_input/CLAUDE.md` |
 | `take_timing.rs` | Frame-stamped take timing: exact start and stop frames on the capture device's own clock. | `src/audio_input/CLAUDE.md` |
 | `tempo_estimate.rs` | A sample's likely bar count and tempo from its length, the song tempo and the meter (the Sampler info strip, the Sampler's Sample Tempo and a clip's library tempo when the file has no ACID tempo). | `src/ui/CLAUDE.md` |
+| `tempo_map.rs` | The tempo map: beats to seconds and back along a piecewise-linear tempo (closed forms, one binary search, hinted lookups), and the error-bounded cut of curve pieces into at most 1024 segments. Pure; the engine and the tempo row build on it. | `src/audio/CLAUDE.md` |
+| `tempo_map/tests.rs` | Test-only: the map against a numeric sum, round trips, hinted == unhinted, flat == `time.rs`, the cut's exactness and bound. | `src/audio/CLAUDE.md` |
 | `time.rs` | Song time: the one place beats, seconds, frames and tempos convert into each other (engine, GUI and app; `f32` wrappers for drawing), and the one rounding rule (positions half down, lengths edge differences). | `src/audio/CLAUDE.md` |
 | `take_writer.rs` | The take writer: turns a Recording track's input into a WAV in the project's `samples/` while live. | `src/audio_input/CLAUDE.md` |
 | `taper.rs` | How a parameter's knob travel maps onto its value (shared by knobs, automation, new clips). | `docs/plugin-hosting.md` |

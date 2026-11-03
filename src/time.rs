@@ -18,7 +18,7 @@
 //! `time_audit`'s `song_time_is_converted_only_in_time_rs` forbids tempo arithmetic elsewhere
 //! (a justified exception, an LFO rate or a delay sync, is marked `// not song time: <why>`).
 
-const SECONDS_PER_MINUTE: f64 = 60.0;
+pub(crate) const SECONDS_PER_MINUTE: f64 = 60.0;
 
 /// `x` rounded to the nearest integer, a tie going to the lower one.
 #[inline]

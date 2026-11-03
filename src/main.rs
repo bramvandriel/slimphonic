@@ -122,6 +122,7 @@ mod take_timing;
 mod take_writer;
 mod taper;
 mod tempo_estimate;
+mod tempo_map;
 mod theme;
 mod thread_pool;
 mod time;
