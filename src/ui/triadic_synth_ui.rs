@@ -1,5 +1,5 @@
 //! TriadicSynth's dedicated editor panel. Leftmost, the LFO -> Osc pane
-//! (`lfo_pane.rs`), one narrow column, roped (under the panes) to the Osc
+//! (`lfo_pane.rs`), one narrow column, joined by a level line to the Osc
 //! rows its targets move. Then the Osc column: one wider pane per
 //! oscillator (`draw_osc_row`/`osc_row_contents`) — the display block
 //! (`osc_display_block`: an XY scope of the waveform, the Waveform
@@ -93,6 +93,10 @@ const COMB_PILLS: [(&str, CycleValues, &str); 2] = [
     ),
 ];
 const ROW_GAP: f32 = 4.0;
+/// Between the panel's three columns (LFO -> Osc, the Osc rows, Output):
+/// one width for both gaps (Bram, 2026-11-04), keeping the panel 732 pt
+/// wide as it was with gaps of 24 and 8 and a Free/Sync row 4 pt too wide.
+const COLUMN_GAP: f32 = 18.0;
 /// `PILL_SPACING` (`widgets/panes.rs`, shared by every plugin's pill rows)
 /// plus a bit more, for just the Mod-type and Filter-type pill rows —
 /// kept as a local, TriadicSynth-only spacing rather than changing the
@@ -204,30 +208,23 @@ pub(crate) fn draw_triadic_synth_panel(
         .show(ui, |ui| {
             ui.spacing_mut().item_spacing = egui::vec2(ROW_GAP, ROW_GAP);
             ui.horizontal(|ui| {
-                // The LFO -> Osc pane, its ropes to the Osc rows painted into
-                // slots taken before any pane, so they run under the panes.
-                let rope_slots: Vec<egui::layers::ShapeIdx> = (0..3)
-                    .map(|_| ui.painter().add(egui::Shape::Noop))
-                    .collect();
+                // Three columns, the LFO -> Osc pane, the Osc rows and the
+                // Output pane, one `COLUMN_GAP` apart: wider than the gaps
+                // between the Osc rows, since each column works on all three.
                 let top = ui.cursor().top();
                 let rows_height = pane_height * 3.0 + ROW_GAP * 2.0;
-                let ends = lfo_pane::lfo_pane(ui, c, salt, rows_height);
-                ui.add_space(lfo_pane::ROPE_GAP - ROW_GAP);
+                let (heard, lfo) = lfo_pane::lfo_pane(ui, c, salt, rows_height);
+                ui.add_space(COLUMN_GAP - ROW_GAP);
                 let osc_rows = ui.vertical(|ui| {
                     draw_osc_row(ui, c, 1, salt, pane_height, Some(osc_row_width), block_side);
                     draw_osc_row(ui, c, 2, salt, pane_height, Some(osc_row_width), block_side);
                     draw_osc_row(ui, c, 3, salt, pane_height, Some(osc_row_width), block_side);
                 });
-                let ropes =
-                    lfo_pane::ropes(ui, &ends, top, pane_height, osc_rows.response.rect.left());
-                for (slot, rope) in rope_slots.into_iter().zip(ropes) {
-                    ui.painter().set(slot, rope);
+                let osc_left = osc_rows.response.rect.left();
+                for rope in lfo_pane::ropes(ui, &heard, lfo.right(), top, pane_height, osc_left) {
+                    ui.painter().add(rope);
                 }
-                // Doubled from the ambient `ROW_GAP` `item_spacing` alone,
-                // so the gap to the Output pane reads as wider than the
-                // gaps between the three Osc rows themselves -- this pane
-                // works on their combined output, not just another row.
-                ui.add_space(ROW_GAP);
+                ui.add_space(COLUMN_GAP - ROW_GAP);
                 // As tall as the three Osc rows combined, including the
                 // two gaps between them.
                 draw_output_box(
@@ -712,7 +709,7 @@ fn mod_unison_column_width(ui: &egui::Ui) -> f32 {
 /// "Mod -> Osc `target`" with the arrow glyph, the cross-mod section's
 /// heading.
 fn mod_heading(target: usize) -> String {
-    format!("Mod {LEADS_TO} Osc {target}")
+    format!("Mod{LEADS_TO}Osc {target}")
 }
 
 /// The "Mod `source` -> Osc `target`" section: Off/FM/AM/RM as a 2x2
@@ -962,7 +959,7 @@ fn filter_contents(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize)
             })
         })
         .collect();
-        knob_row(ui, &format!("LFO {LEADS_TO} Voice"), salt, &lfo);
+        knob_row(ui, &format!("LFO{LEADS_TO}Voice"), salt, &lfo);
         heading
     })
     .inner

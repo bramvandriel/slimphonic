@@ -13,7 +13,7 @@ use crate::ui::widgets::{pill_geometry, SCOPE_ROUNDING, SCOPE_SCREEN};
 use crate::{InstrumentKind, InstrumentSlot, SlimphonicApp};
 
 /// Pane headings, as painted (`pane_heading` upper-cases them).
-const HEADINGS: [&str; 3] = ["MOD \u{2192} OSC 2", "MOD \u{2192} OSC 3", "UNISON"];
+const HEADINGS: [&str; 3] = ["MOD\u{2192}OSC 2", "MOD\u{2192}OSC 3", "UNISON"];
 const FRAME_SECS: f64 = 1.0 / 30.0;
 
 /// What one frame drew of the three display blocks, top to bottom.
@@ -1074,11 +1074,11 @@ fn the_lfo_tables_follow_the_plugin() {
 }
 
 /// The ropes: none while no target row does something; one per row that
-/// does (a target and a depth), from the pane's right edge at its row to
-/// the left edge of its Osc row at that row's middle, the three Osc
-/// middles one Osc row apart.
+/// does (a target and a depth), a level line across the column gap (from
+/// the pane's right edge to the Osc rows' left, `COLUMN_GAP` less the
+/// spacing) at the middle of its Osc row, the three one Osc row apart.
 #[test]
-fn each_heard_target_row_ropes_to_the_middle_of_its_osc_row() {
+fn each_heard_target_row_ropes_level_to_the_middle_of_its_osc_row() {
     let mut h = Harness::new();
     let ropes = |out: &egui::FullOutput| {
         let mut walk: Vec<egui::Shape> = out.shapes.iter().map(|c| c.shape.clone()).collect();
@@ -1086,11 +1086,13 @@ fn each_heard_target_row_ropes_to_the_middle_of_its_osc_row() {
         while let Some(shape) = walk.pop() {
             match shape {
                 egui::Shape::Vec(v) => walk.extend(v),
-                egui::Shape::CubicBezier(c) => found.push(c),
+                egui::Shape::LineSegment { points, stroke } if stroke.width == 2.0 => {
+                    found.push(points)
+                }
                 _ => {}
             }
         }
-        found.sort_by(|a, b| a.points[0].y.total_cmp(&b.points[0].y));
+        found.sort_by(|a, b| a[0].y.total_cmp(&b[0].y));
         found
     };
     h.frame(vec![]);
@@ -1101,16 +1103,13 @@ fn each_heard_target_row_ropes_to_the_middle_of_its_osc_row() {
     }
     let all = ropes(&h.frame(vec![]));
     assert_eq!(all.len(), 3);
-    for r in &all {
-        let (from, to) = (r.points[0], r.points[3]);
-        assert_eq!(to.x, all[0].points[3].x, "all end at the Osc rows' left");
-        assert!(to.x > from.x, "from the pane to the Osc rows");
+    for [from, to] in &all {
+        assert_eq!(from.y, to.y, "level");
+        assert_eq!(to.x, all[0][1].x, "all end at the Osc rows' left");
+        assert!((to.x - from.x - COLUMN_GAP).abs() < 1.0, "across the gap");
     }
-    let ends: Vec<f32> = all.iter().map(|r| r.points[3].y).collect();
-    assert!(
-        (ends[1] - ends[0] - (ends[2] - ends[1])).abs() < 0.5,
-        "{ends:?}"
-    );
+    let ys: Vec<f32> = all.iter().map(|r| r[0].y).collect();
+    assert!((ys[1] - ys[0] - (ys[2] - ys[1])).abs() < 0.5, "{ys:?}");
     parameters::apply_user_edit(h.control("Osc 2 LFO Depth"), 0.0);
     assert_eq!(
         ropes(&h.frame(vec![])).len(),

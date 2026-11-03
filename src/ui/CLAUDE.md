@@ -192,7 +192,7 @@ Paths are relative to `src/`.
 | `ui/effects_ui/chain_pane.rs` | The Filters & Effects pane: `draw_effect_chain_ui`, slot look, drop index and line, slot editor request, `draw_bottom_panel`, `instrument_editor_view`. |
 | `ui/effects_ui/instrument_window.rs` | The instrument editor windows: `draw_instrument_windows`, `draw_instrument_window`. |
 | `ui/triadic_synth_ui/display_tests.rs` | Test-only: the oscillator display blocks' geometry, scrollbar edits and scope ring. |
-| `ui/triadic_synth_ui/lfo_pane.rs` | The Triadic Synth's LFO -> Osc pane left of the Osc rows, one narrow column (Bram's layout, 2026-11-03): the SIN TRI SQR / SAW RND1 RND2 matrix (the Mod section's small pills), rate (`rate_control`, no value line), fade in and fade out; phase and jitter under them; Free / Sync and Retrig on one row; "Targets" with a row per oscillator (name, a lit `dropdown`, a bipolar depth knob); a rope per heard row to its Osc row's middle, painted into slots taken before the panes so it runs under them (`ropes`). |
+| `ui/triadic_synth_ui/lfo_pane.rs` | The Triadic Synth's LFO→Osc pane left of the Osc rows, one narrow column (Bram's layout, 2026-11-04): the SIN TRI SQR / SAW RND1 RND2 matrix (the Mod section's small pills); Free / Sync left, Retrig right; rate (`rate_control`, no value line), phase and jitter, fade in and fade out under rate and phase (`knob_column`); "Targets" with a row per oscillator (name, a lit `dropdown`, a bipolar depth knob, evenly apart); a level line per heard row across the gap to its Osc row's middle (`ropes`). |
 | `ui/triadic_synth_ui/scope.rs` | What an oscillator display shows: a static waveform cycle, noise, or a live chaos phosphor trace. |
 
 ## Fonts
