@@ -122,7 +122,9 @@ pub(crate) const PARAM_OSC_LFO_DIVISION: usize = 65;
 /// Filter Chaos (0..1): the filter's analog imperfections
 /// (`filter_chaos.rs`), 0 the clean filter.
 pub(crate) const PARAM_FILTER_CHAOS: usize = 66;
-pub(crate) const PARAM_COUNT: usize = 67;
+/// The LFO -> Osc's phase offset, -50..50 % of a cycle.
+pub(crate) const PARAM_OSC_LFO_PHASE: usize = 67;
+pub(crate) const PARAM_COUNT: usize = 68;
 
 /// The LFO -> Osc's Sync divisions: (label, beats per LFO cycle), long to
 /// short, straight, dotted and triplet. The panel's division control lists
@@ -370,10 +372,10 @@ pub(crate) static PARAM_SPECS: [ParamSpec; PARAM_COUNT] = [
     ParamSpec::in_module("Filter", "Filter Fade In Semitones", -48.0, 48.0, 0.0).stepped(),
     ParamSpec::in_module("Filter", "Filter Fade Out Time", 0.0, MAX_STAGE_MS, 200.0),
     ParamSpec::in_module("Filter", "Filter Fade Out Semitones", -48.0, 48.0, 0.0).stepped(),
-    ParamSpec::in_module("LFO -> Voice", "LFO Rate", 0.05, 20.0, 2.0),
-    ParamSpec::in_module("LFO -> Voice", "LFO Pitch Depth", 0.0, 100.0, 0.0),
-    ParamSpec::in_module("LFO -> Voice", "LFO Filter Depth", 0.0, 100.0, 0.0),
-    ParamSpec::in_module("LFO -> Voice", "LFO Amp Depth", 0.0, 100.0, 0.0),
+    ParamSpec::in_module("LFO → Voice", "LFO Rate", 0.05, 20.0, 2.0),
+    ParamSpec::in_module("LFO → Voice", "LFO Pitch Depth", 0.0, 100.0, 0.0),
+    ParamSpec::in_module("LFO → Voice", "LFO Filter Depth", 0.0, 100.0, 0.0),
+    ParamSpec::in_module("LFO → Voice", "LFO Amp Depth", 0.0, 100.0, 0.0),
     ParamSpec::in_module("Osc 1", "Osc 1 Freedom", 0.0, 1.0, 0.0),
     ParamSpec::in_module("Osc 2", "Osc 2 Freedom", 0.0, 1.0, 0.0),
     ParamSpec::in_module("Osc 3", "Osc 3 Freedom", 0.0, 1.0, 0.0),
@@ -395,29 +397,29 @@ pub(crate) static PARAM_SPECS: [ParamSpec; PARAM_COUNT] = [
         MAX_OUTPUT_GAIN_DB,
         DEFAULT_OUTPUT_GAIN_DB,
     ),
-    ParamSpec::in_module("LFO -> Osc", "Osc LFO Shape", 0.0, LFO_SHAPE_MAX, 0.0).stepped(),
-    ParamSpec::in_module("LFO -> Osc", "Osc LFO Rate", 0.05, 20.0, 2.0),
-    ParamSpec::in_module("LFO -> Osc", "Osc LFO Retrig", 0.0, 1.0, 1.0).stepped(),
-    ParamSpec::in_module("LFO -> Osc", "Osc LFO Phase In", 0.0, MAX_STAGE_MS, 0.0),
-    ParamSpec::in_module("LFO -> Osc", "Osc LFO Phase Out", 0.0, MAX_STAGE_MS, 0.0),
-    ParamSpec::in_module("LFO -> Osc", "Osc 1 LFO Target", 0.0, LFO_TARGET_MAX, 0.0).stepped(),
-    ParamSpec::in_module("LFO -> Osc", "Osc 2 LFO Target", 0.0, LFO_TARGET_MAX, 0.0).stepped(),
+    ParamSpec::in_module("LFO → Osc", "Osc LFO Shape", 0.0, LFO_SHAPE_MAX, 0.0).stepped(),
+    ParamSpec::in_module("LFO → Osc", "Osc LFO Rate", 0.05, 20.0, 2.0),
+    ParamSpec::in_module("LFO → Osc", "Osc LFO Retrig", 0.0, 1.0, 1.0).stepped(),
+    ParamSpec::in_module("LFO → Osc", "Osc LFO Phase In", 0.0, MAX_STAGE_MS, 0.0),
+    ParamSpec::in_module("LFO → Osc", "Osc LFO Phase Out", 0.0, MAX_STAGE_MS, 0.0),
+    ParamSpec::in_module("LFO → Osc", "Osc 1 LFO Target", 0.0, LFO_TARGET_MAX, 0.0).stepped(),
+    ParamSpec::in_module("LFO → Osc", "Osc 2 LFO Target", 0.0, LFO_TARGET_MAX, 0.0).stepped(),
     // Osc 3 sends no cross-mod, so it has no Mod amount destination.
     ParamSpec::in_module(
-        "LFO -> Osc",
+        "LFO → Osc",
         "Osc 3 LFO Target",
         0.0,
         LFO_TARGET_MAX - 1.0,
         0.0,
     )
     .stepped(),
-    ParamSpec::in_module("LFO -> Osc", "Osc 1 LFO Depth", -100.0, 100.0, 0.0),
-    ParamSpec::in_module("LFO -> Osc", "Osc 2 LFO Depth", -100.0, 100.0, 0.0),
-    ParamSpec::in_module("LFO -> Osc", "Osc 3 LFO Depth", -100.0, 100.0, 0.0),
-    ParamSpec::in_module("LFO -> Osc", "Osc LFO Jitter", 0.0, 1.0, 0.0),
-    ParamSpec::in_module("LFO -> Osc", "Osc LFO Sync", 0.0, 1.0, 0.0).stepped(),
+    ParamSpec::in_module("LFO → Osc", "Osc 1 LFO Depth", -100.0, 100.0, 0.0),
+    ParamSpec::in_module("LFO → Osc", "Osc 2 LFO Depth", -100.0, 100.0, 0.0),
+    ParamSpec::in_module("LFO → Osc", "Osc 3 LFO Depth", -100.0, 100.0, 0.0),
+    ParamSpec::in_module("LFO → Osc", "Osc LFO Jitter", 0.0, 1.0, 0.0),
+    ParamSpec::in_module("LFO → Osc", "Osc LFO Sync", 0.0, 1.0, 0.0).stepped(),
     ParamSpec::in_module(
-        "LFO -> Osc",
+        "LFO → Osc",
         "Osc LFO Division",
         0.0,
         (LFO_DIVISIONS.len() - 1) as f64,
@@ -425,6 +427,7 @@ pub(crate) static PARAM_SPECS: [ParamSpec; PARAM_COUNT] = [
     )
     .stepped(),
     ParamSpec::in_module("Filter", "Filter Chaos", 0.0, 1.0, 0.0),
+    ParamSpec::in_module("LFO → Osc", "Osc LFO Phase", -50.0, 50.0, 0.0),
 ];
 
 /// The LFO -> Osc's Shape and Target ranges: one step per entry of

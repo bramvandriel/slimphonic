@@ -1,7 +1,7 @@
 //! Filter Chaos (plan 20261102 section 8): three light imperfections on the
-//! filter, one knob, on `analog_character::Feature`'s law (off at 0,
-//! vintage at 0.8, a caricature at 1). At 0 the filter is today's, bit for
-//! bit: nothing here runs.
+//! filter, one knob, on `analog_character::Feature`'s law (off at 0, one
+//! straight line to its strongest at 1). At 0 the filter is today's, bit
+//! for bit: nothing here runs.
 //!
 //! - **Cutoff slop and drift** per voice: each note's cutoff a little off
 //!   and wandering slowly (LP, HP, BP and the comb's low-pass; a comb's
@@ -23,8 +23,8 @@ use analog_character::{DriftRate, Feature};
 
 use crate::params::filter_q;
 
-/// The filter's numbers, by feature: off below `start`, `vintage` at Chaos
-/// 0.8, `caricature` at 1. Bram tunes these by ear.
+/// The filter's numbers, by feature: off below `start`, rising in one
+/// straight line to `max` at Chaos 1. Bram tunes these by ear.
 pub(crate) struct FilterCalibration {
     /// Each note's cutoff off by up to this share (fixed for the note).
     pub(crate) cutoff_slop: Feature,
@@ -44,11 +44,11 @@ pub(crate) struct FilterCalibration {
 }
 
 pub(crate) const FILTER_CALIBRATION: FilterCalibration = FilterCalibration {
-    cutoff_slop: Feature::new(0.0, 0.02, 0.06),
-    cutoff_drift: Feature::new(0.0, 0.01, 0.04),
-    clip_drive: Feature::new(0.0, 0.5, 1.6),
-    clip_asymmetry: Feature::new(0.6, 0.1, 0.35),
-    resonance_reach: Feature::new(0.0, 0.85, 1.0),
+    cutoff_slop: Feature::new(0.0, 0.06),
+    cutoff_drift: Feature::new(0.0, 0.04),
+    clip_drive: Feature::new(0.0, 1.6),
+    clip_asymmetry: Feature::new(0.6, 0.35),
+    resonance_reach: Feature::new(0.0, 1.0),
     drift_secs: 4.0,
 };
 

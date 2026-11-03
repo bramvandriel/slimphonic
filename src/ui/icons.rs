@@ -67,7 +67,8 @@ pub(crate) const PLUGIN_FILE: &str = "🔌";
 pub(crate) const LINK: &str = "🔗";
 /// A track being reordered: its drag ghost.
 pub(crate) const REORDER: &str = "↕";
-/// "Leads to": a MIDI device's claims in the Controls dialog, the stretch readout's tempo change.
+/// "Leads to": a MIDI device's claims in the Controls dialog, the stretch readout's tempo change,
+/// the Triadic Synth's Mod, LFO -> Osc and LFO -> Voice headings.
 pub(crate) const LEADS_TO: &str = "→";
 /// The last-MIDI-event readout for a note on.
 pub(crate) const KEY_DOWN: &str = "↓";

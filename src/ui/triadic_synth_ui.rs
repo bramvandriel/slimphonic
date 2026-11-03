@@ -23,6 +23,7 @@ use eframe::egui;
 use crate::effects::find_control as find;
 
 use super::effects_ui::repaint_delay_for;
+use super::icons::LEADS_TO;
 use super::panel_probe::{invisible_probe, measure_once, MEASURED_SIZE_SAFETY_MARGIN};
 use super::preset_ui::{preset_bar, PresetHost, PresetTarget};
 use super::widgets::{
@@ -698,7 +699,7 @@ fn osc_row_contents(
 /// headings. No margins: the pane around the row already has its own.
 fn mod_unison_column_width(ui: &egui::Ui) -> f32 {
     let title_width =
-        pane_heading_width(ui, "Mod -> Osc 2").max(pane_heading_width(ui, "Mod -> Osc 3"));
+        pane_heading_width(ui, &mod_heading(2)).max(pane_heading_width(ui, &mod_heading(3)));
     let unison_width = ["voices", "detune", "width"]
         .iter()
         .map(|l| text_width(ui, l, egui::TextStyle::Body))
@@ -706,6 +707,12 @@ fn mod_unison_column_width(ui: &egui::Ui) -> f32 {
         + ui.spacing().item_spacing.x
         + KnobSize::M.px();
     mod_content_width(ui).max(title_width).max(unison_width)
+}
+
+/// "Mod -> Osc `target`" with the arrow glyph, the cross-mod section's
+/// heading.
+fn mod_heading(target: usize) -> String {
+    format!("Mod {LEADS_TO} Osc {target}")
 }
 
 /// The "Mod `source` -> Osc `target`" section: Off/FM/AM/RM as a 2x2
@@ -731,7 +738,7 @@ fn mod_contents(
         ui.set_width(mod_unison_column_width(ui));
         // Ruled across the column exactly like `unison_contents`' heading
         // (same shared column width), so the two accent rules match.
-        pane_heading(ui, format!("Mod -> Osc {target}")).finish(ui, ui.max_rect().right());
+        pane_heading(ui, mod_heading(target)).finish(ui, ui.max_rect().right());
         let content_height = 2.0 * PILL_HEIGHT + MOD_GRID_GAP;
         push_to_floor(ui, content_height, |ui| {
             ui.horizontal(|ui| {
@@ -955,7 +962,7 @@ fn filter_contents(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize)
             })
         })
         .collect();
-        knob_row(ui, "LFO -> Voice", salt, &lfo);
+        knob_row(ui, &format!("LFO {LEADS_TO} Voice"), salt, &lfo);
         heading
     })
     .inner

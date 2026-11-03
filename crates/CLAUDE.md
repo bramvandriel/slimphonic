@@ -14,7 +14,7 @@ look, not one large file.
 
 | Crate | Owns |
 |---|---|
-| `crates/analog_character/` | Analog imperfections as reusable parts: the Chaos-to-strength law (`Feature`, vintage at 0.8), per-note `seed`, `Draws`, a mean-reverting `Drift`. |
+| `crates/analog_character/` | Analog imperfections as reusable parts: the Chaos-to-strength law (`Feature`: off below a start, one straight line to its max at 1), per-note `seed`, `Draws`, a mean-reverting `Drift`. |
 | `crates/alloc_counter/` | Test-only: a counting global allocator proving a hot path neither allocates nor frees, per thread. |
 | `crates/test_tmp/` | Test-only: `TestDir`, a unique scratch folder under the temp dir that removes itself on drop, panics included. |
 | `crates/audio_decode/` | Audio file decoding through `symphonia` (`AudioFileDecoder`, `decode_audio_file`) for the app, Sampler and Drum Kit. |
@@ -70,8 +70,9 @@ plumbing on top of it), no `egui`, each independently `cargo test`-able:
   per point; equal bit for bit to summing `eq_band_response_db`): the
   EQ panel's curve and the EQ plugin's mini curve both call it.
 - `analog_character` — the parts of an analog imperfection, with no
-  numbers of its own: `Feature` (off below a start, its vintage strength
-  at Chaos 0.8, its caricature at 1), `seed` (a note's parts to one seed),
+  numbers of its own: `Feature` (off below a start, then one straight line
+  to its max at Chaos 1; Bram 2026-11-03: no bend at 0.8), `seed` (a
+  note's parts to one seed),
   `Draws`, `Drift` (a slow Ornstein-Uhlenbeck walk with spread 1, stepped
   every 64 samples from the note's start, smoothed). The Triadic Synth's
   basic waveforms use it through `chaos_osc::analog`; a Groovebox per-pad

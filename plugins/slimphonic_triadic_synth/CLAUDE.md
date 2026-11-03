@@ -197,13 +197,17 @@ Preset management"). The design, from its record (plan A and later):
   Osc rows, one narrow column: the shape matrix SIN TRI SQR / SAW RND1 RND2
   (RND1 sample-and-hold, RND2 smooth noise), rate (Hz or the division
   through `widgets::rate_control`, no value line, `DIVISION_LABELS`
-  mirroring the plugin), fade in and fade out; jitter under rate, Retrig
-  over Sync between the fades; "Targets": Osc 1-3, each a target dropdown
+  mirroring the plugin), fade in and fade out; phase (param 67, "Osc LFO
+  Phase", -50..50 % of a cycle, `OscLfoSettings::phase`) and jitter under
+  them; Free / Sync and Retrig on one row; "Targets": Osc 1-3, each a
+  target dropdown
   (its label lit in the accent while the row does something,
   `DropdownOpts::lit`) and a bipolar depth knob; a rope from each heard
   row to its Osc row's middle, under the panes, none at depth 0. The
   panel is 737 pt wide (886 with the first, two-column pane). The Filter
-  pane's LFO row reads "LFO -> Voice".
+  pane's LFO row reads "LFO → Voice"; the headings use the arrow glyph
+  (`icons::LEADS_TO`), the plugin's module names too ("LFO → Voice",
+  "LFO → Osc"); param names keep "->", since presets store them by name.
   Per-frame work is done per frame, not per voice-frame: the vibrato and
   filter-LFO ratios fill buffers beside the LFO's, both SVF channels
   share one coefficient set, and a landed cutoff fade is evaluated once a

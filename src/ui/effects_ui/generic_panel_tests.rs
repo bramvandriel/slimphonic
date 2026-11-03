@@ -87,10 +87,10 @@ fn the_triadic_synth_s_generic_tab_groups_its_parameters_under_modules() {
             "Amp envelope",
             "Mix",
             "Filter",
-            "LFO -> Voice",
+            &format!("LFO {} Voice", crate::ui::icons::LEADS_TO),
             "Voice",
             "Output",
-            "LFO -> Osc"
+            &format!("LFO {} Osc", crate::ui::icons::LEADS_TO)
         ]
     );
 }

@@ -75,7 +75,7 @@ fn chaos_is_heard_and_widens_the_sound() {
     };
     let (clean, analog) = (side(&cl, &cr), side(&al, &ar));
     assert!(
-        analog > clean + 3.0,
+        analog > clean + 2.0,
         "side/mid {clean:.1} dB clean, {analog:.1} dB analog"
     );
 }

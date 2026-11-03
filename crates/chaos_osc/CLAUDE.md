@@ -47,8 +47,10 @@
   ramp and finite reset; the block's imprecise width and tilt; the
   triangle's curved, unequal slopes; the saw-block both), plus per-note
   slop, per-cycle jitter, shape drift with a voice-shared temperature,
-  and a little width. `CALIBRATION` is the one table of numbers (vintage
-  at 0.8, caricature at 1). `AnalogOsc` is one copy's state (the synth
+  and a little width. `CALIBRATION` is the one table of numbers (a start
+  and a max per feature, one straight line between). The sine's
+  precession turns the orbit's shape, not its phase, so it flows into the
+  clean sine as Chaos goes to 0 (`a_little_chaos_is_close_to_the_clean_waveform`). `AnalogOsc` is one copy's state (the synth
   keeps one per oscillator and unison voice); `AnalogSettings::
   nominal_sample` is the stateless shape a stacked FM copy and the
   panel's picture play. Tests: `analog_tests.rs` (Chaos 0 bit-identical,

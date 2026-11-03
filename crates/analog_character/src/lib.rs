@@ -2,9 +2,8 @@
 //! combine with its own numbers:
 //!
 //! - [`Feature`]: how strong one imperfection is at a Chaos amount 0..1.
-//!   Zero up to its `start`, rising linearly to its `vintage` strength at
-//!   [`VINTAGE_AT`] (a well-kept vintage instrument), then on to its
-//!   `caricature` strength at 1 (one overdue for service).
+//!   Zero up to its `start`, rising in one straight line to its `max` at
+//!   1 (Bram, 2026-11-03: no bend in the knob's travel).
 //! - [`seed`]: one seed from a note's parts (note number, voice slot, a
 //!   per-note counter the instrument resets on Stop), so playback, export
 //!   and freeze always draw the same imperfections, while a repeated note
@@ -20,9 +19,6 @@
 
 use xorshift::XorShift64Star;
 
-/// The Chaos amount at which every feature reaches its vintage strength.
-pub const VINTAGE_AT: f64 = 0.8;
-
 /// Samples between a [`Drift`]'s random steps: the walk is far slower than
 /// this (seconds), so a step per 64 samples, smoothed, is as good as one
 /// per sample at a 64th of the draws.
@@ -33,32 +29,22 @@ pub const DRIFT_STEP_FRAMES: u32 = 64;
 pub struct Feature {
     /// Below this Chaos amount the feature is off.
     pub start: f64,
-    /// Its strength at [`VINTAGE_AT`].
-    pub vintage: f64,
     /// Its strength at Chaos 1.
-    pub caricature: f64,
+    pub max: f64,
 }
 
 impl Feature {
-    pub const fn new(start: f64, vintage: f64, caricature: f64) -> Self {
-        Self {
-            start,
-            vintage,
-            caricature,
-        }
+    pub const fn new(start: f64, max: f64) -> Self {
+        Self { start, max }
     }
 
-    /// Its strength at Chaos `c`: 0 up to `start` (and for NaN), linear to
-    /// `vintage` at [`VINTAGE_AT`], linear on to `caricature` at 1, held
-    /// there above.
+    /// Its strength at Chaos `c`: 0 up to `start` (and for NaN), then one
+    /// straight line to `max` at 1, held there above.
     pub fn at(&self, c: f64) -> f64 {
         if c.is_nan() || c <= self.start {
             0.0
-        } else if c <= VINTAGE_AT {
-            self.vintage * (c - self.start) / (VINTAGE_AT - self.start)
         } else {
-            let t = ((c - VINTAGE_AT) / (1.0 - VINTAGE_AT)).min(1.0);
-            self.vintage + (self.caricature - self.vintage) * t
+            self.max * ((c - self.start) / (1.0 - self.start)).min(1.0)
         }
     }
 }
@@ -180,16 +166,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_feature_is_off_below_its_start_vintage_at_80_and_caricature_at_1() {
-        let f = Feature::new(0.2, 1.0, 3.0);
+    fn a_feature_is_off_below_its_start_then_one_straight_line_to_max() {
+        let f = Feature::new(0.2, 4.0);
         assert_eq!(f.at(0.0), 0.0);
         assert_eq!(f.at(0.2), 0.0);
         assert_eq!(f.at(f64::NAN), 0.0);
-        assert!((f.at(0.5) - 0.5).abs() < 1e-12);
-        assert!((f.at(VINTAGE_AT) - 1.0).abs() < 1e-12);
-        assert!((f.at(0.9) - 2.0).abs() < 1e-12);
-        assert!((f.at(1.0) - 3.0).abs() < 1e-12);
-        assert!((f.at(1.5) - 3.0).abs() < 1e-12);
+        for c in [0.3, 0.5, 0.8, 0.9] {
+            assert!((f.at(c) - 4.0 * (c - 0.2) / 0.8).abs() < 1e-12, "{c}");
+        }
+        assert!((f.at(1.0) - 4.0).abs() < 1e-12);
+        assert!((f.at(1.5) - 4.0).abs() < 1e-12);
     }
 
     #[test]

@@ -13,7 +13,7 @@ use crate::ui::widgets::{pill_geometry, SCOPE_ROUNDING, SCOPE_SCREEN};
 use crate::{InstrumentKind, InstrumentSlot, SlimphonicApp};
 
 /// Pane headings, as painted (`pane_heading` upper-cases them).
-const HEADINGS: [&str; 3] = ["MOD -> OSC 2", "MOD -> OSC 3", "UNISON"];
+const HEADINGS: [&str; 3] = ["MOD \u{2192} OSC 2", "MOD \u{2192} OSC 3", "UNISON"];
 const FRAME_SECS: f64 = 1.0 / 30.0;
 
 /// What one frame drew of the three display blocks, top to bottom.

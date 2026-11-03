@@ -194,6 +194,8 @@ pub(crate) struct OscLfoSettings {
     pub(crate) target: [OscTarget; NUM_OSC],
     /// -1..1.
     pub(crate) depth: [f64; NUM_OSC],
+    /// Where in its cycle the LFO is read, in cycles (-0.5..0.5).
+    pub(crate) phase: f64,
     /// Sync while the song plays: the song clock the LFO follows.
     pub(crate) sync: Option<SyncClock>,
     /// 0..1: how far each voice's rows run apart (see [`VoiceLfo`]).
@@ -440,6 +442,13 @@ impl VoiceLfo {
             }
         };
         self.fade = fade;
+        // The Phase knob reads the cycle that much earlier or later; at 0
+        // the cursor as it is.
+        let cursor = if set.phase != 0.0 {
+            cursor.shifted(set.phase)
+        } else {
+            cursor
+        };
         if set.jitter > 0.0 {
             self.wobble_clock += set.wobble_step;
         }
@@ -570,6 +579,7 @@ mod tests {
             fade_out_step: 1.0,
             target: [target; NUM_OSC],
             depth: [depth; NUM_OSC],
+            phase: 0.0,
             sync: None,
             jitter: 0.0,
             wobble_step: 0.0,

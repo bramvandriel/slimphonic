@@ -255,6 +255,7 @@ impl AudioState {
             },
             target: std::array::from_fn(|o| OscTarget::from_value(p[osc_lfo_target(o)])),
             depth: std::array::from_fn(|o| p[osc_lfo_depth(o)] / 100.0),
+            phase: p[PARAM_OSC_LFO_PHASE] / 100.0,
             sync,
             jitter: p[PARAM_OSC_LFO_JITTER],
             wobble_step: JITTER_WOBBLE_HZ * LFO_GRID as f64 / sr,

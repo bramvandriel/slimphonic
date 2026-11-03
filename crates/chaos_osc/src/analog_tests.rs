@@ -198,3 +198,23 @@ fn the_analog_shapes_alias_no_more_than_the_clean_ones() {
         );
     }
 }
+
+/// A hair of Chaos on a playing sine (a note's own orbit, its precession
+/// at a random angle) is the clean sine: the precession turns the shape,
+/// never the phase, so the knob leaving 0 does not jump.
+#[test]
+fn a_little_chaos_does_not_shift_a_playing_sine_s_phase() {
+    for seed in [1, 2, 3, 4] {
+        let (l, r) = render(BasicWave::Sine, 1e-4, 220.0, 4800, seed);
+        let dt = 220.0 / FS;
+        let (mut diff, mut power) = (0.0, 0.0);
+        for (i, (&a, &b)) in l.iter().zip(&r).enumerate() {
+            let clean = (TAU * i as f64 * dt).sin();
+            let mid = 0.5 * (a as f64 + b as f64);
+            diff += (mid - clean) * (mid - clean);
+            power += clean * clean;
+        }
+        let db = 10.0 * (diff / power).log10();
+        assert!(db < -40.0, "seed {seed}: {db:.1} dB from the clean sine");
+    }
+}

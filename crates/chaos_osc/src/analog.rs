@@ -1,9 +1,9 @@
 //! Chaos on the basic waveforms: analog character. At Chaos 0 a basic
 //! waveform is today's clean digital one, bit for bit (the caller takes
 //! [`crate::basic::waveform_sample`] then); with Chaos each waveform takes
-//! on what an analog circuit does to it, reaching a well-kept vintage
-//! instrument at 80 % ([`analog_character::VINTAGE_AT`]) and a caricature of
-//! one overdue for service at 100 %:
+//! on what an analog circuit does to it, growing in one straight line
+//! (`analog_character::Feature`) to a caricature of one overdue for
+//! service at 100 %:
 //!
 //! - **Sine:** an orbit read from two directions, L and R. At Chaos 0 both
 //!   read the same line (L = R = sin θ, mono); Chaos turns them apart
@@ -45,7 +45,8 @@ use crate::basic::{
 };
 
 /// Every number the analog character uses, by feature: off below `start`,
-/// `vintage` at Chaos 0.8, `caricature` at 1. Bram tunes these by ear.
+/// rising in one straight line to `max` at Chaos 1. Bram tunes these by
+/// ear.
 pub struct Calibration {
     /// Each note's oscillator detuned by up to this many cents (fixed for
     /// the note).
@@ -87,20 +88,20 @@ pub struct Calibration {
 }
 
 pub const CALIBRATION: Calibration = Calibration {
-    tune_slop_cents: Feature::new(0.0, 1.5, 6.0),
-    period_jitter: Feature::new(0.0, 0.0004, 0.004),
-    ramp_bend: Feature::new(0.0, 0.18, 0.5),
-    triangle_bend: Feature::new(0.0, 0.1, 0.3),
-    reset_secs: Feature::new(0.0, 15e-6, 90e-6),
-    pulse_width: Feature::new(0.0, 0.05, 0.12),
-    tilt_hz: Feature::new(0.0, 35.0, 140.0),
-    triangle_asymmetry: Feature::new(0.0, 0.03, 0.1),
-    stereo_cycles: Feature::new(0.0, 0.003, 0.012),
-    orbit_angle: Feature::new(0.0, 0.45, 0.8),
-    orbit_eccentricity: Feature::new(0.2, 0.25, 0.5),
-    precession_hz: Feature::new(0.4, 0.12, 0.5),
-    moon_radius: Feature::new(0.6, 0.06, 0.2),
-    moon_hz: Feature::new(0.6, 0.2, 0.9),
+    tune_slop_cents: Feature::new(0.0, 6.0),
+    period_jitter: Feature::new(0.0, 0.004),
+    ramp_bend: Feature::new(0.0, 0.5),
+    triangle_bend: Feature::new(0.0, 0.3),
+    reset_secs: Feature::new(0.0, 90e-6),
+    pulse_width: Feature::new(0.0, 0.12),
+    tilt_hz: Feature::new(0.0, 140.0),
+    triangle_asymmetry: Feature::new(0.0, 0.1),
+    stereo_cycles: Feature::new(0.0, 0.012),
+    orbit_angle: Feature::new(0.0, 0.8),
+    orbit_eccentricity: Feature::new(0.2, 0.5),
+    precession_hz: Feature::new(0.4, 0.5),
+    moon_radius: Feature::new(0.6, 0.2),
+    moon_hz: Feature::new(0.6, 0.9),
     drift_secs: 3.0,
     temperature_share: 0.35,
     slop_share: 0.6,
@@ -253,7 +254,12 @@ fn orbit_fade(dt: f64) -> f64 {
 fn orbit_sample(p: f64, dt: f64, orbit: &Orbit) -> (f64, f64) {
     let fade = orbit_fade(dt);
     let e = orbit.eccentricity * fade;
-    let m = TAU * p;
+    // The precession turns the ellipse's shape, not the tone's phase: the
+    // orbit runs `precession` behind and is turned forward by it, so a
+    // circle (e = 0) reads sin(2πp) at any precession, the clean sine's
+    // zero crossing at the cycle's start, and Chaos rising from 0 never
+    // jumps the phase.
+    let m = TAU * p - orbit.precession;
     // Kepler's equation M = E − e·sin E, three Newton steps from a good
     // start: within 1e-9 for e up to 0.5.
     let mut big_e = m + e * m.sin();
@@ -270,7 +276,7 @@ fn orbit_sample(p: f64, dt: f64, orbit: &Orbit) -> (f64, f64) {
     let (mut ox, mut oy) = (x * pc - y * ps, x * ps + y * pc);
     let moon = orbit.moon_radius * fade;
     if moon > 0.0 {
-        let (ms, mc) = (MOON_RATIO * m + orbit.moon_phase).sin_cos();
+        let (ms, mc) = (MOON_RATIO * TAU * p + orbit.moon_phase).sin_cos();
         ox += moon * mc;
         oy += moon * ms;
     }

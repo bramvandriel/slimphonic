@@ -2,8 +2,8 @@
 //! together, one narrow column (Bram's layout, 2026-11-03): the heading;
 //! the shape matrix (SIN TRI SQR / SAW RND1 RND2, the Mod section's small
 //! pills); a separator; rate, fade in and fade out as labelled knobs an
-//! equal distance apart; jitter under rate, and Retrig (with Sync under it)
-//! centred between the fades; a separator; "Targets", then one row per
+//! equal distance apart; phase and jitter under rate and fade in; Free /
+//! Sync and Retrig on one row; a separator; "Targets", then one row per
 //! oscillator: its name, the target dropdown and the depth knob. A rope
 //! runs from each row that does something to the middle of its Osc pane,
 //! under the panes ([`paint_ropes`]), display only.
@@ -77,7 +77,12 @@ const ROPE_WIDTH: f32 = 2.0;
 /// One row per oscillator.
 const NUM_ROWS: usize = 3;
 /// The knob labels; the three columns are as wide as the widest.
-const KNOB_LABELS: [&str; 4] = ["rate", "fade in", "fade out", "jitter"];
+const KNOB_LABELS: [&str; 5] = ["rate", "fade in", "fade out", "phase", "jitter"];
+
+/// "LFO -> Osc" with the arrow glyph, the pane's heading.
+fn lfo_heading() -> String {
+    format!("LFO {} Osc", super::super::icons::LEADS_TO)
+}
 /// The row labels.
 const ROW_LABELS: [&str; NUM_ROWS] = ["Osc 1", "Osc 2", "Osc 3"];
 
@@ -101,7 +106,7 @@ pub(super) fn lfo_pane(
         ui.vertical(|ui| {
             let width = column_width(ui);
             ui.set_width(width);
-            pane_heading(ui, "LFO -> Osc").finish(ui, ui.max_rect().right());
+            pane_heading(ui, lfo_heading()).finish(ui, ui.max_rect().right());
             shape_matrix(ui, c);
             ui.separator();
             knob_rows(ui, c, salt, width);
@@ -167,7 +172,7 @@ fn column_width(ui: &egui::Ui) -> f32 {
         + target_dropdown_width(ui)
         + KnobSize::M.px()
         + 2.0 * gap;
-    pane_heading_width(ui, "LFO -> Osc")
+    pane_heading_width(ui, &lfo_heading())
         .max(matrix)
         .max(knobs)
         .max(row)
@@ -194,8 +199,8 @@ fn shape_matrix(ui: &mut egui::Ui, c: &[effects::EffectControl]) {
     });
 }
 
-/// Rate, fade in, fade out in three equal columns; then jitter under rate
-/// and Retrig over Sync centred between the fades.
+/// Rate, fade in, fade out in three equal columns; under them phase and
+/// jitter; then Free / Sync and Retrig on one row.
 fn knob_rows(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize, width: f32) {
     let column = (width - 2.0 * ui.spacing().item_spacing.x) / 3.0;
     let centred = egui::Layout::top_down(egui::Align::Center);
@@ -215,43 +220,59 @@ fn knob_rows(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize, width
         }
     });
     ui.horizontal_top(|ui| {
+        // Phase under rate, jitter under fade in.
         ui.allocate_ui_with_layout(egui::vec2(column, 0.0), centred, |ui| {
-            if let Some(jitter) = find(c, "Osc LFO Jitter") {
-                labeled_knob_m(
-                    ui,
-                    "jitter",
-                    (salt, "lfo_jitter"),
-                    jitter,
-                    percent_of_control(jitter),
-                );
+            if let Some(phase) = find(c, "Osc LFO Phase") {
+                let format = KnobFormat::Raw {
+                    decimals: 0,
+                    suffix: " %",
+                };
+                ui.vertical(|ui| {
+                    ui.label("phase");
+                    let id = egui::Id::new((salt, "lfo_phase"));
+                    pan_knob_control_ui(ui, id, phase, KnobSize::M, format).on_hover_text(
+                        "Phase: where in its cycle the LFO starts, up to half a cycle either way",
+                    );
+                });
             }
         });
-        // The two fade columns together, so the pills sit centred between
-        // the fade knobs.
-        let pair = 2.0 * column + ui.spacing().item_spacing.x;
-        ui.allocate_ui_with_layout(egui::vec2(pair, 0.0), centred, |ui| {
-            let pill = pill_width_padded(
-                ui,
-                &["Retrig", "Sync"],
-                &egui::FontId::proportional(crate::UI_FONT_SIZE),
-                2.0 * MOD_PILL_PAD,
-                0.0,
-            )
-            .ceil();
-            ui.spacing_mut().item_spacing.y = MOD_GRID_GAP;
-            if let Some(retrig) = find(c, "Osc LFO Retrig") {
-                toggle_pill(ui, retrig, "Retrig", pill).on_hover_text(
-                    "On: each note starts the LFO from its beginning. Off: every note joins one \
-                     running LFO",
-                );
-            }
-            if let Some(sync) = find(c, "Osc LFO Sync") {
-                toggle_pill(ui, sync, "Sync", pill)
-                    .on_hover_text("On: the rate is a note division of the song tempo");
+        ui.allocate_ui_with_layout(egui::vec2(column, 0.0), centred, |ui| {
+            if let Some(jitter) = find(c, "Osc LFO Jitter") {
+                ui.vertical(|ui| {
+                    ui.label("jitter");
+                    let id = egui::Id::new((salt, "lfo_jitter"));
+                    knob_control_ui(ui, id, jitter, KnobSize::M, percent_of_control(jitter))
+                        .on_hover_text(JITTER_HOVER);
+                });
             }
         });
     });
+    // Free / Sync and Retrig on one row, the Mod section's small pills.
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = MOD_GRID_GAP;
+        let font = egui::FontId::proportional(crate::UI_FONT_SIZE);
+        let pill = pill_width_padded(ui, &["Free", "Sync"], &font, 2.0 * MOD_PILL_PAD, 0.0).ceil();
+        if let Some(sync) = find(c, "Osc LFO Sync") {
+            control_choice_pill(ui, sync, 0, "Free", pill)
+                .on_hover_text("The rate in Hz, whatever the song's tempo");
+            control_choice_pill(ui, sync, 1, "Sync", pill)
+                .on_hover_text("The rate a note division of the song tempo");
+        }
+        ui.add_space((column - 2.0 * pill).max(0.0));
+        if let Some(retrig) = find(c, "Osc LFO Retrig") {
+            let width = pill_width_padded(ui, &["Retrig"], &font, 2.0 * MOD_PILL_PAD, 0.0).ceil();
+            toggle_pill(ui, retrig, "Retrig", width).on_hover_text(
+                "On: each note starts the LFO from its beginning. Off: every note joins one \
+                 running LFO",
+            );
+        }
+    });
 }
+
+/// What Jitter does, on its knob's hover.
+const JITTER_HOVER: &str = "Jitter: sets each voice's LFO apart, so a chord's notes move \
+    differently. Up to 50 % each voice gets its own slight rate and phase; above that the \
+    voices spread evenly around the cycle, and toward 100 % their rates also wobble slowly";
 
 /// The rate knob, labelled above and without a value line: Hz while free,
 /// the division while synced, through the one `rate_control` the Delay and

@@ -220,6 +220,26 @@ fn a_stopped_song_runs_the_synced_lfo_at_the_division_s_rate() {
     assert!(difference_db(&free, &synced) < -80.0);
 }
 
+/// Phase +50 % reads the LFO half a cycle on: a Level row's tremolo
+/// runs opposite to the one at 0 (where one is loud the other is quiet).
+#[test]
+fn the_phase_knob_moves_the_lfo_half_a_cycle() {
+    let render = |phase: f64| {
+        let mut patch = one_row(OscTarget::Level, 100.0, true);
+        patch.insert(0, Ev::Param(PARAM_OSC_LFO_PHASE, phase));
+        let (l, _) = TestSynth::new().play(&patch, 48_000, 256);
+        window_rms(&l[4800..])
+    };
+    let (a, b) = (render(0.0), render(50.0));
+    let mean = |x: &[f64]| x.iter().sum::<f64>() / x.len() as f64;
+    let (ma, mb) = (mean(&a), mean(&b));
+    let covariance: f64 = a.iter().zip(&b).map(|(x, y)| (x - ma) * (y - mb)).sum();
+    assert!(
+        covariance < 0.0,
+        "the two tremolos move together: {covariance}"
+    );
+}
+
 /// The Division param indexes `LFO_DIVISIONS`: 1/4 is one beat, the
 /// default, and out-of-range values clamp to the ends.
 #[test]
