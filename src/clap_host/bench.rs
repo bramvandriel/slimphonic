@@ -1066,6 +1066,28 @@ fn bench_triadic_synth_voices() {
             None,
             16,
         ),
+        // The same with Jitter 1 and Osc 1's row on Chaos: per-row cursors
+        // and the analog settings remade every grid step.
+        (
+            "+ LFO Jitter, Chaos",
+            [
+                stacked_fm_at(0.8),
+                vec![
+                    ("Osc LFO Rate", 5.0),
+                    ("Osc LFO Retrig", 0.0),
+                    ("Osc LFO Jitter", 1.0),
+                    ("Osc 1 LFO Target", 1.0),
+                    ("Osc 1 LFO Depth", 50.0),
+                    ("Osc 2 LFO Target", 3.0),
+                    ("Osc 2 LFO Depth", 100.0),
+                    ("Osc 3 LFO Target", 4.0),
+                    ("Osc 3 LFO Depth", 60.0),
+                ],
+            ]
+            .concat(),
+            None,
+            16,
+        ),
         ("Rössler 1+2", chaos(Kind::Rossler), None, 16),
         // The combs (Filter Type 4 C1, 5 C1 twice, 6 C2), at Resonance 75;
         // a baseline from before them reads these types as something else.

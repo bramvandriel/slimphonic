@@ -156,6 +156,16 @@ Preset management"). The design, from its record (plan A and later):
   the heaviest patch with every row heard 1829 µs against 1792 without.
   Tests: `lfo.rs`'s and `lfo_tests.rs` (buffer sizes, reset, depth 0, each
   destination heard).
+  Jitter (U3c, param 63 "Osc LFO Jitter", 0..1, Aparillo's idea): each
+  row of each voice reads the LFO apart, a random rate share (up to 10 %)
+  and phase (up to half a cycle) per note up to 0.5, the phases moving to
+  an even spread over voices (note-on count mod 16) and rows (a third of a
+  cycle) toward 1, the rates wobbling slowly (0.3 Hz value noise, up to
+  15 %) from 0.75; a jittered row keys its own noise values. At 0 every
+  row reads the voice's cursor, and on Free every voice the same value
+  (`without_jitter_every_voice_reads_the_same_free_value`). The note's
+  draws come from its seed salted with `LFO_SEED_SALT`; a Mono/Legato
+  retrigger keeps them (`VoiceLfo::restart`).
   Per-frame work is done per frame, not per voice-frame: the vibrato and
   filter-LFO ratios fill buffers beside the LFO's, both SVF channels
   share one coefficient set, and a landed cutoff fade is evaluated once a

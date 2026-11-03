@@ -57,6 +57,7 @@
     "Osc 3 Unison Voices": 3.0,
     "Osc 3 Unison Width": 60.0,
     "Osc 3 Waveform": 3.0,
+    "Osc LFO Jitter": 0.0,
     "Osc LFO Phase In": 0.0,
     "Osc LFO Phase Out": 0.0,
     "Osc LFO Rate": 2.0,

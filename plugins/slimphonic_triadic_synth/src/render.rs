@@ -12,7 +12,7 @@ use envelope::{AdsrParams, Envelope};
 use crate::balance;
 use crate::comb::{CombKind, CombSettings, VoiceLines};
 use crate::dsp::{self, pan_gains, pow2, FadeSettings, NoiseState, Shape, FILTER_LP};
-use crate::lfo::{LfoShape, OscLfoSettings, OscMods, OscTarget, LFO_GRID};
+use crate::lfo::{LfoShape, OscLfoSettings, OscMods, OscTarget, JITTER_WOBBLE_HZ, LFO_GRID};
 use crate::params::*;
 use crate::voice::Voice;
 use crate::{AudioState, MAX_BLOCK_FRAMES};
@@ -234,6 +234,8 @@ impl AudioState {
             },
             target: std::array::from_fn(|o| OscTarget::from_value(p[osc_lfo_target(o)])),
             depth: std::array::from_fn(|o| p[osc_lfo_depth(o)] / 100.0),
+            jitter: p[PARAM_OSC_LFO_JITTER],
+            wobble_step: JITTER_WOBBLE_HZ * LFO_GRID as f64 / sr,
             free_base: self.osc_lfo_base,
             free_frames: (self.osc_lfo_frames - self.osc_lfo_base_frame) as f64,
         }

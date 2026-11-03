@@ -27,6 +27,7 @@ fn one_row(target: OscTarget, depth: f64, retrig: bool) -> Vec<Ev> {
 /// a phase-in, a chord.
 fn every_row(retrig: bool, shape: f64) -> Vec<Ev> {
     vec![
+        Ev::Param(PARAM_OSC_LFO_JITTER, if retrig { 0.0 } else { 0.9 }),
         Ev::Param(osc_level(1), 0.6),
         Ev::Param(osc_level(2), 0.5),
         Ev::Param(PARAM_UNISON_VOICES, 3.0),

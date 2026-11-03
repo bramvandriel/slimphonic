@@ -113,7 +113,9 @@ pub(crate) const PARAM_OSC_LFO_PHASE_OUT: usize = 56;
 /// depth (-100..100 %).
 pub(crate) const PARAM_OSC1_LFO_TARGET: usize = 57;
 pub(crate) const PARAM_OSC1_LFO_DEPTH: usize = 60;
-pub(crate) const PARAM_COUNT: usize = 63;
+/// How far each voice's and row's LFO runs apart (0..1, `lfo::VoiceLfo`).
+pub(crate) const PARAM_OSC_LFO_JITTER: usize = 63;
+pub(crate) const PARAM_COUNT: usize = 64;
 
 pub(crate) const fn osc_lfo_target(o: usize) -> usize {
     PARAM_OSC1_LFO_TARGET + o
@@ -377,6 +379,7 @@ pub(crate) static PARAM_SPECS: [ParamSpec; PARAM_COUNT] = [
     ParamSpec::in_module("LFO -> Osc", "Osc 1 LFO Depth", -100.0, 100.0, 0.0),
     ParamSpec::in_module("LFO -> Osc", "Osc 2 LFO Depth", -100.0, 100.0, 0.0),
     ParamSpec::in_module("LFO -> Osc", "Osc 3 LFO Depth", -100.0, 100.0, 0.0),
+    ParamSpec::in_module("LFO -> Osc", "Osc LFO Jitter", 0.0, 1.0, 0.0),
 ];
 
 /// The LFO -> Osc's Shape and Target ranges: one step per entry of

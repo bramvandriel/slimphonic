@@ -55,6 +55,7 @@ fn busy_patch() -> Vec<Ev> {
         Ev::Param(osc_lfo_depth(1), -80.0),
         Ev::Param(osc_lfo_target(2), 4.0),
         Ev::Param(osc_lfo_depth(2), 50.0),
+        Ev::Param(PARAM_OSC_LFO_JITTER, 0.8),
     ]
 }
 

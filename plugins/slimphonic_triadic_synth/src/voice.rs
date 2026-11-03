@@ -39,7 +39,7 @@ use xorshift::XorShift64Star;
 
 use crate::comb::CombVoice;
 use crate::dsp::{self, CutoffFade, NoiseState};
-use crate::lfo::VoiceLfo;
+use crate::lfo::{VoiceLfo, LFO_SEED_SALT};
 use crate::params::*;
 use crate::render::BlockSettings;
 use crate::AudioState;
@@ -488,7 +488,7 @@ impl AudioState {
         let voice = &mut self.voices[idx];
         voice.env.retrigger();
         voice.fade.start(fade_from, fade_raw);
-        voice.lfo = VoiceLfo::start();
+        voice.lfo.restart();
         voice.comb_onset = 0.0;
         voice.ramp_velocity(velocity as f32, frames);
     }
@@ -557,7 +557,7 @@ impl AudioState {
         }
         voice.temperature_draws = Draws::new(note_seed);
         voice.temperature = Drift::start(&mut voice.temperature_draws);
-        voice.lfo = VoiceLfo::start();
+        voice.lfo = VoiceLfo::start(analog_character::seed(&[note_seed, LFO_SEED_SALT]), age);
         // A fresh generator per note, made at the voice's next render.
         voice.chaos = [None; NUM_CHAOS_OSC];
         voice.fm_mean = [[1.0; 2]; NUM_CHAOS_OSC];

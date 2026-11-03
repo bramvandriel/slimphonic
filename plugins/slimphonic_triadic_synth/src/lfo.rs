@@ -25,6 +25,15 @@ use crate::params::NUM_OSC;
 pub(crate) const LFO_GRID: u32 = analog_character::DRIFT_STEP_FRAMES;
 /// A Fine destination at depth 100 % swings this many cents each way.
 const FINE_CENTS: f64 = 100.0;
+/// Jitter (see [`VoiceLfo`]): each row's rate off by up to this share,
+/// its phase by up to half a cycle, at Jitter 0.5; above 0.75 the rate
+/// also wobbles by up to [`JITTER_WOBBLE`] at [`JITTER_WOBBLE_HZ`].
+const JITTER_RATE: f64 = 0.1;
+const JITTER_WOBBLE: f64 = 0.15;
+pub(crate) const JITTER_WOBBLE_HZ: f64 = 0.3;
+/// Mixed into a note's seed for its LFO draws, so they are not the same
+/// numbers its analog temperature draws.
+pub(crate) const LFO_SEED_SALT: u64 = 0x004C_464F;
 
 /// What an LFO cursor plays. Sine, Triangle and Saw rise through 0 at
 /// phase 0; Square is mid-step there (the oscillators' PolyBLEP), high
@@ -93,13 +102,21 @@ impl LfoCursor {
     /// Square's jump over one step, so a stepped LFO does not click.
     #[inline]
     pub(crate) fn value(&self, shape: LfoShape, dt: f64) -> f64 {
+        self.value_salted(shape, dt, 0)
+    }
+
+    /// [`Self::value`] with the noise shapes' values keyed by `salt` too,
+    /// so a jittered row draws its own.
+    #[inline]
+    pub(crate) fn value_salted(&self, shape: LfoShape, dt: f64, salt: u64) -> f64 {
+        let key = self.cycle.wrapping_add(salt);
         let v = match shape {
             LfoShape::Sine => waveform_sample(BasicWave::Sine, self.phase, dt),
             LfoShape::Triangle => waveform_sample(BasicWave::Triangle, self.phase, dt),
             LfoShape::Saw => waveform_sample(BasicWave::Saw, self.phase, dt),
             LfoShape::Square => waveform_sample(BasicWave::Block, self.phase, dt),
-            LfoShape::SampleHold => hash_bipolar(self.cycle),
-            LfoShape::SmoothNoise => smooth_noise(self.cycle, self.phase),
+            LfoShape::SampleHold => hash_bipolar(key),
+            LfoShape::SmoothNoise => smooth_noise(key, self.phase),
         };
         v as f64
     }
@@ -176,6 +193,10 @@ pub(crate) struct OscLfoSettings {
     pub(crate) target: [OscTarget; NUM_OSC],
     /// -1..1.
     pub(crate) depth: [f64; NUM_OSC],
+    /// 0..1: how far each voice's rows run apart (see [`VoiceLfo`]).
+    pub(crate) jitter: f64,
+    /// The jitter wobble's clock step per grid point, in cycles.
+    pub(crate) wobble_step: f64,
     /// The shared Free cursor: where it was at its last rate change, and
     /// how many frames before this block's first that was. Reading it as
     /// base + frames × step (not by summing steps) gives the same position
@@ -222,8 +243,28 @@ impl OscMods {
 }
 
 /// One voice's LFO -> Osc state (see the top of this file).
+///
+/// Jitter: every row of every voice reads the LFO a little apart. Up to
+/// 0.5 its rate is off by a random share (up to [`JITTER_RATE`] at 0.5)
+/// and its phase by a random offset (up to half a cycle), both drawn per
+/// note; from 0.5 to 1 the phase offsets move to an even spread over the
+/// voices (by note-on count, 16 places) and the three rows (a third of a
+/// cycle apart), as in Sugar Bytes' Aparillo; from 0.75 the rates also
+/// wobble slowly. At 0 every row reads the voice's one cursor, and on Free
+/// every voice reads the same value.
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct VoiceLfo {
+    /// Per row, its draws for Jitter: a rate share and a phase, -1..1.
+    rate_draw: [f64; NUM_OSC],
+    phase_draw: [f64; NUM_OSC],
+    /// The voice's place in the even spread, 0..1.
+    spread: f64,
+    /// Per row, the cycles its rate offset has added up.
+    drift: [f64; NUM_OSC],
+    /// The rate wobble's clock, in its own cycles.
+    wobble_clock: f64,
+    /// Keys a jittered row's noise values.
+    salt: u64,
     /// Retrig: the voice's own cursor, one grid step ahead. Free: unused.
     cursor: LfoCursor,
     /// Free: how many cycles this voice trails the shared cursor (a
@@ -242,9 +283,62 @@ pub(crate) struct VoiceLfo {
 }
 
 impl VoiceLfo {
-    /// At note-on: every row at rest, the phase-in from 0.
-    pub(crate) fn start() -> Self {
-        Self::default()
+    /// At note-on: every row at rest, the phase-in from 0; its Jitter
+    /// drawn from the note's `seed`, its spread place from `note_count`
+    /// (the note-ons since the last Stop).
+    pub(crate) fn start(seed: u64, note_count: u64) -> Self {
+        let mut draws = analog_character::Draws::new(seed);
+        Self {
+            rate_draw: std::array::from_fn(|_| draws.bipolar()),
+            phase_draw: std::array::from_fn(|_| draws.bipolar()),
+            spread: (note_count % 16) as f64 / 16.0,
+            salt: seed,
+            ..Self::default()
+        }
+    }
+
+    /// Row `o`'s cursor: the voice's own (Jitter 0, or no Jitter on this
+    /// grid step), or moved by its rate drift and phase offset.
+    fn row_cursor(
+        &mut self,
+        cursor: &LfoCursor,
+        set: &OscLfoSettings,
+        o: usize,
+        advanced: f64,
+    ) -> LfoCursor {
+        let j = set.jitter;
+        if j <= 0.0 {
+            return *cursor;
+        }
+        let random = (2.0 * j).min(1.0);
+        let even = (2.0 * j - 1.0).max(0.0);
+        let wobble_amount = (4.0 * j - 3.0).max(0.0) * JITTER_WOBBLE;
+        let wobble = if wobble_amount > 0.0 {
+            let key = self
+                .salt
+                .wrapping_add(o as u64 * 7919)
+                .wrapping_add(self.wobble_clock as u64);
+            wobble_amount * smooth_noise(key, self.wobble_clock.fract()) as f64
+        } else {
+            0.0
+        };
+        self.drift[o] += advanced * (random * JITTER_RATE * self.rate_draw[o] + wobble);
+        let random_phase = 0.5 * random * self.phase_draw[o];
+        let even_phase = self.spread + o as f64 / NUM_OSC as f64;
+        let offset = random_phase + (even_phase - random_phase) * even;
+        cursor.shifted(offset + self.drift[o])
+    }
+
+    /// A Mono or Legato retrigger: the cursor and phase-in from the start,
+    /// the note's Jitter draws kept.
+    pub(crate) fn restart(&mut self) {
+        *self = Self {
+            rate_draw: self.rate_draw,
+            phase_draw: self.phase_draw,
+            spread: self.spread,
+            salt: self.salt,
+            ..Self::default()
+        };
     }
 
     /// The voice was released: the phase-out runs from here.
@@ -285,8 +379,11 @@ impl VoiceLfo {
             (self.fade + set.fade_in_step).min(1.0)
         };
         let grid = LFO_GRID as f64;
+        // How far the LFO moved for this voice this grid step, which a
+        // jittered row's rate offset scales.
+        let advanced = set.step * fade * grid;
         let cursor = if set.retrig {
-            self.cursor.advance(set.step * fade * grid);
+            self.cursor.advance(advanced);
             self.cursor
         } else {
             self.lag += set.step * (1.0 - fade) * grid;
@@ -294,7 +391,10 @@ impl VoiceLfo {
                 .shifted(set.step * (set.free_frames + frame as f64 + grid) - self.lag)
         };
         self.fade = fade;
-        let v = cursor.value(set.shape, set.step * grid);
+        if set.jitter > 0.0 {
+            self.wobble_clock += set.wobble_step;
+        }
+        let salt = if set.jitter > 0.0 { self.salt } else { 0 };
         for o in 0..NUM_OSC {
             let target = set.heard_target(o);
             if target != self.target[o] {
@@ -302,6 +402,12 @@ impl VoiceLfo {
                 self.from[o] = target.rest();
                 self.target[o] = target;
             }
+            if target == OscTarget::None {
+                self.to[o] = target.rest();
+                continue;
+            }
+            let row = self.row_cursor(&cursor, set, o, advanced);
+            let v = row.value_salted(set.shape, set.step * grid, salt);
             self.to[o] = target.applied(set.depth[o] * fade, v);
         }
         self.countdown = LFO_GRID;
@@ -415,6 +521,8 @@ mod tests {
             fade_out_step: 1.0,
             target: [target; NUM_OSC],
             depth: [depth; NUM_OSC],
+            jitter: 0.0,
+            wobble_step: 0.0,
             free_base: LfoCursor::default(),
             free_frames: 0.0,
         }
@@ -425,7 +533,7 @@ mod tests {
     #[test]
     fn a_row_moves_smoothly_between_grid_points() {
         let set = settings(true, OscTarget::Level, 1.0);
-        let mut lfo = VoiceLfo::start();
+        let mut lfo = VoiceLfo::start(1, 0);
         let mut last = 1.0;
         for f in 0..48_000 {
             lfo.step(&set, f % 256);
@@ -441,7 +549,7 @@ mod tests {
     fn a_phase_in_grows_the_depth_from_zero() {
         let mut set = settings(true, OscTarget::Pan, 1.0);
         set.fade_in_step = 1.0 / 750.0; // about a second at 48 kHz
-        let mut lfo = VoiceLfo::start();
+        let mut lfo = VoiceLfo::start(1, 0);
         let mut early: f64 = 0.0;
         let mut late: f64 = 0.0;
         for f in 0..96_000 {
@@ -455,5 +563,50 @@ mod tests {
             }
         }
         assert!(early < 0.15 && late > 0.9, "early {early}, late {late}");
+    }
+
+    /// Two voices' Pan rows over a second on the Free cursor at `jitter`.
+    fn two_voices(jitter: f64) -> (Vec<f64>, Vec<f64>) {
+        let mut set = settings(false, OscTarget::Pan, 1.0);
+        set.jitter = jitter;
+        set.wobble_step = JITTER_WOBBLE_HZ * LFO_GRID as f64 / 48_000.0;
+        let (mut a, mut b) = (VoiceLfo::start(11, 0), VoiceLfo::start(22, 8));
+        let (mut va, mut vb) = (Vec::new(), Vec::new());
+        for f in 0..48_000 {
+            a.step(&set, f % 256);
+            b.step(&set, f % 256);
+            va.push(a.to[0]);
+            vb.push(b.to[0]);
+        }
+        (va, vb)
+    }
+
+    /// Jitter 0 on Free: every voice reads the one cursor, the same value.
+    #[test]
+    fn without_jitter_every_voice_reads_the_same_free_value() {
+        let (a, b) = two_voices(0.0);
+        assert_eq!(a, b);
+    }
+
+    /// Some Jitter sets voices apart; at 1 two voices eight places apart in
+    /// the even spread sit half a cycle apart: a sine reads opposite values.
+    #[test]
+    fn jitter_sets_voices_apart_and_spreads_them_evenly_at_one() {
+        let (a, b) = two_voices(0.3);
+        assert_ne!(a, b);
+        let mut set = settings(false, OscTarget::Pan, 1.0);
+        set.jitter = 1.0;
+        let (mut x, mut y) = (VoiceLfo::start(5, 0), VoiceLfo::start(5, 8));
+        for f in 0..LFO_GRID as usize + 1 {
+            x.step(&set, f);
+            y.step(&set, f);
+        }
+        // Rate jitter has had one grid step to act, so nearly opposite.
+        assert!(
+            (x.to[0] + y.to[0]).abs() < 0.05,
+            "{} vs {}",
+            x.to[0],
+            y.to[0]
+        );
     }
 }
