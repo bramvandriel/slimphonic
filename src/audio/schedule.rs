@@ -50,6 +50,39 @@ pub struct SortedNotes<N> {
     pub(super) notes: Vec<N>,
     /// `max_end_beats[i]`: the latest `end_beat` among `notes[..=i]`.
     pub(super) max_end_beats: Vec<f64>,
+    /// Each note's end second under the last non-flat map a chase read it with.
+    end_secs: EndSecsCache,
+}
+
+/// A note's end second through the tempo map, remembered per note: a loop wrap re-chases every
+/// held note, and a map lookup costs far more than the read. Filled by the audio thread as it
+/// computes (the slots are preallocated by the GUI, so nothing allocates there), keyed by
+/// `TempoMap::cache_key` so a new map or publish misses and recomputes. One thread at a time
+/// renders a track, so a slot is never written twice at once. Not part of a `SortedNotes`'
+/// identity: a clone starts empty and every cache is equal.
+#[derive(Debug, Default)]
+struct EndSecsCache(Vec<[AtomicU64; 2]>);
+
+impl EndSecsCache {
+    fn with_len(len: usize) -> Self {
+        Self(
+            (0..len)
+                .map(|_| [AtomicU64::new(0), AtomicU64::new(0)])
+                .collect(),
+        )
+    }
+}
+
+impl Clone for EndSecsCache {
+    fn clone(&self) -> Self {
+        Self::with_len(self.0.len())
+    }
+}
+
+impl PartialEq for EndSecsCache {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
 }
 
 impl<N: NoteSpan> SortedNotes<N> {
@@ -63,10 +96,30 @@ impl<N: NoteSpan> SortedNotes<N> {
                 latest
             })
             .collect();
+        let end_secs = EndSecsCache::with_len(notes.len());
         Self {
             notes,
             max_end_beats,
+            end_secs,
         }
+    }
+
+    /// The song second of note `idx`'s end beat `end_beat`, the map's own answer bit for bit:
+    /// from the cache when this map filled it, else computed (and kept, on a non-flat map).
+    #[inline]
+    pub(super) fn end_secs_of(&self, idx: usize, end_beat: f64, song: &SongClock) -> f64 {
+        let key = song.map().cache_key();
+        let Some(slot) = self.end_secs.0.get(idx).filter(|_| key != 0) else {
+            return song.seconds_at(end_beat);
+        };
+        if slot[0].load(Ordering::Acquire) == key {
+            return f64::from_bits(slot[1].load(Ordering::Relaxed));
+        }
+        let secs = song.seconds_at(end_beat);
+        slot[0].store(0, Ordering::Relaxed);
+        slot[1].store(secs.to_bits(), Ordering::Relaxed);
+        slot[0].store(key, Ordering::Release);
+        secs
     }
 
     #[cfg(test)]
@@ -314,7 +367,7 @@ pub(super) fn schedule_segment(
                 continue;
             }
             let end_beat = start_beat + note.length_beats as f64;
-            let end_sample = song.frame_at_beat(end_beat);
+            let end_sample = song.frame_at_secs(notes.end_secs_of(idx, end_beat, song));
             let catch_up_onset = chase && end_sample > seg_start;
             if ordinary_onset || catch_up_onset {
                 let mut expressions = note.expressions;

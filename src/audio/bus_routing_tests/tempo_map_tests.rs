@@ -453,3 +453,53 @@ fn a_map_install_mid_take_keeps_earlier_frames_where_they_were() {
         "reading the old sample through the new map would have moved the frame"
     );
 }
+
+/// Held notes whose ends the loop-wrap chase reads, 16 of them.
+fn held_notes() -> Vec<PlacedMidiNote> {
+    (0..16)
+        .map(|k| note(40 + k as u8, k as f32 / 16.0 + 4.0, 3.3))
+        .collect()
+}
+
+#[test]
+fn a_notes_end_second_from_a_stale_or_foreign_cache_equals_a_fresh_computation() {
+    let notes = SortedNotes::new(held_notes());
+    let ramp = ramp_map();
+    let mut republished = ramp.clone();
+    republished.generation = 7;
+    let other = TempoMap::new(100.0, vec![segment(0.0, 16.0, 60.0, 200.0)]);
+    let flat = TempoMap::flat(133.0);
+    // The same cache is read under one map after another, and once more under the first.
+    for map in [&ramp, &ramp, &republished, &other, &flat, &ramp] {
+        let song = SongClock::new(map, SR);
+        for (idx, n) in notes.notes.iter().enumerate() {
+            let end_beat = f64::from(n.start_beat) + f64::from(n.length_beats);
+            let got = notes.end_secs_of(idx, end_beat, &song);
+            assert_eq!(got.to_bits(), map.seconds_at(end_beat).to_bits());
+        }
+    }
+}
+
+#[test]
+fn the_chase_on_a_ramp_allocates_nothing_once_the_cache_is_filled() {
+    // An instrument that records nothing: a recording one allocates in the test's own sink.
+    let track = TrackHandle::new(1);
+    track.set_instrument(Some(Box::new(ConstantInstrument)));
+    track.set_midi_notes(held_notes());
+    let harness = playing(vec![track]);
+    install(&harness, ramp_map());
+    harness.loop_range.store(4.0, 6.0);
+    let wrap_frame = frame_of(&ramp_map(), 6.0) as u64 - 100;
+    harness
+        .playhead_samples
+        .store(wrap_frame, Ordering::Relaxed);
+    let mut scratch = BlockScratch::new(BLOCK);
+    harness.render_into(&mut scratch); // warm-up
+    harness
+        .playhead_samples
+        .store(wrap_frame, Ordering::Relaxed);
+    let before = alloc_counter::thread_alloc_count();
+    harness.render_into(&mut scratch); // a wrap: chases the held notes
+    let after = alloc_counter::thread_alloc_count();
+    assert_eq!(before, after);
+}

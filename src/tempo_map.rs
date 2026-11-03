@@ -112,6 +112,9 @@ pub(crate) struct TempoMap {
     /// carry the one they were resolved with. Left out of the equality, so a republish of an
     /// equal map is skipped.
     pub generation: u64,
+    /// A hash of what the map plays (`hash_shape`), set where the segments are made: with the
+    /// generation it keys the notes' end-second caches. 0 for a flat map.
+    shape_id: u64,
 }
 
 impl PartialEq for TempoMap {
@@ -127,6 +130,7 @@ impl TempoMap {
             start_bpm,
             segments: Vec::new(),
             generation: 0,
+            shape_id: 0,
         }
     }
 
@@ -151,10 +155,26 @@ impl TempoMap {
     #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn new(start_bpm: f64, mut segments: Vec<Segment>) -> Self {
         fill_start_secs(&mut segments);
-        Self {
+        let mut map = Self {
             start_bpm,
             segments,
             generation: 0,
+            shape_id: 0,
+        };
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        map.hash_shape(&mut h);
+        std::hash::Hasher::write_u8(&mut h, 1);
+        map.shape_id = std::hash::Hasher::finish(&h);
+        map
+    }
+
+    /// Names this map's shape and publish for a cache of values it computed; never 0 (empty),
+    /// and 0 for a flat map, whose lookups are cheaper than a cache.
+    pub(crate) fn cache_key(&self) -> u64 {
+        if self.is_flat() {
+            0
+        } else {
+            (self.shape_id ^ self.generation.wrapping_mul(0x9E37_79B9_7F4A_7C15)) | 1
         }
     }
 
@@ -379,6 +399,12 @@ impl<'a> SongClock<'a> {
     #[inline]
     pub(crate) fn frame_at_beat(&self, beat: f64) -> i64 {
         time::frame_at_seconds(self.seconds_at(beat), self.sample_rate)
+    }
+
+    /// The frame of song second `secs`, as `frame_at_beat` rounds it.
+    #[inline]
+    pub(crate) fn frame_at_secs(&self, secs: f64) -> i64 {
+        time::frame_at_seconds(secs, self.sample_rate)
     }
 
     /// A length in frames: the difference of the two rounded edges.
