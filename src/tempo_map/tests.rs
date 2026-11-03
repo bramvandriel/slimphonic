@@ -311,3 +311,16 @@ fn a_cut_keeps_the_played_tempo_between_the_floor_and_the_ceiling() {
             && (PLAYED_BPM_FLOOR..=PLAYED_BPM_CEILING).contains(&s.to_bpm)
     }));
 }
+
+#[test]
+fn drawn_len_inverse_round_trips_on_a_ramp() {
+    for map in maps() {
+        for start in [0.0, 3.5, 14.0, 20.25, 33.0] {
+            for local in [0.25, 2.0, 7.5, 12.0] {
+                let end = start + map.drawn_len_beats(start, local);
+                let back = map.local_len_beats(start, end);
+                assert!((back - local).abs() < 1e-6, "{start} {local}: {back}");
+            }
+        }
+    }
+}

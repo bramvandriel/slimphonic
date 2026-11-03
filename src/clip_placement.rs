@@ -272,9 +272,134 @@ pub(crate) fn apply_resize<T: PlacedClip>(
     }
 }
 
+/// [`apply_resize`] for a sample clip under a tempo map. Its length and trim are seconds at
+/// the tempo of its start (position-only), so on a ramp the edge follows the pointer in the
+/// drawn beats and the stored values are rebuilt from seconds, read at the tempo where the
+/// clip then starts. A flat map is `apply_resize` unchanged.
+pub(crate) fn apply_resize_on_map<T: PlacedClip>(
+    instances: &mut [T],
+    state: &InstanceDragState,
+    delta_beats: f32,
+    grid: crate::span_edit::SnapGrid,
+    snap_enabled: bool,
+    map: &crate::tempo_map::TempoMap,
+) {
+    if map.is_flat() {
+        return apply_resize(instances, state, delta_beats, grid, snap_enabled);
+    }
+    let Some(inst) = instances.iter_mut().find(|c| c.id() == state.instance_id) else {
+        return;
+    };
+    let p = inst.placement_mut();
+    let start = f64::from(state.orig_start_beat);
+    let bpm = map.bpm_at(start);
+    let drawn = map.drawn_len_beats(start, f64::from(state.orig_length)) as f32;
+    match state.kind {
+        InstanceDragKind::ResizeRight => {
+            let drawn_state = InstanceDragState {
+                orig_length: drawn,
+                ..*state
+            };
+            let wanted =
+                resize_right_result(&drawn_state, delta_beats, grid, snap_enabled, f32::MAX);
+            let end = f64::from(state.orig_start_beat + wanted);
+            p.length = PlacementLength::Pinned(map.local_len_beats(start, end) as f32);
+        }
+        InstanceDragKind::ResizeLeft => {
+            let drawn_state = InstanceDragState {
+                orig_length: drawn,
+                ..*state
+            };
+            let (new_start, _, _) =
+                resize_left_result(&drawn_state, delta_beats, grid, snap_enabled);
+            let trim_secs = crate::time::seconds_at_beat(f64::from(state.orig_trim_start), bpm);
+            let len_secs = crate::time::seconds_at_beat(f64::from(state.orig_length), bpm);
+            let mut moved = map.secs_between(start, f64::from(new_start));
+            if state.content_bounded {
+                // The trim can't go below zero: no audio before the content's start.
+                moved = moved.max(-trim_secs);
+            }
+            let new_start = map.beat_at(map.seconds_at(start) + moved);
+            let new_bpm = map.bpm_at(new_start);
+            let trim = if state.content_bounded {
+                trim_secs + moved
+            } else {
+                trim_secs
+            };
+            p.start_beat = new_start as f32;
+            p.trim_start = crate::time::beat_at_seconds(trim, new_bpm) as f32;
+            p.length = PlacementLength::Pinned(crate::time::beat_at_seconds(
+                len_secs - moved,
+                new_bpm,
+            ) as f32);
+        }
+    }
+}
+
 #[cfg(test)]
 mod placement_tests {
     use super::*;
+
+    fn ramp_sample(start: f32, trim: f32, length: f32) -> crate::SampleClipInstance {
+        let mut inst = crate::SampleClipInstance {
+            id: 1,
+            sample_id: 1,
+            placement: Placement::at(start),
+            fade_in: Default::default(),
+            fade_out: Default::default(),
+            gain_db: 0.0,
+            stretch: crate::clip_mix::ClipStretch::Off,
+        };
+        inst.placement.trim_start = trim;
+        inst.placement.length = PlacementLength::Pinned(length);
+        inst
+    }
+
+    /// A trim drag of a sample clip under a ramp puts the edge on the pointer's beat: the drawn
+    /// end moves by the dragged beats, and a left drag keeps the drawn end and the audio in place.
+    #[test]
+    fn a_trim_drag_under_a_ramp_lands_where_the_pointer_is() {
+        let map = crate::tempo_map::test_ramp_map();
+        let grid = crate::span_edit::SnapGrid::new(1, crate::time_signature::TimeSignature::COMMON);
+        let drawn_end = |i: &crate::SampleClipInstance| {
+            let (s, l) = (
+                f64::from(i.placement.start_beat),
+                i.placement.effective_length(0.0),
+            );
+            s + map.drawn_len_beats(s, f64::from(l))
+        };
+        let mut list = vec![ramp_sample(2.0, 1.0, 5.0)];
+        let old_end = drawn_end(&list[0]);
+        let s = InstanceDragState::begin(&list[0], InstanceDragKind::ResizeRight, 5.0, None);
+        apply_resize_on_map(&mut list, &s, 3.0, grid, false, &map);
+        assert!((drawn_end(&list[0]) - (old_end + 3.0)).abs() < 1e-3);
+        assert_eq!(list[0].placement.start_beat, 2.0);
+
+        let mut list = vec![ramp_sample(2.0, 1.0, 5.0)];
+        let (old_end, old_audio) = (drawn_end(&list[0]), {
+            let p = &list[0].placement;
+            map.seconds_at(2.0)
+                - crate::time::seconds_at_beat(f64::from(p.trim_start), map.bpm_at(2.0))
+        });
+        let s = InstanceDragState::begin(&list[0], InstanceDragKind::ResizeLeft, 5.0, None);
+        apply_resize_on_map(&mut list, &s, 1.5, grid, false, &map);
+        let p = &list[0].placement;
+        assert!(
+            (f64::from(p.start_beat) - 3.5).abs() < 1e-3,
+            "{}",
+            p.start_beat
+        );
+        assert!((drawn_end(&list[0]) - old_end).abs() < 1e-3);
+        let audio = map.seconds_at(f64::from(p.start_beat))
+            - crate::time::seconds_at_beat(
+                f64::from(p.trim_start),
+                map.bpm_at(f64::from(p.start_beat)),
+            );
+        assert!(
+            (audio - old_audio).abs() < 1e-4,
+            "the audio stays where it was"
+        );
+    }
 
     /// A clip whose length is off the grid snaps by whichever edge is nearer a line; on
     /// the grid's length, or with Snap off, it is the start alone.

@@ -615,7 +615,7 @@ inventing a third way to shape new state.
   REAPER's "Beats (position only)" on the tempo map (`clip_mix::clip_frames`): it starts at
   `seconds_at(start_beat)`, its length, trim and fades are fixed in seconds at `bpm_at(start_beat)`
   (a `ToTempo` clip stretches by that ratio), and it is drawn to `beat_at(start + length)`
-  (`TempoMap::drawn_len_beats`); there is no audio stretching on a ramp. Readers of song time
+  (`TempoMap::drawn_len_beats`); there is no audio stretching on a ramp. The fade, trim and stretch drags put the edge on the pointer's beat through the map (`TempoMap::local_len_beats`, `secs_between`; `apply_resize_on_map`, `stretched_on_map`, `dragged_fade_secs_on_map`); a clip's `.mid` file carries the song's tempo changes from where the clip first sits (`midi_file::ClipTempo`, a ramp stepped within 0.5 BPM). Readers of song time
   take the map (`SlimphonicApp::song_map()`): the Export dialog's length line, Freeze's crop and
   digest (a changed map marks a freeze stale), a generated (LFO-macher) clip's render (cached per
   (tempo, length), rendered at `bpm_at(placement start)`) and Feel (milliseconds converted at

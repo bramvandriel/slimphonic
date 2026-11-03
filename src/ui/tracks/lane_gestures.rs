@@ -1,7 +1,7 @@
 //! What a press, drag and release on a track's lane does: clicks, the eraser, clip/fade/stretch drags, the hover cursor.
 
 use super::fade_handles::{
-    bend_tension, covered_strip_at, drag_status, dragged_fade_secs, gain_delta_db, hit_fade,
+    bend_tension, covered_strip_at, drag_status, dragged_fade_secs_on_map, gain_delta_db, hit_fade,
     hit_gain, hit_stretch, set_manual_secs, FadeDrag, FadeEdit, FadeEditKind, FadeGrab,
     FadeHandles, FadeSide, GainEdit, GainEditKind,
 };
@@ -770,13 +770,13 @@ fn fade_drag_continue(
             };
             let delta_beats =
                 f64::from((cur.x - press.x) / lane_rect.width() * row.view.visible_beats());
-            let secs = dragged_fade_secs(
+            let secs = dragged_fade_secs_on_map(
+                &row.libs.map,
                 drag.side,
                 drag.clip_start_beat,
                 drag.clip_end_beat,
                 drag.start_len_beats,
                 delta_beats,
-                row.libs.map.bpm_at(drag.clip_start_beat) as f32,
                 row.snap_grid(),
                 row.effective_snap,
             );
@@ -831,7 +831,8 @@ fn stretch_drag_continue(
     };
     let delta_beats = (cur.x - press.x) / lane_rect.width() * row.view.visible_beats();
     let snap = row.effective_snap;
-    let result = stretch_grips::stretched(&drag, delta_beats, row.snap_grid(), snap);
+    let result =
+        stretch_grips::stretched_on_map(&row.libs.map, &drag, delta_beats, row.snap_grid(), snap);
     stretch_grips::apply(inst, &drag, &result);
     let text = stretch_grips::readout(
         result.ratio,
@@ -914,12 +915,13 @@ pub(super) fn lane_drag_continue(
                 // the length, and either may stretch past the
                 // content (silence / the last value follows).
                 if is_sample_track {
-                    apply_resize(
+                    apply_resize_on_map(
                         &mut track.sample_instances,
                         &state,
                         delta_beats,
                         row.snap_grid(),
                         row.effective_snap,
+                        &row.libs.map,
                     );
                 } else {
                     apply_resize(

@@ -157,6 +157,52 @@ pub(crate) fn stretched(
     }
 }
 
+/// [`stretched`] through the tempo map. A sample clip's length and trim are seconds at the
+/// tempo of its start (position-only), so the dragged corner sets the new length in seconds
+/// between the pointer's beat and the fixed end, and the stored beats are read at the tempo
+/// where the clip then starts. A flat map is `stretched` unchanged.
+pub(crate) fn stretched_on_map(
+    map: &crate::tempo_map::TempoMap,
+    d: &StretchDrag,
+    delta_beats: f32,
+    grid: SnapGrid,
+    snap: bool,
+) -> Stretched {
+    if map.is_flat() || d.length <= 0.0 || d.ratio <= 0.0 {
+        return stretched(d, delta_beats, grid, snap);
+    }
+    let start = f64::from(d.start_beat);
+    let bpm = map.bpm_at(start);
+    let len_secs = crate::time::seconds_at_beat(f64::from(d.length), bpm);
+    let trim_secs = crate::time::seconds_at_beat(f64::from(d.trim_start), bpm);
+    let drawn = map.drawn_len_beats(start, f64::from(d.length)) as f32;
+    let end = d.start_beat + drawn;
+    let wanted_secs = match d.side {
+        GripSide::Right => {
+            let len = resize_right(d.start_beat, drawn, delta_beats, grid, snap, f32::MAX);
+            map.secs_between(start, f64::from(d.start_beat + len))
+        }
+        GripSide::Left => {
+            let new_start = resize_left(d.start_beat, drawn, delta_beats, grid, snap).0;
+            map.secs_between(f64::from(new_start), f64::from(end))
+        }
+    };
+    let ratio = (d.ratio * wanted_secs / len_secs)
+        .clamp(*STRETCH_RATIO_RANGE.start(), *STRETCH_RATIO_RANGE.end());
+    let k = ratio / d.ratio;
+    let new_start = match d.side {
+        GripSide::Right => start,
+        GripSide::Left => map.beat_at(map.seconds_at(f64::from(end)) - len_secs * k),
+    };
+    let new_bpm = map.bpm_at(new_start);
+    Stretched {
+        start_beat: new_start as f32,
+        trim_start: crate::time::beat_at_seconds(trim_secs * k, new_bpm) as f32,
+        length: crate::time::beat_at_seconds(len_secs * k, new_bpm) as f32,
+        ratio,
+    }
+}
+
 /// Writes `s` onto the dragged clip: an explicit ratio replaces ToTempo or Off.
 pub(crate) fn apply(inst: &mut SampleClipInstance, drag: &StretchDrag, s: &Stretched) {
     // Quantised, so the stored value is the one every reader resolves (exact in `f32`).
@@ -388,5 +434,44 @@ mod tests {
                 "ratio {ratio}"
             );
         }
+    }
+
+    #[test]
+    fn a_stretch_drag_under_a_ramp_lands_where_the_pointer_is() {
+        let map = crate::tempo_map::test_ramp_map();
+        let no_snap = grid();
+        let drawn_end = |start: f32, len: f32| {
+            f64::from(start) + map.drawn_len_beats(f64::from(start), f64::from(len))
+        };
+        let mut d = drag(GripSide::Right);
+        d.start_beat = 2.0;
+        d.length = 5.0;
+        d.trim_start = 1.0;
+        let old_end = drawn_end(d.start_beat, d.length);
+        let s = stretched_on_map(&map, &d, 3.0, no_snap, false);
+        assert_eq!(s.start_beat, 2.0);
+        let end = drawn_end(s.start_beat, s.length);
+        assert!((end - (old_end + 3.0)).abs() < 1e-3, "{end} vs {old_end}");
+        // The left grip moves the start to the pointer and keeps the drawn end.
+        let mut d = drag(GripSide::Left);
+        d.start_beat = 2.0;
+        d.length = 5.0;
+        d.trim_start = 1.0;
+        let old_end = drawn_end(d.start_beat, d.length);
+        let s = stretched_on_map(&map, &d, 4.0, no_snap, false);
+        assert!(
+            (f64::from(s.start_beat) - 6.0).abs() < 1e-3,
+            "{}",
+            s.start_beat
+        );
+        let end = drawn_end(s.start_beat, s.length);
+        assert!((end - old_end).abs() < 1e-3, "{end} vs {old_end}");
+        // Flat: unchanged.
+        let flat = crate::tempo_map::TempoMap::flat(100.0);
+        let d = drag(GripSide::Right);
+        assert_eq!(
+            stretched_on_map(&flat, &d, 4.0, no_snap, true),
+            stretched(&d, 4.0, no_snap, true)
+        );
     }
 }

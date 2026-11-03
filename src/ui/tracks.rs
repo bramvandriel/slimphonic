@@ -37,7 +37,9 @@ use super::window_placement::EditorWindow;
 use crate::app_clips::{ClipColor, ClipLibraries, SelectionOwner};
 use crate::app_freeze::FreezeAction;
 use crate::app_midi::tracks_placing;
-use crate::clip_placement::{apply_resize, InstanceDragKind, InstanceDragState, PlacedClip};
+use crate::clip_placement::{
+    apply_resize, apply_resize_on_map, InstanceDragKind, InstanceDragState, PlacedClip,
+};
 use crate::time_signature::TimeSignature;
 use crate::track_layout::{HeightState, HeightStep};
 use crate::{

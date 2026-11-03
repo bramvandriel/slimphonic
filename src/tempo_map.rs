@@ -297,6 +297,30 @@ impl TempoMap {
         self.beats_spanned(self.seconds_at(start_beat), secs)
     }
 
+    /// The song seconds between two beats (a flat map converts the length alone).
+    pub(crate) fn secs_between(&self, from_beat: f64, to_beat: f64) -> f64 {
+        if self.is_flat() {
+            time::seconds_at_beat(to_beat - from_beat, self.start_bpm)
+        } else {
+            self.seconds_at(to_beat) - self.seconds_at(from_beat)
+        }
+    }
+
+    /// A sample clip's stored length in beats at the tempo of `start_beat` for `secs` seconds
+    /// (the unit `drawn_len_beats` takes).
+    pub(crate) fn local_beats_of_secs(&self, start_beat: f64, secs: f64) -> f64 {
+        time::beat_at_seconds(secs, self.bpm_at(start_beat))
+    }
+
+    /// The inverse of `drawn_len_beats`: the stored length of a sample clip at `start_beat`
+    /// whose drawn end is `drawn_end_beat`. Flat: the beat difference, unchanged.
+    pub(crate) fn local_len_beats(&self, start_beat: f64, drawn_end_beat: f64) -> f64 {
+        if self.is_flat() {
+            return drawn_end_beat - start_beat;
+        }
+        self.local_beats_of_secs(start_beat, self.secs_between(start_beat, drawn_end_beat))
+    }
+
     /// The beat `secs` seconds before `beat`. A flat map subtracts in beats, as `time.rs`
     /// converts; otherwise it goes through seconds, so a ramp is followed.
     pub(crate) fn beat_before(&self, beat: f64, secs: f64) -> f64 {
