@@ -185,18 +185,18 @@ fn a_tempo_clip_dropped_on_a_lane_or_loaded_on_the_cursor_places_nothing() {
 }
 
 #[test]
-fn a_pasted_tempo_clip_skips_the_track_it_would_land_on() {
+fn a_pasted_tempo_clip_goes_to_the_row_and_never_to_the_track_it_was_selected_on() {
     let mut app = new_app();
     let track = app.add_automation_track();
     let knob = app.create_automation_clip(4.0);
     app.create_automation_instance(track, knob, 0.0);
     app.clip_selection
-        .single(crate::app_clips::SelectedClipInstance {
-            track_id: app.tracks[track].id,
-            kind: crate::ClipKind::Automation,
-            instance_id: app.tracks[track].automation_instances[0].id,
-        });
-    // The clipboard holds a tempo clip (only B2's row selection can copy one for real).
+        .single(crate::app_clips::SelectedClipInstance::on_track(
+            app.tracks[track].id,
+            crate::ClipKind::Automation,
+            app.tracks[track].automation_instances[0].id,
+        ));
+    // The clipboard holds a tempo clip (made one by changing the copied clip's kind).
     app.automation_library
         .iter_mut()
         .find(|c| c.id == knob)
@@ -204,8 +204,9 @@ fn a_pasted_tempo_clip_skips_the_track_it_would_land_on() {
         .kind = AutomationClipKind::Tempo;
     assert_eq!(app.copy_selected_clips(), 1);
     let (pasted, skipped) = app.paste_clips_at_playhead();
-    assert_eq!((pasted, skipped), (0, 1));
+    assert_eq!((pasted, skipped), (1, 0));
     assert_eq!(app.tracks[track].automation_instances.len(), 1);
+    assert_eq!(app.tempo_row.instances.len(), 1);
 }
 
 #[test]

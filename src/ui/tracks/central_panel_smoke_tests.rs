@@ -495,11 +495,11 @@ pub(super) fn clips_on_three_tracks(
         let track_id = app.tracks[row].id;
         let inst = app.tracks[row].midi_instances.last_mut().unwrap();
         inst.placement.length = crate::clip_placement::PlacementLength::Pinned(2.0);
-        sels.push(crate::app_clips::SelectedClipInstance {
+        sels.push(crate::app_clips::SelectedClipInstance::on_track(
             track_id,
-            kind: ClipKind::Midi,
-            instance_id: inst.id,
-        });
+            ClipKind::Midi,
+            inst.id,
+        ));
     }
     app.loaded_clip = Some(crate::app_clips::LoadedClip::new(ClipRef::Midi(clip)));
     app.selection = crate::Selection::None;

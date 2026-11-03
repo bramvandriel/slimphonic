@@ -1,6 +1,8 @@
 //! Test-only: the tempo row in the Tracks pane through real frames and pointer input.
 
-use super::central_panel_smoke_tests::{both_panes, click, drag_with, frame, layout_at, view_of};
+use super::central_panel_smoke_tests::{
+    both_panes, click, click_with, drag_with, frame, key, layout_at, view_of,
+};
 use super::tempo_row::height_button_rect_of;
 use super::*;
 use crate::automation::tempo::percent_of_bpm;
@@ -315,4 +317,255 @@ fn dragging_the_start_tempo_triangle_sets_the_tempo_in_one_undo_step_and_asks_to
     assert!(app.tempo_row.instances.is_empty(), "no clip was made");
     app.undo();
     assert_eq!(app.tempo_bpm, 120.0);
+}
+
+// Selecting and editing the row's clips like any lane's.
+
+/// Ctrl held, `key` pressed and released in one frame.
+fn ctrl_key(app: &mut SlimphonicApp, ctx: &egui::Context, key: egui::Key) {
+    let event = |pressed| egui::Event::Key {
+        key,
+        physical_key: Some(key),
+        pressed,
+        repeat: false,
+        modifiers: egui::Modifiers::COMMAND,
+    };
+    let input = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(1200.0, 700.0),
+        )),
+        modifiers: egui::Modifiers::COMMAND,
+        events: vec![event(true), event(false)],
+        ..Default::default()
+    };
+    let _ = ctx.run(input, |ctx| {
+        app.draw_central_panel(ctx);
+    });
+}
+
+/// Off the flat curve, which a press on would bend instead.
+const OFF_CURVE: egui::Vec2 = egui::vec2(0.0, 12.0);
+
+fn row_clip_point(app: &SlimphonicApp, probe: &TracksLayoutProbe, beat: f32) -> egui::Pos2 {
+    lane_point(app, probe, beat) + OFF_CURVE
+}
+
+fn on_row(app: &SlimphonicApp) -> Vec<crate::app_clips::SelectedClipInstance> {
+    app.tempo_row
+        .instances
+        .iter()
+        .map(|i| crate::app_clips::SelectedClipInstance::on_tempo_row(i.id))
+        .collect()
+}
+
+/// A tempo clip on the row at `beat` and, on an Automation track, a knob clip at the same beat.
+fn row_and_track_clips(beat: f32) -> (SlimphonicApp, egui::Context, usize) {
+    let (mut app, ctx) = app_with_track();
+    let track = app.add_automation_track();
+    let tempo = tempo_clip(&mut app, AutomationClipKind::Tempo, 50.0);
+    place(&mut app, tempo, beat);
+    let knob = app.create_automation_clip(4.0);
+    app.create_automation_instance(track, knob, beat);
+    (app, ctx, track)
+}
+
+fn track_clip_point(
+    app: &SlimphonicApp,
+    probe: &TracksLayoutProbe,
+    track: usize,
+    beat: f32,
+) -> egui::Pos2 {
+    let lane = probe.rows[track].1;
+    egui::pos2(view_of(app).beat_to_x(lane, beat), lane.center().y)
+}
+
+#[test]
+fn a_click_selects_a_tempo_clip_and_delete_removes_it() {
+    let (mut app, ctx) = app_with_track();
+    let clip = tempo_clip(&mut app, AutomationClipKind::Tempo, 50.0);
+    place(&mut app, clip, 0.0);
+    let probe = layout_at(&mut app, &ctx, 1200.0);
+    let at = row_clip_point(&app, &probe, 2.0);
+    click(&mut app, &ctx, at);
+    assert_eq!(app.clip_selection.len(), 1);
+    assert_eq!(app.clip_selection.focus(), on_row(&app).first().copied());
+    let outlined = shapes(&mut app, &ctx).iter().any(|s| {
+        matches!(s, egui::Shape::Rect(r) if r.stroke.color == theme::palette().selection_stroke)
+    });
+    assert!(outlined, "the selected stroke is drawn");
+
+    let depth = app.app_undo_stack.len();
+    frame(&mut app, &ctx, key(egui::Key::Delete));
+    assert!(app.tempo_row.instances.is_empty());
+    assert!(app.clip_selection.is_empty());
+    assert_eq!(app.app_undo_stack.len(), depth + 1, "one undo step");
+    app.undo();
+    assert_eq!(app.tempo_row.instances.len(), 1);
+}
+
+#[test]
+fn ctrl_c_ctrl_v_pastes_a_tempo_clip_onto_the_row_and_a_knob_clip_onto_the_track() {
+    let (mut app, ctx, track) = row_and_track_clips(4.0);
+    let probe = layout_at(&mut app, &ctx, 1200.0);
+    let at = row_clip_point(&app, &probe, 6.0);
+    click(&mut app, &ctx, at);
+    let on_track = track_clip_point(&app, &probe, track, 6.0);
+    click_with(
+        &mut app,
+        &ctx,
+        on_track,
+        egui::PointerButton::Primary,
+        egui::Modifiers::COMMAND,
+    );
+    assert_eq!(app.clip_selection.len(), 2);
+    ctrl_key(&mut app, &ctx, egui::Key::C);
+    assert_eq!(app.clip_clipboard.len(), 2);
+
+    app.focus_track(track);
+    app.playhead_beats = 16.0;
+    let depth = app.app_undo_stack.len();
+    ctrl_key(&mut app, &ctx, egui::Key::V);
+    let starts = |list: &[crate::AutomationClipInstance]| {
+        let mut v: Vec<f32> = list.iter().map(|i| i.start_beat).collect();
+        v.sort_by(f32::total_cmp);
+        v
+    };
+    assert_eq!(starts(&app.tempo_row.instances), vec![4.0, 16.0]);
+    assert_eq!(
+        starts(&app.tracks[track].automation_instances),
+        vec![4.0, 16.0]
+    );
+    assert_eq!(app.app_undo_stack.len(), depth + 1, "one undo step");
+    assert_eq!(app.clip_selection.len(), 2, "the copies are selected");
+    // The tempo clip never lands on a track, whatever row is selected.
+    assert!(app.tracks[track].automation_instances.iter().all(|i| app
+        .automation_library
+        .iter()
+        .any(|c| c.id == i.clip_id && c.kind == AutomationClipKind::Knob)));
+}
+
+#[test]
+fn ctrl_d_duplicates_a_tempo_clip_on_the_row() {
+    let (mut app, ctx) = app_with_track();
+    let clip = tempo_clip(&mut app, AutomationClipKind::Tempo, 50.0);
+    place(&mut app, clip, 0.0);
+    let probe = layout_at(&mut app, &ctx, 1200.0);
+    let at = row_clip_point(&app, &probe, 2.0);
+    click(&mut app, &ctx, at);
+    let depth = app.app_undo_stack.len();
+    ctrl_key(&mut app, &ctx, egui::Key::D);
+    assert_eq!(app.tempo_row.instances.len(), 2);
+    assert!(app.tempo_row.instances.iter().all(|i| i.clip_id == clip));
+    assert_eq!(app.tempo_row.instances[1].start_beat, 4.0);
+    assert_eq!(app.app_undo_stack.len(), depth + 1, "one undo step");
+    assert_eq!(app.clip_selection.len(), 1);
+    assert_eq!(
+        app.clip_selection.focus().map(|s| s.instance_id),
+        Some(app.tempo_row.instances[1].id),
+        "the copy is selected"
+    );
+}
+
+/// A box from empty row lane to the middle of the track's lane, taking both clips.
+fn box_both(app: &mut SlimphonicApp, ctx: &egui::Context, track: usize) {
+    let probe = layout_at(app, ctx, 1200.0);
+    let from = lane_point(app, &probe, 1.0);
+    let to = track_clip_point(app, &probe, track, 12.0);
+    drag_with(app, ctx, from, to, egui::Modifiers::NONE);
+}
+
+#[test]
+fn a_box_selection_takes_tempo_clips_and_track_clips_together() {
+    let (mut app, ctx, track) = row_and_track_clips(4.0);
+    box_both(&mut app, &ctx, track);
+    let members = app.selection_members();
+    assert_eq!(members.len(), 2, "{members:?}");
+    assert!(members.iter().any(|m| m.0 == LaneOwner::TempoRow));
+    assert!(members.iter().any(|m| m.0 == LaneOwner::Track(track)));
+}
+
+#[test]
+fn a_set_move_moves_row_and_track_members_in_time() {
+    let (mut app, ctx, track) = row_and_track_clips(4.0);
+    box_both(&mut app, &ctx, track);
+    assert_eq!(app.clip_selection.len(), 2);
+    let probe = layout_at(&mut app, &ctx, 1200.0);
+    let from = row_clip_point(&app, &probe, 6.0);
+    let to = row_clip_point(&app, &probe, 10.0);
+    let depth = app.app_undo_stack.len();
+    drag_with(&mut app, &ctx, from, to, egui::Modifiers::NONE);
+    let row_start = app.tempo_row.instances[0].start_beat;
+    let track_start = app.tracks[track].automation_instances[0].start_beat;
+    assert!(row_start > 4.0, "{row_start}");
+    assert_eq!(
+        row_start, track_start,
+        "each member moved by the same travel"
+    );
+    assert_eq!(app.tempo_row.instances.len(), 1);
+    assert_eq!(app.tracks[track].automation_instances.len(), 1);
+    assert_eq!(app.app_undo_stack.len(), depth + 1, "one undo step");
+    app.undo();
+    assert_eq!(app.tempo_row.instances[0].start_beat, 4.0);
+    assert_eq!(app.tracks[track].automation_instances[0].start_beat, 4.0);
+}
+
+/// Shift+right-click (the placement's menu where right-click deletes) at `pos`.
+fn shift_right_click(app: &mut SlimphonicApp, ctx: &egui::Context, pos: egui::Pos2) {
+    click_with(
+        app,
+        ctx,
+        pos,
+        egui::PointerButton::Secondary,
+        egui::Modifiers::SHIFT,
+    );
+}
+
+/// Opens the menu on the row's clip at `beat` and clicks its entry `n` of 3.
+fn pick_menu_entry(app: &mut SlimphonicApp, ctx: &egui::Context, beat: f32, n: f32) {
+    let probe = layout_at(app, ctx, 1200.0);
+    let at = row_clip_point(app, &probe, beat);
+    shift_right_click(app, ctx, at);
+    let menu = app.dialogs.clip_menu.clone().expect("the menu opened");
+    assert_eq!(menu.owner, LaneOwner::TempoRow);
+    let rect = ctx
+        .memory(|m| m.area_rect(egui::Id::new("placed_clip_menu")))
+        .expect("the menu was drawn");
+    let at = egui::pos2(
+        rect.left() + 12.0,
+        rect.top() + rect.height() * (n * 2.0 - 1.0) / 6.0,
+    );
+    click(app, ctx, at);
+    frame(app, ctx, Vec::new());
+}
+
+#[test]
+fn the_clip_menu_on_a_tempo_clip_opens_renames_and_removes() {
+    let (mut app, ctx) = app_with_track();
+    let clip = tempo_clip(&mut app, AutomationClipKind::Tempo, 50.0);
+    place(&mut app, clip, 0.0);
+    // Open.
+    pick_menu_entry(&mut app, &ctx, 2.0, 1.0);
+    assert!(
+        app.automation_library
+            .iter()
+            .find(|c| c.id == clip)
+            .unwrap()
+            .show_editor,
+        "Open shows the clip's editor"
+    );
+    app.close_editor();
+    // Rename.
+    pick_menu_entry(&mut app, &ctx, 2.0, 2.0);
+    assert!(
+        app.renames.clip_rename.is(&ClipRef::Automation(clip)),
+        "Rename starts"
+    );
+    app.renames.clip_rename.finish();
+    // Remove.
+    let depth = app.app_undo_stack.len();
+    pick_menu_entry(&mut app, &ctx, 2.0, 3.0);
+    assert!(app.tempo_row.instances.is_empty());
+    assert!(app.dialogs.clip_menu.is_none());
+    assert_eq!(app.app_undo_stack.len(), depth + 1, "one undo step");
 }

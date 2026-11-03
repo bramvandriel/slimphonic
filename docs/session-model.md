@@ -637,12 +637,15 @@ inventing a third way to shape new state.
 
   **Clip selection.** `app.clip_selection` is an
   `selection::IdSelection<SelectedClipInstance>` (`SelectedClipInstance` =
-  track id, kind, instance id): the ids in click order with an anchor, the
+  owner (`SelectionOwner`: a track id, or the tempo row), kind, instance id): the ids in click order with an anchor, the
   last the focus. The validated getter keeps its old name,
   `selected_clip_instance()`, and returns the focus; the selection is independent of
   `loaded_clip` (a click on a clip still loads it for stamping, but a box
-  select or Ctrl+A shows and acts on its clips with nothing loaded); `clip_selection_resolved()` yields every member that still
-  exists, dropping stale ids. The click rules are the control scheme's
+  select or Ctrl+A shows and acts on its clips with nothing loaded); `selection_members()` yields every member that still
+  exists (tracks and the tempo row, as `LaneOwner`), dropping stale ids, and `clip_selection_resolved()`
+  only those on tracks. The tempo row's clips select, box-select, delete, copy, duplicate and move
+  like any lane's; a paste puts tempo kinds on the row and knob clips on the selected track
+  (`AutomationClipKind::fits`). The click rules are the control scheme's
   (`click_mods`), the same four as `track_selection::Selection::click`
   (Plain selects one, Toggle adds or removes, Range replaces by the clips
   in the box between the anchor and the clicked clip, AddRange appends),

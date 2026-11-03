@@ -2216,6 +2216,8 @@ Added the same evening: a `manual-link` entry
   stays open; "Show/Hide tempo row"), the draggable start-tempo triangle (one undo step per
   drag), the field's rule (stopped: the tempo at the playhead without adjustments; playing: the
   tempo heard) and the restretch dialog asked for start-tempo edits only (once per Tap run,
-  never for a row edit). Not built: clip selection, copy and paste on the tempo row (a
-  follow-up), and everything in the plan's section 10 (audio stretching, rubato, meter changes
+  never for a row edit). The row's clips take part in the clip selection (click, box, Delete,
+  Ctrl+C/X/V/D, set moves, the placed clip's menu; `SelectionOwner::TempoRow`; a paste sends tempo
+  kinds to the row and knob clips to the selected track by `AutomationClipKind::fits`). Not built:
+  everything in the plan's section 10 (audio stretching, rubato, meter changes
   along the song, per-track tempo, tempo from plugins).

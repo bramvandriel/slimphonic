@@ -3,6 +3,8 @@
 //! row and tempo clips off every track lane, and what the row's gestures do (`ui/tracks/tempo_row.rs`
 //! draws it and returns them).
 
+use crate::app_clips::SelectedClipInstance;
+use crate::app_state::RowSetDrag;
 use crate::automation::tempo::{self, PlacedTempoRow};
 use crate::automation::{AutomationClipKind, AutomationPoint, PlacedAutomationClip};
 use crate::clip_placement::Placement;
@@ -251,10 +253,23 @@ impl SlimphonicApp {
         if let Some(step) = out.height_step {
             self.step_tempo_row_height(step);
         }
+        if let Some((sel, mods)) = out.clip_click {
+            self.click_clip(sel, mods);
+        }
+        if out.clear_selection {
+            self.clip_selection.clear();
+        }
+        if out.clip_menu.is_some() {
+            self.dialogs.clip_menu = out.clip_menu;
+        }
         let (place, lane): (Vec<_>, Vec<_>) = out
             .lane
             .into_iter()
             .partition(|a| matches!(a, LaneAction::PlaceNew { .. }));
+        let lane = lane
+            .into_iter()
+            .filter(|action| !self.drag_row_set(action))
+            .collect();
         self.apply_lane_actions(lane);
         for action in place {
             if let LaneAction::PlaceNew { beat } = action {
@@ -268,6 +283,60 @@ impl SlimphonicApp {
                 self.drop_on_tempo_row(payload, beat, effective_snap);
             }
         }
+    }
+
+    /// A body drag of a row clip that sits in a selection of several moves the whole set in time
+    /// (each member stays on its own lane): the press decides it, every frame of the drag then
+    /// puts the members at their planned starts plus the dragged clip's travel. Returns whether
+    /// `action` was taken; a lone clip's drag is left to `apply_lane_actions`.
+    fn drag_row_set(&mut self, action: &LaneAction) -> bool {
+        let LaneAction::Body {
+            owner: LaneOwner::TempoRow,
+            instance_id,
+            grab_offset_beats,
+            start_beat,
+            first_frame,
+            copy,
+        } = action
+        else {
+            return false;
+        };
+        if *first_frame {
+            self.tempo_row.set_drag =
+                self.begin_row_set_drag(*instance_id, *copy, *grab_offset_beats);
+        }
+        let plan = match &self.tempo_row.set_drag {
+            RowSetDrag::Alone => return false,
+            RowSetDrag::Refused => return true,
+            RowSetDrag::Moving(plan) => plan.clone(),
+        };
+        self.shift_set(&plan, plan.delta_to_start(*start_beat));
+        true
+    }
+
+    /// The press of a row clip's body drag: the set it carries, as one undo step (with the copy
+    /// modifier the whole set is copied in place and the copies are carried).
+    fn begin_row_set_drag(&mut self, instance_id: u64, copy: bool, grab: f32) -> RowSetDrag {
+        let pressed = SelectedClipInstance::on_tempo_row(instance_id);
+        let Some(plan) = self.dragged_set_of(pressed, grab) else {
+            return RowSetDrag::Alone;
+        };
+        if self.set_touches_frozen_track(&plan) {
+            return RowSetDrag::Refused;
+        }
+        let dragged = if copy {
+            let Some(copy_id) = self.duplicate_selection_for_drag(pressed) else {
+                return RowSetDrag::Alone;
+            };
+            // No drop follows on the row.
+            self.duplicating_instance = None;
+            SelectedClipInstance::on_tempo_row(copy_id)
+        } else {
+            self.push_app_undo();
+            pressed
+        };
+        self.dragged_set_of(dragged, grab)
+            .map_or(RowSetDrag::Alone, RowSetDrag::Moving)
     }
 
     /// A Browser clip let go over the tempo row at `beat`: a tempo or adjustment clip is

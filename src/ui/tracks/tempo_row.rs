@@ -4,10 +4,12 @@
 //! `automation_lane_gestures` with `LaneOwner::TempoRow`.
 
 use super::*;
+use crate::app_clips::SelectedClipInstance;
 use crate::automation::tempo::{bpm_of_percent, percent_of_bpm};
 use crate::lane_owner::LaneOwner;
 use crate::tempo_map::TempoMap;
 use crate::time::TEMPO_RANGE;
+use crate::track_selection::ClickMods;
 use crate::ui::editor_profile::EditorProfile;
 use crate::ui::widgets::round_step_button;
 
@@ -38,6 +40,10 @@ pub(crate) struct TempoRowView<'a> {
     pub pointer_released: bool,
     /// What is being dragged out of the Browser, if anything.
     pub dragging: Option<&'a DragPayload>,
+    /// The row's placements the clip selection holds (instance ids).
+    pub selected: Vec<u64>,
+    /// The Tracks pane's box selection, which a press on empty lane starts.
+    pub select_box: crate::ui::SelectBox,
     pub eraser: Option<EraserStroke>,
 }
 
@@ -50,6 +56,12 @@ pub(crate) struct TempoRowOutput {
     pub drop_at: Option<f32>,
     /// The start-tempo triangle: where it is dragged to this frame, if it is.
     pub start_tempo: Option<StartTempoDrag>,
+    /// A click on a placement, with the selection modifiers.
+    pub clip_click: Option<(crate::app_clips::SelectedClipInstance, ClickMods)>,
+    /// A click on empty lane, or the eraser's press: the clip selection ends.
+    pub clear_selection: bool,
+    /// A right-click (where it means the menu) on a placement.
+    pub clip_menu: Option<ClipMenu>,
 }
 
 /// A drag of the start-tempo triangle.
@@ -131,6 +143,7 @@ pub(crate) fn draw_tempo_row(ui: &mut egui::Ui, v: &TempoRowView<'_>) -> TempoRo
     if show_content {
         draw_played_tempo(&lane_painter, v, lane);
     }
+    draw_selection_outlines(&lane_painter, v, lane);
     draw_playhead(&lane_painter, lane, v.playhead_beats, v.view, v.playing);
 
     drop_target(ui, v, lane, &mut out);
@@ -147,7 +160,7 @@ pub(crate) fn draw_tempo_row(ui: &mut egui::Ui, v: &TempoRowView<'_>) -> TempoRo
             grid: v.grid,
             snap: v.snap,
         };
-        out.lane = automation_lane_gestures(
+        let actions = automation_lane_gestures(
             ui,
             &response,
             &LaneOwner::TempoRow,
@@ -155,12 +168,107 @@ pub(crate) fn draw_tempo_row(ui: &mut egui::Ui, v: &TempoRowView<'_>) -> TempoRo
             &geo,
             v.eraser,
         );
+        let point_menu_opened = actions
+            .iter()
+            .any(|a| matches!(a, LaneAction::PointMenuOpened));
+        out.lane = take_selection_gestures(ui, v, actions, &mut out);
+        clip_menu_gesture(ui, v, &response, lane, point_menu_opened, &mut out);
         // Over the lane, so a press on the triangle is its drag, not a clip gesture.
         if show_content {
             out.start_tempo = start_tempo_drag(ui, v, lane);
         }
     }
     out
+}
+
+/// The clip selection's gestures on the row, taken out of the lane's actions (the rest goes
+/// on to `apply_lane_actions`): a click on a placement or on empty lane, a press on empty
+/// lane (the box selection starts), and the eraser's press.
+fn take_selection_gestures(
+    ui: &egui::Ui,
+    v: &TempoRowView<'_>,
+    actions: Vec<LaneAction>,
+    out: &mut TempoRowOutput,
+) -> Vec<LaneAction> {
+    let mut rest = Vec::new();
+    for action in actions {
+        match action {
+            LaneAction::Click {
+                click, instance_id, ..
+            } if click.is_single() => match instance_id {
+                Some(id) => {
+                    let mods = ui.input(|i| crate::controls::current().click_mods(&i.modifiers));
+                    out.clip_click = Some((SelectedClipInstance::on_tempo_row(id), mods));
+                }
+                None => out.clear_selection = true,
+            },
+            LaneAction::EmptyPress { pos } => v.select_box.press(ui.ctx(), pos),
+            other => rest.push(other),
+        }
+    }
+    let erasing_press = ui.input(|i| {
+        i.pointer.button_pressed(egui::PointerButton::Secondary)
+            && crate::controls::current().eraser(true, &i.modifiers)
+    });
+    if erasing_press && ui.rect_contains_pointer(v.rect) {
+        out.clear_selection = true;
+    }
+    rest
+}
+
+/// A right-click on a placement where right-click means the menu: its menu (Open, Rename,
+/// Remove), as on a track lane. A click on a point took it for the point's menu.
+fn clip_menu_gesture(
+    ui: &egui::Ui,
+    v: &TempoRowView<'_>,
+    response: &egui::Response,
+    lane: egui::Rect,
+    point_menu_opened: bool,
+    out: &mut TempoRowOutput,
+) {
+    if !response.secondary_clicked() || point_menu_opened {
+        return;
+    }
+    let menu = ui.input(|i| {
+        crate::controls::current().rmb_on_item(&i.modifiers) == crate::controls::RmbAction::Menu
+    });
+    let Some(pos) = response.interact_pointer_pos().filter(|_| menu) else {
+        return;
+    };
+    let beat = v.view.x_to_beat(lane, pos.x);
+    let Some(id) = hit_test_body(v.instances, beat, |i| i.effective_length(v.library)) else {
+        return;
+    };
+    let Some(inst) = v.instances.iter().find(|i| i.id == id) else {
+        return;
+    };
+    let rect = automation_instance_rect(v.view, lane, inst, v.library)
+        .unwrap_or(egui::Rect::from_center_size(pos, egui::Vec2::ZERO));
+    out.clip_menu = Some(ClipMenu {
+        owner: LaneOwner::TempoRow,
+        kind: ClipKind::Automation,
+        instance_id: id,
+        clip: ClipRef::Automation(inst.clip_id),
+        pos,
+        rect,
+    });
+}
+
+/// The selected placements outlined in the selection colour, on top of their curves.
+fn draw_selection_outlines(painter: &egui::Painter, v: &TempoRowView<'_>, lane: egui::Rect) {
+    for inst in v.instances.iter().filter(|i| v.selected.contains(&i.id)) {
+        let len = inst.effective_length(v.library);
+        let rect = clip_box(
+            lane,
+            v.view.beat_to_x(lane, inst.start_beat),
+            v.view.beat_to_x(lane, inst.start_beat + len),
+        );
+        painter.rect_stroke(
+            rect,
+            2.0,
+            egui::Stroke::new(1.0_f32, theme::palette().selection_stroke),
+        );
+    }
 }
 
 /// "-" on a standard row, "+" on a collapsed one.

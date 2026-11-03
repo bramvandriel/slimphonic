@@ -223,7 +223,11 @@ fn delete_and_backspace_remove_the_selected_placement() {
             "{k:?} removes one placement"
         );
         assert!(app.selected_clip_instance().is_none());
-        let track = app.tracks.iter().find(|t| t.id == sel.track_id).unwrap();
+        let track = app
+            .tracks
+            .iter()
+            .find(|t| Some(t.id) == sel.track_id())
+            .unwrap();
         assert!(
             !track.midi_instances.iter().any(|c| c.id == sel.instance_id)
                 && !track

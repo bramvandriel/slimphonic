@@ -623,18 +623,18 @@ impl SlimphonicApp {
                 self.status_message = Some(gain_text(0.0));
             }
             GainEditKind::Shift(delta) => {
-                let dragged = crate::app_clips::SelectedClipInstance {
+                let dragged = crate::app_clips::SelectedClipInstance::on_track(
                     track_id,
-                    kind: crate::ClipKind::Sample,
-                    instance_id: edit.instance_id,
-                };
+                    crate::ClipKind::Sample,
+                    edit.instance_id,
+                );
                 let mut targets: Vec<(u64, u64)> = vec![(track_id, edit.instance_id)];
                 if self.clip_selection.contains(&dragged) {
                     targets = self
                         .clip_selection
                         .iter()
                         .filter(|s| s.kind == crate::ClipKind::Sample)
-                        .map(|s| (s.track_id, s.instance_id))
+                        .filter_map(|s| Some((s.track_id()?, s.instance_id)))
                         .collect();
                 }
                 for (target_track, instance_id) in targets {
@@ -1538,10 +1538,12 @@ pub(crate) mod sample_clip_instance_tests {
         let (mut app, idx, path, order) = two_clips("gain_selection");
         let track_id = app.tracks[idx].id;
         app.tracks[idx].sample_instances[1].gain_db = 20.0;
-        let sel = |instance_id| crate::app_clips::SelectedClipInstance {
-            track_id,
-            kind: crate::ClipKind::Sample,
-            instance_id,
+        let sel = |instance_id| {
+            crate::app_clips::SelectedClipInstance::on_track(
+                track_id,
+                crate::ClipKind::Sample,
+                instance_id,
+            )
         };
         app.clip_selection
             .replace(vec![sel(order[0]), sel(order[1])]);

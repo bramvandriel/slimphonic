@@ -33,7 +33,7 @@ use super::timeline::{
 };
 use super::widgets::{daw_toggle_button, picker_popup, InlineRename, RenameEvent};
 use super::window_placement::EditorWindow;
-use crate::app_clips::{ClipColor, ClipLibraries};
+use crate::app_clips::{ClipColor, ClipLibraries, SelectionOwner};
 use crate::app_freeze::FreezeAction;
 use crate::app_midi::tracks_placing;
 use crate::clip_placement::{apply_resize, InstanceDragKind, InstanceDragState, PlacedClip};
@@ -439,6 +439,7 @@ impl SlimphonicApp {
             let select_box = crate::ui::SelectBox::new(ui.id().with("tracks_select_box"));
             // Every drawn row, for the box to find the tracks it spans.
             let mut box_rows: Vec<(u64, egui::Rect)> = Vec::new();
+            let mut box_tempo_row: Option<egui::Rect> = None;
             #[cfg(test)]
             let mut layout_probe = TracksLayoutProbe::default();
             let secondary_band = self.open_play_range_band();
@@ -645,6 +646,7 @@ impl SlimphonicApp {
                                 }
                             });
                         }
+                        box_tempo_row = tempo_rect;
                         if let Some(rect) = tempo_rect {
                             let view_state = TempoRowView {
                                 rect,
@@ -667,6 +669,13 @@ impl SlimphonicApp {
                                 pointer_pos,
                                 pointer_released,
                                 dragging: row.dragging.as_ref(),
+                                selected: row
+                                    .selected_instance
+                                    .iter()
+                                    .filter(|sel| sel.owner == SelectionOwner::TempoRow)
+                                    .map(|sel| sel.instance_id)
+                                    .collect(),
+                                select_box,
                                 eraser: eraser_stroke.map(|stroke| EraserStroke {
                                     stroke,
                                     click: eraser_click,
@@ -811,7 +820,15 @@ impl SlimphonicApp {
                     egui::pos2(split_x, scroll_output.inner_rect.top()),
                     egui::pos2(ruler_rect.right(), footer_rect.top()),
                 );
-                finish_box_select(ctx, select_box, lanes_area, &box_rows, view, &mut actions);
+                finish_box_select(
+                    ctx,
+                    select_box,
+                    lanes_area,
+                    &box_rows,
+                    box_tempo_row,
+                    view,
+                    &mut actions,
+                );
             }
             // Editor windows open halfway between the click and this area.
             if let Some(split_x) = header_split_x {

@@ -178,20 +178,57 @@ impl Track {
     }
 }
 
-/// The placed clip a click on its lane selected: what Delete/Backspace
-/// removes. Keyed by track id, not index, so a reorder can't retarget it.
+/// Who holds a selected placement: a track (by id, not index, so a reorder can't retarget it)
+/// or the tempo row, which is not a track.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum SelectionOwner {
+    Track(u64),
+    TempoRow,
+}
+
+/// The placed clip a click on its lane selected: what Delete/Backspace removes.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) struct SelectedClipInstance {
-    pub track_id: u64,
+    pub owner: SelectionOwner,
     pub kind: ClipKind,
     pub instance_id: u64,
 }
 
+impl SelectedClipInstance {
+    pub(crate) fn on_track(track_id: u64, kind: ClipKind, instance_id: u64) -> Self {
+        Self {
+            owner: SelectionOwner::Track(track_id),
+            kind,
+            instance_id,
+        }
+    }
+
+    /// A placement on the tempo row (only automation clips sit there).
+    pub(crate) fn on_tempo_row(instance_id: u64) -> Self {
+        Self {
+            owner: SelectionOwner::TempoRow,
+            kind: ClipKind::Automation,
+            instance_id,
+        }
+    }
+
+    /// The id of the track holding it; `None` on the tempo row.
+    pub(crate) fn track_id(&self) -> Option<u64> {
+        match self.owner {
+            SelectionOwner::Track(id) => Some(id),
+            SelectionOwner::TempoRow => None,
+        }
+    }
+}
+
+/// One selected placement, resolved: where it sits, the selection entry, its placement.
+pub(crate) type SelectedMember = (LaneOwner, SelectedClipInstance, Placement);
+
 /// A drag of one placement out of a selection of several: the whole set
-/// moves in time by one delta, each on its own track.
+/// moves in time by one delta, each on its own track (or the tempo row).
 #[derive(Clone, Debug)]
 pub(crate) struct SetDragPlan {
-    pub members: Vec<(usize, SelectedClipInstance, Placement)>,
+    pub members: Vec<SelectedMember>,
     dragged_start: f32,
     /// The dragged clip's length: either of its edges snaps (`snapped_move`).
     dragged_len: f32,
@@ -215,6 +252,12 @@ impl SetDragPlan {
             grid,
             snap,
         );
+        self.delta_to_start(new_start)
+    }
+
+    /// The beats every member moves by when the dragged clip is to start at `new_start`
+    /// (a drag the lane already snapped), clamped like [`Self::delta`].
+    pub(crate) fn delta_to_start(&self, new_start: f32) -> f32 {
         let earliest = self
             .members
             .iter()
@@ -276,8 +319,8 @@ pub(crate) struct ClipboardClip {
     pub offset_beats: f32,
     pub row_offset: usize,
     /// The block's top-most source track, where a paste lands when no track
-    /// is selected.
-    pub top_track_id: u64,
+    /// is selected; `None` for a block of tempo-row clips only.
+    pub top_track_id: Option<u64>,
 }
 
 impl ClipInstanceCopy {
@@ -499,33 +542,58 @@ impl SlimphonicApp {
         }
     }
 
-    /// The focus of the selected placements, while it still exists. The
-    /// selection is independent of the clip loaded on the cursor.
+    /// The focus of the selected placements, while it still exists and sits on a track (the
+    /// tempo row's has no track index). The selection is independent of the clip loaded on the
+    /// cursor.
     pub(crate) fn selected_clip_instance(&self) -> Option<(usize, SelectedClipInstance)> {
         let sel = self.clip_selection.focus()?;
-        let idx = self.tracks.iter().position(|t| t.id == sel.track_id)?;
-        self.placement_of(idx, sel.kind, sel.instance_id)?;
+        let idx = self
+            .tracks
+            .iter()
+            .position(|t| Some(t.id) == sel.track_id())?;
+        self.placement_of(&LaneOwner::Track(idx), sel.kind, sel.instance_id)?;
         Some((idx, sel))
     }
 
-    /// Every selected placement that still exists, in selection order, as
-    /// (track index, the selection entry, its placement); stale ids are
-    /// skipped.
-    pub(crate) fn clip_selection_resolved(&self) -> Vec<(usize, SelectedClipInstance, Placement)> {
+    /// Where selection entry `sel` sits now; `None` if its track is gone.
+    fn lane_owner_of(&self, sel: &SelectedClipInstance) -> Option<LaneOwner> {
+        match sel.owner {
+            SelectionOwner::Track(id) => self
+                .tracks
+                .iter()
+                .position(|t| t.id == id)
+                .map(LaneOwner::Track),
+            SelectionOwner::TempoRow => Some(LaneOwner::TempoRow),
+        }
+    }
+
+    /// Every selected placement that still exists, tracks and tempo row alike, in selection
+    /// order; stale ids are skipped.
+    pub(crate) fn selection_members(&self) -> Vec<SelectedMember> {
         self.clip_selection
             .iter()
             .filter_map(|sel| {
-                let idx = self.tracks.iter().position(|t| t.id == sel.track_id)?;
-                let placement = self.placement_of(idx, sel.kind, sel.instance_id)?;
-                Some((idx, *sel, placement))
+                let owner = self.lane_owner_of(sel)?;
+                let placement = self.placement_of(&owner, sel.kind, sel.instance_id)?;
+                Some((owner, *sel, placement))
             })
+            .collect()
+    }
+
+    /// The selected placements that sit on tracks, as (track index, the selection entry, its
+    /// placement); the tests' view of a track-only selection.
+    #[cfg(test)]
+    pub(crate) fn clip_selection_resolved(&self) -> Vec<(usize, SelectedClipInstance, Placement)> {
+        self.selection_members()
+            .into_iter()
+            .filter_map(|(owner, sel, placement)| Some((owner.track_idx()?, sel, placement)))
             .collect()
     }
 
     /// Forgets the selected placements that no longer exist.
     pub(crate) fn prune_clip_selection(&mut self) {
         let live: Vec<SelectedClipInstance> = self
-            .clip_selection_resolved()
+            .selection_members()
             .into_iter()
             .map(|(_, sel, _)| sel)
             .collect();
@@ -540,32 +608,57 @@ impl SlimphonicApp {
         self.clip_selection = selection;
     }
 
-    /// The placements in the box spanned by `from` and `to`: every track
-    /// between theirs (inclusive, top to bottom), the beats from the
-    /// earlier start to the later end, any kind whose span intersects.
+    /// A placement's `(start beat, length in beats)` on `owner`.
+    fn member_span(&self, owner: &LaneOwner, kind: ClipKind, id: u64) -> Option<(f32, f32)> {
+        match owner {
+            LaneOwner::Track(idx) => self.clip_libraries().span(self.tracks.get(*idx)?, kind, id),
+            LaneOwner::TempoRow => {
+                let inst = self.tempo_row.instances.iter().find(|c| c.id == id)?;
+                Some((
+                    inst.start_beat,
+                    inst.effective_length(&self.automation_library),
+                ))
+            }
+            LaneOwner::MidiLane { .. } => None,
+        }
+    }
+
+    /// The placements in the box spanned by `from` and `to`: every lane
+    /// between theirs (inclusive, top to bottom, the tempo row above the
+    /// tracks), the beats from the earlier start to the later end, any kind
+    /// whose span intersects.
     fn clip_range(
         &self,
         from: SelectedClipInstance,
         to: SelectedClipInstance,
     ) -> Vec<SelectedClipInstance> {
-        let libs = self.clip_libraries();
         let span_of = |sel: SelectedClipInstance| {
-            let track = self.tracks.iter().find(|t| t.id == sel.track_id)?;
-            let (start, len) = libs.span(track, sel.kind, sel.instance_id)?;
+            let owner = self.lane_owner_of(&sel)?;
+            let (start, len) = self.member_span(&owner, sel.kind, sel.instance_id)?;
             Some((start, start + len))
         };
-        let pos = |sel: SelectedClipInstance| self.tracks.iter().position(|t| t.id == sel.track_id);
-        let (Some((a0, a1)), Some((b0, b1)), Some(ia), Some(ib)) =
-            (span_of(from), span_of(to), pos(from), pos(to))
+        // The row is lane 0, track `i` lane `i + 1`.
+        let lane_of = |sel: SelectedClipInstance| {
+            Some(match self.lane_owner_of(&sel)? {
+                LaneOwner::Track(i) => i + 1,
+                _ => 0,
+            })
+        };
+        let (Some((a0, a1)), Some((b0, b1)), Some(la), Some(lb)) =
+            (span_of(from), span_of(to), lane_of(from), lane_of(to))
         else {
             return vec![to];
         };
         let (lo, hi) = (a0.min(b0), a1.max(b1));
-        let ids: Vec<u64> = self.tracks[ia.min(ib)..=ia.max(ib)]
+        let (top, bottom) = (la.min(lb), la.max(lb));
+        let ids: Vec<u64> = self
+            .tracks
             .iter()
-            .map(|t| t.id)
+            .enumerate()
+            .filter(|(i, _)| (top..=bottom).contains(&(i + 1)))
+            .map(|(_, t)| t.id)
             .collect();
-        let mut out = self.clips_in_beats(&ids, lo, hi);
+        let mut out = self.clips_in_beats(&ids, top == 0, lo, hi);
         // The clicked clip is always part of its own range.
         if !out.contains(&to) {
             out.push(to);
@@ -573,11 +666,25 @@ impl SlimphonicApp {
         out
     }
 
-    /// Every placement of any kind on the tracks `track_ids` (in track
-    /// order) whose span intersects the beats `lo..hi`.
-    fn clips_in_beats(&self, track_ids: &[u64], lo: f32, hi: f32) -> Vec<SelectedClipInstance> {
+    /// Every placement of any kind on the tempo row (`with_row`, first) and on the tracks
+    /// `track_ids` (in track order) whose span intersects the beats `lo..hi`.
+    fn clips_in_beats(
+        &self,
+        track_ids: &[u64],
+        with_row: bool,
+        lo: f32,
+        hi: f32,
+    ) -> Vec<SelectedClipInstance> {
         let libs = self.clip_libraries();
         let mut out = Vec::new();
+        if with_row {
+            for inst in &self.tempo_row.instances {
+                let len = inst.effective_length(&self.automation_library);
+                if inst.start_beat < hi && inst.start_beat + len > lo {
+                    out.push(SelectedClipInstance::on_tempo_row(inst.id));
+                }
+            }
+        }
         for track in self
             .tracks
             .iter()
@@ -604,32 +711,34 @@ impl SlimphonicApp {
                     continue;
                 };
                 if start < hi && start + len > lo {
-                    out.push(SelectedClipInstance {
-                        track_id: track.id,
-                        kind,
-                        instance_id,
-                    });
+                    out.push(SelectedClipInstance::on_track(track.id, kind, instance_id));
                 }
             }
         }
         out
     }
 
-    /// Ctrl+A: every placement of every kind on every track becomes the
+    /// Ctrl+A: every placement of every kind on every track and the tempo row becomes the
     /// clip selection; the track selection stays.
     pub(crate) fn select_all_clips(&mut self) {
         let ids: Vec<u64> = self.tracks.iter().map(|t| t.id).collect();
-        let all = self.clips_in_beats(&ids, f32::NEG_INFINITY, f32::INFINITY);
+        let all = self.clips_in_beats(&ids, true, f32::NEG_INFINITY, f32::INFINITY);
         self.clip_selection.replace(all);
     }
 
-    /// A finished box on the Tracks lanes: the placements on `track_ids`
-    /// intersecting the beats `lo..hi` are added to the selection (`adds`)
-    /// or become it; an empty box clears it. Never touches the track
-    /// selection.
-    pub(crate) fn box_select_clips(&mut self, track_ids: &[u64], lo: f32, hi: f32, adds: bool) {
+    /// A finished box on the Tracks lanes: the placements on `track_ids` (and on the tempo row,
+    /// if the box reached it) intersecting the beats `lo..hi` are added to the selection
+    /// (`adds`) or become it; an empty box clears it. Never touches the track selection.
+    pub(crate) fn box_select_clips(
+        &mut self,
+        track_ids: &[u64],
+        with_row: bool,
+        lo: f32,
+        hi: f32,
+        adds: bool,
+    ) {
         self.prune_clip_selection();
-        let hits = self.clips_in_beats(track_ids, lo, hi);
+        let hits = self.clips_in_beats(track_ids, with_row, lo, hi);
         if adds {
             self.clip_selection.extend(hits);
         } else {
@@ -644,13 +753,13 @@ impl SlimphonicApp {
         if self.refuse_if_selection_frozen() {
             return false;
         }
-        let members = self.clip_selection_resolved();
+        let members = self.selection_members();
         if members.is_empty() {
             return false;
         }
         self.as_one_undo_step(|app| {
-            for (idx, sel, _) in members {
-                app.remove_clip_instance(&LaneOwner::Track(idx), sel.kind, sel.instance_id);
+            for (owner, sel, _) in members {
+                app.remove_clip_instance(&owner, sel.kind, sel.instance_id);
             }
         });
         self.clip_selection.clear();
@@ -659,25 +768,22 @@ impl SlimphonicApp {
 
     /// Ctrl+D in the Tracks pane: the selected placements (trim and pinned
     /// length included) copied as a block right after themselves, each on
-    /// its own track at `start + block length` (the block runs from the
-    /// earliest start to the latest end; for one clip, that is "abutting
-    /// its end"). The copies become the selection, as one undo step. False
-    /// if nothing is selected.
+    /// its own track (or the tempo row) at `start + block length` (the block
+    /// runs from the earliest start to the latest end; for one clip, that is
+    /// "abutting its end"). The copies become the selection, as one undo
+    /// step. False if nothing is selected.
     pub(crate) fn duplicate_selected_clip(&mut self) -> bool {
         if self.refuse_if_selection_frozen() {
             return false;
         }
-        let members = self.clip_selection_resolved();
+        let members = self.selection_members();
         if members.is_empty() {
             return false;
         }
-        let spans: Vec<Option<(f32, f32)>> = {
-            let libs = self.clip_libraries();
-            members
-                .iter()
-                .map(|(idx, sel, _)| libs.span(&self.tracks[*idx], sel.kind, sel.instance_id))
-                .collect()
-        };
+        let spans: Vec<Option<(f32, f32)>> = members
+            .iter()
+            .map(|(owner, sel, _)| self.member_span(owner, sel.kind, sel.instance_id))
+            .collect();
         let earliest = spans
             .iter()
             .flatten()
@@ -691,14 +797,13 @@ impl SlimphonicApp {
         let block = latest - earliest;
         let copies = self.as_one_undo_step(|app| {
             let mut copies = Vec::new();
-            for (idx, sel, _) in members {
-                let Some(mut copy) = app.tracks[idx].clip_instance_copy(sel.kind, sel.instance_id)
-                else {
+            for (owner, sel, _) in members {
+                let Some(mut copy) = app.instance_copy(&owner, sel.kind, sel.instance_id) else {
                     continue;
                 };
                 let new_id = app.next_instance_id(sel.kind);
                 copy.shift_start(block);
-                app.finish_duplicate_clip_instance(&LaneOwner::Track(idx), new_id, copy);
+                app.finish_duplicate_clip_instance(&owner, new_id, copy);
                 copies.push(SelectedClipInstance {
                     instance_id: new_id,
                     ..sel
@@ -713,11 +818,28 @@ impl SlimphonicApp {
         any
     }
 
+    /// A clone of one placement on `owner`, for a duplicate or the clipboard.
+    fn instance_copy(
+        &self,
+        owner: &LaneOwner,
+        kind: ClipKind,
+        id: u64,
+    ) -> Option<ClipInstanceCopy> {
+        match owner {
+            LaneOwner::Track(idx) => self.tracks.get(*idx)?.clip_instance_copy(kind, id),
+            LaneOwner::TempoRow => {
+                let inst = self.tempo_row.instances.iter().find(|c| c.id == id)?;
+                Some(ClipInstanceCopy::Automation(inst.clone()))
+            }
+            LaneOwner::MidiLane { .. } => None,
+        }
+    }
+
     /// Ctrl+C: the selected placements onto the clip clipboard, with their
-    /// offsets from the block's earliest start and top-most row. Returns
-    /// how many; an empty selection leaves the clipboard alone.
+    /// offsets from the block's earliest start and top-most track row.
+    /// Returns how many; an empty selection leaves the clipboard alone.
     pub(crate) fn copy_selected_clips(&mut self) -> usize {
-        let members = self.clip_selection_resolved();
+        let members = self.selection_members();
         if members.is_empty() {
             return 0;
         }
@@ -725,16 +847,17 @@ impl SlimphonicApp {
             .iter()
             .map(|(_, _, p)| p.start_beat)
             .fold(f32::INFINITY, f32::min);
-        let top = members.iter().map(|m| m.0).min().unwrap_or(0);
-        let top_track_id = self.tracks[top].id;
+        // The tempo row has no row offset: its clips always paste back onto it.
+        let top = members.iter().filter_map(|m| m.0.track_idx()).min();
+        let top_track_id = top.map(|t| self.tracks[t].id);
         let clips: Vec<ClipboardClip> = members
             .iter()
-            .filter_map(|(idx, sel, placement)| {
+            .filter_map(|(owner, sel, placement)| {
                 Some(ClipboardClip {
                     kind: sel.kind,
-                    copy: self.tracks[*idx].clip_instance_copy(sel.kind, sel.instance_id)?,
+                    copy: self.instance_copy(owner, sel.kind, sel.instance_id)?,
                     offset_beats: placement.start_beat - earliest,
-                    row_offset: idx - top,
+                    row_offset: owner.track_idx().zip(top).map_or(0, |(idx, top)| idx - top),
                     top_track_id,
                 })
             })
@@ -760,10 +883,12 @@ impl SlimphonicApp {
     }
 
     /// Ctrl+V: the clipboard's block pasted with its earliest start at the
-    /// playhead and its top row on the focus track (else the block's source
-    /// row, else the first row); each clip keeps its row offset. A clip
-    /// whose row is missing or cannot hold its kind is skipped. The copies
-    /// become the selection; one undo step. Returns (pasted, skipped).
+    /// playhead. A tempo or adjustment clip goes to the tempo row, a knob
+    /// clip to the track at the block's top row (the focus track, else the
+    /// block's source row, else the first row) plus its row offset
+    /// (`AutomationClipKind::fits` decides). A clip whose row is missing or
+    /// cannot hold its kind is skipped. The copies become the selection; one
+    /// undo step. Returns (pasted, skipped).
     pub(crate) fn paste_clips_at_playhead(&mut self) -> (usize, usize) {
         if self.clip_clipboard.is_empty() {
             return (0, 0);
@@ -772,15 +897,24 @@ impl SlimphonicApp {
         let top_row = self
             .focus_track_idx()
             .or_else(|| {
-                self.tracks
-                    .iter()
-                    .position(|t| t.id == clips[0].top_track_id)
+                let id = clips.iter().find_map(|c| c.top_track_id)?;
+                self.tracks.iter().position(|t| t.id == id)
             })
             .unwrap_or(0);
         let playhead = self.playhead_beats.max(0.0);
-        let targets: Vec<Option<usize>> = clips
+        let targets: Vec<Option<LaneOwner>> = clips
             .iter()
             .map(|c| {
+                if let ClipRef::Automation(id) = c.copy.clip_ref() {
+                    let kind = self
+                        .automation_library
+                        .iter()
+                        .find(|l| l.id == id)
+                        .map(|l| l.kind);
+                    if kind.is_some_and(|k| k.fits(&LaneOwner::TempoRow)) {
+                        return Some(LaneOwner::TempoRow);
+                    }
+                }
                 let row = top_row + c.row_offset;
                 let track = self.tracks.get(row)?;
                 let accepts_midi =
@@ -795,13 +929,14 @@ impl SlimphonicApp {
                 };
                 (kind_fits
                     && crate::ui::tracks::track_holds_clip_kind(track.kind, accepts_midi, c.kind))
-                .then_some(row)
+                .then_some(LaneOwner::Track(row))
             })
             .collect();
         if targets
             .iter()
             .flatten()
-            .any(|&row| self.refuse_if_frozen(row))
+            .filter_map(LaneOwner::track_idx)
+            .any(|row| self.refuse_if_frozen(row))
         {
             return (0, 0);
         }
@@ -811,36 +946,39 @@ impl SlimphonicApp {
         }
         let pasted = self.as_one_undo_step(|app| {
             let mut pasted = Vec::new();
-            for (clip, row) in clips.into_iter().zip(targets) {
-                let Some(row) = row else { continue };
+            for (clip, target) in clips.into_iter().zip(targets) {
+                let Some(owner) = target else { continue };
                 let mut copy = clip.copy;
                 // The copy still sits at its source start: put the block's
                 // earliest start on the playhead.
                 let new_id = app.next_instance_id(clip.kind);
                 let from = copy.start_beat();
-                let target = playhead + clip.offset_beats;
-                copy.shift_start(target - from);
+                let at = playhead + clip.offset_beats;
+                copy.shift_start(at - from);
                 let library = copy.clip_ref();
-                app.finish_duplicate_clip_instance(&LaneOwner::Track(row), new_id, copy);
-                pasted.push((
-                    library,
-                    SelectedClipInstance {
-                        track_id: app.tracks[row].id,
-                        kind: clip.kind,
-                        instance_id: new_id,
-                    },
-                ));
+                app.finish_duplicate_clip_instance(&owner, new_id, copy);
+                let sel = match owner {
+                    LaneOwner::Track(row) => {
+                        SelectedClipInstance::on_track(app.tracks[row].id, clip.kind, new_id)
+                    }
+                    _ => SelectedClipInstance::on_tempo_row(new_id),
+                };
+                pasted.push((library, owner, sel));
             }
             pasted
         });
         self.duplicating_instance = None;
         let count = pasted.len();
-        // The cursor carries the pasted clip so a click on empty lane stamps it.
-        if let Some((library, _)) = pasted.first() {
+        // The cursor carries the first pasted track clip so a click on empty lane stamps it (a
+        // tempo clip would be refused there).
+        if let Some((library, _, _)) = pasted
+            .iter()
+            .find(|(_, owner, _)| owner.track_idx().is_some())
+        {
             self.loaded_clip = Some(LoadedClip::new(*library));
         }
         self.clip_selection
-            .replace(pasted.into_iter().map(|(_, s)| s).collect());
+            .replace(pasted.into_iter().map(|(_, _, s)| s).collect());
         (count, skipped)
     }
 
@@ -853,8 +991,8 @@ impl SlimphonicApp {
         }
     }
 
-    /// The set a drag of one placement moves: `Some` when it is one of two
-    /// or more selected placements that still exist.
+    /// The set a drag of one placement on track `source_idx` moves: `Some` when it is one of
+    /// two or more selected placements that still exist.
     pub(crate) fn dragged_clip_set(
         &self,
         kind: ClipKind,
@@ -862,19 +1000,24 @@ impl SlimphonicApp {
         instance_id: u64,
         grab_offset_beats: f32,
     ) -> Option<SetDragPlan> {
-        let dragged = SelectedClipInstance {
-            track_id: self.tracks.get(source_idx)?.id,
-            kind,
-            instance_id,
-        };
-        let members = self.clip_selection_resolved();
+        let dragged =
+            SelectedClipInstance::on_track(self.tracks.get(source_idx)?.id, kind, instance_id);
+        self.dragged_set_of(dragged, grab_offset_beats)
+    }
+
+    /// [`Self::dragged_clip_set`] for a placement on any lane.
+    pub(crate) fn dragged_set_of(
+        &self,
+        dragged: SelectedClipInstance,
+        grab_offset_beats: f32,
+    ) -> Option<SetDragPlan> {
+        let members = self.selection_members();
         if members.len() < 2 {
             return None;
         }
         let dragged_start = members.iter().find(|m| m.1 == dragged)?.2.start_beat;
-        let (_, dragged_len) =
-            self.clip_libraries()
-                .span(self.tracks.get(source_idx)?, kind, instance_id)?;
+        let owner = self.lane_owner_of(&dragged)?;
+        let (_, dragged_len) = self.member_span(&owner, dragged.kind, dragged.instance_id)?;
         Some(SetDragPlan {
             members,
             dragged_start,
@@ -886,26 +1029,33 @@ impl SlimphonicApp {
     /// Moves every member of `plan` by `delta` beats on its own track, as
     /// one undo step. Refused when any member sits on a frozen track.
     pub(crate) fn move_clip_set(&mut self, plan: &SetDragPlan, delta: f32) {
-        if plan
-            .members
-            .iter()
-            .any(|(idx, _, _)| self.refuse_if_frozen(*idx))
-        {
+        if self.set_touches_frozen_track(plan) {
             return;
         }
-        self.as_one_undo_step(|app| {
-            for (idx, sel, _) in &plan.members {
-                app.with_placement_mut(*idx, sel.kind, sel.instance_id, |p| {
-                    p.start_beat = (p.start_beat + delta).max(0.0)
-                });
-                if sel.kind == ClipKind::Sample {
-                    crate::app_samples::raise_to_top(
-                        &mut app.tracks[*idx].sample_instances,
-                        sel.instance_id,
-                    );
-                }
+        self.as_one_undo_step(|app| app.shift_set(plan, delta));
+    }
+
+    /// Whether a member of `plan` sits on a frozen track (the Status bar says so).
+    pub(crate) fn set_touches_frozen_track(&mut self, plan: &SetDragPlan) -> bool {
+        plan.members
+            .iter()
+            .filter_map(|(owner, _, _)| owner.track_idx())
+            .any(|idx| self.refuse_if_frozen(idx))
+    }
+
+    /// Puts every member of `plan` at its planned start plus `delta` (never before beat 0).
+    pub(crate) fn shift_set(&mut self, plan: &SetDragPlan, delta: f32) {
+        for (owner, sel, placement) in &plan.members {
+            self.with_placement_mut(owner, sel.kind, sel.instance_id, |p| {
+                p.start_beat = (placement.start_beat + delta).max(0.0)
+            });
+            if let (ClipKind::Sample, LaneOwner::Track(idx)) = (sel.kind, owner) {
+                crate::app_samples::raise_to_top(
+                    &mut self.tracks[*idx].sample_instances,
+                    sel.instance_id,
+                );
             }
-        });
+        }
     }
 
     /// A copy-modifier press on one of several selected placements: every
@@ -917,23 +1067,22 @@ impl SlimphonicApp {
         &mut self,
         pressed: SelectedClipInstance,
     ) -> Option<u64> {
-        let mut members: Vec<(usize, SelectedClipInstance)> = self
-            .clip_selection_resolved()
+        let mut members: Vec<(LaneOwner, SelectedClipInstance)> = self
+            .selection_members()
             .into_iter()
-            .map(|(idx, sel, _)| (idx, sel))
+            .map(|(owner, sel, _)| (owner, sel))
             .collect();
         let pos = members.iter().position(|m| m.1 == pressed)?;
         let first = members.remove(pos);
         members.insert(0, first);
         let copies = self.as_one_undo_step(|app| {
             let mut copies = Vec::new();
-            for (idx, sel) in members {
-                let Some(copy) = app.tracks[idx].clip_instance_copy(sel.kind, sel.instance_id)
-                else {
+            for (owner, sel) in members {
+                let Some(copy) = app.instance_copy(&owner, sel.kind, sel.instance_id) else {
                     continue;
                 };
                 let new_id = app.next_instance_id(sel.kind);
-                app.finish_duplicate_clip_instance(&LaneOwner::Track(idx), new_id, copy);
+                app.finish_duplicate_clip_instance(&owner, new_id, copy);
                 copies.push(SelectedClipInstance {
                     instance_id: new_id,
                     ..sel
@@ -951,8 +1100,15 @@ impl SlimphonicApp {
     }
 
     /// A placement's `Placement`, by kind.
-    fn placement_of(&self, track_idx: usize, kind: ClipKind, id: u64) -> Option<Placement> {
-        let track = self.tracks.get(track_idx)?;
+    fn placement_of(&self, owner: &LaneOwner, kind: ClipKind, id: u64) -> Option<Placement> {
+        let track = match owner {
+            LaneOwner::Track(idx) => self.tracks.get(*idx)?,
+            LaneOwner::TempoRow => {
+                let inst = self.tempo_row.instances.iter().find(|c| c.id == id)?;
+                return (kind == ClipKind::Automation).then_some(inst.placement);
+            }
+            LaneOwner::MidiLane { .. } => return None,
+        };
         Some(match kind {
             ClipKind::Midi => track.midi_instances.iter().find(|c| c.id == id)?.placement,
             ClipKind::Sample => {
@@ -972,32 +1128,44 @@ impl SlimphonicApp {
         })
     }
 
-    fn with_placement_mut(
+    pub(crate) fn with_placement_mut(
         &mut self,
-        track_idx: usize,
+        owner: &LaneOwner,
         kind: ClipKind,
         id: u64,
         f: impl FnOnce(&mut Placement),
     ) {
-        let Some(track) = self.tracks.get_mut(track_idx) else {
-            return;
-        };
-        let placement = match kind {
-            ClipKind::Midi => track
-                .midi_instances
+        let placement = match owner {
+            LaneOwner::TempoRow => self
+                .tempo_row
+                .instances
                 .iter_mut()
                 .find(|c| c.id == id)
+                .filter(|_| kind == ClipKind::Automation)
                 .map(|c| &mut c.placement),
-            ClipKind::Sample => track
-                .sample_instances
-                .iter_mut()
-                .find(|c| c.id == id)
-                .map(|c| &mut c.placement),
-            ClipKind::Automation => track
-                .automation_instances
-                .iter_mut()
-                .find(|c| c.id == id)
-                .map(|c| &mut c.placement),
+            LaneOwner::Track(idx) => {
+                let Some(track) = self.tracks.get_mut(*idx) else {
+                    return;
+                };
+                match kind {
+                    ClipKind::Midi => track
+                        .midi_instances
+                        .iter_mut()
+                        .find(|c| c.id == id)
+                        .map(|c| &mut c.placement),
+                    ClipKind::Sample => track
+                        .sample_instances
+                        .iter_mut()
+                        .find(|c| c.id == id)
+                        .map(|c| &mut c.placement),
+                    ClipKind::Automation => track
+                        .automation_instances
+                        .iter_mut()
+                        .find(|c| c.id == id)
+                        .map(|c| &mut c.placement),
+                }
+            }
+            LaneOwner::MidiLane { .. } => None,
         };
         if let Some(p) = placement {
             f(p);
@@ -1074,14 +1242,16 @@ impl SlimphonicApp {
         if self.refuse_if_selection_frozen() {
             return false;
         }
-        let members = self.clip_selection_resolved();
+        let members = self.selection_members();
         if !members
             .iter()
-            .any(|(idx, sel, _)| self.split_plan(*idx, *sel).is_some())
+            .filter_map(|(owner, sel, _)| Some((owner.track_idx()?, sel)))
+            .any(|(idx, sel)| self.split_plan(idx, *sel).is_some())
         {
             if members
                 .iter()
-                .any(|(idx, sel, _)| self.splits_generated_clip(*idx, *sel))
+                .filter_map(|(owner, sel, _)| Some((owner.track_idx()?, sel)))
+                .any(|(idx, sel)| self.splits_generated_clip(idx, *sel))
             {
                 self.status_message = Some("A generated clip cannot be split yet.".to_string());
             }
@@ -1089,13 +1259,18 @@ impl SlimphonicApp {
         }
         self.as_one_undo_step(|app| {
             let mut after = Vec::with_capacity(members.len());
-            for (idx, sel, _) in members {
+            for (owner, sel, _) in members {
+                // The tempo row's clips are not split; they stay selected.
+                let Some(idx) = owner.track_idx() else {
+                    after.push(sel);
+                    continue;
+                };
                 // Planned one at a time: the new id advances with each copy.
                 let Some((left, copy, new_id)) = app.split_plan(idx, sel) else {
                     after.push(sel);
                     continue;
                 };
-                app.with_placement_mut(idx, sel.kind, sel.instance_id, |p| {
+                app.with_placement_mut(&LaneOwner::Track(idx), sel.kind, sel.instance_id, |p| {
                     p.length = PlacementLength::Pinned(left);
                 });
                 app.finish_duplicate_clip_instance(&LaneOwner::Track(idx), new_id, copy);
@@ -1118,20 +1293,22 @@ impl SlimphonicApp {
             return false;
         }
         let grid = self.snap_grid();
-        let moves: Vec<(usize, SelectedClipInstance, f32)> = self
-            .clip_selection_resolved()
+        let moves: Vec<(LaneOwner, SelectedClipInstance, f32)> = self
+            .selection_members()
             .into_iter()
-            .filter_map(|(idx, sel, placement)| {
+            .filter_map(|(owner, sel, placement)| {
                 let snapped = crate::span_edit::snap(placement.start_beat, grid, true).max(0.0);
-                ((snapped - placement.start_beat).abs() >= 1e-6).then_some((idx, sel, snapped))
+                ((snapped - placement.start_beat).abs() >= 1e-6).then_some((owner, sel, snapped))
             })
             .collect();
         if moves.is_empty() {
             return false;
         }
         self.as_one_undo_step(|app| {
-            for (idx, sel, snapped) in moves {
-                app.with_placement_mut(idx, sel.kind, sel.instance_id, |p| p.start_beat = snapped);
+            for (owner, sel, snapped) in moves {
+                app.with_placement_mut(&owner, sel.kind, sel.instance_id, |p| {
+                    p.start_beat = snapped
+                });
             }
         });
         true
@@ -1144,13 +1321,13 @@ impl SlimphonicApp {
         if self.refuse_if_selection_frozen() {
             return false;
         }
-        let members = self.clip_selection_resolved();
+        let members = self.selection_members();
         if members.is_empty() || members.iter().any(|(_, _, p)| p.start_beat + delta < -1e-4) {
             return false;
         }
         self.as_one_undo_step(|app| {
-            for (idx, sel, _) in members {
-                app.with_placement_mut(idx, sel.kind, sel.instance_id, |p| {
+            for (owner, sel, _) in members {
+                app.with_placement_mut(&owner, sel.kind, sel.instance_id, |p| {
                     p.start_beat = (p.start_beat + delta).max(0.0)
                 });
             }
@@ -1336,11 +1513,12 @@ mod clip_kind_dispatch_tests {
         app.create_sample_instance(track, &path, 0.0);
         app.create_sample_instance(track, &path, 8.0);
         let first = app.tracks[track].sample_instances[0].id;
-        app.clip_selection.replace(vec![SelectedClipInstance {
-            track_id: app.tracks[track].id,
-            kind: ClipKind::Sample,
-            instance_id: first,
-        }]);
+        app.clip_selection
+            .replace(vec![SelectedClipInstance::on_track(
+                app.tracks[track].id,
+                ClipKind::Sample,
+                first,
+            )]);
         assert_eq!(app.copy_selected_clips(), 1);
         app.playhead_beats = 0.0;
         assert_eq!(app.paste_clips_at_playhead(), (1, 0));

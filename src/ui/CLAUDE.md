@@ -348,7 +348,8 @@ conversation, not ad hoc descriptions like "the left panel":
   `track_layout::timeline_header_height`, read by this pane and the Mixer's stand-in row, so the track rows
   stay aligned. The lane is `automation_lane_gestures` with `LaneOwner::TempoRow` (double-click on empty
   lane makes a one-bar tempo clip at the tempo there and opens its editor, discarded if closed untouched;
-  Ctrl+drag copies), the clips drawn by `draw_automation_instances`, the tempo the song plays as one line
+  Ctrl+drag copies; its clips take the clip selection's click, box, selected stroke and placed-clip menu
+  like a track lane's, the row's `TempoRowOutput` carrying the click, the clear and the menu), the clips drawn by `draw_automation_instances`, the tempo the song plays as one line
   in the playhead colour (clamped to the row's edges outside 40..300), and the start tempo as a triangle at
   beat 0 with a dotted hold line.
   Above the rows, the ruler (`ui/timeline.rs`'s `draw_ruler`, returning a

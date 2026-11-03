@@ -395,7 +395,7 @@ fn draw_lane_contents(
         Some((plan, _)) => plan
             .members
             .iter()
-            .filter(|(_, sel, _)| sel.track_id == track.id)
+            .filter(|(_, sel, _)| sel.track_id() == Some(track.id))
             .map(|(_, sel, _)| (sel.kind, sel.instance_id))
             .collect(),
         None => Vec::new(),
@@ -480,7 +480,7 @@ fn draw_lane_contents(
     let selected_here: Vec<(ClipKind, u64)> = row
         .selected_instance
         .iter()
-        .filter(|sel| sel.track_id == track.id)
+        .filter(|sel| sel.track_id() == Some(track.id))
         .map(|sel| (sel.kind, sel.instance_id))
         .collect();
     let resolved_clips = crate::clip_mix::resolve_track(
@@ -575,7 +575,7 @@ fn draw_lane_contents(
     if let Some(sel) = row
         .selected_instance
         .focus()
-        .filter(|sel| sel.track_id == track.id)
+        .filter(|sel| sel.track_id() == Some(track.id))
     {
         row.actions.selected_clip_rect =
             placement_screen_rect(row, track, sel.kind, sel.instance_id, lane_rect);

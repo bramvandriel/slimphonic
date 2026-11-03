@@ -55,7 +55,7 @@ fn track_fade_handles(
     let selected: Vec<(ClipKind, u64)> = row
         .selected_instance
         .iter()
-        .filter(|sel| sel.track_id == track.id)
+        .filter(|sel| sel.track_id() == Some(track.id))
         .map(|sel| (sel.kind, sel.instance_id))
         .collect();
     let handles = FadeHandles::build(
@@ -353,11 +353,11 @@ pub(super) fn lane_clicks(
                 });
                 let mods = ui.input(|inp| crate::controls::current().click_mods(&inp.modifiers));
                 row.actions.clip_click = Some((
-                    crate::app_clips::SelectedClipInstance {
-                        track_id: track.id,
-                        kind: lane_kind,
+                    crate::app_clips::SelectedClipInstance::on_track(
+                        track.id,
+                        lane_kind,
                         instance_id,
-                    },
+                    ),
                     mods,
                 ));
                 row.actions.focus_track_idx = Some(i);
@@ -432,7 +432,7 @@ pub(super) fn lane_clicks(
                 let rect = placement_screen_rect(row, track, lane_kind, instance_id, lane_rect)
                     .unwrap_or(egui::Rect::from_center_size(pos, egui::Vec2::ZERO));
                 row.actions.clip_menu = Some(ClipMenu {
-                    track_idx: i,
+                    owner: LaneOwner::Track(i),
                     kind: lane_kind,
                     instance_id,
                     clip,
@@ -636,11 +636,7 @@ pub(super) fn start_body_drag(
 ) {
     let mut instance_id = id;
     if copy {
-        let pressed = crate::app_clips::SelectedClipInstance {
-            track_id: track.id,
-            kind: lane_kind,
-            instance_id: id,
-        };
+        let pressed = crate::app_clips::SelectedClipInstance::on_track(track.id, lane_kind, id);
         let predicted = match lane_kind {
             ClipKind::Midi => row.next_midi_instance_id,
             ClipKind::Sample => row.next_sample_instance_id,

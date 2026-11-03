@@ -428,11 +428,11 @@ mod tests {
             midi_id,
         )));
         app.clip_selection
-            .single(crate::app_clips::SelectedClipInstance {
-                track_id: app.tracks[synth].id,
-                kind: crate::ClipKind::Midi,
-                instance_id: inst,
-            });
+            .single(crate::app_clips::SelectedClipInstance::on_track(
+                app.tracks[synth].id,
+                crate::ClipKind::Midi,
+                inst,
+            ));
         app.playhead_beats = 5.0;
         let depth = app.app_undo_stack.len();
         press(&mut app, &ctx, egui::Key::E, CTRL);
@@ -481,11 +481,11 @@ mod tests {
             midi_id,
         )));
         for idx in [a, b] {
-            let sel = crate::app_clips::SelectedClipInstance {
-                track_id: app.tracks[idx].id,
-                kind: crate::ClipKind::Midi,
-                instance_id: app.tracks[idx].midi_instances[0].id,
-            };
+            let sel = crate::app_clips::SelectedClipInstance::on_track(
+                app.tracks[idx].id,
+                crate::ClipKind::Midi,
+                app.tracks[idx].midi_instances[0].id,
+            );
             app.clip_selection.extend([sel]);
         }
         app.playhead_beats = 5.0;
@@ -511,11 +511,11 @@ mod tests {
         app.create_midi_instance(a, midi_id, starts[0]);
         app.create_midi_instance(b, midi_id, starts[1]);
         for idx in [a, b] {
-            let sel = crate::app_clips::SelectedClipInstance {
-                track_id: app.tracks[idx].id,
-                kind: crate::ClipKind::Midi,
-                instance_id: app.tracks[idx].midi_instances[0].id,
-            };
+            let sel = crate::app_clips::SelectedClipInstance::on_track(
+                app.tracks[idx].id,
+                crate::ClipKind::Midi,
+                app.tracks[idx].midi_instances[0].id,
+            );
             app.clip_selection.extend([sel]);
         }
         app.browser_active = false;
@@ -581,11 +581,11 @@ mod tests {
             midi_id,
         )));
         app.clip_selection
-            .single(crate::app_clips::SelectedClipInstance {
-                track_id: app.tracks[synth].id,
-                kind: crate::ClipKind::Midi,
-                instance_id: inst,
-            });
+            .single(crate::app_clips::SelectedClipInstance::on_track(
+                app.tracks[synth].id,
+                crate::ClipKind::Midi,
+                inst,
+            ));
         app.grid_division = 4;
         press(&mut app, &ctx, egui::Key::Q, egui::Modifiers::ALT);
         assert_eq!(

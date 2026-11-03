@@ -861,7 +861,7 @@ fn a_box_select_with_nothing_loaded_selects_and_delete_removes_the_clips() {
         app.loaded_clip = None;
         app.clip_selection.clear();
         let ids: Vec<u64> = app.tracks.iter().map(|t| t.id).collect();
-        app.box_select_clips(&ids, 0.0, 16.0, false);
+        app.box_select_clips(&ids, false, 0.0, 16.0, false);
         let n = app.clip_selection.len();
         assert!(n >= 2, "the box caught clips");
         assert!(app.loaded_clip.is_none());

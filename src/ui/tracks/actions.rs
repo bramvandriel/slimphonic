@@ -24,7 +24,8 @@ use crate::{
 /// rename popup.
 #[derive(Clone, Debug)]
 pub(crate) struct ClipMenu {
-    pub track_idx: usize,
+    /// The track holding the placement, or the tempo row.
+    pub owner: LaneOwner,
     pub kind: ClipKind,
     pub instance_id: u64,
     pub clip: ClipRef,
@@ -39,6 +40,16 @@ pub(crate) struct LaneMenu {
     pub track_idx: usize,
     pub beat: f32,
     pub pos: egui::Pos2,
+}
+
+/// A finished box on the lanes.
+pub(super) struct BoxSelection {
+    pub track_ids: Vec<u64>,
+    /// The box reached the tempo row.
+    pub with_row: bool,
+    pub beats: (f32, f32),
+    /// The selection modifier is held: add to the selection instead of replacing it.
+    pub adds: bool,
 }
 
 #[derive(Default)]
@@ -74,9 +85,10 @@ pub(super) struct TracksPaneActions {
         crate::app_clips::SelectedClipInstance,
         crate::track_selection::ClickMods,
     )>,
-    /// A finished box on the lanes: the tracks it spans, its beat range, and
-    /// whether it adds to the selection (the selection modifier) or replaces it.
-    pub box_select: Option<(Vec<u64>, (f32, f32), bool)>,
+    /// A finished box on the lanes: the tracks it spans, whether it reached the tempo row,
+    /// its beat range, and whether it adds to the selection (the selection modifier) or
+    /// replaces it.
+    pub box_select: Option<BoxSelection>,
     /// A right-click on a track's name button (`Selection::right_click`).
     pub right_click_idx: Option<usize>,
     /// The clip to open and the placement (track id, instance id) it was
@@ -497,8 +509,8 @@ impl SlimphonicApp {
         if let Some((sel, mods)) = clip_click {
             self.click_clip(sel, mods);
         }
-        if let Some((track_ids, (lo, hi), adds)) = box_select {
-            self.box_select_clips(&track_ids, lo, hi, adds);
+        if let Some(b) = box_select {
+            self.box_select_clips(&b.track_ids, b.with_row, b.beats.0, b.beats.1, b.adds);
         }
         if let Some((idx, mods)) = click_track_idx {
             self.click_track(idx, mods);
@@ -633,10 +645,18 @@ impl SlimphonicApp {
         let Some(menu) = self.dialogs.clip_menu.clone() else {
             return;
         };
-        let still_there = self
-            .tracks
-            .get(menu.track_idx)
-            .is_some_and(|t| t.placed_clip(menu.kind, menu.instance_id) == Some(menu.clip));
+        let track_idx = menu.owner.track_idx();
+        let still_there =
+            match menu.owner {
+                LaneOwner::Track(idx) => self
+                    .tracks
+                    .get(idx)
+                    .is_some_and(|t| t.placed_clip(menu.kind, menu.instance_id) == Some(menu.clip)),
+                LaneOwner::TempoRow => self.tempo_row.instances.iter().any(|c| {
+                    c.id == menu.instance_id && ClipRef::Automation(c.clip_id) == menu.clip
+                }),
+                LaneOwner::MidiLane { .. } => false,
+            };
         if !still_there {
             self.dialogs.clip_menu = None;
             return;
@@ -644,9 +664,8 @@ impl SlimphonicApp {
         let mut pick = None;
         // A sample clip's stretch: its state and its sample's tempo.
         let stretch_state = match menu.clip {
-            ClipRef::Sample(sample_id) => self
-                .tracks
-                .get(menu.track_idx)
+            ClipRef::Sample(sample_id) => track_idx
+                .and_then(|idx| self.tracks.get(idx))
                 .and_then(|t| t.sample_instances.iter().find(|i| i.id == menu.instance_id))
                 .zip(self.sample_library.iter().find(|c| c.id == sample_id))
                 .map(|(inst, lib)| {
@@ -732,9 +751,8 @@ impl SlimphonicApp {
         match pick {
             Some(ClipMenuPick::Open) => match menu.clip {
                 ClipRef::Midi(id) => {
-                    let from = self
-                        .tracks
-                        .get(menu.track_idx)
+                    let from = track_idx
+                        .and_then(|idx| self.tracks.get(idx))
                         .map(|t| (t.id, menu.instance_id));
                     self.open_midi_clip_piano_roll(id, from)
                 }
@@ -749,10 +767,14 @@ impl SlimphonicApp {
                 self.start_clip_rename(menu.clip, name, Some(menu.rect));
             }
             Some(ClipMenuPick::BringToFront) => {
-                self.bring_sample_instance_to_front(menu.track_idx, menu.instance_id);
+                if let Some(idx) = track_idx {
+                    self.bring_sample_instance_to_front(idx, menu.instance_id);
+                }
             }
             Some(ClipMenuPick::ToggleStretch) => {
-                self.toggle_stretch_to_tempo(menu.track_idx, menu.instance_id);
+                if let Some(idx) = track_idx {
+                    self.toggle_stretch_to_tempo(idx, menu.instance_id);
+                }
             }
             Some(pick @ (ClipMenuPick::HalveTempo | ClipMenuPick::DoubleTempo)) => {
                 if let ClipRef::Sample(id) = menu.clip {
@@ -770,11 +792,7 @@ impl SlimphonicApp {
                 }
             }
             Some(ClipMenuPick::Remove) => {
-                self.remove_clip_instance(
-                    &LaneOwner::Track(menu.track_idx),
-                    menu.kind,
-                    menu.instance_id,
-                );
+                self.remove_clip_instance(&menu.owner, menu.kind, menu.instance_id);
                 self.prune_clip_selection();
             }
             None => {}
@@ -904,11 +922,7 @@ impl SlimphonicApp {
                     return;
                 }
                 let dragged_sel = self.tracks.get(source_track_idx).map(|t| {
-                    crate::app_clips::SelectedClipInstance {
-                        track_id: t.id,
-                        kind,
-                        instance_id,
-                    }
+                    crate::app_clips::SelectedClipInstance::on_track(t.id, kind, instance_id)
                 });
                 let beat = beat - grab_offset_beats;
                 let move_it = |app: &mut Self| match kind {
@@ -945,7 +959,7 @@ impl SlimphonicApp {
                     if !self.clip_selection.is_empty() && !self.clip_selection.contains(&sel) {
                         self.clip_selection
                             .single(crate::app_clips::SelectedClipInstance {
-                                track_id: track.id,
+                                owner: crate::app_clips::SelectionOwner::Track(track.id),
                                 ..sel
                             });
                     }

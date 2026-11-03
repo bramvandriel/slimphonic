@@ -832,7 +832,8 @@ fn ctrl_v_pastes_the_copied_block_at_the_playhead_on_the_selected_track_in_one_u
         assert_eq!(selected.len(), 2);
         assert!(selected
             .iter()
-            .all(|s| app.tracks[2].id == s.track_id || app.tracks[3].id == s.track_id));
+            .all(|s| s.track_id() == Some(app.tracks[2].id)
+                || s.track_id() == Some(app.tracks[3].id)));
         assert_eq!(app.clip_selection_resolved().len(), 2, "live selection");
         assert_eq!(app.app_undo_stack.len(), undo_depth + 1);
         app.undo();

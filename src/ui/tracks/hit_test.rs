@@ -123,6 +123,7 @@ pub(super) fn finish_box_select(
     select_box: crate::ui::SelectBox,
     lanes_area: egui::Rect,
     rows: &[(u64, egui::Rect)],
+    tempo_row: Option<egui::Rect>,
     view: TimelineView,
     actions: &mut TracksPaneActions,
 ) {
@@ -142,14 +143,17 @@ pub(super) fn finish_box_select(
                 .filter(|(_, r)| r.top() < rect.bottom() && r.bottom() > rect.top())
                 .map(|(id, _)| *id)
                 .collect();
-            actions.box_select = Some((
-                ids,
-                (
+            let with_row =
+                tempo_row.is_some_and(|r| r.top() < rect.bottom() && r.bottom() > rect.top());
+            actions.box_select = Some(super::actions::BoxSelection {
+                track_ids: ids,
+                with_row,
+                beats: (
                     view.x_to_beat(lane_x, rect.left()),
                     view.x_to_beat(lane_x, rect.right()),
                 ),
                 adds,
-            ));
+            });
         }
     } else if ctx.input(|i| !i.pointer.primary_down()) {
         select_box.cancel(ctx);

@@ -114,7 +114,11 @@ impl SlimphonicApp {
 
     /// `refuse_if_frozen` for the tracks the clip selection sits on.
     pub(crate) fn refuse_if_selection_frozen(&mut self) -> bool {
-        let ids: Vec<u64> = self.clip_selection.iter().map(|s| s.track_id).collect();
+        let ids: Vec<u64> = self
+            .clip_selection
+            .iter()
+            .filter_map(|s| s.track_id())
+            .collect();
         ids.into_iter().any(|id| self.refuse_if_track_frozen(id))
     }
 }

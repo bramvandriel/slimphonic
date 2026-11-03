@@ -29,6 +29,19 @@ pub(crate) struct TempoRowState {
     pub(crate) field_editing: bool,
     /// The start-tempo triangle is being dragged.
     pub(crate) triangle_dragging: bool,
+    /// A drag of a row clip that sits in a selection of several: the set it moves in time.
+    pub(crate) set_drag: RowSetDrag,
+}
+
+/// What a body drag on a row clip does to the selection around it, set at its press.
+#[derive(Clone, Debug, Default)]
+pub(crate) enum RowSetDrag {
+    /// The pressed clip is alone: only it moves.
+    #[default]
+    Alone,
+    /// A set member sits on a frozen track: nothing moves.
+    Refused,
+    Moving(crate::app_clips::SetDragPlan),
 }
 
 /// A Tap run in the session: the taps, and the one undo step and restretch question it owns.
@@ -53,6 +66,7 @@ impl TempoRowState {
             tap: TapRun::default(),
             field_editing: false,
             triangle_dragging: false,
+            set_drag: RowSetDrag::Alone,
         }
     }
 
