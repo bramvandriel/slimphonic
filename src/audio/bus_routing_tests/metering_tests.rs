@@ -164,7 +164,7 @@ fn count_in_clicks_without_advancing_the_playhead_or_flipping_playing() {
     // `AudioEngine::start_count_in`'s own arithmetic, inlined: one
     // 4/4 bar at 120 BPM, 48kHz.
     harness.time_sig_num.store(4, Ordering::Relaxed);
-    harness.tempo_bpm.set(120f32);
+    harness.publish_tempo(120f32);
     let bar_samples = crate::time::frame_at_beat(4.0, 120.0, 48_000.0) as u32;
     harness
         .count_in_target_samples

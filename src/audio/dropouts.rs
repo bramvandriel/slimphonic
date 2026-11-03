@@ -22,6 +22,9 @@ pub struct DropoutCounters {
     pub stream_errors: AtomicU64,
     /// The callback panicked; that block was silent.
     pub panicked_blocks: AtomicU64,
+    /// The tempo map could not be read (cannot happen: only the callback locks it); the
+    /// block was silent and the playhead did not move.
+    pub tempo_map_missed: AtomicU64,
     /// A track's instrument was busy: that track lost a block.
     pub lost_instrument_lock: AtomicU64,
     /// An effect chain or slot was busy: that effect was bypassed (dry)
@@ -69,15 +72,16 @@ pub struct DropoutCounters {
 
 /// A `DropoutCounters` reading: each counter's name and value, in a fixed
 /// order.
-pub type DropoutSnapshot = [(&'static str, u64); 17];
+pub type DropoutSnapshot = [(&'static str, u64); 18];
 
 impl DropoutCounters {
-    pub(super) fn named(&self) -> [(&'static str, &AtomicU64); 17] {
+    pub(super) fn named(&self) -> [(&'static str, &AtomicU64); 18] {
         [
             ("overrun_blocks", &self.overrun_blocks),
             ("xruns", &self.xruns),
             ("stream_errors", &self.stream_errors),
             ("panicked_blocks", &self.panicked_blocks),
+            ("tempo_map_missed", &self.tempo_map_missed),
             ("lost_instrument_lock", &self.lost_instrument_lock),
             ("lost_effect_lock", &self.lost_effect_lock),
             ("take_audio_lost", &self.take_audio_lost),

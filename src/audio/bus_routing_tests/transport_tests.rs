@@ -7,7 +7,7 @@ use super::*;
 fn playback_wraps_at_the_custom_loop_length() {
     // 120 BPM: a 2-beat loop is 48000 samples.
     let harness = MixHarness::new(vec![]);
-    harness.tempo_bpm.set(120f32);
+    harness.publish_tempo(120f32);
     harness.song_end_beats.set(2.0f32);
     harness.playing.store(true, Ordering::Relaxed);
     // 200 samples before the loop point, so this one 256-frame
@@ -37,7 +37,7 @@ fn a_seek_alongside_a_tempo_change_lands_on_its_beat() {
     }
     // Posted at 120 BPM, then the tempo changes before the next block.
     harness.post_seek(128.0);
-    harness.tempo_bpm.set(128f32);
+    harness.publish_tempo(128f32);
     harness.render_block();
     let beats = harness.playhead_samples.load(Ordering::Relaxed) as f64 / 48_000.0 / 60.0 * 128.0;
     let one_block = 256.0 / 48_000.0 / 60.0 * 128.0;
@@ -74,7 +74,7 @@ fn a_tempo_change_keeps_the_beat_position_and_note_ends() {
             expressions: Default::default(),
         }]);
         let harness = MixHarness::new(vec![track]);
-        harness.tempo_bpm.set(from as f32);
+        harness.publish_tempo(from as f32);
         harness.playing.store(true, Ordering::Relaxed);
         let beats = |tempo: f64| {
             harness.playhead_samples.load(Ordering::Relaxed) as f64 / 48_000.0 / 60.0 * tempo
@@ -86,7 +86,7 @@ fn a_tempo_change_keeps_the_beat_position_and_note_ends() {
         assert!(off.lock_ignore_poison().is_empty(), "{from} BPM: sounding");
         let before = beats(from);
 
-        harness.tempo_bpm.set(to as f32);
+        harness.publish_tempo(to as f32);
         harness.render_block();
         let after = beats(to);
         let one_block = 256.0 / 48_000.0 / 60.0 * to;
@@ -139,7 +139,10 @@ fn midi_clock_out_is_queued_by_the_callback_without_allocating() {
     for _ in 0..60 {
         harness.render_into(&mut scratch);
     }
-    harness.tempo_bpm.set(150f32);
+    // The GUI's publish allocates (a new map); the callback that installs it does not.
+    let published = counts();
+    harness.publish_tempo(150f32);
+    let publish_cost = (counts().0 - published.0, counts().1 - published.1);
     for _ in 0..5 {
         harness.render_into(&mut scratch);
     }
@@ -147,7 +150,11 @@ fn midi_clock_out_is_queued_by_the_callback_without_allocating() {
     harness.render_into(&mut scratch);
     harness.playing.store(false, Ordering::Relaxed);
     harness.render_into(&mut scratch);
-    assert_eq!(counts(), before, "(allocations, frees) on the audio thread");
+    assert_eq!(
+        counts(),
+        (before.0 + publish_cost.0, before.1 + publish_cost.1),
+        "(allocations, frees) on the audio thread"
+    );
 
     let queued: Vec<_> = std::iter::from_fn(|| harness.midi_clock_out.pop()).collect();
     assert!(
@@ -227,7 +234,7 @@ fn a_reactivated_plugin_runs_at_the_new_sample_rate() {
 fn a_block_s_transport_carries_the_loop_and_the_recording_flag() {
     let shared = EngineShared::new(1);
     let mut routing = RoutingScratch::new();
-    let first = begin_block(&shared, &mut routing, 48_000, 256, 0).transport;
+    let first = begin_block(&shared, &mut routing, 48_000, 256, 0, &FLAT_120, false).transport;
     assert_eq!(
         (first.loop_start_beats, first.loop_end_beats),
         (
@@ -239,7 +246,7 @@ fn a_block_s_transport_carries_the_loop_and_the_recording_flag() {
 
     shared.song_end_beats.set(64.0);
     shared.audio_take.store(true, Ordering::Relaxed);
-    let second = begin_block(&shared, &mut routing, 48_000, 256, 0).transport;
+    let second = begin_block(&shared, &mut routing, 48_000, 256, 0, &FLAT_120, false).transport;
     assert_eq!(
         (second.loop_start_beats, second.loop_end_beats),
         (0.0, 64.0)
@@ -247,7 +254,7 @@ fn a_block_s_transport_carries_the_loop_and_the_recording_flag() {
     assert!(second.recording);
 
     shared.loop_range.store(8.0, 16.0);
-    let third = begin_block(&shared, &mut routing, 48_000, 256, 0).transport;
+    let third = begin_block(&shared, &mut routing, 48_000, 256, 0, &FLAT_120, false).transport;
     assert_eq!((third.loop_start_beats, third.loop_end_beats), (8.0, 16.0));
 }
 
@@ -258,8 +265,8 @@ fn a_block_s_transport_carries_the_monotonic_system_time() {
     let shared = EngineShared::new(1);
     let mut routing = RoutingScratch::new();
     let before = crate::live_events::now_ns() as i64;
-    let first = begin_block(&shared, &mut routing, 48_000, 256, 0).transport;
-    let second = begin_block(&shared, &mut routing, 48_000, 256, 256).transport;
+    let first = begin_block(&shared, &mut routing, 48_000, 256, 0, &FLAT_120, false).transport;
+    let second = begin_block(&shared, &mut routing, 48_000, 256, 256, &FLAT_120, false).transport;
     let after = crate::live_events::now_ns() as i64;
     assert!(before > 0);
     assert!(

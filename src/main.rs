@@ -1867,7 +1867,7 @@ impl eframe::App for SlimphonicApp {
             // Frees, on this thread, whatever the audio thread replaced
             // since the last frame (see `published.rs`).
             audio.collect_retired();
-            audio.set_tempo(self.tempo_bpm);
+            audio.publish_tempo(self.tempo_bpm);
             audio.set_time_sig_num(self.time_sig_num);
             audio.set_time_sig_den(self.time_sig_den);
             self.push_song_loop(audio);

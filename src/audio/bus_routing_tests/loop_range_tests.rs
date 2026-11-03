@@ -82,7 +82,7 @@ fn a_tempo_change_one_sample_before_the_range_end_still_wraps() {
     // At 190 BPM, 191 999 rescales to round(121 262.5) = 121 263, which is
     // also where 8 beats fall (round(121 263.16)): onto the range end.
     let tempo = 190.0;
-    harness.tempo_bpm.set(tempo);
+    harness.publish_tempo(tempo);
     let at = |beats: f64| crate::time::frame_at_beat(beats, tempo as f64, 48_000.0) as u64;
     assert_eq!(
         ((re - 1) as f64 * 120.0 / tempo as f64).round() as u64,
@@ -388,7 +388,7 @@ fn a_packed_range_round_trips_bit_for_bit() {
 #[test]
 fn an_unusable_range_is_no_range() {
     let resolve = |rs: f32, re: f32, frames| {
-        LoopSamples::resolve(AtomicLoopRange::pack(rs, re), 16.0, 120.0, 48_000.0, frames)
+        LoopSamples::resolve(AtomicLoopRange::pack(rs, re), 16.0, &song_120(), frames)
     };
     for (rs, re) in [
         (f32::NAN, 8.0),

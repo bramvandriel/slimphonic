@@ -24,6 +24,8 @@ use crate::time_signature::quarters_per_bar;
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct MusicalFields {
     pub tempo_bpm: f64,
+    /// BPM added per frame across the block (CLAP's `tempo_inc`); 0 on a flat map.
+    pub tempo_inc: f64,
     pub time_sig_num: u32,
     pub time_sig_den: u32,
     pub playing: bool,
@@ -56,6 +58,7 @@ impl TransportInfo {
         let bar = (self.song_pos_beats / bar_beats).floor();
         MusicalFields {
             tempo_bpm: self.tempo_bpm as f64,
+            tempo_inc: self.tempo_inc,
             time_sig_num: self.time_sig_num,
             time_sig_den: self.time_sig_den,
             playing: self.playing,

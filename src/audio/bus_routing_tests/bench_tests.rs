@@ -766,8 +766,7 @@ fn bench_note_scan() {
                     0,
                     false,
                     None,
-                    120.0,
-                    48_000.0,
+                    &song_120(),
                 );
             }
             *base += FRAMES as i64;

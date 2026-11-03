@@ -1,9 +1,13 @@
-use crate::time::{beat_at_frame, frames_between};
+use crate::tempo_map::{SongClock, TempoMap};
 
 /// The transport state for one block, rebuilt fresh on every `render()`.
 #[derive(Clone, Copy, Default)]
 pub struct TransportInfo {
+    /// The map's tempo at the block's first frame.
     pub tempo_bpm: f32,
+    /// How much the tempo grows per frame across the block (BPM), 0 on a flat map: CLAP's
+    /// `tempo_inc`.
+    pub tempo_inc: f64,
     pub time_sig_num: u32,
     pub time_sig_den: u32,
     pub playing: bool,
@@ -47,21 +51,42 @@ impl TransportInfo {
     /// the delayed audio that is older than the wrap carries the
     /// pre-wrap position, near the loop end. The rest of that one block
     /// still runs on past the loop end in the plugin's own count.
-    pub fn delayed(&self, upstream_frames: u32, sample_rate: u32, frames_since_wrap: u64) -> Self {
+    pub fn delayed(
+        &self,
+        map: &TempoMap,
+        upstream_frames: u32,
+        sample_rate: u32,
+        frames_since_wrap: u64,
+    ) -> Self {
         if !self.playing || upstream_frames == 0 {
             return *self;
         }
-        let (bpm, rate) = (self.tempo_bpm as f64, sample_rate.max(1) as f64);
-        let mut beats = self.song_pos_beats - beat_at_frame(upstream_frames as f64, bpm, rate);
-        let mut samples = self.playhead_samples as i64 - upstream_frames as i64;
+        let rate = sample_rate.max(1) as f64;
+        let clock = SongClock::new(map, rate);
+        let late_secs = upstream_frames as f64 / rate;
         let loop_beats = self.loop_end_beats - self.loop_start_beats;
-        if loop_beats > 0.0 && bpm > 0.0 && frames_since_wrap < upstream_frames as u64 {
-            beats += loop_beats;
-            samples += frames_between(self.loop_start_beats, self.loop_end_beats, bpm, rate);
+        let wrapped = loop_beats > 0.0 && frames_since_wrap < upstream_frames as u64;
+        let mut beats = map.beat_before(self.song_pos_beats, late_secs);
+        let mut samples = self.playhead_samples as i64 - upstream_frames as i64;
+        if wrapped {
+            if map.is_flat() {
+                beats += loop_beats;
+            } else {
+                // The audio is older than the wrap: it sits before the loop end by what
+                // the wrap has not yet covered.
+                let before_end = (upstream_frames as u64 - frames_since_wrap) as f64 / rate;
+                beats = map.beat_before(self.loop_end_beats, before_end);
+            }
+            samples += clock.frames_between(self.loop_start_beats, self.loop_end_beats);
         }
         Self {
             song_pos_beats: beats,
             playhead_samples: samples.max(0) as u64,
+            tempo_bpm: if map.is_flat() {
+                self.tempo_bpm
+            } else {
+                map.bpm_at(beats) as f32
+            },
             ..*self
         }
     }

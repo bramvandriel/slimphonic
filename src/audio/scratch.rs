@@ -232,9 +232,15 @@ pub(super) struct RoutingScratch {
     /// automation override, as a loop wrap does.
     pub(super) last_reset_generation: u64,
     pub(super) was_playing: bool,
-    /// The tempo the previous block ran at (NaN before the first), so a
-    /// change can rescale the playhead (see `begin_block`).
-    pub(super) last_tempo: f32,
+    /// The previous block's map: its start tempo (NaN before the first), whether it was flat
+    /// and which publish it was, so an install can remap the playhead and the note-off
+    /// deadlines (see `begin_block`).
+    pub(super) last_start_bpm: f64,
+    pub(super) last_map_flat: bool,
+    pub(super) last_map_generation: u64,
+    /// The beat the playhead was at when the previous block ended (NaN before the first): what
+    /// an install into or out of a ramp map keeps.
+    pub(super) playhead_beat: f64,
     /// "This pass ends at the loop range's end", else at the song end
     /// (`schedule::wrap_plan`). Set by every wrap; re-decided from the
     /// playhead only on a seek, a fresh Play, a range change and when
@@ -292,7 +298,10 @@ impl RoutingScratch {
             wrapped_mid_block: false,
             last_reset_generation: 0,
             was_playing: false,
-            last_tempo: f32::NAN,
+            last_start_bpm: f64::NAN,
+            last_map_flat: true,
+            last_map_generation: 0,
+            playhead_beat: f64::NAN,
             wrap_to_range: true,
             last_loop_range: None,
             was_no_wrap: false,

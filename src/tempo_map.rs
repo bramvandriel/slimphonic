@@ -1,5 +1,6 @@
 //! The tempo map: song time (beats) to seconds and back when the tempo changes along the song.
-//! Pure and `f64` throughout; the engine (A1) and the tempo row's compile (B1) build on it.
+//! Pure and `f64` throughout; the engine reads it through [`SongClock`], and the tempo row's
+//! compile (B1) builds it with [`cut`] (dead outside the tests until then).
 //!
 //! A map is a start tempo plus segments, sorted and gap-free from beat 0 to the last change,
 //! the tempo constant after it (and constant at the start tempo before beat 0). Inside a
@@ -14,27 +15,30 @@
 //! within [`CUT_TOLERANCE_BPM`] of the true tempo, doubling the tolerance if more than
 //! [`MAX_SEGMENTS`] would result.
 
-// Nothing outside the tests calls the map until unit A1; A1 removes this allow.
-#![cfg_attr(not(test), allow(dead_code))]
-
 use crate::time::{self, SECONDS_PER_MINUTE};
 use std::ops::Range;
 
 /// The slowest tempo a map may play (`TEMPO_RANGE.start() / 4`: no division by zero, no
 /// unbounded holds). A4 derives it from `TEMPO_RANGE`.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) const PLAYED_BPM_FLOOR: f64 = 10.0;
 /// The fastest tempo a map may play (`TEMPO_RANGE.end() * 4`). A4 derives it from `TEMPO_RANGE`.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) const PLAYED_BPM_CEILING: f64 = 1200.0;
 /// How far the cut line may be from the true tempo.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) const CUT_TOLERANCE_BPM: f64 = 0.05;
 /// The most segments a map has.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) const MAX_SEGMENTS: usize = 1024;
 
 /// A ramp whose BPM change is below this fraction of its start is treated as constant.
 const FLAT_RELATIVE: f64 = 1e-9;
 /// Interior points the cut measures a curved span at, as `1/SAMPLES` fractions.
+#[cfg_attr(not(test), allow(dead_code))]
 const CUT_SAMPLES: usize = 16;
 /// The cut stops splitting a span below this many beats.
+#[cfg_attr(not(test), allow(dead_code))]
 const MIN_SPAN_BEATS: f64 = 1e-6;
 
 /// One stretch of the map: linear in BPM over beats from `from_bpm` at `start_beat` to
@@ -99,29 +103,47 @@ enum Place {
     After,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 pub(crate) struct TempoMap {
     /// The tempo before the first segment's start and, with no segments, everywhere.
     pub start_bpm: f64,
     pub segments: Vec<Segment>,
+    /// Which publish of the GUI's this map is (`AudioEngine::publish_tempo`): clip schedules
+    /// carry the one they were resolved with. Left out of the equality, so a republish of an
+    /// equal map is skipped.
+    pub generation: u64,
+}
+
+impl PartialEq for TempoMap {
+    fn eq(&self, other: &Self) -> bool {
+        self.start_bpm == other.start_bpm && self.segments == other.segments
+    }
 }
 
 impl TempoMap {
     /// A map at one tempo, everywhere.
-    pub(crate) fn flat(start_bpm: f64) -> Self {
+    pub(crate) const fn flat(start_bpm: f64) -> Self {
         Self {
             start_bpm,
             segments: Vec::new(),
+            generation: 0,
         }
+    }
+
+    /// No segments: one tempo everywhere, and every lookup is `time.rs`'s.
+    pub(crate) const fn is_flat(&self) -> bool {
+        self.segments.is_empty()
     }
 
     /// A map over `segments` (sorted, gap-free from beat 0, positive lengths and tempos); their
     /// `start_secs` are computed here.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn new(start_bpm: f64, mut segments: Vec<Segment>) -> Self {
         fill_start_secs(&mut segments);
         Self {
             start_bpm,
             segments,
+            generation: 0,
         }
     }
 
@@ -229,6 +251,121 @@ impl TempoMap {
     }
 }
 
+impl TempoMap {
+    /// The beat `secs` seconds before `beat`. A flat map subtracts in beats, as `time.rs`
+    /// converts; otherwise it goes through seconds, so a ramp is followed.
+    pub(crate) fn beat_before(&self, beat: f64, secs: f64) -> f64 {
+        if self.is_flat() {
+            beat - time::beat_at_seconds(secs, self.start_bpm)
+        } else {
+            self.beat_at(self.seconds_at(beat) - secs)
+        }
+    }
+}
+
+/// A map read at one sample rate, with the segments one block touches (so each lookup searches
+/// only those): what the audio thread converts song time with. A flat map gives `time.rs`'s
+/// bits. `Copy`, so a `BlockClock` and the tracks' tasks carry it by value.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct SongClock<'a> {
+    map: &'a TempoMap,
+    sample_rate: f64,
+    hint: Option<(usize, usize)>,
+    /// The tempo of a flat map: its lookups skip the map (the hot case).
+    flat_bpm: Option<f64>,
+}
+
+impl<'a> SongClock<'a> {
+    pub(crate) const fn new(map: &'a TempoMap, sample_rate: f64) -> Self {
+        Self {
+            map,
+            sample_rate,
+            hint: None,
+            flat_bpm: if map.is_flat() {
+                Some(map.start_bpm)
+            } else {
+                None
+            },
+        }
+    }
+
+    /// The same clock searching only the segments `beat_from..=beat_to` touches; a position
+    /// outside them still gets the right answer, from the full search.
+    pub(crate) fn hinted(self, beat_from: f64, beat_to: f64) -> Self {
+        let h = self.map.hint_for(beat_from, beat_to);
+        Self {
+            hint: Some((h.start, h.end)),
+            ..self
+        }
+    }
+
+    /// The same clock with a hint spanning both of `self`'s and `other`'s segments, for a
+    /// block that wraps (its two stretches of song time).
+    pub(crate) fn hinted_over(self, other: Self) -> Self {
+        let hint = match (self.hint, other.hint) {
+            (Some(a), Some(b)) => Some((a.0.min(b.0), a.1.max(b.1))),
+            _ => None,
+        };
+        Self { hint, ..self }
+    }
+
+    pub(crate) fn map(&self) -> &'a TempoMap {
+        self.map
+    }
+
+    pub(crate) fn sample_rate(&self) -> f64 {
+        self.sample_rate
+    }
+
+    fn hint_range(&self) -> Option<SegmentHint> {
+        self.hint.map(|(lo, hi)| lo..hi)
+    }
+
+    #[inline]
+    pub(crate) fn seconds_at(&self, beat: f64) -> f64 {
+        match self.flat_bpm {
+            Some(bpm) => time::seconds_at_beat(beat, bpm),
+            None => self.map.seconds_at_hinted(beat, self.hint_range().as_ref()),
+        }
+    }
+
+    pub(crate) fn bpm_at(&self, beat: f64) -> f64 {
+        self.map.bpm_at_hinted(beat, self.hint_range().as_ref())
+    }
+
+    /// The exact (fractional) beat that `frame` is at.
+    #[inline]
+    pub(crate) fn beat_at_frame(&self, frame: f64) -> f64 {
+        let secs = frame / self.sample_rate;
+        match self.flat_bpm {
+            Some(bpm) => time::beat_at_seconds(secs, bpm),
+            None => self.map.beat_at_hinted(secs, self.hint_range().as_ref()),
+        }
+    }
+
+    /// The frame of `beat`, as a position (rounded half down).
+    #[inline]
+    pub(crate) fn frame_at_beat(&self, beat: f64) -> i64 {
+        time::frame_at_seconds(self.seconds_at(beat), self.sample_rate)
+    }
+
+    /// A length in frames: the difference of the two rounded edges.
+    pub(crate) fn frames_between(&self, from_beat: f64, to_beat: f64) -> i64 {
+        self.frame_at_beat(to_beat) - self.frame_at_beat(from_beat)
+    }
+
+    /// The frame of tick `tick` of `ppqn` ticks per quarter. A flat map multiplies out before
+    /// the one division (a tick on a frame stays on it); a ramp goes through the tick's beat.
+    pub(crate) fn frame_at_tick(&self, tick: i64, ppqn: i64) -> i64 {
+        if self.map.is_flat() {
+            time::frame_at_tick(tick, ppqn, self.map.start_bpm, self.sample_rate)
+        } else {
+            self.frame_at_beat(tick as f64 / ppqn as f64)
+        }
+    }
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
 fn fill_start_secs(segments: &mut [Segment]) {
     let mut secs = 0.0;
     for s in segments {
@@ -238,6 +375,7 @@ fn fill_start_secs(segments: &mut [Segment]) {
 }
 
 /// How a curve piece's tempo runs over its beats.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) enum Shape<'a> {
     /// Linear in BPM over beats: one exact segment.
     Straight { from_bpm: f64, to_bpm: f64 },
@@ -246,6 +384,7 @@ pub(crate) enum Shape<'a> {
 }
 
 /// A beat span and its tempo; a list of pieces is contiguous and starts at beat 0.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) struct CurvePiece<'a> {
     pub start_beat: f64,
     pub end_beat: f64,
@@ -253,6 +392,7 @@ pub(crate) struct CurvePiece<'a> {
 }
 
 /// The result of [`cut`].
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) struct Cut {
     pub segments: Vec<Segment>,
     /// The tolerance that was met (the default, or a doubling of it).
@@ -261,6 +401,7 @@ pub(crate) struct Cut {
     pub widened: bool,
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 fn clamp_played(bpm: f64) -> f64 {
     if bpm.is_nan() {
         PLAYED_BPM_FLOOR
@@ -273,6 +414,7 @@ fn clamp_played(bpm: f64) -> f64 {
 /// clamped to the floor and ceiling), at most [`MAX_SEGMENTS`] of them, doubling the tolerance
 /// until that holds. Straight pieces are exact. Pieces beyond the cap on their own cannot be
 /// reduced; the caller keeps them below it.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn cut(pieces: &[CurvePiece]) -> Cut {
     let mut tolerance_bpm = CUT_TOLERANCE_BPM;
     loop {
@@ -299,6 +441,7 @@ pub(crate) fn cut(pieces: &[CurvePiece]) -> Cut {
 }
 
 /// `None` as soon as more than [`MAX_SEGMENTS`] would result.
+#[cfg_attr(not(test), allow(dead_code))]
 fn cut_within(pieces: &[CurvePiece], tolerance_bpm: f64) -> Option<Vec<Segment>> {
     let mut out: Vec<Segment> = Vec::new();
     for p in pieces {
@@ -338,6 +481,7 @@ fn cut_within(pieces: &[CurvePiece], tolerance_bpm: f64) -> Option<Vec<Segment>>
 
 /// Appends the segments for `[a, b]`, whose end tempos are `ends`, splitting at the middle
 /// while the line misses the curve by more than `tol`.
+#[cfg_attr(not(test), allow(dead_code))]
 fn split(
     at: &dyn Fn(f64) -> f64,
     a: f64,

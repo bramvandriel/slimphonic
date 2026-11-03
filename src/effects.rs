@@ -2007,6 +2007,7 @@ impl EffectChain {
             buffer,
             channels,
             sample_rate,
+            &crate::tempo_map::TempoMap::flat(f64::from(transport.tempo_bpm)),
             transport,
             playhead_samples,
             lateness,
@@ -2049,6 +2050,7 @@ impl EffectChain {
         buffer: &mut [f32],
         channels: usize,
         sample_rate: u32,
+        map: &crate::tempo_map::TempoMap,
         transport: &crate::instrument::TransportInfo,
         playhead_samples: u64,
         lateness: InputLateness,
@@ -2096,8 +2098,12 @@ impl EffectChain {
                     if slot_late == 0 {
                         processor.set_transport(transport, playhead_samples);
                     } else {
-                        let delayed =
-                            transport.delayed(slot_late, sample_rate, lateness.frames_since_wrap);
+                        let delayed = transport.delayed(
+                            map,
+                            slot_late,
+                            sample_rate,
+                            lateness.frames_since_wrap,
+                        );
                         processor.set_transport(&delayed, delayed.playhead_samples);
                     }
                     if slot.midi.get().is_some() || slot.note_input_busy.load(Ordering::Relaxed) {

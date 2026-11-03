@@ -363,7 +363,7 @@ fn a_delayed_transport_carries_the_position_of_the_late_audio() {
         loop_end_beats: 3.0,
         ..Default::default()
     };
-    let late = base.delayed(480, 48_000, u64::MAX);
+    let late = base.delayed(&FLAT_120, 480, 48_000, u64::MAX);
     assert!((late.song_pos_beats - (2.0 - 480.0 / BEAT as f64)).abs() < 1e-12);
     assert_eq!(late.playhead_samples, 2 * BEAT as u64 - 480);
 
@@ -371,7 +371,12 @@ fn a_delayed_transport_carries_the_position_of_the_late_audio() {
         playing: false,
         ..base
     };
-    assert_eq!(stopped.delayed(480, 48_000, u64::MAX).song_pos_beats, 2.0);
+    assert_eq!(
+        stopped
+            .delayed(&FLAT_120, 480, 48_000, u64::MAX)
+            .song_pos_beats,
+        2.0
+    );
 
     // At the song start the beat count goes negative, the sample count stops at 0.
     let start = TransportInfo {
@@ -380,7 +385,7 @@ fn a_delayed_transport_carries_the_position_of_the_late_audio() {
         loop_start_beats: 0.0,
         ..base
     };
-    let before_start = start.delayed(480, 48_000, u64::MAX);
+    let before_start = start.delayed(&FLAT_120, 480, 48_000, u64::MAX);
     assert!(before_start.song_pos_beats < 0.0);
     assert_eq!(before_start.playhead_samples, 0);
 
@@ -391,7 +396,7 @@ fn a_delayed_transport_carries_the_position_of_the_late_audio() {
         playhead_samples: BEAT as u64 + 100,
         ..base
     };
-    let carried = wrapped.delayed(480, 48_000, 100);
+    let carried = wrapped.delayed(&FLAT_120, 480, 48_000, 100);
     assert!((carried.song_pos_beats - (3.0 - 380.0 / BEAT as f64)).abs() < 1e-9);
     assert_eq!(carried.playhead_samples, 3 * BEAT as u64 - 380);
     // Further than the delay from the wrap, nothing is older than it.
@@ -400,6 +405,6 @@ fn a_delayed_transport_carries_the_position_of_the_late_audio() {
         playhead_samples: BEAT as u64 + 600,
         ..base
     }
-    .delayed(480, 48_000, 600);
+    .delayed(&FLAT_120, 480, 48_000, 600);
     assert!((settled.song_pos_beats - (1.0 + 120.0 / BEAT as f64)).abs() < 1e-9);
 }

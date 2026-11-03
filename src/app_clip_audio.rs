@@ -140,9 +140,13 @@ impl SlimphonicApp {
     /// the quick render of a stretch until the full one lands, and fades over each change;
     /// one whose file cannot be read stays silent and covers nothing.
     pub(crate) fn publish_clip_schedules(&mut self) {
-        let Some(rate) = self.audio.as_ref().map(|a| a.sample_rate) else {
+        let Some(audio) = self.audio.as_ref() else {
             return;
         };
+        // The schedules are resolved at this tempo, so the map carrying it goes out first
+        // (a no-op when it already has) and the schedules say which publish they are from.
+        audio.publish_tempo(self.tempo_bpm);
+        let (rate, map_generation) = (audio.sample_rate, audio.map_generation());
         self.land_clip_decodes();
         self.ask_for_clip_renders(rate);
 
@@ -213,7 +217,7 @@ impl SlimphonicApp {
                 .collect();
             track.track.set_clip_schedule(ClipSchedule {
                 rate,
-                tempo_bpm: f64::from(tempo),
+                map_generation,
                 clips,
             });
         }
@@ -482,7 +486,10 @@ mod tests {
         app.publish_clip_schedules();
         let schedule = schedule_of(&app);
         assert_eq!(schedule.rate, RATE);
-        assert_eq!(schedule.tempo_bpm, 120.0);
+        assert_eq!(
+            schedule.map_generation,
+            app.audio.as_ref().unwrap().map_generation()
+        );
         assert_eq!(schedule.clips.len(), 1);
         let clip = &schedule.clips[0];
         assert!(clip.buffer.is_some(), "the decode landed");

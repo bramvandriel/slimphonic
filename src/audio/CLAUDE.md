@@ -33,6 +33,8 @@ Recording and input capture: `src/audio_input/CLAUDE.md`.
 | `audio/bus_routing_tests/realtime_safety_tests.rs` | Test-only: caught panics, dropout counters and no allocation on the audio thread. |
 | `audio/bus_routing_tests/reset_tests.rs` | Test-only: the reset handshake: a Stop resets every instrument, the acks the GUI waits for. |
 | `audio/bus_routing_tests/routing_tests.rs` | Test-only: the track graph: buses, fan-out, mute, edge gains, clipping, a reroute published with a removal. |
+| `audio/bus_routing_tests/tempo_map_tests.rs` | Test-only: the engine on a ramp map installed by the test: notes, loop wraps, installs, muted tracks, clock ticks and delayed transports at the frames `seconds_at` gives, serial and parallel. |
+| `audio/bus_routing_tests/tempo_map_bench_tests.rs` | Test-only: `bench_tempo_map` (ignored): 64 tracks with dense notes, 200 clips each, latent slots and a short loop, per-block percentiles on a flat and a ramp map and the install block; run once per build and compared by alternating an old and a new binary. |
 | `audio/bus_routing_tests/time_gate_tests.rs` | Test-only: the time gate: three fixture projects (MIDI with expressions, sample clips, a loop range with tempo changes) with pinned hashes of their per-block event logs and renders, serial and parallel, the gate for song-time arithmetic (re-pinned onto `time.rs` in Z1a); `write_time_gate_logs` writes them out. |
 | `audio/bus_routing_tests/time_gate_tests/compare.rs` | Test-only: `compare_time_gate_logs` (ignored), the difference report of the gate's logs and renders against a baseline written by `write_time_gate_logs` (`SLIMPHONIC_TIME_GATE_BASELINE=<dir>`): events by song frame, the plan's rounding rule checked, audio sample diffs. |
 | `audio/bus_routing_tests/transport_tests.rs` | Test-only: loop length, a seek with a tempo change, MIDI clock out, the block transport. |
@@ -105,7 +107,19 @@ graph" below):
   length the difference of two rounded edges, floor only for a superset window.
   No file in `src/` does tempo arithmetic of its own (`time_audit.rs` fails the build on a `* 60.0`,
   `/ tempo` and the like; a line that is not song time carries `// not song time: <why>`).
-- Every value the audio thread reads live (volume, pan, mute, tempo, ...)
+- The tempo is not an atomic but the **tempo map** (`tempo_map.rs`), handed over like any
+  other GUI-built value: the GUI compiles it (a flat map from the start tempo for now) and
+  publishes it on change (`AudioEngine::publish_tempo`, `publish_if_changed`, each offer a
+  new `map_generation`); `mix_callback` calls `tempo_map.refresh()` and then makes the one
+  `tempo_map.current()` of the whole engine (`time_audit.rs` checks it) before `begin_block`,
+  so a block, its workers included, converts song time through one map. Readers get it as a
+  `SongClock` (the map, the sample rate and the block's segment hints) from `BlockClock`,
+  never the map's own lookups; a flat map gives `time.rs`'s bits. An install remaps the
+  playhead (a flat map over a flat map by the tempo ratio, any other from the beat the last
+  block stored) and each track's note-off deadlines from their beats in `render_track`
+  (`TrackHandle::map_generation_applied`, before the muted return); a clip schedule resolved
+  by another generation is resolved again on the audio thread until the GUI republishes.
+- Every value the audio thread reads live (volume, pan, mute, ...)
   is a plain atomic (`AtomicU32`/`AtomicBool`, with `f32` values stored via
   their bit pattern, `store_f32`/`load_f32`), owned by `TrackHandle`. The
   GUI thread writes these directly; there is no command queue.
@@ -491,8 +505,10 @@ itself. The GUI resolves them with `clip_mix::resolve_track` (the one rule the
 Tracks lane draws from too), pairs each with its decoded buffer and publishes a
 `ClipSchedule` on `TrackHandle::clip_schedule`; the audio thread only plays it.
 
-- **Beats in the schedule, frames per block.** Positions are beats; each block
-  converts them at its own tempo, so a tempo change is heard in the next block.
+- **Beats in the schedule, frames per block.** Positions are beats and frames; a
+  schedule carries the `map_generation` it was resolved with. When that is the installed
+  map's, the frames are played; otherwise each block converts the beats of the clips near
+  the run through the installed map, so a tempo change is heard in the next block.
   The trim offset and fade lengths are fixed in frames until the GUI republishes.
 - **The wrap split is shared.** `wrap_split::for_each_run` cuts a block at the
   loop wrap into runs of consecutive song frames; the clip player and the frozen

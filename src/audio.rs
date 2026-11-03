@@ -6,6 +6,7 @@ use crate::audio_backend::{
 use crate::lock::{AudioMutex, LockIgnorePoison, RwLockIgnorePoison};
 use crate::published::Published;
 use crate::take_timing::{TransportStampCell, TransportStamps};
+use crate::tempo_map::{SongClock, TempoMap};
 use crate::time_signature::TimeSignature;
 use std::path::Path;
 use std::sync::atomic::{
@@ -144,7 +145,13 @@ pub struct AudioEngine {
 pub(crate) struct EngineShared {
     playing: AtomicBool,
     playhead_samples: AtomicU64,
-    tempo_bpm: AtomicF32,
+    /// The song's tempo map, flat in this unit: the GUI compiles it from the start tempo and
+    /// publishes it on change (`publish_tempo`), `mix_callback` installs it before anything
+    /// reads it. The tempo and the map can never tear: the tempo only travels inside it.
+    tempo_map: Published<TempoMap>,
+    /// The beat `playhead_samples` is at, `f64` bits, stored by the callback at the end of every
+    /// block: the GUI's playhead beat and the beat a map install keeps (`begin_block`).
+    playhead_beat_bits: AtomicU64,
     time_sig_num: AtomicU32,
     time_sig_den: AtomicU32,
     /// The song's end in beats (its content rounded up to a bar), pushed
@@ -279,10 +286,31 @@ pub(crate) struct EngineShared {
     graph_hooks: parallel::GraphHooks,
 }
 
+/// The tempo a new engine starts at.
+const DEFAULT_BPM: f64 = 120.0;
+
 /// `EngineShared::cpu_pressure` with no reading waiting: a NaN's bits.
 const NO_PRESSURE: u32 = 0x7fc0_0000;
 
 impl EngineShared {
+    /// GUI: publishes the flat map at `bpm` unless it is the one last published; a publish that
+    /// is offered gets the next `map_generation`.
+    pub(crate) fn publish_tempo(&self, bpm: f32) {
+        let mut fresh = TempoMap::flat(f64::from(bpm.max(1.0)));
+        fresh.generation = self.map_generation() + 1;
+        self.tempo_map.publish_if_changed(fresh, |a, b| a == b);
+    }
+
+    /// GUI: the generation of the map last published.
+    pub(crate) fn map_generation(&self) -> u64 {
+        self.tempo_map.with_published(|m| m.generation)
+    }
+
+    /// GUI: the start tempo of the map last published.
+    pub(crate) fn published_start_bpm(&self) -> f64 {
+        self.tempo_map.with_published(|m| m.start_bpm)
+    }
+
     /// Callback: the CPU pressure reading the GUI left since the last call.
     fn take_cpu_pressure(&self) -> Option<f32> {
         let bits = self.cpu_pressure.swap(NO_PRESSURE, Ordering::Relaxed);
@@ -294,7 +322,8 @@ impl EngineShared {
         Self {
             playing: AtomicBool::new(false),
             playhead_samples: AtomicU64::new(0),
-            tempo_bpm: AtomicF32::new(120.0),
+            tempo_map: Published::new(TempoMap::flat(DEFAULT_BPM)),
+            playhead_beat_bits: AtomicU64::new(0f64.to_bits()),
             time_sig_num: AtomicU32::new(4),
             time_sig_den: AtomicU32::new(4),
             song_end_beats: AtomicF32::new(total_beats(TimeSignature::COMMON)),
@@ -810,7 +839,7 @@ impl AudioEngine {
         if self.is_rendering() {
             return;
         }
-        let tempo = self.shared.tempo_bpm.get().max(1.0) as f64;
+        let tempo = self.shared.published_start_bpm();
         let bars = bars.clamp(1, 2);
         let bar_samples =
             count_in_total_samples(self.shared.meter(), tempo, self.sample_rate as f64, bars);
@@ -855,10 +884,16 @@ impl AudioEngine {
             .store(enabled, Ordering::Relaxed);
     }
 
-    /// A change keeps the playhead's beat position: the callback rescales
-    /// it (see `begin_block`).
-    pub fn set_tempo(&self, bpm: f32) {
-        self.shared.tempo_bpm.set(bpm);
+    /// Publishes the song's tempo as a flat map; a change keeps the playhead's beat position:
+    /// the callback remaps it (see `begin_block`).
+    pub fn publish_tempo(&self, bpm: f32) {
+        self.shared.publish_tempo(bpm);
+    }
+
+    /// The generation of the map last published: clip schedules carry the one they were
+    /// resolved with (`ClipSchedule::map_generation`).
+    pub fn map_generation(&self) -> u64 {
+        self.shared.map_generation()
     }
 
     pub fn set_time_sig_num(&self, n: u32) {
@@ -993,10 +1028,9 @@ impl AudioEngine {
         }
     }
 
+    /// The beat the callback stored at the end of its last block.
     fn raw_playhead_beats(&self) -> f32 {
-        let samples = self.shared.playhead_samples.load(Ordering::Relaxed);
-        let tempo = self.shared.tempo_bpm.get();
-        crate::time::beat_at_frame(samples as f64, tempo as f64, self.sample_rate as f64) as f32
+        f64::from_bits(self.shared.playhead_beat_bits.load(Ordering::Relaxed)) as f32
     }
 }
 
@@ -1215,9 +1249,10 @@ pub(crate) fn test_block_transport(
     shared.loop_range.store(range.0, range.1);
     shared.audio_take.store(recording, Ordering::Relaxed);
     shared.playing.store(true, Ordering::Relaxed);
-    begin_block(&shared, &mut routing, 48_000, 256, 0);
+    let map = TempoMap::flat(DEFAULT_BPM);
+    begin_block(&shared, &mut routing, 48_000, 256, 0, &map, false);
     shared.post_seek(seek_beats);
-    begin_block(&shared, &mut routing, 48_000, 256, 256).transport
+    begin_block(&shared, &mut routing, 48_000, 256, 256, &map, false).transport
 }
 
 /// The one pan law, the Mixer's: constant power, `pan` 0 (left) ..= 1
@@ -1332,6 +1367,15 @@ fn mix_callback(
     }
 
     let frame_count = output.len() / out_channels;
+    // The only reader of the tempo map: installed once, before anything converts song time,
+    // so the whole block (the workers included, which the join below waits for) sees one map.
+    let installed = shared.tempo_map.refresh();
+    let Some(map_guard) = shared.tempo_map.current() else {
+        // Cannot happen (only this thread locks it); the block is silent and counted.
+        DropoutCounters::add(&dropouts.tempo_map_missed, 1);
+        report_load(frame_count);
+        return;
+    };
     let timer = scratch.phase_start();
     let clock = begin_block(
         shared,
@@ -1339,6 +1383,8 @@ fn mix_callback(
         sample_rate,
         frame_count,
         scratch.next_out_frame,
+        &map_guard,
+        installed,
     );
     scratch.phase_end(timer, |p| &mut p.begin_block);
     shared.transport_stamps.publish_block(
@@ -1359,8 +1405,7 @@ fn mix_callback(
             frame_count,
             wrap_at: clock.wrap_at,
             loop_start: clock.loop_start,
-            tempo: clock.tempo64,
-            sample_rate: clock.sr64,
+            song: clock.song,
         },
         &shared.midi_clock_out,
     );
@@ -1379,9 +1424,6 @@ fn mix_callback(
         let tracks: &[Arc<TrackHandle>] = &graph.tracks;
         for track in tracks.iter() {
             track.refresh_published();
-            if let Some(ratio) = clock.tempo_rescale {
-                track.rescale_note_off_deadlines(ratio);
-            }
         }
         // Planned first: automation on a slot is read at the song position
         // its audio carries, which needs the latencies.
@@ -1444,6 +1486,13 @@ fn mix_callback(
             .playhead_samples
             .store(clock.next_playhead, Ordering::Relaxed);
     }
+    // The beat the playhead is at now: the GUI's, and the one a map install keeps.
+    let playhead_beat = SongClock::new(clock.song.map(), clock.sr64)
+        .beat_at_frame(shared.playhead_samples.load(Ordering::Relaxed) as f64);
+    scratch.routing.playhead_beat = playhead_beat;
+    shared
+        .playhead_beat_bits
+        .store(playhead_beat.to_bits(), Ordering::Relaxed);
 
     // Off the clock, a render has no real-time budget to overrun.
     if !rendering {

@@ -2,7 +2,7 @@
 //! scheduling `mix_callback` runs over them.
 
 use super::*;
-use crate::time::{floor_frame_at_beat, frame_at_beat};
+use crate::tempo_map::SongClock;
 
 mod placed_notes;
 pub use placed_notes::*;
@@ -75,34 +75,46 @@ impl<N: NoteSpan> SortedNotes<N> {
     }
 
     /// A slice holding every note that can start in `[seg_start, seg_end)`
-    /// or still sound at `seg_start` (samples, at `tempo`/`sr`), plus some
+    /// or still sound at `seg_start` (samples, by `song`), plus some
     /// that do neither, which the caller's own checks skip. The bounds are
-    /// floors, a superset of the rounded positions the caller tests with
-    /// (`time.rs`): a rounded frame is at most one above its floor, so a note
-    /// before the slice ends before `seg_start` (it neither starts in the
-    /// segment nor spans it), and one after it starts at or past `seg_end`.
+    /// a superset of the rounded positions the caller tests with
+    /// (`time.rs`): a note before the slice ends before `seg_start` (it neither
+    /// starts in the segment nor spans it), and one after it starts at or past
+    /// `seg_end`.
     #[cfg(test)]
-    pub(super) fn in_segment(&self, seg_start: i64, seg_end: i64, tempo: f64, sr: f64) -> &[N] {
-        let range = self.segment_range(seg_start, seg_end, tempo, sr);
+    pub(super) fn in_segment(&self, seg_start: i64, seg_end: i64, song: &SongClock) -> &[N] {
+        let range = self.segment_range(seg_start, seg_end, song);
         self.notes.get(range).unwrap_or(&[])
     }
 
-    /// `in_segment` as indices into the sorted notes (empty when inverted).
+    /// `in_segment` as indices into the sorted notes (empty when inverted). The bounds are
+    /// searched in beats, from the two frames a margin outside the segment: two lookups of the
+    /// map, not one per probe.
     pub(super) fn segment_range(
         &self,
         seg_start: i64,
         seg_end: i64,
-        tempo: f64,
-        sr: f64,
+        song: &SongClock,
     ) -> std::ops::Range<usize> {
-        let lo = self
-            .max_end_beats
-            .partition_point(|&end| floor_frame_at_beat(end, tempo, sr) + 1 < seg_start);
-        let hi = self
-            .notes
-            .partition_point(|n| floor_frame_at_beat(n.start_beat() as f64, tempo, sr) < seg_end);
+        let (before, after) = segment_beats(seg_start, seg_end, song);
+        let lo = self.max_end_beats.partition_point(|&end| end < before);
+        // A NaN start is not past the segment: the caller's exact test decides.
+        let hi = self.notes.partition_point(|n| {
+            let past = n.start_beat() as f64 >= after;
+            !past
+        });
         lo..hi
     }
+}
+
+/// The beats a segment `[seg_start, seg_end)` reaches, two frames wider each way: a note that
+/// ends before the first or starts at or after the second does not sound in the segment
+/// (a rounded frame is within half a frame of the exact one).
+fn segment_beats(seg_start: i64, seg_end: i64, song: &SongClock) -> (f64, f64) {
+    (
+        song.beat_at_frame((seg_start - 2) as f64),
+        song.beat_at_frame((seg_end + 2) as f64),
+    )
 }
 
 /// Where an absolute sample index lands inside the current block, for
@@ -126,6 +138,7 @@ pub(super) fn queue_onset(
     onset: Onset,
     release_velocity: u8,
     end_sample: i64,
+    end_beat: f64,
     segment: &Segment,
 ) {
     let pitch = onset.pitch;
@@ -138,7 +151,7 @@ pub(super) fn queue_onset(
         ));
     }
     track.mark_note_on(pitch);
-    track.schedule_note_off(pitch, end_sample, release_velocity);
+    track.schedule_note_off(pitch, end_sample, end_beat, release_velocity);
     note_ons.push(onset);
 }
 
@@ -187,8 +200,7 @@ pub(super) fn schedule_block(
     loop_start: i64,
     rechase: bool,
     stop_offset: Option<u32>,
-    tempo64: f64,
-    sr64: f64,
+    song: &SongClock,
 ) {
     if rechase {
         end_scheduled_notes(track, instrument, 0);
@@ -197,7 +209,7 @@ pub(super) fn schedule_block(
         let s_frames = (s as usize).min(frames);
         if s_frames > 0 {
             schedule_segment(
-                track, instrument, note_offs, note_ons, base, s_frames, 0, true, tempo64, sr64,
+                track, instrument, note_offs, note_ons, base, s_frames, 0, true, song,
             );
             sweep_note_offs(track, instrument, base, s_frames, 0);
         }
@@ -206,7 +218,7 @@ pub(super) fn schedule_block(
     }
     let Some(w) = wrap_at else {
         schedule_segment(
-            track, instrument, note_offs, note_ons, base, frames, 0, true, tempo64, sr64,
+            track, instrument, note_offs, note_ons, base, frames, 0, true, song,
         );
         sweep_note_offs(track, instrument, base, frames, 0);
         return;
@@ -214,7 +226,7 @@ pub(super) fn schedule_block(
     let w_frames = w as usize;
     if w_frames > 0 {
         schedule_segment(
-            track, instrument, note_offs, note_ons, base, w_frames, 0, true, tempo64, sr64,
+            track, instrument, note_offs, note_ons, base, w_frames, 0, true, song,
         );
         sweep_note_offs(track, instrument, base, w_frames, 0);
     }
@@ -222,7 +234,7 @@ pub(super) fn schedule_block(
     let rest = frames - w_frames;
     if rest > 0 {
         schedule_segment(
-            track, instrument, note_offs, note_ons, loop_start, rest, w, true, tempo64, sr64,
+            track, instrument, note_offs, note_ons, loop_start, rest, w, true, song,
         );
         sweep_note_offs(track, instrument, loop_start, rest, w);
     }
@@ -269,8 +281,7 @@ pub(super) fn schedule_segment(
     seg_len: usize,
     offset_base: u32,
     allow_catch_up: bool,
-    tempo64: f64,
-    sr64: f64,
+    song: &SongClock,
 ) {
     let seg_end = seg_start + seg_len as i64;
     let segment = Segment {
@@ -284,34 +295,39 @@ pub(super) fn schedule_segment(
     let placed = track.midi_notes.current();
     if let Some(placed) = placed.as_deref() {
         let notes = &placed.notes;
-        for idx in notes.segment_range(seg_start, seg_end, tempo64, sr64) {
+        let (before, _) = segment_beats(seg_start, seg_end, song);
+        for idx in notes.segment_range(seg_start, seg_end, song) {
             let note = &notes.notes[idx];
-            let start_sample = frame_at_beat(note.start_beat as f64, tempo64, sr64);
-            let end_sample = frame_at_beat(
-                note.start_beat as f64 + note.length_beats as f64,
-                tempo64,
-                sr64,
-            );
-            let ordinary_onset = start_sample >= seg_start && start_sample < seg_end;
+            // Frames are worked out only for what needs them. A start two frames before the
+            // segment is before it whatever the rounding (a NaN start is not: the exact test
+            // decides), and a note already sounding is not chased.
+            let start_beat = f64::from(note.start_beat);
+            let well_before = start_beat < before;
+            let start_sample = (!well_before).then(|| song.frame_at_beat(start_beat));
+            let ordinary_onset = start_sample.is_some_and(|s| s >= seg_start && s < seg_end);
             // `!is_note_active` alone decides: it also lets two genuinely
             // overlapping same-pitch notes both trigger via `ordinary_onset`.
-            let catch_up_onset = allow_catch_up
-                && start_sample < seg_start
-                && end_sample > seg_start
+            let chase = allow_catch_up
+                && start_sample.is_none_or(|s| s < seg_start)
                 && !track.is_note_active(note.note);
+            if !ordinary_onset && !chase {
+                continue;
+            }
+            let end_beat = start_beat + note.length_beats as f64;
+            let end_sample = song.frame_at_beat(end_beat);
+            let catch_up_onset = chase && end_sample > seg_start;
             if ordinary_onset || catch_up_onset {
                 let mut expressions = note.expressions;
                 if !ordinary_onset {
                     // Chase: a note joined mid-slide starts at the curve's value
                     // here, not at its first point.
                     for (slot, kind) in CURVE_KINDS.iter().enumerate() {
-                        if let Some(v) = placed.value_at_sample(idx, slot, seg_start, tempo64, sr64)
-                        {
+                        if let Some(v) = placed.value_at_sample(idx, slot, seg_start, song) {
                             set_start_value(&mut expressions, *kind, v);
                         }
                     }
                 }
-                let offset = if ordinary_onset {
+                let offset = if let (true, Some(start_sample)) = (ordinary_onset, start_sample) {
                     segment.offset_of(start_sample)
                 } else {
                     offset_base
@@ -328,6 +344,7 @@ pub(super) fn schedule_segment(
                     },
                     note.release_velocity,
                     end_sample,
+                    end_beat,
                     &segment,
                 );
             }
@@ -341,10 +358,9 @@ pub(super) fn schedule_segment(
         next: 0,
         order: placed
             .as_deref()
-            .map_or(&[][..], |p| p.points_in(seg_start, seg_end, tempo64, sr64)),
+            .map_or(&[][..], |p| p.points_in(seg_start, seg_end, song)),
         segment: &segment,
-        tempo: tempo64,
-        sr: sr64,
+        song,
     };
     for on in note_ons.iter() {
         points.send_before(track, instrument, Some(on.offset));
@@ -366,8 +382,7 @@ struct PointStream<'a> {
     order: &'a [u32],
     next: usize,
     segment: &'a Segment,
-    tempo: f64,
-    sr: f64,
+    song: &'a SongClock<'a>,
 }
 
 impl PointStream<'_> {
@@ -387,9 +402,7 @@ impl PointStream<'_> {
         };
         while let Some(&i) = self.order.get(self.next) {
             let point = &placed.points[i as usize];
-            let offset = self
-                .segment
-                .offset_of(frame_at_beat(point.beat, self.tempo, self.sr));
+            let offset = self.segment.offset_of(self.song.frame_at_beat(point.beat));
             if before.is_some_and(|b| offset >= b) {
                 break;
             }
@@ -397,11 +410,9 @@ impl PointStream<'_> {
             let Some(note) = placed.notes.notes.get(point.note_idx as usize) else {
                 continue;
             };
-            let end = frame_at_beat(
-                note.start_beat as f64 + note.length_beats as f64,
-                self.tempo,
-                self.sr,
-            );
+            let end = self
+                .song
+                .frame_at_beat(note.start_beat as f64 + note.length_beats as f64);
             let near = |due: i64| due.saturating_sub(end).abs() <= 1;
             if near(track.scheduled_note_off_sample(note.note)) {
                 instrument.note_expression_at(
@@ -529,21 +540,15 @@ pub(super) struct LoopSamples {
 }
 
 impl LoopSamples {
-    /// `bits` (an `AtomicLoopRange`) and `song_end_beats` at `tempo`/`sr`.
+    /// `bits` (an `AtomicLoopRange`) and `song_end_beats` by `song`.
     /// The range is ignored (no range: the whole song) when either end is
     /// not finite, the start is negative, the end isn't past the start, or
     /// it spans fewer samples than one block of `frames`: a wrap's second
     /// segment must fit inside the range, and the minimum range length is
     /// a grid division, which a tempo the MIDI clock follow doesn't clamp
     /// can shrink below a block.
-    pub(super) fn resolve(
-        bits: u64,
-        song_end_beats: f64,
-        tempo: f64,
-        sr: f64,
-        frames: usize,
-    ) -> Self {
-        let song_end = frame_at_beat(song_end_beats, tempo, sr).max(0) as u64;
+    pub(super) fn resolve(bits: u64, song_end_beats: f64, song: &SongClock, frames: usize) -> Self {
+        let song_end = song.frame_at_beat(song_end_beats).max(0) as u64;
         let whole_song = Self {
             start: 0,
             end: song_end,
@@ -557,8 +562,8 @@ impl LoopSamples {
         if !(rs.is_finite() && re.is_finite() && rs >= 0.0 && re > rs) {
             return whole_song;
         }
-        let start = frame_at_beat(rs as f64, tempo, sr).max(0) as u64;
-        let end = frame_at_beat(re as f64, tempo, sr).max(0) as u64;
+        let start = song.frame_at_beat(rs as f64).max(0) as u64;
+        let end = song.frame_at_beat(re as f64).max(0) as u64;
         if end < start + frames as u64 {
             return whole_song;
         }

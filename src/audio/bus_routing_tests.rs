@@ -1,5 +1,12 @@
 use super::*;
 
+/// The flat 120 BPM map and its clock at 48 kHz: the song time of the tests that only
+/// need some.
+pub(super) static FLAT_120: TempoMap = TempoMap::flat(120.0);
+pub(super) fn song_120() -> SongClock<'static> {
+    SongClock::new(&FLAT_120, 48_000.0)
+}
+
 /// A constant signal regardless of note state.
 struct ConstantInstrument;
 impl Instrument for ConstantInstrument {
@@ -699,5 +706,7 @@ mod render_tests;
 mod reset_tests;
 mod routing_tests;
 mod sync_latency_tests;
+mod tempo_map_bench_tests;
+mod tempo_map_tests;
 mod time_gate_tests;
 mod transport_tests;

@@ -38,7 +38,7 @@ impl ClockMessage {
 
 /// One block's transport, as `audio::begin_block` worked it out.
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct ClockBlock {
+pub(crate) struct ClockBlock<'a> {
     pub(crate) is_playing: bool,
     /// A GUI Stop/seek was applied at this block's start.
     pub(crate) seeked: bool,
@@ -50,19 +50,19 @@ pub(crate) struct ClockBlock {
     /// Where song time continues after a wrap (the loop range's start, 0
     /// without a range), in samples (`audio::WrapPlan::loop_start`).
     pub(crate) loop_start: u64,
-    pub(crate) tempo: f64,
-    pub(crate) sample_rate: f64,
+    /// The block's song time: the installed tempo map at the engine's rate.
+    pub(crate) song: crate::tempo_map::SongClock<'a>,
 }
 
-impl ClockBlock {
+impl ClockBlock<'_> {
     fn beats(&self, sample: i64) -> f64 {
-        crate::time::beat_at_frame(sample as f64, self.tempo, self.sample_rate)
+        self.song.beat_at_frame(sample as f64)
     }
 
     /// Tick `k`'s song-time sample, rounded like every position
-    /// (`time::frame_at_tick`).
+    /// (`SongClock::frame_at_tick`).
     fn tick_sample(&self, k: i64) -> i64 {
-        crate::time::frame_at_tick(k, PPQN, self.tempo, self.sample_rate)
+        self.song.frame_at_tick(k, PPQN)
     }
 
     /// The first sixteenth whose tick is at or after `sample`. Positions are rounded to the
@@ -134,7 +134,7 @@ impl ClockGenerator {
     }
 
     /// Emits `(frame offset, message)` for one block, in time order.
-    pub(crate) fn process(&mut self, b: &ClockBlock, emit: &mut impl FnMut(u32, ClockMessage)) {
+    pub(crate) fn process(&mut self, b: &ClockBlock<'_>, emit: &mut impl FnMut(u32, ClockMessage)) {
         if !b.is_playing {
             if self.running {
                 emit(0, ClockMessage::Stop);
@@ -187,7 +187,7 @@ impl ClockGenerator {
     /// Moves the receiver to song-time `sample` (see the type's doc).
     fn relocate(
         &mut self,
-        b: &ClockBlock,
+        b: &ClockBlock<'_>,
         sample: i64,
         fresh_start: bool,
         frame: u32,
@@ -209,7 +209,7 @@ impl ClockGenerator {
     /// first frame rather than being lost.
     fn ticks(
         &mut self,
-        b: &ClockBlock,
+        b: &ClockBlock<'_>,
         seg_start: i64,
         len: usize,
         offset_base: u32,
@@ -373,11 +373,11 @@ impl ClockOutScratch {
     pub(crate) fn process_block(
         &mut self,
         enabled: bool,
-        block: &ClockBlock,
+        block: &ClockBlock<'_>,
         queue: &ClockOutQueue,
     ) {
         let block_due_ns = self.callback_due_ns as f64
-            + self.frames_into_callback as f64 * 1e9 / block.sample_rate.max(1.0);
+            + self.frames_into_callback as f64 * 1e9 / block.song.sample_rate().max(1.0);
         self.frames_into_callback += block.frame_count as u64;
         if !enabled {
             if self.was_enabled {
@@ -387,7 +387,7 @@ impl ClockOutScratch {
             return;
         }
         self.was_enabled = true;
-        let ns_per_frame = 1e9 / block.sample_rate.max(1.0);
+        let ns_per_frame = 1e9 / block.song.sample_rate().max(1.0);
         self.generator.process(block, &mut |frame, message| {
             queue.push((block_due_ns + frame as f64 * ns_per_frame) as u64, message);
         });
@@ -457,6 +457,7 @@ mod tests {
             let plan =
                 crate::audio::wrap_plan(base, frames, rs, re, self.song_end, false, self.latch);
             let wrap_at = if self.playing { plan.wrap_at } else { None };
+            let map = crate::tempo_map::TempoMap::flat(self.tempo);
             let b = ClockBlock {
                 is_playing: self.playing,
                 seeked,
@@ -464,8 +465,7 @@ mod tests {
                 frame_count: frames,
                 wrap_at,
                 loop_start: rs,
-                tempo: self.tempo,
-                sample_rate: SR,
+                song: crate::tempo_map::SongClock::new(&map, SR),
             };
             let mut out = Vec::new();
             let elapsed = self.elapsed;
@@ -740,6 +740,7 @@ mod tests {
     fn scratch_stamps_each_message_with_when_its_frame_is_heard() {
         let queue = ClockOutQueue::new();
         let mut scratch = ClockOutScratch::default();
+        static MAP_120: crate::tempo_map::TempoMap = crate::tempo_map::TempoMap::flat(120.0);
         let block = |base: u64| ClockBlock {
             is_playing: true,
             seeked: false,
@@ -747,8 +748,7 @@ mod tests {
             frame_count: 1000,
             wrap_at: None,
             loop_start: 0,
-            tempo: 120.0,
-            sample_rate: SR,
+            song: crate::tempo_map::SongClock::new(&MAP_120, SR),
         };
         // One callback of two 1000-frame blocks, heard 5 ms from now.
         scratch.begin_callback(1_000_000_000, 5_000_000, 2000, 48_000);

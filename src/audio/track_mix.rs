@@ -55,8 +55,7 @@ pub(super) fn render_tracks(
             base_sample: clock.effective_base,
             wrap_at: clock.wrap_at,
             loop_start_sample: clock.loop_start,
-            tempo_bpm: clock.tempo64,
-            sample_rate: clock.sr64 as u32,
+            song: clock.song,
             frame_clock: clock.transport.frame_clock,
             playing: clock.is_playing,
             sink: Some(crate::live_events::CaptureSink {
@@ -163,7 +162,7 @@ pub(super) fn render_tracks(
 pub(super) struct GraphCtx<'a> {
     pub(super) shared: &'a EngineShared,
     pub(super) tracks: &'a [Arc<TrackHandle>],
-    pub(super) clock: &'a BlockClock,
+    pub(super) clock: &'a BlockClock<'a>,
     pub(super) out_channels: usize,
     pub(super) sample_rate: u32,
     /// `RoutingScratch::block_serial` of this block.
@@ -201,8 +200,7 @@ pub(super) fn render_track(i: usize, ctx: &GraphCtx, task: &mut TaskScratch) {
         reset_generation,
         panic_generation,
         is_playing,
-        tempo64,
-        sr64,
+        song,
         wrap_at,
         loop_start,
         effective_base,
@@ -261,6 +259,20 @@ pub(super) fn render_track(i: usize, ctx: &GraphCtx, task: &mut TaskScratch) {
         }
     }
     track.effects.apply_panic(panic_generation);
+    // A map installed since this track last ran moves its frozen note-off deadlines onto the
+    // new map. Before the muted return, so a track skipped for any reason catches up.
+    let applied = track.map_generation_applied.load(Ordering::Relaxed);
+    if applied != clock.map_generation {
+        // A flat map over a flat map in the block it came in: today's ratio, for a track that
+        // saw the map before; every other case puts each deadline back on its beat.
+        match tempo_rescale.filter(|_| applied == clock.prev_map_generation) {
+            Some(ratio) => track.rescale_note_off_deadlines(ratio),
+            None => track.remap_note_off_deadlines(&song),
+        }
+        track
+            .map_generation_applied
+            .store(clock.map_generation, Ordering::Relaxed);
+    }
     if track.muted.load(Ordering::Relaxed)
         && !(rendering && shared.render.forces_unmuted(track.id()))
     {
@@ -348,8 +360,7 @@ pub(super) fn render_track(i: usize, ctx: &GraphCtx, task: &mut TaskScratch) {
                 loop_start as i64,
                 rechase,
                 stop_offset,
-                tempo64,
-                sr64,
+                &song,
             );
         }
     };
@@ -448,9 +459,9 @@ pub(super) fn render_track(i: usize, ctx: &GraphCtx, task: &mut TaskScratch) {
                 loop_start,
                 wrap_at,
                 stop_offset,
-                tempo64,
-                sr64,
-                rescaled: tempo_rescale.is_some(),
+                song,
+                rescaled: tempo_rescale.is_some() || clock.playhead_remapped,
+                map_generation: clock.map_generation,
             },
             track_scratch,
             out_channels,
@@ -606,6 +617,7 @@ pub(super) fn render_track(i: usize, ctx: &GraphCtx, task: &mut TaskScratch) {
             track_scratch,
             out_channels,
             sample_rate,
+            song.map(),
             &transport,
             effective_base,
             crate::effects::InputLateness {
@@ -804,6 +816,7 @@ pub(super) fn render_master(
         output,
         out_channels,
         sample_rate,
+        clock.song.map(),
         &transport,
         effective_base,
         crate::effects::InputLateness {

@@ -1157,7 +1157,7 @@ pub(super) fn transport_event(transport: &crate::instrument::TransportInfo) -> C
         song_pos_beats: (m.song_pos_beats * CLAP_BEATTIME_FACTOR) as i64,
         song_pos_seconds: 0,
         tempo: m.tempo_bpm,
-        tempo_inc: 0.0,
+        tempo_inc: m.tempo_inc,
         loop_start_beats: (m.loop_start_beats * CLAP_BEATTIME_FACTOR) as i64,
         loop_end_beats: (m.loop_end_beats * CLAP_BEATTIME_FACTOR) as i64,
         loop_start_seconds: 0,

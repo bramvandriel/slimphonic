@@ -69,8 +69,7 @@ fn heard(notes: Vec<PlacedMidiNote>) -> Vec<Heard> {
             0,
             false,
             None,
-            120.0,
-            48_000.0,
+            &song_120(),
         );
     });
     recorder.0
@@ -209,8 +208,7 @@ impl Player {
                 loop_start,
                 rechase,
                 stop_offset,
-                120.0,
-                48_000.0,
+                &song_120(),
             );
         });
         std::mem::take(&mut self.recorder.0)

@@ -66,7 +66,7 @@ pub(super) fn schedule_at(
     );
     ClipSchedule {
         rate: 48_000,
-        tempo_bpm: tempo,
+        map_generation: 0,
         clips: resolved
             .into_iter()
             .map(|clip| ScheduledClip {
@@ -197,7 +197,7 @@ fn a_huge_placement_cannot_overflow_the_clip_player() {
         c.start_beat = -1e300;
         c.end_beat = 1e300;
     });
-    off_tempo.tempo_bpm = 100.0;
+    off_tempo.map_generation = 1;
     let track = track_with(off_tempo);
     let harness = playing_at(&track, 0);
     harness.render_frames(BLOCK);
@@ -436,7 +436,7 @@ fn a_tempo_change_while_playing_plays_the_source_where_playing_through_would() {
     // The playhead keeps its beat across the change: 3 beats and one block, then twice as
     // fast. The clip starts at beat 2, so output frame 800 of the next block is one beat
     // and 256 old frames past it, at the new tempo, from the very first block.
-    harness.tempo_bpm.set(240.0);
+    harness.publish_tempo(240.0);
     let left = block_left(&harness, &track, 1_024);
     let heard = (left[800] / 5e-6).round() as i64 - 1;
     let want = ((3.0 + 256.0 / 24_000.0 - 2.0) * 12_000.0) as i64 + 800;
@@ -877,5 +877,67 @@ fn bench_mix_callback_clips() {
     println!(
         "[bench] clip player, one clip, a fade in every other block: {:.2} µs per 256-frame block (median of 7 x {BATCH})",
         fade_times[3]
+    );
+}
+
+/// The track's left channel over `blocks` blocks of `BLOCK` frames.
+fn left_over(harness: &MixHarness, track: &TrackHandle, blocks: usize) -> Vec<u32> {
+    (0..blocks)
+        .flat_map(|_| block_left(harness, track, BLOCK))
+        .map(f32::to_bits)
+        .collect()
+}
+
+#[test]
+fn a_schedule_from_another_map_plays_bit_for_bit_what_the_installed_one_would() {
+    let buffer = ramp(400_000);
+    let clips: Vec<_> = (0..6)
+        .map(|i| {
+            (
+                input(i + 1, 0.5 + i as f64 * 1.75, 1.5, &buffer),
+                buffer.clone(),
+            )
+        })
+        .collect();
+    let play = |generation: u64| {
+        let mut sched = schedule(true, &clips);
+        sched.map_generation = generation;
+        let track = track_with(sched);
+        let harness = playing_at(&track, 0);
+        left_over(&harness, &track, 160)
+    };
+    let matched = play(0);
+    assert!(
+        matched.iter().any(|&b| f32::from_bits(b) != 0.0),
+        "the clips sounded"
+    );
+    assert!(
+        play(7) == matched,
+        "resolved again from the clips' beats, the same frames"
+    );
+}
+
+#[test]
+fn a_clip_starts_on_the_frame_the_installed_ramp_map_gives_its_beat() {
+    use super::tempo_map_tests::{frame_of, install, ramp_map};
+    let buffer = ramp(400_000);
+    let map = ramp_map();
+    // Resolved by the flat 120 (generation 0): the player resolves it again from the map.
+    let track = track_with(schedule(
+        false,
+        &[(input(1, 2.0, 4.0, &buffer), buffer.clone())],
+    ));
+    let harness = playing_at(&track, 0);
+    install(&harness, map.clone());
+    let left = left_over(&harness, &track, 700);
+    let first = left
+        .iter()
+        .position(|&b| f32::from_bits(b) != 0.0)
+        .expect("it played");
+    assert_eq!(first as i64, frame_of(&map, 2.0));
+    let end = frame_of(&map, 6.0) as usize;
+    assert!(
+        left[end - 1] != 0 && left.get(end).is_none_or(|&b| b == 0),
+        "and ends at its beat's"
     );
 }

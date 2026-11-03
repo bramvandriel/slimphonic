@@ -184,6 +184,7 @@ fn dropout_summary(snapshot: &audio::DropoutSnapshot) -> [(&'static str, &'stati
             sum(&[
                 "stream_errors",
                 "panicked_blocks",
+                "tempo_map_missed",
                 "lost_instrument_lock",
                 "lost_effect_lock",
                 "take_audio_lost",

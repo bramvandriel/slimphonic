@@ -117,6 +117,11 @@ pub struct TrackHandle {
     /// let a tempo change move the deadline behind the playhead and
     /// leave the note stuck on. `i64::MAX` = nothing scheduled.
     pub(super) scheduled_off_sample: [AtomicI64; 128],
+    /// The beat each deadline in `scheduled_off_sample` was booked at (`f64` bits), so a map
+    /// install can put it back on its beat.
+    pub(super) scheduled_off_beat: [AtomicU64; 128],
+    /// The `TempoMap::generation` this track's deadlines were last put on (`render_track`).
+    pub(super) map_generation_applied: AtomicU64,
     /// Per pitch: the release velocity the scheduled note-off carries,
     /// frozen with the deadline.
     pub(super) scheduled_release: [AtomicU8; 128],
@@ -355,6 +360,8 @@ impl TrackHandle {
             instrument: AudioMutex::new(None),
             active_notes: std::array::from_fn(|_| AtomicBool::new(false)),
             scheduled_off_sample: std::array::from_fn(|_| AtomicI64::new(i64::MAX)),
+            scheduled_off_beat: std::array::from_fn(|_| AtomicU64::new(0)),
+            map_generation_applied: AtomicU64::new(0),
             scheduled_release: std::array::from_fn(|_| AtomicU8::new(0)),
             reset_applied: AtomicU64::new(0),
             panic_applied: AtomicU64::new(0),
@@ -500,9 +507,18 @@ impl TrackHandle {
     }
 
     /// Freezes the note-off deadline for `note` — see `scheduled_off_sample`.
-    pub(super) fn schedule_note_off(&self, note: u8, due_at_sample: i64, release_velocity: u8) {
+    pub(super) fn schedule_note_off(
+        &self,
+        note: u8,
+        due_at_sample: i64,
+        due_at_beat: f64,
+        release_velocity: u8,
+    ) {
         if let Some(cell) = self.scheduled_off_sample.get(note as usize) {
             cell.store(due_at_sample, Ordering::Relaxed);
+        }
+        if let Some(cell) = self.scheduled_off_beat.get(note as usize) {
+            cell.store(due_at_beat.to_bits(), Ordering::Relaxed);
         }
         if let Some(cell) = self.scheduled_release.get(note as usize) {
             cell.store(release_velocity, Ordering::Relaxed);
@@ -527,6 +543,19 @@ impl TrackHandle {
             let due = cell.load(Ordering::Relaxed);
             if due != i64::MAX {
                 cell.store((due as f64 * ratio).round() as i64, Ordering::Relaxed);
+            }
+        }
+    }
+    /// Puts every frozen note-off deadline back on its beat under `song`'s map.
+    pub(super) fn remap_note_off_deadlines(&self, song: &SongClock) {
+        for (cell, beat) in self
+            .scheduled_off_sample
+            .iter()
+            .zip(&self.scheduled_off_beat)
+        {
+            if cell.load(Ordering::Relaxed) != i64::MAX {
+                let beat = f64::from_bits(beat.load(Ordering::Relaxed));
+                cell.store(song.frame_at_beat(beat), Ordering::Relaxed);
             }
         }
     }

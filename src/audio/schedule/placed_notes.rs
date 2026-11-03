@@ -5,7 +5,7 @@ use super::*;
 use crate::midi_clip::{
     ExpressionPoint, NoteExpression, NoteExpressionKind, MAX_EXPRESSION_POINTS,
 };
-use crate::time::frame_at_beat;
+use crate::tempo_map::SongClock;
 
 /// The kinds that can have points after the note-on, in curve-slot order. Pan
 /// rides on the note-on only.
@@ -117,8 +117,8 @@ impl PlacedNotes {
     }
 
     /// The `order` entries whose point falls in `[seg_start, seg_end)` samples.
-    pub(super) fn points_in(&self, seg_start: i64, seg_end: i64, tempo: f64, sr: f64) -> &[u32] {
-        let sample = |&i: &u32| frame_at_beat(self.points[i as usize].beat, tempo, sr);
+    pub(super) fn points_in(&self, seg_start: i64, seg_end: i64, song: &SongClock) -> &[u32] {
+        let sample = |&i: &u32| song.frame_at_beat(self.points[i as usize].beat);
         let lo = self.order.partition_point(|i| sample(i) < seg_start);
         let hi = self.order.partition_point(|i| sample(i) < seg_end);
         self.order.get(lo..hi).unwrap_or(&[])
@@ -131,14 +131,13 @@ impl PlacedNotes {
         idx: usize,
         slot: usize,
         at: i64,
-        tempo: f64,
-        sr: f64,
+        song: &SongClock,
     ) -> Option<f32> {
         let (first, count) = self.curves.get(idx)?[slot];
         let pts = self
             .points
             .get(first as usize..first as usize + count as usize)?;
-        let n = pts.partition_point(|p| frame_at_beat(p.beat, tempo, sr) < at);
+        let n = pts.partition_point(|p| song.frame_at_beat(p.beat) < at);
         pts.get(n.saturating_sub(1)).map(|p| p.value)
     }
 }

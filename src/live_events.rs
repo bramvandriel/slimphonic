@@ -108,8 +108,8 @@ pub struct BlockCapture<'a> {
     pub wrap_at: Option<u32>,
     /// Where song time continues after the wrap.
     pub loop_start_sample: u64,
-    pub tempo_bpm: f64,
-    pub sample_rate: u32,
+    /// The block's song time (the map at the engine's rate).
+    pub song: crate::tempo_map::SongClock<'a>,
     /// The engine's output frame at the block start.
     pub frame_clock: u64,
     pub playing: bool,
@@ -130,6 +130,10 @@ pub struct CaptureSink<'a> {
 pub type CaptureQueue = rt_handoff::BoundedMpsc<CapturedEvent, CAPTURE_CAPACITY>;
 pub const CAPTURE_CAPACITY: usize = 8192;
 
+/// The map a block that captures nothing carries.
+#[cfg(test)]
+static NO_CAPTURE_MAP: crate::tempo_map::TempoMap = crate::tempo_map::TempoMap::flat(120.0);
+
 impl BlockCapture<'_> {
     /// A block that captures nothing.
     #[cfg(test)]
@@ -137,8 +141,7 @@ impl BlockCapture<'_> {
         base_sample: 0,
         wrap_at: None,
         loop_start_sample: 0,
-        tempo_bpm: 120.0,
-        sample_rate: 48_000,
+        song: crate::tempo_map::SongClock::new(&NO_CAPTURE_MAP, 48_000.0),
         frame_clock: 0,
         playing: false,
         sink: None,
@@ -154,11 +157,7 @@ impl BlockCapture<'_> {
     }
 
     pub fn beat_at(&self, offset: u32) -> f64 {
-        crate::time::beat_at_frame(
-            self.song_sample_at(offset) as f64,
-            self.tempo_bpm,
-            self.sample_rate.max(1) as f64,
-        )
+        self.song.beat_at_frame(self.song_sample_at(offset) as f64)
     }
 
     /// Audio thread: hands a delivered, recordable event to the recorder.

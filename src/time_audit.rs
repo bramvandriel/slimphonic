@@ -151,6 +151,60 @@ fn song_time_is_converted_only_in_time_rs() {
     );
 }
 
+/// Where the audio thread takes the installed tempo map: once per block, in `mix_callback`,
+/// after the refresh, so every reader of the block sees the same map.
+const MAP_READ: &str = "tempo_map.current(";
+
+/// The `file:line` of every production line in `source` that reads the installed map.
+fn map_reads(file: &str, source: &str) -> Vec<String> {
+    crate::source_audit::production_lines(source)
+        .into_iter()
+        .filter(|(_, line)| !line.trim_start().starts_with("//") && line.contains(MAP_READ))
+        .map(|(n, line)| format!("{file}:{n}: {}", line.trim()))
+        .collect()
+}
+
+#[test]
+fn the_installed_tempo_map_is_read_once_per_block_in_mix_callback() {
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut files = Vec::new();
+    rust_files(&src, &mut files);
+    let mut found = Vec::new();
+    for path in files {
+        let rel = path.strip_prefix(&src).unwrap().display().to_string();
+        if crate::source_audit::is_test_module_file(&path) {
+            continue;
+        }
+        found.extend(map_reads(&rel, &std::fs::read_to_string(&path).unwrap()));
+    }
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(found[0].starts_with("audio.rs:"), "{found:?}");
+    let audio = std::fs::read_to_string(src.join("audio.rs")).unwrap();
+    let callback = audio.find("fn mix_callback(").expect("mix_callback");
+    let read = audio.find(MAP_READ).unwrap();
+    let begin = audio
+        .find("begin_block(\n")
+        .expect("the call to begin_block");
+    assert!(
+        callback < read && read < begin,
+        "read after the fn starts, before begin_block"
+    );
+}
+
+#[test]
+fn the_map_audit_flags_a_planted_second_read() {
+    assert_eq!(
+        map_reads("x.rs", "let g = shared.tempo_map.current();").len(),
+        1
+    );
+    assert!(map_reads("x.rs", "// shared.tempo_map.current()").is_empty());
+    assert!(map_reads(
+        "x.rs",
+        "#[cfg(test)]\nfn t() { shared.tempo_map.current(); }"
+    )
+    .is_empty());
+}
+
 #[test]
 fn the_song_time_audit_flags_planted_violations_and_honours_the_marker() {
     let planted = [

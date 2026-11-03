@@ -45,7 +45,12 @@ pub(super) fn apply_track_automation(
                 );
                 let song_pos_beats = clock
                     .transport
-                    .delayed(late, clock.sr64 as u32, clock.frames_since_wrap)
+                    .delayed(
+                        clock.song.map(),
+                        late,
+                        clock.sr64 as u32,
+                        clock.frames_since_wrap,
+                    )
                     .song_pos_beats;
                 let Some(value_percent) =
                     crate::automation::evaluate_lane(auto_track, song_pos_beats as f32)

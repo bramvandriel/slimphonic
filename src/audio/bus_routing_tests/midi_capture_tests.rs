@@ -43,13 +43,12 @@ impl Rig {
         }
     }
 
-    fn block(&self, base_sample: u64, tempo_bpm: f64) -> BlockCapture<'_> {
+    fn block<'a>(&'a self, base_sample: u64, map: &'a TempoMap) -> BlockCapture<'a> {
         BlockCapture {
             base_sample,
             wrap_at: None,
             loop_start_sample: 0,
-            tempo_bpm,
-            sample_rate: 48_000,
+            song: SongClock::new(map, 48_000.0),
             frame_clock: 1_000,
             playing: true,
             sink: Some(CaptureSink {
@@ -96,7 +95,7 @@ fn captured_event_lands_at_song_beat_across_mid_block_wrap() {
     let capture = BlockCapture {
         wrap_at: Some(900),
         loop_start_sample: 48_000,
-        ..rig.block(100_000, 120.0)
+        ..rig.block(100_000, &FLAT_120)
     };
     drain(&track, &capture);
     let beats: Vec<f64> = rig.captured().iter().map(|c| c.song_beat).collect();
@@ -113,7 +112,8 @@ fn captured_beat_follows_tempo_change() {
     let track = track_with_instrument(7);
     for tempo in [120.0, 240.0] {
         track.live_events.push_at(note(60), PREV, tagged(1, None));
-        drain(&track, &rig.block(48_000, tempo));
+        let map = TempoMap::flat(tempo);
+        drain(&track, &rig.block(48_000, &map));
     }
     let beats: Vec<f64> = rig.captured().iter().map(|c| c.song_beat).collect();
     assert_eq!(beats, vec![2.0, 4.0], "one second in, at each tempo");
@@ -127,8 +127,8 @@ fn group_event_captured_once() {
     // other is not recordable.
     a.live_events.push_at(note(60), PREV, tagged(1, Some(99)));
     b.live_events.push_at(note(60), PREV, LiveSource::NONE);
-    drain(&a, &rig.block(0, 120.0));
-    drain(&b, &rig.block(0, 120.0));
+    drain(&a, &rig.block(0, &FLAT_120));
+    drain(&b, &rig.block(0, &FLAT_120));
     let captured = rig.captured();
     assert_eq!(captured.len(), 1);
     assert_eq!((captured[0].lane, captured[0].device), (99, 1));
@@ -141,7 +141,7 @@ fn a_tagged_event_without_a_lane_records_on_its_own_track() {
     let rig = Rig::new();
     let track = track_with_instrument(5);
     track.live_events.push_at(note(60), PREV, tagged(3, None));
-    drain(&track, &rig.block(0, 120.0));
+    drain(&track, &rig.block(0, &FLAT_120));
     assert_eq!(rig.captured()[0].lane, 5);
 }
 
@@ -153,7 +153,7 @@ fn untagged_producers_are_not_captured() {
     track.note_off(60);
     track.pitch_bend(9000);
     track.control_change(1, 5);
-    drain(&track, &rig.block(0, 120.0));
+    drain(&track, &rig.block(0, &FLAT_120));
     assert!(rig.captured().is_empty());
     assert_eq!(rig.dropped.load(Ordering::Relaxed), 0);
 
@@ -161,7 +161,7 @@ fn untagged_producers_are_not_captured() {
     track.note_off_from(tagged(1, None), 60);
     track.pitch_bend_from(tagged(1, None), 9000);
     track.control_change_from(tagged(1, None), 1, 5);
-    drain(&track, &rig.block(0, 120.0));
+    drain(&track, &rig.block(0, &FLAT_120));
     assert_eq!(rig.captured().len(), 4, "the `_from` family is captured");
 }
 
@@ -175,7 +175,7 @@ fn capture_overflow_counts_drops() {
         for _ in 0..1000 {
             track.live_events.push_at(note(60), PREV, tagged(1, None));
         }
-        drain(&track, &rig.block(0, 120.0));
+        drain(&track, &rig.block(0, &FLAT_120));
     }
     assert_eq!(rig.captured().len(), crate::live_events::CAPTURE_CAPACITY);
     assert_eq!(

@@ -249,7 +249,8 @@ fn in_segment_keeps_every_note_the_full_scan_would_consider() {
             let sr = 48_000.0;
             let seg_start = (rand() as f64 * 70.0 * 60.0 / tempo * sr) as i64 - 4_000;
             let seg_end = seg_start + 1 + (rand() * 1024.0) as i64;
-            let slice = sorted.in_segment(seg_start, seg_end, tempo, sr);
+            let map = TempoMap::flat(tempo);
+            let slice = sorted.in_segment(seg_start, seg_end, &SongClock::new(&map, sr));
             for n in &notes {
                 let start = crate::time::frame_at_beat(n.start_beat as f64, tempo, sr);
                 let end = crate::time::frame_at_beat(n.end_beat(), tempo, sr);

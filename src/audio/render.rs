@@ -537,6 +537,7 @@ impl RenderEnd {
                     "lost_instrument_lock"
                         | "lost_effect_lock"
                         | "panicked_blocks"
+                        | "tempo_map_missed"
                         | "plugin_restarts"
                 )
             })
@@ -803,9 +804,10 @@ impl AudioEngine {
             return Err("Stop recording before exporting.".to_string());
         }
         let rate = self.sample_rate;
-        let tempo = self.shared.tempo_bpm.get().max(1.0) as f64;
-        let to_sample =
-            |beats: f64| crate::time::frame_at_beat(beats, tempo, rate as f64).max(0) as u64;
+        // The published copy: the map the first block of the render will run on.
+        let map = self.shared.tempo_map.with_published(|m| m.clone());
+        let song = crate::tempo_map::SongClock::new(&map, rate as f64);
+        let to_sample = |beats: f64| song.frame_at_beat(beats).max(0) as u64;
         let valid = job.start_beats.is_finite()
             && job.end_beats.is_finite()
             && job.start_beats >= 0.0

@@ -8,11 +8,10 @@
 //! of two rounded edges ([`frames_between`]), never a rounded length, so butt-joined clips
 //! never gap or overlap.
 //!
-//! Floor survives in one place: [`floor_frame_at_beat`], the lower bound of a *superset*
-//! window that an exact test with [`frame_at_beat`] follows (`NoteSchedule::segment_range`,
-//! the metronome's look-back). Rounded half down is never below the floor and at most one
-//! frame above it, so a floor window that is widened by that frame where the test needs it
-//! stays a superset of the exact one.
+//! A window that must contain every position a note scan tests (`SortedNotes::segment_range`,
+//! the metronome's look-back) is a window of *beats* two frames wider each way: a rounded
+//! frame is within half a frame of the exact one, so nothing outside it can round into the
+//! segment, and the exact test with [`frame_at_beat`] follows.
 //!
 //! The audio thread, the GUI and the app call these and nothing else:
 //! `time_audit`'s `song_time_is_converted_only_in_time_rs` forbids tempo arithmetic elsewhere
@@ -87,17 +86,12 @@ pub(crate) fn beat_at_frame(frame: f64, bpm: f64, sample_rate: f64) -> f64 {
     beat_at_seconds(frame / sample_rate, bpm)
 }
 
-/// A length in frames: the difference of the two rounded edges.
+/// A length in frames: the difference of the two rounded edges. The flat reference for
+/// `SongClock::frames_between`.
+#[cfg(test)]
 #[inline]
 pub(crate) fn frames_between(from_beat: f64, to_beat: f64, bpm: f64, sample_rate: f64) -> i64 {
     frame_at_beat(to_beat, bpm, sample_rate) - frame_at_beat(from_beat, bpm, sample_rate)
-}
-
-/// The floor of `beat`'s exact frame: only for a superset window (see the module doc), never
-/// for a position.
-#[inline]
-pub(crate) fn floor_frame_at_beat(beat: f64, bpm: f64, sample_rate: f64) -> i64 {
-    (seconds_at_beat(beat, bpm) * sample_rate).floor() as i64
 }
 
 #[cfg(test)]
@@ -125,16 +119,6 @@ mod tests {
             frames_between(a, b, 117.3, 48_000.0) + frames_between(b, c, 117.3, 48_000.0),
             frames_between(a, c, 117.3, 48_000.0)
         );
-    }
-
-    #[test]
-    fn the_floor_window_is_never_above_the_position_and_at_most_one_below() {
-        for i in 0..2000 {
-            let beat = i as f64 * 0.0137;
-            let pos = frame_at_beat(beat, 117.3, 48_000.0);
-            let floor = floor_frame_at_beat(beat, 117.3, 48_000.0);
-            assert!(floor <= pos && pos <= floor + 1, "{beat}: {floor} {pos}");
-        }
     }
 
     #[test]

@@ -1,7 +1,8 @@
 //! The master bus's metronome click generator.
 
 use super::{mix_preview_frame, BlockClock, EngineShared};
-use crate::time::{beat_at_frame, frame_at_beat};
+use crate::tempo_map::SongClock;
+use crate::time::frame_at_beat;
 use crate::time_signature::TimeSignature;
 use std::sync::atomic::Ordering;
 
@@ -131,8 +132,7 @@ const MAX_CLICKS_PER_SEGMENT: usize = 64;
 #[allow(clippy::too_many_arguments)]
 pub(super) fn clicks_in_segment(
     meter: TimeSignature,
-    tempo_bpm: f64,
-    sample_rate: f64,
+    song: &SongClock,
     seg_start: u64,
     len: usize,
     offset_base: usize,
@@ -141,13 +141,13 @@ pub(super) fn clicks_in_segment(
     let unit = meter.beat_unit();
     let units_per_bar = meter.units_per_bar() as i64;
     let seg_end = seg_start + len as u64;
-    let start_beats = beat_at_frame(seg_start as f64, tempo_bpm, sample_rate);
+    let start_beats = song.beat_at_frame(seg_start as f64);
     // One unit early, so a click that rounds onto `seg_start` is never
     // missed; the samples before it are skipped below.
     let mut k = (start_beats / unit).floor() as i64 - 1;
     let mut found = 0;
     while found < MAX_CLICKS_PER_SEGMENT {
-        let click_sample = frame_at_beat(k as f64 * unit, tempo_bpm, sample_rate).max(0) as u64;
+        let click_sample = song.frame_at_beat(k as f64 * unit).max(0) as u64;
         if click_sample >= seg_end {
             return;
         }
@@ -169,8 +169,7 @@ pub(super) fn clicks_in_segment(
 #[allow(clippy::too_many_arguments)]
 pub(super) fn block_clicks(
     meter: TimeSignature,
-    tempo_bpm: f64,
-    sample_rate: f64,
+    song: &SongClock,
     base: u64,
     frames: usize,
     wrap_at: Option<u32>,
@@ -178,7 +177,7 @@ pub(super) fn block_clicks(
     on_click: &mut impl FnMut(usize, bool),
 ) {
     let mut segment = |start: u64, len: usize, offset: usize| {
-        clicks_in_segment(meter, tempo_bpm, sample_rate, start, len, offset, on_click)
+        clicks_in_segment(meter, song, start, len, offset, on_click)
     };
     match wrap_at {
         None => segment(base, frames, 0),
@@ -259,7 +258,7 @@ pub(super) fn render_metronome(
     let BlockClock {
         frame_count,
         is_playing,
-        tempo64,
+        song,
         sr64,
         base_sample,
         wrap_at,
@@ -299,7 +298,7 @@ pub(super) fn render_metronome(
         // playhead): its first unit is the accented downbeat.
         count_in_clicks(
             meter,
-            tempo64,
+            song.map().start_bpm,
             sr64,
             elapsed_before,
             elapsed_after,
@@ -317,8 +316,7 @@ pub(super) fn render_metronome(
         // Song-time beat units on each side of a loop wrap.
         block_clicks(
             meter,
-            tempo64,
-            sr64,
+            &song,
             base_sample,
             frame_count,
             wrap_at,
@@ -360,6 +358,7 @@ pub(super) fn render_click(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tempo_map::TempoMap;
 
     const SR: f64 = 48_000.0;
     const BLOCK: usize = 256;
@@ -368,12 +367,12 @@ mod tests {
     /// accent): the schedule `render_metronome` follows.
     fn clicks(meter: TimeSignature, tempo: f64, blocks: u64) -> Vec<(u64, bool)> {
         let mut out = Vec::new();
+        let map = TempoMap::flat(tempo);
         for b in 0..blocks {
             let start = b * BLOCK as u64;
             block_clicks(
                 meter,
-                tempo,
-                SR,
+                &SongClock::new(&map, SR),
                 start,
                 BLOCK,
                 None,
@@ -387,10 +386,10 @@ mod tests {
     /// One block's clicks, as (frame offset, accent).
     fn one_block(base: u64, frames: usize, wrap_at: Option<u32>, rs: u64) -> Vec<(usize, bool)> {
         let mut out = Vec::new();
+        let map = TempoMap::flat(120.0);
         block_clicks(
             TimeSignature::COMMON,
-            120.0,
-            SR,
+            &SongClock::new(&map, SR),
             base,
             frames,
             wrap_at,
@@ -451,7 +450,9 @@ mod tests {
     fn a_long_block_clicks_every_unit_in_it() {
         let meter = TimeSignature::new(6, 8);
         let mut got = Vec::new();
-        block_clicks(meter, 300.0, SR, 0, 8192, None, 0, &mut |off, accent| {
+        let map = TempoMap::flat(300.0);
+        let song = SongClock::new(&map, SR);
+        block_clicks(meter, &song, 0, 8192, None, 0, &mut |off, accent| {
             got.push((off, accent))
         });
         assert_eq!(got, vec![(0, true), (4800, false)]);
@@ -467,11 +468,12 @@ mod tests {
         };
         let before = counts();
         let mut n = 0;
+        let map = TempoMap::flat(173.0);
+        let song = SongClock::new(&map, SR);
         for i in 0..1000u64 {
             block_clicks(
                 TimeSignature::new(7, 8),
-                173.0,
-                SR,
+                &song,
                 i * 8192,
                 8192,
                 (i % 3 == 0).then_some(1000),

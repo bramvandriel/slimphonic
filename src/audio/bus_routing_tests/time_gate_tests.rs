@@ -581,7 +581,7 @@ impl Project {
     fn finish(&mut self, tracks: Vec<Arc<TrackHandle>>, tempo: f32, song_end: f32, blocks: usize) {
         self.harness = MixHarness::new(tracks);
         self.harness.playing.store(true, Ordering::Relaxed);
-        self.harness.tempo_bpm.set(tempo);
+        self.harness.publish_tempo(tempo);
         self.harness.song_end_beats.set(song_end);
         self.blocks = blocks;
     }
@@ -871,7 +871,7 @@ const LOOP_BLOCKS: usize = 1000;
 const LOOP_TEMPO_CHANGES: [(usize, f32); 3] = [(200, 97.7), (430, 143.1), (700, 120.0)];
 
 fn set_up_loop(harness: &MixHarness) {
-    harness.tempo_bpm.set(120.0);
+    harness.publish_tempo(120.0);
     harness.song_end_beats.set(8.0f32);
     harness.loop_range.store(2.0, 4.0);
     harness
@@ -947,7 +947,7 @@ fn render(project: Project, parallel: bool) -> Outcome {
     let mut start = 0u64;
     for b in 0..blocks {
         if let Some(&(_, bpm)) = tempo_changes.iter().find(|(at, _)| *at == b) {
-            harness.tempo_bpm.set(bpm);
+            harness.publish_tempo(bpm);
         }
         block.store(b as u32, Ordering::SeqCst);
         let frames = block_len(b);
@@ -1002,7 +1002,7 @@ fn click_events(parallel: bool) -> Vec<Ev> {
     let mut left = Vec::new();
     for b in 0..LOOP_BLOCKS {
         if let Some(&(_, bpm)) = LOOP_TEMPO_CHANGES.iter().find(|(at, _)| *at == b) {
-            harness.tempo_bpm.set(bpm);
+            harness.publish_tempo(bpm);
         }
         left.extend(harness.render_frames(block_len(b)).chunks(2).map(|f| f[0]));
     }

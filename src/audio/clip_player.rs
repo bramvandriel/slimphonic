@@ -22,6 +22,7 @@
 use super::wrap_split::for_each_run;
 use super::AudioBuffer;
 use crate::clip_mix::{ResolvedClip, MAX_CLIP_FRAMES};
+use crate::tempo_map::SongClock;
 use std::sync::atomic::{AtomicI64, AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
 
@@ -72,12 +73,14 @@ impl PartialEq for ScheduledClip {
     }
 }
 
-/// A track's clips in stacking order (later is on top), resolved at `tempo_bpm` for a
-/// device at `rate`. A schedule for another rate than the engine's plays silence.
+/// A track's clips in stacking order (later is on top), resolved by the tempo map of
+/// `map_generation` for a device at `rate`. A schedule for another rate than the engine's
+/// plays silence; one for another map than the installed one is resolved again from the clips'
+/// beats on the audio thread, until the GUI republishes.
 #[derive(Clone, PartialEq, Default)]
 pub struct ClipSchedule {
     pub rate: u32,
-    pub tempo_bpm: f64,
+    pub map_generation: u64,
     pub clips: Vec<ScheduledClip>,
 }
 
@@ -109,15 +112,16 @@ impl PlayerState {
 }
 
 /// Where and when a block sits (the parts of `BlockClock` the player reads).
-pub(super) struct BlockTiming {
+pub(super) struct BlockTiming<'a> {
     pub base: u64,
     pub loop_start: u64,
     pub wrap_at: Option<u32>,
     /// A render's stop falls this many frames into the block: silence from there on.
     pub stop_offset: Option<u32>,
-    pub tempo64: f64,
-    pub sr64: f64,
-    /// The playhead was rescaled by a tempo change: a discontinuity wherever it lands.
+    pub song: SongClock<'a>,
+    /// Which publish of the GUI's the installed map is (`ClipSchedule::map_generation`).
+    pub map_generation: u64,
+    /// The playhead was moved by a map install: a discontinuity wherever it lands.
     pub rescaled: bool,
 }
 
@@ -143,7 +147,7 @@ pub(super) fn play_block(
     schedule: &ClipSchedule,
     sample_rate: u32,
     state: &PlayerState,
-    timing: &BlockTiming,
+    timing: &BlockTiming<'_>,
     out: &mut [f32],
     channels: usize,
 ) {
@@ -155,7 +159,7 @@ pub(super) fn play_block(
     let play_frames = timing
         .stop_offset
         .map_or(frames, |s| (s as usize).min(frames));
-    let ramp_len = ((RAMP_SECS * timing.sr64).round() as u32).max(1);
+    let ramp_len = ((RAMP_SECS * timing.song.sample_rate()).round() as u32).max(1);
     let mut next_song = state.next_song.load(Ordering::Relaxed);
     let mut ramp_done = state.ramp_done.load(Ordering::Relaxed);
     let mut first = true;
@@ -194,7 +198,7 @@ pub(super) fn play_block(
 /// One run of consecutive song frames from `from`, `out.len() / channels` of them.
 fn play_run(
     schedule: &ClipSchedule,
-    timing: &BlockTiming,
+    timing: &BlockTiming<'_>,
     from: i64,
     out: &mut [f32],
     channels: usize,
@@ -204,7 +208,13 @@ fn play_run(
 ) {
     let frames = (out.len() / channels) as i64;
     let to = from + frames;
-    let at_resolved_tempo = timing.tempo64 == schedule.tempo_bpm;
+    let at_resolved_map = timing.map_generation == schedule.map_generation;
+    // Resolved again from beats, the beat window only a prefilter: a superset of the clips
+    // that overlap the run by two frames each way. The overlap test stays in frames.
+    let (window_from, window_to) = (
+        timing.song.beat_at_frame((from - 2) as f64),
+        timing.song.beat_at_frame((to + 2) as f64),
+    );
 
     // The topmost clips that overlap the run, top-down.
     let mut active = [Active::default(); MAX_ACTIVE];
@@ -216,11 +226,16 @@ fn play_run(
         let clip = &scheduled.clip;
         // Bounded once here, so no sum below can reach i64's edge (a hand-edited project
         // can put any frame count into a schedule); in-range values pass untouched.
-        let (start, len) = if at_resolved_tempo {
+        let (start, len) = if at_resolved_map {
             (clip.start_frame, clip.len_frames)
         } else {
+            if clip.start_beat >= window_to || clip.end_beat <= window_from {
+                continue;
+            }
             let frame = |beat: f64| {
-                crate::time::frame_at_beat(beat, timing.tempo64, timing.sr64)
+                timing
+                    .song
+                    .frame_at_beat(beat)
                     .clamp(-MAX_CLIP_FRAMES, MAX_CLIP_FRAMES)
             };
             let start = frame(clip.start_beat);
