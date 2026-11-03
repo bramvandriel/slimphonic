@@ -831,6 +831,31 @@ impl SlimphonicApp {
         }
     }
 
+    /// A dragged placement of a selected set let go over any lane (a track's or the tempo row's)
+    /// at `beat`: the whole set moves in time, on its own lanes, as one undo step (joining the
+    /// copy a Ctrl+drag made at the press). Returns whether it was one.
+    pub(crate) fn drop_clip_set(
+        &mut self,
+        kind: ClipKind,
+        source: &LaneOwner,
+        instance_id: u64,
+        grab_offset_beats: f32,
+        beat: f32,
+        effective_snap: bool,
+    ) -> bool {
+        let Some(plan) = self.dragged_clip_set(kind, source, instance_id, grab_offset_beats) else {
+            return false;
+        };
+        let delta = plan.delta(beat, self.snap_grid(), effective_snap);
+        let move_set = |app: &mut Self| app.move_clip_set(&plan, delta);
+        if self.duplicating_instance.take() == Some((kind, instance_id)) {
+            self.within_last_undo_step(move_set);
+        } else {
+            move_set(self);
+        }
+        true
+    }
+
     /// A drop released on track `idx`'s row; `beat` is the (unsnapped)
     /// song beat under the pointer, on the lane's timeline.
     pub(crate) fn drop_on_track(
@@ -847,10 +872,9 @@ impl SlimphonicApp {
                 source,
                 instance_id,
                 grab_offset_beats,
-            } => source.track_idx().is_some_and(|source_idx| {
-                self.dragged_clip_set(*kind, source_idx, *instance_id, *grab_offset_beats)
-                    .is_some()
-            }),
+            } => self
+                .dragged_clip_set(*kind, source, *instance_id, *grab_offset_beats)
+                .is_some(),
             _ => false,
         };
         if !is_set_move && self.refuse_if_frozen(idx) {
@@ -901,6 +925,17 @@ impl SlimphonicApp {
                 instance_id,
                 grab_offset_beats,
             } => {
+                // A placement of a selected set moves the whole set in time.
+                if self.drop_clip_set(
+                    kind,
+                    &source,
+                    instance_id,
+                    grab_offset_beats,
+                    beat,
+                    effective_snap,
+                ) {
+                    return;
+                }
                 // A drag never crosses owners of different kinds; every row is a track.
                 if !source.drag_may_cross_to(&LaneOwner::Track(idx)) {
                     return;
@@ -908,19 +943,6 @@ impl SlimphonicApp {
                 let Some(source_track_idx) = source.track_idx() else {
                     return;
                 };
-                // A placement of a selected set moves the whole set in time.
-                if let Some(plan) =
-                    self.dragged_clip_set(kind, source_track_idx, instance_id, grab_offset_beats)
-                {
-                    let delta = plan.delta(beat, self.snap_grid(), effective_snap);
-                    let move_set = |app: &mut Self| app.move_clip_set(&plan, delta);
-                    if self.duplicating_instance.take() == Some((kind, instance_id)) {
-                        self.within_last_undo_step(move_set);
-                    } else {
-                        move_set(self);
-                    }
-                    return;
-                }
                 let dragged_sel = self.tracks.get(source_track_idx).map(|t| {
                     crate::app_clips::SelectedClipInstance::on_track(t.id, kind, instance_id)
                 });
@@ -1103,7 +1125,7 @@ impl SlimphonicApp {
             }
             // A set moves in time only: a drop below the tracks cancels it.
             if self
-                .dragged_clip_set(kind, source_track_idx, instance_id, 0.0)
+                .dragged_clip_set(kind, &source, instance_id, 0.0)
                 .is_some()
             {
                 return;

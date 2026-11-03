@@ -351,14 +351,11 @@ pub(super) fn lane_clicks(
                     clip,
                     copy: track.clip_instance_copy(lane_kind, instance_id),
                 });
-                let mods = ui.input(|inp| crate::controls::current().click_mods(&inp.modifiers));
-                row.actions.clip_click = Some((
-                    crate::app_clips::SelectedClipInstance::on_track(
-                        track.id,
-                        lane_kind,
-                        instance_id,
-                    ),
-                    mods,
+                row.actions.clip_click = Some(clip_click(
+                    ui,
+                    SelectionOwner::Track(track.id),
+                    lane_kind,
+                    instance_id,
                 ));
                 row.actions.focus_track_idx = Some(i);
             }
@@ -395,12 +392,8 @@ pub(super) fn lane_clicks(
     }
     // A right-button press where right-click erases clears the clip selection, whether
     // or not it hits a clip (the piano roll does the same for notes).
-    let erasing_press = ui.input(|inp| {
-        inp.pointer.button_pressed(egui::PointerButton::Secondary)
-            && crate::controls::current().eraser(true, &inp.modifiers)
-    });
     // A press on a handle resets it and leaves the selection alone.
-    if erasing_press && lane_response.hovered() {
+    if erasing_press(ui) && lane_response.hovered() {
         let on_handle = lane_response.hover_pos().is_some_and(|pos| {
             lane_kind == ClipKind::Sample
                 && track_fade_handles(track, lane_rect, row, Some(pos))
@@ -413,41 +406,38 @@ pub(super) fn lane_clicks(
     // Right-click a placement where right-click means the menu: its menu
     // (Open, Rename, Remove). Where it means delete, the eraser took the
     // press (`lane_eraser`): a click is a stroke of length zero.
-    if lane_response.secondary_clicked() {
-        let menu = ui.input(|inp| {
-            crate::controls::current().rmb_on_item(&inp.modifiers)
-                == crate::controls::RmbAction::Menu
-        });
-        let point_menu = row.actions.point_menu_opened;
-        if let Some(pos) = lane_response
-            .interact_pointer_pos()
-            .filter(|_| menu && !point_menu)
-        {
+    let menu = menu_click(
+        ui,
+        lane_response,
+        row.actions.point_menu_opened,
+        LaneOwner::Track(i),
+        lane_kind,
+        |pos| {
             if handle_reset(track, lane_rect, row, pos) {
-                // The handle took the click.
-            } else if let Some((instance_id, clip)) =
-                row.libs
-                    .hit(track, lane_kind, row.view.x_to_beat(lane_rect, pos.x))
-            {
-                let rect = placement_screen_rect(row, track, lane_kind, instance_id, lane_rect)
-                    .unwrap_or(egui::Rect::from_center_size(pos, egui::Vec2::ZERO));
-                row.actions.clip_menu = Some(ClipMenu {
-                    owner: LaneOwner::Track(i),
-                    kind: lane_kind,
+                return MenuHit::Handled;
+            }
+            let beat = row.view.x_to_beat(lane_rect, pos.x);
+            match row.libs.hit(track, lane_kind, beat) {
+                Some((instance_id, clip)) => MenuHit::Clip {
                     instance_id,
                     clip,
-                    pos,
-                    rect,
-                });
-            } else if lane_kind == ClipKind::Automation {
-                // Empty space on an Automation lane: the menu that starts a new LFO-macher.
-                row.actions.lane_menu = Some(crate::ui::tracks::LaneMenu {
-                    track_idx: i,
-                    beat: row.view.x_to_beat(lane_rect, pos.x).max(0.0),
-                    pos,
-                });
+                    rect: placement_screen_rect(row, track, lane_kind, instance_id, lane_rect),
+                },
+                None => MenuHit::Empty,
             }
+        },
+    );
+    match menu {
+        Some(LaneMenuClick::Clip(menu)) => row.actions.clip_menu = Some(menu),
+        // Empty space on an Automation lane: the menu that starts a new LFO-macher.
+        Some(LaneMenuClick::Empty(pos)) if lane_kind == ClipKind::Automation => {
+            row.actions.lane_menu = Some(crate::ui::tracks::LaneMenu {
+                track_idx: i,
+                beat: row.view.x_to_beat(lane_rect, pos.x).max(0.0),
+                pos,
+            });
         }
+        _ => {}
     }
 }
 

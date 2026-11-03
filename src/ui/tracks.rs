@@ -15,6 +15,7 @@ mod hit_test;
 mod indent;
 mod lane_draw;
 mod lane_gestures;
+mod lane_selection;
 mod piano_roll_windows;
 mod reorder;
 mod row;
@@ -74,6 +75,7 @@ use header::*;
 use hit_test::*;
 use lane_draw::*;
 use lane_gestures::*;
+use lane_selection::*;
 use track_menus::*;
 
 /// Bars the Tracks pane always lets you scroll past the song's last
@@ -280,9 +282,7 @@ impl SlimphonicApp {
                     source,
                     instance_id,
                     grab_offset_beats,
-                }) => source.track_idx().and_then(|source_idx| {
-                    self.dragged_clip_set(*kind, source_idx, *instance_id, *grab_offset_beats)
-                }),
+                }) => self.dragged_clip_set(*kind, source, *instance_id, *grab_offset_beats),
                 _ => None,
             };
             // The dragged instance's length, looked up before the row loop so
@@ -680,6 +680,7 @@ impl SlimphonicApp {
                                     stroke,
                                     click: eraser_click,
                                 }),
+                                set_drag: row.set_drag,
                             };
                             let out = draw_tempo_row(ui, &view_state);
                             row.actions.tempo = out;

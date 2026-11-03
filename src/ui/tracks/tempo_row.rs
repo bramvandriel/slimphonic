@@ -4,7 +4,6 @@
 //! `automation_lane_gestures` with `LaneOwner::TempoRow`.
 
 use super::*;
-use crate::app_clips::SelectedClipInstance;
 use crate::automation::tempo::{bpm_of_percent, percent_of_bpm};
 use crate::lane_owner::LaneOwner;
 use crate::tempo_map::TempoMap;
@@ -45,6 +44,9 @@ pub(crate) struct TempoRowView<'a> {
     /// The Tracks pane's box selection, which a press on empty lane starts.
     pub select_box: crate::ui::SelectBox,
     pub eraser: Option<EraserStroke>,
+    /// A set of selected placements is being dragged (from any lane): the plan and the beats
+    /// it moves by with the pointer where it is. The row hides its members and draws shadows.
+    pub set_drag: Option<(&'a crate::app_clips::SetDragPlan, f32)>,
 }
 
 /// What the row asks for this frame.
@@ -129,11 +131,29 @@ pub(crate) fn draw_tempo_row(ui: &mut egui::Ui, v: &TempoRowView<'_>) -> TempoRo
         );
     }
     let show_content = crate::track_layout::shows_clip_content(lane.height(), v.layout);
+    let row_members: Vec<u64> = v.set_drag.map_or_else(Vec::new, |(plan, _)| {
+        plan.members
+            .iter()
+            .filter(|(_, sel, _)| sel.owner == SelectionOwner::TempoRow)
+            .map(|(_, sel, _)| sel.instance_id)
+            .collect()
+    });
+    let shown: std::borrow::Cow<[AutomationClipInstance]> = if row_members.is_empty() {
+        std::borrow::Cow::Borrowed(v.instances)
+    } else {
+        std::borrow::Cow::Owned(
+            v.instances
+                .iter()
+                .filter(|i| !row_members.contains(&i.id))
+                .cloned()
+                .collect(),
+        )
+    };
     draw_automation_instances(
         &lane_painter,
         v.view,
         lane,
-        v.instances,
+        &shown,
         v.library,
         v.pointer_pos,
         clip_content_color(),
@@ -144,6 +164,12 @@ pub(crate) fn draw_tempo_row(ui: &mut egui::Ui, v: &TempoRowView<'_>) -> TempoRo
         draw_played_tempo(&lane_painter, v, lane);
     }
     draw_selection_outlines(&lane_painter, v, lane);
+    if let Some((_, delta)) = v.set_drag {
+        for inst in v.instances.iter().filter(|i| row_members.contains(&i.id)) {
+            let len = inst.effective_length(v.library);
+            row::draw_landing_preview(ui, v.view, lane, inst.start_beat + delta, len);
+        }
+    }
     draw_playhead(&lane_painter, lane, v.playhead_beats, v.view, v.playing);
 
     drop_target(ui, v, lane, &mut out);
@@ -171,87 +197,58 @@ pub(crate) fn draw_tempo_row(ui: &mut egui::Ui, v: &TempoRowView<'_>) -> TempoRo
         let point_menu_opened = actions
             .iter()
             .any(|a| matches!(a, LaneAction::PointMenuOpened));
-        out.lane = take_selection_gestures(ui, v, actions, &mut out);
-        clip_menu_gesture(ui, v, &response, lane, point_menu_opened, &mut out);
+        // The clip selection's gestures are a track lane's (`lane_selection.rs`); the rest of
+        // the actions go on to `apply_lane_actions`.
+        for action in actions {
+            match action {
+                LaneAction::Click {
+                    click, instance_id, ..
+                } if click.is_single() => match instance_id {
+                    Some(id) => {
+                        out.clip_click = Some(clip_click(
+                            ui,
+                            SelectionOwner::TempoRow,
+                            ClipKind::Automation,
+                            id,
+                        ))
+                    }
+                    None => out.clear_selection = true,
+                },
+                LaneAction::EmptyPress { pos } => v.select_box.press(ui.ctx(), pos),
+                other => out.lane.push(other),
+            }
+        }
+        if erasing_press(ui) && ui.rect_contains_pointer(v.rect) {
+            out.clear_selection = true;
+        }
+        let menu = menu_click(
+            ui,
+            &response,
+            point_menu_opened,
+            LaneOwner::TempoRow,
+            ClipKind::Automation,
+            |pos| {
+                let beat = v.view.x_to_beat(lane, pos.x);
+                let hit = hit_test_body(v.instances, beat, |i| i.effective_length(v.library));
+                match v.instances.iter().find(|i| Some(i.id) == hit) {
+                    Some(inst) => MenuHit::Clip {
+                        instance_id: inst.id,
+                        clip: ClipRef::Automation(inst.clip_id),
+                        rect: automation_instance_rect(v.view, lane, inst, v.library),
+                    },
+                    None => MenuHit::Empty,
+                }
+            },
+        );
+        if let Some(LaneMenuClick::Clip(menu)) = menu {
+            out.clip_menu = Some(menu);
+        }
         // Over the lane, so a press on the triangle is its drag, not a clip gesture.
         if show_content {
             out.start_tempo = start_tempo_drag(ui, v, lane);
         }
     }
     out
-}
-
-/// The clip selection's gestures on the row, taken out of the lane's actions (the rest goes
-/// on to `apply_lane_actions`): a click on a placement or on empty lane, a press on empty
-/// lane (the box selection starts), and the eraser's press.
-fn take_selection_gestures(
-    ui: &egui::Ui,
-    v: &TempoRowView<'_>,
-    actions: Vec<LaneAction>,
-    out: &mut TempoRowOutput,
-) -> Vec<LaneAction> {
-    let mut rest = Vec::new();
-    for action in actions {
-        match action {
-            LaneAction::Click {
-                click, instance_id, ..
-            } if click.is_single() => match instance_id {
-                Some(id) => {
-                    let mods = ui.input(|i| crate::controls::current().click_mods(&i.modifiers));
-                    out.clip_click = Some((SelectedClipInstance::on_tempo_row(id), mods));
-                }
-                None => out.clear_selection = true,
-            },
-            LaneAction::EmptyPress { pos } => v.select_box.press(ui.ctx(), pos),
-            other => rest.push(other),
-        }
-    }
-    let erasing_press = ui.input(|i| {
-        i.pointer.button_pressed(egui::PointerButton::Secondary)
-            && crate::controls::current().eraser(true, &i.modifiers)
-    });
-    if erasing_press && ui.rect_contains_pointer(v.rect) {
-        out.clear_selection = true;
-    }
-    rest
-}
-
-/// A right-click on a placement where right-click means the menu: its menu (Open, Rename,
-/// Remove), as on a track lane. A click on a point took it for the point's menu.
-fn clip_menu_gesture(
-    ui: &egui::Ui,
-    v: &TempoRowView<'_>,
-    response: &egui::Response,
-    lane: egui::Rect,
-    point_menu_opened: bool,
-    out: &mut TempoRowOutput,
-) {
-    if !response.secondary_clicked() || point_menu_opened {
-        return;
-    }
-    let menu = ui.input(|i| {
-        crate::controls::current().rmb_on_item(&i.modifiers) == crate::controls::RmbAction::Menu
-    });
-    let Some(pos) = response.interact_pointer_pos().filter(|_| menu) else {
-        return;
-    };
-    let beat = v.view.x_to_beat(lane, pos.x);
-    let Some(id) = hit_test_body(v.instances, beat, |i| i.effective_length(v.library)) else {
-        return;
-    };
-    let Some(inst) = v.instances.iter().find(|i| i.id == id) else {
-        return;
-    };
-    let rect = automation_instance_rect(v.view, lane, inst, v.library)
-        .unwrap_or(egui::Rect::from_center_size(pos, egui::Vec2::ZERO));
-    out.clip_menu = Some(ClipMenu {
-        owner: LaneOwner::TempoRow,
-        kind: ClipKind::Automation,
-        instance_id: id,
-        clip: ClipRef::Automation(inst.clip_id),
-        pos,
-        rect,
-    });
 }
 
 /// The selected placements outlined in the selection colour, on top of their curves.
@@ -404,6 +401,18 @@ fn drop_target(
         return;
     };
     let beat = v.view.x_to_beat(lane, pos.x);
+    // A set moves in time only, so the row takes it as any lane does.
+    if v.set_drag.is_some() {
+        ui.painter().rect_stroke(
+            lane,
+            2.0,
+            egui::Stroke::new(2.0_f32, theme::palette().drag_drop_highlight),
+        );
+        if v.pointer_released {
+            out.drop_at = Some(beat);
+        }
+        return;
+    }
     let tempo_clip = match v.dragging {
         Some(DragPayload::AutomationFromLibrary(id)) => v
             .library

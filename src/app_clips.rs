@@ -991,26 +991,25 @@ impl SlimphonicApp {
         }
     }
 
-    /// The set a drag of one placement on track `source_idx` moves: `Some` when it is one of
-    /// two or more selected placements that still exist.
+    /// The set a drag of one placement on `source` moves: `Some` when it is one of two or more
+    /// selected placements that still exist.
     pub(crate) fn dragged_clip_set(
         &self,
         kind: ClipKind,
-        source_idx: usize,
+        source: &LaneOwner,
         instance_id: u64,
         grab_offset_beats: f32,
     ) -> Option<SetDragPlan> {
-        let dragged =
-            SelectedClipInstance::on_track(self.tracks.get(source_idx)?.id, kind, instance_id);
-        self.dragged_set_of(dragged, grab_offset_beats)
-    }
-
-    /// [`Self::dragged_clip_set`] for a placement on any lane.
-    pub(crate) fn dragged_set_of(
-        &self,
-        dragged: SelectedClipInstance,
-        grab_offset_beats: f32,
-    ) -> Option<SetDragPlan> {
+        let owner = match source {
+            LaneOwner::Track(idx) => SelectionOwner::Track(self.tracks.get(*idx)?.id),
+            LaneOwner::TempoRow => SelectionOwner::TempoRow,
+            LaneOwner::MidiLane { .. } => return None,
+        };
+        let dragged = SelectedClipInstance {
+            owner,
+            kind,
+            instance_id,
+        };
         let members = self.selection_members();
         if members.len() < 2 {
             return None;

@@ -569,3 +569,114 @@ fn the_clip_menu_on_a_tempo_clip_opens_renames_and_removes() {
     assert!(app.dialogs.clip_menu.is_none());
     assert_eq!(app.app_undo_stack.len(), depth + 1, "one undo step");
 }
+
+/// Presses at `from` and moves to `to` with the button still down.
+fn hold_drag(app: &mut SlimphonicApp, ctx: &egui::Context, from: egui::Pos2, to: egui::Pos2) {
+    let press = egui::Event::PointerButton {
+        pos: from,
+        button: egui::PointerButton::Primary,
+        pressed: true,
+        modifiers: egui::Modifiers::NONE,
+    };
+    frame(app, ctx, vec![egui::Event::PointerMoved(from), press]);
+    for step in 1..=10 {
+        let pos = from + (to - from) * (step as f32 / 10.0);
+        frame(app, ctx, vec![egui::Event::PointerMoved(pos)]);
+    }
+}
+
+/// The landing shadows drawn inside `lane` this frame.
+fn shadows_in(shapes: &[egui::Shape], lane: egui::Rect) -> usize {
+    let fill = theme::palette().midi_clip_fill.gamma_multiply(0.55);
+    shapes
+        .iter()
+        .filter(|s| {
+            matches!(s, egui::Shape::Rect(r) if r.fill == fill && lane.contains(r.rect.center()))
+        })
+        .count()
+}
+
+#[test]
+fn a_set_drag_started_on_a_track_moves_its_row_members_too() {
+    let (mut app, ctx, track) = row_and_track_clips(4.0);
+    box_both(&mut app, &ctx, track);
+    assert_eq!(app.clip_selection.len(), 2);
+    let probe = layout_at(&mut app, &ctx, 1200.0);
+    let from = track_clip_point(&app, &probe, track, 6.0) + OFF_CURVE;
+    let to = row_clip_point(&app, &probe, 10.0);
+    let depth = app.app_undo_stack.len();
+    drag_with(&mut app, &ctx, from, to, egui::Modifiers::NONE);
+    let row_start = app.tempo_row.instances[0].start_beat;
+    let track_start = app.tracks[track].automation_instances[0].start_beat;
+    assert!(row_start > 4.0, "{row_start}");
+    assert_eq!(
+        row_start, track_start,
+        "each member moved by the same travel"
+    );
+    assert_eq!(app.app_undo_stack.len(), depth + 1, "one undo step");
+    app.undo();
+    assert_eq!(app.tempo_row.instances[0].start_beat, 4.0);
+    assert_eq!(app.tracks[track].automation_instances[0].start_beat, 4.0);
+}
+
+#[test]
+fn a_set_drag_shows_shadows_on_the_row_and_the_tracks() {
+    let (mut app, ctx, track) = row_and_track_clips(4.0);
+    box_both(&mut app, &ctx, track);
+    let probe = layout_at(&mut app, &ctx, 1200.0);
+    let from = track_clip_point(&app, &probe, track, 6.0) + OFF_CURVE;
+    let to = row_clip_point(&app, &probe, 10.0);
+    hold_drag(&mut app, &ctx, from, to);
+    let drawn = shapes(&mut app, &ctx);
+    assert_eq!(shadows_in(&drawn, lane_of(&probe)), 1, "on the row");
+    assert_eq!(shadows_in(&drawn, probe.rows[track].1), 1, "on the track");
+    // The same from the row.
+    frame(
+        &mut app,
+        &ctx,
+        vec![egui::Event::PointerButton {
+            pos: to,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        }],
+    );
+    frame(&mut app, &ctx, Vec::new());
+    app.undo();
+    let from = row_clip_point(&app, &probe, 6.0);
+    let to = track_clip_point(&app, &probe, track, 10.0) + OFF_CURVE;
+    hold_drag(&mut app, &ctx, from, to);
+    let drawn = shapes(&mut app, &ctx);
+    assert_eq!(shadows_in(&drawn, lane_of(&probe)), 1, "on the row");
+    assert_eq!(shadows_in(&drawn, probe.rows[track].1), 1, "on the track");
+}
+
+#[test]
+fn ctrl_set_drag_from_the_row_copies_every_member() {
+    let (mut app, ctx, track) = row_and_track_clips(4.0);
+    box_both(&mut app, &ctx, track);
+    let probe = layout_at(&mut app, &ctx, 1200.0);
+    let from = row_clip_point(&app, &probe, 6.0);
+    let to = row_clip_point(&app, &probe, 10.0);
+    let ctrl = egui::Modifiers {
+        ctrl: true,
+        command: true,
+        ..egui::Modifiers::NONE
+    };
+    let depth = app.app_undo_stack.len();
+    drag_with(&mut app, &ctx, from, to, ctrl);
+    assert_eq!(app.tempo_row.instances.len(), 2);
+    assert_eq!(app.tracks[track].automation_instances.len(), 2);
+    let starts = |list: &[crate::AutomationClipInstance]| {
+        let mut v: Vec<f32> = list.iter().map(|i| i.start_beat).collect();
+        v.sort_by(f32::total_cmp);
+        v
+    };
+    let row = starts(&app.tempo_row.instances);
+    let tracked = starts(&app.tracks[track].automation_instances);
+    assert_eq!(row[0], 4.0, "the originals stay");
+    assert_eq!(tracked[0], 4.0, "the originals stay");
+    assert!(row[1] > 4.0);
+    assert_eq!(row[1], tracked[1], "the copies moved together");
+    assert_eq!(app.app_undo_stack.len(), depth + 1, "one undo step");
+}
