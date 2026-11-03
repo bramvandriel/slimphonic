@@ -1,0 +1,276 @@
+//! The tempo row in the Tracks pane: header ("Tempo", the "-"/"+" height button) and a lane drawn
+//! like an automation track's. A read-only view goes in, the app's actions come out
+//! (`SlimphonicApp::apply_tempo_row_output`): the lane's gestures are the shared
+//! `automation_lane_gestures` with `LaneOwner::TempoRow`.
+
+use super::*;
+use crate::automation::tempo::percent_of_bpm;
+use crate::lane_owner::LaneOwner;
+use crate::tempo_map::TempoMap;
+use crate::time::TEMPO_RANGE;
+use crate::ui::widgets::round_step_button;
+
+/// What the row needs to draw and read input this frame.
+pub(crate) struct TempoRowView<'a> {
+    /// The whole row, header and lane, as the Tracks pane laid it out.
+    pub rect: egui::Rect,
+    /// The lanes' left edge: the header ends here.
+    pub split_x: f32,
+    pub view: TimelineView,
+    /// Collapsed or Standard (`SlimphonicApp::tempo_row_state`).
+    pub state: HeightState,
+    pub layout: &'a crate::settings::TrackLayoutConfig,
+    pub instances: &'a [AutomationClipInstance],
+    pub library: &'a [automation::AutomationLibraryClip],
+    /// The tempo the song plays, drawn as one line.
+    pub map: &'a TempoMap,
+    pub start_bpm: f32,
+    pub meter: TimeSignature,
+    pub total_bars: u32,
+    pub grid_division: u32,
+    pub grid: crate::span_edit::SnapGrid,
+    pub snap: bool,
+    pub loop_range: Option<(f32, f32)>,
+    pub playhead_beats: f32,
+    pub playing: bool,
+    pub pointer_pos: Option<egui::Pos2>,
+    pub pointer_released: bool,
+    /// What is being dragged out of the Browser, if anything.
+    pub dragging: Option<&'a DragPayload>,
+    pub eraser: Option<EraserStroke>,
+}
+
+/// What the row asks for this frame.
+#[derive(Default)]
+pub(crate) struct TempoRowOutput {
+    pub height_step: Option<HeightStep>,
+    pub lane: Vec<LaneAction>,
+    /// A Browser clip let go over the row: the beat under the pointer.
+    pub drop_at: Option<f32>,
+}
+
+/// The header's height button, centred on the row's own middle so it sits on the thin line
+/// when the row is collapsed.
+pub(super) fn height_button_rect_of(rect: egui::Rect, split_x: f32) -> egui::Rect {
+    let d = HEIGHT_BUTTON_DIAMETER;
+    egui::Rect::from_center_size(
+        egui::pos2(split_x - 10.0 - d / 2.0, rect.center().y),
+        egui::vec2(d, d),
+    )
+}
+
+/// The lane's drop zone: the lane, and for a collapsed row the click band around its line.
+fn drop_zone(lane: egui::Rect, layout: &crate::settings::TrackLayoutConfig) -> egui::Rect {
+    let extra = (layout.collapsed_click_height - lane.height()).max(0.0) / 2.0;
+    lane.expand2(egui::vec2(0.0, extra))
+}
+
+/// Draws the tempo row and reads its input.
+pub(crate) fn draw_tempo_row(ui: &mut egui::Ui, v: &TempoRowView<'_>) -> TempoRowOutput {
+    let mut out = TempoRowOutput::default();
+    let visuals = ui.visuals().clone();
+    let collapsed = v.state == HeightState::Collapsed;
+    let lane = egui::Rect::from_x_y_ranges(v.split_x..=v.rect.right(), v.rect.y_range());
+    let painter = ui.painter().clone();
+
+    painter.rect_filled(v.rect, 0.0, visuals.faint_bg_color);
+    if !collapsed {
+        painter.text(
+            egui::pos2(v.rect.left() + 12.0, v.rect.center().y),
+            egui::Align2::LEFT_CENTER,
+            "Tempo",
+            egui::FontId::proportional(12.0),
+            visuals.text_color(),
+        );
+    }
+    draw_height_button(ui, v, collapsed, &mut out);
+
+    let lane_painter = painter.with_clip_rect(lane);
+    lane_painter.rect_filled(lane, 2.0, visuals.extreme_bg_color);
+    draw_beat_grid(
+        &lane_painter,
+        lane,
+        &v.view,
+        v.total_bars,
+        v.meter,
+        v.grid_division,
+        &visuals,
+    );
+    if let Some((start, end)) = v.loop_range {
+        let span = v.view.beat_to_x(lane, start)..=v.view.beat_to_x(lane, end);
+        lane_painter.rect_filled(
+            egui::Rect::from_x_y_ranges(span, lane.y_range()),
+            0.0,
+            theme::loop_range_colors().tint,
+        );
+    }
+    let show_content = crate::track_layout::shows_clip_content(lane.height(), v.layout);
+    draw_automation_instances(
+        &lane_painter,
+        v.view,
+        lane,
+        v.instances,
+        v.library,
+        v.pointer_pos,
+        clip_content_color(),
+        show_content,
+        None,
+    );
+    if show_content {
+        draw_played_tempo(&lane_painter, v, lane);
+    }
+    draw_playhead(&lane_painter, lane, v.playhead_beats, v.view, v.playing);
+
+    drop_target(ui, v, lane, &mut out);
+    if !collapsed {
+        let response = ui.interact(
+            lane,
+            egui::Id::new("tempo_row_lane"),
+            egui::Sense::click_and_drag(),
+        );
+        let geo = LaneGeometry {
+            view: v.view,
+            rect: lane,
+            library: v.library,
+            grid: v.grid,
+            snap: v.snap,
+        };
+        out.lane = automation_lane_gestures(
+            ui,
+            &response,
+            &LaneOwner::TempoRow,
+            v.instances,
+            &geo,
+            v.eraser,
+        );
+    }
+    out
+}
+
+/// "-" on a standard row, "+" on a collapsed one.
+fn draw_height_button(
+    ui: &mut egui::Ui,
+    v: &TempoRowView<'_>,
+    collapsed: bool,
+    out: &mut TempoRowOutput,
+) {
+    let (step, glyph, tip) = if collapsed {
+        (HeightStep::Larger, "+", "Expand the tempo row")
+    } else {
+        (HeightStep::Smaller, "\u{2212}", "Collapse the tempo row")
+    };
+    let button = height_button_rect_of(v.rect, v.split_x);
+    let response = round_step_button(
+        ui,
+        button,
+        egui::Id::new(("tempo_row_height", step)),
+        glyph,
+        true,
+    )
+    .on_hover_text(tip);
+    if response.clicked() {
+        out.height_step = Some(step);
+    }
+}
+
+/// The height of `bpm` on the row's axis, clamped to its edges: a tempo outside 40..300 sits
+/// on the top or bottom edge. The same mapping the clips' curves are drawn with.
+fn bpm_y(lane: egui::Rect, bpm: f64) -> f32 {
+    let clamped = bpm.clamp(*TEMPO_RANGE.start() as f64, *TEMPO_RANGE.end() as f64) as f32;
+    held_value_y(lane, percent_of_bpm(clamped))
+}
+
+/// The playhead colour's lines over the clips: the tempo the song plays as one line, and the
+/// start tempo as a triangle at beat 0 with a dotted hold line to the first tempo clip.
+fn draw_played_tempo(painter: &egui::Painter, v: &TempoRowView<'_>, lane: egui::Rect) {
+    let color = theme::palette().playhead;
+    let stroke = egui::Stroke::new(1.0_f32, color);
+    let step = 2.0;
+    let mut line = Vec::new();
+    let mut x = lane.left();
+    while x <= lane.right() {
+        let beat = f64::from(v.view.x_to_beat(lane, x).max(0.0));
+        line.push(egui::pos2(x, bpm_y(lane, v.map.bpm_at(beat))));
+        x += step;
+    }
+    painter.add(egui::Shape::line(line, stroke));
+
+    let y = bpm_y(lane, f64::from(v.start_bpm));
+    let x0 = v.view.beat_to_x(lane, 0.0);
+    let first_tempo_clip = v
+        .instances
+        .iter()
+        .filter(|i| {
+            v.library
+                .iter()
+                .any(|c| c.id == i.clip_id && c.kind == automation::AutomationClipKind::Tempo)
+        })
+        .map(|i| i.start_beat)
+        .fold(f32::INFINITY, f32::min);
+    let hold_to = if first_tempo_clip.is_finite() {
+        v.view.beat_to_x(lane, first_tempo_clip)
+    } else {
+        lane.right()
+    };
+    let (from, to) = (x0.max(lane.left()), hold_to.min(lane.right()));
+    if from < to {
+        painter.add(egui::Shape::dashed_line(
+            &[egui::pos2(from, y), egui::pos2(to, y)],
+            stroke,
+            2.0,
+            3.0,
+        ));
+    }
+    if (lane.left()..=lane.right()).contains(&x0) {
+        painter.add(egui::Shape::convex_polygon(
+            vec![
+                egui::pos2(x0, y - 4.0),
+                egui::pos2(x0 + 6.0, y),
+                egui::pos2(x0, y + 4.0),
+            ],
+            color,
+            egui::Stroke::NONE,
+        ));
+    }
+}
+
+/// A Browser clip carried over the row: a tempo or adjustment clip lights the lane and lands at
+/// the pointer's beat; an LFO-macher is let through to be refused with a Status line.
+fn drop_target(
+    ui: &mut egui::Ui,
+    v: &TempoRowView<'_>,
+    lane: egui::Rect,
+    out: &mut TempoRowOutput,
+) {
+    let Some(pos) = v
+        .pointer_pos
+        .filter(|p| drop_zone(lane, v.layout).contains(*p))
+    else {
+        return;
+    };
+    let beat = v.view.x_to_beat(lane, pos.x);
+    let tempo_clip = match v.dragging {
+        Some(DragPayload::AutomationFromLibrary(id)) => v
+            .library
+            .iter()
+            .find(|c| c.id == *id && c.kind != automation::AutomationClipKind::Knob),
+        _ => None,
+    };
+    if let Some(clip) = tempo_clip {
+        ui.painter().rect_stroke(
+            lane,
+            2.0,
+            egui::Stroke::new(2.0_f32, theme::palette().drag_drop_highlight),
+        );
+        let snapped = crate::clip_placement::snapped_place(beat, v.grid, v.snap);
+        row::draw_landing_preview(ui, v.view, lane, snapped, clip.length_beats);
+    }
+    let offered = tempo_clip.is_some()
+        || matches!(
+            v.dragging,
+            Some(DragPayload::AutomationFromLibrary(_) | DragPayload::NewLfoMacher)
+        );
+    if offered && v.pointer_released {
+        out.drop_at = Some(beat);
+    }
+}

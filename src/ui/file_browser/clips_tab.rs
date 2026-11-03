@@ -270,7 +270,22 @@ impl SlimphonicApp {
         // clip, applied once the rows are drawn.
         let mut color_pick: Option<(ClipRef, ColorPick)> = None;
 
-        for clip_id in sorted_automation_ids {
+        // Tempo and adjustment clips list apart, under "Tempo clips".
+        let is_tempo = |app: &Self, id: u64| {
+            app.automation_library
+                .iter()
+                .any(|c| c.id == id && c.kind != crate::automation::AutomationClipKind::Knob)
+        };
+        let (tempo_ids, knob_ids): (Vec<u64>, Vec<u64>) = sorted_automation_ids
+            .iter()
+            .copied()
+            .partition(|id| is_tempo(self, *id));
+        let first_tempo = tempo_ids.first().copied();
+        for clip_id in knob_ids.into_iter().chain(tempo_ids) {
+            if Some(clip_id) == first_tempo {
+                ui.add_space(4.0);
+                ui.strong("Tempo clips");
+            }
             order.push(ClipsNavItem::Automation(clip_id));
             let Some(name) = self
                 .automation_library
@@ -316,8 +331,12 @@ impl SlimphonicApp {
 
                 let is_selected = self.browser_selection.automation_clip == Some(clip_id);
                 let response = selectable_row(ui, is_selected, self.browser_active, |ui| {
-                    truncating_label(ui, &name, egui::Sense::click_and_drag())
-                        .on_hover_text(format!("Click: select. Double-click, Enter or a second click: open its curve editor. Drag onto an Automation track: place an instance. Right-click: change color, rename, delete. {}: rename.", rename_hint()))
+                    let adjustment = self.automation_library.iter().any(|c| {
+                        c.id == clip_id && c.kind == crate::automation::AutomationClipKind::Adjustment
+                    });
+                    let shown = if adjustment { format!("{name} (adj)") } else { name.clone() };
+                    truncating_label(ui, &shown, egui::Sense::click_and_drag())
+                        .on_hover_text(format!("Click: select. Double-click, Enter or a second click: open its curve editor. Drag onto an Automation track (a tempo clip: onto the Tempo row): place an instance. Right-click: change color, rename, delete. {}: rename.", rename_hint()))
                 });
 
                 if response.drag_started() {

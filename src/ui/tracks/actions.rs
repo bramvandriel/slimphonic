@@ -91,6 +91,8 @@ pub(super) struct TracksPaneActions {
     /// Instruments.
     pub browser_tab: Option<crate::ui::LeftTab>,
     pub place_new_automation_at: Option<(usize, f32)>,
+    /// What the tempo row's drawing returned.
+    pub tempo: super::tempo_row::TempoRowOutput,
     pub remove_instance: Option<(usize, ClipKind, u64)>,
     /// "Change color" on a track's name button (the menu's targets).
     pub set_track_color: Option<(usize, ColorPick)>,
@@ -265,6 +267,7 @@ impl SlimphonicApp {
             place_loaded_at,
             browser_tab,
             place_new_automation_at,
+            tempo,
             remove_instance,
             set_track_color,
             open_automation_editor_for,
@@ -516,6 +519,7 @@ impl SlimphonicApp {
             let bar_start = self.floor_to_bar(beat);
             self.add_automation_clip_at(idx, bar_start);
         }
+        self.apply_tempo_row_output(tempo, effective_snap);
         if let Some((midi_id, from)) = open_piano_roll_for {
             self.open_midi_clip_piano_roll(midi_id, from);
         }

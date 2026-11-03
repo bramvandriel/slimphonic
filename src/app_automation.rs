@@ -397,9 +397,10 @@ impl SlimphonicApp {
         }
     }
 
-    /// Applies what the shared lane gestures returned for a piano roll's clip-bound
-    /// automation lane, after the window loop (the loop borrows the MIDI library).
-    pub(crate) fn apply_midi_lane_actions(&mut self, actions: Vec<LaneAction>) {
+    /// Applies what the shared lane gestures returned for a lane that is not a Tracks row: a
+    /// piano roll's clip-bound automation lane (after the window loop, which borrows the MIDI
+    /// library) or the tempo row.
+    pub(crate) fn apply_lane_actions(&mut self, actions: Vec<LaneAction>) {
         for action in actions {
             match action {
                 // A click on empty lane starts a clip there.

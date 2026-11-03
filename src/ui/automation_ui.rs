@@ -118,10 +118,12 @@ impl SlimphonicApp {
                     super::lfo_macher_ui::measured_window_size(),
                 )
             } else {
-                (
-                    format!("Automation — {}", clip.name),
-                    egui::vec2(700.0, 320.0),
-                )
+                let kind = match clip.kind {
+                    crate::automation::AutomationClipKind::Knob => "Automation",
+                    crate::automation::AutomationClipKind::Tempo => "Tempo",
+                    crate::automation::AutomationClipKind::Adjustment => "Tempo adjustment",
+                };
+                (format!("{kind} — {}", clip.name), egui::vec2(700.0, 320.0))
             };
             let builder = egui::ViewportBuilder::default()
                 .with_title(title)

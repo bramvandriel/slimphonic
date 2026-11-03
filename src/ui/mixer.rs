@@ -6,7 +6,7 @@ use eframe::egui;
 
 use crate::{
     metering, name_color, parameters, row_frame, theme, DragPayload, MasterChartMode, RouteEdge,
-    RouteTarget, SlimphonicApp, KNOB_SIZE, RULER_HEIGHT,
+    RouteTarget, SlimphonicApp, KNOB_SIZE,
 };
 
 use super::tracks::track_color;
@@ -477,6 +477,7 @@ impl SlimphonicApp {
         let new_edge_gains: Vec<(u64, RouteTarget, f32)> = Vec::new();
         let knob_steps: Vec<crate::app_undo::KnobStep> = Vec::new();
         let click_track_idx: Option<usize> = None;
+        let tempo_height = self.tempo_row_height();
         let focus_track_idx: Option<usize> = None;
         let select_master = false;
         let eraser_stroke = self.eraser_stroke;
@@ -545,9 +546,14 @@ impl SlimphonicApp {
 
                                 // The same `row_frame` call as the ruler, so row 0
                                 // lines up exactly with the track list.
-                                row_frame(ui, RULER_HEIGHT, |ui| {
+                                // Ruler and tempo row in one band (`timeline_header_height`).
+                                let header_height = crate::track_layout::timeline_header_height(
+                                    tempo_height,
+                                    config.track_spacing,
+                                );
+                                row_frame(ui, header_height, |ui| {
                                     ui.allocate_exact_size(
-                                        egui::vec2(ui.available_width(), RULER_HEIGHT),
+                                        egui::vec2(ui.available_width(), header_height),
                                         egui::Sense::hover(),
                                     );
                                 });

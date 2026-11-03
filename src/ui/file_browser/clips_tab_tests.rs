@@ -340,3 +340,47 @@ fn arrow_down_from_the_last_project_midi_clip_lands_on_the_first_automation_clip
     assert_eq!(app.browser_selection.automation_clip, Some(auto));
     assert!(app.browser_selection.generator_template.is_none());
 }
+
+/// Tempo and adjustment clips list apart under "Tempo clips", an adjustment as "<name> (adj)".
+#[test]
+fn tempo_and_adjustment_clips_list_under_tempo_clips() {
+    use crate::automation::AutomationClipKind;
+    let mut app = SlimphonicApp::new(crate::fonts::context(), None, None);
+    app.left_tab = LeftTab::Clips;
+    let knob = app.push_library_automation_clip(Vec::new(), 4.0);
+    let tempo = app.push_library_automation_clip(Vec::new(), 4.0);
+    let adj = app.push_library_automation_clip(Vec::new(), 4.0);
+    for (id, kind, name) in [
+        (tempo, AutomationClipKind::Tempo, "Ritardando"),
+        (adj, AutomationClipKind::Adjustment, "Fermata"),
+    ] {
+        let clip = app
+            .automation_library
+            .iter_mut()
+            .find(|c| c.id == id)
+            .unwrap();
+        clip.kind = kind;
+        clip.name = name.to_string();
+    }
+    let ctx = crate::fonts::context();
+    frame(&mut app, &ctx, Vec::new());
+    let drawn = frame(&mut app, &ctx, Vec::new());
+    let y = |text: &str| {
+        drawn
+            .iter()
+            .find(|(t, _)| t == text)
+            .unwrap_or_else(|| panic!("{text} is drawn"))
+            .1
+            .top()
+    };
+    let knob_name = app
+        .automation_library
+        .iter()
+        .find(|c| c.id == knob)
+        .unwrap()
+        .name
+        .clone();
+    assert!(y(&knob_name) < y("Tempo clips"));
+    assert!(y("Tempo clips") < y("Ritardando"));
+    assert!(y("Fermata (adj)") < y("Ritardando"), "sorted by name");
+}

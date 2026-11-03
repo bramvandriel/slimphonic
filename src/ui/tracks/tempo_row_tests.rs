@@ -1,0 +1,294 @@
+//! Test-only: the tempo row in the Tracks pane through real frames and pointer input.
+
+use super::central_panel_smoke_tests::{both_panes, click, drag_with, frame, layout_at, view_of};
+use super::tempo_row::height_button_rect_of;
+use super::*;
+use crate::automation::tempo::percent_of_bpm;
+use crate::automation::AutomationClipKind;
+use crate::lane_owner::LaneOwner;
+use crate::track_layout::timeline_header_height;
+use crate::InstrumentKind;
+
+fn app_with_track() -> (SlimphonicApp, egui::Context) {
+    let mut app = SlimphonicApp::new(crate::fonts::context(), None, None);
+    app.tempo_bpm = 120.0;
+    app.add_track(InstrumentKind::Bus);
+    app.selection = crate::Selection::None;
+    (app, crate::fonts::context())
+}
+
+fn tempo_clip(app: &mut SlimphonicApp, kind: AutomationClipKind, percent: f32) -> u64 {
+    let id = app.push_library_automation_clip(Vec::new(), 4.0);
+    let clip = app
+        .automation_library
+        .iter_mut()
+        .find(|c| c.id == id)
+        .unwrap();
+    clip.kind = kind;
+    clip.points.iter_mut().for_each(|p| p.value = percent);
+    id
+}
+
+fn place(app: &mut SlimphonicApp, clip: u64, beat: f32) {
+    assert!(app.place_automation_instance(&LaneOwner::TempoRow, clip, beat));
+}
+
+fn lane_of(probe: &TracksLayoutProbe) -> egui::Rect {
+    let row = probe.tempo_row.expect("the tempo row shows");
+    egui::Rect::from_x_y_ranges(probe.split_x..=row.right(), row.y_range())
+}
+
+fn lane_point(app: &SlimphonicApp, probe: &TracksLayoutProbe, beat: f32) -> egui::Pos2 {
+    let lane = lane_of(probe);
+    egui::pos2(view_of(app).beat_to_x(lane, beat), lane.center().y)
+}
+
+fn shapes(app: &mut SlimphonicApp, ctx: &egui::Context) -> Vec<egui::Shape> {
+    fn flat(s: &egui::Shape, out: &mut Vec<egui::Shape>) {
+        match s {
+            egui::Shape::Vec(v) => v.iter().for_each(|s| flat(s, out)),
+            other => out.push(other.clone()),
+        }
+    }
+    let input = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(1200.0, 700.0),
+        )),
+        ..Default::default()
+    };
+    let output = ctx.run(input, |ctx| {
+        app.draw_central_panel(ctx);
+    });
+    let mut out = Vec::new();
+    output.shapes.iter().for_each(|c| flat(&c.shape, &mut out));
+    out
+}
+
+#[test]
+fn the_row_appears_with_its_first_clip_and_goes_with_its_last() {
+    let (mut app, ctx) = app_with_track();
+    assert!(layout_at(&mut app, &ctx, 1200.0).tempo_row.is_none());
+    let clip = tempo_clip(&mut app, AutomationClipKind::Tempo, 50.0);
+    app.mark_saved();
+    place(&mut app, clip, 0.0);
+    assert!(layout_at(&mut app, &ctx, 1200.0).tempo_row.is_some());
+    let id = app.tempo_row.instances[0].id;
+    app.remove_automation_instance(&LaneOwner::TempoRow, id);
+    app.refresh_tempo_row();
+    assert!(layout_at(&mut app, &ctx, 1200.0).tempo_row.is_none());
+    app.undo();
+    assert!(layout_at(&mut app, &ctx, 1200.0).tempo_row.is_some());
+}
+
+#[test]
+fn minus_collapses_the_row_and_plus_restores_it() {
+    let (mut app, ctx) = app_with_track();
+    app.tempo_row.show_empty = true;
+    let probe = layout_at(&mut app, &ctx, 1200.0);
+    let standard = probe.tempo_row.unwrap();
+    assert_eq!(
+        standard.height(),
+        app.tracks_view.track_layout_config.standard_height
+    );
+    click(
+        &mut app,
+        &ctx,
+        height_button_rect_of(standard, probe.split_x).center(),
+    );
+    assert_eq!(app.tempo_row.height.state, HeightState::Collapsed);
+    let probe = layout_at(&mut app, &ctx, 1200.0);
+    let collapsed = probe.tempo_row.unwrap();
+    assert_eq!(
+        collapsed.height(),
+        app.tracks_view.track_layout_config.collapsed_height
+    );
+    click(
+        &mut app,
+        &ctx,
+        height_button_rect_of(collapsed, probe.split_x).center(),
+    );
+    assert_eq!(app.tempo_row.height.state, HeightState::Standard);
+}
+
+#[test]
+fn the_rows_below_move_down_by_the_header_height_and_the_mixer_follows() {
+    let (mut app, ctx) = app_with_track();
+    let (bare, _) = both_panes(&mut app, &ctx);
+    app.tempo_row.show_empty = true;
+    let (probe, mixer) = both_panes(&mut app, &ctx);
+    let spacing = app.tracks_view.track_layout_config.track_spacing;
+    let tempo = probe.tempo_row.unwrap();
+    let moved = probe.rows[0].0.top() - bare.rows[0].0.top();
+    let expected = timeline_header_height(Some(tempo.height()), spacing)
+        - timeline_header_height(None, spacing);
+    assert!((moved - expected).abs() < 0.01, "{moved} vs {expected}");
+    assert!((probe.rows[0].0.top() - mixer[0].1.top()).abs() < 0.01);
+}
+
+#[test]
+fn a_double_click_makes_a_one_bar_tempo_clip_at_the_tempo_there_and_closing_it_untouched_discards_it(
+) {
+    let (mut app, ctx) = app_with_track();
+    app.tempo_row.show_empty = true;
+    let probe = layout_at(&mut app, &ctx, 1200.0);
+    let at = lane_point(&app, &probe, 9.0);
+    click(&mut app, &ctx, at);
+    click(&mut app, &ctx, at);
+    assert_eq!(app.tempo_row.instances.len(), 1);
+    let inst = app.tempo_row.instances[0].clone();
+    assert_eq!(inst.start_beat, 8.0);
+    let clip = app
+        .automation_library
+        .iter()
+        .find(|c| c.id == inst.clip_id)
+        .unwrap();
+    assert_eq!(clip.kind, AutomationClipKind::Tempo);
+    assert_eq!(clip.length_beats, app.bar_beats());
+    assert!(clip
+        .points
+        .iter()
+        .all(|p| (p.value - percent_of_bpm(120.0)).abs() < 1e-3));
+    assert!(clip.show_editor, "the editor opens");
+    app.close_editor();
+    assert!(app.tempo_row.instances.is_empty());
+    assert!(app.automation_library.iter().all(|c| c.id != inst.clip_id));
+}
+
+#[test]
+fn ctrl_drag_copies_an_instance_of_the_same_library_clip() {
+    let (mut app, ctx) = app_with_track();
+    let clip = tempo_clip(&mut app, AutomationClipKind::Tempo, 50.0);
+    place(&mut app, clip, 0.0);
+    let probe = layout_at(&mut app, &ctx, 1200.0);
+    // Off the flat curve, which a press on would bend instead.
+    let off_curve = egui::vec2(0.0, 12.0);
+    let from = lane_point(&app, &probe, 2.0) + off_curve;
+    let to = lane_point(&app, &probe, 10.0) + off_curve;
+    // Ctrl as egui-winit reports it on Linux.
+    let ctrl = egui::Modifiers {
+        ctrl: true,
+        command: true,
+        ..egui::Modifiers::NONE
+    };
+    drag_with(&mut app, &ctx, from, to, ctrl);
+    assert_eq!(app.tempo_row.instances.len(), 2);
+    assert!(app.tempo_row.instances.iter().all(|i| i.clip_id == clip));
+    let mut starts: Vec<f32> = app
+        .tempo_row
+        .instances
+        .iter()
+        .map(|i| i.start_beat)
+        .collect();
+    starts.sort_by(f32::total_cmp);
+    assert_eq!(starts[0], 0.0);
+    assert!(starts[1] > 4.0);
+}
+
+/// Releases a carried Browser clip at `pos` over the pane.
+fn drop_at(app: &mut SlimphonicApp, ctx: &egui::Context, pos: egui::Pos2) {
+    let button = |pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    frame(app, ctx, vec![egui::Event::PointerMoved(pos)]);
+    frame(app, ctx, vec![button(true)]);
+    frame(app, ctx, vec![button(false)]);
+}
+
+#[test]
+fn a_tempo_clip_dropped_on_the_empty_row_is_placed_and_on_a_track_lane_refused() {
+    let (mut app, ctx) = app_with_track();
+    let track = app.add_automation_track();
+    let clip = tempo_clip(&mut app, AutomationClipKind::Tempo, 50.0);
+    app.dragging = Some(DragPayload::AutomationFromLibrary(clip));
+    let probe = layout_at(&mut app, &ctx, 1200.0);
+    assert!(
+        probe.tempo_row.is_some(),
+        "an empty row shows as the target"
+    );
+    let lane = probe.rows[track].1;
+    let on_track = egui::pos2(view_of(&app).beat_to_x(lane, 4.0), lane.center().y);
+    drop_at(&mut app, &ctx, on_track);
+    assert!(app.tracks[track].automation_instances.is_empty());
+    assert!(app
+        .status_message
+        .as_deref()
+        .unwrap_or("")
+        .contains("tempo row"));
+    assert!(app.tempo_row.instances.is_empty());
+
+    app.dragging = Some(DragPayload::AutomationFromLibrary(clip));
+    let probe = layout_at(&mut app, &ctx, 1200.0);
+    let at = lane_point(&app, &probe, 4.0);
+    drop_at(&mut app, &ctx, at);
+    assert_eq!(app.tempo_row.instances.len(), 1);
+    assert_eq!(app.tempo_row.instances[0].clip_id, clip);
+}
+
+#[test]
+fn the_start_tempo_is_a_triangle_with_a_dotted_hold_line_at_its_height() {
+    let (mut app, ctx) = app_with_track();
+    app.tempo_row.show_empty = true;
+    let probe = layout_at(&mut app, &ctx, 1200.0);
+    let lane = lane_of(&probe);
+    let y = held_value_y(lane, percent_of_bpm(120.0));
+    let playhead = theme::palette().playhead;
+    let drawn = shapes(&mut app, &ctx);
+    let triangle = drawn.iter().find_map(|s| match s {
+        egui::Shape::Path(p) if p.points.len() == 3 && p.fill == playhead => Some(p.clone()),
+        _ => None,
+    });
+    let triangle = triangle.expect("the start-tempo triangle");
+    let mid = triangle.points.iter().map(|p| p.y).sum::<f32>() / 3.0;
+    assert!((mid - y).abs() < 0.01);
+    let dotted = drawn.iter().any(|s| match s {
+        egui::Shape::LineSegment { points, stroke }
+            if stroke.color == egui::epaint::ColorMode::Solid(playhead) && stroke.width == 1.0 =>
+        {
+            points[0].y == y && points[1].y == y
+        }
+        _ => false,
+    });
+    assert!(dotted, "the dotted hold line");
+}
+
+#[test]
+fn the_played_tempo_is_one_line_in_the_playhead_colour_clamped_at_the_rows_edges() {
+    let (mut app, ctx) = app_with_track();
+    app.tempo_bpm = 200.0;
+    let adj = tempo_clip(
+        &mut app,
+        AutomationClipKind::Adjustment,
+        percent_of_factor(2.0),
+    );
+    place(&mut app, adj, 0.0);
+    let probe = layout_at(&mut app, &ctx, 1200.0);
+    let lane = lane_of(&probe);
+    let top = held_value_y(lane, 100.0);
+    let playhead = theme::palette().playhead;
+    let line = shapes(&mut app, &ctx)
+        .into_iter()
+        .find_map(|s| match s {
+            egui::Shape::Path(p)
+                if p.points.len() > 10
+                    && matches!(p.stroke.color, egui::epaint::ColorMode::Solid(c) if c == playhead) =>
+            {
+                Some(p)
+            }
+            _ => None,
+        })
+        .expect("the played tempo line");
+    // 400 bpm inside the adjustment is drawn on the top edge, 200 outside it lower.
+    let min_y = line
+        .points
+        .iter()
+        .map(|p| p.y)
+        .fold(f32::INFINITY, f32::min);
+    assert!((min_y - top).abs() < 0.01, "{min_y} vs {top}");
+    assert!(line.points.iter().any(|p| p.y > top + 1.0));
+}
+
+use crate::automation::tempo::percent_of_factor;

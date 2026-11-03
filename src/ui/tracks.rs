@@ -21,6 +21,7 @@ mod row;
 #[cfg(test)]
 mod ruler_tests;
 pub(crate) mod stretch_grips;
+mod tempo_row;
 mod track_menus;
 
 use super::audio_input_ui::{self, InputDialogAction};
@@ -64,6 +65,7 @@ pub(crate) use hit_test::{
     track_holds_clip_kind, EdgeGrab, InstanceHit, PressAction, SelectOpen,
 };
 use row::RowCtx;
+pub(crate) use tempo_row::{draw_tempo_row, TempoRowOutput, TempoRowView};
 pub(crate) use track_menus::{change_color_menu, ColorMenu, ColorPick, RESET_TO_NAME_COLOR};
 
 use automation_lane::*;
@@ -107,6 +109,8 @@ pub(crate) struct TracksLayoutProbe {
     pub ruler: egui::Rect,
     /// `(row_rect, lane_rect)` per track.
     pub rows: Vec<(egui::Rect, egui::Rect)>,
+    /// The tempo row's rect, while it shows.
+    pub tempo_row: Option<egui::Rect>,
     pub add_slot: egui::Rect,
     pub footer: egui::Rect,
 }
@@ -119,6 +123,7 @@ impl Default for TracksLayoutProbe {
             separator: egui::Rect::NOTHING,
             ruler: egui::Rect::NOTHING,
             rows: Vec::new(),
+            tempo_row: None,
             add_slot: egui::Rect::NOTHING,
             footer: egui::Rect::NOTHING,
         }
@@ -437,6 +442,8 @@ impl SlimphonicApp {
             #[cfg(test)]
             let mut layout_probe = TracksLayoutProbe::default();
             let secondary_band = self.open_play_range_band();
+            let tempo_height = self.tempo_row_height();
+            let tempo_state = self.tempo_row_state();
             let scroll_output =
                 egui::ScrollArea::vertical()
                     .id_salt("tracks_scroll")
@@ -476,6 +483,20 @@ impl SlimphonicApp {
                             );
                             ruler = ruler_rect;
                         });
+                        // The tempo row sits under the ruler; its height is the Mixer's too
+                        // (`timeline_header_height`). Drawn after the rows so its "+" on a
+                        // collapsed line wins the press over its neighbours.
+                        let tempo_rect = tempo_height.map(|h| {
+                            ui.allocate_exact_size(
+                                egui::vec2(ui.available_width(), h),
+                                egui::Sense::hover(),
+                            )
+                            .0
+                        });
+                        #[cfg(test)]
+                        {
+                            layout_probe.tempo_row = tempo_rect;
+                        }
                         let split_x = ruler.left();
                         header_split_x = Some(split_x);
                         #[cfg(test)]
@@ -623,6 +644,36 @@ impl SlimphonicApp {
                                     }
                                 }
                             });
+                        }
+                        if let Some(rect) = tempo_rect {
+                            let view_state = TempoRowView {
+                                rect,
+                                split_x,
+                                view,
+                                state: tempo_state,
+                                layout: &config,
+                                instances: &self.tempo_row.instances,
+                                library: row.libs.automation,
+                                map: &row.libs.map,
+                                start_bpm: row.tempo_bpm,
+                                meter,
+                                total_bars: total_bars.ceil() as u32,
+                                grid_division: row.grid_division,
+                                grid: snap_grid,
+                                snap: effective_snap,
+                                loop_range: row.loop_range,
+                                playhead_beats: row.playhead_beats,
+                                playing: row.playing,
+                                pointer_pos,
+                                pointer_released,
+                                dragging: row.dragging.as_ref(),
+                                eraser: eraser_stroke.map(|stroke| EraserStroke {
+                                    stroke,
+                                    click: eraser_click,
+                                }),
+                            };
+                            let out = draw_tempo_row(ui, &view_state);
+                            row.actions.tempo = out;
                         }
                         // What follows the rows starts where the stack ends,
                         // however many of them were drawn.
@@ -969,3 +1020,6 @@ mod name_pill_tests;
 
 #[cfg(test)]
 mod automation_lane_gestures_tests;
+
+#[cfg(test)]
+mod tempo_row_tests;

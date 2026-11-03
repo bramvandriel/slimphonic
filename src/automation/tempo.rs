@@ -24,7 +24,6 @@ pub(crate) fn bpm_of_percent(percent: f32) -> f32 {
 }
 
 /// The axis position (0..100) of `bpm`.
-#[cfg_attr(not(test), allow(dead_code))] // the editor's axis and snap (B3)
 pub(crate) fn percent_of_bpm(bpm: f32) -> f32 {
     let (low, high) = (*TEMPO_RANGE.start(), *TEMPO_RANGE.end());
     (bpm - low) / (high - low) * 100.0

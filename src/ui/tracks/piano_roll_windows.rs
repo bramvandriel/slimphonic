@@ -398,7 +398,7 @@ impl SlimphonicApp {
             }
             self.apply_generator_window_output(clip_id, output);
         }
-        self.apply_midi_lane_actions(midi_lane_actions);
+        self.apply_lane_actions(midi_lane_actions);
         for (midi_id, target) in ensure_default_midi_clip_automation {
             self.ensure_default_midi_clip_automation(midi_id, target);
         }

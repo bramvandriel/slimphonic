@@ -284,7 +284,7 @@ pub struct PanelResult {
     pub name_finalized: Option<String>,
     /// What the clip-bound automation lane's gestures asked for (the Tracks lane's own
     /// `LaneAction`s, owned by this clip's lane); the caller applies them after its window
-    /// loop through `apply_midi_lane_actions`.
+    /// loop through `apply_lane_actions`.
     pub automation_actions: Vec<crate::ui::tracks::LaneAction>,
     /// The Vel pane just switched to this target: if it has no instances
     /// yet, the caller defaults one in at `0.0` spanning the clip (rounded

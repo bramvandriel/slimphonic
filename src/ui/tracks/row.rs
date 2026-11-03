@@ -762,7 +762,7 @@ fn draw_groovebox_ghost(
     );
 }
 
-fn draw_landing_preview(
+pub(super) fn draw_landing_preview(
     ui: &egui::Ui,
     view: TimelineView,
     lane_rect: egui::Rect,

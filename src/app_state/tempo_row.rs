@@ -36,7 +36,6 @@ impl TempoRowState {
     }
 
     /// The row exists while it holds a clip, or empty after "Show tempo row".
-    #[cfg_attr(not(test), allow(dead_code))] // the row's drawing (B2) reads it
     pub(crate) fn visible(&self) -> bool {
         !self.instances.is_empty() || self.show_empty
     }

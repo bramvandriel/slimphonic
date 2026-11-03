@@ -147,7 +147,8 @@ Paths are relative to `src/`.
 | `ui/tracks/row.rs` | One Tracks-pane row: background, the lane's frame and painted contents, whole-row drop and reorder checks (`RowCtx`, `will_record`), the shared take box. |
 | `ui/tracks/lane_gestures.rs` | What a press, drag and release on a track's lane does: clicks, the eraser, clip/fade/stretch drags, the hover cursor. |
 | `ui/tracks/automation_lane.rs` | The automation lane: point snapping, `AutomationLaneMap`, instance rects, double-click and point-edit decisions, `draw_automation_instances`. |
-| `ui/tracks/automation_lane_gestures.rs` | The owner-free gestures on placed automation clips (`automation_lane_gestures`: clicks, eraser, point/curve/edge/body drags in, `LaneAction`s out); the Tracks lane (`lane_gestures.rs`'s `automation_lane`) and the piano roll's clip-bound lane (`SlimphonicApp::apply_midi_lane_actions`) both call it. |
+| `ui/tracks/automation_lane_gestures.rs` | The owner-free gestures on placed automation clips (`automation_lane_gestures`: clicks, eraser, point/curve/edge/body drags in, `LaneAction`s out); the Tracks lane (`lane_gestures.rs`'s `automation_lane`) and the piano roll's clip-bound lane (`SlimphonicApp::apply_lane_actions`) both call it. |
+| `ui/tracks/tempo_row.rs` | The tempo row under the ruler: `draw_tempo_row` takes a `TempoRowView` and returns a `TempoRowOutput` (the "-"/"+" step, the shared lane gestures' `LaneAction`s with `LaneOwner::TempoRow`, a Browser drop's beat); the played tempo line, start-tempo triangle and dotted hold line; applied by `app_tempo_row.rs`. |
 | `ui/tracks/drop_zones.rs` | Where a drag lands: `row_drop_target`, `TracksRow`/`TracksDropZone`, the drop areas and hints below the last track. |
 | `ui/tracks/header.rs` | A track's header, whole: `draw_row_header`, name button and its menus, input knobs, mute/solo, fold triangle, height buttons, row colours, armed pulse, separator, instrument picker. |
 | `ui/tracks/hit_test.rs` | What a press lands on: `lane_click`, `hit_test_body`/`hit_test_edges`, `classify_press`, edge grabs, `select_or_open`, `finish_box_select`. |
@@ -162,6 +163,7 @@ Paths are relative to `src/`.
 | `ui/tracks/central_panel_smoke_tests/lane_clicks_and_fades.rs` | Test-only: empty-lane clicks and the browser tab, mute/group row painting, rename keys, fade and stretch handles. |
 | `ui/tracks/central_panel_smoke_tests/layout_drops_and_row_drag.rs` | Test-only: separator and zone layout, drops onto lanes, input knobs, row multi-selection and row drags. |
 | `ui/tracks/central_panel_smoke_tests/placements_and_menus.rs` | Test-only: placement delete/erase/menu gestures and the name menus. |
+| `ui/tracks/tempo_row_tests.rs` | Test-only: the tempo row through real frames: appearing, height buttons, alignment with the Mixer, double-click, Ctrl+drag, drops, the drawn lines. |
 | `ui/tracks/automation_lane_gestures_tests.rs` | Test-only: the shared automation-lane gestures through real input, the piano roll's lane included (Ctrl+drag copy, trims, same actions as the Tracks lane). |
 | `ui/tracks/crossfade_drawing_tests.rs` | Test-only: the complement fade drawn under an overlapping clip. |
 | `ui/tracks/groovebox_pattern_wins_tests.rs` | Test-only: a Groovebox track's clips draw dimmed while its Play runs. |
@@ -336,6 +338,17 @@ conversation, not ad hoc descriptions like "the left panel":
   while Snap is on, a readout names ratio, tempo and bars, and the drop is one
   undo step; the clip's edge still crops. The Play menu's "Declick clip edges" switch is the
   project option for the 3 ms edge ramp.
+  The **Tempo row** (`ui/tracks/tempo_row.rs`, plan `20261101.TempoEffects.md`) sits between the ruler
+  and the first track, outside `tracks`: it shows while it holds a tempo or adjustment clip, or empty
+  while `TempoRowState::show_empty` is set or such a clip is carried from the Browser (the drop target).
+  Its header has only the name and one round button, "-" (Standard to the thin collapsed height) or "+"
+  (back); it is never hidden while it has clips. Its height and the ruler's come from
+  `track_layout::timeline_header_height`, read by this pane and the Mixer's stand-in row, so the track rows
+  stay aligned. The lane is `automation_lane_gestures` with `LaneOwner::TempoRow` (double-click on empty
+  lane makes a one-bar tempo clip at the tempo there and opens its editor, discarded if closed untouched;
+  Ctrl+drag copies), the clips drawn by `draw_automation_instances`, the tempo the song plays as one line
+  in the playhead colour (clamped to the row's edges outside 40..300), and the start tempo as a triangle at
+  beat 0 with a dotted hold line.
   Above the rows, the ruler (`ui/timeline.rs`'s `draw_ruler`, returning a
   `RulerOutput` the pane applies after its row loop): a click sets the
   start position and moves the playhead there, snapped while Snap is on (Alt free; no drag-scrub);

@@ -162,7 +162,7 @@ impl PianoRollRig {
             });
         self.lane = lane;
         self.lane_id = lane_id;
-        app.apply_midi_lane_actions(actions);
+        app.apply_lane_actions(actions);
     }
 
     fn drag(

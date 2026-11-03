@@ -1,14 +1,20 @@
 //! The tempo row in the session: the song's tempo map (the row compiled, or flat), what the
-//! row's placements mean to the evaluator, and the placement rule that keeps knob clips off the
-//! row and tempo clips off every track lane. Model only: the row is drawn and edited by B2.
+//! row's placements mean to the evaluator, the placement rule that keeps knob clips off the
+//! row and tempo clips off every track lane, and what the row's gestures do (`ui/tracks/tempo_row.rs`
+//! draws it and returns them).
 
 use crate::automation::tempo::{self, PlacedTempoRow};
 use crate::automation::{AutomationClipKind, PlacedAutomationClip};
 use crate::clip_placement::Placement;
 use crate::lane_owner::LaneOwner;
 use crate::tempo_map::TempoMap;
-use crate::{AutomationClipInstance, ClipRef, SlimphonicApp};
+use crate::track_layout::{HeightState, HeightStep, TrackHeight};
+use crate::ui::tracks::{LaneAction, TempoRowOutput};
+use crate::{AutomationClipInstance, ClipRef, DragPayload, SlimphonicApp};
 use std::hash::{Hash, Hasher};
+
+/// What the Status bar says when something that is not a tempo clip is offered to the row.
+const REFUSED_ON_THE_ROW: &str = "The tempo row takes tempo clips and adjustment clips only.";
 
 impl SlimphonicApp {
     /// The song's tempo map as the GUI reads and publishes it: the tempo row compiled around
@@ -118,6 +124,130 @@ impl SlimphonicApp {
             );
         }
         self.tempo_row.widening_reported = widened;
+        // "Show tempo row" lasts until the row is left empty again.
+        if !self.tempo_row.instances.is_empty() {
+            self.tempo_row.show_empty = false;
+        }
+    }
+
+    /// Whether a tempo or adjustment clip is being dragged out of the Browser: an empty row
+    /// shows then, as the drop target.
+    fn dragging_tempo_clip(&self) -> bool {
+        matches!(&self.dragging, Some(DragPayload::AutomationFromLibrary(id))
+            if self.automation_library.iter().any(|c| c.id == *id && c.kind != AutomationClipKind::Knob))
+    }
+
+    /// Whether the Tracks pane and the Mixer make room for the tempo row this frame.
+    pub(crate) fn tempo_row_shown(&self) -> bool {
+        self.tempo_row.visible() || self.dragging_tempo_clip()
+    }
+
+    /// How the row is drawn: Collapsed or Standard, never hidden or taller.
+    pub(crate) fn tempo_row_state(&self) -> HeightState {
+        match self.tempo_row.height.state {
+            HeightState::Collapsed => HeightState::Collapsed,
+            _ => HeightState::Standard,
+        }
+    }
+
+    /// The row's height in pixels, `None` while it is not shown: the one number the Tracks
+    /// pane and the Mixer's stand-in row both lay out from (`timeline_header_height`).
+    pub(crate) fn tempo_row_height(&self) -> Option<f32> {
+        self.tempo_row_shown().then(|| {
+            crate::track_layout::height_px(
+                self.tempo_row_state(),
+                None,
+                &self.tracks_view.track_layout_config,
+            )
+        })
+    }
+
+    /// The "-" and "+" on the row's header: Standard to Collapsed and back, one undo step.
+    fn step_tempo_row_height(&mut self, step: HeightStep) {
+        let next = match (self.tempo_row_state(), step) {
+            (HeightState::Standard, HeightStep::Smaller) => HeightState::Collapsed,
+            (HeightState::Collapsed, HeightStep::Larger) => HeightState::Standard,
+            _ => return,
+        };
+        self.push_app_undo();
+        self.tempo_row.height = TrackHeight {
+            state: next,
+            expanded_multiple: None,
+        };
+    }
+
+    /// Double-clicking empty space on the tempo row: a one-bar tempo clip at the tempo the
+    /// tempo clips give there (the start tempo before the first; adjustments left out, so
+    /// placing it changes nothing), placed and opened, as one undo step. Closing that first
+    /// editor untouched takes it away again (`close_automation_editor`).
+    pub(crate) fn add_tempo_clip_at(&mut self, start_beat: f32) {
+        // Before this step's checkpoint: closing an untouched new clip rewrites the history.
+        self.close_editor();
+        self.push_app_undo();
+        let held = crate::automation::evaluate_track(&self.placed_tempo_row().tempo, start_beat);
+        let percent = held
+            .unwrap_or_else(|| tempo::percent_of_bpm(self.tempo_bpm))
+            .clamp(0.0, 100.0);
+        let length_beats = self.bar_beats();
+        let clip_id = self.create_automation_clip(length_beats);
+        let name = crate::app_midi::make_unique_name("Tempo", |n| {
+            self.automation_library.iter().any(|c| c.name == n)
+        })
+        .unwrap_or_else(|| format!("Tempo {}", clip_id + 1));
+        if let Some(clip) = self.automation_library.iter_mut().find(|c| c.id == clip_id) {
+            clip.kind = AutomationClipKind::Tempo;
+            clip.name = name;
+            clip.points.iter_mut().for_each(|p| p.value = percent);
+            clip.discard_if_closed_untouched = Some(crate::automation::UntouchedClip::of(clip));
+        }
+        self.place_automation_instance(&LaneOwner::TempoRow, clip_id, start_beat);
+    }
+
+    /// Applies what the tempo row's drawing returned this frame.
+    pub(crate) fn apply_tempo_row_output(&mut self, out: TempoRowOutput, effective_snap: bool) {
+        if let Some(step) = out.height_step {
+            self.step_tempo_row_height(step);
+        }
+        let (place, lane): (Vec<_>, Vec<_>) = out
+            .lane
+            .into_iter()
+            .partition(|a| matches!(a, LaneAction::PlaceNew { .. }));
+        self.apply_lane_actions(lane);
+        for action in place {
+            if let LaneAction::PlaceNew { beat } = action {
+                let bar_start = self.floor_to_bar(beat);
+                self.add_tempo_clip_at(bar_start);
+            }
+        }
+        if let Some(beat) = out.drop_at {
+            if let Some(payload) = self.dragging.take() {
+                self.drop_on_tempo_row(payload, beat, effective_snap);
+            }
+        }
+    }
+
+    /// A Browser clip let go over the tempo row at `beat`: a tempo or adjustment clip is
+    /// placed (one undo step), anything else is refused with a line in the Status bar.
+    fn drop_on_tempo_row(&mut self, payload: DragPayload, beat: f32, effective_snap: bool) {
+        match payload {
+            DragPayload::AutomationFromLibrary(clip_id) => {
+                if !self.clip_fits(ClipRef::Automation(clip_id), &LaneOwner::TempoRow) {
+                    return;
+                }
+                let snapped =
+                    crate::clip_placement::snapped_place(beat, self.snap_grid(), effective_snap);
+                self.as_one_undo_step(|app| {
+                    app.place_automation_instance(&LaneOwner::TempoRow, clip_id, snapped);
+                });
+                self.loaded_clip = Some(crate::app_clips::LoadedClip::new(ClipRef::Automation(
+                    clip_id,
+                )));
+            }
+            DragPayload::NewLfoMacher => {
+                self.status_message = Some(REFUSED_ON_THE_ROW.to_string());
+            }
+            _ => {}
+        }
     }
 
     /// Whether library clip `clip` may be placed on `owner`; if not, the Status bar says why.
@@ -136,7 +266,7 @@ impl SlimphonicApp {
         }
         self.status_message = Some(
             match owner {
-                LaneOwner::TempoRow => "The tempo row takes tempo clips and adjustment clips only.",
+                LaneOwner::TempoRow => REFUSED_ON_THE_ROW,
                 _ => "A tempo clip goes on the tempo row, not on a track.",
             }
             .to_string(),

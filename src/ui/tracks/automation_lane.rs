@@ -300,11 +300,16 @@ pub(crate) fn draw_automation_instances(
     // the next clip's start (or the lane's right edge). Clipped to the
     // lane, so it stays visible with the clip itself scrolled out of view.
     if show_curves {
-        // (start, end, value at its start, value it ends on, colour)
-        let mut spans: Vec<(f32, f32, f32, f32, egui::Color32)> = automation_instances
+        // (start, end, value at its start, value it ends on, colour, a knob clip). An
+        // adjustment holds nothing (it steps back to 1 at its end), and the tempo before the
+        // first tempo clip is the start tempo, which the tempo row draws itself.
+        let mut spans: Vec<(f32, f32, f32, f32, egui::Color32, bool)> = automation_instances
             .iter()
             .filter_map(|inst| {
                 let clip = automation_library.iter().find(|c| c.id == inst.clip_id)?;
+                if clip.kind == automation::AutomationClipKind::Adjustment {
+                    return None;
+                }
                 let length = inst.effective_length(automation_library);
                 let points = points_of(clip, inst, length, song_map);
                 let first = automation::evaluate_curve(&points, inst.trim_start)?;
@@ -315,11 +320,12 @@ pub(crate) fn draw_automation_instances(
                     first,
                     held,
                     clip.color(),
+                    clip.kind == automation::AutomationClipKind::Knob,
                 ))
             })
             .collect();
         spans.sort_by(|a, b| a.0.total_cmp(&b.0));
-        if let Some(&(start_beat, _, first, _, color)) = spans.first() {
+        if let Some(&(start_beat, _, first, _, color, true)) = spans.first() {
             let x0 = view.beat_to_x(rect, 0.0).max(rect.left());
             let x1 = view.beat_to_x(rect, start_beat).min(rect.right());
             if x0 < x1 {
@@ -332,7 +338,7 @@ pub(crate) fn draw_automation_instances(
                 ));
             }
         }
-        for (i, &(_, end_beat, _, held, color)) in spans.iter().enumerate() {
+        for (i, &(_, end_beat, _, held, color, _)) in spans.iter().enumerate() {
             let x0 = view.beat_to_x(rect, end_beat).max(rect.left());
             let x1 = spans
                 .get(i + 1)

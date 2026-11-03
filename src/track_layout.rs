@@ -211,6 +211,13 @@ pub(crate) fn height_px(
     }
 }
 
+/// The height of everything above the first track row: the ruler, and, while the tempo row
+/// shows, the row's `spacing` and height under it. The Tracks pane stacks the two, the
+/// Mixer's stand-in row takes this one height, so their track rows start at the same y.
+pub(crate) fn timeline_header_height(tempo_row_height: Option<f32>, spacing: f32) -> f32 {
+    crate::RULER_HEIGHT + tempo_row_height.map_or(0.0, |h| spacing + h)
+}
+
 /// Whether a clip in a row `height` tall draws its content (notes, a
 /// waveform, an automation curve) or only its coloured bar (plan 2.3):
 /// from the config's threshold, Standard by default, up.
