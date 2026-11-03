@@ -4,6 +4,7 @@
 
 use crate::app_midi::make_unique_name;
 use crate::editor_window::EditorWindow;
+use crate::lane_owner::LaneOwner;
 use crate::ui::automation_ui;
 use crate::{
     automation, midi_clip, AutomationClipInstance, ClipRef, DragPayload, SlimphonicApp, TrackKind,
@@ -379,14 +380,14 @@ impl SlimphonicApp {
     /// to it; no undo entry.
     fn remove_automation_clip_everywhere(&mut self, clip_id: u64) {
         self.automation_library.retain(|c| c.id != clip_id);
-        for track in &mut self.tracks {
-            track
-                .automation_instances
-                .retain(|inst| inst.clip_id != clip_id);
-        }
-        for clip in &mut self.midi_library {
-            for lane in &mut clip.automation_lanes {
-                lane.instances.retain(|inst| inst.clip_id != clip_id);
+        let owners: Vec<LaneOwner> = self
+            .all_automation_instances()
+            .filter(|(_, inst)| inst.clip_id == clip_id)
+            .map(|(owner, _)| owner)
+            .collect();
+        for owner in owners {
+            if let Some(list) = self.instances_mut(&owner) {
+                list.retain(|inst| inst.clip_id != clip_id);
             }
         }
         if self.loaded_clip.as_ref().map(|l| l.clip) == Some(ClipRef::Automation(clip_id)) {
@@ -422,20 +423,9 @@ impl SlimphonicApp {
     /// How many times `clip_id` is placed, on Automation tracks and in MIDI
     /// clips' own lanes.
     fn automation_placement_count(&self, clip_id: u64) -> usize {
-        let on_tracks = self
-            .tracks
-            .iter()
-            .flat_map(|t| &t.automation_instances)
-            .filter(|inst| inst.clip_id == clip_id)
-            .count();
-        let in_midi_clips = self
-            .midi_library
-            .iter()
-            .flat_map(|c| &c.automation_lanes)
-            .flat_map(|lane| &lane.instances)
-            .filter(|inst| inst.clip_id == clip_id)
-            .count();
-        on_tracks + in_midi_clips
+        self.all_automation_instances()
+            .filter(|(_, inst)| inst.clip_id == clip_id)
+            .count()
     }
 
     /// Flattens every automation track's placements into
@@ -553,17 +543,12 @@ impl SlimphonicApp {
         let clip_id = match payload {
             DragPayload::Instance {
                 kind: crate::ClipKind::Automation,
-                source_track_idx,
+                source,
                 instance_id,
                 ..
             } => self
-                .tracks
-                .get(*source_track_idx)
-                .and_then(|t| {
-                    t.automation_instances
-                        .iter()
-                        .find(|inst| inst.id == *instance_id)
-                })
+                .automation_instances_of(source)
+                .and_then(|list| list.iter().find(|inst| inst.id == *instance_id))
                 .map(|inst| inst.clip_id),
             DragPayload::AutomationFromLibrary(id) => Some(*id),
             DragPayload::NewLfoMacher => return "LFO-macher".to_string(),
@@ -621,18 +606,18 @@ impl SlimphonicApp {
     /// `move_placed_clip` for an automation instance.
     pub(crate) fn move_automation_instance(
         &mut self,
-        source_idx: usize,
+        source: &LaneOwner,
         instance_id: u64,
-        target_idx: usize,
+        target: &LaneOwner,
         new_start_beat: f32,
         snap: bool,
     ) {
         self.move_placed_clip(
-            |t| &mut t.automation_instances,
+            Self::instances_mut,
             crate::ClipKind::Automation,
-            source_idx,
+            source,
             instance_id,
-            target_idx,
+            target,
             new_start_beat,
             snap,
         );
@@ -641,22 +626,22 @@ impl SlimphonicApp {
     /// Finishes a Ctrl+drag duplicate of an automation instance.
     pub(crate) fn finish_duplicate_automation_instance(
         &mut self,
-        track_idx: usize,
+        owner: &LaneOwner,
         new_id: u64,
         dup: AutomationClipInstance,
     ) {
         self.finish_duplicate_placed_clip(
-            |t| &mut t.automation_instances,
+            Self::instances_mut,
             |app| &mut app.ids.next_automation_instance_id,
-            track_idx,
+            owner,
             new_id,
             dup,
         );
     }
 
     /// Removes one placement; the library clip is untouched.
-    pub(crate) fn remove_automation_instance(&mut self, track_idx: usize, instance_id: u64) {
-        self.remove_placed_clip(|t| &mut t.automation_instances, track_idx, instance_id);
+    pub(crate) fn remove_automation_instance(&mut self, owner: &LaneOwner, instance_id: u64) {
+        self.remove_placed_clip(Self::instances_mut, owner, instance_id);
     }
 
     /// Adds a point to `clip_id`'s curve from a Tracks-pane lane
@@ -909,16 +894,8 @@ mod delete_automation_clip_tests {
         )));
 
         let count = |app: &SlimphonicApp, id: u64| {
-            app.tracks
-                .iter()
-                .flat_map(|t| &t.automation_instances)
-                .chain(
-                    app.midi_library
-                        .iter()
-                        .flat_map(|c| &c.automation_lanes)
-                        .flat_map(|l| &l.instances),
-                )
-                .filter(|i| i.clip_id == id)
+            app.all_automation_instances()
+                .filter(|(_, i)| i.clip_id == id)
                 .count()
         };
         let library_len = app.automation_library.len();

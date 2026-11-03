@@ -173,7 +173,7 @@ impl SlimphonicApp {
         }
         let start_beat = match self.song_loop.active() {
             Some(range) => range.start(),
-            None => first_automation_placement(&self.tracks, clip_id).unwrap_or(0.0),
+            None => first_automation_placement(self, clip_id).unwrap_or(0.0),
         };
         self.play_song_from(start_beat);
     }
@@ -329,12 +329,10 @@ pub(crate) fn step_strip_key(
 
 /// Where the earliest placement of automation clip `clip_id` starts on any
 /// track's lane, if it is placed at all.
-fn first_automation_placement(tracks: &[crate::Track], clip_id: u64) -> Option<f32> {
-    tracks
-        .iter()
-        .flat_map(|t| &t.automation_instances)
-        .filter(|inst| inst.clip_id == clip_id)
-        .map(|inst| inst.start_beat)
+fn first_automation_placement(app: &crate::SlimphonicApp, clip_id: u64) -> Option<f32> {
+    app.all_automation_instances()
+        .filter(|(owner, inst)| owner.track_idx().is_some() && inst.clip_id == clip_id)
+        .map(|(_, inst)| inst.start_beat)
         .min_by(f32::total_cmp)
 }
 
@@ -526,8 +524,8 @@ mod clip_preview_transport_tests {
         app.create_automation_instance(a, placed, 12.0);
         app.create_automation_instance(b, placed, 6.0);
         app.create_automation_instance(a, placed, 20.0);
-        assert_eq!(first_automation_placement(&app.tracks, placed), Some(6.0));
-        assert_eq!(first_automation_placement(&app.tracks, unplaced), None);
+        assert_eq!(first_automation_placement(&app, placed), Some(6.0));
+        assert_eq!(first_automation_placement(&app, unplaced), None);
     }
 }
 

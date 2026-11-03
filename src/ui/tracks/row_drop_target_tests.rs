@@ -1,4 +1,5 @@
 use super::*;
+use crate::lane_owner::LaneOwner;
 use crate::TrackKind;
 
 const EVERY_KIND: [TrackKind; 5] = [
@@ -168,7 +169,7 @@ fn clips_land_on_their_own_kind_of_lane_only() {
     assert_eq!(row_drop_target(TrackKind::Sample, false, &midi, true), None);
     let sample = DragPayload::Instance {
         kind: ClipKind::Sample,
-        source_track_idx: 0,
+        source: LaneOwner::Track(0),
         instance_id: 1,
         grab_offset_beats: 0.0,
     };

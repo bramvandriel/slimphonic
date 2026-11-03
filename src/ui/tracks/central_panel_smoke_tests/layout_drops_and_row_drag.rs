@@ -1,4 +1,5 @@
 use super::*;
+use crate::lane_owner::LaneOwner;
 
 /// Unscrolled, the separator's right edge is beat 0 of every lane and
 /// of the ruler, at any pane width and zoom, and it spans the pane
@@ -412,7 +413,7 @@ fn a_placed_clip_released_in_the_empty_lanes_moves_to_a_new_track() {
     let instance_id = app.tracks[source].midi_instances[0].id;
     let payload = DragPayload::Instance {
         kind: ClipKind::Midi,
-        source_track_idx: source,
+        source: LaneOwner::Track(source),
         instance_id,
         grab_offset_beats: 0.0,
     };

@@ -8,6 +8,7 @@ use super::fade_handles::{
 use super::row::{selection_click, RowCtx};
 use super::stretch_grips::{self, StretchDrag};
 use super::*;
+use crate::lane_owner::LaneOwner;
 
 /// The `ui.memory()` keys a lane's gestures remember a press under, so a
 /// drag keeps acting on what the press grabbed.
@@ -851,7 +852,7 @@ pub(super) fn lane_drag_start(
                         }
                         *row.dragging = Some(DragPayload::Instance {
                             kind: lane_kind,
-                            source_track_idx: i,
+                            source: LaneOwner::Track(i),
                             instance_id,
                             grab_offset_beats,
                         });

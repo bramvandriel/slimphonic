@@ -1,6 +1,7 @@
 //! Which instance, edge or empty lane a pointer press lands on: lane clicks, edge grabs, press classification and the box-select finish.
 
 use super::*;
+use crate::lane_owner::LaneOwner;
 
 /// Which instance (if any) on this lane `beat` falls within, for any
 /// placed-clip kind; `natural_length` is an instance's library clip's
@@ -107,7 +108,7 @@ pub(crate) fn track_holds_clip_kind(
 ) -> bool {
     let payload = DragPayload::Instance {
         kind,
-        source_track_idx: 0,
+        source: LaneOwner::Track(0),
         instance_id: 0,
         grab_offset_beats: 0.0,
     };

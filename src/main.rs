@@ -61,6 +61,7 @@ mod instrument;
 #[cfg(test)]
 mod keyboard_chord_tests;
 mod ladspa;
+mod lane_owner;
 mod live_events;
 mod load_safety;
 mod lock;
@@ -454,7 +455,7 @@ enum DragPayload {
     /// the grabbed point stays under the cursor.
     Instance {
         kind: ClipKind,
-        source_track_idx: usize,
+        source: crate::lane_owner::LaneOwner,
         instance_id: u64,
         grab_offset_beats: f32,
     },
@@ -2007,13 +2008,13 @@ impl eframe::App for SlimphonicApp {
                 }
                 DragPayload::Instance {
                     kind: ClipKind::Sample,
-                    source_track_idx,
+                    source,
                     instance_id,
                     ..
                 } => format!(
                     "{} {}",
                     icons::SAMPLE,
-                    self.dragged_sample_name(*source_track_idx, *instance_id)
+                    self.dragged_sample_name(source, *instance_id)
                 ),
                 DragPayload::Instance {
                     kind: ClipKind::Automation,

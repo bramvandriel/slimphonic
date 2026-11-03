@@ -1,4 +1,5 @@
 use super::*;
+use crate::lane_owner::LaneOwner;
 
 const ROW_HEIGHT: f32 = crate::settings::TrackLayoutConfig::DEFAULT.standard_height;
 const ROW_GAP: f32 = crate::settings::TrackLayoutConfig::DEFAULT.track_spacing;
@@ -237,7 +238,7 @@ fn each_payload_creates_its_track_on_each_side_below_the_tracks() {
     let automation = DragPayload::AutomationFromLibrary(1);
     let placed = |kind| DragPayload::Instance {
         kind,
-        source_track_idx: 0,
+        source: LaneOwner::Track(0),
         instance_id: 1,
         grab_offset_beats: 0.0,
     };

@@ -267,15 +267,12 @@ impl SlimphonicApp {
             let set_drag_plan = match &self.dragging {
                 Some(DragPayload::Instance {
                     kind,
-                    source_track_idx,
+                    source,
                     instance_id,
                     grab_offset_beats,
-                }) => self.dragged_clip_set(
-                    *kind,
-                    *source_track_idx,
-                    *instance_id,
-                    *grab_offset_beats,
-                ),
+                }) => source.track_idx().and_then(|source_idx| {
+                    self.dragged_clip_set(*kind, source_idx, *instance_id, *grab_offset_beats)
+                }),
                 _ => None,
             };
             // The dragged instance's length, looked up before the row loop so
@@ -285,12 +282,12 @@ impl SlimphonicApp {
                 _ if set_drag_plan.is_some() => None,
                 Some(DragPayload::Instance {
                     kind: ClipKind::Midi,
-                    source_track_idx,
+                    source,
                     instance_id,
                     ..
-                }) => self
-                    .tracks
-                    .get(*source_track_idx)
+                }) => source
+                    .track_idx()
+                    .and_then(|i| self.tracks.get(i))
                     .and_then(|c| c.midi_instances.iter().find(|inst| inst.id == *instance_id))
                     .map(|inst| inst.effective_length(&self.midi_library, beats_per_bar_val)),
                 Some(DragPayload::MidiFromLibrary(midi_id)) => self
@@ -303,12 +300,12 @@ impl SlimphonicApp {
                 ),
                 Some(DragPayload::Instance {
                     kind: ClipKind::Sample,
-                    source_track_idx,
+                    source,
                     instance_id,
                     ..
-                }) => self
-                    .tracks
-                    .get(*source_track_idx)
+                }) => source
+                    .track_idx()
+                    .and_then(|i| self.tracks.get(i))
                     .and_then(|c| {
                         c.sample_instances
                             .iter()
@@ -317,17 +314,12 @@ impl SlimphonicApp {
                     .map(|inst| inst.length_beats(&self.sample_library, self.tempo_bpm)),
                 Some(DragPayload::Instance {
                     kind: ClipKind::Automation,
-                    source_track_idx,
+                    source,
                     instance_id,
                     ..
                 }) => self
-                    .tracks
-                    .get(*source_track_idx)
-                    .and_then(|c| {
-                        c.automation_instances
-                            .iter()
-                            .find(|inst| inst.id == *instance_id)
-                    })
+                    .automation_instances_of(source)
+                    .and_then(|list| list.iter().find(|inst| inst.id == *instance_id))
                     .map(|inst| inst.effective_length(&self.automation_library)),
                 Some(DragPayload::AutomationFromLibrary(clip_id)) => self
                     .automation_library

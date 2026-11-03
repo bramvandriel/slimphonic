@@ -1,6 +1,7 @@
 //! MIDI clip/instance lifecycle: create, import, rename, clone, delete,
 //! place, move and remove `midi_clip::MidiClip`/`MidiClipInstance`.
 
+use crate::lane_owner::LaneOwner;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -853,12 +854,12 @@ impl SlimphonicApp {
             }
             DragPayload::Instance {
                 kind: crate::ClipKind::Midi,
-                source_track_idx,
+                source,
                 instance_id,
                 ..
             } => self
                 .tracks
-                .get(*source_track_idx)
+                .get(source.track_idx().unwrap_or(usize::MAX))
                 .and_then(|c| c.midi_instances.iter().find(|inst| inst.id == *instance_id))
                 .map(|inst| inst.midi_id),
             DragPayload::MidiFromLibrary(id) => Some(*id),
@@ -901,11 +902,11 @@ impl SlimphonicApp {
         snap: bool,
     ) {
         self.move_placed_clip(
-            |t| &mut t.midi_instances,
+            Self::midi_instances_mut,
             crate::ClipKind::Midi,
-            source_idx,
+            &LaneOwner::Track(source_idx),
             instance_id,
-            target_idx,
+            &LaneOwner::Track(target_idx),
             new_start_beat,
             snap,
         );
@@ -913,7 +914,11 @@ impl SlimphonicApp {
 
     /// Removes one placement; the clip and other placements are untouched.
     pub(crate) fn remove_midi_instance(&mut self, track_idx: usize, instance_id: u64) {
-        self.remove_placed_clip(|t| &mut t.midi_instances, track_idx, instance_id);
+        self.remove_placed_clip(
+            Self::midi_instances_mut,
+            &LaneOwner::Track(track_idx),
+            instance_id,
+        );
     }
 
     /// Finishes a Ctrl+drag duplicate: `dup` is a clone with `new_id`
@@ -926,9 +931,9 @@ impl SlimphonicApp {
         dup: MidiClipInstance,
     ) {
         self.finish_duplicate_placed_clip(
-            |t| &mut t.midi_instances,
+            Self::midi_instances_mut,
             |app| &mut app.ids.next_midi_instance_id,
-            track_idx,
+            &LaneOwner::Track(track_idx),
             new_id,
             dup,
         );

@@ -10,6 +10,7 @@ use super::fade_handles::FadeHandles;
 use super::*;
 use crate::app_inputs::ActiveTake;
 use crate::audio_input::{InputChannels, InputSource};
+use crate::lane_owner::LaneOwner;
 use crate::track_selection::{ClickMods, RowVisual};
 use crate::ui::icons;
 use std::collections::HashMap;
@@ -373,10 +374,10 @@ fn draw_lane_contents(
     let dragging_this_instance = match row.dragging.as_ref() {
         Some(DragPayload::Instance {
             kind: ClipKind::Midi,
-            source_track_idx,
+            source,
             instance_id,
             ..
-        }) if *source_track_idx == i => Some(*instance_id),
+        }) if *source == LaneOwner::Track(i) => Some(*instance_id),
         _ => None,
     };
     // A dragged set hides every member here; the shadows are drawn below.
@@ -412,10 +413,10 @@ fn draw_lane_contents(
     let dragging_this_sample = match row.dragging.as_ref() {
         Some(DragPayload::Instance {
             kind: ClipKind::Sample,
-            source_track_idx,
+            source,
             instance_id,
             ..
-        }) if *source_track_idx == i => Some(*instance_id),
+        }) if *source == LaneOwner::Track(i) => Some(*instance_id),
         _ => None,
     };
     let lane_sample_instances: std::borrow::Cow<[SampleClipInstance]> = match dragging_this_sample {
@@ -440,10 +441,10 @@ fn draw_lane_contents(
     let dragging_this_automation = match row.dragging.as_ref() {
         Some(DragPayload::Instance {
             kind: ClipKind::Automation,
-            source_track_idx,
+            source,
             instance_id,
             ..
-        }) if *source_track_idx == i => Some(*instance_id),
+        }) if *source == LaneOwner::Track(i) => Some(*instance_id),
         _ => None,
     };
     let lane_automation_instances: std::borrow::Cow<[AutomationClipInstance]> =

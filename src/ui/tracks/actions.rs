@@ -4,6 +4,7 @@
 //! during the loop and applied once afterwards (`StyleGuideAndTips.md`
 //! section 16).
 
+use crate::lane_owner::LaneOwner;
 use eframe::egui;
 
 use super::{hit_test_body, AutomationPointEdit, ColorPick, NewTrackDrop, PickedInstrument};
@@ -526,7 +527,7 @@ impl SlimphonicApp {
             self.open_midi_clip_piano_roll(midi_id, from);
         }
         if let Some((track_idx, kind, instance_id)) = remove_instance {
-            self.remove_clip_instance(track_idx, kind, instance_id);
+            self.remove_clip_instance(&LaneOwner::Track(track_idx), kind, instance_id);
         }
         if clear_clip_selection {
             self.clip_selection.clear();
@@ -541,7 +542,7 @@ impl SlimphonicApp {
                     kind,
                     instance_id,
                 } => {
-                    self.erase_instance(track_idx, kind, instance_id);
+                    self.erase_instance(&LaneOwner::Track(track_idx), kind, instance_id);
                 }
                 EraserHit::Point { clip_id, point_id } => {
                     self.erase_automation_point(clip_id, point_id)
@@ -630,7 +631,7 @@ impl SlimphonicApp {
             }
         }
         if let Some((track_idx, new_id, copy)) = duplicate_to_create {
-            self.finish_duplicate_clip_instance(track_idx, new_id, copy);
+            self.finish_duplicate_clip_instance(&LaneOwner::Track(track_idx), new_id, copy);
         }
         if let Some(pressed) = duplicate_set_to_create {
             if let Some(copy_id) = self.duplicate_selection_for_drag(pressed) {
@@ -830,7 +831,11 @@ impl SlimphonicApp {
                 }
             }
             Some(ClipMenuPick::Remove) => {
-                self.remove_clip_instance(menu.track_idx, menu.kind, menu.instance_id);
+                self.remove_clip_instance(
+                    &LaneOwner::Track(menu.track_idx),
+                    menu.kind,
+                    menu.instance_id,
+                );
                 self.prune_clip_selection();
             }
             None => {}
@@ -882,12 +887,13 @@ impl SlimphonicApp {
         let is_set_move = match &payload {
             DragPayload::Instance {
                 kind,
-                source_track_idx,
+                source,
                 instance_id,
                 grab_offset_beats,
-            } => self
-                .dragged_clip_set(*kind, *source_track_idx, *instance_id, *grab_offset_beats)
-                .is_some(),
+            } => source.track_idx().is_some_and(|source_idx| {
+                self.dragged_clip_set(*kind, source_idx, *instance_id, *grab_offset_beats)
+                    .is_some()
+            }),
             _ => false,
         };
         if !is_set_move && self.refuse_if_frozen(idx) {
@@ -934,10 +940,17 @@ impl SlimphonicApp {
             }
             DragPayload::Instance {
                 kind,
-                source_track_idx,
+                source,
                 instance_id,
                 grab_offset_beats,
             } => {
+                // A drag never crosses owners of different kinds; every row is a track.
+                if !source.drag_may_cross_to(&LaneOwner::Track(idx)) {
+                    return;
+                }
+                let Some(source_track_idx) = source.track_idx() else {
+                    return;
+                };
                 // A placement of a selected set moves the whole set in time.
                 if let Some(plan) =
                     self.dragged_clip_set(kind, source_track_idx, instance_id, grab_offset_beats)
@@ -975,9 +988,9 @@ impl SlimphonicApp {
                         effective_snap,
                     ),
                     ClipKind::Automation => app.move_automation_instance(
-                        source_track_idx,
+                        &source,
                         instance_id,
-                        idx,
+                        &LaneOwner::Track(idx),
                         beat,
                         effective_snap,
                     ),
@@ -1108,11 +1121,14 @@ impl SlimphonicApp {
         let mut continues_duplicate = false;
         if let DragPayload::Instance {
             kind,
-            source_track_idx,
+            source,
             instance_id,
             ..
         } = payload
         {
+            let Some(source_track_idx) = source.track_idx() else {
+                return;
+            };
             // Never a new track without a clip to move onto it.
             let exists = self
                 .tracks
@@ -1683,7 +1699,7 @@ pub(super) mod drop_below_tracks_tests {
             let before = placement_of(&app, source, kind, id).unwrap();
             let payload = DragPayload::Instance {
                 kind,
-                source_track_idx: source,
+                source: LaneOwner::Track(source),
                 instance_id: id,
                 grab_offset_beats: 0.5,
             };
@@ -1719,7 +1735,7 @@ pub(super) mod drop_below_tracks_tests {
         let (source, id) = placed_clip(&mut app, ClipKind::Midi, "below_tracks_alt");
         let payload = DragPayload::Instance {
             kind: ClipKind::Midi,
-            source_track_idx: source,
+            source: LaneOwner::Track(source),
             instance_id: id,
             grab_offset_beats: 0.5,
         };
@@ -1750,12 +1766,12 @@ pub(super) mod drop_below_tracks_tests {
                 ClipKind::Automation => app.ids.next_automation_instance_id,
             };
             let copy = app.tracks[source].clip_instance_copy(kind, id).unwrap();
-            app.finish_duplicate_clip_instance(source, copy_id, copy);
+            app.finish_duplicate_clip_instance(&LaneOwner::Track(source), copy_id, copy);
             app.drop_below_tracks(
                 drop,
                 DragPayload::Instance {
                     kind,
-                    source_track_idx: source,
+                    source: LaneOwner::Track(source),
                     instance_id: copy_id,
                     grab_offset_beats: 0.0,
                 },
@@ -1793,10 +1809,10 @@ pub(super) mod drop_below_tracks_tests {
         let copy = app.tracks[source]
             .clip_instance_copy(ClipKind::Midi, id)
             .unwrap();
-        app.finish_duplicate_clip_instance(source, copy_id, copy);
+        app.finish_duplicate_clip_instance(&LaneOwner::Track(source), copy_id, copy);
         let payload = DragPayload::Instance {
             kind: ClipKind::Midi,
-            source_track_idx: source,
+            source: LaneOwner::Track(source),
             instance_id: copy_id,
             grab_offset_beats: 0.0,
         };
@@ -1816,7 +1832,7 @@ pub(super) mod drop_below_tracks_tests {
             NewTrackDrop::EmptyInstrumentWithClip,
             DragPayload::Instance {
                 kind: ClipKind::Midi,
-                source_track_idx: 0,
+                source: LaneOwner::Track(0),
                 instance_id: 42,
                 grab_offset_beats: 0.0,
             },
@@ -1855,14 +1871,14 @@ pub(super) mod drop_below_tracks_tests {
             ClipKind::Automation => app.ids.next_automation_instance_id,
         };
         let copy = app.tracks[source].clip_instance_copy(kind, id).unwrap();
-        app.finish_duplicate_clip_instance(source, copy_id, copy);
+        app.finish_duplicate_clip_instance(&LaneOwner::Track(source), copy_id, copy);
         copy_id
     }
 
     fn instance_payload(source: usize, kind: ClipKind, id: u64) -> DragPayload {
         DragPayload::Instance {
             kind,
-            source_track_idx: source,
+            source: LaneOwner::Track(source),
             instance_id: id,
             grab_offset_beats: 0.0,
         }

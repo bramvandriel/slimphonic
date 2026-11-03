@@ -12,6 +12,7 @@
 
 use crate::automation::AutomationLibraryClip;
 use crate::clip_placement::{PlacedClip, Placement, PlacementLength};
+use crate::lane_owner::LaneOwner;
 use crate::midi_clip::MidiClip;
 use crate::name_color;
 use crate::track_selection::ClickMods;
@@ -439,7 +440,7 @@ impl SlimphonicApp {
                     self.ids.next_automation_instance_id
                 }
             };
-            self.finish_duplicate_clip_instance(track_idx, new_id, copy);
+            self.finish_duplicate_clip_instance(&LaneOwner::Track(track_idx), new_id, copy);
             // No drop follows: this is not a drag's copy.
             self.duplicating_instance = None;
             return;
@@ -644,7 +645,7 @@ impl SlimphonicApp {
         }
         self.as_one_undo_step(|app| {
             for (idx, sel, _) in members {
-                app.remove_clip_instance(idx, sel.kind, sel.instance_id);
+                app.remove_clip_instance(&LaneOwner::Track(idx), sel.kind, sel.instance_id);
             }
         });
         self.clip_selection.clear();
@@ -692,7 +693,7 @@ impl SlimphonicApp {
                 };
                 let new_id = app.next_instance_id(sel.kind);
                 copy.shift_start(block);
-                app.finish_duplicate_clip_instance(idx, new_id, copy);
+                app.finish_duplicate_clip_instance(&LaneOwner::Track(idx), new_id, copy);
                 copies.push(SelectedClipInstance {
                     instance_id: new_id,
                     ..sel
@@ -806,7 +807,7 @@ impl SlimphonicApp {
                 let target = playhead + clip.offset_beats;
                 copy.shift_start(target - from);
                 let library = copy.clip_ref();
-                app.finish_duplicate_clip_instance(row, new_id, copy);
+                app.finish_duplicate_clip_instance(&LaneOwner::Track(row), new_id, copy);
                 pasted.push((
                     library,
                     SelectedClipInstance {
@@ -918,7 +919,7 @@ impl SlimphonicApp {
                     continue;
                 };
                 let new_id = app.next_instance_id(sel.kind);
-                app.finish_duplicate_clip_instance(idx, new_id, copy);
+                app.finish_duplicate_clip_instance(&LaneOwner::Track(idx), new_id, copy);
                 copies.push(SelectedClipInstance {
                     instance_id: new_id,
                     ..sel
@@ -1083,7 +1084,7 @@ impl SlimphonicApp {
                 app.with_placement_mut(idx, sel.kind, sel.instance_id, |p| {
                     p.length = PlacementLength::Pinned(left);
                 });
-                app.finish_duplicate_clip_instance(idx, new_id, copy);
+                app.finish_duplicate_clip_instance(&LaneOwner::Track(idx), new_id, copy);
                 app.duplicating_instance = None;
                 after.push(SelectedClipInstance {
                     instance_id: new_id,
@@ -1143,18 +1144,26 @@ impl SlimphonicApp {
         true
     }
 
-    pub(crate) fn remove_clip_instance(&mut self, track_idx: usize, kind: ClipKind, id: u64) {
+    pub(crate) fn remove_clip_instance(&mut self, owner: &LaneOwner, kind: ClipKind, id: u64) {
         match kind {
-            ClipKind::Midi => self.remove_midi_instance(track_idx, id),
-            ClipKind::Sample => self.remove_sample_instance(track_idx, id),
-            ClipKind::Automation => self.remove_automation_instance(track_idx, id),
+            ClipKind::Midi | ClipKind::Sample => {
+                // MIDI and Sample instances always sit on a track.
+                if let Some(track_idx) = owner.track_idx() {
+                    if kind == ClipKind::Midi {
+                        self.remove_midi_instance(track_idx, id)
+                    } else {
+                        self.remove_sample_instance(track_idx, id)
+                    }
+                }
+            }
+            ClipKind::Automation => self.remove_automation_instance(owner, id),
         }
     }
 
     /// A Ctrl+drag's copy, made at the press; the drag then moves it.
     pub(crate) fn finish_duplicate_clip_instance(
         &mut self,
-        track_idx: usize,
+        owner: &LaneOwner,
         new_id: u64,
         copy: ClipInstanceCopy,
     ) {
@@ -1166,62 +1175,78 @@ impl SlimphonicApp {
         // Its drop, later in this gesture, joins this undo step.
         self.duplicating_instance = Some((kind, new_id));
         match copy {
-            ClipInstanceCopy::Midi(dup) => {
-                self.finish_duplicate_midi_instance(track_idx, new_id, dup)
-            }
-            ClipInstanceCopy::Sample(dup) => {
-                self.finish_duplicate_sample_instance(track_idx, new_id, dup)
-            }
+            ClipInstanceCopy::Midi(dup) => self.finish_duplicate_midi_instance(
+                owner.track_idx().unwrap_or(usize::MAX),
+                new_id,
+                dup,
+            ),
+            ClipInstanceCopy::Sample(dup) => self.finish_duplicate_sample_instance(
+                owner.track_idx().unwrap_or(usize::MAX),
+                new_id,
+                dup,
+            ),
             ClipInstanceCopy::Automation(dup) => {
-                self.finish_duplicate_automation_instance(track_idx, new_id, dup)
+                self.finish_duplicate_automation_instance(owner, new_id, dup)
             }
         }
     }
 
     /// Repositions a placed clip (snapped unless `snap` is false, by either edge,
-    /// `snapped_move`), moving it to another track if dropped there. `list` picks the
-    /// kind's own instance list on a track, `kind` names it.
+    /// `snapped_move`), moving it to another owner of the same kind if dropped there
+    /// (`LaneOwner::drag_may_cross_to`). `list` picks the kind's own instance list
+    /// of an owner, `kind` names it.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn move_placed_clip<T: PlacedClip>(
         &mut self,
-        list: fn(&mut Track) -> &mut Vec<T>,
+        list: for<'a> fn(&'a mut Self, &LaneOwner) -> Option<&'a mut Vec<T>>,
         kind: ClipKind,
-        source_idx: usize,
+        source: &LaneOwner,
         instance_id: u64,
-        target_idx: usize,
+        target: &LaneOwner,
         new_start_beat: f32,
         snap: bool,
     ) {
+        if !source.drag_may_cross_to(target) {
+            return;
+        }
         self.push_app_undo();
-        let len = self
-            .tracks
-            .get(source_idx)
-            .and_then(|track| self.clip_libraries().span(track, kind, instance_id))
-            .map_or(0.0, |(_, len)| len);
+        let len = match source {
+            LaneOwner::Track(idx) => self
+                .tracks
+                .get(*idx)
+                .and_then(|track| self.clip_libraries().span(track, kind, instance_id))
+                .map(|(_, len)| len),
+            LaneOwner::MidiLane { .. } => self
+                .automation_instances_of(source)
+                .and_then(|l| l.iter().find(|c| c.id == instance_id))
+                .map(|inst| inst.effective_length(&self.automation_library)),
+        }
+        .unwrap_or(0.0);
         let new_start_beat =
             crate::clip_placement::snapped_move(new_start_beat, len, self.snap_grid(), snap);
-        if source_idx == target_idx {
-            if let Some(track) = self.tracks.get_mut(source_idx) {
-                if let Some(inst) = list(track).iter_mut().find(|c| c.id() == instance_id) {
-                    inst.placement_mut().start_beat = new_start_beat;
-                }
+        if source == target {
+            if let Some(inst) =
+                list(self, source).and_then(|l| l.iter_mut().find(|c| c.id() == instance_id))
+            {
+                inst.placement_mut().start_beat = new_start_beat;
             }
             return;
         }
-        let Some(source) = self.tracks.get_mut(source_idx) else {
+        let Some(pos) =
+            list(self, source).and_then(|l| l.iter().position(|c| c.id() == instance_id))
+        else {
             return;
         };
-        let Some(pos) = list(source).iter().position(|c| c.id() == instance_id) else {
+        let Some(mut inst) = list(self, source).map(|l| l.remove(pos)) else {
             return;
         };
-        let mut inst = list(source).remove(pos);
         inst.placement_mut().start_beat = new_start_beat;
-        if let Some(target) = self.tracks.get_mut(target_idx) {
-            list(target).push(inst);
-        } else if let Some(source) = self.tracks.get_mut(source_idx) {
+        if let Some(l) = list(self, target) {
+            l.push(inst);
+        } else if let Some(l) = list(self, source) {
             // Target vanished somehow (shouldn't happen) — put it back
             // rather than silently discarding it.
-            list(source).push(inst);
+            l.push(inst);
         }
     }
 
@@ -1229,13 +1254,13 @@ impl SlimphonicApp {
     /// untouched.
     pub(crate) fn remove_placed_clip<T: PlacedClip>(
         &mut self,
-        list: fn(&mut Track) -> &mut Vec<T>,
-        track_idx: usize,
+        list: for<'a> fn(&'a mut Self, &LaneOwner) -> Option<&'a mut Vec<T>>,
+        owner: &LaneOwner,
         instance_id: u64,
     ) {
         self.push_app_undo();
-        if let Some(track) = self.tracks.get_mut(track_idx) {
-            list(track).retain(|inst| inst.id() != instance_id);
+        if let Some(l) = list(self, owner) {
+            l.retain(|inst| inst.id() != instance_id);
         }
     }
 
@@ -1244,9 +1269,9 @@ impl SlimphonicApp {
     /// bumps `next_id` past it and inserts it.
     pub(crate) fn finish_duplicate_placed_clip<T: PlacedClip>(
         &mut self,
-        list: fn(&mut Track) -> &mut Vec<T>,
+        list: for<'a> fn(&'a mut Self, &LaneOwner) -> Option<&'a mut Vec<T>>,
         next_id: fn(&mut Self) -> &mut u64,
-        track_idx: usize,
+        owner: &LaneOwner,
         new_id: u64,
         mut dup: T,
     ) {
@@ -1254,9 +1279,27 @@ impl SlimphonicApp {
         dup.set_id(new_id);
         let counter = next_id(self);
         *counter = (*counter).max(new_id + 1);
-        if let Some(track) = self.tracks.get_mut(track_idx) {
-            list(track).push(dup);
+        if let Some(l) = list(self, owner) {
+            l.push(dup);
         }
+    }
+
+    /// A track's MIDI instances (`owner` is always a track for MIDI).
+    pub(crate) fn midi_instances_mut<'a>(
+        &'a mut self,
+        owner: &LaneOwner,
+    ) -> Option<&'a mut Vec<crate::MidiClipInstance>> {
+        let idx = owner.track_idx()?;
+        self.tracks.get_mut(idx).map(|t| &mut t.midi_instances)
+    }
+
+    /// A track's sample instances (`owner` is always a track for Sample).
+    pub(crate) fn sample_instances_mut<'a>(
+        &'a mut self,
+        owner: &LaneOwner,
+    ) -> Option<&'a mut Vec<crate::SampleClipInstance>> {
+        let idx = owner.track_idx()?;
+        self.tracks.get_mut(idx).map(|t| &mut t.sample_instances)
     }
 }
 
@@ -1408,11 +1451,11 @@ mod clip_kind_dispatch_tests {
             .clip_instance_copy(ClipKind::Sample, original)
             .unwrap();
         let new_id = app.ids.next_sample_instance_id;
-        app.finish_duplicate_clip_instance(sample_track, new_id, copy);
+        app.finish_duplicate_clip_instance(&LaneOwner::Track(sample_track), new_id, copy);
         assert_eq!(app.tracks[sample_track].sample_instances.len(), 3);
         assert!(app.ids.next_sample_instance_id > new_id);
 
-        app.remove_clip_instance(sample_track, ClipKind::Sample, original);
+        app.remove_clip_instance(&LaneOwner::Track(sample_track), ClipKind::Sample, original);
         let remaining = &app.tracks[sample_track].sample_instances;
         assert_eq!(remaining.len(), 2);
         assert!(remaining.iter().all(|c| c.id != original));

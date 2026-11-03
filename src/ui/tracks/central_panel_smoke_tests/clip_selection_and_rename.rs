@@ -1,4 +1,5 @@
 use super::*;
+use crate::lane_owner::LaneOwner;
 
 /// One frame with `key` pressed under `modifiers`, through the main
 /// window's rename shortcut as `update` runs it, the Browser inactive
@@ -154,7 +155,7 @@ fn the_clip_menus_remove_deletes_only_the_clicked_member() {
         let members = app.clip_selection_resolved();
         let (idx, sel, _) = members[0];
         let (_, kept, _) = members[1];
-        app.remove_clip_instance(idx, sel.kind, sel.instance_id);
+        app.remove_clip_instance(&LaneOwner::Track(idx), sel.kind, sel.instance_id);
         app.prune_clip_selection();
         assert_eq!(placement_count(&app), before - 1);
         assert!(!app.clip_selection.contains(&sel), "the removed clip left");
@@ -630,7 +631,7 @@ fn a_set_move_with_a_frozen_member_is_refused() {
             1,
             DragPayload::Instance {
                 kind: source.kind,
-                source_track_idx: 1,
+                source: LaneOwner::Track(1),
                 instance_id: source.instance_id,
                 grab_offset_beats: 0.0,
             },
@@ -656,7 +657,7 @@ fn a_time_only_set_move_over_a_frozen_row_goes_through() {
             0,
             DragPayload::Instance {
                 kind: sels[0].kind,
-                source_track_idx: 1,
+                source: LaneOwner::Track(1),
                 instance_id: sels[0].instance_id,
                 grab_offset_beats: 0.0,
             },

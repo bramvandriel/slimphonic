@@ -8,6 +8,7 @@
 //! one path and one rule. The piano roll keeps its own note eraser, gated on
 //! the same query.
 
+use crate::lane_owner::LaneOwner;
 use crate::ClipKind;
 use crate::RouteTarget;
 use crate::SlimphonicApp;
@@ -123,16 +124,19 @@ impl SlimphonicApp {
     }
 
     /// A placed clip the stroke crossed.
-    pub(crate) fn erase_instance(&mut self, track_idx: usize, kind: ClipKind, instance_id: u64) {
-        let exists = self.tracks.get(track_idx).is_some_and(|t| match kind {
-            ClipKind::Midi => t.midi_instances.iter().any(|i| i.id == instance_id),
-            ClipKind::Sample => t.sample_instances.iter().any(|i| i.id == instance_id),
-            ClipKind::Automation => t.automation_instances.iter().any(|i| i.id == instance_id),
-        });
+    pub(crate) fn erase_instance(&mut self, owner: &LaneOwner, kind: ClipKind, instance_id: u64) {
+        let exists = match (kind, owner.track_idx().and_then(|i| self.tracks.get(i))) {
+            (ClipKind::Midi, Some(t)) => t.midi_instances.iter().any(|i| i.id == instance_id),
+            (ClipKind::Sample, Some(t)) => t.sample_instances.iter().any(|i| i.id == instance_id),
+            (ClipKind::Automation, _) => self
+                .automation_instances_of(owner)
+                .is_some_and(|l| l.iter().any(|i| i.id == instance_id)),
+            _ => false,
+        };
         if !exists || self.eraser_suppressed() {
             return;
         }
-        self.erase_in_sweep(|app| app.remove_clip_instance(track_idx, kind, instance_id));
+        self.erase_in_sweep(|app| app.remove_clip_instance(owner, kind, instance_id));
         self.prune_clip_selection();
         if let Some(sweep) = self.eraser_sweep.as_mut() {
             sweep.clips += 1;

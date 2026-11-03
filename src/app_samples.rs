@@ -1,6 +1,7 @@
 //! Sample clip/instance lifecycle (`SampleLibraryClip`/
 //! `SampleClipInstance`), plus the Sampler/Recorder loading paths.
 
+use crate::lane_owner::LaneOwner;
 use crate::lock::LockIgnorePoison;
 use std::path::Path;
 
@@ -89,10 +90,10 @@ impl SlimphonicApp {
 
     /// Same idea as `dragged_midi_name`, for a `DragPayload::
     /// SampleInstance` — "sample clip" if it's somehow already gone.
-    pub(crate) fn dragged_sample_name(&self, source_track_idx: usize, instance_id: u64) -> String {
+    pub(crate) fn dragged_sample_name(&self, source: &LaneOwner, instance_id: u64) -> String {
         let sample_id = self
             .tracks
-            .get(source_track_idx)
+            .get(source.track_idx().unwrap_or(usize::MAX))
             .and_then(|t| {
                 t.sample_instances
                     .iter()
@@ -408,7 +409,11 @@ impl SlimphonicApp {
     /// Right-click removal of one placed sample clip — same gesture as
     /// `remove_midi_instance`.
     pub(crate) fn remove_sample_instance(&mut self, track_idx: usize, instance_id: u64) {
-        self.remove_placed_clip(|t| &mut t.sample_instances, track_idx, instance_id);
+        self.remove_placed_clip(
+            Self::sample_instances_mut,
+            &LaneOwner::Track(track_idx),
+            instance_id,
+        );
     }
 
     /// Repositions a sample clip (snapped unless `snap` is false), moving
@@ -422,18 +427,18 @@ impl SlimphonicApp {
         snap: bool,
     ) {
         self.move_placed_clip(
-            |t| &mut t.sample_instances,
+            Self::sample_instances_mut,
             crate::ClipKind::Sample,
-            source_idx,
+            &LaneOwner::Track(source_idx),
             instance_id,
-            target_idx,
+            &LaneOwner::Track(target_idx),
             new_start_beat,
             snap,
         );
         // A moved clip lands on top of what it now overlaps (a cross-track move already
         // pushed it last); it joins the move's undo step.
-        if let Some(track) = self.tracks.get_mut(target_idx) {
-            raise_to_top(&mut track.sample_instances, instance_id);
+        if let Some(list) = self.sample_instances_mut(&LaneOwner::Track(target_idx)) {
+            raise_to_top(list, instance_id);
         }
     }
 
@@ -658,9 +663,9 @@ impl SlimphonicApp {
         dup: SampleClipInstance,
     ) {
         self.finish_duplicate_placed_clip(
-            |t| &mut t.sample_instances,
+            Self::sample_instances_mut,
             |app| &mut app.ids.next_sample_instance_id,
-            track_idx,
+            &LaneOwner::Track(track_idx),
             new_id,
             dup,
         );
