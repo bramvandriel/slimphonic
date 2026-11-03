@@ -6,6 +6,7 @@ use crate::app_midi::make_unique_name;
 use crate::editor_window::EditorWindow;
 use crate::lane_owner::LaneOwner;
 use crate::ui::automation_ui;
+use crate::ui::tracks::{AutomationPointEdit, EraserHit, LaneAction};
 use crate::{
     automation, midi_clip, AutomationClipInstance, ClipRef, DragPayload, SlimphonicApp, TrackKind,
 };
@@ -357,14 +358,133 @@ impl SlimphonicApp {
         self.add_midi_clip_automation_unrecorded(midi_id, target, 0.0, length_beats);
     }
 
-    /// Removes one placed instance from `midi_id`'s lanes; the library clip
-    /// is untouched.
-    pub(crate) fn remove_midi_clip_automation_instance(&mut self, midi_id: u64, instance_id: u64) {
-        self.push_app_undo();
-        if let Some(clip) = self.midi_library.iter_mut().find(|c| c.id == midi_id) {
-            for lane in &mut clip.automation_lanes {
-                lane.instances.retain(|inst| inst.id != instance_id);
+    /// Applies one point-level edit the lane gestures returned, on the Tracks pane or in a
+    /// piano roll's clip-bound lane alike (every variant names a library clip).
+    pub(crate) fn apply_automation_point_edit(&mut self, edit: AutomationPointEdit) {
+        match edit {
+            AutomationPointEdit::Insert {
+                clip_id,
+                time_beats,
+                value,
+            } => self.insert_automation_point(clip_id, time_beats, value),
+            AutomationPointEdit::Move {
+                clip_id,
+                point_id,
+                time_beats,
+                value,
+                first_frame,
+            } => self.move_automation_point(clip_id, point_id, time_beats, value, first_frame),
+            AutomationPointEdit::MoveValueOnly {
+                clip_id,
+                point_id,
+                value,
+                first_frame,
+            } => self.move_automation_point_value_only(clip_id, point_id, value, first_frame),
+            AutomationPointEdit::Bend {
+                clip_id,
+                left_point_id,
+                delta_y_px,
+                height_px,
+                first_frame,
+            } => self.bend_automation_segment(
+                clip_id,
+                left_point_id,
+                delta_y_px,
+                height_px,
+                first_frame,
+            ),
+        }
+    }
+
+    /// Applies what the shared lane gestures returned for a piano roll's clip-bound
+    /// automation lane, after the window loop (the loop borrows the MIDI library).
+    pub(crate) fn apply_midi_lane_actions(&mut self, actions: Vec<LaneAction>) {
+        for action in actions {
+            match action {
+                // A click on empty lane starts a clip there.
+                LaneAction::Click {
+                    owner:
+                        LaneOwner::MidiLane {
+                            midi_clip_id,
+                            target,
+                        },
+                    click,
+                    instance_id: None,
+                    beat,
+                } if click.is_single() => {
+                    self.add_midi_clip_automation_at(midi_clip_id, target, beat, self.bar_beats());
+                }
+                LaneAction::OpenEditor { clip_id } => {
+                    self.open_editor(EditorWindow::Automation(clip_id))
+                }
+                LaneAction::Point(edit) => self.apply_automation_point_edit(edit),
+                LaneAction::Erase(EraserHit::Point { clip_id, point_id }) => {
+                    self.erase_automation_point(clip_id, point_id)
+                }
+                LaneAction::Erase(EraserHit::Instance {
+                    owner,
+                    kind,
+                    instance_id,
+                }) => self.erase_instance(&owner, kind, instance_id),
+                LaneAction::Body {
+                    owner,
+                    instance_id,
+                    start_beat,
+                    first_frame,
+                    copy,
+                    ..
+                } => self.drag_lane_instance(&owner, instance_id, start_beat, first_frame, copy),
+                LaneAction::Trim {
+                    owner,
+                    state,
+                    delta_beats,
+                    grid,
+                    snap,
+                    first_frame,
+                } => {
+                    if first_frame {
+                        self.push_app_undo();
+                    } else if let Some(list) = self.instances_mut(&owner) {
+                        crate::clip_placement::apply_resize(list, &state, delta_beats, grid, snap);
+                    }
+                }
+                _ => {}
             }
+        }
+    }
+
+    /// One frame of a body drag inside its lane. The first frame opens the one undo step;
+    /// with the copy modifier it leaves a copy at the old place and the original moves on.
+    fn drag_lane_instance(
+        &mut self,
+        owner: &LaneOwner,
+        instance_id: u64,
+        start_beat: f32,
+        first_frame: bool,
+        copy: bool,
+    ) {
+        if first_frame {
+            let dup = copy
+                .then(|| {
+                    self.automation_instances_of(owner)?
+                        .iter()
+                        .find(|c| c.id == instance_id)
+                        .cloned()
+                })
+                .flatten();
+            match dup {
+                Some(dup) => {
+                    let new_id = self.ids.next_automation_instance_id;
+                    self.finish_duplicate_automation_instance(owner, new_id, dup);
+                }
+                None => self.push_app_undo(),
+            }
+        }
+        if let Some(inst) = self
+            .instances_mut(owner)
+            .and_then(|l| l.iter_mut().find(|c| c.id == instance_id))
+        {
+            inst.start_beat = start_beat;
         }
     }
 

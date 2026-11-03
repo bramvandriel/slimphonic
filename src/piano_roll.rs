@@ -282,22 +282,10 @@ pub struct PanelResult {
     /// The name field's text as the field lost focus; the caller trims,
     /// dedupes and resyncs the field to the result.
     pub name_finalized: Option<String>,
-    /// Clip-relative beat of a click on empty automation-lane space; the
-    /// caller creates and places the library clip.
-    pub place_new_automation_at: Option<f32>,
-    /// A placed instance's own library clip id — double-clicked, so its
-    /// editor should open.
-    pub open_automation_editor_for: Option<u64>,
-    /// A placed instance's own id — right-clicked, so it should be
-    /// removed from whichever lane it's on.
-    pub remove_automation_instance: Option<u64>,
-    /// A point-level edit (insert/move/bend/delete) on the curve of
-    /// whichever library clip is currently placed in the automation
-    /// lane, collected the same way a Tracks-pane row collects its own
-    /// (`ui/tracks.rs`'s `AutomationPointEdit`) — applied by the caller
-    /// through the identical `SlimphonicApp` methods, since every
-    /// variant only ever names a library `clip_id`, never a track.
-    pub automation_point_edit: Option<crate::ui::tracks::AutomationPointEdit>,
+    /// What the clip-bound automation lane's gestures asked for (the Tracks lane's own
+    /// `LaneAction`s, owned by this clip's lane); the caller applies them after its window
+    /// loop through `apply_midi_lane_actions`.
+    pub automation_actions: Vec<crate::ui::tracks::LaneAction>,
     /// The Vel pane just switched to this target: if it has no instances
     /// yet, the caller defaults one in at `0.0` spanning the clip (rounded
     /// up to bars). No-op if one exists.
@@ -1613,6 +1601,7 @@ struct LowerLaneCtx<'a> {
     default_velocity: &'a mut u8,
     grid_division: &'a mut u32,
     snap_enabled: &'a mut bool,
+    midi_clip_id: u64,
     automation_lanes: &'a mut Vec<MidiAutomationLane>,
     lower_lane: &'a mut LowerLane,
     automation_library: &'a [crate::automation::AutomationLibraryClip],
@@ -1966,6 +1955,7 @@ fn draw_lower_lane(ui: &mut egui::Ui, ctx: LowerLaneCtx<'_>) {
         default_velocity,
         grid_division,
         snap_enabled,
+        midi_clip_id,
         automation_lanes,
         lower_lane,
         automation_library,
@@ -2239,20 +2229,8 @@ fn draw_lower_lane(ui: &mut egui::Ui, ctx: LowerLaneCtx<'_>) {
             }
         }
         LowerLane::Automation(target) => {
-            // The clip-bound automation mini-timeline: clip-relative
-            // instances from the shared library, drawn and edited with
-            // the same primitives a Tracks-pane row's own automation
-            // lane uses (`ui/tracks.rs`) -- `draw_automation_instances`
-            // for the exact box/curve rendering, and the same point-
-            // grab/segment-bend/double-click/right-click gestures for
-            // editing a curve in place, now that `AUTOMATION_LANE_
-            // HEIGHT` gives them real room to work with. Only two
-            // things stay lane-specific, since neither concept applies
-            // to a single clip-bound lane: edge-resize (still not
-            // built, as before) and the whole-instance move, which
-            // stays this lane's own plain drag-within-the-lane rather
-            // than reusing the Tracks-pane's cross-track/Ctrl-duplicate
-            // body drag.
+            // The clip-bound automation mini-timeline: clip-relative instances drawn and
+            // edited with the Tracks pane's own lane code.
             let lane = automation_lanes.iter().find(|l| l.target == target);
             let empty_instances = Vec::new();
             let instances = lane.map(|l| &l.instances).unwrap_or(&empty_instances);
@@ -2272,330 +2250,34 @@ fn draw_lower_lane(ui: &mut egui::Ui, ctx: LowerLaneCtx<'_>) {
                 true,
             );
 
-            // Drag-to-move, tracked in `ui.memory` as (instance id, grab
-            // offset); primary button only. `point_drag_id`/`segment_
-            // drag_id` are checked first (priorities 1 and 3, mirroring
-            // `ui/tracks.rs`'s own chain minus the edge-resize tier
-            // this lane doesn't have); this one is priority 4, the
-            // fallback when a press lands on neither a point nor the
-            // curve itself.
-            let automation_drag_id = ui.id().with("piano_roll_automation_drag_state");
-            let point_drag_id = lane_response.id.with("piano_roll_automation_point_drag");
-            let segment_drag_id = lane_response.id.with("piano_roll_automation_segment_drag");
-            let primary_drag = ui.input(|i| i.pointer.button_down(egui::PointerButton::Primary));
-            if lane_response.drag_started() && primary_drag {
-                // Classified from the press point, not `interact_pointer_
-                // pos()`: by the time `drag_started` fires the pointer has
-                // already moved past the drag threshold.
-                let press_pos = ui.input(|i| i.pointer.press_origin());
-                let press_hit = press_pos.and_then(|pos| {
-                    crate::ui::tracks::automation_instance_at(
-                        view,
-                        lane_grid_rect,
-                        instances,
-                        automation_library,
-                        pos,
-                    )
-                    .map(|(inst, clip, map)| (pos, inst, clip, map))
-                });
-                let point_press: Option<(u64, u64, bool)> =
-                    press_hit.as_ref().and_then(|(pos, inst, clip, map)| {
-                        let beat_to_x = |t: f32| map.beat_to_x(t);
-                        let value_to_y = |v: f32| map.value_to_y(v);
-                        if let Some(hit) = crate::ui::automation_ui::classify_automation_press(
-                            clip.editable_points(),
-                            map.window(),
-                            &beat_to_x,
-                            &value_to_y,
-                            Some(*pos),
-                        ) {
-                            return Some((inst.id, hit.point_id, false));
-                        }
-                        crate::ui::automation_ui::end_point_near(
-                            clip.editable_points(),
-                            map.window(),
-                            &beat_to_x,
-                            &value_to_y,
-                            Some(*pos),
-                        )
-                        .map(|point_id| (inst.id, point_id, true))
-                    });
-                ui.memory_mut(|m| m.data.insert_temp(point_drag_id, point_press));
-                if point_press.is_none() {
-                    let segment_press: Option<(u64, u64)> =
-                        press_hit.as_ref().and_then(|(pos, inst, clip, map)| {
-                            let beat_to_x = |t: f32| map.beat_to_x(t);
-                            let value_to_y = |v: f32| map.value_to_y(v);
-                            let near_curve = crate::ui::automation_ui::curve_distance(
-                                clip.editable_points(),
-                                &beat_to_x,
-                                &value_to_y,
-                                *pos,
-                            ) <= crate::ui::automation_ui::LANE_LINE_HIT_DISTANCE;
-                            near_curve
-                                .then(|| {
-                                    crate::ui::automation_ui::segment_at(
-                                        clip.editable_points(),
-                                        map.window(),
-                                        map.x_to_beat(pos.x),
-                                    )
-                                })
-                                .flatten()
-                                .map(|left_point_id| (inst.id, left_point_id))
-                        });
-                    ui.memory_mut(|m| m.data.insert_temp(segment_drag_id, segment_press));
-                    if segment_press.is_none() {
-                        // Priority 4: the plain whole-instance body drag.
-                        ui.memory_mut(|m| {
-                            m.data.insert_temp(automation_drag_id, None::<(u64, f32)>)
-                        });
-                        if let Some(pos) = press_pos {
-                            let press_beat = view.x_to_beat(lane_grid_rect, pos.x);
-                            if let Some(id) = crate::ui::tracks::hit_test_body(
-                                instances,
-                                press_beat,
-                                |inst: &crate::AutomationClipInstance| {
-                                    inst.effective_length(automation_library)
-                                },
-                            ) {
-                                if let Some(inst) = instances.iter().find(|c| c.id == id) {
-                                    ui.memory_mut(|m| {
-                                        m.data.insert_temp(
-                                            automation_drag_id,
-                                            Some((id, press_beat - inst.start_beat)),
-                                        )
-                                    });
-                                }
-                            }
-                        }
-                    } else {
-                        ui.memory_mut(|m| {
-                            m.data.insert_temp(automation_drag_id, None::<(u64, f32)>)
-                        });
-                    }
-                } else {
-                    ui.memory_mut(|m| m.data.insert_temp(segment_drag_id, None::<(u64, u64)>));
-                    ui.memory_mut(|m| m.data.insert_temp(automation_drag_id, None::<(u64, f32)>));
-                }
-            }
-
-            let click = crate::ui::tracks::lane_click(
-                ui,
-                lane_response.id,
-                &lane_response,
+            // The lane's clicks, drags and eraser are the Tracks lane's own gestures; the app
+            // applies the actions after the window loop.
+            let geo = crate::ui::tracks::LaneGeometry {
                 view,
-                lane_grid_rect,
-                *grid_division,
-                |beat| {
-                    crate::ui::tracks::hit_test_body(
-                        instances,
-                        beat,
-                        |inst: &crate::AutomationClipInstance| {
-                            inst.effective_length(automation_library)
-                        },
-                    )
+                rect: lane_grid_rect,
+                library: automation_library,
+                grid: lane_grid,
+                snap: effective_snap,
+            };
+            let eraser = (lane_response.secondary_clicked()
+                && crate::ui::automation_ui::rmb_deletes(ui))
+            .then(|| ui.input(|i| i.pointer.interact_pos()))
+            .flatten()
+            .map(|pos| crate::ui::tracks::EraserStroke {
+                stroke: (pos, pos),
+                click: true,
+            });
+            result.automation_actions = crate::ui::tracks::automation_lane_gestures(
+                ui,
+                &lane_response,
+                &crate::lane_owner::LaneOwner::MidiLane {
+                    midi_clip_id,
+                    target,
                 },
+                instances,
+                &geo,
+                eraser,
             );
-            if click.is_double() {
-                if let Some(pos) = ui.input(|i| i.pointer.interact_pos()) {
-                    if let Some((inst, clip, map)) = crate::ui::tracks::automation_instance_at(
-                        view,
-                        lane_grid_rect,
-                        instances,
-                        automation_library,
-                        pos,
-                    ) {
-                        match crate::ui::tracks::classify_automation_double_click(
-                            clip,
-                            &map,
-                            pos,
-                            crate::ui::tracks::automation_point_snap(
-                                lane_grid,
-                                effective_snap,
-                                inst,
-                            ),
-                        ) {
-                            crate::ui::tracks::AutomationDoubleClickOutcome::AddPoint {
-                                time_beats,
-                                value,
-                            } => {
-                                result.automation_point_edit =
-                                    Some(crate::ui::tracks::AutomationPointEdit::Insert {
-                                        clip_id: inst.clip_id,
-                                        time_beats,
-                                        value,
-                                    });
-                            }
-                            crate::ui::tracks::AutomationDoubleClickOutcome::OpenEditor => {
-                                result.open_automation_editor_for = Some(inst.clip_id);
-                            }
-                        }
-                    }
-                }
-            } else if click.is_single() {
-                if let Some(pos) = ui.input(|i| i.pointer.interact_pos()) {
-                    let beat = view.x_to_beat(lane_grid_rect, pos.x).max(0.0);
-                    if crate::ui::tracks::hit_test_body(
-                        instances,
-                        beat,
-                        |inst: &crate::AutomationClipInstance| {
-                            inst.effective_length(automation_library)
-                        },
-                    )
-                    .is_none()
-                    {
-                        result.place_new_automation_at = Some(beat);
-                    }
-                }
-            }
-            if lane_response.secondary_clicked() && crate::ui::automation_ui::rmb_deletes(ui) {
-                if let Some(pos) = ui.input(|i| i.pointer.interact_pos()) {
-                    let beat = view.x_to_beat(lane_grid_rect, pos.x);
-                    // An interior point under the click deletes just that
-                    // point; otherwise the existing meaning (remove the
-                    // whole placement).
-                    let point_hit = crate::ui::tracks::automation_instance_at(
-                        view,
-                        lane_grid_rect,
-                        instances,
-                        automation_library,
-                        pos,
-                    )
-                    .and_then(|(inst, clip, map)| {
-                        let beat_to_x = |t: f32| map.beat_to_x(t);
-                        let value_to_y = |v: f32| map.value_to_y(v);
-                        crate::ui::automation_ui::interior_point_near(
-                            clip.editable_points(),
-                            &beat_to_x,
-                            &value_to_y,
-                            pos,
-                            crate::ui::automation_ui::LANE_POINT_HIT_RADIUS,
-                        )
-                        .map(|point_id| (inst.clip_id, point_id))
-                    });
-                    if let Some((clip_id, point_id)) = point_hit {
-                        result.automation_point_edit =
-                            Some(crate::ui::tracks::AutomationPointEdit::Delete {
-                                clip_id,
-                                point_id,
-                            });
-                    } else if let Some(id) = crate::ui::tracks::hit_test_body(
-                        instances,
-                        beat,
-                        |inst: &crate::AutomationClipInstance| {
-                            inst.effective_length(automation_library)
-                        },
-                    ) {
-                        result.remove_automation_instance = Some(id);
-                    }
-                }
-            }
-
-            if lane_response.dragged_by(egui::PointerButton::Primary) {
-                if let Some(Some((instance_id, point_id, value_only))) =
-                    ui.memory(|m| m.data.get_temp::<Option<(u64, u64, bool)>>(point_drag_id))
-                {
-                    // Priority 1: an interior or end point drag in
-                    // progress, recomputed fresh each frame from the
-                    // grabbed instance's current geometry.
-                    if let Some(pos) = ui.input(|i| i.pointer.interact_pos()) {
-                        if let Some(inst) = instances.iter().find(|c| c.id == instance_id) {
-                            if let Some(clip_rect) = crate::ui::tracks::automation_instance_rect(
-                                view,
-                                lane_grid_rect,
-                                inst,
-                                automation_library,
-                            ) {
-                                let map = crate::ui::tracks::AutomationLaneMap::new(
-                                    clip_rect,
-                                    inst.trim_start,
-                                    inst.effective_length(automation_library),
-                                );
-                                let value = crate::ui::automation_ui::snap_value(
-                                    map.y_to_value(pos.y),
-                                    effective_snap,
-                                );
-                                result.automation_point_edit = Some(if value_only {
-                                    crate::ui::tracks::AutomationPointEdit::MoveValueOnly {
-                                        clip_id: inst.clip_id,
-                                        point_id,
-                                        value,
-                                        first_frame: lane_response
-                                            .drag_started_by(egui::PointerButton::Primary),
-                                    }
-                                } else {
-                                    let time_beats = crate::ui::automation_ui::snap_time(
-                                        map.x_to_beat(pos.x),
-                                        crate::ui::tracks::automation_point_snap(
-                                            lane_grid,
-                                            effective_snap,
-                                            inst,
-                                        ),
-                                    );
-                                    crate::ui::tracks::AutomationPointEdit::Move {
-                                        clip_id: inst.clip_id,
-                                        point_id,
-                                        time_beats,
-                                        value,
-                                        first_frame: lane_response
-                                            .drag_started_by(egui::PointerButton::Primary),
-                                    }
-                                });
-                            }
-                        }
-                    }
-                } else if let Some(Some((instance_id, left_point_id))) =
-                    ui.memory(|m| m.data.get_temp::<Option<(u64, u64)>>(segment_drag_id))
-                {
-                    // Priority 3: bending a segment's tension by dragging
-                    // the curve itself, reusing the editor's own `bend_
-                    // segment` so the mouse-follows-slope direction rule
-                    // holds here too.
-                    if let Some(inst) = instances.iter().find(|c| c.id == instance_id) {
-                        if let Some(clip_rect) = crate::ui::tracks::automation_instance_rect(
-                            view,
-                            lane_grid_rect,
-                            inst,
-                            automation_library,
-                        ) {
-                            let map = crate::ui::tracks::AutomationLaneMap::new(
-                                clip_rect,
-                                inst.trim_start,
-                                inst.effective_length(automation_library),
-                            );
-                            let delta_y_px = ui.input(|i| i.pointer.delta().y);
-                            result.automation_point_edit =
-                                Some(crate::ui::tracks::AutomationPointEdit::Bend {
-                                    clip_id: inst.clip_id,
-                                    left_point_id,
-                                    delta_y_px,
-                                    height_px: map.usable_height(),
-                                    first_frame: lane_response
-                                        .drag_started_by(egui::PointerButton::Primary),
-                                });
-                        }
-                    }
-                } else if let Some((id, grab_offset_beats)) = ui
-                    .memory(|m| m.data.get_temp::<Option<(u64, f32)>>(automation_drag_id))
-                    .flatten()
-                {
-                    // Priority 4: the plain whole-instance move.
-                    if let Some(pos) = ui.input(|i| i.pointer.interact_pos()) {
-                        let new_start =
-                            (view.x_to_beat(lane_grid_rect, pos.x) - grab_offset_beats).max(0.0);
-                        if let Some(l) = automation_lanes.iter_mut().find(|l| l.target == target) {
-                            if let Some(inst) = l.instances.iter_mut().find(|c| c.id == id) {
-                                inst.start_beat = new_start;
-                            }
-                        }
-                    }
-                }
-            }
-            if lane_response.drag_stopped() {
-                ui.memory_mut(|m| m.data.remove::<Option<(u64, u64, bool)>>(point_drag_id));
-                ui.memory_mut(|m| m.data.remove::<Option<(u64, u64)>>(segment_drag_id));
-                ui.memory_mut(|m| m.data.remove::<Option<(u64, f32)>>(automation_drag_id));
-            }
         }
     }
 }
@@ -3062,6 +2744,7 @@ pub fn draw_panel(
             default_velocity: &mut *default_velocity,
             grid_division: &mut *grid_division,
             snap_enabled: &mut *snap_enabled,
+            midi_clip_id: clip.id,
             automation_lanes: &mut *automation_lanes,
             lower_lane: &mut *lower_lane,
             automation_library,

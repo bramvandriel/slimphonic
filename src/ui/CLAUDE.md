@@ -145,6 +145,7 @@ Paths are relative to `src/`.
 | `ui/tracks/row.rs` | One Tracks-pane row: background, the lane's frame and painted contents, whole-row drop and reorder checks (`RowCtx`, `will_record`), the shared take box. |
 | `ui/tracks/lane_gestures.rs` | What a press, drag and release on a track's lane does: clicks, the eraser, clip/fade/stretch drags, the hover cursor. |
 | `ui/tracks/automation_lane.rs` | The automation lane: point snapping, `AutomationLaneMap`, instance rects, double-click and point-edit decisions, `draw_automation_instances`. |
+| `ui/tracks/automation_lane_gestures.rs` | The owner-free gestures on placed automation clips (`automation_lane_gestures`: clicks, eraser, point/curve/edge/body drags in, `LaneAction`s out); the Tracks lane (`lane_gestures.rs`'s `automation_lane`) and the piano roll's clip-bound lane (`SlimphonicApp::apply_midi_lane_actions`) both call it. |
 | `ui/tracks/drop_zones.rs` | Where a drag lands: `row_drop_target`, `TracksRow`/`TracksDropZone`, the drop areas and hints below the last track. |
 | `ui/tracks/header.rs` | A track's header, whole: `draw_row_header`, name button and its menus, input knobs, mute/solo, fold triangle, height buttons, row colours, armed pulse, separator, instrument picker. |
 | `ui/tracks/hit_test.rs` | What a press lands on: `lane_click`, `hit_test_body`/`hit_test_edges`, `classify_press`, edge grabs, `select_or_open`, `finish_box_select`. |
@@ -159,6 +160,7 @@ Paths are relative to `src/`.
 | `ui/tracks/central_panel_smoke_tests/lane_clicks_and_fades.rs` | Test-only: empty-lane clicks and the browser tab, mute/group row painting, rename keys, fade and stretch handles. |
 | `ui/tracks/central_panel_smoke_tests/layout_drops_and_row_drag.rs` | Test-only: separator and zone layout, drops onto lanes, input knobs, row multi-selection and row drags. |
 | `ui/tracks/central_panel_smoke_tests/placements_and_menus.rs` | Test-only: placement delete/erase/menu gestures and the name menus. |
+| `ui/tracks/automation_lane_gestures_tests.rs` | Test-only: the shared automation-lane gestures through real input, the piano roll's lane included (Ctrl+drag copy, trims, same actions as the Tracks lane). |
 | `ui/tracks/crossfade_drawing_tests.rs` | Test-only: the complement fade drawn under an overlapping clip. |
 | `ui/tracks/groovebox_pattern_wins_tests.rs` | Test-only: a Groovebox track's clips draw dimmed while its Play runs. |
 | `ui/tracks/lane_click_tests.rs` | Test-only: what counts as a double click in a lane. |

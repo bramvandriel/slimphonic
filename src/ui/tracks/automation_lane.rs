@@ -194,19 +194,11 @@ pub(crate) fn classify_automation_double_click(
     }
 }
 
-/// One in-place edit to an automation library clip's own point list,
-/// collected during the row loop (which holds `&mut self.tracks`) and
-/// applied after it through a thin `SlimphonicApp` method
-/// (`app_automation.rs`) -- the same deferred-action shape every other
-/// lane mutation in this file already uses (`StyleGuideAndTips.md`
-/// section 16). `Move`'s `first_frame` marks a drag's first frame, the
-/// only one that pushes undo/history (`lane_response.drag_started()`).
-/// `pub(crate)`: `piano_roll.rs`'s clip-bound automation lane collects
-/// the exact same variants and hands them back to `ui/tracks.rs`'s own
-/// per-frame loop to apply, through the identical `SlimphonicApp`
-/// methods -- a lane edit means the same thing regardless of whether
-/// the lane belongs to a track or a MIDI clip, since every variant here
-/// only ever names a library `clip_id`, never a track or placement.
+/// One in-place edit to an automation library clip's own point list, returned by the lane
+/// gestures and applied through `SlimphonicApp::apply_automation_point_edit` (a lane edit
+/// means the same on a track or in a MIDI clip: each names a library `clip_id`). `first_frame`
+/// marks a drag's first frame, the only one that pushes undo/history.
+#[derive(Debug)]
 pub(crate) enum AutomationPointEdit {
     Insert {
         clip_id: u64,
@@ -231,10 +223,6 @@ pub(crate) enum AutomationPointEdit {
         point_id: u64,
         value: f32,
         first_frame: bool,
-    },
-    Delete {
-        clip_id: u64,
-        point_id: u64,
     },
     /// A segment-bend drag on the curve itself, priority 3 of 4 (`plans/
     /// 20260919.WaveformLodAndInlineAutomation.md` Part C). `first_frame`

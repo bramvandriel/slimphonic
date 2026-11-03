@@ -2222,7 +2222,13 @@ mod name_lane_target_tests {
             .id;
         app.mark_saved();
         let steps = app.app_undo_stack.len();
-        app.remove_midi_clip_automation_instance(id, instance);
+        app.remove_automation_instance(
+            &crate::lane_owner::LaneOwner::MidiLane {
+                midi_clip_id: id,
+                target: MidiAutomationTarget::Cc(74),
+            },
+            instance,
+        );
         assert_eq!(app.app_undo_stack.len(), steps + 1);
         assert!(app.has_unsaved_work());
         app.undo();

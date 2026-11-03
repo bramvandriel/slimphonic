@@ -347,7 +347,17 @@ pub(super) fn draw_track_lane(
     }
     let ids = LaneIds::new(&lane_response);
     lane_hover_cursor(ui, track, lane_rect, &lane_response, &ids, row);
-    lane_clicks(ui, i, track, lane_rect, &lane_response, row);
+    let automation_click = (track.lane_clip_kind() == ClipKind::Automation)
+        .then(|| automation_lane(ui, i, track, lane_rect, &lane_response, row));
+    lane_clicks(
+        ui,
+        i,
+        track,
+        lane_rect,
+        &lane_response,
+        automation_click,
+        row,
+    );
     lane_eraser(i, track, lane_rect, row);
     lane_drag_start(ui, i, track, lane_rect, &lane_response, &ids, row);
     lane_drag_continue(ui, track, lane_rect, &lane_response, &ids, row);

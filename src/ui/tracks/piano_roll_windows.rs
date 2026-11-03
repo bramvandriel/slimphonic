@@ -161,15 +161,9 @@ impl SlimphonicApp {
         // Clip-bound automation's deferred actions: `piano_roll::draw_panel`
         // borrows one `MidiClip`, so anything needing id counters or other
         // fields is collected and applied after the loop.
-        let mut place_new_midi_clip_automation: Vec<(
-            u64,
-            crate::midi_clip::MidiAutomationTarget,
-            f32,
-        )> = Vec::new();
+        let mut midi_lane_actions: Vec<LaneAction> = Vec::new();
         // A generator editor's output, for the same reason: applied after the loop.
         let mut generator_outputs: Vec<(u64, generator_ui::WindowOutput)> = Vec::new();
-        let mut open_midi_automation_editor_for: Vec<u64> = Vec::new();
-        let mut remove_midi_automation_instance: Vec<(u64, u64)> = Vec::new();
         let mut ensure_default_midi_clip_automation: Vec<(
             u64,
             crate::midi_clip::MidiAutomationTarget,
@@ -347,17 +341,7 @@ impl SlimphonicApp {
                     if let Some(name) = panel_result.name_finalized {
                         finalized_renames.push((midi_id, name));
                     }
-                    if let Some(beat) = panel_result.place_new_automation_at {
-                        if let crate::midi_clip::LowerLane::Automation(target) = clip.lower_lane {
-                            place_new_midi_clip_automation.push((midi_id, target, beat));
-                        }
-                    }
-                    if let Some(id) = panel_result.open_automation_editor_for {
-                        open_midi_automation_editor_for.push(id);
-                    }
-                    if let Some(id) = panel_result.remove_automation_instance {
-                        remove_midi_automation_instance.push((midi_id, id));
-                    }
+                    midi_lane_actions.extend(panel_result.automation_actions);
                     if let Some(target) = panel_result.newly_selected_automation_target {
                         ensure_default_midi_clip_automation.push((midi_id, target));
                     }
@@ -414,17 +398,9 @@ impl SlimphonicApp {
             }
             self.apply_generator_window_output(clip_id, output);
         }
-        for (midi_id, target, beat) in place_new_midi_clip_automation {
-            self.add_midi_clip_automation_at(midi_id, target, beat, self.bar_beats());
-        }
+        self.apply_midi_lane_actions(midi_lane_actions);
         for (midi_id, target) in ensure_default_midi_clip_automation {
             self.ensure_default_midi_clip_automation(midi_id, target);
-        }
-        for id in open_midi_automation_editor_for {
-            self.open_editor(crate::editor_window::EditorWindow::Automation(id));
-        }
-        for (midi_id, instance_id) in remove_midi_automation_instance {
-            self.remove_midi_clip_automation_instance(midi_id, instance_id);
         }
         for id in closed_ids {
             self.close_piano_roll(id);

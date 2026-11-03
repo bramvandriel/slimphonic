@@ -7,7 +7,9 @@
 use crate::lane_owner::LaneOwner;
 use eframe::egui;
 
-use super::{hit_test_body, AutomationPointEdit, ColorPick, NewTrackDrop, PickedInstrument};
+use super::{
+    hit_test_body, AutomationPointEdit, ColorPick, EraserHit, NewTrackDrop, PickedInstrument,
+};
 use crate::app_clips::ClipInstanceCopy;
 use crate::audio_input::{InputChannels, InputSource};
 use crate::ui::TimelineView;
@@ -15,19 +17,6 @@ use crate::{
     ArmState, ClipKind, ClipRef, DragPayload, InstrumentKind, InstrumentSlot, SampleClipInstance,
     SlimphonicApp,
 };
-
-/// What the eraser stroke crossed on a lane this frame (`app_eraser.rs`).
-pub(super) enum EraserHit {
-    Instance {
-        track_idx: usize,
-        kind: ClipKind,
-        instance_id: u64,
-    },
-    Point {
-        clip_id: u64,
-        point_id: u64,
-    },
-}
 
 /// A placed clip's right-click menu (where right-click means the menu):
 /// which placement, where it opened, and the placement's rect for the
@@ -538,11 +527,11 @@ impl SlimphonicApp {
         for hit in eraser_hits {
             match hit {
                 EraserHit::Instance {
-                    track_idx,
+                    owner,
                     kind,
                     instance_id,
                 } => {
-                    self.erase_instance(&LaneOwner::Track(track_idx), kind, instance_id);
+                    self.erase_instance(&owner, kind, instance_id);
                 }
                 EraserHit::Point { clip_id, point_id } => {
                     self.erase_automation_point(clip_id, point_id)
@@ -585,50 +574,7 @@ impl SlimphonicApp {
             self.status_message = fade_status;
         }
         if let Some(edit) = automation_point_edit {
-            match edit {
-                AutomationPointEdit::Insert {
-                    clip_id,
-                    time_beats,
-                    value,
-                } => {
-                    self.insert_automation_point(clip_id, time_beats, value);
-                }
-                AutomationPointEdit::Move {
-                    clip_id,
-                    point_id,
-                    time_beats,
-                    value,
-                    first_frame,
-                } => {
-                    self.move_automation_point(clip_id, point_id, time_beats, value, first_frame);
-                }
-                AutomationPointEdit::MoveValueOnly {
-                    clip_id,
-                    point_id,
-                    value,
-                    first_frame,
-                } => {
-                    self.move_automation_point_value_only(clip_id, point_id, value, first_frame);
-                }
-                AutomationPointEdit::Delete { clip_id, point_id } => {
-                    self.delete_automation_point(clip_id, point_id);
-                }
-                AutomationPointEdit::Bend {
-                    clip_id,
-                    left_point_id,
-                    delta_y_px,
-                    height_px,
-                    first_frame,
-                } => {
-                    self.bend_automation_segment(
-                        clip_id,
-                        left_point_id,
-                        delta_y_px,
-                        height_px,
-                        first_frame,
-                    );
-                }
-            }
+            self.apply_automation_point_edit(edit);
         }
         if let Some((track_idx, new_id, copy)) = duplicate_to_create {
             self.finish_duplicate_clip_instance(&LaneOwner::Track(track_idx), new_id, copy);

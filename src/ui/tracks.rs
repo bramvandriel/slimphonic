@@ -7,6 +7,7 @@ use eframe::egui;
 
 mod actions;
 mod automation_lane;
+mod automation_lane_gestures;
 mod drop_zones;
 pub(crate) mod fade_handles;
 mod header;
@@ -45,12 +46,16 @@ use crate::{
     HEADER_GUTTER_WIDTH, INPUT_KNOB_COL_WIDTH, INPUT_KNOB_GAP, INPUT_KNOB_SIZE, KNOB_SIZE,
     MUTE_COL_WIDTH, NAME_COL_WIDTH, NAME_MAX_CHARS, RULER_HEIGHT,
 };
+use actions::TracksPaneActions;
 pub(crate) use actions::{ClipMenu, LaneMenu};
-use actions::{EraserHit, TracksPaneActions};
 pub(crate) use automation_lane::{
     automation_instance_at, automation_instance_rect, automation_point_snap,
     classify_automation_double_click, draw_automation_instances, AutomationDoubleClickOutcome,
     AutomationLaneMap, AutomationPointEdit,
+};
+pub(crate) use automation_lane_gestures::{
+    automation_lane_gestures, on_curve, point_grab, EraserHit, EraserStroke, LaneAction,
+    LaneGeometry,
 };
 pub(crate) use fade_handles::{FadeEdit, GainEdit};
 pub(crate) use header::track_color;
@@ -961,3 +966,6 @@ mod lane_click_tests;
 
 #[cfg(test)]
 mod name_pill_tests;
+
+#[cfg(test)]
+mod automation_lane_gestures_tests;
