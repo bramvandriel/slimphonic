@@ -79,7 +79,11 @@ impl TransportStamps {
             };
         let elapsed_ns = now_ns as i128 - anchor_ns as i128;
         let samples = anchor_sample as f64 + elapsed_ns as f64 * rate as f64 / 1e9;
-        Some(samples.max(0.0) / rate.max(1) as f64 / 60.0 * tempo_bpm as f64)
+        Some(crate::time::beat_at_frame(
+            samples.max(0.0),
+            tempo_bpm as f64,
+            rate.max(1) as f64,
+        ))
     }
 }
 
@@ -296,7 +300,7 @@ pub(crate) fn record_offset_frames(offset_us: i64, rate: u32) -> i64 {
 
 /// `samples` of song time at `rate` and `tempo_bpm`, in beats.
 pub(crate) fn song_samples_to_beats(samples: u64, rate: u32, tempo_bpm: f32) -> f32 {
-    (samples as f64 / rate.max(1) as f64 * tempo_bpm as f64 / 60.0) as f32
+    crate::time::beat_at_frame(samples as f64, tempo_bpm as f64, rate.max(1) as f64) as f32
 }
 
 #[cfg(test)]

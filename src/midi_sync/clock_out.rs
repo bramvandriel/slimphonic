@@ -56,14 +56,33 @@ pub(crate) struct ClockBlock {
 
 impl ClockBlock {
     fn beats(&self, sample: i64) -> f64 {
-        sample as f64 / self.sample_rate / 60.0 * self.tempo
+        crate::time::beat_at_frame(sample as f64, self.tempo, self.sample_rate)
     }
 
-    /// Tick `k`'s song-time sample, truncated like `audio::beats_to_sample`
-    /// does for notes. Multiplied out before the one division, so a tick
-    /// that falls exactly on a sample isn't truncated one short.
+    /// Tick `k`'s song-time sample, rounded like every position
+    /// (`time::frame_at_tick`).
     fn tick_sample(&self, k: i64) -> i64 {
-        (k as f64 * 60.0 * self.sample_rate / (PPQN as f64 * self.tempo)) as i64
+        crate::time::frame_at_tick(k, PPQN, self.tempo, self.sample_rate)
+    }
+
+    /// The first sixteenth whose tick is at or after `sample`. Positions are rounded to the
+    /// nearest frame, so `sample` can sit a fraction of a frame past its exact beat: the
+    /// beat grid alone would skip a sixteenth that lands on `sample`.
+    fn sixteenth_at_or_after(&self, sample: i64) -> i64 {
+        let mut s = sixteenths_at_or_after(self.beats(sample));
+        while s > 0 && self.tick_sample((s - 1) * TICKS_PER_SIXTEENTH) >= sample {
+            s -= 1;
+        }
+        s
+    }
+
+    /// The last sixteenth whose tick is at or before `sample` (see above).
+    fn sixteenth_at_or_before(&self, sample: i64) -> i64 {
+        let mut s = sixteenths_at_or_before(self.beats(sample));
+        while s < MAX_SPP && self.tick_sample((s + 1) * TICKS_PER_SIXTEENTH) <= sample {
+            s += 1;
+        }
+        s
     }
 }
 
@@ -123,7 +142,7 @@ impl ClockGenerator {
                 self.pending = None;
             }
             if b.seeked {
-                let spp = sixteenths_at_or_before(b.beats(b.base_sample as i64));
+                let spp = b.sixteenth_at_or_before(b.base_sample as i64);
                 emit(0, ClockMessage::SongPosition(spp as u16));
             }
             self.prev_end_beats = None;
@@ -140,20 +159,20 @@ impl ClockGenerator {
         let two_samples = b.beats(2);
         if !self.running {
             self.running = true;
-            self.relocate(start_beats, true, 0, emit);
+            self.relocate(b, start, true, 0, emit);
         } else if b.wrap_at == Some(0)
             || b.seeked
             || self
                 .prev_end_beats
                 .is_none_or(|end| (end - start_beats).abs() > two_samples)
         {
-            self.relocate(start_beats, false, 0, emit);
+            self.relocate(b, start, false, 0, emit);
         }
         let end = match b.wrap_at {
             Some(w) if w > 0 => {
                 let w = w as usize;
                 self.ticks(b, start, w, 0, emit);
-                self.relocate(b.beats(loop_start), false, w as u32, emit);
+                self.relocate(b, loop_start, false, w as u32, emit);
                 self.ticks(b, loop_start, frames - w, w as u32, emit);
                 loop_start + (frames - w) as i64
             }
@@ -165,15 +184,16 @@ impl ClockGenerator {
         self.prev_end_beats = Some(b.beats(end));
     }
 
-    /// Moves the receiver to `beats` (see the type's doc).
+    /// Moves the receiver to song-time `sample` (see the type's doc).
     fn relocate(
         &mut self,
-        beats: f64,
+        b: &ClockBlock,
+        sample: i64,
         fresh_start: bool,
         frame: u32,
         emit: &mut impl FnMut(u32, ClockMessage),
     ) {
-        let sixteenth = sixteenths_at_or_after(beats);
+        let sixteenth = b.sixteenth_at_or_after(sample);
         self.next_tick = sixteenth * TICKS_PER_SIXTEENTH;
         if fresh_start && sixteenth == 0 {
             self.pending = Some(ClockMessage::Start);

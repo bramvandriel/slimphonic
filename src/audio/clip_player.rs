@@ -204,7 +204,6 @@ fn play_run(
 ) {
     let frames = (out.len() / channels) as i64;
     let to = from + frames;
-    let seconds_per_beat = 60.0 / timing.tempo64;
     let at_resolved_tempo = timing.tempo64 == schedule.tempo_bpm;
 
     // The topmost clips that overlap the run, top-down.
@@ -221,7 +220,7 @@ fn play_run(
             (clip.start_frame, clip.len_frames)
         } else {
             let frame = |beat: f64| {
-                ((beat * seconds_per_beat * timing.sr64).round() as i64)
+                crate::time::frame_at_beat(beat, timing.tempo64, timing.sr64)
                     .clamp(-MAX_CLIP_FRAMES, MAX_CLIP_FRAMES)
             };
             let start = frame(clip.start_beat);

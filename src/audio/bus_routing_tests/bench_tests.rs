@@ -783,8 +783,8 @@ fn bench_note_scan() {
             for track in &tracks {
                 let notes = track.midi_notes.current().expect("published");
                 for n in notes.notes() {
-                    let start = beats_to_sample(n.start_beat as f64, 120.0, 48_000.0);
-                    let end = beats_to_sample(n.end_beat(), 120.0, 48_000.0);
+                    let start = crate::time::frame_at_beat(n.start_beat as f64, 120.0, 48_000.0);
+                    let end = crate::time::frame_at_beat(n.end_beat(), 120.0, 48_000.0);
                     let onset = start >= *base && start < seg_end;
                     let spans = start < *base && end > *base && !track.is_note_active(n.note);
                     hits += (onset || spans) as usize;

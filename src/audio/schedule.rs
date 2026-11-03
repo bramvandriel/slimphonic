@@ -2,6 +2,7 @@
 //! scheduling `mix_callback` runs over them.
 
 use super::*;
+use crate::time::{floor_frame_at_beat, frame_at_beat};
 
 mod placed_notes;
 pub use placed_notes::*;
@@ -75,10 +76,11 @@ impl<N: NoteSpan> SortedNotes<N> {
 
     /// A slice holding every note that can start in `[seg_start, seg_end)`
     /// or still sound at `seg_start` (samples, at `tempo`/`sr`), plus some
-    /// that do neither, which the caller's own checks skip. Since
-    /// `beats_to_sample` is monotonic, a note before the slice ends before
-    /// `seg_start` (so it neither starts in the segment nor spans it), and
-    /// one after it starts at or past `seg_end`.
+    /// that do neither, which the caller's own checks skip. The bounds are
+    /// floors, a superset of the rounded positions the caller tests with
+    /// (`time.rs`): a rounded frame is at most one above its floor, so a note
+    /// before the slice ends before `seg_start` (it neither starts in the
+    /// segment nor spans it), and one after it starts at or past `seg_end`.
     #[cfg(test)]
     pub(super) fn in_segment(&self, seg_start: i64, seg_end: i64, tempo: f64, sr: f64) -> &[N] {
         let range = self.segment_range(seg_start, seg_end, tempo, sr);
@@ -95,20 +97,12 @@ impl<N: NoteSpan> SortedNotes<N> {
     ) -> std::ops::Range<usize> {
         let lo = self
             .max_end_beats
-            .partition_point(|&end| beats_to_sample(end, tempo, sr) < seg_start);
+            .partition_point(|&end| floor_frame_at_beat(end, tempo, sr) + 1 < seg_start);
         let hi = self
             .notes
-            .partition_point(|n| beats_to_sample(n.start_beat() as f64, tempo, sr) < seg_end);
+            .partition_point(|n| floor_frame_at_beat(n.start_beat() as f64, tempo, sr) < seg_end);
         lo..hi
     }
-}
-
-/// Beats to an absolute sample index, in `f64`: `f32` loses sample
-/// precision past 2^24 samples (about six minutes at 48kHz), which
-/// would silently undo sample-accurate scheduling on a long song.
-/// Truncates, matching the block-boundary comparisons around it.
-pub(crate) fn beats_to_sample(beats: f64, tempo_bpm: f64, sample_rate: f64) -> i64 {
-    (beats / tempo_bpm * 60.0 * sample_rate) as i64
 }
 
 /// Where an absolute sample index lands inside the current block, for
@@ -292,8 +286,8 @@ pub(super) fn schedule_segment(
         let notes = &placed.notes;
         for idx in notes.segment_range(seg_start, seg_end, tempo64, sr64) {
             let note = &notes.notes[idx];
-            let start_sample = beats_to_sample(note.start_beat as f64, tempo64, sr64);
-            let end_sample = beats_to_sample(
+            let start_sample = frame_at_beat(note.start_beat as f64, tempo64, sr64);
+            let end_sample = frame_at_beat(
                 note.start_beat as f64 + note.length_beats as f64,
                 tempo64,
                 sr64,
@@ -395,7 +389,7 @@ impl PointStream<'_> {
             let point = &placed.points[i as usize];
             let offset = self
                 .segment
-                .offset_of(beats_to_sample(point.beat, self.tempo, self.sr));
+                .offset_of(frame_at_beat(point.beat, self.tempo, self.sr));
             if before.is_some_and(|b| offset >= b) {
                 break;
             }
@@ -403,7 +397,7 @@ impl PointStream<'_> {
             let Some(note) = placed.notes.notes.get(point.note_idx as usize) else {
                 continue;
             };
-            let end = beats_to_sample(
+            let end = frame_at_beat(
                 note.start_beat as f64 + note.length_beats as f64,
                 self.tempo,
                 self.sr,
@@ -549,7 +543,7 @@ impl LoopSamples {
         sr: f64,
         frames: usize,
     ) -> Self {
-        let song_end = beats_to_sample(song_end_beats, tempo, sr).max(0) as u64;
+        let song_end = frame_at_beat(song_end_beats, tempo, sr).max(0) as u64;
         let whole_song = Self {
             start: 0,
             end: song_end,
@@ -563,8 +557,8 @@ impl LoopSamples {
         if !(rs.is_finite() && re.is_finite() && rs >= 0.0 && re > rs) {
             return whole_song;
         }
-        let start = beats_to_sample(rs as f64, tempo, sr).max(0) as u64;
-        let end = beats_to_sample(re as f64, tempo, sr).max(0) as u64;
+        let start = frame_at_beat(rs as f64, tempo, sr).max(0) as u64;
+        let end = frame_at_beat(re as f64, tempo, sr).max(0) as u64;
         if end < start + frames as u64 {
             return whole_song;
         }

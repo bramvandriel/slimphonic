@@ -358,7 +358,7 @@ pub(crate) fn frozen_from_data(d: &project::FrozenData) -> Result<Frozen, String
 /// The most frames a render of that song can have: its end plus a ring-out
 /// allowance, at the file's rate.
 fn max_frames(d: &project::FrozenData) -> u64 {
-    let secs = d.song_end_beats / d.tempo * 60.0 + TAIL_ALLOWANCE_SECS;
+    let secs = crate::time::seconds_at_beat(d.song_end_beats, d.tempo) + TAIL_ALLOWANCE_SECS;
     (secs * d.sample_rate as f64).ceil() as u64
 }
 
@@ -858,7 +858,7 @@ impl SlimphonicApp {
                 continue;
             };
             let start_sample =
-                audio::beats_to_sample(frozen.start_beat, (tempo as f64).max(1.0), rate as f64)
+                crate::time::frame_at_beat(frozen.start_beat, (tempo as f64).max(1.0), rate as f64)
                     .max(0) as u64;
             let current = self.freeze.published.get(&id).is_some_and(|p| {
                 p.handle == handle_key

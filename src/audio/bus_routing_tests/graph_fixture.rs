@@ -365,15 +365,15 @@ const BLOCKS: usize = 16;
 /// cycle the fixture builds, a muted source) began to read as silence
 /// instead of its last block.
 const GOLDEN: [(usize, usize, u64); 9] = [
-    (64, 1, 0x8f7c8ed1f7e83443),
-    (64, 2, 0xc04c81e26ecd4073),
-    (64, 4, 0xc88793bd0e12f968),
-    (256, 1, 0x2322502cda473f86),
-    (256, 2, 0x583c1868c956b4c9),
-    (256, 4, 0x7adf63dc98a86919),
-    (3000, 1, 0x223c17ff76733da3),
-    (3000, 2, 0x431490e29b540f0d),
-    (3000, 4, 0x01fd72f1ac2d2a30),
+    (64, 1, 0x094c2d79d787cc62),
+    (64, 2, 0x8d60978313733419),
+    (64, 4, 0x52acf1e39ffea078),
+    (256, 1, 0x24ebd94f2ac515e8),
+    (256, 2, 0xda3c7b8ff773d4c5),
+    (256, 4, 0xb18d7e751488d5fb),
+    (3000, 1, 0x4297aac78707d05e),
+    (3000, 2, 0xc021f71a173b6942),
+    (3000, 4, 0x0cbee67f14385b92),
 ];
 
 /// Blocks per seed: 16, but long blocks get fewer so a debug build stays

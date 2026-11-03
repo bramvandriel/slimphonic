@@ -6,6 +6,7 @@
 //! range. [`crop_track_render`] then cuts a finished file down to its audible
 //! stretch on beat lines.
 
+use crate::time::{beat_at_frame, frame_at_beat};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
@@ -198,18 +199,19 @@ fn crop_to(
         return Ok(None);
     };
     let rate = source.sample_rate;
-    let frames_per_beat = 60.0 * rate as f64 / tempo.max(1.0);
+    let (bpm, sr) = (tempo.max(1.0), rate as f64);
     // A beat of the meter in quarter-note beats.
     let unit = 4.0 / meter_denominator.max(1) as f64;
     // A frame covers [n, n + 1): judge its middle, so a frame sitting on a
     // beat line rounds to that line, not the one before.
-    let start_beat = (((range_start_beat + (first as f64 + 0.5) / frames_per_beat) / unit).floor()
-        * unit)
-        .max(range_start_beat);
-    let end_beat = ((range_start_beat + (end as f64 - 0.5) / frames_per_beat) / unit).ceil() * unit;
-    let start_frame =
-        (((start_beat - range_start_beat) * frames_per_beat).round() as u64).min(first);
-    let end_frame = (((end_beat - range_start_beat) * frames_per_beat).round() as u64).max(end);
+    let start_beat =
+        (((range_start_beat + beat_at_frame(first as f64 + 0.5, bpm, sr)) / unit).floor() * unit)
+            .max(range_start_beat);
+    let end_beat =
+        ((range_start_beat + beat_at_frame(end as f64 - 0.5, bpm, sr)) / unit).ceil() * unit;
+    let from_start = |beat: f64| frame_at_beat(beat - range_start_beat, bpm, sr).max(0) as u64;
+    let start_frame = from_start(start_beat).min(first);
+    let end_frame = from_start(end_beat).max(end);
     let frames = end_frame - start_frame;
 
     let mut out = wav_writer::WavFile::create(tmp, 2, rate)

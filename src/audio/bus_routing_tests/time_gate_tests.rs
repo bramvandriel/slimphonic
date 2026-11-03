@@ -23,6 +23,8 @@ use crate::thread_pool::ThreadPool;
 use std::fmt;
 use std::sync::atomic::AtomicU32;
 
+mod compare;
+
 const RATE: u64 = 48_000;
 /// Block sizes, cycled: odd ones so block edges fall everywhere in the song.
 const BLOCK_SIZES: [usize; 6] = [256, 480, 177, 1024, 64, 333];
@@ -1065,10 +1067,10 @@ fn counts(events: &[Ev]) -> std::collections::BTreeMap<&'static str, usize> {
     by_kind
 }
 
-/// Per project (midi, clips, loop): the hash of the event log and of the audio, recorded from
-/// the engine as it is today.
-const EVENT_HASHES: [u64; 3] = [0x0e315afa72c175e5, 0x5201a1b34d978e9d, 0x68902dd3e99d801a];
-const AUDIO_HASHES: [u64; 3] = [0x54d19718359ad915, 0x2300fa1d89adcf91, 0x2ccc41f400b3e799];
+/// Per project (midi, clips, loop): the hash of the event log and of the audio, pinned after
+/// the move onto `time.rs` (plan Z1a); `compare_time_gate_logs` shows what that moved.
+const EVENT_HASHES: [u64; 3] = [0x146ad2d7ef13011e, 0x5201a1b34d978e9d, 0x06c6eade9c5cd43b];
+const AUDIO_HASHES: [u64; 3] = [0xdb2febac9edeed1d, 0x2300fa1d89adcf91, 0x6390f8e4f233d535];
 
 #[test]
 fn time_gate_event_logs_match() {

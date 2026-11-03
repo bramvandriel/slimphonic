@@ -804,7 +804,8 @@ impl AudioEngine {
         }
         let rate = self.sample_rate;
         let tempo = self.shared.tempo_bpm.get().max(1.0) as f64;
-        let to_sample = |beats: f64| beats_to_sample(beats, tempo, rate as f64).max(0) as u64;
+        let to_sample =
+            |beats: f64| crate::time::frame_at_beat(beats, tempo, rate as f64).max(0) as u64;
         let valid = job.start_beats.is_finite()
             && job.end_beats.is_finite()
             && job.start_beats >= 0.0

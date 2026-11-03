@@ -33,7 +33,8 @@ Recording and input capture: `src/audio_input/CLAUDE.md`.
 | `audio/bus_routing_tests/realtime_safety_tests.rs` | Test-only: caught panics, dropout counters and no allocation on the audio thread. |
 | `audio/bus_routing_tests/reset_tests.rs` | Test-only: the reset handshake: a Stop resets every instrument, the acks the GUI waits for. |
 | `audio/bus_routing_tests/routing_tests.rs` | Test-only: the track graph: buses, fan-out, mute, edge gains, clipping, a reroute published with a removal. |
-| `audio/bus_routing_tests/time_gate_tests.rs` | Test-only: the time gate: three fixture projects (MIDI with expressions, sample clips, a loop range with tempo changes) with pinned hashes of their per-block event logs and renders, serial and parallel, the baseline for moving song-time arithmetic; `write_time_gate_logs` writes them out. |
+| `audio/bus_routing_tests/time_gate_tests.rs` | Test-only: the time gate: three fixture projects (MIDI with expressions, sample clips, a loop range with tempo changes) with pinned hashes of their per-block event logs and renders, serial and parallel, the gate for song-time arithmetic (re-pinned onto `time.rs` in Z1a); `write_time_gate_logs` writes them out. |
+| `audio/bus_routing_tests/time_gate_tests/compare.rs` | Test-only: `compare_time_gate_logs` (ignored), the difference report of the gate's logs and renders against a baseline written by `write_time_gate_logs` (`SLIMPHONIC_TIME_GATE_BASELINE=<dir>`): events by song frame, the plan's rounding rule checked, audio sample diffs. |
 | `audio/bus_routing_tests/transport_tests.rs` | Test-only: loop length, a seek with a tempo change, MIDI clock out, the block transport. |
 | `audio/bus_routing_tests/render_tests.rs` | Test-only: offline renders against the same engine on the fake backend: what is written, where it stops, the stream coming back. |
 | `audio/bus_routing_tests/sync_latency_tests.rs` | Test-only: tempo-synced effects and sidechains behind a path with latency. |
@@ -99,6 +100,11 @@ Rules that actually hold in this codebase, not just aspirations. "The audio
 thread" means the callback and the graph's workers alike ("The parallel track
 graph" below):
 
+- Song time (beats, seconds, frames) is converted only in `src/time.rs`, the one place that
+  holds the rounding rule: a position in frames is the exact frame rounded half down, a
+  length the difference of two rounded edges, floor only for a superset window. Engine
+  files do no tempo arithmetic of their own (`time_audit.rs` fails the build on a `* 60.0`,
+  `/ tempo` and the like; a line that is not song time carries `// not song time: <why>`).
 - Every value the audio thread reads live (volume, pan, mute, tempo, ...)
   is a plain atomic (`AtomicU32`/`AtomicBool`, with `f32` values stored via
   their bit pattern, `store_f32`/`load_f32`), owned by `TrackHandle`. The

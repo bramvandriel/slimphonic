@@ -154,7 +154,11 @@ impl BlockCapture<'_> {
     }
 
     pub fn beat_at(&self, offset: u32) -> f64 {
-        self.song_sample_at(offset) as f64 / self.sample_rate.max(1) as f64 / 60.0 * self.tempo_bpm
+        crate::time::beat_at_frame(
+            self.song_sample_at(offset) as f64,
+            self.tempo_bpm,
+            self.sample_rate.max(1) as f64,
+        )
     }
 
     /// Audio thread: hands a delivered, recordable event to the recorder.

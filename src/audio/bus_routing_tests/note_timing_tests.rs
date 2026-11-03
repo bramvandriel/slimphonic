@@ -251,8 +251,8 @@ fn in_segment_keeps_every_note_the_full_scan_would_consider() {
             let seg_end = seg_start + 1 + (rand() * 1024.0) as i64;
             let slice = sorted.in_segment(seg_start, seg_end, tempo, sr);
             for n in &notes {
-                let start = beats_to_sample(n.start_beat as f64, tempo, sr);
-                let end = beats_to_sample(n.end_beat(), tempo, sr);
+                let start = crate::time::frame_at_beat(n.start_beat as f64, tempo, sr);
+                let end = crate::time::frame_at_beat(n.end_beat(), tempo, sr);
                 let onset = start >= seg_start && start < seg_end;
                 let spans = start < seg_start && end > seg_start;
                 if onset || spans {

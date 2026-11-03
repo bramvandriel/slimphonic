@@ -1,6 +1,7 @@
 //! The block clock: one block's transport and song position, and the pending seek/stop/tempo handling.
 
 use super::*;
+use crate::time::{beat_at_frame, frame_at_beat};
 
 /// One block's transport and song position, worked out once by
 /// `begin_block` and read by every later phase of `mix_callback`.
@@ -108,7 +109,7 @@ pub(super) fn begin_block(
     let seeked = target != NO_SEEK;
     if seeked {
         let beats = f64::from_bits(target);
-        let samples = beats_to_sample(beats, tempo as f64, sample_rate as f64).max(0) as u64;
+        let samples = frame_at_beat(beats, tempo as f64, sample_rate as f64).max(0) as u64;
         playhead_samples.store(samples, Ordering::Relaxed);
     }
     // The playhead is kept in samples, so a tempo change alone would move
@@ -251,9 +252,9 @@ pub(super) fn begin_block(
     } else {
         base_sample
     };
-    let song_pos_beats = effective_base as f64 / sr64 / 60.0 * tempo64;
+    let song_pos_beats = beat_at_frame(effective_base as f64, tempo64, sr64);
     let stop_offset = rendering.then(|| {
-        let stop = beats_to_sample(shared.render.stop_beats(), tempo64, sr64).max(0) as u64;
+        let stop = frame_at_beat(shared.render.stop_beats(), tempo64, sr64).max(0) as u64;
         render::stop_offset(effective_base, frame_count, stop)
     });
     // No cycle while rendering ("both 0 when the engine does not loop").
@@ -309,5 +310,6 @@ pub(super) fn begin_block(
 /// (`last` is NaN before the first block) and no seek (already at the new
 /// tempo) was applied this block.
 pub(super) fn rescale_ratio(last: f32, tempo: f32, seeked: bool) -> Option<f64> {
+    // not song time: a ratio of two tempos, not a conversion
     (!seeked && last.is_finite() && last != tempo).then(|| last as f64 / tempo as f64)
 }

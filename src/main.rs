@@ -123,6 +123,9 @@ mod taper;
 mod tempo_estimate;
 mod theme;
 mod thread_pool;
+mod time;
+#[cfg(test)]
+mod time_audit;
 mod time_signature;
 mod track_hierarchy;
 mod track_layout;

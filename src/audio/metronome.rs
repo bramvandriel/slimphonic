@@ -1,6 +1,7 @@
 //! The master bus's metronome click generator.
 
-use super::{beats_to_sample, mix_preview_frame, BlockClock, EngineShared};
+use super::{mix_preview_frame, BlockClock, EngineShared};
+use crate::time::{beat_at_frame, frame_at_beat};
 use crate::time_signature::TimeSignature;
 use std::sync::atomic::Ordering;
 
@@ -140,13 +141,13 @@ pub(super) fn clicks_in_segment(
     let unit = meter.beat_unit();
     let units_per_bar = meter.units_per_bar() as i64;
     let seg_end = seg_start + len as u64;
-    let start_beats = seg_start as f64 / sample_rate / 60.0 * tempo_bpm;
+    let start_beats = beat_at_frame(seg_start as f64, tempo_bpm, sample_rate);
     // One unit early, so a click that rounds onto `seg_start` is never
     // missed; the samples before it are skipped below.
     let mut k = (start_beats / unit).floor() as i64 - 1;
     let mut found = 0;
     while found < MAX_CLICKS_PER_SEGMENT {
-        let click_sample = beats_to_sample(k as f64 * unit, tempo_bpm, sample_rate).max(0) as u64;
+        let click_sample = frame_at_beat(k as f64 * unit, tempo_bpm, sample_rate).max(0) as u64;
         if click_sample >= seg_end {
             return;
         }
@@ -195,7 +196,7 @@ pub(super) fn block_clicks(
 
 /// One bar of count-in, in samples (`quarters_per_bar` at `tempo_bpm`).
 pub(super) fn count_in_samples(meter: TimeSignature, tempo_bpm: f64, sample_rate: f64) -> u32 {
-    beats_to_sample(meter.quarters_per_bar(), tempo_bpm, sample_rate).max(1) as u32
+    frame_at_beat(meter.quarters_per_bar(), tempo_bpm, sample_rate).max(1) as u32
 }
 
 /// `bars` bars of count-in (1 or 2), in samples.
@@ -223,7 +224,7 @@ pub(super) fn count_in_clicks(
     let unit = meter.beat_unit();
     let units_per_bar = meter.units_per_bar();
     for k in 0..units_per_bar * bars.max(1) {
-        let click_sample = beats_to_sample(k as f64 * unit, tempo_bpm, sample_rate).max(0) as u32;
+        let click_sample = frame_at_beat(k as f64 * unit, tempo_bpm, sample_rate).max(0) as u32;
         if click_sample >= elapsed_before && click_sample < elapsed_after {
             on_click(
                 (click_sample - elapsed_before) as usize,

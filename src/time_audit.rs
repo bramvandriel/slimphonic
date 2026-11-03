@@ -1,0 +1,175 @@
+//! `song_time_is_converted_only_in_time_rs`: the engine's source files do no tempo arithmetic
+//! of their own; beats, seconds and frames convert through `time.rs` (one rounding rule).
+//! A line that is not song time (an LFO rate in Hz, a delay sync) carries
+//! `// not song time: <why>` on it or on one of the three lines above.
+
+use std::path::Path;
+
+const MARKER: &str = "// not song time:";
+/// Names that hold a tempo in BPM; a `*` or `/` right next to one is tempo arithmetic.
+const TEMPO_NAMES: [&str; 5] = ["tempo", "tempo64", "tempo_bpm", "bpm", "song_bpm"];
+/// Names of the derived factors a one-liner invents.
+const FACTOR_NAMES: [&str; 5] = [
+    "beats_per_frame",
+    "frames_per_beat",
+    "seconds_per_beat",
+    "samples_per_beat",
+    "beats_per_second",
+];
+
+fn is_ident(c: char) -> bool {
+    c.is_alphanumeric() || c == '_'
+}
+
+/// Whether `code` (a line without its comment) has the literal 60 as a float, the minutes
+/// to seconds factor.
+fn has_sixty(code: &str) -> bool {
+    let mut from = 0;
+    while let Some(at) = code[from..].find("60") {
+        let i = from + at;
+        let before = code[..i].chars().next_back();
+        let after = &code[i + 2..];
+        let standalone = !before.is_some_and(|c| is_ident(c) || c == '.');
+        let float = after.starts_with(".0")
+            || after.starts_with("_f64")
+            || after.starts_with("f64")
+            || (after.starts_with('.') && !after[1..].starts_with(|c: char| c.is_alphabetic()));
+        if standalone && float {
+            return true;
+        }
+        from = i + 2;
+    }
+    false
+}
+
+/// Whether `code` multiplies or divides a tempo name, or names a derived factor.
+fn has_tempo_arithmetic(code: &str) -> bool {
+    let chars: Vec<char> = code.chars().collect();
+    let mut i = 0;
+    while i < chars.len() {
+        if !is_ident(chars[i]) || chars[i].is_ascii_digit() && (i == 0 || !is_ident(chars[i - 1])) {
+            i += 1;
+            continue;
+        }
+        let start = i;
+        while i < chars.len() && is_ident(chars[i]) {
+            i += 1;
+        }
+        let word: String = chars[start..i].iter().collect();
+        if FACTOR_NAMES.contains(&word.as_str()) {
+            return true;
+        }
+        if !TEMPO_NAMES.contains(&word.as_str()) {
+            continue;
+        }
+        let next = chars[i..].iter().find(|c| !c.is_whitespace());
+        let mut b = start;
+        // Step back over a `self.` / `x.` receiver to the operator before the name.
+        while b >= 2 && chars[b - 1] == '.' && is_ident(chars[b - 2]) {
+            b -= 1;
+            while b > 0 && is_ident(chars[b - 1]) {
+                b -= 1;
+            }
+        }
+        let prev = chars[..b].iter().rev().find(|c| !c.is_whitespace());
+        let op = |c: Option<&char>| matches!(c, Some('*') | Some('/'));
+        if op(next) || op(prev) {
+            return true;
+        }
+    }
+    false
+}
+
+/// The `file:line` of every line in `source` (production lines only) that converts song time.
+fn violations(file: &str, source: &str) -> Vec<String> {
+    let all: Vec<&str> = source.lines().collect();
+    crate::source_audit::production_lines(source)
+        .into_iter()
+        .filter(|(_, line)| !line.trim_start().starts_with("//"))
+        .filter(|(_, line)| {
+            let code = line.split("//").next().unwrap_or("");
+            has_sixty(code) || has_tempo_arithmetic(code)
+        })
+        .filter(|(n, _)| {
+            let from = n.saturating_sub(4);
+            !all[from..*n].iter().any(|l| l.contains(MARKER))
+        })
+        .map(|(n, line)| format!("{file}:{n}: {}", line.trim()))
+        .collect()
+}
+
+/// Whether `rel` (relative to `src/`) is an engine file this audit covers.
+fn covered(rel: &str) -> bool {
+    let name = rel.rsplit('/').next().unwrap_or(rel);
+    rel == "audio.rs"
+        || rel.starts_with("audio/")
+        || rel.starts_with("midi_sync/")
+        || rel == "clip_mix.rs"
+        || rel == "live_events.rs"
+        || rel == "instrument.rs"
+        || rel == "app_freeze.rs"
+        || (rel == name && name.starts_with("take_"))
+}
+
+fn rust_files(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
+    for entry in std::fs::read_dir(dir).unwrap().flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            rust_files(&path, out);
+        } else if path.extension().is_some_and(|e| e == "rs") {
+            out.push(path);
+        }
+    }
+}
+
+#[test]
+fn song_time_is_converted_only_in_time_rs() {
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut files = Vec::new();
+    rust_files(&src, &mut files);
+    let mut found = Vec::new();
+    for path in files {
+        let rel = path.strip_prefix(&src).unwrap().display().to_string();
+        if !covered(&rel) || crate::source_audit::is_test_module_file(&path) {
+            continue;
+        }
+        found.extend(violations(&rel, &std::fs::read_to_string(&path).unwrap()));
+    }
+    assert!(
+        found.is_empty(),
+        "tempo arithmetic outside time.rs (use its functions, or mark a line that is not song \
+         time `{MARKER} <why>`):\n{}",
+        found.join("\n")
+    );
+}
+
+#[test]
+fn the_song_time_audit_flags_planted_violations_and_honours_the_marker() {
+    let planted = [
+        "let beats = samples / rate / 60.0 * tempo;",
+        "let s = (beats / tempo_bpm * 60.0 * sr) as i64;",
+        "let x = self.tempo * 2.0;",
+        "let spb = 1.0 / bpm;",
+        "let f = frames_per_beat;",
+        "let q = 60f64 / t;",
+    ];
+    for line in planted {
+        assert_eq!(violations("x.rs", line).len(), 1, "{line}");
+    }
+    let fine = [
+        "let seconds = frames as f64 / rate;",
+        "let t = tempo.max(1.0);",
+        "let x = 160.0 * a;",
+        "let y = 0.60 * a;",
+        "// beats / tempo * 60.0 in a comment",
+        "let m = x60.0;",
+        "let b = bpm_at(3) + 1;",
+    ];
+    for line in fine {
+        assert!(violations("x.rs", line).is_empty(), "{line}");
+    }
+    let marked = "// not song time: an LFO rate in Hz\nlet hz = cycles_per_minute / 60.0;";
+    assert!(violations("x.rs", marked).is_empty());
+    let test_only = "#[cfg(test)]\nfn t() { let a = 120.0 / 60.0; }";
+    assert!(violations("x.rs", test_only).is_empty());
+}

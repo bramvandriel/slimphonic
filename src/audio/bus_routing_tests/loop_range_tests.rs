@@ -80,10 +80,10 @@ fn a_tempo_change_one_sample_before_the_range_end_still_wraps() {
     harness.render_frames(rest);
     assert_eq!(playhead(&harness), re - 1);
     // At 190 BPM, 191 999 rescales to round(121 262.5) = 121 263, which is
-    // also where 8 beats fall (floor(121 263.16)): onto the range end.
+    // also where 8 beats fall (round(121 263.16)): onto the range end.
     let tempo = 190.0;
     harness.tempo_bpm.set(tempo);
-    let at = |beats: f64| (beats / tempo as f64 * 60.0 * 48_000.0) as u64;
+    let at = |beats: f64| crate::time::frame_at_beat(beats, tempo as f64, 48_000.0) as u64;
     assert_eq!(
         ((re - 1) as f64 * 120.0 / tempo as f64).round() as u64,
         at(8.0)

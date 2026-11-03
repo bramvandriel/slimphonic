@@ -994,9 +994,9 @@ impl AudioEngine {
     }
 
     fn raw_playhead_beats(&self) -> f32 {
-        let samples = self.shared.playhead_samples.load(Ordering::Relaxed) as f32;
+        let samples = self.shared.playhead_samples.load(Ordering::Relaxed);
         let tempo = self.shared.tempo_bpm.get();
-        samples / self.sample_rate as f32 / 60.0 * tempo
+        crate::time::beat_at_frame(samples as f64, tempo as f64, self.sample_rate as f64) as f32
     }
 }
 

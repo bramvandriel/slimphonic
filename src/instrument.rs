@@ -1,3 +1,5 @@
+use crate::time::{beat_at_frame, frames_between};
+
 /// The transport state for one block, rebuilt fresh on every `render()`.
 #[derive(Clone, Copy, Default)]
 pub struct TransportInfo {
@@ -49,13 +51,13 @@ impl TransportInfo {
         if !self.playing || upstream_frames == 0 {
             return *self;
         }
-        let beats_per_frame = self.tempo_bpm as f64 / 60.0 / sample_rate.max(1) as f64;
-        let mut beats = self.song_pos_beats - upstream_frames as f64 * beats_per_frame;
+        let (bpm, rate) = (self.tempo_bpm as f64, sample_rate.max(1) as f64);
+        let mut beats = self.song_pos_beats - beat_at_frame(upstream_frames as f64, bpm, rate);
         let mut samples = self.playhead_samples as i64 - upstream_frames as i64;
         let loop_beats = self.loop_end_beats - self.loop_start_beats;
-        if loop_beats > 0.0 && beats_per_frame > 0.0 && frames_since_wrap < upstream_frames as u64 {
+        if loop_beats > 0.0 && bpm > 0.0 && frames_since_wrap < upstream_frames as u64 {
             beats += loop_beats;
-            samples += (loop_beats / beats_per_frame).round() as i64;
+            samples += frames_between(self.loop_start_beats, self.loop_end_beats, bpm, rate);
         }
         Self {
             song_pos_beats: beats,

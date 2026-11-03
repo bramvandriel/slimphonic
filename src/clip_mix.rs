@@ -25,6 +25,8 @@
 //!   (`curve::sine_fade_mirror` of that clip's `g`: its fade turned round in time, Bram,
 //!   2026-10-31); its weight is its own `g` times those mirrors.
 
+use crate::time::{beat_at_seconds, frame_at_seconds, seconds_at_beat};
+
 /// Length of the crossfade at the edges of a punch-in.
 pub(crate) const PUNCH_CROSSFADE_SECS: f64 = 0.010;
 /// The most a frame position or count may reach in the engine: 2^53, so every sum of a few
@@ -147,7 +149,7 @@ pub(crate) fn ratio_q(ratio: f64) -> u32 {
 
 /// Seconds as beats at `tempo_bpm`, in `f32` like the library's lengths.
 pub(crate) fn beats_of_secs(secs: f64, tempo_bpm: f32) -> f32 {
-    secs as f32 * tempo_bpm / 60.0
+    beat_at_seconds(secs, f64::from(tempo_bpm)) as f32
 }
 
 /// Linear factor of a clip gain; the bottom of the range is exact silence.
@@ -290,19 +292,19 @@ pub(crate) fn resolve_clips(inputs: &[ClipInput], mix: &MixSettings) -> Vec<Reso
     if !mix.tempo_bpm.is_finite() || mix.tempo_bpm <= 0.0 || mix.rate == 0 {
         return Vec::new();
     }
-    let spb = 60.0 / mix.tempo_bpm;
+    let bpm = mix.tempo_bpm;
     let rate = f64::from(mix.rate);
 
     let mut spans = Vec::new();
     for (i, c) in inputs.iter().enumerate() {
-        let s = c.start_beat * spb;
-        let trim = c.trim_beats * spb;
-        let audible = (c.length_beats * spb).min(c.source_secs - trim);
+        let s = seconds_at_beat(c.start_beat, bpm);
+        let trim = seconds_at_beat(c.trim_beats, bpm);
+        let audible = seconds_at_beat(c.length_beats, bpm).min(c.source_secs - trim);
         // Not finite, or under one frame: nothing to play.
         if !s.is_finite() || !trim.is_finite() || !audible.is_finite() {
             continue;
         }
-        if (((s + audible) * rate).round() - (s * rate).round()) < 1.0 {
+        if frame_at_seconds(s + audible, rate) - frame_at_seconds(s, rate) < 1 {
             continue;
         }
         spans.push(Span {
@@ -317,9 +319,10 @@ pub(crate) fn resolve_clips(inputs: &[ClipInput], mix: &MixSettings) -> Vec<Reso
         let c = &inputs[spans[k].input];
         let (s, e) = (spans[k].s, spans[k].e);
         let len_secs = e - s;
-        let bound = MAX_CLIP_FRAMES as f64;
-        let start_frame = (s * rate).round().clamp(-bound, bound) as i64;
-        let len_frames = (e * rate).round().clamp(-bound, bound) as i64 - start_frame;
+        let edge =
+            |secs: f64| frame_at_seconds(secs, rate).clamp(-MAX_CLIP_FRAMES, MAX_CLIP_FRAMES);
+        let start_frame = edge(s);
+        let len_frames = edge(e) - start_frame;
 
         let (auto_in, curve_in) = left_edge(&spans, k).unzip();
         let (auto_out, curve_out) = right_edge(&spans, k).unzip();
@@ -335,23 +338,23 @@ pub(crate) fn resolve_clips(inputs: &[ClipInput], mix: &MixSettings) -> Vec<Reso
             .map_or(auto_out.unwrap_or(0.0), f64::from);
         let (fin, fout) = clamp_pair(want_in, want_out, in_auto, out_auto, len_secs);
 
-        let fin_frames = ((fin * rate).round() as i64).min(len_frames);
-        let fout_frames = ((fout * rate).round() as i64).min(len_frames - fin_frames);
+        let fin_frames = frame_at_seconds(fin, rate).min(len_frames);
+        let fout_frames = frame_at_seconds(fout, rate).min(len_frames - fin_frames);
         let declick_frames = if mix.declick {
-            ((DECLICK_SECS * rate).round() as i64).min(len_frames / 2)
+            frame_at_seconds(DECLICK_SECS, rate).min(len_frames / 2)
         } else {
             0
         };
         out.push(ResolvedClip {
             id: c.id,
             input_index: spans[k].input,
-            start_beat: s / spb,
-            end_beat: e / spb,
-            fade_in_beats: fin / spb,
-            fade_out_beats: fout / spb,
+            start_beat: beat_at_seconds(s, bpm),
+            end_beat: beat_at_seconds(e, bpm),
+            fade_in_beats: beat_at_seconds(fin, bpm),
+            fade_out_beats: beat_at_seconds(fout, bpm),
             start_frame,
             len_frames,
-            source_offset_frames: (c.trim_beats * spb * rate).round().max(0.0) as i64,
+            source_offset_frames: frame_at_seconds(seconds_at_beat(c.trim_beats, bpm), rate).max(0),
             fade_in_frames: fin_frames,
             fade_out_frames: fout_frames,
             declick_frames,
@@ -389,8 +392,8 @@ pub(crate) fn resolve_clips(inputs: &[ClipInput], mix: &MixSettings) -> Vec<Reso
             let (lo, hi) = (sj.max(si), ej.min(ei));
             out[i].above.push(Overlap {
                 index: j,
-                start_beat: lo / spb,
-                end_beat: hi / spb,
+                start_beat: beat_at_seconds(lo, bpm),
+                end_beat: beat_at_seconds(hi, bpm),
             });
             let body = (
                 (sj + f64::from(out[j].fade_in_secs)).max(si),
@@ -413,7 +416,7 @@ pub(crate) fn resolve_clips(inputs: &[ClipInput], mix: &MixSettings) -> Vec<Reso
             .is_some_and(|&(lo, hi)| lo <= si + EDGE_EPS_SECS && hi >= ei - EDGE_EPS_SECS);
         out[i].covered_beats = merged
             .into_iter()
-            .map(|(a, b)| (a / spb, b / spb))
+            .map(|(a, b)| (beat_at_seconds(a, bpm), beat_at_seconds(b, bpm)))
             .collect();
     }
     out

@@ -402,7 +402,7 @@ fn run_writer(
 /// placeholder's live length, and (once stopped) the finished clip's
 /// pinned length before any trim is added back.
 pub(crate) fn frames_to_beats(frames: u64, sample_rate: u32, tempo_bpm: f32) -> f32 {
-    (frames as f64 / sample_rate.max(1) as f64 / 60.0 * tempo_bpm as f64) as f32
+    crate::time::beat_at_frame(frames as f64, tempo_bpm as f64, sample_rate.max(1) as f64) as f32
 }
 
 /// "<track> take N (<timestamp>).wav" (`plans/20260919.AudioInput.md`'s
