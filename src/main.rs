@@ -365,16 +365,27 @@ impl SampleLibraryClip {
 }
 
 impl SampleClipInstance {
-    fn length_beats(&self, sample_library: &[SampleLibraryClip], tempo_bpm: f32) -> f32 {
+    /// The stretch ratio at the song tempo where the clip starts: a `ToTempo` clip stretches by
+    /// the ratio there, then plays position-only (`TempoMap::drawn_len_beats`).
+    fn stretch_ratio(&self, sample_bpm: Option<f32>, map: &tempo_map::TempoMap) -> f64 {
+        let local_bpm = map.bpm_at(f64::from(self.placement.start_beat)) as f32;
+        self.stretch.ratio(sample_bpm, local_bpm)
+    }
+
+    /// The length the lane draws, in map beats: the stored (or natural) length is beats at the
+    /// tempo of the clip's start, fixed in seconds, so on a ramp it spans more or fewer beats.
+    fn length_beats(&self, sample_library: &[SampleLibraryClip], map: &tempo_map::TempoMap) -> f32 {
+        let local_bpm = map.bpm_at(f64::from(self.placement.start_beat)) as f32;
         let natural = sample_library
             .iter()
             .find(|c| c.id == self.sample_id)
             .map(|c| {
-                let ratio = self.stretch.ratio(c.tempo_bpm, tempo_bpm);
-                c.natural_length_beats(ratio, tempo_bpm)
+                let ratio = self.stretch.ratio(c.tempo_bpm, local_bpm);
+                c.natural_length_beats(ratio, local_bpm)
             })
             .unwrap_or(0.0);
-        self.placement.effective_length(natural)
+        let local = self.placement.effective_length(natural);
+        map.drawn_len_beats(f64::from(self.placement.start_beat), f64::from(local)) as f32
     }
 }
 

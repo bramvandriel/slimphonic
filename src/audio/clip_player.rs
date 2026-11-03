@@ -2,9 +2,11 @@
 //! `render_track` calls `play_block` before the track's live input. The GUI builds a
 //! `ClipSchedule` from `clip_mix::resolve_track` and publishes it; this file only plays it.
 //!
-//! - Positions stay in beats in the schedule and become song frames per block at the
-//!   block's tempo, so a tempo change is heard in the very next block. The source offset
-//!   (the trim) and the fade lengths are fixed in frames until the republish.
+//! - A clip keeps its start beat and its length in beats at that beat's tempo beside the frames. When the
+//!   installed tempo map is not the one the schedule was resolved with, the frames come from
+//!   the installed map (`clip_mix::clip_frames`), so a tempo change is heard in the very
+//!   next block. The source offset (the trim) and the fade lengths are fixed in frames until
+//!   the republish.
 //! - Per frame, the active clips are walked top-down: `w = g * R; R *= complement(g)`
 //!   (`ResolvedClip::envelope_in`, `complement_in`). A block is split into runs in which no
 //!   clip is in a fade, declick or the discontinuity ramp; such a run is a copy times a
@@ -21,7 +23,7 @@
 
 use super::wrap_split::for_each_run;
 use super::AudioBuffer;
-use crate::clip_mix::{ResolvedClip, MAX_CLIP_FRAMES};
+use crate::clip_mix::{clip_frames, ResolvedClip, MAX_CLIP_FRAMES};
 use crate::tempo_map::SongClock;
 use std::sync::atomic::{AtomicI64, AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
@@ -209,12 +211,10 @@ fn play_run(
     let frames = (out.len() / channels) as i64;
     let to = from + frames;
     let at_resolved_map = timing.map_generation == schedule.map_generation;
-    // Resolved again from beats, the beat window only a prefilter: a superset of the clips
-    // that overlap the run by two frames each way. The overlap test stays in frames.
-    let (window_from, window_to) = (
-        timing.song.beat_at_frame((from - 2) as f64),
-        timing.song.beat_at_frame((to + 2) as f64),
-    );
+    // Resolved again from the clips' start beats and seconds lengths (`clip_frames`, as the
+    // GUI resolves), the beat window only a prefilter: a superset of the clips that start
+    // before the run ends, by two frames. The overlap test stays in frames.
+    let window_to = timing.song.beat_at_frame((to + 2) as f64);
 
     // The topmost clips that overlap the run, top-down.
     let mut active = [Active::default(); MAX_ACTIVE];
@@ -229,17 +229,12 @@ fn play_run(
         let (start, len) = if at_resolved_map {
             (clip.start_frame, clip.len_frames)
         } else {
-            if clip.start_beat >= window_to || clip.end_beat <= window_from {
+            // A clip's end is not known in this map's beats (its length is fixed in seconds),
+            // so only a start past the run rules a clip out here.
+            if clip.anchor_beat >= window_to {
                 continue;
             }
-            let frame = |beat: f64| {
-                timing
-                    .song
-                    .frame_at_beat(beat)
-                    .clamp(-MAX_CLIP_FRAMES, MAX_CLIP_FRAMES)
-            };
-            let start = frame(clip.start_beat);
-            (start, frame(clip.end_beat) - start)
+            clip_frames(&timing.song, clip.anchor_beat, clip.span_beats)
         };
         let start = start.clamp(-MAX_CLIP_FRAMES, MAX_CLIP_FRAMES);
         let len = len.clamp(0, MAX_CLIP_FRAMES);

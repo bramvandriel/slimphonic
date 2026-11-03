@@ -48,7 +48,7 @@ fn track_fade_handles(
     let resolved = crate::clip_mix::resolve_track(
         &track.sample_instances,
         row.libs.sample,
-        row.libs.tempo_bpm,
+        &row.libs.map,
         row.mix_rate,
         row.declick_clip_edges,
     );
@@ -181,7 +181,7 @@ pub(super) fn lane_hover_cursor(
                 } else if is_sample_track {
                     hit_test_edges(
                         &track.sample_instances,
-                        |inst| inst.length_beats(row.libs.sample, row.libs.tempo_bpm),
+                        |inst| inst.length_beats(row.libs.sample, &row.libs.map),
                         row.view,
                         lane_rect,
                         pos,
@@ -552,7 +552,7 @@ pub(super) fn lane_drag_start(
             let (id, side) = hit_stretch(hit)?;
             let inst = track.sample_instances.iter().find(|c| c.id == id)?;
             let lib = row.libs.sample.iter().find(|c| c.id == inst.sample_id)?;
-            Some(StretchDrag::begin(inst, lib, row.libs.tempo_bpm, side))
+            Some(StretchDrag::begin(inst, lib, &row.libs.map, side))
         });
         ui.memory_mut(|m| {
             m.data.insert_temp(ids.fade_drag, fade_grab);
@@ -581,7 +581,7 @@ pub(super) fn lane_drag_start(
                 .or_else(|| {
                     classify_press(
                         &track.sample_instances,
-                        |inst| inst.length_beats(row.libs.sample, row.libs.tempo_bpm),
+                        |inst| inst.length_beats(row.libs.sample, &row.libs.map),
                         |_| None,
                         row.view,
                         lane_rect,
@@ -790,7 +790,7 @@ fn fade_drag_continue(
                 drag.clip_end_beat,
                 drag.start_len_beats,
                 delta_beats,
-                row.libs.tempo_bpm,
+                row.libs.map.bpm_at(drag.clip_start_beat) as f32,
                 row.snap_grid(),
                 row.effective_snap,
             );
@@ -851,7 +851,7 @@ fn stretch_drag_continue(
         result.ratio,
         drag.sample_bpm,
         result.length,
-        row.libs.tempo_bpm,
+        row.libs.map.bpm_at(f64::from(drag.start_beat)) as f32,
         row.beats_per_bar,
     );
     let painter = ui.ctx().layer_painter(egui::LayerId::new(

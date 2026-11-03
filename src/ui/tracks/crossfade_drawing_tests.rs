@@ -15,7 +15,7 @@ fn pair(top_start: f64) -> Vec<crate::clip_mix::ResolvedClip> {
     resolve_clips(
         &[input(1, 0.0, 8.0), input(2, top_start, 8.0)],
         &MixSettings {
-            tempo_bpm: 120.0,
+            map: &crate::tempo_map::TempoMap::flat(120.0),
             rate: 44_100,
             declick: true,
         },

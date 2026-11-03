@@ -55,11 +55,20 @@ pub(super) fn schedule_at(
     declick: bool,
     clips: &[(ClipInput, Arc<AudioBuffer>)],
 ) -> ClipSchedule {
+    schedule_on(&crate::tempo_map::TempoMap::flat(tempo), declick, clips)
+}
+
+/// The schedule the GUI would publish for `map`.
+pub(super) fn schedule_on(
+    map: &crate::tempo_map::TempoMap,
+    declick: bool,
+    clips: &[(ClipInput, Arc<AudioBuffer>)],
+) -> ClipSchedule {
     let inputs: Vec<ClipInput> = clips.iter().map(|(input, _)| *input).collect();
     let resolved = clip_mix::resolve_clips(
         &inputs,
         &MixSettings {
-            tempo_bpm: tempo,
+            map,
             rate: 48_000,
             declick,
         },
@@ -935,9 +944,43 @@ fn a_clip_starts_on_the_frame_the_installed_ramp_map_gives_its_beat() {
         .position(|&b| f32::from_bits(b) != 0.0)
         .expect("it played");
     assert_eq!(first as i64, frame_of(&map, 2.0));
-    let end = frame_of(&map, 6.0) as usize;
+    // Four beats at the 135 BPM the map has where the clip starts: its seconds length,
+    // whatever the map does after.
+    let start_secs = map.seconds_at(2.0);
+    let end = crate::time::frame_at_seconds(start_secs + 4.0 * 60.0 / 135.0, 48_000.0) as usize;
     assert!(
         left[end - 1] != 0 && left.get(end).is_none_or(|&b| b == 0),
-        "and ends at its beat's"
+        "and keeps its seconds length"
     );
+}
+
+#[test]
+fn a_mismatched_schedule_resolves_like_the_gui_on_a_ramp() {
+    use super::tempo_map_tests::{install, ramp_map};
+    let buffer = ramp(1_200_000);
+    let map = ramp_map();
+    let clips: Vec<_> = (0..5)
+        .map(|i| {
+            (
+                input(i + 1, 0.5 + i as f64 * 2.75, 3.5, &buffer),
+                buffer.clone(),
+            )
+        })
+        .collect();
+    let play = |matched: bool| {
+        // What the GUI publishes for the ramp, claiming the generation the install gets, or
+        // not: the same clips, so only the audio thread's own resolve can tell them apart.
+        let mut sched = schedule_on(&map, true, &clips);
+        sched.map_generation = if matched { 1 } else { 0 };
+        let track = track_with(sched);
+        let harness = playing_at(&track, 0);
+        install(&harness, map.clone());
+        left_over(&harness, &track, 300)
+    };
+    let matched = play(true);
+    assert!(
+        matched.iter().any(|&b| f32::from_bits(b) != 0.0),
+        "the clips sounded"
+    );
+    assert!(play(false) == matched, "bit for bit the GUI's frames");
 }

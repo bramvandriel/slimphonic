@@ -603,7 +603,11 @@ inventing a third way to shape new state.
   (`app_clips.rs`, `clip_placement.rs`'s `apply_resize`, `ui/tracks.rs`'s
   generic `hit_test_body`/`hit_test_edges`/`classify_press`) — Rust has no
   inheritance; this composition is the "base clip". The same library clip can be
-  placed many times, or zero times (kept for later reuse). Automation
+  placed many times, or zero times (kept for later reuse). A sample clip follows
+  REAPER's "Beats (position only)" on the tempo map (`clip_mix::clip_frames`): it starts at
+  `seconds_at(start_beat)`, its length, trim and fades are fixed in seconds at `bpm_at(start_beat)`
+  (a `ToTempo` clip stretches by that ratio), and it is drawn to `beat_at(start + length)`
+  (`TempoMap::drawn_len_beats`); there is no audio stretching on a ramp. Automation
   additionally has a *placed* shape (`automation::PlacedAutomationTrack`/
   `PlacedAutomationClip`) — the audio thread's own flattened, absolute-
   time view, rebuilt fresh from the library/instance model every frame

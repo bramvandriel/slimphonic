@@ -91,9 +91,10 @@ impl StretchDrag {
     pub(crate) fn begin(
         inst: &SampleClipInstance,
         lib: &SampleLibraryClip,
-        song_bpm: f32,
+        map: &crate::tempo_map::TempoMap,
         side: GripSide,
     ) -> Self {
+        let song_bpm = map.bpm_at(f64::from(inst.placement.start_beat)) as f32;
         Self {
             instance_id: inst.id,
             side,
@@ -325,7 +326,12 @@ mod tests {
             for delta in [0.3_f32, 1.7, 5.2, -2.4, 9.1] {
                 let mut inst = instance();
                 inst.stretch = start;
-                let d = StretchDrag::begin(&inst, &lib, song, GripSide::Right);
+                let d = StretchDrag::begin(
+                    &inst,
+                    &lib,
+                    &crate::tempo_map::TempoMap::flat(f64::from(song)),
+                    GripSide::Right,
+                );
                 let s = stretched(&d, delta, grid(), true);
                 let mut moved = inst.clone();
                 apply(&mut moved, &StretchDrag { pinned: false, ..d }, &s);
@@ -333,7 +339,10 @@ mod tests {
                 let q = f64::from(crate::clip_mix::ratio_q(ratio));
                 assert_eq!(ratio, q / f64::from(crate::clip_mix::RATIO_Q_ONE));
                 // The played end is the rule's length from the quantised ratio.
-                let end = f64::from(moved.length_beats(std::slice::from_ref(&lib), song));
+                let end = f64::from(moved.length_beats(
+                    std::slice::from_ref(&lib),
+                    &crate::tempo_map::TempoMap::flat(f64::from(song)),
+                ));
                 let frames = (480_000.0 * q / f64::from(crate::clip_mix::RATIO_Q_ONE)).round();
                 assert!(
                     (end - frames * frame_beats).abs() <= frame_beats,
@@ -359,7 +368,7 @@ mod tests {
             let resolved = crate::clip_mix::resolve_track_with(
                 &[inst.clone()],
                 std::slice::from_ref(&lib),
-                120.0,
+                &crate::tempo_map::TempoMap::flat(120.0),
                 48_000,
                 false,
                 |c, r| Some(c.source_secs(r)),

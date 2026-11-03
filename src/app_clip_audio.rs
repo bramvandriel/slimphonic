@@ -93,6 +93,7 @@ impl SlimphonicApp {
     /// The cache key of every clip on a Sample or Recording track, at the current tempo.
     pub(crate) fn wanted_clip_keys(&self) -> Vec<ClipAudioKey> {
         let mut keys = Vec::new();
+        let map = self.song_map();
         for track in self
             .tracks
             .iter()
@@ -101,7 +102,7 @@ impl SlimphonicApp {
             for inst in &track.sample_instances {
                 let lib = self.sample_library.iter().find(|c| c.id == inst.sample_id);
                 if let Some(lib) = lib {
-                    let ratio = inst.stretch.ratio(lib.tempo_bpm, self.tempo_bpm);
+                    let ratio = inst.stretch_ratio(lib.tempo_bpm, &map);
                     let key = ClipAudioKey::of(inst.sample_id, ratio);
                     if !keys.contains(&key) {
                         keys.push(key);
@@ -150,7 +151,7 @@ impl SlimphonicApp {
         self.land_clip_decodes();
         self.ask_for_clip_renders(rate);
 
-        let tempo = self.tempo_bpm;
+        let map = self.song_map();
         let now = self.ui_time;
         let library = &self.sample_library;
         let audio = &mut self.clip_audio;
@@ -163,7 +164,7 @@ impl SlimphonicApp {
             let resolved = crate::clip_mix::resolve_track_with(
                 &track.sample_instances,
                 library,
-                tempo,
+                &map,
                 rate,
                 self.declick_clip_edges,
                 // The same rule as the lane's; a file that cannot be read covers nothing.
@@ -178,7 +179,7 @@ impl SlimphonicApp {
                     let ratio = library
                         .iter()
                         .find(|c| c.id == inst.sample_id)
-                        .map_or(1.0, |c| inst.stretch.ratio(c.tempo_bpm, tempo));
+                        .map_or(1.0, |c| inst.stretch_ratio(c.tempo_bpm, &map));
                     let key = ClipAudioKey::of(inst.sample_id, ratio);
                     // The UI draws from `above`; the engine does not read it.
                     clip.above = Vec::new();
@@ -749,7 +750,7 @@ mod tests {
         let lane = crate::clip_mix::resolve_track(
             instances,
             &app.sample_library,
-            app.tempo_bpm,
+            &app.song_map(),
             RATE,
             app.declick_clip_edges,
         );

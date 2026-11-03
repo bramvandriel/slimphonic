@@ -1116,11 +1116,31 @@ pub(crate) mod sample_clip_instance_tests {
         assert!((clip.natural_length_beats(1.0, 60.0) - 2.0).abs() < 0.001);
 
         let inst = &mut app.tracks[idx].sample_instances[0];
-        assert!((inst.length_beats(&app.sample_library, 120.0) - 4.0).abs() < 0.001);
-        assert!((inst.length_beats(&app.sample_library, 60.0) - 2.0).abs() < 0.001);
+        assert!(
+            (inst.length_beats(
+                &app.sample_library,
+                &crate::tempo_map::TempoMap::flat(120.0)
+            ) - 4.0)
+                .abs()
+                < 0.001
+        );
+        assert!(
+            (inst.length_beats(&app.sample_library, &crate::tempo_map::TempoMap::flat(60.0)) - 2.0)
+                .abs()
+                < 0.001
+        );
         inst.placement.length = crate::clip_placement::PlacementLength::Pinned(3.0);
-        assert_eq!(inst.length_beats(&app.sample_library, 120.0), 3.0);
-        assert_eq!(inst.length_beats(&app.sample_library, 60.0), 3.0);
+        assert_eq!(
+            inst.length_beats(
+                &app.sample_library,
+                &crate::tempo_map::TempoMap::flat(120.0)
+            ),
+            3.0
+        );
+        assert_eq!(
+            inst.length_beats(&app.sample_library, &crate::tempo_map::TempoMap::flat(60.0)),
+            3.0
+        );
     }
 
     #[test]
@@ -1146,7 +1166,7 @@ pub(crate) mod sample_clip_instance_tests {
         let clip = &app.tracks[idx].sample_instances[0];
         assert_eq!(clip.start_beat, 2.0);
         // 1 second at the default 120 BPM is exactly 2 beats.
-        let length = clip.length_beats(&app.sample_library, app.tempo_bpm);
+        let length = clip.length_beats(&app.sample_library, &app.song_map());
         assert!(
             (length - 2.0).abs() < 0.01,
             "expected ~2 beats for a 1-second sample at 120 BPM, got {length}"
@@ -1289,7 +1309,7 @@ pub(crate) mod sample_clip_instance_tests {
             "position on the lane must be untouched"
         );
         assert_eq!(
-            inst.length_beats(&app.sample_library, app.tempo_bpm),
+            inst.length_beats(&app.sample_library, &app.song_map()),
             1.5,
             "the user's own resize must be untouched"
         );
@@ -1950,7 +1970,7 @@ mod wav_meta_tests {
             app.tracks[0]
                 .sample_instances
                 .iter()
-                .map(|i| i.length_beats(&app.sample_library, app.tempo_bpm))
+                .map(|i| i.length_beats(&app.sample_library, &app.song_map()))
                 .collect()
         };
         let before = beats(&app);

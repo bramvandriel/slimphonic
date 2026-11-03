@@ -265,7 +265,7 @@ impl SlimphonicApp {
                 sample: &self.sample_library,
                 automation: &self.automation_library,
                 beats_per_bar: beats_per_bar_val,
-                tempo_bpm: self.tempo_bpm,
+                map: self.song_map(),
             };
 
             // A drag of one placement of a selected set, for the rows' shadows.
@@ -316,7 +316,7 @@ impl SlimphonicApp {
                             .iter()
                             .find(|inst| inst.id == *instance_id)
                     })
-                    .map(|inst| inst.length_beats(&self.sample_library, self.tempo_bpm)),
+                    .map(|inst| inst.length_beats(&self.sample_library, &self.song_map())),
                 Some(DragPayload::Instance {
                     kind: ClipKind::Automation,
                     source,

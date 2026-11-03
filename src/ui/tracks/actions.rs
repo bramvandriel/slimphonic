@@ -847,7 +847,7 @@ impl SlimphonicApp {
                         &track.sample_instances,
                         beat,
                         |inst: &SampleClipInstance| {
-                            inst.length_beats(&self.sample_library, self.tempo_bpm)
+                            inst.length_beats(&self.sample_library, &self.song_map())
                         },
                     ) {
                         self.replace_sample_instance_content(idx, instance_id, &path);

@@ -86,7 +86,7 @@ pub(super) fn draw_lane(
     midi_library: &[crate::midi_clip::MidiClip],
     sample_instances: &[SampleClipInstance],
     sample_library: &[SampleLibraryClip],
-    tempo_bpm: f32,
+    map: &crate::tempo_map::TempoMap,
     // The track's sample clips as `clip_mix::resolve_clips` decided them this frame
     // (resolved fades, what a clip above covers); drawn read-only.
     resolved_clips: &[crate::clip_mix::ResolvedClip],
@@ -233,7 +233,7 @@ pub(super) fn draw_lane(
         let x0 = view.beat_to_x(rect, inst.start_beat);
         let x1 = view.beat_to_x(
             rect,
-            inst.start_beat + inst.length_beats(sample_library, tempo_bpm),
+            inst.start_beat + inst.length_beats(sample_library, map),
         );
         if x1 <= rect.left() || x0 >= rect.right() {
             continue;
@@ -262,12 +262,14 @@ pub(super) fn draw_lane(
         if let Some(lib_clip) = lib_clip.filter(|_| show_content) {
             if let Some(overview) = &lib_clip.overview {
                 if !overview.buckets.is_empty() && lib_clip.natural_length_secs > 0.0 {
+                    // The waveform is drawn linearly from the clip's start, at the tempo there.
+                    let tempo_bpm = map.bpm_at(f64::from(inst.start_beat)) as f32;
                     let content_end_beats = lib_clip
                         .natural_length_beats(
                             inst.stretch.ratio(lib_clip.tempo_bpm, tempo_bpm),
                             tempo_bpm,
                         )
-                        .min(inst.trim_start + inst.length_beats(sample_library, tempo_bpm));
+                        .min(inst.trim_start + inst.length_beats(sample_library, map));
                     if content_end_beats > inst.trim_start {
                         let mut wave_color = name_color::lighten_toward_white(border, 0.55);
                         if provisional_clips.contains(&inst.id) {
@@ -403,7 +405,7 @@ pub(super) fn draw_lane(
             ClipKind::Sample => sample_instances
                 .iter()
                 .find(|c| c.id == id)
-                .map(|c| (c.start_beat, c.length_beats(sample_library, tempo_bpm))),
+                .map(|c| (c.start_beat, c.length_beats(sample_library, map))),
             ClipKind::Automation => automation_instances
                 .iter()
                 .find(|c| c.id == id)

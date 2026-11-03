@@ -415,7 +415,7 @@ fn sample_clip_box(app: &mut SlimphonicApp, ctx: &egui::Context) -> (egui::Rect,
     let lane = probe.rows[2].1;
     let view = view_of(app);
     let inst = &app.tracks[2].sample_instances[0];
-    let len = inst.length_beats(&app.sample_library, app.tempo_bpm);
+    let len = inst.length_beats(&app.sample_library, &app.song_map());
     (
         lane,
         view.beat_to_x(lane, inst.start_beat),
@@ -525,7 +525,10 @@ fn dragging_the_lower_right_grip_stretches_and_is_one_undo_step() {
         let (mut app, path) = populated_app();
         let ctx = crate::fonts::context();
         let (lane, _, x1) = sample_clip_box(&mut app, &ctx);
-        let before = app.tracks[2].sample_instances[0].length_beats(&app.sample_library, 120.0);
+        let before = app.tracks[2].sample_instances[0].length_beats(
+            &app.sample_library,
+            &crate::tempo_map::TempoMap::flat(120.0),
+        );
         let start = egui::pos2(x1 - 4.0, lane.bottom() - 4.0);
         let steps = app.app_undo_stack.len();
         drag_with(
@@ -541,7 +544,7 @@ fn dragging_the_lower_right_grip_stretches_and_is_one_undo_step() {
         };
         assert!(ratio > 1.0, "dragged out lengthens: {ratio}");
         assert_eq!(inst.start_beat, 1.0, "the start stays");
-        let after = inst.length_beats(&app.sample_library, app.tempo_bpm);
+        let after = inst.length_beats(&app.sample_library, &app.song_map());
         assert!(after > before, "{after} vs {before}");
         assert_eq!(app.app_undo_stack.len(), steps + 1, "one step");
         app.undo();
@@ -557,7 +560,10 @@ fn dragging_the_edge_still_crops() {
         let (mut app, path) = populated_app();
         let ctx = crate::fonts::context();
         let (lane, _, x1) = sample_clip_box(&mut app, &ctx);
-        let before = app.tracks[2].sample_instances[0].length_beats(&app.sample_library, 120.0);
+        let before = app.tracks[2].sample_instances[0].length_beats(
+            &app.sample_library,
+            &crate::tempo_map::TempoMap::flat(120.0),
+        );
         let start = egui::pos2(x1 - 2.0, lane.center().y);
         drag_with(
             &mut app,
@@ -568,7 +574,12 @@ fn dragging_the_edge_still_crops() {
         );
         let inst = &app.tracks[2].sample_instances[0];
         assert_eq!(inst.stretch, crate::clip_mix::ClipStretch::Off);
-        assert!(inst.length_beats(&app.sample_library, 120.0) < before);
+        assert!(
+            inst.length_beats(
+                &app.sample_library,
+                &crate::tempo_map::TempoMap::flat(120.0)
+            ) < before
+        );
         let _ = std::fs::remove_file(path);
     });
 }

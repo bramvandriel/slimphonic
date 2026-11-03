@@ -90,7 +90,7 @@ pub(super) fn placement_spans(
         let samples = track.sample_instances.iter().map(|c| {
             (
                 c.start_beat,
-                c.length_beats(&app.sample_library, app.tempo_bpm),
+                c.length_beats(&app.sample_library, &app.song_map()),
             )
         });
         let automation = track

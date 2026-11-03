@@ -300,7 +300,8 @@ pub(crate) struct ClipLibraries<'a> {
     pub sample: &'a [SampleLibraryClip],
     pub automation: &'a [AutomationLibraryClip],
     pub beats_per_bar: f32,
-    pub tempo_bpm: f32,
+    /// The song's tempo map: sample clips are drawn and hit-tested through it.
+    pub map: crate::tempo_map::TempoMap,
 }
 
 impl ClipLibraries<'_> {
@@ -353,10 +354,7 @@ impl ClipLibraries<'_> {
                     .sample_instances
                     .iter()
                     .find(|c| c.id == instance_id)?;
-                Some((
-                    inst.start_beat,
-                    inst.length_beats(self.sample, self.tempo_bpm),
-                ))
+                Some((inst.start_beat, inst.length_beats(self.sample, &self.map)))
             }
             ClipKind::Automation => {
                 let inst = track
@@ -383,7 +381,7 @@ impl ClipLibraries<'_> {
                 let id = hit_test_body(
                     &track.sample_instances,
                     beat,
-                    |inst: &SampleClipInstance| inst.length_beats(self.sample, self.tempo_bpm),
+                    |inst: &SampleClipInstance| inst.length_beats(self.sample, &self.map),
                 )?;
                 let inst = track.sample_instances.iter().find(|c| c.id == id)?;
                 Some((id, ClipRef::Sample(inst.sample_id)))
@@ -408,7 +406,7 @@ impl SlimphonicApp {
             sample: &self.sample_library,
             automation: &self.automation_library,
             beats_per_bar: self.bar_beats(),
-            tempo_bpm: self.tempo_bpm,
+            map: self.song_map(),
         }
     }
 
@@ -1014,7 +1012,7 @@ impl SlimphonicApp {
             ClipInstanceCopy::Sample(c) => (
                 self.ids.next_sample_instance_id,
                 c.placement.start_beat,
-                c.length_beats(&self.sample_library, self.tempo_bpm),
+                c.length_beats(&self.sample_library, &self.song_map()),
             ),
             ClipInstanceCopy::Automation(c) => (
                 self.ids.next_automation_instance_id,

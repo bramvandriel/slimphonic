@@ -669,7 +669,7 @@ mod tests {
                 gain_db: 0.0,
             }],
             &MixSettings {
-                tempo_bpm: 120.0,
+                map: &crate::tempo_map::TempoMap::flat(120.0),
                 rate: 44_100,
                 declick: true,
             },
@@ -878,7 +878,7 @@ mod tests {
         resolve_clips(
             &[input(1, 2.0, 8.0), input(2, 0.0, 16.0)],
             &MixSettings {
-                tempo_bpm: 120.0,
+                map: &crate::tempo_map::TempoMap::flat(120.0),
                 rate: 44_100,
                 declick: true,
             },
@@ -1006,7 +1006,7 @@ mod tests {
                 ),
             ],
             &MixSettings {
-                tempo_bpm: 120.0,
+                map: &crate::tempo_map::TempoMap::flat(120.0),
                 rate: 44_100,
                 declick: true,
             },

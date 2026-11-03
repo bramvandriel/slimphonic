@@ -29,19 +29,27 @@ impl SlimphonicApp {
         (beat / beats_per_bar).floor() * beats_per_bar
     }
 
+    /// The song's tempo map as the GUI reads it: flat at the song tempo, as published
+    /// (`EngineShared::publish_tempo`).
+    pub(crate) fn song_map(&self) -> crate::tempo_map::TempoMap {
+        crate::tempo_map::TempoMap::flat(f64::from(self.tempo_bpm.max(1.0)))
+    }
+
     /// The furthest beat any placed clip reaches, or 0.0 for an empty
     /// song; sizes both the loop and the Tracks pane's scroll range.
     pub(crate) fn song_length_beats(&self) -> f32 {
         let beats_per_bar = self.bar_beats();
+        let map = self.song_map();
         self.tracks
             .iter()
             .flat_map(|track| {
                 let midi_ends = track.midi_instances.iter().map(|inst| {
                     inst.start_beat + inst.effective_length(&self.midi_library, beats_per_bar)
                 });
-                let sample_ends = track.sample_instances.iter().map(|inst| {
-                    inst.start_beat + inst.length_beats(&self.sample_library, self.tempo_bpm)
-                });
+                let sample_ends = track
+                    .sample_instances
+                    .iter()
+                    .map(|inst| inst.start_beat + inst.length_beats(&self.sample_library, &map));
                 let automation_ends = track.automation_instances.iter().filter_map(|inst| {
                     self.automation_library
                         .iter()
@@ -73,7 +81,8 @@ impl SlimphonicApp {
     /// content's length when that is more (the ratio step's error grows with the clip).
     fn content_bars(&self) -> f32 {
         let beats = self.song_length_beats();
-        let allowance = crate::time::beat_at_seconds_f32(0.001, self.tempo_bpm).max(beats * 1e-5);
+        let bpm_there = self.song_map().bpm_at(f64::from(beats)) as f32;
+        let allowance = crate::time::beat_at_seconds_f32(0.001, bpm_there).max(beats * 1e-5);
         ((beats - allowance).max(0.0) / self.bar_beats()).ceil()
     }
 

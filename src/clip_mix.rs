@@ -20,11 +20,14 @@
 //!   change never rewrites the stored value: each fade to the clip, the pair to the clip.
 //! - Every edge also gets a `DECLICK_SECS` raised-cosine ramp (a project option), which
 //!   is part of the clip's envelope `g`; the clip's gain is not.
+//! - Position-only on the tempo map: a clip starts at the map's second of its start beat and its
+//!   length, trim and fades are seconds at the tempo there (`clip_frames`, `TempoMap::drawn_len_beats`).
 //! - Every fade is one `curve::sine_fade` of its edge's curve (the user's, else the
 //!   automatic one). A clip below plays the mirror of every active clip above it
 //!   (`curve::sine_fade_mirror` of that clip's `g`: its fade turned round in time, Bram,
 //!   2026-10-31); its weight is its own `g` times those mirrors.
 
+use crate::tempo_map::{SongClock, TempoMap};
 use crate::time::{beat_at_seconds, frame_at_seconds, seconds_at_beat};
 
 /// Length of the crossfade at the edges of a punch-in.
@@ -178,8 +181,11 @@ pub(crate) struct ClipInput {
 }
 
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct MixSettings {
-    pub tempo_bpm: f64,
+pub(crate) struct MixSettings<'a> {
+    /// The song's tempo map. A clip starts at the map's second of its start beat; its length,
+    /// trim and fades are fixed in seconds at the tempo of that beat (REAPER's "Beats
+    /// (position only)").
+    pub map: &'a TempoMap,
     pub rate: u32,
     /// The project's "Declick clip edges".
     pub declick: bool,
@@ -197,6 +203,11 @@ pub(crate) struct Overlap {
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct ResolvedClip {
     pub id: u64,
+    /// The placement's start beat as given, and the audible length in beats at the tempo of
+    /// that beat (the length that tempo fixes in seconds): with a map they give the frames
+    /// (`clip_frames`), here and on the audio thread alike.
+    pub anchor_beat: f64,
+    pub span_beats: f64,
     /// Position in the input slice (stacking order, dropped clips leave gaps).
     pub input_index: usize,
     // Beats, for the UI.
@@ -236,6 +247,9 @@ struct Span {
     input: usize,
     s: f64,
     e: f64,
+    /// The audible length in beats at `bpm_at(start)`: the placement's own unless the source
+    /// ends first.
+    span_beats: f64,
 }
 
 fn covers(top: &Span, below: &Span) -> bool {
@@ -287,19 +301,42 @@ fn clamp_pair(fin: f64, fout: f64, in_auto: bool, out_auto: bool, len: f64) -> (
     }
 }
 
+/// A clip's start frame and length in frames: it starts at the map's frame of `anchor_beat`
+/// and lasts `span_beats` beats at the tempo there, in seconds, whatever the tempo does after
+/// (position-only). The one rule the Tracks lane resolves with and the audio thread applies to
+/// a schedule resolved by another map; both edges are rounded positions and bounded like
+/// every frame the engine takes in.
+pub(crate) fn clip_frames(clock: &SongClock, anchor_beat: f64, span_beats: f64) -> (i64, i64) {
+    let rate = clock.sample_rate();
+    let start_secs = clock.seconds_at(anchor_beat);
+    let span_secs = seconds_at_beat(span_beats, clock.bpm_at(anchor_beat));
+    let edge = |secs: f64| frame_at_seconds(secs, rate).clamp(-MAX_CLIP_FRAMES, MAX_CLIP_FRAMES);
+    let start = edge(start_secs);
+    (start, edge(start_secs + span_secs) - start)
+}
+
 /// Resolves a track's clips (stacking order, top last). See the module doc.
 pub(crate) fn resolve_clips(inputs: &[ClipInput], mix: &MixSettings) -> Vec<ResolvedClip> {
-    if !mix.tempo_bpm.is_finite() || mix.tempo_bpm <= 0.0 || mix.rate == 0 {
+    if !mix.map.start_bpm.is_finite() || mix.map.start_bpm <= 0.0 || mix.rate == 0 {
         return Vec::new();
     }
-    let bpm = mix.tempo_bpm;
+    let map = mix.map;
     let rate = f64::from(mix.rate);
+    let clock = SongClock::new(map, rate);
 
     let mut spans = Vec::new();
     for (i, c) in inputs.iter().enumerate() {
-        let s = seconds_at_beat(c.start_beat, bpm);
-        let trim = seconds_at_beat(c.trim_beats, bpm);
-        let audible = seconds_at_beat(c.length_beats, bpm).min(c.source_secs - trim);
+        // Length and trim are beats at the tempo of the clip's start, fixed in seconds.
+        let local_bpm = clock.bpm_at(c.start_beat);
+        let s = clock.seconds_at(c.start_beat);
+        let trim = seconds_at_beat(c.trim_beats, local_bpm);
+        let placed_secs = seconds_at_beat(c.length_beats, local_bpm);
+        let audible = placed_secs.min(c.source_secs - trim);
+        let span_beats = if audible < placed_secs {
+            beat_at_seconds(audible, local_bpm)
+        } else {
+            c.length_beats
+        };
         // Not finite, or under one frame: nothing to play.
         if !s.is_finite() || !trim.is_finite() || !audible.is_finite() {
             continue;
@@ -311,6 +348,7 @@ pub(crate) fn resolve_clips(inputs: &[ClipInput], mix: &MixSettings) -> Vec<Reso
             input: i,
             s,
             e: s + audible,
+            span_beats,
         });
     }
 
@@ -319,10 +357,7 @@ pub(crate) fn resolve_clips(inputs: &[ClipInput], mix: &MixSettings) -> Vec<Reso
         let c = &inputs[spans[k].input];
         let (s, e) = (spans[k].s, spans[k].e);
         let len_secs = e - s;
-        let edge =
-            |secs: f64| frame_at_seconds(secs, rate).clamp(-MAX_CLIP_FRAMES, MAX_CLIP_FRAMES);
-        let start_frame = edge(s);
-        let len_frames = edge(e) - start_frame;
+        let (start_frame, len_frames) = clip_frames(&clock, c.start_beat, spans[k].span_beats);
 
         let (auto_in, curve_in) = left_edge(&spans, k).unzip();
         let (auto_out, curve_out) = right_edge(&spans, k).unzip();
@@ -347,14 +382,20 @@ pub(crate) fn resolve_clips(inputs: &[ClipInput], mix: &MixSettings) -> Vec<Reso
         };
         out.push(ResolvedClip {
             id: c.id,
+            anchor_beat: c.start_beat,
+            span_beats: spans[k].span_beats,
             input_index: spans[k].input,
-            start_beat: beat_at_seconds(s, bpm),
-            end_beat: beat_at_seconds(e, bpm),
-            fade_in_beats: beat_at_seconds(fin, bpm),
-            fade_out_beats: beat_at_seconds(fout, bpm),
+            start_beat: map.beat_at(s),
+            end_beat: map.beat_at(e),
+            fade_in_beats: map.beats_spanned(s, fin),
+            fade_out_beats: map.beats_spanned(e - fout, fout),
             start_frame,
             len_frames,
-            source_offset_frames: frame_at_seconds(seconds_at_beat(c.trim_beats, bpm), rate).max(0),
+            source_offset_frames: frame_at_seconds(
+                seconds_at_beat(c.trim_beats, clock.bpm_at(c.start_beat)),
+                rate,
+            )
+            .max(0),
             fade_in_frames: fin_frames,
             fade_out_frames: fout_frames,
             declick_frames,
@@ -392,8 +433,8 @@ pub(crate) fn resolve_clips(inputs: &[ClipInput], mix: &MixSettings) -> Vec<Reso
             let (lo, hi) = (sj.max(si), ej.min(ei));
             out[i].above.push(Overlap {
                 index: j,
-                start_beat: beat_at_seconds(lo, bpm),
-                end_beat: beat_at_seconds(hi, bpm),
+                start_beat: map.beat_at(lo),
+                end_beat: map.beat_at(hi),
             });
             let body = (
                 (sj + f64::from(out[j].fade_in_secs)).max(si),
@@ -416,7 +457,7 @@ pub(crate) fn resolve_clips(inputs: &[ClipInput], mix: &MixSettings) -> Vec<Reso
             .is_some_and(|&(lo, hi)| lo <= si + EDGE_EPS_SECS && hi >= ei - EDGE_EPS_SECS);
         out[i].covered_beats = merged
             .into_iter()
-            .map(|(a, b)| (beat_at_seconds(a, bpm), beat_at_seconds(b, bpm)))
+            .map(|(a, b)| (map.beat_at(a), map.beat_at(b)))
             .collect();
     }
     out
@@ -505,18 +546,13 @@ pub(crate) fn weights_at(clips: &[ResolvedClip], frame: i64) -> Vec<f32> {
 pub(crate) fn resolve_track(
     instances: &[crate::SampleClipInstance],
     library: &[crate::SampleLibraryClip],
-    tempo_bpm: f32,
+    map: &TempoMap,
     rate: u32,
     declick: bool,
 ) -> Vec<ResolvedClip> {
-    resolve_track_with(
-        instances,
-        library,
-        tempo_bpm,
-        rate,
-        declick,
-        |clip, ratio| Some(clip.source_secs(ratio)),
-    )
+    resolve_track_with(instances, library, map, rate, declick, |clip, ratio| {
+        Some(clip.source_secs(ratio))
+    })
 }
 
 /// `resolve_track` with the source lengths from `source_secs(sample, ratio)`: normally
@@ -525,7 +561,7 @@ pub(crate) fn resolve_track(
 pub(crate) fn resolve_track_with(
     instances: &[crate::SampleClipInstance],
     library: &[crate::SampleLibraryClip],
-    tempo_bpm: f32,
+    map: &TempoMap,
     rate: u32,
     declick: bool,
     source_secs: impl Fn(&crate::SampleLibraryClip, f64) -> Option<f64>,
@@ -534,10 +570,13 @@ pub(crate) fn resolve_track_with(
         .iter()
         .map(|inst| {
             let lib = library.iter().find(|c| c.id == inst.sample_id);
-            let ratio = lib.map_or(1.0, |c| inst.stretch.ratio(c.tempo_bpm, tempo_bpm));
+            // A `ToTempo` clip stretches by the tempo at its start, and its lengths are beats
+            // at that tempo (`TempoMap::drawn_len_beats`).
+            let local_bpm = map.bpm_at(f64::from(inst.placement.start_beat)) as f32;
+            let ratio = lib.map_or(1.0, |c| inst.stretch.ratio(c.tempo_bpm, local_bpm));
             let secs = lib.and_then(|c| source_secs(c, ratio));
             // As `SampleLibraryClip::natural_length_beats` does, in `f32`.
-            let natural_beats = secs.map_or(0.0, |s| beats_of_secs(s, tempo_bpm));
+            let natural_beats = secs.map_or(0.0, |s| beats_of_secs(s, local_bpm));
             ClipInput {
                 id: inst.id,
                 start_beat: f64::from(inst.placement.start_beat),
@@ -550,14 +589,7 @@ pub(crate) fn resolve_track_with(
             }
         })
         .collect();
-    resolve_clips(
-        &inputs,
-        &MixSettings {
-            tempo_bpm: f64::from(tempo_bpm),
-            rate,
-            declick,
-        },
-    )
+    resolve_clips(&inputs, &MixSettings { map, rate, declick })
 }
 
 #[cfg(test)]
@@ -567,9 +599,10 @@ mod tests {
     const RATE: u32 = 48_000;
 
     /// 60 bpm: a beat is a second.
-    fn mix(declick: bool) -> MixSettings {
+    fn mix(declick: bool) -> MixSettings<'static> {
+        static MAP_60: TempoMap = TempoMap::flat(60.0);
         MixSettings {
-            tempo_bpm: 60.0,
+            map: &MAP_60,
             rate: RATE,
             declick,
         }
@@ -754,10 +787,11 @@ mod tests {
         c.fade_in = manual(0.4);
         c.fade_out = manual(0.4);
         let at = |tempo_bpm: f64| {
+            let map = TempoMap::flat(tempo_bpm);
             resolve_clips(
                 &[c],
                 &MixSettings {
-                    tempo_bpm,
+                    map: &map,
                     ..mix(false)
                 },
             )
@@ -810,10 +844,11 @@ mod tests {
         let r = resolve_clips(&[empty, trimmed_out, nan, clip(1, 0.0, 1.0)], &mix(true));
         assert_eq!(r.iter().map(|c| c.id).collect::<Vec<_>>(), vec![1]);
         assert_eq!(r[0].input_index, 3);
+        let silent = TempoMap::flat(0.0);
         assert!(resolve_clips(
             &[clip(1, 0.0, 1.0)],
             &MixSettings {
-                tempo_bpm: 0.0,
+                map: &silent,
                 ..mix(true)
             }
         )
@@ -929,7 +964,7 @@ mod tests {
     fn a_stretched_clip_resolves_to_the_stretched_length() {
         let library = [lib(2.0, Some(100.0))];
         let clips = [placed(1, 0.0, ClipStretch::ToTempo, follows())];
-        let resolved = resolve_track(&clips, &library, 120.0, RATE, false);
+        let resolved = resolve_track(&clips, &library, &TempoMap::flat(120.0), RATE, false);
         assert_eq!(
             resolved[0].len_frames,
             (2.0 * 100.0 / 120.0 * 48_000.0) as i64
@@ -943,7 +978,7 @@ mod tests {
         let mut clip = placed(1, 0.0, ClipStretch::Ratio(2.0), follows());
         clip.placement.trim_start = 1.0;
         // 60 bpm: a beat is a second; the stretched sample is 4 s, one second trimmed.
-        let resolved = resolve_track(&[clip], &library, 60.0, RATE, false);
+        let resolved = resolve_track(&[clip], &library, &TempoMap::flat(60.0), RATE, false);
         assert_eq!(resolved[0].source_offset_frames, 48_000);
         assert_eq!(resolved[0].len_frames, 3 * 48_000);
     }
@@ -954,8 +989,11 @@ mod tests {
         let clip = placed(1, 0.0, ClipStretch::ToTempo, follows());
         let at = |tempo: f32| {
             let c = [clip.clone()];
-            let r = resolve_track(&c, &library, tempo, RATE, false);
-            (r[0].end_beat, c[0].length_beats(&library, tempo))
+            let r = resolve_track(&c, &library, &TempoMap::flat(f64::from(tempo)), RATE, false);
+            (
+                r[0].end_beat,
+                c[0].length_beats(&library, &TempoMap::flat(f64::from(tempo))),
+            )
         };
         let (a, la) = at(120.0);
         let (b, lb) = at(90.0);
@@ -967,13 +1005,151 @@ mod tests {
         );
     }
 
+    /// 120 up to 180 over the first eight beats, 180 down to 90 over the next eight, 90 after.
+    fn ramp_map() -> TempoMap {
+        let segment = |start_beat, end_beat, from_bpm, to_bpm| crate::tempo_map::Segment {
+            start_beat,
+            end_beat,
+            from_bpm,
+            to_bpm,
+            start_secs: 0.0,
+        };
+        TempoMap::new(
+            120.0,
+            vec![
+                segment(0.0, 8.0, 120.0, 180.0),
+                segment(8.0, 16.0, 180.0, 90.0),
+            ],
+        )
+    }
+
+    fn resolve_on(map: &TempoMap, inputs: &[ClipInput]) -> Vec<ResolvedClip> {
+        resolve_clips(
+            inputs,
+            &MixSettings {
+                map,
+                rate: RATE,
+                declick: false,
+            },
+        )
+    }
+
+    #[test]
+    fn a_sample_clip_keeps_its_seconds_length_on_a_ramp() {
+        let map = ramp_map();
+        // Eight beats from beat 2, where the tempo is 135: 8 * 60 / 135 seconds, however the
+        // tempo runs after the start.
+        let r = resolve_on(&map, &[clip(1, 2.0, 8.0)]);
+        let secs = 8.0 * 60.0 / 135.0;
+        assert!((r[0].len_frames as f64 - secs * f64::from(RATE)).abs() <= 1.0);
+        // The same beats on a flat map at that tempo are the same frames.
+        let flat = TempoMap::flat(135.0);
+        let f = resolve_on(&flat, &[clip(1, 2.0, 8.0)]);
+        assert!((f[0].len_frames - r[0].len_frames).abs() <= 1);
+        // At beat 10 the tempo is 157.5: the same beats last fewer seconds.
+        let late = resolve_on(&map, &[clip(1, 10.0, 8.0)]);
+        assert!(late[0].len_frames < r[0].len_frames);
+    }
+
+    #[test]
+    fn a_clip_starts_on_the_map_frame_of_its_start_beat() {
+        let map = ramp_map();
+        for start in [0.0, 1.5, 7.9, 8.0, 12.25, 20.0] {
+            let r = resolve_on(&map, &[clip(1, start, 1.0)]);
+            assert_eq!(
+                r[0].start_frame,
+                frame_at_seconds(map.seconds_at(start), f64::from(RATE)),
+                "start {start}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_fade_keeps_its_seconds_on_a_ramp() {
+        let map = ramp_map();
+        let mut c = clip(1, 3.0, 8.0);
+        c.fade_in = manual(0.5);
+        c.fade_out = manual(0.25);
+        let r = resolve_on(&map, &[c]);
+        assert_eq!((r[0].fade_in_secs, r[0].fade_out_secs), (0.5, 0.25));
+        assert_eq!(r[0].fade_in_frames, 24_000);
+        assert_eq!(r[0].fade_out_frames, 12_000);
+        // Drawn, a fade spans the beats those seconds cover where it lies.
+        let s = map.seconds_at(3.0);
+        assert!((r[0].fade_in_beats - (map.beat_at(s + 0.5) - 3.0)).abs() < 1e-9);
+        let end_secs = s + 8.0 * 60.0 / map.bpm_at(3.0);
+        assert!((r[0].end_beat - r[0].fade_out_beats - map.beat_at(end_secs - 0.25)).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_to_tempo_clip_stretches_by_the_tempo_at_its_start() {
+        let map = ramp_map();
+        let library = [lib(2.0, Some(100.0))];
+        // At beat 4 the map runs 150 BPM: the 100 BPM loop plays at 100 / 150 of its length.
+        let at4 = [placed(1, 4.0, ClipStretch::ToTempo, follows())];
+        let r = resolve_track(&at4, &library, &map, RATE, false);
+        let secs = 2.0 * 100.0 / 150.0;
+        assert!((r[0].len_frames as f64 - secs * f64::from(RATE)).abs() <= 2.0);
+        // Not by the song's start tempo.
+        assert!((r[0].len_frames as f64 - 2.0 * 100.0 / 120.0 * f64::from(RATE)).abs() > 100.0);
+        let ratio = at4[0].stretch_ratio(Some(100.0), &map);
+        assert!((ratio - 100.0 / 150.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn the_drawn_end_beat_is_beat_at_of_its_seconds_end() {
+        let map = ramp_map();
+        for start in [0.0, 3.0, 7.5, 9.0, 15.0, 18.0] {
+            let r = resolve_on(&map, &[clip(1, start, 4.0)]);
+            let end_secs = map.seconds_at(start) + 4.0 * 60.0 / map.bpm_at(start);
+            assert!(
+                (r[0].end_beat - map.beat_at(end_secs)).abs() < 1e-9,
+                "{start}"
+            );
+            assert!(
+                (r[0].end_beat - start - map.drawn_len_beats(start, 4.0)).abs() < 1e-9,
+                "{start}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_song_end_on_a_ramp_is_the_last_clip_end_beat() {
+        let map = ramp_map();
+        let library = [lib(2.0, Some(100.0))];
+        let clips = [
+            placed(1, 0.0, ClipStretch::ToTempo, follows()),
+            placed(2, 5.0, ClipStretch::Off, follows()),
+            placed(3, 12.0, ClipStretch::Ratio(2.0), follows()),
+        ];
+        // The song's length is the furthest `start + length_beats` (`song_length_beats`).
+        let song_end = clips
+            .iter()
+            .map(|c| c.start_beat + c.length_beats(&library, &map))
+            .fold(0.0_f32, f32::max);
+        let resolved = resolve_track(&clips, &library, &map, RATE, false);
+        let last = resolved.iter().map(|r| r.end_beat).fold(0.0, f64::max);
+        assert!(
+            (f64::from(song_end) - last).abs() < 1e-4,
+            "{song_end} vs {last}"
+        );
+        // The flat map keeps the stored length untouched.
+        let flat = TempoMap::flat(120.0);
+        assert_eq!(
+            clips[1].length_beats(&library, &flat),
+            clips[1]
+                .placement
+                .effective_length(library[0].natural_length_beats(1.0, 120.0))
+        );
+    }
+
     #[test]
     fn a_clip_covered_by_a_stretched_clip_crossfades_as_before() {
         let library = [lib(4.0, None)];
         let under = placed(1, 0.0, ClipStretch::Off, follows());
         // Half the length, so a punch-in one second from the start.
         let over = placed(2, 1.0, ClipStretch::Ratio(0.5), follows());
-        let resolved = resolve_track(&[under, over], &library, 60.0, RATE, false);
+        let resolved = resolve_track(&[under, over], &library, &TempoMap::flat(60.0), RATE, false);
         assert_eq!(resolved.len(), 2);
         assert_eq!(
             (resolved[1].fade_in_tension, resolved[1].fade_in_crosses),

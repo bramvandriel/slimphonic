@@ -1463,8 +1463,9 @@ impl SlimphonicApp {
                 keep
             });
             let samples = &self.sample_library;
+            let map = crate::tempo_map::TempoMap::flat(f64::from(tempo.max(1.0)));
             track.sample_instances.retain(|i| {
-                let keep = ok(i.length_beats(samples, tempo));
+                let keep = ok(i.length_beats(samples, &map));
                 if !keep {
                     dropped.push(format!("track {}, sample", idx + 1));
                 }

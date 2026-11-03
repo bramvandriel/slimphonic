@@ -486,7 +486,7 @@ fn draw_lane_contents(
     let resolved_clips = crate::clip_mix::resolve_track(
         &lane_sample_instances,
         row.libs.sample,
-        row.libs.tempo_bpm,
+        &row.libs.map,
         row.mix_rate,
         row.declick_clip_edges,
     );
@@ -534,7 +534,7 @@ fn draw_lane_contents(
         row.libs.midi,
         &lane_sample_instances,
         row.libs.sample,
-        row.libs.tempo_bpm,
+        &row.libs.map,
         &resolved_clips,
         &fade_handles,
         &lane_automation_instances,
