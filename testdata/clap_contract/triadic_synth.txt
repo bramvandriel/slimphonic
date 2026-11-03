@@ -186,8 +186,8 @@ params 68
   #58 id=58 name="Osc 2 LFO Target" module="LFO → Osc" min=0.0 max=5.0 default=0.0 flags=0x21 value=0.0
      text min/default/max: "0.00" / "0.00" / "5.00"
      text_to_value(text(default)) = 0.0
-  #59 id=59 name="Osc 3 LFO Target" module="LFO → Osc" min=0.0 max=4.0 default=0.0 flags=0x21 value=0.0
-     text min/default/max: "0.00" / "0.00" / "4.00"
+  #59 id=59 name="Osc 3 LFO Target" module="LFO → Osc" min=0.0 max=6.0 default=0.0 flags=0x21 value=0.0
+     text min/default/max: "0.00" / "0.00" / "6.00"
      text_to_value(text(default)) = 0.0
   #60 id=60 name="Osc 1 LFO Depth" module="LFO → Osc" min=-100.0 max=100.0 default=0.0 flags=0x20 value=0.0
      text min/default/max: "-100.00" / "0.00" / "100.00"
@@ -204,8 +204,8 @@ params 68
   #64 id=64 name="Osc LFO Sync" module="LFO → Osc" min=0.0 max=1.0 default=0.0 flags=0x21 value=0.0
      text min/default/max: "0.00" / "0.00" / "1.00"
      text_to_value(text(default)) = 0.0
-  #65 id=65 name="Osc LFO Division" module="LFO → Osc" min=0.0 max=14.0 default=7.0 flags=0x21 value=7.0
-     text min/default/max: "0.00" / "7.00" / "14.00"
+  #65 id=65 name="Osc LFO Division" module="LFO → Osc" min=0.0 max=17.0 default=7.0 flags=0x21 value=7.0
+     text min/default/max: "0.00" / "7.00" / "17.00"
      text_to_value(text(default)) = 7.0
   #66 id=66 name="Filter Chaos" module="Filter" min=0.0 max=1.0 default=0.0 flags=0x20 value=0.0
      text min/default/max: "0.00" / "0.00" / "1.00"

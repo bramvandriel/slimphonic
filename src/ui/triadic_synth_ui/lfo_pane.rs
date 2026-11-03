@@ -53,22 +53,62 @@ const SHAPE_ROWS: [[PillSpec<'static>; 3]; 2] = [
         },
     ],
 ];
-/// The Target params' entries, by the plugin's values
-/// (`lfo::OscTarget::ALL`); Osc 3 stops before Mod amount.
-pub(super) const TARGET_LABELS: [&str; 6] = ["None", "Chaos", "Level", "Pan", "Fine", "Mod amt"];
-const TARGET_HOVERS: [&str; 6] = [
-    "Not modulated",
-    "Adds to the oscillator's Chaos (its Freedom on a chaos generator)",
-    "Lowers the oscillator's level from where it is set",
-    "Moves the oscillator left and right",
-    "Bends the oscillator's pitch, up to 100 cents each way",
-    "Scales the cross-mod amount this oscillator sends to the next",
+/// The Target params' entries with their hovers, by the plugin's values
+/// (`lfo::OscTarget::MOD_ROW` for Osc 1 and 2, `UNISON_ROW` for Osc 3).
+pub(super) const MOD_ROW_TARGETS: [(&str, &str); 6] = [
+    NO_TARGET,
+    CHAOS_TARGET,
+    LEVEL_TARGET,
+    PAN_TARGET,
+    FINE_TARGET,
+    (
+        "Mod amt",
+        "Scales the cross-mod amount this oscillator sends to the next",
+    ),
 ];
+pub(super) const UNISON_ROW_TARGETS: [(&str, &str); 7] = [
+    NO_TARGET,
+    CHAOS_TARGET,
+    LEVEL_TARGET,
+    PAN_TARGET,
+    FINE_TARGET,
+    (
+        "Detune",
+        "Adds to the Unison Detune, up to its whole range each way",
+    ),
+    (
+        "Width",
+        "Adds to the Unison Width, up to its whole range each way",
+    ),
+];
+const NO_TARGET: (&str, &str) = ("None", "Not modulated");
+const CHAOS_TARGET: (&str, &str) = (
+    "Chaos",
+    "Adds to the oscillator's Chaos (its Freedom on a chaos generator)",
+);
+const LEVEL_TARGET: (&str, &str) = (
+    "Level",
+    "Lowers the oscillator's level from where it is set",
+);
+const PAN_TARGET: (&str, &str) = ("Pan", "Moves the oscillator left and right");
+const FINE_TARGET: (&str, &str) = (
+    "Fine",
+    "Bends the oscillator's pitch, up to 100 cents each way",
+);
+
+/// Oscillator `o`'s Target entries.
+pub(super) fn row_targets(o: usize) -> &'static [(&'static str, &'static str)] {
+    if o == ROW_LABELS.len() - 1 {
+        &UNISON_ROW_TARGETS
+    } else {
+        &MOD_ROW_TARGETS
+    }
+}
 /// Mirrors the plugin's `params::LFO_DIVISIONS` labels (a cdylib can't be
 /// imported); `the_lfo_tables_follow_the_plugin` checks the count.
-pub(super) const DIVISION_LABELS: [&str; 15] = [
+pub(super) const DIVISION_LABELS: [&str; 18] = [
     "4/1", "2/1", "1/1", "1/2.", "1/2", "1/2T", "1/4.", "1/4", "1/4T", "1/8.", "1/8", "1/8T",
-    "1/16.", "1/16", "1/16T",
+    "1/16.", "1/16", "1/16T", "1/32.", "1/32", "1/32T",
 ];
 /// Room between this pane and the Osc rows: the ropes come out under it.
 pub(super) const ROPE_GAP: f32 = 24.0;
@@ -149,9 +189,10 @@ fn knob_column(ui: &egui::Ui) -> f32 {
 /// The target dropdown's width: its widest entry, the plugin panels'
 /// padding and the arrow.
 fn target_dropdown_width(ui: &egui::Ui) -> f32 {
-    let widest = TARGET_LABELS
+    let widest = MOD_ROW_TARGETS
         .iter()
-        .map(|l| text_width(ui, l, egui::TextStyle::Button))
+        .chain(&UNISON_ROW_TARGETS)
+        .map(|(l, _)| text_width(ui, l, egui::TextStyle::Button))
         .fold(0.0, f32::max);
     widest + 2.0 * PLUGIN_DROPDOWN_PAD_X + ui.spacing().icon_width + ui.spacing().icon_spacing
 }
@@ -339,7 +380,8 @@ fn target_row(
 ) -> Option<RopeEnd> {
     let target = find(c, &format!("Osc {} LFO Target", o + 1))?;
     let depth = find(c, &format!("Osc {} LFO Depth", o + 1))?;
-    let entries = target.max().round() as usize + 1;
+    let targets = row_targets(o);
+    let entries = (target.max().round() as usize + 1).min(targets.len());
     let current = (target.value.get().round().max(0.0) as usize).min(entries - 1);
     let heard = current != 0 && depth.value.get() != 0.0;
     let width = target_dropdown_width(ui);
@@ -350,15 +392,14 @@ fn target_row(
                 let id = egui::Id::new((salt, "lfo_row", o, "depth"));
                 pan_knob_control_ui(ui, id, depth, KnobSize::M, percent_of_control(depth))
                     .on_hover_text("Depth: right moves with the LFO, left against it");
-                let opts = DropdownOpts::new(TARGET_LABELS[current])
+                let opts = DropdownOpts::new(targets[current].0)
                     .width(width)
                     .lit(heard);
                 dropdown(ui, (salt, "lfo_row", o), opts, |ui| {
-                    let rows = TARGET_LABELS.iter().zip(TARGET_HOVERS).take(entries);
-                    for (value, (label, hover)) in rows.enumerate() {
+                    for (value, (label, hover)) in targets.iter().take(entries).enumerate() {
                         if ui
                             .selectable_label(current == value, *label)
-                            .on_hover_text(hover)
+                            .on_hover_text(*hover)
                             .clicked()
                         {
                             parameters::apply_user_edit(target, value as f32);

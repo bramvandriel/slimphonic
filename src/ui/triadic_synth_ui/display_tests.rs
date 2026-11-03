@@ -1054,19 +1054,18 @@ fn a_double_click_on_cutoff_alternates_between_20_khz_and_c4_and_resets_from_els
 }
 
 /// The LFO -> Osc pane's tables have one entry per plugin value: the
-/// Shape pills, the Target entries (Osc 3 without Mod amount) and the
+/// Shape pills, the Target entries (Osc 3 with Detune and Width in place
+/// of Mod amount) and the
 /// Sync divisions.
 #[test]
 fn the_lfo_tables_follow_the_plugin() {
     let h = Harness::new();
     let entries = |name: &str| h.control(name).max() as usize + 1;
     assert_eq!(entries("Osc LFO Shape"), 6);
-    assert_eq!(entries("Osc 1 LFO Target"), lfo_pane::TARGET_LABELS.len());
-    assert_eq!(entries("Osc 2 LFO Target"), lfo_pane::TARGET_LABELS.len());
-    assert_eq!(
-        entries("Osc 3 LFO Target"),
-        lfo_pane::TARGET_LABELS.len() - 1
-    );
+    for o in 0..3 {
+        let name = format!("Osc {} LFO Target", o + 1);
+        assert_eq!(entries(&name), lfo_pane::row_targets(o).len(), "{name}");
+    }
     assert_eq!(entries("Osc LFO Division"), lfo_pane::DIVISION_LABELS.len());
     assert_eq!(
         lfo_pane::DIVISION_LABELS[h.control("Osc LFO Division").default() as usize],

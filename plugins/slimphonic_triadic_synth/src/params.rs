@@ -129,7 +129,7 @@ pub(crate) const PARAM_COUNT: usize = 68;
 /// The LFO -> Osc's Sync divisions: (label, beats per LFO cycle), long to
 /// short, straight, dotted and triplet. The panel's division control lists
 /// these labels (a test keeps the two the same).
-pub(crate) const LFO_DIVISIONS: [(&str, f64); 15] = [
+pub(crate) const LFO_DIVISIONS: [(&str, f64); 18] = [
     ("4/1", 16.0),
     ("2/1", 8.0),
     ("1/1", 4.0),
@@ -145,6 +145,9 @@ pub(crate) const LFO_DIVISIONS: [(&str, f64); 15] = [
     ("1/16.", 0.375),
     ("1/16", 0.25),
     ("1/16T", 1.0 / 6.0),
+    ("1/32.", 0.1875),
+    ("1/32", 0.125),
+    ("1/32T", 1.0 / 12.0),
 ];
 /// The default division, 1/4.
 const DEFAULT_LFO_DIVISION: f64 = 7.0;
@@ -402,14 +405,28 @@ pub(crate) static PARAM_SPECS: [ParamSpec; PARAM_COUNT] = [
     ParamSpec::in_module("LFO → Osc", "Osc LFO Retrig", 0.0, 1.0, 1.0).stepped(),
     ParamSpec::in_module("LFO → Osc", "Osc LFO Phase In", 0.0, MAX_STAGE_MS, 0.0),
     ParamSpec::in_module("LFO → Osc", "Osc LFO Phase Out", 0.0, MAX_STAGE_MS, 0.0),
-    ParamSpec::in_module("LFO → Osc", "Osc 1 LFO Target", 0.0, LFO_TARGET_MAX, 0.0).stepped(),
-    ParamSpec::in_module("LFO → Osc", "Osc 2 LFO Target", 0.0, LFO_TARGET_MAX, 0.0).stepped(),
-    // Osc 3 sends no cross-mod, so it has no Mod amount destination.
+    ParamSpec::in_module(
+        "LFO → Osc",
+        "Osc 1 LFO Target",
+        0.0,
+        MOD_ROW_TARGET_MAX,
+        0.0,
+    )
+    .stepped(),
+    ParamSpec::in_module(
+        "LFO → Osc",
+        "Osc 2 LFO Target",
+        0.0,
+        MOD_ROW_TARGET_MAX,
+        0.0,
+    )
+    .stepped(),
+    // Osc 3 sends no cross-mod; it has Detune and Width instead.
     ParamSpec::in_module(
         "LFO → Osc",
         "Osc 3 LFO Target",
         0.0,
-        LFO_TARGET_MAX - 1.0,
+        UNISON_ROW_TARGET_MAX,
         0.0,
     )
     .stepped(),
@@ -431,9 +448,10 @@ pub(crate) static PARAM_SPECS: [ParamSpec; PARAM_COUNT] = [
 ];
 
 /// The LFO -> Osc's Shape and Target ranges: one step per entry of
-/// `lfo::LfoShape::ALL` and `lfo::OscTarget::ALL`.
+/// `lfo::LfoShape::ALL` and the oscillator's `lfo::OscTarget` row.
 const LFO_SHAPE_MAX: f64 = (crate::lfo::LfoShape::ALL.len() - 1) as f64;
-const LFO_TARGET_MAX: f64 = (crate::lfo::OscTarget::ALL.len() - 1) as f64;
+const MOD_ROW_TARGET_MAX: f64 = (crate::lfo::OscTarget::MOD_ROW.len() - 1) as f64;
+const UNISON_ROW_TARGET_MAX: f64 = (crate::lfo::OscTarget::UNISON_ROW.len() - 1) as f64;
 
 /// The SVF's quality at Filter Resonance `resonance` (0..100): 0.5 to 8.
 pub(crate) fn filter_q(resonance: f64) -> f64 {

@@ -138,11 +138,17 @@ Preset management"). The design, from its record (plan A and later):
   Its module (the Generic tab's heading) is "LFO -> Voice"; the param
   names stayed, so presets keep their values. The LFO -> Osc (U3b):
   params 52-62 ("Osc LFO Shape/Rate/Retrig/Phase In/Phase Out", "Osc n LFO
-  Target/Depth", module "LFO -> Osc"; Osc 3 has no Mod amount target);
+  Target/Depth", module "LFO -> Osc"; each row its own target list,
+  `OscTarget::row`: Osc 1 and 2 end in Mod amount, Osc 3 (which sends no
+  cross-mod and holds the unison) in Detune and Width);
   `lfo::VoiceLfo` per voice, evaluated every `LFO_GRID` (64) frames from
   note-on with each row's applied value (Level and Mod amount a gain
   never above 1, Pan a balance, Fine a pitch ratio, ±100 cents, Chaos an
-  offset added to Freedom) interpolated between grid points; Retrig
+  offset added to Freedom (on Noise its slope, a `NoiseSlope` remade per
+  grid step and voice), Detune and Width a share of their knob's range
+  added to it, clamped; the unison voices, `render::UnisonSpread`, are
+  worked out at both ends of a grid step and interpolated per frame, so no
+  `pow2` or pan law runs per sample) interpolated between grid points; Retrig
   restarts the voice's cursor at note-on and on a Mono/Legato retrigger;
   Free reads one shared cursor as base + frames × step from its last
   rate change (`AudioState::osc_lfo_*`), so any buffer size renders the
@@ -168,7 +174,7 @@ Preset management"). The design, from its record (plan A and later):
   draws come from its seed salted with `LFO_SEED_SALT`; a Mono/Legato
   retrigger keeps them (`VoiceLfo::restart`).
   Sync (U3d, params 64 "Osc LFO Sync" and 65 "Osc LFO Division", the
-  table `params::LFO_DIVISIONS`, 4/1 to 1/16T, default 1/4): while the song
+  table `params::LFO_DIVISIONS`, 4/1 to 1/32T, default 1/4): while the song
   plays the LFO follows the song clock (`lfo::SyncClock` over
   `clap_plugin_support::HostTransport::beat_at`, read per grid point at
   the sub-block's place in the host block, `AudioState::block_offset`, so

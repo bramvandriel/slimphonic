@@ -6,8 +6,13 @@ use super::test_support::{Ev, TestSynth};
 use super::*;
 use crate::lfo::OscTarget;
 
+/// `t`'s Target value on oscillator `o`'s row.
+fn target_value_on(t: OscTarget, o: usize) -> f64 {
+    OscTarget::row(o).iter().position(|&x| x == t).unwrap() as f64
+}
+
 fn target_value(t: OscTarget) -> f64 {
-    OscTarget::ALL.iter().position(|&x| x == t).unwrap() as f64
+    target_value_on(t, 0)
 }
 
 /// Osc 1 a sine alone, its row at `target` and `depth`, a 4 Hz sine LFO,
@@ -40,7 +45,7 @@ fn every_row(retrig: bool, shape: f64) -> Vec<Ev> {
         Ev::Param(osc_lfo_depth(0), 70.0),
         Ev::Param(osc_lfo_target(1), target_value(OscTarget::Pan)),
         Ev::Param(osc_lfo_depth(1), -100.0),
-        Ev::Param(osc_lfo_target(2), target_value(OscTarget::Fine)),
+        Ev::Param(osc_lfo_target(2), target_value_on(OscTarget::Fine, 2)),
         Ev::Param(osc_lfo_depth(2), 60.0),
         Ev::On(48, 0.9),
         Ev::On(55, 0.9),
@@ -80,10 +85,128 @@ fn reset_replays_the_lfo_exactly() {
 #[test]
 fn a_zero_depth_row_is_no_row() {
     let plain = TestSynth::new().play(&one_row(OscTarget::None, 0.0, true), 12_000, 256);
-    for target in OscTarget::ALL {
+    for target in OscTarget::MOD_ROW {
         let row = TestSynth::new().play(&one_row(target, 0.0, true), 12_000, 256);
         assert!(row == plain, "{target:?} at depth 0");
     }
+}
+
+/// Osc 3 alone, a five-voice saw stack at Detune `detune` and Width
+/// `width`, its row at `target` and `depth`, a 3 Hz sine LFO, one held A3.
+fn unison_row(target: OscTarget, depth: f64, detune: f64, width: f64) -> Vec<Ev> {
+    vec![
+        Ev::Param(osc_level(0), 0.0),
+        Ev::Param(osc_level(2), 0.8),
+        Ev::Param(osc_wave(2), SAW_WAVE),
+        Ev::Param(PARAM_UNISON_VOICES, 5.0),
+        Ev::Param(PARAM_UNISON_DETUNE, detune),
+        Ev::Param(PARAM_UNISON_WIDTH, width),
+        Ev::Param(PARAM_OSC_LFO_RATE, 3.0),
+        Ev::Param(osc_lfo_target(2), target_value_on(target, 2)),
+        Ev::Param(osc_lfo_depth(2), depth),
+        Ev::On(57, 1.0),
+    ]
+}
+
+/// Osc 3's own rows at depth 0 are no rows either, Detune and Width too.
+#[test]
+fn a_zero_depth_unison_row_is_no_row() {
+    let plain = TestSynth::new().play(&unison_row(OscTarget::None, 0.0, 30.0, 60.0), 12_000, 256);
+    for target in OscTarget::UNISON_ROW {
+        let row = TestSynth::new().play(&unison_row(target, 0.0, 30.0, 60.0), 12_000, 256);
+        assert!(row == plain, "{target:?} at depth 0");
+    }
+}
+
+/// A Detune row spreads a stack the knob leaves in unison: at Detune 0
+/// the five voices are one wave (Width 0, so mono) until the row moves
+/// them apart. A negative depth pushes the Detune below 0 for the sine's
+/// first half cycle (1/6 s at 3 Hz), which the range keeps at 0: bit for
+/// bit the plain stack there, and spread in the second half.
+#[test]
+fn a_detune_row_spreads_the_unison() {
+    let render = |depth: f64| {
+        let (l, _) =
+            TestSynth::new().play(&unison_row(OscTarget::Detune, depth, 0.0, 0.0), 48_000, 256);
+        l
+    };
+    let plain = render(0.0);
+    let up = difference_db(&plain[4800..], &render(100.0)[4800..]);
+    assert!(
+        up > -6.0,
+        "the detuned stack is {up:.1} dB from the unison one"
+    );
+    let down = render(-100.0);
+    assert!(down[..7900] == plain[..7900], "kept at Detune 0");
+    let second_half = difference_db(&plain[8200..15_800], &down[8200..15_800]);
+    assert!(
+        second_half > -6.0,
+        "the second half only {second_half:.1} dB apart"
+    );
+}
+
+/// A Width row opens a stack the knob keeps mono: at Width 0 left and
+/// right are one signal; the row makes them differ.
+#[test]
+fn a_width_row_opens_the_stereo() {
+    let (l, r) = TestSynth::new().play(&unison_row(OscTarget::None, 0.0, 30.0, 0.0), 24_000, 256);
+    assert!(l == r, "Width 0 is mono");
+    let (l, r) =
+        TestSynth::new().play(&unison_row(OscTarget::Width, 100.0, 30.0, 0.0), 24_000, 256);
+    let side = difference_db(&l[4800..], &r[4800..]);
+    assert!(side > -20.0, "left and right differ by only {side:.1} dB");
+}
+
+/// A Detune or Width row renders the same at any buffer size.
+#[test]
+fn a_unison_row_does_not_depend_on_the_buffer_size() {
+    for target in [OscTarget::Detune, OscTarget::Width] {
+        let patch = unison_row(target, 70.0, 30.0, 60.0);
+        let reference = TestSynth::new().play(&patch, 24_000, 256);
+        for block in [64, 1000] {
+            assert!(
+                TestSynth::new().play(&patch, 24_000, block) == reference,
+                "{target:?}, block {block}"
+            );
+        }
+    }
+}
+
+/// A Chaos row on Noise moves its slope as the slider would: the white
+/// noise (slope 0) turns darker where the LFO is up, its first
+/// difference falling against its level.
+#[test]
+fn a_chaos_row_moves_the_noise_slope() {
+    let noise = wave_value(chaos_osc::waveform::OscWave::Basic(
+        chaos_osc::basic::BasicWave::Noise,
+    ));
+    let render = |depth: f64| {
+        let mut patch = one_row(OscTarget::Chaos, depth, true);
+        patch[0] = Ev::Param(osc_wave(0), noise);
+        TestSynth::new().play(&patch, 24_000, 256).0
+    };
+    // Brightness: the first difference's RMS over the RMS, per 20 ms.
+    let brightness = |x: &[f32]| -> Vec<f64> {
+        x.chunks(960)
+            .map(|w| {
+                let rms = |v: &mut dyn Iterator<Item = f64>| {
+                    let (sum, n) = v.fold((0.0, 0), |(s, n), y| (s + y * y, n + 1));
+                    (sum / n as f64).sqrt()
+                };
+                let diff = rms(&mut w.windows(2).map(|p| (p[1] - p[0]) as f64));
+                diff / rms(&mut w.iter().map(|&y| y as f64))
+            })
+            .collect()
+    };
+    let white = brightness(&render(0.0)[4800..]);
+    let swept = brightness(&render(100.0)[4800..]);
+    let min = |v: &[f64]| v.iter().cloned().fold(f64::MAX, f64::min);
+    assert!(
+        min(&swept) < 0.5 * min(&white),
+        "darkest {:.3} against white {:.3}",
+        min(&swept),
+        min(&white)
+    );
 }
 
 /// RMS per 10 ms window of the left channel.
@@ -250,7 +373,7 @@ fn the_division_param_indexes_the_division_table() {
         1.0
     );
     assert_eq!(lfo_division_beats(-3.0), 16.0);
-    assert_eq!(lfo_division_beats(99.0), 1.0 / 6.0);
+    assert_eq!(lfo_division_beats(99.0), 1.0 / 12.0);
     assert_eq!(
         PARAM_SPECS[PARAM_OSC_LFO_DIVISION].max as usize,
         LFO_DIVISIONS.len() - 1

@@ -14,13 +14,14 @@
 //! host block, so any buffer size renders the same; between grid points
 //! each row's applied value (a gain, a balance, a pitch ratio, a Chaos
 //! offset) is interpolated linearly, so no `pow2` or trigonometry runs per
-//! sample.
+//! sample (a Detune or Width row's unison voices are worked out at both
+//! ends of the grid step and interpolated the same way).
 
 use chaos_osc::basic::{hash_bipolar, smooth_noise, waveform_sample, BasicWave};
 use clap_plugin_support::HostTransport;
 
 use crate::dsp::pow2;
-use crate::params::NUM_OSC;
+use crate::params::{NUM_OSC, UNISON_OSC};
 
 /// Frames between the LFO -> Osc's evaluations (the analog drift's step).
 pub(crate) const LFO_GRID: u32 = analog_character::DRIFT_STEP_FRAMES;
@@ -128,8 +129,8 @@ impl LfoCursor {
 pub(crate) enum OscTarget {
     #[default]
     None,
-    /// Added to the oscillator's Chaos (Freedom), kept in 0..1; nothing on
-    /// Noise, whose Freedom is its slope.
+    /// Added to the oscillator's Chaos (Freedom), kept in 0..1; on Noise
+    /// that slider is its slope.
     Chaos,
     /// Scales its Level down from where it is (never above it).
     Level,
@@ -139,11 +140,15 @@ pub(crate) enum OscTarget {
     Fine,
     /// Scales its outgoing cross-mod Amount (Osc 1 and 2 only).
     ModAmount,
+    /// Added to the Unison Detune, kept in its range (Osc 3 only).
+    Detune,
+    /// Added to the Unison Width, kept in its range (Osc 3 only).
+    Width,
 }
 
 impl OscTarget {
-    /// In the Target params' order.
-    pub(crate) const ALL: [OscTarget; 6] = [
+    /// Osc 1's and Osc 2's Target entries, in their params' order.
+    pub(crate) const MOD_ROW: [OscTarget; 6] = [
         OscTarget::None,
         OscTarget::Chaos,
         OscTarget::Level,
@@ -151,21 +156,55 @@ impl OscTarget {
         OscTarget::Fine,
         OscTarget::ModAmount,
     ];
+    /// Osc 3's: it sends no cross-mod, and holds the unison.
+    pub(crate) const UNISON_ROW: [OscTarget; 7] = [
+        OscTarget::None,
+        OscTarget::Chaos,
+        OscTarget::Level,
+        OscTarget::Pan,
+        OscTarget::Fine,
+        OscTarget::Detune,
+        OscTarget::Width,
+    ];
+    /// Every target, for tests that try each.
+    #[cfg(test)]
+    pub(crate) const ALL: [OscTarget; 8] = [
+        OscTarget::None,
+        OscTarget::Chaos,
+        OscTarget::Level,
+        OscTarget::Pan,
+        OscTarget::Fine,
+        OscTarget::ModAmount,
+        OscTarget::Detune,
+        OscTarget::Width,
+    ];
 
-    pub(crate) fn from_value(value: f64) -> Self {
-        Self::ALL[(value.round().max(0.0) as usize).min(Self::ALL.len() - 1)]
+    /// Oscillator `o`'s Target entries.
+    pub(crate) fn row(o: usize) -> &'static [OscTarget] {
+        if o == UNISON_OSC {
+            &Self::UNISON_ROW
+        } else {
+            &Self::MOD_ROW
+        }
+    }
+
+    /// Oscillator `o`'s Target param value as a target.
+    pub(crate) fn from_value(value: f64, o: usize) -> Self {
+        let row = Self::row(o);
+        row[(value.round().max(0.0) as usize).min(row.len() - 1)]
     }
 
     /// The row's applied value for a signed depth `d` (depth times the
     /// phase-in/out level, -1..1) and LFO value `v`: a gain for Level and
     /// Mod amount (1 at rest, down to 1 - |d|; a negative depth inverts
     /// the LFO), a balance offset for Pan, a pitch ratio for Fine, a Chaos
-    /// offset for Chaos.
+    /// offset for Chaos, a share of the knob's whole range for Detune and
+    /// Width.
     fn applied(self, d: f64, v: f64) -> f64 {
         match self {
             OscTarget::None => 1.0,
             OscTarget::Level | OscTarget::ModAmount => 1.0 - d.abs() * (1.0 - d.signum() * v) * 0.5,
-            OscTarget::Pan | OscTarget::Chaos => d * v,
+            OscTarget::Pan | OscTarget::Chaos | OscTarget::Detune | OscTarget::Width => d * v,
             OscTarget::Fine => pow2(d * v * FINE_CENTS / 1200.0),
         }
     }
@@ -173,7 +212,7 @@ impl OscTarget {
     /// Its applied value at rest.
     fn rest(self) -> f64 {
         match self {
-            OscTarget::Pan | OscTarget::Chaos => 0.0,
+            OscTarget::Pan | OscTarget::Chaos | OscTarget::Detune | OscTarget::Width => 0.0,
             _ => 1.0,
         }
     }
@@ -389,6 +428,21 @@ impl VoiceLfo {
         }
     }
 
+    /// Osc 3's row on Detune or Width: the target and its offsets (a
+    /// share of the knob's range) at the last and the next grid point.
+    pub(crate) fn unison_offsets(&self) -> Option<(OscTarget, f64, f64)> {
+        let o = UNISON_OSC;
+        matches!(self.target[o], OscTarget::Detune | OscTarget::Width)
+            .then(|| (self.target[o], self.from[o], self.to[o]))
+    }
+
+    /// How far this frame is between the last grid point and the next,
+    /// 0..1 (after [`Self::step`]).
+    #[inline]
+    pub(crate) fn grid_t(&self) -> f64 {
+        1.0 - self.countdown as f64 / LFO_GRID as f64
+    }
+
     /// One frame on; `frame` is its place in the block (for the Free
     /// cursor). True when a grid point was just passed: the caller remakes
     /// what changes per grid step (a Chaos destination's settings).
@@ -474,7 +528,7 @@ impl VoiceLfo {
     /// This frame's modulation (after [`Self::step`]).
     #[inline]
     pub(crate) fn mods(&self) -> OscMods {
-        let t = 1.0 - self.countdown as f64 / LFO_GRID as f64;
+        let t = self.grid_t();
         let mut m = OscMods::IDENTITY;
         for o in 0..NUM_OSC {
             let x = self.from[o] + (self.to[o] - self.from[o]) * t;
@@ -483,7 +537,9 @@ impl VoiceLfo {
                 OscTarget::Pan => m.balance[o] = ((1.0 - x).min(1.0), (1.0 + x).min(1.0)),
                 OscTarget::Fine => m.ratio[o] = x,
                 OscTarget::ModAmount => m.mod_amount[o] = x,
-                OscTarget::None | OscTarget::Chaos => {}
+                // Chaos steps per grid point; Detune and Width move the
+                // unison voices (`unison_offsets`).
+                OscTarget::None | OscTarget::Chaos | OscTarget::Detune | OscTarget::Width => {}
             }
         }
         m

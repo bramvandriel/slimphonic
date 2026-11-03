@@ -100,9 +100,12 @@ pub(crate) struct BlockSettings {
     osc_ratio: [f64; NUM_OSC],
     unison_n: [usize; NUM_OSC],
     unison_gain_scale: [f64; NUM_OSC],
-    unison_ratio: [[f64; MAX_UNISON]; NUM_OSC],
-    unison_gain_l: [[f64; MAX_UNISON]; NUM_OSC],
-    unison_gain_r: [[f64; MAX_UNISON]; NUM_OSC],
+    unison: [UnisonSpread; NUM_OSC],
+    /// Osc 3's Unison Detune (cents), Width (%) and Pan, which an LFO ->
+    /// Osc Detune or Width row moves the voices from.
+    unison_detune: f64,
+    unison_width: f64,
+    unison_pan: f64,
     /// Cross-mod into each oscillator: Osc 1 is never a target, Osc 3
     /// never a source.
     mod_type_into: [i32; NUM_OSC],
@@ -253,7 +256,7 @@ impl AudioState {
             } else {
                 0.0
             },
-            target: std::array::from_fn(|o| OscTarget::from_value(p[osc_lfo_target(o)])),
+            target: std::array::from_fn(|o| OscTarget::from_value(p[osc_lfo_target(o)], o)),
             depth: std::array::from_fn(|o| p[osc_lfo_depth(o)] / 100.0),
             phase: p[PARAM_OSC_LFO_PHASE] / 100.0,
             sync,
@@ -400,24 +403,10 @@ impl AudioState {
             OscWave::Basic(_) => None,
         });
         let unison_n: [usize; NUM_OSC] = std::array::from_fn(|o| self.unison_count(o));
-        let mut unison_ratio = [[0.0f64; MAX_UNISON]; NUM_OSC];
-        let mut unison_gain_l = [[0.0f64; MAX_UNISON]; NUM_OSC];
-        let mut unison_gain_r = [[0.0f64; MAX_UNISON]; NUM_OSC];
-        for o in 0..NUM_OSC {
-            let n = unison_n[o];
-            let detune = p[PARAM_UNISON_DETUNE];
-            let width = p[PARAM_UNISON_WIDTH];
-            for k in 0..n {
-                let (position, side) = dsp::unison_voice(n, k);
-                let voice_pan = if n > 1 {
-                    width / 100.0 * side
-                } else {
-                    p[osc_pan(o)]
-                };
-                unison_ratio[o][k] = pow2(detune * position / 1200.0);
-                (unison_gain_l[o][k], unison_gain_r[o][k]) = pan_gains(voice_pan);
-            }
-        }
+        let (unison_detune, unison_width) = (p[PARAM_UNISON_DETUNE], p[PARAM_UNISON_WIDTH]);
+        let unison = std::array::from_fn(|o| {
+            UnisonSpread::new(unison_n[o], unison_detune, unison_width, p[osc_pan(o)])
+        });
 
         // With its Mod Wheel switch on, a slot's Amount is scaled by the
         // wheel (down mutes it).
@@ -544,9 +533,10 @@ impl AudioState {
             osc_ratio: std::array::from_fn(|o| self.osc_ratio(o)),
             unison_n,
             unison_gain_scale: std::array::from_fn(|o| 1.0 / (unison_n[o] as f64).sqrt()),
-            unison_ratio,
-            unison_gain_l,
-            unison_gain_r,
+            unison,
+            unison_detune,
+            unison_width,
+            unison_pan: p[osc_pan(UNISON_OSC)],
             mod_type_into,
             mod_amount_into,
             osc_levels,
@@ -653,9 +643,13 @@ impl Voice {
             keeps_state: block.stack_keeps_state,
             mods: OscMods::IDENTITY,
             analog: [false; NUM_OSC],
+            unison: block.unison,
+            unison_lfo: None,
         };
-        // A Chaos row's settings as its last grid point left them.
+        // A Chaos, Detune or Width row's settings as its last grid point
+        // left them.
         self.apply_lfo_chaos(block, &mut chain);
+        self.apply_lfo_unison(block, &mut chain);
         let mut keytrack_ratio = keytrack(self.pitch, block);
         // The comb follows the note and the first oscillator heard, with the
         // bend and vibrato, never what a chaos generator or FM makes of it.
@@ -696,6 +690,7 @@ impl Voice {
             if block.osc_lfo_active {
                 if self.lfo.step(&block.osc_lfo, f) {
                     self.apply_lfo_chaos(block, &mut chain);
+                    self.apply_lfo_unison(block, &mut chain);
                 }
                 self.apply_lfo_mods(block, &mut chain, &base_dt);
             }
@@ -990,20 +985,51 @@ impl Voice {
             chain.amount[o] = block.mod_amount_into[o] * m.mod_amount[o - 1];
         }
         chain.mods = m;
+        if let Some((from, to)) = &chain.unison_lfo {
+            let n = block.unison_n[UNISON_OSC];
+            chain.unison[UNISON_OSC] = UnisonSpread::between(from, to, self.lfo.grid_t(), n);
+        }
+    }
+
+    /// Osc 3's unison voices at both ends of a Detune or Width row's grid
+    /// step, which `apply_lfo_mods` interpolates per frame (two `pow2` and
+    /// pan laws per voice per grid step, none per sample). Without such a
+    /// row the block's voices stand, bit for bit.
+    fn apply_lfo_unison(&self, block: &BlockSettings, chain: &mut ModChain) {
+        let offsets = self.lfo.unison_offsets().filter(|_| block.osc_lfo_active);
+        chain.unison_lfo = offsets.map(|(target, from, to)| {
+            (
+                block.unison_moved(target, from),
+                block.unison_moved(target, to),
+            )
+        });
+        if chain.unison_lfo.is_none() {
+            chain.unison[UNISON_OSC] = block.unison[UNISON_OSC];
+        }
     }
 
     /// A Chaos row's offset at its grid point: the oscillator's analog
-    /// settings remade at its Chaos plus the offset, a chaos generator's
-    /// Freedom moved (`ensure_generators` reads the same offset, so a block
-    /// boundary changes nothing). Noise is left alone: its Freedom is its
-    /// slope. Without a Chaos row the block's settings stand, bit for bit.
+    /// settings remade at its Chaos plus the offset, Noise's slope remade
+    /// as if its slider moved, a chaos generator's Freedom moved
+    /// (`ensure_generators` reads the same offset, so a block boundary
+    /// changes nothing). Without a Chaos row the block's settings stand,
+    /// bit for bit.
     pub(crate) fn apply_lfo_chaos(&mut self, block: &BlockSettings, chain: &mut ModChain) {
         for o in 0..NUM_OSC {
             let offset = self.lfo.chaos_offset(o);
-            chain.shape[o].analog = if offset == 0.0 {
+            let noise = chain.wave[o] == OscWave::Basic(BasicWave::Noise);
+            let moved = (block.freedom[o] + offset).clamp(0.0, 1.0);
+            chain.shape[o].analog = if offset == 0.0 || noise {
                 block.shape[o].analog
             } else {
-                AnalogSettings::new((block.freedom[o] + offset).clamp(0.0, 1.0), block.sr)
+                AnalogSettings::new(moved, block.sr)
+            };
+            // The slope integrates its loudness gain (a few microseconds),
+            // once per grid step and voice, never per sample.
+            chain.shape[o].slope = if offset == 0.0 || !noise {
+                block.shape[o].slope
+            } else {
+                dsp::NoiseSlope::new(moved, block.sr)
             };
             // Chaos above 0 on a basic waveform but Noise plays the analog
             // model; at 0 the clean waveform, bit for bit.
@@ -1112,8 +1138,8 @@ impl Voice {
                 let scale = am_rm_scale as f32;
                 let (l, r) = (l * scale, r * scale);
                 if lvl > 0.0 {
-                    out.0 += l * lvl_l * block.unison_gain_l[o][0] as f32;
-                    out.1 += r * lvl_r * block.unison_gain_r[o][0] as f32;
+                    out.0 += l * lvl_l * chain.unison[o].gain_l[0] as f32;
+                    out.1 += r * lvl_r * chain.unison[o].gain_r[0] as f32;
                 }
                 self.phases[o][0] += voice_dt * analog.rate();
                 return 0.5 * (l + r);
@@ -1125,8 +1151,8 @@ impl Voice {
                 &mut self.noise[o],
             ) * am_rm_scale as f32;
             if lvl > 0.0 {
-                out.0 += raw * lvl_l * block.unison_gain_l[o][0] as f32;
-                out.1 += raw * lvl_r * block.unison_gain_r[o][0] as f32;
+                out.0 += raw * lvl_l * chain.unison[o].gain_l[0] as f32;
+                out.1 += raw * lvl_r * chain.unison[o].gain_r[0] as f32;
             }
             self.phases[o][0] += voice_dt;
             // As the loop's sum starting from 0 (a -0.0 comes out +0.0).
@@ -1136,7 +1162,7 @@ impl Voice {
         let mut mono_sum = 0.0f32;
         for k in 0..block.unison_n[o] {
             if stacked {
-                let rate = block.unison_ratio[o][k] * vibrato_ratio;
+                let rate = chain.unison[o].ratio[k] * vibrato_ratio;
                 let mod_phases = &mut self.mod_phases[o][k];
                 if chain.active[o] || chain.keeps_state[o] {
                     let m = chain.stacked(o, mod_phases, &mut self.mod_noise[k], rate);
@@ -1147,7 +1173,7 @@ impl Voice {
                     chain.skip_stacked(o, mod_phases, rate);
                 }
             }
-            let voice_dt = chain.osc_dt[o] * block.unison_ratio[o][k] * vibrato_ratio;
+            let voice_dt = chain.osc_dt[o] * chain.unison[o].ratio[k] * vibrato_ratio;
             if chain.analog_on(o) {
                 let analog = &mut self.analog[o][k];
                 let phase = self.phases[o][k] + phase_mod;
@@ -1157,8 +1183,8 @@ impl Voice {
                 let (l, r) = (l * scale, r * scale);
                 mono_sum += 0.5 * (l + r) * gain_scale;
                 if lvl > 0.0 {
-                    out.0 += l * (lvl_l * gain_scale) * block.unison_gain_l[o][k] as f32;
-                    out.1 += r * (lvl_r * gain_scale) * block.unison_gain_r[o][k] as f32;
+                    out.0 += l * (lvl_l * gain_scale) * chain.unison[o].gain_l[k] as f32;
+                    out.1 += r * (lvl_r * gain_scale) * chain.unison[o].gain_r[k] as f32;
                 }
                 self.phases[o][k] += voice_dt * analog.rate();
                 continue;
@@ -1173,8 +1199,8 @@ impl Voice {
             ) * am_rm_scale as f32;
             mono_sum += raw * gain_scale;
             if lvl > 0.0 {
-                out.0 += raw * (lvl_l * gain_scale) * block.unison_gain_l[o][k] as f32;
-                out.1 += raw * (lvl_r * gain_scale) * block.unison_gain_r[o][k] as f32;
+                out.0 += raw * (lvl_l * gain_scale) * chain.unison[o].gain_l[k] as f32;
+                out.1 += raw * (lvl_r * gain_scale) * chain.unison[o].gain_r[k] as f32;
             }
             self.phases[o][k] += voice_dt;
         }
@@ -1195,7 +1221,7 @@ impl Voice {
     ) {
         for k in 0..block.unison_n[o] {
             if block.stacked_mod[o] {
-                let rate = block.unison_ratio[o][k] * vibrato_ratio;
+                let rate = chain.unison[o].ratio[k] * vibrato_ratio;
                 chain.skip_stacked(o, &mut self.mod_phases[o][k], rate);
             }
             // An analog copy keeps its last cycle's rate while unheard.
@@ -1204,7 +1230,7 @@ impl Voice {
             } else {
                 1.0
             };
-            self.phases[o][k] += chain.osc_dt[o] * block.unison_ratio[o][k] * vibrato_ratio * rate;
+            self.phases[o][k] += chain.osc_dt[o] * chain.unison[o].ratio[k] * vibrato_ratio * rate;
         }
     }
 }
@@ -1236,6 +1262,62 @@ pub(crate) struct ModChain {
     /// Per oscillator, it plays its analog model (`analog_on`), kept with
     /// `shape` by `Voice::apply_lfo_chaos`.
     analog: [bool; NUM_OSC],
+    /// Each oscillator's unison voices this frame: the block's, but for a
+    /// Detune or Width row's Osc 3.
+    unison: [UnisonSpread; NUM_OSC],
+    /// That row's Osc 3 voices at the last and the next grid point.
+    unison_lfo: Option<(UnisonSpread, UnisonSpread)>,
+}
+
+/// One oscillator's unison voices: each one's pitch ratio and pan gains.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct UnisonSpread {
+    ratio: [f64; MAX_UNISON],
+    gain_l: [f64; MAX_UNISON],
+    gain_r: [f64; MAX_UNISON],
+}
+
+impl UnisonSpread {
+    /// `n` voices at Detune `detune` cents and Width `width` %; one voice
+    /// alone sits at the oscillator's `pan`.
+    fn new(n: usize, detune: f64, width: f64, pan: f64) -> Self {
+        let mut s = Self::default();
+        for k in 0..n {
+            let (position, side) = dsp::unison_voice(n, k);
+            let voice_pan = if n > 1 { width / 100.0 * side } else { pan };
+            s.ratio[k] = pow2(detune * position / 1200.0);
+            (s.gain_l[k], s.gain_r[k]) = pan_gains(voice_pan);
+        }
+        s
+    }
+
+    /// The first `n` voices `t` (0..1) of the way from `from` to `to`.
+    #[inline]
+    fn between(from: &Self, to: &Self, t: f64, n: usize) -> Self {
+        let mut s = *from;
+        for k in 0..n {
+            s.ratio[k] += (to.ratio[k] - from.ratio[k]) * t;
+            s.gain_l[k] += (to.gain_l[k] - from.gain_l[k]) * t;
+            s.gain_r[k] += (to.gain_r[k] - from.gain_r[k]) * t;
+        }
+        s
+    }
+}
+
+impl BlockSettings {
+    /// Osc 3's voices with a Detune or Width row's `offset` (a share of
+    /// the knob's range) added to that knob, kept in its range.
+    fn unison_moved(&self, target: OscTarget, offset: f64) -> UnisonSpread {
+        let (mut detune, mut width) = (self.unison_detune, self.unison_width);
+        match target {
+            OscTarget::Detune => {
+                detune = (detune + offset * MAX_DETUNE_CENTS).clamp(0.0, MAX_DETUNE_CENTS)
+            }
+            OscTarget::Width => width = (width + offset * 100.0).clamp(0.0, 100.0),
+            _ => {}
+        }
+        UnisonSpread::new(self.unison_n[UNISON_OSC], detune, width, self.unison_pan)
+    }
 }
 
 impl ModChain {
