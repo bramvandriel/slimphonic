@@ -55,8 +55,11 @@ pub struct ProjectFile {
     /// Every named sample in the project's shared library, independent
     /// of which track(s) place an instance of it — see `SampleLibraryData`.
     pub sample_library: Vec<SampleLibraryData>,
-    /// Every track-bound automation clip in the shared library.
+    /// Every automation clip in the shared library (knob, tempo and adjustment).
     pub automation_library: Vec<AutomationLibraryData>,
+    /// The tempo row's placements and height, absent without clips (`TempoRowData`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tempo_row: Option<TempoRowData>,
     /// The Master bus's own Filters & Effects chain — see
     /// `TrackData::effects` for the per-track equivalent.
     pub master_effects: Vec<EffectSlotData>,
@@ -85,6 +88,14 @@ impl Default for CountInData {
             bars: 1,
         }
     }
+}
+
+fn default_automation_kind() -> String {
+    "knob".to_string()
+}
+
+fn is_knob_kind(kind: &String) -> bool {
+    kind == "knob"
 }
 
 fn default_follow() -> String {
@@ -198,9 +209,13 @@ pub struct FrozenData {
     pub start_beat: f64,
     pub frames: u64,
     pub sample_rate: u32,
-    pub tempo: f64,
     pub meter_denominator: u32,
     pub song_end_beats: f64,
+    /// The song end in seconds through the tempo map the render was made with (the tempo row
+    /// included): the file's longest length. Absent in a file saved before: that freeze is
+    /// refused, the track loads unfrozen.
+    #[serde(default)]
+    pub song_end_secs: f64,
     /// A source changed since the render. Required: `None` (a file without
     /// it) is refused in `app_freeze::frozen_from_data`, so one bad block
     /// loads that track unfrozen rather than failing the whole file.
@@ -735,11 +750,25 @@ pub struct MidiInstanceData {
     pub placement: PlacementData,
 }
 
-/// A track-bound automation clip in the shared library.
+/// The tempo row (`app_state::TempoRowState`): its placements of tempo and adjustment clips
+/// from the automation library, and its height. Whether an empty row is shown is not saved.
+#[derive(Serialize, Deserialize)]
+pub struct TempoRowData {
+    pub height: TrackHeightData,
+    pub instances: Vec<AutomationInstanceData>,
+}
+
+/// An automation clip in the shared library.
 #[derive(Serialize, Deserialize)]
 pub struct AutomationLibraryData {
     pub id: u64,
     pub name: String,
+    /// `"knob"`, `"tempo"` or `"adjustment"` (`AutomationClipKind`); absent: a knob clip.
+    #[serde(
+        default = "default_automation_kind",
+        skip_serializing_if = "is_knob_kind"
+    )]
+    pub kind: String,
     /// As `TrackData::color`.
     pub color: Option<String>,
     /// Left out for an LFO-macher's clip: its points are re-rendered on load.
@@ -1539,7 +1568,9 @@ mod tests {
                 natural_length_secs: 2.0,
                 tempo_bpm: Some(100.0),
             }],
+            tempo_row: None,
             automation_library: vec![AutomationLibraryData {
+                kind: "knob".to_string(),
                 id: 1,
                 name: "Fade".to_string(),
                 color: None,

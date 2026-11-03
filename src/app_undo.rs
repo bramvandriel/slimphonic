@@ -127,6 +127,12 @@ pub(crate) struct AppSnapshot {
     midi_library: Vec<midi_clip::MidiClip>,
     sample_library: Vec<SampleLibraryClip>,
     automation_library: Vec<automation::AutomationLibraryClip>,
+    /// The tempo row's placements and height; restored always, even under MIDI clock follow
+    /// (only `song.tempo_bpm` is left alone there).
+    tempo_row: (
+        Vec<crate::AutomationClipInstance>,
+        crate::track_layout::TrackHeight,
+    ),
     /// Restored with the tracks, so undoing a multi-track edit brings
     /// back what was selected too.
     selection: crate::Selection,
@@ -465,6 +471,7 @@ impl SlimphonicApp {
             midi_library: self.midi_library.clone(),
             sample_library: self.sample_library.clone(),
             automation_library: self.automation_library.clone(),
+            tempo_row: (self.tempo_row.instances.clone(), self.tempo_row.height),
             selection: self.selection.clone(),
             loop_range: self.song_loop.range,
             master_effects: self
@@ -1131,6 +1138,10 @@ impl SlimphonicApp {
             self.ids.raise_automation_clip_past(clip.id);
         }
         self.automation_library = snapshot.automation_library;
+        (self.tempo_row.instances, self.tempo_row.height) = snapshot.tempo_row;
+        for inst in &self.tempo_row.instances {
+            self.ids.raise_automation_instance_past(inst.id);
+        }
 
         for idx in pending_input_reconnects {
             self.reconnect_track_input(idx);

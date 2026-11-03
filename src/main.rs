@@ -36,6 +36,7 @@ mod app_rt_raise;
 mod app_samples;
 mod app_smoke;
 mod app_state;
+mod app_tempo_row;
 mod app_tracks;
 mod app_transport;
 mod app_undo;
@@ -856,10 +857,11 @@ struct Frozen {
     frames: u64,
     /// The file's own rate.
     sample_rate: u32,
-    /// The song's tempo, meter denominator and end when it was made.
-    tempo: f64,
+    /// The song's meter denominator and end when it was made, and the end in seconds through
+    /// the tempo map of the time (all a load checks the file's length against).
     meter_denominator: u32,
     song_end_beats: f64,
+    song_end_secs: f64,
     /// A source changed since the render (sticky until Refreeze or Unfreeze);
     /// saved with the project.
     stale: bool,
@@ -1378,6 +1380,8 @@ struct SlimphonicApp {
 
     renames: app_state::Renames,
     tracks_view: app_state::TracksView,
+    /// The tempo row: its clips, height and the compiled map (`app_tempo_row.rs`).
+    tempo_row: app_state::TempoRowState,
 
     /// Per-tab Browser selection: a click or Up/Down moves it,
     /// double-click or Enter acts.
@@ -1564,6 +1568,7 @@ impl SlimphonicApp {
             bake: app_bake::BakeState::default(),
             renames: app_state::Renames::new(),
             tracks_view: app_state::TracksView::new(track_layout_config),
+            tempo_row: app_state::TempoRowState::new(),
             window_placements: Default::default(),
             count_in: app_follow::CountIn::default(),
             buffer_size_frames: audio.as_ref().and_then(|a| a.buffer_size_frames),
@@ -1874,11 +1879,12 @@ impl eframe::App for SlimphonicApp {
         }
         // Before the resolvers and the lane drawing, which read the renders.
         self.refresh_generated_automation();
+        self.refresh_tempo_row();
         if let Some(audio) = &self.audio {
             // Frees, on this thread, whatever the audio thread replaced
             // since the last frame (see `published.rs`).
             audio.collect_retired();
-            audio.publish_tempo(self.tempo_bpm);
+            audio.publish_map(self.song_map());
             audio.set_time_sig_num(self.time_sig_num);
             audio.set_time_sig_den(self.time_sig_den);
             self.push_song_loop(audio);

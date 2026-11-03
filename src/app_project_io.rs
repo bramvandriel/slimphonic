@@ -2,6 +2,7 @@
 //! that runs as part of saving.
 
 use crate::app_undo::RemovedEffect;
+use crate::lane_owner::LaneOwner;
 use crate::load_safety::LoadWarnings;
 use crate::lock::LockIgnorePoison;
 use crate::missing_plugin::MissingPlugin;
@@ -529,6 +530,7 @@ impl SlimphonicApp {
         self.midi_library.clear();
         self.sample_library.clear();
         self.automation_library.clear();
+        self.tempo_row = crate::app_state::TempoRowState::new();
         self.links.clear();
         self.links_dirty = true;
         self.selection = crate::Selection::None;
@@ -821,6 +823,21 @@ impl SlimphonicApp {
 
         for ald in project_file.automation_library {
             self.ids.raise_automation_clip_past(ald.id);
+            let Some(kind) = automation::AutomationClipKind::from_project_str(&ald.kind) else {
+                warnings.push(format!(
+                    "automation clip {:?}: unknown kind {:?}; the clip and its placements were dropped",
+                    ald.name, ald.kind
+                ));
+                continue;
+            };
+            if kind != automation::AutomationClipKind::Knob && ald.generator.is_some() {
+                warnings.push(format!(
+                    "{} clip {:?} carried an LFO-macher; the clip and its placements were dropped",
+                    kind.project_str(),
+                    ald.name
+                ));
+                continue;
+            }
             let mut points_fixed = 0;
             let points: Vec<automation::AutomationPoint> = ald
                 .points
@@ -830,12 +847,19 @@ impl SlimphonicApp {
                         points_fixed += 1;
                         return None;
                     }
+                    // A tempo axis ends at its 0 and 100; a knob's value is the plugin's to clamp.
+                    let value = if kind == automation::AutomationClipKind::Knob {
+                        p.value
+                    } else {
+                        p.value.clamp(0.0, 100.0)
+                    };
+                    points_fixed += usize::from(value != p.value);
                     let time_beats = p.time_beats.clamp(0.0, MAX_PLACEMENT_BEATS);
                     points_fixed += usize::from(time_beats != p.time_beats);
                     Some(automation::AutomationPoint {
                         id: p.id,
                         time_beats,
-                        value: p.value,
+                        value,
                         tension: p.tension,
                     })
                 })
@@ -895,6 +919,7 @@ impl SlimphonicApp {
                 }
             };
             clip.color_override = color_override;
+            clip.kind = kind;
             self.automation_library.push(clip);
         }
 
@@ -1435,6 +1460,8 @@ impl SlimphonicApp {
             }
         }
 
+        self.load_tempo_row(project_file.tempo_row, &mut warnings, &mut audit);
+        self.drop_misplaced_automation(&mut warnings);
         self.drop_overlong_placements(&mut warnings, &mut audit);
         self.pin_generated_instance_trims();
         self.point_frozen_dir_at(&dir);
@@ -1461,6 +1488,82 @@ impl SlimphonicApp {
         }
         self.status_message = Some(message);
         Ok(())
+    }
+
+    /// The tempo row's placements and height. A placement of a missing clip, or of a knob
+    /// clip, is dropped with a line: the row holds tempo and adjustment clips only.
+    fn load_tempo_row(
+        &mut self,
+        data: Option<project::TempoRowData>,
+        warnings: &mut LoadWarnings,
+        audit: &mut PlacementAudit,
+    ) {
+        let Some(data) = data else { return };
+        self.tempo_row.height = height_from_data(data.height);
+        for ad in data.instances {
+            let Some(clip) = self.automation_library.iter().find(|c| c.id == ad.clip_id) else {
+                warnings.push(
+                    "tempo row: a placement pointing at a clip that no longer exists was dropped"
+                        .to_string(),
+                );
+                continue;
+            };
+            if !clip.kind.fits(&LaneOwner::TempoRow) {
+                warnings.push(format!(
+                    "tempo row: a knob clip ({:?}) cannot sit on the tempo row; its placement \
+                     was dropped",
+                    clip.name
+                ));
+                continue;
+            }
+            let what = format!("tempo row, clip {:?}", clip.name);
+            let Some(placement) = placement_from_data(ad.placement, warnings, audit, &what) else {
+                continue;
+            };
+            let id = self.ids.fresh_automation_instance();
+            self.tempo_row.instances.push(AutomationClipInstance {
+                id,
+                clip_id: ad.clip_id,
+                placement,
+            });
+        }
+    }
+
+    /// Drops the placements on track and MIDI-clip lanes whose clip is a tempo or adjustment
+    /// clip (`AutomationClipKind::fits`): a hand-edited file can name one there.
+    fn drop_misplaced_automation(&mut self, warnings: &mut LoadWarnings) {
+        let library = &self.automation_library;
+        let misplaced = |inst: &AutomationClipInstance, owner: LaneOwner| {
+            library
+                .iter()
+                .find(|c| c.id == inst.clip_id)
+                .is_some_and(|c| !c.kind.fits(&owner))
+        };
+        let mut dropped = 0;
+        for (idx, track) in self.tracks.iter_mut().enumerate() {
+            let before = track.automation_instances.len();
+            track
+                .automation_instances
+                .retain(|i| !misplaced(i, LaneOwner::Track(idx)));
+            dropped += before - track.automation_instances.len();
+        }
+        for clip in &mut self.midi_library {
+            for lane in &mut clip.automation_lanes {
+                let owner = LaneOwner::MidiLane {
+                    midi_clip_id: clip.id,
+                    target: lane.target,
+                };
+                let before = lane.instances.len();
+                lane.instances.retain(|i| !misplaced(i, owner));
+                dropped += before - lane.instances.len();
+            }
+        }
+        if dropped > 0 {
+            warnings.push(format!(
+                "{dropped} tempo or adjustment clip placement(s) sat on a track or MIDI lane; \
+                 they belong on the tempo row and were dropped"
+            ));
+        }
     }
 
     /// Drops every placement whose effective length, once the libraries are in, is over
@@ -1505,6 +1608,14 @@ impl SlimphonicApp {
             for what in dropped {
                 audit.drop_line(warnings, &what, "its length is over the limit");
             }
+        }
+        let automation = &self.automation_library;
+        let before = self.tempo_row.instances.len();
+        self.tempo_row
+            .instances
+            .retain(|i| ok(i.effective_length(automation)));
+        for _ in self.tempo_row.instances.len()..before {
+            audit.drop_line(warnings, "tempo row", "its length is over the limit");
         }
         for clip in &mut self.midi_library {
             let automation = &self.automation_library;
@@ -1797,6 +1908,7 @@ impl SlimphonicApp {
             .map(|clip| project::AutomationLibraryData {
                 id: clip.id,
                 name: clip.name.clone(),
+                kind: clip.kind.project_str().to_string(),
                 color: clip.color_override.map(name_color::color_to_hex),
                 // A generated clip's points are a stub, re-rendered on load.
                 points: clip
@@ -1991,6 +2103,18 @@ impl SlimphonicApp {
             midi_library: midi_library_data,
             sample_library: sample_library_data,
             automation_library: automation_library_data,
+            tempo_row: (!self.tempo_row.instances.is_empty()).then(|| project::TempoRowData {
+                height: height_to_data(self.tempo_row.height),
+                instances: self
+                    .tempo_row
+                    .instances
+                    .iter()
+                    .map(|inst| project::AutomationInstanceData {
+                        clip_id: inst.clip_id,
+                        placement: placement_to_data(&inst.placement),
+                    })
+                    .collect(),
+            }),
             master_effects: master_effects_data,
             master_effects_off: self
                 .audio

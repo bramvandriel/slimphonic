@@ -1,0 +1,435 @@
+use super::*;
+use crate::automation::tempo::{percent_of_bpm, percent_of_factor};
+use crate::automation::{AutomationClipKind, AutomationPoint};
+use crate::DragPayload;
+use eframe::egui;
+use std::path::PathBuf;
+
+fn new_app() -> SlimphonicApp {
+    SlimphonicApp::new(egui::Context::default(), None, None)
+}
+
+/// Removes the project folder, even when an assert fails.
+struct Dir(PathBuf);
+
+impl Drop for Dir {
+    fn drop(&mut self) {
+        std::fs::remove_dir_all(&self.0).ok();
+    }
+}
+
+fn scratch_dir(name: &str) -> Dir {
+    let dir = std::env::temp_dir().join(format!(
+        "slimphonic_tempo_row_{name}_{}",
+        std::process::id()
+    ));
+    std::fs::remove_dir_all(&dir).ok();
+    std::fs::create_dir_all(&dir).unwrap();
+    Dir(dir)
+}
+
+/// A library clip of `kind` with a straight line through `(beat, percent)` pairs.
+fn library_clip(app: &mut SlimphonicApp, kind: AutomationClipKind, line: &[(f32, f32)]) -> u64 {
+    let points = line
+        .iter()
+        .enumerate()
+        .map(|(i, &(time_beats, value))| AutomationPoint {
+            id: i as u64 + 1,
+            time_beats,
+            value,
+            tension: 0.0,
+        })
+        .collect();
+    let id = app.push_library_automation_clip(points, line.last().unwrap().0);
+    app.automation_library
+        .iter_mut()
+        .find(|c| c.id == id)
+        .unwrap()
+        .kind = kind;
+    id
+}
+
+fn tempo_ramp(app: &mut SlimphonicApp, from: f32, to: f32, beats: f32) -> u64 {
+    library_clip(
+        app,
+        AutomationClipKind::Tempo,
+        &[(0.0, percent_of_bpm(from)), (beats, percent_of_bpm(to))],
+    )
+}
+
+fn adjustment(app: &mut SlimphonicApp, factor: f32, beats: f32) -> u64 {
+    let v = percent_of_factor(factor);
+    library_clip(app, AutomationClipKind::Adjustment, &[(0.0, v), (beats, v)])
+}
+
+fn on_row(app: &mut SlimphonicApp, clip: u64, start: f32) {
+    assert!(app.place_automation_instance(&LaneOwner::TempoRow, clip, start));
+}
+
+#[test]
+fn the_song_map_is_flat_without_clips_and_follows_the_row_with_them() {
+    let mut app = new_app();
+    app.tempo_bpm = 120.0;
+    assert!(app.song_map().is_flat());
+    let ramp = tempo_ramp(&mut app, 120.0, 180.0, 4.0);
+    on_row(&mut app, ramp, 4.0);
+    let map = app.song_map();
+    assert!(!map.is_flat());
+    assert_eq!(map.seconds_at(4.0), 2.0);
+    assert!((map.bpm_at(50.0) - 180.0).abs() < 1e-3);
+    // A neutral adjustment and a clip sitting on the start tempo keep the flat map.
+    let mut calm = new_app();
+    calm.tempo_bpm = 120.0;
+    let level = tempo_ramp(&mut calm, 120.0, 120.0, 4.0);
+    let neutral = adjustment(&mut calm, 1.0, 2.0);
+    on_row(&mut calm, level, 0.0);
+    on_row(&mut calm, neutral, 1.0);
+    assert!(calm.song_map().is_flat());
+    assert_eq!(calm.song_map(), crate::tempo_map::TempoMap::flat(120.0));
+}
+
+#[test]
+fn a_clock_drives_the_tempo_and_the_row_is_not_played() {
+    let mut app = new_app();
+    app.tempo_bpm = 100.0;
+    let ramp = tempo_ramp(&mut app, 100.0, 200.0, 4.0);
+    on_row(&mut app, ramp, 0.0);
+    assert!(!app.song_map().is_flat());
+    app.tempo_row.clock_follow = true;
+    app.tempo_bpm = 133.0;
+    assert_eq!(app.song_map(), crate::tempo_map::TempoMap::flat(133.0));
+}
+
+#[test]
+fn an_edit_to_the_row_or_a_clip_in_it_recompiles_the_map() {
+    let mut app = new_app();
+    let ramp = tempo_ramp(&mut app, 100.0, 200.0, 4.0);
+    on_row(&mut app, ramp, 0.0);
+    let before = app.song_map();
+    app.automation_library
+        .iter_mut()
+        .find(|c| c.id == ramp)
+        .unwrap()
+        .points[1]
+        .value = percent_of_bpm(150.0);
+    let after = app.song_map();
+    assert_ne!(before, after);
+    assert!((after.bpm_at(10.0) - 150.0).abs() < 1e-3);
+    app.tempo_row.instances[0].placement.start_beat = 8.0;
+    assert_ne!(after, app.song_map());
+}
+
+#[test]
+fn the_rows_clips_never_reach_the_engines_automation() {
+    let mut app = new_app();
+    let track = app.add_automation_track();
+    let knob = app.create_automation_clip(4.0);
+    app.create_automation_instance(track, knob, 0.0);
+    let ramp = tempo_ramp(&mut app, 100.0, 200.0, 4.0);
+    let adj = adjustment(&mut app, 0.5, 4.0);
+    on_row(&mut app, ramp, 0.0);
+    on_row(&mut app, adj, 4.0);
+    // The track has no target, so each resolves to nothing; the row adds no lane of its own.
+    assert!(app.resolve_automation_tracks().is_empty());
+    app.tracks[track].automation_targets = vec![crate::parameters::ParameterId::PluginParam(
+        crate::parameters::ParameterOwner::TrackStrip(app.tracks[track].id),
+        0,
+    )];
+    let resolved = app.resolve_automation_tracks();
+    assert_eq!(resolved.len(), 1);
+    assert_eq!(resolved[0].clips.len(), 1, "only the knob clip");
+    assert!(app.resolve_midi_automation().is_empty());
+}
+
+#[test]
+fn a_knob_clip_is_refused_on_the_row_and_a_tempo_clip_on_a_track_lane() {
+    let mut app = new_app();
+    let track = app.add_automation_track();
+    let knob = app.create_automation_clip(4.0);
+    let tempo = tempo_ramp(&mut app, 100.0, 200.0, 4.0);
+    assert!(!app.place_automation_instance(&LaneOwner::TempoRow, knob, 0.0));
+    assert!(app.tempo_row.instances.is_empty());
+    assert!(app
+        .status_message
+        .as_deref()
+        .unwrap()
+        .contains("tempo clips and adjustment clips only"));
+    app.status_message = None;
+    assert!(!app.place_automation_instance(&LaneOwner::Track(track), tempo, 0.0));
+    assert!(app.tracks[track].automation_instances.is_empty());
+    assert!(app
+        .status_message
+        .as_deref()
+        .unwrap()
+        .contains("tempo clip goes on the tempo row"));
+    // An LFO-macher is a knob clip.
+    let lfo = app.create_generated_automation_clip(Default::default());
+    assert!(!app.place_automation_instance(&LaneOwner::TempoRow, lfo, 0.0));
+}
+
+#[test]
+fn a_tempo_clip_dropped_on_a_lane_or_loaded_on_the_cursor_places_nothing() {
+    let mut app = new_app();
+    let track = app.add_automation_track();
+    let tempo = tempo_ramp(&mut app, 100.0, 200.0, 4.0);
+    app.drop_on_track(track, DragPayload::AutomationFromLibrary(tempo), 0.0, true);
+    assert!(app.tracks[track].automation_instances.is_empty());
+    assert!(app.loaded_clip.is_none(), "the cursor does not carry it");
+    // The click-to-place of a loaded tempo clip is refused too.
+    app.loaded_clip = Some(crate::app_clips::LoadedClip::new(ClipRef::Automation(
+        tempo,
+    )));
+    let loaded = app.loaded_clip.clone().unwrap();
+    app.place_clip(track, loaded, 0.0, true);
+    assert!(app.tracks[track].automation_instances.is_empty());
+}
+
+#[test]
+fn a_pasted_tempo_clip_skips_the_track_it_would_land_on() {
+    let mut app = new_app();
+    let track = app.add_automation_track();
+    let knob = app.create_automation_clip(4.0);
+    app.create_automation_instance(track, knob, 0.0);
+    app.clip_selection
+        .single(crate::app_clips::SelectedClipInstance {
+            track_id: app.tracks[track].id,
+            kind: crate::ClipKind::Automation,
+            instance_id: app.tracks[track].automation_instances[0].id,
+        });
+    // The clipboard holds a tempo clip (only B2's row selection can copy one for real).
+    app.automation_library
+        .iter_mut()
+        .find(|c| c.id == knob)
+        .unwrap()
+        .kind = AutomationClipKind::Tempo;
+    assert_eq!(app.copy_selected_clips(), 1);
+    let (pasted, skipped) = app.paste_clips_at_playhead();
+    assert_eq!((pasted, skipped), (0, 1));
+    assert_eq!(app.tracks[track].automation_instances.len(), 1);
+}
+
+#[test]
+fn undo_and_redo_bring_the_row_back_and_leave_the_clock_tempo_alone() {
+    let mut app = new_app();
+    let ramp = tempo_ramp(&mut app, 100.0, 200.0, 4.0);
+    app.push_app_undo();
+    on_row(&mut app, ramp, 0.0);
+    app.tempo_row.height = crate::track_layout::TrackHeight {
+        state: crate::track_layout::HeightState::Collapsed,
+        expanded_multiple: None,
+    };
+    assert_eq!(app.tempo_row.instances.len(), 1);
+    app.undo();
+    assert!(app.tempo_row.instances.is_empty());
+    assert_eq!(
+        app.tempo_row.height,
+        crate::track_layout::TrackHeight::STANDARD
+    );
+    assert!(app.song_map().is_flat());
+    app.redo();
+    assert_eq!(app.tempo_row.instances.len(), 1);
+    assert_eq!(
+        app.tempo_row.height.state,
+        crate::track_layout::HeightState::Collapsed
+    );
+    assert!(!app.song_map().is_flat());
+}
+
+#[test]
+fn a_tempo_row_round_trips_through_the_project_file() {
+    crate::settings::with_temp_config_home(|| {
+        let dir = scratch_dir("round_trip");
+        let mut app = new_app();
+        app.tempo_bpm = 110.0;
+        let ramp = tempo_ramp(&mut app, 110.0, 160.0, 8.0);
+        let slow = adjustment(&mut app, 0.7, 4.0);
+        on_row(&mut app, ramp, 4.0);
+        on_row(&mut app, slow, 20.0);
+        app.tempo_row.instances[1].placement.length =
+            crate::clip_placement::PlacementLength::Pinned(2.0);
+        app.tempo_row.height = crate::track_layout::TrackHeight {
+            state: crate::track_layout::HeightState::Collapsed,
+            expanded_multiple: None,
+        };
+        let map = app.song_map();
+        app.save_project_as(dir.0.clone()).expect("save");
+
+        let mut reopened = new_app();
+        reopened.open_project(dir.0.clone()).expect("open");
+        assert_eq!(
+            reopened.status_message.as_deref(),
+            Some("Project ready."),
+            "no warnings"
+        );
+        assert_eq!(reopened.tempo_row.instances.len(), 2);
+        let kinds: Vec<AutomationClipKind> = reopened
+            .tempo_row
+            .instances
+            .iter()
+            .map(|i| {
+                reopened
+                    .automation_library
+                    .iter()
+                    .find(|c| c.id == i.clip_id)
+                    .unwrap()
+                    .kind
+            })
+            .collect();
+        assert_eq!(
+            kinds,
+            [AutomationClipKind::Tempo, AutomationClipKind::Adjustment]
+        );
+        assert_eq!(
+            reopened.tempo_row.instances[1].placement,
+            app.tempo_row.instances[1].placement
+        );
+        assert_eq!(
+            reopened.tempo_row.height.state,
+            crate::track_layout::HeightState::Collapsed
+        );
+        assert_eq!(reopened.song_map(), map);
+    });
+}
+
+#[test]
+fn a_project_without_a_row_saves_none_and_an_empty_shown_row_is_not_saved() {
+    crate::settings::with_temp_config_home(|| {
+        let dir = scratch_dir("absent");
+        let mut app = new_app();
+        app.tempo_row.show_empty = true;
+        app.save_project_as(dir.0.clone()).expect("save");
+        let json: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(dir.0.join("project.json")).unwrap()).unwrap();
+        assert!(json.get("tempo_row").is_none());
+        let mut reopened = new_app();
+        reopened.open_project(dir.0.clone()).expect("open");
+        assert!(reopened.tempo_row.instances.is_empty());
+        assert!(!reopened.tempo_row.show_empty, "view state is not saved");
+    });
+}
+
+#[test]
+fn a_bad_file_loads_with_warnings_and_the_offending_instances_dropped() {
+    crate::settings::with_temp_config_home(|| {
+        let dir = scratch_dir("bad");
+        let mut app = new_app();
+        let track = app.add_automation_track();
+        let knob = app.create_automation_clip(4.0);
+        app.create_automation_instance(track, knob, 0.0);
+        let ramp = tempo_ramp(&mut app, 100.0, 200.0, 4.0);
+        let adj = adjustment(&mut app, 0.5, 4.0);
+        on_row(&mut app, ramp, 0.0);
+        on_row(&mut app, adj, 8.0);
+        app.save_project_as(dir.0.clone()).expect("save");
+
+        let path = dir.0.join("project.json");
+        let mut json: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        let placement = json["tempo_row"]["instances"][0]["placement"].clone();
+        // A tempo clip on a track lane, a knob clip on the row, a point far off its axis.
+        json["tracks"][0]["automation_instances"]
+            .as_array_mut()
+            .unwrap()
+            .push(serde_json::json!({"clip_id": ramp, "placement": placement}));
+        json["tempo_row"]["instances"]
+            .as_array_mut()
+            .unwrap()
+            .push(serde_json::json!({"clip_id": knob, "placement": placement}));
+        let library = json["automation_library"].as_array_mut().unwrap();
+        let adj_json = library.iter_mut().find(|c| c["id"] == adj).unwrap();
+        // JSON has no NaN, and a 1e999 fails the whole parse; a point off the axis is clamped.
+        adj_json["points"][0]["value"] = serde_json::json!(5000.0);
+        std::fs::write(&path, json.to_string()).unwrap();
+
+        let mut reopened = new_app();
+        reopened.open_project(dir.0.clone()).expect("open");
+        let message = reopened.status_message.clone().expect("warnings");
+        assert!(
+            message.contains("tempo or adjustment clip placement"),
+            "{message}"
+        );
+        assert!(message.contains("knob clip"), "{message}");
+        assert!(message.contains("point(s) dropped or clamped"), "{message}");
+        assert_eq!(
+            reopened.tempo_row.instances.len(),
+            2,
+            "the two good ones stay"
+        );
+        let track = reopened
+            .tracks
+            .iter()
+            .find(|t| t.kind == crate::TrackKind::Automation)
+            .unwrap();
+        assert_eq!(track.automation_instances.len(), 1, "only the knob clip");
+        let adj_loaded = reopened
+            .automation_library
+            .iter()
+            .find(|c| c.id == adj)
+            .unwrap();
+        assert!(adj_loaded
+            .points
+            .iter()
+            .all(|p| (0.0..=100.0).contains(&p.value)));
+    });
+}
+
+#[test]
+fn a_clip_of_an_unknown_kind_is_dropped_with_its_placements() {
+    crate::settings::with_temp_config_home(|| {
+        let dir = scratch_dir("kind");
+        let mut app = new_app();
+        let ramp = tempo_ramp(&mut app, 100.0, 200.0, 4.0);
+        on_row(&mut app, ramp, 0.0);
+        app.save_project_as(dir.0.clone()).expect("save");
+        let path = dir.0.join("project.json");
+        let mut json: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        json["automation_library"][0]["kind"] = serde_json::json!("swing");
+        std::fs::write(&path, json.to_string()).unwrap();
+        let mut reopened = new_app();
+        reopened.open_project(dir.0.clone()).expect("open");
+        assert!(reopened.automation_library.is_empty());
+        assert!(reopened.tempo_row.instances.is_empty());
+        assert!(reopened.status_message.unwrap().contains("unknown kind"));
+    });
+}
+
+#[test]
+fn a_row_past_the_segment_limit_says_so_once_in_the_status_bar() {
+    let mut app = new_app();
+    let zigzag: Vec<(f32, f32)> = (0..=300)
+        .map(|i| (i as f32 * 0.25, if i % 2 == 0 { 0.0 } else { 100.0 }))
+        .collect();
+    let clip = library_clip(&mut app, AutomationClipKind::Tempo, &zigzag);
+    for p in &mut app
+        .automation_library
+        .iter_mut()
+        .find(|c| c.id == clip)
+        .unwrap()
+        .points
+    {
+        p.tension = 0.9;
+    }
+    on_row(&mut app, clip, 0.0);
+    app.refresh_tempo_row();
+    assert!(app
+        .status_message
+        .as_deref()
+        .unwrap()
+        .contains("too many changes"));
+    app.status_message = None;
+    app.refresh_tempo_row();
+    assert!(app.status_message.is_none(), "said once");
+}
+
+#[test]
+fn the_row_is_visible_while_it_holds_a_clip_or_after_show_tempo_row() {
+    let mut app = new_app();
+    assert!(!app.tempo_row.visible());
+    app.tempo_row.show_empty = true;
+    assert!(app.tempo_row.visible());
+    app.tempo_row.show_empty = false;
+    let ramp = tempo_ramp(&mut app, 100.0, 200.0, 4.0);
+    on_row(&mut app, ramp, 0.0);
+    assert!(app.tempo_row.visible());
+}

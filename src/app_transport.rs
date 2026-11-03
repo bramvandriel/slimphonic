@@ -29,12 +29,6 @@ impl SlimphonicApp {
         (beat / beats_per_bar).floor() * beats_per_bar
     }
 
-    /// The song's tempo map as the GUI reads it: flat at the song tempo, as published
-    /// (`EngineShared::publish_tempo`).
-    pub(crate) fn song_map(&self) -> crate::tempo_map::TempoMap {
-        crate::tempo_map::TempoMap::flat(f64::from(self.tempo_bpm.max(1.0)))
-    }
-
     /// The furthest beat any placed clip reaches, or 0.0 for an empty
     /// song; sizes both the loop and the Tracks pane's scroll range.
     pub(crate) fn song_length_beats(&self) -> f32 {

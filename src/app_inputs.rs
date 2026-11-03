@@ -1557,7 +1557,7 @@ pub(crate) mod take_tests {
             start_beat: 0.0,
             frames: 1,
             sample_rate: 48_000,
-            tempo: 120.0,
+            song_end_secs: 2.0,
             meter_denominator: 4,
             song_end_beats: 4.0,
             stale: false,

@@ -305,9 +305,9 @@ pub(crate) fn frozen_to_data(f: &Frozen) -> project::FrozenData {
         start_beat: f.start_beat,
         frames: f.frames,
         sample_rate: f.sample_rate,
-        tempo: f.tempo,
         meter_denominator: f.meter_denominator,
         song_end_beats: f.song_end_beats,
+        song_end_secs: f.song_end_secs,
         stale: Some(f.stale),
     }
 }
@@ -323,8 +323,8 @@ pub(crate) fn frozen_from_data(d: &project::FrozenData) -> Result<Frozen, String
     if d.sample_rate == 0 {
         return Err("a sample rate of 0".to_string());
     }
-    if !d.tempo.is_finite() || d.tempo <= 0.0 {
-        return Err("an unusable tempo".to_string());
+    if !d.song_end_secs.is_finite() || d.song_end_secs <= 0.0 {
+        return Err("an unusable song length".to_string());
     }
     if !d.start_beat.is_finite() || d.start_beat < 0.0 {
         return Err("an unusable start".to_string());
@@ -347,9 +347,9 @@ pub(crate) fn frozen_from_data(d: &project::FrozenData) -> Result<Frozen, String
         start_beat: d.start_beat,
         frames: d.frames,
         sample_rate: d.sample_rate,
-        tempo: d.tempo,
         meter_denominator: d.meter_denominator,
         song_end_beats: d.song_end_beats,
+        song_end_secs: d.song_end_secs,
         stale,
         stale_why: String::new(),
         baseline: None,
@@ -359,7 +359,7 @@ pub(crate) fn frozen_from_data(d: &project::FrozenData) -> Result<Frozen, String
 /// The most frames a render of that song can have: its end plus a ring-out
 /// allowance, at the file's rate.
 fn max_frames(d: &project::FrozenData) -> u64 {
-    let secs = crate::time::seconds_at_beat(d.song_end_beats, d.tempo) + TAIL_ALLOWANCE_SECS;
+    let secs = d.song_end_secs + TAIL_ALLOWANCE_SECS;
     (secs * d.sample_rate as f64).ceil() as u64
 }
 
@@ -776,9 +776,9 @@ impl SlimphonicApp {
             start_beat: out.start_beat,
             frames: out.frames,
             sample_rate: out.sample_rate,
-            tempo: out.tempo,
             meter_denominator: out.meter_denominator,
             song_end_beats: run.end_beats,
+            song_end_secs: run.map.seconds_at(run.end_beats),
             stale: false,
             stale_why: String::new(),
             baseline: None,
@@ -1183,7 +1183,7 @@ impl UpstreamKind {
 /// stable across toolchains, so a saved digest would not survive an upgrade.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct FreezeDigest {
-    /// The song's tempo map (the compiled map, once the tempo row can change it).
+    /// The song's tempo map: the start tempo and every segment the tempo row compiles to.
     tempo: u64,
     meter: u64,
     /// The project swing, for a track that plays MIDI (0 for one that plays none).
@@ -1837,7 +1837,7 @@ mod tests {
             start_beat: 0.0,
             frames: 48_000,
             sample_rate: 48_000,
-            tempo: 120.0,
+            song_end_secs: 4.0,
             meter_denominator: 4,
             song_end_beats: 8.0,
             stale: Some(false),
@@ -1848,8 +1848,9 @@ mod tests {
             edit(&mut d);
             frozen_from_data(&d).is_err()
         };
-        assert!(bad(|d| d.tempo = f64::NAN));
-        assert!(bad(|d| d.tempo = f64::INFINITY));
+        assert!(bad(|d| d.song_end_secs = f64::NAN));
+        assert!(bad(|d| d.song_end_secs = f64::INFINITY));
+        assert!(bad(|d| d.song_end_secs = 0.0));
         assert!(bad(|d| d.start_beat = -1.0));
         assert!(bad(|d| d.start_beat = f64::NAN));
         assert!(bad(|d| d.sample_rate = 0));
@@ -2010,7 +2011,7 @@ mod tests {
             start_beat: 4.0,
             frames: 4800,
             sample_rate: 48_000,
-            tempo: 120.0,
+            song_end_secs: 4.0,
             meter_denominator: 4,
             song_end_beats: 8.0,
             stale: false,
@@ -2205,7 +2206,7 @@ mod tests {
             start_beat: 0.0,
             frames: 1,
             sample_rate: 48_000,
-            tempo: 120.0,
+            song_end_secs: 2.0,
             meter_denominator: 4,
             song_end_beats: 4.0,
             stale: false,
@@ -2537,6 +2538,25 @@ mod tests {
     }
 
     #[test]
+    fn a_tempo_row_edit_makes_a_frozen_track_stale_and_names_the_tempo() {
+        let mut r = frozen_rig(TapPoint::Dry);
+        let clip = r.app.push_library_automation_clip(Vec::new(), 4.0);
+        let library = r.app.automation_library.iter_mut().find(|c| c.id == clip);
+        let library = library.unwrap();
+        library.kind = crate::automation::AutomationClipKind::Adjustment;
+        for p in &mut library.points {
+            p.value = 20.0;
+        }
+        assert!(r.app.place_automation_instance(
+            &crate::lane_owner::LaneOwner::TempoRow,
+            clip,
+            0.0
+        ));
+        assert!(goes_stale(&mut r.app, r.id));
+        assert_eq!(why(&r.app, r.id), "Out of date: the tempo changed");
+    }
+
+    #[test]
     fn a_swing_change_makes_a_frozen_midi_track_stale() {
         let mut r = frozen_rig(TapPoint::Dry);
         r.app.swing = crate::swing::Swing::STRAIGHT.with_amount(66.0).unwrap();
@@ -2785,7 +2805,10 @@ mod tests {
         let frozen = r.app.tracks[r.idx].frozen.clone().unwrap();
         assert!(!frozen.stale);
         assert_eq!(frozen.render, 2);
-        assert_eq!(frozen.tempo, 90.0);
+        assert_eq!(
+            frozen.song_end_secs,
+            crate::time::seconds_at_beat(frozen.song_end_beats, 90.0)
+        );
         assert!(peak(&r.app.frozen_path(r.id, 2)) > 0.1);
         assert_eq!(r.app.app_undo_stack.len(), steps + 1);
         assert!(!goes_stale(&mut r.app, r.id), "a new baseline");

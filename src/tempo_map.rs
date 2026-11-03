@@ -1,6 +1,6 @@
 //! The tempo map: song time (beats) to seconds and back when the tempo changes along the song.
 //! Pure and `f64` throughout; the engine reads it through [`SongClock`], and the tempo row's
-//! compile (B1) builds it with [`cut`] (dead outside the tests until then).
+//! compile (`automation/tempo.rs`) builds it with [`cut`].
 //!
 //! A map is a start tempo plus segments, sorted and gap-free from beat 0 to the last change,
 //! the tempo constant after it (and constant at the start tempo before beat 0). Inside a
@@ -20,25 +20,19 @@ use std::ops::Range;
 
 /// The slowest tempo a map may play (`TEMPO_RANGE.start() / 4`: no division by zero, no
 /// unbounded holds).
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) const PLAYED_BPM_FLOOR: f64 = *time::TEMPO_RANGE.start() as f64 / 4.0;
 /// The fastest tempo a map may play (`TEMPO_RANGE.end() * 4`).
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) const PLAYED_BPM_CEILING: f64 = *time::TEMPO_RANGE.end() as f64 * 4.0;
 /// How far the cut line may be from the true tempo.
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) const CUT_TOLERANCE_BPM: f64 = 0.05;
 /// The most segments a map has.
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) const MAX_SEGMENTS: usize = 1024;
 
 /// A ramp whose BPM change is below this fraction of its start is treated as constant.
 const FLAT_RELATIVE: f64 = 1e-9;
 /// Interior points the cut measures a curved span at, as `1/SAMPLES` fractions.
-#[cfg_attr(not(test), allow(dead_code))]
 const CUT_SAMPLES: usize = 16;
 /// The cut stops splitting a span below this many beats.
-#[cfg_attr(not(test), allow(dead_code))]
 const MIN_SPAN_BEATS: f64 = 1e-6;
 
 /// One stretch of the map: linear in BPM over beats from `from_bpm` at `start_beat` to
@@ -152,7 +146,6 @@ impl TempoMap {
 
     /// A map over `segments` (sorted, gap-free from beat 0, positive lengths and tempos); their
     /// `start_secs` are computed here.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn new(start_bpm: f64, mut segments: Vec<Segment>) -> Self {
         fill_start_secs(&mut segments);
         let mut map = Self {
@@ -443,7 +436,6 @@ pub(crate) fn test_ramp_map() -> TempoMap {
     )
 }
 
-#[cfg_attr(not(test), allow(dead_code))]
 fn fill_start_secs(segments: &mut [Segment]) {
     let mut secs = 0.0;
     for s in segments {
@@ -453,7 +445,6 @@ fn fill_start_secs(segments: &mut [Segment]) {
 }
 
 /// How a curve piece's tempo runs over its beats.
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) enum Shape<'a> {
     /// Linear in BPM over beats: one exact segment.
     Straight { from_bpm: f64, to_bpm: f64 },
@@ -462,7 +453,6 @@ pub(crate) enum Shape<'a> {
 }
 
 /// A beat span and its tempo; a list of pieces is contiguous and starts at beat 0.
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) struct CurvePiece<'a> {
     pub start_beat: f64,
     pub end_beat: f64,
@@ -470,16 +460,15 @@ pub(crate) struct CurvePiece<'a> {
 }
 
 /// The result of [`cut`].
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) struct Cut {
     pub segments: Vec<Segment>,
     /// The tolerance that was met (the default, or a doubling of it).
+    #[cfg_attr(not(test), allow(dead_code))] // the tests read the tolerance that was met
     pub tolerance_bpm: f64,
     /// Whether the tolerance had to be doubled to stay within [`MAX_SEGMENTS`].
     pub widened: bool,
 }
 
-#[cfg_attr(not(test), allow(dead_code))]
 fn clamp_played(bpm: f64) -> f64 {
     if bpm.is_nan() {
         PLAYED_BPM_FLOOR
@@ -492,7 +481,6 @@ fn clamp_played(bpm: f64) -> f64 {
 /// clamped to the floor and ceiling), at most [`MAX_SEGMENTS`] of them, doubling the tolerance
 /// until that holds. Straight pieces are exact. Pieces beyond the cap on their own cannot be
 /// reduced; the caller keeps them below it.
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn cut(pieces: &[CurvePiece]) -> Cut {
     let mut tolerance_bpm = CUT_TOLERANCE_BPM;
     loop {
@@ -519,7 +507,6 @@ pub(crate) fn cut(pieces: &[CurvePiece]) -> Cut {
 }
 
 /// `None` as soon as more than [`MAX_SEGMENTS`] would result.
-#[cfg_attr(not(test), allow(dead_code))]
 fn cut_within(pieces: &[CurvePiece], tolerance_bpm: f64) -> Option<Vec<Segment>> {
     let mut out: Vec<Segment> = Vec::new();
     for p in pieces {
@@ -559,7 +546,6 @@ fn cut_within(pieces: &[CurvePiece], tolerance_bpm: f64) -> Option<Vec<Segment>>
 
 /// Appends the segments for `[a, b]`, whose end tempos are `ends`, splitting at the middle
 /// while the line misses the curve by more than `tol`.
-#[cfg_attr(not(test), allow(dead_code))]
 fn split(
     at: &dyn Fn(f64) -> f64,
     a: f64,

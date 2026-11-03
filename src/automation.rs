@@ -12,6 +12,7 @@
 
 mod blend;
 pub(crate) mod lfo;
+pub(crate) mod tempo;
 
 use std::cell::RefCell;
 use std::sync::Arc;
@@ -65,11 +66,53 @@ pub(crate) fn evaluate_curve(points: &[AutomationPoint], time_beats: f32) -> Opt
     ))
 }
 
+/// What a library clip's values mean and where it may be placed. The name avoids
+/// `crate::ClipKind` (MIDI, sample, automation).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum AutomationClipKind {
+    /// A knob's 0..100 % of travel: Automation tracks' lanes and MIDI clips' own lanes.
+    #[default]
+    Knob,
+    /// Absolute tempo in BPM over `TEMPO_RANGE`: the tempo row only.
+    Tempo,
+    /// A factor on the tempo under it (log2 scale, 0.5x to 2x): the tempo row only.
+    Adjustment,
+}
+
+impl AutomationClipKind {
+    /// The one placement rule: knob clips on track and MIDI lanes, the tempo kinds on the
+    /// tempo row, never the other way round.
+    pub fn fits(self, owner: &crate::lane_owner::LaneOwner) -> bool {
+        use crate::lane_owner::LaneOwner;
+        match owner {
+            LaneOwner::Track(_) | LaneOwner::MidiLane { .. } => self == Self::Knob,
+            LaneOwner::TempoRow => self != Self::Knob,
+        }
+    }
+
+    /// The project file's spelling.
+    pub fn project_str(self) -> &'static str {
+        match self {
+            Self::Knob => "knob",
+            Self::Tempo => "tempo",
+            Self::Adjustment => "adjustment",
+        }
+    }
+
+    pub fn from_project_str(s: &str) -> Option<Self> {
+        [Self::Knob, Self::Tempo, Self::Adjustment]
+            .into_iter()
+            .find(|k| k.project_str() == s)
+    }
+}
+
 /// A reusable automation curve in the project library.
 #[derive(Clone)]
 pub(crate) struct AutomationLibraryClip {
     pub id: u64,
     pub name: String,
+    /// Tempo kinds never carry a generator (`set_generator` is only called on `Knob` clips).
+    pub kind: AutomationClipKind,
     /// Sorted by `time_beats`, at least two entries spanning
     /// `[0, length_beats]`.
     pub points: Vec<AutomationPoint>,
@@ -193,6 +236,7 @@ impl AutomationLibraryClip {
         Self {
             id,
             name: name.into(),
+            kind: AutomationClipKind::Knob,
             points: vec![
                 AutomationPoint {
                     id: 1,
@@ -587,7 +631,7 @@ impl PlacedAutomationClip {
 }
 
 /// One Automation track as the audio thread sees it.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct PlacedAutomationTrack {
     pub target: Option<ParameterId>,
     pub clips: Vec<PlacedAutomationClip>,

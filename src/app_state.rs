@@ -8,6 +8,7 @@ mod perf_readouts;
 mod renames;
 mod save_state;
 mod takes;
+mod tempo_row;
 mod track_view;
 mod tracks_view;
 
@@ -18,5 +19,6 @@ pub(crate) use perf_readouts::PerfReadouts;
 pub(crate) use renames::Renames;
 pub(crate) use save_state::SaveState;
 pub(crate) use takes::Takes;
+pub(crate) use tempo_row::TempoRowState;
 pub(crate) use track_view::TrackView;
 pub(crate) use tracks_view::TracksView;

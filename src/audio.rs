@@ -295,8 +295,13 @@ const NO_PRESSURE: u32 = 0x7fc0_0000;
 impl EngineShared {
     /// GUI: publishes the flat map at `bpm` unless it is the one last published; a publish that
     /// is offered gets the next `map_generation`.
+    #[cfg(test)]
     pub(crate) fn publish_tempo(&self, bpm: f32) {
-        let mut fresh = TempoMap::flat(f64::from(bpm.max(1.0)));
+        self.publish_map(TempoMap::flat(f64::from(bpm.max(1.0))));
+    }
+
+    /// GUI: [`Self::publish_tempo`] for any map (the tempo row's compile).
+    pub(crate) fn publish_map(&self, mut fresh: TempoMap) {
         fresh.generation = self.map_generation() + 1;
         self.tempo_map.publish_if_changed(fresh, |a, b| a == b);
     }
@@ -896,10 +901,11 @@ impl AudioEngine {
             .store(enabled, Ordering::Relaxed);
     }
 
-    /// Publishes the song's tempo as a flat map; a change keeps the playhead's beat position:
-    /// the callback remaps it (see `begin_block`).
-    pub fn publish_tempo(&self, bpm: f32) {
-        self.shared.publish_tempo(bpm);
+    /// Publishes the song's tempo map (flat, or the tempo row's compile) unless it is the one
+    /// last published; a change keeps the playhead's beat position: the callback remaps it
+    /// (see `begin_block`).
+    pub(crate) fn publish_map(&self, map: TempoMap) {
+        self.shared.publish_map(map);
     }
 
     /// The generation of the map last published: clip schedules carry the one they were

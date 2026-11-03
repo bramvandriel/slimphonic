@@ -146,7 +146,7 @@ impl SlimphonicApp {
         };
         // The schedules are resolved at this tempo, so the map carrying it goes out first
         // (a no-op when it already has) and the schedules say which publish they are from.
-        audio.publish_tempo(self.tempo_bpm);
+        audio.publish_map(self.song_map());
         let (rate, map_generation) = (audio.sample_rate, audio.map_generation());
         self.land_clip_decodes();
         self.ask_for_clip_renders(rate);

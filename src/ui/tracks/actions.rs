@@ -992,6 +992,9 @@ impl SlimphonicApp {
                 self.add_lfo_macher_at(idx, snapped);
             }
             DragPayload::AutomationFromLibrary(clip_id) => {
+                if !self.clip_fits(ClipRef::Automation(clip_id), &LaneOwner::Track(idx)) {
+                    return;
+                }
                 let snapped =
                     crate::clip_placement::snapped_place(beat, self.snap_grid(), effective_snap);
                 self.create_automation_instance(idx, clip_id, snapped);
@@ -1053,6 +1056,12 @@ impl SlimphonicApp {
         beat: f32,
         effective_snap: bool,
     ) {
+        // A tempo clip never makes an Automation track.
+        if let DragPayload::AutomationFromLibrary(id) = &payload {
+            if !self.clip_fits(ClipRef::Automation(*id), &LaneOwner::Track(0)) {
+                return;
+            }
+        }
         let mut continues_duplicate = false;
         if let DragPayload::Instance {
             kind,
@@ -1417,6 +1426,22 @@ pub(super) mod drop_below_tracks_tests {
         assert_eq!(track.automation_instances[0].clip_id, clip_id);
         assert_eq!(track.automation_instances[0].start_beat, 2.25);
         undo_removes_it(&mut app, idx);
+    }
+
+    #[test]
+    fn a_tempo_clip_on_the_empty_lanes_makes_no_track() {
+        let mut app = app();
+        let clip_id = app.create_automation_clip(4.0);
+        app.automation_library[0].kind = crate::automation::AutomationClipKind::Tempo;
+        let tracks = app.tracks.len();
+        app.drop_below_tracks(
+            NewTrackDrop::AutomationWithClip,
+            DragPayload::AutomationFromLibrary(clip_id),
+            2.4,
+            true,
+        );
+        assert_eq!(app.tracks.len(), tracks);
+        assert!(app.status_message.unwrap().contains("tempo row"));
     }
 
     #[test]

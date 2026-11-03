@@ -15,6 +15,8 @@ Paths are relative to `src/`.
 |---|---|
 | `app_automation.rs` | Automation clip/instance lifecycle for track-bound and clip-bound lanes; resolving both into the audio thread's shapes each frame. |
 | `app_automation/generated_tests.rs` | Test-only: a generated (LFO-macher) automation clip through the session model: renders, resolvers, guards, growth, save and load. |
+| `app_tempo_row.rs` | The tempo row in the session: `song_map()` (the row compiled around the start tempo, flat at the clock's tempo while a MIDI clock drives it, cached until an input changes), `placed_tempo_row`, `refresh_tempo_row` (clock flag, the segment-limit Status line), and the placement rule (`clip_fits`, `place_automation_instance`). |
+| `app_tempo_row/tests.rs` | Test-only: the song map, the placement rule, undo, save and load and a bad file for the tempo row. |
 | `app_state.rs` | The `SlimphonicApp` state groups, one struct per concern, re-exported from `app_state/`. |
 | `app_state/takes.rs` | `Takes`: the recording-take state (audio, MIDI and automation takes, offsets, held-off tracks) and the queries over it (`take_running`, `midi_take_running`, `running_take_notes`, `finish_takes_for_exit`). |
 | `app_state/computer_keys.rs` | `ComputerKeys`: the computer keyboard played as MIDI (switch, layout, held keys, target tracks) and the effect wrapper's held keys. |
@@ -24,6 +26,7 @@ Paths are relative to `src/`.
 | `app_state/save_state.rs` | `SaveState`: the open project folder, saved revision, dirty flag, window title sent and the quit and New-after-save flags. |
 | `app_state/id_counters.rs` | `IdCounters`: the next free track id and the next free id of each clip library and instance kind, with `fresh_*` (hand out) and `raise_*_past` (restore and load) methods. |
 | `app_state/tracks_view.rs` | `TracksView`: the Tracks pane's scroll, zoom, follow mode (saved with the project), the shared row layout and the selected clip's rect. |
+| `app_state/tempo_row.rs` | `TempoRowState`: the tempo row's instances and height (saved, in undo snapshots), `show_empty` (view state), the clock-follow flag and the compiled-map cache. |
 | `app_state/track_view.rs` | `TrackView`: one `Track`'s per-frame GUI state (editor window, embedded native GUI, wrapper tab, held test notes, waveform cache, meter peak holds); never saved, never in an undo snapshot; `Track.view` is its last field so the native GUI drops after the engine handle. |
 | `app_bake.rs` | Bake audio (a track's sound becomes a sample clip): the track menu's entries, the connections a bake would cut (`bake_casualties_of`), the confirm dialog and clean-up, the in-place swap in one undo step; renders through `app_freeze.rs`'s run. |
 | `app_clip_audio.rs` | The clip player's feed: worker decodes into `decoded_audio::DecodedAudioCache`, and each frame one `ClipSchedule` per Sample or Recording track from `clip_mix`, published to the engine. |
@@ -143,6 +146,8 @@ Paths are relative to `src/`.
 | `track_layout.rs` | Track heights and the one per-frame layout pass shared by the Tracks pane and the Mixer. |
 | `automation/blend.rs` | The overlap crossfade between automation clips, a submodule of `automation.rs`. |
 | `automation/lfo.rs` | The LFO-macher's pure model and renderer, a submodule of `automation.rs`. |
+| `automation/tempo.rs` | The tempo row's axes (BPM, factor), `evaluate_tempo_row` and `compile` of the row into a `TempoMap` on `tempo_map::cut`; GUI thread only, a submodule of `automation.rs`. |
+| `automation/tempo/tests.rs` | Test-only: the axes, the evaluator (crossfade, hold, multiply), the compile (flat when neutral, ramps, steps, the 1024-segment fallback). |
 
 **Session model** — tracks, clips, routing, undo/redo, all GUI-
 thread-owned. See "Core data-model patterns" below for the two
@@ -968,6 +973,26 @@ mechanism (see `plans/D.Automation.md` for the full design):
   since it was never bound to a specific track/plugin in the first
   place.
 
+### The tempo row
+
+The song's tempo is not a number but a `TempoMap` (`tempo_map.rs`) that the GUI compiles and
+publishes (`AudioEngine::publish_map`, on change only). The row is a third lane owner
+(`LaneOwner::TempoRow`) beside the tracks and MIDI clips' lanes: its placements live in
+`SlimphonicApp::tempo_row` (`app_state/tempo_row.rs`: instances and height, both in undo
+snapshots and the project file; `show_empty` is view state), never in `tracks`. Its library
+clips are ordinary `AutomationLibraryClip`s with a kind (`AutomationClipKind`): `Tempo` (points
+are 0..100 % of `TEMPO_RANGE`, linear in BPM; overlaps crossfade, the last value holds) and
+`Adjustment` (a factor, `2^((v-50)/50)`; multiplies for its own length only, stacked ones
+multiply). `AutomationClipKind::fits(owner)` is the one placement rule, applied at the lane
+drop, the drop below the tracks, click-to-place, paste (`clip_fits`,
+`place_automation_instance`) and on load; a tempo kind never carries a generator.
+`automation::tempo::compile` cuts the row (evaluated in `f32` by `evaluate_tempo_row`) into
+segments within 0.05 BPM of the true tempo, at most 1024 (the tolerance doubles past that and the
+Status bar says so); a row that never leaves the start tempo compiles to the flat map exactly,
+so the time gate holds. `SlimphonicApp::song_map()` is that compile (cached by a fingerprint of
+its inputs), flat at the clock's tempo while a MIDI clock drives the tempo, and is what every
+GUI-side reader and the published map use. The row's clips never reach `resolve_automation_tracks`.
+
 ### Recording automation from a linked knob
 
 A linked knob moved during a take is recorded as Latch automation: from
@@ -1101,6 +1126,14 @@ The Sampler needs none (its file is the host's `sample_path`, sent as raw
 PCM), and VST3 has no such mechanism. Positions are stored in engine beats
 (quarters), so a meter change never moves anything; the time signature is
 checked on load (`TimeSignature::is_supported`, else 4/4 with a warning).
+The tempo row (`tempo_row`, absent without clips: an empty row shown by "Show tempo row" is not
+saved) holds the row's height and its placements (`AutomationInstanceData`); its clips are
+ordinary entries of `automation_library`, whose records carry `kind` (`"knob"`, `"tempo"` or
+`"adjustment"`; absent means knob). A load drops, with a `LoadWarnings` line, a placement of a
+tempo or adjustment clip on a track or MIDI lane, a knob clip's on the row, and a clip of an
+unknown kind or a tempo kind with an LFO-macher; a tempo clip's point values are clamped to its
+0..100 axis. A freeze block stores `song_end_secs` (the song end through the tempo map it was
+rendered with) where it once stored a tempo: the longest length its file may have.
 The loop range (`loop_range`, `null` without one; whether it is on isn't
 saved) is validated like one made on the ruler (`LoopRange::new`): one
 that isn't finite, starts before 0, ends at or before its start or is

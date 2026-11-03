@@ -1,10 +1,12 @@
-//! Who owns a lane of clip instances: a track, or one clip-bound automation lane of a MIDI clip.
+//! Who owns a lane of clip instances: a track, one clip-bound automation lane of a MIDI clip,
+//! or the tempo row.
 
 use crate::midi_clip::{MidiAutomationTarget, MidiClip};
 use crate::{AutomationClipInstance, SlimphonicApp, Track};
 
 /// The owner of one lane of placed clips. MIDI and Sample instances always sit on a `Track`;
-/// automation instances sit on an Automation track or in a MIDI clip's own lane.
+/// automation instances sit on an Automation track, in a MIDI clip's own lane, or on the tempo
+/// row (`app_state::TempoRowState`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum LaneOwner {
     Track(usize),
@@ -12,19 +14,21 @@ pub(crate) enum LaneOwner {
         midi_clip_id: u64,
         target: MidiAutomationTarget,
     },
+    TempoRow,
 }
 
 impl LaneOwner {
     pub(crate) fn track_idx(&self) -> Option<usize> {
         match self {
             LaneOwner::Track(i) => Some(*i),
-            LaneOwner::MidiLane { .. } => None,
+            LaneOwner::MidiLane { .. } | LaneOwner::TempoRow => None,
         }
     }
 
     /// The one rule for drags: a placed clip may move between owners of the same kind
     /// (track to track) but never between a track and a MIDI clip's lane, nor between two
-    /// MIDI-clip lanes (their beats are clip-relative to different clips).
+    /// MIDI-clip lanes (their beats are clip-relative to different clips); the tempo row
+    /// only moves within itself.
     pub(crate) fn drag_may_cross_to(&self, other: &LaneOwner) -> bool {
         match (self, other) {
             (LaneOwner::Track(_), LaneOwner::Track(_)) => true,
@@ -33,10 +37,12 @@ impl LaneOwner {
     }
 }
 
-/// Every automation instance with its owner: all tracks' lanes, then each MIDI clip's lanes.
+/// Every automation instance with its owner: all tracks' lanes, each MIDI clip's lanes, then the
+/// tempo row's.
 pub(crate) fn all_automation_instances<'a>(
     tracks: &'a [Track],
     midi_library: &'a [MidiClip],
+    tempo_row: &'a [AutomationClipInstance],
 ) -> impl Iterator<Item = (LaneOwner, &'a AutomationClipInstance)> {
     let on_tracks = tracks.iter().enumerate().flat_map(|(i, t)| {
         t.automation_instances
@@ -52,14 +58,15 @@ pub(crate) fn all_automation_instances<'a>(
             lane.instances.iter().map(move |inst| (owner, inst))
         })
     });
-    on_tracks.chain(in_clips)
+    let on_row = tempo_row.iter().map(|inst| (LaneOwner::TempoRow, inst));
+    on_tracks.chain(in_clips).chain(on_row)
 }
 
 impl SlimphonicApp {
     pub(crate) fn all_automation_instances(
         &self,
     ) -> impl Iterator<Item = (LaneOwner, &AutomationClipInstance)> {
-        all_automation_instances(&self.tracks, &self.midi_library)
+        all_automation_instances(&self.tracks, &self.midi_library, &self.tempo_row.instances)
     }
 
     /// The automation instances `owner` holds; `None` if the track or lane is gone.
@@ -69,6 +76,7 @@ impl SlimphonicApp {
     ) -> Option<&Vec<AutomationClipInstance>> {
         match owner {
             LaneOwner::Track(i) => self.tracks.get(*i).map(|t| &t.automation_instances),
+            LaneOwner::TempoRow => Some(&self.tempo_row.instances),
             LaneOwner::MidiLane {
                 midi_clip_id,
                 target,
@@ -89,6 +97,7 @@ impl SlimphonicApp {
     ) -> Option<&mut Vec<AutomationClipInstance>> {
         match owner {
             LaneOwner::Track(i) => self.tracks.get_mut(*i).map(|t| &mut t.automation_instances),
+            LaneOwner::TempoRow => Some(&mut self.tempo_row.instances),
             LaneOwner::MidiLane {
                 midi_clip_id,
                 target,

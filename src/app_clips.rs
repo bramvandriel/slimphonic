@@ -422,6 +422,9 @@ impl SlimphonicApp {
         beat: f32,
         snap: bool,
     ) {
+        if !self.clip_fits(loaded.clip, &LaneOwner::Track(track_idx)) {
+            return;
+        }
         let start = crate::clip_placement::snapped_place(beat, self.snap_grid(), snap);
         if let Some(mut copy) = loaded.copy {
             let new_id = match &mut copy {
@@ -778,8 +781,17 @@ impl SlimphonicApp {
                 let track = self.tracks.get(row)?;
                 let accepts_midi =
                     crate::track_hierarchy::accepts_midi_clips(&self.tracks, track.id);
-                crate::ui::tracks::track_holds_clip_kind(track.kind, accepts_midi, c.kind)
-                    .then_some(row)
+                let kind_fits = match c.copy.clip_ref() {
+                    ClipRef::Automation(id) => self
+                        .automation_library
+                        .iter()
+                        .find(|l| l.id == id)
+                        .is_none_or(|l| l.kind.fits(&LaneOwner::Track(row))),
+                    _ => true,
+                };
+                (kind_fits
+                    && crate::ui::tracks::track_holds_clip_kind(track.kind, accepts_midi, c.kind))
+                .then_some(row)
             })
             .collect();
         if targets
@@ -1214,7 +1226,7 @@ impl SlimphonicApp {
                 .get(*idx)
                 .and_then(|track| self.clip_libraries().span(track, kind, instance_id))
                 .map(|(_, len)| len),
-            LaneOwner::MidiLane { .. } => self
+            LaneOwner::MidiLane { .. } | LaneOwner::TempoRow => self
                 .automation_instances_of(source)
                 .and_then(|l| l.iter().find(|c| c.id == instance_id))
                 .map(|inst| inst.effective_length(&self.automation_library)),

@@ -1349,10 +1349,7 @@ fn two_bars_of_leading_silence_move_the_start_two_bars() {
     assert_eq!(out.start_beat, 8.0);
     // The end rounds up to beat 9; the file ends sooner, so zeros pad it.
     assert_eq!(out.frames, BEAT);
-    assert_eq!(
-        (out.sample_rate, out.tempo, out.meter_denominator),
-        (RATE, 120.0, 4)
-    );
+    assert_eq!((out.sample_rate, out.meter_denominator), (RATE, 4));
     let samples = wav_samples(&out.path);
     assert_eq!(samples.len() as u64, out.frames * 2);
     assert_eq!(samples[200], 0.5);

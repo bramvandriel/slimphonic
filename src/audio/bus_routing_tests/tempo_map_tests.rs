@@ -123,6 +123,62 @@ fn notes_land_on_the_frames_the_map_gives_them() {
     assert_eq!(offs, want, "and every note-off at its end's frame");
 }
 
+#[test]
+fn notes_under_a_tempo_clip_and_an_adjustment_land_on_the_frames_of_the_rows_compiled_map() {
+    use crate::automation::tempo::{compile, percent_of_bpm, percent_of_factor, PlacedTempoRow};
+    use crate::automation::{AutomationPoint, PlacedAutomationClip};
+    let line = |from: f32, to: f32, length: f32| -> Vec<AutomationPoint> {
+        [(0.0, from), (length, to)]
+            .iter()
+            .enumerate()
+            .map(|(i, &(time_beats, value))| AutomationPoint {
+                id: i as u64 + 1,
+                time_beats,
+                value,
+                tension: 0.0,
+            })
+            .collect()
+    };
+    let (slow, fast) = (percent_of_bpm(90.0), percent_of_bpm(200.0));
+    let half = percent_of_factor(0.5);
+    let row = PlacedTempoRow::new(
+        vec![PlacedAutomationClip::placed(
+            4.0,
+            0.0,
+            8.0,
+            line(slow, fast, 8.0).into(),
+        )],
+        vec![PlacedAutomationClip::placed(
+            14.0,
+            0.0,
+            4.0,
+            line(half, half, 4.0).into(),
+        )],
+    );
+    let map = compile(&row, 120.0, None).map;
+    assert!(!map.is_flat());
+    let beats = [
+        0.0f32, 3.75, 4.0, 6.5, 11.875, 12.0, 14.0, 15.5, 17.9, 18.0, 22.0,
+    ];
+    let (track, events) = tracked_track(1, beats.iter().map(|&b| note(60, b, 0.0625)).collect());
+    let harness = playing(vec![track]);
+    install(&harness, map.clone());
+    let end = frame_of(&map, 23.0) as usize / BLOCK + 2;
+    let ons: Vec<u64> = heard(&harness, &events, 0, end)
+        .iter()
+        .filter(|e| e.2)
+        .map(|e| e.0)
+        .collect();
+    let want: Vec<u64> = beats
+        .iter()
+        .map(|&b| frame_of(&map, f64::from(b)) as u64)
+        .collect();
+    assert_eq!(
+        ons, want,
+        "every note-on at its beat's frame under the compiled row"
+    );
+}
+
 /// Holds a level while a note is down, switching at each event's own frame.
 struct HeldTone {
     events: Vec<(u32, bool)>,

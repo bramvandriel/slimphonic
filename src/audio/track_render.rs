@@ -13,8 +13,7 @@ use std::path::{Path, PathBuf};
 use super::*;
 
 /// What a cropped track render is: the file, where it starts in the song and
-/// what the song's tempo and meter were when it was made (a later tempo or
-/// meter change makes it stale).
+/// what the song's meter was when it was made (a later meter change makes it stale).
 #[derive(Clone, Debug, PartialEq)]
 pub struct TrackRenderOutput {
     pub path: PathBuf,
@@ -22,8 +21,6 @@ pub struct TrackRenderOutput {
     pub start_beat: f64,
     pub frames: u64,
     pub sample_rate: u32,
-    /// The map's start tempo (a flat song's tempo).
-    pub tempo: f64,
     pub meter_denominator: u32,
 }
 
@@ -266,7 +263,6 @@ fn crop_to(
         start_beat,
         frames,
         sample_rate: rate,
-        tempo: map.start_bpm,
         meter_denominator,
     }))
 }

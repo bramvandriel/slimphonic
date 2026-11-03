@@ -102,14 +102,7 @@ impl SlimphonicApp {
         clip_id: u64,
         start_beat: f32,
     ) {
-        let id = self.ids.fresh_automation_instance();
-        if let Some(track) = self.tracks.get_mut(track_idx) {
-            track.automation_instances.push(AutomationClipInstance {
-                id,
-                clip_id,
-                placement: crate::clip_placement::Placement::at(start_beat),
-            });
-        }
+        self.place_automation_instance(&LaneOwner::Track(track_idx), clip_id, start_beat);
     }
 
     /// Whether library clip `clip_id` is an LFO-macher's, whose points
