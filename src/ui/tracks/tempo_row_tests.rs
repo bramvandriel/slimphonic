@@ -738,3 +738,43 @@ fn f2_renames_a_selected_tempo_row_clip() {
         );
     }
 }
+
+/// A Ctrl set copy started on the row keeps both members selected, whether it copies or a
+/// frozen member refuses it (then nothing is copied and no undo step is left).
+#[test]
+fn a_row_started_ctrl_set_copy_keeps_the_selection_whatever_the_outcome() {
+    for frozen in [false, true] {
+        let (mut app, ctx, track) = row_and_track_clips(4.0);
+        box_both(&mut app, &ctx, track);
+        if frozen {
+            app.tracks[track].frozen = Some(crate::Frozen {
+                render: 1,
+                tap: crate::audio::TapPoint::Dry,
+                start_beat: 0.0,
+                frames: 1,
+                sample_rate: 48_000,
+                song_end_secs: 2.0,
+                meter_denominator: 4,
+                song_end_beats: 4.0,
+                stale: false,
+                stale_why: String::new(),
+                baseline: None,
+            });
+        }
+        let probe = layout_at(&mut app, &ctx, 1200.0);
+        let from = row_clip_point(&app, &probe, 6.0);
+        let to = row_clip_point(&app, &probe, 10.0);
+        let ctrl = egui::Modifiers {
+            ctrl: true,
+            command: true,
+            ..egui::Modifiers::NONE
+        };
+        let depth = app.app_undo_stack.len();
+        drag_with(&mut app, &ctx, from, to, ctrl);
+        assert_eq!(app.clip_selection.len(), 2, "frozen {frozen}");
+        let made = if frozen { 1 } else { 2 };
+        assert_eq!(app.tempo_row.instances.len(), made);
+        assert_eq!(app.tracks[track].automation_instances.len(), made);
+        assert_eq!(app.app_undo_stack.len(), depth + usize::from(!frozen));
+    }
+}

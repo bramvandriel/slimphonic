@@ -1041,3 +1041,38 @@ fn an_expanded_row_scales_its_lane_and_keeps_header_and_strip_in_place() {
     assert_eq!(expanded.4, standard.4, "the routing endpoint stays put");
     let _ = std::fs::remove_file(path);
 }
+
+/// A set drag keeps the whole selection, on the moved clips; a Ctrl copy selects the copies;
+/// a refused move or copy (a frozen member) leaves the selection as it was.
+#[test]
+fn a_set_drag_keeps_its_selection_whatever_the_outcome() {
+    crate::settings::with_temp_config_home(|| {
+        for (frozen, mods, expect) in [
+            (false, egui::Modifiers::NONE, [6.0, 10.0]),
+            (false, egui::Modifiers::COMMAND, [6.0, 10.0]),
+            (true, egui::Modifiers::NONE, [4.0, 8.0]),
+            (true, egui::Modifiers::COMMAND, [4.0, 8.0]),
+        ] {
+            let (mut app, ctx, sels) = clips_on_three_tracks(&[(0, 4.0), (1, 8.0)]);
+            app.clip_selection.extend(sels);
+            if frozen {
+                app.tracks[1].frozen = Some(frozen_at(crate::audio::TapPoint::Dry));
+            }
+            drag_clip(&mut app, &ctx, (0, 4.0), (0, 7.0), mods);
+            let mut selected: Vec<f32> = app
+                .clip_selection
+                .iter()
+                .filter_map(|s| {
+                    let track = app.tracks.iter().find(|t| Some(t.id) == s.track_id())?;
+                    let inst = track
+                        .midi_instances
+                        .iter()
+                        .find(|i| i.id == s.instance_id)?;
+                    Some(inst.start_beat)
+                })
+                .collect();
+            selected.sort_by(f32::total_cmp);
+            assert_eq!(selected, expect, "frozen {frozen}, mods {mods:?}");
+        }
+    });
+}
