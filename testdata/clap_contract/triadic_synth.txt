@@ -8,7 +8,7 @@ audio_ports out 1
 note_ports in 1
   id=0 dialects=1 preferred=1 name="Notes In"
 note_ports out 0
-params 66
+params 67
   #0 id=0 name="Osc 1 Waveform" module="Osc 1" min=0.0 max=8.0 default=3.0 flags=0x21 value=3.0
      text min/default/max: "0.00" / "3.00" / "8.00"
      text_to_value(text(default)) = 3.0
@@ -207,5 +207,8 @@ params 66
   #65 id=65 name="Osc LFO Division" module="LFO -> Osc" min=0.0 max=14.0 default=7.0 flags=0x21 value=7.0
      text min/default/max: "0.00" / "7.00" / "14.00"
      text_to_value(text(default)) = 7.0
+  #66 id=66 name="Filter Chaos" module="Filter" min=0.0 max=1.0 default=0.0 flags=0x20 value=0.0
+     text min/default/max: "0.00" / "0.00" / "1.00"
+     text_to_value(text(default)) = 0.0
 process(silence) 4
 process(silence) after reset 4

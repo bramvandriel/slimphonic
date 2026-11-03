@@ -93,8 +93,13 @@ pub struct SvfCoefs {
 
 impl SvfCoefs {
     pub fn new(cutoff_hz: f64, q: f64, sample_rate: f64) -> Self {
+        Self::with_damping(cutoff_hz, 1.0 / q, sample_rate)
+    }
+
+    /// From the damping k = 1/q itself, which Filter Chaos may take to
+    /// zero and below (`filter_chaos::FilterChaos::k`).
+    pub fn with_damping(cutoff_hz: f64, k: f64, sample_rate: f64) -> Self {
         let g = (PI * cutoff_hz / sample_rate).tan();
-        let k = 1.0 / q;
         let a1 = 1.0 / (1.0 + g * (g + k));
         let a2 = g * a1;
         let a3 = g * a2;
@@ -103,6 +108,20 @@ impl SvfCoefs {
 }
 
 impl Svf {
+    /// [`Self::process`] with the band-pass state through Filter Chaos's
+    /// soft clip after each step (`filter_chaos.rs`).
+    pub fn process_clipped(
+        &mut self,
+        filter_type: i32,
+        input: f32,
+        c: &SvfCoefs,
+        chaos: &crate::filter_chaos::FilterChaos,
+    ) -> f32 {
+        let out = self.process(filter_type, input, c);
+        self.ic1eq = chaos.clip(self.ic1eq);
+        out
+    }
+
     /// Filters one sample.
     pub fn process(&mut self, filter_type: i32, input: f32, c: &SvfCoefs) -> f32 {
         if filter_type == FILTER_OFF {

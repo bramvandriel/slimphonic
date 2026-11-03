@@ -119,7 +119,10 @@ pub(crate) const PARAM_OSC_LFO_JITTER: usize = 63;
 /// (`LFO_DIVISIONS`), Free (0) at its Rate in Hz.
 pub(crate) const PARAM_OSC_LFO_SYNC: usize = 64;
 pub(crate) const PARAM_OSC_LFO_DIVISION: usize = 65;
-pub(crate) const PARAM_COUNT: usize = 66;
+/// Filter Chaos (0..1): the filter's analog imperfections
+/// (`filter_chaos.rs`), 0 the clean filter.
+pub(crate) const PARAM_FILTER_CHAOS: usize = 66;
+pub(crate) const PARAM_COUNT: usize = 67;
 
 /// The LFO -> Osc's Sync divisions: (label, beats per LFO cycle), long to
 /// short, straight, dotted and triplet. The panel's division control lists
@@ -421,6 +424,7 @@ pub(crate) static PARAM_SPECS: [ParamSpec; PARAM_COUNT] = [
         DEFAULT_LFO_DIVISION,
     )
     .stepped(),
+    ParamSpec::in_module("Filter", "Filter Chaos", 0.0, 1.0, 0.0),
 ];
 
 /// The LFO -> Osc's Shape and Target ranges: one step per entry of

@@ -12,6 +12,7 @@ use envelope::{AdsrParams, Envelope};
 use crate::balance;
 use crate::comb::{CombKind, CombSettings, VoiceLines};
 use crate::dsp::{self, pan_gains, pow2, FadeSettings, NoiseState, Shape, FILTER_LP};
+use crate::filter_chaos::FilterChaos;
 use crate::lfo::{
     LfoShape, OscLfoSettings, OscMods, OscTarget, SyncClock, JITTER_WOBBLE_HZ, LFO_GRID,
 };
@@ -81,6 +82,8 @@ pub(crate) struct BlockSettings {
     /// The oscillator the comb follows (the first heard), whose LFO ->
     /// Osc Fine row bends the comb too.
     comb_osc: usize,
+    /// Filter Chaos (`filter_chaos.rs`).
+    filter_chaos: FilterChaos,
     /// The LFO -> Osc (`lfo.rs`), and whether any row does something.
     osc_lfo: OscLfoSettings,
     osc_lfo_active: bool,
@@ -526,6 +529,7 @@ impl AudioState {
             gate_step: 1.0 / (FILTER_SWITCH_SECS * sr),
             comb_ratio: self.osc_ratio(comb_osc),
             comb_osc,
+            filter_chaos: FilterChaos::new(p[PARAM_FILTER_CHAOS], filter_resonance, sr),
             osc_lfo,
             osc_lfo_active: osc_lfo.active(),
             lfo_amp_depth_frac: p[PARAM_LFO_AMP_DEPTH] / 100.0,
@@ -725,6 +729,16 @@ impl Voice {
                     .unwrap_or(block.filter_lfo_rest)
             };
             let (dry_l, dry_r) = (sample_l, sample_r);
+            // Filter Chaos's cutoff slop and drift, one drift step a frame.
+            let chaos = &block.filter_chaos;
+            let cutoff_factor = if chaos.on && self.filter_kind != FilterKind::Off {
+                let drift = self
+                    .filter_drift
+                    .next(&chaos.drift_rate, &mut self.filter_draws);
+                chaos.cutoff_factor(self.filter_slop, drift)
+            } else {
+                1.0
+            };
 
             match self.filter_kind {
                 FilterKind::Off => {}
@@ -736,17 +750,25 @@ impl Voice {
                         }
                         None => self.fade.next_hz(&block.fade, block.dt),
                     };
-                    let mut cutoff_hz = fade_hz * keytrack_ratio * filter_lfo();
+                    let mut cutoff_hz = fade_hz * keytrack_ratio * filter_lfo() * cutoff_factor;
                     if cutoff_hz < 20.0 {
                         cutoff_hz = 20.0;
                     }
                     if cutoff_hz > block.sr * 0.49 {
                         cutoff_hz = block.sr * 0.49;
                     }
-                    let coefs = dsp::SvfCoefs::new(cutoff_hz, block.filter_q, block.sr);
                     let [filter_l, filter_r] = &mut self.filter;
-                    sample_l = filter_l.process(filter_type, sample_l, &coefs) * makeup;
-                    sample_r = filter_r.process(filter_type, sample_r, &coefs) * makeup;
+                    if chaos.on {
+                        let coefs = dsp::SvfCoefs::with_damping(cutoff_hz, chaos.k, block.sr);
+                        sample_l = filter_l.process_clipped(filter_type, sample_l, &coefs, chaos);
+                        sample_r = filter_r.process_clipped(filter_type, sample_r, &coefs, chaos);
+                        sample_l *= makeup;
+                        sample_r *= makeup;
+                    } else {
+                        let coefs = dsp::SvfCoefs::new(cutoff_hz, block.filter_q, block.sr);
+                        sample_l = filter_l.process(filter_type, sample_l, &coefs) * makeup;
+                        sample_r = filter_r.process(filter_type, sample_r, &coefs) * makeup;
+                    }
                     if self.filter_mix != 1.0 {
                         let wet = self.filter_mix as f32;
                         sample_l = dry_l + wet * (sample_l - dry_l);
@@ -770,8 +792,9 @@ impl Voice {
                     }
                     // Then the low-pass, its Resonance the comb's: Cutoff,
                     // Keytrack and the LFO still shape the brightness.
-                    let cutoff_hz = (block.fade.cutoff * keytrack_ratio * filter_lfo())
-                        .clamp(20.0, block.sr * 0.49);
+                    let cutoff_hz =
+                        (block.fade.cutoff * keytrack_ratio * filter_lfo() * cutoff_factor)
+                            .clamp(20.0, block.sr * 0.49);
                     let coefs =
                         dsp::SvfCoefs::new(cutoff_hz, std::f64::consts::FRAC_1_SQRT_2, block.sr);
                     let [filter_l, filter_r] = &mut self.filter;

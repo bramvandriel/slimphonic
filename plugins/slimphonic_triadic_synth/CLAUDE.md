@@ -178,6 +178,19 @@ Preset management"). The design, from its record (plan A and later):
   (120 BPM without one). Under a ramp the host's per-block positions differ
   in the last bits with the buffer size, so the synced tests hold within
   -100 dB (`lfo_tests.rs`); unsynced stays bit for bit.
+  Filter Chaos (U5, param 66, `filter_chaos.rs`, plan section 8, Bram:
+  no ladder, no circuit models): per-note cutoff slop and a slow drift
+  (LP/HP/BP and a comb's low-pass, from the note's seed salted with
+  `FILTER_SEED_SALT`, drawn at every note-on), a soft clip x/√(1 + (d·x)²)
+  on the SVF's band-pass state (`Svf::process_clipped`), lopsided from
+  0.6, and a damping k = 1/q − r·(R/100)⁴·(1/8 + 0.05) that crosses zero
+  at the top of Resonance, so a fed filter self-oscillates at its cutoff,
+  bounded by the clip; unfed it stays silent (Bram). The numbers are one
+  `FILTER_CALIBRATION` table; the makeup stays `svf_makeup(filter_q(R))`.
+  The clip sits inside the filter's feedback loop and is not band-limited,
+  the comb's exception again (a smooth curve, no oversampling). At 0 none
+  of it runs, bit for bit as before; `filter_chaos_tests.rs`. The panel's
+  filter row gained a fifth knob, "chaos".
   The panel (U4, `src/ui/triadic_synth_ui/lfo_pane.rs`): the LFO -> Osc
   pane left of the Osc rows, as tall as the three; its LFO column (shape
   pills in two rows, Free/Sync and the rate through `widgets::rate_control`

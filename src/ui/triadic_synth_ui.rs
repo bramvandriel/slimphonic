@@ -994,7 +994,10 @@ fn cutoff_knob(ui: &mut egui::Ui, salt: impl std::hash::Hash, ctrl: &effects::Ef
     });
 }
 
-/// Cutoff, Resonance, Keytrack and Filter Mix, labelled above.
+/// Cutoff, Resonance, Keytrack, Filter Mix and Filter Chaos, labelled
+/// above; the Output pane's width comes from this row too (it is drawn by
+/// the width probe), so the fifth knob widens the pane rather than
+/// crowding it.
 fn filter_knob_row(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize) {
     ui.horizontal(|ui| {
         if let Some(ctrl) = find(c, "Filter Cutoff") {
@@ -1008,6 +1011,15 @@ fn filter_knob_row(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize)
         }
         if let Some(ctrl) = find(c, "Filter Mix") {
             labeled_knob_m(ui, "mix", (salt, "fmix"), ctrl, percent_of_control(ctrl));
+        }
+        if let Some(ctrl) = find(c, "Filter Chaos") {
+            labeled_knob_m(
+                ui,
+                "chaos",
+                (salt, "fchaos"),
+                ctrl,
+                percent_of_control(ctrl),
+            );
         }
     });
 }

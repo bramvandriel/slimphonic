@@ -96,6 +96,7 @@
 mod balance;
 mod comb;
 mod dsp;
+mod filter_chaos;
 mod lfo;
 mod params;
 mod render;
@@ -785,6 +786,9 @@ mod analog_tests;
 
 #[cfg(test)]
 mod lfo_tests;
+
+#[cfg(test)]
+mod filter_chaos_tests;
 
 /// A panic inside `process` is contained by `clap_abi::guarded_process`
 /// instead of aborting the host.

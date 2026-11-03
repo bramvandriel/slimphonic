@@ -1031,7 +1031,19 @@ fn bench_triadic_synth_voices() {
     let patches: Vec<VoicesPatch> = vec![
         ("default saw", Vec::new(), None, 16),
         ("sections off", sections_off, None, 16),
-        ("saw + LFO + LP", lfo_lp, None, 16),
+        ("saw + LFO + LP", lfo_lp.clone(), None, 16),
+        // The same with Filter Chaos at 0.8 and a resonant filter: the
+        // damping and clip path, the drift per frame.
+        (
+            "+ Filter Chaos .8",
+            [
+                lfo_lp,
+                vec![("Filter Resonance", 80.0), ("Filter Chaos", 0.8)],
+            ]
+            .concat(),
+            None,
+            16,
+        ),
         ("3 saws, uni 7", unison7, None, 16),
         (
             "+ FM 1>2>3, Chaos .4",

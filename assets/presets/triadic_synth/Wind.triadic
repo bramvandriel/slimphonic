@@ -9,6 +9,7 @@
     "Attack Tension": 0.0,
     "Decay": 2000.0,
     "Decay Tension": 0.0,
+    "Filter Chaos": 0.0,
     "Filter Cutoff": 700.0,
     "Filter Fade In Semitones": -24.0,
     "Filter Fade In Time": 1500.0,

@@ -50,6 +50,8 @@ pub(crate) const VOICE_SLOTS: usize = 2 * MAX_VOICES;
 /// A stolen voice's fade-out: long enough not to click at any pitch, short
 /// enough that the cap holds almost at once.
 pub(crate) const STEAL_FADE_SECS: f64 = 0.003;
+/// Mixed into a note's seed for its filter's draws.
+const FILTER_SEED_SALT: u64 = 0x0046_494C;
 
 #[derive(Clone, Copy, Default)]
 pub(crate) struct Voice {
@@ -99,6 +101,11 @@ pub(crate) struct Voice {
     pub(crate) temperature_draws: Draws,
     /// The LFO -> Osc's state for this voice (`lfo.rs`).
     pub(crate) lfo: VoiceLfo,
+    /// Filter Chaos's per-note cutoff slop (-1..1) and drift, drawn at
+    /// every note-on whatever Filter Chaos is (`filter_chaos.rs`).
+    pub(crate) filter_slop: f64,
+    pub(crate) filter_drift: Drift,
+    pub(crate) filter_draws: Draws,
     /// Per unison voice of the one oscillator that stacks (Osc 3), the
     /// slope states of its own copies of Osc 1 and Osc 2 (`mod_phases`).
     pub(crate) mod_noise: [[NoiseState; 2]; MAX_UNISON],
@@ -558,6 +565,9 @@ impl AudioState {
         voice.temperature_draws = Draws::new(note_seed);
         voice.temperature = Drift::start(&mut voice.temperature_draws);
         voice.lfo = VoiceLfo::start(analog_character::seed(&[note_seed, LFO_SEED_SALT]), age);
+        voice.filter_draws = Draws::new(analog_character::seed(&[note_seed, FILTER_SEED_SALT]));
+        voice.filter_slop = voice.filter_draws.bipolar();
+        voice.filter_drift = Drift::start(&mut voice.filter_draws);
         // A fresh generator per note, made at the voice's next render.
         voice.chaos = [None; NUM_CHAOS_OSC];
         voice.fm_mean = [[1.0; 2]; NUM_CHAOS_OSC];
