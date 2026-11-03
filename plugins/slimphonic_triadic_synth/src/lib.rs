@@ -104,8 +104,8 @@ mod voice;
 use chaos_osc::Calibrations;
 use clap_abi::*;
 use clap_plugin_support::{
-    does_nothing, host_extension, request_callback, returns_true, write_c_string, Instance,
-    ParamSpec, PluginInfo, PluginParams, SleepGap,
+    does_nothing, host_extension, host_transport, request_callback, returns_true, write_c_string,
+    HostTransport, Instance, ParamSpec, PluginInfo, PluginParams, SleepGap,
 };
 use comb::{CombLines, CombSettings};
 use dsp::{pow2, FadeSettings, NoiseSlope};
@@ -264,6 +264,10 @@ struct AudioState {
     osc_lfo_base_frame: u64,
     osc_lfo_rate: f64,
     osc_lfo_frames: u64,
+    /// The host block's transport, and the frames of that block rendered
+    /// so far (a block renders in pieces at its events).
+    transport: HostTransport,
+    block_offset: usize,
     /// The frames the host let the synth sleep (it returns
     /// `CLAP_PROCESS_SLEEP` once every voice is idle), which the LFO
     /// catches up on as if it had run through the sleep
@@ -322,6 +326,8 @@ impl AudioState {
             osc_lfo_base_frame: 0,
             osc_lfo_rate: 0.0,
             osc_lfo_frames: 0,
+            transport: HostTransport::default(),
+            block_offset: 0,
             sleep_gap: SleepGap::default(),
             lfo_buf: vec![0.0; MAX_BLOCK_FRAMES].into_boxed_slice(),
             vibrato_buf: vec![1.0; MAX_BLOCK_FRAMES].into_boxed_slice(),
@@ -537,6 +543,8 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
             }
             inst.osc_lfo_frames += slept;
         }
+        inst.transport = host_transport(process);
+        inst.block_offset = 0;
         // Voice Mode may have moved and Voices been lowered between blocks
         // (a flush, the GUI).
         inst.follow_voice_mode();

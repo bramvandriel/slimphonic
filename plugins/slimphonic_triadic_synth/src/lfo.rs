@@ -17,6 +17,7 @@
 //! sample.
 
 use chaos_osc::basic::{hash_bipolar, smooth_noise, waveform_sample, BasicWave};
+use clap_plugin_support::HostTransport;
 
 use crate::dsp::pow2;
 use crate::params::NUM_OSC;
@@ -193,6 +194,8 @@ pub(crate) struct OscLfoSettings {
     pub(crate) target: [OscTarget; NUM_OSC],
     /// -1..1.
     pub(crate) depth: [f64; NUM_OSC],
+    /// Sync while the song plays: the song clock the LFO follows.
+    pub(crate) sync: Option<SyncClock>,
     /// 0..1: how far each voice's rows run apart (see [`VoiceLfo`]).
     pub(crate) jitter: f64,
     /// The jitter wobble's clock step per grid point, in cycles.
@@ -218,6 +221,33 @@ impl OscLfoSettings {
     /// Some row does something.
     pub(crate) fn active(&self) -> bool {
         (0..NUM_OSC).any(|o| self.heard_target(o) != OscTarget::None)
+    }
+}
+
+/// The song clock a synced LFO follows: the host's transport for the
+/// block, the frames already rendered of it, the division.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct SyncClock {
+    pub(crate) transport: HostTransport,
+    /// Frames of the host block rendered before this sub-block.
+    pub(crate) offset: f64,
+    pub(crate) beats_per_cycle: f64,
+    pub(crate) sample_rate: f64,
+}
+
+impl SyncClock {
+    /// The tempo when the host gives none.
+    const FALLBACK_BPM: f64 = 120.0;
+
+    /// LFO cycles at `frame` of the sub-block: the song position (wrapped
+    /// at the loop's end when `wrap`) over the division.
+    fn cycles_at(&self, frame: f64, wrap: bool) -> f64 {
+        let mut transport = self.transport;
+        if !wrap {
+            transport.loop_beats = None;
+        }
+        let beat = transport.beat_at(self.offset + frame, self.sample_rate, Self::FALLBACK_BPM);
+        beat / self.beats_per_cycle
     }
 }
 
@@ -379,16 +409,35 @@ impl VoiceLfo {
             (self.fade + set.fade_in_step).min(1.0)
         };
         let grid = LFO_GRID as f64;
-        // How far the LFO moved for this voice this grid step, which a
-        // jittered row's rate offset scales.
-        let advanced = set.step * fade * grid;
-        let cursor = if set.retrig {
-            self.cursor.advance(advanced);
-            self.cursor
-        } else {
-            self.lag += set.step * (1.0 - fade) * grid;
-            set.free_base
-                .shifted(set.step * (set.free_frames + frame as f64 + grid) - self.lag)
+        let next = frame as f64 + grid;
+        // How far the LFO moved for this voice this grid step (which a
+        // jittered row's rate offset scales), and where it is now. Synced,
+        // it follows the song clock and only the depth phases in.
+        let (advanced, cursor) = match (&set.sync, set.retrig) {
+            (Some(clock), true) => {
+                let advanced = clock.cycles_at(next, false) - clock.cycles_at(frame as f64, false);
+                self.cursor.advance(advanced);
+                (advanced, self.cursor)
+            }
+            (Some(clock), false) => {
+                let advanced = clock.cycles_at(next, false) - clock.cycles_at(frame as f64, false);
+                (
+                    advanced,
+                    LfoCursor::default().shifted(clock.cycles_at(next, true)),
+                )
+            }
+            (None, true) => {
+                let advanced = set.step * fade * grid;
+                self.cursor.advance(advanced);
+                (advanced, self.cursor)
+            }
+            (None, false) => {
+                self.lag += set.step * (1.0 - fade) * grid;
+                let cursor = set
+                    .free_base
+                    .shifted(set.step * (set.free_frames + next) - self.lag);
+                (set.step * fade * grid, cursor)
+            }
         };
         self.fade = fade;
         if set.jitter > 0.0 {
@@ -521,6 +570,7 @@ mod tests {
             fade_out_step: 1.0,
             target: [target; NUM_OSC],
             depth: [depth; NUM_OSC],
+            sync: None,
             jitter: 0.0,
             wobble_step: 0.0,
             free_base: LfoCursor::default(),

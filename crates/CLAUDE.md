@@ -100,6 +100,10 @@ plumbing on top of it), no `egui`, each independently `cargo test`-able:
   files), the sleep side of `process` (`TailCell`/`Instance::tail_ext`,
   `SleepGap`, `request_process`; `plugins/CLAUDE.md`, "What `process`
   returns"),
+  the host's transport read once (`host_transport` gives a
+  `HostTransport`: playing, song position, tempo and its per-frame ramp,
+  the loop; `HostTransport::beat_at` is the one beat-at-a-frame rule,
+  ramps and loop wraps included; `transport_tempo` is its tempo alone),
   and `single_plugin_entry!` (descriptor, factory, `clap_entry`; `plugin_entry!` for a
   `.clap` with several descriptors, `single_plugin_entry!` being its one-pair form), all
   inside `clap_abi::ffi_guard`. See `StyleGuideAndTips.md` section 11.

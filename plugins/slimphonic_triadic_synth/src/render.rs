@@ -12,7 +12,9 @@ use envelope::{AdsrParams, Envelope};
 use crate::balance;
 use crate::comb::{CombKind, CombSettings, VoiceLines};
 use crate::dsp::{self, pan_gains, pow2, FadeSettings, NoiseState, Shape, FILTER_LP};
-use crate::lfo::{LfoShape, OscLfoSettings, OscMods, OscTarget, JITTER_WOBBLE_HZ, LFO_GRID};
+use crate::lfo::{
+    LfoShape, OscLfoSettings, OscMods, OscTarget, SyncClock, JITTER_WOBBLE_HZ, LFO_GRID,
+};
 use crate::params::*;
 use crate::voice::Voice;
 use crate::{AudioState, MAX_BLOCK_FRAMES};
@@ -198,6 +200,7 @@ impl AudioState {
         }
 
         self.osc_lfo_frames += frame_count as u64;
+        self.block_offset += frame_count;
         self.apply_output_gain(out_l, out_r);
     }
 
@@ -205,7 +208,22 @@ impl AudioState {
     /// shared Free cursor at this frame, so it runs on from where it was.
     fn osc_lfo_settings(&mut self) -> OscLfoSettings {
         let sr = self.sample_rate_or_default();
-        let rate = self.p[PARAM_OSC_LFO_RATE];
+        // Synced, the rate is the division at the song tempo: the clock
+        // itself while the song plays, the Free cursor's rate while it
+        // doesn't.
+        let synced = self.p[PARAM_OSC_LFO_SYNC] >= 0.5;
+        let beats_per_cycle = lfo_division_beats(self.p[PARAM_OSC_LFO_DIVISION]);
+        let rate = if synced {
+            self.transport.tempo_bpm.unwrap_or(120.0) / 60.0 / beats_per_cycle
+        } else {
+            self.p[PARAM_OSC_LFO_RATE]
+        };
+        let sync = (synced && self.transport.playing).then_some(SyncClock {
+            transport: self.transport,
+            offset: self.block_offset as f64,
+            beats_per_cycle,
+            sample_rate: sr,
+        });
         if rate != self.osc_lfo_rate {
             let since = (self.osc_lfo_frames - self.osc_lfo_base_frame) as f64;
             self.osc_lfo_base = self.osc_lfo_base.shifted(self.osc_lfo_rate / sr * since);
@@ -234,6 +252,7 @@ impl AudioState {
             },
             target: std::array::from_fn(|o| OscTarget::from_value(p[osc_lfo_target(o)])),
             depth: std::array::from_fn(|o| p[osc_lfo_depth(o)] / 100.0),
+            sync,
             jitter: p[PARAM_OSC_LFO_JITTER],
             wobble_step: JITTER_WOBBLE_HZ * LFO_GRID as f64 / sr,
             free_base: self.osc_lfo_base,

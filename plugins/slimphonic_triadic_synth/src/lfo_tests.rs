@@ -159,3 +159,80 @@ fn a_mod_amount_row_moves_the_cross_mod() {
     let power: f64 = a.iter().map(|&x| (x as f64).powi(2)).sum();
     assert!(10.0 * (diff / power).log10() > -20.0);
 }
+
+/// Osc 1 a sine with a Level row (a tremolo), Free or Retrig, synced at
+/// 1/4 or free at 2 Hz (the same speed at 120 BPM), a held A3.
+fn tremolo(sync: bool, retrig: bool) -> Vec<Ev> {
+    let mut patch = one_row(OscTarget::Level, 100.0, retrig);
+    // After the row's own Rate (4 Hz), so these win.
+    patch.extend([
+        Ev::Param(PARAM_OSC_LFO_RATE, 2.0),
+        Ev::Param(PARAM_OSC_LFO_SYNC, if sync { 1.0 } else { 0.0 }),
+        Ev::Param(PARAM_OSC_LFO_DIVISION, 7.0),
+    ]);
+    patch
+}
+
+/// The difference between two renders against the first's level, dB.
+fn difference_db(a: &[f32], b: &[f32]) -> f64 {
+    let diff: f64 = a.iter().zip(b).map(|(x, y)| ((x - y) as f64).powi(2)).sum();
+    let power: f64 = a.iter().map(|&x| (x as f64).powi(2)).sum();
+    10.0 * (diff / power).log10()
+}
+
+/// Synced at 1/4 and 120 BPM the LFO runs at 2 Hz: Free reads the song
+/// position (from beat 0, so phase 0 at the start, as the free cursor),
+/// Retrig runs at the synced rate from note-on; each matches the free LFO
+/// at 2 Hz within rounding.
+#[test]
+fn sync_follows_the_song_tempo() {
+    for retrig in [false, true] {
+        let (free, _) = TestSynth::new().play(&tremolo(false, retrig), 48_000, 256);
+        let (synced, _) =
+            TestSynth::new().play_synced(&tremolo(true, retrig), 48_000, 256, 120.0, 0.0);
+        let db = difference_db(&free, &synced);
+        assert!(db < -80.0, "retrig {retrig}: synced {db:.1} dB from free");
+    }
+}
+
+/// Under a tempo ramp the host's per-block positions differ in their last
+/// bits with the buffer size, so a synced LFO renders the same within
+/// -100 dB at any buffer size (bit for bit is the unsynced rule).
+#[test]
+fn a_synced_lfo_under_a_ramp_is_the_same_at_any_buffer_size() {
+    for retrig in [false, true] {
+        let patch = tremolo(true, retrig);
+        let (reference, _) = TestSynth::new().play_synced(&patch, 48_000, 256, 100.0, 0.0005);
+        for block in [64, 1000] {
+            let (other, _) = TestSynth::new().play_synced(&patch, 48_000, block, 100.0, 0.0005);
+            let db = difference_db(&reference, &other);
+            assert!(db < -100.0, "retrig {retrig}, block {block}: {db:.1} dB");
+        }
+    }
+}
+
+/// A stopped song: Sync runs at the division's rate from the tempo the
+/// host last gave (here none: 120 BPM), as Free at 2 Hz.
+#[test]
+fn a_stopped_song_runs_the_synced_lfo_at_the_division_s_rate() {
+    let (free, _) = TestSynth::new().play(&tremolo(false, false), 48_000, 256);
+    let (synced, _) = TestSynth::new().play(&tremolo(true, false), 48_000, 256);
+    assert!(difference_db(&free, &synced) < -80.0);
+}
+
+/// The Division param indexes `LFO_DIVISIONS`: 1/4 is one beat, the
+/// default, and out-of-range values clamp to the ends.
+#[test]
+fn the_division_param_indexes_the_division_table() {
+    assert_eq!(LFO_DIVISIONS[7].0, "1/4");
+    assert_eq!(
+        lfo_division_beats(PARAM_SPECS[PARAM_OSC_LFO_DIVISION].default),
+        1.0
+    );
+    assert_eq!(lfo_division_beats(-3.0), 16.0);
+    assert_eq!(lfo_division_beats(99.0), 1.0 / 6.0);
+    assert_eq!(
+        PARAM_SPECS[PARAM_OSC_LFO_DIVISION].max as usize,
+        LFO_DIVISIONS.len() - 1
+    );
+}

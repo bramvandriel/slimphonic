@@ -1066,6 +1066,26 @@ fn bench_triadic_synth_voices() {
             None,
             16,
         ),
+        // Every row heard, synced to the song: the clock read per grid step.
+        (
+            "+ LFO Sync",
+            [
+                stacked_fm_at(0.8),
+                vec![
+                    ("Osc LFO Sync", 1.0),
+                    ("Osc LFO Retrig", 0.0),
+                    ("Osc 1 LFO Target", 2.0),
+                    ("Osc 1 LFO Depth", 80.0),
+                    ("Osc 2 LFO Target", 3.0),
+                    ("Osc 2 LFO Depth", 100.0),
+                    ("Osc 3 LFO Target", 4.0),
+                    ("Osc 3 LFO Depth", 60.0),
+                ],
+            ]
+            .concat(),
+            None,
+            16,
+        ),
         // The same with Jitter 1 and Osc 1's row on Chaos: per-row cursors
         // and the analog settings remade every grid step.
         (

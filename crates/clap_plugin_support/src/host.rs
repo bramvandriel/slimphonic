@@ -1,10 +1,7 @@
 //! Calls a plugin makes into its host, null-safe (a unit test's plugin
 //! has no host).
 
-use clap_abi::{
-    ClapEventTransport, ClapHost, ClapHostStatePaths, ClapProcess, CLAP_EXT_STATE_PATHS,
-    CLAP_TRANSPORT_HAS_TEMPO,
-};
+use clap_abi::{ClapHost, ClapHostStatePaths, ClapProcess, CLAP_EXT_STATE_PATHS};
 use std::ffi::c_char;
 
 /// Asks the host to call the plugin's `on_main_thread` soon
@@ -27,10 +24,7 @@ pub unsafe fn request_callback(host: *const ClapHost) {
 /// # Safety
 /// `proc` is null or the `clap_process` the host passed to `process`.
 pub unsafe fn transport_tempo(proc: *const ClapProcess) -> Option<f64> {
-    let proc = proc.as_ref()?;
-    let t = (proc.transport as *const ClapEventTransport).as_ref()?;
-    (t.flags & CLAP_TRANSPORT_HAS_TEMPO != 0 && t.tempo.is_finite() && t.tempo > 0.0)
-        .then_some(t.tempo)
+    crate::transport::host_transport(proc).tempo_bpm
 }
 
 /// The host's extension `id` (a NUL-terminated id, as `clap_abi`'s
@@ -147,7 +141,9 @@ mod tests {
     /// Only a transport that carries a finite, positive tempo gives one.
     #[test]
     fn transport_tempo_needs_the_flag_and_a_positive_finite_tempo() {
-        use clap_abi::{ClapEventHeader, ClapEventTransport, CLAP_EVENT_TRANSPORT};
+        use clap_abi::{
+            ClapEventHeader, ClapEventTransport, CLAP_EVENT_TRANSPORT, CLAP_TRANSPORT_HAS_TEMPO,
+        };
         let transport = |flags: u32, tempo: f64| ClapEventTransport {
             header: ClapEventHeader {
                 size: std::mem::size_of::<ClapEventTransport>() as u32,

@@ -115,7 +115,39 @@ pub(crate) const PARAM_OSC1_LFO_TARGET: usize = 57;
 pub(crate) const PARAM_OSC1_LFO_DEPTH: usize = 60;
 /// How far each voice's and row's LFO runs apart (0..1, `lfo::VoiceLfo`).
 pub(crate) const PARAM_OSC_LFO_JITTER: usize = 63;
-pub(crate) const PARAM_COUNT: usize = 64;
+/// Sync (1) runs the LFO -> Osc at a note division of the song tempo
+/// (`LFO_DIVISIONS`), Free (0) at its Rate in Hz.
+pub(crate) const PARAM_OSC_LFO_SYNC: usize = 64;
+pub(crate) const PARAM_OSC_LFO_DIVISION: usize = 65;
+pub(crate) const PARAM_COUNT: usize = 66;
+
+/// The LFO -> Osc's Sync divisions: (label, beats per LFO cycle), long to
+/// short, straight, dotted and triplet. The panel's division control lists
+/// these labels (a test keeps the two the same).
+pub(crate) const LFO_DIVISIONS: [(&str, f64); 15] = [
+    ("4/1", 16.0),
+    ("2/1", 8.0),
+    ("1/1", 4.0),
+    ("1/2.", 3.0),
+    ("1/2", 2.0),
+    ("1/2T", 4.0 / 3.0),
+    ("1/4.", 1.5),
+    ("1/4", 1.0),
+    ("1/4T", 2.0 / 3.0),
+    ("1/8.", 0.75),
+    ("1/8", 0.5),
+    ("1/8T", 1.0 / 3.0),
+    ("1/16.", 0.375),
+    ("1/16", 0.25),
+    ("1/16T", 1.0 / 6.0),
+];
+/// The default division, 1/4.
+const DEFAULT_LFO_DIVISION: f64 = 7.0;
+
+/// The beats per cycle a Division value plays.
+pub(crate) fn lfo_division_beats(value: f64) -> f64 {
+    LFO_DIVISIONS[(value.round().max(0.0) as usize).min(LFO_DIVISIONS.len() - 1)].1
+}
 
 pub(crate) const fn osc_lfo_target(o: usize) -> usize {
     PARAM_OSC1_LFO_TARGET + o
@@ -380,6 +412,15 @@ pub(crate) static PARAM_SPECS: [ParamSpec; PARAM_COUNT] = [
     ParamSpec::in_module("LFO -> Osc", "Osc 2 LFO Depth", -100.0, 100.0, 0.0),
     ParamSpec::in_module("LFO -> Osc", "Osc 3 LFO Depth", -100.0, 100.0, 0.0),
     ParamSpec::in_module("LFO -> Osc", "Osc LFO Jitter", 0.0, 1.0, 0.0),
+    ParamSpec::in_module("LFO -> Osc", "Osc LFO Sync", 0.0, 1.0, 0.0).stepped(),
+    ParamSpec::in_module(
+        "LFO -> Osc",
+        "Osc LFO Division",
+        0.0,
+        (LFO_DIVISIONS.len() - 1) as f64,
+        DEFAULT_LFO_DIVISION,
+    )
+    .stepped(),
 ];
 
 /// The LFO -> Osc's Shape and Target ranges: one step per entry of

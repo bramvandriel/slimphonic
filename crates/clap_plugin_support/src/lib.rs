@@ -45,6 +45,7 @@ mod render;
 mod sleep;
 mod state;
 mod stream;
+mod transport;
 
 pub use clap_abi;
 pub use entry::{
@@ -66,6 +67,7 @@ pub use sleep::{
 };
 pub use state::{apply_f64_values, load_f64_params, read_f64_values, save_f64_params};
 pub use stream::{stream_read_exact, stream_write_all};
+pub use transport::{host_transport, HostTransport};
 
 use std::ffi::c_char;
 

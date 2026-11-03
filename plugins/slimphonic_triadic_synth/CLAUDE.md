@@ -166,6 +166,18 @@ Preset management"). The design, from its record (plan A and later):
   (`without_jitter_every_voice_reads_the_same_free_value`). The note's
   draws come from its seed salted with `LFO_SEED_SALT`; a Mono/Legato
   retrigger keeps them (`VoiceLfo::restart`).
+  Sync (U3d, params 64 "Osc LFO Sync" and 65 "Osc LFO Division", the
+  table `params::LFO_DIVISIONS`, 4/1 to 1/16T, default 1/4): while the song
+  plays the LFO follows the song clock (`lfo::SyncClock` over
+  `clap_plugin_support::HostTransport::beat_at`, read per grid point at
+  the sub-block's place in the host block, `AudioState::block_offset`, so
+  tempo ramps and loop wraps are followed); Free reads the song position
+  (wrapped at the loop's end) over the division, Retrig runs at the
+  synced rate from note-on, and only the depth phases in. With the song
+  stopped the Free cursor runs at the division's rate from the last tempo
+  (120 BPM without one). Under a ramp the host's per-block positions differ
+  in the last bits with the buffer size, so the synced tests hold within
+  -100 dB (`lfo_tests.rs`); unsynced stays bit for bit.
   Per-frame work is done per frame, not per voice-frame: the vibrato and
   filter-LFO ratios fill buffers beside the LFO's, both SVF channels
   share one coefficient set, and a landed cutoff fade is evaluated once a
