@@ -1126,3 +1126,44 @@ fn each_destination_row_ropes_to_the_middle_of_its_osc_row() {
     );
     assert_eq!(alpha(&lit[0]), alpha(&lit[2]));
 }
+
+/// Chaos shows on a Block's display: its tops sag (the coupling
+/// capacitors' tilt) where the clean block's are flat, and each basic
+/// waveform's picture moves away from its clean one (the Triangle least: 0.04 of full scale at 0.8).
+#[test]
+fn chaos_shows_on_a_basic_waveform_s_display() {
+    let top_spread = |t: &scope::StaticTrace| {
+        let top = &t.values[8..48];
+        let max = top.iter().fold(f32::MIN, |m, &v| m.max(v));
+        max - top.iter().fold(f32::MAX, |m, &v| m.min(v))
+    };
+    let clean = scope::StaticTrace::basic(BasicWave::Block, 0.0);
+    let analog = scope::StaticTrace::basic(BasicWave::Block, 0.8);
+    assert!(
+        top_spread(&clean) < 0.01,
+        "clean top {}",
+        top_spread(&clean)
+    );
+    assert!(
+        top_spread(&analog) > 0.1,
+        "analog top {}",
+        top_spread(&analog)
+    );
+    for wave in [
+        BasicWave::Sine,
+        BasicWave::Triangle,
+        BasicWave::Block,
+        BasicWave::Saw,
+        BasicWave::SawBlock,
+    ] {
+        let a = scope::StaticTrace::basic(wave, 0.0);
+        let b = scope::StaticTrace::basic(wave, 0.8);
+        let moved = a
+            .values
+            .iter()
+            .zip(&b.values)
+            .map(|(x, y)| (x - y).abs())
+            .fold(0.0, f32::max);
+        assert!(moved > 0.03, "{wave:?} moved {moved}");
+    }
+}

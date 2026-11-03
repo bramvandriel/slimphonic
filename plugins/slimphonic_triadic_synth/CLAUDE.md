@@ -79,7 +79,8 @@ Preset management"). The design, from its record (plan A and later):
   which the light publishes each frame); unfocused it holds its last
   frame. The panes'
   shared sizes are measured once per panel (`panel_layout`). A basic waveform
-  is one still cycle at its nominal analog shape, Noise a still stretch with its slope
+  is one still cycle (clean at Chaos 0; with Chaos, a fixed note's
+  `AnalogOsc` settled at 220 Hz, so a Block's sag and moved edge show), Noise a still stretch with its slope
   (the bar reads "Slope" for Noise: white, pink at 50 %, brown at 100 %,
   in the synth as on the screen).
   Measured (release, power-saver): the open, focused panel 0.38-0.40 ms a

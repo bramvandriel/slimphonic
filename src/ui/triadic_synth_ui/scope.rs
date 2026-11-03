@@ -8,7 +8,7 @@
 
 use std::sync::{Arc, Mutex};
 
-use chaos_osc::analog::AnalogSettings;
+use chaos_osc::analog::{AnalogOsc, AnalogSettings};
 use chaos_osc::basic::{self, BasicWave};
 use chaos_osc::{AnyChaos, ChaosOsc, Kind};
 use eframe::egui;
@@ -190,18 +190,45 @@ impl StaticTrace {
 
 /// Points across one cycle of a basic waveform.
 pub(super) const STATIC_POINTS: usize = 128;
+/// The seed of the note a still analog cycle shows: one fixed note, so the
+/// picture holds still.
+const STATIC_SEED: u64 = 0x5C09_E000;
 
 impl StaticTrace {
     pub(super) fn basic(waveform: BasicWave, chaos: f32) -> Self {
-        // A tiny phase step keeps the BLEP corrections to the edges; the
-        // analog shape at its nominal values (no per-note slop or drift),
-        // as a stacked copy plays it.
-        const DT: f64 = 1e-4;
-        let analog = AnalogSettings::new(chaos as f64, FS);
         let mut values = [0.0; STATIC_POINTS];
-        for (i, v) in values.iter_mut().enumerate() {
-            let phase = i as f64 / (STATIC_POINTS - 1) as f64;
-            *v = analog.nominal_sample(waveform, phase.min(1.0 - 1e-9), DT);
+        if chaos <= 0.0 {
+            // The clean waveform; a tiny phase step keeps the BLEP
+            // corrections to the edges.
+            const DT: f64 = 1e-4;
+            let clean = AnalogSettings::new(0.0, FS);
+            for (i, v) in values.iter_mut().enumerate() {
+                let phase = i as f64 / (STATIC_POINTS - 1) as f64;
+                *v = clean.nominal_sample(waveform, phase.min(1.0 - 1e-9), DT);
+            }
+            return Self { values };
+        }
+        // With Chaos, one note's analog oscillator as the synth plays it
+        // (`AnalogOsc`, a fixed seed): its own pulse width, curve and
+        // tilt, so a Block's sagging tops and moved edge show, which the
+        // nominal shape has none of. Run at REFERENCE_HZ with one cycle
+        // across the points (the tilt's time constants at their real
+        // length), settled for `SETTLE_CYCLES` first; the L and R mid.
+        const SETTLE_CYCLES: usize = 12;
+        let steps = STATIC_POINTS - 1;
+        let fs = REFERENCE_HZ * steps as f64;
+        let dt = 1.0 / steps as f64;
+        let settings = AnalogSettings::new(chaos as f64, fs);
+        let mut osc = AnalogOsc::start(STATIC_SEED);
+        let mut phase = 0.0;
+        for _ in 0..SETTLE_CYCLES * steps {
+            osc.sample(waveform, phase, dt, &settings, 0.0);
+            phase += dt;
+        }
+        for v in values.iter_mut() {
+            let (l, r) = osc.sample(waveform, phase, dt, &settings, 0.0);
+            *v = 0.5 * (l + r);
+            phase += dt;
         }
         Self { values }
     }

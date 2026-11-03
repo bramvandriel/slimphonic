@@ -45,8 +45,7 @@ pub(crate) fn db_to_gain(db: f64) -> f64 {
 /// Each basic waveform's gain in dB, from its measured loudness against
 /// the chaos generators' (Freedom 0; the 2026-10-17 table: sine +0.2 dB
 /// over the generators, triangle -1.5, block +3.6, saw -1.1, saw-block
-/// +1.2, noise +2.7; the saw-block remeasured as the average of saw and
-/// block on 2026-11-03: within 0.1 dB of the rest at the same gain).
+/// +1.2, noise +2.7).
 pub(crate) const fn basic_gain_db(wave: BasicWave) -> f64 {
     match wave {
         BasicWave::Sine => -0.2,

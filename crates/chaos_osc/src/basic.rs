@@ -165,10 +165,26 @@ pub fn waveform_sample(waveform: BasicWave, phase: f64, dt: f64) -> f32 {
             v -= poly_blep(wrap_once(p + 0.5), dt);
             v as f32
         }
-        // The average of the two, as two oscillators would sum.
         BasicWave::SawBlock => {
-            0.5 * (waveform_sample(BasicWave::Saw, phase, dt)
-                + waveform_sample(BasicWave::Block, phase, dt))
+            // Built from the two: a block whose high half starts with a
+            // saw's rise, steep enough (2.5 times the saw's slope) to reach
+            // the top four fifths in, the smaller of the block and that
+            // ramp. Only the block's drop is a real step; the
+            // rise-to-plateau corner is a gentle slope change and left
+            // uncorrected.
+            const RISE_END: f64 = 0.4;
+            const PLATEAU_END: f64 = 0.5;
+            const ZERO_CROSS: f64 = RISE_END * 0.5;
+            let q = wrap_once(p + ZERO_CROSS);
+            let mut v = if q < RISE_END {
+                -1.0 + 2.0 * (q / RISE_END)
+            } else if q < PLATEAU_END {
+                1.0
+            } else {
+                -1.0
+            };
+            v -= poly_blep(wrap_once(q - PLATEAU_END + 1.0), dt);
+            v as f32
         }
         // White noise hashed from the phase accumulator's bits: no RNG
         // state, and every detuned unison voice decorrelates on its own.
@@ -457,8 +473,16 @@ mod tests {
                 v as f32
             }
             BasicWave::SawBlock => {
-                0.5 * (fmod_waveform_sample(BasicWave::Saw, phase, dt)
-                    + fmod_waveform_sample(BasicWave::Block, phase, dt))
+                let q = (p + 0.2) % 1.0;
+                let mut v = if q < 0.4 {
+                    -1.0 + 2.0 * (q / 0.4)
+                } else if q < 0.5 {
+                    1.0
+                } else {
+                    -1.0
+                };
+                v -= poly_blep((q - 0.5 + 1.0) % 1.0, dt);
+                v as f32
             }
             BasicWave::Noise => waveform_sample(waveform, phase, dt),
             BasicWave::Saw => {
