@@ -473,22 +473,27 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
         inst.apply_derived_state(shared);
         inst.apply_lows(shared);
 
-        // The host's tempo/song position from `transport`, falling back to
-        // 120bpm/not playing.
-        let (is_playing, song_pos_beats, tempo_bpm) = if !proc.transport.is_null() {
-            let t = &*(proc.transport as *const ClapEventTransport);
-            let playing = t.flags & CLAP_TRANSPORT_IS_PLAYING != 0;
-            let beats = if t.flags & CLAP_TRANSPORT_HAS_BEATS_TIMELINE != 0 {
-                t.song_pos_beats as f64 / CLAP_BEATTIME_FACTOR
-            } else {
-                0.0
-            };
-            let tempo = clap_plugin_support::transport_tempo(process).unwrap_or(120.0);
-            (playing, beats, tempo)
-        } else {
-            (false, 0.0, 120.0)
+        // The host's transport, falling back to 120 BPM, not playing. The
+        // song position at a frame comes from `HostTransport::beat_at`, so a
+        // tempo ramp is followed inside the block and a loop wraps where it
+        // ends, at any buffer size.
+        let transport = clap_plugin_support::host_transport(process);
+        let is_playing = transport.playing;
+        let song_pos_beats = transport.song_pos_beats.unwrap_or(0.0);
+        let sr = inst.sample_rate as f64;
+        // The tempo's beats per sample at the block's start (the cycle
+        // readout), and the beats between two frames along the ramp, the
+        // loop left out (the audio-triggered cycle and the free clock run on
+        // through a wrap).
+        let beats_per_sample = transport.tempo_bpm.unwrap_or(FALLBACK_BPM) / 60.0 / sr;
+        let unlooped = clap_plugin_support::HostTransport {
+            loop_beats: None,
+            ..transport
         };
-        let beats_per_sample = tempo_bpm / 60.0 / inst.sample_rate as f64;
+        let beats_between = |from: usize, to: usize| {
+            unlooped.beat_at(to as f64, sr, FALLBACK_BPM)
+                - unlooped.beat_at(from as f64, sr, FALLBACK_BPM)
+        };
 
         // On play (or a seek), lock the envelope to the real song position.
         if is_playing && !inst.was_playing {
@@ -552,11 +557,15 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
                         .last_gain_reduction_db
                         .set(inst.engine.audio_triggered_reduction_db());
                     (out_l[i], out_r[i]) = inst.duck(in_l[i], in_r[i], gain);
-                    inst.engine.advance_audio_triggered(beats_per_sample);
+                    inst.engine.advance_audio_triggered(beats_between(i, i + 1));
                 }
             } else {
                 for i in 0..frame_count {
-                    let song_pos = block_start_beats + i as f64 * beats_per_sample;
+                    let song_pos = if is_playing {
+                        transport.beat_at(i as f64, sr, FALLBACK_BPM)
+                    } else {
+                        block_start_beats + beats_between(0, i)
+                    };
                     let phase = inst.engine.phase_at(song_pos);
                     inst.gain_smoother
                         .set_target(inst.engine.gain_linear_at_phase(phase));
@@ -569,7 +578,11 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
             }
         }
 
-        let block_end_beats = block_start_beats + frame_count as f64 * beats_per_sample;
+        let block_end_beats = if is_playing {
+            transport.beat_at(frame_count as f64, sr, FALLBACK_BPM)
+        } else {
+            block_start_beats + beats_between(0, frame_count)
+        };
         let end_phase = if shared.audio_trigger_mode() {
             inst.engine.audio_triggered_phase()
         } else {
@@ -583,13 +596,18 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
         if is_playing {
             inst.engine.sync_free_running_to(block_end_beats);
         } else {
+            // The block's own beats, a ramp included, spread over its frames.
+            let block_beats_per_sample = beats_between(0, frame_count) / frame_count as f64;
             inst.engine
-                .advance_free_running(frame_count, beats_per_sample);
+                .advance_free_running(frame_count, block_beats_per_sample);
         }
 
         CLAP_PROCESS_CONTINUE
     })
 }
+
+/// The tempo when the host gives none.
+const FALLBACK_BPM: f64 = 120.0;
 
 // clap.state: every param in id order, magic-prefixed and versioned
 
@@ -965,6 +983,9 @@ mod mix_and_state_tests {
         }
     }
 }
+
+#[cfg(test)]
+mod transport_tests;
 
 #[cfg(test)]
 mod alloc_tests {

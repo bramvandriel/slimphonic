@@ -474,14 +474,12 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
 
         audio.sync_params(shared);
         audio.take_residual(shared);
-        if !proc.transport.is_null() {
-            let transport = &*(proc.transport as *const ClapEventTransport);
-            let playing = transport.flags & CLAP_TRANSPORT_IS_PLAYING != 0;
-            if playing && !audio.was_playing {
-                audio.instrument.transport_started(0);
-            }
-            audio.was_playing = playing;
+        // No transport reads as stopped.
+        let playing = clap_plugin_support::host_transport(process).playing;
+        if playing && !audio.was_playing {
+            audio.instrument.transport_started(0);
         }
+        audio.was_playing = playing;
         if !proc.in_events.is_null() {
             let list = &*proc.in_events;
             let n = (list.size)(proc.in_events);

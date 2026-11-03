@@ -111,7 +111,8 @@ plumbing on top of it), no `egui`, each independently `cargo test`-able:
   plugins and the app): a minimal in-process CLAP host that drives a
   plugin through its real C ABI, plus the shared concurrency test
   (`process` on one thread while another saves/loads state and reads
-  params and latency). It offers `clap.voice-info` and
+  params and latency; `TestPlugin::set_transport` sends a playing
+  transport with a song position and a tempo ramp). It offers `clap.voice-info` and
   `clap.mini-curve-display/3` host side (axes for a gain response and a
   time series, each narrower than the app's), counting their `changed` calls
   (and any made off the main thread). The Rust plugins run it in-crate; the app's

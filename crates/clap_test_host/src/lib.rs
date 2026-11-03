@@ -151,6 +151,11 @@ pub struct TestPlugin {
     /// The tempo field of the transport each block carries, as `f64`
     /// bits; `TRANSPORT_OFF` sends no transport at all.
     transport_tempo: AtomicU64,
+    /// With a transport: its song position in beats and tempo ramp (BPM
+    /// per frame), as `f64` bits; `TRANSPORT_OFF` for the position sends
+    /// no beat timeline.
+    transport_pos: AtomicU64,
+    transport_inc: AtomicU64,
 }
 
 /// `transport_tempo`'s "no transport" (a NaN pattern no caller sets).
@@ -201,6 +206,8 @@ impl TestPlugin {
                 _host: host,
                 log,
                 transport_tempo: AtomicU64::new(TRANSPORT_OFF),
+                transport_pos: AtomicU64::new(TRANSPORT_OFF),
+                transport_inc: AtomicU64::new(0f64.to_bits()),
             }
         }
     }
@@ -456,6 +463,12 @@ impl TestPlugin {
         };
         let out_events = discard_out_events();
         let tempo_bits = self.transport_tempo.load(Ordering::Relaxed);
+        let pos_bits = self.transport_pos.load(Ordering::Relaxed);
+        let beats = if pos_bits == TRANSPORT_OFF {
+            0
+        } else {
+            CLAP_TRANSPORT_HAS_BEATS_TIMELINE
+        };
         let transport = ClapEventTransport {
             header: ClapEventHeader {
                 size: std::mem::size_of::<ClapEventTransport>() as u32,
@@ -464,11 +477,15 @@ impl TestPlugin {
                 event_type: CLAP_EVENT_TRANSPORT,
                 flags: 0,
             },
-            flags: CLAP_TRANSPORT_HAS_TEMPO | CLAP_TRANSPORT_IS_PLAYING,
-            song_pos_beats: 0,
+            flags: CLAP_TRANSPORT_HAS_TEMPO | CLAP_TRANSPORT_IS_PLAYING | beats,
+            song_pos_beats: if pos_bits == TRANSPORT_OFF {
+                0
+            } else {
+                (f64::from_bits(pos_bits) * CLAP_BEATTIME_FACTOR) as i64
+            },
             song_pos_seconds: 0,
             tempo: f64::from_bits(tempo_bits),
-            tempo_inc: 0.0,
+            tempo_inc: f64::from_bits(self.transport_inc.load(Ordering::Relaxed)),
             loop_start_beats: 0,
             loop_end_beats: 0,
             loop_start_seconds: 0,
@@ -504,6 +521,21 @@ impl TestPlugin {
     pub fn set_transport_tempo(&self, tempo: Option<f64>) {
         let bits = tempo.map_or(TRANSPORT_OFF, f64::to_bits);
         self.transport_tempo.store(bits, Ordering::Relaxed);
+        self.transport_pos.store(TRANSPORT_OFF, Ordering::Relaxed);
+        self.transport_inc.store(0f64.to_bits(), Ordering::Relaxed);
+    }
+
+    /// From the next block on, `process` carries a playing transport at
+    /// song position `song_pos_beats` (with the beat-timeline flag), `tempo`
+    /// BPM, ramping by `tempo_inc` BPM per frame: a test that follows a
+    /// ramp sets each block's own.
+    pub fn set_transport(&self, song_pos_beats: f64, tempo: f64, tempo_inc: f64) {
+        self.transport_tempo
+            .store(tempo.to_bits(), Ordering::Relaxed);
+        self.transport_pos
+            .store(song_pos_beats.to_bits(), Ordering::Relaxed);
+        self.transport_inc
+            .store(tempo_inc.to_bits(), Ordering::Relaxed);
     }
 
     /// `(id, min, max)` of every parameter.

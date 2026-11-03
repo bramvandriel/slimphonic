@@ -39,7 +39,7 @@ table and whatever extensions are its own.
 | `plugins/slimphonic_test_probe/` | Test fixture: a CLAP plugin for the host tests, declaring the awkward parts of the spec and recording what the host does. |
 | `plugins/slimphonic_transient_shaper/` | The bundled Transient Shaper, a CLAP effect wrapping `transient_core`; reports latency and a gain meter. |
 | `plugins/slimphonic_triadic_synth/` | The bundled Triadic Synth, a CLAP instrument: three oscillators, cross-mod chain, unison, per-voice filter. |
-| `plugins/slimphonic_wummsgeber/` | The Wummsgeber, a CLAP effect: a sync-locked or audio-triggered repeating gain-ducking envelope on `wummsgeber_core`. |
+| `plugins/slimphonic_wummsgeber/` | The Wummsgeber, a CLAP effect: a sync-locked or audio-triggered repeating gain-ducking envelope on `wummsgeber_core`; its cycle reads the song clock through `clap_plugin_support::host_transport`, a tempo ramp followed inside the block and a loop wrapped where it ends (`transport_tests.rs`). The Recorder and the Luthier read the transport through the same helper. |
 
 Rebuild one with `scripts/ritual.sh rebuild-clap <name>`; check one as
 its own project with `scripts/ritual.sh --plugin <name>`. Every plugin

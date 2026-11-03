@@ -682,22 +682,11 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
             }
         }
 
-        // `process->transport` is a plain struct pointer; `IS_PLAYING` read
-        // fresh every block is already sample-accurate here.
-        let (is_playing, song_pos_beats) = if !proc.transport.is_null() {
-            let t = &*(proc.transport as *const ClapEventTransport);
-            let playing = t.flags & CLAP_TRANSPORT_IS_PLAYING != 0;
-            // Punch-in/out needs song position; `HAS_BEATS_TIMELINE` is
-            // always set by this host, checked defensively.
-            let beats = if t.flags & CLAP_TRANSPORT_HAS_BEATS_TIMELINE != 0 {
-                t.song_pos_beats as f64 / CLAP_BEATTIME_FACTOR
-            } else {
-                0.0
-            };
-            (playing, beats)
-        } else {
-            (false, 0.0)
-        };
+        // Playing, and the song position punch-in/out needs (0 without a
+        // beat timeline), read fresh every block: sample-accurate here.
+        let transport = clap_plugin_support::host_transport(process);
+        let (is_playing, song_pos_beats) =
+            (transport.playing, transport.song_pos_beats.unwrap_or(0.0));
 
         if proc.audio_inputs_count == 0 || proc.audio_outputs_count == 0 || frame_count == 0 {
             return CLAP_PROCESS_CONTINUE;
