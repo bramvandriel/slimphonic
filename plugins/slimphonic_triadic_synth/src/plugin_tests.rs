@@ -15,7 +15,8 @@ const FRAMES: usize = 256;
 
 /// A patch using everything at once: three oscillators with unison, both
 /// cross-mod slots, a resonant filter with keytracking and both fades,
-/// and the LFO on pitch, filter and amp.
+/// the LFO -> Voice on pitch, filter and amp, and the LFO -> Osc on every
+/// row.
 fn busy_patch() -> Vec<Ev> {
     vec![
         Ev::Param(osc_level(1), 0.8),
@@ -42,6 +43,18 @@ fn busy_patch() -> Vec<Ev> {
         Ev::Param(PARAM_RELEASE, 20.0),
         Ev::Param(osc_freedom(0), 0.5),
         Ev::Param(osc_freedom(1), 0.3),
+        // The LFO -> Osc on every row, Free, with a phase-in and -out.
+        Ev::Param(PARAM_OSC_LFO_SHAPE, 4.0),
+        Ev::Param(PARAM_OSC_LFO_RATE, 6.0),
+        Ev::Param(PARAM_OSC_LFO_RETRIG, 0.0),
+        Ev::Param(PARAM_OSC_LFO_PHASE_IN, 300.0),
+        Ev::Param(PARAM_OSC_LFO_PHASE_OUT, 200.0),
+        Ev::Param(osc_lfo_target(0), 1.0),
+        Ev::Param(osc_lfo_depth(0), 60.0),
+        Ev::Param(osc_lfo_target(1), 3.0),
+        Ev::Param(osc_lfo_depth(1), -80.0),
+        Ev::Param(osc_lfo_target(2), 4.0),
+        Ev::Param(osc_lfo_depth(2), 50.0),
     ]
 }
 

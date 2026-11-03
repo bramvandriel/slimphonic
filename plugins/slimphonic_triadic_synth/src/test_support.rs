@@ -133,6 +133,21 @@ impl TestSynth {
         &self.plugin
     }
 
+    /// `frames` of `patch` (its events at frame 0 of the first block),
+    /// rendered in blocks of `block` frames.
+    pub fn play(&self, patch: &[Ev], frames: usize, block: usize) -> (Vec<f32>, Vec<f32>) {
+        let (mut out_l, mut out_r) = (Vec::new(), Vec::new());
+        while out_l.len() < frames {
+            let n = block.min(frames - out_l.len());
+            let (mut l, mut r) = (vec![0.0f32; n], vec![0.0f32; n]);
+            let first: &[Ev] = if out_l.is_empty() { patch } else { &[] };
+            self.process(&mut l, &mut r, &EventList::new(first));
+            out_l.extend_from_slice(&l);
+            out_r.extend_from_slice(&r);
+        }
+        (out_l, out_r)
+    }
+
     /// One block into `l`/`r` with `events`; allocates nothing.
     pub fn process(&self, l: &mut [f32], r: &mut [f32], events: &EventList) -> i32 {
         self.process_at(l, r, events, -1)

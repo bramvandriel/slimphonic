@@ -256,6 +256,14 @@ struct AudioState {
     notes_started: u64,
     /// The LFO -> Voice's cursor: free-running, shared by every voice.
     lfo: lfo::LfoCursor,
+    /// The LFO -> Osc's shared Free cursor, read as where it was at its
+    /// last rate change (`osc_lfo_base`, at frame `osc_lfo_base_frame`, at
+    /// `osc_lfo_rate`) plus the frames since, counted by `osc_lfo_frames`
+    /// (every rendered or slept frame), so any buffer size reads the same.
+    osc_lfo_base: lfo::LfoCursor,
+    osc_lfo_base_frame: u64,
+    osc_lfo_rate: f64,
+    osc_lfo_frames: u64,
     /// The frames the host let the synth sleep (it returns
     /// `CLAP_PROCESS_SLEEP` once every voice is idle), which the LFO
     /// catches up on as if it had run through the sleep
@@ -310,6 +318,10 @@ impl AudioState {
             voices: [Voice::default(); VOICE_SLOTS],
             notes_started: 0,
             lfo: lfo::LfoCursor::default(),
+            osc_lfo_base: lfo::LfoCursor::default(),
+            osc_lfo_base_frame: 0,
+            osc_lfo_rate: 0.0,
+            osc_lfo_frames: 0,
             sleep_gap: SleepGap::default(),
             lfo_buf: vec![0.0; MAX_BLOCK_FRAMES].into_boxed_slice(),
             vibrato_buf: vec![1.0; MAX_BLOCK_FRAMES].into_boxed_slice(),
@@ -403,6 +415,10 @@ impl AudioState {
         self.voices = [Voice::default(); VOICE_SLOTS];
         self.notes_started = 0;
         self.lfo = lfo::LfoCursor::default();
+        self.osc_lfo_base = lfo::LfoCursor::default();
+        self.osc_lfo_base_frame = 0;
+        self.osc_lfo_rate = 0.0;
+        self.osc_lfo_frames = 0;
         self.sleep_gap.forget();
         self.pitch_bend = 0.0;
         self.mod_wheel = 0.0;
@@ -519,6 +535,7 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
             if sr > 0.0 {
                 inst.lfo.advance(inst.p[PARAM_LFO_RATE] * slept as f64 / sr);
             }
+            inst.osc_lfo_frames += slept;
         }
         // Voice Mode may have moved and Voices been lowered between blocks
         // (a flush, the GUI).
@@ -757,6 +774,9 @@ mod loudness_tests;
 
 #[cfg(test)]
 mod analog_tests;
+
+#[cfg(test)]
+mod lfo_tests;
 
 /// A panic inside `process` is contained by `clap_abi::guarded_process`
 /// instead of aborting the host.

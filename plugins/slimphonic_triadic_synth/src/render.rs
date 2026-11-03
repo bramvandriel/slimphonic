@@ -12,7 +12,7 @@ use envelope::{AdsrParams, Envelope};
 use crate::balance;
 use crate::comb::{CombKind, CombSettings, VoiceLines};
 use crate::dsp::{self, pan_gains, pow2, FadeSettings, NoiseState, Shape, FILTER_LP};
-use crate::lfo::LfoShape;
+use crate::lfo::{LfoShape, OscLfoSettings, OscMods, OscTarget, LFO_GRID};
 use crate::params::*;
 use crate::voice::Voice;
 use crate::{AudioState, MAX_BLOCK_FRAMES};
@@ -76,6 +76,12 @@ pub(crate) struct BlockSettings {
     /// The comb's pitch, as a ratio to the note: the first oscillator
     /// heard (Osc 1, else 2, else 3), its Coarse and Fine.
     comb_ratio: f64,
+    /// The oscillator the comb follows (the first heard), whose LFO ->
+    /// Osc Fine row bends the comb too.
+    comb_osc: usize,
+    /// The LFO -> Osc (`lfo.rs`), and whether any row does something.
+    osc_lfo: OscLfoSettings,
+    osc_lfo_active: bool,
     lfo_amp_depth_frac: f64,
     /// The vibrato and cutoff ratios for frames past the LFO buffer.
     vibrato_rest: f64,
@@ -83,9 +89,6 @@ pub(crate) struct BlockSettings {
     /// What each oscillator plays.
     wave: [OscWave; NUM_OSC],
     shape: [Shape; NUM_OSC],
-    /// Per oscillator, it plays its analog model (Chaos on a basic
-    /// waveform), with a state per unison voice (`Voice::analog`).
-    analog: [bool; NUM_OSC],
     pub(crate) freedom: [f64; NUM_OSC],
     pub(crate) chaos: [Option<Kind>; NUM_OSC],
     chaos_pan: [(f64, f64); NUM_OSC],
@@ -194,7 +197,46 @@ impl AudioState {
             voice.render(&block, &frames, &mut lines, out_l, out_r);
         }
 
+        self.osc_lfo_frames += frame_count as u64;
         self.apply_output_gain(out_l, out_r);
+    }
+
+    /// The LFO -> Osc's settings for this block. A Rate change rebases the
+    /// shared Free cursor at this frame, so it runs on from where it was.
+    fn osc_lfo_settings(&mut self) -> OscLfoSettings {
+        let sr = self.sample_rate_or_default();
+        let rate = self.p[PARAM_OSC_LFO_RATE];
+        if rate != self.osc_lfo_rate {
+            let since = (self.osc_lfo_frames - self.osc_lfo_base_frame) as f64;
+            self.osc_lfo_base = self.osc_lfo_base.shifted(self.osc_lfo_rate / sr * since);
+            self.osc_lfo_base_frame = self.osc_lfo_frames;
+            self.osc_lfo_rate = rate;
+        }
+        let p = &self.p;
+        // A Phase In of 0 is at once; a Phase Out of 0 is none (the LFO
+        // runs on through the release).
+        let per_grid = |ms: f64| LFO_GRID as f64 / (ms * 0.001 * sr);
+        let phase_in = p[PARAM_OSC_LFO_PHASE_IN];
+        let phase_out = p[PARAM_OSC_LFO_PHASE_OUT];
+        OscLfoSettings {
+            shape: LfoShape::from_value(p[PARAM_OSC_LFO_SHAPE]),
+            step: rate / sr,
+            retrig: p[PARAM_OSC_LFO_RETRIG] >= 0.5,
+            fade_in_step: if phase_in > 0.0 {
+                per_grid(phase_in)
+            } else {
+                f64::INFINITY
+            },
+            fade_out_step: if phase_out > 0.0 {
+                per_grid(phase_out)
+            } else {
+                0.0
+            },
+            target: std::array::from_fn(|o| OscTarget::from_value(p[osc_lfo_target(o)])),
+            depth: std::array::from_fn(|o| p[osc_lfo_depth(o)] / 100.0),
+            free_base: self.osc_lfo_base,
+            free_frames: (self.osc_lfo_frames - self.osc_lfo_base_frame) as f64,
+        }
     }
 
     /// The Output Gain param on the finished mix, slewed through two
@@ -298,6 +340,7 @@ impl AudioState {
     /// oscillator whose Freedom moved.
     fn block_settings(&mut self) -> BlockSettings {
         let sr = self.sample_rate_or_default();
+        let osc_lfo = self.osc_lfo_settings();
         let p = &self.p;
         // Read live every block, so a knob moved during a held note is
         // heard at once.
@@ -326,11 +369,6 @@ impl AudioState {
         let shape: [Shape; NUM_OSC] = std::array::from_fn(|o| Shape {
             analog: AnalogSettings::new(freedom[o], sr),
             slope: self.noise_slope[o],
-        });
-        // A basic waveform but Noise with Chaos above 0 plays its analog
-        // model; at 0 the clean waveform, bit for bit as before.
-        let analog: [bool; NUM_OSC] = std::array::from_fn(|o| {
-            shape[o].analog.is_on() && matches!(wave[o], OscWave::Basic(w) if w != BasicWave::Noise)
         });
         let chaos: [Option<Kind>; NUM_OSC] = std::array::from_fn(|o| match wave[o] {
             OscWave::Chaos(kind) => Some(kind),
@@ -433,6 +471,7 @@ impl AudioState {
             OscWave::Basic(w) => osc_levels[o] * balance::basic_gain(w),
             OscWave::Chaos(_) => osc_levels[o],
         });
+        let comb_osc = (0..NUM_OSC).find(|&o| osc_levels[o] > 0.0).unwrap_or(0);
         let filter_mode = FilterMode::from_value(p[PARAM_FILTER_TYPE]);
         let filter_resonance = p[PARAM_FILTER_RESONANCE];
         let filter_q = filter_q(filter_resonance);
@@ -464,13 +503,15 @@ impl AudioState {
             filter_mix: filter_mix_fraction(p[PARAM_FILTER_MIX]),
             mix_coef: 1.0 - (-1.0 / (MIX_SLEW_SECS * sr)).exp(),
             gate_step: 1.0 / (FILTER_SWITCH_SECS * sr),
-            comb_ratio: self.osc_ratio((0..NUM_OSC).find(|&o| osc_levels[o] > 0.0).unwrap_or(0)),
+            comb_ratio: self.osc_ratio(comb_osc),
+            comb_osc,
+            osc_lfo,
+            osc_lfo_active: osc_lfo.active(),
             lfo_amp_depth_frac: p[PARAM_LFO_AMP_DEPTH] / 100.0,
             vibrato_rest: depths.vibrato_at(0.0),
             filter_lfo_rest: depths.filter_lfo_at(0.0),
             wave,
             shape,
-            analog,
             freedom,
             chaos,
             chaos_pan: std::array::from_fn(|o| pan_gains(p[osc_pan(o)])),
@@ -575,15 +616,20 @@ impl Voice {
         // Everything that follows the note follows its pitch, glide and all;
         // off a glide the pitch is the note exactly, as it always was.
         let mut freq = pitch_hz(self.pitch);
+        let mut base_dt = osc_dts(freq, block);
         let mut chain = ModChain {
             wave: block.wave,
             shape: block.shape,
-            osc_dt: osc_dts(freq, block),
+            osc_dt: base_dt,
             kind: block.mod_type_into,
             amount: block.mod_amount_into,
             active: block.mod_active,
             keeps_state: block.stack_keeps_state,
+            mods: OscMods::IDENTITY,
+            analog: [false; NUM_OSC],
         };
+        // A Chaos row's settings as its last grid point left them.
+        self.apply_lfo_chaos(block, &mut chain);
         let mut keytrack_ratio = keytrack(self.pitch, block);
         // The comb follows the note and the first oscillator heard, with the
         // bend and vibrato, never what a chaos generator or FM makes of it.
@@ -607,7 +653,8 @@ impl Voice {
             if self.glide_frames > 0 {
                 self.step_glide();
                 freq = pitch_hz(self.pitch);
-                chain.osc_dt = osc_dts(freq, block);
+                base_dt = osc_dts(freq, block);
+                chain.osc_dt = base_dt;
                 keytrack_ratio = keytrack(self.pitch, block);
                 comb_freq = freq * block.comb_ratio;
             }
@@ -617,6 +664,15 @@ impl Voice {
             let level = self.env.advance(block.dt, &block.adsr);
             let lfo_value = frames.lfo.get(f).copied().unwrap_or(0.0);
             let vibrato_ratio = frames.vibrato.get(f).copied().unwrap_or(block.vibrato_rest);
+
+            // With no row heard the LFO -> Osc runs no code at all; a row
+            // heard again picks its clock up where it stopped.
+            if block.osc_lfo_active {
+                if self.lfo.step(&block.osc_lfo, f) {
+                    self.apply_lfo_chaos(block, &mut chain);
+                }
+                self.apply_lfo_mods(block, &mut chain, &base_dt);
+            }
 
             let (mut sample_l, mut sample_r) = self.oscillators(block, &chain, freq, vibrato_ratio);
 
@@ -681,7 +737,10 @@ impl Voice {
                     // its wet share.
                     let fade_ratio = self.fade.next_ratio(&block.fade, block.dt);
                     if let Some(settings) = &comb {
-                        let f0 = comb_freq * vibrato_ratio * fade_ratio;
+                        let f0 = comb_freq
+                            * vibrato_ratio
+                            * fade_ratio
+                            * chain.mods.ratio[block.comb_osc];
                         let [comb_l, comb_r] =
                             self.comb.process(lines, settings, f0, [sample_l, sample_r]);
                         let wet = self.filter_mix as f32 * onset;
@@ -840,11 +899,11 @@ impl Voice {
         // The voice's temperature moves once per frame while any of its
         // oscillators plays an analog model (the drift's rate is the same
         // for each).
-        let temperature = match (0..NUM_OSC).find(|&o| block.analog[o] && block.basic_runs[o]) {
+        let temperature = match (0..NUM_OSC).find(|&o| chain.analog_on(o) && block.basic_runs[o]) {
             Some(o) => AnalogOsc::temperature(
                 &mut self.temperature,
                 &mut self.temperature_draws,
-                &block.shape[o].analog,
+                &chain.shape[o].analog,
             ),
             None => 0.0,
         };
@@ -871,6 +930,48 @@ impl Voice {
         out
     }
 
+    /// The LFO -> Osc's modulation for this frame into the chain: pitch
+    /// ratios into the oscillators' steps, Mod amount gains into the
+    /// routes' Amounts, the rest kept for the oscillators to read.
+    fn apply_lfo_mods(
+        &self,
+        block: &BlockSettings,
+        chain: &mut ModChain,
+        base_dt: &[f64; NUM_OSC],
+    ) {
+        let m = self.lfo.mods();
+        chain.osc_dt = std::array::from_fn(|o| base_dt[o] * m.ratio[o]);
+        for o in 1..NUM_OSC {
+            chain.amount[o] = block.mod_amount_into[o] * m.mod_amount[o - 1];
+        }
+        chain.mods = m;
+    }
+
+    /// A Chaos row's offset at its grid point: the oscillator's analog
+    /// settings remade at its Chaos plus the offset, a chaos generator's
+    /// Freedom moved (`ensure_generators` reads the same offset, so a block
+    /// boundary changes nothing). Noise is left alone: its Freedom is its
+    /// slope. Without a Chaos row the block's settings stand, bit for bit.
+    pub(crate) fn apply_lfo_chaos(&mut self, block: &BlockSettings, chain: &mut ModChain) {
+        for o in 0..NUM_OSC {
+            let offset = self.lfo.chaos_offset(o);
+            chain.shape[o].analog = if offset == 0.0 {
+                block.shape[o].analog
+            } else {
+                AnalogSettings::new((block.freedom[o] + offset).clamp(0.0, 1.0), block.sr)
+            };
+            // Chaos above 0 on a basic waveform but Noise plays the analog
+            // model; at 0 the clean waveform, bit for bit.
+            chain.analog[o] = chain.shape[o].analog.is_on()
+                && matches!(chain.wave[o], OscWave::Basic(w) if w != BasicWave::Noise);
+            if offset != 0.0 {
+                if let Some(Some(generator)) = self.chaos.get_mut(o) {
+                    generator.set_freedom((block.freedom[o] + offset).clamp(0.0, 1.0));
+                }
+            }
+        }
+    }
+
     /// Chaos oscillator `o`'s frame, added to `out` at its Level and pan
     /// (its L and R); returns its mid, (L + R)/2, for the next
     /// oscillator's cross-mod. 0 while its generator isn't run.
@@ -893,7 +994,7 @@ impl Voice {
         if chain.active[o] {
             (bend, am_rm_scale) = chain.terms(o, modulator);
         }
-        let mut f0 = freq * block.osc_ratio[o] * vibrato_ratio;
+        let mut f0 = freq * block.osc_ratio[o] * vibrato_ratio * chain.mods.ratio[o];
         if block.fm_octaves[o] != 0.0 {
             // FM bends the pitch exponentially, 2^(c·m), and an exponential
             // averages sharp (for a sine, by I0(c·ln 2): +33 cents at
@@ -918,10 +1019,11 @@ impl Voice {
         let (x, y) = generator.next();
         let g = CHAOS_GAIN * am_rm_scale;
         let (x, y) = (x as f64 * g, y as f64 * g);
-        let lvl = block.osc_levels[o];
+        let lvl = block.osc_levels[o] * chain.mods.level[o];
         if lvl > 0.0 {
-            out.0 += (x * lvl * block.chaos_pan[o].0) as f32;
-            out.1 += (y * lvl * block.chaos_pan[o].1) as f32;
+            let (bl, br) = chain.mods.balance[o];
+            out.0 += (x * lvl * block.chaos_pan[o].0 * bl) as f32;
+            out.1 += (y * lvl * block.chaos_pan[o].1 * br) as f32;
         }
         (0.5 * (x + y)) as f32
     }
@@ -947,13 +1049,17 @@ impl Voice {
         if chain.active[o] && !stacked {
             (phase_mod, am_rm_scale) = chain.terms(o, modulator);
         }
-        let lvl = block.basic_out_gain[o];
+        let lvl = block.basic_out_gain[o] * chain.mods.level[o];
+        // The LFO's balance folded into the Level per channel: at rest both
+        // are the Level itself, bit for bit.
+        let (bl, br) = chain.mods.balance[o];
+        let (lvl_l, lvl_r) = ((lvl * bl) as f32, (lvl * br) as f32);
         if block.unison_n[o] == 1 && !stacked {
             // One voice: no detune ratio, gain scale or per-voice pan to
             // apply (each exactly 1 or the oscillator's own, so the same
             // bits as the stack's loop gives).
             let voice_dt = chain.osc_dt[o] * vibrato_ratio;
-            if block.analog[o] {
+            if chain.analog_on(o) {
                 let analog = &mut self.analog[o][0];
                 let phase = self.phases[o][0] + phase_mod;
                 let (l, r) =
@@ -961,9 +1067,8 @@ impl Voice {
                 let scale = am_rm_scale as f32;
                 let (l, r) = (l * scale, r * scale);
                 if lvl > 0.0 {
-                    let g = lvl as f32;
-                    out.0 += l * g * block.unison_gain_l[o][0] as f32;
-                    out.1 += r * g * block.unison_gain_r[o][0] as f32;
+                    out.0 += l * lvl_l * block.unison_gain_l[o][0] as f32;
+                    out.1 += r * lvl_r * block.unison_gain_r[o][0] as f32;
                 }
                 self.phases[o][0] += voice_dt * analog.rate();
                 return 0.5 * (l + r);
@@ -975,9 +1080,8 @@ impl Voice {
                 &mut self.noise[o],
             ) * am_rm_scale as f32;
             if lvl > 0.0 {
-                let g = lvl as f32;
-                out.0 += raw * g * block.unison_gain_l[o][0] as f32;
-                out.1 += raw * g * block.unison_gain_r[o][0] as f32;
+                out.0 += raw * lvl_l * block.unison_gain_l[o][0] as f32;
+                out.1 += raw * lvl_r * block.unison_gain_r[o][0] as f32;
             }
             self.phases[o][0] += voice_dt;
             // As the loop's sum starting from 0 (a -0.0 comes out +0.0).
@@ -999,7 +1103,7 @@ impl Voice {
                 }
             }
             let voice_dt = chain.osc_dt[o] * block.unison_ratio[o][k] * vibrato_ratio;
-            if block.analog[o] {
+            if chain.analog_on(o) {
                 let analog = &mut self.analog[o][k];
                 let phase = self.phases[o][k] + phase_mod;
                 let (l, r) =
@@ -1008,9 +1112,8 @@ impl Voice {
                 let (l, r) = (l * scale, r * scale);
                 mono_sum += 0.5 * (l + r) * gain_scale;
                 if lvl > 0.0 {
-                    let g = lvl as f32 * gain_scale;
-                    out.0 += l * g * block.unison_gain_l[o][k] as f32;
-                    out.1 += r * g * block.unison_gain_r[o][k] as f32;
+                    out.0 += l * (lvl_l * gain_scale) * block.unison_gain_l[o][k] as f32;
+                    out.1 += r * (lvl_r * gain_scale) * block.unison_gain_r[o][k] as f32;
                 }
                 self.phases[o][k] += voice_dt * analog.rate();
                 continue;
@@ -1025,9 +1128,8 @@ impl Voice {
             ) * am_rm_scale as f32;
             mono_sum += raw * gain_scale;
             if lvl > 0.0 {
-                let g = lvl as f32 * gain_scale;
-                out.0 += raw * g * block.unison_gain_l[o][k] as f32;
-                out.1 += raw * g * block.unison_gain_r[o][k] as f32;
+                out.0 += raw * (lvl_l * gain_scale) * block.unison_gain_l[o][k] as f32;
+                out.1 += raw * (lvl_r * gain_scale) * block.unison_gain_r[o][k] as f32;
             }
             self.phases[o][k] += voice_dt;
         }
@@ -1052,7 +1154,7 @@ impl Voice {
                 chain.skip_stacked(o, &mut self.mod_phases[o][k], rate);
             }
             // An analog copy keeps its last cycle's rate while unheard.
-            let rate = if block.analog[o] {
+            let rate = if chain.analog_on(o) {
                 self.analog[o][k].rate()
             } else {
                 1.0
@@ -1072,7 +1174,7 @@ struct BasicOsc {
 }
 
 /// One voice's cross-mod settings for a block.
-struct ModChain {
+pub(crate) struct ModChain {
     wave: [OscWave; NUM_OSC],
     shape: [Shape; NUM_OSC],
     osc_dt: [f64; NUM_OSC],
@@ -1083,9 +1185,22 @@ struct ModChain {
     active: [bool; NUM_OSC],
     /// `BlockSettings::stack_keeps_state`: a stack's copies must be drawn.
     keeps_state: [bool; NUM_OSC],
+    /// The LFO -> Osc's modulation this frame (its pitch ratios are
+    /// already in `osc_dt`, its Mod amount gains in `amount`).
+    mods: OscMods,
+    /// Per oscillator, it plays its analog model (`analog_on`), kept with
+    /// `shape` by `Voice::apply_lfo_chaos`.
+    analog: [bool; NUM_OSC],
 }
 
 impl ModChain {
+    /// Oscillator `o` plays its analog model: Chaos above 0 (an LFO ->
+    /// Osc Chaos row included) on a basic waveform but Noise. At 0 the
+    /// clean waveform, bit for bit.
+    fn analog_on(&self, o: usize) -> bool {
+        self.analog[o]
+    }
+
     /// What modulator value `m` does to target `o`: (phase offset in
     /// cycles, amplitude scale).
     fn terms(&self, o: usize, m: f32) -> (f64, f64) {

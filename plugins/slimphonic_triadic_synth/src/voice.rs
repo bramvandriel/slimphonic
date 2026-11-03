@@ -39,6 +39,7 @@ use xorshift::XorShift64Star;
 
 use crate::comb::CombVoice;
 use crate::dsp::{self, CutoffFade, NoiseState};
+use crate::lfo::VoiceLfo;
 use crate::params::*;
 use crate::render::BlockSettings;
 use crate::AudioState;
@@ -96,6 +97,8 @@ pub(crate) struct Voice {
     /// of it takes a share of, and its draws.
     pub(crate) temperature: Drift,
     pub(crate) temperature_draws: Draws,
+    /// The LFO -> Osc's state for this voice (`lfo.rs`).
+    pub(crate) lfo: VoiceLfo,
     /// Per unison voice of the one oscillator that stacks (Osc 3), the
     /// slope states of its own copies of Osc 1 and Osc 2 (`mod_phases`).
     pub(crate) mod_noise: [[NoiseState; 2]; MAX_UNISON],
@@ -206,7 +209,10 @@ impl Voice {
             match block.chaos[o] {
                 Some(kind) if block.chaos_needed[o] => match slot {
                     Some(generator) if generator.kind() == kind => {
-                        generator.set_freedom(block.freedom[o]);
+                        // An LFO -> Osc Chaos row's offset as its grid point
+                        // set it, so a block boundary changes nothing.
+                        let offset = self.lfo.chaos_offset(o);
+                        generator.set_freedom((block.freedom[o] + offset).clamp(0.0, 1.0));
                     }
                     slot => {
                         if let Some(calibrations) = calibrations {
@@ -388,6 +394,7 @@ impl AudioState {
         let voice = &mut self.voices[idx];
         voice.env.release();
         voice.fade.release(&fade);
+        voice.lfo.release();
     }
 
     /// Poly: a voice per note, under the Voices cap.
@@ -481,6 +488,7 @@ impl AudioState {
         let voice = &mut self.voices[idx];
         voice.env.retrigger();
         voice.fade.start(fade_from, fade_raw);
+        voice.lfo = VoiceLfo::start();
         voice.comb_onset = 0.0;
         voice.ramp_velocity(velocity as f32, frames);
     }
@@ -549,6 +557,7 @@ impl AudioState {
         }
         voice.temperature_draws = Draws::new(note_seed);
         voice.temperature = Drift::start(&mut voice.temperature_draws);
+        voice.lfo = VoiceLfo::start();
         // A fresh generator per note, made at the voice's next render.
         voice.chaos = [None; NUM_CHAOS_OSC];
         voice.fm_mean = [[1.0; 2]; NUM_CHAOS_OSC];

@@ -134,6 +134,28 @@ Preset management"). The design, from its record (plan A and later):
   `smooth_noise`: value noise); the old LFO (vibrato, filter, tremolo) is
   one global cursor on Sine, its sleep catch-up `LfoCursor::advance` over
   the slept frames; it changed from the f64 sine only by f32 rounding.
+  Its module (the Generic tab's heading) is "LFO -> Voice"; the param
+  names stayed, so presets keep their values. The LFO -> Osc (U3b):
+  params 52-62 ("Osc LFO Shape/Rate/Retrig/Phase In/Phase Out", "Osc n LFO
+  Target/Depth", module "LFO -> Osc"; Osc 3 has no Mod amount target);
+  `lfo::VoiceLfo` per voice, evaluated every `LFO_GRID` (64) frames from
+  note-on with each row's applied value (Level and Mod amount a gain
+  never above 1, Pan a balance, Fine a pitch ratio, ±100 cents, Chaos an
+  offset added to Freedom) interpolated between grid points; Retrig
+  restarts the voice's cursor at note-on and on a Mono/Legato retrigger;
+  Free reads one shared cursor as base + frames × step from its last
+  rate change (`AudioState::osc_lfo_*`), so any buffer size renders the
+  same; phase-in ramps rate and depth from note-on, phase-out from
+  release (a Phase Out of 0 keeps the LFO through the release). A Chaos
+  row remakes the oscillator's `AnalogSettings` (or a generator's
+  Freedom) per grid point (`Voice::apply_lfo_chaos`; `ensure_generators`
+  reads the same offset); Noise ignores it. With no row heard (every
+  depth 0 or target None) no LFO -> Osc code runs and the output is bit
+  for bit the build before (`ab_triadic_synth`); `bench_triadic_synth_
+  voices`, power-saver: 0.96-1.05x of the build before on every scenario,
+  the heaviest patch with every row heard 1829 µs against 1792 without.
+  Tests: `lfo.rs`'s and `lfo_tests.rs` (buffer sizes, reset, depth 0, each
+  destination heard).
   Per-frame work is done per frame, not per voice-frame: the vibrato and
   filter-LFO ratios fill buffers beside the LFO's, both SVF channels
   share one coefficient set, and a landed cutoff fade is evaluated once a

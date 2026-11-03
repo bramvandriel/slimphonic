@@ -102,7 +102,25 @@ pub(crate) const PARAM_VOICE_MODE: usize = 50;
 /// The finished mix's gain in dB (`balance::DEFAULT_OUTPUT_GAIN_DB`): no
 /// panel control, the Generic tab and automation reach it.
 pub(crate) const PARAM_OUTPUT_GAIN: usize = 51;
-pub(crate) const PARAM_COUNT: usize = 52;
+/// The LFO -> Osc: its shape (`lfo::LfoShape`), rate in Hz, Retrig (1) or
+/// Free (0), and its phase-in and phase-out times in ms (`lfo.rs`).
+pub(crate) const PARAM_OSC_LFO_SHAPE: usize = 52;
+pub(crate) const PARAM_OSC_LFO_RATE: usize = 53;
+pub(crate) const PARAM_OSC_LFO_RETRIG: usize = 54;
+pub(crate) const PARAM_OSC_LFO_PHASE_IN: usize = 55;
+pub(crate) const PARAM_OSC_LFO_PHASE_OUT: usize = 56;
+/// Per oscillator, the row's destination (`lfo::OscTarget`), then its
+/// depth (-100..100 %).
+pub(crate) const PARAM_OSC1_LFO_TARGET: usize = 57;
+pub(crate) const PARAM_OSC1_LFO_DEPTH: usize = 60;
+pub(crate) const PARAM_COUNT: usize = 63;
+
+pub(crate) const fn osc_lfo_target(o: usize) -> usize {
+    PARAM_OSC1_LFO_TARGET + o
+}
+pub(crate) const fn osc_lfo_depth(o: usize) -> usize {
+    PARAM_OSC1_LFO_DEPTH + o
+}
 
 /// The Glide param's top, in ms.
 pub(crate) const MAX_GLIDE_MS: f64 = 2000.0;
@@ -315,10 +333,10 @@ pub(crate) static PARAM_SPECS: [ParamSpec; PARAM_COUNT] = [
     ParamSpec::in_module("Filter", "Filter Fade In Semitones", -48.0, 48.0, 0.0).stepped(),
     ParamSpec::in_module("Filter", "Filter Fade Out Time", 0.0, MAX_STAGE_MS, 200.0),
     ParamSpec::in_module("Filter", "Filter Fade Out Semitones", -48.0, 48.0, 0.0).stepped(),
-    ParamSpec::in_module("LFO", "LFO Rate", 0.05, 20.0, 2.0),
-    ParamSpec::in_module("LFO", "LFO Pitch Depth", 0.0, 100.0, 0.0),
-    ParamSpec::in_module("LFO", "LFO Filter Depth", 0.0, 100.0, 0.0),
-    ParamSpec::in_module("LFO", "LFO Amp Depth", 0.0, 100.0, 0.0),
+    ParamSpec::in_module("LFO -> Voice", "LFO Rate", 0.05, 20.0, 2.0),
+    ParamSpec::in_module("LFO -> Voice", "LFO Pitch Depth", 0.0, 100.0, 0.0),
+    ParamSpec::in_module("LFO -> Voice", "LFO Filter Depth", 0.0, 100.0, 0.0),
+    ParamSpec::in_module("LFO -> Voice", "LFO Amp Depth", 0.0, 100.0, 0.0),
     ParamSpec::in_module("Osc 1", "Osc 1 Freedom", 0.0, 1.0, 0.0),
     ParamSpec::in_module("Osc 2", "Osc 2 Freedom", 0.0, 1.0, 0.0),
     ParamSpec::in_module("Osc 3", "Osc 3 Freedom", 0.0, 1.0, 0.0),
@@ -340,7 +358,31 @@ pub(crate) static PARAM_SPECS: [ParamSpec; PARAM_COUNT] = [
         MAX_OUTPUT_GAIN_DB,
         DEFAULT_OUTPUT_GAIN_DB,
     ),
+    ParamSpec::in_module("LFO -> Osc", "Osc LFO Shape", 0.0, LFO_SHAPE_MAX, 0.0).stepped(),
+    ParamSpec::in_module("LFO -> Osc", "Osc LFO Rate", 0.05, 20.0, 2.0),
+    ParamSpec::in_module("LFO -> Osc", "Osc LFO Retrig", 0.0, 1.0, 1.0).stepped(),
+    ParamSpec::in_module("LFO -> Osc", "Osc LFO Phase In", 0.0, MAX_STAGE_MS, 0.0),
+    ParamSpec::in_module("LFO -> Osc", "Osc LFO Phase Out", 0.0, MAX_STAGE_MS, 0.0),
+    ParamSpec::in_module("LFO -> Osc", "Osc 1 LFO Target", 0.0, LFO_TARGET_MAX, 0.0).stepped(),
+    ParamSpec::in_module("LFO -> Osc", "Osc 2 LFO Target", 0.0, LFO_TARGET_MAX, 0.0).stepped(),
+    // Osc 3 sends no cross-mod, so it has no Mod amount destination.
+    ParamSpec::in_module(
+        "LFO -> Osc",
+        "Osc 3 LFO Target",
+        0.0,
+        LFO_TARGET_MAX - 1.0,
+        0.0,
+    )
+    .stepped(),
+    ParamSpec::in_module("LFO -> Osc", "Osc 1 LFO Depth", -100.0, 100.0, 0.0),
+    ParamSpec::in_module("LFO -> Osc", "Osc 2 LFO Depth", -100.0, 100.0, 0.0),
+    ParamSpec::in_module("LFO -> Osc", "Osc 3 LFO Depth", -100.0, 100.0, 0.0),
 ];
+
+/// The LFO -> Osc's Shape and Target ranges: one step per entry of
+/// `lfo::LfoShape::ALL` and `lfo::OscTarget::ALL`.
+const LFO_SHAPE_MAX: f64 = (crate::lfo::LfoShape::ALL.len() - 1) as f64;
+const LFO_TARGET_MAX: f64 = (crate::lfo::OscTarget::ALL.len() - 1) as f64;
 
 /// The SVF's quality at Filter Resonance `resonance` (0..100): 0.5 to 8.
 pub(crate) fn filter_q(resonance: f64) -> f64 {

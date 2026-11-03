@@ -87,9 +87,10 @@ fn the_triadic_synth_s_generic_tab_groups_its_parameters_under_modules() {
             "Amp envelope",
             "Mix",
             "Filter",
-            "LFO",
+            "LFO -> Voice",
             "Voice",
-            "Output"
+            "Output",
+            "LFO -> Osc"
         ]
     );
 }

@@ -237,6 +237,16 @@ fn effect_subject(path: &Path, moving: bool, preset: &[(&str, f32)]) -> Subject<
     })
 }
 
+/// Whether the instrument at `path` has a control for every name in
+/// `preset`.
+fn knows_every_control(path: &Path, preset: &[(&str, f32)]) -> bool {
+    let info = plugin_info(path);
+    let (_, controls) = instantiate_instrument(&info, 48_000, FRAMES).expect("synth loads");
+    preset
+        .iter()
+        .all(|(name, _)| controls.iter().any(|c| c.has_name(name)))
+}
+
 /// Sets the control named `name`.
 fn set_control(controls: &[EffectControl], name: &str, value: f32) {
     controls
@@ -1034,6 +1044,28 @@ fn bench_triadic_synth_voices() {
         // stereo.
         ("+ FM 1>2>3, Chaos .8", stacked_fm_at(0.8), None, 16),
         ("+ FM 1>2>3, Chaos 1", stacked_fm_at(1.0), None, 16),
+        // The heaviest patch with every LFO -> Osc row heard: Osc 1 Level,
+        // Osc 2 Pan, Osc 3 (the 7-voice stack) Fine, Free, a phase-in.
+        (
+            "+ LFO Level/Pan/Fine",
+            [
+                stacked_fm_at(0.8),
+                vec![
+                    ("Osc LFO Rate", 5.0),
+                    ("Osc LFO Retrig", 0.0),
+                    ("Osc LFO Phase In", 100.0),
+                    ("Osc 1 LFO Target", 2.0),
+                    ("Osc 1 LFO Depth", 80.0),
+                    ("Osc 2 LFO Target", 3.0),
+                    ("Osc 2 LFO Depth", 100.0),
+                    ("Osc 3 LFO Target", 4.0),
+                    ("Osc 3 LFO Depth", 60.0),
+                ],
+            ]
+            .concat(),
+            None,
+            16,
+        ),
         ("Rössler 1+2", chaos(Kind::Rossler), None, 16),
         // The combs (Filter Type 4 C1, 5 C1 twice, 6 C2), at Resonance 75;
         // a baseline from before them reads these types as something else.
@@ -1061,14 +1093,9 @@ fn bench_triadic_synth_voices() {
     for (lowest, from) in [(48u8, "C3"), (84, "C6")] {
         for (label, preset, restrike, keys) in &patches {
             let make = |p: &Path| synth16_subject(p, preset, lowest, *restrike, *keys);
-            let m = measure_sized(
-                FRAMES,
-                5,
-                400,
-                make(&current),
-                old.as_deref().map(make),
-                compare,
-            );
+            // A baseline from before a patch's params existed has no row.
+            let baseline = old.as_deref().filter(|p| knows_every_control(p, preset));
+            let m = measure_sized(FRAMES, 5, 400, make(&current), baseline.map(make), compare);
             let mut line = format!(
                 "[bench] {label:<20} {from} {:>8.1} µs {:>5.1} % (worst {:>6.0})",
                 m.current.median,
