@@ -44,12 +44,16 @@ pub(crate) struct FilterCalibration {
 }
 
 pub(crate) const FILTER_CALIBRATION: FilterCalibration = FilterCalibration {
-    cutoff_slop: Feature::new(0.0, 0.06),
-    cutoff_drift: Feature::new(0.0, 0.04),
-    clip_drive: Feature::new(0.0, 1.6),
-    clip_asymmetry: Feature::new(0.6, 0.35),
+    // Raised 2026-11-04 (Bram: audible but not wild): slop 0.06 -> 0.12
+    // (about two semitones), drift 0.04 -> 0.15, a faster drift (4 -> 2.5
+    // s), clip drive 1.6 -> 2.5 (more and the clip holds a self-oscillation
+    // under -40 dBFS), asymmetry 0.35 -> 0.5.
+    cutoff_slop: Feature::new(0.0, 0.12),
+    cutoff_drift: Feature::new(0.0, 0.15),
+    clip_drive: Feature::new(0.0, 2.5),
+    clip_asymmetry: Feature::new(0.6, 0.5),
     resonance_reach: Feature::new(0.0, 1.0),
-    drift_secs: 4.0,
+    drift_secs: 2.5,
 };
 
 /// How far below zero the damping reaches at full reach: enough to start

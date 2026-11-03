@@ -60,8 +60,9 @@ fn fed_then_quiet(chaos: f64, frames: usize) -> Vec<f32> {
 }
 
 /// At Resonance 100 with Filter Chaos at 1 a fed filter sings on alone at
-/// its cutoff (rising zero crossings at about 1 kHz), bounded and without
-/// DC; at Filter Chaos 0 it dies away.
+/// its cutoff (rising zero crossings at about 1 kHz, give or take the
+/// note's slop and the drift's reach), bounded and without DC; at Filter
+/// Chaos 0 it dies away.
 #[test]
 fn a_fed_filter_self_oscillates_at_its_cutoff_and_stays_bounded() {
     let ring = fed_then_quiet(1.0, 48_000);
@@ -72,7 +73,9 @@ fn a_fed_filter_self_oscillates_at_its_cutoff_and_stays_bounded() {
         .filter(|w| w[0] <= 0.0 && w[1] > 0.0)
         .count() as f64;
     let hz = crossings / (ring.len() as f64 / FS);
-    assert!((hz / 1000.0 - 1.0).abs() < 0.1, "rings at {hz:.0} Hz");
+    let k = &crate::filter_chaos::FILTER_CALIBRATION;
+    let reach = k.cutoff_slop.at(1.0) + 2.5 * k.cutoff_drift.at(1.0);
+    assert!((hz / 1000.0 - 1.0).abs() < reach, "rings at {hz:.0} Hz");
     let mean = ring.iter().map(|&v| v as f64).sum::<f64>() / ring.len() as f64;
     assert!(mean.abs() < 0.05 * peak as f64, "DC {mean}");
     let clean = fed_then_quiet(0.0, 48_000);

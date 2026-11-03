@@ -405,22 +405,8 @@ pub(crate) static PARAM_SPECS: [ParamSpec; PARAM_COUNT] = [
     ParamSpec::in_module("LFO→Osc", "Osc LFO Retrig", 0.0, 1.0, 1.0).stepped(),
     ParamSpec::in_module("LFO→Osc", "Osc LFO Phase In", 0.0, MAX_STAGE_MS, 0.0),
     ParamSpec::in_module("LFO→Osc", "Osc LFO Phase Out", 0.0, MAX_STAGE_MS, 0.0),
-    ParamSpec::in_module(
-        "LFO→Osc",
-        "Osc 1 LFO Target",
-        0.0,
-        MOD_ROW_TARGET_MAX,
-        0.0,
-    )
-    .stepped(),
-    ParamSpec::in_module(
-        "LFO→Osc",
-        "Osc 2 LFO Target",
-        0.0,
-        MOD_ROW_TARGET_MAX,
-        0.0,
-    )
-    .stepped(),
+    ParamSpec::in_module("LFO→Osc", "Osc 1 LFO Target", 0.0, MOD_ROW_TARGET_MAX, 0.0).stepped(),
+    ParamSpec::in_module("LFO→Osc", "Osc 2 LFO Target", 0.0, MOD_ROW_TARGET_MAX, 0.0).stepped(),
     // Osc 3 sends no cross-mod; it has Detune and Width instead.
     ParamSpec::in_module(
         "LFO→Osc",

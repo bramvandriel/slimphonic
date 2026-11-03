@@ -46,6 +46,7 @@ const SINE: f32 = wave(OscWave::Basic(BasicWave::Sine));
 const TRIANGLE: f32 = wave(OscWave::Basic(BasicWave::Triangle));
 const BLOCK: f32 = wave(OscWave::Basic(BasicWave::Block));
 const SAW: f32 = wave(OscWave::Basic(BasicWave::Saw));
+const SAW_BLOCK: f32 = wave(OscWave::Basic(BasicWave::SawBlock));
 const NOISE: f32 = wave(OscWave::Basic(BasicWave::Noise));
 const ROSSLER: f32 = wave(OscWave::Chaos(Kind::Rossler));
 const DUFFING: f32 = wave(OscWave::Chaos(Kind::Duffing));
@@ -61,6 +62,15 @@ const C1_TWICE: f32 = 5.0;
 const C2: f32 = 6.0;
 const C2_TWICE: f32 = 7.0;
 const FM: f32 = 1.0;
+// LFO -> Osc Shape and Target values (`lfo.rs`'s `LfoShape::ALL`,
+// `OscTarget::MOD_ROW` and `UNISON_ROW`).
+const LFO_SINE: f32 = 0.0;
+const LFO_TRIANGLE: f32 = 1.0;
+const LFO_SMOOTH_NOISE: f32 = 5.0;
+const TO_CHAOS: f32 = 1.0;
+const TO_PAN: f32 = 3.0;
+const TO_DETUNE: f32 = 5.0;
+const TO_WIDTH: f32 = 6.0;
 // Voice Mode values (`params.rs`'s `VoiceMode`).
 const MONO: f32 = 1.0;
 const LEGATO: f32 = 2.0;
@@ -669,8 +679,205 @@ const PRESETS: &[Preset] = &[
             ("Glide", 90.0),
         ],
     },
+    Preset {
+        name: "Poly Strings",
+        category: "Pad",
+        comment: "The eighties polysynth string pad: a seven-voice saw stack with two \
+                  saws around it, a soft low-pass, a little Chaos on every saw and in the \
+                  filter, and a slow LFO breathing in the stack's Detune, each voice on \
+                  its own (Jitter). Play wide chords.",
+        set: &[
+            ("Osc 1 Waveform", SAW),
+            ("Osc 1 Level", 0.15),
+            ("Osc 1 Fine", -4.0),
+            ("Osc 1 Pan", -0.4),
+            ("Osc 1 Freedom", 0.3),
+            ("Osc 2 Waveform", SAW),
+            ("Osc 2 Level", 0.12),
+            ("Osc 2 Coarse", -12.0),
+            ("Osc 2 Fine", 4.0),
+            ("Osc 2 Pan", 0.4),
+            ("Osc 2 Freedom", 0.3),
+            ("Osc 3 Waveform", SAW),
+            ("Osc 3 Level", 0.3),
+            ("Osc 3 Freedom", 0.3),
+            ("Osc 3 Unison Voices", 7.0),
+            ("Osc 3 Unison Detune", 18.0),
+            ("Osc 3 Unison Width", 90.0),
+            ("Attack", 450.0),
+            ("Decay", 2000.0),
+            ("Sustain", 0.85),
+            ("Release", 1600.0),
+            ("Filter Type", LP),
+            ("Filter Cutoff", 2400.0),
+            ("Filter Resonance", 10.0),
+            ("Filter Keytrack", 40.0),
+            ("Filter Chaos", 0.2),
+            ("Filter Fade In Time", 700.0),
+            ("Filter Fade In Semitones", -10.0),
+            ("Osc LFO Shape", LFO_TRIANGLE),
+            ("Osc LFO Rate", 0.25),
+            ("Osc LFO Retrig", 0.0),
+            ("Osc LFO Jitter", 0.5),
+            ("Osc 3 LFO Target", TO_DETUNE),
+            ("Osc 3 LFO Depth", 25.0),
+        ],
+    },
+    Preset {
+        name: "Brass Swell",
+        category: "Pad",
+        comment: "The big analog brass pad: two saws far apart, a Saw-Block between them \
+                  and a saw stack an octave down, all with plenty of Chaos, a resonant \
+                  low-pass that swells open with the note and a slow vibrato.",
+        set: &[
+            ("Osc 1 Waveform", SAW),
+            ("Osc 1 Level", 0.28),
+            ("Osc 1 Fine", -7.0),
+            ("Osc 1 Pan", -0.3),
+            ("Osc 1 Freedom", 0.45),
+            ("Osc 2 Waveform", SAW_BLOCK),
+            ("Osc 2 Level", 0.22),
+            ("Osc 2 Fine", 7.0),
+            ("Osc 2 Pan", 0.3),
+            ("Osc 2 Freedom", 0.45),
+            ("Osc 3 Waveform", SAW),
+            ("Osc 3 Level", 0.2),
+            ("Osc 3 Coarse", -12.0),
+            ("Osc 3 Freedom", 0.3),
+            ("Osc 3 Unison Voices", 3.0),
+            ("Osc 3 Unison Detune", 12.0),
+            ("Osc 3 Unison Width", 60.0),
+            ("Attack", 350.0),
+            ("Decay", 1800.0),
+            ("Sustain", 0.9),
+            ("Release", 900.0),
+            ("Filter Type", LP),
+            ("Filter Cutoff", 1800.0),
+            ("Filter Resonance", 22.0),
+            ("Filter Keytrack", 45.0),
+            ("Filter Chaos", 0.4),
+            ("Filter Fade In Time", 900.0),
+            ("Filter Fade In Semitones", -24.0),
+            ("Filter Fade Out Time", 1000.0),
+            ("Filter Fade Out Semitones", -10.0),
+            ("LFO Rate", 4.5),
+            ("LFO Pitch Depth", 3.0),
+        ],
+    },
+    Preset {
+        name: "Pulse Pad",
+        category: "Pad",
+        comment: "Two blocks a few cents apart, left and right, over a triangle an \
+                  octave down; the LFO pushes their Chaos (width and tilt) in opposite \
+                  directions, so the pair never sits still, the old pulse-width pad's \
+                  motion. A gentle low-pass.",
+        set: &[
+            ("Osc 1 Waveform", BLOCK),
+            ("Osc 1 Level", 0.3),
+            ("Osc 1 Pan", -0.45),
+            ("Osc 1 Freedom", 0.5),
+            ("Osc 2 Waveform", BLOCK),
+            ("Osc 2 Level", 0.3),
+            ("Osc 2 Fine", 5.0),
+            ("Osc 2 Pan", 0.45),
+            ("Osc 2 Freedom", 0.5),
+            ("Osc 3 Waveform", TRIANGLE),
+            ("Osc 3 Level", 0.18),
+            ("Osc 3 Coarse", -12.0),
+            ("Attack", 300.0),
+            ("Decay", 1500.0),
+            ("Sustain", 0.85),
+            ("Release", 1200.0),
+            ("Filter Type", LP),
+            ("Filter Cutoff", 2000.0),
+            ("Filter Resonance", 12.0),
+            ("Filter Keytrack", 40.0),
+            ("Filter Chaos", 0.2),
+            ("Osc LFO Shape", LFO_SINE),
+            ("Osc LFO Rate", 0.6),
+            ("Osc LFO Retrig", 0.0),
+            ("Osc LFO Jitter", 0.35),
+            ("Osc 1 LFO Target", TO_CHAOS),
+            ("Osc 1 LFO Depth", 50.0),
+            ("Osc 2 LFO Target", TO_CHAOS),
+            ("Osc 2 LFO Depth", -50.0),
+        ],
+    },
+    Preset {
+        name: "String Ensemble",
+        category: "Pad",
+        comment: "The string machine: a bright five-voice saw stack with a saw an octave \
+                  above, little filter, a quick swell, and the LFO opening and closing the \
+                  stack's stereo Width, every voice at its own pace (Jitter), for the \
+                  ensemble chorus.",
+        set: &[
+            ("Osc 1 Waveform", SAW),
+            ("Osc 1 Level", 0.1),
+            ("Osc 1 Coarse", 12.0),
+            ("Osc 1 Freedom", 0.15),
+            ("Osc 2 Level", 0.0),
+            ("Osc 3 Waveform", SAW),
+            ("Osc 3 Level", 0.35),
+            ("Osc 3 Freedom", 0.15),
+            ("Osc 3 Unison Voices", 5.0),
+            ("Osc 3 Unison Detune", 10.0),
+            ("Osc 3 Unison Width", 50.0),
+            ("Attack", 250.0),
+            ("Decay", 1200.0),
+            ("Sustain", 0.9),
+            ("Release", 900.0),
+            ("Filter Type", LP),
+            ("Filter Cutoff", 4200.0),
+            ("Filter Resonance", 0.0),
+            ("Filter Keytrack", 30.0),
+            ("Osc LFO Shape", LFO_SINE),
+            ("Osc LFO Rate", 0.7),
+            ("Osc LFO Retrig", 0.0),
+            ("Osc LFO Jitter", 0.8),
+            ("Osc 3 LFO Target", TO_WIDTH),
+            ("Osc 3 LFO Depth", 50.0),
+        ],
+    },
+    Preset {
+        name: "Resonant Sweep",
+        category: "Pad",
+        comment: "The slow filter-sweep pad: two saws and a Saw-Block an octave down \
+                  through a resonant low-pass with a lot of Filter Chaos, its cutoff \
+                  swept by the slow LFO; the oscillators drift gently in the stereo field.",
+        set: &[
+            ("Osc 1 Waveform", SAW),
+            ("Osc 1 Level", 0.28),
+            ("Osc 1 Freedom", 0.35),
+            ("Osc 2 Waveform", SAW),
+            ("Osc 2 Level", 0.28),
+            ("Osc 2 Fine", 9.0),
+            ("Osc 2 Freedom", 0.35),
+            ("Osc 3 Waveform", SAW_BLOCK),
+            ("Osc 3 Level", 0.2),
+            ("Osc 3 Coarse", -12.0),
+            ("Osc 3 Freedom", 0.35),
+            ("Attack", 800.0),
+            ("Decay", 2500.0),
+            ("Sustain", 0.85),
+            ("Release", 2000.0),
+            ("Filter Type", LP),
+            ("Filter Cutoff", 900.0),
+            ("Filter Resonance", 70.0),
+            ("Filter Keytrack", 50.0),
+            ("Filter Chaos", 0.7),
+            ("LFO Rate", 0.12),
+            ("LFO Filter Depth", 45.0),
+            ("Osc LFO Shape", LFO_SMOOTH_NOISE),
+            ("Osc LFO Rate", 0.4),
+            ("Osc LFO Retrig", 0.0),
+            ("Osc LFO Jitter", 0.5),
+            ("Osc 1 LFO Target", TO_PAN),
+            ("Osc 1 LFO Depth", 35.0),
+            ("Osc 2 LFO Target", TO_PAN),
+            ("Osc 2 LFO Depth", -35.0),
+        ],
+    },
 ];
-
 /// The bundled Triadic Synth, loaded and activated, with its controls.
 fn synth() -> (Box<dyn Instrument>, Vec<EffectControl>) {
     let path = Path::new(crate::BUNDLED_TRIADIC_SYNTH_PATH);
