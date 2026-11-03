@@ -1,6 +1,6 @@
 //! TriadicSynth's dedicated editor panel. Leftmost, the LFO -> Osc pane
-//! (`lfo_pane.rs`), its destination rows on the Osc rows' middles and
-//! roped to them. Then the Osc column: one wider pane per
+//! (`lfo_pane.rs`), one narrow column, roped (under the panes) to the Osc
+//! rows its targets move. Then the Osc column: one wider pane per
 //! oscillator (`draw_osc_row`/`osc_row_contents`) — the display block
 //! (`osc_display_block`: an XY scope of the waveform, the Waveform
 //! scrollbar under it, the Freedom/Chaos scrollbar beside it), the
@@ -203,16 +203,25 @@ pub(crate) fn draw_triadic_synth_panel(
         .show(ui, |ui| {
             ui.spacing_mut().item_spacing = egui::vec2(ROW_GAP, ROW_GAP);
             ui.horizontal(|ui| {
-                // The LFO -> Osc pane, its rows on the Osc rows' middles, the
-                // ropes across the gap to them.
-                let ropes = lfo_pane::lfo_pane(ui, c, salt, pane_height);
+                // The LFO -> Osc pane, its ropes to the Osc rows painted into
+                // slots taken before any pane, so they run under the panes.
+                let rope_slots: Vec<egui::layers::ShapeIdx> = (0..3)
+                    .map(|_| ui.painter().add(egui::Shape::Noop))
+                    .collect();
+                let top = ui.cursor().top();
+                let rows_height = pane_height * 3.0 + ROW_GAP * 2.0;
+                let ends = lfo_pane::lfo_pane(ui, c, salt, rows_height);
                 ui.add_space(lfo_pane::ROPE_GAP - ROW_GAP);
                 let osc_rows = ui.vertical(|ui| {
                     draw_osc_row(ui, c, 1, salt, pane_height, Some(osc_row_width), block_side);
                     draw_osc_row(ui, c, 2, salt, pane_height, Some(osc_row_width), block_side);
                     draw_osc_row(ui, c, 3, salt, pane_height, Some(osc_row_width), block_side);
                 });
-                lfo_pane::paint_ropes(ui, &ropes, osc_rows.response.rect.left());
+                let ropes =
+                    lfo_pane::ropes(ui, &ends, top, pane_height, osc_rows.response.rect.left());
+                for (slot, rope) in rope_slots.into_iter().zip(ropes) {
+                    ui.painter().set(slot, rope);
+                }
                 // Doubled from the ambient `ROW_GAP` `item_spacing` alone,
                 // so the gap to the Output pane reads as wider than the
                 // gaps between the three Osc rows themselves -- this pane
@@ -1558,8 +1567,9 @@ mod measure_panel_size_regression {
         let rules = crate::ui::panel_probe::heading_rules_in(None, |ui| {
             super::draw_triadic_synth_panel(ui, handle, &track, &mut false, None);
         });
-        // Mod -> Osc 2, Mod -> Osc 3, Unison, Amp Envelope, Filter.
-        assert_eq!(rules, 5);
+        // LFO -> Osc and its Targets, Mod -> Osc 2, Mod -> Osc 3, Unison,
+        // Amp Envelope, Filter.
+        assert_eq!(rules, 7);
     }
 
     /// The shared preset bar (Init / Load / Save) sits at the panel's top.

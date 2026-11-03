@@ -28,6 +28,9 @@ pub(crate) struct RateSpec {
     pub(crate) size: KnobSize,
     /// The label-and-knob column's width.
     pub(crate) column_width: f32,
+    /// The small value line under the knob; without it the knob shows its
+    /// value only while dragged or hovered, as any knob does.
+    pub(crate) readout: bool,
 }
 
 /// What a frame of [`rate_control`] left: the knob's response (a caller
@@ -77,7 +80,9 @@ pub(crate) fn rate_control(
             );
             out.division = division as usize;
             let shown = out.division.min(spec.labels.len().saturating_sub(1));
-            ui.label(egui::RichText::new(spec.labels[shown]).small());
+            if spec.readout {
+                ui.label(egui::RichText::new(spec.labels[shown]).small());
+            }
             response
         } else {
             let mut free = state.free;
@@ -94,7 +99,9 @@ pub(crate) fn rate_control(
                 ring_accent,
             );
             out.free = free;
-            ui.label(egui::RichText::new((spec.free_readout)(out.free)).small());
+            if spec.readout {
+                ui.label(egui::RichText::new((spec.free_readout)(out.free)).small());
+            }
             response
         };
         RateOutput {
@@ -124,6 +131,7 @@ mod tests {
             free_readout: |v| format!("{v:.0} ms"),
             size: KnobSize::L,
             column_width: 60.0,
+            readout: true,
         }
     }
 

@@ -1074,11 +1074,12 @@ fn the_lfo_tables_follow_the_plugin() {
     );
 }
 
-/// The ropes: one per oscillator, each a short horizontal run from its
-/// destination row to the Osc rows' left edge, the three one Osc row
-/// apart; dimmed until its row does something, then in the accent.
+/// The ropes: none while no target row does something; one per row that
+/// does (a target and a depth), from the pane's right edge at its row to
+/// the left edge of its Osc row at that row's middle, the three Osc
+/// middles one Osc row apart.
 #[test]
-fn each_destination_row_ropes_to_the_middle_of_its_osc_row() {
+fn each_heard_target_row_ropes_to_the_middle_of_its_osc_row() {
     let mut h = Harness::new();
     let ropes = |out: &egui::FullOutput| {
         let mut walk: Vec<egui::Shape> = out.shapes.iter().map(|c| c.shape.clone()).collect();
@@ -1086,7 +1087,7 @@ fn each_destination_row_ropes_to_the_middle_of_its_osc_row() {
         while let Some(shape) = walk.pop() {
             match shape {
                 egui::Shape::Vec(v) => walk.extend(v),
-                egui::Shape::QuadraticBezier(q) => found.push(q),
+                egui::Shape::CubicBezier(c) => found.push(c),
                 _ => {}
             }
         }
@@ -1094,37 +1095,29 @@ fn each_destination_row_ropes_to_the_middle_of_its_osc_row() {
         found
     };
     h.frame(vec![]);
-    let dim = ropes(&h.frame(vec![]));
-    assert_eq!(dim.len(), 3);
-    for r in &dim {
-        assert_eq!(r.points[0].y, r.points[2].y, "horizontal");
-        assert_eq!(
-            r.points[2].x, dim[0].points[2].x,
-            "all end at the Osc rows' left"
-        );
-        let run = r.points[2].x - r.points[0].x;
-        assert!(
-            run > 0.0 && run < 2.0 * lfo_pane::ROPE_GAP,
-            "a short rope: {run}"
-        );
+    assert!(ropes(&h.frame(vec![])).is_empty(), "no rope at depth 0");
+    for o in 1..=3 {
+        parameters::apply_user_edit(h.control(&format!("Osc {o} LFO Target")), 3.0);
+        parameters::apply_user_edit(h.control(&format!("Osc {o} LFO Depth")), 50.0);
     }
-    let (gap1, gap2) = (
-        dim[1].points[0].y - dim[0].points[0].y,
-        dim[2].points[0].y - dim[1].points[0].y,
-    );
-    assert!((gap1 - gap2).abs() < 0.5, "rows {gap1} and {gap2} apart");
-    parameters::apply_user_edit(h.control("Osc 2 LFO Target"), 3.0);
-    parameters::apply_user_edit(h.control("Osc 2 LFO Depth"), 50.0);
-    let lit = ropes(&h.frame(vec![]));
-    let alpha = |r: &egui::epaint::QuadraticBezierShape| match r.stroke.color {
-        egui::epaint::ColorMode::Solid(c) => c.a(),
-        _ => panic!("a rope is one colour"),
-    };
+    let all = ropes(&h.frame(vec![]));
+    assert_eq!(all.len(), 3);
+    for r in &all {
+        let (from, to) = (r.points[0], r.points[3]);
+        assert_eq!(to.x, all[0].points[3].x, "all end at the Osc rows' left");
+        assert!(to.x > from.x, "from the pane to the Osc rows");
+    }
+    let ends: Vec<f32> = all.iter().map(|r| r.points[3].y).collect();
     assert!(
-        alpha(&lit[1]) > alpha(&lit[0]),
-        "the heard row's rope is brighter"
+        (ends[1] - ends[0] - (ends[2] - ends[1])).abs() < 0.5,
+        "{ends:?}"
     );
-    assert_eq!(alpha(&lit[0]), alpha(&lit[2]));
+    parameters::apply_user_edit(h.control("Osc 2 LFO Depth"), 0.0);
+    assert_eq!(
+        ropes(&h.frame(vec![])).len(),
+        2,
+        "a row at depth 0 has no rope"
+    );
 }
 
 /// Chaos shows on a Block's display: its tops sag (the coupling

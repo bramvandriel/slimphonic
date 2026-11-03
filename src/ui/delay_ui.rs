@@ -189,6 +189,7 @@ fn time_knob(
         free_readout: |ms| format!("{ms:.0} ms"),
         size: KnobSize::L,
         column_width: KnobSize::L.px() * TIME_KNOB_WIDTH_FACTOR,
+        readout: true,
     };
     let before = RateState {
         synced: is_synced,

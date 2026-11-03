@@ -192,16 +192,18 @@ Preset management"). The design, from its record (plan A and later):
   the comb's exception again (a smooth curve, no oversampling). At 0 none
   of it runs, bit for bit as before; `filter_chaos_tests.rs`. The panel's
   filter row gained a fifth knob, "chaos".
-  The panel (U4, `src/ui/triadic_synth_ui/lfo_pane.rs`): the LFO -> Osc
-  pane left of the Osc rows, as tall as the three; its LFO column (shape
-  pills in two rows, Free/Sync and the rate through `widgets::rate_control`
-  with the division labels mirrored as `DIVISION_LABELS`, Retrig, in/out,
-  Jitter under a separator) beside a column of three destination rows,
-  each centred on its Osc row (a target `dropdown` whose label is lit in
-  the accent while the row does something, `DropdownOpts::lit`, and a
-  bipolar depth knob); ropes from each row across a 24 px gap to its Osc
-  row, dimmed while the row does nothing. The Filter pane's LFO row reads
-  "LFO -> Voice".
+  The panel (U4, reworked to Bram's layout 2026-11-03,
+  `src/ui/triadic_synth_ui/lfo_pane.rs`): the LFO -> Osc pane left of the
+  Osc rows, one narrow column: the shape matrix SIN TRI SQR / SAW RND1 RND2
+  (RND1 sample-and-hold, RND2 smooth noise), rate (Hz or the division
+  through `widgets::rate_control`, no value line, `DIVISION_LABELS`
+  mirroring the plugin), fade in and fade out; jitter under rate, Retrig
+  over Sync between the fades; "Targets": Osc 1-3, each a target dropdown
+  (its label lit in the accent while the row does something,
+  `DropdownOpts::lit`) and a bipolar depth knob; a rope from each heard
+  row to its Osc row's middle, under the panes, none at depth 0. The
+  panel is 737 pt wide (886 with the first, two-column pane). The Filter
+  pane's LFO row reads "LFO -> Voice".
   Per-frame work is done per frame, not per voice-frame: the vibrato and
   filter-LFO ratios fill buffers beside the LFO's, both SVF channels
   share one coefficient set, and a landed cutoff fade is evaluated once a

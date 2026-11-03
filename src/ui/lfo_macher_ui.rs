@@ -950,6 +950,7 @@ fn rate_spec(ui: &egui::Ui) -> RateSpec {
         free_readout: |hz| format!("{hz:.2} Hz"),
         size: KnobSize::L,
         column_width: (widest + 8.0).max(KnobSize::L.px() + 8.0),
+        readout: true,
     }
 }
 
