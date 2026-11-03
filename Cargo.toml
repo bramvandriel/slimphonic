@@ -107,6 +107,18 @@ opt-level = 2
 lto = true
 codegen-units = 1
 
+# For trying a change by ear: `cargo run --profile fast`. The release
+# optimisation level, but no whole-program LTO, 16 codegen units and
+# incremental builds, so a one-file change relinks in about 10 s instead of
+# about 380 s (power-saver, 2026-11-04). The audio code is just as
+# optimised inside each crate; only cross-crate inlining is lost. Release
+# builds, benchmarks and the ritual's smoke run stay on `release`.
+[profile.fast]
+inherits = "release"
+lto = false
+codegen-units = 16
+incremental = true
+
 # The Parametric EQ panel's analyzer tests run thousands of FFTs: at the
 # dev opt-level they take 6-10 s each, optimized about 1 s. The crate is
 # small and rarely edited, so the extra compile time is negligible.

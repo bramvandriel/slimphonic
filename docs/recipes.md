@@ -18,6 +18,7 @@ Guards that can trip a change: `docs/guards.md`.
 - A viewport's commands (`ViewportCommand`) in a test: egui reports them under `ViewportId::ROOT`.
 - Prove no allocation on a hot path: `crates/alloc_counter` (see `src/audio/bus_routing_tests/cost_log_tests.rs`).
 - Drive a bundled `.clap` through its C ABI: `crates/clap_test_host`; the awkward-spec fixture is `plugins/slimphonic_test_probe`.
+- Hear a change quickly in an optimised build: `cargo run --profile fast` (`Cargo.toml`'s `[profile.fast]`: no LTO, incremental; about 10 s after a one-file change, against about 380 s for `--release`). Benchmarks and the smoke run use `release`.
 - A benchmark's power profile: name it in `SLIMPHONIC_BENCH_PROFILE=$(powerprofilesctl get)`; baseline compare: `SLIMPHONIC_BENCH_BASELINE`, `SLIMPHONIC_BENCH_COMPARE=1` (`CLAUDE.md`, "Established conventions").
 - A test must remove every file it creates: put the cleanup in a `Drop` on the rig (`web_catalog/tools_tests.rs` shows it).
 
