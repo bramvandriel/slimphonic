@@ -4,8 +4,9 @@
 //! draws it and returns them).
 
 use crate::automation::tempo::{self, PlacedTempoRow};
-use crate::automation::{AutomationClipKind, PlacedAutomationClip};
+use crate::automation::{AutomationClipKind, AutomationPoint, PlacedAutomationClip};
 use crate::clip_placement::Placement;
+use crate::editor_window::EditorWindow;
 use crate::lane_owner::LaneOwner;
 use crate::tempo_map::TempoMap;
 use crate::track_layout::{HeightState, HeightStep, TrackHeight};
@@ -15,6 +16,18 @@ use std::hash::{Hash, Hasher};
 
 /// What the Status bar says when something that is not a tempo clip is offered to the row.
 const REFUSED_ON_THE_ROW: &str = "The tempo row takes tempo clips and adjustment clips only.";
+
+/// A clip to make on the tempo row: a line from `line[0]` to `line[1]`, each a (value, tension)
+/// on the clip's axis.
+pub(crate) struct RowClip {
+    pub kind: AutomationClipKind,
+    pub name: &'static str,
+    pub start_beat: f32,
+    pub length_beats: f32,
+    pub line: [(f32, f32); 2],
+    /// Closing its first editor untouched takes it away again.
+    pub discard_if_untouched: bool,
+}
 
 impl SlimphonicApp {
     /// The song's tempo map as the GUI reads and publishes it: the tempo row compiled around
@@ -181,26 +194,56 @@ impl SlimphonicApp {
     /// placing it changes nothing), placed and opened, as one undo step. Closing that first
     /// editor untouched takes it away again (`close_automation_editor`).
     pub(crate) fn add_tempo_clip_at(&mut self, start_beat: f32) {
+        let percent = self.tempo_clip_percent_at(start_beat);
+        let length = self.bar_beats();
+        self.add_row_clip(RowClip {
+            kind: AutomationClipKind::Tempo,
+            name: "Tempo",
+            start_beat,
+            length_beats: length,
+            line: [(percent, 0.0), (percent, 0.0)],
+            discard_if_untouched: true,
+        });
+    }
+
+    /// The tempo the tempo clips give at `beat` (the start tempo before the first; adjustments
+    /// left out), as a point on a tempo clip's axis.
+    pub(crate) fn tempo_clip_percent_at(&self, beat: f32) -> f32 {
+        crate::automation::evaluate_track(&self.placed_tempo_row().tempo, beat)
+            .unwrap_or_else(|| tempo::percent_of_bpm(self.tempo_bpm))
+            .clamp(0.0, 100.0)
+    }
+
+    /// A new library clip on the tempo row, placed and opened in the editor, as one undo step.
+    pub(crate) fn add_row_clip(&mut self, new: RowClip) {
         // Before this step's checkpoint: closing an untouched new clip rewrites the history.
         self.close_editor();
         self.push_app_undo();
-        let held = crate::automation::evaluate_track(&self.placed_tempo_row().tempo, start_beat);
-        let percent = held
-            .unwrap_or_else(|| tempo::percent_of_bpm(self.tempo_bpm))
-            .clamp(0.0, 100.0);
-        let length_beats = self.bar_beats();
-        let clip_id = self.create_automation_clip(length_beats);
-        let name = crate::app_midi::make_unique_name("Tempo", |n| {
+        let points = [(0.0, new.line[0]), (new.length_beats, new.line[1])]
+            .iter()
+            .enumerate()
+            .map(|(i, &(time_beats, (value, tension)))| AutomationPoint {
+                id: i as u64 + 1,
+                time_beats,
+                value,
+                tension,
+            })
+            .collect();
+        let clip_id = self.push_library_automation_clip(points, new.length_beats);
+        let name = crate::app_midi::make_unique_name(new.name, |n| {
             self.automation_library.iter().any(|c| c.name == n)
         })
-        .unwrap_or_else(|| format!("Tempo {}", clip_id + 1));
+        .unwrap_or_else(|| format!("{} {}", new.name, clip_id + 1));
         if let Some(clip) = self.automation_library.iter_mut().find(|c| c.id == clip_id) {
-            clip.kind = AutomationClipKind::Tempo;
+            clip.kind = new.kind;
             clip.name = name;
-            clip.points.iter_mut().for_each(|p| p.value = percent);
-            clip.discard_if_closed_untouched = Some(crate::automation::UntouchedClip::of(clip));
+            if new.discard_if_untouched {
+                clip.discard_if_closed_untouched = Some(crate::automation::UntouchedClip::of(clip));
+            }
         }
-        self.place_automation_instance(&LaneOwner::TempoRow, clip_id, start_beat);
+        self.place_automation_instance(&LaneOwner::TempoRow, clip_id, new.start_beat);
+        self.tempo_row.show_empty = true;
+        self.open_editor(EditorWindow::Automation(clip_id));
     }
 
     /// Applies what the tempo row's drawing returned this frame.
@@ -219,6 +262,7 @@ impl SlimphonicApp {
                 self.add_tempo_clip_at(bar_start);
             }
         }
+        self.apply_start_tempo_drag(out.start_tempo);
         if let Some(beat) = out.drop_at {
             if let Some(payload) = self.dragging.take() {
                 self.drop_on_tempo_row(payload, beat, effective_snap);

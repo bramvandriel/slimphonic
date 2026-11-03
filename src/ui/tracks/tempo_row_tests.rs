@@ -292,3 +292,27 @@ fn the_played_tempo_is_one_line_in_the_playhead_colour_clamped_at_the_rows_edges
 }
 
 use crate::automation::tempo::percent_of_factor;
+
+#[test]
+fn dragging_the_start_tempo_triangle_sets_the_tempo_in_one_undo_step_and_asks_to_restretch() {
+    let (mut app, ctx) = app_with_track();
+    app.tempo_row.show_empty = true;
+    let idx = app.add_track(InstrumentKind::Sample);
+    let wav = crate::app_samples::sample_clip_instance_tests::temp_wav("triangle", 44100, 88200);
+    app.create_sample_instance(idx, &wav, 0.0);
+    std::fs::remove_file(&wav).ok();
+    app.tracks[idx].sample_instances[0].stretch = crate::clip_mix::ClipStretch::Off;
+    let probe = layout_at(&mut app, &ctx, 1200.0);
+    let lane = lane_of(&probe);
+    let x = view_of(&app).beat_to_x(lane, 0.0) + 3.0;
+    let from = egui::pos2(x, held_value_y(lane, percent_of_bpm(120.0)));
+    let to = egui::pos2(x, held_value_y(lane, percent_of_bpm(150.0)));
+    let depth = app.app_undo_stack.len();
+    drag_with(&mut app, &ctx, from, to, egui::Modifiers::NONE);
+    assert_eq!(app.tempo_bpm, 150.0, "snapped to a whole BPM");
+    assert_eq!(app.app_undo_stack.len(), depth + 1, "one step per drag");
+    assert_eq!(app.pending_tempo_restretch, Some((120.0, 150.0)));
+    assert!(app.tempo_row.instances.is_empty(), "no clip was made");
+    app.undo();
+    assert_eq!(app.tempo_bpm, 120.0);
+}

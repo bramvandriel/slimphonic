@@ -150,7 +150,7 @@ Paths are relative to `src/`.
 | `ui/tracks/lane_gestures.rs` | What a press, drag and release on a track's lane does: clicks, the eraser, clip/fade/stretch drags, the hover cursor. |
 | `ui/tracks/automation_lane.rs` | The automation lane: point snapping, `AutomationLaneMap`, instance rects, double-click and point-edit decisions, `draw_automation_instances`. |
 | `ui/tracks/automation_lane_gestures.rs` | The owner-free gestures on placed automation clips (`automation_lane_gestures`: clicks, eraser, point/curve/edge/body drags in, `LaneAction`s out); the Tracks lane (`lane_gestures.rs`'s `automation_lane`) and the piano roll's clip-bound lane (`SlimphonicApp::apply_lane_actions`) both call it. |
-| `ui/tracks/tempo_row.rs` | The tempo row under the ruler: `draw_tempo_row` takes a `TempoRowView` and returns a `TempoRowOutput` (the "-"/"+" step, the shared lane gestures' `LaneAction`s with `LaneOwner::TempoRow`, a Browser drop's beat); the played tempo line, start-tempo triangle and dotted hold line; applied by `app_tempo_row.rs`. |
+| `ui/tracks/tempo_row.rs` | The tempo row under the ruler: `draw_tempo_row` takes a `TempoRowView` and returns a `TempoRowOutput` (the "-"/"+" step, the shared lane gestures' `LaneAction`s with `LaneOwner::TempoRow`, a Browser drop's beat); the played tempo line, the start-tempo triangle (draggable, snapped as a tempo clip's points) and dotted hold line; applied by `app_tempo_row.rs` and `app_tempo_menu.rs`. |
 | `ui/tracks/drop_zones.rs` | Where a drag lands: `row_drop_target`, `TracksRow`/`TracksDropZone`, the drop areas and hints below the last track. |
 | `ui/tracks/header.rs` | A track's header, whole: `draw_row_header`, name button and its menus, input knobs, mute/solo, fold triangle, height buttons, row colours, armed pulse, separator, instrument picker. |
 | `ui/tracks/hit_test.rs` | What a press lands on: `lane_click`, `hit_test_body`/`hit_test_edges`, `classify_press`, edge grabs, `select_or_open`, `finish_box_select`. |
@@ -223,7 +223,7 @@ conversation, not ad hoc descriptions like "the left panel":
   so they don't crowd it; the master clip's own oversampling factor,
   a third control that used to live here too, is no longer user-
   facing — `audio::default_oversampling_factor` alone decides it now,
-  keyed off the project's sample rate), and the **Controls** dialog
+  keyed off the project's sample rate), the **tempo field** (stopped it shows the tempo at the playhead without adjustments, playing the tempo heard; an edit always changes the start tempo, and the Status bar says so when a tempo clip sets the tempo at the playhead; only a start-tempo edit asks to restretch) whose right-click menu (`draw_tempo_menu`, `app_tempo_menu.rs`) adds the presets "Add tempo change", "Add ritardando", "Add accelerando" and "Add fermata" to the tempo row (loop range, else last bar), "Tap" (the menu stays open; `tempo_tap.rs`) and "Show/Hide tempo row" above the sync entries, and the **Controls** dialog
   (`ui/controls_ui.rs`: the control scheme's preset row and five choices,
   `plans/20261019.ControlSchemes.md`; its pills are tight, the preset row's
   first preset is called "Default", and all three Alt pills are greyed with one

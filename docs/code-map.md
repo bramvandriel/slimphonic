@@ -10,6 +10,7 @@ comment and its public items. "Area" is the document to read before changing it.
 |---|---|---|
 | `app_automation.rs` | Automation clip/instance lifecycle (track-bound and clip-bound), the LFO-macher's clips (creating one, `refresh_generated_automation` setting the render tempo, `grow_instances_to_minimum`, `apply_lfo_edits`) and resolving both into the audio thread's flattened shapes each frame. | `docs/session-model.md` |
 | `app_tempo_row.rs` | The tempo row in the session: `song_map()` (the row compiled around the start tempo, cached), `placed_tempo_row`, `refresh_tempo_row` and the placement rule (`clip_fits`, `place_automation_instance`). | `docs/session-model.md` |
+| `app_tempo_menu.rs` | What the tempo field's menu and the start-tempo triangle do: the presets on the tempo row (`TempoPreset`, `add_tempo_preset`), Tap (`tap_tempo`), the field's stopped/playing value and start-tempo edit, and the restretch question of start-tempo edits only. | `docs/session-model.md` |
 | `app_state.rs` | The `SlimphonicApp` state groups (`app_state/`): `Takes`, `ComputerKeys`, `Renames`, `Dialogs`, `PerfReadouts`, `SaveState`, `IdCounters`, `TracksView` and `TrackView` (inside `Track`) so far, one struct per concern. | `docs/session-model.md` |
 | `app_bake.rs` | Bake audio, session side: the track menu's Bake entries, the connections a bake would cut (`bake_casualties_of`; a bake confirms and cleans up), the swap of a track's sound for a sample clip in one undo step. Renders through `app_freeze.rs`'s run. | `docs/session-model.md` |
 | `app_clip_audio.rs` | The clip player's feed: decodes the samples Sample and Recording tracks place (on a worker, at the device rate) and, once a frame, publishes each track's `ClipSchedule` built from `clip_mix`. A stretched clip plays the render for its (sample, ratio), the nearest earlier one until the new one lands. | `docs/session-model.md` |
@@ -121,6 +122,7 @@ comment and its public items. "Area" is the document to read before changing it.
 | `take_drift.rs` | Drift correction for takes on the cpal and libpulse path (JACK is not built). | `src/audio_input/CLAUDE.md` |
 | `take_timing.rs` | Frame-stamped take timing: exact start and stop frames on the capture device's own clock. | `src/audio_input/CLAUDE.md` |
 | `tempo_estimate.rs` | A sample's likely bar count and tempo from its length, the song tempo and the meter (the Sampler info strip, the Sampler's Sample Tempo and a clip's library tempo when the file has no ACID tempo). | `src/ui/CLAUDE.md` |
+| `tempo_tap.rs` | Tap tempo, pure: the median of the last eight intervals from the fourth tap, to 0.1 BPM inside `TEMPO_RANGE`; a gap over two seconds starts over. | `src/ui/CLAUDE.md` |
 | `tempo_map.rs` | The tempo map: beats to seconds and back along a piecewise-linear tempo (closed forms, one binary search, hinted lookups), `SongClock` (the map at a sample rate with a block's hints, what the audio thread converts through), and the error-bounded cut of curve pieces into at most 1024 segments. Pure; the engine reads it, the tempo row builds it (`automation/tempo.rs`). | `src/audio/CLAUDE.md` |
 | `tempo_map/tests.rs` | Test-only: the map against a numeric sum, round trips, hinted == unhinted, flat == `time.rs`, the cut's exactness and bound. | `src/audio/CLAUDE.md` |
 | `time.rs` | Song time: the one place beats, seconds, frames and tempos convert into each other (engine, GUI and app; `f32` wrappers for drawing), and the one rounding rule (positions half down, lengths edge differences). | `src/audio/CLAUDE.md` |
@@ -145,6 +147,7 @@ Submodules of the same-named file in the table above, unless noted.
 | `app_grouping/` | Tests for grouping and linked automation (`app_grouping.rs`). | `docs/session-model.md` |
 | `app_automation/` | Tests for generated (LFO-macher) automation clips (`app_automation.rs`). | `docs/session-model.md` |
 | `app_tempo_row/` | Tests for the tempo row's session model (`app_tempo_row.rs`). | `docs/session-model.md` |
+| `app_tempo_menu/` | Tests for the tempo menu through real top-bar input: presets, Tap, the field, Show/Hide tempo row. | `docs/session-model.md` |
 | `app_inputs/` | Tests for take alignment (`app_inputs.rs`). | `docs/session-model.md` |
 | `app_midi/` | Tests for clip destinations, generators and device claims (`app_midi.rs`). | `docs/session-model.md` |
 | `app_project_io/` | Tests for project bypass handling (`app_project_io.rs`). | `docs/session-model.md` |

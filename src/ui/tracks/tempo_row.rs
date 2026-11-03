@@ -4,10 +4,11 @@
 //! `automation_lane_gestures` with `LaneOwner::TempoRow`.
 
 use super::*;
-use crate::automation::tempo::percent_of_bpm;
+use crate::automation::tempo::{bpm_of_percent, percent_of_bpm};
 use crate::lane_owner::LaneOwner;
 use crate::tempo_map::TempoMap;
 use crate::time::TEMPO_RANGE;
+use crate::ui::editor_profile::EditorProfile;
 use crate::ui::widgets::round_step_button;
 
 /// What the row needs to draw and read input this frame.
@@ -47,6 +48,17 @@ pub(crate) struct TempoRowOutput {
     pub lane: Vec<LaneAction>,
     /// A Browser clip let go over the row: the beat under the pointer.
     pub drop_at: Option<f32>,
+    /// The start-tempo triangle: where it is dragged to this frame, if it is.
+    pub start_tempo: Option<StartTempoDrag>,
+}
+
+/// A drag of the start-tempo triangle.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct StartTempoDrag {
+    /// The tempo under the pointer, snapped as a tempo clip's points are.
+    pub bpm: f32,
+    /// The pointer was let go this frame.
+    pub released: bool,
 }
 
 /// The header's height button, centred on the row's own middle so it sits on the thin line
@@ -143,6 +155,10 @@ pub(crate) fn draw_tempo_row(ui: &mut egui::Ui, v: &TempoRowView<'_>) -> TempoRo
             &geo,
             v.eraser,
         );
+        // Over the lane, so a press on the triangle is its drag, not a clip gesture.
+        if show_content {
+            out.start_tempo = start_tempo_drag(ui, v, lane);
+        }
     }
     out
 }
@@ -232,6 +248,37 @@ fn draw_played_tempo(painter: &egui::Painter, v: &TempoRowView<'_>, lane: egui::
             egui::Stroke::NONE,
         ));
     }
+}
+
+/// The start-tempo triangle's hit area, and its vertical drag: the tempo under the pointer
+/// snapped to whole BPM (a tenth with snapping bypassed), as `EditorProfile` snaps a tempo clip.
+fn start_tempo_drag(
+    ui: &mut egui::Ui,
+    v: &TempoRowView<'_>,
+    lane: egui::Rect,
+) -> Option<StartTempoDrag> {
+    let x0 = v.view.beat_to_x(lane, 0.0);
+    if !(lane.left()..=lane.right()).contains(&x0) {
+        return None;
+    }
+    let y = bpm_y(lane, f64::from(v.start_bpm));
+    let area = egui::Rect::from_center_size(egui::pos2(x0 + 3.0, y), egui::vec2(14.0, 12.0));
+    let response = ui
+        .interact(area, egui::Id::new("tempo_row_start"), egui::Sense::drag())
+        .on_hover_cursor(egui::CursorIcon::ResizeVertical)
+        .on_hover_text("Start tempo: drag up or down");
+    let released = response.drag_stopped();
+    if !response.dragged() && !released {
+        return None;
+    }
+    let pointer_y = response.interact_pointer_pos().map_or(y, |p| p.y);
+    let percent = AutomationLaneMap::new(clip_box(lane, lane.left(), lane.right()), 0.0, 1.0)
+        .y_to_value(pointer_y);
+    let axis = EditorProfile::of(automation::AutomationClipKind::Tempo).axis();
+    Some(StartTempoDrag {
+        bpm: bpm_of_percent(axis.snap(percent, v.snap)),
+        released,
+    })
 }
 
 /// A Browser clip carried over the row: a tempo or adjustment clip lights the lane and lands at

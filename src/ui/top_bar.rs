@@ -694,44 +694,44 @@ impl SlimphonicApp {
             self.midi_sync.is_connected(),
             self.midi_clock_receiving(),
         );
+        let now = ui.ctx().input(|i| i.time);
+        self.end_stale_tap_run(now);
+        if !self.tempo_row.tap.clock.is_empty() {
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_secs_f64(
+                    crate::tempo_tap::RUN_GAP_SECS + 0.1,
+                ));
+        }
         let mut response = if view.editable {
-            let before = self.song_settings();
+            // The widget holds the start tempo, the one thing an edit changes; at rest it
+            // shows the tempo at the playhead instead.
+            let (at_playhead, editing) = (self.tempo_field_value(), self.tempo_row.field_editing);
+            let mut start = self.tempo_bpm;
             let response = crate::ui::widgets::flat_field(ui, |ui| {
                 ui.add(
-                    egui::DragValue::new(&mut self.tempo_bpm)
+                    egui::DragValue::new(&mut start)
                         .speed(0.5)
                         .range(crate::time::TEMPO_RANGE)
+                        .custom_formatter(move |v, _| {
+                            crate::app_tempo_menu::trimmed_bpm(if editing {
+                                v as f32
+                            } else {
+                                at_playhead
+                            })
+                        })
                         // A typed value commits once, not per keystroke.
                         .update_while_editing(false)
                         .suffix(" BPM"),
                 )
             });
             if response.changed() {
-                // A drag is one step, opened by its first changed frame.
-                let edge = if response.dragged() || response.drag_started() {
-                    if std::mem::replace(&mut self.tempo_drag_open, true) {
-                        GestureEdge::Continue
-                    } else {
-                        GestureEdge::Begin
-                    }
-                } else {
-                    GestureEdge::Instant
-                };
-                if edge != GestureEdge::Continue {
-                    self.tempo_edit_from.get_or_insert(before.tempo_bpm);
-                }
-                self.push_song_step(edge, before);
+                let drag = response.dragged() || response.drag_started();
+                self.edit_start_tempo_from_field(start, drag);
             }
-            if !response.dragged() {
-                self.tempo_drag_open = false;
+            self.tempo_row.field_editing = response.has_focus() || response.dragged();
+            if !response.dragged() && !response.has_focus() && !self.tempo_row.triangle_dragging {
                 // The edit is over: offer to restretch the clips it moved.
-                if !response.has_focus() {
-                    if let Some(from) = self.tempo_edit_from.take() {
-                        if from != self.tempo_bpm && self.clips_a_tempo_change_moves() > 0 {
-                            self.pending_tempo_restretch = Some((from, self.tempo_bpm));
-                        }
-                    }
-                }
+                self.finish_start_tempo_edit();
             }
             response
         } else {
@@ -740,6 +740,7 @@ impl SlimphonicApp {
                 egui::Label::new(format!("{:.2} BPM", self.tempo_bpm)).sense(egui::Sense::click()),
             )
         };
+        let editable = view.editable;
         if view.external {
             let color = if view.clock_missing {
                 theme::palette().status_error
@@ -752,9 +753,38 @@ impl SlimphonicApp {
             );
             response = response.union(marker);
         }
-        response
-            .on_hover_text(view.tooltip)
-            .context_menu(|ui| self.draw_sync_menu(ui));
+        response.on_hover_text(view.tooltip).context_menu(|ui| {
+            self.draw_tempo_menu(ui, editable);
+            ui.separator();
+            self.draw_sync_menu(ui);
+        });
+    }
+
+    /// The tempo field's right-click menu above the sync entries: the presets on the tempo
+    /// row, Tap (the menu stays open while tapping) and showing or hiding an empty row.
+    fn draw_tempo_menu(&mut self, ui: &mut egui::Ui, editable: bool) {
+        for preset in crate::app_tempo_menu::TempoPreset::ALL {
+            if tempo_menu_entry(ui, preset.menu_label()) {
+                self.add_tempo_preset(preset);
+                ui.close_menu();
+            }
+        }
+        ui.separator();
+        if editable && tempo_menu_entry(ui, "Tap") {
+            let now = ui.ctx().input(|i| i.time);
+            self.tap_tempo(now);
+        }
+        if self.tempo_row.instances.is_empty() {
+            let label = if self.tempo_row.show_empty {
+                "Hide tempo row"
+            } else {
+                "Show tempo row"
+            };
+            if tempo_menu_entry(ui, label) {
+                self.tempo_row.show_empty = !self.tempo_row.show_empty;
+                ui.close_menu();
+            }
+        }
     }
 
     /// The BPM field's right-click menu: Internal, or follow/send MIDI
@@ -1646,6 +1676,12 @@ fn ports_refreshed_on_open(
     };
     ui.data_mut(|d| d.insert_temp(id, (frame, ports.clone())));
     ports
+}
+
+/// One flat entry of the tempo menu; whether it was clicked.
+fn tempo_menu_entry(ui: &mut egui::Ui, label: &str) -> bool {
+    // not a pill: tempo menu entry
+    ui.button(label).clicked()
 }
 
 /// Whether a submenu last drawn on frame `last_seen` (`None`: never) is

@@ -2194,3 +2194,28 @@ Added the same evening: a `manual-link` entry
   `swing.rs`. Feel (`Swing::feel_ms`, +-30 ms: the off-beat sixteenth later, laid back,
   or earlier, pushing, a fixed time on top of the amount) is in the code, warped and
   unwarped like the amount and in the freeze digest, but not on the knob and not saved.
+- **20261101. Tempo** (`plans/20261101.TempoEffects.md`, v7.1, reviewed twice; built 2026-11-01..03
+  in units Z0..C1). Bram's decisions: a tempo map in the engine, no audio stretching, rubato,
+  random drift or tempo detection; a tempo row of clips over the Tracks, in two kinds (absolute
+  *tempo clips* in BPM that crossfade and hold, relative *adjustment clips* that multiply for
+  their own length), reusing the automation clip and editor; the start tempo is a triangle at
+  t = 0. Built: `time.rs` (the one rounding rule and the only tempo arithmetic, audited; Z0
+  gate of fingerprints, Z1a/Z1b), `tempo_map.rs` (closed-form seconds/beat/bpm over linear-in-BPM
+  segments, error-bounded cut into at most 1024; A0), the engine reading song time through one
+  `Published<TempoMap>` per block with hints and remaps of playhead and note-off deadlines (A1),
+  sample clips, the song end, takes, export, freeze, bake, the LFO-macher's renders, the clock
+  and count-in on the map (A2..A4, `TEMPO_RANGE` 40..300), `LaneOwner` and one
+  `automation_lane_gestures` for every lane (R1a/R1b), typed point values (R2), the row's model
+  (`AutomationClipKind`, `evaluate_tempo_row`, `compile`, saved and undone, B1), the row in the
+  Tracks pane with "-"/"+", double-click, Ctrl+drag, the Browser drop and the Clips tab's "Tempo
+  clips" (B2), `EditorProfile` (BPM, factor, percent axes and snap, B3), and C1: the tempo
+  field's right-click menu ("Add tempo change", "Add ritardando" x0.7 eased, "Add accelerando"
+  x1.3, "Add fermata" the last beat at x0.5, two stacked for four times; each on the loop range,
+  else the last bar, else bar 1, on the row, opened in the editor; "Tap", the median of the last
+  eight intervals from the fourth tap, gap over 2 s starts over, one undo step per run, the menu
+  stays open; "Show/Hide tempo row"), the draggable start-tempo triangle (one undo step per
+  drag), the field's rule (stopped: the tempo at the playhead without adjustments; playing: the
+  tempo heard) and the restretch dialog asked for start-tempo edits only (once per Tap run,
+  never for a row edit). Not built: clip selection, copy and paste on the tempo row (a
+  follow-up), and everything in the plan's section 10 (audio stretching, rubato, meter changes
+  along the song, per-track tempo, tempo from plugins).

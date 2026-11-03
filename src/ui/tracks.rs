@@ -65,7 +65,7 @@ pub(crate) use hit_test::{
     track_holds_clip_kind, EdgeGrab, InstanceHit, PressAction, SelectOpen,
 };
 use row::RowCtx;
-pub(crate) use tempo_row::{draw_tempo_row, TempoRowOutput, TempoRowView};
+pub(crate) use tempo_row::{draw_tempo_row, StartTempoDrag, TempoRowOutput, TempoRowView};
 pub(crate) use track_menus::{change_color_menu, ColorMenu, ColorPick, RESET_TO_NAME_COLOR};
 
 use automation_lane::*;

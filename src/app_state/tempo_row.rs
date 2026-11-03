@@ -2,6 +2,7 @@
 //! is shown (view state, neither), the clock-follow flag and the compiled map the GUI reads.
 
 use crate::automation::tempo::Compiled;
+use crate::tempo_tap::TapClock;
 use crate::track_layout::TrackHeight;
 use crate::AutomationClipInstance;
 use std::cell::RefCell;
@@ -21,6 +22,23 @@ pub(crate) struct TempoRowState {
     pub(crate) compiled: RefCell<Option<(u64, Compiled)>>,
     /// Whether the Status bar already said the cut had to widen its tolerance.
     pub(crate) widening_reported: bool,
+    /// The current Tap run (not saved, not an undo step of its own).
+    pub(crate) tap: TapRun,
+    /// The tempo field was being dragged or typed in last frame: it then shows the start
+    /// tempo, which is what the edit changes.
+    pub(crate) field_editing: bool,
+    /// The start-tempo triangle is being dragged.
+    pub(crate) triangle_dragging: bool,
+}
+
+/// A Tap run in the session: the taps, and the one undo step and restretch question it owns.
+#[derive(Default)]
+pub(crate) struct TapRun {
+    pub(crate) clock: TapClock,
+    /// The run has set the tempo and its undo step is open.
+    pub(crate) step_open: bool,
+    /// The start tempo before the run, for the restretch question at its end.
+    pub(crate) from: Option<f32>,
 }
 
 impl TempoRowState {
@@ -32,6 +50,9 @@ impl TempoRowState {
             clock_follow: false,
             compiled: RefCell::new(None),
             widening_reported: false,
+            tap: TapRun::default(),
+            field_editing: false,
+            triangle_dragging: false,
         }
     }
 
