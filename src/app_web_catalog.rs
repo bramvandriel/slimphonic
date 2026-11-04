@@ -207,25 +207,22 @@ impl WebCatalog {
         let quarantined = Quarantine::in_settings().map_or_else(Vec::new, |q| q.pending());
         // Dozens of tests build an app; none should sweep the developer's plugin folders.
         #[cfg(not(test))]
+        let data_roots = crate::web_catalog::install::data_roots(&catalog);
+        #[cfg(not(test))]
         crate::web_catalog::install::sweep_leftovers(
             &PluginFormat::catalogue_formats()
-                .map(|f| f.target_dir())
-                .chain([crate::web_catalog::install::data_root(
-                    crate::web_catalog::manifest::InstallTo::UHeData,
-                )])
-                .flatten()
+                .filter_map(|f| f.target_dir().ok())
+                .chain(data_roots.iter().cloned())
                 .collect::<Vec<_>>(),
         );
         let records = settings::load_web_installed();
         #[cfg(not(test))]
-        if let Ok(root) =
-            crate::web_catalog::install::data_root(crate::web_catalog::manifest::InstallTo::UHeData)
-        {
+        for root in &data_roots {
             let recorded: Vec<PathBuf> = records
                 .iter()
                 .flat_map(|r| r.data_dirs.iter().cloned())
                 .collect();
-            crate::web_catalog::install::sweep_orphaned_data(&root, &recorded);
+            crate::web_catalog::install::sweep_orphaned_data(root, &recorded);
         }
         let mut web = Self::with_parts(
             catalog,
@@ -558,6 +555,7 @@ impl WebCatalog {
         let request = Request::Uninstall {
             record: record.clone(),
             paths_in_use,
+            data_roots: crate::web_catalog::install::data_roots(&self.catalog),
         };
         self.set_state(catalog_id, JobState::Uninstalling);
         self.worker.send(request);

@@ -35,6 +35,8 @@ pub(crate) enum Request {
     Uninstall {
         record: Record,
         paths_in_use: Vec<PathBuf>,
+        /// `data_folder::data_roots` of the catalogue in use.
+        data_roots: Vec<PathBuf>,
     },
     /// A picture for the inspector: from the cache or downloaded, decoded to RGBA.
     FetchImage {
@@ -426,11 +428,15 @@ fn run(jobs: Receiver<Job>, replies: Sender<Reply>) {
             Request::Uninstall {
                 record,
                 paths_in_use,
+                data_roots,
             } => {
                 let result = catch_unwind(AssertUnwindSafe(|| {
-                    install::uninstall(&record, &paths_in_use, |format, path| {
-                        format.is_loaded(path)
-                    })
+                    install::uninstall(
+                        &record,
+                        &paths_in_use,
+                        |format, path| format.is_loaded(path),
+                        &data_roots,
+                    )
                 }));
                 let catalog_id = record.catalog_id;
                 let _ = replies.send(match result {

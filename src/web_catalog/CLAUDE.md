@@ -50,7 +50,9 @@ checks it; no egui anywhere in it, each file one concern:
   `License::kind` (`OpenSource` or `FreeClosedSource`, which has no `source` and no
   `github`, and installs only by `vendor-download` or `manual-link`; a `vendor-download`
   is only ever closed source: `validate` enforces both) and
-  `DataInstall` (`install.data`: a vendor data folder, `InstallTo::UHeData` only);
+  `DataInstall` (`install.data`: a vendor data folder, `InstallTo::UHeData` or, with
+  its `under` folder, `InstallTo::XdgData`; the library `.so` inside the folder takes the
+  folder's name, one beside it its own, `DataInstall::library_product`);
   embeds `catalog/linux.json` through `include_str!`.
 - `tools` — the only spawner of external programs, plus the pure
   listing parsers; `MAX_LIST_ENTRIES` is 100 000 (Cardinal lists 57 220). A zip made on
@@ -89,7 +91,12 @@ checks it; no egui anywhere in it, each file one concern:
   record, not link-only, whose chosen format's scanned file is a direct child of that format's
   `target_dir()` gets a `Record` (scanned version or "unknown", no data files) and is saved
   once, so a lost record does not leave it "installed by your system". Files elsewhere stay the system's.
-- `data_folder` — a vendor data folder (`InstallTo::UHeData`), where the user's own presets
+- `data_folder` — a vendor data folder (`InstallTo::UHeData`, `~/.u-he/<Name>`; or
+  `InstallTo::XdgData`, `<data home>/<under>/<Name>`: Charlatan 3's
+  `~/.local/share/charlatan/presets`, its library `Charlatan3.so` placed as `Charlatan3.clap`).
+  `data_roots(catalog)` lists every root a data folder may sit directly in; uninstall
+  (`Request::Uninstall::data_roots`) and the start-up sweeps touch data folders only there.
+  The user's own presets
   and the plugin's settings live beside the download's files; the rule is that those stay.
   `~/.u-he` is under the passwd entry's home (`getpwuid_r`), not `$HOME`: the u-he library
   resolves it that way as it loads (and writes into it). The record lists the folder
@@ -142,8 +149,8 @@ refused, with a Status bar line, by every app that checks before the pair is com
 equal one counts as up to date. Copy `linux.json` into this repo's `catalog/` as before: it
 is the embedded fallback.
 
-`catalog/linux.json` is the vendored manifest (58 entries, 23 editor's
-picks; 11 entries free closed source), synced from the catalogue repo (see the root `CLAUDE.md`, "Established conventions").
+`catalog/linux.json` is the vendored manifest (61 entries, 25 editor's
+picks; 13 entries free closed source), synced from the catalogue repo (see the root `CLAUDE.md`, "Established conventions").
 `ui/web_tab.rs` draws the rows and applies their actions through
 `WebCatalog`; `ui/web_inspector.rs` is the inspector. `SLIMPHONIC_PROBE`
 is the second child mode beside `SLIMPHONIC_SMOKE`.

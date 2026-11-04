@@ -30,7 +30,7 @@ use super::data_folder::{
     DataMarker,
 };
 pub(crate) use super::data_folder::{
-    data_root, passwd_home, plugin_home, record_saved, sweep_orphaned_data, KeptFolder,
+    data_root, data_roots, passwd_home, plugin_home, record_saved, sweep_orphaned_data, KeptFolder,
 };
 pub(crate) use crate::settings::{DataFile, Record};
 
@@ -137,6 +137,8 @@ pub(crate) struct PlanEnv {
     pub target_dirs: Vec<(PluginFormat, Result<PathBuf, String>)>,
     /// `~/.u-he`, for `InstallTo::UHeData`.
     pub uhe_dir: Result<PathBuf, String>,
+    /// The data home (`$XDG_DATA_HOME`, else `~/.local/share`), for `InstallTo::XdgData`.
+    pub xdg_data_dir: Result<PathBuf, String>,
     /// `<data dir>/slimphonic/web`.
     pub cache_dir: PathBuf,
     pub glibc: String,
@@ -166,6 +168,7 @@ impl PlanEnv {
                 .map(|f| (f, f.target_dir()))
                 .collect(),
             uhe_dir: data_root(InstallTo::UHeData),
+            xdg_data_dir: data_root(InstallTo::XdgData),
             cache_dir: dirs::data_dir()
                 .ok_or(Refusal::NoDataDir)?
                 .join("slimphonic")
@@ -254,9 +257,12 @@ pub(crate) fn plan_install_in(
     let target_dir = env.target_dir(format).map_err(Refusal::NoTargetDir)?;
     let data_dir = match &install.data {
         Some(data) => Some(
-            match data.install_to {
-                InstallTo::UHeData => env.uhe_dir.clone(),
-                other => Err(format!("{other:?} is not a data-folder target")),
+            match (data.install_to, &data.under) {
+                (InstallTo::UHeData, _) => env.uhe_dir.clone(),
+                (InstallTo::XdgData, Some(under)) => {
+                    env.xdg_data_dir.clone().map(|d| d.join(under))
+                }
+                (other, _) => Err(format!("{other:?} is not a data-folder target")),
             }
             .map_err(Refusal::NoTargetDir)?,
         ),
@@ -496,8 +502,8 @@ pub(crate) fn install(
         }
         None => (Vec::new(), Vec::new()),
     };
-    let library = data.as_ref().map(|d| DataLibrary {
-        product: d.to.file_name().map(PathBuf::from).unwrap_or_default(),
+    let library = data.as_ref().map(|_| DataLibrary {
+        data_folder: archive::data_root(&safe).unwrap_or_default(),
         stage_dir: &stage_dir,
     });
     let placements = probe_and_plan(
@@ -586,21 +592,24 @@ fn data_placement(
 }
 
 /// A data-folder entry's library, staged under its product's name before it is probed:
-/// `<stage>/<Name>.clap`, or the bundle `<stage>/<Name>.vst3/Contents/x86_64-linux/<Name>.so`.
-/// A copy, never a link: the vendor's installer links into its data folder, which would leave
-/// a dangling plugin behind whenever that folder goes.
+/// `<stage>/<Product>.clap`, or the bundle
+/// `<stage>/<Product>.vst3/Contents/x86_64-linux/<Product>.so`, the product named by
+/// `DataInstall::library_product`. A copy, never a link: the vendor's installer links into its
+/// data folder, which would leave a dangling plugin behind whenever that folder goes.
 struct DataLibrary<'a> {
-    product: PathBuf,
+    /// The data folder's path in the archive.
+    data_folder: &'a str,
     stage_dir: &'a Path,
 }
 
 impl DataLibrary<'_> {
-    /// Copies the extracted library `so` into its staged shape; the staged path and whether it
-    /// is a folder.
-    fn stage(&self, format: PluginFormat, so: &Path) -> StagedLibrary {
+    /// Copies the extracted library `so`, at `member` in the archive, into its staged shape;
+    /// the staged path and whether it is a folder.
+    fn stage(&self, format: PluginFormat, member: &str, so: &Path) -> StagedLibrary {
         let catalogue = format.spec().catalogue.as_ref();
         let stage = catalogue.ok_or("not a catalogue format")?.stage_library;
-        stage(self.stage_dir, self.product.as_os_str(), so)
+        let product = super::manifest::DataInstall::library_product(member, self.data_folder);
+        stage(self.stage_dir, OsStr::new(&product), so)
     }
 }
 
@@ -654,7 +663,7 @@ fn probe_and_plan(
         let mut from = extract_dir.join(relative(&hit.root));
         let mut is_dir = hit.is_dir;
         if let Some(library) = data_library {
-            (from, is_dir) = library.stage(plan.format, &from)?;
+            (from, is_dir) = library.stage(plan.format, &hit.root, &from)?;
         }
         let name = from.file_name().map(PathBuf::from).unwrap_or_default();
         match probe_hit(plan.format, &from, is_dir) {
@@ -890,17 +899,18 @@ pub(crate) struct UninstallOutcome {
 }
 
 /// Removes exactly the files `record` lists, refusing while a track or chain uses one.
-/// `loaded` says whether this process has a path loaded.
+/// `loaded` says whether this process has a path loaded; `data_roots` is
+/// `data_folder::data_roots` of the catalogue in use.
 pub(crate) fn uninstall(
     record: &Record,
     paths_in_use: &[PathBuf],
     loaded: impl Fn(PluginFormat, &Path) -> bool,
+    data_roots: &[PathBuf],
 ) -> Result<UninstallOutcome, String> {
     let dirs: Vec<_> = PluginFormat::catalogue_formats()
         .map(|f| (f, f.target_dir().ok()))
         .collect();
-    let data_roots: Vec<PathBuf> = data_root(InstallTo::UHeData).into_iter().collect();
-    uninstall_in(record, paths_in_use, loaded, &dirs, &data_roots)
+    uninstall_in(record, paths_in_use, loaded, &dirs, data_roots)
 }
 
 /// `uninstall` with the install folders given. A record comes from the settings file, which

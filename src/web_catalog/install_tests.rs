@@ -144,6 +144,7 @@ impl Rig {
                 .map(|f| (f, Ok(self.target.clone())))
                 .collect(),
             uhe_dir: Ok(self.data.clone()),
+            xdg_data_dir: Ok(self.data.clone()),
             cache_dir: self.cache.clone(),
             glibc: "2.39".into(),
             missing_tools: Vec::new(),
@@ -930,6 +931,89 @@ fn a_data_folder_entry_needs_its_data_root() {
     env.uhe_dir = Err("no home directory found".into());
     let err = plan_install_in(&env, &catalog, "fake", &[], &HashMap::new()).unwrap_err();
     assert_eq!(err, Refusal::NoTargetDir("no home directory found".into()));
+}
+
+// ---- a data folder in the data home (Charlatan 3) ---------------------------------------
+
+/// A Charlatan 3 style archive: the library `pre/C3.so` beside the vendor's script and the
+/// data folder `pre/presets`, which goes to `<data home>/c3/presets`.
+fn xdg_rig() -> Rig {
+    Rig::new(|pre| {
+        std::fs::write(pre.join("install.sh"), b"#!/bin/sh\nexit 1\n").unwrap();
+        std::fs::create_dir_all(pre.join("presets/Factory Pads")).unwrap();
+        std::fs::copy(bundled_clap(), pre.join("C3.so")).unwrap();
+        std::fs::write(pre.join("presets/Factory Pads/Avalon.bkp"), b"preset").unwrap();
+    })
+}
+
+fn xdg_catalog(rig: &Rig) -> Validated<Catalog> {
+    rig.catalog(|e| {
+        set_install(
+            e,
+            "data",
+            json!({"install_to": "XdgData", "under": "c3", "path": "pre/presets"}),
+        );
+        e["formats"]["clap"]["paths"] = json!(["pre/C3.so"]);
+    })
+}
+
+#[test]
+fn a_library_beside_its_data_folder_is_placed_under_its_own_name() {
+    let rig = xdg_rig();
+    let catalog = xdg_catalog(&rig);
+    let plan = rig.plan(&catalog, &[]);
+    assert_eq!(
+        plan.data_dir.as_deref(),
+        Some(rig.data.join("c3").as_path())
+    );
+    let record = rig.run(&plan).unwrap();
+    assert_eq!(
+        record.files,
+        [(PluginFormat::Clap, rig.target.join("C3.clap"))]
+    );
+    assert_eq!(record.data_dirs, [rig.data.join("c3/presets")]);
+    assert_eq!(names_in(&rig.target), ["C3.clap"]);
+    assert_eq!(
+        std::fs::read(rig.data.join("c3/presets/Factory Pads/Avalon.bkp")).unwrap(),
+        b"preset"
+    );
+    let found = crate::clap_host::scan_dirs(
+        std::slice::from_ref(&rig.target),
+        &crate::plugin_library::ScanSafety::NONE,
+    );
+    assert!(found.iter().any(|p| p.plugin_id == "com.slimphonic.delay"));
+
+    // The uninstall finds the folder under the catalogue's root for it, and only there.
+    let roots = [rig.data.join("c3")];
+    let refused = uninstall_in(
+        &record,
+        &[],
+        |_, _| false,
+        &dirs_for(&rig.target),
+        std::slice::from_ref(&rig.data),
+    );
+    assert!(
+        refused.is_err(),
+        "not directly inside ~/.u-he's kind of root"
+    );
+    uninstall_in(&record, &[], |_, _| false, &dirs_for(&rig.target), &roots).unwrap();
+    assert!(names_in(&rig.target).is_empty());
+    assert!(!rig.data.join("c3/presets").exists());
+}
+
+#[test]
+fn the_data_roots_are_the_u_he_folder_and_each_xdg_entry_s_own() {
+    let rig = xdg_rig();
+    let catalog = xdg_catalog(&rig);
+    let roots = data_roots(&catalog);
+    let xdg = data_root(super::manifest::InstallTo::XdgData).unwrap();
+    assert_eq!(
+        roots,
+        [
+            data_root(super::manifest::InstallTo::UHeData).unwrap(),
+            xdg.join("c3")
+        ]
+    );
 }
 
 // ---- the data folder keeps the user's files -------------------------------------------

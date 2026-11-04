@@ -15,14 +15,38 @@ use super::install::{
 };
 use super::manifest::InstallTo;
 
-/// The folder a data-folder target places into.
+/// The folder a data-folder target places into: `~/.u-he`, or for `XdgData` the data home
+/// (`$XDG_DATA_HOME`, else `~/.local/share`), to which the entry adds its `under` folder.
 pub(crate) fn data_root(to: InstallTo) -> Result<PathBuf, String> {
     match to {
         InstallTo::UHeData => Ok(plugin_home(passwd_home(), dirs::home_dir())
             .ok_or("no home directory found")?
             .join(".u-he")),
+        InstallTo::XdgData => dirs::data_dir().ok_or_else(|| "no data folder found".into()),
         other => Err(format!("{other:?} is not a data-folder target")),
     }
+}
+
+/// Every folder a data folder of this catalogue may sit directly inside: `~/.u-he`, and
+/// `<data home>/<under>` for each `XdgData` entry. An uninstall and the start-up sweeps touch
+/// data folders only there.
+pub(crate) fn data_roots(catalog: &super::manifest::Catalog) -> Vec<PathBuf> {
+    let mut roots: Vec<PathBuf> = data_root(InstallTo::UHeData).into_iter().collect();
+    let xdg = data_root(InstallTo::XdgData).ok();
+    for entry in &catalog.plugins {
+        for install in entry.install.values() {
+            let Some(data) = &install.data else { continue };
+            if let (InstallTo::XdgData, Some(under), Some(xdg)) =
+                (data.install_to, &data.under, &xdg)
+            {
+                let root = xdg.join(under);
+                if !roots.contains(&root) {
+                    roots.push(root);
+                }
+            }
+        }
+    }
+    roots
 }
 
 /// The home a u-he plugin looks in: its library resolves `~/.u-he` through the passwd entry,

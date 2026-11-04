@@ -40,13 +40,14 @@ pub(crate) const GITHUB_ASSET_HOSTS: [&str; 3] = [
 ///   u-he, whose `dl.u-he.com` links redirect
 ///   through its CDN pull zone (`uhe-dl.b-cdn.net`) and, for some files, on to
 ///   `u-he.com/downloads/`; Auburn Sounds (Graillon), only under `www.` (the bare name
-///   redirects there).
-pub(crate) const VENDOR_ASSET_HOSTS: [&str; 5] = [
+///   redirects there); BlauKraut (Charlatan 3).
+pub(crate) const VENDOR_ASSET_HOSTS: [&str; 6] = [
     "tal-software.com",
     "dl.u-he.com",
     "uhe-dl.b-cdn.net",
     "u-he.com",
     "www.auburnsounds.com",
+    "blaukraut.info",
 ];
 
 const EMBEDDED: &str = include_str!("../../catalog/linux.json");
@@ -211,12 +212,19 @@ pub(crate) enum InstallTo {
     /// `~/.u-he/<Name>`, where a u-he plugin finds its presets and skins. Only a
     /// `DataInstall` goes there, never a `Content`.
     UHeData,
+    /// `$XDG_DATA_HOME/<under>/<Name>` (`~/.local/share` without the variable), a plugin's
+    /// own folder there (Charlatan 3: `~/.local/share/charlatan/presets`). Only a
+    /// `DataInstall` goes there, never a `Content`.
+    XdgData,
 }
 
-/// A plugin that needs its vendor's data folder (u-he): the folder at `path` in the archive is
-/// placed as `<install_to>/<Name>`, `<Name>` being its last path component, and the plugin's
-/// one library, a `.so` inside that folder, is placed as `<Name>.clap` (CLAP) or as the bundle
-/// `<Name>.vst3` (VST3): copied, never linked, and the vendor's install script never run.
+/// A plugin that needs a data folder of its own: the folder at `path` in the archive is
+/// placed as `<root>/<Name>`, `<Name>` being its last path component and `<root>` the
+/// `install_to` folder (`~/.u-he`, or `<data home>/<under>`), and the plugin's one library per
+/// format, a `.so`, is placed as `<Product>.clap` (CLAP) or as the bundle `<Product>.vst3`
+/// (VST3): copied, never linked, and the vendor's install script never run. `<Product>` is the
+/// folder's `<Name>` for a library inside it (u-he's `TyrellN6/TyrellN6.64.so`), else the
+/// library's own name less `.so` (`Charlatan3.so`).
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct DataInstall {
@@ -224,12 +232,34 @@ pub(crate) struct DataInstall {
     /// A glob relative to the archive root that names one folder; its last component is a
     /// plain name (`plain_product_name`).
     pub path: String,
+    /// `XdgData` only: the plugin's folder in the data home, a plain name.
+    #[serde(default)]
+    pub under: Option<String>,
 }
 
 impl DataInstall {
     /// `TripleCheese` for `*/TripleCheese`.
     pub(crate) fn product_name(&self) -> &str {
         self.path.rsplit('/').next().unwrap_or(&self.path)
+    }
+
+    /// The product name a library at `member` (its path in the archive, `data_folder` being
+    /// the data folder's) is placed under: the folder's name for a library inside it, else
+    /// the library's file name less `.so`.
+    pub(crate) fn library_product(member: &str, data_folder: &str) -> String {
+        let inside = member
+            .strip_prefix(data_folder)
+            .is_some_and(|rest| rest.starts_with('/'));
+        let file = member.rsplit('/').next().unwrap_or(member);
+        if inside {
+            data_folder
+                .rsplit('/')
+                .next()
+                .unwrap_or(data_folder)
+                .to_string()
+        } else {
+            file.strip_suffix(".so").unwrap_or(file).to_string()
+        }
     }
 }
 
@@ -643,8 +673,11 @@ impl Checker {
             self.asset_url("content.url", &content.url, hosts);
             self.sha256("content.sha256", &content.sha256, false);
             self.size("content.size_bytes", content.size_bytes);
-            if content.install_to == InstallTo::UHeData {
-                self.fail("content.install_to", "UHeData is only for install.data");
+            if matches!(content.install_to, InstallTo::UHeData | InstallTo::XdgData) {
+                self.fail(
+                    "content.install_to",
+                    "UHeData and XdgData are only for install.data",
+                );
             }
         }
         if e.install.is_empty() {
@@ -674,7 +707,8 @@ impl Checker {
         }
     }
 
-    /// A data-folder entry's plugin globs: one per format, each a `.so` inside the folder.
+    /// A data-folder entry's plugin globs: one per format, each a `.so`, inside the folder
+    /// or else named plainly (its name less `.so` is the product it is placed as).
     fn data_layout(&mut self, f: &Formats, data: &DataInstall) {
         let globs = [
             f.clap.as_ref().map(|c| &c.paths),
@@ -691,10 +725,16 @@ impl Checker {
                 let inside = path
                     .strip_prefix(data.path.as_str())
                     .is_some_and(|rest| rest.starts_with('/'));
-                if !inside {
+                let product = DataInstall::library_product(path, &data.path);
+                let named = !path.contains('*') && plain_product_name(&product);
+                if !inside && !named {
                     self.fail(
                         "formats",
-                        format!("{path:?} is not inside the data folder {:?}", data.path),
+                        format!(
+                            "{path:?} is neither inside the data folder {:?} nor a plainly \
+                             named library",
+                            data.path
+                        ),
                     );
                 }
             }
@@ -848,8 +888,19 @@ impl Checker {
             }
         }
         if let Some(data) = &i.data {
-            if data.install_to != InstallTo::UHeData {
-                self.fail(&w("data.install_to"), "only UHeData takes a data folder");
+            match (data.install_to, &data.under) {
+                (InstallTo::UHeData, None) => {}
+                (InstallTo::XdgData, Some(under)) if plain_product_name(under) => {}
+                (InstallTo::UHeData, Some(_)) => {
+                    self.fail(&w("data.under"), "only XdgData takes a folder name");
+                }
+                (InstallTo::XdgData, _) => {
+                    self.fail(&w("data.under"), "XdgData needs a plain folder name");
+                }
+                _ => self.fail(
+                    &w("data.install_to"),
+                    "only UHeData and XdgData take a data folder",
+                ),
             }
             self.glob(&w("data.path"), &data.path, None);
             if !plain_product_name(data.product_name()) {
@@ -1185,7 +1236,7 @@ mod tests {
         let catalog = Catalog::embedded(&mut warnings);
         assert_eq!(warnings.into_status_message("catalogue"), None);
         assert_eq!(catalog.schema_version, SCHEMA_VERSION);
-        assert_eq!(catalog.plugins.len(), 58);
+        assert_eq!(catalog.plugins.len(), 61);
         assert_eq!(catalog.hidden.len(), 32);
         let picks = catalog
             .plugins
@@ -1193,10 +1244,10 @@ mod tests {
             .filter(|e| e.score.editors_pick)
             .count();
         assert_eq!(
-            picks, 23,
+            picks, 25,
             "the 12 of decision 1 less master_me, Vital, Aeolus, RipplerX, ChowKick, Terrain, \
-             BYOD, Chow Multi Tool, Chow Tape Model and Sunset Circuits, plus the three u-he \
-             freeware synths and sforzando"
+             BYOD, Chow Multi Tool, Chow Tape Model and Sunset Circuits, plus the four u-he \
+             freeware synths, sforzando and KR-106"
         );
         let experimental: Vec<_> = catalog
             .plugins
@@ -1255,7 +1306,9 @@ mod tests {
                 "zebralette3",
                 "podolski",
                 "graillon",
-                "sforzando"
+                "sforzando",
+                "tyrelln6",
+                "charlatan3"
             ]
         );
         for e in catalog.plugins.iter().filter(|e| e.is_closed_source()) {
@@ -1270,7 +1323,9 @@ mod tests {
             };
             assert_eq!(install.kind, kind, "{}", e.catalog_id);
             let uhe = e.vendor == "u-he";
-            assert_eq!(install.data.is_some(), uhe, "{}", e.catalog_id);
+            // Charlatan 3 keeps its presets in the data home (`XdgData`); not a pick (Bram).
+            let charlatan = e.catalog_id == "charlatan3";
+            assert_eq!(install.data.is_some(), uhe || charlatan, "{}", e.catalog_id);
             assert_eq!(e.score.editors_pick, uhe || link, "{}", e.catalog_id);
         }
         // Podolski and Triple Cheese ship no CLAP on Linux: their VST3 is installed.
@@ -1525,7 +1580,7 @@ mod tests {
                 uhe(e);
                 e["formats"]["clap"]["paths"] = json!(["*/Other/Z.64.so"]);
             },
-            "not inside the data folder",
+            "neither inside the data folder",
         );
         rejected(
             |e| {
@@ -1546,7 +1601,7 @@ mod tests {
                 uhe(e);
                 e["install"]["linux-x86_64"]["data"]["install_to"] = json!("SurgeData");
             },
-            "only UHeData",
+            "only UHeData and XdgData",
         );
         for bad in ["*/.hidden", "*/Z*", "../Z", "*/Z$"] {
             assert!(
@@ -1562,6 +1617,68 @@ mod tests {
         rejected(
             |e| e["formats"]["clap"]["paths"] = json!(["*/Z/Z.64.so"]),
             "must end with .clap",
+        );
+    }
+
+    /// A Charlatan 3 style entry: the library beside its data folder, which goes to a folder
+    /// of its own in the data home.
+    fn xdg(e: &mut Value) {
+        closed_source(e);
+        e["install"]["linux-x86_64"]["url"] = json!("https://blaukraut.info/downloads/c3.zip");
+        e["install"]["linux-x86_64"]["data"] =
+            json!({"install_to": "XdgData", "under": "c3", "path": "presets"});
+        e["formats"]["clap"]["paths"] = json!(["C3.so"]);
+        e["formats"]["vst3"]["bundles"] = json!(["C3.so"]);
+    }
+
+    #[test]
+    fn an_xdg_data_entry_names_its_folder_and_a_plain_library_beside_it() {
+        let catalog = check(xdg).unwrap();
+        let data = catalog.plugins[0]
+            .linux_install()
+            .unwrap()
+            .data
+            .clone()
+            .unwrap();
+        assert_eq!(data.install_to, InstallTo::XdgData);
+        assert_eq!(data.under.as_deref(), Some("c3"));
+        assert_eq!(DataInstall::library_product("C3.so", "presets"), "C3");
+        assert_eq!(DataInstall::library_product("a/Z/Z.64.so", "a/Z"), "Z");
+        for (under, why) in [
+            (Value::Null, "XdgData needs"),
+            (json!("../c3"), "XdgData needs"),
+            (json!(".c3"), "XdgData needs"),
+        ] {
+            rejected(
+                |e| {
+                    xdg(e);
+                    e["install"]["linux-x86_64"]["data"]["under"] = under.clone();
+                },
+                why,
+            );
+        }
+        rejected(
+            |e| {
+                uhe(e);
+                e["install"]["linux-x86_64"]["data"]["under"] = json!("c3");
+            },
+            "only XdgData takes",
+        );
+        for bad in ["*/C3.so", "lib/C 3$.so"] {
+            rejected(
+                |e| {
+                    xdg(e);
+                    e["formats"]["clap"]["paths"] = json!([bad]);
+                },
+                "neither inside the data folder",
+            );
+        }
+        rejected(
+            |e| {
+                e["content"] = json!({"note": "n", "url": "https://github.com/a/b/c.tar.gz",
+                    "sha256": "b".repeat(64), "size_bytes": 5, "install_to": "XdgData"});
+            },
+            "only for install.data",
         );
     }
 
