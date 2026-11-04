@@ -5,7 +5,7 @@
 
 use crate::app_clips::SelectedClipInstance;
 use crate::automation::tempo::{self, PlacedTempoRow};
-use crate::automation::{AutomationClipKind, AutomationPoint, PlacedAutomationClip};
+use crate::automation::{AutomationPoint, ClipDomain, ClipMode, PlacedAutomationClip};
 use crate::clip_placement::Placement;
 use crate::editor_window::EditorWindow;
 use crate::lane_owner::LaneOwner;
@@ -22,7 +22,8 @@ pub(crate) const REFUSED_ON_THE_ROW: &str =
 /// A clip to make on the tempo row: a line from `line[0]` to `line[1]`, each a (value, tension)
 /// on the clip's axis.
 pub(crate) struct RowClip {
-    pub kind: AutomationClipKind,
+    pub domain: ClipDomain,
+    pub mode: ClipMode,
     pub name: &'static str,
     pub start_beat: f32,
     pub length_beats: f32,
@@ -80,10 +81,10 @@ impl SlimphonicApp {
                 length,
                 lib.points_for(length),
             );
-            match lib.kind {
-                AutomationClipKind::Tempo => tempo_clips.push(placed),
-                AutomationClipKind::Adjustment => adjustments.push(placed),
-                AutomationClipKind::Knob => {}
+            if lib.is_adjustment() {
+                adjustments.push(placed);
+            } else if lib.is_tempo() {
+                tempo_clips.push(placed);
             }
         }
         PlacedTempoRow::new(tempo_clips, adjustments)
@@ -108,7 +109,7 @@ impl SlimphonicApp {
                 .iter()
                 .find(|c| c.id == inst.clip_id)
             {
-                (lib.kind as u8, lib.length_beats.to_bits()).hash(&mut h);
+                (lib.domain as u8, lib.mode as u8, lib.length_beats.to_bits()).hash(&mut h);
                 for pt in &lib.points {
                     (
                         pt.time_beats.to_bits(),
@@ -196,7 +197,8 @@ impl SlimphonicApp {
         let percent = self.tempo_clip_percent_at(start_beat);
         let length = self.bar_beats();
         self.add_row_clip(RowClip {
-            kind: AutomationClipKind::Tempo,
+            domain: ClipDomain::Tempo,
+            mode: ClipMode::Absolute,
             name: "Tempo",
             start_beat,
             length_beats: length,
@@ -234,7 +236,8 @@ impl SlimphonicApp {
         })
         .unwrap_or_else(|| format!("{} {}", new.name, clip_id + 1));
         if let Some(clip) = self.automation_library.iter_mut().find(|c| c.id == clip_id) {
-            clip.kind = new.kind;
+            clip.domain = new.domain;
+            clip.mode = new.mode;
             clip.name = name;
             if new.discard_if_untouched {
                 clip.discard_if_closed_untouched = Some(crate::automation::UntouchedClip::of(clip));
@@ -379,17 +382,19 @@ impl SlimphonicApp {
     }
 
     /// Whether library clip `clip` may be placed on `owner`; if not, the Status bar says why.
-    /// Only automation clips have a kind; every other clip fits anywhere it is offered.
+    /// Only automation clips have a domain; every other clip fits anywhere it is offered.
     pub(crate) fn clip_fits(&mut self, clip: ClipRef, owner: &LaneOwner) -> bool {
         let ClipRef::Automation(id) = clip else {
             return true;
         };
-        let kind = self
+        let (domain, mode) = self
             .automation_library
             .iter()
             .find(|c| c.id == id)
-            .map_or(AutomationClipKind::Knob, |c| c.kind);
-        if kind.fits(owner) {
+            .map_or((ClipDomain::Knob, ClipMode::Absolute), |c| {
+                (c.domain, c.mode)
+            });
+        if crate::automation::clip_fits(domain, mode, owner) {
             return true;
         }
         self.status_message = Some(

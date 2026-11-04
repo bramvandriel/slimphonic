@@ -11,6 +11,8 @@
 //! write time.
 
 mod blend;
+#[cfg(test)]
+mod clip_kind_tests;
 pub(crate) mod lfo;
 pub(crate) mod tempo;
 
@@ -66,43 +68,81 @@ pub(crate) fn evaluate_curve(points: &[AutomationPoint], time_beats: f32) -> Opt
     ))
 }
 
-/// What a library clip's values mean and where it may be placed. The name avoids
-/// `crate::ClipKind` (MIDI, sample, automation).
+/// What a library clip's values are over, and so where it may be placed.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) enum AutomationClipKind {
+pub(crate) enum ClipDomain {
     /// A knob's 0..100 % of travel: Automation tracks' lanes and MIDI clips' own lanes.
     #[default]
     Knob,
-    /// Absolute tempo in BPM over `TEMPO_RANGE`: the tempo row only.
+    /// Tempo over `TEMPO_RANGE`: the tempo row only.
     Tempo,
-    /// A factor on the tempo under it (log2 scale, 0.5x to 2x): the tempo row only.
-    Adjustment,
 }
 
-impl AutomationClipKind {
-    /// The one placement rule: knob clips on track and MIDI lanes, the tempo kinds on the
-    /// tempo row, never the other way round.
-    pub fn fits(self, owner: &crate::lane_owner::LaneOwner) -> bool {
-        use crate::lane_owner::LaneOwner;
-        match owner {
-            LaneOwner::Track(_) | LaneOwner::MidiLane { .. } => self == Self::Knob,
-            LaneOwner::TempoRow => self != Self::Knob,
-        }
-    }
+/// The old three shapes, for tests that build a clip of one.
+#[cfg(test)]
+pub(crate) const KNOB_CLIP: (ClipDomain, ClipMode) = (ClipDomain::Knob, ClipMode::Absolute);
+#[cfg(test)]
+pub(crate) const TEMPO_CLIP: (ClipDomain, ClipMode) = (ClipDomain::Tempo, ClipMode::Absolute);
+#[cfg(test)]
+pub(crate) const ADJUSTMENT_CLIP: (ClipDomain, ClipMode) = (ClipDomain::Tempo, ClipMode::Multiply);
 
+/// How a library clip's values combine with what is under it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum ClipMode {
+    /// The value is the target itself.
+    #[default]
+    Absolute,
+    Add,
+    /// A factor on the value under it (the tempo row's adjustment clips).
+    Multiply,
+}
+
+impl ClipDomain {
     /// The project file's spelling.
     pub fn project_str(self) -> &'static str {
         match self {
             Self::Knob => "knob",
             Self::Tempo => "tempo",
-            Self::Adjustment => "adjustment",
         }
     }
 
     pub fn from_project_str(s: &str) -> Option<Self> {
-        [Self::Knob, Self::Tempo, Self::Adjustment]
+        [Self::Knob, Self::Tempo]
             .into_iter()
-            .find(|k| k.project_str() == s)
+            .find(|d| d.project_str() == s)
+    }
+}
+
+impl ClipMode {
+    /// The project file's spelling.
+    pub fn project_str(self) -> &'static str {
+        match self {
+            Self::Absolute => "absolute",
+            Self::Add => "add",
+            Self::Multiply => "multiply",
+        }
+    }
+
+    pub fn from_project_str(s: &str) -> Option<Self> {
+        [Self::Absolute, Self::Add, Self::Multiply]
+            .into_iter()
+            .find(|m| m.project_str() == s)
+    }
+}
+
+/// The one placement rule: the domain matches the owner (knob clips on track and MIDI lanes,
+/// tempo clips on the tempo row), Add has no meaning on the tempo row yet, and a MIDI clip's
+/// lane takes Absolute only.
+pub(crate) fn clip_fits(
+    domain: ClipDomain,
+    mode: ClipMode,
+    owner: &crate::lane_owner::LaneOwner,
+) -> bool {
+    use crate::lane_owner::LaneOwner;
+    match owner {
+        LaneOwner::Track(_) => domain == ClipDomain::Knob,
+        LaneOwner::MidiLane { .. } => domain == ClipDomain::Knob && mode == ClipMode::Absolute,
+        LaneOwner::TempoRow => domain == ClipDomain::Tempo && mode != ClipMode::Add,
     }
 }
 
@@ -111,8 +151,9 @@ impl AutomationClipKind {
 pub(crate) struct AutomationLibraryClip {
     pub id: u64,
     pub name: String,
-    /// Tempo kinds never carry a generator (`set_generator` is only called on `Knob` clips).
-    pub kind: AutomationClipKind,
+    /// Tempo clips never carry a generator (`set_generator` is only called on `Knob` clips).
+    pub domain: ClipDomain,
+    pub mode: ClipMode,
     /// Sorted by `time_beats`, at least two entries spanning
     /// `[0, length_beats]`.
     pub points: Vec<AutomationPoint>,
@@ -212,6 +253,20 @@ impl UntouchedClip {
 }
 
 impl AutomationLibraryClip {
+    /// Whether this clip may be placed on `owner` (`clip_fits`).
+    pub fn fits(&self, owner: &crate::lane_owner::LaneOwner) -> bool {
+        clip_fits(self.domain, self.mode, owner)
+    }
+
+    pub fn is_tempo(&self) -> bool {
+        self.domain == ClipDomain::Tempo
+    }
+
+    /// A factor on the tempo under it: the tempo row's adjustment clips.
+    pub fn is_adjustment(&self) -> bool {
+        self.is_tempo() && self.mode == ClipMode::Multiply
+    }
+
     /// Opens (or re-foregrounds) this clip's editor; `now` is the UI time
     /// the focus retries run from.
     pub fn open_editor(&mut self, now: f64) {
@@ -233,7 +288,8 @@ impl AutomationLibraryClip {
         Self {
             id,
             name: name.into(),
-            kind: AutomationClipKind::Knob,
+            domain: ClipDomain::Knob,
+            mode: ClipMode::Absolute,
             points: vec![
                 AutomationPoint {
                     id: 1,

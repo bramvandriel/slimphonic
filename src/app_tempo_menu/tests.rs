@@ -1,7 +1,7 @@
 use super::*;
 use crate::app_samples::sample_clip_instance_tests::temp_wav;
 use crate::automation::tempo::{percent_of_bpm, percent_of_factor};
-use crate::automation::AutomationClipKind;
+use crate::automation::{ClipDomain, ClipMode};
 use crate::lane_owner::LaneOwner;
 use crate::ui::panel_probe::find_text;
 use eframe::egui;
@@ -117,7 +117,8 @@ fn with_a_sample_clip(app: &mut SlimphonicApp, at: f32) {
 /// A one-beat fermata over beat 3 (halves the tempo there), opened in the editor.
 fn add_a_fermata(app: &mut SlimphonicApp) {
     app.add_row_clip(crate::app_tempo_row::RowClip {
-        kind: AutomationClipKind::Adjustment,
+        domain: ClipDomain::Tempo,
+        mode: ClipMode::Multiply,
         name: "Fermata",
         start_beat: 3.0,
         length_beats: 1.0,
@@ -228,7 +229,7 @@ fn the_field_shows_the_tempo_at_the_playhead_without_adjustments_and_the_heard_o
             .iter_mut()
             .find(|c| c.id == clip)
             .unwrap();
-        c.kind = AutomationClipKind::Tempo;
+        c.domain = crate::automation::ClipDomain::Tempo;
         c.points
             .iter_mut()
             .for_each(|p| p.value = percent_of_bpm(200.0));
@@ -255,7 +256,7 @@ fn dragging_the_field_over_a_tempo_clip_edits_the_start_tempo_and_the_status_bar
             .iter_mut()
             .find(|c| c.id == clip)
             .unwrap();
-        c.kind = AutomationClipKind::Tempo;
+        c.domain = crate::automation::ClipDomain::Tempo;
         c.points
             .iter_mut()
             .for_each(|p| p.value = percent_of_bpm(200.0));

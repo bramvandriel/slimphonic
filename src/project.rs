@@ -90,14 +90,6 @@ impl Default for CountInData {
     }
 }
 
-fn default_automation_kind() -> String {
-    "knob".to_string()
-}
-
-fn is_knob_kind(kind: &String) -> bool {
-    kind == "knob"
-}
-
 fn default_follow() -> String {
     "off".to_string()
 }
@@ -766,12 +758,12 @@ pub struct TempoRowData {
 pub struct AutomationLibraryData {
     pub id: u64,
     pub name: String,
-    /// `"knob"`, `"tempo"` or `"adjustment"` (`AutomationClipKind`); absent: a knob clip.
-    #[serde(
-        default = "default_automation_kind",
-        skip_serializing_if = "is_knob_kind"
-    )]
-    pub kind: String,
+    /// `"knob"` or `"tempo"` (`ClipDomain`); absent or unknown: the clip is dropped on load.
+    #[serde(default)]
+    pub domain: Option<String>,
+    /// `"absolute"`, `"add"` or `"multiply"` (`ClipMode`); absent or unknown: dropped on load.
+    #[serde(default)]
+    pub mode: Option<String>,
     /// Left out for an LFO-macher's clip: its points are re-rendered on load.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub points: Vec<AutomationPointData>,
@@ -1571,7 +1563,8 @@ mod tests {
             }],
             tempo_row: None,
             automation_library: vec![AutomationLibraryData {
-                kind: "knob".to_string(),
+                domain: Some("knob".to_string()),
+                mode: Some("absolute".to_string()),
                 id: 1,
                 name: "Fade".to_string(),
                 points: vec![

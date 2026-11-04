@@ -6,7 +6,7 @@
 use crate::automation::tempo::{
     bpm_of_percent, factor_of_percent, percent_of_bpm, percent_of_factor,
 };
-use crate::automation::AutomationClipKind;
+use crate::automation::{ClipDomain, ClipMode};
 use crate::ui::point_menu::ValueAxis;
 
 /// The top of every kind's axis, in percent.
@@ -22,19 +22,20 @@ const BPM_FINE_SNAP: f32 = 0.1;
 /// The axis of one kind of automation clip.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct EditorProfile {
-    kind: AutomationClipKind,
+    domain: ClipDomain,
+    mode: ClipMode,
 }
 
 impl EditorProfile {
-    pub(crate) fn of(kind: AutomationClipKind) -> Self {
-        Self { kind }
+    pub(crate) fn of(domain: ClipDomain, mode: ClipMode) -> Self {
+        Self { domain, mode }
     }
 
     /// What "Set value…" types and where a dragged value snaps (`ValueAxis::snap`).
     pub(crate) fn axis(self) -> ValueAxis {
-        match self.kind {
-            AutomationClipKind::Knob => ValueAxis::percent(0.0, 100.0, 100.0),
-            AutomationClipKind::Tempo => ValueAxis::new(
+        match (self.domain, self.mode) {
+            (ClipDomain::Knob, _) => ValueAxis::percent(0.0, 100.0, 100.0),
+            (ClipDomain::Tempo, ClipMode::Absolute | ClipMode::Add) => ValueAxis::new(
                 0.0,
                 100.0,
                 |v| format!("{} BPM", trimmed(bpm_of_percent(v), 1)),
@@ -48,7 +49,7 @@ impl EditorProfile {
                 let bpm = (bpm_of_percent(v) / step).round() * step;
                 percent_of_bpm(bpm).clamp(0.0, AXIS_TOP)
             }),
-            AutomationClipKind::Adjustment => ValueAxis::new(
+            (ClipDomain::Tempo, ClipMode::Multiply) => ValueAxis::new(
                 0.0,
                 100.0,
                 |v| format!("\u{d7}{}", trimmed(factor_of_percent(v), 2)),
@@ -69,18 +70,20 @@ impl EditorProfile {
 
     /// The numbers beside the value axis: where (0..100) and what they read.
     pub(crate) fn labels(self) -> Vec<(f32, String)> {
-        match self.kind {
-            AutomationClipKind::Knob => (0..=5)
+        match (self.domain, self.mode) {
+            (ClipDomain::Knob, _) => (0..=5)
                 .map(|i| {
                     let pct = i as f32 * 20.0;
                     (pct, format!("{pct}%"))
                 })
                 .collect(),
-            AutomationClipKind::Tempo => [40.0, 100.0, 150.0, 200.0, 250.0, 300.0]
-                .into_iter()
-                .map(|bpm| (percent_of_bpm(bpm), trimmed(bpm, 0)))
-                .collect(),
-            AutomationClipKind::Adjustment => [0.5, 0.75, 1.0, 1.5, 2.0]
+            (ClipDomain::Tempo, ClipMode::Absolute | ClipMode::Add) => {
+                [40.0, 100.0, 150.0, 200.0, 250.0, 300.0]
+                    .into_iter()
+                    .map(|bpm| (percent_of_bpm(bpm), trimmed(bpm, 0)))
+                    .collect()
+            }
+            (ClipDomain::Tempo, ClipMode::Multiply) => [0.5, 0.75, 1.0, 1.5, 2.0]
                 .into_iter()
                 .map(|f| (percent_of_factor(f), format!("\u{d7}{}", trimmed(f, 2))))
                 .collect(),
@@ -89,8 +92,8 @@ impl EditorProfile {
 
     /// The horizontal lines of the editor's value grid, as 0..100 positions.
     pub(crate) fn grid_lines(self) -> Vec<f32> {
-        match self.kind {
-            AutomationClipKind::Knob => (0..=KNOB_GRID_STEPS)
+        match self.domain {
+            ClipDomain::Knob => (0..=KNOB_GRID_STEPS)
                 .map(|i| i as f32 * 100.0 / KNOB_GRID_STEPS as f32)
                 .collect(),
             _ => self.labels().into_iter().map(|(pct, _)| pct).collect(),

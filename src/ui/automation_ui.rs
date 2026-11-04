@@ -14,7 +14,7 @@
 use eframe::egui;
 
 use super::list_click::{list_click, ListClick};
-use crate::automation::{self, AutomationClipKind, AutomationLibraryClip, AutomationPoint};
+use crate::automation::{self, AutomationLibraryClip, AutomationPoint, ClipDomain, ClipMode};
 use crate::ui::editor_profile::EditorProfile;
 use crate::ui::point_menu::{draw_point_menu, PointMenu, PointMenuOutcome, ValueAxis};
 use crate::ui::widgets::{drag_point_2d, undo_redo_controls};
@@ -119,10 +119,10 @@ impl SlimphonicApp {
                     super::lfo_macher_ui::measured_window_size(),
                 )
             } else {
-                let kind = match clip.kind {
-                    crate::automation::AutomationClipKind::Knob => "Automation",
-                    crate::automation::AutomationClipKind::Tempo => "Tempo",
-                    crate::automation::AutomationClipKind::Adjustment => "Tempo adjustment",
+                let kind = match (clip.domain, clip.mode) {
+                    (ClipDomain::Knob, _) => "Automation",
+                    (ClipDomain::Tempo, ClipMode::Multiply) => "Tempo adjustment",
+                    (ClipDomain::Tempo, _) => "Tempo",
                 };
                 (format!("{kind} — {}", clip.name), egui::vec2(700.0, 320.0))
             };
@@ -283,7 +283,7 @@ fn draw_automation_clip_editor(
         .input(|i| crate::controls::current().snap(*snap_enabled, &i.modifiers))
         .then(|| editor_snap_grid(clip.grid_division));
 
-    let profile = EditorProfile::of(clip.kind);
+    let profile = EditorProfile::of(clip.domain, clip.mode);
     let total_bars = (clip.length_beats / 4.0).max(1.0) + OVERSCROLL_BARS;
     let beats_per_bar = 4.0; // an automation clip has no time signature of its own to snap to
     let area = ui.available_rect_before_wrap();
@@ -445,7 +445,7 @@ fn editor_snap_grid(division: u32) -> crate::span_edit::SnapGrid {
 /// A knob clip holds 0..100 (percent of the knob's travel) and types that.
 #[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn automation_value_axis() -> ValueAxis {
-    EditorProfile::of(AutomationClipKind::Knob).axis()
+    EditorProfile::of(ClipDomain::Knob, ClipMode::Absolute).axis()
 }
 
 /// The automation editor's grid gestures: `edit_curve_points` under the
@@ -480,7 +480,7 @@ fn handle_point_and_curve_interaction(
         linked_end_values: false,
         wrap_period: None,
         new_point_id: clip.next_point_id,
-        value_axis: EditorProfile::of(clip.kind).axis(),
+        value_axis: EditorProfile::of(clip.domain, clip.mode).axis(),
     };
     let history = &mut clip.history;
     let result = edit_curve_points(

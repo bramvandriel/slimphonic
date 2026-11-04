@@ -2547,7 +2547,8 @@ mod tests {
         let clip = r.app.push_library_automation_clip(Vec::new(), 4.0);
         let library = r.app.automation_library.iter_mut().find(|c| c.id == clip);
         let library = library.unwrap();
-        library.kind = crate::automation::AutomationClipKind::Adjustment;
+        library.domain = crate::automation::ClipDomain::Tempo;
+        library.mode = crate::automation::ClipMode::Multiply;
         for p in &mut library.points {
             p.value = 20.0;
         }

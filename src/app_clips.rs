@@ -889,7 +889,7 @@ impl SlimphonicApp {
     /// playhead. A tempo or adjustment clip goes to the tempo row, a knob
     /// clip to the track at the block's top row (the focus track, else the
     /// block's source row, else the first row) plus its row offset
-    /// (`AutomationClipKind::fits` decides). A clip whose row is missing or
+    /// (`automation::clip_fits` decides). A clip whose row is missing or
     /// cannot hold its kind is skipped. The copies become the selection; one
     /// undo step. Returns (pasted, skipped).
     pub(crate) fn paste_clips_at_playhead(&mut self) -> (usize, usize) {
@@ -909,12 +909,12 @@ impl SlimphonicApp {
             .iter()
             .map(|c| {
                 if let ClipRef::Automation(id) = c.copy.clip_ref() {
-                    let kind = self
+                    let fits_row = self
                         .automation_library
                         .iter()
                         .find(|l| l.id == id)
-                        .map(|l| l.kind);
-                    if self.tempo_row.shown && kind.is_some_and(|k| k.fits(&LaneOwner::TempoRow)) {
+                        .is_some_and(|l| l.fits(&LaneOwner::TempoRow));
+                    if self.tempo_row.shown && fits_row {
                         return Some(LaneOwner::TempoRow);
                     }
                 }
@@ -927,7 +927,7 @@ impl SlimphonicApp {
                         .automation_library
                         .iter()
                         .find(|l| l.id == id)
-                        .is_none_or(|l| l.kind.fits(&LaneOwner::Track(row))),
+                        .is_none_or(|l| l.fits(&LaneOwner::Track(row))),
                     _ => true,
                 };
                 (kind_fits

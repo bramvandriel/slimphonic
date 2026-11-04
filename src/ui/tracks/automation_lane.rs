@@ -187,7 +187,7 @@ pub(crate) fn classify_automation_double_click(
         pos,
     ) {
         let time_beats = super::super::automation_ui::snap_time(map.x_to_beat(pos.x), snap);
-        let value = crate::ui::editor_profile::EditorProfile::of(clip.kind)
+        let value = crate::ui::editor_profile::EditorProfile::of(clip.domain, clip.mode)
             .axis()
             .snap(map.y_to_value(pos.y), snap.is_some());
         AutomationDoubleClickOutcome::AddPoint { time_beats, value }
@@ -312,7 +312,7 @@ pub(crate) fn draw_automation_instances(
             .iter()
             .filter_map(|inst| {
                 let clip = automation_library.iter().find(|c| c.id == inst.clip_id)?;
-                if clip.kind == automation::AutomationClipKind::Adjustment {
+                if clip.is_adjustment() {
                     return None;
                 }
                 let length = inst.effective_length(automation_library);
@@ -325,7 +325,7 @@ pub(crate) fn draw_automation_instances(
                     first,
                     held,
                     clip_color,
-                    clip.kind == automation::AutomationClipKind::Knob,
+                    clip.domain == automation::ClipDomain::Knob,
                 ))
             })
             .collect();

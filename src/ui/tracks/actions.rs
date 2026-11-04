@@ -1476,7 +1476,7 @@ pub(super) mod drop_below_tracks_tests {
     fn a_tempo_clip_on_the_empty_lanes_makes_no_track() {
         let mut app = app();
         let clip_id = app.create_automation_clip(4.0);
-        app.automation_library[0].kind = crate::automation::AutomationClipKind::Tempo;
+        app.automation_library[0].domain = crate::automation::ClipDomain::Tempo;
         let tracks = app.tracks.len();
         app.drop_below_tracks(
             NewTrackDrop::AutomationWithClip,
@@ -1565,7 +1565,7 @@ pub(super) mod drop_below_tracks_tests {
             .iter_mut()
             .find(|c| c.id == clip)
             .unwrap()
-            .kind = crate::automation::AutomationClipKind::Tempo;
+            .domain = crate::automation::ClipDomain::Tempo;
         let depth = app.app_undo_stack.len();
         app.drop_on_track(idx, DragPayload::AutomationFromLibrary(clip), 2.0, true);
         let loaded = crate::app_clips::LoadedClip::new(ClipRef::Automation(clip));

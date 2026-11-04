@@ -68,6 +68,7 @@ Paths are relative to `src/`.
 | `app_project_io/input_knob_tests.rs` | Test-only: input knobs through a project file. |
 | `app_project_io/plugin_state_round_trip_tests.rs` | Test-only: every format's saved plugin state through one project file. |
 | `app_project_io/tempo_range_tests.rs` | Test-only: a song tempo outside `TEMPO_RANGE` (or NaN) loads clamped with one warning line. |
+| `app_project_io/clip_mode_tests.rs` | Test-only: an automation clip's `domain` and `mode` round trip; a clip without or with an unknown one is reported and dropped with its placements. |
 | `app_project_io/sample_clip_fields_tests.rs` | Test-only: sample-clip fields through a project file. |
 | `app_project_io/missing_plugin_tests.rs` | Test-only: a project opened where its plugins are not installed: slots stay, save back unchanged, links kept. |
 | `app_project_io/placement_tests.rs` | Test-only: a corrupt project.json never puts an impossible placement into the session; bad clips are dropped with a report. |
@@ -145,6 +146,7 @@ Paths are relative to `src/`.
 | `clip_time.rs` | `ClipTime`: where a MIDI clip's beats sit in the song through one placement, and the clip-beat/song-beat maps. |
 | `name_color.rs` | A stable OKLCH color derived purely from a name. |
 | `sndfile.rs` | The system libsndfile, dlopened, for Export's FLAC, MP3 and Ogg; the only file that names it. |
+| `automation/clip_kind_tests.rs` | Test-only: `clip_fits` (domain against owner, no Tempo Add, piano-roll lanes Absolute only) and the project spellings. |
 | `track_layout.rs` | Track heights and the one per-frame layout pass shared by the Tracks pane and the Mixer. |
 | `automation/blend.rs` | The overlap crossfade between automation clips, a submodule of `automation.rs`. |
 | `automation/lfo.rs` | The LFO-macher's pure model and renderer, a submodule of `automation.rs`. |
@@ -645,7 +647,7 @@ inventing a third way to shape new state.
   exists (tracks and the tempo row, as `LaneOwner`), dropping stale ids, and `clip_selection_resolved()`
   only those on tracks. The tempo row's clips select, box-select, delete, copy, duplicate and move
   like any lane's; a paste puts tempo kinds on the row and knob clips on the selected track
-  (`AutomationClipKind::fits`). The click rules are the control scheme's
+  (`automation::clip_fits`). The click rules are the control scheme's
   (`click_mods`), the same four as `track_selection::Selection::click`
   (Plain selects one, Toggle adds or removes, Range replaces by the clips
   in the box between the anchor and the clicked clip, AddRange appends),
@@ -988,12 +990,15 @@ snapshots and the project file; `shown`, "Show tempo row", is saved but not an u
 `tracks`. The row is selectable (`Selection::TempoRow`, beside `Master`: no track is lit, keyboard and MIDI focus stay with the last focused track); its height buttons and collapsed click are the track rows' shared functions (`ui/tracks/header.rs` `RowId`). Only `shown` shows the row (a clip alone does not; an empty shown row stays); a hidden row
 takes part in nothing (Ctrl+A, box select, delete, paste and the eraser skip it, hiding prunes its
 clips from the selection, nothing can be dropped on it) but its clips still play. Its library
-clips are ordinary `AutomationLibraryClip`s with a kind (`AutomationClipKind`): `Tempo` (points
+clips are ordinary `AutomationLibraryClip`s with two fields, `domain: ClipDomain` (`Knob`, `Tempo`) and
+`mode: ClipMode` (`Absolute`, `Add`, `Multiply`). (Tempo, Absolute) is a tempo clip (points
 are 0..100 % of `TEMPO_RANGE`, linear in BPM; overlaps crossfade, the last value holds) and
-`Adjustment` (a factor, `2^((v-50)/50)`; multiplies for its own length only, stacked ones
-multiply). `AutomationClipKind::fits(owner)` is the one placement rule, applied at the lane
+(Tempo, Multiply) an adjustment (a factor, `2^((v-50)/50)`; multiplies for its own length only,
+stacked ones multiply); Add is saved and placed but does not play yet. `automation::clip_fits`
+(`AutomationLibraryClip::fits(owner)`) is the one placement rule: the domain matches the owner,
+never (Tempo, Add), and a piano-roll lane takes Absolute only. It is applied at the lane applied at the lane
 drop, the drop below the tracks, click-to-place, paste (`clip_fits`,
-`place_automation_instance`) and on load; a tempo kind never carries a generator.
+`place_automation_instance`) and on load; a tempo clip never carries a generator.
 `automation::tempo::compile` cuts the row (evaluated in `f32` by `evaluate_tempo_row`) into
 segments within 0.05 BPM of the true tempo, at most 1024 (the tolerance doubles past that and the
 Status bar says so); a row that never leaves the start tempo compiles to the flat map exactly,
@@ -1136,10 +1141,10 @@ PCM), and VST3 has no such mechanism. Positions are stored in engine beats
 checked on load (`TimeSignature::is_supported`, else 4/4 with a warning).
 The tempo row (`tempo_row`, written while the row is shown or has clips; `shown` defaults to hidden)
 holds the row's `shown`, height and its placements (`AutomationInstanceData`); its clips are
-ordinary entries of `automation_library`, whose records carry `kind` (`"knob"`, `"tempo"` or
-`"adjustment"`; absent means knob). A load drops, with a `LoadWarnings` line, a placement of a
-tempo or adjustment clip on a track or MIDI lane, a knob clip's on the row, and a clip of an
-unknown kind or a tempo kind with an LFO-macher; a tempo clip's point values are clamped to its
+ordinary entries of `automation_library`, whose records carry `domain` (`"knob"`, `"tempo"`) and
+`mode` (`"absolute"`, `"add"`, `"multiply"`). A load drops, with a `LoadWarnings` line, a placement
+of a clip on an owner it does not fit, a clip whose domain or mode is missing or unknown (an older
+file's `kind` is not read) together with its placements, and a tempo clip with an LFO-macher; a tempo clip's point values are clamped to its
 0..100 axis. A freeze block stores `song_end_secs` (the song end through the tempo map it was
 rendered with) where it once stored a tempo: the longest length its file may have.
 The loop range (`loop_range`, `null` without one; whether it is on isn't

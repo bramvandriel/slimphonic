@@ -1,6 +1,9 @@
 use super::*;
 use crate::automation::tempo::{bpm_of_percent, factor_of_percent, percent_of_bpm};
-use crate::automation::{AutomationLibraryClip, AutomationPoint};
+use crate::automation::{
+    AutomationLibraryClip, AutomationPoint, ClipDomain, ClipMode, ADJUSTMENT_CLIP, KNOB_CLIP,
+    TEMPO_CLIP,
+};
 use crate::ui::tracks::{
     classify_automation_double_click, AutomationDoubleClickOutcome, AutomationLaneMap,
 };
@@ -11,7 +14,7 @@ fn close(a: f32, b: f32) -> bool {
 
 #[test]
 fn a_tempo_clip_editor_labels_its_grid_in_bpm() {
-    let profile = EditorProfile::of(AutomationClipKind::Tempo);
+    let profile = EditorProfile::of(TEMPO_CLIP.0, TEMPO_CLIP.1);
     let labels = profile.labels();
     let texts: Vec<&str> = labels.iter().map(|(_, t)| t.as_str()).collect();
     assert_eq!(texts, ["40", "100", "150", "200", "250", "300"]);
@@ -23,7 +26,7 @@ fn a_tempo_clip_editor_labels_its_grid_in_bpm() {
 
 #[test]
 fn an_adjustment_clip_editor_labels_its_grid_as_factors_with_one_in_the_middle() {
-    let labels = EditorProfile::of(AutomationClipKind::Adjustment).labels();
+    let labels = EditorProfile::of(ADJUSTMENT_CLIP.0, ADJUSTMENT_CLIP.1).labels();
     let texts: Vec<&str> = labels.iter().map(|(_, t)| t.as_str()).collect();
     assert_eq!(
         texts,
@@ -34,7 +37,7 @@ fn an_adjustment_clip_editor_labels_its_grid_as_factors_with_one_in_the_middle()
 
 #[test]
 fn a_tempo_point_drag_snaps_to_whole_bpm_and_fine_to_a_tenth() {
-    let axis = EditorProfile::of(AutomationClipKind::Tempo).axis();
+    let axis = EditorProfile::of(TEMPO_CLIP.0, TEMPO_CLIP.1).axis();
     let raw = percent_of_bpm(120.4);
     assert!(close(bpm_of_percent(axis.snap(raw, true)), 120.0));
     let raw = percent_of_bpm(120.46);
@@ -45,7 +48,7 @@ fn a_tempo_point_drag_snaps_to_whole_bpm_and_fine_to_a_tenth() {
 
 #[test]
 fn an_adjustment_point_snaps_to_twentieth_octaves_with_one_on_the_grid() {
-    let axis = EditorProfile::of(AutomationClipKind::Adjustment).axis();
+    let axis = EditorProfile::of(ADJUSTMENT_CLIP.0, ADJUSTMENT_CLIP.1).axis();
     assert_eq!(axis.snap(51.9, true), 50.0);
     assert_eq!(factor_of_percent(axis.snap(50.4, true)), 1.0);
     let up = factor_of_percent(axis.snap(53.0, true));
@@ -55,7 +58,7 @@ fn an_adjustment_point_snaps_to_twentieth_octaves_with_one_on_the_grid() {
 
 #[test]
 fn set_value_types_bpm_on_a_tempo_point() {
-    let axis = EditorProfile::of(AutomationClipKind::Tempo).axis();
+    let axis = EditorProfile::of(TEMPO_CLIP.0, TEMPO_CLIP.1).axis();
     assert_eq!(axis.text(percent_of_bpm(120.0)), "120 BPM");
     for typed in ["90", "90 BPM", " 90 bpm "] {
         let v = axis.parse(typed).expect(typed);
@@ -67,7 +70,7 @@ fn set_value_types_bpm_on_a_tempo_point() {
 
 #[test]
 fn set_value_types_a_factor_on_an_adjustment_point() {
-    let axis = EditorProfile::of(AutomationClipKind::Adjustment).axis();
+    let axis = EditorProfile::of(ADJUSTMENT_CLIP.0, ADJUSTMENT_CLIP.1).axis();
     assert_eq!(axis.text(50.0), "\u{d7}1");
     assert_eq!(axis.text(percent_of_factor(1.25)), "\u{d7}1.25");
     for typed in ["1.25", "\u{d7}1.25", "x1.25", "1.25x"] {
@@ -81,9 +84,9 @@ fn set_value_types_a_factor_on_an_adjustment_point() {
 fn the_row_lane_snaps_with_the_profile() {
     let rect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(80.0, 40.0));
     let map = AutomationLaneMap::new(rect, 0.0, 8.0);
-    let at = |kind: AutomationClipKind, bpm_percent: f32| {
+    let at = |kind: (ClipDomain, ClipMode), bpm_percent: f32| {
         let mut clip = AutomationLibraryClip::new(1, "Row", 8.0);
-        clip.kind = kind;
+        (clip.domain, clip.mode) = kind;
         clip.points = vec![
             AutomationPoint {
                 id: 1,
@@ -109,15 +112,15 @@ fn the_row_lane_snaps_with_the_profile() {
             AutomationDoubleClickOutcome::OpenEditor => panic!("expected an add"),
         }
     };
-    let tempo = at(AutomationClipKind::Tempo, 50.0);
+    let tempo = at(TEMPO_CLIP, 50.0);
     assert!(close(bpm_of_percent(tempo), bpm_of_percent(tempo).round()));
-    let knob = at(AutomationClipKind::Knob, 53.0);
+    let knob = at(KNOB_CLIP, 53.0);
     assert!(close(knob, 50.0), "a knob keeps its ten steps, got {knob}");
 }
 
 #[test]
 fn a_knob_clip_keeps_its_percent_axis_exactly() {
-    let profile = EditorProfile::of(AutomationClipKind::Knob);
+    let profile = EditorProfile::of(KNOB_CLIP.0, KNOB_CLIP.1);
     let texts: Vec<String> = profile.labels().into_iter().map(|(_, t)| t).collect();
     assert_eq!(texts, ["0%", "20%", "40%", "60%", "80%", "100%"]);
     let lines = profile.grid_lines();

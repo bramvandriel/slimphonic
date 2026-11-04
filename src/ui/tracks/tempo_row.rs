@@ -328,7 +328,7 @@ fn draw_played_tempo(painter: &egui::Painter, v: &TempoRowView<'_>, lane: egui::
         .filter(|i| {
             v.library
                 .iter()
-                .any(|c| c.id == i.clip_id && c.kind == automation::AutomationClipKind::Tempo)
+                .any(|c| c.id == i.clip_id && c.is_tempo() && !c.is_adjustment())
         })
         .map(|i| i.start_beat)
         .fold(f32::INFINITY, f32::min);
@@ -383,7 +383,11 @@ fn start_tempo_drag(
     let pointer_y = response.interact_pointer_pos().map_or(y, |p| p.y);
     let percent = AutomationLaneMap::new(clip_box(lane, lane.left(), lane.right()), 0.0, 1.0)
         .y_to_value(pointer_y);
-    let axis = EditorProfile::of(automation::AutomationClipKind::Tempo).axis();
+    let axis = EditorProfile::of(
+        automation::ClipDomain::Tempo,
+        automation::ClipMode::Absolute,
+    )
+    .axis();
     Some(StartTempoDrag {
         bpm: bpm_of_percent(axis.snap(percent, v.snap)),
         released,
@@ -418,10 +422,9 @@ fn drop_target(
         return;
     }
     let tempo_clip = match v.dragging {
-        Some(DragPayload::AutomationFromLibrary(id)) => v
-            .library
-            .iter()
-            .find(|c| c.id == *id && c.kind != automation::AutomationClipKind::Knob),
+        Some(DragPayload::AutomationFromLibrary(id)) => {
+            v.library.iter().find(|c| c.id == *id && c.is_tempo())
+        }
         _ => None,
     };
     if let Some(clip) = tempo_clip {

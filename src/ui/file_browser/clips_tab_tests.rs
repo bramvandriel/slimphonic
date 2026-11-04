@@ -343,22 +343,22 @@ fn arrow_down_from_the_last_project_midi_clip_lands_on_the_first_automation_clip
 /// Tempo and adjustment clips list apart under "Tempo clips", an adjustment as "<name> (adj)".
 #[test]
 fn tempo_and_adjustment_clips_list_under_tempo_clips() {
-    use crate::automation::AutomationClipKind;
+    use crate::automation::{ADJUSTMENT_CLIP, TEMPO_CLIP};
     let mut app = SlimphonicApp::new(crate::fonts::context(), None, None);
     app.left_tab = LeftTab::Clips;
     let knob = app.push_library_automation_clip(Vec::new(), 4.0);
     let tempo = app.push_library_automation_clip(Vec::new(), 4.0);
     let adj = app.push_library_automation_clip(Vec::new(), 4.0);
     for (id, kind, name) in [
-        (tempo, AutomationClipKind::Tempo, "Ritardando"),
-        (adj, AutomationClipKind::Adjustment, "Fermata"),
+        (tempo, TEMPO_CLIP, "Ritardando"),
+        (adj, ADJUSTMENT_CLIP, "Fermata"),
     ] {
         let clip = app
             .automation_library
             .iter_mut()
             .find(|c| c.id == id)
             .unwrap();
-        clip.kind = kind;
+        (clip.domain, clip.mode) = kind;
         clip.name = name.to_string();
     }
     let ctx = crate::fonts::context();
@@ -427,7 +427,7 @@ fn an_unplaced_automation_clip_is_grey_in_the_clips_tab() {
 fn a_tempo_clip_is_the_daw_accent_in_the_clips_tab() {
     let mut app = SlimphonicApp::new(crate::fonts::context(), None, None);
     let id = app.push_library_automation_clip(Vec::new(), 4.0);
-    app.automation_library[0].kind = crate::automation::AutomationClipKind::Tempo;
+    app.automation_library[0].domain = crate::automation::ClipDomain::Tempo;
     assert!(app.place_automation_instance(&crate::lane_owner::LaneOwner::TempoRow, id, 0.0));
     assert_eq!(dot_of(&app, id), crate::theme::palette().daw_accent);
 }

@@ -1,6 +1,6 @@
 use super::*;
 use crate::automation::tempo::{percent_of_bpm, percent_of_factor};
-use crate::automation::{AutomationClipKind, AutomationPoint};
+use crate::automation::{AutomationPoint, ClipDomain, ClipMode, ADJUSTMENT_CLIP, TEMPO_CLIP};
 use crate::DragPayload;
 use eframe::egui;
 use std::path::PathBuf;
@@ -29,7 +29,7 @@ fn scratch_dir(name: &str) -> Dir {
 }
 
 /// A library clip of `kind` with a straight line through `(beat, percent)` pairs.
-fn library_clip(app: &mut SlimphonicApp, kind: AutomationClipKind, line: &[(f32, f32)]) -> u64 {
+fn library_clip(app: &mut SlimphonicApp, kind: (ClipDomain, ClipMode), line: &[(f32, f32)]) -> u64 {
     let points = line
         .iter()
         .enumerate()
@@ -45,21 +45,26 @@ fn library_clip(app: &mut SlimphonicApp, kind: AutomationClipKind, line: &[(f32,
         .iter_mut()
         .find(|c| c.id == id)
         .unwrap()
-        .kind = kind;
+        .domain = kind.0;
+    app.automation_library
+        .iter_mut()
+        .find(|c| c.id == id)
+        .unwrap()
+        .mode = kind.1;
     id
 }
 
 fn tempo_ramp(app: &mut SlimphonicApp, from: f32, to: f32, beats: f32) -> u64 {
     library_clip(
         app,
-        AutomationClipKind::Tempo,
+        TEMPO_CLIP,
         &[(0.0, percent_of_bpm(from)), (beats, percent_of_bpm(to))],
     )
 }
 
 fn adjustment(app: &mut SlimphonicApp, factor: f32, beats: f32) -> u64 {
     let v = percent_of_factor(factor);
-    library_clip(app, AutomationClipKind::Adjustment, &[(0.0, v), (beats, v)])
+    library_clip(app, ADJUSTMENT_CLIP, &[(0.0, v), (beats, v)])
 }
 
 fn on_row(app: &mut SlimphonicApp, clip: u64, start: f32) {
@@ -185,6 +190,35 @@ fn a_tempo_clip_dropped_on_a_lane_or_loaded_on_the_cursor_places_nothing() {
 }
 
 #[test]
+fn paste_follows_fits() {
+    let mut app = new_app();
+    let track = app.add_automation_track();
+    let knob = app.create_automation_clip(4.0);
+    let tempo = library_clip(&mut app, TEMPO_CLIP, &[(0.0, 50.0), (4.0, 50.0)]);
+    assert!(!app.clip_fits(crate::ClipRef::Automation(knob), &LaneOwner::TempoRow));
+    assert!(app.clip_fits(crate::ClipRef::Automation(knob), &LaneOwner::Track(track)));
+    assert!(!app.clip_fits(crate::ClipRef::Automation(tempo), &LaneOwner::Track(track)));
+    assert!(app.clip_fits(crate::ClipRef::Automation(tempo), &LaneOwner::TempoRow));
+
+    // A tempo clip on the clipboard never lands on the track, whatever row is focused.
+    app.create_automation_instance(track, knob, 0.0);
+    app.clip_selection
+        .single(crate::app_clips::SelectedClipInstance::on_track(
+            app.tracks[track].id,
+            crate::ClipKind::Automation,
+            app.tracks[track].automation_instances[0].id,
+        ));
+    app.automation_library
+        .iter_mut()
+        .find(|c| c.id == knob)
+        .unwrap()
+        .domain = crate::automation::ClipDomain::Tempo;
+    assert_eq!(app.copy_selected_clips(), 1);
+    assert_eq!(app.paste_clips_at_playhead(), (0, 1));
+    assert_eq!(app.tracks[track].automation_instances.len(), 1);
+}
+
+#[test]
 fn a_pasted_tempo_clip_goes_to_the_row_and_never_to_the_track_it_was_selected_on() {
     let mut app = new_app();
     let track = app.add_automation_track();
@@ -201,7 +235,7 @@ fn a_pasted_tempo_clip_goes_to_the_row_and_never_to_the_track_it_was_selected_on
         .iter_mut()
         .find(|c| c.id == knob)
         .unwrap()
-        .kind = AutomationClipKind::Tempo;
+        .domain = crate::automation::ClipDomain::Tempo;
     assert_eq!(app.copy_selected_clips(), 1);
     assert_eq!(
         app.paste_clips_at_playhead(),
@@ -271,23 +305,20 @@ fn a_tempo_row_round_trips_through_the_project_file() {
         );
         assert_eq!(reopened.tempo_row.instances.len(), 2);
         assert!(reopened.tempo_row.shown, "shown is saved");
-        let kinds: Vec<AutomationClipKind> = reopened
+        let kinds: Vec<(ClipDomain, ClipMode)> = reopened
             .tempo_row
             .instances
             .iter()
             .map(|i| {
-                reopened
+                let c = reopened
                     .automation_library
                     .iter()
                     .find(|c| c.id == i.clip_id)
-                    .unwrap()
-                    .kind
+                    .unwrap();
+                (c.domain, c.mode)
             })
             .collect();
-        assert_eq!(
-            kinds,
-            [AutomationClipKind::Tempo, AutomationClipKind::Adjustment]
-        );
+        assert_eq!(kinds, [TEMPO_CLIP, ADJUSTMENT_CLIP]);
         assert_eq!(
             reopened.tempo_row.instances[1].placement,
             app.tempo_row.instances[1].placement
@@ -382,7 +413,7 @@ fn a_bad_file_loads_with_warnings_and_the_offending_instances_dropped() {
 }
 
 #[test]
-fn a_clip_of_an_unknown_kind_is_dropped_with_its_placements() {
+fn a_tempo_clip_of_an_unknown_mode_is_dropped_with_its_placements() {
     crate::settings::with_temp_config_home(|| {
         let dir = scratch_dir("kind");
         let mut app = new_app();
@@ -392,13 +423,13 @@ fn a_clip_of_an_unknown_kind_is_dropped_with_its_placements() {
         let path = dir.0.join("project.json");
         let mut json: serde_json::Value =
             serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-        json["automation_library"][0]["kind"] = serde_json::json!("swing");
+        json["automation_library"][0]["mode"] = serde_json::json!("swing");
         std::fs::write(&path, json.to_string()).unwrap();
         let mut reopened = new_app();
         reopened.open_project(dir.0.clone()).expect("open");
         assert!(reopened.automation_library.is_empty());
         assert!(reopened.tempo_row.instances.is_empty());
-        assert!(reopened.status_message.unwrap().contains("unknown kind"));
+        assert!(reopened.status_message.unwrap().contains("no clip mode"));
     });
 }
 
@@ -408,7 +439,7 @@ fn a_row_past_the_segment_limit_says_so_once_in_the_status_bar() {
     let zigzag: Vec<(f32, f32)> = (0..=300)
         .map(|i| (i as f32 * 0.25, if i % 2 == 0 { 0.0 } else { 100.0 }))
         .collect();
-    let clip = library_clip(&mut app, AutomationClipKind::Tempo, &zigzag);
+    let clip = library_clip(&mut app, TEMPO_CLIP, &zigzag);
     for p in &mut app
         .automation_library
         .iter_mut()

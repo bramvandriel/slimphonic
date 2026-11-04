@@ -5,7 +5,7 @@ use super::central_panel_smoke_tests::{
 };
 use super::*;
 use crate::automation::tempo::percent_of_bpm;
-use crate::automation::AutomationClipKind;
+use crate::automation::{ClipDomain, ClipMode, ADJUSTMENT_CLIP, TEMPO_CLIP};
 use crate::lane_owner::LaneOwner;
 use crate::track_layout::timeline_header_height;
 use crate::InstrumentKind;
@@ -19,14 +19,14 @@ fn app_with_track() -> (SlimphonicApp, egui::Context) {
     (app, crate::fonts::context())
 }
 
-fn tempo_clip(app: &mut SlimphonicApp, kind: AutomationClipKind, percent: f32) -> u64 {
+fn tempo_clip(app: &mut SlimphonicApp, kind: (ClipDomain, ClipMode), percent: f32) -> u64 {
     let id = app.push_library_automation_clip(Vec::new(), 4.0);
     let clip = app
         .automation_library
         .iter_mut()
         .find(|c| c.id == id)
         .unwrap();
-    clip.kind = kind;
+    (clip.domain, clip.mode) = kind;
     clip.points.iter_mut().for_each(|p| p.value = percent);
     id
 }
@@ -72,7 +72,7 @@ fn only_the_toggle_shows_the_row_and_an_empty_shown_row_stays() {
     let (mut app, ctx) = app_with_track();
     app.tempo_row.shown = false;
     assert!(layout_at(&mut app, &ctx, 1200.0).tempo_row.is_none());
-    let clip = tempo_clip(&mut app, AutomationClipKind::Tempo, 50.0);
+    let clip = tempo_clip(&mut app, TEMPO_CLIP, 50.0);
     place(&mut app, clip, 0.0);
     assert!(
         layout_at(&mut app, &ctx, 1200.0).tempo_row.is_none(),
@@ -208,7 +208,7 @@ fn a_double_click_makes_a_one_bar_tempo_clip_at_the_tempo_there_and_closing_it_u
         .iter()
         .find(|c| c.id == inst.clip_id)
         .unwrap();
-    assert_eq!(clip.kind, AutomationClipKind::Tempo);
+    assert_eq!((clip.domain, clip.mode), TEMPO_CLIP);
     assert_eq!(clip.length_beats, app.bar_beats());
     assert!(clip
         .points
@@ -223,7 +223,7 @@ fn a_double_click_makes_a_one_bar_tempo_clip_at_the_tempo_there_and_closing_it_u
 #[test]
 fn ctrl_drag_copies_an_instance_of_the_same_library_clip() {
     let (mut app, ctx) = app_with_track();
-    let clip = tempo_clip(&mut app, AutomationClipKind::Tempo, 50.0);
+    let clip = tempo_clip(&mut app, TEMPO_CLIP, 50.0);
     place(&mut app, clip, 0.0);
     let probe = layout_at(&mut app, &ctx, 1200.0);
     // Off the flat curve, which a press on would bend instead.
@@ -267,7 +267,7 @@ fn drop_at(app: &mut SlimphonicApp, ctx: &egui::Context, pos: egui::Pos2) {
 fn a_tempo_clip_dropped_on_the_empty_row_is_placed_and_on_a_track_lane_refused() {
     let (mut app, ctx) = app_with_track();
     let track = app.add_automation_track();
-    let clip = tempo_clip(&mut app, AutomationClipKind::Tempo, 50.0);
+    let clip = tempo_clip(&mut app, TEMPO_CLIP, 50.0);
     app.dragging = Some(DragPayload::AutomationFromLibrary(clip));
     let probe = layout_at(&mut app, &ctx, 1200.0);
     assert!(
@@ -324,11 +324,7 @@ fn the_start_tempo_is_a_triangle_with_a_dotted_hold_line_at_its_height() {
 fn the_played_tempo_is_one_line_in_the_playhead_colour_clamped_at_the_rows_edges() {
     let (mut app, ctx) = app_with_track();
     app.tempo_bpm = 200.0;
-    let adj = tempo_clip(
-        &mut app,
-        AutomationClipKind::Adjustment,
-        percent_of_factor(2.0),
-    );
+    let adj = tempo_clip(&mut app, ADJUSTMENT_CLIP, percent_of_factor(2.0));
     place(&mut app, adj, 0.0);
     let probe = layout_at(&mut app, &ctx, 1200.0);
     let lane = lane_of(&probe);
@@ -426,7 +422,7 @@ fn on_row(app: &SlimphonicApp) -> Vec<crate::app_clips::SelectedClipInstance> {
 fn row_and_track_clips(beat: f32) -> (SlimphonicApp, egui::Context, usize) {
     let (mut app, ctx) = app_with_track();
     let track = app.add_automation_track();
-    let tempo = tempo_clip(&mut app, AutomationClipKind::Tempo, 50.0);
+    let tempo = tempo_clip(&mut app, TEMPO_CLIP, 50.0);
     place(&mut app, tempo, beat);
     let knob = app.create_automation_clip(4.0);
     app.create_automation_instance(track, knob, beat);
@@ -446,7 +442,7 @@ fn track_clip_point(
 #[test]
 fn a_click_selects_a_tempo_clip_and_delete_removes_it() {
     let (mut app, ctx) = app_with_track();
-    let clip = tempo_clip(&mut app, AutomationClipKind::Tempo, 50.0);
+    let clip = tempo_clip(&mut app, TEMPO_CLIP, 50.0);
     place(&mut app, clip, 0.0);
     let probe = layout_at(&mut app, &ctx, 1200.0);
     let at = row_clip_point(&app, &probe, 2.0);
@@ -505,13 +501,13 @@ fn ctrl_c_ctrl_v_pastes_a_tempo_clip_onto_the_row_and_a_knob_clip_onto_the_track
     assert!(app.tracks[track].automation_instances.iter().all(|i| app
         .automation_library
         .iter()
-        .any(|c| c.id == i.clip_id && c.kind == AutomationClipKind::Knob)));
+        .any(|c| c.id == i.clip_id && c.domain == crate::automation::ClipDomain::Knob)));
 }
 
 #[test]
 fn ctrl_d_duplicates_a_tempo_clip_on_the_row() {
     let (mut app, ctx) = app_with_track();
-    let clip = tempo_clip(&mut app, AutomationClipKind::Tempo, 50.0);
+    let clip = tempo_clip(&mut app, TEMPO_CLIP, 50.0);
     place(&mut app, clip, 0.0);
     let probe = layout_at(&mut app, &ctx, 1200.0);
     let at = row_clip_point(&app, &probe, 2.0);
@@ -605,7 +601,7 @@ fn pick_menu_entry(app: &mut SlimphonicApp, ctx: &egui::Context, beat: f32, n: f
 #[test]
 fn the_clip_menu_on_a_tempo_clip_opens_renames_and_removes() {
     let (mut app, ctx) = app_with_track();
-    let clip = tempo_clip(&mut app, AutomationClipKind::Tempo, 50.0);
+    let clip = tempo_clip(&mut app, TEMPO_CLIP, 50.0);
     place(&mut app, clip, 0.0);
     // Open.
     pick_menu_entry(&mut app, &ctx, 2.0, 1.0);
@@ -769,7 +765,7 @@ fn f2_renames_a_selected_tempo_row_clip() {
         (egui::Key::R, egui::Modifiers::COMMAND),
     ] {
         let (mut app, ctx) = app_with_track();
-        let clip = tempo_clip(&mut app, AutomationClipKind::Tempo, 50.0);
+        let clip = tempo_clip(&mut app, TEMPO_CLIP, 50.0);
         place(&mut app, clip, 0.0);
         let probe = layout_at(&mut app, &ctx, 1200.0);
         let at = row_clip_point(&app, &probe, 2.0);
@@ -846,7 +842,7 @@ fn a_row_started_ctrl_set_copy_keeps_the_selection_whatever_the_outcome() {
 fn a_hidden_row_is_no_drop_target_even_while_a_tempo_clip_is_dragged() {
     let (mut app, ctx) = app_with_track();
     app.tempo_row.shown = false;
-    let clip = tempo_clip(&mut app, AutomationClipKind::Tempo, 50.0);
+    let clip = tempo_clip(&mut app, TEMPO_CLIP, 50.0);
     app.dragging = Some(DragPayload::AutomationFromLibrary(clip));
     assert!(layout_at(&mut app, &ctx, 1200.0).tempo_row.is_none());
     assert!(app.tempo_row.instances.is_empty());
@@ -875,7 +871,7 @@ fn erasing_the_rows_only_clip_with_a_held_right_click_keeps_the_row_and_the_trac
         let track = app.add_automation_track();
         let knob = app.create_automation_clip(4.0);
         app.create_automation_instance(track, knob, 0.0);
-        let clip = tempo_clip(&mut app, AutomationClipKind::Tempo, 50.0);
+        let clip = tempo_clip(&mut app, TEMPO_CLIP, 50.0);
         place(&mut app, clip, 0.0);
         app.tempo_row.shown = true;
         let probe = layout_at(&mut app, &ctx, 1200.0);
@@ -914,7 +910,7 @@ fn the_tempo_word_sits_where_an_instrument_tracks_name_does() {
 #[test]
 fn a_tempo_clip_is_the_daw_accent_in_the_row() {
     let (mut app, ctx) = app_with_track();
-    let clip = tempo_clip(&mut app, AutomationClipKind::Tempo, 50.0);
+    let clip = tempo_clip(&mut app, TEMPO_CLIP, 50.0);
     place(&mut app, clip, 0.0);
     let accent = crate::theme::palette().daw_accent;
     let drawn = shapes(&mut app, &ctx);

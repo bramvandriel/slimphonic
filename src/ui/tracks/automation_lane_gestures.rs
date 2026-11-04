@@ -298,14 +298,20 @@ impl Lane<'_> {
         let current = menu.clip_id.and_then(|clip_id| {
             let clip = self.geo.library.iter().find(|c| c.id == clip_id)?;
             let point = clip.points.iter().find(|p| p.id == menu.point_id)?;
-            Some((clip_id, point.value, clip.kind))
+            Some((clip_id, point.value, clip.domain, clip.mode))
         });
-        let Some((clip_id, value, kind)) = current else {
+        let Some((clip_id, value, domain, mode)) = current else {
             ctx.memory_mut(|m| m.data.remove::<PointMenu>(key));
             return;
         };
         let point_id = menu.point_id;
-        let outcome = draw_point_menu(ctx, key, &mut menu, value, &EditorProfile::of(kind).axis());
+        let outcome = draw_point_menu(
+            ctx,
+            key,
+            &mut menu,
+            value,
+            &EditorProfile::of(domain, mode).axis(),
+        );
         if outcome == PointMenuOutcome::Open {
             ctx.memory_mut(|m| m.data.insert_temp(key, menu));
             return;
@@ -470,13 +476,14 @@ impl Lane<'_> {
                     return;
                 };
                 let clip_id = inst.clip_id;
-                let kind = self
-                    .geo
-                    .library
-                    .iter()
-                    .find(|c| c.id == clip_id)
-                    .map_or(crate::automation::AutomationClipKind::Knob, |c| c.kind);
-                let value = crate::ui::editor_profile::EditorProfile::of(kind)
+                let (domain, mode) = self.geo.library.iter().find(|c| c.id == clip_id).map_or(
+                    (
+                        crate::automation::ClipDomain::Knob,
+                        crate::automation::ClipMode::Absolute,
+                    ),
+                    |c| (c.domain, c.mode),
+                );
+                let value = crate::ui::editor_profile::EditorProfile::of(domain, mode)
                     .axis()
                     .snap(map.y_to_value(pos.y), g.snap);
                 out.push(LaneAction::Point(if value_only {

@@ -285,7 +285,7 @@ impl SlimphonicApp {
         let is_tempo = |app: &Self, id: u64| {
             app.automation_library
                 .iter()
-                .any(|c| c.id == id && c.kind != crate::automation::AutomationClipKind::Knob)
+                .any(|c| c.id == id && c.is_tempo())
         };
         let (tempo_ids, knob_ids): (Vec<u64>, Vec<u64>) = sorted_automation_ids
             .iter()
@@ -336,7 +336,7 @@ impl SlimphonicApp {
                 let is_selected = self.browser_selection.automation_clip == Some(clip_id);
                 let response = selectable_row(ui, is_selected, self.browser_active, |ui| {
                     let adjustment = self.automation_library.iter().any(|c| {
-                        c.id == clip_id && c.kind == crate::automation::AutomationClipKind::Adjustment
+                        c.id == clip_id && c.is_adjustment()
                     });
                     let shown = if adjustment { format!("{name} (adj)") } else { name.clone() };
                     truncating_label(ui, &shown, egui::Sense::click_and_drag())

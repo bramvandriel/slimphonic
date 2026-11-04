@@ -823,17 +823,26 @@ impl SlimphonicApp {
 
         for ald in project_file.automation_library {
             self.ids.raise_automation_clip_past(ald.id);
-            let Some(kind) = automation::AutomationClipKind::from_project_str(&ald.kind) else {
+            let domain = ald
+                .domain
+                .as_deref()
+                .and_then(automation::ClipDomain::from_project_str);
+            let mode = ald
+                .mode
+                .as_deref()
+                .and_then(automation::ClipMode::from_project_str);
+            let (Some(domain), Some(mode)) = (domain, mode) else {
                 warnings.push(format!(
-                    "automation clip {:?}: unknown kind {:?}; the clip and its placements were dropped",
-                    ald.name, ald.kind
+                    "automation clip {:?}: no clip mode (saved by an older version), dropped \
+                     with its placements",
+                    ald.name
                 ));
                 continue;
             };
-            if kind != automation::AutomationClipKind::Knob && ald.generator.is_some() {
+            if domain != automation::ClipDomain::Knob && ald.generator.is_some() {
                 warnings.push(format!(
                     "{} clip {:?} carried an LFO-macher; the clip and its placements were dropped",
-                    kind.project_str(),
+                    domain.project_str(),
                     ald.name
                 ));
                 continue;
@@ -848,7 +857,7 @@ impl SlimphonicApp {
                         return None;
                     }
                     // A tempo axis ends at its 0 and 100; a knob's value is the plugin's to clamp.
-                    let value = if kind == automation::AutomationClipKind::Knob {
+                    let value = if domain == automation::ClipDomain::Knob {
                         p.value
                     } else {
                         p.value.clamp(0.0, 100.0)
@@ -917,7 +926,8 @@ impl SlimphonicApp {
                     clip
                 }
             };
-            clip.kind = kind;
+            clip.domain = domain;
+            clip.mode = mode;
             self.automation_library.push(clip);
         }
 
@@ -1507,7 +1517,7 @@ impl SlimphonicApp {
                 );
                 continue;
             };
-            if !clip.kind.fits(&LaneOwner::TempoRow) {
+            if !clip.fits(&LaneOwner::TempoRow) {
                 warnings.push(format!(
                     "tempo row: a knob clip ({:?}) cannot sit on the tempo row; its placement \
                      was dropped",
@@ -1529,14 +1539,14 @@ impl SlimphonicApp {
     }
 
     /// Drops the placements on track and MIDI-clip lanes whose clip is a tempo or adjustment
-    /// clip (`AutomationClipKind::fits`): a hand-edited file can name one there.
+    /// clip (`automation::clip_fits`): a hand-edited file can name one there.
     fn drop_misplaced_automation(&mut self, warnings: &mut LoadWarnings) {
         let library = &self.automation_library;
         let misplaced = |inst: &AutomationClipInstance, owner: LaneOwner| {
             library
                 .iter()
                 .find(|c| c.id == inst.clip_id)
-                .is_some_and(|c| !c.kind.fits(&owner))
+                .is_some_and(|c| !c.fits(&owner))
         };
         let mut dropped = 0;
         for (idx, track) in self.tracks.iter_mut().enumerate() {
@@ -1921,7 +1931,8 @@ impl SlimphonicApp {
             .map(|clip| project::AutomationLibraryData {
                 id: clip.id,
                 name: clip.name.clone(),
-                kind: clip.kind.project_str().to_string(),
+                domain: Some(clip.domain.project_str().to_string()),
+                mode: Some(clip.mode.project_str().to_string()),
                 // A generated clip's points are a stub, re-rendered on load.
                 points: clip
                     .editable_points()
@@ -2572,3 +2583,6 @@ mod sample_clip_fields_tests;
 
 #[cfg(test)]
 mod tempo_range_tests;
+
+#[cfg(test)]
+mod clip_mode_tests;
