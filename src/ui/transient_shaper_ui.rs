@@ -408,7 +408,7 @@ fn probe_controls() -> Vec<effects::EffectControl> {
         ("Drive", 0.0, 100.0, 0.0),
         ("Mix", 0.0, 100.0, 100.0),
         ("Output", -12.0, 12.0, 0.0),
-        ("Auto level", 0.0, 1.0, 1.0),
+        ("Auto level", 0.0, 1.0, 0.0),
         ("Ceiling", 0.0, 1.0, 0.0),
     ])
 }

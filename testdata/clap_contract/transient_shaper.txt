@@ -44,8 +44,8 @@ params 14
   #11 id=11 name="Output" module="" min=-12.0 max=12.0 default=0.0 flags=0x20 value=0.0
      text min/default/max: "-12.0 dB" / "+0.0 dB" / "+12.0 dB"
      text_to_value(text(default)) = 0.0
-  #12 id=12 name="Auto level" module="" min=0.0 max=1.0 default=1.0 flags=0x21 value=1.0
-     text min/default/max: "Off" / "On" / "On"
+  #12 id=12 name="Auto level" module="" min=0.0 max=1.0 default=0.0 flags=0x21 value=0.0
+     text min/default/max: "Off" / "Off" / "On"
      text_to_value(text(default)) = <refused>
   #13 id=13 name="Ceiling" module="" min=0.0 max=1.0 default=0.0 flags=0x21 value=0.0
      text min/default/max: "Off" / "Off" / "On"
@@ -54,11 +54,11 @@ state_default 120 bytes
     534e525401000000000000000000000000000000000000000000000000000000
     00000000000008400000000000c0624000000000000000000000000000000000
     0000000000c062400000000000004e4000000000000000000000000000005940
-    0000000000000000000000000000f03f0000000000000000
+    000000000000000000000000000000000000000000000000
 state_after_first_min_last_max 120 bytes
     534e52540100000000000000000059c000000000000000000000000000000000
     00000000000008400000000000c0624000000000000000000000000000000000
     0000000000c062400000000000004e4000000000000000000000000000005940
-    0000000000000000000000000000f03f000000000000f03f
+    00000000000000000000000000000000000000000000f03f
 process(silence) 1
 process(silence) after reset 1

@@ -55,7 +55,7 @@ static PARAM_SPECS: [ParamSpec; PARAM_COUNT as usize] = [
     ParamSpec::new("Drive", 0.0, 100.0, 0.0),
     ParamSpec::new("Mix", 0.0, 100.0, 100.0),
     ParamSpec::new("Output", -12.0, 12.0, 0.0),
-    ParamSpec::new("Auto level", 0.0, 1.0, 1.0).stepped(),
+    ParamSpec::new("Auto level", 0.0, 1.0, 0.0).stepped(),
     ParamSpec::new("Ceiling", 0.0, 1.0, 0.0).stepped(),
 ];
 

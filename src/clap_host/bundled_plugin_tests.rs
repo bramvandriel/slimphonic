@@ -150,6 +150,19 @@ fn every_bundled_effect_loads_and_exposes_its_declared_parameters() {
                 info.name
             );
         }
+        // Bram (2026-11-04): an automatic gain is never on by default.
+        for c in &controls {
+            let lower = c.name().to_lowercase();
+            if lower.contains("auto") && (lower.contains("gain") || lower.contains("level")) {
+                assert_eq!(
+                    c.default(),
+                    c.min(),
+                    "{}: {} is on by default",
+                    info.name,
+                    c.name()
+                );
+            }
+        }
     }
 }
 
