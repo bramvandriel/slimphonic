@@ -707,17 +707,24 @@ impl SlimphonicApp {
             // shows the tempo at the playhead instead.
             let (at_playhead, editing) = (self.tempo_field_value(), self.tempo_row.field_editing);
             let mut start = self.tempo_bpm;
+            let width = tempo_field_width(ui);
             let response = crate::ui::widgets::flat_field(ui, |ui| {
+                ui.spacing_mut().interact_size.x = width;
+                // The text being edited keeps every decimal, so committing it unchanged
+                // writes the stored tempo back as it was; at rest one decimal is shown.
+                // The id read before the memory closure: nothing of `ui` or `ctx` inside it.
+                let field_id = ui.next_auto_id();
+                let focused = ui.memory(|m| m.has_focus(field_id));
                 ui.add(
                     egui::DragValue::new(&mut start)
                         .speed(0.5)
                         .range(crate::time::TEMPO_RANGE)
                         .custom_formatter(move |v, _| {
-                            crate::app_tempo_menu::trimmed_bpm(if editing {
-                                v as f32
+                            if focused || editing {
+                                crate::app_tempo_menu::trimmed_bpm(v as f32)
                             } else {
-                                at_playhead
-                            })
+                                tempo_field_text(at_playhead)
+                            }
                         })
                         // A typed value commits once, not per keystroke.
                         .update_while_editing(false)
@@ -736,8 +743,11 @@ impl SlimphonicApp {
             response
         } else {
             // A label that still senses clicks, so the menu opens from it.
-            ui.add(
-                egui::Label::new(format!("{:.2} BPM", self.tempo_bpm)).sense(egui::Sense::click()),
+            let width = tempo_field_width(ui);
+            ui.add_sized(
+                [width, ui.spacing().interact_size.y],
+                egui::Label::new(format!("{} BPM", tempo_field_text(self.tempo_bpm)))
+                    .sense(egui::Sense::click()),
             )
         };
         let editable = view.editable;
@@ -1688,6 +1698,21 @@ fn tempo_menu_entry(ui: &mut egui::Ui, label: &str) -> bool {
 /// newly open on `frame`: it wasn't drawn on the frame before.
 fn submenu_just_opened(last_seen: Option<u64>, frame: u64) -> bool {
     last_seen.is_none_or(|seen| seen + 1 < frame)
+}
+
+/// The tempo as the field shows it at rest: always one decimal, so the width holds still.
+fn tempo_field_text(bpm: f32) -> String {
+    // Halves round up (120.25 -> 120.3); `{:.1}` alone ties to even.
+    format!("{:.1}", (bpm * 10.0).round() / 10.0) // not song time: display rounding
+}
+
+/// One width for the tempo field, measured from the widest text it can show.
+fn tempo_field_width(ui: &egui::Ui) -> f32 {
+    let widest = format!("{} BPM", tempo_field_text(*crate::time::TEMPO_RANGE.end()));
+    let font = egui::TextStyle::Button.resolve(ui.style());
+    let color = ui.visuals().text_color();
+    let text = ui.fonts(|f| f.layout_no_wrap(widest, font, color).size().x);
+    text + 2.0 * ui.spacing().button_padding.x
 }
 
 #[cfg(test)]
@@ -2653,5 +2678,86 @@ mod workers_text_tests {
         );
         assert!(!workers_text(0, 0).1);
         assert!(workers_text(0, 0).0.starts_with("no workers"));
+    }
+}
+
+#[cfg(test)]
+mod tempo_field_tests {
+    use crate::SlimphonicApp;
+    use eframe::egui;
+
+    /// One frame of the field alone: its rect and every string painted.
+    fn frame(
+        ctx: &egui::Context,
+        app: &mut SlimphonicApp,
+        events: Vec<egui::Event>,
+    ) -> (egui::Rect, String) {
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1200.0, 800.0),
+            )),
+            events,
+            ..Default::default()
+        };
+        let mut rect = egui::Rect::NOTHING;
+        let output = ctx.run(input, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                rect = ui.horizontal(|ui| app.draw_tempo_field(ui)).response.rect;
+            });
+        });
+        let mut text = String::new();
+        for clipped in &output.shapes {
+            if let egui::epaint::Shape::Text(t) = &clipped.shape {
+                text.push_str(t.galley.text());
+            }
+        }
+        (rect, text)
+    }
+
+    #[test]
+    fn the_tempo_field_keeps_one_width_at_any_tempo() {
+        let ctx = crate::fonts::context();
+        let mut app = SlimphonicApp::new(ctx.clone(), None, None);
+        let mut widths = Vec::new();
+        for bpm in [40.0, 120.25, 300.0] {
+            app.tempo_bpm = bpm;
+            frame(&ctx, &mut app, Vec::new());
+            widths.push(frame(&ctx, &mut app, Vec::new()).0.width());
+        }
+        assert!(widths[0] > 20.0, "{widths:?}");
+        assert!(
+            widths.iter().all(|w| (w - widths[0]).abs() < 0.5),
+            "{widths:?}"
+        );
+    }
+
+    #[test]
+    fn the_tempo_field_shows_one_decimal_and_focus_alone_keeps_the_tempo() {
+        let ctx = crate::fonts::context();
+        let mut app = SlimphonicApp::new(ctx.clone(), None, None);
+        app.tempo_bpm = 120.25;
+        frame(&ctx, &mut app, Vec::new());
+        let (rect, text) = frame(&ctx, &mut app, Vec::new());
+        assert!(text.contains("120.3 BPM"), "{text:?}");
+        let click = |ctx: &egui::Context, app: &mut SlimphonicApp, pos: egui::Pos2| {
+            let button = |pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            frame(ctx, app, vec![egui::Event::PointerMoved(pos)]);
+            frame(ctx, app, vec![button(true)]);
+            frame(ctx, app, vec![button(false)]);
+        };
+        click(&ctx, &mut app, rect.center());
+        frame(&ctx, &mut app, Vec::new());
+        assert!(ctx.memory(|m| m.focused()).is_some(), "the field has focus");
+        frame(&ctx, &mut app, Vec::new());
+        click(&ctx, &mut app, egui::pos2(900.0, 700.0));
+        frame(&ctx, &mut app, Vec::new());
+        assert!(ctx.memory(|m| m.focused()).is_none(), "focus left");
+        assert_eq!(app.tempo_bpm, 120.25);
     }
 }

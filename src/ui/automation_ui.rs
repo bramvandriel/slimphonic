@@ -242,6 +242,12 @@ fn changed_name(typed: &str, name: &str) -> Option<String> {
     (!typed.is_empty() && typed != name).then(|| typed.to_string())
 }
 
+/// The frame of both the value axis and the grid: the same vertical margin, so the two
+/// rects span the same y range and the top and bottom labels have room to show whole.
+fn axis_frame() -> egui::Frame {
+    egui::Frame::none().inner_margin(egui::Margin::symmetric(0.0, 8.0))
+}
+
 /// One clip's editor panel: the piano roll's toolbar (name, Grid/Snap,
 /// undo/redo), the beat grid, the curve and point/tension editing.
 /// Returns a name typed into the Name field, for the caller to commit.
@@ -328,7 +334,7 @@ fn draw_automation_clip_editor(
     egui::SidePanel::left("automation_value_axis")
         .exact_width(VALUE_AXIS_WIDTH)
         .resizable(false)
-        .frame(egui::Frame::none())
+        .frame(axis_frame())
         .show_inside(ui, |ui| {
             let (rect, _) = ui.allocate_exact_size(ui.available_size(), egui::Sense::hover());
             let painter = ui.painter();
@@ -344,57 +350,59 @@ fn draw_automation_clip_editor(
             }
         });
 
-    egui::CentralPanel::default().show_inside(ui, |ui| {
-        let view = TimelineView::new(clip.visible_bars, clip.scroll_beats, beats_per_bar);
-        let (grid_rect, _) = ui.allocate_exact_size(ui.available_size(), egui::Sense::hover());
-        let painter = ui.painter();
-        painter.rect_filled(grid_rect, 0.0, ui.visuals().extreme_bg_color);
-        // The value grid (the profile's lines), the midline brightest and the edges
-        // next, so the eye finds 50 % first. A knob's values snap to these lines too.
-        for pct in profile.grid_lines() {
-            let y = grid_rect.bottom() - pct / 100.0 * grid_rect.height();
-            let stroke = if pct == 50.0 {
-                ui.visuals().text_color()
-            } else if pct == 0.0 || pct == 100.0 {
-                ui.visuals().weak_text_color()
-            } else {
-                ui.visuals().weak_text_color().gamma_multiply(0.35)
-            };
-            painter.hline(grid_rect.x_range(), y, egui::Stroke::new(1.0_f32, stroke));
-        }
-        // The same subdivision/beat/bar grid the piano roll draws, so the
-        // snap grid is visible.
-        draw_beat_grid(
-            &painter.with_clip_rect(grid_rect),
-            grid_rect,
-            &view,
-            total_bars.ceil() as u32,
-            crate::time_signature::TimeSignature::COMMON,
-            clip.grid_division,
-            ui.visuals(),
-        );
-        // The clip's own end, past which there's nothing to edit.
-        let end_x = view.beat_to_x(grid_rect, clip.length_beats);
-        if end_x < grid_rect.right() {
-            painter.rect_filled(
-                egui::Rect::from_x_y_ranges(end_x..=grid_rect.right(), grid_rect.y_range()),
-                0.0,
-                egui::Color32::from_black_alpha(90),
+    egui::CentralPanel::default()
+        .frame(axis_frame())
+        .show_inside(ui, |ui| {
+            let view = TimelineView::new(clip.visible_bars, clip.scroll_beats, beats_per_bar);
+            let (grid_rect, _) = ui.allocate_exact_size(ui.available_size(), egui::Sense::hover());
+            let painter = ui.painter();
+            painter.rect_filled(grid_rect, 0.0, ui.visuals().extreme_bg_color);
+            // The value grid (the profile's lines), the midline brightest and the edges
+            // next, so the eye finds 50 % first. A knob's values snap to these lines too.
+            for pct in profile.grid_lines() {
+                let y = grid_rect.bottom() - pct / 100.0 * grid_rect.height();
+                let stroke = if pct == 50.0 {
+                    ui.visuals().text_color()
+                } else if pct == 0.0 || pct == 100.0 {
+                    ui.visuals().weak_text_color()
+                } else {
+                    ui.visuals().weak_text_color().gamma_multiply(0.35)
+                };
+                painter.hline(grid_rect.x_range(), y, egui::Stroke::new(1.0_f32, stroke));
+            }
+            // The same subdivision/beat/bar grid the piano roll draws, so the
+            // snap grid is visible.
+            draw_beat_grid(
+                &painter.with_clip_rect(grid_rect),
+                grid_rect,
+                &view,
+                total_bars.ceil() as u32,
+                crate::time_signature::TimeSignature::COMMON,
+                clip.grid_division,
+                ui.visuals(),
             );
-        }
+            // The clip's own end, past which there's nothing to edit.
+            let end_x = view.beat_to_x(grid_rect, clip.length_beats);
+            if end_x < grid_rect.right() {
+                painter.rect_filled(
+                    egui::Rect::from_x_y_ranges(end_x..=grid_rect.right(), grid_rect.y_range()),
+                    0.0,
+                    egui::Color32::from_black_alpha(90),
+                );
+            }
 
-        let value_to_y =
-            |v: f32| grid_rect.bottom() - (v / 100.0).clamp(0.0, 1.0) * grid_rect.height();
-        let y_to_value = |y: f32| {
-            ((grid_rect.bottom() - y) / grid_rect.height().max(1.0) * 100.0).clamp(0.0, 100.0)
-        };
-        let beat_to_x = |t: f32| view.beat_to_x(grid_rect, t);
-        paint_curve(painter, &clip.points, &beat_to_x, &value_to_y);
+            let value_to_y =
+                |v: f32| grid_rect.bottom() - (v / 100.0).clamp(0.0, 1.0) * grid_rect.height();
+            let y_to_value = |y: f32| {
+                ((grid_rect.bottom() - y) / grid_rect.height().max(1.0) * 100.0).clamp(0.0, 100.0)
+            };
+            let beat_to_x = |t: f32| view.beat_to_x(grid_rect, t);
+            paint_curve(painter, &clip.points, &beat_to_x, &value_to_y);
 
-        handle_point_and_curve_interaction(
-            ui, grid_rect, &view, clip, snap, value_to_y, y_to_value,
-        );
-    });
+            handle_point_and_curve_interaction(
+                ui, grid_rect, &view, clip, snap, value_to_y, y_to_value,
+            );
+        });
     renamed
 }
 
@@ -2027,5 +2035,57 @@ mod tests {
         assert_ne!(renamed, taken, "made unique");
         app.undo();
         assert_eq!(name(&app, first), first_name);
+    }
+
+    /// Every value label sits on its grid line, and the 0 % and 100 % labels are whole
+    /// inside the window instead of clipped at the panel's edges.
+    #[test]
+    fn each_axis_label_sits_on_its_grid_line_and_the_end_labels_show_whole() {
+        let ctx = crate::fonts::context();
+        let mut app = SlimphonicApp::new(ctx.clone(), None, None);
+        let id = app.create_automation_clip(4.0);
+        app.automation_library
+            .iter_mut()
+            .for_each(|c| c.show_editor = c.id == id);
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 800.0));
+        let mut labels = Vec::new();
+        let mut lines = Vec::new();
+        for _ in 0..3 {
+            let input = egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            };
+            let output = ctx.run(input, |ctx| app.draw_automation_editor_windows(ctx));
+            labels.clear();
+            lines.clear();
+            for clipped in &output.shapes {
+                match &clipped.shape {
+                    egui::epaint::Shape::Text(t) if t.galley.text().ends_with('%') => {
+                        let rect = t.galley.rect.translate(t.pos.to_vec2());
+                        labels.push((t.galley.text().to_string(), rect, clipped.clip_rect));
+                    }
+                    egui::epaint::Shape::LineSegment { points, .. }
+                        if points[0].y == points[1].y
+                            && (points[1].x - points[0].x).abs() > 100.0 =>
+                    {
+                        lines.push(points[0].y)
+                    }
+                    _ => {}
+                }
+            }
+        }
+        assert_eq!(labels.len(), 6, "{labels:?}");
+        for (text, rect, clip) in &labels {
+            assert!(
+                lines.iter().any(|y| (y - rect.center().y).abs() < 0.5),
+                "{text} at {} has no grid line in {lines:?}",
+                rect.center().y
+            );
+            assert!(screen.contains_rect(*rect), "{text} outside the window");
+            assert!(
+                clip.contains_rect(*rect),
+                "{text} clipped: {rect:?} {clip:?}"
+            );
+        }
     }
 }
