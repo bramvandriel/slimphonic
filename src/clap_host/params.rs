@@ -3,6 +3,16 @@
 
 use super::*;
 
+/// Param `index`'s cookie from `get_info`, null past the end.
+pub(super) fn param_cookie(
+    cookies: &[std::sync::atomic::AtomicPtr<std::ffi::c_void>],
+    index: usize,
+) -> *mut std::ffi::c_void {
+    cookies.get(index).map_or(std::ptr::null_mut(), |c| {
+        c.load(std::sync::atomic::Ordering::Relaxed)
+    })
+}
+
 /// Queues, all at time 0, a `CLAP_EVENT_PARAM_VALUE` for every pending
 /// param and a `PARAM_GESTURE_BEGIN`/`_END` for every gesture edge, each
 /// gesture around its param's value (`ParamMirror::queue_pending`, which
@@ -11,6 +21,7 @@ use super::*;
 pub(super) fn push_param_changes(
     events: &mut EventList,
     param_ids: &[u32],
+    param_cookies: &[std::sync::atomic::AtomicPtr<std::ffi::c_void>],
     params: &ParamMirror,
     in_flight: &mut InFlight,
 ) -> bool {
@@ -28,7 +39,7 @@ pub(super) fn push_param_changes(
                 CLAP_EVENT_PARAM_VALUE,
             ),
             param_id: param_ids[i],
-            cookie: std::ptr::null_mut(),
+            cookie: param_cookie(param_cookies, i),
             note_id: -1,
             port_index: -1,
             channel: -1,
@@ -77,7 +88,14 @@ pub(super) unsafe fn flush_pending_param_changes(
         return;
     }
     events.clear();
-    if !push_param_changes(events, &core.param_ids, params, in_flight) && !force {
+    if !push_param_changes(
+        events,
+        &core.param_ids,
+        &core.param_cookies,
+        params,
+        in_flight,
+    ) && !force
+    {
         return;
     }
     let in_events = ClapInputEvents {
@@ -118,6 +136,7 @@ pub(super) unsafe fn enumerate_params(
     let params_ext = core.params_ext;
     let mut controls = Vec::new();
     let mut param_ids = Vec::new();
+    let mut param_cookies = Vec::new();
     let mut param_atomics: Vec<Arc<AtomicF32>> = Vec::new();
     let mut param_gestures = Vec::new();
     if !params_ext.is_null() {
@@ -142,6 +161,7 @@ pub(super) unsafe fn enumerate_params(
             };
             let atomic = Arc::new(AtomicF32::new(current));
             param_ids.push(param_info.id);
+            param_cookies.push(std::sync::atomic::AtomicPtr::new(param_info.cookie));
             param_atomics.push(atomic.clone());
             let control = EffectControl::new(
                 name,
@@ -156,6 +176,7 @@ pub(super) unsafe fn enumerate_params(
         }
     }
     core.param_ids = param_ids;
+    core.param_cookies = param_cookies;
     (
         ParamMirror::with_gestures(param_atomics, param_gestures),
         controls,

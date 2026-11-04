@@ -82,6 +82,10 @@ pub(crate) struct FakeState {
     pub curve_garbage: AtomicBool,
     /// `start_processing` returns false.
     pub fail_start: AtomicBool,
+    /// Param value events `process` got, and the cookie the last one carried
+    /// (`FAKE_PARAM_COOKIE`'s address if the host sent it back).
+    pub param_value_events: AtomicUsize,
+    pub last_param_cookie: AtomicUsize,
     pub starts: AtomicUsize,
     pub stops: AtomicUsize,
     /// `stop_processing` calls made on the thread that loaded the plugin
@@ -408,6 +412,14 @@ unsafe extern "C" fn process(plugin: *const ClapPlugin, process: *const ClapProc
     let events = &*p.in_events;
     for i in 0..(events.size)(events) {
         let header = &*(events.get)(events, i);
+        if header.space_id == CLAP_CORE_EVENT_SPACE_ID
+            && header.event_type == CLAP_EVENT_PARAM_VALUE
+        {
+            let e = &*(header as *const ClapEventHeader as *const ClapEventParamValue);
+            s.param_value_events.fetch_add(1, Ordering::Relaxed);
+            s.last_param_cookie
+                .store(e.cookie as usize, Ordering::Relaxed);
+        }
         if header.space_id == CLAP_CORE_EVENT_SPACE_ID && s.record_events.load(Ordering::Relaxed) {
             let seen = match header.event_type {
                 CLAP_EVENT_NOTE_ON | CLAP_EVENT_NOTE_OFF => {
@@ -496,6 +508,13 @@ unsafe extern "C" fn tail_get(plugin: *const ClapPlugin) -> u32 {
 }
 static TAIL: ClapPluginTail = ClapPluginTail { get: tail_get };
 
+/// What the fake's one param hands out as its cookie: any stable address.
+static FAKE_PARAM_COOKIE: u8 = 0;
+
+pub(crate) fn fake_param_cookie() -> *mut c_void {
+    &FAKE_PARAM_COOKIE as *const u8 as *mut c_void
+}
+
 unsafe extern "C" fn params_count(_: *const ClapPlugin) -> u32 {
     1
 }
@@ -510,7 +529,7 @@ unsafe extern "C" fn params_get_info(
     let info = &mut *info;
     info.id = 0;
     info.flags = CLAP_PARAM_IS_AUTOMATABLE;
-    info.cookie = std::ptr::null_mut();
+    info.cookie = fake_param_cookie();
     info.name[0] = b'P' as c_char;
     info.name[1] = 0;
     info.module[0] = 0;

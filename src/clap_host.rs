@@ -81,6 +81,8 @@ mod live_host_ext_tests;
 #[cfg(test)]
 mod note_expression_tests;
 #[cfg(test)]
+mod param_cookie_tests;
+#[cfg(test)]
 mod posix_fd_tests;
 #[cfg(test)]
 mod state_dirty_tests;
@@ -266,6 +268,7 @@ mod plugin_param_drift_tests {
         assert!(push_param_changes(
             &mut events,
             &[7],
+            &[],
             &params,
             &mut in_flight
         ));
@@ -291,7 +294,7 @@ mod plugin_param_drift_tests {
         );
         events.clear();
         assert!(
-            !push_param_changes(&mut events, &[7], &params, &mut in_flight),
+            !push_param_changes(&mut events, &[7], &[], &params, &mut in_flight),
             "delivered once"
         );
     }
@@ -318,6 +321,7 @@ mod plugin_param_drift_tests {
             assert!(push_param_changes(
                 &mut events,
                 &[7],
+                &[],
                 &params,
                 &mut in_flight
             ));

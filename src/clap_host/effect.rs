@@ -166,6 +166,7 @@ impl Effect for ClapEffect {
         push_param_changes(
             &mut self.pending_events,
             &self.core.param_ids,
+            &self.core.param_cookies,
             &self.params,
             &mut self.in_flight,
         );

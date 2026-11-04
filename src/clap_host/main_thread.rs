@@ -530,6 +530,11 @@ impl ClapMainThread {
                 let Some(index) = self.dirty_params.index_of(info.id) else {
                     continue;
                 };
+                // A rescan may hand out new cookies (the old ones are void after
+                // `RESCAN_ALL`); events from the next block on carry these.
+                if let Some(cookie) = self.core.param_cookies.get(index) {
+                    cookie.store(info.cookie, std::sync::atomic::Ordering::Relaxed);
+                }
                 if let Some(control) = controls.get(index) {
                     control.set_info(
                         &c_char_array_to_string(&info.name),

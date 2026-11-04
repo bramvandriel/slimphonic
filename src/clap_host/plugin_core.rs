@@ -120,6 +120,13 @@ pub(crate) struct ClapPluginCore {
     /// The real CLAP id of each param, by index (ids need not be
     /// positional).
     pub(super) param_ids: Vec<u32>,
+    /// Each param's `clap_param_info.cookie`, by index, sent back in every
+    /// event that addresses it. The spec lets a host send null, and says a
+    /// plugin must cope, but some do not: Charlatan 3 crashes on its first
+    /// param event with a null cookie (2026-11-04). Atomic because a
+    /// `RESCAN_INFO` re-read (main thread) refreshes them while the audio
+    /// half reads them.
+    pub(super) param_cookies: Vec<std::sync::atomic::AtomicPtr<std::ffi::c_void>>,
     latency_ext: Option<*const ClapPluginLatency>,
     tail_ext: Option<*const ClapPluginTail>,
     /// `clap.render`, `None` for a plugin that doesn't care.
@@ -633,7 +640,7 @@ impl ClapPluginCore {
                 flags: 0,
             },
             param_id: self.param_ids[index],
-            cookie: std::ptr::null_mut(),
+            cookie: super::params::param_cookie(&self.param_cookies, index),
             note_id: -1,
             port_index: -1,
             channel: -1,
@@ -793,6 +800,7 @@ pub(super) unsafe fn create_and_activate(
         plugin_ptr,
         params_ext,
         param_ids: Vec::new(),
+        param_cookies: Vec::new(),
         latency_ext: query_ext(plugin, plugin_ptr, CLAP_EXT_LATENCY),
         tail_ext: query_ext(plugin, plugin_ptr, CLAP_EXT_TAIL),
         render_ext: query_ext(plugin, plugin_ptr, CLAP_EXT_RENDER),
