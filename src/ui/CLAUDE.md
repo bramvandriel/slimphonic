@@ -166,7 +166,7 @@ Paths are relative to `src/`.
 | `ui/tracks/central_panel_smoke_tests/lane_clicks_and_fades.rs` | Test-only: empty-lane clicks and the browser tab, mute/group row painting, rename keys, fade and stretch handles. |
 | `ui/tracks/central_panel_smoke_tests/layout_drops_and_row_drag.rs` | Test-only: separator and zone layout, drops onto lanes, input knobs, row multi-selection and row drags. |
 | `ui/tracks/central_panel_smoke_tests/placements_and_menus.rs` | Test-only: placement delete/erase/menu gestures and the name menus. |
-| `ui/tracks/tempo_row_tests.rs` | Test-only: the tempo row through real frames: appearing, height buttons, alignment with the Mixer, double-click, Ctrl+drag, drops, the drawn lines. |
+| `ui/tracks/tempo_row_tests.rs` | Test-only: the tempo row through real frames: visibility, height buttons, alignment with the Mixer, double-click, Ctrl+drag, drops, the drawn lines. |
 | `ui/tracks/automation_lane_gestures_tests.rs` | Test-only: the shared automation-lane gestures through real input, the piano roll's lane included (Ctrl+drag copy, trims, same actions as the Tracks lane). |
 | `ui/tracks/crossfade_drawing_tests.rs` | Test-only: the complement fade drawn under an overlapping clip. |
 | `ui/tracks/groovebox_pattern_wins_tests.rs` | Test-only: a Groovebox track's clips draw dimmed while its Play runs. |
@@ -225,7 +225,7 @@ conversation, not ad hoc descriptions like "the left panel":
   so they don't crowd it; the master clip's own oversampling factor,
   a third control that used to live here too, is no longer user-
   facing — `audio::default_oversampling_factor` alone decides it now,
-  keyed off the project's sample rate), the **tempo field** (stopped it shows the tempo at the playhead without adjustments, playing the tempo heard; an edit always changes the start tempo, and the Status bar says so when a tempo clip sets the tempo at the playhead; only a start-tempo edit asks to restretch) whose right-click menu (`draw_tempo_menu`, `app_tempo_menu.rs`) adds the presets "Add tempo change", "Add ritardando", "Add accelerando" and "Add fermata" to the tempo row (loop range, else last bar), "Tap" (the menu stays open; `tempo_tap.rs`) and "Show/Hide tempo row" above the sync entries, and the **Controls** dialog
+  keyed off the project's sample rate), the **tempo field** (stopped it shows the tempo at the playhead without adjustments, playing the tempo heard; an edit always changes the start tempo, and the Status bar says so when a tempo clip sets the tempo at the playhead; only a start-tempo edit asks to restretch) whose right-click menu (`draw_tempo_menu`, `app_tempo_menu.rs`) has "Tap" (the menu stays open; `tempo_tap.rs`) and the checkable "Show tempo row" above the sync entries, and the **Controls** dialog
   (`ui/controls_ui.rs`: the control scheme's preset row and five choices,
   `plans/20261019.ControlSchemes.md`; its pills are tight, the preset row's
   first preset is called "Default", and all three Alt pills are greyed with one
@@ -343,10 +343,11 @@ conversation, not ad hoc descriptions like "the left panel":
   undo step; the clip's edge still crops. The Play menu's "Declick clip edges" switch is the
   project option for the 3 ms edge ramp.
   The **Tempo row** (`ui/tracks/tempo_row.rs`, plan `20261101.TempoEffects.md`) sits between the ruler
-  and the first track, outside `tracks`: it shows while it holds a tempo or adjustment clip, or empty
-  while `TempoRowState::show_empty` is set or such a clip is carried from the Browser (the drop target).
-  Its header has only the name and one round button, "-" (Standard to the thin collapsed height) or "+"
-  (back); it is never hidden while it has clips. Its height and the ruler's come from
+  and the first track, outside `tracks`: it shows only while `TempoRowState::shown` is set
+  (the tempo menu's "Show tempo row"), empty or not; hidden, it is no drop target and takes part in
+  nothing. Its header has only the word "Tempo" (`header::draw_tempo_label`: an inert, unlit name
+  pill, so it sits where an Instrument track's name does) and one round button, "-" (Standard to the
+  thin collapsed height) or "+" (back). Its height and the ruler's come from
   `track_layout::timeline_header_height`, read by this pane and the Mixer's stand-in row, so the track rows
   stay aligned. The lane is `automation_lane_gestures` with `LaneOwner::TempoRow` (double-click on empty
   lane makes a one-bar tempo clip at the tempo there and opens its editor, discarded if closed untouched;

@@ -10,7 +10,7 @@ comment and its public items. "Area" is the document to read before changing it.
 |---|---|---|
 | `app_automation.rs` | Automation clip/instance lifecycle (track-bound and clip-bound), the LFO-macher's clips (creating one, `refresh_generated_automation` setting the render tempo, `grow_instances_to_minimum`, `apply_lfo_edits`) and resolving both into the audio thread's flattened shapes each frame. | `docs/session-model.md` |
 | `app_tempo_row.rs` | The tempo row in the session: `song_map()` (the row compiled around the start tempo, cached), `placed_tempo_row`, `refresh_tempo_row` and the placement rule (`clip_fits`, `place_automation_instance`). | `docs/session-model.md` |
-| `app_tempo_menu.rs` | What the tempo field's menu and the start-tempo triangle do: the presets on the tempo row (`TempoPreset`, `add_tempo_preset`), Tap (`tap_tempo`), the field's stopped/playing value and start-tempo edit, and the restretch question of start-tempo edits only. | `docs/session-model.md` |
+| `app_tempo_menu.rs` | What the tempo field's menu and the start-tempo triangle do: Tap (`tap_tempo`), the field's stopped/playing value and start-tempo edit, and the restretch question of start-tempo edits only. | `docs/session-model.md` |
 | `app_state.rs` | The `SlimphonicApp` state groups (`app_state/`): `Takes`, `ComputerKeys`, `Renames`, `Dialogs`, `PerfReadouts`, `SaveState`, `IdCounters`, `TracksView` and `TrackView` (inside `Track`) so far, one struct per concern. | `docs/session-model.md` |
 | `app_bake.rs` | Bake audio, session side: the track menu's Bake entries, the connections a bake would cut (`bake_casualties_of`; a bake confirms and cleans up), the swap of a track's sound for a sample clip in one undo step. Renders through `app_freeze.rs`'s run. | `docs/session-model.md` |
 | `app_clip_audio.rs` | The clip player's feed: decodes the samples Sample and Recording tracks place (on a worker, at the device rate) and, once a frame, publishes each track's `ClipSchedule` built from `clip_mix`. A stretched clip plays the render for its (sample, ratio), the nearest earlier one until the new one lands. | `docs/session-model.md` |
@@ -147,7 +147,7 @@ Submodules of the same-named file in the table above, unless noted.
 | `app_grouping/` | Tests for grouping and linked automation (`app_grouping.rs`). | `docs/session-model.md` |
 | `app_automation/` | Tests for generated (LFO-macher) automation clips (`app_automation.rs`). | `docs/session-model.md` |
 | `app_tempo_row/` | Tests for the tempo row's session model (`app_tempo_row.rs`). | `docs/session-model.md` |
-| `app_tempo_menu/` | Tests for the tempo menu through real top-bar input: presets, Tap, the field, Show/Hide tempo row. | `docs/session-model.md` |
+| `app_tempo_menu/` | Tests for the tempo menu through real top-bar input: Tap, the field, the Show tempo row toggle. | `docs/session-model.md` |
 | `app_inputs/` | Tests for take alignment (`app_inputs.rs`). | `docs/session-model.md` |
 | `app_midi/` | Tests for clip destinations, generators and device claims (`app_midi.rs`). | `docs/session-model.md` |
 | `app_project_io/` | Tests for project bypass handling (`app_project_io.rs`). | `docs/session-model.md` |

@@ -1,105 +1,13 @@
-//! What the tempo field's menu and the start-tempo triangle do: the presets on the tempo row,
-//! Tap, which tempo the field shows and edits, and when a start-tempo edit asks to restretch.
+//! What the tempo field's menu and the start-tempo triangle do: Tap, which tempo the field shows and edits, and when a start-tempo edit asks to restretch.
 //! The menu itself is drawn in `ui/top_bar.rs`, the triangle in `ui/tracks/tempo_row.rs`.
 
-use crate::app_tempo_row::RowClip;
-use crate::automation::tempo::{evaluate_tempo_row, percent_of_factor};
-use crate::automation::AutomationClipKind;
+use crate::automation::tempo::evaluate_tempo_row;
 use crate::edit_history::GestureEdge;
 use crate::time::TEMPO_RANGE;
 use crate::ui::tracks::StartTempoDrag;
 use crate::SlimphonicApp;
 
-/// A ritardando ends at this factor of the tempo it starts from; an accelerando at its mirror.
-const RITARDANDO_END: f32 = 0.7;
-const ACCELERANDO_END: f32 = 1.3;
-/// A fermata holds its beat at this factor; two stacked make four times as long.
-const FERMATA_FACTOR: f32 = 0.5;
-/// A ritardando eases in: the tempo falls late in the range (tension toward the end).
-const RITARDANDO_TENSION: f32 = 0.5;
-
-/// The entries of the tempo menu that put a clip on the tempo row.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum TempoPreset {
-    TempoChange,
-    Ritardando,
-    Accelerando,
-    Fermata,
-}
-
-impl TempoPreset {
-    pub(crate) const ALL: [TempoPreset; 4] = [
-        Self::TempoChange,
-        Self::Ritardando,
-        Self::Accelerando,
-        Self::Fermata,
-    ];
-
-    pub(crate) fn menu_label(self) -> &'static str {
-        match self {
-            Self::TempoChange => "Add tempo change",
-            Self::Ritardando => "Add ritardando",
-            Self::Accelerando => "Add accelerando",
-            Self::Fermata => "Add fermata",
-        }
-    }
-}
-
 impl SlimphonicApp {
-    /// Where a preset goes: the loop range, else the song's last bar (bar 1 in an empty song),
-    /// as (start beat, length in beats).
-    fn preset_range(&self) -> (f32, f32) {
-        if let Some(range) = self.song_loop.range {
-            return (range.start(), range.end() - range.start());
-        }
-        let bars = self.loop_length_bars();
-        ((bars - 1.0) * self.bar_beats(), self.bar_beats())
-    }
-
-    /// Puts `preset` on the tempo row over [`Self::preset_range`], opened in the editor, as
-    /// one undo step.
-    pub(crate) fn add_tempo_preset(&mut self, preset: TempoPreset) {
-        let (start, length) = self.preset_range();
-        let adjustment = |name, from: f32, to: f32, tension| RowClip {
-            kind: AutomationClipKind::Adjustment,
-            name,
-            start_beat: start,
-            length_beats: length,
-            line: [
-                (percent_of_factor(from), tension),
-                (percent_of_factor(to), 0.0),
-            ],
-            discard_if_untouched: false,
-        };
-        let clip = match preset {
-            TempoPreset::TempoChange => {
-                let percent = self.tempo_clip_percent_at(start);
-                RowClip {
-                    kind: AutomationClipKind::Tempo,
-                    name: "Tempo change",
-                    start_beat: start,
-                    length_beats: length,
-                    line: [(percent, 0.0), (percent, 0.0)],
-                    discard_if_untouched: true,
-                }
-            }
-            TempoPreset::Ritardando => {
-                adjustment("Ritardando", 1.0, RITARDANDO_END, RITARDANDO_TENSION)
-            }
-            TempoPreset::Accelerando => adjustment("Accelerando", 1.0, ACCELERANDO_END, 0.0),
-            TempoPreset::Fermata => {
-                // The range's last beat (all of it when it is shorter than a beat).
-                let beat = length.min(1.0);
-                RowClip {
-                    start_beat: start + length - beat,
-                    length_beats: beat,
-                    ..adjustment("Fermata", FERMATA_FACTOR, FERMATA_FACTOR, 0.0)
-                }
-            }
-        };
-        self.add_row_clip(clip);
-    }
-
     /// The tempo the field shows: stopped, the tempo at the playhead without the adjustments;
     /// playing, the tempo heard with them. The start tempo while the row is empty or a MIDI
     /// clock drives the tempo.

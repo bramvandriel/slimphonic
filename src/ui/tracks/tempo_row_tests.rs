@@ -1,7 +1,7 @@
 //! Test-only: the tempo row in the Tracks pane through real frames and pointer input.
 
 use super::central_panel_smoke_tests::{
-    both_panes, click, click_with, drag_with, frame, key, layout_at, view_of,
+    both_panes, click, click_with, drag_with, frame, key, layout_at, painted_texts, view_of,
 };
 use super::tempo_row::height_button_rect_of;
 use super::*;
@@ -16,6 +16,7 @@ fn app_with_track() -> (SlimphonicApp, egui::Context) {
     app.tempo_bpm = 120.0;
     app.add_track(InstrumentKind::Bus);
     app.selection = crate::Selection::None;
+    app.tempo_row.shown = true;
     (app, crate::fonts::context())
 }
 
@@ -68,25 +69,31 @@ fn shapes(app: &mut SlimphonicApp, ctx: &egui::Context) -> Vec<egui::Shape> {
 }
 
 #[test]
-fn the_row_appears_with_its_first_clip_and_goes_with_its_last() {
+fn only_the_toggle_shows_the_row_and_an_empty_shown_row_stays() {
     let (mut app, ctx) = app_with_track();
+    app.tempo_row.shown = false;
     assert!(layout_at(&mut app, &ctx, 1200.0).tempo_row.is_none());
     let clip = tempo_clip(&mut app, AutomationClipKind::Tempo, 50.0);
-    app.mark_saved();
     place(&mut app, clip, 0.0);
+    assert!(
+        layout_at(&mut app, &ctx, 1200.0).tempo_row.is_none(),
+        "a clip alone does not show the row"
+    );
+    app.set_tempo_row_shown(true);
     assert!(layout_at(&mut app, &ctx, 1200.0).tempo_row.is_some());
     let id = app.tempo_row.instances[0].id;
     app.remove_automation_instance(&LaneOwner::TempoRow, id);
     app.refresh_tempo_row();
-    assert!(layout_at(&mut app, &ctx, 1200.0).tempo_row.is_none());
-    app.undo();
-    assert!(layout_at(&mut app, &ctx, 1200.0).tempo_row.is_some());
+    assert!(
+        layout_at(&mut app, &ctx, 1200.0).tempo_row.is_some(),
+        "the empty row stays"
+    );
 }
 
 #[test]
 fn minus_collapses_the_row_and_plus_restores_it() {
     let (mut app, ctx) = app_with_track();
-    app.tempo_row.show_empty = true;
+    app.tempo_row.shown = true;
     let probe = layout_at(&mut app, &ctx, 1200.0);
     let standard = probe.tempo_row.unwrap();
     assert_eq!(
@@ -116,8 +123,9 @@ fn minus_collapses_the_row_and_plus_restores_it() {
 #[test]
 fn the_rows_below_move_down_by_the_header_height_and_the_mixer_follows() {
     let (mut app, ctx) = app_with_track();
+    app.tempo_row.shown = false;
     let (bare, _) = both_panes(&mut app, &ctx);
-    app.tempo_row.show_empty = true;
+    app.tempo_row.shown = true;
     let (probe, mixer) = both_panes(&mut app, &ctx);
     let spacing = app.tracks_view.track_layout_config.track_spacing;
     let tempo = probe.tempo_row.unwrap();
@@ -132,7 +140,7 @@ fn the_rows_below_move_down_by_the_header_height_and_the_mixer_follows() {
 fn a_double_click_makes_a_one_bar_tempo_clip_at_the_tempo_there_and_closing_it_untouched_discards_it(
 ) {
     let (mut app, ctx) = app_with_track();
-    app.tempo_row.show_empty = true;
+    app.tempo_row.shown = true;
     let probe = layout_at(&mut app, &ctx, 1200.0);
     let at = lane_point(&app, &probe, 9.0);
     click(&mut app, &ctx, at);
@@ -209,7 +217,7 @@ fn a_tempo_clip_dropped_on_the_empty_row_is_placed_and_on_a_track_lane_refused()
     let probe = layout_at(&mut app, &ctx, 1200.0);
     assert!(
         probe.tempo_row.is_some(),
-        "an empty row shows as the target"
+        "an empty shown row is the target"
     );
     let lane = probe.rows[track].1;
     let on_track = egui::pos2(view_of(&app).beat_to_x(lane, 4.0), lane.center().y);
@@ -233,7 +241,7 @@ fn a_tempo_clip_dropped_on_the_empty_row_is_placed_and_on_a_track_lane_refused()
 #[test]
 fn the_start_tempo_is_a_triangle_with_a_dotted_hold_line_at_its_height() {
     let (mut app, ctx) = app_with_track();
-    app.tempo_row.show_empty = true;
+    app.tempo_row.shown = true;
     let probe = layout_at(&mut app, &ctx, 1200.0);
     let lane = lane_of(&probe);
     let y = held_value_y(lane, percent_of_bpm(120.0));
@@ -298,7 +306,7 @@ use crate::automation::tempo::percent_of_factor;
 #[test]
 fn dragging_the_start_tempo_triangle_sets_the_tempo_in_one_undo_step_and_asks_to_restretch() {
     let (mut app, ctx) = app_with_track();
-    app.tempo_row.show_empty = true;
+    app.tempo_row.shown = true;
     let idx = app.add_track(InstrumentKind::Sample);
     let wav = crate::app_samples::sample_clip_instance_tests::temp_wav("triangle", 44100, 88200);
     app.create_sample_instance(idx, &wav, 0.0);
@@ -777,4 +785,73 @@ fn a_row_started_ctrl_set_copy_keeps_the_selection_whatever_the_outcome() {
         assert_eq!(app.tracks[track].automation_instances.len(), made);
         assert_eq!(app.app_undo_stack.len(), depth + usize::from(!frozen));
     }
+}
+
+#[test]
+fn a_hidden_row_is_no_drop_target_even_while_a_tempo_clip_is_dragged() {
+    let (mut app, ctx) = app_with_track();
+    app.tempo_row.shown = false;
+    let clip = tempo_clip(&mut app, AutomationClipKind::Tempo, 50.0);
+    app.dragging = Some(DragPayload::AutomationFromLibrary(clip));
+    assert!(layout_at(&mut app, &ctx, 1200.0).tempo_row.is_none());
+    assert!(app.tempo_row.instances.is_empty());
+}
+
+/// Right button held at `pos` for several frames, as the eraser re-hit-tests every frame.
+fn hold_right_button(app: &mut SlimphonicApp, ctx: &egui::Context, pos: egui::Pos2) {
+    let button = |pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Secondary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    frame(app, ctx, vec![egui::Event::PointerMoved(pos), button(true)]);
+    for _ in 0..4 {
+        frame(app, ctx, Vec::new());
+    }
+    frame(app, ctx, vec![button(false)]);
+}
+
+#[test]
+fn erasing_the_rows_only_clip_with_a_held_right_click_keeps_the_row_and_the_track_below() {
+    crate::settings::with_temp_config_home(|| {
+        let ctx = crate::fonts::context();
+        let mut app = SlimphonicApp::new(ctx.clone(), None, None);
+        let track = app.add_automation_track();
+        let knob = app.create_automation_clip(4.0);
+        app.create_automation_instance(track, knob, 0.0);
+        let clip = tempo_clip(&mut app, AutomationClipKind::Tempo, 50.0);
+        place(&mut app, clip, 0.0);
+        app.tempo_row.shown = true;
+        let probe = layout_at(&mut app, &ctx, 1200.0);
+        let at = lane_point(&app, &probe, 1.0);
+        hold_right_button(&mut app, &ctx, at);
+        assert!(
+            app.tempo_row.instances.is_empty(),
+            "the row's clip is erased"
+        );
+        assert_eq!(
+            app.tracks[track].automation_instances.len(),
+            1,
+            "nothing slides up under the pointer and goes too"
+        );
+        assert!(layout_at(&mut app, &ctx, 1200.0).tempo_row.is_some());
+    });
+}
+
+#[test]
+fn the_tempo_word_sits_where_an_instrument_tracks_name_does() {
+    let ctx = crate::fonts::context();
+    let mut app = SlimphonicApp::new(ctx.clone(), None, None);
+    let idx = app.add_empty_instrument_track();
+    // Same word, same width: the left edges say whether the centres agree.
+    app.tracks[idx].name = "Tempo".to_string();
+    app.tempo_row.shown = true;
+    let words: Vec<f32> = painted_texts(&mut app, &ctx, Vec::new())
+        .into_iter()
+        .filter(|(text, _)| text == "Tempo")
+        .map(|(_, pos)| pos.x)
+        .collect();
+    assert_eq!(words.len(), 2, "{words:?}");
+    assert!((words[0] - words[1]).abs() <= 1.0, "{words:?}");
 }

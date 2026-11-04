@@ -57,7 +57,7 @@ pub struct ProjectFile {
     pub sample_library: Vec<SampleLibraryData>,
     /// Every automation clip in the shared library (knob, tempo and adjustment).
     pub automation_library: Vec<AutomationLibraryData>,
-    /// The tempo row's placements and height, absent without clips (`TempoRowData`).
+    /// The tempo row's placements and height, absent while it is hidden and empty (`TempoRowData`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tempo_row: Option<TempoRowData>,
     /// The Master bus's own Filters & Effects chain — see
@@ -751,9 +751,12 @@ pub struct MidiInstanceData {
 }
 
 /// The tempo row (`app_state::TempoRowState`): its placements of tempo and adjustment clips
-/// from the automation library, and its height. Whether an empty row is shown is not saved.
+/// from the automation library, its height and whether it is shown.
 #[derive(Serialize, Deserialize)]
 pub struct TempoRowData {
+    /// "Show tempo row"; absent: hidden.
+    #[serde(default)]
+    pub shown: bool,
     pub height: TrackHeightData,
     pub instances: Vec<AutomationInstanceData>,
 }

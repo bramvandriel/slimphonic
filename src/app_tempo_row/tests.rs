@@ -203,6 +203,12 @@ fn a_pasted_tempo_clip_goes_to_the_row_and_never_to_the_track_it_was_selected_on
         .unwrap()
         .kind = AutomationClipKind::Tempo;
     assert_eq!(app.copy_selected_clips(), 1);
+    assert_eq!(
+        app.paste_clips_at_playhead(),
+        (0, 1),
+        "a hidden row takes no paste"
+    );
+    app.set_tempo_row_shown(true);
     let (pasted, skipped) = app.paste_clips_at_playhead();
     assert_eq!((pasted, skipped), (1, 0));
     assert_eq!(app.tracks[track].automation_instances.len(), 1);
@@ -246,6 +252,7 @@ fn a_tempo_row_round_trips_through_the_project_file() {
         let slow = adjustment(&mut app, 0.7, 4.0);
         on_row(&mut app, ramp, 4.0);
         on_row(&mut app, slow, 20.0);
+        app.tempo_row.shown = true;
         app.tempo_row.instances[1].placement.length =
             crate::clip_placement::PlacementLength::Pinned(2.0);
         app.tempo_row.height = crate::track_layout::TrackHeight {
@@ -263,6 +270,7 @@ fn a_tempo_row_round_trips_through_the_project_file() {
             "no warnings"
         );
         assert_eq!(reopened.tempo_row.instances.len(), 2);
+        assert!(reopened.tempo_row.shown, "shown is saved");
         let kinds: Vec<AutomationClipKind> = reopened
             .tempo_row
             .instances
@@ -293,11 +301,11 @@ fn a_tempo_row_round_trips_through_the_project_file() {
 }
 
 #[test]
-fn a_project_without_a_row_saves_none_and_an_empty_shown_row_is_not_saved() {
+fn a_project_without_a_row_saves_none_and_a_hidden_empty_row_is_not_saved() {
     crate::settings::with_temp_config_home(|| {
         let dir = scratch_dir("absent");
         let mut app = new_app();
-        app.tempo_row.show_empty = true;
+        app.tempo_row.shown = false;
         app.save_project_as(dir.0.clone()).expect("save");
         let json: serde_json::Value =
             serde_json::from_slice(&std::fs::read(dir.0.join("project.json")).unwrap()).unwrap();
@@ -305,7 +313,6 @@ fn a_project_without_a_row_saves_none_and_an_empty_shown_row_is_not_saved() {
         let mut reopened = new_app();
         reopened.open_project(dir.0.clone()).expect("open");
         assert!(reopened.tempo_row.instances.is_empty());
-        assert!(!reopened.tempo_row.show_empty, "view state is not saved");
     });
 }
 
@@ -423,14 +430,99 @@ fn a_row_past_the_segment_limit_says_so_once_in_the_status_bar() {
     assert!(app.status_message.is_none(), "said once");
 }
 
+fn saved_json_of(app: &mut SlimphonicApp, dir: &Dir) -> serde_json::Value {
+    app.save_project_as(dir.0.clone()).expect("save");
+    serde_json::from_slice(&std::fs::read(dir.0.join("project.json")).unwrap()).unwrap()
+}
+
 #[test]
-fn the_row_is_visible_while_it_holds_a_clip_or_after_show_tempo_row() {
+fn an_empty_shown_row_is_saved_and_reopens_shown() {
+    crate::settings::with_temp_config_home(|| {
+        let dir = scratch_dir("empty_shown");
+        let mut app = new_app();
+        app.tempo_row.shown = true;
+        assert!(saved_json_of(&mut app, &dir).get("tempo_row").is_some());
+        let mut reopened = new_app();
+        reopened.open_project(dir.0.clone()).expect("open");
+        assert!(reopened.tempo_row.shown);
+    });
+}
+
+#[test]
+fn a_project_file_without_shown_opens_with_the_row_hidden() {
+    crate::settings::with_temp_config_home(|| {
+        let dir = scratch_dir("no_shown");
+        let mut app = new_app();
+        let ramp = tempo_ramp(&mut app, 110.0, 160.0, 8.0);
+        on_row(&mut app, ramp, 0.0);
+        app.tempo_row.shown = true;
+        let mut json = saved_json_of(&mut app, &dir);
+        json["tempo_row"].as_object_mut().unwrap().remove("shown");
+        std::fs::write(dir.0.join("project.json"), json.to_string()).unwrap();
+        let mut reopened = new_app();
+        reopened.open_project(dir.0.clone()).expect("open");
+        assert!(!reopened.tempo_row.shown);
+        assert_eq!(reopened.tempo_row.instances.len(), 1);
+    });
+}
+
+#[test]
+fn hiding_the_row_keeps_its_clips_playing() {
     let mut app = new_app();
-    assert!(!app.tempo_row.visible());
-    app.tempo_row.show_empty = true;
-    assert!(app.tempo_row.visible());
-    app.tempo_row.show_empty = false;
     let ramp = tempo_ramp(&mut app, 100.0, 200.0, 4.0);
     on_row(&mut app, ramp, 0.0);
-    assert!(app.tempo_row.visible());
+    app.set_tempo_row_shown(true);
+    let map = app.song_map();
+    app.set_tempo_row_shown(false);
+    assert!(!app.tempo_row_shown());
+    assert!(!app.song_map().is_flat());
+    assert_eq!(app.song_map(), map);
+}
+
+#[test]
+fn undo_does_not_flip_show_tempo_row() {
+    let mut app = new_app();
+    app.add_tempo_clip_at(0.0);
+    app.set_tempo_row_shown(true);
+    app.undo();
+    assert!(
+        app.tempo_row.instances.is_empty(),
+        "the placement was undone"
+    );
+    assert!(app.tempo_row.shown, "the toggle is not an undo step");
+    app.redo();
+    assert!(app.tempo_row.shown);
+}
+
+fn row_selected(app: &SlimphonicApp) -> usize {
+    app.clip_selection
+        .iter()
+        .filter(|sel| sel.owner == crate::app_clips::SelectionOwner::TempoRow)
+        .count()
+}
+
+#[test]
+fn select_all_skips_a_hidden_row_and_hiding_drops_its_clips_from_the_selection() {
+    let mut app = new_app();
+    let ramp = tempo_ramp(&mut app, 100.0, 200.0, 4.0);
+    on_row(&mut app, ramp, 0.0);
+    app.select_all_clips();
+    assert_eq!(row_selected(&app), 0, "hidden: not selected");
+    app.set_tempo_row_shown(true);
+    app.select_all_clips();
+    assert_eq!(row_selected(&app), 1);
+    app.set_tempo_row_shown(false);
+    assert_eq!(row_selected(&app), 0, "hiding prunes the selection");
+}
+
+#[test]
+fn select_all_then_hide_then_delete_leaves_the_tempo_clips() {
+    let mut app = new_app();
+    let ramp = tempo_ramp(&mut app, 100.0, 200.0, 4.0);
+    on_row(&mut app, ramp, 0.0);
+    app.set_tempo_row_shown(true);
+    app.select_all_clips();
+    app.set_tempo_row_shown(false);
+    app.delete_selected_clips();
+    assert_eq!(app.tempo_row.instances.len(), 1);
 }

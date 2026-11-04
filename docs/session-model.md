@@ -16,7 +16,7 @@ Paths are relative to `src/`.
 | `app_automation.rs` | Automation clip/instance lifecycle for track-bound and clip-bound lanes; resolving both into the audio thread's shapes each frame. |
 | `app_automation/generated_tests.rs` | Test-only: a generated (LFO-macher) automation clip through the session model: renders, resolvers, guards, growth, save and load. |
 | `app_tempo_row.rs` | The tempo row in the session: `song_map()` (the row compiled around the start tempo, flat at the clock's tempo while a MIDI clock drives it, cached until an input changes), `placed_tempo_row`, `refresh_tempo_row` (clock flag, the segment-limit Status line), and the placement rule (`clip_fits`, `place_automation_instance`). |
-| `app_tempo_menu.rs` | The tempo menu and the start-tempo triangle in the session: the presets on the tempo row (a ritardando ends at x0.7, an accelerando at x1.3, a fermata is the range's last beat at x0.5; each on the loop range, else the last bar, else bar 1), Tap (`tempo_tap.rs`, one undo step per run), `tempo_field_value` (stopped: without adjustments; playing: heard) and the start-tempo edits, which alone ask to restretch. |
+| `app_tempo_menu.rs` | The tempo menu and the start-tempo triangle in the session: Tap (`tempo_tap.rs`, one undo step per run), `tempo_field_value` (stopped: without adjustments; playing: heard) and the start-tempo edits, which alone ask to restretch. |
 | `app_tempo_menu/tests.rs` | Test-only: the menu, Tap and the field through the real top bar. |
 | `app_tempo_row/tests.rs` | Test-only: the song map, the placement rule, undo, save and load and a bad file for the tempo row. |
 | `app_state.rs` | The `SlimphonicApp` state groups, one struct per concern, re-exported from `app_state/`. |
@@ -28,7 +28,7 @@ Paths are relative to `src/`.
 | `app_state/save_state.rs` | `SaveState`: the open project folder, saved revision, dirty flag, window title sent and the quit and New-after-save flags. |
 | `app_state/id_counters.rs` | `IdCounters`: the next free track id and the next free id of each clip library and instance kind, with `fresh_*` (hand out) and `raise_*_past` (restore and load) methods. |
 | `app_state/tracks_view.rs` | `TracksView`: the Tracks pane's scroll, zoom, follow mode (saved with the project), the shared row layout and the selected clip's rect. |
-| `app_state/tempo_row.rs` | `TempoRowState`: the tempo row's instances and height (saved, in undo snapshots), `show_empty` (view state), the clock-follow flag and the compiled-map cache. |
+| `app_state/tempo_row.rs` | `TempoRowState`: the tempo row's instances and height (saved, in undo snapshots), `shown` (saved, not undone), the clock-follow flag and the compiled-map cache. |
 | `app_state/track_view.rs` | `TrackView`: one `Track`'s per-frame GUI state (editor window, embedded native GUI, wrapper tab, held test notes, waveform cache, meter peak holds); never saved, never in an undo snapshot; `Track.view` is its last field so the native GUI drops after the engine handle. |
 | `app_bake.rs` | Bake audio (a track's sound becomes a sample clip): the track menu's entries, the connections a bake would cut (`bake_casualties_of`), the confirm dialog and clean-up, the in-place swap in one undo step; renders through `app_freeze.rs`'s run. |
 | `app_clip_audio.rs` | The clip player's feed: worker decodes into `decoded_audio::DecodedAudioCache`, and each frame one `ClipSchedule` per Sample or Recording track from `clip_mix`, published to the engine. |
@@ -984,7 +984,10 @@ The song's tempo is not a number but a `TempoMap` (`tempo_map.rs`) that the GUI 
 publishes (`AudioEngine::publish_map`, on change only). The row is a third lane owner
 (`LaneOwner::TempoRow`) beside the tracks and MIDI clips' lanes: its placements live in
 `SlimphonicApp::tempo_row` (`app_state/tempo_row.rs`: instances and height, both in undo
-snapshots and the project file; `show_empty` is view state), never in `tracks`. Its library
+snapshots and the project file; `shown`, "Show tempo row", is saved but not an undo step), never in
+`tracks`. Only `shown` shows the row (a clip alone does not; an empty shown row stays); a hidden row
+takes part in nothing (Ctrl+A, box select, delete, paste and the eraser skip it, hiding prunes its
+clips from the selection, nothing can be dropped on it) but its clips still play. Its library
 clips are ordinary `AutomationLibraryClip`s with a kind (`AutomationClipKind`): `Tempo` (points
 are 0..100 % of `TEMPO_RANGE`, linear in BPM; overlaps crossfade, the last value holds) and
 `Adjustment` (a factor, `2^((v-50)/50)`; multiplies for its own length only, stacked ones
@@ -1131,8 +1134,8 @@ The Sampler needs none (its file is the host's `sample_path`, sent as raw
 PCM), and VST3 has no such mechanism. Positions are stored in engine beats
 (quarters), so a meter change never moves anything; the time signature is
 checked on load (`TimeSignature::is_supported`, else 4/4 with a warning).
-The tempo row (`tempo_row`, absent without clips: an empty row shown by "Show tempo row" is not
-saved) holds the row's height and its placements (`AutomationInstanceData`); its clips are
+The tempo row (`tempo_row`, written while the row is shown or has clips; `shown` defaults to hidden)
+holds the row's `shown`, height and its placements (`AutomationInstanceData`); its clips are
 ordinary entries of `automation_library`, whose records carry `kind` (`"knob"`, `"tempo"` or
 `"adjustment"`; absent means knob). A load drops, with a `LoadWarnings` line, a placement of a
 tempo or adjustment clip on a track or MIDI lane, a knob clip's on the row, and a clip of an

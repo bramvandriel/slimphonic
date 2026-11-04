@@ -1500,6 +1500,7 @@ impl SlimphonicApp {
     ) {
         let Some(data) = data else { return };
         self.tempo_row.height = height_from_data(data.height);
+        self.tempo_row.shown = data.shown;
         for ad in data.instances {
             let Some(clip) = self.automation_library.iter().find(|c| c.id == ad.clip_id) else {
                 warnings.push(
@@ -2117,17 +2118,20 @@ impl SlimphonicApp {
             midi_library: midi_library_data,
             sample_library: sample_library_data,
             automation_library: automation_library_data,
-            tempo_row: (!self.tempo_row.instances.is_empty()).then(|| project::TempoRowData {
-                height: height_to_data(self.tempo_row.height),
-                instances: self
-                    .tempo_row
-                    .instances
-                    .iter()
-                    .map(|inst| project::AutomationInstanceData {
-                        clip_id: inst.clip_id,
-                        placement: placement_to_data(&inst.placement),
-                    })
-                    .collect(),
+            tempo_row: (self.tempo_row.shown || !self.tempo_row.instances.is_empty()).then(|| {
+                project::TempoRowData {
+                    shown: self.tempo_row.shown,
+                    height: height_to_data(self.tempo_row.height),
+                    instances: self
+                        .tempo_row
+                        .instances
+                        .iter()
+                        .map(|inst| project::AutomationInstanceData {
+                            clip_id: inst.clip_id,
+                            placement: placement_to_data(&inst.placement),
+                        })
+                        .collect(),
+                }
             }),
             master_effects: master_effects_data,
             master_effects_off: self

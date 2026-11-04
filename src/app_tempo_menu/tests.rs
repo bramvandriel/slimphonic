@@ -1,10 +1,8 @@
 use super::*;
 use crate::app_samples::sample_clip_instance_tests::temp_wav;
-use crate::automation::tempo::{evaluate_tempo_row, percent_of_bpm, percent_of_factor};
+use crate::automation::tempo::{percent_of_bpm, percent_of_factor};
 use crate::automation::AutomationClipKind;
-use crate::editor_window::EditorWindow;
 use crate::lane_owner::LaneOwner;
-use crate::loop_range::LoopRange;
 use crate::ui::panel_probe::find_text;
 use eframe::egui;
 
@@ -107,26 +105,6 @@ impl Rig {
     }
 }
 
-fn row_clip(
-    app: &SlimphonicApp,
-    n: usize,
-) -> (
-    &crate::AutomationClipInstance,
-    &crate::automation::AutomationLibraryClip,
-) {
-    let inst = &app.tempo_row.instances[n];
-    let clip = app
-        .automation_library
-        .iter()
-        .find(|c| c.id == inst.clip_id)
-        .unwrap();
-    (inst, clip)
-}
-
-fn values(clip: &crate::automation::AutomationLibraryClip) -> Vec<f32> {
-    clip.points.iter().map(|p| p.value).collect()
-}
-
 /// A sample clip on a new track, so a tempo change has something to restretch.
 fn with_a_sample_clip(app: &mut SlimphonicApp, at: f32) {
     let idx = app.add_track(crate::InstrumentKind::Sample);
@@ -136,135 +114,47 @@ fn with_a_sample_clip(app: &mut SlimphonicApp, at: f32) {
     std::fs::remove_file(&wav).ok();
 }
 
-#[test]
-fn each_preset_lands_on_the_loop_range_with_the_plans_values_and_opens_in_the_editor() {
-    let mut rig = Rig::new();
-    let app = &mut rig.app;
-    app.song_loop.range = LoopRange::new(8.0, 16.0);
-    app.add_tempo_preset(TempoPreset::Ritardando);
-    app.add_tempo_preset(TempoPreset::Accelerando);
-    app.add_tempo_preset(TempoPreset::Fermata);
-    app.add_tempo_preset(TempoPreset::TempoChange);
-    assert!(app.tempo_row_shown());
-    let (inst, clip) = row_clip(app, 0);
-    assert_eq!((inst.start_beat, clip.length_beats), (8.0, 8.0));
-    assert_eq!(clip.kind, AutomationClipKind::Adjustment);
-    assert_eq!(
-        values(clip),
-        [percent_of_factor(1.0), percent_of_factor(0.7)]
-    );
-    assert!(clip.points[0].tension > 0.0, "eased toward the end");
-    let (_, accel) = row_clip(app, 1);
-    assert_eq!(
-        values(accel),
-        [percent_of_factor(1.0), percent_of_factor(1.3)]
-    );
-    let (inst, fermata) = row_clip(app, 2);
-    assert_eq!(
-        (inst.start_beat, fermata.length_beats),
-        (15.0, 1.0),
-        "the last beat"
-    );
-    assert_eq!(values(fermata), [percent_of_factor(0.5); 2]);
-    let (inst, change) = row_clip(app, 3);
-    assert_eq!((inst.start_beat, change.length_beats), (8.0, 8.0));
-    assert_eq!(change.kind, AutomationClipKind::Tempo);
-    assert_eq!(
-        values(change),
-        [percent_of_bpm(120.0); 2],
-        "the tempo there"
-    );
-    assert_eq!(
-        app.open_editor_window(),
-        Some(EditorWindow::Automation(change.id)),
-        "the last preset's editor is the open one"
-    );
-    // Two fermatas stacked make the beat four times as long.
-    app.add_tempo_preset(TempoPreset::Fermata);
-    let row = app.placed_tempo_row();
-    let fermatas_only = {
-        let mut only = row.clone();
-        only.adjustments.retain(|c| c.length_beats == 1.0);
-        evaluate_tempo_row(&only, 120.0, 15.5)
-    };
-    assert_eq!(fermatas_only, 30.0);
+/// A one-beat fermata over beat 3 (halves the tempo there), opened in the editor.
+fn add_a_fermata(app: &mut SlimphonicApp) {
+    app.add_row_clip(crate::app_tempo_row::RowClip {
+        kind: AutomationClipKind::Adjustment,
+        name: "Fermata",
+        start_beat: 3.0,
+        length_beats: 1.0,
+        line: [(percent_of_factor(0.5), 0.0); 2],
+        discard_if_untouched: false,
+    });
 }
 
 #[test]
-fn a_preset_without_a_loop_range_lands_on_the_last_bar_and_in_an_empty_song_on_bar_one() {
+fn the_tempo_menu_has_no_add_entries_and_shows_the_toggle_with_clips_present() {
     let mut rig = Rig::new();
-    rig.app.add_tempo_preset(TempoPreset::Ritardando);
-    let (inst, clip) = row_clip(&rig.app, 0);
-    assert_eq!((inst.start_beat, clip.length_beats), (0.0, 4.0));
-    let mut rig = Rig::new();
-    with_a_sample_clip(&mut rig.app, 20.0);
-    rig.app.add_tempo_preset(TempoPreset::Accelerando);
-    let (inst, clip) = row_clip(&rig.app, 0);
-    assert_eq!(
-        (inst.start_beat, clip.length_beats),
-        (20.0, 4.0),
-        "bar 6 of 6"
-    );
-}
-
-#[test]
-fn a_tempo_change_starts_from_the_tempo_a_tempo_clip_gives_there() {
-    let mut rig = Rig::new();
-    rig.app.song_loop.range = LoopRange::new(8.0, 12.0);
-    let earlier = rig.app.push_library_automation_clip(Vec::new(), 4.0);
-    {
-        let clip = rig
-            .app
-            .automation_library
-            .iter_mut()
-            .find(|c| c.id == earlier)
-            .unwrap();
-        clip.kind = AutomationClipKind::Tempo;
-        clip.points
-            .iter_mut()
-            .for_each(|p| p.value = percent_of_bpm(90.0));
-    }
-    assert!(rig
-        .app
-        .place_automation_instance(&LaneOwner::TempoRow, earlier, 0.0));
-    rig.app.add_tempo_preset(TempoPreset::TempoChange);
-    let (_, clip) = row_clip(&rig.app, 1);
-    assert_eq!(values(clip), [percent_of_bpm(90.0); 2]);
-}
-
-#[test]
-fn the_menu_entries_add_the_preset_show_the_row_and_open_the_editor() {
-    let mut rig = Rig::new();
-    rig.app.song_loop.range = LoopRange::new(8.0, 16.0);
-    assert!(!rig.app.tempo_row_shown());
+    add_a_fermata(&mut rig.app);
     rig.open_menu();
-    let depth = rig.undo_depth();
-    rig.pick("Add ritardando");
-    assert_eq!(rig.app.tempo_row.instances.len(), 1);
-    assert_eq!(rig.undo_depth(), depth + 1, "one undo step");
-    assert!(rig.app.tempo_row_shown());
-    let (inst, clip) = row_clip(&rig.app, 0);
-    assert_eq!(inst.start_beat, 8.0);
-    assert_eq!(
-        rig.app.open_editor_window(),
-        Some(EditorWindow::Automation(clip.id))
-    );
+    for label in [
+        "Add tempo change",
+        "Add ritardando",
+        "Add accelerando",
+        "Add fermata",
+    ] {
+        assert!(!rig.has_entry(label), "{label}");
+    }
+    assert!(rig.has_entry("Show tempo row") && rig.has_entry("Tap"));
 }
 
 #[test]
-fn show_and_hide_tempo_row_toggle_an_empty_row_and_vanish_once_it_holds_a_clip() {
+fn show_tempo_row_toggles_the_row_and_is_not_an_undo_step() {
     let mut rig = Rig::new();
+    let depth = rig.undo_depth();
     rig.open_menu();
     rig.pick("Show tempo row");
     assert!(rig.app.tempo_row_shown());
+    assert_eq!(rig.undo_depth(), depth);
     rig.open_menu();
-    assert!(!rig.has_entry("Show tempo row"));
-    rig.pick("Hide tempo row");
+    assert!(rig.has_entry("Show tempo row"), "one entry, a toggle");
+    rig.pick("Show tempo row");
     assert!(!rig.app.tempo_row_shown());
-    rig.app.add_tempo_preset(TempoPreset::Fermata);
-    rig.app.refresh_tempo_row();
-    rig.open_menu();
-    assert!(!rig.has_entry("Show tempo row") && !rig.has_entry("Hide tempo row"));
+    assert_eq!(rig.undo_depth(), depth);
 }
 
 #[test]
@@ -321,7 +211,7 @@ fn a_gap_over_two_seconds_starts_a_new_run_and_the_restretch_is_asked_once_per_r
 fn a_row_edit_never_asks_to_restretch() {
     let mut rig = Rig::new();
     with_a_sample_clip(&mut rig.app, 0.0);
-    rig.app.add_tempo_preset(TempoPreset::Ritardando);
+    rig.app.add_tempo_clip_at(0.0);
     rig.app.add_tempo_clip_at(8.0);
     rig.settle();
     assert_eq!(rig.app.pending_tempo_restretch, None);
@@ -345,9 +235,8 @@ fn the_field_shows_the_tempo_at_the_playhead_without_adjustments_and_the_heard_o
     }
     rig.app
         .place_automation_instance(&LaneOwner::TempoRow, clip, 0.0);
-    rig.app.add_tempo_preset(TempoPreset::Fermata);
-    let (start, len) = rig.app.preset_range();
-    let beat = start + len - 0.5;
+    add_a_fermata(&mut rig.app);
+    let beat = 3.5;
     rig.app.playhead_beats = beat;
     rig.app.playing = false;
     assert_eq!(rig.app.tempo_field_value(), 200.0);

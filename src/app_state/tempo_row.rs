@@ -1,5 +1,5 @@
-//! The tempo row's state: its clip instances and height (saved, undone), whether an empty row
-//! is shown (view state, neither), the clock-follow flag and the compiled map the GUI reads.
+//! The tempo row's state: its clip instances and height (saved, undone), whether it is
+//! shown (saved, not undone), the clock-follow flag and the compiled map the GUI reads.
 
 use crate::automation::tempo::Compiled;
 use crate::tempo_tap::TapClock;
@@ -12,9 +12,9 @@ pub(crate) struct TempoRowState {
     /// `SlimphonicApp::automation_library`).
     pub(crate) instances: Vec<AutomationClipInstance>,
     pub(crate) height: TrackHeight,
-    /// "Show tempo row" on an empty row: it stays until left empty again. Not saved, not an
-    /// undo step.
-    pub(crate) show_empty: bool,
+    /// "Show tempo row": the row is laid out, drawn and takes part in selection, paste and
+    /// the eraser. Saved, but not an undo step. A hidden row's clips still play.
+    pub(crate) shown: bool,
     /// A MIDI clock drives the tempo: the row is an input the compile ignores.
     pub(crate) clock_follow: bool,
     /// The compile of the inputs fingerprinted by the key (`song_map`), so the many readers
@@ -46,7 +46,7 @@ impl TempoRowState {
         Self {
             instances: Vec::new(),
             height: TrackHeight::STANDARD,
-            show_empty: false,
+            shown: false,
             clock_follow: false,
             compiled: RefCell::new(None),
             widening_reported: false,
@@ -54,10 +54,5 @@ impl TempoRowState {
             field_editing: false,
             triangle_dragging: false,
         }
-    }
-
-    /// The row exists while it holds a clip, or empty after "Show tempo row".
-    pub(crate) fn visible(&self) -> bool {
-        !self.instances.is_empty() || self.show_empty
     }
 }

@@ -233,6 +233,46 @@ pub(super) fn draw_track_name_button(
     // wears a ⚠ in the warning colour.
     missing: Option<String>,
 ) -> egui::Response {
+    name_pill(ui, true, selected, highlight, label, frozen, missing)
+}
+
+/// The tempo row's "Tempo": a track's name pill, unlit and inert (no hover, no click), so only
+/// the word shows, at the place an Instrument track's name sits in its row.
+pub(super) fn draw_tempo_label(ui: &mut egui::Ui, row: egui::Rect) {
+    let builder = egui::UiBuilder::new()
+        .max_rect(row)
+        .layout(egui::Layout::left_to_right(egui::Align::Center));
+    ui.allocate_new_ui(builder, |ui| {
+        // The same strips a track row leaves before its name (`draw_row_header`).
+        ui.allocate_exact_size(
+            egui::vec2(HEADER_GUTTER_WIDTH, KNOB_SIZE),
+            egui::Sense::hover(),
+        );
+        ui.allocate_exact_size(
+            egui::vec2(INPUT_KNOB_COL_WIDTH, KNOB_SIZE),
+            egui::Sense::hover(),
+        );
+        name_pill(
+            ui,
+            false,
+            false,
+            egui::Color32::TRANSPARENT,
+            "Tempo",
+            None,
+            None,
+        );
+    });
+}
+
+fn name_pill(
+    ui: &mut egui::Ui,
+    enabled: bool,
+    selected: bool,
+    highlight: egui::Color32,
+    label: &str,
+    frozen: Option<(String, bool)>,
+    missing: Option<String>,
+) -> egui::Response {
     use super::super::widgets::{pill_core, PillLit, PillStyle};
     let warn = ui.visuals().warn_fg_color;
     let font = egui::TextStyle::Button.resolve(ui.style());
@@ -259,7 +299,7 @@ pub(super) fn draw_track_name_button(
         PillStyle::TRACK,
         lit,
         highlight,
-        true,
+        enabled,
         |painter, rect, color| {
             let mut job = egui::text::LayoutJob::default();
             for (glyph, glyph_color) in &prefix {

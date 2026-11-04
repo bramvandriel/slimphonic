@@ -101,13 +101,7 @@ pub(crate) fn draw_tempo_row(ui: &mut egui::Ui, v: &TempoRowView<'_>) -> TempoRo
 
     painter.rect_filled(v.rect, 0.0, visuals.faint_bg_color);
     if !collapsed {
-        painter.text(
-            egui::pos2(v.rect.left() + 12.0, v.rect.center().y),
-            egui::Align2::LEFT_CENTER,
-            "Tempo",
-            egui::FontId::proportional(12.0),
-            visuals.text_color(),
-        );
+        header::draw_tempo_label(ui, v.rect);
     }
     draw_height_button(ui, v, collapsed, &mut out);
 

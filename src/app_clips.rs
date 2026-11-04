@@ -590,6 +590,9 @@ impl SlimphonicApp {
             .iter()
             .filter_map(|sel| {
                 let owner = self.lane_owner_of(sel)?;
+                if owner == LaneOwner::TempoRow && !self.tempo_row.shown {
+                    return None;
+                }
                 let placement = self.placement_of(&owner, sel.kind, sel.instance_id)?;
                 Some((owner, *sel, placement))
             })
@@ -693,7 +696,7 @@ impl SlimphonicApp {
     ) -> Vec<SelectedClipInstance> {
         let libs = self.clip_libraries();
         let mut out = Vec::new();
-        if with_row {
+        if with_row && self.tempo_row.shown {
             for inst in &self.tempo_row.instances {
                 let len = inst.effective_length(&self.automation_library);
                 if inst.start_beat < hi && inst.start_beat + len > lo {
@@ -927,7 +930,7 @@ impl SlimphonicApp {
                         .iter()
                         .find(|l| l.id == id)
                         .map(|l| l.kind);
-                    if kind.is_some_and(|k| k.fits(&LaneOwner::TempoRow)) {
+                    if self.tempo_row.shown && kind.is_some_and(|k| k.fits(&LaneOwner::TempoRow)) {
                         return Some(LaneOwner::TempoRow);
                     }
                 }

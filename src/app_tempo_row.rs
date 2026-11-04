@@ -139,22 +139,19 @@ impl SlimphonicApp {
             );
         }
         self.tempo_row.widening_reported = widened;
-        // "Show tempo row" lasts until the row is left empty again.
-        if !self.tempo_row.instances.is_empty() {
-            self.tempo_row.show_empty = false;
-        }
     }
 
-    /// Whether a tempo or adjustment clip is being dragged out of the Browser: an empty row
-    /// shows then, as the drop target.
-    fn dragging_tempo_clip(&self) -> bool {
-        matches!(&self.dragging, Some(DragPayload::AutomationFromLibrary(id))
-            if self.automation_library.iter().any(|c| c.id == *id && c.kind != AutomationClipKind::Knob))
-    }
-
-    /// Whether the Tracks pane and the Mixer make room for the tempo row this frame.
+    /// Whether the Tracks pane and the Mixer make room for the tempo row this frame: only
+    /// "Show tempo row" does it, whatever the row holds.
     pub(crate) fn tempo_row_shown(&self) -> bool {
-        self.tempo_row.visible() || self.dragging_tempo_clip()
+        self.tempo_row.shown
+    }
+
+    /// "Show tempo row": hiding takes the row's clips out of the selection; they still play.
+    /// Not an undo step.
+    pub(crate) fn set_tempo_row_shown(&mut self, shown: bool) {
+        self.tempo_row.shown = shown;
+        self.prune_clip_selection();
     }
 
     /// How the row is drawn: Collapsed or Standard, never hidden or taller.
@@ -244,7 +241,6 @@ impl SlimphonicApp {
             }
         }
         self.place_automation_instance(&LaneOwner::TempoRow, clip_id, new.start_beat);
-        self.tempo_row.show_empty = true;
         self.open_editor(EditorWindow::Automation(clip_id));
     }
 

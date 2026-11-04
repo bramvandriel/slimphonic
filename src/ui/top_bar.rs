@@ -770,30 +770,18 @@ impl SlimphonicApp {
         });
     }
 
-    /// The tempo field's right-click menu above the sync entries: the presets on the tempo
-    /// row, Tap (the menu stays open while tapping) and showing or hiding an empty row.
+    /// The tempo field's right-click menu above the sync entries: Tap (the menu stays open
+    /// while tapping) and the "Show tempo row" toggle.
     fn draw_tempo_menu(&mut self, ui: &mut egui::Ui, editable: bool) {
-        for preset in crate::app_tempo_menu::TempoPreset::ALL {
-            if tempo_menu_entry(ui, preset.menu_label()) {
-                self.add_tempo_preset(preset);
-                ui.close_menu();
-            }
-        }
-        ui.separator();
         if editable && tempo_menu_entry(ui, "Tap") {
             let now = ui.ctx().input(|i| i.time);
             self.tap_tempo(now);
         }
-        if self.tempo_row.instances.is_empty() {
-            let label = if self.tempo_row.show_empty {
-                "Hide tempo row"
-            } else {
-                "Show tempo row"
-            };
-            if tempo_menu_entry(ui, label) {
-                self.tempo_row.show_empty = !self.tempo_row.show_empty;
-                ui.close_menu();
-            }
+        let mut shown = self.tempo_row.shown;
+        // not a pill: tempo menu entry
+        if ui.checkbox(&mut shown, "Show tempo row").changed() {
+            self.set_tempo_row_shown(shown);
+            ui.close_menu();
         }
     }
 
