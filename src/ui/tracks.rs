@@ -644,13 +644,16 @@ impl SlimphonicApp {
                                     // Last, over the lane and its clips, so
                                     // a hovered button wins its gestures.
                                     if row.selection.contains(track.id) {
-                                        header::draw_height_buttons(
+                                        if let Some(step) = header::draw_height_buttons(
                                             ui,
-                                            track,
+                                            header::RowId::Track(track.id),
                                             rect,
                                             layout.state,
-                                            &mut row,
-                                        );
+                                            row.layout_config.standard_height,
+                                            true,
+                                        ) {
+                                            row.actions.height_step = Some((track.id, step));
+                                        }
                                     }
                                 }
                             });
@@ -662,6 +665,7 @@ impl SlimphonicApp {
                                 split_x,
                                 view,
                                 state: tempo_state,
+                                row_selected: row.selection.is_tempo_row(),
                                 layout: &config,
                                 instances: &self.tempo_row.instances,
                                 library: row.libs.automation,
@@ -700,7 +704,22 @@ impl SlimphonicApp {
                         ui.add_space((rows_end - ui.cursor().min.y).max(0.0));
                         for (i, band) in collapsed_bands {
                             if let Some(track) = self.tracks.get(i) {
-                                row::collapsed_row_clicks(ui, i, track, band, &mut row);
+                                let selected = row.selection.contains(track.id);
+                                match row::collapsed_row_clicks(
+                                    ui,
+                                    header::RowId::Track(track.id),
+                                    track.name.as_str(),
+                                    band,
+                                    selected,
+                                ) {
+                                    Some(row::CollapsedClick::Expand) => {
+                                        row.actions.expand_collapsed = Some(track.id)
+                                    }
+                                    Some(row::CollapsedClick::Select(mods)) => {
+                                        row.actions.click_track_idx = Some((i, mods))
+                                    }
+                                    None => {}
+                                }
                             }
                         }
                         // After the loop, which holds the tracks mutably;

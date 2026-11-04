@@ -3,7 +3,6 @@
 use super::central_panel_smoke_tests::{
     both_panes, click, click_with, drag_with, frame, key, layout_at, painted_texts, view_of,
 };
-use super::tempo_row::height_button_rect_of;
 use super::*;
 use crate::automation::tempo::percent_of_bpm;
 use crate::automation::AutomationClipKind;
@@ -90,34 +89,90 @@ fn only_the_toggle_shows_the_row_and_an_empty_shown_row_stays() {
     );
 }
 
+/// A height button of the tempo row, if the last frame drew it.
+fn tempo_button(ctx: &egui::Context, step: HeightStep) -> Option<egui::Rect> {
+    ctx.data(|d| {
+        d.get_temp(egui::Id::new((
+            "height_button_probe",
+            header::RowId::TempoRow.probe_key(),
+            step,
+        )))
+    })
+}
+
+fn header_point(probe: &TracksLayoutProbe) -> egui::Pos2 {
+    let rect = probe.tempo_row.unwrap();
+    egui::pos2(rect.left() + 4.0, rect.center().y)
+}
+
 #[test]
-fn minus_collapses_the_row_and_plus_restores_it() {
+fn clicking_the_tempo_header_selects_the_row_and_only_it() {
     let (mut app, ctx) = app_with_track();
-    app.tempo_row.shown = true;
+    app.click_track(0, crate::track_selection::ClickMods::Plain);
     let probe = layout_at(&mut app, &ctx, 1200.0);
-    let standard = probe.tempo_row.unwrap();
+    click(&mut app, &ctx, header_point(&probe));
+    assert_eq!(app.selection, crate::Selection::TempoRow);
+    let visuals = crate::track_selection::row_visuals(&app.tracks, &app.selection);
+    assert!(visuals
+        .values()
+        .all(|v| *v == crate::track_selection::RowVisual::Default));
+}
+
+#[test]
+fn a_selected_tempo_row_shows_the_standard_height_buttons_and_they_step_only_the_row() {
+    let (mut app, ctx) = app_with_track();
+    let before = app.tracks[0].height;
+    app.selection = crate::Selection::TempoRow;
+    let probe = layout_at(&mut app, &ctx, 1200.0);
     assert_eq!(
-        standard.height(),
+        probe.tempo_row.unwrap().height(),
         app.tracks_view.track_layout_config.standard_height
     );
-    click(
-        &mut app,
-        &ctx,
-        height_button_rect_of(standard, probe.split_x).center(),
+    let minus = tempo_button(&ctx, HeightStep::Smaller).expect("minus is drawn");
+    assert!(
+        tempo_button(&ctx, HeightStep::Larger).is_none(),
+        "the tempo row never grows past Standard, so it has no \"+\""
     );
+    click(&mut app, &ctx, minus.center());
     assert_eq!(app.tempo_row.height.state, HeightState::Collapsed);
+    assert_eq!(app.tracks[0].height, before);
+    assert_eq!(app.selection, crate::Selection::TempoRow);
     let probe = layout_at(&mut app, &ctx, 1200.0);
-    let collapsed = probe.tempo_row.unwrap();
     assert_eq!(
-        collapsed.height(),
+        probe.tempo_row.unwrap().height(),
         app.tracks_view.track_layout_config.collapsed_height
     );
-    click(
-        &mut app,
-        &ctx,
-        height_button_rect_of(collapsed, probe.split_x).center(),
-    );
+}
+
+#[test]
+fn an_unselected_tempo_row_shows_no_height_buttons() {
+    let (mut app, ctx) = app_with_track();
+    layout_at(&mut app, &ctx, 1200.0);
+    assert!(tempo_button(&ctx, HeightStep::Smaller).is_none());
+    assert!(tempo_button(&ctx, HeightStep::Larger).is_none());
+}
+
+#[test]
+fn a_click_on_the_collapsed_tempo_line_selects_then_a_second_click_expands_it() {
+    let (mut app, ctx) = app_with_track();
+    app.tempo_row.height.state = HeightState::Collapsed;
+    let probe = layout_at(&mut app, &ctx, 1200.0);
+    let rect = probe.tempo_row.unwrap();
+    let on_line = egui::pos2(rect.center().x, rect.center().y);
+    click(&mut app, &ctx, on_line);
+    assert_eq!(app.selection, crate::Selection::TempoRow);
+    assert_eq!(app.tempo_row.height.state, HeightState::Collapsed);
+    layout_at(&mut app, &ctx, 1200.0);
+    click(&mut app, &ctx, on_line);
     assert_eq!(app.tempo_row.height.state, HeightState::Standard);
+}
+
+#[test]
+fn a_track_click_replaces_the_tempo_row_selection() {
+    let (mut app, _ctx) = app_with_track();
+    app.selection = crate::Selection::TempoRow;
+    app.click_track(0, crate::track_selection::ClickMods::Plain);
+    assert_eq!(app.selection, crate::Selection::single(app.tracks[0].id));
 }
 
 #[test]

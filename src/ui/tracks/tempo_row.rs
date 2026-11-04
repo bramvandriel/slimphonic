@@ -1,4 +1,5 @@
-//! The tempo row in the Tracks pane: header ("Tempo", the "-"/"+" height button) and a lane drawn
+//! The tempo row in the Tracks pane: header ("Tempo"; a click selects the row, which then shows the
+//! standard height buttons) and a lane drawn
 //! like an automation track's. A read-only view goes in, the app's actions come out
 //! (`SlimphonicApp::apply_tempo_row_output`): the lane's gestures are the shared
 //! `automation_lane_gestures` with `LaneOwner::TempoRow`.
@@ -10,7 +11,6 @@ use crate::tempo_map::TempoMap;
 use crate::time::TEMPO_RANGE;
 use crate::track_selection::ClickMods;
 use crate::ui::editor_profile::EditorProfile;
-use crate::ui::widgets::round_step_button;
 
 /// What the row needs to draw and read input this frame.
 pub(crate) struct TempoRowView<'a> {
@@ -21,6 +21,8 @@ pub(crate) struct TempoRowView<'a> {
     pub view: TimelineView,
     /// Collapsed or Standard (`SlimphonicApp::tempo_row_state`).
     pub state: HeightState,
+    /// The row is the Tracks pane's selection (`Selection::TempoRow`).
+    pub row_selected: bool,
     pub layout: &'a crate::settings::TrackLayoutConfig,
     pub instances: &'a [AutomationClipInstance],
     pub library: &'a [automation::AutomationLibraryClip],
@@ -52,7 +54,12 @@ pub(crate) struct TempoRowView<'a> {
 /// What the row asks for this frame.
 #[derive(Default)]
 pub(crate) struct TempoRowOutput {
+    /// A press on a height button (selected row only): steps the row, never a track.
     pub height_step: Option<HeightStep>,
+    /// The header, or the collapsed line, was clicked: the row becomes the selection.
+    pub select: bool,
+    /// A plain click on the collapsed line while selected: back to Standard.
+    pub expand: bool,
     pub lane: Vec<LaneAction>,
     /// A Browser clip let go over the row: the beat under the pointer.
     pub drop_at: Option<f32>,
@@ -75,14 +82,10 @@ pub(crate) struct StartTempoDrag {
     pub released: bool,
 }
 
-/// The header's height button, centred on the row's own middle so it sits on the thin line
-/// when the row is collapsed.
-pub(super) fn height_button_rect_of(rect: egui::Rect, split_x: f32) -> egui::Rect {
-    let d = HEIGHT_BUTTON_DIAMETER;
-    egui::Rect::from_center_size(
-        egui::pos2(split_x - 10.0 - d / 2.0, rect.center().y),
-        egui::vec2(d, d),
-    )
+/// The collapsed line's click band: the whole row's width, taller than the line.
+fn lane_band(v: &TempoRowView<'_>) -> egui::Rect {
+    let extra = (v.layout.collapsed_click_height - v.rect.height()).max(0.0) / 2.0;
+    v.rect.expand2(egui::vec2(0.0, extra))
 }
 
 /// The lane's drop zone: the lane, and for a collapsed row the click band around its line.
@@ -99,11 +102,23 @@ pub(crate) fn draw_tempo_row(ui: &mut egui::Ui, v: &TempoRowView<'_>) -> TempoRo
     let lane = egui::Rect::from_x_y_ranges(v.split_x..=v.rect.right(), v.rect.y_range());
     let painter = ui.painter().clone();
 
-    painter.rect_filled(v.rect, 0.0, visuals.faint_bg_color);
+    let fill = if v.row_selected {
+        blend_color(visuals.panel_fill, header::NEUTRAL_TRACK_COLOR, 0.15)
+    } else {
+        visuals.faint_bg_color
+    };
+    painter.rect_filled(v.rect, 0.0, fill);
     if !collapsed {
-        header::draw_tempo_label(ui, v.rect);
+        // Registered before the label, so a press anywhere on the header selects the row.
+        let header_rect = egui::Rect::from_x_y_ranges(v.rect.left()..=v.split_x, v.rect.y_range());
+        let header = ui.interact(
+            header_rect,
+            egui::Id::new("tempo_row_header"),
+            egui::Sense::click(),
+        );
+        out.select |= header.clicked();
+        header::draw_tempo_label(ui, v.rect, v.row_selected);
     }
-    draw_height_button(ui, v, collapsed, &mut out);
 
     let lane_painter = painter.with_clip_rect(lane);
     lane_painter.rect_filled(lane, 2.0, visuals.extreme_bg_color);
@@ -165,6 +180,15 @@ pub(crate) fn draw_tempo_row(ui: &mut egui::Ui, v: &TempoRowView<'_>) -> TempoRo
         }
     }
     draw_playhead(&lane_painter, lane, v.playhead_beats, v.view, v.playing);
+    if collapsed {
+        let band = lane_band(v);
+        match row::collapsed_row_clicks(ui, header::RowId::TempoRow, "Tempo", band, v.row_selected)
+        {
+            Some(row::CollapsedClick::Expand) => out.expand = true,
+            Some(row::CollapsedClick::Select(_)) => out.select = true,
+            None => {}
+        }
+    }
 
     drop_target(ui, v, lane, &mut out);
     if !collapsed {
@@ -241,6 +265,17 @@ pub(crate) fn draw_tempo_row(ui: &mut egui::Ui, v: &TempoRowView<'_>) -> TempoRo
         if show_content {
             out.start_tempo = start_tempo_drag(ui, v, lane);
         }
+        if v.row_selected {
+            // Last, over the lane and its gestures, so a press on a button is never theirs.
+            out.height_step = header::draw_height_buttons(
+                ui,
+                header::RowId::TempoRow,
+                v.rect,
+                HeightState::Standard,
+                v.layout.standard_height,
+                false,
+            );
+        }
     }
     out
 }
@@ -259,32 +294,6 @@ fn draw_selection_outlines(painter: &egui::Painter, v: &TempoRowView<'_>, lane: 
             2.0,
             egui::Stroke::new(1.0_f32, theme::palette().selection_stroke),
         );
-    }
-}
-
-/// "-" on a standard row, "+" on a collapsed one.
-fn draw_height_button(
-    ui: &mut egui::Ui,
-    v: &TempoRowView<'_>,
-    collapsed: bool,
-    out: &mut TempoRowOutput,
-) {
-    let (step, glyph, tip) = if collapsed {
-        (HeightStep::Larger, "+", "Expand the tempo row")
-    } else {
-        (HeightStep::Smaller, "\u{2212}", "Collapse the tempo row")
-    };
-    let button = height_button_rect_of(v.rect, v.split_x);
-    let response = round_step_button(
-        ui,
-        button,
-        egui::Id::new(("tempo_row_height", step)),
-        glyph,
-        true,
-    )
-    .on_hover_text(tip);
-    if response.clicked() {
-        out.height_step = Some(step);
     }
 }
 

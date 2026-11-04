@@ -985,7 +985,7 @@ publishes (`AudioEngine::publish_map`, on change only). The row is a third lane 
 (`LaneOwner::TempoRow`) beside the tracks and MIDI clips' lanes: its placements live in
 `SlimphonicApp::tempo_row` (`app_state/tempo_row.rs`: instances and height, both in undo
 snapshots and the project file; `shown`, "Show tempo row", is saved but not an undo step), never in
-`tracks`. Only `shown` shows the row (a clip alone does not; an empty shown row stays); a hidden row
+`tracks`. The row is selectable (`Selection::TempoRow`, beside `Master`: no track is lit, keyboard and MIDI focus stay with the last focused track); its height buttons and collapsed click are the track rows' shared functions (`ui/tracks/header.rs` `RowId`). Only `shown` shows the row (a clip alone does not; an empty shown row stays); a hidden row
 takes part in nothing (Ctrl+A, box select, delete, paste and the eraser skip it, hiding prunes its
 clips from the selection, nothing can be dropped on it) but its clips still play. Its library
 clips are ordinary `AutomationLibraryClip`s with a kind (`AutomationClipKind`): `Tempo` (points

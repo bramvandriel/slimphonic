@@ -151,7 +151,7 @@ Paths are relative to `src/`.
 | `ui/tracks/automation_lane.rs` | The automation lane: point snapping, `AutomationLaneMap`, instance rects, double-click and point-edit decisions, `draw_automation_instances`. |
 | `ui/tracks/lane_selection.rs` | The clip-selection and clip-menu gestures every lane shares (`clip_click`, `erasing_press`, `menu_click`): no `Track`, no `RowCtx`; called by `lane_gestures.rs` and `tempo_row.rs`. A set drag is one mechanism for every owner too: `DragPayload::Instance` with its `source`, dropped on any lane (`drop_clip_set`), shadows on the tracks and the row. |
 | `ui/tracks/automation_lane_gestures.rs` | The owner-free gestures on placed automation clips (`automation_lane_gestures`: clicks, eraser, point/curve/edge/body drags in, `LaneAction`s out); the Tracks lane (`lane_gestures.rs`'s `automation_lane`) and the piano roll's clip-bound lane (`SlimphonicApp::apply_lane_actions`) both call it. |
-| `ui/tracks/tempo_row.rs` | The tempo row under the ruler: `draw_tempo_row` takes a `TempoRowView` and returns a `TempoRowOutput` (the "-"/"+" step, the shared lane gestures' `LaneAction`s with `LaneOwner::TempoRow`, a Browser drop's beat); the played tempo line, the start-tempo triangle (draggable, snapped as a tempo clip's points) and dotted hold line; applied by `app_tempo_row.rs` and `app_tempo_menu.rs`. |
+| `ui/tracks/tempo_row.rs` | The tempo row under the ruler: `draw_tempo_row` takes a `TempoRowView` and returns a `TempoRowOutput` (the height step, a select and an expand click, the shared lane gestures' `LaneAction`s with `LaneOwner::TempoRow`, a Browser drop's beat); the played tempo line, the start-tempo triangle (draggable, snapped as a tempo clip's points) and dotted hold line; applied by `app_tempo_row.rs` and `app_tempo_menu.rs`. |
 | `ui/tracks/drop_zones.rs` | Where a drag lands: `row_drop_target`, `TracksRow`/`TracksDropZone`, the drop areas and hints below the last track. |
 | `ui/tracks/header.rs` | A track's header, whole: `draw_row_header`, name button and its menus, input knobs, mute/solo, fold triangle, height buttons, row colours, armed pulse, separator, instrument picker. |
 | `ui/tracks/hit_test.rs` | What a press lands on: `lane_click`, `hit_test_body`/`hit_test_edges`, `classify_press`, edge grabs, `select_or_open`, `finish_box_select`. |
@@ -345,9 +345,12 @@ conversation, not ad hoc descriptions like "the left panel":
   The **Tempo row** (`ui/tracks/tempo_row.rs`, plan `20261101.TempoEffects.md`) sits between the ruler
   and the first track, outside `tracks`: it shows only while `TempoRowState::shown` is set
   (the tempo menu's "Show tempo row"), empty or not; hidden, it is no drop target and takes part in
-  nothing. Its header has only the word "Tempo" (`header::draw_tempo_label`: an inert, unlit name
-  pill, so it sits where an Instrument track's name does) and one round button, "-" (Standard to the
-  thin collapsed height) or "+" (back). Its height and the ruler's come from
+  nothing. Its header has only the word "Tempo" (`header::draw_tempo_label`: an inert name
+  pill, so it sits where an Instrument track's name does); a click on the header selects the row
+  (`Selection::TempoRow`, which lights only the row and empties the Filters & Effects pane), and a selected
+  row shows the standard height buttons (`header::draw_height_buttons`, keyed by `header::RowId`),
+  which step only the row. Collapsed, the shared click band (`row::collapsed_row_clicks`) selects it, and
+  a plain click while selected expands it, as for tracks. Its height and the ruler's come from
   `track_layout::timeline_header_height`, read by this pane and the Mixer's stand-in row, so the track rows
   stay aligned. The lane is `automation_lane_gestures` with `LaneOwner::TempoRow` (double-click on empty
   lane makes a one-bar tempo clip at the tempo there and opens its editor, discarded if closed untouched;

@@ -238,7 +238,7 @@ pub(super) fn draw_track_name_button(
 
 /// The tempo row's "Tempo": a track's name pill, unlit and inert (no hover, no click), so only
 /// the word shows, at the place an Instrument track's name sits in its row.
-pub(super) fn draw_tempo_label(ui: &mut egui::Ui, row: egui::Rect) {
+pub(super) fn draw_tempo_label(ui: &mut egui::Ui, row: egui::Rect, selected: bool) {
     let builder = egui::UiBuilder::new()
         .max_rect(row)
         .layout(egui::Layout::left_to_right(egui::Align::Center));
@@ -255,7 +255,7 @@ pub(super) fn draw_tempo_label(ui: &mut egui::Ui, row: egui::Rect) {
         name_pill(
             ui,
             false,
-            false,
+            selected,
             egui::Color32::TRANSPARENT,
             "Tempo",
             None,
@@ -545,21 +545,47 @@ pub(crate) fn fold_control_shown(members: usize) -> bool {
     members > 0
 }
 
+/// Which row a shared row control belongs to: a track, or the tempo row (which has no track).
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub(crate) enum RowId {
+    Track(u64),
+    TempoRow,
+}
+
+impl RowId {
+    /// A test probe's key: the track's own id, `u64::MAX` for the tempo row.
+    #[cfg(test)]
+    pub(crate) fn probe_key(self) -> u64 {
+        match self {
+            RowId::Track(id) => id,
+            RowId::TempoRow => u64::MAX,
+        }
+    }
+}
+
 /// The +/- height buttons on a selected Standard or Expanded row
 /// (`HeightState::height_buttons`), at the lane's right edge on the
-/// row's Standard band. Drawn after the lane, so a hovered button takes
-/// the press (click and drag both) and the lane under it never sees it;
-/// a press steps every selected track (`track_layout::height_press`).
+/// row's Standard band (`standard_height` tall); no "+" on a row that cannot grow
+/// (the tempo row stops at Standard). Drawn after the lane, so a
+/// hovered button takes the press (click and drag both) and the lane under it
+/// never sees it. Returns the step pressed; the caller applies it (a track row
+/// steps every selected track, `track_layout::height_press`; the tempo row
+/// steps itself).
 pub(super) fn draw_height_buttons(
     ui: &mut egui::Ui,
-    track: &Track,
+    id: RowId,
     rect: egui::Rect,
     state: HeightState,
-    row: &mut RowCtx<'_>,
-) {
-    let band_height = row.layout_config.standard_height.min(rect.height());
+    standard_height: f32,
+    can_grow: bool,
+) -> Option<HeightStep> {
+    let band_height = standard_height.min(rect.height());
     let centre_y = rect.top() + band_height / 2.0;
+    let mut pressed = None;
     for &step in state.height_buttons() {
+        if step == HeightStep::Larger && !can_grow {
+            continue;
+        }
         let button = height_button_rect(rect.right(), centre_y, step);
         let glyph = if step == HeightStep::Larger {
             "+"
@@ -569,7 +595,7 @@ pub(super) fn draw_height_buttons(
         let response = round_step_button(
             ui,
             button,
-            ui.id().with(("height_button", track.id, step)),
+            ui.id().with(("height_button", id, step)),
             glyph,
             true,
         );
@@ -577,21 +603,22 @@ pub(super) fn draw_height_buttons(
         ui.ctx().data_mut(|d| {
             let galley = d.get_temp::<egui::Rect>(response.id.with("round_step_glyph"));
             d.insert_temp(
-                egui::Id::new(("height_button_probe", track.id, step)),
+                egui::Id::new(("height_button_probe", id.probe_key(), step)),
                 button,
             );
             if let Some(galley) = galley {
                 d.insert_temp(
-                    egui::Id::new(("height_glyph_probe", track.id, step)),
+                    egui::Id::new(("height_glyph_probe", id.probe_key(), step)),
                     galley,
                 );
             }
         });
         let response = response.on_hover_text(height_button_tooltip(step, state));
         if response.clicked() {
-            row.actions.height_step = Some((track.id, step));
+            pressed = Some(step);
         }
     }
+    pressed
 }
 
 /// Input pan beside Input gain (Mixer order), two small knobs in `column`. A

@@ -174,7 +174,7 @@ impl SlimphonicApp {
         })
     }
 
-    /// The "-" and "+" on the row's header: Standard to Collapsed and back, one undo step.
+    /// The height buttons and the collapsed line's click: Standard to Collapsed and back, one undo step.
     fn step_tempo_row_height(&mut self, step: HeightStep) {
         let next = match (self.tempo_row_state(), step) {
             (HeightState::Standard, HeightStep::Smaller) => HeightState::Collapsed,
@@ -246,8 +246,14 @@ impl SlimphonicApp {
 
     /// Applies what the tempo row's drawing returned this frame.
     pub(crate) fn apply_tempo_row_output(&mut self, out: TempoRowOutput, effective_snap: bool) {
+        if out.select {
+            self.selection = crate::Selection::TempoRow;
+        }
         if let Some(step) = out.height_step {
             self.step_tempo_row_height(step);
+        }
+        if out.expand {
+            self.step_tempo_row_height(HeightStep::Larger);
         }
         if let Some((sel, mods)) = out.clip_click {
             self.click_clip(sel, mods);

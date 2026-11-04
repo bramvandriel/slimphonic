@@ -5,13 +5,15 @@
 
 use crate::track_hierarchy::{self, HierarchyNode};
 
-/// Several tracks, or Master, never both.
+/// Several tracks, Master, or the tempo row, never a mix.
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
 pub(crate) enum Selection {
     #[default]
     None,
     Tracks(TrackSelection),
     Master,
+    /// The tempo row in the Tracks pane: lit like a row, no track is.
+    TempoRow,
 }
 
 /// One or more selected tracks. Always non-empty; `anchor` and `focus`
@@ -104,6 +106,10 @@ impl Selection {
 
     pub(crate) fn is_master(&self) -> bool {
         *self == Selection::Master
+    }
+
+    pub(crate) fn is_tempo_row(&self) -> bool {
+        *self == Selection::TempoRow
     }
 
     /// The focus track's id: the last-clicked selected track.
@@ -309,6 +315,25 @@ mod tests {
         assert_eq!(visuals(&Selection::None), [D, D, D]);
         assert_eq!(visuals(&Selection::Master), [D, D, D]);
         assert_eq!(row_visuals(&nodes, &Selection::single(b))[&c], H);
+    }
+
+    #[test]
+    fn the_tempo_row_selection_lights_no_track_row() {
+        use crate::track_hierarchy::tests::{top, Node};
+        use crate::TrackKind;
+        let nodes: Vec<Node> = vec![top(1, TrackKind::Group), top(2, TrackKind::Instrument)];
+        let sel = Selection::TempoRow;
+        assert!(sel.is_tempo_row());
+        assert!(nodes
+            .iter()
+            .all(|n| row_visual(&nodes, n.node_id(), &sel) == RowVisual::Default));
+        assert!(sel.track_ids().is_empty());
+        assert_eq!(sel.focus(), None);
+        // A track click replaces it, as it replaces Master.
+        assert_eq!(
+            sel.click(2, ClickMods::Range, &[1, 2]),
+            Selection::single(2)
+        );
     }
 
     fn ids(sel: &Selection) -> Vec<u64> {

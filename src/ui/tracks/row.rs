@@ -7,6 +7,7 @@
 //! whole app goes through `row.actions`, applied after the loop.
 
 use super::fade_handles::FadeHandles;
+use super::header::RowId;
 use super::*;
 use crate::app_inputs::ActiveTake;
 use crate::audio_input::{InputChannels, InputSource};
@@ -276,28 +277,37 @@ pub(super) fn draw_collapsed_lane(
 /// which a double-click is too, sets it back to Standard.
 pub(super) fn collapsed_row_clicks(
     ui: &mut egui::Ui,
-    i: usize,
-    track: &Track,
+    id: RowId,
+    name: &str,
     click_rect: egui::Rect,
-    row: &mut RowCtx<'_>,
-) {
+    selected: bool,
+) -> Option<CollapsedClick> {
     // Drag-sensing too, and the drag ignored: otherwise a drag from the
     // band would go to a neighbour row's background under it.
     let response = ui
         .interact(
             click_rect,
-            egui::Id::new(("collapsed_row", track.id)),
+            egui::Id::new(("collapsed_row", id)),
             egui::Sense::click_and_drag(),
         )
-        .on_hover_text(track.name.as_str());
-    if response.clicked() {
-        let mods = ui.input(|inp| crate::controls::current().click_mods(&inp.modifiers));
-        if mods == ClickMods::Plain && row.selection.contains(track.id) {
-            row.actions.expand_collapsed = Some(track.id);
-        } else {
-            row.actions.click_track_idx = Some((i, mods));
-        }
+        .on_hover_text(name);
+    if !response.clicked() {
+        return None;
     }
+    let mods = ui.input(|inp| crate::controls::current().click_mods(&inp.modifiers));
+    Some(if mods == ClickMods::Plain && selected {
+        CollapsedClick::Expand
+    } else {
+        CollapsedClick::Select(mods)
+    })
+}
+
+/// What a click on a Collapsed row's band asks for; the caller applies it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum CollapsedClick {
+    /// A plain click on the selected row: back to Standard.
+    Expand,
+    Select(ClickMods),
 }
 
 /// The row's lane: hover cursors, click/drag gestures, the drawn clips, a
