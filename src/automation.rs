@@ -137,9 +137,6 @@ pub(crate) struct AutomationLibraryClip {
     /// the main one otherwise stays there when its clip is double-clicked
     /// again, which read as "the editor doesn't open". Set by `open_editor`.
     pub focus_until: Option<f64>,
-    /// The user's "Change color" pick; `None` = derived from the name.
-    /// Every placement follows it.
-    pub color_override: Option<eframe::egui::Color32>,
     /// A clip just made by double-clicking an Automation track's lane, as
     /// it was made: closing its first editor with the curve and name still
     /// like this discards it, as an empty new MIDI clip is
@@ -261,7 +258,6 @@ impl AutomationLibraryClip {
             grid_seeded: false,
             history: crate::edit_history::EditHistory::new(),
             focus_until: None,
-            color_override: None,
             discard_if_closed_untouched: None,
             generator: None,
             generator_history: crate::edit_history::EditHistory::new(),

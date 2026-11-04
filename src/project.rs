@@ -772,8 +772,6 @@ pub struct AutomationLibraryData {
         skip_serializing_if = "is_knob_kind"
     )]
     pub kind: String,
-    /// As `TrackData::color`.
-    pub color: Option<String>,
     /// Left out for an LFO-macher's clip: its points are re-rendered on load.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub points: Vec<AutomationPointData>,
@@ -1576,7 +1574,6 @@ mod tests {
                 kind: "knob".to_string(),
                 id: 1,
                 name: "Fade".to_string(),
-                color: None,
                 points: vec![
                     AutomationPointData {
                         id: 1,

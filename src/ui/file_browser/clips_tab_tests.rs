@@ -1,6 +1,7 @@
 use super::*;
 use crate::app_samples::sample_clip_instance_tests::temp_wav;
 use crate::midi_generator::GeneratorKind;
+use crate::name_color;
 use crate::InstrumentKind;
 
 /// Every piece of text drawn this frame, with where it was drawn.
@@ -80,14 +81,12 @@ fn library_clips_offer_change_color_in_the_browser() {
     app.create_automation_instance(automation, clip_id, 0.0);
     app.automation_library[0].name = "Sweep".into();
 
-    for (tab, name) in [(LeftTab::Samples, "Kick"), (LeftTab::Clips, "Sweep")] {
-        app.left_tab = tab;
-        let shown = right_click_row(&mut app, name);
-        let at = |entry: &str| shown.iter().position(|t| t == entry);
-        let (color, rename) = (at("Change color"), at("Rename"));
-        assert!(color.is_some(), "{name}: {shown:?}");
-        assert!(color < rename, "{name}: Change color comes first");
-    }
+    app.left_tab = LeftTab::Samples;
+    let shown = right_click_row(&mut app, "Kick");
+    let at = |entry: &str| shown.iter().position(|t| t == entry);
+    let (color, rename) = (at("Change color"), at("Rename"));
+    assert!(color.is_some(), "Kick: {shown:?}");
+    assert!(color < rename, "Kick: Change color comes first");
     app.left_tab = LeftTab::Clips;
     let shown = right_click_row(&mut app, "Sweep");
     assert!(shown.iter().any(|t| t == "Delete"), "{shown:?}");
@@ -307,10 +306,10 @@ fn a_generated_automation_clip_lists_under_automation_with_the_glyph() {
 #[test]
 fn a_clips_color_menu_reflects_its_pick() {
     let mut app = SlimphonicApp::new(crate::fonts::context(), None, None);
-    let automation = app.add_automation_track();
-    let clip_id = app.create_automation_clip(4.0);
-    app.create_automation_instance(automation, clip_id, 0.0);
-    let clip = ClipRef::Automation(clip_id);
+    let samples = app.add_track(InstrumentKind::Sample);
+    let path = temp_wav("clip_menu_pick", 44100, 4410);
+    app.create_sample_instance(samples, &path, 0.0);
+    let clip = ClipRef::Sample(app.sample_library[0].id);
     let menu = clip_color_menu(&app.clip_libraries(), clip).unwrap();
     assert!(!menu.overridden);
     assert_eq!(menu.reset_label, RESET_TO_NAME_COLOR);
@@ -318,7 +317,7 @@ fn a_clips_color_menu_reflects_its_pick() {
     app.set_clip_color(clip, Some(pick));
     let menu = clip_color_menu(&app.clip_libraries(), clip).unwrap();
     assert_eq!((menu.current, menu.overridden), (pick, true));
-    assert_eq!(app.automation_library[0].color(), pick);
+    let _ = std::fs::remove_file(path);
 }
 
 #[test]
@@ -383,4 +382,80 @@ fn tempo_and_adjustment_clips_list_under_tempo_clips() {
     assert!(y(&knob_name) < y("Tempo clips"));
     assert!(y("Tempo clips") < y("Ritardando"));
     assert!(y("Fermata (adj)") < y("Ritardando"), "sorted by name");
+}
+
+/// The colour the Clips tab gives automation clip `id`'s dot.
+fn dot_of(app: &SlimphonicApp, id: u64) -> egui::Color32 {
+    let mut out = egui::Color32::TRANSPARENT;
+    let _ = crate::fonts::context().run(egui::RawInput::default(), |ctx| {
+        egui::CentralPanel::default().show(ctx, |ui| {
+            out = automation_clip_color(ui, &app.tracks, &app.tempo_row.instances, id);
+        });
+    });
+    out
+}
+
+#[test]
+fn an_automation_clip_takes_its_first_tracks_colour_and_follows_a_colour_change() {
+    let mut app = SlimphonicApp::new(crate::fonts::context(), None, None);
+    let first = app.add_automation_track();
+    let second = app.add_automation_track();
+    let clip_id = app.create_automation_clip(4.0);
+    app.create_automation_instance(second, clip_id, 0.0);
+    app.create_automation_instance(first, clip_id, 4.0);
+    let (a, b) = (
+        name_color::swatch_color(1, 2),
+        name_color::swatch_color(4, 3),
+    );
+    app.set_track_color(first, Some(a));
+    app.set_track_color(second, Some(b));
+    assert_eq!(dot_of(&app, clip_id), a, "the first track in the list");
+    app.set_track_color(first, Some(b));
+    assert_eq!(dot_of(&app, clip_id), b, "follows the track's colour");
+}
+
+#[test]
+fn an_unplaced_automation_clip_is_grey_in_the_clips_tab() {
+    let mut app = SlimphonicApp::new(crate::fonts::context(), None, None);
+    app.add_automation_track();
+    let clip_id = app.create_automation_clip(4.0);
+    let grey = egui::Visuals::dark().widgets.inactive.bg_fill;
+    assert_eq!(dot_of(&app, clip_id), grey);
+}
+
+#[test]
+fn a_tempo_clip_is_the_daw_accent_in_the_clips_tab() {
+    let mut app = SlimphonicApp::new(crate::fonts::context(), None, None);
+    let id = app.push_library_automation_clip(Vec::new(), 4.0);
+    app.automation_library[0].kind = crate::automation::AutomationClipKind::Tempo;
+    assert!(app.place_automation_instance(&crate::lane_owner::LaneOwner::TempoRow, id, 0.0));
+    assert_eq!(dot_of(&app, id), crate::theme::palette().daw_accent);
+}
+
+#[test]
+fn an_automation_clip_has_no_change_color_entry() {
+    let mut app = SlimphonicApp::new(crate::fonts::context(), None, None);
+    app.left_tab = LeftTab::Clips;
+    let automation = app.add_automation_track();
+    let clip_id = app.create_automation_clip(4.0);
+    app.create_automation_instance(automation, clip_id, 0.0);
+    app.automation_library[0].name = "Sweep".into();
+    let shown = right_click_row(&mut app, "Sweep");
+    assert!(shown.iter().any(|t| t == "Rename"), "{shown:?}");
+    assert!(!shown.iter().any(|t| t == "Change color"), "{shown:?}");
+    assert!(clip_color_menu(&app.clip_libraries(), ClipRef::Automation(clip_id)).is_none());
+}
+
+#[test]
+fn sample_clips_keep_their_own_colour() {
+    let mut app = SlimphonicApp::new(crate::fonts::context(), None, None);
+    let samples = app.add_track(InstrumentKind::Sample);
+    let path = temp_wav("sample_own_colour", 44100, 4410);
+    app.create_sample_instance(samples, &path, 0.0);
+    let clip = ClipRef::Sample(app.sample_library[0].id);
+    let pick = name_color::swatch_color(2, 3);
+    app.set_clip_color(clip, Some(pick));
+    let menu = clip_color_menu(&app.clip_libraries(), clip).unwrap();
+    assert_eq!((menu.current, menu.overridden), (pick, true));
+    let _ = std::fs::remove_file(path);
 }

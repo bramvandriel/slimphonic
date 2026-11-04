@@ -165,6 +165,7 @@ pub(crate) fn draw_tempo_row(ui: &mut egui::Ui, v: &TempoRowView<'_>) -> TempoRo
         &shown,
         v.library,
         v.pointer_pos,
+        crate::theme::palette().daw_accent,
         clip_content_color(),
         show_content,
         None,

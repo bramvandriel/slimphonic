@@ -384,6 +384,7 @@ pub(super) fn draw_lane(
         automation_instances,
         automation_library,
         pointer_pos,
+        track_bg_color,
         clip_content_color(),
         show_content,
         Some(map),

@@ -2246,6 +2246,7 @@ fn draw_lower_lane(ui: &mut egui::Ui, ctx: LowerLaneCtx<'_>) {
                 instances,
                 automation_library,
                 ui.input(|i| i.pointer.hover_pos()),
+                crate::theme::palette().clip_fill,
                 crate::theme::palette().waveform_selected,
                 true,
                 None,

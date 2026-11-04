@@ -20,7 +20,6 @@ use super::widgets::{
     text_width, titled_pane, track_gesture, undo_redo_key_request, widget_state_scope, KnobFormat,
     KnobSize, RateSpec, RateState, WidgetState, ENVELOPE_GRAB, PANE_MARGIN,
 };
-use crate::app_clips::ClipColor;
 use crate::automation::lfo::{
     Division, LfoGenerator, LfoRate, LfoShape, Polarity, DIVISION_LABELS, HZ_RANGE,
 };
@@ -134,7 +133,7 @@ pub(crate) fn draw_panel(
     let mut ed = Editor::new(clip.id, lfo);
     #[cfg(test)]
     test_geometry::clear(ui.ctx());
-    let accent = clip.color();
+    let accent = crate::theme::palette().daw_accent;
     let drawn = ui.scope(|ui| {
         *ui.visuals_mut() = theme::plugin_visuals(accent);
         ui.spacing_mut().item_spacing = egui::vec2(GAP, GAP);

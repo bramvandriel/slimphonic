@@ -881,7 +881,6 @@ impl SlimphonicApp {
                 audit.automation_ids.push(ald.id);
             }
             let next_point_id = points.iter().map(|p| p.id + 1).max().unwrap_or(1);
-            let color_override = color_from_data(ald.color, &ald.name, &mut warnings);
             let generator = ald
                 .generator
                 .map(|data| project::lfo_from_data(data, &ald.name, &mut warnings));
@@ -918,7 +917,6 @@ impl SlimphonicApp {
                     clip
                 }
             };
-            clip.color_override = color_override;
             clip.kind = kind;
             self.automation_library.push(clip);
         }
@@ -1924,7 +1922,6 @@ impl SlimphonicApp {
                 id: clip.id,
                 name: clip.name.clone(),
                 kind: clip.kind.project_str().to_string(),
-                color: clip.color_override.map(name_color::color_to_hex),
                 // A generated clip's points are a stub, re-rendered on load.
                 points: clip
                     .editable_points()

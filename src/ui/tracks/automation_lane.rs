@@ -256,7 +256,7 @@ pub(crate) fn clip_content_color() -> egui::Color32 {
 /// Draws every placed automation instance in `automation_instances` into
 /// `rect`: the dashed "held value" carry-over line between clips (see
 /// `automation::evaluate_track`), then each instance's own dimmed,
-/// name-colored box, precise curve (`automation_ui::segment_screen_
+/// box in the clip colour, precise curve (`automation_ui::segment_screen_
 /// points`, not an approximation) and hover-only point dots. Shared
 /// verbatim between a Tracks-pane row's own lane (`draw_lane`, below)
 /// and the piano roll's clip-bound automation lane (`piano_roll.rs`'s
@@ -288,6 +288,9 @@ pub(crate) fn draw_automation_instances(
     automation_instances: &[AutomationClipInstance],
     automation_library: &[automation::AutomationLibraryClip],
     pointer_pos: Option<egui::Pos2>,
+    // Every placed clip's colour: its track's (a Linked track's parent's), the DAW accent on
+    // the tempo row; a clip carries none of its own.
+    clip_color: egui::Color32,
     curve_color: egui::Color32,
     show_curves: bool,
     // The song's map, for a generated clip's render at the tempo where each placement starts;
@@ -321,7 +324,7 @@ pub(crate) fn draw_automation_instances(
                     inst.start_beat + length,
                     first,
                     held,
-                    clip.color(),
+                    clip_color,
                     clip.kind == automation::AutomationClipKind::Knob,
                 ))
             })
@@ -371,7 +374,7 @@ pub(crate) fn draw_automation_instances(
         let Some(clip_rect) = automation_instance_rect(view, rect, inst, automation_library) else {
             continue;
         };
-        let fill = clip.color();
+        let fill = clip_color;
         // Same treatment as a placed sample clip's own background
         // (`sample_instances` above): the *fill* dimmed/translucent, the
         // border stroke left at full strength for contrast.

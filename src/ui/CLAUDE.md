@@ -140,7 +140,7 @@ Paths are relative to `src/`.
 | `ui/file_browser/plugin_rows.rs` | A plugin row and its menu, the tab tree (`draw_plugin_tree`: Native, Discovered, From web, Hidden), grouping, category menu, hidden and unloadable rows, `open_url`, `begin_plugin_drag`. |
 | `ui/file_browser/plugin_tabs.rs` | The Insts and Effects tabs: `draw_plugin_tab`, the plugin and MIDI file browsers. |
 | `ui/file_browser/samples_tab.rs` | The Samples tab body: `draw_samples_tab`, the Project section, sample clip rows. |
-| `ui/file_browser/clips_tab.rs` | The Clips tab: `draw_clips_tab`, the clip colour menu, MIDI and generator rows. |
+| `ui/file_browser/clips_tab.rs` | The Clips tab: `draw_clips_tab`, the sample-clip colour menu, MIDI, generator and Automation rows; a MIDI or Automation clip wears its first track's colour (`automation_clip_color`: the DAW accent on the Tempo row only, grey unplaced). |
 | `ui/tracks/actions.rs` | The Tracks pane's deferred actions (`TracksPaneActions`) applied after the row loop. |
 | `ui/tracks/stretch_grips.rs` | A sample clip's stretch grips in the lower corners: geometry and the drag-to-ratio function (`ClipStretch`), the readout text; hit-tested by `fade_handles.rs`, wired by `lane_gestures.rs`. |
 | `ui/tracks/fade_handles.rs` | A sample clip's fade triangles, tension circles and gain semicircle in the lane: geometry, hit-testing and gesture-to-data functions, wired by `lane_gestures.rs`, painted by `draw_lane`. |

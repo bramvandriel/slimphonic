@@ -59,22 +59,6 @@ impl ClipColor for SampleLibraryClip {
     }
 }
 
-impl ClipColor for AutomationLibraryClip {
-    const HAS_OWN_COLOR: bool = true;
-    fn clip_id(&self) -> u64 {
-        self.id
-    }
-    fn clip_name(&self) -> &str {
-        &self.name
-    }
-    fn color_override(&self) -> Option<Color32> {
-        self.color_override
-    }
-    fn set_color_override(&mut self, color: Option<Color32>) {
-        self.color_override = color;
-    }
-}
-
 impl ClipColor for MidiClip {
     const HAS_OWN_COLOR: bool = false;
     fn clip_id(&self) -> u64 {
@@ -349,12 +333,12 @@ pub(crate) struct ClipLibraries<'a> {
 
 impl ClipLibraries<'_> {
     /// `clip`'s own colour and whether the user picked it; `None` for a
-    /// kind drawn in its track's colour (MIDI) or a missing clip.
+    /// kind drawn in its track's colour (MIDI, Automation) or a missing clip.
     pub(crate) fn own_color(&self, clip: ClipRef) -> Option<(Color32, bool)> {
         match clip {
             ClipRef::Midi(id) => own_color_of(self.midi, id),
             ClipRef::Sample(id) => own_color_of(self.sample, id),
-            ClipRef::Automation(id) => own_color_of(self.automation, id),
+            ClipRef::Automation(_) => None,
         }
     }
 
@@ -516,7 +500,7 @@ impl SlimphonicApp {
         let current = match clip {
             ClipRef::Midi(id) => override_of(&self.midi_library, id),
             ClipRef::Sample(id) => override_of(&self.sample_library, id),
-            ClipRef::Automation(id) => override_of(&self.automation_library, id),
+            ClipRef::Automation(_) => None,
         };
         if current.is_none_or(|current| current == color) {
             return;
@@ -525,7 +509,7 @@ impl SlimphonicApp {
         match clip {
             ClipRef::Midi(id) => set_color_of(&mut self.midi_library, id, color),
             ClipRef::Sample(id) => set_color_of(&mut self.sample_library, id, color),
-            ClipRef::Automation(id) => set_color_of(&mut self.automation_library, id, color),
+            ClipRef::Automation(_) => {}
         }
     }
 
@@ -1698,12 +1682,13 @@ mod clip_color_tests {
     #[test]
     fn a_clip_colour_pick_is_one_undo_step_on_the_library_clip() {
         let mut app = app();
-        let track = app.add_automation_track();
-        let clip_id = app.create_automation_clip(4.0);
-        app.create_automation_instance(track, clip_id, 0.0);
-        let clip = ClipRef::Automation(clip_id);
+        let track = app.add_track(InstrumentKind::Sample);
+        let path = temp_wav("clip_color_pick_undo", 44100, 4410);
+        app.create_sample_instance(track, &path, 0.0);
+        let clip = ClipRef::Sample(app.sample_library[0].id);
         let name_color = app.clip_libraries().own_color(clip).unwrap();
         assert!(!name_color.1, "starts from its name");
+        let _ = std::fs::remove_file(path);
 
         let pick = name_color::swatch_color(2, 5);
         let depth = app.app_undo_stack.len();

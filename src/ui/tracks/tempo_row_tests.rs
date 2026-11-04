@@ -910,3 +910,17 @@ fn the_tempo_word_sits_where_an_instrument_tracks_name_does() {
     assert_eq!(words.len(), 2, "{words:?}");
     assert!((words[0] - words[1]).abs() <= 1.0, "{words:?}");
 }
+
+#[test]
+fn a_tempo_clip_is_the_daw_accent_in_the_row() {
+    let (mut app, ctx) = app_with_track();
+    let clip = tempo_clip(&mut app, AutomationClipKind::Tempo, 50.0);
+    place(&mut app, clip, 0.0);
+    let accent = crate::theme::palette().daw_accent;
+    let drawn = shapes(&mut app, &ctx);
+    assert!(
+        drawn.iter().any(|s| matches!(s,
+            egui::Shape::Rect(r) if r.stroke.color == accent && r.stroke.width == 1.5)),
+        "the clip's border is the accent"
+    );
+}

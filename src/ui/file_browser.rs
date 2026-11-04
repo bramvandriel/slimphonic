@@ -17,7 +17,7 @@ use crate::plugin_category::PluginCategory;
 use crate::plugin_format::{PluginFormat, UnloadablePlugin};
 use crate::plugin_key::PluginKey;
 use crate::plugin_prefs::HiddenBy;
-use crate::{name_color, settings, AnyPluginInfo, ClipRef, DragPayload, SlimphonicApp};
+use crate::{settings, AnyPluginInfo, ClipRef, DragPayload, SlimphonicApp};
 
 mod clips_tab;
 mod navigation;

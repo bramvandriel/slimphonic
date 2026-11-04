@@ -550,6 +550,7 @@ fn the_lead_in_runs_from_the_song_start_to_the_first_clip_at_its_first_value() {
             &instances,
             std::slice::from_ref(&clip),
             None,
+            egui::Color32::RED,
             egui::Color32::WHITE,
             true,
             None,
@@ -564,6 +565,7 @@ fn the_lead_in_runs_from_the_song_start_to_the_first_clip_at_its_first_value() {
             &instances,
             std::slice::from_ref(&clip),
             None,
+            egui::Color32::RED,
             egui::Color32::WHITE,
             true,
             None,
@@ -589,4 +591,44 @@ fn the_lead_in_runs_from_the_song_start_to_the_first_clip_at_its_first_value() {
         (left - lane.left()).abs() < 0.5,
         "starts at the song start: {left}"
     );
+}
+
+#[test]
+fn a_placed_automation_clip_is_drawn_in_the_colour_it_is_given() {
+    let clip = AutomationLibraryClip::new(1, String::from("Sweep"), 4.0);
+    let instances = vec![crate::AutomationClipInstance {
+        id: 1,
+        clip_id: 1,
+        placement: crate::clip_placement::Placement::at(0.0),
+    }];
+    let lane = egui::Rect::from_min_size(egui::pos2(0.0, 100.0), egui::vec2(800.0, 40.0));
+    let view = crate::ui::timeline::TimelineView::new(4.0, 0.0, 4.0);
+    let ctx = crate::fonts::context();
+    let color = egui::Color32::from_rgb(10, 200, 30);
+    let mut found = false;
+    for _ in 0..2 {
+        let out = ctx.run(egui::RawInput::default(), |ctx| {
+            let painter = ctx.layer_painter(egui::LayerId::background());
+            draw_automation_instances(
+                &painter,
+                view,
+                lane,
+                &instances,
+                std::slice::from_ref(&clip),
+                None,
+                color,
+                egui::Color32::WHITE,
+                true,
+                None,
+            );
+        });
+        for clipped in &out.shapes {
+            crate::ui::panel_probe::walk(&clipped.shape, &mut |shape| {
+                if let egui::Shape::Rect(r) = shape {
+                    found |= r.stroke.color == color;
+                }
+            });
+        }
+    }
+    assert!(found, "the clip's border carries the given colour");
 }

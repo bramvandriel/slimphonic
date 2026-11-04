@@ -53,15 +53,13 @@ fn colour_picks_survive_save_and_reload() {
         let automation = app.add_automation_track();
         let clip_id = app.create_automation_clip(4.0);
         app.create_automation_instance(automation, clip_id, 0.0);
-        let (a, b, c) = (
+        let (a, b) = (
             name_color::swatch_color(0, 1),
             name_color::swatch_color(3, 4),
-            name_color::swatch_color(7, 7),
         );
         app.set_track_color(synth, Some(a));
         let sample_id = app.sample_library[0].id;
         app.set_clip_color(crate::ClipRef::Sample(sample_id), Some(b));
-        app.set_clip_color(crate::ClipRef::Automation(clip_id), Some(c));
         let neutral = [
             app.add_track(InstrumentKind::Bus),
             automation,
@@ -79,7 +77,6 @@ fn colour_picks_survive_save_and_reload() {
         assert_eq!(reopened.tracks[synth].color_override, Some(a));
         assert_eq!(reopened.tracks[samples].color_override, None);
         assert_eq!(reopened.sample_library[0].color_override, Some(b));
-        assert_eq!(reopened.automation_library[0].color_override, Some(c));
         for (n, &idx) in neutral.iter().enumerate() {
             assert_eq!(reopened.tracks[idx].kind, app.tracks[idx].kind);
             assert_eq!(

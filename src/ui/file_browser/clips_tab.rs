@@ -16,7 +16,6 @@ pub(super) fn clip_color_menu(libs: &ClipLibraries<'_>, clip: ClipRef) -> Option
 /// own, so it shows the color of the first track it's placed on
 /// (`tracks::track_color`, the same color that track's row wears), and
 /// the inactive-button grey of Mute/Solo while it isn't placed anywhere.
-/// Automation clips are different: they keep their own name-derived color.
 fn placed_clip_color(
     ui: &egui::Ui,
     tracks: &[crate::Track],
@@ -27,6 +26,21 @@ fn placed_clip_color(
         .find(|t| placed_on(t))
         .map(super::super::tracks::track_color)
         .unwrap_or(ui.visuals().widgets.inactive.bg_fill)
+}
+
+/// An Automation clip's dot: the colour of the first track whose lane holds it (as a MIDI
+/// clip's), the DAW accent when only the Tempo row holds it, the inactive grey when unplaced.
+pub(super) fn automation_clip_color(
+    ui: &egui::Ui,
+    tracks: &[crate::Track],
+    tempo_row: &[crate::AutomationClipInstance],
+    clip_id: u64,
+) -> egui::Color32 {
+    let on_track = |t: &crate::Track| t.automation_instances.iter().any(|i| i.clip_id == clip_id);
+    if !tracks.iter().any(on_track) && tempo_row.iter().any(|i| i.clip_id == clip_id) {
+        return crate::theme::palette().daw_accent;
+    }
+    placed_clip_color(ui, tracks, on_track)
 }
 
 /// `NavItem` for the Clips tab, whose `order` spans MIDI clip ids,
@@ -266,9 +280,6 @@ impl SlimphonicApp {
 
         let mut open_automation_id: Option<u64> = None;
         let mut delete_automation_id: Option<u64> = None;
-        // A "Change color" pick on a sample or automation
-        // clip, applied once the rows are drawn.
-        let mut color_pick: Option<(ClipRef, ColorPick)> = None;
 
         // Tempo and adjustment clips list apart, under "Tempo clips".
         let is_tempo = |app: &Self, id: u64| {
@@ -313,15 +324,8 @@ impl SlimphonicApp {
 
             ui.horizontal(|ui| {
                 let (dot_rect, _) = ui.allocate_exact_size(egui::vec2(10.0, 10.0), egui::Sense::hover());
-                // An Automation clip keeps its own name-derived
-                // color (its placed instances are drawn in it too),
-                // unlike a MIDI clip, which takes its track's.
-                let dot_color = self
-                    .automation_library
-                    .iter()
-                    .find(|c| c.id == clip_id)
-                    .map(ClipColor::color)
-                    .unwrap_or_else(|| name_color::color_for_name(&name));
+                let dot_color =
+                    automation_clip_color(ui, &self.tracks, &self.tempo_row.instances, clip_id);
                 // A generated clip's dot is the ▦ glyph, as a generated MIDI clip's.
                 if self.automation_clip_is_generated(clip_id) {
                     generated_glyph_in_slot(ui, dot_rect, dot_color);
@@ -336,7 +340,7 @@ impl SlimphonicApp {
                     });
                     let shown = if adjustment { format!("{name} (adj)") } else { name.clone() };
                     truncating_label(ui, &shown, egui::Sense::click_and_drag())
-                        .on_hover_text(format!("Click: select. Double-click, Enter or a second click: open its curve editor. Drag onto an Automation track (a tempo clip: onto the Tempo row): place an instance. Right-click: change color, rename, delete. {}: rename.", rename_hint()))
+                        .on_hover_text(format!("Click: select. Double-click, Enter or a second click: open its curve editor. Drag onto an Automation track (a tempo clip: onto the Tempo row): place an instance. Right-click: rename, delete. {}: rename.", rename_hint()))
                 });
 
                 if response.drag_started() {
@@ -354,14 +358,7 @@ impl SlimphonicApp {
                     self.browser_selection.midi_browse = None;
                     self.browser_selection.generator_template = None;
                 }
-                let color_menu = clip_color_menu(&self.clip_libraries(), ClipRef::Automation(clip_id));
                 response.context_menu(|ui| {
-                    if let Some(menu) = color_menu {
-                        if let Some(pick) = change_color_menu(ui, menu) {
-                            color_pick = Some((ClipRef::Automation(clip_id), pick));
-                        }
-                        ui.separator();
-                    }
                     // not a pill: menu entry
                     if ui.button("Rename").clicked() {
                         self.renames.automation_rename.start(clip_id, name.clone());
