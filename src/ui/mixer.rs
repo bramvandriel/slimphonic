@@ -635,13 +635,7 @@ impl SlimphonicApp {
         }
 
         if let Some((source_id, target, gain)) = frame.new_connection {
-            // Through the one cycle check: a loop is refused with a message.
-            // The checkpoint is taken first and pushed only for an accepted cable.
-            let checkpoint = self.snapshot_tracks();
-            if self.connect_route(source_id, target, gain) {
-                self.push_app_undo_snapshot(checkpoint);
-                self.show_new_rope(source_id, target);
-            }
+            self.draw_rope(source_id, target, gain);
             ctx.request_repaint();
         }
         for (source_id, target, gain) in std::mem::take(&mut frame.new_edge_gains) {

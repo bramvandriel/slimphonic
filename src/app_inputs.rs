@@ -408,6 +408,23 @@ impl SlimphonicApp {
         self.show_new_rope(source_id, target);
     }
 
+    /// A rope just drawn into a Recording track that has no input yet becomes its input (Stereo):
+    /// the user plainly wants to record that track (Bram, 2026-11-05). Silent, and part of the
+    /// rope's own undo step; a frozen track or one with an input is left alone.
+    pub(crate) fn adopt_new_rope_as_input(&mut self, source_id: u64, target: RouteTarget) {
+        let RouteTarget::Track(to) = target else {
+            return;
+        };
+        let Some(track_idx) = self.tracks.iter().position(|t| t.id == to) else {
+            return;
+        };
+        let track = &self.tracks[track_idx];
+        if track.kind != TrackKind::Recording || track.audio_input.is_some() || track.is_frozen() {
+            return;
+        }
+        self.bind_track_source(track_idx, source_id, InputChannels::Stereo(0, 1));
+    }
+
     /// The rope is the route: clears the input of every Recording track whose source track no
     /// longer routes into it (the rope erased, the track deleted), finishing a take in progress.
     /// No undo step of its own: the edit that erased the rope took the snapshot, which holds

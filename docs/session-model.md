@@ -857,7 +857,10 @@ brings rope and input back together. A missing source (or rope) on load is a `Lo
 and the input is cleared. The dialog ("From tracks" in `ui/audio_input_ui.rs`) lists the roped
 tracks with Mono/Stereo picks and "Connect a track:" for the others not downstream
 (`track_input_offers`, `would_create_cycle`); a pick adds a unity rope and binds it as one undo
-step (`connect_track_via_new_rope`). A render records no live input, as before.
+step (`connect_track_via_new_rope`). A rope drawn in the Mixer into a Recording track that has
+no input yet becomes its input, Stereo, silently and in the rope's own undo step (`draw_rope`,
+`adopt_new_rope_as_input`; Bram, 2026-11-05); a sidechain rope (gain 0) does not. A render
+records no live input, as before.
 
 Pause ends takes like Stop; an empty Stop pushes no undo step; a focus
 change never ends a take (only a track no longer being a target, a

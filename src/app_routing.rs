@@ -227,6 +227,23 @@ impl SlimphonicApp {
         true
     }
 
+    /// A rope the user drew in the Mixer (a drag or "Route to"), as one undo step: through the
+    /// one cycle check (a loop is refused with a message), and into a Recording track without
+    /// an input it becomes that input (`adopt_new_rope_as_input`). The checkpoint is taken
+    /// first and pushed only for an accepted rope.
+    pub(crate) fn draw_rope(&mut self, source_id: u64, target: RouteTarget, gain: f32) {
+        let checkpoint = self.snapshot_tracks();
+        if !self.connect_route(source_id, target, gain) {
+            return;
+        }
+        // A sidechain rope (gain 0) is no recording source.
+        if gain > 0.0 {
+            self.adopt_new_rope_as_input(source_id, target);
+        }
+        self.push_app_undo_snapshot(checkpoint);
+        self.show_new_rope(source_id, target);
+    }
+
     /// Has the Mixer show the rope of a route just added, with its connect
     /// wobble, for a moment even when `source_id` is not the focus track.
     pub(crate) fn show_new_rope(&mut self, source_id: u64, target: RouteTarget) {

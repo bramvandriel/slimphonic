@@ -397,3 +397,50 @@ fn connect_a_track_adds_a_unity_rope_and_binds_it_as_one_undo_step() {
     );
     assert!(rig.app.tracks[rec].audio_input.is_none(), "and the input");
 }
+
+#[test]
+fn a_rope_drawn_into_a_recording_track_without_an_input_becomes_its_input_in_the_same_undo_step() {
+    let mut rig = Rig::new("adopt");
+    let source = rig.source("Source", 0);
+    let rec = rig.recording();
+    let target = RouteTarget::Track(rig.app.tracks[rec].id);
+    rig.app.draw_rope(source, target, 100.0);
+    assert!(rig.app.routes_between(source, target));
+    let track = &rig.app.tracks[rec];
+    assert_eq!(
+        track.audio_input.as_ref().and_then(|b| b.source_track_id()),
+        Some(source)
+    );
+    assert!(track.track.input_capture().is_some());
+
+    rig.app.undo();
+    assert!(!rig.app.routes_between(source, target));
+    assert!(
+        rig.app.tracks[rec].audio_input.is_none(),
+        "one step takes both back"
+    );
+}
+
+#[test]
+fn a_rope_into_a_recording_track_that_has_an_input_or_a_sidechain_rope_leaves_the_input_alone() {
+    let mut rig = Rig::new("keep");
+    let first = rig.source("First", 0);
+    let second = rig.source("Second", 0);
+    let rec = rig.recording();
+    let target = RouteTarget::Track(rig.app.tracks[rec].id);
+    rig.app.draw_rope(first, target, 0.0);
+    assert!(
+        rig.app.tracks[rec].audio_input.is_none(),
+        "a sidechain rope (gain 0) is no recording source"
+    );
+    rig.app.draw_rope(second, target, 100.0);
+    rig.app.draw_rope(first, target, 100.0);
+    assert_eq!(
+        rig.app.tracks[rec]
+            .audio_input
+            .as_ref()
+            .and_then(|b| b.source_track_id()),
+        Some(second),
+        "the first rope with a level became the input; later ropes only mix in"
+    );
+}
