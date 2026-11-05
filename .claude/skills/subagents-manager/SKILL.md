@@ -41,7 +41,7 @@ ln -s <main>/plans .claude/worktrees/agent/plans   # gitignored, never committed
 
 Give the agent `.claude/worktrees/agent`, `CARGO_TARGET_DIR=~/.cache/slimphonic/agent-target`
 and `CARGO_INCREMENTAL=1` (spelled out), and say the target is shared: never clean it.
-About 4 GB stays there between units. Never let two worktrees build in it at once: cargo
+About 4 GB stays there between units, but its `debug/incremental` grows without bound (15 GB filled the disk on 2026-11-06): before each unit check `df -h /`, and under about 15 GB free delete `~/.cache/slimphonic/agent-target/debug/incremental` and `release/` (ours; the compiled dependencies stay). Never let two worktrees build in it at once: cargo
 can call the other one's build fresh and run its code. A second implementer running in
 parallel (a catalogue-only unit) gets its own path and target under `$CLAUDE_JOB_DIR/tmp/`.
 
