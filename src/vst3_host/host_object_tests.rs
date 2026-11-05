@@ -786,6 +786,52 @@ fn perform_edit_writes_the_atomic_and_begin_end_toggle_user_controlled() {
 }
 
 #[test]
+fn a_vst3_perform_edit_becomes_the_base() {
+    use crate::atomic_value::{LANE_ABSOLUTE, LANE_ADJUST};
+    let control = EffectControl::new(
+        "Gain".to_string(),
+        Arc::new(AtomicF32::new(0.2)),
+        0.0,
+        1.0,
+        0.0,
+    );
+    control.heard.set_lanes(LANE_ADJUST);
+    let mut gui = synthetic_gui(vec![control.clone()], vec![7], None);
+    gui.params =
+        ParamMirror::new(vec![control.value.clone()]).with_heard(vec![control.heard.clone()]);
+    // An adjustment is running: the lane stamped block 5, which the mirror has seen.
+    control.heard.stamp(&control.value, 5, 0.6);
+    gui.params
+        .queue_pending(&mut gui.params.in_flight(), 5, |_| {});
+    assert!(gui.params.is_adjusted(0));
+    let perform = |gui: &mut Box<Vst3Gui>, value: f64| {
+        unsafe {
+            let vtbl = &*(*(gui.host_handler_ptr as *const *const IComponentHandlerVtbl));
+            (vtbl.perform_edit)(gui.host_handler_ptr, 7, value);
+        }
+        gui.pump();
+    };
+    assert_eq!(
+        gui.adopt_plugin_param_value(0, 1e-6),
+        None,
+        "no poll adopts"
+    );
+    perform(&mut gui, 0.75);
+    assert_eq!(control.value.get(), 0.75, "the edit is the base");
+    assert!(
+        !control.is_automation_overridden(),
+        "no Absolute lane to latch"
+    );
+    control.heard.set_lanes(LANE_ADJUST | LANE_ABSOLUTE);
+    perform(&mut gui, 0.4);
+    assert_eq!(control.value.get(), 0.4);
+    assert!(
+        control.is_automation_overridden(),
+        "an Absolute lane is latched"
+    );
+}
+
+#[test]
 fn host_to_editor_mirror_skips_a_control_the_editor_is_mid_drag_on() {
     let controller = new_fake_edit_controller();
     let control_a = EffectControl::new(

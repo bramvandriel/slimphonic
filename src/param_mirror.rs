@@ -9,7 +9,7 @@
 //! controller`: the controller never sees what the processor is sent, so
 //! it is compared against the host's controller mirror instead.
 
-use crate::atomic_value::{AtomicF32, HeardSlot};
+use crate::atomic_value::{AtomicF32, HeardSlot, LANE_ABSOLUTE, LANE_ADJUST};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
 
@@ -300,9 +300,26 @@ impl ParamMirror {
     /// Sets both the host value and `delivered` to `value`, the plugin's
     /// own after a state load: otherwise the next block sends the host's
     /// pre-load value straight back and undoes the load.
+    ///
+    /// A control an adjustment lane covers keeps its host value, the base: the loaded
+    /// value may be a heard sample (a blob saved mid-adjustment), and only `delivered`
+    /// takes it, so the next block sends the plugin the base-derived value.
     pub(crate) fn resync(&self, index: usize, value: f32) {
+        if self.heard[index].lanes() & LANE_ADJUST != 0 {
+            self.delivered[index].set(value);
+            self.mark_dirty();
+            return;
+        }
         self.values[index].set_unmarked(value);
         self.delivered[index].set(value);
+    }
+
+    /// Whether an adjustment lane stamped param `index` within the last two blocks: the
+    /// plugin's live value may then be a heard sample, so no poll adopts it.
+    pub(crate) fn is_adjusted(&self, index: usize) -> bool {
+        self.heard
+            .get(index)
+            .is_some_and(|h| h.adjusted_near(self.last_serial()))
     }
 }
 
@@ -336,6 +353,10 @@ impl ParamMirror {
 ///   succeeds. The plugin then holds `X` while the host shows `L`. The
 ///   next poll sees `live = X != delivered = L` and adopts `X`, so it heals
 ///   within a frame or two. Accepted rather than guarded against.
+///
+/// Never while the control is adjusted (`ParamMirror::is_adjusted`): the base never
+/// equals the heard value then, and no poll can tell a sample of the lane from an edit.
+/// The plugin's own edit signal takes over (`adopt_plugin_edit`).
 pub(crate) fn adopt_plugin_param_value(
     read_live: impl FnOnce() -> Option<f32>,
     control: &crate::effects::EffectControl,
@@ -343,7 +364,22 @@ pub(crate) fn adopt_plugin_param_value(
     index: usize,
     epsilon: f32,
 ) -> Option<f32> {
+    if params.is_adjusted(index) {
+        return None;
+    }
     adopt_value(read_live, control, params, index, epsilon, true)
+}
+
+/// A value the user set in the plugin's own GUI while an adjustment lane runs on the
+/// control (a CLAP value event inside its gesture, a VST3 `performEdit`): it becomes
+/// the base. It latches Absolute automation only if an Absolute lane covers the control.
+/// `delivered` is the caller's: a CLAP plugin holds the value, a VST3 processor does not
+/// (it was edited in the controller).
+pub(crate) fn adopt_plugin_edit(control: &crate::effects::EffectControl, value: f32) {
+    if control.heard.lanes() & LANE_ABSOLUTE != 0 {
+        control.latch_automation_override();
+    }
+    control.value.set(value);
 }
 
 /// `adopt_plugin_param_value` without the override latch: for a
@@ -356,6 +392,16 @@ pub(crate) fn adopt_rescanned_param_value(
     index: usize,
     epsilon: f32,
 ) -> Option<f32> {
+    if params.is_adjusted(index) {
+        // The plugin's patch is the new base; the delivered value is not comparable.
+        let live = read_live()?;
+        if (live - control.value.get()).abs() <= epsilon {
+            return None;
+        }
+        control.value.set(live);
+        params.set_delivered(index, live);
+        return Some(live);
+    }
     adopt_value(read_live, control, params, index, epsilon, false)
 }
 
@@ -740,6 +786,55 @@ mod tests {
     fn open(m: &ParamMirror, i: usize) {
         m.gestures[i].fetch_add(1, Ordering::Release);
         m.mark_dirty();
+    }
+
+    fn adjusted_rig() -> (crate::effects::EffectControl, ParamMirror, InFlight) {
+        let control = crate::effects::EffectControl::new(
+            "P".to_string(),
+            Arc::new(AtomicF32::new(0.5)),
+            0.0,
+            1.0,
+            0.0,
+        );
+        control.heard.set_lanes(LANE_ADJUST);
+        let m =
+            ParamMirror::new(vec![control.value.clone()]).with_heard(vec![control.heard.clone()]);
+        let mut in_flight = m.in_flight();
+        control.heard.stamp(&control.value, 10, 0.8);
+        m.queue_pending(&mut in_flight, 10, |_| {});
+        (control, m, in_flight)
+    }
+
+    #[test]
+    fn an_adjusted_control_is_never_adopted_by_the_poll_but_a_lapsed_one_is() {
+        let (control, m, _) = adjusted_rig();
+        assert!(m.is_adjusted(0));
+        // The plugin reports the heard value late: delivered is still the old one.
+        assert_eq!(
+            adopt_plugin_param_value(|| Some(0.8), &control, &m, 0, 1e-6),
+            None
+        );
+        assert_eq!(control.value.get(), 0.5);
+        // Three blocks on with no stamp, and with nothing pending, the poll adopts again.
+        let mut in_flight = m.in_flight();
+        m.queue_pending(&mut in_flight, 13, |_| {});
+        assert!(!m.is_adjusted(0));
+        m.set_delivered(0, 0.5);
+        assert_eq!(
+            adopt_plugin_param_value(|| Some(0.9), &control, &m, 0, 1e-6),
+            Some(0.9)
+        );
+    }
+
+    #[test]
+    fn a_resync_keeps_the_host_value_of_a_control_a_lane_adjusts() {
+        let (control, m, _) = adjusted_rig();
+        m.resync(0, 0.8);
+        assert_eq!(control.value.get(), 0.5);
+        assert_eq!(m.delivered(0), Some(0.8));
+        control.heard.set_lanes(0);
+        m.resync(0, 0.8);
+        assert_eq!(control.value.get(), 0.8);
     }
 
     #[test]

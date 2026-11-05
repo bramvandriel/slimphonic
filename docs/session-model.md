@@ -83,6 +83,7 @@ Paths are relative to `src/`.
 | `app_tracks.rs` | Track, instrument and effect lifecycle; the plugin-editor window lifecycle and one-editor policy (`open_editor`, `close_editor`). |
 | `app_tracks/editor_policy_tests.rs` | Test-only: at most one plugin editor open; closes on a Tracks-pane click, Escape or another editor. |
 | `app_tracks/hidden_editor_tests.rs` | Test-only: a plugin GUI hidden long enough is destroyed, one per call, and rebuilt on next open. |
+| `app_project_io/adjusted_base_tests.rs` | Test-only: a project opened with an Add lane over a plugin control keeps the saved base, not the heard value in the state blob. |
 | `app_tracks/param_rescan_tests.rs` | Test-only: `clap_host_params` rescan, clear and flush from the test probe through the app's per-frame poll. |
 | `app_tracks/app_instrument_flow_tests.rs` | Test-only: the app-level instrument add, swap and remove flow. |
 | `app_tracks/track_kind_tests.rs` | Test-only: the track kinds and their per-kind behaviour. |

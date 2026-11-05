@@ -12,6 +12,7 @@ parameter sync, the shared modules, diagnosing a segfault) is in
 | File | Owns |
 |---|---|
 | `clap_host.rs` | The CLAP host's root: `ClapEffect` and `ClapInstrument` over the ABI in `crates/clap_abi`, declares the submodules. |
+| `clap_host/adjusted_edit_tests.rs` | Test-only: a control an Add or Multiply lane adjusts, against the test probe: no poll adopts a heard sample; a gesture edit, a patch load and a state load reach the base. |
 | `clap_host/bench.rs` | Test-only, ignored: offline CPU benchmark of each bundled effect, the Triadic Synth and the Sampler through the host. |
 | `clap_host/bundled_plugin_tests.rs` | Test-only: each committed bundled plugin hosted through the real CLAP path; a missing `.clap` fails. |
 | `clap_host/bundled_sleep_tests.rs` | Test-only: the bundled plugins' process statuses (sleep, tail, continue) through the real host. |

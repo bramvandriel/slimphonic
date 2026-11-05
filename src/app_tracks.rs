@@ -89,6 +89,23 @@ fn apply_saved_params(controls: &[effects::EffectControl], params: &[(String, f3
     }
 }
 
+/// After a project load, a control an Add or Multiply lane covers goes back to its saved
+/// value: the plugin's state blob may hold a heard sample, and the saved parameter values
+/// are the bases (`ParamMirror::resync` keeps the host value for such a control, but the
+/// lanes were not known yet when the state loaded).
+pub(crate) fn restore_adjusted_bases(
+    controls: &[effects::EffectControl],
+    params: &[(String, f32)],
+) {
+    for (name, value) in params {
+        if let Some(control) = controls.iter().find(|c| c.has_name(name)) {
+            if control.heard.lanes() & crate::atomic_value::LANE_ADJUST != 0 {
+                control.value.set(*value);
+            }
+        }
+    }
+}
+
 /// An editor window's own report that Escape was pressed in it. The window
 /// is its own viewport with its own input, which the root window's
 /// `update()` never sees, so it leaves the news in egui's shared memory
@@ -1937,6 +1954,10 @@ impl SlimphonicApp {
         let mut polled = 0;
         let mut dirty_budget = PARAM_POLL_DIRTY_BUDGET;
         for target in &targets {
+            for index in self.adopt_target_edits(target) {
+                polled += 1;
+                self.record_plugin_param_touch(target, index);
+            }
             while dirty_budget > 0 {
                 let Some(index) = self
                     .with_poll_target_native_gui(target, |gui| gui.next_dirty_param())
@@ -1999,6 +2020,24 @@ impl SlimphonicApp {
             }
         }
         polled
+    }
+
+    /// The edits `target`'s plugin GUI made to adjusted controls (`NativeGui::adopt_plugin_edits`),
+    /// by control index.
+    fn adopt_target_edits(&self, target: &ParamPollTarget) -> Vec<usize> {
+        let controls: &[effects::EffectControl] = match &target.owner {
+            ParamPollOwner::Instrument { track_index } => {
+                match self.tracks[*track_index].slot.handle() {
+                    Some(handle) => &handle.controls,
+                    None => return Vec::new(),
+                }
+            }
+            ParamPollOwner::TrackEffect { slot, .. } | ParamPollOwner::MasterEffect { slot } => {
+                &slot.controls
+            }
+        };
+        self.with_poll_target_native_gui(target, |gui| gui.adopt_plugin_edits(controls))
+            .unwrap_or_default()
     }
 
     /// `target`'s control `index`'s flags (default when it has none).

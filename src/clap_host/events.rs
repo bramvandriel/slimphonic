@@ -97,6 +97,8 @@ pub(super) unsafe extern "C" fn events_get(
 /// wait-free); the value itself is read back on the main thread by
 /// `SlimphonicApp::poll_plugin_params`, which reads just that param, so a
 /// drag costs one read per frame rather than a pass over every param.
+/// The value and the plugin's gesture state go to `PluginReadouts::param_value_event`
+/// too: while an automation adjusts the param, only an edit inside a gesture counts.
 /// Note-end and other events are still discarded.
 pub(super) unsafe extern "C" fn out_events_try_push(
     list: *const ClapOutputEvents,
@@ -110,12 +112,28 @@ pub(super) unsafe extern "C" fn out_events_try_push(
         return true;
     }
     let header = &*event;
-    if header.space_id == CLAP_CORE_EVENT_SPACE_ID && header.event_type == CLAP_EVENT_PARAM_VALUE {
-        if header.size as usize >= std::mem::size_of::<ClapEventParamValue>() {
-            (*ctx).param_changed((*(event as *const ClapEventParamValue)).param_id);
-        } else {
-            (*ctx).mark_params_dirty();
+    if header.space_id != CLAP_CORE_EVENT_SPACE_ID {
+        return true;
+    }
+    match header.event_type {
+        CLAP_EVENT_PARAM_VALUE => {
+            if header.size as usize >= std::mem::size_of::<ClapEventParamValue>() {
+                let event = &*(event as *const ClapEventParamValue);
+                (*ctx).param_changed(event.param_id);
+                (*ctx).param_value_event(event.param_id, event.value);
+            } else {
+                (*ctx).mark_params_dirty();
+            }
         }
+        CLAP_EVENT_PARAM_GESTURE_BEGIN | CLAP_EVENT_PARAM_GESTURE_END
+            if header.size as usize >= std::mem::size_of::<ClapEventParamGesture>() =>
+        {
+            (*ctx).param_gesture_event(
+                (*(event as *const ClapEventParamGesture)).param_id,
+                header.event_type == CLAP_EVENT_PARAM_GESTURE_BEGIN,
+            );
+        }
+        _ => {}
     }
     true
 }

@@ -59,6 +59,8 @@ pub use scan::*;
 use sleep::AudioSleep;
 
 #[cfg(test)]
+mod adjusted_edit_tests;
+#[cfg(test)]
 mod concurrency_tests;
 #[cfg(test)]
 mod contract_tests;

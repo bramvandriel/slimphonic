@@ -448,6 +448,41 @@ impl ClapMainThread {
         )
     }
 
+    /// The edits the plugin's own GUI made since the last call, for the controls an
+    /// automation adjusts (`ParamMirror::is_adjusted`), where no `get_value` poll may
+    /// adopt: a value event inside the plugin's gesture for it becomes the base; one
+    /// without a gesture is ignored (it may be a late echo of a heard value) and noted
+    /// once per plugin. Returns the controls adopted, by index. Every event is drained,
+    /// adjusted or not.
+    pub fn adopt_plugin_edits(&mut self, controls: &[EffectControl]) -> Vec<usize> {
+        let readouts = self.core.host_data.readouts.clone();
+        let mut adopted = Vec::new();
+        while let Some(edit) = readouts.take_param_edit() {
+            let Some(index) = self.dirty_params.index_of(edit.id) else {
+                continue;
+            };
+            let Some(control) = controls.get(index) else {
+                continue;
+            };
+            if !self.params.is_adjusted(index) {
+                continue;
+            }
+            if edit.gestured {
+                crate::param_mirror::adopt_plugin_edit(control, edit.value);
+                self.params.set_delivered(index, edit.value);
+                adopted.push(index);
+            } else {
+                self.core.host_data.guard.log_once(
+                    CLAP_LOG_INFO,
+                    b"value event without a gesture",
+                    b"sent a parameter value from its GUI without a gesture; ignored while an \
+                      automation adjusts that parameter",
+                );
+            }
+        }
+        adopted
+    }
+
     /// Acts on what the plugin asked through `clap_host_params` since the
     /// last call (the GUI's per-frame poll, `controls` being this
     /// instance's): `RESCAN_INFO` re-reads each control's name, range,
@@ -913,6 +948,10 @@ impl crate::plugin_gui::NativeGui for ClapMainThread {
         control: &EffectControl,
     ) -> Option<f32> {
         ClapMainThread::adopt_plugin_param_value(self, index, epsilon, control)
+    }
+
+    fn adopt_plugin_edits(&mut self, controls: &[EffectControl]) -> Vec<usize> {
+        ClapMainThread::adopt_plugin_edits(self, controls)
     }
 
     fn await_param_delivery(&mut self, heartbeat: &AtomicU64) -> bool {

@@ -138,6 +138,10 @@ pub struct PluginReadouts {
     /// The params the plugin's own parameter events named (a knob dragged
     /// in its native GUI), read back one by one ahead of anything else.
     changed_params: ChangedParams,
+    /// Each value event the plugin sent, with the value and whether its GUI gesture for that
+    /// param was open: what tells a user's edit from a late echo while an automation
+    /// adjusts the param (`param_mirror`).
+    param_edits: ParamEdits,
     /// What the plugin wants from the main thread, as `ATTENTION_*` bits:
     /// set from any thread (a host callback inside `process()`, the fd
     /// waker), taken in one swap by the GUI's per-frame pass
@@ -265,6 +269,101 @@ impl ChangedParams {
         let id = self.ids[(tail % CHANGED_PARAMS_CAPACITY) as usize].load(Ordering::Relaxed);
         self.tail.store(tail.wrapping_add(1), Ordering::Release);
         Some(id)
+    }
+}
+
+/// Room for this many value events between two GUI frames; the rest are dropped (the
+/// poll still sees the param through `ChangedParams`).
+const PARAM_EDITS_CAPACITY: u32 = 64;
+/// How many params a plugin may hold a gesture open on at once.
+const OPEN_GESTURES: usize = 16;
+
+/// One value event a plugin sent from its side.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ParamEdit {
+    pub id: u32,
+    pub value: f32,
+    /// Its param's `PARAM_GESTURE_BEGIN` had come and the `_END` had not.
+    pub gestured: bool,
+}
+
+/// A wait-free single-producer, single-consumer ring of `ParamEdit`s, plus the set of
+/// params whose gesture is open (written by the producer only). Same producer and
+/// consumer as `ChangedParams`.
+struct ParamEdits {
+    /// Param id in the high 32 bits, the value's f32 bits in the low.
+    slots: [AtomicU64; PARAM_EDITS_CAPACITY as usize],
+    gestured: [AtomicBool; PARAM_EDITS_CAPACITY as usize],
+    head: AtomicU32,
+    tail: AtomicU32,
+    /// `id | OPEN` per open gesture, 0 for a free entry.
+    open: [AtomicU64; OPEN_GESTURES],
+}
+
+/// Marks an `open` entry as taken (ids use 32 bits, so id 0 stays distinct from "free").
+const OPEN: u64 = 1 << 32;
+
+impl Default for ParamEdits {
+    fn default() -> Self {
+        Self {
+            slots: std::array::from_fn(|_| AtomicU64::new(0)),
+            gestured: std::array::from_fn(|_| AtomicBool::new(false)),
+            head: AtomicU32::new(0),
+            tail: AtomicU32::new(0),
+            open: std::array::from_fn(|_| AtomicU64::new(0)),
+        }
+    }
+}
+
+impl ParamEdits {
+    fn gesture(&self, id: u32, begin: bool) {
+        let tag = OPEN | u64::from(id);
+        let already = self.open.iter().find(|e| e.load(Ordering::Relaxed) == tag);
+        match (begin, already) {
+            (true, None) => {
+                if let Some(free) = self.open.iter().find(|e| e.load(Ordering::Relaxed) == 0) {
+                    free.store(tag, Ordering::Relaxed);
+                }
+            }
+            (false, Some(entry)) => entry.store(0, Ordering::Relaxed),
+            _ => {}
+        }
+    }
+
+    fn is_open(&self, id: u32) -> bool {
+        let tag = OPEN | u64::from(id);
+        self.open.iter().any(|e| e.load(Ordering::Relaxed) == tag)
+    }
+
+    fn push(&self, id: u32, value: f32) {
+        let head = self.head.load(Ordering::Relaxed);
+        let tail = self.tail.load(Ordering::Acquire);
+        if head.wrapping_sub(tail) >= PARAM_EDITS_CAPACITY {
+            return;
+        }
+        let slot = (head % PARAM_EDITS_CAPACITY) as usize;
+        self.slots[slot].store(
+            (u64::from(id) << 32) | u64::from(value.to_bits()),
+            Ordering::Relaxed,
+        );
+        self.gestured[slot].store(self.is_open(id), Ordering::Relaxed);
+        self.head.store(head.wrapping_add(1), Ordering::Release);
+    }
+
+    fn pop(&self) -> Option<ParamEdit> {
+        let tail = self.tail.load(Ordering::Relaxed);
+        if tail == self.head.load(Ordering::Acquire) {
+            return None;
+        }
+        let slot = (tail % PARAM_EDITS_CAPACITY) as usize;
+        let packed = self.slots[slot].load(Ordering::Relaxed);
+        let edit = ParamEdit {
+            id: (packed >> 32) as u32,
+            value: f32::from_bits(packed as u32),
+            gestured: self.gestured[slot].load(Ordering::Relaxed),
+        };
+        self.tail.store(tail.wrapping_add(1), Ordering::Release);
+        Some(edit)
     }
 }
 
@@ -418,6 +517,22 @@ impl PluginReadouts {
         if !self.changed_params.push(id) {
             self.mark_params_dirty();
         }
+    }
+
+    /// The plugin sent a value event for param `id` (audio thread, wait-free): kept with
+    /// whether its gesture was open, for the edit rule while an automation adjusts it.
+    pub fn param_value_event(&self, id: u32, value: f64) {
+        self.param_edits.push(id, value as f32);
+    }
+
+    /// The plugin opened (`begin`) or closed its gesture on param `id` (audio thread).
+    pub fn param_gesture_event(&self, id: u32, begin: bool) {
+        self.param_edits.gesture(id, begin);
+    }
+
+    /// The next value event `param_value_event` kept, oldest first.
+    pub fn take_param_edit(&self) -> Option<ParamEdit> {
+        self.param_edits.pop()
     }
 
     /// The next param id `param_changed` queued, oldest first.

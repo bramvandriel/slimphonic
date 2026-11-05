@@ -550,6 +550,26 @@ impl SlimphonicApp {
             .count()
     }
 
+    /// States, on every control, which kinds of lane cover it (`HeardSlot::set_lanes`):
+    /// what the host-side rules for a plugin's own edits and state loads need to know
+    /// before any block has stamped a heard value.
+    pub(crate) fn mark_lane_coverage(&self, lanes: &[automation::PlacedAutomationTrack]) {
+        let master = self.audio.as_ref().map(|a| &*a.master_effects);
+        crate::parameters::for_each_control(&self.tracks, master, |c| c.heard.set_lanes(0));
+        for lane in lanes {
+            let Some(target) = lane.target else { continue };
+            if let Some(control) = crate::parameters::control_of(&self.tracks, master, target) {
+                let bit = match lane.mode {
+                    automation::ClipMode::Absolute => crate::atomic_value::LANE_ABSOLUTE,
+                    automation::ClipMode::Add | automation::ClipMode::Multiply => {
+                        crate::atomic_value::LANE_ADJUST
+                    }
+                };
+                control.heard.set_lanes(control.heard.lanes() | bit);
+            }
+        }
+    }
+
     /// Flattens every automation track's placements into
     /// `PlacedAutomationTrack`s at absolute time, rebuilt every frame.
     pub(crate) fn resolve_automation_tracks(&self) -> Vec<automation::PlacedAutomationTrack> {

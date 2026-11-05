@@ -20,6 +20,8 @@ use crate::{
 };
 
 #[cfg(test)]
+mod adjusted_base_tests;
+#[cfg(test)]
 mod bypass_tests;
 #[cfg(test)]
 mod missing_plugin_tests;
@@ -518,6 +520,9 @@ pub(crate) fn is_project_dir(dir: &std::path::Path) -> bool {
     dir.join("project.json").is_file()
 }
 
+/// A loaded plugin's controls beside its saved parameter values.
+type SavedBases = (Vec<effects::EffectControl>, Vec<(String, f32)>);
+
 impl SlimphonicApp {
     /// Saves everything currently open into `dir` and makes it this
     /// project's folder -- nothing is cleared (unlike `reset_to_blank_project`).
@@ -977,6 +982,10 @@ impl SlimphonicApp {
         // Same for an automation target's owning track.
         let mut pending_automation_targets: Vec<(usize, project::AutomationTargetData)> =
             Vec::new();
+        // Every loaded plugin's controls beside its saved parameter values: a state blob
+        // wins over them, and may hold a heard sample for a control an adjustment lane
+        // covers, which is known only once the targets resolve (`restore_adjusted_bases`).
+        let mut saved_bases: Vec<SavedBases> = Vec::new();
         // Same for a route's destination track.
         let mut pending_route_targets: Vec<(usize, Vec<project::RouteEdgeData>)> = Vec::new();
         // Same for an effect slot's sidechain source, resolved onto the
@@ -1049,6 +1058,9 @@ impl SlimphonicApp {
                         .map(|p| (p, &mut sample_warnings)),
                     saved_state.as_ref(),
                 );
+                if let (Ok(_), Some(handle)) = (&loaded, self.tracks[idx].slot.handle()) {
+                    saved_bases.push((handle.controls.clone(), plugin.params.clone()));
+                }
                 if let Some(path) = &sample_path_abs {
                     let prefix = format!("track {}: {}", idx + 1, path.display());
                     warnings.extend_from(sample_warnings, &prefix);
@@ -1283,6 +1295,8 @@ impl SlimphonicApp {
                         &dir,
                         &mut warnings,
                     ) {
+                        saved_bases
+                            .push((slot.controls.clone(), effect_data.plugin.params.clone()));
                         if let Some(source) = effect_data.midi_source_track_id {
                             pending_midi_sources.push((slot.clone(), source));
                         }
@@ -1361,6 +1375,7 @@ impl SlimphonicApp {
                 if let Some(slot) =
                     self.load_effect_onto_chain(&master_effects, effect_data, &dir, &mut warnings)
                 {
+                    saved_bases.push((slot.controls.clone(), effect_data.plugin.params.clone()));
                     if let Some(source) = effect_data.midi_source_track_id {
                         pending_midi_sources.push((slot.clone(), source));
                     }
@@ -1384,6 +1399,12 @@ impl SlimphonicApp {
                     ));
                 }
             }
+        }
+
+        let lanes = self.resolve_automation_tracks();
+        self.mark_lane_coverage(&lanes);
+        for (controls, params) in &saved_bases {
+            crate::app_tracks::restore_adjusted_bases(controls, params);
         }
 
         for data in project_file.links {

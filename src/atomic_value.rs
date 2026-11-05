@@ -117,8 +117,20 @@ impl AtomicF32 {
 /// read through [`HeardSlot::delivered`]. One packed `AtomicU64`: the serial's low 32 bits
 /// and the f32 bits of the heard value; 0 is "never stamped" (the engine's serials start at
 /// 1). A clone shares the slot, as clones of an `EffectControl` share its value.
+///
+/// Beside it, which kinds of lane cover the control (`LANE_*`), kept by the GUI each frame
+/// from the published lanes: the host-side rules for a plugin's own edits and state loads
+/// (`param_mirror`) need it before any block has stamped anything.
 #[derive(Clone, Default)]
-pub struct HeardSlot(Arc<AtomicU64>);
+pub struct HeardSlot(Arc<AtomicU64>, Arc<AtomicU32>);
+
+/// An Absolute automation lane covers the control.
+pub const LANE_ABSOLUTE: u32 = 1;
+/// An Add or Multiply lane covers the control.
+pub const LANE_ADJUST: u32 = 2;
+
+/// A stamp within this many blocks of the newest block counts as an adjustment in progress.
+const ADJUSTED_WITHIN_BLOCKS: u64 = 2;
 
 impl HeardSlot {
     /// The audio pass's one write: `heard` is what the control sounds like in block
@@ -152,6 +164,27 @@ impl HeardSlot {
         self.at(now)
             .or_else(|| self.at(now.wrapping_add(1)))
             .unwrap_or_else(|| value.get())
+    }
+
+    /// Whether an adjustment lane stamped this control within the last
+    /// `ADJUSTED_WITHIN_BLOCKS` blocks of `now` (the newest block started): the GUI's
+    /// test for "the plugin's live value may be a heard sample, not the base".
+    pub fn adjusted_near(&self, now: u64) -> bool {
+        let stamped = self.0.load(Ordering::Relaxed) & 0xFFFF_FFFF;
+        // Serial 0 is "never stamped"; the stamp keeps the serial's low 32 bits only.
+        let age = (now & 0xFFFF_FFFF).wrapping_sub(stamped) & 0xFFFF_FFFF;
+        stamped != 0 && now != 0 && (age <= ADJUSTED_WITHIN_BLOCKS || age == 0xFFFF_FFFF)
+    }
+
+    /// The GUI's statement of which lanes cover this control (`LANE_*` bits).
+    pub fn set_lanes(&self, lanes: u32) {
+        if self.1.load(Ordering::Relaxed) != lanes {
+            self.1.store(lanes, Ordering::Relaxed);
+        }
+    }
+
+    pub fn lanes(&self) -> u32 {
+        self.1.load(Ordering::Relaxed)
     }
 }
 

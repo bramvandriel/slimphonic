@@ -197,6 +197,14 @@ pub(crate) trait NativeGui: Send {
         None
     }
 
+    /// The edits the plugin's own GUI made to controls an automation adjusts, where the
+    /// `adopt_param_value` poll never adopts (`param_mirror::adopt_plugin_edit`): the
+    /// plugin's own edit signal is the only source. Returns the controls adopted, by
+    /// index. VST3's `performEdit` is handled where the handler's queue is drained.
+    fn adopt_plugin_edits(&mut self, _controls: &[crate::effects::EffectControl]) -> Vec<usize> {
+        Vec::new()
+    }
+
     /// Asks the audio half to deliver every host-side param change made so
     /// far and waits until a block did (at most the delivery timeout, and
     /// only while `heartbeat`, the callback's, advances), so `save_state`

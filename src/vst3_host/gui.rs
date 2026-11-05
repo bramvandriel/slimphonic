@@ -393,7 +393,13 @@ impl Vst3Gui {
                 ComponentEdit::Perform(id, value) => {
                     if let Some(index) = self.dirty_params.index_of(id) {
                         let v = value as f32;
-                        crate::parameters::apply_user_edit(&self.controls[index], v);
+                        if self.params.is_adjusted(index) {
+                            // The plugin's own signal: the base, whatever the lane holds.
+                            crate::param_mirror::adopt_plugin_edit(&self.controls[index], v);
+                            crate::parameters::record_control_touch(&self.controls[index]);
+                        } else {
+                            crate::parameters::apply_user_edit(&self.controls[index], v);
+                        }
                         self.last_synced[index] = v;
                         self.controller_seen[index] = v;
                     }
@@ -498,6 +504,14 @@ impl Vst3Gui {
     /// instead get a host write it hasn't had yet (`reconcile_with_
     /// controller`). Takes no audio lock. Returns the adopted value.
     pub(crate) fn adopt_plugin_param_value(&mut self, index: usize, epsilon: f32) -> Option<f32> {
+        if self.params.is_adjusted(index) {
+            // No poll adopts under an adjustment (`performEdit` is the plugin's edit
+            // signal); a processor value waiting is a heard sample, dropped.
+            if let Some(core) = &self.core {
+                core.processor_out.take(index);
+            }
+            return None;
+        }
         if let Some(value) = self.adopt_processor_value(index, epsilon) {
             return Some(value);
         }
