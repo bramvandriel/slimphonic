@@ -2,7 +2,7 @@
 //! name. Top: the Character band, one equal-width pill per curve type
 //! spanning the panel, Custom last. Middle: the curve view and the
 //! waveform, side by side at one height. Bottom: the Character and
-//! Output panes, one height, contents on one floor.
+//! Output panes, one height, their knobs on one line.
 //!
 //! The curve view draws the real curve: the app depends on
 //! `crates/waveshaping`/`curve` directly, so the preview runs the same
@@ -58,8 +58,9 @@ const CHARACTER_LABELS: [&str; 7] = [
 ];
 /// The Character param's value for the Custom curve (the last pill).
 const CUSTOM_CHARACTER: i32 = 6;
-/// The two toggles share one width, fitting the longer label.
-const TOGGLE_LABELS: [&str; 2] = ["Punish", "Auto-Gain"];
+/// The one toggle on the panel. Auto-Gain is a param (default off) with
+/// no button here; it stays reachable from the Generic tab.
+const TOGGLE_LABELS: [&str; 1] = ["Punish"];
 
 fn get(c: &[effects::EffectControl], name: &str, default: f32) -> f32 {
     find(c, name)
@@ -157,10 +158,13 @@ fn draw_character_band(ui: &mut egui::Ui, ctrl: &effects::EffectControl, width: 
 /// The panel's width: the controls row's natural width, or the Character
 /// band's narrowest, whichever is wider, measured once on a throwaway
 /// context, since `available_width()` is unbounded while the panel's
-/// own size is measured (`StyleGuideAndTips.md` section 1).
+/// own size is measured (`StyleGuideAndTips.md` section 1). Measured: the
+/// controls row is 231 pt, the curve view plus the minimum waveform 323,
+/// the band 348 ("Custom" 44 pt + 2 * 2, seven equal pills and six gaps;
+/// 362 with the old 3 pt padding): the band sets the width.
 fn panel_width() -> f32 {
     /// Room either side of a Character band label inside its pill.
-    const BAND_PILL_TEXT_PADDING: f32 = 3.0;
+    const BAND_PILL_TEXT_PADDING: f32 = 2.0;
     static WIDTH: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
     measure_once(&WIDTH, |ui| {
         let controls = probe_controls();
@@ -301,13 +305,10 @@ fn toggle_pill(
 }
 
 /// How one pane of the controls row is drawn: `height` tall (`0.0`
-/// sizes to content), `floor_gap` left under its heading so its content
-/// sits on the row's shared floor, and `width` wide (`None` sizes to
-/// content).
+/// sizes to content) and `width` wide (`None` sizes to content).
 #[derive(Clone, Copy, Default)]
 struct PaneSize {
     height: f32,
-    floor_gap: f32,
     width: Option<f32>,
 }
 
@@ -316,9 +317,9 @@ type PaneFn = fn(&mut egui::Ui, &[effects::EffectControl], usize, PaneSize) -> e
 /// The controls row's panes, left to right.
 const PANES: [PaneFn; 2] = [draw_character_pane, draw_output_pane];
 
-/// Character and Output, both as tall as the tallest, each
-/// with its content on the shared floor; every pane's natural size comes
-/// from an invisible probe. Given `row_width`, the last pane widens to
+/// Character and Output, both as tall as the tallest, their knobs on
+/// one line under the headings; every pane's natural size comes from an
+/// invisible probe. Given `row_width`, the last pane widens to
 /// end the row there, flush with the band and the views above.
 fn draw_controls_row(
     ui: &mut egui::Ui,
@@ -345,16 +346,7 @@ fn draw_controls_row(
             Some(right) if i == last => Some((right - ui.cursor().left()).max(own.x)),
             _ => None,
         };
-        draw(
-            ui,
-            c,
-            salt,
-            PaneSize {
-                height,
-                floor_gap: height - own.y,
-                width,
-            },
-        );
+        draw(ui, c, salt, PaneSize { height, width });
     }
 }
 
@@ -365,7 +357,6 @@ fn draw_character_pane(
     size: PaneSize,
 ) -> egui::Rect {
     titled_pane(ui, "Character", size.height, size.width, |ui| {
-        ui.add_space(size.floor_gap);
         ui.horizontal(|ui| {
             if let Some(ctrl) = find(c, "Drive") {
                 labeled_knob_control_sized(
@@ -416,7 +407,6 @@ fn draw_output_pane(
     size: PaneSize,
 ) -> egui::Rect {
     titled_pane(ui, "Output", size.height, size.width, |ui| {
-        ui.add_space(size.floor_gap);
         ui.horizontal(|ui| {
             if let Some(ctrl) = find(c, "Mix") {
                 labeled_knob_control_sized(
@@ -441,17 +431,6 @@ fn draw_output_pane(
                 );
             }
         });
-        if let Some(ctrl) = find(c, "Auto-Gain") {
-            let width = ui.min_rect().width();
-            toggle_pill(
-                ui,
-                ctrl,
-                "Auto-Gain",
-                "Compensate output level as Drive changes, so a louder setting doesn't \
-                 just sound \"better\" from being louder",
-                width,
-            );
-        }
     })
     .0
 }
@@ -534,6 +513,13 @@ mod tests {
         width
     }
 
+    /// Measured 348 x 319 of content (was 362 x 319); must not grow back.
+    #[test]
+    fn the_saturation_panel_is_no_wider_than_348() {
+        let content = measure_panel_size() - egui::Vec2::splat(MEASURED_SIZE_SAFETY_MARGIN);
+        assert!(content.x <= 348.0, "{content:?}");
+    }
+
     #[test]
     fn measure_panel_size_is_sane_and_no_taller_than_before() {
         let size = measure_panel_size();
@@ -585,7 +571,7 @@ mod tests {
     #[test]
     fn every_pill_is_borderless() {
         let slot = probe_effect_slot("Saturation", probe_controls());
-        crate::ui::panel_probe::assert_pills_are_borderless(CHARACTER_LABELS.len() + 2, |ui| {
+        crate::ui::panel_probe::assert_pills_are_borderless(CHARACTER_LABELS.len() + 1, |ui| {
             draw_panel(ui, &slot);
         });
     }
@@ -596,7 +582,7 @@ mod tests {
         let _ = ctx.run(Default::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
                 let toggle = pill_width_for(ui, &TOGGLE_LABELS);
-                assert!(toggle >= label_width("Auto-Gain") + 8.0);
+                assert!(toggle >= label_width("Punish") + 8.0);
             });
         });
     }
@@ -700,7 +686,7 @@ mod tests {
         );
     }
 
-    /// Character, Output; one height, one floor, `PANE_GAP` apart. No
+    /// Character, Output; one height, `PANE_GAP` apart. No
     /// Oversampling pane: the factor is fixed.
     #[test]
     fn the_panes_run_character_output_at_one_height() {
@@ -726,33 +712,41 @@ mod tests {
         }
     }
 
-    /// Punish and Auto-Gain span their pane's content width (the heading
-    /// rule's) and end on one floor, the panes' content floor.
+    /// Punish spans its pane's content width (the heading rule's) and ends
+    /// at the pane's bottom margin; the Oversampling pills are gone.
     #[test]
-    fn the_buttons_span_their_panes_and_share_one_floor() {
+    fn the_punish_button_spans_its_pane() {
         let painted = Painted::of_the_panel();
-        for label in ["Punish", "Auto-Gain"] {
-            let pill = painted.pill(label);
-            let inner = inner(painted.pane_of(pill));
-            assert!(
-                (pill.left() - inner.start()).abs() < 0.5,
-                "{label}: {pill:?} in {inner:?}"
-            );
-            assert!(
-                (pill.right() - inner.end()).abs() < 0.5,
-                "{label}: {pill:?} in {inner:?}"
-            );
-        }
-        let floor = painted.pill("Auto-Gain").bottom();
-        assert!((painted.pill("Punish").bottom() - floor).abs() < 0.5);
-        let pane = painted.pane_of(painted.pill("Auto-Gain"));
-        assert!(pane.bottom() - floor <= super::super::widgets::PANE_MARGIN + 1.0);
+        let pill = painted.pill("Punish");
+        let pane = painted.pane_of(pill);
+        let inner = inner(pane);
+        assert!((pill.left() - inner.start()).abs() < 0.5, "{pill:?}");
+        assert!((pill.right() - inner.end()).abs() < 0.5, "{pill:?}");
+        assert!(pane.bottom() - pill.bottom() <= super::super::widgets::PANE_MARGIN + 1.0);
         for gone in ["Off", "Light", "Heavy", "Oversampling"] {
             assert!(
                 !painted.pills.iter().any(|(t, _)| t == gone),
                 "the Oversampling pane is gone: {gone}"
             );
         }
+    }
+
+    /// Auto-Gain has no button in the panel, but the param stays in the
+    /// plugin (and the probe that mirrors it), default off, so the Generic
+    /// tab still offers it.
+    #[test]
+    fn the_saturation_panel_has_no_auto_gain_button_but_the_param_stays() {
+        let painted = Painted::of_the_panel();
+        assert!(
+            !painted.pills.iter().any(|(t, _)| t.contains("Auto")),
+            "{:?}",
+            painted.pills
+        );
+        assert_eq!(TOGGLE_LABELS, ["Punish"]);
+        let controls = probe_controls();
+        let auto_gain = find(&controls, "Auto-Gain").expect("the param stays");
+        assert_eq!(auto_gain.default(), 0.0);
+        assert!(auto_gain.max() > auto_gain.min());
     }
 
     #[test]
