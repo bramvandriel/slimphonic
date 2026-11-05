@@ -61,10 +61,10 @@ pub(crate) fn strip_param_knob(
     control: &crate::effects::EffectControl,
     size: KnobSize,
     vu: Option<(egui::Color32, bool)>,
-    automated: bool,
 ) -> StripKnob {
     let before = param.get();
     let mut value = before;
+    let glow = super::widgets::GlowSlot::reserve(ui);
     let response = vu_knob_ui(
         ui,
         id,
@@ -92,9 +92,13 @@ pub(crate) fn strip_param_knob(
     } else if response.drag_stopped() {
         control.set_user_controlled(false);
     }
-    if automated {
-        draw_under_automation_ring(ui, &response, control);
-    }
+    glow.fill(
+        ui,
+        control,
+        response.rect.center(),
+        response.rect.width() / 2.0,
+        &response,
+    );
     super::widgets::draw_link_marker(ui, &response, control, Some(theme::palette().daw_accent));
     StripKnob {
         response,
@@ -122,32 +126,6 @@ impl StripKnob {
             before: self.before,
             edge,
         })
-    }
-}
-
-/// The "under automation" ring outside a Volume/Pan knob targeted by an
-/// Automation track, in the same green Solo uses; dimmed while the user
-/// has taken the knob over for the rest of the pass.
-fn draw_under_automation_ring(
-    ui: &egui::Ui,
-    knob: &egui::Response,
-    control: &crate::effects::EffectControl,
-) {
-    let paused = control.is_automation_overridden();
-    let color = theme::palette().active_note;
-    let color = if paused {
-        color.gamma_multiply(0.35)
-    } else {
-        color
-    };
-    ui.painter().circle_stroke(
-        knob.rect.center(),
-        knob.rect.width() / 2.0 + 2.0,
-        egui::Stroke::new(1.5_f32, color),
-    );
-    if paused {
-        knob.clone()
-            .on_hover_text("Automation paused until the song loops");
     }
 }
 
@@ -393,8 +371,6 @@ fn draw_rope(
 struct MixerFrame {
     /// Whether any VU meter still has something to animate.
     any_vu_signal: bool,
-    /// The track knobs an Automation track targets.
-    automated_strip_knobs: std::collections::HashSet<(u64, usize)>,
     pointer_released: bool,
     pointer_pos: Option<egui::Pos2>,
     /// Every endpoint's screen position, for the ropes.
@@ -431,10 +407,6 @@ impl SlimphonicApp {
         // Whether any VU meter still has something to animate; once dark
         // and stopped, stop requesting continuous repaints.
         let any_vu_signal = self.playing;
-        // Every track targeted by an Automation track, computed before the
-        // row loop borrows `self.tracks`; shown whenever connected, not
-        // only while a clip covers the playhead.
-        let automated_strip_knobs = parameters::automated_strip_knobs(&self.tracks);
         let pointer_released = ctx.input(|i| i.pointer.any_released());
         let pointer_pos = ctx.input(|i| i.pointer.interact_pos());
         // No margin on the panel itself: its two sub-panes (the scrolling
@@ -484,7 +456,6 @@ impl SlimphonicApp {
 
         let mut frame = MixerFrame {
             any_vu_signal,
-            automated_strip_knobs,
             pointer_released,
             pointer_pos,
             track_endpoint_positions,
@@ -1220,9 +1191,6 @@ fn draw_mixer_row(
             &track.track.pan_control,
             KnobSize::L,
             Some((pan_vu_fill, pan_vu_clipping)),
-            frame
-                .automated_strip_knobs
-                .contains(&(track.id, parameters::strip::PAN)),
         );
         frame
             .knob_steps
@@ -1234,9 +1202,6 @@ fn draw_mixer_row(
             &track.track.volume_control,
             KnobSize::L,
             Some((vol_vu_fill, vol_vu_clipping)),
-            frame
-                .automated_strip_knobs
-                .contains(&(track.id, parameters::strip::VOLUME)),
         );
         frame
             .knob_steps

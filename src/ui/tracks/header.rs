@@ -664,13 +664,6 @@ fn draw_input_knobs(
         ),
     ];
     for (rect, salt, param, control, vu) in knobs {
-        let automated = match param.id {
-            parameters::ParameterId::PluginParam(
-                parameters::ParameterOwner::TrackStrip(id),
-                index,
-            ) => row.automated_strip_knobs.contains(&(id, index)),
-            _ => false,
-        };
         let mut knob_area = ui.new_child(egui::UiBuilder::new().max_rect(rect));
         // A frozen track's input stage is baked into its file.
         let knob = widget_state_scope(
@@ -684,7 +677,6 @@ fn draw_input_knobs(
                     control,
                     INPUT_KNOB_SIZE,
                     vu,
-                    automated,
                 )
             },
         );

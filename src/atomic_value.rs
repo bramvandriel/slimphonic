@@ -122,7 +122,7 @@ impl AtomicF32 {
 /// from the published lanes: the host-side rules for a plugin's own edits and state loads
 /// (`param_mirror`) need it before any block has stamped anything.
 #[derive(Clone, Default)]
-pub struct HeardSlot(Arc<AtomicU64>, Arc<AtomicU32>);
+pub struct HeardSlot(Arc<AtomicU64>, Arc<AtomicU32>, Arc<AtomicU32>);
 
 /// An Absolute automation lane covers the control.
 pub const LANE_ABSOLUTE: u32 = 1;
@@ -185,6 +185,23 @@ impl HeardSlot {
 
     pub fn lanes(&self) -> u32 {
         self.1.load(Ordering::Relaxed)
+    }
+
+    /// The GUI's statement of the colour (RGB) the control's knob glows in while an
+    /// automation track aims at it; `None` when none does. One slot, so every knob drawn for
+    /// the control reads the same colour without being handed a set.
+    pub fn set_glow(&self, rgb: Option<[u8; 3]>) {
+        let packed = rgb.map_or(0, |[r, g, b]| {
+            0xFF00_0000 | (u32::from(r) << 16) | (u32::from(g) << 8) | u32::from(b)
+        });
+        if self.2.load(Ordering::Relaxed) != packed {
+            self.2.store(packed, Ordering::Relaxed);
+        }
+    }
+
+    pub fn glow(&self) -> Option<[u8; 3]> {
+        let packed = self.2.load(Ordering::Relaxed);
+        (packed != 0).then_some([(packed >> 16) as u8, (packed >> 8) as u8, packed as u8])
     }
 }
 

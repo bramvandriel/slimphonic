@@ -800,3 +800,41 @@ fn a_listed_plugin_s_checkbox_ignores_clicks() {
     };
     assert!(click_row(listed).iter().all(Option::is_none));
 }
+
+#[test]
+fn the_generic_tab_row_glows_behind_its_handle() {
+    let controls = named(&["Cutoff".to_string()]);
+    controls[0].heard.set_glow(Some([200, 40, 40]));
+    let ctx = crate::fonts::context();
+    let facts = PluginFacts::default();
+    let mut shapes: Vec<egui::Shape> = Vec::new();
+    for frame in 0..2 {
+        let input = egui::RawInput {
+            time: Some(frame as f64 * 0.05),
+            ..Default::default()
+        };
+        let out = ctx.run(input, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                draw_generic_panel(ui, &controls, None, &facts, None, true, None, false, None);
+            });
+        });
+        shapes = out.shapes.iter().map(|s| s.shape.clone()).collect();
+    }
+    fn circles(shape: &egui::Shape, out: &mut Vec<egui::epaint::CircleShape>) {
+        match shape {
+            egui::Shape::Circle(c) => out.push(*c),
+            egui::Shape::Vec(inner) => inner.iter().for_each(|s| circles(s, out)),
+            _ => {}
+        }
+    }
+    let mut all = Vec::new();
+    shapes.iter().for_each(|s| circles(s, &mut all));
+    let fill = crate::ui::widgets::glow_layer_fill([200, 40, 40], false);
+    let glow: Vec<usize> = (0..all.len()).filter(|&i| all[i].fill == fill).collect();
+    assert_eq!(glow.len(), 6, "one glow of six discs");
+    let centre = all[glow[0]].center;
+    let handle = (glow[5] + 1..all.len())
+        .find(|&i| all[i].fill != fill && (all[i].center - centre).length() < 0.6)
+        .expect("the slider handle is painted after the glow, at its centre");
+    assert!(handle > glow[5]);
+}

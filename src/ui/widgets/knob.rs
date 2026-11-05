@@ -382,6 +382,61 @@ pub(crate) enum KnobPopups {
     Left,
 }
 
+/// How far past the knob face (points) the automation glow reaches.
+pub(crate) const GLOW_SPREAD: f32 = 5.0;
+/// The glow's opacity right at the face; it fades to nothing at `GLOW_SPREAD`.
+pub(crate) const GLOW_ALPHA: f32 = 0.6;
+/// What is left of the glow while the Absolute latch holds.
+const GLOW_DIMMED: f32 = 0.3;
+/// Concentric discs the fade is built from.
+const GLOW_LAYERS: usize = 6;
+
+/// A slot reserved in the painter before a knob (or slider) and filled after it, so the
+/// automation glow lies under the face (the trick the Triadic's ropes use).
+pub(crate) struct GlowSlot(egui::layers::ShapeIdx);
+
+impl GlowSlot {
+    pub(crate) fn reserve(ui: &egui::Ui) -> Self {
+        Self(ui.painter().add(egui::Shape::Noop))
+    }
+
+    /// Fills the slot with `control`'s glow around a face of `radius` at `center`, nothing
+    /// when no Automation track aims at it. While the Absolute latch holds the glow dims and
+    /// `hover` says why; a control with only Add/Multiply lanes never dims.
+    pub(crate) fn fill(
+        self,
+        ui: &egui::Ui,
+        control: &effects::EffectControl,
+        center: egui::Pos2,
+        radius: f32,
+        hover: &egui::Response,
+    ) {
+        let Some(rgb) = control.heard.glow() else {
+            return;
+        };
+        let latched = control.is_automation_overridden()
+            && control.heard.lanes() & crate::atomic_value::LANE_ABSOLUTE != 0;
+        let shapes = (0..GLOW_LAYERS)
+            .map(|layer| {
+                let reach = GLOW_SPREAD * (1.0 - layer as f32 / GLOW_LAYERS as f32);
+                egui::Shape::circle_filled(center, radius + reach, glow_layer_fill(rgb, latched))
+            })
+            .collect();
+        ui.painter().set(self.0, egui::Shape::Vec(shapes));
+        if latched {
+            hover
+                .clone()
+                .on_hover_text("Automation paused until the song loops");
+        }
+    }
+}
+
+/// One glow disc's fill: the layers stack, so the face edge gets the full `GLOW_ALPHA`.
+pub(crate) fn glow_layer_fill(rgb: [u8; 3], latched: bool) -> egui::Color32 {
+    let strength = GLOW_ALPHA * if latched { GLOW_DIMMED } else { 1.0 };
+    egui::Color32::from_rgb(rgb[0], rgb[1], rgb[2]).gamma_multiply(strength / GLOW_LAYERS as f32)
+}
+
 /// The one way to draw a knob bound to an `EffectControl`: `knob_ui`
 /// plus the touch and user-controlled hooks the automation pass relies
 /// on, and (`stepped_knob_control`) a stepped `format`'s own floor-to-a-
@@ -412,6 +467,7 @@ pub(crate) fn knob_control_ui_with_popups(
     // through every one of this function's own call sites.
     let ring_accent = Some(ui.visuals().selection.bg_fill);
     declare_knob_taper(control, format);
+    let glow = GlowSlot::reserve(ui);
     let (resp, before, after) = if format.is_stepped() {
         stepped_knob_control(ui, id, control, |ui, raw, min, top| {
             knob_ui_with_popups(
@@ -450,6 +506,13 @@ pub(crate) fn knob_control_ui_with_popups(
     // drag edges latch too, so a drag held across a loop wrap still owns
     // the new pass.
     commit_control_edit(control, &resp, before, after);
+    glow.fill(
+        ui,
+        control,
+        resp.rect.center(),
+        resp.rect.width() / 2.0,
+        &resp,
+    );
     draw_link_marker(ui, &resp, control, ring_accent);
     resp
 }
@@ -494,6 +557,7 @@ pub(crate) fn knob_control_ui_in_range(
 ) -> egui::Response {
     let ring_accent = Some(ui.visuals().selection.bg_fill);
     declare_knob_taper(control, format);
+    let glow = GlowSlot::reserve(ui);
     let before = control.value.get().clamp(min, max);
     let mut v = before;
     let resp = knob_ui(
@@ -509,6 +573,13 @@ pub(crate) fn knob_control_ui_in_range(
         ring_accent,
     );
     commit_control_edit(control, &resp, before, v);
+    glow.fill(
+        ui,
+        control,
+        resp.rect.center(),
+        resp.rect.width() / 2.0,
+        &resp,
+    );
     resp
 }
 
@@ -526,6 +597,7 @@ pub(crate) fn pan_knob_control_ui(
 ) -> egui::Response {
     let ring_accent = ui.visuals().selection.bg_fill;
     declare_knob_taper(control, format);
+    let glow = GlowSlot::reserve(ui);
     let (resp, before, after) = if format.is_stepped() {
         stepped_knob_control(ui, id, control, |ui, raw, min, top| {
             pan_knob_ui(
@@ -559,6 +631,13 @@ pub(crate) fn pan_knob_control_ui(
         (resp, before, v)
     };
     commit_control_edit(control, &resp, before, after);
+    glow.fill(
+        ui,
+        control,
+        resp.rect.center(),
+        resp.rect.width() / 2.0,
+        &resp,
+    );
     resp
 }
 

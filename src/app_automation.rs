@@ -569,10 +569,32 @@ impl SlimphonicApp {
 
     /// States, on every control, which kinds of lane cover it (`HeardSlot::set_lanes`):
     /// what the host-side rules for a plugin's own edits and state loads need to know
-    /// before any block has stamped a heard value.
+    /// before any block has stamped a heard value. Also states the colour each automated
+    /// control's knob glows in (`HeardSlot::set_glow`): its first Automation track's.
     pub(crate) fn mark_lane_coverage(&self, lanes: &[automation::PlacedAutomationTrack]) {
         let master = self.audio.as_ref().map(|a| &*a.master_effects);
-        crate::parameters::for_each_control(&self.tracks, master, |c| c.heard.set_lanes(0));
+        crate::parameters::for_each_control(&self.tracks, master, |c| {
+            c.heard.set_lanes(0);
+            c.heard.set_glow(None);
+        });
+        for track in self
+            .tracks
+            .iter()
+            .filter(|t| t.kind == TrackKind::Automation)
+        {
+            let color = track
+                .display_color()
+                .unwrap_or(crate::theme::palette().active_note);
+            for &target in &track.automation_targets {
+                if let Some(control) = crate::parameters::control_of(&self.tracks, master, target) {
+                    if control.heard.glow().is_none() {
+                        control
+                            .heard
+                            .set_glow(Some([color.r(), color.g(), color.b()]));
+                    }
+                }
+            }
+        }
         for lane in lanes {
             let Some(target) = lane.target else { continue };
             if let Some(control) = crate::parameters::control_of(&self.tracks, master, target) {

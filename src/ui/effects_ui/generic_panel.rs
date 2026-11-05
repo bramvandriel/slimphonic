@@ -1,6 +1,7 @@
 //! The Generic tab of a plugin wrapper: parameter rows, the value box, the control list, the CLAP parameter and global menus, and the keep-on-one-core row.
 
 use super::*;
+use crate::ui::widgets::GlowSlot;
 
 /// Renders a `clap.context-menu` item list into an open egui menu,
 /// calling `on_click(action_id)`. Flattened: submenus become an italic
@@ -245,6 +246,28 @@ pub(crate) struct RowRects {
     pub widget: egui::Rect,
 }
 
+/// The row's glow behind the slider handle, at the handle's place on the rail (egui's own
+/// geometry: a circle of a 2.5th of the rail's height, inset by its radius).
+fn glow_behind_handle(
+    glow: GlowSlot,
+    ui: &egui::Ui,
+    control: &effects::EffectControl,
+    rail: &egui::Response,
+    value: f32,
+) {
+    let radius = rail.rect.height() / 2.5;
+    let span = (control.max() - control.min()).max(f32::EPSILON);
+    let t = ((value - control.min()) / span).clamp(0.0, 1.0);
+    let x = egui::lerp(rail.rect.x_range().shrink(radius), t);
+    glow.fill(
+        ui,
+        control,
+        egui::pos2(x, rail.rect.center().y),
+        radius,
+        rail,
+    );
+}
+
 /// A generic panel's row for `control`: its name left-aligned (truncated to the room
 /// left), the widget its flags call for (`row_kind`) in a fixed column flush right,
 /// committed as a user edit (drag edges latch it user-controlled). With `plugin`, a value
@@ -303,6 +326,7 @@ pub(super) fn generic_control_row(
             ui.spacing_mut().slider_width = GENERIC_SLIDER_WIDTH;
             match kind {
                 RowKind::Slider => {
+                    let glow = GlowSlot::reserve(ui);
                     let rail = ui.add(egui::Slider::new(&mut value, min..=max).show_value(false)); // not a pill: the Generic tab is plain on purpose
                                                                                                    // The plugin's own text when it has one ("440 Hz"; a VST3 value is
                                                                                                    // otherwise a bare 0..1), else the number.
@@ -313,6 +337,7 @@ pub(super) fn generic_control_row(
                             .flatten()
                             .unwrap_or_else(|| value_number_text(v))
                     };
+                    glow_behind_handle(glow, ui, control, &rail, value);
                     let boxed = value_box(ui, &mut value, (min, max), None, &format, &value_of);
                     let response = rail.union(boxed);
                     commit_control_edit(control, &response, before, value);
@@ -320,6 +345,7 @@ pub(super) fn generic_control_row(
                 }
                 RowKind::Stepped => {
                     let step = meta.step_size(min, max);
+                    let glow = GlowSlot::reserve(ui);
                     let rail = ui.add(
                         egui::Slider::new(&mut value, min..=max) // not a pill: the Generic tab is plain on purpose
                             .step_by(step as f64)
@@ -337,6 +363,7 @@ pub(super) fn generic_control_row(
                             format!("{}", at.round())
                         })
                     };
+                    glow_behind_handle(glow, ui, control, &rail, value);
                     let boxed =
                         value_box(ui, &mut value, (min, max), Some(step), &format, &value_of);
                     let response = rail.union(boxed);

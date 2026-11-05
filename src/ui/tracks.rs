@@ -530,7 +530,6 @@ impl SlimphonicApp {
                         }
 
                         let bound_input_picks = audio_input_ui::bound_picks(&self.tracks);
-                        let automated_strip_knobs = parameters::automated_strip_knobs(&self.tracks);
                         // What each row draws as, from the selection and the
                         // hierarchy; drawing never reads the selection itself.
                         let row_visuals =
@@ -587,7 +586,6 @@ impl SlimphonicApp {
                             last_touched_target: last_touched_target.as_ref(),
                             recent_touch_targets: &recent_touch_targets,
                             input_sources: &self.input_sources,
-                            automated_strip_knobs: &automated_strip_knobs,
                             bound_input_picks: &bound_input_picks,
                             input_offers: &input_offers,
                             available_plugins: &listed_plugins,

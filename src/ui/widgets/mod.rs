@@ -28,6 +28,8 @@ mod buttons;
 mod control_widgets;
 mod dynamics;
 mod envelope_edit;
+#[cfg(test)]
+mod glow_tests;
 mod knob;
 pub(crate) mod look;
 mod mini_curve;

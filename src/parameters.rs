@@ -150,20 +150,6 @@ pub(crate) fn track_input_pan(track: &Track) -> Parameter {
     strip_param(track, strip::INPUT_PAN, &track.track.input_pan_control)
 }
 
-/// Every Automation track's targets among the tracks' own knobs, as
-/// `(track id, strip index)`: the knobs that draw the automation ring.
-pub(crate) fn automated_strip_knobs(tracks: &[Track]) -> std::collections::HashSet<(u64, usize)> {
-    tracks
-        .iter()
-        .filter(|t| t.kind == crate::TrackKind::Automation)
-        .flat_map(|t| t.automation_targets.iter())
-        .filter_map(|target| match *target {
-            ParameterId::PluginParam(ParameterOwner::TrackStrip(id), index) => Some((id, index)),
-            _ => None,
-        })
-        .collect()
-}
-
 /// How the dialog's tree labels a track's own Volume/Pan "plugin".
 pub(crate) const MIXER_STRIP_LABEL: &str = "Mixer";
 
