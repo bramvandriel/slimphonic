@@ -200,8 +200,8 @@ mod parametric_eq_hosting_tests {
         assert_eq!(&*controls[35].name(), "Output Gain");
     }
 
-    /// A fresh instance's template: High Pass / Peaking x4 / High Shelf /
-    /// Low Pass.
+    /// A fresh instance's template: Off / Peaking x4 / High Shelf / Off (bands 1 and 7 wait
+    /// as a 20 Hz high-pass and a 20 kHz low-pass, Bram 2026-11-05).
     #[test]
     fn bands_default_to_the_users_own_starting_template() {
         let info = find_parametric_eq();
@@ -209,7 +209,7 @@ mod parametric_eq_hosting_tests {
             .expect("hosting our own plugin through our own host must succeed");
         // FILTER_KIND_ORDER: LowPass=1, HighPass=2, BandPass=3, Notch=4,
         // Peaking=5, LowShelf=6, HighShelf=7.
-        let expected_type_param_value = [2.0, 5.0, 5.0, 5.0, 5.0, 7.0, 1.0];
+        let expected_type_param_value = [0.0, 5.0, 5.0, 5.0, 5.0, 7.0, 0.0];
         for (band, &expected) in expected_type_param_value.iter().enumerate() {
             let type_control = &controls[band * 5];
             assert_eq!(&*type_control.name(), format!("Band {} Type", band + 1));

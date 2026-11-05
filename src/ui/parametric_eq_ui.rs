@@ -991,8 +991,10 @@ const Q_KNOB_FORMAT: KnobFormat = KnobFormat::LogRaw {
 /// Freq/Gain/Q/Slope, then Output Gain), for the headless measure.
 fn probe_controls() -> Vec<EffectControl> {
     // The plugin's own per-band seeds (`slimphonic_parametric_eq`'s
-    // `DEFAULT_BAND_FREQS_HZ`/`DEFAULT_BAND_KINDS`).
-    const FREQS: [f32; BAND_COUNT] = [40.0, 150.0, 350.0, 1000.0, 3000.0, 5000.0, 10_000.0];
+    // `DEFAULT_BAND_FREQS_HZ`/`DEFAULT_BAND_KINDS`/`DEFAULT_BAND_ON`/`DEFAULT_BAND_SLOPES`).
+    const FREQS: [f32; BAND_COUNT] = [20.0, 150.0, 350.0, 1000.0, 3000.0, 5000.0, 20_000.0];
+    const ON: [bool; BAND_COUNT] = [false, true, true, true, true, true, false];
+    const SLOPES: [f32; BAND_COUNT] = [2.0, 1.0, 1.0, 1.0, 1.0, 1.0, 2.0];
     const KINDS: [FilterKind; BAND_COUNT] = [
         FilterKind::HighPass,
         FilterKind::Peaking,
@@ -1005,7 +1007,11 @@ fn probe_controls() -> Vec<EffectControl> {
     let mut specs = Vec::new();
     for (i, (&freq, &kind)) in FREQS.iter().zip(&KINDS).enumerate() {
         let band = i + 1;
-        let kind_value = BandType::Filter(kind).to_param_value();
+        let kind_value = if ON[i] {
+            BandType::Filter(kind).to_param_value()
+        } else {
+            BandType::Off.to_param_value()
+        };
         specs.push((format!("Band {band} Type"), 0.0, 7.0, kind_value));
         specs.push((format!("Band {band} Freq"), FREQ_MIN_HZ, FREQ_MAX_HZ, freq));
         specs.push((format!("Band {band} Gain"), GAIN_MIN_DB, GAIN_MAX_DB, 0.0));
@@ -1015,7 +1021,7 @@ fn probe_controls() -> Vec<EffectControl> {
             biquad::EQ_Q_MAX,
             biquad::eq_default_q(kind),
         ));
-        specs.push((format!("Band {band} Slope"), 1.0, 4.0, 1.0));
+        specs.push((format!("Band {band} Slope"), 1.0, 4.0, SLOPES[i]));
     }
     specs.push(("Output Gain".to_string(), GAIN_MIN_DB, GAIN_MAX_DB, 0.0));
     probe_controls_from(specs)

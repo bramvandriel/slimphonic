@@ -43,8 +43,24 @@ use clap_plugin_support::{
 /// 7 bands in a fixed order (the low digit of each band's param ids),
 /// with default seed frequencies spread across the spectrum.
 const BAND_COUNT: usize = 7;
+/// Bands 1 and 7 wait at the range's ends (Bram, 2026-11-05): switched on, they are a
+/// rumble high-pass at 20 Hz and an air low-pass at 20 kHz.
 const DEFAULT_BAND_FREQS_HZ: [f32; BAND_COUNT] =
-    [40.0, 150.0, 350.0, 1000.0, 3000.0, 5000.0, 10_000.0];
+    [20.0, 150.0, 350.0, 1000.0, 3000.0, 5000.0, 20_000.0];
+/// Bands 1 and 7 start Off (Bram, 2026-11-05): a fresh EQ is flat and, with no band
+/// above the oversampling threshold, adds no latency.
+const DEFAULT_BAND_ON: [bool; BAND_COUNT] = [false, true, true, true, true, true, false];
+/// Bands 1 and 7 cut at -24 dB/oct (two stages) once switched on.
+const DEFAULT_BAND_SLOPES: [f32; BAND_COUNT] = [2.0, 1.0, 1.0, 1.0, 1.0, 1.0, 2.0];
+
+/// A band's default Type: its kind, or Off.
+fn default_band_type(band: usize) -> BandType {
+    if DEFAULT_BAND_ON[band] {
+        BandType::Filter(DEFAULT_BAND_KINDS[band])
+    } else {
+        BandType::Off
+    }
+}
 const BAND_ZONE_NAMES: [&str; BAND_COUNT] = [
     "Sub", "Bass", "Low Mid", "Mid", "High Mid", "Presence", "Air",
 ];
@@ -197,7 +213,7 @@ fn param_spec(id: u32) -> Option<ParamSpec> {
     let zone = *BAND_ZONE_NAMES.get(band)?;
     let (slot_name, spec) = match id % 10 {
         SLOT_TYPE => {
-            let default = BandType::Filter(DEFAULT_BAND_KINDS[band]).to_param_value();
+            let default = default_band_type(band).to_param_value();
             let max = FILTER_KIND_ORDER.len() as f64;
             ("Type", ParamSpec::new("", 0.0, max, default).stepped())
         }
@@ -214,7 +230,8 @@ fn param_spec(id: u32) -> Option<ParamSpec> {
             ("Q", ParamSpec::new("", Q_MIN, Q_MAX, default))
         }
         SLOT_SLOPE => {
-            let spec = ParamSpec::new("", MIN_SLOPE_STAGES, MAX_SLOPE_STAGES, 1.0).stepped();
+            let default = DEFAULT_BAND_SLOPES[band] as f64;
+            let spec = ParamSpec::new("", MIN_SLOPE_STAGES, MAX_SLOPE_STAGES, default).stepped();
             ("Slope", spec)
         }
         _ => return None,
@@ -238,13 +255,15 @@ struct BandParams {
 }
 
 impl BandParams {
-    fn new(freq_hz: f32, kind: FilterKind) -> Self {
+    /// Band `band`'s defaults, the same ones `param_spec` reports.
+    fn new(band: usize) -> Self {
+        let kind = DEFAULT_BAND_KINDS[band];
         Self {
-            band_type: AtomicF32::new(BandType::Filter(kind).to_param_value() as f32),
-            freq_hz: AtomicF32::new(freq_hz),
+            band_type: AtomicF32::new(default_band_type(band).to_param_value() as f32),
+            freq_hz: AtomicF32::new(DEFAULT_BAND_FREQS_HZ[band]),
             gain_db: AtomicF32::new(0.0),
             q: AtomicF32::new(biquad::eq_default_q(kind)),
-            slope_stages: AtomicF32::new(1.0),
+            slope_stages: AtomicF32::new(DEFAULT_BAND_SLOPES[band]),
         }
     }
 }
@@ -578,9 +597,7 @@ fn new_instance(host: *const ClapHost) -> Plugin {
         Shared {
             latency: AtomicU32::new(0),
             derived_dirty: AtomicBool::new(false),
-            band_params: std::array::from_fn(|i| {
-                BandParams::new(DEFAULT_BAND_FREQS_HZ[i], DEFAULT_BAND_KINDS[i])
-            }),
+            band_params: std::array::from_fn(BandParams::new),
             output_gain_db: AtomicF32::new(0.0),
             sample_rate: AtomicF32::new(48_000.0),
             curve: clap_plugin_support::MiniCurveHost::new(),
@@ -1040,10 +1057,11 @@ mod thread_safety_tests {
 mod oversampling_switch_tests {
     use super::*;
 
-    const AIR_BAND: usize = 6;
+    /// The Presence band (a high shelf, on by default; the Air band starts Off).
+    const SWEPT_BAND: usize = 5;
 
     fn set_freq(plugin: &clap_test_host::TestPlugin, hz: f64) {
-        plugin.flush_values(&[(band_param_id(AIR_BAND, SLOT_FREQ), hz)]);
+        plugin.flush_values(&[(band_param_id(SWEPT_BAND, SLOT_FREQ), hz)]);
     }
 
     /// Processes `blocks` blocks and returns how often the reported
@@ -1071,6 +1089,15 @@ mod oversampling_switch_tests {
             *latency = now;
         }
         (toggles, allocs, frees)
+    }
+
+    /// A fresh EQ (bands 1 and 7 Off, the rest at their defaults) runs at 1x: no latency.
+    #[test]
+    fn a_fresh_eq_adds_no_latency() {
+        let plugin = clap_test_host::TestPlugin::new(&clap_entry, PLUGIN_ID);
+        let mut latency = None;
+        run(&plugin, 4, &mut latency);
+        assert_eq!(latency, Some(0));
     }
 
     /// A band swept across the threshold and back 100 times switches
