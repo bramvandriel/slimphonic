@@ -873,9 +873,14 @@ impl SlimphonicApp {
                 ));
                 continue;
             };
-            if domain != automation::ClipDomain::Knob && ald.generator.is_some() {
+            // On the tempo row an LFO-macher scales the tempo (Multiply) and nothing else.
+            let generator_fits = domain == automation::ClipDomain::Knob
+                || (domain == automation::ClipDomain::Tempo
+                    && mode == automation::ClipMode::Multiply);
+            if !generator_fits && ald.generator.is_some() {
                 warnings.push(format!(
-                    "{} clip {:?} carried an LFO-macher; the clip and its placements were dropped",
+                    "{} {} clip {:?} carried an LFO-macher; the clip and its placements were dropped",
+                    mode.project_str(),
                     domain.project_str(),
                     ald.name
                 ));

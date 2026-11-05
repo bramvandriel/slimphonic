@@ -395,7 +395,7 @@ fn start_tempo_drag(
 }
 
 /// A Browser clip carried over the row: a tempo or adjustment clip lights the lane and lands at
-/// the pointer's beat; an LFO-macher or a lone track clip is let through to be refused with a Status line.
+/// the pointer's beat; an LFO-macher lights it too and is made locked to Multiply; a lone track clip is let through to be refused with a Status line.
 fn drop_target(
     ui: &mut egui::Ui,
     v: &TempoRowView<'_>,
@@ -427,6 +427,13 @@ fn drop_target(
         }
         _ => None,
     };
+    if tempo_clip.is_none() && matches!(v.dragging, Some(DragPayload::NewLfoMacher)) {
+        ui.painter().rect_stroke(
+            lane,
+            2.0,
+            egui::Stroke::new(2.0_f32, theme::palette().drag_drop_highlight),
+        );
+    }
     if let Some(clip) = tempo_clip {
         ui.painter().rect_stroke(
             lane,

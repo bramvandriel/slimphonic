@@ -166,7 +166,7 @@ pub(crate) fn mode_offers(
     owners: &[crate::lane_owner::LaneOwner],
 ) -> ModeOffers {
     use crate::lane_owner::LaneOwner;
-    if generated && owners.contains(&LaneOwner::TempoRow) {
+    if generated && (domain == ClipDomain::Tempo || owners.contains(&LaneOwner::TempoRow)) {
         return ModeOffers {
             modes: vec![ClipMode::Multiply],
             locked: Some("A generated clip on the tempo row can only scale the tempo (Multiply)"),
@@ -197,7 +197,7 @@ pub(crate) fn mode_offers(
 pub(crate) struct AutomationLibraryClip {
     pub id: u64,
     pub name: String,
-    /// Tempo clips never carry a generator (`set_generator` is only called on `Knob` clips).
+    /// A generator rides on a `Knob` clip or a `Tempo` clip in `Multiply` only.
     pub domain: ClipDomain,
     pub mode: ClipMode,
     /// Sorted by `time_beats`, at least two entries spanning
@@ -457,6 +457,12 @@ impl AutomationLibraryClip {
             cache.bar_bits = bar_beats.to_bits();
             cache.entries.clear();
         }
+    }
+
+    /// How many renders the clip holds, so a test can prove a path never rendered.
+    #[cfg(test)]
+    pub fn rendered_count(&self) -> usize {
+        self.render_cache.borrow().entries.len()
     }
 
     /// The points a hand may grab: the clip's own, none for a generated one.

@@ -75,11 +75,13 @@ impl SlimphonicApp {
                 continue;
             };
             let length = inst.placement.effective_length(lib.length_beats);
+            // A generated clip renders at the start tempo, never against the map it is part
+            // of: the map would depend on its own render.
             let placed = PlacedAutomationClip::placed(
                 inst.start_beat,
                 inst.trim_start,
                 length,
-                lib.points_for(length),
+                lib.points_at(length, self.tempo_bpm.max(1.0)),
             );
             if lib.is_adjustment() {
                 adjustments.push(placed);
@@ -95,6 +97,7 @@ impl SlimphonicApp {
     fn tempo_row_key(&self, start: f32) -> u64 {
         let mut h = std::collections::hash_map::DefaultHasher::new();
         start.to_bits().hash(&mut h);
+        self.bar_beats().to_bits().hash(&mut h);
         for inst in &self.tempo_row.instances {
             let p = &inst.placement;
             (inst.clip_id, p.start_beat.to_bits(), p.trim_start.to_bits()).hash(&mut h);
@@ -110,13 +113,19 @@ impl SlimphonicApp {
                 .find(|c| c.id == inst.clip_id)
             {
                 (lib.domain as u8, lib.mode as u8, lib.length_beats.to_bits()).hash(&mut h);
-                for pt in &lib.points {
-                    (
-                        pt.time_beats.to_bits(),
-                        pt.value.to_bits(),
-                        pt.tension.to_bits(),
-                    )
-                        .hash(&mut h);
+                // A generated clip's stored points are a stub; its settings are what play.
+                // Hashing its render would make this key render the LFO every frame.
+                if let Some(lfo) = lib.generator() {
+                    lfo.hash_params(&mut h);
+                } else {
+                    for pt in &lib.points {
+                        (
+                            pt.time_beats.to_bits(),
+                            pt.value.to_bits(),
+                            pt.tension.to_bits(),
+                        )
+                            .hash(&mut h);
+                    }
                 }
             }
         }
@@ -290,6 +299,25 @@ impl SlimphonicApp {
         }
     }
 
+    /// A new LFO-macher on the tempo row at `start_beat`, locked to Multiply (a breathing
+    /// tempo), as one undo step. Returns its library id.
+    pub(crate) fn add_lfo_macher_on_row(&mut self, start_beat: f32) -> u64 {
+        let clip_id = self.as_one_undo_step(|app| {
+            let id = app
+                .create_generated_automation_clip(crate::automation::lfo::LfoGenerator::default());
+            if let Some(clip) = app.automation_library.iter_mut().find(|c| c.id == id) {
+                clip.domain = ClipDomain::Tempo;
+                clip.mode = ClipMode::Multiply;
+            }
+            app.place_automation_instance(&LaneOwner::TempoRow, id, start_beat);
+            id
+        });
+        self.loaded_clip = Some(crate::app_clips::LoadedClip::new(ClipRef::Automation(
+            clip_id,
+        )));
+        clip_id
+    }
+
     /// The press of a row clip's body drag when it sits in a selection of several: the set is
     /// carried as a track lane's is (`DragPayload::Instance`, dropped on any lane; with the copy
     /// modifier every member is copied in place and the copies are carried). Returns whether it
@@ -354,8 +382,11 @@ impl SlimphonicApp {
                     clip_id,
                 )));
             }
+            // The editor stays closed, as on a track lane.
             DragPayload::NewLfoMacher => {
-                self.status_message = Some(REFUSED_ON_THE_ROW.to_string());
+                let snapped =
+                    crate::clip_placement::snapped_place(beat, self.snap_grid(), effective_snap);
+                self.add_lfo_macher_on_row(snapped);
             }
             DragPayload::Instance {
                 kind,

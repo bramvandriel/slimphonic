@@ -557,3 +557,163 @@ fn select_all_then_hide_then_delete_leaves_the_tempo_clips() {
     app.delete_selected_clips();
     assert_eq!(app.tempo_row.instances.len(), 1);
 }
+
+use crate::automation::lfo::{LfoGenerator, LfoRate};
+
+/// A generated clip on the row, as the Browser template's drop makes it.
+fn lfo_on_row(app: &mut SlimphonicApp, beat: f32) -> u64 {
+    app.drop_on_tempo_row(DragPayload::NewLfoMacher, beat, false);
+    app.tempo_row.instances.last().expect("placed").clip_id
+}
+
+fn library_of(app: &SlimphonicApp, id: u64) -> &crate::automation::AutomationLibraryClip {
+    app.automation_library.iter().find(|c| c.id == id).unwrap()
+}
+
+fn set_rate(app: &mut SlimphonicApp, id: u64, rate: LfoRate) {
+    let bar = app.bar_beats();
+    let clip = app
+        .automation_library
+        .iter_mut()
+        .find(|c| c.id == id)
+        .unwrap();
+    let mut lfo = clip.generator().unwrap().clone();
+    lfo.rate = rate;
+    clip.set_generator(lfo, bar);
+}
+
+#[test]
+fn a_generated_clip_dropped_on_the_tempo_row_lands_locked_to_multiply() {
+    let mut app = new_app();
+    let id = lfo_on_row(&mut app, 4.0);
+    let clip = library_of(&app, id);
+    assert!(clip.is_generated());
+    assert_eq!((clip.domain, clip.mode), ADJUSTMENT_CLIP);
+    assert_eq!(app.tempo_row.instances[0].placement.start_beat, 4.0);
+    let offers = crate::automation::mode_offers(clip.domain, true, &[LaneOwner::TempoRow]);
+    assert_eq!(offers.modes, [ClipMode::Multiply]);
+    // The same library clip dropped again is accepted; a knob-domain LFO-macher is refused.
+    app.drop_on_tempo_row(DragPayload::AutomationFromLibrary(id), 20.0, false);
+    assert_eq!(app.tempo_row.instances.len(), 2);
+    let track = app.add_automation_track();
+    let knob = app.create_generated_automation_clip(LfoGenerator::default());
+    app.create_automation_instance(track, knob, 0.0);
+    app.drop_on_tempo_row(DragPayload::AutomationFromLibrary(knob), 40.0, false);
+    assert_eq!(
+        app.tempo_row.instances.len(),
+        2,
+        "a knob-domain clip is refused"
+    );
+}
+
+#[test]
+fn the_tempo_lfo_renders_at_the_start_tempo_and_two_frames_publish_the_same_map_generation() {
+    let (backend, _driver) = crate::audio_backend::fake::FakeBackend::new((48_000, 48_000));
+    let engine = crate::audio::AudioEngine::with_backend(Box::new(backend)).unwrap();
+    let mut app = SlimphonicApp::new(egui::Context::default(), Some(engine), None);
+    app.tempo_bpm = 100.0;
+    let id = lfo_on_row(&mut app, 0.0);
+    set_rate(&mut app, id, LfoRate::Hz(2.0));
+    let frame = |app: &mut SlimphonicApp| {
+        app.refresh_generated_automation();
+        app.refresh_tempo_row();
+        let audio = app.audio.as_ref().unwrap();
+        audio.publish_map(app.song_map());
+        audio.map_generation()
+    };
+    let first = frame(&mut app);
+    assert_eq!(frame(&mut app), first, "no render-map loop");
+    // The row plays the render made at the start tempo.
+    let clip = library_of(&app, id);
+    let length = clip.length_beats;
+    let at_start = clip.points_at(length, 100.0);
+    assert_eq!(app.placed_tempo_row().adjustments[0].points, at_start);
+}
+
+#[test]
+fn a_rate_change_recompiles_the_tempo_map() {
+    let mut app = new_app();
+    app.tempo_bpm = 100.0;
+    let id = lfo_on_row(&mut app, 0.0);
+    set_rate(
+        &mut app,
+        id,
+        LfoRate::Synced(crate::automation::lfo::Division::BAR),
+    );
+    let key = app.tempo_row_key(100.0);
+    assert_eq!(key, app.tempo_row_key(100.0), "a frame without a change");
+    let before = app.song_map();
+    set_rate(&mut app, id, LfoRate::Hz(3.0));
+    assert_ne!(key, app.tempo_row_key(100.0));
+    assert_ne!(before, app.song_map());
+}
+
+#[test]
+fn the_compile_key_does_not_render_the_lfo() {
+    let mut app = new_app();
+    let id = lfo_on_row(&mut app, 0.0);
+    // The drop's own render is dropped, then the key is asked for many times.
+    app.automation_library
+        .iter_mut()
+        .find(|c| c.id == id)
+        .unwrap()
+        .set_generator(LfoGenerator::default(), 4.0);
+    assert_eq!(library_of(&app, id).rendered_count(), 0);
+    for _ in 0..5 {
+        app.tempo_row_key(120.0);
+    }
+    assert_eq!(
+        library_of(&app, id).rendered_count(),
+        0,
+        "the key renders nothing"
+    );
+}
+
+#[test]
+fn past_1024_segments_the_status_bar_says_so() {
+    let mut app = new_app();
+    let id = lfo_on_row(&mut app, 0.0);
+    set_rate(&mut app, id, LfoRate::Hz(20.0));
+    app.tempo_row.instances[0].placement.length =
+        crate::clip_placement::PlacementLength::Pinned(400.0);
+    app.refresh_tempo_row();
+    let said = app.status_message.clone().unwrap_or_default();
+    assert!(said.contains("too many changes"), "{said}");
+}
+
+#[test]
+fn a_generated_tempo_clip_round_trips_through_the_project_file() {
+    crate::settings::with_temp_config_home(|| {
+        let dir = scratch_dir("lfo_round_trip");
+        let mut app = new_app();
+        app.tempo_bpm = 110.0;
+        let id = lfo_on_row(&mut app, 8.0);
+        set_rate(&mut app, id, LfoRate::Hz(1.5));
+        let map = app.song_map();
+        app.save_project_as(dir.0.clone()).expect("save");
+
+        let mut reopened = new_app();
+        reopened.open_project(dir.0.clone()).expect("open");
+        assert_eq!(reopened.status_message.as_deref(), Some("Project ready."));
+        let clip = library_of(&reopened, id);
+        assert_eq!((clip.domain, clip.mode), ADJUSTMENT_CLIP);
+        assert_eq!(clip.generator().unwrap().rate, LfoRate::Hz(1.5));
+        assert_eq!(reopened.tempo_row.instances.len(), 1);
+        assert_eq!(reopened.song_map(), map);
+
+        // A tempo generator in any other mode is still refused, with its placements.
+        let path = dir.0.join("project.json");
+        let mut json: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        json["automation_library"][0]["mode"] = serde_json::json!("absolute");
+        std::fs::write(&path, json.to_string()).unwrap();
+        let mut refused = new_app();
+        refused.open_project(dir.0.clone()).expect("open");
+        assert!(refused.automation_library.is_empty());
+        assert!(refused.tempo_row.instances.is_empty());
+        assert!(refused
+            .status_message
+            .unwrap()
+            .contains("carried an LFO-macher"));
+    });
+}

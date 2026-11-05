@@ -239,6 +239,38 @@ impl Default for LfoGenerator {
 }
 
 impl LfoGenerator {
+    /// Hashes every setting the render depends on, so a cache key can follow the generator
+    /// without rendering it.
+    pub(crate) fn hash_params(&self, h: &mut impl std::hash::Hasher) {
+        use std::hash::Hash;
+        (self.shape as u8, self.polarity as u8, self.steps, self.seed).hash(h);
+        match self.rate {
+            LfoRate::Synced(division) => (0u8, division.0 as u64).hash(h),
+            LfoRate::Hz(hz) => (1u8, u64::from(hz.to_bits())).hash(h),
+        }
+        for v in [
+            self.phase_deg,
+            self.centre,
+            self.depth,
+            self.pulse_width,
+            self.smooth,
+            self.fade_in_beats,
+            self.fade_in_tension,
+            self.fade_out_beats,
+            self.fade_out_tension,
+        ] {
+            v.to_bits().hash(h);
+        }
+        for pt in &self.custom {
+            (
+                pt.time_beats.to_bits(),
+                pt.value.to_bits(),
+                pt.tension.to_bits(),
+            )
+                .hash(h);
+        }
+    }
+
     /// One cycle in beats at `bpm`; for Hz, `bpm / (60 * hz)`.
     pub(crate) fn cycle_beats(&self, bpm: f32, bar_beats: f32) -> f64 {
         match self.rate {
