@@ -1,10 +1,12 @@
 //! The Delay's dedicated editor panel. Params are looked up by name.
 //! Layout follows the usual tempo-synced delay order (Time, Feedback,
-//! Filter, Character, Output), built from `styled_pane`, `pill_row` and
-//! `labeled_knob_control_sized`. Not `right_aligned_knob`: its
-//! `right_to_left` layout has no width bound and ballooned every
-//! content-sized pane out to the row. Row 2 is forced into column
-//! alignment with Row 1 (Character = Time+Feedback, Output = Filter),
+//! Filter, Character, Output), built from `titled_pane`, `control_pill_row`
+//! and `labeled_knob_control_sized`; Character is a list of
+//! `label_knob_row`s (small knob right, label left). Not
+//! `right_aligned_knob`: its `right_to_left` layout has no width bound
+//! and ballooned every content-sized pane out to the row. Row 2 is
+//! forced into column alignment with Row 1 (Character = Time,
+//! Output = Feedback+Filter),
 //! measured with probe passes salted by `PROBE_SALT` so they never reuse
 //! a real widget id. The window sizes off `measure_panel_size`.
 
@@ -20,8 +22,9 @@ use super::panel_probe::{
 use super::widgets::toggle_pill;
 use super::widgets::{
     commit_control_edit, control_pill_row, declare_knob_taper, draw_link_marker, indexed_pills,
-    labeled_knob_control_sized, pill_width_for, rate_control, titled_pane, KnobFormat, KnobSize,
-    RateSpec, RateState, PANEL_ROW_GAP, PILL_SPACING,
+    label_knob_row, labeled_knob_control_sized, pane_horizontal_margins, pill_width_tight,
+    rate_control, titled_pane, KnobFormat, KnobSize, LabelKnobRow, RateSpec, RateState,
+    PANEL_ROW_GAP, PILL_SPACING,
 };
 use super::widgets::{ms_format, PERCENT_FORMAT};
 use crate::effects;
@@ -35,30 +38,36 @@ const DIVISION_LABELS: [&str; 13] = [
 
 const SYNC_LABELS: [&str; 2] = ["Free", "Sync"];
 
-/// The Free/Sync pills' width: the widest label with the standard
-/// breathing room each side (the fixed `PILL_WIDTH` left both labels
-/// touching the pill's edges).
+/// The two Free/Sync pills together span the two Time knob columns
+/// below them (so the pills, not their labels' breathing room, no
+/// longer set the pane's width), never narrower than the labels need
+/// (`pill_width_tight`: Free 25 px, Sync 27 px measured -> 43 px). The
+/// pane was 140 px wide with 59 px pills (`pill_width_for`).
 fn sync_pill_width(ui: &egui::Ui) -> f32 {
-    pill_width_for(ui, &SYNC_LABELS)
+    let columns = 2.0 * time_column_width() + ui.spacing().item_spacing.x;
+    ((columns - PILL_SPACING) / 2.0).max(pill_width_tight(ui, &SYNC_LABELS))
 }
 
-/// Column width for "Time L"/"Time R" at `KnobSize::L`, measured.
+/// Column width for "Time L"/"Time R" at `KnobSize::L`: fits the "350 ms"
+/// readout (42 px measured) and "Time R" (40 px).
 const TIME_KNOB_WIDTH_FACTOR: f32 = 1.7;
-/// For the Feedback pane's bare "L"/"R" labels: some room to breathe
-/// without the pane getting too wide.
-const FEEDBACK_KNOB_WIDTH_FACTOR: f32 = 1.3;
+fn time_column_width() -> f32 {
+    KnobSize::L.px() * TIME_KNOB_WIDTH_FACTOR
+}
+/// For the Feedback pane's bare "L"/"R" columns: two of them and their
+/// gap fill the Ping-Pong pill above (64 px), no wider (was 1.3; a
+/// "100%" readout is 32 px measured).
+const FEEDBACK_KNOB_WIDTH_FACTOR: f32 = 1.18;
 /// For the Filter pane's Low Cut/High Cut knobs (`KnobSize::M`, 20px) —
-/// fits "High Cut" (~55px measured).
-const FILTER_KNOB_WIDTH_FACTOR: f32 = 3.0;
-/// For the Character pane's knobs (`KnobSize::M`, 20px) — fits "Mod
-/// Depth" (~71px measured, the widest of that pane's own four labels).
-const CHARACTER_KNOB_WIDTH_FACTOR: f32 = 3.8;
+/// fits the widest of "High Cut" (50 px measured) and its "20.0 kHz"
+/// readout (51 px); was 3.0 (60 px).
+const FILTER_KNOB_WIDTH_FACTOR: f32 = 2.7;
 
-/// Row 2's pane widths from Row 1's: Character spans Time+Feedback plus
-/// the gap, Output takes Filter's width, so Output lands exactly under
-/// Filter. A pure function for a direct test.
+/// Row 2's pane widths from Row 1's: Character sits under Time, Output
+/// spans Feedback and Filter plus their gap, so row 2 ends flush with
+/// row 1. A pure function for a direct test.
 fn row_two_widths(time_width: f32, feedback_width: f32, filter_width: f32) -> (f32, f32) {
-    (time_width + feedback_width + PANEL_ROW_GAP, filter_width)
+    (time_width, feedback_width + filter_width + PANEL_ROW_GAP)
 }
 
 pub(crate) fn draw_panel(ui: &mut egui::Ui, slot: &Arc<effects::EffectSlot>) -> egui::Vec2 {
@@ -110,15 +119,20 @@ fn draw_panel_contents(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: us
         )
         .width()
     };
+    let (character_width, output_width) =
+        row_two_widths(time_width, feedback_rect.width(), filter_width);
     let character_height = {
         let mut probe = invisible_probe(ui, "delay_probe");
-        let (rect, ()) = titled_pane(&mut probe, "Character", 0.0, None, |ui| {
-            character_contents(ui, c_probe, salt.wrapping_add(PROBE_SALT))
+        let (rect, _) = titled_pane(&mut probe, "Character", 0.0, Some(character_width), |ui| {
+            character_contents(
+                ui,
+                c_probe,
+                salt.wrapping_add(PROBE_SALT),
+                character_row_width(character_width),
+            )
         });
         rect.height()
     };
-    let (character_width, output_width) =
-        row_two_widths(time_width, feedback_rect.width(), filter_width);
 
     egui::ScrollArea::both()
         .show(ui, |ui| {
@@ -304,8 +318,7 @@ fn draw_filter_pane(
     .0
 }
 
-/// `width`/`min_height`: Time+Feedback's combined width and Character's
-/// natural height.
+/// `width`/`min_height`: Time's width and Character's natural height.
 fn draw_character_pane(
     ui: &mut egui::Ui,
     c: &[effects::EffectControl],
@@ -314,67 +327,58 @@ fn draw_character_pane(
     width: f32,
 ) {
     titled_pane(ui, "Character", min_height, Some(width), |ui| {
-        character_contents(ui, c, salt)
+        character_contents(ui, c, salt, character_row_width(width))
     });
 }
 
-/// Split out so the height probe measures this exact content.
-fn character_contents(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize) {
-    // A 2x2 grid: "Mod Depth" alone needs a ~76px column.
-    ui.horizontal(|ui| {
-        if let Some(ctrl) = find(c, "Drive") {
-            labeled_knob_control_sized(
+/// The Character list: label left, small knob right, one row per param,
+/// each as wide as the pane's content (`row_width`). Split out so the
+/// height probe measures this exact content.
+fn character_contents(
+    ui: &mut egui::Ui,
+    c: &[effects::EffectControl],
+    salt: usize,
+    row_width: f32,
+) -> Vec<LabelKnobRow> {
+    CHARACTER_ROWS
+        .into_iter()
+        .filter_map(|(param, key, format)| {
+            let ctrl = find(c, param)?;
+            Some(label_knob_row(
                 ui,
-                "Drive",
-                (salt, "drive"),
+                param,
+                (salt, key),
                 ctrl,
-                KnobSize::M,
-                PERCENT_FORMAT,
-                CHARACTER_KNOB_WIDTH_FACTOR,
-            );
-        }
-        if let Some(ctrl) = find(c, "Diffusion") {
-            labeled_knob_control_sized(
-                ui,
-                "Diffusion",
-                (salt, "diffusion"),
-                ctrl,
-                KnobSize::M,
-                PERCENT_FORMAT,
-                CHARACTER_KNOB_WIDTH_FACTOR,
-            );
-        }
-    });
-    ui.horizontal(|ui| {
-        if let Some(ctrl) = find(c, "Mod Rate") {
-            labeled_knob_control_sized(
-                ui,
-                "Mod Rate",
-                (salt, "modrate"),
-                ctrl,
-                KnobSize::M,
-                KnobFormat::Raw {
-                    decimals: 2,
-                    suffix: " Hz",
-                },
-                CHARACTER_KNOB_WIDTH_FACTOR,
-            );
-        }
-        if let Some(ctrl) = find(c, "Mod Depth") {
-            labeled_knob_control_sized(
-                ui,
-                "Mod Depth",
-                (salt, "moddepth"),
-                ctrl,
-                KnobSize::M,
-                PERCENT_FORMAT,
-                CHARACTER_KNOB_WIDTH_FACTOR,
-            );
-        }
-    });
+                KnobSize::S,
+                format,
+                row_width,
+            ))
+        })
+        .collect()
 }
 
-/// `width`/`min_height`: Filter's width and Character's height.
+/// The Character rows, top to bottom: the param's name (also its label),
+/// its id key and format.
+const CHARACTER_ROWS: [(&str, &str, KnobFormat); 4] = [
+    ("Drive", "drive", PERCENT_FORMAT),
+    ("Diffusion", "diffusion", PERCENT_FORMAT),
+    (
+        "Mod Rate",
+        "modrate",
+        KnobFormat::Raw {
+            decimals: 2,
+            suffix: " Hz",
+        },
+    ),
+    ("Mod Depth", "moddepth", PERCENT_FORMAT),
+];
+
+/// A Character row's width inside a pane `pane_width` wide.
+fn character_row_width(pane_width: f32) -> f32 {
+    pane_width - pane_horizontal_margins()
+}
+
+/// `width`/`min_height`: Feedback+Filter's width and Character's height.
 fn draw_output_pane(
     ui: &mut egui::Ui,
     c: &[effects::EffectControl],
@@ -531,9 +535,10 @@ mod width_ballooning_regression_probe {
         });
     }
 
-    /// The Time pane and the whole panel keep the size they had before
-    /// the Time knob moved onto `widgets::rate_control` (measured then:
-    /// 140 x 130 in either mode, 326.8 x 259 with the safety margin).
+    /// The Time pane is the same size in either mode (measured: 119.2 x
+    /// 130; the Free/Sync pills no longer set its width, so it was 140 x
+    /// 130), and the whole panel is 293.3 x 245 with the safety margin
+    /// (was 326.8 x 259).
     #[test]
     fn the_time_pane_and_the_panel_keep_their_measured_size() {
         let controls = delay_controls();
@@ -546,9 +551,16 @@ mod width_ballooning_regression_probe {
                     size = draw_time_pane(ui, &controls, 1).size();
                 });
             });
-            assert_eq!(size, egui::vec2(140.0, 130.0), "synced={synced}");
+            assert!(
+                (size - egui::vec2(119.2, 130.0)).abs().max_elem() < 0.1,
+                "synced={synced} {size:?}"
+            );
         }
-        assert_eq!(measure_panel_size(), egui::vec2(326.8, 259.0));
+        let panel = measure_panel_size();
+        assert!(
+            (panel - egui::vec2(293.3, 245.0)).abs().max_elem() < 0.1,
+            "{panel:?}"
+        );
     }
 
     /// Feedback and Filter must be exactly as high as Time; reproduces
@@ -579,27 +591,71 @@ mod width_ballooning_regression_probe {
     }
 
     /// `row_two_widths` against representative widths, plus the algebra
-    /// that lands Output's left edge on Filter's.
+    /// that lands Output's left edge on Feedback's and both rows' right
+    /// edges together.
     #[test]
     fn row_two_widths_align_character_and_output_under_row_one() {
         let (time_width, feedback_width, filter_width) = (120.0_f32, 80.0_f32, 60.0_f32);
         let (character_width, output_width) =
             row_two_widths(time_width, feedback_width, filter_width);
         assert_eq!(
-            character_width,
-            time_width + feedback_width + PANEL_ROW_GAP,
-            "Character should span Time+Feedback's own combined width"
+            character_width, time_width,
+            "Character should sit exactly under Time"
         );
         assert_eq!(
-            output_width, filter_width,
-            "Output should take Filter's own width so it aligns directly under it"
+            output_width,
+            feedback_width + filter_width + PANEL_ROW_GAP,
+            "Output should span Feedback and Filter"
         );
-        let row2_second_pane_start = character_width + PANEL_ROW_GAP;
-        let row1_third_pane_start = time_width + PANEL_ROW_GAP + feedback_width + PANEL_ROW_GAP;
-        assert_eq!(
-            row2_second_pane_start, row1_third_pane_start,
-            "Output's own left edge must land exactly on Filter's own left edge"
-        );
+        let row2_end = character_width + PANEL_ROW_GAP + output_width;
+        let row1_end = time_width + PANEL_ROW_GAP + feedback_width + PANEL_ROW_GAP + filter_width;
+        assert_eq!(row2_end, row1_end, "both rows must end at the same edge");
+    }
+
+    /// Measured 289.3 x 241 of content (was 322.8 x 255); the panel must
+    /// not grow back.
+    #[test]
+    fn the_delay_panel_is_no_wider_than_290_and_no_taller_than_241() {
+        let content = measure_panel_size() - egui::Vec2::splat(MEASURED_SIZE_SAFETY_MARGIN);
+        assert!(content.x <= 290.0, "{content:?}");
+        assert!(content.y <= 241.0, "{content:?}");
+    }
+
+    /// Drive, Diffusion, Mod Rate and Mod Depth are a list: each row's
+    /// label at the pane content's left edge, its knob at the right edge,
+    /// one vertical centre, rows stacked in order.
+    #[test]
+    fn the_delay_list_rows_put_the_label_left_and_the_knob_right() {
+        let controls = delay_controls();
+        let ctx = crate::fonts::context();
+        let mut rows = Vec::new();
+        let mut pane = egui::Rect::NOTHING;
+        let _ = ctx.run(Default::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                ui.spacing_mut().item_spacing = egui::vec2(PANEL_ROW_GAP, PANEL_ROW_GAP);
+                let width = 119.0;
+                pane = titled_pane(ui, "Character", 0.0, Some(width), |ui| {
+                    rows = character_contents(ui, &controls, 1, character_row_width(width));
+                })
+                .0;
+            });
+        });
+        assert_eq!(rows.len(), 4);
+        for row in &rows {
+            assert!((row.label.left() - row.rect.left()).abs() < 0.5, "{row:?}");
+            assert!((row.knob.right() - row.rect.right()).abs() < 0.5, "{row:?}");
+            assert!(row.label.right() + 4.0 <= row.knob.left(), "{row:?}");
+            assert!(
+                (row.label.center().y - row.knob.center().y).abs() < 1.0,
+                "{row:?}"
+            );
+            assert!(row.rect.left() >= pane.left() && row.rect.right() <= pane.right());
+        }
+        for pair in rows.windows(2) {
+            assert!(pair[1].rect.top() >= pair[0].rect.bottom(), "{pair:?}");
+            assert_eq!(pair[0].rect.left(), pair[1].rect.left());
+            assert_eq!(pair[0].rect.right(), pair[1].rect.right());
+        }
     }
 
     /// The knob's raw position survives unrounded mid-drag while the
