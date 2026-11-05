@@ -802,6 +802,26 @@ fn choke_group_button(
     response
 }
 
+/// How many choke groups the picker offers (Bram, 2026-11-05): the middle pane keeps one row of
+/// squares. The engine plays every group a kit carries (an imported kit may hold more).
+pub(crate) const PICKER_CHOKE_GROUPS: u8 = 5;
+
+/// The picker's squares after "None": the groups in use up to `PICKER_CHOKE_GROUPS`, plus the
+/// pad's own group when an imported kit put it past them (so its state always shows), then the
+/// next unused group to mint while fewer than `PICKER_CHOKE_GROUPS` are in use.
+fn choke_picker_groups(used: &[u8], own: u8) -> (Vec<u8>, Option<u8>) {
+    let mut shown: Vec<u8> = used
+        .iter()
+        .copied()
+        .filter(|&g| g <= PICKER_CHOKE_GROUPS)
+        .collect();
+    if own > PICKER_CHOKE_GROUPS {
+        shown.push(own);
+    }
+    let next = (1..=PICKER_CHOKE_GROUPS).find(|g| !used.contains(g));
+    (shown, next)
+}
+
 /// Whether the Choke Group picker's "next new group" square should be
 /// clickable for `pad`: only once the group right before it (`used`'s
 /// own last entry) already has a member *besides* `pad`. Without this,
@@ -863,6 +883,7 @@ fn pad_settings_contents(
     used.sort_unstable();
     used.dedup();
     let next_enabled = next_choke_group_selectable(handle, pad, &used);
+    let (shown, next) = choke_picker_groups(&used, choke_group);
     ui.horizontal_wrapped(|ui| {
         if choke_group_button(ui, name_color::choke_group_color(0), 'X', choke_group == 0)
             .on_hover_text("None")
@@ -873,7 +894,7 @@ fn pad_settings_contents(
                 0.0,
             );
         }
-        for g in &used {
+        for g in &shown {
             if choke_group_button(
                 ui,
                 name_color::choke_group_color(*g),
@@ -889,7 +910,7 @@ fn pad_settings_contents(
                 );
             }
         }
-        if let Some(next) = (1u8..=name_color::MAX_CHOKE_GROUPS).find(|g| !used.contains(g)) {
+        if let Some(next) = next {
             let hover = if next_enabled {
                 format!("New: {}", name_color::choke_group_label(next))
             } else {
@@ -1948,6 +1969,32 @@ mod next_choke_group_selectable_tests {
         let handle = handle_with_choke_groups(&[(0, 1), (1, 2), (2, 3), (3, 3)]);
         let used = [1u8, 2, 3];
         assert!(next_choke_group_selectable(&handle, 2, &used));
+    }
+
+    #[test]
+    fn the_picker_offers_at_most_five_groups() {
+        // Nothing used: mint A.
+        assert_eq!(choke_picker_groups(&[], 0), (vec![], Some(1)));
+        // Four used: E is the last group on offer.
+        assert_eq!(
+            choke_picker_groups(&[1, 2, 3, 4], 1),
+            (vec![1, 2, 3, 4], Some(5))
+        );
+        // Five used: no sixth square.
+        assert_eq!(
+            choke_picker_groups(&[1, 2, 3, 4, 5], 2),
+            (vec![1, 2, 3, 4, 5], None)
+        );
+        // An imported kit with groups past five: only the pad's own one of them shows.
+        assert_eq!(
+            choke_picker_groups(&[1, 2, 3, 4, 5, 6, 9], 9),
+            (vec![1, 2, 3, 4, 5, 9], None)
+        );
+        assert_eq!(
+            choke_picker_groups(&[1, 7, 9], 1),
+            (vec![1], Some(2)),
+            "a gap below five is still offered"
+        );
     }
 
     #[test]
