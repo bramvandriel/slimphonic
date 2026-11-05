@@ -74,9 +74,6 @@ pub(crate) struct GrooveboxOutput {
     pub(crate) drag_resolved: bool,
     /// The panel's whole size, for the window to fit.
     pub(crate) size: egui::Vec2,
-    /// The header's undo or redo button was clicked: the window takes the step as its
-    /// Ctrl+Z / Ctrl+Y do.
-    pub(crate) history_step: Option<crate::edit_history::UndoStep>,
 }
 
 /// What the panel reads besides the plugin and the pattern.
@@ -92,9 +89,6 @@ pub(crate) struct GrooveboxCtx<'a> {
     pub(crate) preset_host: Option<&'a dyn super::preset_ui::PresetHost>,
     /// The track's name: what the header's Name field shows while the pattern has none.
     pub(crate) track_name: &'a str,
-    /// What the window's undo and redo (both histories) can do now.
-    pub(crate) can_undo: bool,
-    pub(crate) can_redo: bool,
 }
 
 /// The working copy and the edits made to it this frame.
@@ -326,7 +320,7 @@ pub(crate) fn draw_panel(
         let length = usize::from(groovebox.length).clamp(1, MAX_STEPS);
         let cols = Columns::new(ui, length, ctx.meter);
         let left = ui.cursor().min.x;
-        header_row(ui, &mut out, handle, &cols, &mut ed, &ctx, salt);
+        header_row(ui, handle, &cols, &mut ed, &ctx, salt);
         top_bar(ui, &mut out, handle, track, &cols, &mut ed, &ctx, salt);
 
         let selected_id = egui::Id::new(("groovebox_selected_pad", salt));
@@ -460,13 +454,12 @@ pub(crate) fn draw_panel(
     out
 }
 
-/// The header row, as the automation clip editor's: the baked clip's Name and the undo/redo
-/// buttons on the left, the kit bus's Glue, Transients and Warmth knobs (unlabelled) right
+/// The header row: the baked clip's Name on the left (undo/redo stay on the wrapper bar, Bram
+/// 2026-11-05), the kit bus's Glue, Transients and Warmth knobs (unlabelled) right
 /// to the panel's edge, then a separator. One line: every element sits in a cell as tall
 /// as the knob and is centred in it (lesson 26).
 fn header_row(
     ui: &mut egui::Ui,
-    out: &mut GrooveboxOutput,
     handle: &Arc<InstrumentHandle>,
     cols: &Columns,
     ed: &mut Editor,
@@ -496,8 +489,6 @@ fn header_row(
             };
             ed.change(GestureEdge::Instant, |g| g.name = name);
         }
-        let keys = false; // the window's Ctrl+Z already answers
-        out.history_step = super::widgets::undo_redo_request(ui, ctx.can_undo, ctx.can_redo, keys);
         #[cfg(test)]
         {
             test_geometry::note(ui.ctx(), "header:label".to_string(), _label.rect);
@@ -1505,8 +1496,6 @@ pub(crate) fn measure_panel_size(groovebox: &Groovebox, meter: TimeSignature) ->
                     app_drag: None,
                     preset_host: None,
                     track_name: "",
-                    can_undo: false,
-                    can_redo: false,
                 };
                 size = draw_panel(ui, &handle, &track, groovebox, panel).size;
             });

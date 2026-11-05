@@ -304,12 +304,6 @@ fn draw_instrument_window(
     let groovebox_pattern = track.groovebox.as_ref();
     let mut groovebox_out = None;
     let groovebox_track_name = track.name.as_str();
-    let (groovebox_can_undo, groovebox_can_redo) = (
-        param_undo.can_undo()
-            || (is_groovebox && groovebox_lanes.can(crate::edit_history::UndoStep::Undo)),
-        param_undo.can_redo()
-            || (is_groovebox && groovebox_lanes.can(crate::edit_history::UndoStep::Redo)),
-    );
     // Translated into this viewport's own local space from
     // *inside* its own `show_viewport_immediate` closure below,
     // since only there is its own current outer rect known —
@@ -542,8 +536,6 @@ fn draw_instrument_window(
                                             .map(|p| (p.1, p.2)),
                                         out: &mut groovebox_out,
                                         track_name: groovebox_track_name,
-                                        can_undo: groovebox_can_undo,
-                                        can_redo: groovebox_can_redo,
                                     },
                                     Some(&mut |ui: &mut egui::Ui| {
                                         generic_claim_action = draw_claim_picker(
@@ -579,17 +571,6 @@ fn draw_instrument_window(
         observe_param_edits(ctx, param_undo, &values_before, controls);
         if is_groovebox && param_undo.pushed() > pushed_before {
             groovebox_lanes.record(crate::app_groovebox::UndoLane::Params);
-        }
-        // The panel header's own undo and redo buttons: taken after this frame's knob edits
-        // are recorded, so a step never reads as an edit.
-        if let Some(step) = groovebox_out.as_ref().and_then(|o| o.history_step) {
-            groovebox_step = crate::app_groovebox::take_window_step(
-                step,
-                is_groovebox.then_some(&mut *groovebox_lanes),
-                param_undo,
-                controls,
-                &preset_host,
-            );
         }
         if let Some(status) = preset_host.status.take() {
             outcome.status = Some(status);

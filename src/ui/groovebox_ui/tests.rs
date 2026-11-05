@@ -4,7 +4,6 @@
 use super::test_geometry::get;
 use super::*;
 use crate::app_groovebox::UndoLane;
-use crate::edit_history::UndoStep;
 use crate::live_events::LiveEvent;
 use crate::midi_generator::groovebox::FIRST_PAD_NOTE;
 use crate::SlimphonicApp;
@@ -61,15 +60,10 @@ impl Window {
         let playing = self.playing;
         let app_drag = self.app_drag.clone();
         let mut out = GrooveboxOutput::default();
-        // The editor window's undo, as `instrument_window` keeps it.
-        let (can_undo, can_redo) = {
-            let track = &mut self.app.tracks[self.idx];
-            track.view.param_undo.bind(&handle.controls);
-            (
-                track.view.param_undo.can_undo() || track.groovebox_lanes.can(UndoStep::Undo),
-                track.view.param_undo.can_redo() || track.groovebox_lanes.can(UndoStep::Redo),
-            )
-        };
+        self.app.tracks[self.idx]
+            .view
+            .param_undo
+            .bind(&handle.controls);
         let track_name = self.app.tracks[self.idx].name.clone();
         let values_before = crate::param_undo::ParamUndo::snapshot(&handle.controls);
         let pushed_before = self.app.tracks[self.idx].view.param_undo.pushed();
@@ -87,8 +81,6 @@ impl Window {
                     }),
                     preset_host: None,
                     track_name: &track_name,
-                    can_undo,
-                    can_redo,
                 };
                 out = draw_panel(ui, &handle, &engine, &pattern, panel);
             });
@@ -131,19 +123,6 @@ impl Window {
         if track.view.param_undo.pushed() > pushed_before {
             track.groovebox_lanes.record(UndoLane::Params);
         }
-        let mut pattern_step = None;
-        if let Some(step) = out.history_step {
-            pattern_step = crate::app_groovebox::take_window_step(
-                step,
-                Some(&mut track.groovebox_lanes),
-                &mut track.view.param_undo,
-                &handle.controls,
-                &NoState,
-            );
-        }
-        if let Some(step) = pattern_step {
-            self.app.step_groovebox_pattern(id, step);
-        }
         self.app.apply_groovebox_output(id, out);
     }
 
@@ -175,6 +154,10 @@ impl Window {
             .find(|(t, _)| t == text)
             .unwrap_or_else(|| panic!("no {text:?} drawn: {:?}", self.text_at))
             .1
+    }
+
+    fn has_text(&self, text: &str) -> bool {
+        self.text_at.iter().any(|(t, _)| t == text)
     }
 
     /// Clicks the name field, replaces its text with `name` and presses Enter.
@@ -226,18 +209,6 @@ impl Window {
                 _ => None,
             })
             .collect()
-    }
-}
-
-/// A plugin whose state undo never needs: the knob steps here restore values only.
-struct NoState;
-
-impl crate::param_undo::StateAccess for NoState {
-    fn save_state(&self) -> Option<Vec<u8>> {
-        None
-    }
-    fn load_state(&self, _bytes: &[u8]) -> bool {
-        false
     }
 }
 
@@ -811,7 +782,7 @@ fn row_i_plays_pad_i_on_the_key_the_kit_put_it() {
 }
 
 #[test]
-fn the_header_row_has_name_undo_redo_and_three_bus_knobs_on_one_centre() {
+fn the_header_row_has_name_and_three_bus_knobs_on_one_centre_and_no_undo_redo() {
     let w = Window::new();
     let (name, glue, transients, warmth) = (
         w.rect("header:name"),
@@ -819,30 +790,26 @@ fn the_header_row_has_name_undo_redo_and_three_bus_knobs_on_one_centre() {
         w.rect("header:transients"),
         w.rect("header:warmth"),
     );
-    let (label, undo, redo) = (
-        w.text_rect("Name"),
-        w.text_rect(crate::ui::icons::UNDO),
-        w.text_rect(crate::ui::icons::REDO),
+    let label = w.text_rect("Name");
+    // Undo and redo stay on the wrapper bar only (Bram, 2026-11-05).
+    assert!(
+        !w.has_text(crate::ui::icons::UNDO) && !w.has_text(crate::ui::icons::REDO),
+        "no undo/redo pair in the panel"
     );
     let centres = [
         label.center().y,
         name.center().y,
-        undo.center().y,
-        redo.center().y,
         glue.center().y,
         transients.center().y,
         warmth.center().y,
     ];
     for c in centres {
         // A text galley sits on the pixel grid: up to a pixel off its widget's centre.
-        assert!((c - centres[4]).abs() <= 1.0, "centres {centres:?}");
+        assert!((c - centres[2]).abs() <= 1.0, "centres {centres:?}");
     }
+    assert!(label.right() < name.left(), "Name, then its field");
     assert!(
-        label.right() < name.left() && name.right() < undo.left() && undo.right() < redo.left(),
-        "Name, its field, then undo and redo"
-    );
-    assert!(
-        redo.right() < glue.left()
+        name.right() < glue.left()
             && glue.right() < transients.left()
             && transients.right() < warmth.left(),
         "the bus knobs follow, in the bus's signal order"
@@ -855,32 +822,6 @@ fn the_header_row_has_name_undo_redo_and_three_bus_knobs_on_one_centre() {
         w.rect("bar").top() > glue.bottom(),
         "the header is above the top bar"
     );
-}
-
-#[test]
-fn the_undo_button_does_what_ctrl_z_does_in_the_groovebox() {
-    let mut w = Window::new();
-    let handle = w.app.tracks[w.idx].slot.handle().unwrap().clone();
-    let volume = || handle.controls[0].value.get();
-    let before = volume();
-    let at = w.step(0, 4);
-    w.click(at);
-    let knob = w.rect("ctl0").center();
-    w.drag(knob, knob - egui::vec2(0.0, 30.0), 8);
-    assert_ne!(volume(), before, "the knob turned");
-    assert_eq!(w.groovebox().pattern().rows[0].steps[4], 100);
-
-    let undo = w.text_rect(crate::ui::icons::UNDO).center();
-    let redo = w.text_rect(crate::ui::icons::REDO).center();
-    w.click(undo);
-    assert_eq!(volume(), before, "the newest edit, the knob, goes first");
-    assert_eq!(w.groovebox().pattern().rows[0].steps[4], 100);
-    w.click(undo);
-    assert_eq!(w.groovebox().pattern().rows[0].steps[4], 0, "then the step");
-    w.click(redo);
-    assert_eq!(w.groovebox().pattern().rows[0].steps[4], 100);
-    w.click(redo);
-    assert_ne!(volume(), before, "and the knob again");
 }
 
 #[test]
