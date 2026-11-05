@@ -25,6 +25,7 @@ Recording and input capture: `src/audio_input/CLAUDE.md`.
 | `audio/bus_routing_tests/midi_capture_tests.rs` | Test-only: the audio-thread capture of live MIDI events for the recorder (lane and song beat). |
 | `audio/bus_routing_tests/note_expression_tests.rs` | Test-only: placed notes' expressions and release velocity on their way to the instrument. |
 | `audio/bus_routing_tests/automation_tests.rs` | Test-only: automation through the callback: clip-bound lanes, user overrides, plugin-parameter targets, knob tapers. |
+| `audio/bus_routing_tests/adjust_tests.rs` | Test-only: Add and Multiply lanes through the callback: the heard value's block, lapse, latch, render stop, serial across a rebuild, parallel equals serial, no allocation. |
 | `audio/bus_routing_tests/bench_tests.rs` | Test-only: the mixer benchmarks run by hand (`bench_mix_callback*`, `bench_realistic_song`, `bench_heavy_synths`, `bench_note_scan`, `bench_graph_overhead`, `bench_expression_block`). |
 | `audio/bus_routing_tests/input_stage_tests.rs` | Test-only: the live input path: a bound track's monitor and the Input gain and pan stage. |
 | `audio/bus_routing_tests/latency_tests.rs` | Test-only: plugin latency compensation and the sidechain taps behind it. |
@@ -44,7 +45,7 @@ Recording and input capture: `src/audio_input/CLAUDE.md`.
 | `audio/dropouts.rs` | `DropoutCounters`, `DropoutSnapshot`: every way the audio thread loses a block, counted. |
 | `audio/render.rs` | Offline rendering, Export's core: the live engine pumped at full speed on an `OfflineStream` into a temporary 32-bit float WAV of the master. |
 | `audio/metronome.rs` | The master bus's metronome click generator, where its clicks fall in a block, and `render_metronome`/`render_click` (the click mixed onto the output). |
-| `audio/automation.rs` | Track-bound and clip-bound automation per block: `apply_track_automation`, `slot_input_latency`, `send_clip_automation`. |
+| `audio/automation.rs` | Track-bound and clip-bound automation per block: `apply_track_automation` (Absolute lanes move the knob, Add and Multiply lanes stamp the heard value), `slot_input_latency`, `send_clip_automation`. |
 | `audio/block_clock.rs` | `BlockClock`, `begin_block` (pending Stop/seek, transport, loop wrap), `heard_lateness`, `rescale_ratio`. |
 | `audio/import_resample.rs` | Import-time resampling (`resample_stereo_sinc`, `StreamingResampler`) and the `load_audio_file_resampled*` loaders. |
 | `audio/import_resample/tests.rs` | Test-only: every supported audio format decodes and resamples from `test_fixtures/`. |
@@ -131,6 +132,14 @@ graph" below):
   is a plain atomic (`AtomicU32`/`AtomicBool`, with `f32` values stored via
   their bit pattern, `store_f32`/`load_f32`), owned by `TrackHandle`. The
   GUI thread writes these directly; there is no command queue.
+- **A heard value is a stamp, never a write.** An Add or Multiply automation lane does not
+  move the knob: the pass (`audio/automation.rs`) stamps `(block serial, heard)` into the
+  control's `AtomicF32` (`stamp_heard`) and every reader that hands a control to a plugin or
+  the mix takes `delivered_value(serial)` (heard if the stamp is this block's, else `value`),
+  so a lapse (Stop, a deleted lane, a missed `try_lock`) needs no cleanup. The serial is
+  `EngineShared::block_serial`: one writer (the callback), never reset, carried into every new
+  stream by `EngineProcess::new`; plugins get it as `TransportInfo::block_serial`. Serial 0
+  (outside the engine) hears nothing.
 - A GUI-built value that *isn't* a single atomic (the track list itself,
   each track's notes, routes and bound input, the automation lists, the
   preview source) is handed over through `published::Published` (an

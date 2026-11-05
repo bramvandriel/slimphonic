@@ -148,6 +148,98 @@ fn bench_mix_callback_overhead() {
     );
 }
 
+/// The median wall time of `mix_callback`'s track-automation phase, ns, over 1500 256-frame
+/// blocks of `harness`.
+fn track_automation_median_ns(harness: &MixHarness) -> u64 {
+    let n = harness.tracks.with_published(|graph| graph.tracks.len());
+    harness.scratch.lock_ignore_poison().phases = Some(PhaseTimes {
+        tracks: vec![0; n],
+        ..Default::default()
+    });
+    for _ in 0..200 {
+        harness.render_frames(256);
+    }
+    let mut samples: Vec<u64> = (0..1500)
+        .map(|_| {
+            harness.render_frames(256);
+            let scratch = harness.scratch.lock_ignore_poison();
+            scratch
+                .phases
+                .as_ref()
+                .expect("timing is on")
+                .track_automation
+        })
+        .collect();
+    median_ns(&mut samples)
+}
+
+/// 64 targets (the Volume and Pan of 32 tracks) and one parameter of a Reverb on track 0,
+/// each with the lanes of `modes`: an Absolute clip, two overlapping Add clips and two
+/// overlapping Multiply clips, over `overhead_harness`' song.
+fn adjust_harness(modes: &[crate::automation::ClipMode]) -> MixHarness {
+    use crate::automation::{
+        AutomationPoint, ClipMode, PlacedAutomationClip, PlacedAutomationTrack,
+    };
+    let harness = overhead_harness();
+    let tracks = harness.published_tracks();
+    let reverb = bundled_effect_slot("slimphonic_reverb", "reverb.clap", "Reverb", None);
+    let reverb_id = reverb.id;
+    tracks[0].effects.edit(|chain| chain.push(reverb));
+    let clip = |start: f32, percent: f32| {
+        let point = |id, time_beats| AutomationPoint {
+            id,
+            time_beats,
+            value: percent,
+            tension: 0.0,
+        };
+        PlacedAutomationClip::new(start, 50.0, vec![point(1, start), point(2, start + 50.0)])
+    };
+    let mut targets: Vec<crate::parameters::ParameterId> = (0..32u64)
+        .flat_map(|id| {
+            [0, 1].map(|index| {
+                crate::parameters::ParameterId::PluginParam(
+                    crate::parameters::ParameterOwner::TrackStrip(id),
+                    index,
+                )
+            })
+        })
+        .collect();
+    targets.push(crate::parameters::ParameterId::PluginParam(
+        crate::parameters::ParameterOwner::TrackEffect(0, reverb_id),
+        0,
+    ));
+    let mut lanes = Vec::new();
+    for (k, &target) in targets.iter().enumerate() {
+        let level = 20.0 + (k % 7) as f32 * 10.0;
+        for &mode in modes {
+            let clips = match mode {
+                ClipMode::Absolute => vec![clip(0.0, level)],
+                _ => vec![clip(0.0, 40.0 + level / 2.0), clip(25.0, 55.0)],
+            };
+            lanes.push(PlacedAutomationTrack::new(Some(target), clips).with_mode(mode));
+        }
+    }
+    harness.automation_tracks.publish(lanes);
+    harness
+}
+
+/// The track-automation phase with 65 targets (64 strip knobs and a plugin parameter) under
+/// Absolute lanes alone and under an Absolute, two Add and two Multiply clips each, in one
+/// process.
+#[test]
+#[ignore = "benchmark: run by hand with --release -- --ignored --nocapture --test-threads=1"]
+fn bench_mix_callback_adjust() {
+    use crate::automation::ClipMode::{Absolute, Add, Multiply};
+    for round in 0..2 {
+        let absolute = track_automation_median_ns(&adjust_harness(&[Absolute]));
+        let adjusted = track_automation_median_ns(&adjust_harness(&[Absolute, Add, Multiply]));
+        println!(
+            "[bench] track automation, 65 targets, round {round}: Absolute only {absolute} ns, \
+             1 Absolute + 2 Add + 2 Multiply clips {adjusted} ns (budget about 53000 ns)"
+        );
+    }
+}
+
 /// The p99 of a parked worker's wake-up at a 256-frame cadence, ns, from
 /// `thread_pool::tests::bench_worker_wake_latency` (release, balanced power
 /// profile, ordinary non-real-time threads, 2026-10-26).

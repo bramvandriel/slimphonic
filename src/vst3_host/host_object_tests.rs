@@ -931,7 +931,7 @@ fn a_host_write_the_controller_has_not_seen_is_pushed_not_adopted() {
     let mut in_flight = params.in_flight();
     control.value.set(0.9);
     let mut changes = ParamChangesObj::new(2, 0);
-    push_param_changes(&mut changes, &[5], &params, &mut in_flight);
+    push_param_changes(&mut changes, &[5], &params, 0, &mut in_flight);
     params.commit(&mut in_flight);
     assert_eq!(gui.adopt_plugin_param_value(0, 1e-6), None);
     assert_eq!(control.value.get(), 0.9, "the host write survives");
@@ -953,7 +953,7 @@ fn push_param_changes_sends_only_moved_params_and_records_them() {
     let mut in_flight = params.in_flight();
     atomics[1].set(0.4);
     let mut changes = ParamChangesObj::new(2, 0);
-    push_param_changes(&mut changes, &[10, 11], &params, &mut in_flight);
+    push_param_changes(&mut changes, &[10, 11], &params, 0, &mut in_flight);
     assert_eq!(changes.queues.len(), 1);
     assert_eq!(changes.queues[0].param_id, 11);
     assert_eq!(changes.queues[0].points().len(), 1);
@@ -961,7 +961,7 @@ fn push_param_changes_sends_only_moved_params_and_records_them() {
     assert_eq!(changes.queues[0].points()[0].value, 0.4f32 as f64);
     params.commit(&mut in_flight);
     assert_eq!(params.delivered(1), Some(0.4));
-    push_param_changes(&mut changes, &[10, 11], &params, &mut in_flight);
+    push_param_changes(&mut changes, &[10, 11], &params, 0, &mut in_flight);
     assert!(changes.queues.is_empty(), "nothing moved since");
 }
 

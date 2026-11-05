@@ -505,8 +505,8 @@ pub(super) fn render_track(i: usize, ctx: &GraphCtx, task: &mut TaskScratch) {
     // fader, on this track's own signal only (routed-in audio joins
     // after).
     let (in_l, in_r) = input_stage_gains(
-        track.input_gain_control.value.get(),
-        track.input_pan_control.value.get(),
+        track.input_gain_control.delivered_value(ctx.block_serial),
+        track.input_pan_control.delivered_value(ctx.block_serial),
     );
     if frozen_mode != FROZEN_NONE {
         // Baked into the file.
@@ -529,7 +529,7 @@ pub(super) fn render_track(i: usize, ctx: &GraphCtx, task: &mut TaskScratch) {
         store_f32(&track.last_input_gain_r_bits, ended_r);
     } else {
         // Mono out has no pan, as the fader's own mono path.
-        let gain = track.input_gain_control.value.get() / 100.0;
+        let gain = track.input_gain_control.delivered_value(ctx.block_serial) / 100.0;
         let ended = ramp_gain(
             track_scratch,
             0,
@@ -668,9 +668,9 @@ pub(super) fn render_track(i: usize, ctx: &GraphCtx, task: &mut TaskScratch) {
 
     // Fader/pan, applied once to the whole strip, ramped (see
     // `ramp_gain`).
-    let out_gain = track.volume_control.value.get() / 100.0;
+    let out_gain = track.volume_control.delivered_value(ctx.block_serial) / 100.0;
     if out_channels >= 2 {
-        let (pan_l, pan_r) = pan_law(track.pan_control.value.get() / 100.0);
+        let (pan_l, pan_r) = pan_law(track.pan_control.delivered_value(ctx.block_serial) / 100.0);
         let gain_l = out_gain * pan_l;
         let gain_r = out_gain * pan_r;
         let ended_l = ramp_gain(

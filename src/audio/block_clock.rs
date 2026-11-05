@@ -333,7 +333,12 @@ pub(super) fn begin_block<'a>(
         playhead_samples: effective_base,
         frame_clock: out_frame,
         system_time_ns: block_start_ns.min(i64::MAX as u64) as i64,
+        block_serial: routing_scratch.block_serial,
     };
+    // The GUI's view of which block is current; stored before the automation pass stamps it.
+    shared
+        .block_serial
+        .store(routing_scratch.block_serial, Ordering::Relaxed);
     BlockClock {
         song,
         map_generation: map.generation,

@@ -277,6 +277,11 @@ impl ControlRange {
             .value_at(value_percent / 100.0, self.min(), self.max())
     }
 
+    /// The knob position (0..100 of its travel) of `value`: `value_at_percent`'s inverse.
+    pub(crate) fn percent_of_value(&self, value: f32) -> f32 {
+        self.taper().position_of(value, self.min(), self.max()) * 100.0
+    }
+
     pub fn min(&self) -> f32 {
         self.min.get()
     }
@@ -479,6 +484,9 @@ pub struct EffectControl {
     /// set by the link list so a panel's knob, which knows only its
     /// control, can show it.
     pub linked: Arc<AtomicBool>,
+    /// What an Add or Multiply automation lane makes of this control in the current block
+    /// (`HeardSlot`); `value` stays the base the user owns.
+    pub heard: crate::atomic_value::HeardSlot,
 }
 
 impl EffectControl {
@@ -491,6 +499,7 @@ impl EffectControl {
             gesture_seq: Arc::new(AtomicU32::new(0)),
             override_epoch: Arc::new(AtomicU64::new(crate::automation_override::NOT_OVERRIDDEN)),
             linked: Arc::new(AtomicBool::new(false)),
+            heard: Default::default(),
         }
     }
 
@@ -557,6 +566,19 @@ impl EffectControl {
         self.value.get() > (self.range.min() + self.range.max()) * 0.5
     }
 
+    /// `is_on` as the audio path hears it in block `serial` (an adjustment lane may
+    /// have moved it); `is_on` itself stays the base the GUI toggles.
+    pub fn delivered_is_on(&self, serial: u64) -> bool {
+        self.delivered_value(serial) > (self.range.min() + self.range.max()) * 0.5
+    }
+
+    /// The value the audio path hands the plugin or the mix in block `serial`: the heard
+    /// value if an adjustment lane stamped one, else `value`. Every audio-side reader goes
+    /// through this (or `HeardSlot::delivered` for a bare atomic).
+    pub fn delivered_value(&self, serial: u64) -> f32 {
+        self.heard.delivered(&self.value, serial)
+    }
+
     /// The value a two-state control holds when `on` (`is_on`).
     pub fn on_value(&self, on: bool) -> f32 {
         if on {
@@ -621,7 +643,7 @@ impl EffectControl {
     /// Whether automation currently leaves this control alone: a drag in
     /// progress, or a touch earlier in this pass.
     pub fn is_automation_overridden(&self) -> bool {
-        overridden(&self.user_controlled, &self.override_epoch)
+        automation_overridden(&self.user_controlled, &self.override_epoch)
     }
 
     /// Writes the value at `value_percent` (0..100) of the knob's travel
@@ -629,6 +651,7 @@ impl EffectControl {
     /// over (`is_automation_overridden`). An automation curve moves the
     /// knob, not the value: a straight ramp on a frequency knob sweeps
     /// equal octaves per beat.
+    #[cfg(test)]
     pub fn apply_automated_percent(&self, value_percent: f32) {
         if !self.is_automation_overridden() {
             self.value.set(self.range.value_at_percent(value_percent));
@@ -643,12 +666,16 @@ impl EffectControl {
             user_controlled: self.user_controlled.clone(),
             override_epoch: self.override_epoch.clone(),
             range: self.range.clone(),
+            heard: self.heard.clone(),
         }
     }
 }
 
 /// See `EffectControl::is_automation_overridden`.
-fn overridden(user_controlled: &AtomicBool, override_epoch: &AtomicU64) -> bool {
+pub(crate) fn automation_overridden(
+    user_controlled: &AtomicBool,
+    override_epoch: &AtomicU64,
+) -> bool {
     user_controlled.load(Ordering::Acquire)
         || crate::automation_override::is_current(override_epoch.load(Ordering::Relaxed))
 }
@@ -659,12 +686,14 @@ pub struct ParamCell {
     pub user_controlled: Arc<AtomicBool>,
     pub override_epoch: Arc<AtomicU64>,
     pub range: Arc<ControlRange>,
+    pub heard: crate::atomic_value::HeardSlot,
 }
 
 impl ParamCell {
     /// See `EffectControl::apply_automated_percent`.
+    #[cfg(test)]
     pub fn apply_automated_percent(&self, value_percent: f32) {
-        if !overridden(&self.user_controlled, &self.override_epoch) {
+        if !automation_overridden(&self.user_controlled, &self.override_epoch) {
             self.value.set(self.range.value_at_percent(value_percent));
         }
     }
@@ -1149,6 +1178,15 @@ impl EffectSlot {
     pub fn is_bypassed(&self) -> bool {
         match self.own_bypass() {
             Some(control) => control.is_on(),
+            None => self.bypassed.load(Ordering::Relaxed),
+        }
+    }
+
+    /// `is_bypassed` as block `serial` hears it, for the render call sites: the
+    /// plugin's own bypass parameter may be under an adjustment lane.
+    pub fn is_bypassed_at(&self, serial: u64) -> bool {
+        match self.own_bypass() {
+            Some(control) => control.delivered_is_on(serial),
             None => self.bypassed.load(Ordering::Relaxed),
         }
     }
@@ -2116,7 +2154,7 @@ impl EffectChain {
                             playing: transport.playing,
                             epoch: taps.epoch,
                             seeked: taps.seeked,
-                            bypassed: slot.is_bypassed(),
+                            bypassed: slot.is_bypassed_at(transport.block_serial),
                         };
                         slot.feed_notes(&mut **processor, &block, taps);
                     }

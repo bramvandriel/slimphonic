@@ -144,6 +144,11 @@ pub struct AudioEngine {
 /// rebuilds.
 pub(crate) struct EngineShared {
     playing: AtomicBool,
+    /// The serial of the block the callback is running (`RoutingScratch::block_serial`):
+    /// one writer, the callback, and never reset, so a stamp from before a stream rebuild
+    /// or a render can never match a later block. `EngineProcess::new` seeds the next
+    /// stream's serial from it; the GUI reads it for the heard values it shows.
+    pub(crate) block_serial: AtomicU64,
     playhead_samples: AtomicU64,
     /// The song's tempo map, flat in this unit: the GUI compiles it from the start tempo and
     /// publishes it on change (`publish_tempo`), `mix_callback` installs it before anything
@@ -326,6 +331,7 @@ impl EngineShared {
     fn new(oversampling_factor: u32) -> Self {
         Self {
             playing: AtomicBool::new(false),
+            block_serial: AtomicU64::new(0),
             playhead_samples: AtomicU64::new(0),
             tempo_map: Published::new(TempoMap::flat(DEFAULT_BPM)),
             playhead_beat_bits: AtomicU64::new(0f64.to_bits()),
@@ -1122,6 +1128,8 @@ impl EngineProcess {
         if shared.cost_log.is_some() {
             scratch.phases = Some(PhaseTimes::default());
         }
+        // A new stream goes on from the last serial any stream used (a rebuild, a render).
+        scratch.routing.block_serial = shared.block_serial.load(Ordering::Relaxed) + 1;
         // A rebuilt stream continues the transport; it isn't a fresh Play
         // or a Stop reset, so it keeps every automation override.
         scratch.routing.continue_transport(

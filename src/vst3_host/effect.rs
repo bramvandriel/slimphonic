@@ -66,6 +66,8 @@ pub struct Vst3Effect {
     /// The transport facts whose change wakes a sleeping plugin, from the
     /// last `set_transport`.
     transport: Option<crate::plugin_sleep::TransportKey>,
+    /// This block's serial (`TransportInfo::block_serial`), for the heard values.
+    block_serial: u64,
     /// Whether the plugin sleeps, and what wakes it (`sleep.rs`).
     sleep: sleep::AudioSleep,
 }
@@ -110,6 +112,7 @@ impl Vst3Effect {
             }),
             held: Default::default(),
             transport: None,
+            block_serial: 0,
             sleep: Default::default(),
         }
     }
@@ -210,6 +213,7 @@ impl Effect for Vst3Effect {
     fn set_transport(&mut self, transport: &TransportInfo, playhead_samples: u64) {
         self.ctx = process_context(transport, playhead_samples, self.sample_rate);
         self.transport = Some(crate::plugin_sleep::TransportKey::of(transport));
+        self.block_serial = transport.block_serial;
     }
 
     /// Notes only: a VST3 effect has no controller map for CCs, pitch
@@ -303,6 +307,7 @@ impl Effect for Vst3Effect {
             &mut self.lists.input,
             &self.param_ids,
             &self.params,
+            self.block_serial,
             &mut self.in_flight,
         );
         if self.sleep.is_asleep() {

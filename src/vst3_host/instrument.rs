@@ -389,6 +389,7 @@ impl Instrument for Vst3Instrument {
             &mut self.lists.input,
             &self.param_ids,
             &self.params,
+            transport.block_serial,
             &mut self.in_flight,
             |changes| {
                 for midi in pending_midi.drain(..) {

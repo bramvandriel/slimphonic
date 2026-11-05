@@ -9,7 +9,7 @@
 //! controller`: the controller never sees what the processor is sent, so
 //! it is compared against the host's controller mirror instead.
 
-use crate::atomic_value::AtomicF32;
+use crate::atomic_value::{AtomicF32, HeardSlot};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
 
@@ -35,6 +35,9 @@ use std::sync::Arc;
 pub(crate) struct ParamMirror {
     values: Vec<Arc<AtomicF32>>,
     delivered: Arc<[AtomicF32]>,
+    /// Per param, the control's heard slot (`EffectControl::heard`, attached with
+    /// `with_heard`): an adjustment lane's value for the current block.
+    heard: Vec<HeardSlot>,
     /// Per param, `EffectControl::gesture_seq`: odd while a gesture is
     /// open, +1 on every open and close.
     gestures: Vec<Arc<AtomicU32>>,
@@ -43,6 +46,9 @@ pub(crate) struct ParamMirror {
     /// `queue_pending` walks the params only after taking it. Shared with
     /// every clone and with the controls' atomics.
     dirty: Arc<AtomicBool>,
+    /// The newest block serial `queue_pending` was asked for (0 before the first): the
+    /// GUI's clock for which heard values are current (`HeardSlot::delivered_near`).
+    last_serial: Arc<AtomicU64>,
 }
 
 /// How many blocks may pass without a walk even when nothing raised the
@@ -73,6 +79,9 @@ pub(crate) struct InFlight {
     told: Vec<u32>,
     /// Blocks since the last walk, for `FULL_SCAN_INTERVAL_BLOCKS`.
     blocks_since_walk: u32,
+    /// The last walk met a heard value: walk the next block too, so the fall back to the
+    /// host value (nobody writes anything when a heard value lapses) is sent.
+    walk_again: bool,
 }
 
 impl ParamMirror {
@@ -103,11 +112,26 @@ impl ParamMirror {
         // The first block after a load scans.
         dirty.store(true, Ordering::Release);
         Self {
+            heard: values.iter().map(|_| HeardSlot::default()).collect(),
             values,
             delivered,
             gestures,
             dirty,
+            last_serial: Arc::new(AtomicU64::new(0)),
         }
+    }
+
+    /// Reads the params' heard values from `heard` (the controls' slots, in param order)
+    /// instead of slots of its own.
+    pub(crate) fn with_heard(mut self, heard: Vec<HeardSlot>) -> Self {
+        debug_assert_eq!(self.len(), heard.len());
+        self.heard = heard;
+        self
+    }
+
+    /// See the field.
+    pub(crate) fn last_serial(&self) -> u64 {
+        self.last_serial.load(Ordering::Relaxed)
     }
 
     pub(crate) fn len(&self) -> usize {
@@ -127,6 +151,7 @@ impl ParamMirror {
                 .map(|g| g.load(Ordering::Acquire))
                 .collect(),
             blocks_since_walk: 0,
+            walk_again: false,
         }
     }
 
@@ -134,6 +159,12 @@ impl ParamMirror {
     /// changed (a gesture edge; value writes raise it themselves).
     pub(crate) fn mark_dirty(&self) {
         self.dirty.store(true, Ordering::Release);
+    }
+
+    /// Tests only: stamps param `index`'s heard value the way the automation pass does.
+    #[cfg(test)]
+    pub(crate) fn stamp_heard(&self, index: usize, serial: u64, heard: f32) {
+        self.heard[index].stamp(&self.values[index], serial, heard);
     }
 
     /// Tests only: param `index`'s host value.
@@ -163,23 +194,35 @@ impl ParamMirror {
     /// sent. Never allocates.
     ///
     /// Walks only when a writer raised the dirty flag (or the one-second
-    /// net `FULL_SCAN_INTERVAL_BLOCKS` is due); a block with nothing written
-    /// costs one swap.
+    /// net `FULL_SCAN_INTERVAL_BLOCKS` is due, or the last walk sent a heard value); a
+    /// block with nothing written costs one swap.
+    ///
+    /// Each param is read through `HeardSlot::delivered(serial)`: its heard value if an
+    /// adjustment lane stamped one in block `serial`, else the host value. Serial 0 (a flush
+    /// outside any block) hears none.
     pub(crate) fn queue_pending(
         &self,
         in_flight: &mut InFlight,
+        serial: u64,
         mut send: impl FnMut(ParamEvent),
     ) -> bool {
         in_flight.values.clear();
         in_flight.gestures.clear();
+        if serial != 0 {
+            self.last_serial.store(serial, Ordering::Relaxed);
+        }
         // Taken before the reads below: a write landing during the walk
         // raises it again for the next block.
         let dirty = self.dirty.swap(false, Ordering::Acquire);
         in_flight.blocks_since_walk = in_flight.blocks_since_walk.saturating_add(1);
-        if !dirty && in_flight.blocks_since_walk < FULL_SCAN_INTERVAL_BLOCKS {
+        if !dirty
+            && !in_flight.walk_again
+            && in_flight.blocks_since_walk < FULL_SCAN_INTERVAL_BLOCKS
+        {
             return false;
         }
         in_flight.blocks_since_walk = 0;
+        in_flight.walk_again = false;
         let mut any = false;
         for (i, value) in self.values.iter().enumerate() {
             let seq = self.gestures[i].load(Ordering::Acquire);
@@ -192,7 +235,11 @@ impl ParamMirror {
             if begin {
                 send(ParamEvent::GestureBegin(i));
             }
-            let current = value.get();
+            let heard = self.heard[i].at(serial);
+            // The plugin holds a heard value from here on: the fall back to the host
+            // value, when the stamp lapses, is a change nobody else raises a flag for.
+            in_flight.walk_again |= heard.is_some();
+            let current = heard.unwrap_or_else(|| value.get());
             if (current - self.delivered[i].get()).abs() > f32::EPSILON {
                 send(ParamEvent::Value(i, current));
                 in_flight.values.push((i, current));
@@ -351,12 +398,71 @@ mod tests {
 
     fn sent(m: &ParamMirror, in_flight: &mut InFlight) -> Vec<(usize, f32)> {
         let mut out = Vec::new();
-        m.queue_pending(in_flight, |e| {
+        m.queue_pending(in_flight, 0, |e| {
             if let ParamEvent::Value(i, v) = e {
                 out.push((i, v));
             }
         });
         out
+    }
+
+    fn sent_at(m: &ParamMirror, in_flight: &mut InFlight, serial: u64) -> Vec<(usize, f32)> {
+        let mut out = Vec::new();
+        m.queue_pending(in_flight, serial, |e| {
+            if let ParamEvent::Value(i, v) = e {
+                out.push((i, v));
+            }
+        });
+        m.commit(in_flight);
+        out
+    }
+
+    /// The heard value goes to the plugin while its stamp is current; the block after the
+    /// stamp lapses sends the host value back, though nothing raised the dirty flag.
+    #[test]
+    fn a_heard_value_is_sent_while_current_and_the_host_value_when_it_lapses() {
+        let m = mirror(&[0.25]);
+        let mut in_flight = m.in_flight();
+        assert_eq!(sent_at(&m, &mut in_flight, 1), vec![]);
+        m.stamp_heard(0, 2, 0.75);
+        assert_eq!(sent_at(&m, &mut in_flight, 2), vec![(0, 0.75)]);
+        assert_eq!(m.value(0).get(), 0.25, "the host value is untouched");
+        // Block 3: nobody stamped.
+        assert_eq!(sent_at(&m, &mut in_flight, 3), vec![(0, 0.25)]);
+        assert_eq!(sent_at(&m, &mut in_flight, 4), vec![]);
+    }
+
+    /// A heard value equal to what was sent still arms the fall back: the stamp can lapse
+    /// in the block after a walk that sent nothing.
+    #[test]
+    fn a_steady_heard_value_still_falls_back_to_the_host_value() {
+        let m = mirror(&[0.25]);
+        let mut in_flight = m.in_flight();
+        sent_at(&m, &mut in_flight, 1);
+        m.stamp_heard(0, 2, 0.75);
+        assert_eq!(sent_at(&m, &mut in_flight, 2), vec![(0, 0.75)]);
+        m.stamp_heard(0, 3, 0.75);
+        assert_eq!(
+            sent_at(&m, &mut in_flight, 3),
+            vec![],
+            "unchanged: nothing to send"
+        );
+        assert_eq!(sent_at(&m, &mut in_flight, 4), vec![(0, 0.25)]);
+    }
+
+    #[test]
+    fn a_flush_outside_any_block_hears_no_heard_value() {
+        let m = mirror(&[0.25]);
+        let mut in_flight = m.in_flight();
+        sent_at(&m, &mut in_flight, 1);
+        m.stamp_heard(0, 0, 0.75);
+        m.value(0).mark_dirty();
+        assert_eq!(
+            sent_at(&m, &mut in_flight, 0),
+            vec![],
+            "serial 0 never matches"
+        );
+        assert_eq!(m.last_serial(), 1, "and does not move the GUI's clock");
     }
 
     #[test]
@@ -414,7 +520,7 @@ mod tests {
         let m = mirror(&[0.3]);
         let mut in_flight = m.in_flight();
         m.value(0).set(0.6);
-        assert!(m.queue_pending(&mut in_flight, |_| {}));
+        assert!(m.queue_pending(&mut in_flight, 0, |_| {}));
         m.value(0).set(0.8);
         m.commit(&mut in_flight);
         assert_eq!(m.delivered(0), Some(0.6));
@@ -423,7 +529,7 @@ mod tests {
 
     fn count_events(m: &ParamMirror, in_flight: &mut InFlight) -> usize {
         let mut n = 0;
-        m.queue_pending(in_flight, |_| n += 1);
+        m.queue_pending(in_flight, 0, |_| n += 1);
         n
     }
 
@@ -432,7 +538,7 @@ mod tests {
         let m = mirror(&[0.2, 0.7]);
         let mut in_flight = m.in_flight();
         assert!(
-            !m.queue_pending(&mut in_flight, |_| {}),
+            !m.queue_pending(&mut in_flight, 0, |_| {}),
             "first block scans"
         );
         // A pending value the flag does not know about stays unseen...
@@ -470,7 +576,7 @@ mod tests {
         assert_eq!(count_events(&m, &mut in_flight), 0);
         m.set_delivered(1, 0.3);
         assert_eq!(count_events(&m, &mut in_flight), 0);
-        assert!(!m.queue_pending(&mut in_flight, |_| {}));
+        assert!(!m.queue_pending(&mut in_flight, 0, |_| {}));
     }
 
     /// A control and a mirror over its atomic, past the first (always
@@ -488,7 +594,7 @@ mod tests {
             vec![control.gesture_seq.clone()],
         );
         let mut in_flight = m.in_flight();
-        assert!(!m.queue_pending(&mut in_flight, |_| {}));
+        assert!(!m.queue_pending(&mut in_flight, 0, |_| {}));
         (control, m, in_flight)
     }
 
@@ -546,13 +652,13 @@ mod tests {
             vec![control.gesture_seq.clone()],
         );
         let mut in_flight = m.in_flight();
-        assert!(!m.queue_pending(&mut in_flight, |_| {}));
+        assert!(!m.queue_pending(&mut in_flight, 0, |_| {}));
         control.set_user_controlled(true);
         let mut events = Vec::new();
-        assert!(m.queue_pending(&mut in_flight, |e| events.push(e)));
+        assert!(m.queue_pending(&mut in_flight, 0, |e| events.push(e)));
         m.commit(&mut in_flight);
         control.set_user_controlled(false);
-        assert!(m.queue_pending(&mut in_flight, |e| events.push(e)));
+        assert!(m.queue_pending(&mut in_flight, 0, |e| events.push(e)));
         assert_eq!(
             events,
             vec![ParamEvent::GestureBegin(0), ParamEvent::GestureEnd(0)]
@@ -575,7 +681,7 @@ mod tests {
         let first = ParamMirror::new(atomics.clone());
         let second = ParamMirror::new(atomics.clone());
         let mut in_flight = second.in_flight();
-        second.queue_pending(&mut in_flight, |_| {});
+        second.queue_pending(&mut in_flight, 0, |_| {});
         atomics[0].set(0.6);
         assert_eq!(sent(&second, &mut in_flight), vec![(0, 0.6)]);
         drop(first);
@@ -599,11 +705,11 @@ mod tests {
         let before = counts();
         let mut n = 0;
         gesture.store(1, Ordering::Release);
-        assert!(m.queue_pending(&mut in_flight, |_| n += 1));
+        assert!(m.queue_pending(&mut in_flight, 0, |_| n += 1));
         m.commit(&mut in_flight);
         gesture.store(2, Ordering::Release);
         m.mark_dirty();
-        assert!(m.queue_pending(&mut in_flight, |_| n += 1));
+        assert!(m.queue_pending(&mut in_flight, 0, |_| n += 1));
         m.discard(&mut in_flight);
         assert_eq!(counts(), before);
         assert_eq!(n, 8 + 1 + 1);
@@ -624,7 +730,7 @@ mod tests {
 
     fn events(m: &ParamMirror, in_flight: &mut InFlight) -> Vec<ParamEvent> {
         let mut out = Vec::new();
-        m.queue_pending(in_flight, |e| out.push(e));
+        m.queue_pending(in_flight, 0, |e| out.push(e));
         out
     }
 

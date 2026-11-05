@@ -35,6 +35,9 @@ pub struct TransportInfo {
     /// (`live_events::now_ns`), VST3's `systemTime`; 0 when unknown (a
     /// block rendered outside the engine: a warm-up, an offline flush).
     pub system_time_ns: i64,
+    /// The engine's block serial for this block (`EngineShared::block_serial`): which
+    /// heard values are current (`EffectControl::delivered_value`). 0 outside the engine.
+    pub block_serial: u64,
 }
 
 impl TransportInfo {

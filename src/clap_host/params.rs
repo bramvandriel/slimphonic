@@ -17,12 +17,14 @@ pub(super) fn param_cookie(
 /// param and a `PARAM_GESTURE_BEGIN`/`_END` for every gesture edge, each
 /// gesture around its param's value (`ParamMirror::queue_pending`, which
 /// lists them in `in_flight`). The caller commits after `process`/`flush`
-/// (`ParamMirror::commit`). Returns whether it queued anything.
+/// (`ParamMirror::commit`). `serial` is the block's (`TransportInfo::block_serial`).
+/// Returns whether it queued anything.
 pub(super) fn push_param_changes(
     events: &mut EventList,
     param_ids: &[u32],
     param_cookies: &[std::sync::atomic::AtomicPtr<std::ffi::c_void>],
     params: &ParamMirror,
+    serial: u64,
     in_flight: &mut InFlight,
 ) -> bool {
     let header = |size: usize, event_type: u16| ClapEventHeader {
@@ -32,7 +34,7 @@ pub(super) fn push_param_changes(
         event_type,
         flags: 0,
     };
-    params.queue_pending(in_flight, |event| match event {
+    params.queue_pending(in_flight, serial, |event| match event {
         ParamEvent::Value(i, value) => events.push(ClapEventParamValue {
             header: header(
                 std::mem::size_of::<ClapEventParamValue>(),
@@ -93,6 +95,8 @@ pub(super) unsafe fn flush_pending_param_changes(
         &core.param_ids,
         &core.param_cookies,
         params,
+        // Not a block: a flush hears no heard value, the next block sends it again.
+        0,
         in_flight,
     ) && !force
     {
@@ -139,6 +143,7 @@ pub(super) unsafe fn enumerate_params(
     let mut param_cookies = Vec::new();
     let mut param_atomics: Vec<Arc<AtomicF32>> = Vec::new();
     let mut param_gestures = Vec::new();
+    let mut param_heard = Vec::new();
     if !params_ext.is_null() {
         let params = &*params_ext;
         let count = (params.count)(plugin_ptr);
@@ -172,13 +177,14 @@ pub(super) unsafe fn enumerate_params(
             )
             .with_meta(control_meta(&param_info));
             param_gestures.push(control.gesture_seq.clone());
+            param_heard.push(control.heard.clone());
             controls.push(control);
         }
     }
     core.param_ids = param_ids;
     core.param_cookies = param_cookies;
     (
-        ParamMirror::with_gestures(param_atomics, param_gestures),
+        ParamMirror::with_gestures(param_atomics, param_gestures).with_heard(param_heard),
         controls,
     )
 }

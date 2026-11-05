@@ -164,8 +164,40 @@ impl TaskScratch {
 pub(super) const ROUTING_TRACKS_RESERVED: usize = 64;
 /// Routes (and sidechain edges) per track the scratch is sized for.
 pub(super) const ROUTING_EDGES_RESERVED: usize = 16;
+/// Automated targets the pass is sized for up front. More grows it once, on the audio
+/// thread: rare enough to accept.
+pub(super) const AUTOMATION_TARGETS_RESERVED: usize = 256;
 /// Note events per track per block the note scratch is sized for.
 pub(super) const NOTES_RESERVED: usize = 256;
+
+/// What this block's lanes make of one target: the accumulators the pass fills lane by
+/// lane in published order (so parallel equals serial) and applies once. Never one
+/// entry per mode or clip.
+pub(super) struct AutomationWrite {
+    pub(super) target: crate::parameters::ParameterId,
+    /// The song beat the target's audio is at (`slot_input_latency`, worked out once).
+    pub(super) beat: f32,
+    /// The Absolute lanes' values summed, in % of the knob's travel.
+    pub(super) absolute: f32,
+    pub(super) has_absolute: bool,
+    /// The Multiply lanes' factors multiplied.
+    pub(super) product: f32,
+    /// The Add lanes' offsets summed, in % of the knob's travel.
+    pub(super) add: f32,
+}
+
+impl AutomationWrite {
+    pub(super) fn new(target: crate::parameters::ParameterId, beat: f32) -> Self {
+        Self {
+            target,
+            beat,
+            absolute: 0.0,
+            has_absolute: false,
+            product: 1.0,
+            add: 0.0,
+        }
+    }
+}
 
 /// Per-block scratch for `mix_callback`, owned by the callback closure
 /// and reused: every `Vec` is sized by track count and cleared in place,
@@ -175,8 +207,8 @@ pub(super) const NOTES_RESERVED: usize = 256;
 /// inner `Vec` would free on the audio thread), and `mix_callback` only
 /// reads their first `n` entries.
 pub(super) struct RoutingScratch {
-    /// Per-parameter automation sums for this block.
-    pub(super) automation_writes: Vec<(crate::parameters::ParameterId, f32)>,
+    /// One entry per automated target for this block, in first-seen order.
+    pub(super) automation_writes: Vec<AutomationWrite>,
     /// `out_edges[i]`/`out_gains[i]`: which tracks `i` itself routes
     /// into, and at what gain.
     pub(super) out_edges: Vec<Vec<usize>>,
@@ -266,7 +298,7 @@ impl RoutingScratch {
             (0..tracks).map(|_| Vec::with_capacity(edges)).collect()
         };
         Self {
-            automation_writes: Vec::with_capacity(tracks),
+            automation_writes: Vec::with_capacity(AUTOMATION_TARGETS_RESERVED),
             out_edges: per_track(ROUTING_EDGES_RESERVED),
             out_gains: (0..tracks)
                 .map(|_| Vec::with_capacity(ROUTING_EDGES_RESERVED))

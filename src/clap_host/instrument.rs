@@ -362,6 +362,7 @@ impl crate::instrument::Instrument for ClapInstrument {
             &self.core.param_ids,
             &self.core.param_cookies,
             &self.params,
+            transport.block_serial,
             &mut self.in_flight,
         );
         // No param event queued yet: notes and MIDI add theirs below, `pending` tells them.

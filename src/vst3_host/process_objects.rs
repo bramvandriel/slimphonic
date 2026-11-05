@@ -764,9 +764,10 @@ pub(super) fn push_param_changes(
     changes: &mut ParamChangesObj,
     param_ids: &[u32],
     params: &ParamMirror,
+    serial: u64,
     in_flight: &mut InFlight,
 ) {
-    push_param_changes_with(changes, param_ids, params, in_flight, |_| {});
+    push_param_changes_with(changes, param_ids, params, serial, in_flight, |_| {});
 }
 
 /// `push_param_changes`, with `more` adding its own points (an
@@ -776,12 +777,13 @@ pub(super) fn push_param_changes_with(
     changes: &mut ParamChangesObj,
     param_ids: &[u32],
     params: &ParamMirror,
+    serial: u64,
     in_flight: &mut InFlight,
     more: impl FnOnce(&mut ParamChangesObj),
 ) {
     changes.clear();
     // VST3 has no gesture events; the edges are ignored.
-    params.queue_pending(in_flight, |event| {
+    params.queue_pending(in_flight, serial, |event| {
         if let ParamEvent::Value(i, value) = event {
             changes.push_point(i, 0, value as f64);
         }
@@ -866,7 +868,8 @@ pub(super) fn flush_params(
         core.param_delivery.acknowledge(request);
         return;
     }
-    push_param_changes(&mut lists.input, param_ids, params, in_flight);
+    // Not a block: a flush hears no heard value, the next block sends it again.
+    push_param_changes(&mut lists.input, param_ids, params, 0, in_flight);
     if !lists.input.queues.is_empty() {
         let mut no_channels: [*mut f32; 1] = [std::ptr::null_mut()];
         let mut in_bus = AudioBusBuffers {

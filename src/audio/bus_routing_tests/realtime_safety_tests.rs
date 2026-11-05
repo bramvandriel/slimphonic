@@ -254,6 +254,7 @@ fn mix_callback_does_not_allocate_or_free_on_first_block() {
     harness
         .automation_tracks
         .publish(vec![crate::automation::PlacedAutomationTrack {
+            mode: Default::default(),
             target: Some(crate::parameters::ParameterId::PluginParam(
                 crate::parameters::ParameterOwner::TrackStrip(2),
                 0,
@@ -415,6 +416,7 @@ fn publishing_while_rendering_never_allocates_on_the_audio_thread_and_every_chan
     let automation_for = |i: u64| {
         let value = (i % 100) as f32;
         vec![crate::automation::PlacedAutomationTrack {
+            mode: Default::default(),
             target: Some(crate::parameters::ParameterId::PluginParam(
                 crate::parameters::ParameterOwner::TrackStrip(2),
                 0,

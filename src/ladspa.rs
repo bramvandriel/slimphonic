@@ -321,6 +321,10 @@ pub struct LadspaEffect {
     control_storage: Vec<f32>,
     control_input_storage_indices: Vec<usize>,
     control_atomics: Vec<Arc<AtomicF32>>,
+    /// Parallel to `control_atomics`: each control's heard slot.
+    control_heard: Vec<crate::atomic_value::HeardSlot>,
+    /// This block's serial (`set_transport`): which heard values are current.
+    block_serial: u64,
     /// The `HINT_SAMPLE_RATE` control ports' hints and their controls'
     /// shared ranges, rescaled by `reactivate`.
     rate_scaled: Vec<(RawPortRangeHint, Arc<ControlRange>)>,
@@ -397,6 +401,14 @@ impl Effect for LadspaEffect {
         true
     }
 
+    fn set_transport(
+        &mut self,
+        transport: &crate::instrument::TransportInfo,
+        _playhead_samples: u64,
+    ) {
+        self.block_serial = transport.block_serial;
+    }
+
     fn process(&mut self, buffer: &mut [f32], channels: usize, _sample_rate: u32) {
         if channels == 0 {
             return;
@@ -407,7 +419,8 @@ impl Effect for LadspaEffect {
         }
 
         for (i, &storage_idx) in self.control_input_storage_indices.iter().enumerate() {
-            self.control_storage[storage_idx] = self.control_atomics[i].get();
+            self.control_storage[storage_idx] =
+                self.control_heard[i].delivered(&self.control_atomics[i], self.block_serial);
         }
 
         // Deinterleave: a mono input gets the channel average; two or more
@@ -507,6 +520,7 @@ unsafe fn instantiate_descriptor(
         let mut control_storage: Vec<f32> = Vec::with_capacity(desc.port_count as usize);
         let mut control_input_storage_indices: Vec<usize> = Vec::new();
         let mut control_atomics: Vec<Arc<AtomicF32>> = Vec::new();
+        let mut control_heard = Vec::new();
         let mut controls_out: Vec<EffectControl> = Vec::new();
         let mut rate_scaled = Vec::new();
         let mut port_buffers: Vec<*mut f32> = vec![std::ptr::null_mut(); desc.port_count as usize];
@@ -544,6 +558,7 @@ unsafe fn instantiate_descriptor(
                 control_input_storage_indices.push(storage_idx);
                 control_atomics.push(atomic.clone());
                 let control = EffectControl::new(name, atomic, min, max, default);
+                control_heard.push(control.heard.clone());
                 if hint.hint_descriptor & HINT_SAMPLE_RATE != 0 {
                     rate_scaled.push((*hint, control.range.clone()));
                 }
@@ -576,6 +591,8 @@ unsafe fn instantiate_descriptor(
             control_storage,
             control_input_storage_indices,
             control_atomics,
+            control_heard,
+            block_serial: 0,
             rate_scaled,
             max_block,
         };

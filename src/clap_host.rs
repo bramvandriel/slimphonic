@@ -270,6 +270,7 @@ mod plugin_param_drift_tests {
             &[7],
             &[],
             &params,
+            0,
             &mut in_flight
         ));
         let after_push = counts();
@@ -294,7 +295,7 @@ mod plugin_param_drift_tests {
         );
         events.clear();
         assert!(
-            !push_param_changes(&mut events, &[7], &[], &params, &mut in_flight),
+            !push_param_changes(&mut events, &[7], &[], &params, 0, &mut in_flight),
             "delivered once"
         );
     }
@@ -323,6 +324,7 @@ mod plugin_param_drift_tests {
                 &[7],
                 &[],
                 &params,
+                0,
                 &mut in_flight
             ));
             params.commit(&mut in_flight);

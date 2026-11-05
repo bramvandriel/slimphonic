@@ -186,6 +186,7 @@ fn automation_on_a_slot_after_a_latent_effect_steps_on_the_beat() {
     harness
         .automation_tracks
         .publish(vec![crate::automation::PlacedAutomationTrack {
+            mode: Default::default(),
             target: Some(crate::parameters::ParameterId::PluginParam(
                 crate::parameters::ParameterOwner::TrackEffect(1, slot_id),
                 0,

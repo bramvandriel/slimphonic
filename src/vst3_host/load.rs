@@ -477,7 +477,8 @@ impl LoadedVst3 {
         // Built from the atomics as `load_from_factory` read them, so each
         // value counts as delivered: the plugin already holds it. The GUI
         // half shares it, for adopting what the processor reports.
-        let params = ParamMirror::new(self.param_atomics);
+        let params = ParamMirror::new(self.param_atomics)
+            .with_heard(self.controls.iter().map(|c| c.heard.clone()).collect());
         let core = Arc::new(Vst3Core::new(
             self.component_obj,
             self.processor_obj,

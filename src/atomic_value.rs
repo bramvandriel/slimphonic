@@ -1,4 +1,4 @@
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 
 /// Lock-free f32 storage for a parameter shared between the GUI thread and
@@ -109,6 +109,49 @@ impl AtomicF32 {
             0.0
         };
         self.bits.fetch_max(value.to_bits(), Ordering::Relaxed);
+    }
+}
+
+/// A control's *heard* slot, beside its value (`AtomicF32`): what an Add or Multiply
+/// automation lane makes of the control for one block, stamped with that block's serial and
+/// read through [`HeardSlot::delivered`]. One packed `AtomicU64`: the serial's low 32 bits
+/// and the f32 bits of the heard value; 0 is "never stamped" (the engine's serials start at
+/// 1). A clone shares the slot, as clones of an `EffectControl` share its value.
+#[derive(Clone, Default)]
+pub struct HeardSlot(Arc<AtomicU64>);
+
+impl HeardSlot {
+    /// The audio pass's one write: `heard` is what the control sounds like in block
+    /// `serial`. Raises `value`'s dirty flag, so a plugin's parameter walk runs for it.
+    pub fn stamp(&self, value: &AtomicF32, serial: u64, heard: f32) {
+        self.0.store(
+            (u64::from(heard.to_bits()) << 32) | (serial & 0xFFFF_FFFF),
+            Ordering::Relaxed,
+        );
+        value.mark_dirty();
+    }
+
+    /// The heard value, if it was stamped in block `serial`. Serial 0 (a block outside the
+    /// engine) never matches.
+    pub fn at(&self, serial: u64) -> Option<f32> {
+        let packed = self.0.load(Ordering::Relaxed);
+        (serial != 0 && packed & 0xFFFF_FFFF == serial & 0xFFFF_FFFF)
+            .then(|| f32::from_bits((packed >> 32) as u32))
+    }
+
+    /// The one read of what a plugin or the mix is handed: the heard value if it is current
+    /// in block `serial`, else `value` itself.
+    pub fn delivered(&self, value: &AtomicF32, serial: u64) -> f32 {
+        self.at(serial).unwrap_or_else(|| value.get())
+    }
+
+    /// The GUI's read, which has no block of its own: `now` is the newest block the audio
+    /// half is known to have started; a heard value stamped for that block or the one after
+    /// it is current.
+    pub fn delivered_near(&self, value: &AtomicF32, now: u64) -> f32 {
+        self.at(now)
+            .or_else(|| self.at(now.wrapping_add(1)))
+            .unwrap_or_else(|| value.get())
     }
 }
 

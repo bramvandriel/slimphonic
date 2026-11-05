@@ -445,7 +445,12 @@ impl Vst3Gui {
             if self.controls[index].is_user_controlled() {
                 continue;
             }
-            let current = self.controls[index].value.get();
+            // What the plugin is handed (`ParamMirror::queue_pending`), the heard value
+            // while an adjustment lane runs.
+            let control = &self.controls[index];
+            let current = control
+                .heard
+                .delivered_near(&control.value, self.params.last_serial());
             if (current - self.last_synced[index]).abs() > f32::EPSILON {
                 (controller_vtbl.set_param_normalized)(controller, *id, current as f64);
                 self.last_synced[index] = current;

@@ -566,35 +566,53 @@ impl SlimphonicApp {
             .iter()
             .filter(|track| track.kind == TrackKind::Automation)
             .flat_map(|track| {
-                let clips: Vec<automation::PlacedAutomationClip> = track
-                    .automation_instances
-                    .iter()
-                    .filter_map(|inst| {
-                        let lib = self
-                            .automation_library
-                            .iter()
-                            .find(|c| c.id == inst.clip_id)?;
-                        // The placement's window: the clip's own points,
-                        // shared, shifted by the trim (a trimmed-away start
-                        // lands before `start_beats`, which the curve
-                        // evaluation handles), ending at the effective length.
-                        let length = inst.placement.effective_length(lib.length_beats);
-                        Some(automation::PlacedAutomationClip::placed(
-                            inst.start_beat,
-                            inst.trim_start,
-                            length,
-                            lib.points_at(length, map.bpm_at(f64::from(inst.start_beat)) as f32),
-                        ))
-                    })
-                    .collect();
-                // One placed track per target: the audio thread's own
+                // One bucket per mode: the clips of a mode crossfade (Absolute) or
+                // combine (Add, Multiply) among themselves only.
+                let modes = [
+                    automation::ClipMode::Absolute,
+                    automation::ClipMode::Add,
+                    automation::ClipMode::Multiply,
+                ];
+                let mut by_mode: [Vec<automation::PlacedAutomationClip>; 3] = Default::default();
+                for inst in &track.automation_instances {
+                    let Some(lib) = self
+                        .automation_library
+                        .iter()
+                        .find(|c| c.id == inst.clip_id)
+                    else {
+                        continue;
+                    };
+                    // The placement's window: the clip's own points,
+                    // shared, shifted by the trim (a trimmed-away start
+                    // lands before `start_beats`, which the curve
+                    // evaluation handles), ending at the effective length.
+                    let length = inst.placement.effective_length(lib.length_beats);
+                    let slot = modes.iter().position(|m| *m == lib.mode).unwrap_or(0);
+                    by_mode[slot].push(automation::PlacedAutomationClip::placed(
+                        inst.start_beat,
+                        inst.trim_start,
+                        length,
+                        lib.points_at(length, map.bpm_at(f64::from(inst.start_beat)) as f32),
+                    ));
+                }
+                // One placed track per target and mode: the audio thread's own
                 // shape is one target per entry, so a multi-target lane
                 // fans out here, sharing the overlap ramps worked out once.
-                let lane = automation::PlacedAutomationTrack::new(None, clips);
+                // A target's modes sit side by side, in the lane's order.
+                let lanes: Vec<automation::PlacedAutomationTrack> = modes
+                    .into_iter()
+                    .zip(by_mode)
+                    .filter(|(_, clips)| !clips.is_empty())
+                    .map(|(mode, clips)| {
+                        automation::PlacedAutomationTrack::new(None, clips).with_mode(mode)
+                    })
+                    .collect();
                 track
                     .automation_targets
                     .iter()
-                    .map(|&target| lane.with_target(Some(target)))
+                    .flat_map(|&target| {
+                        lanes.iter().map(move |lane| lane.with_target(Some(target)))
+                    })
                     .collect::<Vec<_>>()
             })
             .collect()
@@ -1683,6 +1701,8 @@ mod automation_persistence_tests {
 
 #[cfg(test)]
 mod generated_tests;
+#[cfg(test)]
+mod mode_tests;
 
 #[cfg(test)]
 mod clip_bound_automation_tests {

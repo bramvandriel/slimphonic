@@ -367,6 +367,7 @@ fn plugin_param_automation_writes_into_the_targeted_effect_control() {
     harness
         .automation_tracks
         .publish(vec![crate::automation::PlacedAutomationTrack {
+            mode: Default::default(),
             target: Some(crate::parameters::ParameterId::PluginParam(
                 crate::parameters::ParameterOwner::TrackEffect(1, slot_id),
                 0,
@@ -456,6 +457,7 @@ fn automation_sums_in_knob_travel_and_follows_a_log_taper() {
     track.effects.edit(|slots| slots.push(slot));
 
     let flat = |index: usize, value: f32| crate::automation::PlacedAutomationTrack {
+        mode: Default::default(),
         target: Some(crate::parameters::ParameterId::PluginParam(
             crate::parameters::ParameterOwner::TrackEffect(1, slot_id),
             index,

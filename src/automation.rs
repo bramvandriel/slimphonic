@@ -14,6 +14,9 @@ mod blend;
 #[cfg(test)]
 mod clip_kind_tests;
 pub(crate) mod lfo;
+#[cfg(test)]
+mod mode_tests;
+pub(crate) mod modes;
 pub(crate) mod tempo;
 
 use std::cell::RefCell;
@@ -682,10 +685,14 @@ impl PlacedAutomationClip {
     }
 }
 
-/// One Automation track as the audio thread sees it.
+/// One Automation track as the audio thread sees it: the clips of one mode on one lane for
+/// one target (a lane holding three modes publishes three of these).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct PlacedAutomationTrack {
     pub target: Option<ParameterId>,
+    /// Absolute lanes crossfade, hold and lead in (`evaluate_lane`); Add and Multiply
+    /// lanes are evaluated clip by clip (`modes`).
+    pub mode: ClipMode,
     pub clips: Vec<PlacedAutomationClip>,
 }
 
@@ -704,13 +711,24 @@ impl PlacedAutomationTrack {
             clip.fade_in_beats = fades.fade_in;
             clip.fade_out_beats = fades.fade_out;
         }
-        Self { target, clips }
+        Self {
+            target,
+            mode: ClipMode::Absolute,
+            clips,
+        }
+    }
+
+    /// The same clips as the lane of `mode`.
+    pub(crate) fn with_mode(mut self, mode: ClipMode) -> Self {
+        self.mode = mode;
+        self
     }
 
     /// The same lane for another target (a multi-target lane fans out).
     pub(crate) fn with_target(&self, target: Option<ParameterId>) -> Self {
         Self {
             target,
+            mode: self.mode,
             clips: self.clips.clone(),
         }
     }
@@ -965,6 +983,7 @@ mod tests {
     #[test]
     fn hold_after_a_trimmed_clip_is_the_value_at_its_end() {
         let track = PlacedAutomationTrack {
+            mode: Default::default(),
             target: None,
             // Points 0 % at beat 0, 100 % at beat 8; the window ends at 4.
             clips: vec![placed(
@@ -980,6 +999,7 @@ mod tests {
     #[test]
     fn before_any_clip_is_unevaluated() {
         let track = PlacedAutomationTrack {
+            mode: Default::default(),
             target: None,
             clips: vec![placed(4.0, 4.0, vec![point(1, 4.0, 50.0, 0.0)])],
         };
@@ -994,6 +1014,7 @@ mod tests {
             vec![point(1, 0.0, 0.0, 0.0), point(2, 4.0, 100.0, 0.0)],
         );
         let track = PlacedAutomationTrack {
+            mode: Default::default(),
             target: None,
             clips: vec![clip],
         };
@@ -1011,6 +1032,7 @@ mod tests {
             vec![point(1, 0.0, 0.0, 1.0), point(2, 4.0, 100.0, 0.0)],
         );
         let track = PlacedAutomationTrack {
+            mode: Default::default(),
             target: None,
             clips: vec![clip],
         };
@@ -1029,6 +1051,7 @@ mod tests {
             vec![point(1, 0.0, 0.0, -1.0), point(2, 4.0, 100.0, 0.0)],
         );
         let track = PlacedAutomationTrack {
+            mode: Default::default(),
             target: None,
             clips: vec![clip],
         };
@@ -1048,6 +1071,7 @@ mod tests {
                 vec![point(1, 0.0, 10.0, tension), point(2, 4.0, 90.0, 0.0)],
             );
             let track = PlacedAutomationTrack {
+                mode: Default::default(),
                 target: None,
                 clips: vec![clip],
             };
@@ -1068,6 +1092,7 @@ mod tests {
     fn single_point_clip_holds_that_one_value_for_its_whole_duration() {
         let clip = placed(0.0, 4.0, vec![point(1, 0.0, 70.0, 0.0)]);
         let track = PlacedAutomationTrack {
+            mode: Default::default(),
             target: None,
             clips: vec![clip],
         };
@@ -1083,6 +1108,7 @@ mod tests {
             vec![point(1, 0.0, 0.0, 0.0), point(2, 4.0, 90.0, 0.0)],
         );
         let track = PlacedAutomationTrack {
+            mode: Default::default(),
             target: None,
             clips: vec![clip],
         };
@@ -1103,6 +1129,7 @@ mod tests {
             vec![point(3, 8.0, 90.0, 0.0), point(4, 10.0, 90.0, 0.0)],
         );
         let track = PlacedAutomationTrack {
+            mode: Default::default(),
             target: None,
             clips: vec![early, later],
         };
@@ -1123,6 +1150,7 @@ mod tests {
             ],
         );
         let track = PlacedAutomationTrack {
+            mode: Default::default(),
             target: None,
             clips: vec![clip],
         };
@@ -1263,6 +1291,7 @@ mod tests {
         let mut clip = flat(0.0, 4.0, 70.0);
         clip.fade_in_beats = 2.0;
         let track = PlacedAutomationTrack {
+            mode: Default::default(),
             target: None,
             clips: vec![clip],
         };

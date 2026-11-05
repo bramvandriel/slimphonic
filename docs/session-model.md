@@ -15,6 +15,7 @@ Paths are relative to `src/`.
 |---|---|
 | `app_automation.rs` | Automation clip/instance lifecycle for track-bound and clip-bound lanes; resolving both into the audio thread's shapes each frame. |
 | `app_automation/generated_tests.rs` | Test-only: a generated (LFO-macher) automation clip through the session model: renders, resolvers, guards, growth, save and load. |
+| `app_automation/mode_tests.rs` | Test-only: a lane's clips published one entry per target and mode (only Absolute clips crossfade). |
 | `app_tempo_row.rs` | The tempo row in the session: `song_map()` (the row compiled around the start tempo, flat at the clock's tempo while a MIDI clock drives it, cached until an input changes), `placed_tempo_row`, `refresh_tempo_row` (clock flag, the segment-limit Status line), and the placement rule (`clip_fits`, `place_automation_instance`). |
 | `app_tempo_menu.rs` | The tempo menu and the start-tempo triangle in the session: Tap (`tempo_tap.rs`, one undo step per run), `tempo_field_value` (stopped: without adjustments; playing: heard) and the start-tempo edits, which alone ask to restretch. |
 | `app_tempo_menu/tests.rs` | Test-only: the menu, Tap and the field through the real top bar. |
@@ -151,6 +152,8 @@ Paths are relative to `src/`.
 | `track_layout.rs` | Track heights and the one per-frame layout pass shared by the Tracks pane and the Mixer. |
 | `automation/blend.rs` | The overlap crossfade between automation clips, a submodule of `automation.rs`. |
 | `automation/lfo.rs` | The LFO-macher's pure model and renderer, a submodule of `automation.rs`. |
+| `automation/modes.rs` | What the clip modes do to the value under them: `combine` (shared by the tempo row and the knob pass), the Add and Multiply axes, and the clip-by-clip evaluation of an Add or Multiply lane. |
+| `automation/mode_tests.rs` | Test-only: `combine`, the axes, neutral outside a clip's length, no blend, hold or lead-in. |
 | `automation/tempo.rs` | The tempo row's axes (BPM, factor), `evaluate_tempo_row` and `compile` of the row into a `TempoMap` on `tempo_map::cut`; GUI thread only, a submodule of `automation.rs`. |
 | `automation/tempo/tests.rs` | Test-only: the axes, the evaluator (crossfade, hold, multiply), the compile (flat when neutral, ramps, steps, the 1024-segment fallback). |
 
@@ -931,6 +934,13 @@ mechanism (see `plans/D.Automation.md` for the full design):
   mean of the covering clips, the latest-starting one where every weight is 0.
   A clip inside another fades in and out over its whole length, two clips
   ending together end on the later one. The audio thread allocates nothing.
+- **Clip modes** (`ClipMode`: Absolute, Add, Multiply; `automation/modes.rs`): the resolver
+  publishes one `PlacedAutomationTrack` per (lane, target, mode). Per target and block the
+  audio pass plays `heard = clamp(base x product(Multiply) + sum(Add), 0..100 %)`, `base`
+  being the Absolute lanes' value (crossfade, hold and lead-in as above) or else the knob's
+  own. Add (-50..+50 % of rotation) and Multiply (x0.5..x2, the tempo adjustment axis) are
+  neutral outside each clip's length and never blend. The heard value is stamped beside the
+  control's value, not written to it (`src/audio/CLAUDE.md`); the tempo row shares `combine`.
 - **LFO-macher clips** (`automation/lfo.rs`, `ui/lfo_macher_ui.rs`, design record
   `docs/design-notes.md` "20261024. LFO-macher"): an `AutomationLibraryClip` whose
   `generator: Option<LfoGenerator>` is set is computed, not drawn, the same shape

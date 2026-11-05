@@ -231,6 +231,7 @@ fn automation_moves_the_input_gain_and_pan_knobs() {
             tension: 0.0,
         };
         crate::automation::PlacedAutomationTrack {
+            mode: Default::default(),
             target: Some(crate::parameters::ParameterId::PluginParam(
                 crate::parameters::ParameterOwner::TrackStrip(1),
                 index,

@@ -7,6 +7,7 @@
 //! tempo heard at a beat is the tempo clips' crossfaded, holding value (the start tempo before
 //! the first) times every adjustment covering the beat.
 
+use super::modes::{combine, multiply_at};
 use super::{evaluate_track, PlacedAutomationClip, PlacedAutomationTrack};
 use crate::tempo_map::{self, CurvePiece, Shape, TempoMap};
 use crate::time::TEMPO_RANGE;
@@ -14,8 +15,6 @@ use crate::time::TEMPO_RANGE;
 /// A tempo this close to the start tempo is the start tempo, so a clip drawn at the start
 /// tempo compiles to the flat map.
 const EXACT_BPM: f32 = 1e-4;
-/// A factor this close to 1 is 1: a neutral adjustment changes nothing.
-const EXACT_FACTOR: f32 = 1e-6;
 
 /// BPM of a point on a tempo clip's axis.
 pub(crate) fn bpm_of_percent(percent: f32) -> f32 {
@@ -74,23 +73,7 @@ pub(crate) fn evaluate_tempo_row(row: &PlacedTempoRow, start_bpm: f32, beat: f32
     } else {
         held
     };
-    let mut factor = 1.0_f32;
-    for clip in row
-        .adjustments
-        .iter()
-        .filter(|c| beat >= c.start_beats && beat < c.end_beats())
-    {
-        if let Some(value) = clip.value_at(beat) {
-            let f = factor_of_percent(value);
-            if (f - 1.0).abs() >= EXACT_FACTOR {
-                factor *= f;
-            }
-        }
-    }
-    if (factor - 1.0).abs() < EXACT_FACTOR {
-        factor = 1.0;
-    }
-    f64::from(base) * f64::from(factor)
+    combine(f64::from(base), multiply_at(&row.adjustments, beat), 0.0)
 }
 
 /// The tempo heard at a beat inside one piece of the cut.

@@ -313,6 +313,7 @@ fn midi_lane(
         track_id: 1,
         target,
         track: crate::automation::PlacedAutomationTrack {
+            mode: Default::default(),
             target: None,
             clips: vec![crate::automation::PlacedAutomationClip {
                 origin_beats: 0.0,
@@ -451,6 +452,7 @@ fn volume_automation(track_id: u64, percent: f32) -> crate::automation::PlacedAu
         tension: 0.0,
     };
     crate::automation::PlacedAutomationTrack {
+        mode: Default::default(),
         target: Some(crate::parameters::ParameterId::PluginParam(
             crate::parameters::ParameterOwner::TrackStrip(track_id),
             0,
@@ -683,6 +685,7 @@ fn impulse_frames(output: &[f32]) -> Vec<usize> {
         .collect()
 }
 
+mod adjust_tests;
 mod automation_tests;
 mod bench_tests;
 mod clip_player_tests;

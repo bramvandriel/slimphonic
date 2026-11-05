@@ -168,6 +168,7 @@ impl Effect for ClapEffect {
             &self.core.param_ids,
             &self.core.param_cookies,
             &self.params,
+            self.transport.map_or(0, |(t, _)| t.block_serial),
             &mut self.in_flight,
         );
         // Notes from another track go out with the params, before the
