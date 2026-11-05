@@ -342,6 +342,37 @@ fn one_load_warning_per_missing_plugin() {
     });
 }
 
+#[test]
+fn a_project_with_the_removed_recorder_opens_with_a_missing_plugin_warning() {
+    crate::settings::with_temp_config_home(|| {
+        let dir = Scratch::new("recorder");
+        let (mut app, _, _) = project_with_plugins();
+        app.save_project_as(dir.path().to_path_buf()).expect("save");
+        point_plugins_at(
+            dir.path(),
+            "com.slimphonic.recorder",
+            Some("/nonexistent/plugins/slimphonic_recorder/recorder.clap"),
+        );
+        let mut reopened = new_app();
+        reopened
+            .open_project(dir.path().to_path_buf())
+            .expect("open");
+        let message = reopened.status_message.clone().unwrap_or_default();
+        assert_eq!(message.matches("is missing").count(), 3, "{message}");
+        let bus = reopened
+            .tracks
+            .iter()
+            .position(|t| !t.track.effects.snapshot().is_empty())
+            .unwrap();
+        assert!(reopened.tracks[bus]
+            .track
+            .effects
+            .snapshot()
+            .iter()
+            .all(|s| s.missing.is_some()));
+    });
+}
+
 /// A chain holding a missing effect between two live ones leaves the signal
 /// alone, and the slot reports no latency.
 #[test]

@@ -42,13 +42,12 @@ fn temp_dir(name: &str) -> PathBuf {
     dir
 }
 
-/// A TriadicSynth track with a Parametric EQ and a Recorder, a Drum Kit
+/// A TriadicSynth track with a Parametric EQ, a Drum Kit
 /// track and a Sampler track, loaded headless.
 struct Session {
     app: SlimphonicApp,
     synth: Arc<TrackHandle>,
     eq: Arc<EffectSlot>,
-    recorder: Arc<EffectSlot>,
     drums: Arc<TrackHandle>,
     sampler: Arc<TrackHandle>,
 }
@@ -61,14 +60,12 @@ fn session_on(engine: Option<crate::audio::AudioEngine>) -> Session {
     let mut app = SlimphonicApp::new(egui::Context::default(), engine, None);
     let synth_idx = app.add_track(InstrumentKind::TriadicSynth);
     let synth = app.tracks[synth_idx].track.clone();
-    for (dir, file) in [
-        ("slimphonic_parametric_eq", "parametric_eq.clap"),
-        ("slimphonic_recorder", "recorder.clap"),
-    ] {
-        app.add_effect_to_chain(&synth.effects, &AnyPluginInfo::from_arc(bundled(dir, file)));
-    }
+    app.add_effect_to_chain(
+        &synth.effects,
+        &AnyPluginInfo::from_arc(bundled("slimphonic_parametric_eq", "parametric_eq.clap")),
+    );
     let slots = synth.effects.snapshot();
-    assert_eq!(slots.len(), 2, "EQ and Recorder load");
+    assert_eq!(slots.len(), 1, "the EQ loads");
     let drumkit =
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("plugins/slimphonic_drumkit/drumkit.clap");
     let drums_idx = app.add_track_with_clap_plugin(&drumkit, crate::BUNDLED_DRUMKIT_ID, "Drum Kit");
@@ -80,7 +77,6 @@ fn session_on(engine: Option<crate::audio::AudioEngine>) -> Session {
         app,
         synth,
         eq: slots[0].clone(),
-        recorder: slots[1].clone(),
         drums,
         sampler,
     }
@@ -146,7 +142,6 @@ fn gui_paths_complete_and_do_their_work_while_every_render_lock_is_held() {
             mut app,
             synth,
             eq,
-            recorder,
             drums,
             sampler,
         } = session();
@@ -164,7 +159,6 @@ fn gui_paths_complete_and_do_their_work_while_every_render_lock_is_held() {
                 .collect(),
             frames: 4800,
         });
-        let take_dir = temp_dir("takes");
         let project_dir = temp_dir("project");
 
         let (release_tx, release_rx) = mpsc::channel();
@@ -199,13 +193,6 @@ fn gui_paths_complete_and_do_their_work_while_every_render_lock_is_held() {
                 undo = eq.with_clap_main_thread(|m| m.drain_undo_events());
             });
             assert!(undo.is_some(), "the undo drain ran");
-
-            s("recorder dir and take", &mut || {
-                let _ = recorder.with_clap_main_thread(|m| {
-                    m.set_recorder_output_dir(&take_dir);
-                    m.recorder_last_take_path()
-                });
-            });
 
             let mut pad_loaded = None;
             s("load_drum_pad", &mut || {
@@ -273,7 +260,6 @@ fn gui_paths_complete_and_do_their_work_while_every_render_lock_is_held() {
                 "track {id}'s state was saved: {states:?}"
             );
         }
-        std::fs::remove_dir_all(&take_dir).ok();
         std::fs::remove_dir_all(&project_dir).ok();
     });
 }

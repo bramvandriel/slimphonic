@@ -487,52 +487,6 @@ pub struct ClapPluginSamplerPlayhead {
     pub get: unsafe extern "C" fn(*const ClapPlugin, *mut f32) -> bool,
 }
 
-// com.slimphonic.recorder.*: two custom extensions only the bundled
-// Recorder implements. `status` (plugin -> host) reports arm/record
-// state, a level meter and an overrun counter without polling the audio
-// thread; `control` (host -> plugin) tells the plugin where to write.
-
-pub const CLAP_EXT_RECORDER_STATUS: &[u8] = b"com.slimphonic.recorder.status\0";
-
-/// `state`: `0` Idle, `1` Armed (waiting for playback, or recording if
-/// playback was already running), `2` Recording. `peak_level` is a
-/// decaying `0.0..=1.0` peak of whatever flows through. `overrun_count`
-/// should stay `0`.
-#[repr(C)]
-#[derive(Clone, Copy, Default)]
-pub struct ClapRecorderStatus {
-    pub state: u32,
-    pub frames_captured: u64,
-    pub peak_level: f32,
-    pub overrun_count: u32,
-    /// Seconds the rolling "Capture" pre-roll holds, so the host shows the
-    /// real window rather than a copied magic number.
-    pub pre_roll_seconds: f32,
-}
-
-#[repr(C)]
-pub struct ClapPluginRecorderStatus {
-    pub get: unsafe extern "C" fn(*const ClapPlugin, *mut ClapRecorderStatus) -> bool,
-    /// Writes the most recently finished take's path (UTF-8, not
-    /// nul-terminated) into `out_buf` and returns the bytes needed
-    /// (truncate-and-report, like `value_to_text`); `0` if none yet.
-    pub get_last_take_path: unsafe extern "C" fn(*const ClapPlugin, *mut u8, u32) -> u32,
-}
-
-pub const CLAP_EXT_RECORDER_CONTROL: &[u8] = b"com.slimphonic.recorder.control\0";
-
-#[repr(C)]
-pub struct ClapPluginRecorderControl {
-    /// Tells the plugin which directory to write takes into (UTF-8, `len`
-    /// bytes); the plugin picks per-take filenames itself, off the audio
-    /// thread.
-    pub set_output_dir: unsafe extern "C" fn(*const ClapPlugin, *const u8, u32) -> bool,
-    /// Ableton's "Capture MIDI" applied to audio: the plugin always keeps
-    /// a rolling pre-roll, and this finalizes it as a new take
-    /// retroactively. `false` if a normal take is in progress.
-    pub capture_now: unsafe extern "C" fn(*const ClapPlugin) -> bool,
-}
-
 // com.slimphonic.dynamics.meter: a custom extension the three Dynamics
 // plugins implement. CLAP has no standard live-meter extension, and the
 // meter must be driven from the real per-block gain, not reconstructed

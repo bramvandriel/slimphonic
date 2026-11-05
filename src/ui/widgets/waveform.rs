@@ -1,11 +1,11 @@
 //! The waveform view (peaks, markers, regions, tempo grid, drag helpers)
-//! shared by the Sampler and the Recorder, and the AHDSR envelope overlay.
+//! used by the Sampler, and the AHDSR envelope overlay.
 
 use super::*;
 use crate::time_signature::TimeSignature;
 
-// Waveform view: a peaks-based plot with draggable markers, shared by
-// the Sampler and the Recorder.
+// Waveform view: a peaks-based plot with draggable markers, used by
+// the Sampler.
 
 /// Downsamples `frame_count` frames read through `read(channel, frame)`
 /// (extra channels averaged in) into `bucket_count` `(min, max)` pairs,
@@ -157,8 +157,6 @@ pub(crate) fn waveform_playhead_ui(
 /// that coincide take one band each; the line is full height either way.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum MarkerBand {
-    /// The whole height, with a triangle handle at the top.
-    Full,
     /// The upper half, with a tab at the top.
     Upper,
     /// The lower half, with a tab at the bottom.
@@ -180,13 +178,8 @@ pub(crate) fn waveform_marker_in_band(
     const HANDLE_SIZE: f32 = 8.0;
     const TAB_HEIGHT: f32 = 6.0;
     let x = plot_rect.left() + pos.clamp(0.0, 1.0) * plot_rect.width();
-    let handle_center = egui::pos2(x, plot_rect.top() + HANDLE_SIZE * 0.5);
     let mid = plot_rect.center().y;
     let grab_rect = match band {
-        MarkerBand::Full => egui::Rect::from_center_size(
-            handle_center,
-            egui::vec2(HANDLE_SIZE * 2.0, plot_rect.height()),
-        ),
         MarkerBand::Upper => egui::Rect::from_min_max(
             egui::pos2(x - HANDLE_SIZE, plot_rect.top()),
             egui::pos2(x + HANDLE_SIZE, mid),
@@ -234,31 +227,16 @@ pub(crate) fn waveform_marker_in_band(
         ],
         egui::Stroke::new(1.5f32, stroke_color),
     );
-    match band {
-        MarkerBand::Full => {
-            painter.add(egui::Shape::convex_polygon(
-                vec![
-                    egui::pos2(x - HANDLE_SIZE * 0.5, plot_rect.top()),
-                    egui::pos2(x + HANDLE_SIZE * 0.5, plot_rect.top()),
-                    egui::pos2(x, plot_rect.top() + HANDLE_SIZE),
-                ],
-                stroke_color,
-                egui::Stroke::NONE,
-            ));
-        }
-        MarkerBand::Upper | MarkerBand::Lower => {
-            let y = if band == MarkerBand::Upper {
-                plot_rect.top()
-            } else {
-                plot_rect.bottom() - TAB_HEIGHT
-            };
-            let tab = egui::Rect::from_min_size(
-                egui::pos2(x - HANDLE_SIZE * 0.5, y),
-                egui::vec2(HANDLE_SIZE, TAB_HEIGHT),
-            );
-            painter.rect_filled(tab, 1.0, stroke_color);
-        }
-    }
+    let y = if band == MarkerBand::Upper {
+        plot_rect.top()
+    } else {
+        plot_rect.bottom() - TAB_HEIGHT
+    };
+    let tab = egui::Rect::from_min_size(
+        egui::pos2(x - HANDLE_SIZE * 0.5, y),
+        egui::vec2(HANDLE_SIZE, TAB_HEIGHT),
+    );
+    painter.rect_filled(tab, 1.0, stroke_color);
     changed
 }
 
@@ -282,7 +260,7 @@ pub(crate) fn waveform_region_ui(
 }
 
 /// A dark-to-red "hot" colormap over `t` in `0.0..=1.0`, shared by the
-/// EQ heatmap and the Recorder spectrogram.
+/// EQ heatmap.
 pub(crate) fn heat_color(t: f32) -> egui::Color32 {
     const STOPS: [(f32, egui::Color32); 5] = [
         (0.0, egui::Color32::from_rgb(12, 14, 26)),
@@ -927,7 +905,7 @@ mod waveform_peaks_tests {
     }
 }
 
-/// A sample waveform editor's plot height (the Sampler, the Recorder).
+/// A sample waveform editor's plot height (the Sampler).
 pub(crate) const WAVEFORM_EDITOR_HEIGHT: f32 = 110.0;
 /// The narrowest a waveform editor zooms to, in seconds.
 pub(crate) const WAVEFORM_MIN_VISIBLE_SECS: f32 = 0.01;
@@ -1036,20 +1014,9 @@ impl WaveView {
         );
     }
 
-    /// A draggable marker at whole-sample fraction `whole_frac`, if it's
-    /// in view; the new whole-sample fraction while it's dragged.
-    pub(crate) fn marker(
-        &self,
-        ui: &mut egui::Ui,
-        id: egui::Id,
-        whole_frac: f32,
-        color: egui::Color32,
-        hint: &str,
-    ) -> Option<f32> {
-        self.marker_in(ui, id, whole_frac, color, hint, MarkerBand::Full)
-    }
-
-    /// [`Self::marker`] grabbed only in `band`.
+    /// A draggable marker at whole-sample fraction `whole_frac`, grabbed
+    /// only in `band`, if it's in view; the new whole-sample fraction while
+    /// it's dragged.
     pub(crate) fn marker_in(
         &self,
         ui: &mut egui::Ui,

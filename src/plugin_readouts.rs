@@ -1,7 +1,7 @@
 //! Lock-free "readouts" a hosted plugin publishes for the GUI.
 //!
 //! The Sampler's playhead, the dynamics plugins' gain-reduction meter and
-//! the Recorder's status are Slimphonic's own CLAP extensions, and their
+//! the Luthier's budget are Slimphonic's own CLAP extensions, and their
 //! panels used to query them every frame through the instrument/effect
 //! mutex — the same mutex the audio callback `try_lock`s to render, so a
 //! GUI read landing at the wrong instant dropped that track's block. The
@@ -117,12 +117,6 @@ pub struct PluginReadouts {
     envelope_published_phase: AtomicF32,
     envelope_published_cycle_samples: AtomicF32,
     envelope_published_frames: AtomicU64,
-    recorder_present: AtomicBool,
-    recorder_state: AtomicU32,
-    recorder_frames_captured: AtomicU64,
-    recorder_peak_level: AtomicF32,
-    recorder_overrun_count: AtomicU32,
-    recorder_pre_roll_seconds: AtomicF32,
     luthier_present: AtomicBool,
     luthier_budget_used_ns: AtomicF32,
     luthier_budget_ns: AtomicF32,
@@ -493,17 +487,6 @@ impl LuthierReadout {
     }
 }
 
-/// The Recorder's status as the GUI reads it — mirrors
-/// `clap_abi::ClapRecorderStatus`.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct RecorderReadout {
-    pub state: u32,
-    pub frames_captured: u64,
-    pub peak_level: f32,
-    pub overrun_count: u32,
-    pub pre_roll_seconds: f32,
-}
-
 impl PluginReadouts {
     pub fn mark_params_dirty(&self) {
         self.params_dirty.store(true, Ordering::Release);
@@ -790,19 +773,6 @@ impl PluginReadouts {
             .store(seq.wrapping_add(2), Ordering::Release);
     }
 
-    pub fn recorder(&self) -> Option<RecorderReadout> {
-        if !self.recorder_present.load(Ordering::Acquire) {
-            return None;
-        }
-        Some(RecorderReadout {
-            state: self.recorder_state.load(Ordering::Relaxed),
-            frames_captured: self.recorder_frames_captured.load(Ordering::Relaxed),
-            peak_level: self.recorder_peak_level.get(),
-            overrun_count: self.recorder_overrun_count.load(Ordering::Relaxed),
-            pre_roll_seconds: self.recorder_pre_roll_seconds.get(),
-        })
-    }
-
     pub fn luthier(&self) -> Option<LuthierReadout> {
         if !self.luthier_present.load(Ordering::Acquire) {
             return None;
@@ -842,22 +812,6 @@ impl PluginReadouts {
                 self.luthier_present.store(true, Ordering::Release);
             }
             None => self.luthier_present.store(false, Ordering::Release),
-        }
-    }
-
-    pub fn set_recorder(&self, r: Option<RecorderReadout>) {
-        match r {
-            Some(r) => {
-                self.recorder_state.store(r.state, Ordering::Relaxed);
-                self.recorder_frames_captured
-                    .store(r.frames_captured, Ordering::Relaxed);
-                self.recorder_peak_level.set(r.peak_level);
-                self.recorder_overrun_count
-                    .store(r.overrun_count, Ordering::Relaxed);
-                self.recorder_pre_roll_seconds.set(r.pre_roll_seconds);
-                self.recorder_present.store(true, Ordering::Release);
-            }
-            None => self.recorder_present.store(false, Ordering::Release),
         }
     }
 }
@@ -994,21 +948,6 @@ mod tests {
         // The indices wrap: it keeps working past its capacity.
         r.param_changed(1000);
         assert_eq!(r.take_changed_param(), Some(1000));
-    }
-
-    #[test]
-    fn recorder_readout_round_trips() {
-        let r = PluginReadouts::default();
-        assert_eq!(r.recorder(), None);
-        let status = RecorderReadout {
-            state: 2,
-            frames_captured: 4800,
-            peak_level: 0.5,
-            overrun_count: 1,
-            pre_roll_seconds: 1.5,
-        };
-        r.set_recorder(Some(status));
-        assert_eq!(r.recorder(), Some(status));
     }
 
     #[test]

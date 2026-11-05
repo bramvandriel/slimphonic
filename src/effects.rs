@@ -88,7 +88,6 @@ use crate::taper::Taper;
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum BundledEffectKind {
     ParametricEq,
-    Recorder,
     Delay,
     Reverb,
     Gate,
@@ -100,9 +99,8 @@ pub enum BundledEffectKind {
 }
 
 impl BundledEffectKind {
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 9] = [
         Self::ParametricEq,
-        Self::Recorder,
         Self::Delay,
         Self::Reverb,
         Self::Gate,
@@ -116,7 +114,6 @@ impl BundledEffectKind {
     pub fn plugin_id(self) -> &'static str {
         match self {
             Self::ParametricEq => crate::BUNDLED_PARAMETRIC_EQ_ID,
-            Self::Recorder => crate::BUNDLED_RECORDER_ID,
             Self::Delay => crate::BUNDLED_DELAY_ID,
             Self::Reverb => crate::BUNDLED_REVERB_ID,
             Self::Gate => crate::BUNDLED_GATE_ID,
@@ -143,7 +140,7 @@ impl BundledEffectKind {
             | Self::Wummsgeber
             | Self::Saturation
             | Self::TransientShaper => true,
-            Self::Recorder | Self::Delay | Self::Reverb => false,
+            Self::Delay | Self::Reverb => false,
         }
     }
 

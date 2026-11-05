@@ -76,7 +76,7 @@ Paths are relative to `src/`.
 | `app_project_io/placement_tests.rs` | Test-only: a corrupt project.json never puts an impossible placement into the session; bad clips are dropped with a report. |
 | `app_project_io/untrusted_id_tests.rs` | Test-only: ids no Slimphonic writes are refused, and a MIDI claim on a track that cannot play MIDI is dropped with a line. |
 | `app_routing.rs` | Routing edits: adding a connection through the one cycle check; the Bus and Group delete dialogs. |
-| `app_samples.rs` | Sample clip/instance lifecycle (`SampleLibraryClip`/`SampleClipInstance`) and the Sampler/Recorder loading paths. |
+| `app_samples.rs` | Sample clip/instance lifecycle (`SampleLibraryClip`/`SampleClipInstance`) and the Sampler loading paths. |
 | `app_samples/cleanup_undo_tests.rs` | Test-only: Clean Up Unused WAVs as an undo step (park, undo, redo, purge on close). |
 | `app_samples/playback_tests.rs` | Test-only: a placed sample clip played by the whole app on the fake backend. |
 | `app_smoke.rs` | Smoke-play mode (`SLIMPHONIC_SMOKE=1`): builds a tiny song, plays it, prints the `[smoke]` line, closes normally. |
@@ -211,7 +211,7 @@ S.MainRsRefactor.md`, a pure file move with no behavior change):
   `bake_generator` ("Bake MIDI": notes kept, generator dropped, one undo step) and `rerender_generators` (after a time-signature change or a load).
 - `app_samples.rs` — the same library/instance lifecycle for Sample-
   track clips (`SampleLibraryClip`/`SampleClipInstance`), plus the
-  Sampler/Recorder loading paths that create or reload one.
+  Sampler loading paths that create or reload one.
 - **Sample and Recording tracks have no Sampler.** Their instrument slot is
   `Empty`: the engine plays their clips itself (`audio/clip_player.rs`,
   `src/audio/CLAUDE.md`), so tune, reverse, loop and normalize live on the

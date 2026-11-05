@@ -6,7 +6,7 @@ use super::*;
 /// instrument): every `[main-thread]` call the host makes (`clap.gui`,
 /// param reads and adoption, state save and load, latency, note names,
 /// presets, the context menu, `on_main_thread`, and the bundled plugins'
-/// pad, sample and recorder calls), all without the audio mutex. Owned by
+/// pad and sample calls), all without the audio mutex. Owned by
 /// `TrackHandle::native_gui`/`EffectSlot::native_gui` behind the
 /// `plugin_gui::NativeGui` trait object, so every call is serialized by
 /// that GUI-only mutex.
@@ -19,9 +19,6 @@ pub struct ClapMainThread {
     /// `clap.note-name`'s list, read once and again only after a change
     /// (a pad edit, a state load, the plugin's own `changed`).
     note_names: Option<Vec<ClapNoteNameEntry>>,
-    /// The Recorder's output folder as last set, so an unchanged one
-    /// isn't sent again every frame.
-    last_recorder_dir: Option<PathBuf>,
     /// The params the plugin's own param events named, read back first
     /// (`NativeGui::next_dirty_param`), and the param index by CLAP id.
     dirty_params: crate::plugin_readouts::DirtyParamCursor,
@@ -91,7 +88,6 @@ impl ClapMainThread {
             gui,
             params,
             note_names: None,
-            last_recorder_dir: None,
             last_latency_query: None,
             voice_info,
             sent_indications: std::collections::HashMap::new(),
@@ -892,51 +888,6 @@ impl ClapMainThread {
                 name.len() as u32,
             )
         }
-    }
-
-    /// Where the Recorder writes its takes (a plugin can't know the
-    /// project folder); sent only when it changed.
-    pub fn set_recorder_output_dir(&mut self, dir: &std::path::Path) {
-        let Some(ext) = self.core.recorder_control_ext else {
-            return;
-        };
-        if self.last_recorder_dir.as_deref() == Some(dir) {
-            return;
-        }
-        let text = dir.to_string_lossy();
-        let bytes = text.as_bytes();
-        unsafe {
-            ((*ext).set_output_dir)(self.core.plugin_ptr, bytes.as_ptr(), bytes.len() as u32);
-        }
-        self.last_recorder_dir = Some(dir.to_path_buf());
-    }
-
-    /// The Recorder's last finished take, for adding it to the sample
-    /// library.
-    pub fn recorder_last_take_path(&self) -> Option<PathBuf> {
-        let ext = self.core.recorder_status_ext?;
-        let plugin_ptr = self.core.plugin_ptr;
-        unsafe {
-            let ext = &*ext;
-            let needed = (ext.get_last_take_path)(plugin_ptr, std::ptr::null_mut(), 0);
-            if needed == 0 {
-                return None;
-            }
-            let mut buf = vec![0u8; needed as usize];
-            let written = (ext.get_last_take_path)(plugin_ptr, buf.as_mut_ptr(), buf.len() as u32);
-            buf.truncate(written as usize);
-            String::from_utf8(buf).ok().map(PathBuf::from)
-        }
-    }
-
-    /// Finalizes the Recorder's pre-roll buffer as a new take now
-    /// ("Capture"); `false` if a take is in progress or nothing is
-    /// buffered.
-    pub fn capture_now(&self) -> bool {
-        let Some(ext) = self.core.recorder_control_ext else {
-            return false;
-        };
-        unsafe { ((*ext).capture_now)(self.core.plugin_ptr) }
     }
 }
 

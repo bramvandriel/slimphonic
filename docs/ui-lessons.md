@@ -491,8 +491,7 @@ extract, don't reimplement":
   scope's `unique_id`: `ui.id()` is the same for sibling scopes, and two
   covers sharing it clash and let clicks through. Inactive today: the
   Compressor's Sidechain pane without a source, the EQ's Gain knob for a
-  band type without gain, the Recorder's action buttons and punch
-  beats while they can't act, the Drum Kit's next-choke-group square
+  band type without gain, the Drum Kit's next-choke-group square
   until it can start a group, and the Luthier's unplaced string pills,
   its "-"/"+" at the fewest/most, a greyed pane's per-string rows and
   the Top view's full chips, and the Sampler's envelope cluster (Envelope

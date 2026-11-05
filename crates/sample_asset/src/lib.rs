@@ -586,7 +586,7 @@ impl PlaybackSource for LoopedSampleSource<'_> {
 
 // Region-level destructive edits: pure functions over an interleaved
 // buffer, deliberately not folded into `SampleEdits`'s read-time model.
-// A Recorder take is a one-shot cleanup, never played live while edited,
+// These are a one-shot cleanup, never played live while edited,
 // so a destructive edit plus an undo stack is simpler and just as
 // correct, and length-changing ops (trim/delete/insert) have no
 // index-remapping story in the read-time model.
@@ -715,7 +715,7 @@ pub fn delete_range(data: &mut Vec<f32>, channels: u16, start: usize, end: usize
 }
 
 /// Keeps only `[start, end)`, discarding everything before and after —
-/// the Recorder's own "Trim to Selection".
+/// the wave editor's "Trim to Selection".
 pub fn trim_to_range(data: &mut Vec<f32>, channels: u16, start: usize, end: usize) {
     let frame_count = safe_frame_count(data.len(), channels);
     let channels = channels.max(1) as usize;

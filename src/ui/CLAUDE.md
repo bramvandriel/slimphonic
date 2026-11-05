@@ -53,7 +53,6 @@ Paths are relative to `src/`.
 | `ui/plugin_manager/tests.rs` | Test-only: the tree's placement rules and the dialog through real frames. |
 | `ui/plugin_facts.rs` | The wrapper window's facts line (format, version, licence), resolved from scan and catalogue. |
 | `ui/preset_ui.rs` | The preset bar (Init/Load/Save) and its dialogs, shared by every instrument panel with presets; its buttons stand on the Drum Kit's pad grid (`BAR_CELL` wide, `BAR_GAP` apart, the arrow pair one cell). |
-| `ui/recorder_ui.rs` | The Recorder's editor panel: state controls and a waveform view of the take. |
 | `ui/reverb_ui.rs` | The Reverb's editor panel: Space, Character and Output panes. |
 | `ui/sampler_ui.rs` | The Sampler's editor panel: Browse for Sample, panes Envelope (switch in the heading; Lin | Exp pills for how Decay and Release fall, Exp the default; a Delay knob before Attack, Hold's knob over 0..1 s, the note's start delay), Pitch (one row, Root readout, Detect), Output (Gain) over the waveform view (play and loop markers with `marker_snap`, the dimmed outside, onset ticks, envelope overlay, RMS core), then Sample, Loop and Stretch (switch, Sample Tempo with halve/double, bars and the length factor Stretch applies, Keep onsets) with the info strip, and the piano strip at the foot; measured size. |
 | `ui/saturation_ui.rs` | The Saturation's panel: Character pills, curve view, custom curve. |
@@ -101,7 +100,7 @@ Paths are relative to `src/`.
 | `ui/widgets/int_knob.rs` | `IntKnob`: a knob over a whole number that is not a parameter (a step row's length, velocity, offset), keeping its unrounded position while dragged and reporting a gesture edge. |
 | `ui/widgets/step_row.rs` | A step-sequencer row of level cells (colour by level alone, readouts in the velocity the row plays, `steps::played_velocity`): click cycles off/normal/accent, right-click clears, drag sets the level; with `StepLanes`, a fixed Shift + drag sets a step's pitch (up/down) or pan (left/right), Shift + click resets both, drawn as a faint cross with a bright dot; groups of any size; `audition` reports what to sound; `step_tools_menu` is the shared row menu. Also in `src/midi_generator/CLAUDE.md`. |
 | `ui/widgets/tabs.rs` | The notebook tab strip: tabs open at the bottom on one baseline. |
-| `ui/widgets/waveform.rs` | The waveform view (peaks, markers, regions, tempo grid) shared by Sampler and Recorder, plus the envelope overlay. |
+| `ui/widgets/waveform.rs` | The waveform view (peaks, markers, regions, tempo grid) used by the Sampler, plus the envelope overlay. |
 | `ui/widgets/widget_state.rs` | `WidgetState` (active, inactive): the inactive look every standard widget shares with a bypassed effect slot (`inactive_look`, `widget_state_scope`). |
 | `ui/widgets/xy_scope.rs` | A small oscilloscope screen: XY phosphor trace from a ring (`PhosphorRing`) and a line trace. |
 
@@ -652,7 +651,7 @@ own GUI panel — `compressor_ui.rs`, `delay_ui.rs`, `drumkit_ui.rs`,
 `gate_ui.rs`, `limiter_ui.rs`, `luthier_ui.rs` (with `luthier_ui/`: the
 top-view `canvas.rs`, its gestures in `top_view.rs`, the string
 `ruler.rs`), `parametric_eq_ui.rs`,
-`recorder_ui.rs`, `reverb_ui.rs`, `sampler_ui.rs`, `saturation_ui.rs`,
+`reverb_ui.rs`, `sampler_ui.rs`, `saturation_ui.rs`,
 `transient_shaper_ui.rs` (a scrolling scope over four panes: Shape, Release,
 Bands, Out; the scope is `widgets::dynamics::dynamics_scroll_scope`, which
 draws the audio tap's pre/post peaks over two seconds and the plugin's own
@@ -670,7 +669,7 @@ instead of getting one of these). Plus `list_click.rs` (per-item
 double-click for list rows and lanes, and the rename click),
 `automation_ui.rs` (the automation-lane editor, not a plugin panel)
 and `timeline.rs` (the shared waveform/timeline-view widget the
-Sampler/Recorder waveform editors and the track lanes are all built
+Sampler waveform editor and the track lanes are all built
 from), and `window_placement.rs` (where every editor window opens:
 halfway between the opening click and the Tracks pane's lane area, on
 screen, or where the user last moved it this session; one

@@ -172,8 +172,8 @@ graph" below):
   lock while the GUI paths run. Live note/CC/pitch-bend events from the
   MIDI thread and the GUI go through `live_events.rs` (a wait-free
   single-consumer ring the callback drains while it holds the instrument),
-  and per-frame GUI readouts (gain reduction, sampler playhead, recorder
-  status) come from `plugin_readouts.rs` (atomics the plugin wrapper
+  and per-frame GUI readouts (gain reduction, sampler playhead, Luthier
+  readouts) come from `plugin_readouts.rs` (atomics the plugin wrapper
   publishes after each `process`).
 - A placed note's expressions and release velocity are fixed-size `Copy` data on the audio
   path (`ExpressionValues` in `PlacedMidiNote` and `Onset`, `scheduled_release`'s

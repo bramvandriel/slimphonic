@@ -139,8 +139,6 @@ pub(crate) struct ClapPluginCore {
     /// Slimphonic's own extensions, `None` on every other plugin.
     pub(super) drumkit_pad_ext: Option<*const ClapPluginDrumkitPad>,
     pub(super) sampler_playhead_ext: Option<*const ClapPluginSamplerPlayhead>,
-    pub(super) recorder_status_ext: Option<*const ClapPluginRecorderStatus>,
-    pub(super) recorder_control_ext: Option<*const ClapPluginRecorderControl>,
     pub(super) dynamics_meter_ext: Option<*const ClapPluginDynamicsMeter>,
     pub(super) envelope_phase_ext: Option<*const ClapPluginEnvelopePhase>,
     pub(super) luthier_readouts_ext: Option<*const ClapPluginLuthierReadouts>,
@@ -818,8 +816,6 @@ pub(super) unsafe fn create_and_activate(
         note_name_ext: query_ext(plugin, plugin_ptr, CLAP_EXT_NOTE_NAME),
         drumkit_pad_ext: query_ext(plugin, plugin_ptr, CLAP_EXT_DRUMKIT_PAD),
         sampler_playhead_ext: query_ext(plugin, plugin_ptr, CLAP_EXT_SAMPLER_PLAYHEAD),
-        recorder_status_ext: query_ext(plugin, plugin_ptr, CLAP_EXT_RECORDER_STATUS),
-        recorder_control_ext: query_ext(plugin, plugin_ptr, CLAP_EXT_RECORDER_CONTROL),
         dynamics_meter_ext: query_ext(plugin, plugin_ptr, CLAP_EXT_DYNAMICS_METER),
         envelope_phase_ext: query_ext(plugin, plugin_ptr, CLAP_EXT_ENVELOPE_PHASE),
         luthier_readouts_ext: query_ext(plugin, plugin_ptr, CLAP_EXT_LUTHIER_READOUTS),

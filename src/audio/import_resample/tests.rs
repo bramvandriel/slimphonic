@@ -142,7 +142,8 @@ fn write_wav_f32_round_trips_through_decode_audio_file() {
     let interleaved: Vec<f32> = vec![0.0, 0.0, 0.5, -0.5, -1.0, 1.0, 0.25, -0.25];
     wav_writer::write_wav_f32(&path, 2, 44100, &interleaved).expect("write_wav_f32 failed");
 
-    let decoded = decode_audio_file(&path).expect("decode_audio_file failed to read it back");
+    let decoded =
+        audio_decode::decode_audio_file(&path).expect("decode_audio_file failed to read it back");
     let (decoded, sample_rate) = (decoded.samples, decoded.sample_rate);
     assert_eq!(sample_rate, 44100);
     assert_eq!(decoded.len(), interleaved.len());

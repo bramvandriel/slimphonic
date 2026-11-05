@@ -38,12 +38,11 @@ pub struct ClapEffect {
     /// sleep on a quiet input (`AudioSleep::after_block`).
     held: HeldNotes,
     /// Transport state set by `Effect::set_transport` each block and
-    /// forwarded as the CLAP transport event (the Recorder arms itself
-    /// on play).
+    /// forwarded as the CLAP transport event.
     transport: Option<(crate::instrument::TransportInfo, u64)>,
     /// Whether the plugin sleeps, and what wakes it (`sleep.rs`).
     sleep: AudioSleep,
-    /// Meter/recorder values polled after every `process()` for the GUI
+    /// Meter values polled after every `process()` for the GUI
     /// to read without this instance's mutex — see `plugin_readouts`.
     pub(super) readouts: Arc<crate::plugin_readouts::PluginReadouts>,
 }
@@ -450,7 +449,7 @@ impl ClapEffect {
         }
     }
 
-    /// The GUI's lock-free view of this instance's meter/recorder values.
+    /// The GUI's lock-free view of this instance's meter values.
     pub fn readouts(&self) -> Arc<crate::plugin_readouts::PluginReadouts> {
         self.readouts.clone()
     }
@@ -474,7 +473,7 @@ impl ClapEffect {
         self.main_thread.take()
     }
 
-    /// Polls this plugin's own meter/recorder extensions (cheap plugin-
+    /// Polls this plugin's own meter extensions (cheap plugin-
     /// side reads) and stores the values for the GUI — called on the
     /// audio thread right after `process()`, so the GUI never needs the
     /// instance mutex for them.
@@ -496,18 +495,6 @@ impl ClapEffect {
             let ok = unsafe { ((*ext).get)(plugin_ptr, &mut reading) };
             self.readouts
                 .set_envelope_phase(ok.then_some((reading.phase, reading.cycle_samples)));
-        }
-        if let Some(ext) = self.core.recorder_status_ext {
-            let mut s = ClapRecorderStatus::default();
-            let ok = unsafe { ((*ext).get)(plugin_ptr, &mut s) };
-            self.readouts
-                .set_recorder(ok.then_some(crate::plugin_readouts::RecorderReadout {
-                    state: s.state,
-                    frames_captured: s.frames_captured,
-                    peak_level: s.peak_level,
-                    overrun_count: s.overrun_count,
-                    pre_roll_seconds: s.pre_roll_seconds,
-                }));
         }
     }
 }

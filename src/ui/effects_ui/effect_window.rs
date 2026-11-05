@@ -14,7 +14,6 @@ fn dedicated_effect_window_size(kind: effects::BundledEffectKind) -> [f32; 2] {
             super::super::parametric_eq_ui::PANEL_WIDTH,
             super::super::parametric_eq_ui::measure_panel_height(),
         ),
-        K::Recorder => super::super::recorder_ui::measure_panel_size(),
         K::Delay => super::super::delay_ui::measure_panel_size(),
         K::Reverb => super::super::reverb_ui::measure_panel_size(),
         K::Gate => super::super::gate_ui::measure_panel_size(),
@@ -36,14 +35,9 @@ pub(super) fn draw_effect_editor_window(
     ctx: &egui::Context,
     slot: &Arc<effects::EffectSlot>,
     sample_rate: u32,
-    project_dir: Option<&std::path::Path>,
     tempo_bpm: f32,
-    song_map: &crate::tempo_map::TempoMap,
-    // The Tracks pane's grid and meter (the Recorder's ruler, the
-    // Wummsgeber's cycle grid).
+    // The Tracks pane's grid and meter (the Wummsgeber's cycle grid).
     grid: crate::span_edit::SnapGrid,
-    playhead_beats: f32,
-    is_playing: bool,
     any_gui_destroyed_at: Option<f64>,
     // Whose chain the slot sits on: a track or Master.
     owner: crate::RouteTarget,
@@ -107,7 +101,6 @@ pub(super) fn draw_effect_editor_window(
     let builder = window_placements.place(builder, placement_key, viewport_id, size.into());
     let mut close_requested = false;
     let mut space_toggled = false;
-    let mut recorder_action = None;
     // The editor window's own parameter undo, over the panel it draws.
     let mut param_undo = slot.param_undo.lock_ignore_poison();
     let mut undo_step = None;
@@ -268,17 +261,6 @@ pub(super) fn draw_effect_editor_window(
                                         slot.spectrum_tap.as_ref(),
                                     );
                                 }
-                                K::Recorder => {
-                                    (recorder_action, _) = super::super::recorder_ui::draw_panel(
-                                        ui,
-                                        slot,
-                                        project_dir,
-                                        song_map,
-                                        grid.meter,
-                                        playhead_beats,
-                                        is_playing,
-                                    );
-                                }
                                 K::Delay => {
                                     super::super::delay_ui::draw_panel(ui, slot);
                                 }
@@ -385,7 +367,6 @@ pub(super) fn draw_effect_editor_window(
     drop(focus_until);
     EffectWindowOutcome {
         space_toggled,
-        recorder_action,
         gui_scale_picked,
         keys_to_plugin_picked,
         head_actions,
@@ -429,7 +410,6 @@ pub(super) struct EffectWindowKeys {
 #[derive(Default)]
 pub(super) struct EffectWindowOutcome {
     space_toggled: bool,
-    recorder_action: Option<crate::RecorderPanelAction>,
     /// The scale pill's pick (`Some(None)`: Auto); the GUI is already destroyed.
     gui_scale_picked: Option<Option<u16>>,
     /// The keyboard pill's new state, saved for the plugin by the caller.
@@ -455,15 +435,11 @@ impl SlimphonicApp {
     /// Opens an OS window for every effect slot flagged `show_editor`
     /// (an atomic, since `EffectSlot` is shared with the audio thread).
     /// Returns whether Space was pressed in one of them.
-    pub(crate) fn draw_effect_windows(
-        &mut self,
-        ctx: &egui::Context,
-    ) -> (bool, Vec<crate::RecorderPanelAction>) {
+    pub(crate) fn draw_effect_windows(&mut self, ctx: &egui::Context) -> bool {
         let sample_rate = self.audio.as_ref().map(|a| a.sample_rate).unwrap_or(48_000);
         // The global recreate-cooldown timestamp; see `any_gui_destroyed_at`.
         let any_gui_destroyed_at = self.any_gui_destroyed_at;
         let mut space_toggled = false;
-        let mut recorder_actions = Vec::new();
         // `clap.undo`: collected while borrowed, applied after.
         let mut undo_events = Vec::new();
         // The scale and keyboard pills' picks, saved after the loops.
@@ -494,7 +470,6 @@ impl SlimphonicApp {
         };
         // The sidechain dropdowns' source list, built once.
         let track_picker = sidechain_picks(&self.tracks);
-        let song_map = self.song_map();
         let grid = self.snap_grid();
         let visuals = ctx.style().visuals.clone();
         // The GUI mirror, never the audio thread's lock, so every open editor
@@ -508,12 +483,8 @@ impl SlimphonicApp {
                     ctx,
                     slot,
                     sample_rate,
-                    self.save.project_dir.as_deref(),
                     self.tempo_bpm,
-                    &song_map,
                     grid,
-                    self.playhead_beats,
-                    self.playing,
                     any_gui_destroyed_at,
                     crate::RouteTarget::Track(track.id),
                     accent,
@@ -533,7 +504,6 @@ impl SlimphonicApp {
                     keys_for(slot),
                 );
                 space_toggled |= outcome.space_toggled;
-                recorder_actions.extend(outcome.recorder_action);
                 if let Some(pick) = outcome.gui_scale_picked {
                     scale_picks.push((slot.source.key(), pick));
                 }
@@ -578,12 +548,8 @@ impl SlimphonicApp {
                     ctx,
                     slot,
                     sample_rate,
-                    self.save.project_dir.as_deref(),
                     self.tempo_bpm,
-                    &song_map,
                     grid,
-                    self.playhead_beats,
-                    self.playing,
                     any_gui_destroyed_at,
                     crate::RouteTarget::Master,
                     effect_owner_accent(None, &visuals),
@@ -603,7 +569,6 @@ impl SlimphonicApp {
                     keys_for(slot),
                 );
                 space_toggled |= outcome.space_toggled;
-                recorder_actions.extend(outcome.recorder_action);
                 if let Some(pick) = outcome.gui_scale_picked {
                     scale_picks.push((slot.source.key(), pick));
                 }
@@ -664,7 +629,7 @@ impl SlimphonicApp {
         }
 
         self.play_effect_wrapper_keys(ctx, playing_keys, &notes);
-        (space_toggled, recorder_actions)
+        space_toggled
     }
 
     /// Plays the letters an effect wrapper grabbed from its plugin's own GUI

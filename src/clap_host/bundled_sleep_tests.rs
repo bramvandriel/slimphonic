@@ -90,7 +90,6 @@ fn bundled_effects_sleep_when_idle_unless_they_must_run() {
         // 35 % feedback over 350 ms.
         ("slimphonic_delay", "delay.clap", Some(8.0)),
         ("slimphonic_wummsgeber", "wummsgeber.clap", None),
-        ("slimphonic_recorder", "recorder.clap", None),
         ("slimphonic_transient_shaper", "transient_shaper.clap", None),
     ];
     for (dir, file, sleeps_within) in cases {

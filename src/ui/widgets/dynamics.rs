@@ -362,7 +362,7 @@ pub(crate) fn dynamics_waveform_overlay_ui(
     let bucket_count = (rect.width().round() as usize).max(1);
     let input_color = name_color::lighten_toward_white(ui.visuals().panel_fill, 0.2);
     // Plain grey, not the plugin's own accent -- same fix as
-    // Sampler's/Recorder's own waveform. Shared by every caller of this
+    // Sampler's own waveform. Shared by every caller of this
     // function (Gate/Compressor/Limiter/Wummsgeber/Saturation), so fixing
     // it here fixes all five at once.
     let output_color = ui.visuals().widgets.noninteractive.fg_stroke.color;

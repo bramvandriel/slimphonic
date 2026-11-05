@@ -45,7 +45,12 @@ Letters are chronological. **Done** (`plans/done/`):
   Synth's) and
   `crates/sample_asset` (non-destructive edits, loop points, crossfade),
   the Rust Sampler plugin, and the shared waveform editor widgets.
-- **I. Recorder + wave editor** — the Recorder effect (transparent
+- **I. Recorder + wave editor** — **the Recorder was removed on 2026-11-05** (a
+  Recording track fed by a rope from another track does its job; recording Master was
+  left out on purpose: a loop risk and a UI break). Restore from `423d7395`:
+  `git checkout 423d7395 -- plugins/slimphonic_recorder src/ui/recorder_ui.rs
+  testdata/clap_contract/recorder.txt`, then redo by hand the hooks listed in the
+  removal commit message. It was the Recorder effect (transparent
   pass-through, crash-safe WAV writer thread, punch in/out, retroactive
   "Capture"), hitpoint slicing, a spectrogram. Comping and elastic
   time/pitch were explicitly scoped out.
@@ -725,7 +730,7 @@ Letters are chronological. **Done** (`plans/done/`):
   Sampler and Luthier `SLEEP` once no voice sounds; Drum Kit, EQ,
   Saturation, Portable Gain `CONTINUE_IF_NOT_QUIET`, the Compressor,
   Limiter and Gate only once their gain is back at rest; Wummsgeber,
-  Recorder and Transient Shaper never (see `plugins/CLAUDE.md`). VST3's
+  Recorder (removed) and Transient Shaper never (see `plugins/CLAUDE.md`). VST3's
   `kOutputsSilent`/silence flags are not used yet. After the review the
   same day: a plugin stays awake a tenth after any wake (no stop/start per
   block under automation), a held note keeps an instrument awake on

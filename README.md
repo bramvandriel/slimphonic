@@ -16,7 +16,7 @@ works). The real-time audio engine and the UI are strictly separated.
   plugins through hand-written hosts, not SDK crates.
 - Ships its own CLAP plugins: Sampler, Drum Kit, Triadic Synth,
   Parametric EQ, Delay, Reverb, Gate, Compressor, Limiter, Saturation,
-  Wummsgeber (a sidechain ducker), a Transient Shaper and a Recorder.
+  Wummsgeber (a sidechain ducker), and a Transient Shaper.
 - A **Web** tab in the Browser lists a curated catalogue of free,
   open-source plugins (43 entries: Surge XT, Dexed, Odin 2, Dragonfly Reverb, ...).
   Install downloads the upstream release, checks its checksum, test-loads

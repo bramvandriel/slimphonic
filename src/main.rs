@@ -503,22 +503,6 @@ enum DragPayload {
     },
 }
 
-/// Something the Recorder panel wants done that needs `&mut SlimphonicApp`;
-/// collected per frame and applied afterward.
-enum RecorderPanelAction {
-    /// Register a file (a take or a trimmed selection) in the sample
-    /// library.
-    AddToLibrary(std::path::PathBuf),
-    /// Register the file *and* load it into `loaded_clip`, so a click on a
-    /// Sample track places it — a substitute for drag-and-drop out of the
-    /// Recorder's own OS window, which can't drop into another window.
-    LoadIntoCursor(std::path::PathBuf),
-    /// Register every inter-hitpoint slice as its own library entry.
-    SliceToLibrary(Vec<std::path::PathBuf>),
-    /// An error the panel has no status bar for.
-    ShowError(String),
-}
-
 /// The bundled instruments' paths, baked in from the source tree; a
 /// distributed build would resolve these relative to the install.
 const BUNDLED_SAMPLER_PATH: &str = concat!(
@@ -547,7 +531,6 @@ const BUNDLED_LUTHIER_ID: &str = "com.slimphonic.luthier";
 /// `ui/effects_ui.rs`. Each must match `PLUGIN_ID` in that plugin's
 /// `src/lib.rs`.
 const BUNDLED_PARAMETRIC_EQ_ID: &str = "com.slimphonic.parametric-eq";
-const BUNDLED_RECORDER_ID: &str = "com.slimphonic.recorder";
 const BUNDLED_DELAY_ID: &str = "com.slimphonic.delay";
 const BUNDLED_REVERB_ID: &str = "com.slimphonic.reverb";
 const BUNDLED_DRUMKIT_ID: &str = "com.slimphonic.drumkit";
@@ -2146,11 +2129,8 @@ impl eframe::App for SlimphonicApp {
         self.draw_freeze_dialog(ctx);
         self.draw_bake_dialog(ctx);
         self.draw_sample_library_manager_window(ctx);
-        let (effects_space_toggled, recorder_actions) = self.draw_effect_windows(ctx);
+        let effects_space_toggled = self.draw_effect_windows(ctx);
         self.apply_editor_close_policy(ctx, close_editor);
-        for action in recorder_actions {
-            self.apply_recorder_panel_action(action);
-        }
         // Space in an effect editor reaches the transport too.
         if effects_space_toggled {
             self.toggle_playback_by_space();

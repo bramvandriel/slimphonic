@@ -1,7 +1,7 @@
 //! Writes WAV files, 32-bit float and 16/24-bit integer PCM (with `LIST/INFO`
 //! tags, for Export): the 44-byte header, a one-shot writer
 //! (`write_wav_f32`), and `WavFile`, the crash-safe streaming writer the
-//! app's take writer and the Recorder plugin both record through. Its
+//! app's take writer records through. Its
 //! header is rewritten on each `flush_header`, so an unclean shutdown
 //! mid-recording still leaves a playable file up to the last flush.
 
@@ -489,7 +489,7 @@ mod tests {
         assert_eq!(&bytes[..44], &header_bytes(2, 48_000, 4 * 2 * 4));
     }
 
-    /// The bytes the app's and the Recorder's hand-rolled writers produced.
+    /// The bytes the app's hand-rolled writer produced.
     #[test]
     fn the_header_matches_the_canonical_float_wav_layout() {
         let h = header_bytes(2, 48_000, 800);

@@ -52,7 +52,7 @@ robustness".
   indices are the engine's output frames, so `take_timing::resolve_*_rendered` (no master
   lateness) place it. No drift, device delta or record offset.)
 - `take_writer.rs` (the writer thread a running take drains its capture into,
-  through `wav_writer::WavFile` like the Recorder plugin; a failed write ends
+  through `wav_writer::WavFile`; a failed write ends
   the take at once with its error, and the final `fsync` runs on that thread,
   never the GUI's; a take's length once its stop is known caps the file, which
   can otherwise hold frames captured while the stop was being resolved)

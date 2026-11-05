@@ -151,9 +151,7 @@ impl StreamingResampler {
 
 // Decoding lives in `crates/audio_decode`, shared with the Sampler and
 // Drum Kit plugins.
-pub(crate) use audio_decode::{
-    decode_audio_file, decode_audio_file_cancellable, AudioFileDecoder, DECODE_CANCELLED,
-};
+pub(crate) use audio_decode::{decode_audio_file_cancellable, AudioFileDecoder, DECODE_CANCELLED};
 
 /// Loads any supported audio file as stereo at `target_sample_rate`
 /// (band-limited sinc conversion) so the callback never resamples.

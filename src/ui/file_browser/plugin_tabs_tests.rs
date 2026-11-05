@@ -671,7 +671,7 @@ mod effects_grouping {
                 .y
         };
         // (group, its bundled effects), in the order the groups are listed.
-        let expected: [(&str, &[&str]); 6] = [
+        let expected: [(&str, &[&str]); 5] = [
             ("Reverb", &["Slim Reverb"]),
             ("Delay", &["Slim Delay"]),
             ("EQ and filters", &["Slim Parametric EQ"]),
@@ -685,7 +685,6 @@ mod effects_grouping {
                 ],
             ),
             ("Distortion", &["Slim Saturation"]),
-            ("Utility and mixing", &["Slim Recorder"]),
         ];
         for (i, (group, names)) in expected.iter().enumerate() {
             let top = header_y(group);

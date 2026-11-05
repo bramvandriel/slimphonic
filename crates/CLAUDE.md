@@ -35,7 +35,7 @@ look, not one large file.
 | `crates/idf/` | A minimal reader for MusE Instrument Definition Files: note number to drum name. |
 | `crates/mix_law/` | One shared dry/wet mixing law (`dry_wet_gains`) so every effect's Mix knob uses the same curve. |
 | `crates/physmod_core/` | Physical-modelling DSP core for Slim Luthier: FDTD and waveguide strings, exciters, bridge, body. |
-| `crates/onsets/` | Onset detection of a mono buffer (`detect`: spectral flux, adaptive threshold, attack search; `mono_of`); the Recorder's Slice pane and the Sampler's marker snap. |
+| `crates/onsets/` | Onset detection of a mono buffer (`detect`: spectral flux, adaptive threshold, attack search; `mono_of`); the Sampler's marker snap. |
 | `crates/pitch_detect/` | Offline YIN pitch estimate of a mono buffer (`detect_root` gives a note, cents and confidence); the Sampler's Detect pill. |
 | `crates/loudness/` | BS.1770-4 loudness: `KWeighting`, and `LoudnessMeter` (gated integrated LUFS, true peak, sample peak). |
 | `crates/resampling/` | Sample-playback resampling and pitch shifting: playback ratio, cubic and sinc interpolation (`SincBank`, one table per Sampler instance), voices over `PlaybackSource` (`retime` moves sounding voices when a stretch lands); `batch` is the offline sample-rate converter (about -120 dB stopband) on the `SincKernel` the take drift correction shares. |
@@ -168,7 +168,7 @@ plumbing on top of it), no `egui`, each independently `cargo test`-able:
   starts from (silence, or a retrigger's level); at 0 the Delay stage is
   never entered, bit for bit as before. A new instrument uses this.
 - `fft` — hand-rolled radix-2 FFT (the Parametric EQ's spectrum analyzer,
-  the Recorder's spectrogram view).
+  the spectrum analyzers).
 - `idf` / `sfz` — importers for two third-party drum-kit/instrument
   formats (MusE `.idf`, SFZ) the Drum Kit importer reads.
 - `mix_law` — the one shared dry/wet mixing curve.
@@ -196,8 +196,8 @@ plumbing on top of it), no `egui`, each independently `cargo test`-able:
   and envelope still), `fade_out` ramps voices out and ends them (an `off_mode`
   fade).
 - `onsets` — `detect(mono, rate, &Config)` returns onset frames: spectral flux,
-  an adaptive threshold, then a search back to the attack's start. The Recorder's
-  Slice pane and the Sampler's marker snap and onset guard share it.
+  an adaptive threshold, then a search back to the attack's start. The Sampler's marker
+  snap and onset guard use it.
 - `pitch_detect` — `detect_root` runs YIN on a mono buffer and returns the note,
   cents and a confidence, or `None`; offline only (the Sampler's Detect pill, on
   the decode worker).
@@ -208,7 +208,7 @@ plumbing on top of it), no `egui`, each independently `cargo test`-able:
   `BoundedMpsc<T: Copy, N>` (pushes from any thread, a full queue drops
   and counts; `plugin_log.rs`'s queue is built on it).
 - `sample_asset` — `SampleAsset` plus its non-destructive edit list
-  (trim/gain/fade/loop-points) — what the Sampler/Recorder/wave editor
+  (trim/gain/fade/loop-points) — what the Sampler/wave editor
   UI all actually edit.
 - `stretch` — a phase-vocoder time stretcher after the design of Signalsmith
   Stretch (MIT, `LICENSE-SIGNALSMITH`): `Stretcher` streams, `stretch_buffer` does
@@ -260,7 +260,7 @@ plumbing on top of it), no `egui`, each independently `cargo test`-able:
   `copy_float_wav_with_tags` and `PcmWavFile::create_float` (tags go
   before `data`: symphonia ignores a `LIST` after it), and
   `WavFile`, the crash-safe streaming writer (header re-flushed
-  periodically) the take writer and the Recorder plugin record through.
+  periodically) the take writer records through.
 - `waveshaping` — the Saturation plugin's own ADAA/oversampled curve
   library (hard clip, soft clip, tanh, tube, diode, bitcrusher,
   custom-curve).

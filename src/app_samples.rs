@@ -8,8 +8,8 @@ use std::path::Path;
 use crate::app_midi::make_unique_name;
 use crate::load_safety::LoadWarnings;
 use crate::{
-    audio, waveform_overview, ClipRef, InstrumentKind, InstrumentSlot, RecorderPanelAction,
-    SampleClipInstance, SampleLibraryClip, SlimphonicApp, TrackKind,
+    audio, waveform_overview, InstrumentKind, InstrumentSlot, SampleClipInstance,
+    SampleLibraryClip, SlimphonicApp, TrackKind,
 };
 
 /// A dropped/opened file's duration in seconds, from the container
@@ -161,55 +161,6 @@ impl SlimphonicApp {
                 gain_db: 0.0,
                 stretch: Default::default(),
             });
-        }
-    }
-
-    /// Applies one `RecorderPanelAction` gathered this frame.
-    pub(crate) fn apply_recorder_panel_action(&mut self, action: RecorderPanelAction) {
-        match action {
-            RecorderPanelAction::AddToLibrary(path) => match self.find_or_create_sample_clip(&path)
-            {
-                Ok(_) => {
-                    self.status_message = Some(format!(
-                        "Added {} to the sample library",
-                        sample_display_name(&path)
-                    ))
-                }
-                Err(e) => self.status_message = Some(e),
-            },
-            RecorderPanelAction::LoadIntoCursor(path) => {
-                match self.find_or_create_sample_clip(&path) {
-                    Ok(sample_id) => {
-                        self.loaded_clip = Some(crate::app_clips::LoadedClip::new(
-                            ClipRef::Sample(sample_id),
-                        ));
-                        self.status_message = Some(format!(
-                            "Loaded {} — click a Sample track's lane to place it",
-                            sample_display_name(&path)
-                        ));
-                    }
-                    Err(e) => self.status_message = Some(e),
-                }
-            }
-            RecorderPanelAction::SliceToLibrary(paths) => {
-                let total = paths.len();
-                let mut added = 0;
-                let mut last_err = None;
-                for path in paths {
-                    match self.find_or_create_sample_clip(&path) {
-                        Ok(_) => added += 1,
-                        Err(e) => last_err = Some(e),
-                    }
-                }
-                self.status_message = Some(match last_err {
-                    Some(e) if added == 0 => e,
-                    Some(e) => format!("Added {added}/{total} slices to the sample library ({e})"),
-                    None => format!("Added {added} slice(s) to the sample library"),
-                });
-            }
-            RecorderPanelAction::ShowError(e) => {
-                self.status_message = Some(e);
-            }
         }
     }
 

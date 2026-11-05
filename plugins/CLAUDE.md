@@ -9,7 +9,7 @@ plugin's own `Cargo.toml` doc comment for that convention (rebuild
 into `X.clap.tmp` and `mv` it over `X.clap`, never `cp` onto it: a
 running app has the old one mmap'd and dies with SIGBUS):
 `slimphonic_compressor`, `_delay`, `_drumkit`, `_gate`, `_limiter`,
-`_luthier`, `_parametric_eq`, `_recorder`, `_reverb`, `_sampler`,
+`_luthier`, `_parametric_eq`, `_reverb`, `_sampler`,
 `_saturation`, `_transient_shaper`, `_triadic_synth`, `_wummsgeber` (all effects except
 Drum Kit, Luthier, Sampler and Triadic Synth), and
 `_portable_gain` (an experimental effect that carries its own native
@@ -32,7 +32,6 @@ table and whatever extensions are its own.
 | `plugins/slimphonic_luthier/` | Slim Luthier, the bundled physical-modelling string instrument, a thin CLAP wrapper over `physmod_core`. |
 | `plugins/slimphonic_parametric_eq/` | The bundled 7-band parametric EQ, a CLAP effect on `biquad`. |
 | `plugins/slimphonic_portable_gain/` | Experimental: a minimal CLAP gain effect carrying its own native GUI, usable in any CLAP host. |
-| `plugins/slimphonic_recorder/` | The bundled Recorder, a CLAP effect passing audio through while capturing it to a WAV when armed and playing. |
 | `plugins/slimphonic_reverb/` | The bundled algorithmic Reverb, a CLAP effect built on an 8-channel feedback delay network. |
 | `plugins/slimphonic_sampler/` | The bundled Sampler, a CLAP instrument on `resampling` and `sample_asset`; sample loaded through `clap.state` (version 4). Params include Play Start/End (markers, `MarkerSet`), Stretch, Sample Tempo, Keep Onsets and Keys Keep Tempo; Stretch renders on the derive worker with `stretch`, never in `process`, and follows the transport tempo. Keys Keep Tempo (`resampling/src/keep_tempo.rs`) repitches then stretches back per voice, delays every voice to one common latency (`clap.latency`, a restart on change; `activate` builds the stretchers). |
 | `plugins/slimphonic_saturation/` | The bundled Saturation, a CLAP effect: seven character models with ADAA, fixed oversampling (2x, 4x for Export), a free-drawn Custom curve. |
@@ -48,7 +47,7 @@ build it from inside the repo (cargo finds that file by walking up from
 the current directory); `x86-64-v3` (AVX2) is not planned, since it would
 exclude the Celeron/Pentium Silver machines sold until about 2020. Design history
 per plugin is in `docs/design-notes.md` (F. Parametric EQ, G. Sampler,
-I. Recorder, K. Reverb, N. Drum Kit, O. Dynamics, Q. Wummsgeber,
+I. Recorder (removed), K. Reverb, N. Drum Kit, O. Dynamics, Q. Wummsgeber,
 R. Saturation, 20261011. Slim Transient Shaper); the Triadic Synth's is in
 its own `CLAUDE.md`, the Luthier's in `crates/physmod_core/CLAUDE.md`.
 
@@ -119,9 +118,9 @@ Luthier's residual table). What each returns, and why:
   Auto-Gain and the Drum Kit's Glue envelope stand where the silence
   would have taken them. The host keeps every plugin awake a second
   after any wake, which settles the short knob glides (5-15 ms).
-- **Wummsgeber, Recorder, Transient Shaper: `CONTINUE`** always: the
-  Wummsgeber's cycle runs (and draws) on with or without input, the
-  Recorder records silence too, and the Transient Shaper's level
+- **Wummsgeber, Transient Shaper: `CONTINUE`** always: the
+  Wummsgeber's cycle runs (and draws) on with or without input, and the
+  Transient Shaper's level
   followers and 300 ms Link average have no simple rest to wait for.
   `test_probe` is a fixture and continues.
 
