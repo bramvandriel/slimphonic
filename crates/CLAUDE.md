@@ -28,6 +28,7 @@ look, not one large file.
 | `crates/curve/` | A reusable free-draw curve: sorted points with per-segment tension, monotonic in time (`CurvePoint`, `interpolate`). |
 | `crates/delay_line/` | Delay primitives: `DelayLine`, `FirstOrderAllpass` and `Lfo`, shared by the Delay and Reverb. |
 | `crates/dither/` | Triangular-PDF dither noise (`TpdfDither`) for the Limiter's Dither toggle, and `NoiseShapedQuantiser` (TPDF plus Wannamaker's 9-tap F-weighted error feedback) for 16-bit export. |
+| `crates/ducker/` | The wet-signal ducker the Reverb and the Delay share (`Ducker`, `DuckSettings`, the Duck Amount/Attack/Release ranges): a peak detector on the dry input sets the depth, Attack and Release move the gain linearly in dB. |
 | `crates/dynamics_core/` | Shared DSP core for Gate, Compressor and Limiter: gain computer, level detector, envelope follower. |
 | `crates/envelope/` | The one amplitude envelope every bundled instrument plays: an optional start delay (`AdsrParams::delay_secs`, `Stage::Delay`), then AHDSR; `envelope_curve` for the widgets. |
 | `crates/fft/` | A minimal radix-2 Cooley-Tukey FFT for the EQ's spectrum analyzer and Linear Phase convolution. |
@@ -149,6 +150,9 @@ plumbing on top of it), no `egui`, each independently `cargo test`-able:
   and `sine_fade_mirror` the gain the clip below keeps under it.
 - `delay_line` — the circular-buffer/fractional-delay primitive behind
   the Delay plugin's own taps *and* the Reverb's FDN tank.
+- `ducker` — the Reverb's and the Delay's Duck Amount/Attack/Release: `Ducker::next_gain` takes
+  the dry input frame and returns the wet gain (exactly 1.0 while nothing is ducked); the
+  param ranges are constants here so both plugins publish the same ones.
 - `dither` — TPDF dither, used by the Limiter's optional Dither toggle.
 - `envelope` — the one AHDSR amplitude envelope (`Envelope`,
   `AdsrParams`, the tension curve `envelope_curve`) every bundled

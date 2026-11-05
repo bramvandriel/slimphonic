@@ -1,4 +1,4 @@
-//! The automatic ducker (`dsp::Ducker`) end to end, plus the
+//! The automatic ducker (`ducker::Ducker`) end to end, plus the
 //! sample-accurate param handling of `plugin_process`.
 
 use super::*;
@@ -109,114 +109,6 @@ fn amount_zero_leaves_the_output_bit_identical() {
             1.0
         );
     }
-}
-
-fn gain_db_trace(ducker: &mut Ducker, input: f32, frames: usize, s: DuckSettings) -> Vec<f32> {
-    let ticks = Ducker::ms_to_ticks(SR as f32);
-    (0..frames)
-        .map(|_| 20.0 * ducker.next_gain(input, input, s, ticks).log10())
-        .collect()
-}
-
-/// Attack takes the wet down by Amount in Attack, linearly in dB; after
-/// the input stops, Release brings it back up by Amount in Release
-/// (after the detector's own hold and fall, ~30 ms to the full-duck
-/// level here), then exactly to 0 dB.
-#[test]
-fn attack_and_release_times_hold() {
-    let s = DuckSettings {
-        amount_db: 24.0,
-        attack_ms: 10.0,
-        release_ms: 200.0,
-    };
-    let mut ducker = Ducker::new(SR as f32);
-    let down = gain_db_trace(&mut ducker, 0.5, ms(50.0), s);
-    // Halfway through Attack, about half the Amount.
-    assert!((down[ms(5.0)] + 12.0).abs() < 1.0, "{}", down[ms(5.0)]);
-    assert!(
-        down[ms(9.0)] > -23.0,
-        "not down before Attack: {}",
-        down[ms(9.0)]
-    );
-    assert!(
-        down[ms(11.0)] < -23.9,
-        "down after Attack: {}",
-        down[ms(11.0)]
-    );
-
-    let up = gain_db_trace(&mut ducker, 0.0, ms(400.0), s);
-    // The detector holds and then falls past the full-duck level first.
-    assert!(up[ms(25.0)] < -23.9, "{}", up[ms(25.0)]);
-    let back = up.iter().position(|&g| g == 0.0).expect("never came back");
-    let back_ms = back as f64 * 1000.0 / SR;
-    assert!(
-        (200.0..260.0).contains(&back_ms),
-        "back to 100 % after {back_ms} ms"
-    );
-    // Linear in dB on the way up: about half way 100 ms before the end.
-    let mid = up[back - ms(100.0)];
-    assert!((mid + 12.0).abs() < 1.5, "{mid}");
-}
-
-/// A quiet input (near silence) barely ducks; the depth grows with the
-/// input level up to the full Amount.
-#[test]
-fn the_duck_deepens_with_the_input_level() {
-    assert_eq!(dsp::duck_depth_fraction(-70.0), 0.0);
-    assert_eq!(dsp::duck_depth_fraction(-50.0), 0.0);
-    assert_eq!(dsp::duck_depth_fraction(-20.0), 1.0);
-    assert_eq!(dsp::duck_depth_fraction(0.0), 1.0);
-    let mut last = 0.0;
-    for db in -50..=-20 {
-        let f = dsp::duck_depth_fraction(db as f32);
-        assert!(f >= last);
-        last = f;
-    }
-    let s = DuckSettings {
-        amount_db: 24.0,
-        attack_ms: 1.0,
-        release_ms: 100.0,
-    };
-    let settled = |amp: f32| {
-        *gain_db_trace(&mut Ducker::new(SR as f32), amp, ms(50.0), s)
-            .last()
-            .unwrap()
-    };
-    let quiet = settled(10f32.powf(-45.0 / 20.0));
-    let mid = settled(10f32.powf(-35.0 / 20.0));
-    let loud = settled(0.5);
-    assert!(
-        quiet > -2.0 && mid < -8.0 && mid > -16.0 && loud < -23.9,
-        "{quiet} {mid} {loud}"
-    );
-}
-
-/// Lowering Amount to 0 while ducked brings the wet back smoothly over
-/// Release, never in a jump.
-#[test]
-fn turning_amount_off_while_ducked_releases_smoothly() {
-    let mut ducker = Ducker::new(SR as f32);
-    let on = DuckSettings {
-        amount_db: 30.0,
-        attack_ms: 5.0,
-        release_ms: 100.0,
-    };
-    gain_db_trace(&mut ducker, 0.5, ms(50.0), on);
-    let off = DuckSettings {
-        amount_db: 0.0,
-        ..on
-    };
-    let ticks = Ducker::ms_to_ticks(SR as f32);
-    let mut last = ducker.next_gain(0.5, 0.5, off, ticks);
-    let mut steps = 0;
-    while last < 1.0 {
-        let g = ducker.next_gain(0.5, 0.5, off, ticks);
-        assert!(g >= last && g - last < 0.01, "jumped {last} -> {g}");
-        last = g;
-        steps += 1;
-        assert!(steps < ms(200.0), "never came back");
-    }
-    assert!(steps > ms(80.0), "came back in {steps} frames");
 }
 
 // The real C ABI, with param events at frame offsets.
@@ -380,3 +272,24 @@ fn process_with_ducking_does_not_allocate() {
     assert_eq!(alloc_counter::thread_alloc_count(), allocs);
     assert_eq!(alloc_counter::thread_free_count(), frees);
 }
+
+/// A ducked render pinned by a checksum of its bits, taken before the
+/// ducker moved into `crates/ducker`: the move changed no sample.
+#[test]
+fn the_reverb_renders_bit_identical_after_the_ducker_moved() {
+    let mut input = noise(ms(400.0), 0.6, 11);
+    input.resize(ms(1500.0), 0.0);
+    let mut params = WET_ONLY.to_vec();
+    params.extend([
+        (PARAM_DUCK_AMOUNT_DB, 18.0),
+        (PARAM_DUCK_ATTACK_MS, 5.0),
+        (PARAM_DUCK_RELEASE_MS, 250.0),
+    ]);
+    let out = render(&params, &input);
+    let sum = out.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, s| {
+        (h ^ s.to_bits() as u64).wrapping_mul(0x100_0000_01b3)
+    });
+    assert_eq!(sum, EXPECTED_SUM, "checksum {sum:#x}");
+}
+
+const EXPECTED_SUM: u64 = 0x42ef_0beb_60a1_0f14;

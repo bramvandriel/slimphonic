@@ -44,7 +44,12 @@ use clap_plugin_support::{
     PluginParams, PluginTail, SleepGap, TailCell,
 };
 use delay_line::DelayLine;
-use dsp::{Diffuser, DuckSettings, Ducker, PitchShifterUp, Tank, NUM_CHANNELS};
+use dsp::{Diffuser, PitchShifterUp, Tank, NUM_CHANNELS};
+use ducker::{
+    DuckSettings, Ducker, AMOUNT_MAX_DB as DUCK_AMOUNT_MAX_DB, ATTACK_MAX_MS as DUCK_ATTACK_MAX_MS,
+    ATTACK_MIN_MS as DUCK_ATTACK_MIN_MS, RELEASE_MAX_MS as DUCK_RELEASE_MAX_MS,
+    RELEASE_MIN_MS as DUCK_RELEASE_MIN_MS,
+};
 use std::ffi::{c_char, c_void, CStr};
 
 // Parameter identity, ranges, defaults
@@ -57,11 +62,6 @@ const DECAY_MIN_S: f64 = 0.2;
 const DECAY_MAX_S: f64 = 30.0;
 const MOD_RATE_MIN_HZ: f64 = 0.02;
 const MOD_RATE_MAX_HZ: f64 = 2.0;
-const DUCK_AMOUNT_MAX_DB: f64 = 40.0;
-const DUCK_ATTACK_MIN_MS: f64 = 0.5;
-const DUCK_ATTACK_MAX_MS: f64 = 200.0;
-const DUCK_RELEASE_MIN_MS: f64 = 20.0;
-const DUCK_RELEASE_MAX_MS: f64 = 3000.0;
 
 /// Every parameter, in `clap.params` order; never reorder once shipped
 /// (`clap.state` is positional).
