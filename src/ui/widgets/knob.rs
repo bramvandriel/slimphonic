@@ -384,7 +384,9 @@ pub(crate) enum KnobPopups {
 
 /// How far past the knob face (points) the automation glow reaches.
 pub(crate) const GLOW_SPREAD: f32 = 5.0;
-/// The glow's opacity right at the face; it fades to nothing at `GLOW_SPREAD`.
+/// The glow's opacity right at the face; it fades to nothing at `GLOW_SPREAD`, along
+/// `(1 - t)^2` of the way out (Bram, 2026-11-05: the same centre, a faster fall, so the rim
+/// melts into the background).
 pub(crate) const GLOW_ALPHA: f32 = 0.6;
 /// What is left of the glow while the Absolute latch holds.
 const GLOW_DIMMED: f32 = 0.3;
@@ -419,7 +421,8 @@ impl GlowSlot {
         let shapes = (0..GLOW_LAYERS)
             .map(|layer| {
                 let reach = GLOW_SPREAD * (1.0 - layer as f32 / GLOW_LAYERS as f32);
-                egui::Shape::circle_filled(center, radius + reach, glow_layer_fill(rgb, latched))
+                let fill = glow_layer_fill(rgb, latched, layer);
+                egui::Shape::circle_filled(center, radius + reach, fill)
             })
             .collect();
         ui.painter().set(self.0, egui::Shape::Vec(shapes));
@@ -431,10 +434,22 @@ impl GlowSlot {
     }
 }
 
-/// One glow disc's fill: the layers stack, so the face edge gets the full `GLOW_ALPHA`.
-pub(crate) fn glow_layer_fill(rgb: [u8; 3], latched: bool) -> egui::Color32 {
+/// Glow disc `layer`'s fill (layer 0 the widest). The discs stack, so the ring between
+/// layer `k` and `k + 1` holds `GLOW_ALPHA * ((k + 1) / LAYERS)^2`: the full alpha at the
+/// face edge, a 36th of it on the outermost ring.
+pub(crate) fn glow_layer_fill(rgb: [u8; 3], latched: bool, layer: usize) -> egui::Color32 {
     let strength = GLOW_ALPHA * if latched { GLOW_DIMMED } else { 1.0 };
-    egui::Color32::from_rgb(rgb[0], rgb[1], rgb[2]).gamma_multiply(strength / GLOW_LAYERS as f32)
+    let layers = GLOW_LAYERS as f32;
+    let share = (2 * layer + 1) as f32 / (layers * layers);
+    egui::Color32::from_rgb(rgb[0], rgb[1], rgb[2]).gamma_multiply(strength * share)
+}
+
+/// Every glow disc's fill, widest first: what a test looks for.
+#[cfg(test)]
+pub(crate) fn glow_layer_fills(rgb: [u8; 3], latched: bool) -> Vec<egui::Color32> {
+    (0..GLOW_LAYERS)
+        .map(|layer| glow_layer_fill(rgb, latched, layer))
+        .collect()
 }
 
 /// The one way to draw a knob bound to an `EffectControl`: `knob_ui`

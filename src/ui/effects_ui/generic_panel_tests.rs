@@ -829,12 +829,14 @@ fn the_generic_tab_row_glows_behind_its_handle() {
     }
     let mut all = Vec::new();
     shapes.iter().for_each(|s| circles(s, &mut all));
-    let fill = crate::ui::widgets::glow_layer_fill([200, 40, 40], false);
-    let glow: Vec<usize> = (0..all.len()).filter(|&i| all[i].fill == fill).collect();
+    let fills = crate::ui::widgets::glow_layer_fills([200, 40, 40], false);
+    let glow: Vec<usize> = (0..all.len())
+        .filter(|&i| fills.contains(&all[i].fill))
+        .collect();
     assert_eq!(glow.len(), 6, "one glow of six discs");
     let centre = all[glow[0]].center;
     let handle = (glow[5] + 1..all.len())
-        .find(|&i| all[i].fill != fill && (all[i].center - centre).length() < 0.6)
+        .find(|&i| !fills.contains(&all[i].fill) && (all[i].center - centre).length() < 0.6)
         .expect("the slider handle is painted after the glow, at its centre");
     assert!(handle > glow[5]);
 }
