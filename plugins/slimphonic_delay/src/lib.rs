@@ -1,5 +1,5 @@
 //! The bundled stereo delay, a CLAP effect in Rust built on
-//! `crates/biquad`/`delay_line`/`mix_law`. Raw ABI structs come from
+//! `crates/biquad`/`delay_line`/`mix_law`/`ducker`. Raw ABI structs come from
 //! `crates/clap_abi`; the binary is committed.
 //!
 //! Rebuild after editing:
@@ -9,10 +9,11 @@
 //! Free-ms or tempo-synced time per channel, independent feedback,
 //! Ping-Pong, low/high cut on the repeats, feedback saturation
 //! (`dsp::soft_clip`), tape-style modulation (`dsp::Lfo`, channels 90°
-//! apart) and Diffusion (`dsp::Diffuser`). Ducking, Freeze and Reverse
-//! were scoped out. Every parameter is a plain atomic read fresh each
+//! apart, up to +-3 ms), Diffusion (`dsp::Diffuser`, level-neutral all-pass
+//! sections) and Ducking of the wet (`ducker::Ducker`, as the Reverb has it;
+//! the repeats keep running underneath). Freeze and Reverse were scoped out. Every parameter is a plain atomic read fresh each
 //! block; the delay lines are sized once in `activate()`. Params are
-//! declared in Time, Feedback, Filter, Character, Output order.
+//! declared in Time, Feedback, Filter, Character, Output, Ducking order.
 //!
 //! Main-thread callbacks (`state_load`, `params.*`) touch only the param
 //! atomics; the DSP state is the audio thread's alone (see `Instance`).
@@ -24,6 +25,9 @@
 
 mod dsp;
 
+#[cfg(test)]
+mod character_tests;
+
 use biquad::{Biquad, BiquadCoeffs, FilterKind, FilterParams, OnePoleSmoother, BUTTERWORTH_Q};
 use clap_abi::*;
 use clap_plugin_support::{
@@ -32,6 +36,7 @@ use clap_plugin_support::{
     INFINITE_TAIL,
 };
 use dsp::{DelayLine, Diffuser, FeedbackClip, Lfo};
+use ducker::{DuckSettings, Ducker};
 use std::ffi::{c_char, c_void, CStr};
 use waveshaping::OfflineOversampler2x;
 
@@ -82,7 +87,11 @@ const PARAM_MOD_RATE_HZ: u32 = 11;
 const PARAM_MOD_DEPTH: u32 = 12;
 const PARAM_DIFFUSION: u32 = 13;
 const PARAM_MIX: u32 = 14;
-const TOTAL_PARAM_COUNT: u32 = 15;
+// Appended after Output so existing indices and automation don't shift.
+const PARAM_DUCK_AMOUNT_DB: u32 = 15;
+const PARAM_DUCK_ATTACK_MS: u32 = 16;
+const PARAM_DUCK_RELEASE_MS: u32 = 17;
+const TOTAL_PARAM_COUNT: u32 = 18;
 
 /// Every parameter in id order: name, module, range and default, the one
 /// table `clap.params` and the initial values read.
@@ -117,14 +126,33 @@ static PARAM_SPECS: [ParamSpec; TOTAL_PARAM_COUNT as usize] = [
     ParamSpec::in_module("Character", "Mod Depth", 0.0, 100.0, 0.0),
     ParamSpec::in_module("Character", "Diffusion", 0.0, 100.0, 0.0),
     ParamSpec::in_module("Output", "Mix", 0.0, 100.0, 30.0),
+    // The Reverb's ducking, same names, ranges and defaults (`ducker`): off
+    // by default; the wet ducks while the input plays and the repeats come
+    // back, 300 ms to follow a phrase.
+    ParamSpec::in_module("Ducking", "Duck Amount", 0.0, ducker::AMOUNT_MAX_DB, 0.0),
+    ParamSpec::in_module(
+        "Ducking",
+        "Duck Attack",
+        ducker::ATTACK_MIN_MS,
+        ducker::ATTACK_MAX_MS,
+        5.0,
+    ),
+    ParamSpec::in_module(
+        "Ducking",
+        "Duck Release",
+        ducker::RELEASE_MIN_MS,
+        ducker::RELEASE_MAX_MS,
+        300.0,
+    ),
 ];
 
 // Plugin state
 
 const MAX_BLOCK_FRAMES: usize = 8192;
 /// The furthest modulation ever pushes the read position past the base
-/// time; `activate` reserves this much extra delay-line headroom.
-const MAX_MOD_DEPTH_MS: f64 = 15.0;
+/// time (Mod Depth 100 %, tape-wobble scale: more reads as a chorus, not a
+/// delay); `activate` reserves this much extra delay-line headroom.
+const MAX_MOD_DEPTH_MS: f64 = 3.0;
 /// The highest feedback actually applied regardless of the 0..100%
 /// param: staying under 1.0 keeps the loop self-limiting, while still
 /// allowing near-infinite build-ups.
@@ -226,6 +254,9 @@ struct Shared {
     mod_depth_pct: AtomicF32,
     diffusion_pct: AtomicF32,
     mix_pct: AtomicF32,
+    duck_amount_db: AtomicF32,
+    duck_attack_ms: AtomicF32,
+    duck_release_ms: AtomicF32,
     /// `clap.tail`'s answer, worked out at `activate` and by every block.
     tail: TailCell,
     /// Export runs the feedback clip 2x oversampled (`clap.render`).
@@ -244,15 +275,25 @@ impl PluginTail for Shared {
     }
 }
 
-/// The most the Diffusion's two allpasses can raise a frequency in the
-/// loop: each of these (Freeverb-style, `dsp::Allpass`) peaks at
-/// (2 + g) / (1 + g) for its feedback g of 0.5.
-const DIFFUSER_PEAK_GAIN: f64 = (2.5 / 1.5) * (2.5 / 1.5);
+/// The most the Diffusion's all-pass sections can raise a frequency in the
+/// loop: none (their magnitude is exactly flat).
+const DIFFUSER_PEAK_GAIN: f64 = 1.0;
 /// How far the input may sit over full scale, and the -120 dBFS the
 /// repeats fall to: the dB a tail falls, before the loop's own build-up.
 const TAIL_FALL_DB: f64 = 10.0 + 120.0;
 /// Room for the diffusers' own ringing and the filters'.
 const TAIL_MARGIN_S: f64 = 0.05;
+
+/// How long the longest all-pass section rings after a repeat at this
+/// Diffusion: its impulse response falls by g per section length.
+fn diffuser_ring_s(diffusion: f64) -> f64 {
+    let g = diffusion * dsp::DIFFUSER_MAX_G as f64;
+    if g <= 0.0 {
+        return 0.0;
+    }
+    let longest = dsp::DIFFUSER_SECTION_SAMPLES_44K[1] as f64 / 44_100.0;
+    longest * (1e-6f64.ln() / g.ln()).max(0.0) + longest
+}
 
 impl PluginParams for Shared {
     const COUNT: u32 = TOTAL_PARAM_COUNT;
@@ -280,6 +321,9 @@ impl PluginParams for Shared {
             PARAM_MOD_DEPTH => self.mod_depth_pct.set(value as f32),
             PARAM_DIFFUSION => self.diffusion_pct.set(value as f32),
             PARAM_MIX => self.mix_pct.set(value as f32),
+            PARAM_DUCK_AMOUNT_DB => self.duck_amount_db.set(value as f32),
+            PARAM_DUCK_ATTACK_MS => self.duck_attack_ms.set(value as f32),
+            PARAM_DUCK_RELEASE_MS => self.duck_release_ms.set(value as f32),
             _ => {}
         }
     }
@@ -301,6 +345,9 @@ impl PluginParams for Shared {
             PARAM_MOD_DEPTH => self.mod_depth_pct.get() as f64,
             PARAM_DIFFUSION => self.diffusion_pct.get() as f64,
             PARAM_MIX => self.mix_pct.get() as f64,
+            PARAM_DUCK_AMOUNT_DB => self.duck_amount_db.get() as f64,
+            PARAM_DUCK_ATTACK_MS => self.duck_attack_ms.get() as f64,
+            PARAM_DUCK_RELEASE_MS => self.duck_release_ms.get() as f64,
             _ => return None,
         })
     }
@@ -330,6 +377,9 @@ impl PluginParams for Shared {
             }
             PARAM_LOW_CUT_HZ | PARAM_HIGH_CUT_HZ => format!("{value:.0} Hz"),
             PARAM_MOD_RATE_HZ => format!("{value:.2} Hz"),
+            PARAM_DUCK_AMOUNT_DB => format!("{value:.1} dB"),
+            PARAM_DUCK_ATTACK_MS => format!("{value:.1} ms"),
+            PARAM_DUCK_RELEASE_MS => format!("{value:.0} ms"),
             _ => return None,
         })
     }
@@ -345,6 +395,8 @@ struct AudioState {
     left: Channel,
     right: Channel,
     mix_smoother: OnePoleSmoother,
+    /// Ducks the wet tap on the way to the output mix, never the lines.
+    ducker: Ducker,
     /// Which line Ping-Pong feeds the input into: 0 left, 1 right, in
     /// between while ramping (`PING_PONG_SIDE_RAMP_MS`).
     ping_pong_side: f32,
@@ -385,6 +437,7 @@ impl AudioState {
         self.right
             .feedback_smoother
             .snap((shared.feedback_r_pct.get() / 100.0).clamp(0.0, MAX_FEEDBACK));
+        self.ducker = Ducker::new(sr);
         self.ping_pong_side = ping_pong_start_side(shared);
         self.sleep_gap.forget();
     }
@@ -392,6 +445,7 @@ impl AudioState {
     fn deactivate(&mut self) {
         self.left.reset();
         self.right.reset();
+        self.ducker.reset();
         self.sleep_gap.forget();
     }
 
@@ -414,10 +468,12 @@ impl AudioState {
     /// frames (`clap.tail`): `TAIL_FALL_DB` plus what the loop builds up to
     /// (1 / (1 - g) under a steady input) at the loop's gain per repeat,
     /// one longest delay each, and one more for the first. The loop gain is
-    /// the larger Feedback (where it is gliding to, or from) times the most
-    /// Diffusion can raise a frequency; at 1 or more the tail is infinite
-    /// (the soft clip keeps such a loop ringing). The filters and the soft
-    /// clip only ever take gain away.
+    /// the larger Feedback (where it is gliding to, or from) times
+    /// `DIFFUSER_PEAK_GAIN` (1: the diffuser is level-neutral); at 1 or more
+    /// the tail is infinite (the soft clip keeps such a loop ringing). The
+    /// filters, the soft clip and the ducker only ever take gain away. The
+    /// diffuser's sections ring on after each repeat, so the margin adds
+    /// their fall to -120 dBFS at the current Diffusion.
     fn tail(&self, shared: &Shared) -> u32 {
         let sr = self.sample_rate;
         let longest = |c: &Channel| c.time_smoother.value().max(c.time_smoother.target()) as f64;
@@ -437,7 +493,10 @@ impl AudioState {
         }
         let build_up_db = -20.0 * (1.0 - loop_gain).log10();
         match passes_to_fall(loop_gain, TAIL_FALL_DB + build_up_db) {
-            Some(passes) => tail_frames((passes + 1) as f64 * delay_s + TAIL_MARGIN_S, sr),
+            Some(passes) => tail_frames(
+                (passes + 1) as f64 * delay_s + TAIL_MARGIN_S + diffuser_ring_s(diffusion),
+                sr,
+            ),
             None => INFINITE_TAIL,
         }
     }
@@ -563,6 +622,24 @@ impl AudioState {
         } else {
             0.0
         };
+        // The diffuser delays every repeat by its sections' lengths (the
+        // centre of its smear, at any Diffusion); read that much earlier.
+        let loop_latency = clip_latency + Diffuser::latency_samples(sr) as f32;
+        let duck = DuckSettings {
+            amount_db: shared
+                .duck_amount_db
+                .get()
+                .clamp(0.0, ducker::AMOUNT_MAX_DB as f32),
+            attack_ms: shared
+                .duck_attack_ms
+                .get()
+                .clamp(ducker::ATTACK_MIN_MS as f32, ducker::ATTACK_MAX_MS as f32),
+            release_ms: shared
+                .duck_release_ms
+                .get()
+                .clamp(ducker::RELEASE_MIN_MS as f32, ducker::RELEASE_MAX_MS as f32),
+        };
+        let duck_ms_to_ticks = Ducker::ms_to_ticks(sr);
 
         let n = in_l.len().min(in_r.len()).min(out_l.len()).min(out_r.len());
         for i in 0..n {
@@ -577,11 +654,12 @@ impl AudioState {
             let lfo_l = self.left.lfo.tick(mod_rate_hz, sr);
             let lfo_r = self.right.lfo.tick(mod_rate_hz, sr);
             // A floor well above 0: a delay crushed to ~0 by modulation reads
-            // as a comb filter, not a delay. The oversampler's latency is in
-            // the loop, so the line is read that much early and every repeat
-            // still lands on its time.
-            let eff_delay_l = (base_delay_l + lfo_l * mod_depth_samples - clip_latency).max(4.0);
-            let eff_delay_r = (base_delay_r + lfo_r * mod_depth_samples - clip_latency).max(4.0);
+            // as a comb filter, not a delay. The diffuser's and the
+            // oversampler's latency is in the loop, so the line is read that
+            // much early and every repeat still lands on its time (a Time
+            // under that latency plus the floor cannot, and lands later).
+            let eff_delay_l = (base_delay_l + lfo_l * mod_depth_samples - loop_latency).max(4.0);
+            let eff_delay_r = (base_delay_r + lfo_r * mod_depth_samples - loop_latency).max(4.0);
 
             let raw_l = self.left.delay.read(eff_delay_l);
             let raw_r = self.right.delay.read(eff_delay_r);
@@ -623,8 +701,13 @@ impl AudioState {
             // dips both signals to half at 50%.
             let mix = self.mix_smoother.tick();
             let (dry_gain, wet_gain) = mix_law::dry_wet_gains(mix);
-            out_l[i] = in_l[i] * dry_gain + tap_l * wet_gain;
-            out_r[i] = in_r[i] * dry_gain + tap_r * wet_gain;
+            // Only the wet tap is ducked: the lines keep running, so the
+            // repeats are back when the input stops.
+            let duck_gain = self
+                .ducker
+                .next_gain(in_l[i], in_r[i], duck, duck_ms_to_ticks);
+            out_l[i] = in_l[i] * dry_gain + tap_l * wet_gain * duck_gain;
+            out_r[i] = in_r[i] * dry_gain + tap_r * wet_gain * duck_gain;
         }
     }
 }
@@ -655,6 +738,9 @@ fn new_instance(host: *const ClapHost) -> Plugin {
             mod_depth_pct: default(PARAM_MOD_DEPTH),
             diffusion_pct: default(PARAM_DIFFUSION),
             mix_pct: default(PARAM_MIX),
+            duck_amount_db: default(PARAM_DUCK_AMOUNT_DB),
+            duck_attack_ms: default(PARAM_DUCK_ATTACK_MS),
+            duck_release_ms: default(PARAM_DUCK_RELEASE_MS),
             tail: TailCell::default(),
             render: RenderMode::default(),
         },
@@ -665,6 +751,7 @@ fn new_instance(host: *const ClapHost) -> Plugin {
             left: Channel::new(sample_rate, 0.0),
             right: Channel::new(sample_rate, std::f32::consts::FRAC_PI_2),
             mix_smoother: OnePoleSmoother::new(0.0, MIX_SMOOTH_MS, sample_rate),
+            ducker: Ducker::new(sample_rate),
             ping_pong_side: 0.0,
             sleep_gap: SleepGap::default(),
             snap_glides: false,
@@ -1297,8 +1384,7 @@ mod tests {
     /// `clap.tail` covers the repeats: after a full-scale noise burst,
     /// the output falls under -120 dBFS for good before the reported tail
     /// ends, gaps between repeats and all; with Ping-Pong and unequal
-    /// times, and with Diffusion raising the loop. A loop that can't fall
-    /// (Diffusion at full with the most Feedback) reports an infinite tail.
+    /// times, and with Diffusion on (it smears the repeats, never raises them).
     #[test]
     fn the_reported_tail_covers_the_repeats() {
         const RATE: f64 = 48_000.0;
@@ -1350,10 +1436,12 @@ mod tests {
                 "{params:?}: loud until {last_loud}, tail {tail}"
             );
         }
+        // The diffuser is level-neutral and Feedback stops at 0.98, so no
+        // setting makes the loop gain reach 1: the tail is long but finite.
         let mut inst =
             instance_with_params(RATE, &[(PARAM_FEEDBACK_L, 100.0), (PARAM_DIFFUSION, 100.0)]);
         let (shared, audio) = inst.0.parts_mut();
-        assert_eq!(audio.tail(shared), INFINITE_TAIL);
+        assert!(audio.tail(shared) < INFINITE_TAIL);
     }
 
     /// A sleeping delay woken by a Time change alone processes a block or
@@ -1425,6 +1513,9 @@ mod thread_safety_tests {
 mod playback_identity_tests {
     use super::*;
 
+    /// Pinned by a checksum: the oversampler left playback as it was. Retaken
+    /// when the diffuser became level-neutral all-pass sections and Drive and
+    /// Mod Depth lost range (the plugin's sound changed on purpose).
     #[test]
     fn the_playback_output_is_bit_identical_to_the_one_before_oversampling_existed() {
         let mut inst = PluginInstance::new();
@@ -1455,7 +1546,7 @@ mod playback_identity_tests {
         let hash = l.iter().chain(&r).fold(0xcbf2_9ce4_8422_2325u64, |h, v| {
             (h ^ v.to_bits() as u64).wrapping_mul(0x100_0000_01b3)
         });
-        assert_eq!(hash, 0x7e8f_f4bc_f36d_5f36);
+        assert_eq!(hash, 0x965d_3466_3485_89ed);
     }
 }
 

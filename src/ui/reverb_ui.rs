@@ -92,11 +92,12 @@ const SHIMMER_KNOB: Knob = knob("Shimmer", "Shimmer", "shimmer", PERCENT_FORMAT)
 
 /// Predelay starts at 0 ms: the ease-in time taper, so short predelays get room.
 const PREDELAY_FORMAT: KnobFormat = ms_time_format(0, 0.0);
-const DUCK_ATTACK_FORMAT: KnobFormat = KnobFormat::LogRaw {
+/// Shared with the Delay's Output pane (`delay_ui.rs`).
+pub(super) const DUCK_ATTACK_FORMAT: KnobFormat = KnobFormat::LogRaw {
     decimals: 1,
     suffix: " ms",
 };
-const DUCK_RELEASE_FORMAT: KnobFormat = KnobFormat::LogRaw {
+pub(super) const DUCK_RELEASE_FORMAT: KnobFormat = KnobFormat::LogRaw {
     decimals: 0,
     suffix: " ms",
 };

@@ -3,10 +3,11 @@
 
 pub use delay_line::{DelayLine, Lfo};
 
-/// A Freeverb-style allpass section, "allpass" by heritage rather than
-/// the textbook definition: stable (`feedback < 1`) and phase-smearing,
-/// just without an exactly flat magnitude response. `feedback` is a
-/// per-call parameter so [`Diffuser`] can reuse one value.
+/// A Schroeder all-pass section, `y[n] = -g x[n] + x[n-D] + g y[n-D]`:
+/// exactly flat in magnitude at every frequency (for `|g| < 1`), so it
+/// smears a repeat's transient without boosting or ringing any band.
+/// Stored in the one-buffer form `w[n] = x[n] + g w[n-D]`,
+/// `y[n] = -g w[n] + w[n-D]`.
 struct Allpass {
     buffer: Vec<f32>,
     index: usize,
@@ -20,12 +21,12 @@ impl Allpass {
         }
     }
 
-    fn process(&mut self, input: f32, feedback: f32) -> f32 {
+    fn process(&mut self, input: f32, g: f32) -> f32 {
         let delayed = self.buffer[self.index];
-        let output = -input + delayed;
-        self.buffer[self.index] = input + delayed * feedback;
+        let w = input + g * delayed;
+        self.buffer[self.index] = w;
         self.index = (self.index + 1) % self.buffer.len();
-        output
+        delayed - g * w
     }
 
     fn reset(&mut self) {
@@ -34,13 +35,18 @@ impl Allpass {
     }
 }
 
-/// The fixed allpass feedback both `Diffuser` stages use.
-const DIFFUSER_ALLPASS_FEEDBACK: f32 = 0.5;
+/// The all-pass coefficient at Diffusion 100 %: past ~0.7 a section's
+/// impulse response rings longer than it smears.
+pub const DIFFUSER_MAX_G: f32 = 0.7;
+/// The two sections' lengths at 44.1 kHz, scaled to the real rate; mutually
+/// prime-ish so they don't reinforce into a resonance.
+pub const DIFFUSER_SECTION_SAMPLES_44K: [f32; 2] = [53.0, 89.0];
 
-/// Two cascaded [`Allpass`] stages, the Diffusion control: `process`
-/// blends between dry and the fully smeared cascade. Tap lengths are
-/// mutually prime-ish so the stages don't reinforce into a resonance,
-/// scaled to the real sample rate.
+/// Two cascaded Schroeder [`Allpass`] sections, the Diffusion control:
+/// the knob sets the coefficient g from 0 (each section a plain delay of
+/// its length) to `DIFFUSER_MAX_G`. The magnitude is flat at every
+/// amount; the cascade always delays by [`Diffuser::latency_samples`],
+/// which the caller reads the line earlier by.
 pub struct Diffuser {
     stage1: Allpass,
     stage2: Allpass,
@@ -48,20 +54,27 @@ pub struct Diffuser {
 
 impl Diffuser {
     pub fn new(sample_rate: f32) -> Self {
-        let scale = sample_rate / 44_100.0;
+        let lens = Self::section_lengths(sample_rate);
         Self {
-            stage1: Allpass::new(((113.0 * scale) as usize).max(1)),
-            stage2: Allpass::new(((191.0 * scale) as usize).max(1)),
+            stage1: Allpass::new(lens[0]),
+            stage2: Allpass::new(lens[1]),
         }
     }
 
+    fn section_lengths(sample_rate: f32) -> [usize; 2] {
+        let scale = sample_rate / 44_100.0;
+        DIFFUSER_SECTION_SAMPLES_44K.map(|n| ((n * scale) as usize).max(1))
+    }
+
+    /// The constant delay the cascade adds at any amount (the sum of the
+    /// section lengths); the all-pass tail after it is the smear.
+    pub fn latency_samples(sample_rate: f32) -> usize {
+        Self::section_lengths(sample_rate).iter().sum()
+    }
+
     pub fn process(&mut self, input: f32, amount: f32) -> f32 {
-        let diffused = self.stage2.process(
-            self.stage1.process(input, DIFFUSER_ALLPASS_FEEDBACK),
-            DIFFUSER_ALLPASS_FEEDBACK,
-        );
-        let amount = amount.clamp(0.0, 1.0);
-        input * (1.0 - amount) + diffused * amount
+        let g = amount.clamp(0.0, 1.0) * DIFFUSER_MAX_G;
+        self.stage2.process(self.stage1.process(input, g), g)
     }
 
     pub fn reset(&mut self) {
@@ -71,12 +84,12 @@ impl Diffuser {
 }
 
 /// The highest pre-gain [`soft_clip`] drives `tanh` with at full drive.
-const MAX_DRIVE_PRE_GAIN: f32 = 6.0;
+pub const MAX_DRIVE_PRE_GAIN: f32 = 3.0;
 
 /// Feedback-path saturation: a `tanh` soft clip pre-gained by `drive`,
 /// then makeup-gained back down by `1 / pre_gain`. Without the makeup a
 /// quiet signal runs through tanh's linear region scaled up by the full
-/// pre-gain (up to ~15.6dB), which read as "Drive just makes everything
+/// pre-gain (up to ~9.5 dB at x3), which read as "Drive just makes everything
 /// louder". Dividing by the raw `pre_gain` (not `tanh(pre_gain)`, an
 /// earlier attempt that let the output exceed unity at low drive) keeps
 /// the range inside `[-1, 1]`, so the loop stays self-limiting.
@@ -158,43 +171,107 @@ mod tests {
     use super::*;
 
     #[test]
-    fn diffuser_at_zero_amount_is_a_clean_passthrough() {
+    fn diffuser_at_zero_amount_is_a_pure_delay_of_its_latency() {
         let mut d = Diffuser::new(44_100.0);
-        for i in 0..500 {
-            let x = (i as f32 * 0.037).sin();
-            assert!(
-                (d.process(x, 0.0) - x).abs() < 1e-5,
-                "0% diffusion should pass the input through unchanged, sample {i}"
-            );
+        let latency = Diffuser::latency_samples(44_100.0);
+        assert_eq!(latency, 53 + 89);
+        let input: Vec<f32> = (0..2000).map(|i| (i as f32 * 0.037).sin()).collect();
+        for (i, &x) in input.iter().enumerate() {
+            let y = d.process(x, 0.0);
+            let expected = if i >= latency {
+                input[i - latency]
+            } else {
+                0.0
+            };
+            assert!((y - expected).abs() < 1e-6, "sample {i}: {y} vs {expected}");
         }
     }
 
-    #[test]
-    fn diffuser_at_full_amount_settles_and_does_not_diverge() {
-        // The cascade's magnitude response isn't flat, so a steady tone can
-        // settle at some gain other than 1.0; a bug would be that level
-        // creeping up. Settling takes thousands of samples, so compare two
-        // equal windows after a long run.
+    /// The cascade's impulse response, `len` samples.
+    fn impulse_response(amount: f32, len: usize) -> Vec<f32> {
         let mut d = Diffuser::new(44_100.0);
-        let tone = |i: i32| (i as f32 * 0.037).sin();
-        for i in 0..20_000 {
-            d.process(tone(i), 1.0);
-        }
-        let mut window_peak = |range: std::ops::Range<i32>| {
-            range
-                .map(|i| d.process(tone(i), 1.0).abs())
-                .fold(0.0f32, f32::max)
+        (0..len)
+            .map(|i| d.process(if i == 0 { 1.0 } else { 0.0 }, amount))
+            .collect()
+    }
+
+    /// White noise through the diffuser alone keeps its level, and the
+    /// magnitude response (the DFT of the impulse response) stays at 0 dB
+    /// in every band: nothing peaks, so nothing boosts or rings in the loop.
+    #[test]
+    fn the_diffuser_is_level_neutral_at_every_amount() {
+        let noise: Vec<f32> = {
+            let mut x = 12345u32;
+            (0..200_000)
+                .map(|_| {
+                    x = x.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                    (x >> 8) as f32 / (1u32 << 24) as f32 * 2.0 - 1.0
+                })
+                .collect()
         };
-        let settled_peak_a = window_peak(20_000..25_000);
-        let settled_peak_b = window_peak(25_000..30_000);
-        assert!(
-            settled_peak_a.is_finite() && settled_peak_b.is_finite(),
-            "diffuser output should never become non-finite"
-        );
-        assert!(
-            (settled_peak_b - settled_peak_a).abs() <= 0.05,
-            "two equal-length windows well after settling should read the same steady-state peak if this is actually stable, not still growing: {settled_peak_a} vs {settled_peak_b}"
-        );
+        let rms = |v: &[f32]| (v.iter().map(|s| s * s).sum::<f32>() / v.len() as f32).sqrt();
+        for amount in [0.0f32, 0.25, 0.5, 0.75, 1.0] {
+            let mut d = Diffuser::new(44_100.0);
+            let out: Vec<f32> = noise.iter().map(|&x| d.process(x, amount)).collect();
+            let ratio_db = 20.0 * (rms(&out[10_000..]) / rms(&noise[10_000..])).log10();
+            assert!(ratio_db.abs() < 0.3, "amount {amount}: {ratio_db} dB");
+
+            // 0.7^(len / 89) is far below -120 dB at this length.
+            let ir = impulse_response(amount, 24_000);
+            for k in 1..200 {
+                let w = std::f64::consts::PI * k as f64 / 200.0;
+                let (mut re, mut im) = (0.0f64, 0.0f64);
+                for (n, &h) in ir.iter().enumerate() {
+                    re += h as f64 * (w * n as f64).cos();
+                    im -= h as f64 * (w * n as f64).sin();
+                }
+                let db = 10.0 * (re * re + im * im).log10();
+                assert!(db.abs() < 0.05, "amount {amount}, bin {k}: {db} dB");
+            }
+        }
+    }
+
+    /// An all-pass of order D has a mean group delay of exactly D over the
+    /// band, so the energy-weighted centre of the impulse response sits at
+    /// the summed section lengths whatever g is: reading the line that much
+    /// earlier puts the repeat's centre of mass on its time.
+    #[test]
+    fn the_diffused_energy_is_centred_on_the_latency_at_every_amount() {
+        let latency = Diffuser::latency_samples(44_100.0) as f64;
+        for amount in [0.0f32, 0.3, 0.6, 1.0] {
+            let ir = impulse_response(amount, 30_000);
+            let energy: f64 = ir.iter().map(|&v| (v as f64).powi(2)).sum();
+            assert!((energy - 1.0).abs() < 1e-3, "{energy}");
+            let centre: f64 = ir
+                .iter()
+                .enumerate()
+                .map(|(n, &v)| n as f64 * (v as f64).powi(2))
+                .sum::<f64>()
+                / energy;
+            assert!(
+                (centre - latency).abs() < 0.02 * latency,
+                "amount {amount}: centre {centre} vs {latency}"
+            );
+        }
+        // And it does smear: at full amount the energy spreads wide.
+        let ir = impulse_response(1.0, 30_000);
+        let late: f32 = ir[Diffuser::latency_samples(44_100.0) + 100..]
+            .iter()
+            .map(|v| v * v)
+            .sum();
+        assert!(late > 0.05, "{late}");
+    }
+
+    #[test]
+    fn drive_tops_out_at_three_times_pre_gain() {
+        assert_eq!(MAX_DRIVE_PRE_GAIN, 3.0);
+        assert_eq!(pre_gain(1.0), 3.0);
+        assert_eq!(pre_gain(0.0), 1.0);
+        // A small signal at full drive is lifted into tanh by exactly the
+        // pre-gain and divided back: unity, with the 3x only in the curve.
+        assert!((soft_clip(0.01, 1.0) - 0.01).abs() < 1e-4);
+        // A large one clips at 1/3 instead of 1/6.
+        assert!((soft_clip(10.0, 1.0) - 1.0 / 3.0).abs() < 1e-3);
     }
 
     #[test]

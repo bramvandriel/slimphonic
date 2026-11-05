@@ -15,6 +15,7 @@ biquad = { path = "../../crates/biquad" }
 clap_abi = { path = "../../crates/clap_abi" }
 clap_plugin_support = { path = "../../crates/clap_plugin_support" }
 delay_line = { path = "../../crates/delay_line" }
+ducker = { path = "../../crates/ducker" }
 mix_law = { path = "../../crates/mix_law" }
 waveshaping = { path = "../../crates/waveshaping" }
 
