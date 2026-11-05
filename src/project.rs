@@ -223,6 +223,9 @@ pub struct GrooveboxData {
     pub rows: u8,
     pub selected: u8,
     pub slots: Vec<GrooveSlotData>,
+    /// The baked clip's name; absent means the track's name.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub name: String,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -249,6 +252,7 @@ pub(crate) fn groovebox_to_data(g: &crate::midi_generator::groovebox::Groovebox)
         length: g.length,
         rows: g.rows,
         selected: g.selected as u8,
+        name: g.name.clone(),
         slots: g
             .slots
             .iter()
@@ -281,6 +285,7 @@ pub(crate) fn groovebox_from_data(
 ) -> crate::midi_generator::groovebox::Groovebox {
     use crate::midi_generator::groovebox::{self as gb, Groovebox, MAX_ROWS, SLOTS};
     let mut g = Groovebox::new(ts);
+    g.name = d.name.trim().to_string();
     g.rows = clamp_groove(i32::from(d.rows), 1, MAX_ROWS as i32, "row count", warnings) as u8;
     g.selected =
         clamp_groove(i32::from(d.selected), 0, SLOTS as i32 - 1, "slot", warnings) as usize;

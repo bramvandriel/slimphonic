@@ -74,6 +74,9 @@ pub(crate) struct GrooveboxOutput {
     pub(crate) drag_resolved: bool,
     /// The panel's whole size, for the window to fit.
     pub(crate) size: egui::Vec2,
+    /// The header's undo or redo button was clicked: the window takes the step as its
+    /// Ctrl+Z / Ctrl+Y do.
+    pub(crate) history_step: Option<crate::edit_history::UndoStep>,
 }
 
 /// What the panel reads besides the plugin and the pattern.
@@ -87,6 +90,11 @@ pub(crate) struct GrooveboxCtx<'a> {
     pub(crate) play: Option<(f32, usize)>,
     pub(crate) app_drag: Option<AppDrag<'a>>,
     pub(crate) preset_host: Option<&'a dyn super::preset_ui::PresetHost>,
+    /// The track's name: what the header's Name field shows while the pattern has none.
+    pub(crate) track_name: &'a str,
+    /// What the window's undo and redo (both histories) can do now.
+    pub(crate) can_undo: bool,
+    pub(crate) can_redo: bool,
 }
 
 /// The working copy and the edits made to it this frame.
@@ -318,6 +326,7 @@ pub(crate) fn draw_panel(
         let length = usize::from(groovebox.length).clamp(1, MAX_STEPS);
         let cols = Columns::new(ui, length, ctx.meter);
         let left = ui.cursor().min.x;
+        header_row(ui, &mut out, handle, &cols, &mut ed, &ctx, salt);
         top_bar(ui, &mut out, handle, track, &cols, &mut ed, &ctx, salt);
 
         let selected_id = egui::Id::new(("groovebox_selected_pad", salt));
@@ -449,6 +458,102 @@ pub(crate) fn draw_panel(
         out.edit = Some((ed.working, gesture));
     }
     out
+}
+
+/// The header row, as the automation clip editor's: the baked clip's Name and the undo/redo
+/// buttons on the left, the kit bus's Glue, Transients and Warmth knobs (unlabelled) right
+/// to the panel's edge, then a separator. One line: every element sits in a cell as tall
+/// as the knob and is centred in it (lesson 26).
+fn header_row(
+    ui: &mut egui::Ui,
+    out: &mut GrooveboxOutput,
+    handle: &Arc<InstrumentHandle>,
+    cols: &Columns,
+    ed: &mut Editor,
+    ctx: &GrooveboxCtx<'_>,
+    salt: usize,
+) {
+    use super::drumkit_ui::{
+        GLUE_PARAM_ID, TRANSIENTS_FORMAT, TRANSIENTS_PARAM_ID, WARMTH_PARAM_ID,
+    };
+    let width = cols.width();
+    let height = KnobSize::M.px().max(ui.spacing().interact_size.y);
+    let centred = egui::Layout::left_to_right(egui::Align::Center);
+    ui.allocate_ui_with_layout(egui::vec2(width, height), centred, |ui| {
+        ui.set_min_size(egui::vec2(width, height));
+        let _label = ui.label("Name");
+        let shown = match ed.working.name.as_str() {
+            "" => ctx.track_name,
+            named => named,
+        };
+        let renamed = super::automation_ui::name_field(ui, salt as u64, shown);
+        if let Some(name) = renamed {
+            // The track's own name is the default: typing it back makes the name empty.
+            let name = if name == ctx.track_name {
+                String::new()
+            } else {
+                name
+            };
+            ed.change(GestureEdge::Instant, |g| g.name = name);
+        }
+        let keys = false; // the window's Ctrl+Z already answers
+        out.history_step = super::widgets::undo_redo_request(ui, ctx.can_undo, ctx.can_redo, keys);
+        #[cfg(test)]
+        {
+            test_geometry::note(ui.ctx(), "header:label".to_string(), _label.rect);
+            let name_rect = ui
+                .ctx()
+                .read_response(super::automation_ui::name_field_id(salt as u64))
+                .map_or(egui::Rect::NOTHING, |r| r.rect);
+            test_geometry::note(ui.ctx(), "header:name".to_string(), name_rect);
+        }
+        let knobs = 3.0 * KnobSize::M.px() + 2.0 * GAP;
+        let at = ui.max_rect().right() - knobs - ui.cursor().min.x;
+        if at > 0.0 {
+            ui.add_space(at);
+        }
+        let controls = &handle.controls;
+        let bus_knob = |ui: &mut egui::Ui, what: &str, index: usize, format, help: &str| {
+            let _knob = knob_control_ui(
+                ui,
+                egui::Id::new(("groovebox_bus_knob", what, salt)),
+                &controls[index],
+                KnobSize::M,
+                format,
+            )
+            .on_hover_text(help);
+            #[cfg(test)]
+            test_geometry::note(ui.ctx(), format!("header:{what}"), _knob.rect);
+        };
+        bus_knob(
+            ui,
+            "glue",
+            GLUE_PARAM_ID,
+            KnobFormat::Percent {
+                hundred_percent_at: controls[GLUE_PARAM_ID].max(),
+            },
+            "Glue: the kit bus's compressor, which holds the pads together",
+        );
+        bus_knob(
+            ui,
+            "transients",
+            TRANSIENTS_PARAM_ID,
+            TRANSIENTS_FORMAT,
+            super::drumkit_ui::TRANSIENTS_HELP,
+        );
+        bus_knob(
+            ui,
+            "warmth",
+            WARMTH_PARAM_ID,
+            super::widgets::percent_of_control(&controls[WARMTH_PARAM_ID]),
+            super::widgets::WARMTH_HELP,
+        );
+    });
+    // Held to the panel's width: a separator spans whatever the row offers.
+    ui.scope(|ui| {
+        ui.set_max_width(width);
+        ui.separator();
+    });
 }
 
 /// The bar: the kit presets with "Browse" over the sound and timing blocks,
@@ -1399,6 +1504,9 @@ pub(crate) fn measure_panel_size(groovebox: &Groovebox, meter: TimeSignature) ->
                     play: None,
                     app_drag: None,
                     preset_host: None,
+                    track_name: "",
+                    can_undo: false,
+                    can_redo: false,
                 };
                 size = draw_panel(ui, &handle, &track, groovebox, panel).size;
             });

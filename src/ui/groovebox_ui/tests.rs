@@ -3,6 +3,8 @@
 
 use super::test_geometry::get;
 use super::*;
+use crate::app_groovebox::UndoLane;
+use crate::edit_history::UndoStep;
 use crate::live_events::LiveEvent;
 use crate::midi_generator::groovebox::FIRST_PAD_NOTE;
 use crate::SlimphonicApp;
@@ -17,6 +19,8 @@ struct Window {
     app_drag: Option<(std::path::PathBuf, egui::Pos2, bool)>,
     /// The last frame's shape count and tessellated vertex count.
     painted: (usize, usize),
+    /// Every text the last frame drew, with where.
+    text_at: Vec<(String, egui::Rect)>,
 }
 
 impl Window {
@@ -33,6 +37,7 @@ impl Window {
             playing: false,
             app_drag: None,
             painted: (0, 0),
+            text_at: Vec::new(),
         };
         window.plain(Vec::new());
         window
@@ -56,6 +61,18 @@ impl Window {
         let playing = self.playing;
         let app_drag = self.app_drag.clone();
         let mut out = GrooveboxOutput::default();
+        // The editor window's undo, as `instrument_window` keeps it.
+        let (can_undo, can_redo) = {
+            let track = &mut self.app.tracks[self.idx];
+            track.view.param_undo.bind(&handle.controls);
+            (
+                track.view.param_undo.can_undo() || track.groovebox_lanes.can(UndoStep::Undo),
+                track.view.param_undo.can_redo() || track.groovebox_lanes.can(UndoStep::Redo),
+            )
+        };
+        let track_name = self.app.tracks[self.idx].name.clone();
+        let values_before = crate::param_undo::ParamUndo::snapshot(&handle.controls);
+        let pushed_before = self.app.tracks[self.idx].view.param_undo.pushed();
         let full = self.ctx.run(input, |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
                 let panel = GrooveboxCtx {
@@ -69,6 +86,9 @@ impl Window {
                         released: *released,
                     }),
                     preset_host: None,
+                    track_name: &track_name,
+                    can_undo,
+                    can_redo,
                 };
                 out = draw_panel(ui, &handle, &engine, &pattern, panel);
             });
@@ -79,6 +99,17 @@ impl Window {
                 _ => 1,
             }
         }
+        self.text_at = full
+            .shapes
+            .iter()
+            .filter_map(|clipped| match &clipped.shape {
+                egui::Shape::Text(text) => Some((
+                    text.galley.text().to_string(),
+                    egui::Rect::from_min_size(text.pos, text.galley.size()),
+                )),
+                _ => None,
+            })
+            .collect();
         let shapes = full.shapes.iter().map(|s| count(&s.shape)).sum();
         let vertices = self
             .ctx
@@ -91,6 +122,28 @@ impl Window {
             .sum();
         self.painted = (shapes, vertices);
         let id = self.app.tracks[self.idx].id;
+        let track = &mut self.app.tracks[self.idx];
+        track.view.param_undo.observe(
+            &values_before,
+            &handle.controls,
+            crate::param_undo::GestureInput::from_ctx(&self.ctx),
+        );
+        if track.view.param_undo.pushed() > pushed_before {
+            track.groovebox_lanes.record(UndoLane::Params);
+        }
+        let mut pattern_step = None;
+        if let Some(step) = out.history_step {
+            pattern_step = crate::app_groovebox::take_window_step(
+                step,
+                Some(&mut track.groovebox_lanes),
+                &mut track.view.param_undo,
+                &handle.controls,
+                &NoState,
+            );
+        }
+        if let Some(step) = pattern_step {
+            self.app.step_groovebox_pattern(id, step);
+        }
         self.app.apply_groovebox_output(id, out);
     }
 
@@ -113,6 +166,37 @@ impl Window {
             self.plain(vec![egui::Event::PointerMoved(at)]);
         }
         self.plain(vec![button(false, to)]);
+        self.plain(Vec::new());
+    }
+
+    fn text_rect(&self, text: &str) -> egui::Rect {
+        self.text_at
+            .iter()
+            .find(|(t, _)| t == text)
+            .unwrap_or_else(|| panic!("no {text:?} drawn: {:?}", self.text_at))
+            .1
+    }
+
+    /// Clicks the name field, replaces its text with `name` and presses Enter.
+    fn type_name(&mut self, name: &str) {
+        let at = self.rect("header:name").center();
+        self.click(at);
+        let key = |key, pressed, modifiers| egui::Event::Key {
+            key,
+            physical_key: Some(key),
+            pressed,
+            repeat: false,
+            modifiers,
+        };
+        self.plain(vec![
+            key(egui::Key::A, true, egui::Modifiers::COMMAND),
+            key(egui::Key::A, false, egui::Modifiers::COMMAND),
+        ]);
+        self.plain(vec![egui::Event::Text(name.to_string())]);
+        self.plain(vec![
+            key(egui::Key::Enter, true, egui::Modifiers::NONE),
+            key(egui::Key::Enter, false, egui::Modifiers::NONE),
+        ]);
         self.plain(Vec::new());
     }
 
@@ -142,6 +226,18 @@ impl Window {
                 _ => None,
             })
             .collect()
+    }
+}
+
+/// A plugin whose state undo never needs: the knob steps here restore values only.
+struct NoState;
+
+impl crate::param_undo::StateAccess for NoState {
+    fn save_state(&self) -> Option<Vec<u8>> {
+        None
+    }
+    fn load_state(&self, _bytes: &[u8]) -> bool {
+        false
     }
 }
 
@@ -250,7 +346,7 @@ fn bake_midi_adds_the_slot_as_a_library_clip() {
     let bake = w.rect("bake").center();
     w.click(bake);
     assert_eq!(w.app.midi_library.len(), before + 1);
-    assert_eq!(w.app.midi_library.last().unwrap().name, "Groovebox A 1");
+    assert_eq!(w.app.midi_library.last().unwrap().name, "Beat");
 }
 
 #[test]
@@ -712,4 +808,134 @@ fn row_i_plays_pad_i_on_the_key_the_kit_put_it() {
     );
     let notes = w.app.render_groovebox(w.idx, 0).notes;
     assert_eq!(notes.iter().map(|n| n.note).collect::<Vec<_>>(), [26]);
+}
+
+#[test]
+fn the_header_row_has_name_undo_redo_and_three_bus_knobs_on_one_centre() {
+    let w = Window::new();
+    let (name, glue, transients, warmth) = (
+        w.rect("header:name"),
+        w.rect("header:glue"),
+        w.rect("header:transients"),
+        w.rect("header:warmth"),
+    );
+    let (label, undo, redo) = (
+        w.text_rect("Name"),
+        w.text_rect(crate::ui::icons::UNDO),
+        w.text_rect(crate::ui::icons::REDO),
+    );
+    let centres = [
+        label.center().y,
+        name.center().y,
+        undo.center().y,
+        redo.center().y,
+        glue.center().y,
+        transients.center().y,
+        warmth.center().y,
+    ];
+    for c in centres {
+        // A text galley sits on the pixel grid: up to a pixel off its widget's centre.
+        assert!((c - centres[4]).abs() <= 1.0, "centres {centres:?}");
+    }
+    assert!(
+        label.right() < name.left() && name.right() < undo.left() && undo.right() < redo.left(),
+        "Name, its field, then undo and redo"
+    );
+    assert!(
+        redo.right() < glue.left()
+            && glue.right() < transients.left()
+            && transients.right() < warmth.left(),
+        "the bus knobs follow, in the bus's signal order"
+    );
+    assert!(
+        (warmth.right() - w.rect("row0").right()).abs() <= 1.0,
+        "and end at the panel's right edge"
+    );
+    assert!(
+        w.rect("bar").top() > glue.bottom(),
+        "the header is above the top bar"
+    );
+}
+
+#[test]
+fn the_undo_button_does_what_ctrl_z_does_in_the_groovebox() {
+    let mut w = Window::new();
+    let handle = w.app.tracks[w.idx].slot.handle().unwrap().clone();
+    let volume = || handle.controls[0].value.get();
+    let before = volume();
+    let at = w.step(0, 4);
+    w.click(at);
+    let knob = w.rect("ctl0").center();
+    w.drag(knob, knob - egui::vec2(0.0, 30.0), 8);
+    assert_ne!(volume(), before, "the knob turned");
+    assert_eq!(w.groovebox().pattern().rows[0].steps[4], 100);
+
+    let undo = w.text_rect(crate::ui::icons::UNDO).center();
+    let redo = w.text_rect(crate::ui::icons::REDO).center();
+    w.click(undo);
+    assert_eq!(volume(), before, "the newest edit, the knob, goes first");
+    assert_eq!(w.groovebox().pattern().rows[0].steps[4], 100);
+    w.click(undo);
+    assert_eq!(w.groovebox().pattern().rows[0].steps[4], 0, "then the step");
+    w.click(redo);
+    assert_eq!(w.groovebox().pattern().rows[0].steps[4], 100);
+    w.click(redo);
+    assert_ne!(volume(), before, "and the knob again");
+}
+
+#[test]
+fn baking_names_the_clip_from_the_header_name_made_unique() {
+    let mut w = Window::new();
+    let at = w.step(0, 0);
+    w.click(at);
+    let bake = w.rect("bake").center();
+    w.click(bake);
+    assert_eq!(
+        w.app.midi_library.last().unwrap().name,
+        "Beat",
+        "the track's name until one is typed"
+    );
+    w.type_name("Four on the floor");
+    assert_eq!(w.groovebox().name, "Four on the floor");
+    w.click(bake);
+    w.click(bake);
+    let names: Vec<&str> = w.app.midi_library.iter().map(|c| c.name.as_str()).collect();
+    assert_eq!(
+        &names[names.len() - 2..],
+        ["Four on the floor", "Four on the floor 1"],
+        "{names:?}"
+    );
+}
+
+#[test]
+fn the_bus_knobs_drive_the_kits_glue_transients_and_warmth() {
+    use crate::ui::drumkit_ui::{GLUE_PARAM_ID, TRANSIENTS_PARAM_ID, WARMTH_PARAM_ID};
+    let mut w = Window::new();
+    let handle = w.app.tracks[w.idx].slot.handle().unwrap().clone();
+    for (knob, param) in [
+        ("header:glue", GLUE_PARAM_ID),
+        ("header:transients", TRANSIENTS_PARAM_ID),
+        ("header:warmth", WARMTH_PARAM_ID),
+    ] {
+        let before = handle.controls[param].value.get();
+        let at = w.rect(knob).center();
+        w.drag(at, at - egui::vec2(0.0, 30.0), 8);
+        assert_ne!(handle.controls[param].value.get(), before, "{knob}");
+    }
+}
+
+#[test]
+fn the_name_round_trips_through_the_project_file() {
+    let mut g = Groovebox::new(TimeSignature::COMMON);
+    g.name = "Boom bap".to_string();
+    let json = serde_json::to_string(&crate::project::groovebox_to_data(&g)).unwrap();
+    let data: crate::project::GrooveboxData = serde_json::from_str(&json).unwrap();
+    let mut warnings = crate::load_safety::LoadWarnings::default();
+    let loaded = crate::project::groovebox_from_data(data, TimeSignature::COMMON, &mut warnings);
+    assert_eq!(loaded.name, "Boom bap");
+    let unnamed = serde_json::to_string(&crate::project::groovebox_to_data(&Groovebox::new(
+        TimeSignature::COMMON,
+    )))
+    .unwrap();
+    assert!(!unnamed.contains("name"), "no name, no key: {unnamed}");
 }

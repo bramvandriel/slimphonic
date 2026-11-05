@@ -52,8 +52,8 @@ pub(crate) const SLOT_VOLUME_DB: usize = 0;
 pub(crate) const SLOT_PAN: usize = 1;
 pub(crate) const SLOT_TUNE: usize = 2;
 pub(crate) const SLOT_CHOKE_GROUP: usize = 3;
-const GLUE_PARAM_ID: usize = PAD_COUNT * SLOTS_PER_PAD;
-const WARMTH_PARAM_ID: usize = GLUE_PARAM_ID + 1;
+pub(crate) const GLUE_PARAM_ID: usize = PAD_COUNT * SLOTS_PER_PAD;
+pub(crate) const WARMTH_PARAM_ID: usize = GLUE_PARAM_ID + 1;
 /// Each pad's Mode (stepped, `MODE_NAMES`): what a note-off does.
 pub(crate) const MODE_BASE_ID: usize = WARMTH_PARAM_ID + 1;
 /// Each pad's eight envelope params, in `widgets::ADSR_PARAM_NAMES`
@@ -61,7 +61,7 @@ pub(crate) const MODE_BASE_ID: usize = WARMTH_PARAM_ID + 1;
 const ENVELOPE_BASE_ID: usize = MODE_BASE_ID + PAD_COUNT;
 const ENVELOPE_SLOTS_PER_PAD: usize = 8;
 /// The bus's Transients knob, 0..100 % with 50 neutral.
-const TRANSIENTS_PARAM_ID: usize = ENVELOPE_BASE_ID + PAD_COUNT * ENVELOPE_SLOTS_PER_PAD;
+pub(crate) const TRANSIENTS_PARAM_ID: usize = ENVELOPE_BASE_ID + PAD_COUNT * ENVELOPE_SLOTS_PER_PAD;
 pub(crate) const PARAM_COUNT: usize = TRANSIENTS_PARAM_ID + 1;
 /// The Mode's values, in order (the plugin's `PadMode`).
 pub(crate) const MODE_NAMES: [&str; 3] = ["Run", "Gate", "Env"];
@@ -1404,12 +1404,13 @@ const OPTIONS_PANE_WIDTH: f32 = 190.0;
 const OUTPUT_PANE_WIDTH: f32 = 110.0;
 
 /// What the Transients knob's hover text says it does.
-const TRANSIENTS_HELP: &str = "Transients: below 0 % softer hits, above it snappier, drier, \
+pub(crate) const TRANSIENTS_HELP: &str =
+    "Transients: below 0 % softer hits, above it snappier, drier, \
      with ghost notes lifted; 0 % is neutral";
 
 /// Transients is stored 0..100 with 50 neutral, so it reads like a pan
 /// knob: -100 % .. +100 %, 0 % at the centre, the arc drawn from there.
-const TRANSIENTS_FORMAT: KnobFormat = KnobFormat::Pan {
+pub(crate) const TRANSIENTS_FORMAT: KnobFormat = KnobFormat::Pan {
     centre: 50.0,
     half_range: 50.0,
 };

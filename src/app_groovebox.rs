@@ -58,6 +58,24 @@ impl UndoLanes {
     }
 }
 
+/// The window's undo or redo `step`, whichever button or key asked: the newest edit of the
+/// two histories is undone, a knob through the window's parameter undo (done here), a step
+/// by app undo (the pattern step returned, for `step_groovebox_pattern`). `lanes` is `None`
+/// for a window that is not a Groovebox's: its parameter undo alone.
+pub(crate) fn take_window_step(
+    step: UndoStep,
+    lanes: Option<&mut UndoLanes>,
+    param_undo: &mut crate::param_undo::ParamUndo,
+    controls: &[crate::effects::EffectControl],
+    state: &dyn crate::param_undo::StateAccess,
+) -> Option<UndoStep> {
+    if lanes.and_then(|lanes| lanes.take(step)) == Some(UndoLane::Pattern) {
+        return Some(step);
+    }
+    param_undo.step(step, controls, Some(state));
+    None
+}
+
 /// Gives `track` its pattern when its instrument is the Groovebox (keeping one it already
 /// has: an undo or a load sets it first) and drops it otherwise.
 pub(crate) fn sync_groovebox(track: &mut Track, ts: crate::time_signature::TimeSignature) {
@@ -182,11 +200,17 @@ impl SlimphonicApp {
         let slot = groovebox.selected;
         let notes = self.render_groovebox(idx, slot).notes;
         let pattern_beats = crate::app_groovebox_play::pattern_beats(groovebox);
-        let letter = crate::midi_generator::groovebox::SLOT_NAMES[slot];
-        let name = (1..)
-            .map(|n| format!("Groovebox {letter} {n}"))
-            .find(|name| !self.midi_library.iter().any(|c| &c.name == name))
-            .unwrap_or_default();
+        let base = match groovebox.name.trim() {
+            "" => self.tracks[idx].name.clone(),
+            named => named.to_string(),
+        };
+        let taken = |n: &str| self.midi_library.iter().any(|c| c.name == n);
+        let name = crate::app_midi::make_unique_name(&base, taken).unwrap_or_else(|| {
+            (1..)
+                .map(|n| format!("{base} {n}"))
+                .find(|name| !taken(name))
+                .unwrap_or_default()
+        });
         let anchor = self
             .groovebox_play
             .as_ref()
@@ -575,7 +599,7 @@ mod tests {
 
         app.bake_groovebox(id);
         let clip = app.midi_library.last().unwrap();
-        assert_eq!(clip.name, "Groovebox A 1");
+        assert_eq!(clip.name, app.tracks[idx].name);
         let starts: Vec<(u8, f32, u8)> = clip
             .notes
             .iter()
@@ -605,12 +629,17 @@ mod tests {
         );
 
         app.bake_groovebox(id);
-        assert_eq!(app.midi_library.last().unwrap().name, "Groovebox A 2");
+        let track_name = app.tracks[idx].name.clone();
+        assert_eq!(
+            app.midi_library.last().unwrap().name,
+            format!("{track_name} 1"),
+            "the track's name, made unique"
+        );
         g.selected = 1;
         app.apply_groovebox_edit(id, g, GestureEdge::Instant);
         app.bake_groovebox(id);
         let b = app.midi_library.last().unwrap();
-        assert_eq!(b.name, "Groovebox B 1");
+        assert_eq!(b.name, format!("{track_name} 2"));
         assert_eq!(b.notes[0].start_beat, 2.0);
 
         app.undo();

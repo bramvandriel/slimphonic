@@ -97,6 +97,8 @@ pub(crate) struct Groovebox {
     pub(crate) rows: u8,
     pub(crate) slots: [Pattern; SLOTS],
     pub(crate) selected: usize,
+    /// The baked clip's name; empty means the track's name.
+    pub(crate) name: String,
 }
 
 impl Groovebox {
@@ -107,6 +109,7 @@ impl Groovebox {
             rows: 1,
             slots: Default::default(),
             selected: 0,
+            name: String::new(),
         }
     }
 

@@ -1439,7 +1439,9 @@ impl SlimphonicApp {
             self.declick_clip_edges.hash(h);
         }
         if let Some(groovebox) = &track.groovebox {
-            let data = project::groovebox_to_data(groovebox);
+            let mut data = project::groovebox_to_data(groovebox);
+            // The clip's name never reaches the sound.
+            data.name.clear();
             serde_json::to_vec(&data).unwrap_or_default().hash(h);
         }
         // A dry freeze has the input stage in it.
