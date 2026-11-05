@@ -1,14 +1,13 @@
 //! The Delay's dedicated editor panel. Params are looked up by name.
-//! Layout follows the usual tempo-synced delay order (Time, Feedback,
-//! Filter, Character, Output), built from `titled_pane`, `control_pill_row`
-//! and `labeled_knob_control_sized`; Character is a list of
-//! `label_knob_row`s (small knob right, label left). Not
+//! One row of five panes in the plugin's own signal order (`PANE_ORDER`:
+//! Time, Filter, Character, Feedback, Output), built from `titled_pane`,
+//! `control_pill_row` and `labeled_knob_control_sized`; Character is a
+//! list of `label_knob_row`s (small knob right, label left). Not
 //! `right_aligned_knob`: its `right_to_left` layout has no width bound
-//! and ballooned every content-sized pane out to the row. Row 2 is
-//! forced into column alignment with Row 1 (Character = Time,
-//! Output = Feedback+Filter),
-//! measured with probe passes salted by `PROBE_SALT` so they never reuse
-//! a real widget id. The window sizes off `measure_panel_size`.
+//! and ballooned every content-sized pane out to the row. The panes share
+//! the tallest pane's height, found with probe passes salted by
+//! `PROBE_SALT` so they never reuse a real widget id. The window sizes
+//! off `measure_panel_size`.
 
 use std::sync::Arc;
 
@@ -22,9 +21,9 @@ use super::panel_probe::{
 use super::widgets::toggle_pill;
 use super::widgets::{
     commit_control_edit, control_pill_row, declare_knob_taper, draw_link_marker, indexed_pills,
-    label_knob_row, labeled_knob_control_sized, pane_horizontal_margins, pill_width_tight,
-    rate_control, titled_pane, KnobFormat, KnobSize, LabelKnobRow, RateSpec, RateState,
-    PANEL_ROW_GAP, PILL_SPACING,
+    label_knob_row, label_knob_row_width, labeled_knob_control_sized, pane_horizontal_margins,
+    pill_width_tight, rate_control, titled_pane, titled_pane_inner_width, KnobFormat, KnobSize,
+    LabelKnobRow, RateSpec, RateState, PANEL_ROW_GAP, PILL_SPACING,
 };
 use super::widgets::{ms_format, PERCENT_FORMAT};
 use crate::effects;
@@ -63,11 +62,39 @@ const FEEDBACK_KNOB_WIDTH_FACTOR: f32 = 1.18;
 /// readout (51 px); was 3.0 (60 px).
 const FILTER_KNOB_WIDTH_FACTOR: f32 = 2.7;
 
-/// Row 2's pane widths from Row 1's: Character sits under Time, Output
-/// spans Feedback and Filter plus their gap, so row 2 ends flush with
-/// row 1. A pure function for a direct test.
-fn row_two_widths(time_width: f32, feedback_width: f32, filter_width: f32) -> (f32, f32) {
-    (time_width, feedback_width + filter_width + PANEL_ROW_GAP)
+/// The panes left to right: the order the plugin processes a repeat
+/// (read, filter, diffuse + drive, feed back, mix out). Reorder here only.
+#[derive(Clone, Copy)]
+enum Pane {
+    Time,
+    Filter,
+    Character,
+    Feedback,
+    Output,
+}
+const PANE_ORDER: [Pane; 5] = [
+    Pane::Time,
+    Pane::Filter,
+    Pane::Character,
+    Pane::Feedback,
+    Pane::Output,
+];
+
+/// Draws `pane` at `min_height`; returns its rect.
+fn draw_pane(
+    ui: &mut egui::Ui,
+    pane: Pane,
+    c: &[effects::EffectControl],
+    salt: usize,
+    min_height: f32,
+) -> egui::Rect {
+    match pane {
+        Pane::Time => draw_time_pane(ui, c, salt, min_height),
+        Pane::Filter => draw_filter_pane(ui, c, salt, min_height),
+        Pane::Character => draw_character_pane(ui, c, salt, min_height),
+        Pane::Feedback => draw_feedback_pane(ui, c, salt, min_height),
+        Pane::Output => draw_output_pane(ui, c, salt, min_height),
+    }
 }
 
 pub(crate) fn draw_panel(ui: &mut egui::Ui, slot: &Arc<effects::EffectSlot>) -> egui::Vec2 {
@@ -90,61 +117,29 @@ fn draw_panel_contents(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: us
     let probe_c = probe_controls();
     let c_probe = probe_c.as_slice();
 
-    // Row 1's pane rects and Character's natural height, measured with
-    // invisible probe passes so Row 2 aligns with Row 1.
-    let time_rect = {
-        let mut probe = invisible_probe(ui, "delay_probe");
-        draw_time_pane(&mut probe, c_probe, salt.wrapping_add(PROBE_SALT))
-    };
-    let time_width = time_rect.width();
-    // Feedback forced to Time's height (Time has a third readout row).
-    let feedback_rect = {
-        let mut probe = invisible_probe(ui, "delay_probe");
-        draw_feedback_pane(
-            &mut probe,
-            c_probe,
-            salt.wrapping_add(PROBE_SALT),
-            time_rect.height(),
-        )
-    };
-    // Filter measured with `min_height` already forced, the same call the
-    // real draw makes.
-    let filter_width = {
-        let mut probe = invisible_probe(ui, "delay_probe");
-        draw_filter_pane(
-            &mut probe,
-            c_probe,
-            salt.wrapping_add(PROBE_SALT),
-            feedback_rect.height(),
-        )
-        .width()
-    };
-    let (character_width, output_width) =
-        row_two_widths(time_width, feedback_rect.width(), filter_width);
-    let character_height = {
-        let mut probe = invisible_probe(ui, "delay_probe");
-        let (rect, _) = titled_pane(&mut probe, "Character", 0.0, Some(character_width), |ui| {
-            character_contents(
-                ui,
+    // The tallest pane's natural height, from invisible probe passes.
+    let height = PANE_ORDER
+        .into_iter()
+        .map(|pane| {
+            let mut probe = invisible_probe(ui, "delay_probe");
+            draw_pane(
+                &mut probe,
+                pane,
                 c_probe,
                 salt.wrapping_add(PROBE_SALT),
-                character_row_width(character_width),
+                0.0,
             )
-        });
-        rect.height()
-    };
+            .height()
+        })
+        .fold(0.0, f32::max);
 
     egui::ScrollArea::both()
         .show(ui, |ui| {
             ui.spacing_mut().item_spacing = egui::vec2(PANEL_ROW_GAP, PANEL_ROW_GAP);
             ui.horizontal(|ui| {
-                draw_time_pane(ui, c, salt);
-                draw_feedback_pane(ui, c, salt, time_rect.height());
-                draw_filter_pane(ui, c, salt, feedback_rect.height());
-            });
-            ui.horizontal(|ui| {
-                draw_character_pane(ui, c, salt, character_height, character_width);
-                draw_output_pane(ui, c, salt, character_height, output_width);
+                for pane in PANE_ORDER {
+                    draw_pane(ui, pane, c, salt, height);
+                }
             });
         })
         .content_size
@@ -152,8 +147,13 @@ fn draw_panel_contents(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: us
 
 /// Sync (Free/Synced pill), then one knob per channel driving either the
 /// ms Time param or the stepped Div param depending on Sync.
-fn draw_time_pane(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize) -> egui::Rect {
-    titled_pane(ui, "Time", 0.0, None, |ui| {
+fn draw_time_pane(
+    ui: &mut egui::Ui,
+    c: &[effects::EffectControl],
+    salt: usize,
+    min_height: f32,
+) -> egui::Rect {
+    titled_pane(ui, "Time", min_height, None, |ui| {
         let Some(sync) = find(c, "Sync") else { return };
         control_pill_row(
             ui,
@@ -318,17 +318,23 @@ fn draw_filter_pane(
     .0
 }
 
-/// `width`/`min_height`: Time's width and Character's natural height.
+/// Content-sized: the widest label beside its knob, never narrower than
+/// the title.
 fn draw_character_pane(
     ui: &mut egui::Ui,
     c: &[effects::EffectControl],
     salt: usize,
     min_height: f32,
-    width: f32,
-) {
-    titled_pane(ui, "Character", min_height, Some(width), |ui| {
-        character_contents(ui, c, salt, character_row_width(width))
-    });
+) -> egui::Rect {
+    let row_width = character_row_width(ui);
+    titled_pane(
+        ui,
+        "Character",
+        min_height,
+        Some(titled_pane_inner_width(ui, "Character", row_width) + pane_horizontal_margins()),
+        |ui| character_contents(ui, c, salt, row_width),
+    )
+    .0
 }
 
 /// The Character list: label left, small knob right, one row per param,
@@ -373,23 +379,24 @@ const CHARACTER_ROWS: [(&str, &str, KnobFormat); 4] = [
     ("Mod Depth", "moddepth", PERCENT_FORMAT),
 ];
 
-/// A Character row's width inside a pane `pane_width` wide.
-fn character_row_width(pane_width: f32) -> f32 {
-    pane_width - pane_horizontal_margins()
+/// A Character row's width: the widest label, a gap and the knob.
+fn character_row_width(ui: &egui::Ui) -> f32 {
+    let labels = CHARACTER_ROWS.map(|(param, _, _)| param);
+    label_knob_row_width(ui, &labels, KnobSize::S)
 }
 
-/// `width`/`min_height`: Feedback+Filter's width and Character's height.
+/// The Mix knob, centred in a pane one Time column wide (or the title's
+/// width, if wider).
 fn draw_output_pane(
     ui: &mut egui::Ui,
     c: &[effects::EffectControl],
     salt: usize,
     min_height: f32,
-    width: f32,
-) {
+) -> egui::Rect {
+    let width =
+        titled_pane_inner_width(ui, "Output", time_column_width()) + pane_horizontal_margins();
     titled_pane(ui, "Output", min_height, Some(width), |ui| {
         if let Some(ctrl) = find(c, "Mix") {
-            // Center the knob column within the pane's wider width; the
-            // title stays left-aligned.
             ui.with_layout(egui::Layout::top_down(egui::Align::Center), |ui| {
                 labeled_knob_control_sized(
                     ui,
@@ -402,7 +409,8 @@ fn draw_output_pane(
                 );
             });
         }
-    });
+    })
+    .0
 }
 
 /// One control per name this panel looks up, with the plugin's ranges
@@ -458,8 +466,6 @@ mod width_ballooning_regression_probe {
     /// balloon to the row and the knob drift right as the window widened.
     /// Every pane now self-bounds: placed in a 3000px row, each still
     /// reports its small natural width.
-    type PaneFn = fn(&mut egui::Ui, &[effects::EffectControl], usize) -> egui::Rect;
-
     fn width_in_ultra_wide_row(draw: impl FnOnce(&mut egui::Ui)) -> f32 {
         let ctx = crate::fonts::context();
         let mut width = 0.0_f32;
@@ -478,34 +484,11 @@ mod width_ballooning_regression_probe {
     #[test]
     fn no_pane_balloons_in_an_ultra_wide_row() {
         let controls = delay_controls();
-        let panes: [(&str, PaneFn); 1] = [("Time", draw_time_pane)];
-        for (name, draw) in panes {
+        for pane in PANE_ORDER {
             let width = width_in_ultra_wide_row(|ui| {
-                draw(ui, &controls, 1);
+                draw_pane(ui, pane, &controls, 1, 0.0);
             });
-            assert!(width < 300.0, "{name} pane ballooned to {width}px in an ultra-wide row instead of sizing to its own content");
-        }
-        // Feedback and Filter take an extra `min_height`, tested with an
-        // arbitrary value.
-        let feedback_width = width_in_ultra_wide_row(|ui| {
-            draw_feedback_pane(ui, &controls, 1, 0.0);
-        });
-        assert!(feedback_width < 300.0, "Feedback pane ballooned to {feedback_width}px in an ultra-wide row instead of sizing to its own content");
-        let filter_width = width_in_ultra_wide_row(|ui| {
-            draw_filter_pane(ui, &controls, 1, 0.0);
-        });
-        assert!(filter_width < 300.0, "Filter pane ballooned to {filter_width}px in an ultra-wide row instead of sizing to its own content");
-        // Character/Output take a `fixed_width`; `titled_pane` must report
-        // exactly that, not the row's 3000px.
-        for (name, min_height, pane_width) in [("Character", 0.0, 100.0), ("Output", 0.0, 100.0)] {
-            let width = width_in_ultra_wide_row(|ui| {
-                if name == "Character" {
-                    draw_character_pane(ui, &controls, 1, min_height, pane_width);
-                } else {
-                    draw_output_pane(ui, &controls, 1, min_height, pane_width);
-                }
-            });
-            assert!(width < 300.0, "{name} pane ballooned to {width}px in an ultra-wide row instead of sizing to its given fixed width");
+            assert!(width < 300.0, "a pane ballooned to {width}px in an ultra-wide row instead of sizing to its own content");
         }
     }
 
@@ -537,7 +520,7 @@ mod width_ballooning_regression_probe {
 
     /// The Time pane is the same size in either mode (measured: 124.8 x
     /// 130; the Free/Sync pills no longer set its width, so it was 140 x
-    /// 130), and the whole panel is 298.9 x 245 with the safety margin
+    /// (was 298.9 x 245 in two rows).
     /// (was 326.8 x 259).
     #[test]
     fn the_time_pane_and_the_panel_keep_their_measured_size() {
@@ -548,7 +531,7 @@ mod width_ballooning_regression_probe {
             let mut size = egui::Vec2::ZERO;
             let _ = ctx.run(Default::default(), |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
-                    size = draw_time_pane(ui, &controls, 1).size();
+                    size = draw_time_pane(ui, &controls, 1, 0.0).size();
                 });
             });
             assert!(
@@ -558,67 +541,68 @@ mod width_ballooning_regression_probe {
         }
         let panel = measure_panel_size();
         assert!(
-            (panel - egui::vec2(298.9, 245.0)).abs().max_elem() < 0.1,
+            (panel - egui::vec2(486.9, 134.0)).abs().max_elem() < 0.1,
             "{panel:?}"
         );
     }
 
-    /// Feedback and Filter must be exactly as high as Time; reproduces
-    /// the probe-then-force sequence.
+    /// The five panes sit in one row in signal order, flush edge to edge
+    /// at one top and one height.
     #[test]
-    fn feedback_and_filter_panes_are_forced_to_times_own_height() {
+    fn the_delay_panes_sit_in_one_row_in_signal_order() {
         let controls = delay_controls();
         let ctx = crate::fonts::context();
-        let (mut time_h, mut feedback_h, mut filter_h) = (0.0_f32, 0.0_f32, 0.0_f32);
+        let mut rects = Vec::new();
         let _ = ctx.run(Default::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
-                let time_rect = draw_time_pane(ui, &controls, 1);
-                let feedback_rect = draw_feedback_pane(ui, &controls, 2, time_rect.height());
-                let filter_rect = draw_filter_pane(ui, &controls, 3, feedback_rect.height());
-                time_h = time_rect.height();
-                feedback_h = feedback_rect.height();
-                filter_h = filter_rect.height();
+                ui.spacing_mut().item_spacing = egui::vec2(PANEL_ROW_GAP, PANEL_ROW_GAP);
+                let height = PANE_ORDER
+                    .into_iter()
+                    .map(|pane| {
+                        let mut probe = invisible_probe(ui, "delay_probe");
+                        draw_pane(&mut probe, pane, &controls, 1, 0.0).height()
+                    })
+                    .fold(0.0, f32::max);
+                ui.horizontal(|ui| {
+                    rects = PANE_ORDER
+                        .into_iter()
+                        .map(|pane| draw_pane(ui, pane, &controls, 1, height))
+                        .collect::<Vec<_>>();
+                });
             });
         });
-        assert_eq!(
-            feedback_h, time_h,
-            "Feedback pane should be forced to exactly Time's own height"
-        );
-        assert_eq!(
-            filter_h, time_h,
-            "Filter pane should be forced to exactly Time's own height (via Feedback)"
-        );
+        assert_eq!(rects.len(), 5);
+        for pair in rects.windows(2) {
+            assert!(pair[1].left() >= pair[0].right(), "{pair:?}");
+            assert!(
+                pair[1].left() - pair[0].right() <= PANEL_ROW_GAP + 0.5,
+                "{pair:?}"
+            );
+        }
+        for r in &rects {
+            assert_eq!(r.top(), rects[0].top(), "{rects:?}");
+            assert_eq!(r.height(), rects[0].height(), "{rects:?}");
+        }
+        let order: Vec<&str> = PANE_ORDER
+            .iter()
+            .map(|p| match p {
+                Pane::Time => "Time",
+                Pane::Filter => "Filter",
+                Pane::Character => "Character",
+                Pane::Feedback => "Feedback",
+                Pane::Output => "Output",
+            })
+            .collect();
+        assert_eq!(order, ["Time", "Filter", "Character", "Feedback", "Output"]);
     }
 
-    /// `row_two_widths` against representative widths, plus the algebra
-    /// that lands Output's left edge on Feedback's and both rows' right
-    /// edges together.
+    /// Measured 482.9 x 130 of content (was 294.9 x 241; Time is the tallest pane, Character 4 rows are shorter); the panel
+    /// must not grow back.
     #[test]
-    fn row_two_widths_align_character_and_output_under_row_one() {
-        let (time_width, feedback_width, filter_width) = (120.0_f32, 80.0_f32, 60.0_f32);
-        let (character_width, output_width) =
-            row_two_widths(time_width, feedback_width, filter_width);
-        assert_eq!(
-            character_width, time_width,
-            "Character should sit exactly under Time"
-        );
-        assert_eq!(
-            output_width,
-            feedback_width + filter_width + PANEL_ROW_GAP,
-            "Output should span Feedback and Filter"
-        );
-        let row2_end = character_width + PANEL_ROW_GAP + output_width;
-        let row1_end = time_width + PANEL_ROW_GAP + feedback_width + PANEL_ROW_GAP + filter_width;
-        assert_eq!(row2_end, row1_end, "both rows must end at the same edge");
-    }
-
-    /// Measured 294.9 x 241 of content (was 322.8 x 255); the panel must
-    /// not grow back.
-    #[test]
-    fn the_delay_panel_is_no_wider_than_295_and_no_taller_than_241() {
+    fn the_delay_panel_is_no_taller_than_130() {
         let content = measure_panel_size() - egui::Vec2::splat(MEASURED_SIZE_SAFETY_MARGIN);
-        assert!(content.x <= 295.0, "{content:?}");
-        assert!(content.y <= 241.0, "{content:?}");
+        assert!(content.x <= 483.0, "{content:?}");
+        assert!(content.y <= 130.0, "{content:?}");
     }
 
     /// Drive, Diffusion, Mod Rate and Mod Depth are a list: each row's
@@ -633,9 +617,10 @@ mod width_ballooning_regression_probe {
         let _ = ctx.run(Default::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
                 ui.spacing_mut().item_spacing = egui::vec2(PANEL_ROW_GAP, PANEL_ROW_GAP);
-                let width = 119.0;
+                let row_width = character_row_width(ui);
+                let width = row_width + pane_horizontal_margins();
                 pane = titled_pane(ui, "Character", 0.0, Some(width), |ui| {
-                    rows = character_contents(ui, &controls, 1, character_row_width(width));
+                    rows = character_contents(ui, &controls, 1, row_width);
                 })
                 .0;
             });
