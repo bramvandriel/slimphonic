@@ -132,3 +132,82 @@ fn a_knob_clip_keeps_its_percent_axis_exactly() {
     assert_eq!(axis.snap(44.0, true), 40.0);
     assert_eq!(axis.snap(44.0, false), 44.0);
 }
+
+fn texts(profile: EditorProfile) -> Vec<String> {
+    profile.labels().into_iter().map(|(_, t)| t).collect()
+}
+
+#[test]
+fn each_profile_has_its_labels_grid_and_snap() {
+    // Knob Absolute: 0..100 %, ten grid steps, ten snap steps.
+    let absolute = EditorProfile::of(ClipDomain::Knob, ClipMode::Absolute);
+    assert_eq!(texts(absolute), ["0%", "20%", "40%", "60%", "80%", "100%"]);
+    assert_eq!(absolute.grid_lines().len(), 11);
+    assert_eq!(absolute.axis().snap(44.0, true), 40.0);
+
+    // Knob Add: -50..+50 %, zero in the middle, 5-point steps.
+    let add = EditorProfile::of(ClipDomain::Knob, ClipMode::Add);
+    assert_eq!(texts(add), ["-50%", "-25%", "0%", "+25%", "+50%"]);
+    assert_eq!(add.grid_lines(), [0.0, 25.0, 50.0, 75.0, 100.0]);
+    assert_eq!(add.axis().snap(52.4, true), 50.0);
+    assert_eq!(add.axis().snap(53.0, true), 55.0);
+    assert_eq!(add.axis().snap(53.0, false), 53.0);
+
+    // Knob Multiply: the log2 axis, x1 in the middle, 5 % steps.
+    let multiply = EditorProfile::of(ClipDomain::Knob, ClipMode::Multiply);
+    assert_eq!(
+        texts(multiply),
+        ["\u{d7}0.5", "\u{d7}0.75", "\u{d7}1", "\u{d7}1.5", "\u{d7}2"]
+    );
+    assert_eq!(multiply.grid_lines().len(), 5);
+    assert_eq!(multiply.axis().snap(51.9, true), 50.0);
+    assert_eq!(multiply.axis().snap(53.0, false), 53.0);
+
+    // Tempo Absolute: 40..300 BPM, whole BPM (a tenth when bypassed).
+    let tempo = EditorProfile::of(ClipDomain::Tempo, ClipMode::Absolute);
+    assert_eq!(texts(tempo), ["40", "100", "150", "200", "250", "300"]);
+    assert_eq!(tempo.grid_lines().len(), 6);
+    let raw = percent_of_bpm(120.4);
+    assert!(close(bpm_of_percent(tempo.axis().snap(raw, true)), 120.0));
+    assert!(close(bpm_of_percent(tempo.axis().snap(raw, false)), 120.4));
+
+    // Tempo Multiply is the same axis as a knob's.
+    let tempo_multiply = EditorProfile::of(ClipDomain::Tempo, ClipMode::Multiply);
+    assert_eq!(texts(tempo_multiply), texts(multiply));
+    assert_eq!(tempo_multiply.grid_lines(), multiply.grid_lines());
+}
+
+#[test]
+fn the_multiply_view_says_it_scales_from_the_low_end() {
+    let hover = EditorProfile::of(ClipDomain::Knob, ClipMode::Multiply).hover();
+    assert!(hover.contains("low end"), "{hover}");
+}
+
+#[test]
+fn set_value_types_in_the_modes_unit() {
+    // Add: signed percent of travel, the neutral at 50.
+    let add = EditorProfile::of(ClipDomain::Knob, ClipMode::Add).axis();
+    assert_eq!(add.text(80.0), "+30");
+    assert_eq!(add.text(50.0), "0");
+    assert_eq!(add.text(20.0), "-30");
+    for (typed, stored) in [
+        ("+30", 80.0),
+        ("-30%", 20.0),
+        ("0", 50.0),
+        (" 12.5 % ", 62.5),
+    ] {
+        assert_eq!(add.parse(typed), Some(stored), "{typed}");
+    }
+    assert_eq!(add.parse("-80"), Some(0.0), "clamped to the axis");
+    assert_eq!(add.parse("loud"), None);
+
+    // Multiply on a knob: a factor, as on the tempo row.
+    let multiply = EditorProfile::of(ClipDomain::Knob, ClipMode::Multiply).axis();
+    assert_eq!(multiply.text(80.0), "\u{d7}1.52");
+    let stored = multiply.parse("x1.516").expect("a factor");
+    assert!((stored - 80.0).abs() < 0.05, "{stored}");
+
+    // Absolute keeps typing percent.
+    let absolute = EditorProfile::of(ClipDomain::Knob, ClipMode::Absolute).axis();
+    assert_eq!(absolute.parse("80%"), Some(80.0));
+}

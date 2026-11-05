@@ -305,14 +305,14 @@ pub(crate) fn draw_automation_instances(
     // the next clip's start (or the lane's right edge). Clipped to the
     // lane, so it stays visible with the clip itself scrolled out of view.
     if show_curves {
-        // (start, end, value at its start, value it ends on, colour, a knob clip). An
-        // adjustment holds nothing (it steps back to 1 at its end), and the tempo before the
+        // (start, end, value at its start, value it ends on, colour, a knob clip). An Add or
+        // Multiply clip holds nothing (it steps back to neutral at its end), and the tempo before the
         // first tempo clip is the start tempo, which the tempo row draws itself.
         let mut spans: Vec<(f32, f32, f32, f32, egui::Color32, bool)> = automation_instances
             .iter()
             .filter_map(|inst| {
                 let clip = automation_library.iter().find(|c| c.id == inst.clip_id)?;
-                if clip.is_adjustment() {
+                if clip.mode != automation::ClipMode::Absolute {
                     return None;
                 }
                 let length = inst.effective_length(automation_library);

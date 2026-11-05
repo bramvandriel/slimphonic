@@ -3,6 +3,7 @@
 //! both into the audio thread's flattened shapes every frame.
 
 use crate::app_midi::make_unique_name;
+use crate::automation::{ClipDomain, ClipMode};
 use crate::editor_window::EditorWindow;
 use crate::lane_owner::LaneOwner;
 use crate::ui::automation_ui;
@@ -730,6 +731,51 @@ impl SlimphonicApp {
             .unwrap_or_else(|| "automation clip".to_string())
     }
 
+    /// The modes `clip_id`'s dropdown offers: what fits every owner it is placed on.
+    pub(crate) fn automation_clip_mode_offers(&self, clip_id: u64) -> automation::ModeOffers {
+        let Some(clip) = self.automation_library.iter().find(|c| c.id == clip_id) else {
+            return automation::mode_offers(ClipDomain::Knob, false, &[]);
+        };
+        let mut owners: Vec<crate::lane_owner::LaneOwner> = Vec::new();
+        for (owner, inst) in self.all_automation_instances() {
+            if inst.clip_id == clip_id && !owners.contains(&owner) {
+                owners.push(owner);
+            }
+        }
+        automation::mode_offers(clip.domain, clip.is_generated(), &owners)
+    }
+
+    /// Switches `clip_id` to `mode`: the stored points stay, only their reading changes. A
+    /// curve still as made moves to the neutral line when the mode adds or multiplies. One
+    /// app undo step and one step of the clip's own editor history. Refused (false) for a
+    /// mode the clip's placement does not offer.
+    pub(crate) fn set_automation_clip_mode(&mut self, clip_id: u64, mode: ClipMode) -> bool {
+        let offers = self.automation_clip_mode_offers(clip_id);
+        let current = self
+            .automation_library
+            .iter()
+            .find(|c| c.id == clip_id)
+            .map(|c| c.mode);
+        if current.is_none_or(|m| m == mode) || offers.locked.is_some() {
+            return false;
+        }
+        if !offers.modes.contains(&mode) {
+            return false;
+        }
+        self.push_app_undo();
+        if let Some(clip) = self.automation_library.iter_mut().find(|c| c.id == clip_id) {
+            let untouched = clip.is_untouched();
+            clip.push_history();
+            clip.mode = mode;
+            if untouched && mode != ClipMode::Absolute {
+                for point in &mut clip.points {
+                    point.value = crate::automation::modes::NEUTRAL_PERCENT;
+                }
+            }
+        }
+        true
+    }
+
     /// Same shape as `set_sample_clip_name`, for the automation library.
     pub(crate) fn set_automation_clip_name(
         &mut self,
@@ -827,7 +873,7 @@ impl SlimphonicApp {
         }
         self.push_app_undo();
         if let Some(clip) = self.automation_library.iter_mut().find(|c| c.id == clip_id) {
-            clip.history.push(clip.points.clone());
+            clip.push_history();
             automation_ui::insert_point(clip, time_beats, value);
         }
     }
@@ -854,7 +900,7 @@ impl SlimphonicApp {
         }
         if let Some(clip) = self.automation_library.iter_mut().find(|c| c.id == clip_id) {
             if first_frame {
-                clip.history.push(clip.points.clone());
+                clip.push_history();
             }
             automation_ui::move_point(clip, point_id, time_beats, value);
         }
@@ -867,7 +913,7 @@ impl SlimphonicApp {
         }
         self.push_app_undo();
         if let Some(clip) = self.automation_library.iter_mut().find(|c| c.id == clip_id) {
-            clip.history.push(clip.points.clone());
+            clip.push_history();
             automation_ui::move_point_value_only(&mut clip.points, point_id, value);
         }
     }
@@ -894,7 +940,7 @@ impl SlimphonicApp {
         }
         if let Some(clip) = self.automation_library.iter_mut().find(|c| c.id == clip_id) {
             if first_frame {
-                clip.history.push(clip.points.clone());
+                clip.push_history();
             }
             automation_ui::move_point_value_only(&mut clip.points, point_id, value);
         }
@@ -922,7 +968,7 @@ impl SlimphonicApp {
         }
         if let Some(clip) = self.automation_library.iter_mut().find(|c| c.id == clip_id) {
             if first_frame {
-                clip.history.push(clip.points.clone());
+                clip.push_history();
             }
             automation_ui::bend_segment(&mut clip.points, left_point_id, delta_y_px, height_px);
         }
@@ -944,7 +990,7 @@ impl SlimphonicApp {
                 let before = clip.points.clone();
                 let deleted = automation_ui::delete_point(&mut clip.points, point_id);
                 if deleted {
-                    clip.history.push(before);
+                    clip.history.push((before, clip.mode));
                 }
                 deleted
             }

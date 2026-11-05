@@ -27,9 +27,12 @@ pub(crate) fn combine(base: f64, multipliers: f32, adds: f64) -> f64 {
     base * f64::from(snap_factor(multipliers)) + adds
 }
 
+/// The stored value at which Add and Multiply change nothing: +0 % and x1.
+pub(crate) const NEUTRAL_PERCENT: f32 = 50.0;
+
 /// The offset, in % of rotation, of a point on an Add clip's axis: 0..100 % is -50..+50 %.
 pub(crate) fn add_offset_of_percent(percent: f32) -> f32 {
-    percent - 50.0
+    percent - NEUTRAL_PERCENT
 }
 
 /// Whether `clip` covers `beat` (its own length: it is neutral outside).

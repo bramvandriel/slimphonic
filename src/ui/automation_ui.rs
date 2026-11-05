@@ -72,6 +72,15 @@ impl SlimphonicApp {
             .collect()
     }
 
+    /// The modes each open points editor's dropdown offers, by clip id.
+    fn open_editor_mode_offers(&self) -> Vec<(u64, automation::ModeOffers)> {
+        self.automation_library
+            .iter()
+            .filter(|c| c.show_editor && !c.is_generated())
+            .map(|c| (c.id, self.automation_clip_mode_offers(c.id)))
+            .collect()
+    }
+
     /// Draws every currently-open automation clip editor as its own
     /// native OS window — mirrors `draw_piano_roll_windows`.
     pub(crate) fn draw_automation_editor_windows(&mut self, ctx: &egui::Context) {
@@ -88,6 +97,9 @@ impl SlimphonicApp {
         let mut space_pressed_for: Option<u64> = None;
         // Names typed into an editor's Name field, committed after the loop.
         let mut renames: Vec<(u64, String)> = Vec::new();
+        // Modes chosen in an editor's dropdown, applied after the loop the same way.
+        let mut mode_changes: Vec<(u64, ClipMode)> = Vec::new();
+        let mode_offers = self.open_editor_mode_offers();
         let lfo_ctx = super::lfo_macher_ui::PanelCtx {
             meter: self.time_sig(),
             bpm: self.tempo_bpm,
@@ -149,10 +161,25 @@ impl SlimphonicApp {
                             clip.id,
                             super::lfo_macher_ui::window_body(ui, clip, &lfo_ctx),
                         ));
-                    } else if let Some(name) =
-                        draw_automation_clip_editor(ui, clip, &mut snap_enabled, target_name)
-                    {
-                        renames.push((clip.id, name));
+                    } else {
+                        let offers = mode_offers
+                            .iter()
+                            .find(|(id, _)| *id == clip.id)
+                            .map(|(_, o)| o)
+                            .expect("an offer for every open points editor");
+                        let output = draw_automation_clip_editor(
+                            ui,
+                            clip,
+                            &mut snap_enabled,
+                            target_name,
+                            offers,
+                        );
+                        if let Some(name) = output.renamed {
+                            renames.push((clip.id, name));
+                        }
+                        if let Some(mode) = output.mode {
+                            mode_changes.push((clip.id, mode));
+                        }
                     }
                 });
                 if ctx.input(|i| i.viewport().close_requested()) {
@@ -182,6 +209,9 @@ impl SlimphonicApp {
             if self.rename_automation_clip(id, &name).is_err() {
                 self.status_message = Some(format!("\"{}\" isn't a usable name.", name.trim()));
             }
+        }
+        for (id, mode) in mode_changes {
+            self.set_automation_clip_mode(id, mode);
         }
         if let Some(id) = space_pressed_for {
             self.toggle_song_from_automation_clip(id);
@@ -248,19 +278,78 @@ fn axis_frame() -> egui::Frame {
     egui::Frame::none().inner_margin(egui::Margin::symmetric(0.0, 8.0))
 }
 
-/// One clip's editor panel: the piano roll's toolbar (name, Grid/Snap,
+/// What an open editor asks the app to commit once the library is no longer borrowed.
+#[derive(Default)]
+struct EditorOutput {
+    /// A name typed into the Name field.
+    renamed: Option<String>,
+    /// A mode chosen in the dropdown (one app undo step, `set_automation_clip_mode`).
+    mode: Option<ClipMode>,
+}
+
+/// The mode's name in the dropdown.
+fn mode_name(mode: ClipMode) -> &'static str {
+    match mode {
+        ClipMode::Absolute => "Absolute",
+        ClipMode::Add => "Add",
+        ClipMode::Multiply => "Multiply",
+    }
+}
+
+/// The mode dropdown: the modes `offers` allows, greyed with its reason when locked. Returns
+/// a mode chosen other than the clip's own.
+fn mode_dropdown(
+    ui: &mut egui::Ui,
+    clip: &AutomationLibraryClip,
+    offers: &automation::ModeOffers,
+) -> Option<ClipMode> {
+    let mut chosen = clip.mode;
+    let draw = |ui: &mut egui::Ui, chosen: &mut ClipMode| {
+        crate::ui::widgets::dropdown(
+            ui,
+            ("automation_mode", clip.id),
+            crate::ui::widgets::DropdownOpts::new(mode_name(clip.mode)),
+            |ui| {
+                for &mode in &offers.modes {
+                    ui.selectable_value(chosen, mode, mode_name(mode));
+                }
+            },
+        )
+        .response
+    };
+    match offers.locked {
+        Some(why) => crate::ui::widgets::widget_state_scope_why(
+            ui,
+            crate::ui::widgets::WidgetState::Inactive,
+            why,
+            |ui| {
+                draw(ui, &mut chosen);
+            },
+        ),
+        None => {
+            draw(ui, &mut chosen).on_hover_text(
+                "How the curve combines with the knob: Absolute is the value itself, \
+                 Add shifts it, Multiply scales it",
+            );
+        }
+    }
+    (chosen != clip.mode).then_some(chosen)
+}
+
+/// One clip's editor panel: the piano roll's toolbar (name, mode, Grid/Snap,
 /// undo/redo), the beat grid, the curve and point/tension editing.
-/// Returns a name typed into the Name field, for the caller to commit.
 fn draw_automation_clip_editor(
     ui: &mut egui::Ui,
     clip: &mut AutomationLibraryClip,
     snap_enabled: &mut bool,
     target_name: Option<&str>,
-) -> Option<String> {
-    let mut renamed = None;
+    offers: &automation::ModeOffers,
+) -> EditorOutput {
+    let mut output = EditorOutput::default();
     ui.horizontal(|ui| {
         ui.label("Name");
-        renamed = name_field(ui, clip.id, &clip.name);
+        output.renamed = name_field(ui, clip.id, &clip.name);
+        output.mode = mode_dropdown(ui, clip, offers);
         ui.separator();
         grid_snap_controls(
             ui,
@@ -268,13 +357,20 @@ fn draw_automation_clip_editor(
             &mut clip.grid_division,
             snap_enabled,
         );
-        if let Some(points) = undo_redo_controls(ui, &mut clip.history, || clip.points.clone()) {
+        if let Some((points, mode)) =
+            undo_redo_controls(ui, &mut clip.history, || (clip.points.clone(), clip.mode))
+        {
             clip.points = points;
+            // A mode the clip's placement no longer offers (it was placed on a lane that
+            // refuses it since) stays as it is; the points still come back.
+            if offers.modes.contains(&mode) {
+                clip.mode = mode;
+            }
         }
         if let Some(name) = target_name {
             ui.separator();
             ui.label(egui::RichText::new(name).weak())
-                .on_hover_text("The curve is this knob's travel, 0-100 %");
+                .on_hover_text(EditorProfile::of(clip.domain, clip.mode).hover());
         }
     });
     ui.separator();
@@ -403,7 +499,7 @@ fn draw_automation_clip_editor(
                 ui, grid_rect, &view, clip, snap, value_to_y, y_to_value,
             );
         });
-    renamed
+    output
 }
 
 /// An editable curve as the editors draw it: the line, sampled densely
@@ -482,7 +578,7 @@ fn handle_point_and_curve_interaction(
         new_point_id: clip.next_point_id,
         value_axis: EditorProfile::of(clip.domain, clip.mode).axis(),
     };
-    let history = &mut clip.history;
+    let (history, mode) = (&mut clip.history, clip.mode);
     let result = edit_curve_points(
         ui,
         id,
@@ -490,7 +586,7 @@ fn handle_point_and_curve_interaction(
         &mut clip.points,
         &mapping,
         &rules,
-        &mut |before| history.push(before.to_vec()),
+        &mut |before| history.push((before.to_vec(), mode)),
     );
     match result.edit {
         Some(CurveEdit::Inserted { .. }) => clip.next_point_id += 1,
@@ -1359,6 +1455,9 @@ pub(crate) fn should_add_point_on_double_click(
     point_near(points, beat_to_x, value_to_y, pos, LANE_POINT_HIT_RADIUS).is_none()
         && curve_distance(points, beat_to_x, value_to_y, pos) <= LANE_LINE_HIT_DISTANCE
 }
+
+#[cfg(test)]
+mod mode_tests;
 
 #[cfg(test)]
 mod tests {

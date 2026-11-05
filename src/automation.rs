@@ -149,6 +149,49 @@ pub(crate) fn clip_fits(
     }
 }
 
+/// Which modes a clip's dropdown offers, from where the clip is placed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ModeOffers {
+    pub modes: Vec<ClipMode>,
+    /// Why the choice is greyed, when it is.
+    pub locked: Option<&'static str>,
+}
+
+/// The modes a clip of `domain` may take given the owners it is placed on (`clip_fits` for
+/// each; an unplaced clip is judged on its domain's own home). A generated clip on the tempo
+/// row is locked to Multiply.
+pub(crate) fn mode_offers(
+    domain: ClipDomain,
+    generated: bool,
+    owners: &[crate::lane_owner::LaneOwner],
+) -> ModeOffers {
+    use crate::lane_owner::LaneOwner;
+    if generated && owners.contains(&LaneOwner::TempoRow) {
+        return ModeOffers {
+            modes: vec![ClipMode::Multiply],
+            locked: Some("A generated clip on the tempo row can only scale the tempo (Multiply)"),
+        };
+    }
+    let home = match domain {
+        ClipDomain::Knob => LaneOwner::Track(0),
+        ClipDomain::Tempo => LaneOwner::TempoRow,
+    };
+    let homes = [home];
+    let owners = if owners.is_empty() {
+        &homes[..]
+    } else {
+        owners
+    };
+    let modes = [ClipMode::Absolute, ClipMode::Add, ClipMode::Multiply]
+        .into_iter()
+        .filter(|&mode| owners.iter().all(|o| clip_fits(domain, mode, o)))
+        .collect();
+    ModeOffers {
+        modes,
+        locked: None,
+    }
+}
+
 /// A reusable automation curve in the project library.
 #[derive(Clone)]
 pub(crate) struct AutomationLibraryClip {
@@ -173,8 +216,8 @@ pub(crate) struct AutomationLibraryClip {
     /// `MidiClip::grid_division`/`grid_seeded`.
     pub grid_division: u32,
     pub grid_seeded: bool,
-    /// The editor's own undo/redo over the point list.
-    pub history: crate::edit_history::EditHistory<Vec<AutomationPoint>>,
+    /// The editor's own undo/redo over the point list and the mode.
+    pub history: crate::edit_history::EditHistory<(Vec<AutomationPoint>, ClipMode)>,
     /// While `Some(deadline)`, `draw_automation_editor_windows` re-sends
     /// `ViewportCommand::Focus` every frame, exactly as
     /// `MidiClip::focus_until`: a window that is already open but behind
@@ -259,6 +302,17 @@ impl AutomationLibraryClip {
     /// Whether this clip may be placed on `owner` (`clip_fits`).
     pub fn fits(&self, owner: &crate::lane_owner::LaneOwner) -> bool {
         clip_fits(self.domain, self.mode, owner)
+    }
+
+    /// Whether the curve is still the two points `new` made, so a mode change may move it to
+    /// the neutral line without throwing a drawing away.
+    pub fn is_untouched(&self) -> bool {
+        !self.is_generated() && self.points == Self::new(self.id, "", self.length_beats).points
+    }
+
+    /// Snapshots the points and the mode onto the editor's history, before an edit.
+    pub fn push_history(&mut self) {
+        self.history.push((self.points.clone(), self.mode));
     }
 
     pub fn is_tempo(&self) -> bool {
