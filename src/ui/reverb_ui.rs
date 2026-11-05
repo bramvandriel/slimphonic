@@ -164,28 +164,50 @@ fn draw_panel_contents(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: us
         .content_size
 }
 
-/// The width every pane and row shares, from the panel's widest label
-/// and heading, so the three columns read as one grid.
+/// One pane's width: its rows span `row`, the pane adds the margins.
+#[derive(Clone, Copy)]
+struct PaneWidth {
+    row: f32,
+    pane: f32,
+}
+
+/// Each pane is as wide as its own widest label and heading need, not
+/// as wide as the panel's widest label. Measured (Body font, M knob 20
+/// plus the 12 gap): Space 82 (Predelay, Distance), Character 103 (HF
+/// Damping), Output 110 (Duck Amount, Duck Release); one shared width
+/// was 110 each. Heights stay shared (`tallest_pane_height`).
 struct PaneLayout {
-    row_width: f32,
-    pane_width: f32,
+    space: PaneWidth,
+    character: PaneWidth,
+    output: PaneWidth,
 }
 
 impl PaneLayout {
     fn new(ui: &egui::Ui) -> Self {
-        let labels: Vec<&str> = all_knobs().map(|k| k.label).collect();
-        let row_width = label_knob_row_width(ui, &labels, KnobSize::M);
-        let inner = ["Space", "Character", "Output"]
-            .into_iter()
-            .map(|title| titled_pane_inner_width(ui, title, row_width))
-            .fold(0.0, f32::max);
+        let width = |title: &str, knobs: &[&Knob]| {
+            let row = knobs
+                .iter()
+                .map(|k| label_knob_row_width(ui, &[k.label], k.size))
+                .fold(0.0, f32::max);
+            let inner = titled_pane_inner_width(ui, title, row);
+            PaneWidth {
+                row: inner,
+                pane: inner + pane_horizontal_margins(),
+            }
+        };
+        let output: Vec<&Knob> = std::iter::once(&SHIMMER_KNOB)
+            .chain(&DUCKING_KNOBS)
+            .chain(std::iter::once(&MIX_KNOB))
+            .collect();
         Self {
-            row_width: inner,
-            pane_width: inner + pane_horizontal_margins(),
+            space: width("Space", &SPACE_KNOBS.iter().collect::<Vec<_>>()),
+            character: width("Character", &CHARACTER_KNOBS.iter().collect::<Vec<_>>()),
+            output: width("Output", &output),
         }
     }
 }
 
+#[cfg(test)]
 fn all_knobs() -> impl Iterator<Item = &'static Knob> {
     SPACE_KNOBS
         .iter()
@@ -247,9 +269,9 @@ fn draw_space_pane(
     layout: &PaneLayout,
     height: f32,
 ) -> egui::Rect {
-    titled_pane(ui, "Space", height, Some(layout.pane_width), |ui| {
+    titled_pane(ui, "Space", height, Some(layout.space.pane), |ui| {
         for knob in &SPACE_KNOBS {
-            knob_row(ui, c, salt, knob, layout.row_width);
+            knob_row(ui, c, salt, knob, layout.space.row);
         }
     })
     .0
@@ -262,9 +284,9 @@ fn draw_character_pane(
     layout: &PaneLayout,
     height: f32,
 ) -> egui::Rect {
-    titled_pane(ui, "Character", height, Some(layout.pane_width), |ui| {
+    titled_pane(ui, "Character", height, Some(layout.character.pane), |ui| {
         for knob in &CHARACTER_KNOBS {
-            knob_row(ui, c, salt, knob, layout.row_width);
+            knob_row(ui, c, salt, knob, layout.character.row);
         }
     })
     .0
@@ -279,17 +301,17 @@ fn draw_output_pane(
     layout: &PaneLayout,
     height: f32,
 ) -> egui::Rect {
-    titled_pane(ui, "Output", height, Some(layout.pane_width), |ui| {
-        knob_row(ui, c, salt, &SHIMMER_KNOB, layout.row_width);
+    titled_pane(ui, "Output", height, Some(layout.output.pane), |ui| {
+        knob_row(ui, c, salt, &SHIMMER_KNOB, layout.output.row);
         ui.separator();
         let mut ducking = false;
         for knob in &DUCKING_KNOBS {
-            ducking |= knob_row(ui, c, salt, knob, layout.row_width);
+            ducking |= knob_row(ui, c, salt, knob, layout.output.row);
         }
         if ducking {
             ui.separator();
         }
-        knob_row(ui, c, salt, &MIX_KNOB, layout.row_width);
+        knob_row(ui, c, salt, &MIX_KNOB, layout.output.row);
     })
     .0
 }
@@ -376,7 +398,7 @@ mod tests {
         assert_eq!(assert_heading_rules_fit_their_panes(&out.shapes, accent), 3);
     }
 
-    /// Left to right Space, Character, Output, all one size and
+    /// Left to right Space, Character, Output, all one height and
     /// `PANE_GAP` apart; in every row the label sits at the content's
     /// left edge and the knob at its right edge.
     #[test]
@@ -399,7 +421,16 @@ mod tests {
                             .collect()
                     })
                     .inner;
-                for knob in all_knobs() {
+                let output = [&SHIMMER_KNOB, &MIX_KNOB].into_iter().chain(&DUCKING_KNOBS);
+                let groups = [
+                    (SPACE_KNOBS.iter().collect::<Vec<_>>(), l.space.row),
+                    (CHARACTER_KNOBS.iter().collect(), l.character.row),
+                    (output.collect(), l.output.row),
+                ];
+                for (knob, row_width) in groups
+                    .iter()
+                    .flat_map(|(knobs, w)| knobs.iter().map(move |k| (*k, *w)))
+                {
                     let ctrl = find(&controls, knob.param).unwrap();
                     let row = label_knob_row(
                         ui,
@@ -408,7 +439,7 @@ mod tests {
                         ctrl,
                         knob.size,
                         knob.format,
-                        l.row_width,
+                        row_width,
                     );
                     rows.push((knob.label, row));
                 }
@@ -421,7 +452,7 @@ mod tests {
                 (pair[1].left() - pair[0].right() - PANE_GAP).abs() < 0.5,
                 "{rects:?}"
             );
-            assert_eq!(pair[0].size(), pair[1].size(), "{rects:?}");
+            assert_eq!(pair[0].height(), pair[1].height(), "{rects:?}");
             assert_eq!(pair[0].top(), pair[1].top());
         }
         for (label, row) in rows {
@@ -433,7 +464,12 @@ mod tests {
             assert!((row.knob.right() - row.rect.right()).abs() < 0.5, "{label}");
         }
         // A row spans its pane's content width exactly.
-        assert!((layout.pane_width - layout.row_width - pane_horizontal_margins()).abs() < 0.5);
+        for (rect, w) in rects
+            .iter()
+            .zip([layout.space, layout.character, layout.output])
+        {
+            assert!((rect.width() - w.row - pane_horizontal_margins()).abs() < 0.5);
+        }
     }
 
     #[test]
@@ -539,6 +575,15 @@ mod tests {
                 draw_panel_contents(ui, &controls, 1);
             },
         );
+    }
+
+    /// Panes of 102 + 123 + 130 (label rows 82, 103, 110, 20 of margins
+    /// each) and two 4 gaps; measured 363 x 188 content (was 398 wide: one shared
+    /// 130 pane width). Must not grow back.
+    #[test]
+    fn the_reverb_panel_is_no_wider_than_363() {
+        let size = measure_panel_size() - egui::Vec2::splat(MEASURED_SIZE_SAFETY_MARGIN);
+        assert!(size.x <= 363.0, "{size:?}");
     }
 
     #[test]
