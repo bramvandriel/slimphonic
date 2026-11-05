@@ -21,7 +21,7 @@ use super::widgets::{
     dynamics_knob as knob, dynamics_top_row_with, label_knob_row_width, label_knob_row_with,
     measure_dynamics_panel, on_floor, pane_horizontal_margins, pane_probe, titled_pane,
     titled_pane_in_state, titled_pane_inner_width, DynamicsGraph, KnobFormat, KnobSize, LevelDot,
-    TopRowOrder, WaveformOverlay, WidgetState, PANEL_ROW_GAP, PUSH_TO_FLOOR_SLACK,
+    WaveformOverlay, WidgetState, PANEL_ROW_GAP, PUSH_TO_FLOOR_SLACK,
 };
 use crate::effects;
 use crate::effects::find_control as find;
@@ -76,7 +76,6 @@ pub(crate) fn draw_panel(ui: &mut egui::Ui, slot: &Arc<effects::EffectSlot>) -> 
             knee_db: knee.value.get(),
             size: GRAPH_SIZE,
             db_range: GRAPH_DB_RANGE,
-            meter_max_db: range.value.get().max(1.0),
             level_dot: LevelDot::AppliedGain,
             gain_floor_db: Some(-range.value.get()),
             close_below_db: Some(GATE_HYSTERESIS_DB),
@@ -84,15 +83,7 @@ pub(crate) fn draw_panel(ui: &mut egui::Ui, slot: &Arc<effects::EffectSlot>) -> 
         }),
         _ => None,
     };
-    dynamics_top_row_with(
-        ui,
-        slot,
-        salt,
-        graph,
-        WaveformOverlay::LEVELS,
-        TopRowOrder::NoMeter,
-        |_| {},
-    );
+    dynamics_top_row_with(ui, slot, salt, graph, WaveformOverlay::LEVELS, |_| {});
     let has_source = slot.sidechain_source().is_some();
     ui.horizontal(|ui| {
         let height = lower_pane_height(ui, salt);

@@ -14,8 +14,8 @@ use super::panel_probe::{probe_controls_from, probe_effect_slot};
 use super::widgets::{db_format, ms_format, ms_time_format, KnobFormat, PERCENT_FORMAT};
 use super::widgets::{
     dynamics_knob as knob, dynamics_top_row_with, measure_dynamics_panel, on_floor, pane_probe,
-    pill_width_for, titled_pane, toggle_pill, DynamicsGraph, LevelDot, TopRowOrder,
-    WaveformOverlay, PANEL_ROW_GAP, PUSH_TO_FLOOR_SLACK,
+    pill_width_for, titled_pane, toggle_pill, DynamicsGraph, LevelDot, WaveformOverlay,
+    PANEL_ROW_GAP, PUSH_TO_FLOOR_SLACK,
 };
 use crate::effects;
 use crate::effects::find_control as find;
@@ -61,7 +61,6 @@ pub(crate) fn draw_panel(
             knee_db: knee.value.get(),
             size: GRAPH_SIZE,
             db_range: GRAPH_DB_RANGE,
-            meter_max_db: 1.0,
             level_dot: LevelDot::Off,
             gain_floor_db: None,
             close_below_db: None,
@@ -75,7 +74,6 @@ pub(crate) fn draw_panel(
         salt,
         graph,
         WaveformOverlay::levels_with_lufs(sample_rate),
-        TopRowOrder::NoMeter,
         |_| {},
     );
     ui.horizontal(|ui| {

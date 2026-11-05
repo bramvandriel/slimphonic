@@ -26,8 +26,7 @@ use super::widgets::{
     dynamics_knob as knob, dynamics_top_row_with, label_knob_row, label_knob_row_width,
     measure_dynamics_panel, on_floor, pane_probe, titled_pane, titled_pane_in_state,
     titled_pane_inner_width, toggle_pill, DynamicsGraph, KnobFormat, KnobSize, LevelDot,
-    TopRowOrder, WaveformOverlay, WidgetState, DYNAMICS_TOP_ROW_HEIGHT, PANEL_ROW_GAP,
-    PUSH_TO_FLOOR_SLACK,
+    WaveformOverlay, WidgetState, DYNAMICS_TOP_ROW_HEIGHT, PANEL_ROW_GAP, PUSH_TO_FLOOR_SLACK,
 };
 use crate::effects;
 use crate::effects::find_control as find;
@@ -36,9 +35,6 @@ use dynamics_core::{amount_to_ratio, GainMode};
 /// The Compressor's own reasonable dB span for the transfer-curve
 /// graph's x/y axes — Threshold's own range is -60..0.
 const GRAPH_DB_RANGE: std::ops::RangeInclusive<f32> = -60.0..=0.0;
-/// The reduction the graph's meter range spans; the panel draws no meter, but
-/// `DynamicsGraph` takes one (a compressor has no Range param to read).
-const METER_MAX_DB: f32 = 30.0;
 /// The Knee the graph draws when the plugin lacks the param.
 const DEFAULT_KNEE_DB: f32 = 12.0;
 
@@ -105,7 +101,6 @@ pub(crate) fn draw_panel(ui: &mut egui::Ui, slot: &Arc<effects::EffectSlot>) -> 
             knee_db,
             size: graph_size(ui, salt),
             db_range: GRAPH_DB_RANGE,
-            meter_max_db: METER_MAX_DB,
             level_dot: LevelDot::OnCurve,
             gain_floor_db: None,
             close_below_db: None,
@@ -113,7 +108,7 @@ pub(crate) fn draw_panel(ui: &mut egui::Ui, slot: &Arc<effects::EffectSlot>) -> 
         }),
         _ => None,
     };
-    dynamics_top_row_with(ui, slot, salt, graph, OVERLAY, TopRowOrder::NoMeter, |_| {});
+    dynamics_top_row_with(ui, slot, salt, graph, OVERLAY, |_| {});
     let has_source = slot.sidechain_source().is_some();
     ui.horizontal(|ui| draw_lower_panes(ui, c, salt, has_source))
         .response
@@ -784,12 +779,11 @@ mod layout_tests {
                 }
             });
         }
-        let meter_width = super::super::widgets::DYNAMICS_METER_SIZE.x;
-        assert!(
-            rects
-                .iter()
-                .all(|r| (r.width() - meter_width).abs() >= 0.01),
-            "no meter: {rects:?}"
+        rects.dedup();
+        assert_eq!(
+            rects.len(),
+            2,
+            "the graph and the overlay, no meter: {rects:?}"
         );
         let overlay = rects
             .iter()
@@ -822,11 +816,11 @@ mod layout_tests {
                 }
             });
         }
-        assert!(
-            gate_rects
-                .iter()
-                .all(|r| (r.width() - meter_width).abs() >= 0.01),
-            "the Gate has no meter: {gate_rects:?}"
+        gate_rects.dedup();
+        assert_eq!(
+            gate_rects.len(),
+            2,
+            "the Gate has the graph and the overlay, no meter: {gate_rects:?}"
         );
     }
 

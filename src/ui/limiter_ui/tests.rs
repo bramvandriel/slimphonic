@@ -1,8 +1,6 @@
 use super::*;
 use crate::ui::panel_probe::{probe_frame, walk, MEASURED_SIZE_SAFETY_MARGIN};
-use crate::ui::widgets::{
-    amplitude_columns, AmplitudeColumns, DYNAMICS_METER_SIZE, DYNAMICS_TOP_ROW_HEIGHT,
-};
+use crate::ui::widgets::{amplitude_columns, AmplitudeColumns, DYNAMICS_TOP_ROW_HEIGHT};
 
 const RATE: u32 = 48_000;
 
@@ -86,11 +84,12 @@ fn top_row_rects(out: &egui::FullOutput) -> Vec<egui::Rect> {
 #[test]
 fn the_limiter_panel_has_no_gain_reduction_meter() {
     let rects = top_row_rects(&run_panel(&tapped_slot()));
-    assert!(
-        rects
-            .iter()
-            .all(|r| (r.width() - DYNAMICS_METER_SIZE.x).abs() >= 0.01),
-        "no meter: {rects:?}"
+    let mut rects = rects;
+    rects.dedup();
+    assert_eq!(
+        rects.len(),
+        2,
+        "the graph and the chart, no meter: {rects:?}"
     );
     // The graph, then one chart to the panel's right edge.
     let graph = rects

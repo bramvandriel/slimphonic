@@ -229,62 +229,9 @@ pub(crate) fn makeup_readout_text(makeup_db: f32) -> String {
     }
 }
 
-/// Ballistics for [`gain_reduction_meter`]: a short hold, a quick decay.
-const GAIN_REDUCTION_METER_HOLD_SECONDS: f32 = 0.15;
-const GAIN_REDUCTION_METER_DECAY_DB_PER_SECOND: f32 = 40.0;
-
-/// A small bar showing the current gain reduction in dB, shared by the
-/// Gate/Compressor/Limiter panels. `PeakHold` state lives in egui memory
-/// keyed by `id`. `gain_reduction_db` is the plugin's real per-block
-/// value, never a display-side estimate. `max_db` reads as full.
-pub(crate) fn gain_reduction_meter(
-    ui: &mut egui::Ui,
-    id: egui::Id,
-    size: egui::Vec2,
-    gain_reduction_db: f32,
-    max_db: f32,
-    dt_seconds: f32,
-) {
-    // `PeakHold` is "louder is bigger", so hold the positive magnitude.
-    let held_reduction_db = ui
-        .memory_mut(|m| {
-            let hold = m.data.get_temp_mut_or_insert_with(id, || {
-                metering::PeakHold::new(
-                    GAIN_REDUCTION_METER_HOLD_SECONDS,
-                    GAIN_REDUCTION_METER_DECAY_DB_PER_SECOND,
-                )
-            });
-            hold.update(-gain_reduction_db, dt_seconds)
-        })
-        .max(0.0);
-    let fraction = metering::vu_fraction(held_reduction_db, 0.0, max_db.max(1.0));
-
-    let (rect, _response) = ui.allocate_exact_size(size, egui::Sense::hover());
-    let visuals = ui.visuals();
-    ui.painter()
-        .rect_filled(rect, 2.0, visuals.extreme_bg_color);
-    ui.painter().rect_stroke(
-        rect,
-        2.0,
-        egui::Stroke::new(1.0_f32, visuals.widgets.noninteractive.bg_stroke.color),
-    );
-    if fraction > 0.0 {
-        // Fills from the top down: how far it's pulled down from nothing.
-        let filled = egui::Rect::from_min_max(
-            rect.min,
-            egui::pos2(rect.max.x, rect.min.y + rect.height() * fraction),
-        );
-        ui.painter()
-            .rect_filled(filled, 2.0, theme::palette().mute_active);
-    }
-    ui.painter().text(
-        rect.center_top() + egui::vec2(0.0, 2.0),
-        egui::Align2::CENTER_TOP,
-        format!("-{held_reduction_db:.1} dB"),
-        egui::FontId::proportional(DYNAMICS_READOUT_FONT_SIZE),
-        visuals.strong_text_color(),
-    );
-}
+/// Ballistics for the transfer graph's live level dot: a short hold, a quick decay.
+const LEVEL_DOT_HOLD_SECONDS: f32 = 0.15;
+const LEVEL_DOT_DECAY_DB_PER_SECOND: f32 = 40.0;
 
 /// Samples shown by [`dynamics_waveform_overlay_ui`], about 170ms at
 /// 48kHz: a "what's happening right now" strip.
@@ -741,10 +688,8 @@ pub(crate) fn gain_line_y(rect: egui::Rect, db: f32, floor_db: f32) -> f32 {
 // panel keeps its own panes' contents and order (they diverge in
 // features: hysteresis, true peak, LUFS), built from these.
 
-/// The top row's height: the graph, the meter and the waveform overlay.
+/// The top row's height: the graph and the waveform overlay.
 pub(crate) const DYNAMICS_TOP_ROW_HEIGHT: f32 = 150.0;
-/// The gain-reduction meter beside the graph.
-pub(crate) const DYNAMICS_METER_SIZE: egui::Vec2 = egui::vec2(28.0, DYNAMICS_TOP_ROW_HEIGHT);
 
 /// One `KnobSize::M` knob of a dynamics pane for the param `name`,
 /// labeled `label`, if the plugin has it; `width_factor` as in
@@ -820,8 +765,6 @@ pub(crate) struct DynamicsGraph<'a> {
     pub(crate) knee_db: f32,
     pub(crate) size: egui::Vec2,
     pub(crate) db_range: std::ops::RangeInclusive<f32>,
-    /// How much reduction reads as "full" on the meter.
-    pub(crate) meter_max_db: f32,
     /// The live level dot, if any.
     pub(crate) level_dot: LevelDot,
     /// The curve's lowest gain (dB, `<= 0`): the Gate's Range.
@@ -864,16 +807,16 @@ fn dynamics_graph(
             as_ratio(r.min())..=as_ratio(r.max())
         });
     let dt = ui.input(|i| i.stable_dt);
-    // The meter's ballistics, so the dot jumps up with a hit and falls
-    // back slowly enough to read.
+    // Peak-hold ballistics, so the dot jumps up with a hit and falls back slowly enough to
+    // read.
     let level_db = if graph.level_dot != LevelDot::Off {
         slot.readouts.input_level_db().map(|level_db| {
             ui.memory_mut(|m| {
                 m.data
                     .get_temp_mut_or_insert_with(egui::Id::new((salt, "level_dot")), || {
                         metering::PeakHold::new(
-                            GAIN_REDUCTION_METER_HOLD_SECONDS,
-                            GAIN_REDUCTION_METER_DECAY_DB_PER_SECOND,
+                            LEVEL_DOT_HOLD_SECONDS,
+                            LEVEL_DOT_DECAY_DB_PER_SECOND,
                         )
                     })
                     .update(level_db, dt)
@@ -923,54 +866,20 @@ fn dynamics_graph(
     }
 }
 
-/// The gain-reduction meter, read from the plugin's own reduction.
-fn dynamics_meter(
-    ui: &mut egui::Ui,
-    slot: &effects::EffectSlot,
-    salt: usize,
-    graph: &DynamicsGraph,
-) {
-    let dt = ui.input(|i| i.stable_dt);
-    let reduction_db = slot.readouts.gain_reduction_db().unwrap_or(0.0);
-    gain_reduction_meter(
-        ui,
-        egui::Id::new((salt, "meter")),
-        DYNAMICS_METER_SIZE,
-        reduction_db,
-        graph.meter_max_db,
-        dt,
-    );
-}
-
-/// Left to right, what a dynamics panel's top row holds.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum TopRowOrder {
-    /// The graph, the meter beside it, `extra`, then the overlay filling
-    /// the rest (the Gate's and Limiter's).
-    MeterBesideGraph,
-    /// The graph, `extra`, then the overlay filling the rest, no meter (the
-    /// Compressor's: its overlay draws the gain it applies, Bram 2026-10-30).
-    NoMeter,
-}
-
-/// A dynamics panel's top row: the graph (and, per `order`, the meter),
-/// then `extra`, then the waveform overlay read as `overlay` says,
-/// filling the rest.
+/// A dynamics panel's top row: the graph, then `extra`, then the waveform overlay read as
+/// `overlay` says, filling the rest. No gain-reduction meter: every panel's overlay shows
+/// what the plugin does (Bram).
 pub(crate) fn dynamics_top_row_with(
     ui: &mut egui::Ui,
     slot: &effects::EffectSlot,
     salt: usize,
     graph: Option<DynamicsGraph>,
     overlay: WaveformOverlay,
-    order: TopRowOrder,
     extra: impl FnOnce(&mut egui::Ui),
 ) {
     ui.horizontal(|ui| {
         if let Some(graph) = &graph {
             dynamics_graph(ui, slot, salt, graph);
-            if order == TopRowOrder::MeterBesideGraph {
-                dynamics_meter(ui, slot, salt, graph);
-            }
         }
         extra(ui);
         if let Some(tap) = &slot.spectrum_tap {
