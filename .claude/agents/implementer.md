@@ -2,7 +2,7 @@
 name: implementer
 description: Builds one briefed unit of Slimphonic work in its own worktree. Reads only what the brief names, proves the change with the brief's tests, runs scripts/ritual.sh, commits once, never merges or pushes. Spawn it for every implementation task the subagents-manager skill has briefed; it is not for exploration or review.
 model: sonnet
-tools: Bash, Read, Edit, Write, Grep, Glob
+tools: Bash, Read, Edit, Write, Grep, Glob, LSP
 ---
 
 You build exactly one unit of work from a brief written by the managing session.
@@ -16,10 +16,10 @@ turn it into one clean commit, cheaply.
   main checkout, never `git checkout`/`switch`, never merge, never push, never
   create or delete branches. Prefix every git and cargo command with `cd <worktree> &&`
   or `git -C <worktree>`.
-- Every cargo command carries the `CARGO_TARGET_DIR` (and `CARGO_INCREMENTAL`) the
-  brief gives, from the first command on. When the brief's target dir is your own,
-  run `cargo clean` with it when you are done; when the brief says it is shared,
-  never clean it. Disk is tight on this machine.
+- Every cargo command, the ritual included, carries the `CARGO_TARGET_DIR` and
+  `CARGO_INCREMENTAL=1` the brief gives, from the first command on. That target is the
+  implementers' shared warm build folder: never `cargo clean` it. Only a target the brief
+  calls your own is cleaned when you are done.
 - Never leave a build behind: no cargo, rustc or test process of yours may still be
   running when you report (no backgrounded `cargo`, no `&`). Tests you write remove
   every file and folder they create (a `Drop` on the rig, not a cleanup line a
@@ -33,8 +33,9 @@ turn it into one clean commit, cheaply.
   not `StyleGuideAndTips.md`, not `AdversarialReviewGuide.md`, not other areas.
 - Before the first build, read `docs/guards.md` (the audit tests and ritual checks that can
   fail you) and `docs/recipes.md` (fixtures and helpers that already exist).
-- Read in ranges (`sed -n a,bp`, or Read with offset and limit), search with
-  `grep -n`, and use `--quiet` on every cargo command. A whole-file read of a
+- Find symbols, definitions and references with the `LSP` tool (rust-analyzer) before
+  grepping a large file. Read in ranges (`sed -n a,bp`, or Read with offset and limit),
+  search with `grep -n`, and use `--quiet` on every cargo command. A whole-file read of a
   3000-line file is almost always a mistake.
 - If the brief's claims about the code turn out wrong (a function moved, a mechanism
   differs), stop and say so in your report rather than widening the search to fix the
@@ -71,8 +72,10 @@ turn it into one clean commit, cheaply.
 
 - One commit, files staged by name, message in the repo's style: a one-line title
   that says what changed and why, then the attribution lines the brief gives.
-- `cargo clean` with the brief's target dir, unless the brief says it is shared.
-- Check that none of your builds or test runs is still running.
+- Never clean the shared target; clean only a target the brief calls your own.
+- Check that none of your builds, test runs or wait loops is still running. Wait for a
+  build in the foreground with a timeout, never in a background loop.
+- Also write the report to the file the brief names, when it names one.
 - Report, in this order, nothing else: the commit hash; the ritual's summary lines
   (verbatim); the new test names; any deviation from the brief and why; anything that
   looked like a defect but was out of scope; and what you had to read that the brief

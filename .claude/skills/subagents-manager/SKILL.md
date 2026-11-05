@@ -29,15 +29,21 @@ implementer must never have to hunt.
 
 ## 3. Set up the worktree yourself
 
+Implementers run one at a time, so they share **one worktree path and one warm build
+folder** (Bram, 2026-11-05: compiling was most of every unit's time; a cold target per unit
+rebuilt every dependency for both toolchains). The path stays the same from unit to unit,
+so cargo's fingerprints keep matching and only the changed crate rebuilds.
+
 ```
-git worktree add -b <unit> .claude/worktrees/<unit> master
-mkdir -p $CLAUDE_JOB_DIR/tmp/target-<unit>
-ln -s <main>/plans .claude/worktrees/<unit>/plans   # gitignored, never committed
+git worktree add -b <unit> .claude/worktrees/agent master
+ln -s <main>/plans .claude/worktrees/agent/plans   # gitignored, never committed
 ```
 
-Give the agent that path and `CARGO_TARGET_DIR=$CLAUDE_JOB_DIR/tmp/target-<unit>`
-(spelled out). Never let two worktrees share a target dir: cargo can call the other
-one's build fresh and run its code.
+Give the agent `.claude/worktrees/agent`, `CARGO_TARGET_DIR=~/.cache/slimphonic/agent-target`
+and `CARGO_INCREMENTAL=1` (spelled out), and say the target is shared: never clean it.
+About 4 GB stays there between units. Never let two worktrees build in it at once: cargo
+can call the other one's build fresh and run its code. A second implementer running in
+parallel (a catalogue-only unit) gets its own path and target under `$CLAUDE_JOB_DIR/tmp/`.
 
 ## 4. The brief
 
@@ -73,15 +79,18 @@ in this order, and keep the whole brief under about a page:
    the changed files, stash them aside first; otherwise cherry-pick.
 3. `git cherry-pick <hash>` onto `master` in the main checkout. Never checkout or
    switch branches there.
-4. Run the full ritual on `master` with the warm main target (`scripts/ritual.sh`,
-   including the smoke run when the app changed). The agent ran it without the smoke
-   run in its worktree; this run is the one that counts, and the only audible one.
-   `ritual.sh` holds a machine-wide lock (`/tmp/slimphonic-smoke.lock`) around the
-   smoke run, so two rituals never play at once.
+4. Check master on top of what the agent checked. The agent ran `scripts/ritual.sh
+   --no-smoke` on its commit. If master did not move since the agent's base, the
+   cherry-picked tree is exactly the tree it checked (`git diff <agent-commit> HEAD` is
+   empty): run only `scripts/ritual.sh --smoke-only` on master (the release build with the
+   warm main target, and the audible smoke run, which belongs to the managing session alone).
+   If master moved, or the diff is not empty, run the full `scripts/ritual.sh` on master.
+   `ritual.sh` holds a machine-wide lock (`/tmp/slimphonic-smoke.lock`) around the smoke
+   run, so two rituals never play at once.
 5. Check the ritual's "files past 4,000 lines" warning: a file new to the list gets a split
    queued as its own unit (agents never bend code around the limit).
-6. `git push origin master`, then `git worktree remove -f -f .claude/worktrees/<unit>`
-   and `git branch -D <unit>`. Delete the branch on `origin` too if it was ever pushed.
+6. `git push origin master`, then `git worktree remove -f -f .claude/worktrees/agent`
+   and `git branch -D <unit>`; the build folder stays for the next unit. Delete the branch on `origin` too if it was ever pushed.
 7. Report to the user: what changed, where it lives, what was verified, what was left
    out and why. Ask first only for anything risky (a schema change, a plugin-swap lock
    window, a deleted feature).

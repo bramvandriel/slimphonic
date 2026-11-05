@@ -6,6 +6,9 @@
 #                                          and on +1.99.1 with warnings denied,
 #                                          fmt --check, then the release smoke run
 #   scripts/ritual.sh --no-smoke           the same without the smoke run
+#   scripts/ritual.sh --smoke-only         only the release build and smoke run
+#                                          (master after a merge whose tree the
+#                                          worktree's --no-smoke ritual checked)
 #   scripts/ritual.sh --crate crates/fft   a crate as its own project: test,
 #   scripts/ritual.sh --plugin reverb      clippy (both toolchains), fmt --check;
 #                                          repeatable; add --app to run the app too
@@ -36,7 +39,7 @@ export CARGO_PROFILE_DEV_DEBUG="${CARGO_PROFILE_DEV_DEBUG:-0}"
 export CARGO_PROFILE_TEST_DEBUG="${CARGO_PROFILE_TEST_DEBUG:-0}"
 
 usage() {
-    sed -n '2,26p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+    sed -n '2,29p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
 }
 
 die() {
@@ -98,6 +101,7 @@ fi
 projects=()
 run_app=0
 smoke=1
+smoke_only=0
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --crate)
@@ -114,6 +118,7 @@ while [[ $# -gt 0 ]]; do
             ;;
         --app) run_app=1; shift ;;
         --no-smoke) smoke=0; shift ;;
+        --smoke-only) smoke_only=1; shift ;;
         -h|--help) usage; exit 0 ;;
         *) die "unknown argument '$1' (see --help)" ;;
     esac
@@ -182,7 +187,9 @@ smoke_run() {
     fi
 }
 
-if [[ $run_app == 1 ]]; then
+if [[ $smoke_only == 1 ]]; then
+    smoke_run
+elif [[ $run_app == 1 ]]; then
     check_project "$REPO" app 1
     [[ $smoke == 1 ]] && smoke_run
 fi
