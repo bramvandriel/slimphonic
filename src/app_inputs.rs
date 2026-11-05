@@ -11,16 +11,30 @@ use std::sync::mpsc::Receiver;
 use std::sync::Arc;
 
 use crate::app_midi::make_unique_name;
+use crate::audio_input::track_feed::TrackFeed;
 use crate::audio_input::{
     self, lost_ms, InputCapture, InputChannels, InputLosses, InputPick, InputSource,
 };
 #[cfg(test)]
 use crate::audio_input::{AudioInputBackend, InputSourceKind};
 use crate::clock_drift::{relative_drift, DriftFit, RelativeDrift};
+use crate::routing_graph::would_create_cycle;
 use crate::take_drift::{self, DeviceTakeMap, DriftCorrection, TakeStopFrame};
 use crate::take_timing::{self, StartAnchor, StopAnchor, TransportStamps};
 use crate::take_writer::{self, TakeWriter};
-use crate::{ArmState, AudioInputBinding, SampleClipInstance, SlimphonicApp, TrackKind};
+use crate::{
+    ArmState, AudioInputBinding, InputOrigin, RouteTarget, SampleClipInstance, SlimphonicApp,
+    TrackKind,
+};
+
+/// What the input dialog offers a Recording track as inputs from other tracks.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct TrackInputOffers {
+    /// Tracks with a rope into it: `(id, name)`.
+    pub(crate) roped: Vec<(u64, String)>,
+    /// Tracks a new rope could come from.
+    pub(crate) connectable: Vec<(u64, String)>,
+}
 
 /// How long a take's stop waits for the transport stop to show in the
 /// audio callback's stamps before it stops where the input is (a callback
@@ -90,6 +104,11 @@ pub(crate) struct ActiveTake {
     /// The clock drift its writer corrects once stopped, in ppm
     /// (`take_drift`); `None` when there is none to correct.
     pub(crate) drift_ppm: Option<f64>,
+    /// Frames at the head of a take from a track's rope that belong before the take's start:
+    /// the routed audio arrives that late against the song, so the clip skips them.
+    pub(crate) trim_frames: u64,
+    /// Whether the status bar already said the routing changed during this take.
+    pub(crate) latency_noted: bool,
 }
 
 /// What a capture lost since `seen` (the reading last folded into the
@@ -328,8 +347,10 @@ impl SlimphonicApp {
         if let Some(track) = self.tracks.get_mut(track_idx) {
             track.name = unique;
             track.audio_input = Some(AudioInputBinding {
-                source_id: source.id.clone(),
-                source_channels: source.channels,
+                origin: InputOrigin::Device {
+                    source_id: source.id.clone(),
+                    source_channels: source.channels,
+                },
                 channels,
                 display_name: format!("{} ({channel_label})", source.display_name),
                 // "Arm with DAW" by default, not Disarmed: connecting an
@@ -342,6 +363,76 @@ impl SlimphonicApp {
             });
         }
         self.spawn_connect(track_id, pick, output_rate);
+    }
+
+    /// The tracks a Recording track `track_idx` can take its input from: the ones with a rope
+    /// into it already, and the audio-producing others a new rope could come from (not
+    /// downstream of it, which would make a loop).
+    pub(crate) fn track_input_offers(&self, track_idx: usize) -> TrackInputOffers {
+        let Some(this) = self.tracks.get(track_idx) else {
+            return TrackInputOffers::default();
+        };
+        let edges = self.connection_edges();
+        let mut offers = TrackInputOffers::default();
+        for source in &self.tracks {
+            if source.id == this.id || source.kind == TrackKind::Automation {
+                continue;
+            }
+            let entry = (source.id, source.name.clone());
+            if self.routes_between(source.id, RouteTarget::Track(this.id)) {
+                offers.roped.push(entry);
+            } else if !would_create_cycle(&edges, source.id, this.id) {
+                offers.connectable.push(entry);
+            }
+        }
+        offers
+    }
+
+    /// "Connect a track": adds a unity rope from `source_id` into Recording track `track_idx`
+    /// and binds the input to it (Stereo), as one undo step. A loop is refused by
+    /// `connect_route`.
+    pub(crate) fn connect_track_via_new_rope(&mut self, track_idx: usize, source_id: u64) {
+        let Some(this) = self.tracks.get(track_idx) else {
+            return;
+        };
+        if this.kind != TrackKind::Recording {
+            return;
+        }
+        let target = RouteTarget::Track(this.id);
+        let checkpoint = self.snapshot_tracks();
+        if !self.connect_route(source_id, target, 100.0) {
+            return;
+        }
+        self.bind_track_source(track_idx, source_id, InputChannels::Stereo(0, 1));
+        self.push_app_undo_snapshot(checkpoint);
+        self.show_new_rope(source_id, target);
+    }
+
+    /// The rope is the route: clears the input of every Recording track whose source track no
+    /// longer routes into it (the rope erased, the track deleted), finishing a take in progress.
+    /// No undo step of its own: the edit that erased the rope took the snapshot, which holds
+    /// the input too. Once a frame, before the takes are served.
+    pub(crate) fn sync_track_inputs(&mut self) {
+        let stale: Vec<u64> = self
+            .tracks
+            .iter()
+            .filter(|t| {
+                t.audio_input
+                    .as_ref()
+                    .and_then(AudioInputBinding::source_track_id)
+                    .is_some_and(|source| !self.routes_between(source, RouteTarget::Track(t.id)))
+            })
+            .map(|t| t.id)
+            .collect();
+        for track_id in stale {
+            self.finish_take(track_id);
+            let name = self.track_name_of(track_id);
+            if let Some(track) = self.tracks.iter_mut().find(|t| t.id == track_id) {
+                track.audio_input = None;
+                track.track.set_input(None);
+            }
+            self.status_message = Some(format!("{name}: input cleared, its rope is gone"));
+        }
     }
 
     /// Re-opens an already-known binding (project load, undo/redo): the
@@ -357,13 +448,73 @@ impl SlimphonicApp {
             return;
         };
         let track_id = track.id;
+        let (source_id, source_channels) = match binding.origin {
+            InputOrigin::Device {
+                source_id,
+                source_channels,
+            } => (source_id, source_channels),
+            // Nothing to open: the feed is the engine's own, made at once.
+            InputOrigin::Track { source_track_id } => {
+                let feed = TrackFeed::new(source_track_id, binding.channels, self.input_rate());
+                track.track.set_input(Some(Arc::new(feed)));
+                return;
+            }
+        };
         let pick = InputPick {
-            source_id: binding.source_id,
-            source_channels: binding.source_channels,
+            source_id,
+            source_channels,
             channels: binding.channels,
         };
         let output_rate = self.input_rate();
         self.spawn_connect(track_id, pick, output_rate);
+    }
+
+    /// Binds Recording track `track_idx` to the rope from `source_track_id` into it (the
+    /// caller made sure it exists), recording it as `channels`. One undo step; the audio
+    /// thread's feed is made at once.
+    pub(crate) fn connect_track_source(
+        &mut self,
+        track_idx: usize,
+        source_track_id: u64,
+        channels: InputChannels,
+    ) {
+        let Some(track) = self.tracks.get(track_idx) else {
+            return;
+        };
+        if track.kind != TrackKind::Recording {
+            return;
+        }
+        let track_id = track.id;
+        if self.takes.active_takes.contains_key(&track_id) {
+            self.finish_take(track_id);
+        }
+        self.push_app_undo();
+        self.bind_track_source(track_idx, source_track_id, channels);
+    }
+
+    /// `connect_track_source` without the undo step, for a caller that took its own snapshot.
+    pub(crate) fn bind_track_source(
+        &mut self,
+        track_idx: usize,
+        source_track_id: u64,
+        channels: InputChannels,
+    ) {
+        let source_name = self.track_name_of(source_track_id);
+        let label = match channels {
+            InputChannels::Mono(_) => "Mono",
+            InputChannels::Stereo(..) => "Stereo",
+        };
+        let Some(track) = self.tracks.get_mut(track_idx) else {
+            return;
+        };
+        track.audio_input = Some(AudioInputBinding {
+            origin: InputOrigin::Track { source_track_id },
+            channels,
+            display_name: format!("{source_name} ({label})"),
+            arm: ArmState::WithDaw,
+        });
+        track.track.set_input(None);
+        self.reconnect_track_input(track_idx);
     }
 
     /// The rate inputs are opened at: the engine's, so monitoring and
@@ -571,6 +722,7 @@ impl SlimphonicApp {
     /// runs on the capture clock, not the song's -- it never stops on a
     /// song loop and may outgrow the song (`plans/20260919.AudioInput.md`).
     pub(crate) fn update_recording(&mut self) {
+        self.sync_track_inputs();
         self.reconcile_input_rates();
         let playing = self.playing;
         let recording_button = self.recording;
@@ -637,6 +789,7 @@ impl SlimphonicApp {
             self.finish_take(track_id);
         }
         self.advance_take_timing();
+        self.note_routing_changes_in_takes();
         self.collect_input_losses();
         self.report_take_losses();
         self.complete_ready_takes();
@@ -724,7 +877,7 @@ impl SlimphonicApp {
             return;
         };
         let channels = binding.channels.count();
-        let source_id = binding.source_id.clone();
+        let source_id = binding.device_source_id().unwrap_or_default().to_string();
         let track_id = track.id;
         let track_name = track.name.clone();
 
@@ -780,6 +933,8 @@ impl SlimphonicApp {
                         lost_frames_at_start,
                         lost_frames_reported: 0,
                         drift_ppm: None,
+                        trim_frames: 0,
+                        latency_noted: false,
                     },
                 );
             }
@@ -865,6 +1020,22 @@ impl SlimphonicApp {
                 take.start_beat = playhead;
                 continue;
             };
+            if take.capture.routed_source().is_some() {
+                // A rope's audio: on the engine's frame clock, nothing to map or correct.
+                let Some((frame, song_beat)) = take_timing::resolve_start_rendered(anchor, &stamps)
+                else {
+                    continue;
+                };
+                take.trim_frames = u64::from(take.capture.routed_latency());
+                take.capture.begin_take(frame);
+                take.start = TakeStart::Begun {
+                    frame,
+                    delta: None,
+                    out_frame: frame,
+                };
+                take.start_beat = song_beat as f32;
+                continue;
+            }
             let Some((out_frame, song_beat)) = take_timing::resolve_start(anchor, &stamps) else {
                 continue;
             };
@@ -902,6 +1073,11 @@ impl SlimphonicApp {
                     let stop_frame = match take.start {
                         // Never began: nothing to cut, nothing to wait for.
                         TakeStart::Pending(_) => None,
+                        TakeStart::Begun { .. } if take.capture.routed_source().is_some() => {
+                            let rate = take.capture.sample_rate();
+                            let stamps = engine.filter(|e| e.2 == rate).map(|e| e.0);
+                            Some(routed_stop_frame(take, anchor, since, stamps))
+                        }
                         TakeStart::Begun { .. } => {
                             let map = maps.get_mut(&take.capture.clock().device);
                             Some(stop_frame_for(
@@ -947,6 +1123,31 @@ impl SlimphonicApp {
                 }
                 Some(TakeStop::Draining) | None => {}
             }
+        }
+    }
+
+    /// Says once, in the status bar, when the routing into a Recording track changed its
+    /// delay while a take from a rope runs: the take is kept as it started.
+    fn note_routing_changes_in_takes(&mut self) {
+        let mut changed = None;
+        for (id, take) in self.takes.active_takes.iter_mut() {
+            if take.latency_noted
+                || take.stop.is_some()
+                || take.capture.routed_source().is_none()
+                || !matches!(take.start, TakeStart::Begun { .. })
+            {
+                continue;
+            }
+            if u64::from(take.capture.routed_latency()) != take.trim_frames {
+                take.latency_noted = true;
+                changed = Some(*id);
+            }
+        }
+        if let Some(track_id) = changed {
+            self.status_message = Some(format!(
+                "Routing into {} changed during the take; its timing may be off by the change.",
+                self.track_name_of(track_id)
+            ));
         }
     }
 
@@ -1009,13 +1210,20 @@ impl SlimphonicApp {
         let Some(track_idx) = track_idx else {
             return;
         };
-        let length_beats = take_writer::frames_to_local_beats(
-            frames,
-            take.sample_rate,
-            f64::from(take.start_beat),
-            &self.song_map(),
-        )
-        .max(0.01);
+        // A rope's audio arrives late against the song: its first frames are skipped, so the
+        // clip's sound sits on the beat it belongs to.
+        let trim = take.trim_frames.min(frames);
+        let map = self.song_map();
+        let to_beats = |frames| {
+            take_writer::frames_to_local_beats(
+                frames,
+                take.sample_rate,
+                f64::from(take.start_beat),
+                &map,
+            )
+        };
+        let trim_beats = to_beats(trim);
+        let length_beats = to_beats(frames - trim).max(0.01);
         let id = self.ids.fresh_sample_instance();
         if let Some(track) = self.tracks.get_mut(track_idx) {
             track.sample_instances.push(SampleClipInstance {
@@ -1023,7 +1231,7 @@ impl SlimphonicApp {
                 sample_id,
                 placement: crate::clip_placement::Placement {
                     start_beat: take.start_beat,
-                    trim_start: 0.0,
+                    trim_start: trim_beats,
                     length: crate::clip_placement::PlacementLength::Pinned(length_beats),
                 },
                 fade_in: Default::default(),
@@ -1087,13 +1295,17 @@ impl SlimphonicApp {
             else {
                 continue;
             };
+            // A rope's audio has the engine's clock: nothing to compare.
+            let Some(source_id) = binding.device_source_id() else {
+                continue;
+            };
             if !seen.insert(capture.clock().device) {
                 continue;
             }
             let name = self
                 .input_sources
                 .iter()
-                .find(|s| s.id == binding.source_id)
+                .find(|s| s.id == source_id)
                 .and_then(|s| s.product_name.clone())
                 .unwrap_or_else(|| binding.display_name.clone());
             let drift = output
@@ -1183,6 +1395,44 @@ fn stop_frame_for(
     }
 }
 
+/// A begun take from a rope's stop frame (`stop_frame_for`'s twin on the engine's frame clock):
+/// the transport's stop as rendered, plus the frames the routed audio is late, so the song's
+/// last sound is in the take. `None` while the stamps do not show the stop yet.
+fn routed_stop_frame(
+    take: &ActiveTake,
+    anchor: StopAnchor,
+    since: std::time::Instant,
+    stamps: Option<TransportStamps>,
+) -> Option<ResolvedStop> {
+    let captured = take.capture.clock().frames_captured;
+    let now = || ResolvedStop {
+        frame: captured,
+        length: None,
+        correction: None,
+    };
+    let TakeStart::Begun { frame: start, .. } = take.start else {
+        return Some(now());
+    };
+    let Some(stamps) = stamps else {
+        return Some(now());
+    };
+    match take_timing::resolve_stop_rendered(anchor, &stamps) {
+        Some(stop) => {
+            let limit = captured + MAX_STOP_AHEAD_SECONDS * take.capture.sample_rate() as u64;
+            let frame = (stop + u64::from(take.capture.routed_latency()))
+                .min(limit)
+                .max(start);
+            Some(ResolvedStop {
+                frame,
+                length: Some(frame - start),
+                correction: None,
+            })
+        }
+        None if since.elapsed() >= STOP_ANCHOR_TIMEOUT => Some(now()),
+        None => None,
+    }
+}
+
 /// Where a take stops (`stop_frame_for`).
 struct ResolvedStop {
     /// One past its last input frame.
@@ -1221,8 +1471,10 @@ mod arm_tests {
         let mut app = SlimphonicApp::new(ctx, None, None);
         let idx = app.add_track(crate::InstrumentKind::Recording);
         app.tracks[idx].audio_input = Some(AudioInputBinding {
-            source_id: "s".to_string(),
-            source_channels: 2,
+            origin: crate::InputOrigin::Device {
+                source_id: "s".to_string(),
+                source_channels: 2,
+            },
             channels: InputChannels::Stereo(0, 1),
             display_name: "Test".to_string(),
             arm: ArmState::Off,
@@ -1246,8 +1498,10 @@ mod arm_tests {
         let mut app = SlimphonicApp::new(ctx, None, None);
         let idx = app.add_track(crate::InstrumentKind::Recording);
         app.tracks[idx].audio_input = Some(AudioInputBinding {
-            source_id: "s".to_string(),
-            source_channels: 2,
+            origin: crate::InputOrigin::Device {
+                source_id: "s".to_string(),
+                source_channels: 2,
+            },
             channels: InputChannels::Stereo(0, 1),
             display_name: "Test".to_string(),
             arm: ArmState::ArmedForPlay,
@@ -1310,8 +1564,10 @@ mod arm_tests {
         let mut app = SlimphonicApp::new(ctx, None, None);
         let idx = app.add_track(crate::InstrumentKind::Recording);
         app.tracks[idx].audio_input = Some(AudioInputBinding {
-            source_id: "s".to_string(),
-            source_channels: 2,
+            origin: crate::InputOrigin::Device {
+                source_id: "s".to_string(),
+                source_channels: 2,
+            },
             channels: InputChannels::Stereo(0, 1),
             display_name: "Test".to_string(),
             arm: ArmState::WithDaw,
@@ -1537,8 +1793,10 @@ pub(crate) mod take_tests {
         let idx = app.add_track(crate::InstrumentKind::Recording);
         app.tracks[idx].name = format!("TakeTest {tag} {}", std::process::id());
         app.tracks[idx].audio_input = Some(AudioInputBinding {
-            source_id: "fake".to_string(),
-            source_channels: 1,
+            origin: crate::InputOrigin::Device {
+                source_id: "fake".to_string(),
+                source_channels: 1,
+            },
             channels: InputChannels::Mono(0),
             display_name: "Fake".to_string(),
             arm: ArmState::ArmedForPlay,
@@ -1627,6 +1885,8 @@ pub(crate) mod take_tests {
                 lost_frames_at_start: 0,
                 lost_frames_reported: 0,
                 drift_ppm: None,
+                trim_frames: 0,
+                latency_noted: false,
             },
         );
     }
@@ -1882,6 +2142,8 @@ pub(crate) mod take_tests {
                 lost_frames_at_start: 0,
                 lost_frames_reported: 0,
                 drift_ppm: None,
+                trim_frames: 0,
+                latency_noted: false,
             },
         );
         app.update_recording();
@@ -1987,3 +2249,5 @@ pub(crate) mod take_tests {
 
 #[cfg(test)]
 mod alignment_tests;
+#[cfg(test)]
+mod track_input_tests;

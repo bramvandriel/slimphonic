@@ -14,6 +14,7 @@ use std::collections::HashMap;
 use eframe::egui;
 
 use super::widgets::picker_popup_with;
+use crate::app_inputs::TrackInputOffers;
 use crate::audio_input::{channel_picks, InputChannels, InputSource, InputSourceKind};
 use crate::{truncate_label, ArmState, AudioInputBinding};
 
@@ -38,6 +39,15 @@ pub(crate) enum InputDialogAction {
         source: InputSource,
         channel_label: String,
         channels: InputChannels,
+    },
+    /// A track already roped into this one, taken as the input.
+    ConnectTrack {
+        source_track_id: u64,
+        channels: InputChannels,
+    },
+    /// A track not yet roped in: add a rope and bind it.
+    ConnectNewTrack {
+        source_track_id: u64,
     },
     Disconnect,
     SetArm(ArmState),
@@ -96,11 +106,21 @@ pub(crate) fn bound_picks(
     tracks
         .iter()
         .filter_map(|t| {
-            t.audio_input
-                .as_ref()
-                .map(|b| ((b.source_id.clone(), b.channels), (t.id, t.name.clone())))
+            let b = t.audio_input.as_ref()?;
+            Some((
+                (b.device_source_id()?.to_string(), b.channels),
+                (t.id, t.name.clone()),
+            ))
         })
         .collect()
+}
+
+/// What the dialog shows besides the track's own binding: a read-only view.
+pub(crate) struct InputDialogView<'a> {
+    pub sources: &'a [InputSource],
+    /// Every device pick already bound to some track (`bound_picks`).
+    pub bound: &'a HashMap<(String, InputChannels), (u64, String)>,
+    pub offers: &'a TrackInputOffers,
 }
 
 /// The dialog: two even columns, same shape as `automation_targets_ui`'s
@@ -117,10 +137,9 @@ pub(crate) fn draw_input_dialog_popup(
     ui: &egui::Ui,
     popup_id: egui::Id,
     anchor: &egui::Response,
-    sources: &[InputSource],
+    view: &InputDialogView,
     this_track_id: u64,
     current: Option<&AudioInputBinding>,
-    bound: &HashMap<(String, InputChannels), (u64, String)>,
 ) -> Option<InputDialogAction> {
     picker_popup_with(
         ui,
@@ -135,9 +154,7 @@ pub(crate) fn draw_input_dialog_popup(
                     egui::vec2(COLUMN_WIDTH, ui.available_height()),
                     egui::Layout::top_down(egui::Align::Min),
                     |ui| {
-                        if let Some(a) =
-                            draw_source_column(ui, sources, this_track_id, current, bound)
-                        {
+                        if let Some(a) = draw_source_column(ui, view, this_track_id, current) {
                             action = Some(a);
                         }
                     },
@@ -163,11 +180,15 @@ pub(crate) fn draw_input_dialog_popup(
 /// comment for the overall shape.
 fn draw_source_column(
     ui: &mut egui::Ui,
-    sources: &[InputSource],
+    view: &InputDialogView,
     this_track_id: u64,
     current: Option<&AudioInputBinding>,
-    bound: &HashMap<(String, InputChannels), (u64, String)>,
 ) -> Option<InputDialogAction> {
+    let InputDialogView {
+        sources,
+        bound,
+        offers,
+    } = *view;
     let mut action = None;
     popup_title(ui, "Audio source (interface)");
     if sources.is_empty() {
@@ -197,9 +218,66 @@ fn draw_source_column(
             }
         }
     }
+    if let Some(a) = draw_track_rows(ui, current, offers) {
+        action = Some(a);
+    }
     ui.separator();
     if super::widgets::pill_button_enabled(ui, "Disconnect", current.is_some()).clicked() {
         action = Some(InputDialogAction::Disconnect);
+    }
+    action
+}
+
+/// The "From tracks" section: each track already roped into this one with its Mono and
+/// Stereo picks, then "Connect a track:" with the tracks a new rope could come from.
+fn draw_track_rows(
+    ui: &mut egui::Ui,
+    current: Option<&AudioInputBinding>,
+    offers: &TrackInputOffers,
+) -> Option<InputDialogAction> {
+    let mut action = None;
+    ui.add_space(6.0);
+    popup_title(ui, "From tracks");
+    if offers.roped.is_empty() {
+        ui.weak("No track is roped into this one");
+    }
+    for (id, name) in &offers.roped {
+        ui.label(truncate_label(name, SOURCE_LABEL_MAX_CHARS));
+        for (label, channels) in [
+            ("Mono", InputChannels::Mono(0)),
+            ("Stereo", InputChannels::Stereo(0, 1)),
+        ] {
+            let bound_here =
+                current.is_some_and(|c| c.source_track_id() == Some(*id) && c.channels == channels);
+            ui.horizontal(|ui| {
+                ui.add_space(12.0);
+                if ui
+                    .add(egui::SelectableLabel::new(bound_here, label))
+                    .clicked()
+                {
+                    action = Some(InputDialogAction::ConnectTrack {
+                        source_track_id: *id,
+                        channels,
+                    });
+                }
+            });
+        }
+    }
+    if !offers.connectable.is_empty() {
+        ui.add_space(4.0);
+        ui.label("Connect a track:");
+        for (id, name) in &offers.connectable {
+            ui.horizontal(|ui| {
+                ui.add_space(12.0);
+                if super::widgets::pill_button(ui, &truncate_label(name, SOURCE_LABEL_MAX_CHARS))
+                    .clicked()
+                {
+                    action = Some(InputDialogAction::ConnectNewTrack {
+                        source_track_id: *id,
+                    });
+                }
+            });
+        }
     }
     action
 }
@@ -216,8 +294,8 @@ fn draw_source_rows(
     ui.label(source_row_label(source))
         .on_hover_text(source_hover_text(source));
     for (label, channels) in channel_picks(source.channels) {
-        let bound_here =
-            current.is_some_and(|c| c.source_id == source.id && c.channels == channels);
+        let bound_here = current
+            .is_some_and(|c| c.device_source_id() == Some(&source.id) && c.channels == channels);
         let taken_by = bound
             .get(&(source.id.clone(), channels))
             .filter(|(id, _)| *id != this_track_id)
@@ -400,5 +478,84 @@ mod tests {
         monitor.monitors_default_output = true;
         assert_eq!(source_row_label(&monitor), "M4 output");
         assert!(source_hover_text(&monitor).contains("feedback"));
+    }
+
+    /// One frame of the "From tracks" section with `events` as input: the action it returned and
+    /// the section's rectangle.
+    fn run_section(
+        ctx: &egui::Context,
+        events: Vec<egui::Event>,
+        offers: &TrackInputOffers,
+    ) -> (Option<InputDialogAction>, egui::Rect, String) {
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(800.0, 600.0),
+            )),
+            events,
+            ..Default::default()
+        };
+        let mut action = None;
+        let mut rect = egui::Rect::NOTHING;
+        let output = ctx.run(input, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                let scope = ui.scope(|ui| draw_track_rows(ui, None, offers));
+                rect = scope.response.rect;
+                action = scope.inner;
+            });
+        });
+        (action, rect, format!("{:?}", output.shapes))
+    }
+
+    /// The action a click at `pos` gives (move, press, release).
+    fn click(
+        ctx: &egui::Context,
+        pos: egui::Pos2,
+        offers: &TrackInputOffers,
+    ) -> Option<InputDialogAction> {
+        let button = |pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        run_section(ctx, vec![egui::Event::PointerMoved(pos)], offers);
+        run_section(ctx, vec![button(true)], offers);
+        run_section(ctx, vec![button(false)], offers).0
+    }
+
+    #[test]
+    fn the_dialog_lists_roped_tracks_and_connect_a_track_offers_the_others() {
+        let ctx = crate::fonts::context();
+        let offers = TrackInputOffers {
+            roped: vec![(7, "Piano".to_string())],
+            connectable: vec![(9, "Drums".to_string())],
+        };
+        let (_, rect, shapes) = run_section(&ctx, Vec::new(), &offers);
+        assert!(shapes.contains("From tracks") && shapes.contains("Piano"));
+        assert!(shapes.contains("Connect a track:") && shapes.contains("Drums"));
+        let mut found = Vec::new();
+        let mut y = rect.top();
+        while y < rect.bottom() {
+            let pos = egui::pos2(rect.left() + 20.0, y);
+            if let Some(action) = click(&ctx, pos, &offers) {
+                if !found
+                    .iter()
+                    .any(|f| format!("{f:?}") == format!("{action:?}"))
+                {
+                    found.push(action);
+                }
+            }
+            y += 3.0;
+        }
+        let found: Vec<String> = found.iter().map(|a| format!("{a:?}")).collect();
+        assert_eq!(
+            found,
+            [
+                "ConnectTrack { source_track_id: 7, channels: Mono(0) }",
+                "ConnectTrack { source_track_id: 7, channels: Stereo(0, 1) }",
+                "ConnectNewTrack { source_track_id: 9 }",
+            ]
+        );
     }
 }

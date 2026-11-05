@@ -14,9 +14,9 @@ use std::sync::Arc;
 
 use crate::{
     audio_input, automation, effects, midi_clip, midi_file, name_color, parameters, project,
-    ArmState, AudioInputBinding, AutomationClipInstance, InstrumentSlot, MidiClipInstance,
-    RouteEdge, RouteTarget, SampleClipInstance, SampleLibraryClip, SlimphonicApp, TrackKind,
-    DEFAULT_PAN, DEFAULT_VOLUME, VOLUME_MAX,
+    ArmState, AudioInputBinding, AutomationClipInstance, InputOrigin, InstrumentSlot,
+    MidiClipInstance, RouteEdge, RouteTarget, SampleClipInstance, SampleLibraryClip, SlimphonicApp,
+    TrackKind, DEFAULT_PAN, DEFAULT_VOLUME, VOLUME_MAX,
 };
 
 #[cfg(test)]
@@ -275,18 +275,30 @@ fn audio_input_to_data(binding: Option<&AudioInputBinding>) -> project::AudioInp
     let Some(binding) = binding else {
         return project::AudioInputData::None;
     };
-    project::AudioInputData::Bound {
-        source_id: binding.source_id.clone(),
-        source_channels: binding.source_channels,
-        channels: match binding.channels {
-            audio_input::InputChannels::Mono(ch) => {
-                project::AudioInputChannelsData::Mono { channel: ch }
-            }
-            audio_input::InputChannels::Stereo(l, r) => {
-                project::AudioInputChannelsData::Stereo { left: l, right: r }
-            }
+    let channels = match binding.channels {
+        audio_input::InputChannels::Mono(ch) => {
+            project::AudioInputChannelsData::Mono { channel: ch }
+        }
+        audio_input::InputChannels::Stereo(l, r) => {
+            project::AudioInputChannelsData::Stereo { left: l, right: r }
+        }
+    };
+    let display_name = binding.display_name.clone();
+    match &binding.origin {
+        InputOrigin::Device {
+            source_id,
+            source_channels,
+        } => project::AudioInputData::Bound {
+            source_id: source_id.clone(),
+            source_channels: *source_channels,
+            channels,
+            display_name,
         },
-        display_name: binding.display_name.clone(),
+        InputOrigin::Track { source_track_id } => project::AudioInputData::Track {
+            source_track_id: *source_track_id,
+            channels,
+            display_name,
+        },
     }
 }
 
@@ -443,32 +455,49 @@ fn song_tempo_from_data(bpm: f32, warnings: &mut LoadWarnings) -> f32 {
     fixed
 }
 
+/// A saved Track input names its source by the id it was saved under; `load` maps it onto the
+/// session's id once every track exists.
 fn audio_input_from_data(data: project::AudioInputData) -> Option<AudioInputBinding> {
-    match data {
-        project::AudioInputData::None => None,
+    let channels = |data: project::AudioInputChannelsData| match data {
+        project::AudioInputChannelsData::Mono { channel } => {
+            audio_input::InputChannels::Mono(channel)
+        }
+        project::AudioInputChannelsData::Stereo { left, right } => {
+            audio_input::InputChannels::Stereo(left, right)
+        }
+    };
+    let (origin, input_channels, display_name) = match data {
+        project::AudioInputData::None => return None,
         project::AudioInputData::Bound {
             source_id,
             source_channels,
-            channels,
+            channels: picked,
             display_name,
-        } => {
-            Some(AudioInputBinding {
+        } => (
+            InputOrigin::Device {
                 source_id,
                 source_channels,
-                channels: match channels {
-                    project::AudioInputChannelsData::Mono { channel } => {
-                        audio_input::InputChannels::Mono(channel)
-                    }
-                    project::AudioInputChannelsData::Stereo { left, right } => {
-                        audio_input::InputChannels::Stereo(left, right)
-                    }
-                },
-                display_name,
-                // Never saved -- a project never opens armed.
-                arm: ArmState::Off,
-            })
-        }
-    }
+            },
+            channels(picked),
+            display_name,
+        ),
+        project::AudioInputData::Track {
+            source_track_id,
+            channels: picked,
+            display_name,
+        } => (
+            InputOrigin::Track { source_track_id },
+            channels(picked),
+            display_name,
+        ),
+    };
+    Some(AudioInputBinding {
+        origin,
+        channels: input_channels,
+        display_name,
+        // Never saved -- a project never opens armed.
+        arm: ArmState::Off,
+    })
 }
 
 /// A filesystem-safe stand-in for a name, for a `.mid` filename.
@@ -1408,6 +1437,41 @@ impl SlimphonicApp {
                     "effect {}: MIDI source track {source} not found, cleared",
                     slot.display_name
                 )),
+            }
+        }
+
+        // A Recording track's input from a rope: its source must exist and still route here.
+        for &idx in &pending_input_reconnects {
+            let Some(saved) = self.tracks[idx]
+                .audio_input
+                .as_ref()
+                .and_then(|b| b.source_track_id())
+            else {
+                continue;
+            };
+            let this = self.tracks[idx].id;
+            let source = track_ids.get(&saved).copied();
+            let name = self.tracks[idx].name.clone();
+            match source {
+                Some(source) if self.routes_between(source, RouteTarget::Track(this)) => {
+                    if let Some(binding) = self.tracks[idx].audio_input.as_mut() {
+                        binding.origin = InputOrigin::Track {
+                            source_track_id: source,
+                        };
+                    }
+                }
+                Some(_) => {
+                    warnings.push(format!(
+                        "track {name}: the rope its input came from is gone; input cleared"
+                    ));
+                    self.tracks[idx].audio_input = None;
+                }
+                None => {
+                    warnings.push(format!(
+                        "track {name}: its input's source track {saved} not found; input cleared"
+                    ));
+                    self.tracks[idx].audio_input = None;
+                }
             }
         }
 

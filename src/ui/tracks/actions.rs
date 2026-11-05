@@ -142,6 +142,10 @@ pub(super) struct TracksPaneActions {
     /// A Bus's "Clear incoming connections" touches every other track.
     pub clear_incoming_connections_for: Option<u64>,
     pub connect_input_action: Option<(usize, InputSource, String, InputChannels)>,
+    /// A track already roped in, taken as the input: `(row, source track id, pick)`.
+    pub connect_track_input_action: Option<(usize, u64, InputChannels)>,
+    /// A track picked under "Connect a track:": `(row, source track id)`.
+    pub connect_new_rope_action: Option<(usize, u64)>,
     pub disconnect_input_for: Option<usize>,
     pub set_arm_action: Option<(usize, ArmState)>,
     pub record_now_for: Option<usize>,
@@ -298,6 +302,8 @@ impl SlimphonicApp {
             rename_commit,
             clear_incoming_connections_for,
             connect_input_action,
+            connect_track_input_action,
+            connect_new_rope_action,
             disconnect_input_for,
             set_arm_action,
             record_now_for,
@@ -452,6 +458,12 @@ impl SlimphonicApp {
         }
         if let Some((idx, source, channel_label, channels)) = connect_input_action {
             self.connect_track_input(idx, &source, &channel_label, channels);
+        }
+        if let Some((idx, source, channels)) = connect_track_input_action {
+            self.connect_track_source(idx, source, channels);
+        }
+        if let Some((idx, source)) = connect_new_rope_action {
+            self.connect_track_via_new_rope(idx, source);
         }
         if let Some(idx) = disconnect_input_for {
             self.disconnect_track_input(idx);

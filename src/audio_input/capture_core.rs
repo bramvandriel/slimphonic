@@ -69,6 +69,24 @@ impl History {
         }
     }
 
+    /// Moves the end to `frame` (a later one), the frames between as silence: a stretch the
+    /// producer never saw. A frame at or before the end changes nothing.
+    pub(crate) fn fill_to(&mut self, frame: u64) {
+        if frame <= self.end {
+            return;
+        }
+        if frame - self.end >= self.capacity_frames as u64 {
+            self.samples.fill(0.0);
+            self.end = frame;
+            return;
+        }
+        while self.end < frame {
+            let at = (self.end % self.capacity_frames as u64) as usize * self.channels;
+            self.samples[at..at + self.channels].fill(0.0);
+            self.end += 1;
+        }
+    }
+
     /// The index after the newest frame.
     pub(crate) fn end(&self) -> u64 {
         self.end

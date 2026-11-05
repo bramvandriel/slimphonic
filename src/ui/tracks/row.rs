@@ -109,6 +109,8 @@ pub(super) struct RowCtx<'a> {
     /// The track knobs an Automation track targets, for their ring.
     pub automated_strip_knobs: &'a std::collections::HashSet<(u64, usize)>,
     pub bound_input_picks: &'a HashMap<(String, InputChannels), (u64, String)>,
+    /// The input dialog's track offers, for the Recording tracks whose dialog is open.
+    pub input_offers: &'a HashMap<u64, crate::app_inputs::TrackInputOffers>,
     pub available_plugins: &'a [AnyPluginInfo],
     pub active_takes: &'a HashMap<u64, ActiveTake>,
     /// The running MIDI takes, by lane.

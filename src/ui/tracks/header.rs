@@ -929,14 +929,18 @@ fn draw_name_button(ui: &mut egui::Ui, i: usize, track: &mut Track, row: &mut Ro
                 SelectOpen::None => {}
             }
         }
+        let no_offers = Default::default();
         let action = audio_input_ui::draw_input_dialog_popup(
             ui,
             input_popup_id,
             &name_response,
-            row.input_sources,
+            &audio_input_ui::InputDialogView {
+                sources: row.input_sources,
+                bound: row.bound_input_picks,
+                offers: row.input_offers.get(&track.id).unwrap_or(&no_offers),
+            },
             track.id,
             track.audio_input.as_ref(),
-            row.bound_input_picks,
         );
         match action {
             Some(InputDialogAction::Connect {
@@ -945,6 +949,15 @@ fn draw_name_button(ui: &mut egui::Ui, i: usize, track: &mut Track, row: &mut Ro
                 channels,
             }) => {
                 row.actions.connect_input_action = Some((i, source, channel_label, channels));
+            }
+            Some(InputDialogAction::ConnectTrack {
+                source_track_id,
+                channels,
+            }) => {
+                row.actions.connect_track_input_action = Some((i, source_track_id, channels));
+            }
+            Some(InputDialogAction::ConnectNewTrack { source_track_id }) => {
+                row.actions.connect_new_rope_action = Some((i, source_track_id));
             }
             Some(InputDialogAction::Disconnect) => {
                 row.actions.disconnect_input_for = Some(i);

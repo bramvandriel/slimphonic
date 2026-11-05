@@ -51,6 +51,7 @@ Paths are relative to `src/`.
 | `app_freeze.rs` | Freeze (`Track::frozen`, files `frozen/<track id>-<render>.wav`): menu actions, the modal render and its edit generation (`change_key` at start vs end), the buffer cache keyed `(track id, render)` that undo and redo read, `refresh_frozen_audio` once a frame, load-time validation (an unusable freeze loads the track unfrozen with a `LoadWarnings` line). |
 | `app_keys.rs` | The main window's DAW-wide keys, fixed in every control scheme (`FIXED_KEYS`, also the F1 list): project, transport, selection, clip, view and undo keys; `split_selected_clips_at_playhead` and `quantize_selected_clips_start` live in `app_clips.rs`. |
 | `app_inputs/alignment_tests.rs` | Test-only: frame-stamped takes on per-device captures, whole app on the fake backend and scripted capture devices. |
+| `app_inputs/track_input_tests.rs` | Test-only: a Recording track's input from a rope, whole app on the fake backend: placement on the beat, the rope rule, the project file, the dialog's offers. |
 | `app_midi.rs` | MIDI clip/instance lifecycle: create, import, rename, clone, delete, place, move, remove. |
 | `app_midi/claim_tests.rs` | Test-only: devices, claims and pool routing through the real app (two devices, pads to a Drum Kit, reconnect, save/load, undo). |
 | `app_midi_links.rs` | Controller links on the session: the mailbox drained per frame into knob moves, the Latch automation recorder. |
@@ -836,6 +837,27 @@ An audio take and a MIDI take are one concept with two media:
 | Stop | Asynchronous finish (the writer closes), one undo step per take | Synchronous `finish_recording`, one undo step for every take and automation clip together |
 | Loop | Never wraps | Overdubs inside the range the take started in; no wrap once an audio take runs or when it started outside the range |
 | Row | The armed pulse (`RowCtx::will_record`), then the growing take box, for both media | |
+
+**A take from a track.** A Recording track's input (`AudioInputBinding::origin`) is either a
+sound-card source (`InputOrigin::Device`) or the audio one rope into it delivers
+(`InputOrigin::Track`; saved as `AudioInputData::Track`). The take records exactly that rope's
+contribution (the source's output times the rope's gain, Mono mixed down, Stereo kept); other
+ropes into the track still mix in and are not recorded. The audio thread hands each block of the
+rope to the track's `TrackFeed` (`audio_input/track_feed.rs`, from `render_track`'s routed-in sum),
+whose clock is the engine's output frames: `advance_take_timing` takes a feed's start and stop
+from the rendered stamps (`resolve_start_rendered`/`resolve_stop_rendered`), with no device
+delta, drift or record offset. The audio arrives `incoming_max_latency` frames late against the
+song, so the take's stop is that much later and its clip is placed with `trim_start` = that
+delay (`ActiveTake::trim_frames`, read from the feed at start): the first audible frame sits on
+the punch beat. A routing change that moves the delay mid-take is one Status-bar line; the take
+is kept. **The rope is the route** (as for MIDI picks): `sync_track_inputs`, once a frame in
+`update_recording`, clears the input whose source no longer routes into the track (rope erased,
+source deleted), finishing its take; the erasing edit's undo snapshot holds the binding, so undo
+brings rope and input back together. A missing source (or rope) on load is a `LoadWarnings` line
+and the input is cleared. The dialog ("From tracks" in `ui/audio_input_ui.rs`) lists the roped
+tracks with Mono/Stereo picks and "Connect a track:" for the others not downstream
+(`track_input_offers`, `would_create_cycle`); a pick adds a unity rope and binds it as one undo
+step (`connect_track_via_new_rope`). A render records no live input, as before.
 
 Pause ends takes like Stop; an empty Stop pushes no undo step; a focus
 change never ends a take (only a track no longer being a target, a

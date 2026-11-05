@@ -271,6 +271,22 @@ pub trait InputCapture: Send + Sync {
     /// Whether the capture thread is still alive (a vanished device, a
     /// Pulse server restart).
     fn is_alive(&self) -> bool;
+    /// The track whose rope this capture records: `Some` only for an in-engine
+    /// [`track_feed::TrackFeed`], whose clock is the engine's output frames.
+    fn routed_source(&self) -> Option<u64> {
+        None
+    }
+    /// Audio thread, once per block, for a capture that has a `routed_source`: the rope's
+    /// audio for this block. Nothing for a device.
+    fn push_routed(&self, _block: track_feed::RoutedBlock) {}
+    /// GUI: the capture is being replaced or removed (`TrackHandle::set_input`). An in-engine
+    /// feed stops being alive, so a take still draining from it finishes with what it has
+    /// instead of waiting for blocks that no longer come. Nothing for a device.
+    fn release(&self) {}
+    /// The latency the routed audio arrives with against the song, as the last block saw it.
+    fn routed_latency(&self) -> u32 {
+        0
+    }
 }
 
 /// Discovers sources and opens a capture: what a backend hands out
@@ -283,6 +299,7 @@ pub trait AudioInputBackend: Send + Sync {
 pub(crate) mod capture_core;
 mod device_capture;
 mod monitor_rate;
+pub(crate) mod track_feed;
 #[cfg(test)]
 pub(crate) use device_capture::CaptureDevice;
 pub(crate) use device_capture::{DeviceProducer, DeviceRegistry};

@@ -922,11 +922,7 @@ impl SlimphonicApp {
                         }
                     }
                     let same_input = match (&track.audio_input, &cs.audio_input) {
-                        (Some(a), Some(b)) => {
-                            a.source_id == b.source_id
-                                && a.source_channels == b.source_channels
-                                && a.channels == b.channels
-                        }
+                        (Some(a), Some(b)) => a.origin == b.origin && a.channels == b.channels,
                         (None, None) => true,
                         _ => false,
                     };

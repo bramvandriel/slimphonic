@@ -13,8 +13,10 @@ fn armed_audio_track_still_pulses() {
     let mut app = SlimphonicApp::new(ctx, None, None);
     let idx = app.add_track(InstrumentKind::Recording);
     app.tracks[idx].audio_input = Some(AudioInputBinding {
-        source_id: "s".to_string(),
-        source_channels: 2,
+        origin: crate::InputOrigin::Device {
+            source_id: "s".to_string(),
+            source_channels: 2,
+        },
         channels: crate::audio_input::InputChannels::Stereo(0, 1),
         display_name: "Test".to_string(),
         arm: ArmState::ArmedForPlay,

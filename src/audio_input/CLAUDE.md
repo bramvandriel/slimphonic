@@ -15,6 +15,7 @@ robustness".
 | `audio_input.rs` | `InputSource`, `InputChannels`, feedback-risk checks: the backend-agnostic input traits and device registry. |
 | `audio_input/capture_core.rs` | `CaptureCore`, `History`: one track's tap on a capture device; monitor and take rings, loss counters. |
 | `audio_input/device_capture.rs` | `CaptureDevice`, `DeviceTap`, `DeviceProducer`: one capture thread per device feeding a tap per bound track. |
+| `audio_input/track_feed.rs` | `TrackFeed`, `RoutedBlock`: a Recording track's input taken from one rope into it; the audio thread fills a history, the take window is cut from it by `CaptureCore`, clock = engine output frames. |
 | `audio_input/monitor_rate.rs` | `MonitorReader`: rate control of a tap's monitor ring against input/output clock drift. |
 | `audio_input/monitor_rate/tests.rs` | Test-only: monitor ring rate control against scripted drift. |
 | `clock_drift.rs` | `DriftFit`, `RelativeDrift`, `relative_drift`: clock drift between the output and each capture device. |
@@ -41,6 +42,15 @@ robustness".
   DSP-adjacent code, but small enough to stay a plain `src/` module; the
   model/UI glue is `app_inputs.rs`/`ui/audio_input_ui.rs`, which also
   reconnects an input whose rate no longer matches the engine's)
+- `track_feed.rs` (an in-engine `InputCapture`: `render_track` calls `hand_rope_to_input` once per
+  block after the routed-in sum, handing the picked edge's contribution (source output times rope
+  gain; silence when the source wrote nothing) to `push_routed`, which appends it to a preallocated
+  `History` and runs `CaptureCore::produce_take`; no allocation, `try_lock` only. `pop_monitor_stereo`
+  is empty: the audio is already in the track's sum. `routed_source`/`routed_latency` tell the GUI it
+  is a feed and the delay its audio arrives with (`incoming_max_latency`); `release`, called by
+  `TrackHandle::set_input` on the capture it replaces, ends a take still draining from it. Frame
+  indices are the engine's output frames, so `take_timing::resolve_*_rendered` (no master
+  lateness) place it. No drift, device delta or record offset.)
 - `take_writer.rs` (the writer thread a running take drains its capture into,
   through `wav_writer::WavFile` like the Recorder plugin; a failed write ends
   the take at once with its error, and the final `fsync` runs on that thread,

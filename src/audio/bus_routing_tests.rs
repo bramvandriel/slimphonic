@@ -709,4 +709,5 @@ mod sync_latency_tests;
 mod tempo_map_bench_tests;
 mod tempo_map_tests;
 mod time_gate_tests;
+mod track_input_tests;
 mod transport_tests;

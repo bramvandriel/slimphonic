@@ -13,7 +13,7 @@ Paths are relative to `src/`.
 
 | File | Owns |
 |---|---|
-| `ui/audio_input_ui.rs` | The Recording track's input dialog: source and channel picking, arm mode. |
+| `ui/audio_input_ui.rs` | The Recording track's input dialog: source and channel picking, the "From tracks" section (roped tracks with Mono/Stereo, "Connect a track:" for new ropes), arm mode. |
 | `ui/audio_load.rs` | Engine busy/calm state from the CPU light's load, published per frame so scopes can ease off. |
 | `ui/button_audit.rs` | Test-only: a source grep keeping the DAW chrome on the one pill primitive; a stock egui button is allowed only as a menu entry or in a plugin panel. |
 | `ui/automation_targets_ui.rs` | The Automation track's targets dialog: an Element > Plugin > Parameter tree and the current targets. |

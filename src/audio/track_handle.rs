@@ -423,6 +423,9 @@ impl TrackHandle {
     /// thread (the published copy here, or `collect_retired`), never on
     /// the audio thread.
     pub fn set_input(&self, capture: Option<Arc<dyn crate::audio_input::InputCapture>>) {
+        if let Some(old) = self.input_capture() {
+            old.release();
+        }
         self.input.publish(capture);
     }
 

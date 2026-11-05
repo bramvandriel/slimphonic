@@ -588,6 +588,9 @@ pub(super) fn render_track(i: usize, ctx: &GraphCtx, task: &mut TaskScratch) {
         for (d, s) in track_scratch.iter_mut().zip(received.iter()) {
             *d += *s;
         }
+        if !rendering {
+            hand_rope_to_input(ctx, i, transport.frame_clock, out_channels, received.len());
+        }
 
         // Insert effects run on the combined signal — post-gain,
         // pre-mix — before it's forwarded onward.
@@ -927,5 +930,54 @@ pub(super) fn render_master(
             f32::NEG_INFINITY
         };
         master_level_dba.set(dba);
+    }
+}
+
+/// A Recording track whose input is one rope into it (`audio_input::track_feed`): hands the
+/// input what that rope delivered this block, scaled by its gain, or silence when its source
+/// wrote nothing. Every block, so the take window keeps being cut even with the rope gone.
+fn hand_rope_to_input(
+    ctx: &GraphCtx,
+    i: usize,
+    out_frame: u64,
+    out_channels: usize,
+    samples: usize,
+) {
+    let Some(input) = ctx.tracks[i].input.current() else {
+        return;
+    };
+    let Some(capture) = input.as_ref() else {
+        return;
+    };
+    let Some(source_id) = capture.routed_source() else {
+        return;
+    };
+    let latency = ctx.incoming_max_latency[i];
+    let edge = ctx.in_edges[i]
+        .iter()
+        .find(|&&(src, _)| ctx.tracks[src].id() == source_id);
+    let block = |edge| crate::audio_input::track_feed::RoutedBlock {
+        out_frame,
+        frames: samples / out_channels.max(1),
+        out_channels,
+        edge,
+        latency,
+    };
+    let Some(&(src, gain)) = edge else {
+        capture.push_routed(block(None));
+        return;
+    };
+    let source = &ctx.tracks[src];
+    if ctx.pos[src] >= ctx.pos[i] || !source.output.is_current(ctx.block_serial) {
+        capture.push_routed(block(None));
+        return;
+    }
+    match source.output.try_read_ignore_poison() {
+        Ok(out) if out.len() == samples => capture.push_routed(block(Some((&out[..], gain)))),
+        Ok(_) => capture.push_routed(block(None)),
+        Err(_) => {
+            DropoutCounters::add(&ctx.shared.dropouts.graph_buffer_miss, 1);
+            capture.push_routed(block(None));
+        }
     }
 }

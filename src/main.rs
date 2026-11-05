@@ -814,15 +814,46 @@ impl TrackKind {
 /// `project::TrackData::audio_input`) -- a project never opens armed.
 #[derive(Clone)]
 struct AudioInputBinding {
-    source_id: String,
-    /// The source's own raw channel count, needed to reopen the same
-    /// pick after a reload.
-    source_channels: u8,
+    origin: InputOrigin,
     channels: audio_input::InputChannels,
     /// As the dialog showed it; kept even if the device later vanishes
     /// so the track can still be recognized and re-picked.
     display_name: String,
     arm: ArmState,
+}
+
+/// Where a Recording track's input comes from.
+#[derive(Clone, PartialEq, Eq, Debug)]
+enum InputOrigin {
+    /// A sound-card source.
+    Device {
+        source_id: String,
+        /// The source's own raw channel count, needed to reopen the same
+        /// pick after a reload.
+        source_channels: u8,
+    },
+    /// What one rope from another track delivers into this track
+    /// (`audio_input::track_feed`). The rope is the route: erasing it or
+    /// deleting the track clears the binding (`sync_track_inputs`).
+    Track { source_track_id: u64 },
+}
+
+impl AudioInputBinding {
+    /// The sound-card source id, if this input is one.
+    fn device_source_id(&self) -> Option<&str> {
+        match &self.origin {
+            InputOrigin::Device { source_id, .. } => Some(source_id),
+            InputOrigin::Track { .. } => None,
+        }
+    }
+
+    /// The track whose rope this input records, if it is one.
+    fn source_track_id(&self) -> Option<u64> {
+        match self.origin {
+            InputOrigin::Track { source_track_id } => Some(source_track_id),
+            InputOrigin::Device { .. } => None,
+        }
+    }
 }
 
 /// How a Recording track responds to Play -- see `app_inputs.rs` and

@@ -462,6 +462,12 @@ pub enum AudioInputData {
         channels: AudioInputChannelsData,
         display_name: String,
     },
+    /// What the rope from another track into this one delivers.
+    Track {
+        source_track_id: u64,
+        channels: AudioInputChannelsData,
+        display_name: String,
+    },
 }
 
 /// A named sample in the project's shared library — see
@@ -1812,7 +1818,7 @@ mod tests {
                     AudioInputChannelsData::Stereo { left: 0, right: 1 }
                 );
             }
-            AudioInputData::None => panic!("expected a bound input to round-trip"),
+            _ => panic!("expected a bound input to round-trip"),
         }
         assert!(matches!(
             read_back.tracks[1].audio_input,

@@ -270,6 +270,22 @@ impl SlimphonicApp {
                 .map(|t| t.id)
                 .filter(|&id| self.pattern_silences_lane(id))
                 .collect();
+                // Only a Recording track whose dialog is open needs its offers.
+                let input_offers: std::collections::HashMap<
+                    u64,
+                    crate::app_inputs::TrackInputOffers,
+                > = self
+                    .tracks
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, t)| {
+                        t.kind == crate::TrackKind::Recording
+                            && ui.memory(|m| {
+                                m.is_popup_open(egui::Id::new(("input_dialog_popup", t.id)))
+                            })
+                    })
+                    .map(|(i, t)| (t.id, self.track_input_offers(i)))
+                    .collect();
             // Field borrows (not `self.clip_libraries()`), so it can live
             // through the `self.tracks.iter_mut()` row loop below.
             let eraser_stroke = self.eraser_stroke;
@@ -573,6 +589,7 @@ impl SlimphonicApp {
                             input_sources: &self.input_sources,
                             automated_strip_knobs: &automated_strip_knobs,
                             bound_input_picks: &bound_input_picks,
+                            input_offers: &input_offers,
                             available_plugins: &listed_plugins,
                             active_takes: &self.takes.active_takes,
                             dragging: &mut self.dragging,

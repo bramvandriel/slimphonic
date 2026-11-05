@@ -287,6 +287,29 @@ pub(crate) fn resolve_stop(anchor: StopAnchor, s: &TransportStamps) -> Option<u6
     }
 }
 
+/// [`resolve_start`] for audio taken inside the engine (a rope's, `audio_input::track_feed`):
+/// the output frame it is *rendered* at, with no master lateness, since that audio is not
+/// heard but passes on the engine's own frame clock.
+pub(crate) fn resolve_start_rendered(
+    anchor: StartAnchor,
+    s: &TransportStamps,
+) -> Option<(u64, f64)> {
+    match anchor {
+        StartAnchor::PlayStart { after } => {
+            (s.play_starts > after).then_some((s.play_start_frame, s.play_start_song_beat))
+        }
+        StartAnchor::Now => Some((s.latest_frame, s.latest_song_beat)),
+    }
+}
+
+/// [`resolve_stop`] on the rendered frame clock (see [`resolve_start_rendered`]).
+pub(crate) fn resolve_stop_rendered(anchor: StopAnchor, s: &TransportStamps) -> Option<u64> {
+    match anchor {
+        StopAnchor::PlayStop { after } => (s.play_stops > after).then_some(s.play_stop_frame),
+        StopAnchor::Now => Some(s.latest_frame + s.latest_frames),
+    }
+}
+
 /// `num / den`, rounded to the nearest integer (halves away from zero).
 fn div_round(num: i128, den: i128) -> i128 {
     let half = den / 2;
