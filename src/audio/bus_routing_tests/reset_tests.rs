@@ -160,3 +160,68 @@ fn reset_offline_resets_and_renders_once_off_the_calling_thread() {
     );
     assert!(!track.is_note_active(60));
 }
+
+/// Live: a Stop in the middle of a clip note on the real Firefly Synth 2,
+/// through the engine's own reset and panic, leaves it silent.
+#[test]
+#[ignore = "live: needs ~/.clap/FireflySynth2.clap"]
+fn firefly_goes_silent_after_a_stop_in_the_middle_of_a_note() {
+    let Some(path) = std::env::var_os("HOME").map(|h| {
+        std::path::PathBuf::from(h)
+            .join(".clap/FireflySynth2.clap/Contents/x86_64-linux/FireflySynth2.clap")
+    }) else {
+        return;
+    };
+    let Some(info) = path
+        .is_file()
+        .then(|| {
+            crate::clap_host::plugins_in_file(&path)
+                .ok()?
+                .into_iter()
+                .next()
+        })
+        .flatten()
+    else {
+        eprintln!("skipping: Firefly Synth 2 not installed");
+        return;
+    };
+    let (synth, _) = crate::clap_host::instantiate_instrument(&info, 48_000, 4096).expect("loads");
+    let track = TrackHandle::new(1);
+    track.set_instrument(Some(synth));
+    track.set_midi_notes(vec![PlacedMidiNote {
+        note: 60,
+        start_beat: 0.0,
+        length_beats: 8.0,
+        velocity: 100,
+        release_velocity: 64,
+        expressions: Default::default(),
+    }]);
+    let harness = MixHarness::new(vec![track.clone()]);
+    harness.playing.store(true, Ordering::Relaxed);
+    let frames: usize = std::env::var("FRAMES")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(256);
+    let rms = |blocks: &[Vec<f32>]| {
+        let all: Vec<f32> = blocks.concat();
+        (all.iter().map(|s| s * s).sum::<f32>() / all.len() as f32).sqrt()
+    };
+    let stop_after: usize = std::env::var("STOP_AFTER")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(60);
+    let played: Vec<Vec<f32>> = (0..stop_after)
+        .map(|_| harness.render_frames(frames))
+        .collect();
+    harness.playing.store(false, Ordering::Relaxed);
+    harness.playhead_samples.store(0, Ordering::Relaxed);
+    harness.reset_generation.fetch_add(1, Ordering::Release);
+    let after: Vec<Vec<f32>> = (0..375).map(|_| harness.render_frames(frames)).collect();
+    let (during, last) = (
+        rms(&played[stop_after / 2..]),
+        rms(&after[after.len() - 94..]),
+    );
+    eprintln!("[stop] engine: note {during:.5}, last 0.5 s {last:.6}");
+    assert!(during > 1e-3, "Firefly sounded");
+    assert!(last < 1e-5, "Firefly rings on after a Stop: {last}");
+}

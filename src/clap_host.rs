@@ -89,6 +89,8 @@ mod posix_fd_tests;
 #[cfg(test)]
 mod state_dirty_tests;
 #[cfg(test)]
+mod stop_tests;
+#[cfg(test)]
 pub(crate) mod test_probe_tests;
 #[cfg(test)]
 mod thread_check_tests;

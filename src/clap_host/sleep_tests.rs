@@ -602,7 +602,9 @@ fn a_held_note_keeps_a_quiet_instrument_awake() {
     instrument.note_on_at(62, 0, 0, 0, false);
     render(&mut instrument, &t);
     crate::audio_role::run_as_audio_role(|| instrument.reset());
-    for _ in 0..QUIET_BLOCKS {
+    // The block that carries the reset's note-off is input, so the quiet
+    // second starts after it.
+    for _ in 0..=QUIET_BLOCKS {
         render(&mut instrument, &t);
     }
     assert!(asleep(&mut instrument), "a reset lets go");

@@ -50,6 +50,7 @@ parameter sync, the shared modules, diagnosing a segfault) is in
 | `clap_host/sleep.rs` | `AudioSleep`: maps the process status onto the sleep rules (`stop_processing`, `start_processing`) for the audio halves. |
 | `clap_host/sleep_tests.rs` | Test-only: when a plugin sleeps, what wakes it, stop/start pairing, nothing lost, against the fake plugin. |
 | `clap_host/state_dirty_tests.rs` | Test-only: `clap.state`'s `mark_dirty` host side: counted in the dirty epoch, not during host loads or off the main thread. |
+| `clap_host/stop_tests.rs` | Test-only: what a Stop's reset sends a hosted synth: every held note's own note-off (fake plugin), and live (ignored) that Firefly Synth 2, Vital and Surge XT go silent. |
 | `clap_host/thread_check_tests.rs` | Test-only: `clap.thread-check` host side (which threads count as the audio thread) and that the draft `clap.scratch-memory` is not offered. |
 | `clap_host/test_probe_tests.rs` | Test-only: the `slimphonic_test_probe` plugin hosted through the real path (port counts, param metadata, gestures). |
 | `clap_host/vital_tests.rs` | Test-only, live (needs `~/.clap/Vital.clap`, else skips): headless Vital lifecycle and state tests. |

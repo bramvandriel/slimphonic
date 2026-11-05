@@ -167,6 +167,9 @@ impl ClapInstrument {
     }
 }
 
+/// The release velocity of the note-offs a reset sends (CLAP and MIDI's default, 64).
+const RESET_RELEASE_VELOCITY: u8 = 64;
+
 // See `ClapEffect`'s `Send`.
 unsafe impl Send for ClapInstrument {}
 
@@ -601,8 +604,33 @@ impl crate::instrument::Instrument for ClapInstrument {
         if self.may_call_plugin() {
             self.sleep.reset(&self.core);
         }
-        self.pending.clear();
-        self.held.clear();
+        // What was queued is dropped, except note-offs: a second reset before
+        // the next block (a Stop's reset, then a panic's) keeps the first's.
+        self.pending
+            .retain(|e| matches!(e.kind, QueuedKind::Note { on: false, .. }));
+        for (seq, event) in self.pending.iter_mut().enumerate() {
+            event.seq = seq as u32;
+        }
+        // Every note the plugin was sent and not yet released gets its own
+        // note-off, on the channel and key it was started with: a synth
+        // like Firefly Synth 2 ignores `reset`, the choke and CC 120/123
+        // and ends a voice only by a matching note-off. They go out in
+        // the next block, after the choke (a plugin that does honour the
+        // choke is already silent; the rest release).
+        let mut sounding = std::mem::take(&mut self.held);
+        sounding.drain(|channel, key| {
+            self.queue(
+                0,
+                false,
+                QueuedKind::Note {
+                    key,
+                    velocity: RESET_RELEASE_VELOCITY,
+                    channel,
+                    on: false,
+                },
+            )
+        });
+        self.held = sounding;
         // A choke event on the next render: `reset` clears state but
         // doesn't guarantee audible silence.
         self.pending_choke = true;
