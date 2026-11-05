@@ -2221,3 +2221,26 @@ Added the same evening: a `manual-link` entry
   kinds to the row and knob clips to the selected track by `AutomationClipKind::fits`). Not built:
   everything in the plan's section 10 (audio stretching, rubato, meter changes
   along the song, per-track tempo, tempo from plugins).
+- **20261104. Automation modes** (`plans/done/20261104.AutomationModes.md`, v3, reviewed twice;
+  built 2026-11-04..05 in units U1..U8, plus side units). Bram's decisions: a clip's mode belongs
+  to the library clip, chosen in a dropdown after its name in both editors: Absolute (today's
+  rule, with the latch until the song loops: a MIDI controller has no release), Add (-50..+50 %
+  of rotation) and Multiply (x0.5..x2, log2); switching keeps the drawn shape; one generic
+  implementation for every plugin format (the host computes the heard value); the tempo row
+  offers Absolute and Multiply, a piano-roll lane Absolute only; no depth knob (the LFO-macher's
+  Level is the depth); a knob glow in the automation track's colour instead of a ring; automation
+  clips wear their first track's colour, tempo clips the DAW accent; the tempo row shown only by
+  a saved "Show tempo row" toggle (not an undo step, hidden in old projects), a track-like row
+  (`Selection::TempoRow`, the shared height buttons and collapsed click through `RowId`), its
+  four preset entries gone. Built: `ClipDomain` + `ClipMode` replacing `AutomationClipKind`
+  (old clips are dropped on load, no migration); per-mode published lanes and one
+  `automation::combine` shared with the tempo row; a heard slot (block serial + value) beside
+  each control, read by every delivery path through `delivered_value`, never writing the knob's
+  value, lapsing by itself; while adjusted no `get_value` poll adopts, a plugin GUI edit counts
+  only from its own signal (CLAP value inside a gesture, VST3 `performEdit`, `RESCAN_VALUES`),
+  and a state load keeps the base; the clip editor's and the LFO-macher's header row with the
+  mode in each editor's history; the LFO-macher on the tempo row, Multiply only, rendered at the
+  start tempo; `GlowSlot` in `ui/widgets/knob.rs`. Cost measured: about 11 ns per automated
+  parameter on the Absolute-only path (+7 % of that phase, accepted by Bram); 65 adjusted
+  targets in 23-28 us of a 53 us budget. Not built: modulation per note or travelling with a
+  MIDI clip, dragging a modulator onto a knob, Add/Multiply on piano-roll lanes.
