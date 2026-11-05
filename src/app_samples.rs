@@ -1102,8 +1102,14 @@ pub(crate) mod sample_clip_instance_tests {
     }
 
     pub(crate) fn temp_wav(name: &str, sample_rate: u32, frames: u32) -> std::path::PathBuf {
-        let path =
-            std::env::temp_dir().join(format!("slimphonic_test_{name}_{}.wav", std::process::id()));
+        // One file per call: tests sharing a name run in parallel, and one removing its file
+        // under another's decode made that one's clip vanish (a flaky tempo-menu test).
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!(
+            "slimphonic_test_{name}_{}_{n}.wav",
+            std::process::id()
+        ));
         write_test_wav(&path, sample_rate, frames);
         path
     }
