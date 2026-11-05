@@ -1,12 +1,14 @@
 //! The Delay's dedicated editor panel. Params are looked up by name.
-//! One row of five panes in the plugin's own signal order (`PANE_ORDER`:
-//! Time, Filter, Character, Feedback, Output), built from `titled_pane`,
-//! `control_pill_row` and `labeled_knob_control_sized`; Character is a
-//! list of `label_knob_row`s (small knob right, label left); Output is
-//! the Mix knob beside the same kind of list for the three Duck knobs. Not
-//! `right_aligned_knob`: its `right_to_left` layout has no width bound
-//! and ballooned every content-sized pane out to the row. The panes share
-//! the tallest pane's height, found with probe passes salted by
+//! One row of four panes in the plugin's own signal order (`PANE_ORDER`:
+//! Time, Character, Feedback, OUT), built from `titled_pane`,
+//! `control_pill_row` and `labeled_knob_control_sized`. Character holds two
+//! halves: High Cut / Low Cut, then the Character list (`label_knob_row`s,
+//! small knob right, label left). OUT holds a headed "Ducking" half
+//! (Amount / Attack / Release, the same kind of list) beside the Mix knob.
+//! The knob labels are short ("L", "R", "Amount"); the params keep their
+//! names. Not `right_aligned_knob`: its `right_to_left` layout has no width
+//! bound and ballooned every content-sized pane out to the row. The panes
+//! share the tallest pane's height, found with probe passes salted by
 //! `PROBE_SALT` so they never reuse a real widget id. The window sizes
 //! off `measure_panel_size`.
 
@@ -23,9 +25,10 @@ use super::reverb_ui::{DUCK_ATTACK_FORMAT, DUCK_RELEASE_FORMAT};
 use super::widgets::toggle_pill;
 use super::widgets::{
     commit_control_edit, control_pill_row, declare_knob_taper, draw_link_marker, indexed_pills,
-    label_knob_row, label_knob_row_width, labeled_knob_control_sized, pane_horizontal_margins,
-    pill_width_tight, rate_control, titled_pane, titled_pane_inner_width, KnobFormat, KnobSize,
-    LabelKnobRow, RateSpec, RateState, PANEL_ROW_GAP, PILL_SPACING,
+    label_knob_row, label_knob_row_width, labeled_knob_control_sized, pane_heading,
+    pane_heading_width, pane_horizontal_margins, pill_width_tight, rate_control, titled_pane,
+    titled_pane_inner_width, KnobFormat, KnobSize, LabelKnobRow, RateSpec, RateState,
+    PANEL_ROW_GAP, PILL_SPACING,
 };
 use super::widgets::{db_format, ms_format, PERCENT_FORMAT};
 use crate::effects;
@@ -36,6 +39,9 @@ const DIVISION_LABELS: [&str; 13] = [
     "1/1", "1/2.", "1/2", "1/2T", "1/4.", "1/4", "1/4T", "1/8.", "1/8", "1/8T", "1/16.", "1/16",
     "1/16T",
 ];
+
+/// The Time knobs' labels (the params are "Time L"/"Time R").
+const TIME_LABELS: [&str; 2] = ["L", "R"];
 
 const SYNC_LABELS: [&str; 2] = ["Free", "Sync"];
 
@@ -49,19 +55,21 @@ fn sync_pill_width(ui: &egui::Ui) -> f32 {
     ((columns - PILL_SPACING) / 2.0).max(pill_width_tight(ui, &SYNC_LABELS))
 }
 
-/// Column width for "Time L"/"Time R" at `KnobSize::L`: fits the widest free readout,
-/// "2000 ms" (49 px measured), as well as "Time R" (40 px).
+/// Column width for the Time knobs at `KnobSize::L`: fits the widest free
+/// readout, "2000 ms" (49 px measured).
 const TIME_KNOB_WIDTH_FACTOR: f32 = 1.8;
 fn time_column_width() -> f32 {
     KnobSize::L.px() * TIME_KNOB_WIDTH_FACTOR
 }
-/// For the Feedback pane's bare "L"/"R" columns: two of them and their
-/// gap fill the Ping-Pong pill above (64 px), no wider (was 1.3; a
-/// "100%" readout is 32 px measured).
+/// For the Feedback pane's bare "L"/"R" columns (a "100%" readout is 32 px
+/// measured; a column can not be narrower than its knob and readout).
 const FEEDBACK_KNOB_WIDTH_FACTOR: f32 = 1.18;
-/// For the Filter pane's Low Cut/High Cut knobs (`KnobSize::M`, 20px) —
+fn feedback_column_width() -> f32 {
+    KnobSize::L.px() * FEEDBACK_KNOB_WIDTH_FACTOR
+}
+/// For the Character pane's Low Cut/High Cut knobs (`KnobSize::M`, 20px) —
 /// fits the widest of "High Cut" (50 px measured) and its "20.0 kHz"
-/// readout (51 px); was 3.0 (60 px).
+/// readout (51 px).
 const FILTER_KNOB_WIDTH_FACTOR: f32 = 2.7;
 
 /// The panes left to right: the order the plugin processes a repeat
@@ -69,18 +77,11 @@ const FILTER_KNOB_WIDTH_FACTOR: f32 = 2.7;
 #[derive(Clone, Copy)]
 enum Pane {
     Time,
-    Filter,
     Character,
     Feedback,
-    Output,
+    Out,
 }
-const PANE_ORDER: [Pane; 5] = [
-    Pane::Time,
-    Pane::Filter,
-    Pane::Character,
-    Pane::Feedback,
-    Pane::Output,
-];
+const PANE_ORDER: [Pane; 4] = [Pane::Time, Pane::Character, Pane::Feedback, Pane::Out];
 
 /// Draws `pane` at `min_height`; returns its rect.
 fn draw_pane(
@@ -92,10 +93,9 @@ fn draw_pane(
 ) -> egui::Rect {
     match pane {
         Pane::Time => draw_time_pane(ui, c, salt, min_height),
-        Pane::Filter => draw_filter_pane(ui, c, salt, min_height),
         Pane::Character => draw_character_pane(ui, c, salt, min_height),
         Pane::Feedback => draw_feedback_pane(ui, c, salt, min_height),
-        Pane::Output => draw_output_pane(ui, c, salt, min_height),
+        Pane::Out => draw_out_pane(ui, c, salt, min_height),
     }
 }
 
@@ -175,8 +175,22 @@ fn draw_time_pane(
             return;
         };
         ui.horizontal(|ui| {
-            time_knob(ui, "Time L", (salt, "time_l"), time_l, div_l, is_synced);
-            time_knob(ui, "Time R", (salt, "time_r"), time_r, div_r, is_synced);
+            time_knob(
+                ui,
+                TIME_LABELS[0],
+                (salt, "time_l"),
+                time_l,
+                div_l,
+                is_synced,
+            );
+            time_knob(
+                ui,
+                TIME_LABELS[1],
+                (salt, "time_r"),
+                time_r,
+                div_r,
+                is_synced,
+            );
         });
     })
     .0
@@ -239,10 +253,11 @@ fn time_knob(
     );
 }
 
-/// Ping-Pong under the "Feedback" title: a single `toggle_pill` at its
-/// own wider width, since "Ping-Pong" doesn't
-/// fit `PILL_WIDTH`.
-const PING_PONG_PILL_WIDTH: f32 = 64.0;
+/// Ping-Pong under the "Feedback" title: a single `toggle_pill` as wide as
+/// the two knob columns below it and the gap between them.
+fn ping_pong_pill_width(ui: &egui::Ui) -> f32 {
+    2.0 * feedback_column_width() + ui.spacing().item_spacing.x
+}
 const PING_PONG_HOVER: &str =
     "Echoes bounce left and right, starting on the side with more feedback";
 
@@ -255,7 +270,8 @@ fn draw_feedback_pane(
 ) -> egui::Rect {
     titled_pane(ui, "Feedback", min_height, None, |ui| {
         if let Some(ctrl) = find(c, "Ping-Pong") {
-            toggle_pill(ui, ctrl, "Ping-Pong", PING_PONG_PILL_WIDTH).on_hover_text(PING_PONG_HOVER);
+            toggle_pill(ui, ctrl, "Ping-Pong", ping_pong_pill_width(ui))
+                .on_hover_text(PING_PONG_HOVER);
         }
         ui.horizontal(|ui| {
             if let Some(ctrl) = find(c, "Feedback L") {
@@ -285,63 +301,81 @@ fn draw_feedback_pane(
     .0
 }
 
-/// High Cut above Low Cut. `min_height`: forced to the Feedback pane's
-/// height.
-fn draw_filter_pane(
-    ui: &mut egui::Ui,
-    c: &[effects::EffectControl],
-    salt: usize,
-    min_height: f32,
-) -> egui::Rect {
-    titled_pane(ui, "Filter", min_height, None, |ui| {
-        if let Some(ctrl) = find(c, "High Cut") {
-            labeled_knob_control_sized(
-                ui,
-                "High Cut",
-                (salt, "highcut"),
-                ctrl,
-                KnobSize::M,
-                KnobFormat::Frequency,
-                FILTER_KNOB_WIDTH_FACTOR,
-            );
-        }
-        if let Some(ctrl) = find(c, "Low Cut") {
-            labeled_knob_control_sized(
-                ui,
-                "Low Cut",
-                (salt, "lowcut"),
-                ctrl,
-                KnobSize::M,
-                KnobFormat::Frequency,
-                FILTER_KNOB_WIDTH_FACTOR,
-            );
-        }
-    })
-    .0
+/// What the Character pane drew: the cut knobs' column and the Character rows.
+#[cfg_attr(not(test), allow(dead_code))] // read by the layout tests
+struct CharacterRects {
+    cuts: egui::Rect,
+    rows: Vec<LabelKnobRow>,
 }
 
-/// Content-sized: the widest label beside its knob, never narrower than
-/// the title.
+/// Gap between a pane's two halves.
+fn half_gap(ui: &egui::Ui) -> f32 {
+    2.0 * ui.spacing().item_spacing.x
+}
+
+/// Filter and Character in one pane: High Cut above Low Cut on the left,
+/// the Character list (label left, small knob right) on the right.
+/// Content-sized.
 fn draw_character_pane(
     ui: &mut egui::Ui,
     c: &[effects::EffectControl],
     salt: usize,
     min_height: f32,
 ) -> egui::Rect {
+    draw_character_pane_rects(ui, c, salt, min_height).0
+}
+
+fn draw_character_pane_rects(
+    ui: &mut egui::Ui,
+    c: &[effects::EffectControl],
+    salt: usize,
+    min_height: f32,
+) -> (egui::Rect, CharacterRects) {
     let row_width = character_row_width(ui);
-    titled_pane(
-        ui,
-        "Character",
-        min_height,
-        Some(titled_pane_inner_width(ui, "Character", row_width) + pane_horizontal_margins()),
-        |ui| character_contents(ui, c, salt, row_width),
-    )
-    .0
+    let content = cuts_column_width() + half_gap(ui) + row_width;
+    let width = titled_pane_inner_width(ui, CHARACTER_TITLE, content) + pane_horizontal_margins();
+    let (rect, rects) = titled_pane(ui, CHARACTER_TITLE, min_height, Some(width), |ui| {
+        ui.horizontal_top(|ui| {
+            let cuts = ui
+                .vertical(|ui| {
+                    for (param, key) in CUT_KNOBS {
+                        if let Some(ctrl) = find(c, param) {
+                            labeled_knob_control_sized(
+                                ui,
+                                param,
+                                (salt, key),
+                                ctrl,
+                                KnobSize::M,
+                                KnobFormat::Frequency,
+                                FILTER_KNOB_WIDTH_FACTOR,
+                            );
+                        }
+                    }
+                })
+                .response
+                .rect;
+            ui.add_space(half_gap(ui) - ui.spacing().item_spacing.x);
+            let rows = ui
+                .vertical(|ui| character_contents(ui, c, salt, row_width))
+                .inner;
+            CharacterRects { cuts, rows }
+        })
+        .inner
+    });
+    (rect, rects)
+}
+
+const CHARACTER_TITLE: &str = "Character";
+/// The cut knobs top to bottom: param name (also the label) and id key.
+const CUT_KNOBS: [(&str, &str); 2] = [("High Cut", "highcut"), ("Low Cut", "lowcut")];
+
+fn cuts_column_width() -> f32 {
+    KnobSize::M.px() * FILTER_KNOB_WIDTH_FACTOR
 }
 
 /// The Character list: label left, small knob right, one row per param,
-/// each as wide as the pane's content (`row_width`). Split out so the
-/// height probe measures this exact content.
+/// each as wide as the list (`row_width`). Split out so the height probe
+/// measures this exact content.
 fn character_contents(
     ui: &mut egui::Ui,
     c: &[effects::EffectControl],
@@ -387,50 +421,91 @@ fn character_row_width(ui: &egui::Ui) -> f32 {
     label_knob_row_width(ui, &labels, KnobSize::S)
 }
 
-/// The Output pane: the Mix knob, and beside it the ducking of the wet
-/// (the Reverb's Duck knobs, same formats) as a label-left list. The wet is
-/// ducked after the loop, before this mix.
-fn draw_output_pane(
+/// What the OUT pane drew: the Ducking half (heading text rect included)
+/// and its rows, and the Mix half.
+#[cfg_attr(not(test), allow(dead_code))] // read by the layout tests
+struct OutRects {
+    ducking: egui::Rect,
+    rows: Vec<LabelKnobRow>,
+    mix: egui::Rect,
+}
+
+const DUCKING_TITLE: &str = "Ducking";
+const OUT_TITLE: &str = "OUT";
+
+/// The OUT pane: the ducking of the wet (the Reverb's Duck knobs, same
+/// formats) as a headed label-left list on the left, the Mix knob on the
+/// right. The wet is ducked after the loop, before this mix.
+fn draw_out_pane(
     ui: &mut egui::Ui,
     c: &[effects::EffectControl],
     salt: usize,
     min_height: f32,
 ) -> egui::Rect {
-    let row_width = duck_row_width(ui);
-    let content = time_column_width() + ui.spacing().item_spacing.x + row_width;
-    let width = titled_pane_inner_width(ui, "Output", content) + pane_horizontal_margins();
-    titled_pane(ui, "Output", min_height, Some(width), |ui| {
-        ui.horizontal(|ui| {
-            if let Some(ctrl) = find(c, "Mix") {
-                labeled_knob_control_sized(
-                    ui,
-                    "Mix",
-                    (salt, "mix"),
-                    ctrl,
-                    KnobSize::L,
-                    PERCENT_FORMAT,
-                    TIME_KNOB_WIDTH_FACTOR,
-                );
-            }
-            ui.vertical(|ui| {
-                duck_contents(ui, c, salt, row_width);
-            });
-        });
-    })
-    .0
+    draw_out_pane_rects(ui, c, salt, min_height).0
 }
 
-/// The Duck rows, top to bottom: the param's name (also its label), its id
-/// key and format.
-const DUCK_ROWS: [(&str, &str, KnobFormat); 3] = [
-    ("Duck Amount", "duckamount", db_format(1)),
-    ("Duck Attack", "duckattack", DUCK_ATTACK_FORMAT),
-    ("Duck Release", "duckrelease", DUCK_RELEASE_FORMAT),
+fn draw_out_pane_rects(
+    ui: &mut egui::Ui,
+    c: &[effects::EffectControl],
+    salt: usize,
+    min_height: f32,
+) -> (egui::Rect, OutRects) {
+    let row_width = duck_row_width(ui);
+    let content = row_width + half_gap(ui) + time_column_width();
+    let width = titled_pane_inner_width(ui, OUT_TITLE, content) + pane_horizontal_margins();
+    let (rect, rects) = titled_pane(ui, OUT_TITLE, min_height, Some(width), |ui| {
+        ui.horizontal_top(|ui| {
+            let (ducking, rows) = {
+                let half = ui.vertical(|ui| {
+                    let heading = pane_heading(ui, DUCKING_TITLE);
+                    let rows = duck_contents(ui, c, salt, row_width);
+                    heading.finish(ui, ui.min_rect().left() + row_width);
+                    rows
+                });
+                (half.response.rect, half.inner)
+            };
+            ui.add_space(half_gap(ui) - ui.spacing().item_spacing.x);
+            let mix = ui
+                .vertical(|ui| {
+                    if let Some(ctrl) = find(c, "Mix") {
+                        labeled_knob_control_sized(
+                            ui,
+                            "Mix",
+                            (salt, "mix"),
+                            ctrl,
+                            KnobSize::L,
+                            PERCENT_FORMAT,
+                            TIME_KNOB_WIDTH_FACTOR,
+                        );
+                    }
+                })
+                .response
+                .rect;
+            OutRects { ducking, rows, mix }
+        })
+        .inner
+    });
+    (rect, rects)
+}
+
+/// The Duck rows, top to bottom: the label drawn (short: the heading says
+/// Ducking), the param's name, its id key and format.
+const DUCK_ROWS: [(&str, &str, &str, KnobFormat); 3] = [
+    ("Amount", "Duck Amount", "duckamount", db_format(1)),
+    ("Attack", "Duck Attack", "duckattack", DUCK_ATTACK_FORMAT),
+    (
+        "Release",
+        "Duck Release",
+        "duckrelease",
+        DUCK_RELEASE_FORMAT,
+    ),
 ];
 
+/// Wide enough for the widest label and for the "Ducking" heading.
 fn duck_row_width(ui: &egui::Ui) -> f32 {
-    let labels = DUCK_ROWS.map(|(param, _, _)| param);
-    label_knob_row_width(ui, &labels, KnobSize::S)
+    let labels = DUCK_ROWS.map(|(label, _, _, _)| label);
+    label_knob_row_width(ui, &labels, KnobSize::S).max(pane_heading_width(ui, DUCKING_TITLE).ceil())
 }
 
 fn duck_contents(
@@ -441,11 +516,11 @@ fn duck_contents(
 ) -> Vec<LabelKnobRow> {
     DUCK_ROWS
         .into_iter()
-        .filter_map(|(param, key, format)| {
+        .filter_map(|(label, param, key, format)| {
             let ctrl = find(c, param)?;
             Some(label_knob_row(
                 ui,
-                param,
+                label,
                 (salt, key),
                 ctrl,
                 KnobSize::S,
@@ -592,12 +667,12 @@ mod width_ballooning_regression_probe {
         }
         let panel = measure_panel_size();
         assert!(
-            (panel - egui::vec2(591.9, 134.0)).abs().max_elem() < 0.1,
+            (panel - egui::vec2(544.9, 134.0)).abs().max_elem() < 0.1,
             "{panel:?}"
         );
     }
 
-    /// The five panes sit in one row in signal order, flush edge to edge
+    /// The panes sit in one row in signal order, flush edge to edge
     /// at one top and one height.
     #[test]
     fn the_delay_panes_sit_in_one_row_in_signal_order() {
@@ -622,7 +697,7 @@ mod width_ballooning_regression_probe {
                 });
             });
         });
-        assert_eq!(rects.len(), 5);
+        assert_eq!(rects.len(), 4);
         for pair in rects.windows(2) {
             assert!(pair[1].left() >= pair[0].right(), "{pair:?}");
             assert!(
@@ -638,23 +713,21 @@ mod width_ballooning_regression_probe {
             .iter()
             .map(|p| match p {
                 Pane::Time => "Time",
-                Pane::Filter => "Filter",
                 Pane::Character => "Character",
                 Pane::Feedback => "Feedback",
-                Pane::Output => "Output",
+                Pane::Out => "OUT",
             })
             .collect();
-        assert_eq!(order, ["Time", "Filter", "Character", "Feedback", "Output"]);
+        assert_eq!(order, ["Time", "Character", "Feedback", "OUT"]);
     }
 
-    /// Measured 587.9 x 130 of content (the Output pane gained the Duck
-    /// list; was 482.9 wide, 294.9 x 241 before the one row; Time is the
-    /// tallest pane, the Character and Duck lists are shorter); the panel
+    /// Measured 540.9 x 130 of content (was 587.9 x 130 in five panes; Time
+    /// is the tallest pane, the Character and OUT halves are shorter); the panel
     /// must not grow back.
     #[test]
     fn the_delay_panel_is_no_taller_than_130() {
         let content = measure_panel_size() - egui::Vec2::splat(MEASURED_SIZE_SAFETY_MARGIN);
-        assert!(content.x <= 588.0, "{content:?}");
+        assert!(content.x <= 541.0, "{content:?}");
         assert!(content.y <= 130.0, "{content:?}");
     }
 
@@ -696,31 +769,29 @@ mod width_ballooning_regression_probe {
         }
     }
 
-    /// The Output pane keeps the row's height with the Duck list in it:
-    /// Mix on the left, the three Duck rows (label left, knob right, one
-    /// centre per row) stacked right of it inside the pane, every label
-    /// fitting its row.
+    /// The OUT pane keeps the row's height: a Ducking half on the left
+    /// (heading, then Amount / Attack / Release, label left, knob right,
+    /// one centre per row), the Mix half on the right.
     #[test]
-    fn the_output_pane_holds_mix_beside_the_three_duck_rows() {
+    fn the_out_pane_has_a_ducking_half_with_amount_attack_release_and_the_mix_half() {
         let controls = delay_controls();
         let ctx = crate::fonts::context();
-        let (mut rows, mut pane, mut row_width, mut time) =
-            (Vec::new(), egui::Rect::NOTHING, 0.0, egui::Rect::NOTHING);
+        let (mut pane, mut rects, mut time) = (egui::Rect::NOTHING, None, egui::Rect::NOTHING);
         let _ = ctx.run(Default::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
                 ui.spacing_mut().item_spacing = egui::vec2(PANEL_ROW_GAP, PANEL_ROW_GAP);
                 time = draw_time_pane(ui, &controls, 1, 0.0);
-                row_width = duck_row_width(ui);
-                pane = draw_output_pane(ui, &controls, 1, time.height());
-                let width = row_width + pane_horizontal_margins();
-                titled_pane(ui, "Duck probe", 0.0, Some(width), |ui| {
-                    rows = duck_contents(ui, &controls, 1, row_width);
-                });
+                let (p, r) = draw_out_pane_rects(ui, &controls, 1, time.height());
+                pane = p;
+                rects = Some(r);
             });
         });
-        assert_eq!(rows.len(), 3);
+        let rects = rects.unwrap();
         assert_eq!(pane.height(), time.height(), "as tall as the Time pane");
-        for row in &rows {
+        assert_eq!(rects.rows.len(), 3);
+        let labels: Vec<&str> = DUCK_ROWS.iter().map(|r| r.0).collect();
+        assert_eq!(labels, ["Amount", "Attack", "Release"]);
+        for row in &rects.rows {
             assert!((row.label.left() - row.rect.left()).abs() < 0.5, "{row:?}");
             assert!((row.knob.right() - row.rect.right()).abs() < 0.5, "{row:?}");
             assert!(row.label.right() + 4.0 <= row.knob.left(), "{row:?}");
@@ -728,14 +799,119 @@ mod width_ballooning_regression_probe {
                 (row.label.center().y - row.knob.center().y).abs() < 1.0,
                 "{row:?}"
             );
+            assert!(row.rect.right() <= rects.ducking.right() + 0.5);
         }
-        for pair in rows.windows(2) {
+        for pair in rects.rows.windows(2) {
             assert!(pair[1].rect.top() >= pair[0].rect.bottom(), "{pair:?}");
         }
         assert!(
-            pane.width() >= time_column_width() + row_width,
-            "Mix column and the rows both fit: {}",
-            pane.width()
+            rects.rows[0].rect.top() > rects.ducking.top() + 8.0,
+            "the Ducking heading sits above the rows"
+        );
+        assert!(
+            rects.ducking.right() <= rects.mix.left(),
+            "Mix is the right half"
+        );
+        assert!(rects.mix.right() <= pane.right() && rects.ducking.left() >= pane.left());
+    }
+
+    /// The Time knobs carry the bare channel letters; the params keep their names.
+    #[test]
+    fn the_time_knobs_read_l_and_r() {
+        let controls = delay_controls();
+        let drawn = crate::ui::preset_ui::painted_texts(|ui| {
+            draw_time_pane(ui, &controls, 1, 0.0);
+        });
+        assert!(
+            drawn.iter().any(|t| t == "L") && drawn.iter().any(|t| t == "R"),
+            "{drawn:?}"
+        );
+        assert_eq!(TIME_LABELS, ["L", "R"]);
+        assert!(!drawn.iter().any(|t| t.starts_with("Time ")), "{drawn:?}");
+    }
+
+    /// Ping-Pong is as wide as the two Feedback knob columns and their gap.
+    #[test]
+    fn the_ping_pong_pill_spans_the_two_feedback_knobs() {
+        let controls = delay_controls();
+        let ctx = crate::fonts::context();
+        let (mut pill, mut knobs) = (egui::Rect::NOTHING, egui::Rect::NOTHING);
+        let _ = ctx.run(Default::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                ui.spacing_mut().item_spacing = egui::vec2(PANEL_ROW_GAP, PANEL_ROW_GAP);
+                titled_pane(ui, "Feedback", 0.0, None, |ui| {
+                    let want = ping_pong_pill_width(ui);
+                    pill =
+                        toggle_pill(ui, find(&controls, "Ping-Pong").unwrap(), "Ping-Pong", want)
+                            .rect;
+                    knobs = ui
+                        .horizontal(|ui| {
+                            for (label, key, name) in
+                                [("L", "l", "Feedback L"), ("R", "r", "Feedback R")]
+                            {
+                                labeled_knob_control_sized(
+                                    ui,
+                                    label,
+                                    key,
+                                    find(&controls, name).unwrap(),
+                                    KnobSize::L,
+                                    PERCENT_FORMAT,
+                                    FEEDBACK_KNOB_WIDTH_FACTOR,
+                                );
+                            }
+                        })
+                        .response
+                        .rect;
+                });
+            });
+        });
+        assert!(
+            (pill.width() - knobs.width()).abs() < 0.5,
+            "{pill:?} {knobs:?}"
+        );
+        assert!(
+            (pill.left() - knobs.left()).abs() < 0.5,
+            "{pill:?} {knobs:?}"
+        );
+    }
+
+    /// The Character pane: High Cut / Low Cut stacked on the left, the Character
+    /// list on the right, all inside the pane at the row's height.
+    #[test]
+    fn the_character_pane_holds_the_cuts_left_and_the_character_list_right() {
+        let controls = delay_controls();
+        let ctx = crate::fonts::context();
+        let (mut pane, mut rects, mut time) = (egui::Rect::NOTHING, None, egui::Rect::NOTHING);
+        let _ = ctx.run(Default::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                ui.spacing_mut().item_spacing = egui::vec2(PANEL_ROW_GAP, PANEL_ROW_GAP);
+                time = draw_time_pane(ui, &controls, 1, 0.0);
+                let (p, r) = draw_character_pane_rects(ui, &controls, 1, time.height());
+                pane = p;
+                rects = Some(r);
+            });
+        });
+        let rects = rects.unwrap();
+        assert_eq!(pane.height(), time.height());
+        assert_eq!(rects.rows.len(), 4);
+        for row in &rects.rows {
+            assert!(
+                row.rect.left() >= rects.cuts.right(),
+                "{row:?} {:?}",
+                rects.cuts
+            );
+            assert!(
+                (row.label.center().y - row.knob.center().y).abs() < 1.0,
+                "{row:?}"
+            );
+            assert!((row.label.left() - row.rect.left()).abs() < 0.5, "{row:?}");
+            assert!((row.knob.right() - row.rect.right()).abs() < 0.5, "{row:?}");
+            assert!(row.rect.right() <= pane.right());
+        }
+        assert!(rects.cuts.left() >= pane.left());
+        assert!(
+            (rects.cuts.top() - rects.rows[0].rect.top()).abs() < 0.5,
+            "both halves start at one top"
         );
     }
 
@@ -753,14 +929,7 @@ mod width_ballooning_regression_probe {
         ctx.memory_mut(|m| m.data.insert_temp(raw_id, 3.5_f32));
         let _ = ctx.run(Default::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
-                time_knob(
-                    ui,
-                    "Time L",
-                    1,
-                    find(&controls, "Time L").unwrap(),
-                    div_l,
-                    true,
-                );
+                time_knob(ui, "L", 1, find(&controls, "Time L").unwrap(), div_l, true);
             });
         });
         let raw_after: f32 = ctx
@@ -784,14 +953,7 @@ mod width_ballooning_regression_probe {
             let ctx = crate::fonts::context();
             let _ = ctx.run(Default::default(), |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
-                    time_knob(
-                        ui,
-                        "Time L",
-                        1,
-                        find(&controls, "Time L").unwrap(),
-                        div_l,
-                        true,
-                    );
+                    time_knob(ui, "L", 1, find(&controls, "Time L").unwrap(), div_l, true);
                 });
             });
             let after = div_l.value.get();
@@ -823,7 +985,7 @@ mod taper_tests {
         let rules = crate::ui::panel_probe::heading_rules_in(None, |ui| {
             draw_panel_contents(ui, &controls, 1);
         });
-        assert_eq!(rules, 5);
+        assert_eq!(rules, 5, "four pane titles and the Ducking heading");
     }
 
     #[test]
