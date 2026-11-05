@@ -48,9 +48,9 @@ fn sync_pill_width(ui: &egui::Ui) -> f32 {
     ((columns - PILL_SPACING) / 2.0).max(pill_width_tight(ui, &SYNC_LABELS))
 }
 
-/// Column width for "Time L"/"Time R" at `KnobSize::L`: fits the "350 ms"
-/// readout (42 px measured) and "Time R" (40 px).
-const TIME_KNOB_WIDTH_FACTOR: f32 = 1.7;
+/// Column width for "Time L"/"Time R" at `KnobSize::L`: fits the widest free readout,
+/// "2000 ms" (49 px measured), as well as "Time R" (40 px).
+const TIME_KNOB_WIDTH_FACTOR: f32 = 1.8;
 fn time_column_width() -> f32 {
     KnobSize::L.px() * TIME_KNOB_WIDTH_FACTOR
 }
@@ -535,9 +535,9 @@ mod width_ballooning_regression_probe {
         });
     }
 
-    /// The Time pane is the same size in either mode (measured: 119.2 x
+    /// The Time pane is the same size in either mode (measured: 124.8 x
     /// 130; the Free/Sync pills no longer set its width, so it was 140 x
-    /// 130), and the whole panel is 293.3 x 245 with the safety margin
+    /// 130), and the whole panel is 298.9 x 245 with the safety margin
     /// (was 326.8 x 259).
     #[test]
     fn the_time_pane_and_the_panel_keep_their_measured_size() {
@@ -552,13 +552,13 @@ mod width_ballooning_regression_probe {
                 });
             });
             assert!(
-                (size - egui::vec2(119.2, 130.0)).abs().max_elem() < 0.1,
+                (size - egui::vec2(124.8, 130.0)).abs().max_elem() < 0.1,
                 "synced={synced} {size:?}"
             );
         }
         let panel = measure_panel_size();
         assert!(
-            (panel - egui::vec2(293.3, 245.0)).abs().max_elem() < 0.1,
+            (panel - egui::vec2(298.9, 245.0)).abs().max_elem() < 0.1,
             "{panel:?}"
         );
     }
@@ -612,12 +612,12 @@ mod width_ballooning_regression_probe {
         assert_eq!(row2_end, row1_end, "both rows must end at the same edge");
     }
 
-    /// Measured 289.3 x 241 of content (was 322.8 x 255); the panel must
+    /// Measured 294.9 x 241 of content (was 322.8 x 255); the panel must
     /// not grow back.
     #[test]
-    fn the_delay_panel_is_no_wider_than_290_and_no_taller_than_241() {
+    fn the_delay_panel_is_no_wider_than_295_and_no_taller_than_241() {
         let content = measure_panel_size() - egui::Vec2::splat(MEASURED_SIZE_SAFETY_MARGIN);
-        assert!(content.x <= 290.0, "{content:?}");
+        assert!(content.x <= 295.0, "{content:?}");
         assert!(content.y <= 241.0, "{content:?}");
     }
 
