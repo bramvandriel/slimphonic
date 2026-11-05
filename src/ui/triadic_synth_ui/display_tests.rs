@@ -1158,3 +1158,27 @@ fn chaos_shows_on_a_basic_waveform_s_display() {
         assert!(moved > 0.03, "{wave:?} moved {moved}");
     }
 }
+
+/// Each target row is one line: the oscillator's name, the target dropdown and the depth knob
+/// share one vertical centre (Bram, 2026-11-05; `src/ui/CLAUDE.md` lesson 26).
+#[test]
+fn each_target_row_centres_its_name_dropdown_and_knob_on_one_line() {
+    let mut h = Harness::new();
+    h.frame(vec![]);
+    h.frame(vec![]);
+    for o in 0..3 {
+        let rects: [egui::Rect; 3] = h
+            .ctx
+            .data(|d| d.get_temp(egui::Id::new(("lfo_target_row_probe", o))))
+            .expect("the row was drawn");
+        let centre = rects[2].center().y;
+        for r in &rects {
+            assert!(r.is_positive(), "row {o}: {rects:?}");
+            assert!(
+                (r.center().y - centre).abs() <= 0.5,
+                "row {o}: centres {:?}",
+                rects.map(|r| r.center().y)
+            );
+        }
+    }
+}

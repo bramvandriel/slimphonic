@@ -192,7 +192,7 @@ Paths are relative to `src/`.
 | `ui/effects_ui/chain_pane.rs` | The Filters & Effects pane: `draw_effect_chain_ui`, slot look, drop index and line, slot editor request, `draw_bottom_panel`, `instrument_editor_view`. |
 | `ui/effects_ui/instrument_window.rs` | The instrument editor windows: `draw_instrument_windows`, `draw_instrument_window`. |
 | `ui/triadic_synth_ui/display_tests.rs` | Test-only: the oscillator display blocks' geometry, scrollbar edits and scope ring. |
-| `ui/triadic_synth_ui/lfo_pane.rs` | The Triadic Synth's LFO→Osc pane left of the Osc rows, one narrow column (Bram's layout, 2026-11-04): the SIN TRI SQR / SAW RND1 RND2 matrix (the Mod section's small pills); Free / Sync left, Retrig right; rate (`rate_control`, no value line), phase and jitter, fade in and fade out under rate and phase (`knob_column`); "Targets" with a row per oscillator (name, a lit `dropdown`, a bipolar depth knob, evenly apart); a level line per heard row across the gap to its Osc row's middle (`ropes`). |
+| `ui/triadic_synth_ui/lfo_pane.rs` | The Triadic Synth's LFO→Osc pane left of the Osc rows, one narrow column (Bram's layout, 2026-11-04): the SIN TRI SQR / SAW RND1 RND2 matrix (the Mod section's small pills); Free / Sync left, Retrig right; rate (`rate_control`, no value line), phase and jitter, fade in and fade out under rate and phase (`knob_column`); "Targets" with a row per oscillator (name, a lit `dropdown`, a bipolar depth knob, evenly apart, centred on one line: lesson 26); a level line per heard row across the gap to its Osc row's middle (`ropes`). |
 | `ui/triadic_synth_ui/scope.rs` | What an oscillator display shows: a static waveform cycle, noise, or a live chaos phosphor trace. |
 
 ## Fonts
@@ -746,7 +746,7 @@ view draws its grid with the timelines' own `timeline::paint_grid_line`.
 # Lessons
 
 One line per lesson of `StyleGuideAndTips.md`; the full text, with the examples and the
-reasons, is in `docs/ui-lessons.md` (read the lesson before working in its area). Lesson 25 follows in full.
+reasons, is in `docs/ui-lessons.md` (read the lesson before working in its area). Lessons 25 and 26 follow in full.
 
 - **1. The recurring bug: unbounded-width layout frames** — Never put a centred or right-aligned layout inside a content-sized parent (`fixed_width: None`); it stretches to the whole available width, so bound the width explicitly (`labeled_knob_control_sized`, `allocate_ui_with_layout`).
 - **2. Measure, don't guess** — Every legibility-critical width or height is measured with a headless text-layout probe and the number is left in a comment; hand-typed constants were wrong each time.
@@ -819,6 +819,24 @@ input), and added to the audit. Never copy a painter or fill your own rect: that
 exception carries `// not a pill: <why>` on its line or one of the three above; the
 panel-only files are listed by name in the audit. `every_pill_is_borderless` holds each
 panel to no outline.
+
+## 26. The elements of one line share one vertical centre
+
+Bram, 2026-11-05: elements that together make up a line (a label, a dropdown, a knob, a
+pill, a value) are centred on one horizontal axis by default, in every new design. A label
+next to a knob does not sit at the knob's top, and a dropdown next to a knob does not hang
+from the row's top edge.
+
+**How.** Give every element of the line a cell exactly as tall as the tallest element, with
+a `Layout::left_to_right(egui::Align::Center)` inside it. Don't trust `ui.horizontal` alone:
+a child allocated with height 0 (`allocate_ui_with_layout(vec2(w, 0.0), ..)`) or a widget
+taller than its neighbours puts the shorter ones at the top. The Triadic Synth's LFO target rows
+(`triadic_synth_ui/lfo_pane.rs`, `target_row`) are the example.
+
+**Test.** Probe each element's rect and assert that their `center().y` agree to within half a
+point (`each_target_row_centres_its_name_dropdown_and_knob_on_one_line`). A deliberate
+exception, such as a baseline-aligned text run or a knob with its label above, is stated in a
+comment on the line.
 
 ## Selection visuals
 

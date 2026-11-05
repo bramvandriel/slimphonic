@@ -383,33 +383,60 @@ fn target_row(
     let label = row_label_width(ui);
     let dropdown_width = target_dropdown_width(ui);
     let gap = ((width - label - dropdown_width - KnobSize::M.px()) / 2.0).max(0.0);
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 0.0;
-        let centred_left = egui::Layout::left_to_right(egui::Align::Center);
-        ui.allocate_ui_with_layout(egui::vec2(label, 0.0), centred_left, |ui| {
-            ui.label(ROW_LABELS[o]);
-        });
-        ui.add_space(gap);
-        let opts = DropdownOpts::new(targets[current].0)
-            .width(dropdown_width)
-            .lit(heard);
-        dropdown(ui, (salt, "lfo_row", o), opts, |ui| {
-            for (value, (label, hover)) in targets.iter().take(entries).enumerate() {
-                if ui
-                    .selectable_label(current == value, *label)
-                    .on_hover_text(*hover)
-                    .clicked()
-                {
-                    parameters::apply_user_edit(target, value as f32);
-                }
-            }
+    // One line: every element sits in a cell as tall as the tallest, centred on the row's
+    // middle (the design rule, `src/ui/CLAUDE.md` lesson 26).
+    let row_height = KnobSize::M.px().max(ui.spacing().interact_size.y);
+    let cell = |ui: &mut egui::Ui, w: f32, add: &mut dyn FnMut(&mut egui::Ui)| {
+        let centred = egui::Layout::left_to_right(egui::Align::Center);
+        ui.allocate_ui_with_layout(egui::vec2(w, row_height), centred, |ui| {
+            ui.set_min_size(egui::vec2(w, row_height));
+            add(ui);
         })
         .response
-        .on_hover_text("Where the LFO goes on this oscillator");
+        .rect
+    };
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 0.0;
+        let mut label_rect = egui::Rect::NOTHING;
+        cell(ui, label, &mut |ui| {
+            label_rect = ui.label(ROW_LABELS[o]).rect;
+        });
         ui.add_space(gap);
-        let id = egui::Id::new((salt, "lfo_row", o, "depth"));
-        pan_knob_control_ui(ui, id, depth, KnobSize::M, percent_of_control(depth))
-            .on_hover_text("Depth: right moves with the LFO, left against it");
+        let mut dropdown_rect = egui::Rect::NOTHING;
+        cell(ui, dropdown_width, &mut |ui| {
+            let opts = DropdownOpts::new(targets[current].0)
+                .width(dropdown_width)
+                .lit(heard);
+            dropdown_rect = dropdown(ui, (salt, "lfo_row", o), opts, |ui| {
+                for (value, (label, hover)) in targets.iter().take(entries).enumerate() {
+                    if ui
+                        .selectable_label(current == value, *label)
+                        .on_hover_text(*hover)
+                        .clicked()
+                    {
+                        parameters::apply_user_edit(target, value as f32);
+                    }
+                }
+            })
+            .response
+            .on_hover_text("Where the LFO goes on this oscillator")
+            .rect;
+        });
+        ui.add_space(gap);
+        let mut knob_rect = egui::Rect::NOTHING;
+        cell(ui, KnobSize::M.px(), &mut |ui| {
+            let id = egui::Id::new((salt, "lfo_row", o, "depth"));
+            knob_rect = pan_knob_control_ui(ui, id, depth, KnobSize::M, percent_of_control(depth))
+                .on_hover_text("Depth: right moves with the LFO, left against it")
+                .rect;
+        });
+        #[cfg(test)]
+        ui.ctx().data_mut(|d| {
+            d.insert_temp(
+                egui::Id::new(("lfo_target_row_probe", o)),
+                [label_rect, dropdown_rect, knob_rect],
+            )
+        });
     });
     heard
 }
