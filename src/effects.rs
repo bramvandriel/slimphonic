@@ -1659,13 +1659,6 @@ impl SpectrumTap {
         self.drain(&mut history);
         history.copy_latest(Some(pre_out), Some(post_out), Some(sidechain_out))
     }
-
-    /// GUI: only the post channel.
-    pub fn copy_latest_post(&self, post_out: &mut [f32]) -> usize {
-        let mut history = self.history.lock_ignore_poison();
-        self.drain(&mut history);
-        history.copy_latest(None, Some(post_out), None)
-    }
 }
 
 #[cfg(test)]
@@ -1690,9 +1683,6 @@ mod spectrum_tap_tests {
             assert_eq!(pre[i], (12 + i) as f32, "pre[{i}]");
             assert_eq!(post[i], pre[i] + 1000.0, "post[{i}] pairs with pre[{i}]");
         }
-        let mut post_only = [0.0f32; 4];
-        assert_eq!(tap.copy_latest_post(&mut post_only), 4);
-        assert_eq!(post_only, [1020.0, 1021.0, 1022.0, 1023.0]);
     }
 
     /// `read_since` stamps the newest frame with the audio side's own

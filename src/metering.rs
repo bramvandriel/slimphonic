@@ -1,6 +1,6 @@
-//! Allocation-free level metering: peak/RMS dBFS, A-weighted RMS, and a
-//! simplified momentary LUFS (BS.1770 K-weighting + mean-square, no
-//! gating or integration), plus VU ballistics. Peak dBFS uses the
+//! Allocation-free level metering: peak/RMS dBFS, A-weighted RMS and the
+//! BS.1770 K-weighting filter (the Limiter's chart turns it into
+//! momentary LUFS), plus VU ballistics. Peak dBFS uses the
 //! amplitude convention (20·log10, -6 dB = half amplitude) so the
 //! numbers match other DAWs.
 
@@ -107,22 +107,6 @@ pub fn dba_rms(samples: &[f32], weighting: &mut AWeighting) -> f32 {
         .map(|&s| (weighting.process(s) as f64).powi(2))
         .sum();
     to_db((sum_sq / samples.len() as f64).sqrt() as f32)
-}
-
-/// Momentary LUFS of one channel's block (not full EBU R128).
-pub fn lufs_momentary(samples: &[f32], weighting: &mut KWeighting) -> f32 {
-    if samples.is_empty() {
-        return f32::NEG_INFINITY;
-    }
-    let mean_sq: f64 = samples
-        .iter()
-        .map(|&s| (weighting.process(s) as f64).powi(2))
-        .sum::<f64>()
-        / samples.len() as f64;
-    if mean_sq <= 0.0 {
-        return f32::NEG_INFINITY;
-    }
-    (-0.691 + 10.0 * mean_sq.log10()) as f32
 }
 
 fn to_db(linear_amplitude: f32) -> f32 {
@@ -548,26 +532,6 @@ mod tests {
         let mid_db = dba_rms(&mid, &mut w_mid);
         // The standard table attenuates 31.5Hz by ~39dB; generous margin.
         assert!(mid_db - low_db > 20.0, "expected 31.5Hz to read at least 20dB quieter than 1kHz under A-weighting, got low={low_db} mid={mid_db}");
-    }
-
-    #[test]
-    fn lufs_of_full_scale_sine_is_in_a_sane_ballpark() {
-        // A 0dBFS 1kHz sine is about -3 LUFS; a single-block estimate lands
-        // nearby.
-        let s = sine(1000.0, 48000.0, 48000, 1.0);
-        let mut w = KWeighting::new(48000.0);
-        let lufs = lufs_momentary(&s, &mut w);
-        assert!(
-            (-8.0..=0.0).contains(&lufs),
-            "expected a plausible LUFS value for a 0dBFS 1kHz tone, got {lufs}"
-        );
-    }
-
-    #[test]
-    fn silence_is_negative_infinity_lufs() {
-        let s = vec![0.0f32; 100];
-        let mut w = KWeighting::new(48000.0);
-        assert_eq!(lufs_momentary(&s, &mut w), f32::NEG_INFINITY);
     }
 
     #[test]

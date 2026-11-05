@@ -308,6 +308,10 @@ pub(crate) struct WaveformOverlay {
     /// the gain's dB axis (0 dBFS at the top, `gain_floor_db` at the
     /// bottom), not as waveforms, so input minus output reads as gain.
     pub(crate) amplitude: bool,
+    /// Draw the output's momentary LUFS (400 ms, K-weighted at this
+    /// sample rate) over the amplitude columns, on the same axis and the
+    /// same absolute columns, so it scrolls exactly as they do.
+    pub(crate) lufs_rate: Option<u32>,
 }
 
 impl WaveformOverlay {
@@ -317,6 +321,7 @@ impl WaveformOverlay {
         align_to_latency: false,
         gain_floor_db: None,
         amplitude: false,
+        lufs_rate: None,
     };
     /// The Compressor's and the Gate's: fifteen plain windows (Bram,
     /// 2026-10-30: slow enough to read what happens), input and output as
@@ -329,7 +334,18 @@ impl WaveformOverlay {
         align_to_latency: true,
         gain_floor_db: Some(-48.0),
         amplitude: true,
+        lufs_rate: None,
     };
+
+    /// The Limiter's: the `LEVELS` strip without a gain line (the limiter
+    /// reports none), with the momentary LUFS at `sample_rate` over it.
+    pub(crate) const fn levels_with_lufs(sample_rate: u32) -> Self {
+        Self {
+            gain_floor_db: None,
+            lufs_rate: Some(sample_rate),
+            ..Self::LEVELS
+        }
+    }
 }
 
 /// The longest latency a `LEVELS` overlay lines its input up through: the
@@ -415,12 +431,22 @@ pub(crate) fn dynamics_waveform_overlay_ui(
         let frames = amplitude_column_frames(window, bucket_count);
         // One column's worth more than the window: the leftmost column
         // starts before it.
-        let slice = tap.read_since(0, window + latency + frames as usize);
-        let columns = amplitude_columns(&slice, window, latency, bucket_count, trace.as_ref());
+        // The LUFS columns also need the 400 ms behind the leftmost one,
+        // as much of it as the tap holds.
+        let lead = overlay
+            .lufs_rate
+            .map_or(0, |rate| lufs_frames(rate).0 as usize);
+        let slice = tap.read_since(0, window + latency + frames as usize + lead);
+        let mut columns = amplitude_columns(&slice, window, latency, bucket_count, trace.as_ref());
+        if let Some(rate) = overlay.lufs_rate {
+            columns.add_lufs(&slice, rate);
+        }
         let colors = AmplitudeColors {
             input: input_color,
             output: output_color,
             gain: ui.visuals().selection.bg_fill,
+            lufs: ui.visuals().selection.bg_fill,
+            text: ui.visuals().strong_text_color(),
         };
         let floor_db = overlay.gain_floor_db.unwrap_or(AMPLITUDE_FLOOR_DB);
         amplitude_ui(ui, rect, &columns, window, floor_db, colors);
@@ -497,9 +523,58 @@ pub(crate) struct AmplitudeColumns {
     pub(crate) post_db: Vec<f32>,
     /// The plugin's applied gain (dB) at each column's middle.
     pub(crate) gain_db: Option<Vec<f32>>,
+    /// The output's momentary LUFS per column from column `lufs_from` on
+    /// (earlier columns lack the 400 ms behind them); empty unless asked.
+    pub(crate) lufs_db: Vec<f32>,
+    pub(crate) lufs_from: usize,
+}
+
+/// The momentary LUFS window and the filter's settling run before it, in
+/// frames at `rate`.
+fn lufs_frames(rate: u32) -> (u64, u64) {
+    let frames = |seconds: f64| (rate as f64 * seconds).round() as u64;
+    (frames(0.4), frames(0.05))
 }
 
 impl AmplitudeColumns {
+    /// Fills `lufs_db`: for each column the K-weighted momentary loudness
+    /// of the output's 400 ms ending where the column ends (the newest
+    /// column where the tap does), from `slice`, which must be the one
+    /// these columns were made from. The window is bound to absolute
+    /// frames like the columns, so a column keeps its value as it scrolls;
+    /// a column without a full window plus the filter's settling run
+    /// behind it gets none.
+    pub(crate) fn add_lufs(&mut self, slice: &effects::SpectrumSlice, rate: u32) {
+        let (window, settle) = lufs_frames(rate);
+        let oldest = self.end.saturating_sub(slice.post.len() as u64);
+        let mut weighting = crate::metering::KWeighting::new(rate as f32);
+        let mut running = 0.0f64;
+        let mut prefix = Vec::with_capacity(slice.post.len() + 1);
+        prefix.push(0.0f64);
+        for &sample in &slice.post {
+            running += (weighting.process(sample) as f64).powi(2);
+            prefix.push(running);
+        }
+        self.lufs_db.clear();
+        self.lufs_from = self.post_db.len();
+        for i in 0..self.post_db.len() {
+            let hi = ((self.first + i as u64 + 1) * self.frames).min(self.end);
+            if hi < oldest + settle + window {
+                continue;
+            }
+            if self.lufs_db.is_empty() {
+                self.lufs_from = i;
+            }
+            let at = (hi - oldest) as usize;
+            let mean = (prefix[at] - prefix[at - window as usize]) / window as f64;
+            self.lufs_db.push(if mean <= 0.0 {
+                f32::NEG_INFINITY
+            } else {
+                (-0.691 + 10.0 * mean.log10()) as f32
+            });
+        }
+    }
+
     /// Column `i`'s middle frame (the newest column's middle of what it
     /// holds so far), as a stamp.
     fn middle(&self, i: usize) -> f64 {
@@ -553,6 +628,8 @@ pub(crate) fn amplitude_columns(
         pre_db,
         post_db,
         gain_db: None,
+        lufs_db: Vec::new(),
+        lufs_from: 0,
     };
     columns.gain_db = gain_trace.map(|trace| {
         (0..columns.post_db.len())
@@ -582,6 +659,9 @@ struct AmplitudeColors {
     input: egui::Color32,
     output: egui::Color32,
     gain: egui::Color32,
+    lufs: egui::Color32,
+    /// The LUFS readout's.
+    text: egui::Color32,
 }
 
 /// The amplitude overlay as an area chart: the input's level one filled
@@ -604,13 +684,14 @@ fn amplitude_ui(
         let back = (end - columns.middle(i)) / window.max(1) as f64;
         rect.right() - (back as f32) * rect.width()
     };
-    let points = |values: &[f32]| -> Vec<egui::Pos2> {
+    let points_from = |values: &[f32], from: usize| -> Vec<egui::Pos2> {
         smoothed_db(values, floor_db)
             .into_iter()
             .enumerate()
-            .map(|(i, db)| egui::pos2(x(i), gain_line_y(rect, db, floor_db)))
+            .map(|(i, db)| egui::pos2(x(from + i), gain_line_y(rect, db, floor_db)))
             .collect()
     };
+    let points = |values: &[f32]| points_from(values, 0);
     let bottom = gain_line_y(rect, floor_db, floor_db);
     painter.add(egui::Shape::mesh(super::filled_area_mesh(
         &points(&columns.pre_db),
@@ -626,6 +707,24 @@ fn amplitude_ui(
             points(gain),
             egui::Stroke::new(1.5_f32, colors.gain),
         ));
+    }
+    if let Some(&latest) = columns.lufs_db.last() {
+        painter.add(egui::Shape::line(
+            points_from(&columns.lufs_db, columns.lufs_from),
+            egui::Stroke::new(1.5_f32, colors.lufs),
+        ));
+        let text = if latest.is_finite() {
+            format!("{latest:.1} LUFS")
+        } else {
+            "-inf LUFS".to_string()
+        };
+        painter.text(
+            rect.left_top() + egui::vec2(4.0, 2.0),
+            egui::Align2::LEFT_TOP,
+            text,
+            egui::FontId::proportional(11.0),
+            colors.text,
+        );
     }
 }
 
@@ -854,29 +953,9 @@ pub(crate) enum TopRowOrder {
     NoMeter,
 }
 
-/// A dynamics panel's top row: the graph and meter (when `graph` is
-/// `Some`), then `extra` (the Limiter's LUFS chart), then the waveform
-/// overlay filling the rest.
-pub(crate) fn dynamics_top_row(
-    ui: &mut egui::Ui,
-    slot: &effects::EffectSlot,
-    salt: usize,
-    graph: Option<DynamicsGraph>,
-    extra: impl FnOnce(&mut egui::Ui),
-) {
-    dynamics_top_row_with(
-        ui,
-        slot,
-        salt,
-        graph,
-        WaveformOverlay::PLAIN,
-        TopRowOrder::MeterBesideGraph,
-        extra,
-    );
-}
-
-/// [`dynamics_top_row`] with the waveform overlay read as `overlay` says
-/// and the meter placed as `order` says.
+/// A dynamics panel's top row: the graph (and, per `order`, the meter),
+/// then `extra`, then the waveform overlay read as `overlay` says,
+/// filling the rest.
 pub(crate) fn dynamics_top_row_with(
     ui: &mut egui::Ui,
     slot: &effects::EffectSlot,
@@ -1378,6 +1457,7 @@ mod overlay_tests {
             align_to_latency: true,
             gain_floor_db: Some(-24.0),
             amplitude: false,
+            lufs_rate: None,
         };
         let height = 120.0;
         let ctx = crate::fonts::context();
@@ -1417,6 +1497,7 @@ mod overlay_tests {
             align_to_latency: false,
             gain_floor_db: None,
             amplitude: false,
+            lufs_rate: None,
         };
         assert_eq!(WaveformOverlay::PLAIN, plain);
     }
@@ -1428,6 +1509,7 @@ mod overlay_tests {
         align_to_latency: true,
         gain_floor_db: Some(-48.0),
         amplitude: true,
+        lufs_rate: None,
     };
 
     /// What the overlay drew: its frame, the input fill's top edge (one

@@ -744,6 +744,7 @@ mod layout_tests {
             align_to_latency: true,
             gain_floor_db: Some(-48.0),
             amplitude: true,
+            lufs_rate: None,
         };
         assert_eq!(OVERLAY, slower);
     }
@@ -763,41 +764,10 @@ mod layout_tests {
         )
     }
 
-    /// The top row's graph, overlay and meter, by their top-row-tall
-    /// rects: the meter is the one the meter's width, the overlay the
-    /// widest, the graph the leftmost of the rest.
-    fn top_row(out: &egui::FullOutput) -> (egui::Rect, egui::Rect, egui::Rect) {
-        let mut rects: Vec<egui::Rect> = Vec::new();
-        for s in &out.shapes {
-            walk(&s.shape, &mut |shape| {
-                if let egui::Shape::Rect(r) = shape {
-                    if (r.rect.height() - DYNAMICS_TOP_ROW_HEIGHT).abs() < 0.01 {
-                        rects.push(r.rect);
-                    }
-                }
-            });
-        }
-        let meter = *rects
-            .iter()
-            .find(|r| (r.width() - super::super::widgets::DYNAMICS_METER_SIZE.x).abs() < 0.01)
-            .expect("the meter");
-        let overlay = *rects
-            .iter()
-            .max_by(|a, b| a.width().total_cmp(&b.width()))
-            .expect("the overlay");
-        let graph = *rects
-            .iter()
-            .filter(|r| **r != meter && **r != overlay)
-            .min_by(|a, b| a.left().total_cmp(&b.left()))
-            .expect("the graph");
-        (graph, overlay, meter)
-    }
-
     /// The Compressor's and the Gate's top row is the graph and the overlay
-    /// to the panel's right edge, no meter; the Limiter keeps the meter
-    /// beside the graph.
+    /// to the panel's right edge, no meter (the Limiter's: its own tests).
     #[test]
-    fn the_compressor_and_gate_have_no_meter_and_the_limiter_keeps_it() {
+    fn the_compressor_and_gate_have_no_meter() {
         let ctx = crate::fonts::context();
         let (out, size) = run_panel(
             &ctx,
@@ -858,17 +828,6 @@ mod layout_tests {
                 .all(|r| (r.width() - meter_width).abs() >= 0.01),
             "the Gate has no meter: {gate_rects:?}"
         );
-
-        let limiter = tapped_slot("Limiter", crate::ui::limiter_ui::probe_controls());
-        let ctx = crate::fonts::context();
-        let out = ctx.run(screen(), |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
-                crate::ui::limiter_ui::draw_panel(ui, &limiter, 48_000);
-            });
-        });
-        let (graph, overlay, meter) = top_row(&out);
-        assert!(graph.right() < meter.left(), "{graph:?} {meter:?}");
-        assert!(meter.right() < overlay.left(), "{meter:?} {overlay:?}");
     }
 
     /// The knob face (the black disc) nearest under `label` (a

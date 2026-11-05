@@ -1,10 +1,11 @@
-//! The Limiter's dedicated editor panel, the same shape as `gate_ui`;
-//! params are looked up by name, with no Attack/Ratio knobs (fixed in
-//! the plugin). LUFS metering is the one panel-specific piece: real
-//! BS.1770 K-weighting (`metering`) over the most recent tapped
-//! post-processing audio, drawn as a scrolling chart.
+//! The Limiter's dedicated editor panel, laid out like the Compressor's
+//! and the Gate's: the transfer graph at the left, then one level chart
+//! (the shared `WaveformOverlay`, so it scrolls at their speed) with the
+//! output's momentary LUFS drawn over it on the same dB axis, no
+//! gain-reduction meter. Params are looked up by name, with no
+//! Attack/Ratio knobs (fixed in the plugin). Four panes, all as tall as
+//! the tallest, their knobs on the floor (`on_floor`).
 
-use std::collections::VecDeque;
 use std::sync::Arc;
 
 use eframe::egui;
@@ -12,26 +13,32 @@ use eframe::egui;
 use super::panel_probe::{probe_controls_from, probe_effect_slot};
 use super::widgets::{db_format, ms_format, ms_time_format, KnobFormat, PERCENT_FORMAT};
 use super::widgets::{
-    dynamics_knob as knob, dynamics_top_row, measure_dynamics_panel, titled_pane, toggle_pill,
-    DynamicsGraph, LevelDot, DYNAMICS_METER_SIZE, PANEL_ROW_GAP, PILL_WIDTH,
+    dynamics_knob as knob, dynamics_top_row_with, measure_dynamics_panel, on_floor, pane_probe,
+    pill_width_for, titled_pane, toggle_pill, DynamicsGraph, LevelDot, TopRowOrder,
+    WaveformOverlay, PANEL_ROW_GAP, PUSH_TO_FLOOR_SLACK,
 };
 use crate::effects;
 use crate::effects::find_control as find;
-use crate::theme;
 use dynamics_core::GainMode;
 
 const GRAPH_SIZE: egui::Vec2 = egui::vec2(190.0, 150.0);
-const LUFS_SIZE: egui::Vec2 = egui::vec2(150.0, 150.0);
 const GRAPH_DB_RANGE: std::ops::RangeInclusive<f32> = -40.0..=0.0;
 /// Mirrors the plugin's `FIXED_RATIO` (a cdylib can't be imported); only
 /// draws the curve's shape.
 const FIXED_RATIO: f32 = 1000.0;
-/// How much reduction reads as "full" on the gain-reduction meter.
-const METER_MAX_DB: f32 = 24.0;
-/// Per-frame LUFS readings the chart keeps: a few seconds at a typical
-/// frame rate, a trend rather than a precision timebase.
-const LUFS_HISTORY_LEN: usize = 240;
-const LUFS_DISPLAY_RANGE: std::ops::RangeInclusive<f32> = -40.0..=0.0;
+/// Salt offset for the in-frame probe that measures the panes' heights
+/// (StyleGuide section 3).
+const PROBE_SALT: usize = 0x11f1_c0de;
+
+/// The pane titles, left to right.
+const PANE_TITLES: [&str; 4] = ["Ceiling", "Release", "Detect", "Dither"];
+/// The toggle labels. The bit-depth pill shows the state it is in.
+const AUTO_LABEL: &str = "Auto";
+const TRUE_PEAK_LABEL: &str = "TP";
+const DELTA_LABEL: &str = "Delta";
+const DITHER_ON_LABEL: &str = "On";
+const BIT_DEPTH_LABELS: [&str; 2] = ["16-bit", "24-bit"];
+const LOOKAHEAD_LABEL: &str = "Ahead";
 
 pub(crate) fn draw_panel(
     ui: &mut egui::Ui,
@@ -54,7 +61,7 @@ pub(crate) fn draw_panel(
             knee_db: knee.value.get(),
             size: GRAPH_SIZE,
             db_range: GRAPH_DB_RANGE,
-            meter_max_db: METER_MAX_DB,
+            meter_max_db: 1.0,
             level_dot: LevelDot::Off,
             gain_floor_db: None,
             close_below_db: None,
@@ -62,161 +69,138 @@ pub(crate) fn draw_panel(
         }),
         _ => None,
     };
-    dynamics_top_row(ui, slot, salt, graph, |ui| {
-        draw_lufs_meter(ui, slot, salt, sample_rate)
-    });
+    dynamics_top_row_with(
+        ui,
+        slot,
+        salt,
+        graph,
+        WaveformOverlay::levels_with_lufs(sample_rate),
+        TopRowOrder::NoMeter,
+        |_| {},
+    );
     ui.horizontal(|ui| {
-        draw_shape_pane(ui, c, salt);
-        draw_release_pane(ui, c, salt);
-        draw_detection_pane(ui, c, salt);
-        draw_output_pane(ui, c, salt);
+        let height = lower_pane_height(ui, salt);
+        draw_ceiling_pane(ui, c, salt, height);
+        draw_release_pane(ui, c, salt, height);
+        draw_detect_pane(ui, c, salt, height);
+        draw_dither_pane(ui, c, salt, height);
     })
     .response
     .rect
     .size()
 }
 
-/// The most recent tapped post-processing audio as one momentary LUFS
-/// reading; `None` with no tap or nothing captured yet.
-fn current_lufs(tap: &effects::SpectrumTap, sample_rate: u32) -> Option<f32> {
-    let mut post = vec![0.0f32; 8192];
-    let n = tap.copy_latest_post(&mut post);
-    if n == 0 {
-        return None;
-    }
-    let mut weighting = crate::metering::KWeighting::new(sample_rate as f32);
-    Some(crate::metering::lufs_momentary(&post[..n], &mut weighting))
+/// Every pane's height: the tallest pane's own (measured on the probe
+/// controls), plus the room `push_to_floor` leaves under a floor row, so
+/// every pane's knobs sit on that floor.
+fn lower_pane_height(ui: &mut egui::Ui, salt: usize) -> f32 {
+    let mut probe = pane_probe(ui);
+    let controls = probe_controls();
+    let salt = salt.wrapping_add(PROBE_SALT);
+    let natural = [
+        draw_ceiling_pane(&mut probe, &controls, salt, 0.0),
+        draw_release_pane(&mut probe, &controls, salt, 0.0),
+        draw_detect_pane(&mut probe, &controls, salt, 0.0),
+        draw_dither_pane(&mut probe, &controls, salt, 0.0),
+    ];
+    natural.iter().map(|r| r.height()).fold(0.0, f32::max) + PUSH_TO_FLOOR_SLACK
 }
 
-fn draw_lufs_meter(
+/// Each pane is `height` tall (`0.0`: its content's height). Returns the
+/// pane's rect.
+fn draw_ceiling_pane(
     ui: &mut egui::Ui,
-    slot: &Arc<effects::EffectSlot>,
+    c: &[effects::EffectControl],
     salt: usize,
-    sample_rate: u32,
-) {
-    let reading = slot
-        .spectrum_tap
-        .as_ref()
-        .and_then(|tap| current_lufs(tap, sample_rate));
-
-    let id = egui::Id::new((salt, "lufs_history"));
-    if let Some(lufs) = reading {
-        ui.memory_mut(|m| {
-            let history = m
-                .data
-                .get_temp_mut_or_insert_with::<VecDeque<f32>>(id, VecDeque::new);
-            history.push_back(lufs);
-            if history.len() > LUFS_HISTORY_LEN {
-                history.pop_front();
-            }
+    height: f32,
+) -> egui::Rect {
+    titled_pane(ui, PANE_TITLES[0], height, None, |ui| {
+        on_floor(ui, salt, |ui, salt| {
+            ui.horizontal(|ui| {
+                knob(ui, c, salt, "Ceiling", "Ceiling", db_format(2), 2.6);
+                knob(ui, c, salt, "Knee", "Knee", db_format(1), 2.0);
+            });
         });
-    }
-    let history: VecDeque<f32> = ui.memory(|m| m.data.get_temp(id)).unwrap_or_default();
-
-    ui.vertical(|ui| {
-        ui.label("LUFS (momentary)");
-        let (rect, _response) = ui.allocate_exact_size(LUFS_SIZE, egui::Sense::hover());
-        let visuals = ui.visuals();
-        let bg_color = visuals.extreme_bg_color;
-        let border_color = visuals.widgets.noninteractive.bg_stroke.color;
-        let text_color = visuals.strong_text_color();
-        ui.painter().rect_filled(rect, 2.0, bg_color);
-        ui.painter()
-            .rect_stroke(rect, 2.0, egui::Stroke::new(1.0_f32, border_color));
-
-        let lo = *LUFS_DISPLAY_RANGE.start();
-        let hi = *LUFS_DISPLAY_RANGE.end();
-        if history.len() >= 2 {
-            let points: Vec<egui::Pos2> = history
-                .iter()
-                .enumerate()
-                .map(|(i, &db)| {
-                    let x = rect.left() + rect.width() * i as f32 / (LUFS_HISTORY_LEN - 1) as f32;
-                    let y = rect.bottom() - ((db.clamp(lo, hi) - lo) / (hi - lo)) * rect.height();
-                    egui::pos2(x, y)
-                })
-                .collect();
-            ui.painter().add(egui::Shape::line(
-                points,
-                egui::Stroke::new(1.5_f32, theme::palette().active_note),
-            ));
-        }
-        let latest = history.back().copied();
-        let text = match latest {
-            Some(db) if db.is_finite() => format!("{db:.1} LUFS"),
-            _ => "-inf LUFS".to_string(),
-        };
-        ui.painter().text(
-            rect.center_top() + egui::vec2(0.0, 2.0),
-            egui::Align2::CENTER_TOP,
-            text,
-            egui::FontId::proportional(11.0),
-            text_color,
-        );
-    });
+    })
+    .0
 }
 
-fn draw_shape_pane(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize) {
-    titled_pane(ui, "Ceiling", 0.0, None, |ui| {
-        ui.horizontal(|ui| {
-            let ceiling = db_format(2);
-            knob(ui, c, salt, "Ceiling", "Ceiling", ceiling, 2.6);
-            let knee = db_format(1);
-            knob(ui, c, salt, "Knee", "Knee", knee, 2.0);
-        });
-    });
-}
-
-fn draw_release_pane(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize) {
-    titled_pane(ui, "Release", 0.0, None, |ui| {
+fn draw_release_pane(
+    ui: &mut egui::Ui,
+    c: &[effects::EffectControl],
+    salt: usize,
+    height: f32,
+) -> egui::Rect {
+    let width = pill_width_for(ui, &[AUTO_LABEL]);
+    titled_pane(ui, PANE_TITLES[1], height, None, |ui| {
         if let Some(ctrl) = find(c, "Auto Release") {
-            toggle_pill(ui, ctrl, "Auto", PILL_WIDTH).on_hover_text(
+            toggle_pill(ui, ctrl, AUTO_LABEL, width).on_hover_text(
                 "Program-dependent release, adapting to transient vs. sustained material",
             );
         }
-        ui.horizontal(|ui| {
-            knob(ui, c, salt, "Release", "Release", RELEASE_FORMAT, 2.4);
-            knob(ui, c, salt, "Lookahead", "L.Ahead", ms_format(1), 2.2);
+        on_floor(ui, salt, |ui, salt| {
+            ui.horizontal(|ui| {
+                knob(ui, c, salt, "Release", "Release", RELEASE_FORMAT, 2.4);
+                knob(ui, c, salt, "Lookahead", LOOKAHEAD_LABEL, ms_format(1), 2.2);
+            });
         });
-    });
+    })
+    .0
 }
 
-fn draw_detection_pane(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize) {
-    titled_pane(ui, "Detection", 0.0, None, |ui| {
+fn draw_detect_pane(
+    ui: &mut egui::Ui,
+    c: &[effects::EffectControl],
+    salt: usize,
+    height: f32,
+) -> egui::Rect {
+    let width = pill_width_for(ui, &[TRUE_PEAK_LABEL, DELTA_LABEL]);
+    titled_pane(ui, PANE_TITLES[2], height, None, |ui| {
         ui.horizontal(|ui| {
             if let Some(ctrl) = find(c, "True Peak") {
-                toggle_pill(ui, ctrl, "TP", PILL_WIDTH).on_hover_text(
-                    "True Peak (inter-sample) detection — costs a little CPU, catches overs a \
+                toggle_pill(ui, ctrl, TRUE_PEAK_LABEL, width).on_hover_text(
+                    "True Peak (inter-sample) detection: costs a little CPU, catches overs a \
                      sample-peak reading would miss",
                 );
             }
             if let Some(ctrl) = find(c, "Delta Monitor") {
-                toggle_pill(ui, ctrl, "Δ", PILL_WIDTH)
-                    .on_hover_text("Delta Monitor — listen to only what's being removed");
+                toggle_pill(ui, ctrl, DELTA_LABEL, width)
+                    .on_hover_text("Delta Monitor: listen to only what's being removed");
             }
         });
-        knob(ui, c, salt, "Stereo Link", "Link", PERCENT_FORMAT, 2.2);
-    });
+        on_floor(ui, salt, |ui, salt| {
+            ui.horizontal(|ui| {
+                knob(ui, c, salt, "Stereo Link", "Link", PERCENT_FORMAT, 2.2);
+            });
+        });
+    })
+    .0
 }
 
-fn draw_output_pane(ui: &mut egui::Ui, c: &[effects::EffectControl], _salt: usize) {
-    titled_pane(ui, "Dither", 0.0, None, |ui| {
+fn draw_dither_pane(
+    ui: &mut egui::Ui,
+    c: &[effects::EffectControl],
+    _salt: usize,
+    height: f32,
+) -> egui::Rect {
+    let width = pill_width_for(
+        ui,
+        &[DITHER_ON_LABEL, BIT_DEPTH_LABELS[0], BIT_DEPTH_LABELS[1]],
+    );
+    titled_pane(ui, PANE_TITLES[3], height, None, |ui| {
         if let Some(ctrl) = find(c, "Dither") {
-            toggle_pill(ui, ctrl, "On", PILL_WIDTH).on_hover_text(
-                "TPDF dither, added just before output — relevant right before a final \
+            toggle_pill(ui, ctrl, DITHER_ON_LABEL, width).on_hover_text(
+                "TPDF dither, added just before output: relevant right before a final \
                  bit-depth-reducing export",
             );
         }
         if let Some(ctrl) = find(c, "Dither Bit Depth") {
-            let label = if ctrl.value.get() >= 0.5 {
-                "24-bit"
-            } else {
-                "16-bit"
-            };
-            toggle_pill(ui, ctrl, label, PILL_WIDTH)
+            let label = BIT_DEPTH_LABELS[usize::from(ctrl.value.get() >= 0.5)];
+            toggle_pill(ui, ctrl, label, width)
                 .on_hover_text("Target bit depth the dither noise is shaped for");
         }
-    });
+    })
+    .0
 }
 
 /// The panel's non-linear knobs by param name, for
@@ -230,8 +214,7 @@ const RELEASE_FORMAT: KnobFormat = ms_time_format(0, 1.0);
 
 pub(crate) fn measure_panel_size() -> egui::Vec2 {
     static MEASURED: std::sync::OnceLock<egui::Vec2> = std::sync::OnceLock::new();
-    let top_row_width = GRAPH_SIZE.x + DYNAMICS_METER_SIZE.x + LUFS_SIZE.x;
-    measure_dynamics_panel(&MEASURED, top_row_width, |ui| {
+    measure_dynamics_panel(&MEASURED, GRAPH_SIZE.x, |ui| {
         draw_panel(ui, &probe_effect_slot("Limiter", probe_controls()), 48_000)
     })
 }
@@ -252,53 +235,4 @@ pub(crate) fn probe_controls() -> Vec<effects::EffectControl> {
 }
 
 #[cfg(test)]
-mod heading_tests {
-    use super::*;
-
-    #[test]
-    fn every_pill_is_borderless() {
-        let slot = probe_effect_slot("Limiter", probe_controls());
-        crate::ui::panel_probe::assert_pills_are_borderless(5, |ui| {
-            draw_panel(ui, &slot, 48_000);
-        });
-    }
-
-    #[test]
-    fn every_heading_rule_fits_inside_its_pane() {
-        let slot = probe_effect_slot("Limiter", probe_controls());
-        let rules = crate::ui::panel_probe::heading_rules_in(None, |ui| {
-            draw_panel(ui, &slot, 48_000);
-        });
-        assert_eq!(rules, 4);
-    }
-}
-
-#[cfg(test)]
-mod probe_vs_plugin_tests {
-    /// `probe_controls` mirrors the real plugin's params.
-    #[test]
-    fn the_probe_matches_the_bundled_plugin() {
-        super::super::panel_probe::assert_probe_matches_bundled_plugin(
-            "Slim Limiter",
-            &super::probe_controls(),
-        );
-    }
-}
-
-#[cfg(test)]
-mod taper_tests {
-    use super::*;
-
-    #[test]
-    fn tapered_knobs_match_the_panel() {
-        let slot = probe_effect_slot("Limiter", probe_controls());
-        crate::ui::effects_ui::assert_drawn_tapers_match_panel_formats(
-            crate::BUNDLED_LIMITER_ID,
-            false,
-            &slot.controls,
-            |ui| {
-                draw_panel(ui, &slot, 48_000);
-            },
-        );
-    }
-}
+mod tests;
