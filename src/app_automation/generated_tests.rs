@@ -676,7 +676,7 @@ fn the_editors_undo_restores_the_generator_but_not_the_grown_length() {
         crate::edit_history::UndoStep::Undo,
     )
     .unwrap();
-    app.set_lfo(id, previous);
+    app.set_lfo(id, previous.0, previous.1);
     assert_eq!(clip(&app, id).generator(), Some(&LfoGenerator::default()));
     assert_eq!(
         app.tracks[track].automation_instances[0].placement.length,

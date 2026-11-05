@@ -30,7 +30,7 @@ fn placed_clip_color(
 
 /// An Automation clip's dot: the colour of the first track whose lane holds it (as a MIDI
 /// clip's), the DAW accent when only the Tempo row holds it, the inactive grey when unplaced.
-pub(super) fn automation_clip_color(
+pub(crate) fn automation_clip_color(
     ui: &egui::Ui,
     tracks: &[crate::Track],
     tempo_row: &[crate::AutomationClipInstance],

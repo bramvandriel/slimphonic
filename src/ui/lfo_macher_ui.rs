@@ -9,7 +9,9 @@ use std::sync::Mutex;
 
 use eframe::egui;
 
-use super::automation_ui::{edit_curve_points, CurveEditRules, CurveMapping, EndPointTimes};
+use super::automation_ui::{
+    edit_curve_points, mode_dropdown, name_field, CurveEditRules, CurveMapping, EndPointTimes,
+};
 use super::timeline::{
     apply_span_pan_gesture, apply_span_zoom_gesture, draw_beat_grid, draw_span_scrollbar,
     paint_grid_line, TimelineView,
@@ -17,13 +19,15 @@ use super::timeline::{
 use super::widgets::{
     button_pill, envelope_polyline, knob_column, knob_ui, nearest_envelope, nested_knob_ui,
     pill_width_for, pill_width_padded, pill_width_tight, rate_control, tension_after_drag,
-    text_width, titled_pane, track_gesture, undo_redo_key_request, widget_state_scope, KnobFormat,
+    text_width, titled_pane, track_gesture, undo_redo_request, widget_state_scope, KnobFormat,
     KnobSize, RateSpec, RateState, WidgetState, ENVELOPE_GRAB, PANE_MARGIN,
 };
 use crate::automation::lfo::{
     Division, LfoGenerator, LfoRate, LfoShape, Polarity, DIVISION_LABELS, HZ_RANGE,
 };
-use crate::automation::{AutomationLibraryClip, AutomationPoint};
+use crate::automation::modes::NEUTRAL_PERCENT;
+use crate::automation::tempo::{factor_of_percent, percent_of_factor};
+use crate::automation::{AutomationLibraryClip, AutomationPoint, ClipMode};
 use crate::edit_history::GestureEdge;
 use crate::edit_history::UndoStep;
 use crate::theme;
@@ -39,11 +43,15 @@ const MIN_CURVE_HEIGHT: f32 = 32.0;
 const MIN_POINT_GAP: f32 = 0.01;
 
 /// What the window knows that the panel cannot work out itself.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct PanelCtx {
     pub meter: crate::time_signature::TimeSignature,
     /// The song's tempo: a free rate (Hz) is a number of beats per cycle at it.
     pub bpm: f32,
+    /// The panel's accent: the clip's colour (`automation_clip_color`).
+    pub accent: egui::Color32,
+    /// The modes the header's dropdown offers, from where the clip is placed.
+    pub offers: crate::automation::ModeOffers,
 }
 
 impl PanelCtx {
@@ -58,6 +66,8 @@ impl Default for PanelCtx {
         Self {
             meter: crate::time_signature::TimeSignature::COMMON,
             bpm: 120.0,
+            accent: theme::palette().daw_accent,
+            offers: crate::automation::mode_offers(crate::automation::ClipDomain::Knob, true, &[]),
         }
     }
 }
@@ -76,6 +86,10 @@ pub(crate) struct PanelOutput {
     pub edits: Vec<LfoEdit>,
     /// Ctrl+Z / Ctrl+Y or the buttons: the window steps the clip's history.
     pub history_step: Option<UndoStep>,
+    /// A name typed into the header's Name field, for the app to commit.
+    pub renamed: Option<String>,
+    /// A mode chosen in the header's dropdown, for the app to commit.
+    pub mode: Option<ClipMode>,
     /// What the panel drew, the union of its widgets: the window is sized from it.
     pub size: egui::Vec2,
 }
@@ -86,21 +100,27 @@ pub(crate) struct WindowOutput {
     pub edits: Vec<LfoEdit>,
     /// The generator the editor's own undo or redo yielded, to set without a new history
     /// entry (`SlimphonicApp::set_lfo`).
-    pub from_history: Option<LfoGenerator>,
+    pub from_history: Option<(LfoGenerator, ClipMode)>,
+    /// What the header asked of the app (`PanelOutput`).
+    pub renamed: Option<String>,
+    pub mode: Option<ClipMode>,
 }
 
 /// The generator being edited this frame and the edits made to it so far.
 struct Editor {
     clip_id: u64,
     working: LfoGenerator,
+    /// How the clip combines with the knob: what Level and Centre read as.
+    mode: ClipMode,
     edits: Vec<LfoEdit>,
 }
 
 impl Editor {
-    fn new(clip_id: u64, lfo: &LfoGenerator) -> Self {
+    fn new(clip_id: u64, lfo: &LfoGenerator, mode: ClipMode) -> Self {
         Self {
             clip_id,
             working: lfo.clone(),
+            mode,
             edits: Vec::new(),
         }
     }
@@ -130,14 +150,14 @@ pub(crate) fn draw_panel(
         debug_assert!(false, "the LFO editor was opened on a drawn clip");
         return out;
     };
-    let mut ed = Editor::new(clip.id, lfo);
+    let mut ed = Editor::new(clip.id, lfo, clip.mode);
     #[cfg(test)]
     test_geometry::clear(ui.ctx());
-    let accent = crate::theme::palette().daw_accent;
+    let accent = ctx.accent;
     let drawn = ui.scope(|ui| {
         *ui.visuals_mut() = theme::plugin_visuals(accent);
         ui.spacing_mut().item_spacing = egui::vec2(GAP, GAP);
-        out.history_step = history_keys(ui, clip);
+        header_row(ui, clip, ctx, &mut out);
         presets_row(ui, &mut ed, accent);
         run_view(ui, &mut ed, accent, ctx);
         pane_row(ui, &mut ed, accent, ctx);
@@ -165,31 +185,65 @@ pub(crate) fn window_body(
     WindowOutput {
         edits: panel.edits,
         from_history,
+        renamed: panel.renamed,
+        mode: panel.mode,
     }
 }
 
-/// Steps the clip's generator history; the generator to set, if there was a step to take.
+/// Steps the clip's generator history; the generator and mode to set, if there was a step
+/// to take.
 pub(crate) fn step_history(
     clip: &mut AutomationLibraryClip,
     step: UndoStep,
-) -> Option<LfoGenerator> {
-    let current = clip.generator().cloned()?;
+) -> Option<(LfoGenerator, ClipMode)> {
+    let current = (clip.generator().cloned()?, clip.mode);
     match step {
         UndoStep::Undo => clip.generator_history.undo(current),
         UndoStep::Redo => clip.generator_history.redo(current),
     }
 }
 
-/// Undo and redo: Ctrl+Z and Ctrl+Y (or Ctrl+Shift+Z), no buttons.
-fn history_keys(ui: &egui::Ui, clip: &AutomationLibraryClip) -> Option<UndoStep> {
-    if ui.ctx().wants_keyboard_input() {
-        return None;
-    }
-    undo_redo_key_request(
-        ui,
-        clip.generator_history.can_undo(),
-        clip.generator_history.can_redo(),
-    )
+/// The header row, as the automation clip editor's: Name, the mode dropdown right after it
+/// and the undo/redo buttons (with Ctrl+Z / Ctrl+Y), then a separator. One line: the row is
+/// as tall as its tallest element and every element is centred in it (lesson 26).
+fn header_row(
+    ui: &mut egui::Ui,
+    clip: &AutomationLibraryClip,
+    ctx: &PanelCtx,
+    out: &mut PanelOutput,
+) {
+    let height = ui.spacing().interact_size.y;
+    let centred = egui::Layout::left_to_right(egui::Align::Center);
+    ui.allocate_ui_with_layout(egui::vec2(VIEW_SIZE.x, height), centred, |ui| {
+        ui.set_min_size(egui::vec2(VIEW_SIZE.x, height));
+        ui.label("Name");
+        out.renamed = name_field(ui, clip.id, &clip.name);
+        let (mode, mode_rect) = mode_dropdown(ui, clip, &ctx.offers);
+        out.mode = mode;
+        let history = &clip.generator_history;
+        let keys = !ui.ctx().wants_keyboard_input();
+        out.history_step = undo_redo_request(ui, history.can_undo(), history.can_redo(), keys);
+        #[cfg(test)]
+        {
+            let name_rect = ui
+                .ctx()
+                .read_response(super::automation_ui::name_field_id(clip.id))
+                .map(|r| r.rect);
+            test_geometry::note(
+                ui.ctx(),
+                "header:name".into(),
+                name_rect.unwrap_or(egui::Rect::NOTHING),
+            );
+            test_geometry::note(ui.ctx(), "header:mode".into(), mode_rect);
+        }
+        #[cfg(not(test))]
+        let _ = mode_rect;
+    });
+    // Held to the panel's width: a separator spans whatever the row offers.
+    ui.scope(|ui| {
+        ui.set_max_width(VIEW_SIZE.x);
+        ui.separator();
+    });
 }
 
 // --------------------------------------------------------------------------- the panes
@@ -358,6 +412,47 @@ fn shape_detail_knobs(ui: &mut egui::Ui, ed: &mut Editor, accent: egui::Color32)
 
 /// Centre and Depth, the polarity pills stacked under them, the pane `width` wide (the
 /// Rate pane's).
+/// How the Level pane's knobs read per mode (decision 5 of the modes plan). The stored
+/// values stay 0..100 whatever the mode: Centre 50 is the neutral line, and Depth 100 swings
+/// a Bipolar wave over the whole axis, so it reads as +-50 % of rotation in Add and as
+/// x0.5..x2 in Multiply.
+fn depth_format(mode: ClipMode) -> KnobFormat {
+    match mode {
+        ClipMode::Absolute => KnobFormat::Percent {
+            hundred_percent_at: 100.0,
+        },
+        ClipMode::Add => KnobFormat::Mapped {
+            show: |d| format!("±{:.0} %", d / 2.0),
+            number: |d| format!("{:.0}", d / 2.0),
+            from_number: |n| (n * 2.0).clamp(0.0, 100.0),
+        },
+        ClipMode::Multiply => KnobFormat::Mapped {
+            show: |d| format!("x{:.2}", (d / 100.0).exp2()),
+            number: |d| format!("{:.2}", (d / 100.0).exp2()),
+            from_number: |n| (n.max(1.0).log2() * 100.0).clamp(0.0, 100.0),
+        },
+    }
+}
+
+/// The Centre knob's reading: free in every mode, read as the offset or factor it makes.
+fn centre_format(mode: ClipMode) -> KnobFormat {
+    match mode {
+        ClipMode::Absolute => KnobFormat::Percent {
+            hundred_percent_at: 100.0,
+        },
+        ClipMode::Add => KnobFormat::Mapped {
+            show: |c| format!("{:+.0} %", c - NEUTRAL_PERCENT),
+            number: |c| format!("{:.0}", c - NEUTRAL_PERCENT),
+            from_number: |n| (n + NEUTRAL_PERCENT).clamp(0.0, 100.0),
+        },
+        ClipMode::Multiply => KnobFormat::Mapped {
+            show: |c| format!("x{:.2}", factor_of_percent(c)),
+            number: |c| format!("{:.2}", factor_of_percent(c)),
+            from_number: |n| percent_of_factor(n.max(0.01)).clamp(0.0, 100.0),
+        },
+    }
+}
+
 fn level_pane(
     ui: &mut egui::Ui,
     ed: &mut Editor,
@@ -373,9 +468,6 @@ fn level_pane(
                 let (centre_width, depth_width) = knob_pair_columns(ui);
                 let knobs = centre_width + ui.spacing().item_spacing.x + depth_width;
                 ui.add_space(((ui.available_width() - knobs) / 2.0).max(0.0));
-                let percent = KnobFormat::Percent {
-                    hundred_percent_at: 100.0,
-                };
                 if let Some((value, edge)) = float_knob_in(
                     ui,
                     centre_width,
@@ -384,7 +476,7 @@ fn level_pane(
                     ed.working.centre,
                     (0.0, 100.0),
                     50.0,
-                    percent,
+                    centre_format(ed.mode),
                     KnobSize::L,
                     accent,
                 ) {
@@ -398,7 +490,7 @@ fn level_pane(
                     ed.working.depth,
                     (0.0, 100.0),
                     50.0,
-                    percent,
+                    depth_format(ed.mode),
                     KnobSize::L,
                     accent,
                 ) {
@@ -821,6 +913,21 @@ fn run_view(ui: &mut egui::Ui, ed: &mut Editor, accent: egui::Color32, panel: &P
         y_of(50.0),
         egui::Stroke::new(1.0_f32, middle),
     );
+    // In Add and Multiply the middle is the neutral line: it reads +0 or x1.
+    if let Some(name) = middle_label(ed.mode) {
+        let at = egui::pos2(rect.left() + 3.0, y_of(50.0) - 1.0);
+        let drawn = painter.text(
+            at,
+            egui::Align2::LEFT_BOTTOM,
+            name,
+            egui::FontId::proportional(10.0),
+            middle,
+        );
+        #[cfg(test)]
+        test_geometry::note(ui.ctx(), format!("middle:{name}"), drawn);
+        #[cfg(not(test))]
+        let _ = drawn;
+    }
     if let Some(level) = moved_baseline(&lfo) {
         painter.hline(
             rect.x_range(),
@@ -914,6 +1021,15 @@ fn run_view(ui: &mut egui::Ui, ed: &mut Editor, accent: egui::Color32, panel: &P
         );
     }
     ui.memory_mut(|m| m.data.insert_temp(state_id, state));
+}
+
+/// What the run view's middle line reads: the neutral line of Add (+0) and Multiply (x1).
+fn middle_label(mode: ClipMode) -> Option<&'static str> {
+    match mode {
+        ClipMode::Absolute => None,
+        ClipMode::Add => Some("+0"),
+        ClipMode::Multiply => Some("x1"),
+    }
 }
 
 /// Where the wave's baseline sits, in lane percent, when it is not its polarity's default

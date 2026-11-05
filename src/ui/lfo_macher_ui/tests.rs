@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::automation::lfo::LfoRate;
+use crate::automation::ClipMode;
 use crate::SlimphonicApp;
 
 /// An LFO editor window driven through real `ctx.run` frames, applied to the app the way
@@ -56,7 +57,7 @@ impl Window {
             .find(|c| c.id == self.clip_id)
             .unwrap();
         let mut output = WindowOutput::default();
-        let panel = self.panel;
+        let panel = self.panel.clone();
         let full = self.ctx.run(input, |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
                 output = window_body(ui, clip, &panel);
@@ -90,6 +91,8 @@ impl Window {
         self.last = WindowOutput {
             edits: output.edits.clone(),
             from_history: output.from_history.clone(),
+            renamed: output.renamed.clone(),
+            mode: output.mode,
         };
         self.app.apply_lfo_window_output(self.clip_id, output);
     }
@@ -158,7 +161,7 @@ impl Window {
 
     fn history_depth(&self) -> usize {
         let mut history = self.clip().generator_history.clone();
-        let mut current = self.lfo();
+        let mut current = (self.lfo(), self.clip().mode);
         let mut depth = 0;
         while let Some(previous) = history.undo(current) {
             current = previous;
@@ -198,20 +201,12 @@ fn the_polarity_pills_pick_the_side() {
     assert_eq!(w.lfo().polarity, Polarity::Bipolar);
 }
 
-/// Undo is the keys alone; Invert, New seed, Pulse width, Smooth and Steps are off the panel.
+/// Invert, New seed, Pulse width, Smooth and Steps are off the panel.
 #[test]
 fn the_removed_controls_are_not_drawn() {
     let mut w = Window::new();
     w.click("Square");
-    for gone in [
-        "Invert",
-        "New seed",
-        "Pulse width",
-        "Smooth",
-        "Steps",
-        crate::ui::icons::UNDO,
-        crate::ui::icons::REDO,
-    ] {
+    for gone in ["Invert", "New seed", "Pulse width", "Smooth", "Steps"] {
         assert!(
             w.text_at.iter().all(|(text, _)| text != gone),
             "{gone} is still drawn"
@@ -256,9 +251,9 @@ fn a_knob_drag_is_one_undo_step_and_the_editors_undo_steps_it_back() {
         UndoStep::Undo,
     )
     .unwrap();
-    assert_eq!(undone.depth, 50.0);
+    assert_eq!(undone.0.depth, 50.0);
     clip_lfo.depth = 50.0;
-    assert_eq!(undone, clip_lfo);
+    assert_eq!(undone.0, clip_lfo);
 }
 
 #[test]
@@ -537,7 +532,7 @@ fn undo_and_redo_keys_ask_for_a_history_step() {
             output = window_body(ui, clip, &PanelCtx::default());
         });
     });
-    assert_eq!(output.from_history.map(|l| l.shape), Some(LfoShape::Sine));
+    assert_eq!(output.from_history.map(|l| l.0.shape), Some(LfoShape::Sine));
 }
 
 // The Rate, Fade and presets.
@@ -827,7 +822,10 @@ fn the_memo_re_renders_only_when_something_it_depends_on_changed() {
         &run_points(&ctx, 1, &moved, &panel, 8.0)
     ));
     let fresh = run_points(&ctx, 1, &lfo, &panel, 8.0);
-    let tempo = PanelCtx { bpm: 90.0, ..panel };
+    let tempo = PanelCtx {
+        bpm: 90.0,
+        ..panel.clone()
+    };
     assert!(!std::sync::Arc::ptr_eq(
         &fresh,
         &run_points(&ctx, 1, &lfo, &tempo, 8.0)
@@ -892,7 +890,7 @@ fn the_view_marks_the_middle_and_a_moved_baseline() {
     );
     let set = |w: &mut Window, f: fn(&mut LfoGenerator)| {
         let lfo = lfo_with(f);
-        w.app.set_lfo(w.clip_id, lfo);
+        w.app.set_lfo(w.clip_id, lfo, ClipMode::Absolute);
         w.frame(Vec::new());
     };
     set(&mut w, |l| l.centre = 30.0);
@@ -921,6 +919,7 @@ fn no_line_in_the_view_is_drawn_in_the_accent() {
     w.app.set_lfo(
         w.clip_id,
         lfo_with(|l| l.rate = LfoRate::Synced(Division(9))),
+        ClipMode::Absolute,
     );
     w.frame(Vec::new());
     let view = super::test_geometry::find(&w.ctx, "view").expect("the view");
@@ -956,6 +955,7 @@ fn a_down_wave_draws_its_fade_envelope_along_the_bottom() {
             l.centre = 100.0;
             l.fade_in_beats = 8.0;
         }),
+        ClipMode::Absolute,
     );
     w.frame(Vec::new());
     let view = super::test_geometry::find(&w.ctx, "view").expect("the view");
@@ -1068,7 +1068,7 @@ fn ctrl_scroll_zooms_the_view_and_a_middle_drag_pans_it() {
         ],
         ..Default::default()
     };
-    let panel = w.panel;
+    let panel = w.panel.clone();
     let clip = w
         .app
         .automation_library
@@ -1100,4 +1100,188 @@ fn ctrl_scroll_zooms_the_view_and_a_middle_drag_pans_it() {
         state(&w)
     );
     assert_eq!(w.history_depth(), 0, "viewing is not editing");
+}
+
+// The header row and the modes.
+
+impl Window {
+    fn mode(&self) -> ClipMode {
+        self.clip().mode
+    }
+
+    /// Picks `name` in the header's mode dropdown with real clicks.
+    fn pick_mode(&mut self, name: &str) {
+        let at = super::test_geometry::find(&self.ctx, "header:mode")
+            .expect("the dropdown")
+            .center();
+        self.click_at(at);
+        self.click(name);
+    }
+}
+
+/// Name, the mode dropdown and the undo/redo buttons are one line: one vertical centre
+/// (`src/ui/CLAUDE.md` lesson 26).
+#[test]
+fn the_header_row_has_name_dropdown_and_undo_redo_buttons_on_one_centre() {
+    let w = Window::new();
+    let name = super::test_geometry::find(&w.ctx, "header:name").expect("the name field");
+    let mode = super::test_geometry::find(&w.ctx, "header:mode").expect("the dropdown");
+    let centres = [
+        w.rect_of("Name").center().y,
+        name.center().y,
+        mode.center().y,
+        w.rect_of(crate::ui::icons::UNDO).center().y,
+        w.rect_of(crate::ui::icons::REDO).center().y,
+    ];
+    assert!(name.is_positive() && mode.is_positive());
+    for c in centres {
+        // The texts' galleys sit on the pixel grid: up to a pixel off their widget's centre.
+        assert!((c - centres[1]).abs() <= 1.0, "centres {centres:?}");
+    }
+    assert!(
+        name.right() < mode.left() && mode.left() < w.rect_of(crate::ui::icons::UNDO).left(),
+        "Name, then the mode, then the buttons"
+    );
+}
+
+#[test]
+fn the_mode_joins_the_lfo_history_and_editor_undo_brings_it_back() {
+    let mut w = Window::new();
+    w.pick_mode("Add");
+    assert_eq!(w.mode(), ClipMode::Add);
+    assert_eq!(w.history_depth(), 1, "the mode is one history entry");
+    assert_eq!(w.app.app_undo_stack.len(), 1, "and one app step");
+    w.click("Square");
+    assert_eq!(w.history_depth(), 2);
+    w.click(crate::ui::icons::UNDO);
+    assert_eq!(w.lfo().shape, LfoShape::Sine);
+    assert_eq!(w.mode(), ClipMode::Add);
+    w.click(crate::ui::icons::UNDO);
+    assert_eq!(w.mode(), ClipMode::Absolute, "undo reverts the mode");
+    w.click(crate::ui::icons::REDO);
+    assert_eq!(w.mode(), ClipMode::Add, "and redo brings it back");
+}
+
+#[test]
+fn the_undo_button_undoes_an_lfo_edit() {
+    let mut w = Window::new();
+    w.click("Square");
+    assert_eq!(w.lfo().shape, LfoShape::Square);
+    w.click(crate::ui::icons::UNDO);
+    assert_eq!(w.lfo().shape, LfoShape::Sine);
+    w.click(crate::ui::icons::REDO);
+    assert_eq!(w.lfo().shape, LfoShape::Square);
+}
+
+#[test]
+fn level_range_follows_the_mode() {
+    let read = |format: KnobFormat, value: f32| match format {
+        KnobFormat::Mapped { show, .. } => show(value),
+        KnobFormat::Percent { .. } => format!("{value:.0}%"),
+        _ => unreachable!("Level reads as a percent or a mapping"),
+    };
+    // Depth 100 swings a Bipolar wave over the whole axis.
+    assert_eq!(read(depth_format(ClipMode::Absolute), 100.0), "100%");
+    assert_eq!(read(depth_format(ClipMode::Add), 100.0), "±50 %");
+    assert_eq!(read(depth_format(ClipMode::Add), 50.0), "±25 %");
+    assert_eq!(read(depth_format(ClipMode::Multiply), 100.0), "x2.00");
+    assert_eq!(read(depth_format(ClipMode::Multiply), 0.0), "x1.00");
+    let KnobFormat::Mapped { from_number, .. } = depth_format(ClipMode::Add) else {
+        panic!("Add reads through a mapping");
+    };
+    assert_eq!(from_number(50.0), 100.0);
+    assert_eq!(from_number(80.0), 100.0, "clamped at +-50 %");
+    let KnobFormat::Mapped { from_number, .. } = depth_format(ClipMode::Multiply) else {
+        panic!("Multiply reads through a mapping");
+    };
+    assert_eq!(from_number(2.0), 100.0);
+    assert_eq!(from_number(4.0), 100.0, "clamped at x0.5..x2");
+    // The Centre knob stays free: its neutral line reads +0 and x1.
+    assert_eq!(read(centre_format(ClipMode::Add), 50.0), "+0 %");
+    assert_eq!(read(centre_format(ClipMode::Add), 75.0), "+25 %");
+    assert_eq!(read(centre_format(ClipMode::Multiply), 50.0), "x1.00");
+    assert_eq!(read(centre_format(ClipMode::Multiply), 100.0), "x2.00");
+    // And a real drag moves the Depth knob in a mode.
+    let mut w = Window::new();
+    w.pick_mode("Add");
+    let knob = w.knob("Depth");
+    w.drag(knob, knob - egui::vec2(0.0, 24.0), 8);
+    assert!(w.lfo().depth > 50.0, "{}", w.lfo().depth);
+}
+
+#[test]
+fn centre_defaults_to_50_on_switching_an_untouched_lfo_to_add_or_multiply() {
+    for mode in ["Add", "Multiply"] {
+        let mut w = Window::new();
+        w.pick_mode(mode);
+        assert_eq!(w.lfo().centre, 50.0, "{mode}");
+        assert!(w.text_at.iter().any(|(t, _)| t == "Centre"));
+    }
+    // A generator already set up keeps its Centre: it stays free in every mode.
+    let mut w = Window::new();
+    w.app
+        .set_lfo(w.clip_id, lfo_with(|l| l.centre = 60.0), ClipMode::Absolute);
+    w.frame(Vec::new());
+    w.pick_mode("Add");
+    assert_eq!(w.lfo().centre, 60.0);
+    // And the Centre knob moves in the new mode.
+    let knob = w.knob("Centre");
+    w.drag(knob, knob - egui::vec2(0.0, 20.0), 6);
+    assert!(w.lfo().centre > 60.0, "{}", w.lfo().centre);
+}
+
+#[test]
+fn the_run_view_middle_line_reads_plus_zero_or_times_one() {
+    let mut w = Window::new();
+    let label =
+        |w: &Window, text: &str| super::test_geometry::find(&w.ctx, &format!("middle:{text}"));
+    assert!(
+        label(&w, "+0").is_none() && label(&w, "x1").is_none(),
+        "Absolute: no label"
+    );
+    w.pick_mode("Add");
+    let view = super::test_geometry::find(&w.ctx, "view").expect("the view");
+    let add = label(&w, "+0").expect("Add reads +0");
+    assert!(view.contains_rect(add), "{add:?} in {view:?}");
+    assert!(
+        (add.bottom() - view.center().y).abs() <= 2.0,
+        "on the middle line"
+    );
+    w.pick_mode("Multiply");
+    assert!(label(&w, "x1").is_some(), "Multiply reads x1");
+    assert!(label(&w, "+0").is_none());
+}
+
+#[test]
+fn the_panel_accent_is_the_clips_first_track_colour() {
+    let mut w = Window::new();
+    let track = w.app.add_automation_track();
+    w.app.create_automation_instance(track, w.clip_id, 0.0);
+    let colour = crate::ui::tracks::track_color(&w.app.tracks[track]);
+    let mut accent = egui::Color32::TRANSPARENT;
+    let _ = w.ctx.run(egui::RawInput::default(), |ctx| {
+        egui::CentralPanel::default().show(ctx, |ui| {
+            accent = crate::ui::file_browser::automation_clip_color(
+                ui,
+                &w.app.tracks,
+                &w.app.tempo_row.instances,
+                w.clip_id,
+            );
+        });
+    });
+    assert_eq!(accent, colour);
+    assert_ne!(accent, crate::theme::palette().daw_accent);
+    w.panel.accent = accent;
+    let clip = w.clip().clone();
+    let full = w.ctx.run(egui::RawInput::default(), |ctx| {
+        egui::CentralPanel::default().show(ctx, |ui| {
+            draw_panel(ui, &clip, &w.panel);
+        });
+    });
+    let (r, g, b, _) = accent.to_tuple();
+    let painted = format!("{:?}", full.shapes);
+    assert!(
+        painted.contains(&format!("#{r:02X}_{g:02X}_{b:02X}")),
+        "the panel paints in the track's colour"
+    );
 }

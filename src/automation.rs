@@ -234,8 +234,8 @@ pub(crate) struct AutomationLibraryClip {
     /// (`points_for` is what plays). Private: `set_generator` is the one
     /// writer, so no edit can leave a stale render behind.
     generator: Option<lfo::LfoGenerator>,
-    /// The LFO editor's own undo history (the state before each edit).
-    pub generator_history: crate::edit_history::EditHistory<lfo::LfoGenerator>,
+    /// The LFO editor's own undo history (the generator and the mode before each edit).
+    pub generator_history: crate::edit_history::EditHistory<(lfo::LfoGenerator, ClipMode)>,
     /// What `points_for` hands out, kept so a frame's resolvers and lanes
     /// share one copy. GUI thread only.
     render_cache: RefCell<RenderCache>,
@@ -310,9 +310,19 @@ impl AutomationLibraryClip {
         !self.is_generated() && self.points == Self::new(self.id, "", self.length_beats).points
     }
 
-    /// Snapshots the points and the mode onto the editor's history, before an edit.
+    /// Whether the generator is still as `LfoGenerator::default` made it, so a mode change
+    /// may put its Centre on the neutral line without throwing a setting away.
+    pub fn generator_is_untouched(&self) -> bool {
+        self.generator.as_ref() == Some(&lfo::LfoGenerator::default())
+    }
+
+    /// Snapshots what the clip's editor edits (the points, or the generator, and the mode)
+    /// onto its history, before an edit.
     pub fn push_history(&mut self) {
-        self.history.push((self.points.clone(), self.mode));
+        match &self.generator {
+            Some(generator) => self.generator_history.push((generator.clone(), self.mode)),
+            None => self.history.push((self.points.clone(), self.mode)),
+        }
     }
 
     pub fn is_tempo(&self) -> bool {

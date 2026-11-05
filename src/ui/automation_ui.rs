@@ -16,6 +16,7 @@ use eframe::egui;
 use super::list_click::{list_click, ListClick};
 use crate::automation::{self, AutomationLibraryClip, AutomationPoint, ClipDomain, ClipMode};
 use crate::ui::editor_profile::EditorProfile;
+use crate::ui::file_browser::automation_clip_color;
 use crate::ui::point_menu::{draw_point_menu, PointMenu, PointMenuOutcome, ValueAxis};
 use crate::ui::widgets::{drag_point_2d, undo_redo_controls};
 use crate::ui::window_placement::EditorWindow;
@@ -72,11 +73,11 @@ impl SlimphonicApp {
             .collect()
     }
 
-    /// The modes each open points editor's dropdown offers, by clip id.
+    /// The modes each open editor's dropdown offers, by clip id.
     fn open_editor_mode_offers(&self) -> Vec<(u64, automation::ModeOffers)> {
         self.automation_library
             .iter()
-            .filter(|c| c.show_editor && !c.is_generated())
+            .filter(|c| c.show_editor)
             .map(|c| (c.id, self.automation_clip_mode_offers(c.id)))
             .collect()
     }
@@ -100,10 +101,8 @@ impl SlimphonicApp {
         // Modes chosen in an editor's dropdown, applied after the loop the same way.
         let mut mode_changes: Vec<(u64, ClipMode)> = Vec::new();
         let mode_offers = self.open_editor_mode_offers();
-        let lfo_ctx = super::lfo_macher_ui::PanelCtx {
-            meter: self.time_sig(),
-            bpm: self.tempo_bpm,
-        };
+        let (meter, bpm) = (self.time_sig(), self.tempo_bpm);
+        let (tracks, tempo_instances) = (&self.tracks, &self.tempo_row.instances);
         let window_placements = &mut self.window_placements;
         // An LFO editor's output, applied after the loop that borrows the library.
         let mut lfo_outputs: Vec<(u64, super::lfo_macher_ui::WindowOutput)> = Vec::new();
@@ -156,17 +155,23 @@ impl SlimphonicApp {
                 );
                 ctx.request_repaint();
                 egui::CentralPanel::default().show(ctx, |ui| {
+                    let offers = mode_offers
+                        .iter()
+                        .find(|(id, _)| *id == clip.id)
+                        .map(|(_, o)| o)
+                        .expect("an offer for every open editor");
                     if generated {
+                        let lfo_ctx = super::lfo_macher_ui::PanelCtx {
+                            meter,
+                            bpm,
+                            accent: automation_clip_color(ui, tracks, tempo_instances, clip.id),
+                            offers: offers.clone(),
+                        };
                         lfo_outputs.push((
                             clip.id,
                             super::lfo_macher_ui::window_body(ui, clip, &lfo_ctx),
                         ));
                     } else {
-                        let offers = mode_offers
-                            .iter()
-                            .find(|(id, _)| *id == clip.id)
-                            .map(|(_, o)| o)
-                            .expect("an offer for every open points editor");
                         let output = draw_automation_clip_editor(
                             ui,
                             clip,
@@ -206,9 +211,7 @@ impl SlimphonicApp {
             self.apply_lfo_window_output(id, output);
         }
         for (id, name) in renames {
-            if self.rename_automation_clip(id, &name).is_err() {
-                self.status_message = Some(format!("\"{}\" isn't a usable name.", name.trim()));
-            }
+            self.commit_editor_rename(id, &name);
         }
         for (id, mode) in mode_changes {
             self.set_automation_clip_mode(id, mode);
@@ -226,7 +229,7 @@ impl SlimphonicApp {
 }
 
 /// The editor's Name field's widget id.
-fn name_field_id(clip_id: u64) -> egui::Id {
+pub(super) fn name_field_id(clip_id: u64) -> egui::Id {
     egui::Id::new(("automation_editor_name", clip_id))
 }
 
@@ -234,7 +237,7 @@ fn name_field_id(clip_id: u64) -> egui::Id {
 /// Enter or clicking away hands a changed, non-empty name back for the
 /// caller to commit through `rename_automation_clip` (made unique, one
 /// undo step), Escape drops it. Unfocused, the field shows the clip's name.
-fn name_field(ui: &mut egui::Ui, clip_id: u64, name: &str) -> Option<String> {
+pub(super) fn name_field(ui: &mut egui::Ui, clip_id: u64, name: &str) -> Option<String> {
     let id = name_field_id(clip_id);
     let buffer_id = id.with("buffer");
     let mut buffer = ui
@@ -297,15 +300,16 @@ fn mode_name(mode: ClipMode) -> &'static str {
 }
 
 /// The mode dropdown: the modes `offers` allows, greyed with its reason when locked. Returns
-/// a mode chosen other than the clip's own.
-fn mode_dropdown(
+/// a mode chosen other than the clip's own, and the dropdown's rect.
+pub(super) fn mode_dropdown(
     ui: &mut egui::Ui,
     clip: &AutomationLibraryClip,
     offers: &automation::ModeOffers,
-) -> Option<ClipMode> {
+) -> (Option<ClipMode>, egui::Rect) {
     let mut chosen = clip.mode;
-    let draw = |ui: &mut egui::Ui, chosen: &mut ClipMode| {
-        crate::ui::widgets::dropdown(
+    let mut rect = egui::Rect::NOTHING;
+    let mut draw = |ui: &mut egui::Ui, chosen: &mut ClipMode| {
+        let response = crate::ui::widgets::dropdown(
             ui,
             ("automation_mode", clip.id),
             crate::ui::widgets::DropdownOpts::new(mode_name(clip.mode)),
@@ -315,7 +319,9 @@ fn mode_dropdown(
                 }
             },
         )
-        .response
+        .response;
+        rect = response.rect;
+        response
     };
     match offers.locked {
         Some(why) => crate::ui::widgets::widget_state_scope_why(
@@ -333,7 +339,7 @@ fn mode_dropdown(
             );
         }
     }
-    (chosen != clip.mode).then_some(chosen)
+    ((chosen != clip.mode).then_some(chosen), rect)
 }
 
 /// One clip's editor panel: the piano roll's toolbar (name, mode, Grid/Snap,
@@ -349,7 +355,7 @@ fn draw_automation_clip_editor(
     ui.horizontal(|ui| {
         ui.label("Name");
         output.renamed = name_field(ui, clip.id, &clip.name);
-        output.mode = mode_dropdown(ui, clip, offers);
+        output.mode = mode_dropdown(ui, clip, offers).0;
         ui.separator();
         grid_snap_controls(
             ui,
@@ -2075,7 +2081,10 @@ mod tests {
             texts.contains("SHAPE") && texts.contains("LEVEL"),
             "{texts}"
         );
-        assert!(!texts.contains("Name"), "no points editor toolbar: {texts}");
+        assert!(
+            texts.contains("Name") && !texts.contains("Snap"),
+            "the LFO header, not the points editor's toolbar: {texts}"
+        );
     }
 
     /// The editor's Name field commits through `rename_automation_clip`:

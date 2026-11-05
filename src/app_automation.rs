@@ -149,9 +149,7 @@ impl SlimphonicApp {
                 let bar_beats = app.bar_beats();
                 let clip = &mut app.automation_library[index];
                 if record {
-                    if let Some(before) = clip.generator().cloned() {
-                        clip.generator_history.push(before);
-                    }
+                    clip.push_history();
                 }
                 clip.set_generator(edit.lfo, bar_beats);
                 app.grow_instances_to_minimum(clip_id);
@@ -168,7 +166,13 @@ impl SlimphonicApp {
     /// Applies a generator the editor's own undo or redo yielded: sets it with an
     /// app checkpoint but leaves the clip's history alone (`EditHistory::undo`
     /// and `redo` already did its bookkeeping).
-    pub(crate) fn set_lfo(&mut self, clip_id: u64, lfo: automation::lfo::LfoGenerator) {
+    pub(crate) fn set_lfo(
+        &mut self,
+        clip_id: u64,
+        lfo: automation::lfo::LfoGenerator,
+        mode: ClipMode,
+    ) {
+        let offers = self.automation_clip_mode_offers(clip_id);
         let Some(index) = self
             .automation_library
             .iter()
@@ -178,7 +182,13 @@ impl SlimphonicApp {
         };
         self.push_app_undo();
         let bar_beats = self.bar_beats();
-        self.automation_library[index].set_generator(lfo, bar_beats);
+        let clip = &mut self.automation_library[index];
+        clip.set_generator(lfo, bar_beats);
+        // A mode the clip's placement no longer offers stays as it is; the generator still
+        // comes back.
+        if offers.modes.contains(&mode) {
+            clip.mode = mode;
+        }
         self.grow_instances_to_minimum(clip_id);
     }
 
@@ -189,8 +199,14 @@ impl SlimphonicApp {
         output: crate::ui::lfo_macher_ui::WindowOutput,
     ) {
         self.apply_lfo_edits(output.edits);
-        if let Some(lfo) = output.from_history {
-            self.set_lfo(clip_id, lfo);
+        if let Some((lfo, mode)) = output.from_history {
+            self.set_lfo(clip_id, lfo, mode);
+        }
+        if let Some(name) = output.renamed {
+            self.commit_editor_rename(clip_id, &name);
+        }
+        if let Some(mode) = output.mode {
+            self.set_automation_clip_mode(clip_id, mode);
         }
     }
 
@@ -765,11 +781,23 @@ impl SlimphonicApp {
         self.push_app_undo();
         if let Some(clip) = self.automation_library.iter_mut().find(|c| c.id == clip_id) {
             let untouched = clip.is_untouched();
+            let generator_untouched = clip.generator_is_untouched();
             clip.push_history();
             clip.mode = mode;
             if untouched && mode != ClipMode::Absolute {
                 for point in &mut clip.points {
                     point.value = crate::automation::modes::NEUTRAL_PERCENT;
+                }
+            }
+            // An LFO's Centre is the neutral line of Add and Multiply; a generator still as
+            // made starts there.
+            if generator_untouched && mode != ClipMode::Absolute {
+                let bar_beats = self.bar_beats();
+                if let Some(clip) = self.automation_library.iter_mut().find(|c| c.id == clip_id) {
+                    if let Some(mut lfo) = clip.generator().cloned() {
+                        lfo.centre = crate::automation::modes::NEUTRAL_PERCENT;
+                        clip.set_generator(lfo, bar_beats);
+                    }
                 }
             }
         }
@@ -804,6 +832,14 @@ impl SlimphonicApp {
             clip.name = unique;
         }
         Ok(())
+    }
+
+    /// Commits a name typed into an editor's Name field, telling the status bar when it
+    /// is unusable.
+    pub(crate) fn commit_editor_rename(&mut self, clip_id: u64, name: &str) {
+        if self.rename_automation_clip(clip_id, name).is_err() {
+            self.status_message = Some(format!("\"{}\" isn't a usable name.", name.trim()));
+        }
     }
 
     /// Renames a library automation clip as one undo-able action — see

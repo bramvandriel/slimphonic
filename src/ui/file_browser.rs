@@ -27,6 +27,7 @@ mod plugin_tabs;
 mod sample_libraries;
 mod samples_tab;
 
+pub(super) use clips_tab::automation_clip_color;
 pub(super) use navigation::{search_active, selectable_row};
 pub(crate) use navigation::{BrowserSelection, NavItem};
 pub(crate) use pickers::{
