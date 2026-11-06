@@ -73,8 +73,9 @@ Recording and input capture: `src/audio_input/CLAUDE.md`.
 | `audio/stereo_delay.rs` | `StereoDelay`: preallocated whole-sample delay for sidechain alignment. |
 | `audio/track_graph.rs` | `TrackGraph`, `GraphRoutes`: the track list and all connections, published to the audio thread as one value. |
 | `audio/track_handle.rs` | `TrackHandle`: the per-track state both threads share; the live-event ring's entry points. |
-| `audio_backend/cpal_pulse.rs` | `CpalPulseBackend`: output through cpal (ALSA), inputs through libpulse; the default backend. |
-| `audio_backend/cpal_pulse/pulse_input.rs` | `PulseInputBackend`: one libpulse record stream and capture thread per source, shared by bound tracks. |
+| `audio_backend/cpal.rs` | `CpalBackend`: output through cpal (ALSA); inputs through libpulse on Linux, `NoInputs` elsewhere; the default backend. |
+| `audio_backend/pulse_input.rs` | Linux only. `PulseInputBackend`: one libpulse record stream and capture thread per source, shared by bound tracks. |
+| `audio_backend/no_inputs.rs` | `NoInputs`: the input backend where there is no capture yet (lists nothing, `open` errs); selected off Linux. |
 | `audio_backend/fake.rs` | Test-only: `FakeBackend`, `FakeDriver`, `FakeInputBackend`: scripted streams and captures the test pumps block by block. |
 | `audio_backend/offline.rs` | A stream with no device: its own thread pumps blocks through the engine into an `OfflineSink` (what `audio::render` renders on). |
 | `audio_backend/worker_context.rs` | `WorkerContext`: what a backend hands the engine so the thread pool's workers can join and leave the stream's real-time class. |
@@ -88,6 +89,7 @@ Recording and input capture: `src/audio_input/CLAUDE.md`.
 | `published.rs` | `Published<T>`: GUI-built value handed to the audio thread through a mailbox, with publish-if-changed. |
 | `rt_priority.rs` | Real-time status bookkeeping (`RtRole`, `RtStatus`), the audio-thread and PipeWire raises that record into it, and the FTZ/DAZ denormal mode for threads that render audio; the OS scheduling calls are in `src/platform/rt`. |
 | `platform/mod.rs` | The one place OS calls live, and the per-platform graph constants; Linux implementations, stubs elsewhere. |
+| `platform/clock.rs` | `now_ns`: the monotonic clock every live event and block is stamped with; `clock_gettime` on Linux, `Instant` elsewhere. |
 | `platform/cpu.rs` | The count of performance cores (not SMT siblings) worth running audio workers on; sysfs on Linux. |
 | `platform/memory.rs` | The app's resident memory for the Top menu's readout; `/proc/self/statm` on Linux. |
 | `platform/stdout.rs` | Moving fd 1 onto a pipe the app reads (`stdout_into_pipe`) and the local calendar time (`local_time`), for `plugin_output.rs`. |
@@ -237,10 +239,10 @@ graph" below):
 - **Audio I/O:** behind one `audio_backend::AudioBackend` trait (one
   callback per block, a `DuplexBlock` with the output to
   fill; platform `#[cfg]`s only in its backend files and
-  `src/platform/`). Today's backend, `audio_backend::cpal_pulse`:
+  `src/platform/`). Today's backend, `audio_backend::cpal`:
   `cpal` output, ALSA on Linux (via whatever ALSA itself routes to —
   PipeWire's ALSA compatibility layer on a modern desktop; see
-  `cpal_pulse::pick_target_sample_rate`'s own doc comment for a real
+  `cpal::pick_target_sample_rate`'s own doc comment for a real
   gotcha this caused: that layer's "default" device advertises a
   misleadingly wide sample-rate range that doesn't reflect what its own
   shared graph actually runs natively), plus one libpulse capture per
@@ -579,8 +581,8 @@ and the offline render, above).
 - `atomic_value.rs` (`AtomicF32`, the GUI-writes/audio-reads convention in
   "Real-time rules" above)
 - `audio_backend/` (the `AudioBackend`/`AudioStream`/`Process` seam,
-  `DuplexBlock`, `FrameClock`; `cpal_pulse.rs` with its libpulse input capture
-  in `cpal_pulse/pulse_input.rs`, the test-only `fake.rs` and `offline.rs`,
+  `DuplexBlock`, `FrameClock`; `cpal.rs` with its libpulse input capture
+  in `pulse_input.rs` (Linux; `no_inputs.rs` elsewhere), the test-only `fake.rs` and `offline.rs`,
   the render's device-less stream (Export plays through it, not test-only); a backend
   hands out per-device captures, `AudioBackend::inputs`; `FrameTiming` places a stream's frames on the wall clock)
 - `lock.rs` (`LockIgnorePoison`, and `AudioMutex`, the audio half's lock; see

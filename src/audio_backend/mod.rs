@@ -12,8 +12,8 @@
 //! captures with their own threads and rings (`audio_input::InputCapture`,
 //! today's libpulse capture) through [`AudioBackend::inputs`].
 //!
-//! Backends: [`cpal_pulse::CpalPulseBackend`] (cpal output, libpulse
-//! input capture; the default) and, in
+//! Backends: [`cpal::CpalBackend`] (cpal output, libpulse input capture
+//! on Linux, [`no_inputs::NoInputs`] elsewhere; the default) and, in
 //! tests, [`fake::FakeBackend`] (blocks pumped by the test itself, no
 //! sound server). [`offline::OfflineStream`] is no backend but a stream of
 //! its own: an export renders on it, as fast as it can, with no device.
@@ -26,11 +26,16 @@ use std::sync::Arc;
 use crate::audio_input::AudioInputBackend;
 use crate::clock_drift::{DriftCell, DriftFit};
 
-pub mod cpal_pulse;
+pub mod cpal;
 #[cfg(test)]
 pub mod fake;
+pub mod no_inputs;
 pub mod offline;
+#[cfg(target_os = "linux")]
+pub mod pulse_input;
 pub(crate) mod worker_context;
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) use pulse_input::{record_read_stamps, ReadStamp};
 use worker_context::WorkerContext;
 
 /// One block, as the backend hands it to [`Process::process`] on its
@@ -280,13 +285,13 @@ pub trait AudioBackend {
 
 /// The backend the app runs on.
 pub fn default_backend() -> Box<dyn AudioBackend> {
-    Box::new(cpal_pulse::CpalPulseBackend::new())
+    Box::new(cpal::CpalBackend::new())
 }
 
 /// The default backend's input capture, for when no engine could be
 /// opened (inputs can still be listed).
 pub fn default_input_backend() -> Arc<dyn AudioInputBackend> {
-    cpal_pulse::CpalPulseBackend::input_backend()
+    cpal::CpalBackend::input_backend()
 }
 
 /// Calls `process` with one block stamped on `clock`: the one place a

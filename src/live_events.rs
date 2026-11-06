@@ -204,18 +204,12 @@ pub struct CapturedEvent {
     pub playing: bool,
 }
 
-/// Nanoseconds on the monotonic clock (`CLOCK_MONOTONIC`, the clock
-/// `Instant` uses): every live event is stamped with it on arrival, and
-/// the callback with it at each block's start, so an event lands at the
-/// same point inside the next block (see `LiveTiming`).
+/// Nanoseconds on the monotonic clock (`platform::clock`): every live event
+/// is stamped with it on arrival, and the callback with it at each block's
+/// start, so an event lands at the same point inside the next block (see
+/// `LiveTiming`).
 pub fn now_ns() -> u64 {
-    let mut ts = libc::timespec {
-        tv_sec: 0,
-        tv_nsec: 0,
-    };
-    // SAFETY: a valid out-pointer; CLOCK_MONOTONIC always exists on Linux.
-    unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut ts) };
-    ts.tv_sec as u64 * 1_000_000_000 + ts.tv_nsec as u64
+    crate::platform::clock::now_ns()
 }
 
 /// Where a live event lands in the block that delivers it: one block

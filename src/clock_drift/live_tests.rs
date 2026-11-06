@@ -18,8 +18,8 @@
 use std::time::{Duration, Instant};
 
 use super::{input_frame_at, relative_drift};
-use crate::audio_backend::cpal_pulse::{record_read_stamps, ReadStamp};
 use crate::audio_backend::FrameTiming;
+use crate::audio_backend::{record_read_stamps, ReadStamp};
 use crate::audio_input::{CaptureDevice, InputChannels, InputPick, InputSourceKind};
 
 #[test]

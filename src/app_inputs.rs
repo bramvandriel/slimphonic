@@ -4,7 +4,7 @@
 //! 20260919.AudioInput.md`), and each take's life: armed, its start and
 //! stop resolved to exact device frames (`take_timing`), written, placed. The UI dialog (`ui/tracks.rs`) only ever
 //! calls into this file; it never touches a concrete input backend
-//! (`audio_backend::cpal_pulse::PulseInputBackend` today), so a backend
+//! (`audio_backend::pulse_input::PulseInputBackend` today), so a backend
 //! swap doesn't touch the UI.
 
 use std::sync::mpsc::Receiver;

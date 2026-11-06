@@ -68,7 +68,7 @@ chaos_osc = { path = "crates/chaos_osc" }
 # Linux only: x11rb embeds a CLAP plugin's native GUI (src/embedded_gui.rs);
 # libc (direct SCHED_FIFO) and zbus (RealtimeKit over D-Bus) raise the
 # audio thread's priority the standard unprivileged way; libpulse-*-binding
-# are the audio-input capture backend (src/audio_input.rs) -- plain FFI
+# are the audio-input capture backend (src/audio_backend/pulse_input.rs) -- plain FFI
 # bindings, no bindgen, against libpulse.so.0/libpulse-simple.so.0 (present
 # on every PulseAudio or PipeWire desktop).
 [target.'cfg(target_os = "linux")'.dependencies]

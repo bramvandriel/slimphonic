@@ -2,6 +2,7 @@
 //! behind `rt`: Linux today, a stub elsewhere, so the audio and pool code
 //! name no OS API.
 
+pub(crate) mod clock;
 pub(crate) mod cpu;
 pub(crate) mod memory;
 pub(crate) mod pressure;
@@ -57,6 +58,8 @@ mod tests {
         let mut files = vec![
             src.join("thread_pool.rs"),
             src.join("audio.rs"),
+            src.join("live_events.rs"),
+            src.join("audio_backend/cpal.rs"),
             src.join("rt_priority.rs"),
             src.join("clap_host/host_ext.rs"),
         ];

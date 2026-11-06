@@ -15,7 +15,7 @@
 //! - [`DeviceRegistry`]: shares one device per source id, refcounted by
 //!   its taps; the last tap's drop stops and joins the thread.
 //!
-//! Backend-agnostic: the libpulse backend (`audio_backend::cpal_pulse::
+//! Backend-agnostic: the libpulse backend (`audio_backend::
 //! pulse_input`) runs `DeviceProducer` on its own thread, the tests on
 //! scripted blocks (`audio_backend::fake::FakeInputBackend`).
 

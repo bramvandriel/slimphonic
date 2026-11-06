@@ -8,7 +8,7 @@
 //! `DeviceRegistry`/`CaptureDevice` (one capture per device, fanned out
 //! to a tap per bound track) and `CaptureCore`, each tap's rings,
 //! counters and take window. The backends live with their output,
-//! today `audio_backend::cpal_pulse::PulseInputBackend` (libpulse).
+//! today `audio_backend::pulse_input::PulseInputBackend` (libpulse).
 //!
 //! A capture thread runs independently of `audio::mix_callback` (it
 //! blocks on its API's read), so it must never be the audio callback
@@ -302,6 +302,7 @@ mod monitor_rate;
 pub(crate) mod track_feed;
 #[cfg(test)]
 pub(crate) use device_capture::CaptureDevice;
+#[cfg(any(target_os = "linux", test))]
 pub(crate) use device_capture::{DeviceProducer, DeviceRegistry};
 
 #[cfg(test)]

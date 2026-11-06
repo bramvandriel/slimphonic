@@ -1,7 +1,7 @@
-//! The cpal + libpulse backend: output through cpal's default device
-//! (ALSA on Linux, which PipeWire's ALSA layer usually serves), inputs
-//! through one libpulse capture per bound track (`pulse_input.rs`). The
-//! default backend.
+//! The cpal backend: output through cpal's default device (ALSA on
+//! Linux, which PipeWire's ALSA layer usually serves). Inputs, on Linux,
+//! are one libpulse capture per bound track (`pulse_input.rs`); elsewhere
+//! there are none yet (`no_inputs.rs`). The default backend.
 
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
@@ -16,17 +16,12 @@ use crate::audio_input::AudioInputBackend;
 use crate::platform::rt::current_thread_id;
 use crate::rt_priority::{enable_flush_denormals, raise_audio_thread_priority_async};
 
-mod pulse_input;
-pub use pulse_input::PulseInputBackend;
-#[cfg(test)]
-pub(crate) use pulse_input::{record_read_stamps, ReadStamp};
-
 /// See the module doc.
-pub struct CpalPulseBackend {
+pub struct CpalBackend {
     input: Arc<dyn AudioInputBackend>,
 }
 
-impl CpalPulseBackend {
+impl CpalBackend {
     pub fn new() -> Self {
         Self {
             input: Self::input_backend(),
@@ -35,13 +30,24 @@ impl CpalPulseBackend {
 
     /// This backend's input capture, on its own (it needs no output).
     pub fn input_backend() -> Arc<dyn AudioInputBackend> {
-        Arc::new(PulseInputBackend::new())
+        #[cfg(target_os = "linux")]
+        {
+            Arc::new(super::pulse_input::PulseInputBackend::new())
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            Arc::new(super::no_inputs::NoInputs)
+        }
     }
 }
 
-impl AudioBackend for CpalPulseBackend {
+impl AudioBackend for CpalBackend {
     fn name(&self) -> &'static str {
-        "cpal/libpulse"
+        if cfg!(target_os = "linux") {
+            "cpal/libpulse"
+        } else {
+            "cpal"
+        }
     }
 
     /// Only the default output device: that's the one `open` uses.

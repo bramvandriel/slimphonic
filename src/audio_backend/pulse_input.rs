@@ -109,7 +109,7 @@ fn open_record_stream(source_id: &str, source_channels: u8, rate: u32) -> Result
     // practice (confirmed live: recording itself was fine, but both the
     // live monitor and the input VU meter ran 1-1.5s stale) can land far
     // higher than this app wants, on top of the PipeWire pulse-compat
-    // layer's own history of surprising defaults (see `cpal_pulse::
+    // layer's own history of surprising defaults (see `cpal::
     // pick_target_sample_rate`'s doc comment for the other, unrelated
     // one already found). Pin it to one capture block (`BLOCK_FRAMES`,
     // the same granularity `capture_thread_body` already reads in)

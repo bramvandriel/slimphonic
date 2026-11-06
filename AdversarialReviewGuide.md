@@ -693,7 +693,7 @@ new work against, and the questions to ask of it.
 |---|---|---|---|
 | Plugin GUI embedding | X11 child windows and XEmbed (`x11rb`); CLAP `x11` window API, VST3 X11 platform type | `embedded_gui.rs`, `clap_host/gui.rs`, `vst3_host` | an HWND / NSView parent; CLAP `win32`/`cocoa`, VST3 `HWND`/`NSView` |
 | Audio output | `cpal` (ALSA, PipeWire's ALSA layer) | `audio_backend::AudioBackend` | cpal's WASAPI / CoreAudio hosts (cpal is portable) |
-| Audio input | one libpulse capture per device (`libpulse-binding`, Linux-only dependency) | `audio_backend/cpal_pulse/` | cpal input or WASAPI / CoreAudio capture |
+| Audio input | one libpulse capture per device (`libpulse-binding`, Linux-only dependency) | `audio_backend/pulse_input.rs` | cpal input or WASAPI / CoreAudio capture |
 | Real-time priority | `SCHED_FIFO` via `libc`, RealtimeKit over D-Bus (`zbus`), `pkexec` for the raise | `platform/rt/`, `rt_priority.rs`, `app_rt_raise.rs` | MMCSS (`AvSetMmThreadCharacteristics`); macOS time-constraint policy / audio workgroups |
 | CPU count, memory, CPU pressure | `/proc`, PSI | `platform/` (stubs elsewhere) | the OS's own counters |
 | Waking the GUI on a file descriptor | `epoll` | `fd_waker.rs` | an event / kqueue, or a thread and a channel |
