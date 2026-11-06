@@ -437,7 +437,10 @@ impl SlimphonicApp {
             self.playing,
             self.playhead_beats,
         );
-        self.status_message = match audio.set_buffer_size(frames) {
+        let recording_note = self.finish_all_takes(&cause);
+        let Some(audio) = &mut self.audio else { return };
+        let rebuilt = audio.set_buffer_size(frames);
+        self.status_message = match rebuilt {
             Ok(()) => {
                 eprintln!(
                     "[{}] AUDIO WATCHDOG: stream rebuilt successfully",
@@ -460,6 +463,9 @@ impl SlimphonicApp {
                 Some(format!("Audio stream stalled and could not reconnect: {e}"))
             }
         };
+        if let (Some(note), Some(status)) = (recording_note, &mut self.status_message) {
+            *status = format!("{note} {status}");
+        }
         // Fresh window either way, so a failed rebuild retries after a full
         // timeout, not every frame.
         self.perf.audio_last_heartbeat = audio.heartbeat();

@@ -811,3 +811,61 @@ fn heard_start(stamps: &TransportStamps) -> u64 {
 fn heard_stop(stamps: &TransportStamps) -> u64 {
     stamps.play_stop_frame + stamps.play_stop_lateness
 }
+
+/// The ramp's values are consecutive frame numbers: a take with no hole and no repeat.
+fn assert_unbroken_ramp(samples: &[f32]) {
+    assert!(!samples.is_empty(), "the take holds audio");
+    for pair in samples.windows(2) {
+        assert_eq!(pair[1], pair[0] + 1.0, "a hole or a repeat in the take");
+    }
+}
+
+#[test]
+fn a_shutdown_at_an_equal_rate_ends_the_take_with_its_frames_intact() {
+    let mut rig = Rig::new("shutdown", vec![m4()]);
+    let track = rig.add_track("m4", 0);
+    rig.advance(4);
+    rig.record_from_stopped();
+    rig.advance(60);
+    let captured_before = rig.device("m4").captured;
+    rig.driver.shutdown("test server went away");
+    // The GUI frame that notices it: the watchdog ends the take, then rebuilds.
+    rig.app.check_audio_watchdog();
+    let status = rig.app.status_message.clone().unwrap();
+    assert!(
+        status.contains("Recording stopped: test server went away. The takes are kept."),
+        "{status}"
+    );
+    assert!(rig.driver.has_stream(), "the stream is back");
+    for _ in 0..2500 {
+        rig.advance(1);
+        if rig.app.takes.active_takes.is_empty() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    assert!(rig.app.takes.active_takes.is_empty(), "the take completed");
+    let (_, samples) = rig.take(track);
+    assert_unbroken_ramp(&samples);
+    // Everything pushed before the shutdown is in the file (the stop lands on or after the
+    // latest block, which had read all of it).
+    let last = *samples.last().unwrap() as u64;
+    assert!(last >= captured_before, "{last} < {captured_before}");
+}
+
+#[test]
+fn a_quantum_change_with_no_rebuild_keeps_the_take() {
+    let mut rig = Rig::new("quantum", vec![m4()]);
+    let track = rig.add_track("m4", 0);
+    rig.advance(4);
+    rig.record_from_stopped();
+    rig.advance(40);
+    rig.driver.latency_changed();
+    rig.app.check_audio_watchdog();
+    rig.advance(40);
+    assert!(rig.app.takes.take_running(), "the take runs on");
+    assert!(rig.app.takes.active_takes[&track].stop.is_none());
+    rig.stop();
+    let (_, samples) = rig.take(track);
+    assert_unbroken_ramp(&samples);
+}

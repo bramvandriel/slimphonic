@@ -49,6 +49,9 @@ struct FakeDevice {
     output_latency_ns: u64,
     /// The per-device captures this device hands out, when set.
     capture_inputs: Option<Arc<FakeInputBackend>>,
+    /// The rate the next `open` grants instead of the requested one, as a
+    /// server that dictates its own rate does.
+    grant_next: Option<u32>,
 }
 
 struct OpenStream {
@@ -74,6 +77,7 @@ impl FakeBackend {
             output: Vec::new(),
             output_latency_ns: 0,
             capture_inputs: None,
+            grant_next: None,
         }));
         (
             Self {
@@ -126,8 +130,9 @@ impl AudioBackend for FakeBackend {
             device.stream.is_none(),
             "the engine must close a stream before opening the next"
         );
+        let granted = device.grant_next.take().unwrap_or(request.sample_rate);
         let format = StreamFormat {
-            sample_rate: request.sample_rate,
+            sample_rate: granted,
             out_channels: device.out_channels,
             rates: super::known_rates_in(min, max),
             rate_fixed_by_server: false,
@@ -271,6 +276,11 @@ impl FakeDriver {
     /// Whether a stream is open on the device.
     pub fn has_stream(&self) -> bool {
         self.device.lock_ignore_poison().stream.is_some()
+    }
+
+    /// The next `open` grants `rate` whatever it was asked for.
+    pub fn grant_on_next_open(&self, rate: u32) {
+        self.device.lock_ignore_poison().grant_next = Some(rate);
     }
 
     /// Reports an xrun, as the backend's audio thread would.

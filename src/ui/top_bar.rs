@@ -121,6 +121,12 @@ const AUDIO_SETTINGS_POPUP: &str = "audio_settings_popup";
 const THREADS_HOVER: &str = "Auto: tracks that don't depend on each other render on several \
     cores when one core wouldn't keep up. The output is identical; at least one core stays free.";
 
+/// Why the Audio popup's Buffer and Sample Rate can't change now: a rebuild of the stream
+/// would break the take that records through it.
+fn stream_change_blocked_reason(take_running: bool) -> Option<&'static str> {
+    take_running.then_some("Stop recording first.")
+}
+
 /// "using k of N cores", counting the audio thread itself as one.
 fn threads_cores_text(workers_used: usize, cap: usize) -> String {
     format!("using {} of {} cores", workers_used + 1, cap + 1)
@@ -1084,6 +1090,7 @@ impl SlimphonicApp {
                 // `pick_target_sample_rate`); this is the one user override.
                 ui.label("Sample Rate").on_hover_text("Output sample rate — changing this rebuilds the audio stream");
                 let sr_label = self.audio.as_ref().map(|a| format!("{}", a.sample_rate)).unwrap_or_else(|| "—".to_string());
+                let stream_change_blocked = stream_change_blocked_reason(self.takes.take_running());
                 if self.audio.as_ref().is_some_and(|a| a.sample_rate_is_fixed()) {
                     ui.label(sr_label).on_hover_text("The audio server sets the rate");
                 } else {
@@ -1094,7 +1101,9 @@ impl SlimphonicApp {
                     };
                     for rate in options {
                         if ui.selectable_label(current == Some(rate), format!("{rate}")).clicked() && current != Some(rate) {
-                            if let Some(audio) = &mut self.audio {
+                            if let Some(reason) = stream_change_blocked {
+                                self.status_message = Some(reason.to_string());
+                            } else if let Some(audio) = &mut self.audio {
                                 self.status_message = match audio.set_sample_rate(rate) {
                                     Ok(()) => None,
                                     Err(e) => Some(format!("Failed to change sample rate: {e}")),
@@ -1124,7 +1133,9 @@ impl SlimphonicApp {
                             None => "Default".to_string(),
                         };
                         if ui.selectable_label(self.buffer_size_frames == option, label).clicked() && self.buffer_size_frames != option {
-                            if let Some(audio) = &mut self.audio {
+                            if let Some(reason) = stream_change_blocked {
+                                self.status_message = Some(reason.to_string());
+                            } else if let Some(audio) = &mut self.audio {
                                 match audio.set_buffer_size(option) {
                                     Ok(()) => {
                                         self.buffer_size_frames = audio.buffer_size_frames;
@@ -2748,5 +2759,19 @@ mod tempo_field_tests {
         frame(&ctx, &mut app, Vec::new());
         assert!(ctx.memory(|m| m.focused()).is_none(), "focus left");
         assert_eq!(app.tempo_bpm, 120.25);
+    }
+}
+
+#[cfg(test)]
+mod stream_change_tests {
+    use super::*;
+
+    #[test]
+    fn the_audio_popup_refuses_a_stream_change_only_while_a_take_runs() {
+        assert_eq!(stream_change_blocked_reason(false), None);
+        assert_eq!(
+            stream_change_blocked_reason(true),
+            Some("Stop recording first.")
+        );
     }
 }

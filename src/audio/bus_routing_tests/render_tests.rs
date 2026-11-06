@@ -1542,3 +1542,24 @@ fn clock_out_ticks_sit_on_the_map_s_seconds_of_each_24th() {
         assert_eq!(song.frame_at_tick(k, 24), want, "tick {k}");
     }
 }
+
+#[test]
+fn the_same_after_an_export() {
+    let (mut engine, driver) = fake_engine();
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    engine.add_track(900).set_instrument(Some(Box::new(
+        super::engine_backend_tests::ActivationCounter(seen.clone()),
+    )));
+    let dir = TempDir::new("rate-after-export");
+    engine
+        .begin_render(job(0.0, 1.0, TailMode::Cut, &dir))
+        .unwrap();
+    // The server grants another rate when the render hands the device back.
+    driver.grant_on_next_open(96_000);
+    let end = engine.wait_render().unwrap();
+    end.result.unwrap().remove_files();
+    assert_eq!(engine.sample_rate, 96_000);
+    assert_eq!(engine.plugin_rate, 96_000);
+    assert_eq!(*seen.lock_ignore_poison(), vec![96_000]);
+    assert_eq!(engine.oversampling_factor(), 1);
+}

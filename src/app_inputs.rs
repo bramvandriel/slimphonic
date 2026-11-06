@@ -986,6 +986,28 @@ impl SlimphonicApp {
         });
     }
 
+    /// Ends every running take because the audio stream is about to be rebuilt without the
+    /// user's say-so (the watchdog). What was recorded is kept and placed as for any stop.
+    /// Returns the Status line it set, when any take was running.
+    pub(crate) fn finish_all_takes(&mut self, reason: &str) -> Option<String> {
+        let running: Vec<u64> = self
+            .takes
+            .active_takes
+            .iter()
+            .filter(|(_, take)| take.stop.is_none())
+            .map(|(id, _)| *id)
+            .collect();
+        for id in &running {
+            self.finish_take(*id);
+        }
+        if running.is_empty() {
+            return None;
+        }
+        let note = format!("Recording stopped: {reason}. The takes are kept.");
+        self.status_message = Some(note.clone());
+        Some(note)
+    }
+
     /// Moves every take's start and stop on as far as the audio
     /// callback's stamps and the capture devices' clocks allow (see
     /// `take_timing`). One stamps snapshot for all of them, and one map

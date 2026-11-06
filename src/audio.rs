@@ -119,6 +119,9 @@ pub struct AudioEngine {
     /// after a failed rebuild.
     stream: Option<Box<dyn AudioStream>>,
     pub sample_rate: u32,
+    /// The rate every plugin was last activated at (`reactivate_plugins`);
+    /// a stream granted another rate re-activates them (`rebuild_stream`).
+    plugin_rate: u32,
     /// The rates the device offers, refreshed on every stream
     /// rebuild — the Settings dialog offers only these.
     sample_rates: Vec<u32>,
@@ -476,6 +479,7 @@ impl AudioEngine {
             backend,
             stream: None,
             sample_rate: target_rate,
+            plugin_rate: target_rate,
             sample_rates: rates,
             rate_fixed: false,
             // 512 frames by default: responsive, and clear of the sizes
@@ -693,7 +697,8 @@ impl AudioEngine {
     /// Re-activates every instrument and effect (every track's, and
     /// Master's) at `rate`, and re-queries their latency. Main thread, with
     /// no stream running. Returns how many plugins refused.
-    fn reactivate_plugins(&self, rate: u32) -> usize {
+    fn reactivate_plugins(&mut self, rate: u32) -> usize {
+        self.plugin_rate = rate;
         let tracks = self.shared.published_tracks();
         let mut refused = 0;
         for track in &tracks {
@@ -718,9 +723,15 @@ impl AudioEngine {
             },
             callbacks,
         )?;
+        let format = stream.format().clone();
+        // A server may grant another rate than asked (JACK's own); plugins and the
+        // master clip's oversampling follow the stream, whichever path rebuilt it.
+        if format.sample_rate != self.plugin_rate {
+            self.reactivate_plugins(format.sample_rate);
+            self.set_oversampling_factor(default_oversampling_factor(format.sample_rate));
+        }
         stream.start()?;
         crate::clap_host::publish_worker_context(stream.worker_context());
-        let format = stream.format().clone();
         self.sample_rates = format.rates.clone();
         self.rate_fixed = format.rate_fixed_by_server;
         self.sample_rate = format.sample_rate;

@@ -21,6 +21,42 @@ fn add_constant_track(engine: &AudioEngine, id: u64) -> Arc<TrackHandle> {
     track
 }
 
+/// An instrument that records every rate it is activated at.
+pub(super) struct ActivationCounter(pub(super) Arc<Mutex<Vec<u32>>>);
+
+impl Instrument for ActivationCounter {
+    fn note_on(&mut self, _note: u8, _velocity: u8) {}
+    fn note_off(&mut self, _note: u8) {}
+    fn render(
+        &mut self,
+        _output: &mut [f32],
+        _out_channels: usize,
+        _sample_rate: u32,
+        _gain_l: f32,
+        _gain_r: f32,
+        _transport: &crate::instrument::TransportInfo,
+    ) {
+    }
+    fn reset(&mut self) {}
+    fn reactivate(&mut self, sample_rate: u32) -> bool {
+        self.0.lock_ignore_poison().push(sample_rate);
+        true
+    }
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+}
+
+/// An engine at 48 kHz with one counting instrument on a track.
+pub(super) fn engine_with_counter() -> (AudioEngine, FakeDriver, Arc<Mutex<Vec<u32>>>) {
+    let (engine, driver) = fake_engine((44_100, 96_000));
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    engine
+        .add_track(1)
+        .set_instrument(Some(Box::new(ActivationCounter(seen.clone()))));
+    (engine, driver, seen)
+}
+
 fn request(sample_rate: u32, buffer_frames: Option<u32>) -> StreamRequest {
     StreamRequest {
         sample_rate,
@@ -267,4 +303,43 @@ fn a_device_with_one_rate_offers_one() {
     let (engine, _driver) = fake_engine((48_000, 48_000));
     assert_eq!(engine.sample_rates(), [48_000]);
     assert!(!engine.sample_rate_is_fixed());
+}
+
+#[test]
+fn a_rebuild_that_grants_another_rate_reactivates_plugins_and_oversampling() {
+    let (mut engine, driver, seen) = engine_with_counter();
+    assert_eq!(
+        (engine.plugin_rate, engine.oversampling_factor()),
+        (48_000, 4)
+    );
+    driver.grant_on_next_open(96_000);
+    engine.set_buffer_size(Some(128)).unwrap();
+    assert_eq!(engine.sample_rate, 96_000);
+    assert_eq!(engine.plugin_rate, 96_000);
+    assert_eq!(*seen.lock_ignore_poison(), vec![96_000]);
+    assert_eq!(engine.oversampling_factor(), 1);
+    // The stream it granted keeps rendering.
+    assert!(driver.pump(128));
+}
+
+#[test]
+fn a_rebuild_at_the_same_rate_leaves_plugins_alone() {
+    let (mut engine, _driver, seen) = engine_with_counter();
+    engine.set_buffer_size(Some(128)).unwrap();
+    assert!(seen.lock_ignore_poison().is_empty());
+}
+
+#[test]
+fn set_sample_rate_reactivates_once() {
+    let (mut engine, _driver, seen) = engine_with_counter();
+    engine.set_sample_rate(96_000).unwrap();
+    assert_eq!(*seen.lock_ignore_poison(), vec![96_000]);
+    assert_eq!(
+        (engine.plugin_rate, engine.oversampling_factor()),
+        (96_000, 1)
+    );
+    // A refused rate rolls the plugins back to the old rate, once.
+    assert!(engine.set_sample_rate(192_000).is_err());
+    assert_eq!(*seen.lock_ignore_poison(), vec![96_000, 192_000, 96_000]);
+    assert_eq!(engine.plugin_rate, 96_000);
 }
