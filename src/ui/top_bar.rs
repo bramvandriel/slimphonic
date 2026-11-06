@@ -1084,12 +1084,12 @@ impl SlimphonicApp {
                 // `pick_target_sample_rate`); this is the one user override.
                 ui.label("Sample Rate").on_hover_text("Output sample rate — changing this rebuilds the audio stream");
                 let sr_label = self.audio.as_ref().map(|a| format!("{}", a.sample_rate)).unwrap_or_else(|| "—".to_string());
+                if self.audio.as_ref().is_some_and(|a| a.sample_rate_is_fixed()) {
+                    ui.label(sr_label).on_hover_text("The audio server sets the rate");
+                } else {
                 crate::ui::widgets::dropdown(ui, "settings_sample_rate_combo", crate::ui::widgets::DropdownOpts::new(sr_label).width(90.0), |ui| {
                     let (current, options): (Option<u32>, Vec<u32>) = match &self.audio {
-                        Some(a) => {
-                            let (min, max) = a.sample_rate_range();
-                            (Some(a.sample_rate), audio::KNOWN_SAMPLE_RATES.into_iter().filter(|r| (min..=max).contains(r)).collect())
-                        }
+                        Some(a) => (Some(a.sample_rate), a.sample_rates().iter().rev().copied().collect()),
                         None => (None, Vec::new()),
                     };
                     for rate in options {
@@ -1103,6 +1103,7 @@ impl SlimphonicApp {
                         }
                     }
                 });
+                }
                 ui.end_row();
 
                 // Headroom per callback; the backend rebuilds the stream but every

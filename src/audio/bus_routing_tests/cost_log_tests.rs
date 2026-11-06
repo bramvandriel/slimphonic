@@ -281,7 +281,8 @@ fn without_the_log_no_phase_is_timed_and_no_chunk_recorded() {
     let format = StreamFormat {
         sample_rate: 48_000,
         out_channels: 2,
-        rate_range: (48_000, 48_000),
+        rates: vec![48_000],
+        rate_fixed_by_server: false,
     };
     let process = EngineProcess::new(Arc::new(EngineShared::new(1)), &format);
     assert!(process.scratch.phases.is_none(), "no log, no timing");

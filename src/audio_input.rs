@@ -38,7 +38,7 @@ pub enum InputSourceKind {
 /// One selectable row before a mono/stereo pick is made.
 #[derive(Clone, Debug)]
 pub struct InputSource {
-    /// Backend-stable id (a Pulse source name).
+    /// Backend-stable id, opaque to the engine; a Pulse source name today.
     pub id: String,
     pub display_name: String,
     /// The hardware's own short name, when one can be found (`pulse_

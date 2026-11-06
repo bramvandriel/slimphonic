@@ -6,8 +6,8 @@ use super::*;
 use crate::audio_backend::fake::{FakeBackend, FakeDriver};
 use crate::audio_backend::StreamRequest;
 
-fn fake_engine(rate_range: (u32, u32)) -> (AudioEngine, FakeDriver) {
-    let (backend, driver) = FakeBackend::new(rate_range);
+fn fake_engine(range: (u32, u32)) -> (AudioEngine, FakeDriver) {
+    let (backend, driver) = FakeBackend::new(range);
     let engine = AudioEngine::with_backend(Box::new(backend)).expect("the fake device opens");
     (engine, driver)
 }
@@ -53,7 +53,8 @@ fn a_rate_change_reopens_the_stream_and_a_refused_one_falls_back() {
     add_constant_track(&engine, 1);
     engine.set_sample_rate(96_000).unwrap();
     assert_eq!(engine.sample_rate, 96_000);
-    assert_eq!(engine.sample_rate_range(), (44_100, 96_000));
+    assert_eq!(engine.sample_rates(), [44_100, 48_000, 88_200, 96_000]);
+    assert!(!engine.sample_rate_is_fixed());
     assert!(driver.pump(256));
     assert!(driver.output().iter().any(|s| *s != 0.0), "the track plays");
 
@@ -199,4 +200,71 @@ fn bench_mix_callback_through_backend() {
         (backend[4] / direct[4] - 1.0) * 100.0,
         engine.dropouts().snapshot()
     );
+}
+
+#[test]
+fn a_fake_shutdown_causes_one_rebuild_with_its_reason() {
+    let (engine, driver) = fake_engine((44_100, 96_000));
+    assert!(!engine.take_needs_rebuild());
+    driver.shutdown("the server went away");
+    assert!(engine.take_needs_rebuild());
+    assert_eq!(
+        engine.take_rebuild_reason().as_deref(),
+        Some("the server went away")
+    );
+    assert!(!engine.take_needs_rebuild(), "one request, one rebuild");
+    assert_eq!(engine.take_rebuild_reason(), None);
+}
+
+#[test]
+fn a_fake_reset_request_causes_one_rebuild() {
+    let (engine, driver) = fake_engine((44_100, 96_000));
+    driver.reset_requested("the server changed its rate");
+    assert!(engine.take_needs_rebuild());
+    assert_eq!(
+        engine.take_rebuild_reason().as_deref(),
+        Some("the server changed its rate")
+    );
+    assert!(!engine.take_needs_rebuild());
+}
+
+#[test]
+fn a_hundred_latency_events_cause_no_rebuild() {
+    let (engine, driver) = fake_engine((44_100, 96_000));
+    for _ in 0..100 {
+        driver.latency_changed();
+        driver.pump(256);
+    }
+    assert!(!engine.take_needs_rebuild());
+    assert_eq!(engine.take_rebuild_reason(), None);
+}
+
+#[test]
+fn a_latency_step_restarts_the_output_fit_with_no_false_ppm() {
+    let (engine, driver) = fake_engine((44_100, 96_000));
+    driver.set_output_latency_ns(10_000_000);
+    // Four seconds of steady blocks: a fit exists, near 0 ppm.
+    driver.pump_blocks(750, 256);
+    let before = engine.output_drift_fit().expect("a fit after four seconds");
+    assert!(before.ppm().abs() < 5.0, "steady: {} ppm", before.ppm());
+    // The latency steps by 5 ms (inside the jump threshold, so only the
+    // restart keeps it out of the fit).
+    for step in 1..=3u64 {
+        driver.set_output_latency_ns(10_000_000 + step * 5_000_000);
+        driver.latency_changed();
+        driver.pump_blocks(750, 256);
+        let fit = engine.output_drift_fit().expect("a fit");
+        assert!(
+            fit.ppm().abs() < 5.0,
+            "after step {step}: {} ppm",
+            fit.ppm()
+        );
+    }
+}
+
+#[test]
+fn a_device_with_one_rate_offers_one() {
+    let (engine, _driver) = fake_engine((48_000, 48_000));
+    assert_eq!(engine.sample_rates(), [48_000]);
+    assert!(!engine.sample_rate_is_fixed());
 }

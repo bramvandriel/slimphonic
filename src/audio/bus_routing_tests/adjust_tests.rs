@@ -400,7 +400,8 @@ fn the_block_serial_survives_a_stream_rebuild_and_a_render() {
     let format = StreamFormat {
         sample_rate: 48_000,
         out_channels: 2,
-        rate_range: (48_000, 48_000),
+        rates: vec![48_000],
+        rate_fixed_by_server: false,
     };
     let block = |process: &mut EngineProcess| {
         let mut out = vec![0.0f32; 128];

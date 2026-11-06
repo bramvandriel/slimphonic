@@ -75,11 +75,88 @@ pub type ProcessFactory = Box<dyn FnOnce(&StreamFormat) -> Box<dyn Process> + Se
 /// What a backend reports about a running stream outside the blocks
 /// themselves. Called from the backend's threads (the audio thread for
 /// `xrun`), so implementations only bump atomics.
+// `shutdown`, `reset_requested` and `latency_changed` have no caller until a
+// backend that reports them (JACK, A5) exists; only the fake raises them.
+#[allow(dead_code)]
 pub trait StreamEvents: Send + Sync + 'static {
     /// A gap in the output timeline: the device ran out of audio.
     fn xrun(&self);
     /// An error the API reported; the stream may or may not continue.
     fn stream_error(&self, message: &str);
+    /// The server or device went away; the stream is dead and the engine
+    /// should rebuild it. Never allocates (a server's shutdown callback
+    /// runs on a thread that may not).
+    fn shutdown(&self, reason: &str);
+    /// The stream wants to be reopened (e.g. the server changed its rate).
+    /// Never allocates.
+    fn reset_requested(&self, reason: &str);
+    /// The output latency changed; the timing fit must not read the step
+    /// as drift. Never allocates.
+    fn latency_changed(&self);
+}
+
+/// The rates of [`crate::audio::KNOWN_SAMPLE_RATES`] inside `min..=max`,
+/// ascending; `[min]` when none is, so a device always offers something.
+pub fn known_rates_in(min: u32, max: u32) -> Vec<u32> {
+    let mut rates: Vec<u32> = crate::audio::KNOWN_SAMPLE_RATES
+        .into_iter()
+        .filter(|r| (min..=max).contains(r))
+        .collect();
+    rates.sort_unstable();
+    if rates.is_empty() {
+        rates.push(min);
+    }
+    rates
+}
+
+/// Why a backend asked for a rebuild, written from a backend thread and
+/// taken by the GUI. A fixed byte array rather than a `String`: a JACK
+/// shutdown callback runs on a thread that may not allocate. Written by
+/// one thread at a time in practice; a racing pair could interleave bytes,
+/// which only garbles a message printed once.
+pub struct RebuildReason {
+    bytes: [std::sync::atomic::AtomicU8; Self::CAPACITY],
+    len: std::sync::atomic::AtomicUsize,
+}
+
+impl Default for RebuildReason {
+    fn default() -> Self {
+        Self {
+            bytes: std::array::from_fn(|_| std::sync::atomic::AtomicU8::new(0)),
+            len: std::sync::atomic::AtomicUsize::new(0),
+        }
+    }
+}
+
+#[allow(dead_code)] // `set` is called by `StreamEvents` impls once a backend raises them
+impl RebuildReason {
+    pub const CAPACITY: usize = 96;
+
+    /// Any thread, no allocation: stores `reason`, cut to the capacity at
+    /// a character boundary.
+    pub fn set(&self, reason: &str) {
+        let mut n = reason.len().min(Self::CAPACITY);
+        while !reason.is_char_boundary(n) {
+            n -= 1;
+        }
+        for (cell, byte) in self.bytes.iter().zip(&reason.as_bytes()[..n]) {
+            cell.store(*byte, Ordering::Relaxed);
+        }
+        self.len.store(n, Ordering::Release);
+    }
+
+    /// GUI: the stored reason, cleared by the read.
+    pub fn take(&self) -> Option<String> {
+        let n = self.len.swap(0, Ordering::Acquire);
+        if n == 0 {
+            return None;
+        }
+        let bytes: Vec<u8> = self.bytes[..n]
+            .iter()
+            .map(|b| b.load(Ordering::Relaxed))
+            .collect();
+        Some(String::from_utf8_lossy(&bytes).into_owned())
+    }
 }
 
 /// The engine's monotonic block/frame clock: advanced once per block by
@@ -200,6 +277,12 @@ impl FrameTiming {
         self.fit.read()
     }
 
+    /// Writer: the next observation starts a new estimate (the output
+    /// latency stepped, which is not drift).
+    pub fn restart(&self) {
+        self.valid.store(false, Ordering::Release);
+    }
+
     /// When frame 0 was heard or captured; `None` before the first block.
     pub fn frame0_ns(&self) -> Option<i64> {
         self.valid
@@ -227,9 +310,10 @@ pub struct StreamRequest {
 pub struct StreamFormat {
     pub sample_rate: u32,
     pub out_channels: usize,
-    /// Rates the device advertises; the Audio popup only offers rates
-    /// inside it.
-    pub rate_range: (u32, u32),
+    /// Rates the Audio popup offers, ascending and never empty.
+    pub rates: Vec<u32>,
+    /// The server dictates the rate (JACK): the popup shows it read-only.
+    pub rate_fixed_by_server: bool,
 }
 
 /// Everything [`AudioBackend::open`] needs from the engine.
@@ -243,7 +327,8 @@ pub struct StreamCallbacks {
 #[derive(Clone, Debug)]
 pub struct DeviceInfo {
     pub name: String,
-    pub rate_range: (u32, u32),
+    /// Rates this device offers, ascending and never empty.
+    pub rates: Vec<u32>,
     /// The rate this backend would pick for this device by default.
     pub preferred_rate: u32,
 }
@@ -324,6 +409,21 @@ pub(crate) fn run_block(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rebuild_reason_round_trips_and_truncates() {
+        let reason = RebuildReason::default();
+        assert_eq!(reason.take(), None);
+        reason.set("server went away");
+        assert_eq!(reason.take().as_deref(), Some("server went away"));
+        assert_eq!(reason.take(), None);
+        // Multi-byte characters are cut whole, never in the middle.
+        reason.set(&"é".repeat(100));
+        let got = reason.take().unwrap();
+        assert_eq!(got.chars().count(), RebuildReason::CAPACITY / 2);
+        reason.set(&"x".repeat(500));
+        assert_eq!(reason.take().unwrap().len(), RebuildReason::CAPACITY);
+    }
 
     #[test]
     fn the_frame_clock_stamps_each_block_where_the_last_one_ended() {

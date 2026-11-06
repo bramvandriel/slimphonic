@@ -275,6 +275,15 @@ impl DriftEstimator {
         self.publish(frame)
     }
 
+    /// The next observation starts a new timeline (the latency stepped);
+    /// the measured slope stays. Allocates nothing.
+    pub fn restart(&mut self) {
+        if self.base.is_some() {
+            self.epoch += 1;
+        }
+        self.base = None;
+    }
+
     /// A new timeline from this observation on: the line restarts, the
     /// measured slope stays.
     fn start_timeline(&mut self, frame: u64, wall_ns: i64) {

@@ -69,7 +69,8 @@ impl OfflineStream {
         let format = StreamFormat {
             sample_rate: rate,
             out_channels: 2,
-            rate_range: (rate, rate),
+            rates: vec![rate],
+            rate_fixed_by_server: false,
         };
         let process = (callbacks.make_process)(&format);
         Self {

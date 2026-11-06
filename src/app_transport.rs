@@ -406,6 +406,7 @@ impl SlimphonicApp {
         // The callback's own request (blocks panicking in a row) is handled
         // like a stall: a rebuild recreates everything the callback owns.
         let internal_error = audio.take_needs_rebuild();
+        let backend_reason = audio.take_rebuild_reason();
         let hb = audio.heartbeat();
         if !internal_error {
             if hb != self.perf.audio_last_heartbeat {
@@ -422,7 +423,9 @@ impl SlimphonicApp {
         // Loud on purpose: a recovery from a real failure, not housekeeping.
         let frames = audio.buffer_size_frames;
         let sample_rate = audio.sample_rate;
-        let cause = if internal_error {
+        let cause = if let Some(reason) = &backend_reason {
+            reason.clone()
+        } else if internal_error {
             "callback kept panicking".to_string()
         } else {
             let stalled_secs = self.ui_time - self.perf.audio_last_heartbeat_seen_at;
@@ -440,7 +443,9 @@ impl SlimphonicApp {
                     "[{}] AUDIO WATCHDOG: stream rebuilt successfully",
                     timestamp_str()
                 );
-                Some(if internal_error {
+                Some(if let Some(reason) = &backend_reason {
+                    format!("Audio stream was reset: {reason} (see terminal)")
+                } else if internal_error {
                     "Audio engine hit an internal error and was restarted (see terminal)."
                         .to_string()
                 } else {

@@ -57,7 +57,7 @@ impl AudioBackend for CpalBackend {
         let (min_rate, max_rate) = (range.min_sample_rate().0, range.max_sample_rate().0);
         Ok(vec![DeviceInfo {
             name: device.name().unwrap_or_else(|_| "<unknown>".to_string()),
-            rate_range: (min_rate, max_rate),
+            rates: super::known_rates_in(min_rate, max_rate),
             preferred_rate: pick_target_sample_rate(min_rate, max_rate),
         }])
     }
@@ -95,7 +95,8 @@ impl AudioBackend for CpalBackend {
         let format = StreamFormat {
             sample_rate,
             out_channels,
-            rate_range: (range.min_sample_rate().0, range.max_sample_rate().0),
+            rates: super::known_rates_in(range.min_sample_rate().0, range.max_sample_rate().0),
+            rate_fixed_by_server: false,
         };
 
         let StreamCallbacks {

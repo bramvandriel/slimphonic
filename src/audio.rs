@@ -73,8 +73,8 @@ pub fn total_beats(meter: TimeSignature) -> f32 {
     TIMELINE_BARS as f32 * meter.bar_beats()
 }
 
-/// Every rate the Settings dialog can offer (filtered to the device's
-/// `sample_rate_range`), high to low.
+/// Every rate the Settings dialog can offer (a backend lists those its
+/// device supports, `audio_backend::known_rates_in`), high to low.
 pub const KNOWN_SAMPLE_RATES: [u32; 6] = [192_000, 176_400, 96_000, 88_200, 48_000, 44_100];
 
 /// Default master-clip oversampling per output rate: a lower rate needs
@@ -119,10 +119,11 @@ pub struct AudioEngine {
     /// after a failed rebuild.
     stream: Option<Box<dyn AudioStream>>,
     pub sample_rate: u32,
-    /// The device's advertised rate range, refreshed on every stream
-    /// rebuild — the Settings dialog only offers rates inside it.
-    sample_rate_min: u32,
-    sample_rate_max: u32,
+    /// The rates the device offers, refreshed on every stream
+    /// rebuild — the Settings dialog offers only these.
+    sample_rates: Vec<u32>,
+    /// The server dictates the rate: the popup shows it read-only.
+    rate_fixed: bool,
     /// The requested buffer size (`None` = device default); see
     /// `observed_buffer_frames` for what a stream actually runs at.
     pub buffer_size_frames: Option<u32>,
@@ -264,6 +265,11 @@ pub(crate) struct EngineShared {
     /// panicking blocks in a row; the GUI watchdog rebuilds the stream
     /// (`take_needs_rebuild`), which recreates all of the callback's state.
     needs_rebuild: AtomicBool,
+    /// Why a backend (not the panic loop) set `needs_rebuild`.
+    rebuild_reason: crate::audio_backend::RebuildReason,
+    /// Set by a backend when the output latency changed; the callback
+    /// restarts the timing fit instead of fitting the step as drift.
+    timing_restart: AtomicBool,
     /// "Send MIDI clock": when set, the callback queues each block's
     /// clock messages here for `midi_sync`'s sender thread.
     midi_clock_out: Arc<crate::midi_sync::clock_out::ClockOutQueue>,
@@ -371,6 +377,8 @@ impl EngineShared {
             count_in_elapsed_samples: AtomicU32::new(0),
             count_in_finished: AtomicBool::new(false),
             needs_rebuild: AtomicBool::new(false),
+            rebuild_reason: Default::default(),
+            timing_restart: AtomicBool::new(false),
             midi_clock_out: Arc::new(crate::midi_sync::clock_out::ClockOutQueue::new()),
             midi_clock_out_enabled: AtomicBool::new(false),
             render: RenderMode::new(),
@@ -451,12 +459,12 @@ impl AudioEngine {
             .into_iter()
             .next()
             .ok_or("no output device")?;
-        let (min_rate, max_rate) = device.rate_range;
+        let rates = device.rates.clone();
         let target_rate = device.preferred_rate;
         // The advertised range, not just the pick: a PipeWire "default"
         // device reports e.g. 1..384000 regardless of its real graph rate.
         eprintln!(
-            "Audio device: {} ({}) — picked {target_rate}Hz (range {min_rate}..{max_rate})",
+            "Audio device: {} ({}) — picked {target_rate}Hz (rates {rates:?})",
             device.name,
             backend.name()
         );
@@ -468,8 +476,8 @@ impl AudioEngine {
             backend,
             stream: None,
             sample_rate: target_rate,
-            sample_rate_min: min_rate,
-            sample_rate_max: max_rate,
+            sample_rates: rates,
+            rate_fixed: false,
             // 512 frames by default: responsive, and clear of the sizes
             // that crackle.
             buffer_size_frames: Some(512),
@@ -595,6 +603,12 @@ impl AudioEngine {
         self.shared.needs_rebuild.swap(false, Ordering::Acquire)
     }
 
+    /// The reason a backend gave for the pending rebuild request, cleared
+    /// on read; `None` for the panic loop's own request.
+    pub fn take_rebuild_reason(&self) -> Option<String> {
+        self.shared.rebuild_reason.take()
+    }
+
     /// See `DropoutCounters`.
     pub fn dropouts(&self) -> &DropoutCounters {
         &self.shared.dropouts
@@ -627,9 +641,14 @@ impl AudioEngine {
         self.shared.preview.collect_retired();
     }
 
-    /// See `sample_rate_min`.
-    pub fn sample_rate_range(&self) -> (u32, u32) {
-        (self.sample_rate_min, self.sample_rate_max)
+    /// See `sample_rates`.
+    pub fn sample_rates(&self) -> &[u32] {
+        &self.sample_rates
+    }
+
+    /// See `rate_fixed`.
+    pub fn sample_rate_is_fixed(&self) -> bool {
+        self.rate_fixed
     }
 
     /// Rebuilds the stream at a new buffer size (`None` = device default);
@@ -702,7 +721,8 @@ impl AudioEngine {
         stream.start()?;
         crate::clap_host::publish_worker_context(stream.worker_context());
         let format = stream.format().clone();
-        (self.sample_rate_min, self.sample_rate_max) = format.rate_range;
+        self.sample_rates = format.rates.clone();
+        self.rate_fixed = format.rate_fixed_by_server;
         self.sample_rate = format.sample_rate;
         if let Some(log) = &self.shared.cost_log {
             log.set_stream(frames, format.sample_rate);
@@ -1165,6 +1185,10 @@ impl Process for EngineProcess {
         // plays a frame.
         if !shared.render.is_active() {
             let heard_ns = block.callback_ns.saturating_add(block.output_latency_ns) as i64;
+            if shared.timing_restart.swap(false, Ordering::Acquire) {
+                drift.restart();
+                shared.output_timing.restart();
+            }
             shared
                 .output_timing
                 .observe(block.first_frame, heard_ns, sample_rate);
@@ -1222,6 +1246,20 @@ impl StreamEvents for EngineShared {
     fn stream_error(&self, message: &str) {
         self.dropouts.stream_errors.fetch_add(1, Ordering::Relaxed);
         eprintln!("audio stream error: {message}");
+    }
+
+    fn shutdown(&self, reason: &str) {
+        self.rebuild_reason.set(reason);
+        self.needs_rebuild.store(true, Ordering::Release);
+    }
+
+    fn reset_requested(&self, reason: &str) {
+        self.rebuild_reason.set(reason);
+        self.needs_rebuild.store(true, Ordering::Release);
+    }
+
+    fn latency_changed(&self) {
+        self.timing_restart.store(true, Ordering::Release);
     }
 }
 

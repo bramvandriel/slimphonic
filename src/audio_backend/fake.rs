@@ -38,7 +38,7 @@ pub struct FakeDriver {
 }
 
 struct FakeDevice {
-    rate_range: (u32, u32),
+    range: (u32, u32),
     out_channels: usize,
     /// Every stream request, in order.
     requests: Vec<StreamRequest>,
@@ -63,10 +63,10 @@ struct OpenStream {
 }
 
 impl FakeBackend {
-    /// A stereo device offering `rate_range`.
-    pub fn new(rate_range: (u32, u32)) -> (Self, FakeDriver) {
+    /// A stereo device offering `range`.
+    pub fn new(range: (u32, u32)) -> (Self, FakeDriver) {
         let device = Arc::new(Mutex::new(FakeDevice {
-            rate_range,
+            range,
             out_channels: 2,
             requests: Vec::new(),
             stream: None,
@@ -88,10 +88,10 @@ impl FakeBackend {
     /// A stereo device whose inputs come through `inputs`' per-device
     /// captures, as the cpal/libpulse fallback's do.
     pub fn with_capture_inputs(
-        rate_range: (u32, u32),
+        range: (u32, u32),
         inputs: Arc<FakeInputBackend>,
     ) -> (Self, FakeDriver) {
-        let (backend, driver) = Self::new(rate_range);
+        let (backend, driver) = Self::new(range);
         backend.device.lock_ignore_poison().capture_inputs = Some(inputs);
         (backend, driver)
     }
@@ -106,8 +106,8 @@ impl AudioBackend for FakeBackend {
         let device = self.device.lock_ignore_poison();
         Ok(vec![DeviceInfo {
             name: "Fake device".to_string(),
-            rate_range: device.rate_range,
-            preferred_rate: 48_000.clamp(device.rate_range.0, device.rate_range.1),
+            rates: super::known_rates_in(device.range.0, device.range.1),
+            preferred_rate: 48_000.clamp(device.range.0, device.range.1),
         }])
     }
 
@@ -118,7 +118,7 @@ impl AudioBackend for FakeBackend {
     ) -> Result<Box<dyn AudioStream>, String> {
         let mut device = self.device.lock_ignore_poison();
         device.requests.push(request);
-        let (min, max) = device.rate_range;
+        let (min, max) = device.range;
         if !(min..=max).contains(&request.sample_rate) {
             return Err(format!("{} Hz not supported", request.sample_rate));
         }
@@ -129,7 +129,8 @@ impl AudioBackend for FakeBackend {
         let format = StreamFormat {
             sample_rate: request.sample_rate,
             out_channels: device.out_channels,
-            rate_range: device.rate_range,
+            rates: super::known_rates_in(min, max),
+            rate_fixed_by_server: false,
         };
         let running = Arc::new(AtomicBool::new(false));
         let observed = Arc::new(AtomicU32::new(0));
@@ -282,6 +283,21 @@ impl FakeDriver {
         self.events().stream_error(message);
     }
 
+    /// Reports that the server went away.
+    pub fn shutdown(&self, reason: &str) {
+        self.events().shutdown(reason);
+    }
+
+    /// Reports that the stream wants a reopen.
+    pub fn reset_requested(&self, reason: &str) {
+        self.events().reset_requested(reason);
+    }
+
+    /// Reports a changed output latency.
+    pub fn latency_changed(&self) {
+        self.events().latency_changed();
+    }
+
     fn events(&self) -> Arc<dyn StreamEvents> {
         let device = self.device.lock_ignore_poison();
         device
@@ -407,6 +423,9 @@ impl StreamEvents for CountingEvents {
     fn stream_error(&self, _message: &str) {
         self.errors.fetch_add(1, Ordering::Relaxed);
     }
+    fn shutdown(&self, _reason: &str) {}
+    fn reset_requested(&self, _reason: &str) {}
+    fn latency_changed(&self) {}
 }
 
 #[cfg(test)]
