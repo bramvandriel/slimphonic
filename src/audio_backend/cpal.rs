@@ -10,7 +10,8 @@ use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 
 use super::worker_context::{next_generation, WorkerContext, WorkerContextKind};
 use super::{
-    run_block, AudioBackend, AudioStream, DeviceInfo, StreamCallbacks, StreamFormat, StreamRequest,
+    run_block, AudioBackend, AudioStream, BlockTiming, DeviceInfo, StreamCallbacks, StreamFormat,
+    StreamRequest,
 };
 use crate::audio_input::AudioInputBackend;
 use crate::platform::rt::current_thread_id;
@@ -158,9 +159,13 @@ impl AudioBackend for CpalBackend {
                         output,
                         out_channels,
                         sample_rate,
-                        callback_ns,
-                        latency_ns,
-                        device_buffer_frames,
+                        BlockTiming {
+                            callback_ns,
+                            output_latency_ns: latency_ns,
+                            device_buffer_frames,
+                            deadline_ns: None,
+                            capture_ns: 0,
+                        },
                     );
                 },
                 move |err| error_events.stream_error(&err.to_string()),

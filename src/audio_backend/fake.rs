@@ -15,8 +15,8 @@ use std::sync::{Arc, Mutex};
 
 use super::worker_context::{next_generation, WorkerContext, WorkerContextKind};
 use super::{
-    frames_to_ns, run_block, AudioBackend, AudioStream, DeviceInfo, FrameClock, Process,
-    StreamCallbacks, StreamEvents, StreamFormat, StreamRequest,
+    frames_to_ns, run_block, AudioBackend, AudioStream, BlockTiming, DeviceInfo, FrameClock,
+    Process, StreamCallbacks, StreamEvents, StreamFormat, StreamRequest,
 };
 use crate::audio_input::{
     AudioInputBackend, DeviceProducer, DeviceRegistry, InputCapture, InputPick, InputSource,
@@ -47,6 +47,8 @@ struct FakeDevice {
     output: Vec<f32>,
     /// The reported output latency of every block.
     output_latency_ns: u64,
+    deadline_ns: Option<u64>,
+    capture_ns: u64,
     /// The per-device captures this device hands out, when set.
     capture_inputs: Option<Arc<FakeInputBackend>>,
     /// The rate the next `open` grants instead of the requested one, as a
@@ -76,6 +78,8 @@ impl FakeBackend {
             next_stream_id: 0,
             output: Vec::new(),
             output_latency_ns: 0,
+            deadline_ns: None,
+            capture_ns: 0,
             capture_inputs: None,
             grant_next: None,
         }));
@@ -229,6 +233,8 @@ impl FakeDriver {
             stream,
             output,
             output_latency_ns,
+            deadline_ns,
+            capture_ns,
             ..
         } = &mut *device;
         let Some(stream) = stream else { return false };
@@ -244,9 +250,13 @@ impl FakeDriver {
             output,
             stream.out_channels,
             stream.sample_rate,
-            callback_ns,
-            *output_latency_ns,
-            0,
+            BlockTiming {
+                callback_ns,
+                output_latency_ns: *output_latency_ns,
+                device_buffer_frames: 0,
+                deadline_ns: *deadline_ns,
+                capture_ns: *capture_ns,
+            },
         );
         true
     }
@@ -266,6 +276,16 @@ impl FakeDriver {
     /// Every later block reports `ns` of output latency.
     pub fn set_output_latency_ns(&self, ns: u64) {
         self.device.lock_ignore_poison().output_latency_ns = ns;
+    }
+
+    /// Every later block reports `ns` as the backend's own deadline (`None` = unknown).
+    pub fn set_deadline_ns(&self, ns: Option<u64>) {
+        self.device.lock_ignore_poison().deadline_ns = ns;
+    }
+
+    /// Every later block reports `ns` spent delivering inputs before `process`.
+    pub fn set_capture_ns(&self, ns: u64) {
+        self.device.lock_ignore_poison().capture_ns = ns;
     }
 
     /// Every stream request so far, in order.
@@ -441,6 +461,7 @@ impl StreamEvents for CountingEvents {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::audio_backend::DuplexBlock;
 
     fn open_recording(
         backend: &mut FakeBackend,
@@ -481,6 +502,44 @@ mod tests {
         drop(stream);
         assert!(!driver.has_stream());
         assert!(!driver.pump(64), "closed");
+    }
+
+    #[test]
+    fn the_scripted_deadline_and_capture_time_reach_the_block() {
+        struct Seen(Arc<(AtomicU64, AtomicU64)>);
+        impl Process for Seen {
+            fn process(&mut self, block: &mut DuplexBlock<'_>) {
+                self.0
+                     .0
+                    .store(block.deadline_ns.map_or(0, |d| d + 1), Ordering::Relaxed);
+                self.0 .1.store(block.capture_ns, Ordering::Relaxed);
+            }
+        }
+        let (mut backend, driver) = FakeBackend::new((48_000, 48_000));
+        let seen = Arc::new((AtomicU64::new(0), AtomicU64::new(0)));
+        let for_process = seen.clone();
+        let mut stream = backend
+            .open(
+                StreamRequest {
+                    sample_rate: 48_000,
+                    buffer_frames: Some(256),
+                },
+                StreamCallbacks {
+                    make_process: Box::new(move |_| Box::new(Seen(for_process))),
+                    events: Arc::new(CountingEvents::default()),
+                    clock: Arc::new(FrameClock::default()),
+                },
+            )
+            .expect("opens");
+        stream.start().unwrap();
+        driver.set_deadline_ns(Some(777));
+        driver.set_capture_ns(55);
+        driver.pump(32);
+        assert_eq!(seen.0.load(Ordering::Relaxed), 778);
+        assert_eq!(seen.1.load(Ordering::Relaxed), 55);
+        driver.set_deadline_ns(None);
+        driver.pump(32);
+        assert_eq!(seen.0.load(Ordering::Relaxed), 0);
     }
 
     #[test]

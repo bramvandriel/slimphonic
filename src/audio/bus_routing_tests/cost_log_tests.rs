@@ -107,6 +107,8 @@ fn the_slack_and_lateness_follow_the_device_buffer() {
         callback_ns: 1_000,
         output_latency_ns: 20_000_000,
         device_buffer_frames: 1024,
+        deadline_ns: None,
+        capture_ns: 0,
     };
     let mut chunks = CostChunks::new();
     chunks.begin_callback(2048);
@@ -143,6 +145,9 @@ fn a_callback_row_and_a_track_row_read_back_as_written() {
         slack_a_ns: -5,
         slack_b_ns: UNKNOWN_NS,
         late_ns: UNKNOWN_NS,
+        deadline_ns: 40_000_000,
+        capture_ns: 250_000,
+        slack_c_ns: 38_000_000,
         xruns: 7,
         chunk_count: 2,
         chunks: {
@@ -354,4 +359,73 @@ fn a_fake_backend_log_reads_back_into_a_report() {
     let page = report::analyse(&parsed).render();
     println!("{page}");
     assert!(page.contains("2 callbacks, 3 chunks"), "{page}");
+}
+
+fn timing_block(output: &mut [f32], deadline_ns: Option<u64>, capture_ns: u64) -> DuplexBlock<'_> {
+    DuplexBlock {
+        output,
+        out_channels: 2,
+        frames: 512,
+        sample_rate: 48_000,
+        first_frame: 0,
+        callback_ns: 1_000,
+        output_latency_ns: 20_000_000,
+        device_buffer_frames: 1024,
+        deadline_ns,
+        capture_ns,
+    }
+}
+
+#[test]
+fn slack_uses_the_deadline_when_the_backend_gives_one() {
+    let mut output = vec![0.0f32; 512 * 2];
+    let block = timing_block(&mut output, Some(11_000_000), 0);
+    let entry = CallbackEntry::assemble(&block, 3_000_000, &CostChunks::new(), 0);
+    assert_eq!(entry.deadline_ns, 11_000_000);
+    assert_eq!(entry.slack_c_ns, 11_000_000 - (1_000 + 3_000_000));
+    assert_eq!(slack(&entry), entry.slack_c_ns);
+}
+
+#[test]
+fn slack_falls_back_to_the_device_buffer_then_output_latency() {
+    let mut output = vec![0.0f32; 512 * 2];
+    let mut block = timing_block(&mut output, None, 0);
+    let entry = CallbackEntry::assemble(&block, 3_000_000, &CostChunks::new(), 0);
+    assert_eq!((entry.deadline_ns, entry.slack_c_ns), (0, UNKNOWN_NS));
+    assert_eq!(slack(&entry), entry.slack_b_ns);
+    block.device_buffer_frames = 0;
+    let entry = CallbackEntry::assemble(&block, 3_000_000, &CostChunks::new(), 0);
+    assert_eq!(slack(&entry), 20_000_000 - 3_000_000);
+}
+
+#[test]
+fn capture_ns_reaches_the_column_and_the_load() {
+    let mut output = vec![0.0f32; 512 * 2];
+    let block = timing_block(&mut output, Some(11_000_000), 400_000);
+    let mut chunks = CostChunks::new();
+    chunks.begin_callback(0);
+    chunks.push(sample_chunk(0));
+    let entry = CallbackEntry::assemble(&block, 3_000_000, &chunks, 0);
+    assert_eq!(entry.load_ns(), 3_400_000);
+    assert_eq!(entry.slack_c_ns, 11_000_000 - (1_000 + 3_400_000));
+    let row = callback_row(&entry, 0);
+    let fields: Vec<&str> = row.split(',').collect();
+    assert_eq!(
+        &fields[29..],
+        ["11000000", "400000", &entry.slack_c_ns.to_string()]
+    );
+}
+
+#[test]
+fn a_callback_row_written_before_a4_still_parses() {
+    let old = "96000,512,48000,0,123456789,21000000,900000,-5,-9223372036854775808,\
+-9223372036854775808,0,512,1,2,3,4,5,6,7,1,0,0,10,20,30,40,50,60,7";
+    assert_eq!(old.split(',').count(), 29);
+    let (entry, index, _) = parse_callback_row(old).expect("a 29-field row parses");
+    assert_eq!(index, 0);
+    assert_eq!(entry.xruns, 7);
+    assert_eq!(
+        (entry.deadline_ns, entry.capture_ns, entry.slack_c_ns),
+        (0, 0, UNKNOWN_NS)
+    );
 }

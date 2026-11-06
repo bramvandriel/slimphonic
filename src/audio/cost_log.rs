@@ -147,6 +147,12 @@ pub(crate) struct CallbackEntry {
     /// came late (cpal's `Fixed(n)` runs a period of n/4 and hands over every free
     /// frame); `UNKNOWN_NS` without a device buffer.
     pub(crate) late_ns: i64,
+    /// The backend's own deadline for this block; 0 if unknown.
+    pub(crate) deadline_ns: u64,
+    /// Time the backend spent delivering inputs before `process`.
+    pub(crate) capture_ns: u64,
+    /// `deadline - (callback + load)`; `UNKNOWN_NS` without a deadline.
+    pub(crate) slack_c_ns: i64,
     /// `DropoutCounters::xruns` when the entry was assembled: a step between two
     /// entries is an xrun that fell between those callbacks.
     pub(crate) xruns: u64,
@@ -178,6 +184,9 @@ impl CallbackEntry {
             slack_a_ns: block.output_latency_ns as i64 - wall,
             slack_b_ns: UNKNOWN_NS,
             late_ns: UNKNOWN_NS,
+            deadline_ns: block.deadline_ns.unwrap_or(0),
+            capture_ns: block.capture_ns,
+            slack_c_ns: UNKNOWN_NS,
             xruns,
             chunk_count: chunks.recorded().len() as u8,
             chunks: [ChunkRecord::EMPTY; COST_LOG_MAX_CHUNKS],
@@ -186,8 +195,31 @@ impl CallbackEntry {
             entry.slack_b_ns = ns(device - frames) - wall;
             entry.late_ns = ns(frames - device / 4);
         }
+        if let Some(deadline) = block.deadline_ns {
+            // The callback started at `callback_ns`; capture then the engine ran.
+            entry.slack_c_ns =
+                deadline as i64 - (block.callback_ns as i64 + entry.load_ns() as i64);
+        }
         entry.chunks[..chunks.recorded().len()].copy_from_slice(chunks.recorded());
         entry
+    }
+
+    /// What the callback spent before returning: the inputs it delivered, then `process`.
+    pub(crate) fn load_ns(&self) -> u64 {
+        self.capture_ns + self.wall_ns
+    }
+}
+
+/// The slack a callback ended with: the backend's own deadline when it gave one,
+/// else the device buffer's, else the output latency's.
+#[cfg(test)] // only the report reads a log back
+pub(crate) fn slack(e: &CallbackEntry) -> i64 {
+    if e.slack_c_ns != UNKNOWN_NS {
+        e.slack_c_ns
+    } else if e.slack_b_ns != UNKNOWN_NS {
+        e.slack_b_ns
+    } else {
+        e.slack_a_ns
     }
 }
 
@@ -206,7 +238,7 @@ pub(crate) const CALLBACK_CSV_COLUMNS: &str = "first_frame,frames,sample_rate,\
 device_buffer_frames,callback_ns,output_latency_ns,wall_ns,slack_a_ns,slack_b_ns,late_ns,\
 chunk,chunk_frames,begin_block_ns,plan_routing_ns,track_automation_ns,clip_automation_ns,\
 tracks_ns,render_master_ns,chunk_wall_ns,k,invited,late_worker,\
-arrival0_ns,arrival1_ns,arrival2_ns,arrival3_ns,arrival4_ns,arrival5_ns,xruns";
+arrival0_ns,arrival1_ns,arrival2_ns,arrival3_ns,arrival4_ns,arrival5_ns,xruns,deadline_ns,capture_ns,slack_c_ns";
 
 /// The columns of the per-track file, in `track_row`'s order.
 pub(crate) const TRACK_CSV_COLUMNS: &str = "first_frame,chunk,track_id,wall_ns";
@@ -241,7 +273,10 @@ pub(crate) fn callback_row(entry: &CallbackEntry, index: usize) -> String {
     for a in c.arrivals {
         row.push_str(&format!(",{a}"));
     }
-    row.push_str(&format!(",{}", entry.xruns));
+    row.push_str(&format!(
+        ",{},{},{},{}",
+        entry.xruns, entry.deadline_ns, entry.capture_ns, entry.slack_c_ns
+    ));
     row
 }
 
@@ -250,7 +285,8 @@ pub(crate) fn callback_row(entry: &CallbackEntry, index: usize) -> String {
 #[cfg(test)] // only the report command reads a log back
 pub(crate) fn parse_callback_row(line: &str) -> Option<(CallbackEntry, usize, ChunkRecord)> {
     let f: Vec<&str> = line.trim().split(',').collect();
-    if f.len() != 29 {
+    // A row written before the deadline columns has 29 fields; they stay unknown.
+    if f.len() != 29 && f.len() != 32 {
         return None;
     }
     let u = |i: usize| f[i].parse::<u64>().ok();
@@ -265,6 +301,9 @@ pub(crate) fn parse_callback_row(line: &str) -> Option<(CallbackEntry, usize, Ch
         slack_a_ns: f[7].parse().ok()?,
         slack_b_ns: f[8].parse().ok()?,
         late_ns: f[9].parse().ok()?,
+        deadline_ns: f.get(29).map_or(Some(0), |s| s.parse().ok())?,
+        capture_ns: f.get(30).map_or(Some(0), |s| s.parse().ok())?,
+        slack_c_ns: f.get(31).map_or(Some(UNKNOWN_NS), |s| s.parse().ok())?,
         xruns: u(28)?,
         chunk_count: 0,
         chunks: [ChunkRecord::EMPTY; COST_LOG_MAX_CHUNKS],

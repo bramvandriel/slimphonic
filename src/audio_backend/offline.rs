@@ -20,8 +20,8 @@ use std::time::{Duration, Instant};
 use super::worker_context::{next_generation, WorkerContext, WorkerContextKind};
 
 use super::{
-    frames_to_ns, run_block, AudioStream, FrameClock, Process, StreamCallbacks, StreamFormat,
-    StreamRequest,
+    frames_to_ns, run_block, AudioStream, BlockTiming, FrameClock, Process, StreamCallbacks,
+    StreamFormat, StreamRequest,
 };
 
 /// What the sink wants after a block.
@@ -150,9 +150,10 @@ impl AudioStream for OfflineStream {
                             &mut output,
                             channels,
                             rate,
-                            callback_ns,
-                            0,
-                            0,
+                            BlockTiming {
+                                callback_ns,
+                                ..BlockTiming::default()
+                            },
                         );
                         observed.store(frames as u32, Ordering::Relaxed);
                         if sink.block(&output, channels) == OfflineFlow::Stop {

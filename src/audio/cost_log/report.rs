@@ -6,7 +6,7 @@
 //! edges (S0a2/S0a3) are printed as such, never guessed.
 
 use super::{
-    parse_callback_row, parse_track_row, CallbackEntry, ChunkRecord, CostLog, NO_ARRIVAL,
+    parse_callback_row, parse_track_row, slack, CallbackEntry, ChunkRecord, CostLog, NO_ARRIVAL,
     UNKNOWN_NS,
 };
 use std::collections::HashMap;
@@ -157,12 +157,7 @@ fn largest_phase(c: &ChunkRecord) -> &'static str {
 /// Slack a callback ended with, definition (b) when known, else (a): the debt
 /// ledger asks whether it ended in time.
 fn ended_in_time(e: &CallbackEntry) -> bool {
-    let slack = if e.slack_b_ns == UNKNOWN_NS {
-        e.slack_a_ns
-    } else {
-        e.slack_b_ns
-    };
-    slack >= 0
+    slack(e) >= 0
 }
 
 fn period_ns(e: &CallbackEntry) -> Option<i64> {
@@ -546,6 +541,9 @@ mod tests {
             slack_a_ns: slack_ms * MS,
             slack_b_ns: slack_ms * MS,
             late_ns: late_ms * MS,
+            deadline_ns: 0,
+            capture_ns: 0,
+            slack_c_ns: UNKNOWN_NS,
             xruns,
             chunk_count: 1,
             chunks: [ChunkRecord::EMPTY; COST_LOG_MAX_CHUNKS],

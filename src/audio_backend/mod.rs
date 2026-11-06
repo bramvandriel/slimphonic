@@ -58,6 +58,23 @@ pub struct DuplexBlock<'a> {
     /// The device buffer size the stream asked for, in frames; 0 when the
     /// backend chose it or has none (the cause log's slack needs it).
     pub device_buffer_frames: u32,
+    /// When the backend needs this block's output back, on
+    /// `platform::clock::now_ns`'s clock (JACK knows it); `None` when it
+    /// does not (cpal).
+    pub deadline_ns: Option<u64>,
+    /// Nanoseconds the backend spent delivering inputs to the engine before
+    /// calling `process`; 0 when it delivers none.
+    pub capture_ns: u64,
+}
+
+/// What a backend knows about one block's timing, for [`run_block`].
+#[derive(Clone, Copy, Default)]
+pub(crate) struct BlockTiming {
+    pub callback_ns: u64,
+    pub output_latency_ns: u64,
+    pub device_buffer_frames: u32,
+    pub deadline_ns: Option<u64>,
+    pub capture_ns: u64,
 }
 
 /// The engine's side of a stream: called once per block on the backend's
@@ -381,16 +398,13 @@ pub fn default_input_backend() -> Arc<dyn AudioInputBackend> {
 
 /// Calls `process` with one block stamped on `clock`: the one place a
 /// backend turns its callback into a [`DuplexBlock`].
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn run_block(
     process: &mut dyn Process,
     clock: &FrameClock,
     output: &mut [f32],
     out_channels: usize,
     sample_rate: u32,
-    callback_ns: u64,
-    output_latency_ns: u64,
-    device_buffer_frames: u32,
+    timing: BlockTiming,
 ) {
     let frames = output.len() / out_channels.max(1);
     let (_, first_frame) = clock.advance(frames);
@@ -400,15 +414,60 @@ pub(crate) fn run_block(
         frames,
         sample_rate,
         first_frame,
-        callback_ns,
-        output_latency_ns,
-        device_buffer_frames,
+        callback_ns: timing.callback_ns,
+        output_latency_ns: timing.output_latency_ns,
+        device_buffer_frames: timing.device_buffer_frames,
+        deadline_ns: timing.deadline_ns,
+        capture_ns: timing.capture_ns,
     });
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn run_block_hands_the_timing_struct_to_the_block() {
+        struct Probe(Option<(Option<u64>, u64, u64, u64, u32)>);
+        impl Process for Probe {
+            fn process(&mut self, b: &mut DuplexBlock<'_>) {
+                self.0 = Some((
+                    b.deadline_ns,
+                    b.capture_ns,
+                    b.callback_ns,
+                    b.output_latency_ns,
+                    b.device_buffer_frames,
+                ));
+            }
+        }
+        let mut probe = Probe(None);
+        let mut output = [0.0f32; 8];
+        let timing = BlockTiming {
+            callback_ns: 5,
+            output_latency_ns: 6,
+            device_buffer_frames: 7,
+            deadline_ns: Some(1_234),
+            capture_ns: 99,
+        };
+        run_block(
+            &mut probe,
+            &FrameClock::default(),
+            &mut output,
+            2,
+            48_000,
+            timing,
+        );
+        assert_eq!(probe.0, Some((Some(1_234), 99, 5, 6, 7)));
+        run_block(
+            &mut probe,
+            &FrameClock::default(),
+            &mut output,
+            2,
+            48_000,
+            BlockTiming::default(),
+        );
+        assert_eq!(probe.0, Some((None, 0, 0, 0, 0)));
+    }
 
     #[test]
     fn rebuild_reason_round_trips_and_truncates() {
