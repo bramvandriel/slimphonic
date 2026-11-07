@@ -4,10 +4,6 @@
 //! `jack_client_real_time_priority`) are deliberately not bound: pipewire-jack reports success
 //! from them while nothing changed.
 
-// The table is bound whole ahead of the units that call it (ports and the process callback
-// arrive with J1b1, connections with J1c1).
-#![allow(dead_code)]
-
 use std::ffi::{c_char, c_int, c_ulong, c_void};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::PathBuf;
@@ -21,17 +17,25 @@ pub type jack_nframes_t = u32;
 pub const JACK_NO_START_SERVER: c_int = 0x01;
 pub const JACK_USE_EXACT_NAME: c_int = 0x02;
 
+#[allow(dead_code)] // the ABI's full set
 pub const JACK_FAILURE: c_int = 0x01;
 pub const JACK_NAME_NOT_UNIQUE: c_int = 0x02;
+#[allow(dead_code)] // the ABI's full set
 pub const JACK_SERVER_STARTED: c_int = 0x04;
+#[allow(dead_code)] // the ABI's full set
 pub const JACK_SERVER_FAILED: c_int = 0x08;
 
+#[allow(dead_code)] // the ABI's full set
 pub const PORT_IS_INPUT: c_ulong = 0x01;
 pub const PORT_IS_OUTPUT: c_ulong = 0x02;
+#[allow(dead_code)] // the ABI's full set
 pub const PORT_IS_PHYSICAL: c_ulong = 0x04;
+#[allow(dead_code)] // the ABI's full set
 pub const PORT_CAN_MONITOR: c_ulong = 0x08;
+#[allow(dead_code)] // the ABI's full set
 pub const PORT_IS_TERMINAL: c_ulong = 0x10;
 
+#[allow(dead_code)] // the ABI's full set
 pub const LATENCY_CAPTURE: c_int = 0;
 pub const LATENCY_PLAYBACK: c_int = 1;
 
@@ -50,6 +54,8 @@ type ProcessCb = extern "C" fn(jack_nframes_t, *mut c_void) -> c_int;
 
 /// Every function pointer, resolved once. The first block is required; the last two may be
 /// missing from an older or alternative libjack.
+// Bound whole; connections and queries arrive with J1c1.
+#[allow(dead_code)]
 #[derive(Clone, Copy)]
 pub struct JackFns {
     pub client_open: unsafe extern "C" fn(*const c_char, c_int, *mut c_int, ...) -> JackClient,

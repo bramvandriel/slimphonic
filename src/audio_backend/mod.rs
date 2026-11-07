@@ -434,7 +434,8 @@ pub fn default_backend() -> Result<Box<dyn AudioBackend>, String> {
         Choice::Auto | Choice::Cpal => vec![Box::new(cpal::CpalBackend::new())],
         #[cfg(target_os = "linux")]
         Choice::Jack => vec![Box::new(
-            jack::JackBackend::new().map_err(|e| format!("SLIMPHONIC_BACKEND=jack: {e}"))?,
+            jack::JackBackend::new(jack::ClientKind::for_process(), true)
+                .map_err(|e| format!("SLIMPHONIC_BACKEND=jack: {e}"))?,
         )],
         #[cfg(not(target_os = "linux"))]
         Choice::Jack => return Err("SLIMPHONIC_BACKEND=jack: JACK is Linux only".to_string()),

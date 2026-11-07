@@ -113,7 +113,7 @@ impl AudioBackend for CpalBackend {
         // Priority escalation happens on the helper thread; here it's one
         // syscall and a channel send.
         let (tid_tx, tid_rx) = std::sync::mpsc::channel::<i32>();
-        raise_audio_thread_priority_async(tid_rx);
+        raise_audio_thread_priority_async(tid_rx, None);
         // The previous callback's output timestamp and frame count, for xrun
         // detection. Fresh per stream, so the first callback after a rebuild
         // is never compared against the old stream's.

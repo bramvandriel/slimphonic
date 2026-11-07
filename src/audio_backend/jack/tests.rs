@@ -124,7 +124,7 @@ fn a_probe_collision_is_not_retried_and_other_failures_err() {
     assert!(r.unwrap_err().contains("Slimphonic"));
 }
 
-fn live_enabled() -> bool {
+pub(super) fn live_enabled() -> bool {
     std::env::var("SLIMPHONIC_JACK_LIVE").is_ok_and(|v| v == "1")
 }
 
@@ -152,7 +152,7 @@ fn live_devices_lists_the_server() {
     if !live_enabled() {
         return;
     }
-    let backend = JackBackend::new().expect("starts");
+    let backend = JackBackend::new(ClientKind::Probe, false).expect("starts");
     let devices = backend.devices().expect("lists");
     println!(
         "[jack live] devices {devices:?} report {:?}",
@@ -162,4 +162,155 @@ fn live_devices_lists_the_server() {
     assert_eq!(devices[0].rates, vec![devices[0].preferred_rate]);
     let report = backend.report();
     assert!(report.library_path.is_some() && report.server.is_some());
+}
+
+mod process_body {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::mpsc::channel;
+    use std::sync::Arc;
+
+    use crate::audio_backend::jack::callbacks::{
+        deadline_from_cycle_times as deadline_of, deinterleave, on_buffer_size, output_latency_ns,
+        render_cycle,
+    };
+    use crate::audio_backend::jack::stream::{AudioSide, Shared, MAX_BLOCK_FRAMES, OUT_CHANNELS};
+    use crate::audio_backend::{DuplexBlock, FrameClock, Process, StreamEvents};
+
+    #[derive(Default)]
+    struct Events {
+        xruns: AtomicU64,
+        shutdowns: AtomicU64,
+    }
+
+    impl StreamEvents for Events {
+        fn xrun(&self) {
+            self.xruns.fetch_add(1, Ordering::Relaxed);
+        }
+        fn stream_error(&self, _message: &str) {}
+        fn shutdown(&self, _reason: &str) {
+            self.shutdowns.fetch_add(1, Ordering::Relaxed);
+        }
+        fn reset_requested(&self, _reason: &str) {}
+        fn latency_changed(&self) {}
+    }
+
+    /// Writes the frame number into both channels.
+    struct Ramp;
+    impl Process for Ramp {
+        fn process(&mut self, block: &mut DuplexBlock<'_>) {
+            for (i, frame) in block
+                .output
+                .chunks_exact_mut(block.out_channels)
+                .enumerate()
+            {
+                frame.fill((block.first_frame + i as u64) as f32);
+            }
+        }
+    }
+
+    struct Panics;
+    impl Process for Panics {
+        fn process(&mut self, _block: &mut DuplexBlock<'_>) {
+            panic!("a plugin blew up");
+        }
+    }
+
+    fn rig(process: Box<dyn Process>) -> (AudioSide, Shared, Arc<Events>) {
+        let events = Arc::new(Events::default());
+        let (tid_tx, _rx) = channel();
+        let audio = AudioSide {
+            process,
+            interleaved: vec![0.0; MAX_BLOCK_FRAMES * OUT_CHANNELS],
+            tid_sent: true,
+            tid_tx,
+        };
+        let shared = Shared::new(Arc::new(FrameClock::default()), events.clone(), 48_000);
+        (audio, shared, events)
+    }
+
+    #[test]
+    fn deinterleave_round_trips_bit_for_bit() {
+        let source: Vec<f32> = (0..64u32)
+            .map(|i| f32::from_bits(0x3f00_0000 + i * 977))
+            .collect();
+        let (mut left, mut right) = (vec![0.0; 32], vec![0.0; 32]);
+        deinterleave(&source, &mut left, &mut right);
+        let back: Vec<f32> = left
+            .iter()
+            .zip(&right)
+            .flat_map(|(l, r)| [*l, *r])
+            .collect();
+        assert_eq!(
+            back.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+            source.iter().map(|v| v.to_bits()).collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn output_latency_ns_from_frames() {
+        assert_eq!(output_latency_ns(480, 48_000), 10_000_000);
+        assert_eq!(output_latency_ns(0, 48_000), 0);
+    }
+
+    #[test]
+    fn deadline_from_cycle_times() {
+        assert_eq!(deadline_of(0, 1_234_567), Some(1_234_567_000));
+        assert_eq!(deadline_of(-1, 1_234_567), None);
+        assert_eq!(deadline_of(0, 0), None);
+    }
+
+    #[test]
+    fn a_block_is_rendered_into_both_ports_and_stamps_the_clock() {
+        let (mut audio, shared, _) = rig(Box::new(Ramp));
+        let (mut left, mut right) = (vec![9.0; 4], vec![9.0; 4]);
+        render_cycle(&mut audio, &shared, &mut left, &mut right, 1, None);
+        render_cycle(&mut audio, &shared, &mut left, &mut right, 2, None);
+        assert_eq!((left, right), (vec![4., 5., 6., 7.], vec![4., 5., 6., 7.]));
+    }
+
+    #[test]
+    fn a_panicking_process_body_writes_silence_and_asks_for_a_rebuild() {
+        let (mut audio, shared, events) = rig(Box::new(Panics));
+        let (mut left, mut right) = (vec![1.0; 256], vec![1.0; 256]);
+        render_cycle(&mut audio, &shared, &mut left, &mut right, 1, None);
+        assert!(left.iter().chain(&right).all(|v| *v == 0.0));
+        assert_eq!(events.shutdowns.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn nframes_8193_counts_a_refusal_and_writes_silence() {
+        let (mut audio, shared, events) = rig(Box::new(Ramp));
+        let n = MAX_BLOCK_FRAMES + 1;
+        let (mut left, mut right) = (vec![1.0; n], vec![1.0; n]);
+        render_cycle(&mut audio, &shared, &mut left, &mut right, 1, None);
+        assert!(left.iter().chain(&right).all(|v| *v == 0.0));
+        assert_eq!(shared.refused_blocks.load(Ordering::Relaxed), 1);
+        assert_eq!(shared.clock.frames(), 0, "a refused block is not rendered");
+        assert_eq!(events.shutdowns.load(Ordering::Relaxed), 0);
+        // The largest block is still rendered.
+        let n = MAX_BLOCK_FRAMES;
+        let (mut left, mut right) = (vec![1.0; n], vec![1.0; n]);
+        render_cycle(&mut audio, &shared, &mut left, &mut right, 1, None);
+        assert_eq!(left[n - 1], (n - 1) as f32);
+    }
+
+    #[test]
+    fn the_buffer_size_callback_sets_observed_frames() {
+        let (_, shared, _) = rig(Box::new(Ramp));
+        assert_eq!(shared.observed(), None);
+        on_buffer_size(&shared, 256);
+        assert_eq!(shared.observed(), Some(256));
+    }
+
+    #[test]
+    fn the_process_body_does_not_allocate() {
+        let (mut audio, shared, _) = rig(Box::new(Ramp));
+        let (mut left, mut right) = (vec![0.0; 1024], vec![0.0; 1024]);
+        render_cycle(&mut audio, &shared, &mut left, &mut right, 1, Some(5));
+        let before = alloc_counter::thread_alloc_count();
+        for _ in 0..50 {
+            render_cycle(&mut audio, &shared, &mut left, &mut right, 1, Some(5));
+        }
+        assert_eq!(alloc_counter::thread_alloc_count() - before, 0);
+    }
 }

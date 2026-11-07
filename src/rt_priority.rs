@@ -4,7 +4,7 @@
 
 use crate::lock::LockIgnorePoison;
 use crate::platform::rt::{
-    already_realtime, current_thread_id, pipewire_data_loop_tids_of_process,
+    already_realtime, current_thread_id, pipewire_data_loop_tids_of_process, reapply_rttime_limit,
     request_and_verify_unguarded, RtOutcome, RT_TIME_EXCEEDED,
 };
 use std::sync::atomic::Ordering;
@@ -233,15 +233,30 @@ pub(crate) fn keep_or_raise_current_thread_priority(
     role: RtRole,
     exact: Option<u32>,
 ) -> RtRegistration {
-    let tid = current_thread_id();
+    keep_or_raise_thread_priority(current_thread_id(), role, exact)
+}
+
+/// `keep_or_raise_current_thread_priority` for any thread of this process.
+pub(crate) fn keep_or_raise_thread_priority(
+    tid: i32,
+    role: RtRole,
+    exact: Option<u32>,
+) -> RtRegistration {
+    let outcome = found_or_raised(tid, role, exact);
+    RtRegistration { role, tid, outcome }
+}
+
+/// The thread's outcome, recorded in the registry: as found when it is real-time already (at
+/// `exact` when one is asked), else after a raise.
+fn found_or_raised(tid: i32, role: RtRole, exact: Option<u32>) -> RtOutcome {
     let found = already_realtime(tid)
         .filter(|outcome| exact.is_none_or(|p| outcome.priority() == Some(p as i32)));
     match found {
         Some(outcome) => {
             RT_STATUS.lock_ignore_poison().record(role, tid, &outcome);
-            RtRegistration { role, tid, outcome }
+            outcome
         }
-        None => raise_current_thread_priority(role, exact),
+        None => raise_thread_priority_sync(tid, role, exact),
     }
 }
 
@@ -251,12 +266,28 @@ pub(crate) fn keep_or_raise_current_thread_priority(
 /// latency, so it must not run inside a callback. The tiers are
 /// `platform::rt`'s (`SCHED_FIFO`, RealtimeKit real-time, RealtimeKit
 /// nice); all failing is fine, `SCHED_OTHER` works with less headroom.
-pub(crate) fn raise_audio_thread_priority_async(tid_rx: std::sync::mpsc::Receiver<i32>) {
+///
+/// A thread already real-time is kept, not asked again. With a `priority_hint` (a backend
+/// whose helper workers must match its callback: JACK) the settled priority is stored into it
+/// (0 when not real-time) and `RLIMIT_RTTIME` is put back, since the library may have
+/// overwritten it. The callback's own thread is never raised a second time as a backend data
+/// loop.
+pub(crate) fn raise_audio_thread_priority_async(
+    tid_rx: std::sync::mpsc::Receiver<i32>,
+    priority_hint: Option<std::sync::Arc<std::sync::atomic::AtomicU32>>,
+) {
     std::thread::spawn(move || {
         let Ok(tid) = tid_rx.recv() else { return };
-        raise_thread_priority_sync(tid, RtRole::AudioCallback, None);
+        let outcome = found_or_raised(tid, RtRole::AudioCallback, None);
+        if let Some(hint) = priority_hint {
+            hint.store(
+                outcome.priority().map_or(0, |p| p as u32),
+                Ordering::Relaxed,
+            );
+            reapply_rttime_limit();
+        }
         // The stream is running by now, so the backend's threads exist.
-        raise_pipewire_data_loops();
+        raise_pipewire_data_loops(Some(tid));
     });
 }
 
@@ -267,21 +298,20 @@ pub(crate) fn raise_audio_thread_priority_async(tid_rx: std::sync::mpsc::Receive
 /// ("Could not get pidns") and the thread stays `SCHED_OTHER`, which
 /// alone caused ~100 xruns in 30 s under load. One already real-time is
 /// recorded as found, without another RealtimeKit request.
-fn raise_pipewire_data_loops() {
-    raise_data_loops_with(
-        &pipewire_data_loop_tids_of_process(),
-        |tid| match already_realtime(tid) {
-            Some(outcome) => {
-                let priority = outcome.priority().unwrap_or(0);
-                eprintln!(
-                    "{}: already real-time (priority {priority})",
-                    RtRole::BackendThread.label()
-                );
-                outcome
-            }
-            None => raise_thread_priority_unrecorded(tid, RtRole::BackendThread, None),
-        },
-    );
+fn raise_pipewire_data_loops(skip: Option<i32>) {
+    let mut tids = pipewire_data_loop_tids_of_process();
+    tids.retain(|tid| Some(*tid) != skip);
+    raise_data_loops_with(&tids, |tid| match already_realtime(tid) {
+        Some(outcome) => {
+            let priority = outcome.priority().unwrap_or(0);
+            eprintln!(
+                "{}: already real-time (priority {priority})",
+                RtRole::BackendThread.label()
+            );
+            outcome
+        }
+        None => raise_thread_priority_unrecorded(tid, RtRole::BackendThread, None),
+    });
 }
 
 /// Gets each thread's outcome, then stores the worst once: the mixer's
@@ -336,6 +366,16 @@ fn raise_thread_priority_unrecorded(tid: i32, role: RtRole, exact: Option<u32>) 
     outcome
 }
 
+/// Set by a live test that needs the real raise (JACK's, which runs on a server's thread).
+static REALTIME_ALLOWED_IN_TEST: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// Test hook: lets the next raises through to the OS. Only for an ignored live test, run alone.
+#[cfg(test)]
+pub(crate) fn allow_realtime_in_this_test_run() {
+    REALTIME_ALLOWED_IN_TEST.store(true, Ordering::Relaxed);
+}
+
 /// Why priority requests are skipped entirely, if they are:
 /// - in a test build: the `thread_pool` tests (and any test loading a
 ///   plugin that uses `clap.thread-pool`) spawn many workers, and one
@@ -347,7 +387,7 @@ fn raise_thread_priority_unrecorded(tid: i32, role: RtRole, exact: Option<u32>) 
 ///   (read once), so the "not real-time" warning path can be tried on a
 ///   machine where real-time works.
 fn realtime_disabled() -> Option<&'static str> {
-    if cfg!(test) {
+    if cfg!(test) && !REALTIME_ALLOWED_IN_TEST.load(Ordering::Relaxed) {
         return Some("test build");
     }
     static DISABLED_BY_ENV: std::sync::OnceLock<bool> = std::sync::OnceLock::new();

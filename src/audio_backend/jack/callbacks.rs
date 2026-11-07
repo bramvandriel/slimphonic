@@ -1,0 +1,257 @@
+//! The eight functions JACK calls, as one-line `extern "C"` trampolines over safe Rust
+//! functions on slices and atomics. Every trampoline runs under `api::guard`: a panic must not
+//! unwind into C. A panic anywhere asks for a rebuild through `StreamEvents::shutdown`, which
+//! never allocates.
+
+use std::ffi::{c_int, c_void};
+use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::sync::atomic::Ordering;
+
+use super::api::{self, jack_latency_range_t, LATENCY_PLAYBACK};
+use super::client::Client;
+use super::stream::{AudioSide, ProcessState, Shared, MAX_BLOCK_FRAMES, OUT_CHANNELS};
+use crate::audio_backend::{frames_to_ns, run_block, BlockTiming};
+use crate::platform::rt::current_thread_id;
+use crate::rt_priority::enable_flush_denormals;
+
+const PANICKED: &str = "jack callback panicked";
+
+/// Sets all eight callbacks; before `activate`.
+pub fn install(client: &Client, state: *mut ProcessState) -> Result<(), String> {
+    let f = &client.api().fns;
+    let (h, arg) = (client.handle(), state.cast::<c_void>());
+    let check = |what: &str, code: c_int| match code {
+        0 => Ok(()),
+        _ => Err(format!("JACK: could not set the {what} callback ({code})")),
+    };
+    // SAFETY: each trampoline has the C signature its setter documents; `arg` outlives the
+    // client (`JackStream::drop` closes the client first).
+    unsafe {
+        check("process", (f.set_process_callback)(h, process_cb, arg))?;
+        check(
+            "buffer size",
+            (f.set_buffer_size_callback)(h, buffer_size_cb, arg),
+        )?;
+        check(
+            "sample rate",
+            (f.set_sample_rate_callback)(h, sample_rate_cb, arg),
+        )?;
+        check("xrun", (f.set_xrun_callback)(h, xrun_cb, arg))?;
+        (f.on_shutdown)(h, shutdown_cb, arg);
+        check("latency", (f.set_latency_callback)(h, latency_cb, arg))?;
+        check(
+            "port registration",
+            (f.set_port_registration_callback)(h, port_registration_cb, arg),
+        )?;
+        check(
+            "freewheel",
+            (f.set_freewheel_callback)(h, freewheel_cb, arg),
+        )?;
+    }
+    Ok(())
+}
+
+/// Runs `body` on the state behind `arg` under the panic guard; a panic is reported to the
+/// engine and answered with 0.
+fn with_state(arg: *mut c_void, body: impl FnOnce(&ProcessState) -> c_int) -> c_int {
+    if arg.is_null() {
+        return 0;
+    }
+    // SAFETY: `arg` is the pointer `install` was given, alive until the client closed.
+    let state = unsafe { &*arg.cast::<ProcessState>() };
+    match api::guard(None, || Some(body(state))) {
+        Some(code) => code,
+        None => {
+            state.shared.events.shutdown(PANICKED);
+            0
+        }
+    }
+}
+
+extern "C" fn process_cb(nframes: u32, arg: *mut c_void) -> c_int {
+    with_state(arg, |s| process_cycle(s, nframes))
+}
+
+extern "C" fn buffer_size_cb(nframes: u32, arg: *mut c_void) -> c_int {
+    with_state(arg, |s| {
+        on_buffer_size(&s.shared, nframes);
+        0
+    })
+}
+
+/// The quantum the server announced (the first value after `activate`; before it, 0).
+pub fn on_buffer_size(shared: &Shared, nframes: u32) {
+    shared.observed_frames.store(nframes, Ordering::Relaxed);
+}
+
+extern "C" fn sample_rate_cb(rate: u32, arg: *mut c_void) -> c_int {
+    with_state(arg, |s| {
+        s.shared.announced_rate.store(rate, Ordering::Relaxed);
+        0
+    })
+}
+
+extern "C" fn xrun_cb(arg: *mut c_void) -> c_int {
+    with_state(arg, |s| {
+        s.shared.events.xrun();
+        0
+    })
+}
+
+extern "C" fn shutdown_cb(arg: *mut c_void) {
+    with_state(arg, |s| {
+        s.shared.server_shut_down.store(true, Ordering::Release);
+        0
+    });
+}
+
+extern "C" fn latency_cb(mode: c_int, arg: *mut c_void) {
+    with_state(arg, |s| {
+        if mode == LATENCY_PLAYBACK {
+            let mut range = jack_latency_range_t::default();
+            // SAFETY: our own port, a valid out-pointer.
+            unsafe { (s.api.fns.port_get_latency_range)(s.ports[0], LATENCY_PLAYBACK, &mut range) };
+            s.shared
+                .output_latency_frames
+                .store(range.max, Ordering::Relaxed);
+            s.shared.events.latency_changed();
+        }
+        0
+    });
+}
+
+extern "C" fn port_registration_cb(_port: u32, _registered: c_int, arg: *mut c_void) {
+    with_state(arg, |s| {
+        s.shared.port_registrations.fetch_add(1, Ordering::Relaxed);
+        0
+    });
+}
+
+extern "C" fn freewheel_cb(starting: c_int, arg: *mut c_void) {
+    with_state(arg, |s| {
+        s.shared
+            .freewheeling
+            .store(starting != 0, Ordering::Relaxed);
+        0
+    });
+}
+
+/// One cycle on the process thread: the port buffers, the deadline, then `render_cycle`.
+fn process_cycle(state: &ProcessState, nframes: u32) -> c_int {
+    let callback_ns = crate::live_events::now_ns();
+    // SAFETY: this is the process callback.
+    let audio = unsafe { state.audio() };
+    if !audio.tid_sent {
+        let _ = audio.tid_tx.send(current_thread_id());
+        audio.tid_sent = true;
+        enable_flush_denormals();
+    }
+    let fns = &state.api.fns;
+    // SAFETY: valid for this cycle only, so asked for again every cycle.
+    let (left, right) = unsafe {
+        (
+            (fns.port_get_buffer)(state.ports[0], nframes).cast::<f32>(),
+            (fns.port_get_buffer)(state.ports[1], nframes).cast::<f32>(),
+        )
+    };
+    if left.is_null() || right.is_null() {
+        return 0;
+    }
+    let deadline_ns = fns.get_cycle_times.and_then(|get| {
+        let (mut frames, mut current, mut next, mut period) = (0u32, 0u64, 0u64, 0f32);
+        // SAFETY: valid out-pointers; called from the process thread.
+        let status = unsafe {
+            get(
+                state.client,
+                &mut frames,
+                &mut current,
+                &mut next,
+                &mut period,
+            )
+        };
+        deadline_from_cycle_times(status, next)
+    });
+    // SAFETY: JACK guarantees `nframes` samples in each port buffer for this cycle, and the
+    // two ports have separate buffers.
+    let (left, right) = unsafe {
+        (
+            std::slice::from_raw_parts_mut(left, nframes as usize),
+            std::slice::from_raw_parts_mut(right, nframes as usize),
+        )
+    };
+    render_cycle(audio, &state.shared, left, right, callback_ns, deadline_ns);
+    0
+}
+
+/// The next process cycle's start, from `jack_get_cycle_times`' status and `next_usecs`
+/// (`CLOCK_MONOTONIC` microseconds), in the nanoseconds of `platform::clock::now_ns`.
+pub fn deadline_from_cycle_times(status: c_int, next_usecs: u64) -> Option<u64> {
+    (status == 0 && next_usecs != 0).then(|| next_usecs.saturating_mul(1000))
+}
+
+/// The output latency the block is told, from the latency callback's frames.
+pub fn output_latency_ns(frames: u32, sample_rate: u32) -> u64 {
+    frames_to_ns(u64::from(frames), sample_rate).max(0) as u64
+}
+
+/// Renders one block into the two port buffers (`left.len()` frames). A quantum past
+/// `MAX_BLOCK_FRAMES` is refused with silence; a panic in the engine's block becomes silence
+/// and a rebuild request. No allocation.
+pub fn render_cycle(
+    audio: &mut AudioSide,
+    shared: &Shared,
+    left: &mut [f32],
+    right: &mut [f32],
+    callback_ns: u64,
+    deadline_ns: Option<u64>,
+) {
+    let frames = left.len().min(right.len());
+    if frames > MAX_BLOCK_FRAMES {
+        left.fill(0.0);
+        right.fill(0.0);
+        shared.refused_blocks.fetch_add(1, Ordering::Relaxed);
+        return;
+    }
+    let timing = BlockTiming {
+        callback_ns,
+        output_latency_ns: output_latency_ns(
+            shared.output_latency_frames.load(Ordering::Relaxed),
+            shared.sample_rate,
+        ),
+        device_buffer_frames: shared.observed_frames.load(Ordering::Relaxed),
+        deadline_ns,
+        capture_ns: 0,
+    };
+    let AudioSide {
+        process,
+        interleaved,
+        ..
+    } = audio;
+    let block = &mut interleaved[..frames * OUT_CHANNELS];
+    let rendered = catch_unwind(AssertUnwindSafe(|| {
+        run_block(
+            &mut **process,
+            &shared.clock,
+            block,
+            OUT_CHANNELS,
+            shared.sample_rate,
+            timing,
+        );
+    }));
+    if rendered.is_err() {
+        left.fill(0.0);
+        right.fill(0.0);
+        shared.events.shutdown(PANICKED);
+        return;
+    }
+    deinterleave(block, left, right);
+}
+
+/// Splits interleaved stereo into the two port buffers.
+pub fn deinterleave(interleaved: &[f32], left: &mut [f32], right: &mut [f32]) {
+    let (pairs, _) = interleaved.as_chunks::<OUT_CHANNELS>();
+    for ((pair, l), r) in pairs.iter().zip(left.iter_mut()).zip(right.iter_mut()) {
+        *l = pair[0];
+        *r = pair[1];
+    }
+}

@@ -1,9 +1,10 @@
 //! One open JACK client: its name rule, the open decision and the plain reads.
 
-use std::ffi::{c_char, c_int, CStr, CString};
+use std::ffi::{c_char, c_int, c_ulong, CStr, CString};
 
 use super::api::{
-    self, JackApi, JackClient, JACK_NAME_NOT_UNIQUE, JACK_NO_START_SERVER, JACK_USE_EXACT_NAME,
+    self, JackApi, JackClient, JackPort, AUDIO_PORT_TYPE, JACK_NAME_NOT_UNIQUE,
+    JACK_NO_START_SERVER, JACK_USE_EXACT_NAME,
 };
 
 /// Who is opening the client; decides its name.
@@ -77,7 +78,6 @@ pub struct Client {
     api: &'static JackApi,
     handle: JackClient,
     /// An `App` open had to give up exact naming.
-    #[allow(dead_code)] // the stream open (J1b1) reports it
     pub name_fallback: bool,
 }
 
@@ -98,7 +98,6 @@ impl Client {
         })
     }
 
-    #[allow(dead_code)] // used by the live test; J1b1 takes the table from here
     pub fn api(&self) -> &'static JackApi {
         self.api
     }
@@ -106,6 +105,43 @@ impl Client {
     pub fn sample_rate(&self) -> u32 {
         // SAFETY: `handle` is open until drop.
         unsafe { (self.api.fns.get_sample_rate)(self.handle) }
+    }
+
+    pub fn handle(&self) -> JackClient {
+        self.handle
+    }
+
+    /// Registers one audio port of this client; `flags` is `PORT_IS_INPUT` or `PORT_IS_OUTPUT`.
+    pub fn register_port(&self, name: &str, flags: c_ulong) -> Result<JackPort, String> {
+        let c_name = CString::new(name).expect("port names have no NUL");
+        let c_type = CString::new(AUDIO_PORT_TYPE).expect("no NUL");
+        // SAFETY: `handle` is open; both strings outlive the call.
+        let port = unsafe {
+            (self.api.fns.port_register)(self.handle, c_name.as_ptr(), c_type.as_ptr(), flags, 0)
+        };
+        if port.is_null() {
+            Err(format!("JACK: could not register port \"{name}\""))
+        } else {
+            Ok(port)
+        }
+    }
+
+    /// Starts the callbacks.
+    pub fn activate(&self) -> Result<(), String> {
+        // SAFETY: as above.
+        match unsafe { (self.api.fns.activate)(self.handle) } {
+            0 => Ok(()),
+            code => Err(format!("JACK: activate failed ({code})")),
+        }
+    }
+
+    /// Stops the callbacks; none runs after it returns.
+    pub fn deactivate(&self) -> Result<(), String> {
+        // SAFETY: as above.
+        match unsafe { (self.api.fns.deactivate)(self.handle) } {
+            0 => Ok(()),
+            code => Err(format!("JACK: deactivate failed ({code})")),
+        }
     }
 
     /// The quantum. Before the buffer-size callback has run after `activate` it can read 0 or

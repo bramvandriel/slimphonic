@@ -1,0 +1,234 @@
+//! Live tests against a running JACK server (`SLIMPHONIC_JACK_LIVE=1`, `--ignored`). Our output
+//! ports are linked to nothing but a referee client inside the test process: silent.
+
+use std::ffi::{c_void, CString};
+use std::sync::atomic::{AtomicI32, AtomicU32, AtomicUsize, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
+
+use super::api::{JackApi, JackPort, PORT_IS_INPUT};
+use super::client::{Client, ClientKind};
+use super::tests::live_enabled;
+use super::JackBackend;
+use crate::audio_backend::fake::CountingEvents;
+use crate::audio_backend::{AudioStream, DuplexBlock, FrameClock, Process, StreamCallbacks};
+use crate::platform::rt::{already_realtime, current_thread_id, rttime_limits_now};
+
+/// Writes `(frame + 1) / 2^24` into both channels (exact in f32 for 16 million frames) and
+/// remembers the thread it runs on.
+struct RampOut {
+    tid: Arc<AtomicI32>,
+}
+
+impl Process for RampOut {
+    fn process(&mut self, block: &mut DuplexBlock<'_>) {
+        self.tid.store(current_thread_id(), Ordering::Relaxed);
+        for (i, frame) in block
+            .output
+            .chunks_exact_mut(block.out_channels)
+            .enumerate()
+        {
+            frame.fill((block.first_frame + i as u64 + 1) as f32 / 16_777_216.0);
+        }
+    }
+}
+
+/// A second client with two input ports that records what reaches them.
+struct Referee {
+    // Dropped (closed) before `state`, which its callback uses.
+    client: Option<Client>,
+    state: Box<RefereeState>,
+}
+
+struct RefereeState {
+    api: &'static JackApi,
+    ports: [JackPort; 2],
+    recording: [Vec<AtomicU32>; 2],
+    written: AtomicUsize,
+    last_nframes: AtomicU32,
+}
+
+extern "C" fn referee_process(nframes: u32, arg: *mut c_void) -> i32 {
+    // SAFETY: the state outlives the client (`Referee`'s field order).
+    let r = unsafe { &*arg.cast::<RefereeState>() };
+    let start = r.written.load(Ordering::Relaxed);
+    for (port, rec) in r.ports.iter().zip(&r.recording) {
+        // SAFETY: valid for `nframes` samples this cycle.
+        let buf = unsafe { (r.api.fns.port_get_buffer)(*port, nframes) }.cast::<f32>();
+        if buf.is_null() {
+            continue;
+        }
+        let input = unsafe { std::slice::from_raw_parts(buf, nframes as usize) };
+        for (slot, v) in rec.iter().skip(start).zip(input) {
+            slot.store(v.to_bits(), Ordering::Relaxed);
+        }
+    }
+    let cap = r.recording[0].len();
+    r.written
+        .store((start + nframes as usize).min(cap), Ordering::Release);
+    r.last_nframes.store(nframes, Ordering::Relaxed);
+    0
+}
+
+impl Referee {
+    fn start(rate: u32) -> Referee {
+        let client = Client::open(ClientKind::Probe).expect("referee opens");
+        let ports = [
+            client.register_port("in_1", PORT_IS_INPUT).expect("port"),
+            client.register_port("in_2", PORT_IS_INPUT).expect("port"),
+        ];
+        let cap = rate as usize * 10;
+        let state = Box::new(RefereeState {
+            api: client.api(),
+            ports,
+            recording: std::array::from_fn(|_| (0..cap).map(|_| AtomicU32::new(0)).collect()),
+            written: AtomicUsize::new(0),
+            last_nframes: AtomicU32::new(0),
+        });
+        let arg = (&*state as *const RefereeState).cast_mut().cast::<c_void>();
+        // SAFETY: the callback has the documented signature; `arg` outlives the client.
+        let code = unsafe {
+            (client.api().fns.set_process_callback)(client.handle(), referee_process, arg)
+        };
+        assert_eq!(code, 0);
+        client.activate().expect("referee activates");
+        Referee {
+            client: Some(client),
+            state,
+        }
+    }
+
+    fn client(&self) -> &Client {
+        self.client.as_ref().expect("open")
+    }
+
+    fn connect_from(&self, source: &str, channel: usize) {
+        let from = CString::new(format!("{source}:out_{}", channel + 1)).unwrap();
+        let to = CString::new(format!("{}:in_{}", self.client().name(), channel + 1)).unwrap();
+        // The server learns of a new port a moment after the call that made it.
+        let mut code = -1;
+        for _ in 0..100 {
+            // SAFETY: both strings outlive the call.
+            code = unsafe {
+                (self.client().api().fns.connect)(
+                    self.client().handle(),
+                    from.as_ptr(),
+                    to.as_ptr(),
+                )
+            };
+            if code == 0 {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert_eq!(code, 0, "connect {from:?} -> {to:?}");
+    }
+
+    fn recorded(&self, channel: usize, n: usize) -> Vec<f32> {
+        self.state.recording[channel][..n]
+            .iter()
+            .map(|v| f32::from_bits(v.load(Ordering::Relaxed)))
+            .collect()
+    }
+}
+
+impl Drop for Referee {
+    fn drop(&mut self) {
+        drop(self.client.take());
+    }
+}
+
+fn open_ramp(
+    backend: &mut JackBackend,
+    events: Arc<CountingEvents>,
+    clock: Arc<FrameClock>,
+    tid: Arc<AtomicI32>,
+) -> super::stream::JackStream {
+    backend
+        .open_jack(StreamCallbacks {
+            make_process: Box::new(move |_| Box::new(RampOut { tid })),
+            events,
+            clock,
+        })
+        .expect("opens")
+}
+
+#[test]
+#[ignore = "needs a JACK server; SLIMPHONIC_JACK_LIVE=1"]
+fn live_sound_out_reaches_a_referee_client_bit_for_bit() {
+    if !live_enabled() {
+        return;
+    }
+    crate::rt_priority::allow_realtime_in_this_test_run();
+    crate::platform::rt::init_process_limits();
+    let mut backend = JackBackend::new(ClientKind::Smoke, false).expect("starts");
+    let events = Arc::new(CountingEvents::default());
+    let clock = Arc::new(FrameClock::default());
+    let tid = Arc::new(AtomicI32::new(0));
+    let mut stream = open_ramp(&mut backend, events.clone(), clock.clone(), tid.clone());
+    let rate = stream.format().sample_rate;
+    let referee = Referee::start(rate);
+    // pipewire-jack links only the ports of an active client (EINVAL before); the ramp then
+    // starts a few cycles in, which the continuity check below allows for.
+    stream.start().expect("starts");
+    for channel in 0..2 {
+        referee.connect_from(&stream.client_name(), channel);
+    }
+    std::thread::sleep(Duration::from_secs(5));
+
+    let n = referee.state.written.load(Ordering::Acquire);
+    let (left, right) = (referee.recorded(0, n), referee.recorded(1, n));
+    let first = left.iter().position(|v| *v != 0.0).expect("sound arrived");
+    let k0 = (left[first] * 16_777_216.0) as u64;
+    for (k, (l, r)) in left[first..].iter().zip(&right[first..]).enumerate() {
+        let want = (k0 + k as u64) as f32 / 16_777_216.0;
+        assert_eq!(l.to_bits(), want.to_bits(), "left gap or repeat at {k}");
+        assert_eq!(r.to_bits(), want.to_bits(), "right differs at {k}");
+    }
+    assert!(
+        n - first > rate as usize * 3,
+        "only {} frames heard",
+        n - first
+    );
+
+    let quantum = referee.state.last_nframes.load(Ordering::Relaxed);
+    assert_eq!(stream.observed_block_frames(), Some(quantum));
+    let xruns = events.xruns.load(Ordering::Relaxed);
+    assert_eq!(xruns, 0);
+    let outcome = already_realtime(tid.load(Ordering::Relaxed)).expect("the callback is real-time");
+    let priority = outcome.priority().expect("a priority");
+    assert!(priority <= 20, "priority {priority}");
+    let (soft, hard) = rttime_limits_now().expect("limits readable");
+    assert!(soft < hard, "RLIMIT_RTTIME soft {soft} hard {hard}");
+    println!(
+        "[jack live] quantum {quantum} rate {rate} first ramp frame {k0} policy {} priority {priority} hint {:?} rttime {soft}/{hard} us xruns={xruns}",
+        outcome.describe(),
+        stream.worker_context().kind,
+    );
+    stream.stop().expect("stops");
+}
+
+#[test]
+#[ignore = "needs a JACK server; SLIMPHONIC_JACK_LIVE=1"]
+fn live_an_unlinked_client_gets_cycles() {
+    if !live_enabled() {
+        return;
+    }
+    let mut backend = JackBackend::new(ClientKind::Smoke, false).expect("starts");
+    let clock = Arc::new(FrameClock::default());
+    let mut stream = open_ramp(
+        &mut backend,
+        Arc::new(CountingEvents::default()),
+        clock.clone(),
+        Arc::new(AtomicI32::new(0)),
+    );
+    let rate = stream.format().sample_rate as u64;
+    stream.start().expect("starts");
+    std::thread::sleep(Duration::from_secs(2));
+    let frames = clock.frames();
+    println!("[jack live] unlinked: {frames} frames in 2 s at {rate} Hz");
+    assert!(
+        (rate * 18 / 10..=rate * 22 / 10).contains(&frames),
+        "{frames} frames"
+    );
+}

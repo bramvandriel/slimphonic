@@ -1,33 +1,48 @@
-//! The JACK backend (pipewire-jack today), loaded by hand from `libjack.so.0`. This unit
-//! carries the library, the client and the server listing; the process callback and ports
-//! arrive with J1b1, so `open` still refuses.
+//! The JACK backend (pipewire-jack today), loaded by hand from `libjack.so.0`: a client with
+//! two output ports whose process callback runs the engine's blocks. Nothing is connected to
+//! a physical port yet (J1c1), so the stream is silent until something links it.
 
+use std::sync::atomic::AtomicU32;
 use std::sync::{Arc, Mutex};
 
 use super::auto::BackendReport;
-use super::{AudioBackend, AudioStream, DeviceInfo, StreamCallbacks, StreamRequest};
+use super::worker_context::{next_generation, WorkerContext, WorkerContextKind};
+use super::{AudioBackend, AudioStream, DeviceInfo, StreamCallbacks, StreamFormat, StreamRequest};
 use crate::audio_input::AudioInputBackend;
 use crate::lock::LockIgnorePoison;
 
 mod api;
+mod callbacks;
 mod client;
+#[cfg(test)]
+mod live_tests;
+mod stream;
 #[cfg(test)]
 mod tests;
 
-use client::{Client, ClientKind};
+use client::Client;
+pub use client::ClientKind;
+use stream::{JackStream, ProcessState, Shared, OUT_CHANNELS};
 
 pub struct JackBackend {
     input: Arc<dyn AudioInputBackend>,
     /// What the last successful open learned about the server, for the report.
     server: Mutex<Option<String>>,
+    /// Who opens the stream's client (decides its name).
+    kind: ClientKind,
+    /// Whether the stream links its ports to the physical outputs. Stored only: J1c1 acts on it.
+    #[allow(dead_code)] // read by J1c1
+    auto_connect: bool,
 }
 
 impl JackBackend {
     /// Loads libjack and proves a client opens; the error is the start-up error the user sees.
-    pub fn new() -> Result<Self, String> {
+    pub fn new(kind: ClientKind, auto_connect: bool) -> Result<Self, String> {
         let backend = Self {
             input: super::cpal::CpalBackend::input_backend(),
             server: Mutex::new(None),
+            kind,
+            auto_connect,
         };
         backend.probe()?;
         Ok(backend)
@@ -46,6 +61,57 @@ impl JackBackend {
     }
 }
 
+impl JackBackend {
+    /// `open`, with the concrete stream (the live tests read its counters).
+    fn open_jack(&mut self, callbacks: StreamCallbacks) -> Result<JackStream, String> {
+        let client = Client::open(self.kind)?;
+        if client.name_fallback {
+            eprintln!(
+                "JACK: the name Slimphonic is taken, running as {}",
+                client.name()
+            );
+        }
+        let rate = client.sample_rate();
+        let format = StreamFormat {
+            sample_rate: rate,
+            out_channels: OUT_CHANNELS,
+            rates: vec![rate],
+            rate_fixed_by_server: true,
+        };
+        let StreamCallbacks {
+            make_process,
+            events,
+            clock,
+        } = callbacks;
+        let process = make_process(&format);
+        let ports = [
+            client.register_port("out_1", api::PORT_IS_OUTPUT)?,
+            client.register_port("out_2", api::PORT_IS_OUTPUT)?,
+        ];
+        let (tid_tx, tid_rx) = std::sync::mpsc::channel::<i32>();
+        let state = Box::new(ProcessState::new(
+            Shared::new(clock, events, rate),
+            process,
+            tid_tx,
+            client.api(),
+            client.handle(),
+            ports,
+        ));
+        let hint = Arc::new(AtomicU32::new(0));
+        let worker_context = WorkerContext::new(
+            next_generation(),
+            WorkerContextKind::Realtime {
+                priority: hint.clone(),
+            },
+        );
+        // From here the stream owns the state, so an error below frees it in the right order.
+        let stream = JackStream::new(format, worker_context, client, state);
+        callbacks::install(stream.client(), stream.state_ptr())?;
+        crate::rt_priority::raise_audio_thread_priority_async(tid_rx, Some(hint));
+        Ok(stream)
+    }
+}
+
 impl AudioBackend for JackBackend {
     fn name(&self) -> &'static str {
         "jack"
@@ -61,13 +127,13 @@ impl AudioBackend for JackBackend {
         }])
     }
 
+    /// The request's buffer size is ignored: the server's quantum rules until J1d asks for one.
     fn open(
         &mut self,
         _request: StreamRequest,
-        _callbacks: StreamCallbacks,
+        callbacks: StreamCallbacks,
     ) -> Result<Box<dyn AudioStream>, String> {
-        drop(Client::open(ClientKind::for_process())?);
-        Err("JACK: the process callback arrives with unit J1b1".to_string())
+        Ok(Box::new(self.open_jack(callbacks)?))
     }
 
     /// Recording stays on libpulse through J1.

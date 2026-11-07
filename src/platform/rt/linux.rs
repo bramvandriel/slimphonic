@@ -243,7 +243,7 @@ fn rttime_limits(current_hard: u64, rttime_usec_max: u64) -> (u64, u64) {
 
 /// Lowers `RLIMIT_RTTIME` to our soft/hard pair; a no-op before
 /// `init_process_limits` has run (tests, or no audio engine).
-fn reapply_rttime_limit() {
+pub(crate) fn reapply_rttime_limit() {
     let rttime_usec_max = RTTIME_USEC_MAX.load(Ordering::Relaxed);
     if rttime_usec_max == 0 {
         return;
@@ -269,6 +269,17 @@ fn reapply_rttime_limit() {
     }
     RTTIME_SOFT_USEC.store(soft, Ordering::Relaxed);
     RTTIME_HARD_USEC.store(hard, Ordering::Relaxed);
+}
+
+/// The process's current (soft, hard) `RLIMIT_RTTIME` in µs, `None` when unreadable.
+#[cfg(test)]
+pub(crate) fn rttime_limits_now() -> Option<(u64, u64)> {
+    let mut current = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    (unsafe { libc::getrlimit(libc::RLIMIT_RTTIME, &mut current) } == 0)
+        .then_some((current.rlim_cur, current.rlim_max))
 }
 
 /// `tid`'s scheduling policy (`0` = the calling thread), without the
