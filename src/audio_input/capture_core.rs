@@ -37,26 +37,60 @@ const TAKE_CHUNK_FRAMES: usize = 1024;
 /// "No take window" for `take_start`/`take_stop`.
 const NO_FRAME: u64 = u64::MAX;
 
+/// A gap `fill_to` clears frame by frame at most this long; a longer one is recorded as a
+/// silent range or a watermark instead, so no call touches more than this many frames.
+const CLEAR_RUN_FRAMES: u64 = 4096;
+
+/// What one `produce_take` call may cut at most, in frames, for a producer whose block is
+/// `block_frames`: a few blocks' worth, so a late start (up to the whole history) is cut over
+/// several calls and the worst call is known. Silence owed counts too.
+pub(crate) fn take_budget(block_frames: usize) -> u64 {
+    (block_frames as u64 * 4).max(4096)
+}
+
 /// A capture device's recent input frames, all channels interleaved, so a
 /// take can start on a frame already captured. Owned by the device's
-/// capture thread; allocated once.
+/// capture thread (or a rope's feed, on the audio thread); allocated and
+/// touched once, in `new_at`.
 pub(crate) struct History {
     samples: Vec<f32>,
+    /// One frame of silence, what `frame` returns for a range never written.
+    silence: Vec<f32>,
     channels: usize,
     capacity_frames: usize,
     /// Frames appended so far: the index after the newest.
     end: u64,
+    /// Frames before this read as silence (a gap of a whole capacity or more skipped them).
+    valid_from: u64,
+    /// One range `[from, to)` of silence a long gap left, not cleared in `samples`.
+    silent: (u64, u64),
+    /// Samples `fill_to` wrote, for the tests that prove it does not memset.
+    #[cfg(test)]
+    writes: std::cell::Cell<usize>,
 }
 
 impl History {
-    pub(crate) fn new(channels: usize, capacity_frames: usize) -> Self {
+    /// Allocates and writes every sample once, so the page faults happen on the creating
+    /// thread (the connect worker or the GUI), never on the one that appends. `start_frame`
+    /// is the index of the first frame appended: the first `fill_to` is then not a
+    /// capacity-long gap.
+    pub(crate) fn new_at(channels: usize, capacity_frames: usize, start_frame: u64) -> Self {
         let channels = channels.max(1);
         let capacity_frames = capacity_frames.max(1);
+        let mut samples = vec![0.0; channels * capacity_frames];
+        samples.fill(0.0);
+        // Keeps the optimiser from folding the touch back into a lazily mapped allocation.
+        std::hint::black_box(&mut samples);
         Self {
-            samples: vec![0.0; channels * capacity_frames],
+            samples,
+            silence: vec![0.0; channels],
             channels,
             capacity_frames,
-            end: 0,
+            end: start_frame,
+            valid_from: start_frame,
+            silent: (0, 0),
+            #[cfg(test)]
+            writes: std::cell::Cell::new(0),
         }
     }
 
@@ -70,19 +104,38 @@ impl History {
     }
 
     /// Moves the end to `frame` (a later one), the frames between as silence: a stretch the
-    /// producer never saw. A frame at or before the end changes nothing.
+    /// producer never saw. A frame at or before the end changes nothing. Touches at most
+    /// `CLEAR_RUN_FRAMES` frames: a longer gap is remembered as silence, not written.
     pub(crate) fn fill_to(&mut self, frame: u64) {
         if frame <= self.end {
             return;
         }
-        if frame - self.end >= self.capacity_frames as u64 {
-            self.samples.fill(0.0);
+        let gap = frame - self.end;
+        if gap >= self.capacity_frames as u64 {
+            self.valid_from = frame;
+            self.silent = (0, 0);
             self.end = frame;
             return;
+        }
+        if gap > CLEAR_RUN_FRAMES {
+            let new_oldest = frame.saturating_sub(self.capacity_frames as u64);
+            if self.silent.1 <= new_oldest {
+                self.silent = (self.end, frame);
+                self.end = frame;
+                return;
+            }
+            if self.silent.1 == self.end {
+                self.silent.1 = frame;
+                self.end = frame;
+                return;
+            }
+            // A second long gap while the first is still held: rare, bounded by the capacity.
         }
         while self.end < frame {
             let at = (self.end % self.capacity_frames as u64) as usize * self.channels;
             self.samples[at..at + self.channels].fill(0.0);
+            #[cfg(test)]
+            self.writes.set(self.writes.get() + self.channels);
             self.end += 1;
         }
     }
@@ -94,11 +147,16 @@ impl History {
 
     /// The oldest frame still held.
     pub(crate) fn oldest(&self) -> u64 {
-        self.end.saturating_sub(self.capacity_frames as u64)
+        self.end
+            .saturating_sub(self.capacity_frames as u64)
+            .max(self.valid_from)
     }
 
     /// Frame `index`, which must lie in `oldest()..end()`.
     fn frame(&self, index: u64) -> &[f32] {
+        if index < self.valid_from || (self.silent.0..self.silent.1).contains(&index) {
+            return &self.silence;
+        }
         let at = (index % self.capacity_frames as u64) as usize * self.channels;
         &self.samples[at..at + self.channels]
     }
@@ -219,8 +277,15 @@ impl CaptureCore {
     /// room, ahead of anything captured later, so a stalled writer leaves
     /// a gap of silence in the take instead of shortening it (every later
     /// sound keeps its time); window frames already gone from the history
-    /// are owed the same way. Allocation-free.
-    pub(crate) fn produce_take(&self, history: &History, scratch: &mut TakeScratch) {
+    /// are owed the same way. Cuts and pays at most `budget_frames` frames per call (owed
+    /// silence included); the next call continues, and the take is complete once one finishes
+    /// the window. Allocation-free.
+    pub(crate) fn produce_take(
+        &self,
+        history: &History,
+        scratch: &mut TakeScratch,
+        budget_frames: u64,
+    ) {
         let gen = self.take_gen.load(Ordering::Acquire);
         if gen == 0 || self.take_done_gen.load(Ordering::Relaxed) == gen {
             return;
@@ -244,9 +309,21 @@ impl CaptureCore {
             lost += gap;
             next += gap;
         }
-        lost += feed_take(&self.take, &[], channels, &scratch.zeros, &mut owed);
-        while next < target {
-            let frames = (target - next).min(TAKE_CHUNK_FRAMES as u64);
+        let mut budget = budget_frames;
+        while owed > 0 && budget > 0 {
+            let n = owed
+                .min(free_frames(&self.take, channels) as u64)
+                .min((scratch.zeros.len() / channels.max(1)) as u64)
+                .min(budget);
+            if n == 0 {
+                break;
+            }
+            self.take.push(&scratch.zeros[..n as usize * channels]);
+            owed -= n;
+            budget -= n;
+        }
+        while next < target && budget > 0 {
+            let frames = (target - next).min(TAKE_CHUNK_FRAMES as u64).min(budget);
             scratch.take_buf.clear();
             for index in next..next + frames {
                 let (l, r) = pick_frame(history.frame(index), self.pick);
@@ -263,6 +340,7 @@ impl CaptureCore {
                 &mut owed,
             );
             next += frames;
+            budget -= frames;
         }
         self.take_next.store(next, Ordering::Relaxed);
         self.take_owed.store(owed, Ordering::Relaxed);
@@ -459,6 +537,8 @@ pub(super) fn feed_take(
 }
 
 #[cfg(test)]
+mod bench;
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -492,7 +572,7 @@ mod tests {
     impl Producer {
         fn new(history_frames: usize) -> Self {
             Self {
-                history: History::new(1, history_frames),
+                history: History::new_at(1, history_frames, 0),
                 monitor_buf: Vec::with_capacity(BLOCK * 2),
                 scratch: TakeScratch::default(),
             }
@@ -501,7 +581,7 @@ mod tests {
         fn produce(&mut self, core: &CaptureCore, raw: &[f32]) {
             self.history.append(raw);
             core.produce_monitor(raw, 1, &mut self.monitor_buf);
-            core.produce_take(&self.history, &mut self.scratch);
+            core.produce_take(&self.history, &mut self.scratch, u64::MAX);
         }
     }
 
@@ -693,5 +773,109 @@ mod tests {
         let mut wide = vec![0.0; BLOCK * 4];
         assert_eq!(core.pop_monitor_stereo(&mut wide), 0);
         assert_eq!(core.losses(), before);
+    }
+
+    /// 16 taps on one 2-channel history, a take started 3 s back: every call cuts at most
+    /// the budget, and what the rings hold at the end is what one uncapped call cuts.
+    #[test]
+    fn a_three_second_late_start_on_sixteen_taps_never_exceeds_the_budget_and_is_bit_identical_to_an_uncapped_cut(
+    ) {
+        let frames = 3 * 48_000usize;
+        let mut history = History::new_at(2, frames, 0);
+        let raw: Vec<f32> = (0..frames * 2).map(|i| (i + 1) as f32).collect();
+        history.append(&raw);
+        let pick_of = |i: usize| {
+            if i.is_multiple_of(2) {
+                InputChannels::Mono((i / 2 % 2) as u8)
+            } else {
+                InputChannels::Stereo(0, 1)
+            }
+        };
+        let mut scratch = TakeScratch::default();
+        let budget = take_budget(128);
+        for i in 0..16 {
+            let capped = CaptureCore::new(pick_of(i), 48_000, alive());
+            let uncapped = CaptureCore::new(pick_of(i), 48_000, alive());
+            for core in [&capped, &uncapped] {
+                core.begin_take(0);
+                core.end_take(frames as u64);
+            }
+            uncapped.produce_take(&history, &mut scratch, u64::MAX);
+            assert!(uncapped.take_complete());
+            let channels = pick_of(i).count() as usize;
+            let mut calls = 0;
+            let mut previous = 0;
+            while !capped.take_complete() {
+                capped.produce_take(&history, &mut scratch, budget);
+                let queued = capped.take.queued();
+                assert!(
+                    (queued - previous) as u64 <= budget * channels as u64,
+                    "a call cut {} frames, budget {budget}",
+                    (queued - previous) / channels
+                );
+                previous = queued;
+                calls += 1;
+                assert!(calls < 1000);
+            }
+            assert!(calls > 1, "a 3 s cut takes several budgeted calls");
+            assert_eq!(drain_take(&capped), drain_take(&uncapped));
+        }
+    }
+
+    /// A late start older than the history is owed as silence; the payment is budgeted too.
+    #[test]
+    fn owed_silence_is_paid_within_the_budget_and_matches_an_uncapped_cut() {
+        let mut history = History::new_at(1, BLOCK, 0);
+        for b in 0..3 {
+            history.append(&block(b * BLOCK));
+        }
+        let mut scratch = TakeScratch::default();
+        let mut run = |budget: u64| {
+            let core = CaptureCore::new(InputChannels::Mono(0), 48_000, alive());
+            core.begin_take(0);
+            core.end_take(3 * BLOCK as u64);
+            let mut previous = 0;
+            while !core.take_complete() {
+                core.produce_take(&history, &mut scratch, budget);
+                assert!(core.take.queued() - previous <= budget as usize);
+                previous = core.take.queued();
+            }
+            (drain_take(&core), core.losses())
+        };
+        let capped = run(100);
+        assert_eq!(capped, run(u64::MAX));
+    }
+
+    #[test]
+    fn the_first_feed_and_a_huge_gap_touch_only_o_block_samples() {
+        let mut history = History::new_at(2, 240_000, 1_000_000);
+        history.fill_to(1_000_000 + 64);
+        assert_eq!(
+            history.writes.get(),
+            64 * 2,
+            "the first feed clears its own gap"
+        );
+        history.fill_to(1_000_000 + 64 + 50_000_000);
+        history.fill_to(1_000_000 + 64 + 50_000_000 + 100_000);
+        assert_eq!(history.writes.get(), 64 * 2, "long gaps write nothing");
+        history.fill_to(history.end() + 3000);
+        assert_eq!(history.writes.get(), (64 + 3000) * 2);
+    }
+
+    #[test]
+    fn a_watermarked_range_reads_as_silence() {
+        let mut history = History::new_at(1, 1000, 0);
+        history.append(&vec![7.0; 1000]);
+        history.fill_to(1000 + 10_000);
+        assert_eq!(history.oldest(), 11_000);
+        assert_eq!(history.frame(10_999), &[0.0]);
+        let mut long = History::new_at(1, 20_000, 0);
+        long.append(&vec![7.0; 100]);
+        long.fill_to(100 + 8000);
+        long.append(&[9.0]);
+        assert_eq!(long.frame(99), &[7.0]);
+        assert_eq!(long.frame(4000), &[0.0]);
+        assert_eq!(long.frame(8100), &[9.0]);
+        assert_eq!(long.oldest(), 0);
     }
 }

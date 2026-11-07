@@ -14,6 +14,7 @@ robustness".
 | `app_inputs.rs` | Model glue for a Recording track's input and each take's life (`TakeStart`, `ActiveTake`); prose in `docs/session-model.md`. |
 | `audio_input.rs` | `InputSource`, `InputChannels`, feedback-risk checks: the backend-agnostic input traits and device registry. |
 | `audio_input/capture_core.rs` | `CaptureCore`, `History`: one track's tap on a capture device; monitor and take rings, loss counters. |
+| `audio_input/capture_core/bench.rs` | Test-only, ignored: the take catch-up's worst call, old (uncapped) vs `take_budget`. |
 | `audio_input/device_capture.rs` | `CaptureDevice`, `DeviceTap`, `DeviceProducer`: one capture thread per device feeding a tap per bound track. |
 | `audio_input/track_feed.rs` | `TrackFeed`, `RoutedBlock`: a Recording track's input taken from one rope into it; the audio thread fills a history, the take window is cut from it by `CaptureCore`, clock = engine output frames. |
 | `audio_input/monitor_rate.rs` | `MonitorReader`: rate control of a tap's monitor ring against input/output clock drift. |

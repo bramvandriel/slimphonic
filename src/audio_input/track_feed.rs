@@ -9,7 +9,7 @@
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
-use super::capture_core::{CaptureCore, History, TakeScratch};
+use super::capture_core::{take_budget, CaptureCore, History, TakeScratch};
 use super::{InputCapture, InputChannels, InputClock, InputLosses};
 use crate::atomic_value::AtomicF32;
 use crate::lock::LockIgnorePoison;
@@ -67,7 +67,7 @@ impl TrackFeed {
                 rate * 20 * count,
             ),
             producer: Mutex::new(FeedProducer {
-                history: History::new(count, rate * HISTORY_SECONDS),
+                history: History::new_at(count, rate * HISTORY_SECONDS, 0),
                 scratch: TakeScratch::default(),
                 block: Vec::with_capacity(CHUNK_FRAMES * count),
             }),
@@ -174,7 +174,8 @@ impl InputCapture for TrackFeed {
             history.append(block);
             done += n;
         }
-        self.core.produce_take(history, scratch);
+        self.core
+            .produce_take(history, scratch, take_budget(frames));
         self.frames.store(history.end(), Ordering::Release);
         self.latency.store(latency, Ordering::Relaxed);
         self.peak.set(peak);

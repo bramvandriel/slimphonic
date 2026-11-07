@@ -23,7 +23,7 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 
-use super::capture_core::{CaptureCore, History, TakeScratch};
+use super::capture_core::{take_budget, CaptureCore, History, TakeScratch};
 use super::{InputCapture, InputClock, InputLosses, InputPick};
 use crate::audio_backend::FrameTiming;
 use crate::clock_drift::{CaptureLatency, DriftEstimator, DriftFit, Reduce};
@@ -70,7 +70,7 @@ impl CaptureDevice {
         });
         let producer = DeviceProducer {
             device: device.clone(),
-            history: History::new(channels, sample_rate.max(1) as usize * HISTORY_SECONDS),
+            history: History::new_at(channels, sample_rate.max(1) as usize * HISTORY_SECONDS, 0),
             max_block_frames: max_block_frames.max(1),
             monitor_buf: Vec::with_capacity(max_block_frames.max(1) * 2),
             take_scratch: TakeScratch::default(),
@@ -167,7 +167,11 @@ impl DeviceProducer {
             if let Some(taps) = &taps {
                 for tap in taps.iter() {
                     tap.produce_monitor(chunk, device.channels, &mut self.monitor_buf);
-                    tap.produce_take(&self.history, &mut self.take_scratch);
+                    tap.produce_take(
+                        &self.history,
+                        &mut self.take_scratch,
+                        take_budget(self.max_block_frames),
+                    );
                 }
             }
         }
