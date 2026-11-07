@@ -343,3 +343,50 @@ fn set_sample_rate_reactivates_once() {
     assert_eq!(*seen.lock_ignore_poison(), vec![96_000, 192_000, 96_000]);
     assert_eq!(engine.plugin_rate, 96_000);
 }
+
+/// Two fakes under one `AutoBackend`, "first" the only auto candidate.
+fn two_backend_engine() -> (AudioEngine, FakeDriver, FakeDriver) {
+    use crate::audio_backend::auto::AutoBackend;
+    let (first, d1) = FakeBackend::new((44_100, 96_000));
+    let (second, d2) = FakeBackend::new((44_100, 96_000));
+    let auto = AutoBackend::new(
+        vec![
+            Box::new(first.named("first")),
+            Box::new(second.named("second")),
+        ],
+        None,
+    )
+    .with_auto_order(vec![0]);
+    let engine = AudioEngine::with_backend(Box::new(auto)).expect("the first fake opens");
+    (engine, d1, d2)
+}
+
+#[test]
+fn switching_the_policy_rebuilds_on_the_named_backend() {
+    use crate::audio_backend::auto::BackendPolicy;
+    let (mut engine, d1, d2) = two_backend_engine();
+    assert_eq!(engine.backend_name(), "first");
+    engine
+        .set_backend_policy(BackendPolicy::Only("second"))
+        .unwrap();
+    assert_eq!(engine.backend_name(), "second");
+    assert!(d2.has_stream() && !d1.has_stream());
+    assert_eq!(engine.backend_policy(), BackendPolicy::Only("second"));
+    engine.set_backend_policy(BackendPolicy::Auto).unwrap();
+    assert_eq!(engine.backend_name(), "first");
+    assert!(d1.has_stream() && !d2.has_stream());
+}
+
+#[test]
+fn a_failed_switch_keeps_the_old_backend_and_reports() {
+    use crate::audio_backend::auto::BackendPolicy;
+    let (mut engine, d1, d2) = two_backend_engine();
+    d2.fail_next_open("busy");
+    let err = engine
+        .set_backend_policy(BackendPolicy::Only("second"))
+        .unwrap_err();
+    assert_eq!(err, "busy");
+    assert_eq!(engine.backend_policy(), BackendPolicy::Auto);
+    assert_eq!(engine.backend_name(), "first");
+    assert!(d1.has_stream() && !d2.has_stream());
+}

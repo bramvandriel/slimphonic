@@ -401,8 +401,22 @@ pub trait AudioBackend {
     fn report(&self) -> auto::BackendReport {
         auto::BackendReport {
             backend: self.name().to_string(),
+            preferred: self.name().to_string(),
             ..Default::default()
         }
+    }
+    /// Forgets a fallback: the next open tries the preferred backend again, under `Auto`.
+    fn retry_preferred(&mut self) {}
+    /// Pins or frees the backend choice; the next `open` selects accordingly.
+    fn set_policy(&mut self, _policy: auto::BackendPolicy) -> Result<(), String> {
+        Err("this backend cannot be switched".to_string())
+    }
+    fn policy(&self) -> auto::BackendPolicy {
+        auto::BackendPolicy::Auto
+    }
+    /// How many times a failure moved the selection to a later backend.
+    fn fallback_count(&self) -> u32 {
+        0
     }
 }
 
@@ -427,24 +441,74 @@ fn backend_choice(env: Option<&str>) -> Result<Choice, String> {
     }
 }
 
-/// The backend the app runs on, as `SLIMPHONIC_BACKEND` chooses: an
-/// [`auto::AutoBackend`] over this OS's list (`auto`, or unset) or one
-/// backend alone.
+/// The policy the process starts with: `SLIMPHONIC_BACKEND` wins, else the saved setting.
+/// `forced` says the variable decided.
+fn initial_policy(
+    env: Option<&str>,
+    saved: crate::settings::BackendSetting,
+) -> Result<(auto::BackendPolicy, bool), String> {
+    use crate::settings::BackendSetting;
+    let setting = match backend_choice(env)? {
+        _ if env.is_none() => saved,
+        Choice::Auto => BackendSetting::Auto,
+        Choice::Cpal => BackendSetting::Cpal,
+        Choice::Jack => BackendSetting::Jack,
+    };
+    Ok((setting.policy(), env.is_some()))
+}
+
+/// The backend the app runs on: an [`auto::AutoBackend`] over this OS's candidates, its
+/// policy from `SLIMPHONIC_BACKEND` or else the saved Backend setting. Under `Auto` the
+/// order is cpal alone until JACK has passed its A/B; JACK is still a candidate, for the
+/// Audio popup's Backend row.
 pub fn default_backend() -> Result<Box<dyn AudioBackend>, String> {
     let env = std::env::var("SLIMPHONIC_BACKEND").ok();
-    let choice = backend_choice(env.as_deref())?;
-    // JACK joins the front of the `auto` list once it has passed its A/B.
-    let candidates: Vec<Box<dyn AudioBackend>> = match choice {
-        Choice::Auto | Choice::Cpal => vec![Box::new(cpal::CpalBackend::new())],
-        #[cfg(target_os = "linux")]
-        Choice::Jack => vec![Box::new(
-            jack::JackBackend::new(jack::ClientKind::for_process(), true)
-                .map_err(|e| format!("SLIMPHONIC_BACKEND=jack: {e}"))?,
-        )],
-        #[cfg(not(target_os = "linux"))]
-        Choice::Jack => return Err("SLIMPHONIC_BACKEND=jack: JACK is Linux only".to_string()),
-    };
-    Ok(Box::new(auto::AutoBackend::new(candidates, env)))
+    let (mut policy, forced) = initial_policy(env.as_deref(), crate::settings::load_backend())?;
+    let mut candidates: Vec<Box<dyn AudioBackend>> = vec![Box::new(cpal::CpalBackend::new())];
+    #[allow(unused_mut)]
+    let mut unavailable: Vec<(&str, String)> = Vec::new();
+    #[cfg(target_os = "linux")]
+    {
+        let kind = jack::ClientKind::for_process();
+        if forced && policy == auto::BackendPolicy::Only("jack") {
+            // Forced JACK that cannot start is an error, never a fallback.
+            let jack = jack::JackBackend::new(kind, true)
+                .map_err(|e| format!("SLIMPHONIC_BACKEND=jack: {e}"))?;
+            candidates.push(Box::new(jack));
+        } else {
+            match jack::JackBackend::without_server_probe(kind, true) {
+                // A saved JACK choice with no server up starts on Auto instead of without audio.
+                Ok(jack) => {
+                    if policy == auto::BackendPolicy::Only("jack") {
+                        if let Err(e) = jack.server_answers() {
+                            unavailable.push(("jack", e));
+                            policy = auto::BackendPolicy::Auto;
+                        }
+                    }
+                    candidates.push(Box::new(jack));
+                }
+                Err(e) => {
+                    unavailable.push(("jack", e));
+                    policy = auto::BackendPolicy::Auto;
+                }
+            }
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    if policy == auto::BackendPolicy::Only("jack") {
+        if forced {
+            return Err("SLIMPHONIC_BACKEND=jack: JACK is Linux only".to_string());
+        }
+        policy = auto::BackendPolicy::Auto;
+    }
+    // cpal is first and the whole auto order for now (J1f puts JACK in front).
+    let mut backend = auto::AutoBackend::new(candidates, env)
+        .with_auto_order(vec![0])
+        .with_policy(policy);
+    for (name, error) in unavailable {
+        backend = backend.with_unavailable(name, error);
+    }
+    Ok(Box::new(backend))
 }
 
 /// The default backend's input capture, for when no engine could be
@@ -590,5 +654,37 @@ mod choice_tests {
         assert_eq!(backend_choice(None), Ok(Choice::Auto));
         assert_eq!(backend_choice(Some("auto")), Ok(Choice::Auto));
         assert_eq!(backend_choice(Some("cpal")), Ok(Choice::Cpal));
+    }
+}
+
+#[cfg(test)]
+mod initial_policy_tests {
+    use super::auto::BackendPolicy;
+    use super::*;
+    use crate::settings::BackendSetting;
+
+    #[test]
+    fn the_saved_setting_decides_when_the_variable_is_unset() {
+        assert_eq!(
+            initial_policy(None, BackendSetting::Jack),
+            Ok((BackendPolicy::Only("jack"), false))
+        );
+        assert_eq!(
+            initial_policy(None, BackendSetting::Auto),
+            Ok((BackendPolicy::Auto, false))
+        );
+    }
+
+    #[test]
+    fn slimphonic_backend_wins_over_the_saved_setting() {
+        assert_eq!(
+            initial_policy(Some("jack"), BackendSetting::Cpal),
+            Ok((BackendPolicy::Only("jack"), true))
+        );
+        assert_eq!(
+            initial_policy(Some("auto"), BackendSetting::Jack),
+            Ok((BackendPolicy::Auto, true))
+        );
+        assert!(initial_policy(Some("alsa2"), BackendSetting::Jack).is_err());
     }
 }

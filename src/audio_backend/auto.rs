@@ -4,7 +4,7 @@
 //! It also keeps the answer to "which backend runs and why" (a
 //! [`BackendReport`]) for the Audio popup, the `[smoke]` line and the cost log.
 
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use super::{AudioBackend, AudioStream, DeviceInfo, StreamCallbacks, StreamRequest};
@@ -24,6 +24,18 @@ pub struct BackendReport {
     pub library_path: Option<String>,
     /// The sound server it connected to.
     pub server: Option<String>,
+    /// The name of the first backend `Auto` tries: when it differs from `backend` under
+    /// `Auto`, the session runs on a fallback.
+    pub preferred: String,
+}
+
+/// Which candidates the selection may use.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BackendPolicy {
+    /// Walk the auto order; a failed open advances to the next.
+    Auto,
+    /// Exactly the candidate of this name: a failed open is an error, never a fallback.
+    Only(&'static str),
 }
 
 const UNSELECTED: usize = usize::MAX;
@@ -31,18 +43,31 @@ const UNSELECTED: usize = usize::MAX;
 /// See the module doc. With one candidate it behaves as that candidate.
 pub struct AutoBackend {
     candidates: Vec<Box<dyn AudioBackend>>,
-    /// Written only by this type.
+    /// Indices into `candidates`, most preferred first: what `Auto` walks. A candidate
+    /// outside it is only ever used under `Only`.
+    auto_order: Vec<usize>,
+    policy: BackendPolicy,
+    /// Backends that could not even be built (JACK without libjack), with the error.
+    unavailable: Vec<(String, String)>,
+    /// An index into `candidates`. Written only by this type.
     selected: AtomicUsize,
+    /// How many times a failure moved the selection on.
+    fallbacks: AtomicU32,
     report: Mutex<BackendReport>,
 }
 
 impl AutoBackend {
-    /// `forced_by_env`: the `SLIMPHONIC_BACKEND` value, when one was set.
+    /// `forced_by_env`: the `SLIMPHONIC_BACKEND` value, when one was set. The auto order
+    /// is every candidate, in the order given.
     pub fn new(candidates: Vec<Box<dyn AudioBackend>>, forced_by_env: Option<String>) -> Self {
         assert!(!candidates.is_empty(), "an AutoBackend needs a candidate");
         Self {
+            auto_order: (0..candidates.len()).collect(),
             candidates,
+            policy: BackendPolicy::Auto,
+            unavailable: Vec::new(),
             selected: AtomicUsize::new(UNSELECTED),
+            fallbacks: AtomicU32::new(0),
             report: Mutex::new(BackendReport {
                 forced_by_env,
                 ..Default::default()
@@ -50,22 +75,55 @@ impl AutoBackend {
         }
     }
 
-    /// Forgets the selection and the failed attempts: the next `devices`
-    /// or `open` tries the preferred candidate first again.
-    #[allow(dead_code)] // the Audio popup's retry (A5b) calls it
-    pub fn retry_preferred(&self) {
-        self.selected.store(UNSELECTED, Ordering::Relaxed);
-        self.report.lock_ignore_poison().attempts.clear();
+    /// What `Auto` walks, as indices into the candidates.
+    pub fn with_auto_order(mut self, order: Vec<usize>) -> Self {
+        assert!(!order.is_empty() && order.iter().all(|&i| i < self.candidates.len()));
+        self.auto_order = order;
+        self
+    }
+
+    pub fn with_policy(mut self, policy: BackendPolicy) -> Self {
+        self.policy = policy;
+        self
+    }
+
+    /// A backend that could not be built: listed in the report's attempts, never selected.
+    pub fn with_unavailable(mut self, name: &str, error: String) -> Self {
+        self.unavailable.push((name.to_string(), error));
+        self
+    }
+
+    /// The candidates the policy may use, most preferred first.
+    fn order(&self) -> Vec<usize> {
+        match self.policy {
+            BackendPolicy::Auto => self.auto_order.clone(),
+            BackendPolicy::Only(name) => self
+                .candidates
+                .iter()
+                .position(|c| c.name() == name)
+                .into_iter()
+                .collect(),
+        }
     }
 
     /// The selected candidate, or the preferred one before any call chose.
+    fn current_index(&self) -> usize {
+        match self.selected.load(Ordering::Relaxed) {
+            UNSELECTED => self.order().first().copied().unwrap_or(0),
+            index => index,
+        }
+    }
+
     fn current(&self) -> &dyn AudioBackend {
-        let index = self.selected.load(Ordering::Relaxed);
-        &*self.candidates[if index == UNSELECTED { 0 } else { index }]
+        &*self.candidates[self.current_index()]
     }
 
     fn select(&self, index: usize) {
         self.selected.store(index, Ordering::Relaxed);
+    }
+
+    fn count_fallbacks(&self, advanced: usize) {
+        self.fallbacks.fetch_add(advanced as u32, Ordering::Relaxed);
     }
 }
 
@@ -74,29 +132,40 @@ impl AudioBackend for AutoBackend {
         self.current().name()
     }
 
-    /// Before a selection: the first candidate that lists devices is
+    /// Before a selection: the first candidate of the order that lists devices is
     /// selected. Afterwards: the selected one's list, whatever it is.
     fn devices(&self) -> Result<Vec<DeviceInfo>, String> {
         if self.selected.load(Ordering::Relaxed) != UNSELECTED {
             return self.current().devices();
         }
-        let mut last_error = String::new();
-        for (index, candidate) in self.candidates.iter().enumerate() {
+        let order = self.order();
+        let mut failed = Vec::new();
+        let mut last_error = match self.policy {
+            BackendPolicy::Only(name) if order.is_empty() => format!("{name} is not available"),
+            _ => String::new(),
+        };
+        for (position, &index) in order.iter().enumerate() {
+            let candidate = &self.candidates[index];
             match candidate.devices() {
                 Ok(devices) => {
                     self.select(index);
+                    self.count_fallbacks(position);
+                    self.report.lock_ignore_poison().attempts.extend(failed);
                     return Ok(devices);
                 }
-                Err(e) => last_error = format!("{}: {e}", candidate.name()),
+                Err(e) => {
+                    last_error = format!("{}: {e}", candidate.name());
+                    failed.push((candidate.name().to_string(), e));
+                }
             }
         }
         Err(last_error)
     }
 
-    /// Opens on the selected candidate. When that fails, the selection moves
-    /// to the next candidate, once and for good, and the error is returned
-    /// (the callbacks are spent): the caller sees `name()` change and opens
-    /// again.
+    /// Opens on the selected candidate. When that fails under `Auto`, the selection moves
+    /// to the next candidate of the order, once and for good, and the error is returned
+    /// (the callbacks are spent): the caller sees `name()` change and opens again. Under
+    /// `Only` the error is all there is.
     fn open(
         &mut self,
         request: StreamRequest,
@@ -106,10 +175,11 @@ impl AudioBackend for AutoBackend {
             // Choose by listing; a failure here surfaces from `open` below.
             let _ = self.devices();
         }
-        let index = match self.selected.load(Ordering::Relaxed) {
-            UNSELECTED => 0,
-            i => i,
-        };
+        let order = self.order();
+        if order.is_empty() {
+            return Err("the chosen backend is not available".to_string());
+        }
+        let index = self.current_index();
         let candidate = &mut self.candidates[index];
         let name = candidate.name();
         candidate.open(request, callbacks).inspect_err(|e| {
@@ -117,10 +187,13 @@ impl AudioBackend for AutoBackend {
                 .lock_ignore_poison()
                 .attempts
                 .push((name.to_string(), e.clone()));
-            self.selected.store(
-                (index + 1).min(self.candidates.len() - 1),
-                Ordering::Relaxed,
-            );
+            if self.policy == BackendPolicy::Auto {
+                let position = order.iter().position(|&i| i == index).unwrap_or(0);
+                let next = (position + 1).min(order.len() - 1);
+                self.fallbacks
+                    .fetch_add((next > position) as u32, Ordering::Relaxed);
+                self.selected.store(order[next], Ordering::Relaxed);
+            }
         })
     }
 
@@ -138,7 +211,46 @@ impl AudioBackend for AutoBackend {
         report.backend = inner.backend;
         report.library_path = inner.library_path;
         report.server = inner.server;
+        let mut attempts = self.unavailable.clone();
+        attempts.append(&mut report.attempts);
+        report.attempts = attempts;
+        report.preferred = self
+            .auto_order
+            .first()
+            .map(|&i| self.candidates[i].name().to_string())
+            .unwrap_or_default();
         report
+    }
+
+    /// Forgets the selection and the failed attempts: the next `devices`
+    /// or `open` tries the preferred candidate first again.
+    fn retry_preferred(&mut self) {
+        self.policy = BackendPolicy::Auto;
+        self.selected.store(UNSELECTED, Ordering::Relaxed);
+        self.report.lock_ignore_poison().attempts.clear();
+    }
+
+    fn set_policy(&mut self, policy: BackendPolicy) -> Result<(), String> {
+        if let BackendPolicy::Only(name) = policy {
+            if !self.candidates.iter().any(|c| c.name() == name) {
+                return Err(match self.unavailable.iter().find(|(n, _)| n == name) {
+                    Some((_, error)) => format!("{name} is not available: {error}"),
+                    None => format!("{name} is not available"),
+                });
+            }
+        }
+        self.policy = policy;
+        self.selected.store(UNSELECTED, Ordering::Relaxed);
+        self.report.lock_ignore_poison().attempts.clear();
+        Ok(())
+    }
+
+    fn policy(&self) -> BackendPolicy {
+        self.policy
+    }
+
+    fn fallback_count(&self) -> u32 {
+        self.fallbacks.load(Ordering::Relaxed)
     }
 }
 

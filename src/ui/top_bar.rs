@@ -127,6 +127,44 @@ fn stream_change_blocked_reason(take_running: bool) -> Option<&'static str> {
     take_running.then_some("Stop recording first.")
 }
 
+/// What the Backend row shows and offers.
+#[derive(Debug, PartialEq, Eq)]
+struct RowState {
+    label: String,
+    /// A fallback runs under Auto: the preferred backend can be tried again.
+    retry_shown: bool,
+    /// `SLIMPHONIC_BACKEND` decides: a label, no dropdown.
+    read_only: bool,
+}
+
+/// The Backend row's word for a running backend name.
+fn running_backend_label(running: &str) -> String {
+    crate::settings::BackendSetting::for_backend_name(running)
+        .map_or_else(|| running.to_string(), |s| s.label().to_string())
+}
+
+/// `running`: the name of the backend that opened; `first_auto`: the one Auto tries first.
+fn backend_row_state(
+    policy: crate::audio_backend::auto::BackendPolicy,
+    running: &str,
+    forced_by_env: bool,
+    first_auto: &str,
+) -> RowState {
+    use crate::audio_backend::auto::BackendPolicy;
+    let setting = crate::settings::BackendSetting::from_policy(policy).label();
+    let auto = policy == BackendPolicy::Auto;
+    let label = if auto {
+        format!("{setting} (running {})", running_backend_label(running))
+    } else {
+        setting.to_string()
+    };
+    RowState {
+        label,
+        retry_shown: auto && !forced_by_env && running != first_auto,
+        read_only: forced_by_env,
+    }
+}
+
 /// "using k of N cores", counting the audio thread itself as one.
 fn threads_cores_text(workers_used: usize, cap: usize) -> String {
     format!("using {} of {} cores", workers_used + 1, cap + 1)
@@ -1149,18 +1187,67 @@ impl SlimphonicApp {
                 });
                 ui.end_row();
 
+                let mut backend_choice = None;
+                let mut backend_retry = false;
                 if let Some(audio) = &self.audio {
                     let report = audio.backend_report();
-                    let mut hover = "The audio API this session runs on. SLIMPHONIC_BACKEND=auto|cpal forces it.".to_string();
+                    let policy = audio.backend_policy();
+                    let forced = report.forced_by_env.is_some();
+                    let state = backend_row_state(policy, &report.backend, forced, &report.preferred);
+                    let mut hover = "The audio API. Applied at once and kept for the next start; SLIMPHONIC_BACKEND=auto|jack|cpal overrides the saved choice. ALSA is the cpal path (PipeWire's ALSA layer on a modern desktop).".to_string();
                     if let Some(forced) = &report.forced_by_env {
                         hover.push_str(&format!("\n\nSLIMPHONIC_BACKEND={forced}"));
                     }
                     for (name, error) in &report.attempts {
                         hover.push_str(&format!("\n\n{name} failed to open: {error}"));
                     }
+                    if audio.fallback_count() > 0 {
+                        hover.push_str(&format!("\n\nFallbacks this session: {}", audio.fallback_count()));
+                    }
                     ui.label("Backend").on_hover_text(hover.as_str());
-                    ui.label(report.backend).on_hover_text(hover);
+                    ui.horizontal(|ui| {
+                        if state.read_only {
+                            ui.label(state.label.as_str()).on_hover_text("Set by SLIMPHONIC_BACKEND");
+                        } else {
+                            let current = crate::settings::BackendSetting::from_policy(policy);
+                            crate::ui::widgets::dropdown(ui, "settings_backend_combo", crate::ui::widgets::DropdownOpts::new(state.label.clone()).width(150.0), |ui| {
+                                for option in crate::settings::BackendSetting::ALL {
+                                    if ui.selectable_label(current == option, option.label()).clicked() && current != option {
+                                        backend_choice = Some(option);
+                                    }
+                                }
+                            });
+                        }
+                        if state.retry_shown
+                            && crate::ui::widgets::pill_button(ui, "Retry")
+                                .on_hover_text("Try the preferred audio backend again")
+                                .clicked()
+                        {
+                            backend_retry = true;
+                        }
+                    });
                     ui.end_row();
+                }
+                if let Some(option) = backend_choice {
+                    if let Some(reason) = stream_change_blocked {
+                        self.status_message = Some(reason.to_string());
+                    } else if let Some(audio) = &mut self.audio {
+                        self.status_message = Some(match audio.set_backend_policy(option.policy()) {
+                            Ok(()) => match crate::settings::save_backend(option) {
+                                Ok(()) => format!("Audio backend: {}", running_backend_label(&audio.backend_name())),
+                                Err(e) => format!("Audio backend switched, but saving the choice failed: {e}"),
+                            },
+                            Err(e) => format!("Could not switch the audio backend: {e}"),
+                        });
+                    }
+                }
+                if backend_retry {
+                    if let Some(audio) = &mut self.audio {
+                        self.status_message = Some(match audio.retry_backend() {
+                            Ok(()) => format!("Audio backend: {}", running_backend_label(&audio.backend_name())),
+                            Err(e) => format!("Could not retry the preferred audio backend: {e}"),
+                        });
+                    }
                 }
 
                 let rt = crate::rt_priority::rt_status();
@@ -2787,5 +2874,23 @@ mod stream_change_tests {
             stream_change_blocked_reason(true),
             Some("Stop recording first.")
         );
+    }
+
+    #[test]
+    fn the_backend_row_offers_retry_only_on_a_fallback_under_auto() {
+        use crate::audio_backend::auto::BackendPolicy;
+        let cpal = crate::audio_backend::cpal::CpalBackend::NAME;
+        let on_preferred = backend_row_state(BackendPolicy::Auto, "jack", false, "jack");
+        assert_eq!(on_preferred.label, "Auto (running JACK)");
+        assert!(!on_preferred.retry_shown && !on_preferred.read_only);
+        let fallen = backend_row_state(BackendPolicy::Auto, cpal, false, "jack");
+        assert_eq!(fallen.label, "Auto (running ALSA)");
+        assert!(fallen.retry_shown);
+        let pinned = backend_row_state(BackendPolicy::Only("jack"), cpal, false, "jack");
+        assert_eq!(pinned.label, "JACK");
+        assert!(!pinned.retry_shown, "a pinned choice never falls back");
+        let forced = backend_row_state(BackendPolicy::Only("jack"), "jack", true, "jack");
+        assert!(forced.read_only && !forced.retry_shown);
+        assert!(backend_row_state(BackendPolicy::Auto, cpal, true, "jack").read_only);
     }
 }

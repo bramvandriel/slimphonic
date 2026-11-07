@@ -73,7 +73,7 @@ Recording and input capture: `src/audio_input/CLAUDE.md`.
 | `audio/stereo_delay.rs` | `StereoDelay`: preallocated whole-sample delay for sidechain alignment. |
 | `audio/track_graph.rs` | `TrackGraph`, `GraphRoutes`: the track list and all connections, published to the audio thread as one value. |
 | `audio/track_handle.rs` | `TrackHandle`: the per-track state both threads share; the live-event ring's entry points. |
-| `audio_backend/auto.rs` | `AutoBackend`: the backend chosen from an ordered list (first that works, one advance on a failed open, `retry_preferred`), and `BackendReport` (which runs and why: popup, `[smoke]`, cost log). |
+| `audio_backend/auto.rs` | `AutoBackend`: every built candidate plus an `auto_order` and a `BackendPolicy` (`Auto` walks the order, one advance on a failed open, counted by `fallback_count`; `Only(name)` pins one and never falls back; `set_policy`, `retry_preferred`; the Audio popup's Backend row and the saved `backend` setting drive it), and `BackendReport` (which runs and why: popup, `[smoke]`, cost log). |
 | `audio_backend/auto/tests.rs` | Test-only: `AutoBackend` selection, advance and retry on two fakes, and the engine falling back. |
 | `audio_backend/cpal.rs` | `CpalBackend`: output through cpal (ALSA); inputs through libpulse on Linux, `NoInputs` elsewhere; the default backend. |
 | `audio_backend/pulse_input.rs` | Linux only. `PulseInputBackend`: one libpulse record stream and capture thread per source, shared by bound tracks. |
@@ -400,6 +400,11 @@ rules: those under "Real-time rules" above, plus these engine-only ones:
   anything; `cap` is the named constant, never `Vec::capacity()`. No allocation, no
   blocking lock; `logging_a_block_allocates_nothing` and
   `delivering_notes_to_a_slot_allocates_nothing` hold it.
+
+The Backend choice (Audio popup: Auto · JACK · ALSA) is the `backend` key of `settings.json`
+(`settings::BackendSetting`, `load_backend`/`save_backend`), read by `default_backend` at
+start-up; `SLIMPHONIC_BACKEND` wins over it. A change in the popup rebuilds at once
+(`AudioEngine::set_backend_policy`); a failed one keeps the old backend.
 
 ## The parallel track graph (`audio/parallel.rs`, `thread_pool.rs`)
 

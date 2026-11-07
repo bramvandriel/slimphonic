@@ -104,6 +104,9 @@ struct SettingsFile {
     /// The Audio popup's Threads choice (`Threads::id`); missing means Off.
     #[serde(default)]
     threads: Option<String>,
+    /// The Audio popup's Backend choice (`BackendSetting::id`); missing means Auto.
+    #[serde(default)]
+    backend: Option<String>,
     /// The Export dialog's remembered choices.
     #[serde(default)]
     export: ExportSettings,
@@ -167,6 +170,101 @@ pub(crate) fn save_threads(threads: Threads) -> Result<(), String> {
         return Ok(());
     };
     file.threads = Some(threads.id().to_string());
+    write_settings_file(&file)
+}
+
+/// Which audio API the next start uses (the Audio popup's Backend row).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum BackendSetting {
+    #[default]
+    Auto,
+    Jack,
+    Cpal,
+}
+
+impl BackendSetting {
+    pub(crate) const ALL: [BackendSetting; 3] = [
+        BackendSetting::Auto,
+        BackendSetting::Jack,
+        BackendSetting::Cpal,
+    ];
+
+    pub(crate) fn id(self) -> &'static str {
+        match self {
+            BackendSetting::Auto => "auto",
+            BackendSetting::Jack => "jack",
+            BackendSetting::Cpal => "cpal",
+        }
+    }
+
+    /// The cpal path is ALSA (on a desktop, PipeWire's ALSA layer), named as Ardour does.
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            BackendSetting::Auto => "Auto",
+            BackendSetting::Jack => "JACK",
+            BackendSetting::Cpal => "ALSA",
+        }
+    }
+
+    /// The `AudioBackend::name` this setting pins; `None` for Auto.
+    fn pinned_name(self) -> Option<&'static str> {
+        match self {
+            BackendSetting::Auto => None,
+            BackendSetting::Jack => Some("jack"),
+            BackendSetting::Cpal => Some(crate::audio_backend::cpal::CpalBackend::NAME),
+        }
+    }
+
+    pub(crate) fn policy(self) -> crate::audio_backend::auto::BackendPolicy {
+        use crate::audio_backend::auto::BackendPolicy;
+        self.pinned_name()
+            .map_or(BackendPolicy::Auto, BackendPolicy::Only)
+    }
+
+    /// The setting that pins the backend of this `AudioBackend::name`.
+    pub(crate) fn for_backend_name(name: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|s| s.pinned_name() == Some(name))
+    }
+
+    pub(crate) fn from_policy(policy: crate::audio_backend::auto::BackendPolicy) -> Self {
+        Self::ALL
+            .into_iter()
+            .find(|s| s.policy() == policy)
+            .unwrap_or_default()
+    }
+}
+
+/// The saved Backend choice. An id this version does not know reads as Auto and is
+/// reported once with the other bad settings.
+pub(crate) fn load_backend() -> BackendSetting {
+    let Some(id) = read_settings_or_default().backend else {
+        return BackendSetting::default();
+    };
+    match BackendSetting::ALL.into_iter().find(|s| s.id() == id) {
+        Some(setting) => setting,
+        None => {
+            let key = format!("backend (unknown value \"{id}\")");
+            with_notices(|n| {
+                if n.reported.insert(key.clone()) {
+                    let line =
+                        format!("settings.json: {key} is invalid and was reset to its default");
+                    eprintln!("[settings] {line}");
+                    n.startup.push(line);
+                }
+            });
+            BackendSetting::default()
+        }
+    }
+}
+
+/// Saves the Backend choice, leaving other settings untouched.
+pub(crate) fn save_backend(setting: BackendSetting) -> Result<(), String> {
+    let Some(mut file) = read_settings_for_update(WriteKind::User) else {
+        return Ok(());
+    };
+    file.backend = Some(setting.id().to_string());
     write_settings_file(&file)
 }
 
@@ -1148,6 +1246,41 @@ mod tests {
             save_threads(Threads::Off).unwrap();
             assert_eq!(load_threads(), Threads::Off);
             assert_eq!(Threads::from_id("nonsense"), Threads::Auto);
+        });
+    }
+
+    #[test]
+    fn backend_setting_round_trips_and_defaults_to_auto() {
+        with_temp_config_home(|| {
+            assert_eq!(load_backend(), BackendSetting::Auto);
+            save_threads(Threads::Off).unwrap();
+            for setting in [
+                BackendSetting::Jack,
+                BackendSetting::Cpal,
+                BackendSetting::Auto,
+            ] {
+                save_backend(setting).unwrap();
+                assert_eq!(load_backend(), setting);
+                assert_eq!(BackendSetting::from_policy(setting.policy()), setting);
+            }
+            assert_eq!(load_threads(), Threads::Off);
+        });
+    }
+
+    #[test]
+    fn an_unknown_backend_setting_reads_as_auto_and_is_reported() {
+        with_temp_config_home(|| {
+            let dir = settings_dir().unwrap();
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("settings.json"), r#"{"backend": "oss4"}"#).unwrap();
+            assert_eq!(load_backend(), BackendSetting::Auto);
+            let notices = with_notices(|n| n.startup.clone());
+            assert!(
+                notices
+                    .iter()
+                    .any(|n| n.contains("backend") && n.contains("oss4")),
+                "{notices:?}"
+            );
         });
     }
 

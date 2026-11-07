@@ -42,13 +42,17 @@ impl CpalBackend {
     }
 }
 
+impl CpalBackend {
+    pub const NAME: &'static str = if cfg!(target_os = "linux") {
+        "cpal/libpulse"
+    } else {
+        "cpal"
+    };
+}
+
 impl AudioBackend for CpalBackend {
     fn name(&self) -> &'static str {
-        if cfg!(target_os = "linux") {
-            "cpal/libpulse"
-        } else {
-            "cpal"
-        }
+        Self::NAME
     }
 
     /// Only the default output device: that's the one `open` uses.

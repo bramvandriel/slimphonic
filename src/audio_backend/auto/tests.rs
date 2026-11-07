@@ -144,3 +144,78 @@ fn the_engine_opens_on_the_next_candidate_when_the_first_cannot() {
     assert!(d2.has_stream() && !d1.has_stream());
     assert_eq!(engine.backend_report().attempts.len(), 1);
 }
+
+#[test]
+fn only_pins_the_named_candidate_and_never_falls_back() {
+    let (auto, d1, d2) = two();
+    let mut auto = auto.with_policy(BackendPolicy::Only("second"));
+    let _stream = auto.open(request(), callbacks()).unwrap();
+    assert!(d2.has_stream() && !d1.has_stream());
+    drop(_stream);
+    d2.fail_next_open("busy");
+    assert_eq!(auto.open(request(), callbacks()).err().unwrap(), "busy");
+    assert_eq!(auto.name(), "second", "the pinned one stays selected");
+    assert_eq!(auto.fallback_count(), 0);
+    auto.open(request(), callbacks()).unwrap();
+    assert!(d1.requests().is_empty(), "the other is never tried");
+    assert_eq!(
+        auto.set_policy(BackendPolicy::Only("nope")),
+        Err("nope is not available".to_string())
+    );
+    assert_eq!(auto.policy(), BackendPolicy::Only("second"));
+}
+
+#[test]
+fn auto_walks_auto_order_only() {
+    let (auto, d1, d2) = two();
+    let mut auto = auto.with_auto_order(vec![0]);
+    d1.fail_next_open("busy");
+    assert!(auto.open(request(), callbacks()).is_err());
+    // The only auto candidate failed: the second is not in the order, so it is not used.
+    assert_eq!(auto.name(), "first");
+    let _stream = auto.open(request(), callbacks()).unwrap();
+    assert!(d1.has_stream() && !d2.has_stream());
+    assert_eq!(auto.report().preferred, "first");
+}
+
+#[test]
+fn set_policy_reselects_on_the_next_open() {
+    let (auto, d1, d2) = two();
+    let mut auto = auto.with_auto_order(vec![0]);
+    let stream = auto.open(request(), callbacks()).unwrap();
+    drop(stream);
+    auto.set_policy(BackendPolicy::Only("second")).unwrap();
+    let stream = auto.open(request(), callbacks()).unwrap();
+    assert!(d2.has_stream());
+    drop(stream);
+    auto.set_policy(BackendPolicy::Auto).unwrap();
+    let _stream = auto.open(request(), callbacks()).unwrap();
+    assert!(d1.has_stream());
+    assert_eq!(auto.name(), "first");
+}
+
+#[test]
+fn the_fallback_count_counts_each_advance() {
+    let (mut auto, d1, _d2) = two();
+    assert_eq!(auto.fallback_count(), 0);
+    d1.fail_next_open("busy");
+    let _ = auto.open(request(), callbacks());
+    assert_eq!(auto.fallback_count(), 1);
+    // The last candidate failing again advances nowhere.
+    auto.retry_preferred();
+    let mut auto = auto.with_unavailable("jack", "no libjack".to_string());
+    assert_eq!(
+        auto.report().attempts[0],
+        ("jack".into(), "no libjack".into())
+    );
+    let _ = auto.open(request(), callbacks()).unwrap();
+    // Missing first backend skipped while listing counts too.
+    let (second, _d) = FakeBackend::new((44_100, 48_000));
+    let auto = AutoBackend::new(vec![Box::new(Missing), Box::new(second)], None);
+    auto.devices().unwrap();
+    assert_eq!(auto.fallback_count(), 1);
+    assert_eq!(
+        auto.report().attempts,
+        vec![("missing".into(), "no server".into())]
+    );
+}

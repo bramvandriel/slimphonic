@@ -507,6 +507,39 @@ impl AudioEngine {
         self.backend.name().to_string()
     }
 
+    pub fn backend_policy(&self) -> crate::audio_backend::auto::BackendPolicy {
+        self.backend.policy()
+    }
+
+    /// How many times a failed open moved the backend on to a later one.
+    pub fn fallback_count(&self) -> u32 {
+        self.backend.fallback_count()
+    }
+
+    /// Rebuilds the stream on the backend `policy` names. If that cannot open, the old
+    /// policy is restored with a stream on it and the error returned.
+    pub fn set_backend_policy(
+        &mut self,
+        policy: crate::audio_backend::auto::BackendPolicy,
+    ) -> Result<(), String> {
+        self.refuse_while_rendering()?;
+        let old = self.backend.policy();
+        self.backend.set_policy(policy)?;
+        if let Err(e) = self.rebuild_stream(self.sample_rate, self.buffer_size_frames) {
+            let _ = self.backend.set_policy(old);
+            let _ = self.rebuild_stream(self.sample_rate, self.buffer_size_frames);
+            return Err(e);
+        }
+        Ok(())
+    }
+
+    /// After a fallback under `Auto`: tries the preferred backend again.
+    pub fn retry_backend(&mut self) -> Result<(), String> {
+        self.refuse_while_rendering()?;
+        self.backend.retry_preferred();
+        self.rebuild_stream(self.sample_rate, self.buffer_size_frames)
+    }
+
     /// Where live inputs are listed and opened; `None` for a backend with
     /// no inputs.
     pub fn input_backend(&self) -> Option<Arc<dyn crate::audio_input::AudioInputBackend>> {

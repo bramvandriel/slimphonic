@@ -51,6 +51,24 @@ impl JackBackend {
         Ok(backend)
     }
 
+    /// A backend whose library loaded but whose server may not run yet: an `open` reports the
+    /// server error, so the Audio popup can offer JACK before a server is up.
+    pub fn without_server_probe(kind: ClientKind, auto_connect: bool) -> Result<Self, String> {
+        api::library().as_ref().map_err(Clone::clone)?;
+        Ok(Self {
+            input: super::cpal::CpalBackend::input_backend(),
+            server: Mutex::new(None),
+            kind,
+            auto_connect,
+            last_links: Arc::new(Mutex::new(None)),
+        })
+    }
+
+    /// Whether a server answers now.
+    pub fn server_answers(&self) -> Result<(), String> {
+        self.probe().map(|_| ())
+    }
+
     /// Opens and closes a `Probe` client, returning its sample rate and a description of the
     /// server it reached.
     fn probe(&self) -> Result<(u32, String), String> {

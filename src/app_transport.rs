@@ -439,7 +439,13 @@ impl SlimphonicApp {
         );
         let recording_note = self.finish_all_takes(&cause);
         let Some(audio) = &mut self.audio else { return };
+        let fallbacks_before = audio.fallback_count();
         let rebuilt = audio.set_buffer_size(frames);
+        let fell_back = (audio.fallback_count() > fallbacks_before).then(|| {
+            let report = audio.backend_report();
+            let reason = report.attempts.last().map_or("", |(_, e)| e.as_str());
+            format!("Fell back to {}: {reason}", report.backend)
+        });
         self.status_message = match rebuilt {
             Ok(()) => {
                 eprintln!(
@@ -463,6 +469,9 @@ impl SlimphonicApp {
                 Some(format!("Audio stream stalled and could not reconnect: {e}"))
             }
         };
+        if let (Some(fell_back), Some(status)) = (fell_back, &mut self.status_message) {
+            *status = format!("{status} {fell_back}");
+        }
         if let (Some(note), Some(status)) = (recording_note, &mut self.status_message) {
             *status = format!("{note} {status}");
         }
