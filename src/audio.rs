@@ -237,6 +237,9 @@ pub(crate) struct EngineShared {
     /// per backend block (see `FrameTiming`); takes map it onto each
     /// capture device's frames (`take_timing`).
     output_timing: FrameTiming,
+    /// The output latency the last block reported, in ns: a capture on the output's clock
+    /// (`InputClock::output_clock`) maps takes through it. One relaxed store per block.
+    output_latency_ns: AtomicU64,
     /// The song position each block renders and where playback last
     /// started and stopped, in output frames, for frame-exact take starts
     /// and stops (`take_timing`). Written by the callback only.
@@ -389,6 +392,7 @@ impl EngineShared {
             pending_seek: AtomicU64::new(NO_SEEK),
             frame_clock: Arc::new(FrameClock::default()),
             output_timing: FrameTiming::default(),
+            output_latency_ns: AtomicU64::new(0),
             transport_stamps: TransportStampCell::default(),
             play_request_base: AtomicU64::new(0),
             audio_take: AtomicBool::new(false),
@@ -581,6 +585,12 @@ impl AudioEngine {
     /// `None` before the first block.
     pub(crate) fn output_frame0_ns(&self) -> Option<i64> {
         self.shared.output_timing.frame0_ns()
+    }
+
+    /// The output latency the last block reported, in frames at the engine rate.
+    pub(crate) fn output_latency_frames(&self) -> u64 {
+        let ns = self.shared.output_latency_ns.load(Ordering::Relaxed) as u128;
+        (ns * u128::from(self.sample_rate) / 1_000_000_000) as u64
     }
 
     /// The output's measured line on the wall clock (`clock_drift`).
@@ -1365,6 +1375,9 @@ impl Process for EngineProcess {
                 drift.restart();
                 shared.output_timing.restart();
             }
+            shared
+                .output_latency_ns
+                .store(block.output_latency_ns, Ordering::Relaxed);
             shared
                 .output_timing
                 .observe(block.first_frame, heard_ns, sample_rate);

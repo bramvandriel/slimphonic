@@ -1077,6 +1077,10 @@ impl SlimphonicApp {
             )
         });
         let playhead = self.playhead_beats;
+        let out_latency_frames = self
+            .audio
+            .as_ref()
+            .map_or(0, |audio| audio.output_latency_frames() as i64);
         let offsets = &self.takes.record_offsets_us;
         // A device's map lasts while any take mapped through it runs.
         let mapped: std::collections::HashSet<usize> = self
@@ -1134,16 +1138,21 @@ impl SlimphonicApp {
             let (frame, delta) = match maps.get(&clock.device) {
                 Some(map) => (map.start_frame(out_frame, reading), map.delta()),
                 None => {
-                    let (Some(out0), Some(in0)) = (out_frame0, clock.frame0_ns) else {
-                        continue;
-                    };
                     let offset = offsets.get(&take.source_id).copied().unwrap_or(0);
-                    let delta = take_timing::device_delta(
-                        out0,
-                        in0,
-                        in_rate,
-                        take_timing::record_offset_frames(offset, in_rate),
-                    );
+                    let offset_frames = take_timing::record_offset_frames(offset, in_rate);
+                    let delta = match clock.output_clock {
+                        // On the output's clock: what was heard at output frame R is
+                        // captured at R + output latency + input latency.
+                        Some(in_latency) => {
+                            i64::from(in_latency) + out_latency_frames + offset_frames
+                        }
+                        None => {
+                            let (Some(out0), Some(in0)) = (out_frame0, clock.frame0_ns) else {
+                                continue;
+                            };
+                            take_timing::device_delta(out0, in0, in_rate, offset_frames)
+                        }
+                    };
                     maps.insert(clock.device, DeviceTakeMap::new(out_frame, delta, reading));
                     let frame = take_timing::input_frame_for(out_frame, out_rate, in_rate, delta);
                     (frame, delta)
@@ -1860,6 +1869,7 @@ pub(crate) mod take_tests {
                 device: self as *const Self as usize,
                 frame0_ns: None,
                 frames_captured: 0,
+                output_clock: None,
             }
         }
         fn peak(&self) -> f32 {

@@ -52,6 +52,11 @@ robustness".
   `TrackHandle::set_input` on the capture it replaces, ends a take still draining from it. Frame
   indices are the engine's output frames, so `take_timing::resolve_*_rendered` (no master
   lateness) place it. No drift, device delta or record offset.)
+- Output-clock devices (`InputClock::output_clock`, J2b's JACK inputs and later ASIO/Core Audio): frames arrive
+  inside the audio callback via `DeviceProducer::produce_on_output_clock`, so there is no drift fit,
+  no `frame0_ns`, no resampling; `advance_take_timing` sets the delta to input latency + output
+  latency (`AudioEngine::output_latency_frames`) + record offset, and the monitor
+  (`CaptureCore::on_output_clock`) keeps only the newest block instead of steering.
 - `take_writer.rs` (the writer thread a running take drains its capture into,
   through `wav_writer::WavFile`; a failed write ends
   the take at once with its error, and the final `fsync` runs on that thread,

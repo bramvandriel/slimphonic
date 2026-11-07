@@ -452,6 +452,8 @@ pub struct FakeInputBackend {
     devices: DeviceRegistry,
     producers: Mutex<HashMap<String, Arc<Mutex<DeviceProducer>>>>,
     opened: AtomicU64,
+    /// Sources on the output's clock, with their input latency in frames.
+    output_clock: Mutex<HashMap<String, u32>>,
 }
 
 impl FakeInputBackend {
@@ -473,7 +475,31 @@ impl FakeInputBackend {
             devices: DeviceRegistry::default(),
             producers: Mutex::new(HashMap::new()),
             opened: AtomicU64::new(0),
+            output_clock: Mutex::new(HashMap::new()),
         })
+    }
+
+    /// `source` opens as a device on the output's clock with `input_latency_frames` of input
+    /// latency (what JACK's inputs are), fed by [`Self::pump_on_output_clock`]. Before the
+    /// first `open`.
+    pub fn set_output_clock(&self, source: &str, input_latency_frames: u32) {
+        self.output_clock
+            .lock_ignore_poison()
+            .insert(source.to_string(), input_latency_frames);
+    }
+
+    /// `pump` for a source on the output's clock: `raw`'s first frame is input frame
+    /// `first_frame`.
+    pub fn pump_on_output_clock(&self, source: &str, raw: &[f32], first_frame: u64) -> bool {
+        let Some(producer) = self.producers.lock_ignore_poison().get(source).cloned() else {
+            return false;
+        };
+        let mut producer = producer.lock_ignore_poison();
+        if producer.device().should_stop() {
+            return false;
+        }
+        producer.produce_on_output_clock(raw, first_frame);
+        true
     }
 
     /// `source`'s capture thread read `raw` (interleaved, all channels),
@@ -512,14 +538,26 @@ impl AudioInputBackend for FakeInputBackend {
     }
 
     fn open(&self, pick: &InputPick, output_rate: u32) -> Result<Arc<dyn InputCapture>, String> {
-        self.devices.tap(pick, output_rate, 512, &mut |producer| {
+        let mut open = |producer: DeviceProducer| -> Result<Box<dyn Send + Sync>, String> {
             self.opened.fetch_add(1, Ordering::Relaxed);
             let producer = Arc::new(Mutex::new(producer));
             self.producers
                 .lock_ignore_poison()
                 .insert(pick.source_id.clone(), producer.clone());
             Ok(Box::new(producer))
-        })
+        };
+        let latency = self
+            .output_clock
+            .lock_ignore_poison()
+            .get(&pick.source_id)
+            .copied();
+        match latency {
+            Some(latency) => {
+                self.devices
+                    .tap_on_output_clock(pick, output_rate, 512, latency, &mut open)
+            }
+            None => self.devices.tap(pick, output_rate, 512, &mut open),
+        }
     }
 }
 

@@ -531,6 +531,7 @@ pub(crate) mod tests {
                 device: 0,
                 frame0_ns: None,
                 frames_captured: 0,
+                output_clock: None,
             }
         }
         fn peak(&self) -> f32 {

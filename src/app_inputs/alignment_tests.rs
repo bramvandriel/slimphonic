@@ -52,6 +52,12 @@ struct Device {
     /// read exactly `latency_ns` after its last frame, reporting exactly
     /// that.
     reads: Option<ReadScript>,
+    /// `Some(input latency in frames)`: delivered inside the output callback on the output's
+    /// frame clock (JACK's kind), its input frame k = the output frame it arrives in; the
+    /// wall-clock fields above are unused.
+    output_clock: Option<u32>,
+    /// Records silence with a single 1.0 at this input frame instead of the ramp.
+    impulse: Option<u64>,
 }
 
 /// Reads as measured live (`clock_drift::CaptureLatency`'s doc): late
@@ -95,6 +101,9 @@ impl Device {
 
     /// What it records at frame `frame`.
     fn sample(&self, frame: u64, rate: u32) -> f32 {
+        if let Some(at) = self.impulse {
+            return if frame == at { 1.0 } else { 0.0 };
+        }
         match self.sine_hz {
             Some(hz) => sine_at(hz, self.capture_ns(frame, rate)),
             None => (frame + 1) as f32,
@@ -152,6 +161,11 @@ impl Rig {
         inputs: Arc<FakeInputBackend>,
     ) -> Self {
         driver.set_output_latency_ns(OUT_LATENCY_NS as u64);
+        for device in &devices {
+            if let Some(latency) = device.output_clock {
+                inputs.set_output_clock(device.id, latency);
+            }
+        }
         let engine = crate::audio::AudioEngine::with_backend(backend).unwrap();
         let app = SlimphonicApp::new(egui::Context::default(), Some(engine), None);
         let mut rig = Self {
@@ -207,6 +221,17 @@ impl Rig {
             self.out_frames += self.out_block as u64;
             let now = frames_to_ns(self.out_frames, rate);
             for device in &mut self.devices {
+                if device.output_clock.is_some() {
+                    // This block's input arrives with its output block.
+                    let first = device.captured;
+                    let end = self.out_frames;
+                    let raw: Vec<f32> = (first..end)
+                        .flat_map(|k| std::iter::repeat_n(device.sample(k, rate), device.channels))
+                        .collect();
+                    self.inputs.pump_on_output_clock(device.id, &raw, first);
+                    device.captured = end;
+                    continue;
+                }
                 loop {
                     let end = device.captured + IN_BLOCK as u64;
                     let on_time = device.capture_ns(end, rate) as i64 + device.latency_ns as i64;
@@ -316,6 +341,8 @@ fn m4() -> Device {
         ppm: 0.0,
         sine_hz: None,
         reads: None,
+        output_clock: None,
+        impulse: None,
     }
 }
 
@@ -329,6 +356,8 @@ fn mic() -> Device {
         ppm: 0.0,
         sine_hz: None,
         reads: None,
+        output_clock: None,
+        impulse: None,
     }
 }
 
@@ -508,6 +537,8 @@ fn takes_on_drifting_devices_stay_aligned_over_four_minutes() {
         ppm,
         sine_hz: Some(HZ),
         reads: None,
+        output_clock: None,
+        impulse: None,
     };
     let devices = vec![
         device("fast", 2_000_000, 4_000_000, 100.0),
@@ -1073,4 +1104,132 @@ fn the_app_input_backend_is_the_engines() {
     let app = SlimphonicApp::new(egui::Context::default(), None, None);
     // No engine: the platform default, not the engine's fake.
     assert!(!Arc::ptr_eq(&app.input_backend(), &engines));
+}
+
+/// Output latency of the output-clock tests, in frames (the fake's is in ns).
+const OUT_LATENCY_FRAMES: u32 = 200;
+
+fn on_output_clock(id: &'static str, in_latency: u32) -> Device {
+    Device {
+        id,
+        channels: 1,
+        frame0_ns: 0,
+        latency_ns: 0,
+        captured: 0,
+        ppm: 0.0,
+        sine_hz: None,
+        reads: None,
+        output_clock: Some(in_latency),
+        impulse: None,
+    }
+}
+
+/// A rig whose output reports exactly [`OUT_LATENCY_FRAMES`] of latency, once a block has said so.
+fn output_clock_rig(tag: &str, devices: Vec<Device>) -> Rig {
+    let mut rig = Rig::new(tag, devices);
+    // Rounded up: a floor in ns would convert back to 199 frames.
+    rig.driver
+        .set_output_latency_ns(frames_to_ns(OUT_LATENCY_FRAMES as u64, RATE) as u64 + 1);
+    rig.advance(2);
+    rig
+}
+
+/// Records one take on `id` from a stopped song and returns it with the first heard frame.
+fn record_output_clock_take(rig: &mut Rig, id: &'static str) -> (Vec<f32>, u64) {
+    let track = rig.add_track(id, 0);
+    rig.advance(4);
+    rig.record_from_stopped();
+    rig.advance(40);
+    rig.stop();
+    let start = heard_start(&rig.stamps());
+    (rig.take(track).1, start)
+}
+
+/// A device on the output's clock: input 100 frames, output 200: the take's first frame is the
+/// heard frame plus 300, and a record offset moves it on by exactly that.
+#[test]
+fn fake_latencies_100_and_200_start_the_take_at_the_heard_frame_plus_300() {
+    for (offset_us, offset_frames) in [(0, 0u64), (1000, 48)] {
+        let mut rig = output_clock_rig("oc300", vec![on_output_clock("oc", 100)]);
+        rig.app
+            .takes
+            .record_offsets_us
+            .insert("oc".to_string(), offset_us);
+        let (samples, start) = record_output_clock_take(&mut rig, "oc");
+        assert_eq!(
+            samples[0],
+            (start + 300 + offset_frames + 1) as f32,
+            "offset {offset_frames}"
+        );
+        assert!(samples
+            .iter()
+            .enumerate()
+            .all(|(k, &s)| s == (start + 300 + offset_frames + k as u64 + 1) as f32));
+    }
+}
+
+/// The same sound event, 1000 frames into the song, lands on the same song frame in the takes
+/// of two inputs with different latencies.
+#[test]
+fn two_output_clock_inputs_with_different_latencies_place_one_event_on_the_same_song_frame() {
+    let mut rig = output_clock_rig(
+        "oc two",
+        vec![on_output_clock("a", 100), on_output_clock("b", 150)],
+    );
+    let (ta, tb) = (rig.add_track("a", 0), rig.add_track("b", 0));
+    rig.advance(4);
+    rig.record_from_stopped();
+    rig.advance(1);
+    let start = heard_start(&rig.stamps());
+    // Heard at start + 1000, converted that much later (output + input latency).
+    for device in &mut rig.devices {
+        let in_latency = u64::from(device.output_clock.unwrap());
+        device.impulse = Some(start + 1000 + OUT_LATENCY_FRAMES as u64 + in_latency);
+    }
+    rig.advance(40);
+    rig.stop();
+    for track in [ta, tb] {
+        let (_, samples) = rig.take(track);
+        let at: Vec<usize> = (0..samples.len()).filter(|&k| samples[k] == 1.0).collect();
+        assert_eq!(at, vec![1000], "track {track}");
+    }
+}
+
+/// A device on the output's clock is never drift-corrected: no correction on the take, and the
+/// file holds exactly the frames played.
+#[test]
+fn an_output_clock_take_is_never_resampled() {
+    let mut rig = output_clock_rig("oc resample", vec![on_output_clock("oc", 100)]);
+    let track = rig.add_track("oc", 0);
+    rig.advance(4);
+    rig.record_from_stopped();
+    rig.advance(400);
+    let corrections = rig.stop_and_wait(std::time::Duration::from_secs(20));
+    assert_eq!(corrections.get(&track), Some(&None), "drift_ppm stays None");
+    let stamps = rig.stamps();
+    let (_, samples) = rig.take(track);
+    assert_eq!(
+        samples.len() as u64,
+        heard_stop(&stamps) - heard_start(&stamps)
+    );
+}
+
+/// A device with `output_clock: None` takes today's branch: the delta comes from the two
+/// frame-0 stamps.
+#[test]
+fn a_device_with_output_clock_none_takes_todays_branch_unchanged() {
+    let mut rig = Rig::new("own clock", vec![m4()]);
+    let track = rig.add_track("m4", 0);
+    rig.advance(4);
+    let capture = rig.app.tracks.iter().find(|t| t.id == track).unwrap();
+    assert_eq!(
+        capture.track.input_capture().unwrap().clock().output_clock,
+        None
+    );
+    rig.record_from_stopped();
+    rig.advance(40);
+    rig.stop();
+    let start = heard_start(&rig.stamps());
+    let (_, samples) = rig.take(track);
+    assert_eq!(samples[0], ramp_at(rig.device("m4"), start));
 }

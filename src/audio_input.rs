@@ -218,6 +218,12 @@ pub struct InputClock {
     pub frame0_ns: Option<i64>,
     /// Frames the device captured so far.
     pub frames_captured: u64,
+    /// The one place the kinds of device are told apart. `Some(input latency in frames)`: the
+    /// frames arrive inside the audio callback on the engine's own frame clock (JACK, ASIO,
+    /// Core Audio), so a take's delta is fixed (`input + output latency + record offset`),
+    /// nothing is fitted, steered or resampled, and the monitor is one block behind. `None`: a
+    /// device on its own clock (`frame0_ns`, drift fit); a rope is told apart by `routed_source`.
+    pub output_clock: Option<u32>,
 }
 
 /// A live, connected input: the audio thread's own view (rings, meter,

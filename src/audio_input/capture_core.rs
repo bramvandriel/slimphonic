@@ -185,6 +185,10 @@ pub(crate) struct CaptureCore {
     /// Audio-thread-only (`try_lock`, never contended): the monitor's rate
     /// control against clock drift (`monitor_rate`).
     monitor_reader: std::sync::Mutex<MonitorReader>,
+    /// The device delivers inside the output callback, on the output's frame clock
+    /// (`InputClock::output_clock`): the monitor needs no rate control and is exactly one
+    /// block behind.
+    output_clock: bool,
     /// The largest block the capture thread delivered, in frames: the
     /// monitor starts once this much is queued beyond its first block.
     largest_block: AtomicU64,
@@ -238,6 +242,7 @@ impl CaptureCore {
             monitor_overflows: AtomicU64::new(0),
             monitor_starved: AtomicU64::new(0),
             monitor_reader: std::sync::Mutex::new(MonitorReader::default()),
+            output_clock: false,
             largest_block: AtomicU64::new(0),
             take_start: AtomicU64::new(NO_FRAME),
             take_stop: AtomicU64::new(NO_FRAME),
@@ -247,6 +252,12 @@ impl CaptureCore {
             take_next: AtomicU64::new(0),
             take_owed: AtomicU64::new(0),
         }
+    }
+
+    /// This tap's device is on the output's clock (see `output_clock`).
+    pub(crate) fn on_output_clock(mut self) -> Self {
+        self.output_clock = true;
+        self
     }
 
     /// Producer (the capture thread): one captured block, `raw` holding
@@ -382,6 +393,9 @@ impl CaptureCore {
     pub(crate) fn pop_monitor_stereo(&self, out: &mut [f32]) -> usize {
         let wanted = out.len() / 2;
         let primed = self.monitor_primed.load(Ordering::Relaxed);
+        if self.output_clock {
+            return self.pop_output_clock_monitor(out, wanted, primed);
+        }
         let Ok(mut reader) = self.monitor_reader.try_lock() else {
             return 0;
         };
@@ -409,6 +423,30 @@ impl CaptureCore {
             if primed && self.alive.load(Ordering::Relaxed) {
                 self.monitor_starved.fetch_add(1, Ordering::Relaxed);
             }
+        }
+        popped
+    }
+
+    /// The monitor pop of a device on the output's clock: the input block arrives in the
+    /// same callback, so the newest `wanted` frames are the block to play. Nothing steers a
+    /// leftover block back out (a skipped pop, a muted or frozen track), so everything older
+    /// is dropped, or it would stay as latency for good. A drop of more than one block is a
+    /// real loss; a routine one-block skip is not counted.
+    fn pop_output_clock_monitor(&self, out: &mut [f32], wanted: usize, primed: bool) -> usize {
+        let block = wanted * 2;
+        let queued = self.monitor.queued();
+        if queued > block {
+            let drop = queued - block;
+            self.monitor.discard(drop);
+            if drop > block && primed {
+                self.monitor_overflows.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+        let popped = self.monitor.pop(&mut out[..block]) / 2;
+        if popped == wanted {
+            self.monitor_primed.store(true, Ordering::Relaxed);
+        } else if primed && self.alive.load(Ordering::Relaxed) {
+            self.monitor_starved.fetch_add(1, Ordering::Relaxed);
         }
         popped
     }
@@ -773,6 +811,70 @@ mod tests {
         let mut wide = vec![0.0; BLOCK * 4];
         assert_eq!(core.pop_monitor_stereo(&mut wide), 0);
         assert_eq!(core.losses(), before);
+    }
+
+    /// Pops one block of `BLOCK` frames; the mono samples come out duplicated on both sides.
+    fn pop_block(core: &CaptureCore) -> (usize, Vec<f32>) {
+        let mut out = vec![0.0; BLOCK * 2];
+        (core.pop_monitor_stereo(&mut out), out)
+    }
+
+    /// On the output's clock the monitor is one block behind: block N fed, block N out, with no
+    /// margin to wait for and no rate control.
+    #[test]
+    fn an_output_clock_monitor_returns_input_frame_n_as_output_frame_n() {
+        let core = CaptureCore::new(InputChannels::Mono(0), 48_000, alive()).on_output_clock();
+        let mut producer = Producer::new(BLOCK);
+        for b in 0..20 {
+            let fed = block(b * BLOCK);
+            producer.produce(&core, &fed);
+            let (popped, out) = pop_block(&core);
+            assert_eq!(popped, BLOCK, "block {b}");
+            let left: Vec<f32> = out.iter().step_by(2).copied().collect();
+            assert_eq!(left, fed, "block {b}");
+        }
+        assert_eq!(core.losses(), InputLosses::default());
+    }
+
+    /// A pop that did not run (a caught panic, a missed track lock) leaves a block queued;
+    /// nothing would steer it out, so the next pop skips to the newest block.
+    #[test]
+    fn a_skipped_pop_does_not_leave_the_output_clock_monitor_late() {
+        let core = CaptureCore::new(InputChannels::Mono(0), 48_000, alive()).on_output_clock();
+        let mut producer = Producer::new(BLOCK);
+        let (first, second) = (block(0), block(BLOCK));
+        producer.produce(&core, &first);
+        let (popped, _) = pop_block(&core);
+        assert_eq!(popped, BLOCK);
+        producer.produce(&core, &first);
+        producer.produce(&core, &second);
+        let (popped, out) = pop_block(&core);
+        assert_eq!(popped, BLOCK);
+        assert_eq!(out[0], second[0], "the second block, not the first");
+        assert_eq!(core.monitor.queued(), 0);
+        assert_eq!(
+            core.losses(),
+            InputLosses::default(),
+            "one block is routine"
+        );
+        // Three blocks behind is a loss, once the monitor runs.
+        for b in 0..3 {
+            producer.produce(&core, &block(b * BLOCK));
+        }
+        let (_, out) = pop_block(&core);
+        assert_eq!(out[0], block(2 * BLOCK)[0]);
+        assert_eq!(core.losses().monitor_overflows, 1);
+    }
+
+    /// A device on its own clock keeps the margin: a block alone is not popped yet.
+    #[test]
+    fn an_own_clock_monitor_is_unchanged() {
+        let core = CaptureCore::new(InputChannels::Mono(0), 48_000, alive());
+        let mut producer = Producer::new(BLOCK);
+        producer.produce(&core, &block(0));
+        assert_eq!(pop_block(&core).0, 0, "waits for its margin");
+        producer.produce(&core, &block(BLOCK));
+        assert_eq!(pop_block(&core).0, BLOCK);
     }
 
     /// 16 taps on one 2-channel history, a take started 3 s back: every call cuts at most

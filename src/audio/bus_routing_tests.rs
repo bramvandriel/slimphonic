@@ -424,6 +424,7 @@ impl crate::audio_input::InputCapture for ToneCapture {
             device: 0,
             frame0_ns: None,
             frames_captured: 0,
+            output_clock: None,
         }
     }
     fn peak(&self) -> f32 {

@@ -103,6 +103,7 @@ impl InputCapture for TrackFeed {
             device: FEED_DEVICE,
             frame0_ns: None,
             frames_captured: self.frames.load(Ordering::Acquire),
+            output_clock: None,
         }
     }
     fn peak(&self) -> f32 {

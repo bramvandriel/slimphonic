@@ -20,7 +20,7 @@
 //! scripted blocks (`audio_backend::fake::FakeInputBackend`).
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 
 use super::capture_core::{take_budget, CaptureCore, History, TakeScratch};
@@ -43,6 +43,10 @@ pub(crate) struct CaptureDevice {
     /// When input frame 0 was captured.
     timing: FrameTiming,
     frames_captured: AtomicU64,
+    /// `Some(input latency in frames)` for a device delivering inside the output callback on
+    /// the output's frame clock (`InputClock::output_clock`); its backend sets it at
+    /// construction and may update it when the server's latency changes.
+    output_clock_latency: Option<AtomicU32>,
     /// Shared with every tap's `CaptureCore`.
     alive: Arc<AtomicBool>,
     stop: AtomicBool,
@@ -58,6 +62,33 @@ impl CaptureDevice {
         channels: usize,
         max_block_frames: usize,
     ) -> (Arc<Self>, DeviceProducer) {
+        Self::with_clock(sample_rate, channels, max_block_frames, None)
+    }
+
+    /// `new` for a device on the output's clock, fed through
+    /// [`DeviceProducer::produce_on_output_clock`], whose input latency is
+    /// `input_latency_frames`.
+    #[cfg_attr(not(test), allow(dead_code))] // the JACK input backend (J2b) is the production caller
+    pub(crate) fn new_on_output_clock(
+        sample_rate: u32,
+        channels: usize,
+        max_block_frames: usize,
+        input_latency_frames: u32,
+    ) -> (Arc<Self>, DeviceProducer) {
+        Self::with_clock(
+            sample_rate,
+            channels,
+            max_block_frames,
+            Some(input_latency_frames),
+        )
+    }
+
+    fn with_clock(
+        sample_rate: u32,
+        channels: usize,
+        max_block_frames: usize,
+        output_clock_latency: Option<u32>,
+    ) -> (Arc<Self>, DeviceProducer) {
         let channels = channels.max(1);
         let device = Arc::new(Self {
             sample_rate: sample_rate.max(1),
@@ -65,6 +96,7 @@ impl CaptureDevice {
             taps: Published::new(Vec::new()),
             timing: FrameTiming::default(),
             frames_captured: AtomicU64::new(0),
+            output_clock_latency: output_clock_latency.map(AtomicU32::new),
             alive: Arc::new(AtomicBool::new(true)),
             stop: AtomicBool::new(false),
         });
@@ -91,11 +123,8 @@ impl CaptureDevice {
 
     /// A new tap for `pick`, fed from the next block on.
     fn tap(self: &Arc<Self>, pick: &InputPick, keep: Arc<DeviceOwner>) -> Arc<DeviceTap> {
-        let core = Arc::new(CaptureCore::new(
-            pick.channels,
-            self.sample_rate,
-            self.alive.clone(),
-        ));
+        let core = CaptureCore::new(pick.channels, self.sample_rate, self.alive.clone());
+        let core = Arc::new(self.kind_of(core));
         self.taps.edit(|taps| taps.push(core.clone()));
         Arc::new(DeviceTap { core, owner: keep })
     }
@@ -108,13 +137,14 @@ impl CaptureDevice {
         pick: super::InputChannels,
         take_samples: usize,
     ) -> Arc<dyn InputCapture> {
-        let core = Arc::new(CaptureCore::with_ring_samples(
+        let core = CaptureCore::with_ring_samples(
             pick,
             self.sample_rate,
             self.alive.clone(),
             1 << 14,
             take_samples,
-        ));
+        );
+        let core = Arc::new(self.kind_of(core));
         self.taps.edit(|taps| taps.push(core.clone()));
         let owner = Arc::new(DeviceOwner {
             device: self.clone(),
@@ -123,11 +153,24 @@ impl CaptureDevice {
         Arc::new(DeviceTap { core, owner })
     }
 
+    /// `core` set up for this device's kind of clock.
+    fn kind_of(&self, core: CaptureCore) -> CaptureCore {
+        if self.output_clock_latency.is_some() {
+            core.on_output_clock()
+        } else {
+            core
+        }
+    }
+
     fn clock(&self) -> InputClock {
         InputClock {
             device: self as *const Self as usize,
             frame0_ns: self.timing.frame0_ns(),
             frames_captured: self.frames_captured.load(Ordering::Acquire),
+            output_clock: self
+                .output_clock_latency
+                .as_ref()
+                .map(|latency| latency.load(Ordering::Relaxed)),
         }
     }
 }
@@ -159,22 +202,8 @@ impl DeviceProducer {
     /// reported capture latency). Feeds every tap's monitor and take,
     /// then stamps the device's timing. Allocation- and lock-free.
     pub(crate) fn produce(&mut self, raw: &[f32], read_done_ns: u64, latency_ns: u64) {
-        let device = &*self.device;
-        device.taps.refresh();
-        let taps = device.taps.current();
-        for chunk in raw.chunks(self.max_block_frames * device.channels) {
-            self.history.append(chunk);
-            if let Some(taps) = &taps {
-                for tap in taps.iter() {
-                    tap.produce_monitor(chunk, device.channels, &mut self.monitor_buf);
-                    tap.produce_take(
-                        &self.history,
-                        &mut self.take_scratch,
-                        take_budget(self.max_block_frames),
-                    );
-                }
-            }
-        }
+        let device = self.device.clone();
+        self.feed_taps(raw);
         let end = self.history.end();
         device.frames_captured.store(end, Ordering::Release);
         // The read time alone: see `clock_drift`'s module doc for why not
@@ -199,6 +228,40 @@ impl DeviceProducer {
                 read_done_ns as i64 - latency_ns as i64,
                 device.sample_rate,
             ),
+        }
+    }
+
+    /// One block of a device on the output's clock, delivered inside the audio callback:
+    /// `raw`'s first frame is input frame `first_frame` (the engine's output frame). Feeds
+    /// the taps like `produce`, but there is no wall-clock timing to fit: no drift line, no
+    /// latency estimate, `frame0_ns` stays unset. Allocation- and lock-free.
+    #[cfg_attr(not(test), allow(dead_code))] // the JACK input backend (J2b) is the production caller
+    pub(crate) fn produce_on_output_clock(&mut self, raw: &[f32], first_frame: u64) {
+        self.history.fill_to(first_frame);
+        self.feed_taps(raw);
+        self.device
+            .frames_captured
+            .store(self.history.end(), Ordering::Release);
+    }
+
+    /// Appends `raw` to the history and feeds every tap's monitor and take from it, in blocks
+    /// of at most `max_block_frames`.
+    fn feed_taps(&mut self, raw: &[f32]) {
+        let channels = self.device.channels;
+        self.device.taps.refresh();
+        let taps = self.device.taps.current();
+        for chunk in raw.chunks(self.max_block_frames * channels) {
+            self.history.append(chunk);
+            if let Some(taps) = &taps {
+                for tap in taps.iter() {
+                    tap.produce_monitor(chunk, channels, &mut self.monitor_buf);
+                    tap.produce_take(
+                        &self.history,
+                        &mut self.take_scratch,
+                        take_budget(self.max_block_frames),
+                    );
+                }
+            }
         }
     }
 
@@ -310,6 +373,37 @@ impl DeviceRegistry {
         max_block_frames: usize,
         open: DeviceOpener<'_>,
     ) -> Result<Arc<dyn InputCapture>, String> {
+        self.tap_of_kind(pick, rate, max_block_frames, None, open)
+    }
+
+    /// `tap` for a source on the output's clock (`InputClock::output_clock`) with
+    /// `input_latency_frames` of input latency.
+    #[cfg_attr(not(test), allow(dead_code))] // the JACK input backend (J2b) is the production caller
+    pub(crate) fn tap_on_output_clock(
+        &self,
+        pick: &InputPick,
+        rate: u32,
+        max_block_frames: usize,
+        input_latency_frames: u32,
+        open: DeviceOpener<'_>,
+    ) -> Result<Arc<dyn InputCapture>, String> {
+        self.tap_of_kind(
+            pick,
+            rate,
+            max_block_frames,
+            Some(input_latency_frames),
+            open,
+        )
+    }
+
+    fn tap_of_kind(
+        &self,
+        pick: &InputPick,
+        rate: u32,
+        max_block_frames: usize,
+        output_clock: Option<u32>,
+        open: DeviceOpener<'_>,
+    ) -> Result<Arc<dyn InputCapture>, String> {
         let channels = pick.source_channels.max(1) as usize;
         let mut devices = self.devices.lock_ignore_poison();
         devices.retain(|_, owner| owner.strong_count() > 0);
@@ -320,12 +414,21 @@ impl DeviceRegistry {
                 let device = &owner.device;
                 device.sample_rate == rate.max(1)
                     && device.channels == channels
+                    && device.output_clock_latency.is_some() == output_clock.is_some()
                     && device.is_alive()
             });
         let owner = match running {
             Some(owner) => owner,
             None => {
-                let (device, producer) = CaptureDevice::new(rate, channels, max_block_frames);
+                let (device, producer) = match output_clock {
+                    Some(latency) => CaptureDevice::new_on_output_clock(
+                        rate,
+                        channels,
+                        max_block_frames,
+                        latency,
+                    ),
+                    None => CaptureDevice::new(rate, channels, max_block_frames),
+                };
                 let runner = open(producer)?;
                 let owner = Arc::new(DeviceOwner {
                     device,
@@ -395,6 +498,71 @@ mod tests {
         let n = capture.pop_take(&mut out);
         out.truncate(n);
         out
+    }
+
+    fn output_clock_tap(
+        registry: &DeviceRegistry,
+        producers: &mut Vec<DeviceProducer>,
+        source: &str,
+        channels: InputChannels,
+    ) -> Arc<dyn InputCapture> {
+        let mut opened = None;
+        let capture = registry
+            .tap_on_output_clock(&pick(source, channels), 48_000, 256, 100, &mut |producer| {
+                opened = Some(producer);
+                Ok(Box::new(()))
+            })
+            .unwrap();
+        producers.extend(opened);
+        capture
+    }
+
+    #[test]
+    fn produce_on_output_clock_sets_no_frame0_and_no_drift() {
+        let registry = DeviceRegistry::default();
+        let mut producers = Vec::new();
+        let tap = output_clock_tap(&registry, &mut producers, "jack", InputChannels::Mono(0));
+        for b in 0..40u64 {
+            producers[0].produce_on_output_clock(&block(b * 256, 256), b * 256);
+        }
+        let clock = tap.clock();
+        assert_eq!(clock.output_clock, Some(100));
+        assert_eq!(clock.frame0_ns, None, "no wall-clock timing for this kind");
+        assert_eq!(clock.frames_captured, 40 * 256);
+        assert!(tap.drift_fit().is_none());
+        // A device on its own clock reports neither.
+        let own = tap_of(&registry, &mut producers, "m4");
+        assert_eq!(own.clock().output_clock, None);
+    }
+
+    fn tap_of(
+        registry: &DeviceRegistry,
+        producers: &mut Vec<DeviceProducer>,
+        source: &str,
+    ) -> Arc<dyn InputCapture> {
+        tap(registry, producers, source, InputChannels::Mono(0))
+    }
+
+    #[test]
+    fn two_taps_on_one_output_clock_device_see_the_same_frames() {
+        let registry = DeviceRegistry::default();
+        let mut producers = Vec::new();
+        let a = output_clock_tap(&registry, &mut producers, "jack", InputChannels::Mono(0));
+        let b = output_clock_tap(&registry, &mut producers, "jack", InputChannels::Mono(0));
+        assert_eq!(producers.len(), 1, "one device");
+        a.begin_take(300);
+        b.begin_take(300);
+        // The first block arrives at output frame 256: the gap before it is silence.
+        producers[0].produce_on_output_clock(&block(256, 256), 256);
+        a.end_take(700);
+        b.end_take(700);
+        producers[0].produce_on_output_clock(&block(512, 256), 512);
+        producers[0].produce_on_output_clock(&block(768, 256), 768);
+        assert!(a.take_complete() && b.take_complete());
+        let (ta, tb) = (drain(&*a), drain(&*b));
+        assert_eq!(ta.len(), 400);
+        assert_eq!(ta, tb);
+        assert_eq!(ta[0], (300 * 10) as f32);
     }
 
     #[test]
