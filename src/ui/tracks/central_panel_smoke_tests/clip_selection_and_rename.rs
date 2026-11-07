@@ -1017,9 +1017,9 @@ fn an_expanded_row_scales_its_lane_and_keeps_header_and_strip_in_place() {
             .collect();
         let endpoint = ctx
             .data(|d| {
-                d.get_temp::<std::collections::HashMap<u64, egui::Pos2>>(egui::Id::new(
-                    crate::ui::mixer::ENDPOINT_PROBE_ID,
-                ))
+                d.get_temp::<std::collections::HashMap<u64, crate::ui::mixer::ConnectorPos>>(
+                    egui::Id::new(crate::ui::mixer::ENDPOINT_PROBE_ID),
+                )
             })
             .and_then(|m| m.get(&id).copied())
             .expect("endpoint drawn");

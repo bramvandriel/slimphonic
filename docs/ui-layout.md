@@ -237,7 +237,11 @@ conversation, not ad hoc descriptions like "the left panel":
   `SlimphonicApp::track_layout`; no drawing code works out a row's y
   itself. This is why an Automation track still reserves a same-height
   empty mixer row rather than being skipped outright. Pan/
-  volume knobs, a routing endpoint for cable-based routing to Master or
+  volume knobs, an IN/OUT connector pair (two stacked circles as tall as the
+  knobs; ropes run from a source's OUT to a target's IN, Master has IN only;
+  a drag from either circle pulls a cable from OUT past 16 px, except a drag
+  that starts on an IN showing the focus track's gain arc, which edits that
+  gain and never pulls) for cable-based routing to Master or
   a bus, and (per `plans/D.Automation.md` section 5) a ring around a
   knob currently targeted by an Automation track.
 - **Filters & Effects** (`TopBottomPanel::bottom`, id `"bottom_panel"`,

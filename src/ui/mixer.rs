@@ -1,5 +1,5 @@
 //! The mixer panel: one strip per track plus Master, each with pan/volume
-//! knobs and a routing endpoint, and the "rope" cables between them — 1-to-N
+//! knobs and an IN/OUT connector pair, and the "rope" cables between them — 1-to-N
 //! routing, drawn only for the focus track (the last-clicked selected one).
 
 use eframe::egui;
@@ -12,7 +12,7 @@ use crate::{
 use super::tracks::track_color;
 use crate::track_layout::HeightState;
 
-/// Where the last frame drew each track's routing endpoint, for tests.
+/// Where the last frame drew each track's connector pair (`ConnectorPos`), for tests.
 #[cfg(test)]
 pub(crate) const ENDPOINT_PROBE_ID: &str = "mixer_endpoint_probe";
 /// Where the last frame drew each track's strip row, `(track id, rect)`,
@@ -22,7 +22,7 @@ pub(crate) const ROWS_PROBE_ID: &str = "mixer_rows_probe";
 /// Where the last frame drew Master's connector, for tests.
 #[cfg(test)]
 pub(crate) const MASTER_PANE_PROBE_ID: &str = "mixer_master_pane_probe";
-/// Where the last frame drew Master's connector, for tests.
+/// Where the last frame drew Master's IN connector (`Option<ConnectorPos>`), for tests.
 #[cfg(test)]
 pub(crate) const MASTER_ENDPOINT_PROBE_ID: &str = "mixer_master_endpoint_probe";
 use super::widgets::{loudness_chart, vu_knob_ui, KnobSize, LoudnessChartState};
@@ -129,13 +129,13 @@ impl StripKnob {
     }
 }
 
-/// How a strip's routing endpoint paints at rest (the behavior never
+/// How a strip's connector pair paints at rest (the behavior never
 /// changes):
-/// - `Knob`: receives at least one connection; its value is the
-///   selected track's own edge into this strip.
-/// - `SendDot`: the selected track's endpoint with outgoing connections,
-///   filled in the sending track's color like its cables.
-/// - `EmptyCircle`: nothing routes here.
+/// - `Knob`: the selected track ropes into this strip; IN carries a value arc
+///   for that edge's gain.
+/// - `SendDot`: the selected track's strip, which has outgoing connections;
+///   OUT is filled in the sending track's color like its cables.
+/// - `EmptyCircle`: nothing routes here; both circles are outlines.
 #[derive(Clone, Copy, PartialEq)]
 enum EndpointVisual {
     Knob,
@@ -143,88 +143,155 @@ enum EndpointVisual {
     EmptyCircle,
 }
 
-/// A strip's routing endpoint. `value` is the selected track's edge into
-/// this strip, adjustable only while `editable`. A drag within
-/// `CABLE_PULL_RADIUS` adjusts it; farther (if `allow_cable_pull`, never
-/// for Master or a `Knob`) pulls a cable out. `already_pulling` keeps
-/// that decision sticky for the drag. `send_color` only matters for
-/// `SendDot`. Returns `(response, pulling_cable)`.
-#[allow(clippy::too_many_arguments)]
-fn routing_endpoint_ui(
+/// Each connector circle's diameter: two of them and the gap are as tall as a strip knob.
+const CONNECTOR_DIAMETER: f32 = (KNOB_SIZE - 2.0) / 2.0;
+const CONNECTOR_GAP: f32 = 2.0;
+const _: () = assert!(2.0 * CONNECTOR_DIAMETER + CONNECTOR_GAP <= KNOB_SIZE);
+
+/// Where a strip's connectors sit, for the ropes: a rope runs from the
+/// source's `output` to the target's `input`. Master has no `output`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct ConnectorPos {
+    pub input: egui::Pos2,
+    pub output: Option<egui::Pos2>,
+}
+
+/// What `connector_pair_ui` reports.
+struct ConnectorPair {
+    rect: egui::Rect,
+    clicked: bool,
+    /// This frame's undo edge for the gain, when the IN arc was edited.
+    gain_edge: Option<crate::edit_history::GestureEdge>,
+    pulling_cable: bool,
+    pos: ConnectorPos,
+}
+
+/// A strip's connector pair: IN (a "<" circle) above OUT (a ">" circle), as tall as
+/// the strip's knobs; `has_out` false (Master) draws IN alone, centred. While
+/// `visual` is `Knob`, IN shows `value` (the selected track's edge into this strip) as an
+/// arc, and a drag that starts on IN edits it and never pulls. Any other drag pulls
+/// a cable once past `CABLE_PULL_RADIUS`, wherever on the pair it started, and
+/// `already_pulling` keeps that decision sticky for the drag.
+fn connector_pair_ui(
     ui: &mut egui::Ui,
     id: egui::Id,
     value: &mut f32,
     already_pulling: bool,
-    allow_cable_pull: bool,
-    editable: bool,
+    has_out: bool,
     visual: EndpointVisual,
     send_color: egui::Color32,
-) -> (egui::Response, bool) {
+) -> ConnectorPair {
     const CABLE_PULL_RADIUS: f32 = 16.0;
-    let size = KnobSize::S.px();
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::hover());
+    let radius = CONNECTOR_DIAMETER / 2.0;
+    let (rect, _) = ui.allocate_exact_size(
+        egui::vec2(CONNECTOR_DIAMETER, KNOB_SIZE),
+        egui::Sense::hover(),
+    );
+    let in_center = if has_out {
+        rect.center_top() + egui::vec2(0.0, radius)
+    } else {
+        rect.center()
+    };
+    let out_center = has_out.then(|| rect.center_bottom() - egui::vec2(0.0, radius));
+    let arc = visual == EndpointVisual::Knob;
     let mut response = ui.interact(rect, id, egui::Sense::click_and_drag());
 
-    let mut pulling_cable = allow_cable_pull && already_pulling;
+    let (press, cur) = ui.input(|i| (i.pointer.press_origin(), i.pointer.interact_pos()));
+    let on_in = |p: egui::Pos2| p.distance(in_center) <= radius + 1.0;
+    let gain_drag = arc && press.is_some_and(on_in);
+    let mut pulling_cable = has_out && already_pulling;
     let value_before = *value;
     if response.dragged() {
-        if allow_cable_pull && !pulling_cable {
-            if let (Some(press), Some(cur)) =
-                ui.input(|i| (i.pointer.press_origin(), i.pointer.interact_pos()))
-            {
+        if gain_drag {
+            *value = (*value - response.drag_delta().y * 0.6).clamp(0.0, crate::VOLUME_MAX);
+        } else if has_out && !pulling_cable {
+            if let (Some(press), Some(cur)) = (press, cur) {
                 pulling_cable = press.distance(cur) > CABLE_PULL_RADIUS;
             }
         }
-        if !pulling_cable && editable {
-            let delta = -response.drag_delta().y;
-            *value = (*value + delta * 0.6).clamp(0.0, crate::VOLUME_MAX);
-        }
     }
-    if !pulling_cable && editable && response.hovered() {
+    if arc && !pulling_cable && cur.is_some_and(on_in) {
         let scroll = ui.input(|i| i.raw_scroll_delta.y);
         if scroll != 0.0 {
             *value = (*value + scroll * 0.1).clamp(0.0, crate::VOLUME_MAX);
         }
     }
-
     if *value != value_before {
         response.mark_changed();
     }
+    let gain_edge = super::widgets::knob_gesture_edge(ui, id, &response);
 
-    let painter = ui.painter();
-    let center = rect.center();
-    let radius = rect.width() / 2.0 - 1.0;
-    let color = if pulling_cable || response.dragged() {
-        ui.visuals().widgets.active.fg_stroke.color
-    } else if response.hovered() {
-        ui.visuals().widgets.hovered.fg_stroke.color
-    } else {
-        ui.visuals().widgets.inactive.fg_stroke.color
+    let visuals = ui.visuals();
+    let hovered = response.hovered().then_some(cur).flatten();
+    let color_of = |center: egui::Pos2, active: bool| {
+        if active {
+            visuals.widgets.active.fg_stroke.color
+        } else if hovered.is_some_and(|p| p.distance(center) <= radius + 1.0) {
+            visuals.widgets.hovered.fg_stroke.color
+        } else {
+            visuals.widgets.inactive.fg_stroke.color
+        }
     };
-    match visual {
-        EndpointVisual::Knob => {
-            painter.circle_stroke(center, radius, egui::Stroke::new(1.2_f32, color));
-            let t = (*value / crate::VOLUME_MAX).clamp(0.0, 1.0);
-            let start_angle = std::f32::consts::PI * 0.75;
-            let sweep = std::f32::consts::PI * 1.5;
-            let angle = start_angle + t * sweep;
-            let dir = egui::vec2(angle.cos(), angle.sin());
-            painter.line_segment(
-                [center, center + dir * radius * 0.85],
-                egui::Stroke::new(1.5_f32, color),
-            );
+    let dark = visuals.extreme_bg_color;
+    let accent = theme::palette().daw_accent;
+    let in_color = color_of(in_center, gain_drag && response.dragged());
+    let painter = ui.painter();
+    let stroke = |color| egui::Stroke::new(1.2_f32, color);
+    // A circle of radius `r` leaves its outline inside the allocated width.
+    let r = radius - 0.6;
+    let chevron = |center: egui::Pos2, pointing_left: bool, color| {
+        let (w, h) = (r * 0.3, r * 0.4);
+        let (tail, tip) = if pointing_left { (w, -w) } else { (-w, w) };
+        let points = [
+            center + egui::vec2(tail, -h),
+            center + egui::vec2(tip, 0.0),
+            center + egui::vec2(tail, h),
+        ];
+        painter.line_segment([points[0], points[1]], stroke(color));
+        painter.line_segment([points[1], points[2]], stroke(color));
+    };
+    painter.circle_stroke(in_center, r, stroke(in_color));
+    if arc {
+        let t = (*value / crate::VOLUME_MAX).clamp(0.0, 1.0);
+        let start = std::f32::consts::PI * 0.75;
+        let sweep = std::f32::consts::PI * 1.5 * t;
+        let steps = ((sweep * 8.0).ceil() as usize).max(1);
+        let points: Vec<egui::Pos2> = (0..=steps)
+            .map(|k| {
+                let angle = start + sweep * k as f32 / steps as f32;
+                in_center + egui::vec2(angle.cos(), angle.sin()) * r
+            })
+            .collect();
+        painter.add(egui::Shape::line(
+            points,
+            egui::Stroke::new(2.4_f32, accent),
+        ));
+    }
+    chevron(in_center, true, in_color);
+    if let Some(out_center) = out_center {
+        let out_color = color_of(out_center, pulling_cable);
+        if visual == EndpointVisual::SendDot {
+            painter.circle_filled(out_center, r, send_color);
         }
-        EndpointVisual::SendDot => {
-            // The same circle as `EmptyCircle`, only filled.
-            painter.circle_filled(center, radius, send_color);
-            painter.circle_stroke(center, radius, egui::Stroke::new(1.2_f32, color));
-        }
-        EndpointVisual::EmptyCircle => {
-            painter.circle_stroke(center, radius, egui::Stroke::new(1.2_f32, color));
-        }
+        painter.circle_stroke(out_center, r, stroke(out_color));
+        let mark = if visual == EndpointVisual::SendDot {
+            dark
+        } else {
+            out_color
+        };
+        chevron(out_center, false, mark);
     }
 
-    (response, pulling_cable)
+    ConnectorPair {
+        rect,
+        clicked: response.clicked(),
+        gain_edge,
+        pulling_cable,
+        pos: ConnectorPos {
+            input: in_center,
+            output: out_center,
+        },
+    }
 }
 
 /// The damped spring a plucked or freshly connected rope relaxes
@@ -373,9 +440,9 @@ struct MixerFrame {
     any_vu_signal: bool,
     pointer_released: bool,
     pointer_pos: Option<egui::Pos2>,
-    /// Every endpoint's screen position, for the ropes.
-    track_endpoint_positions: std::collections::HashMap<u64, egui::Pos2>,
-    master_endpoint_pos: Option<egui::Pos2>,
+    /// Every strip's connector positions, for the ropes.
+    track_endpoint_positions: std::collections::HashMap<u64, ConnectorPos>,
+    master_endpoint_pos: Option<ConnectorPos>,
     /// The track a cable is being pulled from, if any.
     dragging_source_id: Option<u64>,
     /// The focus track (never Master) and its outgoing edges: only its
@@ -418,9 +485,9 @@ impl SlimphonicApp {
 
         // Every endpoint's screen position, for the rope pass after the
         // panel (which paints on an unclipped layer).
-        let track_endpoint_positions: std::collections::HashMap<u64, egui::Pos2> =
+        let track_endpoint_positions: std::collections::HashMap<u64, ConnectorPos> =
             std::collections::HashMap::new();
-        let master_endpoint_pos: Option<egui::Pos2> = None;
+        let master_endpoint_pos: Option<ConnectorPos> = None;
         // Which track is having a cable pulled out, so exactly one widget
         // claims `already_pulling`.
         let dragging_source_id = match &self.dragging {
@@ -705,7 +772,7 @@ impl SlimphonicApp {
     }
 
     /// The Master pane's content: its Pan/Volume knobs with stereo VU,
-    /// its routing endpoint (a destination only), the loudness chart, and
+    /// its IN connector (a destination only), the loudness chart, and
     /// a click anywhere selecting Master.
     fn draw_master_row(&mut self, ui: &mut egui::Ui, frame: &mut MixerFrame) {
         frame.master_pane_rect = ui.max_rect();
@@ -851,20 +918,19 @@ impl SlimphonicApp {
                 let mut endpoint_value = edge_idx
                     .map(|idx| frame.selected_edges[idx].gain)
                     .unwrap_or(100.0);
-                // Never `SendDot`, so `send_color` is unused.
                 let gain_before = endpoint_value;
-                let (endpoint_response, _) = routing_endpoint_ui(
+                // IN only, so `send_color` is unused.
+                let pair = connector_pair_ui(
                     ui,
                     egui::Id::new("master_endpoint"),
                     &mut endpoint_value,
                     false,
                     false,
-                    editable,
                     master_visual,
                     egui::Color32::WHITE,
                 );
-                let endpoint_rect = endpoint_response.rect;
-                frame.master_endpoint_pos = Some(endpoint_rect.center());
+                let endpoint_rect = pair.rect;
+                frame.master_endpoint_pos = Some(pair.pos);
                 master_endpoint_rect = endpoint_rect;
                 if edge_idx.is_none()
                     && connector_route_menu(
@@ -878,12 +944,7 @@ impl SlimphonicApp {
                 {
                     frame.select_master = true;
                 }
-                let edge = super::widgets::knob_gesture_edge(
-                    ui,
-                    egui::Id::new("master_endpoint"),
-                    &endpoint_response,
-                );
-                if let (true, Some(edge)) = (editable, edge) {
+                if let (true, Some(edge)) = (editable, pair.gain_edge) {
                     let source = frame.selected_source_id.unwrap();
                     frame
                         .new_edge_gains
@@ -967,7 +1028,11 @@ impl SlimphonicApp {
             };
             let base_color = track_color(track);
             let edges = track.route_targets.clone();
-            if let Some(&from) = frame.track_endpoint_positions.get(&source_id) {
+            if let Some(from) = frame
+                .track_endpoint_positions
+                .get(&source_id)
+                .and_then(|p| p.output)
+            {
                 for edge in edges
                     .into_iter()
                     .filter(|e| only.is_none_or(|t| e.target == t))
@@ -977,7 +1042,9 @@ impl SlimphonicApp {
                         RouteTarget::Master => frame.master_endpoint_pos,
                         RouteTarget::Track(id) => frame.track_endpoint_positions.get(&id).copied(),
                     };
-                    let Some(to) = to else { continue };
+                    let Some(to) = to.map(|p| p.input) else {
+                        continue;
+                    };
                     any_rope_drawn = true;
                     let key = (source_id, target);
                     if let Some(new) = self.new_rope.as_mut() {
@@ -1068,8 +1135,11 @@ impl SlimphonicApp {
         // The live cable, its end eased toward the cursor by a chase
         // spring; display only, never touching the drop itself.
         if let Some(source_id) = frame.dragging_source_id {
-            if let (Some(&from), Some(cursor)) = (
-                frame.track_endpoint_positions.get(&source_id),
+            if let (Some(from), Some(cursor)) = (
+                frame
+                    .track_endpoint_positions
+                    .get(&source_id)
+                    .and_then(|p| p.output),
                 frame.pointer_pos,
             ) {
                 let color = self
@@ -1096,7 +1166,7 @@ impl SlimphonicApp {
 }
 
 /// One track's Mixer row: Pan and Volume with stereo VU (and the
-/// automation ring), the routing endpoint, the row as a click target and
+/// automation ring), the IN/OUT connector pair, the row as a click target and
 /// a cable drop target, and the endpoint's Route/Sidechain menu. An
 /// Automation track gets an empty row, so the rows stay aligned with the
 /// Tracks pane; so does a Collapsed track (no mixer elements), which has no
@@ -1145,8 +1215,6 @@ fn draw_mixer_row(
     let mut endpoint_value = edge_idx
         .map(|idx| frame.selected_edges[idx].gain)
         .unwrap_or(100.0);
-    // A receiving Knob is only its gain control.
-    let allow_cable_pull = !matches!(visual, EndpointVisual::Knob);
 
     // VU fill: the track's hue, brightness tracking
     // loudness; clipping is the white flicker on top.
@@ -1207,34 +1275,27 @@ fn draw_mixer_row(
 
         let already_pulling = frame.dragging_source_id == Some(track.id);
         let gain_before = endpoint_value;
-        let (endpoint_response, pulling_cable) = routing_endpoint_ui(
+        let pair = connector_pair_ui(
             ui,
             egui::Id::new(("mixer_endpoint", i)),
             &mut endpoint_value,
             already_pulling,
-            allow_cable_pull,
-            editable,
+            true,
             visual,
             track_color(track),
         );
-        endpoint_rect = endpoint_response.rect;
-        endpoint_clicked = endpoint_response.clicked();
-        if editable {
-            let edge = super::widgets::knob_gesture_edge(
-                ui,
-                egui::Id::new(("mixer_endpoint", i)),
-                &endpoint_response,
-            );
-            if let Some(edge) = edge {
-                let source = frame.selected_source_id.unwrap();
-                let target = RouteTarget::Track(track.id);
-                frame.new_edge_gains.push((source, target, endpoint_value));
-                frame.knob_steps.push(crate::app_undo::KnobStep {
-                    target: crate::app_undo::KnobTarget::EdgeGain(source, target),
-                    before: gain_before,
-                    edge,
-                });
-            }
+        let pulling_cable = pair.pulling_cable;
+        endpoint_rect = pair.rect;
+        endpoint_clicked = pair.clicked;
+        if let (true, Some(edge)) = (editable, pair.gain_edge) {
+            let source = frame.selected_source_id.unwrap();
+            let target = RouteTarget::Track(track.id);
+            frame.new_edge_gains.push((source, target, endpoint_value));
+            frame.knob_steps.push(crate::app_undo::KnobStep {
+                target: crate::app_undo::KnobTarget::EdgeGain(source, target),
+                before: gain_before,
+                edge,
+            });
         }
         if pulling_cable {
             *dragging = Some(DragPayload::RouteConnection {
@@ -1244,9 +1305,7 @@ fn draw_mixer_row(
                 frame.focus_track_idx = Some(i);
             }
         }
-        frame
-            .track_endpoint_positions
-            .insert(track.id, endpoint_rect.center());
+        frame.track_endpoint_positions.insert(track.id, pair.pos);
     });
     // The whole row, however tall, is the strip's click and drop target.
     let row_rect = rect;
@@ -1455,11 +1514,11 @@ mod endpoint_click_tests {
         let id = app.tracks[track_idx].id;
         let pos = ctx
             .data(|d| {
-                d.get_temp::<std::collections::HashMap<u64, egui::Pos2>>(egui::Id::new(
+                d.get_temp::<std::collections::HashMap<u64, ConnectorPos>>(egui::Id::new(
                     ENDPOINT_PROBE_ID,
                 ))
             })
-            .and_then(|m| m.get(&id).copied())
+            .and_then(|m| m.get(&id).map(|p| p.input))
             .expect("the endpoint was drawn");
         let button = |pressed| egui::Event::PointerButton {
             pos,
@@ -1506,9 +1565,10 @@ mod endpoint_click_tests {
     }
 
     fn master_connector(ctx: &egui::Context) -> egui::Pos2 {
-        ctx.data(|d| d.get_temp::<Option<egui::Pos2>>(egui::Id::new(MASTER_ENDPOINT_PROBE_ID)))
+        ctx.data(|d| d.get_temp::<Option<ConnectorPos>>(egui::Id::new(MASTER_ENDPOINT_PROBE_ID)))
             .flatten()
             .expect("Master's connector was drawn")
+            .input
     }
 
     fn press(app: &mut SlimphonicApp, ctx: &egui::Context, pos: egui::Pos2, secondary: bool) {
@@ -1614,11 +1674,11 @@ mod endpoint_click_tests {
         let a_id = app.tracks[a].id;
         let from = ctx
             .data(|d| {
-                d.get_temp::<std::collections::HashMap<u64, egui::Pos2>>(egui::Id::new(
+                d.get_temp::<std::collections::HashMap<u64, ConnectorPos>>(egui::Id::new(
                     ENDPOINT_PROBE_ID,
                 ))
             })
-            .and_then(|m| m.get(&a_id).copied())
+            .and_then(|m| m.get(&a_id).and_then(|p| p.output))
             .expect("track a's connector");
         let to = master_connector(&ctx);
         assert_eq!(
@@ -1667,11 +1727,11 @@ mod endpoint_click_tests {
         frame(&mut app, &ctx, Vec::new());
         let pos = ctx
             .data(|d| {
-                d.get_temp::<std::collections::HashMap<u64, egui::Pos2>>(egui::Id::new(
+                d.get_temp::<std::collections::HashMap<u64, ConnectorPos>>(egui::Id::new(
                     ENDPOINT_PROBE_ID,
                 ))
             })
-            .and_then(|m| m.get(&b_id).copied())
+            .and_then(|m| m.get(&b_id).map(|p| p.input))
             .expect("the endpoint was drawn");
         pick_entry(&mut app, &ctx, pos, 1);
         let edge = app.tracks[a]
@@ -1699,11 +1759,11 @@ mod endpoint_click_tests {
             let id = app.tracks[idx].id;
             let pos = ctx
                 .data(|data| {
-                    data.get_temp::<std::collections::HashMap<u64, egui::Pos2>>(egui::Id::new(
+                    data.get_temp::<std::collections::HashMap<u64, ConnectorPos>>(egui::Id::new(
                         ENDPOINT_PROBE_ID,
                     ))
                 })
-                .and_then(|m| m.get(&id).copied())
+                .and_then(|m| m.get(&id).map(|p| p.input))
                 .expect("the endpoint was drawn");
             let run = |app: &mut SlimphonicApp, events| {
                 let input = egui::RawInput {
@@ -1769,6 +1829,81 @@ mod endpoint_click_tests {
         };
         let output = ctx.run(input, |ctx| app.draw_mixer(ctx));
         output.shapes.iter().map(|s| count(&s.shape)).sum()
+    }
+
+    /// The centres of the plug nubs painted in one frame.
+    fn rope_plug_centres(app: &mut SlimphonicApp, ctx: &egui::Context) -> Vec<egui::Pos2> {
+        fn collect(shape: &egui::Shape, out: &mut Vec<egui::Pos2>) {
+            match shape {
+                egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| collect(s, out)),
+                egui::Shape::Circle(c)
+                    if c.fill == egui::Color32::WHITE && c.radius == KNOB_SIZE * 0.12 =>
+                {
+                    out.push(c.center)
+                }
+                _ => {}
+            }
+        }
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1400.0, 800.0),
+            )),
+            ..Default::default()
+        };
+        let output = ctx.run(input, |ctx| app.draw_mixer(ctx));
+        let mut centres = Vec::new();
+        output
+            .shapes
+            .iter()
+            .for_each(|s| collect(&s.shape, &mut centres));
+        centres
+    }
+
+    /// A rope ends in its plug nub on the target's IN; it starts at the source's OUT.
+    #[test]
+    fn a_rope_runs_from_the_source_out_to_the_target_in() {
+        let ctx = crate::fonts::context();
+        let mut app = SlimphonicApp::new(ctx.clone(), None, None);
+        let a = app.add_track(InstrumentKind::Bus);
+        let b = app.add_track(InstrumentKind::Bus);
+        let b_id = app.tracks[b].id;
+        app.tracks[a].route_targets.push(RouteEdge {
+            target: RouteTarget::Track(b_id),
+            gain: 100.0,
+        });
+        app.select_track(a);
+        frame(&mut app, &ctx, Vec::new());
+        frame(&mut app, &ctx, Vec::new());
+        let positions = ctx
+            .data(|d| {
+                d.get_temp::<std::collections::HashMap<u64, ConnectorPos>>(egui::Id::new(
+                    ENDPOINT_PROBE_ID,
+                ))
+            })
+            .expect("drawn");
+        let nubs = rope_plug_centres(&mut app, &ctx);
+        assert!(nubs.contains(&positions[&b_id].input), "nub on b's IN");
+        assert!(
+            nubs.contains(&master_pair(&ctx).input),
+            "nub on Master's IN"
+        );
+        assert!(
+            !nubs.contains(&positions[&app.tracks[a].id].output.expect("OUT")),
+            "no nub on the source's OUT"
+        );
+    }
+
+    fn master_pair(ctx: &egui::Context) -> ConnectorPos {
+        ctx.data(|d| d.get_temp::<Option<ConnectorPos>>(egui::Id::new(MASTER_ENDPOINT_PROBE_ID)))
+            .flatten()
+            .expect("Master's connector was drawn")
+    }
+
+    #[test]
+    fn master_has_an_in_connector_only() {
+        let (ctx, _app, _) = master_menu_rig();
+        assert_eq!(master_pair(&ctx).output, None);
     }
 
     /// A just-added route's rope shows for a moment even when its source is
@@ -2031,11 +2166,11 @@ mod knob_gesture_tests {
         app.mark_saved();
         let at = ctx
             .data(|d| {
-                d.get_temp::<std::collections::HashMap<u64, egui::Pos2>>(egui::Id::new(
+                d.get_temp::<std::collections::HashMap<u64, ConnectorPos>>(egui::Id::new(
                     ENDPOINT_PROBE_ID,
                 ))
             })
-            .and_then(|m| m.get(&b_id).copied())
+            .and_then(|m| m.get(&b_id).map(|p| p.input))
             .expect("the endpoint was drawn");
         drag(&mut app, &ctx, 1.0, at, 6);
         let gain = app.tracks[0].route_targets[0].gain;
@@ -2121,9 +2256,9 @@ mod knob_gesture_tests {
         assert_eq!(app.selection.track_ids(), &[id]);
     }
 
-    fn endpoint_of(ctx: &egui::Context, id: u64) -> egui::Pos2 {
+    fn endpoint_of(ctx: &egui::Context, id: u64) -> ConnectorPos {
         ctx.data(|d| {
-            d.get_temp::<std::collections::HashMap<u64, egui::Pos2>>(egui::Id::new(
+            d.get_temp::<std::collections::HashMap<u64, ConnectorPos>>(egui::Id::new(
                 ENDPOINT_PROBE_ID,
             ))
         })
@@ -2131,10 +2266,20 @@ mod knob_gesture_tests {
         .expect("the endpoint was drawn")
     }
 
-    /// Pulls a cable from track 0's endpoint onto track 1's row.
+    /// Pulls a cable from track 0's OUT onto track 1's row.
     fn pull_cable(app: &mut SlimphonicApp, ctx: &egui::Context) {
-        let from = endpoint_of(ctx, app.tracks[0].id);
+        let from = endpoint_of(ctx, app.tracks[0].id).output.expect("OUT");
         let to = row_of(ctx, app.tracks[1].id).center();
+        drag_between(app, ctx, from, to);
+    }
+
+    /// Presses on `from`, moves to `to` in four frames, releases there.
+    fn drag_between(
+        app: &mut SlimphonicApp,
+        ctx: &egui::Context,
+        from: egui::Pos2,
+        to: egui::Pos2,
+    ) {
         run(
             app,
             ctx,
@@ -2152,6 +2297,75 @@ mod knob_gesture_tests {
         }
         run(app, ctx, 1.3, vec![button(to, false, LEFT)]);
         run(app, ctx, 1.5, Vec::new());
+    }
+
+    /// Three Bus tracks with only the given routes (none to Master), track 0 selected.
+    fn routed_rig(routes: &[(usize, usize, f32)]) -> (egui::Context, SlimphonicApp) {
+        let (ctx, mut app) = rig();
+        app.add_track(InstrumentKind::Bus);
+        for track in &mut app.tracks {
+            track.route_targets.clear();
+        }
+        for &(from, to, gain) in routes {
+            let target = RouteTarget::Track(app.tracks[to].id);
+            app.tracks[from]
+                .route_targets
+                .push(RouteEdge { target, gain });
+        }
+        app.select_track(0);
+        for k in 0..3 {
+            run(&mut app, &ctx, 0.5 + k as f64 * 0.01, Vec::new());
+        }
+        app.app_undo_stack.clear();
+        (ctx, app)
+    }
+
+    #[test]
+    fn the_connector_pair_is_as_tall_as_the_knobs_and_centred_with_them() {
+        let (ctx, app) = rig();
+        let pair = endpoint_of(&ctx, app.tracks[0].id);
+        let (input, output) = (pair.input, pair.output.expect("OUT"));
+        let height = output.y - input.y + CONNECTOR_DIAMETER;
+        assert!((height - KNOB_SIZE).abs() <= 0.5, "height {height}");
+        let pan = ctx
+            .read_response(egui::Id::new(("mixer_pan", 0_usize)))
+            .expect("the pan knob was drawn")
+            .rect;
+        assert!(((input.y + output.y) / 2.0 - pan.center().y).abs() <= 0.5);
+        assert!(input.y < output.y, "IN above OUT");
+    }
+
+    #[test]
+    fn a_pull_from_the_in_circle_starts_the_cable_at_out() {
+        let (ctx, mut app) = routed_rig(&[]);
+        let from = endpoint_of(&ctx, app.tracks[0].id).input;
+        let to = row_of(&ctx, app.tracks[1].id).center();
+        drag_between(&mut app, &ctx, from, to);
+        let b = app.tracks[1].id;
+        assert!(app.routes_between(app.tracks[0].id, RouteTarget::Track(b)));
+    }
+
+    #[test]
+    fn a_drag_on_an_in_with_a_gain_arc_turns_the_gain_and_pulls_no_cable() {
+        let (ctx, mut app) = routed_rig(&[(0, 1, 50.0)]);
+        let from = endpoint_of(&ctx, app.tracks[1].id).input;
+        let to = row_of(&ctx, app.tracks[2].id).center();
+        drag_between(&mut app, &ctx, from, to);
+        let (b, c) = (app.tracks[1].id, app.tracks[2].id);
+        assert!(!app.routes_between(b, RouteTarget::Track(c)), "no cable");
+        let gain = app.tracks[0].route_targets[0].gain;
+        assert!(gain < 50.0, "dragging down lowered the gain: {gain}");
+    }
+
+    #[test]
+    fn a_row_receiving_from_the_focus_track_can_pull_a_cable_from_out() {
+        let (ctx, mut app) = routed_rig(&[(0, 1, 50.0)]);
+        let from = endpoint_of(&ctx, app.tracks[1].id).output.expect("OUT");
+        let to = row_of(&ctx, app.tracks[2].id).center();
+        drag_between(&mut app, &ctx, from, to);
+        let (b, c) = (app.tracks[1].id, app.tracks[2].id);
+        assert!(app.routes_between(b, RouteTarget::Track(c)));
+        assert_eq!(app.tracks[0].route_targets[0].gain, 50.0, "the arc stayed");
     }
 
     #[test]
