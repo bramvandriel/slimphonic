@@ -77,6 +77,10 @@ Recording and input capture: `src/audio_input/CLAUDE.md`.
 | `audio_backend/auto/tests.rs` | Test-only: `AutoBackend` selection, advance and retry on two fakes, and the engine falling back. |
 | `audio_backend/cpal.rs` | `CpalBackend`: output through cpal (ALSA); inputs through libpulse on Linux, `NoInputs` elsewhere; the default backend. |
 | `audio_backend/pulse_input.rs` | Linux only. `PulseInputBackend`: one libpulse record stream and capture thread per source, shared by bound tracks. |
+| `audio_backend/jack.rs` | Linux only. `JackBackend`: output through a dlopened libjack (pipewire-jack); today it lists the server and proves a client opens, `open` arrives with J1b1. |
+| `audio_backend/jack/api.rs` | The JACK ABI by hand: `JackFns` (the bound function pointers, `resolve` over a lookup), the library candidates, the process-wide load, `guard` for every trampoline. |
+| `audio_backend/jack/client.rs` | `Client`: one open JACK client (name rule per `ClientKind`, exact-name retry, rate, quantum, version); closes on drop. |
+| `audio_backend/jack/tests.rs` | Test-only: symbol resolution on a fake table, candidates, name rule, the retry decision; two ignored live tests (`SLIMPHONIC_JACK_LIVE=1`). |
 | `audio_backend/no_inputs.rs` | `NoInputs`: the input backend where there is no capture yet (lists nothing, `open` errs); selected off Linux. |
 | `audio_backend/fake.rs` | Test-only: `FakeBackend`, `FakeDriver`, `FakeInputBackend`: scripted streams and captures the test pumps block by block. |
 | `audio_backend/offline.rs` | A stream with no device: its own thread pumps blocks through the engine into an `OfflineSink` (what `audio::render` renders on). |

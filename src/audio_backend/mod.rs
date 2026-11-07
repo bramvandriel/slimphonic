@@ -30,6 +30,8 @@ pub mod auto;
 pub mod cpal;
 #[cfg(test)]
 pub mod fake;
+#[cfg(target_os = "linux")]
+pub mod jack;
 pub mod no_inputs;
 pub mod offline;
 #[cfg(target_os = "linux")]
@@ -405,15 +407,16 @@ pub trait AudioBackend {
 enum Choice {
     Auto,
     Cpal,
+    Jack,
 }
 
-/// Parses the variable's value (`None`: unset). `jack` is an error, never
-/// a fallback: someone who forced it wants to know it is not there.
+/// Parses the variable's value (`None`: unset). A forced `jack` that cannot start is an
+/// error, never a fallback: someone who forced it wants to know it is not there.
 fn backend_choice(env: Option<&str>) -> Result<Choice, String> {
     match env {
         None | Some("auto") => Ok(Choice::Auto),
         Some("cpal") => Ok(Choice::Cpal),
-        Some("jack") => Err("SLIMPHONIC_BACKEND=jack: no JACK backend built yet".to_string()),
+        Some("jack") => Ok(Choice::Jack),
         Some(other) => Err(format!(
             "SLIMPHONIC_BACKEND={other}: expected auto, jack or cpal"
         )),
@@ -429,6 +432,12 @@ pub fn default_backend() -> Result<Box<dyn AudioBackend>, String> {
     // JACK joins the front of the `auto` list once it has passed its A/B.
     let candidates: Vec<Box<dyn AudioBackend>> = match choice {
         Choice::Auto | Choice::Cpal => vec![Box::new(cpal::CpalBackend::new())],
+        #[cfg(target_os = "linux")]
+        Choice::Jack => vec![Box::new(
+            jack::JackBackend::new().map_err(|e| format!("SLIMPHONIC_BACKEND=jack: {e}"))?,
+        )],
+        #[cfg(not(target_os = "linux"))]
+        Choice::Jack => return Err("SLIMPHONIC_BACKEND=jack: JACK is Linux only".to_string()),
     };
     Ok(Box::new(auto::AutoBackend::new(candidates, env)))
 }
@@ -561,9 +570,8 @@ mod choice_tests {
     use super::*;
 
     #[test]
-    fn env_jack_is_an_error_not_a_fallback() {
-        let err = backend_choice(Some("jack")).unwrap_err();
-        assert!(err.contains("SLIMPHONIC_BACKEND=jack"), "{err}");
+    fn env_jack_selects_the_jack_backend() {
+        assert_eq!(backend_choice(Some("jack")), Ok(Choice::Jack));
     }
 
     #[test]

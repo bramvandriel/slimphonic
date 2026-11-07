@@ -70,7 +70,8 @@ chaos_osc = { path = "crates/chaos_osc" }
 # audio thread's priority the standard unprivileged way; libpulse-*-binding
 # are the audio-input capture backend (src/audio_backend/pulse_input.rs) -- plain FFI
 # bindings, no bindgen, against libpulse.so.0/libpulse-simple.so.0 (present
-# on every PulseAudio or PipeWire desktop).
+# on every PulseAudio or PipeWire desktop). libjack (src/audio_backend/jack/) is
+# dlopened by hand like libsndfile, not a dependency.
 [target.'cfg(target_os = "linux")'.dependencies]
 x11rb = "0.13"
 libc = "0.2"
