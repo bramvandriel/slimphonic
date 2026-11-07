@@ -585,8 +585,7 @@ impl SlimphonicApp {
         let mpe_devices = self
             .midi
             .devices()
-            .entries()
-            .iter()
+            .inputs()
             .filter(|e| e.mpe && e.present)
             .map(|e| e.index)
             .collect();

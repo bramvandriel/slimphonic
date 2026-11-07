@@ -14,7 +14,7 @@
 
 pub(crate) mod clock_out;
 mod follow;
-mod sender;
+pub(crate) mod sender;
 mod tempo;
 
 use eframe::egui;

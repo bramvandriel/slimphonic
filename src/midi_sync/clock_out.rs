@@ -1,7 +1,7 @@
 //! The audio-thread half of "Send MIDI clock": which clock messages a
 //! block produces, on which frame, and when that frame is heard. Nothing
 //! here calls midir, allocates or blocks; messages go into a fixed ring
-//! (`ClockOutQueue`) that `sender.rs`'s thread drains and sends on time.
+//! (`OutQueue`) that `sender.rs`'s thread drains and sends on time.
 
 use std::cell::UnsafeCell;
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
@@ -23,15 +23,38 @@ pub(crate) enum ClockMessage {
     SongPosition(u16),
 }
 
-impl ClockMessage {
-    /// The wire bytes, and how many of the three are used.
-    pub(crate) fn bytes(self) -> ([u8; 3], usize) {
+impl OutMessage for ClockMessage {
+    const FILLER: Self = Self::Tick;
+    type Held = RunningClock;
+
+    fn bytes(self) -> ([u8; 3], usize) {
         match self {
             Self::Tick => ([0xF8, 0, 0], 1),
             Self::Start => ([0xFA, 0, 0], 1),
             Self::Continue => ([0xFB, 0, 0], 1),
             Self::Stop => ([0xFC, 0, 0], 1),
             Self::SongPosition(s) => ([0xF2, (s & 0x7F) as u8, ((s >> 7) & 0x7F) as u8], 3),
+        }
+    }
+}
+
+/// Whether the receiver was last told to run (Start/Continue, no Stop
+/// since); a Stop on finish keeps a slave from playing on without a clock.
+#[derive(Default)]
+pub(crate) struct RunningClock(bool);
+
+impl Held<ClockMessage> for RunningClock {
+    fn observe(&mut self, message: ClockMessage) {
+        match message {
+            ClockMessage::Start | ClockMessage::Continue => self.0 = true,
+            ClockMessage::Stop => self.0 = false,
+            _ => {}
+        }
+    }
+
+    fn release(&mut self, emit: &mut dyn FnMut(ClockMessage)) {
+        if self.0 {
+            emit(ClockMessage::Stop);
         }
     }
 }
@@ -263,15 +286,33 @@ impl DueTimeSmoother {
     }
 }
 
-/// Capacity of `ClockOutQueue`: over a second of ticks at 300 BPM, far
+/// What a sender thread can send: up to three wire bytes, a filler value
+/// for the ring's unused slots, and the state to undo when the sender stops.
+pub(crate) trait OutMessage: Copy {
+    const FILLER: Self;
+    /// What the thread remembers of the messages it sent (`Held`).
+    type Held: Held<Self>;
+    /// The wire bytes, and how many of the three are used.
+    fn bytes(self) -> ([u8; 3], usize);
+}
+
+/// The receiver state a stream of `M` leaves behind (a running clock, notes
+/// still sounding), tracked as messages go out and undone at the end.
+pub(crate) trait Held<M>: Default {
+    fn observe(&mut self, message: M);
+    /// Hands `emit` the messages that put the receiver back to rest.
+    fn release(&mut self, emit: &mut dyn FnMut(M));
+}
+
+/// Capacity of an `OutQueue`: over a second of clock ticks at 300 BPM, far
 /// more than the one or two buffers the sender is ever behind.
-const QUEUE_CAPACITY: usize = 1024;
+pub(crate) const QUEUE_CAPACITY: usize = 1024;
 
 /// A fixed single-producer (the audio callback) / single-consumer (the
 /// sender thread) ring of `(due time in ns, message)`: wait-free on both
-/// sides, allocated once.
-pub(crate) struct ClockOutQueue {
-    slots: Box<[UnsafeCell<(u64, ClockMessage)>]>,
+/// sides, allocated once. One ring for the clock and for notes.
+pub(crate) struct OutQueue<M: OutMessage> {
+    slots: Box<[UnsafeCell<(u64, M)>]>,
     /// Next slot to read; written by the consumer only.
     head: AtomicUsize,
     /// Next slot to write; written by the producer only.
@@ -279,22 +320,24 @@ pub(crate) struct ClockOutQueue {
     dropped: AtomicU32,
 }
 
+pub(crate) type ClockOutQueue = OutQueue<ClockMessage>;
+
 // The consumer only reads slots strictly below `tail`, the producer only
 // writes slots at or above it and never catches up to `head`, so no slot
 // is touched by both sides at once.
-unsafe impl Sync for ClockOutQueue {}
-unsafe impl Send for ClockOutQueue {}
+unsafe impl<M: OutMessage> Sync for OutQueue<M> {}
+unsafe impl<M: OutMessage> Send for OutQueue<M> {}
 
-impl Default for ClockOutQueue {
+impl<M: OutMessage> Default for OutQueue<M> {
     fn default() -> Self {
         Self::new()
     }
 }
 
-impl ClockOutQueue {
+impl<M: OutMessage> OutQueue<M> {
     pub(crate) fn new() -> Self {
         let slots: Vec<_> = (0..QUEUE_CAPACITY)
-            .map(|_| UnsafeCell::new((0, ClockMessage::Tick)))
+            .map(|_| UnsafeCell::new((0, M::FILLER)))
             .collect();
         Self {
             slots: slots.into_boxed_slice(),
@@ -306,7 +349,7 @@ impl ClockOutQueue {
 
     /// Producer (the audio callback). A full ring drops the message and
     /// counts it: only possible if the sender thread stalled for seconds.
-    pub(crate) fn push(&self, due_ns: u64, message: ClockMessage) {
+    pub(crate) fn push(&self, due_ns: u64, message: M) {
         let tail = self.tail.load(Ordering::Relaxed);
         let head = self.head.load(Ordering::Acquire);
         if tail.wrapping_sub(head) >= QUEUE_CAPACITY {
@@ -320,7 +363,7 @@ impl ClockOutQueue {
     }
 
     /// Consumer (the sender thread).
-    pub(crate) fn pop(&self) -> Option<(u64, ClockMessage)> {
+    pub(crate) fn pop(&self) -> Option<(u64, M)> {
         let head = self.head.load(Ordering::Relaxed);
         let tail = self.tail.load(Ordering::Acquire);
         if head == tail {

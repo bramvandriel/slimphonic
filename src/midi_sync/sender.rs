@@ -16,7 +16,7 @@ use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
-use super::clock_out::{ClockMessage, ClockOutQueue};
+use super::clock_out::{ClockOutQueue, Held, OutMessage, OutQueue};
 
 /// Where the messages go; midir's output connection in the app, a
 /// recording fake in tests.
@@ -41,16 +41,29 @@ const EARLY_NS: u64 = 20_000;
 const POLL_NS: u64 = 1_000_000;
 
 /// The pure scheduling: every message queued in order, sent once due.
-#[derive(Default)]
-pub(crate) struct SenderSchedule {
-    pending: VecDeque<(u64, ClockMessage)>,
-    /// The receiver was last told to run (Start/Continue, no Stop since).
-    running: bool,
+/// One schedule for every message type (`OutMessage`): the clock's and
+/// the note sender's.
+pub(crate) struct SenderSchedule<M: OutMessage> {
+    pending: VecDeque<(u64, M)>,
+    /// What the receiver was left holding (running, notes down).
+    held: M::Held,
 }
 
-impl SenderSchedule {
-    pub(crate) fn push(&mut self, due_ns: u64, message: ClockMessage) {
-        self.pending.push_back((due_ns, message));
+impl<M: OutMessage> Default for SenderSchedule<M> {
+    fn default() -> Self {
+        Self {
+            pending: VecDeque::new(),
+            held: M::Held::default(),
+        }
+    }
+}
+
+impl<M: OutMessage> SenderSchedule<M> {
+    /// Queues `message`; one due earlier than a message already waiting
+    /// goes in front of it, so the callback's push order never matters.
+    pub(crate) fn push(&mut self, due_ns: u64, message: M) {
+        let at = self.pending.partition_point(|&(due, _)| due <= due_ns);
+        self.pending.insert(at, (due_ns, message));
     }
 
     /// Sends everything due by `now_ns`, in order; returns when the next
@@ -66,56 +79,49 @@ impl SenderSchedule {
         None
     }
 
-    /// Sends whatever is still queued right away, then a Stop if the
-    /// receiver was left running, so turning sending off never leaves a
-    /// slave playing on without a clock.
+    /// Sends whatever is still queued right away, then whatever puts the
+    /// receiver back to rest (a Stop for a running clock, a note-off for
+    /// every note still down), so turning sending off never leaves a slave
+    /// playing on or a note hanging.
     pub(crate) fn finish(&mut self, sink: &mut impl MidiSink) {
         while let Some((_, message)) = self.pending.pop_front() {
             self.send(message, sink);
         }
-        if self.running {
-            self.send(ClockMessage::Stop, sink);
+        let mut rest = Vec::new();
+        self.held.release(&mut |m| rest.push(m));
+        for message in rest {
+            self.send(message, sink);
         }
     }
 
-    fn send(&mut self, message: ClockMessage, sink: &mut impl MidiSink) {
-        match message {
-            ClockMessage::Start | ClockMessage::Continue => self.running = true,
-            ClockMessage::Stop => self.running = false,
-            _ => {}
-        }
+    fn send(&mut self, message: M, sink: &mut impl MidiSink) {
+        self.held.observe(message);
         let (bytes, len) = message.bytes();
         sink.send(&bytes[..len]);
     }
 }
 
-/// The running sender: its midir connection lives on the thread. Dropping
-/// it stops the thread (after a final Stop, see `SenderSchedule::finish`).
-pub(crate) struct ClockSender {
+/// A running sender thread: its connection lives on the thread. Dropping
+/// it stops the thread (after `SenderSchedule::finish`).
+pub(crate) struct SenderThread {
     stop: Arc<AtomicBool>,
     thread: Option<std::thread::JoinHandle<()>>,
 }
 
-impl ClockSender {
-    /// Connects to output port `port_name` and starts the thread. Whatever
-    /// an earlier sender left in `queue` is thrown away first.
-    pub(crate) fn start(port_name: &str, queue: Arc<ClockOutQueue>) -> Result<Self, String> {
-        let output = midir::MidiOutput::new(&crate::midi::own_client_name("clock out"))
-            .map_err(|e| e.to_string())?;
-        let port = output
-            .ports()
-            .into_iter()
-            .find(|p| output.port_name(p).is_ok_and(|n| n == port_name))
-            .ok_or_else(|| format!("MIDI output '{port_name}' not found"))?;
-        let connection = output
-            .connect(&port, "clock out")
-            .map_err(|e| e.to_string())?;
+impl SenderThread {
+    /// Starts thread `name` draining `queue` into `sink`. Whatever an
+    /// earlier sender left in `queue` is thrown away first.
+    pub(crate) fn spawn<M: OutMessage + Send + 'static>(
+        name: &str,
+        mut sink: impl MidiSink + Send + 'static,
+        queue: Arc<OutQueue<M>>,
+    ) -> Result<Self, String> {
         while queue.pop().is_some() {}
         let stop = Arc::new(AtomicBool::new(false));
         let thread_stop = stop.clone();
         let thread = std::thread::Builder::new()
-            .name("midi-clock-out".to_string())
-            .spawn(move || run(connection, &queue, &thread_stop))
+            .name(name.to_string())
+            .spawn(move || run(&mut sink, &queue, &thread_stop))
             .map_err(|e| e.to_string())?;
         Ok(Self {
             stop,
@@ -124,7 +130,7 @@ impl ClockSender {
     }
 }
 
-impl Drop for ClockSender {
+impl Drop for SenderThread {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
         if let Some(thread) = self.thread.take() {
@@ -133,7 +139,37 @@ impl Drop for ClockSender {
     }
 }
 
-fn run(mut connection: midir::MidiOutputConnection, queue: &ClockOutQueue, stop: &AtomicBool) {
+/// Opens output port `port_name` as a connection named `role`.
+pub(crate) fn connect_output(
+    port_name: &str,
+    role: &str,
+) -> Result<midir::MidiOutputConnection, String> {
+    let output =
+        midir::MidiOutput::new(&crate::midi::own_client_name(role)).map_err(|e| e.to_string())?;
+    let port = output
+        .ports()
+        .into_iter()
+        .find(|p| output.port_name(p).is_ok_and(|n| n == port_name))
+        .ok_or_else(|| format!("MIDI output '{port_name}' not found"))?;
+    output.connect(&port, role).map_err(|e| e.to_string())
+}
+
+/// The clock's sender: `SenderThread` on a connection to the chosen port.
+pub(crate) struct ClockSender {
+    _thread: SenderThread,
+}
+
+impl ClockSender {
+    /// Connects to output port `port_name` and starts the thread.
+    pub(crate) fn start(port_name: &str, queue: Arc<ClockOutQueue>) -> Result<Self, String> {
+        let connection = connect_output(port_name, "clock out")?;
+        Ok(Self {
+            _thread: SenderThread::spawn("midi-clock-out", connection, queue)?,
+        })
+    }
+}
+
+fn run<M: OutMessage>(sink: &mut impl MidiSink, queue: &OutQueue<M>, stop: &AtomicBool) {
     crate::platform::sleep::set_timer_slack_ns(1);
     let mut schedule = SenderSchedule::default();
     while !stop.load(Ordering::Relaxed) {
@@ -141,20 +177,20 @@ fn run(mut connection: midir::MidiOutputConnection, queue: &ClockOutQueue, stop:
             schedule.push(due, message);
         }
         let now = crate::live_events::now_ns();
-        let next = schedule.send_due(now, &mut connection);
+        let next = schedule.send_due(now, sink);
         let wake = next.map_or(now + POLL_NS, |due| due.min(now + POLL_NS));
         crate::platform::sleep::until_monotonic_ns(wake);
     }
     while let Some((due, message)) = queue.pop() {
         schedule.push(due, message);
     }
-    schedule.finish(&mut connection);
+    schedule.finish(sink);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ClockMessage::*;
+    use crate::midi_sync::clock_out::ClockMessage::*;
 
     #[derive(Default)]
     struct RecordingSink(Vec<Vec<u8>>);

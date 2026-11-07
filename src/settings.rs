@@ -1021,11 +1021,14 @@ pub(crate) fn save_controls(controls: &crate::controls::Controls) -> Result<(), 
     write_settings_file(&file)
 }
 
-/// One remembered MIDI input device: its stable id (`midi::devices::DeviceId`),
+/// One remembered MIDI device: its stable id (`midi::devices::DeviceId`),
 /// whether it connects, and when it was last present.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct MidiDeviceSetting {
     pub id: String,
+    /// A setting without one is an input, the only kind there was.
+    #[serde(default)]
+    pub direction: crate::midi::Direction,
     pub enabled: bool,
     /// The device's MPE switch.
     #[serde(default)]
@@ -1251,6 +1254,7 @@ mod tests {
     fn device_setting(id: &str, enabled: bool) -> MidiDeviceSetting {
         MidiDeviceSetting {
             id: id.to_string(),
+            direction: crate::midi::Direction::Input,
             enabled,
             mpe: false,
             last_seen_unix: 1_700_000_000,

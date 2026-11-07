@@ -1,6 +1,7 @@
 mod devices;
 mod held;
 mod mpe;
+pub(crate) mod note_sender;
 pub(crate) mod routing;
 
 use crate::lock::LockIgnorePoison;
@@ -13,7 +14,7 @@ use eframe::egui;
 
 use crate::audio::TrackHandle;
 use crate::live_events::LiveSource;
-pub(crate) use devices::{DeviceEntry, DeviceId, DeviceRegistry};
+pub(crate) use devices::{DeviceEntry, DeviceId, DeviceRegistry, Direction};
 use devices::{PortSource, KEYBOARD_INDEX};
 use held::{HeldNotes, Released};
 use mpe::{MpeInput, MpeOut};
@@ -339,8 +340,7 @@ impl MidiManager {
         }
         let wanted: Vec<u16> = self
             .devices
-            .entries()
-            .iter()
+            .inputs()
             .filter(|e| e.present && e.enabled && e.index != KEYBOARD_INDEX)
             .map(|e| e.index)
             .filter(|i| !self.connections.contains_key(i))
@@ -518,6 +518,16 @@ pub(crate) fn input_port_names() -> Vec<String> {
         ),
         Err(_) => Vec::new(),
     }
+}
+
+/// Every output port as `(stable id, current port name)`, this process's own
+/// excluded. The id survives a replug on another ALSA client number.
+#[allow(dead_code)] // read by the Output Bus (U4b)
+pub(crate) fn output_ports() -> Vec<(DeviceId, String)> {
+    devices::ids_for_ports(&output_port_names())
+        .into_iter()
+        .map(|(id, name, _)| (id, name))
+        .collect()
 }
 
 /// Every output port name except this process's own.

@@ -116,7 +116,8 @@ Paths are relative to `src/`.
 | `load_safety.rs` | Loading untrusted content: `LoadWarnings` (primary) and `load_guarded` (`catch_unwind` backstop). |
 | `lock_discipline_tests.rs` | Test-only: proof that the GUI never takes an audio lock and structural edits hold one only for a pointer swap. |
 | `midi.rs` | Several MIDI inputs via `midir`: `MidiManager` (one connection per enabled device, hotplug poll, the computer keyboard as device 1), the divert of linked CCs, per-device activity text (no `//!` head). |
-| `midi/devices.rs` | The device registry: stable `DeviceId`s, indices never reused, enabled defaults, the pure hotplug diff. |
+| `midi/devices.rs` | The device registry: stable `DeviceId`s, indices never reused, enabled defaults, the pure hotplug diff; outputs are entries too (`Direction`), one id rule for both. |
+| `midi/note_sender.rs` | MIDI out: `NoteMessage` and the ring/thread that send notes, CCs and program changes to an output port by stable id, releasing held notes on stop. |
 | `midi/held.rs` | Which notes are down per device and channel and the tracks each went to, so a note-off follows its note-on. |
 | `midi/held/tests.rs` | Test-only: the instrument channel a held note-on used comes back from its note-off and from a release. |
 | `midi/mpe.rs` | `MpeInput`, per device and pure: MPE zones and RPN tracking turn member-channel bend, pressure and CC74 into note expressions; poly aftertouch into pressure on a plain device. |
