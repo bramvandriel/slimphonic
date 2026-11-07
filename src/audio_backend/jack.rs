@@ -6,7 +6,10 @@ use std::sync::{Arc, Mutex};
 
 use super::auto::BackendReport;
 use super::worker_context::{next_generation, CallbackPriority, WorkerContext, WorkerContextKind};
-use super::{AudioBackend, AudioStream, DeviceInfo, StreamCallbacks, StreamFormat, StreamRequest};
+use super::{
+    AudioBackend, AudioStream, DeviceInfo, OutputDevice, StreamCallbacks, StreamFormat,
+    StreamRequest,
+};
 use crate::audio_input::AudioInputBackend;
 use crate::lock::LockIgnorePoison;
 
@@ -18,6 +21,7 @@ mod client;
 mod input;
 #[cfg(test)]
 mod live_tests;
+mod output;
 mod ports;
 mod stream;
 #[cfg(test)]
@@ -26,12 +30,15 @@ mod tests;
 use client::Client;
 pub use client::ClientKind;
 use input::{JackInputBackend, JackInputs};
-use stream::{JackStream, ProcessState, Shared, OUT_CHANNELS};
+use output::JackOutputs;
+use stream::{DynamicPorts, JackStream, ProcessState, Shared, OUT_CHANNELS};
 
 pub struct JackBackend {
     /// The capture ports as inputs; shared with every stream this backend opens.
     inputs: Arc<JackInputs>,
     input: Arc<JackInputBackend>,
+    /// The extra output ports; they outlive any one stream.
+    outputs: Arc<JackOutputs>,
     /// What the last successful open learned about the server, for the report.
     server: Mutex<Option<String>>,
     /// Who opens the stream's client (decides its name).
@@ -49,6 +56,7 @@ impl JackBackend {
         let backend = Self {
             inputs,
             input,
+            outputs: JackOutputs::new(),
             server: Mutex::new(None),
             kind,
             auto_connect,
@@ -66,6 +74,7 @@ impl JackBackend {
         Ok(Self {
             inputs,
             input,
+            outputs: JackOutputs::new(),
             server: Mutex::new(None),
             kind,
             auto_connect,
@@ -136,9 +145,13 @@ impl JackBackend {
             client.api(),
             client.handle(),
             ports,
-            self.inputs.clone(),
+            DynamicPorts {
+                inputs: self.inputs.clone(),
+                outputs: self.outputs.clone(),
+            },
         ));
         self.inputs.attach(client.api(), client.handle(), rate);
+        self.outputs.attach(client.api(), client.handle());
         let hint = Arc::new(CallbackPriority::default());
         let worker_context = WorkerContext::new(
             next_generation(),
@@ -192,6 +205,11 @@ impl AudioBackend for JackBackend {
     /// Under JACK the inputs are JACK's capture ports.
     fn inputs(&self) -> Option<Arc<dyn AudioInputBackend>> {
         Some(self.input.clone())
+    }
+
+    /// The server's physical playback ports, by device.
+    fn outputs(&self) -> Vec<OutputDevice> {
+        self.outputs.devices()
     }
 
     /// The server's quantum rules.

@@ -214,6 +214,10 @@ impl AudioBackend for AutoBackend {
         self.current().inputs()
     }
 
+    fn outputs(&self) -> Vec<super::OutputDevice> {
+        self.current().outputs()
+    }
+
     fn report(&self) -> BackendReport {
         let mut report = self.report.lock_ignore_poison().clone();
         let inner = self.current().report();

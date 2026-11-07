@@ -109,6 +109,7 @@ fn the_slack_and_lateness_follow_the_device_buffer() {
         device_buffer_frames: 1024,
         deadline_ns: None,
         capture_ns: 0,
+        extra_outputs: crate::audio_backend::ExtraOutputs::empty(),
     };
     let mut chunks = CostChunks::new();
     chunks.begin_callback(2048);
@@ -375,6 +376,7 @@ fn timing_block(output: &mut [f32], deadline_ns: Option<u64>, capture_ns: u64) -
         device_buffer_frames: 1024,
         deadline_ns,
         capture_ns,
+        extra_outputs: crate::audio_backend::ExtraOutputs::empty(),
     }
 }
 

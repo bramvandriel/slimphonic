@@ -15,8 +15,9 @@ use std::sync::{Arc, Mutex};
 
 use super::worker_context::{next_generation, CallbackPriority, WorkerContext, WorkerContextKind};
 use super::{
-    frames_to_ns, run_block, AudioBackend, AudioStream, BlockTiming, DeviceInfo, FrameClock,
-    Process, StreamCallbacks, StreamEvents, StreamFormat, StreamRequest,
+    frames_to_ns, run_block, AudioBackend, AudioStream, BlockTiming, DeviceInfo, ExtraOutput,
+    ExtraOutputs, FrameClock, OutputDevice, Process, StreamCallbacks, StreamEvents, StreamFormat,
+    StreamRequest, MAX_EXTRA_OUTPUTS,
 };
 use crate::audio_input::{
     AudioInputBackend, DeviceProducer, DeviceRegistry, InputCapture, InputPick, InputSource,
@@ -65,6 +66,12 @@ struct FakeDevice {
     request_result: Result<bool, String>,
     /// Every buffer request a stream received, in order.
     buffer_requests: Vec<Option<u32>>,
+    /// The extra outputs the engine asked for; they outlive a stream, as JACK's do.
+    extra_outputs: Vec<ExtraOutput>,
+    /// Each extra output's last block, by slot.
+    extra_blocks: Vec<(u32, Vec<f32>)>,
+    /// What `outputs()` lists.
+    output_devices: Vec<OutputDevice>,
 }
 
 struct OpenStream {
@@ -99,6 +106,9 @@ impl FakeBackend {
             callback_priority: None,
             request_result: Ok(false),
             buffer_requests: Vec::new(),
+            extra_outputs: Vec::new(),
+            extra_blocks: Vec::new(),
+            output_devices: Vec::new(),
         }));
         (
             Self {
@@ -199,6 +209,10 @@ impl AudioBackend for FakeBackend {
         Some(512)
     }
 
+    fn outputs(&self) -> Vec<OutputDevice> {
+        self.device.lock_ignore_poison().output_devices.clone()
+    }
+
     fn inputs(&self) -> Option<Arc<dyn AudioInputBackend>> {
         let inputs = self.device.lock_ignore_poison().capture_inputs.clone()?;
         Some(inputs)
@@ -253,6 +267,20 @@ impl AudioStream for FakeStream {
         matches!(self.device.lock_ignore_poison().request_result, Ok(true))
     }
 
+    fn set_extra_outputs(&mut self, outputs: &[ExtraOutput]) -> Result<(), String> {
+        let mut device = self.device.lock_ignore_poison();
+        let kept = outputs.len().min(MAX_EXTRA_OUTPUTS);
+        device.extra_outputs = outputs[..kept].to_vec();
+        device.extra_blocks = outputs[..kept]
+            .iter()
+            .map(|o| (o.slot, Vec::new()))
+            .collect();
+        if outputs.len() > kept {
+            return Err(format!("at most {MAX_EXTRA_OUTPUTS} extra outputs"));
+        }
+        Ok(())
+    }
+
     fn start(&mut self) -> Result<(), String> {
         self.running.store(true, Ordering::Relaxed);
         Ok(())
@@ -292,6 +320,7 @@ impl FakeDriver {
             output_latency_ns,
             deadline_ns,
             capture_ns,
+            extra_blocks,
             ..
         } = &mut *device;
         let Some(stream) = stream else { return false };
@@ -299,6 +328,11 @@ impl FakeDriver {
             return false;
         }
         output.resize(frames * stream.out_channels, 0.0);
+        let mut extra = ExtraOutputs::empty();
+        for (slot, block) in extra_blocks.iter_mut() {
+            block.resize(frames, 0.0);
+            extra.push(*slot, block);
+        }
         stream.observed.store(frames as u32, Ordering::Relaxed);
         let callback_ns = frames_to_ns(stream.clock.frames(), stream.sample_rate) as u64;
         run_block(
@@ -314,6 +348,7 @@ impl FakeDriver {
                 deadline_ns: *deadline_ns,
                 capture_ns: *capture_ns,
             },
+            extra,
         );
         true
     }
@@ -343,6 +378,23 @@ impl FakeDriver {
     /// Every later block reports `ns` spent delivering inputs before `process`.
     pub fn set_capture_ns(&self, ns: u64) {
         self.device.lock_ignore_poison().capture_ns = ns;
+    }
+
+    /// The last pumped block of extra output `slot`; `None` when no such output is set.
+    pub fn extra_output(&self, slot: u32) -> Option<Vec<f32>> {
+        let device = self.device.lock_ignore_poison();
+        let (_, block) = device.extra_blocks.iter().find(|(s, _)| *s == slot)?;
+        Some(block.clone())
+    }
+
+    /// The extra outputs the engine last asked for.
+    pub fn extra_outputs(&self) -> Vec<ExtraOutput> {
+        self.device.lock_ignore_poison().extra_outputs.clone()
+    }
+
+    /// What `outputs()` lists from now on.
+    pub fn set_output_devices(&self, devices: Vec<OutputDevice>) {
+        self.device.lock_ignore_poison().output_devices = devices;
     }
 
     /// Every stream request so far, in order.

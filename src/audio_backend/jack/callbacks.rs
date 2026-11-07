@@ -10,7 +10,7 @@ use std::sync::atomic::Ordering;
 use super::api::{self, jack_latency_range_t, LATENCY_CAPTURE, LATENCY_PLAYBACK};
 use super::client::Client;
 use super::stream::{AudioSide, ProcessState, Shared, MAX_BLOCK_FRAMES, OUT_CHANNELS};
-use crate::audio_backend::{frames_to_ns, run_block, BlockTiming};
+use crate::audio_backend::{frames_to_ns, run_block, BlockTiming, ExtraOutputs};
 use crate::platform::rt::current_thread_id;
 use crate::rt_priority::enable_flush_denormals;
 
@@ -240,15 +240,20 @@ fn process_cycle(state: &ProcessState, nframes: u32) -> c_int {
         &|| state.shared.events.input_feed_missed(),
     );
     let capture_ns = crate::live_events::now_ns().saturating_sub(capture_start_ns);
+    state.outputs.begin_cycle();
+    let extra = state.outputs.extra_outputs(nframes as usize, &|port| {
+        // SAFETY: valid for this cycle only, asked for again every cycle.
+        unsafe { (fns.port_get_buffer)(port, nframes) }.cast::<f32>()
+    });
     render_cycle(
         audio,
         &state.shared,
         left,
         right,
-        callback_ns,
-        deadline_ns,
-        capture_ns,
+        extra,
+        CycleTiming::new(callback_ns, deadline_ns, capture_ns),
     );
+    state.outputs.end_cycle();
     0
 }
 
@@ -263,17 +268,34 @@ pub fn output_latency_ns(frames: u32, sample_rate: u32) -> u64 {
     frames_to_ns(u64::from(frames), sample_rate).max(0) as u64
 }
 
-/// Renders one block into the two port buffers (`left.len()` frames). A quantum past
-/// `MAX_BLOCK_FRAMES` is refused with silence; a panic in the engine's block becomes silence
-/// and a rebuild request. No allocation.
+/// What the cycle itself knows about its timing; the rest of a block's timing is `Shared`'s.
+#[derive(Clone, Copy)]
+pub struct CycleTiming {
+    callback_ns: u64,
+    deadline_ns: Option<u64>,
+    capture_ns: u64,
+}
+
+impl CycleTiming {
+    pub fn new(callback_ns: u64, deadline_ns: Option<u64>, capture_ns: u64) -> Self {
+        Self {
+            callback_ns,
+            deadline_ns,
+            capture_ns,
+        }
+    }
+}
+
+/// Renders one block into the two port buffers (`left.len()` frames), `extra` being the
+/// zeroed extra output buffers. A quantum past `MAX_BLOCK_FRAMES` is refused with silence; a
+/// panic in the engine's block becomes silence and a rebuild request. No allocation.
 pub fn render_cycle(
     audio: &mut AudioSide,
     shared: &Shared,
     left: &mut [f32],
     right: &mut [f32],
-    callback_ns: u64,
-    deadline_ns: Option<u64>,
-    capture_ns: u64,
+    extra: ExtraOutputs<'_>,
+    timing: CycleTiming,
 ) {
     let frames = left.len().min(right.len());
     if frames > MAX_BLOCK_FRAMES {
@@ -282,6 +304,11 @@ pub fn render_cycle(
         shared.refused_blocks.fetch_add(1, Ordering::Relaxed);
         return;
     }
+    let CycleTiming {
+        callback_ns,
+        deadline_ns,
+        capture_ns,
+    } = timing;
     let timing = BlockTiming {
         callback_ns,
         output_latency_ns: output_latency_ns(
@@ -306,6 +333,7 @@ pub fn render_cycle(
             OUT_CHANNELS,
             shared.sample_rate,
             timing,
+            extra,
         );
     }));
     if rendered.is_err() {

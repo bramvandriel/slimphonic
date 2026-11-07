@@ -488,3 +488,53 @@ fn live_workers_join_at_the_callbacks_priority() {
     pool.set_wanted_realtime(0);
     stream.stop().expect("stops");
 }
+
+#[test]
+#[ignore = "needs a JACK server; SLIMPHONIC_JACK_LIVE=1"]
+fn jack_extra_output_port_appears_and_links() {
+    if !live_enabled() {
+        return;
+    }
+    // No auto-connect: the only link is to the referee client, so nothing is audible.
+    let mut backend = JackBackend::new(ClientKind::Smoke, false).expect("starts");
+    let mut stream = open_zeros(&mut backend);
+    let referee = Referee::start(stream.format().sample_rate);
+    stream.start().expect("starts");
+    let target = format!("{}:in_1", referee.client().name());
+    let ours = format!("{}:Out 3_4", stream.client_name());
+    let exists = |stream: &super::stream::JackStream, name: &str| {
+        let st = stream.state();
+        api::port_exists(st.api, st.client, name)
+    };
+    stream
+        .set_extra_outputs(&[crate::audio_backend::ExtraOutput {
+            slot: 5,
+            name: "Out 3/4".to_string(),
+            links: vec![target.clone()],
+        }])
+        .expect("registers and links");
+    assert!(exists(&stream, &ours), "{ours} is on the server");
+    let st = stream.state();
+    let port = st.api.fns.port_by_name;
+    let c_ours = CString::new(ours.clone()).unwrap();
+    // SAFETY: the client is open and the string outlives the call.
+    let handle = unsafe { port(st.client, c_ours.as_ptr()) };
+    let links: Vec<String> = api::connections_of(st.api, st.client, handle)
+        .iter()
+        .map(|n| String::from_utf8_lossy(n).into_owned())
+        .collect();
+    println!("[jack live] {ours} -> {links:?}");
+    assert_eq!(links, vec![target]);
+    stream.set_extra_outputs(&[]).expect("removes");
+    // The server learns of a removal a moment after the call, as it does of a new port.
+    let mut gone = false;
+    for _ in 0..40 {
+        gone = !exists(&stream, &ours);
+        if gone {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(gone, "{ours} is gone");
+    stream.stop().expect("stops");
+}

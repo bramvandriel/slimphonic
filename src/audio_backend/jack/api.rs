@@ -306,6 +306,52 @@ pub fn connect(api: &JackApi, client: JackClient, from: &[u8], to: &[u8]) -> c_i
     unsafe { (api.fns.connect)(client, from.as_ptr(), to.as_ptr()) }
 }
 
+/// Registers one audio port on `client`; `flags` is `PORT_IS_INPUT` or `PORT_IS_OUTPUT`.
+pub fn register_port(
+    api: &JackApi,
+    client: JackClient,
+    name: &str,
+    flags: c_ulong,
+) -> Result<JackPort, String> {
+    let c_name = CString::new(name).map_err(|_| format!("JACK: bad port name \"{name}\""))?;
+    let c_type = CString::new(AUDIO_PORT_TYPE).expect("no NUL");
+    // SAFETY: `client` is open; both strings outlive the call.
+    let port =
+        unsafe { (api.fns.port_register)(client, c_name.as_ptr(), c_type.as_ptr(), flags, 0) };
+    if port.is_null() {
+        Err(format!("JACK: could not register port \"{name}\""))
+    } else {
+        Ok(port)
+    }
+}
+
+/// Links `from` to `to`, retrying a refusal until `wait` has passed (the server must have
+/// seen a new port first). Already linked counts as done.
+pub fn connect_with_wait(
+    api: &JackApi,
+    client: JackClient,
+    from: &[u8],
+    to: &[u8],
+    wait: std::time::Duration,
+) -> Result<(), String> {
+    let deadline = std::time::Instant::now() + wait;
+    loop {
+        // 0 is linked; EEXIST means a link is already there.
+        let code = connect(api, client, from, to);
+        if code == 0 || code == 17 {
+            return Ok(());
+        }
+        if std::time::Instant::now() >= deadline {
+            return Err(format!(
+                "JACK: could not link {} to {}",
+                String::from_utf8_lossy(from),
+                String::from_utf8_lossy(to)
+            ));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+}
+
 /// `jack_disconnect`.
 #[cfg(test)]
 pub fn disconnect(api: &JackApi, client: JackClient, from: &[u8], to: &[u8]) -> c_int {

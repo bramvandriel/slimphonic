@@ -443,3 +443,101 @@ fn a_fake_backend_granting_another_size_shows_in_running() {
     assert_eq!(engine.buffer_size_frames, Some(128), "requested");
     assert_eq!(engine.observed_buffer_frames(), Some(256), "running");
 }
+
+/// Writes a ramp into extra output slot 7 and records what slot 7 held on entry.
+struct ExtraProbe(Arc<Mutex<Vec<f32>>>);
+
+impl crate::audio_backend::Process for ExtraProbe {
+    fn process(&mut self, block: &mut crate::audio_backend::DuplexBlock<'_>) {
+        let Some(seven) = block.extra_outputs.slot_mut(7) else {
+            return;
+        };
+        self.0.lock_ignore_poison().extend_from_slice(seven);
+        for (i, v) in seven.iter_mut().enumerate() {
+            *v = (block.first_frame + i as u64) as f32;
+        }
+    }
+}
+
+#[test]
+fn extra_outputs_reach_the_process_zeroed_and_tagged_by_slot() {
+    use crate::audio_backend::{AudioBackend, ExtraOutput};
+    let (mut backend, driver) = FakeBackend::new((44_100, 96_000));
+    let entered = Arc::new(Mutex::new(Vec::new()));
+    let probe = entered.clone();
+    let mut stream = backend
+        .open(
+            request(48_000, Some(64)),
+            crate::audio_backend::StreamCallbacks {
+                make_process: Box::new(move |_| Box::new(ExtraProbe(probe))),
+                events: Arc::new(crate::audio_backend::fake::CountingEvents::default()),
+                clock: Arc::new(crate::audio_backend::FrameClock::default()),
+            },
+        )
+        .expect("opens");
+    stream.start().unwrap();
+    let outputs = [
+        ExtraOutput {
+            slot: 7,
+            name: "Out 3/4".to_string(),
+            links: vec!["system:playback_3".to_string()],
+        },
+        ExtraOutput {
+            slot: 9,
+            name: "Out 5/6".to_string(),
+            links: Vec::new(),
+        },
+    ];
+    stream.set_extra_outputs(&outputs).unwrap();
+    assert_eq!(driver.extra_outputs(), outputs);
+    driver.pump_blocks(2, 64);
+    let ramp: Vec<f32> = (64..128).map(|v| v as f32).collect();
+    assert_eq!(driver.extra_output(7), Some(ramp), "the last block's ramp");
+    assert_eq!(
+        driver.extra_output(9),
+        Some(vec![0.0; 64]),
+        "untouched slot"
+    );
+    assert_eq!(driver.extra_output(8), None);
+    assert!(
+        entered.lock_ignore_poison().iter().all(|v| *v == 0.0),
+        "every block arrived zeroed, though the last one left a ramp behind"
+    );
+    assert_eq!(entered.lock_ignore_poison().len(), 128);
+}
+
+#[test]
+fn the_fakes_extra_outputs_outlive_the_stream_that_set_them() {
+    use crate::audio_backend::{AudioBackend, ExtraOutput, OutputDevice};
+    let (mut backend, driver) = FakeBackend::new((44_100, 96_000));
+    driver.set_output_devices(vec![OutputDevice {
+        name: "Card".to_string(),
+        ports: vec!["Card:playback_1".to_string()],
+    }]);
+    assert_eq!(backend.outputs()[0].ports, vec!["Card:playback_1"]);
+    let open = |backend: &mut FakeBackend| {
+        backend
+            .open(
+                request(48_000, Some(64)),
+                crate::audio_backend::StreamCallbacks {
+                    make_process: Box::new(|_| Box::new(ExtraProbe(Default::default()))),
+                    events: Arc::new(crate::audio_backend::fake::CountingEvents::default()),
+                    clock: Arc::new(crate::audio_backend::FrameClock::default()),
+                },
+            )
+            .expect("opens")
+    };
+    let mut first = open(&mut backend);
+    first
+        .set_extra_outputs(&[ExtraOutput {
+            slot: 7,
+            name: "x".to_string(),
+            links: Vec::new(),
+        }])
+        .unwrap();
+    drop(first);
+    let mut second = open(&mut backend);
+    second.start().unwrap();
+    driver.pump(64);
+    assert!(driver.extra_output(7).is_some(), "slot 7 is still carried");
+}

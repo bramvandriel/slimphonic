@@ -3,8 +3,8 @@
 use std::ffi::{c_char, c_int, c_ulong, CStr, CString};
 
 use super::api::{
-    self, JackApi, JackClient, JackPort, AUDIO_PORT_TYPE, JACK_NAME_NOT_UNIQUE,
-    JACK_NO_START_SERVER, JACK_USE_EXACT_NAME,
+    self, JackApi, JackClient, JackPort, JACK_NAME_NOT_UNIQUE, JACK_NO_START_SERVER,
+    JACK_USE_EXACT_NAME,
 };
 
 /// Who is opening the client; decides its name.
@@ -123,17 +123,7 @@ impl Client {
 
     /// Registers one audio port of this client; `flags` is `PORT_IS_INPUT` or `PORT_IS_OUTPUT`.
     pub fn register_port(&self, name: &str, flags: c_ulong) -> Result<JackPort, String> {
-        let c_name = CString::new(name).expect("port names have no NUL");
-        let c_type = CString::new(AUDIO_PORT_TYPE).expect("no NUL");
-        // SAFETY: `handle` is open; both strings outlive the call.
-        let port = unsafe {
-            (self.api.fns.port_register)(self.handle, c_name.as_ptr(), c_type.as_ptr(), flags, 0)
-        };
-        if port.is_null() {
-            Err(format!("JACK: could not register port \"{name}\""))
-        } else {
-            Ok(port)
-        }
+        api::register_port(self.api, self.handle, name, flags)
     }
 
     /// Starts the callbacks.

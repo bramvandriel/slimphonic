@@ -70,6 +70,89 @@ pub struct DuplexBlock<'a> {
     /// Nanoseconds the backend spent delivering inputs to the engine before
     /// calling `process`; 0 when it delivers none.
     pub capture_ns: u64,
+    /// Mono buffers for the hardware outputs beyond the main pair, already zeroed.
+    #[allow(dead_code)] // the Output Bus (U4b) reads it
+    pub extra_outputs: ExtraOutputs<'a>,
+}
+
+/// The most hardware outputs besides the main pair a stream carries: a fixed capacity so a
+/// block's list is built on the audio thread without allocating.
+pub const MAX_EXTRA_OUTPUTS: usize = 32;
+
+/// One extra output's buffer for one block.
+#[allow(dead_code)] // the Output Bus (U4b) reads it
+pub struct ExtraBuffer<'a> {
+    /// The slot the engine addresses this output by.
+    pub slot: u32,
+    /// `frames` samples, zero-filled by the backend before `process`.
+    pub samples: &'a mut [f32],
+}
+
+/// The extra outputs of one block: planar mono buffers, at most [`MAX_EXTRA_OUTPUTS`].
+pub struct ExtraOutputs<'a> {
+    buffers: [Option<ExtraBuffer<'a>>; MAX_EXTRA_OUTPUTS],
+    len: usize,
+}
+
+impl<'a> ExtraOutputs<'a> {
+    pub fn empty() -> Self {
+        Self {
+            buffers: std::array::from_fn(|_| None),
+            len: 0,
+        }
+    }
+
+    /// Adds `samples` (zeroed here) as `slot`'s buffer; `false` when the list is full.
+    pub fn push(&mut self, slot: u32, samples: &'a mut [f32]) -> bool {
+        if self.len == MAX_EXTRA_OUTPUTS {
+            return false;
+        }
+        samples.fill(0.0);
+        self.buffers[self.len] = Some(ExtraBuffer { slot, samples });
+        self.len += 1;
+        true
+    }
+
+    #[allow(dead_code)] // the Output Bus (U4b) reads it
+    pub fn len(&self) -> usize {
+        self.len
+    }
+
+    #[allow(dead_code)] // the Output Bus (U4b) reads it
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    #[allow(dead_code)] // the Output Bus (U4b) reads it
+    pub fn iter_mut(&mut self) -> impl Iterator<Item = &mut ExtraBuffer<'a>> {
+        self.buffers[..self.len].iter_mut().flatten()
+    }
+
+    #[allow(dead_code)] // the Output Bus (U4b) reads it
+    /// The buffer of `slot`, when the backend carries it.
+    pub fn slot_mut(&mut self, slot: u32) -> Option<&mut [f32]> {
+        self.iter_mut()
+            .find(|b| b.slot == slot)
+            .map(|b| &mut *b.samples)
+    }
+}
+
+/// One extra hardware output the engine asks a stream for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExtraOutput {
+    pub slot: u32,
+    /// What the backend calls the port (sanitised by the backend).
+    pub name: String,
+    /// The backend's port names this output connects to.
+    pub links: Vec<String>,
+}
+
+/// One hardware output device with the backend's port names it offers.
+#[allow(dead_code)] // the Output Bus (U4b) reads it
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OutputDevice {
+    pub name: String,
+    pub ports: Vec<String>,
 }
 
 /// What a backend knows about one block's timing, for [`run_block`].
@@ -398,6 +481,12 @@ pub trait AudioStream {
     fn buffer_force_active(&self) -> bool {
         false
     }
+    /// Sets the hardware outputs beside the main pair (replacing the previous set). Only JACK
+    /// carries them; they outlive a rebuild. `Err` when some could not be made.
+    #[allow(dead_code)] // the Output Bus (U4b) reads it
+    fn set_extra_outputs(&mut self, _outputs: &[ExtraOutput]) -> Result<(), String> {
+        Err("needs JACK".to_string())
+    }
 }
 
 /// One platform audio API (see the module doc).
@@ -417,6 +506,12 @@ pub trait AudioBackend {
     /// captures, each with its own thread and rings); `None` for a backend
     /// with no inputs.
     fn inputs(&self) -> Option<Arc<dyn AudioInputBackend>>;
+    /// The hardware outputs this backend could link an extra output to, grouped by device;
+    /// empty when it has none to offer.
+    #[allow(dead_code)] // the Output Bus (U4b) reads it
+    fn outputs(&self) -> Vec<OutputDevice> {
+        Vec::new()
+    }
     /// The block size the engine first asks for; `None` lets the backend
     /// follow its server or device (what a JACK quantum does).
     fn startup_buffer(&self) -> Option<u32>;
@@ -564,6 +659,7 @@ pub(crate) fn run_block(
     out_channels: usize,
     sample_rate: u32,
     timing: BlockTiming,
+    extra_outputs: ExtraOutputs<'_>,
 ) {
     let frames = output.len() / out_channels.max(1);
     let (_, first_frame) = clock.advance(frames);
@@ -578,6 +674,7 @@ pub(crate) fn run_block(
         device_buffer_frames: timing.device_buffer_frames,
         deadline_ns: timing.deadline_ns,
         capture_ns: timing.capture_ns,
+        extra_outputs,
     });
 }
 
@@ -615,6 +712,7 @@ mod tests {
             2,
             48_000,
             timing,
+            ExtraOutputs::empty(),
         );
         assert_eq!(probe.0, Some((Some(1_234), 99, 5, 6, 7)));
         run_block(
@@ -624,8 +722,72 @@ mod tests {
             2,
             48_000,
             BlockTiming::default(),
+            ExtraOutputs::empty(),
         );
         assert_eq!(probe.0, Some((None, 0, 0, 0, 0)));
+    }
+
+    #[test]
+    fn extra_outputs_zero_their_buffers_and_stop_at_the_cap() {
+        let mut buffers: Vec<Vec<f32>> = (0..=MAX_EXTRA_OUTPUTS).map(|_| vec![1.0; 8]).collect();
+        let mut extra = ExtraOutputs::empty();
+        let mut refused = 0;
+        for (slot, buffer) in buffers.iter_mut().enumerate() {
+            if !extra.push(slot as u32 * 2, buffer) {
+                refused += 1;
+            }
+        }
+        assert_eq!((extra.len(), refused), (MAX_EXTRA_OUTPUTS, 1));
+        assert_eq!(MAX_EXTRA_OUTPUTS, 32);
+        assert!(extra
+            .slot_mut(6)
+            .is_some_and(|b| b.iter().all(|v| *v == 0.0)));
+        assert!(
+            extra.slot_mut(7).is_none(),
+            "slots are the tags, not indices"
+        );
+    }
+
+    #[test]
+    fn cpal_refuses_extra_outputs() {
+        // The stream's default is what cpal's stream uses; the backend lists no outputs.
+        struct Stub(StreamFormat);
+        impl AudioStream for Stub {
+            fn format(&self) -> &StreamFormat {
+                &self.0
+            }
+            fn observed_block_frames(&self) -> Option<u32> {
+                None
+            }
+            fn start(&mut self) -> Result<(), String> {
+                Ok(())
+            }
+            fn stop(&mut self) -> Result<(), String> {
+                Ok(())
+            }
+            fn worker_context(&self) -> WorkerContext {
+                unreachable!()
+            }
+            fn backend_threads(&self) -> usize {
+                0
+            }
+        }
+        let mut stub = Stub(StreamFormat {
+            sample_rate: 48_000,
+            out_channels: 2,
+            rates: vec![48_000],
+            rate_fixed_by_server: false,
+        });
+        let output = ExtraOutput {
+            slot: 1,
+            name: "x".to_string(),
+            links: Vec::new(),
+        };
+        assert_eq!(
+            stub.set_extra_outputs(&[output]),
+            Err("needs JACK".to_string())
+        );
+        assert!(cpal::CpalBackend::new().outputs().is_empty());
     }
 
     #[test]

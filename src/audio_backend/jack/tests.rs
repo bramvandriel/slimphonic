@@ -203,10 +203,10 @@ mod process_body {
 
     use crate::audio_backend::jack::callbacks::{
         deadline_from_cycle_times as deadline_of, deinterleave, on_buffer_size, on_freewheel,
-        on_sample_rate, on_shutdown, output_latency_ns, render_cycle,
+        on_sample_rate, on_shutdown, output_latency_ns, render_cycle, CycleTiming,
     };
     use crate::audio_backend::jack::stream::{AudioSide, Shared, MAX_BLOCK_FRAMES, OUT_CHANNELS};
-    use crate::audio_backend::{DuplexBlock, FrameClock, Process, StreamEvents};
+    use crate::audio_backend::{DuplexBlock, ExtraOutputs, FrameClock, Process, StreamEvents};
 
     #[derive(Default)]
     struct Events {
@@ -311,8 +311,22 @@ mod process_body {
     fn a_block_is_rendered_into_both_ports_and_stamps_the_clock() {
         let (mut audio, shared, _) = rig(Box::new(Ramp));
         let (mut left, mut right) = (vec![9.0; 4], vec![9.0; 4]);
-        render_cycle(&mut audio, &shared, &mut left, &mut right, 1, None, 0);
-        render_cycle(&mut audio, &shared, &mut left, &mut right, 2, None, 0);
+        render_cycle(
+            &mut audio,
+            &shared,
+            &mut left,
+            &mut right,
+            ExtraOutputs::empty(),
+            CycleTiming::new(1, None, 0),
+        );
+        render_cycle(
+            &mut audio,
+            &shared,
+            &mut left,
+            &mut right,
+            ExtraOutputs::empty(),
+            CycleTiming::new(2, None, 0),
+        );
         assert_eq!((left, right), (vec![4., 5., 6., 7.], vec![4., 5., 6., 7.]));
     }
 
@@ -320,7 +334,14 @@ mod process_body {
     fn a_panicking_process_body_writes_silence_and_asks_for_a_rebuild() {
         let (mut audio, shared, events) = rig(Box::new(Panics));
         let (mut left, mut right) = (vec![1.0; 256], vec![1.0; 256]);
-        render_cycle(&mut audio, &shared, &mut left, &mut right, 1, None, 0);
+        render_cycle(
+            &mut audio,
+            &shared,
+            &mut left,
+            &mut right,
+            ExtraOutputs::empty(),
+            CycleTiming::new(1, None, 0),
+        );
         assert!(left.iter().chain(&right).all(|v| *v == 0.0));
         assert_eq!(events.shutdowns.load(Ordering::Relaxed), 1);
     }
@@ -330,7 +351,14 @@ mod process_body {
         let (mut audio, shared, events) = rig(Box::new(Ramp));
         let n = MAX_BLOCK_FRAMES + 1;
         let (mut left, mut right) = (vec![1.0; n], vec![1.0; n]);
-        render_cycle(&mut audio, &shared, &mut left, &mut right, 1, None, 0);
+        render_cycle(
+            &mut audio,
+            &shared,
+            &mut left,
+            &mut right,
+            ExtraOutputs::empty(),
+            CycleTiming::new(1, None, 0),
+        );
         assert!(left.iter().chain(&right).all(|v| *v == 0.0));
         assert_eq!(shared.refused_blocks.load(Ordering::Relaxed), 1);
         assert_eq!(shared.clock.frames(), 0, "a refused block is not rendered");
@@ -338,7 +366,14 @@ mod process_body {
         // The largest block is still rendered.
         let n = MAX_BLOCK_FRAMES;
         let (mut left, mut right) = (vec![1.0; n], vec![1.0; n]);
-        render_cycle(&mut audio, &shared, &mut left, &mut right, 1, None, 0);
+        render_cycle(
+            &mut audio,
+            &shared,
+            &mut left,
+            &mut right,
+            ExtraOutputs::empty(),
+            CycleTiming::new(1, None, 0),
+        );
         assert_eq!(left[n - 1], (n - 1) as f32);
     }
 
@@ -354,10 +389,24 @@ mod process_body {
     fn the_process_body_does_not_allocate() {
         let (mut audio, shared, _) = rig(Box::new(Ramp));
         let (mut left, mut right) = (vec![0.0; 1024], vec![0.0; 1024]);
-        render_cycle(&mut audio, &shared, &mut left, &mut right, 1, Some(5), 0);
+        render_cycle(
+            &mut audio,
+            &shared,
+            &mut left,
+            &mut right,
+            ExtraOutputs::empty(),
+            CycleTiming::new(1, Some(5), 0),
+        );
         let before = alloc_counter::thread_alloc_count();
         for _ in 0..50 {
-            render_cycle(&mut audio, &shared, &mut left, &mut right, 1, Some(5), 0);
+            render_cycle(
+                &mut audio,
+                &shared,
+                &mut left,
+                &mut right,
+                ExtraOutputs::empty(),
+                CycleTiming::new(1, Some(5), 0),
+            );
         }
         assert_eq!(alloc_counter::thread_alloc_count() - before, 0);
     }
@@ -847,8 +896,9 @@ mod stream_on_fake_server {
     use crate::audio_backend::jack::api::{resolve, JackApi, JackClient, JackPort};
     use crate::audio_backend::jack::client::Client;
     use crate::audio_backend::jack::input::JackInputs;
+    use crate::audio_backend::jack::output::JackOutputs;
     use crate::audio_backend::jack::ports::LinkSnapshot;
-    use crate::audio_backend::jack::stream::{JackStream, ProcessState, Shared};
+    use crate::audio_backend::jack::stream::{DynamicPorts, JackStream, ProcessState, Shared};
     use crate::audio_backend::worker_context::{WorkerContext, WorkerContextKind};
     use crate::audio_backend::{
         AudioStream, DuplexBlock, FrameClock, Process, StreamEvents, StreamFormat,
@@ -928,7 +978,10 @@ mod stream_on_fake_server {
             api,
             handle,
             [0x1000 as JackPort, 0x1001 as JackPort],
-            JackInputs::new(),
+            DynamicPorts {
+                inputs: JackInputs::new(),
+                outputs: JackOutputs::new(),
+            },
         ));
         JackStream::new(
             StreamFormat {
@@ -973,5 +1026,271 @@ mod stream_on_fake_server {
         stream.reapply_buffer(Some(256)).unwrap();
         assert_eq!(BUFFER_CALLS.with(|c| c.borrow().clone()), vec![256]);
         assert!(stream.buffer_force_active());
+    }
+}
+
+mod extra_outputs {
+    use std::cell::RefCell;
+    use std::collections::HashMap;
+    use std::ffi::{c_char, c_int, c_ulong, c_void, CStr};
+    use std::sync::mpsc::channel;
+    use std::sync::Arc;
+
+    use super::{name, resolve, table, REQUIRED};
+    use crate::audio_backend::jack::api::{JackApi, JackClient, JackPort};
+    use crate::audio_backend::jack::callbacks::{render_cycle, CycleTiming};
+    use crate::audio_backend::jack::output::{group_playback, JackOutputs, OutputSlot};
+    use crate::audio_backend::jack::stream::{AudioSide, Shared, MAX_BLOCK_FRAMES, OUT_CHANNELS};
+    use crate::audio_backend::{
+        DuplexBlock, ExtraOutput, FrameClock, OutputDevice, Process, StreamEvents,
+        MAX_EXTRA_OUTPUTS,
+    };
+
+    const PLAYBACK: u64 = 0x01 | 0x04;
+
+    #[test]
+    fn outputs_lists_playback_ports_grouped_by_client() {
+        let listed = [
+            (name("Card:playback_FL"), PLAYBACK),
+            (name("Card:monitor_FL"), PLAYBACK | 0x08),
+            (name("Other:capture_1"), 0x02 | 0x04),
+            (name("Interface:playback_1"), PLAYBACK),
+            (name("Card:playback_FR"), PLAYBACK),
+            (name("Soft:in_1"), 0x01),
+            (b"Odd \xff:playback_1".to_vec(), PLAYBACK),
+        ];
+        assert_eq!(
+            group_playback(&listed),
+            vec![
+                OutputDevice {
+                    name: "Card".into(),
+                    ports: vec!["Card:playback_FL".into(), "Card:playback_FR".into()],
+                },
+                OutputDevice {
+                    name: "Interface".into(),
+                    ports: vec!["Interface:playback_1".into()],
+                },
+            ]
+        );
+    }
+
+    fn spec(slot: u32, name: &str, links: &[&str]) -> ExtraOutput {
+        ExtraOutput {
+            slot,
+            name: name.to_string(),
+            links: links.iter().map(|l| l.to_string()).collect(),
+        }
+    }
+
+    /// Writes the frame number into slot 7 and the first sample of slot 9 only.
+    struct Writes;
+    impl Process for Writes {
+        fn process(&mut self, block: &mut DuplexBlock<'_>) {
+            if let Some(seven) = block.extra_outputs.slot_mut(7) {
+                for (i, v) in seven.iter_mut().enumerate() {
+                    *v = (block.first_frame + i as u64) as f32;
+                }
+            }
+            if let Some(nine) = block.extra_outputs.slot_mut(9) {
+                nine[0] = 1.0;
+            }
+        }
+    }
+
+    struct Quiet;
+    impl StreamEvents for Quiet {
+        fn xrun(&self) {}
+        fn stream_error(&self, _message: &str) {}
+        fn shutdown(&self, _reason: &str) {}
+        fn reset_requested(&self, _reason: &str) {}
+        fn latency_changed(&self) {}
+    }
+
+    fn rig() -> (AudioSide, Shared) {
+        let (tid_tx, _rx) = channel();
+        let audio = AudioSide {
+            process: Box::new(Writes),
+            interleaved: vec![0.0; MAX_BLOCK_FRAMES * OUT_CHANNELS],
+            tid_sent: true,
+            tid_tx,
+        };
+        let shared = Shared::new(Arc::new(FrameClock::default()), Arc::new(Quiet), 48_000);
+        (audio, shared)
+    }
+
+    /// Fake port buffers: a port's pointer is its index (offset by 1) into `buffers`.
+    fn buffer_of(buffers: &mut [Vec<f32>]) -> impl Fn(JackPort) -> *mut f32 + '_ {
+        let base = buffers.as_mut_ptr();
+        move |port| {
+            let i = port as usize - 1;
+            // SAFETY: the tests only pass ports they made from indices into `buffers`.
+            unsafe { (*base.add(i)).as_mut_ptr() }
+        }
+    }
+
+    #[test]
+    fn render_cycle_hands_jack_extra_port_buffers_in_without_allocating() {
+        let (mut audio, shared) = rig();
+        let outputs = JackOutputs::new();
+        outputs.publish_for_test(vec![
+            Arc::new(OutputSlot::for_test(&spec(7, "a", &[])).with_port(1 as JackPort)),
+            Arc::new(OutputSlot::for_test(&spec(9, "b", &[])).with_port(2 as JackPort)),
+            Arc::new(OutputSlot::for_test(&spec(11, "no port", &[]))),
+        ]);
+        let mut buffers = vec![vec![9.0f32; 64], vec![9.0f32; 64]];
+        let (mut left, mut right) = (vec![0.0; 64], vec![0.0; 64]);
+        let mut cycle = |buffers: &mut [Vec<f32>]| {
+            let get = buffer_of(buffers);
+            outputs.begin_cycle();
+            let extra = outputs.extra_outputs(64, &get);
+            assert_eq!(extra.len(), 2, "the slot without a port is skipped");
+            render_cycle(
+                &mut audio,
+                &shared,
+                &mut left,
+                &mut right,
+                extra,
+                CycleTiming::new(1, None, 0),
+            );
+            outputs.end_cycle();
+        };
+        cycle(&mut buffers);
+        assert_eq!(buffers[0][..3], [0.0, 1.0, 2.0], "slot 7 got the ramp");
+        assert_eq!(buffers[1][0], 1.0);
+        assert!(buffers[1][1..].iter().all(|v| *v == 0.0), "zeroed first");
+        let before = alloc_counter::thread_alloc_count();
+        for _ in 0..50 {
+            cycle(&mut buffers);
+        }
+        assert_eq!(alloc_counter::thread_alloc_count() - before, 0);
+    }
+
+    thread_local! {
+        static CALLS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+    }
+
+    fn log(entry: String) {
+        CALLS.with(|c| c.borrow_mut().push(entry));
+    }
+
+    unsafe extern "C" fn fake_register(
+        _client: JackClient,
+        name: *const c_char,
+        _kind: *const c_char,
+        _flags: c_ulong,
+        _size: c_ulong,
+    ) -> JackPort {
+        log(format!(
+            "register {}",
+            CStr::from_ptr(name).to_string_lossy()
+        ));
+        0x1000 as JackPort
+    }
+    unsafe extern "C" fn fake_unregister(_client: JackClient, _port: JackPort) -> c_int {
+        log("unregister".into());
+        0
+    }
+    unsafe extern "C" fn fake_connect(
+        _client: JackClient,
+        _from: *const c_char,
+        to: *const c_char,
+    ) -> c_int {
+        log(format!("connect {}", CStr::from_ptr(to).to_string_lossy()));
+        0
+    }
+    unsafe extern "C" fn fake_port_name(_port: JackPort) -> *const c_char {
+        c"Slimphonic:out".as_ptr()
+    }
+
+    fn fake_api() -> &'static JackApi {
+        let mut t: HashMap<&str, *const c_void> = table(REQUIRED);
+        t.insert("jack_port_register", fake_register as *const c_void);
+        t.insert("jack_port_unregister", fake_unregister as *const c_void);
+        t.insert("jack_connect", fake_connect as *const c_void);
+        t.insert("jack_port_name", fake_port_name as *const c_void);
+        let fns = resolve(&|n| t.get(n).copied()).expect("resolves");
+        Box::leak(Box::new(JackApi {
+            fns,
+            library_path: String::new(),
+        }))
+    }
+
+    fn take_log() -> Vec<String> {
+        CALLS.with(|c| std::mem::take(&mut *c.borrow_mut()))
+    }
+
+    #[test]
+    fn a_slot_past_max_extra_outputs_is_refused() {
+        take_log();
+        let outputs = JackOutputs::new();
+        outputs.attach(fake_api(), 0x10 as JackClient);
+        let wanted: Vec<ExtraOutput> = (0..MAX_EXTRA_OUTPUTS as u32 + 1)
+            .map(|slot| spec(slot, &format!("o{slot}"), &[]))
+            .collect();
+        let err = outputs.set(&wanted).unwrap_err();
+        assert!(err.contains(&format!("slot {MAX_EXTRA_OUTPUTS}")), "{err}");
+        assert_eq!(outputs.published_names().len(), MAX_EXTRA_OUTPUTS);
+        let registered = take_log()
+            .iter()
+            .filter(|l| l.starts_with("register"))
+            .count();
+        assert_eq!(registered, MAX_EXTRA_OUTPUTS, "the 33rd got no port");
+        let err = outputs
+            .set(&[spec(1, "a", &[]), spec(1, "b", &[])])
+            .unwrap_err();
+        assert!(err.contains("twice"), "{err}");
+    }
+
+    #[test]
+    fn extra_output_slots_survive_a_rebuild() {
+        take_log();
+        let api = fake_api();
+        let outputs = JackOutputs::new();
+        let first = 0x10 as JackClient;
+        outputs.attach(api, first);
+        outputs.connect_all();
+        outputs
+            .set(&[spec(3, "Out 3/4", &["system:playback_3"])])
+            .unwrap();
+        let expected = vec!["register Out 3_4", "connect system:playback_3"];
+        assert_eq!(take_log(), expected);
+        // The stream goes (its ports die with its client), a new one attaches.
+        outputs.detach(first);
+        assert!(
+            take_log().is_empty(),
+            "nothing is unregistered on a dead client"
+        );
+        let second = 0x20 as JackClient;
+        outputs.attach(api, second);
+        outputs.connect_all();
+        assert_eq!(
+            take_log(),
+            expected,
+            "the same port, linked to the same target"
+        );
+        // A detach from a stream that is not the attached one changes nothing.
+        outputs.detach(first);
+        outputs.connect_all();
+        assert_eq!(take_log(), vec!["connect system:playback_3"]);
+        // Removing the slot unregisters its port.
+        outputs.set(&[]).unwrap();
+        assert_eq!(take_log(), vec!["unregister"]);
+    }
+
+    #[test]
+    fn port_names_are_made_safe_and_unique() {
+        let outputs = JackOutputs::new();
+        outputs
+            .set(&[
+                spec(1, "a:b", &[]),
+                spec(2, "a_b", &[]),
+                spec(3, "out_1", &[]),
+                spec(4, "", &[]),
+            ])
+            .unwrap();
+        assert_eq!(
+            outputs.published_names(),
+            vec!["a_b", "a_b_2", "out_1_3", "extra_4"]
+        );
     }
 }

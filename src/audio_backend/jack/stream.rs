@@ -16,9 +16,12 @@ use std::time::{Duration, Instant};
 use super::api::{self, JackApi, JackPort, PORT_IS_INPUT, PORT_IS_PHYSICAL};
 use super::client::Client;
 use super::input::JackInputs;
+use super::output::JackOutputs;
 use super::ports::{links_to_restore, playback_targets, LinkSnapshot};
 use crate::audio_backend::worker_context::{CallbackPriority, WorkerContext, WorkerContextKind};
-use crate::audio_backend::{AudioStream, FrameClock, Process, StreamEvents, StreamFormat};
+use crate::audio_backend::{
+    AudioStream, ExtraOutput, FrameClock, Process, StreamEvents, StreamFormat,
+};
 use crate::lock::LockIgnorePoison;
 
 /// The largest block the process callback renders; the interleave buffer is sized for it at
@@ -84,6 +87,13 @@ impl Shared {
     }
 }
 
+/// The ports beyond `out_1`/`out_2` that belong to the backend and outlive any one stream.
+#[derive(Clone)]
+pub struct DynamicPorts {
+    pub inputs: Arc<JackInputs>,
+    pub outputs: Arc<JackOutputs>,
+}
+
 /// The user data of every callback. Owned by the stream; freed only after the client closed.
 pub struct ProcessState {
     pub shared: Shared,
@@ -94,6 +104,8 @@ pub struct ProcessState {
     pub ports: [JackPort; OUT_CHANNELS],
     /// The capture devices the process callback feeds before the engine's block.
     pub inputs: Arc<JackInputs>,
+    /// The extra output ports the process callback hands the engine's block.
+    pub outputs: Arc<JackOutputs>,
 }
 
 // SAFETY: `audio` is used by the one process thread; everything else is atomics, `Arc`s of
@@ -109,7 +121,7 @@ impl ProcessState {
         api: &'static JackApi,
         client: super::api::JackClient,
         ports: [JackPort; OUT_CHANNELS],
-        inputs: Arc<JackInputs>,
+        dynamic: DynamicPorts,
     ) -> Self {
         Self {
             shared,
@@ -122,7 +134,8 @@ impl ProcessState {
             api,
             client,
             ports,
-            inputs,
+            inputs: dynamic.inputs,
+            outputs: dynamic.outputs,
         }
     }
 
@@ -312,6 +325,7 @@ impl AudioStream for JackStream {
             self.connect_links();
         }
         self.state().inputs.connect_all();
+        self.state().outputs.connect_all();
         Ok(())
     }
 
@@ -354,6 +368,10 @@ impl AudioStream for JackStream {
     fn buffer_force_active(&self) -> bool {
         self.forced.is_some()
     }
+
+    fn set_extra_outputs(&mut self, outputs: &[ExtraOutput]) -> Result<(), String> {
+        self.state().outputs.set(outputs)
+    }
 }
 
 impl Drop for JackStream {
@@ -369,6 +387,7 @@ impl Drop for JackStream {
             // No callback runs now; the input ports die with the client.
             let server_gone = self.shared().dead.load(Ordering::Acquire);
             self.state().inputs.detach(client.handle(), server_gone);
+            self.state().outputs.detach(client.handle());
             drop(client);
         }
         // SAFETY: made by `Box::leak` in `new`, freed once, after the client closed.

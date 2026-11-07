@@ -85,6 +85,7 @@ Recording and input capture: `src/audio_input/CLAUDE.md`.
 | `audio_backend/jack/ports.rs` | The pure link rules: `playback_targets` (`system:playback_1/2`, else the first two physical audio inputs), `LinkSnapshot` and `links_to_restore` (a snapshot, even an empty one, wins over the default). |
 | `audio_backend/jack/callbacks.rs` | The eight `extern "C"` trampolines (all under `api::guard`) over safe functions: `render_cycle` (interleave, `run_block`, de-interleave, refuse past 8192 frames, panic to silence), deadline and latency conversions. |
 | `audio_backend/jack/input.rs` | `JackInputBackend` (an `AudioInputBackend`): capture ports listed grouped by client (`group_sources`, `resolve_pick`), one `DeviceFeed` per open device (our `in_<n>` ports plus the producer), `feed_cycle` run by the process callback before the engine's block, `JackInputs` (the published feed list, the attached client, the hot-plug flag); feeds outlive the stream and re-register their ports on the next client. |
+| `audio_backend/jack/output.rs` | `JackOutputs`: the extra mono output ports beside `out_1`/`out_2`, one `OutputSlot` per slot the engine asked for (`set_extra_outputs`), a published list; `extra_outputs` builds the block's zeroed `ExtraOutputs` in the process callback; `group_playback` lists the physical playback ports by client. Slots outlive the stream and re-register on the next client. |
 | `audio_backend/jack/bench.rs` | Test-only, ignored: `bench_jack_capture_feed`, the worst call of the feed with 16 taps and a take 2 s late, old (`produce`) vs new (`feed_cycle`), at quanta 128 and 1024. |
 | `audio_backend/jack/live_tests.rs` | Test-only, ignored (`SLIMPHONIC_JACK_LIVE=1`): a referee client in the test process records the stream bit for bit; an unlinked client gets cycles; auto-connect and the user-route snapshot (silent: zeros). |
 | `audio_backend/jack/tests.rs` | Test-only: symbol resolution on a fake table, candidates, name rule, the retry decision; the process body's unit tests on fake ports (silence on panic or refusal, no allocation); two ignored live tests (`SLIMPHONIC_JACK_LIVE=1`). |
@@ -333,6 +334,12 @@ and recording robustness"); none of JACK's own claims about real time is trusted
   device is a `DeviceFeed` that `feed_cycle` fills before `process`, so the monitor adds no
   latency and takes on different inputs are sample-aligned by construction. The block carries
   `capture_ns` and `deadline_ns` (JACK knows when it needs the output back).
+- **Extra outputs.** `AudioStream::set_extra_outputs` registers one mono port per slot
+  (`jack/output.rs`, at most `MAX_EXTRA_OUTPUTS` = 32), links it to the names given and publishes
+  the list; all of it off the real-time thread, a removed port unregistered only after the cycle
+  that may still read the old list. Each cycle the callback zeroes every slot's buffer and hands
+  it to `process` in `DuplexBlock::extra_outputs` (a fixed array, no allocation). cpal refuses
+  them ("needs JACK"). The engine does not write them yet.
 - **Latency of a client-to-client link.** pipewire-jack's port latency already holds the quantum
   and nothing is added to it; a software loopback (our out into our in) still arrives one quantum
   late, which the reported ranges do not show.

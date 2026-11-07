@@ -16,7 +16,7 @@
 use std::ffi::CString;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use super::api::{
     self, jack_latency_range_t, JackApi, JackClient, JackPort, AUDIO_PORT_TYPE, LATENCY_CAPTURE,
@@ -299,22 +299,7 @@ pub fn connect_feed_ports(
     let ports = feed.ports.lock_ignore_poison();
     for (source, port) in feed.source_ports.iter().zip(ports.iter()) {
         let ours = api::port_full_name(api, port.0);
-        let deadline = Instant::now() + wait;
-        loop {
-            // 0 is linked; EEXIST means a link is already there.
-            let code = api::connect(api, client, source, &ours);
-            if code == 0 || code == 17 {
-                break;
-            }
-            if Instant::now() >= deadline {
-                return Err(format!(
-                    "JACK: could not link {} to {}",
-                    String::from_utf8_lossy(source),
-                    String::from_utf8_lossy(&ours)
-                ));
-            }
-            std::thread::sleep(Duration::from_millis(50));
-        }
+        api::connect_with_wait(api, client, source, &ours, wait)?;
     }
     Ok(())
 }
