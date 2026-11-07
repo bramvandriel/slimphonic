@@ -10,12 +10,15 @@ use std::cell::UnsafeCell;
 use std::ptr::NonNull;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::Sender;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
-use super::api::{JackApi, JackPort};
+use super::api::{self, JackApi, JackPort, PORT_IS_INPUT, PORT_IS_PHYSICAL};
 use super::client::Client;
+use super::ports::{links_to_restore, playback_targets, LinkSnapshot};
 use crate::audio_backend::worker_context::WorkerContext;
 use crate::audio_backend::{AudioStream, FrameClock, Process, StreamEvents, StreamFormat};
+use crate::lock::LockIgnorePoison;
 
 /// The largest block the process callback renders; the interleave buffer is sized for it at
 /// open. A bigger quantum is refused (silence, counted), never allocated for.
@@ -49,8 +52,8 @@ pub struct Shared {
     /// The server's shutdown callback ran: no callback follows and the client must not be
     /// deactivated, only closed.
     pub dead: AtomicBool,
-    /// Ports registered or unregistered on the server, counted; J1c1 reads it.
-    #[allow(dead_code)] // read by J1c1
+    /// Ports registered or unregistered on the server, counted; J1c2 reads it.
+    #[allow(dead_code)] // read by J1c2
     pub port_registrations: AtomicU64,
     /// The server is in freewheel mode (set by its callback).
     pub freewheeling: AtomicBool,
@@ -136,6 +139,13 @@ pub struct JackStream {
     /// Closed (dropped) before `state`, in `Drop`.
     client: Option<Client>,
     state: NonNull<ProcessState>,
+    /// Link ports to the default sink (or the remembered routing) on `start`.
+    auto_connect: bool,
+    /// The backend's memory of the last stream's routing: read at `start`, written before
+    /// every deactivate. Never saved to disk (patchbays own that).
+    links: Arc<Mutex<Option<LinkSnapshot>>>,
+    /// Between a successful `start` and `stop`: the only time the ports have links to save.
+    active: bool,
 }
 
 // SAFETY: `state` is only shared with JACK's callbacks (which it is `Sync` for) and freed in
@@ -148,12 +158,17 @@ impl JackStream {
         worker_context: WorkerContext,
         client: Client,
         state: Box<ProcessState>,
+        auto_connect: bool,
+        links: Arc<Mutex<Option<LinkSnapshot>>>,
     ) -> Self {
         Self {
             format,
             worker_context,
             client: Some(client),
             state: NonNull::from(Box::leak(state)),
+            auto_connect,
+            links,
+            active: false,
         }
     }
 
@@ -177,6 +192,61 @@ impl JackStream {
         self.client().name()
     }
 
+    pub(super) fn state(&self) -> &ProcessState {
+        // SAFETY: alive until `Drop`.
+        unsafe { &*self.state.as_ptr() }
+    }
+
+    /// Records the links on our ports into the backend's memory. Before every deactivate.
+    fn remember_links(&mut self) {
+        if !self.active || self.shared().dead.load(Ordering::Acquire) {
+            return;
+        }
+        self.active = false;
+        let st = self.state();
+        let mut taken = Vec::new();
+        for (i, port) in st.ports.iter().enumerate() {
+            for other in api::connections_of(st.api, st.client, *port) {
+                taken.push((i, other));
+            }
+        }
+        *self.links.lock_ignore_poison() = Some(LinkSnapshot(taken));
+    }
+
+    /// Links our ports as `links_to_restore` says. A refused connect is retried for 2 s (the
+    /// server must have seen the new port); a target that never takes is skipped, named.
+    fn connect_links(&self) {
+        let st = self.state();
+        let default = playback_targets(
+            &|name| api::port_exists(st.api, st.client, name),
+            &api::port_list(st.api, st.client, PORT_IS_INPUT | PORT_IS_PHYSICAL),
+        );
+        let snapshot = self.links.lock_ignore_poison().clone();
+        for (i, target) in links_to_restore(snapshot.as_ref(), &default) {
+            let Some(port) = st.ports.get(i) else {
+                continue;
+            };
+            let ours = api::port_full_name(st.api, *port);
+            let deadline = Instant::now() + Duration::from_secs(2);
+            loop {
+                // 0 is linked; EEXIST means a link is already there.
+                let code = api::connect(st.api, st.client, &ours, &target);
+                if code == 0 || code == 17 {
+                    break;
+                }
+                if Instant::now() >= deadline {
+                    eprintln!(
+                        "JACK: could not link {} to {}",
+                        String::from_utf8_lossy(&ours),
+                        String::from_utf8_lossy(&target)
+                    );
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        }
+    }
+
     /// Blocks answered with silence because the quantum exceeded `MAX_BLOCK_FRAMES`.
     #[allow(dead_code)] // the live tests and J1c2's report read it
     pub fn refused_blocks(&self) -> u64 {
@@ -194,13 +264,19 @@ impl AudioStream for JackStream {
     }
 
     fn start(&mut self) -> Result<(), String> {
-        self.client.as_ref().ok_or("JACK: closed")?.activate()
+        self.client.as_ref().ok_or("JACK: closed")?.activate()?;
+        self.active = true;
+        if self.auto_connect {
+            self.connect_links();
+        }
+        Ok(())
     }
 
     fn stop(&mut self) -> Result<(), String> {
         if self.shared().dead.load(Ordering::Acquire) {
             return Ok(());
         }
+        self.remember_links();
         self.client.as_ref().ok_or("JACK: closed")?.deactivate()
     }
 
@@ -222,6 +298,7 @@ impl Drop for JackStream {
         // Deactivate, close (no callback runs after), and only then free the state they use.
         // After the server's shutdown callback the deactivate would talk to a dead server, so
         // only the close runs.
+        self.remember_links();
         if let Some(client) = self.client.take() {
             if !self.shared().dead.load(Ordering::Acquire) {
                 let _ = client.deactivate();

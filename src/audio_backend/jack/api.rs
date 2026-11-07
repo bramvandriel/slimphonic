@@ -4,7 +4,7 @@
 //! `jack_client_real_time_priority`) are deliberately not bound: pipewire-jack reports success
 //! from them while nothing changed.
 
-use std::ffi::{c_char, c_int, c_ulong, c_void};
+use std::ffi::{c_char, c_int, c_ulong, c_void, CStr, CString};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::PathBuf;
 use std::sync::OnceLock;
@@ -25,12 +25,9 @@ pub const JACK_SERVER_STARTED: c_int = 0x04;
 #[allow(dead_code)] // the ABI's full set
 pub const JACK_SERVER_FAILED: c_int = 0x08;
 
-#[allow(dead_code)] // the ABI's full set
 pub const PORT_IS_INPUT: c_ulong = 0x01;
 pub const PORT_IS_OUTPUT: c_ulong = 0x02;
-#[allow(dead_code)] // the ABI's full set
 pub const PORT_IS_PHYSICAL: c_ulong = 0x04;
-#[allow(dead_code)] // the ABI's full set
 pub const PORT_CAN_MONITOR: c_ulong = 0x08;
 #[allow(dead_code)] // the ABI's full set
 pub const PORT_IS_TERMINAL: c_ulong = 0x10;
@@ -54,7 +51,7 @@ type ProcessCb = extern "C" fn(jack_nframes_t, *mut c_void) -> c_int;
 
 /// Every function pointer, resolved once. The first block is required; the last two may be
 /// missing from an older or alternative libjack.
-// Bound whole; connections and queries arrive with J1c1.
+// Bound whole: a few entries (set_buffer_size, cycle times) wait for later units.
 #[allow(dead_code)]
 #[derive(Clone, Copy)]
 pub struct JackFns {
@@ -75,6 +72,7 @@ pub struct JackFns {
     pub port_unregister: unsafe extern "C" fn(JackClient, JackPort) -> c_int,
     pub port_get_buffer: unsafe extern "C" fn(JackPort, jack_nframes_t) -> *mut c_void,
     pub port_name: unsafe extern "C" fn(JackPort) -> *const c_char,
+    pub port_flags: unsafe extern "C" fn(JackPort) -> c_int,
     pub port_by_name: unsafe extern "C" fn(JackClient, *const c_char) -> JackPort,
     pub get_ports: unsafe extern "C" fn(
         JackClient,
@@ -149,6 +147,7 @@ pub fn resolve(lookup: &dyn Fn(&str) -> Option<*const c_void>) -> Result<JackFns
         port_unregister: req!("jack_port_unregister"),
         port_get_buffer: req!("jack_port_get_buffer"),
         port_name: req!("jack_port_name"),
+        port_flags: req!("jack_port_flags"),
         port_by_name: req!("jack_port_by_name"),
         get_ports: req!("jack_get_ports"),
         free: req!("jack_free"),
@@ -227,6 +226,95 @@ impl JackApi {
         }
         Err(format!("libjack.so.0 not found ({})", tried.join("; ")))
     }
+}
+
+/// Copies a NULL-terminated array JACK allocated into owned names, then frees it.
+///
+/// # Safety
+/// `list` is NULL or a `jack_free`-able array of NUL-terminated strings.
+unsafe fn take_names(api: &JackApi, list: *mut *const c_char) -> Vec<Vec<u8>> {
+    let mut names = Vec::new();
+    if list.is_null() {
+        return names;
+    }
+    let mut at = list;
+    while !(*at).is_null() {
+        names.push(CStr::from_ptr(*at).to_bytes().to_vec());
+        at = at.add(1);
+    }
+    (api.fns.free)(list.cast());
+    names
+}
+
+/// The audio ports whose flags include all of `flags`, with their flags. The raw array is
+/// walked here only. A name `jack_port_by_name` cannot resolve (listing gives description
+/// names on pipewire-jack) carries the asked-for `flags`, which the server matched.
+pub fn port_list(api: &JackApi, client: JackClient, flags: c_ulong) -> Vec<(Vec<u8>, c_ulong)> {
+    let pattern = CString::new("audio").expect("no NUL");
+    // SAFETY: `client` is open; the pattern outlives the call; the array is freed by
+    // `take_names`.
+    let names = unsafe {
+        take_names(
+            api,
+            (api.fns.get_ports)(client, std::ptr::null(), pattern.as_ptr(), flags),
+        )
+    };
+    names
+        .into_iter()
+        .map(|name| {
+            let found = CString::new(name.clone())
+                .ok()
+                // SAFETY: `client` is open; the string outlives the call.
+                .map(|c| unsafe { (api.fns.port_by_name)(client, c.as_ptr()) })
+                .filter(|p| !p.is_null())
+                // SAFETY: a port the server just resolved.
+                .map(|p| unsafe { (api.fns.port_flags)(p) } as c_ulong);
+            (name, found.unwrap_or(flags))
+        })
+        .collect()
+}
+
+/// Whether `jack_port_by_name` resolves `name` for this client.
+pub fn port_exists(api: &JackApi, client: JackClient, name: &str) -> bool {
+    CString::new(name).is_ok_and(|c| {
+        // SAFETY: `client` is open; the string outlives the call.
+        !unsafe { (api.fns.port_by_name)(client, c.as_ptr()) }.is_null()
+    })
+}
+
+/// The full name of one of our own ports.
+pub fn port_full_name(api: &JackApi, port: JackPort) -> Vec<u8> {
+    // SAFETY: `port` belongs to an open client; the string is copied at once.
+    let p = unsafe { (api.fns.port_name)(port) };
+    if p.is_null() {
+        return Vec::new();
+    }
+    unsafe { CStr::from_ptr(p) }.to_bytes().to_vec()
+}
+
+/// Every port linked to `port`, by name.
+pub fn connections_of(api: &JackApi, client: JackClient, port: JackPort) -> Vec<Vec<u8>> {
+    // SAFETY: both belong to an open client; the array is freed by `take_names`.
+    unsafe { take_names(api, (api.fns.port_get_all_connections)(client, port)) }
+}
+
+/// `jack_connect`; the raw return code (0, or EEXIST when already linked).
+pub fn connect(api: &JackApi, client: JackClient, from: &[u8], to: &[u8]) -> c_int {
+    let (Ok(from), Ok(to)) = (CString::new(from), CString::new(to)) else {
+        return -1;
+    };
+    // SAFETY: `client` is open; both strings outlive the call.
+    unsafe { (api.fns.connect)(client, from.as_ptr(), to.as_ptr()) }
+}
+
+/// `jack_disconnect`.
+#[cfg(test)]
+pub fn disconnect(api: &JackApi, client: JackClient, from: &[u8], to: &[u8]) -> c_int {
+    let (Ok(from), Ok(to)) = (CString::new(from), CString::new(to)) else {
+        return -1;
+    };
+    // SAFETY: as `connect`.
+    unsafe { (api.fns.disconnect)(client, from.as_ptr(), to.as_ptr()) }
 }
 
 /// Runs `f` for a function JACK calls: a panic must not unwind into C. Every trampoline

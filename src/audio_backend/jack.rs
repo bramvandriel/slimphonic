@@ -1,6 +1,6 @@
 //! The JACK backend (pipewire-jack today), loaded by hand from `libjack.so.0`: a client with
-//! two output ports whose process callback runs the engine's blocks. Nothing is connected to
-//! a physical port yet (J1c1), so the stream is silent until something links it.
+//! two output ports whose process callback runs the engine's blocks. Starting the stream links
+//! the ports to the default sink, or restores the routing the previous stream had.
 
 use std::sync::atomic::AtomicU32;
 use std::sync::{Arc, Mutex};
@@ -16,6 +16,7 @@ mod callbacks;
 mod client;
 #[cfg(test)]
 mod live_tests;
+mod ports;
 mod stream;
 #[cfg(test)]
 mod tests;
@@ -30,9 +31,10 @@ pub struct JackBackend {
     server: Mutex<Option<String>>,
     /// Who opens the stream's client (decides its name).
     kind: ClientKind,
-    /// Whether the stream links its ports to the physical outputs. Stored only: J1c1 acts on it.
-    #[allow(dead_code)] // read by J1c1
+    /// Whether the stream links its ports (the default sink, or the remembered routing).
     auto_connect: bool,
+    /// The last stream's routing, handed to the next one this process opens.
+    last_links: Arc<Mutex<Option<ports::LinkSnapshot>>>,
 }
 
 impl JackBackend {
@@ -43,6 +45,7 @@ impl JackBackend {
             server: Mutex::new(None),
             kind,
             auto_connect,
+            last_links: Arc::new(Mutex::new(None)),
         };
         backend.probe()?;
         Ok(backend)
@@ -105,7 +108,14 @@ impl JackBackend {
             },
         );
         // From here the stream owns the state, so an error below frees it in the right order.
-        let stream = JackStream::new(format, worker_context, client, state);
+        let stream = JackStream::new(
+            format,
+            worker_context,
+            client,
+            state,
+            self.auto_connect,
+            self.last_links.clone(),
+        );
         callbacks::install(stream.client(), stream.state_ptr())?;
         crate::rt_priority::raise_audio_thread_priority_async(tid_rx, Some(hint));
         Ok(stream)

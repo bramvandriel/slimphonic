@@ -6,6 +6,7 @@ use super::api::{
     JACK_USE_EXACT_NAME,
 };
 use super::client::{client_name, open_with, Client, ClientKind};
+use super::ports::{links_to_restore, playback_targets, LinkSnapshot};
 use super::JackBackend;
 use crate::audio_backend::AudioBackend;
 
@@ -23,6 +24,7 @@ const REQUIRED: &[&str] = &[
     "jack_port_unregister",
     "jack_port_get_buffer",
     "jack_port_name",
+    "jack_port_flags",
     "jack_port_by_name",
     "jack_get_ports",
     "jack_free",
@@ -379,4 +381,57 @@ mod process_body {
         assert!(!shared.freewheeling.load(Ordering::Relaxed));
         assert_eq!(events.freewheel_events.load(Ordering::Relaxed), 2);
     }
+}
+
+fn name(s: &str) -> Vec<u8> {
+    s.as_bytes().to_vec()
+}
+
+#[test]
+fn playback_targets_prefer_system_names() {
+    let listed = [(name("Card:playback_FL"), 0x05)];
+    let both = |n: &str| n == "system:playback_1" || n == "system:playback_2";
+    assert_eq!(
+        playback_targets(&both, &listed),
+        vec![name("system:playback_1"), name("system:playback_2")]
+    );
+}
+
+#[test]
+fn playback_targets_fall_back_to_physical_non_monitor_inputs() {
+    let none = |_: &str| false;
+    let listed = [
+        (name("Card:monitor_FL"), 0x02 | 0x04),
+        (name("Other:capture_1"), 0x02),
+        (name("Card:playback_FL"), 0x01 | 0x04),
+        (name("Card:playback_FR"), 0x01 | 0x04),
+        (name("Card:playback_RL"), 0x01 | 0x04),
+    ];
+    assert_eq!(
+        playback_targets(&none, &listed),
+        vec![name("Card:playback_FL"), name("Card:playback_FR")]
+    );
+}
+
+#[test]
+fn a_snapshot_is_restored_as_is() {
+    let default = [name("system:playback_1"), name("system:playback_2")];
+    let user = LinkSnapshot(vec![(0, name("Carla:in_1")), (1, name("Carla:in_2"))]);
+    assert_eq!(
+        links_to_restore(Some(&user), &default),
+        vec![(0, name("Carla:in_1")), (1, name("Carla:in_2"))]
+    );
+    assert!(links_to_restore(Some(&LinkSnapshot::default()), &default).is_empty());
+}
+
+#[test]
+fn no_snapshot_means_the_default_links() {
+    let default = [name("system:playback_1"), name("system:playback_2")];
+    assert_eq!(
+        links_to_restore(None, &default),
+        vec![
+            (0, name("system:playback_1")),
+            (1, name("system:playback_2"))
+        ]
+    );
 }

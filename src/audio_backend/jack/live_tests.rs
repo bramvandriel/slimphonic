@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicI32, AtomicU32, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use super::api::{JackApi, JackPort, PORT_IS_INPUT};
+use super::api::{self, JackApi, JackPort, PORT_IS_INPUT};
 use super::client::{Client, ClientKind};
 use super::tests::live_enabled;
 use super::JackBackend;
@@ -231,4 +231,142 @@ fn live_an_unlinked_client_gets_cycles() {
         (rate * 18 / 10..=rate * 22 / 10).contains(&frames),
         "{frames} frames"
     );
+}
+
+/// Writes silence only.
+struct Zeros;
+
+impl Process for Zeros {
+    fn process(&mut self, block: &mut DuplexBlock<'_>) {
+        block.output.fill(0.0);
+    }
+}
+
+fn open_zeros(backend: &mut JackBackend) -> super::stream::JackStream {
+    backend
+        .open_jack(StreamCallbacks {
+            make_process: Box::new(|_| Box::new(Zeros)),
+            events: Arc::new(CountingEvents::default()),
+            clock: Arc::new(FrameClock::default()),
+        })
+        .expect("opens")
+}
+
+/// Our ports' links, per port, as text.
+fn links_of(stream: &super::stream::JackStream) -> Vec<Vec<String>> {
+    let st = stream.state();
+    st.ports
+        .iter()
+        .map(|p| {
+            let mut v: Vec<String> = api::connections_of(st.api, st.client, *p)
+                .iter()
+                .map(|n| String::from_utf8_lossy(n).into_owned())
+                .collect();
+            v.sort();
+            v
+        })
+        .collect()
+}
+
+fn disconnect_all(stream: &super::stream::JackStream) {
+    let st = stream.state();
+    for p in &st.ports {
+        let ours = api::port_full_name(st.api, *p);
+        for other in api::connections_of(st.api, st.client, *p) {
+            api::disconnect(st.api, st.client, &ours, &other);
+        }
+    }
+}
+
+#[test]
+#[ignore = "needs a JACK server; SLIMPHONIC_JACK_LIVE=1"]
+fn live_auto_connect_links_the_default_sink_silently() {
+    if !live_enabled() {
+        return;
+    }
+    let mut backend = JackBackend::new(ClientKind::Smoke, true).expect("starts");
+    let mut stream = open_zeros(&mut backend);
+    stream.start().expect("starts");
+    let first = links_of(&stream);
+    println!(
+        "[jack live] auto-connect: out_1 -> {:?}, out_2 -> {:?}",
+        first[0], first[1]
+    );
+    assert!(
+        first.iter().all(|l| l.len() == 1),
+        "one sink port each: {first:?}"
+    );
+    assert_ne!(first[0], first[1]);
+    stream.stop().expect("stops");
+    drop(stream);
+
+    let mut again = open_zeros(&mut backend);
+    again.start().expect("restarts");
+    let second = links_of(&again);
+    println!("[jack live] after the rebuild: {second:?}");
+    assert_eq!(first, second, "the snapshot brings the same links back");
+    disconnect_all(&again);
+    println!("[jack live] after disconnect: {:?}", links_of(&again));
+    assert!(links_of(&again).iter().all(Vec::is_empty));
+    again.stop().expect("stops");
+}
+
+#[test]
+#[ignore = "needs a JACK server; SLIMPHONIC_JACK_LIVE=1"]
+fn live_a_user_route_survives_a_rebuild() {
+    if !live_enabled() {
+        return;
+    }
+    let mut backend = JackBackend::new(ClientKind::Smoke, true).expect("starts");
+    let mut stream = open_zeros(&mut backend);
+    let referee = Referee::start(stream.format().sample_rate);
+    stream.start().expect("starts");
+    // The user moves out_1 from the sink to the referee.
+    let (sink, ours) = {
+        let st = stream.state();
+        (
+            links_of(&stream)[0].clone(),
+            api::port_full_name(st.api, st.ports[0]),
+        )
+    };
+    for s in &sink {
+        let st = stream.state();
+        api::disconnect(st.api, st.client, &ours, s.as_bytes());
+    }
+    referee.connect_from(&stream.client_name(), 0);
+    // Another client's link reaches our view a moment later.
+    let mut before = links_of(&stream);
+    for _ in 0..100 {
+        if !before[0].is_empty() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+        before = links_of(&stream);
+    }
+    assert!(
+        !before[0].is_empty(),
+        "the referee link is seen: {before:?}"
+    );
+    println!(
+        "[jack live] user route: out_1 -> {:?}, out_2 -> {:?}",
+        before[0], before[1]
+    );
+    stream.stop().expect("stops");
+    drop(stream);
+
+    let mut again = open_zeros(&mut backend);
+    again.start().expect("restarts");
+    let after = links_of(&again);
+    println!(
+        "[jack live] after the rebuild: out_1 -> {:?}, out_2 -> {:?}",
+        after[0], after[1]
+    );
+    assert_eq!(before, after);
+    assert!(
+        after[0].iter().all(|n| n.contains("in_1")),
+        "no sink link on out_1"
+    );
+    disconnect_all(&again);
+    println!("[jack live] after disconnect: {:?}", links_of(&again));
+    again.stop().expect("stops");
 }
