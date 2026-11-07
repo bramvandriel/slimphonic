@@ -129,8 +129,30 @@ impl Rig {
         let specs: Vec<(&str, u8)> = devices.iter().map(|d| (d.id, d.channels as u8)).collect();
         let inputs = FakeInputBackend::new(&specs);
         let (backend, driver) = FakeBackend::with_capture_inputs((rate, rate), inputs.clone());
+        Self::on_backend(
+            tag,
+            devices,
+            rate,
+            out_block,
+            Box::new(backend),
+            driver,
+            inputs,
+        )
+    }
+
+    /// The rig on an engine over `backend`, whose driver is `driver` and whose (first)
+    /// inputs are `inputs`.
+    fn on_backend(
+        tag: &str,
+        devices: Vec<Device>,
+        rate: u32,
+        out_block: usize,
+        backend: Box<dyn crate::audio_backend::AudioBackend>,
+        driver: FakeDriver,
+        inputs: Arc<FakeInputBackend>,
+    ) -> Self {
         driver.set_output_latency_ns(OUT_LATENCY_NS as u64);
-        let engine = crate::audio::AudioEngine::with_backend(Box::new(backend)).unwrap();
+        let engine = crate::audio::AudioEngine::with_backend(backend).unwrap();
         let app = SlimphonicApp::new(egui::Context::default(), Some(engine), None);
         let mut rig = Self {
             app,
@@ -868,4 +890,133 @@ fn a_quantum_change_with_no_rebuild_keeps_the_take() {
     rig.stop();
     let (_, samples) = rig.take(track);
     assert_unbroken_ramp(&samples);
+}
+
+/// Two fake backends under an `AutoBackend`; the first fails its next open (`d1`), so the
+/// rebuild falls back to the second. Each carries its own inputs.
+fn fallback_rig(tag: &str) -> (Rig, FakeDriver, Arc<FakeInputBackend>) {
+    let first_inputs = FakeInputBackend::new(&[("m4", 4), ("first_only", 1)]);
+    let second_inputs = FakeInputBackend::new(&[("m4", 4), ("second_only", 1)]);
+    let (first, d1) = FakeBackend::with_capture_inputs((RATE, RATE), first_inputs.clone());
+    let (second, d2) = FakeBackend::with_capture_inputs((RATE, RATE), second_inputs.clone());
+    let auto = crate::audio_backend::auto::AutoBackend::new(
+        vec![
+            Box::new(first.named("first")),
+            Box::new(second.named("second")),
+        ],
+        None,
+    );
+    let rig = Rig::on_backend(
+        tag,
+        vec![m4()],
+        RATE,
+        OUT_BLOCK,
+        Box::new(auto),
+        d1,
+        first_inputs,
+    );
+    (rig, d2, second_inputs)
+}
+
+#[test]
+fn a_backend_change_relists_sources_and_reconnects_bound_tracks() {
+    let (mut rig, d2, second_inputs) = fallback_rig("relist");
+    let track = rig.add_track("m4", 0);
+    let idx = rig.app.tracks.iter().position(|t| t.id == track).unwrap();
+    assert_eq!(rig.engine().backend_name(), "first");
+    let opened_before = second_inputs.devices_opened();
+    rig.driver.shutdown("first went away");
+    rig.driver.fail_next_open("gone");
+    rig.app.check_audio_watchdog();
+    assert_eq!(rig.engine().backend_name(), "second");
+    assert!(d2.has_stream());
+    for _ in 0..2500 {
+        rig.app.update_recording();
+        rig.app.poll_input_sources();
+        rig.app.poll_pending_input_connects();
+        if second_inputs.devices_opened() > opened_before
+            && rig.app.tracks[idx].track.input_capture().is_some()
+            && rig.app.input_sources.iter().any(|s| s.id == "second_only")
+        {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    assert!(
+        second_inputs.devices_opened() > opened_before,
+        "reconnected on the second"
+    );
+    assert!(rig.app.tracks[idx].track.input_capture().is_some());
+    let ids: Vec<&str> = rig
+        .app
+        .input_sources
+        .iter()
+        .map(|s| s.id.as_str())
+        .collect();
+    assert!(
+        ids.contains(&"second_only") && !ids.contains(&"first_only"),
+        "{ids:?}"
+    );
+}
+
+#[test]
+fn a_running_take_ends_with_its_frames_when_the_backend_changes() {
+    let (mut rig, d2, _second_inputs) = fallback_rig("takechange");
+    let track = rig.add_track("m4", 0);
+    rig.advance(4);
+    rig.record_from_stopped();
+    rig.advance(60);
+    let captured_before = rig.device("m4").captured;
+    rig.driver.shutdown("first went away");
+    rig.driver.fail_next_open("gone");
+    rig.app.check_audio_watchdog();
+    assert_eq!(rig.engine().backend_name(), "second");
+    // The new stream counts frames from 0; bring it level with the rig's clock.
+    d2.pump_blocks(
+        (rig.out_frames / rig.out_block as u64) as usize,
+        rig.out_block,
+    );
+    rig.driver = d2;
+    rig.advance(1);
+    assert!(
+        rig.app
+            .takes
+            .active_takes
+            .get(&track)
+            .is_none_or(|t| t.stop.is_some()),
+        "the take is ending"
+    );
+    for _ in 0..2500 {
+        rig.advance(1);
+        if rig.app.takes.active_takes.is_empty() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    assert!(
+        rig.app.takes.active_takes.is_empty(),
+        "the take completed: {:?} captured {} before {captured_before} stamps {:?}",
+        rig.app
+            .takes
+            .active_takes
+            .values()
+            .map(|t| t.stop)
+            .collect::<Vec<_>>(),
+        rig.device("m4").captured,
+        rig.stamps().latest_frame
+    );
+    let (_, samples) = rig.take(track);
+    assert_unbroken_ramp(&samples);
+    let last = *samples.last().unwrap() as u64;
+    assert!(last >= captured_before, "{last} < {captured_before}");
+}
+
+#[test]
+fn the_app_input_backend_is_the_engines() {
+    let rig = Rig::new("engines", vec![m4()]);
+    let engines = rig.engine().input_backend().unwrap();
+    assert!(Arc::ptr_eq(&rig.app.input_backend(), &engines));
+    let app = SlimphonicApp::new(egui::Context::default(), None, None);
+    // No engine: the platform default, not the engine's fake.
+    assert!(!Arc::ptr_eq(&app.input_backend(), &engines));
 }

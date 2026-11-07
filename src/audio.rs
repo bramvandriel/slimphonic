@@ -497,6 +497,11 @@ impl AudioEngine {
         self.backend.report()
     }
 
+    /// The backend running now; it changes when a fallback advances.
+    pub fn backend_name(&self) -> String {
+        self.backend.name().to_string()
+    }
+
     /// Where live inputs are listed and opened; `None` for a backend with
     /// no inputs.
     pub fn input_backend(&self) -> Option<Arc<dyn crate::audio_input::AudioInputBackend>> {

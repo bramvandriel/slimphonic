@@ -210,6 +210,19 @@ fn channel_name_suffix(channel_label: &str) -> &str {
 }
 
 impl SlimphonicApp {
+    /// Where inputs are listed and opened: the engine's current backend (it
+    /// changes on a fallback), else the platform default.
+    pub(crate) fn input_backend(&self) -> Arc<dyn crate::audio_input::AudioInputBackend> {
+        #[cfg(test)]
+        if let Some(backend) = &self.input_state.backend_override {
+            return backend.clone();
+        }
+        self.audio
+            .as_ref()
+            .and_then(|a| a.input_backend())
+            .unwrap_or_else(crate::audio_backend::default_input_backend)
+    }
+
     /// Kicks a background source listing for the input dialog; `poll_
     /// input_sources` picks up the result on a later frame. Safe to call
     /// on every dialog open -- a listing already in flight is left
@@ -219,7 +232,7 @@ impl SlimphonicApp {
             return;
         }
         let (tx, rx) = std::sync::mpsc::channel();
-        let backend = self.input_backend.clone();
+        let backend = self.input_backend();
         let spawned = std::thread::Builder::new()
             .name("audio-input-list".to_string())
             .spawn(move || {
@@ -568,21 +581,55 @@ impl SlimphonicApp {
         if stale.is_empty() {
             return;
         }
-        for &idx in &stale {
+        self.reconnect_inputs(
+            &stale,
+            format!("Reconnecting {} input(s) at {rate} Hz…", stale.len()),
+        );
+    }
+
+    /// Ends the takes on the tracks at `indices`, drops their captures and
+    /// opens each input again on the current backend and rate.
+    fn reconnect_inputs(&mut self, indices: &[usize], status: String) {
+        for &idx in indices {
             let track_id = self.tracks[idx].id;
             self.finish_take(track_id);
             self.tracks[idx].track.set_input(None);
             self.reconnect_track_input(idx);
         }
-        self.status_message = Some(format!(
-            "Reconnecting {} input(s) at {rate} Hz…",
-            stale.len()
-        ));
+        self.status_message = Some(status);
+    }
+
+    /// When the engine's backend is another one than the inputs were last
+    /// connected on (a fallback, a retry): ends the running takes, lists the
+    /// new backend's sources and reconnects every bound track on it. Called
+    /// once per frame from `update_recording`.
+    fn reconcile_input_backend(&mut self) {
+        let Some(name) = self.audio.as_ref().map(|a| a.backend_name()) else {
+            return;
+        };
+        if name == self.input_state.last_backend {
+            return;
+        }
+        self.input_state.last_backend = name.clone();
+        self.finish_all_takes("the audio backend changed");
+        // A listing still in flight asked the old backend.
+        self.input_sources_rx = None;
+        self.refresh_input_sources();
+        let bound: Vec<usize> = (0..self.tracks.len())
+            .filter(|&i| self.tracks[i].audio_input.is_some())
+            .collect();
+        self.reconnect_inputs(
+            &bound,
+            format!(
+                "Audio backend is now {name}: reconnecting {} input(s)…",
+                bound.len()
+            ),
+        );
     }
 
     fn spawn_connect(&mut self, track_id: u64, pick: InputPick, output_rate: u32) {
         let (tx, rx) = std::sync::mpsc::channel();
-        let backend = self.input_backend.clone();
+        let backend = self.input_backend();
         let spawned = std::thread::Builder::new()
             .name("audio-input-connect".to_string())
             .spawn(move || {
@@ -740,6 +787,7 @@ impl SlimphonicApp {
     /// song loop and may outgrow the song (`plans/20260919.AudioInput.md`).
     pub(crate) fn update_recording(&mut self) {
         self.sync_track_inputs();
+        self.reconcile_input_backend();
         self.reconcile_input_rates();
         let playing = self.playing;
         let recording_button = self.recording;
@@ -2044,7 +2092,7 @@ pub(crate) mod take_tests {
     fn an_input_at_another_rate_is_reconnected_at_the_engine_rate() {
         let (mut app, idx) = app_with_armed_track("rate");
         let backend = Arc::new(FakeBackend::default());
-        app.input_backend = backend.clone();
+        app.input_state.backend_override = Some(backend.clone());
         // Captured at 48 kHz; the engine (none here) runs at 44.1 kHz.
         let old = FakeCapture::with_rate(48_000);
         app.tracks[idx].track.set_input(Some(old.clone()));

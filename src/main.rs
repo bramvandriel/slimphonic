@@ -1323,9 +1323,6 @@ struct SlimphonicApp {
     pub(crate) online: Arc<Mutex<app_online_libraries::OnlineLibraries>>,
     /// What the Online libraries' window hands the root pass (`OnlineWindowIo`).
     pub(crate) online_io: Arc<Mutex<ui::online_libraries_ui::OnlineWindowIo>>,
-    /// Where inputs are listed and opened: the audio backend's per-device
-    /// capture (libpulse), or a fake in tests.
-    input_backend: Arc<dyn audio_input::AudioInputBackend>,
     /// The input dialog's source list, refreshed on a worker
     /// (`app_inputs::refresh_input_sources`); empty until the first
     /// refresh lands.
@@ -1333,6 +1330,7 @@ struct SlimphonicApp {
     input_sources_rx: Option<std::sync::mpsc::Receiver<Vec<audio_input::InputSource>>>,
     dialogs: app_state::Dialogs,
     takes: app_state::Takes,
+    input_state: app_state::InputState,
     left_tab: ui::LeftTab,
     /// Previous frame's tab, to detect a switch (the search box re-focuses).
     left_tab_prev: ui::LeftTab,
@@ -1546,10 +1544,9 @@ impl SlimphonicApp {
                 .collect(),
             sample_library_manager: None,
             pending_input_connects: Vec::new(),
-            input_backend: audio
-                .as_ref()
-                .and_then(|a| a.input_backend())
-                .unwrap_or_else(audio_backend::default_input_backend),
+            input_state: app_state::InputState::new(
+                audio.as_ref().map(|a| a.backend_name()).unwrap_or_default(),
+            ),
             input_sources: Vec::new(),
             input_sources_rx: None,
             dialogs: app_state::Dialogs::new(),
