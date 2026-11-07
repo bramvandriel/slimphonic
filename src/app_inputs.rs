@@ -608,6 +608,10 @@ impl SlimphonicApp {
             return;
         };
         if name == self.input_state.last_backend {
+            // A device came or went (JACK ports): list again, once the last listing is in.
+            if self.input_sources_rx.is_none() && self.input_backend().sources_changed() {
+                self.refresh_input_sources();
+            }
             return;
         }
         self.input_state.last_backend = name.clone();

@@ -68,7 +68,6 @@ impl CaptureDevice {
     /// `new` for a device on the output's clock, fed through
     /// [`DeviceProducer::produce_on_output_clock`], whose input latency is
     /// `input_latency_frames`.
-    #[cfg_attr(not(test), allow(dead_code))] // the JACK input backend (J2b) is the production caller
     pub(crate) fn new_on_output_clock(
         sample_rate: u32,
         channels: usize,
@@ -110,6 +109,14 @@ impl CaptureDevice {
             latency: CaptureLatency::new(sample_rate),
         };
         (device, producer)
+    }
+
+    /// A device on the output's clock: the server's input latency changed (its latency
+    /// callback). Read by the next take that starts.
+    pub(crate) fn set_output_clock_latency(&self, frames: u32) {
+        if let Some(latency) = &self.output_clock_latency {
+            latency.store(frames, Ordering::Relaxed);
+        }
     }
 
     /// The capture thread should end (the last tap is gone).
@@ -235,7 +242,6 @@ impl DeviceProducer {
     /// `raw`'s first frame is input frame `first_frame` (the engine's output frame). Feeds
     /// the taps like `produce`, but there is no wall-clock timing to fit: no drift line, no
     /// latency estimate, `frame0_ns` stays unset. Allocation- and lock-free.
-    #[cfg_attr(not(test), allow(dead_code))] // the JACK input backend (J2b) is the production caller
     pub(crate) fn produce_on_output_clock(&mut self, raw: &[f32], first_frame: u64) {
         self.history.fill_to(first_frame);
         self.feed_taps(raw);
@@ -378,7 +384,6 @@ impl DeviceRegistry {
 
     /// `tap` for a source on the output's clock (`InputClock::output_clock`) with
     /// `input_latency_frames` of input latency.
-    #[cfg_attr(not(test), allow(dead_code))] // the JACK input backend (J2b) is the production caller
     pub(crate) fn tap_on_output_clock(
         &self,
         pick: &InputPick,

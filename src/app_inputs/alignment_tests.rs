@@ -1195,6 +1195,34 @@ fn two_output_clock_inputs_with_different_latencies_place_one_event_on_the_same_
     }
 }
 
+/// Four tracks on four channels of one device on the output's clock: every take starts on the
+/// same song frame and ends on the same one.
+#[test]
+fn n_tracks_on_one_output_clock_device_start_and_stop_on_the_same_frame() {
+    let mut device = on_output_clock("quad", 100);
+    device.channels = 4;
+    let mut rig = output_clock_rig("oc quad", vec![device]);
+    let tracks: Vec<u64> = (0..4).map(|ch| rig.add_track("quad", ch)).collect();
+    rig.advance(4);
+    rig.record_from_stopped();
+    rig.advance(40);
+    rig.stop();
+    let stamps = rig.stamps();
+    let takes: Vec<(f32, Vec<f32>)> = tracks.iter().map(|t| rig.take(*t)).collect();
+    for (start, samples) in &takes {
+        assert_eq!(*start, takes[0].0, "one start");
+        assert_eq!(samples, &takes[0].1, "one take, sample for sample");
+    }
+    assert_eq!(
+        takes[0].1.len() as u64,
+        heard_stop(&stamps) - heard_start(&stamps)
+    );
+    assert_eq!(
+        takes[0].1[0],
+        (heard_start(&stamps) + 100 + OUT_LATENCY_FRAMES as u64 + 1) as f32
+    );
+}
+
 /// A device on the output's clock is never drift-corrected: no correction on the take, and the
 /// file holds exactly the frames played.
 #[test]
@@ -1233,3 +1261,5 @@ fn a_device_with_output_clock_none_takes_todays_branch_unchanged() {
     let (_, samples) = rig.take(track);
     assert_eq!(samples[0], ramp_at(rig.device("m4"), start));
 }
+
+mod jack_live;

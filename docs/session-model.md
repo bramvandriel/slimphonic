@@ -53,6 +53,7 @@ Paths are relative to `src/`.
 | `app_freeze.rs` | Freeze (`Track::frozen`, files `frozen/<track id>-<render>.wav`): menu actions, the modal render and its edit generation (`change_key` at start vs end), the buffer cache keyed `(track id, render)` that undo and redo read, `refresh_frozen_audio` once a frame, load-time validation (an unusable freeze loads the track unfrozen with a `LoadWarnings` line). |
 | `app_keys.rs` | The main window's DAW-wide keys, fixed in every control scheme (`FIXED_KEYS`, also the F1 list): project, transport, selection, clip, view and undo keys; `split_selected_clips_at_playhead` and `quantize_selected_clips_start` live in `app_clips.rs`. |
 | `app_inputs/alignment_tests.rs` | Test-only: frame-stamped takes on per-device captures, whole app on the fake backend and scripted capture devices. |
+| `app_inputs/alignment_tests/jack_live.rs` | Test-only, ignored (`SLIMPHONIC_JACK_LIVE=1`): the whole app on a silent JACK engine records the built-in microphone on two tracks (sample-identical) and a software loopback (lands on the grid). |
 | `app_inputs/track_input_tests.rs` | Test-only: a Recording track's input from a rope, whole app on the fake backend: placement on the beat, the rope rule, the project file, the dialog's offers. |
 | `app_midi.rs` | MIDI clip/instance lifecycle: create, import, rename, clone, delete, place, move, remove. |
 | `app_midi/claim_tests.rs` | Test-only: devices, claims and pool routing through the real app (two devices, pads to a Drum Kit, reconnect, save/load, undo). |

@@ -3,8 +3,10 @@
 Loaded when a file under `src/audio_input/` is read. It also covers
 `audio_input.rs`, `take_writer*`, `take_timing.rs`, `clock_drift*` and
 `take_drift*` (read it before editing those), and the session side,
-`app_inputs.rs` (`docs/session-model.md`). The recording plan's status
-(JACK next): `docs/design-notes.md`, "20260927. JACK and recording
+`app_inputs.rs` (`docs/session-model.md`). Inputs come from libpulse under
+the cpal backend (`audio_backend/pulse_input.rs`) and from JACK's capture
+ports under the JACK backend (`audio_backend/jack/input.rs`, a device on the
+output's clock). The recording plan's status: `docs/design-notes.md`, "20260927. JACK and recording
 robustness".
 
 ## Map

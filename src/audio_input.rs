@@ -300,16 +300,19 @@ pub trait InputCapture: Send + Sync {
 pub trait AudioInputBackend: Send + Sync {
     fn list_sources(&self) -> Vec<InputSource>;
     fn open(&self, pick: &InputPick, output_rate: u32) -> Result<Arc<dyn InputCapture>, String>;
+    /// Whether the set of sources changed since this was last asked (a device plugged in
+    /// or out), so the GUI lists again. Consumes the news.
+    fn sources_changed(&self) -> bool {
+        false
+    }
 }
 
 pub(crate) mod capture_core;
 mod device_capture;
 mod monitor_rate;
 pub(crate) mod track_feed;
-#[cfg(test)]
-pub(crate) use device_capture::CaptureDevice;
 #[cfg(any(target_os = "linux", test))]
-pub(crate) use device_capture::{DeviceProducer, DeviceRegistry};
+pub(crate) use device_capture::{CaptureDevice, DeviceProducer, DeviceRegistry};
 
 #[cfg(test)]
 mod tests {

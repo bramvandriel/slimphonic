@@ -311,8 +311,8 @@ mod process_body {
     fn a_block_is_rendered_into_both_ports_and_stamps_the_clock() {
         let (mut audio, shared, _) = rig(Box::new(Ramp));
         let (mut left, mut right) = (vec![9.0; 4], vec![9.0; 4]);
-        render_cycle(&mut audio, &shared, &mut left, &mut right, 1, None);
-        render_cycle(&mut audio, &shared, &mut left, &mut right, 2, None);
+        render_cycle(&mut audio, &shared, &mut left, &mut right, 1, None, 0);
+        render_cycle(&mut audio, &shared, &mut left, &mut right, 2, None, 0);
         assert_eq!((left, right), (vec![4., 5., 6., 7.], vec![4., 5., 6., 7.]));
     }
 
@@ -320,7 +320,7 @@ mod process_body {
     fn a_panicking_process_body_writes_silence_and_asks_for_a_rebuild() {
         let (mut audio, shared, events) = rig(Box::new(Panics));
         let (mut left, mut right) = (vec![1.0; 256], vec![1.0; 256]);
-        render_cycle(&mut audio, &shared, &mut left, &mut right, 1, None);
+        render_cycle(&mut audio, &shared, &mut left, &mut right, 1, None, 0);
         assert!(left.iter().chain(&right).all(|v| *v == 0.0));
         assert_eq!(events.shutdowns.load(Ordering::Relaxed), 1);
     }
@@ -330,7 +330,7 @@ mod process_body {
         let (mut audio, shared, events) = rig(Box::new(Ramp));
         let n = MAX_BLOCK_FRAMES + 1;
         let (mut left, mut right) = (vec![1.0; n], vec![1.0; n]);
-        render_cycle(&mut audio, &shared, &mut left, &mut right, 1, None);
+        render_cycle(&mut audio, &shared, &mut left, &mut right, 1, None, 0);
         assert!(left.iter().chain(&right).all(|v| *v == 0.0));
         assert_eq!(shared.refused_blocks.load(Ordering::Relaxed), 1);
         assert_eq!(shared.clock.frames(), 0, "a refused block is not rendered");
@@ -338,7 +338,7 @@ mod process_body {
         // The largest block is still rendered.
         let n = MAX_BLOCK_FRAMES;
         let (mut left, mut right) = (vec![1.0; n], vec![1.0; n]);
-        render_cycle(&mut audio, &shared, &mut left, &mut right, 1, None);
+        render_cycle(&mut audio, &shared, &mut left, &mut right, 1, None, 0);
         assert_eq!(left[n - 1], (n - 1) as f32);
     }
 
@@ -354,10 +354,10 @@ mod process_body {
     fn the_process_body_does_not_allocate() {
         let (mut audio, shared, _) = rig(Box::new(Ramp));
         let (mut left, mut right) = (vec![0.0; 1024], vec![0.0; 1024]);
-        render_cycle(&mut audio, &shared, &mut left, &mut right, 1, Some(5));
+        render_cycle(&mut audio, &shared, &mut left, &mut right, 1, Some(5), 0);
         let before = alloc_counter::thread_alloc_count();
         for _ in 0..50 {
-            render_cycle(&mut audio, &shared, &mut left, &mut right, 1, Some(5));
+            render_cycle(&mut audio, &shared, &mut left, &mut right, 1, Some(5), 0);
         }
         assert_eq!(alloc_counter::thread_alloc_count() - before, 0);
     }
@@ -464,4 +464,292 @@ fn no_snapshot_means_the_default_links() {
             (1, name("system:playback_2"))
         ]
     );
+}
+
+mod inputs {
+    use std::cell::RefCell;
+    use std::collections::HashMap;
+    use std::ffi::{c_char, c_int, c_ulong, c_void, CStr};
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use super::{name, REQUIRED};
+    use crate::audio_backend::jack::api::{
+        resolve, JackApi, JackClient, JackPort, PORT_IS_INPUT, PORT_IS_OUTPUT, PORT_IS_PHYSICAL,
+    };
+    use crate::audio_backend::jack::input::{
+        connect_feed_ports, feed_cycle, group_sources, register_feed_ports, resolve_pick,
+        sources_of, DeviceFeed, JackInputs,
+    };
+    use crate::audio_input::{CaptureDevice, InputChannels, InputPick};
+
+    const OUT: c_ulong = PORT_IS_OUTPUT | PORT_IS_PHYSICAL;
+
+    #[test]
+    fn sources_are_grouped_by_client_in_port_order() {
+        let listed = [
+            (name("Mic:capture_FL"), OUT),
+            (name("Interface:capture_1"), OUT),
+            (name("Mic:capture_FR"), OUT),
+            (name("Interface:capture_2"), OUT),
+            (name("Interface:playback_1"), PORT_IS_INPUT),
+            (name("Interface:capture_3"), OUT),
+            (name("NoColon"), PORT_IS_OUTPUT),
+        ];
+        let groups = group_sources(&listed);
+        let summary: Vec<(String, Vec<String>)> = groups
+            .iter()
+            .map(|g| {
+                (
+                    String::from_utf8_lossy(&g.client).into_owned(),
+                    g.ports
+                        .iter()
+                        .map(|p| String::from_utf8_lossy(p).into_owned())
+                        .collect(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            summary,
+            vec![
+                (
+                    "Mic".into(),
+                    vec!["Mic:capture_FL".into(), "Mic:capture_FR".into()]
+                ),
+                (
+                    "Interface".into(),
+                    vec![
+                        "Interface:capture_1".into(),
+                        "Interface:capture_2".into(),
+                        "Interface:capture_3".into()
+                    ]
+                ),
+                ("NoColon".into(), vec!["NoColon".into()]),
+            ]
+        );
+        let sources = sources_of(&groups);
+        assert_eq!(sources[0].id, "Mic:capture_FL");
+        assert_eq!(sources[0].display_name, "Mic");
+        assert_eq!((sources[0].channels, sources[1].channels), (2, 3));
+        assert!(sources.iter().all(|s| s.product_name.is_none()));
+    }
+
+    #[test]
+    fn a_non_utf8_port_is_listed_but_not_bindable() {
+        let mut bad = b"Odd \xff device:capture_1".to_vec();
+        bad.shrink_to_fit();
+        let groups = group_sources(&[(bad, OUT), (name("Mic:capture_1"), OUT)]);
+        let sources = sources_of(&groups);
+        assert_eq!(sources.len(), 2, "listed");
+        assert!(sources[0].display_name.contains('\u{fffd}'));
+        let pick = |s: &crate::audio_input::InputSource| InputPick {
+            source_id: s.id.clone(),
+            source_channels: s.channels,
+            channels: InputChannels::Mono(0),
+        };
+        let err = resolve_pick(&groups, &pick(&sources[0])).unwrap_err();
+        assert!(err.contains("not valid UTF-8"), "{err}");
+        assert_eq!(
+            resolve_pick(&groups, &pick(&sources[1])),
+            Ok(vec![name("Mic:capture_1")])
+        );
+        let gone = InputPick {
+            source_id: "Gone:capture_1".into(),
+            source_channels: 1,
+            channels: InputChannels::Mono(0),
+        };
+        assert!(resolve_pick(&groups, &gone)
+            .unwrap_err()
+            .contains("no longer"));
+    }
+
+    /// A feed of `channels` fake ports on a device on the output's clock, and a tap on it.
+    fn feed_of(channels: usize) -> (Arc<DeviceFeed>, Arc<dyn crate::audio_input::InputCapture>) {
+        let (device, producer) = CaptureDevice::new_on_output_clock(48_000, channels, 1024, 0);
+        let tap = device.test_tap(InputChannels::Mono(0), 1 << 16);
+        let sources = (0..channels)
+            .map(|c| name(&format!("Mic:capture_{c}")))
+            .collect();
+        let feed = DeviceFeed::new(producer, sources, (0..channels as u32).collect());
+        let ports = (1..=channels).map(|p| p as JackPort).collect();
+        (Arc::new(feed.with_ports(ports)), tap)
+    }
+
+    /// Port `p` (1-based) carries `base + p * 0.001 + frame`: the buffers of one cycle.
+    fn buffers(channels: usize, frames: usize, base: f32) -> Vec<Vec<f32>> {
+        (1..=channels)
+            .map(|p| {
+                (0..frames)
+                    .map(|k| base + p as f32 * 0.001 + k as f32)
+                    .collect()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_feed_body_does_not_allocate() {
+        let (feed, tap) = feed_of(4);
+        let feeds = [feed];
+        let data = buffers(4, 1024, 0.0);
+        let buffer_of = |p: JackPort| data[p as usize - 1].as_ptr();
+        let missed = AtomicU64::new(0);
+        let count = || {
+            missed.fetch_add(1, Ordering::Relaxed);
+        };
+        tap.begin_take(0);
+        // Warm: the first call may size lazily-touched structures.
+        feed_cycle(&feeds, 1024, 0, &buffer_of, &count);
+        let before = alloc_counter::thread_alloc_count();
+        for cycle in 1..50u64 {
+            // Quanta of 1024 and 128 alternate.
+            let n = if cycle % 2 == 0 { 1024 } else { 128 };
+            feed_cycle(&feeds, n, cycle * 1024, &buffer_of, &count);
+        }
+        assert_eq!(alloc_counter::thread_alloc_count() - before, 0);
+        assert_eq!(missed.load(Ordering::Relaxed), 0);
+    }
+
+    #[test]
+    fn a_missed_try_lock_counts_and_the_next_cycle_fills_silence() {
+        let (feed, tap) = feed_of(1);
+        let feeds = [feed.clone()];
+        let n = 256usize;
+        let data = [vec![0.5f32; n]];
+        let buffer_of = |p: JackPort| data[p as usize - 1].as_ptr();
+        let missed = AtomicU64::new(0);
+        let count = || {
+            missed.fetch_add(1, Ordering::Relaxed);
+        };
+        tap.begin_take(0);
+        feed_cycle(&feeds, n, 0, &buffer_of, &count);
+        {
+            let _busy = feed.body.lock().unwrap();
+            feed_cycle(&feeds, n, n as u64, &buffer_of, &count);
+        }
+        assert_eq!(missed.load(Ordering::Relaxed), 1);
+        assert_eq!(tap.clock().frames_captured, n as u64, "nothing was fed");
+        feed_cycle(&feeds, n, 2 * n as u64, &buffer_of, &count);
+        assert_eq!(tap.clock().frames_captured, 3 * n as u64);
+        tap.end_take(3 * n as u64);
+        feed_cycle(&feeds, n, 3 * n as u64, &buffer_of, &count);
+        let mut take = Vec::new();
+        let mut chunk = vec![0.0; 4096];
+        for _ in 0..50 {
+            let got = tap.pop_take(&mut chunk);
+            take.extend_from_slice(&chunk[..got]);
+            if tap.take_complete() && got == 0 {
+                break;
+            }
+        }
+        assert_eq!(take.len(), 3 * n);
+        assert!(take[..n].iter().all(|v| *v == 0.5), "the first cycle");
+        assert!(
+            take[n..2 * n].iter().all(|v| *v == 0.0),
+            "the missed cycle is silence"
+        );
+        assert!(take[2 * n..].iter().all(|v| *v == 0.5), "the next cycle");
+    }
+
+    thread_local! {
+        static CALLS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+    }
+
+    fn log(entry: String) {
+        CALLS.with(|c| c.borrow_mut().push(entry));
+    }
+
+    unsafe extern "C" fn fake_register(
+        _client: JackClient,
+        name: *const c_char,
+        _kind: *const c_char,
+        _flags: c_ulong,
+        _size: c_ulong,
+    ) -> JackPort {
+        let name = CStr::from_ptr(name).to_string_lossy().into_owned();
+        log(format!("register {name}"));
+        0x1000 as JackPort
+    }
+    unsafe extern "C" fn fake_unregister(_client: JackClient, _port: JackPort) -> c_int {
+        log("unregister".into());
+        0
+    }
+    unsafe extern "C" fn fake_connect(
+        _client: JackClient,
+        from: *const c_char,
+        _to: *const c_char,
+    ) -> c_int {
+        log(format!(
+            "connect {}",
+            CStr::from_ptr(from).to_string_lossy()
+        ));
+        0
+    }
+    unsafe extern "C" fn fake_port_name(_port: JackPort) -> *const c_char {
+        c"fake:in".as_ptr()
+    }
+
+    fn fake_api() -> &'static JackApi {
+        let mut t: HashMap<&str, *const c_void> = super::table(REQUIRED);
+        t.insert("jack_port_register", fake_register as *const c_void);
+        t.insert("jack_port_unregister", fake_unregister as *const c_void);
+        t.insert("jack_connect", fake_connect as *const c_void);
+        t.insert("jack_port_name", fake_port_name as *const c_void);
+        let fns = resolve(&|n| t.get(n).copied()).expect("resolves");
+        Box::leak(Box::new(JackApi {
+            fns,
+            library_path: String::new(),
+        }))
+    }
+
+    fn take_log() -> Vec<String> {
+        CALLS.with(|c| std::mem::take(&mut *c.borrow_mut()))
+    }
+
+    #[test]
+    fn feeds_survive_a_rebuild_with_their_ports_registered_and_linked_again() {
+        take_log();
+        let api = fake_api();
+        let inputs = JackInputs::new();
+        let (device, producer) = CaptureDevice::new_on_output_clock(48_000, 2, 1024, 0);
+        drop(device);
+        let feed = Arc::new(DeviceFeed::new(
+            producer,
+            vec![name("Mic:capture_FL"), name("Mic:capture_FR")],
+            vec![7, 8],
+        ));
+        inputs.feeds.edit(|feeds| feeds.push(feed.clone()));
+        let first = 0x10 as JackClient;
+        inputs.attach(api, first, 48_000);
+        inputs.connect_all();
+        let expected = vec![
+            "register in_7",
+            "register in_8",
+            "connect Mic:capture_FL",
+            "connect Mic:capture_FR",
+        ];
+        assert_eq!(take_log(), expected);
+        // The stream goes (its ports die with its client), a new one attaches.
+        inputs.detach(first);
+        assert!(
+            take_log().is_empty(),
+            "nothing is unregistered on a dead client"
+        );
+        let second = 0x20 as JackClient;
+        inputs.attach(api, second, 48_000);
+        inputs.connect_all();
+        assert_eq!(
+            take_log(),
+            expected,
+            "the same names, linked to the same sources"
+        );
+        // A detach from a stream that is not the attached one changes nothing.
+        inputs.detach(first);
+        inputs.connect_all();
+        assert_eq!(take_log().len(), 2);
+        // The same code serves an open on a running stream.
+        register_feed_ports(api, second, &feed).unwrap();
+        connect_feed_ports(api, second, &feed, Duration::from_millis(1)).unwrap();
+        assert_eq!(take_log(), expected);
+    }
 }

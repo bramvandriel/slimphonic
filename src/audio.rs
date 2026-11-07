@@ -1455,6 +1455,12 @@ impl StreamEvents for EngineShared {
         self.freewheeling.store(on, Ordering::Release);
         self.timing_restart.store(true, Ordering::Release);
     }
+
+    fn input_feed_missed(&self) {
+        self.dropouts
+            .input_feed_missed
+            .fetch_add(1, Ordering::Relaxed);
+    }
 }
 
 /// Panicking blocks in a row after which the callback asks for a stream

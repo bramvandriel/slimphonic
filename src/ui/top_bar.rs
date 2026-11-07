@@ -258,6 +258,7 @@ fn dropout_summary(snapshot: &audio::DropoutSnapshot) -> [(&'static str, &'stati
                 "take_audio_lost",
                 "monitor_overflows",
                 "monitor_starved",
+                "input_feed_missed",
             ]),
         ),
         (

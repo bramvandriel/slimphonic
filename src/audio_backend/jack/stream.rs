@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 
 use super::api::{self, JackApi, JackPort, PORT_IS_INPUT, PORT_IS_PHYSICAL};
 use super::client::Client;
+use super::input::JackInputs;
 use super::ports::{links_to_restore, playback_targets, LinkSnapshot};
 use crate::audio_backend::worker_context::{CallbackPriority, WorkerContext, WorkerContextKind};
 use crate::audio_backend::{AudioStream, FrameClock, Process, StreamEvents, StreamFormat};
@@ -53,7 +54,6 @@ pub struct Shared {
     /// deactivated, only closed.
     pub dead: AtomicBool,
     /// Ports registered or unregistered on the server, counted; J1c2 reads it.
-    #[allow(dead_code)] // read by J1c2
     pub port_registrations: AtomicU64,
     /// The server is in freewheel mode (set by its callback).
     pub freewheeling: AtomicBool,
@@ -92,6 +92,8 @@ pub struct ProcessState {
     pub api: &'static JackApi,
     pub client: super::api::JackClient,
     pub ports: [JackPort; OUT_CHANNELS],
+    /// The capture devices the process callback feeds before the engine's block.
+    pub inputs: Arc<JackInputs>,
 }
 
 // SAFETY: `audio` is used by the one process thread; everything else is atomics, `Arc`s of
@@ -107,6 +109,7 @@ impl ProcessState {
         api: &'static JackApi,
         client: super::api::JackClient,
         ports: [JackPort; OUT_CHANNELS],
+        inputs: Arc<JackInputs>,
     ) -> Self {
         Self {
             shared,
@@ -119,6 +122,7 @@ impl ProcessState {
             api,
             client,
             ports,
+            inputs,
         }
     }
 
@@ -288,6 +292,7 @@ impl AudioStream for JackStream {
         if self.auto_connect {
             self.connect_links();
         }
+        self.state().inputs.connect_all();
         Ok(())
     }
 
@@ -338,6 +343,8 @@ impl Drop for JackStream {
             if !self.shared().dead.load(Ordering::Acquire) {
                 let _ = client.deactivate();
             }
+            // No callback runs now; the input ports die with the client.
+            self.state().inputs.detach(client.handle());
             drop(client);
         }
         // SAFETY: made by `Box::leak` in `new`, freed once, after the client closed.

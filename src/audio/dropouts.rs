@@ -68,14 +68,17 @@ pub struct DropoutCounters {
     /// were dropped; only ever nonzero with `SLIMPHONIC_COST_LOG` set. Not in
     /// `dropout_total`.
     pub cost_log_dropped: AtomicU64,
+    /// A JACK capture device's feed was busy for a cycle: that input has a gap of silence
+    /// in its takes and its monitor (`jack/input.rs`).
+    pub input_feed_missed: AtomicU64,
 }
 
 /// A `DropoutCounters` reading: each counter's name and value, in a fixed
 /// order.
-pub type DropoutSnapshot = [(&'static str, u64); 18];
+pub type DropoutSnapshot = [(&'static str, u64); 19];
 
 impl DropoutCounters {
-    pub(super) fn named(&self) -> [(&'static str, &AtomicU64); 18] {
+    pub(super) fn named(&self) -> [(&'static str, &AtomicU64); 19] {
         [
             ("overrun_blocks", &self.overrun_blocks),
             ("xruns", &self.xruns),
@@ -95,6 +98,7 @@ impl DropoutCounters {
             ("graph_worker_late", &self.graph_worker_late),
             ("graph_backoffs", &self.graph_backoffs),
             ("cost_log_dropped", &self.cost_log_dropped),
+            ("input_feed_missed", &self.input_feed_missed),
         ]
     }
 

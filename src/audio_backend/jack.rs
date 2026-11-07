@@ -11,8 +11,11 @@ use crate::audio_input::AudioInputBackend;
 use crate::lock::LockIgnorePoison;
 
 mod api;
+#[cfg(test)]
+mod bench;
 mod callbacks;
 mod client;
+mod input;
 #[cfg(test)]
 mod live_tests;
 mod ports;
@@ -22,10 +25,13 @@ mod tests;
 
 use client::Client;
 pub use client::ClientKind;
+use input::{JackInputBackend, JackInputs};
 use stream::{JackStream, ProcessState, Shared, OUT_CHANNELS};
 
 pub struct JackBackend {
-    input: Arc<dyn AudioInputBackend>,
+    /// The capture ports as inputs; shared with every stream this backend opens.
+    inputs: Arc<JackInputs>,
+    input: Arc<JackInputBackend>,
     /// What the last successful open learned about the server, for the report.
     server: Mutex<Option<String>>,
     /// Who opens the stream's client (decides its name).
@@ -39,8 +45,10 @@ pub struct JackBackend {
 impl JackBackend {
     /// Loads libjack and proves a client opens; the error is the start-up error the user sees.
     pub fn new(kind: ClientKind, auto_connect: bool) -> Result<Self, String> {
+        let (inputs, input) = Self::input_pair();
         let backend = Self {
-            input: super::cpal::CpalBackend::input_backend(),
+            inputs,
+            input,
             server: Mutex::new(None),
             kind,
             auto_connect,
@@ -54,13 +62,21 @@ impl JackBackend {
     /// server error, so the Audio popup can offer JACK before a server is up.
     pub fn without_server_probe(kind: ClientKind, auto_connect: bool) -> Result<Self, String> {
         api::library().as_ref().map_err(Clone::clone)?;
+        let (inputs, input) = Self::input_pair();
         Ok(Self {
-            input: super::cpal::CpalBackend::input_backend(),
+            inputs,
+            input,
             server: Mutex::new(None),
             kind,
             auto_connect,
             last_links: Arc::new(Mutex::new(None)),
         })
+    }
+
+    fn input_pair() -> (Arc<JackInputs>, Arc<JackInputBackend>) {
+        let inputs = JackInputs::new();
+        let input = Arc::new(JackInputBackend::new(inputs.clone()));
+        (inputs, input)
     }
 
     /// Whether a server answers now.
@@ -116,7 +132,9 @@ impl JackBackend {
             client.api(),
             client.handle(),
             ports,
+            self.inputs.clone(),
         ));
+        self.inputs.attach(client.api(), client.handle(), rate);
         let hint = Arc::new(CallbackPriority::default());
         let worker_context = WorkerContext::new(
             next_generation(),
@@ -163,7 +181,7 @@ impl AudioBackend for JackBackend {
         Ok(Box::new(self.open_jack(callbacks)?))
     }
 
-    /// Recording stays on libpulse through J1.
+    /// Under JACK the inputs are JACK's capture ports.
     fn inputs(&self) -> Option<Arc<dyn AudioInputBackend>> {
         Some(self.input.clone())
     }

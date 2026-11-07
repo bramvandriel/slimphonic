@@ -32,7 +32,6 @@ pub const PORT_CAN_MONITOR: c_ulong = 0x08;
 #[allow(dead_code)] // the ABI's full set
 pub const PORT_IS_TERMINAL: c_ulong = 0x10;
 
-#[allow(dead_code)] // the ABI's full set
 pub const LATENCY_CAPTURE: c_int = 0;
 pub const LATENCY_PLAYBACK: c_int = 1;
 

@@ -7,7 +7,7 @@ use std::ffi::{c_int, c_void};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::Ordering;
 
-use super::api::{self, jack_latency_range_t, LATENCY_PLAYBACK};
+use super::api::{self, jack_latency_range_t, LATENCY_CAPTURE, LATENCY_PLAYBACK};
 use super::client::Client;
 use super::stream::{AudioSide, ProcessState, Shared, MAX_BLOCK_FRAMES, OUT_CHANNELS};
 use crate::audio_backend::{frames_to_ns, run_block, BlockTiming};
@@ -154,6 +154,8 @@ extern "C" fn latency_cb(mode: c_int, arg: *mut c_void) {
                 .output_latency_frames
                 .store(range.max, Ordering::Relaxed);
             s.shared.events.latency_changed();
+        } else if mode == LATENCY_CAPTURE {
+            s.inputs.refresh_latencies(s.api);
         }
         0
     });
@@ -162,6 +164,7 @@ extern "C" fn latency_cb(mode: c_int, arg: *mut c_void) {
 extern "C" fn port_registration_cb(_port: u32, _registered: c_int, arg: *mut c_void) {
     with_state(arg, |s| {
         s.shared.port_registrations.fetch_add(1, Ordering::Relaxed);
+        s.inputs.note_ports_changed();
         0
     });
 }
@@ -222,7 +225,30 @@ fn process_cycle(state: &ProcessState, nframes: u32) -> c_int {
             std::slice::from_raw_parts_mut(right, nframes as usize),
         )
     };
-    render_cycle(audio, &state.shared, left, right, callback_ns, deadline_ns);
+    // The inputs first, from this cycle's buffers, so a monitor adds no latency and every
+    // device's frame 0 is the engine's.
+    let capture_start_ns = crate::live_events::now_ns();
+    state.inputs.feed(
+        nframes as usize,
+        state.shared.clock.frames(),
+        // SAFETY: valid for this cycle only, asked for again every cycle.
+        &|port| {
+            unsafe { (fns.port_get_buffer)(port, nframes) }
+                .cast::<f32>()
+                .cast_const()
+        },
+        &|| state.shared.events.input_feed_missed(),
+    );
+    let capture_ns = crate::live_events::now_ns().saturating_sub(capture_start_ns);
+    render_cycle(
+        audio,
+        &state.shared,
+        left,
+        right,
+        callback_ns,
+        deadline_ns,
+        capture_ns,
+    );
     0
 }
 
@@ -247,6 +273,7 @@ pub fn render_cycle(
     right: &mut [f32],
     callback_ns: u64,
     deadline_ns: Option<u64>,
+    capture_ns: u64,
 ) {
     let frames = left.len().min(right.len());
     if frames > MAX_BLOCK_FRAMES {
@@ -263,7 +290,7 @@ pub fn render_cycle(
         ),
         device_buffer_frames: shared.observed_frames.load(Ordering::Relaxed),
         deadline_ns,
-        capture_ns: 0,
+        capture_ns,
     };
     let AudioSide {
         process,

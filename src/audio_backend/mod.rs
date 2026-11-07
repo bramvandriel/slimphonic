@@ -113,6 +113,9 @@ pub trait StreamEvents: Send + Sync + 'static {
     /// The server entered (`true`) or left freewheel mode, where blocks run as fast as the
     /// CPU allows and the wall clock says nothing about frames. Never allocates.
     fn freewheel(&self, _on: bool) {}
+    /// A capture device delivered into the callback could not be fed this cycle (its lock
+    /// was busy). Counts; never allocates.
+    fn input_feed_missed(&self) {}
 }
 
 /// The rates of [`crate::audio::KNOWN_SAMPLE_RATES`] inside `min..=max`,
