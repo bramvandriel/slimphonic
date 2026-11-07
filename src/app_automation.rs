@@ -1441,6 +1441,28 @@ mod automation_persistence_tests {
         path
     }
 
+    /// The installed VST3 plugins the demo song may host, best first: simple, deterministic
+    /// ones whose state round-trips byte for byte, never whatever sorts first on the machine
+    /// (a complex or nonlinear plugin's need not; docs/windows-port.md has the cases seen).
+    /// Not Vital: it restores, but writes its built-in sample buffer back shifted.
+    const KNOWN_VST3_INSTRUMENTS: &[&str] = &["Surge XT"];
+    const KNOWN_VST3_EFFECTS: &[&str] = &["ValhallaSupermassive", "Surge XT Effects"];
+
+    /// The first of `names` installed here as an instrument (or an effect), if any.
+    fn known_vst3(names: &[&str], instrument: bool) -> Option<vst3_host::Vst3PluginInfo> {
+        let installed = vst3_host::scan_plugins();
+        let found = names.iter().find_map(|name| {
+            installed
+                .iter()
+                .find(|p| p.name == *name && p.is_instrument == instrument)
+                .cloned()
+        });
+        if let Some(info) = &found {
+            eprintln!("hosting the VST3 {:?} in the demo song", info.name);
+        }
+        found
+    }
+
     /// One project exercising as much state as possible without an audio
     /// device: every track kind, both bundled instruments, notes plus a
     /// clip-bound lane, a sample clip, a track-bound clip, a non-default
@@ -1507,10 +1529,8 @@ mod automation_persistence_tests {
                 gain: 42.0,
             }];
 
-            // --- Instrument track 3 (conditional): a real installed VST3 instrument ---
-            let vst3_instrument_info = vst3_host::scan_plugins()
-                .into_iter()
-                .find(|p| p.is_instrument);
+            // --- Instrument track 3 (conditional): a known installed VST3 instrument ---
+            let vst3_instrument_info = known_vst3(KNOWN_VST3_INSTRUMENTS, true);
             let vst3_instrument_available = vst3_instrument_info.is_some();
             let vst3_instrument_idx = if let Some(info) = &vst3_instrument_info {
                 app.add_track_with_plugin(
@@ -1574,8 +1594,8 @@ mod automation_persistence_tests {
                     "skipping LADSPA effect coverage: no LADSPA plugins found on this system"
                 );
             }
-            // --- Effect chain: any installed VST3 plugin on the Sample track ---
-            let vst3_info = vst3_host::scan_plugins().into_iter().next();
+            // --- Effect chain: a known VST3 effect on the Sample track ---
+            let vst3_info = known_vst3(KNOWN_VST3_EFFECTS, false);
             let sample_handle = app.tracks[sample_idx].track.clone();
             if let Some(info) = vst3_info.clone() {
                 app.add_effect_to_chain(

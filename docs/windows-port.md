@@ -15,8 +15,23 @@ errors and zero (non-dead-code) warnings and fails on either.
   a shared `CARGO_TARGET_DIR` makes `-All` build the shared crates once).
 - Clippy on Windows denies every warning but dead code (`-- -D warnings -A dead_code`), the
   cross-check's rule: the Linux-only features leave unused helpers until their seams fill.
-- `cargo test` runs clean on Windows except `full_demo_song_survives_save_and_reload`, which
-  loads the first VST3 instrument installed on the machine (see the open questions).
+- `cargo test` runs clean on Windows.
+
+## Third-party plugins in tests (Bram, 2026-11-07)
+
+A test that hosts a real installed plugin picks it from a pinned list of simple, deterministic
+plugins (`KNOWN_VST3_*` in `app_automation.rs`), never whatever sorts first, and never a
+complex or nonlinear one; IK Multimedia's MODO plugins are ignored for tests and evaluations
+altogether. What was seen on Bram's Windows machine, for the record:
+
+| Plugin | In the demo song's byte-for-byte state round trip |
+|---|---|
+| ValhallaSupermassive (effect) | round-trips exactly: the pinned Windows effect |
+| Surge XT, Surge XT Effects | the Linux tests' plugins; the pinned instrument (install it on Windows for that coverage) |
+| Vital | restores, but writes its built-in `samples` buffer back shifted by a few zero bytes |
+| Youlean Loudness Meter 2 | one byte differs (1 → 19): a meter's state holds what it measured |
+| MODO BASS 2 | JUCE `preset_name` and parameter data differ, and loading it in the test process made `a_later_connect_reapplies_the_remembered_gain` fail in the same run |
+| Amped - Stevie T | `createInstance` failed before the COM `TUID` layout; an amp simulator, not for tests |
 
 Done on day 1: the `x86-64-v2` target for `windows-msvc`; the fifteen plugins built for it;
 `platform::memory` (working set), `platform::stdout` (pipe redirect: the standard handle and
@@ -127,12 +142,6 @@ carry no marker: they are the features themselves (MMCSS, WASAPI, HWND, an event
 
 ## Open questions for the Windows session
 
-- `full_demo_song_survives_save_and_reload` hosts the first VST3 instrument and effect the
-  machine has installed. On Bram's Windows machine that is IK Multimedia's MODO BASS 2, whose
-  `getState` after `setState` differs from before (a JUCE `preset_name` field and some
-  parameter data), and loading it in the test process makes
-  `a_later_connect_reapplies_the_remembered_gain` fail in the same run; skipping the demo test,
-  everything passes. Pin the test to a bundled or known plugin, or keep third-party coverage?
 - The Export dialog grows by one line when a lit format cannot be written (no libsndfile, so
   FLAC/MP3/OGG on Windows today): the footer's reason line. On any system; the window-height
   test now skips those combinations. Reserve the line, or ship libsndfile with the app?
