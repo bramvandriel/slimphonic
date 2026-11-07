@@ -735,3 +735,23 @@ fn downloads_go_to_the_library_by_default() {
     std::io::Read::read_to_string(&mut f.commands, &mut text).unwrap();
     assert_eq!(text.lines().next(), Some("{\"download_into\":null}"));
 }
+
+#[test]
+fn the_non_linux_child_answers_check_libs_with_not_available() {
+    // The stub `run` is compiled off Linux only; its answer travels as the check-libs
+    // report's detail, which greys the rows and refuses the window like a missing WebKitGTK.
+    let dir = temp_dir("not_available");
+    let mut online = OnlineLibraries::with_folders(dir.join("data"), dir.join("Online"));
+    let report = crate::online_libraries::child::LibsReport {
+        ok: false,
+        detail: crate::online_libraries::child::NOT_AVAILABLE.into(),
+    };
+    online.libs = Some(Err(report.detail.clone()));
+    assert_eq!(online.unavailable(), Some(report.detail.as_str()));
+    let refused = online.ensure_child(|| {}).unwrap_err();
+    assert!(
+        refused.contains("not available on this system yet"),
+        "{refused}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

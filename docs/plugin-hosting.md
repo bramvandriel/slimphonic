@@ -74,7 +74,7 @@ other real-time rules are in the root `CLAUDE.md`, "Architecture".
   `plugin_source.rs`, its `NativeGui` impl and its `PluginSourceData`
   mapping (`app_project_io::source_from_data`/`source_to_data`).
 - **One format registry below the session** (`plugin_format.rs`):
-  `FORMATS`, a static table of one `FormatSpec` per format (LADSPA, CLAP,
+  `formats(Os)` (`current_formats()` for this build), a table of one `FormatSpec` per format (LADSPA off Windows and macOS: absent there, decision 3; CLAP,
   VST3: scan order, and preference order where a plugin comes in two),
   holds what the format-neutral code differs on: the label, the
   `PluginKey` prefix and id rule, scan roots and scan, `plugins_in_file`,

@@ -347,6 +347,32 @@ mod gui_scale {
         });
     }
 
+    /// Where the plugin GUI cannot be embedded (the non-Linux `EmbeddedPluginGui::new` answers
+    /// `Err`; it is not constructible on Linux, so the Linux failure hook stands in: a plugin
+    /// whose GUI will not embed), the wrapper makes no embedded GUI and keeps the Generic tab.
+    #[test]
+    fn a_gui_that_cannot_embed_leaves_the_wrapper_on_its_generic_tab() {
+        crate::settings::with_temp_config_home(|| {
+            let ctx = crate::fonts::context();
+            let (mut app, state, slot) = app_with_fake_gui();
+            state.gui_embeddable.store(false, Ordering::Relaxed);
+            *slot.wrapper_tab.lock_ignore_poison() = Some(crate::WrapperTab::Native);
+            frame(&ctx, &mut app, 1.0, vec![]);
+            let out = frame(&ctx, &mut app, 1.1, vec![]);
+            assert!(
+                !state
+                    .take_gui_calls()
+                    .iter()
+                    .any(|c| c == "create embedded"),
+                "no embedded GUI"
+            );
+            assert!(
+                text_rect(&out, "Generic").is_some(),
+                "the Generic tab is there"
+            );
+        });
+    }
+
     /// The keyboard pill is an app setting under the plugin's key, never the project's.
     #[test]
     fn keys_to_the_plugin_are_saved_in_the_settings_not_the_project() {

@@ -1,4 +1,3 @@
 # Files that still fail `scripts/ritual.sh --windows-check` (one src/ path per line).
 # The ratchet: a file with errors that is not listed fails the check; each Windows
 # prework unit removes the files it fixed. A listed file with no errors is reported.
-src/online_libraries/child/mod.rs

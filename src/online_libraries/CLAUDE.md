@@ -59,6 +59,7 @@ the record: `docs/design-notes.md`, "Online libraries".
   one rule on every OS (`clean_file_name`, `folder_name`: Windows-refused characters,
   trailing dots, device names). The data folder's lock is `File::try_lock`. Folders come
   from `dirs`.
+- **Linux only for now.** `child/{ffi,view,bench,check}` are cfg-gated to Linux; elsewhere `child::run` answers every command with `child::NOT_AVAILABLE`, through the same `check-libs` path as a missing WebKitGTK (marker `// WINDOWS: a WebView2 child`).
 - **Writing never blocks the GUI.** Commands go through a bounded queue on a writer thread;
   a child that stops reading is marked unresponsive and dropped.
 - **The child inherits a desktop's environment, not ours** (`tools::long_lived_env`): the

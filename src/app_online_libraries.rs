@@ -444,7 +444,7 @@ impl OnlineLibraries {
             return Ok(());
         }
         if let Err(e) = self.libs().clone() {
-            return Err(format!("Online libraries need {}: {e}", child::REQUIREMENT));
+            return Err(child::refusal(&e));
         }
         self.take_lock()?;
         let args = ChildArgs::Embed(Session {

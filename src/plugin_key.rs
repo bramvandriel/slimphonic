@@ -6,7 +6,8 @@
 
 use std::fmt;
 
-use crate::plugin_format::{PluginFormat, FORMATS};
+use crate::platform::os::Os;
+use crate::plugin_format::{spec_for_prefix, PluginFormat};
 
 /// A plugin's format and its id in that format's own spelling (`FormatSpec::
 /// canonical_key_id`): a CLAP plugin id, a VST3 class id as 32 lowercase hex digits, a
@@ -27,7 +28,7 @@ impl PluginKey {
 
     pub(crate) fn parse(text: &str) -> Option<PluginKey> {
         let (prefix, rest) = text.split_once(':')?;
-        let spec = FORMATS.iter().find(|s| s.key_prefix == prefix)?;
+        let spec = spec_for_prefix(Os::CURRENT, prefix)?;
         Some(PluginKey::new(spec.format, (spec.canonical_key_id)(rest)?))
     }
 }

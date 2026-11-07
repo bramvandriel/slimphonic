@@ -2,7 +2,9 @@
 
 use std::path::PathBuf;
 
-use super::{ffi, ChildArgs, LibsReport, Session};
+#[cfg(target_os = "linux")]
+use super::ffi;
+use super::{ChildArgs, LibsReport, Session};
 
 #[test]
 fn the_child_reads_its_mode_from_one_json_value() {
@@ -48,6 +50,7 @@ fn the_child_reads_its_mode_from_one_json_value() {
     assert!(parse("embed").is_err());
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn loading_the_web_libraries_either_works_or_names_what_is_missing() {
     // Machines differ: CI may lack WebKitGTK. Either outcome must be a clear report.
@@ -107,6 +110,7 @@ fn the_bench_mode_has_defaults_and_takes_every_field() {
 
 /// A plain link to a pack (FreePats' `.7z`, `application/x-7z-compressed`, no
 /// `Content-Disposition`) is a download; a page, an iframe's file and an empty answer are not.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_page_response_the_view_cannot_show_is_a_download() {
     use super::view::is_file_to_download;

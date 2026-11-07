@@ -591,6 +591,31 @@ fn the_manage_plugins_button_opens_the_dialog_from_either_tab() {
     });
 }
 
+/// Off Linux the catalogue is absent: no "From web" section and no Manage plugins button.
+#[test]
+fn no_from_web_section_and_no_manage_button_off_linux() {
+    with_temp_config_home(|| {
+        for tab in [LeftTab::Instruments, LeftTab::Effects] {
+            let mut app = app();
+            app.left_tab = tab;
+            let ctx = crate::fonts::context();
+            let on_linux = frame(&mut app, &ctx, Vec::new());
+            assert!(
+                on_linux.iter().any(|(t, _)| t == "Manage plugins"),
+                "{tab:?} shows the button on Linux"
+            );
+            let _off = crate::web_catalog::PretendOs::new(crate::platform::os::Os::Windows);
+            let texts = frame(&mut app, &ctx, Vec::new());
+            for gone in ["Manage plugins", "From web"] {
+                assert!(
+                    !texts.iter().any(|(t, _)| t.contains(gone)),
+                    "{tab:?} {gone}"
+                );
+            }
+        }
+    });
+}
+
 mod effects_grouping {
     use super::super::navigation_tests::{frame, lists};
     use super::*;

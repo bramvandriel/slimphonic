@@ -70,9 +70,14 @@ impl SlimphonicApp {
             .filter(|p| p.is_instrument() == instruments)
             .collect();
         // The daily catalogue check, as the Web tab's first draw does; cheap when not due.
-        self.web_catalog.refresh_catalog_if_due();
         let filter = self.browser_filters.get(self.left_tab).to_string();
-        let (picks, others) = super::super::web_tab::from_web_rows(self, instruments, &filter);
+        // Absent means absent: no catalogue on this system, no "From web" section.
+        let (picks, others) = if crate::web_catalog::available_here() {
+            self.web_catalog.refresh_catalog_if_due();
+            super::super::web_tab::from_web_rows(self, instruments, &filter)
+        } else {
+            (Vec::new(), Vec::new())
+        };
         let selected_web = match &selection {
             Some(NavItem::Web(id)) => Some(id.clone()),
             _ => None,
@@ -435,21 +440,23 @@ impl SlimphonicApp {
         ui: &mut egui::Ui,
         instruments: bool,
     ) -> Option<AnyPluginInfo> {
-        egui::TopBottomPanel::bottom(egui::Id::new(("manage_plugins_button", instruments)))
-            .frame(egui::Frame::none())
-            .show_separator_line(false)
-            .show_inside(ui, |ui| {
-                ui.add_space(4.0);
-                ui.horizontal(|ui| {
-                    // So the focus outline isn't clipped.
-                    ui.add_space(1.0);
-                    let label = super::super::plugin_manager::MANAGE_PLUGINS_BUTTON;
-                    if crate::ui::widgets::pill_button(ui, label).clicked() {
-                        self.open_plugin_manager();
-                    }
+        if crate::web_catalog::available_here() {
+            egui::TopBottomPanel::bottom(egui::Id::new(("manage_plugins_button", instruments)))
+                .frame(egui::Frame::none())
+                .show_separator_line(false)
+                .show_inside(ui, |ui| {
+                    ui.add_space(4.0);
+                    ui.horizontal(|ui| {
+                        // So the focus outline isn't clipped.
+                        ui.add_space(1.0);
+                        let label = super::super::plugin_manager::MANAGE_PLUGINS_BUTTON;
+                        if crate::ui::widgets::pill_button(ui, label).clicked() {
+                            self.open_plugin_manager();
+                        }
+                    });
+                    ui.add_space(4.0);
                 });
-                ui.add_space(4.0);
-            });
+        }
         egui::CentralPanel::default()
             .frame(egui::Frame::none())
             .show_inside(ui, |ui| self.draw_plugin_tab(ui, instruments))

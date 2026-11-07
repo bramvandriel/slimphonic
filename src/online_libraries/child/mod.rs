@@ -3,18 +3,24 @@
 //! view per recipe in a stack, takes `Command`s on stdin and reports `Event`s on stdout, one
 //! JSON line each. The app process never loads GTK; a crash here costs only this window.
 
+#[cfg(target_os = "linux")]
 mod bench;
+#[cfg(target_os = "linux")]
 mod check;
+#[cfg(target_os = "linux")]
 mod ffi;
 #[cfg(test)]
 mod tests;
+#[cfg(target_os = "linux")]
 mod view;
 
+#[cfg(target_os = "linux")]
 use std::io::Write;
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
+#[cfg(target_os = "linux")]
 use super::protocol::{to_line, Event};
 
 /// The variable that turns the binary into the web child.
@@ -23,6 +29,22 @@ use super::protocol::{to_line, Event};
 pub(crate) const REQUIREMENT: &str = "WebKitGTK 4.1";
 /// Where to get it.
 pub(crate) const REQUIREMENT_HINT: &str = "Ubuntu: libwebkit2gtk-4.1-0";
+
+/// What every child command answers where no web view exists yet; it travels as the
+/// `check-libs` report's detail, so the tab greys its rows with it.
+// WINDOWS: a WebView2 child, the first feature unit after audio.
+#[cfg(any(test, not(target_os = "linux")))]
+pub(crate) const NOT_AVAILABLE: &str = "Online libraries are not available on this system yet";
+
+/// The refusal line for a failed library check: on Linux what is missing and what it needs,
+/// elsewhere `NOT_AVAILABLE` alone (it already says everything).
+pub(crate) fn refusal(why: &str) -> String {
+    if cfg!(target_os = "linux") {
+        format!("Online libraries need {REQUIREMENT}: {why}")
+    } else {
+        why.to_string()
+    }
+}
 
 pub(crate) const CHILD_ENV: &str = "SLIMPHONIC_WEB";
 
@@ -134,6 +156,22 @@ pub(crate) fn child_mode_entry() -> Option<i32> {
     Some(run(args))
 }
 
+/// Off Linux there is no web view: `check-libs` reports it, every other mode fails.
+#[cfg(not(target_os = "linux"))]
+fn run(args: ChildArgs) -> i32 {
+    if let ChildArgs::CheckLibs = args {
+        let report = LibsReport {
+            ok: false,
+            detail: NOT_AVAILABLE.into(),
+        };
+        println!("{}", serde_json::to_string(&report).expect("serializes"));
+        return 0;
+    }
+    eprintln!("[web] {NOT_AVAILABLE}");
+    3
+}
+
+#[cfg(target_os = "linux")]
 fn run(args: ChildArgs) -> i32 {
     // The page is docked into an X11 window, so GTK must not pick Wayland. SAFETY (needed
     // from edition 2024 on): no other thread exists yet, and GTK is loaded only below.
@@ -186,6 +224,7 @@ fn run(args: ChildArgs) -> i32 {
     }
 }
 
+#[cfg(target_os = "linux")]
 /// The child never outlives the app: the kernel sends it SIGTERM when its parent dies.
 fn die_with_parent() {
     // SAFETY: prctl with these two integer arguments only sets a flag on this process.
@@ -194,6 +233,7 @@ fn die_with_parent() {
     }
 }
 
+#[cfg(target_os = "linux")]
 /// Writes one event line to stdout. A failed write means the app is gone: quit.
 pub(crate) fn emit(event: &Event) {
     let mut out = std::io::stdout().lock();
@@ -206,6 +246,7 @@ pub(crate) fn emit(event: &Event) {
     }
 }
 
+#[cfg(target_os = "linux")]
 /// Runs `f` from a C callback: a panic must not unwind into GTK (undefined behaviour), so it
 /// ends the child with a line on stderr, which the app shows on the Info tab.
 pub(crate) fn guarded<R>(what: &str, f: impl FnOnce() -> R) -> R {

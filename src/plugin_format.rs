@@ -33,7 +33,25 @@ pub(crate) enum PluginFormat {
 /// Every format, in scan order (the Browser lists the scan in this order) and in preference
 /// order where one plugin comes in several (the catalogue installs, and the Browser lists,
 /// the earliest).
-pub(crate) static FORMATS: [&FormatSpec; 3] = [&LADSPA, &CLAP, &VST3];
+pub(crate) fn current_formats() -> &'static [&'static FormatSpec] {
+    formats(Os::CURRENT)
+}
+
+/// The registry for one system. A table over `Os`, so both arms are tested on Linux.
+pub(crate) fn formats(os: Os) -> &'static [&'static FormatSpec] {
+    static WITH_LADSPA: [&FormatSpec; 3] = [&LADSPA, &CLAP, &VST3];
+    static WITHOUT_LADSPA: [&FormatSpec; 2] = [&CLAP, &VST3];
+    match os {
+        Os::Linux => &WITH_LADSPA,
+        // WINDOWS: LADSPA stays absent (decision 3).
+        Os::Windows | Os::MacOs => &WITHOUT_LADSPA,
+    }
+}
+
+/// The format whose key prefix is `prefix` on `os`, `None` for an unlisted one.
+pub(crate) fn spec_for_prefix(os: Os, prefix: &str) -> Option<&'static FormatSpec> {
+    formats(os).iter().copied().find(|s| s.key_prefix == prefix)
+}
 
 /// What the format-neutral code needs to know about one format.
 pub(crate) struct FormatSpec {
@@ -94,7 +112,7 @@ pub(crate) struct CatalogueSpec {
 }
 
 impl PluginFormat {
-    /// The format's entry in `FORMATS`.
+    /// The format's entry in `formats`.
     pub(crate) fn spec(self) -> &'static FormatSpec {
         match self {
             PluginFormat::Ladspa => &LADSPA,
@@ -105,15 +123,15 @@ impl PluginFormat {
 
     /// The formats the catalogue installs, in preference order.
     pub(crate) fn catalogue_formats() -> impl Iterator<Item = PluginFormat> {
-        FORMATS
+        current_formats()
             .iter()
             .filter(|s| s.catalogue.is_some())
             .map(|s| s.format)
     }
 
-    /// Where it sits in `FORMATS`: a lower rank is preferred.
+    /// Where it sits in `current_formats`: a lower rank is preferred.
     pub(crate) fn rank(self) -> usize {
-        FORMATS
+        current_formats()
             .iter()
             .position(|s| s.format == self)
             .unwrap_or(usize::MAX)
@@ -122,7 +140,7 @@ impl PluginFormat {
     /// The format the Browser's "Browse for more" lists `path` as, by extension.
     pub(crate) fn for_browse_file(path: &Path) -> Option<PluginFormat> {
         let ext = path.extension()?.to_str()?;
-        FORMATS
+        current_formats()
             .iter()
             .find(|s| {
                 s.browse_extensions
@@ -137,7 +155,7 @@ impl PluginFormat {
 /// scan chain (start-up and `SlimphonicApp::rescan_plugins` both use it).
 pub(crate) fn scan_all_plugins(safety: &ScanSafety) -> PluginScan {
     let mut all = PluginScan::default();
-    for spec in FORMATS {
+    for spec in current_formats() {
         let scan = (spec.scan)(safety);
         all.plugins.extend(scan.plugins);
         all.unloadable.extend(scan.unloadable);
@@ -452,11 +470,35 @@ mod tests {
 
     #[test]
     fn the_table_names_each_format_once_and_spec_finds_its_own_entry() {
-        for spec in FORMATS {
+        for spec in current_formats().iter().copied() {
             assert!(std::ptr::eq(spec.format.spec(), spec), "{}", spec.label);
-            let same_prefix = FORMATS.iter().filter(|s| s.key_prefix == spec.key_prefix);
+            let same_prefix = current_formats()
+                .iter()
+                .filter(|s| s.key_prefix == spec.key_prefix);
             assert_eq!(same_prefix.count(), 1, "{}", spec.key_prefix);
         }
+    }
+
+    #[test]
+    fn the_registry_lists_ladspa_on_linux_only() {
+        let formats_of =
+            |os| -> Vec<PluginFormat> { formats(os).iter().map(|s| s.format).collect() };
+        assert_eq!(
+            formats_of(Os::Linux),
+            [PluginFormat::Ladspa, PluginFormat::Clap, PluginFormat::Vst3]
+        );
+        for os in [Os::Windows, Os::MacOs] {
+            assert_eq!(formats_of(os), [PluginFormat::Clap, PluginFormat::Vst3]);
+        }
+    }
+
+    #[test]
+    fn a_ladspa_key_off_linux_is_an_error_naming_the_format() {
+        let prefix = PluginFormat::Ladspa.spec().key_prefix;
+        assert!(spec_for_prefix(Os::Linux, prefix).is_some());
+        // The key stays unparsable, and the format keeps its name for the missing-input report.
+        assert!(spec_for_prefix(Os::Windows, prefix).is_none());
+        assert_eq!(PluginFormat::Ladspa.spec().label, "LADSPA");
     }
 
     #[test]
@@ -511,7 +553,7 @@ mod tests {
 
         let mut plugins = Vec::new();
         let mut unloadable = Vec::new();
-        for spec in FORMATS {
+        for spec in current_formats() {
             let scan = (spec.scan_dirs)(std::slice::from_ref(&root), &safety);
             plugins.extend(scan.plugins);
             unloadable.extend(scan.unloadable);

@@ -30,6 +30,7 @@ its decisions: `docs/design-notes.md`, "20261009. Web plugin catalogue".
 | `src/web_catalog/manifest.rs` | The manifest's serde types, `validate`, `glob_match` and `FormatAliases` (VST3 to CLAP id map). |
 | `src/web_catalog/mod.rs` | The module root of the Web catalogue; declares the submodules. |
 | `src/web_catalog/probe.rs` | Probing a downloaded plugin library in a child process (`SLIMPHONIC_PROBE`) so a crash only kills the child. |
+| `src/web_catalog/availability_tests.rs` | Test-only: `available_on` per OS. |
 | `src/web_catalog/probe_tests.rs` | Test-only: `probe.rs` (no `//!` head). |
 | `src/web_catalog/refresh.rs` | The signed catalogue refresh: fetch `linux.json` + `.minisig`, verify against Bram's key, validate, cache, re-verify the cache at start. |
 | `src/web_catalog/refresh_tests.rs` | Test-only: `refresh.rs` against a fake `curl` and fixtures signed once by a throwaway key (`testdata/catalog_refresh/`). |
@@ -154,6 +155,8 @@ picks; 13 entries free closed source), synced from the catalogue repo (see the r
 `ui/web_tab.rs` draws the rows and applies their actions through
 `WebCatalog`; `ui/web_inspector.rs` is the inspector. `SLIMPHONIC_PROBE`
 is the second child mode beside `SLIMPHONIC_SMOKE`.
+
+- `available_on(Os)` (`mod.rs`): the catalogue exists on Linux only; off Linux the Browser draws no "From web" section and no Manage plugins button (`windows.json`, decision 5).
 
 ## Testing
 
