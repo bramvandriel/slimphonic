@@ -702,13 +702,34 @@ impl AudioEngine {
         self.rate_fixed
     }
 
-    /// Rebuilds the stream at a new buffer size (`None` = device default);
-    /// tracks, effects and transport are `Arc`-shared and untouched. If
+    /// Whether a buffer change rebuilds the stream (false: the server takes the request
+    /// itself, so a running take survives it).
+    pub fn buffer_change_needs_rebuild(&self) -> bool {
+        !self
+            .stream
+            .as_ref()
+            .is_some_and(|s| s.applies_buffer_requests())
+    }
+
+    /// Rebuilds the stream at a new buffer size (`None` = device default), or, when the
+    /// server applies requests itself, asks it; tracks, effects and transport are `Arc`-shared and untouched. If
     /// the new stream can't be built, falls back to one at the old size.
     pub fn set_buffer_size(&mut self, frames: Option<u32>) -> Result<(), String> {
         self.refuse_while_rendering()?;
         let rate = self.sample_rate;
         let old_frames = self.buffer_size_frames;
+        // A server that takes the request itself (JACK) needs no rebuild; `Err` keeps the
+        // old size.
+        if let Some(stream) = self.stream.as_mut() {
+            if stream.request_buffer_frames(frames)? {
+                self.buffer_size_frames = frames;
+                let running = frames.or(self.observed_buffer_frames());
+                if let Some(log) = &self.shared.cost_log {
+                    log.set_stream(running, self.sample_rate, self.backend.name());
+                }
+                return Ok(());
+            }
+        }
         if let Err(e) = self.rebuild_stream(rate, frames) {
             if frames != old_frames {
                 let _ = self.rebuild_stream(rate, old_frames);

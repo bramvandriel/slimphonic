@@ -370,3 +370,62 @@ fn live_a_user_route_survives_a_rebuild() {
     println!("[jack live] after disconnect: {:?}", links_of(&again));
     again.stop().expect("stops");
 }
+
+/// Polls until the stream's observed quantum is `want` (the buffer-size callback confirms an
+/// asynchronous request); the last value read otherwise.
+fn wait_for_quantum(stream: &super::stream::JackStream, want: Option<u32>) -> Option<u32> {
+    for _ in 0..60 {
+        if stream.observed_block_frames() == want {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    stream.observed_block_frames()
+}
+
+/// Forces the server's quantum for about two seconds in all: every other client on the
+/// server (a running Slimphonic on ALSA included) sees it change and change back. Silent: no
+/// link. The quantum is read from our own buffer-size callback, before and after on a
+/// reopened stream (a client that never activates reads a stale size; `pw-top` would need a
+/// process spawn, which only `tools.rs` may do).
+#[test]
+#[ignore = "needs a JACK server; SLIMPHONIC_JACK_LIVE=1; changes the server's quantum for ~2 s"]
+fn live_a_buffer_request_changes_the_running_quantum_and_reverts_on_close() {
+    if !live_enabled() {
+        return;
+    }
+    let mut backend = JackBackend::new(ClientKind::Smoke, false).expect("starts");
+    let mut stream = open_zeros(&mut backend);
+    stream.start().expect("starts");
+    let before = (0..60).find_map(|_| {
+        std::thread::sleep(Duration::from_millis(50));
+        stream.observed_block_frames()
+    });
+    println!("[jack live] quantum before: {before:?}");
+    assert!(before.is_some_and(|n| n != 256 && n != 2048), "{before:?}");
+
+    assert_eq!(stream.request_buffer_frames(Some(256)), Ok(true));
+    assert_eq!(wait_for_quantum(&stream, Some(256)), Some(256));
+    println!(
+        "[jack live] after a request of 256: {:?}",
+        stream.observed_block_frames()
+    );
+    assert_eq!(stream.request_buffer_frames(Some(2048)), Ok(true));
+    assert_eq!(wait_for_quantum(&stream, Some(2048)), Some(2048));
+    println!(
+        "[jack live] after a request of 2048: {:?}",
+        stream.observed_block_frames()
+    );
+    stream.stop().expect("stops");
+    drop(stream);
+
+    let mut again = open_zeros(&mut backend);
+    again.start().expect("restarts");
+    let after = (0..60).find_map(|_| {
+        std::thread::sleep(Duration::from_millis(50));
+        again.observed_block_frames()
+    });
+    println!("[jack live] quantum after the close and a reopen: {after:?}");
+    assert_eq!(after, before, "the force reverts on close");
+    again.stop().expect("stops");
+}

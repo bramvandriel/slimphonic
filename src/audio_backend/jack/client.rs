@@ -152,6 +152,13 @@ impl Client {
         unsafe { (self.api.fns.get_buffer_size)(self.handle) }
     }
 
+    /// Forces the server's quantum for every client; non-zero is a refusal. Applies
+    /// asynchronously: the buffer-size callback confirms it.
+    pub fn set_buffer_size(&self, frames: u32) -> c_int {
+        // SAFETY: `handle` is open until drop.
+        unsafe { (self.api.fns.set_buffer_size)(self.handle, frames) }
+    }
+
     /// The name the server gave this client.
     pub fn name(&self) -> String {
         // SAFETY: as above; the string belongs to the client.

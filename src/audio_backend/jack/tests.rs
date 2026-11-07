@@ -126,6 +126,36 @@ fn a_probe_collision_is_not_retried_and_other_failures_err() {
     assert!(r.unwrap_err().contains("Slimphonic"));
 }
 
+#[test]
+fn a_request_calls_set_buffer_size_once_and_remembers_the_force() {
+    use super::stream::apply_buffer_request;
+    let mut calls = Vec::new();
+    let mut forced = None;
+    let mut grant = |n: u32| {
+        calls.push(n);
+        0
+    };
+    assert_eq!(
+        apply_buffer_request(&mut forced, Some(256), &mut grant),
+        Ok(true)
+    );
+    assert_eq!((calls.clone(), forced), (vec![256], Some(256)));
+    let mut grant = |n: u32| {
+        calls.push(n);
+        0
+    };
+    assert_eq!(
+        apply_buffer_request(&mut forced, None, &mut grant),
+        Ok(true)
+    );
+    assert_eq!(calls, vec![256], "Default asks nothing");
+    assert_eq!(forced, Some(256), "the force stays until the client closes");
+    let mut refuse = |_: u32| -1;
+    let err = apply_buffer_request(&mut forced, Some(64), &mut refuse).unwrap_err();
+    assert!(err.contains("64"), "{err}");
+    assert_eq!(forced, Some(256));
+}
+
 pub(super) fn live_enabled() -> bool {
     std::env::var("SLIMPHONIC_JACK_LIVE").is_ok_and(|v| v == "1")
 }

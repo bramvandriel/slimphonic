@@ -122,9 +122,33 @@ const THREADS_HOVER: &str = "Auto: tracks that don't depend on each other render
     cores when one core wouldn't keep up. The output is identical; at least one core stays free.";
 
 /// Why the Audio popup's Buffer and Sample Rate can't change now: a rebuild of the stream
-/// would break the take that records through it.
-fn stream_change_blocked_reason(take_running: bool) -> Option<&'static str> {
-    take_running.then_some("Stop recording first.")
+/// would break the take that records through it. A change the server takes itself (JACK's
+/// buffer request) rebuilds nothing and is never blocked.
+fn stream_change_blocked_reason(take_running: bool, needs_rebuild: bool) -> Option<&'static str> {
+    (take_running && needs_rebuild).then_some("Stop recording first.")
+}
+
+/// The Buffer dropdown's label from the size asked for and the one the callbacks run at.
+fn buffer_label(requested: Option<u32>, running: Option<u32>) -> String {
+    match (requested, running) {
+        (Some(r), Some(n)) if r != n => format!("requested {r} / running {n}"),
+        (Some(r), _) => format!("{r}"),
+        (None, Some(n)) => format!("{n} (Default)"),
+        (None, None) => "Default".to_string(),
+    }
+}
+
+/// The Status line after a buffer change the server applied in place.
+fn applied_buffer_status(requested: Option<u32>, force_was_active: bool) -> Option<String> {
+    match requested {
+        Some(n) => Some(format!(
+            "Buffer {n}: sets PipeWire's quantum for every app while Slimphonic runs"
+        )),
+        None if force_was_active => Some(
+            "Default: the server's quantum returns when Slimphonic reopens the stream".to_string(),
+        ),
+        None => None,
+    }
 }
 
 /// What the Backend row shows and offers.
@@ -1128,7 +1152,8 @@ impl SlimphonicApp {
                 // `pick_target_sample_rate`); this is the one user override.
                 ui.label("Sample Rate").on_hover_text("Output sample rate — changing this rebuilds the audio stream");
                 let sr_label = self.audio.as_ref().map(|a| format!("{}", a.sample_rate)).unwrap_or_else(|| "—".to_string());
-                let stream_change_blocked = stream_change_blocked_reason(self.takes.take_running());
+                let take_running = self.takes.take_running();
+                let stream_change_blocked = stream_change_blocked_reason(take_running, true);
                 if self.audio.as_ref().is_some_and(|a| a.sample_rate_is_fixed()) {
                     ui.label(sr_label).on_hover_text("The audio server sets the rate");
                 } else {
@@ -1155,15 +1180,10 @@ impl SlimphonicApp {
 
                 // Headroom per callback; the backend rebuilds the stream but every
                 // Arc carries over.
-                ui.label("Buffer").on_hover_text("Audio callback size — raise this if plugins cause crackling/underruns");
-                let buffer_label = match self.buffer_size_frames {
-                    Some(n) => format!("{n}"),
-                    // Show the size "Default" actually resolved to.
-                    None => match self.audio.as_ref().and_then(|a| a.observed_buffer_frames()) {
-                        Some(n) => format!("{n} (Default)"),
-                        None => "Default".to_string(),
-                    },
-                };
+                ui.label("Buffer").on_hover_text("Audio callback size — raise this if plugins cause crackling/underruns. Under JACK a choice is a request to the server: it sets PipeWire's quantum for every app while Slimphonic runs.");
+                // "Default" shows the size it resolved to.
+                let running = self.audio.as_ref().and_then(|a| a.observed_buffer_frames());
+                let buffer_label = buffer_label(self.buffer_size_frames, running);
                 crate::ui::widgets::dropdown(ui, "settings_buffer_size_combo", crate::ui::widgets::DropdownOpts::new(buffer_label).width(90.0), |ui| {
                     for option in BUFFER_SIZE_OPTIONS {
                         let label = match option {
@@ -1171,13 +1191,19 @@ impl SlimphonicApp {
                             None => "Default".to_string(),
                         };
                         if ui.selectable_label(self.buffer_size_frames == option, label).clicked() && self.buffer_size_frames != option {
-                            if let Some(reason) = stream_change_blocked {
+                            let rebuilds = self.audio.as_ref().is_none_or(|a| a.buffer_change_needs_rebuild());
+                            if let Some(reason) = stream_change_blocked_reason(take_running, rebuilds) {
                                 self.status_message = Some(reason.to_string());
                             } else if let Some(audio) = &mut self.audio {
+                                let force_was_active = self.buffer_size_frames.is_some();
                                 match audio.set_buffer_size(option) {
                                     Ok(()) => {
                                         self.buffer_size_frames = audio.buffer_size_frames;
-                                        self.status_message = None;
+                                        self.status_message = if rebuilds {
+                                            None
+                                        } else {
+                                            applied_buffer_status(option, force_was_active)
+                                        };
                                     }
                                     Err(e) => self.status_message = Some(format!("Failed to change buffer size: {e}")),
                                 }
@@ -2869,11 +2895,31 @@ mod stream_change_tests {
 
     #[test]
     fn the_audio_popup_refuses_a_stream_change_only_while_a_take_runs() {
-        assert_eq!(stream_change_blocked_reason(false), None);
+        assert_eq!(stream_change_blocked_reason(false, true), None);
         assert_eq!(
-            stream_change_blocked_reason(true),
+            stream_change_blocked_reason(true, true),
             Some("Stop recording first.")
         );
+    }
+
+    #[test]
+    fn buffer_label_in_each_state() {
+        assert_eq!(
+            buffer_label(Some(128), Some(1024)),
+            "requested 128 / running 1024"
+        );
+        assert_eq!(buffer_label(Some(512), Some(512)), "512");
+        assert_eq!(buffer_label(Some(512), None), "512");
+        assert_eq!(buffer_label(None, Some(1024)), "1024 (Default)");
+        assert_eq!(buffer_label(None, None), "Default");
+    }
+
+    #[test]
+    fn a_no_rebuild_buffer_change_is_allowed_during_a_take() {
+        assert_eq!(stream_change_blocked_reason(true, false), None);
+        assert!(applied_buffer_status(Some(256), false).is_some_and(|s| s.contains("every app")));
+        assert!(applied_buffer_status(None, true).is_some_and(|s| s.contains("reopens")));
+        assert_eq!(applied_buffer_status(None, false), None);
     }
 
     #[test]

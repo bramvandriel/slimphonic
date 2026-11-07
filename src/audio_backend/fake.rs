@@ -59,6 +59,10 @@ struct FakeDevice {
     fail_next: Option<String>,
     /// What streams report as `backend_threads`.
     backend_threads: usize,
+    /// What `request_buffer_frames` answers; `Ok(false)` (rebuild) unless scripted.
+    request_result: Result<bool, String>,
+    /// Every buffer request a stream received, in order.
+    buffer_requests: Vec<Option<u32>>,
 }
 
 struct OpenStream {
@@ -90,6 +94,8 @@ impl FakeBackend {
             grant_next: None,
             fail_next: None,
             backend_threads: 0,
+            request_result: Ok(false),
+            buffer_requests: Vec::new(),
         }));
         (
             Self {
@@ -230,6 +236,16 @@ impl AudioStream for FakeStream {
         self.freewheeling.load(Ordering::Relaxed)
     }
 
+    fn request_buffer_frames(&mut self, frames: Option<u32>) -> Result<bool, String> {
+        let mut device = self.device.lock_ignore_poison();
+        device.buffer_requests.push(frames);
+        device.request_result.clone()
+    }
+
+    fn applies_buffer_requests(&self) -> bool {
+        matches!(self.device.lock_ignore_poison().request_result, Ok(true))
+    }
+
     fn start(&mut self) -> Result<(), String> {
         self.running.store(true, Ordering::Relaxed);
         Ok(())
@@ -340,6 +356,17 @@ impl FakeDriver {
     /// The thread count every fake stream reports as `backend_threads`.
     pub fn set_backend_threads(&self, threads: usize) {
         self.device.lock_ignore_poison().backend_threads = threads;
+    }
+
+    /// What every fake stream answers to a buffer request: `Ok(true)` applies it in place,
+    /// `Ok(false)` asks for a rebuild, `Err` refuses.
+    pub fn set_request_result(&self, result: Result<bool, String>) {
+        self.device.lock_ignore_poison().request_result = result;
+    }
+
+    /// Every buffer request the streams received, in order.
+    pub fn buffer_requests(&self) -> Vec<Option<u32>> {
+        self.device.lock_ignore_poison().buffer_requests.clone()
     }
 
     /// The next `open` fails with `message`.

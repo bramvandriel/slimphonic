@@ -390,3 +390,56 @@ fn a_failed_switch_keeps_the_old_backend_and_reports() {
     assert_eq!(engine.backend_name(), "first");
     assert!(d1.has_stream() && !d2.has_stream());
 }
+
+#[test]
+fn none_issues_no_request() {
+    let (mut engine, driver) = fake_engine((44_100, 96_000));
+    driver.set_request_result(Ok(true));
+    engine.set_buffer_size(Some(256)).unwrap();
+    engine.set_buffer_size(None).unwrap();
+    assert_eq!(driver.buffer_requests(), vec![Some(256), None]);
+    assert_eq!(driver.requests().len(), 1, "no stream was reopened");
+    assert_eq!(engine.buffer_size_frames, None);
+}
+
+#[test]
+fn a_stream_that_applies_the_request_is_not_rebuilt() {
+    let (mut engine, driver) = fake_engine((44_100, 96_000));
+    assert!(
+        engine.buffer_change_needs_rebuild(),
+        "the default asks for a rebuild"
+    );
+    driver.set_request_result(Ok(true));
+    assert!(!engine.buffer_change_needs_rebuild());
+    engine.set_buffer_size(Some(128)).unwrap();
+    assert_eq!(driver.requests().len(), 1, "the rebuild count stays 0");
+    assert_eq!(engine.buffer_size_frames, Some(128));
+}
+
+#[test]
+fn a_stream_that_asks_for_a_rebuild_is_rebuilt_at_the_new_size() {
+    let (mut engine, driver) = fake_engine((44_100, 96_000));
+    engine.set_buffer_size(Some(128)).unwrap();
+    assert_eq!(driver.requests().last(), Some(&request(48_000, Some(128))));
+    assert_eq!(engine.buffer_size_frames, Some(128));
+}
+
+#[test]
+fn a_refused_request_keeps_the_old_size_with_the_error() {
+    let (mut engine, driver) = fake_engine((44_100, 96_000));
+    driver.set_request_result(Err("the server said no".to_string()));
+    let err = engine.set_buffer_size(Some(64)).unwrap_err();
+    assert!(err.contains("the server said no"), "{err}");
+    assert_eq!(engine.buffer_size_frames, Some(512));
+    assert_eq!(driver.requests().len(), 1);
+}
+
+#[test]
+fn a_fake_backend_granting_another_size_shows_in_running() {
+    let (mut engine, driver) = fake_engine((44_100, 96_000));
+    driver.set_request_result(Ok(true));
+    engine.set_buffer_size(Some(128)).unwrap();
+    driver.pump_blocks(1, 256);
+    assert_eq!(engine.buffer_size_frames, Some(128), "requested");
+    assert_eq!(engine.observed_buffer_frames(), Some(256), "running");
+}

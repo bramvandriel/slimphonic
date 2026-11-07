@@ -146,6 +146,8 @@ pub struct JackStream {
     links: Arc<Mutex<Option<LinkSnapshot>>>,
     /// Between a successful `start` and `stop`: the only time the ports have links to save.
     active: bool,
+    /// The quantum this stream forced on the server; it reverts only when the client closes.
+    forced: Option<u32>,
 }
 
 // SAFETY: `state` is only shared with JACK's callbacks (which it is `Sync` for) and freed in
@@ -169,6 +171,7 @@ impl JackStream {
             auto_connect,
             links,
             active: false,
+            forced: None,
         }
     }
 
@@ -254,6 +257,22 @@ impl JackStream {
     }
 }
 
+/// A buffer request: `Some(n)` forces the quantum through `set` (non-zero is a refusal);
+/// `None` asks nothing, the server's quantum stays what it is.
+pub(super) fn apply_buffer_request(
+    forced: &mut Option<u32>,
+    frames: Option<u32>,
+    set: &mut dyn FnMut(u32) -> i32,
+) -> Result<bool, String> {
+    if let Some(n) = frames {
+        match set(n) {
+            0 => *forced = Some(n),
+            code => return Err(format!("JACK refused a buffer of {n} frames ({code})")),
+        }
+    }
+    Ok(true)
+}
+
 impl AudioStream for JackStream {
     fn format(&self) -> &StreamFormat {
         &self.format
@@ -290,6 +309,15 @@ impl AudioStream for JackStream {
 
     fn freewheeling(&self) -> bool {
         self.shared().freewheeling.load(Ordering::Relaxed)
+    }
+
+    fn request_buffer_frames(&mut self, frames: Option<u32>) -> Result<bool, String> {
+        let client = self.client.as_ref().ok_or("JACK: closed")?;
+        apply_buffer_request(&mut self.forced, frames, &mut |n| client.set_buffer_size(n))
+    }
+
+    fn applies_buffer_requests(&self) -> bool {
+        true
     }
 }
 

@@ -374,6 +374,16 @@ pub trait AudioStream {
     fn freewheeling(&self) -> bool {
         false
     }
+    /// Asks the server for a block size without a rebuild (JACK's `jack_set_buffer_size`).
+    /// `Ok(true)`: applied here, no rebuild needed. `Ok(false)`: only a rebuild at the new
+    /// size changes it (the default). `Err`: the server refused.
+    fn request_buffer_frames(&mut self, _frames: Option<u32>) -> Result<bool, String> {
+        Ok(false)
+    }
+    /// Whether `request_buffer_frames` applies a request itself, read without applying one.
+    fn applies_buffer_requests(&self) -> bool {
+        false
+    }
 }
 
 /// One platform audio API (see the module doc).
