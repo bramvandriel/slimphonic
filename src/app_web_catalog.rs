@@ -1102,7 +1102,7 @@ pub(crate) fn derive_status<'a>(input: &StatusInputs<'a>) -> EntryStatus<'a> {
 /// `path` with the home folder written `~`.
 fn tilde(path: &Path) -> String {
     let home = crate::web_catalog::install::plugin_home(
-        crate::web_catalog::install::passwd_home(),
+        crate::platform::fs::passwd_home(),
         dirs::home_dir(),
     );
     match home.and_then(|h| path.strip_prefix(h).ok().map(Path::to_path_buf)) {

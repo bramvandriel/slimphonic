@@ -3,9 +3,7 @@
 # prework unit removes the files it fixed. A listed file with no errors is reported.
 src/plugin_run_loop.rs
 src/vst3_host/host_object_tests.rs
-src/web_catalog/install.rs
 src/clap_host/vital_tests.rs
-src/web_catalog/data_folder.rs
 src/web_catalog/install_tests.rs
 src/clap_host/posix_fd_tests.rs
 src/clap_host/ildaeil_tests.rs
@@ -14,8 +12,6 @@ src/export_pipeline/tests.rs
 src/web_catalog/archive_tests.rs
 src/online_libraries/child/mod.rs
 src/web_catalog/tools_tests.rs
-src/web_catalog/tools.rs
-src/web_catalog/probe.rs
 src/vst3_host/fake_plugin.rs
 src/ui/top_bar.rs
 src/ladspa.rs

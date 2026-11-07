@@ -5,8 +5,6 @@
 //! those that are unchanged, then the folders that leaves empty. A marker file
 //! (`DATA_MARKER`) tells a folder of ours that no record covers from one we must not touch.
 
-use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 use super::download;
@@ -14,6 +12,7 @@ use super::install::{
     copy_tree, remove_path, temp_sibling, DataFile, InstallError, Placement, PlannedInstall, Record,
 };
 use super::manifest::InstallTo;
+use crate::platform::fs::{passwd_home, set_executable};
 
 /// The folder a data-folder target places into: `~/.u-he`, or for `XdgData` the data home
 /// (`$XDG_DATA_HOME`, else `~/.local/share`), to which the entry adds its `under` folder.
@@ -53,35 +52,6 @@ pub(crate) fn data_roots(catalog: &super::manifest::Catalog) -> Vec<PathBuf> {
 /// whatever `$HOME` says, so the data goes there too. `$HOME` only when there is no entry.
 pub(crate) fn plugin_home(passwd: Option<PathBuf>, env_home: Option<PathBuf>) -> Option<PathBuf> {
     passwd.filter(|p| p.is_absolute()).or(env_home)
-}
-
-/// This user's home directory from the passwd entry (`getpwuid_r`), not `$HOME`.
-pub(crate) fn passwd_home() -> Option<PathBuf> {
-    let mut buf = vec![0u8; 4096];
-    loop {
-        // SAFETY: `passwd` is plain data the call fills; `buf` outlives every pointer into it.
-        let mut pwd: libc::passwd = unsafe { std::mem::zeroed() };
-        let mut result: *mut libc::passwd = std::ptr::null_mut();
-        let rc = unsafe {
-            libc::getpwuid_r(
-                libc::getuid(),
-                &mut pwd,
-                buf.as_mut_ptr().cast(),
-                buf.len(),
-                &mut result,
-            )
-        };
-        if rc == libc::ERANGE && buf.len() < 1 << 20 {
-            buf.resize(buf.len() * 2, 0);
-            continue;
-        }
-        if rc != 0 || result.is_null() || pwd.pw_dir.is_null() {
-            return None;
-        }
-        // SAFETY: on success `pw_dir` points at a NUL-terminated string inside `buf`.
-        let dir = unsafe { std::ffi::CStr::from_ptr(pwd.pw_dir) }.to_bytes();
-        return (!dir.is_empty()).then(|| PathBuf::from(std::ffi::OsStr::from_bytes(dir)));
-    }
 }
 
 /// The data files an earlier install placed stay listed (this install's copy of a path wins),
@@ -168,7 +138,7 @@ pub(crate) fn record_saved(record: &Record) {
 }
 
 fn process_alive(pid: u32) -> bool {
-    pid != std::process::id() && Path::new(&format!("/proc/{pid}")).exists()
+    pid != std::process::id() && crate::platform::process::is_alive(pid)
 }
 
 /// At launch: removes each data folder under `root` that an install left unrecorded when its
@@ -401,7 +371,7 @@ fn merge_tree(
             }
             let tmp = temp_sibling(&target);
             std::fs::copy(entry.path(), &tmp)?;
-            std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755))?;
+            set_executable(&tmp)?;
             std::fs::rename(&tmp, &target)?;
             placed.push(rel);
         }

@@ -137,7 +137,7 @@ fn a_saved_record_takes_over_from_the_data_folder_marker() {
 fn the_uninstall_message_names_what_was_kept() {
     use crate::web_catalog::install::KeptFolder;
     let home = crate::web_catalog::install::plugin_home(
-        crate::web_catalog::install::passwd_home(),
+        crate::platform::fs::passwd_home(),
         dirs::home_dir(),
     )
     .unwrap();

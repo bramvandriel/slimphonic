@@ -22,13 +22,14 @@
 use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::io::Read;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
+
+use crate::platform::os::Os;
 
 /// Entries past this are ignored by every listing parser; callers refuse such archives.
 /// Real releases are big: Cardinal 26.02 lists 57 220 members, DPF-Plugins 1.7 lists 17 193,
@@ -104,14 +105,23 @@ pub(crate) fn which(tool: Tool) -> Option<PathBuf> {
 }
 
 fn which_in(tool: Tool, path: &OsStr) -> Option<PathBuf> {
+    let names = candidate_names(Os::CURRENT, tool.program());
     std::env::split_paths(path)
         .filter(|dir| dir.is_absolute())
-        .map(|dir| dir.join(tool.program()))
-        .find(|candidate| {
-            std::fs::metadata(candidate)
-                .map(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
-                .unwrap_or(false)
-        })
+        .flat_map(|dir| names.iter().map(move |name| dir.join(name)))
+        .find(|candidate| crate::platform::fs::is_executable(candidate))
+}
+
+/// The file names a program may go by in a `PATH` folder, best first. Windows lists the
+/// common `PATHEXT` entries rather than reading the environment.
+pub(crate) fn candidate_names(os: Os, program: &str) -> Vec<String> {
+    match os {
+        Os::Linux | Os::MacOs => vec![program.to_string()],
+        Os::Windows => ["exe", "cmd", "bat"]
+            .iter()
+            .map(|ext| format!("{program}.{ext}"))
+            .collect(),
+    }
 }
 
 /// Which of the tools are installed, so the UI can say "needs the 7z tool".

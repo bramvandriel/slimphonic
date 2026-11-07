@@ -10,6 +10,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use super::tools::*;
+use crate::platform::os::Os;
 
 static NEXT_DIR: AtomicUsize = AtomicUsize::new(0);
 
@@ -1034,4 +1035,14 @@ fn pkexec_runs_the_script_through_sh_as_one_argument() {
     assert_eq!(argv(&inv), ["/bin/sh", "-c", "echo a; echo b"]);
     assert_eq!(inv.tool.program(), "pkexec");
     assert!(!Tool::ALL.contains(&Tool::Pkexec), "not a catalogue tool");
+}
+
+#[test]
+fn candidate_names_for_the_three_systems() {
+    assert_eq!(candidate_names(Os::Linux, "tar"), ["tar"]);
+    assert_eq!(candidate_names(Os::MacOs, "tar"), ["tar"]);
+    assert_eq!(
+        candidate_names(Os::Windows, "7z"),
+        ["7z.exe", "7z.cmd", "7z.bat"]
+    );
 }

@@ -10,10 +10,8 @@
 //! (u-he's), where the user's own files live too, is `data_folder.rs`'s.
 
 use std::collections::HashMap;
-use std::ffi::{CString, OsStr, OsString};
+use std::ffi::{OsStr, OsString};
 use std::fmt;
-use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -23,7 +21,9 @@ use super::download::{self, Download};
 use super::manifest::{Catalog, Entry, Install, InstallKind, InstallTo, Validated};
 use super::probe::{self, ProbeResult};
 use super::tools::{self, Tool, ToolCtx};
+use crate::platform::fs::{exchange, free_bytes, set_executable};
 use crate::platform::os::Os;
+use crate::platform::process;
 use crate::plugin_format::{PluginFormat, StagedLibrary};
 
 use super::data_folder::{
@@ -31,7 +31,7 @@ use super::data_folder::{
     DataMarker,
 };
 pub(crate) use super::data_folder::{
-    data_root, data_roots, passwd_home, plugin_home, record_saved, sweep_orphaned_data, KeptFolder,
+    data_root, data_roots, plugin_home, record_saved, sweep_orphaned_data, KeptFolder,
 };
 pub(crate) use crate::settings::{DataFile, Record};
 
@@ -142,7 +142,8 @@ pub(crate) struct PlanEnv {
     pub xdg_data_dir: Result<PathBuf, String>,
     /// `<data dir>/slimphonic/web`.
     pub cache_dir: PathBuf,
-    pub glibc: String,
+    /// `None` where there is no glibc to ask; an unknown version never blocks a build.
+    pub glibc: Option<String>,
     pub missing_tools: Vec<Tool>,
     pub free_bytes: fn(&Path) -> u64,
     /// A `$PATH` for the tools, replacing the real one (tests put fakes there).
@@ -174,36 +175,12 @@ impl PlanEnv {
                 .ok_or(Refusal::NoDataDir)?
                 .join("slimphonic")
                 .join("web"),
-            glibc: system_glibc(),
+            glibc: crate::platform::fs::libc_version(),
             missing_tools: tools::available().missing(),
             free_bytes,
             tool_path: None,
         })
     }
-}
-
-pub(crate) fn system_glibc() -> String {
-    // SAFETY: returns a static NUL-terminated string.
-    unsafe { std::ffi::CStr::from_ptr(libc::gnu_get_libc_version()) }
-        .to_string_lossy()
-        .into_owned()
-}
-
-/// Free bytes for an unprivileged user on the file system holding `path` (or its nearest
-/// existing parent); `u64::MAX` when it cannot be asked, so a failed query never blocks.
-pub(crate) fn free_bytes(path: &Path) -> u64 {
-    let Some(existing) = path.ancestors().find(|p| p.exists()) else {
-        return u64::MAX;
-    };
-    let Ok(c_path) = CString::new(existing.as_os_str().as_bytes()) else {
-        return u64::MAX;
-    };
-    // SAFETY: `c_path` is a valid C string and `stat` a valid out-pointer.
-    let mut stat: libc::statvfs = unsafe { std::mem::zeroed() };
-    if unsafe { libc::statvfs(c_path.as_ptr(), &mut stat) } != 0 {
-        return u64::MAX;
-    }
-    (stat.f_bavail as u64).saturating_mul(stat.f_frsize as u64)
 }
 
 /// `"2.31"` is older than `"2.35"`; non-numeric parts count as 0.
@@ -244,10 +221,10 @@ pub(crate) fn plan_install_in(
     }
     let format = PluginFormat::chosen_for(entry).ok_or(Refusal::NoFormat)?;
     if let Some(needs) = &install.min_glibc {
-        if glibc_older(&env.glibc, needs) {
+        if let Some(have) = env.glibc.as_deref().filter(|have| glibc_older(have, needs)) {
             return Err(Refusal::GlibcTooOld {
                 needs: needs.clone(),
-                have: env.glibc.clone(),
+                have: have.to_string(),
             });
         }
     }
@@ -322,9 +299,8 @@ impl LockFile {
                     let pid: Option<u32> = std::fs::read_to_string(&path)
                         .ok()
                         .and_then(|t| t.trim().parse().ok());
-                    let alive = pid.is_some_and(|p| {
-                        p == std::process::id() || Path::new(&format!("/proc/{p}")).exists()
-                    });
+                    let alive =
+                        pid.is_some_and(|p| p == std::process::id() || process::is_alive(p));
                     if alive {
                         return Err(format!("{name} is already being installed"));
                     }
@@ -789,14 +765,21 @@ fn place(p: &Placement) -> std::io::Result<()> {
         if p.is_dir {
             copy_tree(&p.from, &tmp)?;
             if std::fs::symlink_metadata(&p.to).is_ok() {
-                exchange(&tmp, &p.to)?;
-                remove_path(&tmp)
+                // Only the stub (no atomic swap) reports Unsupported; Linux's failures stay errors.
+                match exchange(&tmp, &p.to) {
+                    Ok(()) => remove_path(&tmp),
+                    Err(e) if e.kind() == std::io::ErrorKind::Unsupported => {
+                        remove_path(&p.to)?;
+                        std::fs::rename(&tmp, &p.to)
+                    }
+                    Err(e) => Err(e),
+                }
             } else {
                 std::fs::rename(&tmp, &p.to)
             }
         } else {
             std::fs::copy(&p.from, &tmp)?;
-            std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755))?;
+            set_executable(&tmp)?;
             std::fs::rename(&tmp, &p.to)
         }
     })();
@@ -816,31 +799,10 @@ pub(super) fn copy_tree(from: &Path, to: &Path) -> std::io::Result<()> {
             copy_tree(&entry.path(), &target)?;
         } else if kind.is_file() {
             std::fs::copy(entry.path(), &target)?;
-            std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o755))?;
+            set_executable(&target)?;
         }
     }
     Ok(())
-}
-
-/// Atomically swaps two paths.
-fn exchange(a: &Path, b: &Path) -> std::io::Result<()> {
-    let c = |p: &Path| CString::new(p.as_os_str().as_bytes()).map_err(std::io::Error::other);
-    let (a, b) = (c(a)?, c(b)?);
-    // SAFETY: both are valid NUL-terminated paths.
-    let rc = unsafe {
-        libc::renameat2(
-            libc::AT_FDCWD,
-            a.as_ptr(),
-            libc::AT_FDCWD,
-            b.as_ptr(),
-            libc::RENAME_EXCHANGE,
-        )
-    };
-    if rc == 0 {
-        Ok(())
-    } else {
-        Err(std::io::Error::last_os_error())
-    }
 }
 
 /// Removes a file, link or directory tree; a missing path is fine.
@@ -1039,7 +1001,7 @@ pub(crate) fn sweep_leftovers(target_dirs: &[PathBuf]) {
             let Some(pid) = leftover_pid(&name) else {
                 continue;
             };
-            let alive = pid != std::process::id() && Path::new(&format!("/proc/{pid}")).exists();
+            let alive = pid != std::process::id() && process::is_alive(pid);
             if !alive {
                 let _ = remove_path(&entry.path());
             }

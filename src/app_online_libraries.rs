@@ -454,7 +454,7 @@ impl OnlineLibraries {
             libraries: self.settings.clone(),
         });
         let json = serde_json::to_string(&args).expect("serializes");
-        let exe = crate::web_catalog::probe::own_executable()
+        let exe = crate::platform::process::own_executable()
             .map_err(|e| format!("cannot find Slimphonic's own executable: {e}"))?;
         let mut process = tools::spawn_long_lived(&exe, &[], &[(CHILD_ENV, OsStr::new(&json))])
             .map_err(|e| format!("cannot start the web view: {e}"))?;
@@ -955,7 +955,7 @@ fn check_libs() -> Result<String, String> {
     if cfg!(test) {
         return Err("no web view under cargo test".into());
     }
-    let exe = crate::web_catalog::probe::own_executable().map_err(|e| e.to_string())?;
+    let exe = crate::platform::process::own_executable().map_err(|e| e.to_string())?;
     let json = serde_json::to_string(&ChildArgs::CheckLibs).expect("serializes");
     let invocation = tools::Invocation::for_program(exe, Vec::<&str>::new())
         .env(CHILD_ENV, OsStr::new(&json))

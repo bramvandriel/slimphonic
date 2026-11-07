@@ -1,0 +1,213 @@
+//! The file-system calls the web catalogue's installs need that differ per OS: mode bits, free
+//! space, an atomic swap of two paths and the passwd home. Linux arms hold the code that used
+//! to sit in `web_catalog`; the stubs are proven by `scripts/ritual.sh --windows-check` only.
+
+use std::io;
+use std::path::{Path, PathBuf};
+
+/// Marks a placed file runnable (`rwxr-xr-x`).
+#[cfg(target_os = "linux")]
+pub(crate) fn set_executable(path: &Path) -> io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755))
+}
+
+/// There are no mode bits on Windows.
+// WINDOWS: nothing to do; a file runs by its extension.
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn set_executable(_path: &Path) -> io::Result<()> {
+    Ok(())
+}
+
+/// A regular file with an execute bit set.
+#[cfg(target_os = "linux")]
+pub(crate) fn is_executable(path: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::metadata(path)
+        .map(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+        .unwrap_or(false)
+}
+
+/// Any regular file.
+// WINDOWS: PATHEXT decides, see `candidate_names` in `web_catalog/tools.rs`.
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn is_executable(path: &Path) -> bool {
+    path.is_file()
+}
+
+/// Free bytes for an unprivileged user on the file system holding `path` (or its nearest
+/// existing parent); `u64::MAX` when it cannot be asked, so a failed query never blocks.
+#[cfg(target_os = "linux")]
+pub(crate) fn free_bytes(path: &Path) -> u64 {
+    use std::os::unix::ffi::OsStrExt;
+    let Some(existing) = path.ancestors().find(|p| p.exists()) else {
+        return u64::MAX;
+    };
+    let Ok(c_path) = std::ffi::CString::new(existing.as_os_str().as_bytes()) else {
+        return u64::MAX;
+    };
+    // SAFETY: `c_path` is a valid C string and `stat` a valid out-pointer.
+    let mut stat: libc::statvfs = unsafe { std::mem::zeroed() };
+    if unsafe { libc::statvfs(c_path.as_ptr(), &mut stat) } != 0 {
+        return u64::MAX;
+    }
+    (stat.f_bavail as u64).saturating_mul(stat.f_frsize as u64)
+}
+
+/// Never blocks an install.
+// WINDOWS: `GetDiskFreeSpaceExW` (the caller's available bytes).
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn free_bytes(_path: &Path) -> u64 {
+    u64::MAX
+}
+
+/// Atomically swaps two paths.
+#[cfg(target_os = "linux")]
+pub(crate) fn exchange(a: &Path, b: &Path) -> io::Result<()> {
+    use std::os::unix::ffi::OsStrExt;
+    let c = |p: &Path| std::ffi::CString::new(p.as_os_str().as_bytes()).map_err(io::Error::other);
+    let (a, b) = (c(a)?, c(b)?);
+    // SAFETY: both are valid NUL-terminated paths.
+    let rc = unsafe {
+        libc::renameat2(
+            libc::AT_FDCWD,
+            a.as_ptr(),
+            libc::AT_FDCWD,
+            b.as_ptr(),
+            libc::RENAME_EXCHANGE,
+        )
+    };
+    if rc == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
+/// The caller falls back to remove + rename.
+// WINDOWS: `ReplaceFileW` or a `MoveFileExW` pair through a scratch name.
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn exchange(_a: &Path, _b: &Path) -> io::Result<()> {
+    Err(io::ErrorKind::Unsupported.into())
+}
+
+/// This user's home directory from the passwd entry (`getpwuid_r`), not `$HOME`.
+#[cfg(target_os = "linux")]
+pub(crate) fn passwd_home() -> Option<PathBuf> {
+    use std::os::unix::ffi::OsStrExt;
+    let mut buf = vec![0u8; 4096];
+    loop {
+        // SAFETY: `passwd` is plain data the call fills; `buf` outlives every pointer into it.
+        let mut pwd: libc::passwd = unsafe { std::mem::zeroed() };
+        let mut result: *mut libc::passwd = std::ptr::null_mut();
+        let rc = unsafe {
+            libc::getpwuid_r(
+                libc::getuid(),
+                &mut pwd,
+                buf.as_mut_ptr().cast(),
+                buf.len(),
+                &mut result,
+            )
+        };
+        if rc == libc::ERANGE && buf.len() < 1 << 20 {
+            buf.resize(buf.len() * 2, 0);
+            continue;
+        }
+        if rc != 0 || result.is_null() || pwd.pw_dir.is_null() {
+            return None;
+        }
+        // SAFETY: on success `pw_dir` points at a NUL-terminated string inside `buf`.
+        let dir = unsafe { std::ffi::CStr::from_ptr(pwd.pw_dir) }.to_bytes();
+        return (!dir.is_empty()).then(|| PathBuf::from(std::ffi::OsStr::from_bytes(dir)));
+    }
+}
+
+/// No passwd entry.
+// WINDOWS: none; `dirs::home_dir` already serves.
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn passwd_home() -> Option<PathBuf> {
+    None
+}
+
+/// The C library's version string (`"2.39"`), the question a build's `min_glibc` asks.
+#[cfg(target_os = "linux")]
+pub(crate) fn libc_version() -> Option<String> {
+    // SAFETY: returns a static NUL-terminated string.
+    let v = unsafe { std::ffi::CStr::from_ptr(libc::gnu_get_libc_version()) };
+    Some(v.to_string_lossy().into_owned())
+}
+
+/// Not glibc.
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn libc_version() -> Option<String> {
+    None
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    struct Dir(PathBuf);
+    impl Dir {
+        fn new(name: &str) -> Dir {
+            let p = std::env::temp_dir().join(format!("slim_fs_{name}_{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&p);
+            std::fs::create_dir_all(&p).unwrap();
+            Dir(p)
+        }
+    }
+    impl Drop for Dir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn set_executable_sets_the_bits() {
+        let d = Dir::new("setexec");
+        let f = d.0.join("f");
+        std::fs::write(&f, "x").unwrap();
+        set_executable(&f).unwrap();
+        assert_eq!(
+            std::fs::metadata(&f).unwrap().permissions().mode() & 0o777,
+            0o755
+        );
+    }
+
+    #[test]
+    fn is_executable_needs_a_mode_bit() {
+        let d = Dir::new("isexec");
+        let f = d.0.join("f");
+        std::fs::write(&f, "x").unwrap();
+        std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(!is_executable(&f));
+        set_executable(&f).unwrap();
+        assert!(is_executable(&f));
+        assert!(!is_executable(&d.0), "a folder is not an executable");
+        assert!(!is_executable(&d.0.join("missing")));
+    }
+
+    #[test]
+    fn exchange_swaps_two_files() {
+        let d = Dir::new("exchange");
+        let (a, b) = (d.0.join("a"), d.0.join("b"));
+        std::fs::write(&a, "one").unwrap();
+        std::fs::write(&b, "two").unwrap();
+        exchange(&a, &b).unwrap();
+        assert_eq!(std::fs::read_to_string(&a).unwrap(), "two");
+        assert_eq!(std::fs::read_to_string(&b).unwrap(), "one");
+    }
+
+    #[test]
+    fn free_bytes_of_the_temp_dir_is_positive() {
+        assert!(free_bytes(&std::env::temp_dir()) > 0);
+        assert!(free_bytes(&std::env::temp_dir().join("not/yet/there")) > 0);
+    }
+
+    #[test]
+    fn the_libc_version_is_numeric() {
+        let v = libc_version().unwrap();
+        assert!(v.starts_with(|c: char| c.is_ascii_digit()), "{v}");
+    }
+}

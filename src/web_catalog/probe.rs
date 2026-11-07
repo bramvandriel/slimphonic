@@ -149,20 +149,9 @@ fn child_args() -> Vec<&'static str> {
     }
 }
 
-/// The binary to re-execute. `/proc/self/exe` stays runnable after a rebuild has replaced
-/// the file on disk (`current_exe()` then names "<path> (deleted)", and the spawn fails
-/// with ENOENT: seen live while the app ran from a checkout being rebuilt).
-pub(crate) fn own_executable() -> std::io::Result<PathBuf> {
-    let proc_exe = Path::new("/proc/self/exe");
-    if proc_exe.exists() {
-        return Ok(proc_exe.to_path_buf());
-    }
-    std::env::current_exe()
-}
-
 /// Checks `path` in a child process.
 pub(crate) fn probe(path: &Path) -> ProbeResult {
-    let exe = match own_executable() {
+    let exe = match crate::platform::process::own_executable() {
         Ok(exe) => exe,
         Err(e) => return ProbeResult::Unusable(format!("cannot find own executable: {e}")),
     };
@@ -172,12 +161,10 @@ pub(crate) fn probe(path: &Path) -> ProbeResult {
     invocation.stdout_cap = STDOUT_CAP;
     match tools::run_raw(invocation) {
         Ok(out) if out.status.success() => parse_child_output(&out.stdout),
-        Ok(out) => {
-            use std::os::unix::process::ExitStatusExt;
-            ProbeResult::Crashed {
-                signal_or_code: out.status.signal().or(out.status.code()),
-            }
-        }
+        Ok(out) => ProbeResult::Crashed {
+            signal_or_code: crate::platform::process::exit_signal(&out.status)
+                .or(out.status.code()),
+        },
         Err(ToolError::Timeout(_)) => ProbeResult::TimedOut,
         Err(e) => ProbeResult::Unusable(e.to_string()),
     }
@@ -458,15 +445,5 @@ mod probed_json_tests {
     fn an_unknown_extension_names_the_ones_it_knows() {
         let why = load_plugins(Path::new("/x/plugin.lv2")).unwrap_err();
         assert_eq!(why, "not a .clap, .vst3 or .so file");
-    }
-}
-
-#[cfg(test)]
-mod own_executable_tests {
-    #[test]
-    fn on_linux_the_probe_re_executes_through_proc_self_exe() {
-        let exe = super::own_executable().unwrap();
-        assert_eq!(exe, std::path::Path::new("/proc/self/exe"));
-        assert!(std::fs::metadata(&exe).is_ok());
     }
 }

@@ -19,6 +19,7 @@ use super::install::*;
 use super::manifest::{self, Catalog, Validated, GITHUB_ASSET_HOSTS, VENDOR_ASSET_HOSTS};
 use super::tools::{self, Invocation, Tool, ToolCtx};
 use super::tools_tests::{FakeTools, TempDir};
+use crate::platform::fs::passwd_home;
 use crate::plugin_format::PluginFormat;
 
 const URL: &str = "https://github.com/a/b/releases/download/1/fake.tar.gz";
@@ -146,7 +147,7 @@ impl Rig {
             uhe_dir: Ok(self.data.clone()),
             xdg_data_dir: Ok(self.data.clone()),
             cache_dir: self.cache.clone(),
-            glibc: "2.39".into(),
+            glibc: Some("2.39".into()),
             missing_tools: Vec::new(),
             free_bytes: |_| u64::MAX,
             tool_path: Some(self.fakes.path_env()),
@@ -765,12 +766,6 @@ fn an_unknown_id_is_refused() {
     let catalog = rig.catalog(|_| {});
     let err = plan_install_in(&rig.env(), &catalog, "nope", &[], &HashMap::new());
     assert_eq!(err.unwrap_err(), Refusal::UnknownEntry);
-}
-
-#[test]
-fn the_real_free_space_query_answers() {
-    assert!(free_bytes(&std::env::temp_dir()) > 0);
-    assert!(free_bytes(&std::env::temp_dir().join("not/yet/there")) > 0);
 }
 
 // ---- a data folder (u-he) -------------------------------------------------------------

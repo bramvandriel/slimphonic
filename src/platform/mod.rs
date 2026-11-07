@@ -5,9 +5,11 @@
 pub(crate) mod clock;
 pub(crate) mod cpu;
 pub(crate) mod dylib;
+pub(crate) mod fs;
 pub(crate) mod memory;
 pub(crate) mod os;
 pub(crate) mod pressure;
+pub(crate) mod process;
 pub(crate) mod rt;
 pub(crate) mod sleep;
 pub(crate) mod stdout;
@@ -55,6 +57,7 @@ mod tests {
             "zb".to_string() + "us",
             format!("{}_", "RLIMIT"),
             format!("/{}/", "proc"),
+            format!("\"/{}", "proc"),
             format!("/{}/", "sys"),
             format!("{}::", "libloading::os"),
         ];
@@ -71,6 +74,10 @@ mod tests {
             src.join("vst3_host/module.rs"),
             src.join("ladspa.rs"),
             src.join("sndfile.rs"),
+            src.join("web_catalog/install.rs"),
+            src.join("web_catalog/data_folder.rs"),
+            src.join("web_catalog/tools.rs"),
+            src.join("web_catalog/probe.rs"),
         ];
         rust_files(&src.join("audio"), &mut files);
         assert!(files.len() > 5, "found the audio directory");
