@@ -6,8 +6,7 @@
 //! host-side from the tapped output. No sidechain port.
 //!
 //! Rebuild after editing:
-//!   cargo build --release
-//!   cp target/release/libslimphonic_limiter.so limiter.clap.tmp && mv limiter.clap.tmp limiter.clap
+//!   scripts/ritual.sh rebuild-clap limiter
 //!
 //! Every parameter is a plain atomic read fresh each block; the dither
 //! PRNG state is per instance, audio thread only. Main-thread callbacks

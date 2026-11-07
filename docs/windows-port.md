@@ -3,7 +3,8 @@
 Where a Claude Code session on Windows starts. The Linux side prepared the seams (plan
 `plans/20261107.WindowsPrework.md`, local to the Linux checkout; its record is in
 `docs/design-notes.md`); this file says what exists, what Windows fills in, and in what order.
-Rows and sections are added by the prework units as they land.
+The prework is complete (W0..W7, 2026-11-07): `scripts/ritual.sh --windows-check` reports zero
+errors and zero (non-dead-code) warnings and fails on either.
 
 ## Decisions (Bram, 2026-11-07)
 
@@ -37,34 +38,72 @@ Rows and sections are added by the prework units as they land.
 |---|---|---|---|
 | `platform/rt` | `SCHED_FIFO`, RealtimeKit, `RLIMIT_RTTIME`, PipeWire raise (`platform/rt/linux.rs`) | a stub today; MMCSS thread priority | none on Windows; the cross-check compiles the stub |
 | `platform/clock` | `clock_gettime(CLOCK_MONOTONIC)` | nothing: the `Instant` arm already serves | `src/platform/mod.rs` audits |
-| `audio_backend` | cpal (ALSA) and JACK; `NoInputs` when no capture exists | a WASAPI-backed cpal device, capture input, device names | `audio_backend::fake` |
-| `embedded_gui` non-Linux arm | X11 embedding | an HWND child window per plugin GUI | none yet |
-| `fd_waker`'s `mod imp` | `poll` on an eventfd/pipe | an event or socket based waker | the Linux arm's tests |
-| `sndfile.rs` | dlopen of `libsndfile.so.1` | the DLL name and search path | none on Windows |
+| `audio_backend` (`mod.rs`, `cpal.rs`, `jack/`, `no_inputs.rs`, `pulse_input.rs`, `pulse_volume.rs`) | cpal (ALSA) and JACK (cfg-gated Linux, `default_backend` pushes it only there); libpulse capture and volume; `NoInputs` when no capture exists | a WASAPI-backed cpal device, capture input, device names | `audio_backend::fake` |
+| `embedded_gui` non-Linux arm (`embedded_gui.rs`, `clap_host/gui.rs`, `vst3_host`) | X11 embedding | an HWND child window per plugin GUI | none yet |
+| `fd_waker`'s `mod imp` | `epoll` on the fds the GUI watches (the one OS arm left outside `platform/`; moving it there is a follow-up) | an event or socket based waker; the non-Linux arm compiles and wakes nothing | the Linux arm's tests |
+| `sndfile.rs` | dlopen of `libsndfile.so.1` through `platform::dylib` | the DLL name and search path (`file_names` has the per-OS table); without it only WAV is offered | none on Windows |
 | `platform::dylib` | `dlopen` with `RTLD_NOW\|RTLD_LOCAL`; the VST3 `ModuleEntry` raw handle | `LoadLibraryExW`; `InitDll` | `platform::dylib` `file_names`, every plugin-loading test |
 | `platform::fd` | `poll(…, 0)` on the GUI thread, `POLL*` mapping | nothing: fd support is not offered on Windows; a plugin asking for `posix_fd_support` gets no extension | the run loop's tests |
 | `platform::fs` | `chmod 755`, `is_file` + mode bit, `statvfs`, `renameat2(RENAME_EXCHANGE)`, `getpwuid_r`, `gnu_get_libc_version` | no mode bits (no-op); `PATHEXT` via `candidate_names`; `GetDiskFreeSpaceExW`; `ReplaceFileW` or a `MoveFileExW` pair (`place` falls back to remove + rename on `Unsupported`); none (`dirs::home_dir` serves); none (an unknown glibc never blocks) | `platform::fs` tests, `web_catalog` install tests |
 | `platform::process` | `/proc/<pid>` exists; `ExitStatusExt::signal`; `/proc/self/exe` | `OpenProcess` + `GetExitCodeProcess` (stub says "alive"); none; `current_exe` | `platform::process` tests, `tools::candidate_names` test |
+| `platform::{cpu,memory,pressure}` | sysfs core topology, `/proc/self/statm`, `/proc/pressure/cpu` | half the logical CPUs; no memory reading; no pressure reading (all `None`): `GetLogicalProcessorInformationEx`, `GetProcessMemoryInfo` only if wanted | `platform::cpu`, `memory`, `pressure` tests |
+| `platform::stdout` | the process's stdout moved onto a pipe, local calendar time (`localtime_r`) | a stub today; a pipe redirect (`SetStdHandle`) and the local time | `platform::stdout` tests |
 | `platform/os` | `Os::CURRENT`, `target_folder`, `Display` | nothing; the per-OS tables key on it | `platform::os` tests |
 | Plugin search roots (`clap_host/scan.rs` `system_roots`, `vst3_host/scan.rs` `default_roots`, `ladspa.rs` `search_paths_for`) | the Linux folders; macOS `Library/Audio/Plug-Ins` filled in; LADSPA Linux only | confirm `%COMMONPROGRAMFILES%\CLAP`/`VST3` and `%LOCALAPPDATA%\Programs\Common\CLAP`/`VST3` (written from memory) | `roots_for_the_three_systems` in each file |
 | VST3 bundle binary (`plugin_library::bundle_binary`) | `Contents/x86_64-linux`, `.so` | confirm `Contents/x86_64-win`, `.vst3` (from memory) | `bundle_binary_per_os`, `the_vst3_bundle_subdir_is_one_literal` |
 | Online libraries (`online_libraries/child/mod.rs`) | the WebKitGTK child (`ffi`, `view`, `bench`, `check` gated to Linux) | a WebView2 child; until then `child::run` answers every command with `NOT_AVAILABLE` ("Online libraries are not available on this system yet"), which `check_libs` reports and the tab greys its rows with | `the_non_linux_child_answers_check_libs_with_not_available`; the cross-check compiles the stub |
 | LADSPA (`plugin_format::formats`) | `[LADSPA, CLAP, VST3]` | `[CLAP, VST3]`: LADSPA stays absent (decision 3); a LADSPA key in a loaded project is an unlisted prefix | `the_registry_lists_ladspa_on_linux_only`, `a_ladspa_key_off_linux_is_an_error_naming_the_format` |
 | Web plugin catalogue (`web_catalog::available_on`) | `catalog/linux.json`, the "From web" rows, the Manage plugins button | absent until a `windows.json` exists (decision 5) | `the_catalogue_is_available_on_linux_only`, `no_from_web_section_and_no_manage_button_off_linux` |
+| `web_catalog/tools.rs` | `curl`, `tar`, `unzip`, `ar`, `7z` by argv, found on `PATH` through the per-OS `candidate_names` | `.exe` and `PATHEXT`; Windows 10+ ships `curl` and `tar` only | `tools::candidate_names` test |
 | `platform::sleep` | `clock_nanosleep` + `prctl` | high-resolution waitable timer + `timeBeginPeriod` | `platform::sleep` tests, `midi_sync` timing tests |
+
+## Every `// WINDOWS:` marker
+
+Each stub arm and each table cell the Windows session fills in carries a `// WINDOWS:` comment
+(`grep -rn 'WINDOWS:' src`). `every_windows_marker_is_in_the_handbook` (`src/source_audit.rs`)
+fails when a file has a marker and this section does not name the file. In the order of the
+first day:
+
+| File | Item | What to do |
+|---|---|---|
+| `platform/sleep.rs` | `set_timer_slack_ns` | `timeBeginPeriod(1)` for the process-wide timer resolution |
+| `platform/sleep.rs` | `until_monotonic_ns` | `CreateWaitableTimerExW(CREATE_WAITABLE_TIMER_HIGH_RESOLUTION)` with `SetWaitableTimerEx` and `WaitForSingleObject` |
+| `platform/fd.rs` | `poll_ready` | nothing: no fd support; CLAP `posix_fd_support` and VST3 `IRunLoop` are not offered |
+| `platform/fs.rs` | `set_executable` | nothing: a file runs by its extension |
+| `platform/fs.rs` | `is_executable` | `PATHEXT` decides, see `candidate_names` in `web_catalog/tools.rs` |
+| `platform/fs.rs` | `free_bytes` | `GetDiskFreeSpaceExW` (the caller's available bytes) |
+| `platform/fs.rs` | `exchange` | `ReplaceFileW` or a `MoveFileExW` pair through a scratch name |
+| `platform/fs.rs` | `passwd_home` | none: `dirs::home_dir` already serves |
+| `platform/process.rs` | `is_alive` | `OpenProcess` + `GetExitCodeProcess` (`STILL_ACTIVE`) |
+| `platform/dylib.rs` | `open` (non-Linux arm) | `LoadLibraryExW` flags; lazy binding does not exist on Windows |
+| `platform/dylib.rs` | `this` (the `cfg(all(test, windows))` arm) | **verify first**: the one line of Windows code written from Linux and only cross-checked; the handle of the running executable for the in-process fake plugins |
+| `vst3_host/module.rs` | `open_and_enter` (non-Linux arm) | `InitDll`/`ExitDll` on the loaded module, no raw handle needed |
+| `plugin_format.rs` | `formats` | LADSPA stays absent (decision 3); nothing to fill in |
+| `web_catalog/mod.rs` | `available_on` | `windows.json` in the catalogue repo (decision 5) |
+| `online_libraries/child/mod.rs` | `NOT_AVAILABLE` | a WebView2 child, the first feature unit after audio |
+
+`platform/rt/stub.rs` and the non-Linux arms of `audio_backend`, `embedded_gui` and `fd_waker`
+carry no marker: they are the features themselves (MMCSS, WASAPI, HWND, an event waker).
 
 ## First day on Windows
 
 1. Install the MSVC toolchain (`rustup default stable-x86_64-pc-windows-msvc`) and the Visual
    Studio build tools.
-2. Build the bundled plugins for the target (decision 6) into `plugins/<crate>/x86_64-pc-windows-msvc/<name>.clap` (a renamed `.dll`; the code needs no path change, `plugin_library::bundled_clap` picks the folder).
-3. `cargo build`. Then `grep -rn "// WINDOWS:" src crates plugins`: each marker is a stub to fill.
-4. The order: sleep and poll first (the stubs everything waits on), then libraries (dlopen names),
-   folders (the `dirs` crate already answers them), then the features: the audio backend, HWND
-   plugin GUIs, WebView2 for the online libraries.
-5. Run `scripts/ritual.sh --windows-check` from Linux or CI after any shared change; the known
-   list `scripts/windows-check-known.txt` shows what is still open.
-6. `cargo test` builds; the Linux-only tests are gated `cfg(all(test, target_os = "linux"))`, listed by `grep -rn 'all(test, target_os' src`.
+2. Build the fifteen plugins for the target (decision 6) into
+   `plugins/<crate>/x86_64-pc-windows-msvc/<name>.clap` (a renamed `.dll`; the code needs no
+   path change, `plugin_library::bundled_clap` picks the folder).
+3. `cargo build`, then `cargo test`: the Linux-only tests are gated `cfg(all(test, target_os =
+   "linux"))`, listed by `grep -rn 'all(test, target_os' src`.
+4. Fill the markers (section above) in this order: sleep, fd, fs and process, dylib, rt (MMCSS,
+   in `platform/rt/stub.rs`), then the audio backend (WASAPI input and output, in the shape of
+   `audio_backend/jack/`: a backend file behind `AudioBackend`, pushed in `default_backend`), plugin
+   GUIs (an HWND child window in `embedded_gui.rs`), and last WebView2 for the online libraries.
+   Folders already work (`dirs`).
+5. The ritual's Windows variant: `scripts/ritual.sh` and `rebuild-clap` are bash; a PowerShell
+   script or a `cargo xtask` is the session's call. The smoke run plays out loud on the real
+   device; the two-backend smoke run has no JACK there. After any shared change run
+   `scripts/ritual.sh --windows-check` from Linux or CI: it fails on any error and on any
+   warning that is not dead code (the Windows session removes those as it fills the seams).
 
 ## Open questions for the Windows session
 
@@ -75,3 +114,6 @@ Rows and sections are added by the prework units as they land.
 - The smoke run there: it plays out loud on the real device.
 - Test builds use a `cfg!(test)` temporary root set before `main` through `.init_array`
   (`platform/test_tmp.rs`); Windows needs another way.
+- `fd_waker.rs`'s epoll arm still sits outside `platform/` (the tree-wide guard allows the file); a later unit may move it.
+- The catalogue's glibc facts (`gnu_get_libc_version`) answer `None` off Linux, so no plugin is held back by an unknown glibc.
+- `cargo check` for `x86_64-pc-windows-gnu` reports dead code (the Linux-only features are absent, so their helpers are unused); the check ignores "never used" warnings, and the list shrinks as the seams fill.

@@ -2297,3 +2297,23 @@ Added the same evening: a `manual-link` entry
   parameter on the Absolute-only path (+7 % of that phase, accepted by Bram); 65 adjusted
   targets in 23-28 us of a 53 us budget. Not built: modulation per note or travelling with a
   MIDI clip, dragging a modulator onto a knob, Add/Multiply on piano-roll lanes.
+- **20261107. Windows port prework** (`plans/20261107.WindowsPrework.md`, built 2026-11-07 in units
+  W0..W7). The ask (Bram): make the Windows port a matter of filling stubs, not of finding
+  Linux assumptions, without writing any Windows code from Linux. Decisions: (1) `x86_64-pc-windows-msvc`
+  for users, `-gnu` as the cross-check; (2) every seam has a Linux arm and a non-Linux stub that compiles and
+  answers an error, `None` or "not on this system", marked `// WINDOWS:`; (3) LADSPA absent on Windows;
+  (4) online libraries answer `NOT_AVAILABLE` until a WebView2 child exists; (5) the web catalogue absent
+  until a `windows.json`; (6) bundled `.clap` files in `plugins/<crate>/<target triple>/`; (7) the
+  cross-check runs on demand and in CI, not in the full ritual. Built: W0 `1173073b` (the ratchet:
+  `ritual --windows-check`, the known list, the CI job, `platform::Os`), W1 `487a7ceb` (`platform::sleep`),
+  W2a `6ad2a41a` (`platform::dylib`), W2b `c5672b55` (plugin search roots, VST3 bundle binary), W2c
+  `806127b8` (the fifteen `.clap` files move; `plugin_library::bundled_clap`), W3 `8363a2e4`
+  (`platform::{fs,process}`), W4 `cfe4d847` (`platform::fd`), W5 `d78a199d` (every Linux-only test gated),
+  W6 `05448352` (online libraries, LADSPA and the catalogue gated, each in one place), W7 (the check blocks on
+  warnings, the tree-wide OS-call guard, chapter 10, the handbook with its marker test, the plugin headers).
+  Two seam shapes: a per-OS table (a pure function of `platform::Os`, all three arms tested on Linux) and a
+  per-OS call (Linux arm byte for byte, a non-Linux stub proven by the cross-check only). The Windows session
+  starts with `docs/windows-port.md`: "First day on Windows" and the marker table. Known deviations: the
+  test-only Windows `platform::dylib::this()` arm is written from Linux and unverified (the first line to
+  check); `fd_waker`'s epoll arm stays outside `platform/` (the guard allows the file); the catalogue's glibc
+  facts answer `None` off Linux; the cross-check ignores dead-code warnings until the Windows arms exist.

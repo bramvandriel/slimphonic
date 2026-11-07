@@ -88,7 +88,9 @@ use crate::atomic_value::AtomicF32;
 use crate::effects::{Effect, EffectControl};
 use crate::instrument::{Instrument, TransportInfo};
 use crate::param_mirror::{InFlight, ParamEvent, ParamMirror};
-use crate::plugin_library::{open_library_eager, LeakedLibrary};
+#[cfg(target_os = "linux")]
+use crate::plugin_library::open_library_eager;
+use crate::plugin_library::LeakedLibrary;
 use vst3_abi::*;
 
 mod bus_layout;

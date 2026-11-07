@@ -20,8 +20,7 @@
 //!
 //! Rebuild after editing (never `cp` straight over the `.clap`: a running
 //! host has it mapped and dies with SIGBUS; a rename swaps it safely):
-//!   cargo build --release
-//!   cp target/release/libslimphonic_wummsgeber.so wummsgeber.clap.tmp && mv wummsgeber.clap.tmp wummsgeber.clap
+//!   scripts/ritual.sh rebuild-clap wummsgeber
 
 mod mini_curve;
 

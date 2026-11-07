@@ -4,8 +4,7 @@
 //! `com.slimphonic.dynamics.meter` (the high band's applied gain, signed: a boost is positive).
 //!
 //! Rebuild after editing:
-//!   cargo build --release
-//!   cp target/release/libslimphonic_transient_shaper.so transient_shaper.clap.tmp && mv transient_shaper.clap.tmp transient_shaper.clap
+//!   scripts/ritual.sh rebuild-clap transient_shaper
 //!
 //! Every parameter is a plain atomic read fresh each block; main-thread callbacks
 //! (`state_load`, `params.*`, `latency.get`) touch only atomics (see `Shared`).

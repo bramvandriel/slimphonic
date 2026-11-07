@@ -14,11 +14,14 @@ pub(crate) fn is_test_module_file(path: &Path) -> bool {
     let Ok(text) = std::fs::read_to_string(&parent) else {
         return false;
     };
-    let declaration = format!("mod {name};");
+    // `#[cfg(test)]` or `#[cfg(all(test, ..))]`, then `mod x;` with any visibility.
+    let declarations =
+        ["", "pub ", "pub(crate) ", "pub(super) "].map(|v| format!("{v}mod {name};"));
     let lines: Vec<&str> = text.lines().map(str::trim).collect();
-    let declared_for_tests = lines
-        .windows(2)
-        .any(|w| w[0] == "#[cfg(test)]" && w[1] == declaration);
+    let declared_for_tests = lines.windows(2).any(|w| {
+        (w[0] == "#[cfg(test)]" || w[0].starts_with("#[cfg(all(test,"))
+            && declarations.contains(&w[1].to_string())
+    });
     declared_for_tests || is_test_module_file(&parent)
 }
 
@@ -343,4 +346,49 @@ fn every_bundled_plugin_is_committed_for_this_target() {
         let path = crate::plugin_library::bundled_clap(dir, file);
         assert!(path.is_file(), "{} is not committed", path.display());
     }
+}
+
+/// Every file with a `// WINDOWS:` marker is named in the handbook's marker section, so the
+/// Windows session finds each stub from `docs/windows-port.md` alone.
+#[test]
+fn every_windows_marker_is_in_the_handbook() {
+    fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
+        for entry in std::fs::read_dir(dir).unwrap().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                walk(&path, out);
+            } else if path.extension().is_some_and(|e| e == "rs") {
+                out.push(path);
+            }
+        }
+    }
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let handbook = std::fs::read_to_string(root.join("docs/windows-port.md")).unwrap();
+    let section = handbook
+        .split("## Every `// WINDOWS:` marker")
+        .nth(1)
+        .and_then(|rest| rest.split("\n## ").next())
+        .expect("the handbook has a marker section");
+    let marker = format!("// {}:", "WINDOWS");
+    let src = root.join("src");
+    let mut files = Vec::new();
+    walk(&src, &mut files);
+    let mut found = 0;
+    for file in files {
+        let text = std::fs::read_to_string(&file).unwrap();
+        if !text.lines().any(|l| l.trim_start().starts_with(&marker)) {
+            continue;
+        }
+        found += 1;
+        let rel = file
+            .strip_prefix(&src)
+            .unwrap()
+            .to_string_lossy()
+            .replace('\\', "/");
+        assert!(
+            section.contains(&format!("`{rel}`")),
+            "{rel} has a marker the handbook omits"
+        );
+    }
+    assert!(found >= 8, "the markers were found ({found})");
 }

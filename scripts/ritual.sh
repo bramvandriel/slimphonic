@@ -14,7 +14,8 @@
 #                                          repeatable; add --app to run the app too
 #   scripts/ritual.sh --windows-check      cargo check --all-targets for x86_64-pc-windows-gnu
 #                                          (no build, no run); fails on a file with errors
-#                                          that scripts/windows-check-known.txt does not list;
+#                                          that scripts/windows-check-known.txt does not list
+#                                          (the list is empty) and on any warning;
 #                                          on demand and in CI, not in the full ritual
 #   scripts/ritual.sh rebuild-clap reverb  release-build a plugin and replace its
 #                                          committed .clap through X.clap.tmp + mv
@@ -110,7 +111,7 @@ fi
 
 # The ratchet: errors are tolerated only in the files the known list names.
 windows_check() {
-    local known="$REPO/scripts/windows-check-known.txt" out counts bad=0 file n
+    local known="$REPO/scripts/windows-check-known.txt" out counts bad=0 file n warnings
     out="$(cd "$REPO" && cargo check --quiet --all-targets --target x86_64-pc-windows-gnu 2>&1)"
     counts="$(grep -E '^error' -A3 <<<"$out" | grep -oE 'src/[a-z_/0-9]+\.rs' | sort | uniq -c)"
     echo "== windows-check: errors per file"
@@ -126,11 +127,20 @@ windows_check() {
         grep -qE "^ *[0-9]+ $file\$" <<<"$counts" \
             || echo "   $file: clear, remove it from the list"
     done < <(grep -vE '^\s*(#|$)' "$known")
+    # Warnings block too: an import only the Linux arm uses must be gated, not tolerated.
+    # Dead code is expected: the Linux-only features have no Windows arm yet, and the Windows
+    # session removes each "never used" as it fills a seam. Everything else blocks.
+    warnings="$(grep -E '^warning' <<<"$out" | grep -vE 'generated [0-9]+ warning|never (used|constructed|read)' || true)"
+    if [[ -n "$warnings" ]]; then
+        echo "!! warnings:"
+        echo "$warnings"
+        bad=1
+    fi
     if [[ $bad == 1 ]]; then
         echo "ritual: windows-check FAILED"
         exit 1
     fi
-    echo "ritual: windows-check OK (every erroring file is on the known list)"
+    echo "ritual: windows-check OK (no unlisted errors, no warnings)"
     exit 0
 }
 

@@ -11,6 +11,7 @@
 //! only raise a count no exit ever lowers.
 
 use super::*;
+#[cfg(target_os = "linux")]
 use crate::platform::dylib::Library;
 
 /// An opened, entered module: its library (never closed) and its factory (the module's own

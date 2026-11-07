@@ -8,8 +8,7 @@
 //! that do not include this one.
 //!
 //! Rebuild after editing:
-//!   cargo build --release
-//!   cp target/release/libslimphonic_test_probe.so test_probe.clap.tmp && mv test_probe.clap.tmp test_probe.clap
+//!   scripts/ritual.sh rebuild-clap test_probe
 //!
 //! What it declares: audio in 0 "Main" (stereo, main) and 1 "Sidechain",
 //! audio out 0 "Main" and 1 "Aux" (stereo each); one note input port; the

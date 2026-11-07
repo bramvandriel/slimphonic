@@ -3,8 +3,7 @@
 //! binary is committed, not built by the main `cargo build`.
 //!
 //! Rebuild after editing:
-//!   cargo build --release
-//!   cp target/release/libslimphonic_parametric_eq.so parametric_eq.clap.tmp && mv parametric_eq.clap.tmp parametric_eq.clap
+//!   scripts/ritual.sh rebuild-clap parametric_eq
 //!
 //! Whenever an active band's frequency crosses roughly a quarter of the
 //! session rate the whole cascade runs at 2x (`oversample.rs`); the

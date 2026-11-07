@@ -501,6 +501,7 @@ fn auto_order(candidates: usize) -> Vec<usize> {
 pub fn default_backend() -> Result<Box<dyn AudioBackend>, String> {
     let env = std::env::var("SLIMPHONIC_BACKEND").ok();
     let (mut policy, forced) = initial_policy(env.as_deref(), crate::settings::load_backend())?;
+    #[cfg_attr(not(target_os = "linux"), allow(unused_mut))]
     let mut candidates: Vec<Box<dyn AudioBackend>> = vec![Box::new(cpal::CpalBackend::new())];
     #[allow(unused_mut)]
     let mut unavailable: Vec<(&str, String)> = Vec::new();

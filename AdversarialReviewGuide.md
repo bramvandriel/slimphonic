@@ -687,26 +687,39 @@ possible is already in the code: one seam per OS-specific concern, a stub or an 
 elsewhere, feature code that never names the OS. This chapter is the inventory to check
 new work against, and the questions to ask of it.
 
-**What is Linux-only today, and behind which seam** (checked 2026-11-07, master `beaeea6c`; the Windows plan's first `cargo check` of 2026-11-06 counted 63 errors in 12 files):
+**What is Linux-only today, and behind which seam** (checked 2026-11-07, master `05448352`, after the Windows prework W0..W6; the cross-check of 2026-11-06 counted 63 errors in 12 files, today it counts none). The Windows column is `docs/windows-port.md`'s answer; the handbook has the rows in full and every `// WINDOWS:` marker.
 
-| Concern | Today | Seam | Windows / macOS would need |
+| Concern | Today | Seam | Windows answer |
 |---|---|---|---|
-| Plugin GUI embedding | X11 child windows and XEmbed (`x11rb`); CLAP `x11` window API, VST3 X11 platform type | `embedded_gui.rs`, `clap_host/gui.rs`, `vst3_host` | an HWND / NSView parent; CLAP `win32`/`cocoa`, VST3 `HWND`/`NSView` |
-| Audio output | `cpal` (ALSA, PipeWire's ALSA layer), builds everywhere; JACK (`pipewire-jack`'s `libjack.so.0`, dlopened by hand), Linux only | `audio_backend::AudioBackend`, `AutoBackend` | cpal's WASAPI / CoreAudio hosts (cpal is portable); ASIO or Core Audio duplex as a third backend |
-| Audio input | one libpulse capture per device (`libpulse-binding`, Linux-only dependency) under cpal; JACK capture ports delivered in the process callback | `audio_backend/pulse_input.rs`, `audio_backend/jack/input.rs`, `NoInputs` elsewhere | cpal input or WASAPI / CoreAudio capture; callback-delivered input (the JACK shape) for ASIO |
-| Real-time priority | `SCHED_FIFO` via `libc`, RealtimeKit over D-Bus (`zbus`), `pkexec` for the raise | `platform/rt/`, `rt_priority.rs`, `app_rt_raise.rs` | MMCSS (`AvSetMmThreadCharacteristics`); macOS time-constraint policy / audio workgroups |
-| CPU count, memory, CPU pressure | `/proc`, PSI | `platform/` (stubs elsewhere) | the OS's own counters |
-| Plugin main-thread run loop (timers and fd handlers) | `libc` file descriptors (CLAP `posix-fd-support`, VST3 `Linux::IRunLoop`) | `plugin_run_loop.rs` | a timer-only loop; no fd handlers |
-| Sending MIDI clock | an absolute `clock_nanosleep` and the thread's timer slack (`libc`) | `midi_sync/sender.rs` | a waitable timer or the OS's own high-resolution sleep |
-| Plugin install and data folders | `std::os::unix` file modes and names, `getpwuid_r` | `web_catalog/install.rs`, `web_catalog/data_folder.rs` | `std::fs` permissions on Windows; the user profile folder |
-| Waking the GUI on a file descriptor | `epoll` | `fd_waker.rs` | an event / kqueue, or a thread and a channel |
-| Online libraries' web view | WebKitGTK 4.1, `dlopen` in a child process | `online_libraries/child/` | WebView2 / WKWebView |
-| FLAC / MP3 / OGG export | `libsndfile.so.1` by `dlopen` | `sndfile.rs` | `sndfile.dll` / `libsndfile.dylib`, or a Rust encoder |
-| Downloads and archives | system `curl`, `tar`, `unzip`, `ar`, `7z` | `web_catalog/tools.rs` (the only `Command`) | Windows 10+ ships `curl` and `tar` only |
-| Plugin formats and folders | CLAP, VST3, LADSPA (Linux only) in Linux paths | `plugin_format.rs`, `plugin_library.rs` | each OS's CLAP / VST3 folders; no LADSPA |
-| The web catalogue | `catalog/linux.json` | `web_catalog/manifest.rs` | a catalogue per OS |
-| Own executable for child processes | `/proc/self/exe`, falling back to `current_exe` | `web_catalog/probe.rs` | the fallback already works |
+| Real-time priority | `SCHED_FIFO`, RealtimeKit over D-Bus (`zbus`), `RLIMIT_RTTIME`, `pkexec` | `platform::rt` (`linux.rs`, `stub.rs`), `rt_priority.rs`, `app_rt_raise.rs` | a stub; MMCSS (`AvSetMmThreadCharacteristics`) |
+| Monotonic clock | `clock_gettime(CLOCK_MONOTONIC)` | `platform::clock` | none: the `Instant` arm serves |
+| Sleeping to a deadline (MIDI clock sender) | `clock_nanosleep`, `prctl` timer slack | `platform::sleep` | high-resolution waitable timer, `timeBeginPeriod` |
+| Shared libraries | `dlopen` (`RTLD_NOW\|RTLD_LOCAL`), eager open, VST3 raw handle, per-OS file names | `platform::dylib` | `LoadLibraryExW`; `InitDll` |
+| Files and system facts | mode bits, `statvfs`, `renameat2` exchange, `getpwuid_r`, glibc version | `platform::fs` | no-ops, `GetDiskFreeSpaceExW`, `ReplaceFileW`, `None` |
+| Processes | `/proc/<pid>`, `ExitStatusExt::signal`, `/proc/self/exe` | `platform::process` | `OpenProcess`, none, `current_exe` |
+| Plugin run loop fds | `poll` with a zero timeout | `platform::fd`, `plugin_run_loop.rs` | not offered: no `posix_fd_support`, no `IRunLoop` |
+| CPU count, memory, CPU pressure, stdout redirect | sysfs, `/proc/self/statm`, PSI, `dup2` | `platform::{cpu,memory,pressure,stdout}` | stubs and guesses; the OS's own counters if wanted |
+| OS names for tables | `Os::CURRENT`, `target_folder` | `platform::os` | none: every per-OS table keys on it |
+| Audio output and input | cpal (ALSA, PipeWire's ALSA layer); JACK (`libjack.so.0` by hand, cfg-gated Linux); libpulse capture and volume; `NoInputs` elsewhere | `audio_backend/` (`AudioBackend`, `AutoBackend`, `jack/`, `pulse_input.rs`, `pulse_volume.rs`, `no_inputs.rs`) | cpal's WASAPI host plus a callback-delivered backend in the shape of `jack/` |
+| Plugin GUI embedding | X11 child windows and XEmbed (`x11rb`); CLAP `x11`, VST3 X11 platform type | `embedded_gui.rs`, `clap_host/gui.rs`, `vst3_host` | an HWND parent; CLAP `win32`, VST3 `HWND` |
+| Waking the GUI on a file descriptor | `epoll` (the one OS arm outside `platform/`) | `fd_waker.rs` (`mod imp`, non-Linux arm compiles and wakes nothing) | an event or a thread and a channel; moving it into `platform/` is a follow-up |
+| Online libraries' web view | WebKitGTK 4.1, `dlopen` in a child process | `online_libraries/child/` (`ffi`, `view`, `bench`, `check` gated; elsewhere `NOT_AVAILABLE`) | WebView2 |
+| The web catalogue | `catalog/linux.json`, the "From web" rows, Manage plugins | `web_catalog::available_on`, `web_catalog/manifest.rs` | absent until a `windows.json` exists |
+| Downloads and archives | system `curl`, `tar`, `unzip`, `ar`, `7z` | `web_catalog/tools.rs` (the only `Command`; `candidate_names` per OS) | `.exe` and `PATHEXT`; Windows 10+ ships `curl` and `tar` only |
+| Plugin formats and folders | CLAP, VST3, LADSPA in Linux paths; `Contents/x86_64-linux` | `plugin_format.rs`, `plugin_library.rs`, each `scan.rs`, `ladspa.rs` | each OS's CLAP / VST3 folders and bundle subdir; no LADSPA |
+| LADSPA | Linux only | `plugin_format::formats` | absent (decision 3) |
+| FLAC / MP3 / OGG export | `libsndfile.so.1` by `dlopen` | `sndfile.rs` through `platform::dylib` | `sndfile.dll`; without it only WAV |
+| Bundled plugin binaries | `plugins/<crate>/<target triple>/x.clap` | `plugin_library::bundled_clap` | add `x86_64-pc-windows-msvc/` |
 | Build target | `target-cpu=x86-64-v2` for `x86_64-unknown-linux-gnu` only | `.cargo/config.toml` | per-target flags; macOS is ARM (no x86 intrinsics are used today) |
+
+How it stays true: `scripts/ritual.sh --windows-check` (`cargo check --all-targets` for
+`x86_64-pc-windows-gnu`, on demand and in CI) fails on any error (the known list is empty) and on
+any warning but dead code, so a Linux-only call that slips into shared code stops the build of a
+foreign target. `only_platform_names_os_scheduling_calls` (`src/platform/mod.rs`) greps every
+`.rs` under `src/` for `libc::`, `std::os::{unix,fd,linux}`, `libloading::os::`, `"/proc`,
+`"/sys`, `"/tmp`, `Contents/x86_64-linux` and `.so"` in production lines; its allow-list (the
+seams plus eight named exceptions, each with a reason in the test) is where a new exception must
+be argued. `every_windows_marker_is_in_the_handbook` keeps `docs/windows-port.md` complete.
 
 Settings and data folders already go through `dirs` (`settings.rs`), and paths through
 `Path`/`join`; keep it that way.

@@ -3,8 +3,7 @@
 //! `crates/clap_abi`; the binary is committed.
 //!
 //! Rebuild after editing:
-//!   cargo build --release
-//!   cp target/release/libslimphonic_delay.so delay.clap.tmp && mv delay.clap.tmp delay.clap
+//!   scripts/ritual.sh rebuild-clap delay
 //!
 //! Free-ms or tempo-synced time per channel, independent feedback,
 //! Ping-Pong, low/high cut on the repeats, feedback saturation

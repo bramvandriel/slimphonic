@@ -86,8 +86,7 @@
 //! an undetuned modulator (which smears FM/AM into inharmonic beating).
 //!
 //! Rebuild after editing:
-//!   cargo build --release
-//!   cp target/release/libslimphonic_triadic_synth.so triadic_synth.clap.tmp && mv triadic_synth.clap.tmp triadic_synth.clap
+//!   scripts/ritual.sh rebuild-clap triadic_synth
 //!
 //! Real-time safety: every parameter is an atomic, copied into the audio
 //! state at the start of each block; `process` touches nothing else

@@ -6,8 +6,7 @@
 //! is the panel.
 //!
 //! Rebuild after editing:
-//!   cargo build --release
-//!   cp target/release/libslimphonic_saturation.so saturation.clap.tmp && mv saturation.clap.tmp saturation.clap
+//!   scripts/ritual.sh rebuild-clap saturation
 //!
 //! Every parameter is a plain atomic read fresh each block; the one
 //! allocation is switching Character (`dsp::ActiveCurve::switch_to`), a

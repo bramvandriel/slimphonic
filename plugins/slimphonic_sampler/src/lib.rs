@@ -5,8 +5,7 @@
 //! ABI structs come from `crates/clap_abi`.
 //!
 //! Rebuild after editing:
-//!   cargo build --release
-//!   cp target/release/libslimphonic_sampler.so sampler.clap.tmp && mv sampler.clap.tmp sampler.clap
+//!   scripts/ritual.sh rebuild-clap sampler
 //!
 //! Real-time safety: every parameter is a plain atomic read fresh each
 //! block. A new sample is decoded on the main thread (`state_load`) and

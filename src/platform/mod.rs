@@ -49,7 +49,43 @@ mod tests {
         }
     }
 
-    /// The audio and pool code reaches the OS only through `platform` (test modules excepted).
+    /// Files (or directories, ending in `/`) under `src/` allowed to name the OS, each with why.
+    /// Test modules are exempt everywhere (`production_lines`).
+    const ALLOWED: [(&str, &str); 9] = [
+        ("platform/", "the seams themselves"),
+        (
+            "fd_waker.rs",
+            "its epoll arm is cfg-gated Linux with a non-Linux arm; may move later",
+        ),
+        (
+            "embedded_gui.rs",
+            "X11 embedding: the fd source sits in its cfg-gated Linux arm",
+        ),
+        (
+            "ui/native_gui_live_tests.rs",
+            "a test module declared by `#[path]`, which the scan cannot see",
+        ),
+        ("audio_backend/jack/", "JACK is Linux by definition"),
+        (
+            "online_libraries/child/",
+            "the GTK child, cfg-gated to Linux",
+        ),
+        (
+            "web_catalog/manifest.rs",
+            "archive names in the catalogue (`.so` files in a tarball)",
+        ),
+        (
+            "plugin_library.rs",
+            "the `Contents/x86_64-linux` bundle table",
+        ),
+        (
+            "audio_backend/pulse",
+            "libpulse bindings: pulse_input and pulse_volume, Linux only",
+        ),
+    ];
+
+    /// The whole of `src/` reaches the OS only through `platform` (test modules and the
+    /// `ALLOWED` files excepted).
     #[test]
     fn only_platform_names_os_scheduling_calls() {
         // Built in pieces so this file does not contain the literals itself.
@@ -57,47 +93,48 @@ mod tests {
             format!("{}::", "libc"),
             "zb".to_string() + "us",
             format!("{}_", "RLIMIT"),
-            format!("/{}/", "proc"),
-            format!("\"/{}", "proc"),
-            format!("/{}/", "sys"),
+            format!("std::os::{}", "unix"),
+            format!("std::os::{}", "fd"),
+            format!("std::os::{}", "linux"),
             format!("{}::", "libloading::os"),
+            format!("\"/{}", "proc"),
+            format!("\"/{}", "sys"),
+            format!("\"/{}", "tmp"),
+            format!("Contents/x86_64-{}", "linux"),
+            format!("{}\"", ".so"),
         ];
         let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-        let mut files = vec![
-            src.join("thread_pool.rs"),
-            src.join("audio.rs"),
-            src.join("live_events.rs"),
-            src.join("audio_backend/cpal.rs"),
-            src.join("rt_priority.rs"),
-            src.join("clap_host/host_ext.rs"),
-            src.join("midi_sync/sender.rs"),
-            src.join("plugin_library.rs"),
-            src.join("vst3_host/module.rs"),
-            src.join("ladspa.rs"),
-            src.join("sndfile.rs"),
-            src.join("plugin_run_loop.rs"),
-            src.join("web_catalog/install.rs"),
-            src.join("web_catalog/data_folder.rs"),
-            src.join("web_catalog/tools.rs"),
-            src.join("web_catalog/probe.rs"),
-        ];
-        rust_files(&src.join("audio"), &mut files);
-        assert!(files.len() > 5, "found the audio directory");
+        let mut files = Vec::new();
+        rust_files(&src, &mut files);
+        assert!(files.len() > 100, "found the source tree");
+        let mut checked = 0;
+        let mut hits = Vec::new();
         for file in files {
+            let rel = file
+                .strip_prefix(&src)
+                .unwrap()
+                .to_string_lossy()
+                .replace('\\', "/");
+            if ALLOWED.iter().any(|(prefix, _)| rel.starts_with(prefix)) {
+                continue;
+            }
+            checked += 1;
             let text = std::fs::read_to_string(&file).unwrap();
-            // Test modules (a bench reading the power profile) may name the OS.
             for (n, line) in crate::source_audit::production_lines(&text) {
                 let code = line.split("//").next().unwrap();
                 for needle in &needles {
-                    assert!(
-                        !code.contains(needle.as_str()),
-                        "{}:{} names `{needle}`; OS calls belong in src/platform",
-                        file.display(),
-                        n
-                    );
+                    if code.contains(needle.as_str()) {
+                        hits.push(format!("{rel}:{n} names `{needle}`"));
+                    }
                 }
             }
         }
+        assert!(
+            hits.is_empty(),
+            "OS calls belong in src/platform:\n{}",
+            hits.join("\n")
+        );
+        assert!(checked > 100, "the allow-list is not the whole tree");
     }
 
     /// The Top menu's memory readout reaches the OS through `platform::memory`.

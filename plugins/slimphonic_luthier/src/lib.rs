@@ -10,8 +10,7 @@
 //! counters), which the panel shows.
 //!
 //! Rebuild after editing:
-//!   cargo build --release
-//!   cp target/release/libslimphonic_luthier.so luthier.clap.tmp && mv luthier.clap.tmp luthier.clap
+//!   scripts/ritual.sh rebuild-clap luthier
 //!
 //! Main-thread/audio split as in the Dynamics plugins: parameter values
 //! and readouts are plain atomics; `state_load`, `params.*` and the
