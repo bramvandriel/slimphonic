@@ -35,6 +35,10 @@ cargo fmt --check
 SLIMPHONIC_SMOKE=1 timeout 30 cargo run --release --quiet > /tmp/smoke.log 2>&1
 ```
 
+The smoke run plays the song once per audio backend, cpal then JACK, each `[smoke]` line naming
+its backend; a JACK run with no server is reported as skipped (`SLIMPHONIC_SMOKE_JACK=1` makes
+that a failure).
+
 Redirect the smoke run to a file rather than piping it: piping through
 `timeout` has silently dropped output before.
 

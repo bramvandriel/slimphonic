@@ -49,4 +49,17 @@ a test file must be a `#[cfg(test)] mod x;` file or named `*tests*` / `tests.rs`
 - `scripts/ritual.sh rebuild-clap <plugin>`: release-builds and replaces the committed
   `.clap` through `X.clap.tmp` + `mv`. Never `cp` onto a `.clap` (a running app has it mmap'd:
   SIGBUS). Commit the rebuilt binary with its source.
-- The smoke run (`SLIMPHONIC_SMOKE=1`, plays out loud) belongs to the managing session.
+- The smoke run (`SLIMPHONIC_SMOKE=1`, plays out loud) belongs to the managing session. It plays the
+  song once per backend (`SLIMPHONIC_BACKEND=cpal`, then `jack`), each `[smoke]` line naming its
+  backend; with no JACK server the jack run is reported as skipped, and `SLIMPHONIC_SMOKE_JACK=1`
+  makes that a failure.
+- The live JACK tests need a running server and are ignored: `SLIMPHONIC_JACK_LIVE=1 cargo test
+  --release live_ -- --ignored --test-threads=1`. They are silent (our output is linked to nothing
+  but a referee client inside the test). `jack/live_tests.rs`:
+  `live_sound_out_reaches_a_referee_client_bit_for_bit`, `live_an_unlinked_client_gets_cycles`,
+  `live_auto_connect_links_the_default_sink_silently`, `live_a_user_route_survives_a_rebuild`,
+  `live_a_buffer_request_changes_the_running_quantum_and_reverts_on_close` (changes the server's
+  quantum for about 2 s, for every client), `live_workers_join_at_the_callbacks_priority`;
+  `app_inputs/alignment_tests/jack_live.rs`:
+  `live_two_tracks_on_the_built_in_mic_give_sample_identical_takes` (needs a microphone) and
+  `live_a_software_loopback_lands_on_the_grid`. They belong to the managing session, as the smoke run does.

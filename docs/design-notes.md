@@ -1287,18 +1287,66 @@ Letters are chronological. **Done** (`plans/done/`):
 - **20260925. Luthier** — the physically modelled string instrument; its
   status and open items: `crates/physmod_core/CLAUDE.md`.
 
-- **20260927. JACK and recording robustness** — steps 1, 2 and the
-  fallback's S1+S2 built. An audit
-  found the recording monitor path as safe as playback, but takes not
-  sample-aligned across tracks, lost input shortening takes, losses and
-  writer failures unreported, and one full interface stream per track.
-  Decision (Bram, revised 2026-10-02): JACK (served by `pipewire-jack`)
-  was to become the primary backend, one duplex callback behind an
-  `AudioBackend` trait, with the cpal output + libpulse capture as the
-  fallback. JACK was never built: Bram deleted its placeholders on
-  2026-10-29 (in-block inputs, shutdown, `InputDelivery`), and a JACK
-  backend would re-add what it needs; cpal + libpulse is the only
-  backend, and its fixes below are what shipped. Built (step 1, the fallback's quick wins): writer
+- **20260927. JACK and recording robustness**
+  (`plans/20260927.JackAndRecordingRobustness.md` v7, built 2026-11-06/07; the recording audit
+  before it is in `plans/done/`). The ask (Bram, 2026-11-06): start towards the Windows port by
+  using JACK here first; earlier and still binding: JACK with cpal + libpulse as the automatic
+  fallback so it "just works with minimal dependencies" (2026-10-27), takes recorded together end
+  up perfectly synced on both paths (2026-10-02), the project's rate follows the server's
+  (2026-10-01). Decisions (Bram, 2026-11-06): (1) J0, the seam, J1 and J2 are the road to Windows;
+  the rate-request UI, record offset and loopback calibration leave for External Hardware's ping;
+  (2) the Buffer dropdown keeps working under JACK as a request and shows "requested 128 / running
+  1024"; (3) External Hardware is built after J2, on JACK ports; (4) cpal stays the default until
+  the A/B passes, then JACK is selected automatically; (5) a take when the stream must rebuild
+  (server gone, watchdog, fallback) ends, keeps and places what was written and says so in the
+  Status bar; (6) the Audio popup gets a Backend row (Auto, JACK, ALSA), saved in `settings.json`,
+  `SLIMPHONIC_BACKEND` wins.
+  Built, one commit each, ritual clean: the seam A1 `8cd2e98f` (cpal output builds everywhere,
+  libpulse is Linux-only), A2 `79b9a27a` (seam events, a rate list), A3 `abb3fb36` (plugins and
+  oversampling follow the granted rate; the watchdog ends takes cleanly), A4 `9b5de5ba` (blocks
+  carry the backend's deadline and capture time, one slack formula), A5a `7c803b9e`
+  (`AutoBackend`, `BackendReport`), A5b `20015f40` (one input backend, the engine's), A6
+  `b8ca6e2b` (worker context with an exact priority); JACK output J1a `1117d26b` (libjack
+  dlopened by hand), J1b1 `ab79e2c7` (process callback, the app raises the thread), J1b2
+  `8595ed64` (rate change, shutdown and freewheel), J1c1 `fd4077f6` (links to the default sink,
+  restored after a rebuild, memory only), J1c2 `83be3ef8` (Backend row, Retry, watchdog reason),
+  J1d `82467d5b` (buffer request without a rebuild), J1e `3afc08b0` (workers join at the
+  callback's priority; the graph stays serial until it is known); JACK inputs J2a1 `52ab5f4a`
+  (budgeted take cut, `History` no longer memsets on the audio thread), J2a2 `25aaf68c`
+  (output-clock devices: a fixed take delta, no fit, no resampling), J2b `00427854` (a Recording
+  track from JACK capture ports, fed before `process`), J2c `2d44ca0c` (a JACK input dies only with
+  its source, a project finds its input across backends by name, our output ports carry the
+  feedback flag); J1f `36beaf9d` (the smoke run plays once per backend; a JACK run with no server
+  is reported as skipped, `SLIMPHONIC_SMOKE_JACK=1` makes it a failure), F1 `7f19290e` (five
+  follow-ups: the backend-change Status line keeps the recording note, a vanished link target is
+  skipped, a failed switch returns to the running backend, a successful open clears stale
+  attempts, a rebuild re-applies the chosen buffer) and the flip `beaeea6c`.
+  Verdict (Bram, 2026-11-07): switching smooth, no more dropouts than cpal, strong CPU
+  performance, so the automatic order is JACK, then cpal (`auto_order`); a machine without a JACK
+  server falls back to cpal with the Status bar saying so.
+  The J0 findings that changed the design (spike on this laptop, PipeWire 1.0.5): the process
+  thread is `pw-data-loop` at `SCHED_OTHER` and stays so (the portal refuses, module-rt logs
+  success anyway, and `jack_is_realtime` is no evidence), so the app raises the thread through
+  RealtimeKit itself and puts back `RLIMIT_RTTIME`, which the library sets soft = hard; WirePlumber
+  links nothing, so the stream links its own ports; `jack_get_buffer_size` reads 0 right after
+  activate, and `jack_set_buffer_size` is the only sound request: it forces every client's
+  quantum, reverting on close (the environment routes need the variable before the open, in a
+  process that already has threads); port latency already holds the quantum, so nothing is added to
+  it; and a client-to-client link costs one quantum the ranges do not report (a software loopback
+  landed 128 frames late). Live on this laptop: sound out reaches a referee client bit for bit
+  with 0 xruns, the callback thread RR 10, workers equal to the callback, two tracks on the
+  built-in mic give sample-identical takes (input latency 1056 frames); the take catch-up's worst
+  call fell from 1.6 ms to 56 µs (16 taps, 3 s late).
+  Deviations: A2 adds no `AudioStream::output_latency_frames` (the per-block field exists); A5a's
+  failed open advances the selection and returns, the engine reopens once; J1c2 keeps every
+  candidate and an `auto_order`; J2b registers every channel of a source.
+  Open: the M4 loopback (whether the physical path hides the same quantum), J2d (the A/B again with
+  two tracks recording), External
+  Hardware (multi-channel output, the ping, the rate-request UI, `DeviceInfo` channel names), the
+  Windows plan (`AdversarialReviewGuide.md`, chapter 10, lists what blocks a build), and the
+  heavy-song cause-log check of J1e. Not built: JACK MIDI, transport, native PipeWire.
+  The recording audit's steps, which shipped before it:
+  Built (step 1, the fallback's quick wins): writer
   health (a failed write stops the take at once, keeps and places what
   was written, says why; a track then waits for Stop or disarm before
   retrying; takes finish and `fsync` off the GUI thread; a new take

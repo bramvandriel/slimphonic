@@ -51,7 +51,7 @@ comment and its public items. "Area" is the document to read before changing it.
 | `clip_mix.rs` | `resolve_clips`: what each clip on a Sample or Recording track plays, pure (audible span, auto and manual fades with their crossfade law, edge declick, covered clips) plus the `weights_at` top-down walk; the Tracks lane draws from it and the engine plays from it. `ClipStretch` (Off, ToTempo, a ratio) and `STRETCH_RATIO_RANGE` live here; a stretched clip's source length is the stretched one. | `docs/session-model.md` |
 | `clip_placement.rs` | `Placement` and the `PlacedClip` trait: the one shape every placed clip shares for move, trim, hit-test, persist; a resize drag's state carries a minimum length. | `docs/session-model.md` |
 | `clip_time.rs` | `ClipTime`: where a MIDI clip's beats sit in the song through one placement (the editor's, else the earliest): the audible first pass (the whole placement when it repeats its content: a generator or a looped clip placed longer) and the clip-beat/song-beat maps. | `docs/session-model.md` |
-| `clock_drift.rs` | Clock drift measurement between the output and each capture device (the cpal and libpulse path; JACK is not built). | `src/audio_input/CLAUDE.md` |
+| `clock_drift.rs` | Clock drift measurement between the output and each capture device (the cpal and libpulse path; a JACK input is on the output's clock and has none). | `src/audio_input/CLAUDE.md` |
 | `controls.rs` | The control scheme: the five choices (precision, copy and selection modifiers, right-click action, rename gesture) with presets and self-repairing rules; the one query API every gesture decision asks (`snap`, `click_mods`, `copy_drag`, `rmb_on_item`, `eraser`, `rename_click`, `describe`); `controls::current()`. | `docs/session-model.md` |
 | `computer_keyboard.rs` | The scale-locked computer-keyboard-as-MIDI mapping: pure lookup from physical key to note. | `docs/session-model.md` |
 | `decoded_audio.rs` | `DecodedAudioCache` (decoded, device-rate buffers, keyed and tagged by rate) shared by the frozen and clip players, and `ClipDecodeWorker`, which decodes a library sample off the GUI thread and renders each (sample, ratio) of a stretched clip from the file (`stretch_offline`). | `docs/session-model.md` |
@@ -119,7 +119,7 @@ comment and its public items. "Area" is the document to read before changing it.
 | `sndfile.rs` | The system libsndfile, dlopened: Export's FLAC, MP3 and Ogg encoder; the only file that names it. | `docs/session-model.md` |
 | `swing.rs` | The project's swing: the warp of song beats applied to the notes handed to the engine, and its inverse for recorded notes. | `docs/session-model.md` |
 | `span_edit.rs` | Time-span editing shared by clips and piano-roll notes: grid snapping, minimum length, moving one edge. | `docs/session-model.md` |
-| `take_drift.rs` | Drift correction for takes on the cpal and libpulse path (JACK is not built). | `src/audio_input/CLAUDE.md` |
+| `take_drift.rs` | Drift correction for takes on the cpal and libpulse path (a JACK input is on the output's clock and has none). | `src/audio_input/CLAUDE.md` |
 | `take_timing.rs` | Frame-stamped take timing: exact start and stop frames on the capture device's own clock. | `src/audio_input/CLAUDE.md` |
 | `tempo_estimate.rs` | A sample's likely bar count and tempo from its length, the song tempo and the meter (the Sampler info strip, the Sampler's Sample Tempo and a clip's library tempo when the file has no ACID tempo). | `src/ui/CLAUDE.md` |
 | `tempo_tap.rs` | Tap tempo, pure: the median of the last eight intervals from the fourth tap, to 0.1 BPM inside `TEMPO_RANGE`; a gap over two seconds starts over. | `src/ui/CLAUDE.md` |
@@ -157,7 +157,7 @@ Submodules of the same-named file in the table above, unless noted.
 | `app_web_catalog/` | Tests for the plugin catalogue's session model (`app_web_catalog.rs`). | `src/web_catalog/CLAUDE.md` |
 | `audio/` | Audio engine internals: track handles, scheduling, track graph, metronome, preview, dropout counters, test signals, tests. | `src/audio/CLAUDE.md` |
 | `automation/` | The LFO-macher's pure model and renderer (`lfo.rs`) and the overlap crossfade (`blend.rs`), submodules of `automation.rs`. | `src/midi_generator/CLAUDE.md` |
-| `audio_backend/` | The `AudioBackend` trait, the cpal/pulse implementation and the fake backend for tests. | `src/audio/CLAUDE.md` |
+| `audio_backend/` | The `AudioBackend` trait, its two Linux backends (cpal with libpulse inputs, and JACK in `jack/`), `AutoBackend` that picks between them (`auto.rs`), the worker context, the offline stream and the fake backend for tests. | `src/audio/CLAUDE.md` |
 | `audio_input/` | Capture internals: capture core, device capture, monitor-rate handling. | `src/audio_input/CLAUDE.md` |
 | `clap_host/` | CLAP host internals: effect, instrument, params, GUI, restart, sleep, scan, host extensions, tests. | `src/clap_host/CLAUDE.md` |
 | `export_pipeline/` | Tests for the export post stage (`export_pipeline.rs`). | `docs/session-model.md` |

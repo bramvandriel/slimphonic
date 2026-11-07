@@ -56,7 +56,7 @@ one area file your files belong to; do not read the rest of `docs/`.
 
 | Area | Read |
 |---|---|
-| Audio engine and its real-time rules: `audio.rs`, `audio/`, `audio_backend/`, `lock.rs`, `published.rs`, `live_events.rs`, `plugin_readouts.rs`, `metering.rs`, `rt_priority.rs`, `atomic_value.rs` | `src/audio/CLAUDE.md` |
+| Audio engine and its real-time rules: `audio.rs`, `audio/`, `audio_backend/` (cpal, `jack/`, `auto.rs`), `lock.rs`, `published.rs`, `live_events.rs`, `plugin_readouts.rs`, `metering.rs`, `rt_priority.rs`, `atomic_value.rs` | `src/audio/CLAUDE.md` |
 | Recording and external input: `audio_input*`, `take_writer*`, `take_timing.rs`, `clock_drift*`, `take_drift*` | `src/audio_input/CLAUDE.md` |
 | Plugin hosting, format-neutral: `effects.rs`, `instrument.rs`, `ladspa.rs`, `plugin_*.rs`, `param_mirror.rs`, restarts, parameter sync, `thread_pool.rs`, `audio_role.rs` | `docs/plugin-hosting.md` |
 | CLAP host: `clap_host.rs`, `clap_host/`, `embedded_gui.rs`, `crates/clap_abi` | `src/clap_host/CLAUDE.md` |
@@ -83,10 +83,13 @@ one area file your files belong to; do not read the rest of `docs/`.
   machines sold until about 2020. A `RUSTFLAGS` variable would replace
   that flag; add flags through `CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS`,
   which merges with it.
-- **Audio I/O:** behind one `audio_backend::AudioBackend` trait; today
-  `cpal` output (ALSA, on a modern desktop PipeWire's ALSA layer) plus one
-  libpulse capture per input device; tests run the engine on
-  `audio_backend::fake`.
+- **Audio I/O:** behind one `audio_backend::AudioBackend` trait. On Linux two real
+  backends: `cpal` output plus one libpulse capture per input device, and JACK
+  (pipewire-jack's `libjack.so.0`, dlopened and bound by hand, so no build dependency;
+  inputs arrive inside the process callback on the output's clock). `AutoBackend` picks
+  one: JACK first, cpal when no server answers, overridable by the Audio popup's Backend
+  row, `settings.json` or `SLIMPHONIC_BACKEND`. `NoInputs` stands in for capture
+  elsewhere; tests run the engine on `audio_backend::fake`.
 - **Audio file decode:** `symphonia` (WAV, AIFF, MP3, AAC, MP4-container
   formats), behind `crates/audio_decode`, which the app, the Sampler and
   the Drum Kit all decode through; no separate WAV-only crate.
@@ -110,7 +113,9 @@ one area file your files belong to; do not read the rest of `docs/`.
   needs no special group (`rt_priority::raise_audio_thread_priority_async`).
   Test builds never request it (one `cargo test` run would use up the
   user's whole RealtimeKit allowance); `SLIMPHONIC_NO_REALTIME=1` skips it
-  at runtime. Every OS call (these, the core count, CPU pressure) sits behind
+  at runtime. Under JACK the app raises the callback
+  thread itself (PipeWire's own request fails on this machine's portal) and the pool's
+  workers join at exactly that priority. Every OS call (these, the core count, CPU pressure) sits behind
   `src/platform/`, a stub elsewhere; a test keeps them out of the audio and
   pool code.
 - **Serialization:** `serde`/`serde_json` for the project file format

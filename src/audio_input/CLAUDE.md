@@ -54,11 +54,26 @@ robustness".
   `TrackHandle::set_input` on the capture it replaces, ends a take still draining from it. Frame
   indices are the engine's output frames, so `take_timing::resolve_*_rendered` (no master
   lateness) place it. No drift, device delta or record offset.)
-- Output-clock devices (`InputClock::output_clock`, J2b's JACK inputs and later ASIO/Core Audio): frames arrive
-  inside the audio callback via `DeviceProducer::produce_on_output_clock`, so there is no drift fit,
-  no `frame0_ns`, no resampling; `advance_take_timing` sets the delta to input latency + output
+- Output-clock devices (`InputClock::output_clock`: the JACK inputs, and later ASIO/Core Audio): frames
+  arrive inside the audio callback via `DeviceProducer::produce_on_output_clock`, so there is no drift
+  fit, no `frame0_ns`, no resampling; `advance_take_timing` sets the delta to input latency + output
   latency (`AudioEngine::output_latency_frames`) + record offset, and the monitor
-  (`CaptureCore::on_output_clock`) keeps only the newest block instead of steering.
+  (`CaptureCore::on_output_clock`) keeps only the newest block instead of steering. The take cut is
+  budgeted per call (`capture_core::take_budget`).
+- The JACK input backend (`audio_backend/jack/input.rs`): a source is a group of one client's
+  capture ports, so one capture device per client group, however many tracks bind its channels. An
+  open device is a `DeviceFeed` (our own `in_<n>` ports linked to the source's, plus the producer);
+  `feed_cycle` fills every published feed in the process callback before the engine's block, with
+  `try_lock` only. Feeds belong to the registry and outlive the stream: a rebuild re-registers their
+  ports on the new client and the gap is silence. A device is `mark_dead`ed only when the server shuts
+  down, its source port disappears (`retire_missing`) or the backend is torn down; a rebuild
+  never kills it. Our own output ports carry the feedback flag, so connecting to them (a
+  loopback of what the app plays) asks for the feedback confirm
+  (`feedback_risk_message`); a loopback through another client is not flagged, JACK does not say
+  which client is the sink's monitor.
+- A saved binding found on the other backend: `app_inputs::match_source_across_backends` matches a
+  JACK id's client part against a Pulse source's description, or the saved `source_name` against a
+  source's own name; the binding keeps its saved id until the user rebinds.
 - `take_writer.rs` (the writer thread a running take drains its capture into,
   through `wav_writer::WavFile`; a failed write ends
   the take at once with its error, and the final `fsync` runs on that thread,

@@ -75,7 +75,7 @@ Recording and input capture: `src/audio_input/CLAUDE.md`.
 | `audio/track_handle.rs` | `TrackHandle`: the per-track state both threads share; the live-event ring's entry points. |
 | `audio_backend/auto.rs` | `AutoBackend`: every built candidate plus an `auto_order` and a `BackendPolicy` (`Auto` walks the order, one advance on a failed open, counted by `fallback_count`; `Only(name)` pins one and never falls back; `set_policy`, `retry_preferred`; the Audio popup's Backend row and the saved `backend` setting drive it), and `BackendReport` (which runs and why: popup, `[smoke]`, cost log). |
 | `audio_backend/auto/tests.rs` | Test-only: `AutoBackend` selection, advance and retry on two fakes, and the engine falling back. |
-| `audio_backend/cpal.rs` | `CpalBackend`: output through cpal (ALSA); inputs through libpulse on Linux, `NoInputs` elsewhere; the default backend. |
+| `audio_backend/cpal.rs` | `CpalBackend`: output through cpal (ALSA); inputs through libpulse on Linux, `NoInputs` elsewhere; the fallback when no JACK server answers. |
 | `audio_backend/pulse_input.rs` | Linux only. The libpulse inputs of the cpal backend (JACK has its own, `jack/input.rs`). `PulseInputBackend`: one libpulse record stream and capture thread per source, shared by bound tracks. |
 | `audio_backend/jack.rs` | Linux only. `JackBackend`: output through a dlopened libjack (pipewire-jack): a client with two output ports (`out_1`, `out_2`) whose process callback runs the engine; `start` links the ports to the default sink or restores the last stream's routing (`last_links`, memory only). |
 | `audio_backend/jack/api.rs` | The JACK ABI by hand: `JackFns` (the bound function pointers, `resolve` over a lookup), the library candidates, the process-wide load, `guard` for every trampoline. |
@@ -246,20 +246,29 @@ graph" below):
   deadline) at the next block, keeping the beat position (`begin_block`).
   `AudioEngine::stop_at(beats)` stops with the playhead on a start position;
   every caller names where.
+- A JACK input feed (`jack/input.rs`, `feed_cycle`) runs inside the process callback before
+  `process`, from the same cycle's port buffers, and takes its locks with `try_lock` only; a busy
+  lock skips that device's cycle and counts (`StreamEvents::input_feed_missed`). The time it
+  took reaches the block as `capture_ns`, which the cause log adds to the callback's cost.
+- A take's cut on an output-clock device is budgeted per call (`capture_core::take_budget`: a
+  few blocks' frames, at least 4096): a take that starts late is cut over several callbacks, so
+  no single call grows with how far back it starts (`bench_capture_catch_up`: worst call 56 µs
+  with 16 taps and a take 3 s late, against 1.6 ms for the one-shot cut).
 
 ## Audio I/O
 
 - **Audio I/O:** behind one `audio_backend::AudioBackend` trait (one
   callback per block, a `DuplexBlock` with the output to
   fill; platform `#[cfg]`s only in its backend files and
-  `src/platform/`). Today's backend, `audio_backend::cpal`:
-  `cpal` output, ALSA on Linux (via whatever ALSA itself routes to —
+  `src/platform/`). Two real backends on Linux, chosen by `AutoBackend` (below):
+  `audio_backend::cpal`, `cpal` output, ALSA (via whatever ALSA itself routes to,
   PipeWire's ALSA compatibility layer on a modern desktop; see
   `cpal::pick_target_sample_rate`'s own doc comment for a real
   gotcha this caused: that layer's "default" device advertises a
   misleadingly wide sample-rate range that doesn't reflect what its own
   shared graph actually runs natively), plus one libpulse capture per
-  input device, shared by every track bound to it. Tests run the engine
+  input device, shared by every track bound to it; and `audio_backend::jack`
+  ("The JACK backend" below). Tests run the engine
   on `audio_backend::fake` (blocks pumped by the test, no sound server;
   `FakeInputBackend` for scripted capture devices). A render runs on
   `audio_backend::offline::OfflineStream`, a stream with no device: its
@@ -274,6 +283,55 @@ The Backend choice (Audio popup: Auto · JACK · ALSA) is the `backend` key of `
 (`settings::BackendSetting`, `load_backend`/`save_backend`), read by `default_backend` at
 start-up; `SLIMPHONIC_BACKEND` wins over it. A change in the popup rebuilds at once
 (`AudioEngine::set_backend_policy`); a failed one keeps the old backend.
+`AutoBackend` (`audio_backend/auto.rs`) holds the built candidates and walks the automatic
+order, JACK then cpal (`auto_order` in `audio_backend/mod.rs`); the engine's follow-up (the
+selection, a fallback, a rebuild's reasons, the rate and the timing) is in `docs/audio-engine.md`.
+
+## The JACK backend (`audio_backend/jack.rs`, `jack/`)
+
+Linux only; pipewire-jack's `libjack.so.0` is dlopened and every function bound by hand
+(`jack/api.rs`), so the build needs nothing and a machine without the library simply has no JACK
+candidate. The facts below come from the J0 measurements (`docs/design-notes.md`, "20260927. JACK
+and recording robustness"); none of JACK's own claims about real time is trusted.
+
+- **The client.** One client per stream, named by `ClientKind` (`jack/client.rs`): the app asks
+  for exactly `Slimphonic` and retries once without the exact-name option when the name is
+  taken; the smoke run is `Slimphonic Smoke` and the short-lived list-the-server open
+  `Slimphonic Probe`, which never insist. Two output ports, `out_1` and `out_2`.
+- **The process callback** runs the engine's block through `callbacks::render_cycle` (interleave,
+  `run_block`, de-interleave; a cycle past 8192 frames is refused with silence). Every
+  trampoline runs under `api::guard`, so a panic never unwinds into C: it becomes silence and a
+  rebuild request (`StreamEvents::shutdown`, which never allocates).
+- **The raise.** On pipewire-jack the process thread is `pw-data-loop` at `SCHED_OTHER`: the
+  portal refuses its own request, and JACK's `is_realtime` says nothing. The first callback sends
+  its thread id to `raise_audio_thread_priority_async`, which raises it through RealtimeKit,
+  verifies the result against the kernel and stores the settled priority in the stream's
+  `CallbackPriority`; it also puts `RLIMIT_RTTIME` back, because the library's own module sets
+  soft = hard. The pool's workers read that priority (`docs/audio-engine.md`, "Worker priority").
+- **The quantum** is whatever the buffer-size callback last said (`jack_get_buffer_size` reads 0
+  right after activate). The Buffer dropdown is a request, not a reopen:
+  `jack_set_buffer_size` forces the server's quantum for every client of the graph and reverts
+  when our client closes, so the popup shows "requested 128 / running 1024" and says it sets
+  PipeWire's quantum for every app.
+- **Links.** `start` connects the two ports to the default sink (`system:playback_1/2`, else the
+  first two physical audio inputs; `jack/ports.rs`). The last stream's routing is kept in memory
+  only (`last_links`) and restored after a rebuild, even when the user had unlinked everything; a
+  target that vanished is skipped. Nothing is saved to disk: a patchbay owns routing.
+- **Events** reach the engine through `StreamEvents`: `shutdown` (server gone), `reset_requested`
+  (a rate change), `latency_changed` (the timing fit must not read it as drift), `freewheel` (the
+  wall clock then says nothing about frames: the fit pauses and a take is refused), `xrun`, and
+  `input_feed_missed`.
+- **Inputs.** A Recording track's source is a group of capture ports of one client
+  (`jack/input.rs`; `src/audio_input/CLAUDE.md`). Each open
+  device is a `DeviceFeed` that `feed_cycle` fills before `process`, so the monitor adds no
+  latency and takes on different inputs are sample-aligned by construction. The block carries
+  `capture_ns` and `deadline_ns` (JACK knows when it needs the output back).
+- **Latency of a client-to-client link.** pipewire-jack's port latency already holds the quantum
+  and nothing is added to it; a software loopback (our out into our in) still arrives one quantum
+  late, which the reported ranges do not show.
+- **Tests.** `jack/tests.rs` (fake tables and fake ports, silent), `jack/live_tests.rs` and
+  `app_inputs/alignment_tests/jack_live.rs` (`SLIMPHONIC_JACK_LIVE=1`, `--ignored`, release:
+  `docs/guards.md`), and the smoke run per backend (`docs/guards.md`).
 
 ## The parallel track graph (`audio/parallel.rs`, `thread_pool.rs`)
 

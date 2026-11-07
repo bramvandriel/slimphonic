@@ -687,15 +687,18 @@ possible is already in the code: one seam per OS-specific concern, a stub or an 
 elsewhere, feature code that never names the OS. This chapter is the inventory to check
 new work against, and the questions to ask of it.
 
-**What is Linux-only today, and behind which seam** (checked 2026-10-31, master `49da8140`):
+**What is Linux-only today, and behind which seam** (checked 2026-11-07, master `beaeea6c`; the Windows plan's first `cargo check` of 2026-11-06 counted 63 errors in 12 files):
 
 | Concern | Today | Seam | Windows / macOS would need |
 |---|---|---|---|
 | Plugin GUI embedding | X11 child windows and XEmbed (`x11rb`); CLAP `x11` window API, VST3 X11 platform type | `embedded_gui.rs`, `clap_host/gui.rs`, `vst3_host` | an HWND / NSView parent; CLAP `win32`/`cocoa`, VST3 `HWND`/`NSView` |
-| Audio output | `cpal` (ALSA, PipeWire's ALSA layer) | `audio_backend::AudioBackend` | cpal's WASAPI / CoreAudio hosts (cpal is portable) |
-| Audio input | one libpulse capture per device (`libpulse-binding`, Linux-only dependency) | `audio_backend/pulse_input.rs` | cpal input or WASAPI / CoreAudio capture |
+| Audio output | `cpal` (ALSA, PipeWire's ALSA layer), builds everywhere; JACK (`pipewire-jack`'s `libjack.so.0`, dlopened by hand), Linux only | `audio_backend::AudioBackend`, `AutoBackend` | cpal's WASAPI / CoreAudio hosts (cpal is portable); ASIO or Core Audio duplex as a third backend |
+| Audio input | one libpulse capture per device (`libpulse-binding`, Linux-only dependency) under cpal; JACK capture ports delivered in the process callback | `audio_backend/pulse_input.rs`, `audio_backend/jack/input.rs`, `NoInputs` elsewhere | cpal input or WASAPI / CoreAudio capture; callback-delivered input (the JACK shape) for ASIO |
 | Real-time priority | `SCHED_FIFO` via `libc`, RealtimeKit over D-Bus (`zbus`), `pkexec` for the raise | `platform/rt/`, `rt_priority.rs`, `app_rt_raise.rs` | MMCSS (`AvSetMmThreadCharacteristics`); macOS time-constraint policy / audio workgroups |
 | CPU count, memory, CPU pressure | `/proc`, PSI | `platform/` (stubs elsewhere) | the OS's own counters |
+| Plugin main-thread run loop (timers and fd handlers) | `libc` file descriptors (CLAP `posix-fd-support`, VST3 `Linux::IRunLoop`) | `plugin_run_loop.rs` | a timer-only loop; no fd handlers |
+| Sending MIDI clock | an absolute `clock_nanosleep` and the thread's timer slack (`libc`) | `midi_sync/sender.rs` | a waitable timer or the OS's own high-resolution sleep |
+| Plugin install and data folders | `std::os::unix` file modes and names, `getpwuid_r` | `web_catalog/install.rs`, `web_catalog/data_folder.rs` | `std::fs` permissions on Windows; the user profile folder |
 | Waking the GUI on a file descriptor | `epoll` | `fd_waker.rs` | an event / kqueue, or a thread and a channel |
 | Online libraries' web view | WebKitGTK 4.1, `dlopen` in a child process | `online_libraries/child/` | WebView2 / WKWebView |
 | FLAC / MP3 / OGG export | `libsndfile.so.1` by `dlopen` | `sndfile.rs` | `sndfile.dll` / `libsndfile.dylib`, or a Rust encoder |

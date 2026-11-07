@@ -141,6 +141,47 @@ rules: those under "Real-time rules" above, plus these engine-only ones:
   blocking lock; `logging_a_block_allocates_nothing` and
   `delivering_notes_to_a_slot_allocates_nothing` hold it.
 
+**The engine follows the stream.** A server may grant another rate than the one asked
+(JACK's is its graph's), so the engine does not own the rate: `rebuild_stream` compares the
+granted rate with `plugin_rate`, the rate every plugin was last activated at, and when they
+differ it reactivates the instruments and effects and the master clip's oversampling once, on the
+main thread with no stream running. Every rebuild path (a setting changed, the watchdog, a
+backend event, a fallback) goes through it, so none can leave plugins at the old rate.
+
+**Backend events.** A backend tells the engine what happened outside the blocks through
+`StreamEvents` (all callable from a thread that may not allocate): `xrun` and `stream_error`
+count; `shutdown` and `reset_requested` (a rate change) write their reason into a `RebuildReason`
+(a fixed byte array, not a `String`) and ask for a rebuild, which the GUI's per-frame pass runs
+and whose reason the Status bar shows; a take then ends cleanly, keeping and placing what was
+written; `latency_changed` makes the timing fit discard the step instead of reading it as
+drift; `freewheel` pauses the fit and refuses a take, because the wall clock says nothing
+about frames then; `input_feed_missed` counts a capture device whose lock was busy.
+
+**`AutoBackend`** (`audio_backend/auto.rs`) holds every candidate the OS built and an `auto_order`
+(JACK, then cpal). Under the `Auto` policy the first that opens is the selection and it is sticky:
+it stays until `retry_preferred` (the popup's Retry after a fallback) or a policy change. A failed
+`open` advances the selection once and returns the error; `rebuild_stream` then opens once more on
+the new selection, with fresh callbacks, so a machine without a JACK server starts on cpal in one
+rebuild and the Status bar says why. `Only(name)` never falls back. A `BackendReport` names the
+running backend and why, for the popup, the `[smoke]` line and the cost log.
+
+**Timing.** A backend describes a block by a `BlockTiming` (`audio_backend/mod.rs`: callback time,
+output latency, device buffer, the backend's deadline when it has one, the nanoseconds spent
+delivering inputs), which `run_block` copies into the `DuplexBlock`. There is one slack formula
+(`cost_log::slack`): the deadline minus the callback's start and its whole load (inputs plus
+`process`) when the backend gave a deadline (JACK), else the device buffer's headroom, else the
+output latency's (cpal).
+
+**Worker priority.** The parallel graph's workers must run at the callback's priority, or a
+worker preempts the thread waiting for it. A backend whose callback priority is known when it
+builds the stream (cpal) hands out role constants (`WorkerPriority::RoleConstants`). One whose
+callback is raised later (JACK) hands out a `CallbackPriority`, and the engine reports its
+state: `Pending` (not settled yet: the graph stays serial), `Known(p)` (the workers join at
+exactly `p`; the first frame it is known, `follow_worker_priority` republishes the worker context
+under a new generation, costing each worker that changes class one RealtimeKit action) or
+`NotRealtime` (the graph stays serial, logged once). The cap on workers counts the backend's own
+busy threads (`AudioStream::backend_threads`) like the capture threads, so the pool leaves them a core.
+
 ## The clip player (`audio/clip_player.rs`)
 
 A Sample or Recording track has no instrument: the engine plays its clips

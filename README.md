@@ -5,7 +5,10 @@
 A lightweight digital audio workstation for Linux, written in Rust with a
 native [egui](https://github.com/emilk/egui) GUI. No GTK or Qt: the
 whole app needs only X11/Wayland, OpenGL and ALSA (PipeWire's ALSA layer
-works). The real-time audio engine and the UI are strictly separated.
+works). JACK is optional: with `pipewire-jack` (or any JACK server) installed the app finds
+`libjack.so.0` at run time, with nothing needed to build, and uses it first; without it the app
+plays through ALSA. The Audio popup's Backend row (Auto, JACK, ALSA) chooses, and a script can set
+`SLIMPHONIC_BACKEND=auto|jack|cpal`. The real-time audio engine and the UI are strictly separated.
 
 ## What it does
 

@@ -1269,7 +1269,12 @@ state the plugin takes wins over `params`, a refused one is a warning.
   that frame is heard; Ableton Link deliberately not offered, it needs the C++
   library)
 - `settings.rs` (the on-disk app-settings file — the MIDI device registry, etc. —
-  separate from `project.rs`'s per-project one)
+  separate from `project.rs`'s per-project one). Its `backend` key (`auto`, `jack` or `cpal`,
+  `BackendSetting`; missing or unknown reads as Auto, the unknown one reported once) is the
+  Audio popup's Backend row, read at start-up by `audio_backend::default_backend`;
+  `SLIMPHONIC_BACKEND` wins over it, and a forced `jack` that cannot start is an error, never a
+  fallback. A saved input is `source_id` plus `source_name` (see `app_inputs.rs` above), so a
+  project finds its input again on the other backend)
 
 ## Testing
 
