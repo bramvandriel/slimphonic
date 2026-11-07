@@ -221,17 +221,39 @@ impl SlimphonicApp {
             .iter()
             .map(|(name, value)| format!("{name}={value}"))
             .collect();
-        format!(
-            "[smoke] {secs} s playing={} peak_dbfs={peak_dbfs:.1} {}",
+        smoke_line(
+            secs,
             self.playing,
-            counters.join(" ")
+            peak_dbfs,
+            &audio.backend_report().backend,
+            &counters,
         )
     }
+}
+
+/// The `[smoke]` line; the backend leads the counters.
+fn smoke_line(
+    secs: f64,
+    playing: bool,
+    peak_dbfs: f32,
+    backend: &str,
+    counters: &[String],
+) -> String {
+    format!(
+        "[smoke] {secs} s playing={playing} peak_dbfs={peak_dbfs:.1} backend={backend} {}",
+        counters.join(" ")
+    )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_smoke_line_names_the_backend() {
+        let line = smoke_line(20.0, true, -6.0, "fake", &["late=0".to_string()]);
+        assert!(line.contains("backend=fake late=0"), "{line}");
+    }
 
     #[test]
     fn smoke_secs_defaults_when_unset_or_invalid() {

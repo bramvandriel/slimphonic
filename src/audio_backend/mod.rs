@@ -26,6 +26,7 @@ use std::sync::Arc;
 use crate::audio_input::AudioInputBackend;
 use crate::clock_drift::{DriftCell, DriftFit};
 
+pub mod auto;
 pub mod cpal;
 #[cfg(test)]
 pub mod fake;
@@ -383,11 +384,50 @@ pub trait AudioBackend {
     /// captures, each with its own thread and rings); `None` for a backend
     /// with no inputs.
     fn inputs(&self) -> Option<Arc<dyn AudioInputBackend>>;
+    /// The block size the engine first asks for; `None` lets the backend
+    /// follow its server or device (what a JACK quantum does).
+    fn startup_buffer(&self) -> Option<u32>;
+    /// Which backend runs and why, for the Audio popup, the `[smoke]` line
+    /// and the cost log.
+    fn report(&self) -> auto::BackendReport {
+        auto::BackendReport {
+            backend: self.name().to_string(),
+            ..Default::default()
+        }
+    }
 }
 
-/// The backend the app runs on.
-pub fn default_backend() -> Box<dyn AudioBackend> {
-    Box::new(cpal::CpalBackend::new())
+/// What `SLIMPHONIC_BACKEND` asks for.
+#[derive(Debug, PartialEq, Eq)]
+enum Choice {
+    Auto,
+    Cpal,
+}
+
+/// Parses the variable's value (`None`: unset). `jack` is an error, never
+/// a fallback: someone who forced it wants to know it is not there.
+fn backend_choice(env: Option<&str>) -> Result<Choice, String> {
+    match env {
+        None | Some("auto") => Ok(Choice::Auto),
+        Some("cpal") => Ok(Choice::Cpal),
+        Some("jack") => Err("SLIMPHONIC_BACKEND=jack: no JACK backend built yet".to_string()),
+        Some(other) => Err(format!(
+            "SLIMPHONIC_BACKEND={other}: expected auto, jack or cpal"
+        )),
+    }
+}
+
+/// The backend the app runs on, as `SLIMPHONIC_BACKEND` chooses: an
+/// [`auto::AutoBackend`] over this OS's list (`auto`, or unset) or one
+/// backend alone.
+pub fn default_backend() -> Result<Box<dyn AudioBackend>, String> {
+    let env = std::env::var("SLIMPHONIC_BACKEND").ok();
+    let choice = backend_choice(env.as_deref())?;
+    // JACK joins the front of the `auto` list once it has passed its A/B.
+    let candidates: Vec<Box<dyn AudioBackend>> = match choice {
+        Choice::Auto | Choice::Cpal => vec![Box::new(cpal::CpalBackend::new())],
+    };
+    Ok(Box::new(auto::AutoBackend::new(candidates, env)))
 }
 
 /// The default backend's input capture, for when no engine could be
@@ -510,5 +550,29 @@ mod tests {
         // A new timeline (a dropped block): taken over at once.
         timing.observe(5280, 50_000_000 + frames_to_ns(5280, rate), rate);
         assert_eq!(timing.frame0_ns(), Some(50_000_000));
+    }
+}
+
+#[cfg(test)]
+mod choice_tests {
+    use super::*;
+
+    #[test]
+    fn env_jack_is_an_error_not_a_fallback() {
+        let err = backend_choice(Some("jack")).unwrap_err();
+        assert!(err.contains("SLIMPHONIC_BACKEND=jack"), "{err}");
+    }
+
+    #[test]
+    fn an_unknown_env_value_errors_naming_it() {
+        let err = backend_choice(Some("alsa2")).unwrap_err();
+        assert!(err.contains("alsa2"), "{err}");
+    }
+
+    #[test]
+    fn env_cpal_and_unset_both_run_cpal() {
+        assert_eq!(backend_choice(None), Ok(Choice::Auto));
+        assert_eq!(backend_choice(Some("auto")), Ok(Choice::Auto));
+        assert_eq!(backend_choice(Some("cpal")), Ok(Choice::Cpal));
     }
 }

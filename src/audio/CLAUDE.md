@@ -73,6 +73,8 @@ Recording and input capture: `src/audio_input/CLAUDE.md`.
 | `audio/stereo_delay.rs` | `StereoDelay`: preallocated whole-sample delay for sidechain alignment. |
 | `audio/track_graph.rs` | `TrackGraph`, `GraphRoutes`: the track list and all connections, published to the audio thread as one value. |
 | `audio/track_handle.rs` | `TrackHandle`: the per-track state both threads share; the live-event ring's entry points. |
+| `audio_backend/auto.rs` | `AutoBackend`: the backend chosen from an ordered list (first that works, one advance on a failed open, `retry_preferred`), and `BackendReport` (which runs and why: popup, `[smoke]`, cost log). |
+| `audio_backend/auto/tests.rs` | Test-only: `AutoBackend` selection, advance and retry on two fakes, and the engine falling back. |
 | `audio_backend/cpal.rs` | `CpalBackend`: output through cpal (ALSA); inputs through libpulse on Linux, `NoInputs` elsewhere; the default backend. |
 | `audio_backend/pulse_input.rs` | Linux only. `PulseInputBackend`: one libpulse record stream and capture thread per source, shared by bound tracks. |
 | `audio_backend/no_inputs.rs` | `NoInputs`: the input backend where there is no capture yet (lists nothing, `open` errs); selected off Linux. |

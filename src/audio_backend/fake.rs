@@ -28,6 +28,7 @@ use crate::lock::LockIgnorePoison;
 /// [`FakeBackend::new`].
 pub struct FakeBackend {
     device: Arc<Mutex<FakeDevice>>,
+    name: &'static str,
 }
 
 /// The test's handle on the fake device: pumps blocks into whatever
@@ -54,6 +55,8 @@ struct FakeDevice {
     /// The rate the next `open` grants instead of the requested one, as a
     /// server that dictates its own rate does.
     grant_next: Option<u32>,
+    /// The next `open` fails with this message.
+    fail_next: Option<String>,
 }
 
 struct OpenStream {
@@ -82,10 +85,12 @@ impl FakeBackend {
             capture_ns: 0,
             capture_inputs: None,
             grant_next: None,
+            fail_next: None,
         }));
         (
             Self {
                 device: device.clone(),
+                name: "fake",
             },
             FakeDriver { device },
         )
@@ -93,6 +98,12 @@ impl FakeBackend {
 }
 
 impl FakeBackend {
+    /// Answers to `name` instead of "fake" (two candidates told apart).
+    pub fn named(mut self, name: &'static str) -> Self {
+        self.name = name;
+        self
+    }
+
     /// A stereo device whose inputs come through `inputs`' per-device
     /// captures, as the cpal/libpulse fallback's do.
     pub fn with_capture_inputs(
@@ -107,7 +118,7 @@ impl FakeBackend {
 
 impl AudioBackend for FakeBackend {
     fn name(&self) -> &'static str {
-        "fake"
+        self.name
     }
 
     fn devices(&self) -> Result<Vec<DeviceInfo>, String> {
@@ -126,6 +137,9 @@ impl AudioBackend for FakeBackend {
     ) -> Result<Box<dyn AudioStream>, String> {
         let mut device = self.device.lock_ignore_poison();
         device.requests.push(request);
+        if let Some(message) = device.fail_next.take() {
+            return Err(message);
+        }
         let (min, max) = device.range;
         if !(min..=max).contains(&request.sample_rate) {
             return Err(format!("{} Hz not supported", request.sample_rate));
@@ -163,6 +177,10 @@ impl AudioBackend for FakeBackend {
             running,
             observed,
         }))
+    }
+
+    fn startup_buffer(&self) -> Option<u32> {
+        Some(512)
     }
 
     fn inputs(&self) -> Option<Arc<dyn AudioInputBackend>> {
@@ -301,6 +319,11 @@ impl FakeDriver {
     /// The next `open` grants `rate` whatever it was asked for.
     pub fn grant_on_next_open(&self, rate: u32) {
         self.device.lock_ignore_poison().grant_next = Some(rate);
+    }
+
+    /// The next `open` fails with `message`.
+    pub fn fail_next_open(&self, message: &str) {
+        self.device.lock_ignore_poison().fail_next = Some(message.to_string());
     }
 
     /// Reports an xrun, as the backend's audio thread would.

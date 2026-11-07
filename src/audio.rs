@@ -444,7 +444,7 @@ impl AudioEngine {
     /// The engine on the default backend (`audio_backend::default_backend`).
     pub fn new() -> Result<Self, String> {
         crate::platform::rt::init_process_limits();
-        Self::with_backend(crate::audio_backend::default_backend())
+        Self::with_backend(crate::audio_backend::default_backend()?)
     }
 
     /// The engine on `backend`'s first device, at its preferred rate.
@@ -472,6 +472,7 @@ impl AudioEngine {
             backend.name()
         );
 
+        let startup_buffer = backend.startup_buffer();
         let mut shared = EngineShared::new(default_oversampling_factor(target_rate));
         shared.cost_log = cost_log;
         let shared = Arc::new(shared);
@@ -482,15 +483,18 @@ impl AudioEngine {
             plugin_rate: target_rate,
             sample_rates: rates,
             rate_fixed: false,
-            // 512 frames by default: responsive, and clear of the sizes
-            // that crackle.
-            buffer_size_frames: Some(512),
+            buffer_size_frames: startup_buffer,
             master_effects: shared.master_effects.clone(),
             shared,
             active_render: None,
         };
         engine.rebuild_stream(target_rate, engine.buffer_size_frames)?;
         Ok(engine)
+    }
+
+    /// Which backend runs and why.
+    pub fn backend_report(&self) -> crate::audio_backend::auto::BackendReport {
+        self.backend.report()
     }
 
     /// Where live inputs are listed and opened; `None` for a backend with
@@ -716,13 +720,20 @@ impl AudioEngine {
     fn rebuild_stream(&mut self, rate: u32, frames: Option<u32>) -> Result<(), String> {
         self.stream = None;
         let callbacks = self.stream_callbacks();
-        let mut stream = self.backend.open(
-            StreamRequest {
-                sample_rate: rate,
-                buffer_frames: frames,
-            },
-            callbacks,
-        )?;
+        let request = StreamRequest {
+            sample_rate: rate,
+            buffer_frames: frames,
+        };
+        let backend_before = self.backend.name();
+        let mut stream = match self.backend.open(request, callbacks) {
+            Ok(stream) => stream,
+            // The backend gave up on its selection and moved to the next
+            // candidate: one more try there (the callbacks were spent).
+            Err(_) if self.backend.name() != backend_before => {
+                self.backend.open(request, self.stream_callbacks())?
+            }
+            Err(e) => return Err(e),
+        };
         let format = stream.format().clone();
         // A server may grant another rate than asked (JACK's own); plugins and the
         // master clip's oversampling follow the stream, whichever path rebuilt it.
@@ -736,7 +747,7 @@ impl AudioEngine {
         self.rate_fixed = format.rate_fixed_by_server;
         self.sample_rate = format.sample_rate;
         if let Some(log) = &self.shared.cost_log {
-            log.set_stream(frames, format.sample_rate);
+            log.set_stream(frames, format.sample_rate, self.backend.name());
         }
         self.stream = Some(stream);
         Ok(())

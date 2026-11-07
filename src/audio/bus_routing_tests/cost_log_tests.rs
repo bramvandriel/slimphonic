@@ -306,7 +306,7 @@ fn without_the_log_no_phase_is_timed_and_no_chunk_recorded() {
 fn the_logger_thread_writes_the_header_the_rows_and_the_final_dropped_count() {
     let path = log_path("thread");
     let log = CostLog::open(&path, 1, 4, true).unwrap();
-    log.set_stream(Some(512), 48_000);
+    log.set_stream(Some(512), 48_000, "fake");
     log.set_threads(2);
     let entry = TrackCostEntry {
         first_frame: 0,
@@ -321,7 +321,9 @@ fn the_logger_thread_writes_the_header_the_rows_and_the_final_dropped_count() {
     let header = lines.next().unwrap();
     assert!(header.contains(env!("CARGO_PKG_VERSION")), "{header}");
     assert!(
-        header.contains("buffer 512") && header.contains("threads 2"),
+        header.contains("buffer 512")
+            && header.contains("backend fake")
+            && header.contains("threads 2"),
         "{header}"
     );
     assert_eq!(lines.next(), Some(TRACK_CSV_COLUMNS));

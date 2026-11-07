@@ -17,6 +17,8 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
+use crate::lock::LockIgnorePoison;
+
 /// Chunk records one callback entry holds; more chunks are summed into the last.
 pub(crate) const COST_LOG_MAX_CHUNKS: usize = 8;
 /// Callback entries the ring holds: seconds of margin at 750 callbacks/s.
@@ -360,6 +362,7 @@ struct Context {
     buffer_frames: AtomicU32,
     sample_rate: AtomicU32,
     threads: AtomicU32,
+    backend: Mutex<String>,
 }
 
 /// Formats and writes what the rings hold.
@@ -379,9 +382,10 @@ impl Drainer {
         let load = |a: &AtomicU32| a.load(Ordering::Relaxed);
         let line = format!(
             "# slimphonic {} cost log, started {started} (unix s), buffer {} frames (0: default), \
-             threads {} (0: off), sample rate {}",
+             backend {}, threads {} (0: off), sample rate {}",
             env!("CARGO_PKG_VERSION"),
             load(&self.context.buffer_frames),
+            self.context.backend.lock_ignore_poison(),
             load(&self.context.threads),
             load(&self.context.sample_rate),
         );
@@ -508,7 +512,8 @@ impl CostLog {
     }
 
     /// The stream's buffer request (frames; 0: the device's default) and rate.
-    pub(crate) fn set_stream(&self, buffer_frames: Option<u32>, sample_rate: u32) {
+    pub(crate) fn set_stream(&self, buffer_frames: Option<u32>, sample_rate: u32, backend: &str) {
+        *self.context.backend.lock_ignore_poison() = backend.to_string();
         self.context
             .buffer_frames
             .store(buffer_frames.unwrap_or(0), Ordering::Relaxed);

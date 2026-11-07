@@ -1149,6 +1149,20 @@ impl SlimphonicApp {
                 });
                 ui.end_row();
 
+                if let Some(audio) = &self.audio {
+                    let report = audio.backend_report();
+                    let mut hover = "The audio API this session runs on. SLIMPHONIC_BACKEND=auto|cpal forces it.".to_string();
+                    if let Some(forced) = &report.forced_by_env {
+                        hover.push_str(&format!("\n\nSLIMPHONIC_BACKEND={forced}"));
+                    }
+                    for (name, error) in &report.attempts {
+                        hover.push_str(&format!("\n\n{name} failed to open: {error}"));
+                    }
+                    ui.label("Backend").on_hover_text(hover.as_str());
+                    ui.label(report.backend).on_hover_text(hover);
+                    ui.end_row();
+                }
+
                 let rt = crate::rt_priority::rt_status();
                 let mut rt_hover = "Whether the audio threads got real-time scheduling. If not, either add your user to the `audio` group with an rtprio limit (e.g. a file in /etc/security/limits.d with `@audio - rtprio 95`, then log in again), or make sure `rtkit-daemon` is running.\n\nPipeWire's own audio thread (\"pipewire\") is raised by this app when PipeWire's portal request fails. To fix it for every app: copy /usr/share/pipewire/client-rt.conf to ~/.config/pipewire/ and add `rtportal.enabled = false` to the libpipewire-module-rt args.".to_string();
                 if let Some(crate::platform::rt::RtOutcome::Normal { reason }) = &rt.audio_callback {

@@ -180,6 +180,11 @@ impl AudioBackend for CpalBackend {
         }))
     }
 
+    /// 512 frames: responsive, and clear of the sizes that crackle.
+    fn startup_buffer(&self) -> Option<u32> {
+        Some(512)
+    }
+
     fn inputs(&self) -> Option<Arc<dyn AudioInputBackend>> {
         Some(self.input.clone())
     }
