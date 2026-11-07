@@ -4,7 +4,7 @@
 #
 #   scripts/ritual.sh                      the app: build, test, clippy on stable
 #                                          and on +1.99.1 with warnings denied,
-#                                          fmt --check, then the release smoke run
+#                                          fmt --check, then the release smoke runs (cpal, then jack)
 #   scripts/ritual.sh --no-smoke           the same without the smoke run
 #   scripts/ritual.sh --smoke-only         only the release build and smoke run
 #                                          (master after a merge whose tree the
@@ -152,12 +152,15 @@ check_project() {
     step "$name fmt" "$dir" cargo fmt --check
 }
 
-smoke_run() {
-    local log
-    log="$(mktemp "${TMPDIR:-/tmp}/slimphonic-smoke.XXXXXX.log")"
-    # Built first, so the 30 s go to playing, the plugin scan and shutdown.
-    step "app release build" "$REPO" cargo build --release --quiet
-    echo "== app smoke: SLIMPHONIC_SMOKE=1 timeout $SMOKE_SECS_TIMEOUT cargo run --release (log: $log)"
+# One smoke run on `backend` (cpal or jack). Both must be clean: once JACK
+# is the automatic choice the cpal fallback is never exercised by daily
+# use, and an unused fallback rots. A jack run on a machine with no JACK
+# server (CI, no pipewire-jack) is reported as skipped, never as a silent
+# pass; SLIMPHONIC_SMOKE_JACK=1 makes that a failure instead.
+smoke_backend() {
+    local backend=$1 log
+    log="$(mktemp "${TMPDIR:-/tmp}/slimphonic-smoke-$backend.XXXXXX.log")"
+    echo "== app smoke ($backend): SLIMPHONIC_SMOKE=1 SLIMPHONIC_BACKEND=$backend timeout $SMOKE_SECS_TIMEOUT cargo run --release (log: $log)"
     # One smoke run at a time on the whole machine: each plays the song out
     # loud on the real device, and two rituals (two worktrees, or a worktree
     # and master) reaching this step together played two songs at once. The
@@ -169,22 +172,33 @@ smoke_run() {
     fi
     # Redirected to a file, never piped: piping alongside `timeout` has
     # dropped buffered stdout.
-    (cd "$REPO" && SLIMPHONIC_SMOKE=1 timeout "$SMOKE_SECS_TIMEOUT" \
+    (cd "$REPO" && SLIMPHONIC_SMOKE=1 SLIMPHONIC_BACKEND="$backend" timeout "$SMOKE_SECS_TIMEOUT" \
         cargo run --release --quiet >"$log" 2>&1)
     local status=$?
     flock -u "$smoke_lock"
     exec {smoke_lock}>&-
     grep -F '[smoke]' "$log"
     if [[ $status -eq 0 ]] && grep -qF '[smoke] shutdown done' "$log" \
-        && grep -F '[smoke]' "$log" | grep -vqF 'shutdown done'; then
-        passed+=("app smoke")
+        && grep -F '[smoke]' "$log" | grep -qF "backend=$backend"; then
+        passed+=("app smoke ($backend)")
         # Kept only when the run failed.
         rm -f "$log"
+    elif [[ $backend == jack && ${SLIMPHONIC_SMOKE_JACK:-0} != 1 ]] \
+        && grep -qF 'SLIMPHONIC_BACKEND=jack:' "$log"; then
+        echo "   (jack smoke skipped: $(grep -F 'SLIMPHONIC_BACKEND=jack:' "$log" | head -n 1))"
+        rm -f "$log"
     else
-        failed+=("app smoke")
-        echo "!! app smoke failed (exit $status); the log's tail:"
+        failed+=("app smoke ($backend)")
+        echo "!! app smoke ($backend) failed (exit $status); the log's tail:"
         tail -n 20 "$log"
     fi
+}
+
+smoke_run() {
+    # Built first, so the 30 s go to playing, the plugin scan and shutdown.
+    step "app release build" "$REPO" cargo build --release --quiet
+    smoke_backend cpal
+    smoke_backend jack
 }
 
 if [[ $smoke_only == 1 ]]; then
