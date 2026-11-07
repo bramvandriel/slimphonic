@@ -464,6 +464,9 @@ pub enum AudioInputData {
     Bound {
         source_id: String,
         source_channels: u8,
+        /// The source's own name when it was bound (not the binding's label): how a project
+        /// saved on one audio backend finds the same device on another.
+        source_name: Option<String>,
         channels: AudioInputChannelsData,
         display_name: String,
     },
@@ -473,6 +476,40 @@ pub enum AudioInputData {
         channels: AudioInputChannelsData,
         display_name: String,
     },
+}
+
+/// The longest source id a project may name.
+const MAX_SOURCE_ID_BYTES: usize = 1024;
+/// The most raw channels a bound source may have.
+const MAX_SOURCE_CHANNELS: u8 = 64;
+
+/// `data` as loaded: a bound source id with a NUL byte or over [`MAX_SOURCE_ID_BYTES`], or a
+/// channel count of 0 or above [`MAX_SOURCE_CHANNELS`], can only be hand-edited; it is
+/// reported once and the track takes no input.
+pub(crate) fn audio_input_checked(
+    data: AudioInputData,
+    track: &str,
+    warnings: &mut LoadWarnings,
+) -> AudioInputData {
+    let AudioInputData::Bound {
+        source_id,
+        source_channels,
+        ..
+    } = &data
+    else {
+        return data;
+    };
+    let problem = if source_id.contains('\0') {
+        "its source id contains a NUL byte".to_string()
+    } else if source_id.len() > MAX_SOURCE_ID_BYTES {
+        format!("its source id is over {MAX_SOURCE_ID_BYTES} bytes long")
+    } else if *source_channels == 0 || *source_channels > MAX_SOURCE_CHANNELS {
+        format!("its source has {source_channels} channels, not 1 to {MAX_SOURCE_CHANNELS}")
+    } else {
+        return data;
+    };
+    warnings.push(format!("track \"{track}\": input dropped, {problem}"));
+    AudioInputData::None
 }
 
 /// A named sample in the project's shared library — see
@@ -1668,6 +1705,7 @@ mod tests {
                     audio_input: AudioInputData::Bound {
                         source_id: "alsa_input.usb-MOTU_M4".to_string(),
                         source_channels: 4,
+                        source_name: Some("MOTU M4".to_string()),
                         channels: AudioInputChannelsData::Stereo { left: 0, right: 1 },
                         display_name: "MOTU M4 (In 1+2)".to_string(),
                     },
@@ -1813,11 +1851,13 @@ mod tests {
             AudioInputData::Bound {
                 source_id,
                 source_channels,
+                source_name,
                 channels,
                 ..
             } => {
                 assert_eq!(source_id, "alsa_input.usb-MOTU_M4");
                 assert_eq!(*source_channels, 4);
+                assert_eq!(source_name.as_deref(), Some("MOTU M4"));
                 assert_eq!(
                     *channels,
                     AudioInputChannelsData::Stereo { left: 0, right: 1 }
@@ -1992,5 +2032,32 @@ mod tests {
         )
         .unwrap();
         assert!(again.mode_overridden);
+    }
+
+    #[test]
+    fn a_bad_source_id_in_a_hand_edited_project_warns_once() {
+        let bound = |id: &str, channels: u8| AudioInputData::Bound {
+            source_id: id.to_string(),
+            source_channels: channels,
+            source_name: None,
+            channels: AudioInputChannelsData::Mono { channel: 0 },
+            display_name: "x".to_string(),
+        };
+        let mut warnings = LoadWarnings::default();
+        let cases = [
+            bound("mic\0evil", 2),
+            bound(&"a".repeat(2000), 2),
+            bound("Mic:capture_1", 0),
+            bound("Mic:capture_1", 99),
+        ];
+        for case in cases {
+            let checked = audio_input_checked(case, "Vocals", &mut warnings);
+            assert!(matches!(checked, AudioInputData::None));
+        }
+        let ok = audio_input_checked(bound("Mic:capture_1", 2), "Vocals", &mut warnings);
+        assert!(matches!(ok, AudioInputData::Bound { .. }));
+        let message = warnings.into_status_message("Loaded").unwrap();
+        assert_eq!(message.matches("track \"Vocals\"").count(), 4, "{message}");
+        assert!(message.contains("NUL") && message.contains("1024") && message.contains("99"));
     }
 }

@@ -128,6 +128,11 @@ impl CaptureDevice {
         self.alive.load(Ordering::Relaxed)
     }
 
+    /// The source is gone: every tap reads as disconnected from now on.
+    pub(crate) fn mark_dead(&self) {
+        self.alive.store(false, Ordering::Relaxed);
+    }
+
     /// A new tap for `pick`, fed from the next block on.
     fn tap(self: &Arc<Self>, pick: &InputPick, keep: Arc<DeviceOwner>) -> Arc<DeviceTap> {
         let core = CaptureCore::new(pick.channels, self.sample_rate, self.alive.clone());
@@ -274,7 +279,7 @@ impl DeviceProducer {
     /// The capture thread is ending (a read failed, or it was asked to):
     /// every tap reads as disconnected from now on.
     pub(crate) fn mark_dead(&self) {
-        self.device.alive.store(false, Ordering::Relaxed);
+        self.device.mark_dead();
     }
 }
 

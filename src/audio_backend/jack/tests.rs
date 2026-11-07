@@ -528,7 +528,7 @@ mod inputs {
                 ("NoColon".into(), vec!["NoColon".into()]),
             ]
         );
-        let sources = sources_of(&groups);
+        let sources = sources_of(&groups, None);
         assert_eq!(sources[0].id, "Mic:capture_FL");
         assert_eq!(sources[0].display_name, "Mic");
         assert_eq!((sources[0].channels, sources[1].channels), (2, 3));
@@ -540,7 +540,7 @@ mod inputs {
         let mut bad = b"Odd \xff device:capture_1".to_vec();
         bad.shrink_to_fit();
         let groups = group_sources(&[(bad, OUT), (name("Mic:capture_1"), OUT)]);
-        let sources = sources_of(&groups);
+        let sources = sources_of(&groups, None);
         assert_eq!(sources.len(), 2, "listed");
         assert!(sources[0].display_name.contains('\u{fffd}'));
         let pick = |s: &crate::audio_input::InputSource| InputPick {
@@ -730,7 +730,7 @@ mod inputs {
         ];
         assert_eq!(take_log(), expected);
         // The stream goes (its ports die with its client), a new one attaches.
-        inputs.detach(first);
+        inputs.detach(first, false);
         assert!(
             take_log().is_empty(),
             "nothing is unregistered on a dead client"
@@ -744,12 +744,92 @@ mod inputs {
             "the same names, linked to the same sources"
         );
         // A detach from a stream that is not the attached one changes nothing.
-        inputs.detach(first);
+        inputs.detach(first, false);
         inputs.connect_all();
         assert_eq!(take_log().len(), 2);
         // The same code serves an open on a running stream.
         register_feed_ports(api, second, &feed).unwrap();
         connect_feed_ports(api, second, &feed, Duration::from_millis(1)).unwrap();
         assert_eq!(take_log(), expected);
+    }
+
+    /// Two feeds with taps: one on `Mic`, one on `Line`, attached to a fake client.
+    fn two_attached_feeds() -> (
+        Arc<JackInputs>,
+        [Arc<dyn crate::audio_input::InputCapture>; 2],
+    ) {
+        let inputs = JackInputs::new();
+        let mut taps = Vec::new();
+        for (client, number) in [("Mic", 1u32), ("Line", 2)] {
+            let (device, producer) = CaptureDevice::new_on_output_clock(48_000, 1, 1024, 0);
+            taps.push(device.test_tap(InputChannels::Mono(0), 1 << 12));
+            let feed = DeviceFeed::new(
+                producer,
+                vec![name(&format!("{client}:capture_1"))],
+                vec![number],
+            );
+            inputs.feeds.edit(|feeds| feeds.push(Arc::new(feed)));
+        }
+        inputs.attach(fake_api(), 0x10 as JackClient, 48_000);
+        let [a, b]: [_; 2] = taps.try_into().ok().expect("two taps");
+        (inputs, [a, b])
+    }
+
+    #[test]
+    fn a_rebuild_leaves_feeds_alive_and_capture_resumes() {
+        take_log();
+        let (inputs, taps) = two_attached_feeds();
+        take_log();
+        // A plain rebuild: the old stream goes, a new one attaches.
+        inputs.detach(0x10 as JackClient, false);
+        inputs.attach(fake_api(), 0x20 as JackClient, 48_000);
+        inputs.connect_all();
+        let log = take_log();
+        assert!(log.contains(&"register in_1".to_string()), "{log:?}");
+        assert!(log.contains(&"register in_2".to_string()), "{log:?}");
+        assert!(taps.iter().all(|t| t.is_alive()), "no device died");
+    }
+
+    #[test]
+    fn the_servers_shutdown_marks_every_feed_dead() {
+        let (inputs, taps) = two_attached_feeds();
+        inputs.detach(0x10 as JackClient, true);
+        assert!(taps.iter().all(|t| !t.is_alive()));
+    }
+
+    #[test]
+    fn a_source_port_removal_marks_its_feed_dead() {
+        let (inputs, taps) = two_attached_feeds();
+        let listed = [(name("Mic:capture_1"), OUT), (name("Line:capture_1"), OUT)];
+        inputs.retire_missing(&group_sources(&listed));
+        assert!(taps.iter().all(|t| t.is_alive()), "both ports are there");
+        // The Line interface is unplugged.
+        inputs.retire_missing(&group_sources(&listed[..1]));
+        assert!(taps[0].is_alive());
+        assert!(!taps[1].is_alive(), "its take ends with the frames it has");
+    }
+
+    #[test]
+    fn dropping_the_input_backend_marks_every_feed_dead() {
+        let (inputs, taps) = two_attached_feeds();
+        let backend = crate::audio_backend::jack::input::JackInputBackend::new(inputs);
+        assert!(taps.iter().all(|t| t.is_alive()));
+        drop(backend);
+        assert!(taps.iter().all(|t| !t.is_alive()));
+    }
+
+    #[test]
+    fn own_output_ports_carry_the_feedback_flag() {
+        let listed = [
+            (name("Mic:capture_1"), OUT),
+            (name("Slimphonic:out_1"), PORT_IS_OUTPUT),
+            (name("Slimphonic:out_2"), PORT_IS_OUTPUT),
+        ];
+        let sources = sources_of(&group_sources(&listed), Some(b"Slimphonic"));
+        assert!(!sources[0].monitors_default_output);
+        assert!(sources[1].monitors_default_output);
+        assert!(crate::audio_input::feedback_risk_message(&sources[1]).is_some());
+        let unflagged = sources_of(&group_sources(&listed), None);
+        assert!(unflagged.iter().all(|s| !s.monitors_default_output));
     }
 }

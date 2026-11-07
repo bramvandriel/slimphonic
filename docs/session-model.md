@@ -256,7 +256,13 @@ S.MainRsRefactor.md`, a pure file move with no behavior change):
   track"): connect/disconnect through `audio_input.rs`'s backend
   trait (never on the GUI thread — a worker, polled), the auto-
   rename/color on connect, and `update_recording` (arm/record-button
-  state to a running take, via `take_writer.rs`).
+  state to a running take, via `take_writer.rs`). A saved binding (`AudioInputData::Bound`:
+  `source_id`, `source_channels`, `source_name` = the source's own name at bind time) whose id
+  the backend does not know is looked for by name on this one (`match_source_across_backends`:
+  a JACK id's client part against a Pulse source's description, or the saved `source_name`);
+  the binding keeps its saved id until the user rebinds. A bound id with a NUL byte, over 1024
+  bytes, or a channel count outside 1..=64 loads as no input plus one `LoadWarnings` line
+  (`project::audio_input_checked`).
 - `app_automation.rs` — both automation binding mechanisms' own
   session-model glue (track-bound clips, and a MIDI clip's own
   clip-bound lanes), plus resolving both into the audio thread's

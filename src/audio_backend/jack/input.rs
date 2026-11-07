@@ -90,8 +90,11 @@ pub fn group_sources(listed: &[ListedPort]) -> Vec<SourceGroup> {
     groups
 }
 
-/// The source rows of `groups`.
-pub fn sources_of(groups: &[SourceGroup]) -> Vec<InputSource> {
+/// The source rows of `groups`. `own_client` is this app's client name: its output ports carry
+/// what the app plays, so a source from them is a loopback of our own output (the feedback
+/// warning). JACK does not say which client is the default sink's monitor, so only our own
+/// ports are told apart; a loopback made by another client is not flagged.
+pub fn sources_of(groups: &[SourceGroup], own_client: Option<&[u8]>) -> Vec<InputSource> {
     groups
         .iter()
         .map(|group| InputSource {
@@ -101,7 +104,7 @@ pub fn sources_of(groups: &[SourceGroup]) -> Vec<InputSource> {
             mic_port: None,
             channels: group.ports.len().min(255) as u8,
             kind: InputSourceKind::Interface,
-            monitors_default_output: false,
+            monitors_default_output: own_client == Some(group.client.as_slice()),
         })
         .collect()
 }
@@ -178,6 +181,19 @@ impl DeviceFeed {
             numbers,
             ports: Mutex::new(Vec::new()),
         }
+    }
+
+    /// The source is gone for good: every tap reads as disconnected and its take ends with the
+    /// frames it has.
+    fn mark_dead(&self) {
+        self.device.mark_dead();
+    }
+
+    /// Whether every source port of the feed is among `groups`' ports.
+    fn sources_listed(&self, groups: &[SourceGroup]) -> bool {
+        self.source_ports
+            .iter()
+            .all(|p| groups.iter().any(|g| g.ports.contains(p)))
     }
 
     /// Test seam: gives the feed `ports` as if registered.
@@ -406,8 +422,10 @@ impl JackInputs {
     }
 
     /// The stream is going away (its callbacks have stopped, its client is not yet closed):
-    /// the ports die with it, so none is kept.
-    pub fn detach(&self, client: JackClient) {
+    /// the ports die with it, so none is kept. A plain rebuild leaves the devices alive (the
+    /// next stream registers their ports again, the gap is silence); `server_gone` is the
+    /// server's shutdown, after which no source exists any more.
+    pub fn detach(&self, client: JackClient, server_gone: bool) {
         let mut session = self.session.lock_ignore_poison();
         if session.is_none_or(|s| s.client != client) {
             return;
@@ -416,30 +434,57 @@ impl JackInputs {
         for feed in self.feeds.with_published(Vec::clone) {
             feed.ports.lock_ignore_poison().clear();
         }
-    }
-
-    /// The capture sources of the server, through the stream's client or a short-lived one.
-    fn groups(&self) -> Vec<SourceGroup> {
-        let session = self.session.lock_ignore_poison();
-        match *session {
-            Some(s) => list_groups(s.api, s.client),
-            None => match Client::open(ClientKind::Probe) {
-                Ok(client) => list_groups(client.api(), client.handle()),
-                Err(_) => Vec::new(),
-            },
+        if server_gone {
+            self.mark_all_dead();
         }
     }
+
+    fn mark_all_dead(&self) {
+        for feed in self.feeds.with_published(Vec::clone) {
+            feed.mark_dead();
+        }
+    }
+
+    /// Ports came or went: a device whose source port is not among `groups` is dead, and its
+    /// take ends with the frames it has.
+    pub fn retire_missing(&self, groups: &[SourceGroup]) {
+        for feed in self.feeds.with_published(Vec::clone) {
+            if !feed.sources_listed(groups) {
+                feed.mark_dead();
+            }
+        }
+    }
+
+    /// The capture sources of the server and this app's own client name, through the stream's
+    /// client or a short-lived one; `None` when no server answers.
+    fn groups(&self) -> Option<(Vec<SourceGroup>, Option<Vec<u8>>)> {
+        let session = self.session.lock_ignore_poison();
+        match *session {
+            Some(s) => Some((list_groups(s.api, s.client), own_name(s.api, s.client))),
+            None => {
+                let client = Client::open(ClientKind::Probe).ok()?;
+                Some((
+                    list_groups(client.api(), client.handle()),
+                    own_name(client.api(), client.handle()),
+                ))
+            }
+        }
+    }
+}
+
+/// The name the server gave `client`.
+fn own_name(api: &JackApi, client: JackClient) -> Option<Vec<u8>> {
+    // SAFETY: `client` is open; the string belongs to it.
+    let own = unsafe { (api.fns.get_client_name)(client) };
+    // SAFETY: NUL-terminated, copied at once.
+    (!own.is_null()).then(|| unsafe { std::ffi::CStr::from_ptr(own) }.to_bytes().to_vec())
 }
 
 /// The physical capture ports of the server plus this client's own output ports (so a
 /// software loopback is possible), grouped.
 fn list_groups(api: &JackApi, client: JackClient) -> Vec<SourceGroup> {
     let mut listed = api::port_list(api, client, PORT_IS_OUTPUT | PORT_IS_PHYSICAL);
-    // SAFETY: `client` is open; the string belongs to it.
-    let own = unsafe { (api.fns.get_client_name)(client) };
-    if !own.is_null() {
-        // SAFETY: NUL-terminated, copied at once.
-        let mut prefix = unsafe { std::ffi::CStr::from_ptr(own) }.to_bytes().to_vec();
+    if let Some(mut prefix) = own_name(api, client) {
         prefix.push(b':');
         for (name, flags) in api::port_list(api, client, PORT_IS_OUTPUT) {
             if name.starts_with(&prefix) && !listed.iter().any(|(n, _)| *n == name) {
@@ -465,10 +510,22 @@ impl JackInputBackend {
     }
 }
 
+impl Drop for JackInputBackend {
+    fn drop(&mut self) {
+        // The registry is torn down: nothing will feed these devices again.
+        self.inputs.mark_all_dead();
+    }
+}
+
 impl AudioInputBackend for JackInputBackend {
     fn list_sources(&self) -> Vec<InputSource> {
         self.inputs.feeds.collect_retired();
-        sources_of(&self.inputs.groups())
+        let Some((groups, own)) = self.inputs.groups() else {
+            return Vec::new();
+        };
+        // Every listing after a port registration also settles which devices lost their source.
+        self.inputs.retire_missing(&groups);
+        sources_of(&groups, own.as_deref())
     }
 
     fn open(&self, pick: &InputPick, output_rate: u32) -> Result<Arc<dyn InputCapture>, String> {

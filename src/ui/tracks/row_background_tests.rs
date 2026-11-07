@@ -16,6 +16,7 @@ fn armed_audio_track_still_pulses() {
         origin: crate::InputOrigin::Device {
             source_id: "s".to_string(),
             source_channels: 2,
+            source_name: None,
         },
         channels: crate::audio_input::InputChannels::Stereo(0, 1),
         display_name: "Test".to_string(),

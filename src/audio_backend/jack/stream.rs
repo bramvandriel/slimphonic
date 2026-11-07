@@ -344,7 +344,8 @@ impl Drop for JackStream {
                 let _ = client.deactivate();
             }
             // No callback runs now; the input ports die with the client.
-            self.state().inputs.detach(client.handle());
+            let server_gone = self.shared().dead.load(Ordering::Acquire);
+            self.state().inputs.detach(client.handle(), server_gone);
             drop(client);
         }
         // SAFETY: made by `Box::leak` in `new`, freed once, after the client closed.

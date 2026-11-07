@@ -141,7 +141,30 @@ fn take_error_message(track_name: &str, error: &str) -> String {
 /// One in-flight `AudioInputBackend::open` call.
 pub(crate) struct PendingInputConnect {
     track_id: u64,
-    rx: Receiver<Result<Arc<dyn InputCapture>, String>>,
+    /// The capture, and a note for the status bar when the source was found by name.
+    rx: Receiver<ConnectResult>,
+}
+
+/// An open's outcome, with the status line to show when the source was found by name.
+type ConnectResult = (Result<Arc<dyn InputCapture>, String>, Option<String>);
+
+/// The source of `sources` that a binding saved as `saved_id` (and `saved_name`, the source's
+/// own name when it was bound) means on another audio backend. A JACK id is
+/// `<client>:<port>` and the client part is the description PulseAudio gives as a source's
+/// display name; a Pulse id is a node name that says nothing of the description, so the
+/// saved name stands for it. `None`: nothing matches, and the usual missing-input path runs.
+pub(crate) fn match_source_across_backends<'a>(
+    saved_id: &str,
+    saved_name: Option<&str>,
+    sources: &'a [InputSource],
+) -> Option<&'a InputSource> {
+    let by_client = saved_id
+        .split_once(':')
+        .and_then(|(client, _)| sources.iter().find(|s| s.display_name == client));
+    by_client.or_else(|| {
+        let name = saved_name?;
+        sources.iter().find(|s| s.display_name == name)
+    })
 }
 
 /// A connect held back until the user confirms the feedback warning
@@ -363,6 +386,7 @@ impl SlimphonicApp {
                 origin: InputOrigin::Device {
                     source_id: source.id.clone(),
                     source_channels: source.channels,
+                    source_name: Some(source.display_name.clone()),
                 },
                 channels,
                 display_name: format!("{} ({channel_label})", source.display_name),
@@ -375,7 +399,12 @@ impl SlimphonicApp {
                 arm: ArmState::WithDaw,
             });
         }
-        self.spawn_connect(track_id, pick, output_rate);
+        self.spawn_connect(
+            track_id,
+            pick,
+            output_rate,
+            Some(source.display_name.clone()),
+        );
     }
 
     /// The tracks a Recording track `track_idx` can take its input from: the ones with a rope
@@ -478,11 +507,12 @@ impl SlimphonicApp {
             return;
         };
         let track_id = track.id;
-        let (source_id, source_channels) = match binding.origin {
+        let (source_id, source_channels, source_name) = match binding.origin {
             InputOrigin::Device {
                 source_id,
                 source_channels,
-            } => (source_id, source_channels),
+                source_name,
+            } => (source_id, source_channels, source_name),
             // Nothing to open: the feed is the engine's own, made at once.
             InputOrigin::Track { source_track_id } => {
                 let feed = TrackFeed::new(source_track_id, binding.channels, self.input_rate());
@@ -496,7 +526,7 @@ impl SlimphonicApp {
             channels: binding.channels,
         };
         let output_rate = self.input_rate();
-        self.spawn_connect(track_id, pick, output_rate);
+        self.spawn_connect(track_id, pick, output_rate, source_name);
     }
 
     /// Binds Recording track `track_idx` to the rope from `source_track_id` into it (the
@@ -631,13 +661,48 @@ impl SlimphonicApp {
         );
     }
 
-    fn spawn_connect(&mut self, track_id: u64, pick: InputPick, output_rate: u32) {
+    /// Opens `pick` on a worker. A source the backend does not list (a project saved on the
+    /// other audio backend) is looked for by name on this one (`match_source_across_backends`);
+    /// the binding keeps its saved id.
+    fn spawn_connect(
+        &mut self,
+        track_id: u64,
+        pick: InputPick,
+        output_rate: u32,
+        source_name: Option<String>,
+    ) {
         let (tx, rx) = std::sync::mpsc::channel();
         let backend = self.input_backend();
+        let backend_name = self.audio.as_ref().map(|a| a.backend_name());
         let spawned = std::thread::Builder::new()
             .name("audio-input-connect".to_string())
             .spawn(move || {
-                let _ = tx.send(backend.open(&pick, output_rate));
+                let mut result = backend.open(&pick, output_rate);
+                let mut note = None;
+                if result.is_err() {
+                    let sources = backend.list_sources();
+                    if !sources.iter().any(|s| s.id == pick.source_id) {
+                        if let Some(found) = match_source_across_backends(
+                            &pick.source_id,
+                            source_name.as_deref(),
+                            &sources,
+                        ) {
+                            let matched = InputPick {
+                                source_id: found.id.clone(),
+                                source_channels: found.channels,
+                                channels: pick.channels,
+                            };
+                            result = backend.open(&matched, output_rate);
+                            note = Some(match backend_name {
+                                Some(backend) => {
+                                    format!("Input {} found on {backend}", found.display_name)
+                                }
+                                None => format!("Input {} found", found.display_name),
+                            });
+                        }
+                    }
+                }
+                let _ = tx.send((result, note));
             });
         match spawned {
             Ok(_) => self
@@ -657,13 +722,14 @@ impl SlimphonicApp {
         }
         let mut landed = Vec::new();
         for (i, pending) in self.pending_input_connects.iter().enumerate() {
-            if let Ok(result) = pending.rx.try_recv() {
+            if let Ok((result, note)) = pending.rx.try_recv() {
                 landed.push((i, pending.track_id));
                 let track = self.tracks.iter_mut().find(|t| t.id == pending.track_id);
                 match (track, result) {
                     (Some(track), Ok(capture)) => {
                         track.track.set_input(Some(capture));
-                        self.status_message = Some(format!("{} connected", track.name));
+                        self.status_message =
+                            Some(note.unwrap_or_else(|| format!("{} connected", track.name)));
                     }
                     (Some(track), Err(e)) => {
                         self.status_message = Some(format!("Couldn't connect {}: {e}", track.name));
@@ -1578,6 +1644,7 @@ mod arm_tests {
             origin: crate::InputOrigin::Device {
                 source_id: "s".to_string(),
                 source_channels: 2,
+                source_name: None,
             },
             channels: InputChannels::Stereo(0, 1),
             display_name: "Test".to_string(),
@@ -1605,6 +1672,7 @@ mod arm_tests {
             origin: crate::InputOrigin::Device {
                 source_id: "s".to_string(),
                 source_channels: 2,
+                source_name: None,
             },
             channels: InputChannels::Stereo(0, 1),
             display_name: "Test".to_string(),
@@ -1671,6 +1739,7 @@ mod arm_tests {
             origin: crate::InputOrigin::Device {
                 source_id: "s".to_string(),
                 source_channels: 2,
+                source_name: None,
             },
             channels: InputChannels::Stereo(0, 1),
             display_name: "Test".to_string(),
@@ -1901,6 +1970,7 @@ pub(crate) mod take_tests {
             origin: crate::InputOrigin::Device {
                 source_id: "fake".to_string(),
                 source_channels: 1,
+                source_name: None,
             },
             channels: InputChannels::Mono(0),
             display_name: "Fake".to_string(),

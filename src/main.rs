@@ -814,6 +814,9 @@ enum InputOrigin {
         /// The source's own raw channel count, needed to reopen the same
         /// pick after a reload.
         source_channels: u8,
+        /// The source's own name when it was bound: how a project finds the same device
+        /// on another audio backend (`app_inputs::match_source_across_backends`).
+        source_name: Option<String>,
     },
     /// What one rope from another track delivers into this track
     /// (`audio_input::track_feed`). The rope is the route: erasing it or

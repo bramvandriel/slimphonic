@@ -1262,4 +1262,188 @@ fn a_device_with_output_clock_none_takes_todays_branch_unchanged() {
     assert_eq!(samples[0], ramp_at(rig.device("m4"), start));
 }
 
+#[test]
+fn port_removal_mid_take_keeps_the_frames() {
+    let mut rig = Rig::new("portgone", vec![on_output_clock("m4", 100)]);
+    let track = rig.add_track("m4", 0);
+    rig.advance(4);
+    rig.record_from_stopped();
+    rig.advance(60);
+    let captured_before = rig.device("m4").captured;
+    // The source port is unregistered: the device dies, nothing feeds it any more.
+    assert!(rig.inputs.kill("m4"));
+    for _ in 0..2500 {
+        rig.advance(1);
+        if rig.app.takes.active_takes.is_empty() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    assert!(rig.app.takes.active_takes.is_empty(), "the take completed");
+    let (_, samples) = rig.take(track);
+    assert_unbroken_ramp(&samples);
+    let last = *samples.last().unwrap() as u64;
+    assert!(last + 1 >= captured_before, "{last} < {captured_before}");
+}
+
+/// A rig on `sources` (id, display name, channels) with one Recording track whose saved
+/// binding names `saved_id` and `saved_name`, reconnected the way a project load does.
+fn rig_with_saved_binding(
+    tag: &str,
+    sources: &[(&str, &str, u8)],
+    saved_id: &str,
+    saved_name: Option<&str>,
+) -> (Rig, usize) {
+    let inputs = FakeInputBackend::described(sources);
+    let (backend, driver) = FakeBackend::with_capture_inputs((RATE, RATE), inputs.clone());
+    let mut rig = Rig::on_backend(
+        tag,
+        Vec::new(),
+        RATE,
+        OUT_BLOCK,
+        Box::new(backend),
+        driver,
+        inputs,
+    );
+    let idx = rig.app.add_track(crate::InstrumentKind::Recording);
+    rig.app.tracks[idx].audio_input = Some(AudioInputBinding {
+        origin: crate::InputOrigin::Device {
+            source_id: saved_id.to_string(),
+            source_channels: 1,
+            source_name: saved_name.map(str::to_string),
+        },
+        channels: InputChannels::Mono(0),
+        display_name: "Saved (In)".to_string(),
+        arm: ArmState::WithDaw,
+    });
+    rig.app.reconnect_track_input(idx);
+    (rig, idx)
+}
+
+fn wait_for_capture(rig: &mut Rig, idx: usize) -> bool {
+    for _ in 0..2500 {
+        rig.app.poll_pending_input_connects();
+        if rig.app.tracks[idx].track.input_capture().is_some() {
+            return true;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    false
+}
+
+fn saved_id_of(rig: &Rig, idx: usize) -> String {
+    rig.app.tracks[idx]
+        .audio_input
+        .as_ref()
+        .unwrap()
+        .device_source_id()
+        .unwrap()
+        .to_string()
+}
+
+#[test]
+fn a_project_saved_on_pulse_finds_its_input_on_jack_by_name() {
+    let (mut rig, idx) = rig_with_saved_binding(
+        "pulse2jack",
+        &[
+            ("Other:capture_1", "Other", 1),
+            ("Family 17h:capture_FL", "Family 17h", 1),
+        ],
+        "alsa_input.pci-0000_06_00.6.analog-stereo",
+        Some("Family 17h"),
+    );
+    assert!(wait_for_capture(&mut rig, idx), "found by its name");
+    assert_eq!(
+        rig.app.status_message.as_deref(),
+        Some("Input Family 17h found on fake")
+    );
+    assert_eq!(rig.inputs.devices_opened(), 1);
+    assert_eq!(
+        saved_id_of(&rig, idx),
+        "alsa_input.pci-0000_06_00.6.analog-stereo",
+        "the project keeps working on its own backend"
+    );
+}
+
+#[test]
+fn a_project_saved_on_jack_finds_its_input_on_pulse_by_name() {
+    let (mut rig, idx) = rig_with_saved_binding(
+        "jack2pulse",
+        &[
+            ("alsa_input.usb-other", "Other", 1),
+            ("alsa_input.pci-0000_06_00.6.analog-stereo", "Family 17h", 1),
+        ],
+        "Family 17h:capture_FL",
+        Some("Family 17h"),
+    );
+    assert!(wait_for_capture(&mut rig, idx), "found by the client name");
+    assert_eq!(
+        rig.app.status_message.as_deref(),
+        Some("Input Family 17h found on fake")
+    );
+}
+
+#[test]
+fn no_match_takes_the_missing_input_path() {
+    let (mut rig, idx) = rig_with_saved_binding(
+        "nomatch",
+        &[("alsa_input.usb-other", "Other", 1)],
+        "Gone:capture_1",
+        Some("Gone"),
+    );
+    assert!(!wait_for_capture(&mut rig, idx));
+    assert!(
+        rig.app.tracks[idx].audio_input.is_some(),
+        "the binding stays"
+    );
+}
+
+#[test]
+fn save_and_reopen_after_a_fallback_keeps_the_saved_id() {
+    let (mut rig, idx) = rig_with_saved_binding(
+        "keepid",
+        &[("Family 17h:capture_FL", "Family 17h", 1)],
+        "alsa_input.pci-0000_06_00.6.analog-stereo",
+        Some("Family 17h"),
+    );
+    assert!(wait_for_capture(&mut rig, idx));
+    let data = crate::app_project_io::audio_input_to_data(rig.app.tracks[idx].audio_input.as_ref());
+    let reopened = crate::app_project_io::audio_input_from_data(data).unwrap();
+    assert_eq!(
+        reopened.device_source_id(),
+        Some("alsa_input.pci-0000_06_00.6.analog-stereo")
+    );
+    assert!(matches!(
+        reopened.origin,
+        crate::InputOrigin::Device { source_name: Some(ref n), .. } if n == "Family 17h"
+    ));
+}
+
+#[test]
+fn undo_of_a_rebind_restores_the_old_binding() {
+    let (mut rig, idx) = rig_with_saved_binding(
+        "rebindundo",
+        &[
+            ("Family 17h:capture_FL", "Family 17h", 1),
+            ("Other:capture_1", "Other", 1),
+        ],
+        "alsa_input.pci-0000_06_00.6.analog-stereo",
+        Some("Family 17h"),
+    );
+    assert!(wait_for_capture(&mut rig, idx));
+    let other = rig.inputs.source("Other:capture_1");
+    rig.app
+        .connect_track_input(idx, &other, "In", InputChannels::Mono(0));
+    assert_eq!(
+        saved_id_of(&rig, idx),
+        "Other:capture_1",
+        "the rebind rewrote the id"
+    );
+    rig.app.undo();
+    assert_eq!(
+        saved_id_of(&rig, idx),
+        "alsa_input.pci-0000_06_00.6.analog-stereo"
+    );
+}
+
 mod jack_live;

@@ -273,7 +273,7 @@ fn placement_from_data(
 }
 
 /// `AudioInputBinding`/`InputChannels` to and from their on-disk record.
-fn audio_input_to_data(binding: Option<&AudioInputBinding>) -> project::AudioInputData {
+pub(crate) fn audio_input_to_data(binding: Option<&AudioInputBinding>) -> project::AudioInputData {
     let Some(binding) = binding else {
         return project::AudioInputData::None;
     };
@@ -290,9 +290,11 @@ fn audio_input_to_data(binding: Option<&AudioInputBinding>) -> project::AudioInp
         InputOrigin::Device {
             source_id,
             source_channels,
+            source_name,
         } => project::AudioInputData::Bound {
             source_id: source_id.clone(),
             source_channels: *source_channels,
+            source_name: source_name.clone(),
             channels,
             display_name,
         },
@@ -459,7 +461,7 @@ fn song_tempo_from_data(bpm: f32, warnings: &mut LoadWarnings) -> f32 {
 
 /// A saved Track input names its source by the id it was saved under; `load` maps it onto the
 /// session's id once every track exists.
-fn audio_input_from_data(data: project::AudioInputData) -> Option<AudioInputBinding> {
+pub(crate) fn audio_input_from_data(data: project::AudioInputData) -> Option<AudioInputBinding> {
     let channels = |data: project::AudioInputChannelsData| match data {
         project::AudioInputChannelsData::Mono { channel } => {
             audio_input::InputChannels::Mono(channel)
@@ -473,12 +475,14 @@ fn audio_input_from_data(data: project::AudioInputData) -> Option<AudioInputBind
         project::AudioInputData::Bound {
             source_id,
             source_channels,
+            source_name,
             channels: picked,
             display_name,
         } => (
             InputOrigin::Device {
                 source_id,
                 source_channels,
+                source_name,
             },
             channels(picked),
             display_name,
@@ -1162,6 +1166,8 @@ impl SlimphonicApp {
             track.height = height_from_data(td.height);
             track.folded = td.folded;
             track.height_before_fold = td.height_before_fold.map(height_from_data);
+            let audio_input_data =
+                project::audio_input_checked(audio_input_data, &track.name, &mut warnings);
             track.audio_input = audio_input_from_data(audio_input_data);
             if track.audio_input.is_some() {
                 pending_input_reconnects.push(idx);

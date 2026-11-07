@@ -204,6 +204,7 @@ pub(crate) fn changing_a_recording_track_away_disconnects_its_input() {
         origin: crate::InputOrigin::Device {
             source_id: "s".to_string(),
             source_channels: 2,
+            source_name: None,
         },
         channels: crate::audio_input::InputChannels::Stereo(0, 1),
         display_name: "Test".to_string(),

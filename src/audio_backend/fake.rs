@@ -479,6 +479,27 @@ impl FakeInputBackend {
         })
     }
 
+    /// One mono-or-more interface per `(source id, display name, channel count)`: ids and
+    /// names shaped like a real backend's (a JACK port name, a Pulse node name).
+    pub fn described(sources: &[(&str, &str, u8)]) -> Arc<Self> {
+        let plain: Vec<(&str, u8)> = sources.iter().map(|&(id, _, ch)| (id, ch)).collect();
+        let mut backend = Arc::into_inner(Self::new(&plain)).expect("just made");
+        for (source, &(_, name, _)) in backend.sources.iter_mut().zip(sources) {
+            source.display_name = name.to_string();
+        }
+        Arc::new(backend)
+    }
+
+    /// `source`'s device is gone (unplugged, its port unregistered): its taps read as
+    /// disconnected. `false` while no device is open on it.
+    pub fn kill(&self, source: &str) -> bool {
+        let Some(producer) = self.producers.lock_ignore_poison().get(source).cloned() else {
+            return false;
+        };
+        producer.lock_ignore_poison().mark_dead();
+        true
+    }
+
     /// `source` opens as a device on the output's clock with `input_latency_frames` of input
     /// latency (what JACK's inputs are), fed by [`Self::pump_on_output_clock`]. Before the
     /// first `open`.
@@ -538,6 +559,9 @@ impl AudioInputBackend for FakeInputBackend {
     }
 
     fn open(&self, pick: &InputPick, output_rate: u32) -> Result<Arc<dyn InputCapture>, String> {
+        if !self.sources.iter().any(|s| s.id == pick.source_id) {
+            return Err(format!("no source \"{}\"", pick.source_id));
+        }
         let mut open = |producer: DeviceProducer| -> Result<Box<dyn Send + Sync>, String> {
             self.opened.fetch_add(1, Ordering::Relaxed);
             let producer = Arc::new(Mutex::new(producer));
