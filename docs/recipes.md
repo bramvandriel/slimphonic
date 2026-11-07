@@ -33,7 +33,7 @@ Guards that can trip a change: `docs/guards.md`.
 - Start an external program: only through `web_catalog::tools` (`web_catalog/tools.rs`).
 - Add a widget the button audit accepts: build it on `widgets::pill_core`; a deliberate stock widget gets `// not a pill: <why>`.
 - A new source file's Map row: the Map table of the `CLAUDE.md` in its directory (`docs/code-map.md` for files directly in `src/`); `docs_map_tests` fails without it.
-- Rebuild a `.clap`: `scripts/ritual.sh rebuild-clap <plugin>`.
+- Rebuild a `.clap`: `scripts/ritual.sh rebuild-clap <plugin>` (writes `plugins/<crate>/<host triple>/`). A bundled `.clap` path in code: `plugin_library::bundled_clap(crate_dir, file)`.
 - Regenerate a plugin's contract golden: `SLIMPHONIC_UPDATE_GOLDEN=1 cargo test clap_contract` after rebuilding its `.clap` (`src/clap_host/contract_tests.rs`, goldens in `testdata/clap_contract/`).
 - Put an OS call anywhere near the audio path: behind `src/platform/`.
 - A symbol or icon glyph: `ui::icons`, never a literal.

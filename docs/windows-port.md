@@ -51,7 +51,7 @@ Rows and sections are added by the prework units as they land.
 
 1. Install the MSVC toolchain (`rustup default stable-x86_64-pc-windows-msvc`) and the Visual
    Studio build tools.
-2. Build the bundled plugins for the target (decision 6) into `plugins/<crate>/x86_64-pc-windows-msvc/`.
+2. Build the bundled plugins for the target (decision 6) into `plugins/<crate>/x86_64-pc-windows-msvc/<name>.clap` (a renamed `.dll`; the code needs no path change, `plugin_library::bundled_clap` picks the folder).
 3. `cargo build`. Then `grep -rn "// WINDOWS:" src crates plugins`: each marker is a stub to fill.
 4. The order: sleep and poll first (the stubs everything waits on), then libraries (dlopen names),
    folders (the `dirs` crate already answers them), then the features: the audio backend, HWND
@@ -64,7 +64,7 @@ Rows and sections are added by the prework units as they land.
 - MMCSS priority for the audio thread: which task name and class, and whether it needs the
   `AvSetMmThreadCharacteristics` handle kept alive.
 - WASAPI shared versus exclusive mode, and the buffer sizes each allows.
-- `scripts/ritual.sh rebuild-clap` is bash and `.so`-shaped; what replaces it on Windows.
+- `scripts/ritual.sh rebuild-clap` and `tools/install_clap_plugins.sh` are bash and `.so`-shaped (they write `plugins/<crate>/<host triple>/`); what replaces them on Windows.
 - The smoke run there: it plays out loud on the real device.
 - Test builds use a `cfg!(test)` temporary root set before `main` through `.init_array`
   (`platform/test_tmp.rs`); Windows needs another way.

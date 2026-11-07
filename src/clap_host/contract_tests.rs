@@ -53,18 +53,21 @@ pub(super) fn mask_vital_samples(state: &[u8]) -> Vec<u8> {
     out
 }
 
-/// Every committed `plugins/*/*.clap`, in a stable order.
+/// Every committed `plugins/*/<target>/*.clap`, in a stable order.
 pub(super) fn bundled_plugin_files() -> Vec<PathBuf> {
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("plugins");
+    let root = crate::plugin_library::bundled_plugins_root();
     let mut files: Vec<PathBuf> = std::fs::read_dir(&root)
         .expect("plugins/ must exist")
         .flatten()
         .filter(|e| e.path().is_dir())
         .flat_map(|dir| {
-            std::fs::read_dir(dir.path())
-                .into_iter()
-                .flatten()
-                .flatten()
+            std::fs::read_dir(
+                dir.path()
+                    .join(crate::platform::os::Os::CURRENT.target_folder()),
+            )
+            .into_iter()
+            .flatten()
+            .flatten()
         })
         .map(|e| e.path())
         .filter(|p| p.extension().is_some_and(|x| x == "clap"))

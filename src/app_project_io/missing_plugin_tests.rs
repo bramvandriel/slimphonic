@@ -351,7 +351,7 @@ fn a_project_with_the_removed_recorder_opens_with_a_missing_plugin_warning() {
         point_plugins_at(
             dir.path(),
             "com.slimphonic.recorder",
-            Some("/nonexistent/plugins/slimphonic_recorder/recorder.clap"),
+            Some("/nonexistent/removed/recorder.clap"),
         );
         let mut reopened = new_app();
         reopened

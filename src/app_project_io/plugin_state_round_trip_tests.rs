@@ -43,14 +43,14 @@ fn first_value(controls: &[effects::EffectControl]) -> f32 {
 fn clap_and_ladspa_state_round_trips_through_a_project() {
     crate::settings::with_temp_config_home(|| {
         let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
-        let drumkit = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("plugins/slimphonic_drumkit/drumkit.clap");
+        let drumkit = crate::plugin_library::bundled_clap("slimphonic_drumkit", "drumkit.clap");
         let idx = app.add_track_with_clap_plugin(&drumkit, crate::BUNDLED_DRUMKIT_ID, "Drum Kit");
         let handle = app.tracks[idx].slot.handle().unwrap().clone();
         handle.controls[0].value.set(handle.controls[0].min());
-        let gate = crate::clap_host::plugins_in_file(
-            &PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("plugins/slimphonic_gate/gate.clap"),
-        )
+        let gate = crate::clap_host::plugins_in_file(&crate::plugin_library::bundled_clap(
+            "slimphonic_gate",
+            "gate.clap",
+        ))
         .expect("the bundled Gate scans")
         .remove(0);
         let chain = app.tracks[idx].track.clone();
@@ -107,10 +107,7 @@ fn an_effect_inserted_before_an_automated_one_keeps_the_target_on_it() {
     crate::settings::with_temp_config_home(|| {
         let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
         let bundled = |dir: &str, file: &str| {
-            let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-                .join("plugins")
-                .join(dir)
-                .join(file);
+            let path = crate::plugin_library::bundled_clap(dir, file);
             let info = crate::clap_host::plugins_in_file(&path)
                 .expect("the bundled plugin scans")
                 .remove(0);

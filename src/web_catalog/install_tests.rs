@@ -24,7 +24,7 @@ use crate::plugin_format::PluginFormat;
 const URL: &str = "https://github.com/a/b/releases/download/1/fake.tar.gz";
 
 fn bundled_clap() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("plugins/slimphonic_delay/delay.clap")
+    crate::plugin_library::bundled_clap("slimphonic_delay", "delay.clap")
 }
 
 fn sha_of(path: &Path) -> String {

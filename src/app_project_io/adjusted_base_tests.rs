@@ -52,9 +52,10 @@ fn a_project_opened_with_an_adjusting_lane_keeps_the_saved_base() {
         std::fs::create_dir_all(&dir.0).unwrap();
         let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
         let idx = app.add_empty_instrument_track();
-        let gate = crate::clap_host::plugins_in_file(
-            &PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("plugins/slimphonic_gate/gate.clap"),
-        )
+        let gate = crate::clap_host::plugins_in_file(&crate::plugin_library::bundled_clap(
+            "slimphonic_gate",
+            "gate.clap",
+        ))
         .expect("the bundled Gate scans")
         .remove(0);
         let chain = app.tracks[idx].track.clone();

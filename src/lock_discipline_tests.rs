@@ -19,10 +19,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 fn bundled(dir: &str, file: &str) -> Arc<clap_host::ClapPluginInfo> {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("plugins")
-        .join(dir)
-        .join(file);
+    let path = crate::plugin_library::bundled_clap(dir, file);
     Arc::new(
         clap_host::plugins_in_file(&path)
             .unwrap_or_default()
@@ -66,8 +63,7 @@ fn session_on(engine: Option<crate::audio::AudioEngine>) -> Session {
     );
     let slots = synth.effects.snapshot();
     assert_eq!(slots.len(), 1, "the EQ loads");
-    let drumkit =
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("plugins/slimphonic_drumkit/drumkit.clap");
+    let drumkit = crate::plugin_library::bundled_clap("slimphonic_drumkit", "drumkit.clap");
     let drums_idx = app.add_track_with_clap_plugin(&drumkit, crate::BUNDLED_DRUMKIT_ID, "Drum Kit");
     let drums = app.tracks[drums_idx].track.clone();
     let sampler_idx = app.add_track(InstrumentKind::Sampler);

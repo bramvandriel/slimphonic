@@ -20,10 +20,7 @@ fn empty_dir(name: &str) -> PathBuf {
 }
 
 fn bundled(dir: &str, file: &str) -> AnyPluginInfo {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("plugins")
-        .join(dir)
-        .join(file);
+    let path = crate::plugin_library::bundled_clap(dir, file);
     let info = crate::clap_host::plugins_in_file(&path)
         .expect("the bundled plugin scans")
         .remove(0);

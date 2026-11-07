@@ -1050,8 +1050,8 @@ impl FakeFactory {
     ) -> Result<ClapPluginCore, String> {
         // Any library keeps the core's `_library` field honest; the fake
         // lives in this binary.
-        let library = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("plugins/slimphonic_test_probe/test_probe.clap");
+        let library =
+            crate::plugin_library::bundled_clap("slimphonic_test_probe", "test_probe.clap");
         unsafe {
             let library = open_library(&library).map_err(|e| e.message(None))?;
             create_and_activate(

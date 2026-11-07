@@ -15,7 +15,7 @@ fn luthier_is_listed_loads_and_plays_a_note() {
 
     let ctx = egui::Context::default();
     let mut app = SlimphonicApp::new(ctx, None, None);
-    let path = std::path::Path::new(crate::BUNDLED_LUTHIER_PATH);
+    let path = &crate::bundled_luthier_path();
     let idx = app.add_track_with_clap_plugin(path, crate::BUNDLED_LUTHIER_ID, &listed.name);
     assert_eq!(app.tracks[idx].name, "Luthier");
     app.tracks[idx].track.note_on(57, 100);
@@ -44,8 +44,7 @@ fn luthier_is_listed_loads_and_plays_a_note() {
 /// the audio thread holds the effect's processor, and only once.
 #[test]
 fn a_callback_is_serviced_while_the_processor_is_busy() {
-    let gate_path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("plugins/slimphonic_gate/gate.clap");
+    let gate_path = crate::plugin_library::bundled_clap("slimphonic_gate", "gate.clap");
     let info = clap_host::plugins_in_file(&gate_path)
         .unwrap_or_default()
         .into_iter()

@@ -77,7 +77,7 @@ pub(crate) fn clap_target_dir() -> Result<PathBuf, String> {
     clap_target_in(
         &(PluginFormat::Clap.spec().scan_roots)(),
         &home,
-        &bundled_plugins_root(),
+        &crate::plugin_library::bundled_plugins_root(),
     )
 }
 
@@ -86,10 +86,6 @@ pub(crate) fn vst3_target_dir() -> Result<PathBuf, String> {
     Ok(dirs::home_dir()
         .ok_or("no home directory found")?
         .join(".vst3"))
-}
-
-fn bundled_plugins_root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("plugins")
 }
 
 fn clap_target_in(roots: &[PathBuf], home: &Path, bundled: &Path) -> Result<PathBuf, String> {

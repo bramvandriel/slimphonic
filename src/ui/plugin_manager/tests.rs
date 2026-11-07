@@ -20,7 +20,7 @@ fn clap(name: &str, id: &str, features: &[&str], path: &str) -> AnyPluginInfo {
 }
 
 fn bundled_path(file: &str) -> String {
-    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("plugins/slimphonic_delay");
+    let dir = crate::plugin_library::bundled_plugin_dir("slimphonic_delay");
     dir.join(file).to_string_lossy().into_owned()
 }
 

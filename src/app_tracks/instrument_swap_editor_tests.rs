@@ -4,7 +4,7 @@ use crate::WrapperTab;
 
 fn add_triadic(app: &mut SlimphonicApp) -> usize {
     app.add_track_with_clap_plugin(
-        Path::new(crate::BUNDLED_TRIADIC_SYNTH_PATH),
+        &crate::bundled_triadic_synth_path(),
         crate::BUNDLED_TRIADIC_SYNTH_ID,
         "Slim Triadic Synth",
     )
@@ -37,7 +37,7 @@ fn surge() -> Option<PathBuf> {
 }
 
 fn drumkit() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("plugins/slimphonic_drumkit/drumkit.clap")
+    crate::plugin_library::bundled_clap("slimphonic_drumkit", "drumkit.clap")
 }
 
 /// The editor's per-plugin state all starts over, whatever the old
@@ -128,7 +128,7 @@ fn triadic_then_swap_to_vital_shows_vitals_own_gui() {
         // And back: our own panel, not an attempt to embed Vital's.
         app.change_instrument_to_clap_plugin(
             idx,
-            Path::new(crate::BUNDLED_TRIADIC_SYNTH_PATH),
+            &crate::bundled_triadic_synth_path(),
             crate::BUNDLED_TRIADIC_SYNTH_ID,
             "Slim Triadic Synth",
         );

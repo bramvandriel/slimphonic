@@ -72,16 +72,22 @@ package_name() {
 }
 
 rebuild_clap() {
-    local dir crate clap target so started
+    local dir crate clap target so started triple out
     dir="$(plugin_dir "$1")"
     crate="$(package_name "$dir")"
-    mapfile -t claps < <(cd "$dir" && ls ./*.clap 2>/dev/null)
-    [[ ${#claps[@]} -eq 1 ]] || die "expected exactly one committed .clap in $dir"
+    # The committed binary sits in a per-target folder (Os::target_folder); the host triple
+    # is the folder this machine's build belongs in.
+    triple="$(rustc -vV | sed -n 's/^host: //p')"
+    [[ -n "$triple" ]] || die "rustc -vV names no host triple"
+    out="$dir/$triple"
+    mkdir -p "$out"
+    mapfile -t claps < <(cd "$out" && ls ./*.clap 2>/dev/null)
+    [[ ${#claps[@]} -eq 1 ]] || die "expected exactly one committed .clap in $out"
     clap="${claps[0]#./}"
     target="${CARGO_TARGET_DIR:-$dir/target}"
     so="$target/release/lib$crate.so"
     started=$SECONDS
-    echo "== rebuild-clap: $crate -> ${dir#"$REPO"/}/$clap"
+    echo "== rebuild-clap: $crate -> ${out#"$REPO"/}/$clap"
     (cd "$dir" && cargo build --release --quiet) || {
         echo "ritual: rebuild-clap $crate FAILED (build)"
         exit 1
@@ -89,7 +95,7 @@ rebuild_clap() {
     [[ -f "$so" ]] || die "built, but $so is missing"
     # Never cp onto the .clap itself: a running host has it mmap'd and
     # dies with SIGBUS. Write beside it and rename over it.
-    cp "$so" "$dir/$clap.tmp" && mv "$dir/$clap.tmp" "$dir/$clap" || {
+    cp "$so" "$out/$clap.tmp" && mv "$out/$clap.tmp" "$out/$clap" || {
         echo "ritual: rebuild-clap $crate FAILED (replace)"
         exit 1
     }

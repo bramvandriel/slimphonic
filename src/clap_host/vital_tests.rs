@@ -396,10 +396,10 @@ fn vital_audio_thread_allocations() {
     // warms each (re)activated instance up off the audio thread
     // (`ClapPluginCore::warm_up`), so the first real block must not
     // allocate either: without it Vital's allocates ≈8.4 MB there.
-    let triadic = plugins_in_file(
-        &PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("plugins/slimphonic_triadic_synth/triadic_synth.clap"),
-    )
+    let triadic = plugins_in_file(&crate::plugin_library::bundled_clap(
+        "slimphonic_triadic_synth",
+        "triadic_synth.clap",
+    ))
     .unwrap_or_default()
     .into_iter()
     .next()

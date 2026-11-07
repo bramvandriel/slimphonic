@@ -43,10 +43,7 @@ const BATCHES: usize = 7;
 fn plugin_path(dir: &str, file: &str, baseline: Option<&Path>) -> Option<PathBuf> {
     let path = match baseline {
         Some(baseline) => baseline.join(file),
-        None => PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("plugins")
-            .join(dir)
-            .join(file),
+        None => crate::plugin_library::bundled_clap(dir, file),
     };
     path.is_file().then_some(path)
 }

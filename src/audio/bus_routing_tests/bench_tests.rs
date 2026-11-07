@@ -247,10 +247,7 @@ const BENCH_WAKE_P99_NS: u64 = 349_801;
 
 /// A bundled plugin's first entry, as `bench_song_tracks` loads them.
 fn bundled_plugin(dir: &str, file: &str) -> crate::clap_host::ClapPluginInfo {
-    let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("plugins")
-        .join(dir)
-        .join(file);
+    let path = crate::plugin_library::bundled_clap(dir, file);
     crate::clap_host::plugins_in_file(&path)
         .unwrap_or_default()
         .into_iter()

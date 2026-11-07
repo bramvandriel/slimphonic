@@ -458,8 +458,7 @@ mod wrapper_consistency {
 
     /// A bundled effect on a track with its editor open, drawn like the app does.
     fn bundled_effect_slot() -> Arc<effects::EffectSlot> {
-        let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("plugins/slimphonic_wummsgeber/wummsgeber.clap");
+        let path = crate::plugin_library::bundled_clap("slimphonic_wummsgeber", "wummsgeber.clap");
         let info = crate::clap_host::plugins_in_file(&path)
             .unwrap_or_default()
             .into_iter()
@@ -933,8 +932,7 @@ mod effect_owner_accent {
     }
 
     fn bundled_gate() -> crate::AnyPluginInfo {
-        let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("plugins/slimphonic_gate/gate.clap");
+        let path = crate::plugin_library::bundled_clap("slimphonic_gate", "gate.clap");
         let info = crate::clap_host::plugins_in_file(&path)
             .unwrap_or_default()
             .into_iter()

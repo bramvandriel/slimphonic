@@ -485,10 +485,7 @@ mod import_kit_warning_tests {
         std::fs::write(dir.join("full_kit.sfz"), sfz).unwrap();
         let mut app = crate::SlimphonicApp::new(crate::fonts::context(), None, None);
         let idx = app.add_track_with_clap_plugin(
-            Path::new(concat!(
-                env!("CARGO_MANIFEST_DIR"),
-                "/plugins/slimphonic_drumkit/drumkit.clap"
-            )),
+            &crate::plugin_library::bundled_clap("slimphonic_drumkit", "drumkit.clap"),
             crate::BUNDLED_DRUMKIT_ID,
             "Kit",
         );
@@ -2803,10 +2800,7 @@ mod wilco_w15_tests {
     fn clear_empties_the_pad_and_browse_does_not_move_with_the_mode() {
         let mut app = crate::SlimphonicApp::new(crate::fonts::context(), None, None);
         let idx = app.add_track_with_clap_plugin(
-            std::path::Path::new(concat!(
-                env!("CARGO_MANIFEST_DIR"),
-                "/plugins/slimphonic_drumkit/drumkit.clap"
-            )),
+            &crate::plugin_library::bundled_clap("slimphonic_drumkit", "drumkit.clap"),
             crate::BUNDLED_DRUMKIT_ID,
             "Kit",
         );

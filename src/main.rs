@@ -505,15 +505,13 @@ enum DragPayload {
 
 /// The bundled instruments' paths, baked in from the source tree; a
 /// distributed build would resolve these relative to the install.
-const BUNDLED_SAMPLER_PATH: &str = concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/plugins/slimphonic_sampler/sampler.clap"
-);
+fn bundled_sampler_path() -> PathBuf {
+    plugin_library::bundled_clap("slimphonic_sampler", "sampler.clap")
+}
 const BUNDLED_SAMPLER_ID: &str = "com.slimphonic.sampler";
-const BUNDLED_TRIADIC_SYNTH_PATH: &str = concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/plugins/slimphonic_triadic_synth/triadic_synth.clap"
-);
+fn bundled_triadic_synth_path() -> PathBuf {
+    plugin_library::bundled_clap("slimphonic_triadic_synth", "triadic_synth.clap")
+}
 // Unchanged from the old "TriWave" name: a display rename doesn't move a
 // stable id.
 const BUNDLED_TRIADIC_SYNTH_ID: &str = "com.slimphonic.triadic_synth";
@@ -522,10 +520,9 @@ const BUNDLED_TRIADIC_SYNTH_ID: &str = "com.slimphonic.triadic_synth";
 /// `clap_host::scan_roots`); the path is for loading it
 /// directly (the tests).
 #[cfg(test)]
-const BUNDLED_LUTHIER_PATH: &str = concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/plugins/slimphonic_luthier/luthier.clap"
-);
+fn bundled_luthier_path() -> PathBuf {
+    plugin_library::bundled_clap("slimphonic_luthier", "luthier.clap")
+}
 const BUNDLED_LUTHIER_ID: &str = "com.slimphonic.luthier";
 /// Bundled effect/instrument ids, used for the dedicated-panel dispatch in
 /// `ui/effects_ui.rs`. Each must match `PLUGIN_ID` in that plugin's
@@ -563,8 +560,8 @@ enum InstrumentKind {
 impl InstrumentKind {
     fn bundled_source(self) -> plugin_source::PluginSource {
         let (path, id) = match self {
-            InstrumentKind::Sampler => (BUNDLED_SAMPLER_PATH, BUNDLED_SAMPLER_ID),
-            InstrumentKind::TriadicSynth => (BUNDLED_TRIADIC_SYNTH_PATH, BUNDLED_TRIADIC_SYNTH_ID),
+            InstrumentKind::Sampler => (bundled_sampler_path(), BUNDLED_SAMPLER_ID),
+            InstrumentKind::TriadicSynth => (bundled_triadic_synth_path(), BUNDLED_TRIADIC_SYNTH_ID),
             InstrumentKind::Bus => unreachable!(
                 "Bus has no bundled plugin -- callers must special-case it before calling this"
             ),
@@ -575,7 +572,7 @@ impl InstrumentKind {
                 "Recording has no bundled plugin -- callers must special-case it before calling this"
             ),
         };
-        plugin_source::PluginSource::clap(std::path::Path::new(path), id)
+        plugin_source::PluginSource::clap(&path, id)
     }
     fn label(self) -> &'static str {
         match self {

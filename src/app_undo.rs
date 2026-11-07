@@ -1752,10 +1752,10 @@ mod unsaved_plugin_state_tests {
         crate::settings::with_temp_config_home(|| {
             let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
             let idx = app.add_track(InstrumentKind::Sampler);
-            let gate = crate::clap_host::plugins_in_file(
-                &std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-                    .join("plugins/slimphonic_gate/gate.clap"),
-            )
+            let gate = crate::clap_host::plugins_in_file(&crate::plugin_library::bundled_clap(
+                "slimphonic_gate",
+                "gate.clap",
+            ))
             .expect("the bundled Gate scans")
             .remove(0);
             let chain = app.tracks[idx].track.clone();

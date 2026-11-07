@@ -147,8 +147,7 @@ fn a_master_effects_sidechain_source_survives_save_and_reload() {
         let mut app = on_fake();
         app.add_track(InstrumentKind::Bus);
         let source = app.add_track(InstrumentKind::Bus);
-        let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("plugins/slimphonic_gate/gate.clap");
+        let path = crate::plugin_library::bundled_clap("slimphonic_gate", "gate.clap");
         let info = crate::clap_host::plugins_in_file(&path)
             .expect("the bundled gate scans")
             .remove(0);
@@ -178,8 +177,7 @@ fn a_master_effects_midi_source_survives_save_and_reload() {
         let mut app = on_fake();
         app.add_track(InstrumentKind::Bus);
         let source = app.add_track(InstrumentKind::Bus);
-        let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("plugins/slimphonic_gate/gate.clap");
+        let path = crate::plugin_library::bundled_clap("slimphonic_gate", "gate.clap");
         let info = crate::clap_host::plugins_in_file(&path)
             .expect("the bundled gate scans")
             .remove(0);
@@ -208,8 +206,7 @@ fn opening_a_project_clears_the_master_effect_chain_first() {
             let engine = crate::audio::AudioEngine::with_backend(Box::new(backend)).unwrap();
             SlimphonicApp::new(egui::Context::default(), Some(engine), None)
         };
-        let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("plugins/slimphonic_gate/gate.clap");
+        let path = crate::plugin_library::bundled_clap("slimphonic_gate", "gate.clap");
         let info = Arc::new(
             crate::clap_host::plugins_in_file(&path)
                 .expect("the bundled gate scans")
@@ -262,8 +259,7 @@ fn a_compressor_without_a_source_opens_with_its_sidechain_param_off() {
         };
         let mut app = on_fake();
         let idx = app.add_track(InstrumentKind::Bus);
-        let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("plugins/slimphonic_compressor/compressor.clap");
+        let path = crate::plugin_library::bundled_clap("slimphonic_compressor", "compressor.clap");
         let info = crate::clap_host::plugins_in_file(&path)
             .expect("the bundled compressor scans")
             .remove(0);

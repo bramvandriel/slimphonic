@@ -27,11 +27,7 @@ fn bundled_plugin_dirs() -> Vec<PathBuf> {
         "slimphonic_transient_shaper",
     ]
     .iter()
-    .map(|name| {
-        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("plugins")
-            .join(name)
-    })
+    .map(|name| crate::plugin_library::bundled_plugin_dir(name))
     .collect()
 }
 
@@ -604,12 +600,7 @@ mod scan_dirs_tests {
     use super::*;
     use std::path::Path;
 
-    fn bundled_clap(dir: &str, file: &str) -> PathBuf {
-        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("plugins")
-            .join(dir)
-            .join(file)
-    }
+    use crate::plugin_library::bundled_clap;
 
     /// A fresh empty directory under the system temp dir.
     fn temp_root(name: &str) -> PathBuf {

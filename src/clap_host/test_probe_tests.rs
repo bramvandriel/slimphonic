@@ -15,8 +15,7 @@ const RECORD_TRANSPORT: u16 = 0xF003;
 const STATE_HEADER_BYTES: usize = 8 + 12 * 8;
 
 pub(crate) fn probe_info() -> ClapPluginInfo {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("plugins/slimphonic_test_probe/test_probe.clap");
+    let path = crate::plugin_library::bundled_clap("slimphonic_test_probe", "test_probe.clap");
     plugins_in_file(&path)
         .unwrap_or_default()
         .into_iter()

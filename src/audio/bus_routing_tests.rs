@@ -498,10 +498,7 @@ fn bench_song_tracks(new_track: impl Fn(u64) -> Arc<TrackHandle>) -> Vec<Arc<Tra
     use crate::effects::EffectSlot;
     use crate::plugin_source::PluginSource;
     let bundled = |dir: &str, file: &str| {
-        let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("plugins")
-            .join(dir)
-            .join(file);
+        let path = crate::plugin_library::bundled_clap(dir, file);
         clap_host::plugins_in_file(&path)
             .unwrap_or_default()
             .into_iter()

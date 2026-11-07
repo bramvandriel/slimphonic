@@ -232,8 +232,7 @@ fn a_reopened_project_keeps_the_users_root_over_the_files_smpl_root() {
 /// empty and reports it, naming the track, the pad and the file.
 #[test]
 fn a_missing_drum_kit_pad_sample_is_reported_on_save_and_open() {
-    let drumkit =
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("plugins/slimphonic_drumkit/drumkit.clap");
+    let drumkit = crate::plugin_library::bundled_clap("slimphonic_drumkit", "drumkit.clap");
     crate::settings::with_temp_config_home(|| {
         let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
         let idx = app.add_track_with_clap_plugin(&drumkit, crate::BUNDLED_DRUMKIT_ID, "Drum Kit");
@@ -323,8 +322,7 @@ fn pad_energy(app: &SlimphonicApp, idx: usize, note: u8) -> f32 {
 /// and the first folder gone, still plays it; a samples cleanup keeps it.
 #[test]
 fn a_drum_pad_sample_from_outside_is_copied_in_and_plays_from_a_moved_project() {
-    let drumkit =
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("plugins/slimphonic_drumkit/drumkit.clap");
+    let drumkit = crate::plugin_library::bundled_clap("slimphonic_drumkit", "drumkit.clap");
     crate::settings::with_temp_config_home(|| {
         let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
         let idx = app.add_track_with_clap_plugin(&drumkit, crate::BUNDLED_DRUMKIT_ID, "Drum Kit");

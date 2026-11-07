@@ -191,8 +191,7 @@ fn midi_clock_out_is_queued_by_the_callback_without_allocating() {
 /// times as many cycles once the plugin knows the new rate.
 #[test]
 fn a_reactivated_plugin_runs_at_the_new_sample_rate() {
-    let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("plugins/slimphonic_sampler/sampler.clap");
+    let path = crate::plugin_library::bundled_clap("slimphonic_sampler", "sampler.clap");
     let info = crate::clap_host::plugins_in_file(&path)
         .unwrap_or_default()
         .into_iter()

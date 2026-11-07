@@ -277,6 +277,24 @@ impl<T> LibraryScan<T> {
     }
 }
 
+/// The `plugins/` folder of the source tree.
+pub(crate) fn bundled_plugins_root() -> std::path::PathBuf {
+    std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("plugins")
+}
+
+/// The folder holding one bundled plugin's committed binary for this system:
+/// `plugins/<crate_dir>/<target triple>/`. The only place that path is spelled out.
+pub(crate) fn bundled_plugin_dir(crate_dir: &str) -> std::path::PathBuf {
+    bundled_plugins_root()
+        .join(crate_dir)
+        .join(Os::CURRENT.target_folder())
+}
+
+/// One bundled plugin's committed binary, e.g. `bundled_clap("slimphonic_gate", "gate.clap")`.
+pub(crate) fn bundled_clap(crate_dir: &str, file: &str) -> std::path::PathBuf {
+    bundled_plugin_dir(crate_dir).join(file)
+}
+
 /// Where a plugin bundle directory keeps its binary on one system, and that binary's
 /// extension (`None`: a Mach-O with no extension).
 #[derive(Debug, PartialEq, Eq)]
@@ -348,6 +366,25 @@ pub(crate) fn vst3_bundle_binaries(bundle: &std::path::Path) -> Vec<std::path::P
 #[cfg(test)]
 mod bundle_tests {
     use super::*;
+
+    #[test]
+    fn bundled_clap_joins_crate_target_and_file() {
+        let path = bundled_clap("slimphonic_gate", "gate.clap");
+        let tail: std::path::PathBuf = [
+            "plugins",
+            "slimphonic_gate",
+            Os::CURRENT.target_folder(),
+            "gate.clap",
+        ]
+        .iter()
+        .collect();
+        assert!(path.starts_with(env!("CARGO_MANIFEST_DIR")), "{path:?}");
+        assert!(path.ends_with(tail), "{path:?}");
+        assert_eq!(
+            bundled_plugin_dir("slimphonic_gate").join("gate.clap"),
+            path
+        );
+    }
 
     /// One open per library however often it is asked for, under the entry lock; a failure
     /// is retried; a link to an opened file is the same library.

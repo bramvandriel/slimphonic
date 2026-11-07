@@ -58,7 +58,7 @@ fn hanging_rig(pid_file: PathBuf) -> Rig {
     Rig::with_curl(
         |pre| {
             std::fs::copy(
-                Path::new(env!("CARGO_MANIFEST_DIR")).join("plugins/slimphonic_delay/delay.clap"),
+                crate::plugin_library::bundled_clap("slimphonic_delay", "delay.clap"),
                 pre.join("Fake.clap"),
             )
             .unwrap();
@@ -433,8 +433,7 @@ fn lists_plugin_from(app: &SlimphonicApp, file: &Path) -> bool {
 fn a_quarantined_file_is_not_loaded_until_the_user_tries_again() {
     settings::with_temp_config_home(|| {
         // A bundled plugin the scan finds in its fixed roots stands in for the web-installed one.
-        let delay =
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("plugins/slimphonic_delay/delay.clap");
+        let delay = crate::plugin_library::bundled_clap("slimphonic_delay", "delay.clap");
         let delay_str = delay.to_str().unwrap();
         let quarantine = Quarantine::in_settings().unwrap();
         // The marker of a load that never returned: the guard's drop never ran.
@@ -481,8 +480,7 @@ fn app_with_a_left_editor_marker(delay: &Path) -> SlimphonicApp {
 #[test]
 fn a_left_editor_marker_loads_the_plugin_and_blocks_only_its_editor() {
     settings::with_temp_config_home(|| {
-        let delay =
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("plugins/slimphonic_delay/delay.clap");
+        let delay = crate::plugin_library::bundled_clap("slimphonic_delay", "delay.clap");
         let app = app_with_a_left_editor_marker(&delay);
         assert!(lists_plugin_from(&app, &delay), "the plugin was not loaded");
         assert_ne!(app.web_catalog.status_of("dexed"), EntryStatus::Quarantined);
@@ -506,8 +504,7 @@ fn a_left_editor_marker_loads_the_plugin_and_blocks_only_its_editor() {
 #[test]
 fn the_web_tabs_try_again_clears_an_editor_marker() {
     settings::with_temp_config_home(|| {
-        let delay =
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("plugins/slimphonic_delay/delay.clap");
+        let delay = crate::plugin_library::bundled_clap("slimphonic_delay", "delay.clap");
         let mut app = app_with_a_left_editor_marker(&delay);
         app.web_try_again("dexed");
         assert!(!crate::web_catalog::editor_marks::is_held(&delay));
@@ -904,7 +901,7 @@ fn a_smoke_run_arms_no_quarantine() {
 fn a_finished_scan_leaves_no_marker() {
     let dir = TempDir::new();
     let q = Quarantine::new(dir.path().join("quarantine"));
-    let delay = Path::new(env!("CARGO_MANIFEST_DIR")).join("plugins/slimphonic_delay/delay.clap");
+    let delay = crate::plugin_library::bundled_clap("slimphonic_delay", "delay.clap");
     let web = WebCatalog::with_parts(
         Catalog::embedded(&mut LoadWarnings::default()),
         vec![record("delay", "1", delay.to_str().unwrap())],

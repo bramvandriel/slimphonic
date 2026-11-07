@@ -1014,9 +1014,10 @@ mod tests {
         r.idx = 0;
         let id = r.app.tracks[0].id;
         r.id = id;
-        let gate = crate::clap_host::plugins_in_file(
-            &PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("plugins/slimphonic_gate/gate.clap"),
-        )
+        let gate = crate::clap_host::plugins_in_file(&crate::plugin_library::bundled_clap(
+            "slimphonic_gate",
+            "gate.clap",
+        ))
         .expect("the bundled Gate scans")
         .remove(0);
         let chain = r.app.tracks[0].track.clone();

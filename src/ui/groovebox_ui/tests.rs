@@ -24,8 +24,7 @@ struct Window {
 
 impl Window {
     fn new() -> Self {
-        let drumkit = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("plugins/slimphonic_drumkit/drumkit.clap");
+        let drumkit = crate::plugin_library::bundled_clap("slimphonic_drumkit", "drumkit.clap");
         let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
         let idx = app.add_track_with_clap_plugin(&drumkit, crate::BUNDLED_GROOVEBOX_ID, "Beat");
         let mut window = Window {

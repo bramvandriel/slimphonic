@@ -29,6 +29,9 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 CLAP_DIR="${CLAP_INSTALL_DIR:-$HOME/.clap}"
 mkdir -p "$CLAP_DIR"
 
+# The committed binaries sit in a per-target folder (plugin_library::bundled_clap).
+TARGET_TRIPLE="$(rustc -vV | sed -n 's/^host: //p')"
+
 # dir:so_name:clap_name — the crate name doesn't always match the
 # shipped .clap name (see each plugin's own top-of-file "Rebuild after
 # editing" doc comment for the authoritative mapping).
@@ -69,9 +72,11 @@ for entry in "${PLUGINS[@]}"; do
   # Beside the old binary, then renamed over it: a running host has the
   # old .clap mapped, and overwriting that file in place crashes it
   # (SIGBUS); a rename leaves it the old inode.
-  cp "$so_file" "$plugin_dir/$clap_name.tmp"
-  mv "$plugin_dir/$clap_name.tmp" "$plugin_dir/$clap_name"
-  ln -sf "$plugin_dir/$clap_name" "$CLAP_DIR/$clap_name"
+  clap_dir="$plugin_dir/$TARGET_TRIPLE"
+  mkdir -p "$clap_dir"
+  cp "$so_file" "$clap_dir/$clap_name.tmp"
+  mv "$clap_dir/$clap_name.tmp" "$clap_dir/$clap_name"
+  ln -sf "$clap_dir/$clap_name" "$CLAP_DIR/$clap_name"
   echo "   -> $CLAP_DIR/$clap_name"
 done
 

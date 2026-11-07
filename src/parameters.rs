@@ -489,8 +489,7 @@ mod target_filter_tests {
 
     #[test]
     fn hidden_read_only_and_non_automatable_params_are_not_targets() {
-        let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("plugins/slimphonic_test_probe/test_probe.clap");
+        let path = crate::plugin_library::bundled_clap("slimphonic_test_probe", "test_probe.clap");
         let info = plugins_in_file(&path)
             .unwrap_or_default()
             .into_iter()

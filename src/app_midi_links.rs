@@ -763,7 +763,7 @@ mod tests {
     fn undo_of_a_plugin_parameter_burst_restores_it() {
         let mut app = app_with_ports(&[PAD_PORT]);
         let idx = app.add_track_with_clap_plugin(
-            std::path::Path::new(crate::BUNDLED_TRIADIC_SYNTH_PATH),
+            &crate::bundled_triadic_synth_path(),
             crate::BUNDLED_TRIADIC_SYNTH_ID,
             "Slim Triadic Synth",
         );

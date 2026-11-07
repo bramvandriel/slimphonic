@@ -34,8 +34,7 @@ fn dimmed_rects_where(
 #[test]
 fn a_groovebox_tracks_clips_draw_dimmed_only_while_its_play_runs() {
     let ctx = crate::fonts::context();
-    let drumkit = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("plugins/slimphonic_drumkit/drumkit.clap");
+    let drumkit = crate::plugin_library::bundled_clap("slimphonic_drumkit", "drumkit.clap");
     let mut app = SlimphonicApp::new(ctx.clone(), None, None);
     let idx = app.add_track_with_clap_plugin(&drumkit, crate::BUNDLED_GROOVEBOX_ID, "Beat");
     let id = app.tracks[idx].id;
@@ -57,8 +56,7 @@ fn a_groovebox_tracks_clips_draw_dimmed_only_while_its_play_runs() {
 /// A Group over a Groovebox and `extra_instruments` Instrument tracks, a clip on the Group's
 /// lane; the Groovebox's track id.
 fn group_lane_with_clip(app: &mut SlimphonicApp, extra_instruments: usize) -> (u64, usize) {
-    let drumkit = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("plugins/slimphonic_drumkit/drumkit.clap");
+    let drumkit = crate::plugin_library::bundled_clap("slimphonic_drumkit", "drumkit.clap");
     let idx = app.add_track_with_clap_plugin(&drumkit, crate::BUNDLED_GROOVEBOX_ID, "Beat");
     let id = app.tracks[idx].id;
     let mut members = vec![id];

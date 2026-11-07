@@ -20,7 +20,7 @@ pub(super) fn clap(name: &str, id: &str, features: &[&str], path: &str) -> AnyPl
 
 /// A path inside a bundled plugin's directory: what makes a test plugin "Native".
 pub(super) fn bundled_path(file: &str) -> String {
-    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("plugins/slimphonic_delay");
+    let dir = crate::plugin_library::bundled_plugin_dir("slimphonic_delay");
     dir.join(file).to_string_lossy().into_owned()
 }
 

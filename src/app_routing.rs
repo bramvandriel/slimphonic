@@ -868,8 +868,7 @@ mod tests {
             let user = app.add_track(InstrumentKind::Bus);
             let source = app.add_track(InstrumentKind::Bus);
             let source_id = app.tracks[source].id;
-            let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-                .join("plugins/slimphonic_gate/gate.clap");
+            let path = crate::plugin_library::bundled_clap("slimphonic_gate", "gate.clap");
             let info = std::sync::Arc::new(
                 crate::clap_host::plugins_in_file(&path)
                     .expect("the bundled gate scans")
@@ -912,8 +911,7 @@ mod tests {
         app: &mut SlimphonicApp,
         chain: &crate::effects::EffectChain,
     ) -> std::sync::Arc<crate::effects::EffectSlot> {
-        let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("plugins/slimphonic_gate/gate.clap");
+        let path = crate::plugin_library::bundled_clap("slimphonic_gate", "gate.clap");
         let info = crate::clap_host::plugins_in_file(&path)
             .expect("the bundled gate scans")
             .remove(0);
@@ -1063,8 +1061,7 @@ mod tests {
             // A pick lives only with its rope, to the track and to Master.
             let user_id = app.tracks[user].id;
             assert!(app.connect_route(source_id, RouteTarget::Track(user_id), 0.0));
-            let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-                .join("plugins/slimphonic_gate/gate.clap");
+            let path = crate::plugin_library::bundled_clap("slimphonic_gate", "gate.clap");
             let info = std::sync::Arc::new(
                 crate::clap_host::plugins_in_file(&path)
                     .expect("the bundled gate scans")

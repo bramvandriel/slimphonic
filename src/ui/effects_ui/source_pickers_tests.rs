@@ -161,8 +161,7 @@ fn the_midi_rows_hold_only_instrument_tracks() {
 
 #[test]
 fn a_new_sidechain_input_adds_a_silent_route_and_the_source_in_one_undo_step() {
-    let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("plugins/slimphonic_wummsgeber/wummsgeber.clap");
+    let path = crate::plugin_library::bundled_clap("slimphonic_wummsgeber", "wummsgeber.clap");
     let info = crate::clap_host::plugins_in_file(&path)
         .unwrap_or_default()
         .into_iter()
@@ -240,8 +239,7 @@ fn click_frames(ctx: &egui::Context, pos: egui::Pos2, mut frame: impl FnMut(&egu
 /// (a 0 % edge included), never one that is not.
 #[test]
 fn picking_a_source_in_the_editor_bar_sets_it_and_master_lists_tracks_routed_to_it() {
-    let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("plugins/slimphonic_wummsgeber/wummsgeber.clap");
+    let path = crate::plugin_library::bundled_clap("slimphonic_wummsgeber", "wummsgeber.clap");
     let info = crate::clap_host::plugins_in_file(&path)
         .unwrap_or_default()
         .into_iter()

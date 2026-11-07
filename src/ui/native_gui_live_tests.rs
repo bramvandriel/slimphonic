@@ -572,7 +572,7 @@ fn instrument_swap_live_gives_each_plugin_its_own_view() {
             if self.app.is_none() {
                 let mut app = SlimphonicApp::new(ctx.clone(), None, None);
                 app.add_track_with_clap_plugin(
-                    std::path::Path::new(crate::BUNDLED_TRIADIC_SYNTH_PATH),
+                    &crate::bundled_triadic_synth_path(),
                     crate::BUNDLED_TRIADIC_SYNTH_ID,
                     "Slim Triadic Synth",
                 );
@@ -637,7 +637,7 @@ fn instrument_swap_live_gives_each_plugin_its_own_view() {
                         eprintln!("[live] frame {}: swap back to Triadic Synth", self.frame);
                         app.change_instrument_to_clap_plugin(
                             0,
-                            std::path::Path::new(crate::BUNDLED_TRIADIC_SYNTH_PATH),
+                            &crate::bundled_triadic_synth_path(),
                             crate::BUNDLED_TRIADIC_SYNTH_ID,
                             "Slim Triadic Synth",
                         );
@@ -1051,10 +1051,7 @@ fn wrapper_sizes_live() {
         ("Vital", home.join(".clap/Vital.clap")),
         (
             "Portable Gain",
-            std::path::PathBuf::from(concat!(
-                env!("CARGO_MANIFEST_DIR"),
-                "/plugins/slimphonic_portable_gain/portable_gain.clap"
-            )),
+            crate::plugin_library::bundled_clap("slimphonic_portable_gain", "portable_gain.clap"),
         ),
     ] {
         match plugins_in_file(&path)

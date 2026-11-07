@@ -250,7 +250,6 @@ mod tests {
     use crate::parameters::{ParameterId, ParameterOwner};
     use crate::{audio, AnyPluginInfo, InstrumentKind};
     use eframe::egui;
-    use std::path::PathBuf;
 
     struct Rig {
         app: SlimphonicApp,
@@ -258,10 +257,7 @@ mod tests {
     }
 
     fn clap(plugin_dir: &str, file: &str) -> AnyPluginInfo {
-        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("plugins")
-            .join(plugin_dir)
-            .join(file);
+        let path = crate::plugin_library::bundled_clap(plugin_dir, file);
         let info = crate::clap_host::plugins_in_file(&path)
             .expect("the bundled plugin scans")
             .remove(0);

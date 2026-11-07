@@ -1234,7 +1234,7 @@ pub(super) mod drop_below_tracks_tests {
     use super::*;
     use crate::app_samples::sample_clip_instance_tests::temp_wav;
     use crate::clip_placement::{Placement, PlacementLength};
-    use crate::{TrackKind, BUNDLED_TRIADIC_SYNTH_ID, BUNDLED_TRIADIC_SYNTH_PATH};
+    use crate::{bundled_triadic_synth_path, TrackKind, BUNDLED_TRIADIC_SYNTH_ID};
 
     fn app() -> SlimphonicApp {
         let mut app = SlimphonicApp::new(crate::fonts::context(), None, None);
@@ -1625,7 +1625,7 @@ pub(super) mod drop_below_tracks_tests {
     fn an_instrument_plugin_makes_an_instrument_track_with_it() {
         let mut app = app();
         let info = crate::clap_host::ClapPluginInfo {
-            path: BUNDLED_TRIADIC_SYNTH_PATH.into(),
+            path: bundled_triadic_synth_path(),
             plugin_id: BUNDLED_TRIADIC_SYNTH_ID.into(),
             name: "Slim Triadic Synth".into(),
             vendor: String::new(),

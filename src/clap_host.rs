@@ -1000,8 +1000,7 @@ mod save_flush_tests {
     use std::sync::atomic::AtomicBool;
 
     fn gate() -> ClapPluginInfo {
-        let file =
-            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("plugins/slimphonic_gate/gate.clap");
+        let file = crate::plugin_library::bundled_clap("slimphonic_gate", "gate.clap");
         plugins_in_file(&file)
             .unwrap_or_default()
             .into_iter()
@@ -1212,8 +1211,7 @@ mod latency_refresh_tests {
     /// never locked.
     #[test]
     fn a_slot_latency_follows_a_plugin_that_changes_it_while_processing() {
-        let file = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("plugins/slimphonic_limiter/limiter.clap");
+        let file = crate::plugin_library::bundled_clap("slimphonic_limiter", "limiter.clap");
         let info = plugins_in_file(&file)
             .unwrap_or_default()
             .into_iter()
@@ -1333,8 +1331,8 @@ mod first_block_alloc_tests {
 
     #[test]
     fn a_clap_instrument_s_first_busy_block_does_not_allocate_or_free() {
-        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("plugins/slimphonic_triadic_synth/triadic_synth.clap");
+        let path =
+            crate::plugin_library::bundled_clap("slimphonic_triadic_synth", "triadic_synth.clap");
         let info = plugins_in_file(&path)
             .unwrap_or_default()
             .into_iter()
@@ -1377,8 +1375,7 @@ mod warm_up_tests {
     /// the frames it processes from where `reset` puts it (beat 0), and it
     /// reports the phase and cycle length at the end of its last block.
     fn wummsgeber() -> ClapPluginInfo {
-        let file = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("plugins/slimphonic_wummsgeber/wummsgeber.clap");
+        let file = crate::plugin_library::bundled_clap("slimphonic_wummsgeber", "wummsgeber.clap");
         plugins_in_file(&file)
             .unwrap_or_default()
             .into_iter()

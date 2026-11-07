@@ -880,7 +880,7 @@ const PRESETS: &[Preset] = &[
 ];
 /// The bundled Triadic Synth, loaded and activated, with its controls.
 fn synth() -> (Box<dyn Instrument>, Vec<EffectControl>) {
-    let path = Path::new(crate::BUNDLED_TRIADIC_SYNTH_PATH);
+    let path = &crate::bundled_triadic_synth_path();
     let info = crate::clap_host::plugins_in_file(path)
         .expect("the bundled synth scans")
         .into_iter()

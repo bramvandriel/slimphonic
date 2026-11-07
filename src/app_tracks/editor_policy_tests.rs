@@ -47,8 +47,7 @@ fn escape(app: &SlimphonicApp, ctx: &egui::Context, focused: bool) -> bool {
 }
 
 fn add_effect(app: &mut SlimphonicApp, track: usize) -> Arc<crate::effects::EffectSlot> {
-    let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("plugins/slimphonic_wummsgeber/wummsgeber.clap");
+    let path = crate::plugin_library::bundled_clap("slimphonic_wummsgeber", "wummsgeber.clap");
     let info = crate::clap_host::plugins_in_file(&path)
         .unwrap_or_default()
         .into_iter()

@@ -2764,8 +2764,7 @@ mod tests {
     fn a_reopened_project_with_a_clap_effect_is_not_stale() {
         let dir = temp_dir("stale-clap");
         let mut r = rig();
-        let path =
-            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("plugins/slimphonic_gate/gate.clap");
+        let path = crate::plugin_library::bundled_clap("slimphonic_gate", "gate.clap");
         let info = crate::clap_host::plugins_in_file(&path)
             .expect("the bundled gate scans")
             .remove(0);

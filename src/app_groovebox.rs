@@ -324,7 +324,7 @@ mod tests {
     use std::path::PathBuf;
 
     fn drumkit() -> PathBuf {
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("plugins/slimphonic_drumkit/drumkit.clap")
+        crate::plugin_library::bundled_clap("slimphonic_drumkit", "drumkit.clap")
     }
 
     fn app_with(plugin_id: &str) -> (SlimphonicApp, usize) {

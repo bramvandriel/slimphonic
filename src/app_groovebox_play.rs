@@ -199,11 +199,9 @@ impl SlimphonicApp {
 mod tests {
     use super::*;
     use crate::edit_history::GestureEdge;
-    use std::path::PathBuf;
 
     fn app_with_groovebox() -> (SlimphonicApp, usize, u64) {
-        let drumkit = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("plugins/slimphonic_drumkit/drumkit.clap");
+        let drumkit = crate::plugin_library::bundled_clap("slimphonic_drumkit", "drumkit.clap");
         let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
         let idx = app.add_track_with_clap_plugin(&drumkit, crate::BUNDLED_GROOVEBOX_ID, "Beat");
         let id = app.tracks[idx].id;
@@ -266,8 +264,7 @@ mod tests {
         let (backend, driver) = crate::audio_backend::fake::FakeBackend::new((48_000, 48_000));
         let engine = crate::audio::AudioEngine::with_backend(Box::new(backend)).unwrap();
         let mut app = SlimphonicApp::new(egui::Context::default(), Some(engine), None);
-        let drumkit = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("plugins/slimphonic_drumkit/drumkit.clap");
+        let drumkit = crate::plugin_library::bundled_clap("slimphonic_drumkit", "drumkit.clap");
         let idx = app.add_track_with_clap_plugin(&drumkit, crate::BUNDLED_GROOVEBOX_ID, "Beat");
         let id = app.tracks[idx].id;
         app.tracks[idx].view.show_editor = true;

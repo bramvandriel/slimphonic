@@ -1028,9 +1028,9 @@ mod tests {
 
     /// An app with one track playing `plugin_id`, its handle and engine
     /// track.
-    fn track_with(plugin_path: &str, plugin_id: &str) -> Loaded {
+    fn track_with(plugin_path: &Path, plugin_id: &str) -> Loaded {
         let mut app = crate::SlimphonicApp::new(crate::fonts::context(), None, None);
-        let idx = app.add_track_with_clap_plugin(Path::new(plugin_path), plugin_id, "Probe");
+        let idx = app.add_track_with_clap_plugin(plugin_path, plugin_id, "Probe");
         let crate::InstrumentSlot::Plugin(handle) = &app.tracks[idx].slot else {
             panic!("expected a Clap slot");
         };
@@ -1040,7 +1040,7 @@ mod tests {
     }
 
     fn luthier() -> Loaded {
-        track_with(crate::BUNDLED_LUTHIER_PATH, crate::BUNDLED_LUTHIER_ID)
+        track_with(&crate::bundled_luthier_path(), crate::BUNDLED_LUTHIER_ID)
     }
 
     /// How many Key/Vel sliders the Luthier's state has detached.
@@ -1187,7 +1187,7 @@ mod tests {
     #[test]
     fn triadic_factory_presets_load_without_warnings() {
         let (_app, handle, track) = track_with(
-            crate::BUNDLED_TRIADIC_SYNTH_PATH,
+            &crate::bundled_triadic_synth_path(),
             crate::BUNDLED_TRIADIC_SYNTH_ID,
         );
         let host = InstrumentPresetHost::new(&track, None, &egui::Context::default());
@@ -1278,7 +1278,7 @@ mod tests {
     #[test]
     fn the_arrows_load_the_next_preset_and_wrap() {
         let (_app, handle, track) = track_with(
-            crate::BUNDLED_TRIADIC_SYNTH_PATH,
+            &crate::bundled_triadic_synth_path(),
             crate::BUNDLED_TRIADIC_SYNTH_ID,
         );
         let host = InstrumentPresetHost::new(&track, None, &egui::Context::default());
@@ -1350,11 +1350,8 @@ mod tests {
     /// sample gone from disk since is reported, not silently dropped.
     #[test]
     fn a_drum_kit_preset_carries_its_pads_and_reports_a_missing_sample() {
-        let path = concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/plugins/slimphonic_drumkit/drumkit.clap"
-        );
-        let (_app, handle, track) = track_with(path, crate::BUNDLED_DRUMKIT_ID);
+        let path = crate::plugin_library::bundled_clap("slimphonic_drumkit", "drumkit.clap");
+        let (_app, handle, track) = track_with(&path, crate::BUNDLED_DRUMKIT_ID);
         let host = InstrumentPresetHost::new(&track, None, &egui::Context::default());
         let target = PresetTarget {
             plugin_id: handle.plugin_id(),
@@ -1418,7 +1415,7 @@ mod tests {
     #[test]
     fn a_triadic_preset_without_state_loads_its_params_only() {
         let (_app, handle, track) = track_with(
-            crate::BUNDLED_TRIADIC_SYNTH_PATH,
+            &crate::bundled_triadic_synth_path(),
             crate::BUNDLED_TRIADIC_SYNTH_ID,
         );
         let host = InstrumentPresetHost::new(&track, None, &egui::Context::default());
@@ -1506,7 +1503,7 @@ mod tests {
     #[test]
     fn undo_and_redo_of_a_triadic_load_and_init_restore_the_preset_bar() {
         let (_app, handle, track) = track_with(
-            crate::BUNDLED_TRIADIC_SYNTH_PATH,
+            &crate::bundled_triadic_synth_path(),
             crate::BUNDLED_TRIADIC_SYNTH_ID,
         );
         let ctx = crate::fonts::context();

@@ -62,10 +62,7 @@ fn the_insertion_line_sits_in_the_landing_gap() {
 const SCREEN: egui::Vec2 = egui::vec2(1200.0, 700.0);
 
 fn bundled(dir: &str, file: &str) -> AnyPluginInfo {
-    let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("plugins")
-        .join(dir)
-        .join(file);
+    let path = crate::plugin_library::bundled_clap(dir, file);
     let info = crate::clap_host::plugins_in_file(&path)
         .expect("the bundled plugin scans")
         .remove(0);

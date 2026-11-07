@@ -3239,7 +3239,7 @@ mod tests {
     fn every_heading_rule_fits_inside_its_pane() {
         let ctx = crate::fonts::context();
         let mut app = crate::SlimphonicApp::new(ctx, None, None);
-        let path = std::path::Path::new(crate::BUNDLED_LUTHIER_PATH);
+        let path = &crate::bundled_luthier_path();
         let idx = app.add_track_with_clap_plugin(path, crate::BUNDLED_LUTHIER_ID, "Slim Luthier");
         let crate::InstrumentSlot::Plugin(handle) = &app.tracks[idx].slot else {
             panic!("expected a Clap slot");
@@ -3296,7 +3296,7 @@ mod tests {
     fn measured_size_with_the_real_plugin_is_finite_and_sane() {
         let ctx = crate::fonts::context();
         let mut app = crate::SlimphonicApp::new(ctx, None, None);
-        let path = std::path::Path::new(crate::BUNDLED_LUTHIER_PATH);
+        let path = &crate::bundled_luthier_path();
         let idx = app.add_track_with_clap_plugin(path, crate::BUNDLED_LUTHIER_ID, "Slim Luthier");
         let crate::InstrumentSlot::Plugin(handle) = &app.tracks[idx].slot else {
             panic!("expected a Clap slot");
@@ -3471,7 +3471,7 @@ mod tests {
         }
         let ctx = crate::fonts::context();
         let mut app = crate::SlimphonicApp::new(ctx, None, None);
-        let path = std::path::Path::new(crate::BUNDLED_LUTHIER_PATH);
+        let path = &crate::bundled_luthier_path();
         let idx = app.add_track_with_clap_plugin(path, crate::BUNDLED_LUTHIER_ID, "Slim Luthier");
         let crate::InstrumentSlot::Plugin(handle) = &app.tracks[idx].slot else {
             panic!("expected a Clap slot");

@@ -277,3 +277,70 @@ fn the_vst3_bundle_subdir_is_one_literal() {
         "Contents/x86_64-linux outside plugin_library.rs: {hits:?}"
     );
 }
+
+/// A bundled plugin's path is a fact of `plugin_library::bundled_clap`; a literal
+/// `plugins/slimphonic_<x>/<file>.clap` anywhere else would miss the per-target folder.
+#[test]
+fn bundled_plugin_paths_go_through_one_function() {
+    fn walk(dir: &Path, needles: &[String; 2], hits: &mut Vec<String>) {
+        for entry in std::fs::read_dir(dir).unwrap().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                walk(&path, needles, hits);
+            } else if path.extension().is_some_and(|e| e == "rs")
+                && !path.ends_with("source_audit.rs")
+            {
+                let source = std::fs::read_to_string(&path).unwrap();
+                for (n, line) in source.lines().enumerate() {
+                    if line.contains(&needles[0]) && line.contains(".clap") {
+                        hits.push(format!("{}:{}", path.display(), n + 1));
+                    }
+                }
+                // The tree's `plugins/` folder joined by hand, whichever way the line breaks.
+                let flat: String = source.split_whitespace().collect();
+                if !path.ends_with("plugin_library.rs") && flat.contains(&needles[1]) {
+                    hits.push(format!("{} (joins plugins/ itself)", path.display()));
+                }
+            }
+        }
+    }
+    let needles = [
+        ["plugins/", "slimphonic_"].concat(),
+        ["CARGO_MANIFEST_DIR\"))", ".join(\"plugins\")"].concat(),
+    ];
+    let mut hits = Vec::new();
+    walk(
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
+        &needles,
+        &mut hits,
+    );
+    assert!(
+        hits.is_empty(),
+        "a bundled .clap path spelled out; use plugin_library::bundled_clap: {hits:?}"
+    );
+}
+
+#[test]
+fn every_bundled_plugin_is_committed_for_this_target() {
+    let committed = [
+        ("slimphonic_compressor", "compressor.clap"),
+        ("slimphonic_delay", "delay.clap"),
+        ("slimphonic_drumkit", "drumkit.clap"),
+        ("slimphonic_gate", "gate.clap"),
+        ("slimphonic_limiter", "limiter.clap"),
+        ("slimphonic_luthier", "luthier.clap"),
+        ("slimphonic_parametric_eq", "parametric_eq.clap"),
+        ("slimphonic_portable_gain", "portable_gain.clap"),
+        ("slimphonic_reverb", "reverb.clap"),
+        ("slimphonic_sampler", "sampler.clap"),
+        ("slimphonic_saturation", "saturation.clap"),
+        ("slimphonic_test_probe", "test_probe.clap"),
+        ("slimphonic_transient_shaper", "transient_shaper.clap"),
+        ("slimphonic_triadic_synth", "triadic_synth.clap"),
+        ("slimphonic_wummsgeber", "wummsgeber.clap"),
+    ];
+    for (dir, file) in committed {
+        let path = crate::plugin_library::bundled_clap(dir, file);
+        assert!(path.is_file(), "{} is not committed", path.display());
+    }
+}

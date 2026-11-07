@@ -1,13 +1,13 @@
 use super::*;
 use crate::app_samples::sample_clip_instance_tests::temp_wav;
 
-fn triadic_path() -> &'static Path {
-    Path::new(crate::BUNDLED_TRIADIC_SYNTH_PATH)
+fn triadic_path() -> std::path::PathBuf {
+    crate::bundled_triadic_synth_path()
 }
 
 fn add_triadic(app: &mut SlimphonicApp) -> usize {
     app.add_track_with_clap_plugin(
-        triadic_path(),
+        &triadic_path(),
         crate::BUNDLED_TRIADIC_SYNTH_ID,
         "Slim Triadic Synth",
     )
@@ -164,7 +164,7 @@ fn a_replaced_instrument_starts_an_empty_param_history() {
 
     app.change_instrument_to_clap_plugin(
         idx,
-        triadic_path(),
+        &triadic_path(),
         crate::BUNDLED_TRIADIC_SYNTH_ID,
         "Slim Triadic Synth",
     );
@@ -211,8 +211,7 @@ fn undoing_an_added_track_removes_only_it_and_redo_never_opens_its_editor() {
 /// own panel, and the Browser lists both.
 #[test]
 fn the_drum_kit_clap_loads_as_the_groovebox_and_both_are_listed() {
-    let drumkit =
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("plugins/slimphonic_drumkit/drumkit.clap");
+    let drumkit = crate::plugin_library::bundled_clap("slimphonic_drumkit", "drumkit.clap");
     let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
     let idx = app.add_track_with_clap_plugin(&drumkit, crate::BUNDLED_GROOVEBOX_ID, "Groovebox");
     assert_eq!(
@@ -254,8 +253,7 @@ fn the_drum_kit_clap_loads_as_the_groovebox_and_both_are_listed() {
 
 #[test]
 fn undoing_an_instrument_swap_brings_back_the_old_plugin_with_its_state() {
-    let drumkit =
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("plugins/slimphonic_drumkit/drumkit.clap");
+    let drumkit = crate::plugin_library::bundled_clap("slimphonic_drumkit", "drumkit.clap");
     let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
     let idx = app.add_track_with_clap_plugin(&drumkit, crate::BUNDLED_DRUMKIT_ID, "Drum Kit");
     let track_handle = app.tracks[idx].track.clone();
@@ -269,7 +267,7 @@ fn undoing_an_instrument_swap_brings_back_the_old_plugin_with_its_state() {
 
     app.change_instrument_to_clap_plugin(
         idx,
-        triadic_path(),
+        &triadic_path(),
         crate::BUNDLED_TRIADIC_SYNTH_ID,
         "Slim Triadic Synth",
     );

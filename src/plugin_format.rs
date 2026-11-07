@@ -485,12 +485,7 @@ mod tests {
             std::env::temp_dir().join(format!("slimphonic_unloadable_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(root.join("Empty.vst3")).unwrap();
-        let bundled = |dir: &str, file: &str| {
-            PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-                .join("plugins")
-                .join(dir)
-                .join(file)
-        };
+        let bundled = |dir: &str, file: &str| crate::plugin_library::bundled_clap(dir, file);
         std::fs::write(root.join("Broken.clap"), b"this is not an ELF file").unwrap();
         // A real shared library, but a CLAP one: no LADSPA entry point.
         std::fs::copy(

@@ -361,10 +361,7 @@ mod generic_control_list {
     use std::cell::RefCell;
 
     fn plugin(dir: &str, file: &str) -> crate::clap_host::ClapPluginInfo {
-        let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("plugins")
-            .join(dir)
-            .join(file);
+        let path = crate::plugin_library::bundled_clap(dir, file);
         plugins_in_file(&path)
             .unwrap_or_default()
             .into_iter()

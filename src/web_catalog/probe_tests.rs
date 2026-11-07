@@ -15,11 +15,13 @@ fn probe_child_entry() {
     }
 }
 
+use crate::platform::os::Os;
+
 fn bundled_claps() -> Vec<PathBuf> {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("plugins");
+    let root = crate::plugin_library::bundled_plugins_root();
     let mut found = Vec::new();
     for dir in std::fs::read_dir(&root).unwrap().flatten() {
-        let Ok(files) = std::fs::read_dir(dir.path()) else {
+        let Ok(files) = std::fs::read_dir(dir.path().join(Os::CURRENT.target_folder())) else {
             continue;
         };
         for file in files.flatten() {
@@ -179,12 +181,7 @@ fn display_texts_are_status_bar_ready() {
 /// (Cardinal's layout) and a plugin the user brought: (root, watched files, the user's file).
 fn scan_rig(tag: &str) -> (PathBuf, Vec<PathBuf>, PathBuf) {
     let root = temp_dir(tag).join("clap");
-    let plugin = |dir: &str, file: &str| {
-        Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("plugins")
-            .join(dir)
-            .join(file)
-    };
+    let plugin = |dir: &str, file: &str| crate::plugin_library::bundled_clap(dir, file);
     std::fs::create_dir_all(root.join("Bundle.clap")).unwrap();
     std::fs::copy(
         plugin("slimphonic_gate", "gate.clap"),

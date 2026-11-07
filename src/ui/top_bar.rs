@@ -2379,8 +2379,7 @@ mod cpu_popup_tests {
             let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
             let idx = app.add_track(crate::InstrumentKind::Bus);
             let track = app.tracks[idx].track.clone();
-            let gate = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-                .join("plugins/slimphonic_gate/gate.clap");
+            let gate = crate::plugin_library::bundled_clap("slimphonic_gate", "gate.clap");
             let info = crate::clap_host::plugins_in_file(&gate)
                 .expect("the bundled plugin scans")
                 .remove(0);
@@ -2676,8 +2675,7 @@ mod cpu_popup_tests {
             let mut app = SlimphonicApp::new(ctx.clone(), None, None);
             let idx = app.add_track(crate::InstrumentKind::Bus);
             let track = app.tracks[idx].track.clone();
-            let gate = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-                .join("plugins/slimphonic_gate/gate.clap");
+            let gate = crate::plugin_library::bundled_clap("slimphonic_gate", "gate.clap");
             let info = crate::clap_host::plugins_in_file(&gate)
                 .expect("the bundled plugin scans")
                 .remove(0);

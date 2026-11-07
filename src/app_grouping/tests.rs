@@ -1046,7 +1046,7 @@ fn an_instrument_dropped_on_a_group_becomes_a_new_member() {
     let g = group(&mut app, &[ids[0], ids[2]]);
     let before = app.tracks.len();
     let source = crate::plugin_source::PluginSource::clap(
-        std::path::Path::new(crate::BUNDLED_TRIADIC_SYNTH_PATH),
+        &crate::bundled_triadic_synth_path(),
         crate::BUNDLED_TRIADIC_SYNTH_ID,
     );
     let idx = app

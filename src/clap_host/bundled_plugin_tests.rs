@@ -5,10 +5,7 @@ use super::*;
 
 /// The committed bundled plugin `plugins/<dir>/<file>`, loaded by path.
 fn bundled(dir: &str, file: &str) -> ClapPluginInfo {
-    let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("plugins")
-        .join(dir)
-        .join(file);
+    let path = crate::plugin_library::bundled_clap(dir, file);
     plugins_in_file(&path)
         .unwrap_or_default()
         .into_iter()

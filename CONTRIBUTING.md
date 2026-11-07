@@ -58,7 +58,8 @@ Formatting is `rustfmt` with `max_width = 100` (`rustfmt.toml`); run
 
 Each plugin under `plugins/` is its own Cargo project and its built
 `.clap` binary is committed. After editing one, rebuild it with
-`scripts/ritual.sh rebuild-clap <name>`, or as its `src/lib.rs` header
+`scripts/ritual.sh rebuild-clap <name>` (the binary lives in `plugins/<crate>/<target triple>/`,
+e.g. `x86_64-unknown-linux-gnu/`), or as its `src/lib.rs` header
 says (`cargo build --release`, copy the `.so` to
 `X.clap.tmp`, then `mv` it over `X.clap`; never `cp` straight onto the
 `.clap`, which crashes a running host that has it loaded), or run

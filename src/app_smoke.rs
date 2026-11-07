@@ -11,18 +11,15 @@
 //! and the shutdown.
 
 use crate::{clap_host, midi_clip, AnyPluginInfo, InstrumentKind, SlimphonicApp};
-use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-const BUNDLED_REVERB_PATH: &str = concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/plugins/slimphonic_reverb/reverb.clap"
-);
-const BUNDLED_TRANSIENT_SHAPER_PATH: &str = concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/plugins/slimphonic_transient_shaper/transient_shaper.clap"
-);
+fn bundled_reverb_path() -> std::path::PathBuf {
+    crate::plugin_library::bundled_clap("slimphonic_reverb", "reverb.clap")
+}
+fn bundled_transient_shaper_path() -> std::path::PathBuf {
+    crate::plugin_library::bundled_clap("slimphonic_transient_shaper", "transient_shaper.clap")
+}
 /// How long the song plays before the counters are reset, so start-up
 /// hiccups (plugin loads, the first frames) don't count.
 const SETTLE: Duration = Duration::from_millis(500);
@@ -114,11 +111,12 @@ impl SlimphonicApp {
                 self.status_message
             ));
         }
-        let reverb = clap_host::plugins_in_file(Path::new(BUNDLED_REVERB_PATH))
-            .map_err(|e| format!("{BUNDLED_REVERB_PATH}: {e}"))?
+        let reverb_path = bundled_reverb_path();
+        let reverb = clap_host::plugins_in_file(&reverb_path)
+            .map_err(|e| format!("{}: {e}", reverb_path.display()))?
             .into_iter()
             .next()
-            .ok_or_else(|| format!("no plugin in {BUNDLED_REVERB_PATH}"))?;
+            .ok_or_else(|| format!("no plugin in {}", reverb_path.display()))?;
         let handle = self.tracks[idx].track.clone();
         self.add_effect_to_chain(&handle.effects, &AnyPluginInfo::from_arc(Arc::new(reverb)));
         if handle.effects.snapshot().is_empty() {
@@ -126,11 +124,12 @@ impl SlimphonicApp {
         }
         // Behind the Reverb, with its lookahead delay and Transient gain up, so the run covers a
         // latency-reporting effect on the chain.
-        let shaper = clap_host::plugins_in_file(Path::new(BUNDLED_TRANSIENT_SHAPER_PATH))
-            .map_err(|e| format!("{BUNDLED_TRANSIENT_SHAPER_PATH}: {e}"))?
+        let shaper_path = bundled_transient_shaper_path();
+        let shaper = clap_host::plugins_in_file(&shaper_path)
+            .map_err(|e| format!("{}: {e}", shaper_path.display()))?
             .into_iter()
             .next()
-            .ok_or_else(|| format!("no plugin in {BUNDLED_TRANSIENT_SHAPER_PATH}"))?;
+            .ok_or_else(|| format!("no plugin in {}", shaper_path.display()))?;
         self.add_effect_to_chain(&handle.effects, &AnyPluginInfo::from_arc(Arc::new(shaper)));
         let slots = handle.effects.snapshot();
         let attack = slots
