@@ -481,10 +481,21 @@ fn initial_policy(
     Ok((setting.policy(), env.is_some()))
 }
 
+/// The automatic order over `candidates` (cpal first in the list, JACK second when it
+/// loaded): JACK before cpal since its A/B passed (Bram, 2026-11-07: switching smooth, no
+/// more dropouts than cpal, strong CPU performance), so a machine with a JACK server runs
+/// on it and one without falls back to cpal with the Status bar saying so.
+fn auto_order(candidates: usize) -> Vec<usize> {
+    if candidates > 1 {
+        vec![1, 0]
+    } else {
+        vec![0]
+    }
+}
+
 /// The backend the app runs on: an [`auto::AutoBackend`] over this OS's candidates, its
-/// policy from `SLIMPHONIC_BACKEND` or else the saved Backend setting. Under `Auto` the
-/// order is cpal alone until JACK has passed its A/B; JACK is still a candidate, for the
-/// Audio popup's Backend row.
+/// policy from `SLIMPHONIC_BACKEND` or else the saved Backend setting; the automatic
+/// order is [`auto_order`]'s.
 pub fn default_backend() -> Result<Box<dyn AudioBackend>, String> {
     let env = std::env::var("SLIMPHONIC_BACKEND").ok();
     let (mut policy, forced) = initial_policy(env.as_deref(), crate::settings::load_backend())?;
@@ -525,9 +536,9 @@ pub fn default_backend() -> Result<Box<dyn AudioBackend>, String> {
         }
         policy = auto::BackendPolicy::Auto;
     }
-    // cpal is first and the whole auto order for now (J1f puts JACK in front).
+    let order = auto_order(candidates.len());
     let mut backend = auto::AutoBackend::new(candidates, env)
-        .with_auto_order(vec![0])
+        .with_auto_order(order)
         .with_policy(policy);
     for (name, error) in unavailable {
         backend = backend.with_unavailable(name, error);
@@ -661,6 +672,12 @@ mod tests {
 #[cfg(test)]
 mod choice_tests {
     use super::*;
+
+    #[test]
+    fn auto_prefers_jack_when_it_loaded_and_cpal_alone_otherwise() {
+        assert_eq!(auto_order(2), vec![1, 0]);
+        assert_eq!(auto_order(1), vec![0]);
+    }
 
     #[test]
     fn env_jack_selects_the_jack_backend() {
