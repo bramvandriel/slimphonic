@@ -42,6 +42,7 @@ Rows and sections are added by the prework units as they land.
 | `fd_waker`'s `mod imp` | `poll` on an eventfd/pipe | an event or socket based waker | the Linux arm's tests |
 | `sndfile.rs` | dlopen of `libsndfile.so.1` | the DLL name and search path | none on Windows |
 | `platform/os` | `Os::CURRENT`, `target_folder`, `Display` | nothing; the per-OS tables key on it | `platform::os` tests |
+| `platform::sleep` | `clock_nanosleep` + `prctl` | high-resolution waitable timer + `timeBeginPeriod` | `platform::sleep` tests, `midi_sync` timing tests |
 
 ## First day on Windows
 

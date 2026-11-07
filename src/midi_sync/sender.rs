@@ -134,7 +134,7 @@ impl Drop for ClockSender {
 }
 
 fn run(mut connection: midir::MidiOutputConnection, queue: &ClockOutQueue, stop: &AtomicBool) {
-    reduce_timer_slack();
+    crate::platform::sleep::set_timer_slack_ns(1);
     let mut schedule = SenderSchedule::default();
     while !stop.load(Ordering::Relaxed) {
         while let Some((due, message)) = queue.pop() {
@@ -143,42 +143,12 @@ fn run(mut connection: midir::MidiOutputConnection, queue: &ClockOutQueue, stop:
         let now = crate::live_events::now_ns();
         let next = schedule.send_due(now, &mut connection);
         let wake = next.map_or(now + POLL_NS, |due| due.min(now + POLL_NS));
-        sleep_until_ns(wake);
+        crate::platform::sleep::until_monotonic_ns(wake);
     }
     while let Some((due, message)) = queue.pop() {
         schedule.push(due, message);
     }
     schedule.finish(&mut connection);
-}
-
-/// Linux's default 50 µs timer slack is most of this thread's error
-/// budget; 1 ns asks for the timer as precise as the kernel can make it.
-fn reduce_timer_slack() {
-    // SAFETY: PR_SET_TIMERSLACK takes a plain integer and only affects
-    // the calling thread.
-    unsafe {
-        libc::prctl(libc::PR_SET_TIMERSLACK, 1 as libc::c_ulong);
-    }
-}
-
-/// Sleeps until `CLOCK_MONOTONIC` (`live_events::now_ns`'s clock) reads
-/// `deadline_ns`, retrying if a signal interrupts.
-fn sleep_until_ns(deadline_ns: u64) {
-    let ts = libc::timespec {
-        tv_sec: (deadline_ns / 1_000_000_000) as libc::time_t,
-        tv_nsec: (deadline_ns % 1_000_000_000) as libc::c_long,
-    };
-    // SAFETY: a valid timespec; a null remainder is allowed with
-    // TIMER_ABSTIME.
-    while unsafe {
-        libc::clock_nanosleep(
-            libc::CLOCK_MONOTONIC,
-            libc::TIMER_ABSTIME,
-            &ts,
-            std::ptr::null_mut(),
-        )
-    } == libc::EINTR
-    {}
 }
 
 #[cfg(test)]
@@ -236,9 +206,9 @@ mod tests {
     /// is sent within a few ms after (generous: CI machines are noisy).
     #[test]
     fn sleep_until_waits_for_the_deadline() {
-        reduce_timer_slack();
+        crate::platform::sleep::set_timer_slack_ns(1);
         let start = crate::live_events::now_ns();
-        sleep_until_ns(start + 5_000_000);
+        crate::platform::sleep::until_monotonic_ns(start + 5_000_000);
         let woke = crate::live_events::now_ns();
         assert!(woke >= start + 5_000_000);
         assert!(woke < start + 50_000_000);

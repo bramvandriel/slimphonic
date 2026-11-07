@@ -8,6 +8,7 @@ pub(crate) mod memory;
 pub(crate) mod os;
 pub(crate) mod pressure;
 pub(crate) mod rt;
+pub(crate) mod sleep;
 pub(crate) mod stdout;
 #[cfg(all(test, target_os = "linux"))]
 mod test_tmp;
@@ -63,6 +64,7 @@ mod tests {
             src.join("audio_backend/cpal.rs"),
             src.join("rt_priority.rs"),
             src.join("clap_host/host_ext.rs"),
+            src.join("midi_sync/sender.rs"),
         ];
         rust_files(&src.join("audio"), &mut files);
         assert!(files.len() > 5, "found the audio directory");
