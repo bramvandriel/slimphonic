@@ -3,6 +3,25 @@
 
 use crate::audio_input::SourceGain;
 
+/// The Recording dialog's Level row: the chart and what the clip light compares with.
+pub(crate) struct LevelRow {
+    pub(crate) chart: crate::ui::widgets::LoudnessChartState,
+    /// The track and input the chart shows; a change restarts it.
+    pub(crate) key: Option<(u64, Option<crate::InputOrigin>)>,
+    /// `clipped_blocks()` when the chart restarted or the light was last clicked.
+    pub(crate) clip_baseline: u64,
+}
+
+impl LevelRow {
+    pub(crate) fn new() -> Self {
+        Self {
+            chart: crate::ui::widgets::LoudnessChartState::new(),
+            key: None,
+            clip_baseline: 0,
+        }
+    }
+}
+
 pub(crate) struct InputState {
     /// The engine's backend name as `update_recording` last saw it.
     pub(crate) last_backend: String,
@@ -10,6 +29,8 @@ pub(crate) struct InputState {
     pub(crate) gains: std::collections::HashMap<String, Result<SourceGain, String>>,
     /// Gain workers in flight (`app_inputs::spawn_gain_work`).
     pub(crate) gain_work: Vec<std::sync::mpsc::Receiver<crate::app_inputs::GainOutcome>>,
+    /// See [`LevelRow`].
+    pub(crate) level: LevelRow,
     /// A test's stand-in for the engine's input backend (an app without an
     /// engine, or inputs the engine's backend does not carry).
     #[cfg(test)]
@@ -22,6 +43,7 @@ impl InputState {
             last_backend,
             gains: Default::default(),
             gain_work: Vec::new(),
+            level: LevelRow::new(),
             #[cfg(test)]
             backend_override: None,
         }

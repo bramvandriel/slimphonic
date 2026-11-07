@@ -16,7 +16,7 @@ mod tracks_view;
 pub(crate) use computer_keys::ComputerKeys;
 pub(crate) use dialogs::Dialogs;
 pub(crate) use id_counters::IdCounters;
-pub(crate) use input_state::InputState;
+pub(crate) use input_state::{InputState, LevelRow};
 pub(crate) use perf_readouts::PerfReadouts;
 pub(crate) use renames::Renames;
 pub(crate) use save_state::SaveState;

@@ -264,6 +264,15 @@ pub trait InputCapture: Send + Sync {
     /// Instantaneous input peak (0..~a few, unclamped) for the input
     /// knob's VU disc.
     fn peak(&self) -> f32;
+    /// The largest block peak since the last call (the Recording dialog's
+    /// Level chart; a frame misses most blocks). 0 for a capture without one.
+    fn take_peak_hold(&self) -> f32 {
+        0.0
+    }
+    /// How many blocks reached full scale since the capture opened.
+    fn clipped_blocks(&self) -> u64 {
+        0
+    }
     /// The rate this capture delivers, fixed when it was opened: a take's
     /// WAV header and length use it, and a capture at another rate than
     /// the engine's is reconnected (`app_inputs::reconcile_input_rates`).

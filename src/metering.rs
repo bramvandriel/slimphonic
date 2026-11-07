@@ -201,10 +201,6 @@ impl AsymmetricSmoother {
         }
         self.value
     }
-
-    pub fn reset(&mut self) {
-        self.value = f32::NEG_INFINITY;
-    }
 }
 
 #[cfg(test)]

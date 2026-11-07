@@ -108,6 +108,8 @@ pub(super) struct RowCtx<'a> {
     pub input_sources: &'a [InputSource],
     /// The system input gain last read per source id (`app_inputs`).
     pub input_gains: &'a HashMap<String, Result<crate::audio_input::SourceGain, String>>,
+    /// The Recording dialog's Level row.
+    pub input_level: &'a mut crate::app_state::LevelRow,
     pub bound_input_picks: &'a HashMap<(String, InputChannels), (u64, String)>,
     /// The input dialog's track offers, for the Recording tracks whose dialog is open.
     pub input_offers: &'a HashMap<u64, crate::app_inputs::TrackInputOffers>,

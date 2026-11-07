@@ -15,7 +15,10 @@ use eframe::egui;
 
 use super::widgets::picker_popup_with;
 use crate::app_inputs::TrackInputOffers;
-use crate::audio_input::{channel_picks, InputChannels, InputSource, InputSourceKind, SourceGain};
+use crate::app_state::LevelRow;
+use crate::audio_input::{
+    channel_picks, InputCapture, InputChannels, InputSource, InputSourceKind, SourceGain,
+};
 use crate::{truncate_label, ArmState, AudioInputBinding};
 
 /// Width of each of the dialog's two columns, same shape as
@@ -117,6 +120,12 @@ pub(crate) fn bound_picks(
         .collect()
 }
 
+/// The Level row's live inputs: its state and the track's capture.
+pub(crate) struct LevelInputs<'a> {
+    pub row: &'a mut LevelRow,
+    pub capture: Option<&'a dyn InputCapture>,
+}
+
 /// What the dialog shows besides the track's own binding: a read-only view.
 pub(crate) struct InputDialogView<'a> {
     pub sources: &'a [InputSource],
@@ -144,7 +153,19 @@ pub(crate) fn draw_input_dialog_popup(
     view: &InputDialogView,
     this_track_id: u64,
     current: Option<&AudioInputBinding>,
+    level: LevelInputs,
 ) -> Option<InputDialogAction> {
+    let LevelInputs {
+        row: level,
+        capture,
+    } = level;
+    let (dt, now) = ui.input(|i| (i.stable_dt, i.time));
+    let key = Some((this_track_id, current.map(|c| c.origin.clone())));
+    if level.key != key {
+        level.chart.reset();
+        level.clip_baseline = capture.map_or(0, |c| c.clipped_blocks());
+        level.key = key;
+    }
     picker_popup_with(
         ui,
         popup_id,
@@ -168,7 +189,9 @@ pub(crate) fn draw_input_dialog_popup(
                     egui::vec2(COLUMN_WIDTH, ui.available_height()),
                     egui::Layout::top_down(egui::Align::Min),
                     |ui| {
-                        if let Some(a) = draw_arm_column(ui, current, view.gain) {
+                        if let Some(a) =
+                            draw_arm_column(ui, current, view.gain, level, capture, dt, now)
+                        {
                             action = Some(a);
                         }
                     },
@@ -361,8 +384,14 @@ fn draw_arm_column(
     ui: &mut egui::Ui,
     current: Option<&AudioInputBinding>,
     gain: Option<&Result<SourceGain, String>>,
+    level: &mut LevelRow,
+    capture: Option<&dyn InputCapture>,
+    dt: f32,
+    now: f64,
 ) -> Option<InputDialogAction> {
     let mut action = None;
+    draw_level_row(ui, level, capture, dt, now);
+    ui.add_space(6.0);
     if let Some(db) = draw_gain_row(ui, gain_row_state(current.is_some(), gain)) {
         action = Some(InputDialogAction::SetGain(db));
     }
@@ -397,6 +426,74 @@ fn draw_arm_column(
         ui.weak("Connect a source first");
     }
     action
+}
+
+/// The Level row's numbers: the chart's dB and whether the clip light is on. `clipped_grew` is
+/// whether blocks hit full scale since the baseline; a click on the light takes it off (the
+/// caller then moves the baseline).
+fn level_row_state(peak_hold: f32, clipped_grew: bool, clicked: bool) -> (f32, bool) {
+    (
+        crate::metering::dbfs_peak(&[peak_hold]),
+        clipped_grew && !clicked,
+    )
+}
+
+const CLIP_HOVER: &str = "The input hit full scale: lower its Gain. Click to clear.";
+const LEVEL_CHART_HEIGHT: f32 = 40.0;
+
+/// The Level row: the input's peak history as the Master row draws its loudness, and a clip
+/// light that stays on until clicked. Empty and dark without a connected input.
+fn draw_level_row(
+    ui: &mut egui::Ui,
+    level: &mut LevelRow,
+    capture: Option<&dyn InputCapture>,
+    dt: f32,
+    now: f64,
+) {
+    use super::widgets::{loudness_chart, vu_light_ui, KnobSize};
+    popup_title(ui, "Level");
+    let light = KnobSize::M.px();
+    let light_id = egui::Id::new("input_clip_light");
+    ui.horizontal(|ui| {
+        let gap = ui.spacing().item_spacing.x;
+        let width = (ui.available_width() - light - gap).max(1.0);
+        let rect =
+            egui::Rect::from_min_size(ui.cursor().min, egui::vec2(width, LEVEL_CHART_HEIGHT));
+        // Where the light lands once the chart is allocated: hit-tested first, so a click
+        // clears the light in the frame it is made.
+        let light_rect = egui::Rect::from_min_size(
+            egui::pos2(rect.max.x + gap, rect.min.y),
+            egui::vec2(light, light),
+        );
+        let clicked = ui
+            .interact(light_rect, light_id, egui::Sense::click())
+            .clicked();
+        if clicked {
+            level.clip_baseline = capture.map_or(0, |c| c.clipped_blocks());
+        }
+        let grew = capture.is_some_and(|c| c.clipped_blocks() > level.clip_baseline);
+        let peak_hold = capture.map_or(0.0, |c| c.take_peak_hold());
+        let (db, light_on) = level_row_state(peak_hold, grew, clicked);
+        let color = ui.visuals().selection.bg_fill;
+        loudness_chart(
+            ui,
+            rect,
+            &mut level.chart,
+            dt,
+            now,
+            db,
+            color,
+            "dB",
+            rect.center().x,
+        );
+        let fill = if light_on {
+            egui::Color32::from_rgb(200, 40, 40)
+        } else {
+            egui::Color32::BLACK
+        };
+        vu_light_ui(ui, light_id.with("disc"), KnobSize::M, fill, light_on)
+            .on_hover_text(CLIP_HOVER);
+    });
 }
 
 /// What the Gain row shows.
@@ -678,5 +775,15 @@ mod tests {
                 max: 30.0
             }
         );
+    }
+
+    #[test]
+    fn the_level_row_reads_the_peak_in_db_and_the_light_stays_until_clicked() {
+        let (db, on) = level_row_state(0.5, true, false);
+        assert!((db + 6.02).abs() < 0.05, "{db}");
+        assert!(on);
+        assert!(!level_row_state(0.5, false, false).1, "no clip, no light");
+        assert!(!level_row_state(0.5, true, true).1, "a click clears it");
+        assert_eq!(level_row_state(0.0, false, false).0, f32::NEG_INFINITY);
     }
 }

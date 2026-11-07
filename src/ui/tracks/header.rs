@@ -922,6 +922,7 @@ fn draw_name_button(ui: &mut egui::Ui, i: usize, track: &mut Track, row: &mut Ro
             }
         }
         let no_offers = Default::default();
+        let capture = track.track.input_capture();
         let action = audio_input_ui::draw_input_dialog_popup(
             ui,
             input_popup_id,
@@ -938,6 +939,10 @@ fn draw_name_button(ui: &mut egui::Ui, i: usize, track: &mut Track, row: &mut Ro
             },
             track.id,
             track.audio_input.as_ref(),
+            audio_input_ui::LevelInputs {
+                row: row.input_level,
+                capture: capture.as_deref(),
+            },
         );
         match action {
             Some(InputDialogAction::Connect {

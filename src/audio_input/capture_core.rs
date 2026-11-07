@@ -162,6 +162,9 @@ impl History {
     }
 }
 
+/// A block peak at or above this is full scale.
+const CLIP_LEVEL: f32 = 0.999;
+
 /// See the module doc. Shared behind an `Arc` by the device's capture
 /// thread (producer) and the track's tap (consumers); never holds a lock.
 pub(crate) struct CaptureCore {
@@ -171,6 +174,11 @@ pub(crate) struct CaptureCore {
     pub(crate) monitor: rt_handoff::SpscRing,
     pub(super) take: rt_handoff::SpscRing,
     peak: AtomicF32,
+    /// The largest block peak since the GUI last took it (`take_peak_hold`):
+    /// a frame at 60 Hz sees only the latest block's `peak`.
+    peak_hold: AtomicF32,
+    /// Blocks whose peak reached full scale.
+    clipped_blocks: AtomicU64,
     /// The device's: false once its capture thread ended.
     alive: Arc<AtomicBool>,
     /// Whether the audio thread is draining the monitor ring: set by a
@@ -235,6 +243,8 @@ impl CaptureCore {
             monitor: rt_handoff::SpscRing::new(monitor_samples),
             take: rt_handoff::SpscRing::new(take_samples),
             peak: AtomicF32::new(0.0),
+            peak_hold: AtomicF32::new(0.0),
+            clipped_blocks: AtomicU64::new(0),
             alive,
             monitor_primed: AtomicBool::new(false),
             take_lost_frames: AtomicU64::new(0),
@@ -273,6 +283,10 @@ impl CaptureCore {
             buf.push(r);
         }
         self.peak.set(peak);
+        self.peak_hold.fetch_max(peak);
+        if peak >= CLIP_LEVEL {
+            self.clipped_blocks.fetch_add(1, Ordering::Relaxed);
+        }
         self.largest_block
             .fetch_max((buf.len() / 2) as u64, Ordering::Relaxed);
         if push_whole_frames(&self.monitor, buf, 2) < buf.len() / 2
@@ -478,6 +492,15 @@ impl CaptureCore {
         self.peak.get()
     }
 
+    /// The largest block peak since the last call.
+    pub(crate) fn take_peak_hold(&self) -> f32 {
+        self.peak_hold.swap(0.0)
+    }
+
+    pub(crate) fn clipped_blocks(&self) -> u64 {
+        self.clipped_blocks.load(Ordering::Relaxed)
+    }
+
     pub(crate) fn sample_rate(&self) -> u32 {
         self.sample_rate
     }
@@ -621,6 +644,30 @@ mod tests {
             core.produce_monitor(raw, 1, &mut self.monitor_buf);
             core.produce_take(&self.history, &mut self.scratch, u64::MAX);
         }
+    }
+
+    #[test]
+    fn take_peak_hold_returns_the_max_since_the_last_call_and_clears() {
+        let core =
+            CaptureCore::with_ring_samples(InputChannels::Mono(0), 48_000, alive(), 4096, 4096);
+        let mut buf = Vec::with_capacity(16);
+        core.produce_monitor(&[0.2, -0.5, 0.1], 1, &mut buf);
+        core.produce_monitor(&[0.05], 1, &mut buf);
+        assert_eq!(core.peak(), 0.05, "the live peak is the latest block's");
+        assert_eq!(core.take_peak_hold(), 0.5);
+        assert_eq!(core.take_peak_hold(), 0.0);
+    }
+
+    #[test]
+    fn a_full_scale_block_counts_as_clipped() {
+        let core =
+            CaptureCore::with_ring_samples(InputChannels::Mono(0), 48_000, alive(), 4096, 4096);
+        let mut buf = Vec::with_capacity(16);
+        core.produce_monitor(&[0.9], 1, &mut buf);
+        assert_eq!(core.clipped_blocks(), 0);
+        core.produce_monitor(&[0.1, -1.0], 1, &mut buf);
+        core.produce_monitor(&[1.5], 1, &mut buf);
+        assert_eq!(core.clipped_blocks(), 2);
     }
 
     /// A writer that stalls long enough to overflow the take ring: the

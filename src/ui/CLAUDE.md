@@ -13,7 +13,7 @@ Paths are relative to `src/`.
 
 | File | Owns |
 |---|---|
-| `ui/audio_input_ui.rs` | The Recording track's input dialog: source and channel picking, the "From tracks" section (roped tracks with Mono/Stereo, "Connect a track:" for new ropes), arm mode. |
+| `ui/audio_input_ui.rs` | The Recording track's input dialog: source and channel picking, the "From tracks" section (roped tracks with Mono/Stereo, "Connect a track:" for new ropes), a Level row (the input's peak chart and a clip light that stays on until clicked), a Gain row, arm mode. |
 | `ui/audio_load.rs` | Engine busy/calm state from the CPU light's load, published per frame so scopes can ease off. |
 | `ui/button_audit.rs` | Test-only: a source grep keeping the DAW chrome on the one pill primitive; a stock egui button is allowed only as a menu entry or in a plugin panel. |
 | `ui/automation_targets_ui.rs` | The Automation track's targets dialog: an Element > Plugin > Parameter tree and the current targets. |
@@ -86,6 +86,7 @@ Paths are relative to `src/`.
 | `ui/widgets/knob.rs` | The hand-drawn knob, and `GlowSlot`, the automation glow beneath any knob: drag, scroll, double-click resets, right-click value box, Shift+right-click menu (type a value, reset, link to the last moved hardware knob; the box alone beside a docked GUI); `KnobSize`, `KnobFormat`, AHDSR cluster. |
 | `ui/widgets/glow_tests.rs` | Test-only: the automation glow under knobs (`GlowSlot`), plugin, strip and Generic-tab rows, latched and adjust-only. |
 | `ui/widgets/look.rs` | The richer plugin-panel look (`Look::Rich`/`Flat`): gradient pills, pad shadow and bevel, knob arc glow, the active tab's underline; Flat in tests so geometry assertions see the plain shapes. |
+| `ui/widgets/loudness_chart.rs` | The loudness-history chart the Mixer's Master row and the Recording dialog's Level row share: `loudness_chart` over a `LoudnessChartState` (history, held reading, eased-down line). |
 | `ui/widgets/mini_curve.rs` | A plugin's mini curve display as a strip across an effect slot. |
 | `ui/widgets/mod.rs` | The widgets module root: re-exports the cross-panel widgets. |
 | `ui/widgets/note_selector.rs` | A MIDI note picker of two boxes, pitch class and octave. Also in `src/midi_generator/CLAUDE.md`. |

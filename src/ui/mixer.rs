@@ -25,7 +25,7 @@ pub(crate) const MASTER_PANE_PROBE_ID: &str = "mixer_master_pane_probe";
 /// Where the last frame drew Master's connector, for tests.
 #[cfg(test)]
 pub(crate) const MASTER_ENDPOINT_PROBE_ID: &str = "mixer_master_endpoint_probe";
-use super::widgets::{paint_filled_curve, vu_knob_ui, KnobSize};
+use super::widgets::{loudness_chart, vu_knob_ui, KnobSize, LoudnessChartState};
 
 /// VU fill color + clip flag + raw fraction for one channel's held
 /// reading: `hue` at brightness tracking loudness, snapped to literal
@@ -907,9 +907,7 @@ impl SlimphonicApp {
         let chart_clicked = draw_master_loudness_chart(
             ui,
             &mut self.master_meters.chart_mode,
-            &mut self.master_meters.chart_history,
-            &mut self.master_meters.chart_reading_hold,
-            &mut self.master_meters.chart_smoother,
+            &mut self.master_meters.chart,
             master_dt,
             chart_time,
             chart_readings,
@@ -1330,14 +1328,9 @@ pub(crate) struct MasterMeterState {
     vu_peak_hold_r: metering::PeakHold,
     /// See `MasterChartMode`.
     chart_mode: MasterChartMode,
-    /// The last 20 seconds of readings, oldest first; cleared on a mode
+    /// The loudness chart's history, hold and ballistics; reset on a mode
     /// change.
-    chart_history: std::collections::VecDeque<(f64, f32)>,
-    /// Slow-decaying peak hold for the chart's numeric readout, so it can
-    /// be read at a glance.
-    chart_reading_hold: metering::PeakHold,
-    /// The chart's plotted line (`metering::AsymmetricSmoother`).
-    chart_smoother: metering::AsymmetricSmoother,
+    chart: LoudnessChartState,
 }
 
 impl MasterMeterState {
@@ -1352,14 +1345,7 @@ impl MasterMeterState {
                 metering::VU_DECAY_DB_PER_SECOND,
             ),
             chart_mode: MasterChartMode::Lufs,
-            chart_history: std::collections::VecDeque::new(),
-            chart_reading_hold: metering::PeakHold::new(
-                metering::MASTER_CHART_READING_HOLD_SECONDS,
-                metering::MASTER_CHART_READING_DECAY_DB_PER_SECOND,
-            ),
-            chart_smoother: metering::AsymmetricSmoother::new(
-                metering::MASTER_CHART_RELEASE_SECONDS,
-            ),
+            chart: LoudnessChartState::new(),
         }
     }
 
@@ -1388,8 +1374,6 @@ impl MasterChartReadings {
     }
 }
 
-/// How far back the Master chart's window reaches.
-const MASTER_CHART_WINDOW_SECONDS: f64 = 5.0;
 /// The chart's minimum height; it grows to fill the Master pane.
 const MASTER_CHART_HEIGHT: f32 = 40.0;
 /// How much taller the Master pane is than the Filters & Effects pane:
@@ -1397,22 +1381,15 @@ const MASTER_CHART_HEIGHT: f32 = 40.0;
 /// the inset separator line lands level with the effects pane's top
 /// line, which egui draws at that pane's very top edge.
 const MASTER_PANE_LINE_OFFSET: f32 = 8.0 + 3.0;
-/// The chart's vertical dB range; quieter reads as a flat floor.
-const MASTER_CHART_DB_FLOOR: f32 = -60.0;
-const MASTER_CHART_DB_CEIL: f32 = 6.0;
 
 /// The Master loudness-history chart under the knob row, as wide as the
 /// two knobs, reading right-aligned under the endpoint. A click cycles
-/// `*mode` and clears `*history`; returns whether it was clicked. The
-/// plotted line is `smoother`'s output (instant up, eased down), not
-/// the raw per-frame reading.
+/// `*mode` and restarts the chart; returns whether it was clicked.
 #[allow(clippy::too_many_arguments)]
 fn draw_master_loudness_chart(
     ui: &mut egui::Ui,
     mode: &mut MasterChartMode,
-    history: &mut std::collections::VecDeque<(f64, f32)>,
-    reading_hold: &mut metering::PeakHold,
-    smoother: &mut metering::AsymmetricSmoother,
+    chart: &mut LoudnessChartState,
     dt_seconds: f32,
     now: f64,
     readings: MasterChartReadings,
@@ -1423,96 +1400,34 @@ fn draw_master_loudness_chart(
     if pan_rect == egui::Rect::NOTHING || vol_rect == egui::Rect::NOTHING {
         return false;
     }
-    let current = readings.for_mode(*mode);
-    let plotted = smoother.update(current, dt_seconds);
-    history.push_back((now, plotted));
-    while history
-        .front()
-        .is_some_and(|&(t, _)| now - t > MASTER_CHART_WINDOW_SECONDS)
-    {
-        history.pop_front();
-    }
-
     let width = (vol_rect.max.x - pan_rect.min.x).max(1.0);
-    // Fills whatever the Master pane has left under the knob row.
+    // Fills whatever the Master pane has left under the knob row, pinned
+    // to `pan_rect.min.x`.
     let height = ui.available_height().max(MASTER_CHART_HEIGHT);
-    let (rect, response) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::click());
-    // Pin the rect to `pan_rect.min.x` explicitly.
-    let rect = egui::Rect::from_min_size(egui::pos2(pan_rect.min.x, rect.min.y), rect.size());
-
-    if response.clicked() {
-        *mode = mode.next();
-        history.clear();
-        // A new mode has a different scale: restart the held reading and
-        // the plotted line.
-        smoother.reset();
-        history.push_back((now, smoother.update(readings.for_mode(*mode), dt_seconds)));
-        *reading_hold = metering::PeakHold::new(
-            metering::MASTER_CHART_READING_HOLD_SECONDS,
-            metering::MASTER_CHART_READING_DECAY_DB_PER_SECOND,
-        );
-    }
-    let held_reading = reading_hold.update(current, dt_seconds);
-
+    let rect = egui::Rect::from_min_size(
+        egui::pos2(pan_rect.min.x, ui.cursor().min.y),
+        egui::vec2(width, height),
+    );
     // One fixed color regardless of mode (per-mode colors were tried),
     // the same highlight every active widget uses.
     let color = ui.visuals().selection.bg_fill;
-
-    let painter = ui.painter();
-    painter.rect_filled(rect, 2.0, ui.visuals().extreme_bg_color);
-    painter.rect_stroke(
+    let response = loudness_chart(
+        ui,
         rect,
-        2.0,
-        egui::Stroke::new(1.0_f32, egui::Color32::from_gray(90)),
-    );
-
-    let db_to_y = |db: f32| -> f32 {
-        let t = ((db - MASTER_CHART_DB_FLOOR) / (MASTER_CHART_DB_CEIL - MASTER_CHART_DB_FLOOR))
-            .clamp(0.0, 1.0);
-        rect.max.y - t * rect.height()
-    };
-    let time_to_x = |t: f64| -> f32 {
-        rect.max.x - ((now - t) / MASTER_CHART_WINDOW_SECONDS) as f32 * rect.width()
-    };
-
-    let points: Vec<egui::Pos2> = history
-        .iter()
-        .map(|&(t, db)| {
-            egui::pos2(
-                time_to_x(t),
-                db_to_y(if db.is_finite() {
-                    db
-                } else {
-                    MASTER_CHART_DB_FLOOR
-                }),
-            )
-        })
-        .collect();
-    paint_filled_curve(painter, &points, rect.max.y, color);
-
-    painter.text(
-        rect.min + egui::vec2(4.0, 3.0),
-        egui::Align2::LEFT_TOP,
+        chart,
+        dt_seconds,
+        now,
+        readings.for_mode(*mode),
+        color,
         mode.label(),
-        egui::FontId::proportional(10.0),
-        color,
+        // Under the endpoint connector, nudged right of center.
+        endpoint_rect.center().x + 4.0,
     );
-
-    // Anything this quiet (or truly silent, `NEG_INFINITY`) just reads
-    // as "-∞" rather than a meaninglessly precise very-negative number.
-    let reading_text = if held_reading <= metering::VU_SILENT_AT_DBFS {
-        "-∞".to_string()
-    } else {
-        format!("{:.0}", held_reading)
-    };
-    // Under the endpoint connector, nudged right of center.
-    painter.text(
-        egui::pos2(endpoint_rect.center().x + 4.0, rect.min.y + 3.0),
-        egui::Align2::CENTER_TOP,
-        reading_text,
-        egui::FontId::proportional(10.0),
-        color,
-    );
+    if response.clicked() {
+        *mode = mode.next();
+        // A new mode has a different scale.
+        chart.reset();
+    }
     response.clicked()
 }
 

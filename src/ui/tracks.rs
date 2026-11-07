@@ -587,6 +587,7 @@ impl SlimphonicApp {
                             recent_touch_targets: &recent_touch_targets,
                             input_sources: &self.input_sources,
                             input_gains: &self.input_state.gains,
+                            input_level: &mut self.input_state.level,
                             bound_input_picks: &bound_input_picks,
                             input_offers: &input_offers,
                             available_plugins: &listed_plugins,
