@@ -105,3 +105,21 @@ fn auto_sets_the_cap_and_off_sets_zero() {
         assert!(audio.graph_cap() <= pool.real_time_workers().min(cores.saturating_sub(2)));
     });
 }
+
+#[test]
+fn the_app_keeps_the_graph_serial_while_the_callback_priority_is_pending_or_not_real_time() {
+    crate::settings::with_temp_config_home(|| {
+        let (backend, driver) = crate::audio_backend::fake::FakeBackend::new((48_000, 48_000));
+        driver.wait_for_callback_priority();
+        let engine = audio::AudioEngine::with_backend(Box::new(backend)).unwrap();
+        let app = SlimphonicApp::new(egui::Context::default(), Some(engine), None);
+        let audio = app.audio.as_ref().unwrap();
+        audio.set_graph_cap(3);
+        app.push_graph_settings(audio);
+        assert_eq!(audio.graph_cap(), 0, "pending");
+        driver.settle_callback_priority(0);
+        audio.set_graph_cap(3);
+        app.push_graph_settings(audio);
+        assert_eq!(audio.graph_cap(), 0, "not real-time");
+    });
+}

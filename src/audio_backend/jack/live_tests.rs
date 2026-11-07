@@ -429,3 +429,56 @@ fn live_a_buffer_request_changes_the_running_quantum_and_reverts_on_close() {
     assert_eq!(after, before, "the force reverts on close");
     again.stop().expect("stops");
 }
+
+#[test]
+#[ignore = "needs a JACK server; SLIMPHONIC_JACK_LIVE=1"]
+fn live_workers_join_at_the_callbacks_priority() {
+    use crate::audio_backend::worker_context::{CallbackPriorityState, WorkerContext};
+    if !live_enabled() {
+        return;
+    }
+    crate::rt_priority::allow_realtime_in_this_test_run();
+    crate::platform::rt::init_process_limits();
+    let mut backend = JackBackend::new(ClientKind::Smoke, false).expect("starts");
+    let mut stream = open_ramp(
+        &mut backend,
+        Arc::new(CountingEvents::default()),
+        Arc::new(FrameClock::default()),
+        Arc::new(AtomicI32::new(0)),
+    );
+    stream.start().expect("starts");
+    let priority = stream.callback_priority().expect("JACK waits for it");
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while priority.state() == CallbackPriorityState::Pending {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the priority never settled"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let CallbackPriorityState::Known(callback) = priority.state() else {
+        panic!("the callback is not real-time: {:?}", priority.state());
+    };
+    println!("[jack live] callback priority {callback}");
+    let pool = crate::clap_host::global_thread_pool();
+    pool.set_wanted_realtime(2);
+    pool.set_worker_context(WorkerContext::new(
+        crate::audio_backend::worker_context::next_generation(),
+        stream.worker_context().kind,
+    ));
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    let workers = loop {
+        let workers = crate::rt_priority::pool_worker_priorities();
+        if workers.len() >= 2 && workers.iter().all(|p| *p == callback as i32) {
+            break workers;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "workers {workers:?} never matched the callback's {callback}"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    println!("[jack live] worker priorities {workers:?} callback {callback}");
+    pool.set_wanted_realtime(0);
+    stream.stop().expect("stops");
+}

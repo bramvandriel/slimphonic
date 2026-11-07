@@ -7,18 +7,62 @@
 use crate::platform::rt::RtOutcome;
 use crate::rt_priority::{keep_or_raise_current_thread_priority, RtRegistration, RtRole};
 use std::cell::RefCell;
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
+
+/// The priority a backend's callback thread settled at, written once after its first
+/// callback (JACK) and read by the workers' `join` and the engine's graph cap.
+#[derive(Debug, Default)]
+pub(crate) struct CallbackPriority {
+    value: AtomicU32,
+    settled: AtomicBool,
+}
+
+/// What a `CallbackPriority` says right now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CallbackPriorityState {
+    /// The callback has not been raised (or refused) yet.
+    Pending,
+    /// Settled real-time at this priority.
+    Known(u32),
+    /// Settled, and the callback is not real-time.
+    NotRealtime,
+}
+
+impl CallbackPriority {
+    /// Records the settled priority (0 = not real-time). A change after this costs the
+    /// workers one rejoin generation (`AudioEngine::republish_worker_context`), and each
+    /// worker that must change class one RealtimeKit action (25 per 20 s per user).
+    pub(crate) fn settle(&self, priority: u32) {
+        self.value.store(priority, Ordering::Relaxed);
+        self.settled.store(true, Ordering::Release);
+    }
+
+    pub(crate) fn state(&self) -> CallbackPriorityState {
+        if !self.settled.load(Ordering::Acquire) {
+            return CallbackPriorityState::Pending;
+        }
+        match self.value.load(Ordering::Relaxed) {
+            0 => CallbackPriorityState::NotRealtime,
+            p => CallbackPriorityState::Known(p),
+        }
+    }
+
+    /// The exact priority to ask, if one is settled and real-time.
+    fn exact(&self) -> Option<u32> {
+        Some(self.value.load(Ordering::Relaxed)).filter(|&p| p != 0)
+    }
+}
 
 #[derive(Clone, Debug)]
 pub(crate) enum WorkerContextKind {
     /// Ask the OS for real-time scheduling (`platform::rt`). `priority` 0
-    /// means the role's own constants (`RtRole::requested_priority`); a
+    /// 0 means the role's own constants (`RtRole::requested_priority`); a
     /// non-zero value is asked exactly, on both tiers. A backend whose
     /// workers must match its callback's priority (JACK) writes it after its
     /// first callback, once the context is already published; a worker real-time
     /// at another priority then asks again on its next join.
-    Realtime { priority: Arc<AtomicU32> },
+    Realtime { priority: Arc<CallbackPriority> },
     /// Tests: real time is a per-thread flag, never a real request.
     Test,
 }
@@ -67,7 +111,7 @@ impl WorkerContextKind {
     /// What a backend that does not choose its workers' priority uses.
     pub(crate) fn realtime() -> Self {
         WorkerContextKind::Realtime {
-            priority: Arc::new(AtomicU32::new(0)),
+            priority: Arc::new(CallbackPriority::default()),
         }
     }
 }
@@ -110,9 +154,7 @@ impl WorkerContext {
     /// The exact priority to ask, if a backend set one (0 = none).
     fn priority_hint(&self) -> Option<u32> {
         match &self.kind {
-            WorkerContextKind::Realtime { priority } => {
-                Some(priority.load(Ordering::Relaxed)).filter(|&p| p != 0)
-            }
+            WorkerContextKind::Realtime { priority } => priority.exact(),
             WorkerContextKind::Test => None,
         }
     }

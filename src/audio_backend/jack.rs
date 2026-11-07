@@ -2,11 +2,10 @@
 //! two output ports whose process callback runs the engine's blocks. Starting the stream links
 //! the ports to the default sink, or restores the routing the previous stream had.
 
-use std::sync::atomic::AtomicU32;
 use std::sync::{Arc, Mutex};
 
 use super::auto::BackendReport;
-use super::worker_context::{next_generation, WorkerContext, WorkerContextKind};
+use super::worker_context::{next_generation, CallbackPriority, WorkerContext, WorkerContextKind};
 use super::{AudioBackend, AudioStream, DeviceInfo, StreamCallbacks, StreamFormat, StreamRequest};
 use crate::audio_input::AudioInputBackend;
 use crate::lock::LockIgnorePoison;
@@ -118,7 +117,7 @@ impl JackBackend {
             client.handle(),
             ports,
         ));
-        let hint = Arc::new(AtomicU32::new(0));
+        let hint = Arc::new(CallbackPriority::default());
         let worker_context = WorkerContext::new(
             next_generation(),
             WorkerContextKind::Realtime {

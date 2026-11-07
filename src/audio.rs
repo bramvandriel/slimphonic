@@ -112,6 +112,26 @@ pub struct AudioBuffer {
 /// beat position.
 const NO_SEEK: u64 = u64::MAX;
 
+/// What the parallel graph's workers can know about the callback's priority.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WorkerPriority {
+    /// The backend's workers use the role constants (cpal).
+    RoleConstants,
+    /// The backend's callback has not settled yet: the graph stays serial.
+    Pending,
+    /// The callback settled real-time at this priority; the workers match it exactly.
+    Known(u32),
+    /// The callback settled and is not real-time: the graph stays serial.
+    NotRealtime,
+}
+
+impl WorkerPriority {
+    /// Whether the graph may run workers at all.
+    pub fn allows_graph(self) -> bool {
+        !matches!(self, Self::Pending | Self::NotRealtime)
+    }
+}
+
 pub struct AudioEngine {
     /// The platform audio API (`audio_backend`) every stream opens on.
     backend: Box<dyn AudioBackend>,
@@ -1065,6 +1085,65 @@ impl AudioEngine {
     /// callback; 0 without a stream.
     pub fn backend_threads(&self) -> usize {
         self.stream.as_ref().map_or(0, |s| s.backend_threads())
+    }
+
+    /// Where the stream's callback priority stands, which the parallel graph's workers must
+    /// match (`WorkerPriority`).
+    pub fn worker_priority(&self) -> WorkerPriority {
+        use crate::audio_backend::worker_context::CallbackPriorityState as State;
+        let Some(priority) = self.stream.as_ref().and_then(|s| s.callback_priority()) else {
+            return WorkerPriority::RoleConstants;
+        };
+        match priority.state() {
+            State::Pending => WorkerPriority::Pending,
+            State::Known(p) => WorkerPriority::Known(p),
+            State::NotRealtime => WorkerPriority::NotRealtime,
+        }
+    }
+
+    /// Publishes the stream's worker context again under a fresh generation, on the same
+    /// priority hint, so every pool worker rejoins at the priority now known. Costs each
+    /// worker that must change class one RealtimeKit action.
+    pub fn republish_worker_context(&self) {
+        if let Some(stream) = &self.stream {
+            let context = stream.worker_context();
+            crate::clap_host::publish_worker_context(
+                crate::audio_backend::worker_context::WorkerContext::new(
+                    crate::audio_backend::worker_context::next_generation(),
+                    context.kind,
+                ),
+            );
+        }
+    }
+
+    /// Once a frame: the stream's `worker_priority`, republishing the worker context the first
+    /// time a priority is `Known` for this stream (the workers joined at the role constants
+    /// before the callback ran) and logging once when the callback turned out not real-time.
+    /// `seen` is the last stream and state this saw. The flag says this call republished.
+    pub fn follow_worker_priority(
+        &self,
+        seen: &std::cell::Cell<Option<(u64, WorkerPriority)>>,
+    ) -> (WorkerPriority, bool) {
+        let now = self.worker_priority();
+        let mut republished = false;
+        let generation = self
+            .stream
+            .as_ref()
+            .map_or(0, |s| s.worker_context().generation);
+        if seen.get() != Some((generation, now)) {
+            match now {
+                WorkerPriority::Known(_) => {
+                    self.republish_worker_context();
+                    republished = true;
+                }
+                WorkerPriority::NotRealtime => {
+                    eprintln!("JACK callback is not real-time; the parallel graph stays off");
+                }
+                WorkerPriority::RoleConstants | WorkerPriority::Pending => {}
+            }
+            seen.set(Some((generation, now)));
+        }
+        (now, republished)
     }
 
     /// The most workers the mixer may use, as the GUI last set it.

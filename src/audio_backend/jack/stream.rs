@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 use super::api::{self, JackApi, JackPort, PORT_IS_INPUT, PORT_IS_PHYSICAL};
 use super::client::Client;
 use super::ports::{links_to_restore, playback_targets, LinkSnapshot};
-use crate::audio_backend::worker_context::WorkerContext;
+use crate::audio_backend::worker_context::{CallbackPriority, WorkerContext, WorkerContextKind};
 use crate::audio_backend::{AudioStream, FrameClock, Process, StreamEvents, StreamFormat};
 use crate::lock::LockIgnorePoison;
 
@@ -301,6 +301,13 @@ impl AudioStream for JackStream {
 
     fn worker_context(&self) -> WorkerContext {
         self.worker_context.clone()
+    }
+
+    fn callback_priority(&self) -> Option<Arc<CallbackPriority>> {
+        match &self.worker_context.kind {
+            WorkerContextKind::Realtime { priority } => Some(priority.clone()),
+            WorkerContextKind::Test => None,
+        }
     }
 
     fn backend_threads(&self) -> usize {

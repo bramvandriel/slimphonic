@@ -13,7 +13,7 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
-use super::worker_context::{next_generation, WorkerContext, WorkerContextKind};
+use super::worker_context::{next_generation, CallbackPriority, WorkerContext, WorkerContextKind};
 use super::{
     frames_to_ns, run_block, AudioBackend, AudioStream, BlockTiming, DeviceInfo, FrameClock,
     Process, StreamCallbacks, StreamEvents, StreamFormat, StreamRequest,
@@ -59,6 +59,8 @@ struct FakeDevice {
     fail_next: Option<String>,
     /// What streams report as `backend_threads`.
     backend_threads: usize,
+    /// JACK-shaped: streams wait for their callback's priority (`callback_priority`).
+    callback_priority: Option<Arc<CallbackPriority>>,
     /// What `request_buffer_frames` answers; `Ok(false)` (rebuild) unless scripted.
     request_result: Result<bool, String>,
     /// Every buffer request a stream received, in order.
@@ -94,6 +96,7 @@ impl FakeBackend {
             grant_next: None,
             fail_next: None,
             backend_threads: 0,
+            callback_priority: None,
             request_result: Ok(false),
             buffer_requests: Vec::new(),
         }));
@@ -219,6 +222,10 @@ impl AudioStream for FakeStream {
 
     fn backend_threads(&self) -> usize {
         self.device.lock_ignore_poison().backend_threads
+    }
+
+    fn callback_priority(&self) -> Option<Arc<CallbackPriority>> {
+        self.device.lock_ignore_poison().callback_priority.clone()
     }
 
     fn format(&self) -> &StreamFormat {
@@ -356,6 +363,22 @@ impl FakeDriver {
     /// The thread count every fake stream reports as `backend_threads`.
     pub fn set_backend_threads(&self, threads: usize) {
         self.device.lock_ignore_poison().backend_threads = threads;
+    }
+
+    /// Makes every fake stream wait for its callback's priority, as JACK's does: pending until
+    /// `settle_callback_priority`.
+    pub fn wait_for_callback_priority(&self) {
+        self.device.lock_ignore_poison().callback_priority = Some(Arc::default());
+    }
+
+    /// Settles the priority the streams wait for (0 = the callback is not real-time).
+    pub fn settle_callback_priority(&self, priority: u32) {
+        let device = self.device.lock_ignore_poison();
+        device
+            .callback_priority
+            .as_ref()
+            .expect("wait_for_callback_priority first")
+            .settle(priority);
     }
 
     /// What every fake stream answers to a buffer request: `Ok(true)` applies it in place,

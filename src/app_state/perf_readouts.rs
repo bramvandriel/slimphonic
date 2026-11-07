@@ -22,6 +22,9 @@ pub(crate) struct PerfReadouts {
     /// The most workers a block used lately and when it was seen, so the
     /// Audio popup's "using k of N cores" holds a spike for a moment.
     pub(crate) graph_workers_shown: (usize, std::time::Instant),
+    /// The stream and callback priority the per-frame pass last saw
+    /// (`AudioEngine::follow_worker_priority`).
+    pub(crate) worker_priority_seen: std::cell::Cell<Option<(u64, crate::audio::WorkerPriority)>>,
     /// A Stop already asked the refused workers for real-time again.
     pub(crate) rt_retry_tried: bool,
     /// Ballistics for the top bar's CPU light.
@@ -46,6 +49,7 @@ impl PerfReadouts {
             rt_warnings: Default::default(),
             cpu_pressure_read_at: std::cell::Cell::new(f64::NEG_INFINITY),
             graph_workers_shown: (0, std::time::Instant::now()),
+            worker_priority_seen: std::cell::Cell::new(None),
             rt_retry_tried: false,
             cpu_load_peak_hold: metering::PeakHold::new(
                 metering::CPU_LOAD_HOLD_SECONDS,

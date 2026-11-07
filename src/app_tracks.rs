@@ -264,6 +264,14 @@ impl SlimphonicApp {
         if self.threads != crate::settings::Threads::Auto {
             return 0;
         }
+        // A callback whose priority is not settled, or not real-time, would meet workers below
+        // it: the graph stays serial until the workers can match it.
+        if let Some(audio) = &self.audio {
+            let (priority, _) = audio.follow_worker_priority(&self.perf.worker_priority_seen);
+            if !priority.allows_graph() {
+                return 0;
+            }
+        }
         let pool = crate::clap_host::global_thread_pool();
         let (cores, captures, backend_threads) = self.graph_inputs();
         audio::graph_cap(

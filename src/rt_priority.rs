@@ -194,6 +194,17 @@ pub(crate) fn rt_status() -> RtStatus {
     status
 }
 
+/// The priority of every pool worker that is real-time right now.
+#[cfg(test)]
+pub(crate) fn pool_worker_priorities() -> Vec<i32> {
+    let registry = RT_STATUS.lock_ignore_poison();
+    registry
+        .workers
+        .iter()
+        .filter_map(|(_, outcome)| outcome.priority())
+        .collect()
+}
+
 /// Held by a pool worker or input capture thread for its lifetime, so
 /// `RtStatus` counts only threads that still exist.
 #[must_use = "dropping it immediately unregisters the thread"]
@@ -269,21 +280,18 @@ fn found_or_raised(tid: i32, role: RtRole, exact: Option<u32>) -> RtOutcome {
 ///
 /// A thread already real-time is kept, not asked again. With a `priority_hint` (a backend
 /// whose helper workers must match its callback: JACK) the settled priority is stored into it
-/// (0 when not real-time) and `RLIMIT_RTTIME` is put back, since the library may have
+/// and marked settled (0 when not real-time) and `RLIMIT_RTTIME` is put back, since the library may have
 /// overwritten it. The callback's own thread is never raised a second time as a backend data
 /// loop.
 pub(crate) fn raise_audio_thread_priority_async(
     tid_rx: std::sync::mpsc::Receiver<i32>,
-    priority_hint: Option<std::sync::Arc<std::sync::atomic::AtomicU32>>,
+    priority_hint: Option<std::sync::Arc<crate::audio_backend::worker_context::CallbackPriority>>,
 ) {
     std::thread::spawn(move || {
         let Ok(tid) = tid_rx.recv() else { return };
         let outcome = found_or_raised(tid, RtRole::AudioCallback, None);
         if let Some(hint) = priority_hint {
-            hint.store(
-                outcome.priority().map_or(0, |p| p as u32),
-                Ordering::Relaxed,
-            );
+            hint.settle(outcome.priority().map_or(0, |p| p as u32));
             reapply_rttime_limit();
         }
         // The stream is running by now, so the backend's threads exist.

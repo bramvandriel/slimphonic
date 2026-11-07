@@ -1077,3 +1077,53 @@ fn a_worker_that_wakes_late_leaves_the_mix_identical_and_moves_the_contention_co
 /// Enough blocks for three late runs in a row: the first block's lateness
 /// is read by the second's plan.
 const LATE_BLOCKS: usize = 5;
+
+fn jack_shaped_engine() -> (AudioEngine, crate::audio_backend::fake::FakeDriver) {
+    let (backend, driver) = crate::audio_backend::fake::FakeBackend::new((48_000, 48_000));
+    driver.wait_for_callback_priority();
+    (
+        AudioEngine::with_backend(Box::new(backend)).unwrap(),
+        driver,
+    )
+}
+
+#[test]
+fn the_cap_is_zero_while_the_callback_priority_is_pending() {
+    let (engine, _driver) = jack_shaped_engine();
+    assert_eq!(engine.worker_priority(), WorkerPriority::Pending);
+    assert!(!engine.worker_priority().allows_graph());
+    // cpal's shape never waits.
+    let (backend, _) = crate::audio_backend::fake::FakeBackend::new((48_000, 48_000));
+    let cpal_like = AudioEngine::with_backend(Box::new(backend)).unwrap();
+    assert_eq!(cpal_like.worker_priority(), WorkerPriority::RoleConstants);
+    assert!(cpal_like.worker_priority().allows_graph());
+}
+
+#[test]
+fn the_cap_is_zero_for_a_callback_that_is_not_real_time() {
+    let (engine, driver) = jack_shaped_engine();
+    driver.settle_callback_priority(0);
+    assert_eq!(engine.worker_priority(), WorkerPriority::NotRealtime);
+    assert!(!engine.worker_priority().allows_graph());
+}
+
+#[test]
+fn a_known_priority_republishes_the_context_once() {
+    let (engine, driver) = jack_shaped_engine();
+    let seen = std::cell::Cell::new(None);
+    assert_eq!(
+        engine.follow_worker_priority(&seen),
+        (WorkerPriority::Pending, false)
+    );
+    driver.settle_callback_priority(20);
+    let before = crate::clap_host::global_thread_pool_context_generation();
+    let mut republishes = 0;
+    for _ in 0..10 {
+        let (priority, republished) = engine.follow_worker_priority(&seen);
+        assert_eq!(priority, WorkerPriority::Known(20));
+        republishes += u32::from(republished);
+    }
+    assert_eq!(republishes, 1, "once over ten frames");
+    // Other tests share the pool, so it grew by at least our one.
+    assert!(crate::clap_host::global_thread_pool_context_generation() > before);
+}

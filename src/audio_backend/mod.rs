@@ -366,6 +366,11 @@ pub trait AudioStream {
     /// stream's real-time class; its generation is newer than the previous
     /// stream's.
     fn worker_context(&self) -> WorkerContext;
+    /// The priority this backend's callback settles at, when its workers must wait for it and
+    /// match it (JACK): `None` for a backend whose workers use the role constants (cpal).
+    fn callback_priority(&self) -> Option<Arc<worker_context::CallbackPriority>> {
+        None
+    }
     /// Threads the backend keeps busy every block besides the callback (a
     /// PipeWire data loop), which the graph cap leaves cores for.
     fn backend_threads(&self) -> usize;
