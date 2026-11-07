@@ -43,17 +43,16 @@ pub struct Shared {
     pub output_latency_frames: AtomicU32,
     /// Blocks bigger than `MAX_BLOCK_FRAMES`, answered with silence.
     pub refused_blocks: AtomicU64,
-    /// The rate the sample-rate callback last announced; J1b2 turns a change into a rebuild.
-    #[allow(dead_code)] // read by J1b2
+    /// The rate the sample-rate callback last announced (0 before one); a value other than
+    /// `sample_rate`, new since the last announcement, asks for one rebuild.
     pub announced_rate: AtomicU32,
-    /// The server's shutdown callback ran; J1b2 turns it into a rebuild.
-    #[allow(dead_code)] // read by J1b2
-    pub server_shut_down: AtomicBool,
+    /// The server's shutdown callback ran: no callback follows and the client must not be
+    /// deactivated, only closed.
+    pub dead: AtomicBool,
     /// Ports registered or unregistered on the server, counted; J1c1 reads it.
     #[allow(dead_code)] // read by J1c1
     pub port_registrations: AtomicU64,
-    /// The server entered freewheel mode; J1b2 refuses it.
-    #[allow(dead_code)] // read by J1b2
+    /// The server is in freewheel mode (set by its callback).
     pub freewheeling: AtomicBool,
 }
 
@@ -75,7 +74,7 @@ impl Shared {
             output_latency_frames: AtomicU32::new(0),
             refused_blocks: AtomicU64::new(0),
             announced_rate: AtomicU32::new(0),
-            server_shut_down: AtomicBool::new(false),
+            dead: AtomicBool::new(false),
             port_registrations: AtomicU64::new(0),
             freewheeling: AtomicBool::new(false),
         }
@@ -179,7 +178,7 @@ impl JackStream {
     }
 
     /// Blocks answered with silence because the quantum exceeded `MAX_BLOCK_FRAMES`.
-    #[allow(dead_code)] // read by J1b2's report
+    #[allow(dead_code)] // the live tests and J1c2's report read it
     pub fn refused_blocks(&self) -> u64 {
         self.shared().refused_blocks.load(Ordering::Relaxed)
     }
@@ -199,6 +198,9 @@ impl AudioStream for JackStream {
     }
 
     fn stop(&mut self) -> Result<(), String> {
+        if self.shared().dead.load(Ordering::Acquire) {
+            return Ok(());
+        }
         self.client.as_ref().ok_or("JACK: closed")?.deactivate()
     }
 
@@ -209,13 +211,21 @@ impl AudioStream for JackStream {
     fn backend_threads(&self) -> usize {
         0
     }
+
+    fn freewheeling(&self) -> bool {
+        self.shared().freewheeling.load(Ordering::Relaxed)
+    }
 }
 
 impl Drop for JackStream {
     fn drop(&mut self) {
         // Deactivate, close (no callback runs after), and only then free the state they use.
+        // After the server's shutdown callback the deactivate would talk to a dead server, so
+        // only the close runs.
         if let Some(client) = self.client.take() {
-            let _ = client.deactivate();
+            if !self.shared().dead.load(Ordering::Acquire) {
+                let _ = client.deactivate();
+            }
             drop(client);
         }
         // SAFETY: made by `Box::leak` in `new`, freed once, after the client closed.

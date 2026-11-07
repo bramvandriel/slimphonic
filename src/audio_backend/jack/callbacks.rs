@@ -86,10 +86,41 @@ pub fn on_buffer_size(shared: &Shared, nframes: u32) {
 
 extern "C" fn sample_rate_cb(rate: u32, arg: *mut c_void) -> c_int {
     with_state(arg, |s| {
-        s.shared.announced_rate.store(rate, Ordering::Relaxed);
+        on_sample_rate(&s.shared, rate);
         0
     })
 }
+
+/// A rate other than the stream's, announced for the first time, asks for one rebuild (a
+/// forced change arrives as several callbacks, J0 finding 4). The reason is written into a
+/// stack buffer: no allocation.
+pub fn on_sample_rate(shared: &Shared, rate: u32) {
+    let previous = shared.announced_rate.swap(rate, Ordering::Relaxed);
+    if rate == shared.sample_rate || rate == previous {
+        return;
+    }
+    const PREFIX: &[u8] = b"JACK changed the sample rate to ";
+    let mut text = [0u8; PREFIX.len() + 10];
+    text[..PREFIX.len()].copy_from_slice(PREFIX);
+    let mut digits = [0u8; 10];
+    let (mut n, mut rest) = (digits.len(), rate);
+    loop {
+        n -= 1;
+        digits[n] = b'0' + (rest % 10) as u8;
+        rest /= 10;
+        if rest == 0 {
+            break;
+        }
+    }
+    let len = PREFIX.len() + digits.len() - n;
+    text[PREFIX.len()..len].copy_from_slice(&digits[n..]);
+    // Ascii by construction.
+    shared
+        .events
+        .reset_requested(std::str::from_utf8(&text[..len]).unwrap_or(PREFIX_FALLBACK));
+}
+
+const PREFIX_FALLBACK: &str = "JACK changed the sample rate";
 
 extern "C" fn xrun_cb(arg: *mut c_void) -> c_int {
     with_state(arg, |s| {
@@ -100,9 +131,17 @@ extern "C" fn xrun_cb(arg: *mut c_void) -> c_int {
 
 extern "C" fn shutdown_cb(arg: *mut c_void) {
     with_state(arg, |s| {
-        s.shared.server_shut_down.store(true, Ordering::Release);
+        on_shutdown(&s.shared, SERVER_GONE);
         0
     });
+}
+
+const SERVER_GONE: &str = "the JACK server shut down";
+
+/// The server is gone: no callback runs again. Rebuild with `reason`.
+pub fn on_shutdown(shared: &Shared, reason: &str) {
+    shared.dead.store(true, Ordering::Release);
+    shared.events.shutdown(reason);
 }
 
 extern "C" fn latency_cb(mode: c_int, arg: *mut c_void) {
@@ -129,11 +168,15 @@ extern "C" fn port_registration_cb(_port: u32, _registered: c_int, arg: *mut c_v
 
 extern "C" fn freewheel_cb(starting: c_int, arg: *mut c_void) {
     with_state(arg, |s| {
-        s.shared
-            .freewheeling
-            .store(starting != 0, Ordering::Relaxed);
+        on_freewheel(&s.shared, starting != 0);
         0
     });
+}
+
+/// The server entered or left freewheel mode; the engine pauses its timing fit meanwhile.
+pub fn on_freewheel(shared: &Shared, on: bool) {
+    shared.freewheeling.store(on, Ordering::Relaxed);
+    shared.events.freewheel(on);
 }
 
 /// One cycle on the process thread: the port buffers, the deadline, then `render_cycle`.

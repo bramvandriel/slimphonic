@@ -927,6 +927,10 @@ impl SlimphonicApp {
     /// where on the input it begins is resolved by `advance_take_timing`
     /// (this frame or a later one), from `anchor`.
     fn start_take(&mut self, track_idx: usize, anchor: StartAnchor) {
+        if self.audio.as_ref().is_some_and(|a| a.freewheeling()) {
+            self.status_message = Some("Recording is off while JACK freewheels.".to_string());
+            return;
+        }
         let Some(track) = self.tracks.get(track_idx) else {
             return;
         };

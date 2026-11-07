@@ -70,6 +70,7 @@ struct OpenStream {
     out_channels: usize,
     running: Arc<AtomicBool>,
     observed: Arc<AtomicU32>,
+    freewheeling: Arc<AtomicBool>,
 }
 
 impl FakeBackend {
@@ -160,6 +161,7 @@ impl AudioBackend for FakeBackend {
         };
         let running = Arc::new(AtomicBool::new(false));
         let observed = Arc::new(AtomicU32::new(0));
+        let freewheeling = Arc::new(AtomicBool::new(false));
         let id = device.next_stream_id;
         device.next_stream_id += 1;
         device.stream = Some(OpenStream {
@@ -171,6 +173,7 @@ impl AudioBackend for FakeBackend {
             out_channels: format.out_channels,
             running: running.clone(),
             observed: observed.clone(),
+            freewheeling: freewheeling.clone(),
         });
         Ok(Box::new(FakeStream {
             device: self.device.clone(),
@@ -179,6 +182,7 @@ impl AudioBackend for FakeBackend {
             format,
             running,
             observed,
+            freewheeling,
         }))
     }
 
@@ -198,6 +202,7 @@ struct FakeStream {
     format: StreamFormat,
     running: Arc<AtomicBool>,
     observed: Arc<AtomicU32>,
+    freewheeling: Arc<AtomicBool>,
     worker_context: WorkerContext,
 }
 
@@ -219,6 +224,10 @@ impl AudioStream for FakeStream {
             0 => None,
             n => Some(n),
         }
+    }
+
+    fn freewheeling(&self) -> bool {
+        self.freewheeling.load(Ordering::Relaxed)
     }
 
     fn start(&mut self) -> Result<(), String> {
@@ -361,6 +370,17 @@ impl FakeDriver {
     /// Reports a changed output latency.
     pub fn latency_changed(&self) {
         self.events().latency_changed();
+    }
+
+    /// The server enters or leaves freewheel mode, as JACK's callback reports it.
+    pub fn set_freewheeling(&self, on: bool) {
+        let events = self.events();
+        let device = self.device.lock_ignore_poison();
+        if let Some(stream) = &device.stream {
+            stream.freewheeling.store(on, Ordering::Relaxed);
+        }
+        drop(device);
+        events.freewheel(on);
     }
 
     fn events(&self) -> Arc<dyn StreamEvents> {

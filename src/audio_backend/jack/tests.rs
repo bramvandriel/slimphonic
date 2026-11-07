@@ -170,8 +170,8 @@ mod process_body {
     use std::sync::Arc;
 
     use crate::audio_backend::jack::callbacks::{
-        deadline_from_cycle_times as deadline_of, deinterleave, on_buffer_size, output_latency_ns,
-        render_cycle,
+        deadline_from_cycle_times as deadline_of, deinterleave, on_buffer_size, on_freewheel,
+        on_sample_rate, on_shutdown, output_latency_ns, render_cycle,
     };
     use crate::audio_backend::jack::stream::{AudioSide, Shared, MAX_BLOCK_FRAMES, OUT_CHANNELS};
     use crate::audio_backend::{DuplexBlock, FrameClock, Process, StreamEvents};
@@ -180,6 +180,9 @@ mod process_body {
     struct Events {
         xruns: AtomicU64,
         shutdowns: AtomicU64,
+        resets: AtomicU64,
+        reason: std::sync::Mutex<String>,
+        freewheel_events: AtomicU64,
     }
 
     impl StreamEvents for Events {
@@ -187,11 +190,24 @@ mod process_body {
             self.xruns.fetch_add(1, Ordering::Relaxed);
         }
         fn stream_error(&self, _message: &str) {}
-        fn shutdown(&self, _reason: &str) {
+        fn shutdown(&self, reason: &str) {
             self.shutdowns.fetch_add(1, Ordering::Relaxed);
+            // Reuses the string's capacity once it is big enough, so a warm call allocates
+            // nothing.
+            let mut stored = self.reason.lock().unwrap();
+            stored.clear();
+            stored.push_str(reason);
         }
-        fn reset_requested(&self, _reason: &str) {}
+        fn reset_requested(&self, reason: &str) {
+            self.resets.fetch_add(1, Ordering::Relaxed);
+            let mut stored = self.reason.lock().unwrap();
+            stored.clear();
+            stored.push_str(reason);
+        }
         fn latency_changed(&self) {}
+        fn freewheel(&self, _on: bool) {
+            self.freewheel_events.fetch_add(1, Ordering::Relaxed);
+        }
     }
 
     /// Writes the frame number into both channels.
@@ -312,5 +328,55 @@ mod process_body {
             render_cycle(&mut audio, &shared, &mut left, &mut right, 1, Some(5));
         }
         assert_eq!(alloc_counter::thread_alloc_count() - before, 0);
+    }
+
+    #[test]
+    fn the_sample_rate_body_requests_one_reset_per_change() {
+        let (_, shared, events) = rig(Box::new(Ramp));
+        on_sample_rate(&shared, 48_000);
+        on_sample_rate(&shared, 48_000);
+        assert_eq!(
+            events.resets.load(Ordering::Relaxed),
+            0,
+            "the stream's own rate"
+        );
+        on_sample_rate(&shared, 44_100);
+        on_sample_rate(&shared, 44_100);
+        assert_eq!(events.resets.load(Ordering::Relaxed), 1);
+        assert_eq!(
+            *events.reason.lock().unwrap(),
+            "JACK changed the sample rate to 44100"
+        );
+        on_sample_rate(&shared, 96_000);
+        assert_eq!(events.resets.load(Ordering::Relaxed), 2);
+    }
+
+    #[test]
+    fn the_shutdown_body_allocates_nothing_and_stores_the_reason() {
+        let (_, shared, events) = rig(Box::new(Ramp));
+        // Give the sink's string room, so only the bodies themselves are measured.
+        events.reason.lock().unwrap().reserve(128);
+        let before = alloc_counter::thread_alloc_count();
+        on_shutdown(&shared, "the JACK server shut down");
+        on_sample_rate(&shared, 44_100);
+        assert_eq!(alloc_counter::thread_alloc_count() - before, 0);
+        assert!(shared.dead.load(Ordering::Acquire));
+        assert_eq!(events.shutdowns.load(Ordering::Relaxed), 1);
+        assert_eq!(
+            *events.reason.lock().unwrap(),
+            "JACK changed the sample rate to 44100"
+        );
+        on_shutdown(&shared, "the JACK server shut down");
+        assert_eq!(*events.reason.lock().unwrap(), "the JACK server shut down");
+    }
+
+    #[test]
+    fn freewheel_sets_and_clears_the_flag() {
+        let (_, shared, events) = rig(Box::new(Ramp));
+        on_freewheel(&shared, true);
+        assert!(shared.freewheeling.load(Ordering::Relaxed));
+        on_freewheel(&shared, false);
+        assert!(!shared.freewheeling.load(Ordering::Relaxed));
+        assert_eq!(events.freewheel_events.load(Ordering::Relaxed), 2);
     }
 }

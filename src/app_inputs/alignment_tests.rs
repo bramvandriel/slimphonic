@@ -1012,6 +1012,60 @@ fn a_running_take_ends_with_its_frames_when_the_backend_changes() {
 }
 
 #[test]
+fn a_stream_that_loses_its_server_mid_take_ends_the_take_and_follows_the_fallbacks_rate() {
+    let (mut rig, d2, _second_inputs) = fallback_rig("serverlost");
+    let track = rig.add_track("m4", 0);
+    rig.advance(4);
+    rig.record_from_stopped();
+    rig.advance(60);
+    d2.grant_on_next_open(44_100);
+    rig.driver.shutdown("server gone");
+    rig.driver.fail_next_open("gone");
+    rig.app.check_audio_watchdog();
+    assert_eq!(rig.engine().backend_name(), "second");
+    assert_eq!(rig.engine().sample_rate, 44_100, "the fallback's rate");
+    let status = rig.app.status_message.clone().unwrap();
+    assert!(status.contains("server gone"), "{status}");
+    assert!(
+        rig.app
+            .takes
+            .active_takes
+            .get(&track)
+            .is_none_or(|t| t.stop.is_some()),
+        "the take is ending"
+    );
+}
+
+#[test]
+fn freewheel_refuses_a_take_with_a_status_line() {
+    let mut rig = Rig::new("freewheel", vec![m4()]);
+    let track = rig.add_track("m4", 0);
+    rig.advance(4);
+    rig.driver.set_freewheeling(true);
+    assert!(rig.engine().freewheeling());
+    rig.record_from_stopped();
+    assert!(!rig.app.takes.take_running(), "no take started");
+    assert!(!rig.app.takes.active_takes.contains_key(&track));
+    assert_eq!(
+        rig.app.status_message.as_deref(),
+        Some("Recording is off while JACK freewheels.")
+    );
+    rig.driver.set_freewheeling(false);
+    assert!(!rig.engine().freewheeling());
+}
+
+#[test]
+fn a_quantum_change_rebuilds_nothing() {
+    let mut rig = Rig::new("quantum rebuild", vec![m4()]);
+    rig.advance(4);
+    for frames in [128, 512, 64] {
+        rig.driver.pump(frames);
+        assert_eq!(rig.engine().observed_buffer_frames(), Some(frames as u32));
+        assert!(!rig.engine().take_needs_rebuild(), "{frames}: no rebuild");
+    }
+}
+
+#[test]
 fn the_app_input_backend_is_the_engines() {
     let rig = Rig::new("engines", vec![m4()]);
     let engines = rig.engine().input_backend().unwrap();

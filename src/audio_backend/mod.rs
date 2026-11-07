@@ -95,9 +95,6 @@ pub type ProcessFactory = Box<dyn FnOnce(&StreamFormat) -> Box<dyn Process> + Se
 /// What a backend reports about a running stream outside the blocks
 /// themselves. Called from the backend's threads (the audio thread for
 /// `xrun`), so implementations only bump atomics.
-// `shutdown`, `reset_requested` and `latency_changed` have no caller until a
-// backend that reports them (JACK, A5) exists; only the fake raises them.
-#[allow(dead_code)]
 pub trait StreamEvents: Send + Sync + 'static {
     /// A gap in the output timeline: the device ran out of audio.
     fn xrun(&self);
@@ -113,6 +110,9 @@ pub trait StreamEvents: Send + Sync + 'static {
     /// The output latency changed; the timing fit must not read the step
     /// as drift. Never allocates.
     fn latency_changed(&self);
+    /// The server entered (`true`) or left freewheel mode, where blocks run as fast as the
+    /// CPU allows and the wall clock says nothing about frames. Never allocates.
+    fn freewheel(&self, _on: bool) {}
 }
 
 /// The rates of [`crate::audio::KNOWN_SAMPLE_RATES`] inside `min..=max`,
@@ -148,7 +148,6 @@ impl Default for RebuildReason {
     }
 }
 
-#[allow(dead_code)] // `set` is called by `StreamEvents` impls once a backend raises them
 impl RebuildReason {
     pub const CAPACITY: usize = 96;
 
@@ -370,6 +369,11 @@ pub trait AudioStream {
     /// Threads the backend keeps busy every block besides the callback (a
     /// PipeWire data loop), which the graph cap leaves cores for.
     fn backend_threads(&self) -> usize;
+    /// The server runs faster than real time (JACK freewheel): no take may start and the
+    /// timing fit pauses.
+    fn freewheeling(&self) -> bool {
+        false
+    }
 }
 
 /// One platform audio API (see the module doc).

@@ -273,6 +273,10 @@ pub(crate) struct EngineShared {
     /// Set by a backend when the output latency changed; the callback
     /// restarts the timing fit instead of fitting the step as drift.
     timing_restart: AtomicBool,
+    /// The server is freewheeling (JACK): the callback feeds no timing observation, and the
+    /// fit restarts when it ends. The output latency stays the port's reported range; nothing
+    /// is added for it (J0 finding 13).
+    freewheeling: AtomicBool,
     /// "Send MIDI clock": when set, the callback queues each block's
     /// clock messages here for `midi_sync`'s sender thread.
     midi_clock_out: Arc<crate::midi_sync::clock_out::ClockOutQueue>,
@@ -382,6 +386,7 @@ impl EngineShared {
             needs_rebuild: AtomicBool::new(false),
             rebuild_reason: Default::default(),
             timing_restart: AtomicBool::new(false),
+            freewheeling: AtomicBool::new(false),
             midi_clock_out: Arc::new(crate::midi_sync::clock_out::ClockOutQueue::new()),
             midi_clock_out_enabled: AtomicBool::new(false),
             render: RenderMode::new(),
@@ -777,6 +782,11 @@ impl AudioEngine {
             true => Err("Not while exporting.".to_string()),
             false => Ok(()),
         }
+    }
+
+    /// The backend runs faster than real time (JACK freewheel).
+    pub fn freewheeling(&self) -> bool {
+        self.stream.as_ref().is_some_and(|s| s.freewheeling())
     }
 
     /// Observed frames per callback, `None` before the first one.
@@ -1216,7 +1226,7 @@ impl Process for EngineProcess {
         scratch.cost.begin_callback(block.first_frame);
         // A render's synthetic times say nothing about when the device
         // plays a frame.
-        if !shared.render.is_active() {
+        if !shared.render.is_active() && !shared.freewheeling.load(Ordering::Relaxed) {
             let heard_ns = block.callback_ns.saturating_add(block.output_latency_ns) as i64;
             if shared.timing_restart.swap(false, Ordering::Acquire) {
                 drift.restart();
@@ -1292,6 +1302,11 @@ impl StreamEvents for EngineShared {
     }
 
     fn latency_changed(&self) {
+        self.timing_restart.store(true, Ordering::Release);
+    }
+
+    fn freewheel(&self, on: bool) {
+        self.freewheeling.store(on, Ordering::Release);
         self.timing_restart.store(true, Ordering::Release);
     }
 }
