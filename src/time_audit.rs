@@ -137,7 +137,7 @@ fn song_time_is_converted_only_in_time_rs() {
     rust_files(&src, &mut files);
     let mut found = Vec::new();
     for path in files {
-        let rel = path.strip_prefix(&src).unwrap().display().to_string();
+        let rel = crate::source_audit::rel_slash(&path, &src);
         if rel == "time.rs" || crate::source_audit::is_test_module_file(&path) {
             continue;
         }
@@ -171,7 +171,7 @@ fn the_installed_tempo_map_is_read_once_per_block_in_mix_callback() {
     rust_files(&src, &mut files);
     let mut found = Vec::new();
     for path in files {
-        let rel = path.strip_prefix(&src).unwrap().display().to_string();
+        let rel = crate::source_audit::rel_slash(&path, &src);
         if crate::source_audit::is_test_module_file(&path) {
             continue;
         }
@@ -302,7 +302,7 @@ fn the_tempo_range_is_written_once_in_time_rs() {
     rust_files(&src, &mut files);
     let mut found = Vec::new();
     for path in files {
-        let rel = path.strip_prefix(&src).unwrap().display().to_string();
+        let rel = crate::source_audit::rel_slash(&path, &src);
         if rel == "time.rs" || crate::source_audit::is_test_module_file(&path) {
             continue;
         }

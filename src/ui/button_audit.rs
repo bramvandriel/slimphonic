@@ -80,11 +80,7 @@ fn no_bare_button_in_the_daw_chrome() {
     files.extend(OUTSIDE_UI.iter().map(|f| root.join(f)));
     let mut bad = Vec::new();
     for path in files {
-        let rel = path
-            .strip_prefix(&root)
-            .unwrap()
-            .to_string_lossy()
-            .into_owned();
+        let rel = crate::source_audit::rel_slash(&path, &root);
         let name = path.file_name().unwrap().to_string_lossy();
         if PLUGIN_PANEL_FILES.contains(&rel.as_str())
             || name == "button_audit.rs"
@@ -144,11 +140,7 @@ fn no_second_pill_painter() {
     collect(&root.join("src"), &mut files);
     let mut bad = Vec::new();
     for path in files {
-        let rel = path
-            .strip_prefix(&root)
-            .unwrap()
-            .to_string_lossy()
-            .into_owned();
+        let rel = crate::source_audit::rel_slash(&path, &root);
         let name = path.file_name().unwrap().to_string_lossy();
         if rel == "src/ui/widgets/buttons.rs"
             || rel == "src/ui/widgets/look.rs"
@@ -188,11 +180,7 @@ fn no_add_enabled_ui_in_the_ui() {
     collect(&root.join("src"), &mut files);
     let mut bad = Vec::new();
     for path in files {
-        let rel = path
-            .strip_prefix(&root)
-            .unwrap()
-            .to_string_lossy()
-            .into_owned();
+        let rel = crate::source_audit::rel_slash(&path, &root);
         let name = path.file_name().unwrap().to_string_lossy();
         if name == "button_audit.rs" || name.contains("tests") {
             continue;

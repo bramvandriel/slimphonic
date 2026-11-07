@@ -44,7 +44,25 @@ fn a_plugin_named_slim_elsewhere_is_not_native() {
     assert!(is_native(&bundled));
 }
 
-fn cabinet() -> AnyPluginInfo {
+/// The effect the Editor hides: a LADSPA one where LADSPA exists, a CLAP one elsewhere (a
+/// LADSPA key is not a plugin key there), so the hidden tier is tested on every system.
+#[cfg(target_os = "linux")]
+const EDITOR_HID_FX: (&str, &str) = ("C* CabinetIII", "ladspa:2601");
+#[cfg(not(target_os = "linux"))]
+const EDITOR_HID_FX: (&str, &str) = ("Editor Hid Fx", "clap:org.b.editor");
+
+#[cfg(not(target_os = "linux"))]
+fn editor_hidden_fx() -> AnyPluginInfo {
+    clap(
+        EDITOR_HID_FX.0,
+        "org.b.editor",
+        &["audio-effect", "reverb"],
+        "/fx.clap",
+    )
+}
+
+#[cfg(target_os = "linux")]
+fn editor_hidden_fx() -> AnyPluginInfo {
     AnyPluginInfo::from_arc(Arc::new(crate::ladspa::LadspaPluginInfo {
         path: "/usr/lib/ladspa/caps.so".into(),
         index: 0,
@@ -78,7 +96,7 @@ fn app() -> SlimphonicApp {
         ),
         fx("Plain Fx", "org.b.plain", "reverb"),
         fx("User Hid Fx", "org.b.user", "reverb"),
-        cabinet(),
+        editor_hidden_fx(),
     ];
     let record = Record {
         catalog_id: "plain".into(),
@@ -89,7 +107,7 @@ fn app() -> SlimphonicApp {
         data_files: None,
     };
     app.web_catalog = crate::app_web_catalog::WebCatalog::for_tests(
-        &["clap:org.a.editor", "ladspa:2601"],
+        &["clap:org.a.editor", EDITOR_HID_FX.1],
         vec![record],
     );
     for id in ["org.a.user", "org.b.user"] {
@@ -289,14 +307,15 @@ fn the_effects_tab_puts_hidden_below_its_groups() {
                 "{shown} sits above Hidden: {texts:?}"
             );
         }
-        assert!(!lists(&texts, "User Hid Fx") && !lists(&texts, "C* CabinetIII"));
+        let editor_hid = EDITOR_HID_FX.0;
+        assert!(!lists(&texts, "User Hid Fx") && !lists(&texts, editor_hid));
         click_text(&mut app, &ctx, "Hidden");
         let open = frame(&mut app, &ctx, Vec::new());
         assert!(
-            lists(&open, "User Hid Fx") && lists(&open, "C* CabinetIII"),
+            lists(&open, "User Hid Fx") && lists(&open, editor_hid),
             "{open:?}"
         );
-        assert!(y_of(&open, "User Hid Fx") > hidden && y_of(&open, "C* CabinetIII") > hidden);
+        assert!(y_of(&open, "User Hid Fx") > hidden && y_of(&open, editor_hid) > hidden);
     });
 }
 
@@ -579,6 +598,8 @@ fn browse_for_more_is_the_effects_tabs_alone() {
 
 /// Both plugin tabs end in the "Manage plugins" button, which opens the dialog.
 #[test]
+// Linux only: the catalogue exists on Linux only (docs/windows-port.md, decision 5).
+#[cfg(target_os = "linux")]
 fn the_manage_plugins_button_opens_the_dialog_from_either_tab() {
     with_temp_config_home(|| {
         for tab in [LeftTab::Instruments, LeftTab::Effects] {
@@ -599,7 +620,10 @@ fn no_from_web_section_and_no_manage_button_off_linux() {
             let mut app = app();
             app.left_tab = tab;
             let ctx = crate::fonts::context();
-            let on_linux = frame(&mut app, &ctx, Vec::new());
+            let on_linux = {
+                let _linux = crate::web_catalog::PretendOs::new(crate::platform::os::Os::Linux);
+                frame(&mut app, &ctx, Vec::new())
+            };
             assert!(
                 on_linux.iter().any(|(t, _)| t == "Manage plugins"),
                 "{tab:?} shows the button on Linux"
@@ -643,6 +667,8 @@ mod effects_grouping {
     }
 
     #[test]
+    // Linux only: the categories come from the catalogue, which exists on Linux only (docs/windows-port.md, decision 5).
+    #[cfg(target_os = "linux")]
     fn a_plugin_installed_in_both_formats_is_listed_once_but_kept_in_the_scan() {
         let ctx = crate::fonts::context();
         let mut app = SlimphonicApp::new(ctx.clone(), None, None);
@@ -850,6 +876,8 @@ mod instrument_grouping {
     }
 
     #[test]
+    // Linux only: the categories come from the catalogue, which exists on Linux only (docs/windows-port.md, decision 5).
+    #[cfg(target_os = "linux")]
     fn discovered_is_grouped_in_category_order_and_native_stays_flat() {
         with_temp_config_home(|| {
             let ctx = crate::fonts::context();
@@ -1049,6 +1077,8 @@ mod instrument_grouping {
     }
 }
 
+// The catalogue exists on Linux only (docs/windows-port.md, decision 5).
+#[cfg(target_os = "linux")]
 mod from_web {
     //! The Instruments and Effects tabs' "From web" section: the catalogue's entries that still
     //! have something to do, inside the same tree as the scanned plugins. Driven through the real

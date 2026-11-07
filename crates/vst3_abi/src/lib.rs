@@ -16,12 +16,18 @@
 //! `TUID` layout: `INLINE_UID` byte-swaps the first 8 bytes on Windows
 //! (`COM_COMPATIBLE`); on Linux all four longs are plain big-endian.
 //! The wrong layout makes every `queryInterface` fail silently with
-//! `kNoInterface`. `tuid()` implements the Linux layout only.
+//! `kNoInterface`. `tuid()` lays a TUID out for the system this crate is
+//! built for; [`canonical`] and [`from_canonical`] convert to and from the
+//! four longs' big-endian bytes, the form a class id is written as text in.
 
 use std::ffi::c_void;
 
-// Core types and result codes (`funknown.h`); the plain sequential-enum
-// values, not Windows' HRESULT-style ones.
+/// Whether this build uses the SDK's COM-compatible layout and result codes
+/// (`COM_COMPATIBLE` in `funknown.h`): on Windows.
+pub const COM_COMPATIBLE: bool = cfg!(windows);
+
+// Core types and result codes (`funknown.h`): the plain sequential-enum
+// values, or on Windows the HRESULT ones (`E_NOINTERFACE`, ...).
 
 pub type TResult = i32;
 pub type TBool = u8;
@@ -38,19 +44,34 @@ pub type Char16 = u16;
 /// them).
 pub const IID_FUNKNOWN: TUid = tuid(0x00000000, 0x00000000, 0xC0000000, 0x00000046);
 
-pub const K_NO_INTERFACE: TResult = -1;
 pub const K_RESULT_OK: TResult = 0;
 pub const K_RESULT_TRUE: TResult = 0;
 pub const K_RESULT_FALSE: TResult = 1;
-pub const K_INVALID_ARGUMENT: TResult = 2;
-pub const K_NOT_IMPLEMENTED: TResult = 3;
-pub const K_INTERNAL_ERROR: TResult = 4;
-pub const K_NOT_INITIALIZED: TResult = 5;
-pub const K_OUT_OF_MEMORY: TResult = 6;
+#[cfg(not(windows))]
+mod result_codes {
+    use super::TResult;
+    pub const K_NO_INTERFACE: TResult = -1;
+    pub const K_INVALID_ARGUMENT: TResult = 2;
+    pub const K_NOT_IMPLEMENTED: TResult = 3;
+    pub const K_INTERNAL_ERROR: TResult = 4;
+    pub const K_NOT_INITIALIZED: TResult = 5;
+    pub const K_OUT_OF_MEMORY: TResult = 6;
+}
+#[cfg(windows)]
+mod result_codes {
+    use super::TResult;
+    pub const K_NO_INTERFACE: TResult = 0x8000_4002_u32 as TResult; // E_NOINTERFACE
+    pub const K_INVALID_ARGUMENT: TResult = 0x8007_0057_u32 as TResult; // E_INVALIDARG
+    pub const K_NOT_IMPLEMENTED: TResult = 0x8000_4001_u32 as TResult; // E_NOTIMPL
+    pub const K_INTERNAL_ERROR: TResult = 0x8000_4005_u32 as TResult; // E_FAIL
+    pub const K_NOT_INITIALIZED: TResult = 0x8000_FFFF_u32 as TResult; // E_UNEXPECTED
+    pub const K_OUT_OF_MEMORY: TResult = 0x8007_000E_u32 as TResult; // E_OUTOFMEMORY
+}
+pub use result_codes::*;
 
-/// A 16-byte `TUID` from 4 big-endian longs, as `INLINE_UID` does on
-/// Linux (see the module doc).
-const fn tuid(l1: u32, l2: u32, l3: u32, l4: u32) -> TUid {
+/// The four longs' big-endian bytes, in order: Linux's `INLINE_UID`, and the
+/// text form of a class id on every system.
+const fn big_endian(l1: u32, l2: u32, l3: u32, l4: u32) -> [u8; 16] {
     let a = l1.to_be_bytes();
     let b = l2.to_be_bytes();
     let c = l3.to_be_bytes();
@@ -59,6 +80,40 @@ const fn tuid(l1: u32, l2: u32, l3: u32, l4: u32) -> TUid {
         a[0], a[1], a[2], a[3], b[0], b[1], b[2], b[3], c[0], c[1], c[2], c[3], d[0], d[1], d[2],
         d[3],
     ]
+}
+
+/// The COM layout from the big-endian one and back (it is its own inverse):
+/// the first long little-endian, the next two 16-bit halves of the second
+/// little-endian each, the last 8 bytes as they are.
+pub const fn com_swap(t: [u8; 16]) -> [u8; 16] {
+    [
+        t[3], t[2], t[1], t[0], t[5], t[4], t[7], t[6], t[8], t[9], t[10], t[11], t[12], t[13],
+        t[14], t[15],
+    ]
+}
+
+/// A 16-byte `TUID` from the 4 longs of a `DECLARE_CLASS_IID` line, laid
+/// out as `INLINE_UID` does on this system (see the module doc).
+const fn tuid(l1: u32, l2: u32, l3: u32, l4: u32) -> TUid {
+    from_canonical(big_endian(l1, l2, l3, l4))
+}
+
+/// `t` as the four longs' big-endian bytes: what a class id's text form spells.
+pub const fn canonical(t: TUid) -> [u8; 16] {
+    if COM_COMPATIBLE {
+        com_swap(t)
+    } else {
+        t
+    }
+}
+
+/// The `TUID` on this system whose text form is `c`.
+pub const fn from_canonical(c: [u8; 16]) -> TUid {
+    if COM_COMPATIBLE {
+        com_swap(c)
+    } else {
+        c
+    }
 }
 
 // The 4-long values themselves are quoted verbatim from each
@@ -982,6 +1037,50 @@ pub type ModuleEntryFn = unsafe extern "C" fn(shared_library_handle: *mut c_void
 pub type ModuleExitFn = unsafe extern "C" fn() -> bool;
 pub type GetPluginFactoryFn = unsafe extern "C" fn() -> *mut IPluginFactory;
 
+// Module entry points (Windows): optional; the host calls `InitDll` right after
+// `LoadLibrary` and `ExitDll` before `FreeLibrary`. A module without them is entered by
+// loading alone.
+pub type InitDllFn = unsafe extern "system" fn() -> bool;
+pub type ExitDllFn = unsafe extern "system" fn() -> bool;
+
+#[cfg(test)]
+mod tuid_layout_tests {
+    use super::*;
+
+    /// `IComponent` (`0xE831FF31, 0xF2D54301, 0x928EBBEE, 0x25697802`) in both layouts:
+    /// big-endian longs on Linux, the COM GUID bytes `{E831FF31-F2D5-4301-928E-BBEE25697802}`
+    /// on Windows.
+    #[test]
+    fn both_layouts_of_icomponent() {
+        let text_form = [
+            0xE8, 0x31, 0xFF, 0x31, 0xF2, 0xD5, 0x43, 0x01, 0x92, 0x8E, 0xBB, 0xEE, 0x25, 0x69,
+            0x78, 0x02,
+        ];
+        let com = [
+            0x31, 0xFF, 0x31, 0xE8, 0xD5, 0xF2, 0x01, 0x43, 0x92, 0x8E, 0xBB, 0xEE, 0x25, 0x69,
+            0x78, 0x02,
+        ];
+        assert_eq!(com_swap(text_form), com);
+        assert_eq!(com_swap(com), text_form);
+        assert_eq!(canonical(IID_ICOMPONENT), text_form);
+        assert_eq!(from_canonical(text_form), IID_ICOMPONENT);
+        assert_eq!(IID_ICOMPONENT, if COM_COMPATIBLE { com } else { text_form });
+    }
+
+    /// Windows uses the HRESULT values (`funknown.h`, `COM_COMPATIBLE`), elsewhere the enum's.
+    #[test]
+    fn result_codes_for_this_system() {
+        let (no_interface, not_implemented) = if COM_COMPATIBLE {
+            (0x8000_4002_u32 as TResult, 0x8000_4001_u32 as TResult)
+        } else {
+            (-1, 3)
+        };
+        assert_eq!(K_NO_INTERFACE, no_interface);
+        assert_eq!(K_NOT_IMPLEMENTED, not_implemented);
+        assert_eq!((K_RESULT_OK, K_RESULT_TRUE, K_RESULT_FALSE), (0, 0, 1));
+    }
+}
+
 #[cfg(test)]
 mod plugin_factory2_tests {
     use super::*;
@@ -990,7 +1089,7 @@ mod plugin_factory2_tests {
     fn factory2_matches_the_header() {
         // `DECLARE_CLASS_IID (IPluginFactory2, 0x0007B650, 0xF24B4C0B, 0xA464EDB9, 0xF00B2ABB)`.
         assert_eq!(
-            IID_IPLUGIN_FACTORY2,
+            canonical(IID_IPLUGIN_FACTORY2),
             [
                 0x00, 0x07, 0xB6, 0x50, 0xF2, 0x4B, 0x4C, 0x0B, 0xA4, 0x64, 0xED, 0xB9, 0xF0, 0x0B,
                 0x2A, 0xBB
@@ -1008,8 +1107,14 @@ mod plugin_factory2_tests {
     #[test]
     fn factory3_matches_the_header() {
         // `DECLARE_CLASS_IID (IPluginFactory3, 0x4555A2AB, 0xC1234E57, 0x9B122910, 0x36878931)`.
-        assert_eq!(IID_IPLUGIN_FACTORY3[..4], [0x45, 0x55, 0xA2, 0xAB]);
-        assert_eq!(IID_IPLUGIN_FACTORY3[12..], [0x36, 0x87, 0x89, 0x31]);
+        assert_eq!(
+            canonical(IID_IPLUGIN_FACTORY3)[..4],
+            [0x45, 0x55, 0xA2, 0xAB]
+        );
+        assert_eq!(
+            canonical(IID_IPLUGIN_FACTORY3)[12..],
+            [0x36, 0x87, 0x89, 0x31]
+        );
         // cid 16, cardinality 4, category 32, name 64 char16, classFlags 4, subCategories 128,
         // then vendor, version and sdkVersion at 64 char16 each.
         assert_eq!(std::mem::offset_of!(PClassInfoW, name), 52);
@@ -1068,7 +1173,7 @@ mod channel_context_tests {
     #[test]
     fn info_listener_matches_the_header() {
         assert_eq!(
-            IID_IINFO_LISTENER,
+            canonical(IID_IINFO_LISTENER),
             [
                 0x0F, 0x19, 0x47, 0x81, 0x8D, 0x98, 0x4A, 0xDA, 0xBB, 0xA0, 0xC1, 0xEF, 0xC0, 0x11,
                 0xD8, 0xD0
@@ -1151,7 +1256,7 @@ mod struct_layout_tests {
     fn unit_info_matches_the_header() {
         // `DECLARE_CLASS_IID (IUnitInfo, 0x3D4BD6B5, 0x913A4FD2, 0xA886E768, 0xA5EB92C1)`.
         assert_eq!(
-            IID_IUNIT_INFO,
+            canonical(IID_IUNIT_INFO),
             [
                 0x3D, 0x4B, 0xD6, 0xB5, 0x91, 0x3A, 0x4F, 0xD2, 0xA8, 0x86, 0xE7, 0x68, 0xA5, 0xEB,
                 0x92, 0xC1

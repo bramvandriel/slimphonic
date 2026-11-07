@@ -237,6 +237,8 @@ mod tests {
     }
 
     #[test]
+    // Linux only: the catalogue exists on Linux only (docs/windows-port.md, decision 5).
+    #[cfg(target_os = "linux")]
     fn a_catalogue_clap_takes_its_licence_from_the_catalogue() {
         let plugins = [clap_info(
             "com.digital-suburban.dexed",
@@ -264,6 +266,8 @@ mod tests {
     }
 
     #[test]
+    // Linux only: the catalogue exists on Linux only (docs/windows-port.md, decision 5).
+    #[cfg(target_os = "linux")]
     fn a_vst3_class_id_finds_its_catalogue_licence_but_no_version() {
         let hex = "abcdef019182faeb4447534244657864";
         let mut class_id = [0u8; 16];

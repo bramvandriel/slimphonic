@@ -402,6 +402,8 @@ fn write_zip(path: &std::path::Path, files: &[(&str, &[u8])]) {
 }
 
 #[test]
+// Linux only: online libraries and their unzip exist on Linux only (docs/windows-port.md, decision 4).
+#[cfg(target_os = "linux")]
 fn a_pack_unpacks_into_its_folder_and_the_archive_goes() {
     let dir = temp_dir("unpack");
     let (folder, incoming) = (dir.join("Splice"), dir.join(".incoming"));
@@ -448,6 +450,8 @@ fn a_pack_unpacks_into_its_folder_and_the_archive_goes() {
 }
 
 #[test]
+// Linux only: online libraries and their unzip exist on Linux only (docs/windows-port.md, decision 4).
+#[cfg(target_os = "linux")]
 fn an_unsafe_pack_is_refused_and_kept() {
     let dir = temp_dir("unsafe_pack");
     let (folder, incoming) = (dir.join("Splice"), dir.join(".incoming"));
@@ -618,6 +622,8 @@ fn a_running_download_is_tracked_from_start_to_arrival() {
 /// A pack downloaded "for the project" is a library all the same: it unpacks into its
 /// service's day folder, not into the project's staging folder.
 #[test]
+// Linux only: online libraries and their unzip exist on Linux only (docs/windows-port.md, decision 4).
+#[cfg(target_os = "linux")]
 fn a_pack_downloaded_for_the_project_unpacks_into_the_library() {
     let mut f = fake("project_pack");
     f.online.set_to_project(true);

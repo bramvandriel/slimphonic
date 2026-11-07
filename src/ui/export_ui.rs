@@ -1959,6 +1959,13 @@ mod tests {
                         c.lit = lit;
                         c.normalise = normalise;
                     }
+                    // A lit format this machine cannot encode (no libsndfile) adds the
+                    // footer's reason line; the claim is about formats that can be written.
+                    let info = app.export_context();
+                    let c = &app.export_dialog.as_ref().unwrap().choices;
+                    if c.blocked_reason(&info).is_some() {
+                        continue;
+                    }
                     let rect = settled(&ctx, &mut app, screen);
                     assert_eq!(rect.height(), base.height(), "{lit:?} {normalise:?}");
                     assert_eq!(rect.width(), base.width(), "{lit:?} {normalise:?}");

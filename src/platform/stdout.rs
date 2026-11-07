@@ -46,7 +46,69 @@ pub(crate) fn stdout_into_pipe() -> std::io::Result<std::fs::File> {
     }
 }
 
-#[cfg(not(target_os = "linux"))]
+/// Windows has two stdouts: the process's standard handle, which Rust's `stdout` and a
+/// plugin with its own C runtime read when they write or load, and the shared C runtime's
+/// fd 1, which a plugin built against it writes through. Both are pointed at the pipe's
+/// write end; the read end is not inherited by child processes.
+#[cfg(windows)]
+pub(crate) fn stdout_into_pipe() -> std::io::Result<std::fs::File> {
+    use std::os::windows::io::FromRawHandle;
+    use windows_sys::Win32::Foundation::{
+        CloseHandle, SetHandleInformation, HANDLE, HANDLE_FLAG_INHERIT,
+    };
+    use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
+    use windows_sys::Win32::System::Console::{SetStdHandle, STD_OUTPUT_HANDLE};
+    use windows_sys::Win32::System::Pipes::CreatePipe;
+
+    // The C runtime's own calls (the UCRT every MSVC build links).
+    extern "C" {
+        fn _open_osfhandle(osfhandle: isize, flags: i32) -> i32;
+        fn _dup2(fd1: i32, fd2: i32) -> i32;
+    }
+    const O_WRONLY: i32 = 0x0001;
+    const O_BINARY: i32 = 0x8000;
+
+    let attributes = SECURITY_ATTRIBUTES {
+        nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
+        lpSecurityDescriptor: std::ptr::null_mut(),
+        bInheritHandle: 1,
+    };
+    let (mut read, mut write): (HANDLE, HANDLE) = (std::ptr::null_mut(), std::ptr::null_mut());
+    // SAFETY: both out-pointers are to live locals; the attributes outlive the call.
+    if unsafe { CreatePipe(&mut read, &mut write, &attributes, 0) } == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    let fail = |error: std::io::Error| {
+        // SAFETY: both handles were just created and are ours.
+        unsafe {
+            CloseHandle(read);
+            CloseHandle(write);
+        }
+        Err(error)
+    };
+    // SAFETY: `read` is a live handle of ours.
+    if unsafe { SetHandleInformation(read, HANDLE_FLAG_INHERIT, 0) } == 0 {
+        return fail(std::io::Error::last_os_error());
+    }
+    // SAFETY: `write` is a live handle; the fd takes it over and is never closed, so the
+    // handle stays valid as the standard handle for the rest of the run. `_dup2` gives fd 1
+    // its own duplicate.
+    unsafe {
+        let fd = _open_osfhandle(write as isize, O_WRONLY | O_BINARY);
+        if fd < 0 {
+            return fail(std::io::Error::other("_open_osfhandle failed"));
+        }
+        if _dup2(fd, 1) != 0 {
+            return Err(std::io::Error::other("_dup2 onto fd 1 failed"));
+        }
+        if SetStdHandle(STD_OUTPUT_HANDLE, write) == 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(std::fs::File::from_raw_handle(read))
+    }
+}
+
+#[cfg(not(any(target_os = "linux", windows)))]
 pub(crate) fn stdout_into_pipe() -> std::io::Result<std::fs::File> {
     Err(std::io::ErrorKind::Unsupported.into())
 }
@@ -71,7 +133,40 @@ pub(crate) fn local_time(time: SystemTime) -> Option<LocalTime> {
     })
 }
 
-#[cfg(not(target_os = "linux"))]
+/// `time` on the local clock: UTC as a `FILETIME` (100 ns ticks since 1601), converted to
+/// the current time zone with its daylight-saving rule for that date.
+#[cfg(windows)]
+pub(crate) fn local_time(time: SystemTime) -> Option<LocalTime> {
+    use windows_sys::Win32::Foundation::{FILETIME, SYSTEMTIME};
+    use windows_sys::Win32::System::Time::{FileTimeToSystemTime, SystemTimeToTzSpecificLocalTime};
+    const UNIX_EPOCH_AS_FILETIME: u64 = 116_444_736_000_000_000;
+    let since_unix = time.duration_since(SystemTime::UNIX_EPOCH).ok()?;
+    let ticks =
+        UNIX_EPOCH_AS_FILETIME.checked_add(u64::try_from(since_unix.as_nanos() / 100).ok()?)?;
+    let file_time = FILETIME {
+        dwLowDateTime: ticks as u32,
+        dwHighDateTime: (ticks >> 32) as u32,
+    };
+    // SAFETY: all-zero SYSTEMTIMEs are valid; each call reads and writes live locals only, and
+    // a null zone means the current one.
+    let (mut utc, mut local): (SYSTEMTIME, SYSTEMTIME) = unsafe { std::mem::zeroed() };
+    unsafe {
+        if FileTimeToSystemTime(&file_time, &mut utc) == 0
+            || SystemTimeToTzSpecificLocalTime(std::ptr::null(), &utc, &mut local) == 0
+        {
+            return None;
+        }
+    }
+    Some(LocalTime {
+        year: i32::from(local.wYear),
+        month: u32::from(local.wMonth),
+        day: u32::from(local.wDay),
+        hour: u32::from(local.wHour),
+        minute: u32::from(local.wMinute),
+    })
+}
+
+#[cfg(not(any(target_os = "linux", windows)))]
 pub(crate) fn local_time(_time: SystemTime) -> Option<LocalTime> {
     None
 }

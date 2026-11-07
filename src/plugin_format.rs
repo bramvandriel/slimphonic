@@ -509,6 +509,8 @@ mod tests {
     }
 
     #[test]
+    // Linux only: LADSPA exists on Linux only (docs/windows-port.md, decision 3).
+    #[cfg(target_os = "linux")]
     fn the_browser_opens_ladspa_and_clap_files_by_extension() {
         let format = |p: &str| PluginFormat::for_browse_file(Path::new(p));
         assert_eq!(format("/x/a.so"), Some(PluginFormat::Ladspa));
@@ -522,6 +524,8 @@ mod tests {
     /// each listed once, by the format that owns the extension, with why; a good plugin
     /// beside them is not.
     #[test]
+    // Linux only: LADSPA exists on Linux only (docs/windows-port.md, decision 3).
+    #[cfg(target_os = "linux")]
     fn every_format_lists_the_files_it_could_not_load_with_why() {
         let root =
             std::env::temp_dir().join(format!("slimphonic_unloadable_{}", std::process::id()));

@@ -367,7 +367,12 @@ impl Catalog {
 
     /// The catalogue shipped in the binary. A bad file (a build mistake, not user input)
     /// is reported through `warnings` and yields an empty catalogue, never a panic.
+    /// Empty, with no warning, on a system the catalogue does not exist on: the shipped file
+    /// is Linux's, and its LADSPA keys are not plugin keys anywhere else.
     pub(crate) fn embedded(warnings: &mut LoadWarnings) -> Validated<Catalog> {
+        if !super::available_on(crate::platform::os::Os::CURRENT) {
+            return Validated(Catalog::empty());
+        }
         Self::load(EMBEDDED, warnings)
     }
 
@@ -1048,7 +1053,7 @@ impl FormatAliases {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
     use serde_json::{json, Value};

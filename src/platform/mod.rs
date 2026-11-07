@@ -110,11 +110,7 @@ mod tests {
         let mut checked = 0;
         let mut hits = Vec::new();
         for file in files {
-            let rel = file
-                .strip_prefix(&src)
-                .unwrap()
-                .to_string_lossy()
-                .replace('\\', "/");
+            let rel = crate::source_audit::rel_slash(&file, &src);
             if ALLOWED.iter().any(|(prefix, _)| rel.starts_with(prefix)) {
                 continue;
             }

@@ -360,7 +360,23 @@ pub(crate) fn bundle_binaries_with(
 
 /// The binaries of a `.vst3` bundle on this system.
 pub(crate) fn vst3_bundle_binaries(bundle: &std::path::Path) -> Vec<std::path::PathBuf> {
-    bundle_binaries_with(Os::CURRENT, bundle, bundle_binary(Os::CURRENT).extension)
+    vst3_binaries_with(Os::CURRENT, bundle)
+}
+
+/// Whether a `.vst3` that is a file, not a bundle directory, is itself the module on `os`:
+/// Windows' older single-file layout (a renamed DLL), still shipped by many plugins.
+pub(crate) fn single_file_vst3(os: Os) -> bool {
+    match os {
+        Os::Windows => true,
+        Os::Linux | Os::MacOs => false,
+    }
+}
+
+fn vst3_binaries_with(os: Os, bundle: &std::path::Path) -> Vec<std::path::PathBuf> {
+    if single_file_vst3(os) && bundle.is_file() {
+        return vec![bundle.to_path_buf()];
+    }
+    bundle_binaries_with(os, bundle, bundle_binary(os).extension)
 }
 
 #[cfg(test)]
@@ -466,19 +482,37 @@ mod bundle_tests {
             [flat.join("Cardinal.clap"), flat.join("CardinalFX.clap")]
         );
 
+        // This system's layout: Contents/x86_64-linux/*.so, Contents/x86_64-win/*.vst3.
+        let layout = bundle_binary(Os::CURRENT);
+        let ext = layout.extension.expect("a binary extension on this system");
         let nested = tmp.path().join("FireflySynth2.clap");
-        let inner = nested.join("Contents/x86_64-linux/FireflySynth2.clap");
+        let inner = nested.join(layout.subdir).join("FireflySynth2.clap");
         touch(&inner);
         touch(&nested.join("Contents/Resources/x.clap"));
         assert_eq!(bundle_binaries(&nested, "clap"), [inner]);
 
         let vst3 = tmp.path().join("Surge XT.vst3");
-        let so = vst3.join("Contents/x86_64-linux/Surge XT.so");
-        touch(&so);
-        assert_eq!(bundle_binaries(&vst3, "so"), [so]);
+        let binary = vst3.join(layout.subdir).join(format!("Surge XT.{ext}"));
+        touch(&binary);
+        assert_eq!(bundle_binaries(&vst3, ext), [binary]);
 
         assert!(bundle_binaries(&tmp.path().join("missing.clap"), "clap").is_empty());
         assert!(bundle_binaries(&flat.join("Cardinal.clap"), "clap").is_empty());
+    }
+
+    /// A `.vst3` file (no bundle directory) is the module itself on Windows, nothing on the
+    /// other systems.
+    #[test]
+    fn a_single_file_vst3_is_its_own_binary_on_windows_only() {
+        let tmp = crate::web_catalog::tools_tests::TempDir::new();
+        let file = tmp.path().join("Vital.vst3");
+        touch(&file);
+        assert_eq!(
+            vst3_binaries_with(Os::Windows, &file),
+            std::slice::from_ref(&file)
+        );
+        assert!(vst3_binaries_with(Os::Linux, &file).is_empty());
+        assert!(vst3_binaries_with(Os::MacOs, &file).is_empty());
     }
 
     #[test]

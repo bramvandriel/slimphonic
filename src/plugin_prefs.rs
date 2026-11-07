@@ -443,6 +443,8 @@ mod tests {
     }
 
     #[test]
+    // Linux only: the curated rows come from the catalogue, which exists on Linux only (docs/windows-port.md, decision 5).
+    #[cfg(target_os = "linux")]
     fn curated_rows_beat_metadata() {
         let prefs = prefs();
         let aeolus = clap(
@@ -457,6 +459,8 @@ mod tests {
     }
 
     #[test]
+    // Linux only: the curated rows come from the catalogue, which exists on Linux only (docs/windows-port.md, decision 5).
+    #[cfg(target_os = "linux")]
     fn a_vst3_face_finds_its_clap_row_with_the_clap_not_installed() {
         let prefs = prefs();
         // Its own metadata ("Instrument|Synth") would only say Other.
@@ -471,6 +475,8 @@ mod tests {
     }
 
     #[test]
+    // Linux only: the curated rows come from the catalogue, which exists on Linux only (docs/windows-port.md, decision 5).
+    #[cfg(target_os = "linux")]
     fn the_override_beats_the_curated_row_and_use_default_removes_it() {
         crate::settings::with_temp_config_home(|| {
             let mut prefs = prefs();
@@ -580,6 +586,8 @@ mod tests {
     /// file: set on the VST3 row it holds for the CLAP row, a fresh start reads it back, a
     /// saved scale out of range is ignored (and kept), and Auto removes both rows.
     #[test]
+    // Linux only: the curated rows come from the catalogue, which exists on Linux only (docs/windows-port.md, decision 5).
+    #[cfg(target_os = "linux")]
     fn a_gui_scale_is_saved_per_plugin_and_holds_for_its_other_format() {
         crate::settings::with_temp_config_home(|| {
             let mut first = prefs();
@@ -619,6 +627,8 @@ mod tests {
     /// file: selected on the VST3 row it holds for the CLAP row, a fresh start reads it back,
     /// and deselecting it on the CLAP row removes the row.
     #[test]
+    // Linux only: the curated rows come from the catalogue, which exists on Linux only (docs/windows-port.md, decision 5).
+    #[cfg(target_os = "linux")]
     fn keys_to_the_plugin_are_saved_per_plugin_and_hold_for_its_other_format() {
         crate::settings::with_temp_config_home(|| {
             let mut first = prefs();
@@ -655,6 +665,8 @@ mod tests {
     /// "Keep on one core" is per plugin, saved under its key, off by default; unchecking
     /// removes the row and it holds for the plugin's other format.
     #[test]
+    // Linux only: the curated rows come from the catalogue, which exists on Linux only (docs/windows-port.md, decision 5).
+    #[cfg(target_os = "linux")]
     fn keep_on_one_core_is_saved_per_plugin_and_unchecking_removes_the_row() {
         crate::settings::with_temp_config_home(|| {
             let mut first = prefs();
@@ -684,6 +696,8 @@ mod tests {
     /// The sleep checkbox is per plugin, saved under its key; sleeping is allowed by default
     /// and an off setting holds for the plugin's other format.
     #[test]
+    // Linux only: the curated rows come from the catalogue, which exists on Linux only (docs/windows-port.md, decision 5).
+    #[cfg(target_os = "linux")]
     fn the_sleep_checkbox_is_saved_per_plugin_and_defaults_to_on() {
         crate::settings::with_temp_config_home(|| {
             let mut first = prefs();
@@ -710,6 +724,8 @@ mod tests {
     }
 
     #[test]
+    // Linux only: the curated rows come from the catalogue, which exists on Linux only (docs/windows-port.md, decision 5).
+    #[cfg(target_os = "linux")]
     fn a_hide_on_the_vst3_face_holds_once_the_clap_is_listed() {
         crate::settings::with_temp_config_home(|| {
             let mut prefs = prefs();

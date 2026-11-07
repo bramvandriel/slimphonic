@@ -245,7 +245,10 @@ mod tests {
         assert_eq!(kit.pads[1].label.as_deref(), Some("Snare"));
         assert_eq!(kit.pads[1].layers.len(), 3);
         let (path, rules) = &kit.pads[1].layers[1];
-        assert_eq!(path, "/kit/s2.wav");
+        assert_eq!(
+            std::path::Path::new(path),
+            std::path::Path::new("/kit/s2.wav")
+        );
         assert_eq!(
             (rules.hivel, rules.seq_length, rules.seq_position),
             (63, 2, 2)

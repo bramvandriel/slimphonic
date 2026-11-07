@@ -410,6 +410,8 @@ mod scan_dirs_tests {
     /// `$VST3_PATH` comes first, in its own order, then the defaults; nothing twice, no
     /// relative entry.
     #[test]
+    // Linux path syntax: `/opt/b` is relative on Windows, and the list separator is the host's.
+    #[cfg(target_os = "linux")]
     fn vst3_path_comes_before_the_defaults() {
         let home = std::path::Path::new("/home/u");
         let env = std::ffi::OsStr::new("/opt/b:relative:/opt/a:/home/u/.vst3:/opt/b");

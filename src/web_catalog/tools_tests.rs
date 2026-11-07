@@ -6,8 +6,12 @@
 #[cfg(target_os = "linux")]
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+#[cfg(target_os = "linux")]
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicUsize, Ordering};
+#[cfg(target_os = "linux")]
 use std::sync::Arc;
+#[cfg(target_os = "linux")]
 use std::time::{Duration, Instant};
 
 use super::tools::*;
@@ -173,6 +177,8 @@ fn curl_resume_adds_continue_flag_and_refuses_non_https() {
 }
 
 #[test]
+// Linux only: the fakes are shell scripts and the real tools are the Linux ones (the catalogue is Linux only, docs/windows-port.md, decision 5).
+#[cfg(target_os = "linux")]
 fn archive_builders_argv_is_exact() {
     let a = Path::new("/p/a.tar.xz");
     let d = Path::new("/out");
@@ -212,6 +218,8 @@ fn archive_builders_argv_is_exact() {
 }
 
 #[test]
+// Linux only: the fakes are shell scripts and the real tools are the Linux ones (the catalogue is Linux only, docs/windows-port.md, decision 5).
+#[cfg(target_os = "linux")]
 fn a_relative_archive_path_cannot_read_as_an_option() {
     let inv = tar_list(Path::new("-evil.tar"));
     assert_eq!(argv(&inv), ["-tvf", "./-evil.tar"]);
@@ -531,6 +539,8 @@ fn parsers_survive_garbage() {
 // ---- run() against fake tools ---------------------------------------------------------
 
 #[test]
+// Linux only: the fakes are shell scripts and the real tools are the Linux ones (the catalogue is Linux only, docs/windows-port.md, decision 5).
+#[cfg(target_os = "linux")]
 fn success_returns_stdout_and_stderr() {
     let fake = FakeTools::new().script(Tool::Tar, "echo listing; echo note >&2; exit 0");
     let out = run(fake.inv(tar_list(Path::new("a.tar")))).unwrap();
@@ -540,6 +550,8 @@ fn success_returns_stdout_and_stderr() {
 }
 
 #[test]
+// Linux only: the fakes are shell scripts and the real tools are the Linux ones (the catalogue is Linux only, docs/windows-port.md, decision 5).
+#[cfg(target_os = "linux")]
 fn failure_carries_code_and_stderr_tail() {
     let fake = FakeTools::new().script(Tool::Ar, "echo 'ar: broken archive' >&2; exit 3");
     let err = run(fake.inv(ar_list(Path::new("a.deb")))).unwrap_err();
@@ -558,6 +570,8 @@ fn failure_carries_code_and_stderr_tail() {
 }
 
 #[test]
+// Linux only: the fakes are shell scripts and the real tools are the Linux ones (the catalogue is Linux only, docs/windows-port.md, decision 5).
+#[cfg(target_os = "linux")]
 fn unzip_warning_exit_is_tolerated_only_for_the_stripped_path_warning() {
     let fake = FakeTools::new().script(
         Tool::Unzip,
@@ -587,6 +601,8 @@ fn gone(pid: &str) -> bool {
 }
 
 #[test]
+// Linux only: the fakes are shell scripts and the real tools are the Linux ones (the catalogue is Linux only, docs/windows-port.md, decision 5).
+#[cfg(target_os = "linux")]
 fn a_timeout_kills_and_reaps_the_child() {
     let fake = FakeTools::new().script(
         Tool::Tar,
@@ -603,6 +619,8 @@ fn a_timeout_kills_and_reaps_the_child() {
 }
 
 #[test]
+// Linux only: the fakes are shell scripts and the real tools are the Linux ones (the catalogue is Linux only, docs/windows-port.md, decision 5).
+#[cfg(target_os = "linux")]
 fn a_cancel_kills_and_reaps_the_child() {
     let fake = FakeTools::new().script(
         Tool::Curl,
@@ -630,6 +648,8 @@ fn a_cancel_kills_and_reaps_the_child() {
 }
 
 #[test]
+// Linux only: the fakes are shell scripts and the real tools are the Linux ones (the catalogue is Linux only, docs/windows-port.md, decision 5).
+#[cfg(target_os = "linux")]
 fn a_flood_of_output_is_capped_to_its_tail() {
     let fake = FakeTools::new().script(
         Tool::Tar,
@@ -646,6 +666,8 @@ fn a_flood_of_output_is_capped_to_its_tail() {
 }
 
 #[test]
+// Linux only: the fakes are shell scripts and the real tools are the Linux ones (the catalogue is Linux only, docs/windows-port.md, decision 5).
+#[cfg(target_os = "linux")]
 fn the_child_gets_a_clean_environment_and_no_stdin() {
     let fake = FakeTools::new().script(
         Tool::Tar,
@@ -682,6 +704,8 @@ fn the_child_gets_a_clean_environment_and_no_stdin() {
 }
 
 #[test]
+// Linux only: the fakes are shell scripts and the real tools are the Linux ones (the catalogue is Linux only, docs/windows-port.md, decision 5).
+#[cfg(target_os = "linux")]
 fn cwd_is_honoured() {
     let fake = FakeTools::new().script(Tool::Ar, "pwd");
     let work = TempDir::new();
@@ -693,6 +717,8 @@ fn cwd_is_honoured() {
 }
 
 #[test]
+// Linux only: the fakes are shell scripts and the real tools are the Linux ones (the catalogue is Linux only, docs/windows-port.md, decision 5).
+#[cfg(target_os = "linux")]
 fn a_fake_listing_round_trips_through_its_parser() {
     let fake = FakeTools::new().script(
         Tool::Tar,
@@ -835,6 +861,8 @@ fn ar_bytes(files: &[(&str, &[u8])]) -> Vec<u8> {
 }
 
 #[test]
+// Linux only: the fakes are shell scripts and the real tools are the Linux ones (the catalogue is Linux only, docs/windows-port.md, decision 5).
+#[cfg(target_os = "linux")]
 fn real_ar_lists_and_extracts_one_member() {
     let work = TempDir::new();
     let deb = work.path().join("a.deb");
@@ -911,6 +939,8 @@ pub(crate) fn zip_bytes(files: &[(&str, &[u8], u32)]) -> Vec<u8> {
 }
 
 #[test]
+// Linux only: the fakes are shell scripts and the real tools are the Linux ones (the catalogue is Linux only, docs/windows-port.md, decision 5).
+#[cfg(target_os = "linux")]
 fn real_unzip_lists_and_extracts_only_the_named_member() {
     let work = TempDir::new();
     let archive = work.path().join("a.zip");

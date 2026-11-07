@@ -73,7 +73,7 @@ fn all_rows() -> BTreeSet<(String, String)> {
     let mut rows = BTreeSet::new();
     for doc in map_documents() {
         let text = std::fs::read_to_string(&doc).expect("a Map document is readable");
-        let shown = doc.strip_prefix(&root).unwrap().display().to_string();
+        let shown = crate::source_audit::rel_slash(&doc, &root);
         for name in row_names(&text) {
             rows.insert((name, shown.clone()));
         }
@@ -91,12 +91,7 @@ fn the_map_tables_name_every_source_file_and_only_real_ones() {
     collect(&root.join("src"), &|n| n.ends_with(".rs"), &mut sources);
     let unnamed: Vec<String> = sources
         .iter()
-        .map(|p| {
-            p.strip_prefix(root.join("src"))
-                .unwrap()
-                .display()
-                .to_string()
-        })
+        .map(|p| crate::source_audit::rel_slash(p, &root.join("src")))
         .filter(|rel| !named.contains(rel.as_str()))
         .collect();
     assert!(

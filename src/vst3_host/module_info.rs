@@ -144,8 +144,8 @@ fn bounded(text: &str) -> String {
     text.chars().take(MAX_TEXT_CHARS).collect()
 }
 
-/// A class id as moduleinfo writes it: 32 hex digits, the `TUID`'s bytes in order (on Linux
-/// the SDK's `UID::toString` swaps nothing, as this host's `tuid` doesn't).
+/// A class id as moduleinfo writes it: 32 hex digits of its canonical form (the four longs
+/// in order), laid out as this system's `TUID`.
 pub(super) fn parse_cid(hex: &str) -> Result<TUid, String> {
     let bad = || format!("bad class id {:?}", bounded(hex));
     if hex.len() != 32 || !hex.is_ascii() {
@@ -155,7 +155,7 @@ pub(super) fn parse_cid(hex: &str) -> Result<TUid, String> {
     for (i, byte) in cid.iter_mut().enumerate() {
         *byte = u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).map_err(|_| bad())?;
     }
-    Ok(cid)
+    Ok(vst3_abi::from_canonical(cid))
 }
 
 /// The JSON5 the SDK's generator writes, as plain JSON: trailing commas before `}`/`]` and
@@ -262,7 +262,7 @@ mod tests {
         assert!(found[0].is_instrument);
         assert_eq!(found[0].sub_categories, "Instrument|Synth");
         assert_eq!(
-            found[0].class_id,
+            vst3_abi::canonical(found[0].class_id),
             [
                 0xAB, 0xCD, 0xEF, 0x01, 0x91, 0x82, 0xFA, 0xEB, 0x5A, 0x6C, 0x69, 0x75, 0x45, 0x71,
                 0x75, 0x32
@@ -270,7 +270,7 @@ mod tests {
         );
         let mut old = [0u8; 16];
         old[15] = 1;
-        assert_eq!(found[0].replaces, [old]);
+        assert_eq!(found[0].replaces, [vst3_abi::from_canonical(old)]);
         assert!(!found[1].is_instrument, "an Fx class is an effect");
         assert!(found[1].replaces.is_empty());
         assert!(found.iter().all(|p| p.so_path == so));

@@ -243,6 +243,8 @@ fn a_click_with_snap_off_stays_exact() {
 }
 
 #[test]
+// Alt bypasses snap only where the desktop reserves it (`controls::ALT_MOUSE_RESERVED_HERE`).
+#[cfg(target_os = "linux")]
 fn an_alt_click_bypasses_snap() {
     let (mut app, _driver, ctx) = app();
     let pos = at(&mut app, &ctx, 5.3);
@@ -284,6 +286,8 @@ fn a_drag_on_an_empty_spot_creates_a_snapped_range() {
 }
 
 #[test]
+// Alt bypasses snap only where the desktop reserves it (`controls::ALT_MOUSE_RESERVED_HERE`).
+#[cfg(target_os = "linux")]
 fn a_leftward_alt_drag_creates_an_unsnapped_range() {
     let (mut app, _driver, ctx) = app();
     let (from, to) = (at(&mut app, &ctx, 7.8), at(&mut app, &ctx, 4.2));

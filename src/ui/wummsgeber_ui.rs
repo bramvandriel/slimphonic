@@ -1498,6 +1498,8 @@ mod shape_editor_tests {
     /// of the cycle here) and its level on the value grid; Alt places it
     /// where it was dropped. Snap off (the default) places it freely too.
     #[test]
+    // Alt bypasses snap only where the desktop reserves it (`controls::ALT_MOUSE_RESERVED_HERE`).
+    #[cfg(target_os = "linux")]
     fn a_dragged_point_snaps_to_the_grid_unless_alt_is_held() {
         // Classic's third point, (0.21, 72), between 0.06 and 0.40.
         let from = pos_of(0.21, 72.0);

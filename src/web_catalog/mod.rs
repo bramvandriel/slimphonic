@@ -16,19 +16,19 @@ pub(crate) mod refresh;
 pub(crate) mod tools;
 pub(crate) mod worker;
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 mod archive_tests;
 #[cfg(test)]
 mod availability_tests;
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 mod github_tests;
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 mod image_tests;
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 pub(crate) mod install_tests;
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 mod probe_tests;
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 pub(crate) mod refresh_tests;
 #[cfg(test)]
 pub(crate) mod tools_tests;

@@ -88,7 +88,7 @@ use crate::atomic_value::AtomicF32;
 use crate::effects::{Effect, EffectControl};
 use crate::instrument::{Instrument, TransportInfo};
 use crate::param_mirror::{InFlight, ParamEvent, ParamMirror};
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 use crate::plugin_library::open_library_eager;
 use crate::plugin_library::LeakedLibrary;
 use vst3_abi::*;
@@ -180,6 +180,8 @@ mod param_presentation_tests;
 mod transport_tests;
 
 #[cfg(test)]
+// `drop(win)`: the X11 window on Linux, a stub with nothing to drop elsewhere.
+#[cfg_attr(not(target_os = "linux"), allow(clippy::drop_non_drop))]
 mod surge_xt_hosting_tests {
     use super::*;
 

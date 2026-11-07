@@ -57,9 +57,17 @@ mod tests {
     use super::*;
 
     #[test]
+    #[cfg(target_os = "linux")]
     fn current_os_is_linux_here() {
         assert_eq!(Os::CURRENT, Os::Linux);
         assert_eq!(Os::CURRENT.to_string(), "linux");
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn current_os_is_windows_here() {
+        assert_eq!(Os::CURRENT, Os::Windows);
+        assert_eq!(Os::CURRENT.to_string(), "windows");
     }
 
     #[test]

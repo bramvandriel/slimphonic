@@ -739,7 +739,16 @@ mod scan_dirs_tests {
             local_app_data: None,
         };
         assert_eq!(
-            roots_for(Os::Linux, Some("/a:/b"), &dirs),
+            roots_for(
+                Os::Linux,
+                Some(
+                    std::env::join_paths(["/a", "/b"])
+                        .unwrap()
+                        .to_str()
+                        .unwrap()
+                ),
+                &dirs
+            ),
             vec![PathBuf::from("/a"), PathBuf::from("/b")]
         );
         for unset in [None, Some("")] {

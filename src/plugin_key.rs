@@ -39,9 +39,14 @@ impl fmt::Display for PluginKey {
     }
 }
 
-/// A VST3 class id as the catalogue and the keys write it: 32 lowercase hex digits.
+/// A VST3 class id as the catalogue and the keys write it: 32 lowercase hex digits of its
+/// canonical form, so one plugin has one key on every system (Windows lays the bytes out
+/// differently, `vst3_abi::canonical`).
 pub(crate) fn vst3_class_id_hex(class_id: &[u8; 16]) -> String {
-    class_id.iter().map(|b| format!("{b:02x}")).collect()
+    vst3_abi::canonical(*class_id)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
 }
 
 #[cfg(test)]
@@ -51,6 +56,8 @@ mod tests {
     use std::sync::Arc;
 
     #[test]
+    // Linux only: LADSPA exists on Linux only (docs/windows-port.md, decision 3).
+    #[cfg(target_os = "linux")]
     fn the_three_forms_round_trip() {
         for text in [
             "clap:com.slimphonic.compressor",
@@ -123,7 +130,8 @@ mod tests {
         id[15] = 0x01;
         let vst3 = AnyPluginInfo::from_arc(Arc::new(crate::vst3_host::Vst3PluginInfo {
             so_path: "/x.vst3".into(),
-            class_id: id,
+            // `id` is the text form; the plugin hands the host this system's layout of it.
+            class_id: vst3_abi::from_canonical(id),
             name: "V".into(),
             is_instrument: false,
             sub_categories: String::new(),

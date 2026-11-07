@@ -1029,6 +1029,7 @@ mod tests {
         let service = online.recipes[online.tab].name.clone();
         assert!(line
             .destination_hover
+            .replace('\\', "/")
             .contains(&format!("Online/{service}/")));
         assert_eq!((line.rows, line.last), (Vec::new(), None));
         online.to_project = true;

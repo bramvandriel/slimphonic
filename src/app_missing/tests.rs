@@ -10,9 +10,12 @@ use eframe::egui;
 
 use super::{MissingAction, MissingTarget};
 use crate::clap_host::test_probe_tests::probe_info;
-use crate::missing_plugin::{MissingPlugin, MissingReason};
+#[cfg(target_os = "linux")]
+use crate::missing_plugin::MissingPlugin;
+use crate::missing_plugin::MissingReason;
 use crate::parameters::{ParameterId, ParameterOwner};
 use crate::plugin_format::PluginFormat;
+#[cfg(target_os = "linux")]
 use crate::plugin_source::PluginSource;
 use crate::{AnyPluginInfo, EffectChainId, InstrumentKind, InstrumentSlot, SlimphonicApp};
 
@@ -311,6 +314,8 @@ fn locate_refuses_a_file_without_that_plugin_id() {
 }
 
 #[test]
+// Linux only: the catalogue exists on Linux only (docs/windows-port.md, decision 5).
+#[cfg(target_os = "linux")]
 fn install_shows_only_when_the_catalogue_knows_the_plugin() {
     let app = new_app();
     let missing = |id: &str| MissingPlugin {

@@ -3473,6 +3473,7 @@ dependencies = [
  "wav_meta",
  "wav_writer",
  "waveshaping",
+ "windows-sys 0.61.2",
  "winit",
  "wummsgeber_core",
  "x11rb",

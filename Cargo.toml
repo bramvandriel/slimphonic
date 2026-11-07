@@ -83,6 +83,19 @@ libpulse-simple-binding = "2.29"
 # native-GUI tests' X11 `with_any_thread`.
 winit = { version = "0.30", default-features = false, features = ["x11", "rwh_06"] }
 
+# Windows only: the OS calls behind src/platform/ (plain FFI declarations, the same crate
+# and version cpal and winit already build).
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_System_Console",
+    "Win32_System_Pipes",
+    "Win32_System_ProcessStatus",
+    "Win32_System_Threading",
+    "Win32_System_Time",
+] }
+
 # The shared plugin concurrency test (src/clap_host/concurrency_tests.rs
 # runs it against every committed .clap).
 [dev-dependencies]

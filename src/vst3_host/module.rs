@@ -62,10 +62,30 @@ unsafe fn open_and_enter(so_path: &std::path::Path) -> Result<Vst3Module, String
     Ok(Vst3Module { lib, factory })
 }
 
-#[cfg(not(target_os = "linux"))]
+/// `open_module`'s first open of `dll_path` on Windows: `LoadLibrary`, then `InitDll` when
+/// the module exports it (it is optional there, unlike Linux's `ModuleEntry`). `ExitDll` is
+/// never called, as `ModuleExit` is not: the module is never unloaded.
+#[cfg(windows)]
+unsafe fn open_and_enter(dll_path: &std::path::Path) -> Result<Vst3Module, String> {
+    let lib = open_library_eager(dll_path).map_err(|e| e.to_string())?;
+    let get_factory: GetPluginFactoryFn = *lib
+        .get::<GetPluginFactoryFn>(b"GetPluginFactory\0")
+        .map_err(|e| e.to_string())?;
+    if let Ok(init) = lib.get::<InitDllFn>(b"InitDll\0") {
+        if !init() {
+            // Never entered: nothing was activated, so unloading is safe.
+            return Err("InitDll failed".into());
+        }
+    }
+    let lib = Arc::new(LeakedLibrary::new(lib));
+    crate::plugin_library::note_kept_open(dll_path);
+    let factory = factory_with_context(dll_path, get_factory)?;
+    Ok(Vst3Module { lib, factory })
+}
+
+#[cfg(not(any(target_os = "linux", windows)))]
 unsafe fn open_and_enter(_so_path: &std::path::Path) -> Result<Vst3Module, String> {
-    // WINDOWS: InitDll/ExitDll on the loaded module, no raw handle needed
-    Err("VST3 modules are entered on Linux only for now".into())
+    Err("VST3 modules are entered on Linux and Windows only for now".into())
 }
 
 /// The entered module's factory, with the host context set on it.

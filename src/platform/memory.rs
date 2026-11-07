@@ -1,5 +1,5 @@
 //! The app's resident memory, for the Top menu's readout. Linux reads
-//! `/proc/self/statm`; elsewhere there is no reading.
+//! `/proc/self/statm`, Windows the working set; elsewhere there is no reading.
 
 /// The resident-pages field of `/proc/self/statm` (its second).
 #[cfg(target_os = "linux")]
@@ -16,7 +16,22 @@ pub(crate) fn process_memory_mb() -> Option<f64> {
     (page > 0).then(|| pages as f64 * page as f64 / (1024.0 * 1024.0))
 }
 
-#[cfg(not(target_os = "linux"))]
+/// This process's working set (Windows' resident set) in MiB.
+#[cfg(windows)]
+pub(crate) fn process_memory_mb() -> Option<f64> {
+    use windows_sys::Win32::System::ProcessStatus::{
+        GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS,
+    };
+    use windows_sys::Win32::System::Threading::GetCurrentProcess;
+    // SAFETY: an all-zero counters struct is valid and the call writes at most `cb` bytes
+    // into it; the current-process pseudo handle needs no closing.
+    let mut counters: PROCESS_MEMORY_COUNTERS = unsafe { std::mem::zeroed() };
+    let cb = std::mem::size_of::<PROCESS_MEMORY_COUNTERS>() as u32;
+    let ok = unsafe { GetProcessMemoryInfo(GetCurrentProcess(), &mut counters, cb) };
+    (ok != 0).then(|| counters.WorkingSetSize as f64 / (1024.0 * 1024.0))
+}
+
+#[cfg(not(any(target_os = "linux", windows)))]
 pub(crate) fn process_memory_mb() -> Option<f64> {
     None
 }

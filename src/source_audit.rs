@@ -6,6 +6,15 @@
 
 use std::path::{Path, PathBuf};
 
+/// `path` below `base` as text with `/` separators on every system, so an audit compares it
+/// with the `"src/ui/x.rs"` literals it lists (Windows would otherwise give `src\ui\x.rs`).
+pub(crate) fn rel_slash(path: &Path, base: &Path) -> String {
+    path.strip_prefix(base)
+        .expect("the path lies below its base")
+        .to_string_lossy()
+        .replace('\\', "/")
+}
+
 /// Whether `path` (a `.rs` file under `src/`) is compiled only for tests.
 pub(crate) fn is_test_module_file(path: &Path) -> bool {
     let Some((name, parent)) = declared_in(path) else {
@@ -203,7 +212,7 @@ fn no_source_file_grows_past_7000_lines() {
                 stack.push(path);
             } else if path.extension().is_some_and(|e| e == "rs") {
                 let lines = std::fs::read_to_string(&path).unwrap().lines().count();
-                let rel = path.strip_prefix(&src).unwrap().display().to_string();
+                let rel = rel_slash(&path, &src);
                 files.push((rel, lines));
             }
         }
@@ -380,11 +389,7 @@ fn every_windows_marker_is_in_the_handbook() {
             continue;
         }
         found += 1;
-        let rel = file
-            .strip_prefix(&src)
-            .unwrap()
-            .to_string_lossy()
-            .replace('\\', "/");
+        let rel = rel_slash(&file, &src);
         assert!(
             section.contains(&format!("`{rel}`")),
             "{rel} has a marker the handbook omits"

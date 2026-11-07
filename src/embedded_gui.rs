@@ -1093,6 +1093,46 @@ mod linux {
 #[cfg(target_os = "linux")]
 pub use linux::{set_transient_for_main, EmbeddedPluginGui};
 
+#[cfg(not(target_os = "linux"))]
+pub struct EmbeddedPluginGui;
+
+#[cfg(not(target_os = "linux"))]
+impl EmbeddedPluginGui {
+    pub fn new() -> Result<Self, String> {
+        Err("native plugin GUI embedding isn't implemented on this platform yet".to_string())
+    }
+    pub fn window_id(&self) -> u64 {
+        0
+    }
+    pub fn plugin_parented(&self) -> bool {
+        false
+    }
+    pub fn set_plugin_parented(&mut self) {}
+    pub fn flush_sync(&self) {}
+    pub fn is_docked(&self) -> bool {
+        false
+    }
+    pub fn has_input_focus(&mut self) -> bool {
+        false
+    }
+    pub fn set_waker(&mut self, _ctx: &eframe::egui::Context) {}
+    pub fn set_wake_viewport(&mut self, _id: eframe::egui::ViewportId) {}
+    pub fn sync_rect(&mut self, _x: i32, _y: i32, _width: u32, _height: u32) {}
+    pub fn hide(&mut self) {}
+    pub fn try_dock(&mut self, _wm_class: &str) -> bool {
+        false
+    }
+    pub fn docking(&self) -> bool {
+        false
+    }
+    pub fn pump(&mut self) {}
+    pub fn set_key_grab(&mut self, _grab: KeyGrab) {}
+    pub fn xembed_set_active(&mut self, _active: bool) {}
+    pub fn route_keys(&mut self, _offer: impl FnMut(GrabbedKey) -> bool) -> RoutedKeys {
+        RoutedKeys::default()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1206,45 +1246,5 @@ mod tests {
             "slimphonic-plugin-gui-1-ab"
         ));
         assert!(!wm_class_is(b"", "cls"));
-    }
-}
-
-#[cfg(not(target_os = "linux"))]
-pub struct EmbeddedPluginGui;
-
-#[cfg(not(target_os = "linux"))]
-impl EmbeddedPluginGui {
-    pub fn new() -> Result<Self, String> {
-        Err("native plugin GUI embedding isn't implemented on this platform yet".to_string())
-    }
-    pub fn window_id(&self) -> u64 {
-        0
-    }
-    pub fn plugin_parented(&self) -> bool {
-        false
-    }
-    pub fn set_plugin_parented(&mut self) {}
-    pub fn flush_sync(&self) {}
-    pub fn is_docked(&self) -> bool {
-        false
-    }
-    pub fn has_input_focus(&mut self) -> bool {
-        false
-    }
-    pub fn set_waker(&mut self, _ctx: &eframe::egui::Context) {}
-    pub fn set_wake_viewport(&mut self, _id: eframe::egui::ViewportId) {}
-    pub fn sync_rect(&mut self, _x: i32, _y: i32, _width: u32, _height: u32) {}
-    pub fn hide(&mut self) {}
-    pub fn try_dock(&mut self, _wm_class: &str) -> bool {
-        false
-    }
-    pub fn docking(&self) -> bool {
-        false
-    }
-    pub fn pump(&mut self) {}
-    pub fn set_key_grab(&mut self, _grab: KeyGrab) {}
-    pub fn xembed_set_active(&mut self, _active: bool) {}
-    pub fn route_keys(&mut self, _offer: impl FnMut(GrabbedKey) -> bool) -> RoutedKeys {
-        RoutedKeys::default()
     }
 }

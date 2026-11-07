@@ -17,6 +17,8 @@ type LadspaHandle = *mut c_void;
 
 /// `plugin_library::open_library_eager`, as a plain `Library`: a LADSPA
 /// library is closed again when its last instance goes.
+// Off Linux `platform::dylib::Library` is this very type, so the `from` is the identity.
+#[cfg_attr(not(target_os = "linux"), allow(clippy::useless_conversion))]
 fn open_library_eager(path: &std::path::Path) -> Result<libloading::Library, String> {
     crate::plugin_library::open_library_eager(path)
         .map(libloading::Library::from)
@@ -628,7 +630,15 @@ mod tests {
             .map(PathBuf::from)
         );
         assert_eq!(
-            search_paths_for(Os::Linux, Some("/a:/b")),
+            search_paths_for(
+                Os::Linux,
+                Some(
+                    std::env::join_paths(["/a", "/b"])
+                        .unwrap()
+                        .to_str()
+                        .unwrap()
+                )
+            ),
             ["/a", "/b"].map(PathBuf::from)
         );
         assert_eq!(
@@ -676,6 +686,8 @@ mod tests {
     }
     static LAST_RATE: AtomicU32 = AtomicU32::new(0);
 
+    // `c_ulong` is `u32` on Windows, `u64` on Linux.
+    #[cfg_attr(windows, allow(clippy::unnecessary_cast))]
     unsafe extern "C" fn fake_instantiate(_: *const RawDescriptor, rate: c_ulong) -> LadspaHandle {
         LAST_RATE.store(rate as u32, Ordering::Relaxed);
         Box::into_raw(Box::new(Fake {
@@ -738,6 +750,8 @@ mod tests {
     /// follow the new rate, for every clone of the control, while the
     /// value the plugin sees stays the same; a plain port is untouched.
     #[test]
+    // Off Linux `platform::dylib::Library` is libloading's own, so the `from` is the identity.
+    #[cfg_attr(not(target_os = "linux"), allow(clippy::useless_conversion))]
     fn reactivate_rescales_rate_scaled_bounds_and_keeps_the_value() {
         let lib = Arc::new(libloading::Library::from(crate::platform::dylib::this()));
         let (mut effect, controls) =
