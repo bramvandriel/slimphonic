@@ -305,6 +305,7 @@ fn another_entrys_record_does_not_license_a_replacement_either() {
     assert!(why.to_string().contains("remove it first"), "{why}");
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_symlink_member_the_glob_matches_is_rejected_before_extraction() {
     let rig = Rig::new(|pre| {
@@ -1243,6 +1244,7 @@ fn an_interrupted_install_leaves_no_folder_that_blocks_a_reinstall() {
     assert_eq!(read_marker(&z), None);
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn the_start_up_sweep_removes_orphans_only() {
     let rig = uhe_rig();
@@ -1385,6 +1387,7 @@ fn uninstall_refuses_a_data_file_outside_its_folder() {
     assert!(rig.data.join("Other").is_file());
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn uninstall_never_follows_a_link_in_the_data_folder() {
     let rig = uhe_rig();
@@ -1412,6 +1415,7 @@ fn uninstall_never_follows_a_link_in_the_data_folder() {
     assert!(!z.join("Data").exists(), "the real files still went");
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn uninstall_leaves_a_linked_data_folder_alone() {
     let rig = uhe_rig();
@@ -1733,6 +1737,7 @@ fn a_bundle_directory_hit_is_extracted_by_its_directory_name_alone() {
     assert!(!extraction.contains("milk"), "{extraction}");
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_symlink_inside_a_bundle_directory_still_refuses_the_install() {
     let rig = Rig::new(|pre| {

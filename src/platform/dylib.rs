@@ -37,6 +37,14 @@ pub(crate) fn this() -> Library {
     Library::this()
 }
 
+#[cfg(all(test, windows))]
+pub(crate) fn this() -> Library {
+    // WINDOWS: unverified here, only cross-checked; the handle of the running executable
+    libloading::os::windows::Library::this()
+        .expect("the running executable")
+        .into()
+}
+
 /// The file names `base`'s shared library goes by on `os`, best first.
 pub(crate) fn file_names(os: Os, base: &str, major: u32) -> Vec<String> {
     match os {

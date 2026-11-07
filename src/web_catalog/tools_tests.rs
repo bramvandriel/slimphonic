@@ -3,6 +3,7 @@
 //! `PATH`, so no real tool is touched), and the real `tar`, `ar` and `unzip` on archives the
 //! tests write byte by byte. Only the `7z` test needs a tool CI's image does not have.
 
+#[cfg(target_os = "linux")]
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -52,6 +53,7 @@ impl FakeTools {
     pub(crate) fn script(self, tool: Tool, body: &str) -> Self {
         let path = self.dir.path().join(tool.program());
         std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+        #[cfg(target_os = "linux")]
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
         self
     }

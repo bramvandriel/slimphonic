@@ -247,6 +247,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_os = "linux")]
     fn a_successful_raise_rereads_the_limits_and_rejoins_the_workers() {
         crate::settings::with_temp_config_home(|| {
             crate::clap_host::global_thread_pool();

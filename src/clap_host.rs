@@ -74,7 +74,7 @@ mod external_window_tests;
 pub(crate) mod fake_plugin;
 #[cfg(test)]
 mod gui_scale_fallback_tests;
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 mod ildaeil_tests;
 #[cfg(test)]
 mod lifecycle_tests;
@@ -84,7 +84,7 @@ mod live_host_ext_tests;
 mod note_expression_tests;
 #[cfg(test)]
 mod param_cookie_tests;
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 mod posix_fd_tests;
 #[cfg(test)]
 mod state_dirty_tests;
@@ -94,7 +94,7 @@ mod stop_tests;
 pub(crate) mod test_probe_tests;
 #[cfg(test)]
 mod thread_check_tests;
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 mod vital_tests;
 
 unsafe fn c_str_to_string(ptr: *const c_char) -> String {

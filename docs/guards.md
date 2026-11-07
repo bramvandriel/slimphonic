@@ -28,6 +28,7 @@ All paths are relative to the repo root; the tests are in the app crate unless s
 
 `scripts/ritual.sh --windows-check` (on demand and in CI, not in the full ritual) runs `cargo check --all-targets --target x86_64-pc-windows-gnu` and fails when a file with errors is not in `scripts/windows-check-known.txt`.
 Fix the file with a seam (`docs/windows-port.md`), then delete its line: the list only shrinks; a listed file with no errors is reported as clear.
+A test that uses an OS call (`libc`, `/proc`, `std::os::unix`, a pipe) is gated `cfg(all(test, target_os = "linux"))` (a module) or `cfg(target_os = "linux")` (a function) so `cargo test` still builds on Windows.
 `windows_check_known_names_only_existing_files` (`src/source_audit.rs`) fails when the list names a file that is gone; rename the line with the file.
 
 Each audit skips test modules (`source_audit::production_lines`, `is_test_module_file`):

@@ -689,7 +689,7 @@ impl DriftCell {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 mod live_tests;
 #[cfg(test)]
 pub(crate) mod tests;

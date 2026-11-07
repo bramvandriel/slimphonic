@@ -2322,6 +2322,7 @@ mod quit_tests {
 #[cfg(test)]
 mod cpu_popup_tests {
     use super::{cpu_popup_rows, PluginCpuReading};
+    #[cfg(target_os = "linux")]
     use crate::platform::memory::parse_statm_resident_pages;
     use crate::theme;
     use crate::ui::icons;
@@ -2639,6 +2640,7 @@ mod cpu_popup_tests {
     }
 
     #[test]
+    #[cfg(target_os = "linux")]
     fn the_resident_pages_are_the_second_statm_field() {
         assert_eq!(
             parse_statm_resident_pages("12345 678 90 1 0 2 0"),

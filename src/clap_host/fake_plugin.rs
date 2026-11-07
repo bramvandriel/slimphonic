@@ -617,6 +617,7 @@ static VOICE_INFO: ClapPluginVoiceInfo = ClapPluginVoiceInfo {
 unsafe extern "C" fn on_fd(plugin: *const ClapPlugin, fd: i32, flags: u32) {
     let s = state(plugin);
     s.on_fd_calls.lock_ignore_poison().push((fd, flags));
+    #[cfg(target_os = "linux")]
     if flags & CLAP_POSIX_FD_READ != 0 {
         let mut buf = [0u8; 64];
         while libc::read(fd, buf.as_mut_ptr().cast(), buf.len()) > 0 {}

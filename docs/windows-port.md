@@ -61,6 +61,7 @@ Rows and sections are added by the prework units as they land.
    plugin GUIs, WebView2 for the online libraries.
 5. Run `scripts/ritual.sh --windows-check` from Linux or CI after any shared change; the known
    list `scripts/windows-check-known.txt` shows what is still open.
+6. `cargo test` builds; the Linux-only tests are gated `cfg(all(test, target_os = "linux"))`, listed by `grep -rn 'all(test, target_os' src`.
 
 ## Open questions for the Windows session
 

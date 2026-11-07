@@ -876,5 +876,5 @@ fn write_output(
     Ok(frames_out)
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 mod tests;

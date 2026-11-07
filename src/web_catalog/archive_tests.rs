@@ -294,6 +294,7 @@ fn a_missing_file_fails_verification() {
     assert!(why.contains("was not extracted"), "{why}");
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_symlink_in_place_of_a_file_fails_verification() {
     let dir = TempDir::new();
@@ -302,6 +303,7 @@ fn a_symlink_in_place_of_a_file_fails_verification() {
     assert!(verify_extracted(dir.path(), &[safe("pre/F.clap")]).is_err());
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_symlinked_directory_on_the_way_fails_verification() {
     let dir = TempDir::new();
@@ -311,6 +313,7 @@ fn a_symlinked_directory_on_the_way_fails_verification() {
     assert!(verify_extracted(dir.path(), &[safe("pre/F.clap")]).is_err());
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn an_unexpected_file_or_link_fails_verification() {
     let dir = TempDir::new();

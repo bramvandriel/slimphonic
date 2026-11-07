@@ -1531,4 +1531,5 @@ fn a_source_without_gain_leaves_the_status_line_alone() {
     });
 }
 
+#[cfg(target_os = "linux")]
 mod jack_live;

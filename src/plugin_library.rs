@@ -389,6 +389,7 @@ mod bundle_tests {
     /// One open per library however often it is asked for, under the entry lock; a failure
     /// is retried; a link to an opened file is the same library.
     #[test]
+    #[cfg(target_os = "linux")]
     fn a_library_is_opened_once() {
         let tmp = crate::web_catalog::tools_tests::TempDir::new();
         let file = tmp.path().join("m.so");

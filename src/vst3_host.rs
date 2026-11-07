@@ -164,7 +164,7 @@ mod editor_tests;
 mod effect_notes_tests;
 #[cfg(test)]
 pub(crate) mod fake_plugin;
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 mod host_object_tests;
 #[cfg(test)]
 mod lifecycle_tests;
