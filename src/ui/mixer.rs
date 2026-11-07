@@ -129,18 +129,42 @@ impl StripKnob {
     }
 }
 
-/// How a strip's connector pair paints at rest (the behavior never
-/// changes):
-/// - `Knob`: the selected track ropes into this strip; IN carries a value arc
-///   for that edge's gain.
-/// - `SendDot`: the selected track's strip, which has outgoing connections;
-///   OUT is filled in the sending track's color like its cables.
-/// - `EmptyCircle`: nothing routes here; both circles are outlines.
+/// Whether the selected track ropes into a strip: only then IN is a gain control.
 #[derive(Clone, Copy, PartialEq)]
 enum EndpointVisual {
+    /// The selected track ropes into this strip; IN is a needle for that edge's gain.
     Knob,
-    SendDot,
-    EmptyCircle,
+    Plain,
+}
+
+/// What a strip's connector pair shows: `visual` for the gain control, and whether
+/// anything is connected at each end.
+#[derive(Clone, Copy)]
+struct ConnectorLook {
+    visual: EndpointVisual,
+    /// Some track (or Master's feed) routes into this strip.
+    in_connected: bool,
+    /// This track routes somewhere.
+    out_connected: bool,
+}
+
+/// How IN paints: a "<" while nothing is connected, a plain circle once something is,
+/// and the gain needle while it is a gain control.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum InLook {
+    Chevron,
+    Plain,
+    Needle,
+}
+
+fn in_look(in_connected: bool, visual: EndpointVisual) -> InLook {
+    if visual == EndpointVisual::Knob {
+        InLook::Needle
+    } else if in_connected {
+        InLook::Plain
+    } else {
+        InLook::Chevron
+    }
 }
 
 /// Each connector circle's diameter: two of them and the gap are as tall as a strip knob.
@@ -160,16 +184,17 @@ pub(crate) struct ConnectorPos {
 struct ConnectorPair {
     rect: egui::Rect,
     clicked: bool,
-    /// This frame's undo edge for the gain, when the IN arc was edited.
+    /// This frame's undo edge for the gain, when the IN needle was edited.
     gain_edge: Option<crate::edit_history::GestureEdge>,
     pulling_cable: bool,
     pos: ConnectorPos,
 }
 
-/// A strip's connector pair: IN (a "<" circle) above OUT (a ">" circle), as tall as
-/// the strip's knobs; `has_out` false (Master) draws IN alone, centred. While
-/// `visual` is `Knob`, IN shows `value` (the selected track's edge into this strip) as an
-/// arc, and a drag that starts on IN edits it and never pulls. Any other drag pulls
+/// A strip's connector pair: IN (see `in_look`) above OUT (a ">" circle, filled in
+/// `send_color` while connected), as tall as the strip's knobs; `has_out` false
+/// (Master) draws IN alone, centred. While `look.visual` is `Knob`, IN shows `value`
+/// (the selected track's edge into this strip) as a needle, and a drag that starts
+/// on IN edits it and never pulls. Any other drag pulls
 /// a cable once past `CABLE_PULL_RADIUS`, wherever on the pair it started, and
 /// `already_pulling` keeps that decision sticky for the drag.
 fn connector_pair_ui(
@@ -178,7 +203,7 @@ fn connector_pair_ui(
     value: &mut f32,
     already_pulling: bool,
     has_out: bool,
-    visual: EndpointVisual,
+    look: ConnectorLook,
     send_color: egui::Color32,
 ) -> ConnectorPair {
     const CABLE_PULL_RADIUS: f32 = 16.0;
@@ -193,12 +218,13 @@ fn connector_pair_ui(
         rect.center()
     };
     let out_center = has_out.then(|| rect.center_bottom() - egui::vec2(0.0, radius));
-    let arc = visual == EndpointVisual::Knob;
+    let in_look = in_look(look.in_connected, look.visual);
+    let needle = in_look == InLook::Needle;
     let mut response = ui.interact(rect, id, egui::Sense::click_and_drag());
 
     let (press, cur) = ui.input(|i| (i.pointer.press_origin(), i.pointer.interact_pos()));
     let on_in = |p: egui::Pos2| p.distance(in_center) <= radius + 1.0;
-    let gain_drag = arc && press.is_some_and(on_in);
+    let gain_drag = needle && press.is_some_and(on_in);
     let mut pulling_cable = has_out && already_pulling;
     let value_before = *value;
     if response.dragged() {
@@ -210,7 +236,7 @@ fn connector_pair_ui(
             }
         }
     }
-    if arc && !pulling_cable && cur.is_some_and(on_in) {
+    if needle && !pulling_cable && cur.is_some_and(on_in) {
         let scroll = ui.input(|i| i.raw_scroll_delta.y);
         if scroll != 0.0 {
             *value = (*value + scroll * 0.1).clamp(0.0, crate::VOLUME_MAX);
@@ -233,7 +259,6 @@ fn connector_pair_ui(
         }
     };
     let dark = visuals.extreme_bg_color;
-    let accent = theme::palette().daw_accent;
     let in_color = color_of(in_center, gain_drag && response.dragged());
     let painter = ui.painter();
     let stroke = |color| egui::Stroke::new(1.2_f32, color);
@@ -251,34 +276,27 @@ fn connector_pair_ui(
         painter.line_segment([points[1], points[2]], stroke(color));
     };
     painter.circle_stroke(in_center, r, stroke(in_color));
-    if arc {
-        let t = (*value / crate::VOLUME_MAX).clamp(0.0, 1.0);
-        let start = std::f32::consts::PI * 0.75;
-        let sweep = std::f32::consts::PI * 1.5 * t;
-        let steps = ((sweep * 8.0).ceil() as usize).max(1);
-        let points: Vec<egui::Pos2> = (0..=steps)
-            .map(|k| {
-                let angle = start + sweep * k as f32 / steps as f32;
-                in_center + egui::vec2(angle.cos(), angle.sin()) * r
-            })
-            .collect();
-        painter.add(egui::Shape::line(
-            points,
-            egui::Stroke::new(2.4_f32, accent),
-        ));
+    match in_look {
+        InLook::Needle => {
+            // Start 0.75 pi, sweep 1.5 pi: the knob's own travel.
+            let t = (*value / crate::VOLUME_MAX).clamp(0.0, 1.0);
+            let angle = std::f32::consts::PI * (0.75 + 1.5 * t);
+            let dir = egui::vec2(angle.cos(), angle.sin());
+            painter.line_segment(
+                [in_center, in_center + dir * r * 0.85],
+                egui::Stroke::new(1.5_f32, in_color),
+            );
+        }
+        InLook::Chevron => chevron(in_center, true, in_color),
+        InLook::Plain => {}
     }
-    chevron(in_center, true, in_color);
     if let Some(out_center) = out_center {
         let out_color = color_of(out_center, pulling_cable);
-        if visual == EndpointVisual::SendDot {
+        if look.out_connected {
             painter.circle_filled(out_center, r, send_color);
         }
         painter.circle_stroke(out_center, r, stroke(out_color));
-        let mark = if visual == EndpointVisual::SendDot {
-            dark
-        } else {
-            out_color
-        };
+        let mark = if look.out_connected { dark } else { out_color };
         chevron(out_center, false, mark);
     }
 
@@ -361,11 +379,18 @@ fn point_near_rope(pos: egui::Pos2, from: egui::Pos2, to: egui::Pos2, pluck_offs
         .any(|w| distance_point_to_segment(pos, w[0], w[1]) <= HIT_THRESHOLD)
 }
 
+/// How much thinner a selected track's incoming ropes are than its outgoing ones.
+const INCOMING_ROPE_WIDTH_SCALE: f32 = 0.7;
+
 /// A tapered ribbon mesh along a cubic Bezier, thick at the source and a
 /// pixel wide at the receiver, so the cable reads as an arrowhead. egui's
 /// `Stroke` is constant-width, so this offsets sampled points along the
 /// local tangent and fills a triangle strip (no convexity needed).
-fn tapered_ribbon_mesh(pts: [egui::Pos2; 4], color: egui::Color32) -> egui::epaint::Mesh {
+fn tapered_ribbon_mesh(
+    pts: [egui::Pos2; 4],
+    color: egui::Color32,
+    width_scale: f32,
+) -> egui::epaint::Mesh {
     const SEGMENTS: usize = 24;
     const START_WIDTH: f32 = 3.0;
     const END_WIDTH: f32 = 2.0; // a subtle taper, not a sharp point, at the receiving connector
@@ -388,7 +413,7 @@ fn tapered_ribbon_mesh(pts: [egui::Pos2; 4], color: egui::Color32) -> egui::epai
         } else {
             egui::vec2(0.0, 1.0)
         };
-        let half_width = (START_WIDTH + (END_WIDTH - START_WIDTH) * t) * 0.5;
+        let half_width = (START_WIDTH + (END_WIDTH - START_WIDTH) * t) * 0.5 * width_scale;
         mesh.colored_vertex(p + normal * half_width, color);
         mesh.colored_vertex(p - normal * half_width, color);
     }
@@ -412,15 +437,20 @@ fn draw_rope(
     color: egui::Color32,
     pluck_offset: f32,
     fade: f32,
+    width_scale: f32,
 ) -> egui::Pos2 {
     let pts = rope_bezier(from, to, pluck_offset);
-    painter.add(egui::Shape::mesh(tapered_ribbon_mesh(pts, color)));
+    painter.add(egui::Shape::mesh(tapered_ribbon_mesh(
+        pts,
+        color,
+        width_scale,
+    )));
 
     // A plug nub at the receiving end; the sending end is already a
-    // filled `SendDot`.
+    // filled OUT.
     painter.circle_filled(
         to,
-        KNOB_SIZE * 0.12,
+        KNOB_SIZE * 0.12 * width_scale,
         egui::Color32::WHITE.gamma_multiply(fade),
     );
 
@@ -449,6 +479,8 @@ struct MixerFrame {
     /// ropes are drawn.
     selected_source_id: Option<u64>,
     selected_edges: Vec<RouteEdge>,
+    /// Every target some track routes to, for IN's connected look.
+    routed_targets: std::collections::HashSet<RouteTarget>,
     /// A connection to add; the `f32` is its gain (`0.0` for a sidechain).
     new_connection: Option<(u64, RouteTarget, f32)>,
     /// The cables the eraser stroke crossed this frame (`app_eraser.rs`).
@@ -505,6 +537,11 @@ impl SlimphonicApp {
             .and_then(|idx| self.tracks.get(idx))
             .map(|c| c.route_targets.clone())
             .unwrap_or_default();
+        let routed_targets: std::collections::HashSet<RouteTarget> = self
+            .tracks
+            .iter()
+            .flat_map(|t| t.route_targets.iter().map(|e| e.target))
+            .collect();
         // Applied after the panel: add/remove/edit a connection or select a
         // track. The `f32` is the new edge's gain: `100.0` for a normal
         // route, `0.0` for "Sidechain to this track" (inaudible; the rope
@@ -530,6 +567,7 @@ impl SlimphonicApp {
             dragging_source_id,
             selected_source_id,
             selected_edges,
+            routed_targets,
             new_connection,
             removed_connections,
             new_edge_gains,
@@ -912,7 +950,7 @@ impl SlimphonicApp {
                 let master_visual = if edge_idx.is_some() {
                     EndpointVisual::Knob
                 } else {
-                    EndpointVisual::EmptyCircle
+                    EndpointVisual::Plain
                 };
                 let editable = matches!(master_visual, EndpointVisual::Knob) && edge_idx.is_some();
                 let mut endpoint_value = edge_idx
@@ -926,7 +964,11 @@ impl SlimphonicApp {
                     &mut endpoint_value,
                     false,
                     false,
-                    master_visual,
+                    ConnectorLook {
+                        visual: master_visual,
+                        in_connected: frame.routed_targets.contains(&RouteTarget::Master),
+                        out_connected: false,
+                    },
                     egui::Color32::WHITE,
                 );
                 let endpoint_rect = pair.rect;
@@ -1015,14 +1057,35 @@ impl SlimphonicApp {
             .focus_track_idx()
             .and_then(|idx| self.tracks.get(idx))
             .map(|t| t.id);
-        let mut sources: Vec<(u64, Option<RouteTarget>, f32)> =
-            focus_id.map(|id| (id, None, 1.0)).into_iter().collect();
-        if let Some(new) = self.new_rope.filter(|n| Some(n.source_id) != focus_id) {
+        // (source, only this target, fade, width scale)
+        let mut sources: Vec<(u64, Option<RouteTarget>, f32, f32)> = focus_id
+            .map(|id| (id, None, 1.0, 1.0))
+            .into_iter()
+            .collect();
+        // The focus track's incoming ropes, thinner, landing on its IN.
+        if let Some(focus) = focus_id {
+            let into_focus = RouteTarget::Track(focus);
+            for t in self.tracks.iter().filter(|t| t.id != focus) {
+                if t.route_targets.iter().any(|e| e.target == into_focus) {
+                    sources.push((t.id, Some(into_focus), 1.0, INCOMING_ROPE_WIDTH_SCALE));
+                }
+            }
+        }
+        let incoming_new = |n: &crate::NewRope| Some(n.target) == focus_id.map(RouteTarget::Track);
+        if let Some(new) = self
+            .new_rope
+            .filter(|n| Some(n.source_id) != focus_id && !incoming_new(n))
+        {
             let over = ((now - new.since - NEW_ROPE_SHOW_SECS) / NEW_ROPE_FADE_SECS) as f32;
-            sources.push((new.source_id, Some(new.target), 1.0 - over.clamp(0.0, 1.0)));
+            sources.push((
+                new.source_id,
+                Some(new.target),
+                1.0 - over.clamp(0.0, 1.0),
+                1.0,
+            ));
         }
         let mut any_rope_drawn = false;
-        for (source_id, only, fade) in sources {
+        for (source_id, only, fade, width_scale) in sources {
             let Some(track) = self.tracks.iter().find(|t| t.id == source_id) else {
                 continue;
             };
@@ -1071,7 +1134,15 @@ impl SlimphonicApp {
                         base_color
                     }
                     .gamma_multiply(fade);
-                    let belly = draw_rope(&rope_painter, from, to, color, pluck_offset, fade);
+                    let belly = draw_rope(
+                        &rope_painter,
+                        from,
+                        to,
+                        color,
+                        pluck_offset,
+                        fade,
+                        width_scale,
+                    );
 
                     // The eraser (a right-click is a stroke of length zero):
                     // the cable goes where the stroke crosses it.
@@ -1154,7 +1225,7 @@ impl SlimphonicApp {
                     - self.drag_cable_velocity * DRAG_CABLE_DAMPING;
                 self.drag_cable_velocity += accel * dt;
                 *visual_pos += self.drag_cable_velocity * dt;
-                draw_rope(&rope_painter, from, *visual_pos, color, 0.0, 1.0);
+                draw_rope(&rope_painter, from, *visual_pos, color, 0.0, 1.0, 1.0);
                 ctx.request_repaint();
             }
         } else if self.drag_cable_visual_pos.is_some() {
@@ -1194,7 +1265,7 @@ fn draw_mixer_row(
         return rect;
     }
     let strip_height = standard_height.min(rect.height());
-    let is_selected_sender = already_selected && !track.route_targets.is_empty();
+    let out_connected = !track.route_targets.is_empty();
     // A receiving endpoint reflects only the selected
     // track's edge into it; other connections have no
     // rope drawn and read as empty.
@@ -1206,10 +1277,8 @@ fn draw_mixer_row(
     // a new cable could never start from it.
     let visual = if !already_selected && edge_idx.is_some() {
         EndpointVisual::Knob
-    } else if is_selected_sender {
-        EndpointVisual::SendDot
     } else {
-        EndpointVisual::EmptyCircle
+        EndpointVisual::Plain
     };
     let editable = matches!(visual, EndpointVisual::Knob) && edge_idx.is_some();
     let mut endpoint_value = edge_idx
@@ -1281,7 +1350,11 @@ fn draw_mixer_row(
             &mut endpoint_value,
             already_pulling,
             true,
-            visual,
+            ConnectorLook {
+                visual,
+                in_connected: frame.routed_targets.contains(&RouteTarget::Track(track.id)),
+                out_connected,
+            },
             track_color(track),
         );
         let pulling_cable = pair.pulling_cable;
@@ -1332,7 +1405,7 @@ fn draw_mixer_row(
 
     // Right-click an empty connector on another track.
     if !already_selected
-        && matches!(visual, EndpointVisual::EmptyCircle)
+        && visual == EndpointVisual::Plain
         && connector_route_menu(
             ui,
             frame,
@@ -1712,6 +1785,57 @@ mod endpoint_click_tests {
         );
         app.undo();
         assert_eq!(master_edge(&app, a), Some(100.0), "undo brings it back");
+    }
+
+    /// The eraser works on a selected track's incoming rope like an outgoing one.
+    #[test]
+    fn an_incoming_rope_can_be_erased() {
+        let ctx = crate::fonts::context();
+        let mut app = SlimphonicApp::new(ctx.clone(), None, None);
+        let _a = app.add_track(InstrumentKind::Bus);
+        let b = app.add_track(InstrumentKind::Bus);
+        let c = app.add_track(InstrumentKind::Bus);
+        let (b_id, c_id) = (app.tracks[b].id, app.tracks[c].id);
+        for track in &mut app.tracks {
+            track.route_targets.clear();
+        }
+        app.tracks[c].route_targets.push(RouteEdge {
+            target: RouteTarget::Track(b_id),
+            gain: 100.0,
+        });
+        app.select_track(b);
+        frame(&mut app, &ctx, Vec::new());
+        frame(&mut app, &ctx, Vec::new());
+        let probe = ctx
+            .data(|d| {
+                d.get_temp::<std::collections::HashMap<u64, ConnectorPos>>(egui::Id::new(
+                    ENDPOINT_PROBE_ID,
+                ))
+            })
+            .expect("the endpoints were drawn");
+        let from = probe[&c_id].output.expect("C's OUT");
+        let to = probe[&b_id].input;
+        let depth = app.app_undo_stack.len();
+        let belly = sample_cubic_bezier(rope_bezier(from, to, 0.0), 2)[1];
+        let (start, end) = (belly - egui::vec2(40.0, 0.0), belly + egui::vec2(40.0, 0.0));
+        let press = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Secondary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(
+            &mut app,
+            &ctx,
+            vec![egui::Event::PointerMoved(start), press(start, true)],
+        );
+        frame(&mut app, &ctx, vec![egui::Event::PointerMoved(end)]);
+        frame(&mut app, &ctx, vec![press(end, false)]);
+        frame(&mut app, &ctx, Vec::new());
+        assert!(app.tracks[c].route_targets.is_empty(), "the cable went");
+        assert_eq!(app.app_undo_stack.len(), depth + 1, "one undo step");
+        app.undo();
+        assert_eq!(app.tracks[c].route_targets.len(), 1, "undo brings it back");
     }
 
     /// The track connector's menu is the same shared code.
@@ -2346,7 +2470,7 @@ mod knob_gesture_tests {
     }
 
     #[test]
-    fn a_drag_on_an_in_with_a_gain_arc_turns_the_gain_and_pulls_no_cable() {
+    fn a_drag_on_an_in_with_a_needle_turns_the_gain_and_pulls_no_cable() {
         let (ctx, mut app) = routed_rig(&[(0, 1, 50.0)]);
         let from = endpoint_of(&ctx, app.tracks[1].id).input;
         let to = row_of(&ctx, app.tracks[2].id).center();
@@ -2365,7 +2489,156 @@ mod knob_gesture_tests {
         drag_between(&mut app, &ctx, from, to);
         let (b, c) = (app.tracks[1].id, app.tracks[2].id);
         assert!(app.routes_between(b, RouteTarget::Track(c)));
-        assert_eq!(app.tracks[0].route_targets[0].gain, 50.0, "the arc stayed");
+        assert_eq!(
+            app.tracks[0].route_targets[0].gain, 50.0,
+            "the needle stayed"
+        );
+    }
+
+    /// Every shape painted in one frame, groups flattened.
+    fn shapes_of(app: &mut SlimphonicApp, ctx: &egui::Context) -> Vec<egui::Shape> {
+        fn flatten(shape: egui::Shape, out: &mut Vec<egui::Shape>) {
+            match shape {
+                egui::Shape::Vec(inner) => inner.into_iter().for_each(|s| flatten(s, out)),
+                other => out.push(other),
+            }
+        }
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1400.0, 800.0),
+            )),
+            ..Default::default()
+        };
+        let output = ctx.run(input, |ctx| app.draw_mixer(ctx));
+        let mut shapes = Vec::new();
+        for clipped in output.shapes {
+            flatten(clipped.shape, &mut shapes);
+        }
+        shapes
+    }
+
+    /// The line segments painted inside the connector circle at `centre`: a chevron is
+    /// two, a needle one.
+    fn lines_in_circle(shapes: &[egui::Shape], centre: egui::Pos2) -> usize {
+        let inside = |p: egui::Pos2| p.distance(centre) <= CONNECTOR_DIAMETER / 2.0;
+        shapes
+            .iter()
+            .filter(|s| match s {
+                egui::Shape::LineSegment { points, .. } => points.iter().all(|&p| inside(p)),
+                _ => false,
+            })
+            .count()
+    }
+
+    #[test]
+    fn the_in_look_follows_what_is_connected() {
+        use EndpointVisual::{Knob, Plain};
+        assert_eq!(in_look(false, Plain), InLook::Chevron);
+        assert_eq!(in_look(true, Plain), InLook::Plain);
+        assert_eq!(in_look(true, Knob), InLook::Needle);
+    }
+
+    #[test]
+    fn an_unconnected_in_shows_its_chevron_and_a_connected_one_does_not() {
+        let (ctx, mut app) = routed_rig(&[(0, 1, 50.0)]);
+        let free = endpoint_of(&ctx, app.tracks[2].id).input;
+        let connected_plain = endpoint_of(&ctx, app.tracks[0].id).input;
+        let shapes = shapes_of(&mut app, &ctx);
+        assert_eq!(lines_in_circle(&shapes, free), 2, "unconnected: a chevron");
+        // Track 0 is the focus and nothing routes into it: still a chevron.
+        assert_eq!(lines_in_circle(&shapes, connected_plain), 2);
+        // Now route 2 into 0: its IN is connected, and the focus row never has a needle.
+        let target = RouteTarget::Track(app.tracks[0].id);
+        app.tracks[2].route_targets.push(RouteEdge {
+            target,
+            gain: 100.0,
+        });
+        let shapes = shapes_of(&mut app, &ctx);
+        assert_eq!(
+            lines_in_circle(&shapes, connected_plain),
+            0,
+            "connected: plain"
+        );
+    }
+
+    #[test]
+    fn the_selected_track_in_shows_no_needle() {
+        let (ctx, mut app) = routed_rig(&[(0, 1, 50.0)]);
+        let receiving = endpoint_of(&ctx, app.tracks[1].id).input;
+        let shapes = shapes_of(&mut app, &ctx);
+        assert_eq!(
+            lines_in_circle(&shapes, receiving),
+            1,
+            "the receiver: a needle"
+        );
+        app.select_track(1);
+        let shapes = shapes_of(&mut app, &ctx);
+        let receiving = endpoint_of(&ctx, app.tracks[1].id).input;
+        assert_eq!(
+            lines_in_circle(&shapes, receiving),
+            0,
+            "the focus: no needle"
+        );
+    }
+
+    #[test]
+    fn no_connector_draws_an_arc() {
+        let (ctx, mut app) = routed_rig(&[(0, 1, 50.0), (2, 1, 100.0)]);
+        let centres: Vec<egui::Pos2> = (0..3)
+            .flat_map(|i| {
+                let p = endpoint_of(&ctx, app.tracks[i].id);
+                [Some(p.input), p.output]
+            })
+            .flatten()
+            .collect();
+        let shapes = shapes_of(&mut app, &ctx);
+        let near = |p: &egui::Pos2| centres.iter().any(|c| c.distance(*p) <= CONNECTOR_DIAMETER);
+        assert!(!shapes.iter().any(|s| match s {
+            egui::Shape::Path(path) => path.points.iter().any(near),
+            _ => false,
+        }));
+    }
+
+    #[test]
+    fn a_selected_track_draws_its_incoming_ropes_thinner() {
+        let (ctx, mut app) = routed_rig(&[(0, 1, 50.0), (2, 1, 100.0)]);
+        app.select_track(1);
+        let plugs = rope_plug_radii(&mut app, &ctx);
+        let to = endpoint_of(&ctx, app.tracks[1].id).input;
+        let at_in: Vec<f32> = plugs
+            .iter()
+            .filter(|(c, _)| c.distance(to) < 0.5)
+            .map(|(_, r)| *r)
+            .collect();
+        assert_eq!(at_in.len(), 2, "two ropes land on the selected IN");
+        let full = KNOB_SIZE * 0.12;
+        assert!(at_in
+            .iter()
+            .all(|&r| (r - full * INCOMING_ROPE_WIDTH_SCALE).abs() < 1e-4));
+
+        let pts = rope_bezier(egui::pos2(0.0, 0.0), egui::pos2(0.0, 100.0), 0.0);
+        let spread = |scale| {
+            let mesh = tapered_ribbon_mesh(pts, egui::Color32::WHITE, scale);
+            (mesh.vertices[0].pos - mesh.vertices[1].pos).length()
+        };
+        assert!(
+            (spread(INCOMING_ROPE_WIDTH_SCALE) - spread(1.0) * INCOMING_ROPE_WIDTH_SCALE).abs()
+                < 1e-4
+        );
+    }
+
+    /// Centre and radius of every white plug nub painted in one frame.
+    fn rope_plug_radii(app: &mut SlimphonicApp, ctx: &egui::Context) -> Vec<(egui::Pos2, f32)> {
+        shapes_of(app, ctx)
+            .into_iter()
+            .filter_map(|s| match s {
+                egui::Shape::Circle(c) if c.fill == egui::Color32::WHITE => {
+                    Some((c.center, c.radius))
+                }
+                _ => None,
+            })
+            .collect()
     }
 
     #[test]

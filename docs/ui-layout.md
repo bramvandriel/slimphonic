@@ -240,10 +240,14 @@ conversation, not ad hoc descriptions like "the left panel":
   volume knobs, an IN/OUT connector pair (two stacked circles as tall as the
   knobs; ropes run from a source's OUT to a target's IN, Master has IN only;
   a drag from either circle pulls a cable from OUT past 16 px, except a drag
-  that starts on an IN showing the focus track's gain arc, which edits that
+  that starts on an IN showing the focus track's gain needle, which edits that
   gain and never pulls) for cable-based routing to Master or
-  a bus, and (per `plans/D.Automation.md` section 5) a ring around a
-  knob currently targeted by an Automation track.
+  a bus. IN shows "<" only while nothing is connected to it and is a plain circle
+  once connected; OUT is filled in the track colour while it has ropes; no connector
+  has an arc. A selected track also draws its incoming ropes, thinner
+  (`INCOMING_ROPE_WIDTH_SCALE`), landing on its IN.
+  A knob currently targeted by an Automation track has a ring around it
+  (`plans/D.Automation.md` section 5).
 - **Filters & Effects** (`TopBottomPanel::bottom`, id `"bottom_panel"`,
   `ui/effects_ui.rs`) — a plain click on its bare background switches the
   Browser to Effects (as an empty lane click goes to Clips and the empty
