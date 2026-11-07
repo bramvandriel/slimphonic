@@ -1,0 +1,188 @@
+# Audio engine: the engine, the clip player and the frozen player in full
+
+Moved from `src/audio/CLAUDE.md` so it does not load with every audio file. Read the section for
+the code you are changing before you change it. The real-time rules stay in `src/audio/CLAUDE.md`
+and hold for all of this.
+
+## The engine
+
+**Audio engine** (`audio.rs`) — runs on the backend's callback
+thread: `EngineProcess` is the `audio_backend::Process` every stream
+calls once per block, `mix_callback` per sub-block of at most
+`MAX_BLOCK_FRAMES`. The engine never names a platform API; a stream
+reports xruns and errors through `StreamEvents` (the
+dropout counters), and stamps every block on the engine's monotonic
+`FrameClock` (blocks and frames, kept across stream rebuilds; its
+block count is the watchdog's heartbeat). Each block also records
+when its first frame is heard (`FrameTiming`, from the callback time
+and reported output latency) and, per rendered block, its output
+frame and song position plus where playback last started and
+stopped (`take_timing::TransportStampCell`, a seqlock of plain
+atomics): what frame-exact takes are resolved from. Real-time-safety
+rules: those under "Real-time rules" above, plus these engine-only ones:
+
+- **The capture queue.** `drain_live_events` pushes a `CapturedEvent` for every live event
+  whose `LiveSource` is recordable, at the moment it is delivered to the instrument, dated
+  by `BlockCapture::beat_at` (across a mid-block wrap too) into one engine-wide
+  `rt_handoff::BoundedMpsc` (`live_events::CaptureQueue`). The push allocates nothing and
+  never waits: a full queue drops the event and counts `midi_capture_dropped`. The GUI
+  drains it once a frame (`drain_captured`). Each block's stamp carries `block_start_ns`
+  and the previous block's, so `TransportStampCell::beat_at_ns` can date an arrival that
+  falls before an unseen wrap.
+
+- **The loop wraps to a range, at its exact frame.** The GUI pushes
+  the song end (`set_song_end_beats`) and the loop range
+  (`set_loop_range`: both ends packed in one `AtomicU64`,
+  `schedule::AtomicLoopRange`, so no torn pair; `(0, song_end)`
+  without a range) every frame. One pure function, `schedule::
+  wrap_plan`, decides each block: a pass ends at the range end while
+  the audio-thread latch `RoutingScratch::wrap_to_range` is set, else
+  at the song end, and every wrap lands on the range start and sets
+  the latch. The latch is re-decided from the playhead (`pos < end`)
+  only on a seek, a fresh Play, a range change and when recording
+  stops, never per block: a block ending exactly on the range end (or
+  a tempo rescale rounding onto it) would otherwise play on to the
+  song end. A range that is NaN, negative, empty or shorter than the
+  block in samples is ignored (`LoopSamples::resolve`). After a wrap
+  the scheduler chases notes and sample clips that span the range
+  start (`schedule_block`). While an audio take runs, or a MIDI take that
+  began outside the loop range, the transport never wraps (`set_take_flags(audio, midi)`,
+  `schedule::no_wrap(audio, midi, started_in_range)`, `started_in_range` needing a real
+  range); a MIDI take that began inside it overdubs and the loop keeps wrapping.
+  Plugins get the cycle this block plays (`TransportInfo::
+  loop_start_beats`/`loop_end_beats`: the range, or its start to the
+  song end past it), reported inactive while the transport does not wrap
+  (`TransportInfo::no_wrap` clears `looping`: CLAP `IS_LOOP_ACTIVE` off; VST3 `kCycleValid`
+  without `kCycleActive`).
+  MIDI clock out relocates to the range start at a wrap, and the
+  metronome clicks the song's beat units on each side of a wrap.
+  `stop_at_loop_end` (`set_stop_at_loop_end`, a plain `AtomicBool`, read
+  Relaxed once per block, only where a wrap is due) turns that wrap into a
+  stop: the playhead parks on the range end and `playing` clears. Clip play
+  sets it when its range leaves the audible window; a block crossing the
+  end plays up to one block past it. No allocation, no lock.
+- **Render mode** (`audio/render.rs`, Export): `AudioEngine::
+  begin_render(RenderJob)` drops the device stream, sets
+  `EngineShared::render` (`RenderMode`, off for playback) and runs a fresh
+  `EngineProcess` on an `OfflineStream` at the project rate and the
+  playback block size. While it is on, `mix_callback` never wraps (as
+  during a take, but plugins see neither recording nor a cycle: loop
+  beats 0), mixes no preview or metronome, sends no MIDI clock, drops
+  live events and live input (drained, never heard) and reports no CPU
+  load; at the stop beat (the range end, `render::stop_offset` per block)
+  `schedule_block` schedules up to it and ends every clip note on that
+  frame, nothing starts after, and automation holds; `playing` stays on
+  so tails ring out and no plugin sees a transport change. The first
+  block runs stopped and is thrown away (the Stop reset and the panic
+  land there), so a render equals Play from a Stop at the range start,
+  bit for bit; `begin_render` also empties the compensation delays. The
+  sink drops the first `master_path_latency + master chain latency`
+  frames (both read after the first playing block; `master_path_latency`
+  is what `compute_latency_compensation_into` returns, stored per block),
+  writes the range and the tail (`TailMode`) to a temporary float WAV,
+  and watches the cancel flag. Stems ride the same pass: `render_tracks`
+  copies each stem track's post-fader block, after its compensation
+  delay, into a preallocated `StemTaps` buffer (in `RenderMode`, the
+  callback only `try_lock`s it); the sink writes one temp file per stem,
+  trimmed by `master_path_latency` alone, and the ring-out ends only when
+  the master and every stem are quiet. `poll_render` (GUI, per frame) finishes:
+  the render thread joined, render mode off, the transport stopped where
+  it was with every plugin reset, the device stream rebuilt, the dropout
+  counters' growth reported. Meanwhile the transport commands are
+  ignored, stream rebuilds refused, the watchdog stands aside,
+  `is_playing` reads false and `playhead_beats` the return position, and
+  `output_timing` isn't fed the render's synthetic times.
+- Owns the master mix, per-track routing graph (any track can route
+  to any other, 1-to-N fan-out — resolved as a topological sort each
+  block, see `plan_routing`'s own comment on why; plugin delay
+  compensation delays a track feeding a Bus or Group to that sum's
+  latest input, and the tracks going to Master to the latest path
+  there, `compute_latency_compensation_into`), transport, and the
+  oversampled hard-clip on the master bus (`oversampling.rs` — clips
+  at a higher rate than the output, then filters back down, so the
+  clip's own harmonics don't fold back as aliasing; every block, clipping
+  or not, leaves it `oversampling::latency_frames` late: 7, 11, 13 frames at
+  2x, 4x, 8x, which Export's trim includes). The output stream
+  is 32-bit float, so there is no master-bus dither.
+- A slot behind latency sees the song position its audio carries: the
+  chain gets the input's lateness (instrument + `incoming_max_latency` +
+  sidechain wait) and shifts the transport per slot
+  (`TransportInfo::delayed`, also the automation read for a slot's
+  parameter). A sidechain tap is as late as its source's effective
+  latency; the consumer's input waits for a slower source
+  (`sidechain_wait`, a real latency of that track), a faster one is
+  delayed per slot (`stereo_delay.rs`). Master never waits; a late source
+  there is counted (`sidechain_misaligned_blocks`).
+
+- **The note log** (`TrackHandle::note_out`, `note_log.rs`). While an effect
+  takes a track as its MIDI source (`note_listeners`, kept by the GUI) the
+  track's notes go through `RecordingSink`, a decorator implementing
+  `Instrument`, so `schedule_block`, `drain_live_events` and
+  `sweep_note_offs` kept their signatures; it forwards to the real
+  instrument and appends to a preallocated `Mutex<Vec<TapEvent>>`
+  (`NOTE_OUT_CAPACITY` 2048), cleared at the start of the track's render
+  (also when muted) and sorted by offset (insertion sort, no allocation).
+  An empty instrument slot, or a missed instrument lock, still logs the
+  song's clip notes through no instrument (live keys stay queued); an
+  unlistened track writes nothing. A receiving slot copies the log
+  (`copy_note_log`, `try_lock`, only from a track that routes to the slot's
+  owner, is not muted and is listened to) into its `NoteInput`, which
+  delays it by `slot_late`; a full log or queue drops and counts
+  `midi_events_dropped` (also on the `[smoke]` line). **One admission rule
+  for every queue that carries notes** (`note_input::admit`; the live ring,
+  a CLAP/VST3 instrument's pending list, the log, the delay queue): an event
+  has a class, `Release` (note-off, sustain off, all-notes-off: taken while
+  the queue holds fewer than `cap + HELD_NOTE_SLOTS`), `Note` (below `cap`)
+  or `Expression` (bends, pressure, CCs, curve points: below `cap -
+  NOTE_RESERVE`, 256), so expression traffic never costs a note and a
+  note-off always fits. Each queue is allocated at `cap + HELD_NOTE_SLOTS`
+  (`NOTE_LOG_ROOM` for the log and its copies) so a release never grows
+  anything; `cap` is the named constant, never `Vec::capacity()`. No allocation, no
+  blocking lock; `logging_a_block_allocates_nothing` and
+  `delivering_notes_to_a_slot_allocates_nothing` hold it.
+
+## The clip player (`audio/clip_player.rs`)
+
+A Sample or Recording track has no instrument: the engine plays its clips
+itself. The GUI resolves them with `clip_mix::resolve_track` (the one rule the
+Tracks lane draws from too), pairs each with its decoded buffer and publishes a
+`ClipSchedule` on `TrackHandle::clip_schedule`; the audio thread only plays it.
+
+- **Beats in the schedule, frames per block.** Positions are beats and frames; a
+  schedule carries the `map_generation` it was resolved with. When that is the installed
+  map's, the frames are played; otherwise each block converts the beats of the clips near
+  the run through the installed map, so a tempo change is heard in the next block.
+  The trim offset and fade lengths are fixed in frames until the GUI republishes.
+- **The wrap split is shared.** `wrap_split::for_each_run` cuts a block at the
+  loop wrap into runs of consecutive song frames; the clip player and the frozen
+  player both play per run, from song time, never from `playhead_samples`.
+- **Top-down weights.** Active clips are walked topmost first: `w = g * R`, then
+  `R *= complement(g)` (`ResolvedClip::envelope_in`, `complement_in`; the law is
+  tagged per crossfade by `resolve_clips`). A block is split into runs where no
+  clip is in a fade, declick or ramp, so a run is a copy times a constant per
+  clip, and a clip in its body ends the walk. Only fade runs evaluate curves.
+- **The discontinuity ramp.** After a start, seek, loop wrap or tempo rescale
+  the output ramps in over 3 ms. Its state is two atomics on the `TrackHandle`,
+  counted in frames, so a render and a playback give the same samples at any
+  block size. The edge declick is a separate project switch; this ramp is not.
+- **Where it runs.** In `render_track`, after the track's instrument slot and
+  before the live external input; it adds into the track's scratch. A frozen
+  track skips it (`stand_down`), as does a stopped transport. No allocation, no
+  lock; at most `MAX_ACTIVE` (64) clips sound in a block, the topmost win.
+- **Decoding** is the GUI's: `app_clip_audio.rs` decodes each placed sample on a
+  worker into `decoded_audio::DecodedAudioCache`, shared with freeze, at the
+  device rate. A clip without its buffer yet is silent.
+
+## The frozen player (`audio/frozen.rs`)
+
+A frozen track plays a rendered buffer (device rate, interleaved stereo, frame 0
+at song sample `start_sample`) instead of its plugins. `render_track` calls
+`FrozenAudio::copy_block` at the buffer's tap: `Dry` replaces the instrument,
+`Wet` replaces the instrument and the effect chain too (what routes into a wet
+track is not folded in). Latency is 0 for what the file replaces
+(`own_latency`, `incoming_max_latency`). The loop wrap is `wrap_split`'s. The
+render that makes the buffer is `track_render.rs`: an ordinary offline render
+with no master and `Dry`/`Wet` stems, each tap trimmed by its own lateness, then
+cropped to its audible stretch on beat lines. Session side (menus, the modal
+render, stale marking, the `frozen/` files): `docs/session-model.md`,
+`app_freeze.rs`.

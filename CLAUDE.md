@@ -26,6 +26,9 @@ one area file your files belong to; do not read the rest of `docs/`.
 
 - `docs/guards.md` — every audit test and ritual check that can fail a change: what trips it,
   how to satisfy it. Read before the first build.
+- `docs/ui-layout.md` — every Tracks, Mixer, Browser and panel behaviour in full (`src/ui/CLAUDE.md`
+  points here); `docs/audio-engine.md` — the engine, clip player and frozen player in full
+  (`src/audio/CLAUDE.md` points here). A subagent reads the entry for what it is changing.
 - `docs/recipes.md` — "how do I ..." one-liners naming the function or file (test fixtures,
   warnings, held notes, rebuilding a `.clap`).
 - `docs/code-map.md` — every file directly in `src/` (which loads no nested
@@ -192,7 +195,7 @@ why: `docs/session-model.md`).
 
 Five-region `eframe` layout. These are the agreed names for each region;
 use them in code comments, commit messages and conversation, never ad hoc
-descriptions like "the left panel". Each region in full: `src/ui/CLAUDE.md`.
+descriptions like "the left panel". Each region in full: `docs/ui-layout.md`.
 
 - **Top menu** (`ui/top_bar.rs`) — full width: transport, tempo, time
   signature, project name, the **Audio** settings popup.
