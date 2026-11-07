@@ -110,6 +110,10 @@ struct SettingsFile {
     /// The Export dialog's remembered choices.
     #[serde(default)]
     export: ExportSettings,
+    /// Each input source's gain in dB relative to its neutral point, keyed by the source's
+    /// description (the text every audio backend shares), re-applied at every connect.
+    #[serde(default)]
+    input_gains: std::collections::BTreeMap<String, f32>,
 }
 
 /// Whether the mixer may render independent tracks on several cores.
@@ -170,6 +174,24 @@ pub(crate) fn save_threads(threads: Threads) -> Result<(), String> {
         return Ok(());
     };
     file.threads = Some(threads.id().to_string());
+    write_settings_file(&file)
+}
+
+/// The gain (dB over the source's neutral point) remembered for the source described as
+/// `description`.
+pub(crate) fn load_input_gain(description: &str) -> Option<f32> {
+    read_settings_or_default()
+        .input_gains
+        .get(description)
+        .copied()
+}
+
+/// Remembers `db` for the source described as `description`, leaving other settings untouched.
+pub(crate) fn save_input_gain(description: &str, db: f32) -> Result<(), String> {
+    let Some(mut file) = read_settings_for_update(WriteKind::User) else {
+        return Ok(());
+    };
+    file.input_gains.insert(description.to_string(), db);
     write_settings_file(&file)
 }
 
@@ -1246,6 +1268,19 @@ mod tests {
             save_threads(Threads::Off).unwrap();
             assert_eq!(load_threads(), Threads::Off);
             assert_eq!(Threads::from_id("nonsense"), Threads::Auto);
+        });
+    }
+
+    #[test]
+    fn input_gain_round_trips_per_source() {
+        with_temp_config_home(|| {
+            assert_eq!(load_input_gain("Internal Microphone"), None);
+            save_input_gain("Internal Microphone", 3.5).unwrap();
+            save_input_gain("MOTU M4", -6.0).unwrap();
+            save_threads(Threads::Off).unwrap();
+            assert_eq!(load_input_gain("Internal Microphone"), Some(3.5));
+            assert_eq!(load_input_gain("MOTU M4"), Some(-6.0));
+            assert_eq!(load_input_gain("Other"), None);
         });
     }
 

@@ -15,7 +15,7 @@ use eframe::egui;
 
 use super::widgets::picker_popup_with;
 use crate::app_inputs::TrackInputOffers;
-use crate::audio_input::{channel_picks, InputChannels, InputSource, InputSourceKind};
+use crate::audio_input::{channel_picks, InputChannels, InputSource, InputSourceKind, SourceGain};
 use crate::{truncate_label, ArmState, AudioInputBinding};
 
 /// Width of each of the dialog's two columns, same shape as
@@ -51,6 +51,8 @@ pub(crate) enum InputDialogAction {
     },
     Disconnect,
     SetArm(ArmState),
+    /// The Gain knob settled on this many dB over the source's neutral point.
+    SetGain(f32),
     RecordNow,
 }
 
@@ -121,6 +123,8 @@ pub(crate) struct InputDialogView<'a> {
     /// Every device pick already bound to some track (`bound_picks`).
     pub bound: &'a HashMap<(String, InputChannels), (u64, String)>,
     pub offers: &'a TrackInputOffers,
+    /// The bound source's system input gain as last read; `None` before the first read.
+    pub gain: Option<&'a Result<SourceGain, String>>,
 }
 
 /// The dialog: two even columns, same shape as `automation_targets_ui`'s
@@ -164,7 +168,7 @@ pub(crate) fn draw_input_dialog_popup(
                     egui::vec2(COLUMN_WIDTH, ui.available_height()),
                     egui::Layout::top_down(egui::Align::Min),
                     |ui| {
-                        if let Some(a) = draw_arm_column(ui, current) {
+                        if let Some(a) = draw_arm_column(ui, current, view.gain) {
                             action = Some(a);
                         }
                     },
@@ -188,6 +192,7 @@ fn draw_source_column(
         sources,
         bound,
         offers,
+        ..
     } = *view;
     let mut action = None;
     popup_title(ui, "Audio source (interface)");
@@ -355,8 +360,13 @@ fn arm_choices(ui: &mut egui::Ui, arm: ArmState) -> Option<ArmState> {
 fn draw_arm_column(
     ui: &mut egui::Ui,
     current: Option<&AudioInputBinding>,
+    gain: Option<&Result<SourceGain, String>>,
 ) -> Option<InputDialogAction> {
     let mut action = None;
+    if let Some(db) = draw_gain_row(ui, gain_row_state(current.is_some(), gain)) {
+        action = Some(InputDialogAction::SetGain(db));
+    }
+    ui.add_space(6.0);
     popup_title(ui, "Arm for recording");
     let connected = current.is_some();
     let arm = current.map(|c| c.arm).unwrap_or_default();
@@ -387,6 +397,89 @@ fn draw_arm_column(
         ui.weak("Connect a source first");
     }
     action
+}
+
+/// What the Gain row shows.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum GainRow {
+    /// A knob over `min..=max` at `db`.
+    Knob { db: f32, min: f32, max: f32 },
+    /// Nothing to turn, with the hover text saying why.
+    Off(&'static str),
+}
+
+/// The row's state from the binding and the last gain read.
+fn gain_row_state(connected: bool, gain: Option<&Result<SourceGain, String>>) -> GainRow {
+    match (connected, gain) {
+        (false, _) => GainRow::Off("Connect an input first"),
+        (true, Some(Ok(g))) => GainRow::Knob {
+            db: g.db.clamp(g.min_db, g.max_db),
+            min: g.min_db,
+            max: g.max_db,
+        },
+        (true, Some(Err(_))) => GainRow::Off("No input gain for this source"),
+        (true, None) => GainRow::Off("Reading the input gain…"),
+    }
+}
+
+const GAIN_HOVER: &str = "The system's input volume for this source, relative to the \
+    hardware's neutral point. 0 dB is the clean default; the system's own default is often \
+    much higher.";
+
+/// The Gain row: label and knob. `Some(db)` once a change settles (a drag's end, a reset, a
+/// typed value), so the system is asked once per gesture, not once per frame.
+fn draw_gain_row(ui: &mut egui::Ui, state: GainRow) -> Option<f32> {
+    use super::widgets::{knob_ui, KnobFormat, KnobSize};
+    let id = egui::Id::new("input_gain_knob");
+    let held_id = id.with("held");
+    let mut settled = None;
+    ui.horizontal(|ui| {
+        ui.label("Gain");
+        let (mut value, min, max, why) = match state {
+            GainRow::Knob { db, min, max } => (db, min, max, None),
+            GainRow::Off(why) => (0.0, -20.0, 30.0, Some(why)),
+        };
+        // A drag's running value lives here: the stored gain only changes once it settles.
+        let held: Option<f32> = ui.data(|d| d.get_temp(held_id));
+        if let Some(h) = held {
+            value = h;
+        }
+        let state = match why {
+            Some(_) => super::widgets::WidgetState::Inactive,
+            None => super::widgets::WidgetState::Active,
+        };
+        let response =
+            super::widgets::widget_state_scope_why(ui, state, why.unwrap_or_default(), |ui| {
+                knob_ui(
+                    ui,
+                    id,
+                    &mut value,
+                    min,
+                    max,
+                    KnobSize::M,
+                    0.0,
+                    KnobFormat::Raw {
+                        decimals: 1,
+                        suffix: " dB",
+                    },
+                    None,
+                    None,
+                )
+            });
+        if why.is_some() {
+            return;
+        }
+        if response.dragged() {
+            ui.data_mut(|d| d.insert_temp(held_id, value));
+        } else if let Some(h) = held {
+            ui.data_mut(|d| d.remove_temp::<f32>(held_id));
+            settled = Some(h);
+        } else if response.changed() {
+            settled = Some(value);
+        }
+        response.on_hover_text(GAIN_HOVER);
+    });
+    settled
 }
 
 /// The feedback-risk warning as a modal (`widgets::confirm_modal`).
@@ -556,6 +649,34 @@ mod tests {
                 "ConnectTrack { source_track_id: 7, channels: Stereo(0, 1) }",
                 "ConnectNewTrack { source_track_id: 9 }",
             ]
+        );
+    }
+
+    #[test]
+    fn the_gain_row_follows_the_connection_and_the_last_read() {
+        let gain = Ok(SourceGain {
+            db: 60.0,
+            min_db: -20.0,
+            max_db: 30.0,
+        });
+        assert!(matches!(
+            gain_row_state(false, Some(&gain)),
+            GainRow::Off(_)
+        ));
+        assert!(matches!(gain_row_state(true, None), GainRow::Off(_)));
+        let none = Err("no".to_string());
+        assert_eq!(
+            gain_row_state(true, Some(&none)),
+            GainRow::Off("No input gain for this source")
+        );
+        // A system volume above the offered range shows at the top of the knob.
+        assert_eq!(
+            gain_row_state(true, Some(&gain)),
+            GainRow::Knob {
+                db: 30.0,
+                min: -20.0,
+                max: 30.0
+            }
         );
     }
 }

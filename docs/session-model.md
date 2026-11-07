@@ -1273,7 +1273,9 @@ state the plugin takes wins over `params`, a refused one is a warning.
   `BackendSetting`; missing or unknown reads as Auto, the unknown one reported once) is the
   Audio popup's Backend row, read at start-up by `audio_backend::default_backend`;
   `SLIMPHONIC_BACKEND` wins over it, and a forced `jack` that cannot start is an error, never a
-  fallback. A saved input is `source_id` plus `source_name` (see `app_inputs.rs` above), so a
+  fallback. Its `input_gains` key maps a source's description to the input gain (dB over
+  the source's neutral point) re-applied at every connect (`load_input_gain`/`save_input_gain`).
+  A saved input is `source_id` plus `source_name` (see `app_inputs.rs` above), so a
   project finds its input again on the other backend)
 
 ## Testing

@@ -454,9 +454,21 @@ pub struct FakeInputBackend {
     opened: AtomicU64,
     /// Sources on the output's clock, with their input latency in frames.
     output_clock: Mutex<HashMap<String, u32>>,
+    /// The system input gain every source has (`None`: the backend has no gain).
+    system_gain: Mutex<Option<f32>>,
 }
 
 impl FakeInputBackend {
+    /// Gives every source a system input gain of `db` (`None` takes it away).
+    pub fn set_system_gain(&self, db: Option<f32>) {
+        *self.system_gain.lock_ignore_poison() = db;
+    }
+
+    /// The system input gain as it stands.
+    pub fn system_gain(&self) -> Option<f32> {
+        *self.system_gain.lock_ignore_poison()
+    }
+
     /// One interface per `(source id, channel count)`.
     pub fn new(sources: &[(&str, u8)]) -> Arc<Self> {
         Arc::new(Self {
@@ -476,6 +488,7 @@ impl FakeInputBackend {
             producers: Mutex::new(HashMap::new()),
             opened: AtomicU64::new(0),
             output_clock: Mutex::new(HashMap::new()),
+            system_gain: Mutex::new(None),
         })
     }
 
@@ -556,6 +569,25 @@ impl FakeInputBackend {
 impl AudioInputBackend for FakeInputBackend {
     fn list_sources(&self) -> Vec<InputSource> {
         self.sources.clone()
+    }
+
+    fn gain(&self, _source_id: &str) -> Result<crate::audio_input::SourceGain, String> {
+        self.system_gain()
+            .map(|db| crate::audio_input::SourceGain {
+                db,
+                min_db: -20.0,
+                max_db: 30.0,
+            })
+            .ok_or_else(|| "no input gain".to_string())
+    }
+
+    fn set_gain(&self, _source_id: &str, db: f32) -> Result<(), String> {
+        let mut gain = self.system_gain.lock_ignore_poison();
+        if gain.is_none() {
+            return Err("no input gain".to_string());
+        }
+        *gain = Some(db);
+        Ok(())
     }
 
     fn open(&self, pick: &InputPick, output_rate: u32) -> Result<Arc<dyn InputCapture>, String> {

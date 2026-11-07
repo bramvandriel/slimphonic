@@ -36,6 +36,8 @@ pub mod no_inputs;
 pub mod offline;
 #[cfg(target_os = "linux")]
 pub mod pulse_input;
+#[cfg(target_os = "linux")]
+pub(crate) mod pulse_volume;
 pub(crate) mod worker_context;
 #[cfg(all(test, target_os = "linux"))]
 pub(crate) use pulse_input::{record_read_stamps, ReadStamp};

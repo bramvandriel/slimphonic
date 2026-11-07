@@ -12,11 +12,12 @@ use std::sync::Arc;
 
 use crate::app_midi::make_unique_name;
 use crate::audio_input::track_feed::TrackFeed;
-use crate::audio_input::{
-    self, lost_ms, InputCapture, InputChannels, InputLosses, InputPick, InputSource,
-};
 #[cfg(test)]
-use crate::audio_input::{AudioInputBackend, InputSourceKind};
+use crate::audio_input::InputSourceKind;
+use crate::audio_input::{
+    self, lost_ms, AudioInputBackend, InputCapture, InputChannels, InputLosses, InputPick,
+    InputSource, SourceGain,
+};
 use crate::clock_drift::{relative_drift, DriftFit, RelativeDrift};
 use crate::routing_graph::would_create_cycle;
 use crate::take_drift::{self, DeviceTakeMap, DriftCorrection, TakeStopFrame};
@@ -145,8 +146,81 @@ pub(crate) struct PendingInputConnect {
     rx: Receiver<ConnectResult>,
 }
 
-/// An open's outcome, with the status line to show when the source was found by name.
-type ConnectResult = (Result<Arc<dyn InputCapture>, String>, Option<String>);
+/// An open's outcome, with the status line to show when the source was found by name and the
+/// id of the source the backend opened (the saved one, or the one found by name).
+type ConnectResult = (
+    Result<Arc<dyn InputCapture>, String>,
+    Option<String>,
+    String,
+);
+
+/// What a gain worker did to a source's system input volume, landing in `poll_pending_input_connects`.
+pub(crate) struct GainOutcome {
+    source_id: String,
+    /// The Status line to show, when the worker changed the volume.
+    status: Option<String>,
+    /// The gain as the system holds it after the worker's work.
+    gain: Result<SourceGain, String>,
+}
+
+/// A gain worker's job: the first part of a connect, or a change from the dialog's knob.
+enum GainJob {
+    /// Set a new source to 0 dB, or a known one back to what the user chose.
+    OnConnect,
+    Set(f32),
+}
+
+/// A gain this close to another is the same volume (the system rounds to its own steps).
+const GAIN_TOLERANCE_DB: f32 = 0.5;
+
+/// The worker's body: applies `job` through `backend` for the source described as
+/// `description`, and reads the gain back.
+fn run_gain_job(
+    backend: &dyn AudioInputBackend,
+    source_id: &str,
+    description: &str,
+    name: &str,
+    job: GainJob,
+) -> GainOutcome {
+    let mut status = None;
+    let outcome = |status, gain| GainOutcome {
+        source_id: source_id.to_string(),
+        status,
+        gain,
+    };
+    let current = match backend.gain(source_id) {
+        Ok(gain) => gain,
+        // No gain on this source (a backend without one): nothing to say.
+        Err(e) => return outcome(None, Err(e)),
+    };
+    match job {
+        GainJob::OnConnect => match crate::settings::load_input_gain(description) {
+            None => {
+                if backend.set_gain(source_id, 0.0).is_ok() {
+                    let _ = crate::settings::save_input_gain(description, 0.0);
+                    if current.db.abs() >= GAIN_TOLERANCE_DB {
+                        status = Some(format!(
+                            "Input gain of {name} set to 0 dB (was {:+.0} dB, the system setting)",
+                            current.db
+                        ));
+                    }
+                }
+            }
+            Some(saved) if (saved - current.db).abs() >= GAIN_TOLERANCE_DB => {
+                if backend.set_gain(source_id, saved).is_ok() {
+                    status = Some(format!("Input gain of {name}: {saved:+.0} dB (remembered)"));
+                }
+            }
+            Some(_) => {}
+        },
+        GainJob::Set(db) => {
+            if backend.set_gain(source_id, db).is_ok() {
+                let _ = crate::settings::save_input_gain(description, db);
+            }
+        }
+    }
+    outcome(status, backend.gain(source_id))
+}
 
 /// The source of `sources` that a binding saved as `saved_id` (and `saved_name`, the source's
 /// own name when it was bound) means on another audio backend. A JACK id is
@@ -689,6 +763,7 @@ impl SlimphonicApp {
             .spawn(move || {
                 let mut result = backend.open(&pick, output_rate);
                 let mut note = None;
+                let mut opened_id = pick.source_id.clone();
                 if result.is_err() {
                     let sources = backend.list_sources();
                     if !sources.iter().any(|s| s.id == pick.source_id) {
@@ -703,6 +778,7 @@ impl SlimphonicApp {
                                 channels: pick.channels,
                             };
                             result = backend.open(&matched, output_rate);
+                            opened_id = matched.source_id.clone();
                             note = Some(match backend_name {
                                 Some(backend) => {
                                     format!("Input {} found on {backend}", found.display_name)
@@ -712,7 +788,7 @@ impl SlimphonicApp {
                         }
                     }
                 }
-                let _ = tx.send((result, note));
+                let _ = tx.send((result, note, opened_id));
             });
         match spawned {
             Ok(_) => self
@@ -727,12 +803,14 @@ impl SlimphonicApp {
     /// Drains any finished connect attempts (success or failure) into
     /// `TrackHandle::input`; called once per frame from `update()`.
     pub(crate) fn poll_pending_input_connects(&mut self) {
+        self.poll_gain_work();
         if self.pending_input_connects.is_empty() {
             return;
         }
         let mut landed = Vec::new();
+        let mut gain_jobs = Vec::new();
         for (i, pending) in self.pending_input_connects.iter().enumerate() {
-            if let Ok((result, note)) = pending.rx.try_recv() {
+            if let Ok((result, note, opened_id)) = pending.rx.try_recv() {
                 landed.push((i, pending.track_id));
                 let track = self.tracks.iter_mut().find(|t| t.id == pending.track_id);
                 match (track, result) {
@@ -740,6 +818,12 @@ impl SlimphonicApp {
                         track.track.set_input(Some(capture));
                         self.status_message =
                             Some(note.unwrap_or_else(|| format!("{} connected", track.name)));
+                        if let Some(InputOrigin::Device { source_name, .. }) =
+                            track.audio_input.as_ref().map(|b| &b.origin)
+                        {
+                            let description = source_name.clone().unwrap_or(opened_id.clone());
+                            gain_jobs.push((opened_id, description));
+                        }
                     }
                     (Some(track), Err(e)) => {
                         self.status_message = Some(format!("Couldn't connect {}: {e}", track.name));
@@ -751,6 +835,73 @@ impl SlimphonicApp {
         for (i, _) in landed.into_iter().rev() {
             self.pending_input_connects.remove(i);
         }
+        for (source_id, description) in gain_jobs {
+            self.spawn_gain_work(source_id, description, GainJob::OnConnect);
+        }
+    }
+
+    /// Runs `job` on a worker (the system round trip blocks); `poll_gain_work` lands it.
+    fn spawn_gain_work(&mut self, source_id: String, description: String, job: GainJob) {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let backend = self.input_backend();
+        let name = description.clone();
+        let spawned = std::thread::Builder::new()
+            .name("audio-input-gain".to_string())
+            .spawn(move || {
+                let _ = tx.send(run_gain_job(
+                    &*backend,
+                    &source_id,
+                    &description,
+                    &name,
+                    job,
+                ));
+            });
+        if spawned.is_ok() {
+            self.input_state.gain_work.push(rx);
+        }
+    }
+
+    /// Takes the finished gain workers' results: the dialog's value and the Status line.
+    fn poll_gain_work(&mut self) {
+        let mut landed = Vec::new();
+        self.input_state.gain_work.retain(|rx| match rx.try_recv() {
+            Ok(outcome) => {
+                landed.push(outcome);
+                false
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => true,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => false,
+        });
+        for outcome in landed {
+            if let Some(status) = outcome.status {
+                self.status_message = Some(status);
+            }
+            self.input_state
+                .gains
+                .insert(outcome.source_id, outcome.gain);
+        }
+    }
+
+    /// The dialog's knob moved: `db` over the neutral point for the source of track `track_idx`.
+    pub(crate) fn set_input_gain(&mut self, track_idx: usize, db: f32) {
+        let Some(InputOrigin::Device {
+            source_id,
+            source_name,
+            ..
+        }) = self
+            .tracks
+            .get(track_idx)
+            .and_then(|t| t.audio_input.as_ref())
+            .map(|b| b.origin.clone())
+        else {
+            return;
+        };
+        let description = source_name.unwrap_or_else(|| source_id.clone());
+        // The knob shows the new value while the worker runs.
+        if let Some(Ok(gain)) = self.input_state.gains.get_mut(&source_id) {
+            gain.db = db;
+        }
+        self.spawn_gain_work(source_id, description, GainJob::Set(db));
     }
 
     /// Disconnects `track_idx`'s input: clears both the model binding and

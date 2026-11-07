@@ -22,7 +22,7 @@ use pulse::stream::Direction;
 
 use crate::audio_input::{
     AudioInputBackend, DeviceProducer, DeviceRegistry, InputCapture, InputPick, InputSource,
-    InputSourceKind,
+    InputSourceKind, SourceGain,
 };
 
 /// How long `list_sources` waits for the context to connect, or for the
@@ -69,6 +69,14 @@ impl AudioInputBackend for PulseInputBackend {
             .tap(pick, output_rate, BLOCK_FRAMES, &mut |producer| {
                 open_device(&pick.source_id, pick.source_channels, output_rate, producer)
             })
+    }
+
+    fn gain(&self, source_id: &str) -> Result<SourceGain, String> {
+        super::pulse_volume::source_gain(source_id)
+    }
+
+    fn set_gain(&self, source_id: &str, db: f32) -> Result<(), String> {
+        super::pulse_volume::set_source_gain(source_id, db)
     }
 }
 
@@ -244,87 +252,88 @@ fn short_hardware_name(proplist: &pulse::proplist::Proplist) -> Option<String> {
         .or_else(|| get("alsa.card_name"))
 }
 
+/// Connects to the Pulse server just long enough to run `f` on the live context, then
+/// disconnects. `None` when no server answers in time (no autospawn: with no server, in CI
+/// or a bare session, this fails fast instead of starting a PulseAudio daemon).
+pub(super) fn with_pulse_context<T>(
+    client_name: &str,
+    f: impl FnOnce(&mut Mainloop, &mut Context) -> T,
+) -> Option<T> {
+    let mut mainloop = Mainloop::new()?;
+    let mut proplist = Proplist::new()?;
+    let _ = proplist.set_str(pulse::proplist::properties::APPLICATION_NAME, "Slimphonic");
+    let mut context = Context::new_with_proplist(&mainloop, client_name, &proplist)?;
+    context
+        .connect(None, ContextFlagSet::NOAUTOSPAWN, None)
+        .ok()?;
+
+    let deadline = Instant::now() + CONNECT_TIMEOUT;
+    loop {
+        match mainloop.iterate(false) {
+            IterateResult::Quit(_) | IterateResult::Err(_) => return None,
+            IterateResult::Success(_) => {}
+        }
+        match context.get_state() {
+            ContextState::Ready => break,
+            ContextState::Failed | ContextState::Terminated => return None,
+            _ => {}
+        }
+        if Instant::now() > deadline {
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    let result = f(&mut mainloop, &mut context);
+    context.disconnect();
+    drop(context);
+    Some(result)
+}
+
 /// Connects just long enough to list sources, then disconnects. Returns
 /// an empty list rather than blocking or panicking when no server
 /// answers in time -- exercised by `audio_input::tests::
 /// listing_sources_never_panics_or_hangs_without_a_server`, which runs
 /// in CI with no Pulse server present at all.
 fn list_sources_impl() -> Vec<InputSource> {
-    let Some(mut mainloop) = Mainloop::new() else {
-        return Vec::new();
-    };
-    let Some(mut proplist) = Proplist::new() else {
-        return Vec::new();
-    };
-    let _ = proplist.set_str(pulse::proplist::properties::APPLICATION_NAME, "Slimphonic");
-    let Some(mut context) = Context::new_with_proplist(&mainloop, "SlimphonicInputList", &proplist)
-    else {
-        return Vec::new();
-    };
-    // No autospawn: with no server (CI, a bare session) this must fail
-    // fast, not try to start a PulseAudio daemon.
-    if context
-        .connect(None, ContextFlagSet::NOAUTOSPAWN, None)
-        .is_err()
-    {
-        return Vec::new();
-    }
-
-    let deadline = Instant::now() + CONNECT_TIMEOUT;
-    loop {
-        match mainloop.iterate(false) {
-            IterateResult::Quit(_) | IterateResult::Err(_) => return Vec::new(),
-            IterateResult::Success(_) => {}
-        }
-        match context.get_state() {
-            ContextState::Ready => break,
-            ContextState::Failed | ContextState::Terminated => return Vec::new(),
-            _ => {}
-        }
-        if Instant::now() > deadline {
-            return Vec::new();
-        }
-        std::thread::sleep(Duration::from_millis(2));
-    }
-
-    // The default sink first: it is where this app's own output plays
-    // (cpal's ALSA "default" device), so its monitor is a feedback risk.
-    let default_sink: Rc<RefCell<Option<String>>> = Rc::new(RefCell::new(None));
-    let done = Rc::new(Cell::new(false));
-    let cb_default_sink = default_sink.clone();
-    let cb_done = done.clone();
-    let _op = context.introspect().get_server_info(move |info| {
-        *cb_default_sink.borrow_mut() = info.default_sink_name.as_ref().map(|n| n.to_string());
-        cb_done.set(true);
-    });
-    iterate_until(&mut mainloop, &done);
-    let default_sink = default_sink.borrow().clone();
-
-    let sources = Rc::new(RefCell::new(Vec::new()));
-    let done = Rc::new(Cell::new(false));
-    let cb_sources = sources.clone();
-    let cb_done = done.clone();
-    let _op = context
-        .introspect()
-        .get_source_info_list(move |result| match result {
-            ListResult::Item(info) => {
-                if let Some(source) = input_source_from(info, default_sink.as_deref()) {
-                    cb_sources.borrow_mut().push(source);
-                }
-            }
-            ListResult::End | ListResult::Error => cb_done.set(true),
+    with_pulse_context("SlimphonicInputList", |mainloop, context| {
+        // The default sink first: it is where this app's own output plays
+        // (cpal's ALSA "default" device), so its monitor is a feedback risk.
+        let default_sink: Rc<RefCell<Option<String>>> = Rc::new(RefCell::new(None));
+        let done = Rc::new(Cell::new(false));
+        let cb_default_sink = default_sink.clone();
+        let cb_done = done.clone();
+        let _op = context.introspect().get_server_info(move |info| {
+            *cb_default_sink.borrow_mut() = info.default_sink_name.as_ref().map(|n| n.to_string());
+            cb_done.set(true);
         });
-    iterate_until(&mut mainloop, &done);
+        iterate_until(mainloop, &done);
+        let default_sink = default_sink.borrow().clone();
 
-    context.disconnect();
-    drop(context);
-    Rc::try_unwrap(sources)
-        .map(|c| c.into_inner())
-        .unwrap_or_default()
+        let sources = Rc::new(RefCell::new(Vec::new()));
+        let done = Rc::new(Cell::new(false));
+        let cb_sources = sources.clone();
+        let cb_done = done.clone();
+        let _op = context
+            .introspect()
+            .get_source_info_list(move |result| match result {
+                ListResult::Item(info) => {
+                    if let Some(source) = input_source_from(info, default_sink.as_deref()) {
+                        cb_sources.borrow_mut().push(source);
+                    }
+                }
+                ListResult::End | ListResult::Error => cb_done.set(true),
+            });
+        iterate_until(mainloop, &done);
+
+        Rc::try_unwrap(sources)
+            .map(|c| c.into_inner())
+            .unwrap_or_default()
+    })
+    .unwrap_or_default()
 }
 
 /// Runs `mainloop` until `done` is set, or for at most [`CONNECT_TIMEOUT`].
-fn iterate_until(mainloop: &mut Mainloop, done: &Cell<bool>) {
+pub(super) fn iterate_until(mainloop: &mut Mainloop, done: &Cell<bool>) {
     let deadline = Instant::now() + CONNECT_TIMEOUT;
     while !done.get() {
         match mainloop.iterate(false) {

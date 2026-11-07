@@ -295,6 +295,15 @@ pub trait InputCapture: Send + Sync {
     }
 }
 
+/// A source's input gain as the system holds it: dB over the source's neutral point
+/// (`audio_backend::pulse_volume`), with the range the dialog offers.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SourceGain {
+    pub db: f32,
+    pub min_db: f32,
+    pub max_db: f32,
+}
+
 /// Discovers sources and opens a capture: what a backend hands out
 /// through `audio_backend::AudioBackend::inputs`.
 pub trait AudioInputBackend: Send + Sync {
@@ -304,6 +313,14 @@ pub trait AudioInputBackend: Send + Sync {
     /// or out), so the GUI lists again. Consumes the news.
     fn sources_changed(&self) -> bool {
         false
+    }
+    /// The system's input gain for `source_id`, blocking (call from a worker).
+    fn gain(&self, _source_id: &str) -> Result<SourceGain, String> {
+        Err("this backend has no input gain".to_string())
+    }
+    /// Sets the system's input gain for `source_id` to `db` over its neutral point, blocking.
+    fn set_gain(&self, _source_id: &str, _db: f32) -> Result<(), String> {
+        Err("this backend has no input gain".to_string())
     }
 }
 

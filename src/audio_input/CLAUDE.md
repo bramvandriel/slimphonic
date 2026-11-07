@@ -102,6 +102,19 @@ robustness".
   device not clearly drifting, at least 8 frames and a significant rate the
   same way, is cut exactly as before)
 
+## Input gain
+
+The system runs an internal microphone at 100 %, which can be +60 dB over its base volume
+(PipeWire's 0 dB), and a capture at that setting clips. So the first connect of a source sets
+its system volume to 0 dB (Status line says so), the Recording dialog's Gain knob (-20..+30 dB)
+changes it, and the value is kept per source description in `settings.json` (`input_gains`)
+and re-applied at every later connect. `AudioInputBackend::gain`/`set_gain` do it (Pulse by
+source name, JACK by finding the Pulse source with the client's description; both through
+`audio_backend/pulse_volume.rs`); the Pulse round trip blocks, so `app_inputs.rs` runs it on a
+worker (`spawn_gain_work`) and lands the result in `poll_pending_input_connects`. The live
+test is `pulse_volume::tests::live_internal_mic_gain_reads_and_restores`
+(`SLIMPHONIC_PULSE_LIVE=1`, ignored).
+
 ## Testing
 
 - Each concern keeps its tests beside it (`take_drift/tests.rs`, `clock_drift/live_tests.rs`, `take_writer*`); extend the one of the file you change.

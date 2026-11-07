@@ -25,9 +25,10 @@ use super::api::{
 use super::client::{Client, ClientKind};
 use super::ports::ListedPort;
 use super::stream::MAX_BLOCK_FRAMES;
+use crate::audio_backend::pulse_volume;
 use crate::audio_input::{
     AudioInputBackend, CaptureDevice, DeviceProducer, DeviceRegistry, InputCapture, InputPick,
-    InputSource, InputSourceKind,
+    InputSource, InputSourceKind, SourceGain,
 };
 use crate::lock::LockIgnorePoison;
 use crate::published::Published;
@@ -570,6 +571,23 @@ impl AudioInputBackend for JackInputBackend {
     fn sources_changed(&self) -> bool {
         self.inputs.sources_changed.swap(false, Ordering::Relaxed)
     }
+
+    fn gain(&self, source_id: &str) -> Result<SourceGain, String> {
+        pulse_source_of(source_id).and_then(|name| pulse_volume::source_gain(&name))
+    }
+
+    fn set_gain(&self, source_id: &str, db: f32) -> Result<(), String> {
+        pulse_source_of(source_id).and_then(|name| pulse_volume::set_source_gain(&name, db))
+    }
+}
+
+/// The Pulse source behind a JACK source id: PipeWire names the JACK client of a device by the
+/// Pulse source's description, so the client part of the port name finds it. Our own
+/// loopback client has no such source and so no gain.
+fn pulse_source_of(source_id: &str) -> Result<String, String> {
+    let client = source_id.split(':').next().unwrap_or(source_id);
+    pulse_volume::pulse_source_name_for_description(client)
+        .ok_or_else(|| format!("\"{client}\" has no system input volume"))
 }
 
 /// Keeps a device's feed published; dropped with the device's last tap, it takes the feed out

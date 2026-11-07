@@ -1467,4 +1467,68 @@ fn undo_of_a_rebind_restores_the_old_binding() {
     );
 }
 
+/// Polls until the gain worker started by the last connect has landed.
+fn settle_gain_work(rig: &mut Rig) {
+    for _ in 0..2500 {
+        rig.app.poll_pending_input_connects();
+        if rig.app.input_state.gain_work.is_empty() {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    panic!("the gain worker never finished");
+}
+
+#[test]
+fn a_first_connect_sets_the_gain_to_zero_and_remembers_it() {
+    crate::settings::with_temp_config_home(|| {
+        let mut rig = Rig::new("gainfirst", vec![mic()]);
+        rig.inputs.set_system_gain(Some(60.0));
+        rig.add_track("mic", 0);
+        settle_gain_work(&mut rig);
+        assert_eq!(rig.inputs.system_gain(), Some(0.0));
+        assert_eq!(crate::settings::load_input_gain("mic"), Some(0.0));
+        assert_eq!(
+            rig.app.status_message.as_deref(),
+            Some("Input gain of mic set to 0 dB (was +60 dB, the system setting)")
+        );
+        assert_eq!(
+            rig.app.input_state.gains["mic"].as_ref().map(|g| g.db),
+            Ok(0.0)
+        );
+    });
+}
+
+#[test]
+fn a_later_connect_reapplies_the_remembered_gain() {
+    crate::settings::with_temp_config_home(|| {
+        crate::settings::save_input_gain("mic", 3.0).unwrap();
+        let mut rig = Rig::new("gainlater", vec![mic()]);
+        rig.inputs.set_system_gain(Some(60.0));
+        rig.add_track("mic", 0);
+        settle_gain_work(&mut rig);
+        assert_eq!(rig.inputs.system_gain(), Some(3.0));
+        assert_eq!(
+            rig.app.status_message.as_deref(),
+            Some("Input gain of mic: +3 dB (remembered)")
+        );
+    });
+}
+
+#[test]
+fn a_source_without_gain_leaves_the_status_line_alone() {
+    crate::settings::with_temp_config_home(|| {
+        let mut rig = Rig::new("gainnone", vec![mic()]);
+        rig.add_track("mic", 0);
+        settle_gain_work(&mut rig);
+        assert!(!rig
+            .app
+            .status_message
+            .as_deref()
+            .is_some_and(|s| s.contains("Input gain")));
+        assert_eq!(crate::settings::load_input_gain("mic"), None);
+        assert!(rig.app.input_state.gains["mic"].is_err());
+    });
+}
+
 mod jack_live;

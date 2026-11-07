@@ -148,6 +148,8 @@ pub(super) struct TracksPaneActions {
     pub connect_new_rope_action: Option<(usize, u64)>,
     pub disconnect_input_for: Option<usize>,
     pub set_arm_action: Option<(usize, ArmState)>,
+    /// The input dialog's Gain knob settled: the Recording track and the dB.
+    pub set_input_gain: Option<(usize, f32)>,
     pub record_now_for: Option<usize>,
     /// "Record now" on an Instrument or Group track: its id.
     pub record_midi_now_for: Option<u64>,
@@ -306,6 +308,7 @@ impl SlimphonicApp {
             connect_new_rope_action,
             disconnect_input_for,
             set_arm_action,
+            set_input_gain,
             record_now_for,
             record_midi_now_for,
             refresh_sources_requested,
@@ -470,6 +473,9 @@ impl SlimphonicApp {
         }
         if let Some((idx, arm)) = set_arm_action {
             self.set_track_arm(idx, arm);
+        }
+        if let Some((idx, db)) = set_input_gain {
+            self.set_input_gain(idx, db);
         }
         if let Some(idx) = record_now_for {
             self.record_now(idx);

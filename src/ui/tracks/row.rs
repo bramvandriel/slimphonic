@@ -106,6 +106,8 @@ pub(super) struct RowCtx<'a> {
     /// Recent touches, newest first, unfiltered (the picker narrows them).
     pub recent_touch_targets: &'a [(parameters::ParameterId, String)],
     pub input_sources: &'a [InputSource],
+    /// The system input gain last read per source id (`app_inputs`).
+    pub input_gains: &'a HashMap<String, Result<crate::audio_input::SourceGain, String>>,
     pub bound_input_picks: &'a HashMap<(String, InputChannels), (u64, String)>,
     /// The input dialog's track offers, for the Recording tracks whose dialog is open.
     pub input_offers: &'a HashMap<u64, crate::app_inputs::TrackInputOffers>,

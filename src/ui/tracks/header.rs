@@ -930,6 +930,11 @@ fn draw_name_button(ui: &mut egui::Ui, i: usize, track: &mut Track, row: &mut Ro
                 sources: row.input_sources,
                 bound: row.bound_input_picks,
                 offers: row.input_offers.get(&track.id).unwrap_or(&no_offers),
+                gain: track
+                    .audio_input
+                    .as_ref()
+                    .and_then(|b| b.device_source_id())
+                    .and_then(|id| row.input_gains.get(id)),
             },
             track.id,
             track.audio_input.as_ref(),
@@ -956,6 +961,9 @@ fn draw_name_button(ui: &mut egui::Ui, i: usize, track: &mut Track, row: &mut Ro
             }
             Some(InputDialogAction::SetArm(arm)) => {
                 row.actions.set_arm_action = Some((i, arm));
+            }
+            Some(InputDialogAction::SetGain(db)) => {
+                row.actions.set_input_gain = Some((i, db));
             }
             Some(InputDialogAction::RecordNow) => {
                 row.actions.record_now_for = Some(i);
