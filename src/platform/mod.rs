@@ -5,6 +5,7 @@
 pub(crate) mod clock;
 pub(crate) mod cpu;
 pub(crate) mod memory;
+pub(crate) mod os;
 pub(crate) mod pressure;
 pub(crate) mod rt;
 pub(crate) mod stdout;

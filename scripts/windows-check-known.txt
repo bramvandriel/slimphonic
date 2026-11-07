@@ -1,0 +1,28 @@
+# Files that still fail `scripts/ritual.sh --windows-check` (one src/ path per line).
+# The ratchet: a file with errors that is not listed fails the check; each Windows
+# prework unit removes the files it fixed. A listed file with no errors is reported.
+src/plugin_run_loop.rs
+src/vst3_host/host_object_tests.rs
+src/web_catalog/install.rs
+src/clap_host/vital_tests.rs
+src/midi_sync/sender.rs
+src/web_catalog/data_folder.rs
+src/web_catalog/install_tests.rs
+src/clap_host/posix_fd_tests.rs
+src/clap_host/ildaeil_tests.rs
+src/plugin_library.rs
+src/export_pipeline/tests.rs
+src/web_catalog/archive_tests.rs
+src/online_libraries/child/mod.rs
+src/web_catalog/tools_tests.rs
+src/web_catalog/tools.rs
+src/web_catalog/probe.rs
+src/vst3_host/module.rs
+src/vst3_host/fake_plugin.rs
+src/ui/top_bar.rs
+src/ladspa.rs
+src/fd_waker.rs
+src/clock_drift/live_tests.rs
+src/clap_host/fake_plugin.rs
+src/app_rt_raise.rs
+src/app_inputs/alignment_tests/jack_live.rs

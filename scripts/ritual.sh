@@ -12,6 +12,10 @@
 #   scripts/ritual.sh --crate crates/fft   a crate as its own project: test,
 #   scripts/ritual.sh --plugin reverb      clippy (both toolchains), fmt --check;
 #                                          repeatable; add --app to run the app too
+#   scripts/ritual.sh --windows-check      cargo check --all-targets for x86_64-pc-windows-gnu
+#                                          (no build, no run); fails on a file with errors
+#                                          that scripts/windows-check-known.txt does not list;
+#                                          on demand and in CI, not in the full ritual
 #   scripts/ritual.sh rebuild-clap reverb  release-build a plugin and replace its
 #                                          committed .clap through X.clap.tmp + mv
 #
@@ -39,7 +43,7 @@ export CARGO_PROFILE_DEV_DEBUG="${CARGO_PROFILE_DEV_DEBUG:-0}"
 export CARGO_PROFILE_TEST_DEBUG="${CARGO_PROFILE_TEST_DEBUG:-0}"
 
 usage() {
-    sed -n '2,29p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+    sed -n '2,33p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
 }
 
 die() {
@@ -98,6 +102,32 @@ if [[ "${1:-}" == "rebuild-clap" ]]; then
     rebuild_clap "$2"
 fi
 
+# The ratchet: errors are tolerated only in the files the known list names.
+windows_check() {
+    local known="$REPO/scripts/windows-check-known.txt" out counts bad=0 file n
+    out="$(cd "$REPO" && cargo check --quiet --all-targets --target x86_64-pc-windows-gnu 2>&1)"
+    counts="$(grep -E '^error' -A3 <<<"$out" | grep -oE 'src/[a-z_/0-9]+\.rs' | sort | uniq -c)"
+    echo "== windows-check: errors per file"
+    echo "${counts:-   (none)}"
+    while read -r n file; do
+        [[ -n "$file" ]] || continue
+        if ! grep -qxF "$file" <(grep -vE '^\s*(#|$)' "$known"); then
+            echo "!! $file has $n errors and is not in scripts/windows-check-known.txt"
+            bad=1
+        fi
+    done <<<"$counts"
+    while read -r file; do
+        grep -qE "^ *[0-9]+ $file\$" <<<"$counts" \
+            || echo "   $file: clear, remove it from the list"
+    done < <(grep -vE '^\s*(#|$)' "$known")
+    if [[ $bad == 1 ]]; then
+        echo "ritual: windows-check FAILED"
+        exit 1
+    fi
+    echo "ritual: windows-check OK (every erroring file is on the known list)"
+    exit 0
+}
+
 projects=()
 run_app=0
 smoke=1
@@ -117,6 +147,7 @@ while [[ $# -gt 0 ]]; do
             shift 2
             ;;
         --app) run_app=1; shift ;;
+        --windows-check) windows_check ;;
         --no-smoke) smoke=0; shift ;;
         --smoke-only) smoke_only=1; shift ;;
         -h|--help) usage; exit 0 ;;

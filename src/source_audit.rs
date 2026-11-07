@@ -225,3 +225,19 @@ fn the_file_size_check_flags_a_planted_violation() {
     assert_eq!(over.len(), 1, "{over:?}");
     assert!(over[0].starts_with("ui/new_panel.rs"));
 }
+
+#[test]
+fn windows_check_known_names_only_existing_files() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let list = std::fs::read_to_string(root.join("scripts/windows-check-known.txt")).unwrap();
+    for path in list
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+    {
+        assert!(
+            root.join(path).is_file(),
+            "windows-check-known.txt names {path}, which is gone"
+        );
+    }
+}

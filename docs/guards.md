@@ -26,6 +26,10 @@ All paths are relative to the repo root; the tests are in the app crate unless s
 | `only_platform_names_os_scheduling_calls`, `process_memory_mb_lives_in_platform` (`src/platform/mod.rs`) | `libc::`, `zbus`, `RLIMIT_`, `/proc/`, `/sys/` in `thread_pool.rs`, `audio.rs`, `rt_priority.rs`, `clap_host/host_ext.rs`, `audio/` or the Top menu's memory readout. | Put the OS call behind a `src/platform/` function and call that. |
 | `the_automation_points_and_the_clip_handles_use_one_painter` and its neighbours (`src/ui/tracks/fade_handles.rs`) | `include_str!` checks that fades and automation points share `paint_handle_dot` / `fade_curve_stroke`. | Reuse those painters instead of a second one. |
 
+`scripts/ritual.sh --windows-check` (on demand and in CI, not in the full ritual) runs `cargo check --all-targets --target x86_64-pc-windows-gnu` and fails when a file with errors is not in `scripts/windows-check-known.txt`.
+Fix the file with a seam (`docs/windows-port.md`), then delete its line: the list only shrinks; a listed file with no errors is reported as clear.
+`windows_check_known_names_only_existing_files` (`src/source_audit.rs`) fails when the list names a file that is gone; rename the line with the file.
+
 Each audit skips test modules (`source_audit::production_lines`, `is_test_module_file`):
 a test file must be a `#[cfg(test)] mod x;` file or named `*tests*` / `tests.rs` to be skipped.
 

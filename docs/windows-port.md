@@ -1,0 +1,66 @@
+# The Windows port: the handbook
+
+Where a Claude Code session on Windows starts. The Linux side prepared the seams (plan
+`plans/20261107.WindowsPrework.md`, local to the Linux checkout; its record is in
+`docs/design-notes.md`); this file says what exists, what Windows fills in, and in what order.
+Rows and sections are added by the prework units as they land.
+
+## Decisions (Bram, 2026-11-07)
+
+1. Toolchain: `x86_64-pc-windows-msvc` for everything a user runs; `x86_64-pc-windows-gnu` is the
+   portability check from Linux and CI (`scripts/ritual.sh --windows-check`).
+2. No Windows code from Linux: every seam has a Linux arm and a non-Linux stub that compiles and
+   returns an error, `None` or "not on this system" (never `todo!()`), marked `// WINDOWS: <what
+   to fill in>`.
+3. LADSPA is absent on Windows; the format registry lists it on Linux only.
+4. Online libraries: the non-Linux answer is "not available on this system yet" until a WebView2
+   child lands, the first feature unit after audio.
+5. The web plugin catalogue is absent until a `windows.json` exists in the catalogue repo.
+6. Bundled `.clap` plugins live in `plugins/<crate>/<target>/x.clap`, the folder chosen by
+   `platform::Os::target_folder`; the Windows session adds `x86_64-pc-windows-msvc/`.
+7. The cross-check runs on demand and in CI, not in the full ritual.
+
+## The two seam shapes
+
+- **A per-OS table** (search roots, the bundle folder, library names, a tool's executable test)
+  is a pure function of `platform::Os` (`enum Os { Linux, Windows, MacOs }`, with `Os::CURRENT`
+  chosen by cfg). All three arms are ordinary code compiled everywhere and tested on Linux for
+  all three values.
+- **A per-OS call** (poll, sleep, statvfs, exchange, is-alive, passwd home) has a Linux arm gated
+  `#[cfg(target_os = "linux")]` holding today's code and tests byte for byte, and a stub arm
+  gated `#[cfg(not(target_os = "linux"))]`, as `platform/rt/` and `fd_waker.rs` do. The stub is
+  proven by the cross-check only; it is never compiled on Linux, so no Linux test claims it.
+
+## Seams
+
+| Seam | Linux arm | Windows fills in | Test |
+|---|---|---|---|
+| `platform/rt` | `SCHED_FIFO`, RealtimeKit, `RLIMIT_RTTIME`, PipeWire raise (`platform/rt/linux.rs`) | a stub today; MMCSS thread priority | none on Windows; the cross-check compiles the stub |
+| `platform/clock` | `clock_gettime(CLOCK_MONOTONIC)` | nothing: the `Instant` arm already serves | `src/platform/mod.rs` audits |
+| `audio_backend` | cpal (ALSA) and JACK; `NoInputs` when no capture exists | a WASAPI-backed cpal device, capture input, device names | `audio_backend::fake` |
+| `embedded_gui` non-Linux arm | X11 embedding | an HWND child window per plugin GUI | none yet |
+| `fd_waker`'s `mod imp` | `poll` on an eventfd/pipe | an event or socket based waker | the Linux arm's tests |
+| `sndfile.rs` | dlopen of `libsndfile.so.1` | the DLL name and search path | none on Windows |
+| `platform/os` | `Os::CURRENT`, `target_folder`, `Display` | nothing; the per-OS tables key on it | `platform::os` tests |
+
+## First day on Windows
+
+1. Install the MSVC toolchain (`rustup default stable-x86_64-pc-windows-msvc`) and the Visual
+   Studio build tools.
+2. Build the bundled plugins for the target (decision 6) into `plugins/<crate>/x86_64-pc-windows-msvc/`.
+3. `cargo build`. Then `grep -rn "// WINDOWS:" src crates plugins`: each marker is a stub to fill.
+4. The order: sleep and poll first (the stubs everything waits on), then libraries (dlopen names),
+   folders (the `dirs` crate already answers them), then the features: the audio backend, HWND
+   plugin GUIs, WebView2 for the online libraries.
+5. Run `scripts/ritual.sh --windows-check` from Linux or CI after any shared change; the known
+   list `scripts/windows-check-known.txt` shows what is still open.
+
+## Open questions for the Windows session
+
+- MMCSS priority for the audio thread: which task name and class, and whether it needs the
+  `AvSetMmThreadCharacteristics` handle kept alive.
+- WASAPI shared versus exclusive mode, and the buffer sizes each allows.
+- `scripts/ritual.sh rebuild-clap` is bash and `.so`-shaped; what replaces it on Windows.
+- The smoke run there: it plays out loud on the real device.
+- Test builds use a `cfg!(test)` temporary root set before `main` through `.init_array`
+  (`platform/test_tmp.rs`); Windows needs another way.

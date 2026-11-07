@@ -1,0 +1,73 @@
+//! Which operating system the code is built for, as a value the per-OS tables key on.
+//!
+//! There are two seam shapes; a unit says which it uses.
+//! - **A per-OS table** (search roots, the bundle folder, library names, a tool's executable
+//!   test) is a pure function of `platform::Os` (`enum Os { Linux, Windows, MacOs }`, with
+//!   `Os::CURRENT` chosen by cfg). All three arms are ordinary code compiled everywhere and
+//!   tested on Linux for all three values.
+//! - **A per-OS call** (poll, sleep, statvfs, exchange, is-alive, passwd home) has a Linux arm
+//!   gated `#[cfg(target_os = "linux")]` holding today's code and tests byte for byte, and a
+//!   stub arm gated `#[cfg(not(target_os = "linux"))]`, as `platform/rt/` and `fd_waker.rs` do.
+//!   The stub is proven by the cross-check only (`scripts/ritual.sh --windows-check`); it is
+//!   never compiled on Linux, so no Linux test claims it.
+
+use std::fmt;
+
+// The variants and `target_folder` have no caller until W2b/W2c (the per-target plugin folder).
+#[allow(dead_code, clippy::enum_variant_names)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Os {
+    Linux,
+    Windows,
+    MacOs,
+}
+
+#[allow(dead_code)]
+impl Os {
+    /// The system this build runs on. Anything else (the BSDs) is untested and counts as Linux.
+    #[cfg(target_os = "windows")]
+    pub(crate) const CURRENT: Os = Os::Windows;
+    #[cfg(target_os = "macos")]
+    pub(crate) const CURRENT: Os = Os::MacOs;
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    pub(crate) const CURRENT: Os = Os::Linux;
+
+    /// The toolchain triple whose subfolder holds this system's bundled plugin files.
+    pub(crate) fn target_folder(self) -> &'static str {
+        match self {
+            Os::Linux => "x86_64-unknown-linux-gnu",
+            Os::Windows => "x86_64-pc-windows-msvc",
+            Os::MacOs => "aarch64-apple-darwin",
+        }
+    }
+}
+
+impl fmt::Display for Os {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Os::Linux => "linux",
+            Os::Windows => "windows",
+            Os::MacOs => "macos",
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn current_os_is_linux_here() {
+        assert_eq!(Os::CURRENT, Os::Linux);
+        assert_eq!(Os::CURRENT.to_string(), "linux");
+    }
+
+    #[test]
+    fn target_folders_are_the_three_triples() {
+        assert_eq!(Os::Linux.target_folder(), "x86_64-unknown-linux-gnu");
+        assert_eq!(Os::Windows.target_folder(), "x86_64-pc-windows-msvc");
+        assert_eq!(Os::MacOs.target_folder(), "aarch64-apple-darwin");
+        assert_eq!(Os::Windows.to_string(), "windows");
+        assert_eq!(Os::MacOs.to_string(), "macos");
+    }
+}

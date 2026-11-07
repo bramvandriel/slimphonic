@@ -39,6 +39,17 @@ jobs:
       - run: cargo test --quiet
       - run: cargo clippy --quiet --all-targets
 
+  windows-check:
+    name: Windows cross-check (cargo check, ratchet)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-gnu
+      - uses: Swatinem/rust-cache@v2
+      - run: scripts/ritual.sh --windows-check
+
   crates_and_plugins:
     name: DSP crates and bundled plugins (fmt, test, clippy)
     runs-on: ubuntu-latest

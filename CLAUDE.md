@@ -34,6 +34,7 @@ one area file your files belong to; do not read the rest of `docs/`.
 - `docs/code-map.md` — every file directly in `src/` (which loads no nested
   file), the concept it owns and the area document to read; each area file
   opens with the same kind of map for its own directory.
+- `docs/windows-port.md` — the Windows port's handbook: the seams, what Windows fills in, the first day's order.
 - `docs/design-notes.md` — what each plan in `plans/` decided and which of
   it shipped. `plans/` is gitignored on purpose (working notes, local to
   whoever is working on the project; finished ones in `plans/done/`), so a
