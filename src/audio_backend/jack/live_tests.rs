@@ -145,11 +145,14 @@ fn open_ramp(
     tid: Arc<AtomicI32>,
 ) -> super::stream::JackStream {
     backend
-        .open_jack(StreamCallbacks {
-            make_process: Box::new(move |_| Box::new(RampOut { tid })),
-            events,
-            clock,
-        })
+        .open_jack(
+            StreamCallbacks {
+                make_process: Box::new(move |_| Box::new(RampOut { tid })),
+                events,
+                clock,
+            },
+            None,
+        )
         .expect("opens")
 }
 
@@ -244,11 +247,14 @@ impl Process for Zeros {
 
 fn open_zeros(backend: &mut JackBackend) -> super::stream::JackStream {
     backend
-        .open_jack(StreamCallbacks {
-            make_process: Box::new(|_| Box::new(Zeros)),
-            events: Arc::new(CountingEvents::default()),
-            clock: Arc::new(FrameClock::default()),
-        })
+        .open_jack(
+            StreamCallbacks {
+                make_process: Box::new(|_| Box::new(Zeros)),
+                events: Arc::new(CountingEvents::default()),
+                clock: Arc::new(FrameClock::default()),
+            },
+            None,
+        )
         .expect("opens")
 }
 

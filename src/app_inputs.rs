@@ -645,7 +645,14 @@ impl SlimphonicApp {
             return;
         }
         self.input_state.last_backend = name.clone();
-        self.finish_all_takes("the audio backend changed");
+        // The watchdog may have ended the takes in an earlier frame; its note is still showing.
+        let recording_note = self
+            .finish_all_takes("the audio backend changed")
+            .or_else(|| {
+                self.status_message
+                    .clone()
+                    .filter(|s| s.starts_with("Recording stopped:"))
+            });
         // A listing still in flight asked the old backend.
         self.input_sources_rx = None;
         self.refresh_input_sources();
@@ -659,6 +666,9 @@ impl SlimphonicApp {
                 bound.len()
             ),
         );
+        if let (Some(note), Some(status)) = (recording_note, &mut self.status_message) {
+            *status = format!("{note} {status}");
+        }
     }
 
     /// Opens `pick` on a worker. A source the backend does not list (a project saved on the

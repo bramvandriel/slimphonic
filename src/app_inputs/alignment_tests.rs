@@ -1043,6 +1043,27 @@ fn a_running_take_ends_with_its_frames_when_the_backend_changes() {
 }
 
 #[test]
+fn a_backend_change_keeps_the_recording_stopped_note_in_the_status_line() {
+    let (mut rig, d2, _second_inputs) = fallback_rig("takenote");
+    rig.add_track("m4", 0);
+    rig.advance(4);
+    rig.record_from_stopped();
+    rig.advance(60);
+    rig.driver.shutdown("first went away");
+    rig.driver.fail_next_open("gone");
+    rig.app.check_audio_watchdog();
+    d2.pump_blocks(
+        (rig.out_frames / rig.out_block as u64) as usize,
+        rig.out_block,
+    );
+    rig.driver = d2;
+    rig.advance(1);
+    let status = rig.app.status_message.clone().unwrap();
+    assert!(status.contains("Recording stopped"), "{status}");
+    assert!(status.contains("Audio backend is now"), "{status}");
+}
+
+#[test]
 fn a_stream_that_loses_its_server_mid_take_ends_the_take_and_follows_the_fallbacks_rate() {
     let (mut rig, d2, _second_inputs) = fallback_rig("serverlost");
     let track = rig.add_track("m4", 0);

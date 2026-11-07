@@ -548,9 +548,12 @@ impl AudioEngine {
     ) -> Result<(), String> {
         self.refuse_while_rendering()?;
         let old = self.backend.policy();
+        let running = self.backend.name();
         self.backend.set_policy(policy)?;
         if let Err(e) = self.rebuild_stream(self.sample_rate, self.buffer_size_frames) {
             let _ = self.backend.set_policy(old);
+            // Under Auto the old policy alone would pick the order's first candidate.
+            self.backend.reselect(running);
             let _ = self.rebuild_stream(self.sample_rate, self.buffer_size_frames);
             return Err(e);
         }
@@ -739,6 +742,13 @@ impl AudioEngine {
             .stream
             .as_ref()
             .is_some_and(|s| s.applies_buffer_requests())
+    }
+
+    /// Whether the stream holds a quantum it forced on the server.
+    pub fn buffer_force_active(&self) -> bool {
+        self.stream
+            .as_ref()
+            .is_some_and(|s| s.buffer_force_active())
     }
 
     /// Rebuilds the stream at a new buffer size (`None` = device default), or, when the

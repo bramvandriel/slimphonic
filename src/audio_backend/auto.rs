@@ -182,19 +182,28 @@ impl AudioBackend for AutoBackend {
         let index = self.current_index();
         let candidate = &mut self.candidates[index];
         let name = candidate.name();
-        candidate.open(request, callbacks).inspect_err(|e| {
-            self.report
-                .lock_ignore_poison()
-                .attempts
-                .push((name.to_string(), e.clone()));
-            if self.policy == BackendPolicy::Auto {
-                let position = order.iter().position(|&i| i == index).unwrap_or(0);
-                let next = (position + 1).min(order.len() - 1);
-                self.fallbacks
-                    .fetch_add((next > position) as u32, Ordering::Relaxed);
-                self.selected.store(order[next], Ordering::Relaxed);
-            }
-        })
+        candidate
+            .open(request, callbacks)
+            .inspect(|_| {
+                // The candidate works now: its earlier failures are history.
+                self.report
+                    .lock_ignore_poison()
+                    .attempts
+                    .retain(|(failed, _)| failed != name);
+            })
+            .inspect_err(|e| {
+                self.report
+                    .lock_ignore_poison()
+                    .attempts
+                    .push((name.to_string(), e.clone()));
+                if self.policy == BackendPolicy::Auto {
+                    let position = order.iter().position(|&i| i == index).unwrap_or(0);
+                    let next = (position + 1).min(order.len() - 1);
+                    self.fallbacks
+                        .fetch_add((next > position) as u32, Ordering::Relaxed);
+                    self.selected.store(order[next], Ordering::Relaxed);
+                }
+            })
     }
 
     fn startup_buffer(&self) -> Option<u32> {
@@ -243,6 +252,18 @@ impl AudioBackend for AutoBackend {
         self.selected.store(UNSELECTED, Ordering::Relaxed);
         self.report.lock_ignore_poison().attempts.clear();
         Ok(())
+    }
+
+    /// Pins the selection to the named candidate when the policy allows it, without walking
+    /// the order: the way back to the backend that was running.
+    fn reselect(&mut self, name: &str) {
+        let order = self.order();
+        if let Some(index) = order
+            .into_iter()
+            .find(|&i| self.candidates[i].name() == name)
+        {
+            self.select(index);
+        }
     }
 
     fn policy(&self) -> BackendPolicy {

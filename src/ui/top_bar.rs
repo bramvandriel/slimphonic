@@ -1196,7 +1196,7 @@ impl SlimphonicApp {
                             if let Some(reason) = stream_change_blocked_reason(take_running, rebuilds) {
                                 self.status_message = Some(reason.to_string());
                             } else if let Some(audio) = &mut self.audio {
-                                let force_was_active = self.buffer_size_frames.is_some();
+                                let force_was_active = audio.buffer_force_active();
                                 match audio.set_buffer_size(option) {
                                     Ok(()) => {
                                         self.buffer_size_frames = audio.buffer_size_frames;
@@ -2913,6 +2913,12 @@ mod stream_change_tests {
         assert_eq!(buffer_label(Some(512), None), "512");
         assert_eq!(buffer_label(None, Some(1024)), "1024 (Default)");
         assert_eq!(buffer_label(None, None), "Default");
+    }
+
+    #[test]
+    fn the_default_status_line_needs_an_active_force() {
+        assert_eq!(applied_buffer_status(None, false), None);
+        assert!(applied_buffer_status(None, true).is_some_and(|s| s.contains("reopens")));
     }
 
     #[test]

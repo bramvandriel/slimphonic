@@ -99,7 +99,11 @@ impl JackBackend {
 
 impl JackBackend {
     /// `open`, with the concrete stream (the live tests read its counters).
-    fn open_jack(&mut self, callbacks: StreamCallbacks) -> Result<JackStream, String> {
+    fn open_jack(
+        &mut self,
+        callbacks: StreamCallbacks,
+        buffer_frames: Option<u32>,
+    ) -> Result<JackStream, String> {
         let client = Client::open(self.kind)?;
         if client.name_fallback {
             eprintln!(
@@ -143,7 +147,7 @@ impl JackBackend {
             },
         );
         // From here the stream owns the state, so an error below frees it in the right order.
-        let stream = JackStream::new(
+        let mut stream = JackStream::new(
             format,
             worker_context,
             client,
@@ -152,6 +156,10 @@ impl JackBackend {
             self.last_links.clone(),
         );
         callbacks::install(stream.client(), stream.state_ptr())?;
+        // A rebuild (rate change, watchdog) keeps the quantum the user chose.
+        if let Err(e) = stream.reapply_buffer(buffer_frames) {
+            eprintln!("{e}");
+        }
         crate::rt_priority::raise_audio_thread_priority_async(tid_rx, Some(hint));
         Ok(stream)
     }
@@ -172,13 +180,13 @@ impl AudioBackend for JackBackend {
         }])
     }
 
-    /// The request's buffer size is ignored: the server's quantum rules until J1d asks for one.
+    /// A `Some` buffer size is forced on the server; `None` leaves its quantum alone.
     fn open(
         &mut self,
-        _request: StreamRequest,
+        request: StreamRequest,
         callbacks: StreamCallbacks,
     ) -> Result<Box<dyn AudioStream>, String> {
-        Ok(Box::new(self.open_jack(callbacks)?))
+        Ok(Box::new(self.open_jack(callbacks, request.buffer_frames)?))
     }
 
     /// Under JACK the inputs are JACK's capture ports.

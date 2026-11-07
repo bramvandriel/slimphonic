@@ -833,3 +833,145 @@ mod inputs {
         assert!(unflagged.iter().all(|s| !s.monitors_default_output));
     }
 }
+
+/// A stream over a fake function table: the buffer requests and link attempts it makes.
+mod stream_on_fake_server {
+    use std::cell::{Cell, RefCell};
+    use std::collections::HashMap;
+    use std::ffi::{c_char, c_int, c_ulong, c_void};
+    use std::sync::mpsc::channel;
+    use std::sync::{Arc, Mutex};
+    use std::time::{Duration, Instant};
+
+    use super::{table, REQUIRED};
+    use crate::audio_backend::jack::api::{resolve, JackApi, JackClient, JackPort};
+    use crate::audio_backend::jack::client::Client;
+    use crate::audio_backend::jack::input::JackInputs;
+    use crate::audio_backend::jack::ports::LinkSnapshot;
+    use crate::audio_backend::jack::stream::{JackStream, ProcessState, Shared};
+    use crate::audio_backend::worker_context::{WorkerContext, WorkerContextKind};
+    use crate::audio_backend::{
+        AudioStream, DuplexBlock, FrameClock, Process, StreamEvents, StreamFormat,
+    };
+
+    thread_local! {
+        static BUFFER_CALLS: RefCell<Vec<u32>> = const { RefCell::new(Vec::new()) };
+        static CONNECTS: Cell<u32> = const { Cell::new(0) };
+    }
+
+    unsafe extern "C" fn fake_set_buffer_size(_client: JackClient, frames: u32) -> c_int {
+        BUFFER_CALLS.with(|c| c.borrow_mut().push(frames));
+        0
+    }
+    unsafe extern "C" fn fake_connect(
+        _client: JackClient,
+        _from: *const c_char,
+        _to: *const c_char,
+    ) -> c_int {
+        CONNECTS.with(|c| c.set(c.get() + 1));
+        1
+    }
+    unsafe extern "C" fn fake_port_name(_port: JackPort) -> *const c_char {
+        c"Slimphonic:out_1".as_ptr()
+    }
+    /// Nothing resolves by name.
+    unsafe extern "C" fn fake_port_by_name(_client: JackClient, _name: *const c_char) -> JackPort {
+        std::ptr::null_mut()
+    }
+    /// The server lists no input port at all.
+    unsafe extern "C" fn fake_get_ports(
+        _client: JackClient,
+        _pattern: *const c_char,
+        _kind: *const c_char,
+        _flags: c_ulong,
+    ) -> *mut *const c_char {
+        std::ptr::null_mut()
+    }
+    unsafe extern "C" fn fake_free(_ptr: *mut c_void) {}
+
+    struct Silent;
+    impl Process for Silent {
+        fn process(&mut self, _block: &mut DuplexBlock<'_>) {}
+    }
+    struct Quiet;
+    impl StreamEvents for Quiet {
+        fn xrun(&self) {}
+        fn stream_error(&self, _message: &str) {}
+        fn shutdown(&self, _reason: &str) {}
+        fn reset_requested(&self, _reason: &str) {}
+        fn latency_changed(&self) {}
+        fn freewheel(&self, _on: bool) {}
+    }
+
+    fn stream(snapshot: Option<LinkSnapshot>) -> JackStream {
+        let mut t: HashMap<&str, *const c_void> = table(REQUIRED);
+        t.insert(
+            "jack_set_buffer_size",
+            fake_set_buffer_size as *const c_void,
+        );
+        t.insert("jack_connect", fake_connect as *const c_void);
+        t.insert("jack_port_name", fake_port_name as *const c_void);
+        t.insert("jack_port_by_name", fake_port_by_name as *const c_void);
+        t.insert("jack_get_ports", fake_get_ports as *const c_void);
+        t.insert("jack_free", fake_free as *const c_void);
+        let fns = resolve(&|n| t.get(n).copied()).expect("resolves");
+        let api: &'static JackApi = Box::leak(Box::new(JackApi {
+            fns,
+            library_path: String::new(),
+        }));
+        let handle = 0x10 as JackClient;
+        let (tid_tx, _rx) = channel();
+        let state = Box::new(ProcessState::new(
+            Shared::new(Arc::new(FrameClock::default()), Arc::new(Quiet), 48_000),
+            Box::new(Silent),
+            tid_tx,
+            api,
+            handle,
+            [0x1000 as JackPort, 0x1001 as JackPort],
+            JackInputs::new(),
+        ));
+        JackStream::new(
+            StreamFormat {
+                sample_rate: 48_000,
+                out_channels: 2,
+                rates: vec![48_000],
+                rate_fixed_by_server: true,
+            },
+            WorkerContext::new(1, WorkerContextKind::Test),
+            Client::from_parts(api, handle),
+            state,
+            true,
+            Arc::new(Mutex::new(snapshot)),
+        )
+    }
+
+    #[test]
+    fn a_vanished_link_target_is_skipped_without_retries() {
+        CONNECTS.with(|c| c.set(0));
+        let gone = LinkSnapshot(vec![(0, b"Unplugged:playback_1".to_vec())]);
+        let stream = stream(Some(gone));
+        let started = Instant::now();
+        stream.connect_links();
+        assert_eq!(CONNECTS.with(Cell::get), 0, "no connect attempt");
+        assert!(
+            started.elapsed() < Duration::from_millis(100),
+            "{:?}",
+            started.elapsed()
+        );
+    }
+
+    #[test]
+    fn a_rebuild_reapplies_the_requested_buffer() {
+        BUFFER_CALLS.with(|c| c.borrow_mut().clear());
+        let mut stream = stream(None);
+        stream.reapply_buffer(None).unwrap();
+        assert!(
+            BUFFER_CALLS.with(|c| c.borrow().is_empty()),
+            "None asks nothing"
+        );
+        assert!(!stream.buffer_force_active());
+        stream.reapply_buffer(Some(256)).unwrap();
+        assert_eq!(BUFFER_CALLS.with(|c| c.borrow().clone()), vec![256]);
+        assert!(stream.buffer_force_active());
+    }
+}

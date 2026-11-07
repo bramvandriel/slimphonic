@@ -222,17 +222,31 @@ impl JackStream {
 
     /// Links our ports as `links_to_restore` says. A refused connect is retried for 2 s (the
     /// server must have seen the new port); a target that never takes is skipped, named.
-    fn connect_links(&self) {
+    pub(super) fn connect_links(&self) {
         let st = self.state();
         let default = playback_targets(
             &|name| api::port_exists(st.api, st.client, name),
             &api::port_list(st.api, st.client, PORT_IS_INPUT | PORT_IS_PHYSICAL),
         );
+        // One listing before the loop: a target that left since the snapshot (an unplugged
+        // device) is skipped at once instead of retried for 2 s. A name the listing shows in
+        // another form still resolves by name.
+        let listed = api::port_list(st.api, st.client, PORT_IS_INPUT);
         let snapshot = self.links.lock_ignore_poison().clone();
         for (i, target) in links_to_restore(snapshot.as_ref(), &default) {
             let Some(port) = st.ports.get(i) else {
                 continue;
             };
+            let present = listed.iter().any(|(name, _)| *name == target)
+                || std::str::from_utf8(&target)
+                    .is_ok_and(|name| api::port_exists(st.api, st.client, name));
+            if !present {
+                eprintln!(
+                    "JACK: link target {} is gone, skipped",
+                    String::from_utf8_lossy(&target)
+                );
+                continue;
+            }
             let ours = api::port_full_name(st.api, *port);
             let deadline = Instant::now() + Duration::from_secs(2);
             loop {
@@ -252,6 +266,11 @@ impl JackStream {
                 std::thread::sleep(Duration::from_millis(50));
             }
         }
+    }
+
+    /// Re-applies the quantum the user chose to a stream opened after a rebuild.
+    pub(super) fn reapply_buffer(&mut self, frames: Option<u32>) -> Result<(), String> {
+        self.request_buffer_frames(frames).map(|_| ())
     }
 
     /// Blocks answered with silence because the quantum exceeded `MAX_BLOCK_FRAMES`.
@@ -330,6 +349,10 @@ impl AudioStream for JackStream {
 
     fn applies_buffer_requests(&self) -> bool {
         true
+    }
+
+    fn buffer_force_active(&self) -> bool {
+        self.forced.is_some()
     }
 }
 

@@ -98,6 +98,16 @@ impl Client {
         })
     }
 
+    /// A client over a fake function table.
+    #[cfg(test)]
+    pub fn from_parts(api: &'static JackApi, handle: JackClient) -> Client {
+        Client {
+            api,
+            handle,
+            name_fallback: false,
+        }
+    }
+
     pub fn api(&self) -> &'static JackApi {
         self.api
     }

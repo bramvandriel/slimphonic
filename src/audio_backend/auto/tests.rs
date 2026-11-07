@@ -219,3 +219,38 @@ fn the_fallback_count_counts_each_advance() {
         vec![("missing".into(), "no server".into())]
     );
 }
+
+#[test]
+fn a_failed_switch_returns_to_the_backend_that_was_running() {
+    let (mut auto, d1, d2) = two();
+    d1.fail_next_open("busy");
+    let _ = auto.open(request(), callbacks());
+    let stream = auto.open(request(), callbacks()).unwrap();
+    drop(stream);
+    assert_eq!(auto.name(), "second", "running on the fallback");
+    let running = auto.name();
+    auto.set_policy(BackendPolicy::Only("first")).unwrap();
+    d1.fail_next_open("still busy");
+    assert!(auto.open(request(), callbacks()).is_err());
+    auto.set_policy(BackendPolicy::Auto).unwrap();
+    auto.reselect(running);
+    assert_eq!(auto.name(), "second");
+    let _stream = auto.open(request(), callbacks()).unwrap();
+    assert!(d2.has_stream() && !d1.has_stream());
+    assert_eq!(d1.requests().len(), 2, "the first was not tried again");
+}
+
+#[test]
+fn a_successful_open_clears_that_candidates_stale_attempts() {
+    let (mut auto, d1, _d2) = two();
+    d1.fail_next_open("busy");
+    let _ = auto.open(request(), callbacks());
+    assert_eq!(auto.report().attempts.len(), 1);
+    auto.set_policy(BackendPolicy::Only("first")).unwrap();
+    // A failed attempt recorded after the policy change, then a success on the same backend.
+    d1.fail_next_open("busy again");
+    assert!(auto.open(request(), callbacks()).is_err());
+    assert_eq!(auto.report().attempts.len(), 1);
+    let _stream = auto.open(request(), callbacks()).unwrap();
+    assert!(auto.report().attempts.is_empty(), "{:?}", auto.report());
+}

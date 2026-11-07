@@ -392,6 +392,10 @@ pub trait AudioStream {
     fn applies_buffer_requests(&self) -> bool {
         false
     }
+    /// Whether this stream holds a quantum it forced on the server (until it closes).
+    fn buffer_force_active(&self) -> bool {
+        false
+    }
 }
 
 /// One platform audio API (see the module doc).
@@ -429,6 +433,8 @@ pub trait AudioBackend {
     fn set_policy(&mut self, _policy: auto::BackendPolicy) -> Result<(), String> {
         Err("this backend cannot be switched".to_string())
     }
+    /// Pins the selection to the named backend without walking the auto order.
+    fn reselect(&mut self, _name: &str) {}
     fn policy(&self) -> auto::BackendPolicy {
         auto::BackendPolicy::Auto
     }
