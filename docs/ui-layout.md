@@ -243,7 +243,7 @@ conversation, not ad hoc descriptions like "the left panel":
   that starts on an IN showing the focus track's gain needle, which edits that
   gain and never pulls) for cable-based routing to Master or
   a bus. IN shows "<" only while nothing is connected to it and is a plain circle
-  once connected; OUT is filled in the track colour while it has ropes; no connector
+  once connected; OUT is filled in the track colour on the selected track while it has ropes; no connector
   has an arc. A selected track also draws its incoming ropes, thinner
   (`INCOMING_ROPE_WIDTH_SCALE`), landing on its IN.
   A knob currently targeted by an Automation track has a ring around it

@@ -144,7 +144,7 @@ struct ConnectorLook {
     visual: EndpointVisual,
     /// Some track (or Master's feed) routes into this strip.
     in_connected: bool,
-    /// This track routes somewhere.
+    /// This is the selected track and it routes somewhere: OUT is filled.
     out_connected: bool,
 }
 
@@ -1265,7 +1265,8 @@ fn draw_mixer_row(
         return rect;
     }
     let strip_height = standard_height.min(rect.height());
-    let out_connected = !track.route_targets.is_empty();
+    // Only the selected track's OUT is filled: the rest stay plain, like their ropes.
+    let out_connected = already_selected && !track.route_targets.is_empty();
     // A receiving endpoint reflects only the selected
     // track's edge into it; other connections have no
     // rope drawn and read as empty.
