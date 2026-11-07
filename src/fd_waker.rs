@@ -23,7 +23,7 @@
 //! with no other frames coming; the first rearm that finds it drained ends
 //! the backoff.
 
-use std::os::fd::RawFd;
+use crate::platform::fd::RawFd;
 use std::sync::Arc;
 
 /// Rearms in a row at which the fd was still ready: from then on its wakes

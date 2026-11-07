@@ -42,6 +42,7 @@ Rows and sections are added by the prework units as they land.
 | `fd_waker`'s `mod imp` | `poll` on an eventfd/pipe | an event or socket based waker | the Linux arm's tests |
 | `sndfile.rs` | dlopen of `libsndfile.so.1` | the DLL name and search path | none on Windows |
 | `platform::dylib` | `dlopen` with `RTLD_NOW\|RTLD_LOCAL`; the VST3 `ModuleEntry` raw handle | `LoadLibraryExW`; `InitDll` | `platform::dylib` `file_names`, every plugin-loading test |
+| `platform::fd` | `poll(…, 0)` on the GUI thread, `POLL*` mapping | nothing: fd support is not offered on Windows; a plugin asking for `posix_fd_support` gets no extension | the run loop's tests |
 | `platform::fs` | `chmod 755`, `is_file` + mode bit, `statvfs`, `renameat2(RENAME_EXCHANGE)`, `getpwuid_r`, `gnu_get_libc_version` | no mode bits (no-op); `PATHEXT` via `candidate_names`; `GetDiskFreeSpaceExW`; `ReplaceFileW` or a `MoveFileExW` pair (`place` falls back to remove + rename on `Unsupported`); none (`dirs::home_dir` serves); none (an unknown glibc never blocks) | `platform::fs` tests, `web_catalog` install tests |
 | `platform::process` | `/proc/<pid>` exists; `ExitStatusExt::signal`; `/proc/self/exe` | `OpenProcess` + `GetExitCodeProcess` (stub says "alive"); none; `current_exe` | `platform::process` tests, `tools::candidate_names` test |
 | `platform/os` | `Os::CURRENT`, `target_folder`, `Display` | nothing; the per-OS tables key on it | `platform::os` tests |

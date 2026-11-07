@@ -19,11 +19,12 @@
 //! `MAX_TIMERS`), so a plugin registering in a loop can't grow them
 //! without bound.
 
-use std::os::fd::RawFd;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crate::fd_waker::{FdWatch, Interest, Rearm};
+use crate::platform::fd::{poll_ready, RawFd, Ready};
+pub(crate) use crate::platform::fd::{FD_ERROR, FD_READ, FD_WRITE};
 
 /// Fds one instance may register; more are refused.
 pub(crate) const MAX_FDS: usize = 64;
@@ -36,11 +37,6 @@ const DUE_PER_SERVICE: usize = 16;
 /// display shows one (CLAP's spec asks that 30 Hz be allowed; this is 60).
 pub(crate) const MIN_TIMER_PERIOD: Duration = Duration::from_millis(16);
 
-/// What an fd is watched for, and what happened to it: CLAP's
-/// `clap_posix_fd_flags_t` bits, which this module uses for both formats.
-pub(crate) const FD_READ: u32 = 1 << 0;
-pub(crate) const FD_WRITE: u32 = 1 << 1;
-pub(crate) const FD_ERROR: u32 = 1 << 2;
 const FD_ALL: u32 = FD_READ | FD_WRITE | FD_ERROR;
 
 /// Why a registration was refused.
@@ -289,11 +285,7 @@ impl<T: Copy + PartialEq, F: Copy + PartialEq> RunLoop<T, F> {
             return 0;
         }
         let mut keys: [Option<(F, RawFd)>; MAX_FDS] = [None; MAX_FDS];
-        let mut polled = [libc::pollfd {
-            fd: -1,
-            events: 0,
-            revents: 0,
-        }; MAX_FDS];
+        let mut asked = [(-1, 0); MAX_FDS];
         // Numbers the plugin closed (and maybe reused) behind our back.
         let mut stale = [false; MAX_FDS];
         let mut count = 0;
@@ -310,22 +302,22 @@ impl<T: Copy + PartialEq, F: Copy + PartialEq> RunLoop<T, F> {
                 Some(watch) => watch.dup_fd(),
                 None => entry.fd,
             };
-            polled[count] = libc::pollfd {
-                fd,
-                events: poll_events(entry.interest),
-                revents: 0,
-            };
+            asked[count] = (fd, entry.interest);
             count += 1;
         }
         let mut called = 0;
-        let ready = libc::poll(polled.as_mut_ptr(), count as libc::nfds_t, 0) > 0;
+        let mut polled = [Ready::default(); MAX_FDS];
+        let ready = poll_ready(&asked[..count], &mut polled[..count]);
         for (pfd, _) in polled.iter_mut().zip(stale).filter(|(_, stale)| *stale) {
-            pfd.revents = libc::POLLNVAL;
+            *pfd = Ready {
+                flags: FD_ERROR,
+                closed: true,
+            };
         }
         if ready || stale.contains(&true) {
             for (key, pfd) in keys[..count].iter().zip(&polled[..count]) {
                 let Some((key, fd)) = *key else { continue };
-                if pfd.revents == 0 {
+                if pfd.flags == 0 && !pfd.closed {
                     continue;
                 }
                 // An earlier handler may have unregistered it.
@@ -337,8 +329,8 @@ impl<T: Copy + PartialEq, F: Copy + PartialEq> RunLoop<T, F> {
                 else {
                     continue;
                 };
-                let closed = pfd.revents & libc::POLLNVAL != 0;
-                let flags = happened(pfd.revents) & (interest | FD_ERROR);
+                let closed = pfd.closed;
+                let flags = pfd.flags & (interest | FD_ERROR);
                 if closed {
                     eprintln!(
                         "[plugin] {}: fd {} was closed while registered; dropped",
@@ -382,33 +374,8 @@ impl<T: Copy + PartialEq, F: Copy + PartialEq> RunLoop<T, F> {
     }
 }
 
-fn poll_events(flags: u32) -> i16 {
-    let mut events = 0;
-    if flags & FD_READ != 0 {
-        events |= libc::POLLIN;
-    }
-    if flags & FD_WRITE != 0 {
-        events |= libc::POLLOUT;
-    }
-    events
-}
-
-/// `poll`'s `revents` as `FD_*` flags.
-fn happened(revents: i16) -> u32 {
-    let mut flags = 0;
-    if revents & libc::POLLIN != 0 {
-        flags |= FD_READ;
-    }
-    if revents & libc::POLLOUT != 0 {
-        flags |= FD_WRITE;
-    }
-    if revents & (libc::POLLERR | libc::POLLHUP | libc::POLLNVAL) != 0 {
-        flags |= FD_ERROR;
-    }
-    flags
-}
-
 #[cfg(test)]
+#[cfg(target_os = "linux")]
 mod tests {
     use super::*;
     use std::cell::RefCell;

@@ -106,6 +106,7 @@ Recording and input capture: `src/audio_input/CLAUDE.md`.
 | `platform/clock.rs` | `now_ns`: the monotonic clock every live event and block is stamped with; `clock_gettime` on Linux, `Instant` elsewhere. |
 | `platform/sleep.rs` | `until_monotonic_ns`, `set_timer_slack_ns`: the MIDI clock sender's absolute-deadline sleep and timer-slack request; `clock_nanosleep`/`prctl` on Linux, a stub elsewhere. |
 | `platform/dylib.rs` | `Library` (the OS's own type), `open` (every symbol bound now, `RTLD_NOW\|RTLD_LOCAL` on Linux), `this` (the running executable, tests), `file_names` (the per-OS shared-library file-name table). |
+| `platform/fd.rs` | `poll_ready`, `Ready`, `RawFd`, the `FD_*` bits: the plugin run loop's zero-timeout poll; `poll` on Linux, a silent stub elsewhere. |
 | `platform/fs.rs` | `set_executable`, `is_executable`, `free_bytes`, `exchange` (atomic swap of two paths), `passwd_home`, `libc_version`: the web catalogue's file-system calls; `chmod`/`statvfs`/`renameat2`/`getpwuid_r` on Linux, stubs elsewhere. |
 | `platform/process.rs` | `is_alive`, `exit_signal`, `own_executable`: process questions for the catalogue's install locks and the probe child; `/proc` on Linux. |
 | `platform/os.rs` | `Os` (Linux, Windows, MacOs) with `Os::CURRENT` by cfg, its `Display` and `target_folder`: the value the per-OS tables key on, and the two seam shapes. |

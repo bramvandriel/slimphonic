@@ -5,6 +5,7 @@
 pub(crate) mod clock;
 pub(crate) mod cpu;
 pub(crate) mod dylib;
+pub(crate) mod fd;
 pub(crate) mod fs;
 pub(crate) mod memory;
 pub(crate) mod os;
@@ -74,6 +75,7 @@ mod tests {
             src.join("vst3_host/module.rs"),
             src.join("ladspa.rs"),
             src.join("sndfile.rs"),
+            src.join("plugin_run_loop.rs"),
             src.join("web_catalog/install.rs"),
             src.join("web_catalog/data_folder.rs"),
             src.join("web_catalog/tools.rs"),
