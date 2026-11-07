@@ -6,21 +6,16 @@
 //! it once per library (`PerLibrary`: CLAP's `init` and factory, VST3's
 //! `ModuleEntry` and factory).
 
-use libloading::os::unix::Library;
+use crate::platform::dylib::Library;
 
 /// `dlopen` with `RTLD_NOW`: with the default lazy binding a plugin's
 /// first call into an external symbol resolves through the dynamic
 /// linker's lock — on the audio thread, mid-block, racing a `dlopen` of
 /// another plugin on the GUI thread (a real segfault inside `dlsym`).
 /// Eager binding resolves everything here, on the serialized load path.
-/// The Unix `Library`, since VST3's `ModuleEntry` needs the raw handle.
+/// The OS's own `Library`, since VST3's `ModuleEntry` needs the raw handle.
 pub(crate) fn open_library_eager(path: &std::path::Path) -> Result<Library, libloading::Error> {
-    unsafe {
-        Library::open(
-            Some(path),
-            libloading::os::unix::RTLD_NOW | libloading::os::unix::RTLD_LOCAL,
-        )
-    }
+    unsafe { crate::platform::dylib::open(path) }
 }
 
 /// A loaded plugin library that is never `dlclose`d. Unloading a plugin

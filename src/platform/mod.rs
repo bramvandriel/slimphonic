@@ -4,6 +4,7 @@
 
 pub(crate) mod clock;
 pub(crate) mod cpu;
+pub(crate) mod dylib;
 pub(crate) mod memory;
 pub(crate) mod os;
 pub(crate) mod pressure;
@@ -55,6 +56,7 @@ mod tests {
             format!("{}_", "RLIMIT"),
             format!("/{}/", "proc"),
             format!("/{}/", "sys"),
+            format!("{}::", "libloading::os"),
         ];
         let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
         let mut files = vec![
@@ -65,6 +67,10 @@ mod tests {
             src.join("rt_priority.rs"),
             src.join("clap_host/host_ext.rs"),
             src.join("midi_sync/sender.rs"),
+            src.join("plugin_library.rs"),
+            src.join("vst3_host/module.rs"),
+            src.join("ladspa.rs"),
+            src.join("sndfile.rs"),
         ];
         rust_files(&src.join("audio"), &mut files);
         assert!(files.len() > 5, "found the audio directory");

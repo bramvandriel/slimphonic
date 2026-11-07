@@ -105,6 +105,7 @@ Recording and input capture: `src/audio_input/CLAUDE.md`.
 | `platform/mod.rs` | The one place OS calls live, and the per-platform graph constants; Linux implementations, stubs elsewhere. |
 | `platform/clock.rs` | `now_ns`: the monotonic clock every live event and block is stamped with; `clock_gettime` on Linux, `Instant` elsewhere. |
 | `platform/sleep.rs` | `until_monotonic_ns`, `set_timer_slack_ns`: the MIDI clock sender's absolute-deadline sleep and timer-slack request; `clock_nanosleep`/`prctl` on Linux, a stub elsewhere. |
+| `platform/dylib.rs` | `Library` (the OS's own type), `open` (every symbol bound now, `RTLD_NOW\|RTLD_LOCAL` on Linux), `this` (the running executable, tests), `file_names` (the per-OS shared-library file-name table). |
 | `platform/os.rs` | `Os` (Linux, Windows, MacOs) with `Os::CURRENT` by cfg, its `Display` and `target_folder`: the value the per-OS tables key on, and the two seam shapes. |
 | `platform/cpu.rs` | The count of performance cores (not SMT siblings) worth running audio workers on; sysfs on Linux. |
 | `platform/memory.rs` | The app's resident memory for the Top menu's readout; `/proc/self/statm` on Linux. |

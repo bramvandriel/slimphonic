@@ -16,7 +16,6 @@ src/online_libraries/child/mod.rs
 src/web_catalog/tools_tests.rs
 src/web_catalog/tools.rs
 src/web_catalog/probe.rs
-src/vst3_host/module.rs
 src/vst3_host/fake_plugin.rs
 src/ui/top_bar.rs
 src/ladspa.rs

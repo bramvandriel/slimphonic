@@ -1646,7 +1646,7 @@ pub(super) fn load(
     let _entry = crate::plugin_library::lock_module_entry();
     unsafe {
         load_from_factory(
-            Arc::new(LeakedLibrary::new(libloading::os::unix::Library::this())),
+            Arc::new(LeakedLibrary::new(crate::platform::dylib::this())),
             factory,
             FactoryClass {
                 name: "Fake",

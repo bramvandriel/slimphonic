@@ -1478,7 +1478,7 @@ fn fake_core() -> (Arc<Vst3Core>, &'static FakeProcessor) {
     let component: &'static mut FakeComponent = Box::leak(Box::new(FakeComponent {
         vtbl: &FAKE_COMPONENT_VTBL,
     }));
-    let lib = libloading::os::unix::Library::this();
+    let lib = crate::platform::dylib::this();
     let core = Arc::new(Vst3Core::new(
         component as *mut FakeComponent as *mut c_void,
         processor as *const FakeProcessor as *mut c_void,

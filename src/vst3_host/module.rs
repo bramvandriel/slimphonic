@@ -11,7 +11,7 @@
 //! only raise a count no exit ever lowers.
 
 use super::*;
-use libloading::os::unix::Library;
+use crate::platform::dylib::Library;
 
 /// An opened, entered module: its library (never closed) and its factory (the module's own
 /// reference, kept for the process).
@@ -36,6 +36,7 @@ pub(super) unsafe fn open_module(so_path: &std::path::Path) -> Result<Vst3Module
 }
 
 /// `open_module`'s first open of `so_path`.
+#[cfg(target_os = "linux")]
 unsafe fn open_and_enter(so_path: &std::path::Path) -> Result<Vst3Module, String> {
     let lib = open_library_eager(so_path).map_err(|e| e.to_string())?;
     let module_entry: ModuleEntryFn = *lib
@@ -58,6 +59,12 @@ unsafe fn open_and_enter(so_path: &std::path::Path) -> Result<Vst3Module, String
     crate::plugin_library::note_kept_open(so_path);
     let factory = factory_with_context(so_path, get_factory)?;
     Ok(Vst3Module { lib, factory })
+}
+
+#[cfg(not(target_os = "linux"))]
+unsafe fn open_and_enter(_so_path: &std::path::Path) -> Result<Vst3Module, String> {
+    // WINDOWS: InitDll/ExitDll on the loaded module, no raw handle needed
+    Err("VST3 modules are entered on Linux only for now".into())
 }
 
 /// The entered module's factory, with the host context set on it.
@@ -115,6 +122,7 @@ mod tests {
 
     /// Two opens of one module (scan, then load), as `open_module` caches them: one
     /// `ModuleEntry`, one factory, one context.
+    #[cfg(target_os = "linux")]
     #[test]
     fn module_entry_runs_once_per_module() {
         let tmp = crate::web_catalog::tools_tests::TempDir::new();
@@ -126,7 +134,7 @@ mod tests {
             let module = modules.get_or_open(&so, |so| unsafe {
                 assert!(counting_entry(std::ptr::null_mut()));
                 Ok::<_, String>(Vst3Module {
-                    lib: Arc::new(LeakedLibrary::new(Library::this())),
+                    lib: Arc::new(LeakedLibrary::new(crate::platform::dylib::this())),
                     factory: factory_with_context(so, context_factory)?,
                 })
             });

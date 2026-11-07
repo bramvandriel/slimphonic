@@ -41,6 +41,7 @@ Rows and sections are added by the prework units as they land.
 | `embedded_gui` non-Linux arm | X11 embedding | an HWND child window per plugin GUI | none yet |
 | `fd_waker`'s `mod imp` | `poll` on an eventfd/pipe | an event or socket based waker | the Linux arm's tests |
 | `sndfile.rs` | dlopen of `libsndfile.so.1` | the DLL name and search path | none on Windows |
+| `platform::dylib` | `dlopen` with `RTLD_NOW\|RTLD_LOCAL`; the VST3 `ModuleEntry` raw handle | `LoadLibraryExW`; `InitDll` | `platform::dylib` `file_names`, every plugin-loading test |
 | `platform/os` | `Os::CURRENT`, `target_folder`, `Display` | nothing; the per-OS tables key on it | `platform::os` tests |
 | `platform::sleep` | `clock_nanosleep` + `prctl` | high-resolution waitable timer + `timeBeginPeriod` | `platform::sleep` tests, `midi_sync` timing tests |
 

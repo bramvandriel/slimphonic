@@ -42,9 +42,6 @@ const SF_STR_TITLE: c_int = 0x01;
 const SF_STR_SOFTWARE: c_int = 0x03;
 const SF_STR_ARTIST: c_int = 0x04;
 
-/// The soname every distribution ships.
-const SONAME: &str = "libsndfile.so.1";
-
 type SfOpen = unsafe extern "C" fn(*const c_char, c_int, *mut SfInfo) -> *mut c_void;
 type SfClose = unsafe extern "C" fn(*mut c_void) -> c_int;
 type SfFormatCheck = unsafe extern "C" fn(*const SfInfo) -> c_int;
@@ -120,7 +117,18 @@ pub struct Sndfile {
 /// it is missing.
 pub fn library() -> &'static Result<Sndfile, String> {
     static LIB: OnceLock<Result<Sndfile, String>> = OnceLock::new();
-    LIB.get_or_init(|| Sndfile::load_named(SONAME))
+    LIB.get_or_init(|| {
+        let names =
+            crate::platform::dylib::file_names(crate::platform::os::Os::CURRENT, "sndfile", 1);
+        let mut last = Err("no library name for this system".to_string());
+        for name in &names {
+            last = Sndfile::load_named(name);
+            if last.is_ok() {
+                break;
+            }
+        }
+        last
+    })
 }
 
 /// Whether `encoding` can be written at `rate` and `channels`, and if not,

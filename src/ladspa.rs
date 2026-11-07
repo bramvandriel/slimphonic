@@ -707,9 +707,7 @@ mod tests {
     /// value the plugin sees stays the same; a plain port is untouched.
     #[test]
     fn reactivate_rescales_rate_scaled_bounds_and_keeps_the_value() {
-        let lib = Arc::new(libloading::Library::from(
-            libloading::os::unix::Library::this(),
-        ));
+        let lib = Arc::new(libloading::Library::from(crate::platform::dylib::this()));
         let (mut effect, controls) =
             unsafe { instantiate_descriptor(lib, fake_descriptor(), "Fake", 48_000, 64) }
                 .expect("instantiates");

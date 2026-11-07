@@ -121,7 +121,7 @@ use process_objects::*;
 use restart::*;
 pub use scan::*;
 
-// Library loading is Linux-only (`libloading::os::unix`): `ModuleEntry`
+// Library loading is Linux-only (`platform::dylib`): `ModuleEntry`
 // needs the raw `dlopen` handle. Opened through `plugin_library`, never
 // closed (`ModuleExit` is never called either). Every load, scan and
 // teardown of a component or controller runs under `plugin_library::
