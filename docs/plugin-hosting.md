@@ -481,7 +481,7 @@ summing in travel), never the raw value.
 - `plugin_library.rs` (every plugin library is opened through it, bound
   eagerly; CLAP and VST3 never unload one; `bundle_binaries` is the one answer
   to "the binary inside a `*.clap`/`*.vst3` bundle directory", the bundle root
-  then `Contents/x86_64-linux/`, for both scans, the install probe and "is it
+  then the per-OS folder of `bundle_binary` (Linux `Contents/x86_64-linux/`, the one table of that fact), for both scans, the install probe and "is it
   loaded"; `lock_module_entry`, the one process-wide, reentrant module entry
   lock every format takes around entering a library, creating an instance and
   tearing one down (CLAP `destroy`, VST3 `terminate`, LADSPA `cleanup`; never

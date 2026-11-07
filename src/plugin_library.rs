@@ -7,6 +7,7 @@
 //! `ModuleEntry` and factory).
 
 use crate::platform::dylib::Library;
+use crate::platform::os::Os;
 
 /// `dlopen` with `RTLD_NOW`: with the default lazy binding a plugin's
 /// first call into an external symbol resolves through the dynamic
@@ -276,25 +277,58 @@ impl<T> LibraryScan<T> {
     }
 }
 
-/// Where a Linux plugin bundle directory keeps its binary: every `.vst3`
-/// bundle, and a `.clap` bundle built the same way (Firefly Synth 2's
-/// `FireflySynth2.clap/Contents/x86_64-linux/FireflySynth2.clap`).
-pub(crate) const BUNDLE_BINARY_SUBDIR: &str = "Contents/x86_64-linux";
+/// Where a plugin bundle directory keeps its binary on one system, and that binary's
+/// extension (`None`: a Mach-O with no extension).
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct BundleBinary {
+    pub subdir: &'static str,
+    pub extension: Option<&'static str>,
+}
+
+/// The one table of the bundle binary: every `.vst3` bundle, and a `.clap` bundle built the
+/// same way (Firefly Synth 2's `FireflySynth2.clap/Contents/x86_64-linux/FireflySynth2.clap`).
+/// The extension is VST3's; a CLAP bundle's binaries are asked for as "clap".
+pub(crate) fn bundle_binary(os: Os) -> BundleBinary {
+    match os {
+        Os::Linux => BundleBinary {
+            subdir: "Contents/x86_64-linux",
+            extension: Some("so"),
+        },
+        Os::Windows => BundleBinary {
+            subdir: "Contents/x86_64-win",
+            extension: Some("vst3"),
+        },
+        Os::MacOs => BundleBinary {
+            subdir: "Contents/MacOS",
+            extension: None,
+        },
+    }
+}
 
 /// The binaries with extension `ext` ("clap", "so") inside the bundle
 /// directory `bundle`: the files directly in it (Cardinal's `Cardinal.clap/`
-/// holds one `.clap` per plugin there), else those in
-/// `BUNDLE_BINARY_SUBDIR`. Sorted; empty when `bundle` is no directory.
+/// holds one `.clap` per plugin there), else those in this system's
+/// `bundle_binary` folder. Sorted; empty when `bundle` is no directory.
 /// Every place that looks inside a bundle (the CLAP and VST3 scans, the
 /// install probe, "is it loaded") asks this.
 pub(crate) fn bundle_binaries(bundle: &std::path::Path, ext: &str) -> Vec<std::path::PathBuf> {
+    bundle_binaries_with(Os::CURRENT, bundle, Some(ext))
+}
+
+/// `bundle_binaries` for a format's own extension (`FormatSpec::bundle_binary_extension`),
+/// which is `None` for a Mach-O binary.
+pub(crate) fn bundle_binaries_with(
+    os: Os,
+    bundle: &std::path::Path,
+    ext: Option<&str>,
+) -> Vec<std::path::PathBuf> {
     let files_in = |dir: &std::path::Path| -> Vec<std::path::PathBuf> {
         let mut files: Vec<_> = std::fs::read_dir(dir)
             .into_iter()
             .flatten()
             .flatten()
             .map(|e| e.path())
-            .filter(|p| p.extension().and_then(|e| e.to_str()) == Some(ext) && p.is_file())
+            .filter(|p| p.extension().and_then(|e| e.to_str()) == ext && p.is_file())
             .collect();
         files.sort();
         files
@@ -303,7 +337,12 @@ pub(crate) fn bundle_binaries(bundle: &std::path::Path, ext: &str) -> Vec<std::p
     if !at_root.is_empty() {
         return at_root;
     }
-    files_in(&bundle.join(BUNDLE_BINARY_SUBDIR))
+    files_in(&bundle.join(bundle_binary(os).subdir))
+}
+
+/// The binaries of a `.vst3` bundle on this system.
+pub(crate) fn vst3_bundle_binaries(bundle: &std::path::Path) -> Vec<std::path::PathBuf> {
+    bundle_binaries_with(Os::CURRENT, bundle, bundle_binary(Os::CURRENT).extension)
 }
 
 #[cfg(test)]
@@ -402,5 +441,32 @@ mod bundle_tests {
 
         assert!(bundle_binaries(&tmp.path().join("missing.clap"), "clap").is_empty());
         assert!(bundle_binaries(&flat.join("Cardinal.clap"), "clap").is_empty());
+    }
+
+    #[test]
+    fn bundle_binary_per_os() {
+        let linux = bundle_binary(Os::Linux);
+        assert_eq!(
+            (linux.subdir, linux.extension),
+            ("Contents/x86_64-linux", Some("so"))
+        );
+        let windows = bundle_binary(Os::Windows);
+        assert_eq!(
+            (windows.subdir, windows.extension),
+            ("Contents/x86_64-win", Some("vst3"))
+        );
+        let mac = bundle_binary(Os::MacOs);
+        assert_eq!((mac.subdir, mac.extension), ("Contents/MacOS", None));
+
+        let tmp = crate::web_catalog::tools_tests::TempDir::new();
+        let bundle = tmp.path().join("X.vst3");
+        let mach_o = bundle.join("Contents/MacOS/X");
+        touch(&mach_o);
+        touch(&bundle.join("Contents/MacOS/X.txt"));
+        assert_eq!(
+            bundle_binaries_with(Os::MacOs, &bundle, mac.extension),
+            [mach_o]
+        );
+        assert!(bundle_binaries_with(Os::Linux, &bundle, Some("so")).is_empty());
     }
 }

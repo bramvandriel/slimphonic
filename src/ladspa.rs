@@ -10,6 +10,7 @@ use std::sync::Arc;
 
 use crate::atomic_value::AtomicF32;
 use crate::effects::{ControlRange, Effect, EffectControl};
+use crate::platform::os::Os;
 use crate::plugin_library::LibraryScan;
 
 type LadspaHandle = *mut c_void;
@@ -77,10 +78,18 @@ unsafe fn c_str_to_string(ptr: *const c_char) -> String {
 
 /// `$LADSPA_PATH` (colon-separated) if set, else the system directories.
 pub(crate) fn search_paths() -> Vec<PathBuf> {
-    if let Ok(p) = std::env::var("LADSPA_PATH") {
-        if !p.is_empty() {
-            return std::env::split_paths(&p).collect();
-        }
+    search_paths_for(Os::CURRENT, std::env::var("LADSPA_PATH").ok().as_deref())
+}
+
+/// `search_paths` with its environment passed in. LADSPA is a Linux format: elsewhere no
+/// folder is searched (the registry lists it on Linux only).
+fn search_paths_for(os: Os, ladspa_path: Option<&str>) -> Vec<PathBuf> {
+    match os {
+        Os::Linux => {}
+        Os::Windows | Os::MacOs => return Vec::new(),
+    }
+    if let Some(p) = ladspa_path.filter(|p| !p.is_empty()) {
+        return std::env::split_paths(p).collect();
     }
     vec![
         PathBuf::from("/usr/lib/ladspa"),
@@ -606,6 +615,29 @@ mod tests {
     use super::*;
     use std::ffi::CString;
     use std::sync::atomic::{AtomicU32, Ordering};
+
+    #[test]
+    fn roots_for_the_three_systems() {
+        assert_eq!(
+            search_paths_for(Os::Linux, None),
+            [
+                "/usr/lib/ladspa",
+                "/usr/lib/x86_64-linux-gnu/ladspa",
+                "/usr/local/lib/ladspa"
+            ]
+            .map(PathBuf::from)
+        );
+        assert_eq!(
+            search_paths_for(Os::Linux, Some("/a:/b")),
+            ["/a", "/b"].map(PathBuf::from)
+        );
+        assert_eq!(
+            search_paths_for(Os::Linux, Some("")),
+            search_paths_for(Os::Linux, None)
+        );
+        assert!(search_paths_for(Os::Windows, Some("/a")).is_empty());
+        assert!(search_paths_for(Os::MacOs, None).is_empty());
+    }
 
     const CUTOFF: RawPortRangeHint = RawPortRangeHint {
         hint_descriptor: HINT_BOUNDED_BELOW | HINT_BOUNDED_ABOVE | HINT_SAMPLE_RATE | 0xC0,

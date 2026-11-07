@@ -43,6 +43,8 @@ Rows and sections are added by the prework units as they land.
 | `sndfile.rs` | dlopen of `libsndfile.so.1` | the DLL name and search path | none on Windows |
 | `platform::dylib` | `dlopen` with `RTLD_NOW\|RTLD_LOCAL`; the VST3 `ModuleEntry` raw handle | `LoadLibraryExW`; `InitDll` | `platform::dylib` `file_names`, every plugin-loading test |
 | `platform/os` | `Os::CURRENT`, `target_folder`, `Display` | nothing; the per-OS tables key on it | `platform::os` tests |
+| Plugin search roots (`clap_host/scan.rs` `system_roots`, `vst3_host/scan.rs` `default_roots`, `ladspa.rs` `search_paths_for`) | the Linux folders; macOS `Library/Audio/Plug-Ins` filled in; LADSPA Linux only | confirm `%COMMONPROGRAMFILES%\CLAP`/`VST3` and `%LOCALAPPDATA%\Programs\Common\CLAP`/`VST3` (written from memory) | `roots_for_the_three_systems` in each file |
+| VST3 bundle binary (`plugin_library::bundle_binary`) | `Contents/x86_64-linux`, `.so` | confirm `Contents/x86_64-win`, `.vst3` (from memory) | `bundle_binary_per_os`, `the_vst3_bundle_subdir_is_one_literal` |
 | `platform::sleep` | `clock_nanosleep` + `prctl` | high-resolution waitable timer + `timeBeginPeriod` | `platform::sleep` tests, `midi_sync` timing tests |
 
 ## First day on Windows

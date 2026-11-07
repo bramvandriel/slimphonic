@@ -1,30 +1,68 @@
 //! Bundle search paths, the scan and the instrument rule.
 
 use super::*;
+use crate::platform::os::Os;
 use crate::plugin_format::{InFileId, PluginFormat, ScannedPlugin};
 use crate::plugin_library::{LibraryScan, ScanSafety};
 use crate::plugin_source::PluginSource;
 use std::borrow::Cow;
 
-/// The system folders after `~/.vst3`, the SDK's Linux list plus Debian's multiarch one.
-const SYSTEM_ROOTS: [&str; 3] = [
-    "/usr/lib/vst3",
-    "/usr/local/lib/vst3",
-    "/usr/lib/x86_64-linux-gnu/vst3",
-];
-
-/// `$VST3_PATH` (colon-separated) first, then `~/.vst3` and the system folders; each folder
-/// once. Unlike `$CLAP_PATH`, it adds folders and replaces none: installs go to `~/.vst3`.
+/// `$VST3_PATH` (colon-separated) first, then the user folder and the system folders; each
+/// folder once. Unlike `$CLAP_PATH`, it adds folders and replaces none: installs go to the
+/// user folder.
 pub fn scan_roots() -> Vec<PathBuf> {
+    let path_of = |name| std::env::var_os(name).map(PathBuf::from);
     roots_for(
+        Os::CURRENT,
         std::env::var_os("VST3_PATH").as_deref(),
-        std::env::var_os("HOME").map(PathBuf::from).as_deref(),
+        &UserDirs {
+            home: path_of("HOME").as_deref(),
+            common_program_files: path_of("COMMONPROGRAMFILES").as_deref(),
+            local_app_data: path_of("LOCALAPPDATA").as_deref(),
+        },
     )
+}
+
+/// The environment folders the per-OS tables are built from.
+struct UserDirs<'a> {
+    home: Option<&'a std::path::Path>,
+    common_program_files: Option<&'a std::path::Path>,
+    local_app_data: Option<&'a std::path::Path>,
+}
+
+/// The per-user folder, then the system folders, per system. Linux is the SDK's list plus
+/// Debian's multiarch one. The Windows folders are from memory: the Windows session confirms
+/// them.
+fn default_roots(os: Os, dirs: &UserDirs) -> Vec<PathBuf> {
+    let join = |base: Option<&std::path::Path>, rest: &str| base.map(|b| b.join(rest));
+    let (user, system): (Option<PathBuf>, Vec<PathBuf>) = match os {
+        Os::Linux => (
+            join(dirs.home, ".vst3"),
+            [
+                "/usr/lib/vst3",
+                "/usr/local/lib/vst3",
+                "/usr/lib/x86_64-linux-gnu/vst3",
+            ]
+            .map(PathBuf::from)
+            .into(),
+        ),
+        Os::Windows => (
+            join(dirs.local_app_data, "Programs\\Common\\VST3"),
+            join(dirs.common_program_files, "VST3")
+                .into_iter()
+                .collect(),
+        ),
+        Os::MacOs => (
+            join(dirs.home, "Library/Audio/Plug-Ins/VST3"),
+            vec!["/Library/Audio/Plug-Ins/VST3".into()],
+        ),
+    };
+    user.into_iter().chain(system).collect()
 }
 
 /// `scan_roots` with its environment passed in. A relative `$VST3_PATH` entry is skipped
 /// (it would depend on the working directory).
-fn roots_for(vst3_path: Option<&std::ffi::OsStr>, home: Option<&std::path::Path>) -> Vec<PathBuf> {
+fn roots_for(os: Os, vst3_path: Option<&std::ffi::OsStr>, dirs: &UserDirs) -> Vec<PathBuf> {
     let mut roots: Vec<PathBuf> = vst3_path
         .map(|p| {
             std::env::split_paths(p)
@@ -32,8 +70,7 @@ fn roots_for(vst3_path: Option<&std::ffi::OsStr>, home: Option<&std::path::Path>
                 .collect()
         })
         .unwrap_or_default();
-    roots.extend(home.map(|h| h.join(".vst3")));
-    roots.extend(SYSTEM_ROOTS.iter().map(PathBuf::from));
+    roots.extend(default_roots(os, dirs));
     let mut seen = std::collections::HashSet::new();
     roots.retain(|r| seen.insert(r.clone()));
     roots
@@ -162,13 +199,13 @@ pub(crate) fn scan_libraries(
             if bundle.extension().and_then(|e| e.to_str()) != Some("vst3") {
                 continue;
             }
-            let binaries = crate::plugin_library::bundle_binaries(&bundle, "so");
+            let binaries = crate::plugin_library::vst3_bundle_binaries(&bundle);
             if binaries.is_empty() {
                 scan.record(
                     &bundle,
                     Err(format!(
-                        "no Linux binary (.so) in the bundle or its {}",
-                        crate::plugin_library::BUNDLE_BINARY_SUBDIR
+                        "no binary for this system in the bundle or its {}",
+                        crate::plugin_library::bundle_binary(Os::CURRENT).subdir
                     )),
                 );
             }
@@ -376,7 +413,12 @@ mod scan_dirs_tests {
     fn vst3_path_comes_before_the_defaults() {
         let home = std::path::Path::new("/home/u");
         let env = std::ffi::OsStr::new("/opt/b:relative:/opt/a:/home/u/.vst3:/opt/b");
-        let roots = roots_for(Some(env), Some(home));
+        let dirs = UserDirs {
+            home: Some(home),
+            common_program_files: None,
+            local_app_data: None,
+        };
+        let roots = roots_for(Os::Linux, Some(env), &dirs);
         let expected: Vec<PathBuf> = [
             "/opt/b",
             "/opt/a",
@@ -389,8 +431,47 @@ mod scan_dirs_tests {
         .map(PathBuf::from)
         .collect();
         assert_eq!(roots, expected);
-        assert_eq!(roots_for(None, Some(home)), expected[2..]);
-        assert_eq!(roots_for(None, None), expected[3..]);
+        assert_eq!(roots_for(Os::Linux, None, &dirs), expected[2..]);
+        let none = UserDirs {
+            home: None,
+            common_program_files: None,
+            local_app_data: None,
+        };
+        assert_eq!(roots_for(Os::Linux, None, &none), expected[3..]);
+    }
+
+    #[test]
+    fn roots_for_the_three_systems() {
+        let dirs = UserDirs {
+            home: Some(std::path::Path::new("/Users/u")),
+            common_program_files: Some(std::path::Path::new("C:\\Program Files\\Common Files")),
+            local_app_data: Some(std::path::Path::new("C:\\Users\\u\\AppData\\Local")),
+        };
+        assert_eq!(
+            roots_for(Os::Linux, None, &dirs),
+            [
+                "/Users/u/.vst3",
+                "/usr/lib/vst3",
+                "/usr/local/lib/vst3",
+                "/usr/lib/x86_64-linux-gnu/vst3"
+            ]
+            .map(PathBuf::from)
+        );
+        assert_eq!(
+            roots_for(Os::Windows, None, &dirs),
+            [
+                std::path::Path::new("C:\\Users\\u\\AppData\\Local").join("Programs\\Common\\VST3"),
+                std::path::Path::new("C:\\Program Files\\Common Files").join("VST3"),
+            ]
+        );
+        assert_eq!(
+            roots_for(Os::MacOs, None, &dirs),
+            [
+                "/Users/u/Library/Audio/Plug-Ins/VST3",
+                "/Library/Audio/Plug-Ins/VST3"
+            ]
+            .map(PathBuf::from)
+        );
     }
 
     /// Every installed bundle (Surge XT, ZL Equalizer 2, MT Power DrumKit 2; RipplerX,
@@ -419,7 +500,7 @@ mod scan_dirs_tests {
                 if bundle.extension().and_then(|e| e.to_str()) != Some("vst3") {
                     continue;
                 }
-                let so = crate::plugin_library::bundle_binaries(&bundle, "so");
+                let so = crate::plugin_library::vst3_bundle_binaries(&bundle);
                 let [so] = &so[..] else { continue };
                 let described = module_info::plugins_in_bundle(&bundle, so).unwrap();
                 let loaded = plugins_in_file(so).unwrap();

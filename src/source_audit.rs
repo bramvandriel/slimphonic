@@ -241,3 +241,39 @@ fn windows_check_known_names_only_existing_files() {
         );
     }
 }
+
+/// The VST3 bundle's binary folder is a fact of `plugin_library::bundle_binary`; a second
+/// copy of the literal would drift from the table.
+#[test]
+fn the_vst3_bundle_subdir_is_one_literal() {
+    fn walk(dir: &Path, hits: &mut Vec<String>) {
+        for entry in std::fs::read_dir(dir).unwrap().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                walk(&path, hits);
+            } else if path.extension().is_some_and(|e| e == "rs")
+                && !is_test_module_file(&path)
+                && !path
+                    .file_stem()
+                    .is_some_and(|n| n.to_string_lossy().ends_with("tests"))
+                && !path.ends_with("plugin_library.rs")
+            {
+                let source = std::fs::read_to_string(&path).unwrap();
+                if production_lines(&source).iter().any(|(_, l)| {
+                    !l.trim_start().starts_with("//") && l.contains("Contents/x86_64-linux")
+                }) {
+                    hits.push(path.display().to_string());
+                }
+            }
+        }
+    }
+    let mut hits = Vec::new();
+    walk(
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
+        &mut hits,
+    );
+    assert!(
+        hits.is_empty(),
+        "Contents/x86_64-linux outside plugin_library.rs: {hits:?}"
+    );
+}

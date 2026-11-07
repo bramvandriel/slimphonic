@@ -23,6 +23,7 @@ use super::download::{self, Download};
 use super::manifest::{Catalog, Entry, Install, InstallKind, InstallTo, Validated};
 use super::probe::{self, ProbeResult};
 use super::tools::{self, Tool, ToolCtx};
+use crate::platform::os::Os;
 use crate::plugin_format::{PluginFormat, StagedLibrary};
 
 use super::data_folder::{
@@ -631,9 +632,14 @@ pub(crate) fn stage_clap_file(stage_dir: &Path, product: &OsStr, so: &Path) -> S
 /// VST3's `CatalogueSpec::stage_library`: a `<product>.vst3` bundle around the `.so`.
 pub(crate) fn stage_vst3_bundle(stage_dir: &Path, product: &OsStr, so: &Path) -> StagedLibrary {
     let bundle = stage_dir.join(product_named(product, ".vst3"));
-    let binary_dir = bundle.join("Contents").join("x86_64-linux");
+    let table = crate::plugin_library::bundle_binary(Os::CURRENT);
+    let binary_dir = bundle.join(table.subdir);
     std::fs::create_dir_all(&binary_dir).map_err(|e| e.to_string())?;
-    std::fs::copy(so, binary_dir.join(product_named(product, ".so"))).map_err(|e| e.to_string())?;
+    let binary_name = match table.extension {
+        Some(ext) => product_named(product, &format!(".{ext}")),
+        None => product.to_os_string(),
+    };
+    std::fs::copy(so, binary_dir.join(binary_name)).map_err(|e| e.to_string())?;
     Ok((bundle, true))
 }
 

@@ -14,6 +14,7 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
+use crate::platform::os::Os;
 use crate::plugin_key::PluginKey;
 use crate::plugin_library::ScanSafety;
 use crate::plugin_source::PluginSource;
@@ -57,7 +58,7 @@ pub(crate) struct FormatSpec {
     pub browse_extensions: &'static [&'static str],
     /// The binary inside a bundle directory (`plugin_library::bundle_binaries`); `None` for a
     /// format without bundles.
-    pub bundle_binary_extension: Option<&'static str>,
+    pub bundle_binary_extension: Option<fn(Os) -> Option<&'static str>>,
     /// The facts hover's note on what the format does not tell the host.
     pub facts_note: Option<&'static str>,
     /// The plugin has a GUI of its own that can move its parameters, so the param poll reads
@@ -351,7 +352,7 @@ static CLAP: FormatSpec = FormatSpec {
     },
     plugins_in_file: |path| clap_host::plugins_in_file(path).map(scanned),
     browse_extensions: &["clap"],
-    bundle_binary_extension: Some("clap"),
+    bundle_binary_extension: Some(|_| Some("clap")),
     facts_note: None,
     has_own_gui: true,
     catalogue: Some(CatalogueSpec {
@@ -404,7 +405,7 @@ static VST3: FormatSpec = FormatSpec {
     },
     plugins_in_file: |path| vst3_host::plugins_in_file(&vst3_binary(path)?).map(scanned),
     browse_extensions: &[],
-    bundle_binary_extension: Some("so"),
+    bundle_binary_extension: Some(|os| crate::plugin_library::bundle_binary(os).extension),
     facts_note: Some("VST3 reports no version to the host."),
     has_own_gui: true,
     catalogue: Some(CatalogueSpec {
@@ -439,10 +440,10 @@ fn vst3_binary(path: &Path) -> Result<PathBuf, String> {
     if !path.is_dir() {
         return Ok(path.to_path_buf());
     }
-    crate::plugin_library::bundle_binaries(path, "so")
+    crate::plugin_library::vst3_bundle_binaries(path)
         .into_iter()
         .next()
-        .ok_or_else(|| format!("no .so in {}", path.display()))
+        .ok_or_else(|| format!("no binary in {}", path.display()))
 }
 
 #[cfg(test)]
@@ -535,7 +536,7 @@ mod tests {
         assert!(reason.contains("ladspa_descriptor"), "{reason}");
         let (format, reason) = reason_of("Empty.vst3");
         assert_eq!(format, PluginFormat::Vst3);
-        assert!(reason.contains("no Linux binary"), "{reason}");
+        assert!(reason.contains("no binary for this system"), "{reason}");
         let (format, reason) = reason_of("Crashed.clap");
         assert_eq!(format, PluginFormat::Clap);
         assert_eq!(reason, crate::plugin_library::QUARANTINED_REASON);

@@ -1,6 +1,7 @@
 //! Plugin search paths, the scan and its descriptors.
 
 use super::*;
+use crate::platform::os::Os;
 use crate::plugin_format::{InFileId, PluginFormat, ScannedPlugin};
 use crate::plugin_library::{LibraryScan, ScanSafety};
 use crate::plugin_source::PluginSource;
@@ -46,29 +47,64 @@ pub fn is_bundled_plugin_path(path: &std::path::Path) -> bool {
 
 /// Where installed CLAP plugins usually live, in scan order: `$CLAP_PATH`
 /// if set (colon-separated, same convention as LADSPA_PATH; it also
-/// disables `~/.clap`), else the system dirs, the bundled dirs, then
-/// `~/.clap`. Order matters: `scan_dirs` keeps the first copy of an id.
+/// disables the user folder), else the system dirs, the bundled dirs, then
+/// the user folder. Order matters: `scan_dirs` keeps the first copy of an id.
 pub fn scan_roots() -> Vec<PathBuf> {
+    let path_of = |name| std::env::var_os(name).map(PathBuf::from);
     roots_for(
+        Os::CURRENT,
         std::env::var("CLAP_PATH").ok().as_deref(),
-        std::env::var_os("HOME").map(PathBuf::from).as_deref(),
+        &UserDirs {
+            home: path_of("HOME").as_deref(),
+            common_program_files: path_of("COMMONPROGRAMFILES").as_deref(),
+            local_app_data: path_of("LOCALAPPDATA").as_deref(),
+        },
     )
+}
+
+/// The environment folders the per-OS tables are built from.
+struct UserDirs<'a> {
+    home: Option<&'a std::path::Path>,
+    common_program_files: Option<&'a std::path::Path>,
+    local_app_data: Option<&'a std::path::Path>,
+}
+
+/// The CLAP folders before the bundled ones and after them, per system (CLAP's `entry.h`).
+/// The Windows folders are from memory: the Windows session confirms them.
+fn system_roots(os: Os, dirs: &UserDirs) -> (Vec<PathBuf>, Vec<PathBuf>) {
+    let join = |base: Option<&std::path::Path>, rest: &str| base.map(|b| b.join(rest));
+    match os {
+        Os::Linux => (
+            vec!["/usr/lib/clap".into(), "/usr/local/lib/clap".into()],
+            dirs.home.map(|h| h.join(".clap")).into_iter().collect(),
+        ),
+        Os::Windows => (
+            join(dirs.common_program_files, "CLAP")
+                .into_iter()
+                .collect(),
+            join(dirs.local_app_data, "Programs\\Common\\CLAP")
+                .into_iter()
+                .collect(),
+        ),
+        Os::MacOs => (
+            vec!["/Library/Audio/Plug-Ins/CLAP".into()],
+            join(dirs.home, "Library/Audio/Plug-Ins/CLAP")
+                .into_iter()
+                .collect(),
+        ),
+    }
 }
 
 /// `scan_roots` with its environment passed in, so the rule is testable
 /// without touching the process environment.
-fn roots_for(clap_path: Option<&str>, home: Option<&std::path::Path>) -> Vec<PathBuf> {
+fn roots_for(os: Os, clap_path: Option<&str>, dirs: &UserDirs) -> Vec<PathBuf> {
     if let Some(p) = clap_path.filter(|p| !p.is_empty()) {
         return std::env::split_paths(p).collect();
     }
-    let mut paths = vec![
-        PathBuf::from("/usr/lib/clap"),
-        PathBuf::from("/usr/local/lib/clap"),
-    ];
+    let (system, user) = system_roots(os, dirs);
+    let mut paths = system;
     paths.extend(bundled_plugin_dirs());
-    if let Some(home) = home {
-        paths.push(home.join(".clap"));
-    }
+    paths.extend(user);
     paths
 }
 
@@ -706,16 +742,64 @@ mod scan_dirs_tests {
     #[test]
     fn clap_path_wins_and_disables_the_home_directory() {
         let home = Path::new("/home/someone");
+        let dirs = UserDirs {
+            home: Some(home),
+            common_program_files: None,
+            local_app_data: None,
+        };
         assert_eq!(
-            roots_for(Some("/a:/b"), Some(home)),
+            roots_for(Os::Linux, Some("/a:/b"), &dirs),
             vec![PathBuf::from("/a"), PathBuf::from("/b")]
         );
         for unset in [None, Some("")] {
-            let roots = roots_for(unset, Some(home));
+            let roots = roots_for(Os::Linux, unset, &dirs);
             assert_eq!(roots.first(), Some(&PathBuf::from("/usr/lib/clap")));
             assert_eq!(roots.last(), Some(&home.join(".clap")));
         }
-        assert!(roots_for(None, None).iter().all(|r| !r.ends_with(".clap")));
+        let none = UserDirs {
+            home: None,
+            common_program_files: None,
+            local_app_data: None,
+        };
+        assert!(roots_for(Os::Linux, None, &none)
+            .iter()
+            .all(|r| !r.ends_with(".clap")));
+    }
+
+    #[test]
+    fn roots_for_the_three_systems() {
+        let dirs = UserDirs {
+            home: Some(Path::new("/Users/u")),
+            common_program_files: Some(Path::new("C:\\Program Files\\Common Files")),
+            local_app_data: Some(Path::new("C:\\Users\\u\\AppData\\Local")),
+        };
+        let own = |os| {
+            let bundled = bundled_plugin_dirs();
+            let roots = roots_for(os, None, &dirs);
+            roots
+                .into_iter()
+                .filter(|r| !bundled.contains(r))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            own(Os::Linux),
+            ["/usr/lib/clap", "/usr/local/lib/clap", "/Users/u/.clap"].map(PathBuf::from)
+        );
+        assert_eq!(
+            own(Os::Windows),
+            [
+                Path::new("C:\\Program Files\\Common Files").join("CLAP"),
+                Path::new("C:\\Users\\u\\AppData\\Local").join("Programs\\Common\\CLAP"),
+            ]
+        );
+        assert_eq!(
+            own(Os::MacOs),
+            [
+                "/Library/Audio/Plug-Ins/CLAP",
+                "/Users/u/Library/Audio/Plug-Ins/CLAP"
+            ]
+            .map(PathBuf::from)
+        );
     }
 
     #[test]

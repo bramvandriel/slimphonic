@@ -6,6 +6,7 @@
 use std::path::{Path, PathBuf};
 
 use super::manifest::Entry;
+use crate::platform::os::Os;
 use crate::plugin_format::{CatalogueSpec, EntryFormat, PluginFormat};
 
 impl PluginFormat {
@@ -53,8 +54,9 @@ impl PluginFormat {
             return false;
         };
         (catalogue.is_loaded)(path)
-            || self.spec().bundle_binary_extension.is_some_and(|ext| {
-                crate::plugin_library::bundle_binaries(path, ext)
+            || self.spec().bundle_binary_extension.is_some_and(|ext_of| {
+                let os = Os::CURRENT;
+                crate::plugin_library::bundle_binaries_with(os, path, ext_of(os))
                     .iter()
                     .any(|f| (catalogue.is_loaded)(f))
             })
