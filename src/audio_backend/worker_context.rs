@@ -7,12 +7,18 @@
 use crate::platform::rt::RtOutcome;
 use crate::rt_priority::{keep_or_raise_current_thread_priority, RtRegistration, RtRole};
 use std::cell::RefCell;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::Arc;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 pub(crate) enum WorkerContextKind {
-    /// Ask the OS for real-time scheduling (`platform::rt`).
-    LinuxRt,
+    /// Ask the OS for real-time scheduling (`platform::rt`). `priority` 0
+    /// means the role's own constants (`RtRole::requested_priority`); a
+    /// non-zero value is asked exactly, on both tiers. A backend whose
+    /// workers must match its callback's priority (JACK) writes it after its
+    /// first callback, once the context is already published; a worker real-time
+    /// at another priority then asks again on its next join.
+    Realtime { priority: Arc<AtomicU32> },
     /// Tests: real time is a per-thread flag, never a real request.
     Test,
 }
@@ -29,6 +35,9 @@ pub(crate) struct WorkerContext {
     #[cfg(test)]
     raise_requests: Option<std::sync::Arc<std::sync::atomic::AtomicU32>>,
 }
+
+#[cfg(test)]
+mod tests;
 
 /// The generation of the next opened stream; 0 is the pool's initial
 /// context, so every stream's is newer.
@@ -52,6 +61,15 @@ thread_local! {
 #[cfg(test)]
 pub(crate) fn test_joined_generation() -> Option<u64> {
     TEST_JOINED.with(std::cell::Cell::get)
+}
+
+impl WorkerContextKind {
+    /// What a backend that does not choose its workers' priority uses.
+    pub(crate) fn realtime() -> Self {
+        WorkerContextKind::Realtime {
+            priority: Arc::new(AtomicU32::new(0)),
+        }
+    }
 }
 
 impl WorkerContext {
@@ -84,9 +102,19 @@ impl WorkerContext {
         let kind = if cfg!(test) {
             WorkerContextKind::Test
         } else {
-            WorkerContextKind::LinuxRt
+            WorkerContextKind::realtime()
         };
         Self::new(0, kind)
+    }
+
+    /// The exact priority to ask, if a backend set one (0 = none).
+    fn priority_hint(&self) -> Option<u32> {
+        match &self.kind {
+            WorkerContextKind::Realtime { priority } => {
+                Some(priority.load(Ordering::Relaxed)).filter(|&p| p != 0)
+            }
+            WorkerContextKind::Test => None,
+        }
     }
 
     /// A test context whose `join` always fails.
@@ -102,12 +130,14 @@ impl WorkerContext {
     /// `AudioWorker` request, recorded in the registry until `leave`).
     /// Blocks on D-Bus; never call it inside a graph session.
     pub(crate) fn join(&self) -> RtOutcome {
-        let registration = match self.kind {
-            WorkerContextKind::LinuxRt => {
-                keep_or_raise_current_thread_priority(RtRole::AudioWorker)
-            }
-            WorkerContextKind::Test => return self.join_test(),
-        };
+        if matches!(self.kind, WorkerContextKind::Test) {
+            return self.join_test();
+        }
+        // Drop the earlier registration first: the registry keeps one entry
+        // per thread, and the old guard's drop would remove the new one.
+        JOINED.with(|joined| joined.borrow_mut().take());
+        let registration =
+            keep_or_raise_current_thread_priority(RtRole::AudioWorker, self.priority_hint());
         let outcome = registration.outcome().clone();
         JOINED.with(|joined| *joined.borrow_mut() = Some(registration));
         outcome
@@ -129,7 +159,7 @@ impl WorkerContext {
             }
             crate::platform::rt::set_simulated_realtime(true);
             TEST_JOINED.with(|joined| joined.set(Some(self.generation)));
-            RtOutcome::Fifo(1)
+            RtOutcome::fifo(1)
         }
         #[cfg(not(test))]
         RtOutcome::Normal {

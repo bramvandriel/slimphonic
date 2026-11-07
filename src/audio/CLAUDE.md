@@ -81,6 +81,7 @@ Recording and input capture: `src/audio_input/CLAUDE.md`.
 | `audio_backend/fake.rs` | Test-only: `FakeBackend`, `FakeDriver`, `FakeInputBackend`: scripted streams and captures the test pumps block by block. |
 | `audio_backend/offline.rs` | A stream with no device: its own thread pumps blocks through the engine into an `OfflineSink` (what `audio::render` renders on). |
 | `audio_backend/worker_context.rs` | `WorkerContext`: what a backend hands the engine so the thread pool's workers can join and leave the stream's real-time class. |
+| `audio_backend/worker_context/tests.rs` | The priority-hint tests: a zero hint keeps the role constants, a set one is requested exactly. |
 | `audio_backend/mod.rs` | The backend seam: `AudioBackend`, `Process`, `DuplexBlock`, `StreamEvents`; nothing else names a platform audio API. `audio_backend/worker_context.rs`: the `WorkerContext` a stream hands the pool's workers to join (and leave) on their own threads. |
 | `live_events.rs` | `LiveEvent`, `LiveEventQueue`, `LiveTiming`: wait-free ring delivering live note/controller events to the audio thread; `LiveSource` tags each event with its device, channel and recording lane, and `BlockCapture`/`CapturedEvent` date it for the MIDI recorder. |
 | `lock.rs` | `LockIgnorePoison`, `AudioMutex`, `StructuralGuard`: poison-tolerant locks; `try_lock_audio` versus `lock_structural`. |

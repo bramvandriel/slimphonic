@@ -176,7 +176,7 @@ impl AudioBackend for CpalBackend {
             stream,
             format,
             observed,
-            worker_context: WorkerContext::new(next_generation(), WorkerContextKind::LinuxRt),
+            worker_context: WorkerContext::new(next_generation(), WorkerContextKind::realtime()),
         }))
     }
 
@@ -204,6 +204,10 @@ struct CpalStream {
 impl AudioStream for CpalStream {
     fn worker_context(&self) -> WorkerContext {
         self.worker_context.clone()
+    }
+
+    fn backend_threads(&self) -> usize {
+        usize::from(crate::rt_priority::rt_status().backend_thread.is_some())
     }
 
     fn format(&self) -> &StreamFormat {

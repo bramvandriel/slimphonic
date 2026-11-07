@@ -57,6 +57,8 @@ struct FakeDevice {
     grant_next: Option<u32>,
     /// The next `open` fails with this message.
     fail_next: Option<String>,
+    /// What streams report as `backend_threads`.
+    backend_threads: usize,
 }
 
 struct OpenStream {
@@ -86,6 +88,7 @@ impl FakeBackend {
             capture_inputs: None,
             grant_next: None,
             fail_next: None,
+            backend_threads: 0,
         }));
         (
             Self {
@@ -201,6 +204,10 @@ struct FakeStream {
 impl AudioStream for FakeStream {
     fn worker_context(&self) -> WorkerContext {
         self.worker_context.clone()
+    }
+
+    fn backend_threads(&self) -> usize {
+        self.device.lock_ignore_poison().backend_threads
     }
 
     fn format(&self) -> &StreamFormat {
@@ -319,6 +326,11 @@ impl FakeDriver {
     /// The next `open` grants `rate` whatever it was asked for.
     pub fn grant_on_next_open(&self, rate: u32) {
         self.device.lock_ignore_poison().grant_next = Some(rate);
+    }
+
+    /// The thread count every fake stream reports as `backend_threads`.
+    pub fn set_backend_threads(&self, threads: usize) {
+        self.device.lock_ignore_poison().backend_threads = threads;
     }
 
     /// The next `open` fails with `message`.

@@ -6,7 +6,7 @@
 use super::graph_fixture::{build, Fnv, NoteClickEffect, Rng};
 use super::sync_latency_tests::slot_of;
 use super::*;
-use crate::audio::parallel::{graph_cap, workers_wanted};
+use crate::audio::parallel::{graph_cap, graph_need, workers_wanted};
 use crate::thread_pool::ThreadPool;
 use std::sync::atomic::AtomicU32;
 use std::thread::ThreadId;
@@ -955,6 +955,35 @@ fn the_cap_leaves_cores_for_captures_and_pipewire() {
         "a small machine keeps all"
     );
     assert_eq!(graph_cap(true, 6, 8, 0, 0, 2), 2, "only real-time workers");
+}
+
+#[test]
+fn the_cap_with_0_1_and_2_backend_threads() {
+    assert_eq!(
+        graph_cap(true, 6, 8, 1, 0, 6),
+        5,
+        "none besides the callback"
+    );
+    assert_eq!(graph_cap(true, 6, 8, 1, 1, 6), 4, "one");
+    assert_eq!(graph_cap(true, 6, 8, 1, 2, 6), 3, "two");
+    assert_eq!(graph_need(true, 6, 8, 0, 2), 4);
+}
+
+#[test]
+fn cpals_cap_is_unchanged_on_this_machines_numbers() {
+    // 8 cores, no capture, cpal reporting PipeWire's one loop: free = 8 - 2 - 0 - 1.
+    let pool = crate::thread_pool::pool_size_for(8);
+    assert_eq!(graph_cap(true, pool, 8, 0, 1, pool), pool.min(5));
+    assert_eq!(graph_need(true, pool, 8, 0, 1), pool.min(5));
+}
+
+#[test]
+fn the_engine_reports_the_streams_backend_threads() {
+    let (backend, driver) = crate::audio_backend::fake::FakeBackend::new((48_000, 48_000));
+    let engine = AudioEngine::with_backend(Box::new(backend)).unwrap();
+    assert_eq!(engine.backend_threads(), 0, "the fake's default");
+    driver.set_backend_threads(2);
+    assert_eq!(engine.backend_threads(), 2);
 }
 
 #[test]

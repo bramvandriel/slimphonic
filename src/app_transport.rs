@@ -505,7 +505,7 @@ pub(crate) struct RtWarningState {
 /// What `check_realtime_status` should say this frame, if anything:
 /// - the overrun message each time `rt_time_exceeded` grows;
 /// - once per app run each, the first time the outcome is known and isn't
-///   `Fifo`/`RtkitRealtime` (nice included; a stream rebuild never
+///   real-time (nice included; a stream rebuild never
 ///   repeats it): one warning for our audio thread, one for PipeWire's
 ///   data loop, which drives it and matters as much.
 ///
@@ -577,7 +577,7 @@ mod realtime_status_message_tests {
     fn a_realtime_audio_thread_gets_no_warning_until_a_rebuild_loses_it() {
         let mut state = RtWarningState::default();
         let mut status = RtStatus {
-            audio_callback: Some(RtOutcome::RtkitRealtime(10)),
+            audio_callback: Some(RtOutcome::rtkit(10)),
             ..RtStatus::default()
         };
         assert_eq!(realtime_status_message(&status, &mut state), None);
@@ -589,8 +589,8 @@ mod realtime_status_message_tests {
     fn a_non_realtime_pipewire_thread_warns_once_on_its_own() {
         let mut state = RtWarningState::default();
         let mut status = RtStatus {
-            audio_callback: Some(RtOutcome::RtkitRealtime(10)),
-            backend_thread: Some(RtOutcome::RtkitRealtime(20)),
+            audio_callback: Some(RtOutcome::rtkit(10)),
+            backend_thread: Some(RtOutcome::rtkit(20)),
             ..RtStatus::default()
         };
         assert_eq!(realtime_status_message(&status, &mut state), None);

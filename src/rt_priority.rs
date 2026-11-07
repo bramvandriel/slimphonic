@@ -31,8 +31,13 @@ impl RtRole {
         }
     }
 
-    /// The (`SCHED_FIFO`, RealtimeKit) priority to ask for.
-    pub(crate) fn requested_priority(self) -> (i32, u32) {
+    /// The (`SCHED_FIFO`, RealtimeKit) priority to ask for: `exact` on both
+    /// tiers when a backend names one (JACK's workers run at the callback's
+    /// own), else the role's constants.
+    pub(crate) fn requested_priority(self, exact: Option<u32>) -> (i32, u32) {
+        if let Some(priority) = exact {
+            return (priority as i32, priority);
+        }
         match self {
             RtRole::BackendThread => (
                 PIPEWIRE_DATA_LOOP_PRIORITY as i32,
@@ -92,23 +97,43 @@ impl RtStatus {
     }
 }
 
-/// `RtStatus` plus the bookkeeping behind its live counts.
+/// `RtStatus` plus the bookkeeping behind its live counts: one entry per
+/// thread id, so a thread that records again (a worker rejoining after a
+/// stream rebuild) replaces its own entry instead of counting twice.
 #[derive(Default)]
 pub(crate) struct Registry {
     pub(crate) status: RtStatus,
+    workers: Vec<(i32, RtOutcome)>,
+    captures: Vec<(i32, RtOutcome)>,
+}
+
+/// Sets `tid`'s entry, replacing an earlier one.
+fn set_entry(entries: &mut Vec<(i32, RtOutcome)>, tid: i32, outcome: &RtOutcome) {
+    match entries.iter_mut().find(|(t, _)| *t == tid) {
+        Some(entry) => entry.1 = outcome.clone(),
+        None => entries.push((tid, outcome.clone())),
+    }
+}
+
+/// (real-time, all) among `entries`.
+fn counts(entries: &[(i32, RtOutcome)]) -> (u32, u32) {
+    let ok = entries.iter().filter(|(_, o)| o.is_realtime()).count();
+    (ok as u32, entries.len() as u32)
 }
 
 impl Registry {
-    pub(crate) fn record(&mut self, role: RtRole, outcome: &RtOutcome) {
+    /// `tid` is the recorded thread; the callback and backend roles keep one
+    /// outcome each and ignore it.
+    pub(crate) fn record(&mut self, role: RtRole, tid: i32, outcome: &RtOutcome) {
         match role {
             RtRole::AudioCallback => self.status.audio_callback = Some(outcome.clone()),
             RtRole::AudioWorker => {
-                self.status.pool_workers_total += 1;
-                self.status.pool_workers_ok += outcome.is_realtime() as u32;
+                set_entry(&mut self.workers, tid, outcome);
+                self.refresh_counts();
             }
             RtRole::InputCapture => {
-                self.status.input_captures_total += 1;
-                self.status.input_captures_ok += outcome.is_realtime() as u32;
+                set_entry(&mut self.captures, tid, outcome);
+                self.refresh_counts();
             }
             // Keep the worst of one scan's threads (`clear_backend_threads`
             // starts each scan).
@@ -126,23 +151,21 @@ impl Registry {
     }
 
     /// Undoes `record` when a pool worker or capture thread ends.
-    fn unrecord(&mut self, role: RtRole, was_realtime: bool) {
+    fn unrecord(&mut self, role: RtRole, tid: i32) {
         match role {
             RtRole::AudioCallback | RtRole::BackendThread => {}
-            RtRole::AudioWorker => {
-                self.status.pool_workers_total = self.status.pool_workers_total.saturating_sub(1);
-                if was_realtime {
-                    self.status.pool_workers_ok = self.status.pool_workers_ok.saturating_sub(1);
-                }
-            }
-            RtRole::InputCapture => {
-                self.status.input_captures_total =
-                    self.status.input_captures_total.saturating_sub(1);
-                if was_realtime {
-                    self.status.input_captures_ok = self.status.input_captures_ok.saturating_sub(1);
-                }
-            }
+            RtRole::AudioWorker => self.workers.retain(|(t, _)| *t != tid),
+            RtRole::InputCapture => self.captures.retain(|(t, _)| *t != tid),
         }
+        self.refresh_counts();
+    }
+
+    fn refresh_counts(&mut self) {
+        (self.status.pool_workers_ok, self.status.pool_workers_total) = counts(&self.workers);
+        (
+            self.status.input_captures_ok,
+            self.status.input_captures_total,
+        ) = counts(&self.captures);
     }
 }
 
@@ -160,6 +183,8 @@ pub(crate) static RT_STATUS: Mutex<Registry> = Mutex::new(Registry {
         input_captures_total: 0,
         rt_time_exceeded: 0,
     },
+    workers: Vec::new(),
+    captures: Vec::new(),
 });
 
 /// A snapshot of what every audio-rendering thread got.
@@ -174,6 +199,7 @@ pub(crate) fn rt_status() -> RtStatus {
 #[must_use = "dropping it immediately unregisters the thread"]
 pub(crate) struct RtRegistration {
     role: RtRole,
+    tid: i32,
     outcome: RtOutcome,
 }
 
@@ -185,30 +211,37 @@ impl RtRegistration {
 
 impl Drop for RtRegistration {
     fn drop(&mut self) {
-        RT_STATUS
-            .lock_ignore_poison()
-            .unrecord(self.role, self.outcome.is_realtime());
+        RT_STATUS.lock_ignore_poison().unrecord(self.role, self.tid);
     }
 }
 
 /// Raises the calling thread (a pool worker or an input capture thread)
-/// and registers it until the returned guard drops.
-pub(crate) fn raise_current_thread_priority(role: RtRole) -> RtRegistration {
-    let outcome = raise_thread_priority_sync(current_thread_id(), role);
-    RtRegistration { role, outcome }
+/// and registers it until the returned guard drops. `exact` asks that
+/// priority on both tiers (`RtRole::requested_priority`).
+pub(crate) fn raise_current_thread_priority(role: RtRole, exact: Option<u32>) -> RtRegistration {
+    let tid = current_thread_id();
+    let outcome = raise_thread_priority_sync(tid, role, exact);
+    RtRegistration { role, tid, outcome }
 }
 
 /// `raise_current_thread_priority`, except that a thread still real-time
 /// from an earlier raise is only registered again: a stream rebuild makes
 /// every pool worker rejoin, and asking RealtimeKit again each time would
 /// spend its 25-actions-per-20-s allowance on threads that already have it.
-pub(crate) fn keep_or_raise_current_thread_priority(role: RtRole) -> RtRegistration {
-    match already_realtime(current_thread_id()) {
+/// With an `exact` priority, a thread real-time at another one asks again.
+pub(crate) fn keep_or_raise_current_thread_priority(
+    role: RtRole,
+    exact: Option<u32>,
+) -> RtRegistration {
+    let tid = current_thread_id();
+    let found = already_realtime(tid)
+        .filter(|outcome| exact.is_none_or(|p| outcome.priority() == Some(p as i32)));
+    match found {
         Some(outcome) => {
-            RT_STATUS.lock_ignore_poison().record(role, &outcome);
-            RtRegistration { role, outcome }
+            RT_STATUS.lock_ignore_poison().record(role, tid, &outcome);
+            RtRegistration { role, tid, outcome }
         }
-        None => raise_current_thread_priority(role),
+        None => raise_current_thread_priority(role, exact),
     }
 }
 
@@ -221,7 +254,7 @@ pub(crate) fn keep_or_raise_current_thread_priority(role: RtRole) -> RtRegistrat
 pub(crate) fn raise_audio_thread_priority_async(tid_rx: std::sync::mpsc::Receiver<i32>) {
     std::thread::spawn(move || {
         let Ok(tid) = tid_rx.recv() else { return };
-        raise_thread_priority_sync(tid, RtRole::AudioCallback);
+        raise_thread_priority_sync(tid, RtRole::AudioCallback, None);
         // The stream is running by now, so the backend's threads exist.
         raise_pipewire_data_loops();
     });
@@ -239,17 +272,14 @@ fn raise_pipewire_data_loops() {
         &pipewire_data_loop_tids_of_process(),
         |tid| match already_realtime(tid) {
             Some(outcome) => {
-                let priority = match outcome {
-                    RtOutcome::Fifo(n) | RtOutcome::RtkitRealtime(n) => n,
-                    _ => 0,
-                };
+                let priority = outcome.priority().unwrap_or(0);
                 eprintln!(
                     "{}: already real-time (priority {priority})",
                     RtRole::BackendThread.label()
                 );
                 outcome
             }
-            None => raise_thread_priority_unrecorded(tid, RtRole::BackendThread),
+            None => raise_thread_priority_unrecorded(tid, RtRole::BackendThread, None),
         },
     );
 }
@@ -284,21 +314,21 @@ const PIPEWIRE_DATA_LOOP_PRIORITY: u32 = 83;
 /// The single entry point, so the only place requests are skipped (see
 /// `realtime_disabled`): the thread is then recorded as `Normal` with
 /// the reason, exactly like a refused request.
-pub(crate) fn raise_thread_priority_sync(tid: i32, role: RtRole) -> RtOutcome {
-    let outcome = raise_thread_priority_unrecorded(tid, role);
-    RT_STATUS.lock_ignore_poison().record(role, &outcome);
+pub(crate) fn raise_thread_priority_sync(tid: i32, role: RtRole, exact: Option<u32>) -> RtOutcome {
+    let outcome = raise_thread_priority_unrecorded(tid, role, exact);
+    RT_STATUS.lock_ignore_poison().record(role, tid, &outcome);
     outcome
 }
 
 /// `raise_thread_priority_sync` without the registry entry, for a caller
 /// that records the result itself.
-fn raise_thread_priority_unrecorded(tid: i32, role: RtRole) -> RtOutcome {
+fn raise_thread_priority_unrecorded(tid: i32, role: RtRole, exact: Option<u32>) -> RtOutcome {
     let outcome = match realtime_disabled() {
         Some(reason) => RtOutcome::Normal {
             reason: reason.to_string(),
         },
         None => {
-            let (fifo_priority, rtkit_priority) = role.requested_priority();
+            let (fifo_priority, rtkit_priority) = role.requested_priority(exact);
             request_and_verify_unguarded(tid, role.label(), fifo_priority, rtkit_priority)
         }
     };
@@ -374,12 +404,12 @@ mod tests {
             ..RtStatus::default()
         };
         assert_eq!(status.summary(), "audio: … · plugin workers: 3/4");
-        status.audio_callback = Some(RtOutcome::RtkitRealtime(10));
+        status.audio_callback = Some(RtOutcome::rtkit(10));
         assert_eq!(
             status.summary(),
             "audio: RT 10 (RealtimeKit) · plugin workers: 3/4"
         );
-        status.audio_callback = Some(RtOutcome::Fifo(80));
+        status.audio_callback = Some(RtOutcome::fifo(80));
         status.input_captures_ok = 1;
         status.input_captures_total = 2;
         assert_eq!(
@@ -398,14 +428,14 @@ mod tests {
         let normal = RtOutcome::Normal {
             reason: "x".to_string(),
         };
-        registry.record(RtRole::BackendThread, &RtOutcome::RtkitRealtime(20));
-        registry.record(RtRole::BackendThread, &normal);
-        registry.record(RtRole::BackendThread, &RtOutcome::RtkitRealtime(20));
+        registry.record(RtRole::BackendThread, 1, &RtOutcome::rtkit(20));
+        registry.record(RtRole::BackendThread, 2, &normal);
+        registry.record(RtRole::BackendThread, 3, &RtOutcome::rtkit(20));
         assert_eq!(registry.status.backend_thread, Some(normal));
         assert_eq!(
             RtStatus {
-                audio_callback: Some(RtOutcome::RtkitRealtime(10)),
-                backend_thread: Some(RtOutcome::RtkitRealtime(20)),
+                audio_callback: Some(RtOutcome::rtkit(10)),
+                backend_thread: Some(RtOutcome::rtkit(20)),
                 ..RtStatus::default()
             }
             .summary(),
@@ -420,16 +450,16 @@ mod tests {
             reason: "x".to_string(),
         };
 
-        registry.record(RtRole::AudioCallback, &normal);
-        registry.record(RtRole::AudioCallback, &RtOutcome::RtkitRealtime(10));
+        registry.record(RtRole::AudioCallback, 1, &normal);
+        registry.record(RtRole::AudioCallback, 1, &RtOutcome::rtkit(10));
         assert_eq!(
             registry.status.audio_callback,
-            Some(RtOutcome::RtkitRealtime(10)),
+            Some(RtOutcome::rtkit(10)),
             "a stream rebuild overwrites the callback's outcome"
         );
 
-        registry.record(RtRole::AudioWorker, &RtOutcome::RtkitRealtime(10));
-        registry.record(RtRole::AudioWorker, &normal);
+        registry.record(RtRole::AudioWorker, 1, &RtOutcome::rtkit(10));
+        registry.record(RtRole::AudioWorker, 2, &normal);
         assert_eq!(
             (
                 registry.status.pool_workers_ok,
@@ -437,7 +467,7 @@ mod tests {
             ),
             (1, 2)
         );
-        registry.unrecord(RtRole::AudioWorker, true);
+        registry.unrecord(RtRole::AudioWorker, 1);
         assert_eq!(
             (
                 registry.status.pool_workers_ok,
@@ -447,20 +477,76 @@ mod tests {
         );
 
         // Every capture thread counts, not just the latest.
-        registry.record(RtRole::InputCapture, &RtOutcome::Fifo(80));
-        registry.record(RtRole::InputCapture, &normal);
+        registry.record(RtRole::InputCapture, 1, &RtOutcome::fifo(80));
+        registry.record(RtRole::InputCapture, 2, &normal);
         let inputs = |r: &Registry| (r.status.input_captures_ok, r.status.input_captures_total);
         assert_eq!(inputs(&registry), (1, 2));
-        registry.unrecord(RtRole::InputCapture, true);
+        registry.unrecord(RtRole::InputCapture, 1);
         assert_eq!(inputs(&registry), (0, 1));
-        registry.unrecord(RtRole::InputCapture, false);
+        registry.unrecord(RtRole::InputCapture, 2);
         assert_eq!(inputs(&registry), (0, 0));
+    }
+
+    #[test]
+    fn a_thread_recorded_twice_counts_once() {
+        let mut registry = Registry::default();
+        let normal = RtOutcome::Normal {
+            reason: "x".to_string(),
+        };
+        registry.record(RtRole::AudioWorker, 7, &normal);
+        registry.record(RtRole::AudioWorker, 7, &normal);
+        registry.record(RtRole::InputCapture, 9, &RtOutcome::fifo(80));
+        registry.record(RtRole::InputCapture, 9, &RtOutcome::fifo(80));
+        assert_eq!(
+            (
+                registry.status.pool_workers_ok,
+                registry.status.pool_workers_total
+            ),
+            (0, 1)
+        );
+        assert_eq!(
+            (
+                registry.status.input_captures_ok,
+                registry.status.input_captures_total
+            ),
+            (1, 1)
+        );
+    }
+
+    #[test]
+    fn a_rejoining_worker_replaces_its_own_entry() {
+        let mut registry = Registry::default();
+        registry.record(RtRole::AudioWorker, 1, &RtOutcome::rtkit(10));
+        registry.record(RtRole::AudioWorker, 2, &RtOutcome::rtkit(10));
+        registry.record(
+            RtRole::AudioWorker,
+            1,
+            &RtOutcome::Normal {
+                reason: "refused on the rejoin".to_string(),
+            },
+        );
+        assert_eq!(
+            (
+                registry.status.pool_workers_ok,
+                registry.status.pool_workers_total
+            ),
+            (1, 2),
+            "worker 1 is now not real-time, worker 2 untouched"
+        );
+        registry.unrecord(RtRole::AudioWorker, 1);
+        assert_eq!(registry.status.pool_workers_total, 1);
+    }
+
+    #[test]
+    fn an_exact_priority_replaces_the_role_constants_on_both_tiers() {
+        assert_eq!(RtRole::AudioWorker.requested_priority(None), (80, 10));
+        assert_eq!(RtRole::AudioWorker.requested_priority(Some(57)), (57, 57));
     }
 
     #[test]
     fn a_test_build_never_asks_for_real_time() {
         let outcome = std::thread::spawn(|| {
-            raise_thread_priority_sync(current_thread_id(), RtRole::AudioWorker)
+            raise_thread_priority_sync(current_thread_id(), RtRole::AudioWorker, None)
         })
         .join()
         .unwrap();
@@ -485,13 +571,13 @@ mod tests {
 
     #[test]
     fn a_stream_build_does_not_flip_the_wanted_count() {
-        let before = RtOutcome::Fifo(5);
+        let before = RtOutcome::fifo(5);
         RT_STATUS.lock_ignore_poison().status.backend_thread = Some(before.clone());
         let mut seen = Vec::new();
         raise_data_loops_with(&[1, 2], |tid| {
             seen.push(RT_STATUS.lock_ignore_poison().status.backend_thread.clone());
             if tid == 1 {
-                RtOutcome::RtkitRealtime(7)
+                RtOutcome::rtkit(7)
             } else {
                 RtOutcome::Normal {
                     reason: "refused".to_string(),

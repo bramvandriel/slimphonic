@@ -365,6 +365,9 @@ pub trait AudioStream {
     /// stream's real-time class; its generation is newer than the previous
     /// stream's.
     fn worker_context(&self) -> WorkerContext;
+    /// Threads the backend keeps busy every block besides the callback (a
+    /// PipeWire data loop), which the graph cap leaves cores for.
+    fn backend_threads(&self) -> usize;
 }
 
 /// One platform audio API (see the module doc).

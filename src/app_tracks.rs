@@ -258,31 +258,31 @@ impl SlimphonicApp {
     }
 
     /// The Threads setting as a worker cap: 0 when Off, else decision 8's
-    /// cap from the cores, the live capture threads and PipeWire's data loop.
+    /// cap from the cores, the live capture threads and the backend's busy threads.
     /// Auto builds the pool here, on the GUI thread, if no plugin did yet.
     fn graph_cap_now(&self) -> usize {
         if self.threads != crate::settings::Threads::Auto {
             return 0;
         }
         let pool = crate::clap_host::global_thread_pool();
-        let (cores, captures, loops) = self.graph_inputs();
+        let (cores, captures, backend_threads) = self.graph_inputs();
         audio::graph_cap(
             true,
             crate::thread_pool::pool_size_for(cores),
             cores,
             captures,
-            loops,
+            backend_threads,
             pool.real_time_workers(),
         )
     }
 
-    /// The cores, the live capture threads and PipeWire's data loops the cap is made of.
+    /// The cores, the live capture threads and the backend's busy threads the cap is made of.
     fn graph_inputs(&self) -> (usize, usize, usize) {
         let rt = crate::rt_priority::rt_status();
         (
             crate::platform::cpu::performance_cores(),
             rt.input_captures_total as usize,
-            usize::from(rt.backend_thread.is_some()),
+            self.audio.as_ref().map_or(0, |a| a.backend_threads()),
         )
     }
 
@@ -298,13 +298,13 @@ impl SlimphonicApp {
             crate::clap_host::global_thread_pool_if_built()
         };
         if let Some(pool) = pool {
-            let (cores, captures, loops) = self.graph_inputs();
+            let (cores, captures, backend_threads) = self.graph_inputs();
             let need = audio::graph_need(
                 self.threads == crate::settings::Threads::Auto,
                 crate::thread_pool::pool_size_for(cores),
                 cores,
                 captures,
-                loops,
+                backend_threads,
             );
             pool.set_wanted_realtime(wanted_realtime_for(need, plugin_pool_users));
         }

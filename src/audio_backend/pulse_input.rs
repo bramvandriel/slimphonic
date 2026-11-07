@@ -348,8 +348,10 @@ fn capture_thread_body(simple: Simple, mut producer: DeviceProducer, source_chan
     // gets starved by ordinary-priority work is exactly the underrun
     // this pattern (see `thread_pool.rs`'s workers) exists to avoid.
     // One per device, each one's outcome registered.
-    let _rt =
-        crate::rt_priority::raise_current_thread_priority(crate::rt_priority::RtRole::InputCapture);
+    let _rt = crate::rt_priority::raise_current_thread_priority(
+        crate::rt_priority::RtRole::InputCapture,
+        None,
+    );
     crate::rt_priority::enable_flush_denormals();
 
     let source_channels = source_channels.max(1);

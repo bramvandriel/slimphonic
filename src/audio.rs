@@ -997,6 +997,12 @@ impl AudioEngine {
         }
     }
 
+    /// Threads the open stream's backend keeps busy per block besides the
+    /// callback; 0 without a stream.
+    pub fn backend_threads(&self) -> usize {
+        self.stream.as_ref().map_or(0, |s| s.backend_threads())
+    }
+
     /// The most workers the mixer may use, as the GUI last set it.
     pub fn graph_cap(&self) -> usize {
         self.shared.graph_cap.load(Ordering::Relaxed) as usize

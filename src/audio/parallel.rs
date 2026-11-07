@@ -461,20 +461,21 @@ pub(super) fn workers_wanted(
 }
 
 /// The most workers the mixer could use (plan decision 8) if all were
-/// real-time: the number of pool workers worth asking RealtimeKit for.
+/// real-time (`backend_threads`: the threads the backend keeps busy per
+/// block besides the callback, `AudioStream::backend_threads`): the number of pool workers worth asking RealtimeKit for.
 pub(crate) fn graph_need(
     setting_on: bool,
     pool_size: usize,
     performance_cores: usize,
     live_captures: usize,
-    pipewire_loops: usize,
+    backend_threads: usize,
 ) -> usize {
     if !setting_on {
         return 0;
     }
     // At least one core stays free of real-time work for the GUI, plugin
     // windows, the fd waker and MIDI.
-    let free = performance_cores.saturating_sub(2 + live_captures + pipewire_loops);
+    let free = performance_cores.saturating_sub(2 + live_captures + backend_threads);
     pool_size.min(free)
 }
 
@@ -486,7 +487,7 @@ pub(crate) fn graph_cap(
     pool_size: usize,
     performance_cores: usize,
     live_captures: usize,
-    pipewire_loops: usize,
+    backend_threads: usize,
     real_time_workers: usize,
 ) -> usize {
     graph_need(
@@ -494,7 +495,7 @@ pub(crate) fn graph_cap(
         pool_size,
         performance_cores,
         live_captures,
-        pipewire_loops,
+        backend_threads,
     )
     .min(real_time_workers)
 }

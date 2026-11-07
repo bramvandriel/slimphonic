@@ -44,7 +44,7 @@ pub(crate) fn pipewire_data_loop_tids_of_process() -> Vec<i32> {
 }
 
 /// `tid`'s current real-time outcome if it already is real-time (`RR` is
-/// what RealtimeKit grants, so it reads as `RtkitRealtime`).
+/// what RealtimeKit grants, so it reads as `RtVia::Rtkit`).
 pub(crate) fn already_realtime(tid: i32) -> Option<RtOutcome> {
     let policy = scheduling_policy(tid);
     if !is_realtime_policy(policy) {
@@ -53,9 +53,9 @@ pub(crate) fn already_realtime(tid: i32) -> Option<RtOutcome> {
     let mut param = libc::sched_param { sched_priority: 0 };
     unsafe { libc::sched_getparam(tid, &mut param) };
     Some(if policy == libc::SCHED_FIFO {
-        RtOutcome::Fifo(param.sched_priority)
+        RtOutcome::fifo(param.sched_priority)
     } else {
-        RtOutcome::RtkitRealtime(param.sched_priority)
+        RtOutcome::rtkit(param.sched_priority)
     })
 }
 /// Requests priority (`SCHED_FIFO` at `fifo_priority`, else RealtimeKit at
@@ -339,7 +339,7 @@ fn request_priority(tid: i32, label: &str, fifo_priority: i32, rtkit_priority: u
         sched_priority: fifo_priority,
     };
     if unsafe { libc::sched_setscheduler(tid as libc::pid_t, libc::SCHED_FIFO, &param) } == 0 {
-        return RtOutcome::Fifo(fifo_priority);
+        return RtOutcome::fifo(fifo_priority);
     }
     let fifo_error = std::io::Error::last_os_error();
 
@@ -366,7 +366,7 @@ fn request_priority(tid: i32, label: &str, fifo_priority: i32, rtkit_priority: u
         &(pid, tid, priority),
     );
     let realtime_error = match realtime {
-        Ok(_) => return RtOutcome::RtkitRealtime(priority as i32),
+        Ok(_) => return RtOutcome::rtkit(priority as i32),
         Err(e) => e,
     };
 
@@ -413,7 +413,7 @@ fn verify_thread_outcome(tid: i32, claimed: RtOutcome) -> RtOutcome {
 /// reply is not proof: a grant can be undone, or refer to another thread.
 fn verify_outcome(claimed: RtOutcome, policy: i32, nice: Option<i32>) -> RtOutcome {
     let confirmed = match &claimed {
-        RtOutcome::Fifo(_) | RtOutcome::RtkitRealtime(_) => is_realtime_policy(policy),
+        RtOutcome::Realtime { .. } => is_realtime_policy(policy),
         RtOutcome::RtkitNice(n) => nice == Some(*n),
         RtOutcome::Normal { .. } => return claimed,
     };
@@ -483,15 +483,15 @@ mod tests {
         let rr = libc::SCHED_RR;
         let other = libc::SCHED_OTHER;
         assert_eq!(
-            verify_outcome(RtOutcome::RtkitRealtime(10), rr, Some(0)),
-            RtOutcome::RtkitRealtime(10)
+            verify_outcome(RtOutcome::rtkit(10), rr, Some(0)),
+            RtOutcome::rtkit(10)
         );
         assert_eq!(
-            verify_outcome(RtOutcome::Fifo(80), libc::SCHED_FIFO, Some(0)),
-            RtOutcome::Fifo(80)
+            verify_outcome(RtOutcome::fifo(80), libc::SCHED_FIFO, Some(0)),
+            RtOutcome::fifo(80)
         );
         assert!(matches!(
-            verify_outcome(RtOutcome::RtkitRealtime(10), other, Some(0)),
+            verify_outcome(RtOutcome::rtkit(10), other, Some(0)),
             RtOutcome::Normal { .. }
         ));
         assert_eq!(

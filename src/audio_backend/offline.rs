@@ -105,6 +105,10 @@ impl AudioStream for OfflineStream {
         self.worker_context.clone()
     }
 
+    fn backend_threads(&self) -> usize {
+        0
+    }
+
     fn format(&self) -> &StreamFormat {
         &self.format
     }

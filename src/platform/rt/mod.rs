@@ -15,10 +15,11 @@ pub(crate) use stub::*;
 /// after the request, never just the reply.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum RtOutcome {
-    /// `SCHED_FIFO` set directly, at this priority.
-    Fifo(i32),
-    /// Real-time via RealtimeKit, at this priority.
-    RtkitRealtime(i32),
+    /// Real-time, at this priority, granted the way `via` says.
+    Realtime {
+        via: RtVia,
+        priority: i32,
+    },
     /// Not real-time; RealtimeKit only granted this nice level.
     RtkitNice(i32),
     Normal {
@@ -26,16 +27,53 @@ pub(crate) enum RtOutcome {
     },
 }
 
+/// How a real-time class was obtained.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum RtVia {
+    /// `SCHED_FIFO` set directly.
+    Fifo,
+    /// Granted by RealtimeKit.
+    Rtkit,
+}
+
 impl RtOutcome {
+    pub(crate) fn fifo(priority: i32) -> Self {
+        RtOutcome::Realtime {
+            via: RtVia::Fifo,
+            priority,
+        }
+    }
+
+    pub(crate) fn rtkit(priority: i32) -> Self {
+        RtOutcome::Realtime {
+            via: RtVia::Rtkit,
+            priority,
+        }
+    }
+
     pub(crate) fn is_realtime(&self) -> bool {
-        matches!(self, RtOutcome::Fifo(_) | RtOutcome::RtkitRealtime(_))
+        matches!(self, RtOutcome::Realtime { .. })
+    }
+
+    /// The real-time priority, `None` for a thread that is not real-time.
+    pub(crate) fn priority(&self) -> Option<i32> {
+        match self {
+            RtOutcome::Realtime { priority, .. } => Some(*priority),
+            _ => None,
+        }
     }
 
     /// The compact form the Audio popup's "Real-time priority" row shows.
     pub(crate) fn short_label(&self) -> String {
         match self {
-            RtOutcome::Fifo(n) => format!("RT {n} (FIFO)"),
-            RtOutcome::RtkitRealtime(n) => format!("RT {n} (RealtimeKit)"),
+            RtOutcome::Realtime {
+                via: RtVia::Fifo,
+                priority,
+            } => format!("RT {priority} (FIFO)"),
+            RtOutcome::Realtime {
+                via: RtVia::Rtkit,
+                priority,
+            } => format!("RT {priority} (RealtimeKit)"),
             RtOutcome::RtkitNice(n) => format!("nice {n}"),
             RtOutcome::Normal { .. } => "normal".to_string(),
         }
@@ -44,10 +82,14 @@ impl RtOutcome {
     /// The log-line wording, after "<role>: ".
     pub(crate) fn describe(&self) -> String {
         match self {
-            RtOutcome::Fifo(n) => format!("running at SCHED_FIFO real-time priority {n}"),
-            RtOutcome::RtkitRealtime(n) => {
-                format!("running at real-time priority {n} (via RealtimeKit)")
-            }
+            RtOutcome::Realtime {
+                via: RtVia::Fifo,
+                priority,
+            } => format!("running at SCHED_FIFO real-time priority {priority}"),
+            RtOutcome::Realtime {
+                via: RtVia::Rtkit,
+                priority,
+            } => format!("running at real-time priority {priority} (via RealtimeKit)"),
             RtOutcome::RtkitNice(n) => {
                 format!("raised to niceness {n} (via RealtimeKit), not real-time")
             }
