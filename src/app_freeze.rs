@@ -2093,7 +2093,7 @@ mod tests {
     fn saved_frozen(name: &str) -> (PathBuf, u64) {
         let dir = temp_dir(name);
         let mut r = rig();
-        r.app.save.project_dir = Some(dir.clone());
+        r.app.save.home = crate::app_state::ProjectHome::Saved(dir.clone());
         r.freeze(TapPoint::Wet);
         assert!(r.app.tracks[r.idx].is_frozen());
         r.app.save_project_as(dir.clone()).unwrap();
@@ -2737,7 +2737,7 @@ mod tests {
     fn a_stale_freeze_reopens_stale_and_a_clean_one_reopens_clean() {
         let dir = temp_dir("stale-save");
         let mut r = frozen_rig(TapPoint::Wet);
-        r.app.save.project_dir = Some(dir.clone());
+        r.app.save.home = crate::app_state::ProjectHome::Saved(dir.clone());
         r.app.save_project_as(dir.clone()).unwrap();
         let (mut clean, driver) = reopen(&dir);
         let id = clean.tracks[0].id;
@@ -2774,7 +2774,7 @@ mod tests {
             &crate::AnyPluginInfo::from_arc(Arc::new(info)),
         );
         r.freeze(TapPoint::Wet);
-        r.app.save.project_dir = Some(dir.clone());
+        r.app.save.home = crate::app_state::ProjectHome::Saved(dir.clone());
         r.app.save_project_as(dir.clone()).unwrap();
         let (mut app, driver) = reopen(&dir);
         let id = app.tracks[0].id;

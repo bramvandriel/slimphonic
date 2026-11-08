@@ -695,7 +695,7 @@ fn an_input_gain_drag_on_a_tracks_row_is_one_step() {
     let (_, gain_rect): (egui::Rect, egui::Rect) = ctx
         .data(|d| d.get_temp(egui::Id::new(("input_knob_rects", id))))
         .expect("the knobs are drawn");
-    app.save.project_dir = Some(std::env::temp_dir());
+    app.save.home = crate::app_state::ProjectHome::Saved(std::env::temp_dir());
     app.app_undo_stack.clear();
     app.mark_saved();
     let start = gain(&app);

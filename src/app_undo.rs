@@ -1638,7 +1638,7 @@ mod unsaved_plugin_state_tests {
             .track
             .effects
             .edit(|chain| chain.extend(slots));
-        app.save.project_dir = Some(std::env::temp_dir());
+        app.save.home = crate::app_state::ProjectHome::Saved(std::env::temp_dir());
         app.mark_saved();
         assert!(!app.has_unsaved_work());
         app
@@ -1722,7 +1722,7 @@ mod unsaved_plugin_state_tests {
             state.answers.lock_ignore_poison().push(c"clap.state");
             let mut app = saved_project_with(vec![fake_slot(state.clone())]);
             let dir = temp_dir("mark_dirty");
-            app.save.project_dir = Some(dir.clone());
+            app.save.home = crate::app_state::ProjectHome::Saved(dir.clone());
             app.save_project().expect("save should succeed");
             assert!(!app.has_unsaved_work());
 
@@ -1779,7 +1779,7 @@ mod unsaved_plugin_state_tests {
             chain.effects.snapshot()[0].controls[0].value.set(0.3);
 
             let dir = temp_dir("open");
-            app.save.project_dir = Some(dir.clone());
+            app.save.home = crate::app_state::ProjectHome::Saved(dir.clone());
             app.save_project().expect("save should succeed");
             assert!(!app.has_unsaved_work());
 
@@ -1878,7 +1878,7 @@ mod unsaved_rule_tests {
 
     fn app() -> SlimphonicApp {
         let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
-        app.save.project_dir = Some(std::env::temp_dir());
+        app.save.home = crate::app_state::ProjectHome::Saved(std::env::temp_dir());
         app.mark_saved();
         app
     }
@@ -2023,7 +2023,7 @@ mod unsaved_rule_tests {
             let mut a = app();
             a.add_track(InstrumentKind::Bus);
             a.push_app_undo();
-            a.save.project_dir = Some(dir.0.clone());
+            a.save.home = crate::app_state::ProjectHome::Saved(dir.0.clone());
             a.save_project().expect("save should succeed");
             assert!(!a.has_unsaved_work());
 
@@ -2067,7 +2067,7 @@ mod song_settings_tests {
 
     fn app() -> SlimphonicApp {
         let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
-        app.save.project_dir = Some(std::env::temp_dir());
+        app.save.home = crate::app_state::ProjectHome::Saved(std::env::temp_dir());
         app.mark_saved();
         app
     }
@@ -2159,7 +2159,7 @@ mod name_lane_target_tests {
 
     fn app() -> SlimphonicApp {
         let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
-        app.save.project_dir = Some(std::env::temp_dir());
+        app.save.home = crate::app_state::ProjectHome::Saved(std::env::temp_dir());
         app.mark_saved();
         app
     }

@@ -137,7 +137,7 @@ fn a_destroyed_clap_instrument_gui_is_created_anew_on_reopen() {
     let state = gui_fake(true);
     let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
     let idx = track_with_fake(&mut app, &state);
-    app.save.project_dir = Some(std::env::temp_dir());
+    app.save.home = crate::app_state::ProjectHome::Saved(std::env::temp_dir());
     let id = app.tracks[idx].id;
     app.open_editor(EditorWindow::Instrument(id));
     app.tracks[idx].view.wrapper_tab = Some(WrapperTab::Native);

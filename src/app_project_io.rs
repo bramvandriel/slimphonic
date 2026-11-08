@@ -589,7 +589,7 @@ impl SlimphonicApp {
     /// Refuses a folder that has anything in it (unless it is this project's own), so a
     /// Save As can never overwrite or mix with another project. `Ok` as for `save_project`.
     pub(crate) fn save_project_as(&mut self, dir: PathBuf) -> Result<Option<String>, String> {
-        let is_current = self.save.project_dir.as_deref() == Some(dir.as_path());
+        let is_current = self.save.home.dir() == Some(dir.as_path());
         if !is_current && std::fs::read_dir(&dir).is_ok_and(|mut entries| entries.next().is_some())
         {
             return Err(format!(
@@ -604,7 +604,7 @@ impl SlimphonicApp {
         if !is_current {
             self.save.written.clear();
         }
-        self.save.project_dir = Some(dir);
+        self.save.home = crate::app_state::ProjectHome::Saved(dir);
         self.save_project()
     }
 
@@ -670,7 +670,7 @@ impl SlimphonicApp {
         self.app_undo_stack.clear();
         self.app_redo_stack.clear();
         self.project_name = "Untitled Project".to_string();
-        self.save.project_dir = None;
+        self.save.home = crate::app_state::ProjectHome::Unsaved;
         self.save.saved_state = None;
         self.save.dirty = false;
         self.tempo_bpm = 120.0;
@@ -715,7 +715,7 @@ impl SlimphonicApp {
 
         self.clear_previous_project();
         let tracked = self.save.parked_samples.len();
-        let old_dir = self.save.project_dir.clone();
+        let old_dir = self.save.home.dir().map(std::path::Path::to_path_buf);
         let purged = self.purge_parked_samples();
         // A crash left these behind: nothing can undo them any more.
         let leftover_cleaned = if old_dir.as_deref() == Some(dir.as_path()) {
@@ -1664,7 +1664,7 @@ impl SlimphonicApp {
         self.refresh_frozen_audio();
         self.recompute_daw_mutes();
         let _ = crate::settings::remember_recent_project(&dir);
-        self.save.project_dir = Some(dir);
+        self.save.home = crate::app_state::ProjectHome::Saved(dir);
         self.settle_freezes();
         let changed = self.tracks_touched_by(&audit);
         self.mark_freezes_stale_for(&changed);
@@ -1951,7 +1951,7 @@ impl SlimphonicApp {
     /// plugin's state names are copied in too (`plugin_files`). `Ok(Some)`:
     /// saved, with what could not be copied (a missing file keeps its path).
     pub(crate) fn save_project(&mut self) -> Result<Option<String>, String> {
-        let Some(dir) = self.save.project_dir.clone() else {
+        let Some(dir) = self.save.home.dir().map(std::path::Path::to_path_buf) else {
             return Err("No project folder selected yet.".to_string());
         };
         let files = ProjectFiles::saving(&dir, std::mem::take(&mut self.plugin_file_copies));
@@ -2435,11 +2435,11 @@ impl SlimphonicApp {
     /// Moves every file under `samples/` no track, library clip or plugin state
     /// references into `samples/.cleaned/`, as one undo step. Returns the count.
     pub(crate) fn cleanup_unused_samples(&mut self) -> usize {
-        let Some(dir) = &self.save.project_dir else {
+        let Some(dir) = self.save.home.dir().map(std::path::Path::to_path_buf) else {
             return 0;
         };
         let mut keep = std::collections::HashSet::new();
-        for file in self.files_plugin_states_name(dir) {
+        for file in self.files_plugin_states_name(&dir) {
             if let Ok(c) = file.canonicalize() {
                 keep.insert(c);
             }
@@ -2461,11 +2461,11 @@ impl SlimphonicApp {
                 keep.insert(c);
             }
         }
-        let unused = project::unused_samples(dir, &keep);
+        let unused = project::unused_samples(&dir, &keep);
         if unused.is_empty() {
             return 0;
         }
-        let dir = dir.clone();
+
         self.push_app_undo();
         let parked = project::park_samples(&dir, &unused);
         let count = parked.len();
@@ -2531,7 +2531,7 @@ impl SlimphonicApp {
             .drain(..)
             .filter_map(|p| Some(p.parked.parent()?.parent()?.parent()?.to_path_buf()))
             .collect();
-        dirs.extend(self.save.project_dir.clone());
+        dirs.extend(self.save.home.dir().map(std::path::Path::to_path_buf));
         dirs.sort();
         dirs.dedup();
         dirs.iter()
@@ -2609,12 +2609,7 @@ impl SlimphonicApp {
         if self.sample_libraries.iter().any(|l| l.root == old_dir) {
             return Err("Rename a library from its heading instead.".to_string());
         }
-        if self
-            .save
-            .project_dir
-            .as_deref()
-            .is_some_and(|p| p.starts_with(old_dir))
-        {
+        if self.save.home.dir().is_some_and(|p| p.starts_with(old_dir)) {
             return Err("That folder holds the open project.".to_string());
         }
         let Some(parent) = old_dir.parent() else {

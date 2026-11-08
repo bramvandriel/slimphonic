@@ -1981,20 +1981,20 @@ impl eframe::App for SlimphonicApp {
 
         // Unsaved-changes indicator + window title, re-fingerprinted a few
         // times a second (it hashes every plugin's state).
-        if self.save.project_dir.is_none() {
+        if self.save.home.is_unsaved() {
             self.save.dirty = false;
         }
         // A frozen track's sources are checked in the same pass, saved or not.
         if self.ui_time - self.save.last_dirty_check >= DIRTY_CHECK_INTERVAL_SECS
-            && (self.save.project_dir.is_some() || self.tracks.iter().any(|t| t.is_frozen()))
+            && (!self.save.home.is_unsaved() || self.tracks.iter().any(|t| t.is_frozen()))
         {
             self.save.last_dirty_check = self.ui_time;
-            if self.save.project_dir.is_some() {
+            if !self.save.home.is_unsaved() {
                 self.save.dirty = self.differs_from_saved();
             }
             self.check_frozen_stale(self.change_key());
         }
-        let title = match &self.save.project_dir {
+        let title = match self.save.home.dir() {
             Some(_) => format!(
                 "Slimphonic - {}{}",
                 self.project_name,

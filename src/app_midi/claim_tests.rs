@@ -186,7 +186,7 @@ fn saved_project_with_claim(name: &str) -> (std::path::PathBuf, crate::project::
     let dir = std::env::temp_dir().join(format!("slimphonic_claims_{name}_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    app.save.project_dir = Some(dir.clone());
+    app.save.home = crate::app_state::ProjectHome::Saved(dir.clone());
     app.save_project().expect("save");
     let file = crate::project::read(&dir).expect("read back");
     (dir, file)

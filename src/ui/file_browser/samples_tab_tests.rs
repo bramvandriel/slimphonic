@@ -158,7 +158,7 @@ fn the_samples_tab_shows_no_project_path_and_a_libraries_heading_above_the_filte
         let mut app = SlimphonicApp::new(ctx.clone(), None, None);
         app.left_tab = LeftTab::Samples;
         let dir = std::env::temp_dir().join("slimphonic_no_path_label_test");
-        app.save.project_dir = Some(dir.clone());
+        app.save.home = crate::app_state::ProjectHome::Saved(dir.clone());
         let drawn = drawn_texts(&mut app, &ctx);
         let path = dir.display().to_string();
         assert!(!drawn.iter().any(|(t, _)| t.contains(&path)), "{drawn:?}");
@@ -183,7 +183,9 @@ fn the_broom_sits_right_of_the_project_heading_on_its_row_and_only_with_a_projec
         };
         drawn_texts(&mut app, &ctx);
         let before = broom(&ctx);
-        app.save.project_dir = Some(std::env::temp_dir().join("slimphonic_broom_test"));
+        app.save.home = crate::app_state::ProjectHome::Saved(
+            std::env::temp_dir().join("slimphonic_broom_test"),
+        );
         let drawn = drawn_texts(&mut app, &ctx);
         let heading = find(&drawn, "Project");
         let rect = broom(&ctx).expect("the broom is drawn with a project folder");

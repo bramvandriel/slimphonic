@@ -333,7 +333,7 @@ S.MainRsRefactor.md`, a pure file move with no behavior change):
   while not playing, follow the range start) and `remove_loop_range`.
   File > New (`file_new`) names no folder: with unsaved work it asks Save / Don't save /
   Cancel (`draw_new_project_question`), then `reset_to_blank_project` returns to what a
-  fresh app has (`project_dir` None, so the first Save goes through Save As).
+  fresh app has (`home` `Unsaved`, so the first Save goes through Save As).
   New and Open leave the transport stopped at the loaded range's
   start, else 0. `push_song_loop` pushes `song_loop.engine_range()`, or
   clip play's mapped span while it runs (then also the engine's

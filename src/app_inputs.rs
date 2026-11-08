@@ -1246,7 +1246,7 @@ impl SlimphonicApp {
         let track_id = track.id;
         let track_name = track.name.clone();
 
-        let dir = match &self.save.project_dir {
+        let dir = match self.save.home.dir() {
             Some(p) => p.join("samples"),
             None => std::env::temp_dir(),
         };

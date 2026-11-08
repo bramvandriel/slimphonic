@@ -2,11 +2,32 @@
 //! revision, the dirty flag and the quit/new-after-save questions. Written by
 //! `app_project_io.rs`, the edit paths that mark it dirty and `update`'s dirty check.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+
+/// Whether the project has a folder. Unsaved: no folder yet; the next unit gives it one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum ProjectHome {
+    Unsaved,
+    Saved(PathBuf),
+}
+
+impl ProjectHome {
+    /// The project folder, if it has one.
+    pub(crate) fn dir(&self) -> Option<&Path> {
+        match self {
+            ProjectHome::Unsaved => None,
+            ProjectHome::Saved(dir) => Some(dir),
+        }
+    }
+
+    pub(crate) fn is_unsaved(&self) -> bool {
+        matches!(self, ProjectHome::Unsaved)
+    }
+}
 
 pub(crate) struct SaveState {
-    /// The open project folder; `None` = scratch.
-    pub(crate) project_dir: Option<PathBuf>,
+    /// The open project folder, or `Unsaved`.
+    pub(crate) home: ProjectHome,
     /// The Save As the New question opened starts the new project once it saves.
     pub(crate) new_after_save: bool,
     /// The user chose to quit: the next close goes through unasked.
@@ -31,7 +52,7 @@ pub(crate) struct SaveState {
 impl SaveState {
     pub(crate) fn new() -> Self {
         Self {
-            project_dir: None,
+            home: ProjectHome::Unsaved,
             new_after_save: false,
             quit_allowed: false,
             saved_state: None,
@@ -41,5 +62,18 @@ impl SaveState {
             parked_samples: Vec::new(),
             written: super::WrittenFiles::default(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_unsaved_home_has_no_dir() {
+        let home = ProjectHome::Unsaved;
+        assert!(home.is_unsaved() && home.dir().is_none());
+        let saved = ProjectHome::Saved(PathBuf::from("/tmp/x"));
+        assert!(!saved.is_unsaved() && saved.dir() == Some(Path::new("/tmp/x")));
     }
 }

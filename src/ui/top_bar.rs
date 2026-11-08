@@ -624,15 +624,12 @@ impl SlimphonicApp {
     }
 
     pub(crate) fn file_open(&mut self) {
-        self.folder_picker = Some(FolderPicker::new(
-            PickerMode::Open,
-            self.save.project_dir.as_deref(),
-        ));
+        self.folder_picker = Some(FolderPicker::new(PickerMode::Open, self.save.home.dir()));
     }
 
     /// Save; a never-saved project chooses where first, then saves.
     pub(crate) fn file_save(&mut self) {
-        if self.save.project_dir.is_some() {
+        if !self.save.home.is_unsaved() {
             self.status_message = match self.save_project() {
                 Ok(issues) => Some(issues.unwrap_or_else(|| "Project saved.".to_string())),
                 Err(e) => Some(format!("Save failed: {e}")),
@@ -643,10 +640,7 @@ impl SlimphonicApp {
     }
 
     pub(crate) fn file_save_as(&mut self) {
-        self.folder_picker = Some(FolderPicker::new(
-            PickerMode::SaveAs,
-            self.save.project_dir.as_deref(),
-        ));
+        self.folder_picker = Some(FolderPicker::new(PickerMode::SaveAs, self.save.home.dir()));
     }
 
     /// The "File" dropdown: New/Open/Save/Export (a placeholder), then
@@ -1967,7 +1961,7 @@ impl SlimphonicApp {
     /// Whether closing now would lose work: a saved project with changes
     /// since its last save, or a never-saved session holding anything.
     pub(crate) fn has_unsaved_work(&self) -> bool {
-        match &self.save.project_dir {
+        match self.save.home.dir() {
             Some(_) => self.differs_from_saved(),
             None => !self.tracks.is_empty() || !self.midi_library.is_empty(),
         }
@@ -2079,7 +2073,7 @@ impl SlimphonicApp {
         if !self.dialogs.quit_dialog_open {
             return;
         }
-        let message = match &self.save.project_dir {
+        let message = match self.save.home.dir() {
             Some(_) => format!(
                 "\"{}\" has unsaved changes. Quit anyway?",
                 self.project_name
@@ -2097,7 +2091,7 @@ impl SlimphonicApp {
         };
         self.dialogs.quit_dialog_open = false;
         match answer {
-            0 if self.save.project_dir.is_some() => match self.save_project() {
+            0 if !self.save.home.is_unsaved() => match self.save_project() {
                 Ok(_) => self.quit_now(ctx),
                 Err(e) => self.status_message = Some(format!("Save failed: {e}")),
             },
@@ -2118,7 +2112,7 @@ impl SlimphonicApp {
         if !self.dialogs.new_project_dialog_open {
             return;
         }
-        let message = match &self.save.project_dir {
+        let message = match self.save.home.dir() {
             Some(_) => format!(
                 "\"{}\" has unsaved changes. Start a new project anyway?",
                 self.project_name
@@ -2140,7 +2134,7 @@ impl SlimphonicApp {
 
     fn answer_new_project_question(&mut self, answer: usize) {
         match answer {
-            0 if self.save.project_dir.is_some() => match self.save_project() {
+            0 if !self.save.home.is_unsaved() => match self.save_project() {
                 Ok(_) => self.start_blank_project(),
                 Err(e) => self.status_message = Some(format!("Save failed: {e}")),
             },
@@ -2245,10 +2239,10 @@ mod quit_tests {
     fn new_on_a_fresh_app_resets_at_once() {
         let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
         app.add_empty_instrument_track();
-        app.save.project_dir = Some(std::env::temp_dir());
+        app.save.home = crate::app_state::ProjectHome::Saved(std::env::temp_dir());
         app.mark_saved();
         app.file_new();
-        assert!(app.tracks.is_empty() && app.save.project_dir.is_none());
+        assert!(app.tracks.is_empty() && app.save.home.is_unsaved());
         assert!(app.app_undo_stack.is_empty() && !app.dialogs.new_project_dialog_open);
         assert!(!app.has_unsaved_work());
         assert_eq!(app.status_message.as_deref(), Some("New project."));
@@ -2277,7 +2271,7 @@ mod quit_tests {
         app.answer_new_project_question(1);
         assert!(app.tracks.is_empty() && !app.has_unsaved_work());
         assert_eq!(app.project_name, "Untitled Project");
-        assert!(app.save.project_dir.is_none());
+        assert!(app.save.home.is_unsaved());
     }
 
     #[test]
@@ -2311,7 +2305,7 @@ mod quit_tests {
     fn a_saved_project_without_changes_quits_unasked() {
         let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
         app.add_empty_instrument_track();
-        app.save.project_dir = Some(std::env::temp_dir());
+        app.save.home = crate::app_state::ProjectHome::Saved(std::env::temp_dir());
         app.mark_saved();
         assert!(!app.has_unsaved_work());
         app.add_empty_instrument_track();

@@ -27,7 +27,7 @@ fn rig(name: &str) -> Rig {
     let wav = temp_wav(&format!("cleanup_undo_{name}"), 44100, 4410);
     app.create_sample_instance(idx, &wav, 0.0);
     let dir = temp_project_dir(&format!("cleanup_undo_{name}"));
-    app.save.project_dir = Some(dir.clone());
+    app.save.home = crate::app_state::ProjectHome::Saved(dir.clone());
     app.save_project().expect("save should succeed");
     let kept = app.sample_library[0].path.clone();
     std::fs::write(dir.join("samples").join("stray.wav"), b"stray bytes").unwrap();
@@ -113,7 +113,7 @@ fn closing_after_a_save_as_elsewhere_still_deletes_the_old_cleaned_folder() {
             "slimphonic_cleanup_elsewhere_{}",
             std::process::id()
         ));
-        r.app.save.project_dir = Some(elsewhere);
+        r.app.save.home = crate::app_state::ProjectHome::Saved(elsewhere);
 
         r.app.reset_to_blank_project();
 

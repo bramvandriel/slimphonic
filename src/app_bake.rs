@@ -155,7 +155,7 @@ impl SlimphonicApp {
     /// project's `samples/`, or the temp dir for an unsaved project (a save
     /// copies it in).
     fn bake_dir(&self) -> PathBuf {
-        match &self.save.project_dir {
+        match self.save.home.dir() {
             Some(p) => p.join("samples"),
             None => std::env::temp_dir(),
         }
@@ -854,7 +854,7 @@ mod tests {
         let engine = audio::AudioEngine::with_backend(Box::new(backend)).unwrap();
         let mut app = SlimphonicApp::new(egui::Context::default(), Some(engine), None);
         let dir = temp_dir();
-        app.save.project_dir = Some(dir.clone());
+        app.save.home = crate::app_state::ProjectHome::Saved(dir.clone());
         let idx = app.add_empty_instrument_track();
         app.tracks[idx].name = name.to_string();
         let id = app.tracks[idx].id;

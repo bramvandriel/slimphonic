@@ -1472,7 +1472,7 @@ mod midi_orphan_cleanup_tests {
             let midi_id = app.create_midi_clip(Some(idx));
 
             let dir = temp_project_dir("rename");
-            app.save.project_dir = Some(dir.clone());
+            app.save.home = crate::app_state::ProjectHome::Saved(dir.clone());
             app.save_project().expect("first save should succeed");
             assert_eq!(
                 midi_file_count(&dir),
@@ -1501,7 +1501,7 @@ mod midi_orphan_cleanup_tests {
             let midi_id = app.create_midi_clip(Some(idx));
 
             let dir = temp_project_dir("delete");
-            app.save.project_dir = Some(dir.clone());
+            app.save.home = crate::app_state::ProjectHome::Saved(dir.clone());
             app.save_project().expect("first save should succeed");
             assert_eq!(
                 midi_file_count(&dir),
@@ -2003,7 +2003,7 @@ mod group_midi_tests {
                 std::env::temp_dir().join(format!("slimphonic_group_midi_{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&dir);
             std::fs::create_dir_all(&dir).unwrap();
-            app.save.project_dir = Some(dir.clone());
+            app.save.home = crate::app_state::ProjectHome::Saved(dir.clone());
             app.save_project().expect("save");
 
             let mut loaded = SlimphonicApp::new(egui::Context::default(), None, None);

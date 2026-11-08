@@ -727,7 +727,7 @@ fn a_drag_starting_on_mute_does_not_move_the_track() {
 #[test]
 fn mute_is_one_step() {
     let (mut app, ctx, probe) = buses(2);
-    app.save.project_dir = Some(std::env::temp_dir());
+    app.save.home = crate::app_state::ProjectHome::Saved(std::env::temp_dir());
     app.app_undo_stack.clear();
     app.mark_saved();
     let row = probe.rows[1].0;

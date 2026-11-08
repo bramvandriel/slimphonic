@@ -109,7 +109,7 @@ fn save_as_refuses_a_folder_that_is_not_empty() {
         let mut app = app_with_clip();
         let refused = app.save_project_as(rig.0.clone());
         assert!(refused.unwrap_err().contains("is not empty"));
-        assert_eq!(app.save.project_dir, None);
+        assert!(app.save.home.is_unsaved());
         assert!(!rig.0.join("project.json").exists());
     });
 }

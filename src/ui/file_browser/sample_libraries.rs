@@ -590,8 +590,9 @@ impl SlimphonicApp {
     /// Where the libraries dialog's Add tab starts browsing.
     fn library_dialog_start(&self) -> PathBuf {
         self.save
-            .project_dir
-            .clone()
+            .home
+            .dir()
+            .map(std::path::Path::to_path_buf)
             .or_else(|| std::env::current_dir().ok())
             .unwrap_or_else(|| PathBuf::from("/"))
     }

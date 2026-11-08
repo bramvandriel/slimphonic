@@ -210,7 +210,7 @@ impl SlimphonicApp {
         ui.horizontal(|ui| {
             ui.strong("Project");
             // It cleans the project's WAVs only, so it sits on this heading.
-            if self.save.project_dir.is_some() {
+            if !self.save.home.is_unsaved() {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     self.draw_clean_up_pill(ui);
                 });
