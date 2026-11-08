@@ -132,11 +132,11 @@ mod tests {
 
     #[test]
     fn a_closed_number_reports_closed() {
-        let (read, write) = pipe();
-        close(read);
-        close(write);
+        // A number no open file holds: a just-closed pipe's number can be reused by another
+        // test's open before the poll, which made this flaky under the parallel test run.
+        let closed = 1 << 20;
         let mut out = [Ready::default(); 1];
-        assert!(poll_ready(&[(read, FD_READ)], &mut out));
+        assert!(poll_ready(&[(closed, FD_READ)], &mut out));
         assert!(out[0].closed);
         assert_ne!(out[0].flags & FD_ERROR, 0);
     }
