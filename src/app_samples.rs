@@ -226,6 +226,37 @@ impl SlimphonicApp {
     /// Removes a take as if it had never been recorded (the export's real-time pass): its
     /// library entry, every placement, its file and the undo step that made it.
     pub(crate) fn discard_take_sample_clip(&mut self, sample_id: u64) {
+        let path = self.remove_sample_clip_everywhere(sample_id);
+        self.forget_discarded_clip(crate::ClipRef::Sample(sample_id));
+        if let Some(path) = path {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+
+    /// The Browser's Delete on a Project sample, one undo step: the library entry and every
+    /// placement go, and its file is parked in `samples/.cleaned/` as the broom does when it
+    /// lies in the project's `samples/` (a file elsewhere, a library's, is left alone).
+    pub(crate) fn delete_sample_clip(&mut self, sample_id: u64) {
+        self.push_app_undo();
+        let Some(path) = self.remove_sample_clip_everywhere(sample_id) else {
+            return;
+        };
+        let Some(dir) = self.save.home.saved().map(std::path::Path::to_path_buf) else {
+            return;
+        };
+        let in_project = match (path.canonicalize(), dir.join("samples").canonicalize()) {
+            (Ok(file), Ok(samples)) => file.starts_with(samples),
+            _ => false,
+        };
+        if in_project {
+            let parked = crate::project::park_samples(&dir, &[path]);
+            self.save.parked_samples.extend(parked);
+        }
+    }
+
+    /// Removes the library clip, every placement and every reference to it (rename, Browser
+    /// selection, clip cursor). Returns the clip's file path.
+    fn remove_sample_clip_everywhere(&mut self, sample_id: u64) -> Option<std::path::PathBuf> {
         let path = self
             .sample_library
             .iter()
@@ -235,10 +266,15 @@ impl SlimphonicApp {
         for track in &mut self.tracks {
             track.sample_instances.retain(|i| i.sample_id != sample_id);
         }
-        self.forget_discarded_clip(crate::ClipRef::Sample(sample_id));
-        if let Some(path) = path {
-            let _ = std::fs::remove_file(path);
+        if self.browser_selection.sample.is_some()
+            && self.browser_selection.sample.as_deref() == path.as_deref()
+        {
+            self.browser_selection.sample = None;
         }
+        if self.loaded_clip.as_ref().map(|l| l.clip) == Some(crate::ClipRef::Sample(sample_id)) {
+            self.loaded_clip = None;
+        }
+        path
     }
 
     pub(crate) fn existing_sample_clip_id(&self, path: &std::path::Path) -> Option<u64> {

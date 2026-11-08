@@ -175,3 +175,51 @@ fn the_purge_function_refuses_a_path_outside_the_cleaned_folder() {
     assert!(!crate::project::remove_cleaned_file(&r.dir, &sneaky));
     assert!(inside_samples.exists() && r.wav.exists());
 }
+
+#[test]
+fn delete_removes_the_clip_its_placements_and_parks_its_file() {
+    crate::settings::with_temp_config_home(|| {
+        let mut r = rig("delete");
+        let id = r.app.sample_library[0].id;
+
+        r.app.delete_sample_clip(id);
+
+        assert!(r.app.sample_library.is_empty());
+        assert!(r.app.tracks[0].sample_instances.is_empty());
+        assert!(!r.kept.exists());
+        let name = r.kept.file_name().unwrap();
+        assert!(r.dir.join("samples").join(".cleaned").join(name).exists());
+        assert_eq!(r.app.app_undo_stack.len(), 1, "one undo step");
+    });
+}
+
+#[test]
+fn undo_brings_a_deleted_sample_and_its_file_back() {
+    crate::settings::with_temp_config_home(|| {
+        let mut r = rig("delete_undo");
+        let id = r.app.sample_library[0].id;
+        r.app.delete_sample_clip(id);
+
+        r.app.undo();
+
+        assert_eq!(r.app.sample_library.len(), 1);
+        assert_eq!(r.app.tracks[0].sample_instances.len(), 1);
+        assert!(r.kept.exists());
+        assert!(r.app.save.parked_samples.is_empty());
+    });
+}
+
+#[test]
+fn delete_leaves_a_file_outside_the_project_alone() {
+    crate::settings::with_temp_config_home(|| {
+        let mut r = rig("delete_outside");
+        let id = r.app.sample_library[0].id;
+        r.app.sample_library[0].path = r.wav.clone();
+
+        r.app.delete_sample_clip(id);
+
+        assert!(r.app.sample_library.is_empty());
+        assert!(r.wav.exists(), "a file outside samples/ stays put");
+        assert!(r.app.save.parked_samples.is_empty());
+    });
+}

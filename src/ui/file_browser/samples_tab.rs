@@ -217,6 +217,7 @@ impl SlimphonicApp {
             }
         });
         let mut color_pick: Option<(ClipRef, ColorPick)> = None;
+        let mut delete: Option<u64> = None;
         if self.sample_library.is_empty() {
             ui.weak("no project samples yet");
         } else {
@@ -224,10 +225,17 @@ impl SlimphonicApp {
                 .id_salt("project_samples")
                 .max_height(PROJECT_SAMPLES_MAX_HEIGHT)
                 .auto_shrink([false, true])
-                .show(ui, |ui| self.draw_sample_clip_rows(ui, &mut color_pick));
+                .show(ui, |ui| {
+                    self.draw_sample_clip_rows(ui, &mut color_pick, &mut delete)
+                });
         }
         if let Some((clip, pick)) = color_pick {
             self.set_clip_color(clip, pick.as_override());
+        }
+        if let Some(sample_id) = delete {
+            self.delete_sample_clip(sample_id);
+            self.sample_dir_cache.clear();
+            self.preview_decoder.clear();
         }
         ui.add_space(4.0);
     }
@@ -267,6 +275,7 @@ impl SlimphonicApp {
         &mut self,
         ui: &mut egui::Ui,
         color_pick: &mut Option<(ClipRef, ColorPick)>,
+        delete: &mut Option<u64>,
     ) {
         let mut entries: Vec<(u64, String)> = self
             .sample_library
@@ -291,7 +300,7 @@ impl SlimphonicApp {
                     truncating_label(ui, &name, egui::Sense::click_and_drag()).on_hover_text(
                         format!(
                             "Click: select and preview. Drag onto a track: place it. \
-                             Right-click: change color, rename. {}: rename.",
+                             Right-click: change color, rename, delete. {}: rename.",
                             rename_hint()
                         ),
                     )
@@ -312,6 +321,11 @@ impl SlimphonicApp {
                         // The same floating dialog as a placement's rename,
                         // above this row.
                         self.start_clip_rename(clip_ref, name.clone(), Some(response.rect));
+                        ui.close_menu();
+                    }
+                    // not a pill: menu entry
+                    if ui.button("Delete").clicked() {
+                        *delete = Some(sample_id);
                         ui.close_menu();
                     }
                 });

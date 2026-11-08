@@ -72,7 +72,10 @@ conversation, not ad hoc descriptions like "the left panel":
   Instrument or Group lane to import and place, `DragPayload::MidiFile`). There is no Web tab
   (removed 2026-10-31): the catalogue is the plugin tabs' From web section and the Manage
   plugins dialog. The Samples tab opens with a `Project` section (the
-  project's sample clips, or "no project samples yet"; an icon-only broom pill
+  project's sample clips, or "no project samples yet"; a row's right-click menu has Change color,
+  Rename and Delete: Delete is one undo step that removes the clip and its placements and parks
+  its WAV in `samples/.cleaned/` as the broom does, a file outside the project's `samples/`
+  being left alone; an icon-only broom pill
   right-aligned on its heading cleans up unused WAVs when the project has a folder),
   then a `Libraries` heading over the filter box and the libraries. `BROWSER_MIN_WIDTH` is measured, not guessed: the fit test
   (`tabs.rs`) checks the last tab's right edge fits at that width.
