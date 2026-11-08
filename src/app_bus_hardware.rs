@@ -1238,7 +1238,7 @@ impl SlimphonicApp {
             }
             return;
         };
-        if wants != Some(self.tracks[child].kind) || (send && port.is_none()) {
+        if wants != Some(self.tracks[child].kind) {
             self.unlink_child_track(child);
             return;
         }
@@ -3062,25 +3062,41 @@ mod tests {
     }
 
     #[test]
-    fn removing_the_port_unlinks_the_send_track_and_keeps_its_clips() {
+    fn removing_the_port_keeps_the_send_track_and_a_new_port_reuses_it() {
         let (mut app, bus) = midi_output_app();
         let idx = app.child_track_idx(bus).unwrap();
         let id = app.tracks[idx].id;
         let clip = app.add_midi_clip_at(idx, 0.0);
         app.apply_bus_action(bus, BusAction::SetPort(None));
-        assert!(app.child_track_idx(bus).is_none());
-        let track = app.tracks.iter().find(|t| t.id == id).unwrap();
-        assert_eq!((track.linked_to, track.parent_id), (None, None));
-        assert!(!track.is_send_track());
-        assert!(track.midi_instances.iter().any(|i| i.midi_id == clip));
+        let track = send_track_of(&app, bus);
+        assert_eq!(track.id, id, "still linked");
         assert_eq!(
-            track
-                .route_targets
-                .iter()
-                .map(|e| e.target)
-                .collect::<Vec<_>>(),
-            [crate::RouteTarget::Track(bus)],
-            "the route stays"
+            track.bus_child,
+            Some(BusChild::Send {
+                port: String::new()
+            }),
+            "the pill reads no port"
         );
+        app.apply_bus_action(
+            bus,
+            BusAction::SetPort(Some(PortPick::Midi {
+                id: DeviceId::new("synth"),
+                channel: 2,
+            })),
+        );
+        let sends = app.tracks.iter().filter(|t| t.is_send_track()).count();
+        assert_eq!(sends, 1);
+        let track = send_track_of(&app, bus);
+        assert_eq!(track.id, id);
+        assert!(track.midi_instances.iter().any(|i| i.midi_id == clip));
+    }
+
+    #[test]
+    fn undo_restores_a_send_tracks_role_in_the_same_frame() {
+        let (mut app, bus) = midi_output_app();
+        app.apply_bus_action(bus, BusAction::SetKind(None));
+        assert!(app.tracks.iter().all(|t| !t.is_send_track()));
+        app.undo();
+        assert!(app.tracks.iter().any(|t| t.is_send_track()));
     }
 }

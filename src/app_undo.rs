@@ -1191,6 +1191,8 @@ impl SlimphonicApp {
             // Before the restore, which may report a problem of its own.
             self.status_message = Some("Undo".to_string());
             self.restore_snapshot(snapshot, &mut current);
+            // The restored links are read by this frame's gates, before the per-frame pass.
+            self.refresh_bus_children();
             crate::edit_history::note_edit();
             self.app_redo_stack.push(current);
             self.pending_track_removal.clear();
@@ -1202,6 +1204,8 @@ impl SlimphonicApp {
             let mut current = self.snapshot_tracks();
             self.status_message = Some("Redo".to_string());
             self.restore_snapshot(snapshot, &mut current);
+            // The restored links are read by this frame's gates, before the per-frame pass.
+            self.refresh_bus_children();
             crate::edit_history::note_edit();
             self.app_undo_stack.push(current);
             self.pending_track_removal.clear();

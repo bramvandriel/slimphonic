@@ -1344,7 +1344,7 @@ its pure measurement rules, `audio/hardware_bus.rs` its engine half).
   A MIDI Output Bus with a port holds the mirror image, a **send track** (`Track::is_send_track`,
   `ensure_child_track`: "<Bus> send", unmuted, a stored route into the Bus so `forward_roped_notes`
   forwards its clip and live notes). `Track::accepts_midi_clips_without_instrument` lets a MIDI clip
-  sit on it with an empty slot; removing the port or changing kind or signal unlinks it (clips and route
+  sit on it with an empty slot; a removed port keeps it ("→ no port"); changing kind or signal unlinks it (clips and route
   kept). Which role a linked track has is `Track::bus_child`, derived from its Bus and never saved
   (`refresh_bus_children`, once per frame by `sync_take_tracks` and after a load).
 - **Export with external hardware** (`app_export.rs`, D16/D20): an Input Bus with live external audio
