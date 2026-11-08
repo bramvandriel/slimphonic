@@ -30,6 +30,8 @@ Paths are relative to `src/`.
 | `app_state/autosave.rs` | `AutosaveState`, `SaveTier`, `StateOwner`: the pair each tier last wrote, the quiet (5 s) and cap (60 s) timers, `due`, the state files of the last Full or Manual write, the last failure, the revision. |
 | `app_session_marker.rs` | The session marker's owner: writes it when the project home changes (open, Save As, New, the first write into the hidden folder), removes it on a clean quit, reopens a crashed session's project at start, refuses a folder another live window has open. |
 | `app_session_marker_tests.rs` | Test-only: reopen after a crash, live and stale markers (boot id), the crash-loop guard, the refusal, the lazy folder, the clean quit. |
+| `app_versions.rs` | Versions on disk: `write_version` copies `project.json`, `midi/` and `plugins/` into `<home>/versions/<yyyymmdd-hhmmss>-<opened|manual|timed>/`, the keep rules (`names_to_prune`), `list_versions`, the hooks `save_project` calls, `revert_to` and the Revert dialog. |
+| `app_versions_tests.rs` | Test-only: when each kind is written, the keep rules, Revert, versions moving with Save As. |
 | `app_state/session_marker.rs` | `SessionMarker` (project folder, pid, process start time, boot id, `Stage`, takes), its JSON file in `settings::sessions_dir()` and the liveness test; `SessionMarkerState` in `SaveState`. |
 | `app_state/autosave_tests.rs` | Test-only: `due`'s rule (quiet time, cap, playing vs stopped, blocked). |
 | `app_state/written_files.rs` | `WrittenFiles`: hashes of the files the last save wrote, so an unchanged file is not rewritten (memory only; inside `SaveState`). |
@@ -1458,6 +1460,19 @@ that finds a `Reopening` marker (the app died while reopening) stays blank, dele
 so, so a project that kills the app cannot loop; older crashed markers are deleted, their projects
 stay in Open Recent. Opening a folder a live marker (another pid) names is refused with "<name> is
 open in another Slimphonic window". Tests get a markers folder only inside `with_temp_config_home`.
+
+Versions (`app_versions.rs`): the folder keeps `versions/<yyyymmdd-hhmmss>-opened|manual|timed/`, each a
+copy of `project.json`, `midi/` and `plugins/` (never media). `save_project` writes the `-opened` one
+before the session's first write of any tier (`AutosaveState::versioned_open`, cleared by New and Open;
+nothing is written while the folder has no `project.json`), a `-manual` one after each Manual save,
+and a `-timed` one after a Full or Model write once 15 minutes of editing have passed since the last
+version (`editing_secs`, counted as the cap counts). At most 3 timed and 7 opened plus manual stay,
+oldest of a kind first. Save As of a never-saved project moves its hidden folder's versions along.
+File > Revert to… (disabled with "No versions yet") lists them newest first as "Opened 14:02", "Saved
+14:30", "Autosave 14:45"; picking one writes a Full save and a `-manual` version of the current state
+(so Revert is reversible), copies the chosen files over the folder through `write_atomic`, removes
+the project-shaped `.mid` and state files it lacks, reopens the folder and says "Reverted to <label>".
+A version that cannot be written never fails the save (stderr only).
 
 A logout, `kill` or Ctrl-C (SIGTERM, SIGHUP, SIGINT) reaches `platform::signals::on_terminate`,
 whose callback sets `TERMINATE_REQUESTED` and wakes the GUI; the next `update` takes the terminate

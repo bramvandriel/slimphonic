@@ -14,7 +14,7 @@ conversation, not ad hoc descriptions like "the left panel":
   project "Are you sure you want to quit?" with Quit and Cancel (Quit/Close writes first), a
   never-saved one Quit (or Close) / Save As / Cancel (Open has no Save As); an empty untitled
   session and a clean saved project leave unasked; the title's " *" means a change is not yet
-  on disk. Global transport (Play/Pause, Stop, Record), tempo, time
+  on disk. File > Revert to… lists the folder's versions (`app_versions.rs`; disabled with "No versions yet"). Global transport (Play/Pause, Stop, Record), tempo, time
   signature with the unlabelled swing knob beside it (`swing.rs`), project name, the **Audio** settings popup (the CPU popup's
   Threads rows read "using k of N cores" and "n of M workers real-time", M being
   the workers the mixer can use, in the warning colour while RealtimeKit refused

@@ -10,6 +10,9 @@ pub(crate) const AUTOSAVE_QUIET_SECS: f64 = 5.0;
 /// A write is due this long after the last write however steadily the project changes.
 pub(crate) const AUTOSAVE_CAP_SECS: f64 = 60.0;
 
+/// An autosave version is due after this much editing.
+pub(crate) const AUTOSAVE_VERSION_SECS: f64 = 900.0;
+
 /// `(edit revision, plugin hash)`: one number pair for "what the session looks like".
 pub(crate) type ChangePair = (u64, u64);
 
@@ -61,6 +64,11 @@ pub(crate) struct AutosaveState {
     pub(crate) failed: Option<String>,
     /// `project.json`'s `revision`: one more per write of any tier.
     pub(crate) revision: u64,
+    /// The session's first write has already kept the project as it was opened.
+    pub(crate) versioned_open: bool,
+    /// Seconds of editing since the last version, counted as the cap counts: a change adds the
+    /// time since the one before it, at most the quiet time.
+    pub(crate) editing_secs: f64,
     /// Hashes of the files the last write wrote: an unchanged one is not written again.
     pub(crate) written: super::WrittenFiles,
 }
@@ -90,8 +98,19 @@ impl AutosaveState {
         if now - self.last_change_at >= AUTOSAVE_QUIET_SECS {
             self.last_write_at = now;
         }
+        self.editing_secs += (now - self.last_change_at).clamp(0.0, AUTOSAVE_QUIET_SECS);
         self.last_seen = Some(pair);
         self.last_change_at = now;
+    }
+
+    /// 15 minutes of editing have passed since the last version of any kind.
+    pub(crate) fn timed_version_due(&self) -> bool {
+        self.editing_secs >= AUTOSAVE_VERSION_SECS
+    }
+
+    /// A version was written: the editing time starts over.
+    pub(crate) fn version_written(&mut self) {
+        self.editing_secs = 0.0;
     }
 
     /// The tier to write now, if any. Nothing while `blocked`; otherwise the pair is compared

@@ -46,6 +46,9 @@ mod app_tempo_row;
 mod app_tracks;
 mod app_transport;
 mod app_undo;
+mod app_versions;
+#[cfg(test)]
+mod app_versions_tests;
 mod app_web_catalog;
 mod atomic_value;
 mod clap_host;
@@ -1888,6 +1891,7 @@ impl eframe::App for SlimphonicApp {
         self.draw_tempo_restretch_dialog(ctx);
         self.draw_new_project_question(ctx);
         self.draw_open_question(ctx);
+        self.draw_revert_dialog(ctx);
         self.draw_open_failure(ctx);
         if let Some(notice) = settings::take_write_notice() {
             self.status_message = Some(notice);

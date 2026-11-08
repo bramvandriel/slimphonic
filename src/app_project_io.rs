@@ -636,6 +636,7 @@ impl SlimphonicApp {
         match (&result, hidden) {
             // Everything was copied or moved in by the save.
             (Ok(_), Some(old)) => {
+                self.move_versions(&old);
                 let _ = std::fs::remove_dir_all(old);
             }
             (Err(_), _) => self.save.home = previous,
@@ -657,6 +658,7 @@ impl SlimphonicApp {
     /// other's leftovers.
     fn clear_previous_project(&mut self) {
         self.save.autosave.forget_files();
+        self.save.autosave.versioned_open = false;
         // Editors first: a plugin editor is hidden before its plugin drops.
         self.close_editor();
         // A measurement's ping sits on a Bus about to go.
@@ -2018,6 +2020,7 @@ impl SlimphonicApp {
             (SaveTier::Manual, None) => return Err("No project folder selected yet.".to_string()),
             _ => self.save.home.dir().to_path_buf(),
         };
+        self.version_before_write();
         let files = ProjectFiles::saving(&dir, std::mem::take(&mut self.plugin_file_copies));
         let durability = match tier {
             SaveTier::Model => Durability::Unsynced,
@@ -2029,6 +2032,7 @@ impl SlimphonicApp {
         // This write holds every clip a finished take placed: the marker need not list them.
         self.save.marker.drop_placed_takes();
         self.sync_session_marker();
+        self.version_after_write(tier);
         if tier == SaveTier::Manual {
             self.forget_recovered_suffix();
         }

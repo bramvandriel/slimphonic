@@ -39,6 +39,8 @@ pub(crate) struct Dialogs {
     pub(crate) midi_devices_popup_open: bool,
     /// The Links dialog (`dialog_popup_with`).
     pub(crate) links_popup_open: bool,
+    /// The Revert dialog (`draw_revert_dialog`).
+    pub(crate) revert_open: bool,
 }
 
 impl Dialogs {
@@ -49,6 +51,7 @@ impl Dialogs {
             show_shortcuts_help: false,
             midi_devices_popup_open: false,
             links_popup_open: false,
+            revert_open: false,
             quit_dialog_open: false,
             new_project_dialog_open: false,
             open_question: None,

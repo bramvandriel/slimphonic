@@ -1,0 +1,314 @@
+//! Versions on disk: the project folder keeps the state it had when opened, after each manual
+//! Save and every 15 minutes of editing, ten in all, and File > Revert to... brings one back.
+//! A version is a copy of `project.json`, `midi/` and `plugins/` under `<home>/versions/`;
+//! media stays where it is. The hooks run inside `save_project`; the scheduler is
+//! `app_autosave.rs`.
+
+use crate::app_state::SaveTier;
+use crate::platform::fs::{write_atomic, Durability};
+use crate::project::{is_project_midi_name, is_project_state_name};
+use crate::SlimphonicApp;
+use std::path::{Path, PathBuf};
+use std::time::SystemTime;
+
+/// Autosave versions kept.
+const KEEP_TIMED: usize = 3;
+/// Versions made at open or by a manual Save kept, together.
+const KEEP_OPENED_AND_MANUAL: usize = 7;
+const VERSIONS_DIR: &str = "versions";
+
+/// Why a version was taken; the folder name ends with it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum VersionWhy {
+    Opened,
+    Manual,
+    Timed,
+}
+
+impl VersionWhy {
+    fn suffix(self) -> &'static str {
+        match self {
+            VersionWhy::Opened => "opened",
+            VersionWhy::Manual => "manual",
+            VersionWhy::Timed => "timed",
+        }
+    }
+
+    fn from_suffix(suffix: &str) -> Option<VersionWhy> {
+        [VersionWhy::Opened, VersionWhy::Manual, VersionWhy::Timed]
+            .into_iter()
+            .find(|why| why.suffix() == suffix)
+    }
+
+    fn word(self) -> &'static str {
+        match self {
+            VersionWhy::Opened => "Opened",
+            VersionWhy::Manual => "Saved",
+            VersionWhy::Timed => "Autosave",
+        }
+    }
+}
+
+/// One version folder.
+#[derive(Clone, Debug)]
+pub(crate) struct Version {
+    pub(crate) path: PathBuf,
+    /// `yyyymmdd-hhmmss` on the local clock, so names sort by time.
+    pub(crate) when: String,
+    pub(crate) why: VersionWhy,
+}
+
+impl Version {
+    fn parse(path: PathBuf) -> Option<Version> {
+        let name = path.file_name()?.to_str()?;
+        let (when, suffix) = name.rsplit_once('-')?;
+        let digits = |s: &str, n: usize| s.len() == n && s.bytes().all(|b| b.is_ascii_digit());
+        let (date, time) = when.split_once('-')?;
+        if !digits(date, 8) || !digits(time, 6) {
+            return None;
+        }
+        let why = VersionWhy::from_suffix(suffix)?;
+        let when = when.to_string();
+        Some(Version { path, when, why })
+    }
+
+    /// "Opened 14:02", "Saved 14:30", "Autosave 14:45".
+    pub(crate) fn label(&self) -> String {
+        let time = &self.when[9..];
+        format!("{} {}:{}", self.why.word(), &time[0..2], &time[2..4])
+    }
+}
+
+/// The folder names among `names` (version folder names) that the keep rules drop: oldest of a
+/// kind first, `KEEP_TIMED` timed and `KEEP_OPENED_AND_MANUAL` opened plus manual stay.
+pub(crate) fn names_to_prune(names: &[String]) -> Vec<String> {
+    let mut sorted: Vec<&String> = names.iter().collect();
+    sorted.sort();
+    let mut dropped = Vec::new();
+    for (timed, keep) in [(true, KEEP_TIMED), (false, KEEP_OPENED_AND_MANUAL)] {
+        let of_kind: Vec<&String> = sorted
+            .iter()
+            .copied()
+            .filter(|name| name.ends_with("-timed") == timed)
+            .collect();
+        let surplus = of_kind.len().saturating_sub(keep);
+        dropped.extend(of_kind.into_iter().take(surplus).cloned());
+    }
+    dropped
+}
+
+/// Deletes the versions in `dir/versions` the keep rules drop.
+fn prune(dir: &Path) {
+    let root = dir.join(VERSIONS_DIR);
+    let names: Vec<String> = list_dir(&root)
+        .into_iter()
+        .filter_map(|v| v.path.file_name().map(|n| n.to_string_lossy().into_owned()))
+        .collect();
+    for name in names_to_prune(&names) {
+        let _ = std::fs::remove_dir_all(root.join(name));
+    }
+}
+
+/// The versions under `root`, newest first. A folder without `project.json` (a copy that
+/// stopped half-way) is not one.
+fn list_dir(root: &Path) -> Vec<Version> {
+    let mut found: Vec<Version> = std::fs::read_dir(root)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|entry| Version::parse(entry.path()))
+        .filter(|v| v.path.join("project.json").is_file())
+        .collect();
+    found.sort_by(|a, b| b.path.cmp(&a.path));
+    found
+}
+
+/// Names of the regular files directly in `dir`.
+fn file_names(dir: &Path) -> Vec<String> {
+    std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| e.path().is_file())
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect()
+}
+
+/// Copies `project.json`, the files of `midi/` and of `plugins/` from `from` into `to`, the
+/// project file last so an interrupted copy leaves nothing that loads half-way. With `sweep`,
+/// files shaped like the project's own that `from` lacks are removed from `to`.
+fn copy_parts(from: &Path, to: &Path, durability: Durability, sweep: bool) -> Result<(), String> {
+    let io = |e: std::io::Error| e.to_string();
+    for (sub, is_own) in [
+        ("midi", is_project_midi_name as fn(&str) -> bool),
+        ("plugins", is_project_state_name),
+    ] {
+        let names = file_names(&from.join(sub));
+        if !names.is_empty() {
+            std::fs::create_dir_all(to.join(sub)).map_err(io)?;
+        }
+        for name in &names {
+            let bytes = std::fs::read(from.join(sub).join(name)).map_err(io)?;
+            write_atomic(&to.join(sub).join(name), &bytes, durability).map_err(io)?;
+        }
+        if sweep {
+            for name in file_names(&to.join(sub)) {
+                if is_own(&name) && !names.contains(&name) {
+                    let _ = std::fs::remove_file(to.join(sub).join(name));
+                }
+            }
+        }
+    }
+    let bytes = std::fs::read(from.join("project.json")).map_err(io)?;
+    write_atomic(&to.join("project.json"), &bytes, durability).map_err(io)
+}
+
+/// `yyyymmdd-hhmmss` on the local clock, moved on by whole seconds past any `why` version
+/// already under `root` so a second Save in the same second does not overwrite the first.
+fn free_stamp(root: &Path, why: VersionWhy) -> Result<String, String> {
+    let now = SystemTime::now();
+    for extra in 0..120 {
+        let stamp = stamp(now + std::time::Duration::from_secs(extra))?;
+        if !root.join(format!("{stamp}-{}", why.suffix())).exists() {
+            return Ok(stamp);
+        }
+    }
+    Err("no free version name".to_string())
+}
+
+fn stamp(now: SystemTime) -> Result<String, String> {
+    let t = crate::platform::stdout::local_time(now).ok_or("the local time is unknown")?;
+    let secs = now
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() % 60);
+    Ok(format!(
+        "{:04}{:02}{:02}-{:02}{:02}{:02}",
+        t.year, t.month, t.day, t.hour, t.minute, secs
+    ))
+}
+
+impl SlimphonicApp {
+    /// Copies the folder's current files into a new version and prunes.
+    pub(crate) fn write_version(&mut self, why: VersionWhy) -> Result<PathBuf, String> {
+        let root = self.save.home.dir().join(VERSIONS_DIR);
+        let path = self.write_version_unpruned(why, &free_stamp(&root, why)?)?;
+        prune(self.save.home.dir());
+        Ok(path)
+    }
+
+    /// `write_version` with a given stamp and no pruning.
+    pub(crate) fn write_version_unpruned(
+        &mut self,
+        why: VersionWhy,
+        stamp: &str,
+    ) -> Result<PathBuf, String> {
+        let dir = self.save.home.dir().to_path_buf();
+        if !dir.join("project.json").is_file() {
+            return Err("nothing is written yet".to_string());
+        }
+        let target = dir
+            .join(VERSIONS_DIR)
+            .join(format!("{stamp}-{}", why.suffix()));
+        let _ = std::fs::remove_dir_all(&target);
+        std::fs::create_dir_all(&target).map_err(|e| e.to_string())?;
+        if let Err(e) = copy_parts(&dir, &target, Durability::Unsynced, false) {
+            let _ = std::fs::remove_dir_all(&target);
+            return Err(e);
+        }
+        self.save.autosave.version_written();
+        Ok(target)
+    }
+
+    /// The folder's versions, newest first.
+    pub(crate) fn list_versions(&self) -> Vec<Version> {
+        list_dir(&self.save.home.dir().join(VERSIONS_DIR))
+    }
+
+    /// The first write of a session keeps the project as it was opened.
+    pub(crate) fn version_before_write(&mut self) {
+        if std::mem::replace(&mut self.save.autosave.versioned_open, true) {
+            return;
+        }
+        Self::report_version(self.write_version(VersionWhy::Opened));
+    }
+
+    /// A manual Save keeps its result; an autosave does after 15 minutes of editing.
+    pub(crate) fn version_after_write(&mut self, tier: SaveTier) {
+        let why = match tier {
+            SaveTier::Manual => VersionWhy::Manual,
+            _ if self.save.autosave.timed_version_due() => VersionWhy::Timed,
+            _ => return,
+        };
+        Self::report_version(self.write_version(why));
+    }
+
+    /// A version that could not be written never fails the save that triggered it.
+    fn report_version(result: Result<PathBuf, String>) {
+        if let Err(message) = result {
+            eprintln!("[versions] not written: {message}");
+        }
+    }
+
+    /// Moves the versions of a hidden folder into the folder Save As made its home.
+    pub(crate) fn move_versions(&self, from: &Path) {
+        let source = from.join(VERSIONS_DIR);
+        let target = self.save.home.dir().join(VERSIONS_DIR);
+        if std::fs::create_dir_all(&target).is_err() {
+            return;
+        }
+        for entry in std::fs::read_dir(&source).into_iter().flatten().flatten() {
+            let _ = std::fs::rename(entry.path(), target.join(entry.file_name()));
+        }
+        prune(self.save.home.dir());
+    }
+
+    /// File > Revert to...: keeps the current state as a manual version, puts `version`'s files
+    /// over the folder and reopens it.
+    pub(crate) fn revert_to(&mut self, version: &Version) -> Result<(), String> {
+        // The folder may lag the session by the autosave's quiet time.
+        self.save_project(SaveTier::Full)?;
+        // Unpruned until the copy is done: the chosen version must survive the new one.
+        let dir = self.save.home.dir().to_path_buf();
+        let stamp = free_stamp(&dir.join(VERSIONS_DIR), VersionWhy::Manual)?;
+        self.write_version_unpruned(VersionWhy::Manual, &stamp)?;
+        copy_parts(&version.path, &dir, Durability::Synced, true)?;
+        prune(&dir);
+        self.open_project(dir)?;
+        self.status_message = Some(format!("Reverted to {}", version.label()));
+        Ok(())
+    }
+
+    /// The Revert dialog while `dialogs.revert_open`: one pill per version, newest first.
+    pub(crate) fn draw_revert_dialog(&mut self, ctx: &eframe::egui::Context) {
+        if !self.dialogs.revert_open {
+            return;
+        }
+        let versions = self.list_versions();
+        let mut chosen = None;
+        let mut close = ctx.input(|i| i.key_pressed(eframe::egui::Key::Escape));
+        eframe::egui::Window::new("Revert to…")
+            .collapsible(false)
+            .resizable(false)
+            .anchor(
+                eframe::egui::Align2::CENTER_CENTER,
+                eframe::egui::Vec2::ZERO,
+            )
+            .show(ctx, |ui| {
+                for version in &versions {
+                    if crate::ui::widgets::pill_button(ui, &version.label()).clicked() {
+                        chosen = Some(version.clone());
+                    }
+                }
+                ui.add_space(6.0);
+                close |= crate::ui::widgets::pill_button(ui, "Cancel").clicked();
+            });
+        if let Some(version) = chosen {
+            self.dialogs.revert_open = false;
+            if let Err(e) = self.revert_to(&version) {
+                self.status_message = Some(format!("Revert failed: {e}"));
+            }
+        } else if close {
+            self.dialogs.revert_open = false;
+        }
+    }
+}

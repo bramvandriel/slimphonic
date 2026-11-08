@@ -30,6 +30,7 @@ impl SlimphonicApp {
             || self.dialogs.quit_dialog_open
             || self.dialogs.new_project_dialog_open
             || self.dialogs.open_question.is_some()
+            || self.dialogs.revert_open
             || self.smoke.is_some()
     }
 

@@ -706,6 +706,19 @@ impl SlimphonicApp {
                 ui.close_menu();
             }
 
+            let has_versions = !self.list_versions().is_empty();
+            // not a pill: menu entry
+            let revert = ui.add_enabled(has_versions, egui::Button::new("Revert to…"));
+            let revert = if has_versions {
+                revert
+            } else {
+                revert.on_disabled_hover_text("No versions yet")
+            };
+            if revert.clicked() {
+                self.dialogs.revert_open = true;
+                ui.close_menu();
+            }
+
             ui.separator();
 
             let recent = crate::settings::load_recent_projects(Some(self.save.home.dir()));
