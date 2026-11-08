@@ -207,6 +207,14 @@ monitors the port through the chain and fader. The GUI publishes all of it in `s
 frame, when any Bus's hardware changed): the extra-output list to the stream (`Err("needs JACK")` on cpal), a
 `NoteSender` per MIDI Output Bus.
 
+A latency measurement's **ping** (`TrackHandle::ping`, a `Published<Option<Arc<Ping>>>`) is five frames of the
+output frame clock (`HardwareBlock::first_frame`) chosen by the GUI. `track_mix` hands a track that has one to
+`hardware_bus::play_ping` before anything else and skips the track's normal send, so an Output Bus sends only the
+pings for as long as one is published: an Audio Bus adds the preallocated click into its slots at the ping's
+offset (one loop over the click, nothing scanned), a MIDI Bus pushes a note-on due at that frame and a note-off
+50 ms later. Each ping that starts whole stamps the frame and the heard time on the `Ping` (atomics), which the GUI
+reads; a ping that began in an earlier block than the engine saw it is not stamped.
+
 ## The clip player (`audio/clip_player.rs`)
 
 A Sample or Recording track has no instrument: the engine plays its clips

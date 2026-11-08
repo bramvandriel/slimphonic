@@ -467,7 +467,10 @@ an unmuted take track makes it read "playing takes". The trim knob is centred, â
 step per drag, no automation target and no "link to a hardware knob" in its menu (it is no
 parameter). Both ends of a rope show and edit the same fields (the Input Bus's). Measure latency is
 lit in the track colour until the pair has a measurement, disabled while the transport plays or a
-measurement runs (the unit that measures is U7; the button says so until then). An Input Bus with no
+measurement runs. While it runs the button shows the pings still to leave (5 down to 0) and blinks, and
+the result is a Status line ("Latency 10.8 ms", "(approximate)", "Unstable (Â±x ms): try again" or "No signal
+back on <port>: check the cable and the device's level"). A pair never measured shows a grey hint above its
+row for an audio pair ("Set the unit to dry or bypass"). An Input Bus with no
 rope shows the hint "Connect an Output Bus's OUT to this Bus's IN to measure its latency".
 
 **The hardware rope** is pulled in the Mixer from an Output Bus's OUT onto an Input Bus's row (an

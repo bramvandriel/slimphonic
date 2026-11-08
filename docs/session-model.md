@@ -1263,6 +1263,21 @@ state the plugin takes wins over `params`, a refused one is a warning.
   Project keys on a Bus's `TrackData`: `returns_from`, `latency_base_frames`, `latency_trim`,
   `latency_measured_for`; a `returns_from` naming a missing or non-Output Bus is dropped with one
   `LoadWarnings` line.
+- **Measure latency** (`app_bus_hardware.rs` `begin_latency_measurement` / `poll_latency_measurement`,
+  the pure rules in `hardware_latency.rs`, the state in `app_state::Measurement`): five pings, 300 ms
+  apart, planned in the engine's output frame clock (`PingPlan`) and published on the Output Bus's
+  `TrackHandle::ping`; the Input Bus's listener is a take cut from its capture (`begin_take` /
+  `pop_take`, read by a `latency-measure` worker: onsets locate each reply, the loudest sample
+  around it is compared with the click's own) or, for MIDI, `MidiManager::listen_for_note_ons` (the
+  MIDI thread stamps each note-on of the device; clock bytes are not notes). The median becomes the
+  Input Bus's base through `SetLatencyBase` (trim reset, one undo step) and `latency_measured_for`;
+  three replies at least, within 1 ms of each other, else a named Status line and nothing stored.
+  "(approximate)" when the input runs on a clock of its own (`output_clock` is `None`: placed by
+  `frame0_ns` and the ping's heard time). The transport must be stopped (it also stops the run),
+  the Input Bus is muted through `push_mutes_to_engine` and the Output Bus sends only the pings
+  while it runs. Only audio-to-audio and MIDI-to-MIDI pairs exist (a rope joins equal signals).
+  A MIDI Output Bus whose own mute, or that of a track roped into it, turns on releases the notes
+  its port holds (`NoteSender::release_held`).
 - **Take tracks** (`app_bus_hardware.rs`): an armed audio Input Bus holds one Recording track,
   a MIDI Input Bus (once it has a port) one Instrument track, linked under it
   (`Track::is_take_track`: `linked_to` set on a Recording or Instrument track means "follows its

@@ -76,6 +76,8 @@ pub(crate) struct LatencyRow {
     pub playing_takes: bool,
     /// The countdown of a running measurement.
     pub measuring: Option<u8>,
+    /// Said above the row while the pair was never measured.
+    pub hint: Option<&'static str>,
 }
 
 /// What the user did in the window this frame.
@@ -217,6 +219,9 @@ fn bus_window_body(ui: &mut egui::Ui, view: &BusView) -> Option<BusAction> {
     }
     ui.add_space(8.0);
     for latency in &view.latency_rows {
+        if let Some(hint) = latency.hint {
+            ui.weak(hint);
+        }
         if let Some(own) = latency_row(ui, view, latency) {
             action = Some(own);
         }

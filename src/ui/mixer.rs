@@ -2908,7 +2908,10 @@ mod knob_gesture_tests {
     #[test]
     fn an_output_bus_draws_no_cable_to_master() {
         let (ctx, mut app) = hardware_rig();
-        assert!(!app.tracks[0].route_targets.is_empty(), "Master edge stays");
+        assert!(
+            app.tracks[0].route_targets.is_empty(),
+            "an Output Bus keeps no Master edge"
+        );
         assert_eq!(
             hardware_rope_paint(&mut app, &ctx),
             (0, 0),

@@ -38,9 +38,31 @@ struct LiveTargets {
     mpe: HashMap<u16, MpeInput>,
 }
 
+/// The note-ons of one device while a latency measurement listens (`hardware_latency`): the
+/// MIDI thread stamps each with the time it arrived.
+#[derive(Default)]
+pub(crate) struct NoteOnTap {
+    listening: Mutex<Option<(u16, Vec<u64>)>>,
+}
+
+/// Note-ons kept per measurement; more are ignored.
+const NOTE_ON_TAP_CAPACITY: usize = 64;
+
+impl NoteOnTap {
+    fn observe(&self, device: u16, now_ns: u64) {
+        if let Some((listened, ons)) = self.listening.lock_ignore_poison().as_mut() {
+            if *listened == device && ons.len() < ons.capacity() {
+                ons.push(now_ns);
+            }
+        }
+    }
+}
+
 /// Where the MIDI thread leaves what the GUI reads about controller links.
 #[derive(Default)]
 struct LinkInbox {
+    /// Listening for a measurement's replies.
+    note_on_tap: NoteOnTap,
     /// Linked CC messages, drained once per frame.
     queue: BoundedMpsc<LinkedCcEvent, 1024>,
     /// Messages the full queue refused, since the start.
@@ -220,6 +242,23 @@ impl MidiManager {
     }
 
     /// The devices that sent an MPE configuration message since the last call.
+    /// Starts recording the arrival time of every note-on from `device`.
+    pub(crate) fn listen_for_note_ons(&self, device: u16) {
+        *self.inbox.note_on_tap.listening.lock_ignore_poison() =
+            Some((device, Vec::with_capacity(NOTE_ON_TAP_CAPACITY)));
+    }
+
+    /// Stops listening and returns the arrival times (`live_events::now_ns`) so far.
+    pub(crate) fn stop_listening_for_note_ons(&self) -> Vec<u64> {
+        self.inbox
+            .note_on_tap
+            .listening
+            .lock_ignore_poison()
+            .take()
+            .map(|(_, ons)| ons)
+            .unwrap_or_default()
+    }
+
     pub(crate) fn take_mpe_configured(&self) -> Vec<u16> {
         std::mem::take(&mut *self.inbox.mpe_configured.lock_ignore_poison())
     }
@@ -624,6 +663,12 @@ fn handle_midi_message(
     }
 
     let mut targets = targets.lock_ignore_poison();
+    if status == 0x90 && velocity > 0 {
+        targets
+            .inbox
+            .note_on_tap
+            .observe(device, crate::live_events::now_ns());
+    }
     let source = LiveSource {
         device,
         channel,

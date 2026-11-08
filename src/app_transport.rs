@@ -137,9 +137,14 @@ impl SlimphonicApp {
     pub(crate) fn push_mutes_to_engine(&mut self) {
         self.sync_take_tracks();
         self.recompute_daw_mutes();
+        // The Input Bus of a pair being measured is silent: the click would otherwise be heard.
+        let measured = self.measured_input_bus();
         for track in &mut self.tracks {
-            track.track.set_muted(track.effective_muted());
+            track
+                .track
+                .set_muted(track.effective_muted() || measured == Some(track.id));
         }
+        self.release_notes_of_silenced_midi_buses();
     }
 
     /// A track's own Solo button: exclusive, not additive -- clicking

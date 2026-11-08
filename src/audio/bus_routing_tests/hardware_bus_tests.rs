@@ -61,6 +61,7 @@ fn render_with_slots(harness: &MixHarness) -> (Vec<f32>, Vec<Vec<f32>>) {
     let mut hardware = HardwareBlock {
         extra_outputs: extra,
         heard_ns: 0,
+        first_frame: 0,
     };
     let mut scratch = BlockScratch::new(256);
     let mut master = vec![0.0f32; 512];
@@ -279,6 +280,7 @@ fn no_allocation_with_an_output_and_an_input_bus() {
         let mut hardware = HardwareBlock {
             extra_outputs: extra,
             heard_ns: 1,
+            first_frame: 0,
         };
         let mut out = std::mem::take(&mut scratch.output);
         out.fill(0.0);
@@ -304,4 +306,133 @@ fn no_allocation_with_an_output_and_an_input_bus() {
         "the Input Bus was heard"
     );
     assert!(buffers[0].iter().any(|&s| s != 0.0), "the Output Bus sent");
+}
+
+/// Plays one 256-frame block whose first frame is `first_frame`, with slots 3 and 4.
+fn render_ping_block(
+    harness: &MixHarness,
+    first_frame: u64,
+    heard_ns: u64,
+) -> (Vec<f32>, Vec<f32>) {
+    let (mut left, mut right) = (vec![9.0f32; 256], vec![9.0f32; 256]);
+    let mut extra = ExtraOutputs::empty();
+    assert!(extra.push(3, &mut left));
+    assert!(extra.push(4, &mut right));
+    let mut hardware = HardwareBlock {
+        extra_outputs: extra,
+        heard_ns,
+        first_frame,
+    };
+    let mut scratch = BlockScratch::new(256);
+    let mut master = vec![0.0f32; 512];
+    harness.mix_with_hardware(&mut master, &mut scratch, &mut hardware);
+    (left, right)
+}
+
+#[test]
+fn a_ping_writes_the_click_at_its_frame_and_silences_the_normal_send() {
+    use crate::hardware_latency::{click, PingKind, PingPlan};
+    let bus = output_bus(2, 100.0, [Some(3), Some(4)]);
+    let source = source_into(1, 0.5, &bus);
+    let harness = MixHarness::new(vec![source, bus.clone()]);
+    for _ in 0..4 {
+        render_with_slots(&harness);
+    }
+    let click = click(48_000);
+    // The first ping starts mid-block 1 (frames 256..512), the second straddles blocks 2 and 3.
+    let mut plan = PingPlan::new(PingKind::Audio, 300, 48_000);
+    plan.at_frames[1] = 760;
+    plan.at_frames[2] = 100_000;
+    let ping = Arc::new(Ping::new(plan, click.clone()));
+    bus.set_ping(Some(ping.clone()));
+    let heard_ns = 5_000_000_000;
+
+    let (left, right) = render_ping_block(&harness, 256, heard_ns);
+    let rate = 48_000;
+    assert!(
+        left[..44].iter().all(|&s| s == 0.0),
+        "the normal send is silenced"
+    );
+    assert_eq!(&left[44..92], &click[..], "the click starts at frame 300");
+    assert_eq!(&right[44..92], &click[..], "on both ports");
+    assert!(left[92..].iter().all(|&s| s == 0.0));
+    let (left, _) = render_ping_block(&harness, 512, heard_ns);
+    assert!(left[..248].iter().all(|&s| s == 0.0));
+    assert_eq!(
+        &left[248..],
+        &click[..8],
+        "the head of the click ends the block"
+    );
+    let (left, _) = render_ping_block(&harness, 768, heard_ns);
+    assert_eq!(&left[..40], &click[8..], "and its tail starts the next");
+
+    let started = ping.started_frames();
+    assert_eq!(started[0], Some(300));
+    assert_eq!(started[1], Some(760), "stamped in the block it began in");
+    assert_eq!(started[2], None, "a ping not yet due is not stamped");
+    assert_eq!(
+        ping.sent_ns()[0],
+        Some(heard_ns + frames_to_ns(300 - 256, rate) as u64)
+    );
+
+    // With the pings taken away the Bus sends its sum again.
+    bus.set_ping(None);
+    for _ in 0..4 {
+        render_with_slots(&harness);
+    }
+    let (_, slots) = render_with_slots(&harness);
+    assert!(slots[0].iter().any(|&s| s.abs() > 0.1), "the sum is back");
+}
+
+#[test]
+fn a_midi_ping_queues_a_note_on_and_off() {
+    use crate::hardware_latency::{PingKind, PingPlan};
+    let queue = Arc::new(NoteOutQueue::new());
+    let bus = TrackHandle::new(2);
+    bus.set_routes_to_master(false);
+    bus.set_midi_out(Some(Arc::new(MidiOutTarget {
+        queue: queue.clone(),
+        channel: 3,
+    })));
+    let harness = MixHarness::new(vec![bus.clone()]);
+    let mut plan = PingPlan::new(PingKind::Midi, 100, 48_000);
+    plan.at_frames[1] = 100_000;
+    plan.at_frames[2] = 100_000;
+    plan.at_frames[3] = 100_000;
+    plan.at_frames[4] = 100_000;
+    let ping = Arc::new(Ping::new(plan, Vec::new()));
+    bus.set_ping(Some(ping.clone()));
+    let heard_ns = 7_000_000_000;
+    render_ping_block(&harness, 0, heard_ns);
+    // A second block must not send the same ping again.
+    render_ping_block(&harness, 256, heard_ns + 5_000_000);
+
+    let mut sent = Vec::new();
+    while let Some(item) = queue.pop() {
+        sent.push(item);
+    }
+    let on = heard_ns + frames_to_ns(100, 48_000) as u64;
+    assert_eq!(
+        sent,
+        [
+            (
+                on,
+                NoteMessage::NoteOn {
+                    channel: 3,
+                    key: 60,
+                    velocity: 100
+                }
+            ),
+            (
+                on + 50_000_000,
+                NoteMessage::NoteOff {
+                    channel: 3,
+                    key: 60,
+                    velocity: 64
+                }
+            ),
+        ]
+    );
+    assert_eq!(ping.started_frames()[0], Some(100));
+    assert_eq!(ping.sent_ns()[0], Some(on));
 }

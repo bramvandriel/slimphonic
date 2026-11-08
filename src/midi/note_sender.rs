@@ -141,6 +141,11 @@ impl NoteSender {
         Self::with_sink(connection, queue)
     }
 
+    /// Ends the notes the far end is sounding, without stopping the sender.
+    pub(crate) fn release_held(&self) {
+        self._thread.release_held();
+    }
+
     fn with_sink(
         sink: impl MidiSink + Send + 'static,
         queue: Arc<NoteOutQueue>,
@@ -281,6 +286,32 @@ mod tests {
             ],
             "the sounding note is released, the finished one is not repeated"
         );
+    }
+
+    #[test]
+    fn muting_a_midi_output_bus_releases_held_notes() {
+        let sink = SharedSink::default();
+        let queue = Arc::new(NoteOutQueue::new());
+        let sender = NoteSender::with_sink(sink.clone(), queue.clone()).unwrap();
+        queue.push(0, note_on(64));
+        let wait_for = |count: usize| {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+            while sink.0.lock().unwrap().len() < count && std::time::Instant::now() < deadline {
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+            sink.0.lock().unwrap().clone()
+        };
+        assert_eq!(wait_for(1), vec![vec![0x92, 64, 100]]);
+        sender.release_held();
+        assert_eq!(
+            wait_for(2),
+            vec![vec![0x92, 64, 100], vec![0x82, 64, 0]],
+            "the sounding note is ended while the sender keeps running"
+        );
+        // Nothing is held now: a second release sends nothing, and the sender still sends.
+        sender.release_held();
+        queue.push(0, note_on(67));
+        assert_eq!(wait_for(3).len(), 3);
     }
 
     #[test]

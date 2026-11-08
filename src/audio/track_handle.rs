@@ -87,6 +87,42 @@ pub struct MidiOutTarget {
     pub channel: u8,
 }
 
+/// A latency measurement's five pings, written by an Output Bus at known frames
+/// (`hardware_bus::play_ping`). While one is published the Bus sends nothing else. The
+/// click is preallocated here, on the GUI side; the callback only reads it and stamps
+/// `started` and `sent_ns`.
+pub struct Ping {
+    pub plan: crate::hardware_latency::PingPlan,
+    pub(super) click: Vec<f32>,
+    /// Per ping: the frame it left at plus one, 0 while it has not.
+    pub(super) started: [AtomicU64; crate::hardware_latency::PING_COUNT],
+    /// Per ping: when it is heard (audio) or due to go out (MIDI), on `live_events::now_ns`'s
+    /// clock.
+    pub(super) sent_ns: [AtomicU64; crate::hardware_latency::PING_COUNT],
+}
+
+impl Ping {
+    pub fn new(plan: crate::hardware_latency::PingPlan, click: Vec<f32>) -> Self {
+        Self {
+            plan,
+            click,
+            started: std::array::from_fn(|_| AtomicU64::new(0)),
+            sent_ns: std::array::from_fn(|_| AtomicU64::new(0)),
+        }
+    }
+
+    /// The frame each ping left at; `None` for one the callback never wrote whole.
+    pub fn started_frames(&self) -> [Option<u64>; crate::hardware_latency::PING_COUNT] {
+        std::array::from_fn(|i| self.started[i].load(Ordering::Acquire).checked_sub(1))
+    }
+
+    /// When each ping left, for the pings that did.
+    pub fn sent_ns(&self) -> [Option<u64>; crate::hardware_latency::PING_COUNT] {
+        let started = self.started_frames();
+        std::array::from_fn(|i| started[i].map(|_| self.sent_ns[i].load(Ordering::Acquire)))
+    }
+}
+
 /// MIDI channel-mode controllers `apply_panic` sends.
 const ALL_SOUND_OFF: u8 = 120;
 const ALL_NOTES_OFF: u8 = 123;
@@ -256,6 +292,8 @@ pub struct TrackHandle {
     pub(super) hardware_out: Published<Option<HardwareOut>>,
     /// A MIDI Output Bus's port queue: the notes of the tracks roped into it are forwarded.
     pub(super) midi_out: Published<Option<Arc<MidiOutTarget>>>,
+    /// A running latency measurement's pings, for an Output Bus.
+    pub(super) ping: Published<Option<Arc<Ping>>>,
     /// The rendered buffer this track plays instead of its plugins
     /// (`frozen.rs`); the GUI publishes through `set_frozen`.
     pub(super) frozen: Published<Option<FrozenAudio>>,
@@ -427,6 +465,7 @@ impl TrackHandle {
             input: Published::new(None),
             hardware_out: Published::new(None),
             midi_out: Published::new(None),
+            ping: Published::new(None),
             frozen: Published::new(None),
             frozen_mode: AtomicU8::new(FROZEN_NONE),
             frozen_blocks_played: AtomicU64::new(0),
@@ -469,6 +508,11 @@ impl TrackHandle {
         self.midi_out.publish(target);
     }
 
+    /// GUI: starts (or, with `None`, ends) a latency measurement's pings on this Output Bus.
+    pub fn set_ping(&self, ping: Option<Arc<Ping>>) {
+        self.ping.publish(ping);
+    }
+
     /// A clone of the current binding, for the GUI's own meter/status
     /// reads (the GUI's published copy; the audio thread has its own).
     pub fn input_capture(&self) -> Option<Arc<dyn crate::audio_input::InputCapture>> {
@@ -490,6 +534,7 @@ impl TrackHandle {
         self.input.refresh();
         self.hardware_out.refresh();
         self.midi_out.refresh();
+        self.ping.refresh();
         if self.frozen.refresh() {
             let mode = self.frozen.current().map_or(FROZEN_NONE, |frozen| {
                 match frozen.as_ref().as_ref().map(FrozenAudio::tap) {
@@ -535,6 +580,7 @@ impl TrackHandle {
         self.input.collect_retired();
         self.hardware_out.collect_retired();
         self.midi_out.collect_retired();
+        self.ping.collect_retired();
         self.frozen.collect_retired();
     }
 

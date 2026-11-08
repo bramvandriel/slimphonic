@@ -1434,6 +1434,7 @@ impl Process for EngineProcess {
         let mut hardware = HardwareBlock {
             extra_outputs: std::mem::replace(&mut block.extra_outputs, ExtraOutputs::empty()),
             heard_ns: block.callback_ns.saturating_add(block.output_latency_ns),
+            first_frame: block.first_frame,
         };
         if !single_chunk && !hardware.extra_outputs.is_empty() {
             DropoutCounters::add(&shared.dropouts.graph_buffer_miss, 1);

@@ -53,7 +53,7 @@ Recording and input capture: `src/audio_input/CLAUDE.md`.
 | `audio/latency_compensation/tests.rs` | Test-only: the compensation arithmetic on small graphs. |
 | `audio/routing.rs` | `plan_routing` (master ramp, edges, order, compensation, output sizing), `copy_sidechain_tap`, `copy_note_log`. |
 | `audio/scratch.rs` | The per-callback scratch: `CallbackScratch`, `PhaseTimes`, `TaskScratch`, `RoutingScratch` and their reserved sizes. |
-| `audio/hardware_bus.rs` | Hardware Buses in the callback: `HardwareBlock` (the backend's extra-output buffers and when the block is heard), the write of an Audio Output Bus's post-fader sum into its slots, the forward of roped notes to a MIDI Output Bus's queue. |
+| `audio/hardware_bus.rs` | Hardware Buses in the callback: `HardwareBlock` (the backend's extra-output buffers and when the block is heard), the write of an Audio Output Bus's post-fader sum into its slots, the forward of roped notes to a MIDI Output Bus's queue, the latency measurement's ping write (`play_ping`). |
 | `audio/track_mix.rs` | `render_tracks`, `GraphCtx`, `render_track` and `render_master`: one block's tracks and master stage. |
 | `note_log.rs` | `TapEvent`, `RecordingSink`: the per-block log of the notes a track sends, for effects that take its MIDI. |
 | `note_input.rs` | `NoteInput`: a slot's cross-block delay queue that puts incoming notes on the slot's own clock, and the held notes it must end. |

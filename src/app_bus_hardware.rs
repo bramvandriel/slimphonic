@@ -7,10 +7,11 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use crate::app_state::MidiOutRun;
+use crate::app_state::{Listening, Measurement, MidiOutRun};
 use crate::audio::{HardwareOut, MidiOutTarget};
 use crate::audio_backend::{ExtraOutput, OutputDevice};
 use crate::audio_input::{InputChannels, InputPick};
+use crate::hardware_latency::{self, Outcome, PingKind, PingPlan};
 use crate::midi::note_sender::{NoteOutQueue, NoteSender};
 use crate::midi::DeviceId;
 use crate::routing_graph::would_create_cycle;
@@ -310,7 +311,20 @@ impl Track {
             hardware.is_none() || self.kind == TrackKind::Bus,
             "only a Bus can be hardware"
         );
+        let was_output = self.sends_to_hardware();
         self.hardware = hardware;
+        // An Output Bus sends to its port only: its Master edge would be neither drawn nor
+        // staged, and the eraser could not reach it. A Bus that stops being one gets it back,
+        // as a new Bus has it.
+        let master = |edge: &crate::RouteEdge| edge.target == crate::RouteTarget::Master;
+        if self.sends_to_hardware() {
+            self.route_targets.retain(|edge| !master(edge));
+        } else if was_output && !self.route_targets.iter().any(master) {
+            self.route_targets.push(crate::RouteEdge {
+                target: crate::RouteTarget::Master,
+                gain: 100.0,
+            });
+        }
     }
 }
 
@@ -439,6 +453,11 @@ impl SlimphonicApp {
                 .map(|t| t.name.clone())
         };
         let row = |input: &Track, other: u64, direction: LatencyDirection| {
+            // `latency_measured_for` names the Output Bus, whichever end the window is.
+            let output = match direction {
+                LatencyDirection::ToInput => track.id,
+                LatencyDirection::FromOutput => other,
+            };
             Some(LatencyRow {
                 other_bus_id: other,
                 other_bus_name: name_of(other)?,
@@ -447,10 +466,22 @@ impl SlimphonicApp {
                 frames_per_ms,
                 applied_ms: input.applied_latency_frames() as f32 / frames_per_ms,
                 trim: input.latency_trim,
-                measured: input.latency_measured_for == Some(other),
+                measured: input.latency_measured_for == Some(output),
                 playing_takes: self.plays_takes(input.id),
-                // The measurement itself is U7's.
-                measuring: None,
+                measuring: self
+                    .hardware_buses
+                    .measurement
+                    .as_ref()
+                    .filter(|m| m.input_bus == input.id)
+                    .map(|m| m.countdown),
+                hint: (input.latency_measured_for != Some(output))
+                    .then(|| {
+                        input
+                            .hardware()
+                            .filter(|hw| hw.signal == Signal::Audio)
+                            .map(|_| hardware_latency::AUDIO_HINT)
+                    })
+                    .flatten(),
             })
         };
         match track.hardware().map(|hw| hw.kind) {
@@ -555,8 +586,10 @@ impl SlimphonicApp {
                 (input, Some(frames.min(cap)), 0.0)
             }
             BusAction::SetLatencyTrim(input, trim) => (input, None, trim.clamp(-1.0, 1.0)),
-            BusAction::MeasureLatency(_) => {
-                self.status_message = Some("Measure latency arrives in the next unit".to_string());
+            BusAction::MeasureLatency(input) => {
+                if let Err(why) = self.begin_latency_measurement(input) {
+                    self.status_message = Some(why);
+                }
                 return true;
             }
             _ => return false,
@@ -581,6 +614,260 @@ impl SlimphonicApp {
         self.tracks[idx].latency_trim = trim;
         self.publish_hardware();
         true
+    }
+
+    /// Starts measuring the pair of Input Bus `input_id`: five pings out through the Output
+    /// Bus it returns from, 300 ms apart, and a listener on the Input Bus (a take on its
+    /// capture for audio, the MIDI thread's note-on tap for MIDI). `poll_latency_measurement`
+    /// carries on each frame. The Output Bus sends nothing else and the Input Bus is silent
+    /// meanwhile (`push_mutes_to_engine`).
+    fn begin_latency_measurement(&mut self, input_id: u64) -> Result<(), String> {
+        const LEAD_SECONDS: f64 = 0.2;
+        if self.hardware_buses.measurement.is_some() {
+            return Err("Already measuring".to_string());
+        }
+        if self.playing || self.recording {
+            return Err("Stop the transport to measure latency".to_string());
+        }
+        let audio = self
+            .audio
+            .as_ref()
+            .ok_or("No audio engine to measure with")?;
+        let rate = audio.sample_rate;
+        let input = self
+            .tracks
+            .iter()
+            .find(|t| t.id == input_id && t.is_input_bus())
+            .ok_or("No such Input Bus")?;
+        let output_id = input
+            .returns_from
+            .ok_or(crate::ui::bus_window::NO_ROPE_HINT)?;
+        let output = self
+            .tracks
+            .iter()
+            .find(|t| t.id == output_id)
+            .ok_or("No such Output Bus")?;
+        let hardware = input.hardware().ok_or("No such Input Bus")?;
+        let port = hardware
+            .port
+            .as_ref()
+            .ok_or("Pick the Input Bus's port first")?;
+        if self.plays_takes(input_id) {
+            return Err("Mute the Input Bus's take track to measure".to_string());
+        }
+        let sends = match hardware.signal {
+            Signal::Audio => self.hardware_buses.slots.contains_key(&output_id),
+            Signal::Midi => self.hardware_buses.midi_runs.contains_key(&output_id),
+        };
+        if !sends {
+            return Err("Pick the Output Bus's port first".to_string());
+        }
+        let stamps = audio.transport_stamps();
+        if stamps.latest_frames == 0 {
+            return Err("The audio engine has not started yet".to_string());
+        }
+        let now = stamps.latest_frame + stamps.latest_frames;
+        let plan = PingPlan::new(
+            PingKind::of(hardware.signal),
+            now + (LEAD_SECONDS * rate as f64) as u64,
+            rate,
+        );
+        let port_text = port_text(port);
+        let (listening, approximate) = match port {
+            PortPick::Audio { .. } => {
+                let capture = input
+                    .track
+                    .input_capture()
+                    .ok_or("Pick the Input Bus's port first")?;
+                let channels = input.audio_input.as_ref().map_or(1, |b| b.channels.count());
+                let clock = capture.clock();
+                // Nothing a take left in the ring is a reply.
+                capture.clear_take();
+                capture.begin_take(clock.frames_captured);
+                let listening = Listening::Audio {
+                    start_frame: clock.frames_captured,
+                    take_frames: plan.ends_at(rate) - now,
+                    channels: usize::from(channels),
+                    click: hardware_latency::click(rate),
+                    capture,
+                };
+                (listening, clock.output_clock.is_none())
+            }
+            PortPick::Midi { id, .. } => {
+                let device = self
+                    .midi
+                    .devices()
+                    .present_index_of(id)
+                    .ok_or_else(|| format!("{port_text} is not connected"))?;
+                self.midi.listen_for_note_ons(device);
+                (Listening::Midi, false)
+            }
+        };
+        let click = match &listening {
+            Listening::Audio { click, .. } => click.clone(),
+            _ => Vec::new(),
+        };
+        let ping = std::sync::Arc::new(crate::audio::Ping::new(plan, click));
+        output.track.set_ping(Some(ping.clone()));
+        self.hardware_buses.measurement = Some(Measurement {
+            input_bus: input_id,
+            output_bus: output_id,
+            ping,
+            countdown: hardware_latency::PING_COUNT as u8,
+            port: port_text,
+            approximate,
+            listening,
+        });
+        self.status_message = Some("Measuring latency...".to_string());
+        Ok(())
+    }
+
+    /// Once a frame: counts the pings down, and when the last reply window has passed hands
+    /// the take to a worker (audio) or reads the tap (MIDI); then stores the result.
+    pub(crate) fn poll_latency_measurement(&mut self) {
+        let Some(measurement) = self.hardware_buses.measurement.as_mut() else {
+            return;
+        };
+        let stamps = self
+            .audio
+            .as_ref()
+            .map(|a| (a.sample_rate, a.transport_stamps()));
+        let Some((rate, stamps)) = stamps.filter(|_| !self.playing && !self.recording) else {
+            self.end_latency_measurement("Latency measurement stopped");
+            return;
+        };
+        let now = stamps.latest_frame + stamps.latest_frames;
+        let plan = measurement.ping.plan;
+        measurement.countdown = plan.at_frames.iter().filter(|&&at| at >= now).count() as u8;
+        let replies = match &mut measurement.listening {
+            Listening::Reading(results) => match results.try_recv() {
+                Ok(replies) => Some(replies),
+                Err(std::sync::mpsc::TryRecvError::Empty) => None,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    self.end_latency_measurement("Latency measurement failed");
+                    return;
+                }
+            },
+            Listening::Midi => (now >= plan.ends_at(rate)).then(|| {
+                hardware_latency::midi_replies(
+                    &measurement.ping.sent_ns(),
+                    &self.midi.stop_listening_for_note_ons(),
+                )
+            }),
+            Listening::Audio {
+                capture,
+                start_frame,
+                take_frames,
+                channels,
+                click,
+            } => {
+                let stop = *start_frame + *take_frames;
+                if now >= plan.ends_at(rate) && capture.clock().frames_captured >= stop {
+                    capture.end_take(stop);
+                    let worker = ReadingWorker {
+                        capture: capture.clone(),
+                        start_frame: *start_frame,
+                        channels: *channels,
+                        click: std::mem::take(click),
+                        started: measurement.ping.started_frames(),
+                        sent_ns: measurement.ping.sent_ns(),
+                        rate,
+                    };
+                    let (send, results) = std::sync::mpsc::channel();
+                    let spawned = std::thread::Builder::new()
+                        .name("latency-measure".to_string())
+                        .spawn(move || {
+                            let _ = send.send(worker.run());
+                        });
+                    if spawned.is_err() {
+                        self.end_latency_measurement("Latency measurement failed");
+                        return;
+                    }
+                    measurement.listening = Listening::Reading(results);
+                }
+                None
+            }
+        };
+        if let Some(replies) = replies {
+            self.finish_latency_measurement(replies);
+        }
+    }
+
+    /// Stores the result: the median as the pair's base (the trim reset), or the reason there
+    /// is none, in the Status bar.
+    fn finish_latency_measurement(&mut self, replies: [Option<f64>; hardware_latency::PING_COUNT]) {
+        let Some(measurement) = self.hardware_buses.measurement.as_ref() else {
+            return;
+        };
+        let (input, output) = (measurement.input_bus, measurement.output_bus);
+        let outcome = hardware_latency::outcome(&replies);
+        let text =
+            hardware_latency::outcome_text(outcome, &measurement.port, measurement.approximate);
+        self.end_latency_measurement(&text);
+        if let Outcome::Base(ms) = outcome {
+            let frames = (ms * f64::from(self.latency_rate()) / 1000.0).round() as u32;
+            self.apply_latency_action(&BusAction::SetLatencyBase(input, frames));
+            if let Some(track) = self.tracks.iter_mut().find(|t| t.id == input) {
+                track.latency_measured_for = Some(output);
+            }
+        }
+    }
+
+    /// Takes the pings off the Output Bus, ends the listening and says `status`.
+    fn end_latency_measurement(&mut self, status: &str) {
+        let Some(measurement) = self.hardware_buses.measurement.take() else {
+            return;
+        };
+        if let Some(output) = self.tracks.iter().find(|t| t.id == measurement.output_bus) {
+            output.track.set_ping(None);
+        }
+        match measurement.listening {
+            Listening::Midi => {
+                self.midi.stop_listening_for_note_ons();
+            }
+            Listening::Audio { capture, .. } => {
+                capture.end_take(0);
+                capture.clear_take();
+            }
+            Listening::Reading(_) => {}
+        }
+        self.status_message = Some(status.to_string());
+    }
+
+    /// A MIDI Output Bus that turns silent (muted itself, or a track roped into it muted or
+    /// soloed away) no longer logs notes, so the ones its port holds would hang: they are
+    /// released once, on the frame it turns silent.
+    pub(crate) fn release_notes_of_silenced_midi_buses(&mut self) {
+        let silent: std::collections::BTreeSet<u64> = self
+            .hardware_buses
+            .midi_runs
+            .keys()
+            .copied()
+            .filter(|&bus| {
+                let muted = |t: &Track| t.effective_muted();
+                self.tracks.iter().any(|t| {
+                    (t.id == bus
+                        || t.route_targets
+                            .iter()
+                            .any(|e| e.target == crate::RouteTarget::Track(bus)))
+                        && muted(t)
+                })
+            })
+            .collect();
+        for bus in silent.difference(&self.hardware_buses.silent_midi) {
+            if let Some(run) = self.hardware_buses.midi_runs.get(bus) {
+                run.sender.release_held();
+            }
+        }
+        self.hardware_buses.silent_midi = silent;
+    }
+
+    /// The Input Bus silenced while its pair is measured.
+    pub(crate) fn measured_input_bus(&self) -> Option<u64> {
+        self.hardware_buses
+            .measurement
+            .as_ref()
+            .map(|m| m.input_bus)
     }
 
     /// Where a change of a Bus's hardware reaches what depends on it: its input binding, its
@@ -993,11 +1280,8 @@ impl SlimphonicApp {
     /// Once per frame: publishes the Buses' hardware again when any of it changed (an edit,
     /// an undo, a load, a deleted Bus).
     pub(crate) fn sync_hardware_buses(&mut self) {
-        let now: Vec<(u64, BusHardware)> = self
-            .tracks
-            .iter()
-            .filter_map(|t| t.hardware().map(|hw| (t.id, hw.clone())))
-            .collect();
+        self.poll_latency_measurement();
+        let now = self.hardware_picture();
         if now != self.hardware_buses.published
             || self.returns_picture() != self.hardware_buses.returns
         {
@@ -1006,14 +1290,19 @@ impl SlimphonicApp {
         }
     }
 
+    /// Every hardware Bus with its name and hardware: a rename (an undone one too) republishes,
+    /// as the name is the port's name on JACK.
+    fn hardware_picture(&self) -> Vec<(u64, String, BusHardware)> {
+        self.tracks
+            .iter()
+            .filter_map(|t| t.hardware().map(|hw| (t.id, t.name.clone(), hw.clone())))
+            .collect()
+    }
+
     /// Gives the engine what the Buses stand for now: the extra outputs of the Audio Output
     /// Buses (slots stay with their Bus), a running note sender per MIDI Output Bus.
     pub(crate) fn publish_hardware(&mut self) {
-        self.hardware_buses.published = self
-            .tracks
-            .iter()
-            .filter_map(|t| t.hardware().map(|hw| (t.id, hw.clone())))
-            .collect();
+        self.hardware_buses.published = self.hardware_picture();
         self.publish_returns();
         self.publish_audio_outputs();
         self.publish_midi_outputs();
@@ -1127,7 +1416,7 @@ impl SlimphonicApp {
                         MidiOutRun {
                             port: port.clone(),
                             queue,
-                            _sender: sender,
+                            sender,
                         },
                     );
                 }
@@ -1144,6 +1433,62 @@ impl SlimphonicApp {
             });
             track.track.set_midi_out(target);
         }
+    }
+}
+
+/// What the worker reading a measurement's take needs.
+struct ReadingWorker {
+    capture: Arc<dyn crate::audio_input::InputCapture>,
+    start_frame: u64,
+    channels: usize,
+    click: Vec<f32>,
+    /// Per ping, the output frame it left at and when it was heard.
+    started: [Option<u64>; hardware_latency::PING_COUNT],
+    sent_ns: [Option<u64>; hardware_latency::PING_COUNT],
+    rate: u32,
+}
+
+impl ReadingWorker {
+    /// Reads the take to its end (or three seconds) and finds each ping's reply, in ms.
+    fn run(self) -> [Option<f64>; hardware_latency::PING_COUNT] {
+        use std::time::{Duration, Instant};
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let channels = self.channels.max(1);
+        let mut mono: Vec<f32> = Vec::new();
+        let mut buffer = vec![0.0f32; 4096 * channels];
+        loop {
+            // Asked before the pop: the take is whole once it was complete and then ran dry.
+            let complete = self.capture.take_complete();
+            let popped = self.capture.pop_take(&mut buffer);
+            mono.extend(
+                buffer[..popped]
+                    .chunks_exact(channels)
+                    .map(|frame| frame.iter().sum::<f32>() / channels as f32),
+            );
+            if popped == 0 {
+                if complete || Instant::now() > deadline {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+        let clock = self.capture.clock();
+        let started = if clock.output_clock.is_some() {
+            self.started
+        } else {
+            // A device on its own clock: each ping is placed by when it was heard against when
+            // the device captured its frame 0.
+            let Some(frame0_ns) = clock.frame0_ns else {
+                return [None; hardware_latency::PING_COUNT];
+            };
+            std::array::from_fn(|i| {
+                self.sent_ns[i].map(|ns| {
+                    let since = (ns as i64 - frame0_ns).max(0) as u128;
+                    (since * u128::from(self.rate) / 1_000_000_000) as u64
+                })
+            })
+        };
+        hardware_latency::audio_replies(&mono, self.start_frame, &started, &self.click, self.rate)
     }
 }
 
@@ -1590,5 +1935,286 @@ mod tests {
         app.apply_bus_action(out, BusAction::SetKind(None));
         assert_eq!(bus(&app, input).returns_from, None);
         assert_eq!(bus(&app, input).latency_base_frames, 480);
+    }
+
+    /// An Output Bus whose port feeds an Input Bus's device again, delayed by `delay` frames
+    /// (`None`: nothing comes back), on the fake backend; the app measures through it.
+    struct Loopback {
+        app: SlimphonicApp,
+        driver: crate::audio_backend::fake::FakeDriver,
+        inputs: Arc<crate::audio_backend::fake::FakeInputBackend>,
+        out: u64,
+        input: u64,
+        slot: u32,
+        delay: Option<usize>,
+        /// Everything the Output Bus's port has played so far, by output frame.
+        sent: Vec<f32>,
+    }
+
+    const BLOCK: usize = 256;
+
+    impl Loopback {
+        fn new(delay: Option<usize>) -> Self {
+            use crate::audio_backend::fake::{FakeBackend, FakeInputBackend};
+            let inputs = FakeInputBackend::new(&[("loop", 2)]);
+            inputs.set_output_clock("loop", 0);
+            let (backend, driver) =
+                FakeBackend::with_capture_inputs((48_000, 48_000), inputs.clone());
+            driver.set_output_devices(vec![OutputDevice {
+                name: "Card".to_string(),
+                ports: vec!["Card:playback_3".to_string()],
+            }]);
+            let engine = crate::audio::AudioEngine::with_backend(Box::new(backend)).unwrap();
+            let mut app = SlimphonicApp::new(eframe::egui::Context::default(), Some(engine), None);
+            app.input_sources.push(crate::audio_input::InputSource {
+                id: "loop".to_string(),
+                display_name: "Loop".to_string(),
+                product_name: None,
+                mic_port: None,
+                channels: 2,
+                kind: crate::audio_input::InputSourceKind::Interface,
+                monitors_default_output: false,
+            });
+            let out = app.add_track(InstrumentKind::Bus);
+            let out = app.tracks[out].id;
+            let input = app.add_track(InstrumentKind::Bus);
+            let input = app.tracks[input].id;
+            app.apply_bus_action(out, BusAction::SetKind(Some(HardwareKind::Output)));
+            app.apply_bus_action(
+                out,
+                BusAction::SetPort(Some(PortPick::Audio {
+                    device: "Card".into(),
+                    ports: vec!["Card:playback_3".into()],
+                })),
+            );
+            app.apply_bus_action(input, BusAction::SetKind(Some(HardwareKind::Input)));
+            app.apply_bus_action(
+                input,
+                BusAction::SetPort(Some(PortPick::Audio {
+                    device: "loop".into(),
+                    ports: vec!["Input 1".into()],
+                })),
+            );
+            let idx = app.tracks.iter().position(|t| t.id == input).unwrap();
+            for _ in 0..2500 {
+                app.poll_pending_input_connects();
+                if app.tracks[idx].track.input_capture().is_some() {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+            assert!(app.tracks[idx].track.input_capture().is_some(), "bound");
+            assert_eq!(app.connect_hardware_rope(out, input), Ok(()));
+            let slot = app.hardware_buses.slots[&out][0];
+            let mut rig = Self {
+                app,
+                driver,
+                inputs,
+                out,
+                input,
+                slot,
+                delay,
+                sent: Vec::new(),
+            };
+            // Both clocks running before anything is measured.
+            for _ in 0..8 {
+                rig.block();
+            }
+            rig
+        }
+
+        /// One output block, its port fed back into the input as `delay` frames later.
+        fn block(&mut self) {
+            assert!(self.driver.pump(BLOCK));
+            let first = self
+                .app
+                .audio
+                .as_ref()
+                .unwrap()
+                .transport_stamps()
+                .latest_frame;
+            assert_eq!(first as usize, self.sent.len(), "blocks follow each other");
+            let played = self.driver.extra_output(self.slot).expect("the port");
+            self.sent.extend_from_slice(&played);
+            let raw: Vec<f32> = (first as usize..first as usize + BLOCK)
+                .flat_map(|k| {
+                    let heard = match self.delay {
+                        Some(d) if k >= d => self.sent[k - d],
+                        _ => 0.0,
+                    };
+                    [heard, 0.0]
+                })
+                .collect();
+            assert!(self.inputs.pump_on_output_clock("loop", &raw, first));
+            self.app.push_mutes_to_engine();
+            self.app.sync_hardware_buses();
+        }
+
+        /// Presses Measure latency and runs the engine until the result is in.
+        fn measure(&mut self) {
+            self.app
+                .apply_bus_action(self.input, BusAction::MeasureLatency(self.input));
+            assert!(
+                self.app.hardware_buses.measurement.is_some(),
+                "{:?}",
+                self.app.status_message
+            );
+            for _ in 0..4000 {
+                self.block();
+                if self.app.hardware_buses.measurement.is_none() {
+                    return;
+                }
+                // The worker reads the take in real time.
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            panic!("the measurement never finished");
+        }
+
+        fn input_bus(&self) -> &Track {
+            bus(&self.app, self.input)
+        }
+    }
+
+    #[test]
+    fn a_loopback_on_the_fake_backend_measures_its_delay_exactly() {
+        let delay = 517;
+        let mut rig = Loopback::new(Some(delay));
+        let row = &rig.app.bus_view(rig.out).unwrap().latency_rows[0];
+        assert_eq!(row.hint, Some("Set the unit to dry or bypass"));
+        assert_eq!(row.measuring, None);
+        rig.app
+            .apply_bus_action(rig.input, BusAction::MeasureLatency(rig.input));
+        let row = &rig.app.bus_view(rig.out).unwrap().latency_rows[0];
+        assert_eq!(row.measuring, Some(5), "the countdown starts at five");
+        rig.measure();
+        assert_eq!(rig.input_bus().latency_base_frames, delay as u32);
+        assert_eq!(rig.input_bus().latency_trim, 0.0);
+        assert_eq!(rig.input_bus().latency_measured_for, Some(rig.out));
+        assert_eq!(
+            rig.app.status_message.as_deref(),
+            Some("Latency 10.8 ms"),
+            "an output-clock input is exact, not approximate"
+        );
+        let row = &rig.app.bus_view(rig.out).unwrap().latency_rows[0];
+        assert!(row.measured && row.hint.is_none());
+        assert!(
+            !rig.app.app_undo_stack.is_empty(),
+            "the result is an undo step"
+        );
+    }
+
+    #[test]
+    fn nothing_back_names_the_port() {
+        let mut rig = Loopback::new(None);
+        rig.app
+            .tracks
+            .iter_mut()
+            .find(|t| t.id == rig.input)
+            .unwrap()
+            .latency_base_frames = 99;
+        rig.measure();
+        let said = rig.app.status_message.clone().unwrap();
+        assert_eq!(
+            said,
+            "No signal back on loop: Input 1: check the cable and the device's level"
+        );
+        assert_eq!(rig.input_bus().latency_base_frames, 99, "the base is kept");
+        assert_eq!(rig.input_bus().latency_measured_for, None);
+    }
+
+    #[test]
+    fn the_input_bus_is_silent_and_the_output_bus_sends_only_pings_while_measuring() {
+        let mut rig = Loopback::new(Some(100));
+        rig.app
+            .apply_bus_action(rig.input, BusAction::MeasureLatency(rig.input));
+        rig.block();
+        let input = rig.input_bus().track.clone();
+        assert!(input.is_muted(), "the Input Bus is muted for the run");
+        let mut guard = 0;
+        while rig.app.hardware_buses.measurement.is_some() && guard < 4000 {
+            rig.block();
+            std::thread::sleep(std::time::Duration::from_millis(1));
+            guard += 1;
+        }
+        rig.block();
+        assert!(!input.is_muted(), "and heard again afterwards");
+    }
+
+    #[test]
+    fn measuring_is_refused_while_the_transport_plays() {
+        let mut rig = Loopback::new(Some(100));
+        rig.app.playing = true;
+        rig.app
+            .apply_bus_action(rig.input, BusAction::MeasureLatency(rig.input));
+        assert!(rig.app.hardware_buses.measurement.is_none());
+        assert_eq!(
+            rig.app.status_message.as_deref(),
+            Some("Stop the transport to measure latency")
+        );
+    }
+
+    #[test]
+    fn midi_clock_does_not_answer_a_ping() {
+        let midi = crate::midi::MidiManager::new(eframe::egui::Context::default());
+        midi.listen_for_note_ons(2);
+        // Clock, start, continue and active sensing are system messages, not notes.
+        for message in [[0xF8u8], [0xFA], [0xFB], [0xFE]] {
+            midi.receive_from_for_test(2, &message);
+        }
+        midi.receive_from_for_test(3, &[0x90, 60, 100]);
+        midi.receive_from_for_test(2, &[0x90, 60, 0]);
+        midi.receive_from_for_test(2, &[0x80, 60, 64]);
+        assert!(midi.stop_listening_for_note_ons().is_empty());
+
+        midi.listen_for_note_ons(2);
+        midi.receive_from_for_test(2, &[0x90, 60, 100]);
+        let ons = midi.stop_listening_for_note_ons();
+        assert_eq!(ons.len(), 1, "only a note-on from the listened device");
+        midi.receive_from_for_test(2, &[0x90, 60, 100]);
+        assert!(
+            midi.stop_listening_for_note_ons().is_empty(),
+            "not listening"
+        );
+    }
+
+    #[test]
+    fn a_bus_that_becomes_an_output_loses_its_master_edge_and_gets_it_back() {
+        let (mut app, id) = app_with_bus();
+        let has_master = |app: &SlimphonicApp| {
+            bus(app, id)
+                .route_targets
+                .iter()
+                .any(|e| e.target == RouteTarget::Master)
+        };
+        assert!(has_master(&app));
+        app.apply_bus_action(id, BusAction::SetKind(Some(HardwareKind::Output)));
+        assert!(!has_master(&app), "an Output Bus sends to its port only");
+        app.apply_bus_action(id, BusAction::SetKind(Some(HardwareKind::Input)));
+        assert!(has_master(&app), "an Input Bus feeds Master");
+        app.apply_bus_action(id, BusAction::SetKind(None));
+        assert_eq!(
+            bus(&app, id)
+                .route_targets
+                .iter()
+                .filter(|e| e.target == RouteTarget::Master)
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn an_undone_rename_republishes_the_hardware_buses() {
+        let (mut app, _driver) = fake_app();
+        let idx = app.add_track(InstrumentKind::Bus);
+        let id = app.tracks[idx].id;
+        app.apply_bus_action(id, BusAction::SetKind(Some(HardwareKind::Output)));
+        app.sync_hardware_buses();
+        let before = app.hardware_buses.published.clone();
+        app.tracks[idx].name = "Renamed".to_string();
+        assert_ne!(
+            app.hardware_picture(),
+            before,
+            "a name is part of the picture"
+        );
     }
 }

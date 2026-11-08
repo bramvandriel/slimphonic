@@ -87,6 +87,12 @@ impl<M: OutMessage> SenderSchedule<M> {
         while let Some((_, message)) = self.pending.pop_front() {
             self.send(message, sink);
         }
+        self.release_held(sink);
+    }
+
+    /// Sends what puts the receiver back to rest (a note-off for every note still down),
+    /// leaving the queue alone.
+    pub(crate) fn release_held(&mut self, sink: &mut impl MidiSink) {
         let mut rest = Vec::new();
         self.held.release(&mut |m| rest.push(m));
         for message in rest {
@@ -105,6 +111,8 @@ impl<M: OutMessage> SenderSchedule<M> {
 /// it stops the thread (after `SenderSchedule::finish`).
 pub(crate) struct SenderThread {
     stop: Arc<AtomicBool>,
+    /// Asks the thread to release what the receiver holds, once.
+    release: Arc<AtomicBool>,
     thread: Option<std::thread::JoinHandle<()>>,
 }
 
@@ -118,15 +126,22 @@ impl SenderThread {
     ) -> Result<Self, String> {
         while queue.pop().is_some() {}
         let stop = Arc::new(AtomicBool::new(false));
-        let thread_stop = stop.clone();
+        let release = Arc::new(AtomicBool::new(false));
+        let (thread_stop, thread_release) = (stop.clone(), release.clone());
         let thread = std::thread::Builder::new()
             .name(name.to_string())
-            .spawn(move || run(&mut sink, &queue, &thread_stop))
+            .spawn(move || run(&mut sink, &queue, &thread_stop, &thread_release))
             .map_err(|e| e.to_string())?;
         Ok(Self {
             stop,
+            release,
             thread: Some(thread),
         })
+    }
+
+    /// Releases the notes the receiver holds; the thread does it within a millisecond.
+    pub(crate) fn release_held(&self) {
+        self.release.store(true, Ordering::Relaxed);
     }
 }
 
@@ -169,12 +184,20 @@ impl ClockSender {
     }
 }
 
-fn run<M: OutMessage>(sink: &mut impl MidiSink, queue: &OutQueue<M>, stop: &AtomicBool) {
+fn run<M: OutMessage>(
+    sink: &mut impl MidiSink,
+    queue: &OutQueue<M>,
+    stop: &AtomicBool,
+    release: &AtomicBool,
+) {
     crate::platform::sleep::set_timer_slack_ns(1);
     let mut schedule = SenderSchedule::default();
     while !stop.load(Ordering::Relaxed) {
         while let Some((due, message)) = queue.pop() {
             schedule.push(due, message);
+        }
+        if release.swap(false, Ordering::Relaxed) {
+            schedule.release_held(sink);
         }
         let now = crate::live_events::now_ns();
         let next = schedule.send_due(now, sink);

@@ -129,6 +129,17 @@ pub(super) fn render_tracks(
         .flatten();
     for &i in order.iter() {
         let track = &tracks[i];
+        // A latency measurement's pings replace an Output Bus's send for as long as they are
+        // published; a muted Bus sends them too.
+        if !rendering {
+            if let Some(current) = track.ping.current() {
+                if let Some(ping) = current.as_ref() {
+                    let frames = output.len() / out_channels.max(1);
+                    hardware_bus::play_ping(track, ping, frames, sample_rate, hardware);
+                    continue;
+                }
+            }
+        }
         if !track.output.is_current(*block_serial) {
             continue;
         }

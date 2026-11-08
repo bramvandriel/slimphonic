@@ -14,6 +14,8 @@ pub(super) struct HardwareBlock<'b> {
     /// When the callback's first frame is heard (`live_events::now_ns`'s clock): the base of
     /// every forwarded note's due time, so none is sent early.
     pub(super) heard_ns: u64,
+    /// The block's first output frame on the frame clock a ping is planned in.
+    pub(super) first_frame: u64,
 }
 
 impl HardwareBlock<'static> {
@@ -23,6 +25,7 @@ impl HardwareBlock<'static> {
         Self {
             extra_outputs: ExtraOutputs::empty(),
             heard_ns: 0,
+            first_frame: 0,
         }
     }
 }
@@ -63,6 +66,94 @@ pub(super) fn write_extra_outputs(
         }
         [Some(only), None] | [None, Some(only)] => add(only, mono_weights),
         [None, None] => {}
+    }
+}
+
+/// Writes the pings of `ping` that fall in this block (`frames` long): the click into the
+/// slots of an Audio Output Bus, a note-on and a later note-off onto the queue of a MIDI one.
+/// Stamps each ping it starts. Reads preallocated data only.
+pub(super) fn play_ping(
+    track: &TrackHandle,
+    ping: &Ping,
+    frames: usize,
+    sample_rate: u32,
+    hw: &mut HardwareBlock<'_>,
+) {
+    use crate::hardware_latency::{PingKind, NOTE_KEY, NOTE_MS, NOTE_VELOCITY, PING_COUNT};
+    let first = hw.first_frame;
+    let end = first + frames as u64;
+    match ping.plan.kind {
+        PingKind::Audio => {
+            let Some(out) = track.hardware_out.current().and_then(|g| **g) else {
+                return;
+            };
+            for i in 0..PING_COUNT {
+                let at = ping.plan.at_frames[i];
+                let lo = at.max(first);
+                let hi = (at + ping.click.len() as u64).min(end);
+                if lo >= hi {
+                    continue;
+                }
+                for slot in out.slots.iter().flatten() {
+                    let Some(samples) = hw.extra_outputs.slot_mut(*slot) else {
+                        continue;
+                    };
+                    for frame in lo..hi {
+                        if let Some(sample) = samples.get_mut((frame - first) as usize) {
+                            *sample += ping.click[(frame - at) as usize];
+                        }
+                    }
+                }
+                // A ping that began before this block was written in part: not stamped.
+                if lo == at {
+                    stamp_ping(
+                        ping,
+                        i,
+                        at,
+                        hw.heard_ns + frames_to_ns(at - first, sample_rate).max(0) as u64,
+                    );
+                }
+            }
+        }
+        PingKind::Midi => {
+            let Some(current) = track.midi_out.current() else {
+                return;
+            };
+            let Some(target) = current.as_ref() else {
+                return;
+            };
+            for i in 0..PING_COUNT {
+                let at = ping.plan.at_frames[i];
+                if at < first || at >= end || ping.started[i].load(Ordering::Relaxed) != 0 {
+                    continue;
+                }
+                let due = hw.heard_ns + frames_to_ns(at - first, sample_rate).max(0) as u64;
+                target.queue.push(
+                    due,
+                    NoteMessage::NoteOn {
+                        channel: target.channel,
+                        key: NOTE_KEY,
+                        velocity: NOTE_VELOCITY,
+                    },
+                );
+                target.queue.push(
+                    due + NOTE_MS * 1_000_000,
+                    NoteMessage::NoteOff {
+                        channel: target.channel,
+                        key: NOTE_KEY,
+                        velocity: 64,
+                    },
+                );
+                stamp_ping(ping, i, at, due);
+            }
+        }
+    }
+}
+
+fn stamp_ping(ping: &Ping, i: usize, frame: u64, ns: u64) {
+    if ping.started[i].load(Ordering::Relaxed) == 0 {
+        ping.sent_ns[i].store(ns, Ordering::Relaxed);
+        ping.started[i].store(frame + 1, Ordering::Release);
     }
 }
 
