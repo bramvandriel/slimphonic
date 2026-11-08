@@ -1215,7 +1215,8 @@ impl SlimphonicApp {
     /// Marks the current state as the last saved one (after a save, or a
     /// fresh New/Open).
     pub(crate) fn mark_saved(&mut self) {
-        self.save.saved_state = Some((crate::edit_history::edit_revision(), self.plugin_hash()));
+        let pair = self.change_pair();
+        self.save.autosave.mark_full(self.ui_time, pair);
         self.save.last_dirty_check = f64::NEG_INFINITY;
     }
 
@@ -1269,7 +1270,12 @@ impl SlimphonicApp {
     /// Whether the session differs from its last save: an undo step made, undone or redone
     /// since (`edit_history::edit_revision`), or a plugin's own state changed.
     pub(crate) fn differs_from_saved(&self) -> bool {
-        self.save.saved_state != Some((crate::edit_history::edit_revision(), self.plugin_hash()))
+        self.save.autosave.last_full != Some(self.change_pair())
+    }
+
+    /// What the session looks like to the saves: the edit revision and the plugins' hash.
+    pub(crate) fn change_pair(&self) -> crate::app_state::ChangePair {
+        (crate::edit_history::edit_revision(), self.plugin_hash())
     }
 
     /// One number for "an input of a frozen track may have changed": the edit revision, the
@@ -1727,12 +1733,14 @@ mod unsaved_plugin_state_tests {
             let mut app = saved_project_with(vec![fake_slot(state.clone())]);
             let dir = temp_dir("mark_dirty");
             app.save.home = crate::app_state::ProjectHome::Saved(dir.clone());
-            app.save_project().expect("save should succeed");
+            app.save_project(crate::app_state::SaveTier::Manual)
+                .expect("save should succeed");
             assert!(!app.has_unsaved_work());
 
             state.mark_dirty();
             assert!(app.has_unsaved_work(), "the plugin's own change");
-            app.save_project().expect("save should succeed");
+            app.save_project(crate::app_state::SaveTier::Manual)
+                .expect("save should succeed");
             assert!(!app.has_unsaved_work(), "the save saw it");
             let _ = std::fs::remove_dir_all(&dir);
         });
@@ -1784,7 +1792,8 @@ mod unsaved_plugin_state_tests {
 
             let dir = temp_dir("open");
             app.save.home = crate::app_state::ProjectHome::Saved(dir.clone());
-            app.save_project().expect("save should succeed");
+            app.save_project(crate::app_state::SaveTier::Manual)
+                .expect("save should succeed");
             assert!(!app.has_unsaved_work());
 
             let mut reopened = SlimphonicApp::new(egui::Context::default(), None, None);
@@ -2028,7 +2037,8 @@ mod unsaved_rule_tests {
             a.add_track(InstrumentKind::Bus);
             a.push_app_undo();
             a.save.home = crate::app_state::ProjectHome::Saved(dir.0.clone());
-            a.save_project().expect("save should succeed");
+            a.save_project(crate::app_state::SaveTier::Manual)
+                .expect("save should succeed");
             assert!(!a.has_unsaved_work());
 
             let mut reopened = SlimphonicApp::new(egui::Context::default(), None, None);

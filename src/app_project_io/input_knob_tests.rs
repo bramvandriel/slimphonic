@@ -23,7 +23,8 @@ fn input_gain_and_pan_round_trip_through_the_project_file() {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         app.save.home = crate::app_state::ProjectHome::Saved(dir.clone());
-        app.save_project().expect("save");
+        app.save_project(crate::app_state::SaveTier::Manual)
+            .expect("save");
         let file = project::read(&dir).expect("read back");
         assert_eq!(
             (

@@ -60,9 +60,6 @@ pub(crate) struct SaveState {
     pub(crate) new_after_save: bool,
     /// The user chose to quit: the next close goes through unasked.
     pub(crate) quit_allowed: bool,
-    /// The edit revision and plugin hash at the last save/new/open (see
-    /// `differs_from_saved`).
-    pub(crate) saved_state: Option<(u64, u64)>,
     /// `ui_time` of the last dirty-flag recomputation — see `update`.
     pub(crate) last_dirty_check: f64,
     pub(crate) dirty: bool,
@@ -73,8 +70,9 @@ pub(crate) struct SaveState {
     /// Sample files Clean Up moved into `samples/.cleaned/`; undo moves them back, and
     /// they are deleted when the project closes (`project::purge_cleaned_samples`).
     pub(crate) parked_samples: Vec<crate::project::ParkedSample>,
-    /// Hashes of the files the last save wrote: an unchanged one is not written again.
-    pub(crate) written: super::WrittenFiles,
+    /// What is on disk and when the next automatic write is due (`differs_from_saved` reads
+    /// its `last_full`).
+    pub(crate) autosave: super::AutosaveState,
 }
 
 impl SaveState {
@@ -83,12 +81,11 @@ impl SaveState {
             home: ProjectHome::new_unsaved(),
             new_after_save: false,
             quit_allowed: false,
-            saved_state: None,
             last_dirty_check: f64::NEG_INFINITY,
             dirty: false,
             sent_window_title: String::new(),
             parked_samples: Vec::new(),
-            written: super::WrittenFiles::default(),
+            autosave: super::AutosaveState::default(),
         }
     }
 }

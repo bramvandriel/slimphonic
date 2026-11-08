@@ -24,6 +24,10 @@ fn default_swing() -> f32 {
 #[derive(Serialize, Deserialize)]
 pub struct ProjectFile {
     pub daw_version: String,
+    /// One more with every write of any tier; the session that opens the project carries
+    /// on from it (`AutosaveState::revision`).
+    #[serde(default)]
+    pub revision: u64,
     pub project_name: String,
     pub tempo_bpm: f32,
     pub time_sig_num: u32,
@@ -1661,6 +1665,7 @@ mod tests {
         let dir = temp_dir("json");
         let file = ProjectFile {
             daw_version: "0.1.0".to_string(),
+            revision: 0,
             project_name: "Test Song".to_string(),
             tempo_bpm: 128.0,
             time_sig_num: 3,

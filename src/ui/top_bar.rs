@@ -630,7 +630,7 @@ impl SlimphonicApp {
     /// Save; a never-saved project chooses where first, then saves.
     pub(crate) fn file_save(&mut self) {
         if !self.save.home.is_unsaved() {
-            self.status_message = match self.save_project() {
+            self.status_message = match self.save_project(crate::app_state::SaveTier::Manual) {
                 Ok(issues) => Some(issues.unwrap_or_else(|| "Project saved.".to_string())),
                 Err(e) => Some(format!("Save failed: {e}")),
             };
@@ -2094,10 +2094,12 @@ impl SlimphonicApp {
         };
         self.dialogs.quit_dialog_open = false;
         match answer {
-            0 if !self.save.home.is_unsaved() => match self.save_project() {
-                Ok(_) => self.quit_now(ctx),
-                Err(e) => self.status_message = Some(format!("Save failed: {e}")),
-            },
+            0 if !self.save.home.is_unsaved() => {
+                match self.save_project(crate::app_state::SaveTier::Manual) {
+                    Ok(_) => self.quit_now(ctx),
+                    Err(e) => self.status_message = Some(format!("Save failed: {e}")),
+                }
+            }
             0 => {
                 self.folder_picker = Some(FolderPicker::new(PickerMode::SaveAs, None));
                 self.status_message =
@@ -2140,10 +2142,12 @@ impl SlimphonicApp {
 
     fn answer_new_project_question(&mut self, answer: usize) {
         match answer {
-            0 if !self.save.home.is_unsaved() => match self.save_project() {
-                Ok(_) => self.start_blank_project(),
-                Err(e) => self.status_message = Some(format!("Save failed: {e}")),
-            },
+            0 if !self.save.home.is_unsaved() => {
+                match self.save_project(crate::app_state::SaveTier::Manual) {
+                    Ok(_) => self.start_blank_project(),
+                    Err(e) => self.status_message = Some(format!("Save failed: {e}")),
+                }
+            }
             0 => {
                 self.save.new_after_save = true;
                 self.file_save_as();

@@ -1696,7 +1696,9 @@ fn a_recording_take_track_saves_and_snapshots_the_users_mute() {
         let dir = std::env::temp_dir().join(format!("slimphonic-take-mute-{}", std::process::id()));
         let _gone = OutDir(dir.clone());
         rig.app.save.home = crate::app_state::ProjectHome::Saved(dir.clone());
-        rig.app.save_project().expect("saves mid-take");
+        rig.app
+            .save_project(crate::app_state::SaveTier::Manual)
+            .expect("saves mid-take");
         let saved = crate::project::read(&dir).expect("reads back");
         let saved_take = saved.tracks.iter().find(|t| t.id == take).expect("saved");
         assert!(!saved_take.muted, "the file holds the user's Mute");

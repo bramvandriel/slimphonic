@@ -1345,7 +1345,8 @@ mod automation_persistence_tests {
 
             let dir = temp_project_dir("plugin_param");
             app.save.home = crate::app_state::ProjectHome::Saved(dir.clone());
-            app.save_project().expect("save should succeed");
+            app.save_project(crate::app_state::SaveTier::Manual)
+                .expect("save should succeed");
 
             let mut reloaded = SlimphonicApp::new(egui::Context::default(), None, None);
             reloaded
@@ -1392,7 +1393,8 @@ mod automation_persistence_tests {
 
             let dir = temp_project_dir("midiclip_note_less");
             app.save.home = crate::app_state::ProjectHome::Saved(dir.clone());
-            app.save_project().expect("save should succeed");
+            app.save_project(crate::app_state::SaveTier::Manual)
+                .expect("save should succeed");
 
             let mut reloaded = SlimphonicApp::new(egui::Context::default(), None, None);
             reloaded
@@ -1635,7 +1637,8 @@ mod automation_persistence_tests {
             // --- Save, then reload into a *fresh* app (simulates close+reopen) ---
             let dir = temp_project_dir("full_demo_song");
             app.save.home = crate::app_state::ProjectHome::Saved(dir.clone());
-            app.save_project().expect("save should succeed");
+            app.save_project(crate::app_state::SaveTier::Manual)
+                .expect("save should succeed");
 
             let mut reloaded = SlimphonicApp::new(egui::Context::default(), None, None);
             reloaded

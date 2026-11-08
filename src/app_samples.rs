@@ -1614,7 +1614,8 @@ pub(crate) mod sample_clip_instance_tests {
             let dir = temp_project_dir("cleanup");
             app.save.home = crate::app_state::ProjectHome::Saved(dir.clone());
             // Copies the WAV into `samples/` and repoints the library entry.
-            app.save_project().expect("save should succeed");
+            app.save_project(crate::app_state::SaveTier::Manual)
+                .expect("save should succeed");
             let library_path = app.sample_library[0].path.clone();
             assert!(
                 library_path.exists(),
@@ -1649,7 +1650,8 @@ pub(crate) mod sample_clip_instance_tests {
 
             let dir = temp_project_dir("rename");
             app.save.home = crate::app_state::ProjectHome::Saved(dir.clone());
-            app.save_project().expect("save should succeed");
+            app.save_project(crate::app_state::SaveTier::Manual)
+                .expect("save should succeed");
             let old_path = app.sample_library[0].path.clone();
 
             app.rename_sample_file(&old_path, "renamed.wav")

@@ -14,6 +14,7 @@ Paths are relative to `src/`.
 | File | Owns |
 |---|---|
 | `app_automation.rs` | Automation clip/instance lifecycle for track-bound and clip-bound lanes; resolving both into the audio thread's shapes each frame. |
+| `app_autosave.rs` | The autosave scheduler: `autosave_tick` (polled with the dirty check) asks `AutosaveState::due` and runs `save_project(tier)`; what blocks it; the take-start hook; a failure shown once. |
 | `app_automation/generated_tests.rs` | Test-only: a generated (LFO-macher) automation clip through the session model: renders, resolvers, guards, growth, save and load. |
 | `app_automation/mode_tests.rs` | Test-only: a lane's clips published one entry per target and mode (only Absolute clips crossfade). |
 | `app_tempo_row.rs` | The tempo row in the session: `song_map()` (the row compiled around the start tempo, flat at the clock's tempo while a MIDI clock drives it, cached until an input changes), `placed_tempo_row`, `refresh_tempo_row` (clock flag, the segment-limit Status line), and the placement rule (`clip_fits`, `place_automation_instance`). |
@@ -26,6 +27,8 @@ Paths are relative to `src/`.
 | `app_state/renames.rs` | `Renames`: the in-place rename boxes (track, library MIDI clip, Automation row, clip popup and its anchor, sample file, sample library). |
 | `app_state/dialogs.rs` | `Dialogs`: the open popups and dialogs (Audio, Controls, shortcuts, MIDI devices, Links, quit, New, open failure), the feedback and delete confirmations and the Tracks pane's clip and lane menus. |
 | `app_state/perf_readouts.rs` | `PerfReadouts`: the watchdog heartbeat, real-time warning state, restart notice, worker count and the CPU dropdown's averages and memory reading. |
+| `app_state/autosave.rs` | `AutosaveState`, `SaveTier`, `StateOwner`: the pair each tier last wrote, the quiet (5 s) and cap (60 s) timers, `due`, the state files of the last Full or Manual write, the last failure, the revision. |
+| `app_state/autosave_tests.rs` | Test-only: `due`'s rule (quiet time, cap, playing vs stopped, blocked). |
 | `app_state/written_files.rs` | `WrittenFiles`: hashes of the files the last save wrote, so an unchanged file is not rewritten (memory only; inside `SaveState`). |
 | `app_state/save_state.rs` | `SaveState`: the open project folder, saved revision, dirty flag, window title sent and the quit and New-after-save flags. |
 | `app_state/id_counters.rs` | `IdCounters`: the next free track id and the next free id of each clip library and instance kind, with `fresh_*` (hand out) and `raise_*_past` (restore and load) methods. |
@@ -71,6 +74,7 @@ Paths are relative to `src/`.
 | `app_project_io/bypass_tests.rs` | Test-only: an effect slot's bypass through a project file, including Master's chain. |
 | `app_project_io/stale_reference_tests.rs` | Test-only: a saved project's references to missing or stale ids. |
 | `app_project_io/atomic_write_tests.rs` | Test-only: a save never destroys the project it replaces: atomic writes, sweeps that spare foreign files, Save As into a non-empty folder, unchanged files not rewritten. |
+| `app_project_io/autosave_tests.rs` | Test-only: the Full and Model tiers through a real folder: no plugin asked, no media copied, state and parameter values on reload, the revision, a failure shown once. |
 | `app_project_io/save_cost_bench.rs` | Test-only: `bench_save_project_cost` (ignored): what a save costs on 8 synths, 100 clips and a 50 MB sample. |
 | `app_project_io/save_as_tests.rs` | Test-only: Save As and project-file writing. |
 | `app_project_io/clap_state_project_tests.rs` | Test-only: a CLAP plugin's full state through a project, with real binaries. |

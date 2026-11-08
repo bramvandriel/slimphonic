@@ -1473,7 +1473,8 @@ mod midi_orphan_cleanup_tests {
 
             let dir = temp_project_dir("rename");
             app.save.home = crate::app_state::ProjectHome::Saved(dir.clone());
-            app.save_project().expect("first save should succeed");
+            app.save_project(crate::app_state::SaveTier::Manual)
+                .expect("first save should succeed");
             assert_eq!(
                 midi_file_count(&dir),
                 1,
@@ -1482,7 +1483,8 @@ mod midi_orphan_cleanup_tests {
 
             app.rename_midi_clip(midi_id, "Renamed Clip")
                 .expect("rename should succeed");
-            app.save_project().expect("second save should succeed");
+            app.save_project(crate::app_state::SaveTier::Manual)
+                .expect("second save should succeed");
 
             assert_eq!(midi_file_count(&dir), 1, "renaming and re-saving must leave exactly one .mid file, not an old one plus a new one");
 
@@ -1502,7 +1504,8 @@ mod midi_orphan_cleanup_tests {
 
             let dir = temp_project_dir("delete");
             app.save.home = crate::app_state::ProjectHome::Saved(dir.clone());
-            app.save_project().expect("first save should succeed");
+            app.save_project(crate::app_state::SaveTier::Manual)
+                .expect("first save should succeed");
             assert_eq!(
                 midi_file_count(&dir),
                 1,
@@ -1510,7 +1513,8 @@ mod midi_orphan_cleanup_tests {
             );
 
             app.delete_midi_clip(midi_id);
-            app.save_project().expect("second save should succeed");
+            app.save_project(crate::app_state::SaveTier::Manual)
+                .expect("second save should succeed");
 
             assert_eq!(
                 midi_file_count(&dir),
@@ -2004,7 +2008,8 @@ mod group_midi_tests {
             let _ = std::fs::remove_dir_all(&dir);
             std::fs::create_dir_all(&dir).unwrap();
             app.save.home = crate::app_state::ProjectHome::Saved(dir.clone());
-            app.save_project().expect("save");
+            app.save_project(crate::app_state::SaveTier::Manual)
+                .expect("save");
 
             let mut loaded = SlimphonicApp::new(egui::Context::default(), None, None);
             loaded.open_project(dir.clone()).expect("open");

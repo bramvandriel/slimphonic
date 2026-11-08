@@ -78,7 +78,8 @@ fn ids_hierarchy_and_routes_round_trip_by_id_after_a_reorder() {
         let saved_ids: Vec<u64> = app.tracks.iter().map(|t| t.id).collect();
         let dir = temp_project_dir("round_trip");
         app.save.home = crate::app_state::ProjectHome::Saved(dir.clone());
-        app.save_project().expect("save");
+        app.save_project(crate::app_state::SaveTier::Manual)
+            .expect("save");
 
         let file = project::read(&dir).expect("read back");
         let file_ids: Vec<u64> = file.tracks.iter().map(|t| t.id).collect();
@@ -114,7 +115,8 @@ fn lost_target_names_round_trip() {
         app.tracks[auto].lost_targets = vec!["Bus — Delay — Time".to_string()];
         let dir = temp_project_dir("lost_targets");
         app.save.home = crate::app_state::ProjectHome::Saved(dir.clone());
-        app.save_project().expect("save");
+        app.save_project(crate::app_state::SaveTier::Manual)
+            .expect("save");
         let mut fresh = SlimphonicApp::new(egui::Context::default(), None, None);
         fresh.open_project(dir.clone()).expect("open");
         let reloaded = fresh
@@ -141,7 +143,8 @@ fn a_group_and_its_members_round_trip() {
         let group = app.group_tracks(&[verb, drums]).expect("grouped");
         let dir = temp_project_dir("group");
         app.save.home = crate::app_state::ProjectHome::Saved(dir.clone());
-        app.save_project().expect("save");
+        app.save_project(crate::app_state::SaveTier::Manual)
+            .expect("save");
         let file = project::read(&dir).expect("read back");
         assert_eq!(file.tracks[0].kind, "group");
 
@@ -170,7 +173,8 @@ fn a_broken_hierarchy_in_a_hand_edited_project_is_reported_and_repaired() {
         let mut app = app_with_hierarchy();
         let dir = temp_project_dir("broken");
         app.save.home = crate::app_state::ProjectHome::Saved(dir.clone());
-        app.save_project().expect("save");
+        app.save_project(crate::app_state::SaveTier::Manual)
+            .expect("save");
 
         // The linked child moved above its parent, and Verb claims a
         // parent that doesn't exist.
@@ -209,7 +213,8 @@ fn unusable_levels_in_a_hand_edited_project_are_reported_and_clamped() {
         let mut app = app_with_hierarchy();
         let dir = temp_project_dir("bad_levels");
         app.save.home = crate::app_state::ProjectHome::Saved(dir.clone());
-        app.save_project().expect("save");
+        app.save_project(crate::app_state::SaveTier::Manual)
+            .expect("save");
         let mut file = project::read(&dir).expect("read back");
         let drums = file.tracks.iter().position(|t| t.name == "Drums").unwrap();
         file.tracks[drums].output_volume = 99_999.0;
@@ -253,7 +258,8 @@ fn an_unknown_track_kind_is_reported_and_loads_as_an_instrument() {
         let mut app = app_with_hierarchy();
         let dir = temp_project_dir("unknown_kind");
         app.save.home = crate::app_state::ProjectHome::Saved(dir.clone());
-        app.save_project().expect("save");
+        app.save_project(crate::app_state::SaveTier::Manual)
+            .expect("save");
         let mut file = project::read(&dir).expect("read back");
         let drums = file.tracks.iter().position(|t| t.name == "Drums").unwrap();
         file.tracks[drums].kind = "Group".to_string();
@@ -274,7 +280,8 @@ fn a_link_to_a_missing_track_is_reported() {
         let mut app = app_with_hierarchy();
         let dir = temp_project_dir("missing_link");
         app.save.home = crate::app_state::ProjectHome::Saved(dir.clone());
-        app.save_project().expect("save");
+        app.save_project(crate::app_state::SaveTier::Manual)
+            .expect("save");
         let mut file = project::read(&dir).expect("read back");
         let auto = file
             .tracks
@@ -305,7 +312,8 @@ fn a_duplicate_track_id_gets_a_fresh_one_and_is_reported() {
         let mut app = app_with_hierarchy();
         let dir = temp_project_dir("duplicate");
         app.save.home = crate::app_state::ProjectHome::Saved(dir.clone());
-        app.save_project().expect("save");
+        app.save_project(crate::app_state::SaveTier::Manual)
+            .expect("save");
         // Verb (first in the file) takes the linked track's id.
         let mut file = project::read(&dir).expect("read back");
         let auto_id = file.tracks[2].id;
@@ -349,7 +357,8 @@ fn heights_and_fold_state_round_trip() {
         }
         let dir = temp_project_dir("heights");
         app.save.home = crate::app_state::ProjectHome::Saved(dir.clone());
-        app.save_project().expect("save");
+        app.save_project(crate::app_state::SaveTier::Manual)
+            .expect("save");
 
         let mut fresh = SlimphonicApp::new(egui::Context::default(), None, None);
         fresh.open_project(dir.clone()).expect("open");
@@ -369,7 +378,9 @@ fn heights_and_fold_state_round_trip() {
             t.height_before_fold = None;
         });
         fresh.tracks[1].height = expanded;
-        fresh.save_project().expect("save");
+        fresh
+            .save_project(crate::app_state::SaveTier::Manual)
+            .expect("save");
         let mut again = SlimphonicApp::new(egui::Context::default(), None, None);
         again.open_project(dir.clone()).expect("open");
         assert_eq!(again.tracks[1].height, expanded);
@@ -388,7 +399,8 @@ fn invalid_heights_in_a_hand_edited_project_are_reported_and_repaired() {
         let mut app = app_with_hierarchy();
         let dir = temp_project_dir("bad_heights");
         app.save.home = crate::app_state::ProjectHome::Saved(dir.clone());
-        app.save_project().expect("save");
+        app.save_project(crate::app_state::SaveTier::Manual)
+            .expect("save");
         let mut file = project::read(&dir).expect("read back");
         let pos = |file: &project::ProjectFile, name: &str| {
             file.tracks.iter().position(|t| t.name == name).unwrap()
@@ -437,7 +449,8 @@ fn a_routing_loop_in_a_hand_edited_project_is_broken_and_reported() {
         let mut app = app_with_hierarchy();
         let dir = temp_project_dir("loop");
         app.save.home = crate::app_state::ProjectHome::Saved(dir.clone());
-        app.save_project().expect("save");
+        app.save_project(crate::app_state::SaveTier::Manual)
+            .expect("save");
         // Drums back into Verb, which already feeds Drums.
         let mut file = project::read(&dir).expect("read back");
         let verb_id = file.tracks.iter().find(|t| t.name == "Verb").unwrap().id;

@@ -1376,6 +1376,8 @@ impl TrackHandle {
         &self,
         heartbeat: Option<&AtomicU64>,
     ) -> Option<crate::plugin_source::SavedPluginState> {
+        #[cfg(test)]
+        crate::app_state::count_state_fetch();
         match heartbeat {
             Some(heartbeat) => {
                 self.with_native_gui_mut(|gui| gui.await_param_delivery(heartbeat))?;

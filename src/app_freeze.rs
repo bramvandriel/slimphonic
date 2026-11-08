@@ -2395,7 +2395,9 @@ mod tests {
         std::fs::create_dir(dir.join("frozen").join("99-1.wav.d")).unwrap();
         r.app.app_undo_stack.clear();
         r.app.app_redo_stack.clear();
-        r.app.save_project().unwrap();
+        r.app
+            .save_project(crate::app_state::SaveTier::Manual)
+            .unwrap();
         assert!(
             !dir.join("frozen").join(&render).exists(),
             "nothing names it"

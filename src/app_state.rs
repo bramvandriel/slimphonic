@@ -1,6 +1,9 @@
 //! The `SlimphonicApp` state groups: one struct per concern, so a change to
 //! takes or the computer keyboard reads one small file, not the app struct.
 
+mod autosave;
+#[cfg(test)]
+mod autosave_tests;
 mod computer_keys;
 mod dialogs;
 mod hardware_buses;
@@ -15,6 +18,9 @@ mod track_view;
 mod tracks_view;
 mod written_files;
 
+#[cfg(test)]
+pub(crate) use autosave::{count_state_fetch, state_fetches};
+pub(crate) use autosave::{AutosaveState, ChangePair, SaveTier, StateOwner};
 pub(crate) use computer_keys::ComputerKeys;
 pub(crate) use dialogs::Dialogs;
 pub(crate) use hardware_buses::{HardwareBuses, Listening, Measurement, MidiOutRun};

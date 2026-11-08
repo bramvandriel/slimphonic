@@ -372,7 +372,11 @@ fn a_drum_pad_sample_from_outside_is_copied_in_and_plays_from_a_moved_project() 
         std::fs::remove_file(&outside).unwrap();
         assert_eq!(app.cleanup_unused_samples(), 0);
         assert!(copy.is_file());
-        assert_eq!(app.save_project().expect("save again"), None);
+        assert_eq!(
+            app.save_project(crate::app_state::SaveTier::Manual)
+                .expect("save again"),
+            None
+        );
 
         let moved = empty_dir("drumkit_moved");
         copy_dir(&dir, &moved);
@@ -391,7 +395,12 @@ fn a_drum_pad_sample_from_outside_is_copied_in_and_plays_from_a_moved_project() 
 
         assert_eq!(reopened.cleanup_unused_samples(), 0);
         assert!(moved.join("samples").join(file_name).is_file());
-        assert_eq!(reopened.save_project().expect("save again"), None);
+        assert_eq!(
+            reopened
+                .save_project(crate::app_state::SaveTier::Manual)
+                .expect("save again"),
+            None
+        );
         std::fs::remove_dir_all(&moved).ok();
     });
 }

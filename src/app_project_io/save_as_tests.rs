@@ -572,7 +572,8 @@ fn save_as_refuses_a_folder_holding_another_project_but_resaves_its_own() {
 fn write_into_hidden_folder(app: &mut SlimphonicApp) -> PathBuf {
     let hidden = app.save.home.dir().to_path_buf();
     app.save.home = crate::app_state::ProjectHome::Saved(hidden.clone());
-    app.save_project().expect("write");
+    app.save_project(crate::app_state::SaveTier::Manual)
+        .expect("write");
     app.save.home = crate::app_state::ProjectHome::Unsaved(hidden.clone());
     hidden
 }

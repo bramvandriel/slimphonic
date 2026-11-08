@@ -744,9 +744,8 @@ impl SlimphonicApp {
             buffer.as_deref(),
         )?;
         crate::ui::seed_control_tapers(source.plugin_id(), true, &loaded.controls);
-        if saved_state.is_none() || loaded.state_refused {
-            apply_saved_params(&loaded.controls, params);
-        }
+        // Over the blob too: an autosave while playing pairs fresh values with an older blob.
+        apply_saved_params(&loaded.controls, params);
         let may_sleep = source
             .key()
             .is_none_or(|key| self.web_catalog.prefs.may_sleep(&key));
@@ -1479,9 +1478,7 @@ impl SlimphonicApp {
                 return Some(slot);
             }
         };
-        if saved_state.is_none() || state_refused {
-            apply_saved_params(&slot.controls, &plugin.params);
-        }
+        apply_saved_params(&slot.controls, &plugin.params);
         if state_refused {
             warnings.push(format!(
                 "effect {}: refused its saved state; loaded its saved parameter values",

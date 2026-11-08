@@ -36,7 +36,8 @@ fn app_with_hardware_bus(hardware: BusHardware) -> SlimphonicApp {
 
 fn saved_and_reloaded(app: &mut SlimphonicApp, dir: &TempDir) -> SlimphonicApp {
     app.save.home = crate::app_state::ProjectHome::Saved(dir.0.clone());
-    app.save_project().expect("save");
+    app.save_project(crate::app_state::SaveTier::Manual)
+        .expect("save");
     let mut reloaded = SlimphonicApp::new(egui::Context::default(), None, None);
     reloaded.open_project(dir.0.clone()).expect("opens");
     reloaded
@@ -109,7 +110,8 @@ fn hardware_on_a_non_bus_is_dropped_with_a_warning() {
         let dir = TempDir::new("non_bus");
         let mut app = app_with_hardware_bus(BusHardware::new(HardwareKind::Output));
         app.save.home = crate::app_state::ProjectHome::Saved(dir.0.clone());
-        app.save_project().expect("save");
+        app.save_project(crate::app_state::SaveTier::Manual)
+            .expect("save");
         let mut file = project::read(&dir.0).expect("read back");
         file.tracks[0].kind = "recording".to_string();
         project::write(&dir.0, &file, crate::platform::fs::Durability::Synced).expect("write back");
@@ -158,7 +160,8 @@ fn a_rope_to_a_missing_bus_loads_with_a_warning() {
         let dir = TempDir::new("missing_rope");
         let mut app = roped_pair();
         app.save.home = crate::app_state::ProjectHome::Saved(dir.0.clone());
-        app.save_project().expect("save");
+        app.save_project(crate::app_state::SaveTier::Manual)
+            .expect("save");
         let mut file = project::read(&dir.0).expect("read back");
         file.tracks[1].returns_from = Some(9999);
         project::write(&dir.0, &file, crate::platform::fs::Durability::Synced).expect("write back");
@@ -182,7 +185,8 @@ fn hand_edited(
     edit: impl FnOnce(&mut project::ProjectFile),
 ) {
     app.save.home = crate::app_state::ProjectHome::Saved(dir.0.clone());
-    app.save_project().expect("save");
+    app.save_project(crate::app_state::SaveTier::Manual)
+        .expect("save");
     let mut file = project::read(&dir.0).expect("read back");
     edit(&mut file);
     project::write(&dir.0, &file, crate::platform::fs::Durability::Synced).expect("write back");

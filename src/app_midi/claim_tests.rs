@@ -187,7 +187,8 @@ fn saved_project_with_claim(name: &str) -> (std::path::PathBuf, crate::project::
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     app.save.home = crate::app_state::ProjectHome::Saved(dir.clone());
-    app.save_project().expect("save");
+    app.save_project(crate::app_state::SaveTier::Manual)
+        .expect("save");
     let file = crate::project::read(&dir).expect("read back");
     (dir, file)
 }

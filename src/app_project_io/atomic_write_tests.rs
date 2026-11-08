@@ -67,7 +67,7 @@ fn a_failed_project_write_leaves_the_old_project_readable() {
         app.midi_library[0].notes.push(note(2, 64));
         app.tempo_bpm += 10.0;
         std::fs::set_permissions(&rig.0, std::fs::Permissions::from_mode(0o555)).unwrap();
-        let refused = app.save_project();
+        let refused = app.save_project(crate::app_state::SaveTier::Manual);
         std::fs::set_permissions(&rig.0, std::fs::Permissions::from_mode(0o755)).unwrap();
         if refused.is_ok() {
             return; // running as root: the mode bits do not bind
@@ -92,7 +92,8 @@ fn a_foreign_file_in_midi_and_plugins_survives_a_save() {
         std::fs::write(&stale, b"x").unwrap();
         std::fs::write(&stale_state, b"x").unwrap();
 
-        app.save_project().expect("second save");
+        app.save_project(crate::app_state::SaveTier::Manual)
+            .expect("second save");
         for foreign in ["midi/notes.txt", "midi/song.mid", "plugins/preset.bin"] {
             assert!(rig.0.join(foreign).is_file(), "{foreign} must survive");
         }
@@ -142,11 +143,13 @@ fn an_unchanged_mid_file_is_not_rewritten() {
         };
         let mtime = || std::fs::metadata(&mid).unwrap().modified().unwrap();
         set_old();
-        app.save_project().expect("second save");
+        app.save_project(crate::app_state::SaveTier::Manual)
+            .expect("second save");
         assert_eq!(mtime(), old, "an unchanged clip is not written again");
 
         app.midi_library[0].notes.push(note(2, 64));
-        app.save_project().expect("third save");
+        app.save_project(crate::app_state::SaveTier::Manual)
+            .expect("third save");
         assert_ne!(mtime(), old, "a changed clip is");
     });
 }

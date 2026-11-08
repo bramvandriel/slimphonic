@@ -80,7 +80,8 @@ fn a_route_to_a_track_id_that_no_longer_exists_is_dropped_and_reported() {
 
         let dir = temp_project_dir("route");
         app.save.home = crate::app_state::ProjectHome::Saved(dir.clone());
-        app.save_project().expect("save should succeed");
+        app.save_project(crate::app_state::SaveTier::Manual)
+            .expect("save should succeed");
 
         // Hand-corrupt the saved route to point at a track index
         // that doesn't exist (only 2 tracks were ever saved).
@@ -121,7 +122,8 @@ fn a_midi_instance_pointing_at_a_missing_clip_is_dropped_and_reported() {
 
         let dir = temp_project_dir("midi_instance");
         app.save.home = crate::app_state::ProjectHome::Saved(dir.clone());
-        app.save_project().expect("save should succeed");
+        app.save_project(crate::app_state::SaveTier::Manual)
+            .expect("save should succeed");
 
         // Hand-corrupt the placement to reference a clip id that was
         // never saved to the library -- the same shape a clip whose

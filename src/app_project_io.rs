@@ -1,6 +1,7 @@
 //! Project file I/O (new/open/save) plus the sample-folder housekeeping
 //! that runs as part of saving.
 
+use crate::app_state::{AutosaveState, SaveTier, StateOwner};
 use crate::app_undo::RemovedEffect;
 use crate::lane_owner::LaneOwner;
 use crate::load_safety::LoadWarnings;
@@ -24,6 +25,8 @@ use crate::{
 mod adjusted_base_tests;
 #[cfg(test)]
 mod atomic_write_tests;
+#[cfg(test)]
+mod autosave_tests;
 #[cfg(test)]
 mod bus_hardware_tests;
 #[cfg(test)]
@@ -373,69 +376,75 @@ pub(crate) fn read_saved_state(
 /// One loaded plugin's record, its saved state (if any) written to
 /// `<project>/plugins/<file_stem>.<extension>`. A failed write leaves
 /// `state_path` empty, like a plugin that keeps none: the plugin then
-/// reloads from its parameter values.
+/// reloads from its parameter values. The Model tier asks no plugin for its state: the
+/// record names the file the last Full or Manual write made.
 fn plugin_to_data(
     w: &SaveWriter,
     dir: &Path,
     source: &PluginSource,
     display_name: &str,
     controls: &[effects::EffectControl],
-    state: Option<SavedPluginState>,
-    file_stem: &str,
+    owner: StateOwner,
+    state: impl FnOnce() -> Option<SavedPluginState>,
 ) -> project::PluginData {
     let params = controls
         .iter()
         .map(|ctl| (ctl.name().to_string(), ctl.value.get()))
         .collect();
-    saved_plugin_to_data(
-        w,
-        dir,
-        source,
-        display_name,
-        params,
-        state.as_ref(),
-        file_stem,
-    )
+    let state_path = if w.tier == SaveTier::Model {
+        w.autosave.borrow().state_paths.get(&owner).cloned()
+    } else {
+        state().and_then(|state| write_state_file(w, dir, &state, owner))
+    };
+    w.remember_state_path(owner, state_path.as_ref());
+    plugin_data(source, display_name, params, state_path)
 }
 
 /// `plugin_to_data` for a plugin that is not running: its record is the
-/// `MissingPlugin`'s, state file included, byte for byte.
+/// `MissingPlugin`'s, state file included, byte for byte (written on every tier: it costs a
+/// hash, and no plugin is asked).
 fn missing_to_data(
     w: &SaveWriter,
     dir: &Path,
     plugin: &MissingPlugin,
-    file_stem: &str,
+    owner: StateOwner,
 ) -> project::PluginData {
-    saved_plugin_to_data(
-        w,
-        dir,
+    let state_path = plugin
+        .saved
+        .state
+        .as_ref()
+        .and_then(|state| write_state_file(w, dir, state, owner));
+    w.remember_state_path(owner, state_path.as_ref());
+    plugin_data(
         &plugin.source,
         &plugin.display_name,
         plugin.saved.params.clone(),
-        plugin.saved.state.as_ref(),
-        file_stem,
+        state_path,
     )
 }
 
-fn saved_plugin_to_data(
-    w: &SaveWriter,
-    dir: &Path,
+fn plugin_data(
     source: &PluginSource,
     display_name: &str,
     params: Vec<(String, f32)>,
-    state: Option<&SavedPluginState>,
-    file_stem: &str,
+    state_path: Option<String>,
 ) -> project::PluginData {
-    let state_path = state.and_then(|state| {
-        let file_name = format!("{file_stem}.{}", state.file_extension());
-        write_plugin_state_file(w, dir, &file_name, &state.encode())
-    });
     project::PluginData {
         source: source_to_data(source),
         display_name: display_name.to_string(),
         params,
         state_path,
     }
+}
+
+fn write_state_file(
+    w: &SaveWriter,
+    dir: &Path,
+    state: &SavedPluginState,
+    owner: StateOwner,
+) -> Option<String> {
+    let file_name = format!("{}.{}", owner.file_stem(), state.file_extension());
+    write_plugin_state_file(w, dir, &file_name, &state.encode())
 }
 
 /// Writes a plugin's saved state to `<project>/plugins/<file_name>`,
@@ -456,21 +465,31 @@ fn write_plugin_state_file(
 
 /// The files of one save: writes through `write_atomic`, skipping a file whose bytes are what
 /// the last save wrote. Shared by the closures that build the plugin records, hence the
-/// `RefCell`.
+/// `RefCell`s.
 struct SaveWriter<'a> {
-    written: std::cell::RefCell<&'a mut crate::app_state::WrittenFiles>,
+    autosave: std::cell::RefCell<&'a mut AutosaveState>,
     durability: Durability,
+    tier: SaveTier,
+    /// The state files this write names, becoming `state_paths` when a Full or Manual write
+    /// succeeds.
+    fresh_paths: std::cell::RefCell<std::collections::HashMap<StateOwner, String>>,
 }
 
 impl SaveWriter<'_> {
     fn write_if_changed(&self, path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-        let mut written = self.written.borrow_mut();
-        if written.unchanged(path, bytes) {
+        let mut autosave = self.autosave.borrow_mut();
+        if autosave.written.unchanged(path, bytes) {
             return Ok(());
         }
         crate::platform::fs::write_atomic(path, bytes, self.durability)?;
-        written.record(path, bytes);
+        autosave.written.record(path, bytes);
         Ok(())
+    }
+
+    fn remember_state_path(&self, owner: StateOwner, path: Option<&String>) {
+        if let Some(path) = path {
+            self.fresh_paths.borrow_mut().insert(owner, path.clone());
+        }
     }
 }
 
@@ -602,7 +621,7 @@ impl SlimphonicApp {
             .map(|n| n.to_string_lossy().to_string())
             .unwrap_or_else(|| "Untitled Project".to_string());
         if !is_current {
-            self.save.written.clear();
+            self.save.autosave.forget_files();
         }
         let hidden = match &self.save.home {
             crate::app_state::ProjectHome::Unsaved(old) => Some(old.clone()),
@@ -613,7 +632,7 @@ impl SlimphonicApp {
             &mut self.save.home,
             crate::app_state::ProjectHome::Saved(dir),
         );
-        let result = self.save_project();
+        let result = self.save_project(SaveTier::Manual);
         match (&result, hidden) {
             // Everything was copied or moved in by the save.
             (Ok(_), Some(old)) => {
@@ -637,7 +656,7 @@ impl SlimphonicApp {
     /// parameters), shared by File > New and Open so neither leaves the
     /// other's leftovers.
     fn clear_previous_project(&mut self) {
-        self.save.written.clear();
+        self.save.autosave.forget_files();
         // Editors first: a plugin editor is hidden before its plugin drops.
         self.close_editor();
         // A measurement's ping sits on a Bus about to go.
@@ -696,7 +715,7 @@ impl SlimphonicApp {
         self.project_name = "Untitled Project".to_string();
         self.save.home = crate::app_state::ProjectHome::new_unsaved();
         self.freeze.set_scratch(self.save.home.dir().join("frozen"));
-        self.save.saved_state = None;
+        self.save.autosave.last_full = None;
         self.save.dirty = false;
         self.tempo_bpm = 120.0;
         self.time_sig_num = 4;
@@ -752,6 +771,7 @@ impl SlimphonicApp {
         self.app_redo_stack.clear();
 
         self.project_name = project_file.project_name;
+        self.save.autosave.revision = project_file.revision;
         self.tempo_bpm = song_tempo_from_data(project_file.tempo_bpm, &mut warnings);
         let meter = TimeSignature::new(project_file.time_sig_num, project_file.time_sig_den);
         let meter = if meter.is_supported() {
@@ -1972,16 +1992,23 @@ impl SlimphonicApp {
         ))
     }
 
-    /// Writes `project.json` to `project_dir`, copying referenced samples
-    /// into `samples/` first and regenerating every `.mid`. The files a
-    /// plugin's state names are copied in too (`plugin_files`). `Ok(Some)`:
+    /// Writes `project.json` and the files it names, `tier` deciding how much (`SaveTier`).
+    /// Manual copies referenced samples into `samples/` first, moves frozen files and notes
+    /// the recent entry, and needs a project folder the user chose; Full and Model write into
+    /// whatever folder the project lives in. Every tier regenerates the `.mid` files, and a
+    /// plugin's state files are copied in too (`plugin_files`) except by Model. `Ok(Some)`:
     /// saved, with what could not be copied (a missing file keeps its path).
-    pub(crate) fn save_project(&mut self) -> Result<Option<String>, String> {
-        let Some(dir) = self.save.home.saved().map(std::path::Path::to_path_buf) else {
-            return Err("No project folder selected yet.".to_string());
+    pub(crate) fn save_project(&mut self, tier: SaveTier) -> Result<Option<String>, String> {
+        let dir = match (tier, self.save.home.saved()) {
+            (SaveTier::Manual, None) => return Err("No project folder selected yet.".to_string()),
+            _ => self.save.home.dir().to_path_buf(),
         };
         let files = ProjectFiles::saving(&dir, std::mem::take(&mut self.plugin_file_copies));
-        let written = files.run(|| self.write_project(&dir, Durability::Synced));
+        let durability = match tier {
+            SaveTier::Model => Durability::Unsynced,
+            SaveTier::Manual | SaveTier::Full => Durability::Synced,
+        };
+        let written = files.run(|| self.write_project(&dir, durability, tier));
         self.plugin_file_copies = files.copies();
         written?;
         Ok(files
@@ -1992,25 +2019,47 @@ impl SlimphonicApp {
     /// `save_project` into `dir`, inside its `ProjectFiles` scope. Every file goes through
     /// `write_atomic`; `project.json` comes after the `.mid` and state files it names, and the
     /// sweeps after that, so a save that stops half-way leaves a project that still loads.
-    fn write_project(&mut self, dir: &Path, durability: Durability) -> Result<(), String> {
+    fn write_project(
+        &mut self,
+        dir: &Path,
+        durability: Durability,
+        tier: SaveTier,
+    ) -> Result<(), String> {
         // Taken out so the writer does not borrow `self` while the record is built from it.
-        let mut hashes = std::mem::take(&mut self.save.written);
-        let result = self.write_project_with(
-            dir,
-            &SaveWriter {
-                written: std::cell::RefCell::new(&mut hashes),
-                durability,
-            },
-        );
-        self.save.written = hashes;
+        let mut autosave = std::mem::take(&mut self.save.autosave);
+        let writer = SaveWriter {
+            autosave: std::cell::RefCell::new(&mut autosave),
+            durability,
+            tier,
+            fresh_paths: Default::default(),
+        };
+        let result = self.write_project_with(dir, &writer);
+        let SaveWriter { fresh_paths, .. } = writer;
+        let fresh = fresh_paths.into_inner();
+        self.save.autosave = autosave;
+        if result.is_ok() {
+            let autosave = &mut self.save.autosave;
+            autosave.revision += 1;
+            autosave.failed = None;
+            let pair = self.change_pair();
+            if tier == SaveTier::Model {
+                self.save.autosave.mark_model(self.ui_time, pair);
+            } else {
+                self.save.autosave.state_paths = fresh;
+                self.mark_saved();
+            }
+        }
         result
     }
 
     fn write_project_with(&mut self, dir: &Path, w: &SaveWriter) -> Result<(), String> {
         let dir = dir.to_path_buf();
+        // Only the user's own Save gathers the media into the folder; an autosave leaves
+        // every file where it is.
+        let copies_media = w.tier == SaveTier::Manual;
         for track in &mut self.tracks {
             match &mut track.slot {
-                InstrumentSlot::Plugin(handle) => {
+                InstrumentSlot::Plugin(handle) if copies_media => {
                     let current = handle.sample_path.lock_ignore_poison().clone();
                     if let Some(path) = current {
                         if !project::is_in_samples_dir(&dir, &path) {
@@ -2021,7 +2070,7 @@ impl SlimphonicApp {
                     }
                 }
                 // A file that is gone keeps its path: nothing running needs it.
-                InstrumentSlot::Missing { sample_path, .. } => {
+                InstrumentSlot::Missing { sample_path, .. } if copies_media => {
                     if let Some(path) = sample_path.as_mut() {
                         if !project::is_in_samples_dir(&dir, path) && path.is_file() {
                             *path = project::copy_into_samples(&dir, path)
@@ -2029,12 +2078,14 @@ impl SlimphonicApp {
                         }
                     }
                 }
-                InstrumentSlot::Empty => {}
+                InstrumentSlot::Plugin(_)
+                | InstrumentSlot::Missing { .. }
+                | InstrumentSlot::Empty => {}
             }
         }
         // Library entries live once project-wide, so copy each once.
         let staging = self.online().project_staging.clone();
-        for clip in &mut self.sample_library {
+        for clip in self.sample_library.iter_mut().filter(|_| copies_media) {
             // A sound downloaded for the project is filed under the name the user gave it
             // in the Project list, not the site's (Bram, 2026-10-30). Copied, not moved:
             // an undo step from before the save still names the staged file.
@@ -2051,7 +2102,9 @@ impl SlimphonicApp {
                     project::copy_into_samples(&dir, &clip.path).map_err(|e| e.to_string())?;
             }
         }
-        self.save_frozen_files(&dir);
+        if copies_media {
+            self.save_frozen_files(&dir);
+        }
 
         let midi_dir = dir.join("midi");
         std::fs::create_dir_all(&midi_dir).map_err(|e| e.to_string())?;
@@ -2204,7 +2257,7 @@ impl SlimphonicApp {
                 .map(|slot| project::EffectSlotData {
                     plugin: match &slot.missing {
                         Some(missing) => {
-                            missing_to_data(w, &dir, missing, &format!("effect_{}", slot.id))
+                            missing_to_data(w, &dir, missing, StateOwner::Effect(slot.id))
                         }
                         None => plugin_to_data(
                             w,
@@ -2212,8 +2265,8 @@ impl SlimphonicApp {
                             &slot.source,
                             &slot.display_name,
                             &slot.controls,
-                            slot.save_state(heartbeat),
-                            &format!("effect_{}", slot.id),
+                            StateOwner::Effect(slot.id),
+                            || slot.save_state(heartbeat),
                         ),
                     },
                     bypassed: slot.is_bypassed(),
@@ -2265,7 +2318,7 @@ impl SlimphonicApp {
                     plugin,
                     sample_path,
                 } => project::InstrumentData::Plugin {
-                    plugin: missing_to_data(w, &dir, plugin, &format!("track_{}", track.id)),
+                    plugin: missing_to_data(w, &dir, plugin, StateOwner::Instrument(track.id)),
                     sample_path: sample_path.as_ref().map(|p| project::relative_to(&dir, p)),
                 },
                 InstrumentSlot::Plugin(handle) => project::InstrumentData::Plugin {
@@ -2275,8 +2328,8 @@ impl SlimphonicApp {
                         &handle.source,
                         &handle.display_name,
                         &handle.controls,
-                        track.track.save_instrument_state(heartbeat),
-                        &format!("track_{}", track.id),
+                        StateOwner::Instrument(track.id),
+                        || track.track.save_instrument_state(heartbeat),
                     ),
                     sample_path: handle
                         .sample_path
@@ -2337,6 +2390,7 @@ impl SlimphonicApp {
 
         let project_file = project::ProjectFile {
             daw_version: project::DAW_VERSION.to_string(),
+            revision: w.autosave.borrow().revision + 1,
             project_name: self.project_name.clone(),
             tempo_bpm: self.tempo_bpm,
             time_sig_num: self.time_sig_num,
@@ -2420,16 +2474,28 @@ impl SlimphonicApp {
 
         let text = project::to_json(&project_file)?;
         let json_path = dir.join("project.json");
-        if !w.written.borrow().unchanged(&json_path, text.as_bytes()) {
+        if !w
+            .autosave
+            .borrow()
+            .written
+            .unchanged(&json_path, text.as_bytes())
+        {
             project::write_text(&dir, &text, w.durability)?;
-            w.written.borrow_mut().record(&json_path, text.as_bytes());
+            w.autosave
+                .borrow_mut()
+                .written
+                .record(&json_path, text.as_bytes());
         }
         // Only after project.json names the new files: removes what a rename, a deleted clip or
         // a replaced plugin left behind, and only files shaped like the ones the save writes.
         project::cleanup_unused_midi(&dir, &kept_midi_paths);
-        project::cleanup_unused_plugin_state(&dir, &kept_plugin_state_paths);
-        self.mark_saved();
-        let _ = crate::settings::remember_recent_project(&dir);
+        // The Model tier named files it did not write, so it cannot tell which are unused.
+        if w.tier != SaveTier::Model {
+            project::cleanup_unused_plugin_state(&dir, &kept_plugin_state_paths);
+        }
+        if copies_media {
+            let _ = crate::settings::remember_recent_project(&dir);
+        }
         Ok(())
     }
 

@@ -1299,6 +1299,7 @@ impl SlimphonicApp {
                         latency_noted: false,
                     },
                 );
+                self.autosave_hook_take_started(track_id);
             }
             Err(e) => self.status_message = Some(e),
         }
@@ -2215,6 +2216,36 @@ pub(crate) mod take_tests {
             arm: ArmState::ArmedForPlay,
         });
         (app, idx)
+    }
+
+    #[test]
+    fn no_autosave_while_a_take_records_except_the_start_write() {
+        crate::settings::with_temp_config_home(|| {
+            let (mut app, idx) = app_with_armed_track("autosave");
+            let capture = FakeCapture::with_rate(48_000);
+            app.tracks[idx].track.set_input(Some(capture));
+            let home = app.save.home.dir().to_path_buf();
+            let revision = || crate::project::read(&home).map(|p| p.revision);
+            app.start_take(idx, StartAnchor::Now);
+            assert_eq!(revision().ok(), Some(1), "the start wrote the project once");
+            crate::edit_history::note_edit();
+            app.ui_time = 100.0;
+            let pair = app.change_pair();
+            app.autosave_tick(pair);
+            app.ui_time = 200.0;
+            app.autosave_tick(pair);
+            assert_eq!(revision().ok(), Some(1), "nothing else while the take runs");
+            app.takes.finish_takes_for_exit();
+            app.takes.active_takes.clear();
+            app.ui_time = 300.0;
+            app.autosave_tick(pair);
+            assert_eq!(
+                revision().ok(),
+                Some(2),
+                "the change is written once it is over"
+            );
+            app.discard_unsaved_home();
+        });
     }
 
     #[test]

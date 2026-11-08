@@ -41,7 +41,8 @@ fn threshold(app: &SlimphonicApp) -> f32 {
 }
 
 /// The plugin's state blob holds the heard sample (-20); the saved parameter value is the
-/// base (-5). With an Add lane over the control the base wins; without one the blob does.
+/// base (-5). The saved value is applied over the blob, with an Add lane over the control or
+/// not (an autosave while playing pairs fresh values with an older blob).
 #[test]
 fn a_project_opened_with_an_adjusting_lane_keeps_the_saved_base() {
     crate::settings::with_temp_config_home(|| {
@@ -93,7 +94,7 @@ fn a_project_opened_with_an_adjusting_lane_keeps_the_saved_base() {
         reopened.open_project(dir.0.clone()).expect("open");
         assert!((threshold(&reopened) - -5.0).abs() < 1e-3, "the base");
 
-        // The same project with the lane's clip made Absolute: the blob wins, as before.
+        // The same project with the lane's clip made Absolute: the saved value wins there too.
         let mut json: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
         set_saved_param(&mut json, "Threshold", -5.0);
@@ -102,6 +103,9 @@ fn a_project_opened_with_an_adjusting_lane_keeps_the_saved_base() {
         std::fs::write(&path, json.to_string()).unwrap();
         let mut absolute = SlimphonicApp::new(egui::Context::default(), None, None);
         absolute.open_project(dir.0.clone()).expect("open");
-        assert!((threshold(&absolute) - -20.0).abs() < 1e-3, "the blob");
+        assert!(
+            (threshold(&absolute) - -5.0).abs() < 1e-3,
+            "the saved value"
+        );
     });
 }

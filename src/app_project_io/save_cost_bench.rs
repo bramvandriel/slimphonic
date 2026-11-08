@@ -52,11 +52,13 @@ fn bench_save_project_cost() {
             app.save_project_as(dir.clone()).expect("save as");
         });
         timed("second save (nothing changed)", &mut || {
-            app.save_project().expect("save");
+            app.save_project(crate::app_state::SaveTier::Manual)
+                .expect("save");
         });
         app.midi_library[0].notes.pop();
         timed("third save (one clip changed)", &mut || {
-            app.save_project().expect("save");
+            app.save_project(crate::app_state::SaveTier::Manual)
+                .expect("save");
         });
         std::fs::remove_dir_all(&dir).ok();
         std::fs::remove_file(&wav).ok();
