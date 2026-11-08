@@ -82,6 +82,44 @@ pub(crate) fn own_executable() -> std::io::Result<PathBuf> {
     std::env::current_exe()
 }
 
+/// Puts the child in a process group of its own, so a terminal's Ctrl-C reaches only the
+/// supervisor, which forwards it.
+// WINDOWS: `CREATE_NEW_PROCESS_GROUP` creation flag.
+#[cfg(target_os = "linux")]
+pub(crate) fn in_own_process_group(command: &mut std::process::Command) {
+    std::os::unix::process::CommandExt::process_group(command, 0);
+}
+
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn in_own_process_group(_command: &mut std::process::Command) {}
+
+/// Asks the process `pid` to end (SIGTERM). A process we do not own, or one that is gone,
+/// is ignored.
+// WINDOWS: no signals; the supervisor never runs there, so nothing calls this.
+#[cfg(target_os = "linux")]
+pub(crate) fn terminate(pid: u32) {
+    let Ok(pid) = libc::pid_t::try_from(pid) else {
+        return;
+    };
+    // SAFETY: `kill` with a valid signal number; a stale pid just fails with ESRCH.
+    unsafe { libc::kill(pid, libc::SIGTERM) };
+}
+
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn terminate(_pid: u32) {}
+
+/// Whether a signal that ended a child was someone asking for it (terminate, hang-up,
+/// interrupt, kill) rather than a crash.
+#[cfg(target_os = "linux")]
+pub(crate) fn is_deliberate_signal(signal: i32) -> bool {
+    [libc::SIGTERM, libc::SIGHUP, libc::SIGINT, libc::SIGKILL].contains(&signal)
+}
+
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn is_deliberate_signal(_signal: i32) -> bool {
+    true
+}
+
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
@@ -111,5 +149,50 @@ mod tests {
         let exe = own_executable().unwrap();
         assert_eq!(exe, std::path::Path::new("/proc/self/exe"));
         assert!(std::fs::metadata(&exe).is_ok());
+    }
+
+    #[test]
+    fn a_deliberate_signal_is_not_a_crash() {
+        for signal in [libc::SIGTERM, libc::SIGHUP, libc::SIGINT, libc::SIGKILL] {
+            assert!(is_deliberate_signal(signal));
+        }
+        for signal in [
+            libc::SIGSEGV,
+            libc::SIGABRT,
+            libc::SIGBUS,
+            libc::SIGILL,
+            libc::SIGFPE,
+        ] {
+            assert!(!is_deliberate_signal(signal));
+        }
+    }
+
+    #[test]
+    fn terminate_ends_a_child_with_sigterm_and_a_gone_pid_is_ignored() {
+        let mut child = crate::web_catalog::tools::spawn_inheriting(
+            std::path::Path::new("sleep"),
+            &["30".into()],
+        )
+        .unwrap();
+        let pid = child.id();
+        terminate(pid);
+        let status = child.wait().unwrap();
+        assert_eq!(exit_signal(&status), Some(libc::SIGTERM));
+        terminate(u32::MAX - 1);
+    }
+
+    #[test]
+    fn a_spawned_child_leads_a_process_group_of_its_own() {
+        let mut child = crate::web_catalog::tools::spawn_inheriting(
+            std::path::Path::new("sleep"),
+            &["30".into()],
+        )
+        .unwrap();
+        let pid = child.id() as libc::pid_t;
+        // SAFETY: `getpgid` of our own child.
+        let group = unsafe { libc::getpgid(pid) };
+        let _ = child.kill();
+        let _ = child.wait();
+        assert_eq!(group, pid);
     }
 }

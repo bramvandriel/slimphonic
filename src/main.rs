@@ -41,6 +41,9 @@ mod app_session_marker;
 mod app_session_marker_tests;
 mod app_smoke;
 mod app_state;
+mod app_supervisor;
+#[cfg(test)]
+mod app_supervisor_tests;
 mod app_tempo_menu;
 mod app_tempo_row;
 mod app_tracks;
@@ -2614,6 +2617,10 @@ fn main() -> eframe::Result<()> {
     // The Online libraries' web child: GTK and WebKit, never loaded in the app itself
     // (`online_libraries/child/`).
     if let Some(code) = online_libraries::child::child_mode_entry() {
+        std::process::exit(code);
+    }
+    // The relaunch supervisor: the parent of the real run, owning no window or audio.
+    if let Some(code) = app_supervisor::supervise() {
         std::process::exit(code);
     }
     plugin_output::redirect_for_gui_run();

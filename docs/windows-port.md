@@ -116,6 +116,7 @@ first day:
 | the sessions folder | `settings::sessions_dir()` = `state_dir()/sessions`, one `<pid>.json` per window | nothing to fill: `state_dir()` maps to local app data |
 | `platform/signals.rs` | `on_terminate` (sigaction on SIGTERM/SIGHUP/SIGINT writing a pipe byte; a thread runs the callback) | `SetConsoleCtrlHandler` and `WM_ENDSESSION` (the stub hears nothing) |
 | `platform/process.rs` | `is_alive` | `OpenProcess` + `GetExitCodeProcess` (`STILL_ACTIVE`) |
+| `platform/process.rs` | `in_own_process_group`, `terminate`, `is_deliberate_signal` (the relaunch supervisor) | `spawn_inheriting` is `std::process` and stays; the process group and the signal forwarding are the Linux arm (`CREATE_NEW_PROCESS_GROUP`); the stub never respawns (`supervise` runs there only once Windows fills `on_terminate`) |
 | `platform/dylib.rs` | `open` (non-Linux arm) | `LoadLibraryExW` flags; lazy binding does not exist on Windows |
 | `platform/dylib.rs` | `this` (the `cfg(all(test, windows))` arm) | verified on Windows (the LADSPA and fake-plugin tests use it) |
 | `vst3_host/module.rs` | `open_and_enter` | done: `InitDll` when exported, `ExitDll` never (no unload) |

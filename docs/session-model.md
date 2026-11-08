@@ -30,6 +30,8 @@ Paths are relative to `src/`.
 | `app_state/autosave.rs` | `AutosaveState`, `SaveTier`, `StateOwner`: the pair each tier last wrote, the quiet (5 s) and cap (60 s) timers, `due`, the state files of the last Full or Manual write, the last failure, the revision. |
 | `app_session_marker.rs` | The session marker's owner: writes it when the project home changes (open, Save As, New, the first write into the hidden folder), removes it on a clean quit, reopens a crashed session's project at start, refuses a folder another live window has open. |
 | `app_session_marker_tests.rs` | Test-only: reopen after a crash, live and stale markers (boot id), the crash-loop guard, the refusal, the lazy folder, the clean quit. |
+| `app_supervisor.rs` | The relaunch supervisor: `supervise()` in `main` makes the first process a parent that runs the app as a child (`SLIMPHONIC_CHILD=1`) and respawns it once after a crash with a session marker. |
+| `app_supervisor_tests.rs` | Test-only: respawn once, no respawn after a clean exit, SIGTERM or a missing marker, the crash window, the SIGTERM forwarding. |
 | `app_versions.rs` | Versions on disk: `write_version` copies `project.json`, `midi/` and `plugins/` into `<home>/versions/<yyyymmdd-hhmmss>-<opened|manual|timed>/`, the keep rules (`names_to_prune`), `list_versions`, the hooks `save_project` calls, `revert_to` and the Revert dialog. |
 | `app_versions_tests.rs` | Test-only: when each kind is written, the keep rules, Revert, versions moving with Save As. |
 | `app_state/session_marker.rs` | `SessionMarker` (project folder, pid, process start time, boot id, `Stage`, takes), its JSON file in `settings::sessions_dir()` and the liveness test; `SessionMarkerState` in `SaveState`. |
@@ -1473,6 +1475,17 @@ File > Revert to… (disabled with "No versions yet") lists them newest first as
 (so Revert is reversible), copies the chosen files over the folder through `write_atomic`, removes
 the project-shaped `.mid` and state files it lacks, reopens the folder and says "Reverted to <label>".
 A version that cannot be written never fails the save (stderr only).
+
+Relaunch (`app_supervisor.rs`): the first process of a normal start is a supervisor with no window,
+audio or settings; it spawns its own executable with the same arguments and `SLIMPHONIC_CHILD=1`
+(`tools::spawn_inheriting`: stdio and environment inherited, own process group), forwards
+SIGTERM, SIGHUP and SIGINT to the child as SIGTERM and waits. Exit code 0 or a death by
+SIGTERM/SIGHUP/SIGINT/SIGKILL ends the supervisor with the child's code (128 + signal). Any other
+end (SIGSEGV, SIGABRT, a non-zero code) with `sessions/<child pid>.json` still on disk prints
+"Slimphonic stopped (<signal or code>); restarting", waits a second and starts the child again,
+which recovers the project from that marker; a second crash within 60 s, or a crash with no
+marker, ends it with the code. `SLIMPHONIC_SMOKE`, `SLIMPHONIC_NO_SUPERVISOR=1` and tests run the
+app in the process itself.
 
 A logout, `kill` or Ctrl-C (SIGTERM, SIGHUP, SIGINT) reaches `platform::signals::on_terminate`,
 whose callback sets `TERMINATE_REQUESTED` and wakes the GUI; the next `update` takes the terminate
