@@ -187,6 +187,16 @@ pub struct TrackData {
     /// A Bus standing for hardware (`Track::hardware`); only ever on a `"bus"`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hardware: Option<BusHardwareData>,
+    /// An Input Bus: the id of the Output Bus roped into it (`Track::returns_from`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub returns_from: Option<u64>,
+    /// The pair's latency in frames, its trim (-1..=1) and the Output Bus it was measured for.
+    #[serde(default, skip_serializing_if = "is_zero_frames")]
+    pub latency_base_frames: u32,
+    #[serde(default, skip_serializing_if = "is_zero_trim")]
+    pub latency_trim: f32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub latency_measured_for: Option<u64>,
     /// The Groovebox's pattern, on a track playing the Groovebox only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub groovebox: Option<GrooveboxData>,
@@ -484,6 +494,14 @@ pub enum AudioInputData {
         channels: AudioInputChannelsData,
         display_name: String,
     },
+}
+
+fn is_zero_frames(v: &u32) -> bool {
+    *v == 0
+}
+
+fn is_zero_trim(v: &f32) -> bool {
+    *v == 0.0
 }
 
 /// `Track::hardware`: kind `"output"` or `"input"`, signal `"audio"` or `"midi"`.
@@ -1735,6 +1753,10 @@ mod tests {
                         display_name: "MOTU M4 (In 1+2)".to_string(),
                     },
                     hardware: None,
+                    returns_from: None,
+                    latency_base_frames: 0,
+                    latency_trim: 0.0,
+                    latency_measured_for: None,
                     groovebox: None,
                     frozen: None,
                 },
@@ -1786,6 +1808,10 @@ mod tests {
                     }],
                     audio_input: AudioInputData::None,
                     hardware: None,
+                    returns_from: None,
+                    latency_base_frames: 0,
+                    latency_trim: 0.0,
+                    latency_measured_for: None,
                     groovebox: None,
                     frozen: None,
                 },

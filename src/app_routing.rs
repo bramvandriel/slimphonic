@@ -169,6 +169,8 @@ impl SlimphonicApp {
         edges.extend(self.sidechain_taps());
         // A take track feeds its Input Bus (computed, `Track::take_feed_edge`).
         edges.extend(self.take_feeds());
+        // A hardware rope runs from an Output Bus to the Input Bus it returns to.
+        edges.extend(self.hardware_rope_edges());
         edges
     }
 
@@ -214,6 +216,11 @@ impl SlimphonicApp {
             return false;
         }
         if let RouteTarget::Track(to) = target {
+            if self.tracks.iter().any(|t| t.id == to && t.is_input_bus()) {
+                self.status_message =
+                    Some("An Input Bus's IN takes only an Output Bus's rope".into());
+                return false;
+            }
             if would_create_cycle(&self.connection_edges(), source_id, to) {
                 let name = |id: u64| {
                     self.tracks

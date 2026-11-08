@@ -167,3 +167,28 @@ fn a_stale_sidechain_read_allocates_nothing() {
     );
     assert_eq!(after, before, "(allocations, frees) of a stale read");
 }
+
+/// An Input Bus whose hardware return takes 64 frames: the Bus counts it as its own latency,
+/// so a dry track straight to Master waits those 64 frames, to the frame, and the Bus's own
+/// path (what arrives through it) stays where it is.
+#[test]
+fn the_applied_latency_delays_the_dry_path_to_master() {
+    let arrival = |audible: u64, return_frames: u32| {
+        let input = TrackHandle::new(1);
+        input.set_output_gain(100.0);
+        input.set_pan(50.0);
+        input.set_return_latency(return_frames);
+        let returned = impulse_track(2, 0);
+        returned.set_route_targets(vec![(input.clone(), 100.0)]);
+        returned.set_routes_to_master(false);
+        let dry = impulse_track(3, 0);
+        for t in [&returned, &dry] {
+            t.set_muted(t.id() != audible);
+        }
+        let harness = MixHarness::new(vec![input, returned, dry]);
+        impulse_frames(&harness.render_block())
+    };
+    assert_eq!(arrival(3, 0), vec![0], "no return latency: nothing waits");
+    assert_eq!(arrival(3, 64), vec![64], "the dry path waits");
+    assert_eq!(arrival(2, 64), vec![0], "the return is the late path");
+}

@@ -837,6 +837,39 @@ fn a_take_accounts_for_a_tracks_latency_through_path_compensation() {
     assert_eq!(take_offset_frames(&mut rig, track), (300 + 11, 0));
 }
 
+/// A take track under an Input Bus with a hardware rope: the rope's applied latency is the
+/// Bus's own latency, so every other path (and what the performer hears) waits for it and
+/// the take starts that much later on the capture's clock. Without the rope, nothing changes.
+#[test]
+fn takes_are_placed_by_the_applied_latency() {
+    use crate::app_bus_hardware::{BusHardware, HardwareKind};
+    let place = |roped: bool| {
+        let mut rig = Rig::new("hardware return", vec![m4()]);
+        let track = rig.add_track("m4", 0);
+        let out = rig.app.add_track(crate::InstrumentKind::Bus);
+        let out_id = rig.app.tracks[out].id;
+        rig.app.tracks[out].set_hardware(Some(BusHardware::new(HardwareKind::Output)));
+        let input = rig.app.add_track(crate::InstrumentKind::Bus);
+        let input_id = rig.app.tracks[input].id;
+        rig.app.tracks[input].set_hardware(Some(BusHardware::new(HardwareKind::Input)));
+        rig.app.tracks[input].latency_base_frames = 480;
+        let take = rig.app.tracks.iter().position(|t| t.id == track).unwrap();
+        rig.app.tracks[take].linked_to = Some(input_id);
+        // A muted take track plays live: the hardware return is what is heard.
+        rig.app.tracks[take].muted = true;
+        if roped {
+            assert_eq!(rig.app.connect_hardware_rope(out_id, input_id), Ok(()));
+            rig.app.tracks[input].latency_measured_for = Some(out_id);
+            rig.app.tracks[input].latency_base_frames = 480;
+        }
+        rig.app.publish_hardware();
+        rig.advance(4);
+        take_offset_frames(&mut rig, track)
+    };
+    assert_eq!(place(false), (11, 0));
+    assert_eq!(place(true), (480 + 11, 0));
+}
+
 /// While stopped nothing is heard late: the stamps carry no lateness, and
 /// a take's stop anchor on the stopped transport is the plain block end.
 #[test]

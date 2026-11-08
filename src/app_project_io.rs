@@ -998,6 +998,8 @@ impl SlimphonicApp {
         // The hierarchy names tracks that may not exist yet while loading;
         // recorded here (saved ids) and resolved once every track exists.
         let mut pending_hierarchy: Vec<(usize, Option<u64>, Option<u64>)> = Vec::new();
+        // An Input Bus's hardware rope and the Bus its latency was measured for, as saved ids.
+        let mut pending_ropes: Vec<(usize, Option<u64>, Option<u64>)> = Vec::new();
         // Same for an automation target's owning track.
         let mut pending_automation_targets: Vec<(usize, project::AutomationTargetData)> =
             Vec::new();
@@ -1034,6 +1036,15 @@ impl SlimphonicApp {
             };
             track_ids.entry(td.id).or_insert(self.tracks[idx].id);
             pending_hierarchy.push((idx, td.parent_id, td.linked_to));
+            pending_ropes.push((idx, td.returns_from, td.latency_measured_for));
+            self.tracks[idx].latency_base_frames = td
+                .latency_base_frames
+                .min(crate::audio::MAX_COMPENSATION_SAMPLES as u32);
+            self.tracks[idx].latency_trim = if td.latency_trim.is_finite() {
+                td.latency_trim.clamp(-1.0, 1.0)
+            } else {
+                0.0
+            };
             // A claim on a device that isn't plugged in loads as is, inactive. Only an
             // instrument track claims a device.
             let claims_allowed =
@@ -1562,6 +1573,7 @@ impl SlimphonicApp {
             track.parent_id = parent.flatten();
             track.linked_to = linked.flatten();
         }
+        self.resolve_hardware_ropes(&pending_ropes, &track_ids, &mut warnings);
         // Reconnects name tracks by position: by id across the reorder.
         let reconnect_ids: Vec<u64> = pending_input_reconnects
             .iter()
@@ -2220,6 +2232,10 @@ impl SlimphonicApp {
                 hardware: track
                     .hardware()
                     .map(crate::app_bus_hardware::hardware_to_data),
+                returns_from: track.returns_from,
+                latency_base_frames: track.latency_base_frames,
+                latency_trim: track.latency_trim,
+                latency_measured_for: track.latency_measured_for,
                 groovebox: track.groovebox.as_ref().map(project::groovebox_to_data),
                 frozen: track.frozen.as_ref().map(crate::app_freeze::frozen_to_data),
             });

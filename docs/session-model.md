@@ -1247,6 +1247,22 @@ state the plugin takes wins over `params`, a refused one is a warning.
   plugin windows' parameter layer on it)
 - `plugin_files.rs` (`ProjectFiles`: the files a plugin's state names, copied
   into the project on save and mapped back on open; see "Project file format")
+- **The hardware rope** (`app_bus_hardware.rs`): an Output Bus's OUT roped into an Input Bus's
+  IN is `Track::returns_from` on the Input Bus (the Output Bus's id), with the pair's
+  `latency_base_frames`, `latency_trim` (-1..=1) and `latency_measured_for` (the Output Bus the
+  base was measured for). `applied_latency_frames` = base x (1 + trim), capped at
+  `audio::MAX_COMPENSATION_SAMPLES`; `publish_returns` hands it to the engine as the Bus's
+  `return_latency` while its take track is muted (live), 0 while it plays takes, and then the
+  Output Bus's `hardware_out` is withheld (D12). `connect_hardware_rope` / `disconnect_hardware_rope`
+  are one undo step each; the rope is an edge of `connection_edges` (D14: a loop back into the
+  Output Bus is refused by the one cycle check), v1 allows one Input Bus per Output Bus (one
+  marked check), and a plain `connect_route` onto an Input Bus is refused. Disconnecting keeps
+  base, trim and `measured_for`; reconnecting the pair measured for applies them again, any other
+  starts at 0 (D15). A deleted Bus or changed kind cuts the rope (`drop_stale_hardware_ropes`).
+  Takes need no extra offset: the latency is the Bus's own, so the stamps' lateness carries it.
+  Project keys on a Bus's `TrackData`: `returns_from`, `latency_base_frames`, `latency_trim`,
+  `latency_measured_for`; a `returns_from` naming a missing or non-Output Bus is dropped with one
+  `LoadWarnings` line.
 - **Take tracks** (`app_bus_hardware.rs`): an armed audio Input Bus holds one Recording track,
   a MIDI Input Bus (once it has a port) one Instrument track, linked under it
   (`Track::is_take_track`: `linked_to` set on a Recording or Instrument track means "follows its

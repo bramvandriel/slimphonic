@@ -222,6 +222,10 @@ struct TrackSnap {
     automation_instances: Vec<AutomationClipInstance>,
     audio_input: Option<AudioInputBinding>,
     hardware: Option<crate::app_bus_hardware::BusHardware>,
+    returns_from: Option<u64>,
+    latency_base_frames: u32,
+    latency_trim: f32,
+    latency_measured_for: Option<u64>,
     /// The instrument's full plugin state, captured only when that
     /// instrument is about to be replaced or removed, or an edit is about to
     /// change its state in place (`stash_outgoing_instrument_state`,
@@ -463,6 +467,10 @@ impl SlimphonicApp {
                     automation_instances: c.automation_instances.clone(),
                     audio_input: c.audio_input.clone(),
                     hardware: c.hardware.clone(),
+                    returns_from: c.returns_from,
+                    latency_base_frames: c.latency_base_frames,
+                    latency_trim: c.latency_trim,
+                    latency_measured_for: c.latency_measured_for,
                     instrument_state: None,
                     effects: snapshot_chain(&c.track.effects),
                     effects_on: c.track.effects.is_enabled(),
@@ -976,6 +984,10 @@ impl SlimphonicApp {
             track.automation_instances = cs.automation_instances;
             track.audio_input = cs.audio_input;
             track.hardware = cs.hardware;
+            track.returns_from = cs.returns_from;
+            track.latency_base_frames = cs.latency_base_frames;
+            track.latency_trim = cs.latency_trim;
+            track.latency_measured_for = cs.latency_measured_for;
             track.groovebox = cs.groovebox;
             track.frozen = cs.frozen;
             pending_chains.push((idx, cs.effects, cs.effects_on));
@@ -2349,6 +2361,10 @@ mod track_view_undo_tests {
             automation_instances: _,
             audio_input: _,
             hardware: _,
+            returns_from: _,
+            latency_base_frames: _,
+            latency_trim: _,
+            latency_measured_for: _,
             instrument_state: _,
             effects: _,
             effects_on: _,

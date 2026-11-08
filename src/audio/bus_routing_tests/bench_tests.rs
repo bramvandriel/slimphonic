@@ -86,6 +86,10 @@ fn bench_mix_callback_cost_log() {
 /// `bench_mix_callback_overhead`'s song: 32 trivial tracks, 24 of them via 8
 /// buses, 8 volume-automated, looping.
 fn overhead_harness() -> MixHarness {
+    overhead_harness_over(overhead_tracks())
+}
+
+fn overhead_tracks() -> Vec<Arc<TrackHandle>> {
     let buses: Vec<Arc<TrackHandle>> = (100..108)
         .map(|id| {
             let bus = TrackHandle::new(id);
@@ -108,6 +112,10 @@ fn overhead_harness() -> MixHarness {
         })
         .collect();
     tracks.extend(buses);
+    tracks
+}
+
+fn overhead_harness_over(tracks: Vec<Arc<TrackHandle>>) -> MixHarness {
     let harness = MixHarness::new(tracks);
     harness
         .automation_tracks
@@ -145,6 +153,45 @@ fn bench_mix_callback_overhead() {
         "[bench] mix_callback overhead, 32 trivial tracks via 8 buses: {:.2} µs per 256-frame \
          block (median of 7 x {BATCH})",
         per_block[3]
+    );
+}
+
+/// `bench_mix_callback_overhead`'s song with one of its buses standing for an Input Bus behind
+/// a hardware pair: without a return latency, then with 480 frames (every other path to
+/// Master waits for it), in batches that alternate within one process.
+#[test]
+#[ignore = "benchmark: run by hand with --release -- --ignored --nocapture --test-threads=1"]
+fn bench_mix_callback_with_a_hardware_pair() {
+    let tracks = overhead_tracks();
+    let input = tracks.last().expect("the buses come last").clone();
+    let harness = overhead_harness_over(tracks);
+    let mut scratch = BlockScratch::new(256);
+    const BATCH: usize = 500;
+    let run = |harness: &MixHarness, scratch: &mut BlockScratch, frames: u32| {
+        input.set_return_latency(frames);
+        let start = std::time::Instant::now();
+        for _ in 0..BATCH {
+            harness.render_into(scratch);
+        }
+        start.elapsed().as_secs_f64() * 1e6 / BATCH as f64
+    };
+    for frames in [0, 480] {
+        run(&harness, &mut scratch, frames);
+    }
+    let (mut without, mut with): (Vec<f64>, Vec<f64>) = (0..7)
+        .map(|_| {
+            (
+                run(&harness, &mut scratch, 0),
+                run(&harness, &mut scratch, 480),
+            )
+        })
+        .unzip();
+    without.sort_by(|a, b| a.total_cmp(b));
+    with.sort_by(|a, b| a.total_cmp(b));
+    println!(
+        "[bench] mix_callback with a hardware pair, 32 trivial tracks via 8 buses: {:.2} µs per \
+         256-frame block without a return latency, {:.2} µs with 480 frames (median of 7 x {BATCH})",
+        without[3], with[3]
     );
 }
 

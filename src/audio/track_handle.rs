@@ -112,6 +112,10 @@ pub struct TrackHandle {
     /// The input stage drops what the live input delivers instead of mixing it: set on a take
     /// track, and on an Input Bus while its take track plays (`app_bus_hardware.rs`).
     pub(super) drain_monitor: AtomicBool,
+    /// Frames the hardware round trip behind an Input Bus delays its return (set only while
+    /// the Bus plays live): counted as this track's own latency, so compensation delays every
+    /// other path to Master by it (`app_bus_hardware::publish_hardware`).
+    pub(super) return_latency: AtomicU32,
     /// Piano-roll notes, republished by the GUI whenever they change.
     pub midi_notes: Published<PlacedNotes>,
     /// The input `midi_notes` was last built from (GUI side): an unchanged
@@ -315,7 +319,7 @@ impl Drop for TrackHandle {
 
 /// Headroom for plugin latency (a linear-phase EQ runs to a few
 /// thousand samples); beyond it compensation reads clamp, not crash.
-pub(super) const MAX_COMPENSATION_SAMPLES: usize = 65_536;
+pub(crate) const MAX_COMPENSATION_SAMPLES: usize = 65_536;
 
 /// The latest plugin whose reported latency was cut to
 /// `MAX_COMPENSATION_SAMPLES`, as a status-bar line for
@@ -376,6 +380,7 @@ impl TrackHandle {
             ),
             muted: AtomicBool::new(false),
             drain_monitor: AtomicBool::new(false),
+            return_latency: AtomicU32::new(0),
             midi_notes: Published::new(PlacedNotes::new(Vec::new())),
             last_curved_notes: Mutex::new(Vec::new()),
             clip_schedule: Published::new(ClipSchedule::default()),
@@ -511,13 +516,15 @@ impl TrackHandle {
     }
 
     /// What this track adds on its own to the latency of its path: the
-    /// instrument and the chain, less what a frozen file replaces.
+    /// instrument and the chain, less what a frozen file replaces, plus the hardware return's.
     pub(super) fn own_latency(&self) -> u32 {
+        let return_latency = self.return_latency.load(Ordering::Relaxed);
         match self.frozen_mode() {
-            FROZEN_WET => 0,
+            FROZEN_WET => return_latency,
             _ => self
                 .instrument_latency_in_use()
-                .saturating_add(self.effects.total_latency_samples()),
+                .saturating_add(self.effects.total_latency_samples())
+                .saturating_add(return_latency),
         }
     }
 
@@ -660,6 +667,15 @@ impl TrackHandle {
 
     pub fn set_drain_monitor(&self, drain: bool) {
         self.drain_monitor.store(drain, Ordering::Relaxed);
+    }
+
+    pub fn set_return_latency(&self, frames: u32) {
+        self.return_latency.store(frames, Ordering::Relaxed);
+    }
+
+    #[cfg_attr(not(test), allow(dead_code))] // the session tests read what was published
+    pub fn return_latency(&self) -> u32 {
+        self.return_latency.load(Ordering::Relaxed)
     }
 
     pub fn drains_monitor(&self) -> bool {

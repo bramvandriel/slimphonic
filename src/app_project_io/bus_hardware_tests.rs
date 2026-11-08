@@ -121,3 +121,57 @@ fn hardware_on_a_non_bus_is_dropped_with_a_warning() {
         assert!(msg.contains("not a Bus"), "{msg}");
     });
 }
+
+/// An Output Bus and an Input Bus roped together with a measured latency.
+fn roped_pair() -> SlimphonicApp {
+    let mut app = app_with_hardware_bus(BusHardware::new(HardwareKind::Output));
+    let input = app.add_track(InstrumentKind::Bus);
+    app.tracks[input].name = "Return".to_string();
+    app.tracks[input].set_hardware(Some(BusHardware::new(HardwareKind::Input)));
+    let (out_id, in_id) = (app.tracks[0].id, app.tracks[input].id);
+    assert_eq!(app.connect_hardware_rope(out_id, in_id), Ok(()));
+    app.tracks[input].latency_base_frames = 480;
+    app.tracks[input].latency_trim = -0.25;
+    app.tracks[input].latency_measured_for = Some(out_id);
+    app
+}
+
+#[test]
+fn the_pair_and_its_latency_round_trip() {
+    crate::settings::with_temp_config_home(|| {
+        let dir = TempDir::new("pair");
+        let mut app = roped_pair();
+        let reloaded = saved_and_reloaded(&mut app, &dir);
+        let (out, input) = (&reloaded.tracks[0], &reloaded.tracks[1]);
+        assert_eq!(input.returns_from, Some(out.id));
+        assert_eq!(input.latency_base_frames, 480);
+        assert_eq!(input.latency_trim, -0.25);
+        assert_eq!(input.latency_measured_for, Some(out.id));
+        assert_eq!(input.applied_latency_frames(), 360);
+        assert_eq!(reloaded.returns_into(out.id), vec![input.id]);
+    });
+}
+
+#[test]
+fn a_rope_to_a_missing_bus_loads_with_a_warning() {
+    crate::settings::with_temp_config_home(|| {
+        let dir = TempDir::new("missing_rope");
+        let mut app = roped_pair();
+        app.save.project_dir = Some(dir.0.clone());
+        app.save_project().expect("save");
+        let mut file = project::read(&dir.0).expect("read back");
+        file.tracks[1].returns_from = Some(9999);
+        project::write(&dir.0, &file).expect("write back");
+
+        let mut reloaded = SlimphonicApp::new(egui::Context::default(), None, None);
+        reloaded.open_project(dir.0.clone()).expect("opens anyway");
+        assert_eq!(reloaded.tracks[1].returns_from, None);
+        assert_eq!(
+            reloaded.tracks[1].latency_base_frames, 480,
+            "the latency stays"
+        );
+        let msg = reloaded.status_message.clone().unwrap_or_default();
+        assert_eq!(msg.matches("Return").count(), 1, "{msg}");
+        assert!(msg.contains("rope dropped"), "{msg}");
+    });
+}

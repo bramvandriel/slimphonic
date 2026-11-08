@@ -34,6 +34,8 @@ pub(crate) struct HardwareBuses {
     pub(crate) next_slot: u32,
     /// Every Bus's hardware as last published; a change makes the next frame publish again.
     pub(crate) published: Vec<(u64, BusHardware)>,
+    /// Each hardware rope as last published (`app_bus_hardware::returns_picture`).
+    pub(crate) returns: Vec<(u64, u64, u32, bool)>,
     /// The extra outputs last asked of the stream.
     pub(crate) outputs: Vec<ExtraOutput>,
     /// One note sender per MIDI Output Bus with a port, by track id.
@@ -49,6 +51,7 @@ impl HardwareBuses {
             slots: BTreeMap::new(),
             next_slot: 0,
             published: Vec::new(),
+            returns: Vec::new(),
             outputs: Vec::new(),
             midi_runs: BTreeMap::new(),
             midi_ports: Mutex::default(),

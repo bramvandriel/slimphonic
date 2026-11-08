@@ -961,6 +961,16 @@ struct Track {
     /// A Bus that stands for hardware (`app_bus_hardware.rs`); `None` is a plain Bus, and
     /// never `Some` on another kind.
     hardware: Option<app_bus_hardware::BusHardware>,
+    /// An Input Bus: the Output Bus whose OUT is roped into this IN (the hardware rope,
+    /// `app_bus_hardware::connect_hardware_rope`).
+    returns_from: Option<u64>,
+    /// The measured (or typed) round-trip latency of the pair, in frames. Applied capped at
+    /// `audio::MAX_COMPENSATION_SAMPLES`, what the engine's delay lines hold.
+    latency_base_frames: u32,
+    /// The fine trim on the base, -1..=+1 (`applied_latency_frames`).
+    latency_trim: f32,
+    /// The Output Bus the base was measured for; a rope to another Bus starts unmeasured.
+    latency_measured_for: Option<u64>,
     /// The Groovebox's pattern, exactly while the instrument is the Groovebox
     /// (`app_groovebox::sync_groovebox`).
     groovebox: Option<midi_generator::groovebox::Groovebox>,
@@ -1090,6 +1100,10 @@ impl Track {
             automation_instances: Vec::new(),
             audio_input: None,
             hardware: None,
+            returns_from: None,
+            latency_base_frames: 0,
+            latency_trim: 0.0,
+            latency_measured_for: None,
             groovebox: None,
             groovebox_lanes: Default::default(),
             frozen: None,

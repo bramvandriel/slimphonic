@@ -92,6 +92,12 @@ rules: those under "Real-time rules" above, plus these engine-only ones:
   ignored, stream rebuilds refused, the watchdog stands aside,
   `is_playing` reads false and `playhead_beats` the return position, and
   `output_timing` isn't fed the render's synthetic times.
+- **A hardware return's latency is the Input Bus's own latency.** `TrackHandle::return_latency`
+  (frames, one atomic) joins `own_latency()`, so `compute_latency_compensation_into` delays every
+  other path to Master by it and the returned audio lines up with the dry signals, sample-exact
+  on the fake backend. The GUI writes it (`app_bus_hardware::publish_returns`): the pair's applied
+  latency while the Bus plays live, 0 while its take track plays takes. It is capped at
+  `MAX_COMPENSATION_SAMPLES`, what the delay lines hold; nothing else in the engine changes.
 - Owns the master mix, per-track routing graph (any track can route
   to any other, 1-to-N fan-out — resolved as a topological sort each
   block, see `plan_routing`'s own comment on why; plugin delay
