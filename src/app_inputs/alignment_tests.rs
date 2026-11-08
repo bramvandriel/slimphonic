@@ -1864,6 +1864,7 @@ impl Rig {
         ) {
             assert!(started.elapsed().as_secs() < 60, "the pass never ended");
             self.advance(1);
+            self.app.poll_pending_input_connects();
             self.app.push_mutes_to_engine();
             self.app.poll_export();
             std::thread::sleep(std::time::Duration::from_millis(1));
@@ -1914,18 +1915,43 @@ fn the_real_time_pass_leaves_the_project_unchanged() {
         let mut rig = Rig::new("export pass", vec![sine_m4()]);
         let _files = TakeFiles(rig.tag.clone());
         let out = OutDir(export_out("unchanged"));
-        let (_, take) = rig.export_setup(&out.0);
+        let (bus, take) = rig.export_setup(&out.0);
         // The user's own Mute on the take track must come back.
         rig.track(take).muted = false;
         rig.app.push_mutes_to_engine();
-        let before = rig.picture(&rig.tag.clone());
         let tag = rig.tag.clone();
+        let before = rig.picture(&tag);
         let _ = rig.run_export();
         // The Bus shows its take track's arm again on the next frame.
         rig.app.push_mutes_to_engine();
         assert_eq!(rig.picture(&tag), before);
         assert!(!rig.track(take).muted, "its own Mute is back");
         assert!(rig.app.takes.active_takes.is_empty());
+
+        // A Bus with no take track gets one for the pass only, and no undo step stays.
+        rig.app.take_track_idx(bus).expect("still there");
+        let bare = rig.add_input_bus("m4", 0);
+        assert!(rig.app.take_track_idx(bare).is_none());
+        rig.app.export_dialog = None;
+        rig.app.open_export_dialog();
+        let dlg = rig.app.export_dialog.as_mut().unwrap();
+        dlg.choices.lit = [true, false, false, false];
+        dlg.choices.tail = crate::audio::TailMode::Cut;
+        dlg.choices.high_quality = false;
+        dlg.choices.folder = Some(out.0.clone());
+        dlg.choices.name = "bare".to_string();
+        let (tracks, undo) = (rig.app.tracks.len(), rig.app.app_undo_stack.len());
+        let _ = rig.run_export();
+        assert!(
+            rig.app.take_track_idx(bare).is_none(),
+            "its take track is gone"
+        );
+        assert_eq!(rig.app.tracks.len(), tracks);
+        assert_eq!(rig.app.app_undo_stack.len(), undo);
+        assert!(
+            rig.app.take_track_idx(bus).is_some(),
+            "the earlier one stays"
+        );
     });
 }
 

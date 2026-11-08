@@ -1308,8 +1308,8 @@ state the plugin takes wins over `params`, a refused one is a warning.
   `poll_pass_stage` once a frame; 4 s of tail when the export rings out) and then the usual
   `Stage::Rendering` with those take tracks unmuted. When the render ends (however it ends)
   `end_export_pass` puts back each take track's Mute and arm and removes the pass's takes: their
-  clips, library entries, WAV files and undo steps (`discard_take_sample_clip`), so the project is as
-  before apart from a take track `ensure_take_track` had to make. A Stop, Cancel or a take that never
+  clips, library entries, WAV files and undo steps (`discard_take_sample_clip`), and any take track
+  the pass had to make (`ensure_take_track`) with its undo steps, so the project is as before. A Stop, Cancel or a take that never
   starts ends the job with the notice and the same cleanup. `export_blocked_reason` also refuses while
   a latency measurement runs.
 - `track_hierarchy.rs` (the track hierarchy from `Track::parent_id` alone:

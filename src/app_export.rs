@@ -378,6 +378,8 @@ pub(crate) struct ExportPass {
     abort: Option<String>,
     /// The pass's length, set when it ends.
     pub(crate) secs: u64,
+    /// The undo history's depth before the pass made any take track.
+    undo_depth: usize,
 }
 
 enum PassPhase {
@@ -397,6 +399,8 @@ struct PassTake {
     /// The sample instances on it before the pass; the others are the pass's.
     clips_before: Vec<u64>,
     started: bool,
+    /// The pass made this take track (its Bus had none); it is removed again.
+    created: bool,
 }
 
 impl SlimphonicApp {
@@ -419,7 +423,9 @@ impl SlimphonicApp {
         };
         let stop_beat = map.beat_at(map.seconds_at(end_beats) + tail);
         let mut takes = Vec::new();
+        let undo_depth = self.app_undo_stack.len();
         for &bus in live {
+            let created = self.take_track_idx(bus).is_none();
             let Some(track_id) = self.ensure_take_track(bus) else {
                 continue;
             };
@@ -435,6 +441,7 @@ impl SlimphonicApp {
                     .map_or(crate::ArmState::Off, |b| b.arm),
                 clips_before: track.sample_instances.iter().map(|i| i.id).collect(),
                 started: false,
+                created,
             });
             track.muted = true;
         }
@@ -447,6 +454,7 @@ impl SlimphonicApp {
             phase: PassPhase::Connecting(std::time::Instant::now()),
             abort: None,
             secs: 0,
+            undo_depth,
         })
     }
 
@@ -587,9 +595,10 @@ impl SlimphonicApp {
             .unwrap_or_default()
     }
 
-    /// Puts every take track back (Mute, arm) and removes the pass's takes and their files,
-    /// undo history included.
+    /// Puts every take track back (Mute, arm) and removes the pass's takes and their files, and
+    /// the take tracks it made, undo history included.
     fn end_export_pass(&mut self, pass: ExportPass) {
+        let made_tracks = pass.takes.iter().any(|t| t.created);
         for take in pass.takes {
             let new = self.new_take_clips(&take);
             if let Some(track) = self.tracks.iter_mut().find(|t| t.id == take.track_id) {
@@ -601,6 +610,15 @@ impl SlimphonicApp {
             for sample_id in new {
                 self.discard_take_sample_clip(sample_id);
             }
+            if take.created {
+                if let Some(idx) = self.tracks.iter().position(|t| t.id == take.track_id) {
+                    self.remove_track(idx);
+                }
+            }
+        }
+        // The steps that made and removed the tracks go too: the history is as it was found.
+        while made_tracks && self.app_undo_stack.len() > pass.undo_depth {
+            self.cancel_pending_undo();
         }
     }
 }
