@@ -22,6 +22,22 @@ pub(crate) enum Os {
     MacOs,
 }
 
+/// Which boot this is: a session marker from before a reboot names a pid that may be
+/// running again for another program.
+#[cfg(target_os = "linux")]
+pub(crate) fn boot_id() -> String {
+    std::fs::read_to_string("/proc/sys/kernel/random/boot_id")
+        .map(|id| id.trim().to_string())
+        .unwrap_or_default()
+}
+
+/// No boot id: one fixed string, so the start time alone decides.
+// WINDOWS: the last boot time (`GetTickCount64` subtracted from now), or leave this.
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn boot_id() -> String {
+    "boot".to_string()
+}
+
 #[allow(dead_code)]
 impl Os {
     /// The system this build runs on. Anything else (the BSDs) is untested and counts as Linux.

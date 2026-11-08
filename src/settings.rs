@@ -657,6 +657,17 @@ pub(crate) fn state_dir() -> Option<PathBuf> {
         .map(|dir| dir.join("slimphonic"))
 }
 
+/// The folder holding one session marker per running Slimphonic (`app_state::session_marker`).
+/// A test that did not redirect gets none: markers are shared between processes, and one
+/// test's would be reopened by the next test's app.
+pub(crate) fn sessions_dir() -> Option<PathBuf> {
+    #[cfg(test)]
+    if !IN_TEMP_CONFIG_HOME.get() {
+        return None;
+    }
+    state_dir().map(|dir| dir.join("sessions"))
+}
+
 /// The folder holding one hidden folder per never-saved project.
 pub(crate) fn unsaved_root() -> Option<PathBuf> {
     state_dir().map(|dir| dir.join("unsaved"))
@@ -671,7 +682,7 @@ pub(crate) fn unsaved_folder_name(unix_secs: u64, session: &str) -> String {
 }
 
 /// "Unsaved 2026-11-08 14:03" for a folder named by `unsaved_folder_name`.
-fn unsaved_label(folder_name: &str) -> String {
+pub(crate) fn unsaved_label(folder_name: &str) -> String {
     let mut parts = folder_name.split('-');
     let (date, time) = (parts.next().unwrap_or(""), parts.next().unwrap_or(""));
     if date.len() == 8 && time.len() >= 4 {

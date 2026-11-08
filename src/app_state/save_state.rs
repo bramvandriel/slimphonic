@@ -33,6 +33,18 @@ impl ProjectHome {
         ProjectHome::Unsaved(root.join(name))
     }
 
+    /// The home of a folder being opened: one under the hidden root stays hidden, so Save As
+    /// still moves it and Open Recent does not list it twice.
+    pub(crate) fn for_opened(dir: PathBuf) -> Self {
+        let hidden =
+            crate::settings::unsaved_root().is_some_and(|root| dir.parent() == Some(&root));
+        if hidden {
+            ProjectHome::Unsaved(dir)
+        } else {
+            ProjectHome::Saved(dir)
+        }
+    }
+
     /// The folder the project's files go in: the user's, or the hidden one.
     pub(crate) fn dir(&self) -> &Path {
         match self {
@@ -73,6 +85,8 @@ pub(crate) struct SaveState {
     /// What is on disk and when the next automatic write is due (`differs_from_saved` reads
     /// its `last_full`).
     pub(crate) autosave: super::AutosaveState,
+    /// The session marker file and the reopen-after-a-crash bookkeeping.
+    pub(crate) marker: super::SessionMarkerState,
 }
 
 impl SaveState {
@@ -86,6 +100,7 @@ impl SaveState {
             sent_window_title: String::new(),
             parked_samples: Vec::new(),
             autosave: super::AutosaveState::default(),
+            marker: super::SessionMarkerState::default(),
         }
     }
 }

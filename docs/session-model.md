@@ -28,6 +28,9 @@ Paths are relative to `src/`.
 | `app_state/dialogs.rs` | `Dialogs`: the open popups and dialogs (Audio, Controls, shortcuts, MIDI devices, Links, quit, New, open failure), the feedback and delete confirmations and the Tracks pane's clip and lane menus. |
 | `app_state/perf_readouts.rs` | `PerfReadouts`: the watchdog heartbeat, real-time warning state, restart notice, worker count and the CPU dropdown's averages and memory reading. |
 | `app_state/autosave.rs` | `AutosaveState`, `SaveTier`, `StateOwner`: the pair each tier last wrote, the quiet (5 s) and cap (60 s) timers, `due`, the state files of the last Full or Manual write, the last failure, the revision. |
+| `app_session_marker.rs` | The session marker's owner: writes it when the project home changes (open, Save As, New, the first write into the hidden folder), removes it on a clean quit, reopens a crashed session's project at start, refuses a folder another live window has open. |
+| `app_session_marker_tests.rs` | Test-only: reopen after a crash, live and stale markers (boot id), the crash-loop guard, the refusal, the lazy folder, the clean quit. |
+| `app_state/session_marker.rs` | `SessionMarker` (project folder, pid, process start time, boot id, `Stage`, takes), its JSON file in `settings::sessions_dir()` and the liveness test; `SessionMarkerState` in `SaveState`. |
 | `app_state/autosave_tests.rs` | Test-only: `due`'s rule (quiet time, cap, playing vs stopped, blocked). |
 | `app_state/written_files.rs` | `WrittenFiles`: hashes of the files the last save wrote, so an unchanged file is not rewritten (memory only; inside `SaveState`). |
 | `app_state/save_state.rs` | `SaveState`: the open project folder, saved revision, dirty flag, window title sent and the quit and New-after-save flags. |
@@ -1439,3 +1442,19 @@ its pure measurement rules, `audio/hardware_bus.rs` its engine half).
 - Tests for an `app_*.rs` file live in `app_*/…_tests.rs` or its own `#[cfg(test)] mod`; a unit needing private types of `main.rs` (`Track`, `InstrumentHandle`) goes in a test module inside `main.rs`.
 - A `SlimphonicApp` for a test: see the `rig()` helpers in the `app_*.rs` test modules (`app_routing.rs`, `app_freeze.rs`, `app_effect_move.rs`) and extend the nearest.
 - Settings: `settings::with_temp_config_home`. Save warnings: `plugin_files::warn`. More: `docs/recipes.md`, `docs/guards.md`.
+
+## Crash recovery
+
+Each running Slimphonic keeps `sessions/<pid>.json` in `settings::state_dir()`: the open project's
+folder, its pid, process start time and boot id, and a `Stage`. It is written when the home
+changes (`sync_session_marker`) and deleted on a clean quit (`quit_now`, and after `run_native`
+returns). A marker is live only when pid, start time and boot id all match a running process; any
+other is a crashed session. At start (`recover_crashed_session`) the newest crashed session's
+project reopens with no dialog: the marker is first rewritten as `Reopening`, the project opens
+(a never-saved one keeps its hidden `Unsaved` home), and after the first frame completes the old
+marker goes and this process's own is written. The Status bar says "Recovered <name> from <hh:mm>"
+and the title carries "(recovered <hh:mm>)" until the first Manual save or five minutes. A start
+that finds a `Reopening` marker (the app died while reopening) stays blank, deletes it and says
+so, so a project that kills the app cannot loop; older crashed markers are deleted, their projects
+stay in Open Recent. Opening a folder a live marker (another pid) names is refused with "<name> is
+open in another Slimphonic window". Tests get a markers folder only inside `with_temp_config_home`.

@@ -36,6 +36,9 @@ mod app_project_io;
 mod app_routing;
 mod app_rt_raise;
 mod app_samples;
+mod app_session_marker;
+#[cfg(test)]
+mod app_session_marker_tests;
 mod app_smoke;
 mod app_state;
 mod app_tempo_menu;
@@ -1518,7 +1521,7 @@ impl SlimphonicApp {
         .into_iter()
         .flatten()
         .collect::<Vec<_>>();
-        Self {
+        let mut app = Self {
             web_catalog,
             online: Arc::new(Mutex::new(app_online_libraries::OnlineLibraries::new())),
             online_io: Arc::default(),
@@ -1648,7 +1651,9 @@ impl SlimphonicApp {
             } else {
                 settings::load_midi_sync()
             }),
-        }
+        };
+        app.recover_crashed_session();
+        app
     }
 
     /// Lays out every track's row (`track_layout::compute`): once per
@@ -2005,9 +2010,11 @@ impl eframe::App for SlimphonicApp {
             self.check_frozen_stale(self.change_key_with(pair.1));
             self.autosave_tick(pair);
         }
+        let suffix = self.title_suffix();
         let title = format!(
-            "Slimphonic - {}{}",
+            "Slimphonic - {}{}{}",
             self.project_name,
+            suffix,
             if self.save.dirty { " *" } else { "" }
         );
         // The asterisk means "a change is not yet on disk"; the title bar is the OS's, so it
@@ -2191,6 +2198,7 @@ impl eframe::App for SlimphonicApp {
         if !self.pending_track_removal.is_empty() || !self.retired_tracks.is_empty() {
             ctx.request_repaint();
         }
+        self.session_marker_frame();
     }
 
     /// Silences every track before plugins are dropped: a plugin torn down
@@ -2608,7 +2616,7 @@ fn main() -> eframe::Result<()> {
         viewport: egui::ViewportBuilder::default().with_inner_size([1100.0, 750.0]),
         ..Default::default()
     };
-    eframe::run_native(
+    let result = eframe::run_native(
         "Slimphonic",
         native_options,
         Box::new(|cc| {
@@ -2632,5 +2640,8 @@ fn main() -> eframe::Result<()> {
             app.smoke = app_smoke::SmokeRun::from_env();
             Ok(Box::new(app))
         }),
-    )
+    );
+    // The window closed on purpose: the next start has nothing to recover.
+    app_session_marker::remove_own_marker();
+    result
 }

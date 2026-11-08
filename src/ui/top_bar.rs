@@ -2136,6 +2136,10 @@ impl SlimphonicApp {
             || dir.display().to_string(),
             |n| n.to_string_lossy().into_owned(),
         );
+        if self.open_in_another_window(&dir) {
+            self.refuse_open_elsewhere(&dir);
+            return;
+        }
         if let Err(e) = self.open_project(dir) {
             self.report_open_failure(&name, e);
         }
@@ -2211,8 +2215,9 @@ impl SlimphonicApp {
     }
 
     /// Closes the main window, past the unsaved-work question.
-    fn quit_now(&mut self, ctx: &egui::Context) {
+    pub(crate) fn quit_now(&mut self, ctx: &egui::Context) {
         self.save.quit_allowed = true;
+        self.remove_session_marker();
         ctx.send_viewport_cmd(egui::ViewportCommand::Close);
     }
 }

@@ -17,6 +17,41 @@ pub(crate) fn is_alive(_pid: u32) -> bool {
     true
 }
 
+/// Whether the process `pid` is the one that started at `start` (`own_start_time`'s unit): a
+/// recycled pid has another start time. The name is `is_alive_since` because `is_alive`
+/// above answers for callers that hold no start time.
+#[cfg(target_os = "linux")]
+pub(crate) fn is_alive_since(pid: u32, start: u64) -> bool {
+    start_time(pid) == Some(start)
+}
+
+/// A marker holding a start time is never trusted on a system that cannot read one.
+// WINDOWS: `GetProcessTimes` creation time.
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn is_alive_since(_pid: u32, _start: u64) -> bool {
+    false
+}
+
+/// This process's start time, in the unit `is_alive_since` compares.
+pub(crate) fn own_start_time() -> u64 {
+    start_time(std::process::id()).unwrap_or(0)
+}
+
+/// `/proc/<pid>/stat` field 22: clock ticks after boot. The command name (field 2) may hold
+/// spaces and parentheses, so the fields are counted after its last `)`.
+#[cfg(target_os = "linux")]
+pub(crate) fn start_time(pid: u32) -> Option<u64> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let after_name = &stat[stat.rfind(')')? + 1..];
+    // After the name: field 3 is the first token, so field 22 is the 20th.
+    after_name.split_whitespace().nth(19)?.parse().ok()
+}
+
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn start_time(_pid: u32) -> Option<u64> {
+    None
+}
+
 /// The signal that killed a child, when one did.
 #[cfg(target_os = "linux")]
 pub(crate) fn exit_signal(status: &ExitStatus) -> Option<i32> {
@@ -60,6 +95,15 @@ mod tests {
     fn a_pid_that_was_never_used_is_not_alive() {
         // Only `web_catalog::tools` may spawn a child, so no finished child here.
         assert!(!is_alive(u32::MAX - 1));
+    }
+
+    #[test]
+    fn is_alive_needs_the_start_time() {
+        let start = own_start_time();
+        assert!(start > 0);
+        assert!(is_alive_since(std::process::id(), start));
+        assert!(!is_alive_since(std::process::id(), start + 1));
+        assert!(!is_alive_since(u32::MAX - 1, start));
     }
 
     #[test]

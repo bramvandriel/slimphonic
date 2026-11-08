@@ -717,6 +717,7 @@ impl SlimphonicApp {
         self.freeze.set_scratch(self.save.home.dir().join("frozen"));
         self.save.autosave.last_full = None;
         self.save.dirty = false;
+        self.sync_session_marker();
         self.tempo_bpm = 120.0;
         self.time_sig_num = 4;
         self.time_sig_den = 4;
@@ -739,11 +740,18 @@ impl SlimphonicApp {
     /// taking the process down (the validation and warning-collection
     /// below is still the primary defense against a malformed project).
     pub(crate) fn open_project(&mut self, dir: PathBuf) -> Result<(), String> {
+        if self.open_in_another_window(&dir) {
+            return Err("it is open in another Slimphonic window".to_string());
+        }
         // A plugin's state names the files a save copied in relative to the folder.
         let files = ProjectFiles::opening(&dir);
         // Its plugins are fresh instances naming the project's own files.
         self.plugin_file_copies.clear();
-        crate::load_safety::load_guarded(|| files.run(|| self.open_project_impl(dir)))
+        let opened = crate::load_safety::load_guarded(|| files.run(|| self.open_project_impl(dir)));
+        if opened.is_ok() {
+            self.sync_session_marker();
+        }
+        opened
     }
 
     fn open_project_impl(&mut self, dir: PathBuf) -> Result<(), String> {
@@ -1711,8 +1719,11 @@ impl SlimphonicApp {
         self.point_frozen_dir_at(&dir);
         self.refresh_frozen_audio();
         self.recompute_daw_mutes();
-        let _ = crate::settings::remember_recent_project(&dir);
-        self.save.home = crate::app_state::ProjectHome::Saved(dir);
+        let home = crate::app_state::ProjectHome::for_opened(dir);
+        if !home.is_unsaved() {
+            let _ = crate::settings::remember_recent_project(home.dir());
+        }
+        self.save.home = home;
         self.settle_freezes();
         let changed = self.tracks_touched_by(&audit);
         self.mark_freezes_stale_for(&changed);
@@ -2013,6 +2024,10 @@ impl SlimphonicApp {
         let written = files.run(|| self.write_project(&dir, durability, tier));
         self.plugin_file_copies = files.copies();
         written?;
+        self.sync_session_marker();
+        if tier == SaveTier::Manual {
+            self.forget_recovered_suffix();
+        }
         Ok(files
             .take_warnings()
             .into_status_message("Project saved, with issues"))
