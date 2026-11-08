@@ -1250,7 +1250,7 @@ its pure measurement rules, `audio/hardware_bus.rs` its engine half).
   Output and Audio/MIDI Input pick ports from `PortLists` (the backend's `outputs()` and input
   sources, the cached MIDI port lists); `set_hardware` is the one writer and removes or restores the Output Bus's Master
   `RouteEdge` (an Output Bus stages none); a changed kind then cuts the hardware rope
-  (`drop_stale_hardware_ropes`) and unlinks the take track (`sync_child_track`). `apply_bus_action` takes every `BusAction` of the Bus
+  (`drop_stale_hardware_ropes`) and settles the take or send track (`settle_child`, below). `apply_bus_action` takes every `BusAction` of the Bus
   window (`SetKind`, `SetSignal`, `SetPort`, `SetArm`, `SetLatencyBase`, `SetLatencyTrim`,
   `MeasureLatency`, `Close`); a change of the Bus's hardware is one undo step (the hardware is in
   `TrackSnap`), a re-pick of the same value none;
@@ -1354,8 +1354,16 @@ its pure measurement rules, `audio/hardware_bus.rs` its engine half).
   A MIDI Output Bus with a port holds the mirror image, a **send track** (`Track::is_send_track`,
   `ensure_child_track`: "<Bus> send", unmuted, a stored route into the Bus so `forward_roped_notes`
   forwards its clip and live notes). `Track::accepts_midi_clips_without_instrument` lets a MIDI clip
-  sit on it with an empty slot; a removed port keeps it ("→ no port"); changing kind or signal unlinks it (clips and route
-  kept). Which role a linked track has is `Track::bus_child`, derived from its Bus and never saved
+  sit on it with an empty slot; a removed port keeps it ("→ no port").
+  **The settle rule** (`settle_child`, first step of `on_hardware_changed`, the one place that decides): a Bus's child
+  keeps its track when its role is unchanged (same `BusChild` variant and same `TrackKind`; a port change is
+  that), re-applying its claims, binding or route and never touching its Mute. When the role changed or went
+  (kind or signal change, hardware removed) the child is unlinked at once (no role, no route into the Bus) and
+  deleted with its linked lanes inside the pick's undo step; its library clips and samples stay in the
+  Browser and Ctrl+Z restores Bus and child. A removal deferred for an open editor leaves the unlinked track
+  waiting in `pending_track_removal`, so the Bus is consistent meanwhile; `apply_bus_action` sets one Status line last
+  (deleted, cables cut, tracks now audible). A loaded file's stale child (`unlink_stale_bus_children`, before
+  the hierarchy repair) is unlinked with its route cut and one `LoadWarnings` line. Which role a linked track has is `Track::bus_child`, derived from its Bus and never saved
   (`refresh_bus_children`, once per frame by `sync_take_tracks` and after a load).
 - **Export with external hardware** (`app_export.rs`, D16/D20): an Input Bus with live external audio
   (`live_input_buses`: Audio signal, port, input binding) shows the Export dialog's "External hardware:

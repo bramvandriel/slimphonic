@@ -1693,6 +1693,7 @@ impl SlimphonicApp {
             .iter()
             .map(|&idx| self.tracks[idx].id)
             .collect();
+        self.unlink_stale_bus_children(&mut warnings);
         for problem in crate::track_hierarchy::repair(&mut self.tracks, |t| t.name.clone()) {
             warnings.push(problem);
         }

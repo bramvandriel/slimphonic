@@ -337,8 +337,45 @@ fn a_linked_track_under_a_plain_bus_is_unlinked_on_load_with_a_line() {
         assert!(!track.is_send_track() && !track.is_take_track());
         let message = reloaded.status_message.clone().unwrap_or_default();
         assert!(
-            message.contains("can't hold this kind of track"),
+            message.contains("is not its kind: unlinked (clips kept)"),
             "the load says so: {message}"
+        );
+    });
+}
+
+#[test]
+fn a_stale_child_is_unlinked_on_load_with_a_line_and_lanes_are_left_alone() {
+    crate::settings::with_temp_config_home(|| {
+        let dir = TempDir::new("stale_child");
+        let mut app = app_with_hardware_bus(BusHardware::new(HardwareKind::Output));
+        let bus = app.tracks[0].id;
+        let child = app.add_empty_instrument_track();
+        let child = app.tracks[child].id;
+        let idx = app.tracks.iter().position(|t| t.id == child).unwrap();
+        app.tracks[idx].parent_id = Some(bus);
+        app.tracks[idx].linked_to = Some(bus);
+        app.tracks[idx].route_targets.push(crate::RouteEdge {
+            target: RouteTarget::Track(bus),
+            gain: 100.0,
+        });
+        let reloaded = saved_and_reloaded(&mut app, &dir);
+        let track = reloaded.tracks.iter().find(|t| t.id == child).unwrap();
+        assert_eq!((track.linked_to, track.parent_id), (None, None));
+        assert!(track.bus_child.is_none());
+        assert!(
+            track
+                .route_targets
+                .iter()
+                .all(|e| e.target != RouteTarget::Track(bus)),
+            "the route into the Bus is cut"
+        );
+        let message = reloaded.status_message.clone().unwrap_or_default();
+        assert!(
+            message.contains(&format!(
+                "{} was linked to Monitors but is not its kind: unlinked (clips kept)",
+                track.name
+            )),
+            "{message}"
         );
     });
 }

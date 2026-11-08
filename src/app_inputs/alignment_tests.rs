@@ -1809,7 +1809,7 @@ fn recording_silences_the_take_track_without_touching_its_mute() {
 }
 
 #[test]
-fn changing_an_input_bus_to_an_output_bus_frees_its_take_track() {
+fn changing_an_input_bus_to_an_output_bus_deletes_its_take_track() {
     use crate::app_bus_hardware::HardwareKind;
     use crate::ui::bus_window::BusAction;
     let mut rig = Rig::new("unlink", vec![m4()]);
@@ -1817,8 +1817,10 @@ fn changing_an_input_bus_to_an_output_bus_frees_its_take_track() {
     let take = rig.arm_bus(bus);
     rig.app
         .apply_bus_action(bus, BusAction::SetKind(Some(HardwareKind::Output)));
-    let t = rig.track(take);
-    assert!(!t.is_take_track() && t.parent_id.is_none() && t.audio_input.is_none());
+    assert!(
+        rig.app.tracks.iter().all(|t| t.id != take),
+        "the role went, so the take track did"
+    );
     assert_eq!(
         crate::track_hierarchy::check_invariants(&rig.app.tracks),
         Ok(())
