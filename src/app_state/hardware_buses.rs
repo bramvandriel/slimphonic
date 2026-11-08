@@ -10,7 +10,6 @@ use crate::app_bus_hardware::{BusHardware, PortGroup};
 use crate::audio::Ping;
 use crate::audio_backend::ExtraOutput;
 use crate::audio_input::InputCapture;
-use crate::hardware_latency::PING_COUNT;
 use crate::midi::note_sender::{NoteOutQueue, NoteSender};
 use crate::midi::DeviceId;
 
@@ -55,7 +54,7 @@ pub(crate) enum Listening {
     /// The MIDI thread's note-on tap, on this device index.
     Midi,
     /// The worker is reading the take; the replies (ms) come back here.
-    Reading(Receiver<[Option<f64>; PING_COUNT]>),
+    Reading(Receiver<crate::hardware_latency::Replies>),
 }
 
 /// The one latency measurement that may run (`app_bus_hardware::start_latency_measurement`).
@@ -70,6 +69,10 @@ pub(crate) struct Measurement {
     /// The input runs on a clock of its own, so the result is only close.
     pub(crate) approximate: bool,
     pub(crate) listening: Listening,
+    /// How the reply is counted, for the Status line's wording.
+    pub(crate) count: crate::hardware_latency::Count,
+    /// The Output Bus's MIDI channel (1-based), for `SLIMPHONIC_LATENCY_DEBUG`.
+    pub(crate) midi_channel: Option<u8>,
 }
 
 pub(crate) struct HardwareBuses {

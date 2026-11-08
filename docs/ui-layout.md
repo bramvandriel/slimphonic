@@ -486,9 +486,12 @@ parameter). Both ends of a rope show and edit the same fields (the Input Bus's).
 lit in the track colour until the pair has a measurement, disabled while the transport plays or a
 measurement runs. While it runs the button shows the pings still to leave (5 down to 0) and blinks, and
 the result is a Status line ("Latency 10.8 ms", "(approximate)", "Unstable (±x ms): try again" or "No signal
-back on <port>: check the cable and the device's level"). A pair never measured shows a grey hint above its
+back on <port>: <n> of 5 pings unanswered; ..." ending in the input's peak and "raise the device's level"
+under -40 dB, "check the cable" under -80 dB; a MIDI-answered pair says "No note-on came back on <port>: <n>
+of 5 pings unanswered"). The replies of a pair with a MIDI end may lie 3 ms apart, an audio pair 1 ms;
+`SLIMPHONIC_LATENCY_DEBUG=1` prints one stderr line per ping (planned, sent, onset, peak, key, channel). A pair never measured shows a grey hint above its
 row for an audio pair ("Set the unit to dry or bypass") and for a MIDI Output Bus returning as audio
-("Use a patch with a fast attack"); a pair answered by MIDI has none. An Input Bus with no
+("Sends C4 on channel <n>: use a patch that sounds it, with a fast attack"); a pair answered by MIDI has none. An Input Bus with no
 rope shows the hint "Connect an Output Bus's OUT to this Bus's IN to measure its latency".
 
 **The hardware rope** is pulled in the Mixer from an Output Bus's OUT onto an Input Bus's row (an

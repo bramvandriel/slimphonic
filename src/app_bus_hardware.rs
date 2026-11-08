@@ -600,7 +600,11 @@ impl SlimphonicApp {
                 hint: (input.latency_measured_for != Some(output))
                     .then(|| {
                         let out = self.tracks.iter().find(|t| t.id == output)?.hardware()?;
-                        hardware_latency::hint_of(out.signal, input.hardware()?.signal)
+                        let channel = match out.port {
+                            Some(PortPick::Midi { channel, .. }) => Some(channel),
+                            _ => None,
+                        };
+                        hardware_latency::hint_of(out.signal, input.hardware()?.signal, channel)
                     })
                     .flatten(),
             })
@@ -901,6 +905,11 @@ impl SlimphonicApp {
             port: port_text,
             approximate,
             listening,
+            count,
+            midi_channel: match output.hardware().and_then(|h| h.port.as_ref()) {
+                Some(PortPick::Midi { channel, .. }) => Some(*channel),
+                _ => None,
+            },
         });
         self.status_message = Some("Measuring latency...".to_string());
         Ok(())
@@ -933,10 +942,15 @@ impl SlimphonicApp {
                 }
             },
             Listening::Midi => (now >= plan.ends_at(rate)).then(|| {
-                hardware_latency::midi_replies(
-                    &measurement.ping.sent_ns(),
-                    &self.midi.stop_listening_for_note_ons(),
-                )
+                let sent_ns = measurement.ping.sent_ns();
+                hardware_latency::Replies {
+                    onsets: hardware_latency::midi_replies(
+                        &sent_ns,
+                        &self.midi.stop_listening_for_note_ons(),
+                    ),
+                    peak_db: None,
+                    sent: sent_ns.iter().flatten().count(),
+                }
             }),
             Listening::Audio {
                 capture,
@@ -992,14 +1006,31 @@ impl SlimphonicApp {
 
     /// Stores the result: the median as the pair's base (the trim reset), or the reason there
     /// is none, in the Status bar.
-    fn finish_latency_measurement(&mut self, replies: [Option<f64>; hardware_latency::PING_COUNT]) {
+    fn finish_latency_measurement(&mut self, replies: hardware_latency::Replies) {
         let Some(measurement) = self.hardware_buses.measurement.as_ref() else {
             return;
         };
         let (input, output) = (measurement.input_bus, measurement.output_bus);
-        let outcome = hardware_latency::outcome(&replies);
-        let text =
-            hardware_latency::outcome_text(outcome, &measurement.port, measurement.approximate);
+        let outcome =
+            hardware_latency::outcome(&replies, measurement.ping.plan.kind, measurement.count);
+        let text = hardware_latency::outcome_text(
+            outcome,
+            measurement.count,
+            &measurement.port,
+            measurement.approximate,
+        );
+        if std::env::var_os("SLIMPHONIC_LATENCY_DEBUG").is_some_and(|v| v == "1") {
+            let rate = self.audio.as_ref().map_or(48_000, |a| a.sample_rate);
+            for line in hardware_latency::debug_lines(
+                &measurement.ping.plan,
+                rate,
+                &measurement.ping.sent_ns(),
+                &replies,
+                measurement.midi_channel,
+            ) {
+                eprintln!("{line}");
+            }
+        }
         self.end_latency_measurement(&text);
         if let Outcome::Base(ms) = outcome {
             let frames = (ms * f64::from(self.latency_rate()) / 1000.0).round() as u32;
@@ -1804,7 +1835,7 @@ struct ReadingWorker {
 
 impl ReadingWorker {
     /// Reads the take to its end (or three seconds) and finds each ping's reply, in ms.
-    fn run(self) -> [Option<f64>; hardware_latency::PING_COUNT] {
+    fn run(self) -> hardware_latency::Replies {
         use std::time::{Duration, Instant};
         let deadline = Instant::now() + Duration::from_secs(3);
         let channels = self.channels.max(1);
@@ -1833,7 +1864,7 @@ impl ReadingWorker {
             // A device on its own clock: each ping is placed by when it was heard against when
             // the device captured its frame 0.
             let Some(frame0_ns) = clock.frame0_ns else {
-                return [None; hardware_latency::PING_COUNT];
+                return hardware_latency::Replies::NONE;
             };
             std::array::from_fn(|i| {
                 self.sent_ns[i].map(|ns| {
@@ -1842,7 +1873,7 @@ impl ReadingWorker {
                 })
             })
         };
-        match self.count {
+        let onsets = match self.count {
             hardware_latency::Count::NoteAttack => {
                 hardware_latency::attack_replies(&mono, self.start_frame, &started, self.rate)
             }
@@ -1853,6 +1884,11 @@ impl ReadingWorker {
                 &self.click,
                 self.rate,
             ),
+        };
+        hardware_latency::Replies {
+            onsets,
+            peak_db: hardware_latency::peak_db_of(&mono),
+            sent: started.iter().flatten().count(),
         }
     }
 }
@@ -2557,7 +2593,7 @@ mod tests {
         let delay = 517;
         let mut rig = Loopback::new(Some(delay));
         let row = &rig.app.bus_view(rig.out).unwrap().latency_rows[0];
-        assert_eq!(row.hint, Some("Set the unit to dry or bypass"));
+        assert_eq!(row.hint.as_deref(), Some("Set the unit to dry or bypass"));
         assert_eq!(row.measuring, None);
         rig.app
             .apply_bus_action(rig.input, BusAction::MeasureLatency(rig.input));
@@ -2586,7 +2622,10 @@ mod tests {
         assert_eq!(rig.input_bus().returns_from, Some(rig.out));
         let row = &rig.app.bus_view(rig.out).unwrap().latency_rows[0];
         assert_eq!(row.other_bus_id, rig.input);
-        assert_eq!(row.hint, Some("Use a patch with a fast attack"));
+        assert_eq!(
+            row.hint.as_deref(),
+            Some("Sends C4 on channel 1: use a patch that sounds it, with a fast attack")
+        );
         let row = &rig.app.bus_view(rig.input).unwrap().latency_rows[0];
         assert_eq!(row.other_bus_id, rig.out);
         // The other mixed pair connects too, and carries no hint.
@@ -2657,7 +2696,7 @@ mod tests {
         let said = rig.app.status_message.clone().unwrap();
         assert_eq!(
             said,
-            "No signal back on loop: Input 1: check the cable and the device's level"
+            "No signal back on loop: Input 1: 5 of 5 pings unanswered; check the cable"
         );
         assert_eq!(rig.input_bus().latency_base_frames, 99, "the base is kept");
         assert_eq!(rig.input_bus().latency_measured_for, None);
