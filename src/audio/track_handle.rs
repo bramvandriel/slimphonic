@@ -796,6 +796,12 @@ impl TrackHandle {
         self.staged_routes.lock_ignore_poison().to_master
     }
 
+    /// Stages the Input Bus this Output Bus returns to through the hardware; it reaches the
+    /// audio thread with the next `commit_routes`.
+    pub fn set_returns_to(&self, input_bus: Option<u64>) {
+        self.staged_routes.lock_ignore_poison().returns_to = input_bus;
+    }
+
     /// Stages the direct-to-master connection's 0..100 gain.
     pub fn set_master_gain(&self, v: f32) {
         self.staged_routes.lock_ignore_poison().master_gain = v;

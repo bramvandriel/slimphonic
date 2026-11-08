@@ -436,3 +436,19 @@ fn a_midi_ping_queues_a_note_on_and_off() {
     assert_eq!(ping.started_frames()[0], Some(100));
     assert_eq!(ping.sent_ns()[0], Some(on));
 }
+
+#[test]
+fn a_ping_no_slot_had_a_buffer_for_is_not_stamped_as_sent() {
+    use crate::hardware_latency::{click, PingKind, PingPlan};
+    // The Bus names slots 8 and 9; the backend carries 3 and 4 only.
+    let bus = output_bus(2, 100.0, [Some(8), Some(9)]);
+    let harness = MixHarness::new(vec![bus.clone()]);
+    let mut plan = PingPlan::new(PingKind::Audio, 300, 48_000);
+    plan.at_frames[1] = 100_000;
+    plan.at_frames[2] = 100_001;
+    let ping = Arc::new(Ping::new(plan, click(48_000)));
+    bus.set_ping(Some(ping.clone()));
+    render_ping_block(&harness, 256, 5_000_000_000);
+    assert_eq!(ping.started_frames()[0], None, "nothing was written");
+    assert_eq!(ping.sent_ns()[0], None, "so nothing was sent");
+}

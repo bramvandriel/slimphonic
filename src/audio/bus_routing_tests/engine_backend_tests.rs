@@ -541,3 +541,20 @@ fn the_fakes_extra_outputs_outlive_the_stream_that_set_them() {
     driver.pump(64);
     assert!(driver.extra_output(7).is_some(), "slot 7 is still carried");
 }
+
+#[test]
+fn extra_outputs_survive_a_backend_switch() {
+    use crate::audio_backend::ExtraOutput;
+    let (mut engine, driver) = fake_engine((44_100, 96_000));
+    let outputs = vec![ExtraOutput {
+        slot: 7,
+        name: "Out".to_string(),
+        links: Vec::new(),
+    }];
+    engine.set_extra_outputs(&outputs).unwrap();
+    // The next stream is another backend's (cpal to JACK): it starts with none.
+    driver.forget_extra_outputs();
+    assert!(driver.extra_outputs().is_empty());
+    engine.retry_backend().unwrap();
+    assert_eq!(driver.extra_outputs(), outputs, "the engine asked again");
+}

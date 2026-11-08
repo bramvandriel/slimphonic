@@ -94,18 +94,21 @@ pub(super) fn play_ping(
                 if lo >= hi {
                     continue;
                 }
+                let mut written = false;
                 for slot in out.slots.iter().flatten() {
                     let Some(samples) = hw.extra_outputs.slot_mut(*slot) else {
                         continue;
                     };
+                    written = true;
                     for frame in lo..hi {
                         if let Some(sample) = samples.get_mut((frame - first) as usize) {
                             *sample += ping.click[(frame - at) as usize];
                         }
                     }
                 }
-                // A ping that began before this block was written in part: not stamped.
-                if lo == at {
+                // A ping that began before this block was written in part, and one no slot
+                // had a buffer for was never sent: neither is stamped.
+                if lo == at && written {
                     stamp_ping(
                         ping,
                         i,

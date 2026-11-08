@@ -597,3 +597,75 @@ fn a_stream_rebuild_publishes_its_worker_context_to_the_global_pool() {
         "the rebuild published the new stream's context"
     );
 }
+
+/// The recovered block is silence on the main pair; the extra outputs must not keep what the
+/// tracks summed into them before the panic (JACK plays them).
+#[test]
+fn a_panicked_block_leaves_the_extra_outputs_silent() {
+    use crate::audio_backend::ExtraOutput;
+    let (mut engine, driver) = {
+        let (backend, driver) = crate::audio_backend::fake::FakeBackend::new((48_000, 48_000));
+        let engine = AudioEngine::with_backend(Box::new(backend)).expect("the fake device opens");
+        (engine, driver)
+    };
+    engine
+        .set_extra_outputs(&[ExtraOutput {
+            slot: 7,
+            name: "Out".to_string(),
+            links: Vec::new(),
+        }])
+        .unwrap();
+    let source = engine.add_track(1);
+    source.set_instrument(Some(Box::new(ConstantInstrument)));
+    source.set_output_gain(100.0);
+    source.set_routes_to_master(false);
+    let output = engine.add_track(2);
+    output.set_output_gain(100.0);
+    output.set_routes_to_master(false);
+    output.set_hardware_out(Some(HardwareOut {
+        slots: [Some(7), None],
+    }));
+    source.set_route_targets(vec![(output.clone(), 100.0)]);
+    // Master's chain runs after the Bus has written its port: a panic there is late.
+    struct PanicOnceEffect(bool);
+    impl crate::effects::Effect for PanicOnceEffect {
+        fn process(&mut self, _buffer: &mut [f32], _channels: usize, _sample_rate: u32) {
+            if !std::mem::replace(&mut self.0, true) {
+                panic!("simulated master plugin crash");
+            }
+        }
+        fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+            self
+        }
+    }
+    engine.master_effects.edit(|slots| {
+        slots.push(crate::effects::EffectSlot::new(
+            "Panics".to_string(),
+            crate::plugin_source::PluginSource::Ladspa {
+                path: std::path::PathBuf::new(),
+                index: 0,
+            },
+            Vec::new(),
+            Box::new(PanicOnceEffect(false)),
+            None,
+        ))
+    });
+    engine.commit_routes();
+    assert!(driver.pump(256), "the block with the panic");
+    let panicked = engine
+        .dropouts()
+        .snapshot()
+        .iter()
+        .find(|(name, _)| *name == "panicked_blocks")
+        .map(|(_, v)| *v);
+    assert_eq!(panicked, Some(1), "the setup panicked");
+    assert!(
+        driver.extra_output(7).unwrap().iter().all(|&s| s == 0.0),
+        "the port holds nothing of the failed block"
+    );
+    assert!(driver.pump(256));
+    assert!(
+        driver.extra_output(7).unwrap().iter().any(|&s| s != 0.0),
+        "the next block sends again"
+    );
+}

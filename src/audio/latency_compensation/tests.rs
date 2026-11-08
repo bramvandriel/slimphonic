@@ -80,3 +80,31 @@ fn zero_latency_everywhere_needs_no_compensation() {
         vec![0, 0, 0]
     );
 }
+
+#[test]
+fn an_output_bus_with_a_return_is_not_a_master_sink() {
+    // 0: source (30) -> 1: Output Bus; 1 returns to 2: Input Bus (round trip 100 as its own
+    // latency); 3: dry track straight to Master.
+    let own = vec![30, 0, 100, 0];
+    let out_edges: Vec<Vec<usize>> = vec![vec![1], vec![], vec![], vec![]];
+    let to_master = [false, false, true, true];
+    let order = [0, 1, 2, 3];
+    let paired = compute_latency_compensation_with_returns(
+        &own,
+        &order,
+        &out_edges,
+        &to_master,
+        &[None, Some(2), None, None],
+    );
+    assert_eq!(
+        paired[1], 0,
+        "the only source of the Input Bus is not held back"
+    );
+    assert_eq!(
+        paired[3], 130,
+        "the dry track waits for the send and the return"
+    );
+    // Without the rope the Output Bus is a sink aligned to Master (a monitor out).
+    let unpaired = compute_latency_compensation(&own, &order, &out_edges, &to_master);
+    assert_eq!(unpaired[1], 70);
+}

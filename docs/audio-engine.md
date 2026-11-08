@@ -204,8 +204,17 @@ above zero, `sync_midi_inputs`) and pushes each note, controller and pitch bend,
 `callback_ns + output_latency_ns + offset` (never early); expressions have no 3-byte form and are dropped. An
 **Input Bus** is a Bus with an `AudioInputBinding` (`Track::accepts_audio_input`): the existing input stage
 monitors the port through the chain and fader. The GUI publishes all of it in `sync_hardware_buses` (once a
-frame, when any Bus's hardware changed): the extra-output list to the stream (`Err("needs JACK")` on cpal), a
-`NoteSender` per MIDI Output Bus.
+frame, when any Bus's hardware changed): the extra-output list to the stream (`Err("needs JACK")` on cpal; the
+engine keeps the list and asks every stream it opens afterwards, so a switch to JACK carries it), a
+`NoteSender` per MIDI Output Bus (Stop releases what each holds, `release_midi_output_buses`).
+
+An Output Bus whose hardware returns into an Input Bus (the rope, `Track::returns_from` on the Input Bus) is a
+**latency-only edge**: `GraphRoutes::returns_to` (staged by `publish_returns` beside the Master edge) gives
+`compute_latency_compensation_into` an edge Output Bus to Input Bus that never joins `out_edges` or the audio
+sum. The Output Bus is then delayed to the Input Bus's latest source instead of to Master, and the Input Bus's
+effective latency is the send's plus the round trip (`return_latency`) plus its own chain, so a dry track to Master
+waits for the return. An Output Bus without a rope is a sink aligned to Master (a monitor out). A panicked block
+zeroes the extra-output buffers as it silences the main pair.
 
 A latency measurement's **ping** (`TrackHandle::ping`, a `Published<Option<Arc<Ping>>>`) is five frames of the
 output frame clock (`HardwareBlock::first_frame`) chosen by the GUI. `track_mix` hands a track that has one to
@@ -213,7 +222,7 @@ output frame clock (`HardwareBlock::first_frame`) chosen by the GUI. `track_mix`
 pings for as long as one is published: an Audio Bus adds the preallocated click into its slots at the ping's
 offset (one loop over the click, nothing scanned), a MIDI Bus pushes a note-on due at that frame and a note-off
 50 ms later. Each ping that starts whole stamps the frame and the heard time on the `Ping` (atomics), which the GUI
-reads; a ping that began in an earlier block than the engine saw it is not stamped.
+reads; a ping that began in an earlier block than the engine saw it, or that no slot had a buffer for, is not stamped.
 
 ## The clip player (`audio/clip_player.rs`)
 

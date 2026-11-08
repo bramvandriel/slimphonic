@@ -14,6 +14,24 @@ pub(super) fn compute_latency_compensation(
     out_edges: &[Vec<usize>],
     to_master: &[bool],
 ) -> Vec<u32> {
+    compute_latency_compensation_with_returns(
+        own_latency,
+        order,
+        out_edges,
+        to_master,
+        &vec![None; own_latency.len()],
+    )
+}
+
+/// `compute_latency_compensation` with the Output Buses' latency-only edges.
+#[cfg(test)]
+pub(super) fn compute_latency_compensation_with_returns(
+    own_latency: &[u32],
+    order: &[usize],
+    out_edges: &[Vec<usize>],
+    to_master: &[bool],
+    returns_to: &[Option<usize>],
+) -> Vec<u32> {
     let n = own_latency.len();
     let mut incoming_max_latency = vec![0u32; n];
     let mut effective_latency = vec![0u32; n];
@@ -24,6 +42,7 @@ pub(super) fn compute_latency_compensation(
         order,
         out_edges,
         to_master,
+        returns_to,
         &mut incoming_max_latency,
         &mut effective_latency,
         &mut compensation,
@@ -45,6 +64,11 @@ pub(super) fn compute_latency_compensation(
 /// tracks with different input latencies, or a track *and* master, is
 /// aligned for the latest of its destinations only (a known limitation).
 ///
+/// `returns_to[i]` is the Input Bus an Output Bus returns to through the
+/// hardware: a latency-only edge. It lines the Output Bus up with the other
+/// sources of that Input Bus (whose own latency holds the round trip) and
+/// never carries audio, so an Output Bus with a return is not a Master sink.
+///
 /// `wait_for(track, incoming_max_latency, effective_latency_so_far)` says how
 /// long a track's input has to wait for the sidechain sources of its
 /// effects (they come before it in `order`); the answer is kept in
@@ -55,6 +79,7 @@ pub(super) fn compute_latency_compensation_into(
     order: &[usize],
     out_edges: &[Vec<usize>],
     to_master: &[bool],
+    returns_to: &[Option<usize>],
     incoming_max_latency: &mut [u32],
     effective_latency: &mut [u32],
     compensation: &mut [u32],
@@ -72,7 +97,7 @@ pub(super) fn compute_latency_compensation_into(
         effective_latency[i] = own_latency[i]
             .saturating_add(incoming_max_latency[i])
             .saturating_add(sidechain_wait[i]);
-        for &j in &out_edges[i] {
+        for &j in out_edges[i].iter().chain(&returns_to[i]) {
             incoming_max_latency[j] = incoming_max_latency[j].max(effective_latency[i]);
         }
     }
@@ -80,6 +105,7 @@ pub(super) fn compute_latency_compensation_into(
     for (i, edges) in out_edges.iter().enumerate().take(compensation.len()) {
         compensation[i] = edges
             .iter()
+            .chain(&returns_to[i])
             .map(|&j| incoming_max_latency[j].saturating_sub(effective_latency[i]))
             .max()
             .unwrap_or(0);
@@ -89,7 +115,7 @@ pub(super) fn compute_latency_compensation_into(
         }
     }
     for (i, edges) in out_edges.iter().enumerate().take(compensation.len()) {
-        if edges.is_empty() {
+        if edges.is_empty() && returns_to[i].is_none() {
             compensation[i] = master_arrival.saturating_sub(effective_latency[i]);
         }
     }

@@ -260,6 +260,9 @@ impl SlimphonicApp {
         if let Some(audio) = &self.audio {
             audio.panic();
         }
+        // The panic resets the real instruments, so a roped note's off never enters a Bus's
+        // log: the Bus lets go of what its port holds.
+        self.release_midi_output_buses();
     }
 
     /// Stops with the playhead on `beat`. Stop hard-resets every

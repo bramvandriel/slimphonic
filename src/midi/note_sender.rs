@@ -149,11 +149,23 @@ impl NoteSender {
     /// A sender that connects to nothing, for a test that needs a MIDI Output Bus running.
     #[cfg(test)]
     pub(crate) fn idle_for_test(queue: Arc<NoteOutQueue>) -> Self {
-        struct NullSink;
-        impl MidiSink for NullSink {
-            fn send(&mut self, _bytes: &[u8]) {}
+        Self::recording_for_test(queue).0
+    }
+
+    /// `idle_for_test`'s sender with the bytes it sends kept.
+    #[cfg(test)]
+    pub(crate) fn recording_for_test(
+        queue: Arc<NoteOutQueue>,
+    ) -> (Self, Arc<std::sync::Mutex<Vec<Vec<u8>>>>) {
+        struct Recording(Arc<std::sync::Mutex<Vec<Vec<u8>>>>);
+        impl MidiSink for Recording {
+            fn send(&mut self, bytes: &[u8]) {
+                self.0.lock().unwrap().push(bytes.to_vec());
+            }
         }
-        Self::with_sink(NullSink, queue).expect("a thread")
+        let sent = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let sender = Self::with_sink(Recording(sent.clone()), queue).expect("a thread");
+        (sender, sent)
     }
 
     fn with_sink(

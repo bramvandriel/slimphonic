@@ -866,12 +866,28 @@ impl SlimphonicApp {
                 })
             })
             .collect();
-        for bus in silent.difference(&self.hardware_buses.silent_midi) {
-            if let Some(run) = self.hardware_buses.midi_runs.get(bus) {
-                run.sender.release_held();
-            }
-        }
+        let newly: Vec<u64> = silent
+            .difference(&self.hardware_buses.silent_midi)
+            .copied()
+            .collect();
+        self.release_midi_output_buses_of(&newly);
         self.hardware_buses.silent_midi = silent;
+    }
+
+    /// Every MIDI Output Bus lets go of the notes its port holds (Stop and panic).
+    pub(crate) fn release_midi_output_buses(&self) {
+        for run in self.hardware_buses.midi_runs.values() {
+            run.sender.release_held();
+        }
+    }
+
+    fn release_midi_output_buses_of(&self, buses: &[u64]) {
+        for run in buses
+            .iter()
+            .filter_map(|bus| self.hardware_buses.midi_runs.get(bus))
+        {
+            run.sender.release_held();
+        }
     }
 
     /// The Input Bus silenced while its pair is measured.
@@ -1268,6 +1284,21 @@ impl SlimphonicApp {
                 0
             };
             track.track.set_return_latency(frames);
+        }
+        // The Output Bus is aligned to the Input Bus it returns to, not to Master (a latency-only
+        // edge the engine reads with the next graph).
+        let ropes: Vec<(u64, u64)> = self
+            .returns_picture()
+            .into_iter()
+            .filter(|&(_, _, _, plays_takes)| !plays_takes)
+            .map(|(input, from, _, _)| (from, input))
+            .collect();
+        for track in &self.tracks {
+            let rope = ropes.iter().find(|(from, _)| *from == track.id);
+            track.track.set_returns_to(rope.map(|&(_, input)| input));
+        }
+        if let Some(audio) = self.audio.as_ref() {
+            audio.commit_routes();
         }
         self.hardware_buses.returns = self.returns_picture();
     }
@@ -2414,6 +2445,38 @@ mod tests {
             app.hardware_picture(),
             before,
             "a name is part of the picture"
+        );
+    }
+
+    #[test]
+    fn stop_releases_the_notes_a_midi_output_bus_holds() {
+        let mut rig = Loopback::build(Some(700), Signal::Midi, Signal::Audio);
+        let queue = Arc::new(NoteOutQueue::new());
+        let (sender, sent) = NoteSender::recording_for_test(queue.clone());
+        let run = rig.app.hardware_buses.midi_runs.get_mut(&rig.out).unwrap();
+        run.sender = sender;
+        run.queue = queue.clone();
+        queue.push(
+            0,
+            crate::midi::note_sender::NoteMessage::NoteOn {
+                channel: 0,
+                key: 60,
+                velocity: 100,
+            },
+        );
+        let wait_for = |count: usize| {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+            while sent.lock().unwrap().len() < count && std::time::Instant::now() < deadline {
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+            sent.lock().unwrap().clone()
+        };
+        assert_eq!(wait_for(1), vec![vec![0x90, 60, 100]], "the note sounds");
+        rig.app.stop_all();
+        assert_eq!(
+            wait_for(2),
+            vec![vec![0x90, 60, 100], vec![0x80, 60, 0]],
+            "Stop ends the note on the hardware"
         );
     }
 }

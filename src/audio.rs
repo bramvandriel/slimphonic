@@ -137,6 +137,9 @@ impl WorkerPriority {
 pub struct AudioEngine {
     /// The platform audio API (`audio_backend`) every stream opens on.
     backend: Box<dyn AudioBackend>,
+    /// The hardware outputs last asked for, asked of every stream the engine opens after
+    /// (a stream of another backend starts with none).
+    extra_outputs: Vec<crate::audio_backend::ExtraOutput>,
     /// `None` only while `set_sample_rate` re-activates the plugins, or
     /// after a failed rebuild.
     stream: Option<Box<dyn AudioStream>>,
@@ -509,6 +512,7 @@ impl AudioEngine {
         let shared = Arc::new(shared);
         let mut engine = Self {
             backend,
+            extra_outputs: Vec::new(),
             stream: None,
             sample_rate: target_rate,
             plugin_rate: target_rate,
@@ -586,6 +590,7 @@ impl AudioEngine {
         &mut self,
         outputs: &[crate::audio_backend::ExtraOutput],
     ) -> Result<(), String> {
+        self.extra_outputs = outputs.to_vec();
         match self.stream.as_mut() {
             Some(stream) => stream.set_extra_outputs(outputs),
             None => Err("no audio stream".to_string()),
@@ -863,6 +868,10 @@ impl AudioEngine {
         if format.sample_rate != self.plugin_rate {
             self.reactivate_plugins(format.sample_rate);
             self.set_oversampling_factor(default_oversampling_factor(format.sample_rate));
+        }
+        // A backend that has none (cpal) refuses; the list stays for the next stream.
+        if !self.extra_outputs.is_empty() {
+            let _ = stream.set_extra_outputs(&self.extra_outputs);
         }
         stream.start()?;
         crate::clap_host::publish_worker_context(stream.worker_context());
@@ -1448,6 +1457,13 @@ impl Process for EngineProcess {
         // Counted, not printed: this is the audio thread (the GUI reports
         // `DropoutCounters`).
         DropoutCounters::add(&shared.dropouts.panicked_blocks, panicked);
+        if panicked > 0 {
+            // A recovered block is silence on the main pair; the extra outputs held whatever
+            // the tracks had summed before the panic.
+            for buffer in hardware.extra_outputs.iter_mut() {
+                buffer.samples.fill(0.0);
+            }
+        }
         if let (Some(log), Some(start)) = (&shared.cost_log, process_start) {
             if scratch.cost.seen > 0 && !shared.render.is_active() {
                 let wall_ns = start.elapsed().as_nanos() as u64;

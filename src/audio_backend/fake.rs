@@ -387,6 +387,13 @@ impl FakeDriver {
         Some(block.clone())
     }
 
+    /// Drops the extra outputs, as opening a stream on another backend (cpal to JACK) does.
+    pub fn forget_extra_outputs(&self) {
+        let mut device = self.device.lock_ignore_poison();
+        device.extra_outputs.clear();
+        device.extra_blocks.clear();
+    }
+
     /// The extra outputs the engine last asked for.
     pub fn extra_outputs(&self) -> Vec<ExtraOutput> {
         self.device.lock_ignore_poison().extra_outputs.clone()

@@ -218,6 +218,8 @@ pub(super) struct RoutingScratch {
     pub(super) out_gains: Vec<Vec<f32>>,
     pub(super) direct_to_master: Vec<bool>,
     pub(super) direct_to_master_gain: Vec<f32>,
+    /// Latency-only edges: the Input Bus (index) an Output Bus returns to.
+    pub(super) returns_to: Vec<Option<usize>>,
     /// Ordering-only edges from a sidechain source to its consumer; never
     /// merged into `out_edges` (those carry audio).
     pub(super) sidechain_order_edges: Vec<Vec<usize>>,
@@ -308,6 +310,7 @@ impl RoutingScratch {
                 .collect(),
             direct_to_master: Vec::with_capacity(tracks),
             direct_to_master_gain: Vec::with_capacity(tracks),
+            returns_to: Vec::with_capacity(tracks),
             sidechain_order_edges: per_track(ROUTING_EDGES_RESERVED),
             combined_edges: per_track(ROUTING_EDGES_RESERVED * 2),
             in_degree: Vec::with_capacity(tracks),
@@ -366,6 +369,7 @@ impl RoutingScratch {
         self.pos.resize(n, 0);
         self.direct_to_master.resize(n, false);
         self.direct_to_master_gain.resize(n, 0.0);
+        self.returns_to.resize(n, None);
         self.own_latency.resize(n, 0);
         self.in_degree.resize(n, 0);
         self.in_degree.fill(0);

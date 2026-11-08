@@ -22,6 +22,8 @@ pub(super) struct StagedRoutes {
     pub(super) to_master: bool,
     /// Gain (0..100) on the direct-to-master connection.
     pub(super) master_gain: f32,
+    /// The Input Bus an Output Bus returns to through the hardware (latency only).
+    pub(super) returns_to: Option<u64>,
 }
 
 impl Default for StagedRoutes {
@@ -31,6 +33,7 @@ impl Default for StagedRoutes {
             to_tracks: Vec::new(),
             to_master: true,
             master_gain: 100.0,
+            returns_to: None,
         }
     }
 }
@@ -42,6 +45,9 @@ pub struct GraphRoutes {
     pub to_tracks: Vec<(usize, f32)>,
     /// The direct-to-master connection's 0..100 gain, if there is one.
     pub to_master: Option<f32>,
+    /// The Input Bus (by id) this Output Bus returns to through the hardware: an edge for
+    /// plugin-delay compensation only, never for audio.
+    pub returns_to: Option<u64>,
 }
 
 /// The track list, in mixer order, and `routes[i]` for `tracks[i]`.
@@ -71,6 +77,7 @@ impl TrackGraph {
                         .filter_map(|(target, gain)| index_of(target).map(|j| (j, *gain)))
                         .collect(),
                     to_master: staged.to_master.then_some(staged.master_gain),
+                    returns_to: staged.returns_to,
                 }
             })
             .collect();

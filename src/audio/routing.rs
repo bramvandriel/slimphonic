@@ -25,6 +25,7 @@ pub(super) fn plan_routing(
         out_gains,
         direct_to_master,
         direct_to_master_gain,
+        returns_to,
         sidechain_order_edges,
         combined_edges,
         in_edges,
@@ -55,6 +56,9 @@ pub(super) fn plan_routing(
         }
         direct_to_master[i] = track_routes.to_master.is_some();
         direct_to_master_gain[i] = track_routes.to_master.unwrap_or(0.0) / 100.0;
+        returns_to[i] = track_routes
+            .returns_to
+            .and_then(|id| tracks.iter().position(|t| t.id() == id));
     }
 
     // A sidechain tap needs the same "source before consumer" ordering
@@ -70,6 +74,8 @@ pub(super) fn plan_routing(
     for i in 0..n {
         combined_edges[i].extend_from_slice(&out_edges[i]);
         combined_edges[i].extend_from_slice(&sidechain_order_edges[i]);
+        // The Output Bus renders before the Input Bus whose latency it is aligned to.
+        combined_edges[i].extend(returns_to[i]);
     }
 
     // Kahn's algorithm; anything left in a routing cycle is processed
@@ -137,6 +143,7 @@ pub(super) fn plan_routing(
         order,
         out_edges,
         direct_to_master,
+        returns_to,
         incoming_max_latency,
         effective_latency,
         compensation,

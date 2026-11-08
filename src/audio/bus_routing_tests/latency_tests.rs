@@ -192,3 +192,57 @@ fn the_applied_latency_delays_the_dry_path_to_master() {
     assert_eq!(arrival(3, 64), vec![64], "the dry path waits");
     assert_eq!(arrival(2, 64), vec![0], "the return is the late path");
 }
+
+/// A measured pair: track T through an Output Bus to the hardware, which returns into an Input
+/// Bus counting the round trip (64 frames) as its own latency, and a dry track D to Master.
+/// The Output Bus is aligned to the Input Bus it returns to, not to Master: the sound reaches
+/// the port when it is made (T has 32 frames of plugin latency), and D waits for the return.
+#[test]
+fn the_return_of_a_measured_pair_is_aligned_with_the_dry_path() {
+    use crate::audio_backend::ExtraOutputs;
+    let arrival = |audible: u64| {
+        let source = impulse_track(1, 32);
+        let output = TrackHandle::new(2);
+        output.set_output_gain(100.0);
+        output.set_pan(50.0);
+        output.set_routes_to_master(false);
+        output.set_hardware_out(Some(HardwareOut {
+            slots: [Some(3), None],
+        }));
+        source.set_route_targets(vec![(output.clone(), 100.0)]);
+        source.set_routes_to_master(false);
+        let input = TrackHandle::new(3);
+        input.set_output_gain(100.0);
+        input.set_pan(50.0);
+        input.set_return_latency(64);
+        output.set_returns_to(Some(input.id()));
+        let dry = impulse_track(4, 0);
+        for t in [&source, &dry] {
+            t.set_muted(t.id() != audible);
+        }
+        let harness = MixHarness::new(vec![source, output, input, dry]);
+        let mut port = vec![0.0f32; 256];
+        let mut extra = ExtraOutputs::empty();
+        assert!(extra.push(3, &mut port));
+        let mut hardware = HardwareBlock {
+            extra_outputs: extra,
+            heard_ns: 0,
+            first_frame: 0,
+        };
+        let mut scratch = BlockScratch::new(256);
+        let mut master = vec![0.0f32; 512];
+        harness.mix_with_hardware(&mut master, &mut scratch, &mut hardware);
+        let at_port = port.iter().position(|&s| s != 0.0);
+        (at_port, impulse_frames(&master))
+    };
+    assert_eq!(
+        arrival(1).0,
+        Some(32),
+        "the port hears T at T's own latency"
+    );
+    assert_eq!(
+        arrival(4).1,
+        vec![96],
+        "the dry track waits for the send and the return"
+    );
+}
