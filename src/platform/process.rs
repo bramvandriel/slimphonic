@@ -64,16 +64,19 @@ pub(crate) fn exit_signal(_status: &ExitStatus) -> Option<i32> {
     None
 }
 
-/// The binary to re-execute. `/proc/self/exe` stays runnable after a rebuild has replaced
-/// the file on disk (`current_exe()` then names "<path> (deleted)", and the spawn fails
-/// with ENOENT: seen live while the app ran from a checkout being rebuilt).
+/// The binary to re-execute: the real path of `/proc/self/exe`, so the child's process name
+/// is `slimphonic` and not `exe` (the kernel names a process after the path it was started
+/// with; `pkill -x slimphonic` must find both). After a rebuild has replaced the file on disk
+/// the link reads "<path> (deleted)" and the spawn would fail with ENOENT (seen live while
+/// the app ran from a checkout being rebuilt), so the link itself is the fallback then.
 #[cfg(target_os = "linux")]
 pub(crate) fn own_executable() -> std::io::Result<PathBuf> {
     let proc_exe = std::path::Path::new("/proc/self/exe");
-    if proc_exe.exists() {
-        return Ok(proc_exe.to_path_buf());
+    match std::fs::read_link(proc_exe) {
+        Ok(real) if real.is_file() && !real.to_string_lossy().ends_with(" (deleted)") => Ok(real),
+        Ok(_) => Ok(proc_exe.to_path_buf()),
+        Err(_) => std::env::current_exe(),
     }
-    std::env::current_exe()
 }
 
 /// A running executable file cannot be replaced on Windows, so `current_exe` stays valid.
@@ -136,19 +139,20 @@ mod tests {
     }
 
     #[test]
+    fn own_executable_is_the_real_path_not_the_proc_link() {
+        let exe = own_executable().unwrap();
+        assert_ne!(exe, std::path::Path::new("/proc/self/exe"));
+        assert!(exe.is_file());
+        assert_eq!(exe, std::env::current_exe().unwrap());
+    }
+
+    #[test]
     fn is_alive_needs_the_start_time() {
         let start = own_start_time();
         assert!(start > 0);
         assert!(is_alive_since(std::process::id(), start));
         assert!(!is_alive_since(std::process::id(), start + 1));
         assert!(!is_alive_since(u32::MAX - 1, start));
-    }
-
-    #[test]
-    fn own_executable_exists() {
-        let exe = own_executable().unwrap();
-        assert_eq!(exe, std::path::Path::new("/proc/self/exe"));
-        assert!(std::fs::metadata(&exe).is_ok());
     }
 
     #[test]
