@@ -1080,13 +1080,13 @@ impl SlimphonicApp {
         plugin: &AnyPluginInfo,
         at: Option<usize>,
     ) -> Option<u64> {
-        if self
+        if let Some(reason) = self
             .tracks
             .iter()
-            .any(|t| std::ptr::eq(&t.track.effects, chain) && t.sends_to_hardware())
+            .find(|t| std::ptr::eq(&t.track.effects, chain))
+            .and_then(|t| t.no_effects_reason())
         {
-            self.status_message =
-                Some(crate::app_bus_hardware::OUTPUT_BUS_TAKES_NO_EFFECTS.to_string());
+            self.status_message = Some(reason.to_string());
             return None;
         }
         let checkpoint = self.snapshot_tracks();

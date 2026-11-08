@@ -862,9 +862,9 @@ impl SlimphonicApp {
                 .and_then(|i| self.tracks.get(i))
                 .map(|c| ChainOwner::Track(c.track.clone()))
         };
-        let shown_output_bus = shown_track
+        let shown_no_effects = shown_track
             .and_then(|i| self.tracks.get(i))
-            .is_some_and(|t| t.sends_to_hardware());
+            .and_then(|t| t.no_effects_reason());
         let master_chain = self.audio.as_ref().map(|a| a.master_effects.clone());
         let shown_chain_id = if shown_master {
             Some(crate::EffectChainId::Master)
@@ -1095,8 +1095,8 @@ impl SlimphonicApp {
                             ui.weak("No audio device — effects unavailable.");
                         }
                     },
-                    Some(ChainOwner::Track(_)) if shown_output_bus => {
-                        ui.weak(crate::app_bus_hardware::OUTPUT_BUS_TAKES_NO_EFFECTS);
+                    Some(ChainOwner::Track(_)) if shown_no_effects.is_some() => {
+                        ui.weak(shown_no_effects.unwrap_or_default());
                     }
                     Some(ChainOwner::Track(track)) => {
                         edits = draw_effect_chain_ui(

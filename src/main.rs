@@ -1039,7 +1039,7 @@ impl Track {
     /// them): an Instrument track, or a Recording track with a bound
     /// input. A Bus's incoming edges carry gains instead.
     pub(crate) fn shows_input_knobs(&self) -> bool {
-        self.kind == TrackKind::Instrument
+        (self.kind == TrackKind::Instrument && !self.is_midi_bus_child())
             || (self.accepts_audio_input() && self.audio_input.is_some())
     }
 

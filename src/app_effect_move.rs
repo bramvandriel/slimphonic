@@ -77,7 +77,7 @@ impl SlimphonicApp {
     }
 
     /// Why chain `id` cannot be edited by a drop, said in the status bar.
-    fn refuse_effect_edit(&mut self, id: EffectChainId) -> bool {
+    pub(crate) fn refuse_effect_edit(&mut self, id: EffectChainId) -> bool {
         let EffectChainId::Track(track) = id else {
             return false;
         };
@@ -88,9 +88,8 @@ impl SlimphonicApp {
             self.status_message = Some(format!("{} takes no effects.", t.name));
             return true;
         }
-        if t.sends_to_hardware() {
-            self.status_message =
-                Some(crate::app_bus_hardware::OUTPUT_BUS_TAKES_NO_EFFECTS.to_string());
+        if let Some(reason) = t.no_effects_reason() {
+            self.status_message = Some(reason.to_string());
             return true;
         }
         if t.is_frozen_with_effects() {

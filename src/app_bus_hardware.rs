@@ -27,6 +27,11 @@ fn foreign_inputs_text(cut: usize, bus: &str) -> String {
 /// Said in the Filters & Effects pane and when an effect is dropped on an Output Bus.
 pub(crate) const OUTPUT_BUS_TAKES_NO_EFFECTS: &str = "An Output Bus sends straight to its port";
 
+/// Said for a MIDI track under a hardware Bus: its notes never become audio, so an effect
+/// would hear nothing.
+pub(crate) const MIDI_CHILD_TAKES_NO_EFFECTS: &str =
+    "A MIDI track under a hardware Bus carries notes only, no audio";
+
 /// How long a port listing is reused, and how often a device coming or going is looked for,
 /// in seconds of `ui_time`.
 const PORT_LIST_LIFETIME: f64 = 2.0;
@@ -372,6 +377,23 @@ impl Track {
     /// keys are the notes sent to the Bus's port, so it takes MIDI clips with no instrument.
     pub(crate) fn is_send_track(&self) -> bool {
         matches!(self.bus_child, Some(BusChild::Send { .. }))
+    }
+
+    /// A send track, or the MIDI take track of a MIDI Input Bus: notes only, never audio, so
+    /// it has no input knobs and no effect chain.
+    pub(crate) fn is_midi_bus_child(&self) -> bool {
+        self.bus_child.is_some() && self.kind == TrackKind::Instrument
+    }
+
+    /// Why this track's chain takes no effects, if it takes none.
+    pub(crate) fn no_effects_reason(&self) -> Option<&'static str> {
+        if self.sends_to_hardware() {
+            Some(OUTPUT_BUS_TAKES_NO_EFFECTS)
+        } else if self.is_midi_bus_child() {
+            Some(MIDI_CHILD_TAKES_NO_EFFECTS)
+        } else {
+            None
+        }
     }
 
     /// Whether a MIDI clip may be placed here with an empty instrument slot: a send track's
@@ -1341,9 +1363,10 @@ impl SlimphonicApp {
     }
 
     /// Hardware Bus `bus_id`'s child track, made if the Bus has none, linked right below the
-    /// Bus, as one undo step. An Input Bus gets its take track "<Bus> take" (muted, bound to
-    /// the Bus's port or claiming it); a MIDI Output Bus its send track "<Bus> send"
-    /// (unmuted, routed into the Bus). `None` when the Bus holds no child.
+    /// Bus, as one undo step. An audio Input Bus gets its take track "Take" (muted, bound to
+    /// the Bus's port), a MIDI Input Bus "MIDI" (muted, claiming it); a MIDI Output Bus its
+    /// send track "MIDI" (unmuted, routed into the Bus). Names are made unique. `None` when
+    /// the Bus holds no child.
     pub(crate) fn ensure_child_track(&mut self, bus_id: u64) -> Option<u64> {
         let bus = self.tracks.iter().find(|t| t.id == bus_id)?;
         let kind = bus.child_track_kind()?;
@@ -1359,9 +1382,14 @@ impl SlimphonicApp {
             .rposition(|t| subtree.contains(t))
             .map_or(order.len(), |last| last + 1);
         order.insert(at, id);
-        let base = format!("{} {}", bus.name, if send { "send" } else { "take" });
+        // "Take", the word every DAW uses for a recorded pass; a notes-only child is "MIDI".
+        let base = if kind == TrackKind::Instrument {
+            "MIDI"
+        } else {
+            "Take"
+        };
         self.as_one_undo_step(|app| {
-            let name = app.unique_instrument_name(&base);
+            let name = app.unique_instrument_name(base);
             let idx = app.add_track_unpublished(name, id);
             let track = &mut app.tracks[idx];
             track.kind = kind;
@@ -2508,6 +2536,11 @@ mod tests {
         let take = app.ensure_child_track(input).expect("an Input Bus has one");
         let take = app.tracks.iter().position(|t| t.id == take).unwrap();
         assert!(app.tracks[take].muted, "a new take track starts muted");
+        let expected = match app.tracks[take].kind {
+            TrackKind::Recording => "Take",
+            _ => "MIDI",
+        };
+        assert_eq!(app.tracks[take].name, expected);
         assert_eq!(app.tracks[idx].track.return_latency(), 480, "live");
         assert!(app.silenced_outputs().is_empty());
         app.tracks[take].muted = false;
@@ -3116,6 +3149,24 @@ mod tests {
         );
     }
 
+    /// A send track carries notes only: no input knobs, and its chain refuses effects
+    /// with the reason, in the pane and on a drop.
+    #[test]
+    fn a_midi_child_has_no_input_knobs_and_takes_no_effects() {
+        let (mut app, bus) = midi_output_app();
+        let idx = app.child_track_idx(bus).unwrap();
+        let send = &app.tracks[idx];
+        assert!(send.is_midi_bus_child());
+        assert!(!send.shows_input_knobs());
+        assert_eq!(send.no_effects_reason(), Some(MIDI_CHILD_TAKES_NO_EFFECTS));
+        let id = send.id;
+        assert!(app.refuse_effect_edit(crate::EffectChainId::Track(id)));
+        assert_eq!(
+            app.status_message.as_deref(),
+            Some(MIDI_CHILD_TAKES_NO_EFFECTS)
+        );
+    }
+
     #[test]
     fn a_new_kind_or_signal_names_the_bus_over_the_users_name_and_a_port_keeps_it() {
         let (mut app, id) = app_with_bus();
@@ -3252,19 +3303,12 @@ mod tests {
     #[test]
     fn a_midi_output_bus_with_a_port_gets_a_send_track() {
         let (app, bus) = midi_output_app();
-        let bus_name = app
-            .tracks
-            .iter()
-            .find(|t| t.id == bus)
-            .unwrap()
-            .name
-            .clone();
         let send = send_track_of(&app, bus);
         assert!(send.is_send_track() && !send.is_take_track());
         assert_eq!(send.kind, TrackKind::Instrument);
         assert_eq!((send.linked_to, send.parent_id), (Some(bus), Some(bus)));
         assert!(!send.muted);
-        assert_eq!(send.name, format!("{bus_name} send"));
+        assert_eq!(send.name, "MIDI");
         assert_eq!(
             send.route_targets
                 .iter()
