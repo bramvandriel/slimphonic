@@ -575,13 +575,9 @@ pub(crate) struct DragState {
 
 impl DragState {
     pub(crate) fn capture(ctx: &egui::Context, app_drag: Option<AppDrag<'_>>) -> Self {
-        let (ctx_pos, os_hovering, os_dropped_path) = ctx.input(|i| {
-            (
-                i.pointer.hover_pos(),
-                !i.raw.hovered_files.is_empty(),
-                i.raw.dropped_files.first().and_then(|f| f.path.clone()),
-            )
-        });
+        let ctx_pos = ctx.input(|i| i.pointer.hover_pos());
+        let os = super::widgets::OsFileDrop::capture(ctx);
+        let (os_hovering, os_dropped_path) = (os.hovering, os.dropped.into_iter().next());
         let app_local_pos = app_drag.as_ref().and_then(|d| d.local_pos);
         let app_hovering = app_local_pos.is_some();
         let app_drag_resolved = app_drag.as_ref().is_some_and(|d| d.released);

@@ -83,6 +83,7 @@ Paths are relative to `src/`.
 | `ui/widgets/control_widgets.rs` | Widgets bound to one plugin param: choice pills, on/off pills, note selector, drag value. |
 | `ui/widgets/dynamics.rs` | The transfer-curve graph (with its live level dot) and waveform overlay of Gate, Compressor, Limiter; no gain-reduction meter (removed 2026-11-05). |
 | `ui/widgets/envelope_edit.rs` | The fade envelope as a polyline, the one under the pointer and the vertical tension drag; shared by the LFO-macher editor and the Tracks lane's clip fades. |
+| `ui/widgets/file_drop.rs` | `OsFileDrop::capture` and `kind_of`: files dragged in from the OS file manager (hovering, dropped, audio / MIDI / other), read once for the main window, the Drum Kit and the instrument editors. |
 | `ui/widgets/form_row.rs` | `form_row` and `fixed_cell`: a form dialog's `label ... controls` row, the label left in a fixed column, the controls right-aligned in the next (the Export dialog and the Bus window). |
 | `ui/widgets/inline_rename.rs` | `InlineRename`: the one in-place rename field every renamable thing uses. |
 | `ui/widgets/knob.rs` | The hand-drawn knob, and `GlowSlot`, the automation glow beneath any knob: drag, scroll, double-click resets, right-click value box, Shift+right-click menu (type a value, reset, link to the last moved hardware knob; the box alone beside a docked GUI); `KnobSize`, `KnobFormat`, AHDSR cluster. |

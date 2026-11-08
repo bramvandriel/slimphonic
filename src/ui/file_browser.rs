@@ -115,7 +115,7 @@ fn is_supported_plugin_file(path: &Path) -> bool {
 
 /// Whether `path`'s extension is a Standard MIDI File format `midi_file`
 /// (this project's own hand-rolled SMF reader) can load.
-fn is_supported_midi_file(path: &Path) -> bool {
+pub(crate) fn is_supported_midi_file(path: &Path) -> bool {
     matches!(path.extension().and_then(|e| e.to_str()), Some(ext) if ext.eq_ignore_ascii_case("mid") || ext.eq_ignore_ascii_case("midi"))
 }
 

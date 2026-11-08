@@ -390,8 +390,10 @@ fn draw_instrument_window(
                 );
                 super::super::widgets::draw_drag_ghost(ctx, this_local_pos, text);
             }
-            let os_dropped_path =
-                ctx.input(|i| i.raw.dropped_files.first().and_then(|f| f.path.clone()));
+            let os_dropped_path = super::super::widgets::OsFileDrop::capture(ctx)
+                .dropped
+                .into_iter()
+                .next();
             if let Some(path) = os_dropped_path {
                 generic_drag_resolved = Some(path);
             } else if arrived && root_drag_released {
