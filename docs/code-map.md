@@ -9,6 +9,8 @@ comment and its public items. "Area" is the document to read before changing it.
 | File | Owns | Area |
 |---|---|---|
 | `app_automation.rs` | Automation clip/instance lifecycle (track-bound and clip-bound), the LFO-macher's clips (creating one, `refresh_generated_automation` setting the render tempo, `grow_instances_to_minimum`, `apply_lfo_edits`) and resolving both into the audio thread's flattened shapes each frame. | `docs/session-model.md` |
+| `app_command_line.rs` | The command line: `--safe-mode <folder>` (the rest is left for eframe). | `docs/session-model.md` |
+| `app_command_line_tests.rs` | Test-only: the parsing, safe mode's open, save and end, the supervisor passing it on. | `docs/session-model.md` |
 | `app_session_marker.rs` | The session marker (a file per running window naming its project): written on a home change, removed on a clean quit, reopens a crashed session's project, the crash-loop guard, the same-folder refusal. | `docs/session-model.md` |
 | `app_session_marker_tests.rs` | Test-only: the session marker's reopen, guard and refusal. | `docs/session-model.md` |
 | `app_supervisor.rs` | The relaunch supervisor: the first process of a normal start runs the app as its own child and starts it again once after a crash that left a session marker; never after a clean exit or a deliberate signal. | `docs/session-model.md` |

@@ -7,7 +7,7 @@ use crate::app_state::{
     session_marker, SessionMarker, Stage, TakeEntry, TrackedTake, TERMINATE_REQUESTED,
 };
 use crate::SlimphonicApp;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// How long the "recovered" title suffix stays when nothing is saved.
 const RECOVERED_SUFFIX_SECS: f64 = 300.0;
@@ -303,6 +303,36 @@ impl SlimphonicApp {
 
     /// A Manual save is the user keeping the recovered project.
     pub(crate) fn forget_recovered_suffix(&mut self) {
-        self.save.marker.title_suffix = None;
+        if !self.save.safe_mode {
+            self.save.marker.title_suffix = None;
+        }
+    }
+
+    /// `--safe-mode <folder>`: opens the project with every plugin kept but not loaded.
+    pub(crate) fn open_in_safe_mode(&mut self, dir: PathBuf) {
+        self.save.safe_mode = true;
+        self.save.safe_mode_kept = 0;
+        let label = project_label(&dir);
+        match self.open_project_keeping_safe_mode(dir) {
+            Ok(()) => {
+                self.status_message = Some(format!(
+                    "Safe mode: {} plugins kept but not loaded; File > Open loads them again",
+                    self.save.safe_mode_kept
+                ));
+                self.save.marker.title_suffix = Some(("safe mode".to_string(), f64::INFINITY));
+            }
+            Err(e) => {
+                self.save.safe_mode = false;
+                self.status_message = Some(format!("Couldn't open {label} in safe mode: {e}"));
+            }
+        }
+    }
+
+    /// Open, New and Save As: the next load is a normal one.
+    pub(crate) fn leave_safe_mode(&mut self) {
+        if self.save.safe_mode {
+            self.save.safe_mode = false;
+            self.save.marker.title_suffix = None;
+        }
     }
 }

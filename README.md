@@ -42,7 +42,8 @@ plays through ALSA. The Audio popup's Backend row (Auto, JACK, ALSA) chooses, an
 - Projects are plain folders: `project.json`, `samples/*.wav`,
   `midi/*.mid`.
 - Continuous save with crash recovery: the project is written a few seconds after every
-  change and reopened after a crash.
+  change and reopened after a crash; `slimphonic --safe-mode <folder>` opens a project without
+  loading its plugins.
 
 ## Building and running
 

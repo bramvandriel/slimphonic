@@ -15,6 +15,9 @@ mod app_clip_audio;
 mod app_clip_play;
 mod app_clip_preview;
 mod app_clips;
+mod app_command_line;
+#[cfg(test)]
+mod app_command_line_tests;
 mod app_effect_move;
 mod app_eraser;
 mod app_export;
@@ -1489,10 +1492,26 @@ struct SlimphonicApp {
 }
 
 impl SlimphonicApp {
+    /// A start with no command line, for tests.
+    #[cfg(test)]
     fn new(
         ctx: egui::Context,
         audio: Option<audio::AudioEngine>,
         audio_error: Option<String>,
+    ) -> Self {
+        Self::new_with(
+            ctx,
+            audio,
+            audio_error,
+            app_command_line::CommandLine::default(),
+        )
+    }
+
+    fn new_with(
+        ctx: egui::Context,
+        audio: Option<audio::AudioEngine>,
+        audio_error: Option<String>,
+        command_line: app_command_line::CommandLine,
     ) -> Self {
         let preferred_keyboard_layout = settings::load_keyboard_layout();
         // The control scheme is read everywhere through `controls::current()`;
@@ -1658,7 +1677,11 @@ impl SlimphonicApp {
                 settings::load_midi_sync()
             }),
         };
-        app.recover_crashed_session();
+        // Safe mode is a rescue: the crashed session's marker stays for the next normal start.
+        match command_line.safe_mode {
+            Some(dir) => app.open_in_safe_mode(dir),
+            None => app.recover_crashed_session(),
+        }
         app
     }
 
@@ -2652,7 +2675,12 @@ fn main() -> eframe::Result<()> {
                 }
             };
 
-            let mut app = SlimphonicApp::new(cc.egui_ctx.clone(), audio, audio_error);
+            let mut app = SlimphonicApp::new_with(
+                cc.egui_ctx.clone(),
+                audio,
+                audio_error,
+                app_command_line::command_line(),
+            );
             app.smoke = app_smoke::SmokeRun::from_env();
             Ok(Box::new(app))
         }),

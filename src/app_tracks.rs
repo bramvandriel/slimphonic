@@ -733,6 +733,10 @@ impl SlimphonicApp {
         sample: Option<(&Path, &mut crate::load_safety::LoadWarnings)>,
         saved_state: Option<&SavedPluginState>,
     ) -> Result<bool, String> {
+        if self.save.safe_mode {
+            self.save.safe_mode_kept += 1;
+            return Err(crate::missing_plugin::SAFE_MODE_ERROR.to_string());
+        }
         let sample_rate = self.audio.as_ref().map(|a| a.sample_rate).unwrap_or(44100);
         let sample_path = sample.as_ref().map(|(path, _)| path.to_path_buf());
         let buffer = sample.and_then(|(path, warnings)| {
@@ -1447,13 +1451,21 @@ impl SlimphonicApp {
             &source,
             plugin.state_path.as_deref(),
         );
-        let (slot, state_refused) = match self.try_load_effect(
-            chain,
-            &source,
-            &plugin.display_name,
-            saved_state.as_ref(),
-            None,
-        ) {
+        let attempt = if self.save.safe_mode {
+            self.save.safe_mode_kept += 1;
+            Err(EffectLoadFailure::Failed(
+                crate::missing_plugin::SAFE_MODE_ERROR.to_string(),
+            ))
+        } else {
+            self.try_load_effect(
+                chain,
+                &source,
+                &plugin.display_name,
+                saved_state.as_ref(),
+                None,
+            )
+        };
+        let (slot, state_refused) = match attempt {
             Ok(loaded) => loaded,
             Err(EffectLoadFailure::ChainFull) => return None,
             Err(EffectLoadFailure::Failed(e)) => {

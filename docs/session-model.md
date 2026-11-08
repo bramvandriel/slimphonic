@@ -1568,6 +1568,16 @@ which recovers the project from that marker; a second crash within 60 s, or a cr
 marker, ends it with the code. `SLIMPHONIC_SMOKE`, `SLIMPHONIC_NO_SUPERVISOR=1` and tests run the
 app in the process itself.
 
+### Safe mode
+
+`slimphonic --safe-mode <folder>` (`app_command_line.rs`) opens a project whose plugin crashes on
+load: `SaveState::safe_mode` makes `try_load_instrument_onto_track` and `load_effect_onto_chain`
+return the kept-missing form with `MissingReason::SafeMode` instead of instantiating, so every
+slot keeps its saved parameters and state and a save writes them back unchanged. It skips
+`recover_crashed_session` (a stale marker stays for the next normal start), shows "(safe mode)"
+in the title and a Status line counting the kept plugins; Open, New and Save As end it. The
+supervisor passes the argument to its child like any other.
+
 ### What a crash loses
 
 An edit made inside a plugin's own GUI since the last stop (a Model write asks no plugin, so

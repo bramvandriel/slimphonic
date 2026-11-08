@@ -633,6 +633,9 @@ impl SlimphonicApp {
             crate::app_state::ProjectHome::Saved(dir),
         );
         let result = self.save_project(SaveTier::Manual);
+        if result.is_ok() {
+            self.leave_safe_mode();
+        }
         match (&result, hidden) {
             // Everything was copied or moved in by the save.
             (Ok(_), Some(old)) => {
@@ -708,6 +711,7 @@ impl SlimphonicApp {
     /// no tracks, libraries or links, no project folder (the first Save asks
     /// where), settings at their defaults, the transport stopped.
     pub(crate) fn reset_to_blank_project(&mut self) {
+        self.leave_safe_mode();
         self.clear_previous_project();
         self.purge_parked_samples();
         // Open raises these above the loaded ids; a blank project starts over.
@@ -743,6 +747,12 @@ impl SlimphonicApp {
     /// taking the process down (the validation and warning-collection
     /// below is still the primary defense against a malformed project).
     pub(crate) fn open_project(&mut self, dir: PathBuf) -> Result<(), String> {
+        self.leave_safe_mode();
+        self.open_project_keeping_safe_mode(dir)
+    }
+
+    /// `open_project` without ending safe mode: the command line's own open.
+    pub(crate) fn open_project_keeping_safe_mode(&mut self, dir: PathBuf) -> Result<(), String> {
         if self.open_in_another_window(&dir) {
             return Err("it is open in another Slimphonic window".to_string());
         }

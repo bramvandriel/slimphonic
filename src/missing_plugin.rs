@@ -16,13 +16,20 @@ pub(crate) enum MissingReason {
     NotFound { path: std::path::PathBuf },
     /// The file is there but the plugin did not start.
     FailedToStart { why: String },
+    /// The project was opened with `--safe-mode`: nothing is loaded, everything is kept.
+    SafeMode,
 }
+
+/// The "error" a loader returns in safe mode; `of_failure` turns it into `SafeMode`.
+pub(crate) const SAFE_MODE_ERROR: &str = "safe mode";
 
 impl MissingReason {
     /// The reason for `source` failing to load with `error`.
     pub fn of_failure(source: &PluginSource, error: String) -> Self {
         let path = source.path();
-        if path.exists() {
+        if error == SAFE_MODE_ERROR {
+            MissingReason::SafeMode
+        } else if path.exists() {
             MissingReason::FailedToStart { why: error }
         } else {
             MissingReason::NotFound {
@@ -36,6 +43,7 @@ impl MissingReason {
         match self {
             MissingReason::NotFound { path } => format!("not found at {}", path.display()),
             MissingReason::FailedToStart { why } => format!("failed to start: {why}"),
+            MissingReason::SafeMode => "safe mode: not loaded".to_string(),
         }
     }
 }

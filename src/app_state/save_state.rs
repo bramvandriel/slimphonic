@@ -87,6 +87,11 @@ pub(crate) struct SaveState {
     pub(crate) autosave: super::AutosaveState,
     /// The session marker file and the reopen-after-a-crash bookkeeping.
     pub(crate) marker: super::SessionMarkerState,
+    /// The project was opened with `--safe-mode`: its plugins load as kept-but-missing slots
+    /// until the next Open, New or Save As.
+    pub(crate) safe_mode: bool,
+    /// Plugins kept unloaded by the open in safe mode, for the Status line.
+    pub(crate) safe_mode_kept: usize,
 }
 
 impl SaveState {
@@ -101,6 +106,8 @@ impl SaveState {
             parked_samples: Vec::new(),
             autosave: super::AutosaveState::default(),
             marker: super::SessionMarkerState::default(),
+            safe_mode: false,
+            safe_mode_kept: 0,
         }
     }
 }
