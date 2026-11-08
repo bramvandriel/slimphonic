@@ -73,6 +73,14 @@ pub(crate) fn set_repaint_context(ctx: &eframe::egui::Context) {
     *imp::REPAINT.lock_ignore_poison() = Some(ctx.clone());
 }
 
+/// Asks for a frame from any thread (a terminate signal needs `update` to run).
+pub(crate) fn request_repaint() {
+    use crate::lock::LockIgnorePoison;
+    if let Some(ctx) = imp::REPAINT.lock_ignore_poison().as_ref() {
+        ctx.request_repaint();
+    }
+}
+
 /// Starts watching `fd` (a `dup` of it, so the caller keeps its own);
 /// `notify` runs on the waker thread each time it wakes for it. `None` if
 /// the fd can't be duplicated or watched (an invalid fd, or no epoll on

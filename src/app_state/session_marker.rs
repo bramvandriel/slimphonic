@@ -14,13 +14,19 @@ pub(crate) enum Stage {
     Reopening,
 }
 
-/// A take a session was recording, for the next start to rescue (filled by the take hooks).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// A take a session was recording, for the next start to rescue: the file and what placing its
+/// clip needs (the inputs of `place_take_clip`; the length comes from the file itself).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub(crate) struct TakeEntry {
     pub(crate) path: PathBuf,
+    pub(crate) track_id: u64,
+    pub(crate) start_beat: f32,
+    pub(crate) sample_rate: u32,
+    /// Leading frames the clip skips (a rope's latency).
+    pub(crate) trim_frames: u64,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub(crate) struct SessionMarker {
     pub(crate) project_dir: PathBuf,
     pub(crate) pid: u32,
@@ -106,4 +112,27 @@ pub(crate) struct SessionMarkerState {
     pub(crate) reopening_from: Option<PathBuf>,
     /// "recovered 14:03" and the `ui_time` it is shown until (or the first Manual save).
     pub(crate) title_suffix: Option<(String, f64)>,
+    /// The takes the marker lists; `placed` once the model holds their clip, after which the
+    /// next write of the project drops them.
+    pub(crate) takes: Vec<TrackedTake>,
+    /// The takes the marker file on disk lists.
+    pub(crate) written_takes: Vec<TakeEntry>,
+    /// A terminate signal arrived (or a test said so); `update` takes the terminate path.
+    pub(crate) terminate_requested: bool,
+}
+
+pub(crate) struct TrackedTake {
+    pub(crate) entry: TakeEntry,
+    pub(crate) placed: bool,
+}
+
+/// Set from the signal thread; `update` moves it into the marker state.
+pub(crate) static TERMINATE_REQUESTED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+impl SessionMarkerState {
+    /// The project on disk now holds every placed take's clip: they leave the marker.
+    pub(crate) fn drop_placed_takes(&mut self) {
+        self.takes.retain(|t| !t.placed);
+    }
 }

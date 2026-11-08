@@ -1150,6 +1150,7 @@ impl SlimphonicApp {
             self.finish_take(track_id);
         }
         self.advance_take_timing();
+        self.refresh_marker_takes();
         self.note_routing_changes_in_takes();
         self.collect_input_losses();
         self.report_take_losses();
@@ -1278,7 +1279,7 @@ impl SlimphonicApp {
             .audio
             .as_ref()
             .map_or(0, |a| a.transport_stamps().play_stops);
-        match TakeWriter::start(capture.clone(), path, channels, sample_rate) {
+        match TakeWriter::start(capture.clone(), path.clone(), channels, sample_rate) {
             Ok(writer) => {
                 self.status_message = Some(format!("Recording {track_name}…"));
                 self.takes.active_takes.insert(
@@ -1299,6 +1300,13 @@ impl SlimphonicApp {
                         latency_noted: false,
                     },
                 );
+                self.track_take_in_marker(crate::app_state::TakeEntry {
+                    path,
+                    track_id,
+                    start_beat: self.playhead_beats,
+                    sample_rate,
+                    trim_frames: 0,
+                });
                 self.autosave_hook_take_started(track_id);
             }
             Err(e) => self.status_message = Some(e),
@@ -1568,6 +1576,8 @@ impl SlimphonicApp {
         let Some(take) = self.takes.active_takes.remove(&track_id) else {
             return;
         };
+        // Whatever follows, the model (or the user's library) holds the take from here on.
+        self.mark_take_placed(take.writer.path());
         let error = take.writer.error();
         self.takes.syncing_takes.push(SyncingTake {
             writer: take.writer.clone(),
@@ -1604,36 +1614,14 @@ impl SlimphonicApp {
         let Some(track_idx) = track_idx else {
             return;
         };
-        // A rope's audio arrives late against the song: its first frames are skipped, so the
-        // clip's sound sits on the beat it belongs to.
-        let trim = take.trim_frames.min(frames);
-        let map = self.song_map();
-        let to_beats = |frames| {
-            take_writer::frames_to_local_beats(
-                frames,
-                take.sample_rate,
-                f64::from(take.start_beat),
-                &map,
-            )
-        };
-        let trim_beats = to_beats(trim);
-        let length_beats = to_beats(frames - trim).max(0.01);
-        let id = self.ids.fresh_sample_instance();
-        if let Some(track) = self.tracks.get_mut(track_idx) {
-            track.sample_instances.push(SampleClipInstance {
-                id,
-                sample_id,
-                placement: crate::clip_placement::Placement {
-                    start_beat: take.start_beat,
-                    trim_start: trim_beats,
-                    length: crate::clip_placement::PlacementLength::Pinned(length_beats),
-                },
-                fade_in: Default::default(),
-                fade_out: Default::default(),
-                gain_db: 0.0,
-                stretch: Default::default(),
-            });
-        }
+        self.place_take_clip(
+            track_idx,
+            sample_id,
+            take.start_beat,
+            take.sample_rate,
+            take.trim_frames,
+            frames,
+        );
         if error.is_none() {
             let lost = if take.lost_frames_reported > 0 {
                 format!(
@@ -1654,6 +1642,44 @@ impl SlimphonicApp {
                     .unwrap_or_default(),
                 take.writer.channels(),
             ));
+        }
+    }
+
+    /// Places a take's file as an ordinary sample clip on `track_idx`: from `start_beat`,
+    /// `frames` long at `sample_rate`, minus the first `trim_frames` (a rope's audio arrives
+    /// late against the song, so its first frames are skipped and the sound sits on the beat
+    /// it belongs to). Shared by `complete_take` and the recovery of a crashed session's take.
+    pub(crate) fn place_take_clip(
+        &mut self,
+        track_idx: usize,
+        sample_id: u64,
+        start_beat: f32,
+        sample_rate: u32,
+        trim_frames: u64,
+        frames: u64,
+    ) {
+        let trim = trim_frames.min(frames);
+        let map = self.song_map();
+        let to_beats = |frames| {
+            take_writer::frames_to_local_beats(frames, sample_rate, f64::from(start_beat), &map)
+        };
+        let trim_beats = to_beats(trim);
+        let length_beats = to_beats(frames - trim).max(0.01);
+        let id = self.ids.fresh_sample_instance();
+        if let Some(track) = self.tracks.get_mut(track_idx) {
+            track.sample_instances.push(SampleClipInstance {
+                id,
+                sample_id,
+                placement: crate::clip_placement::Placement {
+                    start_beat,
+                    trim_start: trim_beats,
+                    length: crate::clip_placement::PlacementLength::Pinned(length_beats),
+                },
+                fade_in: Default::default(),
+                fade_out: Default::default(),
+                gain_db: 0.0,
+                stretch: Default::default(),
+            });
         }
     }
 
@@ -2216,6 +2242,54 @@ pub(crate) mod take_tests {
             arm: ArmState::ArmedForPlay,
         });
         (app, idx)
+    }
+
+    fn marker_take_paths() -> Vec<std::path::PathBuf> {
+        let sessions = crate::settings::sessions_dir().expect("inside with_temp_config_home");
+        crate::app_state::session_marker::read_all(&sessions)
+            .into_iter()
+            .flat_map(|(_, _, m)| m.takes.into_iter().map(|t| t.path))
+            .collect()
+    }
+
+    #[test]
+    fn a_running_take_is_in_the_marker() {
+        crate::settings::with_temp_config_home(|| {
+            let (mut app, idx) = app_with_armed_track("marker_running");
+            app.tracks[idx]
+                .track
+                .set_input(Some(FakeCapture::with_rate(48_000)));
+            let track_id = app.tracks[idx].id;
+            app.start_take(idx, StartAnchor::Now);
+            let path = app.takes.active_takes[&track_id]
+                .writer
+                .path()
+                .to_path_buf();
+            assert_eq!(marker_take_paths(), vec![path]);
+            app.takes.finish_takes_for_exit();
+            app.takes.active_takes.clear();
+            app.remove_session_marker();
+            app.discard_unsaved_home();
+        });
+    }
+
+    #[test]
+    fn a_finished_take_leaves_the_marker_after_the_next_write() {
+        crate::settings::with_temp_config_home(|| {
+            let (mut app, idx) = app_with_armed_track("marker_finished");
+            app.tracks[idx]
+                .track
+                .set_input(Some(FakeCapture::with_rate(48_000)));
+            let track_id = app.tracks[idx].id;
+            app.start_take(idx, StartAnchor::Now);
+            app.takes.active_takes[&track_id].writer.stop_and_join();
+            app.complete_take(track_id);
+            assert_eq!(marker_take_paths().len(), 1, "still listed until a write");
+            app.save_project(crate::app_state::SaveTier::Model).unwrap();
+            assert!(marker_take_paths().is_empty());
+            app.remove_session_marker();
+            app.discard_unsaved_home();
+        });
     }
 
     #[test]

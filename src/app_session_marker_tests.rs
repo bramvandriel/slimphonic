@@ -202,3 +202,98 @@ fn a_clean_quit_removes_the_marker() {
         let _ = std::fs::remove_dir_all(app.save.home.dir());
     });
 }
+
+#[test]
+fn a_terminate_request_writes_removes_the_marker_and_closes() {
+    crate::settings::with_temp_config_home(|| {
+        let rig = Rig::new("terminate");
+        let mut app = new_app();
+        app.save_project_as(rig.0.clone()).expect("first save");
+        assert_eq!(marker_files().len(), 1);
+        app.project_name = "Changed by the last edit".to_string();
+        app.save.marker.terminate_requested = true;
+
+        let ctx = egui::Context::default();
+        let output = ctx.run(egui::RawInput::default(), |ctx| {
+            app.handle_terminate_request(ctx);
+        });
+        let saved = crate::project::read(&rig.0).expect("project.json");
+        assert_eq!(saved.project_name, "Changed by the last edit");
+        assert!(marker_files().is_empty());
+        assert!(output.viewport_output[&egui::ViewportId::ROOT]
+            .commands
+            .iter()
+            .any(|c| matches!(c, egui::ViewportCommand::Close)));
+    });
+}
+
+#[test]
+fn a_terminate_request_keeps_an_unsaved_folder() {
+    crate::settings::with_temp_config_home(|| {
+        let _rig = Rig::new("terminate_unsaved");
+        let mut app = new_app();
+        app.project_name = "Never saved".to_string();
+        app.save.marker.terminate_requested = true;
+        app.handle_terminate_request(&egui::Context::default());
+        assert!(app.save.home.is_unsaved());
+        assert!(crate::app_project_io::is_project_dir(app.save.home.dir()));
+        assert!(marker_files().is_empty());
+        let _ = std::fs::remove_dir_all(app.save.home.dir());
+    });
+}
+
+/// A project with one Recording track, a marker of a dead process naming a take file for it,
+/// and the take's WAV; returns the track's id.
+fn crashed_with_a_take(rig: &Rig, held_by_the_model: bool) -> (u64, PathBuf) {
+    let mut app = new_app();
+    let idx = app.add_track(crate::InstrumentKind::Recording);
+    let track_id = app.tracks[idx].id;
+    let project = rig.0.join("project");
+    app.save_project_as(project.clone()).expect("save");
+    // Where a real take's file sits: inside the project folder.
+    std::fs::create_dir_all(project.join("samples")).unwrap();
+    let wav = project.join("samples").join("take.wav");
+    crate::app_samples::sample_clip_instance_tests::write_test_wav(&wav, 44100, 44100);
+    if held_by_the_model {
+        app.create_sample_instance(idx, &wav, 3.0);
+    }
+    app.save_project(SaveTier::Manual).expect("second save");
+    app.remove_session_marker();
+    let mut crashed = dead(&project, Stage::Open);
+    crashed.takes.push(crate::app_state::TakeEntry {
+        path: wav.clone(),
+        track_id,
+        start_beat: 4.0,
+        sample_rate: 44100,
+        trim_frames: 0,
+    });
+    crashed.write(&sessions()).unwrap();
+    (track_id, wav)
+}
+
+#[test]
+fn recovery_places_a_take_the_model_does_not_have() {
+    crate::settings::with_temp_config_home(|| {
+        let rig = Rig::new("take_placed");
+        let (track_id, wav) = crashed_with_a_take(&rig, false);
+        let app = new_app();
+        let track = app.tracks.iter().find(|t| t.id == track_id).unwrap();
+        assert_eq!(track.sample_instances.len(), 1);
+        assert_eq!(track.sample_instances[0].start_beat, 4.0);
+        assert!(app.sample_library.iter().any(|c| c.path == wav));
+        let status = app.status_message.clone().unwrap();
+        assert!(status.contains("recovered take take"), "{status}");
+    });
+}
+
+#[test]
+fn recovery_skips_a_take_the_model_already_holds() {
+    crate::settings::with_temp_config_home(|| {
+        let rig = Rig::new("take_held");
+        let (track_id, _) = crashed_with_a_take(&rig, true);
+        let app = new_app();
+        let track = app.tracks.iter().find(|t| t.id == track_id).unwrap();
+        assert_eq!(track.sample_instances.len(), 1, "no second copy");
+        assert_eq!(track.sample_instances[0].start_beat, 3.0);
+    });
+}

@@ -241,7 +241,7 @@ impl SlimphonicApp {
         }
     }
 
-    fn existing_sample_clip_id(&self, path: &std::path::Path) -> Option<u64> {
+    pub(crate) fn existing_sample_clip_id(&self, path: &std::path::Path) -> Option<u64> {
         let canonical = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
         self.sample_library
             .iter()

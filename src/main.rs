@@ -1883,6 +1883,7 @@ impl eframe::App for SlimphonicApp {
         fonts::sync_button_padding(ctx);
         fonts::set_probe_pixels_per_point(ctx.pixels_per_point());
         self.drive_smoke_run(ctx);
+        self.handle_terminate_request(ctx);
         self.handle_quit_request(ctx);
         self.draw_tempo_restretch_dialog(ctx);
         self.draw_new_project_question(ctx);
@@ -2612,6 +2613,10 @@ fn main() -> eframe::Result<()> {
         std::process::exit(code);
     }
     plugin_output::redirect_for_gui_run();
+    platform::signals::on_terminate(|| {
+        app_state::TERMINATE_REQUESTED.store(true, std::sync::atomic::Ordering::SeqCst);
+        fd_waker::request_repaint();
+    });
     let native_options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default().with_inner_size([1100.0, 750.0]),
         ..Default::default()

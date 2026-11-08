@@ -1458,3 +1458,20 @@ that finds a `Reopening` marker (the app died while reopening) stays blank, dele
 so, so a project that kills the app cannot loop; older crashed markers are deleted, their projects
 stay in Open Recent. Opening a folder a live marker (another pid) names is refused with "<name> is
 open in another Slimphonic window". Tests get a markers folder only inside `with_temp_config_home`.
+
+A logout, `kill` or Ctrl-C (SIGTERM, SIGHUP, SIGINT) reaches `platform::signals::on_terminate`,
+whose callback sets `TERMINATE_REQUESTED` and wakes the GUI; the next `update` takes the terminate
+path (`terminate_now`), which asks nothing: `save_project(SaveTier::Full)` (an unsaved project into
+its hidden folder, which stays as an Open Recent orphan; a failed write goes to stderr), then the
+marker is removed and the window closes. The handler sets no signal mask, so spawned children
+still die on SIGTERM.
+
+The marker also lists the running takes (`TakeEntry`: file path, track id, start beat, sample
+rate, skipped frames), added by `start_take` the moment the writer exists and refreshed once the
+take's start is resolved. `complete_take` places the clip and marks the entry finished; the first
+write of any tier after that (`save_project`) drops it, so the model and the marker never both
+describe the clip. Recovery places each entry whose file exists and which no sample clip of the
+loaded project references, through `place_take_clip` (the one placement path `complete_take`
+uses), on its track if it still takes sample clips, else on a new Recording track named after the
+file; the Status line names the takes. The take writer rewrites the WAV header every few seconds,
+so a crashed take is readable up to the last flush.

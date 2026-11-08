@@ -717,6 +717,7 @@ impl SlimphonicApp {
         self.freeze.set_scratch(self.save.home.dir().join("frozen"));
         self.save.autosave.last_full = None;
         self.save.dirty = false;
+        self.save.marker.takes.clear();
         self.sync_session_marker();
         self.tempo_bpm = 120.0;
         self.time_sig_num = 4;
@@ -749,6 +750,7 @@ impl SlimphonicApp {
         self.plugin_file_copies.clear();
         let opened = crate::load_safety::load_guarded(|| files.run(|| self.open_project_impl(dir)));
         if opened.is_ok() {
+            self.save.marker.takes.clear();
             self.sync_session_marker();
         }
         opened
@@ -2024,6 +2026,8 @@ impl SlimphonicApp {
         let written = files.run(|| self.write_project(&dir, durability, tier));
         self.plugin_file_copies = files.copies();
         written?;
+        // This write holds every clip a finished take placed: the marker need not list them.
+        self.save.marker.drop_placed_takes();
         self.sync_session_marker();
         if tier == SaveTier::Manual {
             self.forget_recovered_suffix();

@@ -3,7 +3,9 @@
 //! the next start blank) and refuses a folder another live Slimphonic has open.
 //! The file and its liveness test are `app_state/session_marker.rs`.
 
-use crate::app_state::{session_marker, SessionMarker, Stage};
+use crate::app_state::{
+    session_marker, SessionMarker, Stage, TakeEntry, TrackedTake, TERMINATE_REQUESTED,
+};
 use crate::SlimphonicApp;
 use std::path::Path;
 
@@ -53,13 +55,136 @@ impl SlimphonicApp {
             self.remove_session_marker();
             return;
         }
-        if self.save.marker.written_for.as_ref() == Some(&home) {
+        let takes: Vec<TakeEntry> = self
+            .save
+            .marker
+            .takes
+            .iter()
+            .map(|t| t.entry.clone())
+            .collect();
+        if self.save.marker.written_for.as_ref() == Some(&home)
+            && self.save.marker.written_takes == takes
+        {
             return;
         }
-        match SessionMarker::own(home.clone(), Stage::Open).write(&sessions) {
-            Ok(()) => self.save.marker.written_for = Some(home),
+        let mut marker = SessionMarker::own(home.clone(), Stage::Open);
+        marker.takes = takes.clone();
+        match marker.write(&sessions) {
+            Ok(()) => {
+                self.save.marker.written_for = Some(home);
+                self.save.marker.written_takes = takes;
+            }
             Err(e) => eprintln!("Session marker not written: {e}"),
         }
+    }
+
+    /// A take's writer exists: the marker lists its file from now on.
+    pub(crate) fn track_take_in_marker(&mut self, entry: TakeEntry) {
+        self.save.marker.takes.push(TrackedTake {
+            entry,
+            placed: false,
+        });
+        self.sync_session_marker();
+    }
+
+    /// The take's clip is in the model; the next write of the project drops its entry.
+    pub(crate) fn mark_take_placed(&mut self, path: &Path) {
+        for take in &mut self.save.marker.takes {
+            if take.entry.path == path {
+                take.placed = true;
+            }
+        }
+    }
+
+    /// A running take's start is resolved after it began: its entry follows, once per change.
+    pub(crate) fn refresh_marker_takes(&mut self) {
+        let mut changed = false;
+        for tracked in self.save.marker.takes.iter_mut().filter(|t| !t.placed) {
+            let Some(take) = self.takes.active_takes.get(&tracked.entry.track_id) else {
+                continue;
+            };
+            if take.writer.path() != tracked.entry.path {
+                continue;
+            }
+            if tracked.entry.start_beat != take.start_beat
+                || tracked.entry.trim_frames != take.trim_frames
+            {
+                tracked.entry.start_beat = take.start_beat;
+                tracked.entry.trim_frames = take.trim_frames;
+                changed = true;
+            }
+        }
+        if changed {
+            self.sync_session_marker();
+        }
+    }
+
+    /// A logout, `kill` or Ctrl-C: the work is written without a question (an unsaved
+    /// project into its hidden folder, which stays for Open Recent), the marker goes and the
+    /// window closes.
+    pub(crate) fn handle_terminate_request(&mut self, ctx: &eframe::egui::Context) {
+        if TERMINATE_REQUESTED.swap(false, std::sync::atomic::Ordering::SeqCst) {
+            self.save.marker.terminate_requested = true;
+        }
+        if !std::mem::take(&mut self.save.marker.terminate_requested) {
+            return;
+        }
+        if let Err(e) = self.save_project(crate::app_state::SaveTier::Full) {
+            eprintln!("Terminate: the project was not written: {e}");
+        }
+        self.quit_now(ctx);
+    }
+
+    /// Places the takes a crashed session left that the reopened project does not hold, and
+    /// returns their names for the Status line.
+    fn recover_takes(&mut self, entries: Vec<TakeEntry>) -> Vec<String> {
+        let mut placed = Vec::new();
+        for entry in entries {
+            if !entry.path.is_file() || self.existing_sample_clip_id(&entry.path).is_some() {
+                continue;
+            }
+            let frames = crate::audio::AudioFileDecoder::open(&entry.path)
+                .ok()
+                .and_then(|d| d.frame_count())
+                .unwrap_or(0);
+            if frames == 0 {
+                continue;
+            }
+            let Ok(sample_id) = self.find_or_create_sample_clip(&entry.path) else {
+                continue;
+            };
+            let name = entry.path.file_stem().map_or_else(
+                || "Recovered take".to_string(),
+                |n| n.to_string_lossy().into_owned(),
+            );
+            let track_idx = match self
+                .tracks
+                .iter()
+                .position(|t| t.id == entry.track_id && t.kind.supports_sample_clips())
+            {
+                Some(idx) => idx,
+                None => {
+                    let idx = self.add_track(crate::InstrumentKind::Recording);
+                    self.tracks[idx].name = name.clone();
+                    idx
+                }
+            };
+            self.place_take_clip(
+                track_idx,
+                sample_id,
+                entry.start_beat,
+                entry.sample_rate,
+                entry.trim_frames,
+                frames,
+            );
+            // In the model now, not yet on disk: listed until the next write.
+            self.save.marker.takes.push(TrackedTake {
+                entry,
+                placed: true,
+            });
+            placed.push(name);
+        }
+        placed
     }
 
     /// A clean exit, or a New project with nothing on disk yet.
@@ -132,8 +257,14 @@ impl SlimphonicApp {
             return;
         }
         let from = at.as_ref().map_or(String::new(), |t| format!(" from {t}"));
+        let takes = self.recover_takes(std::mem::take(&mut marker.takes));
+        let takes = match takes.len() {
+            0 => String::new(),
+            1 => format!("; recovered take {}", takes[0]),
+            n => format!("; {n} takes placed ({})", takes.join(", ")),
+        };
         self.status_message = Some(format!(
-            "Recovered {label}{from}; the last few seconds may be missing"
+            "Recovered {label}{from}; the last few seconds may be missing{takes}"
         ));
         self.save.marker.title_suffix = at.map(|t| {
             (

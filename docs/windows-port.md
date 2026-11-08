@@ -114,6 +114,7 @@ first day:
 | `platform/process.rs` | `is_alive_since(pid, start)`, `start_time`, `own_start_time` (session marker liveness) | `GetProcessTimes` creation time (the stub says "not alive", so a marker is never trusted) |
 | `platform/os.rs` | `boot_id` (`/proc/sys/kernel/random/boot_id`) | boot time from `GetTickCount64`, or leave the fixed string |
 | the sessions folder | `settings::sessions_dir()` = `state_dir()/sessions`, one `<pid>.json` per window | nothing to fill: `state_dir()` maps to local app data |
+| `platform/signals.rs` | `on_terminate` (sigaction on SIGTERM/SIGHUP/SIGINT writing a pipe byte; a thread runs the callback) | `SetConsoleCtrlHandler` and `WM_ENDSESSION` (the stub hears nothing) |
 | `platform/process.rs` | `is_alive` | `OpenProcess` + `GetExitCodeProcess` (`STILL_ACTIVE`) |
 | `platform/dylib.rs` | `open` (non-Linux arm) | `LoadLibraryExW` flags; lazy binding does not exist on Windows |
 | `platform/dylib.rs` | `this` (the `cfg(all(test, windows))` arm) | verified on Windows (the LADSPA and fake-plugin tests use it) |

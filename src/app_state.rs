@@ -30,7 +30,9 @@ pub(crate) use input_state::{InputState, LevelRow};
 pub(crate) use perf_readouts::PerfReadouts;
 pub(crate) use renames::Renames;
 pub(crate) use save_state::{ProjectHome, SaveState};
-pub(crate) use session_marker::{SessionMarker, SessionMarkerState, Stage};
+pub(crate) use session_marker::{
+    SessionMarker, SessionMarkerState, Stage, TakeEntry, TrackedTake, TERMINATE_REQUESTED,
+};
 pub(crate) use takes::Takes;
 pub(crate) use tempo_row::TempoRowState;
 pub(crate) use track_view::TrackView;

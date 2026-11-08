@@ -12,6 +12,7 @@ pub(crate) mod os;
 pub(crate) mod pressure;
 pub(crate) mod process;
 pub(crate) mod rt;
+pub(crate) mod signals;
 pub(crate) mod sleep;
 pub(crate) mod stdout;
 #[cfg(all(test, target_os = "linux"))]
