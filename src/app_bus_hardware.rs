@@ -97,6 +97,57 @@ impl From<OutputDevice> for PortGroup {
     }
 }
 
+/// The channel positions PipeWire names its ports by, as left/right pairs.
+const POSITION_PAIRS: [(&str, &str); 6] = [
+    ("FL", "FR"),
+    ("RL", "RR"),
+    ("SL", "SR"),
+    ("FLC", "FRC"),
+    ("TFL", "TFR"),
+    ("TRL", "TRR"),
+];
+
+/// A port's channel position: the text after its last `_`, or the whole name.
+pub(crate) fn port_suffix(port: &str) -> &str {
+    port.rsplit('_').next().unwrap_or(port)
+}
+
+/// The number of an `AUX<n>` position (Pro Audio profiles name ports that way).
+fn aux_number(suffix: &str) -> Option<u32> {
+    suffix.strip_prefix("AUX")?.parse().ok()
+}
+
+pub(crate) fn names_a_position(suffix: &str) -> bool {
+    aux_number(suffix).is_some()
+        || POSITION_PAIRS
+            .iter()
+            .any(|(l, r)| suffix == *l || suffix == *r)
+}
+
+/// The indices of `ports` that form a stereo pair, in list order. Two ports whose suffixes are
+/// one left/right position pair form one, and `AUX<n>` with `AUX<n+1>` for even n; a list whose
+/// names say nothing about positions pairs every two consecutive ports.
+pub(crate) fn stereo_pairs(ports: &[String]) -> Vec<(usize, usize)> {
+    if !ports.iter().any(|p| names_a_position(port_suffix(p))) {
+        return (1..ports.len()).map(|i| (i - 1, i)).collect();
+    }
+    let mut pairs = Vec::new();
+    for (left, name) in ports.iter().enumerate() {
+        let suffix = port_suffix(name);
+        let partner = if let Some(n) = aux_number(suffix).filter(|n| n % 2 == 0) {
+            format!("AUX{}", n + 1)
+        } else if let Some((_, r)) = POSITION_PAIRS.iter().find(|(l, _)| *l == suffix) {
+            r.to_string()
+        } else {
+            continue;
+        };
+        if let Some(right) = ports.iter().position(|p| port_suffix(p) == partner) {
+            pairs.push((left, right));
+        }
+    }
+    pairs
+}
+
 /// The ports the hardware offers now; only the list a Bus's kind and signal need is filled.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct PortLists {
@@ -1721,6 +1772,17 @@ impl ReadingWorker {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn aux_ports_pair_even_with_odd() {
+        let ports: Vec<String> = (0..4).map(|n| format!("sys:playback_AUX{n}")).collect();
+        assert_eq!(stereo_pairs(&ports), [(0, 1), (2, 3)]);
+        assert_eq!(
+            stereo_pairs(&ports[1..]),
+            [(1, 2)],
+            "AUX1 has no even partner"
+        );
+    }
+
     use super::*;
     use crate::{InstrumentKind, RouteTarget};
 

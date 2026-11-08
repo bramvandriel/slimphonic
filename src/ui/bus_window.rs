@@ -11,7 +11,8 @@ use super::widgets::{
 };
 use super::window_placement::WindowPlacements;
 use crate::app_bus_hardware::{
-    port_text, BusHardware, HardwareKind, PortGroup, PortLists, PortPick, Signal,
+    names_a_position, port_suffix, port_text, stereo_pairs, BusHardware, HardwareKind, PortGroup,
+    PortLists, PortPick, Signal,
 };
 use crate::editor_window::EditorWindow;
 use crate::{ArmState, SlimphonicApp};
@@ -111,29 +112,41 @@ pub(crate) enum PortRow<'a> {
     },
 }
 
-/// The pick starting at port `index` of `group`: one port, or that and the next for stereo;
-/// `None` when stereo has no next port.
+/// The pick starting at port `index` of `group`: one port, or for stereo the pair that
+/// starts there; `None` when stereo has no such pair.
 pub(crate) fn audio_pick(group: &PortGroup, index: usize, stereo: bool) -> Option<PortPick> {
-    let width = if stereo { 2 } else { 1 };
-    let ports = group.ports.get(index..index + width)?;
+    let ports = if stereo {
+        let (left, right) = stereo_pairs(&group.ports)
+            .into_iter()
+            .find(|(left, _)| *left == index)?;
+        vec![group.ports[left].clone(), group.ports[right].clone()]
+    } else {
+        vec![group.ports.get(index)?.clone()]
+    };
     Some(PortPick::Audio {
         device: group.device.clone(),
-        ports: ports.to_vec(),
+        ports,
     })
 }
 
 /// The dropdown's lines: a weak device label, then the picks of its ports. A stereo pick is
-/// two consecutive ports, so a device's last port offers none.
+/// one left/right pair of the device, labelled by its positions ("FL + FR").
 pub(crate) fn port_rows_grouped_by_device(groups: &[PortGroup], stereo: bool) -> Vec<PortRow<'_>> {
     let mut rows = Vec::new();
     for group in groups {
         rows.push(PortRow::Device(&group.label));
         for index in 0..group.ports.len() {
             if let Some(PortPick::Audio { ports, .. }) = audio_pick(group, index, stereo) {
+                let positioned = stereo && ports.iter().all(|p| names_a_position(port_suffix(p)));
+                let names: Vec<&str> = if positioned {
+                    ports.iter().map(|p| port_suffix(p)).collect()
+                } else {
+                    ports.iter().map(String::as_str).collect()
+                };
                 rows.push(PortRow::Port {
                     group,
                     index,
-                    label: ports.join(" + "),
+                    label: names.join(" + "),
                 });
             }
         }
@@ -411,6 +424,26 @@ fn audio_port_rows(
 ) {
     let memory = stereo_memory(view.track_id);
     let stereo = shown_width_is_stereo(ui.ctx(), view.track_id, hw);
+    row(ui, "Width", |ui| {
+        for (text, wants_stereo) in [("Mono", false), ("Stereo", true)] {
+            if pill_toggle(ui, text, stereo == wants_stereo).clicked() {
+                ui.ctx().data_mut(|d| d.insert_temp(memory, wants_stereo));
+                // The same first port at the new width, or none if the device has no room.
+                if let Some(PortPick::Audio { device, ports }) = &hw.port {
+                    let pick = view
+                        .lists
+                        .audio
+                        .iter()
+                        .find(|g| g.device == *device)
+                        .and_then(|g| {
+                            let first = g.ports.iter().position(|p| Some(p) == ports.first())?;
+                            audio_pick(g, first, wants_stereo)
+                        });
+                    *action = Some(BusAction::SetPort(pick));
+                }
+            }
+        }
+    });
     row(ui, "Port", |ui| {
         let shown = match &hw.port {
             Some(port) => port_text(port),
@@ -444,26 +477,6 @@ fn audio_port_rows(
             },
         );
     });
-    row(ui, "Width", |ui| {
-        for (text, wants_stereo) in [("Mono", false), ("Stereo", true)] {
-            if pill_toggle(ui, text, stereo == wants_stereo).clicked() {
-                ui.ctx().data_mut(|d| d.insert_temp(memory, wants_stereo));
-                // The same first port at the new width, or none if the device has no room.
-                if let Some(PortPick::Audio { device, ports }) = &hw.port {
-                    let pick = view
-                        .lists
-                        .audio
-                        .iter()
-                        .find(|g| g.device == *device)
-                        .and_then(|g| {
-                            let first = g.ports.iter().position(|p| Some(p) == ports.first())?;
-                            audio_pick(g, first, wants_stereo)
-                        });
-                    *action = Some(BusAction::SetPort(pick));
-                }
-            }
-        }
-    });
 }
 
 fn midi_port_rows(
@@ -476,30 +489,6 @@ fn midi_port_rows(
         Some(PortPick::Midi { id, channel }) => (Some(id), *channel),
         _ => (None, 1),
     };
-    row(ui, "Port", |ui| {
-        let shown = match &hw.port {
-            Some(port) => port_text(port),
-            None => "Choose a port".to_string(),
-        };
-        dropdown(
-            ui,
-            ("bus_port", view.track_id),
-            DropdownOpts::new(shown).width(PORT_WIDTH).truncate(),
-            |ui| {
-                if view.lists.midi.is_empty() {
-                    ui.weak("No MIDI ports found");
-                }
-                for (id, name) in &view.lists.midi {
-                    if ui.selectable_label(current == Some(id), name).clicked() {
-                        *action = Some(BusAction::SetPort(Some(PortPick::Midi {
-                            id: id.clone(),
-                            channel,
-                        })));
-                    }
-                }
-            },
-        );
-    });
     if hw.kind == HardwareKind::Output {
         let state = if current.is_some() {
             WidgetState::Active
@@ -528,6 +517,30 @@ fn midi_port_rows(
             });
         });
     }
+    row(ui, "Port", |ui| {
+        let shown = match &hw.port {
+            Some(port) => port_text(port),
+            None => "Choose a port".to_string(),
+        };
+        dropdown(
+            ui,
+            ("bus_port", view.track_id),
+            DropdownOpts::new(shown).width(PORT_WIDTH).truncate(),
+            |ui| {
+                if view.lists.midi.is_empty() {
+                    ui.weak("No MIDI ports found");
+                }
+                for (id, name) in &view.lists.midi {
+                    if ui.selectable_label(current == Some(id), name).clicked() {
+                        *action = Some(BusAction::SetPort(Some(PortPick::Midi {
+                            id: id.clone(),
+                            channel,
+                        })));
+                    }
+                }
+            },
+        );
+    });
 }
 
 /// The Bus window as its own OS window; returns the action of this frame, if any.
@@ -632,6 +645,90 @@ mod tests {
             })
             .collect();
         assert_eq!(labels, ["a1 + a2", "a2 + a3"]);
+    }
+
+    fn stereo_labels(g: PortGroup) -> Vec<String> {
+        super::port_rows_grouped_by_device(&[g], true)
+            .into_iter()
+            .filter_map(|r| match r {
+                PortRow::Port { label, .. } => Some(label),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn an_m4_offers_fl_fr_and_rl_rr_only() {
+        let m4 = "alsa_output.usb-MOTU_M4.analog-surround-40";
+        let ports: Vec<String> = ["FL", "FR", "RL", "RR"]
+            .iter()
+            .map(|p| format!("{m4}:playback_{p}"))
+            .collect();
+        let g = PortGroup {
+            device: m4.into(),
+            label: m4.into(),
+            ports,
+        };
+        assert_eq!(stereo_labels(g.clone()), ["FL + FR", "RL + RR"]);
+        assert_eq!(super::audio_pick(&g, 1, true), None, "FR + RL is no pair");
+        let Some(PortPick::Audio { ports, .. }) = super::audio_pick(&g, 2, true) else {
+            panic!("RL + RR is a pair");
+        };
+        assert!(ports[0].ends_with("_RL") && ports[1].ends_with("_RR"));
+    }
+
+    #[test]
+    fn unnamed_ports_pair_consecutively() {
+        let g = group("A", &["a1", "a2", "a3"]);
+        assert_eq!(stereo_labels(g), ["a1 + a2", "a2 + a3"]);
+    }
+
+    #[test]
+    fn the_rows_read_kind_signal_width_port() {
+        let ctx = crate::fonts::context();
+        let mut hw = BusHardware::new(HardwareKind::Output);
+        hw.port = None;
+        let mut view = BusView {
+            track_id: 7,
+            name: "Out".into(),
+            color: egui::Color32::LIGHT_BLUE,
+            hardware: Some(hw),
+            lists: PortLists::default(),
+            missing_port: false,
+            latency_rows: Vec::new(),
+            transport_playing: false,
+            arm: None,
+        };
+        let order = |view: &BusView, wanted: &[&str]| -> Vec<String> {
+            let out = ctx.run(egui::RawInput::default(), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    bus_window_body(ui, view);
+                });
+            });
+            let mut found: Vec<(f32, String)> = Vec::new();
+            for clipped in &out.shapes {
+                if let egui::epaint::Shape::Text(t) = &clipped.shape {
+                    let text = t.galley.text().to_string();
+                    if wanted.contains(&text.as_str()) {
+                        found.push((t.pos.y, text));
+                    }
+                }
+            }
+            found.sort_by(|a, b| a.0.total_cmp(&b.0));
+            found.into_iter().map(|(_, t)| t).collect()
+        };
+        let labels = ["Kind", "Signal", "Width", "Channel", "Port"];
+        assert_eq!(
+            order(&view, &labels),
+            ["Kind", "Signal", "Width", "Port"],
+            "audio"
+        );
+        view.hardware.as_mut().unwrap().signal = Signal::Midi;
+        assert_eq!(
+            order(&view, &labels),
+            ["Kind", "Signal", "Channel", "Port"],
+            "MIDI Output"
+        );
     }
 
     #[test]
