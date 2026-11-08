@@ -554,12 +554,17 @@ fn midi_port_rows(
 }
 
 /// The Bus window as its own OS window; returns the action of this frame, if any.
+/// The Bus window's own viewport.
+fn bus_viewport(track_id: u64) -> egui::ViewportId {
+    egui::ViewportId::from_hash_of(("bus_window", track_id))
+}
+
 pub(crate) fn draw_bus_window(
     ctx: &egui::Context,
     view: &BusView,
     placements: &mut WindowPlacements,
 ) -> Option<BusAction> {
-    let viewport = egui::ViewportId::from_hash_of(("bus_window", view.track_id));
+    let viewport = bus_viewport(view.track_id);
     let key = EditorWindow::Bus(view.track_id);
     let builder = egui::ViewportBuilder::default()
         .with_title(format!("Bus — {}", view.name))
@@ -601,7 +606,20 @@ impl SlimphonicApp {
             self.close_editor();
             return;
         };
-        match draw_bus_window(ctx, &view, &mut self.window_placements) {
+        let action = draw_bus_window(ctx, &view, &mut self.window_placements);
+        // Re-send Focus for a short while after a (re)open: the window may sit behind the
+        // main window, and a single request on one frame isn't reliable.
+        let now = ctx.input(|i| i.time);
+        if let Some(track) = self.tracks.iter_mut().find(|t| t.id == id) {
+            match track.view.bus_window_focus_until {
+                Some(deadline) if now < deadline => {
+                    ctx.send_viewport_cmd_to(bus_viewport(id), egui::ViewportCommand::Focus);
+                }
+                Some(_) => track.view.bus_window_focus_until = None,
+                None => {}
+            }
+        }
+        match action {
             Some(BusAction::Close) => self.close_editor(),
             Some(action) => self.apply_bus_action(id, action),
             None => {}

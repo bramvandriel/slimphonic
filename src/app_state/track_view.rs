@@ -13,6 +13,9 @@ pub(crate) struct TrackView {
     pub(crate) show_editor: bool,
     /// Whether a Bus's window (`ui/bus_window.rs`) is open.
     pub(crate) show_bus_window: bool,
+    /// Until when (`ui_time`) the Bus window asks for focus: a click on the Bus name brings
+    /// a window that went behind the main window back on top (one request isn't reliable).
+    pub(crate) bus_window_focus_until: Option<f64>,
     /// Whether the editor's "Test Note" button is held.
     pub(crate) test_note_held: bool,
     /// The Sampler editor's piano strip key the mouse is holding, on this track.
@@ -62,6 +65,7 @@ impl TrackView {
         Self {
             show_editor: false,
             show_bus_window: false,
+            bus_window_focus_until: None,
             test_note_held: false,
             sampler_strip_key_held: None,
             sampler_waveform_cache: ui::sampler_ui::WaveformCache::default(),

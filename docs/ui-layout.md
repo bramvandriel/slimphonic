@@ -468,13 +468,16 @@ each side); Disconnect has its own width with the same padding.
 
 A left-click on a Bus's name (the click that selects it, then the next, or a double-click) opens its
 window (`ui/bus_window.rs`, `EditorWindow::Bus`, one editor window at a time like the others; a
-Group has none). Top to bottom, labels left and values right-aligned in one column
+Group has none). A click on the name while the window is open brings it back in front of the main
+window (`TrackView::bus_window_focus_until`, Focus re-sent for half a second). Top to bottom, labels left and values right-aligned in one column
 (`widgets::form_row`, as in the Export dialog), each line's elements on one vertical centre: **Kind**
 (None | Output | Input pills); when not None **Signal** (Audio | MIDI), then **Width** (audio: Mono |
 Stereo) or **Channel** (MIDI Output, 1..16), then **Port**, a dropdown grouped by device (a weak device
 label, then its ports). A stereo pick is a left/right pair of one device (`stereo_pairs`: FL+FR,
 RL+RR, SL+SR, FLC+FRC, TFL+TFR, TRL+TRR, AUX even+odd; names without positions pair consecutively).
-A new kind or signal clears the port. A saved port the hardware no longer offers stays named, in
+A new kind or signal clears the port and renames the Bus "Audio OUT", "MIDI OUT", "Audio IN" or
+"MIDI IN" ("Bus" for None; made unique, `bus_default_name`), over any name the user gave it (Bram,
+2026-11-08); a port pick keeps the name. A saved port the hardware no longer offers stays named, in
 grey, with "is not connected". An audio Input Bus with a port also has an **Arm** row (Off | With DAW |
 On play): the first arm makes its take track, and the Bus never records itself. The foot holds one **latency row** per hardware rope the Bus is an end of
 (an Output Bus: one per Input Bus it returns into; an Input Bus: one), `→/← <other Bus>`

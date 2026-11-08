@@ -195,6 +195,22 @@ impl PortLists {
     }
 }
 
+/// What a Bus is, as far as its name goes: its Kind and Signal, not its port.
+fn role_of(hw: Option<&BusHardware>) -> Option<(HardwareKind, Signal)> {
+    hw.map(|hw| (hw.kind, hw.signal))
+}
+
+/// The name a Bus takes when its Kind or Signal changes (made unique by the caller).
+pub(crate) fn bus_default_name(hw: Option<&BusHardware>) -> &'static str {
+    match role_of(hw) {
+        None => "Bus",
+        Some((HardwareKind::Output, Signal::Audio)) => "Audio OUT",
+        Some((HardwareKind::Output, Signal::Midi)) => "MIDI OUT",
+        Some((HardwareKind::Input, Signal::Audio)) => "Audio IN",
+        Some((HardwareKind::Input, Signal::Midi)) => "MIDI IN",
+    }
+}
+
 /// How a port reads in a sentence: "Device: port + port" or the MIDI device's name.
 pub(crate) fn port_text(port: &PortPick) -> String {
     match port {
@@ -739,8 +755,16 @@ impl SlimphonicApp {
             && !before
                 .as_ref()
                 .is_some_and(|hw| hw.kind == HardwareKind::Input);
+        // A new Kind or Signal names the Bus after what it now is, over any name the user
+        // gave it (Bram, 2026-11-08); a port pick keeps the name.
+        let renamed = (role_of(after.as_ref()) != role_of(before.as_ref()))
+            .then(|| self.unique_name_excluding(bus_default_name(after.as_ref()), Some(idx)));
         self.push_app_undo();
         self.tracks[idx].set_hardware(after);
+        if let Some(name) = renamed {
+            // Before the settle, so a new take or send track is named after it.
+            self.tracks[idx].name = name;
+        }
         // One undo step, one Status line: set last, so the "Removing instrument…" a deferred
         // removal says does not hide what this pick changed.
         let (cut, settled) = self.within_last_undo_step(|app| {
@@ -2277,7 +2301,6 @@ mod tests {
         let (mut app, _driver) = fake_app();
         let idx = app.add_track(InstrumentKind::Bus);
         let id = app.tracks[idx].id;
-        let name = app.tracks[idx].name.clone();
         app.input_sources.push(crate::audio_input::InputSource {
             id: "card".to_string(),
             display_name: "Card".to_string(),
@@ -2288,6 +2311,7 @@ mod tests {
             monitors_default_output: false,
         });
         app.apply_bus_action(id, BusAction::SetKind(Some(HardwareKind::Input)));
+        let name = app.tracks[idx].name.clone();
         app.apply_bus_action(
             id,
             BusAction::SetPort(Some(PortPick::Audio {
@@ -3093,6 +3117,69 @@ mod tests {
     }
 
     #[test]
+    fn a_new_kind_or_signal_names_the_bus_over_the_users_name_and_a_port_keeps_it() {
+        let (mut app, id) = app_with_bus();
+        let name = |app: &SlimphonicApp| bus(app, id).name.clone();
+        let rename = |app: &mut SlimphonicApp, to: &str| {
+            let idx = app.tracks.iter().position(|t| t.id == id).unwrap();
+            app.tracks[idx].name = to.to_string();
+        };
+        rename(&mut app, "Mine");
+        app.apply_bus_action(id, BusAction::SetKind(Some(HardwareKind::Output)));
+        assert_eq!(name(&app), "Audio OUT");
+        rename(&mut app, "Mine");
+        app.apply_bus_action(id, BusAction::SetSignal(Signal::Midi));
+        assert_eq!(name(&app), "MIDI OUT");
+        app.apply_bus_action(id, BusAction::SetKind(Some(HardwareKind::Input)));
+        assert_eq!(name(&app), "MIDI IN");
+        app.apply_bus_action(id, BusAction::SetSignal(Signal::Audio));
+        assert_eq!(name(&app), "Audio IN");
+        rename(&mut app, "Mine");
+        let port = PortPick::Audio {
+            device: "Dev".into(),
+            ports: vec!["in_1".into()],
+        };
+        app.apply_bus_action(id, BusAction::SetPort(Some(port)));
+        assert_eq!(name(&app), "Mine", "a port pick keeps the user's name");
+        app.apply_bus_action(id, BusAction::SetKind(None));
+        assert_eq!(name(&app), "Bus");
+        app.undo();
+        assert_eq!(
+            name(&app),
+            "Mine",
+            "the rename is part of the pick's undo step"
+        );
+    }
+
+    #[test]
+    fn a_second_bus_of_the_same_kind_gets_its_own_name() {
+        let (mut app, first) = app_with_bus();
+        let idx = app.add_track(InstrumentKind::Bus);
+        let second = app.tracks[idx].id;
+        for id in [first, second] {
+            app.apply_bus_action(id, BusAction::SetKind(Some(HardwareKind::Output)));
+        }
+        assert_eq!(bus(&app, first).name, "Audio OUT");
+        assert_ne!(bus(&app, second).name, "Audio OUT");
+        assert!(bus(&app, second).name.starts_with("Audio OUT"));
+    }
+
+    #[test]
+    fn clicking_an_open_bus_again_asks_its_window_back_to_the_front() {
+        let (mut app, id) = app_with_bus();
+        let editor = crate::editor_window::EditorWindow::Bus(id);
+        app.open_editor(editor);
+        let idx = app.tracks.iter().position(|t| t.id == id).unwrap();
+        app.tracks[idx].view.bus_window_focus_until = None;
+        app.open_editor(editor);
+        assert!(app.tracks[idx].view.show_bus_window);
+        assert!(
+            app.tracks[idx].view.bus_window_focus_until.is_some(),
+            "a second click asks for focus again"
+        );
+    }
+
+    #[test]
     fn an_undone_rename_republishes_the_hardware_buses() {
         let (mut app, _driver) = fake_app();
         let idx = app.add_track(InstrumentKind::Bus);
@@ -3432,7 +3519,9 @@ mod tests {
         let said = app.status_message.clone().unwrap_or_default();
         assert!(said.starts_with("Deleted "), "{said}");
         assert!(
-            said.contains(&format!("; Bus now sends the audio of {name} to its port")),
+            said.contains(&format!(
+                "; Audio OUT now sends the audio of {name} to its port"
+            )),
             "{said}"
         );
         let (mut app, bus) = midi_output_app();

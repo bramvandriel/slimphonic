@@ -911,8 +911,12 @@ impl SlimphonicApp {
                 }
             }
             EditorWindow::Bus(id) => {
+                let now = self.ui_time;
                 if let Some(track) = self.tracks.iter_mut().find(|t| t.id == id) {
                     track.view.show_bus_window = true;
+                    // Bring it to the foreground even if already open.
+                    track.view.bus_window_focus_until =
+                        Some(now + crate::VIEWPORT_FOCUS_RETRY_SECS);
                 }
                 self.loaded_clip = None;
             }
