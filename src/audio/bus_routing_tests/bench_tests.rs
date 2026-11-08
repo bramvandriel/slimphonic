@@ -602,6 +602,7 @@ fn report_graph_ab(name: &str, harness: &MixHarness) {
                             48_000,
                             &harness.shared,
                             &mut harness.scratch.lock_ignore_poison(),
+                            &mut HardwareBlock::none(),
                         )
                     });
                     let took = start.elapsed();
@@ -940,6 +941,7 @@ fn bench_graph_overhead() {
                     48_000,
                     &harness.shared,
                     &mut harness.scratch.lock_ignore_poison(),
+                    &mut HardwareBlock::none(),
                 )
             });
         }

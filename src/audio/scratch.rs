@@ -143,6 +143,8 @@ pub(super) struct TaskScratch {
     /// Deferred note emission (see `queue_onset`).
     pub(super) note_offs: Vec<(u8, u8, u32)>,
     pub(super) note_ons: Vec<Onset>,
+    /// A copy of one source's note log, for a MIDI Output Bus forwarding it.
+    pub(super) note_scratch: Vec<crate::note_log::TapEvent>,
 }
 
 impl TaskScratch {
@@ -155,6 +157,7 @@ impl TaskScratch {
             received: Vec::with_capacity(samples),
             note_offs: Vec::with_capacity(NOTES_RESERVED),
             note_ons: Vec::with_capacity(NOTES_RESERVED),
+            note_scratch: Vec::with_capacity(crate::note_log::NOTE_LOG_ROOM),
         }
     }
 }

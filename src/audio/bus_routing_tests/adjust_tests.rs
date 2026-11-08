@@ -406,7 +406,14 @@ fn the_block_serial_survives_a_stream_rebuild_and_a_render() {
     let block = |process: &mut EngineProcess| {
         let mut out = vec![0.0f32; 128];
         crate::lock::as_audio_thread(|| {
-            mix_callback(&mut out, 2, 48_000, &shared, &mut process.scratch)
+            mix_callback(
+                &mut out,
+                2,
+                48_000,
+                &shared,
+                &mut process.scratch,
+                &mut HardwareBlock::none(),
+            )
         });
         shared.block_serial.load(Ordering::Relaxed)
     };

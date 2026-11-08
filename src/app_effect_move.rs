@@ -88,6 +88,11 @@ impl SlimphonicApp {
             self.status_message = Some(format!("{} takes no effects.", t.name));
             return true;
         }
+        if t.sends_to_hardware() {
+            self.status_message =
+                Some(crate::app_bus_hardware::OUTPUT_BUS_TAKES_NO_EFFECTS.to_string());
+            return true;
+        }
         if t.is_frozen_with_effects() {
             self.status_message = Some(unfreeze_to_edit_message(&t.name));
             return true;

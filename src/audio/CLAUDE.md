@@ -53,6 +53,7 @@ Recording and input capture: `src/audio_input/CLAUDE.md`.
 | `audio/latency_compensation/tests.rs` | Test-only: the compensation arithmetic on small graphs. |
 | `audio/routing.rs` | `plan_routing` (master ramp, edges, order, compensation, output sizing), `copy_sidechain_tap`, `copy_note_log`. |
 | `audio/scratch.rs` | The per-callback scratch: `CallbackScratch`, `PhaseTimes`, `TaskScratch`, `RoutingScratch` and their reserved sizes. |
+| `audio/hardware_bus.rs` | Hardware Buses in the callback: `HardwareBlock` (the backend's extra-output buffers and when the block is heard), the write of an Audio Output Bus's post-fader sum into its slots, the forward of roped notes to a MIDI Output Bus's queue. |
 | `audio/track_mix.rs` | `render_tracks`, `GraphCtx`, `render_track` and `render_master`: one block's tracks and master stage. |
 | `note_log.rs` | `TapEvent`, `RecordingSink`: the per-block log of the notes a track sends, for effects that take its MIDI. |
 | `note_input.rs` | `NoteInput`: a slot's cross-block delay queue that puts incoming notes on the slot's own clock, and the held notes it must end. |
@@ -65,6 +66,7 @@ Recording and input capture: `src/audio_input/CLAUDE.md`.
 | `audio/cost_log.rs` | The cause log (`SLIMPHONIC_COST_LOG`): the entry types, the two rings, the CSV columns with their writers and parsers, the logger thread. |
 | `audio/cost_log/report.rs` | The cause log's report: reads the two CSVs and says, per overrun and xrun, whether it was heard and what caused it. Pure functions. |
 | `audio/parallel.rs` | The parallel track graph: the Dag built from `plan_routing`'s order, the per-slot scratch, the worker-count decision with hysteresis, the contention cap (late wakes, CPU pressure), the task around `render_track` (runs on `ThreadPool::run_dag`; off unless the GUI sets the cap). |
+| `audio/bus_routing_tests/hardware_bus_tests.rs` | Test-only: an Output Bus's sum in its extra-output slots and not in Master, roped MIDI forwarded with due times never early, an Input Bus monitoring its port, no allocation with all three. |
 | `audio/bus_routing_tests/graph_parallel_tests.rs` | Test-only: graph on against off, bit for bit; panics, kept-on-one-core, restarts, fan-out plugins, serial cases, the worker-count table. |
 | `audio/preview.rs` | `PreviewPlayer` (Browser sample audition) and `PreviewStream` (streamed preview ring). |
 | `audio/schedule/placed_notes.rs` | `CurvedNote` (GUI side), `PlacedNotes` (published): placed notes with their mid-note Tuning/Pressure/Brightness points. |
@@ -127,6 +129,7 @@ Rules that actually hold in this codebase, not just aspirations. "The audio
 thread" means the callback and the graph's workers alike ("The parallel track
 graph" below):
 
+- The extra-output write of an Output Bus and the note forward of a MIDI Output Bus (`audio/hardware_bus.rs`) are loops over preallocated buffers (`ExtraOutputs`, `TaskScratch::note_scratch`, the wait-free `NoteOutQueue`), reading their `Published` targets by `try_lock` and borrowing them, never cloning an `Arc`.
 - Song time (beats, seconds, frames) is converted only in `src/time.rs`, the one place that
   holds the rounding rule: a position in frames is the exact frame rounded half down, a
   length the difference of two rounded edges, floor only for a superset window.

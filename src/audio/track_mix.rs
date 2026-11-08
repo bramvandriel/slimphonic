@@ -4,6 +4,7 @@ use super::*;
 
 /// Renders every track in `plan_routing`'s order, then does what needs the
 /// finished tracks: the sum into Master and the render's stems.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn render_tracks(
     shared: &EngineShared,
     tracks: &[Arc<TrackHandle>],
@@ -12,6 +13,7 @@ pub(super) fn render_tracks(
     out_channels: usize,
     sample_rate: u32,
     clock: &BlockClock,
+    hardware: &mut HardwareBlock<'_>,
 ) {
     let dropouts = &shared.dropouts;
     let CallbackScratch {
@@ -42,6 +44,7 @@ pub(super) fn render_tracks(
         clock,
         out_channels,
         sample_rate,
+        heard_ns: hardware.heard_ns,
         block_serial: *block_serial,
         pos,
         out_edges,
@@ -138,6 +141,20 @@ pub(super) fn render_tracks(
         if rendering {
             shared.render.record_stem(track.id(), &out);
         }
+        // An Audio Output Bus sends its post-fader sum to its hardware ports and nowhere
+        // else; its Master edge is never staged, and a render has no hardware to feed.
+        if !rendering {
+            if let Some(hw) = track.hardware_out.current().and_then(|g| **g) {
+                hardware_bus::write_extra_outputs(
+                    hw,
+                    &out,
+                    out_channels,
+                    &mut hardware.extra_outputs,
+                    &dropouts.graph_buffer_miss,
+                );
+                continue;
+            }
+        }
         // A through-master stem pass: Master hears only that stem, at its
         // tap (the Master fader but no route gain), whatever the track
         // routes to; every other track stays out of Master.
@@ -165,6 +182,8 @@ pub(super) struct GraphCtx<'a> {
     pub(super) clock: &'a BlockClock<'a>,
     pub(super) out_channels: usize,
     pub(super) sample_rate: u32,
+    /// When this callback's first frame is heard, for the notes a MIDI Output Bus forwards.
+    pub(super) heard_ns: u64,
     /// `RoutingScratch::block_serial` of this block.
     pub(super) block_serial: u64,
     /// Each track's place in the rendering order.
@@ -220,6 +239,7 @@ pub(super) fn render_track(i: usize, ctx: &GraphCtx, task: &mut TaskScratch) {
         received,
         note_offs,
         note_ons,
+        note_scratch,
     } = task;
     let block_len = track_scratch.len();
     let mut sidechain_lookup = |source_id: u64, scratch: &mut Vec<f32>| -> Option<u32> {
@@ -290,6 +310,14 @@ pub(super) fn render_track(i: usize, ctx: &GraphCtx, task: &mut TaskScratch) {
         return;
     }
     track_scratch.fill(0.0);
+    if !rendering {
+        // Borrowed, not cloned: the last `Arc` must never drop on this thread.
+        if let Some(current) = track.midi_out.current() {
+            if let Some(target) = current.as_ref() {
+                hardware_bus::forward_roped_notes(i, ctx, target, note_scratch);
+            }
+        }
+    }
     let frozen_mode = track.frozen_mode();
     // A frozen buffer takes the place of the strip up to its tap: the dry
     // one of the instrument and the input stage, the wet one of everything

@@ -127,9 +127,29 @@ impl MixHarness {
                 48000,
                 &self.shared,
                 &mut scratch,
+                &mut HardwareBlock::none(),
             )
         });
         output
+    }
+
+    /// One `mix_callback` call with `hardware`'s extra outputs, into `output`.
+    fn mix_with_hardware(
+        &self,
+        output: &mut [f32],
+        scratch: &mut BlockScratch,
+        hardware: &mut HardwareBlock<'_>,
+    ) {
+        crate::lock::as_audio_thread(|| {
+            mix_callback(
+                output,
+                2,
+                48000,
+                &self.shared,
+                &mut scratch.callback,
+                hardware,
+            )
+        });
     }
 
     /// Renders one block into `scratch.output`, reusing every buffer
@@ -149,7 +169,14 @@ impl MixHarness {
     }
 
     fn mix_into(&self, output: &mut [f32], scratch: &mut BlockScratch) {
-        mix_callback(output, 2, 48000, &self.shared, &mut scratch.callback);
+        mix_callback(
+            output,
+            2,
+            48000,
+            &self.shared,
+            &mut scratch.callback,
+            &mut HardwareBlock::none(),
+        );
     }
 
     /// What `AudioEngine::collect_retired` does, for the harness.
@@ -693,6 +720,7 @@ mod frozen_tests;
 mod graph_fixture;
 mod graph_model;
 mod graph_parallel_tests;
+mod hardware_bus_tests;
 mod input_stage_tests;
 mod latency_tests;
 mod loop_range_tests;

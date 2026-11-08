@@ -73,6 +73,20 @@ impl<T> Stamped<T> {
     }
 }
 
+/// Where an Output Bus's sum leaves: the extra-output slots of its left and right ports
+/// (mono: one slot, fed the mean of both).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HardwareOut {
+    pub slots: [Option<u32>; 2],
+}
+
+/// Where a MIDI Output Bus sends the notes of the tracks roped into it.
+pub struct MidiOutTarget {
+    pub queue: Arc<crate::midi::note_sender::NoteOutQueue>,
+    /// 0-based wire channel.
+    pub channel: u8,
+}
+
 /// MIDI channel-mode controllers `apply_panic` sends.
 const ALL_SOUND_OFF: u8 = 120;
 const ALL_NOTES_OFF: u8 = 123;
@@ -230,6 +244,11 @@ pub struct TrackHandle {
     /// 20260919.AudioInput.md`), if connected. Published on
     /// connect/disconnect; `input_capture` reads the GUI's copy.
     pub(super) input: Published<Option<Arc<dyn crate::audio_input::InputCapture>>>,
+    /// An Audio Output Bus's hardware ports: its post-fader sum goes to their extra-output
+    /// slots instead of Master. Published by the GUI (`app_bus_hardware::publish_hardware`).
+    pub(super) hardware_out: Published<Option<HardwareOut>>,
+    /// A MIDI Output Bus's port queue: the notes of the tracks roped into it are forwarded.
+    pub(super) midi_out: Published<Option<Arc<MidiOutTarget>>>,
     /// The rendered buffer this track plays instead of its plugins
     /// (`frozen.rs`); the GUI publishes through `set_frozen`.
     pub(super) frozen: Published<Option<FrozenAudio>>,
@@ -397,6 +416,8 @@ impl TrackHandle {
             last_input_gain_l_bits: AtomicU32::new(f32::NAN.to_bits()),
             last_input_gain_r_bits: AtomicU32::new(f32::NAN.to_bits()),
             input: Published::new(None),
+            hardware_out: Published::new(None),
+            midi_out: Published::new(None),
             frozen: Published::new(None),
             frozen_mode: AtomicU8::new(FROZEN_NONE),
             frozen_blocks_played: AtomicU64::new(0),
@@ -429,6 +450,16 @@ impl TrackHandle {
         self.input.publish(capture);
     }
 
+    /// GUI: makes this Bus an Audio Output Bus on `out`'s slots (`None`: a plain Bus again).
+    pub fn set_hardware_out(&self, out: Option<HardwareOut>) {
+        self.hardware_out.publish_if_changed(out, |a, b| a == b);
+    }
+
+    /// GUI: makes this Bus a MIDI Output Bus sending to `target` (`None`: a plain Bus again).
+    pub fn set_midi_out(&self, target: Option<Arc<MidiOutTarget>>) {
+        self.midi_out.publish(target);
+    }
+
     /// A clone of the current binding, for the GUI's own meter/status
     /// reads (the GUI's published copy; the audio thread has its own).
     pub fn input_capture(&self) -> Option<Arc<dyn crate::audio_input::InputCapture>> {
@@ -448,6 +479,8 @@ impl TrackHandle {
         self.midi_notes.refresh();
         self.clip_schedule.refresh();
         self.input.refresh();
+        self.hardware_out.refresh();
+        self.midi_out.refresh();
         if self.frozen.refresh() {
             let mode = self.frozen.current().map_or(FROZEN_NONE, |frozen| {
                 match frozen.as_ref().as_ref().map(FrozenAudio::tap) {
@@ -489,6 +522,8 @@ impl TrackHandle {
         self.midi_notes.collect_retired();
         self.clip_schedule.collect_retired();
         self.input.collect_retired();
+        self.hardware_out.collect_retired();
+        self.midi_out.collect_retired();
         self.frozen.collect_retired();
     }
 
@@ -679,6 +714,12 @@ impl TrackHandle {
     /// Stages whether this track also goes straight to Master.
     pub fn set_routes_to_master(&self, v: bool) {
         self.staged_routes.lock_ignore_poison().to_master = v;
+    }
+
+    /// Whether the staged routes include the direct edge to Master.
+    #[cfg(test)]
+    pub(crate) fn stages_master_edge(&self) -> bool {
+        self.staged_routes.lock_ignore_poison().to_master
     }
 
     /// Stages the direct-to-master connection's 0..100 gain.

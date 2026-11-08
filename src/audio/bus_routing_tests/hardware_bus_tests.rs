@@ -1,0 +1,307 @@
+//! Hardware Buses in the callback: an Audio Output Bus's sum in the backend's extra-output
+//! buffers and not in Master, a MIDI Output Bus's forwarded notes with their due times, an
+//! Input Bus monitoring its port, and none of it allocating.
+
+use super::*;
+use crate::audio_backend::{frames_to_ns, ExtraOutputs};
+use crate::midi::note_sender::{NoteMessage, NoteOutQueue};
+
+/// A constant level on both channels.
+struct Level(f32);
+impl Instrument for Level {
+    fn note_on(&mut self, _note: u8, _velocity: u8) {}
+    fn note_off(&mut self, _note: u8) {}
+    fn render(
+        &mut self,
+        output: &mut [f32],
+        out_channels: usize,
+        _sample_rate: u32,
+        gain_l: f32,
+        gain_r: f32,
+        _transport: &crate::instrument::TransportInfo,
+    ) {
+        for frame in output.chunks_mut(out_channels) {
+            frame[0] += self.0 * gain_l;
+            frame[1] += self.0 * gain_r;
+        }
+    }
+    fn reset(&mut self) {}
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+}
+
+/// A source playing `level`, heard only through its rope into `bus`.
+fn source_into(id: u64, level: f32, bus: &Arc<TrackHandle>) -> Arc<TrackHandle> {
+    let track = TrackHandle::new(id);
+    track.set_instrument(Some(Box::new(Level(level))));
+    track.set_output_gain(100.0);
+    track.set_pan(50.0);
+    track.set_routes_to_master(false);
+    track.set_route_targets(vec![(bus.clone(), 100.0)]);
+    track
+}
+
+fn output_bus(id: u64, fader: f32, slots: [Option<u32>; 2]) -> Arc<TrackHandle> {
+    let bus = TrackHandle::new(id);
+    bus.set_output_gain(fader);
+    bus.set_pan(50.0);
+    bus.set_routes_to_master(false);
+    bus.set_hardware_out(Some(HardwareOut { slots }));
+    bus
+}
+
+/// One 256-frame block with extra outputs 3 and 4 (and 5), returning Master and the slots.
+fn render_with_slots(harness: &MixHarness) -> (Vec<f32>, Vec<Vec<f32>>) {
+    let mut slots = vec![vec![9.0f32; 256]; 3];
+    let mut extra = ExtraOutputs::empty();
+    for (k, buffer) in slots.iter_mut().enumerate() {
+        assert!(extra.push(3 + k as u32, buffer));
+    }
+    let mut hardware = HardwareBlock {
+        extra_outputs: extra,
+        heard_ns: 0,
+    };
+    let mut scratch = BlockScratch::new(256);
+    let mut master = vec![0.0f32; 512];
+    harness.mix_with_hardware(&mut master, &mut scratch, &mut hardware);
+    (master, slots)
+}
+
+#[test]
+fn an_output_bus_sends_its_in_to_its_port_without_effects() {
+    let bus = output_bus(2, 100.0, [Some(3), Some(4)]);
+    let source = source_into(1, 0.5, &bus);
+    let harness = MixHarness::new(vec![source, bus.clone()]);
+    // Gains ramp in over the first blocks.
+    for _ in 0..4 {
+        render_with_slots(&harness);
+    }
+    let (master, slots) = render_with_slots(&harness);
+
+    // The same graph with the Bus on Master is the reference for the level.
+    let reference_bus = TrackHandle::new(2);
+    reference_bus.set_output_gain(100.0);
+    reference_bus.set_pan(50.0);
+    reference_bus.set_routes_to_master(true);
+    let reference = MixHarness::new(vec![source_into(1, 0.5, &reference_bus), reference_bus]);
+    for _ in 0..4 {
+        reference.render_block();
+    }
+    let wanted = reference.render_block();
+    assert!(wanted[0] > 0.1, "the reference is audible: {}", wanted[0]);
+    assert!(
+        slots[0].iter().all(|&s| (s - wanted[0]).abs() < 1e-5),
+        "left port holds the roped signal"
+    );
+    assert!(
+        slots[1].iter().all(|&s| (s - wanted[1]).abs() < 1e-5),
+        "right port"
+    );
+    assert!(
+        slots[2].iter().all(|&s| s == 0.0),
+        "an unused slot stays zeroed"
+    );
+    assert!(master.iter().all(|&s| s == 0.0), "Master hears none of it");
+
+    // The Bus's fader is the only thing between its IN and its port.
+    bus.set_output_gain(0.0);
+    for _ in 0..4 {
+        render_with_slots(&harness);
+    }
+    let (_, slots) = render_with_slots(&harness);
+    assert!(
+        slots[0].iter().all(|&s| s.abs() < 1e-6),
+        "a pulled fader silences the port"
+    );
+}
+
+#[test]
+fn an_output_bus_on_one_port_sends_the_mean_of_left_and_right() {
+    let bus = output_bus(2, 100.0, [Some(5), None]);
+    let source = TrackHandle::new(1);
+    source.set_instrument(Some(Box::new(Level(0.5))));
+    source.set_output_gain(100.0);
+    source.set_pan(0.0);
+    source.set_routes_to_master(false);
+    source.set_route_targets(vec![(bus.clone(), 100.0)]);
+    let harness = MixHarness::new(vec![source, bus]);
+    let (_, slots) = render_with_slots(&harness);
+    let left_only = slots[2][0];
+    assert!(left_only > 0.0 && left_only < 0.5 + 1e-6, "{left_only}");
+    assert!(slots[0].iter().all(|&s| s == 0.0));
+    assert!(slots[2].iter().all(|&s| (s - left_only).abs() < 1e-6));
+}
+
+fn placed(pitch: u8, start_frame: u32, length_frames: u32, pan: Option<f32>) -> PlacedMidiNote {
+    PlacedMidiNote {
+        note: pitch,
+        start_beat: start_frame as f32 / 24_000.0,
+        length_beats: length_frames as f32 / 24_000.0,
+        velocity: 100,
+        release_velocity: 64,
+        expressions: crate::midi_clip::ExpressionValues {
+            pan,
+            ..Default::default()
+        },
+    }
+}
+
+#[test]
+fn an_output_bus_forwards_roped_midi() {
+    let queue = Arc::new(NoteOutQueue::new());
+    let bus = TrackHandle::new(2);
+    bus.set_routes_to_master(false);
+    bus.set_midi_out(Some(Arc::new(MidiOutTarget {
+        queue: queue.clone(),
+        channel: 2,
+    })));
+    let source = source_into(1, 0.0, &bus);
+    source.set_note_listeners(1);
+    source.set_midi_notes(vec![
+        placed(60, 100, 80, None),
+        placed(64, 150, 40, Some(0.5)),
+    ]);
+    let harness = MixHarness::new(vec![source, bus]);
+    harness.playing.store(true, Ordering::Relaxed);
+    let heard_ns = 5_000_000_000;
+    let mut scratch = BlockScratch::new(256);
+    let mut out = vec![0.0f32; 512];
+    let mut hardware = HardwareBlock::none();
+    hardware.heard_ns = heard_ns;
+    harness.mix_with_hardware(&mut out, &mut scratch, &mut hardware);
+
+    let mut sent = Vec::new();
+    while let Some(item) = queue.pop() {
+        sent.push(item);
+    }
+    let at = |frames: u64| heard_ns + frames_to_ns(frames, 48_000) as u64;
+    let note = |on: bool, key: u8| {
+        if on {
+            NoteMessage::NoteOn {
+                channel: 2,
+                key,
+                velocity: 100,
+            }
+        } else {
+            NoteMessage::NoteOff {
+                channel: 2,
+                key,
+                velocity: 64,
+            }
+        }
+    };
+    assert_eq!(
+        sent,
+        [
+            (at(100), note(true, 60)),
+            (at(150), note(true, 64)),
+            (at(180), note(false, 60)),
+            (at(190), note(false, 64)),
+        ],
+        "notes on the Bus's channel, never before the block is heard; expressions are dropped"
+    );
+    assert!(sent.iter().all(|(due, _)| *due >= heard_ns));
+}
+
+#[test]
+fn an_unlistened_source_forwards_nothing() {
+    let queue = Arc::new(NoteOutQueue::new());
+    let bus = TrackHandle::new(2);
+    bus.set_midi_out(Some(Arc::new(MidiOutTarget {
+        queue: queue.clone(),
+        channel: 0,
+    })));
+    let source = source_into(1, 0.0, &bus);
+    source.set_midi_notes(vec![placed(60, 100, 80, None)]);
+    let harness = MixHarness::new(vec![source, bus]);
+    harness.playing.store(true, Ordering::Relaxed);
+    harness.render_block();
+    assert!(queue.pop().is_none());
+}
+
+#[test]
+fn an_input_bus_monitors_its_port_through_its_chain() {
+    let bus = TrackHandle::new(1);
+    bus.set_input_gain(100.0);
+    bus.set_input(Some(Arc::new(ToneCapture { level: 0.25 })));
+    bus.set_output_gain(100.0);
+    bus.set_pan(50.0);
+    bus.set_routes_to_master(true);
+    let harness = MixHarness::new(vec![bus.clone()]);
+    let heard = harness.render_block();
+    assert!(
+        heard.iter().any(|&s| s.abs() > 0.01),
+        "Master hears the port"
+    );
+    bus.set_output_gain(0.0);
+    for _ in 0..4 {
+        harness.render_block();
+    }
+    let pulled = harness.render_block();
+    assert!(
+        pulled.iter().all(|&s| s.abs() < 1e-6),
+        "after the Bus's fader"
+    );
+}
+
+#[test]
+fn no_allocation_with_an_output_and_an_input_bus() {
+    let out_bus = output_bus(2, 100.0, [Some(3), Some(4)]);
+    let midi_queue = Arc::new(NoteOutQueue::new());
+    let midi_bus = TrackHandle::new(3);
+    midi_bus.set_routes_to_master(false);
+    midi_bus.set_midi_out(Some(Arc::new(MidiOutTarget {
+        queue: midi_queue.clone(),
+        channel: 0,
+    })));
+    let in_bus = TrackHandle::new(4);
+    in_bus.set_input_gain(100.0);
+    in_bus.set_input(Some(Arc::new(ToneCapture { level: 0.25 })));
+    in_bus.set_routes_to_master(true);
+    let source = source_into(1, 0.5, &out_bus);
+    source.set_route_targets(vec![(out_bus.clone(), 100.0), (midi_bus.clone(), 100.0)]);
+    source.set_note_listeners(2);
+    source.set_midi_notes(
+        (0..8)
+            .map(|k| placed(60 + k, k as u32 * 20, 10, None))
+            .collect(),
+    );
+    let harness = MixHarness::new(vec![source, out_bus, midi_bus, in_bus]);
+    harness.playing.store(true, Ordering::Relaxed);
+    let mut scratch = BlockScratch::new(256);
+    let mut buffers = vec![vec![0.0f32; 256]; 2];
+    let mut block = |harness: &MixHarness, scratch: &mut BlockScratch| {
+        let mut extra = ExtraOutputs::empty();
+        for (k, buffer) in buffers.iter_mut().enumerate() {
+            extra.push(3 + k as u32, buffer);
+        }
+        let mut hardware = HardwareBlock {
+            extra_outputs: extra,
+            heard_ns: 1,
+        };
+        let mut out = std::mem::take(&mut scratch.output);
+        out.fill(0.0);
+        harness.mix_with_hardware(&mut out, scratch, &mut hardware);
+        scratch.output = out;
+        while midi_queue.pop().is_some() {}
+    };
+    block(&harness, &mut scratch);
+    let before = (
+        alloc_counter::thread_alloc_count(),
+        alloc_counter::thread_free_count(),
+    );
+    for _ in 0..50 {
+        block(&harness, &mut scratch);
+    }
+    let after = (
+        alloc_counter::thread_alloc_count(),
+        alloc_counter::thread_free_count(),
+    );
+    assert_eq!(before, after, "(allocations, frees) over 50 blocks");
+    assert!(
+        scratch.output.iter().any(|&s| s != 0.0),
+        "the Input Bus was heard"
+    );
+    assert!(buffers[0].iter().any(|&s| s != 0.0), "the Output Bus sent");
+}

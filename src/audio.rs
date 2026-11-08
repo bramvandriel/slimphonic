@@ -1,7 +1,7 @@
 use crate::atomic_value::AtomicF32;
 use crate::audio_backend::{
-    AudioBackend, AudioStream, DuplexBlock, FrameClock, FrameTiming, Process, StreamCallbacks,
-    StreamEvents, StreamFormat, StreamRequest,
+    AudioBackend, AudioStream, DuplexBlock, ExtraOutputs, FrameClock, FrameTiming, Process,
+    StreamCallbacks, StreamEvents, StreamFormat, StreamRequest,
 };
 use crate::lock::{AudioMutex, LockIgnorePoison, RwLockIgnorePoison};
 use crate::published::Published;
@@ -24,6 +24,7 @@ mod clip_player;
 pub(crate) mod cost_log;
 mod dropouts;
 mod frozen;
+mod hardware_bus;
 mod import_resample;
 mod latency_compensation;
 mod metronome;
@@ -49,6 +50,7 @@ pub use clip_player::{same_buffer, ClipSchedule, ScheduledClip, Swap};
 use clip_player::{BlockTiming, PlayerState};
 pub use dropouts::*;
 pub use frozen::FrozenAudio;
+use hardware_bus::HardwareBlock;
 pub use import_resample::*;
 use latency_compensation::*;
 use metronome::*;
@@ -576,6 +578,18 @@ impl AudioEngine {
     /// The hardware outputs the backend could link an extra output to, by device.
     pub fn outputs(&self) -> Vec<crate::audio_backend::OutputDevice> {
         self.backend.outputs()
+    }
+
+    /// Asks the stream for the hardware outputs beside the main pair (`Err("needs JACK")` on a
+    /// backend without them).
+    pub fn set_extra_outputs(
+        &mut self,
+        outputs: &[crate::audio_backend::ExtraOutput],
+    ) -> Result<(), String> {
+        match self.stream.as_mut() {
+            Some(stream) => stream.set_extra_outputs(outputs),
+            None => Err("no audio stream".to_string()),
+        }
     }
 
     /// The engine's block/frame clock (see `EngineShared::frame_clock`).
@@ -1414,9 +1428,20 @@ impl Process for EngineProcess {
         // `MAX_BLOCK_FRAMES`. Each `mix_callback` call is a self-contained
         // block (playhead, count-in and loop wrap all advance per call), so
         // splitting a callback is exact.
+        // The extra outputs belong to the callback as a whole: only a single chunk (every
+        // backend that has them, JACK, refuses more than `MAX_BLOCK_FRAMES`) can write them.
+        let single_chunk = block.frames <= crate::effects::MAX_BLOCK_FRAMES;
+        let mut hardware = HardwareBlock {
+            extra_outputs: std::mem::replace(&mut block.extra_outputs, ExtraOutputs::empty()),
+            heard_ns: block.callback_ns.saturating_add(block.output_latency_ns),
+        };
+        if !single_chunk && !hardware.extra_outputs.is_empty() {
+            DropoutCounters::add(&shared.dropouts.graph_buffer_miss, 1);
+            hardware.extra_outputs = ExtraOutputs::empty();
+        }
         let panicked = render_in_blocks(block.output, out_channels, consecutive_panics, |b| {
             crate::lock::as_audio_thread(|| {
-                mix_callback(b, out_channels, sample_rate, shared, scratch)
+                mix_callback(b, out_channels, sample_rate, shared, scratch, &mut hardware)
             });
         });
         // Counted, not printed: this is the audio thread (the GUI reports
@@ -1607,6 +1632,7 @@ fn mix_callback(
     sample_rate: u32,
     shared: &EngineShared,
     scratch: &mut CallbackScratch,
+    hardware: &mut HardwareBlock<'_>,
 ) {
     let EngineShared {
         cpu_load, dropouts, ..
@@ -1736,6 +1762,7 @@ fn mix_callback(
             out_channels,
             sample_rate,
             &clock,
+            hardware,
         );
         if !rendering {
             push_track_costs(shared, tracks, scratch);

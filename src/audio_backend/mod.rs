@@ -71,7 +71,6 @@ pub struct DuplexBlock<'a> {
     /// calling `process`; 0 when it delivers none.
     pub capture_ns: u64,
     /// Mono buffers for the hardware outputs beyond the main pair, already zeroed.
-    #[allow(dead_code)] // the Output Bus (U4b) reads it
     pub extra_outputs: ExtraOutputs<'a>,
 }
 
@@ -80,7 +79,6 @@ pub struct DuplexBlock<'a> {
 pub const MAX_EXTRA_OUTPUTS: usize = 32;
 
 /// One extra output's buffer for one block.
-#[allow(dead_code)] // the Output Bus (U4b) reads it
 pub struct ExtraBuffer<'a> {
     /// The slot the engine addresses this output by.
     pub slot: u32,
@@ -113,22 +111,19 @@ impl<'a> ExtraOutputs<'a> {
         true
     }
 
-    #[allow(dead_code)] // the Output Bus (U4b) reads it
+    #[cfg(test)]
     pub fn len(&self) -> usize {
         self.len
     }
 
-    #[allow(dead_code)] // the Output Bus (U4b) reads it
     pub fn is_empty(&self) -> bool {
         self.len == 0
     }
 
-    #[allow(dead_code)] // the Output Bus (U4b) reads it
     pub fn iter_mut(&mut self) -> impl Iterator<Item = &mut ExtraBuffer<'a>> {
         self.buffers[..self.len].iter_mut().flatten()
     }
 
-    #[allow(dead_code)] // the Output Bus (U4b) reads it
     /// The buffer of `slot`, when the backend carries it.
     pub fn slot_mut(&mut self, slot: u32) -> Option<&mut [f32]> {
         self.iter_mut()
@@ -482,7 +477,6 @@ pub trait AudioStream {
     }
     /// Sets the hardware outputs beside the main pair (replacing the previous set). Only JACK
     /// carries them; they outlive a rebuild. `Err` when some could not be made.
-    #[allow(dead_code)] // the Output Bus (U4b) reads it
     fn set_extra_outputs(&mut self, _outputs: &[ExtraOutput]) -> Result<(), String> {
         Err("needs JACK".to_string())
     }

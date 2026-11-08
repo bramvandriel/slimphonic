@@ -1004,7 +1004,7 @@ impl Track {
     /// input. A Bus's incoming edges carry gains instead.
     pub(crate) fn shows_input_knobs(&self) -> bool {
         self.kind == TrackKind::Instrument
-            || (self.kind == TrackKind::Recording && self.audio_input.is_some())
+            || (self.accepts_audio_input() && self.audio_input.is_some())
     }
 
     /// Adds `target` to an Automation track's targets unless it is there
@@ -1398,6 +1398,8 @@ struct SlimphonicApp {
     bake: app_bake::BakeState,
 
     renames: app_state::Renames,
+    /// The hardware Buses' running ports and slots (`app_bus_hardware.rs`).
+    hardware_buses: app_state::HardwareBuses,
     tracks_view: app_state::TracksView,
     /// The tempo row: its clips, height and the compiled map (`app_tempo_row.rs`).
     tempo_row: app_state::TempoRowState,
@@ -1585,6 +1587,7 @@ impl SlimphonicApp {
             clip_audio: Default::default(),
             bake: app_bake::BakeState::default(),
             renames: app_state::Renames::new(),
+            hardware_buses: app_state::HardwareBuses::new(),
             tracks_view: app_state::TracksView::new(track_layout_config),
             tempo_row: app_state::TempoRowState::new(),
             window_placements: Default::default(),
@@ -2141,6 +2144,7 @@ impl eframe::App for SlimphonicApp {
 
         // Push per-track state into the audio-shared handles once per frame.
         let beats_per_bar = self.bar_beats();
+        self.sync_hardware_buses();
         self.sync_routes_to_engine();
         self.refresh_frozen_audio();
         // A Group's Mute or Solo reaches its members the same frame.

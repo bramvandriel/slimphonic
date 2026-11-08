@@ -6,9 +6,6 @@
 //! due (`midi_sync::sender`). Stopping the sender releases every note still
 //! down, so nothing hangs on the instrument at the far end.
 
-// The Output Bus (U4b) is the first caller.
-#![allow(dead_code)]
-
 use std::sync::Arc;
 
 use super::DeviceId;
@@ -34,9 +31,15 @@ pub(crate) enum NoteMessage {
         controller: u8,
         value: u8,
     },
+    #[cfg_attr(not(test), allow(dead_code))] // nothing sends a program change yet
     ProgramChange {
         channel: u8,
         program: u8,
+    },
+    /// 14-bit, 8192 is the centre.
+    PitchBend {
+        channel: u8,
+        value: u16,
     },
 }
 
@@ -71,6 +74,14 @@ impl OutMessage for NoteMessage {
             Self::ProgramChange { channel, program } => {
                 ([0xC0 | (channel & 0x0F), program & 0x7F, 0], 2)
             }
+            Self::PitchBend { channel, value } => (
+                [
+                    0xE0 | (channel & 0x0F),
+                    (value & 0x7F) as u8,
+                    ((value >> 7) & 0x7F) as u8,
+                ],
+                3,
+            ),
         }
     }
 }
@@ -178,6 +189,22 @@ mod tests {
             key,
             velocity: 100,
         }
+    }
+
+    #[test]
+    fn a_pitch_bend_is_three_bytes_least_significant_first() {
+        let (bytes, len) = NoteMessage::PitchBend {
+            channel: 5,
+            value: 8192,
+        }
+        .bytes();
+        assert_eq!((bytes, len), ([0xE5, 0x00, 0x40], 3));
+        let (bytes, _) = NoteMessage::PitchBend {
+            channel: 0,
+            value: 16383,
+        }
+        .bytes();
+        assert_eq!(bytes, [0xE0, 0x7F, 0x7F]);
     }
 
     #[test]

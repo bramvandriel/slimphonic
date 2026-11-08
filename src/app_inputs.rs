@@ -366,7 +366,7 @@ impl SlimphonicApp {
         let Some(track) = self.tracks.get(track_idx) else {
             return;
         };
-        if track.kind != TrackKind::Recording || self.refuse_if_frozen(track_idx) {
+        if !track.accepts_audio_input() || self.refuse_if_frozen(track_idx) {
             return;
         }
         let track = &self.tracks[track_idx];
@@ -425,14 +425,31 @@ impl SlimphonicApp {
         channel_label: &str,
         channels: InputChannels,
     ) {
+        if !self
+            .tracks
+            .get(track_idx)
+            .is_some_and(crate::Track::accepts_audio_input)
+        {
+            return;
+        }
+        self.push_app_undo();
+        self.bind_track_device(track_idx, source, channel_label, channels);
+    }
+
+    /// `connect_track_input_now` without the undo step, for a caller that took its own. A
+    /// Recording track takes the input's name and arms with the DAW; an Input Bus keeps its
+    /// name and stays disarmed (its takes belong to the take tracks it feeds).
+    pub(crate) fn bind_track_device(
+        &mut self,
+        track_idx: usize,
+        source: &InputSource,
+        channel_label: &str,
+        channels: InputChannels,
+    ) {
         let Some(track) = self.tracks.get(track_idx) else {
             return;
         };
-        if track.kind != TrackKind::Recording {
-            return;
-        }
-        let track_id = track.id;
-        self.push_app_undo();
+        let (track_id, recording) = (track.id, track.kind == TrackKind::Recording);
         // "M4_1+2"-style: short device name, an underscore, then the
         // channel pick's own short suffix -- `TrackKind::Recording`
         // already gives this track its own distinct look (name-button
@@ -455,7 +472,9 @@ impl SlimphonicApp {
         self.status_message = Some(format!("Connecting to {}…", source.display_name));
 
         if let Some(track) = self.tracks.get_mut(track_idx) {
-            track.name = unique;
+            if recording {
+                track.name = unique;
+            }
             track.audio_input = Some(AudioInputBinding {
                 origin: InputOrigin::Device {
                     source_id: source.id.clone(),
@@ -470,7 +489,11 @@ impl SlimphonicApp {
                 // record alongside the DAW's own Record button rather
                 // than silently doing nothing until a second, separate
                 // arm step.
-                arm: ArmState::WithDaw,
+                arm: if recording {
+                    ArmState::WithDaw
+                } else {
+                    ArmState::Off
+                },
             });
         }
         self.spawn_connect(

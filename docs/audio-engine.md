@@ -182,6 +182,25 @@ under a new generation, costing each worker that changes class one RealtimeKit a
 `NotRealtime` (the graph stays serial, logged once). The cap on workers counts the backend's own
 busy threads (`AudioStream::backend_threads`) like the capture threads, so the pool leaves them a core.
 
+## Hardware Buses (`audio/hardware_bus.rs`)
+
+A Bus given hardware (`Track::hardware`, `app_bus_hardware.rs`) is an ordinary Bus to the engine plus one
+published target. An **Audio Output Bus** has `TrackHandle::hardware_out` (the slots of its left and right
+ports, or one slot for mono): in `render_tracks`' sum, its post-fader output (the samples `record_stem` sees)
+is added to the backend's extra-output buffers for those slots (`DuplexBlock.extra_outputs`, handed whole to
+the callback's single chunk) and **not** to Master; the GUI stages no Master edge and no track edge for an
+Output Bus (`stage_routes`), and a render has no hardware to feed. It plays no effects: the Bus window
+refuses to make a Bus with effects an Output Bus, and refuses effects dropped on one (the Filters & Effects
+pane shows a line instead of the chain), so the engine has no special case. A **MIDI Output Bus** has
+`TrackHandle::midi_out` (a `NoteOutQueue` and the wire channel): `render_track` copies the note log of every
+track roped into it that rendered earlier this block (`copy_note_log`; the GUI keeps those tracks' `note_listeners`
+above zero, `sync_midi_inputs`) and pushes each note, controller and pitch bend, on the Bus's channel, due at
+`callback_ns + output_latency_ns + offset` (never early); expressions have no 3-byte form and are dropped. An
+**Input Bus** is a Bus with an `AudioInputBinding` (`Track::accepts_audio_input`): the existing input stage
+monitors the port through the chain and fader. The GUI publishes all of it in `sync_hardware_buses` (once a
+frame, when any Bus's hardware changed): the extra-output list to the stream (`Err("needs JACK")` on cpal), a
+`NoteSender` per MIDI Output Bus.
+
 ## The clip player (`audio/clip_player.rs`)
 
 A Sample or Recording track has no instrument: the engine plays its clips

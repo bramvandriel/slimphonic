@@ -1072,6 +1072,15 @@ impl SlimphonicApp {
         plugin: &AnyPluginInfo,
         at: Option<usize>,
     ) -> Option<u64> {
+        if self
+            .tracks
+            .iter()
+            .any(|t| std::ptr::eq(&t.track.effects, chain) && t.sends_to_hardware())
+        {
+            self.status_message =
+                Some(crate::app_bus_hardware::OUTPUT_BUS_TAKES_NO_EFFECTS.to_string());
+            return None;
+        }
         let checkpoint = self.snapshot_tracks();
         let (slot, _) = self.load_effect(chain, &plugin.source(), plugin.name(), None, at)?;
         self.push_app_undo_snapshot(checkpoint);
@@ -2300,13 +2309,17 @@ impl SlimphonicApp {
     /// routes, without publishing them.
     pub(crate) fn stage_routes(&self) {
         for track in &self.tracks {
+            // An Output Bus sends to its hardware ports and nowhere else (`hardware_bus.rs`).
+            let sends_to_hardware = track.sends_to_hardware();
             let master_edge = track
                 .route_targets
                 .iter()
-                .find(|e| e.target == RouteTarget::Master);
+                .find(|e| e.target == RouteTarget::Master)
+                .filter(|_| !sends_to_hardware);
             let to_tracks: Vec<(Arc<audio::TrackHandle>, f32)> = track
                 .route_targets
                 .iter()
+                .filter(|_| !sends_to_hardware)
                 .filter_map(|e| match e.target {
                     RouteTarget::Master => None,
                     RouteTarget::Track(id) => self
@@ -2361,6 +2374,19 @@ impl SlimphonicApp {
             audio
                 .master_effects
                 .with_slots(|slots| visit(RouteTarget::Master, slots));
+        }
+        // A MIDI Output Bus forwards the notes of every track roped into it.
+        for bus in self.tracks.iter().filter(|t| t.forwards_notes()) {
+            for source in self.tracks.iter().filter(|t| {
+                t.route_targets
+                    .iter()
+                    .any(|e| e.target == RouteTarget::Track(bus.id))
+            }) {
+                match listeners.iter_mut().find(|(id, _)| *id == source.id) {
+                    Some(entry) => entry.1 += 1,
+                    None => listeners.push((source.id, 1)),
+                }
+            }
         }
         for track in &self.tracks {
             let n = listeners
