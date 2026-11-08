@@ -1,7 +1,7 @@
 //! `InlineRename`: the one in-place rename field every renamable thing
 //! uses (track names, Browser sample/MIDI/automation rows, the placed-clip
-//! rename popup, Drum Kit pads). Enter confirms, Escape or clicking away
-//! cancels, and the field takes focus the frame it opens.
+//! rename popup, Drum Kit pads). Enter or clicking away confirms (Bram,
+//! 2026-11-08), Escape cancels, and the field takes focus the frame it opens.
 
 use eframe::egui;
 
@@ -11,6 +11,9 @@ use eframe::egui;
 pub(crate) struct InlineRename<Id> {
     target: Option<Id>,
     buffer: String,
+    /// The name the rename started from: clicking away without a change
+    /// confirms nothing, so no caller makes an empty undo step.
+    original: String,
     needs_focus: bool,
     /// Select the whole name when the field takes focus, so typing
     /// replaces it.
@@ -22,6 +25,7 @@ impl<Id> Default for InlineRename<Id> {
         Self {
             target: None,
             buffer: String::new(),
+            original: String::new(),
             needs_focus: false,
             select_all: false,
         }
@@ -84,11 +88,12 @@ pub(crate) fn rename_popup_rect(
 pub(crate) enum RenameEvent {
     /// Still editing (or nothing being renamed).
     Editing,
-    /// Enter: the buffer as typed, untrimmed. The rename stays open; the
-    /// caller `finish`es it once the name is accepted, or leaves it open
-    /// to let the user correct a refused one.
+    /// Enter, or a click away with the name changed: the buffer as typed,
+    /// untrimmed. After Enter the rename stays open; the caller `finish`es
+    /// it once the name is accepted, or leaves it open to let the user
+    /// correct a refused one. After a click away it is already closed.
     Confirmed(String),
-    /// Escape or focus lost without Enter; the rename is closed.
+    /// Escape, or a click away with the name unchanged; the rename is closed.
     Cancelled,
 }
 
@@ -97,6 +102,7 @@ impl<Id: PartialEq> InlineRename<Id> {
     pub(crate) fn start(&mut self, target: Id, current: impl Into<String>) {
         self.target = Some(target);
         self.buffer = current.into();
+        self.original = self.buffer.clone();
         self.needs_focus = true;
         self.select_all = false;
     }
@@ -156,11 +162,21 @@ impl<Id: PartialEq> InlineRename<Id> {
         }
         let enter = ui.input(|inp| inp.key_pressed(egui::Key::Enter));
         let escape = ui.input(|inp| inp.key_pressed(egui::Key::Escape));
-        if response.lost_focus() && enter {
-            RenameEvent::Confirmed(self.buffer.clone())
-        } else if escape || (response.lost_focus() && !enter) {
+        if escape {
             self.finish();
             RenameEvent::Cancelled
+        } else if response.lost_focus() && enter {
+            RenameEvent::Confirmed(self.buffer.clone())
+        } else if response.lost_focus() {
+            // Clicking away is Enter, except that the field closes whatever
+            // the caller makes of the name: there is no focus left to correct
+            // a refused one in.
+            self.finish();
+            if self.buffer == self.original {
+                RenameEvent::Cancelled
+            } else {
+                RenameEvent::Confirmed(self.buffer.clone())
+            }
         } else {
             RenameEvent::Editing
         }
@@ -222,6 +238,69 @@ mod tests {
         let mut rename = InlineRename::default();
         rename.start(1, "Name");
         frame(&ctx, &mut rename, Default::default());
+        assert_eq!(
+            frame(&ctx, &mut rename, key(egui::Key::Escape)),
+            RenameEvent::Cancelled
+        );
+        assert!(rename.target().is_none());
+    }
+
+    /// A click on empty space beside the field takes its focus away.
+    fn click_away(ctx: &egui::Context, rename: &mut InlineRename<u32>) -> RenameEvent {
+        let at = egui::pos2(500.0, 500.0);
+        let mut press = egui::RawInput::default();
+        press.events.push(egui::Event::PointerMoved(at));
+        press.events.push(egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::NONE,
+        });
+        let first = frame(ctx, rename, press);
+        let mut release = egui::RawInput::default();
+        release.events.push(egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        });
+        match first {
+            RenameEvent::Editing => frame(ctx, rename, release),
+            done => done,
+        }
+    }
+
+    #[test]
+    fn clicking_away_confirms_a_changed_name_and_closes() {
+        let ctx = crate::fonts::context();
+        let mut rename = InlineRename::default();
+        rename.start(5, "Old");
+        frame(&ctx, &mut rename, Default::default());
+        *rename.buffer_mut() = "New".to_string();
+        assert_eq!(
+            click_away(&ctx, &mut rename),
+            RenameEvent::Confirmed("New".to_string())
+        );
+        assert!(rename.target().is_none());
+    }
+
+    #[test]
+    fn clicking_away_from_an_unchanged_name_confirms_nothing() {
+        let ctx = crate::fonts::context();
+        let mut rename = InlineRename::default();
+        rename.start(5, "Same");
+        frame(&ctx, &mut rename, Default::default());
+        assert_eq!(click_away(&ctx, &mut rename), RenameEvent::Cancelled);
+        assert!(rename.target().is_none());
+    }
+
+    #[test]
+    fn escape_cancels_a_changed_name() {
+        let ctx = crate::fonts::context();
+        let mut rename = InlineRename::default();
+        rename.start(5, "Old");
+        frame(&ctx, &mut rename, Default::default());
+        *rename.buffer_mut() = "New".to_string();
         assert_eq!(
             frame(&ctx, &mut rename, key(egui::Key::Escape)),
             RenameEvent::Cancelled
