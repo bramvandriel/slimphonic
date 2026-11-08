@@ -982,18 +982,24 @@ mod catalogue_refresh {
     }
 }
 
-/// A fake install folder with `Fake.clap` directly in it, and a catalogue knowing "fake".
+/// A fake install folder with `Fake.clap` directly in it, a `~/.u-he` stand-in beside it, and a
+/// catalogue knowing "fake".
 struct AdoptRig {
     dir: TempDir,
+    data: TempDir,
     catalog: Validated<Catalog>,
     id: String,
 }
 
 impl AdoptRig {
     fn new() -> Self {
+        Self::with_catalog(|_| {})
+    }
+
+    fn with_catalog(edit: impl FnOnce(&mut serde_json::Value)) -> Self {
         let dir = TempDir::new();
         std::fs::write(dir.path().join("Fake.clap"), b"x").unwrap();
-        let catalog = Rig::with_plugin().catalog(|_| {});
+        let catalog = Rig::with_plugin().catalog(edit);
         let id = catalog
             .entry("fake")
             .unwrap()
@@ -1003,11 +1009,29 @@ impl AdoptRig {
             .unwrap()
             .plugin_ids[0]
             .clone();
-        AdoptRig { dir, catalog, id }
+        AdoptRig {
+            dir,
+            data: TempDir::new(),
+            catalog,
+            id,
+        }
     }
 
-    fn targets(&self) -> Vec<(PluginFormat, PathBuf)> {
-        vec![(PluginFormat::Clap, self.dir.path().to_path_buf())]
+    fn targets(&self) -> InstallFolders {
+        InstallFolders {
+            plugins: vec![(PluginFormat::Clap, self.dir.path().to_path_buf())],
+            data: vec![(InstallTo::UHeData, self.data.path().to_path_buf())],
+        }
+    }
+
+    /// Replaces `Fake.clap` by a bundle folder holding the library, as Firefly Synth 2 ships.
+    fn bundle(&self) -> PathBuf {
+        let bundle = self.dir.path().join("Fake.clap");
+        std::fs::remove_file(&bundle).unwrap();
+        let inner = bundle.join("Contents").join("x86_64-linux");
+        std::fs::create_dir_all(&inner).unwrap();
+        std::fs::write(inner.join("Fake.clap"), b"x").unwrap();
+        inner.join("Fake.clap")
     }
 
     fn adopt(&self, file: PathBuf, records: &[Record], version: Option<&str>) -> Vec<Record> {
@@ -1070,6 +1094,58 @@ fn a_plugin_in_another_folder_or_a_subfolder_is_not_adopted() {
 }
 
 #[test]
+fn a_bundle_folder_directly_in_the_install_folder_is_adopted_whole() {
+    let rig = AdoptRig::new();
+    let library = rig.bundle();
+    let found = rig.adopt(library, &[], None);
+    assert_eq!(found.len(), 1);
+    assert_eq!(
+        found[0].files,
+        [(PluginFormat::Clap, rig.dir.path().join("Fake.clap"))]
+    );
+}
+
+#[test]
+fn a_library_in_a_plain_subfolder_is_not_adopted() {
+    let rig = AdoptRig::new();
+    let nested = rig.dir.path().join("sub").join("Contents");
+    std::fs::create_dir_all(&nested).unwrap();
+    std::fs::write(nested.join("Fake.clap"), b"x").unwrap();
+    assert!(rig.adopt(nested.join("Fake.clap"), &[], None).is_empty());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_bundle_linked_in_from_elsewhere_is_not_adopted() {
+    let rig = AdoptRig::new();
+    let elsewhere = TempDir::new();
+    let real = elsewhere.path().join("Real.clap").join("Contents");
+    std::fs::create_dir_all(&real).unwrap();
+    std::fs::write(real.join("Fake.clap"), b"x").unwrap();
+    let link = rig.dir.path().join("Linked.clap");
+    std::os::unix::fs::symlink(elsewhere.path().join("Real.clap"), &link).unwrap();
+    assert!(rig
+        .adopt(link.join("Contents").join("Fake.clap"), &[], None)
+        .is_empty());
+}
+
+#[test]
+fn a_data_folder_entry_is_adopted_with_its_folder_and_no_file_list() {
+    let rig = AdoptRig::with_catalog(|e| {
+        e["install"]["linux-x86_64"]["data"] =
+            serde_json::json!({"install_to": "UHeData", "path": "*/Fake"});
+        e["formats"]["clap"]["paths"] = serde_json::json!(["pre/Fake/Fake.so"]);
+    });
+    let file = rig.dir.path().join("Fake.clap");
+    assert!(rig.adopt(file.clone(), &[], None)[0].data_dirs.is_empty());
+    let folder = rig.data.path().join("Fake");
+    std::fs::create_dir(&folder).unwrap();
+    let found = rig.adopt(file, &[], None);
+    assert_eq!(found[0].data_dirs, [folder]);
+    assert!(found[0].data_files.is_none());
+}
+
+#[test]
 fn an_entry_with_a_record_is_left_alone() {
     let rig = AdoptRig::new();
     let have = [record("fake", "1.0", "/elsewhere/Fake.clap")];
@@ -1086,7 +1162,10 @@ fn a_link_only_entry_is_never_adopted() {
     let dir = TempDir::new();
     std::fs::write(dir.path().join("Vital.clap"), b"x").unwrap();
     let scanned: HashMap<String, PathBuf> = [(id, dir.path().join("Vital.clap"))].into();
-    let targets = [(PluginFormat::Clap, dir.path().to_path_buf())];
+    let targets = InstallFolders {
+        plugins: vec![(PluginFormat::Clap, dir.path().to_path_buf())],
+        data: Vec::new(),
+    };
     let found = adopt_unrecorded(
         std::slice::from_ref(vital),
         &[],
@@ -1104,7 +1183,7 @@ fn adopting_saves_once_and_nothing_to_adopt_saves_nothing() {
         let rig = AdoptRig::new();
         let mut web = rig.web();
         web.scanned = [(rig.id.clone(), rig.dir.path().join("Fake.clap"))].into();
-        assert!(web.adopt_scanned(&[]).is_none());
+        assert!(web.adopt_scanned(&InstallFolders::default()).is_none());
         assert!(crate::settings::load_web_installed().is_empty());
         let notice = web.adopt_scanned(&rig.targets()).unwrap();
         assert!(

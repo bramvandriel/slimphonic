@@ -17,13 +17,14 @@ use crate::load_safety::LoadWarnings;
 use crate::plugin_format::{PluginFormat, PluginScan};
 use crate::plugin_key::PluginKey;
 use crate::plugin_prefs::PluginPrefs;
+use crate::web_catalog::data_folder::data_root;
 use crate::web_catalog::editor_marks::{self, EditorMarks};
 use crate::web_catalog::github::refresh_allowed;
 use crate::web_catalog::install::{
     plan_install_in, InstallError, KeptFolder, PlanEnv, Record, Refusal, Step, CONFIRM_BYTES,
 };
 use crate::web_catalog::manifest::{
-    Catalog, Entry, FormatAliases, InstallKind, Snapshot, Validated,
+    Catalog, Entry, FormatAliases, InstallKind, InstallTo, Snapshot, Validated,
 };
 use crate::web_catalog::probe::{Quarantine, QuarantineWatch};
 use crate::web_catalog::refresh::{self, Outcome, RefreshSource};
@@ -437,17 +438,17 @@ impl WebCatalog {
     pub(crate) fn set_scanned(&mut self, plugins: &[AnyPluginInfo]) -> Option<String> {
         self.scanned = scanned_paths_by_id(plugins);
         self.scanned_versions = scanned_versions_by_id(plugins);
-        self.adopt_scanned(&install_dirs())
+        self.adopt_scanned(&install_folders())
     }
 
     /// Gives a plugin the web tab installed once, whose record is lost, its record back.
-    fn adopt_scanned(&mut self, target_dirs: &[(PluginFormat, PathBuf)]) -> Option<String> {
+    fn adopt_scanned(&mut self, folders: &InstallFolders) -> Option<String> {
         let adopted = adopt_unrecorded(
             &self.catalog.plugins,
             &self.records,
             &self.scanned,
             &self.scanned_versions,
-            target_dirs,
+            folders,
             SystemTime::now()
                 .duration_since(SystemTime::UNIX_EPOCH)
                 .map_or(0, |d| d.as_secs()),
@@ -939,28 +940,46 @@ pub(crate) fn scanned_paths_by_id(plugins: &[AnyPluginInfo]) -> HashMap<String, 
     found
 }
 
-/// Where the web tab installs each format. Tests pass their own folders, so the scans of the
-/// developer's real plugin folders never write a record.
-fn install_dirs() -> Vec<(PluginFormat, PathBuf)> {
+/// Where the web tab installs: each format's plugin folder, and each data-folder target's
+/// root (`~/.u-he`, the data home).
+#[derive(Default)]
+pub(crate) struct InstallFolders {
+    pub plugins: Vec<(PluginFormat, PathBuf)>,
+    pub data: Vec<(InstallTo, PathBuf)>,
+}
+
+/// The real install folders. Tests pass their own, so the scans of the developer's real
+/// plugin folders never write a record.
+fn install_folders() -> InstallFolders {
     if cfg!(test) {
-        return Vec::new();
+        return InstallFolders::default();
     }
-    PluginFormat::catalogue_formats()
-        .filter_map(|f| f.target_dir().ok().map(|dir| (f, dir)))
-        .collect()
+    InstallFolders {
+        plugins: PluginFormat::catalogue_formats()
+            .filter_map(|f| f.target_dir().ok().map(|dir| (f, dir)))
+            .collect(),
+        data: [InstallTo::UHeData, InstallTo::XdgData]
+            .into_iter()
+            .filter_map(|to| data_root(to).ok().map(|dir| (to, dir)))
+            .collect(),
+    }
 }
 
 /// The records to create for catalogue entries that have none yet but whose chosen format's
-/// scanned file sits directly in that format's install folder: the web tab put it there (the
-/// record was lost). A link-only entry is the user's own install and a file anywhere else
-/// (`/usr`, a subfolder) is the system's, so neither is taken. The version is the scanned
-/// one, or "unknown", so an update then shows.
+/// scanned plugin sits directly in that format's install folder, as a file or as a bundle
+/// folder (`X.vst3`, `X.clap/`): the web tab put it there (the record was lost). The record
+/// lists what an install would have: the file or the whole bundle, and the entry's data
+/// folder (`~/.u-he/<Name>`) when it is there, with no file list, so an uninstall keeps that
+/// folder and a reinstall may update it. A link-only entry is the user's own install and a
+/// plugin anywhere else (`/usr`, a plain subfolder, a link out of the folder) is the
+/// system's, so neither is taken. The version is the scanned one, or "unknown", so an update
+/// then shows.
 pub(crate) fn adopt_unrecorded(
     entries: &[Entry],
     records: &[Record],
     scanned: &HashMap<String, PathBuf>,
     scanned_versions: &HashMap<String, String>,
-    target_dirs: &[(PluginFormat, PathBuf)],
+    folders: &InstallFolders,
     now: u64,
 ) -> Vec<Record> {
     let mut adopted = Vec::new();
@@ -974,10 +993,7 @@ pub(crate) fn adopt_unrecorded(
         let Some(format) = PluginFormat::chosen_for(entry) else {
             continue;
         };
-        let Some((_, dir)) = target_dirs.iter().find(|(f, _)| *f == format) else {
-            continue;
-        };
-        let Ok(dir) = dir.canonicalize() else {
+        let Some((_, dir)) = folders.plugins.iter().find(|(f, _)| *f == format) else {
             continue;
         };
         let Some((id, path)) = format
@@ -987,26 +1003,63 @@ pub(crate) fn adopt_unrecorded(
         else {
             continue;
         };
-        let direct = path
-            .canonicalize()
-            .ok()
-            .is_some_and(|p| p.parent() == Some(dir.as_path()));
-        if !direct {
+        let Some(placed) = placed_in(format, dir, path) else {
             continue;
-        }
+        };
         adopted.push(Record {
             catalog_id: entry.catalog_id.clone(),
             version: scanned_versions
                 .get(id)
                 .cloned()
                 .unwrap_or_else(|| "unknown".to_string()),
-            files: vec![(format, path.clone())],
+            files: vec![(format, placed)],
             installed_at: now,
-            data_dirs: Vec::new(),
+            data_dirs: data_folder_of(entry, &folders.data).into_iter().collect(),
             data_files: None,
         });
     }
     adopted
+}
+
+/// What an install placed in `dir` for the scanned library `scanned`: the library itself when
+/// it sits directly in `dir`, or the bundle folder directly in `dir` that holds it (named with
+/// one of the format's extensions). `None` for anything else. The returned path is spelt
+/// under `dir` as given, the way an install records it; the containment check is on the
+/// canonical paths, so a link out of the folder is not ours.
+fn placed_in(format: PluginFormat, dir: &Path, scanned: &Path) -> Option<PathBuf> {
+    let dir_real = dir.canonicalize().ok()?;
+    let scanned_real = scanned.canonicalize().ok()?;
+    let inside = scanned_real.strip_prefix(&dir_real).ok()?;
+    let mut parts = inside.components();
+    let top = parts.next()?.as_os_str().to_owned();
+    let placed = dir.join(&top);
+    if parts.next().is_none() {
+        return Some(placed);
+    }
+    let extensions = format.spec().catalogue.as_ref()?.probe_extensions;
+    let named_as_bundle = Path::new(&top)
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| extensions.contains(&e));
+    let real_folder = std::fs::symlink_metadata(&placed).is_ok_and(|m| m.is_dir());
+    (named_as_bundle && real_folder).then_some(placed)
+}
+
+/// The entry's data folder (`~/.u-he/<Name>`, `<data home>/<under>/<Name>`) when it exists as
+/// a real folder: where an install of the entry would have placed it.
+fn data_folder_of(entry: &Entry, roots: &[(InstallTo, PathBuf)]) -> Option<PathBuf> {
+    let data = entry.linux_install()?.data.as_ref()?;
+    let (_, root) = roots.iter().find(|(to, _)| *to == data.install_to)?;
+    let root = match (data.install_to, &data.under) {
+        (InstallTo::XdgData, Some(under)) => root.join(under),
+        (InstallTo::XdgData, None) => return None,
+        _ => root.clone(),
+    };
+    let name = data.path.rsplit('/').next().filter(|n| !n.is_empty())?;
+    let folder = root.join(name);
+    std::fs::symlink_metadata(&folder)
+        .is_ok_and(|m| m.is_dir())
+        .then_some(folder)
 }
 
 fn catalogue_scanned(plugins: &[AnyPluginInfo]) -> impl Iterator<Item = &AnyPluginInfo> {

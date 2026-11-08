@@ -89,9 +89,13 @@ checks it; no egui anywhere in it, each file one concern:
   (u-he) places the folder as `~/.u-he/<Name>` before the probe and copies its `.so` to
   `<Name>.clap` or into a `<Name>.vst3` bundle; the folder itself is `data_folder`'s.
 - Adoption — `adopt_unrecorded` (`set_scanned` runs it after every scan): an entry with no
-  record, not link-only, whose chosen format's scanned file is a direct child of that format's
-  `target_dir()` gets a `Record` (scanned version or "unknown", no data files) and is saved
-  once, so a lost record does not leave it "installed by your system". Files elsewhere stay the system's.
+  record, not link-only, whose chosen format's scanned library is a direct child of that
+  format's `target_dir()`, or sits in a bundle folder that is (`X.vst3`, `X.clap/`, a real
+  folder, not a link), gets a `Record` listing that file or the whole bundle, plus its data
+  folder when one exists where an install would put it (no file list, so an uninstall keeps
+  it and a reinstall may update it); scanned version or "unknown". It is saved once, so a
+  lost record does not leave it "installed by your system". Libraries elsewhere (`/usr`, a
+  plain subfolder) stay the system's.
 - `data_folder` — a vendor data folder (`InstallTo::UHeData`, `~/.u-he/<Name>`; or
   `InstallTo::XdgData`, `<data home>/<under>/<Name>`: Charlatan 3's
   `~/.local/share/charlatan/presets`, its library `Charlatan3.so` placed as `Charlatan3.clap`).
