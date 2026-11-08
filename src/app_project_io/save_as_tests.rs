@@ -354,7 +354,7 @@ fn a_corrupt_loop_range_is_dropped_with_a_warning() {
             app.save_project_as(dir.clone()).expect("save as");
             let mut file = project::read(&dir).unwrap();
             file.loop_range = Some(project::LoopRangeData { start, end });
-            project::write(&dir, &file).unwrap();
+            project::write(&dir, &file, crate::platform::fs::Durability::Synced).unwrap();
 
             let mut reopened = SlimphonicApp::new(egui::Context::default(), None, None);
             reopened.open_project(dir.clone()).expect("open");
@@ -488,7 +488,7 @@ fn a_bad_note_expression_entry_is_reported_once_and_skipped() {
             entry(99, "pan", vec![point(0.5)]),
             entry(1, "pan", vec![point(0.25)]),
         ];
-        project::write(&dir, &file).unwrap();
+        project::write(&dir, &file, crate::platform::fs::Durability::Synced).unwrap();
 
         let mut reopened = SlimphonicApp::new(egui::Context::default(), None, None);
         reopened.open_project(dir.clone()).expect("open");

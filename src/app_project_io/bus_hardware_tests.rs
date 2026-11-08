@@ -112,7 +112,7 @@ fn hardware_on_a_non_bus_is_dropped_with_a_warning() {
         app.save_project().expect("save");
         let mut file = project::read(&dir.0).expect("read back");
         file.tracks[0].kind = "recording".to_string();
-        project::write(&dir.0, &file).expect("write back");
+        project::write(&dir.0, &file, crate::platform::fs::Durability::Synced).expect("write back");
 
         let mut reloaded = SlimphonicApp::new(egui::Context::default(), None, None);
         reloaded.open_project(dir.0.clone()).expect("opens anyway");
@@ -161,7 +161,7 @@ fn a_rope_to_a_missing_bus_loads_with_a_warning() {
         app.save_project().expect("save");
         let mut file = project::read(&dir.0).expect("read back");
         file.tracks[1].returns_from = Some(9999);
-        project::write(&dir.0, &file).expect("write back");
+        project::write(&dir.0, &file, crate::platform::fs::Durability::Synced).expect("write back");
 
         let mut reloaded = SlimphonicApp::new(egui::Context::default(), None, None);
         reloaded.open_project(dir.0.clone()).expect("opens anyway");
@@ -185,7 +185,7 @@ fn hand_edited(
     app.save_project().expect("save");
     let mut file = project::read(&dir.0).expect("read back");
     edit(&mut file);
-    project::write(&dir.0, &file).expect("write back");
+    project::write(&dir.0, &file, crate::platform::fs::Durability::Synced).expect("write back");
 }
 
 fn reopened(dir: &TempDir) -> SlimphonicApp {

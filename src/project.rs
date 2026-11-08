@@ -981,12 +981,33 @@ pub fn read(dir: &Path) -> Result<ProjectFile, String> {
     })
 }
 
-pub fn write(dir: &Path, project: &ProjectFile) -> Result<(), String> {
+/// Writes `project.json` (temp + rename: a failed write leaves the old project readable).
+/// The tests write projects back with it; the save goes through `to_json` and `write_text`.
+#[cfg(test)]
+pub fn write(
+    dir: &Path,
+    project: &ProjectFile,
+    durability: crate::platform::fs::Durability,
+) -> Result<(), String> {
+    write_text(dir, &to_json(project)?, durability)
+}
+
+/// `write` for text `to_json` already made.
+pub fn write_text(
+    dir: &Path,
+    text: &str,
+    durability: crate::platform::fs::Durability,
+) -> Result<(), String> {
     std::fs::create_dir_all(dir.join("samples")).map_err(|e| e.to_string())?;
     std::fs::create_dir_all(dir.join("midi")).map_err(|e| e.to_string())?;
     std::fs::create_dir_all(dir.join("plugins")).map_err(|e| e.to_string())?;
-    let text = serde_json::to_string_pretty(project).map_err(|e| e.to_string())?;
-    std::fs::write(dir.join("project.json"), text).map_err(|e| e.to_string())
+    crate::platform::fs::write_atomic(&dir.join("project.json"), text.as_bytes(), durability)
+        .map_err(|e| e.to_string())
+}
+
+/// The project's JSON text, as `write` puts it on disk.
+pub fn to_json(project: &ProjectFile) -> Result<String, String> {
+    serde_json::to_string_pretty(project).map_err(|e| e.to_string())
 }
 
 /// True if `path` is already located inside `<project_dir>/samples/`.
@@ -1159,9 +1180,9 @@ pub fn purge_cleaned_samples(project_dir: &Path) -> usize {
     removed
 }
 
-/// Deletes every file in `midi/` not in `keep` (canonical paths), run at
-/// the end of every save: a `.mid` is regenerated from the clip's notes
-/// each save, so nothing irreplaceable is at risk. Returns the count.
+/// Deletes every file in `midi/` that is shaped like a clip file (`is_project_midi_name`) and
+/// not in `keep` (canonical paths), run after every save's writes; any other file is left.
+/// A `.mid` is regenerated from the clip's notes each save, so nothing irreplaceable is at risk. Returns the count.
 pub fn cleanup_unused_midi(project_dir: &Path, keep: &std::collections::HashSet<PathBuf>) -> usize {
     let midi_dir = project_dir.join("midi");
     let Ok(entries) = std::fs::read_dir(&midi_dir) else {
@@ -1174,15 +1195,45 @@ pub fn cleanup_unused_midi(project_dir: &Path, keep: &std::collections::HashSet<
             continue;
         }
         let canonical = path.canonicalize().unwrap_or_else(|_| path.clone());
-        if !keep.contains(&canonical) && std::fs::remove_file(&path).is_ok() {
+        let ours = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(is_project_midi_name);
+        if ours && !keep.contains(&canonical) && std::fs::remove_file(&path).is_ok() {
             removed += 1;
         }
     }
     removed
 }
 
-/// Deletes every file in `<project_dir>/plugins/` not in `keep`
-/// (canonical paths): every VST3 instance's `.vst3state` blob is
+/// Whether `name` has the shape of a clip file the save writes: `<clip name>_<id>.mid`.
+pub fn is_project_midi_name(name: &str) -> bool {
+    let Some(stem) = name.strip_suffix(".mid") else {
+        return false;
+    };
+    let Some((_, id)) = stem.rsplit_once('_') else {
+        return false;
+    };
+    !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// Whether `name` has the shape of a plugin state file the save writes:
+/// `track_<id>` or `effect_<id>` with a `clapstate` or `vst3state` extension.
+pub fn is_project_state_name(name: &str) -> bool {
+    let Some((stem, extension)) = name.rsplit_once('.') else {
+        return false;
+    };
+    if !matches!(extension, "clapstate" | "vst3state") {
+        return false;
+    }
+    let id = stem
+        .strip_prefix("track_")
+        .or_else(|| stem.strip_prefix("effect_"));
+    id.is_some_and(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// Deletes every state file (`is_project_state_name`) in `<project_dir>/plugins/` not in
+/// `keep` (canonical paths); any other file is left: every VST3 instance's `.vst3state` blob is
 /// rewritten fresh each save (same reasoning as `cleanup_unused_midi`),
 /// so nothing irreplaceable is at risk. Returns the count.
 pub fn cleanup_unused_plugin_state(
@@ -1200,7 +1251,11 @@ pub fn cleanup_unused_plugin_state(
             continue;
         }
         let canonical = path.canonicalize().unwrap_or_else(|_| path.clone());
-        if !keep.contains(&canonical) && std::fs::remove_file(&path).is_ok() {
+        let ours = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(is_project_state_name);
+        if ours && !keep.contains(&canonical) && std::fs::remove_file(&path).is_ok() {
             removed += 1;
         }
     }
@@ -1829,7 +1884,7 @@ mod tests {
             }],
         };
 
-        write(&dir, &file).unwrap();
+        write(&dir, &file, crate::platform::fs::Durability::Synced).unwrap();
         assert!(dir.join("project.json").exists());
         assert!(dir.join("samples").is_dir());
         assert!(dir.join("midi").is_dir());
@@ -1865,7 +1920,7 @@ mod tests {
         let old = read(&dir).unwrap();
         assert_eq!(old.count_in, CountInData::default());
         assert_eq!(old.follow, "off");
-        write(&dir, &file).unwrap();
+        write(&dir, &file, crate::platform::fs::Durability::Synced).unwrap();
         assert_eq!(
             read_back.loop_range,
             Some(LoopRangeData {

@@ -26,6 +26,7 @@ Paths are relative to `src/`.
 | `app_state/renames.rs` | `Renames`: the in-place rename boxes (track, library MIDI clip, Automation row, clip popup and its anchor, sample file, sample library). |
 | `app_state/dialogs.rs` | `Dialogs`: the open popups and dialogs (Audio, Controls, shortcuts, MIDI devices, Links, quit, New, open failure), the feedback and delete confirmations and the Tracks pane's clip and lane menus. |
 | `app_state/perf_readouts.rs` | `PerfReadouts`: the watchdog heartbeat, real-time warning state, restart notice, worker count and the CPU dropdown's averages and memory reading. |
+| `app_state/written_files.rs` | `WrittenFiles`: hashes of the files the last save wrote, so an unchanged file is not rewritten (memory only; inside `SaveState`). |
 | `app_state/save_state.rs` | `SaveState`: the open project folder, saved revision, dirty flag, window title sent and the quit and New-after-save flags. |
 | `app_state/id_counters.rs` | `IdCounters`: the next free track id and the next free id of each clip library and instance kind, with `fresh_*` (hand out) and `raise_*_past` (restore and load) methods. |
 | `app_state/input_state.rs` | `InputState`: the audio backend name the inputs were last connected on (a change relists the sources and reconnects the bound tracks), and a test-only input backend override. |
@@ -69,6 +70,8 @@ Paths are relative to `src/`.
 | `app_project_io/bus_hardware_tests.rs` | Test-only: a Bus's hardware through the project file: the round trip, a vanished port, hardware on a non-Bus. |
 | `app_project_io/bypass_tests.rs` | Test-only: an effect slot's bypass through a project file, including Master's chain. |
 | `app_project_io/stale_reference_tests.rs` | Test-only: a saved project's references to missing or stale ids. |
+| `app_project_io/atomic_write_tests.rs` | Test-only: a save never destroys the project it replaces: atomic writes, sweeps that spare foreign files, Save As into a non-empty folder, unchanged files not rewritten. |
+| `app_project_io/save_cost_bench.rs` | Test-only: `bench_save_project_cost` (ignored): what a save costs on 8 synths, 100 clips and a 50 MB sample. |
 | `app_project_io/save_as_tests.rs` | Test-only: Save As and project-file writing. |
 | `app_project_io/clap_state_project_tests.rs` | Test-only: a CLAP plugin's full state through a project, with real binaries. |
 | `app_project_io/track_id_tests.rs` | Test-only: track ids through save, load and undo. |

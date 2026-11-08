@@ -177,7 +177,7 @@ fn a_broken_hierarchy_in_a_hand_edited_project_is_reported_and_repaired() {
         let mut file = project::read(&dir).expect("read back");
         file.tracks.swap(1, 2);
         file.tracks[0].parent_id = Some(424_242);
-        project::write(&dir, &file).expect("write back");
+        project::write(&dir, &file, crate::platform::fs::Durability::Synced).expect("write back");
 
         let mut reloaded = SlimphonicApp::new(egui::Context::default(), None, None);
         reloaded.open_project(dir.clone()).expect("opens anyway");
@@ -192,7 +192,7 @@ fn a_broken_hierarchy_in_a_hand_edited_project_is_reported_and_repaired() {
         let drums_id = file.tracks.iter().find(|t| t.name == "Drums").unwrap().id;
         file.tracks[verb].parent_id = Some(drums_id);
         file.tracks[verb].linked_to = Some(drums_id);
-        project::write(&dir, &file).expect("write back");
+        project::write(&dir, &file, crate::platform::fs::Durability::Synced).expect("write back");
         let mut reloaded = SlimphonicApp::new(egui::Context::default(), None, None);
         reloaded.open_project(dir.clone()).expect("opens anyway");
         assert_same_structure(&reloaded);
@@ -214,7 +214,7 @@ fn unusable_levels_in_a_hand_edited_project_are_reported_and_clamped() {
         let drums = file.tracks.iter().position(|t| t.name == "Drums").unwrap();
         file.tracks[drums].output_volume = 99_999.0;
         file.tracks[drums].pan = -5.0;
-        project::write(&dir, &file).expect("write back");
+        project::write(&dir, &file, crate::platform::fs::Durability::Synced).expect("write back");
 
         let mut reloaded = SlimphonicApp::new(egui::Context::default(), None, None);
         reloaded.open_project(dir.clone()).expect("opens anyway");
@@ -257,7 +257,7 @@ fn an_unknown_track_kind_is_reported_and_loads_as_an_instrument() {
         let mut file = project::read(&dir).expect("read back");
         let drums = file.tracks.iter().position(|t| t.name == "Drums").unwrap();
         file.tracks[drums].kind = "Group".to_string();
-        project::write(&dir, &file).expect("write back");
+        project::write(&dir, &file, crate::platform::fs::Durability::Synced).expect("write back");
 
         let mut reloaded = SlimphonicApp::new(egui::Context::default(), None, None);
         reloaded.open_project(dir.clone()).expect("opens anyway");
@@ -282,7 +282,7 @@ fn a_link_to_a_missing_track_is_reported() {
             .position(|t| t.name == "Drums volume")
             .unwrap();
         file.tracks[auto].linked_to = Some(424_242);
-        project::write(&dir, &file).expect("write back");
+        project::write(&dir, &file, crate::platform::fs::Durability::Synced).expect("write back");
 
         let mut reloaded = SlimphonicApp::new(egui::Context::default(), None, None);
         reloaded.open_project(dir.clone()).expect("opens anyway");
@@ -310,7 +310,7 @@ fn a_duplicate_track_id_gets_a_fresh_one_and_is_reported() {
         let mut file = project::read(&dir).expect("read back");
         let auto_id = file.tracks[2].id;
         file.tracks[0].id = auto_id;
-        project::write(&dir, &file).expect("write back");
+        project::write(&dir, &file, crate::platform::fs::Durability::Synced).expect("write back");
 
         let mut reloaded = SlimphonicApp::new(egui::Context::default(), None, None);
         reloaded.open_project(dir.clone()).expect("opens anyway");
@@ -407,7 +407,7 @@ fn invalid_heights_in_a_hand_edited_project_are_reported_and_repaired() {
             state: project::HeightStateData::Expanded,
             expanded_multiple: Some(40.0),
         };
-        project::write(&dir, &file).expect("write back");
+        project::write(&dir, &file, crate::platform::fs::Durability::Synced).expect("write back");
 
         let mut reloaded = SlimphonicApp::new(egui::Context::default(), None, None);
         reloaded.open_project(dir.clone()).expect("opens anyway");
@@ -448,7 +448,7 @@ fn a_routing_loop_in_a_hand_edited_project_is_broken_and_reported() {
                 target: project::RouteTargetData::Track { track_id: verb_id },
                 gain: 100.0,
             });
-        project::write(&dir, &file).expect("write back");
+        project::write(&dir, &file, crate::platform::fs::Durability::Synced).expect("write back");
 
         let mut reloaded = SlimphonicApp::new(egui::Context::default(), None, None);
         reloaded.open_project(dir.clone()).expect("opens anyway");

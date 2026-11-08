@@ -441,7 +441,7 @@ mod tests {
             g.length = 13;
             g.rows = 40;
             g.slots[0].rows[0].steps = vec![1, 2, 3];
-            crate::project::write(&dir, &file).unwrap();
+            crate::project::write(&dir, &file, crate::platform::fs::Durability::Synced).unwrap();
 
             let mut reopened = SlimphonicApp::new(egui::Context::default(), None, None);
             reopened.open_project(dir.clone()).expect("open");

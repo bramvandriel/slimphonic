@@ -87,7 +87,8 @@ fn a_route_to_a_track_id_that_no_longer_exists_is_dropped_and_reported() {
         let mut project_file = project::read(&dir).expect("read back should succeed");
         project_file.tracks[synth_idx].route_targets[0].target =
             project::RouteTargetData::Track { track_id: 999 };
-        project::write(&dir, &project_file).expect("write-back should succeed");
+        project::write(&dir, &project_file, crate::platform::fs::Durability::Synced)
+            .expect("write-back should succeed");
 
         let mut reloaded = SlimphonicApp::new(egui::Context::default(), None, None);
         reloaded
@@ -127,7 +128,8 @@ fn a_midi_instance_pointing_at_a_missing_clip_is_dropped_and_reported() {
         // own .mid file failed to load would leave behind.
         let mut project_file = project::read(&dir).expect("read back should succeed");
         project_file.tracks[idx].midi_instances[0].midi_id = 99999;
-        project::write(&dir, &project_file).expect("write-back should succeed");
+        project::write(&dir, &project_file, crate::platform::fs::Durability::Synced)
+            .expect("write-back should succeed");
 
         let mut reloaded = SlimphonicApp::new(egui::Context::default(), None, None);
         reloaded

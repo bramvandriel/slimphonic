@@ -805,17 +805,12 @@ fn write_settings_file(file: &SettingsFile) -> Result<(), String> {
     let dir = settings_dir().ok_or("No home directory found — can't save settings.".to_string())?;
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let text = serde_json::to_string_pretty(file).map_err(|e| e.to_string())?;
-    let unique = format!(
-        "{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or(0)
-    );
-    let tmp_path = dir.join(format!("settings.json.{unique}.tmp"));
-    std::fs::write(&tmp_path, text).map_err(|e| e.to_string())?;
-    std::fs::rename(&tmp_path, dir.join("settings.json")).map_err(|e| e.to_string())
+    crate::platform::fs::write_atomic(
+        &dir.join("settings.json"),
+        text.as_bytes(),
+        crate::platform::fs::Durability::Synced,
+    )
+    .map_err(|e| e.to_string())
 }
 
 /// The track layout's sizes, clamped (`TrackLayoutConfig::sanitized`, its

@@ -24,6 +24,8 @@ pub(crate) struct SaveState {
     /// Sample files Clean Up moved into `samples/.cleaned/`; undo moves them back, and
     /// they are deleted when the project closes (`project::purge_cleaned_samples`).
     pub(crate) parked_samples: Vec<crate::project::ParkedSample>,
+    /// Hashes of the files the last save wrote: an unchanged one is not written again.
+    pub(crate) written: super::WrittenFiles,
 }
 
 impl SaveState {
@@ -37,6 +39,7 @@ impl SaveState {
             dirty: false,
             sent_window_title: String::new(),
             parked_samples: Vec::new(),
+            written: super::WrittenFiles::default(),
         }
     }
 }

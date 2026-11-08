@@ -285,6 +285,7 @@ impl From<f32> for ClipTempo {
 /// division being ticks per quarter like an engine beat) covering the last
 /// note's end (and the loop end), not just cut off right after it. `Ok(Some)` carries one
 /// warning for the caller to show (curves that could not be written).
+#[cfg(test)]
 pub fn write_smf(
     path: &Path,
     notes: &[SmfNote],
@@ -292,6 +293,19 @@ pub fn write_smf(
     meter: TimeSignature,
     loop_beats: Option<(f32, f32)>,
 ) -> io::Result<Option<String>> {
+    let (file, lost) = smf_bytes(notes, tempo, meter, loop_beats);
+    crate::platform::fs::write_atomic(path, &file, crate::platform::fs::Durability::Synced)?;
+    Ok(lost)
+}
+
+/// The file `write_smf` writes, and its warning, without touching the disk: the save compares
+/// it with what it wrote last time.
+pub fn smf_bytes(
+    notes: &[SmfNote],
+    tempo: impl Into<ClipTempo>,
+    meter: TimeSignature,
+    loop_beats: Option<(f32, f32)>,
+) -> (Vec<u8>, Option<String>) {
     let tempo = tempo.into();
     // At one tick: the MPE setup, then note-offs, then bends, pressures and markers, then
     // note-ons, so a channel freed and reused on the same tick (a note clipped at the next
@@ -552,12 +566,12 @@ pub fn write_smf(
     file.extend_from_slice(&(track.len() as u32).to_be_bytes());
     file.extend_from_slice(&track);
 
-    std::fs::write(path, file)?;
-    Ok(lost_curves.then(|| {
+    let warning = lost_curves.then(|| {
         "notes sharing an MPE channel (more than fifteen sounding at once) lost their \
          in-note expression curves; their start values were kept"
             .to_string()
-    }))
+    });
+    (file, warning)
 }
 
 /// A bend (curve 0), pressure (1) or CC74 (2) value arriving on a member channel: a point on

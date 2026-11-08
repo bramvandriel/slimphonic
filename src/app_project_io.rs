@@ -6,6 +6,7 @@ use crate::lane_owner::LaneOwner;
 use crate::load_safety::LoadWarnings;
 use crate::lock::LockIgnorePoison;
 use crate::missing_plugin::MissingPlugin;
+use crate::platform::fs::Durability;
 use crate::plugin_files::ProjectFiles;
 use crate::plugin_source::{PluginSource, SavedPluginState};
 use crate::time_signature::TimeSignature;
@@ -22,6 +23,8 @@ use crate::{
 #[cfg(test)]
 mod adjusted_base_tests;
 #[cfg(test)]
+mod atomic_write_tests;
+#[cfg(test)]
 mod bus_hardware_tests;
 #[cfg(test)]
 mod bypass_tests;
@@ -29,6 +32,8 @@ mod bypass_tests;
 mod missing_plugin_tests;
 #[cfg(test)]
 mod placement_tests;
+#[cfg(test)]
+mod save_cost_bench;
 #[cfg(test)]
 mod untrusted_id_tests;
 
@@ -370,6 +375,7 @@ pub(crate) fn read_saved_state(
 /// `state_path` empty, like a plugin that keeps none: the plugin then
 /// reloads from its parameter values.
 fn plugin_to_data(
+    w: &SaveWriter,
     dir: &Path,
     source: &PluginSource,
     display_name: &str,
@@ -381,13 +387,27 @@ fn plugin_to_data(
         .iter()
         .map(|ctl| (ctl.name().to_string(), ctl.value.get()))
         .collect();
-    saved_plugin_to_data(dir, source, display_name, params, state.as_ref(), file_stem)
+    saved_plugin_to_data(
+        w,
+        dir,
+        source,
+        display_name,
+        params,
+        state.as_ref(),
+        file_stem,
+    )
 }
 
 /// `plugin_to_data` for a plugin that is not running: its record is the
 /// `MissingPlugin`'s, state file included, byte for byte.
-fn missing_to_data(dir: &Path, plugin: &MissingPlugin, file_stem: &str) -> project::PluginData {
+fn missing_to_data(
+    w: &SaveWriter,
+    dir: &Path,
+    plugin: &MissingPlugin,
+    file_stem: &str,
+) -> project::PluginData {
     saved_plugin_to_data(
+        w,
         dir,
         &plugin.source,
         &plugin.display_name,
@@ -398,6 +418,7 @@ fn missing_to_data(dir: &Path, plugin: &MissingPlugin, file_stem: &str) -> proje
 }
 
 fn saved_plugin_to_data(
+    w: &SaveWriter,
     dir: &Path,
     source: &PluginSource,
     display_name: &str,
@@ -407,7 +428,7 @@ fn saved_plugin_to_data(
 ) -> project::PluginData {
     let state_path = state.and_then(|state| {
         let file_name = format!("{file_stem}.{}", state.file_extension());
-        write_plugin_state_file(dir, &file_name, &state.encode())
+        write_plugin_state_file(w, dir, &file_name, &state.encode())
     });
     project::PluginData {
         source: source_to_data(source),
@@ -420,12 +441,37 @@ fn saved_plugin_to_data(
 /// Writes a plugin's saved state to `<project>/plugins/<file_name>`,
 /// returning the path relative to `dir` for `PluginData::state_path`.
 /// `None` on a write failure.
-fn write_plugin_state_file(dir: &Path, file_name: &str, bytes: &[u8]) -> Option<String> {
+fn write_plugin_state_file(
+    w: &SaveWriter,
+    dir: &Path,
+    file_name: &str,
+    bytes: &[u8],
+) -> Option<String> {
     let plugins_dir = dir.join("plugins");
     std::fs::create_dir_all(&plugins_dir).ok()?;
     let path = plugins_dir.join(file_name);
-    std::fs::write(&path, bytes).ok()?;
+    w.write_if_changed(&path, bytes).ok()?;
     Some(project::relative_to(dir, &path))
+}
+
+/// The files of one save: writes through `write_atomic`, skipping a file whose bytes are what
+/// the last save wrote. Shared by the closures that build the plugin records, hence the
+/// `RefCell`.
+struct SaveWriter<'a> {
+    written: std::cell::RefCell<&'a mut crate::app_state::WrittenFiles>,
+    durability: Durability,
+}
+
+impl SaveWriter<'_> {
+    fn write_if_changed(&self, path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+        let mut written = self.written.borrow_mut();
+        if written.unchanged(path, bytes) {
+            return Ok(());
+        }
+        crate::platform::fs::write_atomic(path, bytes, self.durability)?;
+        written.record(path, bytes);
+        Ok(())
+    }
 }
 
 /// A saved "Change color" pick back to a colour; a malformed one falls
@@ -540,12 +586,14 @@ type SavedBases = (Vec<effects::EffectControl>, Vec<(String, f32)>);
 impl SlimphonicApp {
     /// Saves everything currently open into `dir` and makes it this
     /// project's folder -- nothing is cleared (unlike `reset_to_blank_project`).
-    /// Refuses a folder that already holds a different project, so a
-    /// Save As can never overwrite one. `Ok` as for `save_project`.
+    /// Refuses a folder that has anything in it (unless it is this project's own), so a
+    /// Save As can never overwrite or mix with another project. `Ok` as for `save_project`.
     pub(crate) fn save_project_as(&mut self, dir: PathBuf) -> Result<Option<String>, String> {
-        if is_project_dir(&dir) && self.save.project_dir.as_deref() != Some(dir.as_path()) {
+        let is_current = self.save.project_dir.as_deref() == Some(dir.as_path());
+        if !is_current && std::fs::read_dir(&dir).is_ok_and(|mut entries| entries.next().is_some())
+        {
             return Err(format!(
-                "{} already holds another project — choose an empty folder.",
+                "{} is not empty — choose an empty folder.",
                 dir.display()
             ));
         }
@@ -553,6 +601,9 @@ impl SlimphonicApp {
             .file_name()
             .map(|n| n.to_string_lossy().to_string())
             .unwrap_or_else(|| "Untitled Project".to_string());
+        if !is_current {
+            self.save.written.clear();
+        }
         self.save.project_dir = Some(dir);
         self.save_project()
     }
@@ -562,6 +613,7 @@ impl SlimphonicApp {
     /// parameters), shared by File > New and Open so neither leaves the
     /// other's leftovers.
     fn clear_previous_project(&mut self) {
+        self.save.written.clear();
         // Editors first: a plugin editor is hidden before its plugin drops.
         self.close_editor();
         // A measurement's ping sits on a Bus about to go.
@@ -1903,7 +1955,7 @@ impl SlimphonicApp {
             return Err("No project folder selected yet.".to_string());
         };
         let files = ProjectFiles::saving(&dir, std::mem::take(&mut self.plugin_file_copies));
-        let written = files.run(|| self.write_project(&dir));
+        let written = files.run(|| self.write_project(&dir, Durability::Synced));
         self.plugin_file_copies = files.copies();
         written?;
         Ok(files
@@ -1911,8 +1963,24 @@ impl SlimphonicApp {
             .into_status_message("Project saved, with issues"))
     }
 
-    /// `save_project` into `dir`, inside its `ProjectFiles` scope.
-    fn write_project(&mut self, dir: &Path) -> Result<(), String> {
+    /// `save_project` into `dir`, inside its `ProjectFiles` scope. Every file goes through
+    /// `write_atomic`; `project.json` comes after the `.mid` and state files it names, and the
+    /// sweeps after that, so a save that stops half-way leaves a project that still loads.
+    fn write_project(&mut self, dir: &Path, durability: Durability) -> Result<(), String> {
+        // Taken out so the writer does not borrow `self` while the record is built from it.
+        let mut hashes = std::mem::take(&mut self.save.written);
+        let result = self.write_project_with(
+            dir,
+            &SaveWriter {
+                written: std::cell::RefCell::new(&mut hashes),
+                durability,
+            },
+        );
+        self.save.written = hashes;
+        result
+    }
+
+    fn write_project_with(&mut self, dir: &Path, w: &SaveWriter) -> Result<(), String> {
         let dir = dir.to_path_buf();
         for track in &mut self.tracks {
             match &mut track.slot {
@@ -1993,14 +2061,13 @@ impl SlimphonicApp {
             } else {
                 first_start
             };
-            let lost = midi_file::write_smf(
-                &path,
+            let (smf, lost) = midi_file::smf_bytes(
                 &smf_notes,
                 midi_file::ClipTempo::seen_from(&song_map, first_start),
                 self.time_sig(),
                 loop_beats,
-            )
-            .map_err(|e| e.to_string())?;
+            );
+            w.write_if_changed(&path, &smf).map_err(|e| e.to_string())?;
             if let Some(lost) = lost {
                 crate::plugin_files::warn(format!("{}: {lost}", clip.name));
             }
@@ -2044,10 +2111,6 @@ impl SlimphonicApp {
                 },
             });
         }
-        // Removes whatever a rename or `delete_midi_clip` left behind —
-        // see `kept_midi_paths`'s own doc comment above.
-        project::cleanup_unused_midi(&dir, &kept_midi_paths);
-
         let sample_library_data: Vec<project::SampleLibraryData> = self
             .sample_library
             .iter()
@@ -2115,9 +2178,10 @@ impl SlimphonicApp {
                 .map(|slot| project::EffectSlotData {
                     plugin: match &slot.missing {
                         Some(missing) => {
-                            missing_to_data(&dir, missing, &format!("effect_{}", slot.id))
+                            missing_to_data(w, &dir, missing, &format!("effect_{}", slot.id))
                         }
                         None => plugin_to_data(
+                            w,
                             &dir,
                             &slot.source,
                             &slot.display_name,
@@ -2175,11 +2239,12 @@ impl SlimphonicApp {
                     plugin,
                     sample_path,
                 } => project::InstrumentData::Plugin {
-                    plugin: missing_to_data(&dir, plugin, &format!("track_{}", track.id)),
+                    plugin: missing_to_data(w, &dir, plugin, &format!("track_{}", track.id)),
                     sample_path: sample_path.as_ref().map(|p| project::relative_to(&dir, p)),
                 },
                 InstrumentSlot::Plugin(handle) => project::InstrumentData::Plugin {
                     plugin: plugin_to_data(
+                        w,
                         &dir,
                         &handle.source,
                         &handle.display_name,
@@ -2309,10 +2374,7 @@ impl SlimphonicApp {
                 .collect(),
         };
 
-        // Sweeps whatever a removed/replaced plugin instance's earlier save
-        // left behind -- see `cleanup_unused_midi`'s own reasoning above.
-        // Every state file written this save must be listed here, or the
-        // sweep deletes it.
+        // Every state file written this save must be listed here, or the sweep deletes it.
         let kept_plugin_state_paths: std::collections::HashSet<PathBuf> = project_file
             .master_effects
             .iter()
@@ -2329,9 +2391,17 @@ impl SlimphonicApp {
                 p.canonicalize().unwrap_or(p)
             })
             .collect();
-        project::cleanup_unused_plugin_state(&dir, &kept_plugin_state_paths);
 
-        project::write(&dir, &project_file)?;
+        let text = project::to_json(&project_file)?;
+        let json_path = dir.join("project.json");
+        if !w.written.borrow().unchanged(&json_path, text.as_bytes()) {
+            project::write_text(&dir, &text, w.durability)?;
+            w.written.borrow_mut().record(&json_path, text.as_bytes());
+        }
+        // Only after project.json names the new files: removes what a rename, a deleted clip or
+        // a replaced plugin left behind, and only files shaped like the ones the save writes.
+        project::cleanup_unused_midi(&dir, &kept_midi_paths);
+        project::cleanup_unused_plugin_state(&dir, &kept_plugin_state_paths);
         self.mark_saved();
         let _ = crate::settings::remember_recent_project(&dir);
         Ok(())

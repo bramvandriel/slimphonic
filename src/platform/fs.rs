@@ -143,6 +143,47 @@ pub(crate) fn libc_version() -> Option<String> {
     None
 }
 
+/// Whether a write waits for the disk before it counts as done.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Durability {
+    /// `sync_all` before the rename: the bytes survive a power cut.
+    Synced,
+    /// Left to the OS cache: a crash of the app loses nothing, a power cut may.
+    #[allow(dead_code)] // not constructed until the autosave tier writes with it
+    Unsynced,
+}
+
+/// Writes `bytes` to a temp file beside `path` and renames it over `path`, so a reader (or a
+/// crash) sees the old file or the new one, never half of one. On any error the temp file is
+/// removed and `path` is untouched. Windows renames through `MoveFileEx` with replace.
+pub(crate) fn write_atomic(path: &Path, bytes: &[u8], durability: Durability) -> io::Result<()> {
+    use std::io::Write;
+    let unique = format!(
+        "{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0)
+    );
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(format!(".{unique}.tmp"));
+    let tmp = path.with_file_name(name);
+    let written = (|| {
+        let mut file = std::fs::File::create(&tmp)?;
+        file.write_all(bytes)?;
+        if durability == Durability::Synced {
+            file.sync_all()?;
+        }
+        drop(file);
+        std::fs::rename(&tmp, path)
+    })();
+    if written.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    written
+}
+
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
@@ -209,5 +250,24 @@ mod tests {
     fn the_libc_version_is_numeric() {
         let v = libc_version().unwrap();
         assert!(v.starts_with(|c: char| c.is_ascii_digit()), "{v}");
+    }
+
+    #[test]
+    fn write_atomic_replaces_the_target_or_leaves_it_untouched() {
+        let d = Dir::new("atomic");
+        let f = d.0.join("f.json");
+        write_atomic(&f, b"old", Durability::Synced).unwrap();
+        write_atomic(&f, b"new", Durability::Unsynced).unwrap();
+        assert_eq!(std::fs::read(&f).unwrap(), b"new");
+        std::fs::set_permissions(&d.0, std::fs::Permissions::from_mode(0o555)).unwrap();
+        let refused = write_atomic(&f, b"newer", Durability::Synced);
+        std::fs::set_permissions(&d.0, std::fs::Permissions::from_mode(0o755)).unwrap();
+        if refused.is_ok() {
+            // Running as root: the permission bits do not bind.
+            return;
+        }
+        assert_eq!(std::fs::read(&f).unwrap(), b"new");
+        let leftovers: Vec<_> = std::fs::read_dir(&d.0).unwrap().flatten().collect();
+        assert_eq!(leftovers.len(), 1, "no .tmp is left behind");
     }
 }
