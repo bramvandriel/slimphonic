@@ -6,7 +6,7 @@
 use eframe::egui;
 
 use super::widgets::{
-    dropdown, flat_field, pill, pill_toggle, plain_bipolar_knob_ui, widget_state_scope,
+    dropdown, flat_field, form_row, pill, pill_toggle, plain_bipolar_knob_ui, widget_state_scope,
     DropdownOpts, KnobFormat, KnobSize, WidgetState,
 };
 use super::window_placement::WindowPlacements;
@@ -17,11 +17,18 @@ use crate::app_bus_hardware::{
 use crate::editor_window::EditorWindow;
 use crate::{ArmState, SlimphonicApp};
 
-const WINDOW_SIZE: egui::Vec2 = egui::vec2(440.0, 280.0);
+/// The CentralPanel's inner margin and the gap between a row's two columns (egui's defaults).
+const PANEL_MARGIN: f32 = 8.0;
+const COLUMN_GAP: f32 = 8.0;
+const WINDOW_SIZE: egui::Vec2 = egui::vec2(
+    LABEL_WIDTH + COLUMN_GAP + PORT_WIDTH + 2.0 * PANEL_MARGIN,
+    280.0,
+);
 /// Every line's cell: as tall as its tallest element, elements centred in it (lesson 26).
 const ROW_HEIGHT: f32 = 26.0;
 const LABEL_WIDTH: f32 = 64.0;
-const PORT_WIDTH: f32 = 230.0;
+/// The right column: the Port dropdown fills it, every other control sits at its right edge.
+const PORT_WIDTH: f32 = 345.0;
 
 /// What the window shows for one Bus.
 pub(crate) struct BusView {
@@ -154,22 +161,17 @@ pub(crate) fn port_rows_grouped_by_device(groups: &[PortGroup], stereo: bool) ->
     rows
 }
 
-/// A line of the window: its label, then `add` in a cell as tall as the line.
+/// A line of the window: its label left, `add` right-aligned in the right column.
 fn row(ui: &mut egui::Ui, label: &str, add: impl FnOnce(&mut egui::Ui)) {
-    let width = ui.available_width();
-    ui.allocate_ui_with_layout(
-        egui::vec2(width, ROW_HEIGHT),
-        egui::Layout::left_to_right(egui::Align::Center),
+    form_row(
+        ui,
+        LABEL_WIDTH,
+        PORT_WIDTH,
+        ROW_HEIGHT,
         |ui| {
-            ui.allocate_ui_with_layout(
-                egui::vec2(LABEL_WIDTH, ROW_HEIGHT),
-                egui::Layout::left_to_right(egui::Align::Center),
-                |ui| {
-                    ui.label(label);
-                },
-            );
-            add(ui);
+            ui.label(label);
         },
+        add,
     );
 }
 
@@ -232,7 +234,7 @@ fn bus_window_body(ui: &mut egui::Ui, view: &BusView) -> Option<BusAction> {
             ("Output", Some(HardwareKind::Output)),
             ("Input", Some(HardwareKind::Input)),
         ];
-        for (text, kind) in kinds {
+        for (text, kind) in kinds.into_iter().rev() {
             if pill_toggle(ui, text, hardware.map(|h| h.kind) == kind).clicked() {
                 action = Some(BusAction::SetKind(kind));
             }
@@ -242,7 +244,8 @@ fn bus_window_body(ui: &mut egui::Ui, view: &BusView) -> Option<BusAction> {
         return action;
     };
     row(ui, "Signal", |ui| {
-        for (text, signal) in [("Audio", Signal::Audio), ("MIDI", Signal::Midi)] {
+        // Right to left, so the pills read in the order written.
+        for (text, signal) in [("MIDI", Signal::Midi), ("Audio", Signal::Audio)] {
             if pill_toggle(ui, text, hw.signal == signal).clicked() {
                 action = Some(BusAction::SetSignal(signal));
             }
@@ -259,7 +262,7 @@ fn bus_window_body(ui: &mut egui::Ui, view: &BusView) -> Option<BusAction> {
                 (ArmState::WithDaw, "With DAW"),
                 (ArmState::ArmedForPlay, "On play"),
             ];
-            for (state, text) in choices {
+            for (state, text) in choices.into_iter().rev() {
                 if pill_toggle(ui, text, arm == state).clicked() {
                     action = Some(BusAction::SetArm(state));
                 }
@@ -316,37 +319,23 @@ fn latency_row(ui: &mut egui::Ui, view: &BusView, latency: &LatencyRow) -> Optio
     let input = latency.input_bus_id;
     let salt = ("bus_latency", view.track_id, input);
     let (_, trim_id) = latency_memory_ids(view.track_id, input);
-    let width = ui.available_width();
-    ui.allocate_ui_with_layout(
-        egui::vec2(width, ROW_HEIGHT),
-        egui::Layout::left_to_right(egui::Align::Center),
+    form_row(
+        ui,
+        LABEL_WIDTH,
+        PORT_WIDTH,
+        ROW_HEIGHT,
         |ui| {
-            ui.label(format!(
-                "{} {}",
-                latency.direction.arrow(),
-                latency.other_bus_name
-            ));
-            let (label, enabled) = match latency.measuring {
-                Some(left) => (left.to_string(), false),
-                None => ("Measure latency".to_string(), !view.transport_playing),
-            };
-            let blink = latency.measuring.is_some() && ui.input(|i| i.time).fract() < 0.5;
-            let accent = if blink {
-                view.color.gamma_multiply(0.5)
-            } else {
-                view.color
-            };
-            let lit = !latency.measured || latency.measuring.is_some();
-            let button = pill(ui, &label, None, lit, accent, enabled).on_hover_text(MEASURE_HOVER);
-            if latency.measuring.is_some() {
-                ui.ctx().request_repaint();
-            }
-            if button.clicked() {
-                action = Some(BusAction::MeasureLatency(input));
-            }
-            if let Some(frames) = latency_value_field(ui, egui::Id::new(salt), latency) {
-                action = Some(BusAction::SetLatencyBase(input, frames));
-            }
+            ui.add(
+                egui::Label::new(format!(
+                    "{} {}",
+                    latency.direction.arrow(),
+                    latency.other_bus_name
+                ))
+                .truncate(),
+            );
+        },
+        |ui| {
+            // Added right to left: the trim knob at the edge, then the value, then the pill.
             // Held in memory while dragged, so the whole drag is one undo step at release.
             let held = ui.data(|d| d.get_temp::<f32>(trim_id));
             let mut trim = held.unwrap_or(latency.trim);
@@ -370,6 +359,27 @@ fn latency_row(ui: &mut egui::Ui, view: &BusView, latency: &LatencyRow) -> Optio
                 if response.drag_stopped() || response.changed() {
                     action = Some(BusAction::SetLatencyTrim(input, trim));
                 }
+            }
+            if let Some(frames) = latency_value_field(ui, egui::Id::new(salt), latency) {
+                action = Some(BusAction::SetLatencyBase(input, frames));
+            }
+            let (label, enabled) = match latency.measuring {
+                Some(left) => (left.to_string(), false),
+                None => ("Measure latency".to_string(), !view.transport_playing),
+            };
+            let blink = latency.measuring.is_some() && ui.input(|i| i.time).fract() < 0.5;
+            let accent = if blink {
+                view.color.gamma_multiply(0.5)
+            } else {
+                view.color
+            };
+            let lit = !latency.measured || latency.measuring.is_some();
+            let button = pill(ui, &label, None, lit, accent, enabled).on_hover_text(MEASURE_HOVER);
+            if latency.measuring.is_some() {
+                ui.ctx().request_repaint();
+            }
+            if button.clicked() {
+                action = Some(BusAction::MeasureLatency(input));
             }
         },
     );
@@ -425,7 +435,7 @@ fn audio_port_rows(
     let memory = stereo_memory(view.track_id);
     let stereo = shown_width_is_stereo(ui.ctx(), view.track_id, hw);
     row(ui, "Width", |ui| {
-        for (text, wants_stereo) in [("Mono", false), ("Stereo", true)] {
+        for (text, wants_stereo) in [("Stereo", true), ("Mono", false)] {
             if pill_toggle(ui, text, stereo == wants_stereo).clicked() {
                 ui.ctx().data_mut(|d| d.insert_temp(memory, wants_stereo));
                 // The same first port at the new width, or none if the device has no room.

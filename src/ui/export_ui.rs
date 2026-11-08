@@ -12,8 +12,8 @@ use std::sync::Arc;
 use eframe::egui;
 
 use super::widgets::{
-    checkbox_ui, confirm_modal, pill, pill_width_for, text_width, widget_state_scope,
-    widget_state_scope_why, WidgetState,
+    checkbox_ui, confirm_modal, fixed_cell, form_row, pill, pill_width_for, text_width,
+    widget_state_scope, widget_state_scope_why, WidgetState,
 };
 use crate::audio::{RenderPhase, RenderProgress, RenderedAudio, StemTrack, TailMode};
 use crate::export_pipeline::{
@@ -801,19 +801,6 @@ impl Metrics {
     }
 }
 
-/// A cell of exactly `size` with `layout`; what `add` drew may not leave it.
-fn fixed_cell<R>(
-    ui: &mut egui::Ui,
-    size: egui::Vec2,
-    layout: egui::Layout,
-    add: impl FnOnce(&mut egui::Ui) -> R,
-) -> (R, egui::Rect) {
-    let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
-    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(layout));
-    let result = add(&mut child);
-    (result, child.min_rect())
-}
-
 /// One `label ... controls` row: the label left-aligned in a fixed column,
 /// the controls right-aligned in the rest (added right to left, so the
 /// first thing `add` adds sits at the right edge).
@@ -826,28 +813,15 @@ fn row(
     add: impl FnOnce(&mut egui::Ui),
 ) {
     let gap = ui.spacing().item_spacing.x;
-    let size = |w: f32| egui::vec2(w, m.row_h);
-    ui.horizontal(|ui| {
-        let (_, label_rect) = fixed_cell(
-            ui,
-            size(m.label_w),
-            egui::Layout::left_to_right(egui::Align::Center),
-            label,
-        );
-        let right_left = ui.cursor().left();
-        let (_, right_rect) = fixed_cell(
-            ui,
-            size(m.right_w),
-            egui::Layout::right_to_left(egui::Align::Center),
-            add,
-        );
-        probe
-            .rows
-            .push((name, label_rect.left(), right_rect.right()));
-        if right_rect.left() < right_left - 0.5 || label_rect.right() > right_left - gap + 0.5 {
-            probe.overflow.push(name);
-        }
-    });
+    let (label_rect, right_rect) = form_row(ui, m.label_w, m.right_w, m.row_h, label, add);
+    // The right column starts one gap after the label column.
+    let right_left = label_rect.left() + m.label_w + gap;
+    probe
+        .rows
+        .push((name, label_rect.left(), right_rect.right()));
+    if right_rect.left() < right_left - 0.5 || label_rect.right() > right_left - gap + 0.5 {
+        probe.overflow.push(name);
+    }
 }
 
 /// A row of pills, each as wide as its own text; a pill whose `enabled`

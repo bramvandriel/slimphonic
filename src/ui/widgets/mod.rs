@@ -28,6 +28,7 @@ mod buttons;
 mod control_widgets;
 mod dynamics;
 mod envelope_edit;
+mod form_row;
 #[cfg(test)]
 mod glow_tests;
 mod knob;
@@ -53,6 +54,7 @@ pub(crate) use buttons::*;
 pub(crate) use control_widgets::*;
 pub(crate) use dynamics::*;
 pub(crate) use envelope_edit::*;
+pub(crate) use form_row::*;
 pub(crate) use knob::*;
 pub(crate) use loudness_chart::*;
 pub(crate) use mini_curve::*;
