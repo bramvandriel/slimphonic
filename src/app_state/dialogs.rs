@@ -21,6 +21,9 @@ pub(crate) struct Dialogs {
     pub(crate) quit_dialog_open: bool,
     /// File > New is asking about unsaved work (`draw_new_project_question`).
     pub(crate) new_project_dialog_open: bool,
+    /// An Open is asking about the current project first; holds the folder to open after
+    /// (`request_open_project`, `draw_open_question`).
+    pub(crate) open_question: Option<std::path::PathBuf>,
     /// Why the last project open failed, shown in a dialog until
     /// dismissed (`report_open_failure`).
     pub(crate) open_failure: Option<String>,
@@ -48,6 +51,7 @@ impl Dialogs {
             links_popup_open: false,
             quit_dialog_open: false,
             new_project_dialog_open: false,
+            open_question: None,
             open_failure: None,
             pending_feedback_confirm: None,
             pending_delete: None,

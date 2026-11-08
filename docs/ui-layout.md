@@ -10,7 +10,11 @@ region — use them consistently in code comments, commit messages, and
 conversation, not ad hoc descriptions like "the left panel":
 
 - **Top menu** (`TopBottomPanel::top`, id `"top_bar"`, `ui/top_bar.rs`)
-  — full width. Global transport (Play/Pause, Stop, Record), tempo, time
+  — full width. Leaving the project (Quit, File > New, Open) asks `leave_question`: a saved
+  project "Are you sure you want to quit?" with Quit and Cancel (Quit/Close writes first), a
+  never-saved one Quit (or Close) / Save As / Cancel (Open has no Save As); an empty untitled
+  session and a clean saved project leave unasked; the title's " *" means a change is not yet
+  on disk. Global transport (Play/Pause, Stop, Record), tempo, time
   signature with the unlabelled swing knob beside it (`swing.rs`), project name, the **Audio** settings popup (the CPU popup's
   Threads rows read "using k of N cores" and "n of M workers real-time", M being
   the workers the mixer can use, in the warning colour while RealtimeKit refused

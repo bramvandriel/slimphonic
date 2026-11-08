@@ -335,14 +335,16 @@ S.MainRsRefactor.md`, a pure file move with no behavior change):
   drag is under the minimum) / `end_loop_range_edit` (one undo step,
   retracted if nothing changed; the start position, and the playhead
   while not playing, follow the range start) and `remove_loop_range`.
-  File > New (`file_new`) names no folder: with unsaved work it asks Save / Don't save /
-  Cancel (`draw_new_project_question`), then `reset_to_blank_project` returns to what a
+  File > New (`file_new`) names no folder: with unsaved work it asks (`leave_question`,
+  `draw_new_project_question`): a saved project "Are you sure you want to close?" Close (writes
+  first) / Cancel, a never-saved one Close (drops it) / Save As / Cancel; Quit and Open
+  (`request_open_project`, no Save As) ask the same way, then `reset_to_blank_project` returns to what a
   fresh app has (`home` `Unsaved`, so the first Save goes through Save As).
   A never-saved project has a hidden folder, `settings::unsaved_root()/<yyyymmdd-hhmmss>-<pid>`
   (`dirs::state_dir`, `slimphonic/unsaved`): chosen at start and by New, created by the first
   write into it (takes and bakes in `samples/`, frozen files in `frozen/`), so a blank app
-  leaves nothing. Save As moves everything in and deletes it; "Quit without saving" and New's
-  "Don't save" delete it (`discard_unsaved_home`); a crash leaves it, and Open Recent lists
+  leaves nothing. Save As moves everything in and deletes it; Quit, New's and Open's Close on a never-saved
+  project delete it (`discard_unsaved_home`); a crash leaves it, and Open Recent lists
   every such folder holding a `project.json` as "Unsaved <date time>" after the saved ones
   (never remembered as a saved recent); `SlimphonicApp::new` removes those older than 30 days.
   `ProjectHome::saved()` is the user's folder (Export, Samples tab, Open/Save As start), `dir()`

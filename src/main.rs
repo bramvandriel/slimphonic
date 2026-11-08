@@ -1881,6 +1881,7 @@ impl eframe::App for SlimphonicApp {
         self.handle_quit_request(ctx);
         self.draw_tempo_restretch_dialog(ctx);
         self.draw_new_project_question(ctx);
+        self.draw_open_question(ctx);
         self.draw_open_failure(ctx);
         if let Some(notice) = settings::take_write_notice() {
             self.status_message = Some(notice);
@@ -2009,6 +2010,8 @@ impl eframe::App for SlimphonicApp {
             self.project_name,
             if self.save.dirty { " *" } else { "" }
         );
+        // The asterisk means "a change is not yet on disk"; the title bar is the OS's, so it
+        // can carry no hover text.
         if title != self.save.sent_window_title {
             ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
             self.save.sent_window_title = title;

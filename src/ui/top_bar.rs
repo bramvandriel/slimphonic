@@ -727,9 +727,7 @@ impl SlimphonicApp {
                             // success (a plain "ready" or any load
                             // warnings) -- only its Err case needs
                             // reporting here.
-                            if let Err(e) = self.open_project(entry.path.clone()) {
-                                self.report_open_failure(&entry.name, e);
-                            }
+                            self.request_open_project(entry.path.clone());
                         } else {
                             self.report_open_failure(
                                 &entry.name,
@@ -1693,13 +1691,7 @@ impl SlimphonicApp {
                     // success (a plain "ready" or any load warnings) --
                     // only its Err case needs reporting here.
                     PickerMode::Open => {
-                        let name = dir.file_name().map_or_else(
-                            || dir.display().to_string(),
-                            |n| n.to_string_lossy().into_owned(),
-                        );
-                        if let Err(e) = self.open_project(dir) {
-                            self.report_open_failure(&name, e);
-                        }
+                        self.request_open_project(dir);
                     }
                     PickerMode::ExportFolder => {
                         if let Some(dlg) = &mut self.export_dialog {
@@ -1990,10 +1982,6 @@ impl SlimphonicApp {
         }
     }
 
-    /// Closing the main window with unsaved work asks first: Save (then
-    /// quit), Quit without saving, or Cancel back to the app. A
-    /// never-saved project's Save opens Save As, after which the user
-    /// quits again. Once per frame from `update()`.
     /// After a tempo edit moved sample clips (their length in seconds kept, so in beats
     /// changed): "Restretch" gives each the ratio that keeps its length in beats, within
     /// the tempo edit's undo step; "Leave" keeps them as they are.
@@ -2061,6 +2049,9 @@ impl SlimphonicApp {
         ));
     }
 
+    /// Closing the main window with unsaved work asks first (`leave_question`): Quit (a saved
+    /// project is written first; a never-saved one is dropped), Save As for a never-saved
+    /// one (after which the user quits again), or Cancel. Once per frame from `update()`.
     pub(crate) fn handle_quit_request(&mut self, ctx: &egui::Context) {
         if self.smoke.is_some() {
             return;
@@ -2076,64 +2067,123 @@ impl SlimphonicApp {
         if !self.dialogs.quit_dialog_open {
             return;
         }
-        let message = match self.save.home.saved() {
-            Some(_) => format!(
-                "\"{}\" has unsaved changes. Quit anyway?",
-                self.project_name
-            ),
-            None => "This project has never been saved. Quit anyway?".to_string(),
-        };
+        let (message, buttons) = self.leave_question("quit");
         let Some(answer) = crate::ui::confirm_modal(
             ctx,
             "Quit Slimphonic",
             &message,
-            &["Save", "Quit without saving", "Cancel"],
-            2,
+            &buttons,
+            buttons.len() - 1,
         ) else {
             return;
         };
         self.dialogs.quit_dialog_open = false;
-        match answer {
-            0 if !self.save.home.is_unsaved() => {
-                match self.save_project(crate::app_state::SaveTier::Manual) {
-                    Ok(_) => self.quit_now(ctx),
-                    Err(e) => self.status_message = Some(format!("Save failed: {e}")),
-                }
+        self.answer_quit_question(ctx, answer);
+    }
+
+    fn answer_quit_question(&mut self, ctx: &egui::Context, answer: usize) {
+        match (self.save.home.is_unsaved(), answer) {
+            (false, 0) => match self.save_project(crate::app_state::SaveTier::Manual) {
+                Ok(_) => self.quit_now(ctx),
+                Err(e) => self.status_message = Some(format!("Save failed: {e}")),
+            },
+            (true, 0) => {
+                self.discard_unsaved_home();
+                self.quit_now(ctx);
             }
-            0 => {
+            (true, 1) => {
                 self.folder_picker = Some(FolderPicker::new(PickerMode::SaveAs, None));
                 self.status_message =
                     Some("Choose where to save the project, then quit again.".to_string());
-            }
-            1 => {
-                self.discard_unsaved_home();
-                self.quit_now(ctx);
             }
             _ => {}
         }
     }
 
-    /// File > New with unsaved work asks first: Save (then the new project
-    /// starts; a never-saved project's Save opens Save As and starts it
-    /// once that saves), Don't save, or Cancel. Once per frame from `update()`.
+    /// The question before the project is left (quit, New, Open): a saved project's folder is
+    /// current, so it only confirms; a never-saved one offers to drop it or save it first.
+    /// Returns the message and the buttons, the last being Cancel.
+    fn leave_question(&self, verb: &str) -> (String, Vec<&'static str>) {
+        let button = if verb == "quit" { "Quit" } else { "Close" };
+        if self.save.home.is_unsaved() {
+            (
+                format!(
+                    "This project has never been saved. {} and drop it, or save it first?",
+                    button
+                ),
+                vec![button, "Save As", "Cancel"],
+            )
+        } else {
+            (
+                format!("Are you sure you want to {verb}?"),
+                vec![button, "Cancel"],
+            )
+        }
+    }
+
+    /// Open asks the same question as New before it replaces the project; with nothing to lose
+    /// it opens at once. A saved project's Close writes it first.
+    pub(crate) fn request_open_project(&mut self, dir: PathBuf) {
+        if self.has_unsaved_work() {
+            self.dialogs.open_question = Some(dir);
+        } else {
+            self.open_project_reporting(dir);
+        }
+    }
+
+    fn open_project_reporting(&mut self, dir: PathBuf) {
+        let name = dir.file_name().map_or_else(
+            || dir.display().to_string(),
+            |n| n.to_string_lossy().into_owned(),
+        );
+        if let Err(e) = self.open_project(dir) {
+            self.report_open_failure(&name, e);
+        }
+    }
+
+    /// The dialog `request_open_project` raises; once per frame from `update()`.
+    pub(crate) fn draw_open_question(&mut self, ctx: &egui::Context) {
+        if self.dialogs.open_question.is_none() {
+            return;
+        }
+        let (message, mut buttons) = self.leave_question("close");
+        // Save As is not offered here: Cancel keeps the project.
+        buttons.retain(|b| *b != "Save As");
+        let Some(answer) =
+            crate::ui::confirm_modal(ctx, "Open project", &message, &buttons, buttons.len() - 1)
+        else {
+            return;
+        };
+        let Some(dir) = self.dialogs.open_question.take() else {
+            return;
+        };
+        self.answer_open_question(answer, dir);
+    }
+
+    fn answer_open_question(&mut self, answer: usize, dir: PathBuf) {
+        if answer != 0 {
+            return;
+        }
+        if self.save.home.is_unsaved() {
+            self.discard_unsaved_home();
+        } else if let Err(e) = self.save_project(crate::app_state::SaveTier::Manual) {
+            self.status_message = Some(format!("Save failed: {e}"));
+            return;
+        }
+        self.open_project_reporting(dir);
+    }
+
+    /// File > New with unsaved work asks first (`leave_question`): Close (a saved project is
+    /// written first, a never-saved one dropped), Save As for a never-saved one (the new
+    /// project starts once that saves), or Cancel. Once per frame from `update()`.
     pub(crate) fn draw_new_project_question(&mut self, ctx: &egui::Context) {
         if !self.dialogs.new_project_dialog_open {
             return;
         }
-        let message = match self.save.home.saved() {
-            Some(_) => format!(
-                "\"{}\" has unsaved changes. Start a new project anyway?",
-                self.project_name
-            ),
-            None => "This project has never been saved. Start a new project anyway?".to_string(),
-        };
-        let Some(answer) = crate::ui::confirm_modal(
-            ctx,
-            "New project",
-            &message,
-            &["Save", "Don't save", "Cancel"],
-            2,
-        ) else {
+        let (message, buttons) = self.leave_question("close");
+        let Some(answer) =
+            crate::ui::confirm_modal(ctx, "New project", &message, &buttons, buttons.len() - 1)
+        else {
             return;
         };
         self.dialogs.new_project_dialog_open = false;
@@ -2141,22 +2191,20 @@ impl SlimphonicApp {
     }
 
     fn answer_new_project_question(&mut self, answer: usize) {
-        match answer {
-            0 if !self.save.home.is_unsaved() => {
-                match self.save_project(crate::app_state::SaveTier::Manual) {
-                    Ok(_) => self.start_blank_project(),
-                    Err(e) => self.status_message = Some(format!("Save failed: {e}")),
-                }
+        match (self.save.home.is_unsaved(), answer) {
+            (false, 0) => match self.save_project(crate::app_state::SaveTier::Manual) {
+                Ok(_) => self.start_blank_project(),
+                Err(e) => self.status_message = Some(format!("Save failed: {e}")),
+            },
+            (true, 0) => {
+                self.discard_unsaved_home();
+                self.start_blank_project();
             }
-            0 => {
+            (true, 1) => {
                 self.save.new_after_save = true;
                 self.file_save_as();
                 self.status_message =
                     Some("Choose where to save the project; the new project starts after.".into());
-            }
-            1 => {
-                self.discard_unsaved_home();
-                self.start_blank_project();
             }
             _ => {}
         }
@@ -2276,12 +2324,12 @@ mod quit_tests {
     }
 
     #[test]
-    fn new_after_dont_save_resets_and_the_title_is_untitled() {
+    fn new_after_close_resets_and_the_title_is_untitled() {
         let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
         app.add_empty_instrument_track();
         app.project_name = "Song".to_string();
         app.file_new();
-        app.answer_new_project_question(1);
+        app.answer_new_project_question(0);
         assert!(app.tracks.is_empty() && !app.has_unsaved_work());
         assert_eq!(app.project_name, "Untitled Project");
         assert!(app.save.home.is_unsaved());
@@ -2293,9 +2341,143 @@ mod quit_tests {
             let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
             app.add_empty_instrument_track();
             app.file_new();
-            app.answer_new_project_question(0);
+            app.answer_new_project_question(1);
             assert!(app.folder_picker.is_some() && app.save.new_after_save);
             assert_eq!(app.tracks.len(), 1);
+        });
+    }
+
+    struct Folder(std::path::PathBuf);
+    impl Drop for Folder {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn folder(name: &str) -> Folder {
+        let dir = std::env::temp_dir().join(format!("slim-leave-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        Folder(dir)
+    }
+
+    fn saved_app_with_a_change(dir: &std::path::Path) -> SlimphonicApp {
+        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        app.add_empty_instrument_track();
+        app.save_project_as(dir.to_path_buf()).expect("save");
+        app.add_empty_instrument_track();
+        assert!(app.has_unsaved_work());
+        app
+    }
+
+    #[test]
+    fn a_saved_project_with_changes_asks_quit_or_cancel() {
+        crate::settings::with_temp_config_home(|| {
+            let dir = folder("saved");
+            let mut app = saved_app_with_a_change(&dir.0);
+            let (message, buttons) = app.leave_question("quit");
+            assert_eq!(message, "Are you sure you want to quit?");
+            assert_eq!(buttons, ["Quit", "Cancel"]);
+            let ctx = egui::Context::default();
+            assert!(cancels_close(&frame(&mut app, &ctx, true)));
+            // Cancel: nothing is written, the app stays.
+            app.answer_quit_question(&ctx, 1);
+            assert!(!app.save.quit_allowed && app.has_unsaved_work());
+            // Quit writes the folder and closes.
+            app.answer_quit_question(&ctx, 0);
+            assert!(app.save.quit_allowed && !app.has_unsaved_work());
+            let mut reopened = SlimphonicApp::new(egui::Context::default(), None, None);
+            reopened.open_project(dir.0.clone()).expect("open");
+            assert_eq!(reopened.tracks.len(), 2);
+        });
+    }
+
+    #[test]
+    fn a_failed_final_write_keeps_the_app_open() {
+        crate::settings::with_temp_config_home(|| {
+            let dir = folder("failed");
+            let mut app = saved_app_with_a_change(&dir.0);
+            // The project folder becomes a file: the write cannot succeed.
+            std::fs::remove_dir_all(&dir.0).expect("remove");
+            std::fs::write(&dir.0, b"x").expect("block");
+            let ctx = egui::Context::default();
+            app.answer_quit_question(&ctx, 0);
+            let _ = std::fs::remove_file(&dir.0);
+            assert!(!app.save.quit_allowed);
+            assert!(app
+                .status_message
+                .as_deref()
+                .is_some_and(|m| m.starts_with("Save failed")));
+        });
+    }
+
+    #[test]
+    fn an_unsaved_project_asks_quit_save_as_or_cancel() {
+        crate::settings::with_temp_config_home(|| {
+            let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+            app.add_empty_instrument_track();
+            let (message, buttons) = app.leave_question("quit");
+            assert!(message.starts_with("This project has never been saved."));
+            assert_eq!(buttons, ["Quit", "Save As", "Cancel"]);
+            let home = app.save.home.dir().to_path_buf();
+            std::fs::create_dir_all(&home).expect("home");
+            let ctx = egui::Context::default();
+            app.answer_quit_question(&ctx, 0);
+            assert!(
+                app.save.quit_allowed && !home.exists(),
+                "Quit drops the folder"
+            );
+            let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+            app.add_empty_instrument_track();
+            app.answer_quit_question(&ctx, 1);
+            assert!(app.folder_picker.is_some() && !app.save.quit_allowed);
+        });
+    }
+
+    #[test]
+    fn new_on_an_unsaved_project_with_close_drops_the_folder() {
+        crate::settings::with_temp_config_home(|| {
+            let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+            app.add_empty_instrument_track();
+            let home = app.save.home.dir().to_path_buf();
+            std::fs::create_dir_all(&home).expect("home");
+            app.file_new();
+            app.answer_new_project_question(0);
+            assert!(app.tracks.is_empty() && !home.exists());
+        });
+    }
+
+    #[test]
+    fn open_with_unsaved_work_asks_first() {
+        crate::settings::with_temp_config_home(|| {
+            let dir = folder("open");
+            let mut other = SlimphonicApp::new(egui::Context::default(), None, None);
+            other.add_empty_instrument_track();
+            other.add_empty_instrument_track();
+            other.save_project_as(dir.0.clone()).expect("save");
+            let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+            app.add_empty_instrument_track();
+            let home = app.save.home.dir().to_path_buf();
+            std::fs::create_dir_all(&home).expect("home");
+            app.request_open_project(dir.0.clone());
+            assert!(app.dialogs.open_question.is_some() && app.tracks.len() == 1);
+            // Cancel keeps the project and its folder.
+            let ctx = egui::Context::default();
+            let mut input = egui::RawInput::default();
+            input.events.push(egui::Event::Key {
+                key: egui::Key::Escape,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: Default::default(),
+            });
+            let _ = ctx.run(input, |ctx| app.draw_open_question(ctx));
+            let _ = ctx.run(egui::RawInput::default(), |ctx| app.draw_open_question(ctx));
+            assert!(app.dialogs.open_question.is_none() && app.tracks.len() == 1);
+            assert!(home.exists());
+            // Close drops the unsaved folder and opens.
+            app.answer_open_question(0, dir.0.clone());
+            assert_eq!(app.tracks.len(), 2);
+            assert!(!home.exists());
         });
     }
 
