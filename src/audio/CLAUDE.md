@@ -342,7 +342,8 @@ and recording robustness"); none of JACK's own claims about real time is trusted
   the list; all of it off the real-time thread, a removed port unregistered only after the cycle
   that may still read the old list. Each cycle the callback zeroes every slot's buffer and hands
   it to `process` in `DuplexBlock::extra_outputs` (a fixed array, no allocation). cpal refuses
-  them ("needs JACK"). The engine does not write them yet.
+  them ("needs JACK"). An Audio Output Bus writes its slots (`audio/hardware_bus.rs`,
+  `docs/audio-engine.md` "Hardware Buses").
 - **Latency of a client-to-client link.** pipewire-jack's port latency already holds the quantum
   and nothing is added to it; a software loopback (our out into our in) still arrives one quantum
   late, which the reported ranges do not show.
@@ -398,6 +399,12 @@ U−1 to U4; `docs/design-notes.md` has the record).
   reader gets the data only for its own block's serial, so a muted or skipped
   source never hands over last block's data: a stale tap reads as zeros (still
   aligned), a stale note log as `false` (held notes end once).
+- **Hardware Bus state on `TrackHandle`** (`docs/audio-engine.md`, "Hardware Buses"): two
+  atomics, `drain_monitor` (the input stage drops the live input; set on a take track and on an
+  Input Bus whose take track plays) and `return_latency` (frames, added to `own_latency()`), and
+  three `Published` targets read by `try_lock` and borrowed, never cloned: `hardware_out` (an Audio
+  Output Bus's slots), `midi_out` (a MIDI Output Bus's `NoteOutQueue` and channel) and `ping` (a
+  measurement's five frames). The rules above hold unchanged for all of them.
 - **Panics**: each task runs in `catch_unwind`; a panic aborts the run (unclaimed
   tasks skipped, running ones waited for) and the caller panics inside
   `render_in_blocks`' `catch_unwind`, as a serial panic would.

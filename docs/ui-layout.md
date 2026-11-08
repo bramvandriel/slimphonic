@@ -485,7 +485,17 @@ A **take track** (the Recording or Instrument track under an Input Bus) has one 
 height of the usual Mute/Solo pair and no Solo: unmuted, it plays its takes and the Bus stops
 mixing the live input. A MIDI take track's name button reads "← <port>" where an empty
 instrument's "pick" would be and opens no picker. Selecting it or its Bus draws the rope between
-them in the Mixer.
+them in the Mixer. An audio take track also arms from its Bus's Arm row (the track's own Recording
+row shows the same arm back).
+
+**An Output Bus in the Filters & Effects pane** shows the line "An Output Bus sends straight to its
+port" instead of a chain (`OUTPUT_BUS_TAKES_NO_EFFECTS`); a drop of an effect onto it is refused.
+
+**The Export dialog's row.** In the Quality pane, only while an Input Bus has live external audio, a
+checkbox (the High-quality row's `checkbox_ui`, ticked by default per dialog) "External hardware:
+record in real time first". Ticked, the footer runs the real-time pass first (it is audible: the
+Bus passes the live input to Master meanwhile) and then the render; unticked, a warning line
+"External hardware is not in the file" shows under it and the render is the offline one.
 
 ## `src/ui/` beyond the five regions
 

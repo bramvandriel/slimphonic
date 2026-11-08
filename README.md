@@ -35,6 +35,10 @@ plays through ALSA. The Audio popup's Backend row (Auto, JACK, ALSA) chooses, an
   clip you drag onto an instrument lane like any MIDI clip.
 - Track-bound and clip-bound automation, sample-accurate note delivery,
   plugin delay compensation, an oversampled master clipper.
+- External hardware in and out: an Output Bus sends a mix or MIDI notes to a
+  port, an Input Bus records what a synth or an effect unit returns, and Measure latency
+  times the round trip (five pings) so the return lines up; audio out needs JACK
+  (ALSA offers inputs and MIDI out).
 - Projects are plain folders: `project.json`, `samples/*.wav`,
   `midi/*.mid`.
 

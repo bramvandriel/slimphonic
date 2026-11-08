@@ -181,7 +181,7 @@ S.MainRsRefactor.md`, a pure file move with no behavior change):
   `destroy_long_hidden_editors`; latency-cache refresh).
   One policy for every editor window: an instrument's or effect's plugin
   editor, a piano roll, an automation editor (`editor_window.rs`'s
-  `EditorWindow { Instrument, Effect, PianoRoll, Automation }`, which the
+  `EditorWindow { Instrument, Effect, PianoRoll, Automation, Bus }`, which the
   window placement also keys by, plus a `WebInspector` placement key the
   policy never opens). At most one is open, and it stays open until a second
   one opens (`open_editor(which)` is the one opener, for every kind: it
@@ -774,9 +774,9 @@ keeps its older rule (it survives a removed rope, "(not routed)").
 
 Engine side: `audio/CLAUDE.md` ("The note log") and `docs/plugin-hosting.md`
 ("Notes into an effect"). Prepared for the later **MIDI send track**
-(hardware MIDI out, not built): `TapEvent` and `note_out` are
-consumer-agnostic; the send track's output thread reads a track's log the
-way a receiving slot does.
+(hardware MIDI out, built as the MIDI Output Bus, see "External hardware"):
+`TapEvent` and `note_out` are consumer-agnostic; the Bus's forward reads a
+track's log the way a receiving slot does.
 
 ### Live input
 
@@ -1225,28 +1225,58 @@ tagged by `format`, the display name, the parameter values and a
 `track_<id>.clapstate`/`.vst3state` or `effect_<slot id>.…`, and on load a
 state the plugin takes wins over `params`, a refused one is a warning.
 
-## Session modules
+## External hardware
 
-- `time_signature.rs` (the meter: engine beats are quarter notes everywhere,
-  and `quarters_per_bar(num, den)` = `num * 4 / den` is the one rule for a
-  bar's length, 6/8 = 3, 7/8 = 3.5, 2/2 = 4; `beat_unit_quarters` the beat
-  unit, `TimeSignature` both halves as one value
-  (`SlimphonicApp::time_sig`/`bar_beats`), `grid_lines` every timeline's bar,
-  beat-unit and snap lines; the grid, snapping (`span_edit::SnapGrid`, bars
-  always in it; moves round to the nearest line, `snap`, while placing a
-  note or clip is left-biased, `snap_place`: the left line through two
-  thirds of a cell), loop, song length, bar snapping, clip and generator lengths,
-  metronome, `.mid` export and both plugin transports all go through it)
-- `loop_range.rs` (the song's loop range, a `PlacedClip` with no content,
-  `has_content_bounds` false, plus `RangeCreate` and the start position's pure
-  rules, `TransportStart`)
-- `clip_placement.rs` (the shared `Placement`/`PlacedClip` every placed clip
-  embeds, plus the pure trim/extend math)
-- `edit_history.rs` (the per-editor undo/redo history the piano roll,
-  automation editor and plugin editor windows share; `param_undo.rs` is the
-  plugin windows' parameter layer on it)
-- `plugin_files.rs` (`ProjectFiles`: the files a plugin's state names, copied
-  into the project on save and mapped back on open; see "Project file format")
+Plan `plans/20261107.ExternalHardware.md` (record: `docs/design-notes.md`, "20261107. External
+hardware"). Hardware lives on **Buses** only (D1), never in a plugin and never on a Group; the
+concept is owned by `app_bus_hardware.rs` (`ui/bus_window.rs` is its window, `hardware_latency.rs`
+its pure measurement rules, `audio/hardware_bus.rs` its engine half).
+
+- **The Bus kinds.** `Track::hardware: Option<BusHardware>` (`HardwareKind` Output | Input,
+  `Signal` Audio | MIDI, a `PortPick`); `None` is a plain Bus. One Bus has one kind (D2). Audio
+  Output and Audio/MIDI Input pick ports from `PortLists` (the backend's `outputs()` and input
+  sources, the cached MIDI port lists); `set_hardware` is the one writer and removes or restores the Output Bus's Master
+  `RouteEdge` (an Output Bus stages none); a changed kind then cuts the hardware rope
+  (`drop_stale_hardware_ropes`) and unlinks the take track (`sync_take_track`). `apply_bus_action` takes every `BusAction` of the Bus
+  window (`SetKind`, `SetSignal`, `SetPort`, `SetArm`, `SetLatencyBase`, `SetLatencyTrim`,
+  `MeasureLatency`, `Close`); a change of the Bus's hardware is one undo step (the hardware is in
+  `TrackSnap`), a re-pick of the same value none;
+  `bus_view` builds the read-only `BusView` the window draws. A Group gets no action.
+- **An Output Bus sends straight to its port (D3).** It is refused effects (a kind change with
+  effects is refused, a drop onto it too); its fader is the level sent; its slots come from
+  `HardwareBuses::slots` (two per Bus, never reused). `sync_hardware_buses` publishes: the stream's
+  extra-output list (`Err("needs JACK")` on cpal, shown in the window), a `NoteSender` per MIDI
+  Output Bus (`publish_midi_outputs`; the sender is dropped, releasing held notes, when the port
+  or kind goes), and each Bus's `TrackHandle` targets. Ports are named after the Bus and follow
+  its rename.
+- **An Input Bus owns the `AudioInputBinding`** (`Track::accepts_audio_input`: a Recording track
+  or an audio Input Bus), monitored through its chain and fader. Its IN takes only the hardware
+  rope (D19: `connect_route` refuses a plain rope).
+- **The mute rules.** D12: the take track's Mute is `Track::muted`, muted by default; unmuted it
+  plays its takes, the Bus drops the live input (`drain_monitor`) and its Output Bus is silenced
+  (`hardware_out` withheld); a running take forces it muted and `Takes::muted_before_take` puts
+  the user's choice back. D13: `recompute_daw_mutes` (`app_transport.rs`) silences a take track
+  exactly when its Input Bus is silent, so soloing the Bus keeps its take track.
+- **`connection_edges()`** (`app_routing.rs`) appends two computed kinds beside the route and
+  sidechain edges: each take track to its Bus (`take_feeds`) and each hardware rope, Output Bus to
+  Input Bus (`hardware_rope_edges`), so the three `would_create_cycle` callers (routing, effect
+  moves, project load) refuse a loop back (D14).
+- **The project file.** A Bus's `TrackData::hardware` (`BusHardwareData`), `returns_from`,
+  `latency_base_frames`, `latency_trim`, `latency_measured_for`, and a take track's input as
+  `AudioInputData::Parent`. Loading drops a record on a non-Bus, a port that cannot be right or a
+  `returns_from` that names a missing or non-Output Bus, each with one `LoadWarnings` line; a
+  saved port the hardware no longer offers stays as saved, with one line naming the Bus
+  (`warn_about_missing_ports`, skipped for audio inputs while the source list is still empty).
+- **`InputOrigin::Parent`** (`main.rs`): a take track's audio input, "tap my Input Bus's device";
+  `reconnect_track_input` resolves it to the Bus's own pick, so the capture registry shares one
+  device between the two taps.
+- **Public actions** on `SlimphonicApp` (all in `app_bus_hardware.rs`): `apply_bus_action`,
+  `connect_hardware_rope(from, to)` / `disconnect_hardware_rope(input_bus)` (one undo step each;
+  the Mixer and the eraser call them), `ensure_take_track(bus)` (the arm path and the export pass),
+  `begin_latency_measurement` / `poll_latency_measurement` (via the action; polled each frame),
+  `sync_hardware_buses` / `publish_hardware` (frame pass and after an edit), `live_input_buses`
+  (Export), `measured_input_bus`, `release_notes_of_silenced_midi_buses`.
+
 - **The hardware rope** (`app_bus_hardware.rs`): an Output Bus's OUT roped into an Input Bus's
   IN is `Track::returns_from` on the Input Bus (the Output Bus's id), with the pair's
   `latency_base_frames`, `latency_trim` (-1..=1) and `latency_measured_for` (the Output Bus the
@@ -1312,6 +1342,29 @@ state the plugin takes wins over `params`, a refused one is a warning.
   the pass had to make (`ensure_take_track`) with its undo steps, so the project is as before. A Stop, Cancel or a take that never
   starts ends the job with the notice and the same cleanup. `export_blocked_reason` also refuses while
   a latency measurement runs.
+
+## Session modules
+
+- `time_signature.rs` (the meter: engine beats are quarter notes everywhere,
+  and `quarters_per_bar(num, den)` = `num * 4 / den` is the one rule for a
+  bar's length, 6/8 = 3, 7/8 = 3.5, 2/2 = 4; `beat_unit_quarters` the beat
+  unit, `TimeSignature` both halves as one value
+  (`SlimphonicApp::time_sig`/`bar_beats`), `grid_lines` every timeline's bar,
+  beat-unit and snap lines; the grid, snapping (`span_edit::SnapGrid`, bars
+  always in it; moves round to the nearest line, `snap`, while placing a
+  note or clip is left-biased, `snap_place`: the left line through two
+  thirds of a cell), loop, song length, bar snapping, clip and generator lengths,
+  metronome, `.mid` export and both plugin transports all go through it)
+- `loop_range.rs` (the song's loop range, a `PlacedClip` with no content,
+  `has_content_bounds` false, plus `RangeCreate` and the start position's pure
+  rules, `TransportStart`)
+- `clip_placement.rs` (the shared `Placement`/`PlacedClip` every placed clip
+  embeds, plus the pure trim/extend math)
+- `edit_history.rs` (the per-editor undo/redo history the piano roll,
+  automation editor and plugin editor windows share; `param_undo.rs` is the
+  plugin windows' parameter layer on it)
+- `plugin_files.rs` (`ProjectFiles`: the files a plugin's state names, copied
+  into the project on save and mapped back on open; see "Project file format")
 - `track_hierarchy.rs` (the track hierarchy from `Track::parent_id` alone:
   depth/children/subtree, `check_invariants`, `repair`, the subtree-aware
   block drag, and in `track_hierarchy/edits.rs` the drop slot under the

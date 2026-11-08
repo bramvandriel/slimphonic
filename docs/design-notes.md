@@ -2317,3 +2317,48 @@ Added the same evening: a `manual-link` entry
   test-only Windows `platform::dylib::this()` arm is written from Linux and unverified (the first line to
   check); `fd_waker`'s epoll arm stays outside `platform/` (the guard allows the file); the catalogue's glibc
   facts answer `None` off Linux; the cross-check ignores dead-code warnings until the Windows arms exist.
+- **20261107. External hardware** (`plans/20261107.ExternalHardware.md` v4 and its
+  `.judgement-calls.md`; built the night of 2026-11-07/08 in units U2..U9, the "U4a asks Bram first"
+  line lifted by Bram). The ask (Bram, 2026-11-04): send MIDI or audio out, process it on external
+  hardware and record the audio back as part of the DAW setup. Decisions, one line each: D1 hardware
+  lives on Buses, never a plugin or a Group; D2 one Bus has one kind, Output or Input (Audio or MIDI)
+  or none; D3 an Output Bus sends its IN straight to the port, no Bus effects; D4 an armed Input Bus
+  gets one take track (Recording for audio, an Instrument track with no instrument for MIDI); D5
+  Master unchanged (ask again after the build); D6 no MIDI lanes on a Bus; D7 the take track feeds its
+  Bus; D8 the hardware rope is grey and dotted, nothing printed; D9 the latency row (Measure latency,
+  editable value, trim knob not automatable) sits in both Buses' windows, each naming the other; D10
+  an Output Bus's rows are a list that can grow, v1 allows one Input Bus (one marked check); D11
+  connecting opens the receiving window, five pings, the button counts down 5..0; D12 the take track
+  has one Mute, muted by default, unmuting it drops the Bus's live input and silences the Output Bus,
+  recording forces it muted; D13 solo: the take track follows its Bus; D14 no feedback: an Input Bus
+  may not lead into its own Output Bus (`connection_edges`); D15 removing the rope keeps the measured
+  latency, reconnecting the same pair brings it back; D16 Export offers a real-time pass before the
+  offline one when an Input Bus has live audio; D17 IN over OUT in one Mixer widget (built before the
+  units); D18 several interfaces through the backend seams, built on JACK ports; D19 an Input Bus's IN
+  takes only the hardware rope; D20 the pass's takes are thrown away, the project unchanged; D21 the
+  round trip is lined up by delay compensation, no early MIDI. Built: U2 `a0f0faa9` (backend seam:
+  extra mono outputs beside the stereo mix, JACK ports per slot, fake backend, cpal refuses), U3
+  `bcc6c0f1` (MIDI out: one ring and one schedule for clock and notes, stable output ids), U4a
+  `b77a2471` (Bus kinds, the Bus window, saving), U4b `98c6210d` (Output Buses send, MIDI Output
+  Buses forward roped notes, Input Buses monitor), U5 `ddc02866` (take tracks, `InputOrigin::Parent`,
+  mute and solo rules), U6a `47e31d2d` (hardware rope data, loop check, the latency as the Bus's own
+  in plugin-delay compensation), U6b `cf7ded41` (the rope drawn, the latency rows), U7 `60f2c852` (Measure
+  latency, five pings), U7b `76093109` (any Output Bus returns to any Input Bus: the 2x2 send/count
+  table), U8 `2d718052` + `78bafb77` (Export's real-time pass), U9 (these docs). Judgement calls (the
+  file has the reasons): the engine keeps rendering stereo, extra outputs are planar mono slots,
+  capped at 32; cpal lists none, so an Audio Output Bus says "needs JACK"; removing a JACK port waits
+  for the running cycle (GUI wait capped at 100 ms); port names are sanitised and made unique; one
+  generic ring and schedule serve clock and notes; the applied latency is capped at
+  `MAX_COMPENSATION_SAMPLES` (65,536 frames) not 2 s; audio ports read "Input 1..n"; the hardware
+  types live in `app_bus_hardware.rs`; the Bus window gained an Arm row; a MIDI Input Bus's take
+  track exists once a port is picked; a muted take track still captures live MIDI; the slot counter
+  lives in `HardwareBuses`, not `IdCounters`; an Input Bus port pick skips the feedback confirmation;
+  the take track's rope is computed, not stored; the latency is the Bus's own, so takes need no extra
+  offset; a reply window ends at the next ping (a round trip over 300 ms reads as no reply); a MIDI
+  ping with an audio reply counts the first onset (within 128 frames); the pass's state lives in the
+  Export dialog's `Stage::RealTime`; the pass records 4 s of ring-out; a take track the pass made is
+  removed again. Still for Bram to check live: the loop through the M4, a real MIDI synth, a tape
+  delay (and whether 4 s of ring-out and a 300 ms reply window are enough for it), MIDI to MIDI end to
+  end, the Arm row, "← <port>" on the MIDI take track. Deferred: D10's one Output Bus to several Input
+  Buses, a stem of the return, multichannel cpal/ALSA outputs, Master (D5), Windows outputs
+  (`docs/windows-port.md`).

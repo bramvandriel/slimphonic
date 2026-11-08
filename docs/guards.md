@@ -68,4 +68,7 @@ a test file must be a `#[cfg(test)] mod x;` file or named `*tests*` / `tests.rs`
   quantum for about 2 s, for every client), `live_workers_join_at_the_callbacks_priority`;
   `app_inputs/alignment_tests/jack_live.rs`:
   `live_two_tracks_on_the_built_in_mic_give_sample_identical_takes` (needs a microphone) and
-  `live_a_software_loopback_lands_on_the_grid`. They belong to the managing session, as the smoke run does.
+  `live_a_software_loopback_lands_on_the_grid`; `jack/live_tests.rs`:
+  `jack_extra_output_port_appears_and_links` (an extra output port registers and links). The External
+  Hardware units added no audit test; their tests are ordinary ones (`hardware_bus_tests.rs`,
+  `app_bus_hardware.rs`). They belong to the managing session, as the smoke run does.
