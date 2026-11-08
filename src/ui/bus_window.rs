@@ -11,9 +11,9 @@ use crate::app_bus_hardware::{
     port_text, BusHardware, HardwareKind, PortGroup, PortLists, PortPick, Signal,
 };
 use crate::editor_window::EditorWindow;
-use crate::SlimphonicApp;
+use crate::{ArmState, SlimphonicApp};
 
-const WINDOW_SIZE: egui::Vec2 = egui::vec2(440.0, 250.0);
+const WINDOW_SIZE: egui::Vec2 = egui::vec2(440.0, 280.0);
 /// Every line's cell: as tall as its tallest element, elements centred in it (lesson 26).
 const ROW_HEIGHT: f32 = 26.0;
 const LABEL_WIDTH: f32 = 64.0;
@@ -28,6 +28,8 @@ pub(crate) struct BusView {
     pub lists: PortLists,
     /// The saved port is not among `lists`: it stays named, in grey.
     pub missing_port: bool,
+    /// An audio Input Bus with a port: how its take track records (`Some`), else no Arm row.
+    pub arm: Option<ArmState>,
 }
 
 /// What the user did in the window this frame.
@@ -36,6 +38,8 @@ pub(crate) enum BusAction {
     SetKind(Option<HardwareKind>),
     SetSignal(Signal),
     SetPort(Option<PortPick>),
+    /// Arms (or disarms) the take track an audio Input Bus holds.
+    SetArm(ArmState),
     /// The window was closed with its own close button.
     Close,
 }
@@ -137,6 +141,20 @@ fn bus_window_body(ui: &mut egui::Ui, view: &BusView) -> Option<BusAction> {
     match hw.signal {
         Signal::Audio => audio_port_rows(ui, view, hw, &mut action),
         Signal::Midi => midi_port_rows(ui, view, hw, &mut action),
+    }
+    if let Some(arm) = view.arm {
+        row(ui, "Arm", |ui| {
+            let choices = [
+                (ArmState::Off, "Off"),
+                (ArmState::WithDaw, "With DAW"),
+                (ArmState::ArmedForPlay, "On play"),
+            ];
+            for (state, text) in choices {
+                if pill_toggle(ui, text, arm == state).clicked() {
+                    action = Some(BusAction::SetArm(state));
+                }
+            }
+        });
     }
     if view.missing_port {
         if let Some(port) = &hw.port {
@@ -393,6 +411,7 @@ mod tests {
                 ..Default::default()
             },
             missing_port: false,
+            arm: None,
         };
         let mut rows = Vec::new();
         let _ = ctx.run(egui::RawInput::default(), |ctx| {

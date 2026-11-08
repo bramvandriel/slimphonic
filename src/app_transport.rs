@@ -90,9 +90,10 @@ impl SlimphonicApp {
     /// Group's Mute reaches its members at once. Membership-based (plan
     /// 1.6, default 4), wherever a member's audio is routed: a muted
     /// Group silences its members; a soloed Group keeps its members
-    /// audible, and a soloed member keeps its Group audible.
+    /// audible, and a soloed member keeps its Group audible. A take track follows its
+    /// Input Bus.
     pub(crate) fn recompute_daw_mutes(&mut self) {
-        let silenced: Vec<bool> = {
+        let mut silenced: Vec<bool> = {
             let tracks = &self.tracks;
             let find = |id: u64| tracks.iter().find(|t| t.id == id);
             let groups_of = |id: u64| {
@@ -117,8 +118,27 @@ impl SlimphonicApp {
                 })
                 .collect()
         };
+        // A take track is silent exactly when its Input Bus is: soloing the Bus keeps it,
+        // soloing another track silences both.
+        for (i, t) in self.tracks.iter().enumerate() {
+            if let Some(bus) = t.linked_to.filter(|_| t.is_take_track()) {
+                if let Some(bus_at) = self.tracks.iter().position(|b| b.id == bus) {
+                    silenced[i] = silenced[bus_at];
+                }
+            }
+        }
         for (t, silenced) in self.tracks.iter_mut().zip(silenced) {
             t.daw_muted = silenced;
+        }
+    }
+
+    /// Once per frame: the take tracks' flags, every track's silence, and the engine's Mute of
+    /// each track (the user's or a solo's or Group's).
+    pub(crate) fn push_mutes_to_engine(&mut self) {
+        self.sync_take_tracks();
+        self.recompute_daw_mutes();
+        for track in &mut self.tracks {
+            track.track.set_muted(track.effective_muted());
         }
     }
 

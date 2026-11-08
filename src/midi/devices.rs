@@ -230,12 +230,6 @@ impl DeviceRegistry {
         self.find(Direction::Input, id)
     }
 
-    /// The index of the output `id`.
-    #[allow(dead_code)] // read by the Output Bus (U4b)
-    pub(crate) fn output_index_of(&self, id: &DeviceId) -> Option<u16> {
-        self.find(Direction::Output, id)
-    }
-
     /// Forgets the absent input `id`; true when it was removed.
     pub(crate) fn remove_absent(&mut self, id: &DeviceId) -> bool {
         let before = self.entries.len();
@@ -253,15 +247,6 @@ impl DeviceRegistry {
             .map(|e| e.index)
     }
 
-    /// The output `id`'s current full port name while it is plugged in.
-    #[allow(dead_code)] // read by the Output Bus (U4b)
-    pub(crate) fn output_port_name(&self, id: &DeviceId) -> Option<&str> {
-        self.entries
-            .iter()
-            .find(|e| e.direction == Direction::Output && &e.id == id && e.present)
-            .and_then(|e| e.port_name.as_deref())
-    }
-
     pub(crate) fn mark_seen(&mut self, index: u16, unix: u64) {
         if let Some(entry) = self.entry_mut(index) {
             entry.last_seen_unix = unix;
@@ -275,12 +260,6 @@ impl DeviceRegistry {
     /// both, so the caller reconnects it.
     pub(crate) fn observe_ports(&mut self, ports: &[String]) -> (Vec<u16>, Vec<u16>) {
         self.observe(Direction::Input, ports)
-    }
-
-    /// `observe_ports` for the output ports; inputs are left alone.
-    #[allow(dead_code)] // read by the Output Bus (U4b)
-    pub(crate) fn observe_output_ports(&mut self, ports: &[String]) -> (Vec<u16>, Vec<u16>) {
-        self.observe(Direction::Output, ports)
     }
 
     fn observe(&mut self, direction: Direction, ports: &[String]) -> (Vec<u16>, Vec<u16>) {
@@ -509,48 +488,6 @@ mod tests {
             order,
             vec!["B:B", "C:C", "A:A"],
             "no keyboard row, absent last"
-        );
-    }
-
-    #[test]
-    fn an_output_port_keeps_its_id_across_a_rescan() {
-        let mut registry = DeviceRegistry::default();
-        registry.observe_output_ports(&s(&["Synth:Synth MIDI 1 24:0"]));
-        let id = DeviceId::new("Synth:Synth MIDI 1");
-        let index = registry.output_index_of(&id).unwrap();
-        let (_, removed) = registry.observe_output_ports(&s(&[]));
-        assert_eq!(removed, vec![index]);
-        assert_eq!(registry.output_port_name(&id), None, "absent while away");
-        // Back under another ALSA client number.
-        let (added, _) = registry.observe_output_ports(&s(&["Synth:Synth MIDI 1 30:0"]));
-        assert_eq!(added, vec![index]);
-        assert_eq!(registry.output_index_of(&id), Some(index));
-        assert_eq!(
-            registry.output_port_name(&id),
-            Some("Synth:Synth MIDI 1 30:0")
-        );
-        let saved = registry.to_settings();
-        assert_eq!(saved[0].direction, Direction::Output);
-        let again = DeviceRegistry::from_settings(&saved);
-        assert_eq!(again.output_index_of(&id), Some(index));
-    }
-
-    #[test]
-    fn an_input_and_an_output_with_one_name_are_two_entries() {
-        let mut registry = DeviceRegistry::default();
-        let name = s(&["Box:Box MIDI 1 24:0"]);
-        registry.observe_ports(&name);
-        registry.observe_output_ports(&name);
-        let id = DeviceId::new("Box:Box MIDI 1");
-        let (input, output) = (registry.index_of(&id), registry.output_index_of(&id));
-        assert!(input.is_some() && output.is_some() && input != output);
-        // The output going away leaves the input present.
-        registry.observe_output_ports(&s(&[]));
-        assert!(registry.present_index_of(&id).is_some());
-        assert_eq!(
-            registry.listed().len(),
-            1,
-            "the input list shows no outputs"
         );
     }
 }

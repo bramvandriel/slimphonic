@@ -479,6 +479,11 @@ pub enum AudioInputData {
         channels: AudioInputChannelsData,
         display_name: String,
     },
+    /// The port of the Input Bus this take track is linked under.
+    Parent {
+        channels: AudioInputChannelsData,
+        display_name: String,
+    },
 }
 
 /// `Track::hardware`: kind `"output"` or `"input"`, signal `"audio"` or `"midi"`.

@@ -41,9 +41,10 @@ impl SlimphonicApp {
     /// not play without being recorded.
     fn lane_has_active_claim(&self, lane: u64) -> bool {
         self.tracks.iter().find(|t| t.id == lane).is_some_and(|t| {
-            t.midi_claims
-                .iter()
-                .any(|c| self.midi.devices().present_index_of(&c.device).is_some())
+            t.hears_its_claims()
+                && t.midi_claims
+                    .iter()
+                    .any(|c| self.midi.devices().present_index_of(&c.device).is_some())
         })
     }
 
@@ -736,6 +737,66 @@ mod midi_record_tests {
         assert!(app.takes.midi_record_now.contains(&other_id));
         stop(&mut app);
         assert!(app.takes.midi_record_now.is_empty(), "settled once stopped");
+    }
+
+    #[test]
+    fn a_midi_take_lands_on_the_take_track() {
+        use crate::app_bus_hardware::{HardwareKind, PortPick, Signal};
+        use crate::ui::bus_window::BusAction;
+        let mut app = SlimphonicApp::new(eframe::egui::Context::default(), None, None);
+        app.midi.plug_for_test(&["Pad:Pad MIDI 1 20:0"]);
+        let pad = crate::midi::DeviceId::new("Pad:Pad MIDI 1");
+        let bus_idx = app.add_track(crate::InstrumentKind::Bus);
+        let bus = app.tracks[bus_idx].id;
+        app.apply_bus_action(bus, BusAction::SetKind(Some(HardwareKind::Input)));
+        app.apply_bus_action(bus, BusAction::SetSignal(Signal::Midi));
+        app.apply_bus_action(
+            bus,
+            BusAction::SetPort(Some(PortPick::Midi {
+                id: pad.clone(),
+                channel: 1,
+            })),
+        );
+        let take_idx = app
+            .take_track_idx(bus)
+            .expect("a MIDI port makes the take track");
+        let take = app.tracks[take_idx].id;
+        assert_eq!(app.tracks[take_idx].kind, TrackKind::Instrument);
+        assert!(app.tracks[take_idx].muted);
+        app.recording = true;
+        app.playing = true;
+        app.update_midi_recording();
+
+        let device = app.midi.devices().present_index_of(&pad).unwrap();
+        let routes = app.live_routes();
+        let reached: Vec<_> = crate::midi::routing::route(&routes, device, 0).collect();
+        assert_eq!(
+            reached.len(),
+            1,
+            "the claim routes the port to the take track"
+        );
+        assert_eq!(reached[0].0.id(), take);
+        assert!(app.midi_lane_is_target(take), "and makes it record");
+
+        feed(
+            &mut app,
+            &[event(take, on(60), 4.0), event(take, off(60), 5.0)],
+        );
+        stop(&mut app);
+        assert_eq!(
+            app.tracks[take_idx].midi_instances.len(),
+            1,
+            "the clip is on its lane"
+        );
+        assert!(lane_notes(&app, 0).iter().any(|n| n.0 == 60));
+
+        // Unmuted, the take track plays its clips and hears no live port.
+        app.tracks[take_idx].muted = false;
+        let routes = app.live_routes();
+        assert!(crate::midi::routing::route(&routes, device, 0)
+            .next()
+            .is_none());
+        assert!(!app.midi_lane_is_target(take));
     }
 
     /// Played against 75 % swing, a note on the second sixteenth is kept where it is

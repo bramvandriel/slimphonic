@@ -49,6 +49,9 @@ pub(crate) struct Takes {
     /// last folded into the dropout counters (`app_inputs::
     /// collect_input_losses`).
     pub(crate) input_losses_seen: std::collections::HashMap<u64, (usize, audio_input::InputLosses)>,
+    /// A take track records muted (its Bus passes the live input through): the Mute it had
+    /// when its take began, put back when the take stops.
+    pub(crate) muted_before_take: std::collections::HashMap<u64, bool>,
 }
 
 impl Takes {
@@ -68,6 +71,7 @@ impl Takes {
             syncing_takes: Vec::new(),
             takes_held_off: std::collections::HashSet::new(),
             input_losses_seen: std::collections::HashMap::new(),
+            muted_before_take: std::collections::HashMap::new(),
         }
     }
 

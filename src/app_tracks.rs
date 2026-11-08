@@ -563,7 +563,7 @@ impl SlimphonicApp {
         for track in self
             .tracks
             .iter()
-            .filter(|t| t.kind == TrackKind::Instrument)
+            .filter(|t| t.kind == TrackKind::Instrument && t.hears_its_claims())
         {
             for claim in &track.midi_claims {
                 if let Some(index) = self.midi.devices().present_index_of(&claim.device) {
@@ -2319,6 +2319,8 @@ impl SlimphonicApp {
             let to_tracks: Vec<(Arc<audio::TrackHandle>, f32)> = track
                 .route_targets
                 .iter()
+                .copied()
+                .chain(track.take_feed_edge())
                 .filter(|_| !sends_to_hardware)
                 .filter_map(|e| match e.target {
                     RouteTarget::Master => None,

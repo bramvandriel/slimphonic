@@ -1247,6 +1247,26 @@ state the plugin takes wins over `params`, a refused one is a warning.
   plugin windows' parameter layer on it)
 - `plugin_files.rs` (`ProjectFiles`: the files a plugin's state names, copied
   into the project on save and mapped back on open; see "Project file format")
+- **Take tracks** (`app_bus_hardware.rs`): an armed audio Input Bus holds one Recording track,
+  a MIDI Input Bus (once it has a port) one Instrument track, linked under it
+  (`Track::is_take_track`: `linked_to` set on a Recording or Instrument track means "follows its
+  Input Bus"; `TrackKind::accepts_child` lets a Bus hold them, `track_hierarchy::holds_child` narrows
+  it to the one of the Bus's signal, and a drop never makes one: `landing_refusal`).
+  `ensure_take_track` makes it ("<Bus> take", muted, right below the Bus, no `route_targets`);
+  a changed kind or signal unlinks it (`sync_take_track`: free, no input, no claim, takes kept).
+  Its audio input is `InputOrigin::Parent` (saved as `AudioInputData::Parent`), resolved by
+  `reconnect_track_input` to the Bus's own device pick, so the registry shares one device between
+  the two taps; a MIDI take track claims the Bus's port instead. The Bus never records
+  (`update_recording` skips Buses): `set_track_arm` on a Bus arms its take track, and the Bus
+  shows the arm back. The take track feeds its Bus by a computed rope (`Track::take_feed_edge`:
+  in `connection_edges`, `stage_routes` and the Mixer's rope pass while either is selected, no
+  eraser). Mute: it has one (no Solo); unmuted it plays its takes and `sync_take_tracks` sets the
+  Bus's `TrackHandle::drain_monitor` (the live input is dropped, hook
+  `on_take_track_mute_changed`); the take track's own monitor is always drained; a running take
+  keeps it muted (`Takes::muted_before_take` restores the user's Mute); its `daw_muted` is its
+  Bus's (`recompute_daw_mutes`). A MIDI take track hears its claim only while muted
+  (`Track::hears_its_claims`: unmuted clips replace the live port) and a muted one still
+  captures the live events routed to it (`TrackHandle::capture_live_events`).
 - `track_hierarchy.rs` (the track hierarchy from `Track::parent_id` alone:
   depth/children/subtree, `check_invariants`, `repair`, the subtree-aware
   block drag, and in `track_hierarchy/edits.rs` the drop slot under the

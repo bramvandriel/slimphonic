@@ -109,6 +109,9 @@ pub struct TrackHandle {
     pub input_gain_control: crate::effects::EffectControl,
     pub input_pan_control: crate::effects::EffectControl,
     pub(super) muted: AtomicBool,
+    /// The input stage drops what the live input delivers instead of mixing it: set on a take
+    /// track, and on an Input Bus while its take track plays (`app_bus_hardware.rs`).
+    pub(super) drain_monitor: AtomicBool,
     /// Piano-roll notes, republished by the GUI whenever they change.
     pub midi_notes: Published<PlacedNotes>,
     /// The input `midi_notes` was last built from (GUI side): an unchanged
@@ -372,6 +375,7 @@ impl TrackHandle {
                 crate::DEFAULT_PAN,
             ),
             muted: AtomicBool::new(false),
+            drain_monitor: AtomicBool::new(false),
             midi_notes: Published::new(PlacedNotes::new(Vec::new())),
             last_curved_notes: Mutex::new(Vec::new()),
             clip_schedule: Published::new(ClipSchedule::default()),
@@ -652,6 +656,14 @@ impl TrackHandle {
     }
     pub fn set_muted(&self, m: bool) {
         self.muted.store(m, Ordering::Relaxed);
+    }
+
+    pub fn set_drain_monitor(&self, drain: bool) {
+        self.drain_monitor.store(drain, Ordering::Relaxed);
+    }
+
+    pub fn drains_monitor(&self) -> bool {
+        self.drain_monitor.load(Ordering::Relaxed)
     }
 
     /// Whether the engine skips this track's plugins (muted, or silenced
@@ -1101,6 +1113,18 @@ impl TrackHandle {
             }
         }
         self.effects.deliver_pending_params();
+    }
+
+    /// Audio thread, for a muted take track: dates every queued live event for the recorder
+    /// (`BlockCapture::capture`) and plays it nowhere.
+    pub(crate) fn capture_live_events(
+        &self,
+        timing: &crate::live_events::LiveTiming,
+        capture: &crate::live_events::BlockCapture,
+    ) {
+        while let Some((event, t_ns, source)) = self.live_events.pop_timed() {
+            capture.capture(event, source, self.id, timing.offset(t_ns));
+        }
     }
 
     /// Hands every queued live event to `instrument`, each at the offset

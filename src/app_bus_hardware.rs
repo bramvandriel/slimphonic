@@ -14,7 +14,7 @@ use crate::audio_input::{InputChannels, InputPick};
 use crate::midi::note_sender::{NoteOutQueue, NoteSender};
 use crate::midi::DeviceId;
 use crate::ui::bus_window::{BusAction, BusView};
-use crate::{SlimphonicApp, Track, TrackKind};
+use crate::{ArmState, AudioInputBinding, InputOrigin, SlimphonicApp, Track, TrackKind};
 
 /// Said in the Filters & Effects pane and when an effect is dropped on an Output Bus.
 pub(crate) const OUTPUT_BUS_TAKES_NO_EFFECTS: &str = "An Output Bus sends straight to its port";
@@ -235,6 +235,39 @@ impl Track {
                     .is_some_and(|hw| hw.kind == HardwareKind::Input && hw.signal == Signal::Audio))
     }
 
+    /// A take track: the one Recording (audio) or Instrument (MIDI) track linked under an
+    /// Input Bus. `linked_to` is its Bus; it follows it (feeds it, shares its silence) and is
+    /// made by arming the Bus, never dropped under it (`track_hierarchy::holds_child`).
+    pub(crate) fn is_take_track(&self) -> bool {
+        self.linked_to.is_some()
+            && matches!(self.kind, TrackKind::Recording | TrackKind::Instrument)
+    }
+
+    /// For an Input Bus, the kind of take track it holds: Recording for audio, Instrument for
+    /// MIDI.
+    pub(crate) fn take_track_kind(&self) -> Option<TrackKind> {
+        let hw = self.hardware()?;
+        (hw.kind == HardwareKind::Input).then_some(match hw.signal {
+            Signal::Audio => TrackKind::Recording,
+            Signal::Midi => TrackKind::Instrument,
+        })
+    }
+
+    /// The rope a take track feeds its Bus with: computed, never stored in `route_targets`.
+    pub(crate) fn take_feed_edge(&self) -> Option<crate::RouteEdge> {
+        let bus = self.linked_to.filter(|_| self.is_take_track())?;
+        Some(crate::RouteEdge {
+            target: crate::RouteTarget::Track(bus),
+            gain: 100.0,
+        })
+    }
+
+    /// Whether the MIDI device claims of this track route live events to it: not while an
+    /// unmuted MIDI take track plays its clips instead of the live port.
+    pub(crate) fn hears_its_claims(&self) -> bool {
+        !(self.is_take_track() && !self.muted)
+    }
+
     /// An Output Bus (either signal): its sum never reaches Master or another track.
     pub(crate) fn sends_to_hardware(&self) -> bool {
         self.hardware()
@@ -360,6 +393,11 @@ impl SlimphonicApp {
             hardware,
             lists,
             missing_port,
+            arm: track
+                .accepts_audio_input()
+                .then(|| track.audio_input.as_ref().map(|b| b.arm))
+                .flatten()
+                .filter(|_| track.kind == TrackKind::Bus),
         })
     }
 
@@ -385,6 +423,12 @@ impl SlimphonicApp {
         }
         let after = match action {
             BusAction::Close => return,
+            BusAction::SetArm(arm) => {
+                if let Some(idx) = self.tracks.iter().position(|t| t.id == id) {
+                    self.set_track_arm(idx, arm);
+                }
+                return;
+            }
             BusAction::SetKind(None) => None,
             BusAction::SetKind(Some(kind)) => match &before {
                 Some(hw) if hw.kind == kind => before.clone(),
@@ -427,11 +471,11 @@ impl SlimphonicApp {
         self.on_hardware_changed(id);
     }
 
-    /// Where a change of a Bus's hardware reaches what depends on it: its input binding and
-    /// what the engine plays. (U5 unlinks the take tracks of an Input Bus, U6a removes the
-    /// hardware rope.)
+    /// Where a change of a Bus's hardware reaches what depends on it: its input binding, its
+    /// take track and what the engine plays. (U6a removes the hardware rope.)
     fn on_hardware_changed(&mut self, bus_id: u64) {
         self.sync_input_bus(bus_id);
+        self.sync_take_track(bus_id);
         self.hardware_buses.midi_ports = Default::default();
         self.sync_hardware_buses();
     }
@@ -464,6 +508,179 @@ impl SlimphonicApp {
                 self.tracks[idx].track.set_input(None);
             }
             None => {}
+        }
+    }
+
+    /// The index of the take track linked under Input Bus `bus_id`.
+    pub(crate) fn take_track_idx(&self, bus_id: u64) -> Option<usize> {
+        self.tracks
+            .iter()
+            .position(|t| t.is_take_track() && t.linked_to == Some(bus_id))
+    }
+
+    /// The take track of Input Bus `bus_id`, made if the Bus has none: "<Bus> take", muted,
+    /// linked right below the Bus, bound to the Bus's port (Audio) or claiming it (MIDI), as
+    /// one undo step. `None` when the Bus is not an Input Bus.
+    pub(crate) fn ensure_take_track(&mut self, bus_id: u64) -> Option<u64> {
+        let bus = self.tracks.iter().find(|t| t.id == bus_id)?;
+        let kind = bus.take_track_kind()?;
+        if let Some(idx) = self.take_track_idx(bus_id) {
+            return Some(self.tracks[idx].id);
+        }
+        let id = self.ids.next_track_id;
+        let mut order = self.track_order();
+        let subtree = crate::track_hierarchy::subtree(&self.tracks, bus_id);
+        let at = order
+            .iter()
+            .rposition(|t| subtree.contains(t))
+            .map_or(order.len(), |last| last + 1);
+        order.insert(at, id);
+        let base = format!("{} take", bus.name);
+        self.as_one_undo_step(|app| {
+            let name = app.unique_instrument_name(&base);
+            let idx = app.add_track_unpublished(name, id);
+            let track = &mut app.tracks[idx];
+            track.kind = kind;
+            track.parent_id = Some(bus_id);
+            track.linked_to = Some(bus_id);
+            track.muted = true;
+            // It feeds its Bus (`take_feed_edge`), not Master.
+            track.route_targets.clear();
+            app.sync_fold_heights();
+            app.reorder_tracks(&order);
+            app.publish_track_list();
+            app.debug_check_hierarchy();
+        });
+        self.sync_take_track(bus_id);
+        Some(id)
+    }
+
+    /// Brings Bus `bus_id`'s take track in line with the Bus's hardware: unlinked when the
+    /// Bus no longer holds its kind (it keeps its takes), the MIDI claim on the Bus's port, the
+    /// audio binding on the Bus's pick. A MIDI Input Bus with a port gets its take track here.
+    fn sync_take_track(&mut self, bus_id: u64) {
+        let Some(bus) = self.tracks.iter().find(|t| t.id == bus_id) else {
+            return;
+        };
+        let wants = bus.take_track_kind();
+        let port = match bus.hardware().and_then(|hw| hw.port.as_ref()) {
+            Some(PortPick::Midi { id, .. }) => Some(id.clone()),
+            _ => None,
+        };
+        let Some(take) = self.take_track_idx(bus_id) else {
+            if wants == Some(TrackKind::Instrument) && port.is_some() {
+                self.ensure_take_track(bus_id);
+            }
+            return;
+        };
+        if wants != Some(self.tracks[take].kind) {
+            self.unlink_take_track(take);
+            return;
+        }
+        match wants {
+            Some(TrackKind::Instrument) => {
+                let claims = &mut self.tracks[take].midi_claims;
+                claims.clear();
+                if let Some(device) = port {
+                    claims.push(crate::midi::routing::MidiClaim { device });
+                }
+            }
+            _ => self.bind_take_to_parent(take),
+        }
+    }
+
+    /// The take track at `take` records what its Bus listens to: a binding of origin
+    /// `Parent` with the Bus's channels, or none when the Bus has no port yet.
+    fn bind_take_to_parent(&mut self, take: usize) {
+        let track_id = self.tracks[take].id;
+        let Some(bus_id) = self.tracks[take].linked_to else {
+            return;
+        };
+        let parent = self
+            .tracks
+            .iter()
+            .find(|t| t.id == bus_id)
+            .and_then(|b| b.audio_input.clone());
+        self.finish_take(track_id);
+        let track = &mut self.tracks[take];
+        track.track.set_input(None);
+        let arm = track.audio_input.as_ref().map_or(ArmState::Off, |b| b.arm);
+        track.audio_input = parent.map(|bus| AudioInputBinding {
+            origin: InputOrigin::Parent,
+            channels: bus.channels,
+            display_name: bus.display_name,
+            arm,
+        });
+        if self.tracks[take].audio_input.is_some() {
+            self.reconnect_track_input(take);
+        }
+    }
+
+    /// A take track whose Bus stopped holding it goes free: no parent, no link, no input and no
+    /// claim, its clips and takes kept.
+    fn unlink_take_track(&mut self, take: usize) {
+        let track_id = self.tracks[take].id;
+        self.finish_take(track_id);
+        let track = &mut self.tracks[take];
+        track.parent_id = None;
+        track.linked_to = None;
+        track.audio_input = None;
+        track.track.set_input(None);
+        track.track.set_drain_monitor(false);
+        track.midi_claims.clear();
+        self.debug_check_hierarchy();
+    }
+
+    /// Once per frame, for every Input Bus's take track: its own monitor is always drained, the
+    /// Bus's follows its Mute (`on_take_track_mute_changed`), a running take keeps it muted, and
+    /// the Bus shows the arm the take track records with.
+    pub(crate) fn sync_take_tracks(&mut self) {
+        let takes: Vec<(usize, u64)> = self
+            .tracks
+            .iter()
+            .enumerate()
+            .filter_map(|(i, t)| t.is_take_track().then_some((i, t.linked_to?)))
+            .collect();
+        for &(take, bus_id) in &takes {
+            let recording = self.takes.active_takes.contains_key(&self.tracks[take].id);
+            let track = &mut self.tracks[take];
+            track.track.set_drain_monitor(true);
+            if recording {
+                track.muted = true;
+            }
+            let arm = track.audio_input.as_ref().map(|b| b.arm);
+            if let (Some(arm), Some(bus)) = (arm, self.tracks.iter_mut().find(|t| t.id == bus_id)) {
+                if let Some(binding) = bus.audio_input.as_mut() {
+                    binding.arm = arm;
+                }
+            }
+        }
+        let buses: Vec<u64> = self
+            .tracks
+            .iter()
+            .filter(|t| t.kind == TrackKind::Bus)
+            .map(|t| t.id)
+            .collect();
+        for bus_id in buses {
+            let drains = self
+                .take_track_idx(bus_id)
+                .is_some_and(|take| !self.tracks[take].muted);
+            let bus = self.tracks.iter().find(|t| t.id == bus_id).expect("listed");
+            if bus.track.drains_monitor() != drains {
+                self.on_take_track_mute_changed(bus_id);
+            }
+        }
+    }
+
+    /// The take track of Bus `bus_id` was unmuted or muted (or removed): an unmuted one plays
+    /// the takes instead of the live input, so the Bus drains the input it would mix. (U6a adds
+    /// silencing the paired Output Bus.)
+    fn on_take_track_mute_changed(&mut self, bus_id: u64) {
+        let drains = self
+            .take_track_idx(bus_id)
+            .is_some_and(|take| !self.tracks[take].muted);
+        if let Some(bus) = self.tracks.iter().find(|t| t.id == bus_id) {
+            bus.track.set_drain_monitor(drains);
         }
     }
 

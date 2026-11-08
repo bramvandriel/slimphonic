@@ -1531,5 +1531,215 @@ fn a_source_without_gain_leaves_the_status_line_alone() {
     });
 }
 
+// Take tracks under an Input Bus (External Hardware U5).
+
+impl Rig {
+    /// An audio Input Bus on `device`'s `channel` (mono), its port picked.
+    fn add_input_bus(&mut self, device: &str, channel: u8) -> u64 {
+        use crate::app_bus_hardware::{HardwareKind, PortPick};
+        use crate::ui::bus_window::BusAction;
+        let idx = self.app.add_track(crate::InstrumentKind::Bus);
+        let id = self.app.tracks[idx].id;
+        self.app.input_sources.push(self.inputs.source(device));
+        self.app
+            .apply_bus_action(id, BusAction::SetKind(Some(HardwareKind::Input)));
+        self.app.apply_bus_action(
+            id,
+            BusAction::SetPort(Some(PortPick::Audio {
+                device: device.into(),
+                ports: vec![format!("Input {}", channel + 1)],
+            })),
+        );
+        id
+    }
+
+    /// Arms `bus` with the DAW (making its take track), renames the take track uniquely (takes
+    /// are files in the temp dir) and waits until it and the Bus are connected.
+    fn arm_bus(&mut self, bus: u64) -> u64 {
+        use crate::ui::bus_window::BusAction;
+        self.app
+            .apply_bus_action(bus, BusAction::SetArm(ArmState::WithDaw));
+        let take_idx = self
+            .app
+            .take_track_idx(bus)
+            .expect("arming made the take track");
+        self.app.tracks[take_idx].name = format!("Align {} take", self.tag);
+        let take = self.app.tracks[take_idx].id;
+        for _ in 0..2500 {
+            self.app.poll_pending_input_connects();
+            let connected = |rig: &Rig, id: u64| {
+                rig.app
+                    .tracks
+                    .iter()
+                    .find(|t| t.id == id)
+                    .is_some_and(|t| t.track.input_capture().is_some())
+            };
+            if connected(self, take) && connected(self, bus) {
+                self.app.push_mutes_to_engine();
+                return take;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        panic!("the take track never connected");
+    }
+
+    fn track(&mut self, id: u64) -> &mut crate::Track {
+        self.app.tracks.iter_mut().find(|t| t.id == id).unwrap()
+    }
+
+    /// The loudest sample of the last output block.
+    fn output_peak(&self) -> f32 {
+        self.driver.output().iter().fold(0.0, |m, s| s.abs().max(m))
+    }
+}
+
+#[test]
+fn arming_an_input_bus_creates_its_take_track() {
+    let mut rig = Rig::new("take track", vec![m4()]);
+    let bus = rig.add_input_bus("m4", 1);
+    assert!(
+        rig.app.take_track_idx(bus).is_none(),
+        "a port alone makes none"
+    );
+    let take = rig.arm_bus(bus);
+    // Arming again finds the same one.
+    rig.app.set_track_arm(
+        rig.app.tracks.iter().position(|t| t.id == bus).unwrap(),
+        ArmState::WithDaw,
+    );
+    assert_eq!(
+        rig.app.take_track_idx(bus).map(|i| rig.app.tracks[i].id),
+        Some(take)
+    );
+    let bus_idx = rig.app.tracks.iter().position(|t| t.id == bus).unwrap();
+    let take_idx = rig.app.take_track_idx(bus).unwrap();
+    assert_eq!(take_idx, bus_idx + 1, "right below its Bus");
+    let t = &rig.app.tracks[take_idx];
+    assert!(t.is_take_track() && t.muted, "muted by default");
+    assert_eq!((t.parent_id, t.linked_to), (Some(bus), Some(bus)));
+    assert_eq!(t.kind, crate::TrackKind::Recording);
+    assert!(matches!(
+        t.audio_input.as_ref().map(|b| (&b.origin, b.arm)),
+        Some((crate::InputOrigin::Parent, ArmState::WithDaw))
+    ));
+    assert!(t.route_targets.is_empty(), "it feeds its Bus, not Master");
+    assert_eq!(
+        crate::track_hierarchy::check_invariants(&rig.app.tracks),
+        Ok(())
+    );
+    assert!(rig.app.connection_edges().contains(&(take, bus)));
+    // Disarming the Bus disarms the take track.
+    rig.app.set_track_arm(bus_idx, ArmState::Off);
+    assert_eq!(
+        rig.app.tracks[take_idx].audio_input.as_ref().unwrap().arm,
+        ArmState::Off
+    );
+}
+
+#[test]
+fn an_audio_take_records_the_parents_port() {
+    let mut rig = Rig::new("parent port", vec![m4()]);
+    let bus = rig.add_input_bus("m4", 1);
+    let take = rig.arm_bus(bus);
+    assert_eq!(
+        rig.inputs.devices_opened(),
+        1,
+        "the take track taps the Bus's device"
+    );
+    rig.advance(4);
+    rig.record_from_stopped();
+    assert!(rig.app.takes.active_takes.contains_key(&take));
+    assert!(
+        !rig.app.takes.active_takes.contains_key(&bus),
+        "the Bus never records"
+    );
+    rig.advance(60);
+    rig.stop();
+    let stamps = rig.stamps();
+    let (start, stop) = (heard_start(&stamps), heard_stop(&stamps));
+    assert!(rig.track(bus).sample_instances.is_empty());
+    let device = rig.device("m4");
+    let (_, samples) = rig.take(take);
+    assert_eq!(samples.len() as u64, stop - start);
+    assert!(
+        samples
+            .iter()
+            .enumerate()
+            .all(|(k, &s)| s == ramp_at(device, start + k as u64)),
+        "the frames of the Bus's own device input"
+    );
+}
+
+#[test]
+fn unmuting_the_take_track_drains_the_live_input() {
+    let mut rig = Rig::new("drain", vec![m4()]);
+    let bus = rig.add_input_bus("m4", 1);
+    let take = rig.arm_bus(bus);
+    rig.advance(20);
+    assert!(
+        rig.output_peak() > 0.0,
+        "muted take track: the Bus passes the input"
+    );
+    rig.track(take).muted = false;
+    rig.app.push_mutes_to_engine();
+    assert!(rig
+        .app
+        .tracks
+        .iter()
+        .find(|t| t.id == bus)
+        .unwrap()
+        .track
+        .drains_monitor());
+    rig.advance(6);
+    assert_eq!(
+        rig.output_peak(),
+        0.0,
+        "unmuted: the Bus plays the takes, not the input"
+    );
+    rig.track(take).muted = true;
+    rig.app.push_mutes_to_engine();
+    rig.advance(6);
+    assert!(rig.output_peak() > 0.0, "muted again: the input mixes in");
+}
+
+#[test]
+fn recording_forces_the_take_track_muted() {
+    let mut rig = Rig::new("forced mute", vec![m4()]);
+    let bus = rig.add_input_bus("m4", 1);
+    let take = rig.arm_bus(bus);
+    rig.track(take).muted = false;
+    rig.app.push_mutes_to_engine();
+    rig.advance(4);
+    rig.record_from_stopped();
+    rig.advance(10);
+    assert!(rig.track(take).muted, "muted while the take runs");
+    rig.app.push_mutes_to_engine();
+    rig.advance(2);
+    assert!(rig.track(take).muted, "and kept so");
+    rig.stop();
+    let _ = rig.take(take);
+    assert!(
+        !rig.track(take).muted,
+        "its own Mute is back after the take"
+    );
+}
+
+#[test]
+fn changing_an_input_bus_to_an_output_bus_frees_its_take_track() {
+    use crate::app_bus_hardware::HardwareKind;
+    use crate::ui::bus_window::BusAction;
+    let mut rig = Rig::new("unlink", vec![m4()]);
+    let bus = rig.add_input_bus("m4", 1);
+    let take = rig.arm_bus(bus);
+    rig.app
+        .apply_bus_action(bus, BusAction::SetKind(Some(HardwareKind::Output)));
+    let t = rig.track(take);
+    assert!(!t.is_take_track() && t.parent_id.is_none() && t.audio_input.is_none());
+    assert_eq!(
+        crate::track_hierarchy::check_invariants(&rig.app.tracks),
+        Ok(())
+    );
+}
+
 #[cfg(target_os = "linux")]
 mod jack_live;

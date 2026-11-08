@@ -25,7 +25,7 @@ use crate::take_timing::{self, StartAnchor, StopAnchor, TransportStamps};
 use crate::take_writer::{self, TakeWriter};
 use crate::{
     ArmState, AudioInputBinding, InputOrigin, RouteTarget, SampleClipInstance, SlimphonicApp,
-    TrackKind,
+    Track, TrackKind,
 };
 
 /// What the input dialog offers a Recording track as inputs from other tracks.
@@ -610,6 +610,23 @@ impl SlimphonicApp {
                 source_channels,
                 source_name,
             } => (source_id, source_channels, source_name),
+            // The parent Input Bus's pick: the registry shares its device with this tap.
+            InputOrigin::Parent => {
+                let parent = track
+                    .linked_to
+                    .and_then(|bus| self.tracks.iter().find(|t| t.id == bus))
+                    .and_then(|bus| match &bus.audio_input.as_ref()?.origin {
+                        InputOrigin::Device {
+                            source_id,
+                            source_channels,
+                            source_name,
+                        } => Some((source_id.clone(), *source_channels, source_name.clone())),
+                        _ => None,
+                    });
+                // A Bus without a port leaves the take track unconnected.
+                let Some(parent) = parent else { return };
+                parent
+            }
             // Nothing to open: the feed is the engine's own, made at once.
             InputOrigin::Track { source_track_id } => {
                 let feed = TrackFeed::new(source_track_id, binding.channels, self.input_rate());
@@ -964,6 +981,23 @@ impl SlimphonicApp {
         {
             binding.arm = arm;
         }
+        // An Input Bus never records: arming it arms its take track, made on the first arm.
+        let bus = self
+            .tracks
+            .get(track_idx)
+            .filter(|t| t.kind == TrackKind::Bus && t.audio_input.is_some())
+            .map(|t| t.id);
+        if let Some(bus_id) = bus {
+            let take = if arm == ArmState::Off {
+                self.take_track_idx(bus_id)
+            } else {
+                self.ensure_take_track(bus_id);
+                self.take_track_idx(bus_id)
+            };
+            if let Some(binding) = take.and_then(|t| self.tracks[t].audio_input.as_mut()) {
+                binding.arm = arm;
+            }
+        }
         // Armed while playing: a punch-in.
         if self.playing {
             self.raise_recording_if_takes_start(true);
@@ -1011,14 +1045,18 @@ impl SlimphonicApp {
     /// it again once the last take stops (or none started after all).
     pub(crate) fn raise_recording_if_takes_start(&self, playing: bool) {
         let Some(audio) = &self.audio else { return };
-        let starts = self.tracks.iter().any(|track| {
-            track
-                .audio_input
-                .as_ref()
-                .is_some_and(|b| wants_take(b.arm, playing, self.recording))
-                && track.track.input_capture().is_some()
-                && !self.takes.takes_held_off.contains(&track.id)
-        });
+        let starts = self
+            .tracks
+            .iter()
+            .filter(|t| t.kind != TrackKind::Bus)
+            .any(|track| {
+                track
+                    .audio_input
+                    .as_ref()
+                    .is_some_and(|b| wants_take(b.arm, playing, self.recording))
+                    && track.track.input_capture().is_some()
+                    && !self.takes.takes_held_off.contains(&track.id)
+            });
         if starts {
             audio.set_take_flags(true, self.takes.midi_take_running());
         }
@@ -1060,6 +1098,10 @@ impl SlimphonicApp {
         let mut to_start: Vec<usize> = Vec::new();
         let mut to_stop: Vec<u64> = Vec::new();
         for (idx, track) in self.tracks.iter().enumerate() {
+            // An Input Bus's binding only monitors; its take track records.
+            if track.kind == TrackKind::Bus {
+                continue;
+            }
             let Some(binding) = &track.audio_input else {
                 continue;
             };
@@ -1200,7 +1242,7 @@ impl SlimphonicApp {
             return;
         };
         let channels = binding.channels.count();
-        let source_id = binding.device_source_id().unwrap_or_default().to_string();
+        let source_id = self.input_device_of(track).unwrap_or_default().to_string();
         let track_id = track.id;
         let track_name = track.name.clone();
 
@@ -1242,6 +1284,11 @@ impl SlimphonicApp {
         match TakeWriter::start(capture.clone(), path, channels, sample_rate) {
             Ok(writer) => {
                 self.status_message = Some(format!("Recording {track_name}…"));
+                // A take track records muted: its Bus passes the live input through meanwhile.
+                if let Some(track) = self.tracks.get_mut(track_idx).filter(|t| t.is_take_track()) {
+                    self.takes.muted_before_take.insert(track_id, track.muted);
+                    track.muted = true;
+                }
                 self.takes.active_takes.insert(
                     track_id,
                     ActiveTake {
@@ -1272,6 +1319,11 @@ impl SlimphonicApp {
     /// blocks the GUI. A take stopped while the transport stops ends where
     /// the stop took effect; otherwise at the latest block. Idempotent.
     pub(crate) fn finish_take(&mut self, track_id: u64) {
+        if let Some(muted) = self.takes.muted_before_take.remove(&track_id) {
+            if let Some(track) = self.tracks.iter_mut().find(|t| t.id == track_id) {
+                track.muted = muted;
+            }
+        }
         let transport_stopped = !self.playing;
         let Some(take) = self.takes.active_takes.get_mut(&track_id) else {
             return;
@@ -1668,6 +1720,21 @@ impl SlimphonicApp {
             clocks.push((name, drift));
         }
         clocks
+    }
+
+    /// The sound-card source `track` records: its own pick, or its Input Bus's for a take track.
+    fn input_device_of<'a>(&'a self, track: &'a Track) -> Option<&'a str> {
+        let binding = track.audio_input.as_ref()?;
+        match binding.origin {
+            InputOrigin::Parent => self
+                .tracks
+                .iter()
+                .find(|t| Some(t.id) == track.linked_to)?
+                .audio_input
+                .as_ref()?
+                .device_source_id(),
+            _ => binding.device_source_id(),
+        }
     }
 
     fn track_name_of(&self, track_id: u64) -> String {

@@ -306,6 +306,10 @@ pub(super) fn render_track(i: usize, ctx: &GraphCtx, task: &mut TaskScratch) {
                 capture.discard_monitor();
             }
         }
+        // A take track records the live events routed to it while muted, and plays none.
+        if track.drain_monitor.load(Ordering::Relaxed) && !rendering {
+            track.capture_live_events(&live_timing, capture);
+        }
         // Its buffers keep last block's stamp, so no reader takes them.
         return;
     }
@@ -512,8 +516,10 @@ pub(super) fn render_track(i: usize, ctx: &GraphCtx, task: &mut TaskScratch) {
         }
     } else if out_channels >= 2 {
         if let Some(input) = track.input.current() {
-            // A render hears no live input: drained, as on a muted track.
-            if let (Some(capture), true) = (input.as_ref(), rendering) {
+            // A render hears no live input: drained, as on a muted track; so is the input of
+            // a take track and of a Bus whose take track plays instead.
+            let drain = rendering || track.drain_monitor.load(Ordering::Relaxed);
+            if let (Some(capture), true) = (input.as_ref(), drain) {
                 capture.discard_monitor();
             } else if let Some(capture) = input.as_ref() {
                 let frames = track_scratch.len() / out_channels;

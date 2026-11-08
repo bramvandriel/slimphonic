@@ -167,7 +167,20 @@ impl SlimphonicApp {
             })
             .collect();
         edges.extend(self.sidechain_taps());
+        // A take track feeds its Input Bus (computed, `Track::take_feed_edge`).
+        edges.extend(self.take_feeds());
         edges
+    }
+
+    /// Every take track as `(take track, its Input Bus)`.
+    pub(crate) fn take_feeds(&self) -> Vec<(u64, u64)> {
+        self.tracks
+            .iter()
+            .filter_map(|t| match t.take_feed_edge()?.target {
+                RouteTarget::Track(bus) => Some((t.id, bus)),
+                RouteTarget::Master => None,
+            })
+            .collect()
     }
 
     /// Every effect sidechain tap as `(source, consumer track)`.
@@ -195,7 +208,9 @@ impl SlimphonicApp {
         let Some(source) = self.tracks.iter().find(|t| t.id == source_id) else {
             return false;
         };
-        if source.route_targets.iter().any(|e| e.target == target) {
+        if source.route_targets.iter().any(|e| e.target == target)
+            || source.take_feed_edge().is_some_and(|e| e.target == target)
+        {
             return false;
         }
         if let RouteTarget::Track(to) = target {
@@ -1144,5 +1159,25 @@ mod tests {
             .cleared
             .load(std::sync::atomic::Ordering::Relaxed));
         rig.app.graceful_shutdown_plugins();
+    }
+
+    #[test]
+    fn a_take_track_feeds_its_parent_in_the_edges() {
+        use crate::app_bus_hardware::{BusHardware, HardwareKind};
+        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        let bus = app.add_track(InstrumentKind::Bus);
+        let bus_id = app.tracks[bus].id;
+        app.tracks[bus].set_hardware(Some(BusHardware::new(HardwareKind::Input)));
+        let take_id = app.ensure_take_track(bus_id).unwrap();
+        assert!(app.connection_edges().contains(&(take_id, bus_id)));
+        let take = app.take_track_idx(bus_id).unwrap();
+        assert!(
+            app.tracks[take].route_targets.is_empty(),
+            "computed, never stored"
+        );
+        // The cycle check sees it: the Bus cannot be roped back into its take track.
+        assert!(!app.connect_route(bus_id, RouteTarget::Track(take_id), 100.0));
+        // And an explicit duplicate of the computed rope is refused.
+        assert!(!app.connect_route(take_id, RouteTarget::Track(bus_id), 100.0));
     }
 }

@@ -1066,7 +1066,9 @@ impl SlimphonicApp {
         if let Some(focus) = focus_id {
             let into_focus = RouteTarget::Track(focus);
             for t in self.tracks.iter().filter(|t| t.id != focus) {
-                if t.route_targets.iter().any(|e| e.target == into_focus) {
+                if t.route_targets.iter().any(|e| e.target == into_focus)
+                    || t.take_feed_edge().is_some_and(|e| e.target == into_focus)
+                {
                     sources.push((t.id, Some(into_focus), 1.0, INCOMING_ROPE_WIDTH_SCALE));
                 }
             }
@@ -1090,7 +1092,12 @@ impl SlimphonicApp {
                 continue;
             };
             let base_color = track_color(track);
-            let edges = track.route_targets.clone();
+            let mut edges = track.route_targets.clone();
+            // A take track's rope to its Bus shows while either is selected, and has no eraser.
+            let feed = track.take_feed_edge().map(|e| e.target);
+            if focus_id == Some(track.id) || (focus_id.is_some() && focus_id == track.linked_to) {
+                edges.extend(track.take_feed_edge());
+            }
             if let Some(from) = frame
                 .track_endpoint_positions
                 .get(&source_id)
@@ -1146,7 +1153,7 @@ impl SlimphonicApp {
 
                     // The eraser (a right-click is a stroke of length zero):
                     // the cable goes where the stroke crosses it.
-                    if let Some((a, b)) = frame.eraser_stroke {
+                    if let Some((a, b)) = frame.eraser_stroke.filter(|_| feed != Some(target)) {
                         if crate::app_eraser::stroke_samples(a, b)
                             .into_iter()
                             .any(|pos| point_near_rope(pos, from, to, pluck_offset))

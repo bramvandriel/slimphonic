@@ -305,6 +305,10 @@ pub(crate) fn audio_input_to_data(binding: Option<&AudioInputBinding>) -> projec
             channels,
             display_name,
         },
+        InputOrigin::Parent => project::AudioInputData::Parent {
+            channels,
+            display_name,
+        },
     }
 }
 
@@ -498,6 +502,10 @@ pub(crate) fn audio_input_from_data(data: project::AudioInputData) -> Option<Aud
             channels(picked),
             display_name,
         ),
+        project::AudioInputData::Parent {
+            channels: picked,
+            display_name,
+        } => (InputOrigin::Parent, channels(picked), display_name),
     };
     Some(AudioInputBinding {
         origin,

@@ -766,15 +766,19 @@ impl TrackKind {
 
     /// Whether a track of this kind can hold a `child` track (plan
     /// `20261007-GroupingUngrouping`, 1.2): a Group holds every kind but
-    /// Group; Instrument, Samples and Bus tracks hold Automation tracks
-    /// only; Recording and Automation tracks hold nothing. Nothing accepts
-    /// a Group, which is how a Group stays at depth 0.
+    /// Group; Instrument and Samples tracks hold Automation tracks only; a Bus also
+    /// holds the take track of an Input Bus (`Track::is_take_track`, which the
+    /// hierarchy rules narrow to the one the Bus's signal wants); Recording and
+    /// Automation tracks hold nothing. Nothing accepts a Group, which is how a
+    /// Group stays at depth 0.
     pub(crate) fn accepts_child(self, child: TrackKind) -> bool {
         match self {
             TrackKind::Group => child != TrackKind::Group,
-            TrackKind::Instrument | TrackKind::Sample | TrackKind::Bus => {
-                child == TrackKind::Automation
-            }
+            TrackKind::Instrument | TrackKind::Sample => child == TrackKind::Automation,
+            TrackKind::Bus => matches!(
+                child,
+                TrackKind::Automation | TrackKind::Recording | TrackKind::Instrument
+            ),
             TrackKind::Recording | TrackKind::Automation => false,
         }
     }
@@ -820,6 +824,9 @@ enum InputOrigin {
     /// (`audio_input::track_feed`). The rope is the route: erasing it or
     /// deleting the track clears the binding (`sync_track_inputs`).
     Track { source_track_id: u64 },
+    /// The sound-card pick of the parent Input Bus: a take track records the port its Bus
+    /// listens to (a second tap on the same device), resolved when it connects.
+    Parent,
 }
 
 impl AudioInputBinding {
@@ -827,7 +834,7 @@ impl AudioInputBinding {
     fn device_source_id(&self) -> Option<&str> {
         match &self.origin {
             InputOrigin::Device { source_id, .. } => Some(source_id),
-            InputOrigin::Track { .. } => None,
+            InputOrigin::Track { .. } | InputOrigin::Parent => None,
         }
     }
 
@@ -835,7 +842,7 @@ impl AudioInputBinding {
     fn source_track_id(&self) -> Option<u64> {
         match self.origin {
             InputOrigin::Track { source_track_id } => Some(source_track_id),
-            InputOrigin::Device { .. } => None,
+            InputOrigin::Device { .. } | InputOrigin::Parent => None,
         }
     }
 }
@@ -897,9 +904,10 @@ struct Track {
     /// The track holding this one; the single source of truth for the
     /// hierarchy (children and depth are derived: `track_hierarchy`).
     parent_id: Option<u64>,
-    /// Automation tracks only: `Some(parent)` for a Linked Automation
-    /// Track, permanently attached to its parent and automating only its
-    /// parameters (`track_hierarchy::link_allows`).
+    /// `Some(parent)` for a Linked Automation Track, permanently attached to its
+    /// parent and automating only its parameters (`track_hierarchy::link_allows`); on a
+    /// Recording or Instrument track it means "follows its parent Input Bus"
+    /// (`Track::is_take_track`).
     linked_to: Option<u64>,
     /// Instrument tracks: the device halves this track always hears. Any
     /// claim takes it out of the focus pool; a claim on an absent device
@@ -2148,12 +2156,9 @@ impl eframe::App for SlimphonicApp {
         self.sync_routes_to_engine();
         self.refresh_frozen_audio();
         // A Group's Mute or Solo reaches its members the same frame.
-        self.recompute_daw_mutes();
+        self.push_mutes_to_engine();
         self.refresh_inherited_colors();
         self.publish_midi_notes(beats_per_bar);
-        for track in &mut self.tracks {
-            track.track.set_muted(track.effective_muted());
-        }
         self.clip_audio.released = ctx.input(|i| i.pointer.any_released());
         self.publish_clip_schedules();
 

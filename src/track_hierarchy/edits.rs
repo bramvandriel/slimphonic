@@ -197,6 +197,7 @@ struct Simulated {
     parent: Option<u64>,
     linked: Option<u64>,
     targets: Vec<ParameterId>,
+    takes: Option<TrackKind>,
 }
 
 impl HierarchyNode for Simulated {
@@ -215,6 +216,9 @@ impl HierarchyNode for Simulated {
     fn targets(&self) -> Vec<ParameterId> {
         self.targets.clone()
     }
+    fn takes_kind(&self) -> Option<TrackKind> {
+        self.takes
+    }
 }
 
 /// `nodes` after `edit`, plus `extra` (a new Group) when given.
@@ -231,6 +235,7 @@ fn simulate<T: HierarchyNode>(
             parent: n.parent_id(),
             linked: n.linked_to(),
             targets: n.targets(),
+            takes: n.takes_kind(),
         })
         .chain(extra.map(|(id, kind)| Simulated {
             id,
@@ -238,6 +243,7 @@ fn simulate<T: HierarchyNode>(
             parent: None,
             linked: None,
             targets: Vec::new(),
+            takes: None,
         }))
         .collect();
     for &(id, _, parent) in &edit.moves {
@@ -337,6 +343,10 @@ pub(crate) fn landing_refusal<T: HierarchyNode>(
     }
     if kind == TrackKind::Group {
         return None;
+    }
+    // A take track is made by arming its Input Bus, never dropped there.
+    if r.node_kind() != TrackKind::Automation {
+        return refuses;
     }
     if !kind.links_children() || r.linked_to().is_some() {
         return refuses;

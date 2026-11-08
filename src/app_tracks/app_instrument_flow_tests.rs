@@ -481,6 +481,50 @@ pub(crate) fn recompute_daw_mutes_silences_every_other_track_while_one_is_soloed
     assert!(!app.tracks[c].daw_muted);
 }
 
+/// An Input Bus with its audio take track (right below it) and a Sampler track.
+fn input_bus_with_take_track() -> (SlimphonicApp, usize, usize, usize) {
+    use crate::app_bus_hardware::{BusHardware, HardwareKind};
+    let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+    let bus = app.add_track(InstrumentKind::Bus);
+    let bus_id = app.tracks[bus].id;
+    app.tracks[bus].set_hardware(Some(BusHardware::new(HardwareKind::Input)));
+    app.ensure_take_track(bus_id)
+        .expect("an Input Bus holds a take track");
+    let take = app.take_track_idx(bus_id).unwrap();
+    let other = app.add_track(InstrumentKind::Sampler);
+    (app, bus, take, other)
+}
+
+#[test]
+pub(crate) fn a_soloed_input_bus_keeps_its_take_track() {
+    let (mut app, bus, take, other) = input_bus_with_take_track();
+    app.tracks[bus].solo = true;
+    app.recompute_daw_mutes();
+    assert!(!app.tracks[bus].daw_muted);
+    assert!(
+        !app.tracks[take].daw_muted,
+        "the take track follows its Bus's solo"
+    );
+    assert!(app.tracks[other].daw_muted);
+}
+
+#[test]
+pub(crate) fn a_take_track_follows_its_parents_silence() {
+    let (mut app, bus, take, other) = input_bus_with_take_track();
+    app.tracks[other].solo = true;
+    app.recompute_daw_mutes();
+    assert!(app.tracks[bus].daw_muted);
+    assert!(app.tracks[take].daw_muted, "silenced with its Bus");
+    app.tracks[other].solo = false;
+    app.tracks[bus].muted = true;
+    app.recompute_daw_mutes();
+    assert!(
+        !app.tracks[take].daw_muted,
+        "the Bus's own Mute is not a solo silence"
+    );
+    assert!(app.tracks[take].muted, "its own Mute stays its own");
+}
+
 #[test]
 pub(crate) fn recompute_daw_mutes_is_not_exclusive_two_soloed_tracks_both_stay_audible() {
     let ctx = egui::Context::default();

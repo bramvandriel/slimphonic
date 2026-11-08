@@ -70,6 +70,8 @@ pub(crate) const REORDER: &str = "↕";
 /// "Leads to": a MIDI device's claims in the Controls dialog, the stretch readout's tempo change,
 /// the Triadic Synth's Mod, LFO -> Osc and LFO -> Voice headings.
 pub(crate) const LEADS_TO: &str = "→";
+/// "Comes from": a MIDI take track's header names the port it records.
+pub(crate) const COMES_FROM: &str = "←";
 /// The last-MIDI-event readout for a note on.
 pub(crate) const KEY_DOWN: &str = "↓";
 /// The last-MIDI-event readout for a note off.

@@ -1020,11 +1020,22 @@ fn draw_name_button(ui: &mut egui::Ui, i: usize, track: &mut Track, row: &mut Ro
         // only an empty Instrument slot's highlight
         // falls back to neutral grey.
         let highlight = track_color(track);
+        // A MIDI take track takes no instrument: where the picker would be, it names the
+        // port it records.
+        let label = if track.is_take_track() {
+            let port = match track.midi_claims.first() {
+                Some(claim) => claim.device.short_label().to_string(),
+                None => "no port".to_string(),
+            };
+            format!("{} {port}", crate::ui::icons::COMES_FROM)
+        } else {
+            track.name.clone()
+        };
         let name_response = draw_track_name_button(
             ui,
             row.visual(track.id) == RowVisual::Selected,
             highlight,
-            &truncate_label(&track.name, NAME_MAX_CHARS),
+            &truncate_label(&label, NAME_MAX_CHARS),
             track
                 .freeze_hover()
                 .map(|hover| (hover, track.is_frozen_stale())),
@@ -1037,7 +1048,8 @@ fn draw_name_button(ui: &mut egui::Ui, i: usize, track: &mut Track, row: &mut Ro
         // An empty Instrument track's name button picks a
         // plugin through a combo-box-style popup.
         let is_empty_instrument = track.kind == crate::TrackKind::Instrument
-            && matches!(track.slot, InstrumentSlot::Empty);
+            && matches!(track.slot, InstrumentSlot::Empty)
+            && !track.is_take_track();
         let instrument_popup_id = egui::Id::new(("pick_instrument_popup", track.id));
         let click = list_click(ui, egui::Id::new(("track_name", track.id)), &name_response);
         if rename_click(ui, click, &name_response) {
@@ -1195,10 +1207,14 @@ fn draw_mute_solo(ui: &mut egui::Ui, i: usize, track: &mut Track, row: &mut RowC
                 // Zeroing both lets the requested sizes win.
                 ui.spacing_mut().interact_size = egui::Vec2::ZERO;
                 ui.spacing_mut().button_padding = egui::Vec2::ZERO;
+                // A take track has Mute alone, at the height of the pair: unmuted, it plays
+                // its takes instead of the live input, and it follows its Bus's Solo.
+                let take = track.is_take_track();
+                let mute_height = if take { KNOB_SIZE } else { MUTE_BTN_HEIGHT };
                 ui.vertical(|ui| {
                     if daw_toggle_button(
                         ui,
-                        egui::vec2(MUTE_COL_WIDTH, MUTE_BTN_HEIGHT),
+                        egui::vec2(MUTE_COL_WIDTH, mute_height),
                         track.effective_muted(),
                         "M",
                         Some(MUTE_SOLO_FONT_SIZE),
@@ -1208,22 +1224,27 @@ fn draw_mute_solo(ui: &mut egui::Ui, i: usize, track: &mut Track, row: &mut RowC
                             theme::palette().mute_by_solo
                         },
                     )
-                    .on_hover_text("Mute")
+                    .on_hover_text(if take {
+                        "Mute: unmuted, the takes play instead of the live input"
+                    } else {
+                        "Mute"
+                    })
                     .clicked()
                     {
                         row.actions.toggle_mute = Some(track.id);
                         row.actions.focus_track_idx = Some(i);
                     }
-                    if daw_toggle_button(
-                        ui,
-                        egui::vec2(MUTE_COL_WIDTH, SOLO_BTN_HEIGHT),
-                        track.solo,
-                        "S",
-                        Some(MUTE_SOLO_FONT_SIZE),
-                        theme::palette().active_note,
-                    )
-                    .on_hover_text("Solo")
-                    .clicked()
+                    if !take
+                        && daw_toggle_button(
+                            ui,
+                            egui::vec2(MUTE_COL_WIDTH, SOLO_BTN_HEIGHT),
+                            track.solo,
+                            "S",
+                            Some(MUTE_SOLO_FONT_SIZE),
+                            theme::palette().active_note,
+                        )
+                        .on_hover_text("Solo")
+                        .clicked()
                     {
                         row.actions.solo_clicked_idx = Some(i);
                         row.actions.focus_track_idx = Some(i);

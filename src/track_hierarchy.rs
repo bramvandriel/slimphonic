@@ -21,6 +21,11 @@ pub(crate) trait HierarchyNode {
     fn linked_to(&self) -> Option<u64>;
     /// Every parameter this track automates.
     fn targets(&self) -> Vec<ParameterId>;
+    /// The kind of the one take track this node holds: Recording under an audio Input
+    /// Bus, Instrument under a MIDI one, none for every other track.
+    fn takes_kind(&self) -> Option<TrackKind> {
+        None
+    }
 }
 
 /// The setters `repair` needs.
@@ -78,6 +83,26 @@ pub(crate) enum Violation {
 
 fn find<T: HierarchyNode>(nodes: &[T], id: u64) -> Option<&T> {
     nodes.iter().find(|n| n.node_id() == id)
+}
+
+/// Whether `parent` holds `child` as its child #`index` of `nodes`: its kind accepts the
+/// child's, and a Bus holds a Recording or Instrument child only as the one take track of
+/// its Input kind (the first such child; a second one is refused).
+pub(crate) fn holds_child<T: HierarchyNode>(nodes: &[T], parent: &T, child: &T) -> bool {
+    let kind = child.node_kind();
+    if !parent.node_kind().accepts_child(kind) {
+        return false;
+    }
+    if parent.node_kind() != TrackKind::Bus || kind == TrackKind::Automation {
+        return true;
+    }
+    parent.takes_kind() == Some(kind)
+        && nodes
+            .iter()
+            .find(|n| {
+                n.parent_id() == Some(parent.node_id()) && n.node_kind() != TrackKind::Automation
+            })
+            .is_some_and(|first| first.node_id() == child.node_id())
 }
 
 /// `id`'s ancestors, nearest first. Stops at a missing parent, and on a
@@ -262,7 +287,7 @@ pub(crate) fn check_invariants<T: HierarchyNode>(nodes: &[T]) -> Result<(), Viol
         if parent_id == id || ancestors(nodes, parent_id).contains(&id) {
             return Err(Violation::ParentCycle { track: id });
         }
-        if !parent.node_kind().accepts_child(node.node_kind()) {
+        if !holds_child(nodes, parent, node) {
             return Err(Violation::NotAccepted {
                 child: id,
                 parent: parent_id,
@@ -349,7 +374,7 @@ pub(crate) fn repair<T: HierarchyNodeMut>(
             Some(_) if parent_id == id || ancestors(nodes, parent_id).contains(&id) => {
                 Some("its parent chain loops back to itself")
             }
-            Some(parent) if !parent.node_kind().accepts_child(nodes[i].node_kind()) => {
+            Some(parent) if !holds_child(nodes, parent, &nodes[i]) => {
                 Some("its parent can't hold this kind of track")
             }
             Some(_) => None,
@@ -412,6 +437,9 @@ impl HierarchyNode for crate::Track {
     }
     fn targets(&self) -> Vec<ParameterId> {
         self.automation_targets.clone()
+    }
+    fn takes_kind(&self) -> Option<TrackKind> {
+        self.take_track_kind()
     }
 }
 
@@ -683,15 +711,89 @@ pub(crate) mod tests {
         for parent in [Instrument, Sample, Bus] {
             assert!(parent.accepts_child(Automation));
             assert!(parent.links_children());
+        }
+        for parent in [Instrument, Sample] {
             for child in [Instrument, Sample, Bus, Recording] {
                 assert!(!parent.accepts_child(child));
             }
         }
+        // A Bus also holds the take track of an Input Bus (`holds_child` narrows it).
+        assert!(Bus.accepts_child(Recording) && Bus.accepts_child(Instrument));
+        assert!(!Bus.accepts_child(Sample) && !Bus.accepts_child(Bus));
         for parent in [Recording, Automation] {
             for child in [Instrument, Bus, Sample, Recording, Automation] {
                 assert!(!parent.accepts_child(child), "{parent:?} holds nothing");
             }
         }
+    }
+
+    /// A track for the take-track rule: `takes` is what a Bus of the Input kind holds.
+    #[derive(Clone)]
+    struct TakeNode {
+        id: u64,
+        kind: TrackKind,
+        parent: Option<u64>,
+        takes: Option<TrackKind>,
+    }
+
+    impl HierarchyNode for TakeNode {
+        fn node_id(&self) -> u64 {
+            self.id
+        }
+        fn node_kind(&self) -> TrackKind {
+            self.kind
+        }
+        fn parent_id(&self) -> Option<u64> {
+            self.parent
+        }
+        fn linked_to(&self) -> Option<u64> {
+            self.parent
+        }
+        fn targets(&self) -> Vec<ParameterId> {
+            Vec::new()
+        }
+        fn takes_kind(&self) -> Option<TrackKind> {
+            self.takes
+        }
+    }
+
+    #[test]
+    fn an_input_bus_holds_at_most_one_take_track_of_its_signal() {
+        let node = |id, kind, parent, takes| TakeNode {
+            id,
+            kind,
+            parent,
+            takes,
+        };
+        let audio_bus = node(1, TrackKind::Bus, None, Some(TrackKind::Recording));
+        let take = node(2, TrackKind::Recording, Some(1), None);
+        assert_eq!(check_invariants(&[audio_bus.clone(), take.clone()]), Ok(()));
+        // A second one is refused, and so is the wrong kind for the Bus's signal.
+        let second = node(3, TrackKind::Recording, Some(1), None);
+        assert_eq!(
+            check_invariants(&[audio_bus.clone(), take.clone(), second]),
+            Err(Violation::NotAccepted {
+                child: 3,
+                parent: 1
+            })
+        );
+        let midi_take = node(3, TrackKind::Instrument, Some(1), None);
+        assert_eq!(
+            check_invariants(&[audio_bus, midi_take]),
+            Err(Violation::NotAccepted {
+                child: 3,
+                parent: 1
+            })
+        );
+        // A plain Bus and an Output Bus hold none.
+        let plain = node(1, TrackKind::Bus, None, None);
+        assert_eq!(
+            check_invariants(&[plain, take]),
+            Err(Violation::NotAccepted {
+                child: 2,
+                parent: 1
+            })
+        );
     }
 
     #[test]

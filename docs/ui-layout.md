@@ -458,8 +458,15 @@ Output | Input pills); when not None **Signal** (Audio | MIDI) and **Port**, a d
 device (a weak device label, then its ports). Audio adds a **Width** row (Mono | Stereo: a stereo
 pick is two consecutive ports of one device); MIDI Output adds a **Channel** dropdown (1..16).
 A new kind or signal clears the port. A saved port the hardware no longer offers stays named, in
-grey, with "is not connected". The foot holds the latency placeholder ("Connect an Output Bus's
+grey, with "is not connected". An audio Input Bus with a port also has an **Arm** row (Off | With DAW |
+On play): the first arm makes its take track, and the Bus never records itself. The foot holds the latency placeholder ("Connect an Output Bus's
 OUT to this Bus's IN to measure its latency"); the rows themselves come with the latency unit.
+
+A **take track** (the Recording or Instrument track under an Input Bus) has one Mute pill the
+height of the usual Mute/Solo pair and no Solo: unmuted, it plays its takes and the Bus stops
+mixing the live input. A MIDI take track's name button reads "← <port>" where an empty
+instrument's "pick" would be and opens no picker. Selecting it or its Bus draws the rope between
+them in the Mixer.
 
 ## `src/ui/` beyond the five regions
 
