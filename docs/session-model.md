@@ -1275,7 +1275,7 @@ state the plugin takes wins over `params`, a refused one is a warning.
   "(approximate)" when the input runs on a clock of its own (`output_clock` is `None`: placed by
   `frame0_ns` and the ping's heard time). The transport must be stopped (it also stops the run),
   the Input Bus is muted through `push_mutes_to_engine` and the Output Bus sends only the pings
-  while it runs. Only audio-to-audio and MIDI-to-MIDI pairs exist (a rope joins equal signals).
+  while it runs. All four pair kinds exist (a rope joins any Output Bus to any Input Bus): the Output Bus's signal says what is sent, the Input Bus's what is counted (`hardware_latency::send_of` / `count_of`: click peak, note onset, first note-on). Measuring refuses while the Input Bus's take track plays.
   A MIDI Output Bus whose own mute, or that of a track roped into it, turns on releases the notes
   its port holds (`NoteSender::release_held`).
 - **Take tracks** (`app_bus_hardware.rs`): an armed audio Input Bus holds one Recording track,

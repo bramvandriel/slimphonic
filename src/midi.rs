@@ -309,6 +309,12 @@ impl MidiManager {
         handle_midi_message(device, message, &self.targets, &self.last_events, &self.ctx);
     }
 
+    /// Test hook: a note-on from `device` heard at `now_ns`, for a measurement listening.
+    #[cfg(test)]
+    pub(crate) fn tap_note_on_for_test(&self, device: u16, now_ns: u64) {
+        self.inbox.note_on_tap.observe(device, now_ns);
+    }
+
     /// Test hook: `message` as if a hardware device (index 2) sent it.
     #[cfg(test)]
     pub(crate) fn receive_for_test(&self, message: &[u8]) {

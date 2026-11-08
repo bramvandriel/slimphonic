@@ -40,6 +40,8 @@ pub(crate) enum Listening {
         take_frames: u64,
         channels: usize,
         click: Vec<f32>,
+        /// How the take's audio is read: by the click's peak or by a note's onset.
+        count: crate::hardware_latency::Count,
     },
     /// The MIDI thread's note-on tap, on this device index.
     Midi,

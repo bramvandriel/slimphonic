@@ -11,7 +11,7 @@ use crate::app_state::{Listening, Measurement, MidiOutRun};
 use crate::audio::{HardwareOut, MidiOutTarget};
 use crate::audio_backend::{ExtraOutput, OutputDevice};
 use crate::audio_input::{InputChannels, InputPick};
-use crate::hardware_latency::{self, Outcome, PingKind, PingPlan};
+use crate::hardware_latency::{self, Outcome, PingPlan};
 use crate::midi::note_sender::{NoteOutQueue, NoteSender};
 use crate::midi::DeviceId;
 use crate::routing_graph::would_create_cycle;
@@ -476,10 +476,8 @@ impl SlimphonicApp {
                     .map(|m| m.countdown),
                 hint: (input.latency_measured_for != Some(output))
                     .then(|| {
-                        input
-                            .hardware()
-                            .filter(|hw| hw.signal == Signal::Audio)
-                            .map(|_| hardware_latency::AUDIO_HINT)
+                        let out = self.tracks.iter().find(|t| t.id == output)?.hardware()?;
+                        hardware_latency::hint_of(out.signal, input.hardware()?.signal)
                     })
                     .flatten(),
             })
@@ -653,9 +651,13 @@ impl SlimphonicApp {
             .as_ref()
             .ok_or("Pick the Input Bus's port first")?;
         if self.plays_takes(input_id) {
-            return Err("Mute the Input Bus's take track to measure".to_string());
+            return Err(
+                "Mute the take track first: a playing take track silences the Output Bus"
+                    .to_string(),
+            );
         }
-        let sends = match hardware.signal {
+        let out_signal = output.hardware().ok_or("No such Output Bus")?.signal;
+        let sends = match out_signal {
             Signal::Audio => self.hardware_buses.slots.contains_key(&output_id),
             Signal::Midi => self.hardware_buses.midi_runs.contains_key(&output_id),
         };
@@ -668,11 +670,18 @@ impl SlimphonicApp {
         }
         let now = stamps.latest_frame + stamps.latest_frames;
         let plan = PingPlan::new(
-            PingKind::of(hardware.signal),
+            hardware_latency::send_of(out_signal, hardware.signal),
             now + (LEAD_SECONDS * rate as f64) as u64,
             rate,
         );
         let port_text = port_text(port);
+        let count = hardware_latency::count_of(out_signal, hardware.signal);
+        // Only an audio Output Bus sends the click.
+        let click = if out_signal == Signal::Audio {
+            hardware_latency::click(rate)
+        } else {
+            Vec::new()
+        };
         let (listening, approximate) = match port {
             PortPick::Audio { .. } => {
                 let capture = input
@@ -688,7 +697,12 @@ impl SlimphonicApp {
                     start_frame: clock.frames_captured,
                     take_frames: plan.ends_at(rate) - now,
                     channels: usize::from(channels),
-                    click: hardware_latency::click(rate),
+                    click: if count == hardware_latency::Count::ClickPeak {
+                        click.clone()
+                    } else {
+                        Vec::new()
+                    },
+                    count,
                     capture,
                 };
                 (listening, clock.output_clock.is_none())
@@ -702,10 +716,6 @@ impl SlimphonicApp {
                 self.midi.listen_for_note_ons(device);
                 (Listening::Midi, false)
             }
-        };
-        let click = match &listening {
-            Listening::Audio { click, .. } => click.clone(),
-            _ => Vec::new(),
         };
         let ping = std::sync::Arc::new(crate::audio::Ping::new(plan, click));
         output.track.set_ping(Some(ping.clone()));
@@ -760,6 +770,7 @@ impl SlimphonicApp {
                 take_frames,
                 channels,
                 click,
+                count,
             } => {
                 let stop = *start_frame + *take_frames;
                 if now >= plan.ends_at(rate) && capture.clock().frames_captured >= stop {
@@ -769,6 +780,7 @@ impl SlimphonicApp {
                         start_frame: *start_frame,
                         channels: *channels,
                         click: std::mem::take(click),
+                        count: *count,
                         started: measurement.ping.started_frames(),
                         sent_ns: measurement.ping.sent_ns(),
                         rate,
@@ -1112,7 +1124,7 @@ impl SlimphonicApp {
     }
 
     /// Roping Output Bus `from`'s OUT into Input Bus `to`'s IN, as one undo step. Refused (and
-    /// said in the Status bar) when the kinds or signals do not fit, when `from` already
+    /// said in the Status bar) when the kinds do not fit (any signal returns to any signal), when `from` already
     /// returns to an Input Bus, or when `to` already leads into `from`. Reconnecting the pair
     /// the latency was measured for applies it again, any other starts unmeasured (D15).
     pub(crate) fn connect_hardware_rope(&mut self, from: u64, to: u64) -> Result<(), String> {
@@ -1124,15 +1136,8 @@ impl SlimphonicApp {
         let (Some(out), Some(input)) = (find(from), find(to)) else {
             return Err("No such Bus".to_string());
         };
-        let (out_hw, in_hw) = (out.hardware(), input.hardware());
         if !out.sends_to_hardware() || !input.is_input_bus() {
             return refuse(self, "A rope runs from an Output Bus to an Input Bus");
-        }
-        if out_hw.map(|h| h.signal) != in_hw.map(|h| h.signal) {
-            return refuse(
-                self,
-                "An Output Bus returns only to an Input Bus of its signal",
-            );
         }
         if input.returns_from == Some(from) {
             return Ok(());
@@ -1442,6 +1447,7 @@ struct ReadingWorker {
     start_frame: u64,
     channels: usize,
     click: Vec<f32>,
+    count: hardware_latency::Count,
     /// Per ping, the output frame it left at and when it was heard.
     started: [Option<u64>; hardware_latency::PING_COUNT],
     sent_ns: [Option<u64>; hardware_latency::PING_COUNT],
@@ -1488,7 +1494,18 @@ impl ReadingWorker {
                 })
             })
         };
-        hardware_latency::audio_replies(&mono, self.start_frame, &started, &self.click, self.rate)
+        match self.count {
+            hardware_latency::Count::NoteAttack => {
+                hardware_latency::attack_replies(&mono, self.start_frame, &started, self.rate)
+            }
+            _ => hardware_latency::audio_replies(
+                &mono,
+                self.start_frame,
+                &started,
+                &self.click,
+                self.rate,
+            ),
+        }
     }
 }
 
@@ -1945,16 +1962,31 @@ mod tests {
         inputs: Arc<crate::audio_backend::fake::FakeInputBackend>,
         out: u64,
         input: u64,
-        slot: u32,
+        /// The Output Bus's first extra-output slot (an audio Output Bus).
+        slot: Option<u32>,
         delay: Option<usize>,
         /// Everything the Output Bus's port has played so far, by output frame.
         sent: Vec<f32>,
+        /// A MIDI Output Bus: the frames its pings left at, each answered by a click.
+        midi_starts: Option<Vec<u64>>,
+        /// A MIDI Input Bus: the pings already answered with a note-on.
+        tapped: Vec<u64>,
+        audio_in: bool,
     }
+
+    const PAD_PORT: &str = "Pad:Pad MIDI 1 20:0";
 
     const BLOCK: usize = 256;
 
     impl Loopback {
         fn new(delay: Option<usize>) -> Self {
+            Self::build(delay, Signal::Audio, Signal::Audio)
+        }
+
+        /// A rig whose Output Bus has signal `out_signal` and whose Input Bus has `in_signal`.
+        /// A MIDI Output Bus's note is answered by a click `delay` frames after it was due; an
+        /// audio one is looped back through its port.
+        fn build(delay: Option<usize>, out_signal: Signal, in_signal: Signal) -> Self {
             use crate::audio_backend::fake::{FakeBackend, FakeInputBackend};
             let inputs = FakeInputBackend::new(&[("loop", 2)]);
             inputs.set_output_clock("loop", 0);
@@ -1980,32 +2012,77 @@ mod tests {
             let input = app.add_track(InstrumentKind::Bus);
             let input = app.tracks[input].id;
             app.apply_bus_action(out, BusAction::SetKind(Some(HardwareKind::Output)));
-            app.apply_bus_action(
-                out,
-                BusAction::SetPort(Some(PortPick::Audio {
-                    device: "Card".into(),
-                    ports: vec!["Card:playback_3".into()],
-                })),
-            );
-            app.apply_bus_action(input, BusAction::SetKind(Some(HardwareKind::Input)));
-            app.apply_bus_action(
-                input,
-                BusAction::SetPort(Some(PortPick::Audio {
-                    device: "loop".into(),
-                    ports: vec!["Input 1".into()],
-                })),
-            );
-            let idx = app.tracks.iter().position(|t| t.id == input).unwrap();
-            for _ in 0..2500 {
-                app.poll_pending_input_connects();
-                if app.tracks[idx].track.input_capture().is_some() {
-                    break;
-                }
-                std::thread::sleep(std::time::Duration::from_millis(2));
+            if out_signal == Signal::Midi {
+                app.apply_bus_action(out, BusAction::SetSignal(Signal::Midi));
+                let port = DeviceId::new("synth");
+                app.apply_bus_action(
+                    out,
+                    BusAction::SetPort(Some(PortPick::Midi {
+                        id: port.clone(),
+                        channel: 1,
+                    })),
+                );
+                // No MIDI port exists in a test: the run stands in for an opened one.
+                let queue = Arc::new(NoteOutQueue::new());
+                app.hardware_buses.midi_runs.insert(
+                    out,
+                    MidiOutRun {
+                        port,
+                        sender: NoteSender::idle_for_test(queue.clone()),
+                        queue,
+                    },
+                );
+                app.publish_hardware();
+            } else {
+                app.apply_bus_action(
+                    out,
+                    BusAction::SetPort(Some(PortPick::Audio {
+                        device: "Card".into(),
+                        ports: vec!["Card:playback_3".into()],
+                    })),
+                );
             }
-            assert!(app.tracks[idx].track.input_capture().is_some(), "bound");
+            app.apply_bus_action(input, BusAction::SetKind(Some(HardwareKind::Input)));
+            if in_signal == Signal::Midi {
+                app.midi.plug_for_test(&[PAD_PORT]);
+                let pad = app
+                    .midi
+                    .devices()
+                    .inputs()
+                    .find(|e| e.index == 2)
+                    .unwrap()
+                    .id
+                    .clone();
+                app.apply_bus_action(input, BusAction::SetSignal(Signal::Midi));
+                app.apply_bus_action(
+                    input,
+                    BusAction::SetPort(Some(PortPick::Midi {
+                        id: pad,
+                        channel: 1,
+                    })),
+                );
+            } else {
+                app.apply_bus_action(
+                    input,
+                    BusAction::SetPort(Some(PortPick::Audio {
+                        device: "loop".into(),
+                        ports: vec!["Input 1".into()],
+                    })),
+                );
+            }
+            if in_signal == Signal::Audio {
+                let idx = app.tracks.iter().position(|t| t.id == input).unwrap();
+                for _ in 0..2500 {
+                    app.poll_pending_input_connects();
+                    if app.tracks[idx].track.input_capture().is_some() {
+                        break;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(2));
+                }
+                assert!(app.tracks[idx].track.input_capture().is_some(), "bound");
+            }
             assert_eq!(app.connect_hardware_rope(out, input), Ok(()));
-            let slot = app.hardware_buses.slots[&out][0];
+            let slot = app.hardware_buses.slots.get(&out).map(|s| s[0]);
             let mut rig = Self {
                 app,
                 driver,
@@ -2015,6 +2092,9 @@ mod tests {
                 slot,
                 delay,
                 sent: Vec::new(),
+                midi_starts: (out_signal == Signal::Midi).then(Vec::new),
+                tapped: Vec::new(),
+                audio_in: in_signal == Signal::Audio,
             };
             // Both clocks running before anything is measured.
             for _ in 0..8 {
@@ -2033,19 +2113,57 @@ mod tests {
                 .unwrap()
                 .transport_stamps()
                 .latest_frame;
-            assert_eq!(first as usize, self.sent.len(), "blocks follow each other");
-            let played = self.driver.extra_output(self.slot).expect("the port");
-            self.sent.extend_from_slice(&played);
+            if self.slot.is_some() {
+                assert_eq!(first as usize, self.sent.len(), "blocks follow each other");
+            }
+            if let Some(slot) = self.slot {
+                let played = self.driver.extra_output(slot).expect("the port");
+                self.sent.extend_from_slice(&played);
+            }
+            if let (Some(starts), Some(m)) = (
+                self.midi_starts.as_mut(),
+                self.app.hardware_buses.measurement.as_ref(),
+            ) {
+                for s in m.ping.started_frames().into_iter().flatten() {
+                    if !starts.contains(&s) {
+                        starts.push(s);
+                    }
+                }
+            }
+            // A MIDI Input Bus hears a note-on `delay` frames after each ping left.
+            if let (Some(d), Some(m)) = (self.delay, self.app.hardware_buses.measurement.as_ref()) {
+                for (s, ns) in m.ping.started_frames().iter().zip(m.ping.sent_ns()) {
+                    if let (Some(s), Some(ns)) = (s, ns) {
+                        if !self.tapped.contains(s) {
+                            self.tapped.push(*s);
+                            if matches!(m.listening, Listening::Midi) {
+                                let late = d as u64 * 1_000_000_000 / 48_000;
+                                self.app.midi.tap_note_on_for_test(2, ns + late);
+                            }
+                        }
+                    }
+                }
+            }
+            let click = hardware_latency::click(48_000);
             let raw: Vec<f32> = (first as usize..first as usize + BLOCK)
                 .flat_map(|k| {
-                    let heard = match self.delay {
-                        Some(d) if k >= d => self.sent[k - d],
+                    let heard = match (&self.midi_starts, self.delay) {
+                        (Some(starts), Some(d)) => starts
+                            .iter()
+                            .find_map(|&s| {
+                                click.get((k as u64).checked_sub(s + d as u64)? as usize)
+                            })
+                            .copied()
+                            .unwrap_or(0.0),
+                        (None, Some(d)) if k >= d => self.sent[k - d],
                         _ => 0.0,
                     };
                     [heard, 0.0]
                 })
                 .collect();
-            assert!(self.inputs.pump_on_output_clock("loop", &raw, first));
+            if self.audio_in {
+                assert!(self.inputs.pump_on_output_clock("loop", &raw, first));
+            }
             self.app.push_mutes_to_engine();
             self.app.sync_hardware_buses();
         }
@@ -2100,6 +2218,70 @@ mod tests {
         assert!(
             !rig.app.app_undo_stack.is_empty(),
             "the result is an undo step"
+        );
+    }
+
+    #[test]
+    fn a_midi_output_bus_returns_to_an_audio_input_bus() {
+        let rig = Loopback::build(Some(700), Signal::Midi, Signal::Audio);
+        assert_eq!(rig.input_bus().returns_from, Some(rig.out));
+        let row = &rig.app.bus_view(rig.out).unwrap().latency_rows[0];
+        assert_eq!(row.other_bus_id, rig.input);
+        assert_eq!(row.hint, Some("Use a patch with a fast attack"));
+        let row = &rig.app.bus_view(rig.input).unwrap().latency_rows[0];
+        assert_eq!(row.other_bus_id, rig.out);
+        // The other mixed pair connects too, and carries no hint.
+        let rig = Loopback::build(Some(700), Signal::Audio, Signal::Midi);
+        assert_eq!(rig.input_bus().returns_from, Some(rig.out));
+        assert_eq!(
+            rig.app.bus_view(rig.out).unwrap().latency_rows[0].hint,
+            None
+        );
+    }
+
+    #[test]
+    fn a_midi_ping_with_an_audio_reply_measures_the_delay() {
+        let delay = 700;
+        let mut rig = Loopback::build(Some(delay), Signal::Midi, Signal::Audio);
+        rig.measure();
+        assert_eq!(
+            rig.app
+                .status_message
+                .as_deref()
+                .map(|m| m.starts_with("Latency")),
+            Some(true),
+            "{:?}",
+            rig.app.status_message
+        );
+        // The onset is found within one detector hop of the click's first sample.
+        let base = rig.input_bus().latency_base_frames as i64;
+        assert!((base - delay as i64).abs() < 128, "{base}");
+        assert_eq!(rig.input_bus().latency_measured_for, Some(rig.out));
+    }
+
+    #[test]
+    fn an_audio_ping_with_a_midi_reply_counts_the_first_note_on() {
+        let delay = 480;
+        let mut rig = Loopback::build(Some(delay), Signal::Audio, Signal::Midi);
+        rig.measure();
+        assert_eq!(rig.input_bus().latency_base_frames, delay as u32);
+        assert_eq!(rig.app.status_message.as_deref(), Some("Latency 10.0 ms"));
+        assert_eq!(rig.input_bus().latency_measured_for, Some(rig.out));
+    }
+
+    #[test]
+    fn measuring_while_the_take_track_plays_is_refused() {
+        let mut rig = Loopback::new(Some(100));
+        let take = rig.app.ensure_take_track(rig.input).unwrap();
+        let take = rig.app.tracks.iter().position(|t| t.id == take).unwrap();
+        rig.app.tracks[take].muted = false;
+        rig.app.sync_take_tracks();
+        rig.app
+            .apply_bus_action(rig.input, BusAction::MeasureLatency(rig.input));
+        assert!(rig.app.hardware_buses.measurement.is_none());
+        assert_eq!(
+            rig.app.status_message.as_deref(),
+            Some("Mute the take track first: a playing take track silences the Output Bus")
         );
     }
 

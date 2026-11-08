@@ -29,6 +29,8 @@ const PEAK_AFTER: usize = 512;
 
 /// Said above the row of a pair never measured, for an audio pair.
 pub(crate) const AUDIO_HINT: &str = "Set the unit to dry or bypass";
+/// Said above the row of a MIDI Output Bus returning as audio: the onset is the reply.
+pub(crate) const ATTACK_HINT: &str = "Use a patch with a fast attack";
 
 /// What a ping is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -37,12 +39,42 @@ pub(crate) enum PingKind {
     Midi,
 }
 
-impl PingKind {
-    pub(crate) fn of(signal: Signal) -> Self {
-        match signal {
-            Signal::Audio => Self::Audio,
-            Signal::Midi => Self::Midi,
-        }
+/// What is counted as the reply to a ping.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Count {
+    /// The click's own loudest sample, found again in the Input Bus's audio.
+    ClickPeak,
+    /// The onset of the note's sound in the Input Bus's audio.
+    NoteAttack,
+    /// The first note-on the Input Bus's device sends.
+    NoteOn,
+}
+
+/// What an Output Bus of signal `out` sends in a pair returning into an Input Bus of `back`.
+/// The pair's four kinds as one table; `count_of` is its other column.
+pub(crate) fn send_of(out: Signal, back: Signal) -> PingKind {
+    match (out, back) {
+        (Signal::Audio, Signal::Audio) | (Signal::Audio, Signal::Midi) => PingKind::Audio,
+        (Signal::Midi, Signal::Audio) | (Signal::Midi, Signal::Midi) => PingKind::Midi,
+    }
+}
+
+/// What is counted as the reply for a pair of Output Bus signal `out` and Input Bus signal `back`.
+pub(crate) fn count_of(out: Signal, back: Signal) -> Count {
+    match (out, back) {
+        (Signal::Audio, Signal::Audio) => Count::ClickPeak,
+        (Signal::Midi, Signal::Audio) => Count::NoteAttack,
+        (Signal::Audio, Signal::Midi) | (Signal::Midi, Signal::Midi) => Count::NoteOn,
+    }
+}
+
+/// The hint above the row of a pair never measured (plan, section 6); none when a MIDI
+/// device answers.
+pub(crate) fn hint_of(out: Signal, back: Signal) -> Option<&'static str> {
+    match count_of(out, back) {
+        Count::ClickPeak => Some(AUDIO_HINT),
+        Count::NoteAttack => Some(ATTACK_HINT),
+        Count::NoteOn => None,
     }
 }
 
@@ -145,6 +177,30 @@ pub(crate) fn audio_replies(
     })
 }
 
+/// The delay of each MIDI ping's note: the first onset in `mono` from the note's due frame
+/// (`started[i]`) to the next ping (the last: within a second), in ms. The onset frame itself
+/// is the reply, since a note has no click to align against.
+pub(crate) fn attack_replies(
+    mono: &[f32],
+    start_frame: u64,
+    started: &[Option<u64>; PING_COUNT],
+    sample_rate: u32,
+) -> [Option<f64>; PING_COUNT] {
+    let onsets = onsets::detect(mono, sample_rate, &onsets::Config::DEFAULT);
+    std::array::from_fn(|i| {
+        let sent = started[i]? as i64 - start_frame as i64;
+        let until = match started.get(i + 1).copied().flatten() {
+            Some(next) => next as i64 - start_frame as i64,
+            None => sent + (LAST_REPLY_WINDOW_S * sample_rate as f64) as i64,
+        };
+        let onset = onsets
+            .iter()
+            .map(|&o| o as i64)
+            .find(|&o| o + PEAK_BEFORE as i64 > sent && o < until)?;
+        Some((onset - sent) as f64 * 1000.0 / sample_rate as f64)
+    })
+}
+
 /// The round trip of each MIDI ping: the first note-on after it left and before the next
 /// (the last: within a second), in ms. Times are `live_events::now_ns`'s.
 pub(crate) fn midi_replies(
@@ -240,6 +296,54 @@ mod tests {
         for reply in replies {
             let frames = reply.expect("a reply") * rate as f64 / 1000.0;
             assert!((frames - delay as f64).abs() < 1e-6, "{frames}");
+        }
+    }
+
+    #[test]
+    fn the_four_pair_kinds_map_to_a_send_and_a_count() {
+        use Signal::{Audio, Midi};
+        let table = [
+            (
+                Audio,
+                Audio,
+                PingKind::Audio,
+                Count::ClickPeak,
+                Some(AUDIO_HINT),
+            ),
+            (
+                Midi,
+                Audio,
+                PingKind::Midi,
+                Count::NoteAttack,
+                Some(ATTACK_HINT),
+            ),
+            (Audio, Midi, PingKind::Audio, Count::NoteOn, None),
+            (Midi, Midi, PingKind::Midi, Count::NoteOn, None),
+        ];
+        for (out, back, send, count, hint) in table {
+            assert_eq!(send_of(out, back), send);
+            assert_eq!(count_of(out, back), count);
+            assert_eq!(hint_of(out, back), hint);
+        }
+    }
+
+    #[test]
+    fn a_note_delayed_by_a_known_amount_reads_back_that_delay_at_its_onset() {
+        let rate = 48_000;
+        let start = 10_000u64;
+        let sent: [Option<u64>; PING_COUNT] =
+            std::array::from_fn(|i| Some(start + 3000 + i as u64 * 14_400));
+        let delay = 900usize;
+        let mut mono = vec![0.0f32; 80_000];
+        for s in sent.iter().flatten() {
+            let at = (*s - start) as usize + delay;
+            for (k, v) in mono[at..at + 2400].iter_mut().enumerate() {
+                *v = 0.3 * (k as f32 * 0.2).sin() * (1.0 - k as f32 / 2400.0);
+            }
+        }
+        for reply in attack_replies(&mono, start, &sent, rate) {
+            let frames = reply.expect("a reply") * rate as f64 / 1000.0;
+            assert!((frames - delay as f64).abs() < 128.0, "{frames}");
         }
     }
 

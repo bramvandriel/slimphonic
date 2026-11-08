@@ -146,6 +146,16 @@ impl NoteSender {
         self._thread.release_held();
     }
 
+    /// A sender that connects to nothing, for a test that needs a MIDI Output Bus running.
+    #[cfg(test)]
+    pub(crate) fn idle_for_test(queue: Arc<NoteOutQueue>) -> Self {
+        struct NullSink;
+        impl MidiSink for NullSink {
+            fn send(&mut self, _bytes: &[u8]) {}
+        }
+        Self::with_sink(NullSink, queue).expect("a thread")
+    }
+
     fn with_sink(
         sink: impl MidiSink + Send + 'static,
         queue: Arc<NoteOutQueue>,

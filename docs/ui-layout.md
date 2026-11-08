@@ -470,7 +470,8 @@ lit in the track colour until the pair has a measurement, disabled while the tra
 measurement runs. While it runs the button shows the pings still to leave (5 down to 0) and blinks, and
 the result is a Status line ("Latency 10.8 ms", "(approximate)", "Unstable (±x ms): try again" or "No signal
 back on <port>: check the cable and the device's level"). A pair never measured shows a grey hint above its
-row for an audio pair ("Set the unit to dry or bypass"). An Input Bus with no
+row for an audio pair ("Set the unit to dry or bypass") and for a MIDI Output Bus returning as audio
+("Use a patch with a fast attack"); a pair answered by MIDI has none. An Input Bus with no
 rope shows the hint "Connect an Output Bus's OUT to this Bus's IN to measure its latency".
 
 **The hardware rope** is pulled in the Mixer from an Output Bus's OUT onto an Input Bus's row (an
