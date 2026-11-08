@@ -2001,7 +2001,7 @@ impl eframe::App for SlimphonicApp {
             self.save.last_dirty_check = self.ui_time;
             let pair = self.change_pair();
             self.save.dirty = self.save.autosave.last_full != Some(pair);
-            self.check_frozen_stale(self.change_key());
+            self.check_frozen_stale(self.change_key_with(pair.1));
             self.autosave_tick(pair);
         }
         let title = format!(

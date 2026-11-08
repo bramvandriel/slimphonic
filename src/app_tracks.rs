@@ -2,6 +2,7 @@
 //! load a CLAP/VST3 instrument or effect, change an instrument, and the
 //! instrument-editor GUI lifecycle.
 
+use crate::app_state::StateOwner;
 use crate::lock::LockIgnorePoison;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
@@ -1475,6 +1476,7 @@ impl SlimphonicApp {
                 let slot = Self::missing_effect_slot(Arc::new(missing));
                 slot.set_bypassed(data.bypassed);
                 chain.edit(|slots| slots.push(slot.clone()));
+                self.remember_loaded_state_path(StateOwner::Effect(slot.id), plugin);
                 return Some(slot);
             }
         };
@@ -1491,7 +1493,20 @@ impl SlimphonicApp {
         // choice (the Compressor) detecting a silent sidechain.
         slot.set_sidechain_source(None);
         slot.set_midi_source(None);
+        self.remember_loaded_state_path(StateOwner::Effect(slot.id), plugin);
         Some(slot)
+    }
+
+    /// A plugin loaded from the project keeps the state file it came with, so a Model write
+    /// before the first Full one still names it.
+    pub(crate) fn remember_loaded_state_path(
+        &mut self,
+        owner: StateOwner,
+        plugin: &project::PluginData,
+    ) {
+        if let Some(path) = &plugin.state_path {
+            self.save.autosave.state_paths.insert(owner, path.clone());
+        }
     }
 
     /// Creates a track with `kind`'s bundled instrument loaded and selects

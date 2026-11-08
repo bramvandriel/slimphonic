@@ -1178,6 +1178,8 @@ impl SlimphonicApp {
                 let saved_state = read_saved_state(&dir, &source, plugin.state_path.as_deref());
                 let mut sample_warnings = LoadWarnings::default();
                 let had_state = saved_state.is_some();
+                let owner = StateOwner::Instrument(self.tracks[idx].id);
+                self.remember_loaded_state_path(owner, &plugin);
                 let loaded = self.try_load_instrument_onto_track(
                     idx,
                     &source,

@@ -1281,10 +1281,15 @@ impl SlimphonicApp {
     /// One number for "an input of a frozen track may have changed": the edit revision, the
     /// plugins' state, tempo, meter and sample rate.
     pub(crate) fn change_key(&self) -> u64 {
+        self.change_key_with(self.plugin_hash())
+    }
+
+    /// `change_key` for a `plugin_hash` already computed this pass.
+    pub(crate) fn change_key_with(&self, plugin_hash: u64) -> u64 {
         use std::hash::{Hash, Hasher};
         let mut h = std::collections::hash_map::DefaultHasher::new();
         crate::edit_history::edit_revision().hash(&mut h);
-        self.plugin_hash().hash(&mut h);
+        plugin_hash.hash(&mut h);
         self.tempo_bpm.to_bits().hash(&mut h);
         (self.time_sig_num, self.time_sig_den).hash(&mut h);
         self.audio.as_ref().map(|a| a.sample_rate).hash(&mut h);

@@ -242,3 +242,47 @@ fn a_failed_autosave_is_reported_once() {
         assert!(app.save.autosave.failed.is_none(), "a success clears it");
     });
 }
+
+#[test]
+fn a_model_write_right_after_open_keeps_the_loaded_state_paths() {
+    crate::settings::with_temp_config_home(|| {
+        let rig = Rig::new("after_open");
+        // No engine: the plugins are asked directly, where a fake engine's heartbeat never
+        // comes.
+        let mut first = SlimphonicApp::new(egui::Context::default(), None, None);
+        first.add_track(InstrumentKind::TriadicSynth);
+        add_reverb(&mut first);
+        first.save_project_as(rig.0.clone()).expect("first save");
+        drop(first);
+        let named = || {
+            std::fs::read_to_string(rig.0.join("project.json"))
+                .unwrap()
+                .matches("\"state_path\": \"plugins/")
+                .count()
+        };
+        let before = named();
+        assert!(before > 0, "the first save wrote a plugin state");
+
+        let mut app = app_on_fake();
+        app.open_project(rig.0.clone()).expect("open");
+        app.begin_playing();
+        nudge_first_control(&app);
+        let asked = state_fetches();
+        tick(&mut app, 10.0);
+        tick(&mut app, 16.0);
+        assert_eq!(state_fetches(), asked, "it was a Model write");
+        assert_eq!(named(), before, "every plugin keeps its state file");
+    });
+}
+
+fn add_reverb(app: &mut SlimphonicApp) {
+    let path = crate::plugin_library::bundled_clap("slimphonic_reverb", "reverb.clap");
+    let info = crate::clap_host::plugins_in_file(&path)
+        .expect("the bundled plugin scans")
+        .remove(0);
+    let chain = app.tracks[0].track.clone();
+    app.add_effect_to_chain(
+        &chain.effects,
+        &crate::AnyPluginInfo::from_arc(Arc::new(info)),
+    );
+}
