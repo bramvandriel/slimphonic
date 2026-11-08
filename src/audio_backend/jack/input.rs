@@ -98,14 +98,22 @@ pub fn group_sources(listed: &[ListedPort]) -> Vec<SourceGroup> {
 pub fn sources_of(groups: &[SourceGroup], own_client: Option<&[u8]>) -> Vec<InputSource> {
     groups
         .iter()
-        .map(|group| InputSource {
-            id: group.id().0,
-            display_name: String::from_utf8_lossy(&group.client).into_owned(),
-            product_name: None,
-            mic_port: None,
-            channels: group.ports.len().min(255) as u8,
-            kind: InputSourceKind::Interface,
-            monitors_default_output: own_client == Some(group.client.as_slice()),
+        .map(|group| {
+            let own = own_client == Some(group.client.as_slice());
+            InputSource {
+                id: group.id().0,
+                display_name: String::from_utf8_lossy(&group.client).into_owned(),
+                product_name: None,
+                mic_port: None,
+                channels: group.ports.len().min(255) as u8,
+                // Our own client's ports are what the app plays: an internal output.
+                kind: if own {
+                    InputSourceKind::DesktopMonitor
+                } else {
+                    InputSourceKind::Interface
+                },
+                monitors_default_output: own,
+            }
         })
         .collect()
 }

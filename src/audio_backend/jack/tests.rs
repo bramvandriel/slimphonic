@@ -868,6 +868,18 @@ mod inputs {
     }
 
     #[test]
+    fn the_own_jack_client_is_an_internal_output() {
+        use crate::audio_input::InputSourceKind;
+        let listed = [
+            (name("Mic:capture_1"), OUT),
+            (name("Slimphonic:out_1"), PORT_IS_OUTPUT),
+        ];
+        let sources = sources_of(&group_sources(&listed), Some(b"Slimphonic"));
+        assert_eq!(sources[0].kind, InputSourceKind::Interface);
+        assert_eq!(sources[1].kind, InputSourceKind::DesktopMonitor);
+    }
+
+    #[test]
     fn own_output_ports_carry_the_feedback_flag() {
         let listed = [
             (name("Mic:capture_1"), OUT),

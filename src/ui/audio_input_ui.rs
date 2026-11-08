@@ -25,6 +25,10 @@ use crate::{truncate_label, ArmState, AudioInputBinding};
 /// `automation_targets_ui::COLUMN_WIDTH` (the analogous two-column
 /// dialog this one was widened to match).
 const COLUMN_WIDTH: f32 = 220.0;
+/// The source tree's height: fixed, it scrolls.
+const SOURCE_LIST_HEIGHT: f32 = 480.0;
+/// Room around a pill's words, each side.
+const PILL_PADDING: f32 = 24.0;
 
 /// Same length limit `pulse_input::short_hardware_name` treats a
 /// `device.product.name` as still trustworthy at -- chosen together,
@@ -137,12 +141,12 @@ pub(crate) struct InputDialogView<'a> {
 }
 
 /// The dialog: two even columns, same shape as `automation_targets_ui`'s
-/// own two-column popup. Left, *Audio source (interface)*: one row per
-/// source, sub-rows per mono/stereo pick (`audio_input::channel_picks`)
-/// -- a row taken by another track is disabled and named; the row(s)
-/// matching `current` are highlighted; the outputs' monitors follow
-/// under *Desktop audio*; Disconnect at the bottom, enabled only when
-/// bound. Right, *Arm for recording*: the arm-mode picks and Record now,
+/// own two-column popup. Left, *Audio source*: a tree in a fixed-height
+/// scroll area, Connected tracks, Audio interfaces (a collapsible device
+/// per source, its mono/stereo picks below: `audio_input::channel_picks`;
+/// a row taken by another track is disabled and named, the row(s) matching
+/// `current` highlighted), then a folded Hidden category holding the
+/// internal outputs; Disconnect at the bottom, enabled only when bound. Right, *Arm for recording*: the arm-mode picks and Record now,
 /// disabled entirely until a source is connected -- arm state is
 /// meaningless without one. An *Applications* section is not built yet
 /// (`plans/20260919.AudioInput.md`).
@@ -218,45 +222,76 @@ fn draw_source_column(
         ..
     } = *view;
     let mut action = None;
-    popup_title(ui, "Audio source (interface)");
-    if sources.is_empty() {
-        ui.weak("No input devices found (connecting…)");
-    }
-    // Interfaces first, then what the computer's outputs play; an
-    // Application kind (not built, `plans/20260919.AudioInput.md`) never
-    // leaks into either list by accident.
-    let interfaces = sources
-        .iter()
-        .filter(|s| s.kind == InputSourceKind::Interface);
-    let monitors: Vec<&InputSource> = sources
-        .iter()
-        .filter(|s| s.kind == InputSourceKind::DesktopMonitor)
-        .collect();
-    for source in interfaces {
-        if let Some(a) = draw_source_rows(ui, source, this_track_id, current, bound) {
-            action = Some(a);
-        }
-    }
-    if !monitors.is_empty() {
-        ui.add_space(6.0);
-        popup_title(ui, "Desktop audio (what the computer plays)");
-        for source in monitors {
-            if let Some(a) = draw_source_rows(ui, source, this_track_id, current, bound) {
-                action = Some(a);
-            }
-        }
-    }
-    if let Some(a) = draw_track_rows(ui, current, offers) {
-        action = Some(a);
-    }
+    popup_title(ui, "Audio source");
+    // Fixed height, so the dialog does not change size as sources come and go.
+    egui::ScrollArea::vertical()
+        .id_salt(("source_tree", this_track_id))
+        .max_height(SOURCE_LIST_HEIGHT)
+        .min_scrolled_height(SOURCE_LIST_HEIGHT)
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            let folder = |name: &str, open: bool| {
+                egui::CollapsingHeader::new(name)
+                    .id_salt((name, this_track_id))
+                    .default_open(open)
+            };
+            folder("Connected tracks", true).show(ui, |ui| {
+                if let Some(a) = draw_track_rows(ui, current, offers) {
+                    action = Some(a);
+                }
+            });
+            // An empty category keeps its header and says so. An Application kind (not built,
+            // `plans/20260919.AudioInput.md`) never leaks into either list by accident.
+            let of_kind = |kind: InputSourceKind| {
+                sources
+                    .iter()
+                    .filter(move |s| s.kind == kind)
+                    .collect::<Vec<&InputSource>>()
+            };
+            folder("Audio interfaces", true).show(ui, |ui| {
+                let interfaces = of_kind(InputSourceKind::Interface);
+                if interfaces.is_empty() {
+                    ui.weak("No input devices found (connecting…)");
+                }
+                for source in interfaces {
+                    if let Some(a) = draw_source_rows(ui, source, this_track_id, current, bound) {
+                        action = Some(a);
+                    }
+                }
+            });
+            folder("Hidden", false).show(ui, |ui| {
+                folder("Internal outputs (what the computer plays)", false).show(ui, |ui| {
+                    let monitors = of_kind(InputSourceKind::DesktopMonitor);
+                    if monitors.is_empty() {
+                        ui.weak("None");
+                    }
+                    for source in monitors {
+                        if let Some(a) = draw_source_rows(ui, source, this_track_id, current, bound)
+                        {
+                            action = Some(a);
+                        }
+                    }
+                });
+            });
+        });
     ui.separator();
-    if super::widgets::pill_button_enabled(ui, "Disconnect", current.is_some()).clicked() {
+    let disconnect = super::widgets::pill_width(ui, "Disconnect") + PILL_PADDING;
+    if super::widgets::pill(
+        ui,
+        "Disconnect",
+        Some(disconnect),
+        false,
+        crate::theme::palette().daw_accent,
+        current.is_some(),
+    )
+    .clicked()
+    {
         action = Some(InputDialogAction::Disconnect);
     }
     action
 }
 
-/// The "From tracks" section: each track already roped into this one with its Mono and
+/// The "Connected tracks" folder: each track already roped into this one with its Mono and
 /// Stereo picks, then "Connect a track:" with the tracks a new rope could come from.
 fn draw_track_rows(
     ui: &mut egui::Ui,
@@ -264,8 +299,6 @@ fn draw_track_rows(
     offers: &TrackInputOffers,
 ) -> Option<InputDialogAction> {
     let mut action = None;
-    ui.add_space(6.0);
-    popup_title(ui, "From tracks");
     if offers.roped.is_empty() {
         ui.weak("No track is roped into this one");
     }
@@ -310,7 +343,7 @@ fn draw_track_rows(
     action
 }
 
-/// One source's heading plus its mono/stereo pick rows.
+/// One source as a collapsible device header over its mono/stereo pick rows.
 fn draw_source_rows(
     ui: &mut egui::Ui,
     source: &InputSource,
@@ -319,8 +352,29 @@ fn draw_source_rows(
     bound: &HashMap<(String, InputChannels), (u64, String)>,
 ) -> Option<InputDialogAction> {
     let mut action = None;
-    ui.label(source_row_label(source))
+    let folder = egui::CollapsingHeader::new(source_row_label(source))
+        .id_salt(("source_device", &source.id, this_track_id))
+        .default_open(true)
+        .show(ui, |ui| {
+            if let Some(a) = draw_channel_rows(ui, source, this_track_id, current, bound) {
+                action = Some(a);
+            }
+        });
+    folder
+        .header_response
         .on_hover_text(source_hover_text(source));
+    action
+}
+
+/// A source's mono/stereo pick rows.
+fn draw_channel_rows(
+    ui: &mut egui::Ui,
+    source: &InputSource,
+    this_track_id: u64,
+    current: Option<&AudioInputBinding>,
+    bound: &HashMap<(String, InputChannels), (u64, String)>,
+) -> Option<InputDialogAction> {
+    let mut action = None;
     for (label, channels) in channel_picks(source.channels) {
         let bound_here = current
             .is_some_and(|c| c.device_source_id() == Some(&source.id) && c.channels == channels);
@@ -356,13 +410,23 @@ const ARM_CHOICES: [(ArmState, &str); 3] = [
     (ArmState::ArmedForPlay, "Go rogue: record on play"),
 ];
 
-/// The arm choices as a vertical stack of equal-width pills (the labels are too long for
-/// one row), the current one lit; the width is the widest label's.
-fn arm_choices(ui: &mut egui::Ui, arm: ArmState) -> Option<ArmState> {
-    let width = ARM_CHOICES
+const GO_WILD: &str = "Go wild: record now!";
+
+/// The width the arm pills and Go wild share: the widest label plus 12 px each side.
+fn stack_pill_width(ui: &egui::Ui) -> f32 {
+    ARM_CHOICES
         .iter()
-        .map(|(_, label)| super::widgets::pill_width(ui, label))
-        .fold(0.0_f32, f32::max);
+        .map(|(_, label)| *label)
+        .chain([GO_WILD])
+        .map(|label| super::widgets::pill_width(ui, label))
+        .fold(0.0_f32, f32::max)
+        + PILL_PADDING
+}
+
+/// The arm choices as a vertical stack of equal-width pills (the labels are too long for
+/// one row), the current one lit.
+fn arm_choices(ui: &mut egui::Ui, arm: ArmState) -> Option<ArmState> {
+    let width = stack_pill_width(ui);
     let accent = crate::theme::palette().daw_accent;
     let mut picked = None;
     for (state, label) in ARM_CHOICES {
@@ -371,6 +435,13 @@ fn arm_choices(ui: &mut egui::Ui, arm: ArmState) -> Option<ArmState> {
         }
     }
     picked
+}
+
+/// The Go wild button, as wide as the arm pills above it.
+fn go_wild_pill(ui: &mut egui::Ui, connected: bool) -> egui::Response {
+    let width = stack_pill_width(ui);
+    let accent = crate::theme::palette().daw_accent;
+    super::widgets::pill(ui, GO_WILD, Some(width), false, accent, connected)
 }
 
 /// The dialog's right column: the three arm-mode radios and Record now
@@ -413,7 +484,7 @@ fn draw_arm_column(
         ui.weak("Recording now: disarms on Stop");
     }
     ui.separator();
-    if super::widgets::pill_button_enabled(ui, "Go wild: record now!", connected).clicked() {
+    if go_wild_pill(ui, connected).clicked() {
         action = Some(InputDialogAction::RecordNow);
         // Unlike every other action in this dialog (a source/channel
         // pick, an arm-mode radio), this one actually starts the
@@ -613,17 +684,14 @@ mod tests {
             };
             let output = ctx.run(input, |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
-                    widest = ARM_CHOICES
-                        .iter()
-                        .map(|(_, l)| crate::ui::widgets::pill_width(ui, l))
-                        .fold(0.0, f32::max);
+                    widest = stack_pill_width(ui);
                     size = ui.scope(|ui| arm_choices(ui, arm)).response.rect.size();
                 });
             });
             (size, widest, format!("{:?}", output.shapes))
         };
         let (size, widest, off) = draw(ArmState::Off);
-        // One column as wide as the widest label, three pills tall.
+        // One column as wide as the shared pill width, three pills tall.
         assert!((size.x - widest).abs() < 0.5, "{size:?} vs {widest}");
         assert!(size.y > 3.0 * 18.0, "{size:?}");
         // The lit pill follows the current choice.
@@ -714,6 +782,100 @@ mod tests {
         run_section(ctx, vec![button(false)], offers).0
     }
 
+    /// One frame of the left column's tree: the painted shapes as text.
+    fn tree_shapes(
+        ctx: &egui::Context,
+        sources: &[InputSource],
+        offers: &TrackInputOffers,
+    ) -> String {
+        let bound = HashMap::new();
+        let view = InputDialogView {
+            sources,
+            bound: &bound,
+            offers,
+            gain: None,
+        };
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(800.0, 800.0),
+            )),
+            ..Default::default()
+        };
+        let output = ctx.run(input, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                draw_source_column(ui, &view, 3, None);
+            });
+        });
+        format!("{:?}", output.shapes)
+    }
+
+    fn no_offers() -> TrackInputOffers {
+        TrackInputOffers {
+            roped: Vec::new(),
+            connectable: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn the_source_tree_reads_connected_tracks_interfaces_then_hidden() {
+        let ctx = crate::fonts::context();
+        let shapes = tree_shapes(&ctx, &[source(InputSourceKind::Interface)], &no_offers());
+        let at = |text: &str| {
+            shapes
+                .find(text)
+                .unwrap_or_else(|| panic!("{text} is painted"))
+        };
+        assert!(at("Connected tracks") < at("Audio interfaces"));
+        assert!(at("Audio interfaces") < at("Realtek ALC285"));
+        assert!(at("Realtek ALC285") < at("Hidden"));
+    }
+
+    #[test]
+    fn an_empty_category_still_shows_its_header_and_hint() {
+        let ctx = crate::fonts::context();
+        let shapes = tree_shapes(&ctx, &[], &no_offers());
+        for text in [
+            "Connected tracks",
+            "No track is roped into this one",
+            "Audio interfaces",
+            "No input devices found",
+            "Hidden",
+        ] {
+            assert!(shapes.contains(text), "{text}");
+        }
+    }
+
+    #[test]
+    fn internal_outputs_are_folded_under_hidden() {
+        let ctx = crate::fonts::context();
+        let mut monitor = source(InputSourceKind::DesktopMonitor);
+        monitor.product_name = Some("Speakers".to_string());
+        let shapes = tree_shapes(&ctx, &[monitor], &no_offers());
+        assert!(shapes.contains("Hidden"));
+        assert!(!shapes.contains("Internal outputs"), "folded by default");
+        assert!(!shapes.contains("Speakers"));
+    }
+
+    #[test]
+    fn the_arm_pills_and_go_wild_share_one_width() {
+        let ctx = crate::fonts::context();
+        let mut widths = Vec::new();
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                widths.clear();
+                let stack = ui.scope(|ui| arm_choices(ui, ArmState::Off)).response.rect;
+                let wild = go_wild_pill(ui, true).rect;
+                widths.push((stack.width(), wild.width(), stack_pill_width(ui)));
+            });
+        });
+        let (stack, wild, shared) = widths[0];
+        assert!(
+            (stack - shared).abs() < 0.5 && (wild - shared).abs() < 0.5,
+            "{widths:?}"
+        );
+    }
+
     #[test]
     fn the_dialog_lists_roped_tracks_and_connect_a_track_offers_the_others() {
         let ctx = crate::fonts::context();
@@ -722,7 +884,7 @@ mod tests {
             connectable: vec![(9, "Drums".to_string())],
         };
         let (_, rect, shapes) = run_section(&ctx, Vec::new(), &offers);
-        assert!(shapes.contains("From tracks") && shapes.contains("Piano"));
+        assert!(shapes.contains("Piano"));
         assert!(shapes.contains("Connect a track:") && shapes.contains("Drums"));
         let mut found = Vec::new();
         let mut y = rect.top();

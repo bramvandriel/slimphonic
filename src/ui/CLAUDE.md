@@ -13,7 +13,7 @@ Paths are relative to `src/`.
 
 | File | Owns |
 |---|---|
-| `ui/audio_input_ui.rs` | The Recording track's input dialog: source and channel picking, the "From tracks" section (roped tracks with Mono/Stereo, "Connect a track:" for new ropes), a Level row (the input's peak chart and a clip light that stays on until clicked), a Gain row, arm mode. |
+| `ui/audio_input_ui.rs` | The Recording track's input dialog: source and channel picking, the source tree (Connected tracks with Mono/Stereo and "Connect a track:", Audio interfaces, a folded Hidden category), a Level row (the input's peak chart and a clip light that stays on until clicked), a Gain row, arm mode. |
 | `ui/audio_load.rs` | Engine busy/calm state from the CPU light's load, published per frame so scopes can ease off. |
 | `ui/bus_window.rs` | The Bus window (a left-click on a Bus name): Kind, Signal, Port (grouped by device; Mono or Stereo for audio, Channel for MIDI Output) and the latency rows (value, trim knob, Measure latency with its countdown, the first-time hint); `BusView` in, one `BusAction` out (`app_bus_hardware.rs` applies it); a vanished port stays named in grey. |
 | `ui/button_audit.rs` | Test-only: a source grep keeping the DAW chrome on the one pill primitive; a stock egui button is allowed only as a menu entry or in a plugin panel. |
