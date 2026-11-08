@@ -564,6 +564,9 @@ impl SlimphonicApp {
     fn clear_previous_project(&mut self) {
         // Editors first: a plugin editor is hidden before its plugin drops.
         self.close_editor();
+        // A measurement's ping sits on a Bus about to go.
+        self.end_latency_measurement("Latency measurement stopped");
+        self.forget_port_lists();
         self.stop_clip_preview();
         self.stop_clip_play();
         for track in self.tracks.drain(..) {

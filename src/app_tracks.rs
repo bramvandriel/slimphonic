@@ -1785,6 +1785,7 @@ impl SlimphonicApp {
         if self.takes.active_takes.contains_key(&removed_id) {
             self.finish_take(removed_id);
         }
+        self.end_latency_measurement_of(removed_id);
         let mut track = self.tracks.remove(idx);
         self.renames.track_rename.finish_if(&removed_id);
         // A merely hidden editor still has a live `embedded_gui`; dropping

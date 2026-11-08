@@ -1670,6 +1670,52 @@ fn arming_an_input_bus_creates_its_take_track() {
 }
 
 #[test]
+fn a_recording_take_track_saves_and_snapshots_the_users_mute() {
+    crate::settings::with_temp_config_home(|| {
+        let mut rig = Rig::new("take mute", vec![m4()]);
+        let _files = TakeFiles(rig.tag.clone());
+        let bus = rig.add_input_bus("m4", 1);
+        let take = rig.arm_bus(bus);
+        // The user unmutes the take track (it plays its takes); a take then records on it.
+        rig.track(take).muted = false;
+        rig.app.push_mutes_to_engine();
+        rig.advance(4);
+        rig.record_from_stopped();
+        assert!(rig.app.takes.active_takes.contains_key(&take));
+        rig.app.push_mutes_to_engine();
+        assert!(!rig.track(take).muted, "the user's Mute is not touched");
+        assert!(rig.track(take).effective_muted(), "but it records silent");
+        assert!(
+            !rig.app.plays_takes(bus),
+            "and the Bus passes the live input through"
+        );
+
+        // A checkpoint taken mid-take holds the user's value: undoing to it does not bring
+        // back a forced Mute.
+        rig.app.push_app_undo();
+        let dir = std::env::temp_dir().join(format!("slimphonic-take-mute-{}", std::process::id()));
+        let _gone = OutDir(dir.clone());
+        rig.app.save.project_dir = Some(dir.clone());
+        rig.app.save_project().expect("saves mid-take");
+        let saved = crate::project::read(&dir).expect("reads back");
+        let saved_take = saved.tracks.iter().find(|t| t.id == take).expect("saved");
+        assert!(!saved_take.muted, "the file holds the user's Mute");
+        rig.track(take).muted = true;
+        rig.app.undo();
+        assert!(
+            !rig.track(take).muted,
+            "the checkpoint holds the user's value"
+        );
+
+        // A click on M mid-take is the user's and survives the take's end.
+        rig.track(take).muted = true;
+        rig.advance(30);
+        rig.stop();
+        assert!(rig.track(take).muted, "the click is not overwritten");
+    });
+}
+
+#[test]
 fn an_audio_take_records_the_parents_port() {
     let mut rig = Rig::new("parent port", vec![m4()]);
     let bus = rig.add_input_bus("m4", 1);
@@ -1736,7 +1782,7 @@ fn unmuting_the_take_track_drains_the_live_input() {
 }
 
 #[test]
-fn recording_forces_the_take_track_muted() {
+fn recording_silences_the_take_track_without_touching_its_mute() {
     let mut rig = Rig::new("forced mute", vec![m4()]);
     let bus = rig.add_input_bus("m4", 1);
     let take = rig.arm_bus(bus);
@@ -1745,16 +1791,19 @@ fn recording_forces_the_take_track_muted() {
     rig.advance(4);
     rig.record_from_stopped();
     rig.advance(10);
-    assert!(rig.track(take).muted, "muted while the take runs");
     rig.app.push_mutes_to_engine();
+    assert!(
+        rig.track(take).effective_muted(),
+        "silent while the take runs"
+    );
+    assert!(!rig.track(take).muted, "the user's Mute is not touched");
     rig.advance(2);
-    assert!(rig.track(take).muted, "and kept so");
+    assert!(rig.track(take).effective_muted(), "and kept so");
     rig.stop();
     let _ = rig.take(take);
-    assert!(
-        !rig.track(take).muted,
-        "its own Mute is back after the take"
-    );
+    rig.app.push_mutes_to_engine();
+    assert!(!rig.track(take).muted, "its own Mute is as it was");
+    assert!(!rig.track(take).effective_muted(), "and it plays again");
 }
 
 #[test]
@@ -1852,6 +1901,11 @@ impl Rig {
     /// Export clicked; runs the real-time pass block by block, then the render to its end.
     /// Returns the master file's samples.
     fn run_export(&mut self) -> Vec<f32> {
+        self.run_export_with(|_| {})
+    }
+
+    /// `run_export`, with `each_frame` run after every frame of the real-time pass.
+    fn run_export_with(&mut self, mut each_frame: impl FnMut(&mut Rig)) -> Vec<f32> {
         use crate::ui::export_ui::Stage;
         let mut dlg = self.app.export_dialog.take().unwrap();
         let info = self.app.export_context();
@@ -1867,6 +1921,7 @@ impl Rig {
             self.app.poll_pending_input_connects();
             self.app.push_mutes_to_engine();
             self.app.poll_export();
+            each_frame(self);
             std::thread::sleep(std::time::Duration::from_millis(1));
         }
         while self.app.export_dialog.as_ref().unwrap().is_running() {
@@ -1952,6 +2007,28 @@ fn the_real_time_pass_leaves_the_project_unchanged() {
             rig.app.take_track_idx(bus).is_some(),
             "the earlier one stays"
         );
+    });
+}
+
+#[test]
+fn the_export_pass_still_forces_silence() {
+    crate::settings::with_temp_config_home(|| {
+        let mut rig = Rig::new("export silence", vec![sine_m4()]);
+        let _files = TakeFiles(rig.tag.clone());
+        let out = OutDir(export_out("silence"));
+        let (_, take) = rig.export_setup(&out.0);
+        rig.track(take).muted = false;
+        let mut silent_while_recording = false;
+        let _ = rig.run_export_with(|rig| {
+            let recording = rig.app.takes.active_takes.contains_key(&take);
+            let t = rig.track(take);
+            silent_while_recording |= recording && t.muted && t.effective_muted();
+        });
+        assert!(
+            silent_while_recording,
+            "the pass records the take track muted"
+        );
+        assert!(!rig.track(take).muted, "and puts the user's Mute back");
     });
 }
 

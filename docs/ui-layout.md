@@ -479,7 +479,8 @@ Output Bus's OUT takes no other drop and draws no cable to Master), drawn grey a
 same curve as a route (`draw_rope` with `RopeStyle::Dotted`), nothing printed on it, no plug nub, only
 while one of its two Buses is selected. Connecting opens the receiving Bus's window; the eraser and a
 right-click remove it (`disconnect_hardware_rope`). Refusals (a track onto an Input Bus, a second rope
-from one Output Bus, a loop) say why in the Status bar.
+from one Output Bus, a loop, an Output Bus's cable dropped anywhere but on an Input Bus) say why in
+the Status bar.
 
 A **take track** (the Recording or Instrument track under an Input Bus) has one Mute pill the
 height of the usual Mute/Solo pair and no Solo: unmuted, it plays its takes and the Bus stops

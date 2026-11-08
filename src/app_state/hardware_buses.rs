@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Mutex};
 
-use crate::app_bus_hardware::BusHardware;
+use crate::app_bus_hardware::{BusHardware, PortGroup};
 use crate::audio::Ping;
 use crate::audio_backend::ExtraOutput;
 use crate::audio_input::InputCapture;
@@ -28,6 +28,15 @@ pub(crate) struct MidiPortCache {
     /// `ui_time` of the listing.
     pub(crate) at: f64,
     pub(crate) ports: Option<Vec<(DeviceId, String)>>,
+}
+
+/// The audio output ports as last listed (`AudioStream::outputs`, which under JACK may open a
+/// probe client).
+#[derive(Default)]
+pub(crate) struct AudioPortCache {
+    /// `ui_time` of the listing.
+    pub(crate) at: f64,
+    pub(crate) ports: Option<Vec<PortGroup>>,
 }
 
 /// What a running latency measurement listens with.
@@ -85,9 +94,25 @@ pub(crate) struct HardwareBuses {
     /// The MIDI output ports as last listed: listing opens a MIDI client, so
     /// the Bus window asks at most every couple of seconds, not every frame.
     pub(crate) midi_ports: Mutex<MidiPortCache>,
+    /// The audio output ports as last listed, on the same terms.
+    pub(crate) audio_ports: Mutex<AudioPortCache>,
+    /// Whether each hardware Bus's port was there at the last presence check, by track id.
+    pub(crate) presence: Vec<(u64, bool)>,
+    /// `ui_time` of that check: a device coming back or going is looked for every couple of
+    /// seconds, and republishes what the engine was given.
+    pub(crate) presence_at: f64,
+    /// The Bus whose window was open at the last frame.
+    window_open: Option<u64>,
 }
 
 impl HardwareBuses {
+    /// Given the Bus whose window is open this frame, the Bus whose window was open the frame
+    /// before and is not now.
+    pub(crate) fn window_closed(&mut self, open: Option<u64>) -> Option<u64> {
+        let before = std::mem::replace(&mut self.window_open, open);
+        before.filter(|&was| Some(was) != open)
+    }
+
     pub(crate) fn new() -> Self {
         Self {
             measurement: None,
@@ -99,6 +124,10 @@ impl HardwareBuses {
             silent_midi: BTreeSet::new(),
             midi_runs: BTreeMap::new(),
             midi_ports: Mutex::default(),
+            audio_ports: Mutex::default(),
+            presence: Vec::new(),
+            presence_at: f64::NEG_INFINITY,
+            window_open: None,
         }
     }
 }

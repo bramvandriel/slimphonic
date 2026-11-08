@@ -1248,14 +1248,20 @@ its pure measurement rules, `audio/hardware_bus.rs` its engine half).
   extra-output list (`Err("needs JACK")` on cpal, shown in the window), a `NoteSender` per MIDI
   Output Bus (`publish_midi_outputs`; the sender is dropped, releasing held notes, when the port
   or kind goes), and each Bus's `TrackHandle` targets. Ports are named after the Bus and follow
-  its rename.
+  its rename. Every two seconds `check_ports_present` looks for a device coming or going (the
+  cached `audio_output_ports` / `midi_output_ports` lists, shared with the Bus window so no
+  per-frame probe client): a flip republishes (re-linking the slots) and restarts that Bus's MIDI
+  sender, which is also how a failed start is retried.
 - **An Input Bus owns the `AudioInputBinding`** (`Track::accepts_audio_input`: a Recording track
   or an audio Input Bus), monitored through its chain and fader. Its IN takes only the hardware
-  rope (D19: `connect_route` refuses a plain rope).
+  rope (D19: `connect_route` refuses a plain rope; a Bus that becomes an Input Bus, or loads as
+  one, has the plain ropes into it and a rope-fed binding removed, `clear_foreign_inputs`, with one
+  Status or `LoadWarnings` line, inside the same undo step).
 - **The mute rules.** D12: the take track's Mute is `Track::muted`, muted by default; unmuted it
   plays its takes, the Bus drops the live input (`drain_monitor`) and its Output Bus is silenced
-  (`hardware_out` withheld); a running take forces it muted and `Takes::muted_before_take` puts
-  the user's choice back. D13: `recompute_daw_mutes` (`app_transport.rs`) silences a take track
+  (`hardware_out` withheld); a running take silences it through `daw_muted` (`recompute_daw_mutes`),
+  never through `Track::muted`, so the file and the undo snapshots always hold the user's Mute
+  (`take_track_plays`: unmuted and not recording). D13: `recompute_daw_mutes` (`app_transport.rs`) silences a take track
   exactly when its Input Bus is silent, so soloing the Bus keeps its take track.
 - **`connection_edges()`** (`app_routing.rs`) appends two computed kinds beside the route and
   sidechain edges: each take track to its Bus (`take_feeds`) and each hardware rope, Output Bus to
@@ -1264,7 +1270,8 @@ its pure measurement rules, `audio/hardware_bus.rs` its engine half).
 - **The project file.** A Bus's `TrackData::hardware` (`BusHardwareData`), `returns_from`,
   `latency_base_frames`, `latency_trim`, `latency_measured_for`, and a take track's input as
   `AudioInputData::Parent`. Loading drops a record on a non-Bus, a port that cannot be right or a
-  `returns_from` that names a missing or non-Output Bus, each with one `LoadWarnings` line; a
+  `returns_from` that names a missing or non-Output Bus or would close a loop through the hardware
+  (D14) and an Output Bus's effect chain (D3), each with one `LoadWarnings` line; a
   saved port the hardware no longer offers stays as saved, with one line naming the Bus
   (`warn_about_missing_ports`, skipped for audio inputs while the source list is still empty).
 - **`InputOrigin::Parent`** (`main.rs`): a take track's audio input, "tap my Input Bus's device";
@@ -1300,8 +1307,11 @@ its pure measurement rules, `audio/hardware_bus.rs` its engine half).
   `pop_take`, read by a `latency-measure` worker: onsets locate each reply, the loudest sample
   around it is compared with the click's own) or, for MIDI, `MidiManager::listen_for_note_ons` (the
   MIDI thread stamps each note-on of the device; clock bytes are not notes). The median becomes the
-  Input Bus's base through `SetLatencyBase` (trim reset, one undo step) and `latency_measured_for`;
+  Input Bus's base through `SetLatencyBase` (trim reset) and `latency_measured_for`, one undo step (`set_latency`);
   three replies at least, within 1 ms of each other, else a named Status line and nothing stored.
+  An audio listener that gets no frames ends 2 s after the last reply window ("the input delivered
+  no audio"); a project load, a deleted Bus and a kind or port change of either Bus end the run
+  (`end_latency_measurement_of`).
   "(approximate)" when the input runs on a clock of its own (`output_clock` is `None`: placed by
   `frame0_ns` and the ping's heard time). The transport must be stopped (it also stops the run),
   the Input Bus is muted through `push_mutes_to_engine` and the Output Bus sends only the pings
@@ -1324,8 +1334,8 @@ its pure measurement rules, `audio/hardware_bus.rs` its engine half).
   eraser). Mute: it has one (no Solo); unmuted it plays its takes and `sync_take_tracks` sets the
   Bus's `TrackHandle::drain_monitor` (the live input is dropped, hook
   `on_take_track_mute_changed`); the take track's own monitor is always drained; a running take
-  keeps it muted (`Takes::muted_before_take` restores the user's Mute); its `daw_muted` is its
-  Bus's (`recompute_daw_mutes`). A MIDI take track hears its claim only while muted
+  keeps it silent (`recompute_daw_mutes` raises its `daw_muted`; its Mute is untouched); its
+  `daw_muted` is its Bus's otherwise. A MIDI take track hears its claim only while muted
   (`Track::hears_its_claims`: unmuted clips replace the live port) and a muted one still
   captures the live events routed to it (`TrackHandle::capture_live_events`).
 - **Export with external hardware** (`app_export.rs`, D16/D20): an Input Bus with live external audio

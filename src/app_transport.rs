@@ -126,6 +126,11 @@ impl SlimphonicApp {
                     silenced[i] = silenced[bus_at];
                 }
             }
+            // A take track records silent (its Bus passes the live input through meanwhile)
+            // without its own Mute being touched: that stays the user's, saved and undone.
+            if t.is_take_track() && self.takes.active_takes.contains_key(&t.id) {
+                silenced[i] = true;
+            }
         }
         for (t, silenced) in self.tracks.iter_mut().zip(silenced) {
             t.daw_muted = silenced;

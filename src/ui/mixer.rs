@@ -10,6 +10,10 @@ use crate::{
 };
 
 use super::tracks::track_color;
+
+/// Said when an Output Bus's cable is dropped on anything but an Input Bus's row.
+pub(crate) const OUTPUT_DROP_REFUSED: &str =
+    "An Output Bus's OUT connects only to an Input Bus's IN";
 use crate::track_layout::HeightState;
 
 /// Where the last frame drew each track's connector pair (`ConnectorPos`), for tests.
@@ -516,6 +520,8 @@ struct MixerFrame {
     selected_is_output_bus: bool,
     /// A hardware rope dropped this frame, (Output Bus, Input Bus).
     new_hardware_rope: Option<(u64, u64)>,
+    /// An Output Bus's cable was dropped on something that is not an Input Bus.
+    refused_output_drop: bool,
     /// The Input Buses whose hardware rope the eraser crossed this frame.
     removed_hardware_ropes: Vec<u64>,
     new_edge_gains: Vec<(u64, RouteTarget, f32)>,
@@ -615,6 +621,7 @@ impl SlimphonicApp {
             dragging_output_bus,
             selected_is_output_bus,
             new_hardware_rope: None,
+            refused_output_drop: false,
             removed_hardware_ropes: Vec::new(),
             new_edge_gains,
             knob_steps,
@@ -759,6 +766,9 @@ impl SlimphonicApp {
         if let Some((source_id, target, gain)) = frame.new_connection {
             self.draw_rope(source_id, target, gain);
             ctx.request_repaint();
+        }
+        if frame.refused_output_drop {
+            self.status_message = Some(OUTPUT_DROP_REFUSED.to_string());
         }
         if let Some((output, input)) = frame.new_hardware_rope.take() {
             if self.connect_hardware_rope(output, input).is_ok() {
@@ -1077,10 +1087,15 @@ impl SlimphonicApp {
         // Hit-tested against the whole Master row, not just the
         // small knob — same reasoning as a track row above.
         if let Some(DragPayload::RouteConnection { source_track_id }) = &self.dragging {
-            if frame.pointer_released && !frame.dragging_output_bus {
+            if frame.pointer_released {
                 if let Some(pos) = frame.pointer_pos {
                     if master_row_rect.contains(pos) {
-                        frame.new_connection = Some((*source_track_id, RouteTarget::Master, 100.0));
+                        if frame.dragging_output_bus {
+                            frame.refused_output_drop = true;
+                        } else {
+                            frame.new_connection =
+                                Some((*source_track_id, RouteTarget::Master, 100.0));
+                        }
                     }
                 }
             }
@@ -1520,6 +1535,8 @@ fn draw_mixer_row(
         } else if dropped_here && track.is_input_bus() {
             // An Output Bus's OUT carries only the hardware rope, onto an Input Bus.
             frame.new_hardware_rope = Some((*source_track_id, track.id));
+        } else if dropped_here {
+            frame.refused_output_drop = true;
         }
     }
     if row_click.clicked() || endpoint_clicked {
@@ -2594,6 +2611,31 @@ mod knob_gesture_tests {
         drag_between(&mut app, &ctx, from, to);
         let b = app.tracks[1].id;
         assert!(app.routes_between(app.tracks[0].id, RouteTarget::Track(b)));
+    }
+
+    #[test]
+    fn an_output_bus_cable_dropped_on_anything_but_an_input_bus_says_so() {
+        use crate::app_bus_hardware::{BusHardware, HardwareKind};
+        let (ctx, mut app) = routed_rig(&[]);
+        app.tracks[0].set_hardware(Some(BusHardware::new(HardwareKind::Output)));
+        run(&mut app, &ctx, 0.6, Vec::new());
+        let from = endpoint_of(&ctx, app.tracks[0].id).output.expect("OUT");
+        // A plain Bus.
+        let to = row_of(&ctx, app.tracks[1].id).center();
+        drag_between(&mut app, &ctx, from, to);
+        assert_eq!(app.status_message.as_deref(), Some(OUTPUT_DROP_REFUSED));
+        let b = app.tracks[1].id;
+        assert!(!app.routes_between(app.tracks[0].id, RouteTarget::Track(b)));
+        // An Input Bus takes it, with no refusal.
+        let (ctx, mut app) = routed_rig(&[]);
+        app.tracks[0].set_hardware(Some(BusHardware::new(HardwareKind::Output)));
+        app.tracks[1].set_hardware(Some(BusHardware::new(HardwareKind::Input)));
+        run(&mut app, &ctx, 0.6, Vec::new());
+        let from = endpoint_of(&ctx, app.tracks[0].id).output.expect("OUT");
+        let to = row_of(&ctx, app.tracks[1].id).center();
+        drag_between(&mut app, &ctx, from, to);
+        assert_ne!(app.status_message.as_deref(), Some(OUTPUT_DROP_REFUSED));
+        assert_eq!(app.tracks[1].returns_from, Some(app.tracks[0].id));
     }
 
     #[test]

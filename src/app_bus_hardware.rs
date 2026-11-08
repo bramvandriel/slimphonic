@@ -18,11 +18,22 @@ use crate::routing_graph::would_create_cycle;
 use crate::ui::bus_window::{BusAction, BusView, LatencyDirection, LatencyRow};
 use crate::{ArmState, AudioInputBinding, InputOrigin, SlimphonicApp, Track, TrackKind};
 
+/// Said when ropes into a Bus that became an Input Bus are cut.
+fn foreign_inputs_text(cut: usize, bus: &str) -> String {
+    let ropes = if cut == 1 { "rope" } else { "ropes" };
+    format!("{cut} {ropes} into {bus} removed: an Input Bus's IN takes only the hardware rope")
+}
+
 /// Said in the Filters & Effects pane and when an effect is dropped on an Output Bus.
 pub(crate) const OUTPUT_BUS_TAKES_NO_EFFECTS: &str = "An Output Bus sends straight to its port";
 
-/// How long the MIDI output port list is reused, in seconds of `ui_time`.
-const MIDI_PORT_LIST_LIFETIME: f64 = 2.0;
+/// How long a port listing is reused, and how often a device coming or going is looked for,
+/// in seconds of `ui_time`.
+const PORT_LIST_LIFETIME: f64 = 2.0;
+
+/// How long past the last reply window an audio measurement waits for the input to deliver
+/// the frames of its take.
+const SILENT_INPUT_GRACE_SECONDS: u64 = 2;
 
 /// Whether a hardware Bus sends to the hardware or listens to it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -337,14 +348,7 @@ impl SlimphonicApp {
         };
         match (hw.kind, hw.signal) {
             (HardwareKind::Output, Signal::Audio) => PortLists {
-                audio: self
-                    .audio
-                    .as_ref()
-                    .map(|a| a.outputs())
-                    .unwrap_or_default()
-                    .into_iter()
-                    .map(PortGroup::from)
-                    .collect(),
+                audio: self.audio_output_ports(),
                 ..Default::default()
             },
             (HardwareKind::Input, Signal::Audio) => PortLists {
@@ -386,12 +390,40 @@ impl SlimphonicApp {
     fn midi_output_ports(&self) -> Vec<(DeviceId, String)> {
         use crate::lock::LockIgnorePoison;
         let mut cache = self.hardware_buses.midi_ports.lock_ignore_poison();
-        let stale = cache.ports.is_none() || self.ui_time - cache.at >= MIDI_PORT_LIST_LIFETIME;
+        let stale = cache.ports.is_none() || self.ui_time - cache.at >= PORT_LIST_LIFETIME;
         if stale {
             cache.at = self.ui_time;
             cache.ports = Some(crate::midi::output_ports());
         }
         cache.ports.clone().unwrap_or_default()
+    }
+
+    /// The audio output ports, listed again only when the last listing is a couple of seconds
+    /// old: under JACK with no live session a listing opens a probe client.
+    fn audio_output_ports(&self) -> Vec<PortGroup> {
+        use crate::lock::LockIgnorePoison;
+        let mut cache = self.hardware_buses.audio_ports.lock_ignore_poison();
+        let stale = cache.ports.is_none() || self.ui_time - cache.at >= PORT_LIST_LIFETIME;
+        if stale {
+            cache.at = self.ui_time;
+            cache.ports = Some(
+                self.audio
+                    .as_ref()
+                    .map(|a| a.outputs())
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(PortGroup::from)
+                    .collect(),
+            );
+        }
+        cache.ports.clone().unwrap_or_default()
+    }
+
+    /// Forgets both port listings, so the next ask lists the hardware again.
+    pub(crate) fn forget_port_lists(&self) {
+        use crate::lock::LockIgnorePoison;
+        *self.hardware_buses.midi_ports.lock_ignore_poison() = Default::default();
+        *self.hardware_buses.audio_ports.lock_ignore_poison() = Default::default();
     }
 
     /// After a load: one line per Bus whose saved port the hardware does not offer now. The
@@ -570,19 +602,57 @@ impl SlimphonicApp {
         if after == before {
             return;
         }
+        let becomes_input = after
+            .as_ref()
+            .is_some_and(|hw| hw.kind == HardwareKind::Input)
+            && !before
+                .as_ref()
+                .is_some_and(|hw| hw.kind == HardwareKind::Input);
         self.push_app_undo();
         self.tracks[idx].set_hardware(after);
+        let cut = if becomes_input {
+            self.clear_foreign_inputs(id)
+        } else {
+            0
+        };
         self.on_hardware_changed(id);
+        if cut > 0 {
+            self.status_message = Some(foreign_inputs_text(cut, &self.tracks[idx].name));
+        }
+    }
+
+    /// D19: an Input Bus's IN takes only the hardware rope. Removes the plain ropes other
+    /// tracks have into Bus `id` and a rope-fed input binding on it; how many went.
+    fn clear_foreign_inputs(&mut self, id: u64) -> usize {
+        let mut cut = 0;
+        for track in &mut self.tracks {
+            let before = track.route_targets.len();
+            track
+                .route_targets
+                .retain(|e| e.target != crate::RouteTarget::Track(id));
+            cut += before - track.route_targets.len();
+            if track.id == id
+                && track
+                    .audio_input
+                    .as_ref()
+                    .is_some_and(|b| matches!(b.origin, InputOrigin::Track { .. }))
+            {
+                track.audio_input = None;
+                track.track.set_input(None);
+                cut += 1;
+            }
+        }
+        if cut > 0 {
+            self.stage_routes();
+        }
+        cut
     }
 
     /// The latency actions of a Bus window, each on the Input Bus whose pair it names; `true`
     /// when `action` was one of them. Typing a base resets the trim; each is one undo step.
     fn apply_latency_action(&mut self, action: &BusAction) -> bool {
         let (input, base, trim) = match *action {
-            BusAction::SetLatencyBase(input, frames) => {
-                let cap = crate::audio::MAX_COMPENSATION_SAMPLES as u32;
-                (input, Some(frames.min(cap)), 0.0)
-            }
+            BusAction::SetLatencyBase(input, frames) => (input, Some(frames), 0.0),
             BusAction::SetLatencyTrim(input, trim) => (input, None, trim.clamp(-1.0, 1.0)),
             BusAction::MeasureLatency(input) => {
                 if let Err(why) = self.begin_latency_measurement(input) {
@@ -592,26 +662,39 @@ impl SlimphonicApp {
             }
             _ => return false,
         };
+        self.set_latency(input, base, trim, None);
+        true
+    }
+
+    /// Sets Input Bus `input`'s latency base (if given), trim and, for a measured result, the
+    /// Output Bus it was measured for, as one undo step (none when nothing changes).
+    fn set_latency(&mut self, input: u64, base: Option<u32>, trim: f32, measured_for: Option<u64>) {
         let Some(idx) = self
             .tracks
             .iter()
             .position(|t| t.id == input && t.is_input_bus())
         else {
-            return true;
+            return;
         };
-        let (old_base, old_trim) = (
-            self.tracks[idx].latency_base_frames,
-            self.tracks[idx].latency_trim,
-        );
-        let new_base = base.unwrap_or(old_base);
-        if (new_base, trim) == (old_base, old_trim) {
-            return true;
+        let cap = crate::audio::MAX_COMPENSATION_SAMPLES as u32;
+        let track = &self.tracks[idx];
+        let new_base = base.map_or(track.latency_base_frames, |b| b.min(cap));
+        let new_for = measured_for.or(track.latency_measured_for);
+        if (new_base, trim, new_for)
+            == (
+                track.latency_base_frames,
+                track.latency_trim,
+                track.latency_measured_for,
+            )
+        {
+            return;
         }
         self.push_app_undo();
-        self.tracks[idx].latency_base_frames = new_base;
-        self.tracks[idx].latency_trim = trim;
+        let track = &mut self.tracks[idx];
+        track.latency_base_frames = new_base;
+        track.latency_trim = trim;
+        track.latency_measured_for = new_for;
         self.publish_hardware();
-        true
     }
 
     /// Starts measuring the pair of Input Bus `input_id`: five pings out through the Output
@@ -773,7 +856,18 @@ impl SlimphonicApp {
                 count,
             } => {
                 let stop = *start_frame + *take_frames;
-                if now >= plan.ends_at(rate) && capture.clock().frames_captured >= stop {
+                let ends = plan.ends_at(rate);
+                let captured = capture.clock().frames_captured;
+                // A stalled or unplugged input never reaches `stop`: the output clock still
+                // runs, so the wait ends a little after the last reply window anyway.
+                if now >= ends + u64::from(rate) * SILENT_INPUT_GRACE_SECONDS && captured < stop {
+                    let port = measurement.port.clone();
+                    self.end_latency_measurement(&format!(
+                        "No signal back on {port}: the input delivered no audio"
+                    ));
+                    return;
+                }
+                if now >= ends && captured >= stop {
                     capture.end_take(stop);
                     let worker = ReadingWorker {
                         capture: capture.clone(),
@@ -818,15 +912,24 @@ impl SlimphonicApp {
         self.end_latency_measurement(&text);
         if let Outcome::Base(ms) = outcome {
             let frames = (ms * f64::from(self.latency_rate()) / 1000.0).round() as u32;
-            self.apply_latency_action(&BusAction::SetLatencyBase(input, frames));
-            if let Some(track) = self.tracks.iter_mut().find(|t| t.id == input) {
-                track.latency_measured_for = Some(output);
-            }
+            self.set_latency(input, Some(frames), 0.0, Some(output));
+        }
+    }
+
+    /// Ends the measurement if it involves Bus `bus` (deleted, or its hardware changed).
+    pub(crate) fn end_latency_measurement_of(&mut self, bus: u64) {
+        let involved = self
+            .hardware_buses
+            .measurement
+            .as_ref()
+            .is_some_and(|m| m.input_bus == bus || m.output_bus == bus);
+        if involved {
+            self.end_latency_measurement("Latency measurement stopped");
         }
     }
 
     /// Takes the pings off the Output Bus, ends the listening and says `status`.
-    fn end_latency_measurement(&mut self, status: &str) {
+    pub(crate) fn end_latency_measurement(&mut self, status: &str) {
         let Some(measurement) = self.hardware_buses.measurement.take() else {
             return;
         };
@@ -901,10 +1004,11 @@ impl SlimphonicApp {
     /// Where a change of a Bus's hardware reaches what depends on it: its input binding, its
     /// take track, the hardware ropes that name it and what the engine plays.
     fn on_hardware_changed(&mut self, bus_id: u64) {
+        self.end_latency_measurement_of(bus_id);
         self.drop_stale_hardware_ropes();
         self.sync_input_bus(bus_id);
         self.sync_take_track(bus_id);
-        self.hardware_buses.midi_ports = Default::default();
+        self.forget_port_lists();
         self.sync_hardware_buses();
     }
 
@@ -1070,12 +1174,8 @@ impl SlimphonicApp {
             .filter_map(|(i, t)| t.is_take_track().then_some((i, t.linked_to?)))
             .collect();
         for &(take, bus_id) in &takes {
-            let recording = self.takes.active_takes.contains_key(&self.tracks[take].id);
             let track = &mut self.tracks[take];
             track.track.set_drain_monitor(true);
-            if recording {
-                track.muted = true;
-            }
             let arm = track.audio_input.as_ref().map(|b| b.arm);
             if let (Some(arm), Some(bus)) = (arm, self.tracks.iter_mut().find(|t| t.id == bus_id)) {
                 if let Some(binding) = bus.audio_input.as_mut() {
@@ -1092,7 +1192,7 @@ impl SlimphonicApp {
         for bus_id in buses {
             let drains = self
                 .take_track_idx(bus_id)
-                .is_some_and(|take| !self.tracks[take].muted);
+                .is_some_and(|take| self.take_track_plays(take));
             let bus = self.tracks.iter().find(|t| t.id == bus_id).expect("listed");
             if bus.track.drains_monitor() != drains {
                 self.on_take_track_mute_changed(bus_id);
@@ -1115,9 +1215,16 @@ impl SlimphonicApp {
 
     /// Whether Input Bus `bus_id` plays its take track's recorded takes (the take track is
     /// there and unmuted) instead of what comes back live.
-    fn plays_takes(&self, bus_id: u64) -> bool {
+    pub(crate) fn plays_takes(&self, bus_id: u64) -> bool {
         self.take_track_idx(bus_id)
-            .is_some_and(|take| !self.tracks[take].muted)
+            .is_some_and(|take| self.take_track_plays(take))
+    }
+
+    /// Whether the take track at `take` plays its takes: unmuted and not recording one (a
+    /// recording take track is silent without its Mute being touched, `recompute_daw_mutes`).
+    fn take_track_plays(&self, take: usize) -> bool {
+        let track = &self.tracks[take];
+        !track.muted && !self.takes.active_takes.contains_key(&track.id)
     }
 
     /// The Input Buses whose IN is roped from Output Bus `output_bus` (the rows an Output Bus
@@ -1207,6 +1314,29 @@ impl SlimphonicApp {
         track_ids: &std::collections::HashMap<u64, u64>,
         warnings: &mut crate::load_safety::LoadWarnings,
     ) {
+        // D19 and D3 on a loaded file: ropes into an Input Bus other than the hardware one, and
+        // a chain on an Output Bus, are dropped with a line.
+        for idx in 0..self.tracks.len() {
+            let (id, name) = (self.tracks[idx].id, self.tracks[idx].name.clone());
+            if self.tracks[idx].is_input_bus() {
+                let cut = self.clear_foreign_inputs(id);
+                if cut > 0 {
+                    warnings.push(foreign_inputs_text(cut, &name));
+                }
+            }
+            if self.tracks[idx].sends_to_hardware()
+                && !self.tracks[idx].track.effects.snapshot().is_empty()
+            {
+                let removed = self.tracks[idx].track.effects.edit(std::mem::take);
+                for slot in &removed {
+                    slot.close_editor();
+                }
+                drop(removed);
+                warnings.push(format!(
+                    "Bus \"{name}\": {OUTPUT_BUS_TAKES_NO_EFFECTS}, its effects were dropped"
+                ));
+            }
+        }
         for &(idx, returns_from, measured_for) in saved {
             self.tracks[idx].latency_measured_for =
                 measured_for.and_then(|id| track_ids.get(&id).copied());
@@ -1226,6 +1356,13 @@ impl SlimphonicApp {
                 Some(from) if !self.returns_into(from).is_empty() => warnings.push(format!(
                     "Bus \"{name}\": its Output Bus already returns to another Input Bus, rope dropped"
                 )),
+                Some(from)
+                    if would_create_cycle(&self.connection_edges(), from, self.tracks[idx].id) =>
+                {
+                    warnings.push(format!(
+                        "Bus \"{name}\": its rope would make a loop through the hardware, dropped"
+                    ))
+                }
                 Some(from) => self.tracks[idx].returns_from = Some(from),
                 None => warnings.push(format!(
                     "Bus \"{name}\": the Output Bus it returns from is missing, rope dropped"
@@ -1334,13 +1471,45 @@ impl SlimphonicApp {
     /// an undo, a load, a deleted Bus).
     pub(crate) fn sync_hardware_buses(&mut self) {
         self.poll_latency_measurement();
+        let appeared_or_gone = self.check_ports_present();
         let now = self.hardware_picture();
-        if now != self.hardware_buses.published
+        if appeared_or_gone
+            || now != self.hardware_buses.published
             || self.returns_picture() != self.hardware_buses.returns
         {
             self.drop_stale_hardware_ropes();
             self.publish_hardware();
         }
+    }
+
+    /// Every couple of seconds: whether each hardware Bus's port is offered now. A Bus whose
+    /// port came or went has its MIDI sender dropped (a new one starts when the port is back,
+    /// and a start that had failed is tried again); `true` when anything changed, so the
+    /// engine's links are made again. The first look only records.
+    fn check_ports_present(&mut self) -> bool {
+        if self.ui_time - self.hardware_buses.presence_at < PORT_LIST_LIFETIME {
+            return false;
+        }
+        self.hardware_buses.presence_at = self.ui_time;
+        self.forget_port_lists();
+        let now: Vec<(u64, bool)> = self
+            .tracks
+            .iter()
+            .filter_map(|t| {
+                let hw = t.hardware().filter(|hw| hw.port.is_some())?;
+                Some((t.id, !self.port_lists(Some(hw)).lacks(hw)))
+            })
+            .collect();
+        let before = std::mem::replace(&mut self.hardware_buses.presence, now.clone());
+        let flipped: Vec<u64> = now
+            .iter()
+            .filter(|entry| before.iter().any(|b| b.0 == entry.0 && b.1 != entry.1))
+            .map(|entry| entry.0)
+            .collect();
+        for id in &flipped {
+            self.hardware_buses.midi_runs.remove(id);
+        }
+        now != before
     }
 
     /// Every hardware Bus with its name and hardware: a rename (an undone one too) republishes,
@@ -1363,14 +1532,7 @@ impl SlimphonicApp {
 
     fn publish_audio_outputs(&mut self) {
         let known = PortLists {
-            audio: self
-                .audio
-                .as_ref()
-                .map(|a| a.outputs())
-                .unwrap_or_default()
-                .into_iter()
-                .map(PortGroup::from)
-                .collect(),
+            audio: self.audio_output_ports(),
             ..Default::default()
         };
         let mut outputs: Vec<ExtraOutput> = Vec::new();
@@ -2380,6 +2542,160 @@ mod tests {
         assert_eq!(
             rig.app.status_message.as_deref(),
             Some("Stop the transport to measure latency")
+        );
+    }
+
+    #[test]
+    fn a_silent_input_ends_the_measurement_in_time() {
+        let mut rig = Loopback::new(Some(100));
+        // The input stops delivering audio altogether (an unplugged device).
+        rig.audio_in = false;
+        rig.measure();
+        assert_eq!(
+            rig.app.status_message.as_deref(),
+            Some("No signal back on loop: Input 1: the input delivered no audio")
+        );
+        assert_eq!(rig.input_bus().latency_measured_for, None);
+        assert_eq!(
+            rig.app.measured_input_bus(),
+            None,
+            "the Input Bus is audible again"
+        );
+    }
+
+    #[test]
+    fn deleting_a_bus_ends_its_measurement() {
+        for delete_output in [true, false] {
+            let mut rig = Loopback::new(Some(100));
+            rig.app
+                .apply_bus_action(rig.input, BusAction::MeasureLatency(rig.input));
+            assert!(rig.app.hardware_buses.measurement.is_some());
+            let gone = if delete_output { rig.out } else { rig.input };
+            let idx = rig.app.tracks.iter().position(|t| t.id == gone).unwrap();
+            rig.app.remove_track(idx);
+            assert!(
+                rig.app.hardware_buses.measurement.is_none(),
+                "deleted output: {delete_output}"
+            );
+            assert_eq!(rig.app.measured_input_bus(), None);
+        }
+    }
+
+    #[test]
+    fn a_kind_change_or_a_load_ends_the_measurement() {
+        let mut rig = Loopback::new(Some(100));
+        rig.app
+            .apply_bus_action(rig.input, BusAction::MeasureLatency(rig.input));
+        rig.app
+            .apply_bus_action(rig.input, BusAction::SetKind(Some(HardwareKind::Output)));
+        assert!(rig.app.hardware_buses.measurement.is_none(), "kind change");
+        let mut rig = Loopback::new(Some(100));
+        rig.app
+            .apply_bus_action(rig.input, BusAction::MeasureLatency(rig.input));
+        rig.app.reset_to_blank_project();
+        assert!(
+            rig.app.hardware_buses.measurement.is_none(),
+            "a project load"
+        );
+    }
+
+    #[test]
+    fn a_measured_result_and_its_pair_are_one_undo_step() {
+        let mut rig = Loopback::new(Some(300));
+        // The base typed by hand already equals what the measurement finds: only the pair it
+        // was measured for changes, and that is a step of its own.
+        rig.app
+            .apply_bus_action(rig.input, BusAction::SetLatencyBase(rig.input, 300));
+        rig.app.app_undo_stack.clear();
+        rig.measure();
+        assert_eq!(rig.input_bus().latency_measured_for, Some(rig.out));
+        assert_eq!(rig.app.app_undo_stack.len(), 1, "one undo step");
+        rig.app.undo();
+        assert_eq!(rig.input_bus().latency_measured_for, None);
+        assert_eq!(rig.input_bus().latency_base_frames, 300);
+        rig.app.redo();
+        assert_eq!(rig.input_bus().latency_measured_for, Some(rig.out));
+    }
+
+    #[test]
+    fn a_port_that_appears_later_is_linked() {
+        let (mut app, driver) = fake_app();
+        let idx = app.add_track(InstrumentKind::Bus);
+        let id = app.tracks[idx].id;
+        // The interface is off when the Bus gets its port.
+        app.apply_bus_action(id, BusAction::SetKind(Some(HardwareKind::Output)));
+        app.apply_bus_action(id, BusAction::SetPort(Some(two_ports())));
+        assert!(driver.extra_outputs().iter().all(|o| o.links.is_empty()));
+        // It comes on; a couple of seconds later the next frame finds it.
+        driver.set_output_devices(vec![OutputDevice {
+            name: "Card".to_string(),
+            ports: vec!["Card:playback_3".to_string(), "Card:playback_4".to_string()],
+        }]);
+        app.ui_time += 0.5;
+        app.sync_hardware_buses();
+        assert!(
+            driver.extra_outputs().iter().all(|o| o.links.is_empty()),
+            "not looked for before the interval is up"
+        );
+        app.ui_time += 3.0;
+        app.sync_hardware_buses();
+        let asked = driver.extra_outputs();
+        assert_eq!(asked[0].links, vec!["Card:playback_3"]);
+        assert_eq!(asked[1].links, vec!["Card:playback_4"]);
+        // And it goes again: unplugged, the links are taken away.
+        driver.set_output_devices(Vec::new());
+        app.ui_time += 3.0;
+        app.sync_hardware_buses();
+        assert!(driver.extra_outputs().iter().all(|o| o.links.is_empty()));
+    }
+
+    #[test]
+    fn the_bus_window_does_not_ask_the_stream_for_its_ports_every_frame() {
+        let (mut app, driver) = fake_app();
+        let idx = app.add_track(InstrumentKind::Bus);
+        let id = app.tracks[idx].id;
+        app.apply_bus_action(id, BusAction::SetKind(Some(HardwareKind::Output)));
+        let _ = app.bus_view(id);
+        driver.set_output_devices(vec![OutputDevice {
+            name: "Card".to_string(),
+            ports: vec!["Card:playback_3".to_string()],
+        }]);
+        assert!(app.bus_view(id).unwrap().lists.audio.is_empty(), "cached");
+        app.ui_time += 3.0;
+        assert_eq!(
+            app.bus_view(id).unwrap().lists.audio.len(),
+            1,
+            "listed again"
+        );
+    }
+
+    #[test]
+    fn a_plain_rope_into_a_bus_that_becomes_an_input_bus_is_cut_in_the_same_undo_step() {
+        let (mut app, bus) = app_with_bus();
+        let source = app.add_track(InstrumentKind::Sample);
+        let source = app.tracks[source].id;
+        assert!(app.connect_route(source, RouteTarget::Track(bus), 100.0));
+        let depth = app.app_undo_stack.len();
+        app.apply_bus_action(bus, BusAction::SetKind(Some(HardwareKind::Input)));
+        assert_eq!(app.app_undo_stack.len(), depth + 1, "one undo step");
+        assert!(
+            !app.tracks.iter().any(|t| t
+                .route_targets
+                .iter()
+                .any(|e| e.target == RouteTarget::Track(bus))),
+            "the IN takes only the hardware rope"
+        );
+        let said = app.status_message.clone().unwrap_or_default();
+        assert!(said.starts_with("1 rope into "), "{said}");
+        assert!(said.ends_with("removed: an Input Bus's IN takes only the hardware rope"));
+        app.undo();
+        assert_eq!(hardware_of(&app, bus), None);
+        assert!(
+            app.tracks.iter().any(|t| t
+                .route_targets
+                .iter()
+                .any(|e| e.target == RouteTarget::Track(bus))),
+            "undo brings the rope back with the kind"
         );
     }
 

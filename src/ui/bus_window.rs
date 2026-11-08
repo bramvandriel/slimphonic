@@ -164,6 +164,49 @@ fn stereo_memory(track_id: u64) -> egui::Id {
     egui::Id::new(("bus_window_stereo", track_id))
 }
 
+/// Whether the Width pills read Stereo: the picked port's own width, else (no port yet) the
+/// pill clicked last, remembered only until a port is picked.
+fn shown_width_is_stereo(ctx: &egui::Context, track_id: u64, hw: &BusHardware) -> bool {
+    let memory = stereo_memory(track_id);
+    match &hw.port {
+        Some(PortPick::Audio { ports, .. }) => {
+            ctx.data_mut(|d| d.remove::<bool>(memory));
+            ports.len() == 2
+        }
+        _ => ctx
+            .data_mut(|d| d.get_temp::<bool>(memory))
+            .unwrap_or(false),
+    }
+}
+
+/// What the latency field and trim knob of the row for Input Bus `input` in Bus `track_id`'s
+/// window keep between frames.
+fn latency_memory_ids(track_id: u64, input: u64) -> (egui::Id, egui::Id) {
+    let salt = ("bus_latency", track_id, input);
+    (
+        egui::Id::new(salt).with("buffer"),
+        egui::Id::new((salt, "trim")),
+    )
+}
+
+/// Forgets everything Bus `track_id`'s window kept in `ctx.data` (typed latency text, a held
+/// trim, the Width pill), for the window closed by any path. `inputs` are the ids of every
+/// track that can have been an Input Bus row.
+pub(crate) fn clear_bus_window_memory(
+    ctx: &egui::Context,
+    track_id: u64,
+    inputs: impl IntoIterator<Item = u64>,
+) {
+    ctx.data_mut(|d| {
+        d.remove::<bool>(stereo_memory(track_id));
+        for input in inputs {
+            let (buffer, trim) = latency_memory_ids(track_id, input);
+            d.remove::<String>(buffer);
+            d.remove::<f32>(trim);
+        }
+    });
+}
+
 /// The window's content: the Bus's hardware, top to bottom Kind, Signal, Port.
 fn bus_window_body(ui: &mut egui::Ui, view: &BusView) -> Option<BusAction> {
     let mut action = None;
@@ -259,6 +302,7 @@ fn latency_row(ui: &mut egui::Ui, view: &BusView, latency: &LatencyRow) -> Optio
     let mut action = None;
     let input = latency.input_bus_id;
     let salt = ("bus_latency", view.track_id, input);
+    let (_, trim_id) = latency_memory_ids(view.track_id, input);
     let width = ui.available_width();
     ui.allocate_ui_with_layout(
         egui::vec2(width, ROW_HEIGHT),
@@ -291,7 +335,6 @@ fn latency_row(ui: &mut egui::Ui, view: &BusView, latency: &LatencyRow) -> Optio
                 action = Some(BusAction::SetLatencyBase(input, frames));
             }
             // Held in memory while dragged, so the whole drag is one undo step at release.
-            let trim_id = egui::Id::new((salt, "trim"));
             let held = ui.data(|d| d.get_temp::<f32>(trim_id));
             let mut trim = held.unwrap_or(latency.trim);
             let response = plain_bipolar_knob_ui(
@@ -367,11 +410,7 @@ fn audio_port_rows(
     action: &mut Option<BusAction>,
 ) {
     let memory = stereo_memory(view.track_id);
-    let picked_stereo = matches!(&hw.port, Some(PortPick::Audio { ports, .. }) if ports.len() == 2);
-    let stereo = ui
-        .ctx()
-        .data_mut(|d| d.get_temp::<bool>(memory))
-        .unwrap_or(picked_stereo);
+    let stereo = shown_width_is_stereo(ui.ctx(), view.track_id, hw);
     row(ui, "Port", |ui| {
         let shown = match &hw.port {
             Some(port) => port_text(port),
@@ -522,12 +561,17 @@ pub(crate) fn draw_bus_window(
 impl SlimphonicApp {
     /// The open Bus window, if any (the one-editor policy keeps it at one).
     pub(crate) fn draw_bus_window(&mut self, ctx: &egui::Context) {
-        let Some(id) = self
+        let open = self
             .tracks
             .iter()
             .find(|t| t.view.show_bus_window)
-            .map(|t| t.id)
-        else {
+            .map(|t| t.id);
+        // Whichever way a window closed (its X, Escape, another editor, a deleted Bus), what it
+        // kept for in-progress edits goes with it.
+        if let Some(closed) = self.hardware_buses.window_closed(open) {
+            clear_bus_window_memory(ctx, closed, self.tracks.iter().map(|t| t.id));
+        }
+        let Some(id) = open else {
             return;
         };
         let Some(view) = self.bus_view(id) else {
@@ -751,5 +795,47 @@ mod tests {
         app.apply_bus_action(out, BusAction::SetLatencyBase(input, (12.5 * rate) as u32));
         let text = body_text(&app.bus_view(input).unwrap());
         assert!(text.contains("12.5 ms"), "{text}");
+    }
+
+    #[test]
+    fn closing_the_window_by_any_path_forgets_its_in_progress_values() {
+        let (mut app, out, input) = rope_app();
+        let ctx = egui::Context::default();
+        let (buffer, trim) = latency_memory_ids(out, input);
+        ctx.data_mut(|d| {
+            d.insert_temp(buffer, "12".to_string());
+            d.insert_temp(trim, 0.4_f32);
+            d.insert_temp(stereo_memory(out), true);
+        });
+        // Open this frame and the one before: nothing to clear.
+        assert_eq!(app.hardware_buses.window_closed(Some(out)), None);
+        assert_eq!(app.hardware_buses.window_closed(Some(out)), None);
+        // Another editor took its place (no Close action involved).
+        let closed = app.hardware_buses.window_closed(None).expect("it closed");
+        clear_bus_window_memory(&ctx, closed, app.tracks.iter().map(|t| t.id));
+        assert_eq!(ctx.data(|d| d.get_temp::<String>(buffer)), None);
+        assert_eq!(ctx.data(|d| d.get_temp::<f32>(trim)), None);
+        assert_eq!(ctx.data(|d| d.get_temp::<bool>(stereo_memory(out))), None);
+        assert_eq!(app.hardware_buses.window_closed(None), None, "once");
+    }
+
+    #[test]
+    fn a_picked_port_decides_the_width_pills_and_clears_the_memory() {
+        let ctx = egui::Context::default();
+        let mut hw = BusHardware::new(HardwareKind::Output);
+        // No port yet: the pill clicked last is remembered.
+        assert!(!shown_width_is_stereo(&ctx, 7, &hw));
+        ctx.data_mut(|d| d.insert_temp(stereo_memory(7), true));
+        assert!(shown_width_is_stereo(&ctx, 7, &hw));
+        // A mono port is picked: the port is the truth, whatever the memory says.
+        hw.port = Some(PortPick::Audio {
+            device: "Card".into(),
+            ports: vec!["Card:playback_1".into()],
+        });
+        assert!(!shown_width_is_stereo(&ctx, 7, &hw));
+        assert_eq!(ctx.data(|d| d.get_temp::<bool>(stereo_memory(7))), None);
+        // Cleared by an undo that removes the port: the stale Stereo does not come back.
+        hw.port = None;
+        assert!(!shown_width_is_stereo(&ctx, 7, &hw));
     }
 }

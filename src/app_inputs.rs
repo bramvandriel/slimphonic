@@ -1284,11 +1284,6 @@ impl SlimphonicApp {
         match TakeWriter::start(capture.clone(), path, channels, sample_rate) {
             Ok(writer) => {
                 self.status_message = Some(format!("Recording {track_name}…"));
-                // A take track records muted: its Bus passes the live input through meanwhile.
-                if let Some(track) = self.tracks.get_mut(track_idx).filter(|t| t.is_take_track()) {
-                    self.takes.muted_before_take.insert(track_id, track.muted);
-                    track.muted = true;
-                }
                 self.takes.active_takes.insert(
                     track_id,
                     ActiveTake {
@@ -1319,11 +1314,6 @@ impl SlimphonicApp {
     /// blocks the GUI. A take stopped while the transport stops ends where
     /// the stop took effect; otherwise at the latest block. Idempotent.
     pub(crate) fn finish_take(&mut self, track_id: u64) {
-        if let Some(muted) = self.takes.muted_before_take.remove(&track_id) {
-            if let Some(track) = self.tracks.iter_mut().find(|t| t.id == track_id) {
-                track.muted = muted;
-            }
-        }
         let transport_stopped = !self.playing;
         let Some(take) = self.takes.active_takes.get_mut(&track_id) else {
             return;

@@ -175,3 +175,104 @@ fn a_rope_to_a_missing_bus_loads_with_a_warning() {
         assert!(msg.contains("rope dropped"), "{msg}");
     });
 }
+
+fn hand_edited(
+    app: &mut SlimphonicApp,
+    dir: &TempDir,
+    edit: impl FnOnce(&mut project::ProjectFile),
+) {
+    app.save.project_dir = Some(dir.0.clone());
+    app.save_project().expect("save");
+    let mut file = project::read(&dir.0).expect("read back");
+    edit(&mut file);
+    project::write(&dir.0, &file).expect("write back");
+}
+
+fn reopened(dir: &TempDir) -> SlimphonicApp {
+    let mut reloaded = SlimphonicApp::new(egui::Context::default(), None, None);
+    reloaded.open_project(dir.0.clone()).expect("opens anyway");
+    reloaded
+}
+
+#[test]
+fn a_rope_that_closes_a_loop_through_the_hardware_loads_dropped() {
+    crate::settings::with_temp_config_home(|| {
+        let dir = TempDir::new("rope_loop");
+        let mut app = roped_pair();
+        let out_id = app.tracks[0].id;
+        hand_edited(&mut app, &dir, |file| {
+            // The Input Bus also routes to the Output Bus it returns from.
+            file.tracks[1].route_targets.push(project::RouteEdgeData {
+                target: project::RouteTargetData::Track { track_id: out_id },
+                gain: 100.0,
+            });
+        });
+        let reloaded = reopened(&dir);
+        assert_eq!(reloaded.tracks[1].returns_from, None, "the rope is dropped");
+        assert_eq!(
+            reloaded.tracks[1].latency_base_frames, 480,
+            "the latency stays"
+        );
+        let msg = reloaded.status_message.clone().unwrap_or_default();
+        assert!(msg.contains("loop through the hardware"), "{msg}");
+    });
+}
+
+#[test]
+fn ropes_into_a_loaded_input_bus_are_dropped_with_a_line() {
+    crate::settings::with_temp_config_home(|| {
+        let dir = TempDir::new("foreign_rope");
+        let mut app = roped_pair();
+        let track = app.add_track(InstrumentKind::Sample);
+        let (track_id, in_id) = (app.tracks[track].id, app.tracks[1].id);
+        hand_edited(&mut app, &dir, |file| {
+            file.tracks[track]
+                .route_targets
+                .push(project::RouteEdgeData {
+                    target: project::RouteTargetData::Track { track_id: in_id },
+                    gain: 100.0,
+                });
+        });
+        let reloaded = reopened(&dir);
+        let loaded = reloaded.tracks.iter().find(|t| t.id == track_id).unwrap();
+        assert!(
+            loaded
+                .route_targets
+                .iter()
+                .all(|e| e.target != RouteTarget::Track(in_id)),
+            "the plain rope into the Input Bus is gone"
+        );
+        let msg = reloaded.status_message.clone().unwrap_or_default();
+        assert!(
+            msg.contains("removed: an Input Bus's IN takes only the hardware rope"),
+            "{msg}"
+        );
+        assert_eq!(reloaded.tracks[1].returns_from, Some(reloaded.tracks[0].id));
+    });
+}
+
+#[test]
+fn an_output_bus_with_effects_loads_without_them_and_says_so() {
+    crate::settings::with_temp_config_home(|| {
+        let dir = TempDir::new("output_effects");
+        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        let bus = app.add_track(InstrumentKind::Bus);
+        app.tracks[bus].name = "Monitors".to_string();
+        let path = crate::plugin_library::bundled_clap("slimphonic_gate", "gate.clap");
+        let info = std::sync::Arc::new(
+            crate::clap_host::plugins_in_file(&path)
+                .expect("the bundled gate scans")
+                .remove(0),
+        );
+        let chain = app.tracks[bus].track.clone();
+        app.add_effect_to_chain(&chain.effects, &crate::AnyPluginInfo::from_arc(info));
+        assert_eq!(chain.effects.snapshot().len(), 1);
+        // A hand-edited file: the kind changed to Output behind the window's back.
+        app.tracks[bus].set_hardware(Some(BusHardware::new(HardwareKind::Output)));
+        let reloaded = saved_and_reloaded(&mut app, &dir);
+        assert!(reloaded.tracks[0].track.effects.snapshot().is_empty());
+        let msg = reloaded.status_message.clone().unwrap_or_default();
+        assert!(msg.contains("Monitors"), "{msg}");
+        assert!(msg.contains("effects were dropped"), "{msg}");
+    });
+}
