@@ -491,14 +491,17 @@ static PARAM_SPECS: [ParamSpec; PARAM_COUNT as usize] = [
     ParamSpec::new("Polyphony", 1.0, MAX_POLYPHONY, DEFAULT_POLYPHONY).stepped(),
     // Attack/Hold/Decay/Release in milliseconds (what the shared knob
     // cluster assumes), converted at the DSP boundary. The maxima (32s,
-    // Hold 4s) are the knob curve's reference ceilings.
-    ParamSpec::new("Attack", 0.0, 32_000.0, 5.0),
+    // Hold 4s) are the knob curve's reference ceilings. The defaults play a
+    // new sample as the Browser does: no fade in (the envelope's 1 ms
+    // minimum), full level, and the shortest Release an exponential fall
+    // plays without a click (`envelope::MIN_EXP_STAGE_SECS`, 10 ms).
+    ParamSpec::new("Attack", 0.0, 32_000.0, 0.0),
     ParamSpec::new("Attack Tension", -1.0, 1.0, 0.0),
     ParamSpec::new("Hold", 0.0, 4_000.0, 0.0),
-    ParamSpec::new("Decay", 0.0, 32_000.0, 50.0),
+    ParamSpec::new("Decay", 0.0, 32_000.0, 2.0),
     ParamSpec::new("Decay Tension", -1.0, 1.0, 0.0),
     ParamSpec::new("Sustain", 0.0, 1.0, 1.0),
-    ParamSpec::new("Release", 0.0, 32_000.0, 50.0),
+    ParamSpec::new("Release", 0.0, 32_000.0, 10.0),
     ParamSpec::new("Release Tension", -1.0, 1.0, 0.0),
     // 0=Off, 1=Forward, 2=PingPong, 3=UntilRelease.
     ParamSpec::new("Loop Mode", 0.0, 3.0, 0.0).stepped(),

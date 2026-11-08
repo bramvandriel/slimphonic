@@ -28,27 +28,27 @@ params 32
   #5 id=5 name="Polyphony" module="" min=1.0 max=128.0 default=64.0 flags=0x21 value=64.0
      text min/default/max: "1" / "64" / "128"
      text_to_value(text(default)) = 64.0
-  #6 id=6 name="Attack" module="" min=0.0 max=32000.0 default=5.0 flags=0x20 value=5.0
-     text min/default/max: "0.0 ms" / "5.0 ms" / "32000.0 ms"
-     text_to_value(text(default)) = 5.0
+  #6 id=6 name="Attack" module="" min=0.0 max=32000.0 default=0.0 flags=0x20 value=0.0
+     text min/default/max: "0.0 ms" / "0.0 ms" / "32000.0 ms"
+     text_to_value(text(default)) = 0.0
   #7 id=7 name="Attack Tension" module="" min=-1.0 max=1.0 default=0.0 flags=0x20 value=0.0
      text min/default/max: "-1.00" / "+0.00" / "+1.00"
      text_to_value(text(default)) = 0.0
   #8 id=8 name="Hold" module="" min=0.0 max=4000.0 default=0.0 flags=0x20 value=0.0
      text min/default/max: "0.0 ms" / "0.0 ms" / "4000.0 ms"
      text_to_value(text(default)) = 0.0
-  #9 id=9 name="Decay" module="" min=0.0 max=32000.0 default=50.0 flags=0x20 value=50.0
-     text min/default/max: "0.0 ms" / "50.0 ms" / "32000.0 ms"
-     text_to_value(text(default)) = 50.0
+  #9 id=9 name="Decay" module="" min=0.0 max=32000.0 default=2.0 flags=0x20 value=2.0
+     text min/default/max: "0.0 ms" / "2.0 ms" / "32000.0 ms"
+     text_to_value(text(default)) = 2.0
   #10 id=10 name="Decay Tension" module="" min=-1.0 max=1.0 default=0.0 flags=0x20 value=0.0
      text min/default/max: "-1.00" / "+0.00" / "+1.00"
      text_to_value(text(default)) = 0.0
   #11 id=11 name="Sustain" module="" min=0.0 max=1.0 default=1.0 flags=0x20 value=1.0
      text min/default/max: "0%" / "100%" / "100%"
      text_to_value(text(default)) = 100.0
-  #12 id=12 name="Release" module="" min=0.0 max=32000.0 default=50.0 flags=0x20 value=50.0
-     text min/default/max: "0.0 ms" / "50.0 ms" / "32000.0 ms"
-     text_to_value(text(default)) = 50.0
+  #12 id=12 name="Release" module="" min=0.0 max=32000.0 default=10.0 flags=0x20 value=10.0
+     text min/default/max: "0.0 ms" / "10.0 ms" / "32000.0 ms"
+     text_to_value(text(default)) = 10.0
   #13 id=13 name="Release Tension" module="" min=-1.0 max=1.0 default=0.0 flags=0x20 value=0.0
      text min/default/max: "-1.00" / "+0.00" / "+1.00"
      text_to_value(text(default)) = 0.0
@@ -108,9 +108,9 @@ params 32
      text_to_value(text(default)) = 0.0
 state_default 268 bytes
     4c504d53050000000000000000004e40000000000000f03f0000000000000000
-    0000000000000000000000000000004000000000000050400000000000001440
-    0000000000000000000000000000000000000000000049400000000000000000
-    000000000000f03f000000000000494000000000000000000000000000000000
+    0000000000000000000000000000004000000000000050400000000000000000
+    0000000000000000000000000000000000000000000000400000000000000000
+    000000000000f03f000000000000244000000000000000000000000000000000
     0000000000000000000000000000f03f00000000000000000000000000000000
     0000000000000000000000000000000000000000000000000000000000000000
     0000000000000000000000000000f03f000000000000f03f0000000000000000
@@ -118,9 +118,9 @@ state_default 268 bytes
     000000000000000000000000
 state_after_first_min_last_max 268 bytes
     4c504d53050000000000000000000000000000000000f03f0000000000000000
-    0000000000000000000000000000004000000000000050400000000000001440
-    0000000000000000000000000000000000000000000049400000000000000000
-    000000000000f03f000000000000494000000000000000000000000000000000
+    0000000000000000000000000000004000000000000050400000000000000000
+    0000000000000000000000000000000000000000000000400000000000000000
+    000000000000f03f000000000000244000000000000000000000000000000000
     0000000000000000000000000000f03f00000000000000000000000000000000
     0000000000000000000000000000000000000000000000000000000000000000
     0000000000000000000000000000f03f000000000000f03f0000000000000000

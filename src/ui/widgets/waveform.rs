@@ -443,6 +443,49 @@ pub(crate) struct EnvelopePoint {
     pub level: f32,
 }
 
+/// How long each stage of `params` lasts as the envelope plays it, in seconds.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct PlayedStages {
+    pub attack: f32,
+    pub hold: f32,
+    pub decay: f32,
+    pub release: f32,
+}
+
+impl PlayedStages {
+    /// From the note-on to where the Release starts (the key held through Decay).
+    pub(crate) fn release_at(&self) -> f32 {
+        self.attack + self.hold + self.decay
+    }
+
+    /// From the note-on to the end of the Release.
+    pub(crate) fn total(&self) -> f32 {
+        self.release_at() + self.release
+    }
+}
+
+/// The stage lengths the drawing and its time span share. A Decay or Release
+/// shorter than an exponential fall's minimum (`MIN_EXP_STAGE_SECS`) still lasts
+/// that minimum, as played, so the curve keeps its shape and is never cut short.
+pub(crate) fn played_stages(params: &resampling::AdsrParams) -> PlayedStages {
+    use resampling::{decay_stage_secs, falling_stage_secs, Fall};
+    let decay = if params.decay_secs > 0.0 {
+        decay_stage_secs(params)
+    } else {
+        0.0
+    };
+    let release = match params.fall {
+        Fall::Linear => params.release_secs.max(0.0),
+        Fall::Exponential => falling_stage_secs(params.release_secs, params.fall),
+    };
+    PlayedStages {
+        attack: params.attack_secs.max(0.0),
+        hold: params.hold_secs.max(0.0),
+        decay,
+        release,
+    }
+}
+
 /// `params` as points across `total_secs`, releasing at
 /// `release_at_secs`, with about `sample_count` points spread over the
 /// stages by duration. Every stage boundary is an exact point and a
@@ -459,25 +502,16 @@ pub(crate) fn envelope_curve_points(
     sample_count: usize,
 ) -> Vec<EnvelopePoint> {
     use resampling::envelope_curve;
-    use resampling::{decay_level, decay_stage_secs, falling_stage_secs, release_factor, Fall};
+    use resampling::{decay_level, release_factor};
     if total_secs <= 0.0 || sample_count < 2 {
         return Vec::new();
     }
-    let attack = params.attack_secs.max(0.0);
-    let hold = params.hold_secs.max(0.0);
-    // The Decay lasts its time whichever way it falls (at least the
-    // minimum, as played).
-    let decay_knob = params.decay_secs.max(0.0);
-    let decay = if decay_knob > 0.0 {
-        decay_stage_secs(&params)
-    } else {
-        0.0
-    };
-    // An exponential fall lasts at least `MIN_EXP_STAGE_SECS`, as played.
-    let release = match params.fall {
-        Fall::Linear => params.release_secs.max(0.0),
-        Fall::Exponential => falling_stage_secs(params.release_secs, params.fall),
-    };
+    let PlayedStages {
+        attack,
+        hold,
+        decay,
+        release,
+    } = played_stages(&params);
     let sustain = params.sustain_level.clamp(0.0, 1.0);
     let release_at = release_at_secs.clamp(0.0, total_secs);
 

@@ -732,18 +732,6 @@ fn envelope_pane(ui: &mut egui::Ui, p: &Panes, height: f32, width: Option<f32>) 
                 }
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = ADSR_KNOB_SPACING;
-                    // Hold's knob and curve over a 1 s range.
-                    if let Some(delay) = p.control("Start Delay") {
-                        labeled_knob_control_sized(
-                            ui,
-                            "Delay",
-                            (salt, "delay"),
-                            delay,
-                            KnobSize::L,
-                            KnobFormat::SecondsFromMs,
-                            SAMPLER_KNOB_WIDTH_FACTOR,
-                        );
-                    }
                     draw_adsr_knob_cluster(
                         ui,
                         p.handle,
@@ -886,7 +874,8 @@ fn parse_note_name(text: &str) -> Option<u8> {
     (0..=127u8).find(|n| crate::midi_clip::note_name_in_key(*n, None).eq_ignore_ascii_case(text))
 }
 
-/// Gain, the big knob, on the floor at the pane's right edge.
+/// Delay (the note's start delay, Hold's knob over 0..1 s) and Gain, the big
+/// knobs, on the floor at the pane's right edge.
 fn output_pane(ui: &mut egui::Ui, p: &Panes, height: f32, width: Option<f32>) -> egui::Rect {
     titled_pane(ui, "Output", height, width, |ui| {
         // The content's own width so far, before the floor row adds to it.
@@ -894,12 +883,29 @@ fn output_pane(ui: &mut egui::Ui, p: &Panes, height: f32, width: Option<f32>) ->
         let inner = width.map(|w| w - super::widgets::pane_horizontal_margins());
         on_floor(ui, p, |ui, salt, p| {
             ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = ADSR_KNOB_SPACING;
                 let Some(gain) = p.control("Output Gain") else {
                     return;
                 };
-                let knob_w = knob_width(ui, "Gain", KnobSize::L);
-                let row = inner.unwrap_or(content_width).max(knob_w);
-                ui.add_space(row - knob_w);
+                let delay = p.control("Start Delay");
+                let gain_w = knob_width(ui, "Gain", KnobSize::L);
+                let knobs_w = match delay {
+                    Some(_) => knob_width(ui, "Delay", KnobSize::L) + ADSR_KNOB_SPACING + gain_w,
+                    None => gain_w,
+                };
+                let row = inner.unwrap_or(content_width).max(knobs_w);
+                ui.add_space(row - knobs_w);
+                if let Some(delay) = delay {
+                    knob(
+                        ui,
+                        "Delay",
+                        (salt, "delay"),
+                        delay,
+                        KnobSize::L,
+                        KnobFormat::SecondsFromMs,
+                        false,
+                    );
+                }
                 knob(
                     ui,
                     "Gain",
@@ -1701,13 +1707,13 @@ fn probe_controls() -> Vec<effects::EffectControl> {
         ("Coarse Tune", -48.0, 48.0, 0.0),
         ("Fine Tune", -100.0, 100.0, 0.0),
         ("Interpolation", 0.0, 2.0, 2.0),
-        ("Attack", 0.0, 32_000.0, 5.0),
+        ("Attack", 0.0, 32_000.0, 0.0),
         ("Attack Tension", -1.0, 1.0, 0.0),
         ("Hold", 0.0, 4_000.0, 0.0),
-        ("Decay", 0.0, 32_000.0, 50.0),
+        ("Decay", 0.0, 32_000.0, 2.0),
         ("Decay Tension", -1.0, 1.0, 0.0),
         ("Sustain", 0.0, 1.0, 1.0),
-        ("Release", 0.0, 32_000.0, 50.0),
+        ("Release", 0.0, 32_000.0, 10.0),
         ("Release Tension", -1.0, 1.0, 0.0),
         ("Loop Mode", 0.0, 3.0, 0.0),
         ("Loop Start", 0.0, 1.0, 0.0),
@@ -1740,20 +1746,25 @@ fn envelope_visible_points(
     visible_secs: f32,
     bucket_count: usize,
 ) -> Vec<super::widgets::EnvelopePoint> {
-    let envelope_total_secs =
-        (params.attack_secs + params.hold_secs + params.decay_secs + params.release_secs)
-            .max(0.001);
-    let release_at = params.attack_secs + params.hold_secs + params.decay_secs;
-    envelope_curve_points(params, envelope_total_secs, release_at, bucket_count)
-        .into_iter()
-        .map(|p| {
-            let abs_secs = p.x * envelope_total_secs;
-            super::widgets::EnvelopePoint {
-                x: (abs_secs - scroll_secs) / visible_secs.max(0.0001),
-                level: p.level,
-            }
-        })
-        .collect()
+    // The stages as played: an exponential Release under its 10 ms minimum
+    // still lasts 10 ms, so the span must too, or the curve is cut short.
+    let stages = super::widgets::played_stages(&params);
+    let envelope_total_secs = stages.total().max(0.001);
+    envelope_curve_points(
+        params,
+        envelope_total_secs,
+        stages.release_at(),
+        bucket_count,
+    )
+    .into_iter()
+    .map(|p| {
+        let abs_secs = p.x * envelope_total_secs;
+        super::widgets::EnvelopePoint {
+            x: (abs_secs - scroll_secs) / visible_secs.max(0.0001),
+            level: p.level,
+        }
+    })
+    .collect()
 }
 
 /// The live AHDSR control values as `resampling::AdsrParams`, ms
@@ -2248,6 +2259,7 @@ mod panel_tests {
         let hold = bottom("Hold", KnobSize::L);
         for (label, size) in [
             ("Gain", KnobSize::L),
+            ("Delay", KnobSize::L),
             ("Coarse", KnobSize::M),
             ("Fine", KnobSize::M),
         ] {
@@ -2554,17 +2566,19 @@ mod panel_tests {
         assert_ne!(h.get("Hold"), 0.0, "live again");
     }
 
-    /// The Envelope pane has the Lin | Exp pills (Exp lit by default) and a
-    /// Delay knob before Attack that drags like Hold.
+    /// The Envelope pane has the Lin | Exp pills (Exp lit by default); the
+    /// Delay knob, which drags like Hold, sits in Output left of Gain.
     #[test]
-    fn the_envelope_has_curve_pills_and_a_delay_knob() {
+    fn the_envelope_has_curve_pills_and_output_has_a_delay_knob() {
         let mut h = Harness::new();
         let shapes = h.shapes();
         let (lin, exp) = (text(&shapes, "Lin"), text(&shapes, "Exp"));
         let delay = text(&shapes, "Delay");
+        let output = plates(&shapes)[2];
+        assert!(output.contains(delay.center()), "Delay is in Output");
         assert!(
-            delay.center().x < text(&shapes, "Attack").center().x,
-            "Delay comes first"
+            delay.center().x < text(&shapes, "Gain").center().x,
+            "left of Gain"
         );
         assert!(lin.center().x < exp.center().x);
         assert_eq!(h.get("Envelope Curve"), 1.0, "Exp by default");
@@ -2998,6 +3012,26 @@ mod envelope_visible_points_tests {
             "a 6s envelope in a 0.2s window should run well past x=1.0, got x={}",
             points.last().unwrap().x
         );
+    }
+
+    /// An exponential Release set under its 10 ms minimum plays 10 ms: the
+    /// curve keeps that shape and reaches silence, never cut off early.
+    #[test]
+    fn a_release_under_the_exponential_minimum_is_drawn_whole() {
+        let mut short = params_with(0.0, 0.0, 0.002, 1.0, 0.002);
+        short.fall = resampling::Fall::Exponential;
+        let mut floor = short;
+        floor.release_secs = 0.01;
+        let a = envelope_visible_points(short, 0.0, 0.1, 200);
+        let b = envelope_visible_points(floor, 0.0, 0.1, 200);
+        assert_eq!(a.len(), b.len());
+        for (p, q) in a.iter().zip(&b) {
+            assert!((p.x - q.x).abs() < 1e-6 && (p.level - q.level).abs() < 1e-6);
+        }
+        let last = a.last().unwrap();
+        assert!(last.level < 1e-3, "ends in silence: {}", last.level);
+        // The 2 ms Decay and Release each last their 10 ms minimum.
+        assert!((last.x - 0.2).abs() < 1e-3, "after 20 ms: x={}", last.x);
     }
 
     #[test]
