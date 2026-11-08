@@ -26,7 +26,7 @@ fn save_as_keeps_the_open_project_and_reloads_it_intact() {
         app.save_project_as(dir.clone()).expect("save as");
         assert_eq!(app.tracks.len(), track_count, "nothing may be cleared");
         assert_eq!(app.midi_library.len(), 1);
-        assert_eq!(app.save.home.dir(), Some(dir.as_path()));
+        assert_eq!(app.save.home.saved(), Some(dir.as_path()));
         assert!(is_project_dir(&dir));
 
         let mut reopened = SlimphonicApp::new(egui::Context::default(), None, None);
@@ -564,5 +564,139 @@ fn save_as_refuses_a_folder_holding_another_project_but_resaves_its_own() {
             .expect("re-saving its own folder");
         std::fs::remove_dir_all(&other).ok();
         std::fs::remove_dir_all(&own).ok();
+    });
+}
+
+/// Saves the project into its hidden folder as the continuous save will: the home is the
+/// user's for the write, then the hidden one again.
+fn write_into_hidden_folder(app: &mut SlimphonicApp) -> PathBuf {
+    let hidden = app.save.home.dir().to_path_buf();
+    app.save.home = crate::app_state::ProjectHome::Saved(hidden.clone());
+    app.save_project().expect("write");
+    app.save.home = crate::app_state::ProjectHome::Unsaved(hidden.clone());
+    hidden
+}
+
+#[test]
+fn save_as_moves_the_unsaved_folder_and_leaves_none_behind() {
+    crate::settings::with_temp_config_home(|| {
+        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        let samples = app.add_track(InstrumentKind::Sample);
+        let hidden = app.save.home.dir().to_path_buf();
+        std::fs::create_dir_all(hidden.join("samples")).unwrap();
+        let take = hidden.join("samples").join("take.wav");
+        std::fs::copy(
+            crate::app_samples::sample_clip_instance_tests::temp_wav("hidden_take", 44100, 4410),
+            &take,
+        )
+        .unwrap();
+        app.create_sample_instance(samples, &take, 0.0);
+
+        let dir = empty_dir("hidden_moves");
+        app.save_project_as(dir.clone()).expect("save as");
+        assert!(!hidden.exists(), "the hidden folder is deleted");
+        assert!(dir.join("samples").join("take.wav").is_file());
+        assert!(app.sample_library.iter().all(|c| c.path.starts_with(&dir)));
+        std::fs::remove_dir_all(&dir).ok();
+    });
+}
+
+#[test]
+fn a_failed_save_as_keeps_the_hidden_folder() {
+    crate::settings::with_temp_config_home(|| {
+        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        app.add_track(InstrumentKind::Bus);
+        let hidden = write_into_hidden_folder(&mut app);
+        let dir = empty_dir("hidden_fails");
+        std::fs::write(dir.join("occupied"), "x").unwrap();
+        assert!(app.save_project_as(dir.clone()).is_err());
+        assert!(app.save.home.is_unsaved() && hidden.is_dir());
+        std::fs::remove_dir_all(&dir).ok();
+        app.discard_unsaved_home();
+    });
+}
+
+#[test]
+fn an_unsaved_folder_opens_as_a_project() {
+    crate::settings::with_temp_config_home(|| {
+        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        app.add_track(InstrumentKind::Bus);
+        let hidden = write_into_hidden_folder(&mut app);
+
+        let mut reopened = SlimphonicApp::new(egui::Context::default(), None, None);
+        reopened.open_project(hidden.clone()).expect("open");
+        assert_eq!(reopened.tracks.len(), 1);
+        app.discard_unsaved_home();
+    });
+}
+
+#[test]
+fn discard_deletes_the_unsaved_folder() {
+    crate::settings::with_temp_config_home(|| {
+        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        app.add_track(InstrumentKind::Bus);
+        let hidden = write_into_hidden_folder(&mut app);
+        app.discard_unsaved_home();
+        assert!(!hidden.exists());
+
+        let own = empty_dir("discard_saved");
+        app.save_project_as(own.clone()).expect("save as");
+        app.discard_unsaved_home();
+        assert!(is_project_dir(&own), "a saved project is never discarded");
+        std::fs::remove_dir_all(&own).ok();
+    });
+}
+
+#[test]
+fn orphaned_unsaved_folders_are_listed_in_recent_and_old_ones_pruned() {
+    crate::settings::with_temp_config_home(|| {
+        // First: starting the app prunes.
+        let app = SlimphonicApp::new(egui::Context::default(), None, None);
+        let root = crate::settings::unsaved_root().unwrap();
+        let make = |name: &str, age_days: u64| {
+            let dir = root.join(name);
+            std::fs::create_dir_all(&dir).unwrap();
+            let file = std::fs::File::create(dir.join("project.json")).unwrap();
+            let age = std::time::Duration::from_secs(age_days * 86_400);
+            file.set_modified(std::time::SystemTime::now() - age)
+                .unwrap();
+            dir
+        };
+        let fresh = make("20261108-140309-111", 1);
+        let old = make("20261001-090000-222", 31);
+        let empty_old = root.join("20260901-090000-333");
+        std::fs::create_dir_all(&empty_old).unwrap();
+        let age = std::time::SystemTime::now() - std::time::Duration::from_secs(31 * 86_400);
+        std::fs::File::open(&empty_old)
+            .unwrap()
+            .set_modified(age)
+            .unwrap();
+        let own = app.save.home.dir().to_path_buf();
+        std::fs::create_dir_all(&own).unwrap();
+        std::fs::write(own.join("project.json"), "{}").unwrap();
+
+        let listed = crate::settings::load_recent_projects(Some(&own));
+        let names: Vec<_> = listed.iter().map(|p| p.name.as_str()).collect();
+        assert_eq!(
+            names,
+            ["Unsaved 2026-11-08 14:03", "Unsaved 2026-10-01 09:00"],
+            "own folder left out, newest first"
+        );
+        assert_eq!(listed[0].path, fresh);
+
+        assert_eq!(crate::settings::prune_old_unsaved_projects(), 2);
+        assert!(fresh.is_dir() && !old.exists() && !empty_old.exists());
+        app.discard_unsaved_home();
+    });
+}
+
+#[test]
+fn a_blank_session_creates_no_folder() {
+    crate::settings::with_temp_config_home(|| {
+        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        app.add_track(InstrumentKind::Bus);
+        app.reset_to_blank_project();
+        assert!(!app.save.home.dir().exists());
+        assert!(!crate::settings::unsaved_root().unwrap().exists());
     });
 }

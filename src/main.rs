@@ -1501,8 +1501,14 @@ impl SlimphonicApp {
         let plugin_scan = web_catalog.scan_plugins();
         let (available_plugins, unloadable_plugins) = (plugin_scan.plugins, plugin_scan.unloadable);
         let adopted_notice = web_catalog.set_scanned(&available_plugins);
+        let pruned = settings::prune_old_unsaved_projects();
+        let pruned_notice =
+            (pruned > 0).then(|| format!("Removed {pruned} unsaved projects older than 30 days"));
+        let save = app_state::SaveState::new();
+        let frozen_scratch = save.home.dir().join("frozen");
         let start_up_message = [
             adopted_notice,
+            pruned_notice,
             settings_warnings.into_status_message("Settings file"),
             web_warnings.into_status_message("Web catalogue"),
             web_catalog.quarantine_notice(),
@@ -1607,11 +1613,11 @@ impl SlimphonicApp {
             app_undo_group_depth: 0,
             plugin_change_open: false,
             duplicating_instance: None,
-            save: app_state::SaveState::new(),
+            save,
             folder_picker: None,
             missing_dialogs: Default::default(),
             export_dialog: None,
-            freeze: app_freeze::FreezeState::new(),
+            freeze: app_freeze::FreezeState::new(frozen_scratch),
             clip_audio: Default::default(),
             bake: app_bake::BakeState::default(),
             renames: app_state::Renames::new(),
@@ -1986,27 +1992,20 @@ impl eframe::App for SlimphonicApp {
 
         // Unsaved-changes indicator + window title, re-fingerprinted a few
         // times a second (it hashes every plugin's state).
-        if self.save.home.is_unsaved() {
-            self.save.dirty = false;
+        // A blank session starts clean: its first pass is the baseline edits are measured from.
+        if self.save.saved_state.is_none() {
+            self.mark_saved();
         }
-        // A frozen track's sources are checked in the same pass, saved or not.
-        if self.ui_time - self.save.last_dirty_check >= DIRTY_CHECK_INTERVAL_SECS
-            && (!self.save.home.is_unsaved() || self.tracks.iter().any(|t| t.is_frozen()))
-        {
+        if self.ui_time - self.save.last_dirty_check >= DIRTY_CHECK_INTERVAL_SECS {
             self.save.last_dirty_check = self.ui_time;
-            if !self.save.home.is_unsaved() {
-                self.save.dirty = self.differs_from_saved();
-            }
+            self.save.dirty = self.differs_from_saved();
             self.check_frozen_stale(self.change_key());
         }
-        let title = match self.save.home.dir() {
-            Some(_) => format!(
-                "Slimphonic - {}{}",
-                self.project_name,
-                if self.save.dirty { " *" } else { "" }
-            ),
-            None => "Slimphonic".to_string(),
-        };
+        let title = format!(
+            "Slimphonic - {}{}",
+            self.project_name,
+            if self.save.dirty { " *" } else { "" }
+        );
         if title != self.save.sent_window_title {
             ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
             self.save.sent_window_title = title;

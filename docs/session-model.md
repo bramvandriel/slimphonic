@@ -334,6 +334,15 @@ S.MainRsRefactor.md`, a pure file move with no behavior change):
   File > New (`file_new`) names no folder: with unsaved work it asks Save / Don't save /
   Cancel (`draw_new_project_question`), then `reset_to_blank_project` returns to what a
   fresh app has (`home` `Unsaved`, so the first Save goes through Save As).
+  A never-saved project has a hidden folder, `settings::unsaved_root()/<yyyymmdd-hhmmss>-<pid>`
+  (`dirs::state_dir`, `slimphonic/unsaved`): chosen at start and by New, created by the first
+  write into it (takes and bakes in `samples/`, frozen files in `frozen/`), so a blank app
+  leaves nothing. Save As moves everything in and deletes it; "Quit without saving" and New's
+  "Don't save" delete it (`discard_unsaved_home`); a crash leaves it, and Open Recent lists
+  every such folder holding a `project.json` as "Unsaved <date time>" after the saved ones
+  (never remembered as a saved recent); `SlimphonicApp::new` removes those older than 30 days.
+  `ProjectHome::saved()` is the user's folder (Export, Samples tab, Open/Save As start), `dir()`
+  either. The title and the `*` work for an unsaved project as for a saved one.
   New and Open leave the transport stopped at the loaded range's
   start, else 0. `push_song_loop` pushes `song_loop.engine_range()`, or
   clip play's mapped span while it runs (then also the engine's

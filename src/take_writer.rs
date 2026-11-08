@@ -477,6 +477,18 @@ pub(crate) fn format_date(unix_secs: u64) -> String {
     format!("{y:04}-{mo:02}-{d:02}")
 }
 
+/// "2026-11-08 14:03:09" (UTC), for names that must sort and stay unique within a day.
+pub(crate) fn format_date_time(unix_secs: u64) -> String {
+    let secs = unix_secs % 86_400;
+    format!(
+        "{} {:02}:{:02}:{:02}",
+        format_date(unix_secs),
+        secs / 3600,
+        secs % 3600 / 60,
+        secs % 60
+    )
+}
+
 /// Days since the Unix epoch to a proleptic-Gregorian (year, month,
 /// day). Howard Hinnant's `civil_from_days`:
 /// <http://howardhinnant.github.io/date_algorithms.html#civil_from_days>

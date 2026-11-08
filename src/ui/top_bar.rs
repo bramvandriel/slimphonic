@@ -624,7 +624,7 @@ impl SlimphonicApp {
     }
 
     pub(crate) fn file_open(&mut self) {
-        self.folder_picker = Some(FolderPicker::new(PickerMode::Open, self.save.home.dir()));
+        self.folder_picker = Some(FolderPicker::new(PickerMode::Open, self.save.home.saved()));
     }
 
     /// Save; a never-saved project chooses where first, then saves.
@@ -640,7 +640,10 @@ impl SlimphonicApp {
     }
 
     pub(crate) fn file_save_as(&mut self) {
-        self.folder_picker = Some(FolderPicker::new(PickerMode::SaveAs, self.save.home.dir()));
+        self.folder_picker = Some(FolderPicker::new(
+            PickerMode::SaveAs,
+            self.save.home.saved(),
+        ));
     }
 
     /// The "File" dropdown: New/Open/Save/Export (a placeholder), then
@@ -705,7 +708,7 @@ impl SlimphonicApp {
 
             ui.separator();
 
-            let recent = crate::settings::load_recent_projects();
+            let recent = crate::settings::load_recent_projects(Some(self.save.home.dir()));
             if recent.is_empty() {
                 ui.weak("No recent projects");
             } else {
@@ -1961,7 +1964,7 @@ impl SlimphonicApp {
     /// Whether closing now would lose work: a saved project with changes
     /// since its last save, or a never-saved session holding anything.
     pub(crate) fn has_unsaved_work(&self) -> bool {
-        match self.save.home.dir() {
+        match self.save.home.saved() {
             Some(_) => self.differs_from_saved(),
             None => !self.tracks.is_empty() || !self.midi_library.is_empty(),
         }
@@ -2073,7 +2076,7 @@ impl SlimphonicApp {
         if !self.dialogs.quit_dialog_open {
             return;
         }
-        let message = match self.save.home.dir() {
+        let message = match self.save.home.saved() {
             Some(_) => format!(
                 "\"{}\" has unsaved changes. Quit anyway?",
                 self.project_name
@@ -2100,7 +2103,10 @@ impl SlimphonicApp {
                 self.status_message =
                     Some("Choose where to save the project, then quit again.".to_string());
             }
-            1 => self.quit_now(ctx),
+            1 => {
+                self.discard_unsaved_home();
+                self.quit_now(ctx);
+            }
             _ => {}
         }
     }
@@ -2112,7 +2118,7 @@ impl SlimphonicApp {
         if !self.dialogs.new_project_dialog_open {
             return;
         }
-        let message = match self.save.home.dir() {
+        let message = match self.save.home.saved() {
             Some(_) => format!(
                 "\"{}\" has unsaved changes. Start a new project anyway?",
                 self.project_name
@@ -2144,7 +2150,10 @@ impl SlimphonicApp {
                 self.status_message =
                     Some("Choose where to save the project; the new project starts after.".into());
             }
-            1 => self.start_blank_project(),
+            1 => {
+                self.discard_unsaved_home();
+                self.start_blank_project();
+            }
             _ => {}
         }
     }

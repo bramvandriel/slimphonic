@@ -589,7 +589,7 @@ impl SlimphonicApp {
     /// Refuses a folder that has anything in it (unless it is this project's own), so a
     /// Save As can never overwrite or mix with another project. `Ok` as for `save_project`.
     pub(crate) fn save_project_as(&mut self, dir: PathBuf) -> Result<Option<String>, String> {
-        let is_current = self.save.home.dir() == Some(dir.as_path());
+        let is_current = self.save.home.saved() == Some(dir.as_path());
         if !is_current && std::fs::read_dir(&dir).is_ok_and(|mut entries| entries.next().is_some())
         {
             return Err(format!(
@@ -604,8 +604,32 @@ impl SlimphonicApp {
         if !is_current {
             self.save.written.clear();
         }
-        self.save.home = crate::app_state::ProjectHome::Saved(dir);
-        self.save_project()
+        let hidden = match &self.save.home {
+            crate::app_state::ProjectHome::Unsaved(old) => Some(old.clone()),
+            crate::app_state::ProjectHome::Saved(_) => None,
+        };
+        // A failed save leaves the home it had: the hidden folder still holds the files.
+        let previous = std::mem::replace(
+            &mut self.save.home,
+            crate::app_state::ProjectHome::Saved(dir),
+        );
+        let result = self.save_project();
+        match (&result, hidden) {
+            // Everything was copied or moved in by the save.
+            (Ok(_), Some(old)) => {
+                let _ = std::fs::remove_dir_all(old);
+            }
+            (Err(_), _) => self.save.home = previous,
+            _ => {}
+        }
+        result
+    }
+
+    /// Deletes an unsaved project's hidden folder: the user chose not to keep it.
+    pub(crate) fn discard_unsaved_home(&self) {
+        if let crate::app_state::ProjectHome::Unsaved(dir) = &self.save.home {
+            let _ = std::fs::remove_dir_all(dir);
+        }
     }
 
     /// Drops the open project's tracks, Master chain, MIDI, sample and automation libraries and
@@ -670,7 +694,8 @@ impl SlimphonicApp {
         self.app_undo_stack.clear();
         self.app_redo_stack.clear();
         self.project_name = "Untitled Project".to_string();
-        self.save.home = crate::app_state::ProjectHome::Unsaved;
+        self.save.home = crate::app_state::ProjectHome::new_unsaved();
+        self.freeze.set_scratch(self.save.home.dir().join("frozen"));
         self.save.saved_state = None;
         self.save.dirty = false;
         self.tempo_bpm = 120.0;
@@ -715,7 +740,7 @@ impl SlimphonicApp {
 
         self.clear_previous_project();
         let tracked = self.save.parked_samples.len();
-        let old_dir = self.save.home.dir().map(std::path::Path::to_path_buf);
+        let old_dir = self.save.home.saved().map(std::path::Path::to_path_buf);
         let purged = self.purge_parked_samples();
         // A crash left these behind: nothing can undo them any more.
         let leftover_cleaned = if old_dir.as_deref() == Some(dir.as_path()) {
@@ -1952,7 +1977,7 @@ impl SlimphonicApp {
     /// plugin's state names are copied in too (`plugin_files`). `Ok(Some)`:
     /// saved, with what could not be copied (a missing file keeps its path).
     pub(crate) fn save_project(&mut self) -> Result<Option<String>, String> {
-        let Some(dir) = self.save.home.dir().map(std::path::Path::to_path_buf) else {
+        let Some(dir) = self.save.home.saved().map(std::path::Path::to_path_buf) else {
             return Err("No project folder selected yet.".to_string());
         };
         let files = ProjectFiles::saving(&dir, std::mem::take(&mut self.plugin_file_copies));
@@ -2436,7 +2461,7 @@ impl SlimphonicApp {
     /// Moves every file under `samples/` no track, library clip or plugin state
     /// references into `samples/.cleaned/`, as one undo step. Returns the count.
     pub(crate) fn cleanup_unused_samples(&mut self) -> usize {
-        let Some(dir) = self.save.home.dir().map(std::path::Path::to_path_buf) else {
+        let Some(dir) = self.save.home.saved().map(std::path::Path::to_path_buf) else {
             return 0;
         };
         let mut keep = std::collections::HashSet::new();
@@ -2532,7 +2557,7 @@ impl SlimphonicApp {
             .drain(..)
             .filter_map(|p| Some(p.parked.parent()?.parent()?.parent()?.to_path_buf()))
             .collect();
-        dirs.extend(self.save.home.dir().map(std::path::Path::to_path_buf));
+        dirs.extend(self.save.home.saved().map(std::path::Path::to_path_buf));
         dirs.sort();
         dirs.dedup();
         dirs.iter()
@@ -2610,7 +2635,12 @@ impl SlimphonicApp {
         if self.sample_libraries.iter().any(|l| l.root == old_dir) {
             return Err("Rename a library from its heading instead.".to_string());
         }
-        if self.save.home.dir().is_some_and(|p| p.starts_with(old_dir)) {
+        if self
+            .save
+            .home
+            .saved()
+            .is_some_and(|p| p.starts_with(old_dir))
+        {
             return Err("That folder holds the open project.".to_string());
         }
         let Some(parent) = old_dir.parent() else {

@@ -923,7 +923,7 @@ impl SlimphonicApp {
             bar_beats: self.bar_beats(),
             project_rate: self.audio.as_ref().map_or(48_000, |a| a.sample_rate),
             project_name: self.project_name.clone(),
-            project_dir: self.save.home.dir().map(std::path::Path::to_path_buf),
+            project_dir: self.save.home.saved().map(std::path::Path::to_path_buf),
             blocked: self.export_blocked_reason(),
             stems: self.stem_picks(),
             live_hardware: !self.live_input_buses().is_empty(),

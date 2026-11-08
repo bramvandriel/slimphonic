@@ -637,6 +637,114 @@ pub(crate) fn settings_dir() -> Option<PathBuf> {
     dirs::config_dir().map(|dir| dir.join("slimphonic"))
 }
 
+/// Where the app keeps state that is not configuration: the hidden folders of projects never
+/// saved. Under the same test redirect as `settings_dir()`.
+pub(crate) fn state_dir() -> Option<PathBuf> {
+    #[cfg(test)]
+    {
+        // Only the thread that holds the redirect: another test's redirect is deleted when
+        // that test ends, which would pull a folder out from under this one.
+        let base = if IN_TEMP_CONFIG_HOME.get() {
+            settings_dir()?
+        } else {
+            unredirected_test_settings_dir()
+        };
+        return Some(base.parent()?.join("slimphonic-state"));
+    }
+    #[allow(unreachable_code)]
+    dirs::state_dir()
+        .or_else(dirs::data_local_dir)
+        .map(|dir| dir.join("slimphonic"))
+}
+
+/// The folder holding one hidden folder per never-saved project.
+pub(crate) fn unsaved_root() -> Option<PathBuf> {
+    state_dir().map(|dir| dir.join("unsaved"))
+}
+
+/// An unsaved project's folder name: the UTC start time and the process id (with a counter after the first
+/// folder of a process), so two sessions never share one.
+pub(crate) fn unsaved_folder_name(unix_secs: u64, session: &str) -> String {
+    let stamp = crate::take_writer::format_date_time(unix_secs);
+    let digits: String = stamp.chars().filter(char::is_ascii_digit).collect();
+    format!("{}-{}-{session}", &digits[..8], &digits[8..])
+}
+
+/// "Unsaved 2026-11-08 14:03" for a folder named by `unsaved_folder_name`.
+fn unsaved_label(folder_name: &str) -> String {
+    let mut parts = folder_name.split('-');
+    let (date, time) = (parts.next().unwrap_or(""), parts.next().unwrap_or(""));
+    if date.len() == 8 && time.len() >= 4 {
+        format!(
+            "Unsaved {}-{}-{} {}:{}",
+            &date[..4],
+            &date[4..6],
+            &date[6..],
+            &time[..2],
+            &time[2..4]
+        )
+    } else {
+        format!("Unsaved {folder_name}")
+    }
+}
+
+/// The unsaved folders under the root that hold a `project.json`, other than `current`.
+fn orphaned_unsaved_projects(current: Option<&Path>) -> Vec<RecentProject> {
+    let Some(root) = unsaved_root() else {
+        return Vec::new();
+    };
+    let mut found: Vec<RecentProject> = std::fs::read_dir(root)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|entry| {
+            let path = entry.path();
+            let saved = std::fs::metadata(path.join("project.json"))
+                .and_then(|m| m.modified())
+                .ok()?;
+            (Some(path.as_path()) != current).then(|| RecentProject {
+                name: unsaved_label(&entry.file_name().to_string_lossy()),
+                path,
+                last_saved: Some(saved),
+            })
+        })
+        .collect();
+    found.sort_by_key(|p| std::cmp::Reverse(p.last_saved));
+    found
+}
+
+/// How long an orphaned unsaved project is kept.
+const UNSAVED_KEEP_DAYS: u64 = 30;
+
+/// Removes the unsaved folders whose `project.json` (or the folder itself, when there is
+/// none) is older than 30 days; returns how many.
+pub(crate) fn prune_old_unsaved_projects() -> usize {
+    let Some(root) = unsaved_root() else {
+        return 0;
+    };
+    let limit = std::time::Duration::from_secs(UNSAVED_KEEP_DAYS * 86_400);
+    let mut removed = 0;
+    for entry in std::fs::read_dir(root).into_iter().flatten().flatten() {
+        let path = entry.path();
+        let modified = std::fs::metadata(path.join("project.json"))
+            .or_else(|_| std::fs::metadata(&path))
+            .and_then(|m| m.modified());
+        let old = modified
+            .ok()
+            .and_then(|m| m.elapsed().ok())
+            .is_some_and(|age| age > limit);
+        if old && std::fs::remove_dir_all(&path).is_ok() {
+            removed += 1;
+        }
+    }
+    removed
+}
+
+#[cfg(test)]
+thread_local! {
+    static IN_TEMP_CONFIG_HOME: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 /// Where a test's settings go when it did not redirect them (`with_temp_config_home`).
 #[cfg(test)]
 fn unredirected_test_settings_dir() -> PathBuf {
@@ -1161,7 +1269,7 @@ fn keyboard_scale_from_id(id: &str) -> Option<crate::computer_keyboard::Keyboard
 
 /// The "Recent" list, newest first; renamed or deleted projects still
 /// appear.
-pub(crate) fn load_recent_projects() -> Vec<RecentProject> {
+pub(crate) fn load_recent_projects(current_unsaved: Option<&Path>) -> Vec<RecentProject> {
     let mapped = read_settings_or_default()
         .recent_projects
         .into_iter()
@@ -1181,13 +1289,22 @@ pub(crate) fn load_recent_projects() -> Vec<RecentProject> {
             }
         })
         .collect();
-    sort_recent_by_last_saved(mapped)
+    let mut recent = sort_recent_by_last_saved(mapped);
+    // After the saved ones: what a crash or a closed window left, never this session's own.
+    recent.extend(orphaned_unsaved_projects(current_unsaved));
+    recent
 }
 
 /// Moves `dir` to the front of the "Recent" list (canonicalized,
 /// deduped, capped).
 pub(crate) fn remember_recent_project(dir: &Path) -> Result<(), String> {
     let canonical = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+    // A hidden unsaved folder is listed by `load_recent_projects` itself, never remembered.
+    if unsaved_root()
+        .is_some_and(|root| canonical.starts_with(std::fs::canonicalize(&root).unwrap_or(root)))
+    {
+        return Ok(());
+    }
     let Some(mut file) = read_settings_for_update(WriteKind::Automatic) else {
         return Ok(());
     };
@@ -1227,7 +1344,9 @@ pub(crate) fn with_temp_config_home<T>(f: impl FnOnce() -> T) -> T {
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .replace(dir.clone());
+    IN_TEMP_CONFIG_HOME.set(true);
     let result = f();
+    IN_TEMP_CONFIG_HOME.set(false);
     *slot.lock().unwrap_or_else(|e| e.into_inner()) = prev;
     std::fs::remove_dir_all(&dir).ok();
     result
@@ -1705,7 +1824,7 @@ mod tests {
     #[test]
     fn missing_recent_projects_loads_as_empty() {
         with_temp_config_home(|| {
-            assert!(load_recent_projects().is_empty());
+            assert!(load_recent_projects(None).is_empty());
         });
     }
 
@@ -1714,7 +1833,7 @@ mod tests {
         with_temp_config_home(|| {
             let dir = temp_project_dir("solo");
             remember_recent_project(&dir).expect("remember should succeed");
-            let loaded = load_recent_projects();
+            let loaded = load_recent_projects(None);
             assert_eq!(loaded.len(), 1);
             assert_eq!(loaded[0].path, std::fs::canonicalize(&dir).unwrap());
             assert!(loaded[0].last_saved.is_some());
@@ -1754,10 +1873,30 @@ mod tests {
             for dir in &dirs {
                 remember_recent_project(dir).expect("remember should succeed");
             }
-            assert_eq!(load_recent_projects().len(), RECENT_PROJECTS_MAX);
+            assert_eq!(load_recent_projects(None).len(), RECENT_PROJECTS_MAX);
             for dir in &dirs {
                 std::fs::remove_dir_all(dir).ok();
             }
+        });
+    }
+
+    #[test]
+    fn state_dir_follows_the_test_redirect_and_the_unsaved_root_sits_in_it() {
+        with_temp_config_home(|| {
+            let state = state_dir().unwrap();
+            assert!(state.ends_with("slimphonic-state"));
+            assert!(state.starts_with(std::env::temp_dir()));
+            assert_eq!(unsaved_root(), Some(state.join("unsaved")));
+        });
+    }
+
+    #[test]
+    fn a_hidden_unsaved_folder_is_never_remembered() {
+        with_temp_config_home(|| {
+            let hidden = unsaved_root().unwrap().join("20261108-140309-1");
+            std::fs::create_dir_all(&hidden).unwrap();
+            remember_recent_project(&hidden).unwrap();
+            assert!(read_settings_or_default().recent_projects.is_empty());
         });
     }
 
@@ -1768,7 +1907,7 @@ mod tests {
             remember_recent_project(&dir).expect("remember should succeed");
             std::fs::remove_dir_all(&dir).unwrap();
 
-            let loaded = load_recent_projects();
+            let loaded = load_recent_projects(None);
             assert_eq!(
                 loaded.len(),
                 1,

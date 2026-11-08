@@ -152,13 +152,10 @@ fn joined(names: &[String]) -> String {
 
 impl SlimphonicApp {
     /// Where a bake's file goes: where takes go (`app_inputs.rs`), the
-    /// project's `samples/`, or the temp dir for an unsaved project (a save
+    /// project's `samples/`, in the hidden folder of an unsaved project (a save
     /// copies it in).
     fn bake_dir(&self) -> PathBuf {
-        match self.save.home.dir() {
-            Some(p) => p.join("samples"),
-            None => std::env::temp_dir(),
-        }
+        self.save.home.dir().join("samples")
     }
 
     /// The owners of the plugins a bake of track `id` at `tap` unloads.

@@ -17,7 +17,6 @@ use std::collections::hash_map::DefaultHasher;
 use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 use eframe::egui;
@@ -211,7 +210,8 @@ pub(crate) struct FreezeState {
     /// Files decoded so far (tests: undo and redo must not add to it).
     decodes: usize,
     published: HashMap<u64, Published>,
-    /// Where an unsaved project's frozen files go.
+    /// Where an unsaved project's frozen files go (its hidden folder's `frozen/`), or where
+    /// they were before a Save As moved them.
     scratch: PathBuf,
     /// Where the open project's frozen files are now: `scratch`, or
     /// `<project dir>/frozen`.
@@ -220,13 +220,9 @@ pub(crate) struct FreezeState {
     stale_checked: Option<u64>,
 }
 
-static NEXT_SCRATCH: AtomicU64 = AtomicU64::new(0);
-
 impl FreezeState {
-    pub(crate) fn new() -> Self {
-        let n = NEXT_SCRATCH.fetch_add(1, Ordering::Relaxed);
-        let scratch =
-            std::env::temp_dir().join(format!("slimphonic-frozen-{}-{n}", std::process::id()));
+    /// `scratch` is the `frozen` folder of the unsaved project's hidden folder.
+    pub(crate) fn new(scratch: PathBuf) -> Self {
         Self {
             run: None,
             notice: None,
@@ -243,6 +239,12 @@ impl FreezeState {
         self.run.is_some()
     }
 
+    /// A new unsaved project's hidden folder: its frozen files go there.
+    pub(crate) fn set_scratch(&mut self, scratch: PathBuf) {
+        self.dir = scratch.clone();
+        self.scratch = scratch;
+    }
+
     /// Track `id` no longer has a freeze the engine was given.
     pub(crate) fn forget_published(&mut self, id: u64) {
         self.published.remove(&id);
@@ -252,6 +254,10 @@ impl FreezeState {
 impl Drop for FreezeState {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.scratch);
+        // The hidden folder only if nothing else is in it.
+        if let Some(parent) = self.scratch.parent() {
+            let _ = std::fs::remove_dir(parent);
+        }
     }
 }
 
@@ -1662,6 +1668,7 @@ mod tests {
     use crate::audio_backend::fake::{FakeBackend, FakeDriver};
     use crate::instrument::Instrument;
     use std::sync::atomic::AtomicUsize;
+    use std::sync::atomic::Ordering;
 
     /// Adds a constant to every sample, ignoring notes: a deterministic,
     /// always-sounding instrument.
@@ -1815,6 +1822,8 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(1));
         }
     }
+
+    static NEXT_SCRATCH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
     fn temp_dir(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!(

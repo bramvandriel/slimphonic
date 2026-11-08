@@ -591,7 +591,7 @@ impl SlimphonicApp {
     fn library_dialog_start(&self) -> PathBuf {
         self.save
             .home
-            .dir()
+            .saved()
             .map(std::path::Path::to_path_buf)
             .or_else(|| std::env::current_dir().ok())
             .unwrap_or_else(|| PathBuf::from("/"))

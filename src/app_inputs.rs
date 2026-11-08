@@ -1246,10 +1246,7 @@ impl SlimphonicApp {
         let track_id = track.id;
         let track_name = track.name.clone();
 
-        let dir = match self.save.home.dir() {
-            Some(p) => p.join("samples"),
-            None => std::env::temp_dir(),
-        };
+        let dir = self.save.home.dir().join("samples");
         let _ = std::fs::create_dir_all(&dir);
         let take_number = take_writer::next_take_number(
             self.sample_library.iter().map(|c| c.name.as_str()),
@@ -2218,6 +2215,31 @@ pub(crate) mod take_tests {
             arm: ArmState::ArmedForPlay,
         });
         (app, idx)
+    }
+
+    #[test]
+    fn an_unsaved_projects_take_lands_under_the_unsaved_root() {
+        crate::settings::with_temp_config_home(|| {
+            let (mut app, idx) = app_with_armed_track("unsaved-root");
+            let capture = FakeCapture::with_rate(48_000);
+            app.tracks[idx].track.set_input(Some(capture));
+            app.start_take(idx, StartAnchor::Now);
+            let path = app
+                .takes
+                .active_takes
+                .values()
+                .next()
+                .expect("the take started")
+                .writer
+                .path()
+                .to_path_buf();
+            app.takes.finish_takes_for_exit();
+            let home = app.save.home.dir().to_path_buf();
+            assert!(home.starts_with(crate::settings::unsaved_root().unwrap()));
+            assert_eq!(path.parent(), Some(home.join("samples").as_path()));
+            assert!(path.is_file());
+            app.discard_unsaved_home();
+        });
     }
 
     #[test]
