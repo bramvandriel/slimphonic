@@ -1774,5 +1774,215 @@ fn changing_an_input_bus_to_an_output_bus_frees_its_take_track() {
     );
 }
 
+// The export's real-time pass (External Hardware U8).
+
+/// Removes the take files a test left in the temp dir, however it ends.
+struct TakeFiles(String);
+
+impl Drop for TakeFiles {
+    fn drop(&mut self) {
+        let Ok(dir) = std::fs::read_dir(std::env::temp_dir()) else {
+            return;
+        };
+        for entry in dir.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if name.starts_with("Align ") && name.contains(&self.0) {
+                let _ = std::fs::remove_file(entry.path());
+            }
+        }
+    }
+}
+
+fn take_files(tag: &str) -> usize {
+    std::fs::read_dir(std::env::temp_dir()).map_or(0, |dir| {
+        dir.flatten()
+            .filter(|e| {
+                let name = e.file_name().to_string_lossy().into_owned();
+                name.starts_with("Align ") && name.contains(tag)
+            })
+            .count()
+    })
+}
+
+/// What the project holds that the pass must leave as it was.
+#[derive(Debug, PartialEq)]
+struct Picture {
+    tracks: Vec<(u64, bool, usize, ArmState)>,
+    library: usize,
+    undo_steps: usize,
+    take_files: usize,
+}
+
+impl Rig {
+    fn picture(&self, tag: &str) -> Picture {
+        Picture {
+            tracks: self
+                .app
+                .tracks
+                .iter()
+                .map(|t| {
+                    let arm = t.audio_input.as_ref().map_or(ArmState::Off, |b| b.arm);
+                    (t.id, t.muted, t.sample_instances.len(), arm)
+                })
+                .collect(),
+            library: self.app.sample_library.len(),
+            undo_steps: self.app.app_undo_stack.len(),
+            take_files: take_files(tag),
+        }
+    }
+
+    /// An Input Bus on a sine device, armed (so its take track exists) over a two-beat range,
+    /// and the Export dialog open on it writing one float WAV into `out`.
+    fn export_setup(&mut self, out: &std::path::Path) -> (u64, u64) {
+        let bus = self.add_input_bus("m4", 1);
+        let take = self.arm_bus(bus);
+        set_range(self, 0.0, 2.0);
+        self.advance(4);
+        self.app.open_export_dialog();
+        let dlg = self.app.export_dialog.as_mut().unwrap();
+        dlg.choices.lit = [true, false, false, false];
+        dlg.choices.depth[0] = crate::export_pipeline::ExportFormat::Wav32f;
+        dlg.choices.tail = crate::audio::TailMode::Cut;
+        dlg.choices.high_quality = false;
+        dlg.choices.folder = Some(out.to_path_buf());
+        dlg.choices.name = "hardware".to_string();
+        (bus, take)
+    }
+
+    /// Export clicked; runs the real-time pass block by block, then the render to its end.
+    /// Returns the master file's samples.
+    fn run_export(&mut self) -> Vec<f32> {
+        use crate::ui::export_ui::Stage;
+        let mut dlg = self.app.export_dialog.take().unwrap();
+        let info = self.app.export_context();
+        self.app.begin_export_from(&mut dlg, &info);
+        self.app.export_dialog = Some(dlg);
+        let started = std::time::Instant::now();
+        while matches!(
+            self.app.export_dialog.as_ref().unwrap().stage,
+            Stage::RealTime(_)
+        ) {
+            assert!(started.elapsed().as_secs() < 60, "the pass never ended");
+            self.advance(1);
+            self.app.push_mutes_to_engine();
+            self.app.poll_export();
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        while self.app.export_dialog.as_ref().unwrap().is_running() {
+            assert!(started.elapsed().as_secs() < 120, "the export never ended");
+            self.app.poll_export();
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        let dlg = self.app.export_dialog.as_ref().unwrap();
+        let Stage::Done(report) = &dlg.stage else {
+            panic!("not done: {:?}", dlg.notice);
+        };
+        let path = report.result.as_ref().expect("a result").files[0]
+            .path
+            .clone();
+        audio_decode::decode_audio_file(&path)
+            .expect("the file reads")
+            .samples
+    }
+}
+
+fn sine_m4() -> Device {
+    Device {
+        sine_hz: Some(440.0),
+        ..m4()
+    }
+}
+
+fn export_out(tag: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("slimphonic-eh-u8-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    dir
+}
+
+/// Removes an export folder when the test ends, however it ends.
+struct OutDir(std::path::PathBuf);
+
+impl Drop for OutDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+#[test]
+fn the_real_time_pass_leaves_the_project_unchanged() {
+    crate::settings::with_temp_config_home(|| {
+        let mut rig = Rig::new("export pass", vec![sine_m4()]);
+        let _files = TakeFiles(rig.tag.clone());
+        let out = OutDir(export_out("unchanged"));
+        let (_, take) = rig.export_setup(&out.0);
+        // The user's own Mute on the take track must come back.
+        rig.track(take).muted = false;
+        rig.app.push_mutes_to_engine();
+        let before = rig.picture(&rig.tag.clone());
+        let tag = rig.tag.clone();
+        let _ = rig.run_export();
+        // The Bus shows its take track's arm again on the next frame.
+        rig.app.push_mutes_to_engine();
+        assert_eq!(rig.picture(&tag), before);
+        assert!(!rig.track(take).muted, "its own Mute is back");
+        assert!(rig.app.takes.active_takes.is_empty());
+    });
+}
+
+#[test]
+fn the_offline_pass_plays_the_new_takes() {
+    crate::settings::with_temp_config_home(|| {
+        let mut rig = Rig::new("export plays", vec![sine_m4()]);
+        let _files = TakeFiles(rig.tag.clone());
+        let out = OutDir(export_out("plays"));
+        rig.export_setup(&out.0);
+        let samples = rig.run_export();
+        let peak = samples.iter().fold(0.0_f32, |m, s| m.max(s.abs()));
+        assert!(peak > 0.2, "the hardware's sine is in the file: {peak}");
+        let frames = samples.len() / 2;
+        let loud = samples
+            .chunks(2)
+            .skip(frames / 4)
+            .take(frames / 2)
+            .filter(|f| f[0].abs() > 0.05)
+            .count();
+        assert!(
+            loud > frames / 8,
+            "it fills the middle of the range: {loud}"
+        );
+        let status = rig.app.status_message.clone().unwrap_or_default();
+        assert!(
+            status.starts_with("Exported with external hardware (real-time pass"),
+            "{status}"
+        );
+    });
+}
+
+#[test]
+fn unticked_renders_today_with_the_warning() {
+    crate::settings::with_temp_config_home(|| {
+        let mut rig = Rig::new("export unticked", vec![sine_m4()]);
+        let _files = TakeFiles(rig.tag.clone());
+        let out = OutDir(export_out("unticked"));
+        let (_, take) = rig.export_setup(&out.0);
+        assert!(rig.app.export_context().live_hardware);
+        rig.app
+            .export_dialog
+            .as_mut()
+            .unwrap()
+            .choices
+            .real_time_first = false;
+        let before = rig.picture(&rig.tag.clone());
+        let samples = rig.run_export();
+        let peak = samples.iter().fold(0.0_f32, |m, s| m.max(s.abs()));
+        assert_eq!(
+            peak, 0.0,
+            "no hardware in the file: the offline render has no inputs"
+        );
+        assert_eq!(rig.picture(&rig.tag.clone()), before, "no pass ran");
+        assert!(rig.track(take).muted);
+    });
+}
+
 #[cfg(target_os = "linux")]
 mod jack_live;

@@ -1272,6 +1272,23 @@ impl SlimphonicApp {
         self.hardware_buses.returns = self.returns_picture();
     }
 
+    /// The Input Buses with live external audio: an Audio signal, a port and an input binding.
+    /// An export records these in real time first.
+    pub(crate) fn live_input_buses(&self) -> Vec<u64> {
+        self.tracks
+            .iter()
+            .filter(|t| {
+                t.audio_input.is_some()
+                    && t.hardware().is_some_and(|hw| {
+                        hw.kind == HardwareKind::Input
+                            && hw.signal == Signal::Audio
+                            && hw.port.is_some()
+                    })
+            })
+            .map(|t| t.id)
+            .collect()
+    }
+
     /// The Output Buses a playing take track silences (D12): a Bus that plays takes stands in
     /// for what the hardware would return, so the hardware gets nothing meanwhile.
     fn silenced_outputs(&self) -> Vec<u64> {

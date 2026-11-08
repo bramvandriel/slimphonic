@@ -1298,6 +1298,20 @@ state the plugin takes wins over `params`, a refused one is a warning.
   Bus's (`recompute_daw_mutes`). A MIDI take track hears its claim only while muted
   (`Track::hears_its_claims`: unmuted clips replace the live port) and a muted one still
   captures the live events routed to it (`TrackHandle::capture_live_events`).
+- **Export with external hardware** (`app_export.rs`, D16/D20): an Input Bus with live external audio
+  (`live_input_buses`: Audio signal, port, input binding) shows the Export dialog's "External hardware:
+  record in real time first" (`ExportChoices::real_time_first`, per dialog, ticked by default; unticked
+  the render is today's offline one and the dialog warns "External hardware is not in the file", as
+  the offline backend has no inputs). Ticked, `begin_export_from` makes it two stages: `Stage::RealTime`
+  (`ExportPass`: `ensure_take_track` for each live Bus, the take tracks forced muted, then once they
+  are connected `RecordNow` on each and play from the range start to the range end plus the tail,
+  `poll_pass_stage` once a frame; 4 s of tail when the export rings out) and then the usual
+  `Stage::Rendering` with those take tracks unmuted. When the render ends (however it ends)
+  `end_export_pass` puts back each take track's Mute and arm and removes the pass's takes: their
+  clips, library entries, WAV files and undo steps (`discard_take_sample_clip`), so the project is as
+  before apart from a take track `ensure_take_track` had to make. A Stop, Cancel or a take that never
+  starts ends the job with the notice and the same cleanup. `export_blocked_reason` also refuses while
+  a latency measurement runs.
 - `track_hierarchy.rs` (the track hierarchy from `Track::parent_id` alone:
   depth/children/subtree, `check_invariants`, `repair`, the subtree-aware
   block drag, and in `track_hierarchy/edits.rs` the drop slot under the

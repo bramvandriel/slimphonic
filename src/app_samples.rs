@@ -223,6 +223,24 @@ impl SlimphonicApp {
         id
     }
 
+    /// Removes a take as if it had never been recorded (the export's real-time pass): its
+    /// library entry, every placement, its file and the undo step that made it.
+    pub(crate) fn discard_take_sample_clip(&mut self, sample_id: u64) {
+        let path = self
+            .sample_library
+            .iter()
+            .find(|c| c.id == sample_id)
+            .map(|c| c.path.clone());
+        self.sample_library.retain(|c| c.id != sample_id);
+        for track in &mut self.tracks {
+            track.sample_instances.retain(|i| i.sample_id != sample_id);
+        }
+        self.forget_discarded_clip(crate::ClipRef::Sample(sample_id));
+        if let Some(path) = path {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+
     fn existing_sample_clip_id(&self, path: &std::path::Path) -> Option<u64> {
         let canonical = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
         self.sample_library

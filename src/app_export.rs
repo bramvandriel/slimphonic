@@ -3,8 +3,11 @@
 //! `ui/export_ui.rs`, which holds the state these methods advance.
 
 use crate::audio::{RenderError, RenderJob};
+use crate::export_pipeline::ExportRequest;
 use crate::export_pipeline::{ExportInputs, ExportJob};
-use crate::ui::export_ui::{ConvertRun, DoneReport, ExportContext, ExportDialog, RenderRun, Stage};
+use crate::ui::export_ui::{
+    ConvertRun, DoneReport, ExportChoices, ExportContext, ExportDialog, PassRun, RenderRun, Stage,
+};
 use crate::SlimphonicApp;
 
 /// What `prepare_render` found.
@@ -133,9 +136,10 @@ impl SlimphonicApp {
     }
 
     /// Export clicked and confirmed: stops the transport, hides the plugin
-    /// editors, switches the plugins offline (High-quality render) and starts
-    /// the render. A render that cannot start leaves the dialog at setup with
-    /// the reason.
+    /// editors and, when an Input Bus has live external audio and the dialog says so, records
+    /// it in real time first (`begin_real_time_pass`); then switches the plugins offline
+    /// (High-quality render) and starts the render. A render that cannot start leaves the
+    /// dialog at setup with the reason.
     pub(crate) fn begin_export_from(&mut self, dlg: &mut ExportDialog, info: &ExportContext) {
         let request = dlg.choices.request(info);
         let (start_beats, end_beats) = dlg.choices.range_beats(info);
@@ -152,8 +156,43 @@ impl SlimphonicApp {
         }
         self.stop_all();
         self.close_editor();
+        let live = self.live_input_buses();
+        if dlg.choices.real_time_first && !live.is_empty() {
+            match self.begin_real_time_pass(&live, &dlg.choices, end_beats) {
+                Ok(pass) => {
+                    dlg.notice = None;
+                    dlg.stage = Stage::RealTime(PassRun {
+                        pass,
+                        request,
+                        start_beats,
+                        end_beats,
+                        fraction: 0.0,
+                        cancelling: false,
+                    });
+                }
+                Err(e) => dlg.notice = Some(e),
+            }
+            return;
+        }
+        dlg.stage = self.start_render(dlg, request, (start_beats, end_beats), None);
+    }
+
+    /// The offline render: plugins offline, the job handed to the engine. The stage it leaves
+    /// the dialog in: `Rendering`, or `Setup` with the reason when it cannot start. `pass`
+    /// is the real-time pass whose takes the render plays; it is undone when the render ends.
+    fn start_render(
+        &mut self,
+        dlg: &mut ExportDialog,
+        request: ExportRequest,
+        (start_beats, end_beats): (f64, f64),
+        pass: Option<ExportPass>,
+    ) -> Stage {
         let offline_plugins = dlg.choices.high_quality;
         let mut restart_note = self.finish_pending_clip_renders();
+        if pass.is_some() {
+            // The take tracks were just unmuted: the engine hears it before the render starts.
+            self.push_mutes_to_engine();
+        }
         let paced_by = if offline_plugins {
             let prep = self.prepare_render();
             restart_note = restart_note.or(prep.note);
@@ -178,19 +217,23 @@ impl SlimphonicApp {
         match started {
             Ok(progress) => {
                 dlg.notice = restart_note;
-                dlg.stage = Stage::Rendering(RenderRun {
+                Stage::Rendering(RenderRun {
                     progress,
                     request,
                     offline_plugins,
                     cancelling: false,
-                });
+                    pass,
+                })
             }
             Err(e) => {
                 if offline_plugins {
                     self.restore_after_render();
                 }
+                if let Some(pass) = pass {
+                    self.end_export_pass(pass);
+                }
                 dlg.notice = Some(e);
-                dlg.stage = Stage::Setup;
+                Stage::Setup
             }
         }
     }
@@ -198,6 +241,7 @@ impl SlimphonicApp {
     /// The Cancel button while a render or the output stage runs.
     pub(crate) fn cancel_export_run(&mut self, dlg: &mut ExportDialog) {
         match &mut dlg.stage {
+            Stage::RealTime(run) => run.cancelling = true,
             Stage::Rendering(run) => {
                 run.progress.cancel();
                 run.cancelling = true;
@@ -217,6 +261,7 @@ impl SlimphonicApp {
             return;
         };
         dlg.stage = match std::mem::replace(&mut dlg.stage, Stage::Setup) {
+            Stage::RealTime(run) => self.poll_pass_stage(&mut dlg, run),
             Stage::Rendering(run) => self.poll_render_stage(&mut dlg, run),
             Stage::Converting(run) => Self::poll_convert_stage(&mut dlg, run),
             other => other,
@@ -232,6 +277,15 @@ impl SlimphonicApp {
         if run.offline_plugins {
             if let Some(note) = self.restore_after_render() {
                 self.status_message = Some(note);
+            }
+        }
+        if let Some(pass) = run.pass {
+            let secs = pass.secs;
+            self.end_export_pass(pass);
+            if end.result.is_ok() {
+                self.status_message = Some(format!(
+                    "Exported with external hardware (real-time pass {secs} s)"
+                ));
             }
         }
         if let Some(e) = &end.stream_error {
@@ -295,7 +349,259 @@ impl SlimphonicApp {
         if self.audio.as_ref().is_some_and(|a| a.is_rendering()) {
             return Some("An export is already running.");
         }
+        if self.hardware_buses.measurement.is_some() {
+            return Some("Measuring latency: wait for it to finish.");
+        }
         None
+    }
+}
+
+/// How long the take tracks may take to connect to their inputs before the pass is given up.
+const PASS_CONNECT_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+/// How long a started pass waits for a take to begin once the transport plays.
+const PASS_START_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+/// How long a stopped pass waits for its takes' files to be written and placed.
+const PASS_FINISH_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
+/// The tail the real-time pass keeps recording after the range when the export rings out:
+/// the hardware's own ring-out is not known, and the pass runs at 1x.
+const PASS_RING_OUT_SECS: f64 = 4.0;
+
+/// The real-time pass of an export with external hardware (D16, D20): each live Input Bus's
+/// take track records the range plus its tail while it plays muted, then the offline render
+/// plays those takes, then every trace of the pass is removed.
+pub(crate) struct ExportPass {
+    takes: Vec<PassTake>,
+    /// Where the transport stops: the range end plus the tail.
+    stop_beat: f64,
+    phase: PassPhase,
+    /// Why the pass ends without a render, once it does.
+    abort: Option<String>,
+    /// The pass's length, set when it ends.
+    pub(crate) secs: u64,
+}
+
+enum PassPhase {
+    /// Waiting for the take tracks' inputs to connect.
+    Connecting(std::time::Instant),
+    /// The transport plays and the takes record, since this instant.
+    Recording(std::time::Instant),
+    /// The transport stopped; waiting for the takes to be written and placed.
+    Finishing(std::time::Instant),
+}
+
+/// One take track of the pass, with what it had before.
+struct PassTake {
+    track_id: u64,
+    muted_before: bool,
+    arm_before: crate::ArmState,
+    /// The sample instances on it before the pass; the others are the pass's.
+    clips_before: Vec<u64>,
+    started: bool,
+}
+
+impl SlimphonicApp {
+    /// Stage one of an export with live external audio: makes the take track of every Input
+    /// Bus in `live`, mutes it (a take records muted) and waits for it to connect; the
+    /// recording itself starts in `poll_pass_stage`.
+    fn begin_real_time_pass(
+        &mut self,
+        live: &[u64],
+        choices: &ExportChoices,
+        end_beats: f64,
+    ) -> Result<ExportPass, String> {
+        if self.audio.is_none() {
+            return Err("There is no audio engine to record with.".to_string());
+        }
+        let map = self.song_map();
+        let tail = match choices.tail {
+            crate::audio::TailMode::Cut => 0.0,
+            crate::audio::TailMode::RingOut => PASS_RING_OUT_SECS,
+        };
+        let stop_beat = map.beat_at(map.seconds_at(end_beats) + tail);
+        let mut takes = Vec::new();
+        for &bus in live {
+            let Some(track_id) = self.ensure_take_track(bus) else {
+                continue;
+            };
+            let Some(track) = self.tracks.iter_mut().find(|t| t.id == track_id) else {
+                continue;
+            };
+            takes.push(PassTake {
+                track_id,
+                muted_before: track.muted,
+                arm_before: track
+                    .audio_input
+                    .as_ref()
+                    .map_or(crate::ArmState::Off, |b| b.arm),
+                clips_before: track.sample_instances.iter().map(|i| i.id).collect(),
+                started: false,
+            });
+            track.muted = true;
+        }
+        if takes.is_empty() {
+            return Err("No Input Bus can record.".to_string());
+        }
+        Ok(ExportPass {
+            takes,
+            stop_beat,
+            phase: PassPhase::Connecting(std::time::Instant::now()),
+            abort: None,
+            secs: 0,
+        })
+    }
+
+    /// Once a frame while the real-time pass runs: connects, records, stops at the end and
+    /// hands over to the render, or ends the pass with the reason (a Stop, Cancel, a take that
+    /// never starts) and the project as it was.
+    pub(crate) fn poll_pass_stage(&mut self, dlg: &mut ExportDialog, mut run: PassRun) -> Stage {
+        if run.cancelling && run.pass.abort.is_none() {
+            run.pass.abort = Some("Export cancelled.".to_string());
+        }
+        match run.pass.phase {
+            PassPhase::Connecting(since) => {
+                if run.pass.abort.is_some() {
+                    // Nothing was recorded.
+                } else if self.pass_takes_connected(&run.pass) {
+                    self.start_pass_recording(&mut run);
+                } else if since.elapsed() >= PASS_CONNECT_WAIT {
+                    run.pass.abort =
+                        Some("The external hardware's input did not connect.".to_string());
+                }
+                if run.pass.abort.is_some() {
+                    self.end_export_pass(run.pass);
+                    dlg.notice = Some("The real-time pass did not start.".to_string());
+                    return Stage::Setup;
+                }
+            }
+            PassPhase::Recording(since) => self.poll_pass_recording(&mut run, since),
+            PassPhase::Finishing(_) => {}
+        }
+        let PassPhase::Finishing(since) = run.pass.phase else {
+            return Stage::RealTime(run);
+        };
+        let writing = run
+            .pass
+            .takes
+            .iter()
+            .any(|t| self.takes.active_takes.contains_key(&t.track_id));
+        if writing && since.elapsed() < PASS_FINISH_WAIT {
+            return Stage::RealTime(run);
+        }
+        self.conclude_pass(dlg, run)
+    }
+
+    fn pass_takes_connected(&self, pass: &ExportPass) -> bool {
+        pass.takes.iter().all(|take| {
+            self.tracks
+                .iter()
+                .find(|t| t.id == take.track_id)
+                .is_some_and(|t| t.track.input_capture().is_some())
+        })
+    }
+
+    /// Arms every take track for one take and plays from the range start. No count-in: it
+    /// would only lengthen a pass nobody listens to.
+    fn start_pass_recording(&mut self, run: &mut PassRun) {
+        self.seek_transport(run.start_beats as f32);
+        for take in &run.pass.takes {
+            if let Some(idx) = self.tracks.iter().position(|t| t.id == take.track_id) {
+                self.set_track_arm(idx, crate::ArmState::RecordNow);
+            }
+        }
+        self.begin_playing();
+        run.pass.phase = PassPhase::Recording(std::time::Instant::now());
+    }
+
+    fn poll_pass_recording(&mut self, run: &mut PassRun, since: std::time::Instant) {
+        let pass = &mut run.pass;
+        for take in &mut pass.takes {
+            take.started |= self.takes.active_takes.contains_key(&take.track_id);
+        }
+        if pass.abort.is_none() {
+            if !self.playing {
+                pass.abort = Some("The real-time pass was stopped.".to_string());
+            } else if since.elapsed() >= PASS_START_WAIT && pass.takes.iter().any(|t| !t.started) {
+                pass.abort = Some("A take of the external hardware did not start.".to_string());
+            }
+        }
+        // The engine's own position: the GUI's copy is refreshed once a frame elsewhere.
+        let playhead = self
+            .audio
+            .as_ref()
+            .map_or(pass.stop_beat, |a| f64::from(a.playhead_beats()));
+        let span = (pass.stop_beat - run.start_beats).max(1e-6);
+        run.fraction = ((playhead - run.start_beats) / span).clamp(0.0, 1.0) as f32;
+        if pass.abort.is_some() || playhead >= pass.stop_beat {
+            if self.playing {
+                self.pause_transport();
+            }
+            pass.secs = since.elapsed().as_secs();
+            pass.phase = PassPhase::Finishing(std::time::Instant::now());
+        }
+    }
+
+    /// The takes are placed: the render plays them, or the pass ends without one.
+    fn conclude_pass(&mut self, dlg: &mut ExportDialog, run: PassRun) -> Stage {
+        let PassRun {
+            mut pass,
+            request,
+            start_beats,
+            end_beats,
+            ..
+        } = run;
+        self.stop_all();
+        let recorded = pass
+            .takes
+            .iter()
+            .all(|t| !self.new_take_clips(t).is_empty());
+        if let Some(why) = pass.abort.take() {
+            self.end_export_pass(pass);
+            dlg.notice = Some(why);
+            return Stage::Setup;
+        }
+        if !recorded {
+            self.end_export_pass(pass);
+            dlg.notice = Some("The external hardware recorded nothing.".to_string());
+            return Stage::Setup;
+        }
+        for take in &pass.takes {
+            if let Some(track) = self.tracks.iter_mut().find(|t| t.id == take.track_id) {
+                track.muted = false;
+            }
+        }
+        self.start_render(dlg, request, (start_beats, end_beats), Some(pass))
+    }
+
+    /// The sample ids of the takes the pass recorded on `take`'s track.
+    fn new_take_clips(&self, take: &PassTake) -> Vec<u64> {
+        self.tracks
+            .iter()
+            .find(|t| t.id == take.track_id)
+            .map(|t| {
+                t.sample_instances
+                    .iter()
+                    .filter(|i| !take.clips_before.contains(&i.id))
+                    .map(|i| i.sample_id)
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// Puts every take track back (Mute, arm) and removes the pass's takes and their files,
+    /// undo history included.
+    fn end_export_pass(&mut self, pass: ExportPass) {
+        for take in pass.takes {
+            let new = self.new_take_clips(&take);
+            if let Some(track) = self.tracks.iter_mut().find(|t| t.id == take.track_id) {
+                track.muted = take.muted_before;
+                if let Some(binding) = track.audio_input.as_mut() {
+                    binding.arm = take.arm_before;
+                }
+            }
+            for sample_id in new {
+                self.discard_take_sample_clip(sample_id);
+            }
+        }
     }
 }
 

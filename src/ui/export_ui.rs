@@ -205,6 +205,9 @@ pub(crate) struct ExportContext {
     /// Every track a stem can be made of, in track order, with the default
     /// check: the tracks routed straight to Master, unless muted.
     pub stems: Vec<StemPick>,
+    /// An Input Bus has live external audio (`live_input_buses`): the file lacks it unless a
+    /// real-time pass records it first.
+    pub live_hardware: bool,
 }
 
 /// Every choice the dialog holds. Range, file name and title are per
@@ -223,6 +226,9 @@ pub(crate) struct ExportChoices {
     /// `None` is the project's rate.
     pub sample_rate: Option<u32>,
     pub high_quality: bool,
+    /// Record the external hardware's return in real time before the offline render (shown
+    /// only with a live Input Bus): per dialog, not remembered.
+    pub real_time_first: bool,
     pub dither: DitherMode,
     pub normalise: NormaliseChoice,
     pub target_lufs: f64,
@@ -264,6 +270,7 @@ impl ExportChoices {
             depth,
             sample_rate: settings.sample_rate.filter(|r| RATE_CHOICES.contains(r)),
             high_quality: settings.high_quality,
+            real_time_first: true,
             dither: match settings.dither.as_str() {
                 "off" => DitherMode::Off,
                 "shaped" => DitherMode::TpdfNoiseShaped,
@@ -559,6 +566,19 @@ pub(crate) struct RenderRun {
     /// Plugins were switched to their offline mode (`prepare_render`).
     pub offline_plugins: bool,
     pub cancelling: bool,
+    /// The real-time pass whose takes this render plays; undone when the render ends.
+    pub pass: Option<crate::app_export::ExportPass>,
+}
+
+/// The real-time pass running (stage zero, `app_export.rs`).
+pub(crate) struct PassRun {
+    pub pass: crate::app_export::ExportPass,
+    pub request: ExportRequest,
+    pub start_beats: f64,
+    pub end_beats: f64,
+    /// How far the playhead is through the pass, 0..1.
+    pub fraction: f32,
+    pub cancelling: bool,
 }
 
 /// The output stage running (stage two).
@@ -582,6 +602,8 @@ pub(crate) enum Stage {
     Setup,
     /// "Replace N files?" is up.
     Replace(usize),
+    /// The real-time pass that records the external hardware, before the render.
+    RealTime(PassRun),
     Rendering(RenderRun),
     Converting(ConvertRun),
     Done(DoneReport),
@@ -610,7 +632,10 @@ impl ExportDialog {
     }
 
     pub(crate) fn is_running(&self) -> bool {
-        matches!(self.stage, Stage::Rendering(_) | Stage::Converting(_))
+        matches!(
+            self.stage,
+            Stage::RealTime(_) | Stage::Rendering(_) | Stage::Converting(_)
+        )
     }
 }
 
@@ -927,6 +952,7 @@ impl SlimphonicApp {
             project_dir: self.save.project_dir.clone(),
             blocked: self.export_blocked_reason(),
             stems: self.stem_picks(),
+            live_hardware: !self.live_input_buses().is_empty(),
         }
     }
 
@@ -1263,6 +1289,24 @@ fn draw_panes(
          plugins oversample their distortion more, so the file may sound \
          slightly different from playback. Off: the file matches playback.",
     );
+    if info.live_hardware {
+        checkbox_ui(
+            ui,
+            &mut c.real_time_first,
+            "External hardware: record in real time first",
+        )
+        .on_hover_text(
+            "Plays the range once on the live stream and records what the hardware \
+             returns; the file then carries it. The recording is removed again \
+             afterwards, the project stays as it is.",
+        );
+        if !c.real_time_first {
+            ui.colored_label(
+                ui.visuals().warn_fg_color,
+                "External hardware is not in the file",
+            );
+        }
+    }
     let integer = c.has_integer_format();
     row(ui, m, probe, "dither", name_label("Dither"), |ui| {
         widget_state_scope(ui, WidgetState::active_if(integer), |ui| {
@@ -1444,6 +1488,21 @@ fn draw_footer(
                 }
             });
         }
+        Stage::RealTime(run) => {
+            progress_row(
+                ui,
+                m,
+                "Recording the external hardware in real time…",
+                run.fraction,
+                None,
+                None,
+            );
+            buttons(ui, &mut |ui| {
+                if super::widgets::pill_button_enabled(ui, "Cancel", !run.cancelling).clicked() {
+                    action = Some(Action::CancelRun);
+                }
+            });
+        }
         Stage::Rendering(run) => {
             let progress = &run.progress;
             let phase = match progress.phase() {
@@ -1621,6 +1680,7 @@ mod tests {
             project_dir: Some(PathBuf::from("/tmp/My Song")),
             blocked: None,
             stems: Vec::new(),
+            live_hardware: false,
         }
     }
 
@@ -2157,6 +2217,58 @@ mod tests {
                 vec![key(egui::Key::Escape, egui::Modifiers::NONE)],
             );
             assert!(app.export_dialog.is_none());
+        });
+    }
+
+    #[test]
+    fn the_option_shows_only_with_a_live_input_bus() {
+        use crate::app_bus_hardware::{BusHardware, HardwareKind, PortPick};
+        crate::settings::with_temp_config_home(|| {
+            let ctx = crate::fonts::context();
+            let mut app = short_song_app();
+            app.open_export_dialog();
+            let screen = egui::vec2(1024.0, 900.0);
+            let text_of = |app: &mut SlimphonicApp| {
+                let mut text = String::new();
+                for _ in 0..3 {
+                    let input = egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, screen)),
+                        ..Default::default()
+                    };
+                    let out = ctx.run(input, |ctx| app.draw_export_dialog(ctx));
+                    text = painted_text(&out);
+                }
+                text
+            };
+            let option = "External hardware: record in real time first";
+            let warning = "External hardware is not in the file";
+            let text = text_of(&mut app);
+            assert!(!text.contains(option) && !text.contains(warning));
+
+            // An Input Bus with a port but no input behind it is not live.
+            let idx = app.add_track(crate::InstrumentKind::Bus);
+            app.tracks[idx].hardware = Some(BusHardware {
+                kind: HardwareKind::Input,
+                signal: crate::app_bus_hardware::Signal::Audio,
+                port: Some(PortPick::Audio {
+                    device: "dev".into(),
+                    ports: vec!["In 1".into()],
+                }),
+            });
+            assert!(!text_of(&mut app).contains(option));
+
+            app.tracks[idx].audio_input = Some(crate::AudioInputBinding {
+                origin: crate::InputOrigin::Parent,
+                channels: crate::audio_input::InputChannels::Mono(0),
+                display_name: "dev".into(),
+                arm: crate::ArmState::Off,
+            });
+            let text = text_of(&mut app);
+            assert!(text.contains(option), "{text}");
+            assert!(!text.contains(warning), "ticked by default");
+
+            app.export_dialog.as_mut().unwrap().choices.real_time_first = false;
+            assert!(text_of(&mut app).contains(warning));
         });
     }
 
