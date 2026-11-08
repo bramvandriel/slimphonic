@@ -334,19 +334,29 @@ const NEW_ROPE_FADE_SECS: f64 = 0.5;
 const DRAG_CABLE_STIFFNESS: f32 = 900.0;
 const DRAG_CABLE_DAMPING: f32 = 60.0;
 
-/// The four control points of a cable's sagging curve, shared by
-/// `draw_rope` and `point_near_rope`. The sag bulges sideways (right)
-/// rather than down; `pluck_offset` adds an animated displacement.
-fn rope_bezier(from: egui::Pos2, to: egui::Pos2, pluck_offset: f32) -> [egui::Pos2; 4] {
-    let span = to.y - from.y;
-    let static_sag = (span.abs() * 0.28).clamp(14.0, 50.0);
-    let belly_x = (from.x + to.x) * 0.5 + static_sag + pluck_offset;
-    let belly_y = (from.y + to.y) * 0.5;
-    let belly = egui::pos2(belly_x, belly_y);
-    // Slack in the middle, taut at the ends.
-    let c1 = egui::pos2(from.x + (belly.x - from.x) * 0.6, from.y + span * 0.33);
-    let c2 = egui::pos2(to.x + (belly.x - to.x) * 0.6, from.y + span * 0.67);
+/// The four control points of a cable's curve, shared by `draw_rope` and
+/// `point_near_rope`. Both ends leave horizontally (to the right) and the
+/// arc widens with the distance; `right_limit` (the window's right edge)
+/// caps the reach so the belly, and its pluck handle, stay on screen.
+/// `pluck_offset` adds an animated displacement.
+fn rope_bezier(
+    from: egui::Pos2,
+    to: egui::Pos2,
+    pluck_offset: f32,
+    right_limit: f32,
+) -> [egui::Pos2; 4] {
+    let distance = (to - from).length();
+    let reach = (0.45 * distance)
+        .min(right_limit - 12.0 - from.x.max(to.x))
+        .max(24.0);
+    let c1 = egui::pos2(from.x + reach + pluck_offset, from.y);
+    let c2 = egui::pos2(to.x + reach + pluck_offset, to.y);
     [from, c1, c2, to]
+}
+
+/// The curve's point at t = 0.5, where the pluck handle sits.
+fn rope_belly(pts: [egui::Pos2; 4]) -> egui::Pos2 {
+    sample_cubic_bezier(pts, 2)[1]
 }
 
 fn sample_cubic_bezier(pts: [egui::Pos2; 4], segments: usize) -> Vec<egui::Pos2> {
@@ -375,9 +385,15 @@ fn distance_point_to_segment(p: egui::Pos2, a: egui::Pos2, b: egui::Pos2) -> f32
 
 /// Whether `pos` is close enough to the rope to count as clicking it
 /// (right-click-to-remove); samples the same curve `draw_rope` renders.
-fn point_near_rope(pos: egui::Pos2, from: egui::Pos2, to: egui::Pos2, pluck_offset: f32) -> bool {
+fn point_near_rope(
+    pos: egui::Pos2,
+    from: egui::Pos2,
+    to: egui::Pos2,
+    pluck_offset: f32,
+    right_limit: f32,
+) -> bool {
     const HIT_THRESHOLD: f32 = 8.0;
-    let points = sample_cubic_bezier(rope_bezier(from, to, pluck_offset), 24);
+    let points = sample_cubic_bezier(rope_bezier(from, to, pluck_offset, right_limit), 24);
     points
         .windows(2)
         .any(|w| distance_point_to_segment(pos, w[0], w[1]) <= HIT_THRESHOLD)
@@ -430,18 +446,8 @@ fn tapered_ribbon_mesh(
     mesh
 }
 
-/// How a rope is drawn: the tapered ribbon of a route, or the hardware rope's dots.
-#[derive(Clone, Copy, PartialEq)]
-enum RopeStyle {
-    Ribbon,
-    /// Dotted along the same curve, no plug nub: it carries no gain and says nothing.
-    Dotted,
-}
-
 /// The hardware rope's colour: the same grey whatever the Buses' colours.
 const HARDWARE_ROPE_GREY: egui::Color32 = egui::Color32::from_gray(150);
-const HARDWARE_ROPE_DOT_SPACING: f32 = 7.0;
-const HARDWARE_ROPE_DOT_RADIUS: f32 = 1.6;
 
 /// Draws a cable on an unclipped foreground layer (it crosses the
 /// ScrollArea and can bulge past the panel) and returns its belly, where
@@ -456,37 +462,22 @@ fn draw_rope(
     pluck_offset: f32,
     fade: f32,
     width_scale: f32,
-    style: RopeStyle,
+    right_limit: f32,
 ) -> egui::Pos2 {
-    let pts = rope_bezier(from, to, pluck_offset);
-    if style == RopeStyle::Dotted {
-        painter.extend(egui::Shape::dotted_line(
-            &sample_cubic_bezier(pts, 48),
-            color,
-            HARDWARE_ROPE_DOT_SPACING,
-            HARDWARE_ROPE_DOT_RADIUS,
-        ));
-    } else {
-        painter.add(egui::Shape::mesh(tapered_ribbon_mesh(
-            pts,
-            color,
-            width_scale,
-        )));
-        // A plug nub at the receiving end; the sending end is already a
-        // filled OUT.
-        painter.circle_filled(
-            to,
-            KNOB_SIZE * 0.12 * width_scale,
-            egui::Color32::WHITE.gamma_multiply(fade),
-        );
-    }
-
-    let span = to.y - from.y;
-    let static_sag = (span.abs() * 0.28).clamp(14.0, 50.0);
-    egui::pos2(
-        (from.x + to.x) * 0.5 + static_sag + pluck_offset,
-        (from.y + to.y) * 0.5,
-    )
+    let pts = rope_bezier(from, to, pluck_offset, right_limit);
+    painter.add(egui::Shape::mesh(tapered_ribbon_mesh(
+        pts,
+        color,
+        width_scale,
+    )));
+    // A plug nub at the receiving end; the sending end is already a
+    // filled OUT.
+    painter.circle_filled(
+        to,
+        KNOB_SIZE * 0.12 * width_scale,
+        egui::Color32::WHITE.gamma_multiply(fade),
+    );
+    rope_belly(pts)
 }
 
 /// One frame of the Mixer: what the rows, Master and the ropes read
@@ -1115,6 +1106,7 @@ impl SlimphonicApp {
             egui::Order::Foreground,
             egui::Id::new("mixer_ropes"),
         ));
+        let right_limit = ctx.screen_rect().right();
         let now = self.ui_time;
         if let Some(new) = self.new_rope {
             if now - new.since >= NEW_ROPE_SHOW_SECS + NEW_ROPE_FADE_SECS {
@@ -1225,7 +1217,7 @@ impl SlimphonicApp {
                         pluck_offset,
                         fade,
                         width_scale,
-                        RopeStyle::Ribbon,
+                        right_limit,
                     );
 
                     // The eraser (a right-click is a stroke of length zero):
@@ -1233,7 +1225,7 @@ impl SlimphonicApp {
                     if let Some((a, b)) = frame.eraser_stroke.filter(|_| feed != Some(target)) {
                         if crate::app_eraser::stroke_samples(a, b)
                             .into_iter()
-                            .any(|pos| point_near_rope(pos, from, to, pluck_offset))
+                            .any(|pos| point_near_rope(pos, from, to, pluck_offset, right_limit))
                         {
                             frame.removed_connections.push(key);
                         }
@@ -1310,13 +1302,13 @@ impl SlimphonicApp {
                     0.0,
                     1.0,
                     1.0,
-                    RopeStyle::Dotted,
+                    right_limit,
                 );
                 // The eraser, a right-click included, cuts it like any rope.
                 if let Some((a, b)) = frame.eraser_stroke {
                     if crate::app_eraser::stroke_samples(a, b)
                         .into_iter()
-                        .any(|pos| point_near_rope(pos, from, to, 0.0))
+                        .any(|pos| point_near_rope(pos, from, to, 0.0, right_limit))
                     {
                         frame.removed_hardware_ropes.push(input);
                     }
@@ -1354,7 +1346,7 @@ impl SlimphonicApp {
                     0.0,
                     1.0,
                     1.0,
-                    RopeStyle::Ribbon,
+                    right_limit,
                 );
                 ctx.request_repaint();
             }
@@ -1905,7 +1897,7 @@ mod endpoint_click_tests {
         );
         let depth = app.app_undo_stack.len();
         // Sweep horizontally through the rope's belly, well either side.
-        let belly = sample_cubic_bezier(rope_bezier(from, to, 0.0), 2)[1];
+        let belly = sample_cubic_bezier(rope_bezier(from, to, 0.0, 1400.0), 2)[1];
         let (start, end) = (belly - egui::vec2(40.0, 0.0), belly + egui::vec2(40.0, 0.0));
         let press = |pos, pressed| egui::Event::PointerButton {
             pos,
@@ -1960,7 +1952,7 @@ mod endpoint_click_tests {
         let from = probe[&c_id].output.expect("C's OUT");
         let to = probe[&b_id].input;
         let depth = app.app_undo_stack.len();
-        let belly = sample_cubic_bezier(rope_bezier(from, to, 0.0), 2)[1];
+        let belly = sample_cubic_bezier(rope_bezier(from, to, 0.0, 1400.0), 2)[1];
         let (start, end) = (belly - egui::vec2(40.0, 0.0), belly + egui::vec2(40.0, 0.0));
         let press = |pos, pressed| egui::Event::PointerButton {
             pos,
@@ -2786,7 +2778,7 @@ mod knob_gesture_tests {
             .iter()
             .all(|&r| (r - full * INCOMING_ROPE_WIDTH_SCALE).abs() < 1e-4));
 
-        let pts = rope_bezier(egui::pos2(0.0, 0.0), egui::pos2(0.0, 100.0), 0.0);
+        let pts = rope_bezier(egui::pos2(0.0, 0.0), egui::pos2(0.0, 100.0), 0.0, 1400.0);
         let spread = |scale| {
             let mesh = tapered_ribbon_mesh(pts, egui::Color32::WHITE, scale);
             (mesh.vertices[0].pos - mesh.vertices[1].pos).length()
@@ -2857,7 +2849,7 @@ mod knob_gesture_tests {
         (ctx, app)
     }
 
-    /// The grey dots of hardware ropes and the white plug nubs painted in one frame.
+    /// The grey ribbons of hardware ropes and the white plug nubs painted in one frame.
     fn hardware_rope_paint(app: &mut SlimphonicApp, ctx: &egui::Context) -> (usize, usize) {
         fn count(shape: &egui::Shape) -> (usize, usize) {
             match shape {
@@ -2865,8 +2857,9 @@ mod knob_gesture_tests {
                     .iter()
                     .map(count)
                     .fold((0, 0), |a, b| (a.0 + b.0, a.1 + b.1)),
-                egui::Shape::Circle(c)
-                    if c.fill == HARDWARE_ROPE_GREY && c.radius == HARDWARE_ROPE_DOT_RADIUS =>
+                egui::Shape::Mesh(m)
+                    if !m.vertices.is_empty()
+                        && m.vertices.iter().all(|v| v.color == HARDWARE_ROPE_GREY) =>
                 {
                     (1, 0)
                 }
@@ -2894,20 +2887,64 @@ mod knob_gesture_tests {
     }
 
     #[test]
-    fn the_hardware_rope_is_grey_and_dotted() {
+    fn the_hardware_rope_is_a_plain_grey_ribbon() {
         let (ctx, mut app) = hardware_rig();
         let (out, input) = (app.tracks[0].id, app.tracks[1].id);
         assert_eq!(app.connect_hardware_rope(out, input), Ok(()));
-        let (dots, nubs) = hardware_rope_paint(&mut app, &ctx);
-        assert!(dots >= 3, "Output Bus selected: {dots}");
-        assert_eq!(nubs, 0, "no plug nub, no needle");
+        let (ribbons, nubs) = hardware_rope_paint(&mut app, &ctx);
+        assert_eq!(ribbons, 1, "Output Bus selected: one grey ribbon, no dots");
+        assert_eq!(nubs, 1, "one plug nub");
         app.select_track(1);
         assert!(
-            hardware_rope_paint(&mut app, &ctx).0 >= 3,
+            hardware_rope_paint(&mut app, &ctx).0 == 1,
             "Input Bus selected"
         );
         app.select_track(2);
         assert_eq!(hardware_rope_paint(&mut app, &ctx).0, 0, "neither end");
+    }
+
+    #[test]
+    fn a_cable_leaves_its_connector_horizontally() {
+        let (from, to) = (egui::pos2(100.0, 50.0), egui::pos2(160.0, 300.0));
+        let pts = rope_bezier(from, to, 0.0, 1400.0);
+        assert_eq!(pts[1].y, from.y);
+        assert_eq!(pts[2].y, to.y);
+        assert!(pts[1].x > from.x && pts[2].x > to.x);
+    }
+
+    #[test]
+    fn a_longer_cable_arcs_wider() {
+        let from = egui::pos2(100.0, 0.0);
+        let reach = |len: f32| rope_bezier(from, egui::pos2(100.0, len), 0.0, 5000.0)[1].x - 100.0;
+        assert!(reach(100.0) < reach(300.0) && reach(300.0) < reach(1500.0));
+        assert!((reach(1500.0) - 675.0).abs() < 1e-3, "no upper clamp");
+    }
+
+    #[test]
+    fn the_pluck_belly_is_the_curves_midpoint() {
+        let (from, to) = (egui::pos2(100.0, 50.0), egui::pos2(160.0, 300.0));
+        let plain = rope_belly(rope_bezier(from, to, 0.0, 1400.0));
+        let plucked = rope_belly(rope_bezier(from, to, 20.0, 1400.0));
+        assert!(
+            (plucked.x - plain.x - 15.0).abs() < 1e-3,
+            "both control points move 20, the belly 3/4 of it"
+        );
+        assert!((plain.y - 175.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn a_1500_px_cable_keeps_its_belly_inside_the_window() {
+        let (from, to) = (egui::pos2(100.0, 0.0), egui::pos2(120.0, 1500.0));
+        let pts = rope_bezier(from, to, 0.0, 1400.0);
+        assert!(pts[1].x <= 1400.0 - 12.0 + 1e-3 && pts[2].x <= 1400.0 - 12.0 + 1e-3);
+        assert!(rope_belly(pts).x < 1400.0);
+    }
+
+    #[test]
+    fn a_strip_at_the_right_edge_still_gets_the_minimum_arc() {
+        let (from, to) = (egui::pos2(1370.0, 0.0), egui::pos2(1370.0, 200.0));
+        let pts = rope_bezier(from, to, 0.0, 1400.0);
+        assert_eq!(pts[1].x, 1370.0 + 24.0);
     }
 
     #[test]

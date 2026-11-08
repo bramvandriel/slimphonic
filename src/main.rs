@@ -1059,9 +1059,9 @@ impl Track {
     /// Whether this track gets a real name-derived color: an Instrument
     /// track with an instrument loaded, a Recording track with a
     /// connected input (its name carries the input's own name, so the
-    /// color follows it the same way), or a Group (always named).
+    /// color follows it the same way), or a Group or Bus (always named).
     pub(crate) fn has_own_color(&self) -> bool {
-        self.kind == TrackKind::Group
+        matches!(self.kind, TrackKind::Group | TrackKind::Bus)
             || (self.kind == TrackKind::Instrument && !matches!(self.slot, InstrumentSlot::Empty))
             || (self.kind == TrackKind::Recording && self.audio_input.is_some())
     }

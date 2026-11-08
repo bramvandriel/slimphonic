@@ -492,8 +492,8 @@ row for an audio pair ("Set the unit to dry or bypass") and for a MIDI Output Bu
 rope shows the hint "Connect an Output Bus's OUT to this Bus's IN to measure its latency".
 
 **The hardware rope** is pulled in the Mixer from an Output Bus's OUT onto an Input Bus's row (an
-Output Bus's OUT takes no other drop and draws no cable to Master), drawn grey and dotted along the
-same curve as a route (`draw_rope` with `RopeStyle::Dotted`), nothing printed on it, no plug nub, only
+Output Bus's OUT takes no other drop and draws no cable to Master), drawn grey along the
+same curve as a route (`draw_rope`, the ribbon and plug nub of a route, in `HARDWARE_ROPE_GREY`), nothing printed on it, only
 while one of its two Buses is selected. Connecting opens the receiving Bus's window; the eraser and a
 right-click remove it (`disconnect_hardware_rope`). Refusals (a track onto an Input Bus, a second rope
 from one Output Bus, a loop, an Output Bus's cable dropped anywhere but on an Input Bus) say why in
