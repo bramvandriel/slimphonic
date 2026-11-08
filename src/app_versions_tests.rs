@@ -197,6 +197,30 @@ fn revert_leaves_a_manual_version_of_the_current_state_and_reloads_the_chosen_on
 }
 
 #[test]
+fn revert_keeps_sample_paths_intact() {
+    crate::settings::with_temp_config_home(|| {
+        let rig = Rig::new("samples");
+        let mut app = new_app();
+        let track = app.add_track(InstrumentKind::Sample);
+        let wav = crate::app_samples::sample_clip_instance_tests::temp_wav("revert", 44100, 4410);
+        app.create_sample_instance(track, &wav, 0.0);
+        app.save_project_as(rig.0.clone()).expect("first save");
+        // The project's own copy must carry the clip from here on.
+        let _ = std::fs::remove_file(&wav);
+        app.save_project(SaveTier::Manual).unwrap();
+        let chosen = manual_versions(&app).remove(0);
+        app.tempo_bpm = 133.0;
+        app.save_project(SaveTier::Full).unwrap();
+        app.revert_to(&chosen).unwrap();
+        assert!(!app.sample_library.is_empty());
+        for clip in &app.sample_library {
+            assert!(clip.path.is_file(), "{:?} must resolve", clip.path);
+            assert!(clip.path.starts_with(&rig.0), "{:?}", clip.path);
+        }
+    });
+}
+
+#[test]
 fn revert_removes_a_mid_the_version_lacks() {
     crate::settings::with_temp_config_home(|| {
         let rig = Rig::new("mid");

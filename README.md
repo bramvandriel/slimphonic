@@ -41,6 +41,8 @@ plays through ALSA. The Audio popup's Backend row (Auto, JACK, ALSA) chooses, an
   (ALSA offers inputs and MIDI out).
 - Projects are plain folders: `project.json`, `samples/*.wav`,
   `midi/*.mid`.
+- Continuous save with crash recovery: the project is written a few seconds after every
+  change and reopened after a crash.
 
 ## Building and running
 

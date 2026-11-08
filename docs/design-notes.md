@@ -2362,3 +2362,25 @@ Added the same evening: a `manual-link` entry
   end, the Arm row, "← <port>" on the MIDI take track. Deferred: D10's one Output Bus to several Input
   Buses, a stem of the return, multichannel cpal/ALSA outputs, Master (D5), Windows outputs
   (`docs/windows-port.md`).
+- **20261108. Crash recovery and continuous save** (`plans/20261108.CrashRecovery.md` v3.3; built
+  on 2026-11-08 in units U1..U6). Bram's ask: after a crash the DAW restarts and almost all work
+  is still there, saved continuously, never during a real-time operation. Decided (six points):
+  atomic writes first (temp + rename, sweeps after `project.json`); an unsaved project gets a real
+  hidden folder under the state directory; continuous save writes the project folder and
+  `versions/` keeps the way back (state at open, each manual Save, every 15 minutes, ten in all;
+  no per-project off switch); never a full save during playback (a Model tier: model and `.mid`
+  files only, no plugin asked, no fsync), a take, an Export or a latency measurement; a crash is
+  found by a session marker, not a crash handler (pid, start time and boot id; a `Reopening`
+  stage stops a crash loop); a relaunch supervisor restarts the app after a crash signal and
+  never after a deliberate kill. Shipped (branch hashes): U1 `4464039f` (crash-safe writes, Save
+  As refuses a non-empty folder, unchanged files not rewritten, a save-cost bench), U2a
+  `e2517102` (`ProjectHome`) and U2b `c110e04d` (the hidden folder), U3a `4a3183c3` + `9b701543`
+  (the three tiers and the scheduler), U3b `01658a11` (Quit, New and Open ask one question), U4a
+  `986a73e6` (session marker, reopen, same-folder refusal), U4b `85d6bc17` (terminate path, takes
+  in the marker), U4c `7ac752cc` (versions and File > Revert to…), U5 `ca9520c7` (the
+  supervisor), U6 (these docs, `revert_keeps_sample_paths_intact`). Judgement calls: the Model
+  tier stays inside `save_project` as a `SaveTier`, not a second writer; Revert keeps the current
+  state as a manual version first; a failed version never fails the save; nothing is written
+  from a panic handler. Left: U7, `slimphonic --safe-mode <folder>` (opens a project with every plugin
+  slot bypassed and not loaded, saved state kept; command line only). Non-goals kept: undo history across a crash, collaboration
+  locks, merge. Account: `docs/session-model.md`, "Save, autosave and crash recovery".

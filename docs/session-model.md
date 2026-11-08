@@ -342,20 +342,8 @@ S.MainRsRefactor.md`, a pure file move with no behavior change):
   drag is under the minimum) / `end_loop_range_edit` (one undo step,
   retracted if nothing changed; the start position, and the playhead
   while not playing, follow the range start) and `remove_loop_range`.
-  File > New (`file_new`) names no folder: with unsaved work it asks (`leave_question`,
-  `draw_new_project_question`): a saved project "Are you sure you want to close?" Close (writes
-  first) / Cancel, a never-saved one Close (drops it) / Save As / Cancel; Quit and Open
-  (`request_open_project`, no Save As) ask the same way, then `reset_to_blank_project` returns to what a
-  fresh app has (`home` `Unsaved`, so the first Save goes through Save As).
-  A never-saved project has a hidden folder, `settings::unsaved_root()/<yyyymmdd-hhmmss>-<pid>`
-  (`dirs::state_dir`, `slimphonic/unsaved`): chosen at start and by New, created by the first
-  write into it (takes and bakes in `samples/`, frozen files in `frozen/`), so a blank app
-  leaves nothing. Save As moves everything in and deletes it; Quit, New's and Open's Close on a never-saved
-  project delete it (`discard_unsaved_home`); a crash leaves it, and Open Recent lists
-  every such folder holding a `project.json` as "Unsaved <date time>" after the saved ones
-  (never remembered as a saved recent); `SlimphonicApp::new` removes those older than 30 days.
-  `ProjectHome::saved()` is the user's folder (Export, Samples tab, Open/Save As start), `dir()`
-  either. The title and the `*` work for an unsaved project as for a saved one.
+  File > New, Quit and Open ask `leave_question` and an unsaved project has a hidden folder: see
+  "Save, autosave and crash recovery".
   New and Open leave the transport stopped at the loaded range's
   start, else 0. `push_song_loop` pushes `song_loop.engine_range()`, or
   clip play's mapped span while it runs (then also the engine's
@@ -1447,37 +1435,122 @@ its pure measurement rules, `audio/hardware_bus.rs` its engine half).
 - A `SlimphonicApp` for a test: see the `rig()` helpers in the `app_*.rs` test modules (`app_routing.rs`, `app_freeze.rs`, `app_effect_move.rs`) and extend the nearest.
 - Settings: `settings::with_temp_config_home`. Save warnings: `plugin_files::warn`. More: `docs/recipes.md`, `docs/guards.md`.
 
-## Crash recovery
+## Save, autosave and crash recovery
 
-Each running Slimphonic keeps `sessions/<pid>.json` in `settings::state_dir()`: the open project's
-folder, its pid, process start time and boot id, and a `Stage`. It is written when the home
-changes (`sync_session_marker`) and deleted on a clean quit (`quit_now`, and after `run_native`
-returns). A marker is live only when pid, start time and boot id all match a running process; any
-other is a crashed session. At start (`recover_crashed_session`) the newest crashed session's
-project reopens with no dialog: the marker is first rewritten as `Reopening`, the project opens
-(a never-saved one keeps its hidden `Unsaved` home), and after the first frame completes the old
-marker goes and this process's own is written. The Status bar says "Recovered <name> from <hh:mm>"
-and the title carries "(recovered <hh:mm>)" until the first Manual save or five minutes. A start
-that finds a `Reopening` marker (the app died while reopening) stays blank, deletes it and says
-so, so a project that kills the app cannot loop; older crashed markers are deleted, their projects
-stay in Open Recent. Opening a folder a live marker (another pid) names is refused with "<name> is
-open in another Slimphonic window". Tests get a markers folder only inside `with_temp_config_home`.
+The project is written a few seconds after every change, and a crashed session reopens by
+itself. One save path (`save_project(tier)` in `app_project_io.rs`) serves Ctrl+S, the
+autosave, the questions and the terminate path; every file it writes goes temp + rename
+(`platform::fs::write_atomic`), the sweeps run after `project.json` and remove only files shaped
+like the project's own, and a file whose bytes are unchanged is not rewritten
+(`app_state/written_files.rs`).
 
-Versions (`app_versions.rs`): the folder keeps `versions/<yyyymmdd-hhmmss>-opened|manual|timed/`, each a
-copy of `project.json`, `midi/` and `plugins/` (never media). `save_project` writes the `-opened` one
-before the session's first write of any tier (`AutosaveState::versioned_open`, cleared by New and Open;
-nothing is written while the folder has no `project.json`), a `-manual` one after each Manual save,
-and a `-timed` one after a Full or Model write once 15 minutes of editing have passed since the last
-version (`editing_secs`, counted as the cap counts). At most 3 timed and 7 opened plus manual stay,
-oldest of a kind first. Save As of a never-saved project moves its hidden folder's versions along.
-File > Revert to… (disabled with "No versions yet") lists them newest first as "Opened 14:02", "Saved
-14:30", "Autosave 14:45"; picking one writes a Full save and a `-manual` version of the current state
-(so Revert is reversible), copies the chosen files over the folder through `write_atomic`, removes
-the project-shaped `.mid` and state files it lacks, reopens the folder and says "Reverted to <label>".
-A version that cannot be written never fails the save (stderr only).
+### The project home
 
-Relaunch (`app_supervisor.rs`): the first process of a normal start is a supervisor with no window,
-audio or settings; it spawns its own executable with the same arguments and `SLIMPHONIC_CHILD=1`
+`SaveState::home` is a `ProjectHome`: `Saved(folder)` (the user's) or `Unsaved(folder)`. A
+never-saved project has a hidden folder, `settings::unsaved_root()/<yyyymmdd-hhmmss>-<pid>`
+(`dirs::state_dir`, `slimphonic/unsaved`): chosen at start and by New, created by the first
+write into it (takes and bakes in `samples/`, frozen files in `frozen/`, the autosave), so a
+blank app leaves nothing. `ProjectHome::saved()` is the user's folder (Export, Samples tab,
+Open/Save As start), `dir()` either. Save As moves everything in (versions included) and
+deletes the hidden folder; Quit, New's and Open's Close on a never-saved project delete it
+(`discard_unsaved_home`). A crash or a terminate leaves it: Open Recent lists every such
+folder holding a `project.json` as "Unsaved <date time>" after the saved ones (never
+remembered as a saved recent), and `SlimphonicApp::new` prunes those older than 30 days. The
+title and the `*` work for an unsaved project as for a saved one; the `*` means the last Full or
+Manual write does not hold the current state.
+
+### The save tiers
+
+`SaveTier` (`app_state/autosave.rs`):
+
+- **Manual** (Ctrl+S, Save As, the questions): `project.json`, the `.mid` files and every
+  plugin's state; referenced media is copied into `samples/`, frozen files are moved, the
+  recent entry is noted. Needs a folder the user chose.
+- **Full** (autosave, transport stopped): the model, the `.mid` files and every plugin's state,
+  into whatever folder the project lives in, the hidden one included. No media copy, no recent.
+- **Model** (autosave, transport playing): the model and the `.mid` files only. No plugin is
+  asked for its state (the last Full write's state files stay), no fsync.
+
+The scheduler is `autosave_tick` (`app_autosave.rs`), polled with the dirty check:
+`AutosaveState::due` returns a tier once 5 s have passed since the last change
+(`AUTOSAVE_QUIET_SECS`) or 60 s since the last write (`AUTOSAVE_CAP_SECS`), comparing the change
+pair with the one the tier that would run last wrote. Nothing is written (`autosave_blocked`)
+while a take records, an Export or a latency measurement runs, a folder picker, the Quit/New/
+Open question or the Revert dialog is open, or in the smoke run. A take's start is the one
+exception: `autosave_hook_take_started` writes a Model save before its first block. A failure
+is shown once per cause in the Status bar ("Autosave failed: ...") and retried after the quiet
+time. The GUI never holds an audio lock while a tier runs (a plugin's state is fetched through
+the existing main-thread path).
+
+### The questions
+
+Leaving the project asks `leave_question` (`draw_new_project_question` for New): a saved
+project "Are you sure you want to close?" Close (writes first) / Cancel; a never-saved one
+Close (drops it and its hidden folder) / Save As / Cancel. Quit, File > New (`file_new`, no
+folder) and Open (`request_open_project`, no Save As) ask the same way; an empty untitled
+session and a clean saved project leave unasked. `reset_to_blank_project` then returns to what
+a fresh app has (`home` `Unsaved`, so the first Save goes through Save As).
+
+### The session marker
+
+Each running Slimphonic keeps `sessions/<pid>.json` in `settings::state_dir()`
+(`app_state/session_marker.rs`, owned by `app_session_marker.rs`): the open project's folder,
+its pid, process start time and boot id, a `Stage` and the running takes. It is written when
+the home changes (`sync_session_marker`: open, Save As, New, the first write into the hidden
+folder) and deleted on a clean quit (`quit_now`, and after `run_native` returns). A marker is
+live only when pid, start time and boot id all match a running process (`platform::process`,
+`platform::os::boot_id`); any other is a crashed session.
+
+At start (`recover_crashed_session`) the newest crashed session's project reopens with no dialog:
+the marker is first rewritten as `Reopening`, the project opens (a never-saved one keeps its
+hidden `Unsaved` home), and after the first frame completes the old marker goes and this
+process's own is written. The Status bar says "Recovered <name> from <hh:mm>" and the title
+carries "(recovered <hh:mm>)" until the first Manual save or five minutes. The loop guard: a
+start that finds a `Reopening` marker (the app died while reopening) stays blank, deletes it
+and says so, so a project that kills the app cannot loop; older crashed markers are deleted,
+their projects stay in Open Recent. Opening a folder a live marker (another pid) names is
+refused with "<name> is open in another Slimphonic window". Tests get a markers folder only
+inside `with_temp_config_home`.
+
+The terminate path: a logout, `kill` or Ctrl-C (SIGTERM, SIGHUP, SIGINT) reaches
+`platform::signals::on_terminate`, whose callback sets `TERMINATE_REQUESTED` and wakes the GUI;
+the next `update` takes `terminate_now`, which asks nothing: `save_project(SaveTier::Full)`
+(an unsaved project into its hidden folder, which stays as an Open Recent orphan; a failed write
+goes to stderr), then the marker is removed and the window closes. The handler sets no signal
+mask, so spawned children still die on SIGTERM.
+
+### Takes in the marker
+
+The marker lists the running takes (`TakeEntry`: file path, track id, start beat, sample rate,
+skipped frames), added by `start_take` the moment the writer exists and refreshed once the take's
+start is resolved. `complete_take` places the clip and marks the entry finished; the first write
+of any tier after that drops it, so the model and the marker never both describe the clip.
+Recovery places each entry whose file exists and which no sample clip of the loaded project
+references, through `place_take_clip` (the one placement path `complete_take` uses), on its
+track if it still takes sample clips, else on a new Recording track named after the file; the
+Status line names the takes. The take writer rewrites the WAV header every few seconds, so a
+crashed take is readable up to the last flush.
+
+### Versions and Revert
+
+`app_versions.rs`: the folder keeps `versions/<yyyymmdd-hhmmss>-opened|manual|timed/`, each a
+copy of `project.json`, `midi/` and `plugins/` (never media). `save_project` writes the
+`-opened` one before the session's first write of any tier (`AutosaveState::versioned_open`,
+cleared by New and Open; nothing is written while the folder has no `project.json`), a `-manual`
+one after each Manual save, and a `-timed` one after a Full or Model write once 15 minutes of
+editing have passed since the last version (`editing_secs`, counted as the cap counts). At most
+3 timed and 7 opened plus manual stay, oldest of a kind first. File > Revert to… (disabled with
+"No versions yet") lists them newest first as "Opened 14:02", "Saved 14:30", "Autosave 14:45";
+picking one writes a Full save and a `-manual` version of the current state (so Revert is
+reversible), copies the chosen files over the folder through `write_atomic`, removes the
+project-shaped `.mid` and state files it lacks, reopens the folder and says "Reverted to
+<label>". Sample paths survive it (`revert_keeps_sample_paths_intact`). A version that cannot
+be written never fails the save (stderr only).
+
+### The supervisor
+
+`app_supervisor.rs`: the first process of a normal start is a supervisor with no window, audio
+or settings; it spawns its own executable with the same arguments and `SLIMPHONIC_CHILD=1`
 (`tools::spawn_inheriting`: stdio and environment inherited, own process group), forwards
 SIGTERM, SIGHUP and SIGINT to the child as SIGTERM and waits. Exit code 0 or a death by
 SIGTERM/SIGHUP/SIGINT/SIGKILL ends the supervisor with the child's code (128 + signal). Any other
@@ -1487,19 +1560,8 @@ which recovers the project from that marker; a second crash within 60 s, or a cr
 marker, ends it with the code. `SLIMPHONIC_SMOKE`, `SLIMPHONIC_NO_SUPERVISOR=1` and tests run the
 app in the process itself.
 
-A logout, `kill` or Ctrl-C (SIGTERM, SIGHUP, SIGINT) reaches `platform::signals::on_terminate`,
-whose callback sets `TERMINATE_REQUESTED` and wakes the GUI; the next `update` takes the terminate
-path (`terminate_now`), which asks nothing: `save_project(SaveTier::Full)` (an unsaved project into
-its hidden folder, which stays as an Open Recent orphan; a failed write goes to stderr), then the
-marker is removed and the window closes. The handler sets no signal mask, so spawned children
-still die on SIGTERM.
+### What a crash loses
 
-The marker also lists the running takes (`TakeEntry`: file path, track id, start beat, sample
-rate, skipped frames), added by `start_take` the moment the writer exists and refreshed once the
-take's start is resolved. `complete_take` places the clip and marks the entry finished; the first
-write of any tier after that (`save_project`) drops it, so the model and the marker never both
-describe the clip. Recovery places each entry whose file exists and which no sample clip of the
-loaded project references, through `place_take_clip` (the one placement path `complete_take`
-uses), on its track if it still takes sample clips, else on a new Recording track named after the
-file; the Status line names the takes. The take writer rewrites the WAV header every few seconds,
-so a crashed take is readable up to the last flush.
+An edit made inside a plugin's own GUI since the last stop (a Model write asks no plugin, so
+state changes during playback wait for the next Full write), and the undo history (snapshots
+live in memory only). Everything else is at most one quiet time (5 s) or one cap (60 s) old.

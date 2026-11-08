@@ -40,3 +40,6 @@ Guards that can trip a change: `docs/guards.md`.
 - A symbol or icon glyph: `ui::icons`, never a literal.
 - Add a hardware output slot: slots are handed out in `app_bus_hardware.rs`'s `publish_audio_outputs` from `HardwareBuses::next_slot` (never reused) and asked of the stream with `AudioStream::set_extra_outputs`; the engine writes a slot in `audio/hardware_bus.rs`, the fake backend reads it back with `FakeDriver::extra_output(slot)`.
 - Add a Bus window action: a `BusAction` variant (`ui/bus_window.rs`), its arm in `apply_bus_action` (`app_bus_hardware.rs`; a hardware change is one undo step through `push_app_undo` then `publish_hardware`), and the widget that emits it.
+- Find the unsaved projects' hidden folders: `settings::unsaved_root()` (`~/.local/state/slimphonic/unsaved/<yyyymmdd-hhmmss>-<pid>`); Open Recent lists each that holds a `project.json`.
+- Force a version: a Manual save (Ctrl+S) writes a `-manual` one; a test calls `save_project(SaveTier::Manual)` (`app_versions_tests.rs`'s `opened_project` rig), `revert_to(&version)` brings one back.
+- Read the session marker: `cat ~/.local/state/slimphonic/sessions/<pid>.json` (project folder, pid, start time, boot id, stage, takes); it is live only while pid, start time and boot id match a running process (`app_state/session_marker.rs`).
