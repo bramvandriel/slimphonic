@@ -426,10 +426,24 @@ fn tapered_ribbon_mesh(
     mesh
 }
 
+/// How a rope is drawn: the tapered ribbon of a route, or the hardware rope's dots.
+#[derive(Clone, Copy, PartialEq)]
+enum RopeStyle {
+    Ribbon,
+    /// Dotted along the same curve, no plug nub: it carries no gain and says nothing.
+    Dotted,
+}
+
+/// The hardware rope's colour: the same grey whatever the Buses' colours.
+const HARDWARE_ROPE_GREY: egui::Color32 = egui::Color32::from_gray(150);
+const HARDWARE_ROPE_DOT_SPACING: f32 = 7.0;
+const HARDWARE_ROPE_DOT_RADIUS: f32 = 1.6;
+
 /// Draws a cable on an unclipped foreground layer (it crosses the
 /// ScrollArea and can bulge past the panel) and returns its belly, where
 /// the pluck handle sits. A per-segment wobble was tried and read as
 /// jittery, so the curve stays clean.
+#[allow(clippy::too_many_arguments)]
 fn draw_rope(
     painter: &egui::Painter,
     from: egui::Pos2,
@@ -438,21 +452,30 @@ fn draw_rope(
     pluck_offset: f32,
     fade: f32,
     width_scale: f32,
+    style: RopeStyle,
 ) -> egui::Pos2 {
     let pts = rope_bezier(from, to, pluck_offset);
-    painter.add(egui::Shape::mesh(tapered_ribbon_mesh(
-        pts,
-        color,
-        width_scale,
-    )));
-
-    // A plug nub at the receiving end; the sending end is already a
-    // filled OUT.
-    painter.circle_filled(
-        to,
-        KNOB_SIZE * 0.12 * width_scale,
-        egui::Color32::WHITE.gamma_multiply(fade),
-    );
+    if style == RopeStyle::Dotted {
+        painter.extend(egui::Shape::dotted_line(
+            &sample_cubic_bezier(pts, 48),
+            color,
+            HARDWARE_ROPE_DOT_SPACING,
+            HARDWARE_ROPE_DOT_RADIUS,
+        ));
+    } else {
+        painter.add(egui::Shape::mesh(tapered_ribbon_mesh(
+            pts,
+            color,
+            width_scale,
+        )));
+        // A plug nub at the receiving end; the sending end is already a
+        // filled OUT.
+        painter.circle_filled(
+            to,
+            KNOB_SIZE * 0.12 * width_scale,
+            egui::Color32::WHITE.gamma_multiply(fade),
+        );
+    }
 
     let span = to.y - from.y;
     let static_sag = (span.abs() * 0.28).clamp(14.0, 50.0);
@@ -485,6 +508,16 @@ struct MixerFrame {
     new_connection: Option<(u64, RouteTarget, f32)>,
     /// The cables the eraser stroke crossed this frame (`app_eraser.rs`).
     removed_connections: Vec<(u64, RouteTarget)>,
+    /// Every hardware rope as (Output Bus, Input Bus).
+    hardware_ropes: Vec<(u64, u64)>,
+    /// The cable being pulled starts at an Output Bus's OUT: it can only land on an Input Bus.
+    dragging_output_bus: bool,
+    /// The selected track is an Output Bus.
+    selected_is_output_bus: bool,
+    /// A hardware rope dropped this frame, (Output Bus, Input Bus).
+    new_hardware_rope: Option<(u64, u64)>,
+    /// The Input Buses whose hardware rope the eraser crossed this frame.
+    removed_hardware_ropes: Vec<u64>,
     new_edge_gains: Vec<(u64, RouteTarget, f32)>,
     /// Knob gestures this frame (strips, send gains), each becoming an undo step.
     knob_steps: Vec<crate::app_undo::KnobStep>,
@@ -548,6 +581,14 @@ impl SlimphonicApp {
         // dims).
         let new_connection: Option<(u64, RouteTarget, f32)> = None;
         let removed_connections: Vec<(u64, RouteTarget)> = Vec::new();
+        let dragging_output_bus = dragging_source_id
+            .and_then(|id| self.tracks.iter().find(|t| t.id == id))
+            .is_some_and(|t| t.sends_to_hardware());
+        let hardware_ropes = self.hardware_rope_edges();
+        let selected_is_output_bus = self
+            .focus_track_idx()
+            .and_then(|idx| self.tracks.get(idx))
+            .is_some_and(|t| t.sends_to_hardware());
         // A `Vec`: a track row and Master can both write in one frame, and
         // one slot let Master clobber the row's write.
         let new_edge_gains: Vec<(u64, RouteTarget, f32)> = Vec::new();
@@ -570,6 +611,11 @@ impl SlimphonicApp {
             routed_targets,
             new_connection,
             removed_connections,
+            hardware_ropes,
+            dragging_output_bus,
+            selected_is_output_bus,
+            new_hardware_rope: None,
+            removed_hardware_ropes: Vec::new(),
             new_edge_gains,
             knob_steps,
             click_track_idx,
@@ -714,6 +760,12 @@ impl SlimphonicApp {
             self.draw_rope(source_id, target, gain);
             ctx.request_repaint();
         }
+        if let Some((output, input)) = frame.new_hardware_rope.take() {
+            if self.connect_hardware_rope(output, input).is_ok() {
+                self.open_editor(crate::editor_window::EditorWindow::Bus(input));
+            }
+            ctx.request_repaint();
+        }
         for (source_id, target, gain) in std::mem::take(&mut frame.new_edge_gains) {
             if let Some(track) = self.tracks.iter_mut().find(|c| c.id == source_id) {
                 if let Some(edge) = track.route_targets.iter_mut().find(|e| e.target == target) {
@@ -744,6 +796,10 @@ impl SlimphonicApp {
 
         for (source_id, target) in std::mem::take(&mut frame.removed_connections) {
             self.erase_route(source_id, target);
+            ctx.request_repaint();
+        }
+        for input in std::mem::take(&mut frame.removed_hardware_ropes) {
+            self.disconnect_hardware_rope(input);
             ctx.request_repaint();
         }
 
@@ -1021,7 +1077,7 @@ impl SlimphonicApp {
         // Hit-tested against the whole Master row, not just the
         // small knob — same reasoning as a track row above.
         if let Some(DragPayload::RouteConnection { source_track_id }) = &self.dragging {
-            if frame.pointer_released {
+            if frame.pointer_released && !frame.dragging_output_bus {
                 if let Some(pos) = frame.pointer_pos {
                     if master_row_rect.contains(pos) {
                         frame.new_connection = Some((*source_track_id, RouteTarget::Master, 100.0));
@@ -1092,7 +1148,12 @@ impl SlimphonicApp {
                 continue;
             };
             let base_color = track_color(track);
-            let mut edges = track.route_targets.clone();
+            // An Output Bus sends to its ports and nowhere else: no cable to Master or a track.
+            let mut edges = if track.sends_to_hardware() {
+                Vec::new()
+            } else {
+                track.route_targets.clone()
+            };
             // A take track's rope to its Bus shows while either is selected, and has no eraser.
             let feed = track.take_feed_edge().map(|e| e.target);
             if focus_id == Some(track.id) || (focus_id.is_some() && focus_id == track.linked_to) {
@@ -1149,6 +1210,7 @@ impl SlimphonicApp {
                         pluck_offset,
                         fade,
                         width_scale,
+                        RopeStyle::Ribbon,
                     );
 
                     // The eraser (a right-click is a stroke of length zero):
@@ -1210,6 +1272,43 @@ impl SlimphonicApp {
             self.rope_pluck_velocity = 0.0;
         }
 
+        // The hardware ropes of the selected Bus: grey and dotted, nothing printed on them.
+        if let Some(focus) = focus_id {
+            for &(output, input) in &frame.hardware_ropes {
+                if focus != output && focus != input {
+                    continue;
+                }
+                let (Some(from), Some(to)) = (
+                    frame
+                        .track_endpoint_positions
+                        .get(&output)
+                        .and_then(|p| p.output),
+                    frame.track_endpoint_positions.get(&input).map(|p| p.input),
+                ) else {
+                    continue;
+                };
+                draw_rope(
+                    &rope_painter,
+                    from,
+                    to,
+                    HARDWARE_ROPE_GREY,
+                    0.0,
+                    1.0,
+                    1.0,
+                    RopeStyle::Dotted,
+                );
+                // The eraser, a right-click included, cuts it like any rope.
+                if let Some((a, b)) = frame.eraser_stroke {
+                    if crate::app_eraser::stroke_samples(a, b)
+                        .into_iter()
+                        .any(|pos| point_near_rope(pos, from, to, 0.0))
+                    {
+                        frame.removed_hardware_ropes.push(input);
+                    }
+                }
+            }
+        }
+
         // The live cable, its end eased toward the cursor by a chase
         // spring; display only, never touching the drop itself.
         if let Some(source_id) = frame.dragging_source_id {
@@ -1232,7 +1331,16 @@ impl SlimphonicApp {
                     - self.drag_cable_velocity * DRAG_CABLE_DAMPING;
                 self.drag_cable_velocity += accel * dt;
                 *visual_pos += self.drag_cable_velocity * dt;
-                draw_rope(&rope_painter, from, *visual_pos, color, 0.0, 1.0, 1.0);
+                draw_rope(
+                    &rope_painter,
+                    from,
+                    *visual_pos,
+                    color,
+                    0.0,
+                    1.0,
+                    1.0,
+                    RopeStyle::Ribbon,
+                );
                 ctx.request_repaint();
             }
         } else if self.drag_cable_visual_pos.is_some() {
@@ -1273,7 +1381,13 @@ fn draw_mixer_row(
     }
     let strip_height = standard_height.min(rect.height());
     // Only the selected track's OUT is filled: the rest stay plain, like their ropes.
-    let out_connected = already_selected && !track.route_targets.is_empty();
+    // An Output Bus's OUT carries only its hardware rope.
+    let out_connected = already_selected
+        && if track.sends_to_hardware() {
+            frame.hardware_ropes.iter().any(|&(out, _)| out == track.id)
+        } else {
+            !track.route_targets.is_empty()
+        };
     // A receiving endpoint reflects only the selected
     // track's edge into it; other connections have no
     // rope drawn and read as empty.
@@ -1398,13 +1512,14 @@ fn draw_mixer_row(
     // second this catcher swallowed the connector's
     // clicks. (It is registered before the strip's knobs too, below.)
     if let Some(DragPayload::RouteConnection { source_track_id }) = &*dragging {
-        if frame.pointer_released && *source_track_id != track.id {
-            if let Some(pos) = frame.pointer_pos {
-                if row_rect.contains(pos) {
-                    frame.new_connection =
-                        Some((*source_track_id, RouteTarget::Track(track.id), 100.0));
-                }
-            }
+        let dropped_here = frame.pointer_released
+            && *source_track_id != track.id
+            && frame.pointer_pos.is_some_and(|p| row_rect.contains(p));
+        if dropped_here && !frame.dragging_output_bus {
+            frame.new_connection = Some((*source_track_id, RouteTarget::Track(track.id), 100.0));
+        } else if dropped_here && track.is_input_bus() {
+            // An Output Bus's OUT carries only the hardware rope, onto an Input Bus.
+            frame.new_hardware_rope = Some((*source_track_id, track.id));
         }
     }
     if row_click.clicked() || endpoint_clicked {
@@ -1443,6 +1558,10 @@ fn connector_route_menu(
     let Some(source_id) = frame.selected_source_id else {
         return false;
     };
+    // An Output Bus sends no software audio: no Route or Sidechain entry.
+    if frame.selected_is_output_bus {
+        return false;
+    }
     let response = ui.interact(endpoint_rect, id, egui::Sense::click());
     response.context_menu(|ui| {
         // not a pill: menu entry
@@ -2677,5 +2796,123 @@ mod knob_gesture_tests {
         assert!(!app.routes_between(a, RouteTarget::Track(b)));
         assert!(app.app_undo_stack.is_empty());
         assert!(!app.has_unsaved_work());
+    }
+
+    /// An Output Bus (track 0, selected), an Input Bus (track 1) and a plain track (track 2).
+    fn hardware_rig() -> (egui::Context, SlimphonicApp) {
+        use crate::app_bus_hardware::HardwareKind;
+        use crate::ui::bus_window::BusAction;
+        let (ctx, mut app) = rig();
+        app.add_track(InstrumentKind::Bus);
+        let (out, input) = (app.tracks[0].id, app.tracks[1].id);
+        app.apply_bus_action(out, BusAction::SetKind(Some(HardwareKind::Output)));
+        app.apply_bus_action(input, BusAction::SetKind(Some(HardwareKind::Input)));
+        app.select_track(0);
+        for k in 0..3 {
+            run(&mut app, &ctx, 0.5 + k as f64 * 0.01, Vec::new());
+        }
+        app.app_undo_stack.clear();
+        (ctx, app)
+    }
+
+    /// The grey dots of hardware ropes and the white plug nubs painted in one frame.
+    fn hardware_rope_paint(app: &mut SlimphonicApp, ctx: &egui::Context) -> (usize, usize) {
+        fn count(shape: &egui::Shape) -> (usize, usize) {
+            match shape {
+                egui::Shape::Vec(shapes) => shapes
+                    .iter()
+                    .map(count)
+                    .fold((0, 0), |a, b| (a.0 + b.0, a.1 + b.1)),
+                egui::Shape::Circle(c)
+                    if c.fill == HARDWARE_ROPE_GREY && c.radius == HARDWARE_ROPE_DOT_RADIUS =>
+                {
+                    (1, 0)
+                }
+                egui::Shape::Circle(c)
+                    if c.fill == egui::Color32::WHITE && c.radius == KNOB_SIZE * 0.12 =>
+                {
+                    (0, 1)
+                }
+                _ => (0, 0),
+            }
+        }
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1400.0, 800.0),
+            )),
+            ..Default::default()
+        };
+        let output = ctx.run(input, |ctx| app.draw_mixer(ctx));
+        output
+            .shapes
+            .iter()
+            .map(|s| count(&s.shape))
+            .fold((0, 0), |a, b| (a.0 + b.0, a.1 + b.1))
+    }
+
+    #[test]
+    fn the_hardware_rope_is_grey_and_dotted() {
+        let (ctx, mut app) = hardware_rig();
+        let (out, input) = (app.tracks[0].id, app.tracks[1].id);
+        assert_eq!(app.connect_hardware_rope(out, input), Ok(()));
+        let (dots, nubs) = hardware_rope_paint(&mut app, &ctx);
+        assert!(dots >= 3, "Output Bus selected: {dots}");
+        assert_eq!(nubs, 0, "no plug nub, no needle");
+        app.select_track(1);
+        assert!(
+            hardware_rope_paint(&mut app, &ctx).0 >= 3,
+            "Input Bus selected"
+        );
+        app.select_track(2);
+        assert_eq!(hardware_rope_paint(&mut app, &ctx).0, 0, "neither end");
+    }
+
+    #[test]
+    fn connecting_opens_the_receiving_bus_window() {
+        let (ctx, mut app) = hardware_rig();
+        let (out, input) = (app.tracks[0].id, app.tracks[1].id);
+        let from = endpoint_of(&ctx, out).output.expect("OUT");
+        let to = row_of(&ctx, input).center();
+        drag_between(&mut app, &ctx, from, to);
+        assert_eq!(app.returns_into(out), vec![input]);
+        assert_eq!(
+            app.open_editor_window(),
+            Some(crate::editor_window::EditorWindow::Bus(input))
+        );
+        assert!(
+            !app.routes_between(out, RouteTarget::Track(input)),
+            "no software route"
+        );
+    }
+
+    #[test]
+    fn a_track_rope_onto_an_input_bus_is_refused() {
+        let (ctx, mut app) = hardware_rig();
+        let (input, track) = (app.tracks[1].id, app.tracks[2].id);
+        app.select_track(2);
+        for k in 0..3 {
+            run(&mut app, &ctx, 0.7 + k as f64 * 0.01, Vec::new());
+        }
+        let from = endpoint_of(&ctx, track).output.expect("OUT");
+        let to = row_of(&ctx, input).center();
+        drag_between(&mut app, &ctx, from, to);
+        assert!(!app.routes_between(track, RouteTarget::Track(input)));
+        assert_eq!(app.tracks[1].returns_from, None);
+        assert_eq!(
+            app.status_message.as_deref(),
+            Some("An Input Bus's IN takes only an Output Bus's rope")
+        );
+    }
+
+    #[test]
+    fn an_output_bus_draws_no_cable_to_master() {
+        let (ctx, mut app) = hardware_rig();
+        assert!(!app.tracks[0].route_targets.is_empty(), "Master edge stays");
+        assert_eq!(
+            hardware_rope_paint(&mut app, &ctx),
+            (0, 0),
+            "no rope at all"
+        );
     }
 }

@@ -5,7 +5,10 @@
 
 use eframe::egui;
 
-use super::widgets::{dropdown, pill_toggle, widget_state_scope, DropdownOpts, WidgetState};
+use super::widgets::{
+    dropdown, flat_field, pill, pill_toggle, plain_bipolar_knob_ui, widget_state_scope,
+    DropdownOpts, KnobFormat, KnobSize, WidgetState,
+};
 use super::window_placement::WindowPlacements;
 use crate::app_bus_hardware::{
     port_text, BusHardware, HardwareKind, PortGroup, PortLists, PortPick, Signal,
@@ -28,18 +31,67 @@ pub(crate) struct BusView {
     pub lists: PortLists,
     /// The saved port is not among `lists`: it stays named, in grey.
     pub missing_port: bool,
+    /// The pair's latency, one row per rope this Bus is an end of (see `LatencyRow`).
+    pub latency_rows: Vec<LatencyRow>,
+    /// The transport plays: a measurement needs it stopped.
+    pub transport_playing: bool,
     /// An audio Input Bus with a port: how its take track records (`Some`), else no Arm row.
     pub arm: Option<ArmState>,
 }
 
+/// Which way a latency row's rope runs from the window's own Bus.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum LatencyDirection {
+    /// An Output Bus's row: its rope runs to an Input Bus.
+    ToInput,
+    /// An Input Bus's row: its rope comes from an Output Bus.
+    FromOutput,
+}
+
+impl LatencyDirection {
+    fn arrow(self) -> &'static str {
+        match self {
+            LatencyDirection::ToInput => "\u{2192}",
+            LatencyDirection::FromOutput => "\u{2190}",
+        }
+    }
+}
+
+/// One rope's latency as the window shows it. Both ends of a rope show the same numbers: they
+/// are the Input Bus's (`input_bus_id`), and every action names that Bus.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct LatencyRow {
+    pub other_bus_id: u64,
+    pub other_bus_name: String,
+    pub direction: LatencyDirection,
+    pub input_bus_id: u64,
+    pub frames_per_ms: f32,
+    /// The latency the engine applies, base moved by the trim.
+    pub applied_ms: f32,
+    /// -1..=1 around the base.
+    pub trim: f32,
+    /// The pair has been measured: the Measure button is no longer lit.
+    pub measured: bool,
+    /// The Input Bus's take track plays takes, so no live return is waited for (D12).
+    pub playing_takes: bool,
+    /// The countdown of a running measurement.
+    pub measuring: Option<u8>,
+}
+
 /// What the user did in the window this frame.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) enum BusAction {
     SetKind(Option<HardwareKind>),
     SetSignal(Signal),
     SetPort(Option<PortPick>),
     /// Arms (or disarms) the take track an audio Input Bus holds.
     SetArm(ArmState),
+    /// A typed latency for the pair of this Input Bus, in frames: the new base, the trim reset.
+    SetLatencyBase(u64, u32),
+    /// The trim knob of the pair of this Input Bus, let go at this value.
+    SetLatencyTrim(u64, f32),
+    /// Measure the pair of this Input Bus.
+    MeasureLatency(u64),
     /// The window was closed with its own close button.
     Close,
 }
@@ -164,9 +216,143 @@ fn bus_window_body(ui: &mut egui::Ui, view: &BusView) -> Option<BusAction> {
         }
     }
     ui.add_space(8.0);
-    // The latency rows (U6b) go here: "Measure latency" and the measured numbers.
-    ui.weak("Connect an Output Bus's OUT to this Bus's IN to measure its latency");
+    for latency in &view.latency_rows {
+        if let Some(own) = latency_row(ui, view, latency) {
+            action = Some(own);
+        }
+    }
+    if view.latency_rows.is_empty() && hw.kind == HardwareKind::Input {
+        ui.weak(NO_ROPE_HINT);
+    }
     action
+}
+
+/// Said in place of the latency row of an Input Bus nothing is roped into.
+pub(crate) const NO_ROPE_HINT: &str =
+    "Connect an Output Bus's OUT to this Bus's IN to measure its latency";
+const MEASURE_HOVER: &str =
+    "Sends 5 clicks (or notes) out and times how long they take to come back";
+const VALUE_WIDTH: f32 = 90.0;
+const PLAYING_TAKES: &str = "playing takes";
+
+/// What the value field shows while not typed in: the applied latency to a tenth of a ms.
+fn latency_text(ms: f32) -> String {
+    format!("{ms:.1} ms")
+}
+
+/// A typed latency (`12`, `12.5`, `12.5 ms`) in ms; `None` when it is no number.
+fn parse_latency_ms(text: &str) -> Option<f32> {
+    let number = text.trim().trim_end_matches("ms").trim();
+    number
+        .parse::<f32>()
+        .ok()
+        .filter(|ms| ms.is_finite() && *ms >= 0.0)
+}
+
+/// One line: `-> <other Bus>  [Measure latency]  <value>  <trim knob>`, on one vertical centre.
+fn latency_row(ui: &mut egui::Ui, view: &BusView, latency: &LatencyRow) -> Option<BusAction> {
+    let mut action = None;
+    let input = latency.input_bus_id;
+    let salt = ("bus_latency", view.track_id, input);
+    let width = ui.available_width();
+    ui.allocate_ui_with_layout(
+        egui::vec2(width, ROW_HEIGHT),
+        egui::Layout::left_to_right(egui::Align::Center),
+        |ui| {
+            ui.label(format!(
+                "{} {}",
+                latency.direction.arrow(),
+                latency.other_bus_name
+            ));
+            let (label, enabled) = match latency.measuring {
+                Some(left) => (left.to_string(), false),
+                None => ("Measure latency".to_string(), !view.transport_playing),
+            };
+            let blink = latency.measuring.is_some() && ui.input(|i| i.time).fract() < 0.5;
+            let accent = if blink {
+                view.color.gamma_multiply(0.5)
+            } else {
+                view.color
+            };
+            let lit = !latency.measured || latency.measuring.is_some();
+            let button = pill(ui, &label, None, lit, accent, enabled).on_hover_text(MEASURE_HOVER);
+            if latency.measuring.is_some() {
+                ui.ctx().request_repaint();
+            }
+            if button.clicked() {
+                action = Some(BusAction::MeasureLatency(input));
+            }
+            if let Some(frames) = latency_value_field(ui, egui::Id::new(salt), latency) {
+                action = Some(BusAction::SetLatencyBase(input, frames));
+            }
+            // Held in memory while dragged, so the whole drag is one undo step at release.
+            let trim_id = egui::Id::new((salt, "trim"));
+            let held = ui.data(|d| d.get_temp::<f32>(trim_id));
+            let mut trim = held.unwrap_or(latency.trim);
+            let response = plain_bipolar_knob_ui(
+                ui,
+                trim_id,
+                &mut trim,
+                -1.0,
+                1.0,
+                KnobSize::S,
+                0.0,
+                KnobFormat::Percent {
+                    hundred_percent_at: 1.0,
+                },
+                view.color,
+            );
+            if response.dragged() {
+                ui.data_mut(|d| d.insert_temp(trim_id, trim));
+            } else {
+                ui.data_mut(|d| d.remove::<f32>(trim_id));
+                if response.drag_stopped() || response.changed() {
+                    action = Some(BusAction::SetLatencyTrim(input, trim));
+                }
+            }
+        },
+    );
+    action
+}
+
+/// The value field of a latency row: the applied latency, edit-then-commit like the tempo
+/// field (Enter or clicking away commits, Escape drops). The new base in frames, if one was
+/// typed.
+fn latency_value_field(ui: &mut egui::Ui, id: egui::Id, latency: &LatencyRow) -> Option<u32> {
+    if latency.playing_takes {
+        flat_field(ui, |ui| {
+            ui.add_sized(
+                [VALUE_WIDTH, ui.spacing().interact_size.y],
+                egui::TextEdit::singleline(&mut PLAYING_TAKES.to_string()).interactive(false),
+            )
+        });
+        return None;
+    }
+    let buffer_id = id.with("buffer");
+    let shown = latency_text(latency.applied_ms);
+    let mut buffer = ui
+        .data(|d| d.get_temp::<String>(buffer_id))
+        .unwrap_or_else(|| shown.clone());
+    let response = flat_field(ui, |ui| {
+        ui.add(
+            egui::TextEdit::singleline(&mut buffer)
+                .id(id)
+                .desired_width(VALUE_WIDTH),
+        )
+    });
+    if response.lost_focus() {
+        ui.data_mut(|d| d.remove::<String>(buffer_id));
+        let escaped = ui.input(|i| i.key_pressed(egui::Key::Escape));
+        if escaped || buffer == shown {
+            return None;
+        }
+        let ms = parse_latency_ms(&buffer)?;
+        return Some((ms * latency.frames_per_ms).round() as u32);
+    }
+    if response.has_focus() {
+        ui.data_mut(|d| d.insert_temp(buffer_id, buffer));
+    }
+    None
 }
 
 fn audio_port_rows(
@@ -354,6 +540,7 @@ impl SlimphonicApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::SlimphonicApp;
 
     fn group(device: &str, ports: &[&str]) -> PortGroup {
         PortGroup {
@@ -411,6 +598,8 @@ mod tests {
                 ..Default::default()
             },
             missing_port: false,
+            latency_rows: Vec::new(),
+            transport_playing: false,
             arm: None,
         };
         let mut rows = Vec::new();
@@ -424,5 +613,138 @@ mod tests {
             rows[0].height() > 3.0 * ROW_HEIGHT,
             "Kind, Signal, Port, Width"
         );
+    }
+
+    /// An Output Bus, an Input Bus (both Audio) and a take-less app around them, as ids.
+    fn rope_app() -> (SlimphonicApp, u64, u64) {
+        let mut app = SlimphonicApp::new(crate::fonts::context(), None, None);
+        let out = app.add_track(crate::InstrumentKind::Bus);
+        let input = app.add_track(crate::InstrumentKind::Bus);
+        let (out, input) = (app.tracks[out].id, app.tracks[input].id);
+        app.apply_bus_action(out, BusAction::SetKind(Some(HardwareKind::Output)));
+        app.apply_bus_action(input, BusAction::SetKind(Some(HardwareKind::Input)));
+        (app, out, input)
+    }
+
+    fn input_bus(app: &SlimphonicApp, id: u64) -> &crate::Track {
+        app.tracks.iter().find(|t| t.id == id).unwrap()
+    }
+
+    #[test]
+    fn both_rows_name_the_other_bus() {
+        let (mut app, out, input) = rope_app();
+        app.connect_hardware_rope(out, input).unwrap();
+        let out_name = app.bus_view(out).unwrap().name;
+        let in_name = app.bus_view(input).unwrap().name;
+        let from_out = app.bus_view(out).unwrap().latency_rows;
+        let from_in = app.bus_view(input).unwrap().latency_rows;
+        assert_eq!(from_out.len(), 1);
+        assert_eq!(from_out[0].other_bus_name, in_name);
+        assert_eq!(from_out[0].direction, LatencyDirection::ToInput);
+        assert_eq!(from_in.len(), 1);
+        assert_eq!(from_in[0].other_bus_name, out_name);
+        assert_eq!(from_in[0].direction, LatencyDirection::FromOutput);
+        assert_eq!(from_out[0].input_bus_id, input);
+        assert_eq!(from_in[0].input_bus_id, input);
+        assert!(!from_in[0].measured, "lit until the pair has a measurement");
+    }
+
+    #[test]
+    fn typing_a_latency_resets_the_trim() {
+        let (mut app, out, input) = rope_app();
+        app.connect_hardware_rope(out, input).unwrap();
+        app.apply_bus_action(out, BusAction::SetLatencyBase(input, 480));
+        app.apply_bus_action(out, BusAction::SetLatencyTrim(input, 0.5));
+        assert_eq!(input_bus(&app, input).applied_latency_frames(), 720);
+        let row = &app.bus_view(input).unwrap().latency_rows[0];
+        assert!((row.applied_ms - 720.0 / row.frames_per_ms).abs() < 0.01);
+        app.app_undo_stack.clear();
+        app.apply_bus_action(input, BusAction::SetLatencyBase(input, 240));
+        assert_eq!(input_bus(&app, input).latency_base_frames, 240);
+        assert_eq!(input_bus(&app, input).latency_trim, 0.0);
+        assert_eq!(app.app_undo_stack.len(), 1, "one undo step");
+        app.undo();
+        assert_eq!(input_bus(&app, input).latency_base_frames, 480);
+        assert_eq!(input_bus(&app, input).latency_trim, 0.5);
+        assert_eq!(parse_latency_ms(" 12.5 ms "), Some(12.5));
+        assert_eq!(parse_latency_ms("-3"), None);
+        assert_eq!(parse_latency_ms("fast"), None);
+    }
+
+    #[test]
+    fn the_trim_is_not_an_automation_target() {
+        let (mut app, out, input) = rope_app();
+        let names = |app: &SlimphonicApp| -> Vec<String> {
+            crate::parameters::list_parameters(&app.tracks, None)
+                .into_iter()
+                .filter(|p| p.element == input_bus(app, input).name)
+                .map(|p| p.name)
+                .collect()
+        };
+        let before = names(&app);
+        app.connect_hardware_rope(out, input).unwrap();
+        app.apply_bus_action(input, BusAction::SetLatencyTrim(input, 0.2));
+        assert_eq!(names(&app), before, "the rope and the trim add no target");
+        assert!(before.iter().all(|n| !n.to_lowercase().contains("trim")));
+    }
+
+    /// Every piece of text the window body paints for `view`, joined.
+    fn body_text(view: &BusView) -> String {
+        fn collect(shape: &egui::Shape, out: &mut String) {
+            match shape {
+                egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| collect(s, out)),
+                egui::Shape::Text(t) => {
+                    out.push_str(t.galley.text());
+                    out.push('\n');
+                }
+                _ => {}
+            }
+        }
+        let ctx = crate::fonts::context();
+        let output = ctx.run(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                let _ = bus_window_body(ui, view);
+            });
+        });
+        let mut text = String::new();
+        output
+            .shapes
+            .iter()
+            .for_each(|s| collect(&s.shape, &mut text));
+        text
+    }
+
+    #[test]
+    fn without_a_rope_the_input_window_shows_the_hint() {
+        let (mut app, out, input) = rope_app();
+        assert!(body_text(&app.bus_view(input).unwrap()).contains(NO_ROPE_HINT));
+        assert!(!body_text(&app.bus_view(out).unwrap()).contains(NO_ROPE_HINT));
+        app.connect_hardware_rope(out, input).unwrap();
+        let text = body_text(&app.bus_view(input).unwrap());
+        assert!(!text.contains(NO_ROPE_HINT));
+        assert!(text.contains("Measure latency"), "{text}");
+    }
+
+    #[test]
+    fn an_unmuted_take_track_reads_playing_takes() {
+        let (mut app, out, input) = rope_app();
+        app.connect_hardware_rope(out, input).unwrap();
+        let take = app.ensure_take_track(input).expect("an Input Bus has one");
+        assert!(!app.bus_view(input).unwrap().latency_rows[0].playing_takes);
+        let take = app.tracks.iter().position(|t| t.id == take).unwrap();
+        app.tracks[take].muted = false;
+        assert!(app.bus_view(input).unwrap().latency_rows[0].playing_takes);
+        assert!(app.bus_view(out).unwrap().latency_rows[0].playing_takes);
+        assert!(body_text(&app.bus_view(input).unwrap()).contains(PLAYING_TAKES));
+    }
+
+    #[test]
+    fn a_latency_row_shows_the_applied_value_in_ms() {
+        let (mut app, out, input) = rope_app();
+        app.connect_hardware_rope(out, input).unwrap();
+        let rate = app.bus_view(out).unwrap().latency_rows[0].frames_per_ms;
+        app.apply_bus_action(out, BusAction::SetLatencyBase(input, (12.5 * rate) as u32));
+        let text = body_text(&app.bus_view(input).unwrap());
+        assert!(text.contains("12.5 ms"), "{text}");
     }
 }

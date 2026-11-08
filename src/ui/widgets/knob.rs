@@ -1344,6 +1344,7 @@ fn knob_ui_with_popups(
             fill,
             ring_accent,
             centered: false,
+            no_hardware_link: false,
         },
         popups,
     )
@@ -1384,6 +1385,42 @@ pub(crate) fn pan_knob_ui(
             fill,
             ring_accent: Some(ring_accent),
             centered: true,
+            no_hardware_link: false,
+        },
+        KnobPopups::Below,
+    )
+}
+
+/// A bipolar knob that is no parameter (`pan_knob_ui` without the menu's hardware link):
+/// not automatable, not linkable.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn plain_bipolar_knob_ui(
+    ui: &mut egui::Ui,
+    id: egui::Id,
+    value: &mut f32,
+    min: f32,
+    max: f32,
+    size: KnobSize,
+    default: f32,
+    format: KnobFormat,
+    ring_accent: egui::Color32,
+) -> egui::Response {
+    let size = size.px();
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::hover());
+    knob_at_rect(
+        ui,
+        rect,
+        id,
+        value,
+        min,
+        max,
+        default,
+        format,
+        KnobFace {
+            fill: None,
+            ring_accent: Some(ring_accent),
+            centered: true,
+            no_hardware_link: true,
         },
         KnobPopups::Below,
     )
@@ -1449,6 +1486,7 @@ pub(crate) fn vu_knob_ui(
             fill: vu_fill,
             ring_accent,
             centered: false,
+            no_hardware_link: false,
         },
         KnobPopups::Below,
     );
@@ -1656,6 +1694,7 @@ pub(crate) fn nested_knob_ui(
         fill: PLUGIN_KNOB_FILL,
         ring_accent: Some(accent),
         centered: false,
+        no_hardware_link: false,
     };
     let (outer_rect, _) =
         ui.allocate_exact_size(egui::vec2(outer_size, outer_size), egui::Sense::hover());
@@ -1717,6 +1756,9 @@ pub(crate) struct KnobFace {
     /// `max` — an empty, "clear" ring at the neutral position, a longer
     /// arc toward either extreme the further the value strays from it.
     pub centered: bool,
+    /// `true` leaves "Link to the last moved hardware knob" out of the knob's menu: the
+    /// knob is no parameter, so a link would bind the last touched one instead.
+    pub no_hardware_link: bool,
 }
 
 /// `knob_at_rect`'s accent-arc start/end angle. `centered` (see
@@ -1940,10 +1982,11 @@ fn knob_at_rect(
                     response.mark_changed();
                     close = true;
                 }
-                if ui
-                    .button("Link to the last moved hardware knob")
-                    .on_hover_text("Links this knob to the hardware knob you moved last")
-                    .clicked()
+                if !face.no_hardware_link
+                    && ui
+                        .button("Link to the last moved hardware knob")
+                        .on_hover_text("Links this knob to the hardware knob you moved last")
+                        .clicked()
                 {
                     // The value stays; "changed" makes the calling wrapper
                     // record this knob as the last touched parameter.

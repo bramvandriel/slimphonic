@@ -14,7 +14,7 @@ use crate::audio_input::{InputChannels, InputPick};
 use crate::midi::note_sender::{NoteOutQueue, NoteSender};
 use crate::midi::DeviceId;
 use crate::routing_graph::would_create_cycle;
-use crate::ui::bus_window::{BusAction, BusView};
+use crate::ui::bus_window::{BusAction, BusView, LatencyDirection, LatencyRow};
 use crate::{ArmState, AudioInputBinding, InputOrigin, SlimphonicApp, Track, TrackKind};
 
 /// Said in the Filters & Effects pane and when an effect is dropped on an Output Bus.
@@ -412,12 +412,62 @@ impl SlimphonicApp {
             hardware,
             lists,
             missing_port,
+            latency_rows: self.latency_rows(track),
+            transport_playing: self.playing,
             arm: track
                 .accepts_audio_input()
                 .then(|| track.audio_input.as_ref().map(|b| b.arm))
                 .flatten()
                 .filter(|_| track.kind == TrackKind::Bus),
         })
+    }
+
+    /// The sample rate the latency rows speak in (the stream's, else a nominal one).
+    fn latency_rate(&self) -> f32 {
+        self.audio.as_ref().map_or(48_000, |a| a.sample_rate) as f32
+    }
+
+    /// The latency rows of `track`'s Bus window: an Output Bus has one per Input Bus it
+    /// returns into, an Input Bus one for the Output Bus it returns from. Every row edits
+    /// that Input Bus's fields (one source of truth for the pair).
+    fn latency_rows(&self, track: &Track) -> Vec<LatencyRow> {
+        let frames_per_ms = self.latency_rate() / 1000.0;
+        let name_of = |id: u64| {
+            self.tracks
+                .iter()
+                .find(|t| t.id == id)
+                .map(|t| t.name.clone())
+        };
+        let row = |input: &Track, other: u64, direction: LatencyDirection| {
+            Some(LatencyRow {
+                other_bus_id: other,
+                other_bus_name: name_of(other)?,
+                direction,
+                input_bus_id: input.id,
+                frames_per_ms,
+                applied_ms: input.applied_latency_frames() as f32 / frames_per_ms,
+                trim: input.latency_trim,
+                measured: input.latency_measured_for == Some(other),
+                playing_takes: self.plays_takes(input.id),
+                // The measurement itself is U7's.
+                measuring: None,
+            })
+        };
+        match track.hardware().map(|hw| hw.kind) {
+            Some(HardwareKind::Output) => self
+                .tracks
+                .iter()
+                .filter(|t| t.is_input_bus() && t.returns_from == Some(track.id))
+                .filter_map(|input| row(input, input.id, LatencyDirection::ToInput))
+                .collect(),
+            Some(HardwareKind::Input) => track
+                .returns_from
+                .filter(|_| track.is_input_bus())
+                .and_then(|from| row(track, from, LatencyDirection::FromOutput))
+                .into_iter()
+                .collect(),
+            None => Vec::new(),
+        }
     }
 
     /// One pick in the Bus window, one undo step (none when it changes nothing). A new kind or
@@ -431,6 +481,9 @@ impl SlimphonicApp {
             return;
         };
         let before = self.tracks[idx].hardware().cloned();
+        if self.apply_latency_action(&action) {
+            return;
+        }
         // The engine plays an Output Bus's sum straight to its port: no chain to run.
         let becomes_output = matches!(action, BusAction::SetKind(Some(HardwareKind::Output)))
             && !before
@@ -441,7 +494,10 @@ impl SlimphonicApp {
             return;
         }
         let after = match action {
-            BusAction::Close => return,
+            BusAction::Close
+            | BusAction::SetLatencyBase(..)
+            | BusAction::SetLatencyTrim(..)
+            | BusAction::MeasureLatency(_) => return,
             BusAction::SetArm(arm) => {
                 if let Some(idx) = self.tracks.iter().position(|t| t.id == id) {
                     self.set_track_arm(idx, arm);
@@ -488,6 +544,43 @@ impl SlimphonicApp {
         self.push_app_undo();
         self.tracks[idx].set_hardware(after);
         self.on_hardware_changed(id);
+    }
+
+    /// The latency actions of a Bus window, each on the Input Bus whose pair it names; `true`
+    /// when `action` was one of them. Typing a base resets the trim; each is one undo step.
+    fn apply_latency_action(&mut self, action: &BusAction) -> bool {
+        let (input, base, trim) = match *action {
+            BusAction::SetLatencyBase(input, frames) => {
+                let cap = crate::audio::MAX_COMPENSATION_SAMPLES as u32;
+                (input, Some(frames.min(cap)), 0.0)
+            }
+            BusAction::SetLatencyTrim(input, trim) => (input, None, trim.clamp(-1.0, 1.0)),
+            BusAction::MeasureLatency(_) => {
+                self.status_message = Some("Measure latency arrives in the next unit".to_string());
+                return true;
+            }
+            _ => return false,
+        };
+        let Some(idx) = self
+            .tracks
+            .iter()
+            .position(|t| t.id == input && t.is_input_bus())
+        else {
+            return true;
+        };
+        let (old_base, old_trim) = (
+            self.tracks[idx].latency_base_frames,
+            self.tracks[idx].latency_trim,
+        );
+        let new_base = base.unwrap_or(old_base);
+        if (new_base, trim) == (old_base, old_trim) {
+            return true;
+        }
+        self.push_app_undo();
+        self.tracks[idx].latency_base_frames = new_base;
+        self.tracks[idx].latency_trim = trim;
+        self.publish_hardware();
+        true
     }
 
     /// Where a change of a Bus's hardware reaches what depends on it: its input binding, its
@@ -735,7 +828,6 @@ impl SlimphonicApp {
     /// said in the Status bar) when the kinds or signals do not fit, when `from` already
     /// returns to an Input Bus, or when `to` already leads into `from`. Reconnecting the pair
     /// the latency was measured for applies it again, any other starts unmeasured (D15).
-    #[cfg_attr(not(test), allow(dead_code))] // the Mixer's rope drag calls it (U6b)
     pub(crate) fn connect_hardware_rope(&mut self, from: u64, to: u64) -> Result<(), String> {
         let refuse = |app: &mut Self, why: &str| {
             app.status_message = Some(why.to_string());
@@ -783,7 +875,6 @@ impl SlimphonicApp {
 
     /// Cuts the rope into Input Bus `input_bus`, as one undo step. Its latency stays with the
     /// Bus, so roping the same pair again applies it (D15).
-    #[cfg_attr(not(test), allow(dead_code))] // the Mixer's rope drag calls it (U6b)
     pub(crate) fn disconnect_hardware_rope(&mut self, input_bus: u64) {
         if !self
             .tracks

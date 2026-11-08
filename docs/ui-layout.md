@@ -459,8 +459,23 @@ device (a weak device label, then its ports). Audio adds a **Width** row (Mono |
 pick is two consecutive ports of one device); MIDI Output adds a **Channel** dropdown (1..16).
 A new kind or signal clears the port. A saved port the hardware no longer offers stays named, in
 grey, with "is not connected". An audio Input Bus with a port also has an **Arm** row (Off | With DAW |
-On play): the first arm makes its take track, and the Bus never records itself. The foot holds the latency placeholder ("Connect an Output Bus's
-OUT to this Bus's IN to measure its latency"); the rows themselves come with the latency unit.
+On play): the first arm makes its take track, and the Bus never records itself. The foot holds one **latency row** per hardware rope the Bus is an end of
+(an Output Bus: one per Input Bus it returns into; an Input Bus: one), `→/← <other Bus>`
+**[Measure latency]** value, trim knob. The value is the applied latency (base × (1 + trim)) in ms
+to a tenth; typing sets a new base and resets the trim (edit-then-commit like the tempo field), and
+an unmuted take track makes it read "playing takes". The trim knob is centred, −100..+100 %, one undo
+step per drag, no automation target and no "link to a hardware knob" in its menu (it is no
+parameter). Both ends of a rope show and edit the same fields (the Input Bus's). Measure latency is
+lit in the track colour until the pair has a measurement, disabled while the transport plays or a
+measurement runs (the unit that measures is U7; the button says so until then). An Input Bus with no
+rope shows the hint "Connect an Output Bus's OUT to this Bus's IN to measure its latency".
+
+**The hardware rope** is pulled in the Mixer from an Output Bus's OUT onto an Input Bus's row (an
+Output Bus's OUT takes no other drop and draws no cable to Master), drawn grey and dotted along the
+same curve as a route (`draw_rope` with `RopeStyle::Dotted`), nothing printed on it, no plug nub, only
+while one of its two Buses is selected. Connecting opens the receiving Bus's window; the eraser and a
+right-click remove it (`disconnect_hardware_rope`). Refusals (a track onto an Input Bus, a second rope
+from one Output Bus, a loop) say why in the Status bar.
 
 A **take track** (the Recording or Instrument track under an Input Bus) has one Mute pill the
 height of the usual Mute/Solo pair and no Solo: unmuted, it plays its takes and the Bus stops

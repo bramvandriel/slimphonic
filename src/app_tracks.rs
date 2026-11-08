@@ -1865,8 +1865,14 @@ impl SlimphonicApp {
             return;
         }
         self.push_app_undo();
+        let mut renamed_hardware = false;
         for (i, name) in targets.into_iter().zip(names) {
+            renamed_hardware |= self.tracks[i].hardware().is_some();
             self.tracks[i].name = name;
+        }
+        // A hardware Bus's port names follow its own.
+        if renamed_hardware {
+            self.publish_hardware();
         }
     }
 
